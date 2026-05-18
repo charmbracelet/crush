@@ -77,6 +77,20 @@ type sidebarFilesKey struct {
 	styles *styles.Styles
 }
 
+func (m *UI) goalInfo(width int) string {
+	if m.currentGoal == nil {
+		return ""
+	}
+	t := m.com.Styles
+	status := string(m.currentGoal.Status)
+	header := t.Sidebar.SectionHeader.Render("GOAL (" + status + ")")
+	objective := t.Sidebar.SessionTitle.Copy().
+		Foreground(t.Sidebar.WorkingDir.GetForeground()).
+		Width(width).
+		Render(m.currentGoal.Objective)
+	return lipgloss.JoinVertical(lipgloss.Left, header, objective)
+}
+
 // sidebarFilesCache holds the last rendered sidebar files section. It is
 // reset by refreshStyles, since a theme change replaces the styles in place.
 type sidebarFilesCache struct {
@@ -178,6 +192,8 @@ func (m *UI) updateSidebarScrollState() {
 		cwd,
 		"",
 		m.modelInfo(contentWidth),
+		"",
+		m.goalInfo(width),
 		"",
 	}
 	subAgents := m.subAgentStatuses()

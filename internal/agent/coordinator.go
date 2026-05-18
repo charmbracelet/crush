@@ -33,6 +33,7 @@ import (
 	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/gateway"
+	"github.com/charmbracelet/crush/internal/goal"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/hooks"
 	"github.com/charmbracelet/crush/internal/httpx"
@@ -167,6 +168,7 @@ type Coordinator interface {
 	DiscardSummarize(context.Context, string, string) error
 	Model() Model
 	UpdateModels(ctx context.Context) error
+	GoalRuntime() *goal.Runtime
 	// SetSessionModel pins a session's model from its next turn on.
 	SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error
 	// SetSessionSmallModel pins the model a session uses for titles and web
@@ -203,6 +205,8 @@ type coordinator struct {
 	shellEnv     []string
 	roots        *session.Roots
 	ledger       ledger.Service
+	goalService  goal.Service
+	goalRuntime  *goal.Runtime
 
 	// agentMu guards mainAgent and mainAgentName: SetMainAgent runs on
 	// HTTP handler goroutines while runs, cancels, and probes read the
@@ -308,6 +312,7 @@ type CoordinatorOptions struct {
 	Terminal    terminal.Service
 	History     history.Service
 	FileTracker filetracker.Service
+	GoalService goal.Service
 	LSPManager  *lsp.Manager
 	// MCP is the app's MCP manager, whose servers the agents call; required.
 	MCP          *mcp.Manager
@@ -348,6 +353,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 	skillTracker := skillsMgr.NewTracker()
 
 	c := &coordinator{
+		goalService:     opts.GoalService,
 		cfg:             opts.Config,
 		sessions:        opts.Sessions,
 		messages:        opts.Messages,
@@ -382,6 +388,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 			enabled:    func() bool { return c.cfg.Config().Options.GetSavePlans() },
 		}
 	}
+	c.goalRuntime = goal.NewRuntime(opts.GoalService, opts.Sessions, c, opts.Notify)
 
 	agentCfg, ok := opts.Config.Config().Agents[config.AgentCoder]
 	if !ok {
@@ -639,6 +646,14 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	logTurnSkillUsage(sessionID, prompt, c.skillsMgr.ActiveSkills(), c.skillTracker, beforeLoaded)
 
 	c.askToSignInAgain(originalErr, model)
+	if originalErr == nil {
+		go func() {
+			c.goalRuntime.OnTurnFinished(context.Background(), sessionID)
+		}()
+	} else {
+		slog.Warn("Goal continuation skipped due to agent error; use /goal resume to continue", "session_id", sessionID, "error", originalErr)
+	}
+
 	return result, originalErr
 }
 
@@ -1352,6 +1367,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 
 	allTools = append(
 		allTools,
+		tools.NewUpdateGoalTool(c.goalService),
 		tools.NewDiagnosticsTool(c.lspManager),
 		tools.NewReferencesTool(c.lspManager, c.cfg.WorkingDir()),
 		tools.NewLSPRestartTool(c.lspManager),
@@ -2038,6 +2054,10 @@ func (c *coordinator) HostContext() proto.HostContext { return c.hostContext.Get
 
 func (c *coordinator) Model() Model {
 	return c.currentAgent().Model()
+}
+
+func (c *coordinator) GoalRuntime() *goal.Runtime {
+	return c.goalRuntime
 }
 
 func (c *coordinator) UpdateModels(ctx context.Context) error {

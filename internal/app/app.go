@@ -28,6 +28,7 @@ import (
 	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/format"
+	"github.com/charmbracelet/crush/internal/goal"
 	"github.com/charmbracelet/crush/internal/herdr"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/hooks"
@@ -83,6 +84,8 @@ type App struct {
 	// SessionRoots resolves subagent sessions to the top-level session
 	// they serve, remembering each answer.
 	SessionRoots *session.Roots
+	GoalService  goal.Service
+	GoalRuntime  *goal.Runtime
 
 	AgentCoordinator agent.Coordinator
 
@@ -152,6 +155,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	sessions := session.NewService(q, conn)
 	messages := message.NewService(q)
 	files := history.NewService(q, conn)
+	goalService := goal.NewService(q, conn)
 	cfg := store.Config()
 	var allowedTools []string
 	if cfg.Permissions != nil && cfg.Permissions.AllowedTools != nil {
@@ -183,6 +187,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		Terminal:    terminal.NewService(),
 		FileTracker: filetracker.NewService(q, store.WorkingDir()),
 		Pinentry:    pinentry.DefaultService(),
+		GoalService: goalService,
 		LSPManager:  lsp.NewManager(store),
 		MCPManager:  mcp.NewManager(store),
 		Skills:      skillsMgr,
@@ -677,6 +682,7 @@ func grokSmallModel(pc config.ProviderConfig) *catwalk.Model {
 func (app *App) setupEvents() {
 	ctx, cancel := context.WithCancel(app.globalCtx)
 	app.eventsCtx = ctx
+	app.subscribe(ctx, "goals", app.GoalService.Subscribe)
 	app.subscribe(ctx, "sessions", app.Sessions.Subscribe)
 	app.subscribe(ctx, "messages", app.Messages.Subscribe)
 	app.subscribeMustDeliver(ctx, "permissions", app.Permissions.Subscribe)
@@ -920,6 +926,7 @@ func (app *App) initCoderAgentWith(ctx context.Context, interactive, askQuestion
 		Questions:    app.Questions,
 		Terminal:     app.Terminal,
 		History:      app.History,
+		GoalService:  app.GoalService,
 		FileTracker:  app.FileTracker,
 		LSPManager:   app.LSPManager,
 		MCP:          app.MCPManager,
@@ -952,6 +959,7 @@ func (app *App) initCoderAgentWith(ctx context.Context, interactive, askQuestion
 	}
 	app.AgentCoordinator = coord
 	go app.refreshCatalogs(app.globalCtx, coord)
+	app.GoalRuntime = app.AgentCoordinator.GoalRuntime()
 	return nil
 }
 

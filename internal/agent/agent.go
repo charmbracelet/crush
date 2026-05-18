@@ -40,6 +40,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/goal"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/hooks"
 	"github.com/charmbracelet/crush/internal/ledger"
@@ -1125,6 +1126,11 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 				prepared.Tools,
 				newCacheWarmer(largeModel, prepared.Messages, prepared.Tools, call.ProviderOptions, sessionHeaders(call.SessionID, largeModel.SessionAffinityHeader), cacheWarmEvery),
 			)
+
+			// Propagate goal ID if present in the caller context.
+			if goalID, ok := ctx.Value(goal.GoalIDContextKey).(string); ok {
+				callContext = context.WithValue(callContext, goal.GoalIDContextKey, goalID)
+			}
 
 			sessionLock.Lock()
 			stepMessages = cloneFantasyMessages(prepared.Messages)

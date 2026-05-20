@@ -1257,6 +1257,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.session = msg.session
 		m.sessionLoad.applied = true
 		m.sidebarOffset = 0
+		m.currentGoal = nil
 		m.sessionFiles = msg.files
 		cmds = append(cmds, func() tea.Msg {
 			g, err := m.com.Workspace.GoalGet(context.Background(), m.session.ID)
@@ -7962,6 +7963,7 @@ func (m *UI) newSession() tea.Cmd {
 	m.abandonSessionLoad()
 	m.session = nil
 	m.sidebarOffset = 0
+	m.currentGoal = nil
 	m.sessionFiles = nil
 	m.sessionFileReads = nil
 	m.setState(uiLanding, uiFocusEditor)

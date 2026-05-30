@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/backend"
 	"github.com/charmbracelet/crush/internal/compaction"
+	"github.com/charmbracelet/crush/internal/goal"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/session"
@@ -87,6 +88,7 @@ func (s *stubCoordinator) MainAgent() string                             { retur
 func (s *stubCoordinator) GenerateTitle(context.Context, string, string) {}
 func (s *stubCoordinator) SetHostContext(proto.HostContext)              {}
 func (s *stubCoordinator) HostContext() proto.HostContext                { return proto.HostContext{} }
+func (s *stubCoordinator) GoalRuntime() *goal.Runtime                    { return nil }
 
 // stubSessions is a minimal session.Service that returns a fixed list
 // (and supports Get by ID). All other methods return zero values; the

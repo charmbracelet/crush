@@ -412,6 +412,7 @@ func writeOptions(b *strings.Builder, cfg *config.ConfigStore) {
 	opts = append(opts, kv{"auto_lsp", fmt.Sprintf("%v", autoLSP)})
 	autoSummarize := !c.Options.DisableAutoSummarize
 	opts = append(opts, kv{"auto_summarize", fmt.Sprintf("%v", autoSummarize)})
+	opts = append(opts, kv{"algorithmic_compaction", fmt.Sprintf("%v", c.Options.AlgorithmicCompaction)})
 	if p := c.Options.GetAutoSummarizeThreshold(); p > 0 {
 		opts = append(opts, kv{"auto_summarize_threshold", fmt.Sprintf("%d%%", p)})
 	}

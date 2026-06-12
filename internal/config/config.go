@@ -515,6 +515,10 @@ type Options struct {
 	Debug                bool        `json:"debug,omitempty" jsonschema:"description=Enable debug logging,default=false"`
 	DebugLSP             bool        `json:"debug_lsp,omitempty" jsonschema:"description=Enable debug logging for LSP servers,default=false"`
 	DisableAutoSummarize bool        `json:"disable_auto_summarize,omitempty" jsonschema:"description=Disable automatic conversation summarization,default=false"`
+
+	// AlgorithmicCompaction summarizes from an extraction of the session.
+	AlgorithmicCompaction bool `json:"algorithmic_compaction,omitempty" jsonschema:"description=Write conversation summaries from a compact algorithmic extraction of the session instead of the full transcript\\, which is much cheaper on long sessions,default=false"`
+
 	// AutoSummarizeThreshold is the share of the context window, in
 	// percent, that may fill before the conversation is summarized. Unset
 	// keeps the built-in thresholds.

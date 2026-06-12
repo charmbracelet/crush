@@ -180,6 +180,7 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 				Cfg:                    c.cfg,
 				Prompts:                c.promptTexts,
 				DisableAutoSummarize:   c.cfg.Config().Options.DisableAutoSummarize,
+				CompactSummaries:       c.cfg.Config().Options.AlgorithmicCompaction,
 				AutoSummarizeThreshold: c.cfg.Config().Options.GetAutoSummarizeThreshold(),
 				Sessions:               c.sessions,
 				Messages:               c.messages,

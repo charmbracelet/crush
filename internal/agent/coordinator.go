@@ -47,6 +47,7 @@ import (
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/terminal"
@@ -229,6 +230,8 @@ type coordinator struct {
 	// settle one orphaned call.
 	settleMu sync.Mutex
 
+	cronStore *scheduler.Store
+
 	// Skills discovery results (session-start snapshot).
 	// skillsMgr holds the discovered skills and the physical skills roots
 	// pinned when the workspace loaded.
@@ -313,6 +316,11 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 	}
 	skillTracker := skillsMgr.NewTracker()
 
+	cronStore := scheduler.NewStore(filepath.Join(opts.Config.Config().Options.DataDirectory, "scheduled_tasks.json"))
+	if err := cronStore.Load(); err != nil {
+		slog.Error("Failed to load scheduled tasks", "error", err)
+	}
+
 	c := &coordinator{
 		cfg:             opts.Config,
 		sessions:        opts.Sessions,
@@ -338,6 +346,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		dispatched:      csync.NewMap[string, *dispatchedAgent](),
 		backgroundAfter: subAgentBackgroundAfter,
 		ledger:          opts.Ledger,
+		cronStore:       cronStore,
 	}
 	if c.runComplete != nil {
 		c.planComplete = &planRunCompletePublisher{
@@ -403,6 +412,10 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 
 	c.mainAgent = agent
 	c.mainAgentName = config.AgentCoder
+
+	cronScheduler := scheduler.NewScheduler(c.cronStore, c.fireScheduledTask)
+	go cronScheduler.Run(ctx)
+
 	return c, nil
 }
 
@@ -438,6 +451,40 @@ func (c *coordinator) SetMainAgent(agentName string) error {
 func (c *coordinator) MainAgent() string {
 	_, name := c.activeAgent()
 	return name
+}
+
+// scheduledTaskPromptMarker prefixes fired scheduled-task prompts so the
+// agent knows the turn was triggered by an automated firing rather than
+// by the user typing, matching Claude Code's scheduled-task marker.
+const scheduledTaskPromptMarker = "[SCHEDULED TASK - AUTOMATED FIRING OF A CONFIGURED PROMPT]"
+
+// fireScheduledTask runs a due scheduled task's prompt against its
+// session. The prompt is injected as a normal user turn so it respects
+// the session's busy queue: it fires between turns, never mid-response,
+// matching Claude Code's scheduler semantics.
+func (c *coordinator) fireScheduledTask(ctx context.Context, task scheduler.Task) error {
+	if _, err := c.sessions.Get(ctx, task.SessionID); err != nil {
+		// The session is gone (deleted or never persisted), so nothing
+		// this task fires can ever land. Drop the whole session's tasks,
+		// durable ones included: leaving them behind means the scheduler
+		// retries a dead session on every fire, forever.
+		c.cronStore.DropSession(task.SessionID)
+		return fmt.Errorf("session %s for scheduled task %s no longer exists", task.SessionID, task.ID)
+	}
+
+	prompt := scheduledTaskPrompt(task)
+	go func() {
+		if _, err := c.run(ctx, nil, nil, task.SessionID, prompt); err != nil {
+			slog.Error("Scheduled task run failed", "id", task.ID, "session_id", task.SessionID, "error", err)
+		}
+	}()
+	return nil
+}
+
+// scheduledTaskPrompt wraps a fired task's prompt with the marker that
+// distinguishes an automated firing from a user-typed turn.
+func scheduledTaskPrompt(task scheduler.Task) string {
+	return scheduledTaskPromptMarker + "\n\n" + task.Prompt
 }
 
 // Run implements Coordinator.
@@ -1241,6 +1288,9 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, model.ModelCfg.Model, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, jobs, c.toolProgress, c.cfg.Env),
 		tools.NewCrushInfoTool(c.cfg, c.mcp, c.lspManager, c.skillsMgr, c.skillTracker),
 		tools.NewCrushLogsTool(logFile),
+		tools.NewCronCreateTool(c.cronStore),
+		tools.NewCronListTool(c.cronStore),
+		tools.NewCronDeleteTool(c.cronStore),
 		tools.NewJobOutputTool(c.cfg.Config().Options.DataDirectory, jobs, c.toolProgress),
 		tools.NewJobKillTool(jobs),
 		tools.NewJobListTool(jobs),

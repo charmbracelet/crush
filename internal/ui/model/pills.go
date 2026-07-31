@@ -3,10 +3,12 @@ package model
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/keyhint"
@@ -29,6 +31,7 @@ type pillSection int
 const (
 	pillSectionTodos pillSection = iota
 	pillSectionQueue
+	pillSectionCron
 )
 
 // hasIncompleteTodos returns true if there are any non-completed todos.
@@ -169,6 +172,45 @@ func singleLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+// cronPill renders the scheduled-task count pill.
+func cronPill(tasks []scheduler.Task, t *styles.Styles) string {
+	if len(tasks) == 0 {
+		return ""
+	}
+	icon := t.Pills.QueueLabel.Render("⏰")
+	label := t.Pills.QueueLabel.Render(fmt.Sprintf("%d Scheduled", len(tasks)))
+	content := fmt.Sprintf("%s %s", icon, label)
+	return t.Pills.Focused.Render(content)
+}
+
+// cronList renders the expanded scheduled-task list.
+func cronList(tasks []scheduler.Task, t *styles.Styles) string {
+	if len(tasks) == 0 {
+		return ""
+	}
+
+	var lines []string
+	for _, task := range tasks {
+		nextRun := task.NextRunAt.Local().Format("15:04")
+		if task.NextRunAt.Local().Day() != time.Now().Local().Day() {
+			nextRun = task.NextRunAt.Local().Format("Jan 2 15:04")
+		}
+		prompt := task.Prompt
+		if ansi.StringWidth(prompt) > maxQueueDisplayLength {
+			prompt = ansi.Truncate(prompt, maxQueueDisplayLength-1, "…")
+		}
+		recurring := ""
+		if task.Recurring {
+			recurring = " ↻"
+		}
+		text := fmt.Sprintf("%s %s%s — %s", task.ID, nextRun, recurring, prompt)
+		prefix := t.Pills.QueueItemPrefix.Render() + " "
+		lines = append(lines, prefix+t.Pills.QueueItemText.Render(text))
+	}
+
+	return strings.Join(lines, "\n")
+}
+
 // pillsHeightReasonableTerminalHeight is the minimum terminal height at which
 // we auto-expand pills when there are incomplete todos.
 const pillsHeightReasonableTerminalHeight = 40
@@ -185,7 +227,7 @@ func (m *UI) autoExpandPillsIfReasonable() tea.Cmd {
 	if m.height < pillsHeightReasonableTerminalHeight {
 		return nil
 	}
-	hasPills := hasIncompleteTodos(m.session.Todos) || m.promptQueue.Shown() > 0
+	hasPills := hasIncompleteTodos(m.session.Todos) || m.promptQueue.Shown() > 0 || len(m.cronTasks) > 0
 	if !hasPills {
 		return nil
 	}
@@ -199,8 +241,10 @@ func (m *UI) autoExpandPillsIfReasonable() tea.Cmd {
 	m.pillsAutoExpanded = true
 	if hasIncompleteTodos(m.session.Todos) {
 		m.focusedPillSection = pillSectionTodos
-	} else {
+	} else if m.promptQueue.Shown() > 0 {
 		m.focusedPillSection = pillSectionQueue
+	} else {
+		m.focusedPillSection = pillSectionCron
 	}
 	m.updateLayoutAndSize()
 	if m.chat.Follow() {
@@ -214,7 +258,7 @@ func (m *UI) togglePillsExpanded() tea.Cmd {
 	if !m.hasSession() {
 		return nil
 	}
-	hasPills := hasIncompleteTodos(m.session.Todos) || m.promptQueue.Shown() > 0
+	hasPills := hasIncompleteTodos(m.session.Todos) || m.promptQueue.Shown() > 0 || len(m.cronTasks) > 0
 	if !hasPills {
 		return nil
 	}
@@ -222,8 +266,10 @@ func (m *UI) togglePillsExpanded() tea.Cmd {
 	if m.pillsExpanded {
 		if hasIncompleteTodos(m.session.Todos) {
 			m.focusedPillSection = pillSectionTodos
-		} else {
+		} else if m.promptQueue.Shown() > 0 {
 			m.focusedPillSection = pillSectionQueue
+		} else {
+			m.focusedPillSection = pillSectionCron
 		}
 	}
 	m.updateLayoutAndSize()
@@ -238,23 +284,39 @@ func (m *UI) togglePillsExpanded() tea.Cmd {
 	return nil
 }
 
-// switchPillSection changes focus between todo and queue sections.
+// switchPillSection changes focus between todo, queue, and cron sections.
 func (m *UI) switchPillSection(dir int) tea.Cmd {
 	if !m.pillsExpanded || !m.hasSession() {
 		return nil
 	}
 	hasIncompleteTodos := hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue.Shown() > 0
+	hasCron := len(m.cronTasks) > 0
 
-	if dir < 0 && m.focusedPillSection == pillSectionQueue && hasIncompleteTodos {
-		m.focusedPillSection = pillSectionTodos
-		m.updateLayoutAndSize()
+	// Build the ordered list of sections that have content.
+	var sections []pillSection
+	if hasIncompleteTodos {
+		sections = append(sections, pillSectionTodos)
+	}
+	if hasQueue {
+		sections = append(sections, pillSectionQueue)
+	}
+	if hasCron {
+		sections = append(sections, pillSectionCron)
+	}
+	if len(sections) < 2 {
 		return nil
 	}
-	if dir > 0 && m.focusedPillSection == pillSectionTodos && hasQueue {
-		m.focusedPillSection = pillSectionQueue
-		m.updateLayoutAndSize()
-		return nil
+
+	// Find the current section in the list and move by dir.
+	current := m.effectiveFocusedSection()
+	for i, s := range sections {
+		if s == current {
+			next := (i + dir + len(sections)) % len(sections)
+			m.focusedPillSection = sections[next]
+			m.updateLayoutAndSize()
+			return nil
+		}
 	}
 	return nil
 }
@@ -267,7 +329,18 @@ func (m *UI) switchPillSection(dir int) tea.Cmd {
 func (m *UI) effectiveFocusedSection() pillSection {
 	hasIncomplete := hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue.Shown() > 0
+	hasCron := len(m.cronTasks) > 0
 	switch m.focusedPillSection {
+	case pillSectionCron:
+		if hasCron {
+			return pillSectionCron
+		}
+		if hasIncomplete {
+			return pillSectionTodos
+		}
+		if hasQueue {
+			return pillSectionQueue
+		}
 	case pillSectionQueue:
 		if hasQueue {
 			return pillSectionQueue
@@ -275,12 +348,18 @@ func (m *UI) effectiveFocusedSection() pillSection {
 		if hasIncomplete {
 			return pillSectionTodos
 		}
+		if hasCron {
+			return pillSectionCron
+		}
 	default: // pillSectionTodos
 		if hasIncomplete {
 			return pillSectionTodos
 		}
 		if hasQueue {
 			return pillSectionQueue
+		}
+		if hasCron {
+			return pillSectionCron
 		}
 	}
 	return m.focusedPillSection
@@ -339,7 +418,8 @@ func (m *UI) pillsAreaHeight() int {
 	}
 	hasIncomplete := hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue.Shown() > 0
-	hasPills := hasIncomplete || hasQueue
+	hasCron := len(m.cronTasks) > 0
+	hasPills := hasIncomplete || hasQueue || hasCron
 	if !hasPills {
 		return 0
 	}
@@ -354,6 +434,10 @@ func (m *UI) pillsAreaHeight() int {
 		case pillSectionQueue:
 			if hasQueue {
 				pillsAreaHeight += m.promptQueue.Shown()
+			}
+		case pillSectionCron:
+			if hasCron {
+				pillsAreaHeight += len(m.cronTasks)
 			}
 		}
 		if m.pillsAttachmentGap() {
@@ -408,14 +492,16 @@ func (m *UI) renderPills() {
 
 	hasIncomplete := hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue.Shown() > 0
+	hasCron := len(m.cronTasks) > 0
 
-	if !hasIncomplete && !hasQueue {
+	if !hasIncomplete && !hasQueue && !hasCron {
 		return
 	}
 
 	effective := m.effectiveFocusedSection()
 	todosFocused := m.pillsExpanded && effective == pillSectionTodos
 	queueFocused := m.pillsExpanded && effective == pillSectionQueue
+	cronFocused := m.pillsExpanded && effective == pillSectionCron
 
 	inProgressIcon := t.Tool.TodoInProgressIcon.Render(styles.SpinnerIcon)
 	if m.todoIsSpinning {
@@ -444,6 +530,9 @@ func (m *UI) renderPills() {
 	if hasQueue {
 		pills = append(pills, queue)
 	}
+	if hasCron {
+		pills = append(pills, cronPill(m.cronTasks, t))
+	}
 
 	var expandedList string
 	if m.pillsExpanded {
@@ -456,6 +545,8 @@ func (m *UI) renderPills() {
 			if items := m.promptQueue.Items(); len(items) > 0 {
 				expandedList = queueList(items, t, contentWidth)
 			}
+		} else if cronFocused && hasCron {
+			expandedList = cronList(m.cronTasks, t)
 		}
 	}
 

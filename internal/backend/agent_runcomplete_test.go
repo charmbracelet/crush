@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -47,6 +48,7 @@ func (c *errorCoordinator) QueuedPrompts(string) int                          { 
 func (c *errorCoordinator) QueuedPromptsList(string) []string                 { return nil }
 func (c *errorCoordinator) ClearQueue(string)                                 {}
 func (c *errorCoordinator) AddNote(string, string)                            {}
+func (c *errorCoordinator) ListCronTasks(string) []scheduler.Task             { return nil }
 func (c *errorCoordinator) Summarize(context.Context, string, string) error   { return nil }
 func (c *errorCoordinator) RestoreSummarize(context.Context, string) error    { return nil }
 func (c *errorCoordinator) Model() agent.Model                                { return agent.Model{} }

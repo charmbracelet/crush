@@ -32,6 +32,7 @@ import (
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/server"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/shell"
@@ -488,6 +489,12 @@ func (w *ClientWorkspace) AgentSetMain(agentID string) error {
 	w.mu.Lock()
 	w.mainAgent = agentID
 	w.mu.Unlock()
+	return nil
+}
+
+// AgentListCronTasks returns nil in client/server mode: the cron store
+// lives server-side and there is no client API for it yet.
+func (w *ClientWorkspace) AgentListCronTasks(sessionID string) []scheduler.Task {
 	return nil
 }
 

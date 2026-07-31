@@ -154,6 +154,7 @@ type Coordinator interface {
 	SummarizePreview(context.Context, string, string) (compaction.Preview, error)
 	ConfirmSummarize(context.Context, string, compaction.Preview) error
 	DiscardSummarize(context.Context, string, string) error
+	ListCronTasks(sessionID string) []scheduler.Task
 	Model() Model
 	UpdateModels(ctx context.Context) error
 	// SetSessionModel pins a session's model from its next turn on.
@@ -1941,6 +1942,11 @@ func (c *coordinator) ClearQueue(sessionID string) {
 
 func (c *coordinator) AddNote(sessionID, text string) {
 	c.currentAgent().AddNote(sessionID, text)
+}
+
+// ListCronTasks returns the scheduled tasks belonging to sessionID.
+func (c *coordinator) ListCronTasks(sessionID string) []scheduler.Task {
+	return c.cronStore.List(sessionID)
 }
 
 func (c *coordinator) IsBusy() bool {

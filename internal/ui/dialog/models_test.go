@@ -13,6 +13,7 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/workspace"
@@ -24,6 +25,8 @@ type modelsTestWorkspace struct {
 	workspace.Workspace
 	cfg *config.Config
 }
+
+func (*modelsTestWorkspace) AgentListCronTasks(string) []scheduler.Task { return nil }
 
 func (w *modelsTestWorkspace) Config() *config.Config {
 	return w.cfg

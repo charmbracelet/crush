@@ -69,6 +69,7 @@ type Commands struct {
 	hasCheckpoint bool
 	// pendingPreview is a staged checkpoint awaiting the user's answer.
 	pendingPreview *compaction.Preview
+	hasCron        bool
 	selected       CommandType
 
 	spinner spinner.Model
@@ -89,9 +90,7 @@ type Commands struct {
 
 var _ Dialog = (*Commands)(nil)
 
-// NewCommands creates a new commands dialog. transparent is whether the
-// background color is currently off on screen.
-func NewCommands(com *common.Common, sessionID string, hasSession, hasTodos, hasQueue, transparent bool, customCommands []commands.CustomCommand, mcpPrompts []commands.MCPPrompt) (*Commands, error) {
+func NewCommands(com *common.Common, sessionID string, hasSession, hasTodos, hasQueue, hasCron, transparent bool, customCommands []commands.CustomCommand, mcpPrompts []commands.MCPPrompt) (*Commands, error) {
 	c := &Commands{
 		com:            com,
 		selected:       SystemCommands,
@@ -100,6 +99,7 @@ func NewCommands(com *common.Common, sessionID string, hasSession, hasTodos, has
 		hasTodos:       hasTodos,
 		hasQueue:       hasQueue,
 		transparent:    transparent,
+		hasCron:        hasCron,
 		customCommands: customCommands,
 		mcpPrompts:     mcpPrompts,
 	}
@@ -580,16 +580,20 @@ func (c *Commands) defaultCommands() []*CommandItem {
 		}))
 	}
 
-	if c.hasTodos || c.hasQueue {
-		var label string
-		switch {
-		case c.hasTodos && c.hasQueue:
-			label = "Toggle To-Dos/Queue"
-		case c.hasQueue:
-			label = "Toggle Queue"
-		default:
-			label = "Toggle To-Dos"
+	// ctrl+t expands every section that has content, so the label names all of
+	// them rather than just the first.
+	if c.hasTodos || c.hasQueue || c.hasCron {
+		var sections []string
+		if c.hasTodos {
+			sections = append(sections, "To-Dos")
 		}
+		if c.hasQueue {
+			sections = append(sections, "Queue")
+		}
+		if c.hasCron {
+			sections = append(sections, "Scheduled")
+		}
+		label := "Toggle " + strings.Join(sections, "/")
 		commands = append(commands, NewCommandItem(c.com.Styles, "toggle_pills", label, "ctrl+t", ActionTogglePills{}))
 	}
 

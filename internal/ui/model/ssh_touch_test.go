@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/sshaskpass"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/workspace"
@@ -14,6 +15,8 @@ type sshTouchWorkspace struct {
 	workspace.Workspace
 	responded *bool
 }
+
+func (sshTouchWorkspace) AgentListCronTasks(string) []scheduler.Task { return nil }
 
 func (w sshTouchWorkspace) SSHRespond(string, string) bool {
 	*w.responded = true

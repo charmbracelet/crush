@@ -5,6 +5,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/stretchr/testify/require"
 )
@@ -12,6 +13,8 @@ import (
 type historyWorkspace struct {
 	workspace.Workspace
 }
+
+func (historyWorkspace) AgentListCronTasks(string) []scheduler.Task { return nil }
 
 func (historyWorkspace) Config() *config.Config {
 	return &config.Config{}

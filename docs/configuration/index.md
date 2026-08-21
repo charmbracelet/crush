@@ -209,6 +209,70 @@ matches. Some builds report the version with a leading `v`, which
 Just like `crush.json`, `crushrc` is a trusted file. Guard it carefully and
 don't download random configs without reading them first.
 
+### Project config trust
+
+Crush can load project-level configuration files (`crush.json`, `crushrc`) from
+the repository you're working in. Because these files can define providers, MCP
+servers, hooks (arbitrary shell commands), and other settings that affect how
+Crush operates, Crush verifies trust before loading them.
+
+When Crush encounters a project config it has not seen before (or one that has
+changed since the last decision), it shows a **trust screen** asking whether
+you trust the file. Your answer is remembered as a SHA-256 hash of the file's
+contents:
+
+- **Trust**: the config loads silently on subsequent runs until it changes.
+- **Reject**: the config is excluded without asking again until it changes. A
+  modified config is treated as new and triggers the prompt once more.
+
+To revisit a previous decision, open the command palette (`ctrl+k`):
+
+- **Trust this config?** clears rejection decisions for the project configs
+  and asks the question again.
+- **Don't trust** clears trust decisions for the project configs and asks the
+  question again.
+
+Trust decisions are stored in `~/.local/share/crush/trusted_configs.json`.
+
+#### Disabling project configs entirely
+
+To prevent Crush from loading any project-level configs (useful for shared
+machines or untrusted repositories):
+
+<code-group>
+
+```bash title="crushrc"
+option trust-project-configs false
+```
+
+```json title="crush.json"
+{
+  "options": {
+    "trust_project_configs": false
+  }
+}
+```
+
+</code-group>
+
+#### Auto-trust all (dangerous)
+
+<callout type="warn">
+This option is extremely dangerous. It bypasses all trust verification and
+loads every project config without prompting. A malicious repository could use
+a `crushrc` to execute arbitrary shell commands on your machine. Only enable
+this in fully controlled environments where you trust every repository you
+open.
+</callout>
+
+```json title="crush.json"
+{
+  "options": {
+    "auto_trust_all": true
+  }
+}
+```
+
 ## Where config lives
 
 Crush looks for config in the following places, with lower numbers taking

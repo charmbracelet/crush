@@ -239,6 +239,12 @@ type (
 	ActionTerminalComplete struct {
 		Result TerminalResult
 	}
+	// ActionRetrustProjectConfigs is a message to clear rejection
+	// decisions for project configs and re-ask the trust question.
+	ActionRetrustProjectConfigs struct{}
+	// ActionUntrustProjectConfigs is a message to clear trust decisions
+	// for project configs and re-ask the trust question.
+	ActionUntrustProjectConfigs struct{}
 )
 
 // CompactInstructionsArg is the argument the compact dialog collects the

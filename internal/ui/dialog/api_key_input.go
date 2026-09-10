@@ -12,6 +12,7 @@ import (
 	"charm.land/tone"
 	"charm.land/x/nerdfont"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/keyring"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/ui/util"
@@ -46,6 +47,10 @@ type APIKeyInput struct {
 		Submit key.Binding
 	}
 	input textinput.Model
+
+	// keychainAvailable is probed once at dialog creation so the Draw
+	// path never waits on a keyring daemon.
+	keychainAvailable bool
 }
 
 var _ Dialog = (*APIKeyInput)(nil)
@@ -76,6 +81,7 @@ func NewAPIKeyInput(
 		key.WithKeys("enter", "ctrl+y"),
 		key.WithHelp("enter", "submit"),
 	)
+	m.keychainAvailable = keyring.Available()
 
 	return &m, nil
 }
@@ -148,14 +154,21 @@ func (m *APIKeyInput) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// The input is the first thing in the body; the note about where
 	// the key is saved gives way first on a short screen.
 	parts := authInputParts(t, m.input.View(), m.input.Cursor())
-	parts = append(parts,
-		authClipPart(textStyle.Width(contentWidth).Render("This will be written in your global configuration:")),
-		// Break the path at any character: it has no spaces to wrap at,
-		// and continuation lines must keep the padding.
-		authClipPart(textStyle.Width(contentWidth).Render(ansi.Hardwrap(config.GlobalConfigData(),
-			max(1, contentWidth-textStyle.GetHorizontalFrameSize()), true))),
-		authGapPart(),
-	)
+	if m.keychainAvailable {
+		parts = append(parts,
+			authClipPart(textStyle.Width(contentWidth).Render("This will be stored in your system keychain.")),
+			authClipPart(textStyle.Width(contentWidth).Render(fmt.Sprintf("Keychain service: %q", keyring.Service))),
+		)
+	} else {
+		parts = append(parts,
+			authClipPart(textStyle.Width(contentWidth).Render("This will be written in your global configuration:")),
+			// Break the path at any character: it has no spaces to wrap at,
+			// and continuation lines must keep the padding.
+			authClipPart(textStyle.Width(contentWidth).Render(ansi.Hardwrap(config.GlobalConfigData(),
+				max(1, contentWidth-textStyle.GetHorizontalFrameSize()), true))),
+		)
+	}
+	parts = append(parts, authGapPart())
 	help := renderDialogHelp(t, &m.help, m, contentWidth)
 	view, cur := authFrame(t, width, area.Dy(), m.dialogTitle(), parts, help, m.isOnboarding)
 	authDraw(scr, area, view, cur, m.isOnboarding)

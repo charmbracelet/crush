@@ -21,6 +21,7 @@ import (
 	"github.com/charmbracelet/crush/internal/discover"
 	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/crush/internal/fsext"
+	"github.com/charmbracelet/crush/internal/keyring"
 	"github.com/charmbracelet/crush/internal/lock"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/oauth/copilot"
@@ -729,7 +730,11 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 
 	switch v := apiKey.(type) {
 	case string:
-		if err := s.SetConfigField(scope, ProviderPath(providerID, "api_key"), v); err != nil {
+		ref, err := s.storeSecret(providerID, v)
+		if err != nil {
+			return err
+		}
+		if err := s.SetConfigField(scope, ProviderPath(providerID, "api_key"), ref); err != nil {
 			return fmt.Errorf("failed to save api key to config file: %w", err)
 		}
 		setKeyOrToken = func() {
@@ -778,7 +783,11 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 			ProviderPath(providerID, "oauth"): v,
 		}
 		if providerID != string(catwalk.InferenceProviderOpenAI) {
-			fields[ProviderPath(providerID, "api_key")] = v.AccessToken
+			accessTokenRef, err := s.storeSecret(providerID, v.AccessToken)
+			if err != nil {
+				return err
+			}
+			fields[ProviderPath(providerID, "api_key")] = accessTokenRef
 		}
 		if err := s.withRefreshLock(providerID, func() error {
 			return s.SetConfigFields(scope, fields)
@@ -1323,6 +1332,14 @@ func (s *ConfigStore) writeTokenFields(scope Scope, providerID string, token *oa
 			slog.Warn("Failed to save a refreshed login back for other sessions", "provider", providerID, "path", path, "error", err)
 		}
 	}
+	if providerID != string(catwalk.InferenceProviderOpenAI) {
+		// A keyring-held access token rotates in place, and the config
+		// file keeps only the reference; a token stored as plaintext
+		// stays plaintext. The login-back above keeps the plaintext
+		// token on purpose: the other sessions read it as a secret, not
+		// as a reference. See refreshedSecretValue.
+		fields[ProviderPath(providerID, "api_key")] = s.refreshedSecretValue(providerID, token.AccessToken)
+	}
 	if s.persistTokenFields != nil {
 		return s.persistTokenFields(scope, fields)
 	}
@@ -1340,6 +1357,45 @@ func tokenFields(providerID string, token *oauth.Token) map[string]any {
 		fields[ProviderPath(providerID, "api_key")] = token.AccessToken
 	}
 	return fields
+}
+
+// storeSecret persists a secret to the system keyring when one is
+// available and returns the config-file value to persist instead of the
+// secret itself: a keyring reference when the secret was stored, or the
+// secret itself when no usable keyring exists (headless Linux,
+// containers) or the backend refuses the write. The latter keeps the
+// historical plaintext behavior; saving the key must not fail just
+// because an optional convenience backend is broken.
+func (s *ConfigStore) storeSecret(providerID, secret string) (string, error) {
+	if !keyring.Available() {
+		return secret, nil
+	}
+	if err := keyring.Set(providerID, secret); err != nil {
+		slog.Warn("Failed to store API key in system keyring; falling back to config file", "provider", providerID, "error", err)
+		return secret, nil
+	}
+	return keyring.Ref(providerID), nil
+}
+
+// refreshedSecretValue returns the config-file value for a refreshed
+// OAuth access token. When the keyring already holds an entry for the
+// provider, the entry is updated in place and a reference is returned;
+// providers that store their access token in plaintext keep doing so.
+// On a keyring update failure the plaintext token is returned so the
+// rotated credential is still persisted (a stale keyring entry is
+// overwritten on the next successful update).
+func (s *ConfigStore) refreshedSecretValue(providerID, accessToken string) string {
+	if !keyring.Available() {
+		return accessToken
+	}
+	if _, err := keyring.Get(providerID); err != nil {
+		return accessToken
+	}
+	if err := keyring.Set(providerID, accessToken); err != nil {
+		slog.Warn("Failed to update API key in system keyring after token refresh", "provider", providerID, "error", err)
+		return accessToken
+	}
+	return keyring.Ref(providerID)
 }
 
 // WaitForTokenChange blocks until SignalAuthComplete is called for the
@@ -1861,13 +1917,6 @@ func (s *ConfigStore) ImportCopilot() (*oauth.Token, bool) {
 
 	if err := s.SetProviderAPIKey(ScopeGlobal, string(catwalk.InferenceProviderCopilot), token); err != nil {
 		return token, false
-	}
-
-	if err := s.SetConfigFields(ScopeGlobal, map[string]any{
-		"providers.copilot.api_key": token.AccessToken,
-		"providers.copilot.oauth":   token,
-	}); err != nil {
-		slog.Error("Unable to save GitHub Copilot token to disk", "error", err)
 	}
 
 	slog.Info("GitHub Copilot successfully imported")

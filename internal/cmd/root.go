@@ -399,7 +399,7 @@ func clientServerMode(cmd *cobra.Command) (bool, *config.ConfigStore, error) {
 		if !useClientServer(cmd) {
 			return false, nil, nil
 		}
-		cwd, err := ResolveCwd(cmd)
+		cwd, err := resolveClientCwd(cmd)
 		if err != nil {
 			return false, nil, err
 		}
@@ -649,7 +649,7 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 	channels, _ := cmd.Flags().GetStringSlice("channels")
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 
-	cwd, err := ResolveCwd(cmd)
+	cwd, err := resolveClientCwd(cmd)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1561,6 +1561,21 @@ func resolveFlagPaths(cmd *cobra.Command) error {
 		return f.Replace(values)
 	}
 	return nil
+}
+
+func resolveClientCwd(cmd *cobra.Command) (string, error) {
+	cwd, _ := cmd.Flags().GetString("cwd")
+	if cwd == "" {
+		var err error
+		if cwd, err = os.Getwd(); err != nil {
+			return "", fmt.Errorf("failed to get current working directory: %v", err)
+		}
+	}
+	abs, err := filepath.Abs(cwd)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve working directory: %v", err)
+	}
+	return abs, nil
 }
 
 func createDotCrushDir(dir string) error {

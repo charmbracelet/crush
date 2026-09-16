@@ -533,7 +533,22 @@ func (c *coordinator) runReport(ctx context.Context, sessionID string, report me
 	return c.run(ctx, nil, &report, sessionID, report.PromptText())
 }
 
-func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *message.SubAgentReport, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
+func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *message.SubAgentReport, sessionID string, prompt string, attachments ...message.Attachment) (result *fantasy.AgentResult, retErr error) {
+	if c.goalRuntime != nil {
+		c.goalRuntime.BeginTurn(sessionID)
+	}
+	defer func() {
+		failure := recover()
+		if failure != nil {
+			retErr = fmt.Errorf("agent panicked: %v", failure)
+		}
+		if c.goalRuntime != nil {
+			c.goalRuntime.AfterTurn(ctx, sessionID, result, retErr)
+		}
+		if failure != nil {
+			panic(failure)
+		}
+	}()
 	if err := c.readyWg.Wait(); err != nil {
 		return nil, err
 	}
@@ -646,14 +661,6 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	logTurnSkillUsage(sessionID, prompt, c.skillsMgr.ActiveSkills(), c.skillTracker, beforeLoaded)
 
 	c.askToSignInAgain(originalErr, model)
-	if originalErr == nil {
-		go func() {
-			c.goalRuntime.OnTurnFinished(context.Background(), sessionID)
-		}()
-	} else {
-		slog.Warn("Goal continuation skipped due to agent error; use /goal resume to continue", "session_id", sessionID, "error", originalErr)
-	}
-
 	return result, originalErr
 }
 
@@ -1975,6 +1982,11 @@ func (c *coordinator) BeginAccepted(sessionID string) *AcceptedRun {
 }
 
 func (c *coordinator) Cancel(sessionID string) {
+	if c.goalRuntime != nil {
+		if _, err := c.goalRuntime.Pause(context.Background(), sessionID); err != nil {
+			slog.Error("Failed to pause goal during cancellation", "session_id", sessionID, "error", err)
+		}
+	}
 	// Detached subagents outlive the turn that started them, so cancelling
 	// the parent's turn leaves them running; they report back when they
 	// finish, like a background job. Cancelling a subagent's own session
@@ -2018,6 +2030,9 @@ func (c *coordinator) StopSession(ctx context.Context, sessionID string) error {
 // left to read a report, and the next run on each parent session reports
 // them as interrupted instead.
 func (c *coordinator) CancelAll() {
+	if c.goalRuntime != nil {
+		c.goalRuntime.Stop(context.Background())
+	}
 	c.currentAgent().CancelAll()
 	c.stopAllDispatched(stopForShutdown, 5*time.Second)
 	c.stopBackgroundRefreshes(backgroundRefreshShutdownWait)

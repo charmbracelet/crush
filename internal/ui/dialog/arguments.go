@@ -245,8 +245,6 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 					action.Args = args
 					action.Instructions = args[CompactInstructionsArg]
 					return action
-				case ActionSetGoal:
-					action.Args = args
 					return action
 				}
 			}

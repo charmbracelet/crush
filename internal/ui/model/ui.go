@@ -153,6 +153,7 @@ type uiInputMode uint8
 const (
 	uiInputModeCode uiInputMode = iota
 	uiInputModePlan
+	uiInputModeGoal
 )
 
 type openEditorMsg struct {
@@ -1242,15 +1243,13 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.forceCompactMode {
 			m.isCompact = true
 		}
-		// Plan mode is scoped to the session it was enabled in: switching
-		// to another session falls back to code mode and drops any pending
-		// plan handoff. (Loading the session that was just created for the
-		// first plan-mode prompt is not a switch; the IDs match then.)
+		// Leave the previous session's plan or goal mode before restoring
+		// this session's goal. Loading a newly created session is not a
+		// switch because the IDs already match.
+		var resetMode tea.Cmd
 		if m.session == nil || m.session.ID != msg.session.ID {
 			cmds = append(cmds, m.abandonPendingPreview())
-			if cmd := m.resetPlanModeState(); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
+			resetMode = m.resetPlanModeState()
 			m.turnOutcome = ""
 		}
 		m.setState(uiChat, m.focus)
@@ -1259,20 +1258,14 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sidebarOffset = 0
 		m.currentGoal = nil
 		m.sessionFiles = msg.files
-		cmds = append(cmds, func() tea.Msg {
-			g, err := m.com.Workspace.GoalGet(context.Background(), m.session.ID)
+		sessionID := msg.session.ID
+		cmds = append(cmds, tea.Sequence(resetMode, func() tea.Msg {
+			g, err := m.com.Workspace.GoalGet(context.Background(), sessionID)
 			if err != nil || g == nil {
 				return nil
 			}
-			if g.Status == goal.GoalActive {
-				_ = m.com.Workspace.GoalStart(context.Background(), m.session.ID)
-			}
-			return pubsub.Event[goal.Goal]{
-				Type:    pubsub.UpdatedEvent,
-				Payload: *g,
-			}
-		})
-
+			return loadedGoalMsg{goal: g}
+		}))
 		// The interactive terminal belongs to the chat session it was opened
 		// in: switching sessions hides it (the process keeps running), and
 		// returning to that session brings the panel back.
@@ -1339,6 +1332,23 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.startLSPs(newSessionFilePaths(m.sessionFiles, msg.sessionFiles)))
 		m.sessionFiles = msg.sessionFiles
 
+	case loadedGoalMsg:
+		cmds = append(cmds, m.applyLoadedGoal(msg)...)
+		m.updateLayoutAndSize()
+	case goalSessionCreatedMsg:
+		if msg.err != nil {
+			m.modeSwitching = false
+			cmds = append(cmds, util.ReportError(msg.err))
+			break
+		}
+		m.session = &msg.session
+		if m.forceCompactMode {
+			m.isCompact = true
+		}
+		m.setState(uiChat, m.focus)
+		cmds = append(cmds, tea.Sequence(m.reportCurrentSession(msg.session.ID), m.createGoal(msg.session.ID, msg.objective)))
+	case goalCreatedMsg:
+		cmds = append(cmds, m.applyGoalCreated(msg)...)
 	case modeSwitchedMsg:
 		m.modeSwitching = false
 		cmds = append(cmds, m.applyModeSwitch(msg)...)
@@ -1434,6 +1444,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					cmds = append(cmds, m.todoSpinner.Tick)
 				}
 			}
+			m.randomizePlaceholders()
 			m.updateLayoutAndSize()
 		}
 	case pubsub.Event[session.Session]:
@@ -2162,10 +2173,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.textarea.Placeholder = m.workingPlaceholder
 		} else if m.mode == uiInputModePlan {
 			m.textarea.Placeholder = "Let's plan"
+		} else if m.mode == uiInputModeGoal {
+			m.textarea.Placeholder = "Go autonomous"
 		} else {
 			m.textarea.Placeholder = m.readyPlaceholder
 		}
-		if m.summarizingNote == "" && !m.bangMode && m.mode != uiInputModePlan {
+		if m.summarizingNote == "" && !m.bangMode && m.mode != uiInputModeGoal && m.mode != uiInputModePlan {
 			switch m.permModeCached() {
 			case permission.PermissionModeYolo:
 				m.textarea.Placeholder = "Go crazy"
@@ -3380,102 +3393,16 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			break
 		}
 		cmds = append(cmds, m.runMCPPrompt(msg.ClientID, msg.PromptID, msg.Args))
-	case dialog.ActionSetGoal:
-		if msg.Args == nil {
-			m.dialog.CloseFrontDialog()
-			m.dialog.OpenDialog(dialog.NewGoalInput(m.com, msg))
-			break
-		}
-		objective := strings.TrimSpace(msg.Args["objective"])
-		if objective == "" {
-			cmds = append(cmds, util.ReportWarn("Please provide an objective for the goal."))
-			break
-		}
-		if !m.com.Workspace.AgentIsReady() {
-			cmds = append(cmds, util.ReportError(fmt.Errorf("coder agent is not initialized")))
-			break
-		}
-		// Mirror sendMessage: create session synchronously so UI can subscribe
-		// to its events before the goal runtime starts publishing messages.
-		if !m.hasSession() {
-			newSession, err := m.com.Workspace.CreateSession(context.Background(), "New Session")
-			if err != nil {
-				cmds = append(cmds, util.ReportError(err))
-				break
-			}
-			if m.forceCompactMode {
-				m.isCompact = true
-			}
-			m.session = &newSession
-			cmds = append(cmds, m.loadSession(newSession.ID))
-			m.setState(uiChat, m.focus)
-		}
-		sessionID := m.session.ID
-		cmds = append(cmds, func() tea.Msg {
-			g, err := m.com.Workspace.GoalSet(context.Background(), sessionID, objective)
-			if err != nil {
-				return util.ReportError(err)()
-			}
-			return pubsub.Event[goal.Goal]{
-				Type:    pubsub.UpdatedEvent,
-				Payload: *g,
-			}
-		})
-		m.dialog.CloseFrontDialog()
 	case dialog.ActionGoalClear:
-		cmds = append(cmds, func() tea.Msg {
-			if !m.hasSession() {
-				return nil
-			}
-			g, err := m.com.Workspace.GoalClear(context.Background(), m.session.ID)
-			if err != nil {
-				return util.ReportError(err)()
-			}
-			if g == nil {
-				return util.NewInfoMsg("No active goal to clear.")
-			}
-			return pubsub.Event[goal.Goal]{
-				Type:    pubsub.DeletedEvent,
-				Payload: *g,
-			}
-		})
 		m.dialog.CloseFrontDialog()
+		cmds = append(cmds, m.clearGoal())
 	case dialog.ActionGoalPause:
-		cmds = append(cmds, func() tea.Msg {
-			if !m.hasSession() {
-				return util.NewInfoMsg("No active session.")
-			}
-			g, err := m.com.Workspace.GoalPause(context.Background(), m.session.ID)
-			if err != nil {
-				return util.ReportError(err)()
-			}
-			if g == nil {
-				return util.NewInfoMsg("No active goal to pause.")
-			}
-			return pubsub.Event[goal.Goal]{
-				Type:    pubsub.UpdatedEvent,
-				Payload: *g,
-			}
-		})
 		m.dialog.CloseFrontDialog()
+		cmds = append(cmds, m.pauseGoal())
 	case dialog.ActionGoalResume:
-		cmds = append(cmds, func() tea.Msg {
-			if !m.hasSession() {
-				return util.NewInfoMsg("No active session.")
-			}
-			g, err := m.com.Workspace.GoalResume(context.Background(), m.session.ID)
-			if err != nil {
-				return util.ReportError(err)()
-			}
-			if g == nil {
-				return util.NewInfoMsg("No active goal to resume.")
-			}
-			return pubsub.Event[goal.Goal]{
-				Type:    pubsub.UpdatedEvent,
-				Payload: *g,
-			}
-		})
 		m.dialog.CloseFrontDialog()
+		cmds = append(cmds, m.resumeGoal())
+
 	default:
 		cmds = append(cmds, util.CmdHandler(msg))
 	}
@@ -3962,6 +3889,15 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			}
 			cmds = append(cmds, tea.Suspend)
 			return true
+		case key.Matches(msg, m.keyMap.GoalPause):
+			cmds = append(cmds, m.pauseGoal())
+			return true
+		case key.Matches(msg, m.keyMap.GoalClear):
+			cmds = append(cmds, m.clearGoal())
+			return true
+		case key.Matches(msg, m.keyMap.GoalResume):
+			cmds = append(cmds, m.resumeGoal())
+			return true
 		case key.Matches(msg, m.keyMap.ToggleYolo):
 			if m.mode == uiInputModePlan {
 				// YOLO has no meaning while planning; activating it
@@ -4016,6 +3952,12 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	// Route all messages to dialog if one is open.
 	if m.dialog.HasDialogs() {
 		return m.handleDialogMsg(msg)
+	}
+
+	// Goal controls remain available while an inline question is focused.
+	if key.Matches(msg, m.keyMap.GoalPause, m.keyMap.GoalClear, m.keyMap.GoalResume) {
+		handleGlobalKeys(msg)
+		return tea.Batch(cmds...)
 	}
 
 	// Tab always toggles focus between editor and chat, even when
@@ -4143,6 +4085,11 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 						cmds = append(cmds, cmd)
 					}
 					break
+				}
+
+				// Goal creation preserves the editor until the backend accepts it.
+				if !m.bangMode && m.mode == uiInputModeGoal && m.needsGoalObjective() && !strings.HasPrefix(strings.TrimSpace(value), "/goal") && strings.TrimSpace(value) != "exit" && strings.TrimSpace(value) != "quit" {
+					return m.submitGoal(value)
 				}
 
 				// Otherwise, send the message
@@ -4833,6 +4780,15 @@ func (m *UI) ShortHelp() []key.Binding {
 
 	var binds []key.Binding
 	k := &m.keyMap
+	if m.currentGoal != nil {
+		if m.currentGoal.Status == goal.GoalActive {
+			binds = append(binds, k.GoalPause)
+		}
+		if m.currentGoal.Status == goal.GoalPaused {
+			binds = append(binds, k.GoalResume)
+		}
+		binds = append(binds, k.GoalClear)
+	}
 
 	// While the interactive terminal holds focus, its controls are the only
 	// ones that matter.
@@ -4988,6 +4944,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 
 	var binds [][]key.Binding
 	k := &m.keyMap
+	if m.mode == uiInputModeGoal || m.currentGoal != nil {
+		binds = append(binds, []key.Binding{k.GoalPause, k.GoalResume, k.GoalClear})
+	}
 	help := k.Help
 	help.SetHelp("ctrl+g", "less")
 	hasAttachments := len(m.attachments.List()) > 0
@@ -5862,6 +5821,10 @@ func (m *UI) setEditorPrompt(mode permission.PermissionMode) {
 		m.textarea.SetPromptFunc(4, m.planPromptFunc)
 		return
 	}
+	if m.mode == uiInputModeGoal {
+		m.textarea.SetPromptFunc(4, m.goalPromptFunc)
+		return
+	}
 	switch mode {
 	case permission.PermissionModeSysadmin:
 		m.textarea.SetPromptFunc(4, m.sysadminPromptFunc)
@@ -5903,6 +5866,21 @@ func (m *UI) planPromptFunc(info textarea.PromptInfo) string {
 	return t.Editor.PromptPlanDotsBlurred.Render()
 }
 
+// goalPromptFunc marks goal mode with a target beside the editor.
+func (m *UI) goalPromptFunc(info textarea.PromptInfo) string {
+	t := m.com.Styles
+	if info.LineNumber == 0 {
+		if info.Focused {
+			return t.Editor.PromptGoalIconFocused.Render()
+		}
+		return t.Editor.PromptGoalIconBlurred.Render()
+	}
+	if info.Focused {
+		return t.Editor.PromptGoalDotsFocused.Render()
+	}
+	return t.Editor.PromptGoalDotsBlurred.Render()
+}
+
 // yoloPromptFunc returns the yolo mode editor prompt style with warning icon
 // and colored dots.
 func (m *UI) yoloPromptFunc(info textarea.PromptInfo) string {
@@ -5936,43 +5914,39 @@ func (m *UI) bangPromptFunc(info textarea.PromptInfo) string {
 	return t.Editor.PromptBangDotsBlurred.Render()
 }
 
-// toggleInputMode advances the Shift+Tab cycle (code -> plan -> YOLO -> code),
+// toggleInputMode advances the Shift+Tab cycle (code -> plan -> YOLO -> goal -> code),
 // reading the position off the current state. Sysadmin is palette-only.
 func (m *UI) toggleInputMode() tea.Cmd {
-	if m.isAgentBusy() || m.modeSwitching {
-		return util.ReportWarn("Agent is busy, please wait before switching input mode...")
+	switch {
+	case m.mode == uiInputModeGoal:
+		return m.switchInputMode(uiInputModeCode, false)
+	case m.mode == uiInputModePlan:
+		return m.switchInputMode(uiInputModeCode, true)
+	case m.permModeCached() == permission.PermissionModeSysadmin:
+		return m.switchInputMode(uiInputModeCode, false)
+	case m.yoloActive():
+		return m.switchInputMode(uiInputModeGoal, true)
+	default:
+		return m.switchInputMode(uiInputModePlan, false)
 	}
-	if m.mode == uiInputModePlan {
-		// Second step: plan -> YOLO coding. A permissive mode carried into
-		// plan keeps its rung rather than being knocked down to plain YOLO.
-		if !m.yoloActive() {
-			m.setYolo(true)
-		}
-		return m.setInputMode(uiInputModeCode)
-	}
-	if m.yoloActive() {
-		// Third step: YOLO, or a palette-chosen sysadmin, back to code.
-		m.setYolo(false)
-		return util.CmdHandler(util.InfoMsg{Type: util.InfoTypeCode, Msg: codeModeBannerMsg})
-	}
-	return m.setInputMode(uiInputModePlan)
 }
 
-// switchPlanToYolo handles activating YOLO while in plan mode: YOLO is a
-// coding concern, so instead of a "plan + yolo" state the UI switches
-// straight to the coder with YOLO enabled. Activation is idempotent — YOLO
-// carried into plan mode stays on, and the user ends up in full YOLO mode
-// either way.
+func (m *UI) toggleYoloInputMode() tea.Cmd {
+	if m.mode == uiInputModeGoal || (m.mode == uiInputModeCode && m.yoloActive()) {
+		return m.switchInputMode(uiInputModeCode, false)
+	}
+	return m.switchPlanToYolo()
+}
+
 func (m *UI) switchPlanToYolo() tea.Cmd {
+	return m.switchInputMode(uiInputModeCode, true)
+}
+
+func (m *UI) switchInputMode(target uiInputMode, yolo bool) tea.Cmd {
 	if m.isAgentBusy() || m.modeSwitching {
 		return util.ReportWarn("Agent is busy, please wait before switching input mode...")
 	}
-	// Idempotent by design: a sysadmin session carried into plan mode keeps
-	// its mode rather than being knocked down to plain YOLO.
-	if !m.yoloActive() {
-		m.setYolo(true)
-	}
-	return m.setInputMode(uiInputModeCode)
+	return m.setInputModeWithPermissions(target, yolo)
 }
 
 // Mode banner copy shown in the status bar after switching modes.
@@ -5986,6 +5960,8 @@ const (
 // modeBanner announces the mode the UI just landed in.
 func modeBanner(mode uiInputMode, perm permission.PermissionMode) tea.Cmd {
 	switch {
+	case mode == uiInputModeGoal:
+		return util.CmdHandler(util.InfoMsg{Type: util.InfoTypeGoal, Msg: "Work toward an objective."})
 	case mode == uiInputModePlan:
 		return util.CmdHandler(util.InfoMsg{Type: util.InfoTypePlan, Msg: planModeBannerMsg})
 	case perm == permission.PermissionModeSysadmin:
@@ -5998,35 +5974,85 @@ func modeBanner(mode uiInputMode, perm permission.PermissionMode) tea.Cmd {
 }
 
 func (m *UI) setInputMode(target uiInputMode) tea.Cmd {
-	agentID := config.AgentPlan
-	if target == uiInputModeCode {
-		agentID = config.AgentCoder
-	}
+	return m.setInputModeWithPermissions(target, target == uiInputModeGoal || (m.mode != uiInputModeGoal && m.yoloActive()))
+}
 
-	// The permission mode is orthogonal to the input mode, so report it
-	// alongside the mode instead of treating a YOLO-enabled coder as plain
-	// "code".
+func (m *UI) setInputModeWithPermissions(target uiInputMode, yolo bool) tea.Cmd {
+	return m.setInputModeWithGoalResume(target, yolo, true)
+}
+
+func (m *UI) setInputModeWithGoalResume(target uiInputMode, yolo, resume bool) tea.Cmd {
+	previous := m.mode
+	previousPerm := m.permModeCached()
 	perm := permission.PermissionModeNormal
-	if target == uiInputModeCode {
-		perm = m.permModeCached()
+	if yolo {
+		perm = permission.PermissionModeYolo
+		if previousPerm == permission.PermissionModeSysadmin && target != uiInputModeGoal {
+			perm = previousPerm
+		}
 	}
-
-	// The agent switch is an HTTP round-trip in client/server mode, so it
-	// runs off the update loop together with the model update. The mode and
-	// editor prompt only change once the switch succeeds (applyModeSwitch),
-	// so a failed switch never leaves the editor claiming a mode the
-	// server's active agent does not match.
+	agentID := config.AgentCoder
+	previousAgent := config.AgentCoder
+	if target == uiInputModePlan {
+		agentID = config.AgentPlan
+	}
+	if previous == uiInputModePlan {
+		previousAgent = config.AgentPlan
+	}
+	sessionID := ""
+	if m.hasSession() {
+		sessionID = m.session.ID
+	}
 	m.modeSwitching = true
 	return func() tea.Msg {
-		err := m.com.Workspace.AgentSetMain(agentID)
+		ctx := context.Background()
+		result := modeSwitchedMsg{mode: target, perm: perm}
+		if previous == uiInputModeGoal && target != uiInputModeGoal && sessionID != "" {
+			g, err := m.com.Workspace.GoalGet(ctx, sessionID)
+			if err == nil && g != nil && g.Status == goal.GoalActive {
+				_, err = m.com.Workspace.GoalPause(ctx, sessionID)
+			}
+			if err != nil {
+				result.mode, result.perm, result.err = previous, previousPerm, err
+				return result
+			}
+		}
+		var err error
+		if agentID != previousAgent {
+			err = m.com.Workspace.AgentSetMain(agentID)
+			if err == nil {
+				err = m.com.Workspace.UpdateAgentModel(ctx)
+			}
+		}
 		if err == nil {
-			err = m.com.Workspace.UpdateAgentModel(context.Background())
+			m.com.Workspace.PermissionSetMode(perm)
+			if target == uiInputModeGoal && sessionID != "" {
+				var g *goal.Goal
+				g, err = m.com.Workspace.GoalGet(ctx, sessionID)
+				if err == nil && g != nil {
+					switch g.Status {
+					case goal.GoalPaused:
+						if resume {
+							_, err = m.com.Workspace.GoalResume(ctx, sessionID)
+						}
+					case goal.GoalActive:
+						err = m.com.Workspace.GoalStart(ctx, sessionID)
+					}
+				}
+			}
 		}
-		return modeSwitchedMsg{
-			mode: target,
-			perm: perm,
-			err:  err,
+		if err != nil {
+			m.com.Workspace.PermissionSetMode(previousPerm)
+			var rollbackErr error
+			if agentID != previousAgent {
+				rollbackErr = m.com.Workspace.AgentSetMain(previousAgent)
+				if rollbackErr == nil {
+					rollbackErr = m.com.Workspace.UpdateAgentModel(ctx)
+				}
+			}
+			result.mode, result.perm, result.err = previous, previousPerm, errors.Join(err, rollbackErr)
 		}
+		return result
 	}
 }
 
@@ -6037,7 +6063,9 @@ func (m *UI) applyModeSwitch(msg modeSwitchedMsg) []tea.Cmd {
 	if msg.err != nil {
 		return []tea.Cmd{util.ReportError(msg.err)}
 	}
+	m.permModeCache.set(msg.perm)
 	m.mode = msg.mode
+	m.randomizePlaceholders()
 	m.modeAdopted = false
 	// Supersede any in-flight busy probe: it may have read the agent from
 	// before this switch, and followMainAgent would then switch back.
@@ -6072,6 +6100,9 @@ func (m *UI) followMainAgent(agent string) bool {
 	mode := m.mode
 	switch agent {
 	case config.AgentCoder:
+		if m.mode == uiInputModeGoal {
+			return false
+		}
 		mode = uiInputModeCode
 	case config.AgentPlan:
 		mode = uiInputModePlan
@@ -6381,6 +6412,9 @@ var workingPlaceholders = [...]string{
 func (m *UI) randomizePlaceholders() {
 	m.workingPlaceholder = workingPlaceholders[rand.Intn(len(workingPlaceholders))]
 	m.readyPlaceholder = readyPlaceholders[rand.Intn(len(readyPlaceholders))]
+	if m.mode == uiInputModeGoal && m.needsGoalObjective() {
+		m.readyPlaceholder = "Describe the goal to work toward..."
+	}
 }
 
 // renderEditorView renders the editor view with attachments if any.
@@ -6727,9 +6761,6 @@ func cancelTimerCmd() tea.Cmd {
 	})
 }
 
-// cancelAgent handles the cancel key press. The first press sets isCanceling to true
-// and starts a timer. The second press (before the timer expires) actually
-// cancels the agent.
 func (m *UI) handleSlashGoal(value string) tea.Cmd {
 	if !strings.HasPrefix(value, "/goal") {
 		return nil
@@ -6759,27 +6790,18 @@ func (m *UI) handleSlashGoal(value string) tea.Cmd {
 	subcommand := parts[1]
 	switch subcommand {
 	case "clear":
-		return func() tea.Msg {
-			if !m.hasSession() {
-				return util.ReportWarn("Start a session first.")
-			}
-			g, err := m.com.Workspace.GoalClear(context.Background(), m.session.ID)
-			if err != nil {
-				return util.ReportError(err)()
-			}
-			if g == nil {
-				return nil
-			}
-			return pubsub.Event[goal.Goal]{
-				Type:    pubsub.DeletedEvent,
-				Payload: *g,
-			}
-		}
+		return m.clearGoal()
+	case "pause":
+		return m.pauseGoal()
+	case "resume":
+		return m.resumeGoal()
 	default:
-		return util.ReportWarn("Use the command palette (set_goal) to set a goal objective.")
+		return util.ReportWarn("Switch to Goal with Shift+Tab and enter an objective in the message field.")
 	}
 }
 
+// cancelAgent arms cancellation on the first Escape, then pauses the goal and
+// cancels the agent on the second press before the timer expires.
 func (m *UI) cancelAgent() tea.Cmd {
 	if !m.hasSession() {
 		return nil
@@ -6960,12 +6982,7 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 	hasTodos := hasSession && hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue.Shown() > 0
 
-	var goalStatus goal.GoalStatus
-	if m.currentGoal != nil {
-		goalStatus = m.currentGoal.Status
-	}
-
-	commands, err := dialog.NewCommands(m.com, sessionID, hasSession, hasTodos, hasQueue, m.isTransparent, goalStatus, m.customCommands, m.mcpPrompts)
+	commands, err := dialog.NewCommands(m.com, sessionID, hasSession, hasTodos, hasQueue, m.isTransparent, m.customCommands, m.mcpPrompts)
 	if err != nil {
 		return util.ReportError(err)
 	}
@@ -7780,7 +7797,7 @@ func (m *UI) openPlanHandoff() {
 		}
 		m.setPlanReadyPending("")
 		sessionID := m.session.ID
-		cmd := m.setInputMode(uiInputModeCode)
+		cmd := m.setInputModeWithPermissions(uiInputModeCode, yolo)
 		return func() tea.Msg {
 			result := cmd()
 			if switched, ok := result.(modeSwitchedMsg); ok {
@@ -7951,6 +7968,9 @@ func (m *UI) handleAWSSSOAuthResult(errMsg string) tea.Cmd {
 func (m *UI) newSession() tea.Cmd {
 	if !m.hasSession() {
 		return nil
+	}
+	if m.modeSwitching {
+		return util.ReportWarn("Please wait for the input mode to finish switching...")
 	}
 
 	previewCmd := m.abandonPendingPreview()

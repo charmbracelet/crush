@@ -20,6 +20,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/goal"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -380,6 +381,12 @@ type testWorkspace struct {
 	localFiles        bool
 	runPrompts        []string
 	permMode          permission.PermissionMode
+	goal              *goal.Goal
+	goalErr           error
+	goalSetCalls      int
+	goalStartCalls    int
+	goalResumeCalls   int
+	goalPauseCalls    int
 	runHidden         []bool
 	compactCalls      []bool
 
@@ -494,6 +501,7 @@ func TestToggleInputMode(t *testing.T) {
 	}{
 		{uiInputModePlan, permission.PermissionModeNormal, 1},
 		{uiInputModeCode, permission.PermissionModeYolo, 2},
+		{uiInputModeGoal, permission.PermissionModeYolo, 2},
 		{uiInputModeCode, permission.PermissionModeNormal, 2},
 		{uiInputModePlan, permission.PermissionModeNormal, 3},
 	} {
@@ -1151,6 +1159,7 @@ func TestPlanHandoffExplicitPermissionMode(t *testing.T) {
 		require.Equal(t, yolo, ws.permMode != permission.PermissionModeNormal)
 		require.Empty(t, ws.runPrompts, "wait for the coder model to finish switching")
 		switched := cmd().(modeSwitchedMsg)
+		require.Equal(t, yolo, ws.yolo)
 		require.NoError(t, switched.err)
 		require.Equal(t, "sess-1", switched.continueSessionID)
 	}

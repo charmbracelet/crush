@@ -19,7 +19,7 @@ type Querier interface {
 	CreateMessage(ctx context.Context, arg CreateMessageParams) (Message, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error)
 	DeleteFile(ctx context.Context, id string) error
-	DeleteGoal(ctx context.Context, sessionID string) error
+	DeleteGoal(ctx context.Context, arg DeleteGoalParams) (int64, error)
 	DeleteLedgerEntry(ctx context.Context, id string) error
 	DeleteMCPDisabledServer(ctx context.Context, name string) error
 	DeleteMCPEnabledServer(ctx context.Context, name string) error

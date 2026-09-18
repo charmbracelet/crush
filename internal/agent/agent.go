@@ -132,6 +132,13 @@ type SessionAgentCall struct {
 	// (in-process / local callers like AppWorkspace), behavior is
 	// unchanged and no accept tracking applies.
 	Accepted *AcceptedRun
+	// IdleOnly makes Run start the call only on an idle session. When the
+	// session already has work (an active or dispatched run, or queued
+	// prompts), Run returns a nil result and error without running or
+	// queueing the call. Goal continuations use it: queued, a continuation
+	// would run under another turn's context and after prompts the user
+	// sent later.
+	IdleOnly bool
 	// acceptSeq carries the accept sequence of the handle that produced
 	// this call after it has been enqueued and its Accepted handle
 	// stripped. The queue-drain paths compare it against a session's

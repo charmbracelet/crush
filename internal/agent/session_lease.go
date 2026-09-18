@@ -56,6 +56,8 @@ func (a *sessionAgent) admit(ctx context.Context, call SessionAgentCall) (*sessi
 	switch {
 	case call.Accepted != nil && (a.canceledBySeq(call.SessionID, call.Accepted.seq) || a.canceledForClient(call)):
 		canceled = true
+	case call.IdleOnly && (a.HasPendingWork(call.SessionID) || a.QueuedPrompts(call.SessionID) > 0):
+		// Drop a continuation instead of queuing it behind another turn.
 	case a.HasActiveTurn(call.SessionID):
 		a.enqueueCall(call)
 	case call.QueueOnly:

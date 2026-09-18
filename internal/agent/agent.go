@@ -1128,8 +1128,8 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			)
 
 			// Propagate goal ID if present in the caller context.
-			if goalID, ok := ctx.Value(goal.GoalIDContextKey).(string); ok {
-				callContext = context.WithValue(callContext, goal.GoalIDContextKey, goalID)
+			if goalID, ok := goal.ContinuationOf(ctx); ok {
+				callContext = goal.WithContinuation(callContext, goalID)
 			}
 
 			sessionLock.Lock()

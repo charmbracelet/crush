@@ -81,6 +81,7 @@ type Querier interface {
 	// keeps SQLite on the session index; see GetLastAssistantMessageBySession.
 	ListUserMessagesBySession(ctx context.Context, sessionID string) ([]Message, error)
 	MaxLedgerSeq(ctx context.Context, sessionID string) (int64, error)
+	PauseActiveGoals(ctx context.Context) (int64, error)
 	RecordFileRead(ctx context.Context, arg RecordFileReadParams) error
 	RenameSession(ctx context.Context, arg RenameSessionParams) (Session, error)
 	SetSessionChannel(ctx context.Context, arg SetSessionChannelParams) (Session, error)

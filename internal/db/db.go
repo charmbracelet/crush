@@ -195,6 +195,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.maxLedgerSeqStmt, err = db.PrepareContext(ctx, maxLedgerSeq); err != nil {
 		return nil, fmt.Errorf("error preparing query MaxLedgerSeq: %w", err)
 	}
+	if q.pauseActiveGoalsStmt, err = db.PrepareContext(ctx, pauseActiveGoals); err != nil {
+		return nil, fmt.Errorf("error preparing query PauseActiveGoals: %w", err)
+	}
 	if q.recordFileReadStmt, err = db.PrepareContext(ctx, recordFileRead); err != nil {
 		return nil, fmt.Errorf("error preparing query RecordFileRead: %w", err)
 	}
@@ -509,6 +512,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing maxLedgerSeqStmt: %w", cerr)
 		}
 	}
+	if q.pauseActiveGoalsStmt != nil {
+		if cerr := q.pauseActiveGoalsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing pauseActiveGoalsStmt: %w", cerr)
+		}
+	}
 	if q.recordFileReadStmt != nil {
 		if cerr := q.recordFileReadStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing recordFileReadStmt: %w", cerr)
@@ -645,6 +653,7 @@ type Queries struct {
 	listSkillsEnabledStmt                *sql.Stmt
 	listUserMessagesBySessionStmt        *sql.Stmt
 	maxLedgerSeqStmt                     *sql.Stmt
+	pauseActiveGoalsStmt                 *sql.Stmt
 	recordFileReadStmt                   *sql.Stmt
 	renameSessionStmt                    *sql.Stmt
 	setSessionChannelStmt                *sql.Stmt
@@ -716,6 +725,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		listSkillsEnabledStmt:                q.listSkillsEnabledStmt,
 		listUserMessagesBySessionStmt:        q.listUserMessagesBySessionStmt,
 		maxLedgerSeqStmt:                     q.maxLedgerSeqStmt,
+		pauseActiveGoalsStmt:                 q.pauseActiveGoalsStmt,
 		recordFileReadStmt:                   q.recordFileReadStmt,
 		renameSessionStmt:                    q.renameSessionStmt,
 		setSessionChannelStmt:                q.setSessionChannelStmt,

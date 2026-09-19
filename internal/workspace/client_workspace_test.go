@@ -1730,3 +1730,12 @@ func TestClientWorkspace_GitBranchServerError(t *testing.T) {
 	_, err = ws.GitBranch(t.Context())
 	require.Error(t, err)
 }
+
+func TestRunCompletePlanPathFromProto(t *testing.T) {
+	t.Parallel()
+	w := &ClientWorkspace{}
+	got := w.translateEvent(pubsub.Event[proto.RunComplete]{Type: pubsub.UpdatedEvent, Payload: proto.RunComplete{SessionID: "s", MessageID: "m", PlanPath: ".crush/plans/план.md"}})
+	event, ok := got.(pubsub.Event[notify.RunComplete])
+	require.True(t, ok)
+	require.Equal(t, ".crush/plans/план.md", event.Payload.PlanPath)
+}

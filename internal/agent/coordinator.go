@@ -177,6 +177,7 @@ type coordinator struct {
 	lspManager   *lsp.Manager
 	notify       pubsub.Publisher[notify.Notification]
 	runComplete  pubsub.Publisher[notify.RunComplete]
+	planComplete pubsub.Publisher[notify.RunComplete]
 	toolProgress pubsub.Publisher[tools.ToolProgress]
 	interactive  bool
 	shellOwner   any
@@ -326,6 +327,13 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		dispatched:      csync.NewMap[string, *dispatchedAgent](),
 		backgroundAfter: subAgentBackgroundAfter,
 		ledger:          opts.Ledger,
+	}
+	if c.runComplete != nil {
+		c.planComplete = &planRunCompletePublisher{
+			workingDir: c.cfg.WorkingDir(),
+			notify:     c.notify,
+			downstream: c.runComplete,
+		}
 	}
 
 	agentCfg, ok := opts.Config.Config().Agents[config.AgentCoder]
@@ -563,8 +571,9 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 
 	c.askToSignInAgain(originalErr, model)
 
-	if hasLatest && c.runComplete != nil {
-		c.runComplete.PublishMustDeliver(ctx, pubsub.UpdatedEvent, latest)
+	completionPublisher := c.completionPublisher(agentName)
+	if hasLatest && completionPublisher != nil {
+		completionPublisher.PublishMustDeliver(ctx, pubsub.UpdatedEvent, latest)
 		// Signal to the dispatcher (backend.runAgent) that the
 		// authoritative terminal RunComplete for this run was already
 		// emitted, so it does not publish a duplicate fallback for the
@@ -1035,6 +1044,13 @@ func (c *coordinator) refreshSkillPrompt(ctx context.Context, agent SessionAgent
 	return nil
 }
 
+func (c *coordinator) completionPublisher(agentID string) pubsub.Publisher[notify.RunComplete] {
+	if agentID == config.AgentPlan {
+		return c.planComplete
+	}
+	return c.runComplete
+}
+
 func (c *coordinator) buildAgent(ctx context.Context, ready *errgroup.Group, prompt *prompt.Prompt, agent config.Agent, isSubAgent bool) (SessionAgent, error) {
 	return c.buildAgentWithModels(ctx, ready, prompt, agent, isSubAgent, nil)
 }
@@ -1072,7 +1088,7 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		Prompts:                c.promptTexts,
 		Tools:                  nil,
 		Notify:                 c.notify,
-		RunComplete:            c.runComplete,
+		RunComplete:            c.completionPublisher(agent.ID),
 		Hooks:                  c.hookRunner,
 		titles:                 &c.titles,
 		Ledger:                 c.ledger,

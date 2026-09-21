@@ -30,6 +30,7 @@ import (
 	"github.com/charmbracelet/crush/internal/format"
 	"github.com/charmbracelet/crush/internal/herdr"
 	"github.com/charmbracelet/crush/internal/history"
+	"github.com/charmbracelet/crush/internal/honcho"
 	"github.com/charmbracelet/crush/internal/hooks"
 	"github.com/charmbracelet/crush/internal/ledger"
 	"github.com/charmbracelet/crush/internal/log"
@@ -108,7 +109,6 @@ type App struct {
 	// herdrClient reports agent state to herdr when running inside
 	// a herdr-managed pane. Nil when not in a herdr environment.
 	herdrClient *herdr.Client
-
 	// hookRunner runs user hooks for every event; it reads the config
 	// store on each event so reloads need no extra wiring.
 	hookRunner *hooks.Runner
@@ -124,6 +124,13 @@ type App struct {
 	// variant the current coordinator was built with.
 	agentInitMu      sync.Mutex
 	agentInteractive bool
+
+	// memoryMu guards memory, which the agent rebuild path starts or
+	// stops when the user connects or disconnects a backend.
+	memoryMu sync.Mutex
+	// memory supplies cross-session recall via Honcho. Nil when the
+	// integration is not configured, which is the default.
+	memory *honcho.Service
 }
 
 // New initializes a new application instance. skillsMgr carries the
@@ -230,6 +237,10 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	if err := clipboard.Init(); err != nil {
 		slog.Warn("Clipboard initialization failed", "error", err)
 	}
+
+	// Start Honcho memory when it is configured. Nil means the
+	// integration is off, which is the default and costs nothing.
+	app.memory = newMemory(ctx, app.config.Config(), store.WorkingDir())
 
 	// Check for updates in the background.
 	go app.checkForUpdates(ctx)
@@ -909,6 +920,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 		Interactive:  interactive,
 		ShellOwner:   app,
 		Ledger:       app.Ledger,
+		Memory:       app.memoryProvider(ctx),
 		SessionRoots: app.SessionRoots,
 	})
 	if err != nil {
@@ -1042,6 +1054,12 @@ func (app *App) Shutdown() {
 
 	// Close herdr client to stop its background writer.
 	app.herdrClient.Close()
+
+	// Flush pending memory writes before exiting, so the turn that
+	// just finished is not lost on a short-lived run.
+	wg.Go(func() {
+		app.currentMemory().Close(shutdownCtx)
+	})
 
 	// Shutdown all LSP clients.
 	wg.Go(func() {

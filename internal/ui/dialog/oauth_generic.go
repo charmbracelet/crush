@@ -30,6 +30,7 @@ func NewOAuthGeneric(
 
 // OAuthGeneric drives a spec-declared flow through the shared OAuth dialog.
 type OAuthGeneric struct {
+	oauthAPIKey
 	spec    *oauth.AuthSpec
 	display string
 	flow    generic.Flow

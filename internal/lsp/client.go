@@ -164,6 +164,15 @@ func (c *Client) GetOffsetEncoding() powernap.OffsetEncoding {
 	return c.client.GetOffsetEncoding()
 }
 
+// GetExecuteCommandOptions returns the server's executeCommandProvider
+// capability, or nil if the server does not support workspace/executeCommand.
+func (c *Client) GetExecuteCommandOptions() *protocol.ExecuteCommandOptions {
+	if c == nil || c.client == nil {
+		return nil
+	}
+	return c.client.GetCapabilities().ExecuteCommandProvider
+}
+
 // recordServerEditedFiles records files changed by a server-initiated
 // workspace/applyEdit request.
 func (c *Client) recordServerEditedFiles(paths []string) {
@@ -191,6 +200,34 @@ func (c *Client) drainServerEditedFiles() []string {
 	}
 	clear(c.serverEditedFiles)
 	return files
+}
+
+// ExecuteCommand asks the server to execute a workspace/executeCommand
+// command. It returns the raw result (nil for a null result) and the list of
+// files the server changed through workspace/applyEdit while handling the
+// command. Servers are expected to apply their edits before responding to
+// the request, so the changed files are drained once the call returns.
+func (c *Client) ExecuteCommand(ctx context.Context, command string, args []json.RawMessage) (json.RawMessage, []string, error) {
+	if c == nil {
+		return nil, nil, fmt.Errorf("lsp client is nil")
+	}
+
+	// Drop any files recorded by unrelated edits so the report only
+	// reflects this command.
+	c.drainServerEditedFiles()
+
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	result, err := c.client.ExecuteCommand(ctx, protocol.ExecuteCommandParams{
+		Command:   command,
+		Arguments: args,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return result, c.drainServerEditedFiles(), nil
 }
 
 // Close closes all open files in the client, then shuts down gracefully.
@@ -388,6 +425,11 @@ func (c *Client) SetServerState(state ServerState) {
 // GetName returns the name of the LSP client
 func (c *Client) GetName() string {
 	return c.name
+}
+
+// WorkingDir returns the working directory this client is scoped to.
+func (c *Client) WorkingDir() string {
+	return c.cwd
 }
 
 // FileTypes returns the file types this LSP client handles

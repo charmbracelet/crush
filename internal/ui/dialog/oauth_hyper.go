@@ -22,7 +22,9 @@ func NewOAuthHyper(
 	return newOAuth(com, isOnboarding, provider, model, modelType, &OAuthHyper{})
 }
 
-type OAuthHyper struct{}
+type OAuthHyper struct {
+	oauthAPIKey
+}
 
 var _ OAuthProvider = (*OAuthHyper)(nil)
 

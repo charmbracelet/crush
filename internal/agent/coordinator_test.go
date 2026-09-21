@@ -41,6 +41,7 @@ func (m *mockSessionAgent) SetSystemPrompt(systemPrompt string) {}
 
 func (m *mockSessionAgent) CancelClient(string, string) {}
 
+func (m *mockSessionAgent) SetMemory(Memory) {}
 func (m *mockSessionAgent) Cancel(sessionID string) {
 	m.cancelled = append(m.cancelled, sessionID)
 }

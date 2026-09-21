@@ -34,6 +34,7 @@ func NewOAuthGeneric(
 // aborts discovery, polling and pasted-code exchange, and closes the flow
 // however far along it got. No command writes a field another one reads.
 type OAuthGeneric struct {
+	oauthAPIKey
 	spec    *oauth.AuthSpec
 	display string
 	ctx     context.Context

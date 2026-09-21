@@ -84,7 +84,8 @@ Everything else lives at [crush.charm.land](https://crush.charm.land):
 - [Providers](https://crush.charm.land/providers/index): API keys, custom
   providers, Bedrock, Vertex AI, and local models
 - [Integrations](https://crush.charm.land/integrations/mcps): MCPs, LSPs,
-  skills, and [hooks](https://crush.charm.land/integrations/hooks/index)
+  skills, [hooks](https://crush.charm.land/integrations/hooks/index), and
+  [memory](https://crush.charm.land/integrations/memory)
 - [Plugins](https://crush.charm.land/plugins/index): add providers and tools
   with a Bash script
 - [Advanced](https://crush.charm.land/advanced/sessions): sessions, logging,

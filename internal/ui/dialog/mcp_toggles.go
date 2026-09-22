@@ -3,6 +3,8 @@ package dialog
 import (
 	"strings"
 
+	"charm.land/bubbles/v2/key"
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -27,6 +29,9 @@ type MCPToggleItem struct {
 	EnabledOverride bool
 	// Status is the human-readable connection status.
 	Status string
+	// Lazy is the effective lazy state: the server's tool schemas stay out
+	// of the model context until mcp_search loads them.
+	Lazy bool
 }
 
 // localDisabled returns the effective local state: a config-disabled
@@ -36,6 +41,18 @@ func (i MCPToggleItem) localDisabled() bool {
 	return i.Disabled || (i.ConfigDisabled && !i.EnabledOverride)
 }
 
+// lazyLabel names the lazy state for the row. A disabled server has no
+// tools to hide, so it carries no label at all.
+func (i MCPToggleItem) lazyLabel() string {
+	if i.localDisabled() {
+		return ""
+	}
+	if i.Lazy {
+		return "lazy"
+	}
+	return "pinned"
+}
+
 // ActionToggleMCP is sent when the user toggles an MCP server. Local
 // toggles persist a repository-scoped override; global toggles write the
 // disabled flag to the global config.
@@ -43,6 +60,14 @@ type ActionToggleMCP struct {
 	Name     string
 	Disabled bool
 	Global   bool
+}
+
+// ActionToggleMCPLazy is sent when the user pins or unpins one server's
+// tools. Lazy is the new state, which the dialog has already applied to its
+// row. This writes the config and never reconnects the server.
+type ActionToggleMCPLazy struct {
+	Name string
+	Lazy bool
 }
 
 // MCPToggleScope selects which store a toggle affects.
@@ -64,10 +89,14 @@ func (s MCPToggleScope) String() string {
 }
 
 // MCPToggles lets the user enable and disable MCP servers, either for
-// the current repository (Local, the default) or in the config (Global).
+// the current repository (Local, the default) or in the config (Global),
+// and pin or unpin individual servers' tools in the model context.
 type MCPToggles struct {
 	toggleDialog
 	items []MCPToggleItem
+	// lazyKey pins or unpins the selected server. It belongs to MCP alone,
+	// so it stays out of the shared toggles key map.
+	lazyKey key.Binding
 }
 
 var _ Dialog = (*MCPToggles)(nil)
@@ -76,6 +105,10 @@ var _ Dialog = (*MCPToggles)(nil)
 func NewMCPToggles(com *common.Common, items []MCPToggleItem) *MCPToggles {
 	m := &MCPToggles{items: items}
 	m.init(com, m, "Toggle MCPs", "No MCP servers configured.")
+	m.lazyKey = key.NewBinding(
+		key.WithKeys("l"),
+		key.WithHelp("l", "lazy"),
+	)
 	return m
 }
 
@@ -89,18 +122,49 @@ func (m *MCPToggles) Items() []MCPToggleItem {
 	return m.items
 }
 
+// HandleMsg implements Dialog: l pins or unpins the selected server, and
+// every other key belongs to the shared toggles dialog.
+func (m *MCPToggles) HandleMsg(msg tea.Msg) Action {
+	if keyMsg, ok := msg.(tea.KeyPressMsg); ok && key.Matches(keyMsg, m.lazyKey) {
+		if m.cursor < 0 || m.cursor >= len(m.items) {
+			return nil
+		}
+		newLazy := !m.items[m.cursor].Lazy
+		m.items[m.cursor].Lazy = newLazy
+		return ActionToggleMCPLazy{Name: m.items[m.cursor].Name, Lazy: newLazy}
+	}
+	return m.toggleDialog.HandleMsg(msg)
+}
+
+// FullHelp implements help.KeyMap.
+func (m *MCPToggles) FullHelp() [][]key.Binding {
+	return [][]key.Binding{m.ShortHelp()}
+}
+
+// ShortHelp implements help.KeyMap.
+func (m *MCPToggles) ShortHelp() []key.Binding {
+	return append(m.toggleDialog.ShortHelp(), m.lazyKey)
+}
+
 func (m *MCPToggles) toggleRows(scope MCPToggleScope) []toggleRow {
 	t := m.com.Styles
 	rows := make([]toggleRow, len(m.items))
 	for i, item := range m.items {
 		status := m.itemStatus(item)
+		// The dot and color follow the connection status alone; the lazy
+		// label is appended to the text after they are chosen.
+		dot := statusDot(t, status)
+		statusStyle := statusTextStyle(t, status)
+		if label := item.lazyLabel(); label != "" {
+			status += " · " + label
+		}
 		// The dot mirrors the sidebar's status icons.
 		rows[i] = toggleRow{
-			mark:        statusDot(t, status).Render(),
+			mark:        dot.Render(),
 			plainMark:   "●",
 			name:        item.Name,
 			status:      status,
-			statusStyle: statusTextStyle(t, status),
+			statusStyle: statusStyle,
 		}
 	}
 	return rows
@@ -189,6 +253,17 @@ func (m *MCPToggles) SetItemStatus(name, status string) {
 	for i, item := range m.items {
 		if item.Name == name {
 			m.items[i].Status = status
+			return
+		}
+	}
+}
+
+// SetItemLazy refreshes one item's lazy state without disturbing anything
+// else, so an open dialog reflects a config reload or a global flip.
+func (m *MCPToggles) SetItemLazy(name string, lazy bool) {
+	for i, item := range m.items {
+		if item.Name == name {
+			m.items[i].Lazy = lazy
 			return
 		}
 	}

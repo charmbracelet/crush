@@ -239,6 +239,11 @@ type (
 	ActionTerminalComplete struct {
 		Result TerminalResult
 	}
+
+	// ActionToggleLazyMCP flips the global lazy-MCP default, which decides
+	// whether MCP tool schemas stay out of the model context until
+	// mcp_search loads them.
+	ActionToggleLazyMCP struct{}
 )
 
 // CompactInstructionsArg is the argument the compact dialog collects the

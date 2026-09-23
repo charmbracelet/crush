@@ -62,6 +62,11 @@ base32|base64|basename|cat|chgrp|chmod|chown|cksum|cmp|comm|compress|cp|csplit|c
   * Short-lived scripts
 </background_execution>
 
+<interactive_execution>
+- Commands that need a terminal (prompts for input, logins, passwords,
+  confirmations, or full-screen TUIs) belong in the terminal tool, not here.
+</interactive_execution>
+
 <git_message_quality>
 These rules apply whenever creating or updating commit messages, PR titles, or PR bodies:
 

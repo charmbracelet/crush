@@ -323,6 +323,9 @@ func (c *ConfirmComponent) HeightChanged() bool { return false }
 // SetFocused updates focus state.
 func (c *ConfirmComponent) SetFocused(focused bool) { c.focused = focused }
 
+// Editing reports false: the confirm tab has no text input.
+func (c *ConfirmComponent) Editing() bool { return false }
+
 // SetHover updates the hover position for button highlighting.
 func (c *ConfirmComponent) SetHover(x, y int) { c.hoverX = x; c.hoverY = y }
 

@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"charm.land/bubbles/v2/key"
-	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -41,33 +40,89 @@ func (i MCPToggleItem) localDisabled() bool {
 	return i.Disabled || (i.ConfigDisabled && !i.EnabledOverride)
 }
 
-// lazyLabel names the lazy state for the row. A disabled server has no
-// tools to hide, so it carries no label at all.
-func (i MCPToggleItem) lazyLabel() string {
-	if i.localDisabled() {
+// disabledIn reports the effective disabled state for a scope: the local
+// scope honors the repository overrides, the global scope reads the raw
+// config flag.
+func (i MCPToggleItem) disabledIn(scope MCPToggleScope) bool {
+	if scope == MCPToggleScopeGlobal {
+		return i.ConfigDisabled
+	}
+	return i.localDisabled()
+}
+
+// setting derives the current tri-state setting for a scope from the
+// effective disabled flag and the lazy policy.
+func (i MCPToggleItem) setting(scope MCPToggleScope) MCPServerSetting {
+	if i.disabledIn(scope) {
+		return MCPServerSettingDisabled
+	}
+	if i.Lazy {
+		return MCPServerSettingLazy
+	}
+	return MCPServerSettingEnabled
+}
+
+// settingLabel names the setting for the row. A disabled server has no
+// tools to speak of, and its "disabled" status already reads off the
+// connection state, so only the two connected settings carry a label.
+func (i MCPToggleItem) settingLabel(scope MCPToggleScope) string {
+	if i.disabledIn(scope) {
 		return ""
 	}
 	if i.Lazy {
 		return "lazy"
 	}
-	return "pinned"
+	return "enabled"
 }
 
-// ActionToggleMCP is sent when the user toggles an MCP server. Local
-// toggles persist a repository-scoped override; global toggles write the
-// disabled flag to the global config.
-type ActionToggleMCP struct {
-	Name     string
-	Disabled bool
-	Global   bool
+// MCPServerSetting is one of the three per-server settings offered by the
+// dialog. It unifies the connection flag and the lazy-context flag into a
+// single choice: Enabled keeps the server connected with its tool schemas
+// always in the model context, Lazy Load keeps it connected but serves the
+// schemas on demand through mcp_search (the default), and Disabled takes it
+// offline entirely.
+type MCPServerSetting int
+
+const (
+	MCPServerSettingEnabled MCPServerSetting = iota
+	MCPServerSettingDisabled
+	MCPServerSettingLazy
+)
+
+// String returns the setting label shown in dialog rows.
+func (s MCPServerSetting) String() string {
+	switch s {
+	case MCPServerSettingDisabled:
+		return "disabled"
+	case MCPServerSettingLazy:
+		return "lazy"
+	default:
+		return "enabled"
+	}
 }
 
-// ActionToggleMCPLazy is sent when the user pins or unpins one server's
-// tools. Lazy is the new state, which the dialog has already applied to its
-// row. This writes the config and never reconnects the server.
-type ActionToggleMCPLazy struct {
-	Name string
-	Lazy bool
+// next returns the setting the enter/space cycle advances to: disabled ->
+// lazy -> enabled -> disabled, an escalation of how much of the server the
+// model sees.
+func (s MCPServerSetting) next() MCPServerSetting {
+	switch s {
+	case MCPServerSettingDisabled:
+		return MCPServerSettingLazy
+	case MCPServerSettingLazy:
+		return MCPServerSettingEnabled
+	default:
+		return MCPServerSettingDisabled
+	}
+}
+
+// ActionSetMCPServerSetting persists a tri-state choice for one server. The
+// connection half honors Global (repository override vs config), while the
+// lazy half always writes the global config: it only decides what the model
+// is shown, never which servers connect.
+type ActionSetMCPServerSetting struct {
+	Name    string
+	Setting MCPServerSetting
+	Global  bool
 }
 
 // MCPToggleScope selects which store a toggle affects.
@@ -88,15 +143,13 @@ func (s MCPToggleScope) String() string {
 	return "Local"
 }
 
-// MCPToggles lets the user enable and disable MCP servers, either for
-// the current repository (Local, the default) or in the config (Global),
-// and pin or unpin individual servers' tools in the model context.
+// MCPToggles lets the user choose between the three per-server settings
+// (Enabled, Disabled, and Lazy Load) either for the current repository
+// (Local, the default) or in the config (Global). Enter cycles the active
+// row through the settings.
 type MCPToggles struct {
 	toggleDialog
 	items []MCPToggleItem
-	// lazyKey pins or unpins the selected server. It belongs to MCP alone,
-	// so it stays out of the shared toggles key map.
-	lazyKey key.Binding
 }
 
 var _ Dialog = (*MCPToggles)(nil)
@@ -105,10 +158,14 @@ var _ Dialog = (*MCPToggles)(nil)
 func NewMCPToggles(com *common.Common, items []MCPToggleItem) *MCPToggles {
 	m := &MCPToggles{items: items}
 	m.init(com, m, "Toggle MCPs", "No MCP servers configured.")
-	m.lazyKey = key.NewBinding(
-		key.WithKeys("l"),
-		key.WithHelp("l", "lazy"),
+	// Enter cycles three settings here rather than flipping one flag.
+	m.keyMap.Toggle = key.NewBinding(
+		key.WithKeys("enter", " ", "space"),
+		key.WithHelp("enter", "cycle setting"),
 	)
+	// Replacing the binding resets its enabled state, so the empty list
+	// has to be applied again.
+	m.syncKeys()
 	return m
 }
 
@@ -122,40 +179,16 @@ func (m *MCPToggles) Items() []MCPToggleItem {
 	return m.items
 }
 
-// HandleMsg implements Dialog: l pins or unpins the selected server, and
-// every other key belongs to the shared toggles dialog.
-func (m *MCPToggles) HandleMsg(msg tea.Msg) Action {
-	if keyMsg, ok := msg.(tea.KeyPressMsg); ok && key.Matches(keyMsg, m.lazyKey) {
-		if m.cursor < 0 || m.cursor >= len(m.items) {
-			return nil
-		}
-		newLazy := !m.items[m.cursor].Lazy
-		m.items[m.cursor].Lazy = newLazy
-		return ActionToggleMCPLazy{Name: m.items[m.cursor].Name, Lazy: newLazy}
-	}
-	return m.toggleDialog.HandleMsg(msg)
-}
-
-// FullHelp implements help.KeyMap.
-func (m *MCPToggles) FullHelp() [][]key.Binding {
-	return [][]key.Binding{m.ShortHelp()}
-}
-
-// ShortHelp implements help.KeyMap.
-func (m *MCPToggles) ShortHelp() []key.Binding {
-	return append(m.toggleDialog.ShortHelp(), m.lazyKey)
-}
-
 func (m *MCPToggles) toggleRows(scope MCPToggleScope) []toggleRow {
 	t := m.com.Styles
 	rows := make([]toggleRow, len(m.items))
 	for i, item := range m.items {
 		status := m.itemStatus(item)
-		// The dot and color follow the connection status alone; the lazy
+		// The dot and its color follow the connection alone; the setting
 		// label is appended to the text after they are chosen.
 		dot := statusDot(t, status)
 		statusStyle := statusTextStyle(t, status)
-		if label := item.lazyLabel(); label != "" {
+		if label := item.settingLabel(scope); label != "" {
 			status += " · " + label
 		}
 		// The dot mirrors the sidebar's status icons.
@@ -170,28 +203,39 @@ func (m *MCPToggles) toggleRows(scope MCPToggleScope) []toggleRow {
 	return rows
 }
 
+// toggleAt advances one row to the next setting. The change is applied
+// optimistically so the row flips immediately; the UI model persists it and
+// surfaces failures as toasts.
 func (m *MCPToggles) toggleAt(i int, scope MCPToggleScope) Action {
 	item := m.items[i]
-	// Local reads the repository overrides, global the config flag.
-	currentlyDisabled := item.localDisabled()
-	if scope == MCPToggleScopeGlobal {
-		currentlyDisabled = item.ConfigDisabled
-	}
-	newState := !currentlyDisabled
-	if scope == MCPToggleScopeGlobal {
-		m.items[i].ConfigDisabled = newState
-	} else {
-		m.items[i].Disabled = newState
-		// A server enabled locally starts at runtime; show it right away.
-		if !newState {
-			m.items[i].EnabledOverride = true
-			m.items[i].Status = "starting"
+	next := item.setting(scope).next()
+	switch next {
+	case MCPServerSettingDisabled:
+		if scope == MCPToggleScopeGlobal {
+			m.items[i].ConfigDisabled = true
+		} else {
+			m.items[i].Disabled = true
+			m.items[i].EnabledOverride = false
 		}
+	default:
+		if scope == MCPToggleScopeGlobal {
+			m.items[i].ConfigDisabled = false
+		} else {
+			m.items[i].Disabled = false
+			// A config-disabled server enabled locally must be started at
+			// runtime; surface that immediately instead of waiting for the
+			// connection event.
+			if item.ConfigDisabled {
+				m.items[i].EnabledOverride = true
+				m.items[i].Status = "starting"
+			}
+		}
+		m.items[i].Lazy = next == MCPServerSettingLazy
 	}
-	return ActionToggleMCP{
-		Name:     item.Name,
-		Disabled: newState,
-		Global:   scope == MCPToggleScopeGlobal,
+	return ActionSetMCPServerSetting{
+		Name:    item.Name,
+		Setting: next,
+		Global:  scope == MCPToggleScopeGlobal,
 	}
 }
 

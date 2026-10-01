@@ -190,7 +190,7 @@ type Workspace interface {
 	AgentRunningBackgroundJobs(sessionID string) int
 	AgentClearQueue(sessionID string)
 	AgentSetMain(agentID string) error
-	AgentSummarize(ctx context.Context, sessionID string) error
+	AgentSummarize(ctx context.Context, sessionID, instructions string) error
 	UpdateAgentModel(ctx context.Context) error
 	SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error
 	// AgentSessionStatus reports whether a session is busy and the model

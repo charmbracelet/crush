@@ -354,6 +354,14 @@ type LSPConfig struct {
 	Timeout     int               `json:"timeout,omitempty" jsonschema:"description=Timeout in seconds for LSP server initialization,default=30,example=60,example=120"`
 }
 
+// CompactionOptions controls how a long session is compressed to fit its
+// context window.
+type CompactionOptions struct {
+	// TailTokens is how much of the most recent conversation a compaction
+	// keeps verbatim instead of folding into its checkpoint.
+	TailTokens int `json:"tail_tokens,omitempty" jsonschema:"description=Tokens of recent conversation a compaction keeps verbatim,default=20000,example=8000,example=40000"`
+}
+
 type TUIOptions struct {
 	CompactMode bool            `json:"compact_mode,omitempty" jsonschema:"description=Enable compact mode for the TUI interface,default=false"`
 	DiffMode    string          `json:"diff_mode,omitempty" jsonschema:"description=Diff mode for the TUI interface,enum=unified,enum=split"`
@@ -518,7 +526,8 @@ type Options struct {
 	// AutoSummarizeThreshold is the share of the context window, in
 	// percent, that may fill before the conversation is summarized. Unset
 	// keeps the built-in thresholds.
-	AutoSummarizeThreshold *int `json:"auto_summarize_threshold,omitempty" jsonschema:"description=Percentage of the model's context window that may fill before the conversation is automatically summarized. Unset keeps the default: 20k tokens left for windows over 200k tokens\\, otherwise 80% used.,minimum=1,maximum=99,example=70,example=90"`
+	AutoSummarizeThreshold *int               `json:"auto_summarize_threshold,omitempty" jsonschema:"description=Percentage of the model's context window that may fill before the conversation is automatically summarized. Unset keeps the default: 20k tokens left for windows over 200k tokens\\, otherwise 80% used.,minimum=1,maximum=99,example=70,example=90"`
+	Compaction             *CompactionOptions `json:"compaction,omitempty" jsonschema:"description=Context compaction options"`
 	// DataDirectory is where Crush keeps per-project state such as
 	// the SQLite database and workspace overrides. Relative paths are
 	// resolved against the working directory; absolute paths are used

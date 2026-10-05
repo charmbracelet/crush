@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/stretchr/testify/require"
 )
 
@@ -23,6 +24,9 @@ type initFakeCoordinator struct {
 
 func (c *initFakeCoordinator) SetMainAgent(string) error { return nil }
 func (c *initFakeCoordinator) MainAgent() string         { return "" }
+func (c *initFakeCoordinator) ListCronTasks(string) []scheduler.Task {
+	return nil
+}
 func (c *initFakeCoordinator) Run(context.Context, string, string, ...message.Attachment) (*fantasy.AgentResult, error) {
 	return nil, nil
 }

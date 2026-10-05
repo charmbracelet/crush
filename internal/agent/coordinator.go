@@ -2123,6 +2123,9 @@ func (c *coordinator) UpdateModels(ctx context.Context) error {
 // run, such as a queued follow-up, reports whatever model was built last.
 // crush_info reads the running call's selection and is unaffected.
 func (c *coordinator) updateAgentModels(ctx context.Context, agent SessionAgent, name string, model Model) error {
+	if agent == nil {
+		return fmt.Errorf("%w: %s", errMainAgentNotFound, name)
+	}
 	agentCfg, ok := c.cfg.Config().Agents[name]
 	if !ok {
 		return fmt.Errorf("%w: %s", errMainAgentNotFound, name)

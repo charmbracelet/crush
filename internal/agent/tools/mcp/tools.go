@@ -88,7 +88,7 @@ func toolResultFromCall(result *mcp.CallToolResult) ToolResult {
 			textParts = append(textParts, fmt.Sprintf("%v", v))
 		}
 	}
-	textContent := strings.Join(textParts, "\n")
+	textContent := capResult(strings.Join(textParts, "\n"), cfg.Config().Options.DataDirectory)
 
 	switch {
 	case image.seen && (len(image.data) > 0 || !audio.seen):

@@ -228,7 +228,7 @@ func TestSummarizeKeepsFullTextWhenItFits(t *testing.T) {
 	seedToolTurn(t, env, sess.ID, "old", 60_000)
 	seedSizedTurns(t, env, sess.ID, 2, 10)
 
-	require.NoError(t, sa.Summarize(ctx, sess.ID, "", fantasy.ProviderOptions{}, nil))
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
 	require.Len(t, model.calls, 1)
 	require.Contains(t, model.calls[0], strings.Repeat("o", 4_000))
 	require.NotContains(t, model.calls[0], "[tool output pruned:")
@@ -249,7 +249,7 @@ func TestSummarizeFallsBackToTheSentView(t *testing.T) {
 	seedToolTurn(t, env, sess.ID, "ancient", 300_000)
 	seedSizedTurns(t, env, sess.ID, 2, 10)
 
-	require.NoError(t, sa.Summarize(ctx, sess.ID, "", fantasy.ProviderOptions{}, nil))
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
 	require.Len(t, model.calls, 1)
 	require.Contains(t, model.calls[0], "[tool output pruned: view")
 	require.NotContains(t, model.calls[0], strings.Repeat("o", 4_000))
@@ -263,6 +263,7 @@ func TestBuildSummaryPromptOrdersItsSections(t *testing.T) {
 		"focus on the failing tests",
 		"earlier work",
 		"/data/compaction/sess/1-checkpoint.txt",
+		"",
 	)
 
 	instructions := strings.Index(out, "<instructions>")
@@ -275,7 +276,7 @@ func TestBuildSummaryPromptOrdersItsSections(t *testing.T) {
 	require.Contains(t, out, "ship it")
 
 	// Every block is optional and independent.
-	bare := buildSummaryPrompt(nil, "", "", "")
+	bare := buildSummaryPrompt(nil, "", "", "", "")
 	require.NotContains(t, bare, "<instructions>")
 	require.NotContains(t, bare, "<previous_checkpoint>")
 	require.NotContains(t, bare, "Current Todo List")

@@ -21,7 +21,7 @@ func TestSummarizePreviewLeavesTheSessionAlone(t *testing.T) {
 	require.NoError(t, err)
 	seedSizedTurns(t, env, sess.ID, 8, 5_000)
 
-	preview, err := sa.SummarizePreview(ctx, sess.ID, "", fantasy.ProviderOptions{}, nil)
+	preview, err := sa.SummarizePreview(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil)
 	require.NoError(t, err)
 	require.NotEmpty(t, preview.CheckpointID)
 	require.Contains(t, preview.Text, "the previewed checkpoint")
@@ -65,7 +65,7 @@ func TestDiscardSummarizeChangesNothing(t *testing.T) {
 	require.NoError(t, err)
 	seedSizedTurns(t, env, sess.ID, 6, 5_000)
 
-	preview, err := sa.SummarizePreview(ctx, sess.ID, "", fantasy.ProviderOptions{}, nil)
+	preview, err := sa.SummarizePreview(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil)
 	require.NoError(t, err)
 	require.NoError(t, sa.DiscardSummarize(ctx, sess.ID, preview.CheckpointID))
 

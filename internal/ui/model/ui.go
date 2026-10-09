@@ -2862,9 +2862,6 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		// overrides after the toggle commits, or the dialog shows stale
 		// state.
 		cmds = append(cmds, tea.Sequence(m.applySkillToggle(msg), m.refreshSkillOverrides()))
-	case dialog.ActionToggleLazyMCP:
-		m.dialog.CloseDialog(dialog.CommandsID)
-		cmds = append(cmds, m.applyLazyMCPGlobal())
 	case dialog.ActionInitializeProject:
 		if m.isAgentBusy() {
 			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before summarizing session..."))

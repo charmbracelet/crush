@@ -1077,7 +1077,6 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		titles:               &c.titles,
 		Ledger:               c.ledger,
 		ObserveMemory:        c.observesMemory(isSubAgent),
-		RenderFromLedger:     c.rendersFromLedger(isSubAgent),
 	})
 
 	// The readiness goroutines below perform one-time setup — building the
@@ -1309,19 +1308,6 @@ func (c *coordinator) readTools(workingDir string, withSkills bool) []fantasy.Ag
 		tools.NewGrepTool(c.permissions, workingDir, c.cfg.Config().Tools.Grep),
 		tools.NewViewTool(c.lspManager, c.permissions, c.filetracker, tracker, workingDir, skillsPaths...),
 	}
-}
-
-// rendersFromLedger reports whether a compaction should build its checkpoint
-// from recorded memory. It shares the ledger-availability condition with
-// observation but not the enable flag, because the two are useful apart: an
-// observer that is running while the renderer is off is how memory gets
-// evaluated before anything depends on it.
-func (c *coordinator) rendersFromLedger(isSubAgent bool) bool {
-	if isSubAgent || c.ledger == nil {
-		return false
-	}
-	co := c.cfg.Config().Options.Compaction
-	return co != nil && co.RenderFromLedger != nil && *co.RenderFromLedger
 }
 
 // observesMemory reports whether this agent should distill its turns into the

@@ -338,17 +338,6 @@ func NewAssistantInfoItem(sty *styles.Styles, message *message.Message, cfg *con
 	}
 }
 
-// SetConfig refreshes the configuration and invalidates cached output when
-// the timestamp format changes.
-func (a *AssistantInfoItem) SetConfig(cfg *config.Config) {
-	changed := a.cfg.TimestampFormat().Layout() != cfg.TimestampFormat().Layout()
-	a.cfg = cfg
-	if changed {
-		a.clearCache()
-		a.Bump()
-	}
-}
-
 // ID implements MessageItem.
 func (a *AssistantInfoItem) ID() string {
 	return a.id

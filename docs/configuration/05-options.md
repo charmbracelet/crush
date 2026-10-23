@@ -157,6 +157,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option ui transparent`              | `options.tui.transparent`                   |
 | `option ui mouse`                    | `options.tui.mouse`                         |
 | `option ui nerd-fonts`               | `options.tui.nerd_fonts`                    |
+| `option ui key-glyphs`               | `options.tui.key_glyphs`                    |
 | `option ui scrollbar`                | `options.tui.scrollbar`                     |
 | `option ui exit-banner`              | `options.tui.exit_banner`                   |
 | `option ui completions-max-depth`    | `options.tui.completions.max_depth`         |
@@ -381,6 +382,11 @@ Available Keys:
                                 detection checks fonts on this machine, so
                                 set it when running over SSH or when a Nerd
                                 Font is installed but not used by the terminal
+  key-glyphs bool                show ctrl, alt, and shift as glyphs (⌃ ⌥ ⇧)
+                                 in key hints: true forces glyphs on, false
+                                 forces them off, and unset keeps the
+                                 platform default (glyphs on macOS, spelled
+                                 out elsewhere)
   scrollbar string              control chat scrollbar visibility: default,
                                 always, or never
   exit-banner default|compact|none
@@ -401,6 +407,7 @@ option ui diff unified
 option ui transparent true
 option ui mouse false
 option ui nerd-fonts false
+option ui key-glyphs false
 option ui scrollbar always
 option ui exit-banner compact
 option ui completions-max-depth 4
@@ -416,6 +423,7 @@ option ui completions-max-items 200
       "transparent": true,
       "mouse": false,
       "nerd_fonts": false,
+      "key_glyphs": false,
       "scrollbar": "always",
       "exit_banner": "compact",
       "completions": { "max_depth": 4, "max_items": 200 }

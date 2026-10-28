@@ -216,7 +216,7 @@ func (c *CheckpointHandoffInline) Height(width int) int {
 		return c.choiceLayout(width).height
 	}
 	iconPrompt := questionIconPrompt(c.com.Styles, c.focused)
-	return sectionHeight(checkpointHandoffNotesPrompt, max(1, width-checkpointHandoffIndent-lipgloss.Width(iconPrompt))) +
+	return len(wrapLines(checkpointHandoffNotesPrompt, max(1, width-checkpointHandoffIndent-lipgloss.Width(iconPrompt)))) +
 		1 + c.editor.Height() + 1
 }
 

@@ -174,7 +174,7 @@ func (c SessionAgentCall) modelPrompt() string {
 	if !c.resumed {
 		return c.Prompt
 	}
-	return fmt.Sprintf("The previous session was interrupted because it got too long, the initial user request was: `%s`", c.Prompt)
+	return "The previous session was interrupted because it got too long. Continue the task using the summarized context above."
 }
 
 // filterToolsForChannel scopes the tool list for a turn. A channel-originated

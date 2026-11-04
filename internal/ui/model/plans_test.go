@@ -78,7 +78,7 @@ func TestSavedPlanPreviewDrawAndResize(t *testing.T) {
 		u.layout.editor = image.Rect(0, max(0, size.Y-3), size.X, max(0, size.Y-1))
 		u.layout.status = image.Rect(0, max(0, size.Y-1), size.X, size.Y)
 		scr := uv.NewScreenBuffer(size.X, size.Y)
-		require.NotPanics(t, func() { u.drawSavedPlan(scr, image.Rect(0, 0, size.X, size.Y)) })
+		require.NotPanics(t, func() { u.drawSavedPlan(scr) })
 		if size.X == 80 {
 			rendered := ansi.Strip(scr.Render())
 			require.Contains(t, rendered, "Saved text")

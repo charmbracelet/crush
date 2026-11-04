@@ -12,23 +12,20 @@ import (
 	"github.com/charmbracelet/crush/internal/plan"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/ui/util"
-	"github.com/charmbracelet/crush/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
 
 type plansWorkspace struct {
-	workspace.Workspace
+	pickerTestWorkspace
 	dir string
 }
 
-func (w *plansWorkspace) WorkingDir() string     { return w.dir }
-func (w *plansWorkspace) Config() *config.Config { return &config.Config{} }
+func (w *plansWorkspace) WorkingDir() string { return w.dir }
 
 func (w *plansWorkspace) ListPlans(ctx context.Context) ([]string, error) {
 	return plan.List(ctx, w.dir)
@@ -57,7 +54,7 @@ func TestPlansMenuAvailabilityRefresh(t *testing.T) {
 	t.Parallel()
 	com := plansCommon(t)
 	newCommands := func() *Commands {
-		c, err := NewCommands(com, "", false, false, false, nil, nil)
+		c, err := NewCommands(com, "", false, false, false, false, nil, nil)
 		require.NoError(t, err)
 		available := false
 		c.dockerMCPAvailable = &available

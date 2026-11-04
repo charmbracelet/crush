@@ -29,7 +29,9 @@ func (t *AgentEventType) UnmarshalText(text []byte) error {
 type AgentEvent struct {
 	Type    AgentEventType `json:"type"`
 	Message Message        `json:"message"`
-	Error   error          `json:"error,omitempty"`
+
+	// Error carries failure details and plan save status messages.
+	Error error `json:"error,omitempty"`
 
 	// RunID echoes the caller-supplied AgentMessage.RunID for the run
 	// that produced this event. It lets observers (notably
@@ -53,7 +55,6 @@ type AgentEvent struct {
 	// the client. AWSSOCommand is the refresh command being run; AWSSOURL
 	// is the verification URL once it appears in the command output. The
 	// result's failure text travels through Error, like TypeAgentError.
-	// Plan save status and error messages use Error for the same wire shape.
 	AWSSOCommand string `json:"aws_sso_command,omitempty"`
 	AWSSOURL     string `json:"aws_sso_url,omitempty"`
 }

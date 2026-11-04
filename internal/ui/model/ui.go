@@ -1593,7 +1593,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Adjust for chat area position
 			x -= m.layout.main.Min.X
 			y -= m.layout.main.Min.Y
-			if msg.Button == uv.MouseLeft && image.Pt(msg.X, msg.Y).In(m.layout.main) {
+			if image.Pt(msg.X, msg.Y).In(m.layout.main) {
 				if handled, cmd := m.chat.HandleMouseDown(x, y); handled {
 					m.lastClickTime = time.Now()
 					if cmd != nil {
@@ -4182,7 +4182,8 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// nothing may be drawn before this clear.
 	screen.Clear(scr)
 	if m.planPreview != nil {
-		return m.drawSavedPlan(scr, area)
+		m.drawSavedPlan(scr)
+		return nil
 	}
 
 	switch m.state {

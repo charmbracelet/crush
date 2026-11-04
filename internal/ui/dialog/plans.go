@@ -8,12 +8,10 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/charmbracelet/x/ansi"
 )
 
 const (
@@ -174,47 +172,20 @@ func (r *Plans) Cursor() *tea.Cursor {
 // Draw implements [Dialog].
 func (r *Plans) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := r.com.Styles
-	width := max(0, min(plansDialogMaxWidth, area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
-	innerWidth := max(0, width-t.Dialog.View.GetHorizontalFrameSize())
+	f := newPickerFrame(t, area, plansDialogMaxWidth, plansDialogMaxHeight, &r.input, &r.help, r)
+	f.Title = "My plans"
+	f.addInput()
 
-	r.input.SetWidth(dialogInputTextWidth(t, r.input, innerWidth))
+	height := f.ChromeHeight() + t.Dialog.List.GetVerticalFrameSize() + max(1, r.list.TotalHeight())
+	f.fitHeight(area, min(plansDialogMaxHeight, max(plansDialogMinHeight, height-t.Dialog.View.GetVerticalBorderSize())))
 
-	// Size the dialog to fit the list content, clamped to min/max bounds.
-	listTotalHeight := r.list.TotalHeight()
-	heightOffset := t.Dialog.Title.GetVerticalFrameSize() + titleContentHeight +
-		t.Dialog.InputPrompt.GetVerticalFrameSize() + inputContentHeight +
-		t.Dialog.HelpView.GetVerticalFrameSize() +
-		t.Dialog.View.GetVerticalFrameSize()
-	desiredHeight := heightOffset + listTotalHeight
-	maxAvailable := area.Dy() - t.Dialog.View.GetVerticalBorderSize()
-	height := max(0, min(max(plansDialogMinHeight, desiredHeight), plansDialogMaxHeight, maxAvailable))
-
-	listHeight, listTotalHeight, _ := sizeDialogList(t, r.list, innerWidth, height)
-
-	rc := NewRenderContext(t, width)
-	rc.Title = "My plans"
-	inputView := t.Dialog.InputPrompt.Render(r.input.View())
-	rc.AddPart(inputView)
-
-	listView := t.Dialog.List.Height(r.list.Height()).Render(r.list.Render())
-	listView = joinScrollbar(t, listView, listHeight, listTotalHeight, listHeight, r.list.Offset())
-	if len(r.list.FilteredItems()) == 0 && listHeight > 0 {
-		label := "No plans found"
-		if r.loading {
-			label = "Loading plans…"
-		}
-		listView = t.Dialog.List.Width(innerWidth).Height(listHeight).Render(ansi.Truncate(label, innerWidth, "…"))
+	label := "No plans found"
+	if r.loading {
+		label = "Loading plans…"
 	}
-	rc.AddPart(listView)
-	rc.Help = renderDialogHelp(t, &r.help, r, innerWidth)
-
-	view := rc.Render()
-	viewWidth, viewHeight := lipgloss.Size(view)
-	bounds := common.CenterRect(area, min(viewWidth, area.Dx()), min(viewHeight, area.Dy()))
-	viewStyle, bodyStyle := t.Dialog.View, t.Dialog.List
-	x := bounds.Min.X + viewStyle.GetMarginLeft() + viewStyle.GetBorderLeftSize() + viewStyle.GetPaddingLeft() + bodyStyle.GetMarginLeft() + bodyStyle.GetBorderLeftSize() + bodyStyle.GetPaddingLeft()
-	y := bounds.Max.Y - viewStyle.GetMarginBottom() - viewStyle.GetBorderBottomSize() - viewStyle.GetPaddingBottom() - lipgloss.Height(rc.Help) - lipgloss.Height(listView) + bodyStyle.GetMarginTop() + bodyStyle.GetBorderTopSize() + bodyStyle.GetPaddingTop()
-	r.bodyArea = image.Rect(x, y, x+r.list.Width(), y+listHeight).Intersect(bounds).Intersect(area)
+	f.addList(r.list, len(r.list.FilteredItems()) == 0, label, nil)
+	view := f.Render()
+	r.bodyArea = f.listArea(area, view)
 
 	cur := r.Cursor()
 	DrawCenterCursor(scr, area, view, cur)

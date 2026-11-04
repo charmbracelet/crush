@@ -369,9 +369,6 @@ type Styles struct {
 
 		// Plan section styles
 		PlanBox lipgloss.Style // Border+padding for the final plan message
-		// PlanBoxFooter is the dim path line rendered under the plan
-		// card once the plan has been saved to a file.
-		PlanBoxFooter lipgloss.Style
 
 		// Compaction section styles
 		CompactionScissors lipgloss.Style // "-- >8 --" rule above a session checkpoint

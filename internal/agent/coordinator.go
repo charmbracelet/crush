@@ -443,18 +443,22 @@ func (c *coordinator) RunAccepted(ctx context.Context, accept *AcceptedRun, sess
 	return c.run(ctx, accept, nil, sessionID, prompt, attachments...)
 }
 
-// run is the shared implementation behind Run and RunAccepted. When
-// accept is non-nil it is threaded onto the SessionAgentCall as
-// Accepted so sessionAgent.Run can consume the accept reservation under
-// dispatchMu; when nil (the in-process/local path) no accept tracking
-// applies.
 // runReport delivers a subagent or job report: it folds into a turn in progress, or
 // starts one.
 func (c *coordinator) runReport(ctx context.Context, sessionID string, report message.SubAgentReport) (*fantasy.AgentResult, error) {
 	return c.run(ctx, nil, &report, sessionID, report.PromptText())
 }
 
-func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *message.SubAgentReport, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
+// run is the shared implementation behind Run, RunAccepted, and runReport.
+// A non-nil accept is threaded onto the SessionAgentCall so sessionAgent.Run
+// can consume the reservation under dispatchMu.
+func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *message.SubAgentReport, sessionID string, prompt string, attachments ...message.Attachment) (_ *fantasy.AgentResult, retErr error) {
+	if err := ValidateCall(SessionAgentCall{SessionID: sessionID, Prompt: prompt, Attachments: attachments}); err != nil {
+		return nil, err
+	}
+	finishActivity := session.Activities(c.sessions).Begin(sessionID)
+	defer func() { finishActivity(retErr) }()
+
 	if err := c.readyWg.Wait(); err != nil {
 		return nil, err
 	}
@@ -1975,7 +1979,10 @@ func (c *coordinator) QueuedPromptsList(sessionID string) []string {
 	return c.currentAgent().QueuedPromptsList(sessionID)
 }
 
-func (c *coordinator) Summarize(ctx context.Context, sessionID, instructions string) error {
+func (c *coordinator) Summarize(ctx context.Context, sessionID, instructions string) (retErr error) {
+	finishActivity := session.Activities(c.sessions).Begin(sessionID)
+	defer func() { finishActivity(retErr) }()
+
 	agent := c.currentAgent()
 	model, err := c.modelForSession(ctx, sessionID)
 	if err != nil {
@@ -1999,7 +2006,10 @@ func (c *coordinator) Summarize(ctx context.Context, sessionID, instructions str
 
 // SummarizePreview writes a checkpoint for a session without adopting it,
 // with the model Summarize would use, so the preview is the compaction.
-func (c *coordinator) SummarizePreview(ctx context.Context, sessionID, instructions string) (compaction.Preview, error) {
+func (c *coordinator) SummarizePreview(ctx context.Context, sessionID, instructions string) (_ compaction.Preview, retErr error) {
+	finishActivity := session.Activities(c.sessions).Begin(sessionID)
+	defer func() { finishActivity(retErr) }()
+
 	agent := c.currentAgent()
 	model, err := c.modelForSession(ctx, sessionID)
 	if err != nil {

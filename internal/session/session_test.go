@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/db"
@@ -220,4 +221,19 @@ func TestSaveDoesNotClobberChannelBinding(t *testing.T) {
 	fetched, err := sessions.Get(t.Context(), created.ID)
 	require.NoError(t, err)
 	require.Equal(t, "signal", fetched.Channel)
+}
+
+func TestDeletePrunesFailedActivityEntry(t *testing.T) {
+	dataDir := t.TempDir()
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Release(dataDir)) })
+	sessions := NewService(db.New(conn), conn)
+	sess, err := sessions.Create(t.Context(), "failed")
+	require.NoError(t, err)
+	finish := Activities(sessions).Begin(sess.ID)
+	finish(errors.New("provider failed"))
+	require.Equal(t, ActivityError, Activities(sessions).Snapshot()[sess.ID].State)
+	require.NoError(t, sessions.Delete(t.Context(), sess.ID))
+	require.Empty(t, Activities(sessions).Snapshot())
 }

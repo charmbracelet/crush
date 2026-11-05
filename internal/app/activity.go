@@ -1,0 +1,108 @@
+package app
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/charmbracelet/crush/internal/session"
+)
+
+// SessionActivity decorates an existing root-session list with runtime state.
+// Descendant work and pending prompts contribute to their root. A descendant
+// error alone does not: the parent agent may have handled that tool failure.
+func (app *App) SessionActivity(ctx context.Context, sessions []session.Session) (map[string]session.Activity, error) {
+	tracker := session.Activities(app.Sessions)
+	running := tracker.Snapshot()
+	state := session.ActivityIdle
+	if tracker == nil {
+		state = session.ActivityUnknown
+	}
+	var blocked []string
+	if app.Permissions != nil {
+		if source, ok := app.Permissions.(interface{ PendingSessionIDs() []string }); ok {
+			blocked = source.PendingSessionIDs()
+		} else {
+			// Older/custom services cannot prove that hidden requests are
+			// absent. Never infer idle from only the most recent prompt.
+			state = session.ActivityUnknown
+			for _, request := range app.Permissions.ActiveRequests() {
+				blocked = append(blocked, request.SessionID)
+			}
+		}
+	}
+	if app.Questions != nil {
+		for _, request := range app.Questions.Pending() {
+			blocked = append(blocked, request.SessionID)
+		}
+	}
+
+	result := make(map[string]session.Activity, len(sessions))
+	roots := make(map[string]string, len(sessions))
+	for _, sess := range sessions {
+		roots[sess.ID] = sess.ID
+		activity, ok := running[sess.ID]
+		if !ok {
+			activity.State = state
+		}
+		result[sess.ID] = activity
+	}
+	for id, activity := range running {
+		if activity.State != session.ActivityWorking {
+			continue
+		}
+		root, err := app.activityRoot(ctx, id, roots)
+		if err != nil {
+			return nil, err
+		}
+		previous, ok := result[root]
+		if !ok {
+			continue
+		}
+		if previous.State != session.ActivityWorking || activity.StartedAt.Before(previous.StartedAt) {
+			result[root] = activity
+		}
+	}
+	for _, id := range blocked {
+		root, err := app.activityRoot(ctx, id, roots)
+		if err != nil {
+			return nil, err
+		}
+		activity, ok := result[root]
+		if !ok {
+			continue
+		}
+		activity.State = session.ActivityBlocked
+		result[root] = activity
+	}
+	return result, nil
+}
+
+// activityRoot bounds corrupt/cyclic parent chains and caches shared ancestry
+// for this snapshot. No runtime locks are held while reading the database.
+func (app *App) activityRoot(ctx context.Context, id string, roots map[string]string) (string, error) {
+	var path []string
+	for range 256 {
+		if root, ok := roots[id]; ok {
+			for _, child := range path {
+				roots[child] = root
+			}
+			return root, nil
+		}
+		path = append(path, id)
+		sess, err := app.Sessions.Get(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) && len(path) == 1 {
+			return "", nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("read activity ancestry for %s: %w", id, err)
+		}
+		if sess.ParentSessionID == "" {
+			roots[id] = id
+		} else {
+			id = sess.ParentSessionID
+		}
+	}
+	return "", fmt.Errorf("activity ancestry exceeds 256 sessions for %s", id)
+}

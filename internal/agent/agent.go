@@ -362,8 +362,9 @@ func NewSessionAgent(
 // completed the dispatch handoff in Run. Close is the only way to
 // release the reservation and is idempotent.
 type AcceptedRun struct {
-	agent     *sessionAgent
-	sessionID string
+	agent           *sessionAgent
+	sessionID       string
+	releaseActivity func()
 	// seq is the monotonic accept sequence stamped by BeginAccepted. A
 	// cancel covers this handle iff seq is at or below the session's
 	// cancel mark, so a handle accepted after a cancel (higher seq) is
@@ -382,6 +383,7 @@ func (r *AcceptedRun) Close() {
 		return
 	}
 	r.agent.endAccepted(r.sessionID)
+	r.releaseActivity()
 }
 
 // SessionID exposes the session this reservation is for so the run path
@@ -402,7 +404,10 @@ func (a *sessionAgent) BeginAccepted(sessionID string) *AcceptedRun {
 	count, _ := a.acceptedRuns.Get(sessionID)
 	a.acceptedRuns.Set(sessionID, count+1)
 	a.acceptSeqGen++
-	return &AcceptedRun{agent: a, sessionID: sessionID, seq: a.acceptSeqGen}
+	return &AcceptedRun{
+		agent: a, sessionID: sessionID, seq: a.acceptSeqGen,
+		releaseActivity: session.Activities(a.sessions).Hold(sessionID),
+	}
 }
 
 // endAccepted decrements the accept counter for sessionID. It is only
@@ -777,6 +782,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	if err := ValidateCall(call); err != nil {
 		return nil, err
 	}
+	finishActivity := session.Activities(a.sessions).Begin(call.SessionID)
+	defer func() { finishActivity(retErr) }()
 	if call.Model.Model == nil {
 		call.Model = a.models().Large
 	}
@@ -1573,7 +1580,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 // Summarize compacts the session on the user's request with model, which
 // must be the model opts were built for. It returns ErrCompactionBlocked
 // when a PreCompact hook blocks it.
-func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, model Model, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error) error {
+func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, model Model, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error) (retErr error) {
+	finishActivity := session.Activities(a.sessions).Begin(sessionID)
+	defer func() { finishActivity(retErr) }()
 	if a.HasPendingWork(sessionID) {
 		return ErrSessionBusy
 	}

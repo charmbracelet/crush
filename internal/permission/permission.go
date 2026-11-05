@@ -202,6 +202,7 @@ type permissionService struct {
 	observer              PromptObserver
 	mode                  PermissionMode
 	modeMu                sync.RWMutex
+	activity              permissionActivity
 
 	// Requests are processed one at a time per scope (see SessionScope).
 	// activeRequests holds the request each scope is showing, by ID.
@@ -322,6 +323,11 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		})
 		return true, nil
 	}
+
+	// Count the request before it waits for its scope, so activity sees
+	// prompts queued behind the visible one.
+	finishWaiting := s.beginWaiting(opts.SessionID)
+	defer finishWaiting()
 
 	unlock := s.lockScope(ctx, opts.SessionID)
 	defer unlock()

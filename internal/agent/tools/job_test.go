@@ -638,3 +638,88 @@ func TestJobOutput_WaitLimit(t *testing.T) {
 		require.NotContains(t, resp.Content, "Stopped waiting")
 	})
 }
+
+type activityJobSessions struct {
+	tracker session.ActivityTracker
+}
+
+func (s *activityJobSessions) Get(_ context.Context, id string) (session.Session, error) {
+	return session.Session{ID: id}, nil
+}
+
+func (s *activityJobSessions) Activities() *session.ActivityTracker { return &s.tracker }
+
+func TestBackgroundJobsHoldSessionActivity(t *testing.T) {
+	t.Parallel()
+	bgManager := shell.GetBackgroundShellManager()
+	opts := &shell.Options{WorkingDir: t.TempDir(), Coreutils: shell.CoreutilsTurtle}
+
+	t.Run("held across run and report handoff", func(t *testing.T) {
+		t.Parallel()
+		sessions := &activityJobSessions{}
+		reportEntered := make(chan struct{})
+		releaseReport := make(chan struct{})
+		jobs := NewBackgroundJobs(new(int), sessions, nil).WithReports(func(string, *shell.BackgroundShell) {
+			close(reportEntered)
+			<-releaseReport
+		})
+		scope := mustScope(t, jobs, "root")
+		bgShell, err := bgManager.Start(t.Context(), scope, opts, "sleep 0.1", "", testMaxJobs)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = bgManager.Kill(context.Background(), bgShell.ID) })
+		bgShell.MarkBackground()
+		jobs.watch(scope, bgShell)
+
+		require.Equal(t, session.ActivityWorking, sessions.tracker.Snapshot()["root"].State)
+		<-reportEntered
+		require.Equal(t, session.ActivityWorking, sessions.tracker.Snapshot()["root"].State)
+		close(releaseReport)
+		require.Eventually(t, func() bool {
+			return len(sessions.tracker.Snapshot()) == 0
+		}, 2*time.Second, 5*time.Millisecond)
+	})
+
+	t.Run("released when killed", func(t *testing.T) {
+		t.Parallel()
+		sessions := &activityJobSessions{}
+		reported := make(chan struct{}, 1)
+		jobs := NewBackgroundJobs(new(int), sessions, nil).WithReports(func(string, *shell.BackgroundShell) {
+			reported <- struct{}{}
+		})
+		scope := mustScope(t, jobs, "root")
+		bgShell, err := bgManager.Start(context.Background(), scope, opts, "sleep 100", "", testMaxJobs)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = bgManager.Kill(context.Background(), bgShell.ID) })
+		bgShell.MarkBackground()
+		jobs.watch(scope, bgShell)
+
+		require.Equal(t, session.ActivityWorking, sessions.tracker.Snapshot()["root"].State)
+		require.NoError(t, bgManager.Kill(context.Background(), bgShell.ID))
+		require.Eventually(t, func() bool {
+			return len(sessions.tracker.Snapshot()) == 0
+		}, 2*time.Second, 5*time.Millisecond)
+		select {
+		case <-reported:
+			t.Fatal("killed job must not report")
+		default:
+		}
+	})
+
+	t.Run("held without reporter until exit", func(t *testing.T) {
+		t.Parallel()
+		sessions := &activityJobSessions{}
+		jobs := NewBackgroundJobs(new(int), sessions, nil)
+		scope := mustScope(t, jobs, "root")
+		bgShell, err := bgManager.Start(t.Context(), scope, opts, "sleep 0.1", "", testMaxJobs)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = bgManager.Kill(context.Background(), bgShell.ID) })
+		bgShell.MarkBackground()
+		jobs.watch(scope, bgShell)
+
+		require.Equal(t, session.ActivityWorking, sessions.tracker.Snapshot()["root"].State)
+		bgShell.Wait()
+		require.Eventually(t, func() bool {
+			return len(sessions.tracker.Snapshot()) == 0
+		}, 2*time.Second, 5*time.Millisecond)
+	})
+}

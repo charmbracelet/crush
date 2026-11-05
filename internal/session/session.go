@@ -92,8 +92,9 @@ type Service interface {
 
 type service struct {
 	*pubsub.Broker[Session]
-	db *sql.DB
-	q  *db.Queries
+	db         *sql.DB
+	q          *db.Queries
+	activities ActivityTracker
 
 	// Estimated usage stays in memory so fetch-modify-save paths (e.g.,
 	// updating todos or parent-session cost) do not rebuild a session from
@@ -192,6 +193,7 @@ func (s *service) Delete(ctx context.Context, id string) error {
 	session := s.fromDBItem(dbSession)
 	for _, sessionID := range ids {
 		s.clearEstimatedUsageState(sessionID)
+		s.activities.forget(sessionID)
 	}
 	// Only the requested session is announced, as before; its child
 	// sessions are only ever reached through it.

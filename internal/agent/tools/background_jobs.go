@@ -47,13 +47,24 @@ func (b BackgroundJobs) nextSteps() string {
 	return "You will get a <job-report> when it finishes, so keep working, or end your turn if the rest of your work needs its result. Use job_output to check on it sooner or job_kill to terminate."
 }
 
-// watch arranges for job to be reported to the session in scope once it
-// finishes.
+// watch holds session activity for the job's lifetime and arranges for it to
+// be reported to the session in scope once it finishes.
 func (b BackgroundJobs) watch(scope shell.JobScope, job *shell.BackgroundShell) {
-	if !b.Reports() || scope.Session == "" {
+	if scope.Session == "" {
 		return
 	}
-	job.ReportWhenDone(func() { b.report(scope.Session, job) })
+	var report, settled func()
+	if b.Reports() {
+		report = func() { b.report(scope.Session, job) }
+	}
+	if source, ok := b.sessions.(interface {
+		Activities() *session.ActivityTracker
+	}); ok {
+		settled = source.Activities().Hold(scope.Session)
+	}
+	if report != nil || settled != nil {
+		job.Watch(report, settled)
+	}
 }
 
 // NewBackgroundJobs returns a scope for jobs started on behalf of owner.

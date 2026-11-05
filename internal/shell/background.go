@@ -60,8 +60,9 @@ type BackgroundShell struct {
 	// reader saw it finish first.
 	reportMu sync.Mutex
 	report   func()
-	readers  int  // callers reading the result directly
-	claimed  bool // the result was delivered, by a report or a reader
+	settled  func() // runs once after report finishes, or on exit without a report
+	readers  int    // callers reading the result directly
+	claimed  bool   // the result was delivered, by a report or a reader
 }
 
 // BackgroundShellManager manages background shell instances.
@@ -469,8 +470,16 @@ func (bs *BackgroundShell) Wait() {
 // just after the report fires, and a kill that lands just after the shell
 // exited on its own.
 func (bs *BackgroundShell) ReportWhenDone(report func()) {
+	bs.Watch(report, nil)
+}
+
+// Watch arranges for report (if non-nil) to run once after the shell exits,
+// unless it was killed or claimed by a reader, and for settled (if non-nil) to
+// run once after report completes or once the shell exits without reporting.
+func (bs *BackgroundShell) Watch(report, settled func()) {
 	bs.reportMu.Lock()
 	bs.report = report
+	bs.settled = settled
 	bs.reportMu.Unlock()
 	if bs.IsDone() {
 		bs.maybeReport()
@@ -502,11 +511,26 @@ func (bs *BackgroundShell) Read() (done func(sawFinish bool)) {
 func (bs *BackgroundShell) maybeReport() {
 	bs.reportMu.Lock()
 	defer bs.reportMu.Unlock()
-	if bs.report == nil || bs.killed.Load() || bs.readers > 0 || bs.claimed {
+	if bs.readers > 0 {
 		return
 	}
-	bs.claimed = true
-	go bs.report()
+	if bs.report != nil && !bs.killed.Load() && !bs.claimed {
+		bs.claimed = true
+		report, settled := bs.report, bs.settled
+		bs.settled = nil
+		go func() {
+			if settled != nil {
+				defer settled()
+			}
+			report()
+		}()
+		return
+	}
+	if bs.settled != nil {
+		settled := bs.settled
+		bs.settled = nil
+		go settled()
+	}
 }
 
 func (bs *BackgroundShell) WaitContext(ctx context.Context) bool {

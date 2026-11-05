@@ -18,6 +18,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/session"
 )
 
 //go:embed templates/agent_dispatch_tool.md
@@ -482,7 +483,9 @@ func (c *coordinator) runDispatched(ctx context.Context, entry *dispatchedAgent,
 	// Tracked from here, not from when the session starts, so the busy
 	// check never sees a claimed run as idle.
 	untrack := c.trackSubSession(entry.SessionID)
+	releaseActivity := session.Activities(c.sessions).Hold(entry.ParentSessionID)
 	go func() {
+		defer releaseActivity()
 		resp, err := run(ctx)
 		untrack()
 		c.rollUpDispatchCost(context.Background(), entry)

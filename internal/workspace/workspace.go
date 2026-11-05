@@ -145,6 +145,9 @@ type Workspace interface {
 	ListArchivedSessions(ctx context.Context) ([]session.Session, error)
 	SetSessionArchived(ctx context.Context, sessionID string, archived bool) (session.Session, error)
 	ArchiveIdleSessions(ctx context.Context, cutoff int64) (int, error)
+	// ListSessionActivity returns runtime activity for root sessions. Missing
+	// or unsupported states remain unknown; a failed read returns an error.
+	ListSessionActivity(ctx context.Context) (map[string]session.Activity, error)
 	SaveSession(ctx context.Context, sess session.Session) (session.Session, error)
 	RenameSession(ctx context.Context, sessionID, title string) error
 	DeleteSession(ctx context.Context, sessionID string) error

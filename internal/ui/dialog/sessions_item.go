@@ -1,13 +1,16 @@
 package dialog
 
 import (
+	"image/color"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/rivo/uniseg"
 	"github.com/sahilm/fuzzy"
 )
@@ -43,6 +46,11 @@ type SessionItem struct {
 	isCurrent  bool
 	hasCurrent bool
 	hideInfo   bool
+	// activity and unread choose the status dot and the shimmer.
+	activity session.Activity
+	unread   bool
+	// frameTime is the shimmer frame a working title shows.
+	frameTime time.Time
 }
 
 var _ ListItem = &SessionItem{}
@@ -82,7 +90,128 @@ func (s *SessionItem) Render(width int) string {
 
 	styles.InfoTextFocused = styles.InfoTextFocused.Foreground(styles.ItemFocused.GetForeground())
 
-	return s.renderTruncated(styles, s.Title, info, width, common.TruncateMiddle)
+	status := SessionStatusColor(s.t, s.activity.State, s.unread)
+	return s.renderFormatted(styles, s.Title, info, width, rowFormat{
+		truncate: common.TruncateMiddle,
+		markup: func(title string, matched []int) string {
+			return SessionTitle(title, matched, s.activity, s.frameTime)
+		},
+		marker: status,
+	})
+}
+
+// setActivity sets what the status dot and the shimmer show.
+func (s *SessionItem) setActivity(activity session.Activity, unread bool) {
+	if s.activity == activity && s.unread == unread {
+		return
+	}
+	s.activity, s.unread, s.frameTime = activity, unread, time.Now()
+	s.invalidate()
+}
+
+// advance moves a shimmering title to the frame at now and reports whether
+// it shimmers.
+func (s *SessionItem) advance(now time.Time) bool {
+	if !SessionShimmers(s.activity) {
+		return false
+	}
+	s.frameTime = now
+	s.invalidate()
+	return true
+}
+
+// SessionStatusColor returns the colour of a session's status dot, or nil
+// when the session needs no attention: it is blocked on a prompt, ended in
+// an error, or idle with a reply this client has not read. A working
+// session has no dot; its title shimmers instead.
+func SessionStatusColor(t *styles.Styles, state session.ActivityState, unread bool) color.Color {
+	switch state {
+	case session.ActivityBlocked:
+		return t.Status.WarnIndicator.GetBackground()
+	case session.ActivityError:
+		return t.Status.ErrorIndicator.GetBackground()
+	case session.ActivityWorking:
+		return nil
+	}
+	if unread {
+		return t.Dialog.Sessions.UnreadIndicator.GetForeground()
+	}
+	return nil
+}
+
+// sessionShimmerStep is how long the shimmer's bright patch takes to move
+// one grapheme.
+const sessionShimmerStep = 60 * time.Millisecond
+
+// SGR toggles that change one attribute and leave the row's colours alone.
+var (
+	titleNormal      = ansi.NewStyle().Normal().String()
+	titleFaint       = ansi.NewStyle().Normal().Faint().String()
+	titleBright      = ansi.NewStyle().Normal().Bold().String()
+	titleUnderline   = ansi.NewStyle().Underline(true).String()
+	titleNoUnderline = ansi.NewStyle().Underline(false).String()
+)
+
+// SessionShimmers reports whether a session's title shimmers: the session
+// is working, and the server reported when its run started, which times the
+// shimmer.
+func SessionShimmers(activity session.Activity) bool {
+	return activity.State == session.ActivityWorking && !activity.StartedAt.IsZero()
+}
+
+// SessionTitle marks up a plain session title for a row of the session
+// sidebar or the sessions picker. It underlines the graphemes at the byte
+// offsets in matched. While the session shimmers, it dims the title and
+// moves a bright patch across it at frame, timed from the run's start so a
+// rebuilt row neither restarts nor synchronizes its shimmer. It emits only
+// intensity and underline toggles, never a full reset, so the row style
+// around it keeps its colours; that style therefore sets neither bold nor
+// faint.
+func SessionTitle(title string, matched []int, activity session.Activity, frame time.Time) string {
+	shimmers := SessionShimmers(activity)
+	if !shimmers && len(matched) == 0 {
+		return title
+	}
+	// The trailing patch grows from one to three graphemes, then leaves a
+	// short quiet interval before the next pass. Never split combining marks.
+	position := -3
+	if shimmers {
+		elapsed := max(0, frame.Sub(activity.StartedAt))
+		position = int(elapsed/sessionShimmerStep) % (uniseg.GraphemeClusterCount(title) + 12)
+	}
+	var result strings.Builder
+	intensity, underlined := titleNormal, false
+	characters := uniseg.NewGraphemes(title)
+	for index, offset := 0, 0; characters.Next(); index++ {
+		want := titleNormal
+		switch {
+		case shimmers && index >= position-2 && index <= position:
+			want = titleBright
+		case shimmers:
+			want = titleFaint
+		}
+		if want != intensity {
+			result.WriteString(want)
+			intensity = want
+		}
+		if match := slices.Contains(matched, offset); match != underlined {
+			if match {
+				result.WriteString(titleUnderline)
+			} else {
+				result.WriteString(titleNoUnderline)
+			}
+			underlined = match
+		}
+		result.WriteString(characters.Str())
+		offset += len(characters.Str())
+	}
+	if intensity != titleNormal {
+		result.WriteString(titleNormal)
+	}
+	if underlined {
+		result.WriteString(titleNoUnderline)
+	}
+	return result.String()
 }
 
 // sessionItems takes a slice of [session.Session]s and convert them to a slice

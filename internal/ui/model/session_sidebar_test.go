@@ -12,6 +12,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/history"
@@ -27,6 +28,7 @@ import (
 	"github.com/charmbracelet/crush/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/sahilm/fuzzy"
 	"github.com/stretchr/testify/require"
 )
 
@@ -34,7 +36,12 @@ type sidebarTestWorkspace struct {
 	*countingWorkspace
 	cfg      *config.Config
 	sessions []session.Session
-	writeErr error
+	activity map[string]session.Activity
+	// activityCalls counts activity listings, which are HTTP requests in
+	// client/server mode.
+	activityCalls int
+	activityErr   error
+	writeErr      error
 }
 
 func (w *sidebarTestWorkspace) Config() *config.Config { return w.cfg }
@@ -61,6 +68,11 @@ func (w *sidebarTestWorkspace) CreateSession(_ context.Context, title string) (s
 	sess := session.Session{ID: "new-session", Title: title, UpdatedAt: time.Now().Unix()}
 	w.sessions = append(w.sessions, sess)
 	return sess, nil
+}
+
+func (w *sidebarTestWorkspace) ListSessionActivity(context.Context) (map[string]session.Activity, error) {
+	w.activityCalls++
+	return w.activity, w.activityErr
 }
 
 func (w *sidebarTestWorkspace) GetSession(_ context.Context, id string) (session.Session, error) {
@@ -121,6 +133,11 @@ func newSessionSidebarTestUI(t *testing.T) *UI {
 			{ID: "second", Title: "Fix resize reflow", UpdatedAt: time.Now().Add(-2 * time.Minute).Unix()},
 			{ID: "third", Title: "Investigate session storage", UpdatedAt: time.Now().Add(-time.Hour).Unix()},
 		},
+		activity: map[string]session.Activity{
+			"first":  {State: session.ActivityIdle},
+			"second": {State: session.ActivityIdle},
+			"third":  {State: session.ActivityIdle},
+		},
 	}
 	m.keyMap = DefaultKeyMap()
 	m.dialog = dialog.NewOverlay()
@@ -133,6 +150,7 @@ func newSessionSidebarTestUI(t *testing.T) *UI {
 	warmCaches(m, false)
 	m.Update(m.fetchSessionList()())
 	m.updateLayoutAndSize()
+	m.Update(m.fetchSessionActivity()())
 	return m
 }
 
@@ -748,6 +766,147 @@ func TestSessionSidebarLayoutAndThemes(t *testing.T) {
 	}
 }
 
+func TestSessionSidebarActivityRendering(t *testing.T) {
+	t.Parallel()
+	sty, err := styles.LoadTheme("charmtone-panther")
+	require.NoError(t, err)
+	start := time.Now()
+	item := newSidebarSessionItem(session.Session{Title: "Café 界abcdefghi", UpdatedAt: start.Unix()}, &sty)
+	item.startedAt = start
+	for _, state := range []session.ActivityState{session.ActivityIdle, session.ActivityWorking, session.ActivityBlocked, session.ActivityError} {
+		item.activity = state
+		for _, selected := range []bool{false, true} {
+			item.SetFocused(selected)
+			for _, width := range []int{22, 30, 41} {
+				var previous string
+				for _, elapsed := range []time.Duration{0, 90 * time.Millisecond, 270 * time.Millisecond, 630 * time.Millisecond} {
+					item.advance(start.Add(elapsed))
+					row := item.Render(width)
+					require.Equal(t, width, ansi.StringWidth(row))
+					require.True(t, strings.HasPrefix(ansi.Strip(row), " C"), "title must never shift")
+					require.True(t, strings.HasSuffix(ansi.Strip(row), "now "), "age must remain aligned")
+					if state == session.ActivityBlocked || state == session.ActivityError {
+						require.Contains(t, ansi.Strip(row), "● now ")
+					} else {
+						require.NotContains(t, row, "●")
+					}
+					if previous != "" {
+						if state == session.ActivityWorking {
+							require.NotEqual(t, previous, row)
+						} else {
+							require.Equal(t, previous, row, "attention and idle rows must not shimmer")
+						}
+					}
+					previous = row
+				}
+			}
+		}
+	}
+	item.activity = session.ActivityWorking
+	item.SetFocused(false)
+	item.frameTime = start.Add(180 * time.Millisecond)
+	screen := uv.NewScreenBuffer(30, 1)
+	uv.NewStyledString(item.Render(30)).Draw(screen, screen.Bounds())
+	for x := 1; x <= 4; x++ {
+		require.Equal(t, x >= 2, screen.CellAt(x, 0).Style.Attrs&uv.AttrBold != 0)
+	}
+	require.Equal(t, "é", screen.CellAt(4, 0).Content)
+	first := item.Render(30)
+	item.startedAt = start.Add(-450 * time.Millisecond)
+	require.NotEqual(t, first, item.Render(30), "different run starts must offset the shimmer")
+}
+
+func TestSessionSidebarUnread(t *testing.T) {
+	t.Parallel()
+	m := newSessionSidebarTestUI(t)
+	complete := func(id string) {
+		m.Update(pubsub.Event[notify.RunComplete]{Payload: notify.RunComplete{SessionID: id, Text: "Finished the change."}})
+	}
+	complete("first")
+	require.NotContains(t, ansi.Strip(m.View().Content), "●")
+	complete("second")
+	require.Contains(t, ansi.Strip(m.View().Content), "● 2m")
+
+	for _, state := range []session.ActivityState{session.ActivityWorking, session.ActivityIdle} {
+		m.Update(sessionActivityLoadedMsg{
+			generation: m.sessions.activity.generation,
+			snapshot: map[string]session.Activity{
+				"second": {State: state, StartedAt: time.Now().Add(-time.Second)},
+			},
+		})
+		if state == session.ActivityWorking {
+			require.NotContains(t, ansi.Strip(m.View().Content), "●", "working unread sessions only shimmer")
+		} else {
+			require.Contains(t, ansi.Strip(m.View().Content), "● 2m")
+		}
+	}
+	m.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	require.Contains(t, ansi.Strip(m.View().Content), "● 2m", "browsing does not acknowledge a reply")
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	for _, msg := range runCmd(cmd) {
+		m.Update(msg)
+	}
+	require.Equal(t, "second", m.currentSessionID())
+	require.NotContains(t, ansi.Strip(m.View().Content), "●", "opening acknowledges the reply")
+
+	m.caps.ReportFocusEvents = true
+	m.Update(tea.BlurMsg{})
+	complete("second")
+	require.Contains(t, ansi.Strip(m.View().Content), "● 2m")
+	picker := dialog.NewSessionsFromList(m.com, m.sessions.sessions, "second", false)
+	picker.SetSessionStatus(m.sessions.activity.snapshot, m.sessions.unread)
+	m.dialog.OpenDialog(picker)
+	m.Update(tea.FocusMsg{})
+	require.NotContains(t, ansi.Strip(m.View().Content), "●")
+	screen := uv.NewScreenBuffer(100, 30)
+	picker.Draw(screen, screen.Bounds())
+	require.NotContains(t, ansi.Strip(screen.Render()), "●", "focusing the terminal must clear the unread dot in an open picker")
+	m.dialog.CloseDialog(dialog.SessionsID)
+
+	// Subagent replies on child sessions must not leak into the unread map.
+	childMsg := message.Message{ID: "child-msg", SessionID: "msg$$call1", Role: message.Assistant}
+	childMsg.AppendContent("Subagent output")
+	m.Update(pubsub.Event[message.Message]{Type: pubsub.UpdatedEvent, Payload: childMsg})
+	require.NotContains(t, m.sessions.unread, childMsg.SessionID, "child sessions must not accumulate in unread")
+}
+
+func TestSessionSidebarAttentionDot(t *testing.T) {
+	t.Parallel()
+	sty, err := styles.LoadTheme("charmtone-panther")
+	require.NoError(t, err)
+	for _, state := range []session.ActivityState{session.ActivityIdle, session.ActivityWorking, session.ActivityBlocked, session.ActivityError} {
+		for _, unread := range []bool{false, true} {
+			item := newSidebarSessionItem(session.Session{Title: "Café 界 title", UpdatedAt: time.Now().Unix()}, &sty)
+			item.active, item.unread, item.activity = true, unread, state
+			row := item.Render(30)
+			require.Equal(t, 30, ansi.StringWidth(row))
+			screen := uv.NewScreenBuffer(30, 1)
+			uv.NewStyledString(row).Draw(screen, screen.Bounds())
+			titleX, dotX := 1, 24
+			require.Equal(t, "C", screen.CellAt(titleX, 0).Content)
+			require.Equal(t, color.RGBAModel.Convert(sty.Dialog.SelectedItem.GetBackground()), screen.CellAt(titleX-1, 0).Style.Bg)
+			var expected color.Color
+			switch state {
+			case session.ActivityBlocked:
+				expected = sty.Status.WarnIndicator.GetBackground()
+			case session.ActivityError:
+				expected = sty.Status.ErrorIndicator.GetBackground()
+			case session.ActivityIdle:
+				if unread {
+					expected = sty.Dialog.Sessions.UnreadIndicator.GetForeground()
+				}
+			}
+			if expected == nil {
+				require.NotContains(t, row, "●")
+			} else {
+				require.Equal(t, "●", screen.CellAt(dotX, 0).Content)
+				require.Equal(t, color.RGBAModel.Convert(expected), screen.CellAt(dotX, 0).Style.Fg)
+			}
+		}
+	}
+}
+
 func TestSessionSidebarFullHeight(t *testing.T) {
 	t.Parallel()
 	for _, state := range []uiState{uiLanding, uiChat} {
@@ -781,6 +940,95 @@ func TestSessionSidebarFullHeight(t *testing.T) {
 	}
 }
 
+func TestSessionSidebarLiveActivity(t *testing.T) {
+	t.Parallel()
+	m := newSessionSidebarTestUI(t)
+	ws, ok := m.com.Workspace.(*sidebarTestWorkspace)
+	require.True(t, ok)
+	start := time.Now().Add(-time.Second)
+	ws.activity = map[string]session.Activity{
+		"first":  {State: session.ActivityIdle},
+		"second": {State: session.ActivityWorking, StartedAt: start},
+		"third":  {State: session.ActivityBlocked, StartedAt: start.Add(-630 * time.Millisecond)},
+	}
+	_, fetch := m.Update(sessionActivityPollMsg{})
+	require.NotNil(t, fetch)
+	m.Update(fetch())
+	m.Update(sessionShimmerMsg(start))
+	before := m.View().Content
+	require.Contains(t, ansi.Strip(before), "● 1h")
+	require.NotContains(t, ansi.Strip(before), "? ")
+	require.Equal(t, "first", m.currentSessionID(), "background activity must not switch chats")
+	_, tick := m.Update(sessionShimmerMsg(start.Add(180 * time.Millisecond)))
+	require.NotNil(t, tick)
+	require.NotEqual(t, before, m.View().Content, "real Update ticks must repaint working titles")
+
+	// Repeated snapshots must keep an ongoing run animated.
+	_, fetch = m.Update(sessionActivityPollMsg{})
+	m.Update(fetch())
+	_, tick = m.Update(sessionShimmerMsg(time.Now()))
+	require.NotNil(t, tick, "an authoritative working snapshot must keep animating")
+
+	ws.activity["second"] = session.Activity{State: session.ActivityBlocked, StartedAt: start}
+	_, fetch = m.Update(sessionActivityPollMsg{})
+	m.Update(fetch())
+	_, tick = m.Update(sessionShimmerMsg(time.Now()))
+	require.Nil(t, tick, "blocked sessions must not keep an animation timer alive")
+	require.Contains(t, strings.Join(strings.Fields(ansi.Strip(m.View().Content)), " "), "Fix resize reflow ● 2m")
+
+	ws.activityErr = errors.New("server unavailable")
+	_, fetch = m.Update(sessionActivityPollMsg{})
+	m.Update(fetch())
+	require.NotContains(t, ansi.Strip(m.View().Content), "? 2m")
+	require.NotContains(t, ansi.Strip(m.View().Content), "● 2m")
+	_, tick = m.Update(sessionShimmerMsg(time.Now()))
+	require.Nil(t, tick, "unavailable activity looks idle and must not shimmer")
+	ws.activityErr = nil
+	ws.activity["second"] = session.Activity{State: session.ActivityIdle}
+	_, fetch = m.Update(sessionActivityPollMsg{})
+	m.Update(fetch())
+	require.NotContains(t, ansi.Strip(m.View().Content), "? 2m")
+
+	// Working without a run start time does not shimmer, so it must not keep
+	// the frame timer spinning.
+	ws.activity["second"] = session.Activity{State: session.ActivityWorking}
+	_, fetch = m.Update(sessionActivityPollMsg{})
+	m.Update(fetch())
+	_, tick = m.Update(sessionShimmerMsg(time.Now()))
+	require.Nil(t, tick, "working session without StartedAt must not schedule shimmer ticks")
+}
+
+func TestSessionSidebarRejectsStaleActivity(t *testing.T) {
+	t.Parallel()
+	m := newSessionSidebarTestUI(t)
+	ws, ok := m.com.Workspace.(*sidebarTestWorkspace)
+	require.True(t, ok)
+	ws.activity = map[string]session.Activity{"second": {State: session.ActivityError}}
+	_, fetch := m.Update(sessionActivityPollMsg{})
+	stale := fetch()
+	ws.activity = map[string]session.Activity{"second": {
+		State: session.ActivityWorking, StartedAt: time.Now(),
+	}}
+	m.Update(pubsub.Event[notify.RunComplete]{Payload: notify.RunComplete{SessionID: "second"}})
+	_, refresh := m.Update(stale)
+	require.NotNil(t, refresh)
+	require.NotContains(t, ansi.Strip(m.View().Content), "● 2m", "an outdated error must not overwrite newer activity")
+	m.Update(refresh())
+	_, tick := m.Update(sessionShimmerMsg(time.Now()))
+	require.NotNil(t, tick, "queued work must remain animated after a completion event")
+
+	// Off-screen and filtered-out work does not keep the frame timer alive.
+	m.sessions.input.SetValue("Simplify")
+	m.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	m.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	_, tick = m.Update(sessionShimmerMsg(time.Now()))
+	require.Nil(t, tick, "collapsed sidebar must stop animating")
+	m.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	_, tick = m.Update(sessionShimmerMsg(time.Now()))
+	require.Nil(t, tick, "filtered-out rows must stop animating")
+}
+
 func TestSessionSidebarWrapsAtBothEnds(t *testing.T) {
 	t.Parallel()
 	m := newSessionSidebarTestUI(t)
@@ -808,6 +1056,24 @@ func TestSessionSidebarUnderlinesMatches(t *testing.T) {
 		}
 	}
 	require.Equal(t, "reflow", underlined.String(), "the matched characters are underlined")
+
+	// A working title shimmers by restyling each character; the matches
+	// keep their underline through every frame.
+	sty, err := styles.LoadTheme("charmtone-panther")
+	require.NoError(t, err)
+	start := time.Now()
+	item := newSidebarSessionItem(session.Session{Title: "Fix resize reflow", UpdatedAt: start.Unix()}, &sty)
+	item.SetMatch(fuzzy.Match{MatchedIndexes: []int{4, 5, 6}})
+	item.activity, item.startedAt = session.ActivityWorking, start
+	for _, elapsed := range []time.Duration{0, 180 * time.Millisecond, 360 * time.Millisecond} {
+		item.advance(start.Add(elapsed))
+		row := uv.NewScreenBuffer(30, 1)
+		uv.NewStyledString(item.Render(30)).Draw(row, row.Bounds())
+		for x := 1; x < 12; x++ {
+			require.Equal(t, x >= 5 && x <= 7, row.CellAt(x, 0).Style.Underline != uv.UnderlineNone,
+				"cell %d at %s", x, elapsed)
+		}
+	}
 }
 
 func TestSessionSidebarArchivedView(t *testing.T) {
@@ -836,6 +1102,131 @@ func TestSessionSidebarArchivedView(t *testing.T) {
 	require.Equal(t, "first", m.currentSessionID(), "restoring does not open the session")
 	m.dialog.CloseDialog(dialog.SessionsID)
 	require.Contains(t, ansi.Strip(m.View().Content), "Long archived")
+}
+
+func TestSessionActivityPollsOnlyWhileAListShows(t *testing.T) {
+	t.Parallel()
+	m := newSessionSidebarTestUI(t)
+	ws, ok := m.com.Workspace.(*sidebarTestWorkspace)
+	require.True(t, ok)
+	m.toggleSessionSidebar()
+	require.True(t, m.layout.sessions.Empty())
+	calls := ws.activityCalls
+
+	// A poll that fires while nothing shows status neither lists activity
+	// nor schedules the next poll.
+	m.sessions.activity.pollScheduled = true
+	_, cmd := m.Update(sessionActivityPollMsg{})
+	require.Empty(t, runCmd(cmd))
+	m.Update(pubsub.Event[notify.Notification]{})
+	require.Equal(t, calls, ws.activityCalls, "hidden lists poll nothing")
+
+	m.dialog.OpenDialog(dialog.NewSessionsFromList(m.com, ws.sessions, "first", false))
+	_, cmd = m.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
+	for _, msg := range runCmd(cmd) {
+		if _, ok := msg.(sessionActivityLoadedMsg); ok {
+			m.Update(msg)
+		}
+	}
+	require.Equal(t, calls+1, ws.activityCalls, "opening the picker lists activity at once")
+}
+
+func TestSessionPickerShowsStatusDots(t *testing.T) {
+	t.Parallel()
+	m := newSessionSidebarTestUI(t)
+	ws, ok := m.com.Workspace.(*sidebarTestWorkspace)
+	require.True(t, ok)
+	ws.activity["second"] = session.Activity{State: session.ActivityBlocked}
+	m.sessions.unread = map[string]bool{"third": true}
+	m.Update(m.fetchSessionActivity()())
+	picker := dialog.NewSessionsFromList(m.com, ws.sessions, "first", false)
+	m.dialog.OpenDialog(picker)
+	m.applySidebarActivity()
+
+	screen := uv.NewScreenBuffer(100, 30)
+	picker.Draw(screen, screen.Bounds())
+	dots := map[string]color.Color{}
+	for y := range 30 {
+		line := ansi.Strip(screen.Render())
+		row := strings.Split(line, "\n")[y]
+		for _, title := range []string{"Simplify session switching", "Fix resize reflow", "Investigate session storage"} {
+			if !strings.Contains(row, title) {
+				continue
+			}
+			dots[title] = nil
+			if x := strings.Index(row, "●"); x >= 0 {
+				dots[title] = screen.CellAt(ansi.StringWidth(row[:x]), y).Style.Fg
+			}
+		}
+	}
+	require.Equal(t, map[string]color.Color{
+		"Simplify session switching":  nil,
+		"Fix resize reflow":           color.RGBAModel.Convert(m.com.Styles.Status.WarnIndicator.GetBackground()),
+		"Investigate session storage": color.RGBAModel.Convert(m.com.Styles.Dialog.Sessions.UnreadIndicator.GetForeground()),
+	}, dots, "blocked and unread sessions show the sidebar's dots")
+}
+
+func TestSessionPickerShimmersWorkingSessions(t *testing.T) {
+	t.Parallel()
+	m := newSessionSidebarTestUI(t)
+	ws, ok := m.com.Workspace.(*sidebarTestWorkspace)
+	require.True(t, ok)
+	// With the sidebar hidden, only the picker can keep the shimmer moving.
+	m.toggleSessionSidebar()
+	start := time.Now()
+	ws.activity["second"] = session.Activity{State: session.ActivityWorking, StartedAt: start}
+	picker := dialog.NewSessionsFromList(m.com, ws.sessions, "first", false)
+	m.dialog.OpenDialog(picker)
+	for _, r := range "reflow" {
+		m.handleDialogMsg(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	m.Update(m.fetchSessionActivity()())
+	require.True(t, m.sessions.activity.frameScheduled, "a working session in the picker starts the shimmer")
+
+	// frame paints the working row and returns, per title character, its
+	// intensity and whether it is underlined.
+	frame := func() (intensity, underlined string) {
+		screen := uv.NewScreenBuffer(100, 30)
+		picker.Draw(screen, screen.Bounds())
+		lines := strings.Split(ansi.Strip(screen.Render()), "\n")
+		for y, line := range lines {
+			index := strings.Index(line, "Fix resize reflow")
+			if index < 0 {
+				continue
+			}
+			x := ansi.StringWidth(line[:index])
+			var weights, lines strings.Builder
+			for offset := range len("Fix resize reflow") {
+				cell := screen.CellAt(x+offset, y)
+				switch {
+				case cell.Style.Attrs&uv.AttrBold != 0:
+					weights.WriteByte('B')
+				case cell.Style.Attrs&uv.AttrFaint != 0:
+					weights.WriteByte('f')
+				default:
+					weights.WriteByte('.')
+				}
+				if cell.Style.Underline != uv.UnderlineNone {
+					lines.WriteByte('_')
+				} else {
+					lines.WriteByte(' ')
+				}
+			}
+			return weights.String(), lines.String()
+		}
+		t.Fatal("the working session is not listed")
+		return "", ""
+	}
+	first, underline := frame()
+	require.Contains(t, first, "B", "the bright patch shows")
+	require.Contains(t, first, "f", "the rest of the title is faint")
+	require.Equal(t, len("reflow"), strings.Count(underline, "_"), "the search matches are underlined")
+
+	_, cmd := m.Update(sessionShimmerMsg(start.Add(300 * time.Millisecond)))
+	require.NotNil(t, cmd, "the next frame is scheduled")
+	second, moved := frame()
+	require.NotEqual(t, first, second, "the shimmer moves on each frame")
+	require.Equal(t, underline, moved, "matches stay underlined through the shimmer")
 }
 
 func TestSessionSidebarNewSessionRefusesBusyAgent(t *testing.T) {

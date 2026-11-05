@@ -435,11 +435,20 @@ func (c *controllerV1) listWorkspaceSessions(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	ws, _ := c.backend.GetWorkspace(id)
+	var activities map[string]session.Activity
+	if ws != nil && ws.App != nil {
+		activities, err = ws.SessionActivity(r.Context(), sessions)
+		if err != nil {
+			c.handleError(w, r, err)
+			return
+		}
+	}
 	result := make([]proto.Session, len(sessions))
 	for i, s := range sessions {
 		result[i] = sessionToProto(s)
 		result[i].IsBusy = isSessionBusy(ws, s.ID)
 		result[i].AttachedClients = attachedClients(ws, s.ID)
+		result[i].Activity = activities[s.ID]
 	}
 	jsonEncode(w, result)
 }

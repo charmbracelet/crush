@@ -634,6 +634,8 @@ type Styles struct {
 			RenamingTitleGradientFromColor color.Color
 			RenamingTitleGradientToColor   color.Color
 			RenamingPlaceholder            lipgloss.Style
+
+			UnreadIndicator lipgloss.Style // Unread reply indicator on idle sessions.
 		}
 	}
 

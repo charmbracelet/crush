@@ -64,6 +64,10 @@ func (w *countingWorkspace) SetCurrentSession(context.Context, string) error  { 
 func (w *countingWorkspace) SkillsDisabled(context.Context) ([]string, error) { return nil, nil }
 func (w *countingWorkspace) SkillsEnabled(context.Context) ([]string, error)  { return nil, nil }
 
+func (w *countingWorkspace) ListSessionActivity(context.Context) (map[string]session.Activity, error) {
+	return nil, nil
+}
+
 // AgentIsSessionBusy answers for the single session these tests use, and is
 // deliberately uncounted: it is asked once on session load rather than on
 // the per-keystroke paths whose probe counts the other stubs pin.

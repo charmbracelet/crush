@@ -239,3 +239,20 @@ func TestSessionPickerDeletingOpenSessionRestoresCursorAccent(t *testing.T) {
 	}
 	t.Fatal("remaining session not rendered")
 }
+
+func TestSessionItemKeepsStatusDotWhenInfoHidden(t *testing.T) {
+	t.Parallel()
+
+	picker := newSessionMouseDialog(t, []session.Session{
+		{ID: "blocked", Title: "Blocked session", UpdatedAt: time.Now().Add(-time.Hour).Unix()},
+	}, "")
+	picker.SetSessionStatus(map[string]session.Activity{
+		"blocked": {State: session.ActivityBlocked},
+	}, nil)
+	item := picker.selectedSessionItem()
+	item.SetHideInfo(true)
+
+	rendered := item.Render(14)
+	require.Equal(t, 14, ansi.StringWidth(rendered))
+	require.Contains(t, ansi.Strip(rendered), "●", "hiding timestamps in a narrow picker must keep the status dot")
+}

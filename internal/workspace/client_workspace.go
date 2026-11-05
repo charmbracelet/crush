@@ -225,6 +225,18 @@ func (w *ClientWorkspace) ArchiveIdleSessions(ctx context.Context, cutoff int64)
 	return w.client.ArchiveIdleSessions(ctx, w.workspaceID(), cutoff)
 }
 
+func (w *ClientWorkspace) ListSessionActivity(ctx context.Context) (map[string]session.Activity, error) {
+	sessions, err := w.client.ListSessions(ctx, w.workspaceID())
+	if err != nil {
+		return nil, err
+	}
+	activities := make(map[string]session.Activity, len(sessions))
+	for _, sess := range sessions {
+		activities[sess.ID] = sess.Activity
+	}
+	return activities, nil
+}
+
 func (w *ClientWorkspace) RenameSession(ctx context.Context, sessionID, title string) error {
 	err := w.client.RenameSession(ctx, w.workspaceID(), sessionID, title)
 	if !errors.Is(err, client.ErrNotFound) {

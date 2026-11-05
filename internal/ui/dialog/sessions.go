@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"image"
 	"slices"
+	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -36,6 +37,9 @@ type Session struct {
 	// current sessions beside the chat.
 	archivedOnly bool
 	pending      bool
+	// activity and unread colour each session's status dot.
+	activity map[string]session.Activity
+	unread   map[string]bool
 
 	scrolledToSelection bool
 	mouse               listMouse
@@ -299,7 +303,37 @@ func (s *Session) ApplySessionEvent(event pubsub.Event[session.Session]) {
 }
 
 func (s *Session) sessionItems() []list.FilterableItem {
-	return sessionItems(s.com.Styles, s.currentSessionID, s.sessions...)
+	items := sessionItems(s.com.Styles, s.currentSessionID, s.sessions...)
+	for _, item := range items {
+		if row, ok := item.(*SessionItem); ok {
+			row.setActivity(s.activity[row.ID()], s.unread[row.ID()])
+		}
+	}
+	return items
+}
+
+// SetSessionStatus shows each session's activity and unread replies the way
+// the session sidebar does: a status dot, or a shimmer while it works.
+func (s *Session) SetSessionStatus(activity map[string]session.Activity, unread map[string]bool) {
+	s.activity, s.unread = activity, unread
+	for _, item := range s.list.Items() {
+		if row, ok := item.(*SessionItem); ok {
+			row.setActivity(activity[row.ID()], unread[row.ID()])
+		}
+	}
+}
+
+// AdvanceShimmer moves the shimmer of the visible working rows to the frame
+// at now and reports whether any row shimmers.
+func (s *Session) AdvanceShimmer(now time.Time) bool {
+	shimmers := false
+	first, last := s.list.VisibleItemIndices()
+	for index := first; index <= last; index++ {
+		if row, ok := s.list.ItemAt(index).(*SessionItem); ok && row.advance(now) {
+			shimmers = true
+		}
+	}
+	return shimmers
 }
 
 // Cursor returns the cursor position relative to the dialog.

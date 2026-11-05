@@ -1274,6 +1274,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Sessions.RenamingTitleGradientToColor = o.accent
 	s.Dialog.Sessions.RenamingingItemFocused = s.Dialog.SelectedItem.UnsetBackground().UnsetForeground()
 	s.Dialog.Sessions.RenamingPlaceholder = base.Foreground(o.fgMoreSubtle)
+	s.Dialog.Sessions.UnreadIndicator = base.Foreground(o.info)
 
 	s.Status.Help = lipgloss.NewStyle().Padding(0, 1)
 	s.Status.ModeBadgePlan = lipgloss.NewStyle().Foreground(o.fgBase).Background(o.primary).Padding(0, 1).Bold(true).SetString("PLAN MODE")

@@ -27,6 +27,7 @@ type Session struct {
 	Channel          string  `json:"channel,omitempty"`
 	CreatedAt        int64   `json:"created_at"`
 	UpdatedAt        int64   `json:"updated_at"`
+	LastActivityAt   int64   `json:"last_activity_at"`
 	IsBusy           bool    `json:"is_busy"`
 	AttachedClients  int     `json:"attached_clients"`
 }

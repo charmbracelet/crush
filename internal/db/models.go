@@ -88,4 +88,5 @@ type Session struct {
 	SummaryCutMessageID     sql.NullString `json:"summary_cut_message_id"`
 	PrevSummaryMessageID    sql.NullString `json:"prev_summary_message_id"`
 	PrevSummaryCutMessageID sql.NullString `json:"prev_summary_cut_message_id"`
+	LastActivityAt          int64          `json:"last_activity_at"`
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 )
 
@@ -774,7 +775,16 @@ func (c *Client) CreateSession(ctx context.Context, id string, title string) (*p
 
 // ListSessions lists all sessions in a workspace as proto types.
 func (c *Client) ListSessions(ctx context.Context, id string) ([]proto.Session, error) {
-	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/sessions", id), nil, nil)
+	return c.listSessions(ctx, fmt.Sprintf("/workspaces/%s/sessions", id))
+}
+
+// ListArchivedSessions lists archived conversations without restoring them.
+func (c *Client) ListArchivedSessions(ctx context.Context, id string) ([]proto.Session, error) {
+	return c.listSessions(ctx, fmt.Sprintf("/workspaces/%s/sessions/archived", id))
+}
+
+func (c *Client) listSessions(ctx context.Context, path string) ([]proto.Session, error) {
+	rsp, err := c.get(ctx, path, nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get sessions: %w", err)
 	}
@@ -1047,6 +1057,33 @@ func (c *Client) SaveSession(ctx context.Context, id string, sess proto.Session)
 		return nil, fmt.Errorf("failed to decode session: %w", err)
 	}
 	return &saved, nil
+}
+
+// SetSessionArchived archives an inactive conversation or restores it.
+func (c *Client) SetSessionArchived(ctx context.Context, id, sessionID string, archived bool) (proto.Session, error) {
+	path := fmt.Sprintf("/workspaces/%s/sessions/%s/archive", id, sessionID)
+	var rsp *http.Response
+	var err error
+	if archived {
+		rsp, err = c.put(ctx, path, nil, nil, nil)
+	} else {
+		rsp, err = c.delete(ctx, path, nil, nil)
+	}
+	if err != nil {
+		return proto.Session{}, fmt.Errorf("failed to change session archive state: %w", err)
+	}
+	defer rsp.Body.Close()
+	if rsp.StatusCode == http.StatusConflict {
+		return proto.Session{}, session.ErrSessionActive
+	}
+	if rsp.StatusCode != http.StatusOK {
+		return proto.Session{}, fmt.Errorf("failed to change session archive state: status code %d", rsp.StatusCode)
+	}
+	var saved proto.Session
+	if err := json.NewDecoder(rsp.Body).Decode(&saved); err != nil {
+		return proto.Session{}, fmt.Errorf("failed to decode session: %w", err)
+	}
+	return saved, nil
 }
 
 // DeleteSession deletes a session from a workspace.

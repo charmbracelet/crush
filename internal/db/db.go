@@ -126,6 +126,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.listAllUserMessagesStmt, err = db.PrepareContext(ctx, listAllUserMessages); err != nil {
 		return nil, fmt.Errorf("error preparing query ListAllUserMessages: %w", err)
 	}
+	if q.listArchivedSessionsStmt, err = db.PrepareContext(ctx, listArchivedSessions); err != nil {
+		return nil, fmt.Errorf("error preparing query ListArchivedSessions: %w", err)
+	}
 	if q.listDescendantSessionIDsStmt, err = db.PrepareContext(ctx, listDescendantSessionIDs); err != nil {
 		return nil, fmt.Errorf("error preparing query ListDescendantSessionIDs: %w", err)
 	}
@@ -173,6 +176,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.renameSessionStmt, err = db.PrepareContext(ctx, renameSession); err != nil {
 		return nil, fmt.Errorf("error preparing query RenameSession: %w", err)
+	}
+	if q.setSessionArchivedStmt, err = db.PrepareContext(ctx, setSessionArchived); err != nil {
+		return nil, fmt.Errorf("error preparing query SetSessionArchived: %w", err)
 	}
 	if q.setSessionChannelStmt, err = db.PrepareContext(ctx, setSessionChannel); err != nil {
 		return nil, fmt.Errorf("error preparing query SetSessionChannel: %w", err)
@@ -361,6 +367,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing listAllUserMessagesStmt: %w", cerr)
 		}
 	}
+	if q.listArchivedSessionsStmt != nil {
+		if cerr := q.listArchivedSessionsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listArchivedSessionsStmt: %w", cerr)
+		}
+	}
 	if q.listDescendantSessionIDsStmt != nil {
 		if cerr := q.listDescendantSessionIDsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listDescendantSessionIDsStmt: %w", cerr)
@@ -439,6 +450,11 @@ func (q *Queries) Close() error {
 	if q.renameSessionStmt != nil {
 		if cerr := q.renameSessionStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing renameSessionStmt: %w", cerr)
+		}
+	}
+	if q.setSessionArchivedStmt != nil {
+		if cerr := q.setSessionArchivedStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing setSessionArchivedStmt: %w", cerr)
 		}
 	}
 	if q.setSessionChannelStmt != nil {
@@ -534,6 +550,7 @@ type Queries struct {
 	insertSkillsDisabledStmt             *sql.Stmt
 	insertSkillsEnabledStmt              *sql.Stmt
 	listAllUserMessagesStmt              *sql.Stmt
+	listArchivedSessionsStmt             *sql.Stmt
 	listDescendantSessionIDsStmt         *sql.Stmt
 	listFilesBySessionStmt               *sql.Stmt
 	listLatestSessionFilesStmt           *sql.Stmt
@@ -550,6 +567,7 @@ type Queries struct {
 	recordFileReadStmt                   *sql.Stmt
 	recordSessionActivityStmt            *sql.Stmt
 	renameSessionStmt                    *sql.Stmt
+	setSessionArchivedStmt               *sql.Stmt
 	setSessionChannelStmt                *sql.Stmt
 	updateMessageStmt                    *sql.Stmt
 	updateSessionStmt                    *sql.Stmt
@@ -594,6 +612,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		insertSkillsDisabledStmt:             q.insertSkillsDisabledStmt,
 		insertSkillsEnabledStmt:              q.insertSkillsEnabledStmt,
 		listAllUserMessagesStmt:              q.listAllUserMessagesStmt,
+		listArchivedSessionsStmt:             q.listArchivedSessionsStmt,
 		listDescendantSessionIDsStmt:         q.listDescendantSessionIDsStmt,
 		listFilesBySessionStmt:               q.listFilesBySessionStmt,
 		listLatestSessionFilesStmt:           q.listLatestSessionFilesStmt,
@@ -610,6 +629,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		recordFileReadStmt:                   q.recordFileReadStmt,
 		recordSessionActivityStmt:            q.recordSessionActivityStmt,
 		renameSessionStmt:                    q.renameSessionStmt,
+		setSessionArchivedStmt:               q.setSessionArchivedStmt,
 		setSessionChannelStmt:                q.setSessionChannelStmt,
 		updateMessageStmt:                    q.updateMessageStmt,
 		updateSessionStmt:                    q.updateSessionStmt,

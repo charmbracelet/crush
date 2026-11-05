@@ -74,4 +74,5 @@ type Session struct {
 	Todos            sql.NullString `json:"todos"`
 	Channel          sql.NullString `json:"channel"`
 	LastActivityAt   int64          `json:"last_activity_at"`
+	Archived         bool           `json:"archived"`
 }

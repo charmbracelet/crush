@@ -33,14 +33,25 @@ WHERE id = ? LIMIT 1;
 -- name: GetLastSession :one
 SELECT *
 FROM sessions
+WHERE parent_session_id IS NULL AND archived = 0
 ORDER BY updated_at DESC
 LIMIT 1;
 
 -- name: ListSessions :many
 SELECT *
 FROM sessions
-WHERE parent_session_id is NULL
+WHERE parent_session_id IS NULL AND archived = 0
 ORDER BY updated_at DESC;
+
+-- name: ListArchivedSessions :many
+SELECT * FROM sessions
+WHERE parent_session_id IS NULL AND archived = 1
+ORDER BY updated_at DESC;
+
+-- name: SetSessionArchived :one
+UPDATE sessions SET archived = ?
+WHERE id = ? AND parent_session_id IS NULL
+RETURNING *;
 
 -- name: UpdateSession :one
 -- channel is deliberately not written here: SetSessionChannel owns the

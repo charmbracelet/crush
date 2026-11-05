@@ -201,6 +201,26 @@ func (w *ClientWorkspace) ListSessions(ctx context.Context) ([]session.Session, 
 	return sessions, nil
 }
 
+func (w *ClientWorkspace) ListArchivedSessions(ctx context.Context) ([]session.Session, error) {
+	rows, err := w.client.ListArchivedSessions(ctx, w.workspaceID())
+	if err != nil {
+		return nil, err
+	}
+	result := make([]session.Session, len(rows))
+	for i, row := range rows {
+		result[i] = protoToSession(row)
+	}
+	return result, nil
+}
+
+func (w *ClientWorkspace) SetSessionArchived(ctx context.Context, sessionID string, archived bool) (session.Session, error) {
+	saved, err := w.client.SetSessionArchived(ctx, w.workspaceID(), sessionID, archived)
+	if err != nil {
+		return session.Session{}, err
+	}
+	return protoToSession(saved), nil
+}
+
 func (w *ClientWorkspace) SaveSession(ctx context.Context, sess session.Session) (session.Session, error) {
 	saved, err := w.client.SaveSession(ctx, w.workspaceID(), sessionToProto(sess))
 	if err != nil {
@@ -1703,6 +1723,7 @@ func protoToSession(s proto.Session) session.Session {
 		CreatedAt:        s.CreatedAt,
 		UpdatedAt:        s.UpdatedAt,
 		LastActivityAt:   s.LastActivityAt,
+		Archived:         s.Archived,
 	}
 }
 
@@ -1845,6 +1866,7 @@ func sessionToProto(s session.Session) proto.Session {
 		CreatedAt:        s.CreatedAt,
 		UpdatedAt:        s.UpdatedAt,
 		LastActivityAt:   s.LastActivityAt,
+		Archived:         s.Archived,
 	}
 }
 

@@ -180,6 +180,32 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(404, 500).
 			Handle(c.handleGetWorkspaceSessions),
 
+		apigen.Get("/v1/workspaces/{id}/sessions/archived").
+			Summary("List archived sessions").
+			Tags("sessions").
+			PathParam("id", "Workspace ID").
+			Responds([]proto.Session{}).
+			Fails(404, 500).
+			Handle(c.handleGetArchivedSessions),
+
+		apigen.Put("/v1/workspaces/{id}/sessions/{sid}/archive").
+			Summary("Archive an inactive session").
+			Tags("sessions").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			Responds(proto.Session{}).
+			Fails(400, 404, 409, 500).
+			Handle(c.handleSetSessionArchived),
+
+		apigen.Delete("/v1/workspaces/{id}/sessions/{sid}/archive").
+			Summary("Restore an archived session").
+			Tags("sessions").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			Responds(proto.Session{}).
+			Fails(400, 404, 500).
+			Handle(c.handleSetSessionArchived),
+
 		apigen.Post("/v1/workspaces/{id}/sessions").
 			Summary("Create session").
 			Tags("sessions").

@@ -49,6 +49,7 @@ type Querier interface {
 	// message too, but the user never typed it, so it has no place in the
 	// prompt history.
 	ListAllUserMessages(ctx context.Context) ([]Message, error)
+	ListArchivedSessions(ctx context.Context) ([]Session, error)
 	// Returns the IDs of every session below the given one (sub-agent and
 	// title sessions, and their own children), excluding the session itself.
 	ListDescendantSessionIDs(ctx context.Context, parentSessionID sql.NullString) ([]string, error)
@@ -71,6 +72,7 @@ type Querier interface {
 	RecordFileRead(ctx context.Context, arg RecordFileReadParams) error
 	RecordSessionActivity(ctx context.Context, arg RecordSessionActivityParams) error
 	RenameSession(ctx context.Context, arg RenameSessionParams) error
+	SetSessionArchived(ctx context.Context, arg SetSessionArchivedParams) (Session, error)
 	SetSessionChannel(ctx context.Context, arg SetSessionChannelParams) (Session, error)
 	UpdateMessage(ctx context.Context, arg UpdateMessageParams) error
 	// channel is deliberately not written here: SetSessionChannel owns the

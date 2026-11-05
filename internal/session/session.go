@@ -65,6 +65,7 @@ type Session struct {
 	CreatedAt        int64
 	UpdatedAt        int64
 	LastActivityAt   int64
+	Archived         bool
 }
 
 type Service interface {
@@ -75,6 +76,8 @@ type Service interface {
 	Get(ctx context.Context, id string) (Session, error)
 	GetLast(ctx context.Context) (Session, error)
 	List(ctx context.Context) ([]Session, error)
+	ListArchived(ctx context.Context) ([]Session, error)
+	SetArchived(ctx context.Context, id string, archived bool) (Session, error)
 	Save(ctx context.Context, session Session) (Session, error)
 	SetChannel(ctx context.Context, sessionID, channel string) (Session, error)
 	UpdateTitleAndUsage(ctx context.Context, sessionID, title string, promptTokens, completionTokens int64, cost float64) error
@@ -368,6 +371,7 @@ func (s *service) fromDBItem(item db.Session) Session {
 		CreatedAt:        item.CreatedAt,
 		UpdatedAt:        item.UpdatedAt,
 		LastActivityAt:   item.LastActivityAt,
+		Archived:         item.Archived,
 	}
 }
 

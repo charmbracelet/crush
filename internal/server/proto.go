@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -415,8 +416,20 @@ func (c *controllerV1) handleGetWorkspaceLSPDiagnosticCounts(w http.ResponseWrit
 
 // handleGetWorkspaceSessions lists sessions for a workspace.
 func (c *controllerV1) handleGetWorkspaceSessions(w http.ResponseWriter, r *http.Request) {
+	c.listWorkspaceSessions(w, r, false)
+}
+
+func (c *controllerV1) handleGetArchivedSessions(w http.ResponseWriter, r *http.Request) {
+	c.listWorkspaceSessions(w, r, true)
+}
+
+func (c *controllerV1) listWorkspaceSessions(w http.ResponseWriter, r *http.Request, archived bool) {
 	id := r.PathValue("id")
-	sessions, err := c.backend.ListSessions(r.Context(), id)
+	list := c.backend.ListSessions
+	if archived {
+		list = c.backend.ListArchivedSessions
+	}
+	sessions, err := list(r.Context(), id)
 	if err != nil {
 		c.handleError(w, r, err)
 		return
@@ -519,6 +532,20 @@ func (c *controllerV1) handlePutWorkspaceSession(w http.ResponseWriter, r *http.
 	out.IsBusy = isSessionBusy(ws, saved.ID)
 	out.AttachedClients = attachedClients(ws, saved.ID)
 	jsonEncode(w, out)
+}
+
+// handleSetSessionArchived changes only the session's archive state.
+func (c *controllerV1) handleSetSessionArchived(w http.ResponseWriter, r *http.Request) {
+	saved, err := c.backend.SetSessionArchived(r.Context(), r.PathValue("id"), r.PathValue("sid"), r.Method == http.MethodPut)
+	if errors.Is(err, sql.ErrNoRows) {
+		jsonError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, sessionToProto(saved))
 }
 
 // handleDeleteWorkspaceSession deletes a session.
@@ -962,6 +989,10 @@ func (c *controllerV1) handlePostWorkspacePermissionsMode(w http.ResponseWriter,
 func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err error) {
 	status := http.StatusInternalServerError
 	switch {
+	case errors.Is(err, session.ErrSessionActive):
+		status = http.StatusConflict
+	case errors.Is(err, session.ErrChildSession):
+		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrWorkspaceNotFound):
 		status = http.StatusNotFound
 	case errors.Is(err, backend.ErrLSPClientNotFound):

@@ -56,6 +56,14 @@ func (m *mockSessionService) List(context.Context) ([]session.Session, error) {
 	return m.sessions, nil
 }
 
+func (m *mockSessionService) ListArchived(context.Context) ([]session.Session, error) {
+	return nil, fmt.Errorf("archive listing is not implemented by this test service")
+}
+
+func (m *mockSessionService) SetArchived(context.Context, string, bool) (session.Session, error) {
+	return session.Session{}, fmt.Errorf("archiving is not implemented by this test service")
+}
+
 func (m *mockSessionService) Save(_ context.Context, s session.Session) (session.Session, error) {
 	return s, nil
 }

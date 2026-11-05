@@ -1,12 +1,63 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/stretchr/testify/require"
 )
+
+func TestActivityPersistsWithoutMessages(t *testing.T) {
+	for _, outcome := range []struct {
+		name string
+		err  error
+	}{
+		{"success", nil},
+		{"failure", errors.New("model setup failed")},
+		{"cancel", context.Canceled},
+	} {
+		t.Run(outcome.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			conn, err := db.Connect(t.Context(), dataDir)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, db.Release(dataDir)) })
+			sessions := NewService(db.New(conn), conn)
+			root, err := sessions.Create(t.Context(), "root")
+			require.NoError(t, err)
+			require.Equal(t, root.CreatedAt, root.LastActivityAt)
+			child, err := sessions.CreateTaskSession(t.Context(), "child", root.ID, "child")
+			require.NoError(t, err)
+			_, err = conn.ExecContext(t.Context(), "UPDATE sessions SET last_activity_at = 100, updated_at = 200")
+			require.NoError(t, err)
+			tracker := Activities(sessions)
+			release := tracker.Hold(child.ID)
+			finish := tracker.Begin(child.ID)
+			attempt := tracker.Begin(child.ID)
+			attempt(errors.New("retry"))
+			before, err := sessions.Get(t.Context(), root.ID)
+			require.NoError(t, err)
+			require.EqualValues(t, 100, before.LastActivityAt)
+			started := time.Now().Unix()
+			finish(outcome.err)
+			release()
+			for _, id := range []string{root.ID, child.ID} {
+				// Reconstruct the service to prove the timestamp is on disk.
+				saved, err := NewService(db.New(conn), conn).Get(t.Context(), id)
+				require.NoError(t, err)
+				require.GreaterOrEqual(t, saved.LastActivityAt, started)
+				require.EqualValues(t, 200, saved.UpdatedAt)
+				require.Zero(t, saved.MessageCount)
+				require.NoError(t, sessions.Rename(t.Context(), id, "renamed"))
+				renamed, err := sessions.Get(t.Context(), id)
+				require.NoError(t, err)
+				require.Equal(t, saved.LastActivityAt, renamed.LastActivityAt)
+			}
+		})
+	}
+}
 
 func TestEstimatedUsageStateSurvivesFetchModifySave(t *testing.T) {
 	dataDir := t.TempDir()
@@ -236,4 +287,20 @@ func TestDeletePrunesFailedActivityEntry(t *testing.T) {
 	require.Equal(t, ActivityError, Activities(sessions).Snapshot()[sess.ID].State)
 	require.NoError(t, sessions.Delete(t.Context(), sess.ID))
 	require.Empty(t, Activities(sessions).Snapshot())
+}
+
+func TestActivityEndForDeletedSessionDoesNotLeak(t *testing.T) {
+	for _, runErr := range []error{nil, errors.New("provider failed")} {
+		dataDir := t.TempDir()
+		conn, err := db.Connect(t.Context(), dataDir)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, db.Release(dataDir)) })
+		sessions := NewService(db.New(conn), conn)
+		sess, err := sessions.Create(t.Context(), "deleted while active")
+		require.NoError(t, err)
+		finish := Activities(sessions).Begin(sess.ID)
+		require.NoError(t, sessions.Delete(t.Context(), sess.ID))
+		finish(runErr)
+		require.Empty(t, Activities(sessions).Snapshot())
+	}
 }

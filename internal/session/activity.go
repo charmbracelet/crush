@@ -3,9 +3,14 @@ package session
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"time"
 )
+
+// errSessionGone tells ActivityTracker that the session was deleted before its
+// final activity write ran, so the entry should be dropped rather than retried.
+var errSessionGone = errors.New("session no longer exists")
 
 // ActivityState describes runtime activity, independently of saved sessions.
 type ActivityState string
@@ -26,9 +31,11 @@ type Activity struct {
 }
 
 type activityRun struct {
-	count int
-	start time.Time
-	err   error
+	count      int
+	start      time.Time
+	err        error
+	finishedAt int64
+	persistErr error
 }
 
 // ActivityTracker tracks overlapping run scopes and accepted reservations.
@@ -38,6 +45,9 @@ type activityRun struct {
 type ActivityTracker struct {
 	mu   sync.Mutex
 	runs map[string]activityRun
+	// Persist completion before exposing idle to an archive operation.
+	// The service supplies a bounded write; standalone trackers need none.
+	persist func(string, int64) error
 }
 
 // Activities returns the session service's runtime tracker, or nil when the
@@ -78,6 +88,7 @@ func (t *ActivityTracker) begin(id string) {
 	run := t.runs[id]
 	if run.count == 0 {
 		run.start = time.Now()
+		run.finishedAt = 0
 	}
 	run.count++
 	run.err = nil
@@ -93,9 +104,25 @@ func (t *ActivityTracker) end(id string, err error, outcome bool) {
 	run := t.runs[id]
 	if outcome {
 		run.err = err
+		run.finishedAt = time.Now().Unix()
 	}
 	run.count--
-	if run.count == 0 && (run.err == nil || errors.Is(run.err, context.Canceled)) {
+	if run.count == 0 && t.persist != nil {
+		// A reservation cancelled before execution still counts as activity.
+		if run.finishedAt == 0 {
+			run.finishedAt = time.Now().Unix()
+		}
+		err := t.persist(id, run.finishedAt)
+		if errors.Is(err, errSessionGone) {
+			delete(t.runs, id)
+			return
+		}
+		run.persistErr = err
+		if run.persistErr != nil {
+			slog.Error("Failed to persist session activity", "session_id", id, "error", run.persistErr)
+		}
+	}
+	if run.count == 0 && run.persistErr == nil && (run.err == nil || errors.Is(run.err, context.Canceled)) {
 		delete(t.runs, id)
 		return
 	}
@@ -114,8 +141,8 @@ func (t *ActivityTracker) forget(id string) {
 	}
 }
 
-// Snapshot returns active and failed sessions. Absent sessions are idle only
-// when the tracker is non-nil. Successful and canceled runs are not retained.
+// Snapshot returns active, failed, and unpersisted sessions. Absent sessions
+// are idle only when the tracker is non-nil.
 func (t *ActivityTracker) Snapshot() map[string]Activity {
 	if t == nil {
 		return nil
@@ -126,9 +153,16 @@ func (t *ActivityTracker) Snapshot() map[string]Activity {
 	for id, run := range t.runs {
 		state := ActivityWorking
 		if run.count == 0 {
-			state = ActivityError
+			state = ActivityIdle
+			if run.err != nil && !errors.Is(run.err, context.Canceled) {
+				state = ActivityError
+			}
 		}
-		result[id] = Activity{State: state, StartedAt: run.start}
+		activity := Activity{State: state, StartedAt: run.start}
+		if state == ActivityIdle {
+			activity.StartedAt = time.Time{}
+		}
+		result[id] = activity
 	}
 	return result
 }

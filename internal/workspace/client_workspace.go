@@ -1702,6 +1702,7 @@ func protoToSession(s proto.Session) session.Session {
 		Channel:          s.Channel,
 		CreatedAt:        s.CreatedAt,
 		UpdatedAt:        s.UpdatedAt,
+		LastActivityAt:   s.LastActivityAt,
 	}
 }
 
@@ -1843,6 +1844,7 @@ func sessionToProto(s session.Session) proto.Session {
 		Channel:          s.Channel,
 		CreatedAt:        s.CreatedAt,
 		UpdatedAt:        s.UpdatedAt,
+		LastActivityAt:   s.LastActivityAt,
 	}
 }
 

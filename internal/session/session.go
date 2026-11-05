@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/event"
@@ -62,6 +64,7 @@ type Session struct {
 	Channel          string
 	CreatedAt        int64
 	UpdatedAt        int64
+	LastActivityAt   int64
 }
 
 type Service interface {
@@ -364,6 +367,7 @@ func (s *service) fromDBItem(item db.Session) Session {
 		Channel:          item.Channel.String,
 		CreatedAt:        item.CreatedAt,
 		UpdatedAt:        item.UpdatedAt,
+		LastActivityAt:   item.LastActivityAt,
 	}
 }
 
@@ -473,12 +477,47 @@ func (s *service) SkillsEnabled(ctx context.Context) ([]string, error) {
 
 func NewService(q *db.Queries, conn *sql.DB) Service {
 	broker := pubsub.NewBroker[Session]()
-	return &service{
+	s := &service{
 		Broker:         broker,
 		db:             conn,
 		q:              q,
 		estimatedUsage: make(map[string]bool),
 	}
+	s.activities.persist = s.recordActivity
+	return s
+}
+
+// recordActivity runs after completion, even when the run context is cancelled.
+// Bound the write because the activity lock also gates new run reservations.
+func (s *service) recordActivity(id string, finishedAt int64) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	q := s.q.WithTx(tx)
+	// Descendant work keeps its ancestors recent too. Bound corrupt ancestry.
+	for depth := range 256 {
+		sess, err := q.GetSessionByID(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) && depth == 0 {
+			return errSessionGone
+		}
+		if err != nil {
+			return err
+		}
+		if err := q.RecordSessionActivity(ctx, db.RecordSessionActivityParams{
+			ID: id, LastActivityAt: finishedAt,
+		}); err != nil {
+			return err
+		}
+		if !sess.ParentSessionID.Valid || sess.ParentSessionID.String == "" {
+			return tx.Commit()
+		}
+		id = sess.ParentSessionID.String
+	}
+	return fmt.Errorf("activity ancestry exceeds 256 sessions")
 }
 
 // CreateAgentToolSessionID creates a session ID for agent tool sessions using the format "messageID$$toolCallID"

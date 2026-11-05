@@ -9,7 +9,8 @@ INSERT INTO sessions (
     cost,
     summary_message_id,
     updated_at,
-    created_at
+    created_at,
+    last_activity_at
 ) VALUES (
     ?,
     ?,
@@ -19,6 +20,7 @@ INSERT INTO sessions (
     ?,
     ?,
     null,
+    strftime('%s', 'now'),
     strftime('%s', 'now'),
     strftime('%s', 'now')
 ) RETURNING *;
@@ -95,3 +97,8 @@ WITH RECURSIVE descendants(id) AS (
     INNER JOIN descendants d ON c.parent_session_id = d.id
 )
 SELECT id FROM descendants;
+
+-- name: RecordSessionActivity :exec
+UPDATE sessions SET last_activity_at = sqlc.arg(last_activity_at)
+WHERE id = sqlc.arg(id)
+    AND last_activity_at < sqlc.arg(last_activity_at);

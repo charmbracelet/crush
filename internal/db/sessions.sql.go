@@ -21,7 +21,8 @@ INSERT INTO sessions (
     cost,
     summary_message_id,
     updated_at,
-    created_at
+    created_at,
+    last_activity_at
 ) VALUES (
     ?,
     ?,
@@ -32,8 +33,9 @@ INSERT INTO sessions (
     ?,
     null,
     strftime('%s', 'now'),
+    strftime('%s', 'now'),
     strftime('%s', 'now')
-) RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel
+) RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, last_activity_at
 `
 
 type CreateSessionParams struct {
@@ -70,6 +72,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 		&i.SummaryMessageID,
 		&i.Todos,
 		&i.Channel,
+		&i.LastActivityAt,
 	)
 	return i, err
 }
@@ -85,7 +88,7 @@ func (q *Queries) DeleteSession(ctx context.Context, id string) error {
 }
 
 const getLastSession = `-- name: GetLastSession :one
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, last_activity_at
 FROM sessions
 ORDER BY updated_at DESC
 LIMIT 1
@@ -107,12 +110,13 @@ func (q *Queries) GetLastSession(ctx context.Context) (Session, error) {
 		&i.SummaryMessageID,
 		&i.Todos,
 		&i.Channel,
+		&i.LastActivityAt,
 	)
 	return i, err
 }
 
 const getSessionByID = `-- name: GetSessionByID :one
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, last_activity_at
 FROM sessions
 WHERE id = ? LIMIT 1
 `
@@ -133,6 +137,7 @@ func (q *Queries) GetSessionByID(ctx context.Context, id string) (Session, error
 		&i.SummaryMessageID,
 		&i.Todos,
 		&i.Channel,
+		&i.LastActivityAt,
 	)
 	return i, err
 }
@@ -176,7 +181,7 @@ func (q *Queries) ListDescendantSessionIDs(ctx context.Context, parentSessionID 
 }
 
 const listSessions = `-- name: ListSessions :many
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, last_activity_at
 FROM sessions
 WHERE parent_session_id is NULL
 ORDER BY updated_at DESC
@@ -204,6 +209,7 @@ func (q *Queries) ListSessions(ctx context.Context) ([]Session, error) {
 			&i.SummaryMessageID,
 			&i.Todos,
 			&i.Channel,
+			&i.LastActivityAt,
 		); err != nil {
 			return nil, err
 		}
@@ -216,6 +222,22 @@ func (q *Queries) ListSessions(ctx context.Context) ([]Session, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const recordSessionActivity = `-- name: RecordSessionActivity :exec
+UPDATE sessions SET last_activity_at = ?1
+WHERE id = ?2
+    AND last_activity_at < ?1
+`
+
+type RecordSessionActivityParams struct {
+	LastActivityAt int64  `json:"last_activity_at"`
+	ID             string `json:"id"`
+}
+
+func (q *Queries) RecordSessionActivity(ctx context.Context, arg RecordSessionActivityParams) error {
+	_, err := q.exec(ctx, q.recordSessionActivityStmt, recordSessionActivity, arg.LastActivityAt, arg.ID)
+	return err
 }
 
 const renameSession = `-- name: RenameSession :exec
@@ -239,7 +261,7 @@ const setSessionChannel = `-- name: SetSessionChannel :one
 UPDATE sessions
 SET channel = ?
 WHERE id = ?
-RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel
+RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, last_activity_at
 `
 
 type SetSessionChannelParams struct {
@@ -263,6 +285,7 @@ func (q *Queries) SetSessionChannel(ctx context.Context, arg SetSessionChannelPa
 		&i.SummaryMessageID,
 		&i.Todos,
 		&i.Channel,
+		&i.LastActivityAt,
 	)
 	return i, err
 }
@@ -277,7 +300,7 @@ SET
     cost = ?,
     todos = ?
 WHERE id = ?
-RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel
+RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, last_activity_at
 `
 
 type UpdateSessionParams struct {
@@ -317,6 +340,7 @@ func (q *Queries) UpdateSession(ctx context.Context, arg UpdateSessionParams) (S
 		&i.SummaryMessageID,
 		&i.Todos,
 		&i.Channel,
+		&i.LastActivityAt,
 	)
 	return i, err
 }

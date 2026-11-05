@@ -20,7 +20,6 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/rivo/uniseg"
 	"github.com/sahilm/fuzzy"
 )
 
@@ -48,6 +47,8 @@ type sessionSidebar struct {
 	// hovered. Sidebar keys hide it until the pointer moves again, and a
 	// held button means a drag rather than a hover.
 	hoverShown bool
+	unread     map[string]bool
+	activity   sessionSidebarActivity
 	// reveal is a session this client restored. The cursor moves to it
 	// when it rejoins the list, without opening it.
 	reveal string
@@ -114,9 +115,11 @@ func (m *UI) initSessionSidebar() {
 		if row, ok := item.(*sidebarSessionItem); ok {
 			active := row.session.ID == m.currentSessionID()
 			hasActive := m.currentSessionID() != ""
-			if row.active != active || row.hasActive != hasActive {
+			unread := m.sessions.unread[row.session.ID]
+			if row.active != active || row.hasActive != hasActive || row.unread != unread {
 				row.active = active
 				row.hasActive = hasActive
+				row.unread = unread
 				row.Bump()
 			}
 		}
@@ -196,6 +199,7 @@ func (m *UI) rebuildSessionList(selectedID string) {
 	items := make([]list.FilterableItem, len(m.sessions.sessions))
 	for i, s := range m.sessions.sessions {
 		item := newSidebarSessionItem(s, m.com.Styles)
+		item.setActivity(m.sessions.activity.snapshot[s.ID])
 		items[i] = item
 	}
 	m.sessions.list.SetItems(items...)
@@ -597,9 +601,14 @@ type sidebarSessionItem struct {
 	focused   bool
 	active    bool
 	hasActive bool
+	unread    bool
 	// A value, not a pointer, so a row built without NewVersioned still
 	// tracks its version.
 	list.Versioned
+
+	activity  session.ActivityState
+	startedAt time.Time
+	frameTime time.Time
 }
 
 func newSidebarSessionItem(sess session.Session, t *styles.Styles) *sidebarSessionItem {
@@ -632,38 +641,41 @@ func (s *sidebarSessionItem) Version() uint64 {
 	return s.Versioned.Version() + uint64(time.Now().Unix()/60)
 }
 
+func (s *sidebarSessionItem) advance(now time.Time) bool {
+	if !dialog.SessionShimmers(session.Activity{State: s.activity, StartedAt: s.startedAt}) {
+		return false
+	}
+	s.frameTime = now
+	s.Bump()
+	return true
+}
+
 func (s *sidebarSessionItem) Render(width int) string {
 	row := s.styles.DialogItemStyle(s.focused, s.active, s.hasActive).Padding(0)
 	ageStyle := s.styles.Dialog.SecondaryText.Padding(0)
 	if s.active || s.focused {
 		ageStyle = row
 	}
+	attention := ""
+	if dot := dialog.SessionStatusColor(s.styles, s.activity, s.unread); dot != nil {
+		attention = row.Foreground(dot).Render("●")
+	}
+	// The dot sits before the age, inside the row's highlight.
+	trailing := ""
+	if attention != "" {
+		trailing = attention + row.Render(" ")
+	}
 	age := common.FormatAge(time.Since(time.Unix(s.session.UpdatedAt, 0)))
-	titleWidth := max(0, width-3-ansi.StringWidth(age))
+	titleWidth := max(0, width-3-ansi.StringWidth(age)-ansi.StringWidth(trailing))
 	title, matched := common.TruncateMiddle(s.title, titleWidth, s.match.MatchedIndexes)
 	return row.Render(" ") + s.renderTitle(title, matched, row) +
 		row.Render(strings.Repeat(" ", max(0, titleWidth-ansi.StringWidth(title))+1)) +
-		ageStyle.Render(age) + row.Render(" ")
+		trailing + ageStyle.Render(age) + row.Render(" ")
 }
 
-// renderTitle underlines the characters a search matched. It renders each
-// run of graphemes on its own, so the row's style holds across them.
+// renderTitle underlines search matches and shimmers a working title the
+// same way the sessions picker does.
 func (s *sidebarSessionItem) renderTitle(title string, matched []int, row lipgloss.Style) string {
-	if len(matched) == 0 {
-		return row.Render(title)
-	}
-	var result, run strings.Builder
-	var runStyle lipgloss.Style
-	characters := uniseg.NewGraphemes(title)
-	for offset := 0; characters.Next(); offset += len(characters.Str()) {
-		style := row.Underline(slices.Contains(matched, offset))
-		if run.Len() > 0 && style.GetUnderline() != runStyle.GetUnderline() {
-			result.WriteString(runStyle.Render(run.String()))
-			run.Reset()
-		}
-		runStyle = style
-		run.WriteString(characters.Str())
-	}
-	result.WriteString(runStyle.Render(run.String()))
-	return result.String()
+	activity := session.Activity{State: s.activity, StartedAt: s.startedAt}
+	return row.Render(dialog.SessionTitle(title, matched, activity, s.frameTime))
 }

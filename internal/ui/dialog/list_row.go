@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"fmt"
+	"image/color"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -99,13 +100,25 @@ func (r *pickerRow) RefreshStyles() {
 
 // render renders the row with its focus and match, reusing the cache.
 func (r *pickerRow) render(t ListItemStyles, title, info string, w int) string {
-	return r.renderTruncated(t, title, info, w, truncateTitleEnd)
+	return r.renderFormatted(t, title, info, w, rowFormat{truncate: truncateTitleEnd})
 }
 
-// renderTruncated renders the row like render, shortening its title with
-// truncate.
-func (r *pickerRow) renderTruncated(t ListItemStyles, title, info string, w int, truncate titleTruncator) string {
-	return renderItem(t, title, info, r.focused, w, &r.cache, &r.m, truncate)
+// renderFormatted renders the row like render, shaping its title and info
+// with format.
+func (r *pickerRow) renderFormatted(t ListItemStyles, title, info string, w int, format rowFormat) string {
+	return renderItem(t, title, info, r.focused, w, &r.cache, &r.m, format)
+}
+
+// rowFormat shapes a row's title and info. Whatever it reads beyond the
+// title and info must reset the cache when it changes.
+type rowFormat struct {
+	// truncate shortens the title to fit.
+	truncate titleTruncator
+	// markup styles the shortened title with the byte offsets of its
+	// matches. Nil underlines the matches.
+	markup func(title string, matched []int) string
+	// marker, when set, is the colour of a dot drawn before the info.
+	marker color.Color
 }
 
 // titleTruncator shortens a title to width cells and maps the byte offsets
@@ -120,7 +133,7 @@ func truncateTitleEnd(title string, width int, matched []int) (string, []int) {
 
 // renderItem renders a list row, reusing the line in cache when it was
 // rendered from the same input and storing it there otherwise.
-func renderItem(t ListItemStyles, title string, info string, focused bool, width int, cache *rowCache, m *fuzzy.Match, truncate titleTruncator) string {
+func renderItem(t ListItemStyles, title string, info string, focused bool, width int, cache *rowCache, m *fuzzy.Match, format rowFormat) string {
 	key := rowCacheKey{width: width, title: title, info: info}
 	if cache.ok && cache.key == key {
 		return cache.out
@@ -138,18 +151,35 @@ func renderItem(t ListItemStyles, title string, info string, focused bool, width
 
 	var infoText string
 	var infoWidth int
-	if len(info) > 0 {
-		// Cap the info column so a long value (e.g. a provider name) can
-		// truncate instead of overflowing the row or squeezing the title
-		// to nothing; the title keeps at least half the width.
-		if maxInfo := lineWidth / 2; lipgloss.Width(info)+2 > maxInfo {
-			info = ansi.Truncate(info, max(0, maxInfo-2), "…")
-		}
-		infoText = fmt.Sprintf(" %s ", info)
+	showMarker := format.marker != nil && lineWidth >= 3
+	if len(info) > 0 || showMarker {
+		infoStyle := t.InfoTextBlurred
 		if focused {
-			infoText = t.InfoTextFocused.Render(infoText)
-		} else {
-			infoText = t.InfoTextBlurred.Render(infoText)
+			infoStyle = t.InfoTextFocused
+		}
+		if len(info) > 0 {
+			// Cap the info column so a long value (e.g. a provider name) can
+			// truncate instead of overflowing the row or squeezing the title
+			// to nothing; the title keeps at least half the width.
+			markerWidth := 0
+			if showMarker {
+				markerWidth = 2
+			}
+			if maxInfo := lineWidth / 2; lipgloss.Width(info)+2+markerWidth > maxInfo {
+				info = ansi.Truncate(info, max(0, maxInfo-2-markerWidth), "…")
+			}
+			if len(info) > 0 {
+				infoText = infoStyle.Render(fmt.Sprintf(" %s ", info))
+			}
+		}
+		if showMarker {
+			// Render the dot on its own so its colour ends with it.
+			dot := infoStyle.Render(" ") + infoStyle.Foreground(format.marker).Render("●")
+			if infoText == "" {
+				infoText = dot + infoStyle.Render(" ")
+			} else {
+				infoText = dot + infoText
+			}
 		}
 
 		infoWidth = lipgloss.Width(infoText)
@@ -159,40 +189,46 @@ func renderItem(t ListItemStyles, title string, info string, focused bool, width
 	if m != nil {
 		matched = m.MatchedIndexes
 	}
-	title, matched = truncate(title, max(0, lineWidth-infoWidth), matched)
-	titleWidth := lipgloss.Width(title)
-	gap := strings.Repeat(" ", max(0, lineWidth-titleWidth-infoWidth))
-	content := title
-	if len(matched) > 0 {
-		var lastPos int
-		parts := make([]string, 0)
-		ranges := matchedRanges(matched)
-		for _, rng := range ranges {
-			start, stop := bytePosToVisibleCharPos(title, rng)
-			if start > lastPos {
-				parts = append(parts, ansi.Cut(title, lastPos, start))
-			}
-			// NOTE: We're using [ansi.Style] here instead of [lipglosStyle]
-			// because we can control the underline start and stop more
-			// precisely via [ansi.AttrUnderline] and [ansi.AttrNoUnderline]
-			// which only affect the underline attribute without interfering
-			// with other style attributes.
-			parts = append(
-				parts,
-				ansi.NewStyle().Underline(true).String(),
-				ansi.Cut(title, start, stop+1),
-				ansi.NewStyle().Underline(false).String(),
-			)
-			lastPos = stop + 1
-		}
-		if lastPos < ansi.StringWidth(title) {
-			parts = append(parts, ansi.Cut(title, lastPos, ansi.StringWidth(title)))
-		}
-
-		content = strings.Join(parts, "")
+	title, matched = format.truncate(title, max(0, lineWidth-infoWidth), matched)
+	gap := strings.Repeat(" ", max(0, lineWidth-lipgloss.Width(title)-infoWidth))
+	markup := format.markup
+	if markup == nil {
+		markup = underlineMatches
 	}
-
+	content := markup(title, matched)
 	content = style.Render(content + gap + infoText)
 	*cache = rowCache{key: key, out: content, ok: true}
 	return content
+}
+
+// underlineMatches underlines the characters of title at the byte offsets
+// in matched.
+func underlineMatches(title string, matched []int) string {
+	if len(matched) == 0 {
+		return title
+	}
+	var lastPos int
+	parts := make([]string, 0)
+	for _, rng := range matchedRanges(matched) {
+		start, stop := bytePosToVisibleCharPos(title, rng)
+		if start > lastPos {
+			parts = append(parts, ansi.Cut(title, lastPos, start))
+		}
+		// NOTE: We're using [ansi.Style] here instead of [lipglosStyle]
+		// because we can control the underline start and stop more
+		// precisely via [ansi.AttrUnderline] and [ansi.AttrNoUnderline]
+		// which only affect the underline attribute without interfering
+		// with other style attributes.
+		parts = append(
+			parts,
+			ansi.NewStyle().Underline(true).String(),
+			ansi.Cut(title, start, stop+1),
+			ansi.NewStyle().Underline(false).String(),
+		)
+		lastPos = stop + 1
+	}
+	if lastPos < ansi.StringWidth(title) {
+		parts = append(parts, ansi.Cut(title, lastPos, ansi.StringWidth(title)))
+	}
+	return strings.Join(parts, "")
 }

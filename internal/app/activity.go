@@ -9,6 +9,16 @@ import (
 	"github.com/charmbracelet/crush/internal/session"
 )
 
+// ListSessionActivity returns root-session activity without delivering prompts.
+// Runtime failures survive client reconnects, but not a server restart.
+func (app *App) ListSessionActivity(ctx context.Context) (map[string]session.Activity, error) {
+	sessions, err := app.Sessions.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return app.SessionActivity(ctx, sessions)
+}
+
 // SessionActivity decorates an existing root-session list with runtime state.
 // Descendant work and pending prompts contribute to their root. A descendant
 // error alone does not: the parent agent may have handled that tool failure.

@@ -880,6 +880,7 @@ func (m *UI) Init() tea.Cmd {
 	// load the user commands async
 	cmds = append(cmds, m.loadCustomCommands())
 	cmds = append(cmds, m.fetchSessionList())
+	cmds = append(cmds, m.fetchSessionActivity())
 	// Prime the memoized LSP state off-thread.
 	if cmd := m.requestLSPRefresh(); cmd != nil {
 		cmds = append(cmds, cmd)
@@ -1128,6 +1129,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// Update terminal capabilities
 	m.caps.Update(msg)
 	m.trackTurnOutcome(msg)
+	m.observeSessionActivity(msg)
 	if paste, ok := msg.(tea.PasteMsg); ok {
 		// A text input's sanitizer turns \r and \n into separate line
 		// breaks, so every input gets the paste with LF line endings.
@@ -1213,6 +1215,14 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	switch msg := msg.(type) {
+	case sessionActivityLoadedMsg:
+		return m, m.applySessionActivity(msg)
+	case sessionActivityPollMsg:
+		m.sessions.activity.pollScheduled = false
+		return m, m.fetchSessionActivity()
+	case sessionShimmerMsg:
+		m.sessions.activity.frameScheduled = false
+		return m, m.tickSessionShimmer(time.Time(msg))
 	case tea.EnvMsg:
 		// Is this Windows Terminal?
 		if !m.sendProgressBar {
@@ -1241,6 +1251,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.fetchGitBranch(), m.gitBranchTicker())
 		}
 		m.dialog.Update(msg)
+		if id := m.currentSessionID(); m.sessions.unread[id] {
+			delete(m.sessions.unread, id)
+			m.applySidebarActivity()
+		}
 	case focusedDrawMsg:
 		// A frame drawn since an earlier focus report says nothing about
 		// the click that focuses the window this time.
@@ -1339,6 +1353,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.setState(uiChat, m.focus)
 		m.session = msg.session
+		delete(m.sessions.unread, msg.session.ID)
 		m.selectSidebarSession(msg.session.ID)
 		if m.sessionLoadFocusEditor {
 			m.sessionLoadFocusEditor = false
@@ -1486,6 +1501,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.sessionSidebarFits(m.width, m.height) {
 			picker.ShowOnlyArchived()
 		}
+		picker.SetSessionStatus(m.sessions.activity.snapshot, m.sessions.unread)
 		m.dialog.OpenDialog(picker)
 	case pubsub.Event[session.Session]:
 		if picker, ok := m.dialog.Dialog(dialog.SessionsID).(*dialog.Session); ok {
@@ -2383,6 +2399,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// workspace state that has gone stale. Never does IO on this
 	// goroutine.
 	cmds = append(cmds, m.staleWorkspaceRefreshCmds()...)
+	if m.sessions.activity.dirty {
+		cmds = append(cmds, m.fetchSessionActivity())
+	}
 
 	// at this point this can only handle [message.Attachment] message, and we
 	// should return all cmds anyway.

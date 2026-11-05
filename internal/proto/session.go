@@ -1,5 +1,7 @@
 package proto
 
+import "github.com/charmbracelet/crush/internal/session"
+
 // Session represents a session in the proto layer.
 //
 // IsBusy is computed on read (it is not persisted with the session) and
@@ -31,6 +33,9 @@ type Session struct {
 	Archived         bool    `json:"archived"`
 	IsBusy           bool    `json:"is_busy"`
 	AttachedClients  int     `json:"attached_clients"`
+	// Activity is computed by the session-list endpoint. Older servers and
+	// session events omit it, which represents unknown rather than idle.
+	Activity session.Activity `json:"activity"`
 }
 
 // Todo represents a single todo entry on a session in the proto layer.

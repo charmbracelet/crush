@@ -20,7 +20,7 @@ func TestSessionActivityUnknownAndAncestryFailure(t *testing.T) {
 	t.Parallel()
 	root := session.Session{ID: "root"}
 	a := &App{Sessions: &mockSessionService{sessions: []session.Session{root}}}
-	activities, err := a.SessionActivity(t.Context(), []session.Session{root})
+	activities, err := a.ListSessionActivity(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, session.ActivityUnknown, activities[root.ID].State)
 

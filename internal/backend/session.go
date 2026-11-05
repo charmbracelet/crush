@@ -42,6 +42,24 @@ func (b *Backend) ListSessions(ctx context.Context, workspaceID string) ([]sessi
 	return ws.Sessions.List(ctx)
 }
 
+// ListArchivedSessions returns archived root conversations.
+func (b *Backend) ListArchivedSessions(ctx context.Context, workspaceID string) ([]session.Session, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return ws.Sessions.ListArchived(ctx)
+}
+
+// SetSessionArchived archives an inactive conversation or restores it.
+func (b *Backend) SetSessionArchived(ctx context.Context, workspaceID, sessionID string, archived bool) (session.Session, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return session.Session{}, err
+	}
+	return ws.SetSessionArchived(ctx, sessionID, archived)
+}
+
 // GetAgentSession returns session metadata with the agent's busy
 // status.
 func (b *Backend) GetAgentSession(ctx context.Context, workspaceID, sessionID string) (proto.AgentSession, error) {

@@ -385,6 +385,7 @@ func sessionToProto(s session.Session) proto.Session {
 		CreatedAt:        s.CreatedAt,
 		UpdatedAt:        s.UpdatedAt,
 		LastActivityAt:   s.LastActivityAt,
+		Archived:         s.Archived,
 	}
 }
 

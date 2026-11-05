@@ -106,3 +106,24 @@ func (app *App) activityRoot(ctx context.Context, id string, roots map[string]st
 	}
 	return "", fmt.Errorf("activity ancestry exceeds 256 sessions for %s", id)
 }
+
+// SetSessionArchived changes archive state without stopping work or dismissing
+// prompts. The service rechecks run reservations under its activity lock.
+func (app *App) SetSessionArchived(ctx context.Context, id string, archived bool) (session.Session, error) {
+	if archived {
+		sess, err := app.Sessions.Get(ctx, id)
+		if err != nil {
+			return session.Session{}, err
+		}
+		states, err := app.SessionActivity(ctx, []session.Session{sess})
+		if err != nil {
+			return session.Session{}, err
+		}
+		switch states[id].State {
+		case session.ActivityIdle, session.ActivityError:
+		default:
+			return session.Session{}, session.ErrSessionActive
+		}
+	}
+	return app.Sessions.SetArchived(ctx, id, archived)
+}

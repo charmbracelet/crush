@@ -188,6 +188,8 @@ func TestActivityDispatchedSubagentHoldsParent(t *testing.T) {
 
 	entry := startBlockingDispatch(t, c, parent.ID, "worker")
 	require.Equal(t, session.ActivityWorking, tracker.Snapshot()[parent.ID].State)
+	_, err = env.sessions.SetArchived(t.Context(), parent.ID, true)
+	require.ErrorIs(t, err, session.ErrSessionActive)
 
 	require.True(t, entry.stop("done"))
 	require.True(t, entry.awaitSettled(2*time.Second))

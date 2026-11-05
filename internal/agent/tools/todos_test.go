@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"charm.land/fantasy"
@@ -45,6 +46,14 @@ func (m *mockSessionService) GetLast(ctx context.Context) (session.Session, erro
 
 func (m *mockSessionService) List(ctx context.Context) ([]session.Session, error) {
 	return nil, nil
+}
+
+func (m *mockSessionService) ListArchived(context.Context) ([]session.Session, error) {
+	return nil, errors.New("archive listing is not implemented by this test service")
+}
+
+func (m *mockSessionService) SetArchived(context.Context, string, bool) (session.Session, error) {
+	return session.Session{}, errors.New("archiving is not implemented by this test service")
 }
 
 func (m *mockSessionService) Save(ctx context.Context, s session.Session) (session.Session, error) {

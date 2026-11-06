@@ -41,6 +41,8 @@ type Session struct {
 	input            textinput.Model
 	sessions         []session.Session
 	currentSessionID string
+	archived         bool
+	pending          bool
 
 	sessionsMode        sessionsMode
 	scrolledToSelection bool
@@ -60,22 +62,18 @@ type Session struct {
 		ConfirmDelete key.Binding
 		CancelDelete  key.Binding
 		Close         key.Binding
+		SwitchTab     key.Binding
+		Help          key.Binding
+		Archive       key.Binding
 	}
 }
 
 var _ Dialog = (*Session)(nil)
 
-// NewSessions creates a new Session dialog.
-func NewSessions(com *common.Common, selectedSessionID string) (*Session, error) {
-	s := new(Session)
-	s.sessionsMode = sessionsModeNormal
-	s.com = com
-	s.currentSessionID = selectedSessionID
-	sessions, err := com.Workspace.ListSessions(context.TODO())
-	if err != nil {
-		return nil, err
-	}
-
+// NewSessionsFromList creates a picker from an already loaded session list,
+// such as one fetched off-thread, open on the Current or Archived tab.
+func NewSessionsFromList(com *common.Common, sessions []session.Session, selectedSessionID string, archived bool) *Session {
+	s := &Session{com: com, currentSessionID: selectedSessionID, archived: archived}
 	s.sessions = sessions
 	var selectedInx int
 	for i, sess := range sessions {
@@ -100,7 +98,7 @@ func NewSessions(com *common.Common, selectedSessionID string) (*Session, error)
 	s.input.Focus()
 
 	s.keyMap.Select = key.NewBinding(
-		key.WithKeys("enter", "tab", "ctrl+y"),
+		key.WithKeys("enter", "ctrl+y"),
 		key.WithHelp("enter", "open"),
 	)
 	s.keyMap.Next = key.NewBinding(
@@ -134,8 +132,11 @@ func NewSessions(com *common.Common, selectedSessionID string) (*Session, error)
 		key.WithHelp("n", "cancel"),
 	)
 	s.keyMap.Close = CloseKey
+	s.keyMap.SwitchTab = key.NewBinding(key.WithKeys("tab", "shift+tab"), key.WithHelp("tab", "switch tab"))
+	s.keyMap.Help = key.NewBinding(key.WithKeys("ctrl+g"), key.WithHelp("ctrl+g", "more"))
+	s.keyMap.Archive = key.NewBinding(key.WithKeys("alt+a"), key.WithHelp("alt+a", "archive"))
 
-	return s, nil
+	return s
 }
 
 // ID implements Dialog.
@@ -164,15 +165,26 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 		}
 		return nil
 	}
-	// Renaming and deleting belong to the cursor row, so rows take the
-	// pointer only while browsing.
-	if s.sessionsMode != sessionsModeNormal {
+	// Renaming and deleting belong to the cursor row, and a pending tab
+	// load is about to replace the rows, so rows and tabs take the pointer
+	// only while browsing a loaded tab.
+	if s.sessionsMode != sessionsModeNormal || s.pending {
 		s.mouse.track(msg)
 	} else if s.mouse.handle(msg, s.list.List) {
 		return ActionSelectSession{s.selectedSessionItem().Session}
+	} else if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft && image.Pt(click.X, click.Y).In(s.mouse.radios) {
+		return s.clickTab(click.X)
 	}
 	switch msg := msg.(type) {
+	case sessionsLoadedMsg:
+		return s.applySessionsLoaded(msg)
 	case tea.KeyPressMsg:
+		if s.pending {
+			if key.Matches(msg, s.keyMap.Close) {
+				return ActionClose{}
+			}
+			return nil
+		}
 		switch s.sessionsMode {
 		case sessionsModeDeleting:
 			switch {
@@ -208,6 +220,14 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 			switch {
 			case key.Matches(msg, s.keyMap.Close):
 				return ActionClose{}
+			case key.Matches(msg, s.keyMap.SwitchTab):
+				return s.loadTab(!s.archived, "")
+			case key.Matches(msg, s.keyMap.Help):
+				s.help.ShowAll = !s.help.ShowAll
+			case key.Matches(msg, s.keyMap.Archive):
+				if item := s.selectedSessionItem(); item != nil {
+					return s.loadTab(s.archived, item.ID())
+				}
 			case key.Matches(msg, s.keyMap.Rename):
 				// Nothing to rename when the filter matches no session.
 				if s.selectedSessionItem() == nil {
@@ -279,6 +299,9 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := s.com.Styles
 	f := newPickerFrame(t, area, defaultDialogMaxWidth, defaultDialogHeight, &s.input, &s.help, s)
 	f.Title = "Sessions"
+	if s.sessionsMode == sessionsModeNormal {
+		f.TitleInfo = s.tabsView()
+	}
 	var cur *tea.Cursor
 	var renaming *SessionItem
 	messageHeight := 0
@@ -437,46 +460,34 @@ func (s *Session) isCurrentSessionBusy() bool {
 func (s *Session) ShortHelp() []key.Binding {
 	switch s.sessionsMode {
 	case sessionsModeDeleting:
-		return []key.Binding{
-			s.keyMap.ConfirmDelete,
-			s.keyMap.CancelDelete,
-		}
+		return []key.Binding{s.keyMap.ConfirmDelete, s.keyMap.CancelDelete}
 	case sessionsModeUpdating:
-		return []key.Binding{
-			s.keyMap.ConfirmRename,
-			s.keyMap.CancelRename,
-		}
+		return []key.Binding{s.keyMap.ConfirmRename, s.keyMap.CancelRename}
 	default:
-		return dialogHelp(s.keyMap.Select, s.keyMap.Close, s.keyMap.UpDown, s.keyMap.Rename, s.keyMap.Delete)
+		return dialogHelp(s.keyMap.Select, s.keyMap.Close, s.keyMap.UpDown, s.archiveKey(), s.keyMap.Help)
 	}
 }
 
-// FullHelp implements [help.KeyMap].
+// FullHelp implements [help.KeyMap]. Each group is drawn as one line.
 func (s *Session) FullHelp() [][]key.Binding {
-	m := [][]key.Binding{}
-	slice := []key.Binding{
-		s.keyMap.UpDown,
-		s.keyMap.Rename,
-		s.keyMap.Delete,
-		s.keyMap.Select,
-		s.keyMap.Close,
-	}
-
 	switch s.sessionsMode {
-	case sessionsModeDeleting:
-		slice = []key.Binding{
-			s.keyMap.ConfirmDelete,
-			s.keyMap.CancelDelete,
-		}
-	case sessionsModeUpdating:
-		slice = []key.Binding{
-			s.keyMap.ConfirmRename,
-			s.keyMap.CancelRename,
+	case sessionsModeDeleting, sessionsModeUpdating:
+		return [][]key.Binding{s.ShortHelp()}
+	default:
+		less := s.keyMap.Help
+		less.SetHelp("ctrl+g", "less")
+		return [][]key.Binding{
+			dialogHelp(s.keyMap.Select, s.keyMap.Close, s.keyMap.UpDown, less),
+			{s.keyMap.SwitchTab, s.archiveKey(), s.keyMap.Rename, s.keyMap.Delete},
 		}
 	}
-	for i := 0; i < len(slice); i += 4 {
-		end := min(i+4, len(slice))
-		m = append(m, slice[i:end])
+}
+
+// archiveKey describes alt+a for the open tab: restore in Archived.
+func (s *Session) archiveKey() key.Binding {
+	archive := s.keyMap.Archive
+	if s.archived {
+		archive.SetHelp("alt+a", "restore")
 	}
-	return m
+	return archive
 }

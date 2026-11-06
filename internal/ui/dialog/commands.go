@@ -63,6 +63,7 @@ type Commands struct {
 
 	sessionID  string
 	hasSession bool
+	archived   bool
 	hasTodos   bool
 	hasQueue   bool
 	// transparent is whether the background color is off on screen,
@@ -504,16 +505,27 @@ func (c *Commands) rebuildCommandItems() {
 	}
 }
 
+// SetSessionArchived updates commands for the viewed conversation.
+func (c *Commands) SetSessionArchived(archived bool) {
+	c.archived = archived
+	c.setCommandItems(c.selected)
+}
+
 // defaultCommands returns the list of default system commands.
 func (c *Commands) defaultCommands() []*CommandItem {
 	commands := []*CommandItem{
 		NewCommandItem(c.com.Styles, "new_session", "New Session", "ctrl+n", ActionNewSession{}).WithAliases("clear"),
 		NewCommandItem(c.com.Styles, "switch_session", "Sessions", "ctrl+s", ActionOpenDialog{SessionsID}),
+		NewCommandItem(c.com.Styles, "archived_sessions", "Archived Sessions…", "", ActionOpenDialog{ArchivedSessionsID}),
+		NewCommandItem(c.com.Styles, "archive_idle", "Archive Idle Sessions…", "", ActionOpenDialog{ArchiveIdleID}),
 		NewCommandItem(c.com.Styles, "switch_model", "Switch Model", "ctrl+l", ActionOpenDialog{ModelsID}),
 	}
 
 	// Only show compact command if there's an active session
-	if c.hasSession {
+	// An archived session is read-only until a message restores it, so it
+	// offers nothing that changes its history.
+	live := c.hasSession && !c.archived
+	if live {
 		commands = append(commands, NewCommandItem(
 			c.com.Styles, "compact", "Compact Session", "",
 			ActionSummarize{
@@ -524,7 +536,7 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	}
 	// Preview is offered next to the fast path rather than replacing it:
 	// sometimes a checkpoint should just happen.
-	if c.hasSession && c.pendingPreview == nil {
+	if live && c.pendingPreview == nil {
 		commands = append(commands, NewCommandItem(
 			c.com.Styles, "compact-preview", "Compact (Preview First)", "",
 			ActionPreviewSummarize{
@@ -533,7 +545,7 @@ func (c *Commands) defaultCommands() []*CommandItem {
 			},
 		))
 	}
-	if c.pendingPreview != nil {
+	if live && c.pendingPreview != nil {
 		commands = append(commands, NewCommandItem(
 			c.com.Styles, "keep-checkpoint", "Keep Checkpoint", "",
 			ActionAcceptPreview{
@@ -551,13 +563,16 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	}
 	// Compaction never deletes what it replaced, so the way back is offered
 	// whenever a checkpoint exists rather than only just after one.
-	if c.hasSession && c.hasCheckpoint {
+	if live && c.hasCheckpoint {
 		commands = append(commands, NewCommandItem(
 			c.com.Styles, "restore", "Restore Checkpoint", "",
 			ActionRestoreSummarize{
 				SessionID: c.sessionID,
 			},
 		).WithAliases("uncompact", "undo"))
+	}
+	if c.hasSession && c.archived {
+		commands = append(commands, NewCommandItem(c.com.Styles, "restore_session", "Restore Session", "", ActionRestoreSession{SessionID: c.sessionID}))
 	}
 
 	// Add reasoning toggle for models that support it

@@ -671,7 +671,9 @@ type Styles struct {
 
 	// Status bar and help
 	Status struct {
-		Help lipgloss.Style
+		Help           lipgloss.Style
+		ArchiveBadge   lipgloss.Style // Persistent archived-session label.
+		ArchiveMessage lipgloss.Style // Persistent restoration hint.
 
 		// Mode badges shown before the help hints. The normal badge only
 		// shows where the badge opens the mode menu.

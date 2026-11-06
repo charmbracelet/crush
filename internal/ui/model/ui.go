@@ -1456,6 +1456,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case closeDialogMsg:
 		m.dialog.CloseFrontDialog()
 
+	case sessionsOpenedMsg:
+		m.dialog.CloseDialog(dialog.SessionsID)
+		m.dialog.OpenDialog(dialog.NewSessionsFromList(m.com, msg.sessions, msg.selected, msg.archived))
 	case pubsub.Event[session.Session]:
 		if msg.Type == pubsub.DeletedEvent {
 			if m.session != nil && m.session.ID == msg.Payload.ID {
@@ -2282,6 +2285,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.textarea.Placeholder = "Sysadmin mode!"
 			}
 		}
+		if m.hasSession() && m.session.Archived && !m.bangMode {
+			m.textarea.Placeholder = "Continue this conversation…"
+		}
 	}
 	if m.textarea.Placeholder != prevPlaceholder {
 		m.invalidateFrames()
@@ -3086,6 +3092,12 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			}
 		}
 		cmds = append(cmds, m.loadSession(msg.Session.ID))
+	case dialog.ActionRestoreSession:
+		m.dialog.CloseDialog(dialog.CommandsID)
+		cmds = append(cmds, m.restoreSession(msg.SessionID))
+	case dialog.ActionArchiveIdle:
+		m.dialog.CloseDialog(dialog.ArchiveIdleID)
+		cmds = append(cmds, m.status.Show(util.InfoMsg{Msg: fmt.Sprintf("Archiving sessions whose last activity was more than %s ago…", msg.Age), TTL: time.Minute}), m.archiveIdleSessions(msg))
 
 	// Open dialog message.
 	case dialog.ActionOpenDialog:
@@ -6985,6 +6997,10 @@ func (m *UI) openDialog(id string) tea.Cmd {
 		if cmd := m.openSessionsDialog(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case dialog.ArchivedSessionsID:
+		cmds = append(cmds, m.openSessionBrowser(true))
+	case dialog.ArchiveIdleID:
+		m.dialog.OpenDialog(dialog.NewArchiveIdle(m.com))
 	case dialog.ModelsID:
 		if cmd := m.openModelsDialog(); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -7088,6 +7104,7 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 	if err != nil {
 		return util.ReportError(err)
 	}
+	commands.SetSessionArchived(hasSession && m.session.Archived)
 
 	commands.SetPendingPreview(m.pendingPreview)
 	commands.SetHasCheckpoint(m.session != nil && m.session.SummaryMessageID != "")
@@ -7145,18 +7162,7 @@ func (m *UI) openSessionsDialog() tea.Cmd {
 		return nil
 	}
 
-	selectedSessionID := ""
-	if m.session != nil {
-		selectedSessionID = m.session.ID
-	}
-
-	dialog, err := dialog.NewSessions(m.com, selectedSessionID)
-	if err != nil {
-		return util.ReportError(err)
-	}
-
-	m.dialog.OpenDialog(dialog)
-	return nil
+	return m.openSessionBrowser(false)
 }
 
 // openFilesDialog opens the file picker dialog.

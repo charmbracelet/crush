@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/commands"
+	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/stretchr/testify/require"
 )
 
@@ -54,4 +55,32 @@ func TestCommandsHelpHidesTabWithoutLists(t *testing.T) {
 	require.NoError(t, err)
 	help := c.ShortHelp()
 	require.Equal(t, "tab", help[len(help)-1].Help().Key)
+}
+
+// TestArchivedSessionOffersNoCompaction verifies an archived session, which
+// is read-only until restored, offers restoring it and nothing that changes
+// its history.
+func TestArchivedSessionOffersNoCompaction(t *testing.T) {
+	t.Parallel()
+	c, err := NewCommands(newPickerTestCommon(), "session", true, false, false, false, nil, nil)
+	require.NoError(t, err)
+	c.SetHasCheckpoint(true)
+	ids := func() []string {
+		var ids []string
+		for _, item := range c.defaultCommands() {
+			ids = append(ids, item.ID())
+		}
+		return ids
+	}
+	historyChanges := []string{"compact", "compact-preview", "keep-checkpoint", "discard-checkpoint", "restore"}
+
+	require.Subset(t, ids(), []string{"compact", "compact-preview", "restore"})
+	require.NotContains(t, ids(), "restore_session")
+
+	c.SetPendingPreview(&compaction.Preview{CheckpointID: "checkpoint"})
+	c.SetSessionArchived(true)
+	require.Contains(t, ids(), "restore_session")
+	for _, id := range historyChanges {
+		require.NotContains(t, ids(), id)
+	}
 }

@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"strings"
@@ -24,7 +25,33 @@ type sessionMouseWorkspace struct {
 }
 
 func (w *sessionMouseWorkspace) ListSessions(context.Context) ([]session.Session, error) {
-	return w.sessions, nil
+	var result []session.Session
+	for _, sess := range w.sessions {
+		if !sess.Archived {
+			result = append(result, sess)
+		}
+	}
+	return result, nil
+}
+
+func (w *sessionMouseWorkspace) ListArchivedSessions(context.Context) ([]session.Session, error) {
+	var result []session.Session
+	for _, sess := range w.sessions {
+		if sess.Archived {
+			result = append(result, sess)
+		}
+	}
+	return result, nil
+}
+
+func (w *sessionMouseWorkspace) SetSessionArchived(_ context.Context, id string, archived bool) (session.Session, error) {
+	for i := range w.sessions {
+		if w.sessions[i].ID == id {
+			w.sessions[i].Archived = archived
+			return w.sessions[i], nil
+		}
+	}
+	return session.Session{}, errors.New("session not found")
 }
 
 func (w *sessionMouseWorkspace) AgentIsReady() bool {
@@ -35,12 +62,10 @@ func newSessionMouseDialog(t *testing.T, sessions []session.Session, selectedSes
 	t.Helper()
 
 	sty := styles.CharmtonePantera()
-	dialog, err := NewSessions(&common.Common{
-		Workspace: &sessionMouseWorkspace{sessions: sessions},
-		Styles:    &sty,
-	}, selectedSessionID)
+	ws := &sessionMouseWorkspace{sessions: sessions}
+	current, err := ws.ListSessions(t.Context())
 	require.NoError(t, err)
-	return dialog
+	return NewSessionsFromList(&common.Common{Workspace: ws, Styles: &sty}, current, selectedSessionID, false)
 }
 
 func TestSessionMouseWheelScrollsListUnderPointer(t *testing.T) {

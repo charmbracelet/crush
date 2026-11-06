@@ -31,6 +31,20 @@ func (s *service) ListArchived(ctx context.Context) ([]Session, error) {
 }
 
 func (s *service) SetArchived(ctx context.Context, id string, archived bool) (Session, error) {
+	return s.setArchived(ctx, id, archived, 0)
+}
+
+// ArchiveBefore checks age under the same lock as run admission. A false
+// result means the session is already archived or no longer old enough.
+func (s *service) ArchiveBefore(ctx context.Context, id string, cutoff int64) (bool, error) {
+	if cutoff <= 0 {
+		return false, fmt.Errorf("archive cutoff must be positive")
+	}
+	saved, err := s.setArchived(ctx, id, true, cutoff)
+	return saved.ID != "", err
+}
+
+func (s *service) setArchived(ctx context.Context, id string, archived bool, cutoff int64) (Session, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	// Begin/Hold use this same lock: checking activity and writing the flag
@@ -69,6 +83,16 @@ func (s *service) SetArchived(ctx context.Context, id string, archived bool) (Se
 			} else {
 				s.activities.runs[activeID] = run
 			}
+		}
+	}
+	if cutoff > 0 {
+		// A retry above may have advanced the timestamp, including ancestors.
+		sess, err = s.q.GetSessionByID(ctx, id)
+		if err != nil {
+			return Session{}, err
+		}
+		if sess.Archived || sess.LastActivityAt >= cutoff {
+			return Session{}, nil
 		}
 	}
 	saved, err := s.q.SetSessionArchived(ctx, db.SetSessionArchivedParams{ID: id, Archived: archived})

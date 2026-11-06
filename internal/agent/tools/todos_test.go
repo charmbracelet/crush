@@ -56,6 +56,10 @@ func (m *mockSessionService) SetArchived(context.Context, string, bool) (session
 	return session.Session{}, errors.New("archiving is not implemented by this test service")
 }
 
+func (m *mockSessionService) ArchiveBefore(context.Context, string, int64) (bool, error) {
+	return false, errors.New("bulk archiving is not implemented by this test service")
+}
+
 func (m *mockSessionService) Save(ctx context.Context, s session.Session) (session.Session, error) {
 	m.sessions[s.ID] = s
 	return s, nil

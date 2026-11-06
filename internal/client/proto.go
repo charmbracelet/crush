@@ -1086,6 +1086,26 @@ func (c *Client) SetSessionArchived(ctx context.Context, id, sessionID string, a
 	return saved, nil
 }
 
+// ArchiveIdleSessions returns the completed count even on a partial failure.
+func (c *Client) ArchiveIdleSessions(ctx context.Context, id string, cutoff int64) (int, error) {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/sessions/archive-idle", id), nil, jsonBody(proto.ArchiveIdleRequest{Before: cutoff}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return 0, fmt.Errorf("archive result unavailable: %w", err)
+	}
+	defer rsp.Body.Close()
+	if rsp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("archive result unavailable: status code %d", rsp.StatusCode)
+	}
+	var result proto.ArchiveIdleResult
+	if err := json.NewDecoder(rsp.Body).Decode(&result); err != nil {
+		return 0, fmt.Errorf("archive result unavailable: %w", err)
+	}
+	if result.Error != "" {
+		return result.Archived, fmt.Errorf("archive interrupted: %s", result.Error)
+	}
+	return result.Archived, nil
+}
+
 // DeleteSession deletes a session from a workspace.
 func (c *Client) DeleteSession(ctx context.Context, id string, sessionID string) error {
 	rsp, err := c.delete(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s", id, sessionID), nil, nil)

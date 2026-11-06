@@ -67,6 +67,10 @@ func (w *AppWorkspace) SetSessionArchived(ctx context.Context, sessionID string,
 	return w.app.SetSessionArchived(ctx, sessionID, archived)
 }
 
+func (w *AppWorkspace) ArchiveIdleSessions(ctx context.Context, cutoff int64) (int, error) {
+	return w.app.ArchiveIdleSessions(ctx, cutoff)
+}
+
 func (w *AppWorkspace) SaveSession(ctx context.Context, sess session.Session) (session.Session, error) {
 	return w.app.Sessions.Save(ctx, sess)
 }

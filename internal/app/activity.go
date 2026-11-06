@@ -127,3 +127,44 @@ func (app *App) SetSessionArchived(ctx context.Context, id string, archived bool
 	}
 	return app.Sessions.SetArchived(ctx, id, archived)
 }
+
+// ArchiveIdleSessions archives old root conversations without stopping work.
+// The count remains meaningful if a later write fails.
+func (app *App) ArchiveIdleSessions(ctx context.Context, cutoff int64) (int, error) {
+	if cutoff <= 0 {
+		return 0, fmt.Errorf("archive cutoff must be positive")
+	}
+	sessions, err := app.Sessions.List(ctx)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, sess := range sessions {
+		if sess.LastActivityAt >= cutoff {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return count, err
+		}
+		states, err := app.SessionActivity(ctx, []session.Session{sess})
+		if err != nil {
+			return count, err
+		}
+		switch states[sess.ID].State {
+		case session.ActivityIdle, session.ActivityError:
+		default:
+			continue
+		}
+		changed, err := app.Sessions.ArchiveBefore(ctx, sess.ID, cutoff)
+		if errors.Is(err, session.ErrSessionActive) || errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return count, err
+		}
+		if changed {
+			count++
+		}
+	}
+	return count, nil
+}

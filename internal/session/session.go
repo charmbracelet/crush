@@ -78,6 +78,7 @@ type Service interface {
 	List(ctx context.Context) ([]Session, error)
 	ListArchived(ctx context.Context) ([]Session, error)
 	SetArchived(ctx context.Context, id string, archived bool) (Session, error)
+	ArchiveBefore(ctx context.Context, id string, cutoff int64) (bool, error)
 	Save(ctx context.Context, session Session) (Session, error)
 	SetChannel(ctx context.Context, sessionID, channel string) (Session, error)
 	UpdateTitleAndUsage(ctx context.Context, sessionID, title string, promptTokens, completionTokens int64, cost float64) error

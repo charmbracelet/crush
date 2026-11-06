@@ -534,6 +534,21 @@ func (c *controllerV1) handlePutWorkspaceSession(w http.ResponseWriter, r *http.
 	jsonEncode(w, out)
 }
 
+// handleArchiveIdleSessions preserves partial success in the response.
+func (c *controllerV1) handleArchiveIdleSessions(w http.ResponseWriter, r *http.Request) {
+	var request proto.ArchiveIdleRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Before <= 0 {
+		jsonError(w, http.StatusBadRequest, "before must be a positive Unix timestamp")
+		return
+	}
+	count, err := c.backend.ArchiveIdleSessions(r.Context(), r.PathValue("id"), request.Before)
+	result := proto.ArchiveIdleResult{Archived: count}
+	if err != nil {
+		result.Error = err.Error()
+	}
+	jsonEncode(w, result)
+}
+
 // handleSetSessionArchived changes only the session's archive state.
 func (c *controllerV1) handleSetSessionArchived(w http.ResponseWriter, r *http.Request) {
 	saved, err := c.backend.SetSessionArchived(r.Context(), r.PathValue("id"), r.PathValue("sid"), r.Method == http.MethodPut)

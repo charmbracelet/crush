@@ -197,6 +197,15 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(400, 404, 409, 500).
 			Handle(c.handleSetSessionArchived),
 
+		apigen.Post("/v1/workspaces/{id}/sessions/archive-idle").
+			Summary("Archive idle sessions older than a fixed cutoff").
+			Tags("sessions").
+			PathParam("id", "Workspace ID").
+			Accepts(proto.ArchiveIdleRequest{}).
+			Responds(proto.ArchiveIdleResult{}).
+			Fails(400, 500).
+			Handle(c.handleArchiveIdleSessions),
+
 		apigen.Delete("/v1/workspaces/{id}/sessions/{sid}/archive").
 			Summary("Restore an archived session").
 			Tags("sessions").

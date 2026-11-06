@@ -297,14 +297,18 @@ func (m *UI) pillsAreaHeight() int {
 	if m.activeInline != nil {
 		return 0
 	}
+	archiveHeight := 0
+	if m.session.Archived {
+		archiveHeight = 2
+	}
 	hasIncomplete := hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue.Shown() > 0
 	hasPills := hasIncomplete || hasQueue
 	if !hasPills {
-		return 0
+		return archiveHeight
 	}
 
-	pillsAreaHeight := pillHeightWithBorder
+	pillsAreaHeight := pillHeightWithBorder + archiveHeight
 	if m.pillsExpanded {
 		switch m.effectiveFocusedSection() {
 		case pillSectionTodos:
@@ -346,6 +350,29 @@ func pillBox(t *styles.Styles, hovered bool) lipgloss.Style {
 
 // renderPills renders the pills panel and stores it in m.pillsView.
 func (m *UI) renderPills() {
+	yOffset := 0
+	if m.hasSession() && m.session.Archived && m.activeInline == nil && max(0, m.layout.pills.Dx()-3) > 0 {
+		yOffset = 2
+	}
+	m.renderTaskPills(yOffset)
+	if yOffset == 0 {
+		return
+	}
+	width := max(0, m.layout.pills.Dx()-3)
+	t := m.com.Styles
+	badge := t.Status.ArchiveBadge.String()
+	textWidth := max(0, width-lipgloss.Width(badge))
+	text := ansi.Truncate("Send a message to restore this session", max(0, textWidth-t.Status.ArchiveMessage.GetHorizontalFrameSize()), "…")
+	strip := ansi.Truncate(badge+t.Status.ArchiveMessage.Width(textWidth).Render(text), width, "")
+	notice := t.Pills.Area.PaddingLeft(3).Render(strip)
+	if m.pillsView == "" {
+		m.pillsView = notice + "\n"
+		return
+	}
+	m.pillsView = notice + "\n\n" + m.pillsView
+}
+
+func (m *UI) renderTaskPills(yOffset int) {
 	m.pillsView = ""
 	mouse := &m.chromeMouse
 	for target := chromeTodos; target <= chromePillsToggle; target++ {
@@ -432,7 +459,7 @@ func (m *UI) renderPills() {
 
 	// Measure the painted strings; clipped controls must not accept clicks.
 	clip := m.layout.pills.Intersect(uv.Rect(0, 0, m.width, m.height))
-	x, y := m.layout.pills.Min.X+paddingLeft, m.layout.pills.Min.Y
+	x, y := m.layout.pills.Min.X+paddingLeft, m.layout.pills.Min.Y+yOffset
 	for i, pill := range pills {
 		bounds := uv.Rect(x, y, lipgloss.Width(pill), lipgloss.Height(pill))
 		if bounds.In(clip) {

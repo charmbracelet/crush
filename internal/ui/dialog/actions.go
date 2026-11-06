@@ -37,6 +37,9 @@ type ActionSelectSession struct {
 	Session session.Session
 }
 
+// ActionRestoreSession restores the conversation currently being viewed.
+type ActionRestoreSession struct{ SessionID string }
+
 // ActionSelectModel is a message indicating a model has been selected.
 type ActionSelectModel struct {
 	Provider       catwalk.Provider

@@ -461,6 +461,9 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 			return nil, fmt.Errorf("failed to wait for MCP initialization: %w", err)
 		}
 	}
+	if err := c.restoreSessionForPrompt(ctx, sessionID, prompt, attachments); err != nil {
+		return nil, err
+	}
 
 	// refresh models before each run. Snapshot the agent first: the run,
 	// its model settings, and the model refresh below must all target the

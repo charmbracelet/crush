@@ -279,6 +279,14 @@ func (d *Overlay) Update(msg tea.Msg) tea.Msg {
 	if len(d.dialogs) == 0 {
 		return nil
 	}
+	// Deliver async tab loads to the sessions browser even while another
+	// dialog sits in front of it, so it does not stay stuck pending.
+	if loaded, ok := msg.(sessionsLoadedMsg); ok {
+		if dlg := d.Dialog(SessionsID); dlg != nil {
+			return dlg.HandleMsg(loaded)
+		}
+		return nil
+	}
 
 	// Prevent queued input from activating a newly opened async dialog.
 	activating := false

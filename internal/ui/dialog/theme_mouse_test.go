@@ -110,12 +110,11 @@ func TestPendingDeleteRowContrast(t *testing.T) {
 		}}})
 	}
 	sessions := func(t *testing.T) Dialog {
-		d, err := NewSessions(&common.Common{Styles: &palette, Workspace: &sessionMouseWorkspace{sessions: []session.Session{
+		ws := &sessionMouseWorkspace{sessions: []session.Session{
 			{ID: "active", Title: "Open session", UpdatedAt: time.Now().Add(-time.Hour).Unix()},
 			{ID: "other", Title: "Other session", UpdatedAt: time.Now().Add(-24 * time.Hour).Unix()},
-		}}}, "active")
-		require.NoError(t, err)
-		return d
+		}}
+		return NewSessionsFromList(&common.Common{Styles: &palette, Workspace: ws}, ws.sessions, "active", false)
 	}
 	for _, test := range []struct {
 		name  string

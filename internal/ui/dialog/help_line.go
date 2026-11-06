@@ -11,10 +11,21 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/styles"
 )
 
-// renderDialogHelp renders km's short help as one padded line that fits contentWidth, the dialog's inner width.
+// renderDialogHelp renders km's help padded to fit contentWidth, the dialog's
+// inner width: its short help as one line, or with h.ShowAll each group of its
+// full help as a line of its own.
 func renderDialogHelp(t *styles.Styles, h *help.Model, km help.KeyMap, contentWidth int) string {
 	textWidth := max(0, contentWidth-t.Dialog.HelpView.GetHorizontalFrameSize())
-	return t.Dialog.HelpView.Render(shortHelpLine(h, km.ShortHelp(), textWidth))
+	if !h.ShowAll {
+		return t.Dialog.HelpView.Render(shortHelpLine(h, km.ShortHelp(), textWidth))
+	}
+	var lines []string
+	for _, group := range km.FullHelp() {
+		if line := shortHelpLine(h, group, textWidth); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return t.Dialog.HelpView.Render(strings.Join(lines, "\n"))
 }
 
 // shortHelpLine packs enabled bindings into width, ending in an ellipsis rather than overflowing or on a separator.

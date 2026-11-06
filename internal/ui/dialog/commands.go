@@ -62,6 +62,7 @@ type Commands struct {
 
 	sessionID  string
 	hasSession bool
+	archived   bool
 	hasTodos   bool
 	hasQueue   bool
 	// transparent is whether the background color is off on screen,
@@ -498,17 +499,28 @@ func (c *Commands) rebuildCommandItems() {
 	}
 }
 
+// SetSessionArchived updates commands for the viewed conversation.
+func (c *Commands) SetSessionArchived(archived bool) {
+	c.archived = archived
+	c.setCommandItems(c.selected)
+}
+
 // defaultCommands returns the list of default system commands.
 func (c *Commands) defaultCommands() []*CommandItem {
 	commands := []*CommandItem{
 		NewCommandItem(c.com.Styles, "new_session", "New Session", "ctrl+n", ActionNewSession{}).WithAliases("clear"),
 		NewCommandItem(c.com.Styles, "switch_session", "Sessions", "ctrl+s", ActionOpenDialog{SessionsID}),
+		NewCommandItem(c.com.Styles, "archived_sessions", "Archived sessions…", "", ActionOpenDialog{ArchivedSessionsID}),
+		NewCommandItem(c.com.Styles, "archive_idle", "Archive idle sessions…", "", ActionOpenDialog{ArchiveIdleID}),
 		NewCommandItem(c.com.Styles, "switch_model", "Switch Model", "ctrl+l", ActionOpenDialog{ModelsID}),
 	}
 
 	// Only show compact command if there's an active session
-	if c.hasSession {
+	if c.hasSession && !c.archived {
 		commands = append(commands, NewCommandItem(c.com.Styles, "summarize", "Summarize Session", "", ActionSummarize{SessionID: c.sessionID}))
+	}
+	if c.hasSession && c.archived {
+		commands = append(commands, NewCommandItem(c.com.Styles, "restore_session", "Restore session", "", ActionRestoreSession{SessionID: c.sessionID}))
 	}
 
 	// Add reasoning toggle for models that support it

@@ -63,6 +63,13 @@ func (s *Session) RefreshStyles() {
 }
 
 // RefreshStyles implements [StyleRefresher].
+func (d *ArchiveIdle) RefreshStyles() {
+	d.help.Styles = d.com.Styles.DialogHelpStyles()
+	d.amount.SetStyles(d.com.Styles.TextInput)
+	d.filter.SetStyles(d.com.Styles.TextInput)
+}
+
+// RefreshStyles implements [StyleRefresher].
 func (r *Reasoning) RefreshStyles() {
 	r.help.Styles = r.com.Styles.DialogHelpStyles()
 	r.input.SetStyles(r.com.Styles.TextInput)

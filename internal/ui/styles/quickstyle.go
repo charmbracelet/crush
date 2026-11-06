@@ -208,6 +208,8 @@ func legibleBadges(s Styles, o quickStyleOpts) Styles {
 	s.Status.ModeBadgePlan = s.Status.ModeBadgePlan.Foreground(ink)
 	s.Status.ModeBannerPlanBadge = s.Status.ModeBadgePlan
 	s.Status.ModeBannerPlan = s.Status.ModeBannerPlan.Foreground(badgeInk(o.planMoreSubtle, o.fgBase, o.onPrimary))
+	s.Status.ArchiveBadge = s.Status.ArchiveBadge.Foreground(ink)
+	s.Status.ArchiveMessage = s.Status.ArchiveMessage.Foreground(badgeInk(o.planMoreSubtle, o.fgBase, o.onPrimary))
 	s.Editor.PromptQuestionIconFocused = s.Editor.PromptQuestionIconFocused.Foreground(ink)
 	s.FilePicker.Selected = s.FilePicker.Selected.Foreground(ink)
 	// PlanMarkdown is a copy of Markdown, so set both.
@@ -1279,6 +1281,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Status.ModeBadgeSysadmin = lipgloss.NewStyle().Foreground(badgeInk(o.destructive, o.bgBase, o.fgBase)).Background(o.destructive).Padding(0, 1).Bold(true).SetString("SYSADMIN MODE")
 	s.Status.ModeBannerPlanBadge = s.Status.ModeBadgePlan
 	s.Status.ModeBannerPlan = lipgloss.NewStyle().Foreground(o.fgBase).Background(o.planMoreSubtle).Padding(0, 1)
+	s.Status.ArchiveBadge = s.Status.ModeBadgePlan.SetString("ARCHIVED")
+	s.Status.ArchiveMessage = s.Status.ModeBannerPlan
 	s.Status.ModeBannerYoloBadge = s.Status.ModeBadgeYolo
 	s.Status.ModeBannerYolo = lipgloss.NewStyle().Foreground(badgeInk(o.yolo, o.bgBase, o.fgBase)).Background(o.yolo).Padding(0, 1)
 	s.Status.ModeBannerSysadminBadge = s.Status.ModeBadgeSysadmin

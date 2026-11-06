@@ -60,8 +60,16 @@ func (b *Backend) SetSessionArchived(ctx context.Context, workspaceID, sessionID
 	return ws.SetSessionArchived(ctx, sessionID, archived)
 }
 
-// GetAgentSession returns session metadata with the agent's busy
-// status.
+// ArchiveIdleSessions archives eligible conversations in a workspace.
+func (b *Backend) ArchiveIdleSessions(ctx context.Context, workspaceID string, cutoff int64) (int, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return 0, err
+	}
+	return ws.ArchiveIdleSessions(ctx, cutoff)
+}
+
+// GetAgentSession returns session metadata with the agent's busy status.
 func (b *Backend) GetAgentSession(ctx context.Context, workspaceID, sessionID string) (proto.AgentSession, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {

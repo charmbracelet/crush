@@ -113,6 +113,50 @@ func TestArchiveLocalAndRemote(t *testing.T) {
 			if !remote {
 				require.ErrorIs(t, err, sql.ErrNoRows)
 			}
+
+			// Bulk archiving uses a strict cutoff and skips reserved descendants.
+			_, err = conn.ExecContext(ctx, "UPDATE sessions SET last_activity_at = 100")
+			require.NoError(t, err)
+			release = session.Activities(a.Sessions).Hold(child.ID)
+			count, err = view.ArchiveIdleSessions(ctx, 100)
+			require.NoError(t, err)
+			require.Zero(t, count)
+			count, err = view.ArchiveIdleSessions(ctx, 101)
+			require.NoError(t, err)
+			require.Equal(t, 1, count)
+			root, err = view.GetSession(ctx, root.ID)
+			require.NoError(t, err)
+			require.False(t, root.Archived)
+			release()
+			count, err = view.ArchiveIdleSessions(ctx, 101)
+			require.NoError(t, err)
+			require.Zero(t, count, "completed work advances activity")
+			_, err = conn.ExecContext(ctx, "UPDATE sessions SET last_activity_at = 100 WHERE id = ?", root.ID)
+			require.NoError(t, err)
+			count, err = view.ArchiveIdleSessions(ctx, 101)
+			require.NoError(t, err)
+			require.Equal(t, 1, count)
+			count, err = view.ArchiveIdleSessions(ctx, 101)
+			require.NoError(t, err)
+			require.Zero(t, count)
+			_, err = view.ArchiveIdleSessions(ctx, 0)
+			require.Error(t, err)
+
+			// A failure after one write reports the confirmed count remotely too.
+			_, err = a.Sessions.Create(ctx, "reject archive")
+			require.NoError(t, err)
+			_, err = a.Sessions.Create(ctx, "archive first")
+			require.NoError(t, err)
+			_, err = conn.ExecContext(ctx, `
+				UPDATE sessions SET last_activity_at = 100, updated_at = CASE title WHEN 'archive first' THEN 20 ELSE 10 END;
+				CREATE TRIGGER reject_archive BEFORE UPDATE OF archived ON sessions
+				WHEN NEW.title = 'reject archive'
+				BEGIN SELECT RAISE(ABORT, 'archive write failed'); END;
+			`)
+			require.NoError(t, err)
+			count, err = view.ArchiveIdleSessions(ctx, 101)
+			require.ErrorContains(t, err, "archive write failed")
+			require.Equal(t, 1, count)
 		})
 	}
 }

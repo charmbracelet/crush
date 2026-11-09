@@ -164,6 +164,7 @@ func TestSessionList_ConfigOptionAsksServer(t *testing.T) {
 
 	runChildTest(t,
 		"CRUSH_CLIENT_SERVER=",
+		"CRUSH_TRUST_ALL=1",
 		"CRUSH_CACHE_DIR="+t.TempDir(),
 		"CRUSH_GLOBAL_CONFIG="+t.TempDir(),
 		"CRUSH_GLOBAL_DATA="+t.TempDir(),

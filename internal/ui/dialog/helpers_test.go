@@ -29,6 +29,10 @@ func escLabel(bindings []key.Binding) string {
 // pickerTestWorkspace is a minimal workspace for rendering picker dialogs.
 type pickerTestWorkspace struct{ workspace.Workspace }
 
+func (pickerTestWorkspace) ConfigStore() *config.ConfigStore {
+	return nil
+}
+
 func (pickerTestWorkspace) Config() *config.Config {
 	return &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}
 }

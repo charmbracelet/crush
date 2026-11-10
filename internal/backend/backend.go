@@ -576,6 +576,9 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 		clients:      make(map[string]*clientState),
 	}
 	scopePermissionPrompts(ws)
+	// The TUIs run in client processes, so the agent's terminals open
+	// on their machines.
+	appWorkspace.Terminal.SetRouter(ws.terminalClient)
 
 	b.mu.Lock()
 	// Re-check admission: the client may have retired while the slow
@@ -931,6 +934,7 @@ func (b *Backend) detachStream(ws *Workspace, clientID string) {
 	if cs.streams > 0 {
 		cs.streams--
 	}
+	gone := cs.streams == 0
 	teardown := false
 	viewing := ""
 	if cs.streams == 0 && cs.holdTimer == nil {
@@ -949,6 +953,10 @@ func (b *Backend) detachStream(ws *Workspace, clientID string) {
 		}
 	}
 	ws.clientsMu.Unlock()
+	if gone && ws.App != nil && ws.Terminal != nil {
+		// Terminal calls the client was running can no longer answer.
+		ws.Terminal.DropClient(clientID)
+	}
 	b.claimEnded(ws, viewing, teardown)
 }
 

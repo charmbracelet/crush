@@ -94,10 +94,8 @@ type MouseClickableEditor interface {
 	SetHover(x, y int)
 }
 
-// MouseSelectableEditor is implemented by inline editors that support mouse
-// drag selection within their own content.
-type MouseSelectableEditor interface {
-	InlineEditor
+// mouseSelectable is content that supports mouse drag selection.
+type mouseSelectable interface {
 	// HandleMouseDown begins a selection when the press lands in selectable
 	// content.
 	HandleMouseDown(x, y int) bool
@@ -106,6 +104,13 @@ type MouseSelectableEditor interface {
 	// HandleMouseRelease finishes an active selection and optionally returns a
 	// command that copies it.
 	HandleMouseRelease(x, y int) (handled bool, cmd tea.Cmd)
+}
+
+// MouseSelectableEditor is implemented by inline editors that support mouse
+// drag selection within their own content.
+type MouseSelectableEditor interface {
+	InlineEditor
+	mouseSelectable
 }
 
 // ScrollbarEditor handles pointer gestures before content clicks or selection.

@@ -42,6 +42,14 @@ func (p *hoverPointer) track(msg tea.Msg) (click bool) {
 	return false
 }
 
+// hover follows a pointer that the UI reports by position rather than by
+// message, as it does for inline prompts. Drawing resolves what is under
+// it, so content that scrolls beneath a still pointer hovers whatever
+// arrives there.
+func (p *hoverPointer) hover(x, y int) {
+	p.track(tea.MouseMotionMsg{X: x, Y: y})
+}
+
 // paintHover repaints rect after the dialog is drawn: a lighter background
 // and bold text, whatever the row's own colors are, so the pointer never
 // changes what a row means. Painting cells leaves row render caches alone,

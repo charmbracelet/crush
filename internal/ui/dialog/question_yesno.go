@@ -20,10 +20,8 @@ type YesNo struct {
 	Request    question.Question
 	selectedNo bool
 	focused    bool
-	compositor *lipgloss.Compositor
+	buttons    buttonPointer
 	buttonArea image.Rectangle
-	hoverX     int
-	hoverY     int
 
 	keyLeftRight key.Binding
 	keyEnter     key.Binding
@@ -52,6 +50,7 @@ func NewYesNo(sty *styles.Styles, req question.Question) *YesNo {
 // HandleKey processes a key press. done reports the user made a
 // choice; handled reports the key was used.
 func (d *YesNo) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd) {
+	d.buttons.track(msg)
 	// Note editor takes priority when active.
 	if d.activeNoteKey != "" && d.noteEditor.Focused() {
 		cmd, handled := d.handleNoteKey(msg, d.keyClose, d.closeNote)
@@ -192,8 +191,9 @@ func fitYesNo(height, questionRows, descRows, noteRows int) yesNoFit {
 // active and visible, or nil.
 func (d *YesNo) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	d.lastWidth = area.Dx()
-	d.compositor = nil
+	d.buttons.hits = nil
 	d.buttonArea = image.Rectangle{}
+	d.noteSelection.area = image.Rectangle{}
 	if area.Dy() <= 0 || area.Dx() <= 0 {
 		return nil
 	}
@@ -223,24 +223,25 @@ func (d *YesNo) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		y++
 	}
 
-	// Draw buttons. Build compositor first so hover uses current geometry.
-	buttonOptsList := []common.ButtonOpts{
+	buttonOpts := []common.ButtonOpts{
 		{Text: "Yes", Selected: !d.selectedNo, Padding: 3, UnderlineIndex: 0},
 		{Text: "No", Selected: d.selectedNo, Padding: 3, UnderlineIndex: 0},
 	}
-	d.compositor = common.ButtonHitCompositor(d.Styles, buttonOptsList, " ", area.Min.X, y)
+	d.buttons.hits = common.ButtonHitCompositor(d.Styles, buttonOpts, " ", area.Min.X, y)
 	d.buttonArea = image.Rect(area.Min.X, y, area.Max.X, y+1).Intersect(area)
-	hoveredBtn := common.HitButtonIndex(d.compositor, d.hoverX, d.hoverY)
-	buttonOptsList[0].Hovered = hoveredBtn == 0
-	buttonOptsList[1].Hovered = hoveredBtn == 1
-	buttons := common.ButtonGroup(d.Styles, buttonOptsList, " ")
+	buttons := common.ButtonGroup(d.Styles, buttonOpts, " ")
 	y += drawStyledText(scr, image.Rect(area.Min.X, y, area.Max.X, y+1), buttons)
+	d.buttons.paint(scr, d.Styles, buttonOpts, d.buttonArea)
 
 	// Draw note editor or saved note.
 	if fit.spaceBefore {
 		y++
 	}
 	noteTop := y - area.Min.Y
+	if d.activeNoteKey != "" && d.noteEditor.Focused() {
+		const notePrefixWidth = 2 // "> "
+		d.noteSelection.place(image.Pt(area.Min.X+notePrefixWidth, y), d.noteEditor.Width(), d.noteEditor.Height(), image.Rect(area.Min.X, y, area.Max.X, y+fit.noteRows))
+	}
 	drawRows(note[:fit.noteRows])
 	if noteCur == nil || noteCur.Y >= fit.noteRows {
 		return nil
@@ -255,13 +256,34 @@ func (d *YesNo) HeightChanged() bool { return false }
 
 // SetFocused updates the icon style based on whether the editor
 // area is focused.
-func (d *YesNo) SetFocused(focused bool) { d.focused = focused }
+func (d *YesNo) SetFocused(focused bool) {
+	d.focused = focused
+	if !focused {
+		d.cancelSelection()
+		d.closeNote()
+	}
+}
+
+// HandleScrollbar releases text capture and hit geometry on blur or resize.
+func (d *YesNo) HandleScrollbar(msg tea.Msg) bool {
+	switch msg.(type) {
+	case tea.BlurMsg, tea.WindowSizeMsg:
+		d.buttons.track(msg)
+		d.cancelSelection()
+		d.buttons.hits = nil
+		d.buttonArea = image.Rectangle{}
+	}
+	return false
+}
 
 // SetHover updates the hover position for button highlighting.
-func (d *YesNo) SetHover(x, y int) { d.hoverX = x; d.hoverY = y }
+func (d *YesNo) SetHover(x, y int) { d.buttons.hover(x, y) }
 
 // HandlePaste forwards paste events to the note editor textarea.
-func (d *YesNo) HandlePaste(msg tea.PasteMsg) tea.Cmd { return d.handlePaste(msg) }
+func (d *YesNo) HandlePaste(msg tea.PasteMsg) tea.Cmd {
+	d.buttons.track(msg)
+	return d.handlePaste(msg)
+}
 
 // HandleMouseClick checks if the click landed on a button and
 // triggers the corresponding answer.
@@ -269,7 +291,7 @@ func (d *YesNo) HandleMouseClick(x, y int) (bool, bool) {
 	if !image.Pt(x, y).In(d.buttonArea) {
 		return false, false
 	}
-	switch common.HitButtonIndex(d.compositor, x, y) {
+	switch d.buttons.buttonAt(x, y) {
 	case 0: // Yes
 		d.closeNote()
 		d.selectedNo = false

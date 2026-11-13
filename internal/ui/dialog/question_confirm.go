@@ -119,6 +119,10 @@ func (c *ConfirmComponent) HandleKey(msg tea.KeyPressMsg) (done, handled bool, c
 
 // scrollBy moves the summary scroll by delta rows. Draw clamps it.
 func (c *ConfirmComponent) scrollBy(delta int) {
+	// Ignore a horizontal wheel so the summary still opens on the answers.
+	if delta == 0 {
+		return
+	}
 	c.scrolled = true
 	c.scrollOffset = max(0, c.scrollOffset+delta)
 }

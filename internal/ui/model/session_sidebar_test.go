@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -33,6 +34,7 @@ type sidebarTestWorkspace struct {
 	*countingWorkspace
 	cfg      *config.Config
 	sessions []session.Session
+	writeErr error
 }
 
 func (w *sidebarTestWorkspace) Config() *config.Config { return w.cfg }
@@ -68,6 +70,27 @@ func (w *sidebarTestWorkspace) GetSession(_ context.Context, id string) (session
 		}
 	}
 	return session.Session{}, fmt.Errorf("session not found: %s", id)
+}
+
+func (w *sidebarTestWorkspace) DeleteSession(_ context.Context, id string) error {
+	if w.writeErr != nil {
+		return w.writeErr
+	}
+	w.sessions = slices.DeleteFunc(w.sessions, func(sess session.Session) bool { return sess.ID == id })
+	return nil
+}
+
+func (w *sidebarTestWorkspace) RenameSession(_ context.Context, id, title string) error {
+	if w.writeErr != nil {
+		return w.writeErr
+	}
+	for i := range w.sessions {
+		if w.sessions[i].ID == id {
+			w.sessions[i].Title = title
+			return nil
+		}
+	}
+	return fmt.Errorf("session not found: %s", id)
 }
 
 func (w *sidebarTestWorkspace) ListSessionHistory(context.Context, string) ([]history.File, error) {
@@ -445,6 +468,69 @@ func TestSessionSidebarPreservesBrowsingPosition(t *testing.T) {
 	require.Equal(t, "entry-36", m.selectedSidebarSessionID(), "deleting the cursor row chooses its nearest successor")
 	require.True(t, m.sessions.list.SelectedItemInView(), "losing the cursor's session shows where it landed")
 	require.Equal(t, "first", m.currentSessionID(), "restoring a cursor never activates it")
+}
+
+func TestSessionSidebarSessionActions(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []string{"cancel", "delete", "busy", "error", "rename"} {
+		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
+			m := newSessionSidebarTestUI(t)
+			ws, ok := m.com.Workspace.(*sidebarTestWorkspace)
+			require.True(t, ok)
+			m.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+			m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+			_, pending := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			key := 'x'
+			if outcome == "rename" {
+				key = 'r'
+			}
+			m.Update(tea.KeyPressMsg{Code: key, Mod: tea.ModCtrl})
+			m.Update(pending())
+			require.Equal(t, "first", m.currentSessionID(), "opening an action cancels a pending activation")
+			require.False(t, m.dialog.ContainsDialog(dialog.SessionsID))
+			if outcome == "cancel" {
+				m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+				require.False(t, m.dialog.HasDialogs(), "esc cancels deletion")
+			} else {
+				confirm := tea.KeyPressMsg{Code: tea.KeyEnter}
+				switch outcome {
+				case "busy":
+					ws.writeErr = session.ErrSessionActive
+				case "error":
+					ws.writeErr = errors.New("storage unavailable")
+				case "rename":
+					m.Update(tea.KeyPressMsg{Code: 'a', Mod: tea.ModCtrl})
+					m.Update(tea.KeyPressMsg{Code: 'k', Mod: tea.ModCtrl})
+					m.Update(tea.PasteMsg{Content: "Renamed session"})
+					ws.sessions[1].Cost = 7.25
+				}
+				_, cmd := m.Update(confirm)
+				require.NotNil(t, cmd)
+				m.Update(cmd())
+				require.False(t, m.dialog.HasDialogs())
+				if outcome == "delete" {
+					// The workspace publishes the deletion.
+					m.Update(pubsub.Event[session.Session]{Type: pubsub.DeletedEvent, Payload: session.Session{ID: "second"}})
+				}
+			}
+			sess, err := ws.GetSession(t.Context(), "second")
+			if outcome == "delete" {
+				require.Error(t, err)
+				require.NotContains(t, ansi.Strip(m.View().Content), "Fix resize reflow")
+			} else {
+				require.NoError(t, err)
+				if outcome == "rename" {
+					require.Equal(t, "Renamed session", sess.Title)
+					require.Equal(t, 7.25, sess.Cost)
+				} else {
+					require.Equal(t, "Fix resize reflow", sess.Title)
+				}
+			}
+			require.Equal(t, uiFocusSessions, m.focus)
+			require.False(t, m.layout.sessions.Empty())
+		})
+	}
 }
 
 func TestSessionSidebarDividerHover(t *testing.T) {

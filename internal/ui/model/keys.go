@@ -78,7 +78,7 @@ type KeyMap struct {
 
 	SessionList struct {
 		Next, Previous, Navigate, Choose, Close key.Binding
-		PageUp, PageDown                        key.Binding
+		PageUp, PageDown, Rename, Delete        key.Binding
 	}
 
 	// Global key maps
@@ -140,6 +140,8 @@ func DefaultKeyMap() KeyMap {
 	km.SessionList.Close = key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "chat"))
 	km.SessionList.PageUp = key.NewBinding(key.WithKeys("pgup"))
 	km.SessionList.PageDown = key.NewBinding(key.WithKeys("pgdown"))
+	km.SessionList.Rename = key.NewBinding(key.WithKeys("ctrl+r"), key.WithHelp("ctrl+r", "rename"))
+	km.SessionList.Delete = key.NewBinding(key.WithKeys("ctrl+x"), key.WithHelp("ctrl+x", "delete"))
 
 	km.Editor.SendMessage = key.NewBinding(
 		key.WithKeys("enter"),

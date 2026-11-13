@@ -2,6 +2,7 @@ package completions
 
 import (
 	"cmp"
+	"image"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,8 +50,10 @@ type CompletionItemsLoadedMsg struct {
 // Completions represents the completions popup component.
 type Completions struct {
 	// Popup dimensions
-	width  int
-	height int
+	width       int
+	height      int
+	widthLimit  int
+	heightLimit int
 
 	// State
 	open  bool
@@ -69,6 +72,14 @@ type Completions struct {
 
 	allItems []list.FilterableItem
 	filtered []list.FilterableItem
+
+	// Hit coordinates refer to the last rendered popup, not list order.
+	renderedLines int
+
+	// hoverAt is the pointer in popup coordinates, and hoverShown whether
+	// the row under it is painted. Keys hide it until the pointer moves.
+	hoverAt    image.Point
+	hoverShown bool
 }
 
 type namePriorityRule struct {
@@ -106,6 +117,8 @@ func New(normalStyle, focusedStyle, matchStyle lipgloss.Style) *Completions {
 	return &Completions{
 		keyMap:       DefaultKeyMap(),
 		list:         l,
+		widthLimit:   maxWidth,
+		heightLimit:  maxHeight,
 		normalStyle:  normalStyle,
 		focusedStyle: focusedStyle,
 		matchStyle:   matchStyle,
@@ -116,6 +129,7 @@ func New(normalStyle, focusedStyle, matchStyle lipgloss.Style) *Completions {
 // Existing items are not restyled; subsequent SetItems calls pick up the
 // new styles.
 func (c *Completions) SetStyles(normalStyle, focusedStyle, matchStyle lipgloss.Style) {
+	c.renderedLines = 0
 	c.normalStyle = normalStyle
 	c.focusedStyle = focusedStyle
 	c.matchStyle = matchStyle
@@ -139,8 +153,20 @@ func (c *Completions) Query() string {
 
 // Size returns the visible size of the popup.
 func (c *Completions) Size() (width, height int) {
-	visible := len(c.filtered)
-	return c.width, min(visible, c.height)
+	return min(c.width, c.widthLimit), min(c.height, c.heightLimit, len(c.filtered))
+}
+
+// SetSize constrains the popup viewport to its drawable width and height.
+// Call it before Size and Render with the available screen area. Increasing
+// the limits restores the preferred size without refiltering the candidates.
+func (c *Completions) SetSize(width, height int) {
+	width, height = max(0, width), max(0, height)
+	if c.widthLimit == width && c.heightLimit == height {
+		return
+	}
+	c.widthLimit, c.heightLimit = width, height
+	c.list.SetSize(c.Size())
+	c.renderedLines = 0
 }
 
 // KeyMap returns the key bindings.
@@ -196,6 +222,7 @@ func (c *Completions) SetItems(files []FileCompletionValue, resources []Resource
 
 	c.open = true
 	c.query = ""
+	c.hoverShown = false
 	c.allItems = items
 	c.filtered = append([]list.FilterableItem(nil), items...)
 	c.list.SetItems(c.filtered...)
@@ -214,6 +241,8 @@ func (c *Completions) SetItems(files []FileCompletionValue, resources []Resource
 // Close closes the completions popup.
 func (c *Completions) Close() {
 	c.open = false
+	c.renderedLines = 0
+	c.hoverShown = false
 }
 
 // Filter filters the completions with the given query.
@@ -227,6 +256,7 @@ func (c *Completions) Filter(query string) {
 	}
 
 	c.query = query
+	c.hoverShown = false
 	c.applyNamePriorityFilter(query)
 
 	c.updateSize()
@@ -310,6 +340,7 @@ func hasPathSegment(pathLower, queryLower string) bool {
 }
 
 func (c *Completions) updateSize() {
+	c.renderedLines = 0
 	items := c.filtered
 	start, end := c.list.VisibleItemIndices()
 	width := 0
@@ -323,7 +354,7 @@ func (c *Completions) updateSize() {
 	}
 	c.width = ordered.Clamp(width+2, int(minWidth), int(maxWidth))
 	c.height = ordered.Clamp(len(items), int(minHeight), int(maxHeight))
-	c.list.SetSize(c.width, c.height)
+	c.list.SetSize(c.Size())
 	c.list.SelectFirst()
 	c.list.ScrollToSelected()
 }
@@ -338,6 +369,8 @@ func (c *Completions) Update(msg tea.KeyPressMsg) (tea.Msg, bool) {
 	if !c.open {
 		return nil, false
 	}
+	c.renderedLines = 0
+	c.hoverShown = false
 
 	switch {
 	case key.Matches(msg, c.keyMap.Up):
@@ -430,6 +463,7 @@ func (c *Completions) selectCurrent(keepOpen bool) tea.Msg {
 
 // Render renders the completions popup.
 func (c *Completions) Render() string {
+	c.renderedLines = 0
 	if !c.open {
 		return ""
 	}
@@ -439,7 +473,95 @@ func (c *Completions) Render() string {
 		return ""
 	}
 
-	return c.list.Render()
+	width, height := c.Size()
+	if width == 0 || height == 0 {
+		return ""
+	}
+	rendered := c.list.Render()
+	if rendered != "" {
+		c.renderedLines = strings.Count(rendered, "\n") + 1
+	}
+	return rendered
+}
+
+// HandleHover follows the pointer at popup-local coordinates. Hover only
+// paints the row under it and never moves the keyboard selection. It
+// reports whether the hovered row changed.
+func (c *Completions) HandleHover(x, y int) bool {
+	before := c.hoveredIndex()
+	c.hoverAt, c.hoverShown = image.Pt(x, y), true
+	return c.hoveredIndex() != before
+}
+
+// HideHover hides the hovered row, as a held button or a lost window focus
+// does, and reports whether one was shown.
+func (c *Completions) HideHover() bool {
+	shown := c.hoveredIndex() >= 0
+	c.hoverShown = false
+	return shown
+}
+
+// HoverRect returns the rows of the hovered item in popup coordinates, or
+// an empty rectangle.
+func (c *Completions) HoverRect() image.Rectangle {
+	index := c.hoveredIndex()
+	if index < 0 {
+		return image.Rectangle{}
+	}
+	top, bottom := -1, -1
+	for y := range c.renderedLines {
+		if c.itemAtPosition(0, y) == index {
+			if top < 0 {
+				top = y
+			}
+			bottom = y + 1
+		}
+	}
+	if top < 0 {
+		return image.Rectangle{}
+	}
+	width, _ := c.Size()
+	return image.Rect(0, top, width, bottom)
+}
+
+func (c *Completions) hoveredIndex() int {
+	if !c.hoverShown {
+		return -1
+	}
+	return c.itemAtPosition(c.hoverAt.X, c.hoverAt.Y)
+}
+
+func (c *Completions) HandleClick(button tea.MouseButton, x, y int) (tea.Msg, bool) {
+	if button != tea.MouseLeft {
+		return nil, false
+	}
+	index := c.itemAtPosition(x, y)
+	if index < 0 {
+		return nil, false
+	}
+	c.list.SetSelected(index)
+	return c.selectCurrent(false), true
+}
+
+// HandleWheel scrolls the viewport by signed screen lines (positive is down).
+// It does not change the selected candidate, accept it, or change focus.
+func (c *Completions) HandleWheel(lines int) {
+	if !c.open || lines == 0 {
+		return
+	}
+	c.list.ScrollBy(lines)
+	c.renderedLines = 0
+}
+
+func (c *Completions) itemAtPosition(x, y int) int {
+	width, _ := c.Size()
+	if !c.open || x < 0 || x >= width || y < 0 || y >= c.renderedLines {
+		return -1
+	}
+	// List.Render reverses individual output lines; its hit tester does not.
+	// Reverse by the actual rendered height, not the item count or viewport.
+	index, _ := c.list.ItemIndexAtPosition(x, c.renderedLines-1-y)
+	return index
 }
 
 // loadFiles lists the files under the working directory, with the open ones

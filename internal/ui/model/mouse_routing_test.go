@@ -7,9 +7,12 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/ui/attachments"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
@@ -168,6 +171,28 @@ func TestDialogEndsConversationDragBeneathIt(t *testing.T) {
 	u.dialog.CloseFrontDialog()
 	u.Update(tea.MouseMotionMsg{X: 20, Y: 6})
 	require.False(t, u.chat.HasHighlight(), "the dialog ended the drag that began beneath it")
+}
+
+func TestAttachmentRemovalHoverOnLandingScreen(t *testing.T) {
+	t.Parallel()
+	u := newScrollbarTestUI(t)
+	u.com.Config().Options = &config.Options{}
+	u.header = newHeader(u.com)
+	u.state = uiLanding
+	u.mouseEnabled = true
+	require.Equal(t, tea.MouseModeAllMotion, u.View().MouseMode, "landing must report hover")
+
+	u.attachments = attachments.New(attachments.NewRenderer(u.com.Styles.Attachments), attachments.Keymap{})
+	u.attachments.Update(message.Attachment{FileName: "a.png"})
+	u.layout.editor = image.Rect(3, 15, 73, 30)
+	idle := u.attachments.Render(u.layout.editor.Dx())
+	x := strings.Index(ansi.Strip(idle), styles.RemoveIcon)
+	require.GreaterOrEqual(t, x, 0)
+	rx := u.layout.editor.Min.X + ansi.StringWidth(ansi.Strip(idle)[:x])
+	u.Update(tea.MouseMotionMsg{X: rx, Y: u.layout.editor.Min.Y})
+	require.NotEqual(t, idle, u.attachments.Render(u.layout.editor.Dx()), "the remove mark must show hover")
+	u.Update(tea.MouseMotionMsg{X: rx + 1, Y: u.layout.editor.Min.Y, Button: tea.MouseLeft})
+	require.Equal(t, idle, u.attachments.Render(u.layout.editor.Dx()), "a held button clears attachment hover")
 }
 
 // newInitializeTestUI returns a UI on the Initialize screen.

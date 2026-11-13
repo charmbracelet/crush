@@ -387,6 +387,7 @@ type UI struct {
 	completionsStartIndex    int
 	completionsQuery         string
 	completionsPositionStart image.Point // x,y where user typed '@'
+	completionsArea          image.Rectangle
 
 	// Chat components
 	chat        *Chat
@@ -1120,7 +1121,14 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.notifyWindowFocused = false
 		m.windowBlurred = true
 		m.awaitFocusedDraw = true
+		m.completionsArea = image.Rectangle{}
+		if m.completions != nil {
+			m.completions.HideHover()
+		}
 		m.clearChromeMouseGeometry()
+		if m.attachments != nil {
+			m.attachments.ClearMouseGeometry()
+		}
 		m.chat.clearScrollbarInteraction()
 		m.clearSidebarScrollbarInteraction()
 		m.dialog.Update(msg)
@@ -1494,6 +1502,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		m.completionsArea = image.Rectangle{}
+		if m.completions != nil {
+			m.completions.HideHover()
+		}
 		m.clearSidebarScrollbarInteraction()
 		m.dialog.Update(msg)
 		// Suppress the chat's full-height scan during the resize so a drag
@@ -1524,6 +1536,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.detailsCover(msg.X, msg.Y) {
 			// The details overlay hides everything beneath it.
 			break
+		}
+		if handled, cmd := m.handleCompletionMouse(msg); handled {
+			return m, cmd
 		}
 		// Clicks in the textarea move the cursor, which re-checks its @word.
 		if m.completionsOpen && !image.Pt(msg.X, msg.Y).In(m.textareaArea()) {
@@ -1606,6 +1621,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseMotionMsg:
+		if handled, cmd := m.handleCompletionMouse(msg); handled {
+			m.clearControlHover()
+			return m, cmd
+		}
 		if m.handleScrollbarMouse(msg) {
 			m.clearControlHover()
 			if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
@@ -1619,7 +1638,15 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.Button != tea.MouseNone || m.textareaMouseSelecting || m.chat.mouseDown {
 				m.clearControlHover()
 			} else {
-				if m.hoverChromeMouse(msg.X, msg.Y) {
+				changed := m.hoverChromeMouse(msg.X, msg.Y)
+				attachmentX := -1
+				if image.Pt(msg.X, msg.Y).In(m.layout.editor) && msg.Y == m.layout.editor.Min.Y && !m.detailsCover(msg.X, msg.Y) {
+					attachmentX = msg.X - m.layout.editor.Min.X
+				}
+				if m.attachments != nil && m.attachments.HandleHover(attachmentX) {
+					changed = true
+				}
+				if changed {
 					m.invalidateFrames()
 					break
 				}
@@ -1735,6 +1762,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.detailsCover(msg.Mouse.X, msg.Mouse.Y) {
 			// The details overlay hides everything beneath it.
 			break
+		}
+		if handled, cmd := m.handleCompletionMouse(msg); handled {
+			return m, cmd
 		}
 
 		// Route wheel events to active inline editor only when the
@@ -2425,6 +2455,9 @@ func (m *UI) takeLiveBangRun(msg message.Message) bool {
 // and reports whether a control beneath the pointer was hovered.
 func (m *UI) clearControlHover() bool {
 	changed := m.hoverChromeMouse(-1, -1)
+	if m.attachments != nil && m.attachments.HandleHover(-1) {
+		changed = true
+	}
 	if changed {
 		m.invalidateFrames()
 	}
@@ -3786,20 +3819,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			// Handle completions if open.
 			if m.completionsOpen {
 				if msg, ok := m.completions.Update(msg); ok {
-					switch msg := msg.(type) {
-					case completions.SelectionMsg[completions.FileCompletionValue]:
-						cmds = append(cmds, m.insertFileCompletion(msg.Value.Path))
-						if !msg.KeepOpen {
-							m.closeCompletions()
-						}
-					case completions.SelectionMsg[completions.ResourceCompletionValue]:
-						cmds = append(cmds, m.insertMCPResourceCompletion(msg.Value))
-						if !msg.KeepOpen {
-							m.closeCompletions()
-						}
-					case completions.ClosedMsg:
-						m.completionsOpen = false
-					}
+					cmds = append(cmds, m.handleCompletionSelection(msg))
 					return tea.Batch(cmds...)
 				}
 			}
@@ -4268,7 +4288,9 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	m.status.Draw(scr, layout.status)
 
 	// Draw completions popup if open
-	if !isOnboarding && m.completionsOpen && m.completions.HasItems() {
+	m.completionsArea = image.Rectangle{}
+	if !isOnboarding && m.activeInline == nil && m.completionsOpen && m.completions.HasItems() {
+		m.completions.SetSize(area.Dx(), area.Dy())
 		w, h := m.completions.Size()
 		x := m.completionsPositionStart.X
 		y := m.completionsPositionStart.Y - h
@@ -4281,10 +4303,12 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		y = max(0, y+1) // Offset for attachments row
 
 		completionsView := uv.NewStyledString(m.completions.Render())
-		completionsView.Draw(scr, image.Rectangle{
+		m.completionsArea = image.Rectangle{
 			Min: image.Pt(x, y),
 			Max: image.Pt(x+w, y+h),
-		})
+		}.Intersect(area)
+		completionsView.Draw(scr, m.completionsArea)
+		common.PaintHover(scr, m.com.Styles, m.completions.HoverRect().Add(m.completionsArea.Min).Intersect(m.completionsArea))
 	}
 
 	// Debugging rendering (visually see when the tui rerenders)
@@ -4880,7 +4904,11 @@ func (m *UI) updateTextareaWithPrevHeight(msg tea.Msg, prevHeight int) tea.Cmd {
 // updateSize updates the sizes of UI components based on the current layout.
 func (m *UI) updateSize() {
 	m.invalidateFrames()
+	m.completionsArea = image.Rectangle{}
 	m.clearChromeMouseGeometry()
+	if m.attachments != nil {
+		m.attachments.ClearMouseGeometry()
+	}
 
 	// Set status width
 	m.status.SetWidth(m.layout.status.Dx())
@@ -5544,6 +5572,7 @@ func (m *UI) sysadminPromptFunc(info textarea.PromptInfo) string {
 // closeCompletions closes the completions popup and resets state.
 func (m *UI) closeCompletions() {
 	m.completionsOpen = false
+	m.completionsArea = image.Rectangle{}
 	m.completionsQuery = ""
 	m.completionsStartIndex = 0
 	m.completions.Close()

@@ -32,3 +32,13 @@ func drawScreen(d interface {
 	d.Draw(scr, area)
 	return scr
 }
+
+// motionAt is a pointer move with no button held.
+func motionAt(point image.Point) tea.MouseMotionMsg {
+	return tea.MouseMotionMsg{X: point.X, Y: point.Y}
+}
+
+// clickAt is a left click.
+func clickAt(point image.Point) tea.MouseClickMsg {
+	return tea.MouseClickMsg{X: point.X, Y: point.Y, Button: tea.MouseLeft}
+}

@@ -92,15 +92,16 @@ func (c *CommandItem) SetHideInfo(v bool) {
 
 // Render implements ListItem.
 func (c *CommandItem) Render(width int) string {
+	styles := modalItemStyles(c.t, false, false)
 	shortcut := c.shortcut
 	if c.hideInfo {
 		shortcut = ""
 	}
-	rendered := c.render(defaultListItemStyles(c.t), c.title, shortcut, width)
+	rendered := c.render(styles, c.title, shortcut, width)
 	if c.description != "" {
 		descStyle := c.t.Dialog.SecondaryText
 		if c.focused {
-			descStyle = c.t.Dialog.SelectedItem
+			descStyle = styles.ItemFocused
 		}
 		contentWidth := max(0, width-descStyle.GetHorizontalFrameSize())
 		description := ansi.Truncate(strings.TrimSpace(c.description), contentWidth, "...")

@@ -158,6 +158,24 @@ func blendTint(fg, bg color.Color, fraction float64) color.Color {
 	return gradient[i]
 }
 
+// hoverLighten is how much the pointer brightens a control's colour. One
+// amount everywhere keeps hover feedback consistent across the UI.
+const hoverLighten = 0.08
+
+// hovered returns c as it looks under the pointer.
+func hovered(c color.Color) color.Color {
+	return lipgloss.Lighten(c, hoverLighten)
+}
+
+// HoverColor returns background c as it looks under the pointer. A cell
+// without a background shows the theme's own.
+func (s *Styles) HoverColor(c color.Color) color.Color {
+	if c == nil {
+		c = s.Background
+	}
+	return hovered(c)
+}
+
 // minBadgeInkContrast is the WCAG contrast below which [badgeInk] looks for
 // a more legible ink: the 3:1 floor for bold and large text.
 const minBadgeInkContrast = 3.0
@@ -1196,6 +1214,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Help.FullSeparator = base.Foreground(o.separator)
 	s.Dialog.NormalItem = base.Padding(0, 1).Foreground(o.fgBase)
 	s.Dialog.SelectedItem = base.Padding(0, 1).Background(o.primary).Foreground(o.onPrimary)
+	s.Dialog.NeutralItem = s.Dialog.NormalItem.Background(o.bgLessVisible)
 	s.Dialog.InputPrompt = base.Margin(1, 1)
 	s.Dialog.PromptMessage = base.Foreground(o.fgSubtle).Padding(0, 1)
 	s.Dialog.PromptKey = base.Foreground(o.fgSubtle).Padding(0, 1)

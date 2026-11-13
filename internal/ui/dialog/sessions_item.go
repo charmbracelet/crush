@@ -45,6 +45,8 @@ type SessionItem struct {
 	t                *styles.Styles
 	sessionsMode     sessionsMode
 	updateTitleInput textinput.Model
+	isCurrent        bool
+	hasCurrent       bool
 	hideInfo         bool
 }
 
@@ -99,19 +101,14 @@ func (s *SessionItem) Render(width int) string {
 	if s.hideInfo {
 		info = ""
 	}
-	styles := ListItemStyles{
-		ItemBlurred:     s.t.Dialog.NormalItem,
-		ItemFocused:     s.t.Dialog.SelectedItem,
-		InfoTextBlurred: s.t.Dialog.Sessions.InfoBlurred,
-		InfoTextFocused: s.t.Dialog.Sessions.InfoFocused,
-	}
+	styles := modalItemStyles(s.t, s.isCurrent, s.hasCurrent)
 
+	// Modes belong to every rebuilt item, but only the focused row is the
+	// action target. Keep open identity elsewhere; danger wins on overlap.
 	switch s.sessionsMode {
 	case sessionsModeDeleting:
-		styles.ItemBlurred = s.t.Dialog.Sessions.DeletingItemBlurred
 		styles.ItemFocused = s.t.Dialog.Sessions.DeletingItemFocused
 	case sessionsModeUpdating:
-		styles.ItemBlurred = s.t.Dialog.Sessions.RenamingItemBlurred
 		styles.ItemFocused = s.t.Dialog.Sessions.RenamingingItemFocused
 		if s.focused {
 			const cursorPadding = 1
@@ -121,16 +118,21 @@ func (s *SessionItem) Render(width int) string {
 			return styles.ItemFocused.Render(s.updateTitleInput.View())
 		}
 	}
+	styles.InfoTextFocused = styles.InfoTextFocused.Foreground(styles.ItemFocused.GetForeground())
 
 	return s.render(styles, s.Title, info, width)
 }
 
 // sessionItems takes a slice of [session.Session]s and convert them to a slice
 // of [ListItem]s.
-func sessionItems(t *styles.Styles, mode sessionsMode, sessions ...session.Session) []list.FilterableItem {
+func sessionItems(t *styles.Styles, mode sessionsMode, currentSessionID string, sessions ...session.Session) []list.FilterableItem {
 	items := make([]list.FilterableItem, len(sessions))
 	for i, s := range sessions {
-		item := &SessionItem{pickerRow: newPickerRow(), Session: s, t: t, sessionsMode: mode}
+		item := &SessionItem{
+			pickerRow: newPickerRow(), Session: s, t: t, sessionsMode: mode,
+			isCurrent:  currentSessionID != "" && s.ID == currentSessionID,
+			hasCurrent: currentSessionID != "",
+		}
 		if mode == sessionsModeUpdating {
 			item.updateTitleInput = textinput.New()
 			item.updateTitleInput.SetVirtualCursor(false)

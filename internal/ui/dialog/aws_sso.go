@@ -33,7 +33,8 @@ type AWSSSO struct {
 	state   awsSSOState
 	command string
 
-	keyMap struct {
+	buttons dialogActionButtons
+	keyMap  struct {
 		Open    key.Binding
 		CopyURL key.Binding
 	}
@@ -72,6 +73,7 @@ func NewAWSSSO(com *common.Common, command string) (*AWSSSO, tea.Cmd) {
 // SetURL records the SSO verification URL so the dialog can display it and
 // offer to open it in the browser.
 func (m *AWSSSO) SetURL(url string) {
+	m.buttons.clear()
 	if m.state == awsSSOStateWaiting {
 		m.url = url
 	}
@@ -80,6 +82,7 @@ func (m *AWSSSO) SetURL(url string) {
 // Finish transitions the dialog to its terminal state. A nil error means the
 // refresh succeeded; a non-empty message means it failed.
 func (m *AWSSSO) Finish(errMsg string) {
+	m.buttons.clear()
 	if errMsg != "" {
 		m.state = awsSSOStateError
 		m.errMsg = errMsg
@@ -95,6 +98,12 @@ func (m *AWSSSO) ID() string {
 
 // HandleMsg handles messages and state transitions.
 func (m *AWSSSO) HandleMsg(msg tea.Msg) Action {
+	if press, handled := m.buttons.handle(msg); handled {
+		if press == nil {
+			return nil
+		}
+		msg = *press
+	}
 	switch msg := msg.(type) {
 	case spinner.TickMsg:
 		if m.state == awsSSOStateWaiting {
@@ -128,9 +137,18 @@ func (m *AWSSSO) HandleMsg(msg tea.Msg) Action {
 func (m *AWSSSO) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := m.com.Styles
 	width, innerWidth := authWidths(t, area, authDialogMaxWidth)
-	help := renderDialogHelp(t, &m.help, m, innerWidth)
-	view, _ := authFrame(t, width, area.Dy(), "AWS SSO Authentication", m.body(innerWidth), help, false)
+	buttons := []dialogButton{{"Cancel", tea.KeyEscape}}
+	if m.state == awsSSOStateSuccess {
+		buttons = []dialogButton{{"Continue", tea.KeyEnter}}
+	} else if m.state == awsSSOStateWaiting && m.url != "" {
+		buttons = append([]dialogButton{{"Open browser", tea.KeyEnter}}, buttons...)
+	}
+	const title = "AWS SSO Authentication"
+	parts := m.body(innerWidth)
+	help := m.buttons.footer(t, innerWidth, area.Dy(), authWholeHeight(t, width, title, parts, false), &m.help, m, buttons...)
+	view, _ := authFrame(t, width, area.Dy(), title, parts, help, false)
 	DrawCenter(scr, area, view)
+	m.buttons.place(t, scr, area, view, false)
 	return nil
 }
 

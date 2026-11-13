@@ -25,8 +25,9 @@ type Pinentry struct {
 		Submit key.Binding
 		Close  key.Binding
 	}
-	input textinput.Model
-	help  help.Model
+	input   textinput.Model
+	help    help.Model
+	buttons dialogActionButtons
 }
 
 var _ Dialog = (*Pinentry)(nil)
@@ -74,6 +75,12 @@ func (m *Pinentry) RequestID() string {
 
 // HandleMsg implements [Dialog].
 func (m *Pinentry) HandleMsg(msg tea.Msg) Action {
+	if press, handled := m.buttons.handle(msg); handled {
+		if press == nil {
+			return nil
+		}
+		msg = *press
+	}
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
 		switch {
@@ -114,13 +121,14 @@ func (m *Pinentry) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	// What is being unlocked comes before the input, the way a terminal
 	// pinentry lays out its description.
-	content, above := credentialLayout{
+	layout := credentialLayout{
 		header:  m.headerView(),
 		message: t.Dialog.PromptMessage.Width(contentWidth).Render(m.req.Prompt),
 		keyRows: m.keyRows(contentWidth),
 		body:    t.Dialog.InputPrompt.UnsetMarginTop().UnsetMarginBottom().Render(m.input.View()),
-		help:    renderDialogHelp(t, &m.help, m, contentWidth),
-	}.fit(area.Dy() - t.Dialog.View.GetVerticalFrameSize())
+	}
+	layout.help = m.buttons.footer(t, contentWidth, area.Dy(), layout.wholeHeight(t), &m.help, m, submitCancelButtons("Submit", m.input.Value() != "")...)
+	content, above := layout.fit(area.Dy() - t.Dialog.View.GetVerticalFrameSize())
 
 	view := t.Dialog.View.Width(m.width).Render(content)
 	cur := InputCursor(t, m.input.Cursor())
@@ -130,6 +138,7 @@ func (m *Pinentry) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		cur.Y += above - t.Dialog.InputPrompt.GetMarginTop()
 	}
 	DrawCenterCursor(scr, area, view, cur)
+	m.buttons.place(t, scr, area, view, false)
 	return cur
 }
 

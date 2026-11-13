@@ -45,7 +45,8 @@ type APIKeyInput struct {
 	keyMap struct {
 		Submit key.Binding
 	}
-	input textinput.Model
+	input   textinput.Model
+	buttons dialogActionButtons
 }
 
 var _ Dialog = (*APIKeyInput)(nil)
@@ -87,6 +88,12 @@ func (m *APIKeyInput) ID() string {
 
 // HandleMsg implements [Dialog].
 func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
+	if press, handled := m.buttons.handle(msg); handled {
+		if press == nil {
+			return nil
+		}
+		msg = *press
+	}
 	switch msg := msg.(type) {
 	case ActionChangeAPIKeyState:
 		m.state = msg.State
@@ -156,9 +163,18 @@ func (m *APIKeyInput) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			max(1, contentWidth-textStyle.GetHorizontalFrameSize()), true))),
 		authGapPart(),
 	)
-	help := renderDialogHelp(t, &m.help, m, contentWidth)
+	var buttons []dialogButton
+	switch m.state {
+	case APIKeyInputStateInitial, APIKeyInputStateError:
+		buttons = submitCancelButtons("Submit", true)
+	case APIKeyInputStateVerified:
+		buttons = []dialogButton{{"Continue", tea.KeyEnter}}
+	}
+	whole := authWholeHeight(t, width, m.dialogTitle(), parts, m.isOnboarding)
+	help := m.buttons.footer(t, contentWidth, area.Dy(), whole, &m.help, m, buttons...)
 	view, cur := authFrame(t, width, area.Dy(), m.dialogTitle(), parts, help, m.isOnboarding)
 	authDraw(scr, area, view, cur, m.isOnboarding)
+	m.buttons.place(t, scr, area, view, m.isOnboarding)
 	return cur
 }
 

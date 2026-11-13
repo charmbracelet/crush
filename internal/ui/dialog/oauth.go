@@ -59,7 +59,8 @@ type OAuth struct {
 
 	State OAuthState
 
-	keyMap struct {
+	buttons dialogActionButtons
+	keyMap  struct {
 		Copy      key.Binding
 		CopyURL   key.Binding
 		Submit    key.Binding
@@ -136,6 +137,12 @@ func (m *OAuth) ID() string {
 
 // HandleMsg handles messages and state transitions.
 func (m *OAuth) HandleMsg(msg tea.Msg) Action {
+	if press, handled := m.buttons.handle(msg); handled {
+		if press == nil {
+			return nil
+		}
+		msg = *press
+	}
 	switch msg := msg.(type) {
 	case spinner.TickMsg:
 		switch m.State {
@@ -276,9 +283,30 @@ func (m *OAuth) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := m.com.Styles
 	width, innerWidth := authWidths(t, area, authDialogMaxWidth)
 	title := fmt.Sprintf("Authenticate with %s", m.oAuthProvider.name())
-	help := renderDialogHelp(t, &m.help, m, innerWidth)
-	view, cur := authFrame(t, width, area.Dy(), title, m.body(innerWidth), help, m.isOnboarding)
+	var buttons []dialogButton
+	switch m.State {
+	case OAuthStateInitializing, OAuthStateError:
+		buttons = []dialogButton{{"Cancel", tea.KeyEscape}}
+	case OAuthStateDisplay:
+		if m.codeEntryActive() && m.codeInput.Focused() {
+			buttons = []dialogButton{{"Continue", tea.KeyEnter}}
+		} else {
+			if m.verificationURL != "" {
+				buttons = append(buttons, dialogButton{"Open browser", tea.KeyEnter})
+			}
+			if m.userCode != "" {
+				buttons = append(buttons, dialogButton{"Copy code", 'c'})
+			}
+			buttons = append(buttons, dialogButton{"Cancel", tea.KeyEscape})
+		}
+	case OAuthStateSuccess:
+		buttons = []dialogButton{{"Continue", tea.KeyEnter}}
+	}
+	parts := m.body(innerWidth)
+	help := m.buttons.footer(t, innerWidth, area.Dy(), authWholeHeight(t, width, title, parts, m.isOnboarding), &m.help, m, buttons...)
+	view, cur := authFrame(t, width, area.Dy(), title, parts, help, m.isOnboarding)
 	authDraw(scr, area, view, cur, m.isOnboarding)
+	m.buttons.place(t, scr, area, view, m.isOnboarding)
 	return cur
 }
 

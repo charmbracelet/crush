@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -43,7 +44,7 @@ func TestSessionItemRefreshesRelativeTime(t *testing.T) {
 
 	// The same session, a few minutes later.
 	item.UpdatedAt = time.Now().Add(-3 * time.Minute).Unix()
-	require.Contains(t, item.Render(60), "3 minutes ago")
+	require.Contains(t, item.Render(60), " 3m ")
 }
 
 // TestSessionsHelpKeepsEsc verifies the sessions help line uses distinct
@@ -164,4 +165,37 @@ func TestSessionPickerKeys(t *testing.T) {
 
 	require.Equal(t, ActionNewSession{}, picker.HandleMsg(tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl}))
 	require.Equal(t, "s29", selected(), "ctrl+n starts a session instead of moving")
+}
+
+func TestSessionPickerRowsShowCompactAgesAndKeepTitleEnds(t *testing.T) {
+	t.Parallel()
+
+	title := "Investigate flaky reconnects in the remote workspace client well before the release"
+	picker := newSessionMouseDialog(t, []session.Session{{
+		ID:        "s1",
+		Title:     title,
+		UpdatedAt: time.Now().Add(-15 * 24 * time.Hour).Unix(),
+	}}, "")
+	for _, r := range "release" {
+		picker.HandleMsg(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	screen := uv.NewScreenBuffer(100, 28)
+	picker.Draw(screen, screen.Bounds())
+	var row string
+	for _, line := range strings.Split(screen.Render(), "\n") {
+		if strings.Contains(ansi.Strip(line), "Investigate") {
+			row = line
+		}
+	}
+	plain := ansi.Strip(row)
+	require.NotContains(t, plain, title, "the title must be long enough to truncate")
+	require.Contains(t, plain, "…", "the middle of the title is cut")
+	require.Contains(t, plain, "before the release", "the end of the title stays")
+	require.Contains(t, plain, " 2w ", "the age is compact")
+	var underlined strings.Builder
+	for _, part := range strings.Split(row, ansi.NewStyle().Underline(true).String())[1:] {
+		underlined.WriteString(ansi.Strip(strings.SplitN(part, ansi.NewStyle().Underline(false).String(), 2)[0]))
+	}
+	require.Equal(t, "release", underlined.String(),
+		"every underlined cell is a matched character, including those after the cut")
 }

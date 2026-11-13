@@ -7,10 +7,10 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/dustin/go-humanize"
 	"github.com/rivo/uniseg"
 	"github.com/sahilm/fuzzy"
 )
@@ -82,7 +82,7 @@ func (s *SessionItem) Cursor() *tea.Cursor {
 
 // InfoText returns the secondary text shown on the right of the item.
 func (s *SessionItem) InfoText() string {
-	return humanize.Time(time.Unix(s.UpdatedAt, 0))
+	return common.FormatAge(time.Since(time.Unix(s.UpdatedAt, 0)))
 }
 
 // SetHideInfo controls whether the timestamp info column is shown. The
@@ -120,7 +120,7 @@ func (s *SessionItem) Render(width int) string {
 	}
 	styles.InfoTextFocused = styles.InfoTextFocused.Foreground(styles.ItemFocused.GetForeground())
 
-	return s.render(styles, s.Title, info, width)
+	return s.renderTruncated(styles, s.Title, info, width, common.TruncateMiddle)
 }
 
 // sessionItems takes a slice of [session.Session]s and convert them to a slice

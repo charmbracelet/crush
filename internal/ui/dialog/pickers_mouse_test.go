@@ -441,7 +441,7 @@ func TestCurrentEntryKeepsAccent(t *testing.T) {
 			require.NoError(t, err)
 			return r
 		}, []tea.KeyPressMsg{up}, []string{"High", "current"}, []string{"Low"}},
-		{"sessions/cursor elsewhere", sessions("s2"), []tea.KeyPressMsg{up}, []string{"Second", "1 hour ago"}, []string{"First"}},
+		{"sessions/cursor elsewhere", sessions("s2"), []tea.KeyPressMsg{up}, []string{"Second", "1h"}, []string{"First"}},
 		{"sessions/none open", sessions(""), nil, []string{"First"}, nil},
 		{"theme", func(*testing.T) Dialog {
 			return NewTheme(withConfig(&config.Config{Options: &config.Options{TUI: &config.TUIOptions{ActiveTheme: "gruvbox-dark"}}}))

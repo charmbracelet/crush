@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"image"
 	"strings"
 	"testing"
 
@@ -39,7 +40,8 @@ func TestQuitWrapsTextToSmallTerminal(t *testing.T) {
 		text := strings.Join(lines, "\n")
 		require.Contains(t, text, "Yep!")
 		require.Contains(t, text, "Nope")
-		require.NotNil(t, q.compositor, "buttons should be clickable at %dx%d", sz[0], sz[1])
+		yep := paintedTextPoint(t, drawScreen(q, image.Rect(0, 0, sz[0], sz[1])), "Yep!")
+		require.IsType(t, ActionQuit{}, q.HandleMsg(clickAt(yep)), "buttons should be clickable at %dx%d", sz[0], sz[1])
 	}
 }
 
@@ -122,9 +124,8 @@ func TestQuitShortTerminalKeepsBorder(t *testing.T) {
 			lines := drawFits(t, q, 60, h)
 			text := strings.Join(lines, "\n")
 			require.Containsf(t, text, "Nope", "buttons missing at 60x%d:\n%s", h, text)
-			require.NotNilf(t, q.compositor, "buttons not clickable at 60x%d", h)
-			x, y := quitButtonPoint(t, q, 1)
-			require.Containsf(t, lines[y][x-3:], "Nope", "hit region misses the button at 60x%d", h)
+			yep := paintedTextPoint(t, drawScreen(q, image.Rect(0, 0, 60, h)), "Yep!")
+			require.IsTypef(t, ActionQuit{}, q.HandleMsg(clickAt(yep)), "hit region misses the button at 60x%d", h)
 		}
 	}
 }

@@ -233,6 +233,7 @@ func (d *Overlay) removeDialog(idx int) {
 	// Clear grace state when the front dialog changes.
 	if idx == len(d.dialogs) {
 		d.grace.stop()
+		d.Update(tea.FocusMsg{})
 	}
 }
 
@@ -262,6 +263,7 @@ func (d *Overlay) BringToFront(dialogID string) {
 			// Move the dialog to the end of the slice
 			d.dialogs = append(d.dialogs[:i], d.dialogs[i+1:]...)
 			d.dialogs = append(d.dialogs, dialog)
+			d.Update(tea.FocusMsg{})
 			return
 		}
 	}

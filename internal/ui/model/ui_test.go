@@ -1652,3 +1652,29 @@ func TestAFailureOfASupersededSessionLoadIsDropped(t *testing.T) {
 	runCmdSync(deliverSessionLoad(m, runCmdSync(load)))
 	require.Equal(t, "other", m.currentSessionID(), "a superseded failure must not stop the newer load")
 }
+
+func TestSelectionEdgeScrollsFromConversationRows(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.chat.ScrollToTop()
+	u.View()
+	main := u.layout.main
+	require.Positive(t, main.Min.Y, "the conversation must start below the top of the screen")
+	x := main.Min.X + 2
+	drag := func(y int) int {
+		u.Update(tea.MouseMotionMsg{X: x, Y: y, Button: tea.MouseLeft})
+		return u.chat.Offset()
+	}
+	hover := func(y int) int {
+		u.Update(tea.MouseMotionMsg{X: x, Y: y})
+		return u.chat.Offset()
+	}
+	u.chat.ScrollBy(1)
+	require.Equal(t, 1, hover(main.Min.Y), "hovering the first row without a selection does not edge-scroll")
+	require.Equal(t, 1, hover(main.Max.Y-1), "hovering the last row without a selection does not edge-scroll")
+	u.chat.ScrollToTop()
+	u.Update(tea.MouseClickMsg{X: x, Y: main.Min.Y + 2, Button: tea.MouseLeft})
+	require.Zero(t, drag(main.Max.Y-2), "the row above the last does not edge-scroll")
+	require.Equal(t, 1, drag(main.Max.Y-1), "the last row edge-scrolls down")
+	require.Zero(t, drag(main.Min.Y), "the first row edge-scrolls up")
+}

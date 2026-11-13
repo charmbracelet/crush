@@ -1824,13 +1824,13 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// scrolling while hovering over question forms or other
 			// inline components.
 			if msg.Button != tea.MouseNone && (m.activeInline == nil || m.focus != uiFocusEditor) {
-				if msg.Y <= 0 {
+				if msg.Y <= m.layout.main.Min.Y {
 					m.chat.ScrollBy(-1)
 					if !m.chat.SelectedItemInView() {
 						m.chat.SelectPrev()
 						m.chat.ScrollToSelected()
 					}
-				} else if msg.Y >= m.chat.Height()-1 {
+				} else if msg.Y >= m.layout.main.Max.Y-1 {
 					m.chat.ScrollBy(1)
 					if !m.chat.SelectedItemInView() {
 						m.chat.SelectNext()

@@ -27,9 +27,10 @@ const (
 type Quit struct {
 	com        *common.Common
 	selectedNo bool // true if "No" button is selected
-	compositor *lipgloss.Compositor
-	hoverX     int
-	hoverY     int
+	// buttons only paints hover; the keyboard selection alone decides
+	// what Enter does.
+	buttons buttonPointer
+	blurred bool
 	// runningSubAgents is how many detached subagents are still working.
 	// They die with the process, so quitting throws their work away.
 	runningSubAgents int
@@ -88,12 +89,23 @@ func (*Quit) ID() string {
 
 // HandleMsg implements [Model].
 func (q *Quit) HandleMsg(msg tea.Msg) Action {
+	switch q.buttons.handle(msg) {
+	case 0: // "Yep!"
+		return ActionQuit{}
+	case 1: // "Nope"
+		return ActionClose{}
+	}
 	switch msg := msg.(type) {
-	case tea.MouseMotionMsg:
-		q.hoverX, q.hoverY = msg.X, msg.Y
-	case tea.MouseClickMsg:
-		return q.handleMouseClick(msg)
+	case tea.BlurMsg:
+		q.blurred = true
+		q.buttons.hits = nil
+	case tea.FocusMsg:
+		q.blurred = false
+		q.buttons.hits = nil
+	case tea.WindowSizeMsg:
+		q.buttons.hits = nil
 	case tea.KeyPressMsg:
+		q.buttons.hits = nil
 		switch {
 		case key.Matches(msg, q.keyMap.Quit):
 			return ActionQuit{}
@@ -116,29 +128,6 @@ func (q *Quit) HandleMsg(msg tea.Msg) Action {
 	return nil
 }
 
-// handleMouseClick selects the clicked button. Clicking the already
-// selected button activates it.
-func (q *Quit) handleMouseClick(msg tea.MouseClickMsg) Action {
-	if msg.Button != tea.MouseLeft {
-		return nil
-	}
-	switch common.HitButtonIndex(q.compositor, msg.X, msg.Y) {
-	case 0: // "Yep!"
-		if q.selectedNo {
-			q.selectedNo = false
-			return nil
-		}
-		return ActionQuit{}
-	case 1: // "Nope"
-		if !q.selectedNo {
-			q.selectedNo = true
-			return nil
-		}
-		return ActionClose{}
-	}
-	return nil
-}
-
 // Draw implements [Dialog].
 func (q *Quit) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	var (
@@ -149,9 +138,6 @@ func (q *Quit) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	buttonOpts := []common.ButtonOpts{
 		{Text: "Yep!", Selected: !q.selectedNo, Padding: 3},
 		{Text: "Nope", Selected: q.selectedNo, Padding: 3},
-	}
-	if hovered := common.HitButtonIndex(q.compositor, q.hoverX, q.hoverY); hovered >= 0 {
-		buttonOpts[hovered].Hovered = true
 	}
 	buttonViews := make([]string, len(buttonOpts))
 	for i, o := range buttonOpts {
@@ -251,11 +237,15 @@ func (q *Quit) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	buttonsX := contentX + (innerWidth-buttonsWidth+1)/2
 	buttonsY := contentY + buttonLine
 
-	q.compositor = nil
+	q.buttons.hits = nil
 	buttonsRect := image.Rect(buttonsX, buttonsY, buttonsX+buttonsWidth, buttonsY+1)
 	if buttonsRect.In(center) {
 		DrawCenter(scr, area, view)
-		q.compositor = drawButtons(scr, buttonsX, buttonsY, buttonViews)
+		q.buttons.hits = drawButtons(scr, buttonsX, buttonsY, buttonViews)
+		if q.blurred {
+			q.buttons.hits = nil
+		}
+		q.buttons.paint(scr, q.com.Styles, buttonOpts, center)
 	} else {
 		// The buttons don't fit on screen as layers, so render them inline
 		// as part of the content instead: the user always sees them.

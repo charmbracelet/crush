@@ -238,6 +238,7 @@ func (d *Overlay) removeDialog(idx int) {
 	if idx == len(d.dialogs) {
 		d.graceOpenedAt = time.Time{}
 		d.graceLastInputAt = time.Time{}
+		d.Update(tea.FocusMsg{})
 	}
 }
 
@@ -267,6 +268,7 @@ func (d *Overlay) BringToFront(dialogID string) {
 			// Move the dialog to the end of the slice
 			d.dialogs = append(d.dialogs[:i], d.dialogs[i+1:]...)
 			d.dialogs = append(d.dialogs, dialog)
+			d.Update(tea.FocusMsg{})
 			return
 		}
 	}

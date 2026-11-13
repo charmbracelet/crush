@@ -1105,6 +1105,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.gitBranchPollGen++
 			cmds = append(cmds, m.fetchGitBranch(), m.gitBranchTicker())
 		}
+		m.dialog.Update(msg)
 	case tea.BlurMsg:
 		m.notifyWindowFocused = false
 		m.chat.clearScrollbarInteraction()

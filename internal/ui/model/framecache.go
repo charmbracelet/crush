@@ -6,6 +6,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -27,7 +28,7 @@ const (
 // otherwise idle, so a burst of scrolling does not pin memory indefinitely.
 type frameGCMsg struct{}
 
-// frameKey identifies a rendered frame for a given chat scroll position.
+// frameKey identifies a rendered frame for chat and sidebar scroll state.
 // Everything else that affects the frame (layout, dialogs, items, sidebar
 // content, textarea) invalidates the whole cache via reset, so the key only
 // needs to capture what a scroll-only update is allowed to change. State
@@ -37,6 +38,9 @@ type frameGCMsg struct{}
 type frameKey struct {
 	width, height int
 	chat          RenderState
+	sidebarOffset int
+	sidebarShown  bool
+	sidebarHover  common.ScrollbarPart
 }
 
 type frameEntry struct {
@@ -159,7 +163,7 @@ func (c *frameCache) reset() {
 }
 
 // markScrollOnly flags the current update as having changed nothing but the
-// chat scroll position or selection, which lets View serve a memoized frame
+// scroll position, selection, or hover, which lets View serve a memoized frame
 // for that position. Update arms the idle GC timer when the flag is set; it
 // is not returned here so callers that sequence their commands do not put a
 // blocking tick ahead of real work.
@@ -331,9 +335,12 @@ func (m *UI) frameKeyNow() (frameKey, bool) {
 		return frameKey{}, false
 	}
 	return frameKey{
-		width:  m.width,
-		height: m.height,
-		chat:   m.chat.RenderState(),
+		width:         m.width,
+		height:        m.height,
+		chat:          m.chat.RenderState(),
+		sidebarOffset: m.sidebarOffset,
+		sidebarShown:  m.sidebarScrollbarVisible || m.sidebarScrollbarNearby || m.focus == uiFocusSidebar,
+		sidebarHover:  m.sidebarScrollbarMouse.Hovered(),
 	}, true
 }
 

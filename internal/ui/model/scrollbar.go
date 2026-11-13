@@ -75,6 +75,27 @@ func (m *Chat) setScrollbarNearby(nearby bool) {
 	}
 }
 
+func (m *UI) handleScrollbarMouse(msg tea.MouseMsg) bool {
+	mouse := msg.Mouse()
+	if m.detailsCover(mouse.X, mouse.Y) && !m.chat.scrollbarMouse.Dragging() && !m.sidebarScrollbarMouse.Dragging() {
+		// The details overlay hides the scrollbar beneath it, so the pointer
+		// can neither reveal nor grab it there. A drag keeps its capture.
+		m.chat.clearScrollbarInteraction()
+		return false
+	}
+	if m.chat.scrollbarMouse.Dragging() {
+		m.clearSidebarScrollbarInteraction()
+		return m.handleChatScrollbar(msg)
+	}
+	if m.sidebarScrollbarMouse.Dragging() {
+		m.chat.clearScrollbarInteraction()
+		return m.handleSidebarScrollbar(msg)
+	}
+	sidebarHandled := m.handleSidebarScrollbar(msg)
+	chatHandled := m.handleChatScrollbar(msg)
+	return sidebarHandled || chatHandled
+}
+
 // handleChatScrollbar routes scrollbar gestures before text selection.
 // Dragging retains capture outside the conversation until the left release.
 func (m *UI) handleChatScrollbar(msg tea.MouseMsg) bool {
@@ -83,12 +104,6 @@ func (m *UI) handleChatScrollbar(msg tea.MouseMsg) bool {
 	}
 	c := m.chat
 	mouse := msg.Mouse()
-	if m.detailsCover(mouse.X, mouse.Y) && !c.scrollbarMouse.Dragging() {
-		// The details overlay hides the scrollbar beneath it, so the pointer
-		// can neither reveal nor grab it there. A drag keeps its capture.
-		c.clearScrollbarInteraction()
-		return false
-	}
 	switch msg.(type) {
 	case tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		// Three columns give a hidden scrollbar a discoverable target without

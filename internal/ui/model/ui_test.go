@@ -534,16 +534,7 @@ func TestWheelScrollsPaneUnderPointer(t *testing.T) {
 	for _, focus := range []uiFocusState{uiFocusMain, uiFocusEditor, uiFocusSidebar} {
 		t.Run(fmt.Sprint(focus), func(t *testing.T) {
 			t.Parallel()
-			u := newFrameTestUI(t)
-			u.com.Config().Options = &config.Options{}
-			u.session = &session.Session{ID: "session", Title: "Sidebar scrolling"}
-			u.sessionFiles = make([]SessionFile, 40)
-			for i := range u.sessionFiles {
-				u.sessionFiles[i].LatestVersion.Path = fmt.Sprintf("file-%d.go", i)
-				u.sessionFiles[i].Additions = 1
-			}
-			u.height = 30
-			u.updateLayoutAndSize()
+			u := newSidebarScrollTestUI(t)
 			u.focus = focus
 			u.chat.ScrollToTop()
 			before := u.View().Content

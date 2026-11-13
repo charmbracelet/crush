@@ -4,13 +4,10 @@ import (
 	"slices"
 	"time"
 
-	"charm.land/bubbles/v2/textinput"
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/rivo/uniseg"
 	"github.com/sahilm/fuzzy"
 )
@@ -42,12 +39,10 @@ type ListItem interface {
 type SessionItem struct {
 	pickerRow
 	session.Session
-	t                *styles.Styles
-	sessionsMode     sessionsMode
-	updateTitleInput textinput.Model
-	isCurrent        bool
-	hasCurrent       bool
-	hideInfo         bool
+	t          *styles.Styles
+	isCurrent  bool
+	hasCurrent bool
+	hideInfo   bool
 }
 
 var _ ListItem = &SessionItem{}
@@ -60,24 +55,6 @@ func (s *SessionItem) Filter() string {
 // ID returns the unique identifier of the session.
 func (s *SessionItem) ID() string {
 	return s.Session.ID
-}
-
-// InputValue returns the updated title value
-func (s *SessionItem) InputValue() string {
-	return s.updateTitleInput.Value()
-}
-
-// HandleInput forwards input message to the update title input
-func (s *SessionItem) HandleInput(msg tea.Msg) tea.Cmd {
-	var cmd tea.Cmd
-	s.updateTitleInput, cmd = s.updateTitleInput.Update(msg)
-	s.Bump()
-	return cmd
-}
-
-// Cursor returns the cursor of the update title input
-func (s *SessionItem) Cursor() *tea.Cursor {
-	return s.updateTitleInput.Cursor()
 }
 
 // InfoText returns the secondary text shown on the right of the item.
@@ -103,21 +80,6 @@ func (s *SessionItem) Render(width int) string {
 	}
 	styles := modalItemStyles(s.t, s.isCurrent, s.hasCurrent)
 
-	// Modes belong to every rebuilt item, but only the focused row is the
-	// action target. Keep open identity elsewhere; danger wins on overlap.
-	switch s.sessionsMode {
-	case sessionsModeDeleting:
-		styles.ItemFocused = s.t.Dialog.Sessions.DeletingItemFocused
-	case sessionsModeUpdating:
-		styles.ItemFocused = s.t.Dialog.Sessions.RenamingingItemFocused
-		if s.focused {
-			const cursorPadding = 1
-			inputWidth := max(0, width-styles.ItemFocused.GetHorizontalFrameSize()-cursorPadding)
-			s.updateTitleInput.SetWidth(inputWidth)
-			s.updateTitleInput.Placeholder = ansi.Truncate(s.Title, width, "…")
-			return styles.ItemFocused.Render(s.updateTitleInput.View())
-		}
-	}
 	styles.InfoTextFocused = styles.InfoTextFocused.Foreground(styles.ItemFocused.GetForeground())
 
 	return s.renderTruncated(styles, s.Title, info, width, common.TruncateMiddle)
@@ -125,33 +87,16 @@ func (s *SessionItem) Render(width int) string {
 
 // sessionItems takes a slice of [session.Session]s and convert them to a slice
 // of [ListItem]s.
-func sessionItems(t *styles.Styles, mode sessionsMode, currentSessionID string, sessions ...session.Session) []list.FilterableItem {
+func sessionItems(t *styles.Styles, currentSessionID string, sessions ...session.Session) []list.FilterableItem {
 	items := make([]list.FilterableItem, len(sessions))
 	for i, s := range sessions {
-		item := &SessionItem{
-			pickerRow: newPickerRow(), Session: s, t: t, sessionsMode: mode,
+		items[i] = &SessionItem{
+			pickerRow: newPickerRow(), Session: s, t: t,
 			isCurrent:  currentSessionID != "" && s.ID == currentSessionID,
 			hasCurrent: currentSessionID != "",
 		}
-		if mode == sessionsModeUpdating {
-			item.updateTitleInput = textinput.New()
-			item.updateTitleInput.SetVirtualCursor(false)
-			item.updateTitleInput.Prompt = ""
-			item.updateTitleInput.SetStyles(sessionRenameInputStyles(t))
-			item.updateTitleInput.SetValue(s.Title)
-			item.updateTitleInput.Focus()
-		}
-		items[i] = item
 	}
 	return items
-}
-
-// sessionRenameInputStyles returns the styles of the input that renames a
-// session.
-func sessionRenameInputStyles(t *styles.Styles) textinput.Styles {
-	inputStyle := t.TextInput
-	inputStyle.Focused.Placeholder = t.Dialog.Sessions.RenamingPlaceholder
-	return inputStyle
 }
 
 func matchedRanges(in []int) [][2]int {

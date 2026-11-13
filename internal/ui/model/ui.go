@@ -3095,6 +3095,16 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			}
 		}
 		cmds = append(cmds, m.loadSession(msg.Session.ID))
+	case dialog.ActionConfirmSessionDelete:
+		m.dialog.OpenDialog(dialog.NewSessionDelete(m.com, msg.Session))
+	case dialog.ActionPromptSessionRename:
+		m.dialog.OpenDialog(dialog.NewSessionRename(m.com, msg.Session))
+	case dialog.ActionDeleteSession:
+		m.dialog.CloseDialog(dialog.SessionDeleteID)
+		cmds = append(cmds, m.deleteSession(msg.SessionID))
+	case dialog.ActionRenameSession:
+		m.dialog.CloseDialog(dialog.SessionRenameID)
+		cmds = append(cmds, m.renameSession(msg.SessionID, msg.Title))
 	case dialog.ActionRestoreSession:
 		m.dialog.CloseDialog(dialog.CommandsID)
 		cmds = append(cmds, m.restoreSession(msg.SessionID))

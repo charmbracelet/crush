@@ -4,11 +4,9 @@ import (
 	"image"
 	"image/color"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -109,13 +107,6 @@ func TestPendingDeleteRowContrast(t *testing.T) {
 			Options: &config.Options{TUI: &config.TUIOptions{ActiveTheme: "active-theme"}},
 		}}})
 	}
-	sessions := func(t *testing.T) Dialog {
-		ws := &sessionMouseWorkspace{sessions: []session.Session{
-			{ID: "active", Title: "Open session", UpdatedAt: time.Now().Add(-time.Hour).Unix()},
-			{ID: "other", Title: "Other session", UpdatedAt: time.Now().Add(-24 * time.Hour).Unix()},
-		}}
-		return NewSessionsFromList(&common.Common{Styles: &palette, Workspace: ws}, ws.sessions, "active", false)
-	}
 	for _, test := range []struct {
 		name  string
 		build func(*testing.T) Dialog
@@ -124,8 +115,6 @@ func TestPendingDeleteRowContrast(t *testing.T) {
 		current, other []string
 		targetOther    bool
 	}{
-		{"sessions/target current", sessions, []string{"Open session", "1h"}, []string{"Other session", "1d"}, false},
-		{"sessions/target other", sessions, []string{"Open session", "1h"}, []string{"Other session", "1d"}, true},
 		{"theme/target current", themes, []string{"active-theme", "current"}, []string{"other-theme"}, false},
 		{"theme/target other", themes, []string{"active-theme", "current"}, []string{"other-theme"}, true},
 	} {

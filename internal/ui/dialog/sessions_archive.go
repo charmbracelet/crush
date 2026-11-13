@@ -71,7 +71,7 @@ func (s *Session) applySessionsLoaded(msg sessionsLoadedMsg) Action {
 	s.sessions = msg.sessions
 	s.input.SetValue("")
 	s.list.SetFilter("")
-	s.list.SetItems(s.sessionItems(sessionsModeNormal)...)
+	s.list.SetItems(s.sessionItems()...)
 	s.list.SetSelected(0)
 	s.list.ScrollToTop()
 	s.scrolled = false

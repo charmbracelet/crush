@@ -161,7 +161,7 @@ func TestPermissions_DangerousButtonsLookDifferent(t *testing.T) {
 	ordinary.selectedOption = optionIndex(PermissionAllow)
 	dangerous.selectedOption = optionIndex(PermissionAllow)
 
-	require.NotEqual(t, ordinary.renderButtonGroup("  ", 0), dangerous.renderButtonGroup("  ", 0))
+	require.NotEqual(t, ordinary.renderButtons(100, false).view, dangerous.renderButtons(100, false).view)
 }
 
 // TestPermissions_EscapeDenies verifies that escape denies the request.
@@ -217,7 +217,7 @@ func TestPermissions_BashSessionButtonNamesProgram(t *testing.T) {
 				SessionProgram: program,
 			},
 		})
-		return ansi.Strip(p.renderButtonGroup("  ", 0))
+		return ansi.Strip(p.renderButtons(100, false).view)
 	}
 
 	require.Contains(t, buttons("git"), "Allow git for Session")

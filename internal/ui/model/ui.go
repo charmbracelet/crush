@@ -3151,6 +3151,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			cmds = append(cmds, cmd)
 		}
 		m.dialog.CloseDialog(dialog.CommandsID)
+		m.dialog.CloseDialog(dialog.SessionsID)
 	case dialog.ActionSummarize:
 		// The palette entry collects emphasis first. The action handed back by
 		// the arguments dialog carries Args, so it runs straight through.

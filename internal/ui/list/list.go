@@ -481,11 +481,9 @@ func (l *List) ScrollBy(lines int) {
 		// Scroll down
 		l.offsetLine += lines
 		currentHeight := l.itemHeight(l.offsetIdx)
-		for l.offsetLine >= currentHeight {
-			l.offsetLine -= currentHeight
-			if l.gap > 0 {
-				l.offsetLine = max(0, l.offsetLine-l.gap)
-			}
+		gap := max(l.gap, 0)
+		for l.offsetLine >= currentHeight+gap {
+			l.offsetLine -= currentHeight + gap
 
 			// Move to next item
 			l.offsetIdx++

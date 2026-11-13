@@ -76,7 +76,7 @@ type Querier interface {
 	MaxLedgerSeq(ctx context.Context, sessionID string) (int64, error)
 	RecordFileRead(ctx context.Context, arg RecordFileReadParams) error
 	RecordSessionActivity(ctx context.Context, arg RecordSessionActivityParams) error
-	RenameSession(ctx context.Context, arg RenameSessionParams) error
+	RenameSession(ctx context.Context, arg RenameSessionParams) (int64, error)
 	SetSessionArchived(ctx context.Context, arg SetSessionArchivedParams) (Session, error)
 	SetSessionChannel(ctx context.Context, arg SetSessionChannelParams) (Session, error)
 	UpdateMessage(ctx context.Context, arg UpdateMessageParams) error

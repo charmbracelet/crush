@@ -382,14 +382,32 @@ func (s *service) UpdateTitleAndUsage(ctx context.Context, sessionID, title stri
 	return nil
 }
 
+// ErrEmptyTitle is returned when renaming a session to a blank title.
+var ErrEmptyTitle = errors.New("title must not be empty")
+
+// ValidateTitle returns ErrEmptyTitle if title is empty or only whitespace.
+func ValidateTitle(title string) error {
+	if strings.TrimSpace(title) == "" {
+		return ErrEmptyTitle
+	}
+	return nil
+}
+
 // Rename updates only the title of a session without touching updated_at or
 // usage fields.
 func (s *service) Rename(ctx context.Context, id string, title string) error {
-	if err := s.q.RenameSession(ctx, db.RenameSessionParams{
+	if err := ValidateTitle(title); err != nil {
+		return err
+	}
+	renamed, err := s.q.RenameSession(ctx, db.RenameSessionParams{
 		ID:    id,
 		Title: title,
-	}); err != nil {
+	})
+	if err != nil {
 		return err
+	}
+	if renamed == 0 {
+		return fmt.Errorf("rename session %s: %w", id, sql.ErrNoRows)
 	}
 	s.publishSessionUpdate(ctx, id)
 	return nil

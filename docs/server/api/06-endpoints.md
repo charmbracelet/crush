@@ -46,6 +46,7 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 | `POST`   | `{id}/sessions`                         | Creates a session.                                         |
 | `GET`    | `{id}/sessions/{sid}`                   | Returns one session.                                       |
 | `PUT`    | `{id}/sessions/{sid}`                   | Replaces a session. Send the whole session, with its `id`. |
+| `PUT`    | `{id}/sessions/{sid}/title`             | Renames a session. Changes only the title.                 |
 | `DELETE` | `{id}/sessions/{sid}`                   | Deletes a session.                                         |
 | `GET`    | `{id}/sessions/{sid}/messages`          | The session's messages.                                    |
 | `GET`    | `{id}/sessions/{sid}/messages/user`     | Only the user's messages.                                  |

@@ -57,9 +57,9 @@ func TestTodoPillFitsWidth(t *testing.T) {
 		{Content: "Refactor the very long task name that keeps going and going", Status: session.TodoStatusInProgress},
 	}
 	for _, w := range []int{20, 30, 47, 80} {
-		got := todoPill(todos, "*", false, sty, w)
-		require.LessOrEqual(t, lipgloss.Width(got), max(w, lipgloss.Width(todoPill(todos, "*", false, sty, 0))), "width %d", w)
+		got := todoPill(todos, "*", false, sty, sty.Pills.Focused, w)
+		require.LessOrEqual(t, lipgloss.Width(got), max(w, lipgloss.Width(todoPill(todos, "*", false, sty, sty.Pills.Focused, 0))), "width %d", w)
 	}
-	require.Contains(t, ansi.Strip(todoPill(todos, "*", false, sty, 80)), "Refactor")
-	require.NotContains(t, ansi.Strip(todoPill(todos, "*", false, sty, 15)), "Refactor")
+	require.Contains(t, ansi.Strip(todoPill(todos, "*", false, sty, sty.Pills.Focused, 80)), "Refactor")
+	require.NotContains(t, ansi.Strip(todoPill(todos, "*", false, sty, sty.Pills.Focused, 15)), "Refactor")
 }

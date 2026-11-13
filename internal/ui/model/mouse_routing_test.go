@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
@@ -31,6 +32,14 @@ func screenOf(u *UI) uv.ScreenBuffer {
 	scr := uv.NewScreenBuffer(u.width, u.height)
 	uv.NewStyledString(u.View().Content).Draw(scr, scr.Bounds())
 	return scr
+}
+
+// clickAt sends a left click and its release at p. Each call is a separate
+// gesture, so it first lets the double-click guard lapse.
+func clickAt(u *UI, p image.Point) {
+	u.lastActivation = clickActivation{}
+	u.Update(tea.MouseClickMsg{X: p.X, Y: p.Y, Button: tea.MouseLeft})
+	u.Update(tea.MouseReleaseMsg{X: p.X, Y: p.Y, Button: tea.MouseLeft})
 }
 
 func TestOnlyLeftClicksAct(t *testing.T) {
@@ -71,6 +80,16 @@ func TestOnlyLeftClicksAct(t *testing.T) {
 			u.activeInline = f
 			u.updateLayoutAndSize()
 			return u, findPainted(t, u.View().Content, "Yes"), func() bool { return answered }
+		}, true},
+		{"pill", func(t *testing.T) (*UI, image.Point, func() bool) {
+			u := newChromeTestUI(t)
+			return u, findPainted(t, u.View().Content, "Queued"), func() bool {
+				return strings.Contains(ansi.Strip(u.View().Content), "queued alpha")
+			}
+		}, true},
+		{"initialize button", func(t *testing.T) (*UI, image.Point, func() bool) {
+			u := newInitializeTestUI(t)
+			return u, findPainted(t, u.View().Content, "Nope"), func() bool { return u.state == uiLanding }
 		}, true},
 	} {
 		for _, button := range []tea.MouseButton{tea.MouseLeft, tea.MouseRight, tea.MouseMiddle} {
@@ -149,4 +168,97 @@ func TestDialogEndsConversationDragBeneathIt(t *testing.T) {
 	u.dialog.CloseFrontDialog()
 	u.Update(tea.MouseMotionMsg{X: 20, Y: 6})
 	require.False(t, u.chat.HasHighlight(), "the dialog ended the drag that began beneath it")
+}
+
+// newInitializeTestUI returns a UI on the Initialize screen.
+func newInitializeTestUI(t *testing.T) *UI {
+	t.Helper()
+	u := newFrameTestUI(t)
+	u.com.Config().Options = &config.Options{InitializeAs: "AGENTS.md"}
+	u.header = newHeader(u.com)
+	u.setState(uiInitialize, uiFocusNone)
+	return u
+}
+
+// The Initialize screen's buttons work like other buttons: hover paints the
+// one under the pointer without moving the keyboard choice, and a click
+// acts on the button it lands on.
+func TestInitializeButtonsTakePointer(t *testing.T) {
+	t.Parallel()
+	u := newInitializeTestUI(t)
+	idle := screenOf(u)
+	yes, no := findPainted(t, idle.Render(), "Yep!"), findPainted(t, idle.Render(), "Nope")
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: yes.X, Y: yes.Y}))
+	hovered := screenOf(u)
+	require.NotEqual(t, idle.CellAt(yes.X, yes.Y).Style, hovered.CellAt(yes.X, yes.Y).Style, "hover paints the button")
+	require.Equal(t, idle.CellAt(no.X, no.Y).Style, hovered.CellAt(no.X, no.Y).Style, "hover keeps the keyboard choice")
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: yes.X, Y: yes.Y + 1}))
+	require.Equal(t, idle.CellAt(yes.X, yes.Y).Style, screenOf(u).CellAt(yes.X, yes.Y).Style, "leaving clears the hover")
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: yes.X, Y: yes.Y}))
+	u.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	require.Equal(t, idle.CellAt(yes.X, yes.Y).Style, screenOf(u).CellAt(yes.X, yes.Y).Style, "keys clear the hover")
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: yes.X, Y: yes.Y}))
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: yes.X + 1, Y: yes.Y, Button: tea.MouseLeft}))
+	require.Equal(t, idle.CellAt(yes.X, yes.Y).Style, screenOf(u).CellAt(yes.X, yes.Y).Style, "a held button clears the hover")
+	clickAt(u, no)
+	require.Equal(t, uiLanding, u.state, "clicking Nope skips initialization")
+}
+
+// TestWindowBlurRequiresFocusedDraw checks that draws while the terminal is
+// blurred do not rearm chrome or inline controls, and that regaining focus
+// requires a fresh focused draw before clicks act again.
+func TestWindowBlurRequiresFocusedDraw(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T) (u *UI, at image.Point, acted func() bool)
+	}{
+		{"initialize button", func(t *testing.T) (*UI, image.Point, func() bool) {
+			u := newInitializeTestUI(t)
+			return u, findPainted(t, screenOf(u).Render(), "Nope"), func() bool { return u.state == uiLanding }
+		}},
+		{"pill", func(t *testing.T) (*UI, image.Point, func() bool) {
+			u := newChromeTestUI(t)
+			return u, findPainted(t, screenOf(u).Render(), "Queued"), func() bool {
+				return u.pillsExpanded
+			}
+		}},
+		{"question button", func(t *testing.T) (*UI, image.Point, func() bool) {
+			u := newFrameTestUI(t)
+			answered := false
+			f := dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+				ID: "q", Type: question.TypeYesNo, Text: "Proceed?",
+			}}})
+			f.OnAnswer = func([]question.Answer) { answered = true }
+			u.activeInline = f
+			u.focusActiveInline(uiFocusEditor)
+			u.updateLayoutAndSize()
+			return u, findPainted(t, screenOf(u).Render(), "Yes"), func() bool { return answered }
+		}},
+		{"plan handoff button", func(t *testing.T) (*UI, image.Point, func() bool) {
+			u := newFrameTestUI(t)
+			confirmed := false
+			p := dialog.NewPlanHandoffInline(u.com)
+			p.OnConfirm = func(bool) tea.Cmd { confirmed = true; return nil }
+			u.activeInline = p
+			u.focusActiveInline(uiFocusEditor)
+			u.updateLayoutAndSize()
+			return u, findPainted(t, screenOf(u).Render(), "Start coding"), func() bool { return confirmed }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			u, at, acted := tc.setup(t)
+			u.Update(tea.BlurMsg{})
+			screenOf(u)
+			clickAt(u, at)
+			require.False(t, acted(), "unfocused draws must not rearm clicks")
+			u.Update(tea.FocusMsg{})
+			clickAt(u, at)
+			require.False(t, acted(), "focus requires a fresh visible draw")
+			screenOf(u)
+			clickAt(u, at)
+			require.True(t, acted(), "a focused draw rearms clicks")
+		})
+	}
 }

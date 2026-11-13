@@ -25,6 +25,7 @@ const (
 
 // Reasoning represents a dialog for selecting reasoning effort.
 type Reasoning struct {
+	scrollbar
 	com   *common.Common
 	help  help.Model
 	list  *list.FilterableList
@@ -99,6 +100,12 @@ func (r *Reasoning) ID() string {
 
 // HandleMsg implements [Dialog].
 func (r *Reasoning) HandleMsg(msg tea.Msg) Action {
+	if offset, scroll, handled := r.handleMsg(msg); handled {
+		if scroll {
+			r.list.ScrollBy(offset - r.list.Offset())
+		}
+		return nil
+	}
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
 		switch {
@@ -166,14 +173,16 @@ func (r *Reasoning) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	f.height = max(0, min(max(reasoningDialogMinHeight, min(reasoningDialogMaxHeight, desired)), area.Dy()-border)) + border
 
 	visibleCount := len(r.list.FilteredItems())
+	f.scrollbar = &r.scrollbar
 	f.addList(r.list, visibleCount == 0, emptyNoMatches, func(int) {
 		if r.list.Height() >= visibleCount {
 			r.list.ScrollToTop()
-		} else {
+		} else if !r.scrolled {
 			r.list.ScrollToSelected()
 		}
 	})
 	view := f.Render()
+	f.placeScrollbar(area, view)
 
 	cur := r.Cursor()
 	DrawCenterCursor(scr, area, view, cur)

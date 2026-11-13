@@ -82,6 +82,7 @@ func (c *ChannelItem) infoText() string {
 // channels: every server opted in via --channels or channel_enabled, in any
 // connection state, plus channel-capable servers that were never opted in.
 type Channels struct {
+	scrollbar
 	com    *common.Common
 	help   help.Model
 	list   *list.FilterableList
@@ -181,6 +182,12 @@ func (d *Channels) ID() string { return ChannelsID }
 
 // HandleMsg implements Dialog.
 func (d *Channels) HandleMsg(msg tea.Msg) Action {
+	if offset, scroll, handled := d.handleMsg(msg); handled {
+		if scroll {
+			d.list.ScrollBy(offset - d.list.Offset())
+		}
+		return nil
+	}
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
 		switch {
@@ -245,8 +252,10 @@ func (d *Channels) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if len(d.list.Items()) == 0 {
 		msg = "No channels."
 	}
+	f.scrollbar = &d.scrollbar
 	f.addList(d.list, len(d.list.FilteredItems()) == 0, msg, nil)
 	view := f.Render()
+	f.placeScrollbar(area, view)
 	cur := d.Cursor()
 	DrawCenterCursor(scr, area, view, cur)
 	return cur

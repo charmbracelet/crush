@@ -173,6 +173,7 @@ func (d *Overlay) ContainsDialog(dialogID string) bool {
 
 // OpenDialog opens a new dialog to the stack.
 func (d *Overlay) OpenDialog(dialog Dialog) {
+	d.Update(tea.BlurMsg{})
 	d.dialogs = append(d.dialogs, dialog)
 	d.grace.stop()
 }
@@ -189,7 +190,7 @@ func (d *Overlay) OpenDialog(dialog Dialog) {
 // dialog type and rapid successive prompts should not eat keystrokes.
 func (d *Overlay) OpenDialogWithGrace(dialog Dialog) {
 	now := d.clock()
-	d.dialogs = append(d.dialogs, dialog)
+	d.OpenDialog(dialog)
 
 	// Skip grace when reopening the same dialog type immediately.
 	if dialog.ID() == d.lastClosedID && now.Sub(d.lastClosedAt) < reopenGraceWindow {
@@ -257,6 +258,7 @@ func (d *Overlay) DialogLast() Dialog {
 func (d *Overlay) BringToFront(dialogID string) {
 	for i, dialog := range d.dialogs {
 		if dialog.ID() == dialogID {
+			d.Update(tea.BlurMsg{})
 			// Move the dialog to the end of the slice
 			d.dialogs = append(d.dialogs[:i], d.dialogs[i+1:]...)
 			d.dialogs = append(d.dialogs, dialog)

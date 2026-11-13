@@ -46,6 +46,7 @@ type dockerMCPAvailabilityCheckedMsg struct {
 }
 
 type Commands struct {
+	scrollbar
 	com    *common.Common
 	keyMap struct {
 		Select,
@@ -165,6 +166,12 @@ func (c *Commands) ID() string {
 
 // HandleMsg implements [Dialog].
 func (c *Commands) HandleMsg(msg tea.Msg) Action {
+	if offset, scroll, handled := c.handleMsg(msg); handled {
+		if scroll {
+			c.list.ScrollBy(offset - c.list.Offset())
+		}
+		return nil
+	}
 	switch msg := msg.(type) {
 	case dockerMCPAvailabilityCheckedMsg:
 		c.dockerMCPAvailable = &msg.available
@@ -296,10 +303,12 @@ func (c *Commands) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		f.Help = t.Dialog.HelpView.Width(f.innerWidth).Render(c.spinner.View() + " Generating Prompt...")
 	}
 	f.addInput()
+	f.scrollbar = &c.scrollbar
 	f.addList(c.list, len(c.list.FilteredItems()) == 0, emptyNoMatches, func(listWidth int) {
 		applyInfoColumnVisibility(c.list.FilteredItems(), listWidth, commandInfoMaxPercent)
 	})
 	view := f.Render()
+	f.placeScrollbar(area, view)
 
 	cur := c.Cursor()
 	DrawCenterCursor(scr, area, view, cur)

@@ -95,6 +95,7 @@ func onboardingTopGap(height int) int {
 
 // Models represents a model selection dialog.
 type Models struct {
+	scrollbar
 	com          *common.Common
 	isOnboarding bool
 
@@ -196,7 +197,19 @@ func (m *Models) ReloadProviders() error {
 
 // HandleMsg implements Dialog.
 func (m *Models) HandleMsg(msg tea.Msg) Action {
+	if offset, scroll, handled := m.handleMsg(msg); handled {
+		if scroll {
+			m.list.ScrollBy(offset - m.list.Offset())
+		}
+		if _, click := msg.(tea.MouseClickMsg); click {
+			m.resetMouseClick()
+		}
+		return nil
+	}
 	switch msg := msg.(type) {
+	case tea.BlurMsg, tea.WindowSizeMsg:
+		m.listArea = image.Rectangle{}
+		m.resetMouseClick()
 	case tea.KeyPressMsg:
 		switch {
 		case key.Matches(msg, m.keyMap.Close):
@@ -386,11 +399,13 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if !m.list.HasModels() {
 		msg = "No models available."
 	}
+	f.scrollbar = &m.scrollbar
 	f.addList(m.list, m.list.VisibleCount() == 0, msg, nil)
 
 	cur := m.Cursor()
 	view := f.Render()
 	m.listArea = f.listArea(area, view)
+	f.placeScrollbar(area, view)
 
 	if m.isOnboarding {
 		cur = adjustOnboardingInputCursor(t, cur)

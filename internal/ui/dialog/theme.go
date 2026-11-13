@@ -33,6 +33,7 @@ const (
 // Theme is the theme management dialog. It lists all available themes
 // with shortcuts to switch, rename, and create new themes.
 type Theme struct {
+	scrollbar
 	com   *common.Common
 	help  help.Model
 	list  *list.FilterableList
@@ -261,6 +262,12 @@ func (th *Theme) selectPrevTheme() {
 }
 
 func (th *Theme) HandleMsg(msg tea.Msg) Action {
+	if offset, scroll, handled := th.handleMsg(msg); handled {
+		if scroll {
+			th.list.ScrollBy(offset - th.list.Offset())
+		}
+		return nil
+	}
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
 		switch th.mode {
@@ -480,18 +487,20 @@ func (th *Theme) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 
 	visibleCount := len(th.list.FilteredItems())
+	f.scrollbar = &th.scrollbar
 	f.addList(th.list, !th.hasSelectableTheme(), emptyNoMatches, func(int) {
+		if th.list.Height() >= visibleCount {
+			th.list.ScrollToTop()
+		} else if !th.scrolled {
+			th.list.ScrollToSelected()
+		}
 		if renaming != nil {
 			start, end := th.list.VisibleItemIndices()
 			cur = renameCursorOffset(t, cur, messageHeight, start, end, th.list.Selected())
 		}
-		if th.list.Height() >= visibleCount {
-			th.list.ScrollToTop()
-		} else {
-			th.list.ScrollToSelected()
-		}
 	})
 	view := f.Render()
+	f.placeScrollbar(area, view)
 
 	DrawCenterCursor(scr, area, view, cur)
 	return cur

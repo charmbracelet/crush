@@ -26,6 +26,7 @@ const (
 
 // Permissions represents a dialog for permission requests.
 type Permissions struct {
+	scrollbar
 	com          *common.Common
 	windowWidth  int // Terminal window dimensions.
 	windowHeight int
@@ -251,6 +252,12 @@ func (p *Permissions) RequestID() string {
 
 // HandleMsg implements [Dialog].
 func (p *Permissions) HandleMsg(msg tea.Msg) Action {
+	if offset, scroll, handled := p.handleMsg(msg); handled {
+		if scroll {
+			p.viewport.SetYOffset(offset)
+		}
+		return nil
+	}
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
 		switch {
@@ -297,6 +304,12 @@ func (p *Permissions) HandleMsg(msg tea.Msg) Action {
 			} else {
 				p.viewport, _ = p.viewport.Update(msg)
 			}
+		default:
+			// Pass unhandled keys to viewport for non-diff content scrolling.
+			if !p.hasDiffView() {
+				p.viewport, _ = p.viewport.Update(msg)
+				p.viewportDirty = true
+			}
 		}
 	case common.CoalescedWheelMsg:
 		p.viewport.SetYOffset(p.viewport.YOffset() + int(msg.DeltaY))
@@ -306,12 +319,6 @@ func (p *Permissions) HandleMsg(msg tea.Msg) Action {
 			} else if msg.DeltaX > 0 {
 				p.scrollRight()
 			}
-		}
-	default:
-		// Pass unhandled keys to viewport for non-diff content scrolling.
-		if !p.hasDiffView() {
-			p.viewport, _ = p.viewport.Update(msg)
-			p.viewportDirty = true
 		}
 	}
 
@@ -434,12 +441,21 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		p.viewport.SetYOffset(p.viewport.YOffset())
 	}
 	content = p.viewport.View()
-	if needsScrollbar {
-		content = joinScrollbar(t, content, availableHeight, p.viewport.TotalLineCount(), availableHeight, p.viewport.YOffset())
-	}
+	content = p.join(t, content, availableHeight, p.viewport.TotalLineCount(), availableHeight, p.viewport.YOffset())
 
 	innerContent := lipgloss.JoinVertical(lipgloss.Left, chrome.parts(content)...)
-	DrawCenterCursor(scr, area, dialogStyle.Render(innerContent), nil)
+	view := dialogStyle.Render(innerContent)
+	viewWidth, viewHeight := lipgloss.Size(view)
+	bounds := common.CenterRect(area, min(viewWidth, area.Dx()), min(viewHeight, area.Dy()))
+	contentTop := lipgloss.Height(chrome.header)
+	if chrome.gapAbove {
+		contentTop++
+	}
+	p.place(
+		bounds.Min.X+dialogStyle.GetMarginLeft()+dialogStyle.GetBorderLeftSize()+dialogStyle.GetPaddingLeft()+lipgloss.Width(content)-1,
+		bounds.Min.Y+dialogStyle.GetMarginTop()+dialogStyle.GetBorderTopSize()+dialogStyle.GetPaddingTop()+contentTop,
+	)
+	DrawCenterCursor(scr, area, view, nil)
 	return nil
 }
 

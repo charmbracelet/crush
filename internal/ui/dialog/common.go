@@ -86,7 +86,7 @@ func renameCursorOffset(
 	messageHeight int,
 	visibleStart, visibleEnd, selectedIndex int,
 ) *tea.Cursor {
-	if cur == nil {
+	if cur == nil || selectedIndex < visibleStart || selectedIndex > visibleEnd {
 		return nil
 	}
 	titleStyle := t.Dialog.Sessions.RenamingingTitle

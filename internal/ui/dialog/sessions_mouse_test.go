@@ -311,3 +311,33 @@ func TestSessionFitsShortTerminal(t *testing.T) {
 		require.Contains(t, strings.Join(lines, "\n"), "esc exit", "help visible at 40x%d", h)
 	}
 }
+
+func TestSessionScrollbar(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []sessionsMode{sessionsModeNormal, sessionsModeDeleting, sessionsModeUpdating} {
+		t.Run(fmt.Sprint(mode), func(t *testing.T) {
+			t.Parallel()
+			sessions := testSessions(40)
+			d := newSessionMouseDialog(t, sessions, "s00")
+			d.sessionsMode = mode
+			d.list.SetItems(sessionItems(d.com.Styles, mode, sessions...)...)
+			area := image.Rect(5, 3, 85, 33)
+			exerciseDialogScrollbar(t, d, area)
+			require.Equal(t, "s00", d.selectedSessionItem().ID(), "scrollbar gestures do not select or open sessions")
+			if mode == sessionsModeUpdating {
+				_, bar, _ := drawScrollbarDialog(t, d, area)
+				bottom := image.Pt(bar.Min.X, bar.Max.Y-1)
+				require.Nil(t, d.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: bottom.X, Y: bottom.Y, Button: tea.MouseLeft})))
+				require.Nil(t, d.HandleMsg(tea.MouseReleaseMsg{X: bottom.X, Y: bottom.Y, Button: tea.MouseLeft}))
+				scr := uv.NewScreenBuffer(area.Max.X, area.Max.Y)
+				require.Nil(t, d.Draw(scr, area), "hide the rename cursor when its row is scrolled off-screen")
+				d.HandleMsg(tea.KeyPressMsg{Code: 'x', Text: "x"})
+				require.NotNil(t, d.Draw(scr, area), "typing restores the rename cursor on the first draw")
+			}
+			d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEscape})
+			d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyDown})
+			_, bar, thumb := drawScrollbarDialog(t, d, area)
+			require.Equal(t, bar.Min.Y, thumb.Min.Y, "keyboard navigation resumes selection-follow")
+		})
+	}
+}

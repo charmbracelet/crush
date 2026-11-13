@@ -1437,3 +1437,51 @@ func TestModalWheelPrecedesInlineEditor(t *testing.T) {
 	require.NotEqual(t, inlineBefore, draw(f), "closing the modal restores inline wheel input")
 	require.Equal(t, offset, u.chat.Offset(), "neither editor scrolls the conversation")
 }
+
+func TestPointerLeavesChatUnderDetailsOverlay(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.com.Config().Options = &config.Options{}
+	u.session = &session.Session{ID: "details"}
+	u.header = newHeader(u.com)
+	u.width, u.height = 100, 18
+	u.updateLayoutAndSize()
+	u.chat.SetMessages(frameTestItems("message")...)
+	require.True(t, u.isCompact)
+	u.Update(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
+	require.Contains(t, ansi.Strip(u.View().Content), "Modified Files", "the overlay must open")
+	offset := u.chat.Offset()
+	at := u.layout.sessionDetails.Min.Add(image.Pt(1, 1))
+	require.True(t, at.In(u.layout.main), "the overlay must cover the chat")
+
+	u.Update(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: at.X, Y: at.Y}, DeltaY: -3})
+	require.Equal(t, offset, u.chat.Offset(), "the wheel leaves the chat beneath the overlay")
+	u.Update(tea.MouseClickMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
+	require.False(t, u.chat.mouseDown, "a click on the overlay starts no selection beneath it")
+
+	// The overlay can reach down over an inline form, which takes the wheel
+	// over the editor.
+	f := dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+		ID: "answer", Type: question.TypeFreeText, Text: "Answer",
+		Description: strings.Repeat("Question context.  \n", 40),
+	}}})
+	u.activeInline = f
+	covered := u.layout.sessionDetails.Intersect(u.layout.editor)
+	require.False(t, covered.Empty(), "the overlay must cover the editor")
+	drawForm := func() string {
+		scr := uv.NewScreenBuffer(u.width, u.height)
+		f.Draw(scr, u.layout.editor)
+		return scr.Render()
+	}
+	before := drawForm()
+	u.Update(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: covered.Min.X, Y: covered.Min.Y}, DeltaY: 6})
+	require.Equal(t, before, drawForm(), "the wheel leaves the form beneath the overlay")
+
+	// Short details stop above their layout area, and the rows below them
+	// stay visible and take input.
+	below := image.Pt(covered.Min.X, u.detailsDrawn.Max.Y)
+	require.True(t, below.In(u.layout.sessionDetails), "the details must stop short of their area")
+	require.True(t, below.In(u.layout.editor), "the editor must show below the details")
+	u.Update(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: below.X, Y: below.Y}, DeltaY: 6})
+	require.NotEqual(t, before, drawForm(), "the wheel reaches the form below the details")
+}

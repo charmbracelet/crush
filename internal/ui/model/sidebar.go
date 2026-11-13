@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unsafe"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	mcp "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
@@ -109,6 +110,7 @@ func (m *UI) sidebarFilesSection(cwd string, width int) string {
 // state mutation in the update path rather than in the draw function.
 func (m *UI) updateSidebarScrollState() {
 	if m.session == nil || m.isCompact {
+		m.clearSidebarScrollbarInteraction()
 		return
 	}
 
@@ -136,6 +138,10 @@ func (m *UI) updateSidebarScrollState() {
 	).Split(m.layout.sidebar).Assign(&logoRect, &contentRect)
 
 	contentHeight := contentRect.Dy()
+	if m.sidebarScrollbarArea != contentRect {
+		m.clearSidebarScrollbarInteraction()
+		m.sidebarScrollbarArea = contentRect
+	}
 
 	// Render all items without truncation; virtual scrolling handles overflow.
 	lspSection := m.lspInfo(contentWidth, len(m.lspStates), true)
@@ -186,6 +192,9 @@ func (m *UI) updateSidebarScrollState() {
 	m.sidebarDrawLogo = sidebarLogo
 	m.sidebarScrollable = totalLines > contentHeight
 	m.sidebarMaxOffsetVal = max(0, totalLines-contentHeight)
+	if !m.sidebarScrollable {
+		m.clearSidebarScrollbarInteraction()
+	}
 
 	// If the sidebar is focused but no longer scrollable (e.g. after a
 	// resize), return focus to the chat.
@@ -227,7 +236,7 @@ func (m *UI) drawSidebar(scr uv.Screen, area uv.Rectangle) {
 
 	// Determine scrollbar visibility: always visible when focused, otherwise
 	// auto-hide.
-	scrollbarVisible := totalLines > contentHeight && (m.sidebarScrollbarVisible || m.focus == uiFocusSidebar)
+	scrollbarVisible := totalLines > contentHeight && (m.sidebarScrollbarVisible || m.sidebarScrollbarNearby || m.focus == uiFocusSidebar)
 
 	// Draw the fixed logo.
 	uv.NewStyledString(
@@ -247,7 +256,8 @@ func (m *UI) drawSidebar(scr uv.Screen, area uv.Rectangle) {
 
 	// Draw scrollbar in the reserved column.
 	if scrollbarVisible {
-		scrollbar := common.Scrollbar(m.com.Styles, contentHeight, totalLines, contentHeight, m.sidebarOffset)
+		geometry := common.NewScrollbarGeometry(contentHeight, totalLines, contentHeight, m.sidebarOffset)
+		scrollbar := geometry.Render(m.com.Styles, m.sidebarScrollbarMouse.Hovered())
 		if scrollbar != "" {
 			scrollbarArea := image.Rectangle{
 				Min: image.Point{X: area.Max.X - 1, Y: contentRect.Min.Y},
@@ -256,6 +266,67 @@ func (m *UI) drawSidebar(scr uv.Screen, area uv.Rectangle) {
 			uv.NewStyledString(scrollbar).Draw(scr, scrollbarArea)
 		}
 	}
+}
+
+func (m *UI) sidebarScrollbarAvailable() bool {
+	return m.state == uiChat && m.session != nil && !m.isCompact && m.sidebarScrollable && !m.sidebarScrollbarArea.Empty()
+}
+
+func (m *UI) clearSidebarScrollbarInteraction() {
+	if m.sidebarScrollbarNearby || m.sidebarScrollbarMouse.Hovered() != common.ScrollbarNone || m.sidebarScrollbarMouse.Dragging() {
+		m.sidebarScrollbarSeq++
+	}
+	m.sidebarScrollbarNearby = false
+	m.sidebarScrollbarMouse.Reset()
+}
+
+func (m *UI) handleSidebarScrollbar(msg tea.MouseMsg) bool {
+	if !m.sidebarScrollbarAvailable() || (m.chat.mouseDown || m.textareaMouseSelecting) && !m.sidebarScrollbarMouse.Dragging() {
+		m.clearSidebarScrollbarInteraction()
+		return false
+	}
+	mouse := msg.Mouse()
+	switch msg.(type) {
+	case tea.MouseMotionMsg, tea.MouseReleaseMsg:
+		nearby := m.sidebarScrollbarMouse.Nearby(mouse, m.sidebarScrollbarArea)
+		if nearby != m.sidebarScrollbarNearby {
+			m.sidebarScrollbarNearby = nearby
+			m.sidebarScrollbarSeq++
+			if nearby {
+				m.sidebarScrollbarVisible = true
+			}
+		}
+	}
+	var geometry common.ScrollbarGeometry
+	if m.sidebarScrollbarVisible || m.sidebarScrollbarNearby || m.focus == uiFocusSidebar {
+		geometry = common.NewScrollbarGeometry(m.sidebarContentHeight, m.sidebarTotalLines, m.sidebarContentHeight, m.sidebarOffset)
+	}
+	hovered := m.sidebarScrollbarMouse.Hovered()
+	offset, scroll, handled := m.sidebarScrollbarMouse.HandleMouse(msg, geometry, m.sidebarScrollbarArea.Max.X-1, m.sidebarScrollbarArea.Min.Y)
+	if hovered != m.sidebarScrollbarMouse.Hovered() {
+		m.sidebarScrollbarSeq++
+	}
+	if scroll {
+		m.sidebarOffset = offset
+		m.sidebarScrollbarVisible = true
+		m.sidebarScrollbarSeq++
+	}
+	if _, release := msg.(tea.MouseReleaseMsg); release && handled {
+		m.sidebarScrollbarVisible = true
+		m.sidebarScrollbarSeq++
+	}
+	return handled
+}
+
+func (m *UI) ensureSidebarScrollbarHide() tea.Cmd {
+	if m.sidebarScrollbarMouse.Refresh(common.NewScrollbarGeometry(m.sidebarContentHeight, m.sidebarTotalLines, m.sidebarContentHeight, m.sidebarOffset)) {
+		m.sidebarScrollbarSeq++
+	}
+	if !m.sidebarScrollbarVisible || m.sidebarScrollbarNearby || m.sidebarScrollbarMouse.Dragging() || m.focus == uiFocusSidebar || m.sidebarScrollbarArmed == m.sidebarScrollbarSeq {
+		return nil
+	}
+	m.sidebarScrollbarArmed = m.sidebarScrollbarSeq
+	return sidebarScrollbarHideCmd(m.sidebarScrollbarSeq)
 }
 
 // fileChangeCount returns the number of session files with non-zero additions

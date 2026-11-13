@@ -1,6 +1,7 @@
 package model
 
 import (
+	"fmt"
 	"image"
 	"testing"
 
@@ -22,6 +23,23 @@ func newScrollbarTestUI(t *testing.T) *UI {
 	u.layout.main = image.Rect(3, 2, 43, 12)
 	u.chat.SetSize(40, 10)
 	u.chat.ScrollToTop()
+	return u
+}
+
+// newSidebarScrollTestUI returns a chat whose sidebar lists enough files to
+// scroll.
+func newSidebarScrollTestUI(t *testing.T) *UI {
+	t.Helper()
+	u := newFrameTestUI(t)
+	u.com.Config().Options = &config.Options{}
+	u.session = &session.Session{ID: "session", Title: "Sidebar scrolling"}
+	u.sessionFiles = make([]SessionFile, 40)
+	for i := range u.sessionFiles {
+		u.sessionFiles[i].LatestVersion.Path = fmt.Sprintf("file-%d.go", i)
+		u.sessionFiles[i].Additions = 1
+	}
+	u.height = 30
+	u.updateLayoutAndSize()
 	return u
 }
 
@@ -231,4 +249,37 @@ func TestScrollbarCaptureEndsOnBlurOrSessionChange(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSidebarScrollbarRevealClickAndDrag(t *testing.T) {
+	t.Parallel()
+	u := newSidebarScrollTestUI(t)
+	u.mouseEnabled = true
+	before := u.View().Content
+	x := u.layout.sidebar.Max.X - 1
+	top := u.layout.sidebar.Max.Y - u.sidebarContentHeight
+	bottom := u.layout.sidebar.Max.Y - 1
+	timeout := func() { u.Update(sidebarScrollbarHideMsg{seq: u.sidebarScrollbarSeq}) }
+
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: x - 3, Y: top + 1}))
+	require.Equal(t, before, u.View().Content)
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: x - 2, Y: top + 1}))
+	revealed := u.View().Content
+	require.NotEqual(t, before, revealed)
+	timeout()
+	require.Equal(t, revealed, u.View().Content, "a stationary nearby pointer holds it open")
+
+	u.Update(tea.MouseClickMsg(tea.Mouse{X: x, Y: bottom, Button: tea.MouseLeft}))
+	require.Equal(t, u.sidebarMaxOffsetVal, u.sidebarOffset, "track click jumps to its position")
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: x - 5, Y: bottom, Button: tea.MouseLeft}))
+	require.Equal(t, u.sidebarMaxOffsetVal, u.sidebarOffset, "stationary drag must not jump")
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: x - 5, Y: top - 2, Button: tea.MouseLeft}))
+	require.Zero(t, u.sidebarOffset)
+	u.Update(tea.MouseReleaseMsg(tea.Mouse{X: x - 5, Y: top - 2, Button: tea.MouseLeft}))
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: x, Y: bottom}))
+	require.Zero(t, u.sidebarOffset, "release outside ends capture")
+
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: x - 3, Y: top + 1}))
+	timeout()
+	require.Equal(t, before, u.View().Content)
 }

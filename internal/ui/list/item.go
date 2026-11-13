@@ -22,6 +22,14 @@ type Item interface {
 	// (via Versioned.Bump) on every state change that would alter
 	// the rendered output.
 	Version() uint64
+
+	// reportTo makes the item's bumps also advance version, the items
+	// version of the list holding it. Only embedding *Versioned provides
+	// it, so every item tells its list about changes.
+	reportTo(version *uint64)
+	// leave stops the item reporting to version once a list drops it, so
+	// a dropped item neither invalidates that list nor keeps it alive.
+	leave(version *uint64)
 }
 
 // Versioned is a tiny embeddable helper that satisfies Item.Version()
@@ -35,6 +43,11 @@ type Item interface {
 // other than the UI thread.
 type Versioned struct {
 	v uint64
+	// listVersion is the items version of the list that last took the
+	// item. A bump advances it too, so the list learns of any item change
+	// in O(1); polling every item would be O(n) per frame, and a global
+	// counter would invalidate unrelated lists.
+	listVersion *uint64
 }
 
 // NewVersioned returns a fresh *Versioned at version zero.
@@ -57,6 +70,20 @@ func (vc *Versioned) Bump() {
 		return
 	}
 	vc.v++
+	if vc.listVersion != nil {
+		*vc.listVersion++
+	}
+}
+
+func (vc *Versioned) reportTo(version *uint64) {
+	vc.listVersion = version
+}
+
+func (vc *Versioned) leave(version *uint64) {
+	// Another list may have taken the item since.
+	if vc.listVersion == version {
+		vc.listVersion = nil
+	}
 }
 
 // RawRenderable represents an item that can provide a raw rendering

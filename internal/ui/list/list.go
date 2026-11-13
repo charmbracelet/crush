@@ -13,6 +13,9 @@ type List struct {
 
 	// Items in the list
 	items []Item
+	// itemsVersion advances whenever the item set changes or any item
+	// bumps its version.
+	itemsVersion uint64
 
 	// Gap between items (0 or less means no gap)
 	gap int
@@ -63,6 +66,7 @@ type listCacheEntry struct {
 func NewList(items ...Item) *List {
 	l := new(List)
 	l.items = items
+	l.take(items)
 	l.selectedIdx = -1
 	l.cache = make(map[Item]*listCacheEntry)
 	l.dragItems = make(map[Item]struct{})
@@ -211,20 +215,32 @@ func (l *List) Overflows(height int) bool {
 	return false
 }
 
-// ItemsVersion folds every item's version into one number. It changes
-// whenever any item in this list mutates in a way that affects its rendered
-// output, since that is exactly the contract [Versioned.Bump] carries.
+// ItemsVersion changes whenever the item set changes or any item in this
+// list mutates in a way that affects its rendered output, since that is
+// exactly the contract [Versioned.Bump] carries. It never repeats, and an
+// item reports only to the list that took it last.
 //
-// It reads one field per item and renders nothing, so it is cheap enough to
-// call once per frame. Callers that memoize a whole rendered frame fold it
-// into their cache key to pick up item mutations they do not otherwise know
-// about.
+// It is O(1) however long the list is, so callers that memoize a whole
+// rendered frame fold it into their cache key on every frame to pick up
+// item mutations they do not otherwise know about.
 func (l *List) ItemsVersion() uint64 {
-	var v uint64
-	for _, item := range l.items {
-		v = v*31 + item.Version()
+	return l.itemsVersion
+}
+
+// drop has items this list no longer holds stop reporting to it.
+func (l *List) drop(items []Item) {
+	for _, item := range items {
+		item.leave(&l.itemsVersion)
 	}
-	return v
+}
+
+// take records a change to the item set and has items report their
+// future bumps to this list.
+func (l *List) take(items []Item) {
+	l.itemsVersion++
+	for _, item := range items {
+		item.reportTo(&l.itemsVersion)
+	}
 }
 
 // ScrollPosition returns the index of the first visible item and the line
@@ -654,6 +670,7 @@ func (l *List) renderWindow(budget int) []string {
 // PrependItems prepends items to the list.
 func (l *List) PrependItems(items ...Item) {
 	l.items = append(items, l.items...)
+	l.take(items)
 
 	// Keep view position relative to the content that was visible
 	l.offsetIdx += len(items)
@@ -669,7 +686,9 @@ func (l *List) PrependItems(items ...Item) {
 // remain after the swap are preserved; entries for removed items are
 // dropped.
 func (l *List) SetItems(items ...Item) {
+	l.drop(l.items)
 	l.items = items
+	l.take(items)
 	l.selectedIdx = min(l.selectedIdx, len(l.items)-1)
 	l.offsetIdx = min(l.offsetIdx, len(l.items)-1)
 	l.offsetLine = 0
@@ -680,6 +699,7 @@ func (l *List) SetItems(items ...Item) {
 // AppendItems appends items to the list.
 func (l *List) AppendItems(items ...Item) {
 	l.items = append(l.items, items...)
+	l.take(items)
 	l.totalHeightValid = false
 }
 
@@ -690,9 +710,11 @@ func (l *List) RemoveItem(idx int) {
 	}
 
 	removed := l.items[idx]
+	removed.leave(&l.itemsVersion)
 
 	// Remove the item
 	l.items = append(l.items[:idx], l.items[idx+1:]...)
+	l.take(nil)
 
 	// Drop the cache entry for the removed item; entries for stable
 	// items stay valid because they are keyed by pointer, not index.

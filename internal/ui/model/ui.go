@@ -559,10 +559,11 @@ type UI struct {
 	hoverY         int
 
 	// subAgentsRunning is how many subagents were still working as of the
-	// last update. Counting them walks the whole transcript, and the header
-	// needs the number on every frame, so it is counted once per update
-	// rather than once per frame.
+	// last update. Counting them walks the whole transcript, so it is
+	// counted again only when a message changed, as of subAgentsVersion,
+	// rather than on every update and frame.
 	subAgentsRunning int
+	subAgentsVersion uint64
 
 	// animClock drives every spinner, in the transcript and the chrome.
 	animClock animClock
@@ -1925,7 +1926,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// scroll, session load); make sure the clock is running. This is the
 	// sole place the clock is armed so a tick never sits inside a caller's
 	// tea.Sequence.
-	m.subAgentsRunning = m.runningSubAgents()
+	if version := m.chat.ItemsVersion(); version != m.subAgentsVersion {
+		m.subAgentsRunning, m.subAgentsVersion = m.runningSubAgents(), version
+	}
 	if m.state == uiChat {
 		if m.dialog.HasDialogs() {
 			m.releasePointerBeneathDialog()

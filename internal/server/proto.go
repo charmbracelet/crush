@@ -521,6 +521,22 @@ func (c *controllerV1) handlePutWorkspaceSession(w http.ResponseWriter, r *http.
 	jsonEncode(w, out)
 }
 
+// handlePutWorkspaceSessionTitle renames a session without touching its
+// other fields.
+func (c *controllerV1) handlePutWorkspaceSessionTitle(w http.ResponseWriter, r *http.Request) {
+	var args proto.SessionRenameRequest
+	if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
+		c.server.logError(r, "Failed to decode request", "error", err)
+		jsonError(w, http.StatusBadRequest, "failed to decode request")
+		return
+	}
+	if err := c.backend.RenameSession(r.Context(), r.PathValue("id"), r.PathValue("sid"), args.Title); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
 // handleDeleteWorkspaceSession deletes a session.
 func (c *controllerV1) handleDeleteWorkspaceSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -996,6 +1012,8 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		errors.Is(err, backend.ErrClientRetired),
 		errors.Is(err, backend.ErrPromptOverrideMismatch):
 		status = http.StatusConflict
+	case errors.Is(err, session.ErrEmptyTitle):
+		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrServerShuttingDown):
 		// 503, not 409: the request is not wrong, this process is just
 		// leaving. Clients retry against its replacement.

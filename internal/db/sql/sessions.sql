@@ -72,7 +72,7 @@ SET
 WHERE id = ?;
 
 
--- name: RenameSession :exec
+-- name: RenameSession :execrows
 UPDATE sessions
 SET
     title = ?

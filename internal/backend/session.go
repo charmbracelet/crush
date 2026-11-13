@@ -230,6 +230,17 @@ func (b *Backend) StartMCPServer(ctx context.Context, workspaceID, name string) 
 	return mcptools.InitializeSingleForced(ctx, name, ws.Cfg)
 }
 
+// RenameSession changes only a session's title, so it cannot overwrite
+// usage or other fields that changed since the caller read the session.
+func (b *Backend) RenameSession(ctx context.Context, workspaceID, sessionID, title string) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+
+	return ws.Sessions.Rename(ctx, sessionID, title)
+}
+
 // DeleteSession deletes a session from the given workspace.
 func (b *Backend) DeleteSession(ctx context.Context, workspaceID, sessionID string) error {
 	ws, err := b.GetWorkspace(workspaceID)

@@ -1,9 +1,11 @@
 package common
 
 import (
+	"image"
 	"strings"
 
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // Scrollbar renders a vertical scrollbar based on content and viewport size.
@@ -88,4 +90,29 @@ func (g ScrollbarGeometry) Render(s *styles.Styles, hovered ScrollbarPart) strin
 	}
 
 	return sb.String()
+}
+
+// scrollbarGrip is a thumb under the pointer: one cell wider on each side,
+// so it reads as a handle and is easier to keep hold of.
+var scrollbarGrip = [3]string{"▕", "█", "▏"}
+
+// DrawGrip paints the thumb of the scrollbar at column and top as a grip.
+// Cells outside clip keep their content, so a frame beside the scrollbar
+// stays whole. The grip keeps each cell's background beneath its glyph.
+func (g ScrollbarGeometry) DrawGrip(s *styles.Styles, scr uv.Screen, clip image.Rectangle, column, top int) {
+	fg := s.Dialog.ScrollbarThumbHovered.GetForeground()
+	clip = clip.Intersect(scr.Bounds())
+	for y := top + g.ThumbStart; y < top+g.ThumbStart+g.ThumbSize; y++ {
+		for i, glyph := range scrollbarGrip {
+			x := column - 1 + i
+			if !image.Pt(x, y).In(clip) {
+				continue
+			}
+			style := uv.Style{Fg: fg}
+			if cell := scr.CellAt(x, y); cell != nil {
+				style.Bg = cell.Style.Bg
+			}
+			scr.SetCell(x, y, &uv.Cell{Content: glyph, Width: 1, Style: style})
+		}
+	}
 }

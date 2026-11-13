@@ -264,6 +264,11 @@ func (m *UI) drawSidebar(scr uv.Screen, area uv.Rectangle) {
 				Max: image.Point{X: area.Max.X, Y: area.Max.Y},
 			}
 			uv.NewStyledString(scrollbar).Draw(scr, scrollbarArea)
+			if m.sidebarScrollbarMouse.Gripped() {
+				clip := area
+				clip.Max.X++
+				geometry.DrawGrip(m.com.Styles, scr, clip, scrollbarArea.Min.X, scrollbarArea.Min.Y)
+			}
 		}
 	}
 }
@@ -319,10 +324,14 @@ func (m *UI) handleSidebarScrollbar(msg tea.MouseMsg) bool {
 }
 
 func (m *UI) ensureSidebarScrollbarHide() tea.Cmd {
-	if m.sidebarScrollbarMouse.Refresh(common.NewScrollbarGeometry(m.sidebarContentHeight, m.sidebarTotalLines, m.sidebarContentHeight, m.sidebarOffset)) {
+	var geometry common.ScrollbarGeometry
+	if m.sidebarScrollbarVisible || m.sidebarScrollbarNearby || m.focus == uiFocusSidebar {
+		geometry = common.NewScrollbarGeometry(m.sidebarContentHeight, m.sidebarTotalLines, m.sidebarContentHeight, m.sidebarOffset)
+	}
+	if m.sidebarScrollbarMouse.Refresh(geometry) {
 		m.sidebarScrollbarSeq++
 	}
-	if !m.sidebarScrollbarVisible || m.sidebarScrollbarNearby || m.sidebarScrollbarMouse.Dragging() || m.focus == uiFocusSidebar || m.sidebarScrollbarArmed == m.sidebarScrollbarSeq {
+	if !m.sidebarScrollbarVisible || m.sidebarScrollbarNearby || m.sidebarScrollbarMouse.Hovered() != common.ScrollbarNone || m.sidebarScrollbarMouse.Dragging() || m.focus == uiFocusSidebar || m.sidebarScrollbarArmed == m.sidebarScrollbarSeq {
 		return nil
 	}
 	m.sidebarScrollbarArmed = m.sidebarScrollbarSeq

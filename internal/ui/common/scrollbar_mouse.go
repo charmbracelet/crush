@@ -9,9 +9,14 @@ import (
 // ScrollbarInteraction tracks hover and pointer capture independently of a
 // viewport's content, visibility policy, and scroll implementation.
 type ScrollbarInteraction struct {
-	hovered  ScrollbarPart
-	onColumn bool
-	hoverRow int
+	// LeftGripOnly omits the right grip cell for scrollbars flush against a
+	// border whose grip widens only into the content on the left.
+	LeftGripOnly bool
+	hovered      ScrollbarPart
+	// pointer is the last pointer position relative to the scrollbar's
+	// column and top. It is meaningful only while tracked is true.
+	pointer  image.Point
+	tracked  bool
 	dragging bool
 	grabRow  int
 	lastRow  int
@@ -31,8 +36,37 @@ func (s *ScrollbarInteraction) Nearby(mouse tea.Mouse, viewport image.Rectangle)
 		mouse.Y >= viewport.Min.Y && mouse.Y < viewport.Max.Y
 }
 
+// Gripped reports whether the thumb is drawn as a grip: while the pointer
+// is anywhere on the scrollbar, and throughout a drag.
+func (s *ScrollbarInteraction) Gripped() bool {
+	return s.hovered != ScrollbarNone || s.dragging
+}
+
+// Reaches reports whether a pointer in column x can touch a scrollbar drawn
+// in column: its own column, the grip beside the thumb, or anywhere during
+// a drag.
+func (s *ScrollbarInteraction) Reaches(x, column int) bool {
+	dx := x - column
+	return dx == 0 || s.dragging || s.Gripped() && (dx == -1 || (!s.LeftGripOnly && dx == 1))
+}
+
+// partAt returns the part under a pointer relative to the scrollbar. A
+// gripped thumb is one cell wider on each side (or only on the left when
+// LeftGripOnly is set), and those cells stay part of the thumb so the
+// pointer can wobble without losing it.
+func (s *ScrollbarInteraction) partAt(g ScrollbarGeometry, pointer image.Point) ScrollbarPart {
+	part := g.Hit(pointer.Y)
+	switch {
+	case pointer.X == 0:
+		return part
+	case (pointer.X == -1 || (!s.LeftGripOnly && pointer.X == 1)) && s.Gripped() && part == ScrollbarThumb:
+		return ScrollbarThumb
+	}
+	return ScrollbarNone
+}
+
 // Reset releases capture and clears hover when a viewport is interrupted.
-func (s *ScrollbarInteraction) Reset() { *s = ScrollbarInteraction{} }
+func (s *ScrollbarInteraction) Reset() { *s = ScrollbarInteraction{LeftGripOnly: s.LeftGripOnly} }
 
 // Refresh follows geometry changes beneath a stationary pointer. It reports
 // whether the highlighted part changed.
@@ -40,8 +74,8 @@ func (s *ScrollbarInteraction) Refresh(g ScrollbarGeometry) bool {
 	part := ScrollbarNone
 	if s.dragging {
 		part = ScrollbarThumb
-	} else if s.onColumn {
-		part = g.Hit(s.hoverRow)
+	} else if s.tracked {
+		part = s.partAt(g, s.pointer)
 	}
 	changed := part != s.hovered
 	s.hovered = part
@@ -57,12 +91,9 @@ func (s *ScrollbarInteraction) HandleMouse(msg tea.MouseMsg, g ScrollbarGeometry
 		return 0, false, false
 	}
 	mouse := msg.Mouse()
-	row := mouse.Y - top
-	s.onColumn, s.hoverRow = mouse.X == column, row
-	part := ScrollbarNone
-	if s.onColumn {
-		part = g.Hit(row)
-	}
+	s.pointer, s.tracked = image.Pt(mouse.X-column, mouse.Y-top), true
+	row := s.pointer.Y
+	part := s.partAt(g, s.pointer)
 	switch msg.(type) {
 	case tea.MouseClickMsg:
 		if mouse.Button == tea.MouseLeft && part == ScrollbarNone {

@@ -19,6 +19,24 @@ type scrollbar struct {
 	scrolled bool
 	// content is the drawn area the wheel scrolls, beside this scrollbar.
 	content image.Rectangle
+	// styles are the ones the scrollbar last rendered with, for its grip.
+	styles *styles.Styles
+}
+
+// gripPainter is a dialog whose scrollbar thumb turns into a grip under the
+// pointer. The overlay paints the grip after the dialog's frame.
+type gripPainter interface {
+	paintGrip(scr uv.Screen)
+}
+
+// paintGrip draws the thumb as a grip while the pointer is on the bar. Scrollbars sit against their
+// dialog's border, so the grip widens only into the content on the left.
+func (s *scrollbar) paintGrip(scr uv.Screen) {
+	if s.styles == nil || !s.mouse.Gripped() {
+		return
+	}
+	clip := image.Rect(s.position.X-1, s.position.Y, s.position.X+1, s.position.Y+s.geometry.Height)
+	s.geometry.DrawGrip(s.styles, scr, clip, s.position.X, s.position.Y)
 }
 
 // wheelOver reports whether wheel input points at the scrollable content or
@@ -32,6 +50,7 @@ func (s *scrollbar) wheelOver(msg common.CoalescedWheelMsg) bool {
 func (s *scrollbar) HandlesHover() bool { return s.geometry.Height > 0 }
 
 func (s *scrollbar) handleMsg(msg tea.Msg) (offset int, scroll, handled bool) {
+	s.mouse.LeftGripOnly = true
 	switch msg.(type) {
 	case tea.BlurMsg, tea.WindowSizeMsg:
 		s.mouse.Reset()
@@ -52,11 +71,13 @@ func (s *scrollbar) handleMsg(msg tea.Msg) (offset int, scroll, handled bool) {
 }
 
 func (s *scrollbar) render(t *styles.Styles, height, content, viewport, offset int) string {
+	s.mouse.LeftGripOnly = true
 	geometry := common.NewScrollbarGeometry(height, content, viewport, offset)
 	if s.geometry.Height != geometry.Height {
 		s.mouse.Reset()
 	}
 	s.geometry = geometry
+	s.styles = t
 	s.mouse.Refresh(geometry)
 	return geometry.Render(t, s.mouse.Hovered())
 }
@@ -73,6 +94,7 @@ func (s *scrollbar) draw(t *styles.Styles, scr uv.Screen, area uv.Rectangle, con
 	bar := s.render(t, area.Dy(), content, area.Dy(), offset)
 	if bar != "" {
 		uv.NewStyledString(bar).Draw(scr, image.Rect(area.Max.X-1, area.Min.Y, area.Max.X, area.Max.Y))
+		s.paintGrip(scr)
 	}
 }
 

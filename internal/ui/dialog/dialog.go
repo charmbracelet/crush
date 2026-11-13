@@ -165,7 +165,7 @@ func (d *Overlay) OpenDialog(dialog Dialog) {
 }
 
 // OpenDialogWithGrace opens a dialog with an input grace period. All
-// keystrokes are absorbed until either the input has been quiet for
+// keystrokes and activating clicks are absorbed until input is quiet for
 // graceQuietPeriod or graceMaxDelay has elapsed since opening, whichever
 // comes first. Use this for dialogs that open asynchronously (e.g.
 // permission prompts) where in-flight keystrokes from a previously
@@ -280,8 +280,15 @@ func (d *Overlay) Update(msg tea.Msg) tea.Msg {
 		return nil
 	}
 
-	// Absorb keystrokes during the grace period for async dialogs.
-	if _, ok := msg.(tea.KeyPressMsg); ok && d.inGracePeriod() {
+	// Prevent queued input from activating a newly opened async dialog.
+	activating := false
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		activating = true
+	case tea.MouseClickMsg:
+		activating = msg.Button == tea.MouseLeft
+	}
+	if activating && d.inGracePeriod() {
 		d.graceLastInputAt = time.Now()
 		return nil
 	}

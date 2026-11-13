@@ -1,7 +1,9 @@
 package dialog
 
 import (
+	"fmt"
 	"image"
+	"strings"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -36,6 +38,11 @@ type Permissions struct {
 
 	permission     permission.PermissionRequest
 	selectedOption int // 0: Allow, 1: Allow for session, 2: Deny
+	// buttons shows what a click would hit. Only keys move the selection,
+	// so a passing pointer cannot change what Enter answers, such as Deny
+	// on a flagged request.
+	buttons buttonPointer
+	blurred bool
 
 	viewport      viewport.Model
 	viewportDirty bool // true when viewport content needs to be re-rendered
@@ -254,14 +261,29 @@ func (p *Permissions) RequestID() string {
 
 // HandleMsg implements [Dialog].
 func (p *Permissions) HandleMsg(msg tea.Msg) Action {
+	if index := p.buttons.handle(msg); index >= 0 {
+		return p.respond(permissionOptions[index].action)
+	}
 	if offset, scroll, handled := p.handleMsg(msg); handled {
+		p.buttons.hits = nil
 		if scroll {
 			p.viewport.SetYOffset(offset)
 		}
 		return nil
 	}
 	switch msg := msg.(type) {
+	case tea.BlurMsg:
+		p.blurred = true
+		p.buttons.hits = nil
+	case tea.FocusMsg:
+		p.blurred = false
+		p.buttons.hits = nil
+	case tea.WindowSizeMsg:
+		p.buttons.hits = nil
+	case tea.MouseMotionMsg, tea.MouseClickMsg:
+		// The buttons took the pointer above.
 	case tea.KeyPressMsg:
+		p.buttons.hits = nil
 		switch {
 		case key.Matches(msg, p.keyMap.Close):
 			// Escape denies the permission request.
@@ -317,6 +339,7 @@ func (p *Permissions) HandleMsg(msg tea.Msg) Action {
 		if !p.wheelOver(msg) {
 			return nil
 		}
+		p.buttons.hits = nil
 		p.viewport.SetYOffset(p.viewport.YOffset() + int(msg.DeltaY))
 		if p.hasDiffView() {
 			if msg.DeltaX < 0 {
@@ -329,6 +352,9 @@ func (p *Permissions) HandleMsg(msg tea.Msg) Action {
 
 	return nil
 }
+
+// HandlesHover keeps button feedback available even without a scrollbar.
+func (*Permissions) HandlesHover() bool { return true }
 
 func (p *Permissions) selectCurrentOption() tea.Msg {
 	if p.selectedOption < 0 || p.selectedOption >= len(permissionOptions) {
@@ -405,9 +431,9 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 	// The compact row replaces stacked buttons in a short window, when it
 	// fits the content width.
-	var compact string
-	if row := p.renderButtonGroup(" ", 1); lipgloss.Width(row) <= contentWidth {
-		compact = lipgloss.NewStyle().Width(contentWidth).Align(lipgloss.Center).Render(row)
+	compact := p.layoutButtons(contentWidth, 1, " ", lipgloss.Center)
+	if lipgloss.Height(compact.view) > 1 {
+		compact = permButtons{}
 	}
 	// Simple content asks for its full height; diffs only for the minimum,
 	// since they fill whatever is left anyway.
@@ -416,7 +442,11 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		wantContent = minContent
 	}
 	chrome := fitChrome(maxHeight-dialogStyle.GetVerticalFrameSize(), wantContent, minContent,
-		permChrome{header: header, buttons: buttons, help: helpView, gapAbove: true, gapBelow: true, helpGap: true}, compact)
+		permChrome{header: header, buttons: buttons.view, help: helpView, gapAbove: true, gapBelow: true, helpGap: true}, compact.view)
+	drawn := buttons
+	if chrome.buttons != buttons.view {
+		drawn = compact
+	}
 	fixedHeight := chrome.height() + dialogStyle.GetVerticalFrameSize()
 	availableHeight := p.contentViewportHeight(maxHeight, fixedHeight, contentHeight)
 
@@ -456,6 +486,28 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if chrome.gapAbove {
 		contentTop++
 	}
+	buttonsTop := lipgloss.Height(chrome.header)
+	if content != "" {
+		buttonsTop = contentTop + lipgloss.Height(content)
+		if chrome.gapBelow {
+			buttonsTop++
+		}
+	}
+	p.buttons.hits = nil
+	buttonsAt := image.Pt(
+		bounds.Min.X+dialogStyle.GetMarginLeft()+dialogStyle.GetBorderLeftSize()+dialogStyle.GetPaddingLeft(),
+		bounds.Min.Y+dialogStyle.GetMarginTop()+dialogStyle.GetBorderTopSize()+dialogStyle.GetPaddingTop()+buttonsTop,
+	)
+	var layers []*lipgloss.Layer
+	for i, rect := range drawn.rects {
+		rect = rect.Add(buttonsAt).Intersect(bounds).Intersect(area).Intersect(scr.Bounds())
+		if !rect.Empty() {
+			layers = append(layers, lipgloss.NewLayer(strings.Repeat(" ", rect.Dx())).X(rect.Min.X).Y(rect.Min.Y).ID(fmt.Sprintf("btn_%d", i)))
+		}
+	}
+	if !p.blurred && len(layers) > 0 {
+		p.buttons.hits = lipgloss.NewCompositor(layers...)
+	}
 	contentMin := image.Pt(
 		bounds.Min.X+dialogStyle.GetMarginLeft()+dialogStyle.GetBorderLeftSize()+dialogStyle.GetPaddingLeft(),
 		bounds.Min.Y+dialogStyle.GetMarginTop()+dialogStyle.GetBorderTopSize()+dialogStyle.GetPaddingTop()+contentTop,
@@ -463,6 +515,7 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	p.place(contentMin.X+lipgloss.Width(content)-1, contentMin.Y)
 	p.content = image.Rectangle{Min: contentMin, Max: contentMin.Add(image.Pt(lipgloss.Width(content), lipgloss.Height(content)))}.Intersect(bounds)
 	DrawCenterCursor(scr, area, view, nil)
+	p.buttons.paint(scr, t, drawn.opts, area)
 	return nil
 }
 

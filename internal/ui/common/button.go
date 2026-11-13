@@ -18,6 +18,9 @@ type ButtonOpts struct {
 	Selected bool
 	// Hovered indicates whether the mouse is hovering over the button
 	Hovered bool
+	// Dangerous paints the selected button in the negative palette, for
+	// approvals whose consequences the user should not accept by reflex.
+	Dangerous bool
 	// Inactive marks a button inside a prompt that is not in the active
 	// pane. It renders lighter than the plain blurred style so the
 	// choices stay legible while the chat has focus.
@@ -30,12 +33,16 @@ type ButtonOpts struct {
 func Button(t *styles.Styles, opts ButtonOpts) string {
 	// Select style based on selection/hover state.
 	style := t.Button.Blurred
+	focused := t.Button.Focused
+	if opts.Dangerous {
+		focused = t.Button.Negative
+	}
 	if opts.Selected && opts.Hovered {
-		style = t.Button.Focused.Bold(true)
+		style = focused.Bold(true)
 	} else if opts.Hovered {
 		style = t.Button.Hovered.Bold(true)
 	} else if opts.Selected {
-		style = t.Button.Focused
+		style = focused
 	} else if opts.Inactive {
 		style = t.Button.Inactive
 	}

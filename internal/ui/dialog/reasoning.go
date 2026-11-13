@@ -151,6 +151,11 @@ func (r *Reasoning) HandleMsg(msg tea.Msg) Action {
 			}
 			return ActionCmd{cmd}
 		}
+	case common.CoalescedWheelMsg:
+		if msg.DeltaY != 0 && r.wheelOver(msg) {
+			r.list.ScrollBy(int(msg.DeltaY))
+			r.scrolled = true
+		}
 	}
 	return nil
 }
@@ -182,6 +187,7 @@ func (r *Reasoning) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 	})
 	view := f.Render()
+	r.content = f.listArea(area, view)
 	f.placeScrollbar(area, view)
 
 	cur := r.Cursor()

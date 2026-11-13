@@ -13,7 +13,6 @@ import (
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
-	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -173,9 +172,6 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 				return ActionPromptSessionRename{Session: item.Session}
 			}
 		case key.Matches(msg, s.keyMap.Delete):
-			if s.isCurrentSessionBusy() {
-				return ActionCmd{util.ReportWarn("Agent is busy, please wait...")}
-			}
 			if item := s.selectedSessionItem(); item != nil {
 				return ActionConfirmSessionDelete{Session: item.Session}
 			}
@@ -345,19 +341,6 @@ func (s *Session) selectedSessionItem() *SessionItem {
 		return item.(*SessionItem)
 	}
 	return nil
-}
-
-func (s *Session) isCurrentSessionBusy() bool {
-	sessionItem := s.selectedSessionItem()
-	if sessionItem == nil {
-		return false
-	}
-
-	if !s.com.Workspace.AgentIsReady() {
-		return false
-	}
-
-	return s.com.Workspace.AgentIsSessionBusy(sessionItem.ID())
 }
 
 // ShortHelp implements [help.KeyMap].

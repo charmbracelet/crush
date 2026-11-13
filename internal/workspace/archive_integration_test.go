@@ -269,3 +269,47 @@ func TestArchiveRefusesSessionsWithPendingPrompts(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, saved.Archived)
 }
+
+// TestDeleteRefusesActiveSessions checks that deleting uses the same rule as
+// archiving: a conversation whose child holds a queued prompt is working, so
+// deleting it fails until the work is done, locally and through the server.
+func TestDeleteRefusesActiveSessions(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		name := "local"
+		if remote {
+			name = "remote"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			dataDir := t.TempDir()
+			conn, err := db.Connect(ctx, dataDir)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, db.Release(dataDir)) })
+			a := app.NewForTest(ctx)
+			t.Cleanup(a.ShutdownForTest)
+			a.Sessions = session.NewService(db.New(conn), conn)
+			var view workspace.Workspace = workspace.NewAppWorkspace(a, nil)
+			if remote {
+				runtime := newRuntimeServer(t)
+				ws := &backend.Workspace{ID: uuid.NewString(), Path: t.TempDir(), App: a}
+				backend.SetWorkspaceShutdownFnForTest(ws, func() {})
+				backend.InsertWorkspaceForTest(runtime.srv.Backend(), ws)
+				view = workspace.NewClientWorkspace(runtime.newClient(t, ws.Path), proto.Workspace{ID: ws.ID})
+			}
+			root, err := a.Sessions.Create(ctx, "delete me")
+			require.NoError(t, err)
+			child, err := a.Sessions.CreateTaskSession(ctx, "child", root.ID, "child")
+			require.NoError(t, err)
+
+			release := session.Activities(a.Sessions).Hold(child.ID)
+			require.ErrorIs(t, view.DeleteSession(ctx, root.ID), session.ErrSessionActive)
+			_, err = view.GetSession(ctx, root.ID)
+			require.NoError(t, err, "a refused delete keeps the session")
+
+			release()
+			require.NoError(t, view.DeleteSession(ctx, root.ID))
+			_, err = view.GetSession(ctx, root.ID)
+			require.Error(t, err)
+		})
+	}
+}

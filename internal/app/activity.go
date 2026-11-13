@@ -107,6 +107,23 @@ func (app *App) activityRoot(ctx context.Context, id string, roots map[string]st
 	return "", fmt.Errorf("activity ancestry exceeds 256 sessions for %s", id)
 }
 
+// requireInactive returns [session.ErrSessionActive] unless the
+// conversation is idle or ended in an error. Work in its descendants, held
+// prompts and pending permission requests or questions count as activity,
+// so archiving and deleting never pull a conversation out from under a run.
+func (app *App) requireInactive(ctx context.Context, sess session.Session) error {
+	states, err := app.SessionActivity(ctx, []session.Session{sess})
+	if err != nil {
+		return err
+	}
+	switch states[sess.ID].State {
+	case session.ActivityIdle, session.ActivityError:
+		return nil
+	default:
+		return session.ErrSessionActive
+	}
+}
+
 // SetSessionArchived changes archive state without stopping work or dismissing
 // prompts. The service rechecks run reservations under its activity lock.
 func (app *App) SetSessionArchived(ctx context.Context, id string, archived bool) (session.Session, error) {
@@ -115,17 +132,23 @@ func (app *App) SetSessionArchived(ctx context.Context, id string, archived bool
 		if err != nil {
 			return session.Session{}, err
 		}
-		states, err := app.SessionActivity(ctx, []session.Session{sess})
-		if err != nil {
+		if err := app.requireInactive(ctx, sess); err != nil {
 			return session.Session{}, err
-		}
-		switch states[id].State {
-		case session.ActivityIdle, session.ActivityError:
-		default:
-			return session.Session{}, session.ErrSessionActive
 		}
 	}
 	return app.Sessions.SetArchived(ctx, id, archived)
+}
+
+// DeleteSession deletes a conversation that is not working or blocked.
+func (app *App) DeleteSession(ctx context.Context, id string) error {
+	sess, err := app.Sessions.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := app.requireInactive(ctx, sess); err != nil {
+		return err
+	}
+	return app.Sessions.Delete(ctx, id)
 }
 
 // ArchiveIdleSessions archives old root conversations without stopping work.
@@ -146,14 +169,10 @@ func (app *App) ArchiveIdleSessions(ctx context.Context, cutoff int64) (int, err
 		if err := ctx.Err(); err != nil {
 			return count, err
 		}
-		states, err := app.SessionActivity(ctx, []session.Session{sess})
-		if err != nil {
-			return count, err
-		}
-		switch states[sess.ID].State {
-		case session.ActivityIdle, session.ActivityError:
-		default:
+		if err := app.requireInactive(ctx, sess); errors.Is(err, session.ErrSessionActive) {
 			continue
+		} else if err != nil {
+			return count, err
 		}
 		changed, err := app.Sessions.ArchiveBefore(ctx, sess.ID, cutoff)
 		if errors.Is(err, session.ErrSessionActive) || errors.Is(err, sql.ErrNoRows) {

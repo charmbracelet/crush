@@ -36,39 +36,37 @@ func NewFilterableList(items ...FilterableItem) *FilterableList {
 	return f
 }
 
-// SetItems sets the list items and updates the filtered items.
+// SetItems sets the list items and shows those the current query
+// matches.
 func (f *FilterableList) SetItems(items ...FilterableItem) {
 	f.items = items
-	fitems := make([]Item, len(items))
-	for i, item := range items {
-		fitems[i] = item
-	}
-	f.List.SetItems(fitems...)
+	f.List.SetItems(f.FilteredItems()...)
 }
 
-// AppendItems appends items to the list and updates the filtered items.
+// AppendItems appends items to the list and shows those the current
+// query matches.
 func (f *FilterableList) AppendItems(items ...FilterableItem) {
-	f.items = append(f.items, items...)
-	itms := make([]Item, len(f.items))
-	for i, item := range f.items {
-		itms[i] = item
-	}
-	f.List.SetItems(itms...)
+	f.SetItems(append(f.items, items...)...)
 }
 
-// PrependItems prepends items to the list and updates the filtered items.
+// PrependItems prepends items to the list and shows those the current
+// query matches.
 func (f *FilterableList) PrependItems(items ...FilterableItem) {
-	f.items = append(items, f.items...)
-	itms := make([]Item, len(f.items))
-	for i, item := range f.items {
-		itms[i] = item
-	}
-	f.List.SetItems(itms...)
+	f.SetItems(append(items, f.items...)...)
 }
 
 // SetFilter sets the filter query and updates the list items.
 func (f *FilterableList) SetFilter(q string) {
 	f.query = q
+	if q == "" {
+		// An empty query matches nothing to highlight, so drop the
+		// highlights of the last one.
+		for _, item := range f.items {
+			if ms, ok := item.(MatchSettable); ok {
+				ms.SetMatch(fuzzy.Match{})
+			}
+		}
+	}
 	f.List.SetItems(f.FilteredItems()...)
 	f.ScrollToTop()
 }
@@ -95,37 +93,28 @@ func (f *FilterableList) Items() []FilterableItem {
 
 // FilteredItems returns the visible items after filtering.
 func (f *FilterableList) FilteredItems() []Item {
-	if f.query == "" {
-		items := make([]Item, len(f.items))
-		for i, item := range f.items {
-			if ms, ok := item.(MatchSettable); ok {
-				ms.SetMatch(fuzzy.Match{})
-				item = ms.(FilterableItem)
-			}
-			items[i] = item
-		}
+	matched := FilterItems(f.query, f.items)
+	items := make([]Item, len(matched))
+	for i, item := range matched {
+		items[i] = item
+	}
+	return items
+}
+
+// FilterItems returns the items that query matches, best match first,
+// and sets each one's match. An empty query returns items unchanged.
+func FilterItems(query string, items []FilterableItem) []FilterableItem {
+	if query == "" {
 		return items
 	}
-
-	items := FilterableItemsSource(f.items)
-	matches := fuzzy.FindFrom(f.query, items)
-	matchedItems := []Item{}
-	resultSize := len(matches)
-	for i := range resultSize {
-		match := matches[i]
+	matches := fuzzy.FindFrom(query, FilterableItemsSource(items))
+	matched := make([]FilterableItem, len(matches))
+	for i, match := range matches {
 		item := items[match.Index]
 		if ms, ok := item.(MatchSettable); ok {
 			ms.SetMatch(match)
-			item = ms.(FilterableItem)
 		}
-		matchedItems = append(matchedItems, item)
+		matched[i] = item
 	}
-
-	return matchedItems
-}
-
-// Render renders the filterable list.
-func (f *FilterableList) Render() string {
-	f.List.SetItems(f.FilteredItems()...)
-	return f.List.Render()
+	return matched
 }

@@ -439,7 +439,7 @@ func (c *Completions) Render() string {
 		return ""
 	}
 
-	return c.list.List.Render()
+	return c.list.Render()
 }
 
 // loadFiles lists the files under the working directory, with the open ones

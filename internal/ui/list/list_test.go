@@ -32,6 +32,10 @@ func (t *trackedItem) Render(width int) string {
 	return t.body + ":w=" + strconv.Itoa(width)
 }
 
+func (t *trackedItem) Filter() string {
+	return t.id
+}
+
 // TestList_RenderMemo_PointerKey covers the F6 invariant that the
 // list-level cache is keyed by item pointer, not slice index, so
 // PrependItems and AppendItems do not shift cached entries to the
@@ -1132,4 +1136,19 @@ func TestList_AnchorBelow_OnlyGapVisibleHoldsPosition(t *testing.T) {
 	top.n = 14
 	top.Bump()
 	require.Equal(t, "a6\na7\na8\na9\na10", l.Render())
+}
+
+func TestFilteredListRenderPreservesPartialItemScroll(t *testing.T) {
+	t.Parallel()
+	l := NewFilterableList(
+		newTrackedItem("tall", "alpha\nbravo\ncharlie\ndelta"),
+		newTrackedItem("other", "echo"),
+	)
+	l.SetSize(40, 2)
+	l.ScrollToTop()
+	l.ScrollBy(1)
+	require.Equal(t, "bravo\ncharlie", l.Render())
+	require.Equal(t, "bravo\ncharlie", l.Render(), "drawing again must preserve the chosen rows")
+	l.SetFilter("other")
+	require.Equal(t, "echo:w=40", l.Render(), "a new filter still replaces the visible items")
 }

@@ -16,7 +16,6 @@ func TestSelectedRowHintsMatchRowText(t *testing.T) {
 		require.NoError(t, err)
 		row := colorToHex(s.Dialog.SelectedItem.GetForeground())
 		require.Equal(t, row, colorToHex(s.Dialog.ListItem.InfoFocused.GetForeground()), name)
-		require.Equal(t, row, colorToHex(s.Dialog.Sessions.InfoFocused.GetForeground()), name)
 	}
 }
 

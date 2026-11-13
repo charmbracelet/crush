@@ -61,10 +61,10 @@ var (
 type Action any
 
 // Activates reports whether a click that returned action acted on
-// something.
+// something. A theme preview only shows what a second click would apply.
 func Activates(action Action) bool {
 	switch action.(type) {
-	case nil:
+	case nil, ActionPreviewTheme:
 		return false
 	}
 	return true

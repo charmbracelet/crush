@@ -1,7 +1,9 @@
 package dialog
 
 import (
+	"image"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -41,6 +43,12 @@ type Theme struct {
 
 	mode          themesMode
 	selectedIndex int
+	bodyArea      image.Rectangle
+	bodyOrigin    image.Point
+	pointer       hoverPointer
+	blurred       bool
+	clickItem     *ThemeItem
+	clickTime     time.Time
 
 	keyMap struct {
 		Select        key.Binding
@@ -203,11 +211,7 @@ func (th *Theme) RefreshStyles() {
 // isSelectableThemeItem reports whether the item at the given index is a
 // selectable ThemeItem (not a section header or spacer).
 func (th *Theme) isSelectableThemeItem(idx int) bool {
-	items := th.list.FilteredItems()
-	if idx < 0 || idx >= len(items) {
-		return false
-	}
-	_, ok := items[idx].(*ThemeItem)
+	_, ok := th.list.ItemAt(idx).(*ThemeItem)
 	return ok
 }
 
@@ -262,9 +266,26 @@ func (th *Theme) selectPrevTheme() {
 }
 
 func (th *Theme) HandleMsg(msg tea.Msg) Action {
+	if wheel, ok := msg.(common.CoalescedWheelMsg); ok && !th.wheelOver(wheel) {
+		return nil
+	}
+	th.pointer.track(msg)
+	switch msg.(type) {
+	case tea.BlurMsg:
+		th.blurred = true
+	case tea.FocusMsg:
+		th.blurred = false
+	}
+	switch msg.(type) {
+	case tea.BlurMsg, tea.FocusMsg, tea.WindowSizeMsg, tea.KeyPressMsg, tea.PasteMsg, common.CoalescedWheelMsg:
+		th.bodyArea = image.Rectangle{}
+		th.clickItem = nil
+	}
 	if offset, scroll, handled := th.handleMsg(msg); handled {
+		th.clickItem = nil
 		if scroll {
 			th.list.ScrollBy(offset - th.list.Offset())
+			th.bodyArea = image.Rectangle{}
 		}
 		return nil
 	}
@@ -357,18 +378,7 @@ func (th *Theme) HandleMsg(msg tea.Msg) Action {
 				th.list.ScrollToSelected()
 				return th.previewAction()
 			case key.Matches(msg, th.keyMap.Select):
-				selectedItem := th.list.SelectedItem()
-				if selectedItem == nil {
-					break
-				}
-				themeItem, ok := selectedItem.(*ThemeItem)
-				if !ok {
-					break
-				}
-				if themeItem.name == newThemeItemName {
-					return ActionOpenDialog{ThemeNewID}
-				}
-				return ActionSwitchTheme{Theme: themeItem.name}
+				return th.selectAction()
 			default:
 				var cmd tea.Cmd
 				th.input, cmd = th.input.Update(msg)
@@ -388,8 +398,57 @@ func (th *Theme) HandleMsg(msg tea.Msg) Action {
 			th.list.ScrollBy(int(msg.DeltaY))
 			th.scrolled = true
 		}
+	case tea.MouseClickMsg:
+		if msg.Button != tea.MouseLeft || th.mode != themesModeNormal {
+			return nil
+		}
+		index := th.themeIndexAt(image.Pt(msg.X, msg.Y))
+		if index < 0 {
+			th.clickItem = nil
+			return nil
+		}
+		th.list.SetSelected(index)
+		th.scrolled = true
+		item := th.selectedThemeItem()
+		if item != nil && item.name == newThemeItemName {
+			th.clickItem = nil
+			return th.selectAction()
+		}
+		now := time.Now()
+		if th.clickItem == item && now.Sub(th.clickTime) <= 400*time.Millisecond {
+			th.clickItem = nil
+			return th.selectAction()
+		}
+		th.clickItem, th.clickTime = item, now
+		return th.previewAction()
 	}
 	return nil
+}
+
+// HandlesHover requests motion reports even when the list has no scrollbar.
+func (th *Theme) HandlesHover() bool { return true }
+
+func (th *Theme) themeIndexAt(point image.Point) int {
+	if !point.In(th.bodyArea) {
+		return -1
+	}
+	index, line := th.list.ItemIndexAtPosition(point.X-th.bodyOrigin.X, point.Y-th.bodyOrigin.Y)
+	// Theme rows are single lines. Never activate a clipped or wrapped row.
+	if line != 0 || !th.isSelectableThemeItem(index) || lipgloss.Height(th.list.ItemAt(index).Render(th.list.Width())) != 1 {
+		return -1
+	}
+	return index
+}
+
+func (th *Theme) selectAction() Action {
+	item := th.selectedThemeItem()
+	if item == nil {
+		return nil
+	}
+	if item.name == newThemeItemName {
+		return ActionOpenDialog{ThemeNewID}
+	}
+	return ActionSwitchTheme{Theme: item.name}
 }
 
 func (th *Theme) confirmDelete() Action {
@@ -491,7 +550,7 @@ func (th *Theme) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		cur = InputCursor(t, th.input.Cursor())
 	}
 
-	visibleCount := len(th.list.FilteredItems())
+	visibleCount := th.list.Len()
 	f.scrollbar = &th.scrollbar
 	f.addList(th.list, !th.hasSelectableTheme(), emptyNoMatches, func(int) {
 		if th.list.Height() >= visibleCount {
@@ -505,10 +564,23 @@ func (th *Theme) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 	})
 	view := f.Render()
-	_, th.content = f.listArea(area, view)
 	f.placeScrollbar(area, view)
+	origin, rows := f.listArea(area, view)
+	th.bodyOrigin = origin
+	th.bodyArea = image.Rect(origin.X, origin.Y, origin.X+th.list.Width(), origin.Y+th.list.Height()).Intersect(rows)
+	if th.blurred {
+		th.bodyArea = image.Rectangle{}
+	}
+	th.content = th.bodyArea
 
 	DrawCenterCursor(scr, area, view, cur)
+	// Theme rows are single lines, so the hovered row is the pointer's line.
+	if th.pointer.shown && th.mode == themesModeNormal {
+		if index := th.themeIndexAt(th.pointer.at); index >= 0 {
+			row := image.Rect(th.bodyArea.Min.X, th.pointer.at.Y, th.bodyArea.Max.X, th.pointer.at.Y+1)
+			paintHover(scr, t, row)
+		}
+	}
 	return cur
 }
 
@@ -595,6 +667,8 @@ func (th *Theme) FullHelp() [][]key.Binding {
 }
 
 func (th *Theme) setThemeItems() {
+	th.bodyArea = image.Rectangle{}
+	th.clickItem = nil
 	currentTheme := th.currentThemeName()
 	allThemes := styles.ListAllThemes()
 
@@ -744,19 +818,14 @@ func (r *ThemeItem) Render(width int) string {
 	if r.hideInfo {
 		info = ""
 	}
-	s := ListItemStyles{
-		ItemBlurred:     r.t.Dialog.NormalItem,
-		ItemFocused:     r.t.Dialog.SelectedItem,
-		InfoTextBlurred: r.t.Dialog.Sessions.InfoBlurred,
-		InfoTextFocused: r.t.Dialog.Sessions.InfoFocused,
-	}
+	s := modalItemStyles(r.t, r.isCurrent, true)
 
+	// Modes belong to every rebuilt item, but only the focused row is the
+	// action target. Keep applied identity elsewhere; danger wins on overlap.
 	switch r.mode {
 	case themesModeDeleting:
-		s.ItemBlurred = r.t.Dialog.Sessions.DeletingItemBlurred
 		s.ItemFocused = r.t.Dialog.Sessions.DeletingItemFocused
 	case themesModeRenaming:
-		s.ItemBlurred = r.t.Dialog.Sessions.RenamingItemBlurred
 		s.ItemFocused = r.t.Dialog.Sessions.RenamingingItemFocused
 		if r.focused {
 			const cursorPadding = 1
@@ -766,6 +835,7 @@ func (r *ThemeItem) Render(width int) string {
 			return s.ItemFocused.Render(r.renameInput.View())
 		}
 	}
+	s.InfoTextFocused = s.InfoTextFocused.Foreground(s.ItemFocused.GetForeground())
 
 	return r.render(s, r.label, info, width)
 }

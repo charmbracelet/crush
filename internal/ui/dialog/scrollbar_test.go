@@ -3,6 +3,7 @@ package dialog
 import (
 	"fmt"
 	"image"
+	"slices"
 	"strings"
 	"testing"
 
@@ -155,6 +156,15 @@ func confirmAction(t *testing.T, d Dialog, area image.Rectangle, msgs []tea.Msg)
 	return action
 }
 
+// typed returns the key presses that type text.
+func typed(text string) []tea.Msg {
+	msgs := make([]tea.Msg, 0, len(text))
+	for _, r := range text {
+		msgs = append(msgs, keyMsg(r))
+	}
+	return msgs
+}
+
 // TestDialogScrollbar checks every dialog's scrollbar and wheel wiring, and
 // that neither moves the choice the confirm keys act on.
 func TestDialogScrollbar(t *testing.T) {
@@ -179,6 +189,16 @@ func TestDialogScrollbar(t *testing.T) {
 	diff := permission.PermissionRequest{ToolName: tools.EditToolName, Params: tools.EditPermissionsParams{
 		FilePath: "example.txt", OldContent: strings.Repeat("Before\n", 100), NewContent: strings.Repeat("After\n", 100),
 	}}
+	theme := func(*testing.T) Dialog {
+		th := themeMousePicker()
+		items := th.list.Items()
+		for i := range 30 {
+			name := fmt.Sprintf("Theme %02d", i)
+			items = append(items, &ThemeItem{Versioned: list.NewVersioned(), name: name, label: name, t: th.com.Styles})
+		}
+		th.list.SetItems(items...)
+		return th
+	}
 	for _, test := range []struct {
 		name   string
 		dialog func(*testing.T) Dialog
@@ -196,6 +216,13 @@ func TestDialogScrollbar(t *testing.T) {
 		{"flagged permissions", permissions(flagged), image.Rect(5, 3, 185, 58), enter},
 		{"permissions diff", permissions(diff), image.Rect(5, 3, 185, 58), enter},
 		{"small permissions", permissions(long), image.Rect(5, 3, 80, 23), enter},
+		{"theme", theme, image.Rect(5, 3, 85, 33), enter},
+		{
+			"theme editor", func(*testing.T) Dialog { return NewThemeEditor(testCommon(), "charmtone-panther") }, image.Rect(5, 3, 85, 33),
+			// Save returns the whole palette, so set the selected colour
+			// first to show which one is selected.
+			slices.Concat([]tea.Msg{tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl}}, typed("#123456"), enter),
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -311,9 +338,10 @@ func newScrollbarTheme(mode themesMode) *Theme {
 	return d
 }
 
+// TestThemeScrollbar covers the modes the dialog table does not reach.
 func TestThemeScrollbar(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []themesMode{themesModeNormal, themesModeRenaming, themesModeDeleting} {
+	for _, mode := range []themesMode{themesModeRenaming, themesModeDeleting} {
 		t.Run(fmt.Sprint(mode), func(t *testing.T) {
 			t.Parallel()
 			d := newScrollbarTheme(mode)
@@ -488,30 +516,4 @@ func TestFreeTextScrollbar(t *testing.T) {
 	f.HandleKey(keyMsg('x'))
 	require.NotNil(t, f.Draw(scr, area), "typing restores cursor-follow")
 	require.Equal(t, "An answerx", f.questions[0].Response().FillInText)
-}
-
-func newScrollbarThemeEditor() *ThemeEditor {
-	sty := styles.CharmtonePantera()
-	return NewThemeEditor(&common.Common{Styles: &sty, Workspace: &scrollbarWorkspace{}}, "charmtone-panther")
-}
-
-func TestThemeEditorScrollbar(t *testing.T) {
-	t.Parallel()
-	d := newScrollbarThemeEditor()
-	palette := d.palette
-	area := image.Rect(5, 3, 85, 33)
-	requireWheelScrollsContent(t, d, area, func(point image.Point, deltaY float64) {
-		require.Nil(t, d.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: point.X, Y: point.Y}, DeltaY: deltaY}))
-	})
-	exerciseDialogScrollbar(t, d, area)
-	require.Equal(t, palette, d.palette, "gestures do not edit colors")
-	require.Zero(t, d.index, "gestures do not change the active color")
-	_, bar, _ := drawScrollbarDialog(t, d, area)
-	d.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: bar.Min.X, Y: bar.Max.Y - 1, Button: tea.MouseLeft}))
-	d.HandleMsg(tea.MouseReleaseMsg(tea.Mouse{X: bar.Min.X, Y: bar.Max.Y - 1, Button: tea.MouseLeft}))
-	scr := uv.NewScreenBuffer(90, 40)
-	require.Nil(t, d.Draw(scr, area), "hide the cursor while the edited color is off-screen")
-	d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyDown})
-	require.NotNil(t, d.Draw(scr, area), "keyboard navigation restores selection-follow")
-	require.Equal(t, 1, d.index)
 }

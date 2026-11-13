@@ -622,7 +622,6 @@ type Styles struct {
 			// styles for when we are in delete mode
 			DeletingView                   lipgloss.Style
 			DeletingItemFocused            lipgloss.Style
-			DeletingItemBlurred            lipgloss.Style
 			DeletingTitle                  lipgloss.Style
 			DeletingMessage                lipgloss.Style
 			DeletingTitleGradientFromColor color.Color
@@ -631,15 +630,11 @@ type Styles struct {
 			// styles for when we are in update mode
 			RenamingView                   lipgloss.Style
 			RenamingingItemFocused         lipgloss.Style
-			RenamingItemBlurred            lipgloss.Style
 			RenamingingTitle               lipgloss.Style
 			RenamingingMessage             lipgloss.Style
 			RenamingTitleGradientFromColor color.Color
 			RenamingTitleGradientToColor   color.Color
 			RenamingPlaceholder            lipgloss.Style
-
-			InfoBlurred lipgloss.Style // Timestamp text on unfocused session items
-			InfoFocused lipgloss.Style // Timestamp text on the focused session item
 		}
 	}
 

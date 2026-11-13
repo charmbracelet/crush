@@ -79,24 +79,37 @@ func (w *toggleWindow) span(count int) (first, visible int) {
 }
 
 // fit renders with render, re-rendering with fewer rows when it is taller than areaHeight.
-func (w *toggleWindow) fit(count, areaHeight int, render func() string) string {
+func (w *toggleWindow) fit(count, areaHeight int, follow bool, render func() string) string {
 	w.maxRows = maxVisibleToggleRows
 	content := render()
 	if rows := shrinkRowsToFit(lipgloss.Height(content), min(w.maxRows, count), areaHeight); count > 0 && rows < min(w.maxRows, count) {
 		w.maxRows = rows
-		w.offset = toggleVisibleOffset(w.cursor, w.offset, count, rows)
+		if follow {
+			w.offset = toggleVisibleOffset(w.cursor, w.offset, count, rows)
+		} else {
+			w.offset = min(w.offset, max(0, count-rows))
+		}
 		content = render()
 	}
 	return content
 }
 
 // joinToggleRows stacks rows between blank lines, with a scrollbar column when they overflow.
-func joinToggleRows(t *styles.Styles, rows []string, contentSize, visible, offset int) string {
+func joinToggleRows(t *styles.Styles, rows []string, contentSize, visible, offset int, sb *scrollbar) string {
 	if len(rows) == 0 {
 		return ""
 	}
 	// Pair lines one by one so each track glyph stays on its row.
-	scrollLines := strings.Split(common.Scrollbar(t, len(rows), contentSize, visible, offset), "\n")
+	var bar string
+	if sb != nil {
+		bar = sb.render(t, len(rows), contentSize, visible, offset)
+	} else {
+		bar = common.Scrollbar(t, len(rows), contentSize, visible, offset)
+	}
+	var scrollLines []string
+	if bar != "" {
+		scrollLines = strings.Split(bar, "\n")
+	}
 	var b strings.Builder
 	for i, row := range rows {
 		if i > 0 {

@@ -59,7 +59,8 @@ func sizeStyledList(st lipgloss.Style, l sizer, innerWidth, bodyHeight int) (lis
 }
 
 // renderPickerList sizes l into bodyHeight and renders it with its scrollbar, or emptyMsg when empty; prepare runs once it is sized. It returns "" when there is no room for rows.
-func renderPickerList(t *styles.Styles, l pickerList, innerWidth, bodyHeight int, empty bool, emptyMsg string, prepare func(listWidth int)) (view string, listWidth, listHeight int) {
+// A non-nil sb draws the scrollbar so the pointer can drag it.
+func renderPickerList(t *styles.Styles, l pickerList, innerWidth, bodyHeight int, empty bool, emptyMsg string, prepare func(listWidth int), sb *scrollbar) (view string, listWidth, listHeight int) {
 	st := t.Dialog.List
 	// With a single row left, the bottom margin would leave no room for
 	// the list at all; spend the row on a list row instead.
@@ -71,6 +72,9 @@ func renderPickerList(t *styles.Styles, l pickerList, innerWidth, bodyHeight int
 		prepare(listWidth)
 	}
 	if listHeight <= 0 {
+		if sb != nil {
+			sb.render(t, 0, 0, 0, 0) // No list, so nothing to drag.
+		}
 		return "", listWidth, listHeight
 	}
 	body := l.Render()
@@ -78,6 +82,9 @@ func renderPickerList(t *styles.Styles, l pickerList, innerWidth, bodyHeight int
 		body = dialogEmptyState(t, emptyMsg, listWidth)
 	}
 	view = st.Height(listHeight).Render(body)
+	if sb != nil {
+		return sb.join(t, view, listHeight, listTotalHeight, listHeight, l.Offset()), listWidth, listHeight
+	}
 	return joinScrollbar(t, view, listHeight, listTotalHeight, listHeight, l.Offset()), listWidth, listHeight
 }
 
@@ -91,6 +98,9 @@ type pickerFrame struct {
 	height     int
 	listView   string
 	listHeight int
+	// scrollbar, when set before addList, makes the list's scrollbar
+	// draggable; placeScrollbar then tells it where it was drawn.
+	scrollbar *scrollbar
 }
 
 // newPickerFrame sizes a picker to area within maxWidth and maxHeight (border excluded), fitting input and rendering the help line.
@@ -120,7 +130,7 @@ func (f *pickerFrame) addInput() {
 
 // addList adds l in the height left below the parts so far; see renderPickerList.
 func (f *pickerFrame) addList(l pickerList, empty bool, emptyMsg string, prepare func(listWidth int)) {
-	f.listView, _, f.listHeight = renderPickerList(f.Styles, l, f.innerWidth, f.height-f.ChromeHeight(), empty, emptyMsg, prepare)
+	f.listView, _, f.listHeight = renderPickerList(f.Styles, l, f.innerWidth, f.height-f.ChromeHeight(), empty, emptyMsg, prepare, f.scrollbar)
 	f.AddPart(f.listView)
 }
 
@@ -129,7 +139,32 @@ func (f *pickerFrame) listArea(area uv.Rectangle, view string) image.Rectangle {
 	if f.listView == "" {
 		return image.Rectangle{}
 	}
-	viewStyle, bodyStyle := f.ViewStyle, f.Styles.Dialog.List
+	origin, dialogArea := f.listOrigin(area, view)
+	bodyStyle := f.Styles.Dialog.List
+	minPt := origin.Add(image.Pt(
+		bodyStyle.GetMarginLeft()+
+			bodyStyle.GetBorderLeftSize()+
+			bodyStyle.GetPaddingLeft(),
+		bodyStyle.GetMarginTop()+
+			bodyStyle.GetBorderTopSize()+
+			bodyStyle.GetPaddingTop(),
+	))
+	return image.Rect(minPt.X, minPt.Y, minPt.X+f.innerWidth, minPt.Y+f.listHeight).
+		Intersect(dialogArea).Intersect(area)
+}
+
+// placeScrollbar tells the frame's scrollbar where view, drawn into area, put it: in the last column of the list part, from its top.
+func (f *pickerFrame) placeScrollbar(area uv.Rectangle, view string) {
+	if f.scrollbar == nil || f.listView == "" {
+		return
+	}
+	origin, _ := f.listOrigin(area, view)
+	f.scrollbar.place(origin.X+lipgloss.Width(f.listView)-1, origin.Y)
+}
+
+// listOrigin returns the top-left cell of the list part in view drawn into area, and the dialog's screen area.
+func (f *pickerFrame) listOrigin(area uv.Rectangle, view string) (image.Point, image.Rectangle) {
+	viewStyle := f.ViewStyle
 	viewWidth, viewHeight := lipgloss.Size(view)
 	dialogArea := common.CenterRect(area, min(viewWidth, area.Dx()), min(viewHeight, area.Dy()))
 	if f.IsOnboarding {
@@ -142,21 +177,11 @@ func (f *pickerFrame) listArea(area uv.Rectangle, view string) image.Rectangle {
 		viewStyle.GetPaddingBottom() -
 		lipgloss.Height(f.Help) -
 		lipgloss.Height(f.listView)
-	minPt := image.Pt(
-		dialogArea.Min.X+
-			viewStyle.GetMarginLeft()+
-			viewStyle.GetBorderLeftSize()+
-			viewStyle.GetPaddingLeft()+
-			bodyStyle.GetMarginLeft()+
-			bodyStyle.GetBorderLeftSize()+
-			bodyStyle.GetPaddingLeft(),
-		top+
-			bodyStyle.GetMarginTop()+
-			bodyStyle.GetBorderTopSize()+
-			bodyStyle.GetPaddingTop(),
-	)
-	return image.Rect(minPt.X, minPt.Y, minPt.X+f.innerWidth, minPt.Y+f.listHeight).
-		Intersect(dialogArea).Intersect(area)
+	left := dialogArea.Min.X +
+		viewStyle.GetMarginLeft() +
+		viewStyle.GetBorderLeftSize() +
+		viewStyle.GetPaddingLeft()
+	return image.Pt(left, top), dialogArea
 }
 
 // Empty-state messages for picker lists.

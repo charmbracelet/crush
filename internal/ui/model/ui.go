@@ -1097,6 +1097,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.notifyWindowFocused = false
 		m.chat.clearScrollbarInteraction()
 		m.clearSidebarScrollbarInteraction()
+		m.dialog.Update(msg)
 	case dialog.CollapseInlineMsg:
 		m.focusActiveInline(uiFocusMain)
 	case pubsub.Event[notify.Notification]:
@@ -1468,6 +1469,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.clearSidebarScrollbarInteraction()
+		m.dialog.Update(msg)
 		// Suppress the chat's full-height scan during the resize so a drag
 		// only reflows visible items; it settles (and recomputes) shortly
 		// after the last resize event.

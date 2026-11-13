@@ -40,6 +40,7 @@ const (
 
 // Arguments represents a dialog for collecting command arguments.
 type Arguments struct {
+	scrollbar
 	com       *common.Common
 	title     string
 	arguments []commands.Argument
@@ -201,6 +202,12 @@ func (a *Arguments) findVisibleFieldByOffset(fromTop bool) int {
 
 // HandleMsg implements Dialog.
 func (a *Arguments) HandleMsg(msg tea.Msg) Action {
+	if offset, scroll, handled := a.handleMsg(msg); handled {
+		if scroll {
+			a.viewport.SetYOffset(offset)
+		}
+		return nil
+	}
 	switch msg := msg.(type) {
 	case spinner.TickMsg:
 		if a.loading {
@@ -209,6 +216,7 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 			return ActionCmd{Cmd: cmd}
 		}
 	case tea.KeyPressMsg:
+		a.ensureFieldVisible(a.focused)
 		switch {
 		case key.Matches(msg, a.keyMap.Close):
 			return ActionClose{}
@@ -254,6 +262,7 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 			a.focusInput(a.findVisibleFieldByOffset(msg.DeltaY > 0))
 		}
 	case tea.PasteMsg:
+		a.ensureFieldVisible(a.focused)
 		var cmd tea.Cmd
 		a.inputs[a.focused], cmd = a.inputs[a.focused].Update(msg)
 		return ActionCmd{Cmd: cmd}
@@ -264,6 +273,10 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 // Cursor returns the cursor position relative to the dialog.
 // we pass the description height to offset the cursor correctly.
 func (a *Arguments) Cursor(descriptionHeight int) *tea.Cursor {
+	inputRow := a.focused*argumentsFieldHeight + 1 - a.viewport.YOffset()
+	if inputRow < 0 || inputRow >= a.viewport.Height() {
+		return nil
+	}
 	cursor := InputCursor(a.com.Styles, a.inputs[a.focused].Cursor())
 	if cursor == nil {
 		return nil
@@ -387,9 +400,13 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	a.viewport.SetWidth(width) // -1 for scrollbar
 	a.viewport.SetHeight(viewportHeight)
 	a.viewport.SetContent(renderedFields)
-	a.keepInputVisible(viewportHeight)
+	// A scrollbar drag leaves the input where the user put it until the
+	// next key brings it back.
+	if !a.scrolled {
+		a.keepInputVisible(viewportHeight)
+	}
 
-	content := joinScrollbar(s, a.viewport.View(), viewportHeight, a.viewport.TotalLineCount(), viewportHeight, a.viewport.YOffset())
+	content := a.join(s, a.viewport.View(), viewportHeight, a.viewport.TotalLineCount(), viewportHeight, a.viewport.YOffset())
 	var contentParts []string
 	if description != "" {
 		contentParts = append(contentParts, description)
@@ -409,6 +426,13 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if description != "" {
 		descriptionHeight = lipgloss.Height(description)
 	}
+	dialogWidth, dialogHeight := lipgloss.Size(dialog)
+	bounds := common.CenterRect(area, min(dialogWidth, area.Dx()), min(dialogHeight, area.Dy()))
+	frame := s.Dialog.View
+	a.place(
+		bounds.Min.X+frame.GetMarginLeft()+frame.GetBorderLeftSize()+frame.GetPaddingLeft()+dialogContentStyle.GetMarginLeft()+dialogContentStyle.GetBorderLeftSize()+dialogContentStyle.GetPaddingLeft()+lipgloss.Width(content)-1,
+		bounds.Min.Y+frame.GetMarginTop()+frame.GetBorderTopSize()+frame.GetPaddingTop()+lipgloss.Height(titleStyle.Render(header))+dialogContentStyle.GetMarginTop()+dialogContentStyle.GetBorderTopSize()+dialogContentStyle.GetPaddingTop()+descriptionHeight,
+	)
 	cur := a.Cursor(descriptionHeight)
 	if row := a.focused*argumentsFieldHeight + 1 - a.viewport.YOffset(); row < 0 || row >= viewportHeight {
 		// The input row is scrolled out of the viewport.

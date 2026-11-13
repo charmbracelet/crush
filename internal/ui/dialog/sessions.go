@@ -37,6 +37,7 @@ const (
 
 // Session is a session selector dialog.
 type Session struct {
+	scrollbar
 	com      *common.Common
 	help     help.Model
 	list     *list.FilterableList
@@ -145,6 +146,15 @@ func (s *Session) ID() string {
 
 // HandleMsg implements Dialog.
 func (s *Session) HandleMsg(msg tea.Msg) Action {
+	if offset, scroll, handled := s.handleMsg(msg); handled {
+		if scroll {
+			s.list.ScrollBy(offset - s.list.Offset())
+		}
+		if _, click := msg.(tea.MouseClickMsg); click {
+			s.resetMouseClick()
+		}
+		return nil
+	}
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
 		switch s.sessionsMode {
@@ -174,6 +184,7 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 					return nil
 				}
 				if sessionItem, ok := item.(*SessionItem); ok {
+					s.list.ScrollToSelected()
 					return sessionItem.HandleInput(msg)
 				}
 			}
@@ -314,6 +325,7 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if len(s.sessions) == 0 {
 		msg = "No sessions yet."
 	}
+	f.scrollbar = &s.scrollbar
 	f.addList(s.list, len(s.list.FilteredItems()) == 0, msg, func(listWidth int) {
 		applyInfoColumnVisibility(s.list.FilteredItems(), listWidth, sessionInfoMaxPercent)
 		if !s.scrolledToSelection {
@@ -328,6 +340,7 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	view := f.Render()
 	s.bodyArea = f.listArea(area, view)
+	f.placeScrollbar(area, view)
 	DrawCenterCursor(scr, area, view, cur)
 	return cur
 }

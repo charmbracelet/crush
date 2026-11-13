@@ -1,0 +1,368 @@
+package dialog
+
+import (
+	"fmt"
+	"image"
+	"strings"
+	"testing"
+
+	"charm.land/bubbles/v2/help"
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/catwalk/v3/pkg/catwalk"
+	"github.com/charmbracelet/crush/internal/agent/tools"
+	mcp "github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	"github.com/charmbracelet/crush/internal/commands"
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/crush/internal/ui/list"
+	"github.com/charmbracelet/crush/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/stretchr/testify/require"
+)
+
+// Draw and locate the painted glyphs, rather than trusting hit-test geometry.
+func drawScrollbarDialog(t *testing.T, d Dialog, area image.Rectangle) (uv.ScreenBuffer, image.Rectangle, image.Rectangle) {
+	t.Helper()
+	scr := uv.NewScreenBuffer(area.Max.X+3, area.Max.Y+2)
+	d.Draw(scr, area)
+	column := -1
+	for y := area.Min.Y; y < area.Max.Y; y++ {
+		for x := area.Min.X; x < area.Max.X; x++ {
+			if cell := scr.CellAt(x, y); cell != nil && cell.Content == styles.ScrollbarThumb {
+				column = x
+			}
+		}
+	}
+	require.NotEqual(t, -1, column, "expected an overflowing scrollbar")
+	var bar, thumb image.Rectangle
+	for y := area.Min.Y; y < area.Max.Y; y++ {
+		if cell := scr.CellAt(column, y); cell != nil {
+			row := image.Rect(column, y, column+1, y+1)
+			switch cell.Content {
+			case styles.ScrollbarThumb:
+				thumb = thumb.Union(row)
+				bar = bar.Union(row)
+			case styles.ScrollbarTrack:
+				bar = bar.Union(row)
+			}
+		}
+	}
+	return scr, bar, thumb
+}
+
+func exerciseDialogScrollbar(t *testing.T, d Dialog, area image.Rectangle) {
+	t.Helper()
+	scr, bar, thumb := drawScrollbarDialog(t, d, area)
+	require.Equal(t, bar.Min.Y, thumb.Min.Y)
+	before := scr.Render()
+	x, bottom := bar.Min.X, bar.Max.Y-1
+	require.Nil(t, d.HandleMsg(tea.MouseMotionMsg(tea.Mouse{X: x, Y: bottom})))
+	scr, _, _ = drawScrollbarDialog(t, d, area)
+	require.True(t, before != scr.Render(), "track hover changes the painted bar")
+	require.Nil(t, d.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: x, Y: bottom, Button: tea.MouseLeft})))
+	_, _, thumb = drawScrollbarDialog(t, d, area)
+	require.Equal(t, bar.Max.Y, thumb.Max.Y, "track click reaches the bottom and survives rendering")
+	require.Nil(t, d.HandleMsg(tea.MouseMotionMsg(tea.Mouse{X: x - 10, Y: bar.Min.Y - 3, Button: tea.MouseLeft})))
+	_, _, thumb = drawScrollbarDialog(t, d, area)
+	require.Equal(t, bar.Min.Y, thumb.Min.Y, "capture works outside the bar")
+	d.HandleMsg(tea.MouseReleaseMsg(tea.Mouse{X: x - 10, Y: bar.Min.Y - 3, Button: tea.MouseLeft}))
+	d.HandleMsg(tea.MouseMotionMsg(tea.Mouse{X: x, Y: bottom}))
+	_, _, thumb = drawScrollbarDialog(t, d, area)
+	require.Equal(t, bar.Min.Y, thumb.Min.Y, "release outside ends capture")
+}
+
+func TestReasoningScrollbar(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	r := &Reasoning{com: &common.Common{Styles: &sty}, list: list.NewFilterableList(), help: help.New(), input: textinput.New()}
+	r.keyMap.Next = key.NewBinding(key.WithKeys("down"))
+	items := make([]list.FilterableItem, 20)
+	for i := range items {
+		items[i] = &ReasoningItem{Versioned: list.NewVersioned(), title: fmt.Sprintf("Effort %02d", i), t: &sty}
+	}
+	r.list.SetItems(items...)
+	r.list.SetSelected(0)
+	r.list.ScrollToSelected()
+	area := image.Rect(5, 3, 85, 28)
+	exerciseDialogScrollbar(t, r, area)
+
+	_, bar, _ := drawScrollbarDialog(t, r, area)
+	r.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: bar.Min.X, Y: bar.Max.Y - 1, Button: tea.MouseLeft}))
+	r.HandleMsg(tea.MouseReleaseMsg(tea.Mouse{X: bar.Min.X, Y: bar.Max.Y - 1, Button: tea.MouseLeft}))
+	r.HandleMsg(tea.KeyPressMsg{Code: tea.KeyDown})
+	_, _, thumb := drawScrollbarDialog(t, r, area)
+	require.Equal(t, bar.Min.Y, thumb.Min.Y, "keyboard navigation resumes selection-follow")
+
+	for _, interrupt := range []tea.Msg{tea.BlurMsg{}, tea.WindowSizeMsg{Width: 80, Height: 25}} {
+		r.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: bar.Min.X, Y: bar.Min.Y, Button: tea.MouseLeft}))
+		r.HandleMsg(interrupt)
+		r.HandleMsg(tea.MouseMotionMsg(tea.Mouse{X: bar.Min.X, Y: bar.Max.Y - 1, Button: tea.MouseLeft}))
+		_, _, thumb = drawScrollbarDialog(t, r, area)
+		require.Equal(t, bar.Min.Y, thumb.Min.Y, "an interrupted drag must not resume")
+	}
+	overlay := NewOverlay(r)
+	overlay.Update(tea.MouseClickMsg(tea.Mouse{X: bar.Min.X, Y: bar.Min.Y, Button: tea.MouseLeft}))
+	overlay.OpenDialog(&stubDialog{id: "cover"})
+	overlay.CloseFrontDialog()
+	overlay.Update(tea.MouseMotionMsg(tea.Mouse{X: bar.Min.X, Y: bar.Max.Y - 1, Button: tea.MouseLeft}))
+	_, _, thumb = drawScrollbarDialog(t, r, area)
+	require.Equal(t, bar.Min.Y, thumb.Min.Y, "covering a dialog ends its drag")
+}
+
+// confirmAction draws d, sends it msgs, and returns the last one's action.
+func confirmAction(t *testing.T, d Dialog, area image.Rectangle, msgs []tea.Msg) Action {
+	t.Helper()
+	drawScreen(d, area)
+	var action Action
+	for _, msg := range msgs {
+		action = d.HandleMsg(msg)
+	}
+	require.NotNil(t, action, "the confirm keys must act for the comparison to mean anything")
+	return action
+}
+
+// TestDialogScrollbar checks every dialog's scrollbar and wheel wiring, and
+// that neither moves the choice the confirm keys act on.
+func TestDialogScrollbar(t *testing.T) {
+	t.Parallel()
+	enter := []tea.Msg{tea.KeyPressMsg{Code: tea.KeyEnter}}
+	permissions := func(request permission.PermissionRequest) func(*testing.T) Dialog {
+		return func(*testing.T) Dialog {
+			sty := styles.CharmtonePantera()
+			return NewPermissions(&common.Common{Styles: &sty}, request)
+		}
+	}
+	long := permission.PermissionRequest{ToolName: "custom", Description: strings.Repeat("Review this line.\n", 100)}
+	flagged := long
+	flagged.Danger = strings.Repeat("A warning that wraps. ", 8)
+	diff := permission.PermissionRequest{ToolName: tools.EditToolName, Params: tools.EditPermissionsParams{
+		FilePath: "example.txt", OldContent: strings.Repeat("Before\n", 100), NewContent: strings.Repeat("After\n", 100),
+	}}
+	for _, test := range []struct {
+		name   string
+		dialog func(*testing.T) Dialog
+		area   image.Rectangle
+		// confirm acts on the keyboard's choice, and its last message
+		// returns the action that shows that choice.
+		confirm []tea.Msg
+	}{
+		{"permissions", permissions(long), image.Rect(5, 3, 185, 58), enter},
+		{"flagged permissions", permissions(flagged), image.Rect(5, 3, 185, 58), enter},
+		{"permissions diff", permissions(diff), image.Rect(5, 3, 185, 58), enter},
+		{"small permissions", permissions(long), image.Rect(5, 3, 80, 23), enter},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			want := confirmAction(t, test.dialog(t), test.area, test.confirm)
+			d := test.dialog(t)
+			if p, ok := d.(*Permissions); ok && !p.hasDiffView() {
+				drawScrollbarDialog(t, p, test.area)
+				require.False(t, p.viewportDirty)
+				p.HandleMsg(tea.MouseMotionMsg{X: test.area.Min.X, Y: test.area.Min.Y})
+				require.False(t, p.viewportDirty, "pointer motion must not dirty non-diff viewport content")
+			}
+			exerciseDialogScrollbar(t, d, test.area)
+			require.Equal(t, want, confirmAction(t, d, test.area, test.confirm), "gestures leave the keyboard's choice alone")
+		})
+	}
+}
+
+func newScrollbarModels(onboarding bool) *Models {
+	sty := styles.CharmtonePantera()
+	m := &Models{
+		com: &common.Common{Styles: &sty, Workspace: &scrollbarWorkspace{
+			configuration: &config.Config{Providers: csync.NewMap[string, config.ProviderConfig]()},
+		}},
+		isOnboarding: onboarding, list: NewModelsList(&sty), input: textinput.New(), help: help.New(),
+	}
+	m.input.SetStyles(sty.TextInput)
+	m.input.Focus()
+	m.help.Styles = sty.DialogHelpStyles()
+	m.keyMap.UpDown = key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑/↓", "choose"))
+	m.keyMap.Next = key.NewBinding(key.WithKeys("down"))
+	m.keyMap.Select = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "confirm"))
+	group := NewModelGroup(&sty, "Example provider", false)
+	for i := range 100 {
+		model := catwalk.Model{ID: fmt.Sprintf("model-%02d", i), Name: fmt.Sprintf("Model %02d", i)}
+		group.AppendItems(NewModelItem(&sty, catwalk.Provider{ID: "example"}, model, ModelTypeLarge, false))
+	}
+	m.list.SetGroups(group)
+	m.list.SelectFirst()
+	m.list.ScrollToTop()
+	return m
+}
+
+func TestModelsScrollbar(t *testing.T) {
+	t.Parallel()
+	for _, onboarding := range []bool{false, true} {
+		t.Run(fmt.Sprintf("onboarding=%t", onboarding), func(t *testing.T) {
+			t.Parallel()
+			m := newScrollbarModels(onboarding)
+			area := image.Rect(5, 3, 95, 38)
+			exerciseDialogScrollbar(t, m, area)
+			_, bar, _ := drawScrollbarDialog(t, m, area)
+			m.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: bar.Min.X, Y: bar.Max.Y - 1, Button: tea.MouseLeft}))
+			m.HandleMsg(tea.MouseReleaseMsg(tea.Mouse{X: bar.Min.X, Y: bar.Max.Y - 1, Button: tea.MouseLeft}))
+			m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyDown})
+			selection, ok := m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}).(ActionSelectModel)
+			require.True(t, ok)
+			require.Equal(t, "model-01", selection.Model.Model, "dragging does not replace keyboard selection")
+			scr, _, thumb := drawScrollbarDialog(t, m, area)
+			require.Equal(t, bar.Min.Y, thumb.Min.Y, "keyboard navigation resumes selection-follow")
+			require.Contains(t, ansi.Strip(scr.Render()), "Model 01")
+
+			// Clicking the scrollbar breaks any pending double-click on a model.
+			rowPt := paintedTextPoint(t, scr, "Model 01")
+			require.Nil(t, m.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: rowPt.X, Y: rowPt.Y, Button: tea.MouseLeft})))
+			require.Nil(t, m.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: thumb.Min.X, Y: thumb.Min.Y, Button: tea.MouseLeft})))
+			require.Nil(t, m.HandleMsg(tea.MouseReleaseMsg{X: thumb.Min.X, Y: thumb.Min.Y, Button: tea.MouseLeft}))
+			require.Nil(t, m.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: rowPt.X, Y: rowPt.Y, Button: tea.MouseLeft})), "clicking the scrollbar resets double-click state")
+
+			// Blur and resize clear painted list geometry until the next draw.
+			for _, interrupt := range []tea.Msg{tea.BlurMsg{}, tea.WindowSizeMsg{Width: 90, Height: 30}} {
+				drawScrollbarDialog(t, m, area)
+				before := m.list.Offset()
+				m.HandleMsg(interrupt)
+				require.Nil(t, m.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: rowPt.X, Y: rowPt.Y, Button: tea.MouseLeft})))
+				m.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: rowPt.X, Y: rowPt.Y}, DeltaY: 3})
+				require.Equal(t, before, m.list.Offset(), "stale listArea must not accept wheel after %T", interrupt)
+			}
+
+			m.HandleMsg(keyMsg('9'))
+			m.HandleMsg(keyMsg('9'))
+			scr = uv.NewScreenBuffer(area.Max.X, area.Max.Y)
+			m.Draw(scr, area)
+			require.Contains(t, ansi.Strip(scr.Render()), "Model 99")
+			require.NotContains(t, ansi.Strip(scr.Render()), styles.ScrollbarThumb)
+			require.False(t, NewOverlay(m).HandlesHover(), "filtering to one model removes the scrollbar")
+		})
+	}
+}
+
+func newScrollbarArguments(description string) *Arguments {
+	sty := styles.CharmtonePantera()
+	arguments := make([]commands.Argument, 20)
+	for i := range arguments {
+		arguments[i] = commands.Argument{ID: fmt.Sprint(i), Title: fmt.Sprintf("Argument %02d", i)}
+	}
+	return NewArguments(&common.Common{Styles: &sty}, "Arguments", description, arguments, ActionRunCustomCommand{})
+}
+
+func TestArgumentsScrollbar(t *testing.T) {
+	t.Parallel()
+	for _, description := range []string{"", "Some description that wraps across multiple lines in this dialog."} {
+		t.Run(description, func(t *testing.T) {
+			t.Parallel()
+			d := newScrollbarArguments(description)
+			area := image.Rect(5, 3, 85, 33)
+			exerciseDialogScrollbar(t, d, area)
+			_, bar, _ := drawScrollbarDialog(t, d, area)
+			d.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: bar.Min.X, Y: bar.Max.Y - 1, Button: tea.MouseLeft}))
+			d.HandleMsg(tea.MouseReleaseMsg(tea.Mouse{X: bar.Min.X, Y: bar.Max.Y - 1, Button: tea.MouseLeft}))
+			scr := uv.NewScreenBuffer(area.Max.X, area.Max.Y)
+			require.Nil(t, d.Draw(scr, area), "hide the cursor when its field is outside the viewport")
+			d.HandleMsg(keyMsg('x'))
+			d.Draw(scr, area)
+			require.Contains(t, ansi.Strip(scr.Render()), "Argument 00")
+			require.Equal(t, "x", d.inputs[0].Value(), "scrolling does not change the input being edited")
+		})
+	}
+}
+
+func newScrollbarTheme(mode themesMode) *Theme {
+	sty := styles.CharmtonePantera()
+	d := &Theme{com: &common.Common{Styles: &sty}, mode: mode, list: list.NewFilterableList(), input: textinput.New(), help: help.New()}
+	d.input.SetStyles(sty.TextInput)
+	d.input.Focus()
+	d.help.Styles = sty.DialogHelpStyles()
+	d.keyMap.Next = key.NewBinding(key.WithKeys("down"))
+	items := make([]list.FilterableItem, 40)
+	for i := range items {
+		name := fmt.Sprintf("Theme %02d", i)
+		item := &ThemeItem{Versioned: list.NewVersioned(), name: name, label: name, mode: mode, t: &sty}
+		if i == 0 && mode == themesModeRenaming {
+			item.renameInput = textinput.New()
+			item.renameInput.SetVirtualCursor(false)
+			item.renameInput.Prompt = ""
+			item.renameInput.SetStyles(sty.TextInput)
+			item.renameInput.SetValue(name)
+			item.renameInput.Focus()
+		}
+		items[i] = item
+	}
+	d.list.SetItems(items...)
+	d.list.Focus()
+	d.list.SetSelected(0)
+	d.list.ScrollToSelected()
+	return d
+}
+
+func TestThemeScrollbar(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []themesMode{themesModeNormal, themesModeRenaming, themesModeDeleting} {
+		t.Run(fmt.Sprint(mode), func(t *testing.T) {
+			t.Parallel()
+			d := newScrollbarTheme(mode)
+			area := image.Rect(5, 3, 85, 33)
+			exerciseDialogScrollbar(t, d, area)
+			require.Equal(t, "Theme 00", d.selectedThemeItem().name)
+			if mode == themesModeRenaming {
+				_, bar, _ := drawScrollbarDialog(t, d, area)
+				d.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: bar.Min.X, Y: bar.Max.Y - 1, Button: tea.MouseLeft}))
+				d.HandleMsg(tea.MouseReleaseMsg(tea.Mouse{X: bar.Min.X, Y: bar.Max.Y - 1, Button: tea.MouseLeft}))
+				scr := uv.NewScreenBuffer(area.Max.X, area.Max.Y)
+				require.Nil(t, d.Draw(scr, area), "hide the rename cursor when its row is scrolled off-screen")
+				d.HandleMsg(keyMsg('x'))
+				require.NotNil(t, d.Draw(scr, area), "typing restores the rename cursor on the first draw")
+			}
+		})
+	}
+}
+
+func TestCommandsChannelsAndTogglesScrollbar(t *testing.T) {
+	t.Parallel()
+	t.Run("commands", func(t *testing.T) {
+		t.Parallel()
+		c := newPickerTestCommands(t)
+		area := image.Rect(5, 3, 95, 16)
+		exerciseDialogScrollbar(t, c, area)
+	})
+	t.Run("channels", func(t *testing.T) {
+		t.Parallel()
+		states := make(map[string]mcp.ClientInfo, 25)
+		for i := range 25 {
+			name := fmt.Sprintf("chan-%02d", i)
+			states[name] = mcp.ClientInfo{Name: name, State: mcp.StateConnected, Channel: true}
+		}
+		d := newTestChannels(t, states)
+		area := image.Rect(5, 3, 95, 25)
+		exerciseDialogScrollbar(t, d, area)
+	})
+	t.Run("mcp toggles", func(t *testing.T) {
+		t.Parallel()
+		items := make([]MCPToggleItem, 25)
+		for i := range items {
+			items[i] = MCPToggleItem{Name: fmt.Sprintf("server-%02d", i), Status: "connected"}
+		}
+		d := newMCPTogglesForTest(items)
+		area := image.Rect(5, 3, 95, 25)
+		exerciseDialogScrollbar(t, d, area)
+		// Also verify short-terminal fit keeps scrollbar aligned.
+		exerciseDialogScrollbar(t, d, image.Rect(5, 3, 95, 14))
+	})
+	t.Run("skills toggles", func(t *testing.T) {
+		t.Parallel()
+		items := make([]SkillToggleItem, 25)
+		for i := range items {
+			items[i] = SkillToggleItem{Name: fmt.Sprintf("skill-%02d", i)}
+		}
+		d := newSkillsTogglesForTest(items)
+		area := image.Rect(5, 3, 95, 25)
+		exerciseDialogScrollbar(t, d, area)
+	})
+}

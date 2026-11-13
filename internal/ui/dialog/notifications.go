@@ -38,6 +38,8 @@ var AllNotificationStyles = []NotificationStyle{
 
 // Notifications represents a dialog for selecting notification style.
 type Notifications struct {
+	scrollbar
+	mouse listMouse
 	com   *common.Common
 	help  help.Model
 	list  *list.FilterableList
@@ -57,6 +59,7 @@ type NotificationItem struct {
 	pickerRow
 	style     NotificationStyle
 	isCurrent bool
+	hasActive bool
 	t         *styles.Styles
 }
 
@@ -106,8 +109,21 @@ func (n *Notifications) ID() string {
 	return NotificationsID
 }
 
+// HandlesHover requests pointer movement even for short lists.
+func (n *Notifications) HandlesHover() bool { return true }
+
 // HandleMsg implements [Dialog].
 func (n *Notifications) HandleMsg(msg tea.Msg) Action {
+	if offset, scroll, handled := n.handleMsg(msg); handled {
+		n.mouse.track(msg)
+		if scroll {
+			n.list.ScrollBy(offset - n.list.Offset())
+		}
+		return nil
+	}
+	if n.mouse.handle(msg, n.list.List) {
+		return n.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
+	}
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
 		switch {
@@ -154,6 +170,11 @@ func (n *Notifications) HandleMsg(msg tea.Msg) Action {
 
 			return ActionCmd{cmd}
 		}
+	case common.CoalescedWheelMsg:
+		if n.wheelOver(msg) {
+			n.list.ScrollBy(int(msg.DeltaY))
+			n.scrolled = true
+		}
 	}
 	return nil
 }
@@ -174,7 +195,8 @@ func (n *Notifications) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	f.addInput()
 
 	var descView string
-	bodyHeight := f.height - f.ChromeHeight() - t.Dialog.List.GetVerticalFrameSize()
+	listFrame := t.Dialog.List.GetVerticalFrameSize()
+	bodyHeight := f.height - f.ChromeHeight() - listFrame
 	if descHeight > 0 {
 		// The list keeps at least one row: on a short screen the
 		// description is cut to the rows left, ending in an ellipsis,
@@ -189,22 +211,26 @@ func (n *Notifications) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 	}
 	// Size the list to its options so no blank rows pile up before the help line.
-	n.list.SetSize(f.innerWidth, min(max(0, bodyHeight), len(n.list.Items())))
-
-	visibleCount := len(n.list.FilteredItems())
-	if n.list.Height() >= visibleCount {
-		n.list.ScrollToTop()
-	} else {
-		n.list.ScrollToSelected()
-	}
-	if n.list.Height() > 0 {
-		f.AddPart(t.Dialog.List.Height(n.list.Height()).Render(n.list.Render()))
+	if rows := min(max(0, bodyHeight), len(n.list.Items())); rows > 0 {
+		previousWidth, previousHeight := n.list.Width(), n.list.Height()
+		f.scrollbar = &n.scrollbar
+		f.addListIn(rows+listFrame, n.list, false, "", func(int) {
+			if n.list.Height() >= n.list.Len() {
+				n.list.ScrollToTop()
+			} else if !n.scrolled && (previousWidth != n.list.Width() || previousHeight != n.list.Height()) {
+				n.list.ScrollToSelected()
+			}
+		})
 	}
 	f.AddPart(descView)
 	view := f.Render()
+	n.mouse.place(f, area, view, n.list.List)
+	n.content = n.mouse.bounds
+	f.placeScrollbar(area, view)
 
 	cur := n.Cursor()
 	DrawCenterCursor(scr, area, view, cur)
+	n.mouse.paint(scr, n.com.Styles, n.list.List)
 	return cur
 }
 
@@ -274,6 +300,7 @@ func (n *Notifications) setItems() {
 			pickerRow: newPickerRow(),
 			style:     style,
 			isCurrent: style.ID == currentStyle,
+			hasActive: currentStyle != "",
 			t:         n.com.Styles,
 		}
 		if style.ID == currentStyle {
@@ -303,5 +330,5 @@ func (n *NotificationItem) Render(width int) string {
 	if n.isCurrent {
 		info = "current"
 	}
-	return n.render(defaultListItemStyles(n.t), n.style.Title, info, width)
+	return n.render(modalItemStyles(n.t, n.isCurrent, n.hasActive), n.style.Title, info, width)
 }

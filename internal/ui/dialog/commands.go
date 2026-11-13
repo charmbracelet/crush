@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"image"
 	"os"
 	"strings"
 
@@ -9,6 +10,7 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -46,6 +48,7 @@ type dockerMCPAvailabilityCheckedMsg struct {
 
 type Commands struct {
 	scrollbar
+	mouse  listMouse
 	com    *common.Common
 	keyMap struct {
 		Select,
@@ -74,6 +77,8 @@ type Commands struct {
 	list  *list.FilterableList
 
 	windowWidth int
+	infoWidth   int
+	infoValid   bool
 
 	customCommands []commands.CustomCommand
 	mcpPrompts     []commands.MCPPrompt
@@ -158,11 +163,36 @@ func (c *Commands) ID() string {
 	return CommandsID
 }
 
+// HandlesHover requests pointer movement even for short lists.
+func (c *Commands) HandlesHover() bool { return true }
+
 // HandleMsg implements [Dialog].
 func (c *Commands) HandleMsg(msg tea.Msg) Action {
 	if offset, scroll, handled := c.handleMsg(msg); handled {
+		c.mouse.track(msg)
 		if scroll {
 			c.list.ScrollBy(offset - c.list.Offset())
+		}
+		return nil
+	}
+	if c.mouse.handle(msg, c.list.List) {
+		return c.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
+	}
+	if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft && image.Pt(click.X, click.Y).In(c.mouse.radios) {
+		x := c.mouse.radios.Min.X
+		for _, typ := range []CommandType{SystemCommands, UserCommands, MCPPrompts} {
+			if typ == UserCommands && len(c.customCommands) == 0 || typ == MCPPrompts && len(c.mcpPrompts) == 0 {
+				continue
+			}
+			t := c.com.Styles
+			width := lipgloss.Width(t.Radio.On.Padding(0, 1).Render() + t.Radio.Label.Render(typ.String()))
+			if click.X >= x && click.X < x+width {
+				if typ != c.selected {
+					c.setCommandItems(typ)
+				}
+				return nil
+			}
+			x += width + 1
 		}
 		return nil
 	}
@@ -226,10 +256,16 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
 			value := c.input.Value()
 			if value != prevValue {
 				c.list.SetFilter(value)
+				c.infoValid = false
 				c.list.ScrollToTop()
 				c.list.SetSelected(0)
 			}
 			return ActionCmd{cmd}
+		}
+	case common.CoalescedWheelMsg:
+		if c.wheelOver(msg) {
+			c.list.ScrollBy(int(msg.DeltaY))
+			c.scrolled = true
 		}
 	}
 	return nil
@@ -298,14 +334,22 @@ func (c *Commands) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 	f.addInput()
 	f.scrollbar = &c.scrollbar
-	f.addList(c.list, len(c.list.FilteredItems()) == 0, emptyNoMatches, func(listWidth int) {
-		applyInfoColumnVisibility(c.list.FilteredItems(), listWidth, commandInfoMaxPercent)
+	// Pointer movement only repaints the current viewport, without
+	// filtering, so measure the hints only when the rows or width change.
+	f.addList(c.list, c.list.Len() == 0, emptyNoMatches, func(listWidth int) {
+		if !c.infoValid || c.infoWidth != listWidth {
+			applyInfoColumnVisibility(c.list.FilteredItems(), listWidth, commandInfoMaxPercent)
+			c.infoWidth, c.infoValid = listWidth, true
+		}
 	})
 	view := f.Render()
+	c.mouse.place(f, area, view, c.list.List)
+	c.content = c.mouse.bounds
 	f.placeScrollbar(area, view)
 
 	cur := c.Cursor()
 	DrawCenterCursor(scr, area, view, cur)
+	c.mouse.paint(scr, c.com.Styles, c.list.List)
 	return cur
 }
 
@@ -383,6 +427,7 @@ func (c *Commands) previousCommandType() CommandType {
 // setCommandItems sets the command items based on the specified command type.
 func (c *Commands) setCommandItems(commandType CommandType) {
 	c.selected = commandType
+	c.infoValid = false
 
 	commandItems := []list.FilterableItem{}
 	switch c.selected {

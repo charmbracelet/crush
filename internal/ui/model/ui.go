@@ -1521,6 +1521,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.activeInline != nil {
 			if selectable, ok := m.activeInline.(dialog.MouseSelectableEditor); ok &&
 				selectable.HandleMouseDown(msg.X, msg.Y) {
+				if cmd := m.handleClickFocus(msg); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
 				return m, tea.Batch(cmds...)
 			}
 			if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
@@ -1708,6 +1711,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// mouse is over the editor area, so scrolling over the chat
 		// still scrolls the chat.
 		if m.activeInline != nil && image.Pt(msg.Mouse.X, msg.Mouse.Y).In(m.layout.editor) {
+			if form, ok := m.activeInline.(*dialog.QuestionForm); ok {
+				form.HandleWheelAt(msg.Mouse.X, msg.Mouse.Y, msg.DeltaX, msg.DeltaY)
+				return m, tea.Batch(cmds...)
+			}
 			if we, ok := m.activeInline.(common.WheelScrollable); ok {
 				we.HandleWheel(msg.DeltaX, msg.DeltaY)
 				return m, tea.Batch(cmds...)

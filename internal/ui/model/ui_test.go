@@ -1270,8 +1270,8 @@ func TestGenerateLayout_InlineEditorLeavesChatRows(t *testing.T) {
 func TestGenerateLayout_InlineEditorThatFitsKeepsItsHeight(t *testing.T) {
 	t.Parallel()
 
-	choices := make([]question.Choice, 0, 4)
-	for i := range 4 {
+	choices := make([]question.Choice, 0, 3)
+	for i := range 3 {
 		id := strconv.Itoa(i)
 		choices = append(choices, question.Choice{ID: "c" + id, Label: "Option " + id, Description: "About option " + id})
 	}
@@ -1469,12 +1469,17 @@ func TestPointerLeavesChatUnderDetailsOverlay(t *testing.T) {
 	require.Equal(t, before, drawForm(), "the wheel leaves the form beneath the overlay")
 
 	// Short details stop above their layout area, and the rows below them
-	// stay visible and take input.
-	below := image.Pt(covered.Min.X, u.detailsDrawn.Max.Y)
-	require.True(t, below.In(u.layout.sessionDetails), "the details must stop short of their area")
-	require.True(t, below.In(u.layout.editor), "the editor must show below the details")
-	u.Update(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: below.X, Y: below.Y}, DeltaY: 6})
-	require.NotEqual(t, before, drawForm(), "the wheel reaches the form below the details")
+	// stay visible and take input: there, the form's actions.
+	f.HandlePaste(tea.PasteMsg{Content: "An answer"})
+	before = drawForm()
+	y := u.detailsDrawn.Max.Y
+	require.True(t, image.Pt(covered.Min.X, y).In(u.layout.sessionDetails), "the details must stop short of their area")
+	require.True(t, image.Pt(covered.Min.X, y).In(u.layout.editor), "the editor must show below the details")
+	row := ansi.Strip(strings.Split(before, "\n")[y])
+	x := strings.Index(row, "Submit")
+	require.GreaterOrEqual(t, x, 0, "the actions must show below the details")
+	u.Update(tea.MouseMotionMsg{X: x, Y: y})
+	require.NotEqual(t, before, drawForm(), "the pointer reaches the form below the details")
 }
 
 func TestSelectionEdgeScrollsFromConversationRows(t *testing.T) {

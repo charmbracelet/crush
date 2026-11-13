@@ -22,8 +22,8 @@ type FreeText struct {
 	focused bool
 
 	editor       textarea.Model
-	scrollOffset int  // lines scrolled past the top of the textarea viewport
-	wheelActive  bool // wheel-scroll mode: skip cursor-follow until next key press
+	selection    questionSelection
+	scrollOffset int // lines scrolled past the top of the textarea viewport
 	keyEnter     key.Binding
 	keyNewline   key.Binding
 	keyClose     key.Binding
@@ -67,7 +67,6 @@ func NewFreeText(sty *styles.Styles, req question.Question) *FreeText {
 // than leaving the box.
 func (d *FreeText) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd) {
 	d.handleMsg(msg)
-	d.wheelActive = false
 	switch {
 	case key.Matches(msg, d.keyClose):
 		return false, false, nil
@@ -180,6 +179,7 @@ func (d *FreeText) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		// Grow the textarea to fill the form height, bounded by the
 		// min and max editor heights.
 		headerLines := len(lines)
+		d.selection.origin = image.Pt(area.Min.X+prefixWidth, area.Min.Y+headerLines)
 		fill := viewport - headerLines - 1 // -1 for trailing padding
 		available := min(freeTextMaxEditorHeight, max(freeTextMinEditorHeight, fill))
 		d.editor.SetHeight(available)
@@ -212,7 +212,7 @@ func (d *FreeText) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// user is wheel-scrolling.
 	maxScroll := max(0, len(lines)-viewport)
 	d.scrollOffset = min(max(0, d.scrollOffset), maxScroll)
-	if !d.wheelActive && !d.scrolled && cursorRow >= 0 {
+	if !d.scrolled && cursorRow >= 0 {
 		if cursorRow < d.scrollOffset {
 			d.scrollOffset = cursorRow
 		} else if cursorRow >= d.scrollOffset+viewport {
@@ -220,6 +220,8 @@ func (d *FreeText) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 		d.scrollOffset = min(max(0, d.scrollOffset), maxScroll)
 	}
+	d.selection.origin.Y -= d.scrollOffset
+	d.selection.place(d.selection.origin, d.editor.Width(), d.editor.Height(), image.Rect(area.Min.X, area.Min.Y, area.Min.X+contentWidth, area.Max.Y))
 
 	// Blit the visible window and place the cursor. The cursor is
 	// returned relative to the area's top-left, matching the
@@ -249,11 +251,37 @@ func (d *FreeText) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 // HandleScrollbar moves the viewport without changing the answer or focus.
 func (d *FreeText) HandleScrollbar(msg tea.Msg) bool {
+	switch msg.(type) {
+	case tea.BlurMsg, tea.WindowSizeMsg:
+		d.selection.cancel(&d.editor)
+	}
 	offset, scroll, handled := d.handleMsg(msg)
 	if scroll {
 		d.scrollOffset = offset
 	}
+	if handled {
+		d.selection.cancel(&d.editor)
+	}
 	return handled
+}
+
+// HandleMouseDown positions the cursor and starts text selection.
+func (d *FreeText) HandleMouseDown(x, y int) bool {
+	if !d.selection.begin(&d.editor, x, y) {
+		return false
+	}
+	d.scrolled = false
+	return true
+}
+
+// HandleMouseDrag extends the selection in the answer textarea.
+func (d *FreeText) HandleMouseDrag(x, y int) bool {
+	return d.selection.drag(&d.editor, x, y)
+}
+
+// HandleMouseRelease retains the selection for copy or replacement.
+func (d *FreeText) HandleMouseRelease(x, y int) (bool, tea.Cmd) {
+	return d.selection.release(&d.editor, x, y), nil
 }
 
 // HeightChanged reports whether the textarea height changed.
@@ -265,6 +293,7 @@ func (d *FreeText) SetFocused(focused bool) {
 	if focused {
 		d.editor.Focus()
 	} else {
+		d.selection.cancel(&d.editor)
 		d.editor.Blur()
 	}
 }
@@ -278,15 +307,15 @@ func (d *FreeText) HandleMouseClick(x, y int) (bool, bool) { return false, false
 // HandleWheel scrolls the textarea viewport.
 func (d *FreeText) HandleWheel(deltaX, deltaY float64) {
 	if deltaY != 0 {
+		d.selection.cancel(&d.editor)
 		d.scrollOffset += int(deltaY)
-		d.wheelActive = true
+		d.scrolled = true
 	}
 }
 
 // HandlePaste forwards paste events to the editor textarea.
 func (d *FreeText) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 	d.handleMsg(msg)
-	d.wheelActive = false
 	var cmd tea.Cmd
 	d.editor, cmd = d.editor.Update(msg)
 	return cmd

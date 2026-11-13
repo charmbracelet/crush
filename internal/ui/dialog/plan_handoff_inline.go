@@ -33,9 +33,7 @@ type PlanHandoffInline struct {
 	selectedChoice  int
 	editing         bool
 	focused         bool
-	compositor      *lipgloss.Compositor
-	hoverX          int
-	hoverY          int
+	buttons         buttonPointer
 	editor          textarea.Model
 	editorTextArea  image.Rectangle
 	editorScroll    int             // feedback rows scrolled above editorTextArea
@@ -136,6 +134,7 @@ func NewPlanHandoffInline(com *common.Common) *PlanHandoffInline {
 // made a choice. Returns a tea.Cmd to perform the mode switch when the
 // user confirms.
 func (p *PlanHandoffInline) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
+	p.buttons.track(msg)
 	if p.editing {
 		p.clearSelection()
 		switch {
@@ -238,10 +237,6 @@ func (p *PlanHandoffInline) choiceLayout(width int) planHandoffChoiceLayout {
 		ansi.Wrap(planHandoffQuestion, max(1, width-planHandoffIndent-iconWidth), ""),
 	)
 
-	hoveredBtn := -1
-	if p.focused {
-		hoveredBtn = p.hitButton(p.hoverX, p.hoverY)
-	}
 	// When the chat has focus the handoff keeps its focused layout but
 	// every button renders inactive: lighter than the blurred style so
 	// the choices stay legible outside the pane.
@@ -254,7 +249,6 @@ func (p *PlanHandoffInline) choiceLayout(width int) planHandoffChoiceLayout {
 		{
 			Text:           "Start coding",
 			Selected:       selectedChoice == choiceStartCoding,
-			Hovered:        hoveredBtn == choiceStartCoding,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 6,
@@ -262,7 +256,6 @@ func (p *PlanHandoffInline) choiceLayout(width int) planHandoffChoiceLayout {
 		{
 			Text:           "Code with YOLO",
 			Selected:       selectedChoice == choiceCodeYOLO,
-			Hovered:        hoveredBtn == choiceCodeYOLO,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 10,
@@ -270,7 +263,6 @@ func (p *PlanHandoffInline) choiceLayout(width int) planHandoffChoiceLayout {
 		{
 			Text:           "Revise plan",
 			Selected:       selectedChoice == choiceRevisePlan,
-			Hovered:        hoveredBtn == choiceRevisePlan,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 10,
@@ -295,7 +287,7 @@ func (p *PlanHandoffInline) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if p.editing {
 		return p.drawEditor(scr, area)
 	}
-	p.compositor = nil
+	p.buttons.hits = nil
 	p.buttonsArea = image.Rectangle{}
 	if area.Dy() <= 0 || area.Dx() <= 0 {
 		return nil
@@ -326,11 +318,14 @@ func (p *PlanHandoffInline) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if buttonRows < len(buttons) && layout.spacing == "\n" {
 		first = min(max(0, p.selectedChoice-buttonRows+1), len(buttons)-buttonRows)
 	}
-	p.compositor = common.ButtonHitCompositor(p.com.Styles, layout.buttons, layout.spacing, blockX, y-first)
+	p.buttons.hits = common.ButtonHitCompositor(p.com.Styles, layout.buttons, layout.spacing, blockX, y-first)
 	p.buttonsArea = image.Rect(blockX, y, area.Max.X, y+buttonRows)
 	for _, ln := range buttons[first : first+buttonRows] {
 		drawStyledText(scr, image.Rect(blockX, y, area.Max.X, y+1), ln)
 		y++
+	}
+	if p.focused {
+		p.buttons.paint(scr, p.com.Styles, layout.buttons, p.buttonsArea)
 	}
 	return nil
 }
@@ -340,7 +335,7 @@ func (p *PlanHandoffInline) hitButton(x, y int) int {
 	if !image.Pt(x, y).In(p.buttonsArea) {
 		return -1
 	}
-	return common.HitButtonIndex(p.compositor, x, y)
+	return p.buttons.buttonAt(x, y)
 }
 
 // drawEditor draws the feedback prompt and textarea, fitted to area.
@@ -443,6 +438,9 @@ func (p *PlanHandoffInline) SetFocused(focused bool) {
 		p.editor.Blur()
 		p.clearSelection()
 	}
+	if !focused {
+		p.buttons.track(tea.BlurMsg{})
+	}
 }
 
 // ShortHelp returns key bindings for the status bar.
@@ -454,7 +452,7 @@ func (p *PlanHandoffInline) ShortHelp() []key.Binding {
 }
 
 // SetHover implements MouseClickableEditor.
-func (p *PlanHandoffInline) SetHover(x, y int) { p.hoverX = x; p.hoverY = y }
+func (p *PlanHandoffInline) SetHover(x, y int) { p.buttons.hover(x, y) }
 
 // HandleMouseClick implements MouseClickableEditor. Clicking "Start coding"
 // stores the confirm cmd via PendingCmd; clicking "Revise plan" opens the
@@ -626,6 +624,7 @@ func runeIndexAtCell(runes []rune, cell int) int {
 
 // HandlePaste forwards paste events to the feedback editor.
 func (p *PlanHandoffInline) HandlePaste(msg tea.PasteMsg) tea.Cmd {
+	p.buttons.track(msg)
 	if !p.editing {
 		return nil
 	}

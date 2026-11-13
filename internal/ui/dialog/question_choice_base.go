@@ -57,10 +57,11 @@ type choiceList struct {
 	// Cached layout for wheel-scroll bounds checking.
 	lastLines    []contentLine // last rendered lines from drawContent
 	lastViewport int           // last viewport height from drawContent
-	fillInTop    int           // first fill-in row index, or -1
-	fillInBottom int           // last fill-in row index, or -1
-	headerRows   int           // rows of the question header in the last build
-	regionSkip   int           // rows before the scroll region (header and its spacer)
+	contentArea  image.Rectangle
+	fillInTop    int // first fill-in row index, or -1
+	fillInBottom int // last fill-in row index, or -1
+	headerRows   int // rows of the question header in the last build
+	regionSkip   int // rows before the scroll region (header and its spacer)
 
 	keyUp    key.Binding
 	keyDown  key.Binding
@@ -273,6 +274,7 @@ type contentLine struct {
 	text       string
 	fillInRow  bool
 	noteRow    bool
+	noteKey    string
 	cursorItem bool // belongs to the currently selected item
 	choiceIdx  int  // zero-based choice index, or -1 if not a choice row
 }
@@ -400,6 +402,7 @@ func (c *choiceList) buildLines(innerWidth int, fillInPrefix string, itemFn choi
 	}
 	linesBeforeFillIn := len(lines)
 	c.drawFillIn(&lines, innerWidth, fillBar, fillInPrefix, c.isFillIn(), false)
+	c.drawNote(&lines, innerWidth, fillBar, question.QuestionNoteKey, c.isFillIn())
 
 	// Record fill-in row range for wheel-scroll bounds checking.
 	c.fillInTop = -1
@@ -450,12 +453,24 @@ func (c *choiceList) heightChanged() bool {
 
 func (c *choiceList) setFocused(focused bool) {
 	c.focused = focused
+	if !focused {
+		c.cancelSelection()
+		c.closeNote()
+		c.fillIn.Blur()
+		c.mouseActive = false
+		c.hoveredChoice = -1
+	} else if c.isFillIn() && c.activeNoteKey == "" {
+		c.fillIn.Focus()
+	}
 }
 
 // HandleScrollbar scrolls without changing the selected answer or editor focus.
 func (c *choiceList) HandleScrollbar(msg tea.Msg) bool {
 	switch msg.(type) {
 	case tea.BlurMsg, tea.WindowSizeMsg:
+		c.cancelSelection()
+		c.choiceCompositor = nil
+		c.contentArea = image.Rectangle{}
 		c.mouseActive = false
 		c.hoveredChoice = -1
 		c.hoverX, c.hoverY = -1, -1
@@ -463,8 +478,11 @@ func (c *choiceList) HandleScrollbar(msg tea.Msg) bool {
 	offset, scroll, handled := c.handleMsg(msg)
 	if scroll {
 		c.scrollOffset = offset
+		c.choiceCompositor = nil
+		c.contentArea = image.Rectangle{}
 	}
 	if handled {
+		c.cancelSelection()
 		c.mouseActive = false
 		c.hoveredChoice = -1
 	}
@@ -479,6 +497,9 @@ func (c *choiceList) HandleScrollbar(msg tea.Msg) bool {
 // nav ignores hover while editing, and the committed selection is
 // not re-styled).
 func (c *choiceList) setHover(x, y int) {
+	if x == c.hoverX && y == c.hoverY {
+		return
+	}
 	c.hoverX = x
 	c.hoverY = y
 	c.mouseActive = true
@@ -550,7 +571,23 @@ func (c *choiceList) drawContent(scr uv.Screen, area uv.Rectangle, fillInPrefix 
 	c.regionSkip = skip
 	c.lastLines = region
 	c.lastViewport = regionViewport
+	c.contentArea = image.Rect(regionArea.Min.X, regionArea.Min.Y, regionArea.Min.X+contentWidth, regionArea.Max.Y)
 	c.clampScroll(region, regionViewport)
+	c.fillSelection.area = image.Rectangle{}
+	c.noteSelection.area = image.Rectangle{}
+	for i, line := range region {
+		y := regionArea.Min.Y + i - c.scrollOffset
+		if skip+i == c.fillInTop {
+			height := 1
+			if c.fillIn.Focused() {
+				height = c.fillIn.Height()
+			}
+			c.fillSelection.place(image.Pt(area.Min.X+4, y), c.fillIn.Width(), height, c.contentArea)
+		}
+		if line.noteRow {
+			c.noteSelection.place(image.Pt(area.Min.X+4, y), c.noteEditor.Width(), c.noteEditor.Height(), regionArea)
+		}
+	}
 
 	for row := range min(pinned, viewport) {
 		if ln := lines[row]; ln.text != "" {
@@ -574,13 +611,13 @@ func (c *choiceList) drawContent(scr uv.Screen, area uv.Rectangle, fillInPrefix 
 		}
 		if ln.fillInRow {
 			fillPrefix := c.Styles.Editor.QuestionBody.Render("> ")
-			if tc := c.fillInCursor(screenRow, area.Min.X, lipgloss.Width(fillPrefix)); tc != nil {
+			if tc := c.fillInCursor(screenRow, lipgloss.Width(fillPrefix)); tc != nil {
 				cur = tc
 			}
 		}
 		if ln.noteRow {
 			const notePrefix = "> "
-			if tc := c.noteCursor(screenRow, area.Min.X, lipgloss.Width(notePrefix)); tc != nil {
+			if tc := c.noteCursor(screenRow, lipgloss.Width(notePrefix)); tc != nil {
 				cur = tc
 			}
 		}
@@ -664,9 +701,45 @@ func (c *choiceList) HandleWheel(deltaX, deltaY float64) {
 	if deltaY == 0 {
 		return
 	}
+	c.cancelSelection()
+	c.mouseActive = false
+	c.hoveredChoice = -1
+	c.choiceCompositor = nil
+	c.contentArea = image.Rectangle{}
 	c.scrollOffset += int(deltaY)
 	c.wheelActive = true
 	c.clampToBounds(c.lastLines, c.lastViewport)
+}
+
+// HandleMouseDown focuses the fill-in without selecting a different answer.
+func (c *choiceList) HandleMouseDown(x, y int) bool {
+	if image.Pt(x, y).In(c.contentArea) {
+		row := y - c.contentArea.Min.Y + c.scrollOffset
+		if row >= 0 && row < len(c.lastLines) {
+			noteKey := c.lastLines[row].noteKey
+			if noteKey != "" && noteKey != c.activeNoteKey {
+				for i, choice := range c.Request.Choices {
+					if choice.ID == noteKey {
+						c.cursorIdx = i
+					}
+				}
+				if noteKey == question.QuestionNoteKey {
+					c.cursorIdx = len(c.Request.Choices)
+				}
+				c.mouseActive = false
+				c.openNote(noteKey)
+				return true
+			}
+		}
+	}
+	if image.Pt(x, y).In(c.fillSelection.area) {
+		c.closeNote()
+		c.cursorIdx = len(c.Request.Choices)
+		c.mouseActive = false
+		c.wheelActive = false
+		c.scrolled = false
+	}
+	return c.questionEditor.HandleMouseDown(x, y)
 }
 
 // clampToBounds enforces scroll bounds [0, max] and keeps the

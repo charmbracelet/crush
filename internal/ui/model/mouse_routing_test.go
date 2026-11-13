@@ -98,6 +98,24 @@ func TestClickingInlineChoiceFocusesEditor(t *testing.T) {
 	require.Equal(t, uiFocusEditor, u.focus)
 }
 
+// An unfocused question form starts a text selection on press, so the
+// press must move focus too.
+func TestSelectingInlineTextFocusesEditor(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	f := dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+		ID: "answer", Type: question.TypeFreeText, Text: "Answer",
+	}}})
+	u.activeInline = f
+	u.focusActiveInline(uiFocusEditor)
+	u.updateLayoutAndSize()
+	f.HandlePaste(tea.PasteMsg{Content: "copy me"})
+	u.focusActiveInline(uiFocusMain)
+	at := findPainted(t, u.View().Content, "copy me")
+	u.Update(tea.MouseClickMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
+	require.Equal(t, uiFocusEditor, u.focus)
+}
+
 func TestDialogOpenedByUpdateEndsConversationDrag(t *testing.T) {
 	t.Parallel()
 	u := newFrameTestUI(t)

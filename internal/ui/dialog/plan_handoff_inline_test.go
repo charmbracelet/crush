@@ -399,7 +399,7 @@ func planHandoffButtonPoint(t *testing.T, p *PlanHandoffInline, index int) (int,
 	t.Helper()
 	for y := range 10 {
 		for x := range 80 {
-			if common.HitButtonIndex(p.compositor, x, y) == index {
+			if p.buttons.buttonAt(x, y) == index {
 				return x, y
 			}
 		}

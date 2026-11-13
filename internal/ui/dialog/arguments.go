@@ -187,18 +187,16 @@ func (a *Arguments) keepInputVisible(height int) {
 	}
 }
 
-// findVisibleFieldByOffset returns the field index closest to the given viewport offset.
+// findVisibleFieldByOffset returns the first field wholly inside the
+// viewport, or the last one when fromTop is false, so that focusing it never
+// scrolls the viewport back.
 func (a *Arguments) findVisibleFieldByOffset(fromTop bool) int {
 	offset := a.viewport.YOffset()
+	fieldIndex := (offset + argumentsFieldHeight - 1) / argumentsFieldHeight
 	if !fromTop {
-		offset += a.viewport.Height() - 1
+		fieldIndex = (offset+a.viewport.Height())/argumentsFieldHeight - 1
 	}
-
-	fieldIndex := offset / argumentsFieldHeight
-	if fieldIndex >= len(a.inputs) {
-		return len(a.inputs) - 1
-	}
-	return fieldIndex
+	return min(max(fieldIndex, 0), len(a.inputs)-1)
 }
 
 // HandleMsg implements Dialog.
@@ -250,7 +248,7 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 			return ActionCmd{Cmd: cmd}
 		}
 	case common.CoalescedWheelMsg:
-		a.viewport, _ = a.viewport.Update(tea.MouseWheelMsg(msg.Mouse))
+		a.viewport.SetYOffset(a.viewport.YOffset() + int(msg.DeltaY))
 		// If focused field scrolled out of view, focus the visible field
 		if !a.isFieldVisible(a.focused) {
 			a.focusInput(a.findVisibleFieldByOffset(msg.DeltaY > 0))

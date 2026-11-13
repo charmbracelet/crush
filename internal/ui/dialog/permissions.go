@@ -299,16 +299,13 @@ func (p *Permissions) HandleMsg(msg tea.Msg) Action {
 			}
 		}
 	case common.CoalescedWheelMsg:
+		p.viewport.SetYOffset(p.viewport.YOffset() + int(msg.DeltaY))
 		if p.hasDiffView() {
 			if msg.DeltaX < 0 {
 				p.scrollLeft()
 			} else if msg.DeltaX > 0 {
 				p.scrollRight()
-			} else {
-				p.viewport, _ = p.viewport.Update(tea.MouseWheelMsg(msg.Mouse))
 			}
-		} else {
-			p.viewport, _ = p.viewport.Update(tea.MouseWheelMsg(msg.Mouse))
 		}
 	default:
 		// Pass unhandled keys to viewport for non-diff content scrolling.

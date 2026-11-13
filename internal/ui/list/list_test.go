@@ -357,6 +357,40 @@ func TestVersioned_BumpMonotonic(t *testing.T) {
 	require.Equal(t, uint64(3), v.Version())
 }
 
+// TestItemsVersionFollowsItemsAndBumps covers what frame caches rely on:
+// the list version changes, and never repeats, whenever the item set
+// changes or any item in it bumps, wherever that item sits.
+func TestItemsVersionFollowsItemsAndBumps(t *testing.T) {
+	t.Parallel()
+
+	a, b, c := newTrackedItem("a", "A"), newTrackedItem("b", "B"), newTrackedItem("c", "C")
+	l := NewList(a, b)
+	seen := map[uint64]bool{l.ItemsVersion(): true}
+	changes := func(what string, change func()) {
+		t.Helper()
+		change()
+		require.False(t, seen[l.ItemsVersion()], "%s must give a version not seen before", what)
+		seen[l.ItemsVersion()] = true
+	}
+	changes("a bump of the last item", b.Bump)
+	changes("a bump of the first item", a.Bump)
+	changes("appending", func() { l.AppendItems(c) })
+	changes("a bump of an appended item", c.Bump)
+	changes("prepending", func() { l.PrependItems(newTrackedItem("p", "P")) })
+	changes("removing", func() { l.RemoveItem(0) })
+	changes("setting items", func() { l.SetItems(b, c) })
+	changes("a bump after setting items", c.Bump)
+
+	kept := l.ItemsVersion()
+	a.Bump()
+	require.Equal(t, kept, l.ItemsVersion(), "an item the list dropped no longer changes it")
+
+	other := NewList(b)
+	before := other.ItemsVersion()
+	b.Bump()
+	require.NotEqual(t, before, other.ItemsVersion(), "an item reports to the list that took it last")
+}
+
 // multiLineItem is a test helper whose Render returns a fixed
 // multi-line body. Each line is uniquely identifiable (id:N) so a
 // test can reconstruct the expected visible window by index. F7's

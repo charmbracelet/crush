@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
@@ -23,6 +24,13 @@ func findPainted(t testing.TB, frame, text string) image.Point {
 	}
 	t.Fatalf("%q is not painted", text)
 	return image.Point{}
+}
+
+// screenOf returns the cells of the next frame, so tests can read styles.
+func screenOf(u *UI) uv.ScreenBuffer {
+	scr := uv.NewScreenBuffer(u.width, u.height)
+	uv.NewStyledString(u.View().Content).Draw(scr, scr.Bounds())
+	return scr
 }
 
 func TestOnlyLeftClicksAct(t *testing.T) {
@@ -49,6 +57,10 @@ func TestOnlyLeftClicksAct(t *testing.T) {
 		{"chat text", chatAt(image.Pt(5, 4)), true},
 		{"left of the chat", chatAt(image.Pt(2, 4)), false},
 		{"right of the chat", chatAt(image.Pt(43, 4)), false},
+		{"chat scrollbar", func(t *testing.T) (*UI, image.Point, func() bool) {
+			u := newScrollbarTestUI(t)
+			return u, image.Pt(42, 9), func() bool { return u.chat.Offset() != 0 }
+		}, true},
 		{"inline answer", func(t *testing.T) (*UI, image.Point, func() bool) {
 			u := newFrameTestUI(t)
 			f := dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{

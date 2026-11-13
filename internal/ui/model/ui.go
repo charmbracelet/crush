@@ -562,10 +562,11 @@ type UI struct {
 	hoverY         int
 
 	// subAgentsRunning is how many subagents were still working as of the
-	// last update. Counting them walks the whole transcript, and the header
-	// needs the number on every frame, so it is counted once per update
-	// rather than once per frame.
+	// last update. Counting them walks the whole transcript, so it is
+	// counted again only when a message changed, as of subAgentsVersion,
+	// rather than on every update and frame.
 	subAgentsRunning int
+	subAgentsVersion uint64
 
 	// animClock drives every spinner, in the transcript and the chrome.
 	animClock animClock
@@ -1090,6 +1091,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.BlurMsg:
 		m.notifyWindowFocused = false
+		m.chat.clearScrollbarInteraction()
 	case dialog.CollapseInlineMsg:
 		m.focusActiveInline(uiFocusMain)
 	case pubsub.Event[notify.Notification]:
@@ -1489,6 +1491,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.completionsOpen && !image.Pt(msg.X, msg.Y).In(m.textareaArea()) {
 			m.closeCompletions()
 		}
+		if m.handleChatScrollbar(msg) {
+			break
+		}
 
 		// Route clicks to inline editors that support mouse interaction.
 		if m.activeInline != nil {
@@ -1559,6 +1564,16 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseMotionMsg:
+		if m.handleChatScrollbar(msg) {
+			m.markScrollOnly()
+			break
+		}
+		if m.state == uiChat && msg.Button == tea.MouseNone && m.activeInline == nil && !m.textareaMouseSelecting && !m.chat.mouseDown {
+			// Ordinary hover must not discard cached conversation frames.
+			m.markScrollOnly()
+			break
+		}
+
 		// Track hover position for inline editors.
 		if m.activeInline != nil {
 			if selectable, ok := m.activeInline.(dialog.MouseSelectableEditor); ok &&
@@ -1618,6 +1633,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseReleaseMsg:
+		if m.handleChatScrollbar(msg) {
+			break
+		}
+
 		if m.activeInline != nil {
 			if selectable, ok := m.activeInline.(dialog.MouseSelectableEditor); ok {
 				if handled, cmd := selectable.HandleMouseRelease(msg.X, msg.Y); handled {
@@ -1943,10 +1962,23 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// scroll, session load); make sure the clock is running. This is the
 	// sole place the clock is armed so a tick never sits inside a caller's
 	// tea.Sequence.
-	m.subAgentsRunning = m.runningSubAgents()
+	if version := m.chat.ItemsVersion(); version != m.subAgentsVersion {
+		m.subAgentsRunning, m.subAgentsVersion = m.runningSubAgents(), version
+	}
 	if m.state == uiChat {
 		if m.dialog.HasDialogs() {
 			m.releasePointerBeneathDialog()
+		} else if !m.chat.scrollbarMouse.Dragging() && m.chat.scrollbarMouse.Hovered() != common.ScrollbarNone {
+			// Scrolling or streaming can move the thumb under a still pointer.
+			var geometry common.ScrollbarGeometry
+			if _, motion := msg.(tea.MouseMotionMsg); motion {
+				geometry = m.chat.scrollbarHoverGeometry()
+			} else {
+				geometry = m.chat.scrollbarGeometry()
+			}
+			if m.chat.scrollbarMouse.Refresh(geometry) {
+				m.chat.scrollbarHideSeq++
+			}
 		}
 		if cmd := m.ensureAnimating(); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -2383,6 +2415,7 @@ func (a clickActivation) repeatedBy(msg tea.MouseClickMsg) bool {
 // releasePointerBeneathDialog ends gestures begun beneath a dialog, because
 // the dialog now receives their remaining motion and release.
 func (m *UI) releasePointerBeneathDialog() {
+	m.chat.clearScrollbarInteraction()
 	if m.chat.mouseDown {
 		m.chat.ClearMouse()
 	}
@@ -3541,6 +3574,9 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			return true
 		case key.Matches(msg, m.keyMap.Chat.Details) && m.isCompact:
 			m.detailsOpen = !m.detailsOpen
+			if m.detailsOpen {
+				m.chat.clearScrollbarInteraction()
+			}
 			m.updateLayoutAndSize()
 			return true
 		case key.Matches(msg, m.keyMap.Chat.ToggleSidebar):
@@ -4228,9 +4264,9 @@ func (m *UI) inlineEditorCursor() *tea.Cursor {
 // the current frame. When mouse support is disabled via configuration, no
 // mouse mode is requested so the terminal emulator (or tmux) can handle
 // text selection, copy/paste, and scrolling natively. Inline editors and
-// hoverable dialogs need motion events even without a button pressed (e.g.
-// for hover/drag), so they use MouseModeAllMotion; everything else only
-// needs click/drag tracking via MouseModeCellMotion.
+// hoverable dialogs and scrollable conversations need motion events even
+// without a button pressed, so they use MouseModeAllMotion; everything else
+// only needs click/drag tracking via MouseModeCellMotion.
 func mouseMode(enabled, wantsMotion bool) tea.MouseMode {
 	switch {
 	case !enabled:
@@ -4249,7 +4285,7 @@ func (m *UI) View() tea.View {
 	if !m.isTransparent {
 		v.BackgroundColor = m.com.Styles.Background
 	}
-	v.MouseMode = mouseMode(m.mouseEnabled, m.activeInline != nil || m.dialog.HandlesHover())
+	v.MouseMode = mouseMode(m.mouseEnabled, m.activeInline != nil || m.dialog.HandlesHover() || m.state == uiChat && m.chat.scrollbarAvailable())
 	v.ReportFocus = m.caps.ReportFocusEvents
 	v.WindowTitle = "crush " + home.Short(m.com.Workspace.WorkingDir())
 

@@ -553,8 +553,10 @@ type Styles struct {
 		ContentPanelBg color.Color // Background color for ContentPanel syntax highlighting.
 
 		// Scrollbar styles for scrollable content.
-		ScrollbarThumb lipgloss.Style
-		ScrollbarTrack lipgloss.Style
+		ScrollbarThumb        lipgloss.Style
+		ScrollbarTrack        lipgloss.Style
+		ScrollbarThumbHovered lipgloss.Style
+		ScrollbarTrackHovered lipgloss.Style
 
 		// Arguments
 		Arguments struct {

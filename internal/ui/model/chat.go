@@ -130,8 +130,13 @@ type Chat struct {
 
 	// Scrollbar visibility state
 	scrollbarVisible bool
-	scrollbarHideSeq int    // current sequence number for hide timer
-	scrollbarMode    string // "default", "always", or "never"
+	scrollbarNearby  bool
+	scrollbarMouse   common.ScrollbarInteraction
+	// Hover reuses computed geometry rather than walking conversation history.
+	scrollbarGeometryCache common.ScrollbarGeometry
+	scrollbarGeometryKey   scrollbarGeometryKey
+	scrollbarHideSeq       int    // current sequence number for hide timer
+	scrollbarMode          string // "default", "always", or "never"
 	// scrollbarHideArmed is the hide timeout already scheduled, or zero when
 	// none is outstanding. The tick is armed from the UI's Update tail rather
 	// than returned by the scroll calls, so a caller ignoring a command can
@@ -205,22 +210,7 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 	// is the dominant resize cost. It returns once the resize settles and
 	// the cache has been warmed. The needs-scrollbar test itself uses the
 	// cheap bounded overflow check.
-	listHeight := m.list.Height() - 1
-	needsScrollbar := false
-	if !m.resizing {
-		needsScrollbar = m.list.Overflows(m.list.Height())
-	}
-
-	// Determine visibility based on scrollbar mode.
-	showScrollbar := false
-	switch m.scrollbarMode {
-	case config.ScrollbarAlways:
-		showScrollbar = needsScrollbar
-	case config.ScrollbarDefault:
-		showScrollbar = needsScrollbar && m.scrollbarVisible
-	case config.ScrollbarNever:
-		showScrollbar = false
-	}
+	showScrollbar := m.scrollbarShown()
 
 	rendered := m.list.Render()
 	// In follow mode the view stays pinned to the end. Re-anchor whenever
@@ -265,7 +255,7 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 
 	// Never drawn while resizing.
 	if showScrollbar {
-		scrollbar := common.Scrollbar(m.com.Styles, listHeight, m.list.TotalHeight()-1, listHeight, m.list.Offset())
+		scrollbar := m.scrollbarGeometry().Render(m.com.Styles, m.scrollbarMouse.Hovered())
 		if scrollbar != "" {
 			scrollbarArea := image.Rectangle{
 				Min: image.Point{X: area.Max.X - m.scrollbarCols(), Y: area.Min.Y},
@@ -346,6 +336,7 @@ func drawCachedBuffer(scr uv.Screen, area uv.Rectangle, buf uv.ScreenBuffer) {
 // items. It returns a command that, once resizing settles, starts warming
 // the cache so the scrollbar can recompute without blocking.
 func (m *Chat) BeginResize() tea.Cmd {
+	m.clearScrollbarInteraction()
 	m.resizing = true
 	m.resizeSettleSeq++
 	m.warmNext = 0
@@ -377,7 +368,13 @@ func (m *Chat) SetSize(width, height int) {
 	// trusted afterward. follow short-circuits the AtBottom() walk in the
 	// common streaming case.
 	wasFollowing := m.follow || m.AtBottom()
-	m.list.SetSize(max(0, width-m.scrollbarCols()), height)
+	listWidth := max(0, width-m.scrollbarCols())
+	if m.list.Width() != listWidth || m.list.Height() != height {
+		m.clearScrollbarInteraction()
+		m.scrollbarGeometryCache = common.ScrollbarGeometry{}
+		m.scrollbarGeometryKey = scrollbarGeometryKey{}
+	}
+	m.list.SetSize(listWidth, height)
 	// Re-anchor to bottom if we were pinned there before the resize.
 	if wasFollowing {
 		m.ScrollToBottom()
@@ -570,13 +567,13 @@ type RenderState struct {
 	Selected         int
 	Focused          bool
 	ScrollbarVisible bool
+	ScrollbarHovered common.ScrollbarPart
 	// ItemsVersion changes when any message mutates its rendered output.
 	ItemsVersion uint64
 }
 
 // RenderState returns the current render-affecting chat state. It renders
-// nothing; the only non-constant part is the item version fold, which reads
-// one field per message.
+// nothing and runs in constant time.
 func (m *Chat) RenderState() RenderState {
 	offsetIdx, offsetLine := m.ScrollPosition()
 	return RenderState{
@@ -585,8 +582,15 @@ func (m *Chat) RenderState() RenderState {
 		Selected:         m.Selected(),
 		Focused:          m.Focused(),
 		ScrollbarVisible: m.scrollbarVisible,
+		ScrollbarHovered: m.scrollbarMouse.Hovered(),
 		ItemsVersion:     m.list.ItemsVersion(),
 	}
+}
+
+// ItemsVersion changes whenever a message is added, removed, or mutates its
+// rendered output.
+func (m *Chat) ItemsVersion() uint64 {
+	return m.list.ItemsVersion()
 }
 
 // AtBottom returns whether the chat list is currently scrolled to the bottom.
@@ -658,7 +662,7 @@ func (m *Chat) showScrollbar() {
 // and get ignored. This is the sole place the timeout is armed, mirroring the
 // shared animation clock, so no call site can drop it.
 func (m *Chat) EnsureScrollbarHide() tea.Cmd {
-	if m.scrollbarMode != config.ScrollbarDefault || !m.scrollbarVisible {
+	if m.scrollbarMode != config.ScrollbarDefault || !m.scrollbarVisible || m.scrollbarNearby || m.scrollbarMouse.Hovered() != common.ScrollbarNone || m.scrollbarMouse.Dragging() {
 		return nil
 	}
 	if m.scrollbarHideArmed == m.scrollbarHideSeq {
@@ -674,7 +678,7 @@ func (m *Chat) HideScrollbar(seq int) {
 	if m.scrollbarMode != config.ScrollbarDefault {
 		return
 	}
-	if seq == m.scrollbarHideSeq {
+	if seq == m.scrollbarHideSeq && !m.scrollbarNearby && m.scrollbarMouse.Hovered() == common.ScrollbarNone && !m.scrollbarMouse.Dragging() {
 		m.scrollbarVisible = false
 		m.scrollbarHideArmed = 0
 	}
@@ -683,6 +687,9 @@ func (m *Chat) HideScrollbar(seq int) {
 // resetScrollbar hides the scrollbar and forgets any outstanding timeout, for
 // when the list stops showing the content it was scrolled through.
 func (m *Chat) resetScrollbar() {
+	m.clearScrollbarInteraction()
+	m.scrollbarGeometryCache = common.ScrollbarGeometry{}
+	m.scrollbarGeometryKey = scrollbarGeometryKey{}
 	m.scrollbarVisible = false
 	m.scrollbarHideArmed = 0
 }

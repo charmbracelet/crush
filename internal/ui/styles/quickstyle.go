@@ -1209,6 +1209,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Spinner = base.Foreground(o.secondary)
 	s.Dialog.ScrollbarThumb = base.Foreground(o.secondary)
 	s.Dialog.ScrollbarTrack = base.Foreground(o.separator)
+	s.Dialog.ScrollbarThumbHovered = base.Foreground(lipgloss.Lighten(o.secondary, 0.08))
+	s.Dialog.ScrollbarTrackHovered = base.Foreground(lipgloss.Lighten(o.separator, 0.08))
 
 	s.Dialog.ImagePreview = lipgloss.NewStyle().Padding(0, 1).Foreground(o.fgMostSubtle)
 

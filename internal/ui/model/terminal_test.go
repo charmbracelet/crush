@@ -1071,3 +1071,16 @@ func TestTerminalForwardsPointerToChild(t *testing.T) {
 	requireScreenCount(t, session, "[<65;", 5, "vertical samples stay vertical")
 	requireScreenCount(t, session, "[<67;", 1, "horizontal samples stay horizontal")
 }
+
+func TestTerminalTakesWheelOverDetailsOverlay(t *testing.T) {
+	u, session := newEchoTerminalUI(t)
+	in := u.layout.terminal.Min.Add(image.Pt(3, 3))
+	u.isCompact, u.detailsOpen = true, true
+	u.detailsDrawn = u.layout.area
+
+	_, _ = u.Update(common.CoalescedWheelMsg{
+		Mouse:  tea.Mouse{X: in.X, Y: in.Y, Button: tea.MouseWheelDown},
+		DeltaY: 1,
+	})
+	requireScreenCount(t, session, "[<65;", 1, "the wheel reaches the terminal")
+}

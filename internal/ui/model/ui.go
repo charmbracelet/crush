@@ -557,6 +557,9 @@ type UI struct {
 
 	// detailsOpen tracks whether the details panel is open (in compact mode)
 	detailsOpen bool
+	// detailsDrawn is where the compact details overlay was last drawn. It
+	// is shorter than its layout area when the details are short.
+	detailsDrawn image.Rectangle
 
 	// pills state
 	pillsExpanded      bool
@@ -1669,6 +1672,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Batch(cmds...)
 		}
+		if m.detailsCover(msg.X, msg.Y) {
+			break
+		}
 		// Clicks in the textarea move the cursor, which re-checks its @word.
 		if m.completionsOpen && !image.Pt(msg.X, msg.Y).In(m.textareaArea()) {
 			m.closeCompletions()
@@ -1762,11 +1768,16 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				selectable.HandleMouseDrag(msg.X, msg.Y) {
 				return m, tea.Batch(cmds...)
 			}
-			if m.hoverX != msg.X || m.hoverY != msg.Y {
-				m.hoverX = msg.X
-				m.hoverY = msg.Y
+			// The pointer hovers nothing under the details overlay.
+			x, y := msg.X, msg.Y
+			if m.detailsCover(x, y) {
+				x, y = -1, -1
+			}
+			if m.hoverX != x || m.hoverY != y {
+				m.hoverX = x
+				m.hoverY = y
 				if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
-					clickable.SetHover(msg.X, msg.Y)
+					clickable.SetHover(x, y)
 				}
 			}
 		}
@@ -1851,6 +1862,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case common.CoalescedWheelMsg:
+		if m.detailsCover(msg.Mouse.X, msg.Mouse.Y) {
+			break
+		}
+
 		// Route wheel events to active inline editor only when the
 		// mouse is over the editor area, so scrolling over the chat
 		// still scrolls the chat.
@@ -2535,6 +2550,14 @@ func (m *UI) countLiveBangRun(sessionID, command string) {
 		m.liveBangRuns = make(map[bangRun]int)
 	}
 	m.liveBangRuns[bangRun{sessionID, command}]++
+}
+
+// detailsCover reports whether the compact details overlay hides the point.
+// The interactive terminal draws over the overlay, so it keeps its panel.
+func (m *UI) detailsCover(x, y int) bool {
+	pt := image.Pt(x, y)
+	return m.isCompact && m.detailsOpen && pt.In(m.detailsDrawn) &&
+		!m.terminalTakesMouse(pt, false)
 }
 
 func (m *UI) handleClickFocus(msg tea.MouseClickMsg) (cmd tea.Cmd) {
@@ -8222,6 +8245,7 @@ func (m *UI) pasteIdx() int {
 
 // drawSessionDetails draws the session details in compact mode.
 func (m *UI) drawSessionDetails(scr uv.Screen, area uv.Rectangle) {
+	m.detailsDrawn = image.Rectangle{}
 	if m.session == nil {
 		return
 	}
@@ -8274,11 +8298,11 @@ func (m *UI) drawSessionDetails(scr uv.Screen, area uv.Rectangle) {
 	if sections != "" {
 		body = []string{detailsHeader, sections, version}
 	}
-	uv.NewStyledString(
-		s.CompactDetails.View.
-			Width(area.Dx()).
-			Render(lipgloss.JoinVertical(lipgloss.Left, body...)),
-	).Draw(scr, area)
+	view := s.CompactDetails.View.
+		Width(area.Dx()).
+		Render(lipgloss.JoinVertical(lipgloss.Left, body...))
+	uv.NewStyledString(view).Draw(scr, area)
+	m.detailsDrawn = image.Rect(area.Min.X, area.Min.Y, area.Max.X, area.Min.Y+lipgloss.Height(view)).Intersect(area)
 }
 
 func (m *UI) runMCPPrompt(clientID, promptID string, arguments map[string]string) tea.Cmd {

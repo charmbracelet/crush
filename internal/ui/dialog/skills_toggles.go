@@ -76,6 +76,7 @@ func (m *SkillToggles) SetItems(items []SkillToggleItem) {
 	m.items = items
 	m.cursor = min(m.cursor, max(0, len(items)-1))
 	m.syncKeys()
+	m.forget()
 }
 
 func (m *SkillToggles) toggleRows(MCPToggleScope) []toggleRow {

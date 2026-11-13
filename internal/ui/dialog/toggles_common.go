@@ -1,10 +1,7 @@
 package dialog
 
 import (
-	"strings"
-
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -78,7 +75,7 @@ func (w *toggleWindow) span(count int) (first, visible int) {
 	return max(0, min(w.offset, count-visible)), visible
 }
 
-// fit renders with render, re-rendering with fewer rows when it is taller than areaHeight.
+// fit renders with render, re-rendering with fewer rows when it is taller than areaHeight. Fewer rows keep the cursor in view when follow is set.
 func (w *toggleWindow) fit(count, areaHeight int, follow bool, render func() string) string {
 	w.maxRows = maxVisibleToggleRows
 	content := render()
@@ -86,43 +83,10 @@ func (w *toggleWindow) fit(count, areaHeight int, follow bool, render func() str
 		w.maxRows = rows
 		if follow {
 			w.offset = toggleVisibleOffset(w.cursor, w.offset, count, rows)
-		} else {
-			w.offset = min(w.offset, max(0, count-rows))
 		}
 		content = render()
 	}
 	return content
-}
-
-// joinToggleRows stacks rows between blank lines, with a scrollbar column when they overflow.
-func joinToggleRows(t *styles.Styles, rows []string, contentSize, visible, offset int, sb *scrollbar) string {
-	if len(rows) == 0 {
-		return ""
-	}
-	// Pair lines one by one so each track glyph stays on its row.
-	var bar string
-	if sb != nil {
-		bar = sb.render(t, len(rows), contentSize, visible, offset)
-	} else {
-		bar = common.Scrollbar(t, len(rows), contentSize, visible, offset)
-	}
-	var scrollLines []string
-	if bar != "" {
-		scrollLines = strings.Split(bar, "\n")
-	}
-	var b strings.Builder
-	for i, row := range rows {
-		if i > 0 {
-			b.WriteString("\n")
-		}
-		b.WriteString(row)
-		if i < len(scrollLines) {
-			b.WriteString(" ")
-			b.WriteString(scrollLines[i])
-		}
-	}
-	// Blank spacer lines above and below, matching the unscrolled layout.
-	return lipgloss.JoinVertical(lipgloss.Left, "", b.String(), "")
 }
 
 // toggleEmptyState renders msg between the same blank lines as a populated list.

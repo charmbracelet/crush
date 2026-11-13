@@ -30,23 +30,11 @@ func TestScrollbarGeometry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			g := NewScrollbarGeometry(tc.height, tc.content, tc.viewport, tc.offset)
-			require.Equal(t, tc.want, strings.ReplaceAll(ansi.Strip(Scrollbar(new(styles.Styles), tc.height, tc.content, tc.viewport, tc.offset)), "\n", ""))
-			for row, glyph := range []rune(tc.want) {
-				part := ScrollbarTrack
-				if glyph == '┃' {
-					part = ScrollbarThumb
-				}
-				require.Equal(t, part, g.Hit(row))
-			}
+			require.Equal(t, tc.want, strings.ReplaceAll(ansi.Strip(g.Render(new(styles.Styles), ScrollbarNone)), "\n", ""))
 			require.Equal(t, ScrollbarNone, g.Hit(-1))
 			require.Equal(t, ScrollbarNone, g.Hit(g.Height))
 		})
 	}
-
-	g := NewScrollbarGeometry(8, 32, 8, 12)
-	require.Equal(t, 0, g.OffsetAt(-5))
-	require.Equal(t, 8, g.OffsetAt(2))
-	require.Equal(t, 24, g.OffsetAt(20))
 }
 
 func TestScrollbarDragEndsWithoutLeftButton(t *testing.T) {

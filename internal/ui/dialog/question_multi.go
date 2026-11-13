@@ -37,6 +37,7 @@ func NewMultiChoice(sty *styles.Styles, req question.Question) *MultiChoice {
 // HandleKey processes key events. Returns true when the user has
 // submitted or dismissed the question.
 func (d *MultiChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd) {
+	d.handleMsg(msg)
 	// Note editor takes priority when active.
 	if d.activeNoteKey != "" && d.noteEditor.Focused() {
 		cmd, handled := d.handleNoteKey(msg, d.keyClose, func() {
@@ -151,6 +152,7 @@ func (d *MultiChoice) HeightChanged() bool  { return d.heightChanged() }
 func (d *MultiChoice) SetFocused(f bool)    { d.setFocused(f) }
 func (d *MultiChoice) SetHover(x, y int)    { d.setHover(x, y) }
 func (d *MultiChoice) HandlePaste(msg tea.PasteMsg) tea.Cmd {
+	d.handleMsg(msg)
 	return d.handlePaste(msg)
 }
 

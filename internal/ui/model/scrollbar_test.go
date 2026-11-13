@@ -3,14 +3,19 @@ package model
 import (
 	"fmt"
 	"image"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -41,6 +46,69 @@ func newSidebarScrollTestUI(t *testing.T) *UI {
 	u.height = 30
 	u.updateLayoutAndSize()
 	return u
+}
+
+func TestInlineScrollbarRouting(t *testing.T) {
+	t.Parallel()
+	u := newScrollbarTestUI(t)
+	choices := make([]question.Choice, 40)
+	for i := range choices {
+		choices[i] = question.Choice{ID: fmt.Sprint(i), Label: fmt.Sprintf("Choice %02d", i)}
+	}
+	f := dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+		ID: "question", Type: question.TypeSingleChoice, Text: "Choose", Choices: choices,
+	}}})
+	u.activeInline = f
+	area := image.Rect(3, 15, 73, 30)
+	draw := func() string {
+		scr := uv.NewScreenBuffer(80, 35)
+		f.Draw(scr, area)
+		return scr.Render()
+	}
+	before := draw()
+	barBottom := -1
+	for y, line := range strings.Split(ansi.Strip(before), "\n") {
+		if strings.ContainsAny(line, styles.ScrollbarTrack+styles.ScrollbarThumb) {
+			barBottom = y
+		}
+	}
+	require.NotEqual(t, -1, barBottom, "fixture must paint a scrollbar above its action footer")
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: 72, Y: barBottom}))
+	require.NotEqual(t, before, draw(), "ordinary motion reaches the inline scrollbar")
+	// Moving from the chat scrollbar onto the inline scrollbar clears chat hover.
+	u.chat.scrollbarMode = config.ScrollbarAlways
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: u.layout.main.Max.X - 1, Y: u.layout.main.Min.Y}))
+	require.Equal(t, common.ScrollbarThumb, u.chat.scrollbarMouse.Hovered())
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: 72, Y: barBottom}))
+	require.Equal(t, common.ScrollbarNone, u.chat.scrollbarMouse.Hovered(), "inline scrollbar hover clears chat scrollbar hover")
+	u.Update(tea.MouseClickMsg(tea.Mouse{X: 72, Y: barBottom, Button: tea.MouseLeft}))
+	require.Contains(t, ansi.Strip(draw()), "Choice 39")
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: 10, Y: 0, Button: tea.MouseLeft}))
+	require.Contains(t, ansi.Strip(draw()), "Choice 00")
+	u.Update(tea.MouseReleaseMsg(tea.Mouse{X: 10, Y: 0, Button: tea.MouseLeft}))
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: 72, Y: barBottom, Button: tea.MouseLeft}))
+	require.Contains(t, ansi.Strip(draw()), "Choice 00", "release outside ends inline capture")
+	require.Zero(t, u.chat.Offset(), "inline gestures must not scroll the conversation")
+
+	// Opening and closing a dialog interrupts an active inline scrollbar drag.
+	u.Update(tea.MouseClickMsg(tea.Mouse{X: 72, Y: barBottom, Button: tea.MouseLeft}))
+	require.Contains(t, ansi.Strip(draw()), "Choice 39")
+	u.dialog.OpenDialog(dialog.NewQuit(u.com, 0))
+	u.Update(tea.MouseReleaseMsg(tea.Mouse{X: 10, Y: 10, Button: tea.MouseLeft}))
+	qScr := uv.NewScreenBuffer(80, 35)
+	u.dialog.Draw(qScr, image.Rect(0, 0, 80, 35))
+	nope := findPainted(t, ansi.Strip(qScr.Render()), "Nope")
+	u.Update(tea.MouseClickMsg(tea.Mouse{X: nope.X, Y: nope.Y, Button: tea.MouseLeft}))
+	require.False(t, u.dialog.HasDialogs())
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: 10, Y: 0, Button: tea.MouseLeft}))
+	require.Contains(t, ansi.Strip(draw()), "Choice 39", "a dialog opening and closing must end inline capture")
+
+	// The compact details overlay blocks clicks on the inline scrollbar beneath it.
+	u.isCompact = true
+	u.detailsOpen = true
+	u.detailsDrawn = image.Rect(0, 0, 80, 35)
+	u.Update(tea.MouseClickMsg(tea.Mouse{X: 72, Y: area.Min.Y + 2, Button: tea.MouseLeft}))
+	require.Contains(t, ansi.Strip(draw()), "Choice 39", "clicks under details overlay must not scroll the inline form")
 }
 
 func TestScrollbarClickAndDrag(t *testing.T) {

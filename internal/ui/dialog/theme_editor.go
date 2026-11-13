@@ -31,6 +31,7 @@ type paletteSlot struct {
 // being edited (the key under which it is stored); base is the built-in
 // theme its palette is derived from.
 type ThemeEditor struct {
+	scrollbar
 	com     *common.Common
 	help    help.Model
 	input   textinput.Model
@@ -83,6 +84,12 @@ func (ed *ThemeEditor) ID() string {
 }
 
 func (ed *ThemeEditor) HandleMsg(msg tea.Msg) Action {
+	if offset, scroll, handled := ed.handleMsg(msg); handled {
+		if scroll {
+			ed.scroll = offset
+		}
+		return nil
+	}
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
 		switch {
@@ -115,6 +122,12 @@ func (ed *ThemeEditor) HandleMsg(msg tea.Msg) Action {
 			ed.applyInput()
 			return ActionPreviewThemePalette{Base: ed.base, Palette: ed.palette}
 		}
+	case common.CoalescedWheelMsg:
+		if msg.DeltaY != 0 && ed.geometry.Height > 0 && ed.wheelOver(msg) {
+			maxScroll := max(0, len(ed.slots)-ed.geometry.Height)
+			ed.scroll = min(max(0, ed.scroll+int(msg.DeltaY)), maxScroll)
+			ed.scrolled = true
+		}
 	}
 	return nil
 }
@@ -133,7 +146,10 @@ func (ed *ThemeEditor) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	rc.Gap = 1
 	rc.Help = renderDialogHelp(t, &ed.help, ed, innerWidth)
 	listHeight := max(1, height-rc.ChromeHeight())
-	ed.keepSelectedVisible(listHeight)
+	if !ed.scrolled {
+		ed.keepSelectedVisible(listHeight)
+	}
+	ed.scroll = min(ed.scroll, max(0, len(ed.slots)-listHeight))
 
 	// Reserve the scrollbar column only when the slots overflow, so the
 	// scrollbar sits against the border like in the other pickers.
@@ -152,13 +168,17 @@ func (ed *ThemeEditor) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	ed.input.SetWidth(max(1, inputWidth))
 
 	listView := t.Dialog.List.MarginBottom(0).Height(listHeight).Render(ed.renderSlots(listWidth, listHeight, nameWidth))
-	listView = joinScrollbar(t, listView, listHeight, len(ed.slots), listHeight, ed.scroll)
+	listView = ed.join(t, listView, listHeight, len(ed.slots), listHeight, ed.scroll)
 	rc.AddPart(listView)
 
 	view := rc.Render()
+	rc.placeScrollbar(&ed.scrollbar, area, view)
 
 	// Position cursor at the inline input within the selected slot.
 	cur := ed.Cursor()
+	if ed.index < ed.scroll || ed.index >= ed.scroll+listHeight {
+		cur = nil
+	}
 	if cur != nil {
 		selectedRow := ed.index - ed.scroll
 		cur.Y += t.Dialog.View.GetBorderTopSize() +

@@ -168,3 +168,30 @@ func TestDialogEndsConversationDragBeneathIt(t *testing.T) {
 	u.Update(tea.MouseMotionMsg{X: 20, Y: 6})
 	require.False(t, u.chat.HasHighlight(), "the dialog ended the drag that began beneath it")
 }
+
+// A drag that crosses an inline question must not leave a choice
+// looking hovered, so motion with a held button clears the hover.
+func TestInlineHoverIgnoresHeldButton(t *testing.T) {
+	t.Parallel()
+	u := newScrollbarTestUI(t)
+	f := dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+		ID: "pick", Type: question.TypeSingleChoice, Text: "Pick one",
+		Choices: []question.Choice{{ID: "a", Label: "Alpha"}, {ID: "g", Label: "Gamma"}},
+	}}})
+	u.activeInline = f
+	u.layout.editor = image.Rect(3, 15, 73, 30)
+	draw := func() uv.ScreenBuffer {
+		scr := uv.NewScreenBuffer(80, 35)
+		f.Draw(scr, u.layout.editor)
+		return scr
+	}
+	idle := draw()
+	gamma := findPainted(t, idle.Render(), "Gamma")
+	idleBg := idle.CellAt(gamma.X, gamma.Y).Style.Bg
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: gamma.X, Y: gamma.Y, Button: tea.MouseLeft}))
+	require.Equal(t, idleBg, draw().CellAt(gamma.X, gamma.Y).Style.Bg, "a held button does not hover")
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: gamma.X, Y: gamma.Y}))
+	require.NotEqual(t, idleBg, draw().CellAt(gamma.X, gamma.Y).Style.Bg, "a free pointer hovers")
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: gamma.X + 1, Y: gamma.Y, Button: tea.MouseLeft}))
+	require.Equal(t, idleBg, draw().CellAt(gamma.X, gamma.Y).Style.Bg, "pressing a button clears the hover")
+}

@@ -19,8 +19,6 @@ type SingleChoice struct {
 	choiceList
 
 	keyEnter key.Binding
-
-	lastResponse question.Answer
 }
 
 // NewSingleChoice creates a new inline single-choice component.
@@ -35,14 +33,10 @@ func NewSingleChoice(sty *styles.Styles, req question.Question) *SingleChoice {
 // selection; handled reports the key was used.
 func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd) {
 	d.handleMsg(msg)
+	d.pointer.track(msg)
 	// Note editor takes priority when active.
 	if d.activeNoteKey != "" && d.noteEditor.Focused() {
-		cmd, handled := d.handleNoteKey(msg, d.keyClose, func() {
-			// Leaving the note editor drops hover mode so arrow keys
-			// move relative to the noted item, not a hovered choice.
-			d.mouseActive = false
-			d.closeNote()
-		})
+		cmd, handled := d.handleNoteKey(msg, d.keyClose, d.closeNote)
 		if handled {
 			return false, true, cmd
 		}
@@ -50,7 +44,6 @@ func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd t
 
 	if !d.fillIn.Focused() && d.activeNoteKey == "" {
 		if idx := d.numberKeyIndex(msg); idx >= 0 {
-			d.mouseActive = false
 			d.cursorIdx = idx
 			return false, true, nil
 		}
@@ -62,38 +55,21 @@ func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd t
 		d.fillIn.Blur()
 		return false, nil
 	}, func() (bool, tea.Cmd) {
-		val := strings.TrimSpace(d.fillIn.Value())
-		if val != "" {
-			d.answer(d.respondFillIn(val))
-			return true, nil
-		}
-		return false, nil
+		return strings.TrimSpace(d.fillIn.Value()) != "", nil
 	}); handled {
 		return done, true, cmd
 	}
 
 	switch {
 	case key.Matches(msg, d.keyEnter):
-		// In hover mode, act on the item under the mouse. Landing on
-		// the fill-in focuses it (mirroring a click) instead of
-		// submitting an empty answer.
-		if d.mouseActive {
-			d.adoptHover()
-			if d.isFillIn() {
-				return false, true, d.fillIn.Focus()
-			}
+		if d.isFillIn() && strings.TrimSpace(d.fillIn.Value()) == "" {
+			return false, true, d.fillIn.Focus()
 		}
-		d.answer(d.respond())
 		return true, true, nil
 	case key.Matches(msg, d.keyNote) && !d.fillIn.Focused():
-		d.adoptHover()
 		return false, true, d.openNote(d.noteKey())
 	}
 	return false, d.handleNavKey(msg), nil
-}
-
-func (d *SingleChoice) answer(resp question.Answer) {
-	d.lastResponse = resp
 }
 
 // Response returns the last response. Used by QuestionForm to
@@ -115,10 +91,6 @@ func (d *SingleChoice) respond() question.Answer {
 	}
 	resp.Notes = d.responseNotes()
 	return resp
-}
-
-func (d *SingleChoice) respondFillIn(text string) question.Answer {
-	return question.Answer{QuestionID: d.Request.ID, FillInText: text}
 }
 
 // numKeyBinding returns a display-only binding showing the valid
@@ -148,9 +120,10 @@ func (d *SingleChoice) ShortHelp() []key.Binding {
 func (d *SingleChoice) Height(width int) int { return d.height(width, d.renderItem) }
 func (d *SingleChoice) HeightChanged() bool  { return d.heightChanged() }
 func (d *SingleChoice) SetFocused(f bool)    { d.setFocused(f) }
-func (d *SingleChoice) SetHover(x, y int)    { d.setHover(x, y) }
+func (d *SingleChoice) SetHover(x, y int)    { d.pointer.hover(x, y) }
 func (d *SingleChoice) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 	d.handleMsg(msg)
+	d.pointer.track(msg)
 	return d.handlePaste(msg)
 }
 
@@ -158,12 +131,8 @@ func (d *SingleChoice) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 // selects it. Does not advance — user can change their selection
 // before pressing Enter or clicking another option.
 func (d *SingleChoice) HandleMouseClick(x, y int) (bool, bool) {
-	idx, ok := d.clickedItem(x, y)
-	if !ok {
+	if _, ok := d.clickedItem(x, y); !ok {
 		return false, false
-	}
-	if idx < len(d.Request.Choices) {
-		d.answer(d.respond())
 	}
 	return false, true
 }
@@ -186,17 +155,8 @@ func (d *SingleChoice) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 // renderItem renders a choice's label for both drawing and height
 // measurement, so the two always agree on how labels wrap.
 func (d *SingleChoice) renderItem(i int, ch question.Choice, active bool, innerWidth int) string {
-	isSelected := false
-	if len(d.lastResponse.SelectedIDs) > 0 {
-		isSelected = d.lastResponse.SelectedIDs[0] == ch.ID
-	}
 	style := d.Styles.Editor.QuestionUnselected
-	// In hover mode the committed choice stays pink so the user
-	// can see their selection while the bar tracks the mouse.
-	// While the fill-in is focused, though, the fill-in is the
-	// active answer, so suppress the choice pink to avoid the
-	// selection appearing to jump onto a choice mid-edit.
-	if active || (isSelected && d.mouseActive && !d.fillIn.Focused()) {
+	if active {
 		style = d.Styles.Editor.QuestionSelected
 	}
 	barWidth := 2 // "┃ " or "  ", applied by buildLines

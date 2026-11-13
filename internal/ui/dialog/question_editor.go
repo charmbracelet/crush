@@ -245,7 +245,7 @@ func (e *questionEditor) drawFillIn(lines *[]contentLine, innerWidth int, bar, f
 			// The prompt leads only the first row, but the bar runs the
 			// whole height: a typed answer that spans lines is one item,
 			// and a gutter that stops partway reads as several.
-			*lines = append(*lines, contentLine{text: bar + tl, fillInRow: j == 0, cursorItem: true, choiceIdx: -1})
+			*lines = append(*lines, contentLine{text: bar + tl, fillInRow: j == 0, cursorItem: true, choiceIdx: -1, textarea: true})
 		}
 		return
 	}
@@ -280,7 +280,7 @@ func (e *questionEditor) drawNote(lines *[]contentLine, innerWidth int, bar, not
 		for j, tl := range hangIndent(notePrefix, strings.Split(e.noteEditor.View(), "\n")) {
 			// As with the fill-in: prompt on the first row, bar on all
 			// of them.
-			*lines = append(*lines, contentLine{text: bar + tl, noteRow: j == 0, noteKey: noteKey, cursorItem: true, choiceIdx: -1})
+			*lines = append(*lines, contentLine{text: bar + tl, noteRow: j == 0, noteKey: noteKey, cursorItem: true, choiceIdx: -1, textarea: true})
 		}
 		return
 	}

@@ -562,8 +562,6 @@ type UI struct {
 	// lastActivation is where and when a click last activated a control.
 	// See the tea.MouseClickMsg case in Update.
 	lastActivation clickActivation
-	hoverX         int
-	hoverY         int
 
 	// subAgentsRunning is how many subagents were still working as of the
 	// last update. Counting them walks the whole transcript, so it is
@@ -1080,7 +1078,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else if editor.HandleScrollbar(msg) {
 			m.chat.clearScrollbarInteraction()
 			m.clearSidebarScrollbarInteraction()
-			m.hoverX, m.hoverY = -1, -1
 			return m, nil
 		}
 	}
@@ -1591,7 +1588,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMotionMsg:
 		if m.handleScrollbarMouse(msg) {
 			if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
-				m.hoverX, m.hoverY = -1, -1
 				clickable.SetHover(-1, -1)
 			}
 			m.markScrollOnly()
@@ -1609,18 +1605,15 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				selectable.HandleMouseDrag(msg.X, msg.Y) {
 				return m, tea.Batch(cmds...)
 			}
-			// The details overlay hides the editor beneath it, so the
-			// pointer hovers nothing there.
+			// A held button drags rather than hovers, and the details
+			// overlay hides the editor beneath it, so nothing shows as
+			// hovered there.
 			x, y := msg.X, msg.Y
-			if m.detailsCover(x, y) {
+			if msg.Button != tea.MouseNone || m.detailsCover(x, y) {
 				x, y = -1, -1
 			}
-			if m.hoverX != x || m.hoverY != y {
-				m.hoverX = x
-				m.hoverY = y
-				if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
-					clickable.SetHover(x, y)
-				}
+			if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
+				clickable.SetHover(x, y)
 			}
 		}
 
@@ -1713,10 +1706,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.activeInline != nil && image.Pt(msg.Mouse.X, msg.Mouse.Y).In(m.layout.editor) {
 			if form, ok := m.activeInline.(*dialog.QuestionForm); ok {
 				form.HandleWheelAt(msg.Mouse.X, msg.Mouse.Y, msg.DeltaX, msg.DeltaY)
-				return m, tea.Batch(cmds...)
-			}
-			if we, ok := m.activeInline.(common.WheelScrollable); ok {
-				we.HandleWheel(msg.DeltaX, msg.DeltaY)
 				return m, tea.Batch(cmds...)
 			}
 		}

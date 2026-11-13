@@ -38,14 +38,10 @@ func NewMultiChoice(sty *styles.Styles, req question.Question) *MultiChoice {
 // submitted or dismissed the question.
 func (d *MultiChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd) {
 	d.handleMsg(msg)
+	d.pointer.track(msg)
 	// Note editor takes priority when active.
 	if d.activeNoteKey != "" && d.noteEditor.Focused() {
-		cmd, handled := d.handleNoteKey(msg, d.keyClose, func() {
-			// Leaving the note editor drops hover mode so arrow keys
-			// move relative to the noted item, not a hovered choice.
-			d.mouseActive = false
-			d.closeNote()
-		})
+		cmd, handled := d.handleNoteKey(msg, d.keyClose, d.closeNote)
 		if handled {
 			return false, true, cmd
 		}
@@ -53,7 +49,6 @@ func (d *MultiChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd te
 
 	if !d.fillIn.Focused() && d.activeNoteKey == "" {
 		if idx := d.numberKeyIndex(msg); idx >= 0 {
-			d.mouseActive = false
 			d.cursorIdx = idx
 			d.selected[idx] = !d.selected[idx]
 			if !d.selected[idx] {
@@ -86,8 +81,6 @@ func (d *MultiChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd te
 		d.answer(d.respond())
 		return true, true, nil
 	case key.Matches(msg, d.keyToggle):
-		// In hover mode, toggle the item under the mouse.
-		d.adoptHover()
 		if d.isFillIn() {
 			if !d.fillIn.Focused() {
 				d.fillIn.Focus()
@@ -102,7 +95,6 @@ func (d *MultiChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd te
 		}
 		return false, true, nil
 	case key.Matches(msg, d.keyNote) && !d.fillIn.Focused():
-		d.adoptHover()
 		return false, true, d.openNote(d.noteKey())
 	}
 	return false, d.handleNavKey(msg), nil
@@ -150,9 +142,10 @@ func (d *MultiChoice) ShortHelp() []key.Binding {
 func (d *MultiChoice) Height(width int) int { return d.height(width, d.renderItem) }
 func (d *MultiChoice) HeightChanged() bool  { return d.heightChanged() }
 func (d *MultiChoice) SetFocused(f bool)    { d.setFocused(f) }
-func (d *MultiChoice) SetHover(x, y int)    { d.setHover(x, y) }
+func (d *MultiChoice) SetHover(x, y int)    { d.pointer.hover(x, y) }
 func (d *MultiChoice) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 	d.handleMsg(msg)
+	d.pointer.track(msg)
 	return d.handlePaste(msg)
 }
 

@@ -1134,6 +1134,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.dispatchPromptQueueRefresh(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case sessionLoadFailedMsg:
+		if msg.seq == m.sessionLoad.seq {
+			// Nothing more is loading, so the open session is current again.
+			m.finishSessionLoad()
+		}
+		cmds = append(cmds, util.ReportError(msg.err))
 	case loadSessionMsg:
 		if msg.seq != m.sessionLoad.seq {
 			// A newer load (or leaving the session) superseded this one;
@@ -2602,7 +2608,15 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	// Session dialog messages.
 	case dialog.ActionSelectSession:
 		m.dialog.CloseDialog(dialog.SessionsID)
-		cmds = append(cmds, m.loadSession(msg.Session.ID))
+		// The open session is already loaded and kept current by events, so
+		// choosing it again just returns to the chat. Reloading it would
+		// re-read its whole transcript and reset the scroll position. While
+		// another session loads, load anyway, so this one supersedes it
+		// instead of that one landing over this choice. The open session's
+		// own nested transcripts may keep loading.
+		if msg.Session.ID != m.currentSessionID() || (m.sessionLoad.ctx != nil && !m.sessionLoad.nestedPending) {
+			cmds = append(cmds, m.loadSession(msg.Session.ID))
+		}
 
 	// Open dialog message.
 	case dialog.ActionOpenDialog:

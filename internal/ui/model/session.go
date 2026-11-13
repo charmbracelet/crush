@@ -26,6 +26,12 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+// sessionLoadFailedMsg reports that the session load seq failed.
+type sessionLoadFailedMsg struct {
+	seq uint64
+	err error
+}
+
 // loadSessionMsg is a message indicating that a session and its files have
 // been loaded.
 type loadSessionMsg struct {
@@ -190,7 +196,7 @@ func (m *UI) sessionLoadCmd(ctx context.Context, seq uint64, sessionID string) t
 				// A newer load superseded this one.
 				return nil
 			}
-			return util.ReportError(err)
+			return sessionLoadFailedMsg{seq: seq, err: err}
 		}
 
 		return loadSessionMsg{

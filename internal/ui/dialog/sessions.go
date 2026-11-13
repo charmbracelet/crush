@@ -54,6 +54,9 @@ type Session struct {
 		Select        key.Binding
 		Next          key.Binding
 		Previous      key.Binding
+		PageDown      key.Binding
+		PageUp        key.Binding
+		NewSession    key.Binding
 		UpDown        key.Binding
 		Delete        key.Binding
 		Rename        key.Binding
@@ -102,13 +105,18 @@ func NewSessionsFromList(com *common.Common, sessions []session.Session, selecte
 		key.WithHelp("enter", "open"),
 	)
 	s.keyMap.Next = key.NewBinding(
-		key.WithKeys("down", "ctrl+n"),
+		key.WithKeys("down", "ctrl+j"),
 		key.WithHelp("↓", "next item"),
 	)
 	s.keyMap.Previous = key.NewBinding(
-		key.WithKeys("up", "ctrl+p"),
+		key.WithKeys("up", "ctrl+k"),
 		key.WithHelp("↑", "previous item"),
 	)
+	s.keyMap.PageDown = key.NewBinding(key.WithKeys("pgdown"))
+	s.keyMap.PageUp = key.NewBinding(key.WithKeys("pgup"))
+	// ctrl+n starts a new session everywhere, so it no longer moves the
+	// cursor here.
+	s.keyMap.NewSession = key.NewBinding(key.WithKeys("ctrl+n"))
 	s.keyMap.UpDown = upDownKey("choose")
 	s.keyMap.Delete = key.NewBinding(
 		key.WithKeys("ctrl+x"),
@@ -257,6 +265,19 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 					s.list.SelectNext()
 				}
 				s.list.ScrollToSelected()
+			case key.Matches(msg, s.keyMap.PageDown, s.keyMap.PageUp):
+				if s.list.Len() == 0 {
+					break
+				}
+				page := max(1, s.list.Height())
+				if key.Matches(msg, s.keyMap.PageUp) {
+					page = -page
+				}
+				s.list.Focus()
+				s.list.SetSelected(min(max(0, s.list.Selected()+page), s.list.Len()-1))
+				s.list.ScrollToSelected()
+			case key.Matches(msg, s.keyMap.NewSession):
+				return ActionNewSession{}
 			case key.Matches(msg, s.keyMap.Select):
 				if item := s.list.SelectedItem(); item != nil {
 					sessionItem := item.(*SessionItem)

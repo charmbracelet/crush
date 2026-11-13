@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/workspace"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stretchr/testify/require"
 )
 
@@ -130,4 +132,36 @@ func TestSessionRenameKeepsFieldsChangedSinceThePickerOpened(t *testing.T) {
 	cmd.Cmd()
 
 	require.Equal(t, session.Session{ID: "s1", Title: "OlN", Cost: 1.25, PromptTokens: 900}, ws.stored["s1"])
+}
+
+func TestSessionPickerKeys(t *testing.T) {
+	t.Parallel()
+
+	sessions := make([]session.Session, 30)
+	for i := range sessions {
+		sessions[i] = session.Session{ID: fmt.Sprintf("s%02d", i), Title: fmt.Sprintf("Session %02d", i)}
+	}
+	picker := newSessionMouseDialog(t, sessions, "s00")
+	screen := uv.NewScreenBuffer(100, 28)
+	picker.Draw(screen, screen.Bounds())
+	page := picker.list.Height()
+	require.Greater(t, page, 1)
+	require.Less(t, page, len(sessions)-page, "the list must span more than two pages")
+	selected := func() string { return picker.selectedSessionItem().ID() }
+
+	picker.HandleMsg(tea.KeyPressMsg{Code: 'j', Mod: tea.ModCtrl})
+	require.Equal(t, "s01", selected())
+	picker.HandleMsg(tea.KeyPressMsg{Code: 'k', Mod: tea.ModCtrl})
+	require.Equal(t, "s00", selected())
+	picker.HandleMsg(tea.KeyPressMsg{Code: 'k', Mod: tea.ModCtrl})
+	require.Equal(t, "s29", selected(), "ctrl+k wraps like up")
+
+	picker.HandleMsg(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	require.Equal(t, fmt.Sprintf("s%02d", 29-page), selected())
+	picker.HandleMsg(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	picker.HandleMsg(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	require.Equal(t, "s29", selected(), "page down stops at the last session")
+
+	require.Equal(t, ActionNewSession{}, picker.HandleMsg(tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl}))
+	require.Equal(t, "s29", selected(), "ctrl+n starts a session instead of moving")
 }

@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"strconv"
 	"strings"
+	"time"
 
 	"charm.land/lipgloss/v2"
 	"charm.land/x/nerdfont"
@@ -291,4 +292,57 @@ func DialogTitle(t *styles.Styles, title string, width int, fromColor, toColor c
 		title = title + " " + lines
 	}
 	return title
+}
+
+// FormatAge formats how long ago something happened in at most a few
+// cells, such as "now", "5m", "3h", "2d", "3w" or "1y", so lists of
+// sessions keep their titles wide.
+func FormatAge(age time.Duration) string {
+	switch {
+	case age < time.Minute:
+		return "now"
+	case age < time.Hour:
+		return fmt.Sprintf("%dm", int(age/time.Minute))
+	case age < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(age/time.Hour))
+	case age < 7*24*time.Hour:
+		return fmt.Sprintf("%dd", int(age/(24*time.Hour)))
+	case age < 365*24*time.Hour:
+		return fmt.Sprintf("%dw", int(age/(7*24*time.Hour)))
+	default:
+		return fmt.Sprintf("%dy", int(age/(365*24*time.Hour)))
+	}
+}
+
+// TruncateMiddle shortens plain text s to width cells by replacing its
+// middle with an ellipsis, keeping the start and the end that tell similar
+// titles apart. It maps matched, the byte offsets of search matches in s,
+// onto the result and drops the matches it cuts.
+func TruncateMiddle(s string, width int, matched []int) (string, []int) {
+	cells := ansi.StringWidth(s)
+	if cells <= width {
+		return s, matched
+	}
+	if width <= 0 {
+		return "", nil
+	}
+	suffix := (width - 1) / 2
+	start := ansi.Truncate(s, width-1-suffix, "")
+	end := ansi.Cut(s, cells-suffix, cells)
+	if ansi.StringWidth(end) > suffix {
+		// Cutting inside a wide character includes it; step past it so the
+		// result never exceeds width.
+		end = ansi.Cut(s, cells-suffix+1, cells)
+	}
+	head, tail := len(start), len(s)-len(end)
+	kept := make([]int, 0, len(matched))
+	for _, index := range matched {
+		switch {
+		case index < head:
+			kept = append(kept, index)
+		case index >= tail:
+			kept = append(kept, index-tail+head+len("…"))
+		}
+	}
+	return start + "…" + end, kept
 }

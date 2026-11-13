@@ -124,8 +124,8 @@ func TestPendingDeleteRowContrast(t *testing.T) {
 		current, other []string
 		targetOther    bool
 	}{
-		{"sessions/target current", sessions, []string{"Open session", "1 hour ago"}, []string{"Other session", "1 day ago"}, false},
-		{"sessions/target other", sessions, []string{"Open session", "1 hour ago"}, []string{"Other session", "1 day ago"}, true},
+		{"sessions/target current", sessions, []string{"Open session", "1h"}, []string{"Other session", "1d"}, false},
+		{"sessions/target other", sessions, []string{"Open session", "1h"}, []string{"Other session", "1d"}, true},
 		{"theme/target current", themes, []string{"active-theme", "current"}, []string{"other-theme"}, false},
 		{"theme/target other", themes, []string{"active-theme", "current"}, []string{"other-theme"}, true},
 	} {

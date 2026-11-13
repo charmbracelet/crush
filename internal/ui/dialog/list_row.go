@@ -99,12 +99,28 @@ func (r *pickerRow) RefreshStyles() {
 
 // render renders the row with its focus and match, reusing the cache.
 func (r *pickerRow) render(t ListItemStyles, title, info string, w int) string {
-	return renderItem(t, title, info, r.focused, w, &r.cache, &r.m)
+	return r.renderTruncated(t, title, info, w, truncateTitleEnd)
+}
+
+// renderTruncated renders the row like render, shortening its title with
+// truncate.
+func (r *pickerRow) renderTruncated(t ListItemStyles, title, info string, w int, truncate titleTruncator) string {
+	return renderItem(t, title, info, r.focused, w, &r.cache, &r.m, truncate)
+}
+
+// titleTruncator shortens a title to width cells and maps the byte offsets
+// of its fuzzy matches onto the result.
+type titleTruncator func(title string, width int, matched []int) (string, []int)
+
+// truncateTitleEnd cuts the end of a title. Matches past the cut fall
+// beyond the result, where underlining stops.
+func truncateTitleEnd(title string, width int, matched []int) (string, []int) {
+	return ansi.Truncate(title, width, "…"), matched
 }
 
 // renderItem renders a list row, reusing the line in cache when it was
 // rendered from the same input and storing it there otherwise.
-func renderItem(t ListItemStyles, title string, info string, focused bool, width int, cache *rowCache, m *fuzzy.Match) string {
+func renderItem(t ListItemStyles, title string, info string, focused bool, width int, cache *rowCache, m *fuzzy.Match, truncate titleTruncator) string {
 	key := rowCacheKey{width: width, title: title, info: info}
 	if cache.ok && cache.key == key {
 		return cache.out
@@ -139,14 +155,18 @@ func renderItem(t ListItemStyles, title string, info string, focused bool, width
 		infoWidth = lipgloss.Width(infoText)
 	}
 
-	title = ansi.Truncate(title, max(0, lineWidth-infoWidth), "…")
+	var matched []int
+	if m != nil {
+		matched = m.MatchedIndexes
+	}
+	title, matched = truncate(title, max(0, lineWidth-infoWidth), matched)
 	titleWidth := lipgloss.Width(title)
 	gap := strings.Repeat(" ", max(0, lineWidth-titleWidth-infoWidth))
 	content := title
-	if m != nil && len(m.MatchedIndexes) > 0 {
+	if len(matched) > 0 {
 		var lastPos int
 		parts := make([]string, 0)
-		ranges := matchedRanges(m.MatchedIndexes)
+		ranges := matchedRanges(matched)
 		for _, rng := range ranges {
 			start, stop := bytePosToVisibleCharPos(title, rng)
 			if start > lastPos {

@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/server"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/stretchr/testify/require"
 )
@@ -496,4 +497,38 @@ func TestClientWorkspace_HostThemeReachesTUI(t *testing.T) {
 	got, err := host.GetHostTheme(ctx, wsProto.ID)
 	require.NoError(t, err)
 	require.Nil(t, got.Theme)
+}
+
+// TestClientWorkspace_RenameSessionKeepsOtherFields renames a session
+// through the server and checks that only the title changes, so a rename
+// cannot undo usage the agent recorded after the caller read the session.
+// Renaming a missing session must fail, as the save it replaced did.
+func TestClientWorkspace_RenameSessionKeepsOtherFields(t *testing.T) {
+	xdgIsolate(t)
+	rt := newRuntimeServer(t)
+	rt.srv.Backend().SetDetachGrace(0)
+
+	cwd := t.TempDir()
+	c := rt.newClient(t, cwd)
+	wsProto, err := c.CreateWorkspace(t.Context(), proto.Workspace{Path: cwd, DataDir: t.TempDir()})
+	require.NoError(t, err)
+	ws := workspace.NewClientWorkspace(c, *wsProto)
+
+	created, err := ws.CreateSession(t.Context(), "Old")
+	require.NoError(t, err)
+	created.Cost = 1.25
+	_, err = ws.SaveSession(t.Context(), created)
+	require.NoError(t, err)
+
+	require.NoError(t, ws.RenameSession(t.Context(), created.ID, "New"))
+
+	got, err := ws.GetSession(t.Context(), created.ID)
+	require.NoError(t, err)
+	require.Equal(t, "New", got.Title)
+	require.InDelta(t, 1.25, got.Cost, 1e-9)
+
+	// Renaming a session that no longer exists fails rather than
+	// reporting success, and a blank title fails with the server's reason.
+	require.Error(t, ws.RenameSession(t.Context(), "missing", "New"))
+	require.ErrorContains(t, ws.RenameSession(t.Context(), created.ID, "  "), session.ErrEmptyTitle.Error())
 }

@@ -225,6 +225,23 @@ func (w *ClientWorkspace) ArchiveIdleSessions(ctx context.Context, cutoff int64)
 	return w.client.ArchiveIdleSessions(ctx, w.workspaceID(), cutoff)
 }
 
+func (w *ClientWorkspace) RenameSession(ctx context.Context, sessionID, title string) error {
+	err := w.client.RenameSession(ctx, w.workspaceID(), sessionID, title)
+	if !errors.Is(err, client.ErrNotFound) {
+		return err
+	}
+	// A server older than the title route answers 404. Rename through the
+	// whole-session update it does serve, which a missing session or
+	// workspace still fails.
+	sess, err := w.GetSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	sess.Title = title
+	_, err = w.SaveSession(ctx, sess)
+	return err
+}
+
 func (w *ClientWorkspace) SaveSession(ctx context.Context, sess session.Session) (session.Session, error) {
 	saved, err := w.client.SaveSession(ctx, w.workspaceID(), sessionToProto(sess))
 	if err != nil {

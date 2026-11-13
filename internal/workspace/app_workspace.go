@@ -71,6 +71,10 @@ func (w *AppWorkspace) ArchiveIdleSessions(ctx context.Context, cutoff int64) (i
 	return w.app.ArchiveIdleSessions(ctx, cutoff)
 }
 
+func (w *AppWorkspace) RenameSession(ctx context.Context, sessionID, title string) error {
+	return w.app.Sessions.Rename(ctx, sessionID, title)
+}
+
 func (w *AppWorkspace) SaveSession(ctx context.Context, sess session.Session) (session.Session, error) {
 	return w.app.Sessions.Save(ctx, sess)
 }

@@ -147,16 +147,13 @@ func (s localSessionStore) Config() *config.Config {
 	return s.cfg
 }
 
-// serverSessionStore goes through the server. The API has no rename, so a
-// rename saves the session with its new title, as the TUI does.
+// serverSessionStore goes through the server.
 type serverSessionStore struct {
 	*workspace.ClientWorkspace
 }
 
 func (s serverSessionStore) RenameSession(ctx context.Context, sess session.Session, title string) error {
-	sess.Title = title
-	_, err := s.SaveSession(ctx, sess)
-	return err
+	return s.ClientWorkspace.RenameSession(ctx, sess.ID, title)
 }
 
 func sessionSetup(cmd *cobra.Command) (context.Context, sessionStore, func(), error) {

@@ -161,6 +161,12 @@ func TestModalHoverAndClick(t *testing.T) {
 		{"auth", func(*testing.T) Dialog { return newTestAuthMethod() }, [2]string{"ChatGPT Account", "API Key"}, true, true},
 		// What a click does in the theme picker is not decided yet.
 		{"theme", func(*testing.T) Dialog { return themeMousePicker() }, [2]string{"Alpha", "Bravo"}, true, false},
+		{"mcp", func(*testing.T) Dialog {
+			return newMCPTogglesForTest([]MCPToggleItem{{Name: "first", Status: "connected"}, {Name: "second", Status: "connected"}})
+		}, [2]string{"first", "second"}, false, false},
+		{"skills", func(*testing.T) Dialog {
+			return newSkillsTogglesForTest([]SkillToggleItem{{Name: "first"}, {Name: "second"}})
+		}, [2]string{"first", "second"}, false, false},
 		{"theme editor", func(*testing.T) Dialog {
 			return NewThemeEditor(testCommon(), "charmtone-panther")
 		}, [2]string{"primary", "secondary"}, false, false},

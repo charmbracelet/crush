@@ -189,6 +189,8 @@ func (m *MCPToggles) SetItemStatus(name, status string) {
 	for i, item := range m.items {
 		if item.Name == name {
 			m.items[i].Status = status
+			// The status can change the dialog's width.
+			m.forget()
 			return
 		}
 	}

@@ -221,6 +221,20 @@ func TestDialogScrollbar(t *testing.T) {
 			append(typed("draft"), slices.Repeat(enter, 15)...),
 		},
 		{"theme", theme, image.Rect(5, 3, 85, 33), enter},
+		{"mcp toggles", func(*testing.T) Dialog {
+			items := make([]MCPToggleItem, 30)
+			for i := range items {
+				items[i] = MCPToggleItem{Name: fmt.Sprintf("server-%02d", i), Status: "connected"}
+			}
+			return newMCPTogglesForTest(items)
+		}, image.Rect(5, 3, 85, 33), enter},
+		{"skills toggles", func(*testing.T) Dialog {
+			items := make([]SkillToggleItem, 30)
+			for i := range items {
+				items[i] = SkillToggleItem{Name: fmt.Sprintf("skill-%02d", i)}
+			}
+			return newSkillsTogglesForTest(items)
+		}, image.Rect(5, 3, 85, 33), enter},
 		{
 			"theme editor", func(*testing.T) Dialog { return NewThemeEditor(testCommon(), "charmtone-panther") }, image.Rect(5, 3, 85, 33),
 			// Save returns the whole palette, so set the selected colour

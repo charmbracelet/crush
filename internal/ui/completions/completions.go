@@ -271,8 +271,8 @@ func (c *Completions) applyNamePriorityFilter(query string) {
 	}
 
 	// Match against every item once and set the list items once, with the
-	// final order. The list's own filter is bypassed: the popup renders the
-	// list directly, so nothing re-filters it.
+	// final order. The list's own filter isn't used, because it ranks by
+	// fuzzy score alone.
 	matches := fuzzy.FindFrom(query, list.FilterableItemsSource(c.allItems))
 
 	// Rank each match once up front rather than inside the comparator.
@@ -475,7 +475,7 @@ func (c *Completions) Render() string {
 		return ""
 	}
 
-	return c.list.List.Render()
+	return c.list.Render()
 }
 
 // Scrollbar draws the scrollbar beside the items on the popup's background,

@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -583,13 +584,18 @@ func (m *UI) startLSPs(paths []string) tea.Cmd {
 }
 
 // deleteSession deletes a session off the event loop. The session lists
-// drop it when its deleted event arrives.
+// drop it when its deleted event arrives. The workspace refuses a session
+// that is working or blocked.
 func (m *UI) deleteSession(id string) tea.Cmd {
 	ws := m.com.Workspace
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := ws.DeleteSession(ctx, id); err != nil {
+		err := ws.DeleteSession(ctx, id)
+		if errors.Is(err, session.ErrSessionActive) {
+			return util.NewWarnMsg("Session is busy; nothing was deleted")
+		}
+		if err != nil {
 			return util.NewErrorMsg(err)
 		}
 		return nil

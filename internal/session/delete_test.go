@@ -2,6 +2,7 @@ package session
 
 import (
 	"database/sql"
+	"errors"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/db"
@@ -83,4 +84,36 @@ func TestDeleteRemovesChildSessions(t *testing.T) {
 	files, err := q.ListFilesBySession(t.Context(), otherChild.ID)
 	require.NoError(t, err)
 	require.Len(t, files, 1)
+}
+
+func TestDeleteGuardsActiveRunsAndClearsActivityState(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	t.Cleanup(func() {
+		require.NoError(t, db.Release(dataDir))
+	})
+
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
+	svc := NewService(db.New(conn), conn)
+
+	root, err := svc.Create(t.Context(), "root")
+	require.NoError(t, err)
+	child, err := svc.CreateTaskSession(t.Context(), "msg$$call1", root.ID, "child")
+	require.NoError(t, err)
+
+	tracker := Activities(svc)
+	release := tracker.Hold(child.ID)
+	require.ErrorIs(t, svc.Delete(t.Context(), root.ID), ErrSessionActive, "service.Delete must recheck runs under the activity lock")
+	_, err = svc.Get(t.Context(), root.ID)
+	require.NoError(t, err, "a refused delete keeps the session")
+	release()
+
+	// Failed runs leave an error entry in the tracker; deleting must clear it.
+	finish := tracker.Begin(root.ID)
+	finish(errors.New("provider failed"))
+	require.Contains(t, tracker.Snapshot(), root.ID)
+
+	require.NoError(t, svc.Delete(t.Context(), root.ID))
+	require.NotContains(t, tracker.Snapshot(), root.ID, "deleting removes stale activity entries")
 }

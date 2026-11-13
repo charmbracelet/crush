@@ -153,48 +153,9 @@ func (s *service) CreateTitleSession(ctx context.Context, parentSessionID string
 }
 
 func (s *service) Delete(ctx context.Context, id string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("beginning transaction: %w", err)
-	}
-	defer tx.Rollback() //nolint:errcheck
-
-	qtx := s.q.WithTx(tx)
-
-	dbSession, err := qtx.GetSessionByID(ctx, id)
+	dbSession, ids, err := s.deleteLocked(ctx, id)
 	if err != nil {
 		return err
-	}
-
-	// Sub-agent sessions point at their parent without a foreign key, so
-	// they have to be removed explicitly or they (and their messages and
-	// file history) would stay in the database with nothing referencing
-	// them.
-	descendants, err := qtx.ListDescendantSessionIDs(ctx, sql.NullString{String: dbSession.ID, Valid: true})
-	if err != nil {
-		return fmt.Errorf("listing child sessions: %w", err)
-	}
-	ids := make([]string, 0, len(descendants)+1)
-	ids = append(ids, dbSession.ID)
-	for _, childID := range descendants {
-		if childID != dbSession.ID {
-			ids = append(ids, childID)
-		}
-	}
-
-	for _, sessionID := range ids {
-		if err = qtx.DeleteSessionMessages(ctx, sessionID); err != nil {
-			return fmt.Errorf("deleting session messages: %w", err)
-		}
-		if err = qtx.DeleteSessionFiles(ctx, sessionID); err != nil {
-			return fmt.Errorf("deleting session files: %w", err)
-		}
-		if err = qtx.DeleteSession(ctx, sessionID); err != nil {
-			return fmt.Errorf("deleting session: %w", err)
-		}
-	}
-	if err = tx.Commit(); err != nil {
-		return fmt.Errorf("committing transaction: %w", err)
 	}
 
 	session := s.fromDBItem(dbSession)
@@ -207,6 +168,68 @@ func (s *service) Delete(ctx context.Context, id string) error {
 	s.Publish(pubsub.DeletedEvent, session)
 	event.SessionDeleted()
 	return nil
+}
+
+func (s *service) deleteLocked(ctx context.Context, id string) (db.Session, []string, error) {
+	// Begin/Hold use this same lock: checking activity and deleting the
+	// conversation is one operation relative to accepting work, including
+	// descendants.
+	s.activities.mu.Lock()
+	defer s.activities.mu.Unlock()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return db.Session{}, nil, fmt.Errorf("beginning transaction: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	qtx := s.q.WithTx(tx)
+
+	dbSession, err := qtx.GetSessionByID(ctx, id)
+	if err != nil {
+		return db.Session{}, nil, err
+	}
+
+	// Sub-agent sessions point at their parent without a foreign key, so
+	// they have to be removed explicitly or they (and their messages and
+	// file history) would stay in the database with nothing referencing
+	// them.
+	descendants, err := qtx.ListDescendantSessionIDs(ctx, sql.NullString{String: dbSession.ID, Valid: true})
+	if err != nil {
+		return db.Session{}, nil, fmt.Errorf("listing child sessions: %w", err)
+	}
+	ids := make([]string, 0, len(descendants)+1)
+	ids = append(ids, dbSession.ID)
+	for _, childID := range descendants {
+		if childID != dbSession.ID {
+			ids = append(ids, childID)
+		}
+	}
+
+	for _, sessionID := range ids {
+		if s.activities.runs[sessionID].count != 0 {
+			return db.Session{}, nil, ErrSessionActive
+		}
+	}
+
+	for _, sessionID := range ids {
+		if err = qtx.DeleteSessionMessages(ctx, sessionID); err != nil {
+			return db.Session{}, nil, fmt.Errorf("deleting session messages: %w", err)
+		}
+		if err = qtx.DeleteSessionFiles(ctx, sessionID); err != nil {
+			return db.Session{}, nil, fmt.Errorf("deleting session files: %w", err)
+		}
+		if err = qtx.DeleteSession(ctx, sessionID); err != nil {
+			return db.Session{}, nil, fmt.Errorf("deleting session: %w", err)
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return db.Session{}, nil, fmt.Errorf("committing transaction: %w", err)
+	}
+	for _, sessionID := range ids {
+		delete(s.activities.runs, sessionID)
+	}
+	return dbSession, ids, nil
 }
 
 func (s *service) Get(ctx context.Context, id string) (Session, error) {

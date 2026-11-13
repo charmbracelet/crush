@@ -299,7 +299,10 @@ func TestActivityEndForDeletedSessionDoesNotLeak(t *testing.T) {
 		sess, err := sessions.Create(t.Context(), "deleted while active")
 		require.NoError(t, err)
 		finish := Activities(sessions).Begin(sess.ID)
-		require.NoError(t, sessions.Delete(t.Context(), sess.ID))
+		// This process refuses to delete an active session, but another
+		// process sharing the database can.
+		_, err = conn.ExecContext(t.Context(), "DELETE FROM sessions WHERE id = ?", sess.ID)
+		require.NoError(t, err)
 		finish(runErr)
 		require.Empty(t, Activities(sessions).Snapshot())
 	}

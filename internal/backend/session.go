@@ -274,7 +274,7 @@ func (b *Backend) DeleteSession(ctx context.Context, workspaceID, sessionID stri
 		return err
 	}
 
-	return ws.Sessions.Delete(ctx, sessionID)
+	return ws.DeleteSession(ctx, sessionID)
 }
 
 // ListUserMessages returns user-role messages for a session.

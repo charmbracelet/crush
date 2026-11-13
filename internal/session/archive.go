@@ -11,7 +11,8 @@ import (
 	"github.com/charmbracelet/crush/internal/pubsub"
 )
 
-// ErrSessionActive means archiving cannot prove the session is inactive.
+// ErrSessionActive means archiving or deleting cannot prove the session is
+// inactive.
 var ErrSessionActive = errors.New("session is active or its activity is unavailable")
 
 // ErrChildSession means a child must be archived through its root conversation.

@@ -1126,6 +1126,9 @@ func (c *Client) DeleteSession(ctx context.Context, id string, sessionID string)
 		return fmt.Errorf("failed to delete session: %w", err)
 	}
 	defer rsp.Body.Close()
+	if rsp.StatusCode == http.StatusConflict {
+		return session.ErrSessionActive
+	}
 	if rsp.StatusCode != http.StatusOK {
 		return fmt.Errorf("failed to delete session: status code %d", rsp.StatusCode)
 	}

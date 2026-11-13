@@ -14,17 +14,15 @@ type spinTestItem struct {
 	testMessageItem
 	spinning bool
 	advances int
-	version  uint64
 }
 
-func (s *spinTestItem) Spinning() bool  { return s.spinning }
-func (s *spinTestItem) Version() uint64 { return s.version }
+func (s *spinTestItem) Spinning() bool { return s.spinning }
 func (s *spinTestItem) Advance() bool {
 	if !s.spinning {
 		return false
 	}
 	s.advances++
-	s.version++
+	s.Bump()
 	return true
 }
 
@@ -217,7 +215,7 @@ func (l *throttledTestItem) Advance() bool {
 	if l.frames%2 != 0 {
 		return false
 	}
-	l.version++
+	l.Bump()
 	return true
 }
 

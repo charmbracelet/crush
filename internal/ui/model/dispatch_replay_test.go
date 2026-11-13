@@ -81,3 +81,19 @@ func TestQueuedReportSettlesItsDispatch(t *testing.T) {
 	require.True(t, ok)
 	require.True(t, status.Running, "only the reported subagent settles")
 }
+
+// The running count is cached between message changes, so it must still
+// follow a subagent that settles.
+func TestRunningSubAgentsFollowMessageChanges(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	item := replayDispatchItem(t, u.com.Styles, "m1", "c1", "akiko-bugs", false)
+	u.Update(neutralMsg{})
+	require.Zero(t, u.subAgentsRunning)
+	u.chat.AppendMessages(item)
+	u.Update(neutralMsg{})
+	require.Equal(t, 1, u.subAgentsRunning)
+	item.MarkDispatchReported()
+	u.Update(neutralMsg{})
+	require.Zero(t, u.subAgentsRunning, "a settled subagent stops counting")
+}

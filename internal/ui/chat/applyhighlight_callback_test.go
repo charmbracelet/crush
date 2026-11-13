@@ -10,37 +10,34 @@ import (
 )
 
 // renderCountingItem wraps a real chat item and counts Render calls
-// to expose the list-level cache behaviour to tests. The wrapper
-// forwards the list.Item methods exercised by this test — Render,
-// Version, Finished — plus the list.Highlightable surface
-// (SetHighlight / Highlight) used by the callback-driven scenario.
+// to expose the list-level cache behaviour to tests. The embedded item
+// provides the rest of list.Item; the wrapper forwards the
+// list.Highlightable surface (SetHighlight / Highlight) used by the
+// callback-driven scenario.
 // Focus is not exercised here, so list.Focusable is not forwarded;
 // add SetFocused/IsFocused if a future test needs to drive focus
 // through the wrapper.
 type renderCountingItem struct {
-	inner       MessageItem
+	// Embedding the item hands its version reports to the list.
+	MessageItem
 	renderHits  int
 	highlightCb func(start [4]int)
 }
 
 func newRenderCountingItem(inner MessageItem) *renderCountingItem {
-	return &renderCountingItem{inner: inner}
+	return &renderCountingItem{MessageItem: inner}
 }
 
 func (r *renderCountingItem) Render(width int) string {
 	r.renderHits++
-	return r.inner.Render(width)
-}
-
-func (r *renderCountingItem) Version() uint64 {
-	return r.inner.(versionedItem).Version()
+	return r.MessageItem.Render(width)
 }
 
 // SetHighlight forwards to the embedded item; the underlying
 // highlightableMessageItem dedupes equivalent ranges and bumps the
 // shared version on observable change.
 func (r *renderCountingItem) SetHighlight(startLine, startCol, endLine, endCol int) {
-	if h, ok := r.inner.(list.Highlightable); ok {
+	if h, ok := r.MessageItem.(list.Highlightable); ok {
 		h.SetHighlight(startLine, startCol, endLine, endCol)
 		if r.highlightCb != nil {
 			r.highlightCb([4]int{startLine, startCol, endLine, endCol})
@@ -49,7 +46,7 @@ func (r *renderCountingItem) SetHighlight(startLine, startCol, endLine, endCol i
 }
 
 func (r *renderCountingItem) Highlight() (int, int, int, int) {
-	if h, ok := r.inner.(list.Highlightable); ok {
+	if h, ok := r.MessageItem.(list.Highlightable); ok {
 		return h.Highlight()
 	}
 	return -1, -1, -1, -1

@@ -1165,3 +1165,22 @@ func TestShortWindowTerminalTakesPointerOverHiddenViews(t *testing.T) {
 		requireScreenCount(t, session, "[<65;", i+1, "the wheel over the hidden "+view.name+" reaches the terminal")
 	}
 }
+
+// TestScrollbarDragKeepsPointerOverTerminal checks that a conversation
+// scrollbar drag keeps the pointer when it crosses the docked terminal,
+// which otherwise takes the motion and release over its panel.
+func TestScrollbarDragKeepsPointerOverTerminal(t *testing.T) {
+	u, _ := newEchoTerminalUI(t)
+	u.chat.SetMessages(frameTestItems("message")...)
+	u.chat.ScrollToTop()
+	x, top := u.layout.main.Max.X-1, u.layout.main.Min.Y
+	u.Update(tea.MouseClickMsg(tea.Mouse{X: x, Y: top, Button: tea.MouseLeft}))
+	require.True(t, u.chat.scrollbarMouse.Dragging(), "the press grabs the thumb")
+	require.Zero(t, u.chat.Offset())
+
+	in := u.layout.terminal.Min.Add(image.Pt(3, 3))
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: in.X, Y: in.Y, Button: tea.MouseLeft}))
+	require.Positive(t, u.chat.Offset(), "the drag follows the pointer over the terminal")
+	u.Update(tea.MouseReleaseMsg(tea.Mouse{X: in.X, Y: in.Y, Button: tea.MouseLeft}))
+	require.False(t, u.chat.scrollbarMouse.Dragging(), "a release over the terminal ends the drag")
+}

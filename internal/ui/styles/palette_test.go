@@ -20,6 +20,25 @@ func TestSelectedRowHintsMatchRowText(t *testing.T) {
 	}
 }
 
+func TestPaletteScrollbarTrackHover(t *testing.T) {
+	t.Parallel()
+	for _, foreground := range []string{"#6a5556", "#ffffff", "#000000"} {
+		t.Run(foreground, func(t *testing.T) {
+			t.Parallel()
+			s, err := LoadPaletteTheme("charmtone-panther", Palette{
+				Separator:    "#6a5556",
+				FgMostSubtle: foreground,
+			})
+			require.NoError(t, err)
+			normal := colorToHex(s.Dialog.ScrollbarTrack.GetForeground())
+			hovered := colorToHex(s.Dialog.ScrollbarTrackHovered.GetForeground())
+			require.Equal(t, "#6a5556", normal)
+			require.Greater(t, relativeLuminance(hovered), relativeLuminance(normal))
+			require.Less(t, relativeLuminance(hovered), relativeLuminance("#ffffff"))
+		})
+	}
+}
+
 func TestPaletteFromOpts_RoundTrip(t *testing.T) {
 	t.Parallel()
 	opts := charmtoneOpts()

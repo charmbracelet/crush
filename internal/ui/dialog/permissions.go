@@ -1,6 +1,8 @@
 package dialog
 
 import (
+	"image"
+
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/viewport"
@@ -312,6 +314,9 @@ func (p *Permissions) HandleMsg(msg tea.Msg) Action {
 			}
 		}
 	case common.CoalescedWheelMsg:
+		if !p.wheelOver(msg) {
+			return nil
+		}
 		p.viewport.SetYOffset(p.viewport.YOffset() + int(msg.DeltaY))
 		if p.hasDiffView() {
 			if msg.DeltaX < 0 {
@@ -451,10 +456,12 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if chrome.gapAbove {
 		contentTop++
 	}
-	p.place(
-		bounds.Min.X+dialogStyle.GetMarginLeft()+dialogStyle.GetBorderLeftSize()+dialogStyle.GetPaddingLeft()+lipgloss.Width(content)-1,
+	contentMin := image.Pt(
+		bounds.Min.X+dialogStyle.GetMarginLeft()+dialogStyle.GetBorderLeftSize()+dialogStyle.GetPaddingLeft(),
 		bounds.Min.Y+dialogStyle.GetMarginTop()+dialogStyle.GetBorderTopSize()+dialogStyle.GetPaddingTop()+contentTop,
 	)
+	p.place(contentMin.X+lipgloss.Width(content)-1, contentMin.Y)
+	p.content = image.Rectangle{Min: contentMin, Max: contentMin.Add(image.Pt(lipgloss.Width(content), lipgloss.Height(content)))}.Intersect(bounds)
 	DrawCenterCursor(scr, area, view, nil)
 	return nil
 }

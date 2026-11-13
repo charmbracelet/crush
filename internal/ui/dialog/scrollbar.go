@@ -16,6 +16,16 @@ type scrollbar struct {
 	geometry common.ScrollbarGeometry
 	position image.Point
 	scrolled bool
+	// content is the drawn area the wheel scrolls, beside this scrollbar.
+	content image.Rectangle
+}
+
+// wheelOver reports whether wheel input points at the scrollable content or
+// its scrollbar. Wheel input elsewhere in a dialog leaves the content still.
+func (s *scrollbar) wheelOver(msg common.CoalescedWheelMsg) bool {
+	point := image.Pt(msg.Mouse.X, msg.Mouse.Y)
+	column := image.Rect(s.position.X, s.position.Y, s.position.X+1, s.position.Y+s.geometry.Height)
+	return (msg.DeltaX != 0 || msg.DeltaY != 0) && (point.In(s.content) || point.In(column))
 }
 
 func (s *scrollbar) HandlesHover() bool { return s.geometry.Height > 0 }
@@ -24,6 +34,7 @@ func (s *scrollbar) handleMsg(msg tea.Msg) (offset int, scroll, handled bool) {
 	switch msg.(type) {
 	case tea.BlurMsg, tea.WindowSizeMsg:
 		s.mouse.Reset()
+		s.content = image.Rectangle{}
 	case tea.KeyPressMsg:
 		s.scrolled = false
 		s.mouse.Reset()

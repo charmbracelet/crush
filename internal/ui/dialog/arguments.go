@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"cmp"
+	"image"
 	"strings"
 
 	"charm.land/bubbles/v2/help"
@@ -256,6 +257,9 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 			return ActionCmd{Cmd: cmd}
 		}
 	case common.CoalescedWheelMsg:
+		if msg.DeltaY == 0 || !a.wheelOver(msg) {
+			return nil
+		}
 		a.viewport.SetYOffset(a.viewport.YOffset() + int(msg.DeltaY))
 		// If focused field scrolled out of view, focus the visible field
 		if !a.isFieldVisible(a.focused) {
@@ -433,6 +437,10 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		bounds.Min.X+frame.GetMarginLeft()+frame.GetBorderLeftSize()+frame.GetPaddingLeft()+dialogContentStyle.GetMarginLeft()+dialogContentStyle.GetBorderLeftSize()+dialogContentStyle.GetPaddingLeft()+lipgloss.Width(content)-1,
 		bounds.Min.Y+frame.GetMarginTop()+frame.GetBorderTopSize()+frame.GetPaddingTop()+lipgloss.Height(titleStyle.Render(header))+dialogContentStyle.GetMarginTop()+dialogContentStyle.GetBorderTopSize()+dialogContentStyle.GetPaddingTop()+descriptionHeight,
 	)
+	inputX := bounds.Min.X + frame.GetMarginLeft() + frame.GetBorderLeftSize() + frame.GetPaddingLeft() + dialogContentStyle.GetMarginLeft() + dialogContentStyle.GetBorderLeftSize() + dialogContentStyle.GetPaddingLeft()
+	inputY := a.position.Y
+	visible := image.Rect(inputX, inputY, inputX+width, inputY+viewportHeight).Intersect(bounds).Intersect(area).Intersect(scr.Bounds())
+	a.content = visible
 	cur := a.Cursor(descriptionHeight)
 	if row := a.focused*argumentsFieldHeight + 1 - a.viewport.YOffset(); row < 0 || row >= viewportHeight {
 		// The input row is scrolled out of the viewport.

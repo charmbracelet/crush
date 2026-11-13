@@ -26,7 +26,10 @@ import (
 )
 
 // Draw and locate the painted glyphs, rather than trusting hit-test geometry.
-func drawScrollbarDialog(t *testing.T, d Dialog, area image.Rectangle) (uv.ScreenBuffer, image.Rectangle, image.Rectangle) {
+func drawScrollbarDialog(t *testing.T, d interface {
+	Draw(uv.Screen, uv.Rectangle) *tea.Cursor
+}, area image.Rectangle,
+) (uv.ScreenBuffer, image.Rectangle, image.Rectangle) {
 	t.Helper()
 	scr := uv.NewScreenBuffer(area.Max.X+3, area.Max.Y+2)
 	d.Draw(scr, area)
@@ -76,6 +79,37 @@ func exerciseDialogScrollbar(t *testing.T, d Dialog, area image.Rectangle) {
 	require.Equal(t, bar.Min.Y, thumb.Min.Y, "release outside ends capture")
 }
 
+// requireWheelScrollsContent checks the painted result of wheel input that
+// wheel sends at a point: it scrolls the content under the pointer, or its
+// scrollbar, by its full distance, and leaves the content still from
+// anywhere else. The content must start at the top.
+func requireWheelScrollsContent(t *testing.T, d interface {
+	Draw(uv.Screen, uv.Rectangle) *tea.Cursor
+}, area image.Rectangle, wheel func(point image.Point, deltaY float64),
+) {
+	t.Helper()
+	// The first draw measures the content, which can change the help.
+	drawScrollbarDialog(t, d, area)
+	scr, bar, _ := drawScrollbarDialog(t, d, area)
+	top := ansi.Strip(scr.Render())
+	scroll := func(point image.Point, deltaY float64) string {
+		t.Helper()
+		wheel(point, deltaY)
+		scr, _, _ := drawScrollbarDialog(t, d, area)
+		return ansi.Strip(scr.Render())
+	}
+	content := image.Pt(bar.Min.X-3, bar.Min.Y+1)
+	require.Equal(t, top, scroll(image.Pt(content.X, bar.Min.Y-1), 6), "wheel above the content leaves it still")
+	for range 5 {
+		scroll(content, 1)
+	}
+	require.NotEqual(t, top, scroll(content, 1), "wheel over the content scrolls it")
+	require.NotEqual(t, top, scroll(content, -5), "wheel keeps its full distance")
+	require.Equal(t, top, scroll(content, -1), "wheel returns to the top")
+	require.NotEqual(t, top, scroll(bar.Min, 1), "wheel over the scrollbar scrolls its content")
+	require.Equal(t, top, scroll(bar.Min, -1))
+}
+
 func TestReasoningScrollbar(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
@@ -89,6 +123,9 @@ func TestReasoningScrollbar(t *testing.T) {
 	r.list.SetSelected(0)
 	r.list.ScrollToSelected()
 	area := image.Rect(5, 3, 85, 28)
+	requireWheelScrollsContent(t, r, area, func(point image.Point, deltaY float64) {
+		require.Nil(t, r.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: point.X, Y: point.Y}, DeltaY: deltaY}))
+	})
 	exerciseDialogScrollbar(t, r, area)
 
 	_, bar, _ := drawScrollbarDialog(t, r, area)
@@ -160,7 +197,18 @@ func TestDialogScrollbar(t *testing.T) {
 			t.Parallel()
 			want := confirmAction(t, test.dialog(t), test.area, test.confirm)
 			d := test.dialog(t)
-			if p, ok := d.(*Permissions); ok && !p.hasDiffView() {
+			requireWheelScrollsContent(t, d, test.area, func(point image.Point, deltaY float64) {
+				require.Nil(t, d.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: point.X, Y: point.Y}, DeltaY: deltaY}))
+			})
+			if p, ok := d.(*Permissions); ok && p.hasDiffView() {
+				_, bar, _ := drawScrollbarDialog(t, p, test.area)
+				p.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: bar.Min.X - 3, Y: bar.Min.Y - 1}, DeltaX: 1})
+				require.Zero(t, p.diffXOffset, "horizontal wheel outside diff content leaves it still")
+				p.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: bar.Min.X - 3, Y: bar.Min.Y + 1}, DeltaX: 1})
+				require.Positive(t, p.diffXOffset, "horizontal wheel over diff content scrolls it")
+				p.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: bar.Min.X - 3, Y: bar.Min.Y + 1}, DeltaX: -1})
+				require.Zero(t, p.diffXOffset)
+			} else if p, ok := d.(*Permissions); ok {
 				drawScrollbarDialog(t, p, test.area)
 				require.False(t, p.viewportDirty)
 				p.HandleMsg(tea.MouseMotionMsg{X: test.area.Min.X, Y: test.area.Min.Y})
@@ -260,6 +308,11 @@ func TestArgumentsScrollbar(t *testing.T) {
 			t.Parallel()
 			d := newScrollbarArguments(description)
 			area := image.Rect(5, 3, 85, 33)
+			requireWheelScrollsContent(t, d, area, func(point image.Point, deltaY float64) {
+				require.Nil(t, d.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: point.X, Y: point.Y}, DeltaY: deltaY}))
+			})
+			// The wheel focuses the fields it shows, so return to the first.
+			d.focusInput(0)
 			exerciseDialogScrollbar(t, d, area)
 			_, bar, _ := drawScrollbarDialog(t, d, area)
 			d.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: bar.Min.X, Y: bar.Max.Y - 1, Button: tea.MouseLeft}))
@@ -309,6 +362,9 @@ func TestThemeScrollbar(t *testing.T) {
 			t.Parallel()
 			d := newScrollbarTheme(mode)
 			area := image.Rect(5, 3, 85, 33)
+			requireWheelScrollsContent(t, d, area, func(point image.Point, deltaY float64) {
+				require.Nil(t, d.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: point.X, Y: point.Y}, DeltaY: deltaY}))
+			})
 			exerciseDialogScrollbar(t, d, area)
 			require.Equal(t, "Theme 00", d.selectedThemeItem().name)
 			if mode == themesModeRenaming {

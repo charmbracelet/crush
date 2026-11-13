@@ -383,6 +383,11 @@ func (th *Theme) HandleMsg(msg tea.Msg) Action {
 				return ActionCmd{cmd}
 			}
 		}
+	case common.CoalescedWheelMsg:
+		if msg.DeltaY != 0 && th.wheelOver(msg) {
+			th.list.ScrollBy(int(msg.DeltaY))
+			th.scrolled = true
+		}
 	}
 	return nil
 }
@@ -500,6 +505,7 @@ func (th *Theme) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 	})
 	view := f.Render()
+	th.content = f.listArea(area, view)
 	f.placeScrollbar(area, view)
 
 	DrawCenterCursor(scr, area, view, cur)

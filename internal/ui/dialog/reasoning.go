@@ -26,6 +26,7 @@ const (
 // Reasoning represents a dialog for selecting reasoning effort.
 type Reasoning struct {
 	scrollbar
+	mouse listMouse
 	com   *common.Common
 	help  help.Model
 	list  *list.FilterableList
@@ -46,6 +47,7 @@ type ReasoningItem struct {
 	effort    string
 	title     string
 	isCurrent bool
+	hasActive bool
 	t         *styles.Styles
 }
 
@@ -98,13 +100,20 @@ func (r *Reasoning) ID() string {
 	return ReasoningID
 }
 
+// HandlesHover requests pointer movement even for short lists.
+func (r *Reasoning) HandlesHover() bool { return true }
+
 // HandleMsg implements [Dialog].
 func (r *Reasoning) HandleMsg(msg tea.Msg) Action {
 	if offset, scroll, handled := r.handleMsg(msg); handled {
+		r.mouse.track(msg)
 		if scroll {
 			r.list.ScrollBy(offset - r.list.Offset())
 		}
 		return nil
+	}
+	if r.mouse.handle(msg, r.list.List) {
+		return r.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
 	}
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
@@ -176,22 +185,24 @@ func (r *Reasoning) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	border := t.Dialog.View.GetVerticalBorderSize()
 	desired := f.ChromeHeight() + t.Dialog.List.GetVerticalFrameSize() + r.list.TotalHeight() - border
 	f.height = max(0, min(max(reasoningDialogMinHeight, min(reasoningDialogMaxHeight, desired)), area.Dy()-border)) + border
-
-	visibleCount := len(r.list.FilteredItems())
+	visibleCount := r.list.Len()
+	previousWidth, previousHeight := r.list.Width(), r.list.Height()
 	f.scrollbar = &r.scrollbar
 	f.addList(r.list, visibleCount == 0, emptyNoMatches, func(int) {
 		if r.list.Height() >= visibleCount {
 			r.list.ScrollToTop()
-		} else if !r.scrolled {
+		} else if !r.scrolled && (previousWidth != r.list.Width() || previousHeight != r.list.Height()) {
 			r.list.ScrollToSelected()
 		}
 	})
 	view := f.Render()
-	_, r.content = f.listArea(area, view)
+	r.mouse.place(f, area, view, r.list.List)
+	r.content = r.mouse.bounds
 	f.placeScrollbar(area, view)
 
 	cur := r.Cursor()
 	DrawCenterCursor(scr, area, view, cur)
+	r.mouse.paint(scr, r.com.Styles, r.list.List)
 	return cur
 }
 
@@ -247,7 +258,8 @@ func (r *Reasoning) setReasoningItems() error {
 			pickerRow: newPickerRow(),
 			effort:    level.Value,
 			title:     display,
-			isCurrent: level.Value == currentEffort,
+			isCurrent: currentEffort != "" && level.Value == currentEffort,
+			hasActive: currentEffort != "",
 			t:         r.com.Styles,
 		}
 		items = append(items, item)
@@ -278,5 +290,5 @@ func (r *ReasoningItem) Render(width int) string {
 	if r.isCurrent {
 		info = "current"
 	}
-	return r.render(defaultListItemStyles(r.t), r.title, info, width)
+	return r.render(modalItemStyles(r.t, r.isCurrent, r.hasActive), r.title, info, width)
 }

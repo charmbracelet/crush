@@ -98,6 +98,8 @@ type pickerFrame struct {
 	height     int
 	listView   string
 	listHeight int
+	// listPart is the index of the list in Parts.
+	listPart int
 	// scrollbar, when set before addList, makes the list's scrollbar
 	// draggable; placeScrollbar then tells it where it was drawn.
 	scrollbar *scrollbar
@@ -130,7 +132,14 @@ func (f *pickerFrame) addInput() {
 
 // addList adds l in the height left below the parts so far; see renderPickerList.
 func (f *pickerFrame) addList(l pickerList, empty bool, emptyMsg string, prepare func(listWidth int)) {
-	f.listView, _, f.listHeight = renderPickerList(f.Styles, l, f.innerWidth, f.height-f.ChromeHeight(), empty, emptyMsg, prepare, f.scrollbar)
+	f.addListIn(f.height-f.ChromeHeight(), l, empty, emptyMsg, prepare)
+}
+
+// addListIn adds l in bodyHeight rows, its frame included, leaving the rest
+// for parts added below it; see renderPickerList.
+func (f *pickerFrame) addListIn(bodyHeight int, l pickerList, empty bool, emptyMsg string, prepare func(listWidth int)) {
+	f.listView, _, f.listHeight = renderPickerList(f.Styles, l, f.innerWidth, bodyHeight, empty, emptyMsg, prepare, f.scrollbar)
+	f.listPart = len(f.Parts)
 	f.AddPart(f.listView)
 }
 
@@ -164,24 +173,31 @@ func (f *pickerFrame) placeScrollbar(area uv.Rectangle, view string) {
 
 // listOrigin returns the top-left cell of the list part in view drawn into area, and the dialog's screen area.
 func (f *pickerFrame) listOrigin(area uv.Rectangle, view string) (image.Point, image.Rectangle) {
-	viewStyle := f.ViewStyle
-	viewWidth, viewHeight := lipgloss.Size(view)
-	dialogArea := common.CenterRect(area, min(viewWidth, area.Dx()), min(viewHeight, area.Dy()))
-	if f.IsOnboarding {
-		dialogArea = common.BottomLeftRect(area, min(viewWidth, area.Dx()), min(viewHeight, area.Dy()))
-		viewStyle = lipgloss.NewStyle()
-	}
+	dialogArea, viewStyle := f.dialogArea(area, view)
 	top := dialogArea.Max.Y -
 		viewStyle.GetMarginBottom() -
 		viewStyle.GetBorderBottomSize() -
 		viewStyle.GetPaddingBottom() -
 		lipgloss.Height(f.Help) -
 		lipgloss.Height(f.listView)
+	for _, part := range f.Parts[f.listPart+1:] {
+		top -= lipgloss.Height(part)
+	}
 	left := dialogArea.Min.X +
 		viewStyle.GetMarginLeft() +
 		viewStyle.GetBorderLeftSize() +
 		viewStyle.GetPaddingLeft()
 	return image.Pt(left, top), dialogArea
+}
+
+// dialogArea returns the screen area of view drawn into area, and the frame
+// around its content.
+func (f *pickerFrame) dialogArea(area uv.Rectangle, view string) (image.Rectangle, lipgloss.Style) {
+	viewWidth, viewHeight := lipgloss.Size(view)
+	if f.IsOnboarding {
+		return common.BottomLeftRect(area, min(viewWidth, area.Dx()), min(viewHeight, area.Dy())), lipgloss.NewStyle()
+	}
+	return common.CenterRect(area, min(viewWidth, area.Dx()), min(viewHeight, area.Dy())), f.ViewStyle
 }
 
 // Empty-state messages for picker lists.

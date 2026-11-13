@@ -6,7 +6,6 @@ import (
 	"image"
 	"log/slog"
 	"slices"
-	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -74,8 +73,6 @@ const (
 // ModelsID is the identifier for the model selection dialog.
 const ModelsID = "models"
 
-const sessionDoubleClickThreshold = 400 * time.Millisecond
-
 const (
 	defaultModelsDialogMaxWidth = 73
 	onboardingLogoHeight        = 4
@@ -98,6 +95,7 @@ func onboardingTopGap(height int) int {
 // Models represents a model selection dialog.
 type Models struct {
 	scrollbar
+	mouse        listMouse
 	com          *common.Common
 	isOnboarding bool
 
@@ -112,13 +110,9 @@ type Models struct {
 		Previous key.Binding
 		Close    key.Binding
 	}
-	list     *ModelsList
-	input    textinput.Model
-	help     help.Model
-	listArea image.Rectangle
-
-	lastClickTime time.Time
-	lastClickID   string
+	list  *ModelsList
+	input textinput.Model
+	help  help.Model
 }
 
 var _ Dialog = (*Models)(nil)
@@ -197,21 +191,42 @@ func (m *Models) ReloadProviders() error {
 	return nil
 }
 
+// HandlesHover requests pointer movement even when the list has no scrollbar.
+func (m *Models) HandlesHover() bool { return true }
+
 // HandleMsg implements Dialog.
 func (m *Models) HandleMsg(msg tea.Msg) Action {
 	if offset, scroll, handled := m.handleMsg(msg); handled {
+		m.mouse.track(msg)
 		if scroll {
 			m.list.ScrollBy(offset - m.list.Offset())
 		}
-		if _, click := msg.(tea.MouseClickMsg); click {
-			m.resetMouseClick()
+		return nil
+	}
+	if m.mouse.handle(msg, m.list.List) {
+		return m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
+	}
+	if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft && image.Pt(click.X, click.Y).In(m.mouse.radios) && !m.isOnboarding {
+		t := m.com.Styles
+		// The radios fill their area, so its width picks the labels drawn.
+		large, _ := m.modelTypeLabels(m.mouse.radios.Dx())
+		largeWidth := lipgloss.Width(t.Radio.On.Padding(0, 1).Render() + t.Radio.Label.Render(large))
+		x := click.X - m.mouse.radios.Min.X
+		typ := ModelTypeLarge
+		if x >= largeWidth+2 {
+			typ = ModelTypeSmall
+		} else if x >= largeWidth {
+			return nil
+		}
+		if typ != m.modelType {
+			m.modelType = typ
+			if err := m.setProviderItems(); err != nil {
+				return util.ReportError(err)
+			}
 		}
 		return nil
 	}
 	switch msg := msg.(type) {
-	case tea.BlurMsg, tea.WindowSizeMsg:
-		m.listArea = image.Rectangle{}
-		m.resetMouseClick()
 	case tea.KeyPressMsg:
 		switch {
 		case key.Matches(msg, m.keyMap.Close):
@@ -277,61 +292,12 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 			return ActionCmd{cmd}
 		}
 	case common.CoalescedWheelMsg:
-		if image.Pt(msg.Mouse.X, msg.Mouse.Y).In(m.listArea) {
+		if m.wheelOver(msg) {
 			m.list.ScrollBy(int(msg.DeltaY))
-		}
-	case tea.MouseClickMsg:
-		return m.handleMouseClick(msg)
-	}
-	return nil
-}
-
-// handleMouseClick selects a model item under the pointer and selects it
-// for use on a quick second click, matching the sessions dialog
-// behavior. Clicks on group headers, spacers, and the scrollbar column
-// neither select nor reset the double-click state.
-func (m *Models) handleMouseClick(msg tea.MouseClickMsg) Action {
-	if msg.Button != tea.MouseLeft {
-		m.resetMouseClick()
-		return nil
-	}
-	area := m.listArea
-	area.Max.X = min(area.Max.X, area.Min.X+m.list.Width())
-	point := image.Pt(msg.X, msg.Y)
-	if !point.In(area) {
-		m.resetMouseClick()
-		return nil
-	}
-	index, _ := m.list.ItemIndexAtPosition(point.X-area.Min.X, point.Y-area.Min.Y)
-	if index < 0 {
-		m.resetMouseClick()
-		return nil
-	}
-	modelItem, ok := m.list.ItemAt(index).(*ModelItem)
-	if !ok {
-		m.resetMouseClick()
-		return nil
-	}
-	m.list.Focus()
-	m.list.List.SetSelected(index)
-	m.list.ScrollToSelected()
-	now := time.Now()
-	if m.lastClickID == modelItem.ID() && now.Sub(m.lastClickTime) <= sessionDoubleClickThreshold {
-		m.resetMouseClick()
-		return ActionSelectModel{
-			Provider:  modelItem.prov,
-			Model:     modelItem.SelectedModel(),
-			ModelType: modelItem.SelectedModelType(),
+			m.scrolled = true
 		}
 	}
-	m.lastClickTime = now
-	m.lastClickID = modelItem.ID()
 	return nil
-}
-
-func (m *Models) resetMouseClick() {
-	m.lastClickTime = time.Time{}
-	m.lastClickID = ""
 }
 
 // Cursor returns the cursor for the dialog.
@@ -343,11 +309,17 @@ func (m *Models) Cursor() *tea.Cursor {
 // using the short "Large"/"Small" labels when the full ones would not fit
 // beside the title in width columns.
 func (m *Models) modelTypeRadioView(width int) string {
-	full := m.renderModelTypeRadio(ModelTypeLarge.String(), ModelTypeSmall.String())
-	if lipgloss.Width(full) <= width {
-		return full
+	return m.renderModelTypeRadio(m.modelTypeLabels(width))
+}
+
+// modelTypeLabels returns the radio labels that fit width, shortened when
+// the full ones do not.
+func (m *Models) modelTypeLabels(width int) (large, small string) {
+	large, small = ModelTypeLarge.String(), ModelTypeSmall.String()
+	if lipgloss.Width(m.renderModelTypeRadio(large, small)) > width {
+		return "Large", "Small"
 	}
-	return m.renderModelTypeRadio("Large", "Small")
+	return large, small
 }
 
 func (m *Models) renderModelTypeRadio(largeLabel, smallLabel string) string {
@@ -406,7 +378,8 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	cur := m.Cursor()
 	view := f.Render()
-	_, m.listArea = f.listArea(area, view)
+	m.mouse.place(f, area, view, m.list.List)
+	m.content = m.mouse.bounds
 	f.placeScrollbar(area, view)
 
 	if m.isOnboarding {
@@ -415,6 +388,7 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	} else {
 		DrawCenterCursor(scr, area, view, cur)
 	}
+	m.mouse.paint(scr, m.com.Styles, m.list.List)
 	return cur
 }
 
@@ -627,6 +601,15 @@ func (m *Models) setProviderItems() error {
 
 		if len(recentGroup.Items) > 0 {
 			groups = append([]ModelGroup{recentGroup}, groups...)
+		}
+	}
+
+	// Applied identity belongs to every duplicate, even when filtering hides it.
+	currentID := modelKey(currentModel.Provider, currentModel.Model)
+	for _, group := range groups {
+		for _, item := range group.Items {
+			item.hasActive = currentID != ""
+			item.isCurrent = item.hasActive && item.ID() == currentID
 		}
 	}
 

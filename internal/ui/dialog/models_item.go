@@ -71,6 +71,8 @@ type ModelItem struct {
 	modelType ModelType
 
 	t            *styles.Styles
+	isCurrent    bool
+	hasActive    bool
 	showProvider bool
 }
 
@@ -119,5 +121,5 @@ func (m *ModelItem) Render(width int) string {
 	if m.showProvider {
 		providerInfo = string(m.prov.Name)
 	}
-	return m.render(defaultListItemStyles(m.t), m.model.Name, providerInfo, width)
+	return m.render(modalItemStyles(m.t, m.isCurrent, m.hasActive), m.model.Name, providerInfo, width)
 }

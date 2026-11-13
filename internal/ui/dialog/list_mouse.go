@@ -21,6 +21,9 @@ type hoverPointer struct {
 	// it until the pointer moves again, so it never competes with keyboard
 	// navigation, and a held button means a drag rather than a hover.
 	shown bool
+	// blurred is whether the control is covered or the terminal lacks focus,
+	// so draws do not rearm hit targets until a focused draw follows.
+	blurred bool
 }
 
 // track follows the pointer. It reports a left click, which the caller
@@ -36,8 +39,13 @@ func (p *hoverPointer) track(msg tea.Msg) (click bool) {
 		// Content scrolls beneath a still pointer, which then hovers
 		// whatever row arrives under it.
 		p.at = image.Pt(msg.Mouse.X, msg.Mouse.Y)
-	case tea.KeyPressMsg, tea.PasteMsg, tea.BlurMsg, tea.WindowSizeMsg:
+	case tea.KeyPressMsg, tea.PasteMsg, tea.WindowSizeMsg:
 		p.shown = false
+	case tea.BlurMsg:
+		p.shown = false
+		p.blurred = true
+	case tea.FocusMsg:
+		p.blurred = false
 	}
 	return false
 }
@@ -76,7 +84,7 @@ type listMouse struct {
 // track follows the pointer and forgets row targets the next draw replaces.
 func (m *listMouse) track(msg tea.Msg) (click bool) {
 	switch msg.(type) {
-	case tea.BlurMsg, tea.WindowSizeMsg:
+	case tea.BlurMsg, tea.FocusMsg, tea.WindowSizeMsg:
 		m.bounds, m.radios = image.Rectangle{}, image.Rectangle{}
 	}
 	return m.hoverPointer.track(msg)
@@ -134,6 +142,10 @@ func (m *listMouse) paint(scr uv.Screen, t *styles.Styles, l *list.List) {
 
 // place measures where f drew l and the title info in view, drawn into area.
 func (m *listMouse) place(f *pickerFrame, area uv.Rectangle, view string, l *list.List) {
+	if m.blurred {
+		m.bounds, m.radios = image.Rectangle{}, image.Rectangle{}
+		return
+	}
 	origin, rows := f.listArea(area, view)
 	m.origin = origin
 	m.bounds = image.Rect(origin.X, origin.Y, origin.X+l.Width(), origin.Y+l.Height()).Intersect(rows)
@@ -141,11 +153,7 @@ func (m *listMouse) place(f *pickerFrame, area uv.Rectangle, view string, l *lis
 	if f.Title == "" {
 		return
 	}
-	_, dialog := f.listOrigin(area, view)
-	frame := f.ViewStyle
-	if f.IsOnboarding {
-		frame = lipgloss.NewStyle()
-	}
+	dialog, frame := f.dialogArea(area, view)
 	contentWidth := f.Width - frame.GetHorizontalFrameSize() - f.TitleStyle.GetHorizontalFrameSize()
 	infoWidth := lipgloss.Width(f.TitleInfo)
 	if infoWidth == 0 || lipgloss.Width(f.Title)+1+infoWidth > contentWidth {

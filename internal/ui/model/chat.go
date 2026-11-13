@@ -575,8 +575,7 @@ type RenderState struct {
 }
 
 // RenderState returns the current render-affecting chat state. It renders
-// nothing; the only non-constant part is the item version fold, which reads
-// one field per message.
+// nothing and runs in constant time.
 func (m *Chat) RenderState() RenderState {
 	offsetIdx, offsetLine := m.ScrollPosition()
 	return RenderState{
@@ -587,6 +586,12 @@ func (m *Chat) RenderState() RenderState {
 		ScrollbarVisible: m.scrollbarVisible,
 		ItemsVersion:     m.list.ItemsVersion(),
 	}
+}
+
+// ItemsVersion changes whenever a message is added, removed, or mutates its
+// rendered output.
+func (m *Chat) ItemsVersion() uint64 {
+	return m.list.ItemsVersion()
 }
 
 // AtBottom returns whether the chat list is currently scrolled to the bottom.

@@ -55,7 +55,7 @@ func newQuestionUI(t *testing.T, piped string) (*UI, *questionWorkspace, *record
 
 	msgs := make([]chat.MessageItem, 0, 60)
 	for i := range 60 {
-		msgs = append(msgs, testMessageItem{
+		msgs = append(msgs, &testMessageItem{
 			id:   "m-" + strconv.Itoa(i),
 			text: "message " + strconv.Itoa(i),
 		})

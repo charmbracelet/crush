@@ -4,7 +4,6 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/charmbracelet/crush/internal/ui/chat"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
@@ -42,8 +41,8 @@ func TestChatDrawCache_FirstSightingDrawsDirectly(t *testing.T) {
 
 	u := newTestUI()
 	u.chat.SetMessages(
-		testMessageItem{id: "a", text: "alpha"},
-		testMessageItem{id: "b", text: "beta"},
+		&testMessageItem{id: "a", text: "alpha"},
+		&testMessageItem{id: "b", text: "beta"},
 	)
 	u.updateLayoutAndSize()
 
@@ -60,7 +59,7 @@ func TestChatDrawCache_FirstSightingDrawsDirectly(t *testing.T) {
 	cache := u.chat.drawCache
 	for i := range 5 {
 		u.chat.SetMessages(
-			testMessageItem{id: "x", text: "tick " + strconv.Itoa(i)},
+			&testMessageItem{id: "x", text: "tick " + strconv.Itoa(i)},
 		)
 		u.updateLayoutAndSize()
 		got := renderToBuffer(t, u.chat, w, h)
@@ -79,8 +78,8 @@ func TestChatDrawCache_HitOnIdenticalRender(t *testing.T) {
 
 	u := newTestUI()
 	u.chat.SetMessages(
-		testMessageItem{id: "a", text: "alpha"},
-		testMessageItem{id: "b", text: "beta"},
+		&testMessageItem{id: "a", text: "alpha"},
+		&testMessageItem{id: "b", text: "beta"},
 	)
 	u.updateLayoutAndSize()
 
@@ -105,7 +104,7 @@ func TestChatDrawCache_MissOnDifferentRender(t *testing.T) {
 
 	u := newTestUI()
 	u.chat.SetMessages(
-		testMessageItem{id: "a", text: "alpha"},
+		&testMessageItem{id: "a", text: "alpha"},
 	)
 	u.updateLayoutAndSize()
 
@@ -116,7 +115,7 @@ func TestChatDrawCache_MissOnDifferentRender(t *testing.T) {
 
 	// Replace the items so the rendered string differs.
 	u.chat.SetMessages(
-		testMessageItem{id: "c", text: "gamma delta"},
+		&testMessageItem{id: "c", text: "gamma delta"},
 	)
 	u.updateLayoutAndSize()
 
@@ -140,8 +139,8 @@ func TestChatDrawCache_ReusedAcrossDifferentArea(t *testing.T) {
 
 	u := newTestUI()
 	u.chat.SetMessages(
-		testMessageItem{id: "a", text: "alpha"},
-		testMessageItem{id: "b", text: "beta"},
+		&testMessageItem{id: "a", text: "alpha"},
+		&testMessageItem{id: "b", text: "beta"},
 	)
 	u.updateLayoutAndSize()
 
@@ -182,7 +181,7 @@ func TestChatDrawCache_BoundedSize(t *testing.T) {
 	// recent rendered string each time.
 	for i := range 5 {
 		u.chat.SetMessages(
-			testMessageItem{id: "x", text: "tick " + strconv.Itoa(i)},
+			&testMessageItem{id: "x", text: "tick " + strconv.Itoa(i)},
 		)
 		u.updateLayoutAndSize()
 		_ = drawTwice(t, u.chat, w, h)
@@ -220,7 +219,7 @@ func TestChatDrawCache_InvalidatedByWidthMethodSwap(t *testing.T) {
 	// woman-technologist ZWJ sequence is one cell under GraphemeWidth
 	// but two under WcWidth (the components combine).
 	u.chat.SetMessages(
-		testMessageItem{id: "a", text: "hi 👩\u200d💻 there"},
+		&testMessageItem{id: "a", text: "hi 👩\u200d💻 there"},
 	)
 	u.updateLayoutAndSize()
 
@@ -282,8 +281,8 @@ func TestChatDrawCache_FallbackOnNonAnsiMethod(t *testing.T) {
 
 	u := newTestUI()
 	u.chat.SetMessages(
-		testMessageItem{id: "a", text: "alpha"},
-		testMessageItem{id: "b", text: "beta"},
+		&testMessageItem{id: "a", text: "alpha"},
+		&testMessageItem{id: "b", text: "beta"},
 	)
 	u.updateLayoutAndSize()
 
@@ -376,7 +375,3 @@ func TestRenderedBounds_MatchesPrintStringTallyForZWJ(t *testing.T) {
 			"renderedBounds height must match printString row tally for method %v", m)
 	}
 }
-
-// Compile-time guard: testMessageItem is reused from layout_test.go and
-// satisfies chat.MessageItem there. We rely on the same shape here.
-var _ chat.MessageItem = testMessageItem{}

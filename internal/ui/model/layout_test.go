@@ -12,12 +12,14 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
+	"github.com/charmbracelet/crush/internal/ui/list"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // testMessageItem is a minimal chat item used to populate the chat list
 // without pulling in full message rendering machinery.
 type testMessageItem struct {
+	list.Versioned
 	id   string
 	text string
 }
@@ -25,16 +27,15 @@ type testMessageItem struct {
 func (m testMessageItem) ID() string           { return m.id }
 func (m testMessageItem) Render(int) string    { return m.text }
 func (m testMessageItem) RawRender(int) string { return m.text }
-func (m testMessageItem) Version() uint64      { return 0 }
 
-var _ chat.MessageItem = testMessageItem{}
+var _ chat.MessageItem = (*testMessageItem)(nil)
 
 // mutableMessageItem is a test message item whose rendered height can grow
 // over time, simulating streaming content that increases the item's height.
 type mutableMessageItem struct {
-	id      string
-	lines   int
-	version uint64
+	list.Versioned
+	id    string
+	lines int
 }
 
 func (m *mutableMessageItem) ID() string { return m.id }
@@ -46,7 +47,6 @@ func (m *mutableMessageItem) Render(width int) string {
 	return strings.Join(lines, "\n")
 }
 func (m *mutableMessageItem) RawRender(width int) string { return m.Render(width) }
-func (m *mutableMessageItem) Version() uint64            { return m.version }
 
 var _ chat.MessageItem = (*mutableMessageItem)(nil)
 
@@ -147,7 +147,7 @@ func TestHandleTextareaHeightChange_FollowModeStaysAtBottom(t *testing.T) {
 
 	msgs := make([]chat.MessageItem, 0, 60)
 	for i := range 60 {
-		msgs = append(msgs, testMessageItem{
+		msgs = append(msgs, &testMessageItem{
 			id:   "m-" + strconv.Itoa(i),
 			text: "message " + strconv.Itoa(i),
 		})
@@ -185,7 +185,7 @@ func TestScrollByDown_EnablesFollowAtBottom(t *testing.T) {
 
 	msgs := make([]chat.MessageItem, 0, 60)
 	for i := range 60 {
-		msgs = append(msgs, testMessageItem{
+		msgs = append(msgs, &testMessageItem{
 			id:   "m-" + strconv.Itoa(i),
 			text: "message " + strconv.Itoa(i),
 		})
@@ -227,12 +227,12 @@ func TestFollowStaysAtBottomWhenContentGrows(t *testing.T) {
 	// mutable item at the end that will grow (simulating streaming).
 	msgs := make([]chat.MessageItem, 0, 60)
 	for i := range 59 {
-		msgs = append(msgs, testMessageItem{
+		msgs = append(msgs, &testMessageItem{
 			id:   "m-" + strconv.Itoa(i),
 			text: "message " + strconv.Itoa(i),
 		})
 	}
-	streaming := &mutableMessageItem{id: "streaming", lines: 1, version: 1}
+	streaming := &mutableMessageItem{id: "streaming", lines: 1}
 	msgs = append(msgs, streaming)
 	u.chat.SetMessages(msgs...)
 	u.updateLayoutAndSize()
@@ -245,7 +245,7 @@ func TestFollowStaysAtBottomWhenContentGrows(t *testing.T) {
 
 	// Simulate streaming: grow the last item's height.
 	streaming.lines = 20
-	streaming.version++
+	streaming.Bump()
 
 	// Trigger a draw (which renders the list and updates cached heights).
 	// The follow re-anchor in Draw should keep us pinned to the bottom.

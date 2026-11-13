@@ -5213,7 +5213,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 		k := &m.keyMap
 		return [][]key.Binding{
 			{k.SessionList.Navigate, k.SessionList.Choose, k.SessionList.Close},
-			{k.Chat.NewSession},
+			{k.SessionList.Rename, k.SessionList.Delete, k.Chat.NewSession},
 			{k.Sessions, k.Help, k.Quit},
 		}
 	}

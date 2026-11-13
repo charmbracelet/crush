@@ -303,6 +303,18 @@ func (m *UI) handleSessionSidebarKey(msg tea.KeyPressMsg) tea.Cmd {
 		return tea.Batch(cmd, m.leaveSessionSidebar())
 	case key.Matches(msg, k.Choose):
 		return m.activateSidebarSession()
+	case key.Matches(msg, k.Rename, k.Delete):
+		item, ok := s.list.SelectedItem().(*sidebarSessionItem)
+		if !ok {
+			return nil
+		}
+		m.cancelSidebarSessionLoad()
+		if key.Matches(msg, k.Delete) {
+			m.dialog.OpenDialog(dialog.NewSessionDelete(m.com, item.session))
+		} else {
+			m.dialog.OpenDialog(dialog.NewSessionRename(m.com, item.session))
+		}
+		return nil
 	case key.Matches(msg, k.Next):
 		if s.list.IsSelectedLast() {
 			s.list.SelectFirst()
@@ -555,6 +567,8 @@ func (m *UI) drawSessionSidebar(scr uv.Screen) *tea.Cursor {
 	}
 	if m.focus == uiFocusSessions {
 		put(area.Max.Y-6, hint(m.keyMap.SessionList.Navigate)+t.Dialog.Help.ShortSeparator.Inline(true).Render(" • ")+hint(m.keyMap.SessionList.Choose))
+		put(area.Max.Y-5, hint(m.keyMap.SessionList.Rename))
+		put(area.Max.Y-4, hint(m.keyMap.SessionList.Delete))
 	}
 	put(area.Max.Y-2, hint(m.keyMap.Chat.NewSession))
 	browse := m.keyMap.Sessions

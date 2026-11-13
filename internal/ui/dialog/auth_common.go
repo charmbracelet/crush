@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"image"
+	"math"
 	"slices"
 	"strings"
 
@@ -84,6 +85,15 @@ func authFrame(t *styles.Styles, width, height int, title string, parts []authPa
 	}
 	rc.AddPart(body)
 	return rc.Render(), cur
+}
+
+// authWholeHeight returns how tall authFrame draws a dialog with a given
+// help when nothing has to give way.
+func authWholeHeight(t *styles.Styles, width int, title string, parts []authPart, onboarding bool) func(help string) int {
+	return func(help string) int {
+		view, _ := authFrame(t, width, math.MaxInt32, title, parts, help, onboarding)
+		return lipgloss.Height(view)
+	}
 }
 
 // authPartKind says how a sign-in body part gives way on a short screen.

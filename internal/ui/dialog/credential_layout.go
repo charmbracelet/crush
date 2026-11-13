@@ -1,7 +1,10 @@
 package dialog
 
 import (
+	"math"
 	"strings"
+
+	"github.com/charmbracelet/crush/internal/ui/styles"
 
 	"charm.land/lipgloss/v2"
 )
@@ -22,6 +25,16 @@ type credentialLayout struct {
 	// confirm marks a confirmation, which has no input and gets a blank
 	// row above the help instead.
 	confirm bool
+}
+
+// wholeHeight returns how tall l draws in t's dialog frame with a given
+// help when nothing has to give way.
+func (l credentialLayout) wholeHeight(t *styles.Styles) func(help string) int {
+	return func(help string) int {
+		l.help = help
+		content, _ := l.fit(math.MaxInt32)
+		return lipgloss.Height(content) + t.Dialog.View.GetVerticalFrameSize()
+	}
 }
 
 // fit lays the parts out in height rows, shedding blank rows (those

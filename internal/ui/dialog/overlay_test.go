@@ -57,6 +57,27 @@ func TestOverlayGraceBlocksMouseApproval(t *testing.T) {
 	})
 }
 
+func TestOverlayRestoresExposedDialogMouseActions(t *testing.T) {
+	t.Parallel()
+	for _, bringToFront := range []bool{false, true} {
+		d := NewThemeNew(testCommon(), "base")
+		o := NewOverlay(d)
+		click := actionClick(t, d, "Cancel", 100, 40)
+		o.OpenDialog(&stubDialog{id: "cover"})
+		screen := uv.NewScreenBuffer(100, 40)
+		o.Draw(screen, screen.Bounds())
+		require.Nil(t, d.HandleMsg(click), "covered draws cannot rearm actions")
+		if bringToFront {
+			o.BringToFront(d.ID())
+		} else {
+			o.CloseFrontDialog()
+		}
+		require.Nil(t, o.Update(click), "focus does not rearm stale geometry")
+		o.Draw(screen, screen.Bounds())
+		require.IsType(t, ActionClose{}, o.Update(click))
+	}
+}
+
 // TestOverlay_GracePeriodArmsAfterQuiet verifies that once input has been
 // quiet for graceQuietPeriod, subsequent keys are forwarded normally.
 func TestOverlay_GracePeriodArmsAfterQuiet(t *testing.T) {

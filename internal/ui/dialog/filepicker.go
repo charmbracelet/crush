@@ -260,7 +260,10 @@ func (f *FilePicker) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	styles := t.FilePicker
 	styles.File = styles.File.Width(innerWidth)
 	styles.Directory = styles.Directory.Width(innerWidth)
-	styles.Selected = styles.Selected.PaddingLeft(1).Width(innerWidth)
+	selection := t.DialogItemStyle(true, false, false)
+	styles.Selected = styles.Selected.Foreground(selection.GetForeground()).Background(selection.GetBackground()).PaddingLeft(1).Width(innerWidth)
+	// Disabled files keep their own colours, so a selected one still reads
+	// as unavailable.
 	styles.DisabledSelected = styles.DisabledSelected.PaddingLeft(1).Width(innerWidth)
 	f.fp.Styles = styles
 

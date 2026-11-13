@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"image"
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -36,9 +35,6 @@ const (
 	// authMethodMinCardWidth is the smallest card width that keeps the
 	// two-line OAuth label legible; below it the cards stack vertically.
 	authMethodMinCardWidth = 20
-	// authMethodDoubleClickThreshold bounds the delay between two clicks on
-	// a card for the second one to count as confirmation.
-	authMethodDoubleClickThreshold = 400 * time.Millisecond
 )
 
 // AuthMethod asks how to authenticate a provider that supports both
@@ -53,8 +49,7 @@ type AuthMethod struct {
 	selected       int
 	oauthCardArea  image.Rectangle
 	apiKeyCardArea image.Rectangle
-	lastClickCard  int
-	lastClickTime  time.Time
+	pointer        hoverPointer
 	help           help.Model
 	keyMap         struct {
 		Choose key.Binding
@@ -75,12 +70,11 @@ func NewAuthMethod(
 	modelType config.SelectedModelType,
 ) *AuthMethod {
 	m := &AuthMethod{
-		com:           com,
-		isOnboarding:  isOnboarding,
-		provider:      provider,
-		model:         model,
-		modelType:     modelType,
-		lastClickCard: -1,
+		com:          com,
+		isOnboarding: isOnboarding,
+		provider:     provider,
+		model:        model,
+		modelType:    modelType,
 	}
 
 	m.help = help.New()
@@ -105,10 +99,18 @@ func (m *AuthMethod) ID() string {
 	return AuthMethodID
 }
 
+// HandlesHover implements HoverDialog, including when both cards fit.
+func (*AuthMethod) HandlesHover() bool { return true }
+
 // HandleMsg implements Dialog.
 func (m *AuthMethod) HandleMsg(msg tea.Msg) Action {
-	if click, ok := msg.(tea.MouseClickMsg); ok {
-		return m.handleMouseClick(click)
+	switch msg.(type) {
+	case tea.BlurMsg, tea.FocusMsg, tea.WindowSizeMsg:
+		m.oauthCardArea = image.Rectangle{}
+		m.apiKeyCardArea = image.Rectangle{}
+	}
+	if m.pointer.track(msg) {
+		return m.confirmCardAt(m.pointer.at)
 	}
 
 	keyMsg, ok := msg.(tea.KeyPressMsg)
@@ -133,32 +135,24 @@ func (m *AuthMethod) HandleMsg(msg tea.Msg) Action {
 	return nil
 }
 
-// handleMouseClick focuses the clicked card; a second click on the same
-// card within the double-click threshold confirms the choice.
-func (m *AuthMethod) handleMouseClick(msg tea.MouseClickMsg) Action {
-	if msg.Button != tea.MouseLeft {
-		return nil
-	}
-	point := image.Pt(msg.X, msg.Y)
-	card := -1
+// cardAt returns the card drawn at point, or -1.
+func (m *AuthMethod) cardAt(point image.Point) int {
 	switch {
 	case point.In(m.oauthCardArea):
-		card = 0
+		return 0
 	case point.In(m.apiKeyCardArea):
-		card = 1
+		return 1
 	}
+	return -1
+}
+
+// confirmCardAt confirms the card a click landed on.
+func (m *AuthMethod) confirmCardAt(point image.Point) Action {
+	card := m.cardAt(point)
 	if card < 0 {
-		m.lastClickCard = -1
 		return nil
 	}
-	now := time.Now()
-	confirm := m.lastClickCard == card && now.Sub(m.lastClickTime) <= authMethodDoubleClickThreshold
-	m.lastClickCard = card
-	m.lastClickTime = now
 	m.selected = card
-	if !confirm {
-		return nil
-	}
 	return ActionSelectAuthMethod{
 		Provider:  m.provider,
 		Model:     m.model,
@@ -274,36 +268,47 @@ func (m *AuthMethod) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	viewWidth, viewHeight := lipgloss.Size(view)
 	viewWidth = min(viewWidth, area.Dx())
 	viewHeight = min(viewHeight, area.Dy())
-	origin := common.CenterRect(area, viewWidth, viewHeight).Min
+	visible := common.CenterRect(area, viewWidth, viewHeight)
 	if m.isOnboarding {
-		origin = common.BottomLeftRect(area, viewWidth, viewHeight).Min
+		visible = common.BottomLeftRect(area, viewWidth, viewHeight)
 	}
-	m.updateCardAreas(origin.Add(cardsAt).Add(image.Pt(authMethodCardMargin, 0)), layout)
+	visible = visible.Intersect(area).Intersect(scr.Bounds())
+	if m.pointer.blurred {
+		m.oauthCardArea = image.Rectangle{}
+		m.apiKeyCardArea = image.Rectangle{}
+	} else {
+		m.updateCardAreas(visible.Min.Add(cardsAt).Add(image.Pt(authMethodCardMargin, 0)), layout, visible)
+	}
 
 	authDraw(scr, area, view, nil, m.isOnboarding)
+	if card := m.cardAt(m.pointer.at); m.pointer.shown && card >= 0 {
+		cards := [2]image.Rectangle{m.oauthCardArea, m.apiKeyCardArea}
+		paintHover(scr, t, cards[card])
+	}
 	return nil
 }
 
-// updateCardAreas records where each card lands on screen, with the first
-// card's top-left corner at at, so mouse clicks can be mapped back to a
-// choice.
-func (m *AuthMethod) updateCardAreas(at image.Point, l cardLayout) {
-	m.oauthCardArea = image.Rect(at.X, at.Y, at.X+l.w, at.Y+l.h)
+// updateCardAreas records where each card lands on screen, clipped to clip,
+// with the first card's top-left corner at at, so mouse clicks can be mapped
+// back to a choice.
+func (m *AuthMethod) updateCardAreas(at image.Point, l cardLayout, clip image.Rectangle) {
+	m.oauthCardArea = image.Rect(at.X, at.Y, at.X+l.w, at.Y+l.h).Intersect(clip)
 	next := image.Pt(l.w+l.gap, 0)
 	if l.stacked {
 		next = image.Pt(0, l.h)
 	}
-	m.apiKeyCardArea = m.oauthCardArea.Add(next)
+	m.apiKeyCardArea = image.Rect(at.X, at.Y, at.X+l.w, at.Y+l.h).Add(next).Intersect(clip)
 }
 
 // renderCard renders one auth option as a bordered card with its label
-// centered both ways. The selected card gets the focused frame.
+// centered both ways, coloured like a modal row.
 func (m *AuthMethod) renderCard(label string, focused bool, width, height int) string {
 	t := m.com.Styles
-	style := t.Dialog.AuthMethod.CardBlurred
-	if focused {
-		style = t.Dialog.AuthMethod.CardFocused
-	}
+	selection := t.DialogItemStyle(focused, false, false)
+	style := t.Dialog.AuthMethod.Card.Foreground(selection.GetForeground()).
+		Background(selection.GetBackground()).
+		BorderForeground(selection.GetForeground()).
+		BorderBackground(selection.GetBackground())
 	return style.
 		Width(width).
 		Height(height).

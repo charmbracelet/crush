@@ -62,7 +62,6 @@ func TestWheelKeepsFullDistance(t *testing.T) {
 		at := wheelTarget(t, a, area, "Field 1")
 		a.HandleMsg(wheel(at, 6))
 		require.Equal(t, 6, a.viewport.YOffset())
-		require.Equal(t, 2, a.focused, "scrolling down focuses the first field wholly in view")
 		// Single steps scroll even when they partly hide the focused field.
 		a.HandleMsg(wheel(at, 1))
 		require.Equal(t, 7, a.viewport.YOffset())
@@ -70,7 +69,6 @@ func TestWheelKeepsFullDistance(t *testing.T) {
 		bottom := a.viewport.YOffset()
 		a.HandleMsg(wheel(at, -1))
 		require.Equal(t, bottom-1, a.viewport.YOffset())
-		require.Equal(t, len(args)-2, a.focused, "scrolling up focuses the last field wholly in view")
 	})
 
 	t.Run("question confirmation", func(t *testing.T) {

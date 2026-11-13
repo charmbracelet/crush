@@ -158,6 +158,7 @@ func TestModalHoverAndClick(t *testing.T) {
 		{"sessions", func(t *testing.T) Dialog {
 			return newSessionMouseDialog(t, []session.Session{{ID: "s1", Title: "First"}, {ID: "s2", Title: "Second"}}, "")
 		}, [2]string{"First", "Second"}, true, true},
+		{"auth", func(*testing.T) Dialog { return newTestAuthMethod() }, [2]string{"ChatGPT Account", "API Key"}, true, true},
 		// What a click does in the theme picker is not decided yet.
 		{"theme", func(*testing.T) Dialog { return themeMousePicker() }, [2]string{"Alpha", "Bravo"}, true, false},
 		{"theme editor", func(*testing.T) Dialog {

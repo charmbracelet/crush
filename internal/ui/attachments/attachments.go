@@ -42,26 +42,58 @@ type Attachments struct {
 }
 
 func (m *Attachments) List() []message.Attachment { return m.list }
-func (m *Attachments) Reset()                     { m.list = nil }
+func (m *Attachments) Reset() {
+	m.list = nil
+	m.ClearMouseGeometry()
+}
+
+// ClearMouseGeometry discards hit boxes after a layout or attachment change.
+func (m *Attachments) ClearMouseGeometry() {
+	if m.renderer != nil {
+		m.renderer.bounds = m.renderer.bounds[:0]
+		m.renderer.hoveredRemove = 0
+	}
+}
+
+// HandleHover takes a row-relative column, or -1 when outside the visible row.
+// It reports only changes to the hovered remove button, never activation.
+func (m *Attachments) HandleHover(x int) bool {
+	if m.renderer == nil {
+		return false
+	}
+	target := 0
+	if !m.deleting && len(m.list) > 0 {
+		target = m.renderer.HitTestRemove(m.list, x) + 1
+	}
+	if target == m.renderer.hoveredRemove {
+		return false
+	}
+	m.renderer.hoveredRemove = target
+	return true
+}
 
 func (m *Attachments) Update(msg tea.Msg) bool {
 	switch msg := msg.(type) {
 	case message.Attachment:
 		m.list = append(m.list, msg)
+		m.ClearMouseGeometry()
 		return true
 	case tea.KeyPressMsg:
 		switch {
 		case key.Matches(msg, m.keyMap.DeleteMode):
 			if len(m.list) > 0 {
 				m.deleting = true
+				m.ClearMouseGeometry()
 			}
 			return true
 		case m.deleting && key.Matches(msg, m.keyMap.Escape):
 			m.deleting = false
+			m.ClearMouseGeometry()
 			return true
 		case m.deleting && key.Matches(msg, m.keyMap.DeleteAll):
 			m.deleting = false
 			m.list = nil
+			m.ClearMouseGeometry()
 			return true
 		case m.deleting:
 			// Handle digit keys for individual attachment deletion.
@@ -72,6 +104,7 @@ func (m *Attachments) Update(msg tea.Msg) bool {
 					m.list = slices.Delete(m.list, num, num+1)
 				}
 				m.deleting = false
+				m.ClearMouseGeometry()
 			}
 			return true
 		}
@@ -90,6 +123,7 @@ func (m *Attachments) HandleClick(x int) bool {
 	idx := m.renderer.HitTestRemove(m.list, x)
 	if idx >= 0 && idx < len(m.list) {
 		m.list = slices.Delete(m.list, idx, idx+1)
+		m.ClearMouseGeometry()
 		return true
 	}
 	return false
@@ -115,6 +149,8 @@ type Renderer struct {
 	// bounds stores the X-coordinate ranges of each chip's remove
 	// button from the most recent Render call, for mouse hit-testing.
 	bounds []chipBounds
+	// hoveredRemove is the attachment index plus one, or zero for no hover.
+	hoveredRemove int
 }
 
 // chipBounds holds the rendered strings and the X-coordinate range of
@@ -134,6 +170,7 @@ func (r *Renderer) Render(attachments []message.Attachment, deleting, showRemove
 	var chips []string
 	r.bounds = r.bounds[:0]
 	if width <= 0 {
+		r.hoveredRemove = 0
 		return ""
 	}
 
@@ -158,6 +195,9 @@ func (r *Renderer) Render(attachments []message.Attachment, deleting, showRemove
 		}
 
 		trailingStr := removeStr
+		if showRemove && !deleting && r.hoveredRemove == i+1 {
+			trailingStr = r.styles.Remove.Underline(true).String()
+		}
 		if deleting {
 			trailingStr = r.styles.Deleting.Render(strconv.Itoa(i))
 		}
@@ -198,6 +238,9 @@ func (r *Renderer) Render(attachments []message.Attachment, deleting, showRemove
 		offset += chipW
 	}
 
+	if r.hoveredRemove > len(r.bounds) {
+		r.hoveredRemove = 0
+	}
 	return ansi.Truncate(lipgloss.JoinHorizontal(lipgloss.Left, chips...), max(width, 0), "")
 }
 

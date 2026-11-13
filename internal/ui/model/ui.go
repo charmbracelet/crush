@@ -1330,6 +1330,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.dialog.CloseDialog(dialog.SessionsID)
 		m.dialog.OpenDialog(dialog.NewSessionsFromList(m.com, msg.sessions, msg.selected, msg.archived))
 	case pubsub.Event[session.Session]:
+		if picker, ok := m.dialog.Dialog(dialog.SessionsID).(*dialog.Session); ok {
+			picker.ApplySessionEvent(msg)
+		}
 		if msg.Type == pubsub.DeletedEvent {
 			if m.session != nil && m.session.ID == msg.Payload.ID {
 				if cmd := m.newSession(); cmd != nil {

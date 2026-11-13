@@ -3,11 +3,14 @@ package dialog
 import (
 	"context"
 	"fmt"
+	"image"
+	"image/color"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -198,4 +201,89 @@ func TestSessionPickerRowsShowCompactAgesAndKeepTitleEnds(t *testing.T) {
 	}
 	require.Equal(t, "release", underlined.String(),
 		"every underlined cell is a matched character, including those after the cut")
+}
+
+func TestSessionPickerFollowsSessionEvents(t *testing.T) {
+	t.Parallel()
+
+	picker := newSessionMouseDialog(t, []session.Session{
+		{ID: "a", Title: "Alpha", UpdatedAt: 3},
+		{ID: "b", Title: "Beta", UpdatedAt: 2},
+	}, "")
+	picker.HandleMsg(tea.KeyPressMsg{Code: tea.KeyDown})
+	rows := func() []string {
+		var ids []string
+		for _, item := range picker.list.FilteredItems() {
+			ids = append(ids, item.(*SessionItem).ID())
+		}
+		return ids
+	}
+	apply := func(kind pubsub.EventType, sess session.Session) {
+		picker.ApplySessionEvent(pubsub.Event[session.Session]{Type: kind, Payload: sess})
+	}
+
+	apply(pubsub.CreatedEvent, session.Session{ID: "c", Title: "Gamma", UpdatedAt: 5})
+	apply(pubsub.CreatedEvent, session.Session{ID: "child", ParentSessionID: "c", UpdatedAt: 9})
+	require.Equal(t, []string{"c", "a", "b"}, rows(), "new root sessions arrive in update order; children never do")
+	require.Equal(t, "b", picker.selectedSessionItem().ID(), "the cursor stays on its session")
+
+	apply(pubsub.UpdatedEvent, session.Session{ID: "b", Title: "Beta renamed", UpdatedAt: 6})
+	require.Equal(t, []string{"b", "c", "a"}, rows())
+	require.Equal(t, "Beta renamed", picker.selectedSessionItem().Title)
+
+	apply(pubsub.UpdatedEvent, session.Session{ID: "a", Title: "Alpha", UpdatedAt: 3, Archived: true})
+	apply(pubsub.DeletedEvent, session.Session{ID: "c"})
+	require.Equal(t, []string{"b"}, rows(), "archived and deleted sessions leave the Current tab")
+}
+
+func TestSessionPickerEventsKeepTheScroll(t *testing.T) {
+	t.Parallel()
+
+	sessions := testSessions(40)
+	picker := newSessionMouseDialog(t, sessions, "s20")
+	area := image.Rect(0, 0, 80, 30)
+	picker.Draw(uv.NewScreenBuffer(80, 30), area)
+	offset := picker.list.Offset()
+	require.Positive(t, offset, "expected the picker to open scrolled down")
+
+	renamed := sessions[25]
+	renamed.Title = "Renamed elsewhere"
+	picker.ApplySessionEvent(pubsub.Event[session.Session]{Type: pubsub.UpdatedEvent, Payload: renamed})
+	require.Equal(t, offset, picker.list.Offset(), "an update elsewhere must not scroll the list")
+	require.Equal(t, "s20", picker.selectedSessionItem().ID())
+
+	// Wheel the cursor out of view, then lose its session to another
+	// client: the cursor falls through to the next session and shows it.
+	picker.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: 10, Y: 10}, DeltaY: 15})
+	picker.Draw(uv.NewScreenBuffer(80, 30), area)
+	require.False(t, picker.list.SelectedItemInView())
+	picker.ApplySessionEvent(pubsub.Event[session.Session]{Type: pubsub.DeletedEvent, Payload: sessions[20]})
+	require.Equal(t, "s21", picker.selectedSessionItem().ID())
+	require.True(t, picker.list.SelectedItemInView(), "losing the cursor's session shows where it landed")
+}
+
+func TestSessionPickerDeletingOpenSessionRestoresCursorAccent(t *testing.T) {
+	t.Parallel()
+
+	picker := newSessionMouseDialog(t, []session.Session{
+		{ID: "open", Title: "Open session", UpdatedAt: 2},
+		{ID: "other", Title: "Other session", UpdatedAt: 1},
+	}, "open")
+	picker.ApplySessionEvent(pubsub.Event[session.Session]{
+		Type:    pubsub.DeletedEvent,
+		Payload: session.Session{ID: "open"},
+	})
+
+	screen := uv.NewScreenBuffer(80, 30)
+	picker.Draw(screen, screen.Bounds())
+	lines := strings.Split(ansi.Strip(screen.Render()), "\n")
+	for y, line := range lines {
+		if idx := strings.Index(line, "Other session"); idx >= 0 {
+			bg := color.RGBAModel.Convert(screen.CellAt(ansi.StringWidth(line[:idx]), y).Style.Bg)
+			accent := color.RGBAModel.Convert(picker.com.Styles.Dialog.SelectedItem.GetBackground())
+			require.Equal(t, accent, bg, "without an open session the cursor must take the accent")
+			return
+		}
+	}
+	t.Fatal("remaining session not rendered")
 }

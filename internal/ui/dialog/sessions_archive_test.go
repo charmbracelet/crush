@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -24,6 +25,9 @@ func runSessionAction(t *testing.T, browser *Session, action Action) {
 		switch msg := cmd().(type) {
 		case tea.BatchMsg:
 			queue = append(queue, msg...)
+		case pubsub.Event[session.Session]:
+			// The UI hands session events to the open picker.
+			browser.ApplySessionEvent(msg)
 		default:
 			if next, ok := browser.HandleMsg(msg).(ActionCmd); ok {
 				queue = append(queue, next.Cmd)

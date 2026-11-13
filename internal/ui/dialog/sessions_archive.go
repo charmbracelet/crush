@@ -23,25 +23,30 @@ type sessionsLoadedMsg struct {
 	err      error
 }
 
-func (s *Session) loadTab(archived bool, changeID string) Action {
+func (s *Session) loadTab(archived bool) Action {
 	s.pending = true
+	return ActionCmd{func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return s.fetchTab(ctx, archived)
+	}}
+}
+
+// setArchived archives or restores one session. The resulting session event
+// moves it between the tabs, without reloading either.
+func (s *Session) setArchived(id string, archived bool) Action {
 	workspace := s.com.Workspace
 	return ActionCmd{func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if changeID != "" {
-			saved, err := workspace.SetSessionArchived(ctx, changeID, !archived)
-			if err != nil {
-				return sessionsLoadedMsg{owner: s, err: err}
-			}
-			loaded := s.fetchTab(ctx, archived)
-			// Deliver the state change even if the dialog was closed meanwhile.
-			return tea.Batch(
-				func() tea.Msg { return pubsub.Event[session.Session]{Type: pubsub.UpdatedEvent, Payload: saved} },
-				func() tea.Msg { return loaded },
-			)()
+		saved, err := workspace.SetSessionArchived(ctx, id, archived)
+		if errors.Is(err, session.ErrSessionActive) {
+			return util.NewWarnMsg("Session is active; nothing was archived")
 		}
-		return s.fetchTab(ctx, archived)
+		if err != nil {
+			return util.NewErrorMsg(err)
+		}
+		return pubsub.Event[session.Session]{Type: pubsub.UpdatedEvent, Payload: saved}
 	}}
 }
 
@@ -60,9 +65,6 @@ func (s *Session) applySessionsLoaded(msg sessionsLoadedMsg) Action {
 	}
 	s.pending = false
 	if msg.err != nil {
-		if errors.Is(msg.err, session.ErrSessionActive) {
-			return ActionCmd{util.ReportWarn("Session is active; nothing was archived")}
-		}
 		return ActionCmd{util.ReportError(msg.err)}
 	}
 	s.archived = msg.archived
@@ -102,5 +104,5 @@ func (s *Session) clickTab(x int) Action {
 	if archived == s.archived {
 		return nil
 	}
-	return s.loadTab(archived, "")
+	return s.loadTab(archived)
 }

@@ -1,8 +1,10 @@
 package dialog
 
 import (
+	"cmp"
 	"context"
 	"image"
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/help"
@@ -10,6 +12,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
@@ -229,12 +232,12 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 			case key.Matches(msg, s.keyMap.Close):
 				return ActionClose{}
 			case key.Matches(msg, s.keyMap.SwitchTab):
-				return s.loadTab(!s.archived, "")
+				return s.loadTab(!s.archived)
 			case key.Matches(msg, s.keyMap.Help):
 				s.help.ShowAll = !s.help.ShowAll
 			case key.Matches(msg, s.keyMap.Archive):
 				if item := s.selectedSessionItem(); item != nil {
-					return s.loadTab(s.archived, item.ID())
+					return s.setArchived(item.ID(), !s.archived)
 				}
 			case key.Matches(msg, s.keyMap.Rename):
 				// Nothing to rename when the filter matches no session.
@@ -304,6 +307,67 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 		}
 	}
 	return nil
+}
+
+// SessionsAfterEvent returns sessions after a session event: a deleted
+// session leaves, a session whose archived state no longer matches the list
+// leaves, and anything else is added or replaced. The result stays ordered
+// by last update, newest first, like the lists the workspace returns.
+func SessionsAfterEvent(sessions []session.Session, event pubsub.Event[session.Session], archived bool) []session.Session {
+	if event.Payload.ParentSessionID != "" {
+		return sessions
+	}
+	index := slices.IndexFunc(sessions, func(s session.Session) bool { return s.ID == event.Payload.ID })
+	switch {
+	case event.Type == pubsub.DeletedEvent || event.Payload.Archived != archived:
+		if index < 0 {
+			return sessions
+		}
+		return slices.Delete(sessions, index, index+1)
+	case index >= 0:
+		sessions[index] = event.Payload
+	default:
+		sessions = append(sessions, event.Payload)
+	}
+	slices.SortStableFunc(sessions, func(a, b session.Session) int { return cmp.Compare(b.UpdatedAt, a.UpdatedAt) })
+	return sessions
+}
+
+// ApplySessionEvent updates the open picker after a session changed
+// elsewhere, such as in another client, keeping the cursor on its session.
+func (s *Session) ApplySessionEvent(event pubsub.Event[session.Session]) {
+	if event.Type == pubsub.DeletedEvent && event.Payload.ID == s.currentSessionID {
+		s.currentSessionID = ""
+	}
+	s.sessions = SessionsAfterEvent(s.sessions, event, s.archived)
+	// An inline rename or delete holds its own rows; leaving the mode
+	// rebuilds them from the updated sessions.
+	if s.sessionsMode != sessionsModeNormal {
+		return
+	}
+	selected := ""
+	if item := s.selectedSessionItem(); item != nil {
+		selected = item.ID()
+	}
+	index := s.list.Selected()
+	// SetItems keeps the query and the scroll, so an event elsewhere in the
+	// list leaves the view where the user put it.
+	s.list.SetItems(s.sessionItems(sessionsModeNormal)...)
+	s.list.SetSelected(min(max(0, index), s.list.Len()-1))
+	kept := false
+	for i, item := range s.list.FilteredItems() {
+		if row, ok := item.(*SessionItem); ok && row.ID() == selected {
+			s.list.SetSelected(i)
+			kept = true
+			break
+		}
+	}
+	if !kept {
+		// The cursor's session left, so show the one it fell through to.
+		s.list.ScrollToSelected()
+	}
+	s.mouse.bounds = image.Rectangle{}
+	s.infoValid = false
 }
 
 func (s *Session) sessionItems(mode sessionsMode) []list.FilterableItem {

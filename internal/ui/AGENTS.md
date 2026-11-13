@@ -186,7 +186,9 @@ box width — border and padding live *inside* it.
   - text inputs → `sizeDialogInput(t, &input, innerWidth)` (accounts
     for the `"> "` prompt, re-scrolls, returns the text width);
   - titles → `common.DialogTitle` (truncates instead of wrapping);
-  - list + scrollbar → `joinScrollbar`;
+  - list + scrollbar → `joinScrollbar`; to make it draggable, set
+    `pickerFrame.scrollbar` in a picker, or use `scrollbar.join` and
+    `rc.placeScrollbar` elsewhere;
   - hiding a crowded info column → `applyInfoColumnVisibility`.
 - Clamp width/height to the drawable `area` (`max(0, min(maxW, area.Dx()-frame))`)
   so dialogs stay inside small terminals.

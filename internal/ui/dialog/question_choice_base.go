@@ -40,6 +40,7 @@ func questionIconPrompt(sty *styles.Styles, focused bool) string {
 // scrolling without scanning lines on every event.
 type choiceList struct {
 	questionEditor
+	scrollbar
 	Request question.Question
 
 	cursorIdx        int
@@ -451,6 +452,25 @@ func (c *choiceList) setFocused(focused bool) {
 	c.focused = focused
 }
 
+// HandleScrollbar scrolls without changing the selected answer or editor focus.
+func (c *choiceList) HandleScrollbar(msg tea.Msg) bool {
+	switch msg.(type) {
+	case tea.BlurMsg, tea.WindowSizeMsg:
+		c.mouseActive = false
+		c.hoveredChoice = -1
+		c.hoverX, c.hoverY = -1, -1
+	}
+	offset, scroll, handled := c.handleMsg(msg)
+	if scroll {
+		c.scrollOffset = offset
+	}
+	if handled {
+		c.mouseActive = false
+		c.hoveredChoice = -1
+	}
+	return handled
+}
+
 // setHover updates the hover position and resolves which choice
 // is under the cursor using the compositor. Hover feedback stays
 // live even while a textarea (fill-in or note) is focused so the
@@ -577,13 +597,11 @@ func (c *choiceList) drawContent(scr uv.Screen, area uv.Rectangle, fillInPrefix 
 	}
 
 	// Scrollbar, beside the scroll region.
+	var barArea image.Rectangle
 	if overflow && regionViewport > 0 {
-		sb := common.Scrollbar(c.Styles, regionViewport, len(region), regionViewport, c.scrollOffset)
-		if sb != "" {
-			x := area.Max.X - 1
-			uv.NewStyledString(sb).Draw(scr, image.Rect(x, regionArea.Min.Y, x+1, regionArea.Min.Y+regionViewport))
-		}
+		barArea = image.Rect(area.Min.X, regionArea.Min.Y, area.Max.X, regionArea.Min.Y+regionViewport)
 	}
+	c.draw(c.Styles, scr, barArea, len(region), c.scrollOffset)
 
 	// Build hit layers for choice rows.
 	c.buildChoiceCompositor(region, regionArea, contentWidth)
@@ -684,6 +702,10 @@ func (c *choiceList) clampToBounds(lines []contentLine, viewport int) {
 // the bottom; going up pushes the top until the start (header and
 // description) comes back into view.
 func (c *choiceList) clampScroll(lines []contentLine, viewport int) {
+	if c.scrolled {
+		c.scrollOffset = min(max(0, c.scrollOffset), max(0, len(lines)-viewport))
+		return
+	}
 	if c.suppressScroll {
 		// Skip the snap to the cursor, but not the bounds: the click
 		// that suppressed it may have shrunk the content (a blurred

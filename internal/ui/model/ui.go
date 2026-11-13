@@ -1072,6 +1072,18 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.handleDialogMsg(msg)
 		}
 	}
+	if editor, ok := m.activeInline.(dialog.ScrollbarEditor); ok {
+		if m.dialog.HasDialogs() {
+			editor.HandleScrollbar(tea.BlurMsg{})
+		} else if mouse, isMouse := msg.(tea.MouseMsg); isMouse && m.detailsCover(mouse.Mouse().X, mouse.Mouse().Y) {
+			editor.HandleScrollbar(tea.BlurMsg{})
+		} else if editor.HandleScrollbar(msg) {
+			m.chat.clearScrollbarInteraction()
+			m.clearSidebarScrollbarInteraction()
+			m.hoverX, m.hoverY = -1, -1
+			return m, nil
+		}
+	}
 	switch msg := msg.(type) {
 	case tea.EnvMsg:
 		// Is this Windows Terminal?
@@ -1574,6 +1586,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseMotionMsg:
 		if m.handleScrollbarMouse(msg) {
+			if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
+				m.hoverX, m.hoverY = -1, -1
+				clickable.SetHover(-1, -1)
+			}
 			m.markScrollOnly()
 			break
 		}
@@ -2429,6 +2445,9 @@ func (a clickActivation) repeatedBy(msg tea.MouseClickMsg) bool {
 func (m *UI) releasePointerBeneathDialog() {
 	m.chat.clearScrollbarInteraction()
 	m.clearSidebarScrollbarInteraction()
+	if editor, ok := m.activeInline.(dialog.ScrollbarEditor); ok {
+		editor.HandleScrollbar(tea.BlurMsg{})
+	}
 	if m.chat.mouseDown {
 		m.chat.ClearMouse()
 	}

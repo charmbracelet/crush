@@ -34,6 +34,7 @@ func NewSingleChoice(sty *styles.Styles, req question.Question) *SingleChoice {
 // HandleKey processes key events. done reports the user made a
 // selection; handled reports the key was used.
 func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd) {
+	d.handleMsg(msg)
 	// Note editor takes priority when active.
 	if d.activeNoteKey != "" && d.noteEditor.Focused() {
 		cmd, handled := d.handleNoteKey(msg, d.keyClose, func() {
@@ -149,6 +150,7 @@ func (d *SingleChoice) HeightChanged() bool  { return d.heightChanged() }
 func (d *SingleChoice) SetFocused(f bool)    { d.setFocused(f) }
 func (d *SingleChoice) SetHover(x, y int)    { d.setHover(x, y) }
 func (d *SingleChoice) HandlePaste(msg tea.PasteMsg) tea.Cmd {
+	d.handleMsg(msg)
 	return d.handlePaste(msg)
 }
 

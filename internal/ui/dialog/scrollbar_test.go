@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -37,7 +38,7 @@ func drawScrollbarDialog(t *testing.T, d interface {
 	for y := area.Min.Y; y < area.Max.Y; y++ {
 		for x := area.Min.X; x < area.Max.X; x++ {
 			if cell := scr.CellAt(x, y); cell != nil && cell.Content == styles.ScrollbarThumb {
-				column = x
+				column = max(column, x)
 			}
 		}
 	}
@@ -60,21 +61,35 @@ func drawScrollbarDialog(t *testing.T, d interface {
 
 func exerciseDialogScrollbar(t *testing.T, d Dialog, area image.Rectangle) {
 	t.Helper()
+	exerciseScrollbar(t, d, area, func(msg tea.Msg) {
+		t.Helper()
+		require.Nil(t, d.HandleMsg(msg), "scrollbar gestures never act")
+	})
+}
+
+// exerciseScrollbar sends pointer input to d's scrollbar through send, and
+// checks the painted result: track hover shows, a track click jumps, a drag
+// keeps its capture outside the bar, and a release ends the capture.
+func exerciseScrollbar(t *testing.T, d interface {
+	Draw(uv.Screen, uv.Rectangle) *tea.Cursor
+}, area image.Rectangle, send func(tea.Msg),
+) {
+	t.Helper()
 	scr, bar, thumb := drawScrollbarDialog(t, d, area)
 	require.Equal(t, bar.Min.Y, thumb.Min.Y)
 	before := scr.Render()
 	x, bottom := bar.Min.X, bar.Max.Y-1
-	require.Nil(t, d.HandleMsg(tea.MouseMotionMsg(tea.Mouse{X: x, Y: bottom})))
+	send(tea.MouseMotionMsg{X: x, Y: bottom})
 	scr, _, _ = drawScrollbarDialog(t, d, area)
-	require.True(t, before != scr.Render(), "track hover changes the painted bar")
-	require.Nil(t, d.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: x, Y: bottom, Button: tea.MouseLeft})))
+	require.NotEqual(t, before, scr.Render(), "track hover changes the painted bar")
+	send(tea.MouseClickMsg{X: x, Y: bottom, Button: tea.MouseLeft})
 	_, _, thumb = drawScrollbarDialog(t, d, area)
 	require.Equal(t, bar.Max.Y, thumb.Max.Y, "track click reaches the bottom and survives rendering")
-	require.Nil(t, d.HandleMsg(tea.MouseMotionMsg(tea.Mouse{X: x - 10, Y: bar.Min.Y - 3, Button: tea.MouseLeft})))
+	send(tea.MouseMotionMsg{X: x - 10, Y: bar.Min.Y - 3, Button: tea.MouseLeft})
 	_, _, thumb = drawScrollbarDialog(t, d, area)
 	require.Equal(t, bar.Min.Y, thumb.Min.Y, "capture works outside the bar")
-	d.HandleMsg(tea.MouseReleaseMsg(tea.Mouse{X: x - 10, Y: bar.Min.Y - 3, Button: tea.MouseLeft}))
-	d.HandleMsg(tea.MouseMotionMsg(tea.Mouse{X: x, Y: bottom}))
+	send(tea.MouseReleaseMsg{X: x - 10, Y: bar.Min.Y - 3, Button: tea.MouseLeft})
+	send(tea.MouseMotionMsg{X: x, Y: bottom})
 	_, _, thumb = drawScrollbarDialog(t, d, area)
 	require.Equal(t, bar.Min.Y, thumb.Min.Y, "release outside ends capture")
 }
@@ -421,4 +436,136 @@ func TestCommandsChannelsAndTogglesScrollbar(t *testing.T) {
 		area := image.Rect(5, 3, 95, 25)
 		exerciseDialogScrollbar(t, d, area)
 	})
+}
+
+func newScrollbarQuestion(kind question.Type) *QuestionForm {
+	sty := styles.CharmtonePantera()
+	choices := make([]question.Choice, 40)
+	for i := range choices {
+		choices[i] = question.Choice{ID: fmt.Sprint(i), Label: fmt.Sprintf("Choice %02d", i)}
+	}
+	return NewQuestionForm(&sty, question.Request{Questions: []question.Question{{
+		ID: "question", Type: kind, Text: "Pick a choice", Choices: choices,
+	}}})
+}
+
+func exerciseQuestionScrollbar(t *testing.T, f *QuestionForm) {
+	t.Helper()
+	exerciseScrollbar(t, f, image.Rect(5, 3, 75, 18), func(msg tea.Msg) {
+		t.Helper()
+		require.True(t, f.HandleScrollbar(msg), "the scrollbar takes its gestures from the content")
+	})
+}
+
+func TestChoiceScrollbar(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []question.Type{question.TypeSingleChoice, question.TypeMultiChoice} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			f := newScrollbarQuestion(kind)
+			before := f.questions[0].Response()
+			exerciseQuestionScrollbar(t, f)
+			require.Equal(t, before, f.questions[0].Response(), "gestures do not select or toggle an answer")
+
+			f.HandleKey(tea.KeyPressMsg{Code: tea.KeyUp})
+			area := image.Rect(5, 3, 75, 18)
+			_, bar, _ := drawScrollbarDialog(t, f, area)
+			f.HandleScrollbar(tea.MouseClickMsg(tea.Mouse{X: bar.Min.X, Y: bar.Min.Y, Button: tea.MouseLeft}))
+			f.HandleScrollbar(tea.MouseReleaseMsg(tea.Mouse{X: bar.Min.X, Y: bar.Min.Y, Button: tea.MouseLeft}))
+			scr := uv.NewScreenBuffer(80, 25)
+			require.Nil(t, f.Draw(scr, area), "scrolling can hide the focused fill-in without moving focus")
+			f.HandlePaste(tea.PasteMsg{Content: "My answer"})
+			require.NotNil(t, f.Draw(scr, area), "pasting restores cursor-follow")
+			require.Equal(t, "My answer", f.questions[0].Response().FillInText)
+		})
+	}
+}
+
+func newScrollbarConfirm() *QuestionForm {
+	sty := styles.CharmtonePantera()
+	questions := make([]question.Question, 30)
+	for i := range questions {
+		questions[i] = question.Question{ID: fmt.Sprint(i), Type: question.TypeYesNo, Text: fmt.Sprintf("Question %02d", i)}
+	}
+	f := NewQuestionForm(&sty, question.Request{Questions: questions})
+	f.switchTab(len(questions))
+	return f
+}
+
+func TestConfirmScrollbar(t *testing.T) {
+	t.Parallel()
+	f := newScrollbarConfirm()
+	submitted := false
+	f.OnAnswer = func([]question.Answer) { submitted = true }
+	exerciseQuestionScrollbar(t, f)
+	require.False(t, submitted, "scrolling must not confirm the form")
+
+	// Hovering the scrollbar or blurring clears button hover on the confirm tab.
+	area := image.Rect(5, 3, 75, 18)
+	scr, bar, _ := drawScrollbarDialog(t, f, area)
+	yup := paintedTextPoint(t, scr, "Yup!")
+	idleStyle := scr.CellAt(yup.X, yup.Y).Style
+	f.SetHover(yup.X, yup.Y)
+	hoveredStyle := drawScreen(f, area).CellAt(yup.X, yup.Y).Style
+	require.NotEqual(t, idleStyle, hoveredStyle)
+	require.True(t, f.HandleScrollbar(tea.MouseMotionMsg{X: bar.Min.X, Y: bar.Min.Y}))
+	require.Equal(t, idleStyle, drawScreen(f, area).CellAt(yup.X, yup.Y).Style, "moving to the scrollbar clears button hover")
+	f.SetHover(yup.X, yup.Y)
+	f.HandleScrollbar(tea.BlurMsg{})
+	require.Equal(t, idleStyle, drawScreen(f, area).CellAt(yup.X, yup.Y).Style, "blur clears button hover")
+
+	done, _ := f.HandleKey(enterKey)
+	require.True(t, done)
+	require.True(t, submitted, "scrolling preserves the confirmation choice")
+}
+
+func newScrollbarFreeText() *QuestionForm {
+	sty := styles.CharmtonePantera()
+	f := NewQuestionForm(&sty, question.Request{Questions: []question.Question{{
+		ID: "text", Type: question.TypeFreeText, Text: "Describe your answer",
+		Description: strings.Repeat("Some context for this question.  \n", 40),
+	}}})
+	f.HandlePaste(tea.PasteMsg{Content: "An answer"})
+	f.HandleWheel(0, -1000)
+	return f
+}
+
+func TestFreeTextScrollbar(t *testing.T) {
+	t.Parallel()
+	f := newScrollbarFreeText()
+	before := f.questions[0].Response()
+	exerciseQuestionScrollbar(t, f)
+	require.Equal(t, before, f.questions[0].Response(), "scrolling does not edit the answer")
+	area := image.Rect(5, 3, 75, 18)
+	scr := uv.NewScreenBuffer(80, 25)
+	require.Nil(t, f.Draw(scr, area), "hide the cursor while the answer is outside the viewport")
+	f.HandleKey(keyMsg('x'))
+	require.NotNil(t, f.Draw(scr, area), "typing restores cursor-follow")
+	require.Equal(t, "An answerx", f.questions[0].Response().FillInText)
+}
+
+func newScrollbarThemeEditor() *ThemeEditor {
+	sty := styles.CharmtonePantera()
+	return NewThemeEditor(&common.Common{Styles: &sty, Workspace: &scrollbarWorkspace{}}, "charmtone-panther")
+}
+
+func TestThemeEditorScrollbar(t *testing.T) {
+	t.Parallel()
+	d := newScrollbarThemeEditor()
+	palette := d.palette
+	area := image.Rect(5, 3, 85, 33)
+	requireWheelScrollsContent(t, d, area, func(point image.Point, deltaY float64) {
+		require.Nil(t, d.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: point.X, Y: point.Y}, DeltaY: deltaY}))
+	})
+	exerciseDialogScrollbar(t, d, area)
+	require.Equal(t, palette, d.palette, "gestures do not edit colors")
+	require.Zero(t, d.index, "gestures do not change the active color")
+	_, bar, _ := drawScrollbarDialog(t, d, area)
+	d.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: bar.Min.X, Y: bar.Max.Y - 1, Button: tea.MouseLeft}))
+	d.HandleMsg(tea.MouseReleaseMsg(tea.Mouse{X: bar.Min.X, Y: bar.Max.Y - 1, Button: tea.MouseLeft}))
+	scr := uv.NewScreenBuffer(90, 40)
+	require.Nil(t, d.Draw(scr, area), "hide the cursor while the edited color is off-screen")
+	d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyDown})
+	require.NotNil(t, d.Draw(scr, area), "keyboard navigation restores selection-follow")
+	require.Equal(t, 1, d.index)
 }

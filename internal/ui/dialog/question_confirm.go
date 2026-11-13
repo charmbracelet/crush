@@ -20,6 +20,7 @@ import (
 // user confirm or go back to editing. Implements questionResponder
 // so QuestionForm treats it like any other tab.
 type ConfirmComponent struct {
+	scrollbar
 	Styles           *styles.Styles
 	Title            string
 	Description      string
@@ -40,7 +41,7 @@ type ConfirmComponent struct {
 	focused      bool
 	lastWidth    int
 	scrollOffset int
-	scrolled     bool // the user moved the summary scroll
+	userScrolled bool // the user moved the summary scroll
 	scrollable   bool // last draw overflowed its area
 	compositor   *lipgloss.Compositor
 	buttonArea   image.Rectangle
@@ -81,6 +82,7 @@ func NewConfirmComponent(sty *styles.Styles, title, description string, labels [
 // user confirmed submission; handled reports the key was used. Tab/shift+tab are NOT handled
 // here; QuestionForm intercepts them for tab navigation.
 func (c *ConfirmComponent) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd) {
+	c.handleMsg(msg)
 	switch {
 	case key.Matches(msg, c.keyUp):
 		c.scrollBy(-1)
@@ -124,7 +126,7 @@ func (c *ConfirmComponent) scrollBy(delta int) {
 	if delta == 0 {
 		return
 	}
-	c.scrolled = true
+	c.userScrolled = true
 	c.scrollOffset = max(0, c.scrollOffset+delta)
 }
 
@@ -263,7 +265,7 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	fit := fitConfirm(viewport, len(title), len(region), warn != "")
 	regionScrolls := fit.region < len(region)
 	c.scrollable = regionScrolls
-	if regionScrolls && !c.scrolled {
+	if regionScrolls && !c.userScrolled {
 		// Until the user scrolls, a summary that does not fit opens on
 		// the answers, and rows the answers leave over go back to the
 		// spacers; the description is a scroll up away.
@@ -289,13 +291,11 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	for row := range fit.region {
 		drawRow(region[c.scrollOffset+row], area.Dx())
 	}
+	var barArea image.Rectangle
 	if regionScrolls && fit.region > 0 {
-		sb := common.Scrollbar(c.Styles, fit.region, len(region), fit.region, c.scrollOffset)
-		if sb != "" {
-			x := area.Max.X - 1
-			uv.NewStyledString(sb).Draw(scr, image.Rect(x, regionTop, x+1, regionTop+fit.region))
-		}
+		barArea = image.Rect(area.Min.X, regionTop, area.Max.X, regionTop+fit.region)
 	}
+	c.draw(c.Styles, scr, barArea, len(region), c.scrollOffset)
 	if fit.footerSpace {
 		y++
 	}
@@ -320,6 +320,25 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 
 	return nil
+}
+
+// HandleScrollbar moves the summary without activating its buttons.
+func (c *ConfirmComponent) HandleScrollbar(msg tea.Msg) bool {
+	switch msg.(type) {
+	case tea.BlurMsg, tea.WindowSizeMsg:
+		c.compositor = nil
+		c.buttonArea = image.Rectangle{}
+		c.hoverX, c.hoverY = -1, -1
+	}
+	offset, scroll, handled := c.handleMsg(msg)
+	if scroll {
+		c.scrollOffset = offset
+		c.userScrolled = true
+	}
+	if handled {
+		c.hoverX, c.hoverY = -1, -1
+	}
+	return handled
 }
 
 // HeightChanged always returns false.

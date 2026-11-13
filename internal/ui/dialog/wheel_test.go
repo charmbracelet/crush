@@ -84,7 +84,7 @@ func TestWheelKeepsFullDistance(t *testing.T) {
 		f.activeIdx = f.numQuestions
 		require.True(t, f.isConfirmTab())
 		f.HandleWheel(1, 0)
-		require.False(t, f.confirmComp.scrolled, "a horizontal wheel keeps the first view on the answers")
+		require.False(t, f.confirmComp.userScrolled, "a horizontal wheel keeps the first view on the answers")
 		for _, step := range []struct{ delta, offset int }{{6, 6}, {-3, 3}, {-1000, 0}} {
 			f.HandleWheel(0, float64(step.delta))
 			require.Equal(t, step.offset, f.confirmComp.scrollOffset)

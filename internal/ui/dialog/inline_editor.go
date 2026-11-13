@@ -108,6 +108,12 @@ type MouseSelectableEditor interface {
 	HandleMouseRelease(x, y int) (handled bool, cmd tea.Cmd)
 }
 
+// ScrollbarEditor handles pointer gestures before content clicks or selection.
+// Blur and resize messages release capture, including when a dialog covers it.
+type ScrollbarEditor interface {
+	HandleScrollbar(msg tea.Msg) (handled bool)
+}
+
 // PasteableEditor is an optional interface for inline editors
 // that contain text areas and can receive paste events. The UI
 // type-asserts for this before routing tea.PasteMsg.

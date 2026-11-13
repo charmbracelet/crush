@@ -9,7 +9,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/question"
-	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 )
@@ -17,6 +16,7 @@ import (
 // FreeText is an open-ended text input component for questions
 // that need a narrative answer rather than a selection.
 type FreeText struct {
+	scrollbar
 	Styles  *styles.Styles
 	Request question.Question
 	focused bool
@@ -66,6 +66,7 @@ func NewFreeText(sty *styles.Styles, req question.Question) *FreeText {
 // answer box is the whole question, so esc cancels the batch rather
 // than leaving the box.
 func (d *FreeText) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd) {
+	d.handleMsg(msg)
 	d.wheelActive = false
 	switch {
 	case key.Matches(msg, d.keyClose):
@@ -211,7 +212,7 @@ func (d *FreeText) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// user is wheel-scrolling.
 	maxScroll := max(0, len(lines)-viewport)
 	d.scrollOffset = min(max(0, d.scrollOffset), maxScroll)
-	if !d.wheelActive && cursorRow >= 0 {
+	if !d.wheelActive && !d.scrolled && cursorRow >= 0 {
 		if cursorRow < d.scrollOffset {
 			d.scrollOffset = cursorRow
 		} else if cursorRow >= d.scrollOffset+viewport {
@@ -241,16 +242,18 @@ func (d *FreeText) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 	}
 
-	// Scrollbar.
-	if overflow {
-		sb := common.Scrollbar(d.Styles, viewport, len(lines), viewport, d.scrollOffset)
-		if sb != "" {
-			x := area.Max.X - 1
-			uv.NewStyledString(sb).Draw(scr, image.Rect(x, area.Min.Y, x+1, area.Min.Y+viewport))
-		}
-	}
+	d.draw(d.Styles, scr, area, len(lines), d.scrollOffset)
 
 	return cur
+}
+
+// HandleScrollbar moves the viewport without changing the answer or focus.
+func (d *FreeText) HandleScrollbar(msg tea.Msg) bool {
+	offset, scroll, handled := d.handleMsg(msg)
+	if scroll {
+		d.scrollOffset = offset
+	}
+	return handled
 }
 
 // HeightChanged reports whether the textarea height changed.
@@ -282,6 +285,8 @@ func (d *FreeText) HandleWheel(deltaX, deltaY float64) {
 
 // HandlePaste forwards paste events to the editor textarea.
 func (d *FreeText) HandlePaste(msg tea.PasteMsg) tea.Cmd {
+	d.handleMsg(msg)
+	d.wheelActive = false
 	var cmd tea.Cmd
 	d.editor, cmd = d.editor.Update(msg)
 	return cmd

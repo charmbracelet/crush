@@ -279,6 +279,7 @@ func (f *QuestionForm) switchTab(idx int) {
 	if totalTabs == 0 {
 		return
 	}
+	f.HandleScrollbar(tea.BlurMsg{})
 	// Snapshot and unfocus current.
 	if !f.isConfirmTab() && f.activeIdx < f.numQuestions {
 		resp := f.questions[f.activeIdx].Response()
@@ -810,6 +811,9 @@ func (f *QuestionForm) HeightChanged() bool {
 // SetFocused updates focus state for the active tab.
 func (f *QuestionForm) SetFocused(focused bool) {
 	f.focused = focused
+	if !focused {
+		f.HandleScrollbar(tea.BlurMsg{})
+	}
 	if f.isConfirmTab() {
 		f.confirmComp.SetFocused(focused)
 	} else if f.activeIdx < f.numQuestions {
@@ -884,4 +888,25 @@ func (f *QuestionForm) HandleMouseClick(x, y int) (bool, bool) {
 		}
 	}
 	return false, false
+}
+
+// HandleScrollbar routes pointer capture to the active question before tabs
+// or content can consume the gesture.
+func (f *QuestionForm) HandleScrollbar(msg tea.Msg) bool {
+	switch msg.(type) {
+	case tea.BlurMsg, tea.WindowSizeMsg:
+		f.hoverX, f.hoverY = -1, -1
+	}
+	var handled bool
+	if f.isConfirmTab() {
+		handled = f.confirmComp.HandleScrollbar(msg)
+	} else if f.activeIdx < len(f.questions) {
+		if editor, ok := f.questions[f.activeIdx].(ScrollbarEditor); ok {
+			handled = editor.HandleScrollbar(msg)
+		}
+	}
+	if handled {
+		f.hoverX, f.hoverY = -1, -1
+	}
+	return handled
 }

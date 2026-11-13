@@ -633,15 +633,16 @@ func (th *Theme) setThemeItems() {
 	th.list.SetItems(items...)
 
 	// Restore selection or default to the currently active theme, matching
-	// the behavior of the session and model pickers.
+	// the behavior of the session and model pickers. Indices are into the
+	// shown rows, which a filter can narrow.
 	switch {
 	case (th.mode == themesModeRenaming || th.mode == themesModeDeleting) &&
-		th.selectedIndex >= 0 && th.selectedIndex < len(items):
+		th.selectedIndex >= 0 && th.selectedIndex < th.list.Len():
 		th.list.SetSelected(th.selectedIndex)
 	default:
 		selected := 0
-		for i, it := range items {
-			if ti, ok := it.(*ThemeItem); ok && strings.EqualFold(ti.name, currentTheme) && ti.name != newThemeItemName {
+		for i := range th.list.Len() {
+			if ti, ok := th.list.ItemAt(i).(*ThemeItem); ok && strings.EqualFold(ti.name, currentTheme) && ti.name != newThemeItemName {
 				selected = i
 				break
 			}

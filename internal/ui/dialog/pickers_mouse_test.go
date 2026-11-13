@@ -158,6 +158,11 @@ func TestModalHoverAndClick(t *testing.T) {
 		{"sessions", func(t *testing.T) Dialog {
 			return newSessionMouseDialog(t, []session.Session{{ID: "s1", Title: "First"}, {ID: "s2", Title: "Second"}}, "")
 		}, [2]string{"First", "Second"}, true, true},
+		// What a click does in the theme picker is not decided yet.
+		{"theme", func(*testing.T) Dialog { return themeMousePicker() }, [2]string{"Alpha", "Bravo"}, true, false},
+		{"theme editor", func(*testing.T) Dialog {
+			return NewThemeEditor(testCommon(), "charmtone-panther")
+		}, [2]string{"primary", "secondary"}, false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -224,6 +229,7 @@ func TestPickerHeadersAndSpacersIgnorePointer(t *testing.T) {
 			m.list.ScrollToTop()
 			return m
 		}, []string{"Example provider", "Second provider"}, "Model 00"},
+		{"theme", func() Dialog { return themeMousePicker() }, []string{"System"}, "New Theme..."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -365,12 +371,14 @@ func TestCommandsSelectionPaint(t *testing.T) {
 }
 
 // TestCurrentEntryKeepsAccent checks lists with a current entry: the open
-// session, applied model, effort or notification style keeps the
+// session, applied model, theme, effort or notification style keeps the
 // accent, and the keyboard cursor is neutral beside it.
 func TestCurrentEntryKeepsAccent(t *testing.T) {
 	// Model rows load the embedded provider catalog, never the network or
-	// the user's cache, which rules out running in parallel.
+	// the user's cache, and the theme list reads only temporary themes.
+	// Both rule out running in parallel.
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
 	sty := styles.CharmtonePantera()
 	models := func(current config.SelectedModel) func(*testing.T) Dialog {
 		return func(t *testing.T) Dialog {
@@ -428,6 +436,9 @@ func TestCurrentEntryKeepsAccent(t *testing.T) {
 		}, []tea.KeyPressMsg{up}, []string{"High", "current"}, []string{"Low"}},
 		{"sessions/cursor elsewhere", sessions("s2"), []tea.KeyPressMsg{up}, []string{"Second", "1 hour ago"}, []string{"First"}},
 		{"sessions/none open", sessions(""), nil, []string{"First"}, nil},
+		{"theme", func(*testing.T) Dialog {
+			return NewTheme(withConfig(&config.Config{Options: &config.Options{TUI: &config.TUIOptions{ActiveTheme: "gruvbox-dark"}}}))
+		}, []tea.KeyPressMsg{down}, []string{"gruvbox-dark", "current"}, []string{"keanu"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			d := test.build(t)

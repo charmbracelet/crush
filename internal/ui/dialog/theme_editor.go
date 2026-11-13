@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"fmt"
+	"image"
 	"strings"
 
 	"charm.land/bubbles/v2/help"
@@ -42,6 +43,10 @@ type ThemeEditor struct {
 	index   int
 	scroll  int
 	invalid bool
+
+	bodyArea image.Rectangle
+	pointer  hoverPointer
+	blurred  bool
 
 	keyMap struct {
 		Save     key.Binding
@@ -84,9 +89,24 @@ func (ed *ThemeEditor) ID() string {
 }
 
 func (ed *ThemeEditor) HandleMsg(msg tea.Msg) Action {
+	if wheel, ok := msg.(common.CoalescedWheelMsg); ok && !ed.wheelOver(wheel) {
+		return nil
+	}
+	ed.pointer.track(msg)
+	switch msg.(type) {
+	case tea.BlurMsg:
+		ed.blurred = true
+	case tea.FocusMsg:
+		ed.blurred = false
+	}
+	switch msg.(type) {
+	case tea.BlurMsg, tea.FocusMsg, tea.WindowSizeMsg, tea.KeyPressMsg, tea.PasteMsg, common.CoalescedWheelMsg:
+		ed.bodyArea = image.Rectangle{}
+	}
 	if offset, scroll, handled := ed.handleMsg(msg); handled {
 		if scroll {
 			ed.scroll = offset
+			ed.bodyArea = image.Rectangle{}
 		}
 		return nil
 	}
@@ -128,8 +148,38 @@ func (ed *ThemeEditor) HandleMsg(msg tea.Msg) Action {
 			ed.scroll = min(max(0, ed.scroll+int(msg.DeltaY)), maxScroll)
 			ed.scrolled = true
 		}
+	case tea.MouseClickMsg:
+		if msg.Button != tea.MouseLeft {
+			return nil
+		}
+		index := ed.slotIndexAt(image.Pt(msg.X, msg.Y))
+		if index < 0 || index == ed.index {
+			return nil
+		}
+		ed.applyInput()
+		// Keep invalid drafts visible until the user fixes them.
+		if ed.invalid {
+			return nil
+		}
+		ed.index = index
+		ed.syncInput()
+		return ActionPreviewThemePalette{Base: ed.base, Palette: ed.palette}
 	}
 	return nil
+}
+
+// HandlesHover requests motion reports even when every slot fits.
+func (ed *ThemeEditor) HandlesHover() bool { return true }
+
+func (ed *ThemeEditor) slotIndexAt(point image.Point) int {
+	if !point.In(ed.bodyArea) {
+		return -1
+	}
+	index := ed.scroll + point.Y - ed.bodyArea.Min.Y
+	if index >= len(ed.slots) {
+		return -1
+	}
+	return index
 }
 
 func (ed *ThemeEditor) Cursor() *tea.Cursor {
@@ -173,6 +223,16 @@ func (ed *ThemeEditor) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	view := rc.Render()
 	rc.placeScrollbar(&ed.scrollbar, area, view)
+	x := ed.position.X - lipgloss.Width(listView) + 1
+	x += t.Dialog.List.GetMarginLeft() + t.Dialog.List.GetBorderLeftSize() + t.Dialog.List.GetPaddingLeft()
+	y := ed.position.Y + t.Dialog.List.GetMarginTop() + t.Dialog.List.GetBorderTopSize() + t.Dialog.List.GetPaddingTop()
+	viewWidth, viewHeight := lipgloss.Size(view)
+	visible := common.CenterRect(area, min(viewWidth, area.Dx()), min(viewHeight, area.Dy()))
+	ed.bodyArea = image.Rect(x, y, x+listWidth, y+min(listHeight, len(ed.slots)-ed.scroll)).Intersect(visible)
+	if ed.blurred || listWidth <= t.Dialog.NormalItem.GetHorizontalFrameSize() || t.Dialog.NormalItem.GetVerticalFrameSize() != 0 {
+		ed.bodyArea = image.Rectangle{}
+	}
+	ed.content = ed.bodyArea
 
 	// Position cursor at the inline input within the selected slot.
 	cur := ed.Cursor()
@@ -207,6 +267,10 @@ func (ed *ThemeEditor) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		// A slot line is cut to the list width, so keep the cursor on
 		// screen even when the input has no room left.
 		cur.X = max(area.Min.X, min(cur.X, area.Max.X-1))
+	}
+	if index := ed.slotIndexAt(ed.pointer.at); ed.pointer.shown && index >= 0 {
+		row := image.Rect(ed.bodyArea.Min.X, ed.pointer.at.Y, ed.bodyArea.Max.X, ed.pointer.at.Y+1)
+		paintHover(scr, t, row)
 	}
 	return cur
 }
@@ -355,15 +419,22 @@ func (ed *ThemeEditor) renderSlots(width, height, nameWidth int) string {
 			swatch = lipgloss.NewStyle().Foreground(lipgloss.Color(swatchColor)).Render(styles.ColorSwatchIcon)
 		}
 
+		rowStyle := ed.com.Styles.DialogItemStyle(selected, false, false).Width(width)
 		label := themeEditorLabel(slot.name, nameWidth, swatch)
 		if selected {
 			// Render input inline at the value position.
+			inputStyles := ed.com.Styles.TextInput
+			inputStyles.Focused.Text = inputStyles.Focused.Text.
+				Foreground(rowStyle.GetForeground()).Background(rowStyle.GetBackground())
+			inputStyles.Blurred.Text = inputStyles.Blurred.Text.
+				Foreground(rowStyle.GetForeground()).Background(rowStyle.GetBackground())
+			ed.input.SetStyles(inputStyles)
 			label += ed.input.View()
 		} else {
 			label += slot.get(ed.palette)
 		}
 		// Cut rather than wrap, so each slot stays one line.
-		lines = append(lines, item.Width(width).Render(ansi.Truncate(label, textWidth, "")))
+		lines = append(lines, rowStyle.Render(ansi.Truncate(label, textWidth, "")))
 	}
 	return strings.Join(lines, "\n")
 }

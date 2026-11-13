@@ -3,11 +3,14 @@ package workspace_test
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +20,7 @@ import (
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/server"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/stretchr/testify/require"
 )
@@ -41,8 +45,14 @@ type runtimeServer struct {
 
 func newRuntimeServer(t *testing.T) *runtimeServer {
 	t.Helper()
+	return newWrappedRuntimeServer(t, func(h http.Handler) http.Handler { return h })
+}
+
+// newWrappedRuntimeServer is newRuntimeServer with wrap around the handler.
+func newWrappedRuntimeServer(t *testing.T, wrap func(http.Handler) http.Handler) *runtimeServer {
+	t.Helper()
 	s := server.NewServer(nil, "tcp", "127.0.0.1:0")
-	hs := httptest.NewServer(s.Handler())
+	hs := httptest.NewServer(wrap(s.Handler()))
 	t.Cleanup(hs.Close)
 
 	u, err := url.Parse(hs.URL)
@@ -496,4 +506,106 @@ func TestClientWorkspace_HostThemeReachesTUI(t *testing.T) {
 	got, err := host.GetHostTheme(ctx, wsProto.ID)
 	require.NoError(t, err)
 	require.Nil(t, got.Theme)
+}
+
+// sessionToRename creates a session through a client workspace, then
+// records usage and a checkpoint cut through the backend, as the agent
+// does after a client read the session. proto.Session lacks the cut, so
+// only a title-only rename keeps it.
+func sessionToRename(t *testing.T, rt *runtimeServer) (*workspace.ClientWorkspace, *client.Client, session.Session) {
+	t.Helper()
+	cwd := t.TempDir()
+	c := rt.newClient(t, cwd)
+	wsProto, err := c.CreateWorkspace(t.Context(), proto.Workspace{Path: cwd, DataDir: t.TempDir()})
+	require.NoError(t, err)
+	ws := workspace.NewClientWorkspace(c, *wsProto)
+
+	created, err := ws.CreateSession(t.Context(), "Old")
+	require.NoError(t, err)
+	stored, err := rt.srv.Backend().GetSession(t.Context(), wsProto.ID, created.ID)
+	require.NoError(t, err)
+	stored.Cost = 1.25
+	stored.SummaryCutMessageID = "cut"
+	stored, err = rt.srv.Backend().SaveSession(t.Context(), wsProto.ID, stored)
+	require.NoError(t, err)
+	return ws, c, stored
+}
+
+func TestClientWorkspace_RenameSessionKeepsOtherFields(t *testing.T) {
+	xdgIsolate(t)
+	rt := newRuntimeServer(t)
+	rt.srv.Backend().SetDetachGrace(0)
+	ws, _, stored := sessionToRename(t, rt)
+
+	require.NoError(t, ws.RenameSession(t.Context(), stored.ID, "New"))
+
+	got, err := rt.srv.Backend().GetSession(t.Context(), ws.WorkspaceIDForTest(), stored.ID)
+	require.NoError(t, err)
+	require.Equal(t, "New", got.Title)
+	require.InDelta(t, 1.25, got.Cost, 1e-9)
+	require.Equal(t, "cut", got.SummaryCutMessageID)
+
+	require.Error(t, ws.RenameSession(t.Context(), "missing", "New"))
+}
+
+// TestClientWorkspace_RenameSessionFallsBackOnOlderServer renames through
+// a server that predates the title route, so its router answers the route
+// with a bare 404. The client falls back to saving the whole session,
+// which still changes the title and keeps the usage the agent recorded
+// after the caller read the session.
+func TestClientWorkspace_RenameSessionFallsBackOnOlderServer(t *testing.T) {
+	xdgIsolate(t)
+	rt := newWrappedRuntimeServer(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/title") {
+				// This is what http.ServeMux answers for a route it
+				// lacks.
+				http.NotFound(w, r)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	rt.srv.Backend().SetDetachGrace(0)
+	ws, _, stored := sessionToRename(t, rt)
+
+	require.NoError(t, ws.RenameSession(t.Context(), stored.ID, "New"))
+
+	got, err := rt.srv.Backend().GetSession(t.Context(), ws.WorkspaceIDForTest(), stored.ID)
+	require.NoError(t, err)
+	require.Equal(t, "New", got.Title)
+	require.InDelta(t, 1.25, got.Cost, 1e-9)
+
+	require.Error(t, ws.RenameSession(t.Context(), "missing", "New"))
+}
+
+// TestClientWorkspace_RenameSessionInGoneWorkspaceIsNotFound checks that a
+// gone workspace yields client.ErrNotFound, which starts workspace
+// recovery, and no fallback save.
+func TestClientWorkspace_RenameSessionInGoneWorkspaceIsNotFound(t *testing.T) {
+	xdgIsolate(t)
+	var mu sync.Mutex
+	var requests []string
+	rt := newWrappedRuntimeServer(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			requests = append(requests, r.Method+" "+r.URL.Path)
+			mu.Unlock()
+			next.ServeHTTP(w, r)
+		})
+	})
+	rt.srv.Backend().SetDetachGrace(0)
+	ws, c, stored := sessionToRename(t, rt)
+	wsID := ws.WorkspaceIDForTest()
+	require.NoError(t, c.DeleteWorkspace(t.Context(), wsID))
+	mu.Lock()
+	requests = nil
+	mu.Unlock()
+
+	err := ws.RenameSession(t.Context(), stored.ID, "New")
+
+	require.ErrorIs(t, err, client.ErrNotFound)
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"PUT /v1/workspaces/" + wsID + "/sessions/" + stored.ID + "/title"}, requests)
 }

@@ -1160,6 +1160,27 @@ func (c *Client) SaveSession(ctx context.Context, id string, sess proto.Session)
 	return &saved, nil
 }
 
+// RenameSession changes only a session's title. A 404 with an error
+// message, for an unknown workspace, returns [ErrNotFound]. A bare 404,
+// from a server predating the endpoint, returns [ErrUnsupported].
+func (c *Client) RenameSession(ctx context.Context, id, sessionID, title string) error {
+	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/title", id, sessionID), nil, jsonBody(proto.SessionRenameRequest{Title: title}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to rename session: %w", err)
+	}
+	defer rsp.Body.Close()
+	if rsp.StatusCode == http.StatusNotFound {
+		if msg := decodeErrorMessage(rsp.Body); msg != "" {
+			return fmt.Errorf("failed to rename session: %w: status code 404: %s", ErrNotFound, msg)
+		}
+		return fmt.Errorf("failed to rename session: %w: status code 404", ErrUnsupported)
+	}
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to rename session: %w", err)
+	}
+	return nil
+}
+
 // DeleteSession deletes a session from a workspace.
 func (c *Client) DeleteSession(ctx context.Context, id string, sessionID string) error {
 	rsp, err := c.delete(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s", id, sessionID), nil, nil)

@@ -214,6 +214,25 @@ func (w *ClientWorkspace) ListSessions(ctx context.Context) ([]session.Session, 
 	return sessions, nil
 }
 
+func (w *ClientWorkspace) RenameSession(ctx context.Context, sessionID, title string) error {
+	err := w.client.RenameSession(ctx, w.workspaceID(), sessionID, title)
+	if !errors.Is(err, client.ErrUnsupported) {
+		return err
+	}
+	// The server predates the title route, so rename through the
+	// whole-session update it does serve. proto.Session does not carry
+	// SummaryCutMessageID, PrevSummaryMessageID or
+	// PrevSummaryCutMessageID, so this save clears them, as every rename
+	// through a server did before the title route.
+	sess, err := w.GetSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	sess.Title = title
+	_, err = w.SaveSession(ctx, sess)
+	return err
+}
+
 func (w *ClientWorkspace) SaveSession(ctx context.Context, sess session.Session) (session.Session, error) {
 	saved, err := w.client.SaveSession(ctx, w.workspaceID(), sessionToProto(sess))
 	if err != nil {

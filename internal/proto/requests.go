@@ -152,6 +152,11 @@ type LSPStartRequest struct {
 	Path string `json:"path"`
 }
 
+// SessionRenameRequest represents a request to rename a session.
+type SessionRenameRequest struct {
+	Title string `json:"title"`
+}
+
 // FileTrackerReadRequest represents a request to record a file read.
 type FileTrackerReadRequest struct {
 	SessionID string `json:"session_id"`

@@ -576,7 +576,7 @@ func (c *choiceList) paintHover(scr uv.Screen, lines []contentLine, contentWidth
 	for y := c.contentArea.Min.Y; y < c.contentArea.Max.Y && y-top < len(lines); y++ {
 		if line := lines[y-top]; line.choiceIdx == hovered && line.text != "" && !line.textarea {
 			row := image.Rect(c.contentArea.Min.X, y, c.contentArea.Min.X+contentWidth, y+1)
-			paintHover(scr, c.Styles, row)
+			common.PaintHover(scr, c.Styles, row)
 		}
 	}
 }

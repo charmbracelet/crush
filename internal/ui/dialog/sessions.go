@@ -32,7 +32,10 @@ type Session struct {
 	sessions         []session.Session
 	currentSessionID string
 	archived         bool
-	pending          bool
+	// archivedOnly hides the Current tab while the session sidebar lists
+	// current sessions beside the chat.
+	archivedOnly bool
+	pending      bool
 
 	scrolledToSelection bool
 	mouse               listMouse
@@ -159,12 +162,20 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 		case key.Matches(msg, s.keyMap.Close):
 			return ActionClose{}
 		case key.Matches(msg, s.keyMap.SwitchTab):
-			return s.loadTab(!s.archived)
+			if !s.archivedOnly {
+				return s.loadTab(!s.archived)
+			}
 		case key.Matches(msg, s.keyMap.Help):
 			s.help.ShowAll = !s.help.ShowAll
 		case key.Matches(msg, s.keyMap.Archive):
-			if item := s.selectedSessionItem(); item != nil {
-				return s.setArchived(item.ID(), !s.archived)
+			item := s.selectedSessionItem()
+			switch {
+			case item == nil:
+			case s.archived:
+				// The UI restores it, so the sidebar can reveal it.
+				return ActionRestoreSession{SessionID: item.ID()}
+			default:
+				return s.setArchived(item.ID(), true)
 			}
 		case key.Matches(msg, s.keyMap.Rename):
 			// Nothing to rename when the filter matches no session.
@@ -302,6 +313,9 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	f := newPickerFrame(t, area, defaultDialogMaxWidth, defaultDialogHeight, &s.input, &s.help, s)
 	f.Title = "Sessions"
 	f.TitleInfo = s.tabsView()
+	if s.archivedOnly {
+		f.Title, f.TitleInfo = "Archived sessions", ""
+	}
 	f.addInput()
 	cur := s.Cursor()
 	msg := emptyNoMatches
@@ -352,9 +366,13 @@ func (s *Session) ShortHelp() []key.Binding {
 func (s *Session) FullHelp() [][]key.Binding {
 	less := s.keyMap.Help
 	less.SetHelp("ctrl+g", "less")
+	more := []key.Binding{s.archiveKey(), s.keyMap.Rename, s.keyMap.Delete}
+	if !s.archivedOnly {
+		more = append([]key.Binding{s.keyMap.SwitchTab}, more...)
+	}
 	return [][]key.Binding{
 		dialogHelp(s.keyMap.Select, s.keyMap.Close, s.keyMap.UpDown, less),
-		{s.keyMap.SwitchTab, s.archiveKey(), s.keyMap.Rename, s.keyMap.Delete},
+		more,
 	}
 }
 
@@ -365,4 +383,10 @@ func (s *Session) archiveKey() key.Binding {
 		archive.SetHelp("alt+a", "restore")
 	}
 	return archive
+}
+
+// ShowOnlyArchived hides the Current tab of a picker opened on the Archived
+// tab. The session sidebar lists current sessions while it shows.
+func (s *Session) ShowOnlyArchived() {
+	s.archivedOnly = s.archived
 }

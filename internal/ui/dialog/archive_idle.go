@@ -367,7 +367,7 @@ func (d *ArchiveIdle) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 		for _, unit := range units {
 			if rect := d.unitAreas[unit]; d.pointer.at.In(rect) {
-				paintHover(scr, t, rect)
+				common.PaintHover(scr, t, rect)
 				return nil
 			}
 		}

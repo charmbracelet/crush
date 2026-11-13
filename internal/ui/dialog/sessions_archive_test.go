@@ -73,7 +73,14 @@ func TestSessionArchiveBrowser(t *testing.T) {
 	selected, ok := browser.HandleMsg(key(tea.KeyEnter, 0)).(ActionSelectSession)
 	require.True(t, ok)
 	require.True(t, selected.Session.Archived, "opening must not restore")
-	runSessionAction(t, browser, browser.HandleMsg(key('a', tea.ModAlt)))
+	require.Equal(t, ActionRestoreSession{SessionID: "old"}, browser.HandleMsg(key('a', tea.ModAlt)),
+		"the UI restores, so the sidebar can reveal the session")
+	// The UI restores the session, and its event moves it off this tab.
+	ws, ok := browser.com.Workspace.(*sessionMouseWorkspace)
+	require.True(t, ok)
+	restored, err := ws.SetSessionArchived(t.Context(), "old", false)
+	require.NoError(t, err)
+	browser.ApplySessionEvent(pubsub.Event[session.Session]{Type: pubsub.UpdatedEvent, Payload: restored})
 	require.NotContains(t, render(), "Old conversation")
 	runSessionAction(t, browser, clickTab("Current"))
 	require.Contains(t, render(), "Old conversation")
@@ -142,4 +149,23 @@ func TestSessionTabLoadCompletesUnderAnotherDialog(t *testing.T) {
 	selected, ok := overlay.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter})).(ActionSelectSession)
 	require.True(t, ok, "sessions dialog must not stay stuck pending after an overlay closes")
 	require.Equal(t, "old", selected.Session.ID)
+}
+
+func TestSessionArchivedOnlyView(t *testing.T) {
+	t.Parallel()
+	browser := newSessionMouseDialog(t, nil, "")
+	browser = NewSessionsFromList(browser.com, []session.Session{{ID: "old", Title: "Old conversation", Archived: true}}, "", true)
+	browser.ShowOnlyArchived()
+	screen := uv.NewScreenBuffer(100, 28)
+	browser.Draw(screen, screen.Bounds())
+	view := ansi.Strip(screen.Render())
+	require.Contains(t, view, "Archived sessions")
+	require.Contains(t, view, "Old conversation")
+	require.NotContains(t, view, "Current", "the sidebar lists current sessions, so the view has no tabs")
+	require.Nil(t, browser.HandleMsg(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab})), "tab does not switch to current sessions")
+	require.Nil(t, browser.HandleMsg(tea.KeyPressMsg(tea.Key{Code: 'g', Mod: tea.ModCtrl})))
+	browser.Draw(screen, screen.Bounds())
+	view = ansi.Strip(screen.Render())
+	require.Contains(t, view, "alt+a restore")
+	require.NotContains(t, view, "tab switch", "full help offers no tab to switch to")
 }

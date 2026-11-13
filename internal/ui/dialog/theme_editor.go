@@ -270,7 +270,7 @@ func (ed *ThemeEditor) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 	if index := ed.slotIndexAt(ed.pointer.at); ed.pointer.shown && index >= 0 {
 		row := image.Rect(ed.bodyArea.Min.X, ed.pointer.at.Y, ed.bodyArea.Max.X, ed.pointer.at.Y+1)
-		paintHover(scr, t, row)
+		common.PaintHover(scr, t, row)
 	}
 	return cur
 }

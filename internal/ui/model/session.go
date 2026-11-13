@@ -42,6 +42,8 @@ type loadSessionMsg struct {
 	// subagent of each open latest dispatch is still working. A dispatch
 	// missing here is treated as finished.
 	dispatchBusy map[string]bool
+	// err is why the load failed. The other fields are empty then.
+	err error
 }
 
 // nestedTranscriptsMsg carries the transcripts of the agent sessions started
@@ -80,6 +82,10 @@ type sessionLoad struct {
 // lock anyway; in client/server mode each one is a request to the server.
 const nestedLoadConcurrency = 4
 
+// sessionLoadTimeout bounds the reads of a session load, before its nested
+// transcripts.
+const sessionLoadTimeout = 30 * time.Second
+
 // lspFilePaths returns deduplicated file paths from both modified and read
 // files for starting LSP servers.
 func (msg loadSessionMsg) lspFilePaths() []string {
@@ -114,13 +120,9 @@ type SessionFile struct {
 
 // loadSession loads the session along with its associated files and computes
 // the diff statistics (additions and deletions) for each file in the session.
-// It returns a tea.Cmd that, when executed, fetches the session data and
-// returns a sessionFilesLoadedMsg containing the processed session files.
-//
-// The returned batch also reports the new current-session selection to
-// the workspace so the server can update its per-client presence map.
-// That report is fire-and-forget: errors are logged at debug and the
-// UI never blocks on the call.
+// A newer load supersedes it; see [sessionLoad]. Presence is reported and
+// skill overrides are refreshed only after Update accepts the loaded
+// conversation.
 func (m *UI) loadSession(sessionID string) tea.Cmd {
 	ctx, seq := m.beginSessionLoad()
 	return m.sessionLoadCmd(ctx, seq, sessionID)
@@ -140,6 +142,7 @@ func (m *UI) beginSessionLoad() (context.Context, uint64) {
 // abandonSessionLoad supersedes and cancels any session load in flight, so
 // none of its messages are applied.
 func (m *UI) abandonSessionLoad() {
+	m.sessionLoadFocusEditor = false
 	if m.sessionLoad.cancel != nil {
 		m.sessionLoad.cancel()
 	}
@@ -159,7 +162,7 @@ func (m *UI) finishSessionLoad() {
 // the session off the event loop. Unlike loadSession it touches no UI
 // state, so it may be built inside another command.
 func (m *UI) sessionLoadCmd(ctx context.Context, seq uint64, sessionID string) tea.Cmd {
-	load := func() tea.Msg {
+	return func() tea.Msg {
 		// Off the event loop and in parallel: a long transcript takes hundreds of ms to read.
 		var (
 			sess         session.Session
@@ -167,13 +170,16 @@ func (m *UI) sessionLoadCmd(ctx context.Context, seq uint64, sessionID string) t
 			readFiles    []string
 			messages     []message.Message
 		)
-		g, gctx := errgroup.WithContext(ctx)
+		// A stalled read must not leave the editor waiting on this load.
+		readCtx, cancel := context.WithTimeout(ctx, sessionLoadTimeout)
+		defer cancel()
+		g, gctx := errgroup.WithContext(readCtx)
 		g.Go(func() (err error) {
 			sess, err = m.com.Workspace.GetSession(gctx, sessionID)
 			return err
 		})
 		g.Go(func() (err error) {
-			sessionFiles, err = m.loadSessionFiles(sessionID)
+			sessionFiles, err = m.loadSessionFiles(gctx, sessionID)
 			return err
 		})
 		g.Go(func() error {
@@ -192,7 +198,7 @@ func (m *UI) sessionLoadCmd(ctx context.Context, seq uint64, sessionID string) t
 				// A newer load superseded this one.
 				return nil
 			}
-			return util.ReportError(err)
+			return loadSessionMsg{seq: seq, err: err}
 		}
 
 		return loadSessionMsg{
@@ -204,7 +210,6 @@ func (m *UI) sessionLoadCmd(ctx context.Context, seq uint64, sessionID string) t
 			dispatchBusy: m.probeOpenDispatches(messages),
 		}
 	}
-	return tea.Batch(load, m.refreshSkillOverrides(), m.reportCurrentSession(sessionID))
 }
 
 // loadNestedTranscriptsCmd returns the command that reads the nested agent
@@ -417,8 +422,8 @@ func (m *UI) reportCurrentSession(sessionID string) tea.Cmd {
 	}
 }
 
-func (m *UI) loadSessionFiles(sessionID string) ([]SessionFile, error) {
-	files, err := m.com.Workspace.ListSessionHistory(context.Background(), sessionID)
+func (m *UI) loadSessionFiles(ctx context.Context, sessionID string) ([]SessionFile, error) {
+	files, err := m.com.Workspace.ListSessionHistory(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -429,6 +434,9 @@ func (m *UI) loadSessionFiles(sessionID string) ([]SessionFile, error) {
 	}
 	sessionFiles := make([]SessionFile, 0, len(filesByPath))
 	for _, versions := range filesByPath {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if len(versions) == 0 {
 			continue
 		}
@@ -473,8 +481,9 @@ func (m *UI) handleFileEvent(file history.File) tea.Cmd {
 		return nil
 	}
 
+	sessionID := m.session.ID
 	return func() tea.Msg {
-		sessionFiles, err := m.loadSessionFiles(m.session.ID)
+		sessionFiles, err := m.loadSessionFiles(context.Background(), sessionID)
 		// could not load session files
 		if err != nil {
 			return util.NewErrorMsg(err)

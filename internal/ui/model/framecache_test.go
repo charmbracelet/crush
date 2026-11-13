@@ -180,6 +180,7 @@ func newFrameTestUI(t testing.TB) *UI {
 	t.Helper()
 	u := newTestUI()
 	u.com.Workspace = &testWorkspace{cfg: &config.Config{}}
+	u.header = newHeader(u.com)
 	u.frames = newFrameCache(time.Minute, 8)
 	u.dialog = dialog.NewOverlay()
 	u.keyMap = DefaultKeyMap()
@@ -188,6 +189,8 @@ func newFrameTestUI(t testing.TB) *UI {
 	u.attachments = attachments.New(nil, attachments.Keymap{})
 	u.chat.scrollbarMode = config.ScrollbarAlways
 	u.chat.SetMessages(frameTestItems("line")...)
+	// These tests place the conversation at the left edge.
+	u.sessions.collapsed = true
 	u.updateLayoutAndSize()
 	return u
 }

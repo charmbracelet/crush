@@ -86,8 +86,8 @@ func newPickerMouseFixture(t *testing.T, kind string, count int) (Dialog, *list.
 	case "commands":
 		c, err := NewCommands(com, "", false, false, false, false, nil, nil)
 		require.NoError(t, err)
-		// Avoid the intentional width-triggered system-command rebuild.
-		c.windowWidth = 90
+		// Avoid the intentional size-triggered system-command rebuild.
+		c.windowWidth, c.windowHeight = 90, 35
 		for i := range items {
 			items[i] = NewCommandItem(&sty, fmt.Sprint(i), fmt.Sprintf("Command %02d", i), "", ActionOpenDialog{DialogID: fmt.Sprint(i)})
 		}

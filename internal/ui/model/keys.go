@@ -76,6 +76,11 @@ type KeyMap struct {
 		Switch key.Binding
 	}
 
+	SessionList struct {
+		Next, Previous, Navigate, Choose, Close key.Binding
+		PageUp, PageDown                        key.Binding
+	}
+
 	// Global key maps
 	Quit       key.Binding
 	Help       key.Binding
@@ -127,6 +132,14 @@ func DefaultKeyMap() KeyMap {
 			key.WithHelp("shift+tab", "mode"),
 		),
 	}
+
+	km.SessionList.Next = key.NewBinding(key.WithKeys("down", "ctrl+j"))
+	km.SessionList.Previous = key.NewBinding(key.WithKeys("up", "ctrl+k"))
+	km.SessionList.Navigate = key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑↓", "browse"))
+	km.SessionList.Choose = key.NewBinding(key.WithKeys("enter", "tab"), key.WithHelp("enter", "chat"))
+	km.SessionList.Close = key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "chat"))
+	km.SessionList.PageUp = key.NewBinding(key.WithKeys("pgup"))
+	km.SessionList.PageDown = key.NewBinding(key.WithKeys("pgdown"))
 
 	km.Editor.SendMessage = key.NewBinding(
 		key.WithKeys("enter"),

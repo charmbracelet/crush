@@ -126,6 +126,7 @@ const (
 	uiFocusEditor
 	uiFocusMain
 	uiFocusSidebar
+	uiFocusSessions
 )
 
 type uiState uint8
@@ -240,6 +241,11 @@ type UI struct {
 	com          *common.Common
 	session      *session.Session
 	sessionFiles []SessionFile
+	sessions     sessionSidebar
+
+	// sessionLoadFocusEditor is set while a load the session sidebar
+	// started is pending; the editor takes focus once it lands.
+	sessionLoadFocusEditor bool
 
 	// wheelRemainder carries the fractional part of scaled wheel deltas so
 	// scroll speeds below 1 still accumulate into whole lines over time.
@@ -780,6 +786,7 @@ func (m *UI) Init() tea.Cmd {
 	}
 	// load the user commands async
 	cmds = append(cmds, m.loadCustomCommands())
+	cmds = append(cmds, m.fetchSessionList())
 	// Prime the memoized LSP state off-thread.
 	if cmd := m.requestLSPRefresh(); cmd != nil {
 		cmds = append(cmds, cmd)
@@ -1134,6 +1141,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.chat.clearScrollbarInteraction()
 		m.clearSidebarScrollbarInteraction()
 		m.dialog.Update(msg)
+		m.sessions.hovered = false
+		m.sessions.scrollbar.Reset()
+		m.sessions.hoverShown = false
 	case dialog.CollapseInlineMsg:
 		m.focusActiveInline(uiFocusMain)
 	case pubsub.Event[notify.Notification]:
@@ -1181,10 +1191,18 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.dispatchPromptQueueRefresh(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case sessionListLoadedMsg:
+		cmds = append(cmds, m.applySessionList(msg))
 	case loadSessionMsg:
 		if msg.seq != m.sessionLoad.seq {
 			// A newer load (or leaving the session) superseded this one;
 			// applying it would show a session the user has moved away from.
+			break
+		}
+		if msg.err != nil {
+			m.finishSessionLoad()
+			m.sessionLoadFocusEditor = false
+			cmds = append(cmds, util.ReportError(msg.err))
 			break
 		}
 		if m.forceCompactMode {
@@ -1202,6 +1220,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.setState(uiChat, m.focus)
 		m.session = msg.session
+		m.selectSidebarSession(msg.session.ID)
+		if m.sessionLoadFocusEditor {
+			m.sessionLoadFocusEditor = false
+			cmds = append(cmds, m.leaveSessionSidebar())
+		}
+		cmds = append(cmds, m.refreshSkillOverrides(), m.reportCurrentSession(msg.session.ID))
 		m.sidebarOffset = 0
 		m.clearSidebarScrollbarInteraction()
 		m.sessionFiles = msg.files
@@ -1328,11 +1352,16 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case sessionsOpenedMsg:
 		m.dialog.CloseDialog(dialog.SessionsID)
-		m.dialog.OpenDialog(dialog.NewSessionsFromList(m.com, msg.sessions, msg.selected, msg.archived))
+		picker := dialog.NewSessionsFromList(m.com, msg.sessions, msg.selected, msg.archived)
+		if m.sessionSidebarFits(m.width, m.height) {
+			picker.ShowOnlyArchived()
+		}
+		m.dialog.OpenDialog(picker)
 	case pubsub.Event[session.Session]:
 		if picker, ok := m.dialog.Dialog(dialog.SessionsID).(*dialog.Session); ok {
 			picker.ApplySessionEvent(msg)
 		}
+		m.updateSessionList(msg)
 		if msg.Type == pubsub.DeletedEvent {
 			if m.session != nil && m.session.ID == msg.Payload.ID {
 				if cmd := m.newSession(); cmd != nil {
@@ -1516,6 +1545,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.clearSidebarScrollbarInteraction()
 		m.dialog.Update(msg)
+		m.sessions.dragging = false
+		m.sessions.hovered = false
+		m.sessions.scrollbar.Reset()
+		m.sessions.hoverShown = false
 		// Suppress the chat's full-height scan during the resize so a drag
 		// only reflows visible items; it settles (and recomputes) shortly
 		// after the last resize event.
@@ -1538,6 +1571,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Handle delayed single-click action (e.g., expansion).
 		m.chat.HandleDelayedClick(msg)
 	case tea.MouseClickMsg:
+		m.sessions.mousePosition = image.Pt(msg.X, msg.Y)
 		if m.windowBlurred || m.awaitFocusedDraw {
 			break
 		}
@@ -1558,6 +1592,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if handled, cmd := m.clickChromeMouse(msg); handled {
 			m.lastActivation = activatedBy(msg)
 			return m, cmd
+		}
+
+		if image.Pt(msg.X, msg.Y).In(m.layout.sessions) {
+			return m, m.clickSessionSidebar(msg)
 		}
 
 		// Route clicks to inline editors that support mouse interaction.
@@ -1624,6 +1662,23 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseMotionMsg:
+		sessionsPointer := m.sessionSidebarPointer()
+		sessionScrollbar := !m.sessions.dragging && m.handleSessionScrollbar(msg)
+		m.sessions.hovered = !sessionScrollbar && m.sessionDividerAt(msg.X, msg.Y)
+		m.sessions.mousePosition = image.Pt(msg.X, msg.Y)
+		m.sessions.hoverShown = msg.Button == tea.MouseNone && !sessionScrollbar
+		if m.sessionSidebarPointer() != sessionsPointer {
+			// The pointer redraws sidebar parts that memoized frames do not
+			// key on.
+			m.invalidateFrames()
+		}
+		if sessionScrollbar {
+			m.clearControlHover()
+			break
+		}
+		if m.sessions.dragging {
+			return m, m.dragSessionSidebar(msg.X)
+		}
 		if handled, cmd := m.handleCompletionMouse(msg); handled {
 			m.clearControlHover()
 			return m, cmd
@@ -1717,6 +1772,15 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseReleaseMsg:
+		if m.sessions.dragging {
+			m.sessions.dragging = false
+			m.sessions.hovered = m.sessionDividerAt(msg.X, msg.Y)
+			return m, nil
+		}
+		if m.sessions.scrollbar.Dragging() {
+			m.handleSessionScrollbar(msg)
+			return m, nil
+		}
 		if m.handleScrollbarMouse(msg) {
 			break
 		}
@@ -1793,6 +1857,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// scaled by the configured scroll speed before being used as the line
 		// count. Terminals like Ghostty send DeltaY=3 per physical wheel tick
 		// (matching their native scrollback), while others send DeltaY=1.
+		if m.sessions.list != nil && image.Pt(msg.Mouse.X, msg.Mouse.Y).In(m.layout.sessions) {
+			m.sessions.list.ScrollBy(m.scaledWheelLines(msg.DeltaY))
+			m.sessions.mousePosition = image.Pt(msg.Mouse.X, msg.Mouse.Y)
+			return m, tea.Batch(cmds...)
+		}
 		switch m.state {
 		case uiChat:
 			// Wheel scrolling follows the pointer without changing keyboard focus.
@@ -1854,6 +1923,18 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 	case tea.PasteMsg:
+		if m.focus == uiFocusSessions {
+			m.sessions.hoverShown = false
+			previous := m.sessions.input.Value()
+			var cmd tea.Cmd
+			m.sessions.input, cmd = m.sessions.input.Update(msg)
+			if m.sessions.input.Value() != previous {
+				m.sessions.list.SetFilter(m.sessions.input.Value())
+				m.sessions.list.SetSelected(0)
+				m.cancelSidebarSessionLoad()
+			}
+			return m, cmd
+		}
 		if m.activeInline != nil && m.focus == uiFocusEditor {
 			if p, ok := m.activeInline.(dialog.PasteableEditor); ok {
 				if cmd := p.HandlePaste(msg); cmd != nil {
@@ -2280,8 +2361,12 @@ func (m *UI) handleConnectionEvent(msg workspace.ConnectionEvent) []tea.Cmd {
 	cmds := []tea.Cmd{m.status.Show(info)}
 	if msg.State == workspace.ConnectionRecovered {
 		// Events published while the stream was down are gone: re-sync the
-		// memoized MCP states alongside the session reload.
+		// memoized MCP states and session sidebar alongside the session reload.
 		if cmd := m.requestMCPRefresh(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		m.sessions.generation++
+		if cmd := m.fetchSessionList(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 		if m.session != nil {
@@ -2485,6 +2570,10 @@ func (m *UI) detailsCover(x, y int) bool {
 }
 
 func (m *UI) handleClickFocus(msg tea.MouseClickMsg) (cmd tea.Cmd) {
+	if m.focus == uiFocusSessions && (image.Pt(msg.X, msg.Y).In(m.layout.editor) ||
+		image.Pt(msg.X, msg.Y).In(m.layout.main) || image.Pt(msg.X, msg.Y).In(m.layout.sidebar)) {
+		cmd = m.leaveSessionSidebar()
+	}
 	switch {
 	case m.state != uiChat:
 		return nil
@@ -2552,6 +2641,8 @@ func (a clickActivation) repeatedBy(msg tea.MouseClickMsg) bool {
 func (m *UI) releasePointerBeneathDialog() {
 	m.chat.clearScrollbarInteraction()
 	m.clearSidebarScrollbarInteraction()
+	m.sessions.scrollbar.Reset()
+	m.sessions.dragging = false
 	if editor, ok := m.activeInline.(dialog.ScrollbarEditor); ok {
 		editor.HandleScrollbar(tea.BlurMsg{})
 	}
@@ -2798,6 +2889,9 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	case dialog.ActionSelectSession:
 		m.dialog.CloseDialog(dialog.SessionsID)
 		cmds = append(cmds, m.loadSession(msg.Session.ID))
+		if m.focus == uiFocusSessions {
+			m.sessionLoadFocusEditor = true
+		}
 	case dialog.ActionConfirmSessionDelete:
 		m.dialog.OpenDialog(dialog.NewSessionDelete(m.com, msg.Session))
 	case dialog.ActionPromptSessionRename:
@@ -2810,6 +2904,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		cmds = append(cmds, m.renameSession(msg.SessionID, msg.Title))
 	case dialog.ActionRestoreSession:
 		m.dialog.CloseDialog(dialog.CommandsID)
+		m.sessions.reveal = msg.SessionID
 		cmds = append(cmds, m.restoreSession(msg.SessionID))
 	case dialog.ActionArchiveIdle:
 		m.dialog.CloseDialog(dialog.ArchiveIdleID)
@@ -2851,15 +2946,14 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		}
 		m.dialog.CloseDialog(dialog.NotificationsID)
 	case dialog.ActionNewSession:
-		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
-			break
-		}
-		if cmd := m.newSession(); cmd != nil {
+		cmd, started := m.startNewSession()
+		if cmd != nil {
 			cmds = append(cmds, cmd)
 		}
-		m.dialog.CloseDialog(dialog.CommandsID)
-		m.dialog.CloseDialog(dialog.SessionsID)
+		if started {
+			m.dialog.CloseDialog(dialog.CommandsID)
+			m.dialog.CloseDialog(dialog.SessionsID)
+		}
 	case dialog.ActionSummarize:
 		if m.isAgentBusy() {
 			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before summarizing session..."))
@@ -2888,7 +2982,9 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		cmds = append(cmds, m.openEditor(editorValue))
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionToggleCompactMode:
-		cmds = append(cmds, m.toggleCompactMode())
+		if m.canToggleSidebar() {
+			cmds = append(cmds, m.toggleCompactMode())
+		}
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionTogglePills:
 		if cmd := m.togglePillsExpanded(); cmd != nil {
@@ -3725,6 +3821,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			}
 			return true
 		case key.Matches(msg, m.keyMap.Sessions):
+			if !m.layout.sessions.Empty() && m.focus != uiFocusSessions {
+				cmds = append(cmds, m.focusSessionSidebar())
+				return true
+			}
 			if cmd := m.openSessionsDialog(); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
@@ -3805,6 +3905,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	// Route all messages to dialog if one is open.
 	if m.dialog.HasDialogs() {
 		return m.handleDialogMsg(msg)
+	}
+
+	if m.focus == uiFocusSessions {
+		return m.handleSessionSidebarKey(msg)
 	}
 
 	// Tab always toggles focus between editor and chat, even when
@@ -3897,6 +4001,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				cmds = append(cmds, m.pasteTextFromClipboard)
 
 			case key.Matches(msg, m.keyMap.Editor.SendMessage):
+				if m.sessionLoadFocusEditor {
+					cmds = append(cmds, util.ReportInfo("Loading conversation, one moment..."))
+					break
+				}
 				if m.modeSwitching {
 					cmds = append(cmds, util.ReportInfo("Switching input mode, one moment..."))
 					break
@@ -3950,11 +4058,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				if !m.hasSession() {
 					break
 				}
-				if m.isAgentBusy() {
-					cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
-					break
-				}
-				if cmd := m.newSession(); cmd != nil {
+				if cmd, _ := m.startNewSession(); cmd != nil {
 					cmds = append(cmds, cmd)
 				}
 			case key.Matches(msg, m.keyMap.Tab):
@@ -4112,12 +4216,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				if !m.hasSession() {
 					break
 				}
-				if m.isAgentBusy() {
-					cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
-					break
-				}
-				m.focus = uiFocusEditor
-				if cmd := m.newSession(); cmd != nil {
+				if cmd, _ := m.startNewSession(); cmd != nil {
 					cmds = append(cmds, cmd)
 				}
 			case key.Matches(msg, m.keyMap.Chat.Expand):
@@ -4286,7 +4385,7 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 				m.inlineCursor = m.activeInline.Draw(scr, layout.editor)
 			}
 		} else {
-			editor := uv.NewStyledString(m.renderEditorView(scr.Bounds().Dx()))
+			editor := uv.NewStyledString(m.renderEditorView(layout.editor.Dx()))
 			editor.Draw(scr, layout.editor)
 			m.inlineCursor = nil
 		}
@@ -4312,11 +4411,7 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 				m.inlineCursor = m.activeInline.Draw(scr, layout.editor)
 			}
 		} else {
-			editorWidth := scr.Bounds().Dx()
-			if !m.isCompact {
-				editorWidth -= layout.sidebar.Dx()
-			}
-			editor := uv.NewStyledString(m.renderEditorView(editorWidth))
+			editor := uv.NewStyledString(m.renderEditorView(layout.editor.Dx()))
 			editor.Draw(scr, layout.editor)
 			m.inlineCursor = nil
 		}
@@ -4327,6 +4422,7 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 	}
 
+	sessionCursor := m.drawSessionSidebar(scr)
 	isOnboarding := m.state == uiOnboarding
 
 	// Add status and help layer
@@ -4369,6 +4465,8 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 
 	switch m.focus {
+	case uiFocusSessions:
+		return sessionCursor
 	case uiFocusEditor:
 		if m.layout.editor.Dy() <= 0 {
 			// Don't show cursor if editor is not visible
@@ -4385,7 +4483,7 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 		if m.textarea.Focused() {
 			cur := m.textarea.Cursor()
-			cur.X++                            // Adjust for app margins
+			cur.X += m.layout.editor.Min.X
 			cur.Y += m.layout.editor.Min.Y + 1 // Offset for attachments row
 			return cur
 		}
@@ -4406,7 +4504,7 @@ func (m *UI) inlineEditorCursor() *tea.Cursor {
 		return nil
 	}
 	placed := *cur
-	placed.X++               // Adjust for app margins
+	placed.X += editor.Min.X // Inline editor draws from area left
 	placed.Y += editor.Min.Y // Inline editor draws from area top
 	return &placed
 }
@@ -4486,6 +4584,9 @@ func (m *UI) applyTerminalStatus(v *tea.View) {
 func (m *UI) ShortHelp() []key.Binding {
 	var binds []key.Binding
 	k := &m.keyMap
+	if m.focus == uiFocusSessions {
+		return []key.Binding{k.SessionList.Close, k.Help, k.Quit}
+	}
 
 	// When an inline editor is active, show its help.
 	if m.activeInline != nil {
@@ -4588,6 +4689,14 @@ func (m *UI) ShortHelp() []key.Binding {
 
 // FullHelp implements [help.KeyMap].
 func (m *UI) FullHelp() [][]key.Binding {
+	if m.focus == uiFocusSessions {
+		k := &m.keyMap
+		return [][]key.Binding{
+			{k.SessionList.Navigate, k.SessionList.Choose, k.SessionList.Close},
+			{k.Chat.NewSession},
+			{k.Sessions, k.Help, k.Quit},
+		}
+	}
 	// When an inline editor is active, show its help.
 	if m.activeInline != nil {
 		if m.focus == uiFocusEditor {
@@ -4827,18 +4936,24 @@ func (m *UI) toggleCompactMode() tea.Cmd {
 // a chat session is active and the terminal is large enough for the full
 // layout.
 func (m *UI) canToggleSidebar() bool {
+	width := m.width - m.sessionSidebarWidth(m.width, m.height)
 	return m.state == uiChat && m.hasSession() &&
-		m.width >= compactModeWidthBreakpoint &&
+		width >= compactModeWidthBreakpoint &&
 		m.height >= compactModeHeightBreakpoint
 }
 
 // updateLayoutAndSize updates the layout and sizes of UI components.
 func (m *UI) updateLayoutAndSize() {
+	leftWidth := m.sessionSidebarWidth(m.width, m.height)
+	width := m.width - leftWidth
+	if leftWidth == 0 && m.focus == uiFocusSessions {
+		m.leaveSessionSidebar()
+	}
 	// Determine if we should be in compact mode
 	if m.state == uiChat {
 		if m.forceCompactMode {
 			m.isCompact = true
-		} else if m.width < compactModeWidthBreakpoint || m.height < compactModeHeightBreakpoint {
+		} else if width < compactModeWidthBreakpoint || m.height < compactModeHeightBreakpoint {
 			m.isCompact = true
 		} else {
 			m.isCompact = false
@@ -5033,6 +5148,12 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 	uiLayout := uiLayout{
 		area:   area,
 		status: helpRect,
+	}
+	leftWidth := m.sessionSidebarWidth(w, h)
+	if leftWidth > 0 {
+		uiLayout.status.Min.X += leftWidth
+		uiLayout.sessions = image.Rect(0, appRect.Min.Y, leftWidth, helpRect.Max.Y-1)
+		appRect.Min.X += leftWidth
 	}
 
 	// Handle different app states
@@ -5243,6 +5364,9 @@ type uiLayout struct {
 
 	// sidebar is the area for the sidebar.
 	sidebar uv.Rectangle
+
+	// sessions is the left session browser; empty in narrow terminals.
+	sessions uv.Rectangle
 
 	// status is the area for the status view.
 	status uv.Rectangle
@@ -5978,6 +6102,10 @@ func (m *UI) refreshStyles() {
 	t := m.com.Styles
 	m.invalidateSkillItems()
 	m.sidebarFiles = sidebarFilesCache{}
+	if m.sessions.list != nil {
+		m.sessions.input.SetStyles(t.TextInput)
+		m.rebuildSessionList(m.selectedSidebarSessionID())
+	}
 	m.header.refresh()
 	if m.layout.sidebar.Dx() > 0 {
 		m.cacheSidebarLogo(m.layout.sidebar.Dx())
@@ -6476,6 +6604,7 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 		return util.ReportError(err)
 	}
 	commands.SetSessionArchived(hasSession && m.session.Archived)
+	commands.SetSessionSidebarWidth(m.sessionSidebarWidth)
 
 	m.dialog.OpenDialog(commands)
 
@@ -6524,6 +6653,9 @@ func (m *UI) openChannelsDialog() {
 // it brings it to the front. Otherwise, it will list all the sessions and open
 // the dialog.
 func (m *UI) openSessionsDialog() tea.Cmd {
+	if m.sessionSidebarFits(m.width, m.height) && !m.dialog.HasDialogs() {
+		return m.toggleSessionSidebar()
+	}
 	if m.dialog.ContainsDialog(dialog.SessionsID) {
 		// Bring to front
 		m.dialog.BringToFront(dialog.SessionsID)
@@ -6597,6 +6729,8 @@ func (m *UI) openBatchFormDialog(batch question.Request) bool {
 		m.com.Workspace.QuestionCancel(batch.ID)
 	}
 	m.activeInline = form
+	m.cancelSidebarSessionLoad()
+	m.sessions.input.Blur()
 	m.textarea.Blur()
 	m.focus = uiFocusEditor
 	m.activeInline.SetFocused(true)
@@ -6611,7 +6745,9 @@ func (m *UI) openBatchFormDialog(batch question.Request) bool {
 func (m *UI) handleQuestionNotification(_ question.Notification) {
 	if _, ok := m.activeInline.(*dialog.QuestionForm); ok {
 		m.activeInline = nil
-		m.textarea.Focus()
+		if m.focus != uiFocusSessions {
+			m.textarea.Focus()
+		}
 		m.updateLayoutAndSize()
 	}
 }
@@ -6623,7 +6759,7 @@ func (m *UI) handleQuestionNotification(_ question.Notification) {
 // of truth for the inline editor width used by both layout sizing
 // and Height() queries.
 func (m *UI) editorContentWidth() int {
-	width := m.width - 2 // appRect horizontal margins
+	width := m.width - 2 - m.sessionSidebarWidth(m.width, m.height)
 	if m.state == uiChat && !m.isCompact {
 		width -= 30 // sidebar column
 	}
@@ -6754,6 +6890,8 @@ func (m *UI) openPlanHandoff() {
 		return m.sendMessage(feedback)
 	}
 	m.activeInline = inline
+	m.cancelSidebarSessionLoad()
+	m.sessions.input.Blur()
 	m.textarea.Blur()
 	m.focus = uiFocusEditor
 	m.activeInline.SetFocused(true)
@@ -6866,24 +7004,35 @@ func (m *UI) handleAWSSSOAuthResult(errMsg string) tea.Cmd {
 	return nil
 }
 
+// startNewSession starts a new conversation when the active session is idle.
+// Every user-initiated new-session path goes through this helper so the busy
+// guard lives in one place.
+func (m *UI) startNewSession() (tea.Cmd, bool) {
+	if m.isAgentBusy() {
+		return util.ReportWarn("Agent is busy, please wait before starting a new session..."), false
+	}
+	return m.newSession(), true
+}
+
 // newSession clears the current session state and prepares for a new session.
 // The actual session creation happens when the user sends their first message.
 // Returns a command to reload prompt history.
 func (m *UI) newSession() tea.Cmd {
+	// A load still in flight must not bring the session back.
+	m.abandonSessionLoad()
 	if !m.hasSession() {
 		return nil
 	}
 
 	planCmd := m.resetPlanModeState()
 	m.turnOutcome = ""
-	// A load still in flight must not bring the session back.
-	m.abandonSessionLoad()
 	m.session = nil
 	m.sidebarOffset = 0
 	m.clearSidebarScrollbarInteraction()
 	m.sessionFiles = nil
 	m.sessionFileReads = nil
 	m.setState(uiLanding, uiFocusEditor)
+	m.sessions.input.Blur()
 	m.textarea.Focus()
 	m.chat.Blur()
 	m.chat.ClearMessages()

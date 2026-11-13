@@ -582,7 +582,7 @@ func TestToggleSidebarKeyBinding(t *testing.T) {
 		textarea:    textarea.New(),
 		dialog:      dialog.NewOverlay(),
 		attachments: att,
-		width:       140,
+		width:       172,
 		height:      45,
 	}
 	u.status = NewStatus(com, u)
@@ -1293,18 +1293,21 @@ func TestGenerateLayout_InlineEditorThatFitsKeepsItsHeight(t *testing.T) {
 	}
 }
 
-// The inline editor's cursor is hidden rather than placed outside the
+// The inline editor's cursor is placed from the editor's corner, which the
+// session sidebar shifts right, and is hidden rather than placed outside the
 // editor area, such as on the help line.
 func TestInlineEditorCursorStaysInEditor(t *testing.T) {
 	t.Parallel()
 
 	u := newTestUI()
-	u.layout.editor = image.Rect(0, 10, 80, 13)
+	u.layout.editor = image.Rect(1, 10, 81, 13)
 	u.inlineCursor = tea.NewCursor(4, 2)
 	cur := u.inlineEditorCursor()
 	require.NotNil(t, cur)
 	require.Equal(t, 5, cur.X)
 	require.Equal(t, 12, cur.Y)
+	u.layout.editor = image.Rect(31, 10, 111, 13)
+	require.Equal(t, 35, u.inlineEditorCursor().X, "the cursor follows the editor past the session sidebar")
 
 	u.inlineCursor = tea.NewCursor(4, 3)
 	require.Nil(t, u.inlineEditorCursor(), "cursor below the editor must be hidden")

@@ -599,9 +599,8 @@ type Styles struct {
 
 		// AuthMethod styles the OAuth-vs-API-key choice dialog.
 		AuthMethod struct {
-			Prompt      lipgloss.Style // "How would you like to authenticate?" question line
-			CardBlurred lipgloss.Style // Unselected choice card frame and label
-			CardFocused lipgloss.Style // Selected choice card frame and label
+			Prompt lipgloss.Style // "How would you like to authenticate?" question line
+			Card   lipgloss.Style // Choice card frame; colours follow the modal selection
 		}
 
 		OAuth struct {

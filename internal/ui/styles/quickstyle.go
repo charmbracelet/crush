@@ -1236,11 +1236,9 @@ func quickStyle(o quickStyleOpts) Styles {
 	// API key input dialog
 	s.Dialog.APIKey.Spinner = base.Foreground(o.success)
 
-	// Auth method choice dialog: the selected card lights up in the success
-	// color while the other stays quiet.
+	// Auth method choice dialog.
 	s.Dialog.AuthMethod.Prompt = base.Padding(0, 1)
-	s.Dialog.AuthMethod.CardBlurred = base.Border(lipgloss.RoundedBorder()).BorderForeground(o.separator).Foreground(o.fgMostSubtle)
-	s.Dialog.AuthMethod.CardFocused = base.Border(lipgloss.RoundedBorder()).BorderForeground(o.success).Foreground(o.success)
+	s.Dialog.AuthMethod.Card = base.Border(lipgloss.RoundedBorder())
 
 	// OAuth dialog
 	s.Dialog.OAuth.Spinner = base.Foreground(o.successMoreSubtle)

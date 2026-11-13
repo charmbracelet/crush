@@ -13,7 +13,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	mcp "github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -216,6 +215,11 @@ func TestDialogScrollbar(t *testing.T) {
 		{"flagged permissions", permissions(flagged), image.Rect(5, 3, 185, 58), enter},
 		{"permissions diff", permissions(diff), image.Rect(5, 3, 185, 58), enter},
 		{"small permissions", permissions(long), image.Rect(5, 3, 80, 23), enter},
+		{
+			"arguments", func(*testing.T) Dialog { return mouseArguments() }, image.Rect(5, 3, 85, 33),
+			// Enter steps through the fields and submits from the last.
+			append(typed("draft"), slices.Repeat(enter, 15)...),
+		},
 		{"theme", theme, image.Rect(5, 3, 85, 33), enter},
 		{
 			"theme editor", func(*testing.T) Dialog { return NewThemeEditor(testCommon(), "charmtone-panther") }, image.Rect(5, 3, 85, 33),
@@ -273,41 +277,6 @@ func TestReasoningWheelScrollsContent(t *testing.T) {
 	requireWheelScrollsContent(t, d, image.Rect(5, 3, 85, 28), func(point image.Point, deltaY float64) {
 		require.Nil(t, d.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: point.X, Y: point.Y}, DeltaY: deltaY}))
 	})
-}
-
-func newScrollbarArguments(description string) *Arguments {
-	sty := styles.CharmtonePantera()
-	arguments := make([]commands.Argument, 20)
-	for i := range arguments {
-		arguments[i] = commands.Argument{ID: fmt.Sprint(i), Title: fmt.Sprintf("Argument %02d", i)}
-	}
-	return NewArguments(&common.Common{Styles: &sty}, "Arguments", description, arguments, ActionRunCustomCommand{})
-}
-
-func TestArgumentsScrollbar(t *testing.T) {
-	t.Parallel()
-	for _, description := range []string{"", "Some description that wraps across multiple lines in this dialog."} {
-		t.Run(description, func(t *testing.T) {
-			t.Parallel()
-			d := newScrollbarArguments(description)
-			area := image.Rect(5, 3, 85, 33)
-			requireWheelScrollsContent(t, d, area, func(point image.Point, deltaY float64) {
-				require.Nil(t, d.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: point.X, Y: point.Y}, DeltaY: deltaY}))
-			})
-			// The wheel focuses the fields it shows, so return to the first.
-			d.focusInput(0)
-			exerciseDialogScrollbar(t, d, area)
-			_, bar, _ := drawScrollbarDialog(t, d, area)
-			d.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: bar.Min.X, Y: bar.Max.Y - 1, Button: tea.MouseLeft}))
-			d.HandleMsg(tea.MouseReleaseMsg(tea.Mouse{X: bar.Min.X, Y: bar.Max.Y - 1, Button: tea.MouseLeft}))
-			scr := uv.NewScreenBuffer(area.Max.X, area.Max.Y)
-			require.Nil(t, d.Draw(scr, area), "hide the cursor when its field is outside the viewport")
-			d.HandleMsg(keyMsg('x'))
-			d.Draw(scr, area)
-			require.Contains(t, ansi.Strip(scr.Render()), "Argument 00")
-			require.Equal(t, "x", d.inputs[0].Value(), "scrolling does not change the input being edited")
-		})
-	}
 }
 
 func newScrollbarTheme(mode themesMode) *Theme {

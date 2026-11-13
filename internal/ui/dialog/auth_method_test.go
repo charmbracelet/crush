@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"fmt"
 	"image"
 	"strings"
 	"testing"
@@ -99,50 +100,55 @@ func TestAuthMethodVimKeysToggle(t *testing.T) {
 	require.False(t, selected.UseOAuth)
 }
 
-func TestAuthMethodMouseClickFocusesCard(t *testing.T) {
+func TestAuthMethodMouseClickConfirmsCard(t *testing.T) {
 	t.Parallel()
-
-	m := newTestAuthMethod()
-	scr := uv.NewScreenBuffer(100, 30)
-	m.Draw(scr, image.Rect(0, 0, 100, 30))
-	require.False(t, m.oauthCardArea.Empty())
-	require.False(t, m.apiKeyCardArea.Empty())
-
-	action := m.HandleMsg(tea.MouseClickMsg(tea.Mouse{
-		X:      m.apiKeyCardArea.Min.X + 1,
-		Y:      m.apiKeyCardArea.Min.Y + 1,
-		Button: tea.MouseLeft,
-	}))
-	require.Nil(t, action)
-	require.Equal(t, 1, m.selected)
-
-	// A click outside the cards changes nothing.
-	action = m.HandleMsg(tea.MouseClickMsg(tea.Mouse{
-		X:      0,
-		Y:      0,
-		Button: tea.MouseLeft,
-	}))
-	require.Nil(t, action)
-	require.Equal(t, 1, m.selected)
-}
-
-func TestAuthMethodMouseDoubleClickConfirms(t *testing.T) {
-	t.Parallel()
-
-	m := newTestAuthMethod()
-	scr := uv.NewScreenBuffer(100, 30)
-	m.Draw(scr, image.Rect(0, 0, 100, 30))
-
-	click := tea.MouseClickMsg(tea.Mouse{
-		X:      m.apiKeyCardArea.Min.X + 1,
-		Y:      m.apiKeyCardArea.Min.Y + 1,
-		Button: tea.MouseLeft,
-	})
-	require.Nil(t, m.HandleMsg(click))
-	action := m.HandleMsg(click)
-	selected, ok := action.(ActionSelectAuthMethod)
-	require.True(t, ok)
-	require.False(t, selected.UseOAuth)
+	for _, onboarding := range []bool{false, true} {
+		// The narrow layout stacks the cards.
+		for _, width := range []int{36, 100} {
+			t.Run(fmt.Sprintf("onboarding=%t/width=%d", onboarding, width), func(t *testing.T) {
+				t.Parallel()
+				s := styles.CharmtonePantera()
+				m := NewAuthMethod(
+					&common.Common{Styles: &s},
+					onboarding,
+					catwalk.Provider{ID: catwalk.InferenceProviderOpenAI, Name: "OpenAI"},
+					config.SelectedModel{Provider: "openai", Model: "gpt-5.1"},
+					config.SelectedModelTypeLarge,
+				)
+				scr := drawScreen(m, image.Rect(2, 3, width-2, 58))
+				// border walks from a label to the card's painted top or
+				// bottom border in the label's column.
+				border := func(from image.Point, step int) int {
+					for y := from.Y; y >= 0 && y < scr.Height(); y += step {
+						if scr.CellAt(from.X, y).Content == "─" {
+							return y
+						}
+					}
+					t.Fatalf("No card border above or below %v in:\n%s", from, scr.Render())
+					return 0
+				}
+				// Each card is clickable from border to border and no
+				// further, so a hit area shifted by one row fails. Stacked
+				// cards touch, so the row past one card may be the other.
+				for _, card := range []struct {
+					label string
+					oauth bool
+				}{{"API Key", false}, {"with Subscription", true}} {
+					label := paintedTextPoint(t, scr, card.label)
+					top, bottom := border(label, -1), border(label, 1)
+					for _, y := range []int{top, bottom} {
+						selected, ok := m.HandleMsg(clickAt(image.Pt(label.X, y))).(ActionSelectAuthMethod)
+						require.True(t, ok, "one click on row %d confirms the %q card", y, card.label)
+						require.Equal(t, card.oauth, selected.UseOAuth)
+					}
+					for _, y := range []int{top - 1, bottom + 1} {
+						selected, ok := m.HandleMsg(clickAt(image.Pt(label.X, y))).(ActionSelectAuthMethod)
+						require.False(t, ok && selected.UseOAuth == card.oauth, "row %d is outside the %q card", y, card.label)
+					}
+				}
+			})
+		}
+	}
 }
 
 // TestAuthMethodStackedCardsFitShortScreen verifies that stacked cards
@@ -227,4 +233,36 @@ func TestAuthMethodShedsGapsOnShortScreen(t *testing.T) {
 			requireAuthCardAreasMatch(t, onboarding, sz[0], sz[1])
 		}
 	}
+}
+
+func TestAuthMethodRejectsClicksOutsideShortArea(t *testing.T) {
+	t.Parallel()
+	for _, onboarding := range []bool{false, true} {
+		m := newTestAuthMethod()
+		m.isOnboarding = onboarding
+		area := image.Rect(0, 0, 40, 10)
+		scr := uv.NewScreenBuffer(40, 20)
+		m.Draw(scr, area)
+		require.True(t, m.oauthCardArea.In(area), "oauth card hit area must stay inside drawn area")
+		require.True(t, m.apiKeyCardArea.In(area), "api key card hit area must stay inside drawn area")
+		for y := area.Max.Y; y < 16; y++ {
+			require.Nil(t, m.HandleMsg(clickAt(image.Pt(10, y))), "clicks below the dialog at y=%d must not confirm", y)
+		}
+	}
+}
+
+func TestAuthMethodMouseBlurRequiresFocusedDraw(t *testing.T) {
+	t.Parallel()
+	m := newTestAuthMethod()
+	area := image.Rect(0, 0, 100, 30)
+	click := clickAt(paintedTextPoint(t, drawScreen(m, area), "API Key"))
+	m.HandleMsg(tea.BlurMsg{})
+	drawScreen(m, area)
+	require.Nil(t, m.HandleMsg(click), "covered or unfocused draws must not rearm cards")
+	m.HandleMsg(tea.FocusMsg{})
+	require.Nil(t, m.HandleMsg(click), "focus requires a fresh visible draw")
+	drawScreen(m, area)
+	selected, ok := m.HandleMsg(click).(ActionSelectAuthMethod)
+	require.True(t, ok)
+	require.False(t, selected.UseOAuth)
 }

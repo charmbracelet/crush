@@ -63,7 +63,9 @@ type Arguments struct {
 		Close key.Binding
 	}
 
-	viewport viewport.Model
+	viewport     viewport.Model
+	inputTargets []image.Rectangle
+	blurred      bool
 }
 
 var _ Dialog = (*Arguments)(nil)
@@ -189,27 +191,34 @@ func (a *Arguments) keepInputVisible(height int) {
 	}
 }
 
-// findVisibleFieldByOffset returns the first field wholly inside the
-// viewport, or the last one when fromTop is false, so that focusing it never
-// scrolls the viewport back.
-func (a *Arguments) findVisibleFieldByOffset(fromTop bool) int {
-	offset := a.viewport.YOffset()
-	fieldIndex := (offset + argumentsFieldHeight - 1) / argumentsFieldHeight
-	if !fromTop {
-		fieldIndex = (offset+a.viewport.Height())/argumentsFieldHeight - 1
-	}
-	return min(max(fieldIndex, 0), len(a.inputs)-1)
-}
-
 // HandleMsg implements Dialog.
 func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 	if offset, scroll, handled := a.handleMsg(msg); handled {
 		if scroll {
 			a.viewport.SetYOffset(offset)
+			a.inputTargets = nil
 		}
 		return nil
 	}
 	switch msg := msg.(type) {
+	case tea.BlurMsg:
+		a.blurred = true
+		a.inputTargets = nil
+	case tea.FocusMsg:
+		a.blurred = false
+		a.inputTargets = nil
+	case tea.WindowSizeMsg:
+		a.inputTargets = nil
+	case tea.MouseClickMsg:
+		if msg.Button == tea.MouseLeft {
+			for i, target := range a.inputTargets {
+				if image.Pt(msg.X, msg.Y).In(target) {
+					a.focusInput(i)
+					a.inputTargets = nil
+					break
+				}
+			}
+		}
 	case spinner.TickMsg:
 		if a.loading {
 			var cmd tea.Cmd
@@ -217,6 +226,7 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 			return ActionCmd{Cmd: cmd}
 		}
 	case tea.KeyPressMsg:
+		a.inputTargets = nil
 		a.ensureFieldVisible(a.focused)
 		switch {
 		case key.Matches(msg, a.keyMap.Close):
@@ -261,11 +271,10 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 			return nil
 		}
 		a.viewport.SetYOffset(a.viewport.YOffset() + int(msg.DeltaY))
-		// If focused field scrolled out of view, focus the visible field
-		if !a.isFieldVisible(a.focused) {
-			a.focusInput(a.findVisibleFieldByOffset(msg.DeltaY > 0))
-		}
+		a.scrolled = true
+		a.inputTargets = nil
 	case tea.PasteMsg:
+		a.inputTargets = nil
 		a.ensureFieldVisible(a.focused)
 		var cmd tea.Cmd
 		a.inputs[a.focused], cmd = a.inputs[a.focused].Update(msg)
@@ -292,6 +301,7 @@ func (a *Arguments) Cursor(descriptionHeight int) *tea.Cursor {
 // Draw implements Dialog.
 func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	s := a.com.Styles
+	a.inputTargets = nil
 
 	// Each field already ends in a blank row, so drop the content's
 	// bottom padding to keep a single blank row above the help.
@@ -437,10 +447,18 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		bounds.Min.X+frame.GetMarginLeft()+frame.GetBorderLeftSize()+frame.GetPaddingLeft()+dialogContentStyle.GetMarginLeft()+dialogContentStyle.GetBorderLeftSize()+dialogContentStyle.GetPaddingLeft()+lipgloss.Width(content)-1,
 		bounds.Min.Y+frame.GetMarginTop()+frame.GetBorderTopSize()+frame.GetPaddingTop()+lipgloss.Height(titleStyle.Render(header))+dialogContentStyle.GetMarginTop()+dialogContentStyle.GetBorderTopSize()+dialogContentStyle.GetPaddingTop()+descriptionHeight,
 	)
+	// Only the input row is interactive, never its label or field spacing.
 	inputX := bounds.Min.X + frame.GetMarginLeft() + frame.GetBorderLeftSize() + frame.GetPaddingLeft() + dialogContentStyle.GetMarginLeft() + dialogContentStyle.GetBorderLeftSize() + dialogContentStyle.GetPaddingLeft()
 	inputY := a.position.Y
 	visible := image.Rect(inputX, inputY, inputX+width, inputY+viewportHeight).Intersect(bounds).Intersect(area).Intersect(scr.Bounds())
 	a.content = visible
+	if !a.blurred {
+		a.inputTargets = make([]image.Rectangle, len(a.inputs))
+		for i, input := range a.inputs {
+			row := inputY + i*argumentsFieldHeight + 1 - a.viewport.YOffset()
+			a.inputTargets[i] = image.Rect(inputX, row, inputX+lipgloss.Width(input.View()), row+1).Intersect(visible)
+		}
+	}
 	cur := a.Cursor(descriptionHeight)
 	if row := a.focused*argumentsFieldHeight + 1 - a.viewport.YOffset(); row < 0 || row >= viewportHeight {
 		// The input row is scrolled out of the viewport.

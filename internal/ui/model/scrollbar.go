@@ -119,7 +119,7 @@ func (m *UI) handleChatScrollbar(msg tea.MouseMsg) bool {
 	}
 	hovered := c.scrollbarMouse.Hovered()
 	var geometry common.ScrollbarGeometry
-	if mouse.X == m.layout.main.Max.X-1 || c.scrollbarMouse.Dragging() {
+	if c.scrollbarMouse.Reaches(mouse.X, m.layout.main.Max.X-1) {
 		if _, motion := msg.(tea.MouseMotionMsg); motion && !c.scrollbarMouse.Dragging() {
 			geometry = c.scrollbarHoverGeometry()
 		} else {

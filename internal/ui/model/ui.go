@@ -1761,7 +1761,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case sidebarScrollbarHideMsg:
-		if msg.seq == m.sidebarScrollbarSeq && m.focus != uiFocusSidebar && !m.sidebarScrollbarNearby && !m.sidebarScrollbarMouse.Dragging() {
+		if msg.seq == m.sidebarScrollbarSeq && m.focus != uiFocusSidebar && !m.sidebarScrollbarNearby && m.sidebarScrollbarMouse.Hovered() == common.ScrollbarNone && !m.sidebarScrollbarMouse.Dragging() {
 			m.sidebarScrollbarVisible = false
 			m.sidebarScrollbarArmed = 0
 		}

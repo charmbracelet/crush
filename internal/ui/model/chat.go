@@ -255,13 +255,21 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 
 	// Never drawn while resizing.
 	if showScrollbar {
-		scrollbar := m.scrollbarGeometry().Render(m.com.Styles, m.scrollbarMouse.Hovered())
+		geometry := m.scrollbarGeometry()
+		scrollbar := geometry.Render(m.com.Styles, m.scrollbarMouse.Hovered())
 		if scrollbar != "" {
 			scrollbarArea := image.Rectangle{
 				Min: image.Point{X: area.Max.X - m.scrollbarCols(), Y: area.Min.Y},
 				Max: image.Point{X: area.Max.X, Y: area.Max.Y},
 			}
 			uv.NewStyledString(scrollbar).Draw(scr, scrollbarArea)
+			if m.scrollbarMouse.Gripped() {
+				// The layout keeps a blank padding column right of the
+				// conversation, so the grip may cover it.
+				clip := area
+				clip.Max.X++
+				geometry.DrawGrip(m.com.Styles, scr, clip, scrollbarArea.Min.X, area.Min.Y)
+			}
 		}
 	}
 }

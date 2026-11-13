@@ -166,6 +166,9 @@ func TestScrollbarRevealsNearConversationEdge(t *testing.T) {
 	require.Equal(t, revealed, frame(), "a nearby pointer holds the bar open")
 	u.Update(tea.MouseMotionMsg{X: x, Y: y})
 	timeout()
+	scr := screenOf(u)
+	grip := scr.CellAt(x-1, y).Content + scr.CellAt(x, y).Content + scr.CellAt(x+1, y).Content
+	require.Equal(t, "▕█▏", grip, "hovering the thumb grips it")
 	require.Zero(t, u.chat.Offset(), "hover must not scroll")
 
 	u.Update(tea.MouseMotionMsg{X: x - 3, Y: y})
@@ -337,10 +340,19 @@ func TestSidebarScrollbarRevealClickAndDrag(t *testing.T) {
 	timeout()
 	require.Equal(t, revealed, u.View().Content, "a stationary nearby pointer holds it open")
 
+	// Hovering the right cell of the widened grip must also hold the bar open.
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: x, Y: top}))
+	u.Update(tea.MouseMotionMsg(tea.Mouse{X: x + 1, Y: top}))
+	timeout()
+	require.True(t, u.sidebarScrollbarVisible, "hovering the right grip edge holds the sidebar bar open")
+	require.Equal(t, "█", screenOf(u).CellAt(x, top).Content)
+
 	u.Update(tea.MouseClickMsg(tea.Mouse{X: x, Y: bottom, Button: tea.MouseLeft}))
 	require.Equal(t, u.sidebarMaxOffsetVal, u.sidebarOffset, "track click jumps to its position")
 	u.Update(tea.MouseMotionMsg(tea.Mouse{X: x - 5, Y: bottom, Button: tea.MouseLeft}))
 	require.Equal(t, u.sidebarMaxOffsetVal, u.sidebarOffset, "stationary drag must not jump")
+	timeout()
+	require.Equal(t, "█", screenOf(u).CellAt(x, bottom).Content, "dragging outside the bar holds its grip open")
 	u.Update(tea.MouseMotionMsg(tea.Mouse{X: x - 5, Y: top - 2, Button: tea.MouseLeft}))
 	require.Zero(t, u.sidebarOffset)
 	u.Update(tea.MouseReleaseMsg(tea.Mouse{X: x - 5, Y: top - 2, Button: tea.MouseLeft}))

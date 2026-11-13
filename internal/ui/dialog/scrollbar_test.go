@@ -34,10 +34,16 @@ func drawScrollbarDialog(t *testing.T, d interface {
 	t.Helper()
 	scr := uv.NewScreenBuffer(area.Max.X+3, area.Max.Y+2)
 	d.Draw(scr, area)
+	// A hovered or dragged thumb is drawn as a grip, whose middle cell
+	// sits in the scrollbar's column.
+	const grip = "█"
+	isThumb := func(cell *uv.Cell) bool {
+		return cell != nil && (cell.Content == styles.ScrollbarThumb || cell.Content == grip)
+	}
 	column := -1
 	for y := area.Min.Y; y < area.Max.Y; y++ {
 		for x := area.Min.X; x < area.Max.X; x++ {
-			if cell := scr.CellAt(x, y); cell != nil && cell.Content == styles.ScrollbarThumb {
+			if isThumb(scr.CellAt(x, y)) {
 				column = max(column, x)
 			}
 		}
@@ -47,11 +53,11 @@ func drawScrollbarDialog(t *testing.T, d interface {
 	for y := area.Min.Y; y < area.Max.Y; y++ {
 		if cell := scr.CellAt(column, y); cell != nil {
 			row := image.Rect(column, y, column+1, y+1)
-			switch cell.Content {
-			case styles.ScrollbarThumb:
+			switch {
+			case isThumb(cell):
 				thumb = thumb.Union(row)
 				bar = bar.Union(row)
-			case styles.ScrollbarTrack:
+			case cell.Content == styles.ScrollbarTrack:
 				bar = bar.Union(row)
 			}
 		}
@@ -61,15 +67,27 @@ func drawScrollbarDialog(t *testing.T, d interface {
 
 func exerciseDialogScrollbar(t *testing.T, d Dialog, area image.Rectangle) {
 	t.Helper()
-	exerciseScrollbar(t, d, area, func(msg tea.Msg) {
+	o := NewOverlay(d)
+	exerciseScrollbar(t, o, area, func(msg tea.Msg) {
 		t.Helper()
-		require.Nil(t, d.HandleMsg(msg), "scrollbar gestures never act")
+		require.Nil(t, o.Update(msg), "scrollbar gestures never act")
 	})
+	// Dialog scrollbars sit against the border and widen only to the left, so
+	// the column to their right must not hold the grip or start a drag.
+	_, bar, thumb := drawScrollbarDialog(t, o, area)
+	x, bottom := bar.Min.X, bar.Max.Y-1
+	require.Nil(t, o.Update(tea.MouseMotionMsg{X: x, Y: thumb.Min.Y}))
+	require.Nil(t, o.Update(tea.MouseClickMsg{X: x + 1, Y: thumb.Min.Y, Button: tea.MouseLeft}))
+	require.Nil(t, o.Update(tea.MouseMotionMsg{X: x + 1, Y: bottom, Button: tea.MouseLeft}))
+	_, _, after := drawScrollbarDialog(t, o, area)
+	require.Equal(t, thumb.Min.Y, after.Min.Y, "column right of a dialog scrollbar must not start a drag")
+	require.Nil(t, o.Update(tea.MouseReleaseMsg{X: x + 1, Y: bottom, Button: tea.MouseLeft}))
 }
 
 // exerciseScrollbar sends pointer input to d's scrollbar through send, and
-// checks the painted result: track hover shows, a track click jumps, a drag
-// keeps its capture outside the bar, and a release ends the capture.
+// checks the painted result: track hover shows and widens the thumb to a
+// left-clipped grip, a track click jumps, a drag keeps its capture outside
+// the bar, and a release ends the capture.
 func exerciseScrollbar(t *testing.T, d interface {
 	Draw(uv.Screen, uv.Rectangle) *tea.Cursor
 }, area image.Rectangle, send func(tea.Msg),
@@ -82,6 +100,9 @@ func exerciseScrollbar(t *testing.T, d interface {
 	send(tea.MouseMotionMsg{X: x, Y: bottom})
 	scr, _, _ = drawScrollbarDialog(t, d, area)
 	require.NotEqual(t, before, scr.Render(), "track hover changes the painted bar")
+	require.Equal(t, "▕", scr.CellAt(x-1, thumb.Min.Y).Content, "hovering the bar widens the thumb into a left grip")
+	require.Equal(t, "█", scr.CellAt(x, thumb.Min.Y).Content, "hovering the bar paints the thumb grip")
+	require.NotEqual(t, "▏", scr.CellAt(x+1, thumb.Min.Y).Content, "the grip stays clipped at the scrollbar's right edge")
 	send(tea.MouseClickMsg{X: x, Y: bottom, Button: tea.MouseLeft})
 	_, _, thumb = drawScrollbarDialog(t, d, area)
 	require.Equal(t, bar.Max.Y, thumb.Max.Y, "track click reaches the bottom and survives rendering")
@@ -451,10 +472,15 @@ func newScrollbarQuestion(kind question.Type) *QuestionForm {
 
 func exerciseQuestionScrollbar(t *testing.T, f *QuestionForm) {
 	t.Helper()
-	exerciseScrollbar(t, f, image.Rect(5, 3, 75, 18), func(msg tea.Msg) {
+	area := image.Rect(5, 3, 75, 18)
+	exerciseScrollbar(t, f, area, func(msg tea.Msg) {
 		t.Helper()
 		require.True(t, f.HandleScrollbar(msg), "the scrollbar takes its gestures from the content")
 	})
+	_, bar, thumb := drawScrollbarDialog(t, f, area)
+	require.True(t, f.HandleScrollbar(tea.MouseMotionMsg{X: bar.Min.X, Y: thumb.Min.Y}))
+	require.False(t, f.HandleScrollbar(tea.MouseMotionMsg{X: bar.Min.X + 1, Y: thumb.Min.Y}), "column right of an inline scrollbar is not part of its grip")
+	require.False(t, f.HandleScrollbar(tea.MouseClickMsg{X: bar.Min.X + 1, Y: thumb.Min.Y, Button: tea.MouseLeft}))
 }
 
 func TestChoiceScrollbar(t *testing.T) {

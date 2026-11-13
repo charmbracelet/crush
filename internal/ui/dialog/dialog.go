@@ -358,6 +358,9 @@ func (d *Overlay) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	var cur *tea.Cursor
 	for _, dialog := range d.dialogs {
 		cur = dialog.Draw(scr, area)
+		if grip, ok := dialog.(gripPainter); ok {
+			grip.paintGrip(scr)
+		}
 	}
 	return cur
 }

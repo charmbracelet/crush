@@ -1,11 +1,13 @@
 package common
 
 import (
+	"image"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
@@ -70,6 +72,64 @@ func TestScrollbarDragEndsWithoutLeftButton(t *testing.T) {
 	require.False(t, scroll)
 	require.False(t, handled)
 	require.Equal(t, ScrollbarNone, s.Hovered())
+}
+
+// TestScrollbarGrip checks that a hovered thumb widens by one cell on each
+// side, both where the pointer can hold it and where it is drawn.
+func TestScrollbarGrip(t *testing.T) {
+	t.Parallel()
+	g := NewScrollbarGeometry(8, 32, 8, 12) // The thumb covers rows 3 and 4.
+	const column, top = 5, 2
+	var s ScrollbarInteraction
+	motion := func(x, y int) ScrollbarPart {
+		s.HandleMouse(tea.MouseMotionMsg{X: x, Y: y}, g, column, top)
+		return s.Hovered()
+	}
+	require.Equal(t, ScrollbarNone, motion(column-1, top+3), "an idle thumb is one cell wide")
+	require.Equal(t, ScrollbarTrack, motion(column, top+6))
+	require.Equal(t, ScrollbarThumb, motion(column+1, top+3), "hovering the track grips the thumb too")
+	require.Equal(t, ScrollbarThumb, motion(column-1, top+4), "the grip holds a wobbling pointer")
+	require.Equal(t, ScrollbarNone, motion(column+1, top+5), "the grip does not widen the track")
+	require.Equal(t, ScrollbarNone, motion(column+1, top+3), "the grip appears only from the bar itself")
+	require.Equal(t, ScrollbarThumb, motion(column, top+4))
+	_, scroll, handled := s.HandleMouse(tea.MouseClickMsg{X: column + 1, Y: top + 4, Button: tea.MouseLeft}, g, column, top)
+	require.True(t, handled)
+	require.False(t, scroll, "grabbing the grip must not jump like a track click")
+	require.True(t, s.Dragging())
+
+	sty := styles.CharmtonePantera()
+	row := func(scr uv.ScreenBuffer, y int) string {
+		var b strings.Builder
+		for x := column - 1; x <= column+1; x++ {
+			b.WriteString(scr.CellAt(x, y).Content)
+		}
+		return b.String()
+	}
+	scr := uv.NewScreenBuffer(10, 12)
+	g.DrawGrip(&sty, scr, scr.Bounds(), column, top)
+	require.Equal(t, "▕█▏", row(scr, top+3))
+	require.Equal(t, "   ", row(scr, top+5), "rows beyond the thumb stay as they were")
+	scr = uv.NewScreenBuffer(10, 12)
+	uv.NewStyledString(strings.Repeat("│\n", 12)).Draw(scr, image.Rect(column+1, 0, column+2, 12))
+	g.DrawGrip(&sty, scr, image.Rect(0, 0, column+1, 12), column, top)
+	require.Equal(t, "▕█│", row(scr, top+4), "a border beside the scrollbar survives the grip")
+
+	// When LeftGripOnly is set (e.g. a dialog scrollbar flush against a border),
+	// column+1 must not hold the grip, reach it, or start a drag.
+	leftOnly := ScrollbarInteraction{LeftGripOnly: true}
+	leftOnly.Reset()
+	require.True(t, leftOnly.LeftGripOnly, "Reset preserves LeftGripOnly")
+	leftOnly.HandleMouse(tea.MouseMotionMsg{X: column, Y: top + 3}, g, column, top)
+	require.Equal(t, ScrollbarThumb, leftOnly.Hovered())
+	require.True(t, leftOnly.Reaches(column-1, column))
+	require.False(t, leftOnly.Reaches(column+1, column))
+	leftOnly.HandleMouse(tea.MouseMotionMsg{X: column - 1, Y: top + 4}, g, column, top)
+	require.Equal(t, ScrollbarThumb, leftOnly.Hovered(), "left grip cell still holds the thumb")
+	_, _, handled = leftOnly.HandleMouse(tea.MouseClickMsg{X: column + 1, Y: top + 4, Button: tea.MouseLeft}, g, column, top)
+	require.False(t, handled, "column+1 must not grab a left-only grip")
+	require.False(t, leftOnly.Dragging())
+	leftOnly.HandleMouse(tea.MouseMotionMsg{X: column + 1, Y: top + 4}, g, column, top)
+	require.Equal(t, ScrollbarNone, leftOnly.Hovered(), "moving onto column+1 drops a left-only grip")
 }
 
 func FuzzScrollbarRowMapping(f *testing.F) {

@@ -1874,8 +1874,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// (matching their native scrollback), while others send DeltaY=1.
 		switch m.state {
 		case uiChat:
-			// When sidebar is focused, route wheel events to sidebar scrolling.
-			if m.focus == uiFocusSidebar {
+			// The wheel follows the pointer, not keyboard focus. A sidebar
+			// that fits passes the wheel to the chat.
+			if m.sidebarScrollable && image.Pt(msg.Mouse.X, msg.Mouse.Y).In(m.layout.sidebar) {
 				lines := m.scaledWheelLines(msg.DeltaY)
 				if lines != 0 {
 					m.sidebarOffset = max(0, min(m.sidebarOffset+lines, m.sidebarMaxOffsetVal))

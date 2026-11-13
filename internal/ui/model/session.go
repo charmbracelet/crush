@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
@@ -576,6 +577,35 @@ func (m *UI) startLSPs(paths []string) tea.Cmd {
 		ctx := context.Background()
 		for _, path := range paths {
 			m.com.Workspace.LSPStart(ctx, path)
+		}
+		return nil
+	}
+}
+
+// deleteSession deletes a session off the event loop. The session lists
+// drop it when its deleted event arrives.
+func (m *UI) deleteSession(id string) tea.Cmd {
+	ws := m.com.Workspace
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := ws.DeleteSession(ctx, id); err != nil {
+			return util.NewErrorMsg(err)
+		}
+		return nil
+	}
+}
+
+// renameSession saves only a session's new title, so usage and other fields
+// that changed since the title was read survive. The session lists show the
+// new title when its updated event arrives.
+func (m *UI) renameSession(id, title string) tea.Cmd {
+	ws := m.com.Workspace
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := ws.RenameSession(ctx, id, title); err != nil {
+			return util.NewErrorMsg(err)
 		}
 		return nil
 	}

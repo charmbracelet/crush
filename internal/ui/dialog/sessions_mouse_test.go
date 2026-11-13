@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
@@ -141,25 +142,16 @@ func TestSessionMouseClickIgnoresUnsupportedClicks(t *testing.T) {
 		name   string
 		point  func(image.Rectangle) image.Point
 		button tea.MouseButton
-		mode   sessionsMode
 	}{
 		{
 			name:   "outside list",
 			point:  func(image.Rectangle) image.Point { return image.Pt(0, 0) },
 			button: tea.MouseLeft,
-			mode:   sessionsModeNormal,
 		},
 		{
 			name:   "right button",
 			point:  func(area image.Rectangle) image.Point { return image.Pt(area.Min.X, area.Min.Y+1) },
 			button: tea.MouseRight,
-			mode:   sessionsModeNormal,
-		},
-		{
-			name:   "deleting mode",
-			point:  func(area image.Rectangle) image.Point { return image.Pt(area.Min.X, area.Min.Y+1) },
-			button: tea.MouseLeft,
-			mode:   sessionsModeDeleting,
 		},
 	}
 	for _, tt := range tests {
@@ -172,7 +164,6 @@ func TestSessionMouseClickIgnoresUnsupportedClicks(t *testing.T) {
 			}, "s1")
 			scr := uv.NewScreenBuffer(80, 30)
 			dialog.Draw(scr, image.Rect(0, 0, 80, 30))
-			dialog.sessionsMode = tt.mode
 			point := tt.point(dialog.mouse.bounds)
 
 			action := dialog.HandleMsg(tea.MouseClickMsg(tea.Mouse{
@@ -200,12 +191,13 @@ func testSessions(n int) []session.Session {
 	return sessions
 }
 
+// deleteSelectedSession asks to delete the selected session and delivers
+// the deletion event the UI forwards once the shared dialog confirms it.
 func deleteSelectedSession(t *testing.T, dialog *Session) {
 	t.Helper()
-	dialog.HandleMsg(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
-	require.Equal(t, sessionsModeDeleting, dialog.sessionsMode)
-	dialog.HandleMsg(tea.KeyPressMsg{Code: 'y'})
-	require.Equal(t, sessionsModeNormal, dialog.sessionsMode)
+	action, ok := dialog.HandleMsg(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl}).(ActionConfirmSessionDelete)
+	require.True(t, ok, "ctrl+x asks the UI to confirm the delete")
+	dialog.ApplySessionEvent(pubsub.Event[session.Session]{Type: pubsub.DeletedEvent, Payload: action.Session})
 }
 
 func TestSessionOpensScrolledToSelected(t *testing.T) {
@@ -298,19 +290,6 @@ func TestSessionScrollbar(t *testing.T) {
 	_, _, thumb = drawScrollbarDialog(t, d, area)
 	require.Equal(t, bar.Min.Y, thumb.Min.Y, "keyboard navigation resumes selection-follow")
 	require.Equal(t, ActionSelectSession{Session: sessions[1]}, d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}), "scrollbar gestures never select a session")
-
-	// Hide the rename cursor while the renamed row is scrolled out of view.
-	d.sessionsMode = sessionsModeUpdating
-	d.list.SetItems(d.sessionItems(sessionsModeUpdating)...)
-	d.list.SetSelected(0)
-	_, bar, _ = drawScrollbarDialog(t, d, area)
-	bottom = image.Pt(bar.Min.X, bar.Max.Y-1)
-	require.Nil(t, d.HandleMsg(clickAt(bottom)))
-	require.Nil(t, d.HandleMsg(tea.MouseReleaseMsg{X: bottom.X, Y: bottom.Y, Button: tea.MouseLeft}))
-	scr := uv.NewScreenBuffer(area.Max.X, area.Max.Y)
-	require.Nil(t, d.Draw(scr, area), "hide the rename cursor when its row is scrolled off-screen")
-	d.HandleMsg(tea.KeyPressMsg{Code: 'x', Text: "x"})
-	require.NotNil(t, d.Draw(scr, area), "typing restores the rename cursor on the first draw")
 }
 
 func TestSessionClickIgnoresUndrawnGeometry(t *testing.T) {

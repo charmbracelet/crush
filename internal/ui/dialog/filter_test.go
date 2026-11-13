@@ -57,7 +57,7 @@ func TestThemeKeepsFilterWhenItemsChange(t *testing.T) {
 	require.NotNil(t, th.list.SelectedItem(), "refreshing the themes keeps a shown row selected")
 }
 
-func TestSessionsKeepFilterAcrossModes(t *testing.T) {
+func TestSessionsDeleteTheSessionTheFilterShows(t *testing.T) {
 	t.Parallel()
 	d := newSessionMouseDialog(t, []session.Session{
 		{ID: "a", Title: "Alpha"}, {ID: "b", Title: "Bravo"}, {ID: "c", Title: "Charlie"},
@@ -65,12 +65,6 @@ func TestSessionsKeepFilterAcrossModes(t *testing.T) {
 	area := image.Rect(0, 0, 80, 30)
 	typeFilter(d, "Charlie")
 	require.NotContains(t, drawText(d, area), "Alpha")
-	d.HandleMsg(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
-	require.NotContains(t, drawText(d, area), "Alpha", "delete mode keeps the filter")
-	d.HandleMsg(tea.KeyPressMsg{Code: 'y', Text: "y"})
-	titles := make([]string, 0, len(d.sessions))
-	for _, s := range d.sessions {
-		titles = append(titles, s.Title)
-	}
-	require.Equal(t, []string{"Alpha", "Bravo"}, titles, "deleting removes the session the filter shows")
+	require.Equal(t, ActionConfirmSessionDelete{Session: session.Session{ID: "c", Title: "Charlie"}},
+		d.HandleMsg(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl}))
 }

@@ -1,7 +1,6 @@
 package dialog
 
 import (
-	"context"
 	"fmt"
 	"image"
 	"image/color"
@@ -13,8 +12,6 @@ import (
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/styles"
-	"github.com/charmbracelet/crush/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
@@ -66,8 +63,8 @@ func TestSessionsHelpKeepsEsc(t *testing.T) {
 }
 
 // TestRenameIgnoredWithoutSelection verifies ctrl+r does nothing when the
-// filter matches nothing, instead of entering rename mode and making the
-// dialog vanish.
+// filter matches nothing, instead of asking to rename no session or making
+// the dialog vanish.
 func TestRenameIgnoredWithoutSelection(t *testing.T) {
 	t.Parallel()
 
@@ -77,8 +74,7 @@ func TestRenameIgnoredWithoutSelection(t *testing.T) {
 		for _, r := range "zzzz" {
 			d.HandleMsg(keyMsg(r))
 		}
-		d.HandleMsg(ctrlR)
-		require.Equal(t, sessionsModeNormal, d.sessionsMode)
+		require.Nil(t, d.HandleMsg(ctrlR))
 		drawFits(t, d, 100, 30)
 	})
 
@@ -92,50 +88,6 @@ func TestRenameIgnoredWithoutSelection(t *testing.T) {
 		require.Equal(t, themesModeNormal, d.mode)
 		drawFits(t, d, 100, 30)
 	})
-}
-
-// sessionStoreWorkspace keeps sessions the way the database does: a save
-// writes the whole row and a rename writes only the title.
-type sessionStoreWorkspace struct {
-	workspace.Workspace
-	opened []session.Session
-	stored map[string]session.Session
-}
-
-func (w *sessionStoreWorkspace) SaveSession(_ context.Context, sess session.Session) (session.Session, error) {
-	w.stored[sess.ID] = sess
-	return sess, nil
-}
-
-func (w *sessionStoreWorkspace) RenameSession(_ context.Context, id, title string) error {
-	sess := w.stored[id]
-	sess.Title = title
-	w.stored[id] = sess
-	return nil
-}
-
-func TestSessionRenameKeepsFieldsChangedSinceThePickerOpened(t *testing.T) {
-	t.Parallel()
-
-	// The picker copied the session before the agent added cost and tokens.
-	ws := &sessionStoreWorkspace{
-		opened: []session.Session{{ID: "s1", Title: "Old"}},
-		stored: map[string]session.Session{
-			"s1": {ID: "s1", Title: "Old", Cost: 1.25, PromptTokens: 900},
-		},
-	}
-	sty := styles.CharmtonePantera()
-	picker := NewSessionsFromList(&common.Common{Workspace: ws, Styles: &sty}, ws.opened, "s1", false)
-
-	picker.HandleMsg(ctrlR)
-	picker.HandleMsg(tea.KeyPressMsg{Code: tea.KeyBackspace})
-	picker.HandleMsg(tea.KeyPressMsg{Code: 'N', Text: "N"})
-	action := picker.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
-	cmd, ok := action.(ActionCmd)
-	require.True(t, ok, "confirming a rename must return a command")
-	cmd.Cmd()
-
-	require.Equal(t, session.Session{ID: "s1", Title: "OlN", Cost: 1.25, PromptTokens: 900}, ws.stored["s1"])
 }
 
 func TestSessionPickerKeys(t *testing.T) {

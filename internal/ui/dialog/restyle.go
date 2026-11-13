@@ -70,6 +70,14 @@ func (d *ArchiveIdle) RefreshStyles() {
 }
 
 // RefreshStyles implements [StyleRefresher].
+func (d *SessionAction) RefreshStyles() {
+	d.help.Styles = d.com.Styles.DialogHelpStyles()
+	if d.mode == sessionActionRename {
+		d.input.SetStyles(d.com.Styles.TextInput)
+	}
+}
+
+// RefreshStyles implements [StyleRefresher].
 func (r *Reasoning) RefreshStyles() {
 	r.help.Styles = r.com.Styles.DialogHelpStyles()
 	r.input.SetStyles(r.com.Styles.TextInput)
@@ -183,14 +191,6 @@ func (d *FreeText) RefreshStyles() {
 // RefreshStyles implements [StyleRefresher].
 func (p *PlanHandoffInline) RefreshStyles() {
 	p.editor.SetStyles(questionTextareaStyles(p.com.Styles))
-}
-
-// RefreshStyles implements [StyleRefresher].
-func (s *SessionItem) RefreshStyles() {
-	s.pickerRow.RefreshStyles()
-	if s.sessionsMode == sessionsModeUpdating {
-		s.updateTitleInput.SetStyles(sessionRenameInputStyles(s.t))
-	}
 }
 
 // RefreshStyles implements [StyleRefresher]. Headers are cached by the

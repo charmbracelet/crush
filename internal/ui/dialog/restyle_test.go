@@ -139,6 +139,23 @@ func TestRefreshStyles_ArchiveIdle(t *testing.T) {
 	})
 }
 
+func TestRefreshStyles_SessionAction(t *testing.T) {
+	t.Parallel()
+	sess := session.Session{ID: "s1", Title: "First session"}
+	t.Run("delete", func(t *testing.T) {
+		t.Parallel()
+		requireRestyled(t, func(com *common.Common) Dialog {
+			return NewSessionDelete(com, sess)
+		})
+	})
+	t.Run("rename", func(t *testing.T) {
+		t.Parallel()
+		requireRestyled(t, func(com *common.Common) Dialog {
+			return NewSessionRename(com, sess)
+		})
+	})
+}
+
 // TestRefreshStyles_QuestionForm checks an inline question form restyles
 // its text areas.
 func TestRefreshStyles_QuestionForm(t *testing.T) {

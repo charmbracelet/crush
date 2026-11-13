@@ -187,7 +187,7 @@ func (r *Reasoning) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 	})
 	view := f.Render()
-	r.content = f.listArea(area, view)
+	_, r.content = f.listArea(area, view)
 	f.placeScrollbar(area, view)
 
 	cur := r.Cursor()

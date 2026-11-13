@@ -74,6 +74,8 @@ const (
 // ModelsID is the identifier for the model selection dialog.
 const ModelsID = "models"
 
+const sessionDoubleClickThreshold = 400 * time.Millisecond
+
 const (
 	defaultModelsDialogMaxWidth = 73
 	onboardingLogoHeight        = 4
@@ -404,7 +406,7 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	cur := m.Cursor()
 	view := f.Render()
-	m.listArea = f.listArea(area, view)
+	_, m.listArea = f.listArea(area, view)
 	f.placeScrollbar(area, view)
 
 	if m.isOnboarding {

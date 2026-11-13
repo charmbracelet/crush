@@ -542,6 +542,7 @@ type Styles struct {
 
 		NormalItem   lipgloss.Style
 		SelectedItem lipgloss.Style
+		NeutralItem  lipgloss.Style
 		InputPrompt  lipgloss.Style
 
 		// PromptMessage is the friendly description of what an

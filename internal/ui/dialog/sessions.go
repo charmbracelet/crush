@@ -4,7 +4,6 @@ import (
 	"context"
 	"image"
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -24,8 +23,6 @@ const SessionsID = "session"
 // sessionInfoMaxPercent is the most of a row a timestamp may take before timestamps are hidden.
 const sessionInfoMaxPercent = 35
 
-const sessionDoubleClickThreshold = 400 * time.Millisecond
-
 type sessionsMode uint8
 
 // Possible modes a session item can be in
@@ -38,17 +35,18 @@ const (
 // Session is a session selector dialog.
 type Session struct {
 	scrollbar
-	com      *common.Common
-	help     help.Model
-	list     *list.FilterableList
-	input    textinput.Model
-	sessions []session.Session
+	com              *common.Common
+	help             help.Model
+	list             *list.FilterableList
+	input            textinput.Model
+	sessions         []session.Session
+	currentSessionID string
 
 	sessionsMode        sessionsMode
-	bodyArea            image.Rectangle
 	scrolledToSelection bool
-	lastClickTime       time.Time
-	lastClickID         string
+	mouse               listMouse
+	infoWidth           int
+	infoValid           bool
 
 	keyMap struct {
 		Select        key.Binding
@@ -72,6 +70,7 @@ func NewSessions(com *common.Common, selectedSessionID string) (*Session, error)
 	s := new(Session)
 	s.sessionsMode = sessionsModeNormal
 	s.com = com
+	s.currentSessionID = selectedSessionID
 	sessions, err := com.Workspace.ListSessions(context.TODO())
 	if err != nil {
 		return nil, err
@@ -90,7 +89,7 @@ func NewSessions(com *common.Common, selectedSessionID string) (*Session, error)
 	help.Styles = com.Styles.DialogHelpStyles()
 
 	s.help = help
-	s.list = list.NewFilterableList(sessionItems(com.Styles, sessionsModeNormal, sessions...)...)
+	s.list = list.NewFilterableList(s.sessionItems(sessionsModeNormal)...)
 	s.list.Focus()
 	s.list.SetSelected(selectedInx)
 
@@ -144,16 +143,33 @@ func (s *Session) ID() string {
 	return SessionsID
 }
 
+// HandlesHover keeps content hover available even without a scrollbar.
+func (s *Session) HandlesHover() bool { return true }
+
 // HandleMsg implements Dialog.
 func (s *Session) HandleMsg(msg tea.Msg) Action {
+	mode := s.sessionsMode
+	defer func() {
+		if mode != s.sessionsMode {
+			// Mode changes replace the rows, so forget their painted
+			// geometry and measured info column.
+			s.mouse.bounds = image.Rectangle{}
+			s.infoValid = false
+		}
+	}()
 	if offset, scroll, handled := s.handleMsg(msg); handled {
+		s.mouse.shown = false
 		if scroll {
 			s.list.ScrollBy(offset - s.list.Offset())
 		}
-		if _, click := msg.(tea.MouseClickMsg); click {
-			s.resetMouseClick()
-		}
 		return nil
+	}
+	// Renaming and deleting belong to the cursor row, so rows take the
+	// pointer only while browsing.
+	if s.sessionsMode != sessionsModeNormal {
+		s.mouse.track(msg)
+	} else if s.mouse.handle(msg, s.list.List) {
+		return ActionSelectSession{s.selectedSessionItem().Session}
 	}
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
@@ -162,22 +178,22 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 			switch {
 			case key.Matches(msg, s.keyMap.ConfirmDelete):
 				action := s.confirmDeleteSession()
-				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeNormal, s.sessions...)...)
+				s.list.SetItems(s.sessionItems(sessionsModeNormal)...)
 				s.list.ScrollToSelected()
 				return action
 			case key.Matches(msg, s.keyMap.CancelDelete):
 				s.sessionsMode = sessionsModeNormal
-				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeNormal, s.sessions...)...)
+				s.list.SetItems(s.sessionItems(sessionsModeNormal)...)
 			}
 		case sessionsModeUpdating:
 			switch {
 			case key.Matches(msg, s.keyMap.ConfirmRename):
 				action := s.confirmRenameSession()
-				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeNormal, s.sessions...)...)
+				s.list.SetItems(s.sessionItems(sessionsModeNormal)...)
 				return action
 			case key.Matches(msg, s.keyMap.CancelRename):
 				s.sessionsMode = sessionsModeNormal
-				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeNormal, s.sessions...)...)
+				s.list.SetItems(s.sessionItems(sessionsModeNormal)...)
 			default:
 				item := s.list.SelectedItem()
 				if item == nil {
@@ -198,13 +214,13 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 					break
 				}
 				s.sessionsMode = sessionsModeUpdating
-				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeUpdating, s.sessions...)...)
+				s.list.SetItems(s.sessionItems(sessionsModeUpdating)...)
 			case key.Matches(msg, s.keyMap.Delete):
 				if s.isCurrentSessionBusy() {
 					return ActionCmd{util.ReportWarn("Agent is busy, please wait...")}
 				}
 				s.sessionsMode = sessionsModeDeleting
-				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeDeleting, s.sessions...)...)
+				s.list.SetItems(s.sessionItems(sessionsModeDeleting)...)
 			case key.Matches(msg, s.keyMap.Previous):
 				s.list.Focus()
 				if s.list.IsSelectedFirst() {
@@ -232,6 +248,8 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 				s.input, cmd = s.input.Update(msg)
 				value := s.input.Value()
 				if value != prevValue {
+					s.mouse.bounds = image.Rectangle{}
+					s.infoValid = false
 					s.list.SetFilter(value)
 					s.list.ScrollToTop()
 					s.list.SetSelected(0)
@@ -240,47 +258,15 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 			}
 		}
 	case common.CoalescedWheelMsg:
-		if image.Pt(msg.Mouse.X, msg.Mouse.Y).In(s.sessionListArea()) {
+		if s.wheelOver(msg) {
 			s.list.ScrollBy(int(msg.DeltaY))
 		}
-	case tea.MouseClickMsg:
-		return s.handleMouseClick(msg)
 	}
 	return nil
 }
 
-func (s *Session) handleMouseClick(msg tea.MouseClickMsg) Action {
-	if msg.Button != tea.MouseLeft || s.sessionsMode != sessionsModeNormal {
-		s.resetMouseClick()
-		return nil
-	}
-	area := s.sessionListArea()
-	area.Max.X = min(area.Max.X, area.Min.X+s.list.Width())
-	point := image.Pt(msg.X, msg.Y)
-	if !point.In(area) {
-		s.resetMouseClick()
-		return nil
-	}
-	index, _ := s.list.ItemIndexAtPosition(point.X-area.Min.X, point.Y-area.Min.Y)
-	if index < 0 {
-		s.resetMouseClick()
-		return nil
-	}
-	sessionItem := s.list.ItemAt(index).(*SessionItem)
-	now := time.Now()
-	if s.lastClickID == sessionItem.ID() && now.Sub(s.lastClickTime) <= sessionDoubleClickThreshold {
-		s.resetMouseClick()
-		return ActionSelectSession{sessionItem.Session}
-	}
-	s.lastClickTime = now
-	s.lastClickID = sessionItem.ID()
-	s.list.SetSelected(index)
-	return nil
-}
-
-func (s *Session) resetMouseClick() {
-	s.lastClickTime = time.Time{}
-	s.lastClickID = ""
+func (s *Session) sessionItems(mode sessionsMode) []list.FilterableItem {
+	return sessionItems(s.com.Styles, mode, s.currentSessionID, s.sessions...)
 }
 
 // Cursor returns the cursor position relative to the dialog.
@@ -312,7 +298,7 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		f.AddPart(message)
 		renaming = s.selectedSessionItem()
 		if renaming == nil {
-			s.bodyArea = image.Rectangle{}
+			s.mouse.bounds = image.Rectangle{}
 			return nil
 		}
 		cur = renaming.Cursor()
@@ -326,8 +312,17 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		msg = "No sessions yet."
 	}
 	f.scrollbar = &s.scrollbar
-	f.addList(s.list, len(s.list.FilteredItems()) == 0, msg, func(listWidth int) {
-		applyInfoColumnVisibility(s.list.FilteredItems(), listWidth, sessionInfoMaxPercent)
+	// Hover redraws on every motion, so reuse the filtered rows the list
+	// holds and measure the info column only when they or the width change.
+	f.addList(s.list, s.list.Len() == 0, msg, func(listWidth int) {
+		if !s.infoValid || s.infoWidth != listWidth {
+			items := make([]list.Item, s.list.Len())
+			for index := range items {
+				items[index] = s.list.ItemAt(index)
+			}
+			applyInfoColumnVisibility(items, listWidth, sessionInfoMaxPercent)
+			s.infoWidth, s.infoValid = listWidth, true
+		}
 		if !s.scrolledToSelection {
 			s.scrolledToSelection = true
 			s.list.ScrollToSelected()
@@ -339,14 +334,15 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	})
 
 	view := f.Render()
-	s.bodyArea = f.listArea(area, view)
+	s.mouse.place(f, area, view, s.list.List)
+	s.content = s.mouse.bounds
 	f.placeScrollbar(area, view)
-	DrawCenterCursor(scr, area, view, cur)
-	return cur
-}
 
-func (s *Session) sessionListArea() image.Rectangle {
-	return s.bodyArea
+	DrawCenterCursor(scr, area, view, cur)
+	if s.sessionsMode == sessionsModeNormal {
+		s.mouse.paint(scr, t, s.list.List)
+	}
+	return cur
 }
 
 func (s *Session) selectedSessionItem() *SessionItem {

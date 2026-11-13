@@ -505,7 +505,7 @@ func (th *Theme) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 	})
 	view := f.Render()
-	th.content = f.listArea(area, view)
+	_, th.content = f.listArea(area, view)
 	f.placeScrollbar(area, view)
 
 	DrawCenterCursor(scr, area, view, cur)

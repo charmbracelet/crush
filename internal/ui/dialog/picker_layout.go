@@ -134,10 +134,10 @@ func (f *pickerFrame) addList(l pickerList, empty bool, emptyMsg string, prepare
 	f.AddPart(f.listView)
 }
 
-// listArea returns the screen area of the list rows in view drawn into area, or an empty rectangle without a list.
-func (f *pickerFrame) listArea(area uv.Rectangle, view string) image.Rectangle {
+// listArea returns the screen cell of the first list row in view drawn into area, even when clipped, and the visible area of the list rows, which is empty without a list.
+func (f *pickerFrame) listArea(area uv.Rectangle, view string) (image.Point, image.Rectangle) {
 	if f.listView == "" {
-		return image.Rectangle{}
+		return image.Point{}, image.Rectangle{}
 	}
 	origin, dialogArea := f.listOrigin(area, view)
 	bodyStyle := f.Styles.Dialog.List
@@ -149,7 +149,7 @@ func (f *pickerFrame) listArea(area uv.Rectangle, view string) image.Rectangle {
 			bodyStyle.GetBorderTopSize()+
 			bodyStyle.GetPaddingTop(),
 	))
-	return image.Rect(minPt.X, minPt.Y, minPt.X+f.innerWidth, minPt.Y+f.listHeight).
+	return minPt, image.Rect(minPt.X, minPt.Y, minPt.X+f.innerWidth, minPt.Y+f.listHeight).
 		Intersect(dialogArea).Intersect(area)
 }
 

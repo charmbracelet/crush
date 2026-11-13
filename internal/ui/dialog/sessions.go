@@ -42,6 +42,9 @@ type Session struct {
 	list     *list.FilterableList
 	input    textinput.Model
 	sessions []session.Session
+	// loading is true until Load fills a dialog opened before its list
+	// arrived.
+	loading bool
 
 	sessionsMode        sessionsMode
 	bodyArea            image.Rectangle
@@ -66,32 +69,29 @@ type Session struct {
 
 var _ Dialog = (*Session)(nil)
 
-// NewSessions creates a new Session dialog.
-func NewSessions(com *common.Common, selectedSessionID string) (*Session, error) {
+// NewSessionsLoading creates a Session dialog that shows its list loading
+// until [Session.Load] fills it. Callers list sessions off the event loop,
+// because in client/server mode the list is an HTTP round trip, and open
+// the dialog at once so nothing typed meanwhile goes elsewhere.
+func NewSessionsLoading(com *common.Common) *Session {
+	s := NewSessionsFromList(com, nil, "")
+	s.loading = true
+	return s
+}
+
+// NewSessionsFromList creates a Session dialog from an already loaded
+// session list.
+func NewSessionsFromList(com *common.Common, sessions []session.Session, selectedSessionID string) *Session {
 	s := new(Session)
 	s.sessionsMode = sessionsModeNormal
 	s.com = com
-	sessions, err := com.Workspace.ListSessions(context.TODO())
-	if err != nil {
-		return nil, err
-	}
-
-	s.sessions = sessions
-	var selectedInx int
-	for i, sess := range sessions {
-		if sess.ID == selectedSessionID {
-			selectedInx = i
-			break
-		}
-	}
 
 	help := help.New()
 	help.Styles = com.Styles.DialogHelpStyles()
 
 	s.help = help
-	s.list = list.NewFilterableList(sessionItems(com.Styles, sessionsModeNormal, sessions...)...)
+	s.list = list.NewFilterableList()
 	s.list.Focus()
-	s.list.SetSelected(selectedInx)
 
 	s.input = textinput.New()
 	s.input.SetVirtualCursor(false)
@@ -135,7 +135,30 @@ func NewSessions(com *common.Common, selectedSessionID string) (*Session, error)
 	)
 	s.keyMap.Close = CloseKey
 
-	return s, nil
+	s.Load(sessions, selectedSessionID)
+	return s
+}
+
+// Load shows sessions, with the cursor on the selected one, and keeps any
+// filter typed while they loaded.
+func (s *Session) Load(sessions []session.Session, selectedSessionID string) {
+	s.loading = false
+	s.sessions = sessions
+	s.list.SetItems(sessionItems(s.com.Styles, s.sessionsMode, sessions...)...)
+	s.scrolledToSelection = false
+	if query := s.input.Value(); query != "" {
+		s.list.SetFilter(query)
+		s.list.SetSelected(0)
+		return
+	}
+	selected := 0
+	for i, sess := range sessions {
+		if sess.ID == selectedSessionID {
+			selected = i
+			break
+		}
+	}
+	s.list.SetSelected(selected)
 }
 
 // ID implements Dialog.
@@ -311,7 +334,10 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		cur = s.Cursor()
 	}
 	msg := emptyNoMatches
-	if len(s.sessions) == 0 {
+	switch {
+	case s.loading:
+		msg = "Loading sessions…"
+	case len(s.sessions) == 0:
 		msg = "No sessions yet."
 	}
 	f.addList(s.list, len(s.list.FilteredItems()) == 0, msg, func(listWidth int) {

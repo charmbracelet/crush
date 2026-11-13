@@ -1,7 +1,6 @@
 package dialog
 
 import (
-	"context"
 	"fmt"
 	"image"
 	"strings"
@@ -22,10 +21,6 @@ type sessionMouseWorkspace struct {
 	sessions []session.Session
 }
 
-func (w *sessionMouseWorkspace) ListSessions(context.Context) ([]session.Session, error) {
-	return w.sessions, nil
-}
-
 func (w *sessionMouseWorkspace) AgentIsReady() bool {
 	return false
 }
@@ -34,12 +29,10 @@ func newSessionMouseDialog(t *testing.T, sessions []session.Session, selectedSes
 	t.Helper()
 
 	sty := styles.CharmtonePantera()
-	dialog, err := NewSessions(&common.Common{
+	return NewSessionsFromList(&common.Common{
 		Workspace: &sessionMouseWorkspace{sessions: sessions},
 		Styles:    &sty,
-	}, selectedSessionID)
-	require.NoError(t, err)
-	return dialog
+	}, sessions, selectedSessionID)
 }
 
 func TestSessionMouseWheelScrollsListUnderPointer(t *testing.T) {

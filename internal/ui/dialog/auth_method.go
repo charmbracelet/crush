@@ -283,7 +283,7 @@ func (m *AuthMethod) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	authDraw(scr, area, view, nil, m.isOnboarding)
 	if card := m.cardAt(m.pointer.at); m.pointer.shown && card >= 0 {
 		cards := [2]image.Rectangle{m.oauthCardArea, m.apiKeyCardArea}
-		paintHover(scr, t, cards[card])
+		common.PaintHover(scr, t, cards[card])
 	}
 	return nil
 }

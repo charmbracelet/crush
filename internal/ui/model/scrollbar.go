@@ -98,7 +98,8 @@ func (m *UI) handleScrollbarMouse(msg tea.MouseMsg) bool {
 
 // scrollbarDragging reports whether a scrollbar drag holds the pointer.
 func (m *UI) scrollbarDragging() bool {
-	return m.chat.scrollbarMouse.Dragging() || m.sidebarScrollbarMouse.Dragging()
+	return m.chat.scrollbarMouse.Dragging() || m.sidebarScrollbarMouse.Dragging() ||
+		m.sessions.scrollbar.Dragging()
 }
 
 // handleChatScrollbar routes scrollbar gestures before text selection.

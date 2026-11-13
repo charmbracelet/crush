@@ -58,26 +58,6 @@ func (p *hoverPointer) hover(x, y int) {
 	p.track(tea.MouseMotionMsg{X: x, Y: y})
 }
 
-// paintHover repaints rect after the dialog is drawn: a lighter background
-// and bold text, whatever the row's own colors are, so the pointer never
-// changes what a row means. Painting cells leaves row render caches alone,
-// so a moving pointer costs the same however long the list is.
-func paintHover(scr uv.Screen, t *styles.Styles, rect image.Rectangle) {
-	rect = rect.Intersect(scr.Bounds())
-	for y := rect.Min.Y; y < rect.Max.Y; y++ {
-		for x := rect.Min.X; x < rect.Max.X; x++ {
-			cell := scr.CellAt(x, y)
-			if cell == nil {
-				continue
-			}
-			painted := *cell
-			painted.Style.Bg = t.HoverColor(painted.Style.Bg)
-			painted.Style.Attrs |= uv.AttrBold
-			scr.SetCell(x, y, &painted)
-		}
-	}
-}
-
 // listMouse is the shared pointer state of the modal pickers built on
 // [list.List].
 type listMouse struct {
@@ -145,7 +125,7 @@ func (m *listMouse) paint(scr uv.Screen, t *styles.Styles, l *list.List) {
 	for bottom < m.bounds.Max.Y && lineIndex(bottom) == index {
 		bottom++
 	}
-	paintHover(scr, t, image.Rect(m.bounds.Min.X, top, m.bounds.Max.X, bottom))
+	common.PaintHover(scr, t, image.Rect(m.bounds.Min.X, top, m.bounds.Max.X, bottom))
 }
 
 // place measures where f drew l and the title info in view, drawn into area.

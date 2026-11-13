@@ -578,7 +578,7 @@ func (th *Theme) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if th.pointer.shown && th.mode == themesModeNormal {
 		if index := th.themeIndexAt(th.pointer.at); index >= 0 {
 			row := image.Rect(th.bodyArea.Min.X, th.pointer.at.Y, th.bodyArea.Max.X, th.pointer.at.Y+1)
-			paintHover(scr, t, row)
+			common.PaintHover(scr, t, row)
 		}
 	}
 	return cur

@@ -246,7 +246,7 @@ func (d *toggleDialog) paintMouse(scr uv.Screen, rc *RenderContext, area uv.Rect
 
 	if at := d.pointer.at; d.pointer.shown && at.In(d.content) {
 		row := image.Rect(d.content.Min.X, at.Y, d.content.Max.X, at.Y+1)
-		paintHover(scr, rc.Styles, row)
+		common.PaintHover(scr, rc.Styles, row)
 	}
 }
 

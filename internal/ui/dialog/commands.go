@@ -83,9 +83,11 @@ type Commands struct {
 	input textinput.Model
 	list  *list.FilterableList
 
-	windowWidth int
-	infoWidth   int
-	infoValid   bool
+	windowWidth         int
+	windowHeight        int
+	sessionSidebarWidth func(width, height int) int
+	infoWidth           int
+	infoValid           bool
 
 	customCommands []commands.CustomCommand
 	mcpPrompts     []commands.MCPPrompt
@@ -327,9 +329,10 @@ func commandsRadioView(sty *styles.Styles, selected CommandType, hasUserCmds boo
 // Draw implements [Dialog].
 func (c *Commands) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := c.com.Styles
-	if area.Dx() != c.windowWidth && c.selected == SystemCommands {
+	if (area.Dx() != c.windowWidth || area.Dy() != c.windowHeight) && c.selected == SystemCommands {
 		c.windowWidth = area.Dx()
-		// Some items depend on the window width (e.g. toggle sidebar).
+		c.windowHeight = area.Dy()
+		// Sidebar commands depend on the available terminal size.
 		c.rebuildCommandItems()
 	}
 
@@ -511,11 +514,22 @@ func (c *Commands) SetSessionArchived(archived bool) {
 	c.setCommandItems(c.selected)
 }
 
+// SetSessionSidebarWidth supplies the left session sidebar width for a given
+// terminal size so Toggle Sidebar reflects the space left for the chat.
+func (c *Commands) SetSessionSidebarWidth(fn func(width, height int) int) {
+	c.sessionSidebarWidth = fn
+	c.setCommandItems(c.selected)
+}
+
 // defaultCommands returns the list of default system commands.
 func (c *Commands) defaultCommands() []*CommandItem {
+	sessionLabel := "Sessions"
+	if c.windowWidth >= 112 && c.windowHeight >= 24 {
+		sessionLabel = "Toggle Session Sidebar"
+	}
 	commands := []*CommandItem{
 		NewCommandItem(c.com.Styles, "new_session", "New Session", "ctrl+n", ActionNewSession{}).WithAliases("clear"),
-		NewCommandItem(c.com.Styles, "switch_session", "Sessions", "ctrl+s", ActionOpenDialog{SessionsID}),
+		NewCommandItem(c.com.Styles, "switch_session", sessionLabel, "ctrl+s", ActionOpenDialog{SessionsID}).WithAliases("sessions", "sidebar"),
 		NewCommandItem(c.com.Styles, "archived_sessions", "Archived Sessions…", "", ActionOpenDialog{ArchivedSessionsID}),
 		NewCommandItem(c.com.Styles, "archive_idle", "Archive Idle Sessions…", "", ActionOpenDialog{ArchiveIdleID}),
 		NewCommandItem(c.com.Styles, "switch_model", "Switch Model", "ctrl+l", ActionOpenDialog{ModelsID}),
@@ -601,8 +615,13 @@ func (c *Commands) defaultCommands() []*CommandItem {
 			}
 		}
 	}
-	// Only show toggle compact mode command if window width is larger than compact breakpoint (120)
-	if c.windowWidth >= sidebarCompactModeBreakpoint && c.hasSession {
+	// Only show toggle compact mode command if the space left for the chat is
+	// larger than the compact breakpoint (120).
+	chatWidth := c.windowWidth
+	if c.sessionSidebarWidth != nil {
+		chatWidth -= c.sessionSidebarWidth(c.windowWidth, c.windowHeight)
+	}
+	if chatWidth >= sidebarCompactModeBreakpoint && c.hasSession {
 		commands = append(commands, NewCommandItem(c.com.Styles, "toggle_sidebar", "Toggle Sidebar", "ctrl+b", ActionToggleCompactMode{}))
 	}
 	if c.hasSession {

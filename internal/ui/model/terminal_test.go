@@ -985,7 +985,8 @@ func TestBuriedTerminalDrawsBlurred(t *testing.T) {
 	borderAt := func() color.Color {
 		scr := uv.NewScreenBuffer(u.width, u.height)
 		u.drawLayers(scr, scr.Bounds())
-		return scr.CellAt(u.layout.terminal.Min.X, u.layout.terminal.Min.Y).Style.Fg
+		// The bottom corner, which a centered dialog leaves uncovered.
+		return scr.CellAt(u.layout.terminal.Min.X, u.layout.terminal.Max.Y-1).Style.Fg
 	}
 
 	require.Equal(t, hexOf(sty.BorderFocused.GetBorderTopForeground()), hexOf(borderAt()), "the front terminal is focused")
@@ -1194,4 +1195,26 @@ func TestTerminalClearsControlHover(t *testing.T) {
 
 	_, _ = u.Update(tea.MouseMotionMsg{X: in.X, Y: in.Y})
 	require.Equal(t, chromeNone, u.chromeMouse.hovered)
+}
+
+// TestSessionSidebarSharesPointerWithTerminal checks that moving from the
+// session sidebar's edge into the docked terminal beside it drops the edge's
+// hover, and that dragging the edge keeps the pointer over the terminal.
+func TestSessionSidebarSharesPointerWithTerminal(t *testing.T) {
+	u, _ := newAttachedTerminalUI(t)
+	edge := image.Pt(u.layout.sessions.Max.X-1, u.layout.terminal.Min.Y+3)
+	in := u.layout.terminal.Min.Add(image.Pt(20, 3))
+	require.True(t, u.sessionDividerAt(edge.X, edge.Y))
+
+	_, _ = u.Update(tea.MouseMotionMsg{X: edge.X, Y: edge.Y})
+	require.True(t, u.sessions.hovered)
+	_, _ = u.Update(tea.MouseMotionMsg{X: in.X, Y: in.Y})
+	require.False(t, u.sessions.hovered, "the terminal takes the hover")
+
+	width := u.layout.sessions.Dx()
+	_, _ = u.Update(tea.MouseClickMsg{X: edge.X, Y: edge.Y, Button: tea.MouseLeft})
+	_, _ = u.Update(tea.MouseMotionMsg{X: in.X, Y: in.Y, Button: tea.MouseLeft})
+	require.Greater(t, u.layout.sessions.Dx(), width, "the drag follows the pointer over the terminal")
+	_, _ = u.Update(tea.MouseReleaseMsg{X: in.X, Y: in.Y, Button: tea.MouseLeft})
+	require.False(t, u.sessions.dragging)
 }

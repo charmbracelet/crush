@@ -6,6 +6,7 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/sahilm/fuzzy"
 	"github.com/stretchr/testify/require"
 )
 
@@ -916,8 +917,8 @@ type filterableLines struct{ *multiLineItem }
 
 func (filterableLines) Filter() string { return "" }
 
-// A filterable list sets its items on every render; that must not move the
-// view off the lines it was scrolled to, inside an item or at the end.
+// Drawing a filterable list must not move the view off the lines it was
+// scrolled to, inside an item or at the end.
 func TestFilterableList_RenderKeepsScrollOffset(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -947,6 +948,29 @@ func TestFilterableList_RenderKeepsScrollOffset(t *testing.T) {
 			}
 		})
 	}
+}
+
+// matchedItem is a filterable row that keeps the match its list sets.
+type matchedItem struct {
+	*multiLineItem
+	match fuzzy.Match
+}
+
+func (m *matchedItem) Filter() string             { return m.id }
+func (m *matchedItem) SetMatch(match fuzzy.Match) { m.match = match }
+
+// Clearing the query takes its highlights off the rows and shows them all.
+func TestFilterableList_ClearingTheQueryDropsMatches(t *testing.T) {
+	t.Parallel()
+	alpha := &matchedItem{multiLineItem: newMultiLineItem("alpha", 1)}
+	l := NewFilterableList(alpha, &matchedItem{multiLineItem: newMultiLineItem("bravo", 1)})
+	l.SetSize(20, 4)
+	l.SetFilter("al")
+	require.Equal(t, 1, l.Len(), "the query shows only the row it matches")
+	require.NotEmpty(t, alpha.match.MatchedIndexes, "and highlights it")
+	l.SetFilter("")
+	require.Equal(t, 2, l.Len(), "clearing the query shows every row")
+	require.Empty(t, alpha.match.MatchedIndexes, "without the old highlights")
 }
 
 // TestList_Restyle_KeepsHeights covers the theme-swap path: scroll geometry

@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"slices"
 	"strconv"
@@ -526,6 +527,44 @@ func TestHandlePlanHandoff_MarkerOpensInline(t *testing.T) {
 		Text:      "Here is the plan.\n<!-- CRUSH_PLAN_READY -->",
 	})
 	require.True(t, isPlanHandoffInline(u))
+}
+
+func TestWheelScrollsPaneUnderPointer(t *testing.T) {
+	t.Parallel()
+	for _, focus := range []uiFocusState{uiFocusMain, uiFocusEditor, uiFocusSidebar} {
+		t.Run(fmt.Sprint(focus), func(t *testing.T) {
+			t.Parallel()
+			u := newFrameTestUI(t)
+			u.com.Config().Options = &config.Options{}
+			u.session = &session.Session{ID: "session", Title: "Sidebar scrolling"}
+			u.sessionFiles = make([]SessionFile, 40)
+			for i := range u.sessionFiles {
+				u.sessionFiles[i].LatestVersion.Path = fmt.Sprintf("file-%d.go", i)
+				u.sessionFiles[i].Additions = 1
+			}
+			u.height = 30
+			u.updateLayoutAndSize()
+			u.focus = focus
+			u.chat.ScrollToTop()
+			before := u.View().Content
+			require.Greater(t, u.sidebarMaxOffsetVal, 3)
+
+			u.Update(common.CoalescedWheelMsg{Mouse: tea.Mouse{
+				X: u.layout.sidebar.Min.X, Y: u.layout.sidebar.Min.Y + 1,
+			}, DeltaY: 3})
+			require.Equal(t, 3, u.sidebarOffset)
+			require.Zero(t, u.chat.Offset())
+			require.Equal(t, focus, u.focus, "hover scrolling must not steal keyboard focus")
+			require.NotEqual(t, before, u.View().Content)
+
+			u.Update(common.CoalescedWheelMsg{Mouse: tea.Mouse{
+				X: u.layout.main.Min.X, Y: u.layout.main.Min.Y + 1,
+			}, DeltaY: 2})
+			require.Equal(t, 2, u.chat.Offset())
+			require.Equal(t, 3, u.sidebarOffset)
+			require.Equal(t, focus, u.focus)
+		})
+	}
 }
 
 func TestToggleSidebarKeyBinding(t *testing.T) {

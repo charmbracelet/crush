@@ -1184,3 +1184,14 @@ func TestScrollbarDragKeepsPointerOverTerminal(t *testing.T) {
 	u.Update(tea.MouseReleaseMsg(tea.Mouse{X: in.X, Y: in.Y, Button: tea.MouseLeft}))
 	require.False(t, u.chat.scrollbarMouse.Dragging(), "a release over the terminal ends the drag")
 }
+
+// TestTerminalClearsControlHover checks that moving onto the terminal, which
+// sits right above the pills, drops the hover of the control the pointer left.
+func TestTerminalClearsControlHover(t *testing.T) {
+	u, _ := newEchoTerminalUI(t)
+	u.chromeMouse.hovered = chromePillsToggle
+	in := u.layout.terminal.Min.Add(image.Pt(3, 3))
+
+	_, _ = u.Update(tea.MouseMotionMsg{X: in.X, Y: in.Y})
+	require.Equal(t, chromeNone, u.chromeMouse.hovered)
+}

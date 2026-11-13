@@ -474,7 +474,8 @@ type UI struct {
 	completionsPositionStart image.Point // x,y where user typed '@'
 
 	// Chat components
-	chat *Chat
+	chat        *Chat
+	chromeMouse chromeMouse
 
 	// onboarding state
 	onboarding struct {
@@ -548,6 +549,10 @@ type UI struct {
 	// Notification state
 	notifyBackend       notification.Backend
 	notifyWindowFocused bool
+	// windowFocus ignores the clicks that focus the terminal's window, and
+	// focusReports counts the times it got its focus back.
+	windowFocus  windowFocus
+	focusReports int
 	// custom commands & mcp commands
 	customCommands []commands.CustomCommand
 	mcpPrompts     []commands.MCPPrompt
@@ -1120,6 +1125,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		paste.Content = strings.ReplaceAll(paste.Content, "\r\n", "\n")
 		msg = paste
 	}
+	switch msg.(type) {
+	case tea.KeyPressMsg, tea.PasteMsg:
+		// Typing means the window has focus, even if the report of it went
+		// astray, as while another program had the terminal.
+		m.windowFocus = windowFocused
+	}
 	if click, ok := msg.(tea.MouseClickMsg); ok {
 		// We only use the left button for now, and the right one in the
 		// mode menu, where it sets the default mode.
@@ -1131,6 +1142,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// second press on the same cell stops it from acting on whatever is
 		// now under the pointer, while a quick click elsewhere still acts.
 		if m.lastActivation.repeatedBy(click) {
+			return m, nil
+		}
+		// The click that focuses the window isn't meant for what it lands
+		// on, a dialog included.
+		if m.windowFocus != windowFocused {
 			return m, nil
 		}
 	}
@@ -1147,8 +1163,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.handleDialogAction(action)
 		case tea.MouseMotionMsg:
 			// Moving the pointer over the dialogs changes only the dialogs,
-			// unless it ends a gesture begun beneath them.
-			m.dialogMotionOnly = !m.chat.mouseDown && !m.textareaMouseSelecting
+			// unless it ends a gesture begun beneath them or leaves a
+			// control hovered beneath them.
+			hovered := m.clearControlHover()
+			m.dialogMotionOnly = !hovered && !m.chat.mouseDown && !m.textareaMouseSelecting
 			m.releasePointerBeneathDialog()
 			m.dialog.Update(msg)
 			return m, nil
@@ -1192,6 +1210,15 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.FocusMsg:
 		slowPoll := m.gitBranchPollDelay() == gitBranchBlurredPollInterval
 		m.notifyWindowFocused = true
+		if m.windowFocus == windowBlurred {
+			m.windowFocus = windowRefocused
+			m.focusReports++
+			report := m.focusReports
+			cmds = append(cmds, tea.Tick(focusedDrawDelay, func(time.Time) tea.Msg {
+				return focusedDrawMsg{report: report}
+			}))
+		}
+		m.invalidateFrames()
 		if slowPoll {
 			// The branch poll slowed down while unfocused: catch up on
 			// checkouts made in the meantime and restart the poll at the
@@ -1200,8 +1227,16 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.fetchGitBranch(), m.gitBranchTicker())
 		}
 		m.dialog.Update(msg)
+	case focusedDrawMsg:
+		// A frame drawn since an earlier focus report says nothing about
+		// the click that focuses the window this time.
+		if m.windowFocus == windowRefocused && msg.report == m.focusReports {
+			m.windowFocus = windowFocused
+		}
 	case tea.BlurMsg:
 		m.notifyWindowFocused = false
+		m.windowFocus = windowBlurred
+		m.clearChromeMouseGeometry()
 		m.chat.clearScrollbarInteraction()
 		m.clearSidebarScrollbarInteraction()
 		m.dialog.Update(msg)
@@ -1706,6 +1741,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.handleScrollbarMouse(msg) {
 			break
 		}
+		if handled, cmd := m.clickChromeMouse(msg); handled {
+			m.lastActivation = activatedBy(msg)
+			return m, cmd
+		}
 
 		// The mode badge opens the mode menu. The press is kept so that
 		// dragging onto a mode and releasing picks it.
@@ -1787,10 +1826,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// panel; everything else goes to the view behind it. A scrollbar
 		// drag keeps the pointer it captured.
 		if !m.scrollbarDragging() && m.terminalTakesMouse(image.Pt(msg.X, msg.Y), false) {
+			m.clearControlHover()
 			return m, tea.Batch(append(cmds, m.handleTerminalMsg(msg))...)
 		}
 
 		if m.handleScrollbarMouse(msg) {
+			m.clearControlHover()
 			if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
 				m.hoverX, m.hoverY = -1, -1
 				clickable.SetHover(-1, -1)
@@ -1798,23 +1839,35 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.markScrollOnly()
 			break
 		}
-		if m.state == uiChat && msg.Button == tea.MouseNone && m.activeInline == nil && !m.textareaMouseSelecting && !m.chat.mouseDown {
-			// Ordinary hover must not discard cached conversation frames.
-			m.markScrollOnly()
-			break
+		if (m.state == uiChat || m.state == uiLanding || m.state == uiInitialize) && m.activeInline == nil {
+			if msg.Button != tea.MouseNone || m.textareaMouseSelecting || m.chat.mouseDown {
+				m.clearControlHover()
+			} else {
+				if m.hoverChromeMouse(msg.X, msg.Y) {
+					m.invalidateFrames()
+					break
+				}
+				// Ordinary hover must not discard cached conversation frames.
+				m.markScrollOnly()
+				break
+			}
 		}
 
 		// Track hover position for inline editors.
 		if m.activeInline != nil {
 			if selectable, ok := m.activeInline.(dialog.MouseSelectableEditor); ok &&
 				selectable.HandleMouseDrag(msg.X, msg.Y) {
+				m.clearControlHover()
 				return m, tea.Batch(cmds...)
 			}
-			// The pointer hovers nothing under the details overlay.
+			// A held button drags rather than hovers, and the pointer
+			// hovers nothing under the details overlay.
 			x, y := msg.X, msg.Y
-			if m.detailsCover(x, y) {
+			if msg.Button != tea.MouseNone || m.detailsCover(x, y) {
 				x, y = -1, -1
 			}
+			// The header stays clickable beside the form.
+			m.hoverChromeMouse(x, y)
 			if m.hoverX != x || m.hoverY != y {
 				m.hoverX = x
 				m.hoverY = y
@@ -2618,6 +2671,16 @@ func (m *UI) countLiveBangRun(sessionID, command string) {
 	m.liveBangRuns[bangRun{sessionID, command}]++
 }
 
+// clearControlHover removes feedback when a higher layer owns the pointer,
+// and reports whether a control beneath the pointer was hovered.
+func (m *UI) clearControlHover() bool {
+	changed := m.hoverChromeMouse(-1, -1)
+	if changed {
+		m.invalidateFrames()
+	}
+	return changed
+}
+
 // detailsCover reports whether the compact details overlay hides the point.
 // Callers check the terminal first, since it draws over the overlay.
 func (m *UI) detailsCover(x, y int) bool {
@@ -2671,6 +2734,30 @@ func activatedBy(msg tea.MouseClickMsg) clickActivation {
 func (a clickActivation) repeatedBy(msg tea.MouseClickMsg) bool {
 	return image.Pt(msg.X, msg.Y) == a.cell && time.Since(a.at) < doubleClickThreshold
 }
+
+// windowFocus is how clicks stand with the focus of the terminal's window.
+type windowFocus uint8
+
+const (
+	// windowFocused takes clicks, as do terminals that never report focus.
+	windowFocused windowFocus = iota
+	// windowBlurred ignores them: the next one most likely focuses the
+	// window.
+	windowBlurred
+	// windowRefocused still ignores them until a frame has been drawn with
+	// focus, because the click that focused the window arrives right behind
+	// the focus report.
+	windowRefocused
+)
+
+// focusedDrawDelay is long enough for Bubble Tea, which draws up to 60
+// frames a second, to have drawn a frame since the window got its focus
+// back. View runs after every update, so it can't tell by itself.
+const focusedDrawDelay = 2 * time.Second / 60
+
+// focusedDrawMsg arrives once a frame has been drawn since focus report
+// number report.
+type focusedDrawMsg struct{ report int }
 
 // releasePointerBeneathDialog ends gestures begun beneath a dialog, because
 // the dialog now receives their remaining motion and release.
@@ -3906,6 +3993,7 @@ func (m *UI) openAuthenticationDialogWithMethod(provider catwalk.Provider, model
 
 func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	var cmds []tea.Cmd
+	m.clearControlHover()
 
 	handleGlobalKeys := func(msg tea.KeyPressMsg) bool {
 		switch {
@@ -4498,7 +4586,9 @@ func (m *UI) drawHeaderWith(scr uv.Screen, area uv.Rectangle, compact, detailsTo
 		m.subAgentsRunning,
 		m.backgroundJobs,
 		m.currentContextWindow(),
+		m.chromeMouse.hovered == chromeDetails,
 	)
+	m.chromeMouse.bounds[chromeDetails] = m.header.detailsBounds
 }
 
 // drawBackdropKeepCursor draws the backdrop and keeps its cursor, which
@@ -4582,8 +4672,9 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	case uiInitialize:
 		m.drawHeader(scr, layout.header)
 
-		main := uv.NewStyledString(m.initializeView())
-		main.Draw(scr, layout.main)
+		view := m.initializeView()
+		uv.NewStyledString(view).Draw(scr, layout.main)
+		m.placeInitializeButtons(layout.main, lipgloss.Height(view))
 
 	case uiLanding:
 		m.drawHeader(scr, layout.header)
@@ -4791,7 +4882,7 @@ func (m *UI) View() tea.View {
 // mouse reporting afterward. Keep progress outside the frame cache so its
 // randomized value stays fresh.
 func (m *UI) applyTerminalStatus(v *tea.View) {
-	v.MouseMode = mouseMode(m.mouseEnabled, m.activeInline != nil || m.dialog.HandlesHover() || m.state == uiChat && (m.chat.scrollbarAvailable() || m.sidebarScrollbarAvailable()))
+	v.MouseMode = mouseMode(m.mouseEnabled, m.activeInline != nil || m.completionsOpen || m.dialog.HandlesHover() || m.state == uiChat || m.state == uiLanding || m.state == uiInitialize)
 	v.ProgramStatus = m.programStatus()
 	v.ProgramResume = m.programResume()
 	if m.progressBarEnabled && m.sendProgressBar && m.isAgentBusy() {
@@ -5310,6 +5401,7 @@ func (m *UI) updateTextareaWithPrevHeight(msg tea.Msg, prevHeight int) tea.Cmd {
 // updateSize updates the sizes of UI components based on the current layout.
 func (m *UI) updateSize() {
 	m.invalidateFrames()
+	m.clearChromeMouseGeometry()
 
 	// Set status width
 	m.status.SetWidth(m.layout.status.Dx())

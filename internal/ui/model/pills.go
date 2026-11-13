@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -48,7 +49,7 @@ func hasInProgressTodo(todos []session.Todo) bool {
 // queuePill renders the queue count pill with gradient triangles. Pills always
 // render with a border; focus within the expanded panel is conveyed by the list
 // shown below the pills, not by hiding a pill's border.
-func queuePill(queue int, t *styles.Styles) string {
+func queuePill(queue int, t *styles.Styles, box lipgloss.Style) string {
 	if queue <= 0 {
 		return ""
 	}
@@ -59,13 +60,13 @@ func queuePill(queue int, t *styles.Styles) string {
 
 	text := t.Pills.QueueLabel.Render(fmt.Sprintf("%d Queued", queue))
 	content := fmt.Sprintf("%s %s", strings.Join(triangles, ""), text)
-	return t.Pills.Focused.Render(content)
+	return box.Render(content)
 }
 
 // todoPill renders the todo progress pill with optional spinner and task name.
 // maxWidth bounds the whole pill, frame included, so the task text shrinks
 // (or drops) before it pushes the ctrl+t hint off the row.
-func todoPill(todos []session.Todo, spinnerView string, panelFocused bool, t *styles.Styles, maxWidth int) string {
+func todoPill(todos []session.Todo, spinnerView string, panelFocused bool, t *styles.Styles, box lipgloss.Style, maxWidth int) string {
 	if !hasIncompleteTodos(todos) {
 		return ""
 	}
@@ -97,7 +98,7 @@ func todoPill(todos []session.Todo, spinnerView string, panelFocused bool, t *st
 			taskText = currentTodo.ActiveForm
 		}
 		content = fmt.Sprintf("%s %s %s", spinnerView, label, progress)
-		taskWidth := min(maxTaskDisplayLength, maxWidth-t.Pills.Focused.GetHorizontalFrameSize()-lipgloss.Width(content)-2)
+		taskWidth := min(maxTaskDisplayLength, maxWidth-box.GetHorizontalFrameSize()-lipgloss.Width(content)-2)
 		if taskWidth >= 4 {
 			if ansi.StringWidth(taskText) > taskWidth {
 				taskText = ansi.Truncate(taskText, taskWidth-1, "…")
@@ -108,7 +109,7 @@ func todoPill(todos []session.Todo, spinnerView string, panelFocused bool, t *st
 		content = fmt.Sprintf("%s %s", label, progress)
 	}
 
-	return t.Pills.Focused.Render(content)
+	return box.Render(content)
 }
 
 // todoList renders the expanded todo list.
@@ -335,9 +336,21 @@ func (m *UI) todoSpinnerVisible() bool {
 		m.layout.pills.Dx() > 0
 }
 
+// pillBox brightens the box of the pill under the pointer.
+func pillBox(t *styles.Styles, hovered bool) lipgloss.Style {
+	if hovered {
+		return t.Pills.Hovered
+	}
+	return t.Pills.Focused
+}
+
 // renderPills renders the pills panel and stores it in m.pillsView.
 func (m *UI) renderPills() {
 	m.pillsView = ""
+	mouse := &m.chromeMouse
+	for target := chromeTodos; target <= chromePillsToggle; target++ {
+		mouse.bounds[target] = uv.Rectangle{}
+	}
 	if !m.hasSession() {
 		return
 	}
@@ -376,22 +389,25 @@ func (m *UI) renderPills() {
 	if m.pillsExpanded {
 		helpDesc = "close"
 	}
-	helpKey := t.Pills.HelpKey.Render("ctrl+t")
-	helpText := t.Pills.HelpText.Render(helpDesc)
+	helpKey := t.Pills.HelpKey.Underline(mouse.hovered == chromePillsToggle).Render("ctrl+t")
+	helpText := t.Pills.HelpText.Underline(mouse.hovered == chromePillsToggle).Render(helpDesc)
 	helpHint := lipgloss.JoinHorizontal(lipgloss.Center, helpKey, " ", helpText)
 
 	var queue string
 	if hasQueue {
-		queue = queuePill(m.promptQueue.Shown(), t)
+		queue = queuePill(m.promptQueue.Shown(), t, pillBox(t, mouse.hovered == chromeQueue))
 	}
 
 	var pills []string
+	var targets []chromeTarget
 	if hasIncomplete {
 		todoWidth := contentWidth - lipgloss.Width(queue) - lipgloss.Width(helpHint) - 1
-		pills = append(pills, todoPill(m.session.Todos, inProgressIcon, m.pillsExpanded, t, todoWidth))
+		pills = append(pills, todoPill(m.session.Todos, inProgressIcon, m.pillsExpanded, t, pillBox(t, mouse.hovered == chromeTodos), todoWidth))
+		targets = append(targets, chromeTodos)
 	}
 	if hasQueue {
 		pills = append(pills, queue)
+		targets = append(targets, chromeQueue)
 	}
 
 	var expandedList string
@@ -413,6 +429,21 @@ func (m *UI) renderPills() {
 	}
 
 	pillsRow := lipgloss.JoinHorizontal(lipgloss.Top, pills...)
+
+	// Measure the painted strings; clipped controls must not accept clicks.
+	clip := m.layout.pills.Intersect(uv.Rect(0, 0, m.width, m.height))
+	x, y := m.layout.pills.Min.X+paddingLeft, m.layout.pills.Min.Y
+	for i, pill := range pills {
+		bounds := uv.Rect(x, y, lipgloss.Width(pill), lipgloss.Height(pill))
+		if bounds.In(clip) {
+			mouse.bounds[targets[i]] = bounds
+		}
+		x += lipgloss.Width(pill)
+	}
+	hintBounds := uv.Rect(x+1, y+(lipgloss.Height(pillsRow)-lipgloss.Height(helpHint))/2, lipgloss.Width(helpHint), lipgloss.Height(helpHint))
+	if hintBounds.In(clip) {
+		mouse.bounds[chromePillsToggle] = hintBounds
+	}
 	pillsRow = lipgloss.JoinHorizontal(lipgloss.Center, pillsRow, " ", helpHint)
 
 	pillsArea := pillsRow

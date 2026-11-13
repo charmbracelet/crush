@@ -1228,8 +1228,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Spinner = base.Foreground(o.secondary)
 	s.Dialog.ScrollbarThumb = base.Foreground(o.secondary)
 	s.Dialog.ScrollbarTrack = base.Foreground(o.separator)
-	s.Dialog.ScrollbarThumbHovered = base.Foreground(lipgloss.Lighten(o.secondary, 0.08))
-	s.Dialog.ScrollbarTrackHovered = base.Foreground(lipgloss.Lighten(o.separator, 0.08))
+	s.Dialog.ScrollbarThumbHovered = base.Foreground(hovered(o.secondary))
+	s.Dialog.ScrollbarTrackHovered = base.Foreground(hovered(o.separator))
 
 	s.Dialog.ImagePreview = lipgloss.NewStyle().Padding(0, 1).Foreground(o.fgMostSubtle)
 
@@ -1321,6 +1321,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	// Pills styles
 	s.Pills.Base = base.Padding(0, 1)
 	s.Pills.Focused = base.Padding(0, 1).BorderStyle(lipgloss.RoundedBorder()).BorderForeground(o.bgMostVisible)
+	s.Pills.Hovered = s.Pills.Focused.BorderForeground(hovered(o.bgMostVisible))
 	s.Pills.QueueItemPrefix = lipgloss.NewStyle().Foreground(o.fgMoreSubtle).SetString("  •")
 	s.Pills.QueueItemText = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Pills.QueueLabel = lipgloss.NewStyle().Foreground(o.fgBase)

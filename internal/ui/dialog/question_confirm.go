@@ -43,10 +43,8 @@ type ConfirmComponent struct {
 	scrollOffset int
 	userScrolled bool // the user moved the summary scroll
 	scrollable   bool // last draw overflowed its area
-	compositor   *lipgloss.Compositor
+	buttons      buttonPointer
 	buttonArea   image.Rectangle
-	hoverX       int
-	hoverY       int
 
 	// OnConfirm is called when the user confirms.
 	OnConfirm func()
@@ -83,6 +81,7 @@ func NewConfirmComponent(sty *styles.Styles, title, description string, labels [
 // here; QuestionForm intercepts them for tab navigation.
 func (c *ConfirmComponent) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd) {
 	c.handleMsg(msg)
+	c.buttons.track(msg)
 	switch {
 	case key.Matches(msg, c.keyUp):
 		c.scrollBy(-1)
@@ -226,7 +225,7 @@ func fitConfirm(height, titleRows, regionRows int, hasWarning bool) confirmFit {
 // answer summary between them scroll when the area is short.
 func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	c.lastWidth = area.Dx()
-	c.compositor = nil
+	c.buttons.hits = nil
 	c.buttonArea = image.Rectangle{}
 	viewport := area.Dy()
 	if viewport <= 0 || area.Dx() <= 0 {
@@ -310,13 +309,10 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			{Text: "Yup!", Selected: c.confirmYes, Padding: 3, UnderlineIndex: 0},
 			{Text: "Not yet", Selected: !c.confirmYes, Padding: 3, UnderlineIndex: 0},
 		}
-		// Build compositor for button hit detection.
-		c.compositor = common.ButtonHitCompositor(c.Styles, confirmButtonOpts, " ", area.Min.X, y)
+		c.buttons.hits = common.ButtonHitCompositor(c.Styles, confirmButtonOpts, " ", area.Min.X, y)
 		c.buttonArea = image.Rect(area.Min.X, y, area.Max.X, y+1).Intersect(area)
-		hoveredBtn := common.HitButtonIndex(c.compositor, c.hoverX, c.hoverY)
-		confirmButtonOpts[0].Hovered = hoveredBtn == 0
-		confirmButtonOpts[1].Hovered = hoveredBtn == 1
 		drawRow(common.ButtonGroup(c.Styles, confirmButtonOpts, " "), area.Dx())
+		c.buttons.paint(scr, c.Styles, confirmButtonOpts, c.buttonArea)
 	}
 
 	return nil
@@ -326,17 +322,19 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 func (c *ConfirmComponent) HandleScrollbar(msg tea.Msg) bool {
 	switch msg.(type) {
 	case tea.BlurMsg, tea.WindowSizeMsg:
-		c.compositor = nil
+		c.buttons.track(msg)
+		c.buttons.hits = nil
 		c.buttonArea = image.Rectangle{}
-		c.hoverX, c.hoverY = -1, -1
 	}
 	offset, scroll, handled := c.handleMsg(msg)
 	if scroll {
 		c.scrollOffset = offset
 		c.userScrolled = true
+		c.buttons.hits = nil
+		c.buttonArea = image.Rectangle{}
 	}
 	if handled {
-		c.hoverX, c.hoverY = -1, -1
+		c.buttons.shown = false
 	}
 	return handled
 }
@@ -348,7 +346,7 @@ func (c *ConfirmComponent) HeightChanged() bool { return false }
 func (c *ConfirmComponent) SetFocused(focused bool) { c.focused = focused }
 
 // SetHover updates the hover position for button highlighting.
-func (c *ConfirmComponent) SetHover(x, y int) { c.hoverX = x; c.hoverY = y }
+func (c *ConfirmComponent) SetHover(x, y int) { c.buttons.hover(x, y) }
 
 // HandleMouseClick checks if the click landed on a button and
 // triggers the corresponding action. Returns done=true for Yup!,
@@ -357,7 +355,7 @@ func (c *ConfirmComponent) HandleMouseClick(x, y int) (bool, bool) {
 	if !image.Pt(x, y).In(c.buttonArea) {
 		return false, false
 	}
-	switch common.HitButtonIndex(c.compositor, x, y) {
+	switch c.buttons.buttonAt(x, y) {
 	case 0: // Yup!
 		c.confirmYes = true
 		if c.OnConfirm != nil {

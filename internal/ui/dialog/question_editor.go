@@ -52,6 +52,8 @@ type questionEditor struct {
 	noteEditor    textarea.Model
 	activeNoteKey string // non-empty when a note editor is open
 	notes         map[string]string
+	fillSelection questionSelection
+	noteSelection questionSelection
 
 	keyNote key.Binding
 	navUp   key.Binding
@@ -75,6 +77,10 @@ func newQuestionEditor(sty *styles.Styles) questionEditor {
 // openNote opens the note editor for the given key, pre-populating
 // it with any existing note text.
 func (e *questionEditor) openNote(noteKey string) tea.Cmd {
+	if e.activeNoteKey != "" {
+		e.closeNote()
+	}
+	e.fillIn.Blur()
 	e.activeNoteKey = noteKey
 	if existing, ok := e.notes[noteKey]; ok {
 		e.noteEditor.SetValue(existing)
@@ -92,6 +98,73 @@ func (e *questionEditor) closeNote() {
 	e.commitDraft(e.notes)
 	e.activeNoteKey = ""
 	e.noteEditor.Blur()
+	e.noteSelection.cancel(&e.noteEditor)
+}
+
+// questionSelection translates screen coordinates into a Bubbles textarea.
+// Keep the unclipped origin when the first textarea row scrolls out of view.
+type questionSelection struct {
+	origin image.Point
+	area   image.Rectangle
+	active bool
+}
+
+func (s *questionSelection) place(origin image.Point, width, height int, viewport image.Rectangle) {
+	s.origin = origin
+	s.area = image.Rectangle{Min: origin, Max: origin.Add(image.Pt(max(0, width), max(0, height)))}.Intersect(viewport)
+}
+
+func (s *questionSelection) begin(editor *textarea.Model, x, y int) bool {
+	if !image.Pt(x, y).In(s.area) {
+		return false
+	}
+	editor.Focus()
+	editor.BeginSelection(x-s.origin.X, y-s.origin.Y)
+	s.active = true
+	return true
+}
+
+func (s *questionSelection) drag(editor *textarea.Model, x, y int) bool {
+	if !s.active {
+		return false
+	}
+	editor.ExtendSelection(x-s.origin.X, y-s.origin.Y)
+	return true
+}
+
+func (s *questionSelection) release(editor *textarea.Model, x, y int) bool {
+	if !s.drag(editor, x, y) {
+		return false
+	}
+	editor.EndSelection()
+	s.active = false
+	return true
+}
+
+func (s *questionSelection) cancel(editor *textarea.Model) {
+	editor.EndSelection()
+	s.active = false
+	s.area = image.Rectangle{}
+}
+
+// HandleMouseDown starts selection in the visible fill-in or note textarea.
+func (e *questionEditor) HandleMouseDown(x, y int) bool {
+	return e.noteSelection.begin(&e.noteEditor, x, y) || e.fillSelection.begin(&e.fillIn, x, y)
+}
+
+// HandleMouseDrag extends the current textarea selection.
+func (e *questionEditor) HandleMouseDrag(x, y int) bool {
+	return e.noteSelection.drag(&e.noteEditor, x, y) || e.fillSelection.drag(&e.fillIn, x, y)
+}
+
+// HandleMouseRelease keeps selected text available for copy or replacement.
+func (e *questionEditor) HandleMouseRelease(x, y int) (bool, tea.Cmd) {
+	return e.noteSelection.release(&e.noteEditor, x, y) || e.fillSelection.release(&e.fillIn, x, y), nil
+}
+
+func (e *questionEditor) cancelSelection() {
+	e.noteSelection.cancel(&e.noteEditor)
+	e.fillSelection.cancel(&e.fillIn)
 }
 
 // commitDraft stores the open note's draft in notes, or removes its note
@@ -165,14 +238,14 @@ func (e *questionEditor) handlePaste(msg tea.PasteMsg) tea.Cmd {
 func (e *questionEditor) drawFillIn(lines *[]contentLine, innerWidth int, bar, fillPrefix string, isActive bool, styleFilled bool) {
 	bodyStyle := e.Styles.Editor.QuestionBody
 	prefixWidth := lipgloss.Width(fillPrefix)
+	e.fillIn.SetWidth(innerWidth - 2 - prefixWidth)
 
 	if isActive && e.fillIn.Focused() {
-		e.fillIn.SetWidth(innerWidth - 2 - prefixWidth)
 		for j, tl := range hangIndent(fillPrefix, strings.Split(e.fillIn.View(), "\n")) {
 			// The prompt leads only the first row, but the bar runs the
 			// whole height: a typed answer that spans lines is one item,
 			// and a gutter that stops partway reads as several.
-			*lines = append(*lines, contentLine{text: bar + tl, fillInRow: j == 0, cursorItem: true, choiceIdx: -1})
+			*lines = append(*lines, contentLine{text: bar + tl, fillInRow: j == 0, cursorItem: true, choiceIdx: -1, textarea: true})
 		}
 		return
 	}
@@ -207,14 +280,14 @@ func (e *questionEditor) drawNote(lines *[]contentLine, innerWidth int, bar, not
 		for j, tl := range hangIndent(notePrefix, strings.Split(e.noteEditor.View(), "\n")) {
 			// As with the fill-in: prompt on the first row, bar on all
 			// of them.
-			*lines = append(*lines, contentLine{text: bar + tl, noteRow: j == 0, cursorItem: true, choiceIdx: -1})
+			*lines = append(*lines, contentLine{text: bar + tl, noteRow: j == 0, noteKey: noteKey, cursorItem: true, choiceIdx: -1, textarea: true})
 		}
 		return
 	}
 
 	if saved, ok := e.notes[noteKey]; ok && saved != "" {
 		for _, ln := range wrapHanging(saved, innerWidth-lipgloss.Width(bar), notePrefix, noteStyle) {
-			*lines = append(*lines, contentLine{text: bar + ln, cursorItem: isActive, choiceIdx: -1})
+			*lines = append(*lines, contentLine{text: bar + ln, noteKey: noteKey, cursorItem: isActive, choiceIdx: -1})
 		}
 	}
 }
@@ -231,9 +304,8 @@ func (e *questionEditor) savedNoteHeight(noteKey string, width int) int {
 }
 
 // fillInCursor returns the hardware cursor position for the fill-in
-// textarea when it's focused. areaMinX is the left edge of the
-// content area; prefixWidth is the visual width of the "> " prompt.
-func (e *questionEditor) fillInCursor(screenRow, areaMinX, prefixWidth int) *tea.Cursor {
+// textarea when it's focused. Coordinates are relative to the content area.
+func (e *questionEditor) fillInCursor(screenRow, prefixWidth int) *tea.Cursor {
 	if !e.fillIn.Focused() {
 		return nil
 	}
@@ -241,14 +313,14 @@ func (e *questionEditor) fillInCursor(screenRow, areaMinX, prefixWidth int) *tea
 	if tc == nil {
 		return nil
 	}
-	tc.X += areaMinX + 1 + prefixWidth
+	tc.X += 2 + prefixWidth
 	tc.Y += screenRow
 	return tc
 }
 
 // noteCursor returns the hardware cursor position for the note
 // editor when it's focused.
-func (e *questionEditor) noteCursor(screenRow, areaMinX, prefixWidth int) *tea.Cursor {
+func (e *questionEditor) noteCursor(screenRow, prefixWidth int) *tea.Cursor {
 	if !e.noteEditor.Focused() {
 		return nil
 	}
@@ -256,7 +328,7 @@ func (e *questionEditor) noteCursor(screenRow, areaMinX, prefixWidth int) *tea.C
 	if tc == nil {
 		return nil
 	}
-	tc.X += areaMinX + 1 + prefixWidth
+	tc.X += 2 + prefixWidth
 	tc.Y += screenRow
 	return tc
 }

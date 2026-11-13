@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"image"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/charmbracelet/crush/internal/home"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/util"
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // markProjectInitializedCmd marks the current project as initialized in the config.
@@ -78,6 +80,29 @@ func (m *UI) skipInitializeProject() tea.Cmd {
 	return m.markProjectInitializedCmd()
 }
 
+// initializeButtonSpacing separates the Yep! and Nope buttons.
+const initializeButtonSpacing = " "
+
+// initializeButtons returns the Yep! and Nope buttons as the keyboard
+// selection and the pointer leave them.
+func (m *UI) initializeButtons() []common.ButtonOpts {
+	return []common.ButtonOpts{
+		{Text: "Yep!", Selected: m.onboarding.yesInitializeSelected, Hovered: m.chromeMouse.hovered == chromeInitializeYes},
+		{Text: "Nope", Selected: !m.onboarding.yesInitializeSelected, Hovered: m.chromeMouse.hovered == chromeInitializeNo},
+	}
+}
+
+// placeInitializeButtons records where the buttons were painted: on the
+// view's last line above its bottom padding, from the left edge of area.
+func (m *UI) placeInitializeButtons(area uv.Rectangle, viewHeight int) {
+	x, y := area.Min.X, area.Min.Y+viewHeight-2
+	for i, button := range m.initializeButtons() {
+		width := lipgloss.Width(common.Button(m.com.Styles, button))
+		m.chromeMouse.bounds[chromeInitializeYes+chromeTarget(i)] = image.Rect(x, y, x+width, y+1).Intersect(area)
+		x += width + len(initializeButtonSpacing)
+	}
+}
+
 // initializeView renders the project initialization prompt with Yes/No buttons.
 func (m *UI) initializeView() string {
 	s := m.com.Styles.Initialize
@@ -90,10 +115,7 @@ func (m *UI) initializeView() string {
 	hint := s.Content.Render("You can also initialize anytime via ") + s.Accent.Render("ctrl+p") + s.Content.Render(".")
 	prompt := s.Content.Render("Would you like to initialize now?")
 
-	buttons := common.ButtonGroup(m.com.Styles, []common.ButtonOpts{
-		{Text: "Yep!", Selected: m.onboarding.yesInitializeSelected},
-		{Text: "Nope", Selected: !m.onboarding.yesInitializeSelected},
-	}, " ")
+	buttons := common.ButtonGroup(m.com.Styles, m.initializeButtons(), initializeButtonSpacing)
 
 	// max width 60 so the text is compact
 	width := min(m.layout.main.Dx(), 60)

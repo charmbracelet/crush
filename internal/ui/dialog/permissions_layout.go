@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"fmt"
+	"image"
 	"slices"
 	"strings"
 
@@ -270,39 +271,27 @@ func prettyName(name string) string {
 	return stringext.Capitalize(name)
 }
 
-// renderButtonGroup renders the permission buttons joined by spacing,
-// with the given horizontal button padding (zero keeps the default). On a
-// flagged request the approving buttons are painted in the negative style,
-// because approving is the destructive choice here and it should not wear
-// the same inviting highlight it does on an ordinary prompt.
-func (p *Permissions) renderButtonGroup(spacing string, padding int) string {
-	t := p.com.Styles
-	approveStyles := t
-	if p.permission.Danger != "" {
-		danger := *t
-		danger.Button.Focused = danger.Button.Negative
-		approveStyles = &danger
-	}
-
-	parts := make([]string, len(permissionOptions))
+// buttonOpts describes the permission buttons with the given horizontal
+// padding (zero keeps the default). On a flagged request the approving
+// buttons are painted in the negative style, because approving is the
+// destructive choice here and it should not wear the same inviting
+// highlight it does on an ordinary prompt.
+func (p *Permissions) buttonOpts(padding int) []common.ButtonOpts {
+	opts := make([]common.ButtonOpts, len(permissionOptions))
 	for i, o := range permissionOptions {
-		st := t
-		if o.action != PermissionDeny {
-			st = approveStyles
-		}
 		text, underline := o.text, o.underlineIndex
 		if o.action == PermissionAllowForSession {
 			text, underline = p.sessionButtonLabel(o)
 		}
-		parts[i] = common.Button(st, common.ButtonOpts{
+		opts[i] = common.ButtonOpts{
 			Text:           text,
 			UnderlineIndex: underline,
 			Selected:       p.selectedOption == i,
+			Dangerous:      p.permission.Danger != "" && o.action != PermissionDeny,
 			Padding:        padding,
-		})
+		}
 	}
-
-	return strings.Join(parts, spacing)
+	return opts
 }
 
 // sessionButtonLabel returns the "allow for session" button's text and
@@ -318,9 +307,16 @@ func (p *Permissions) sessionButtonLabel(o permissionOption) (string, int) {
 	return prefix + "Session", ansi.StringWidth(prefix)
 }
 
-func (p *Permissions) renderButtons(contentWidth int, fullscreen bool) string {
-	content := p.renderButtonGroup("  ", 0)
+// permButtons is a rendered block of permission buttons, the options it
+// was drawn with, and where each button sits in it, so clicks and hover
+// follow the layout the dialog drew.
+type permButtons struct {
+	view  string
+	opts  []common.ButtonOpts
+	rects []image.Rectangle
+}
 
+func (p *Permissions) renderButtons(contentWidth int, fullscreen bool) permButtons {
 	// Center when stacked or when the dialog fills the screen; otherwise
 	// hug the right edge next to the content. Right-aligning across a
 	// full-screen width leaves the buttons stranded in the corner.
@@ -328,13 +324,45 @@ func (p *Permissions) renderButtons(contentWidth int, fullscreen bool) string {
 	if fullscreen {
 		align = lipgloss.Center
 	}
-	if lipgloss.Width(content) > contentWidth {
-		content = p.renderButtonGroup("\n", 0)
-		align = lipgloss.Center
-	}
+	return p.layoutButtons(contentWidth, 0, "  ", align)
+}
 
-	return lipgloss.NewStyle().
-		Width(contentWidth).
-		Align(align).
-		Render(content)
+// layoutButtons lays the buttons out in contentWidth with the given
+// padding: in a row joined by spacing and placed by align, or one per
+// line and centered when the row does not fit. Each line is cut to
+// contentWidth, so narrow buttons stay on one row each.
+func (p *Permissions) layoutButtons(contentWidth, padding int, spacing string, align lipgloss.Position) permButtons {
+	contentWidth = max(1, contentWidth)
+	b := permButtons{opts: p.buttonOpts(padding), rects: make([]image.Rectangle, len(permissionOptions))}
+	views := make([]string, len(b.opts))
+	for i, o := range b.opts {
+		views[i] = common.Button(p.com.Styles, o)
+	}
+	// left is where a line width wide starts under align.
+	left := func(align lipgloss.Position, width int) int {
+		if align == lipgloss.Center {
+			return (contentWidth - width) / 2
+		}
+		return contentWidth - width
+	}
+	lines := []string{strings.Join(views, spacing)}
+	if lipgloss.Width(lines[0]) > contentWidth {
+		lines, align = views, lipgloss.Center
+		for i, view := range views {
+			width := min(contentWidth, lipgloss.Width(view))
+			x := left(align, width)
+			b.rects[i] = image.Rect(x, i, x+width, i+1)
+		}
+	} else {
+		x := left(align, lipgloss.Width(lines[0]))
+		for i, view := range views {
+			b.rects[i] = image.Rect(x, 0, x+lipgloss.Width(view), 1)
+			x += lipgloss.Width(view) + lipgloss.Width(spacing)
+		}
+	}
+	for i, line := range lines {
+		lines[i] = ansi.Truncate(line, contentWidth, "")
+	}
+	b.view = lipgloss.NewStyle().Width(contentWidth).Align(align).Render(strings.Join(lines, "\n"))
+	return b
 }

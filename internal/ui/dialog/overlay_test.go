@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -40,6 +41,41 @@ func TestOverlay_GracePeriodSwallowsKeys(t *testing.T) {
 		o.Update(keyMsg(r))
 	}
 	require.Empty(t, d.received, "no keys should reach the dialog during grace period")
+}
+
+func TestOverlayGraceBlocksMouseApproval(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		d := newTestPermissions(t)
+		o := NewOverlay()
+		o.OpenDialogWithGrace(d)
+		click := clickAt(paintedTextPoint(t, drawScreen(d, uv.Rect(0, 0, 100, 40)), "Allow"))
+		require.Nil(t, o.Update(click), "queued clicks must not approve a new request")
+		require.Nil(t, o.Update(tea.MouseMotionMsg{X: click.X, Y: click.Y}))
+		time.Sleep(graceMaxDelay)
+		require.IsType(t, ActionPermissionResponse{}, o.Update(click))
+	})
+}
+
+func TestOverlayRestoresExposedDialogMouseActions(t *testing.T) {
+	t.Parallel()
+	for _, bringToFront := range []bool{false, true} {
+		d := NewThemeNew(testCommon(), "base")
+		o := NewOverlay(d)
+		click := actionClick(t, d, "Cancel", 100, 40)
+		o.OpenDialog(&stubDialog{id: "cover"})
+		screen := uv.NewScreenBuffer(100, 40)
+		o.Draw(screen, screen.Bounds())
+		require.Nil(t, d.HandleMsg(click), "covered draws cannot rearm actions")
+		if bringToFront {
+			o.BringToFront(d.ID())
+		} else {
+			o.CloseFrontDialog()
+		}
+		require.Nil(t, o.Update(click), "focus does not rearm stale geometry")
+		o.Draw(screen, screen.Bounds())
+		require.IsType(t, ActionClose{}, o.Update(click))
+	}
 }
 
 // TestOverlay_GracePeriodArmsAfterQuiet verifies that once input has been

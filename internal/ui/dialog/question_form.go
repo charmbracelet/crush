@@ -59,10 +59,16 @@ type QuestionForm struct {
 
 	// Compositor for tab hit detection. Built during Draw() from
 	// tab layers positioned at their screen coordinates.
-	compositor *lipgloss.Compositor
+	compositor      *lipgloss.Compositor
+	actionArea      image.Rectangle
+	contentArea     image.Rectangle
+	bounds          image.Rectangle
+	previousTabArea image.Rectangle
+	nextTabArea     image.Rectangle
 
-	// Hover position for highlighting interactive elements.
-	hoverX, hoverY int
+	// pointer is where the pointer hovers over the form, and its hits
+	// are the footer buttons.
+	pointer buttonPointer
 
 	// OnAnswer is called when the form is submitted. The UI sets
 	// this to wire up workspace submission.
@@ -74,7 +80,10 @@ type QuestionForm struct {
 	OnCancel func()
 }
 
-var _ CollapsibleInlineEditor = (*QuestionForm)(nil)
+var (
+	_ CollapsibleInlineEditor = (*QuestionForm)(nil)
+	_ MouseSelectableEditor   = (*QuestionForm)(nil)
+)
 
 // NewQuestionForm creates a tabbed multi-question form from a
 // batch request. Each question is wrapped in its existing
@@ -215,6 +224,7 @@ func (f *QuestionForm) firstUnanswered() int {
 // HandleKey routes keys to the active tab. Returns true when the
 // entire batch is submitted.
 func (f *QuestionForm) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
+	f.pointer.track(msg)
 	// Tab navigation works on all tabs including confirm.
 	switch {
 	case key.Matches(msg, f.keyNextTab):
@@ -262,6 +272,8 @@ func (f *QuestionForm) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 func (f *QuestionForm) HandleWheel(deltaX, deltaY float64) {
 	if f.isConfirmTab() {
 		f.confirmComp.scrollBy(int(deltaY))
+		f.confirmComp.buttons.hits = nil
+		f.confirmComp.buttonArea = image.Rectangle{}
 		return
 	}
 	if f.activeIdx >= f.numQuestions {
@@ -270,6 +282,16 @@ func (f *QuestionForm) HandleWheel(deltaX, deltaY float64) {
 	if we, ok := f.questions[f.activeIdx].(common.WheelScrollable); ok {
 		we.HandleWheel(deltaX, deltaY)
 	}
+}
+
+// HandleWheelAt scrolls only the question viewport, never tabs or buttons.
+// The root uses this coordinate-aware entry point before generic wheel routing.
+func (f *QuestionForm) HandleWheelAt(x, y int, deltaX, deltaY float64) bool {
+	if !image.Pt(x, y).In(f.contentArea) {
+		return false
+	}
+	f.HandleWheel(deltaX, deltaY)
+	return true
 }
 
 // switchTab moves focus to the given tab index, wrapping around.
@@ -372,7 +394,7 @@ func (f *QuestionForm) Height(width int) int {
 			maxQ = ch
 		}
 	}
-	h += maxQ
+	h += maxQ + 2 // Fixed mouse controls below the scrollable content.
 	return h
 }
 
@@ -394,6 +416,7 @@ func (f *QuestionForm) CollapsedHelp() string { return "answer questions" }
 // batches it shows the active question text and answered count;
 // for single questions it shows just the question text.
 func (f *QuestionForm) DrawCollapsed(scr uv.Screen, area uv.Rectangle) {
+	f.HandleScrollbar(tea.BlurMsg{})
 	icon := f.Styles.Editor.PromptQuestionIconBlurred.Render()
 	iconWidth := lipgloss.Width(icon)
 	textStyle := f.Styles.Messages.AssistantInfoModel
@@ -462,7 +485,17 @@ func (f *QuestionForm) getQuestionText(idx int) string {
 // showTabs is false (single question), renders content directly
 // without tab chrome.
 func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+	f.bounds = area
 	contentY := area.Min.Y
+	f.pointer.hits = nil
+	f.actionArea = image.Rectangle{}
+	f.previousTabArea = image.Rectangle{}
+	f.nextTabArea = image.Rectangle{}
+	compactTabs := false
+	if area.Empty() {
+		f.HandleScrollbar(tea.BlurMsg{})
+		return nil
+	}
 
 	chrome := f.tabChrome(area.Dy())
 	switch chrome {
@@ -510,22 +543,17 @@ func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			// with a "N of M" counter.
 			usefulMinTabW := 5 + tabPadX*2 + 2
 			if avail/n < usefulMinTabW {
+				compactTabs = true
 				// Single-tab mode: show only the active tab
 				// label plus a counter.
 				counter := fmt.Sprintf("%d/%d", f.activeIdx+1, n)
 				activeLabel := labels[f.activeIdx]
 				combined := activeLabel + " · " + counter
-				maxLabel := avail - tabPadX*2 - 2
-				if maxLabel < 3 {
-					maxLabel = 3
-				}
+				maxLabel := max(avail-tabPadX*2-2-8, 3)
 				if ansi.StringWidth(combined) > maxLabel {
 					// Truncate the label part to fit.
 					counterPart := " · " + counter
-					labelBudget := maxLabel - ansi.StringWidth(counterPart)
-					if labelBudget < 1 {
-						labelBudget = 1
-					}
+					labelBudget := max(maxLabel-ansi.StringWidth(counterPart), 1)
 					combined = ansi.Truncate(activeLabel, labelBudget, "…") + counterPart
 				}
 				for i := range labels {
@@ -613,11 +641,11 @@ func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 		// Determine hovered tab via simple bounds check.
 		hoveredTab := -1
-		if f.hoverY >= area.Min.Y && f.hoverY < area.Min.Y+tabHeight {
+		if f.pointer.shown && f.pointer.at.Y >= area.Min.Y && f.pointer.at.Y < area.Min.Y+tabHeight {
 			tx := area.Min.X
 			for i := range labels {
 				tw := tabWidths[i]
-				if f.hoverX >= tx && f.hoverX < tx+tw {
+				if f.pointer.at.X >= tx && f.pointer.at.X < tx+tw {
 					hoveredTab = i
 					break
 				}
@@ -691,6 +719,19 @@ func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 
 		f.compositor = lipgloss.NewCompositor(layers...)
+		if compactTabs && area.Dx() >= 12 {
+			f.previousTabArea = image.Rect(area.Max.X-7, area.Min.Y+1, area.Max.X-4, area.Min.Y+2).Intersect(area)
+			f.nextTabArea = image.Rect(area.Max.X-3, area.Min.Y+1, area.Max.X, area.Min.Y+2).Intersect(area)
+			for _, control := range []struct {
+				text   string
+				bounds image.Rectangle
+			}{
+				{"<", f.previousTabArea}, {">", f.nextTabArea},
+			} {
+				button := common.Button(f.Styles, common.ButtonOpts{Text: control.text, Padding: 1, UnderlineIndex: -1, Hovered: f.pointer.shown && f.pointer.at.In(control.bounds)})
+				uv.NewStyledString(button).Draw(scr, control.bounds)
+			}
+		}
 
 		lineY := area.Min.Y + tabHeight - 1
 		lineSide := f.Styles.Tab.InactiveBorder.Bottom
@@ -708,7 +749,12 @@ func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		contentY = area.Min.Y + tabHeight + 1
 	}
 
-	contentArea := image.Rect(area.Min.X, contentY, area.Max.X, area.Max.Y)
+	contentArea := image.Rect(area.Min.X, min(contentY, area.Max.Y), area.Max.X, area.Max.Y)
+	if !f.isConfirmTab() && f.activeIdx < f.numQuestions && contentArea.Dy() >= 3 {
+		contentArea.Max.Y -= 2
+		f.drawActions(scr, image.Rect(area.Min.X, area.Max.Y-1, area.Max.X, area.Max.Y))
+	}
+	f.contentArea = contentArea
 	if contentArea.Dy() <= 0 || contentArea.Dx() <= 0 {
 		return nil
 	}
@@ -824,8 +870,7 @@ func (f *QuestionForm) SetFocused(focused bool) {
 // SetHover implements MouseClickableEditor. Stores the hover
 // position and propagates it to the active component.
 func (f *QuestionForm) SetHover(x, y int) {
-	f.hoverX = x
-	f.hoverY = y
+	f.pointer.hover(x, y)
 	if f.isConfirmTab() && f.confirmComp != nil {
 		f.confirmComp.SetHover(x, y)
 	} else if f.activeIdx < len(f.questions) {
@@ -836,6 +881,7 @@ func (f *QuestionForm) SetHover(x, y int) {
 // HandlePaste implements PasteableEditor. Forwards paste events
 // to the active question component if it supports pasting.
 func (f *QuestionForm) HandlePaste(msg tea.PasteMsg) tea.Cmd {
+	f.pointer.track(msg)
 	if f.isConfirmTab() {
 		return nil
 	}
@@ -851,6 +897,44 @@ func (f *QuestionForm) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 // the click landed on a tab and switches to it, or delegates to
 // the active component for content-area clicks.
 func (f *QuestionForm) HandleMouseClick(x, y int) (bool, bool) {
+	if !image.Pt(x, y).In(f.bounds) {
+		return false, false
+	}
+	if image.Pt(x, y).In(f.previousTabArea) {
+		f.switchTab(f.activeIdx - 1)
+		return false, true
+	}
+	if image.Pt(x, y).In(f.nextTabArea) {
+		f.switchTab(f.activeIdx + 1)
+		return false, true
+	}
+	if image.Pt(x, y).In(f.actionArea) {
+		switch f.pointer.buttonAt(x, y) {
+		case 0:
+			if !f.canAdvance() {
+				return false, true
+			}
+			resp := f.questions[f.activeIdx].Response()
+			f.answers[f.activeIdx] = &resp
+			f.syncConfirmAnswers()
+			if f.hasConfirm {
+				f.switchTab(f.activeIdx + 1)
+				return false, true
+			}
+			f.submit()
+			return true, true
+		case 1:
+			if editor, noteKey := f.noteEditor(); editor != nil {
+				if editor.activeNoteKey != "" {
+					editor.closeNote()
+					f.questions[f.activeIdx].SetFocused(f.focused)
+				} else {
+					editor.openNote(noteKey)
+				}
+				return false, true
+			}
+		}
+	}
 	// Check tabs first.
 	if f.showTabs && f.compositor != nil {
 		hit := f.compositor.Hit(x, y)
@@ -890,12 +974,85 @@ func (f *QuestionForm) HandleMouseClick(x, y int) (bool, bool) {
 	return false, false
 }
 
+func (f *QuestionForm) canAdvance() bool {
+	if f.isConfirmTab() || f.activeIdx >= f.numQuestions {
+		return false
+	}
+	switch q := f.questions[f.activeIdx].(type) {
+	case *FreeText:
+		return strings.TrimSpace(q.editor.Value()) != ""
+	case *SingleChoice:
+		return !q.isFillIn() || q.Response().FillInText != ""
+	}
+	return true
+}
+
+func (f *QuestionForm) noteEditor() (*questionEditor, string) {
+	if f.isConfirmTab() || f.activeIdx >= f.numQuestions {
+		return nil, ""
+	}
+	switch q := f.questions[f.activeIdx].(type) {
+	case *SingleChoice:
+		return &q.questionEditor, q.noteKey()
+	case *MultiChoice:
+		return &q.questionEditor, q.noteKey()
+	case *YesNo:
+		return &q.questionEditor, question.QuestionNoteKey
+	}
+	return nil, ""
+}
+
+func (f *QuestionForm) drawActions(scr uv.Screen, area image.Rectangle) {
+	label := "Submit"
+	if f.hasConfirm {
+		label = "Next"
+	}
+	enabled := f.canAdvance()
+	opts := []common.ButtonOpts{{Text: label, Padding: 1, UnderlineIndex: -1, Inactive: !enabled}}
+	noteOpen := false
+	if editor, _ := f.noteEditor(); editor != nil {
+		noteOpen = editor.activeNoteKey != ""
+		noteLabel := "Add note"
+		if noteOpen {
+			noteLabel = "Save note"
+		}
+		opts = append(opts, common.ButtonOpts{Text: noteLabel, Padding: 1, UnderlineIndex: -1})
+	}
+	if !enabled && !noteOpen {
+		// Only the faint Submit is drawn, so it is the only target.
+		opts = opts[:1]
+	}
+	f.actionArea = area
+	f.pointer.hits = common.ButtonHitCompositor(f.Styles, opts, " ", area.Min.X, area.Min.Y)
+	if !enabled {
+		row := f.Styles.Button.Blurred.Faint(true).Padding(0, 1).Render(label)
+		if noteOpen {
+			row += " " + common.Button(f.Styles, opts[1])
+		}
+		row += " " + f.Styles.Editor.QuestionBody.Render("Answer required")
+		uv.NewStyledString(row).Draw(scr, area)
+		if noteOpen && f.pointer.buttonAt(f.pointer.at.X, f.pointer.at.Y) == 1 {
+			f.pointer.paint(scr, f.Styles, opts, area)
+		}
+		return
+	}
+	uv.NewStyledString(common.ButtonGroup(f.Styles, opts, " ")).Draw(scr, area)
+	f.pointer.paint(scr, f.Styles, opts, area)
+}
+
 // HandleScrollbar routes pointer capture to the active question before tabs
 // or content can consume the gesture.
 func (f *QuestionForm) HandleScrollbar(msg tea.Msg) bool {
 	switch msg.(type) {
 	case tea.BlurMsg, tea.WindowSizeMsg:
-		f.hoverX, f.hoverY = -1, -1
+		f.pointer.track(msg)
+		f.bounds = image.Rectangle{}
+		f.compositor = nil
+		f.pointer.hits = nil
+		f.actionArea = image.Rectangle{}
+		f.contentArea = image.Rectangle{}
+		f.previousTabArea = image.Rectangle{}
+		f.nextTabArea = image.Rectangle{}
 	}
 	var handled bool
 	if f.isConfirmTab() {
@@ -906,7 +1063,38 @@ func (f *QuestionForm) HandleScrollbar(msg tea.Msg) bool {
 		}
 	}
 	if handled {
-		f.hoverX, f.hoverY = -1, -1
+		f.pointer.shown = false
 	}
 	return handled
+}
+
+// HandleMouseDown routes textarea selection without consuming tabs or buttons.
+func (f *QuestionForm) HandleMouseDown(x, y int) bool {
+	if !image.Pt(x, y).In(f.contentArea) || f.isConfirmTab() || f.activeIdx >= f.numQuestions {
+		return false
+	}
+	if editor, ok := f.questions[f.activeIdx].(mouseSelectable); ok {
+		return editor.HandleMouseDown(x, y)
+	}
+	return false
+}
+
+// HandleMouseDrag preserves capture outside the textarea's visible bounds.
+func (f *QuestionForm) HandleMouseDrag(x, y int) bool {
+	if !f.isConfirmTab() && f.activeIdx < f.numQuestions {
+		if editor, ok := f.questions[f.activeIdx].(mouseSelectable); ok {
+			return editor.HandleMouseDrag(x, y)
+		}
+	}
+	return false
+}
+
+// HandleMouseRelease leaves the selection available for textarea editing.
+func (f *QuestionForm) HandleMouseRelease(x, y int) (bool, tea.Cmd) {
+	if !f.isConfirmTab() && f.activeIdx < f.numQuestions {
+		if editor, ok := f.questions[f.activeIdx].(mouseSelectable); ok {
+			return editor.HandleMouseRelease(x, y)
+		}
+	}
+	return false, nil
 }

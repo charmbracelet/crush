@@ -472,9 +472,11 @@ type UI struct {
 	completionsStartIndex    int
 	completionsQuery         string
 	completionsPositionStart image.Point // x,y where user typed '@'
+	completionsArea          image.Rectangle
 
 	// Chat components
-	chat *Chat
+	chat        *Chat
+	chromeMouse chromeMouse
 
 	// onboarding state
 	onboarding struct {
@@ -548,6 +550,10 @@ type UI struct {
 	// Notification state
 	notifyBackend       notification.Backend
 	notifyWindowFocused bool
+	// windowFocus ignores the clicks that focus the terminal's window, and
+	// focusReports counts the times it got its focus back.
+	windowFocus  windowFocus
+	focusReports int
 	// custom commands & mcp commands
 	customCommands []commands.CustomCommand
 	mcpPrompts     []commands.MCPPrompt
@@ -647,8 +653,6 @@ type UI struct {
 	// lastActivation is where and when a click last activated a control.
 	// See the tea.MouseClickMsg case in Update.
 	lastActivation clickActivation
-	hoverX         int
-	hoverY         int
 
 	// subAgentsRunning is how many subagents were still working as of the
 	// last update. Counting them walks the whole transcript, so it is
@@ -1120,6 +1124,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		paste.Content = strings.ReplaceAll(paste.Content, "\r\n", "\n")
 		msg = paste
 	}
+	switch msg.(type) {
+	case tea.KeyPressMsg, tea.PasteMsg:
+		// Typing means the window has focus, even if the report of it went
+		// astray, as while another program had the terminal.
+		m.windowFocus = windowFocused
+	}
 	if click, ok := msg.(tea.MouseClickMsg); ok {
 		// We only use the left button for now, and the right one in the
 		// mode menu, where it sets the default mode.
@@ -1131,6 +1141,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// second press on the same cell stops it from acting on whatever is
 		// now under the pointer, while a quick click elsewhere still acts.
 		if m.lastActivation.repeatedBy(click) {
+			return m, nil
+		}
+		// The click that focuses the window isn't meant for what it lands
+		// on, a dialog included.
+		if m.windowFocus != windowFocused {
 			return m, nil
 		}
 	}
@@ -1147,8 +1162,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.handleDialogAction(action)
 		case tea.MouseMotionMsg:
 			// Moving the pointer over the dialogs changes only the dialogs,
-			// unless it ends a gesture begun beneath them.
-			m.dialogMotionOnly = !m.chat.mouseDown && !m.textareaMouseSelecting
+			// unless it ends a gesture begun beneath them or leaves a
+			// control hovered beneath them.
+			hovered := m.clearControlHover()
+			m.dialogMotionOnly = !hovered && !m.chat.mouseDown && !m.textareaMouseSelecting
 			m.releasePointerBeneathDialog()
 			m.dialog.Update(msg)
 			return m, nil
@@ -1176,7 +1193,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else if editor.HandleScrollbar(msg) {
 			m.chat.clearScrollbarInteraction()
 			m.clearSidebarScrollbarInteraction()
-			m.hoverX, m.hoverY = -1, -1
 			return m, nil
 		}
 	}
@@ -1192,6 +1208,15 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.FocusMsg:
 		slowPoll := m.gitBranchPollDelay() == gitBranchBlurredPollInterval
 		m.notifyWindowFocused = true
+		if m.windowFocus == windowBlurred {
+			m.windowFocus = windowRefocused
+			m.focusReports++
+			report := m.focusReports
+			cmds = append(cmds, tea.Tick(focusedDrawDelay, func(time.Time) tea.Msg {
+				return focusedDrawMsg{report: report}
+			}))
+		}
+		m.invalidateFrames()
 		if slowPoll {
 			// The branch poll slowed down while unfocused: catch up on
 			// checkouts made in the meantime and restart the poll at the
@@ -1200,8 +1225,23 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.fetchGitBranch(), m.gitBranchTicker())
 		}
 		m.dialog.Update(msg)
+	case focusedDrawMsg:
+		// A frame drawn since an earlier focus report says nothing about
+		// the click that focuses the window this time.
+		if m.windowFocus == windowRefocused && msg.report == m.focusReports {
+			m.windowFocus = windowFocused
+		}
 	case tea.BlurMsg:
 		m.notifyWindowFocused = false
+		m.windowFocus = windowBlurred
+		m.completionsArea = image.Rectangle{}
+		if m.completions != nil {
+			m.completions.HideHover()
+		}
+		m.clearChromeMouseGeometry()
+		if m.attachments != nil {
+			m.attachments.ClearMouseGeometry()
+		}
 		m.chat.clearScrollbarInteraction()
 		m.clearSidebarScrollbarInteraction()
 		m.dialog.Update(msg)
@@ -1657,6 +1697,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		m.completionsArea = image.Rectangle{}
+		if m.completions != nil {
+			m.completions.HideHover()
+		}
 		m.clearSidebarScrollbarInteraction()
 		m.dialog.Update(msg)
 		// Suppress the chat's full-height scan during the resize so a drag
@@ -1699,12 +1743,19 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.detailsCover(msg.X, msg.Y) {
 			break
 		}
+		if handled, cmd := m.handleCompletionMouse(msg); handled {
+			return m, cmd
+		}
 		// Clicks in the textarea move the cursor, which re-checks its @word.
 		if m.completionsOpen && !image.Pt(msg.X, msg.Y).In(m.textareaArea()) {
 			m.closeCompletions()
 		}
 		if m.handleScrollbarMouse(msg) {
 			break
+		}
+		if handled, cmd := m.clickChromeMouse(msg); handled {
+			m.lastActivation = activatedBy(msg)
+			return m, cmd
 		}
 
 		// The mode badge opens the mode menu. The press is kept so that
@@ -1718,6 +1769,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.activeInline != nil {
 			if selectable, ok := m.activeInline.(dialog.MouseSelectableEditor); ok &&
 				selectable.HandleMouseDown(msg.X, msg.Y) {
+				if cmd := m.handleClickFocus(msg); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
 				return m, tea.Batch(cmds...)
 			}
 			if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
@@ -1787,40 +1841,61 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// panel; everything else goes to the view behind it. A scrollbar
 		// drag keeps the pointer it captured.
 		if !m.scrollbarDragging() && m.terminalTakesMouse(image.Pt(msg.X, msg.Y), false) {
+			m.clearControlHover()
 			return m, tea.Batch(append(cmds, m.handleTerminalMsg(msg))...)
 		}
 
+		if handled, cmd := m.handleCompletionMouse(msg); handled {
+			m.clearControlHover()
+			return m, cmd
+		}
 		if m.handleScrollbarMouse(msg) {
+			m.clearControlHover()
 			if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
-				m.hoverX, m.hoverY = -1, -1
 				clickable.SetHover(-1, -1)
 			}
 			m.markScrollOnly()
 			break
 		}
-		if m.state == uiChat && msg.Button == tea.MouseNone && m.activeInline == nil && !m.textareaMouseSelecting && !m.chat.mouseDown {
-			// Ordinary hover must not discard cached conversation frames.
-			m.markScrollOnly()
-			break
+		if (m.state == uiChat || m.state == uiLanding || m.state == uiInitialize) && m.activeInline == nil {
+			if msg.Button != tea.MouseNone || m.textareaMouseSelecting || m.chat.mouseDown {
+				m.clearControlHover()
+			} else {
+				changed := m.hoverChromeMouse(msg.X, msg.Y)
+				attachmentX := -1
+				if image.Pt(msg.X, msg.Y).In(m.layout.editor) && msg.Y == m.layout.editor.Min.Y && !m.detailsCover(msg.X, msg.Y) {
+					attachmentX = msg.X - m.layout.editor.Min.X
+				}
+				if m.attachments != nil && m.attachments.HandleHover(attachmentX) {
+					changed = true
+				}
+				if changed {
+					m.invalidateFrames()
+					break
+				}
+				// Ordinary hover must not discard cached conversation frames.
+				m.markScrollOnly()
+				break
+			}
 		}
 
 		// Track hover position for inline editors.
 		if m.activeInline != nil {
 			if selectable, ok := m.activeInline.(dialog.MouseSelectableEditor); ok &&
 				selectable.HandleMouseDrag(msg.X, msg.Y) {
+				m.clearControlHover()
 				return m, tea.Batch(cmds...)
 			}
-			// The pointer hovers nothing under the details overlay.
+			// A held button drags rather than hovers, and the pointer
+			// hovers nothing under the details overlay.
 			x, y := msg.X, msg.Y
-			if m.detailsCover(x, y) {
+			if msg.Button != tea.MouseNone || m.detailsCover(x, y) {
 				x, y = -1, -1
 			}
-			if m.hoverX != x || m.hoverY != y {
-				m.hoverX = x
-				m.hoverY = y
-				if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
-					clickable.SetHover(x, y)
-				}
+			// The header stays clickable beside the form.
+			m.hoverChromeMouse(x, y)
+			if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
+				clickable.SetHover(x, y)
 			}
 		}
 
@@ -1922,13 +1997,16 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.detailsCover(msg.Mouse.X, msg.Mouse.Y) {
 			break
 		}
+		if handled, cmd := m.handleCompletionMouse(msg); handled {
+			return m, cmd
+		}
 
 		// Route wheel events to active inline editor only when the
 		// mouse is over the editor area, so scrolling over the chat
 		// still scrolls the chat.
 		if m.activeInline != nil && image.Pt(msg.Mouse.X, msg.Mouse.Y).In(m.layout.editor) {
-			if we, ok := m.activeInline.(common.WheelScrollable); ok {
-				we.HandleWheel(msg.DeltaX, msg.DeltaY)
+			if form, ok := m.activeInline.(*dialog.QuestionForm); ok {
+				form.HandleWheelAt(msg.Mouse.X, msg.Mouse.Y, msg.DeltaX, msg.DeltaY)
 				return m, tea.Batch(cmds...)
 			}
 		}
@@ -2618,6 +2696,19 @@ func (m *UI) countLiveBangRun(sessionID, command string) {
 	m.liveBangRuns[bangRun{sessionID, command}]++
 }
 
+// clearControlHover removes feedback when a higher layer owns the pointer,
+// and reports whether a control beneath the pointer was hovered.
+func (m *UI) clearControlHover() bool {
+	changed := m.hoverChromeMouse(-1, -1)
+	if m.attachments != nil && m.attachments.HandleHover(-1) {
+		changed = true
+	}
+	if changed {
+		m.invalidateFrames()
+	}
+	return changed
+}
+
 // detailsCover reports whether the compact details overlay hides the point.
 // Callers check the terminal first, since it draws over the overlay.
 func (m *UI) detailsCover(x, y int) bool {
@@ -2671,6 +2762,30 @@ func activatedBy(msg tea.MouseClickMsg) clickActivation {
 func (a clickActivation) repeatedBy(msg tea.MouseClickMsg) bool {
 	return image.Pt(msg.X, msg.Y) == a.cell && time.Since(a.at) < doubleClickThreshold
 }
+
+// windowFocus is how clicks stand with the focus of the terminal's window.
+type windowFocus uint8
+
+const (
+	// windowFocused takes clicks, as do terminals that never report focus.
+	windowFocused windowFocus = iota
+	// windowBlurred ignores them: the next one most likely focuses the
+	// window.
+	windowBlurred
+	// windowRefocused still ignores them until a frame has been drawn with
+	// focus, because the click that focused the window arrives right behind
+	// the focus report.
+	windowRefocused
+)
+
+// focusedDrawDelay is long enough for Bubble Tea, which draws up to 60
+// frames a second, to have drawn a frame since the window got its focus
+// back. View runs after every update, so it can't tell by itself.
+const focusedDrawDelay = 2 * time.Second / 60
+
+// focusedDrawMsg arrives once a frame has been drawn since focus report
+// number report.
+type focusedDrawMsg struct{ report int }
 
 // releasePointerBeneathDialog ends gestures begun beneath a dialog, because
 // the dialog now receives their remaining motion and release.
@@ -3906,6 +4021,7 @@ func (m *UI) openAuthenticationDialogWithMethod(provider catwalk.Provider, model
 
 func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	var cmds []tea.Cmd
+	m.clearControlHover()
 
 	handleGlobalKeys := func(msg tea.KeyPressMsg) bool {
 		switch {
@@ -4088,20 +4204,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			// Handle completions if open.
 			if m.completionsOpen {
 				if msg, ok := m.completions.Update(msg); ok {
-					switch msg := msg.(type) {
-					case completions.SelectionMsg[completions.FileCompletionValue]:
-						cmds = append(cmds, m.insertFileCompletion(msg.Value.Path))
-						if !msg.KeepOpen {
-							m.closeCompletions()
-						}
-					case completions.SelectionMsg[completions.ResourceCompletionValue]:
-						cmds = append(cmds, m.insertMCPResourceCompletion(msg.Value))
-						if !msg.KeepOpen {
-							m.closeCompletions()
-						}
-					case completions.ClosedMsg:
-						m.completionsOpen = false
-					}
+					cmds = append(cmds, m.handleCompletionSelection(msg))
 					return tea.Batch(cmds...)
 				}
 			}
@@ -4498,7 +4601,9 @@ func (m *UI) drawHeaderWith(scr uv.Screen, area uv.Rectangle, compact, detailsTo
 		m.subAgentsRunning,
 		m.backgroundJobs,
 		m.currentContextWindow(),
+		m.chromeMouse.hovered == chromeDetails,
 	)
+	m.chromeMouse.bounds[chromeDetails] = m.header.detailsBounds
 }
 
 // drawBackdropKeepCursor draws the backdrop and keeps its cursor, which
@@ -4582,8 +4687,9 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	case uiInitialize:
 		m.drawHeader(scr, layout.header)
 
-		main := uv.NewStyledString(m.initializeView())
-		main.Draw(scr, layout.main)
+		view := m.initializeView()
+		uv.NewStyledString(view).Draw(scr, layout.main)
+		m.placeInitializeButtons(layout.main, lipgloss.Height(view))
 
 	case uiLanding:
 		m.drawHeader(scr, layout.header)
@@ -4650,7 +4756,9 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	m.status.Draw(scr, layout.status)
 
 	// Draw completions popup if open
-	if !isOnboarding && m.completionsOpen && m.completions.HasItems() {
+	m.completionsArea = image.Rectangle{}
+	if !isOnboarding && m.activeInline == nil && m.completionsOpen && m.completions.HasItems() {
+		m.completions.SetSize(area.Dx(), area.Dy())
 		w, h := m.completions.Size()
 		x := m.completionsPositionStart.X
 		y := m.completionsPositionStart.Y - h
@@ -4663,10 +4771,12 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		y = max(0, y+1) // Offset for attachments row
 
 		completionsView := uv.NewStyledString(m.completions.Render())
-		completionsView.Draw(scr, image.Rectangle{
+		m.completionsArea = image.Rectangle{
 			Min: image.Pt(x, y),
 			Max: image.Pt(x+w, y+h),
-		})
+		}.Intersect(area)
+		completionsView.Draw(scr, m.completionsArea)
+		common.PaintHover(scr, m.com.Styles, m.completions.HoverRect().Add(m.completionsArea.Min).Intersect(m.completionsArea))
 	}
 
 	// Debugging rendering (visually see when the tui rerenders)
@@ -4791,7 +4901,7 @@ func (m *UI) View() tea.View {
 // mouse reporting afterward. Keep progress outside the frame cache so its
 // randomized value stays fresh.
 func (m *UI) applyTerminalStatus(v *tea.View) {
-	v.MouseMode = mouseMode(m.mouseEnabled, m.activeInline != nil || m.dialog.HandlesHover() || m.state == uiChat && (m.chat.scrollbarAvailable() || m.sidebarScrollbarAvailable()))
+	v.MouseMode = mouseMode(m.mouseEnabled, m.activeInline != nil || m.completionsOpen || m.dialog.HandlesHover() || m.state == uiChat || m.state == uiLanding || m.state == uiInitialize)
 	v.ProgramStatus = m.programStatus()
 	v.ProgramResume = m.programResume()
 	if m.progressBarEnabled && m.sendProgressBar && m.isAgentBusy() {
@@ -5310,6 +5420,11 @@ func (m *UI) updateTextareaWithPrevHeight(msg tea.Msg, prevHeight int) tea.Cmd {
 // updateSize updates the sizes of UI components based on the current layout.
 func (m *UI) updateSize() {
 	m.invalidateFrames()
+	m.completionsArea = image.Rectangle{}
+	m.clearChromeMouseGeometry()
+	if m.attachments != nil {
+		m.attachments.ClearMouseGeometry()
+	}
 
 	// Set status width
 	m.status.SetWidth(m.layout.status.Dx())
@@ -6063,6 +6178,7 @@ func (m *UI) sysadminPromptFunc(info textarea.PromptInfo) string {
 // closeCompletions closes the completions popup and resets state.
 func (m *UI) closeCompletions() {
 	m.completionsOpen = false
+	m.completionsArea = image.Rectangle{}
 	m.completionsQuery = ""
 	m.completionsStartIndex = 0
 	m.completions.Close()

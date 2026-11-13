@@ -30,9 +30,10 @@ type header struct {
 	logo        string
 	compactLogo string
 
-	com     *common.Common
-	width   int
-	compact bool
+	com           *common.Common
+	width         int
+	compact       bool
+	detailsBounds uv.Rectangle
 }
 
 // newHeader creates a new header model.
@@ -84,7 +85,9 @@ func (h *header) drawHeader(
 	runningSubAgents int,
 	backgroundJobs int,
 	contextWindow int64,
+	detailsHovered bool,
 ) {
+	h.detailsBounds = uv.Rectangle{}
 	t := h.com.Styles
 	if width != h.width || compact != h.compact {
 		h.logo = renderLogo(h.com.Styles, compact, h.com.IsHyper(), width)
@@ -106,7 +109,7 @@ func (h *header) drawHeader(
 	b.WriteString(h.compactLogo)
 
 	availDetailWidth := width - leftPadding - rightPadding - lipgloss.Width(b.String()) - minHeaderDiags - diagToDetailsSpacing
-	details := renderHeaderDetails(
+	details, hintOffset := renderHeaderDetails(
 		h.com,
 		session,
 		lspErrorCount,
@@ -119,6 +122,7 @@ func (h *header) drawHeader(
 		runningSubAgents,
 		backgroundJobs,
 		contextWindow,
+		detailsHovered,
 	)
 
 	remainingWidth := width -
@@ -135,6 +139,19 @@ func (h *header) drawHeader(
 		b.WriteString(" ")
 	}
 
+	// Only the complete, visible hint is interactive; truncation can remove it.
+	hint := keyhint.Label("ctrl+d") + " open"
+	if detailsOpen {
+		hint = keyhint.Label("ctrl+d") + " close"
+	}
+	if hintOffset >= 0 {
+		x := area.Min.X + leftPadding + lipgloss.Width(b.String()) + hintOffset
+		y := area.Min.Y
+		bounds := uv.Rect(x, y, ansi.StringWidth(hint), 1)
+		if bounds.In(area) && bounds.In(scr.Bounds()) {
+			h.detailsBounds = bounds
+		}
+	}
 	b.WriteString(details)
 
 	view := uv.NewStyledString(
@@ -143,7 +160,8 @@ func (h *header) drawHeader(
 	view.Draw(scr, area)
 }
 
-// renderHeaderDetails renders the details section of the header.
+// renderHeaderDetails returns the details and the visible hint's column offset,
+// or -1 when truncation removes any of the hint.
 func renderHeaderDetails(
 	com *common.Common,
 	session *session.Session,
@@ -157,7 +175,8 @@ func renderHeaderDetails(
 	runningSubAgents int,
 	backgroundJobs int,
 	contextWindow int64,
-) string {
+	hovered bool,
+) (string, int) {
 	t := com.Styles
 
 	var parts []string
@@ -212,12 +231,17 @@ func renderHeaderDetails(
 
 	const keystroke = "ctrl+d"
 	keystrokeLabel := keyhint.Label(keystroke)
+	keyStyle, tipStyle := t.Header.Keystroke, t.Header.KeystrokeTip
+	if hovered {
+		keyStyle = keyStyle.Underline(true)
+		tipStyle = tipStyle.Underline(true)
+	}
 	switch {
 	case !detailsToggle:
 	case detailsOpen:
-		parts = append(parts, t.Header.Keystroke.Render(keystrokeLabel)+t.Header.KeystrokeTip.Render(" close"))
+		parts = append(parts, keyStyle.Render(keystrokeLabel)+tipStyle.Render(" close"))
 	default:
-		parts = append(parts, t.Header.Keystroke.Render(keystrokeLabel)+t.Header.KeystrokeTip.Render(" open "))
+		parts = append(parts, keyStyle.Render(keystrokeLabel)+tipStyle.Render(" open "))
 	}
 
 	dot := t.Header.Separator.Render(" • ")
@@ -241,7 +265,11 @@ func renderHeaderDetails(
 	}
 
 	result := cwd + metadata
-	return ansi.Truncate(result, max(0, availWidth), "…")
+	hintOffset := -1
+	if detailsToggle && lipgloss.Width(result) <= availWidth {
+		hintOffset = lipgloss.Width(result) - lipgloss.Width(parts[len(parts)-1])
+	}
+	return ansi.Truncate(result, max(0, availWidth), "…"), hintOffset
 }
 
 // backgroundJobsLabel counts background jobs, as in "1 job" or "3 jobs".

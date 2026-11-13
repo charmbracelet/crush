@@ -38,7 +38,8 @@ type MCPAuth struct {
 
 	cancelAuth context.CancelFunc
 
-	keyMap struct {
+	buttons dialogActionButtons
+	keyMap  struct {
 		Submit key.Binding
 		Copy   key.Binding
 		Skip   key.Binding
@@ -82,6 +83,7 @@ func (m *MCPAuth) ID() string {
 
 // CancelAuth cancels any in-progress authentication.
 func (m *MCPAuth) CancelAuth() {
+	m.buttons.clear()
 	if m.cancelAuth != nil {
 		m.cancelAuth()
 		m.cancelAuth = nil
@@ -90,6 +92,12 @@ func (m *MCPAuth) CancelAuth() {
 
 // HandleMsg processes messages and returns actions.
 func (m *MCPAuth) HandleMsg(msg tea.Msg) Action {
+	if press, handled := m.buttons.handle(msg); handled {
+		if press == nil {
+			return nil
+		}
+		msg = *press
+	}
 	switch msg := msg.(type) {
 	case spinner.TickMsg:
 		switch m.state {
@@ -215,9 +223,25 @@ func (m *MCPAuth) currentServer() mcptools.PendingAuthServer {
 func (m *MCPAuth) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := m.com.Styles
 	width, innerWidth := authWidths(t, area, authDialogMaxWidth)
-	help := renderDialogHelp(t, &m.help, m, innerWidth)
-	view, _ := authFrame(t, width, area.Dy(), m.title(), m.body(innerWidth), help, false)
+	buttons := []dialogButton{}
+	switch m.state {
+	case MCPAuthStatePrompt:
+		if m.current < len(m.pending) {
+			buttons = append(buttons, dialogButton{"Open browser", tea.KeyEnter}, dialogButton{"Skip", 's'})
+		}
+	case MCPAuthStateAuthenticating:
+		if m.authURL() != "" {
+			buttons = append(buttons, dialogButton{"Open browser", tea.KeyEnter})
+		}
+	case MCPAuthStateSuccess:
+		buttons = append(buttons, dialogButton{"Continue", tea.KeyEnter})
+	}
+	buttons = append(buttons, dialogButton{"Cancel", tea.KeyEscape})
+	title, parts := m.title(), m.body(innerWidth)
+	help := m.buttons.footer(t, innerWidth, area.Dy(), authWholeHeight(t, width, title, parts, false), &m.help, m, buttons...)
+	view, _ := authFrame(t, width, area.Dy(), title, parts, help, false)
 	DrawCenter(scr, area, view)
+	m.buttons.place(t, scr, area, view, false)
 	return nil
 }
 

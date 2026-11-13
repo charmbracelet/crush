@@ -38,10 +38,8 @@ type CheckpointHandoffInline struct {
 
 	heightChanged bool
 
-	compositor  *lipgloss.Compositor
+	buttons     buttonPointer
 	buttonsArea image.Rectangle
-	hoverX      int
-	hoverY      int
 	pendingCmd  tea.Cmd
 
 	// OnKeep adopts the staged checkpoint.
@@ -132,6 +130,7 @@ func NewCheckpointHandoffInline(com *common.Common) *CheckpointHandoffInline {
 // Dismissing is not answering: esc collapses the prompt and leaves the staged
 // checkpoint alone, so the palette can still offer keep and discard.
 func (c *CheckpointHandoffInline) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
+	c.buttons.track(msg)
 	if c.editing {
 		switch {
 		case key.Matches(msg, c.keyClose):
@@ -224,7 +223,7 @@ func (c *CheckpointHandoffInline) run(choice int) tea.Cmd {
 func (c *CheckpointHandoffInline) PendingCmd() tea.Cmd { return c.pendingCmd }
 
 // SetHover implements MouseClickableEditor.
-func (c *CheckpointHandoffInline) SetHover(x, y int) { c.hoverX, c.hoverY = x, y }
+func (c *CheckpointHandoffInline) SetHover(x, y int) { c.buttons.hover(x, y) }
 
 // HandleMouseClick implements MouseClickableEditor. Keep and discard answer
 // the prompt; redo opens the notes editor, as its key does.
@@ -249,7 +248,7 @@ func (c *CheckpointHandoffInline) hitButton(x, y int) int {
 	if !image.Pt(x, y).In(c.buttonsArea) {
 		return -1
 	}
-	return common.HitButtonIndex(c.compositor, x, y)
+	return c.buttons.buttonAt(x, y)
 }
 
 // Height returns the lines the prompt needs at the given content width.
@@ -274,10 +273,7 @@ func (c *CheckpointHandoffInline) choiceLayout(width int) checkpointChoiceLayout
 	// how the plan handoff renders when the chat holds focus.
 	inactive := !c.focused
 	selectedChoice := c.selectedChoice
-	hoveredBtn := -1
-	if c.focused {
-		hoveredBtn = c.hitButton(c.hoverX, c.hoverY)
-	} else {
+	if !c.focused {
 		selectedChoice = -1
 	}
 
@@ -285,7 +281,6 @@ func (c *CheckpointHandoffInline) choiceLayout(width int) checkpointChoiceLayout
 		{
 			Text:           "Keep",
 			Selected:       selectedChoice == choiceKeep,
-			Hovered:        hoveredBtn == choiceKeep,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 1,
@@ -293,7 +288,6 @@ func (c *CheckpointHandoffInline) choiceLayout(width int) checkpointChoiceLayout
 		{
 			Text:           "Discard",
 			Selected:       selectedChoice == choiceDiscard,
-			Hovered:        hoveredBtn == choiceDiscard,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 2,
@@ -301,7 +295,6 @@ func (c *CheckpointHandoffInline) choiceLayout(width int) checkpointChoiceLayout
 		{
 			Text:           "Redo with notes",
 			Selected:       selectedChoice == choiceRedo,
-			Hovered:        hoveredBtn == choiceRedo,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 5,
@@ -323,7 +316,7 @@ func (c *CheckpointHandoffInline) choiceLayout(width int) checkpointChoiceLayout
 
 // Draw renders the prompt within the given area.
 func (c *CheckpointHandoffInline) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	c.compositor = nil
+	c.buttons.hits = nil
 	c.buttonsArea = image.Rectangle{}
 	if c.editing {
 		return c.drawEditor(scr, area)
@@ -336,9 +329,12 @@ func (c *CheckpointHandoffInline) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cu
 
 	buttonsX := area.Min.X + checkpointHandoffIndent
 	buttons := common.ButtonGroup(c.com.Styles, layout.buttons, layout.spacing)
-	c.compositor = common.ButtonHitCompositor(c.com.Styles, layout.buttons, layout.spacing, buttonsX, y)
+	c.buttons.hits = common.ButtonHitCompositor(c.com.Styles, layout.buttons, layout.spacing, buttonsX, y)
 	c.buttonsArea = image.Rect(buttonsX, y, area.Max.X, min(area.Max.Y, y+lipgloss.Height(buttons)))
 	drawStyledText(scr, image.Rect(buttonsX, y, area.Max.X, area.Max.Y), buttons)
+	if c.focused {
+		c.buttons.paint(scr, c.com.Styles, layout.buttons, c.buttonsArea)
+	}
 
 	return nil
 }
@@ -401,6 +397,9 @@ func (c *CheckpointHandoffInline) SetFocused(focused bool) {
 	} else {
 		c.editor.Blur()
 	}
+	if !focused {
+		c.buttons.track(tea.BlurMsg{})
+	}
 }
 
 // ShortHelp returns the status bar bindings for the current state.
@@ -414,6 +413,7 @@ func (c *CheckpointHandoffInline) ShortHelp() []key.Binding {
 // HandlePaste implements PasteableEditor, so a set of notes copied from the
 // transcript or a file can be dropped straight into the redo prompt.
 func (c *CheckpointHandoffInline) HandlePaste(msg tea.PasteMsg) tea.Cmd {
+	c.buttons.track(msg)
 	if !c.editing {
 		return nil
 	}

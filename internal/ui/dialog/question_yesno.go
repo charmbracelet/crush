@@ -21,6 +21,7 @@ type YesNo struct {
 	selectedNo bool
 	focused    bool
 	compositor *lipgloss.Compositor
+	buttonArea image.Rectangle
 	hoverX     int
 	hoverY     int
 
@@ -192,6 +193,7 @@ func fitYesNo(height, questionRows, descRows, noteRows int) yesNoFit {
 func (d *YesNo) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	d.lastWidth = area.Dx()
 	d.compositor = nil
+	d.buttonArea = image.Rectangle{}
 	if area.Dy() <= 0 || area.Dx() <= 0 {
 		return nil
 	}
@@ -227,6 +229,7 @@ func (d *YesNo) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		{Text: "No", Selected: d.selectedNo, Padding: 3, UnderlineIndex: 0},
 	}
 	d.compositor = common.ButtonHitCompositor(d.Styles, buttonOptsList, " ", area.Min.X, y)
+	d.buttonArea = image.Rect(area.Min.X, y, area.Max.X, y+1).Intersect(area)
 	hoveredBtn := common.HitButtonIndex(d.compositor, d.hoverX, d.hoverY)
 	buttonOptsList[0].Hovered = hoveredBtn == 0
 	buttonOptsList[1].Hovered = hoveredBtn == 1
@@ -263,6 +266,9 @@ func (d *YesNo) HandlePaste(msg tea.PasteMsg) tea.Cmd { return d.handlePaste(msg
 // HandleMouseClick checks if the click landed on a button and
 // triggers the corresponding answer.
 func (d *YesNo) HandleMouseClick(x, y int) (bool, bool) {
+	if !image.Pt(x, y).In(d.buttonArea) {
+		return false, false
+	}
 	switch common.HitButtonIndex(d.compositor, x, y) {
 	case 0: // Yes
 		d.closeNote()

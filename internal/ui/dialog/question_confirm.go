@@ -43,6 +43,7 @@ type ConfirmComponent struct {
 	scrolled     bool // the user moved the summary scroll
 	scrollable   bool // last draw overflowed its area
 	compositor   *lipgloss.Compositor
+	buttonArea   image.Rectangle
 	hoverX       int
 	hoverY       int
 
@@ -219,6 +220,7 @@ func fitConfirm(height, titleRows, regionRows int, hasWarning bool) confirmFit {
 func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	c.lastWidth = area.Dx()
 	c.compositor = nil
+	c.buttonArea = image.Rectangle{}
 	viewport := area.Dy()
 	if viewport <= 0 || area.Dx() <= 0 {
 		c.scrollable = false
@@ -305,6 +307,7 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 		// Build compositor for button hit detection.
 		c.compositor = common.ButtonHitCompositor(c.Styles, confirmButtonOpts, " ", area.Min.X, y)
+		c.buttonArea = image.Rect(area.Min.X, y, area.Max.X, y+1).Intersect(area)
 		hoveredBtn := common.HitButtonIndex(c.compositor, c.hoverX, c.hoverY)
 		confirmButtonOpts[0].Hovered = hoveredBtn == 0
 		confirmButtonOpts[1].Hovered = hoveredBtn == 1
@@ -327,6 +330,9 @@ func (c *ConfirmComponent) SetHover(x, y int) { c.hoverX = x; c.hoverY = y }
 // triggers the corresponding action. Returns done=true for Yup!,
 // done=false for Not yet (goes back to editing).
 func (c *ConfirmComponent) HandleMouseClick(x, y int) (bool, bool) {
+	if !image.Pt(x, y).In(c.buttonArea) {
+		return false, false
+	}
 	switch common.HitButtonIndex(c.compositor, x, y) {
 	case 0: // Yup!
 		c.confirmYes = true

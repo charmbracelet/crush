@@ -17,6 +17,29 @@ func clickQuestionText(t *testing.T, f *QuestionForm, area image.Rectangle, text
 	return f.HandleMouseClick(point.X, point.Y)
 }
 
+// A narrow viewport clips the buttons, so a click on their row just right
+// of the viewport misses instead of answering.
+func TestQuestionButtonsRejectClippedCells(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	narrow := image.Rect(5, 3, 12, 20)
+
+	d := NewYesNo(&sty, question.Question{ID: "yes", Text: "Continue?"})
+	yes := paintedTextPoint(t, drawScreen(d, narrow), "Yes")
+	done, handled := d.HandleMouseClick(narrow.Max.X, yes.Y)
+	require.False(t, done)
+	require.False(t, handled)
+
+	c := NewConfirmComponent(&sty, "Confirm", "Context", nil, nil, nil)
+	submitted := false
+	c.OnConfirm = func() { submitted = true }
+	yup := paintedTextPoint(t, drawScreen(c, narrow), "Yup!")
+	done, handled = c.HandleMouseClick(narrow.Max.X, yup.Y)
+	require.False(t, done)
+	require.False(t, handled)
+	require.False(t, submitted)
+}
+
 // Clicking another choice closes an open note under the choice it was
 // opened for, so later input reaches neither. A click inside the note keeps
 // it open.

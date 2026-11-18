@@ -192,6 +192,11 @@ type Workspace interface {
 	AgentSetMain(agentID string) error
 	AgentSummarize(ctx context.Context, sessionID string) error
 	UpdateAgentModel(ctx context.Context) error
+	SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error
+	// AgentSessionStatus reports whether a session is busy and the model
+	// it runs on, which may differ from AgentModel's default. The model is
+	// zero when unknown.
+	AgentSessionStatus(sessionID string) (busy bool, model AgentModel)
 	InitCoderAgent(ctx context.Context) error
 	InitCoderAgentNonInteractive(ctx context.Context) error
 	GetDefaultSmallModel(providerID string) config.SelectedModel

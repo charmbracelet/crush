@@ -7,7 +7,6 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"charm.land/x/nerdfont"
-	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -78,6 +77,7 @@ func (h *header) drawHeader(
 	gitBranch string,
 	runningSubAgents int,
 	backgroundJobs int,
+	contextWindow int64,
 ) {
 	t := h.com.Styles
 	if width != h.width || compact != h.compact {
@@ -110,6 +110,7 @@ func (h *header) drawHeader(
 		gitBranch,
 		runningSubAgents,
 		backgroundJobs,
+		contextWindow,
 	)
 
 	remainingWidth := width -
@@ -145,6 +146,7 @@ func renderHeaderDetails(
 	gitBranch string,
 	runningSubAgents int,
 	backgroundJobs int,
+	contextWindow int64,
 ) string {
 	t := com.Styles
 
@@ -166,10 +168,9 @@ func renderHeaderDetails(
 		parts = append(parts, t.LSP.ErrorDiagnostic.Render(fmt.Sprintf("%s%d", nerdfont.Glyph(styles.LSPErrorIcon, "E"), lspErrorCount)))
 	}
 
-	agentCfg := com.Config().Agents[config.AgentCoder]
-	model := com.Config().GetModelByType(agentCfg.Model)
-	if model != nil && model.ContextWindow > 0 {
-		percentage := (float64(session.CompletionTokens+session.PromptTokens) / float64(model.ContextWindow)) * 100
+	// The window of the current session's model, which may not be the default.
+	if contextWindow > 0 {
+		percentage := (float64(session.CompletionTokens+session.PromptTokens) / float64(contextWindow)) * 100
 		percentageText := fmt.Sprintf("%d%%", int(percentage))
 		if session.EstimatedUsage {
 			percentageText = "~" + percentageText

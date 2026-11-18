@@ -190,7 +190,14 @@ func (m *UI) dispatchBusyRefresh() tea.Cmd {
 		st := busyStateMsg{gen: gen, forSession: sessionID}
 		st.ready, st.agentBusy, st.model = probeAgent(ws)
 		if st.ready && sessionID != "" {
-			st.sessionBusy = ws.AgentIsSessionBusy(sessionID)
+			var model workspace.AgentModel
+			st.sessionBusy, model = ws.AgentSessionStatus(sessionID)
+			// The session's model, when known, stands in for the default;
+			// the agent is the workspace's either way.
+			if model.ModelCfg.Model != "" {
+				model.Agent = st.model.Agent
+				st.model = model
+			}
 			st.backgroundJobs = ws.AgentRunningBackgroundJobs(sessionID)
 		}
 		st.permMode = ws.PermissionMode()
@@ -249,6 +256,10 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 	m.agentBusyCache.set(msg.agentBusy)
 	m.permModeCache.set(msg.permMode)
 	m.agentReady = msg.ready
+	// Follow the provider of the model in view, as on a session switch.
+	if prev, next := m.agentModel.ModelCfg.Provider, msg.model.ModelCfg.Provider; prev != "" && next != "" && next != prev {
+		m.applyThemeForProvider(next)
+	}
 	m.agentModel = msg.model
 	modeChanged := m.followMainAgent(msg.model.Agent)
 	if prevMode != msg.permMode || modeChanged {

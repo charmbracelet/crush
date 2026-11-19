@@ -1251,3 +1251,26 @@ func TestDrawSessionDetails_StopsAboveEditor(t *testing.T) {
 		require.Lessf(t, bottom, u.layout.sessionDetails.Max.Y-1, "%dx%d: panel border runs to the editor row", size.w, size.h)
 	}
 }
+
+func TestInlinePasteNormalizesCRLF(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	f := dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+		ID: "answer", Type: question.TypeFreeText, Text: "Answer",
+	}}})
+	u.activeInline = f
+	u.focus = uiFocusEditor
+	u.layout.editor = image.Rect(3, 15, 73, 30)
+	u.Update(tea.PasteMsg{Content: "first line\r\nsecond line"})
+	scr := uv.NewScreenBuffer(80, 35)
+	f.Draw(scr, u.layout.editor)
+	lines := strings.Split(strings.ReplaceAll(ansi.Strip(scr.Render()), "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		if strings.Contains(line, "first line") {
+			require.Less(t, i+1, len(lines))
+			require.Contains(t, lines[i+1], "second line", "a CRLF paste is one line break")
+			return
+		}
+	}
+	t.Fatal("the paste reached the inline form")
+}

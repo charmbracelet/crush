@@ -106,6 +106,9 @@ type busyStateMsg struct {
 	// sessionBusy reports whether forSession itself has a run in flight,
 	// unlike agentBusy, which any session or shell command sets.
 	sessionBusy bool
+	// backgroundJobs is how many background shells the agent has running
+	// for forSession's tree.
+	backgroundJobs int
 	// model is the coordinator's active agent and selected model, fetched by
 	// the same probe so the sidebar/landing model info renders from
 	// memoized state and the input mode follows the shared agent. Zero (and
@@ -188,6 +191,7 @@ func (m *UI) dispatchBusyRefresh() tea.Cmd {
 		st.ready, st.agentBusy, st.model = probeAgent(ws)
 		if st.ready && sessionID != "" {
 			st.sessionBusy = ws.AgentIsSessionBusy(sessionID)
+			st.backgroundJobs = ws.AgentRunningBackgroundJobs(sessionID)
 		}
 		st.permMode = ws.PermissionMode()
 		return st
@@ -273,6 +277,7 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 	}
 	m.probedSession = msg.forSession
 	m.probedSessionBusy = msg.sessionBusy
+	m.backgroundJobs = msg.backgroundJobs
 	if prevBusy != busy {
 		m.renderPills()
 	}

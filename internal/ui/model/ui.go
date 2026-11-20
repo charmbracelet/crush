@@ -3430,7 +3430,7 @@ func (m *UI) openAuthenticationDialog(provider catwalk.Provider, model config.Se
 		// providers sign in, gets the generic dialog. One that is already
 		// usable with an API key keeps the key editor.
 		providerCfg, known := m.com.Config().Providers.Get(string(provider.ID))
-		declaredOAuth := known && providerCfg.UsesOAuth()
+		declaredOAuth := known && providerCfg.DeclaresOAuth()
 		switch {
 		case declaredOAuth && providerCfg.OAuthToken == nil &&
 			providerCfg.HasAPIKey(m.com.Workspace.Resolver()):
@@ -3470,7 +3470,7 @@ func (m *UI) openAuthenticationDialogWithMethod(provider catwalk.Provider, model
 		case catwalk.InferenceProviderXAI:
 			dlg, cmd = dialog.NewOAuthGrok(m.com, isOnboarding, provider, model, modelType)
 		default:
-			if providerCfg, ok := m.com.Config().Providers.Get(string(provider.ID)); ok && providerCfg.UsesOAuth() {
+			if providerCfg, ok := m.com.Config().Providers.Get(string(provider.ID)); ok && providerCfg.DeclaresOAuth() {
 				dlg, cmd = dialog.NewOAuthGeneric(m.com, isOnboarding, provider, model, modelType, providerCfg.Auth)
 			}
 		}

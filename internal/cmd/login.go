@@ -91,7 +91,7 @@ func loginDeclaredProvider(ws workspace.Workspace, provider string, force bool) 
 	if !ok {
 		return fmt.Errorf("unknown platform: %s", provider)
 	}
-	if !pc.UsesOAuth() {
+	if !pc.DeclaresOAuth() {
 		return fmt.Errorf(
 			"provider %s has no OAuth flow to log in with; declare one with provider add --oauth-issuer and --oauth-client-id, or set an API key",
 			provider,

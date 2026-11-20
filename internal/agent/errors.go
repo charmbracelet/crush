@@ -68,7 +68,16 @@ func failureText(err error, m Model) (title, detail string) {
 		return "Request timed out", timedOut.userMessage()
 	}
 
+	// A rejected managed credential is explained without the provider's
+	// response body, and never as a sign-in nobody can perform.
+	if managedErr, ok := errors.AsType[*managedCredentialError](err); ok {
+		return "Credential rejected", stringext.Capitalize(managedErr.Error()) + "."
+	}
+
 	if providerErr, ok := errors.AsType[*fantasy.ProviderError](err); ok {
+		if m.Managed && providerErr.StatusCode == http.StatusUnauthorized {
+			return "Credential rejected", fmt.Sprintf("The managed credential for %s was rejected.", m.ModelCfg.Provider)
+		}
 		// An OAuth token the provider stopped honouring; retrying cannot fix it.
 		if m.OAuth && providerErr.StatusCode == http.StatusUnauthorized {
 			return reauthFinish(m)

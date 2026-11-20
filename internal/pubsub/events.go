@@ -48,6 +48,9 @@ const (
 	// PayloadTypeResync tells a client resuming its event stream that the
 	// events it missed cannot be replayed, so it must re-read its state.
 	PayloadTypeResync PayloadType = "resync"
+	// PayloadTypeCredentialsRequired asks the host that owns a managed
+	// credential to supply it; other clients skip it.
+	PayloadTypeCredentialsRequired PayloadType = "credentials_required"
 )
 
 // Payload wraps a discriminated JSON payload with a type tag.

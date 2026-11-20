@@ -490,7 +490,7 @@ func (m *Models) setProviderItems() error {
 			}
 
 			group := NewModelGroup(t, name, !p.NeedsSignIn())
-			if len(models) == 0 && p.UsesOAuth() {
+			if len(models) == 0 && p.DeclaresOAuth() {
 				// The catalog sits behind the login, which may also be
 				// stale or have failed to list models. The empty model ID
 				// marks the sign-in hand-off, as for ChatGPT and Grok.

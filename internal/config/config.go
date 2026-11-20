@@ -162,6 +162,15 @@ type ProviderConfig struct {
 	// Used to pass extra parameters to the provider.
 	ExtraParams map[string]string `json:"-"`
 
+	// ManagedKind is set while an external owner manages this provider's
+	// credential (see ManagedCredentials). The credential itself never
+	// lives on the provider config, so it cannot reach a serialized copy;
+	// it is looked up when the provider is built.
+	ManagedKind ManagedCredentialKind `json:"-"`
+	// managedSynthetic marks an entry created only because a credential
+	// was pushed for a provider that was not otherwise configured.
+	managedSynthetic bool
+
 	// AWSAuthRefresh is a shell command run when Bedrock returns a
 	// credential error. Output is discarded to avoid corrupting the TUI.
 	AWSAuthRefresh string `json:"aws_auth_refresh,omitempty" jsonschema:"description=Shell command to run when AWS credentials expire (Bedrock only)."`
@@ -215,10 +224,22 @@ func (c *ProviderConfig) HasAPIKey(resolver VariableResolver) bool {
 	return err == nil && v != ""
 }
 
-// UsesOAuth reports whether the provider signs in through an OAuth flow
-// declared in its config rather than a static API key.
-func (c *ProviderConfig) UsesOAuth() bool {
+// DeclaresOAuth reports whether the provider signs in through an OAuth
+// flow declared in its config, which is what lets `crush login` run for a
+// provider a plugin added. It says nothing about whether a sign-in has
+// happened; UsesOAuth answers that.
+func (c *ProviderConfig) DeclaresOAuth() bool {
 	return c != nil && c.Auth.IsOAuth()
+}
+
+// UsesOAuth reports whether requests to the provider authenticate with an
+// OAuth access token rather than an API key. A managed credential decides
+// by its kind, whatever login the provider had before.
+func (c *ProviderConfig) UsesOAuth() bool {
+	if c.ManagedKind != "" {
+		return c.ManagedKind == ManagedKindOAuth
+	}
+	return c.OAuthToken != nil
 }
 
 type MCPType string
@@ -1216,7 +1237,7 @@ func (c *Config) UsableProviders() []ProviderConfig {
 // neither a token nor a key: it is configured, but signing in is the only
 // path to serving a request.
 func (c *ProviderConfig) NeedsSignIn() bool {
-	return c != nil && c.UsesOAuth() && c.OAuthToken == nil && c.APIKey == ""
+	return c != nil && c.DeclaresOAuth() && c.OAuthToken == nil && c.APIKey == ""
 }
 
 // HasUsableSelection reports whether the large model selection points at a

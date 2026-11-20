@@ -72,7 +72,7 @@ model add example-sub/cld-sonnet-9 \
 	require.True(t, pc.FlatRate, "a flat monthly plan must not accumulate per-token cost")
 	require.Equal(t, "oauth-2025-04-20", pc.ExtraHeaders["anthropic-beta"])
 
-	require.True(t, pc.UsesOAuth(), "the OAuth block is what makes crush login work")
+	require.True(t, pc.DeclaresOAuth(), "the OAuth block is what makes crush login work")
 	require.Equal(t, "browser", pc.Auth.FlowMode())
 	require.Equal(t, "public-client-id", pc.Auth.ClientID)
 	require.Equal(t, "shared-secret", pc.Auth.ClientSecret,

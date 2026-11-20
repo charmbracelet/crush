@@ -30,6 +30,20 @@ const (
 	// with Done set when the session resumes, whether the compaction
 	// succeeded, failed, or was canceled.
 	TypeSummarizing Type = "summarize"
+	// TypeCredentialsRequired asks the external owner of a managed
+	// credential (see config.ManagedCredentials) to push a fresh one for
+	// ProviderID. Reason says why.
+	TypeCredentialsRequired Type = "credentials_required"
+)
+
+// Reasons carried by a TypeCredentialsRequired notification.
+const (
+	// CredentialsReasonExpiring means the managed credential is about to
+	// expire and a turn is waiting to start.
+	CredentialsReasonExpiring = "expiring"
+	// CredentialsReasonUnauthorized means the provider rejected the
+	// managed credential.
+	CredentialsReasonUnauthorized = "unauthorized"
 )
 
 // Notification represents a domain event published by the agent.
@@ -61,6 +75,9 @@ type Notification struct {
 	// Done marks the closing half of a TypeSummarizing pair. Ignored by
 	// other notification types.
 	Done bool
+	// Reason carries why a fresh credential is needed for
+	// TypeCredentialsRequired.
+	Reason string
 }
 
 // RunComplete is the authoritative end-of-run signal for a session.

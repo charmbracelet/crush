@@ -49,7 +49,7 @@ model add example/code-1 --name "Code 1" --context-window 128000`)
 
 	pc, ok := store.Config().Providers.Get("example")
 	require.True(t, ok, "the plugin's provider should be configured")
-	require.True(t, pc.UsesOAuth(), "an --oauth-* declaration means the provider signs in")
+	require.True(t, pc.DeclaresOAuth(), "an --oauth-* declaration means the provider signs in")
 	require.NotNil(t, pc.Auth)
 	require.Equal(t, "https://auth.example.com", pc.Auth.Issuer)
 	require.Equal(t, "crush-example", pc.Auth.ClientID)

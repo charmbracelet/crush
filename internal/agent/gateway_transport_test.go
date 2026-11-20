@@ -49,7 +49,7 @@ func TestBuildAnthropicProviderWithTokenPreservesEnvAPIKey(t *testing.T) {
 	c := &coordinator{cfg: store}
 
 	headers := map[string]string{}
-	p, err := c.buildAnthropicProvider(server.URL, "", headers, "custom-sub", false, &oauth.Token{AccessToken: "oauth-tok"}, nil)
+	p, err := c.buildAnthropicProvider(server.URL, "", headers, "custom-sub", false, false, false, &oauth.Token{AccessToken: "oauth-tok"}, nil)
 	require.NoError(t, err)
 	require.NotNil(t, p)
 	require.Equal(t, "sk-real-env-key", os.Getenv("ANTHROPIC_API_KEY"))

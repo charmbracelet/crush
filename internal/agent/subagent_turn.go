@@ -70,6 +70,7 @@ func (c *coordinator) subAgentCall(agent SessionAgent, sessionID, prompt string)
 
 	opts := getProviderOptions(model, providerCfg)
 	injectOpenrouterSessionID(opts, sessionID)
+	authRefresh, managed := c.authRefreshFor(providerCfg)
 
 	return SessionAgentCall{
 		SessionID:        sessionID,
@@ -84,7 +85,8 @@ func (c *coordinator) subAgentCall(agent SessionAgent, sessionID, prompt string)
 		PresencePenalty:  model.ModelCfg.PresencePenalty,
 		NonInteractive:   true,
 		MaxSteps:         c.cfg.Config().Options.GetMaxSubagentSteps(),
-		OnAuthRefresh:    c.makeAuthRefreshCallback(providerCfg),
+		OnAuthRefresh:    authRefresh,
+		managed:          managed,
 	}, nil
 }
 
@@ -95,9 +97,12 @@ type subAgentTurn struct {
 	stepLimited bool
 }
 
-// runSubAgentTurn runs one model turn for a subagent and asks the user to
-// sign in again on an auth failure.
+// runSubAgentTurn runs one model turn for a subagent: managed-credential
+// preparation, the run, and a sign-in prompt on an auth failure.
 func (c *coordinator) runSubAgentTurn(ctx context.Context, agent SessionAgent, call SessionAgentCall) (subAgentTurn, error) {
+	if err := c.prepareSubAgentTurn(ctx, call.Model); err != nil {
+		return subAgentTurn{}, err
+	}
 	call.stepLimit = new(atomic.Bool)
 	result, err := agent.Run(ctx, call)
 	c.askToSignInAgain(err, call.Model)

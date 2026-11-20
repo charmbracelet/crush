@@ -296,7 +296,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		ProviderOptions: withoutAnthropicThinking(opts),
 		OnAuthRefresh:   onAuthRefresh,
 		ModelProvider: func() fantasy.LanguageModel {
-			return largeModel.latest()
+			return a.attemptModel(ctx, largeModel)
 		},
 		PrepareStep: func(callContext context.Context, options fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
 			prepared.Messages = options.Messages
@@ -334,6 +334,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		return compaction.Preview{}, err
 	}
 	if err != nil {
+		err = mapManagedErr(ctx, err, largeModel)
 		// Mark the summary message as finished with an error so the UI
 		// stops spinning.
 		summaryMessage.AddFinish(message.FinishReasonError, "Summarization Error", err.Error())

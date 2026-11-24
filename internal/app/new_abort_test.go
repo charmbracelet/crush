@@ -42,7 +42,7 @@ func TestNewReleasesDatabaseWhenCoderAgentFails(t *testing.T) {
 	conn, err := db.Connect(t.Context(), dataDir, db.WithDataDirLock(true))
 	require.NoError(t, err)
 
-	app, err := New(t.Context(), conn, store, skills.NewManager(nil, nil, nil))
+	app, err := New(t.Context(), conn, store, skills.NewManager(nil, nil, nil), true)
 	require.Error(t, err)
 	require.Nil(t, app)
 

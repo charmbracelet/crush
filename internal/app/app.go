@@ -118,7 +118,7 @@ type App struct {
 // skills.NewManager + skills.DiscoverFromConfig). The app takes over the
 // caller's pooled database reference: App.Shutdown releases it, and so
 // does New itself when it fails.
-func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager) (*App, error) {
+func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager, interactive bool) (*App, error) {
 	q := db.New(conn)
 	sessions := session.NewService(q, conn)
 	messages := message.NewService(q)
@@ -265,7 +265,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		slog.Warn("No agent configuration found")
 		return app, nil
 	}
-	if err := app.InitCoderAgent(ctx); err != nil {
+	if err := app.initCoderAgent(ctx, interactive); err != nil {
 		// A failed app is never shut down, so undo what it started.
 		app.abortInit()
 		return nil, fmt.Errorf("failed to initialize coder agent: %w", err)
@@ -378,7 +378,7 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 	// let it fail instead.
 	sshaskpass.DisableIntegration()
 
-	// Re-initialize the coder agent without interactive-only tools.
+	// Initialize the coder agent if the app did not already have a configured provider.
 	if err := app.InitCoderAgentNonInteractive(ctx); err != nil {
 		return fmt.Errorf("failed to reinitialize agent for non-interactive mode: %w", err)
 	}

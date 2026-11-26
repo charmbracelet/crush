@@ -55,7 +55,7 @@ func (c *errorCoordinator) SetMainAgent(string) error                         { 
 func (c *errorCoordinator) MainAgent() string                                 { return "" }
 func (c *errorCoordinator) GenerateTitle(context.Context, string, string)     {}
 func (c *errorCoordinator) SetHostContext(proto.HostContext)                  {}
-func (c *errorCoordinator) HostContext() proto.HostContext { return proto.HostContext{} }
+func (c *errorCoordinator) HostContext() proto.HostContext                    { return proto.HostContext{} }
 
 func (c *errorCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil

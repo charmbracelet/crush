@@ -189,6 +189,9 @@ func (w *Workspace) initAgent(ctx context.Context, interactive bool) (bool, erro
 	if w.AgentCoordinator != nil {
 		return false, nil
 	}
+	if !w.agentRequested {
+		w.agentRequested, w.agentInteractive = true, interactive
+	}
 	w.runMu.Lock()
 	closing := w.closing
 	w.runMu.Unlock()

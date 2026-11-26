@@ -125,7 +125,15 @@ func (w *Workspace) applyManaged(ctx context.Context, reload bool) {
 	if w.App == nil || w.Coordinator() != nil || !w.Cfg.Config().IsConfigured() {
 		return
 	}
-	if _, err := w.initAgent(w.ctx, false); err != nil {
+	// The first client decides whether the agent is interactive, so one
+	// is started here only for a client that already asked.
+	w.agentMu.RLock()
+	requested, interactive := w.agentRequested, w.agentInteractive
+	w.agentMu.RUnlock()
+	if !requested {
+		return
+	}
+	if _, err := w.initAgent(w.ctx, interactive); err != nil {
 		slog.Warn("Failed to initialize the agent after a managed credential arrived",
 			"workspace", w.ID, "error", err)
 	}

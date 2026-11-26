@@ -78,6 +78,9 @@ type turnTail struct {
 	// running: a tool is executing and nothing streams, so the timer item
 	// is the static "Running" line rather than a spinner.
 	running bool
+	// waiting: the tool waits on a permission prompt, which says so itself,
+	// so the timer item hides.
+	waiting bool
 }
 
 func (m *UI) turnTail() turnTail {
@@ -85,7 +88,10 @@ func (m *UI) turnTail() turnTail {
 	if c, ok := item.(turnTimerCarrier); ok && c.CarriesTurnTimer() {
 		return turnTail{carrier: c}
 	}
-	_, isTool := item.(chat.ToolMessageItem)
+	tool, isTool := item.(chat.ToolMessageItem)
+	if isTool && tool.Status() == chat.ToolStatusAwaitingPermission {
+		return turnTail{waiting: true}
+	}
 	return turnTail{running: isTool}
 }
 
@@ -146,7 +152,7 @@ func (m *UI) syncPendingItem() bool {
 	// a spinner while tokens stream or are awaited, "Running" while a tool runs.
 	tail := m.turnTail()
 	m.setCarrier(tail.carrier)
-	if tail.carrier != nil {
+	if tail.carrier != nil || tail.waiting {
 		m.chat.RemoveMessage(chat.PendingAssistantID)
 		return false
 	}

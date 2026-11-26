@@ -599,3 +599,31 @@ func TestIdleProbeLeavesASentTurn(t *testing.T) {
 	m.Update(neutralMsg{})
 	require.True(t, hasPending(m))
 }
+
+// While a call waits on a permission prompt, the prompt is its only status:
+// no took= counting the wait and no Running line under it.
+func TestPermissionWaitShowsOneStatus(t *testing.T) {
+	m := newPendingUI(t)
+	m.sendMessage("go")
+	created(m, userMessage("u1", "s1", "go"))
+	created(m, message.Message{ID: "a1", Role: message.Assistant, SessionID: "s1"})
+	updated(m, message.Message{
+		ID: "a1", Role: message.Assistant, SessionID: "s1",
+		Parts: []message.ContentPart{message.ToolCall{
+			ID: "tc1", Name: "bash", Input: `{"command":"rm -rf /tmp/x"}`, Finished: true,
+			StartedAtMs: time.Now().Add(-5 * time.Second).UnixMilli(),
+		}},
+	})
+	tool := m.chat.MessageItem("tc1").(chat.ToolMessageItem)
+	tool.SetStatus(chat.ToolStatusAwaitingPermission)
+	m.Update(neutralMsg{})
+
+	out := ansi.Strip(tool.Render(100))
+	require.Contains(t, out, "Requesting permission...")
+	require.NotContains(t, out, "took", "the wait is not run time")
+	require.Nil(t, m.chat.MessageItem(chat.PendingAssistantID), "no Running line under the prompt")
+
+	tool.SetStatus(chat.ToolStatusRunning)
+	m.Update(neutralMsg{})
+	require.True(t, hasTurnTimer(m), "once granted the call runs and the Running line returns")
+}

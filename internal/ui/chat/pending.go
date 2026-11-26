@@ -167,7 +167,7 @@ func (p *PendingAssistantItem) RawRender(int) string {
 	if t == "" {
 		return ""
 	}
-	return lipgloss.NewStyle().Foreground(p.sty.WorkingTimerColor).Render("Running " + t)
+	return lipgloss.NewStyle().Foreground(p.sty.WorkingTimerColor).Render("Running " + t + "...")
 }
 
 func (p *PendingAssistantItem) timer() string { return common.Elapsed(p.sessionID) }

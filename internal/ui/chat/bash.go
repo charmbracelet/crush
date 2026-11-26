@@ -344,7 +344,7 @@ func jobListSummary(jobs []tools.JobListEntry) string {
 // renderJobTool renders a job-related tool with the common pattern:
 // header → nested check → early state → body.
 func renderJobTool(sty *styles.Styles, opts *ToolRenderOpts, width int, action, shellID, description, content string) string {
-	header := jobHeader(sty, opts.Status, action, shellID, description, width)
+	header := jobHeader(sty, opts, action, shellID, description, width)
 	if opts.Compact {
 		return header
 	}
@@ -432,11 +432,17 @@ func terminalActionStyle(sty *styles.Styles, action string) lipgloss.Style {
 	}
 }
 
+// minJobPrefixWidth is the least of a job header's prefix ("● Job (…")
+// worth keeping beside its duration when the column is too narrow for both.
+const minJobPrefixWidth = 8
+
 // jobHeader builds a header for job-related tools.
 // Format: "● Job (Action) PID shellID description...", without the PID
 // part when shellID is empty.
-func jobHeader(sty *styles.Styles, status ToolStatus, action, shellID, description string, width int) string {
-	icon := toolIcon(sty, status)
+// A long-running call shows its duration, like every other tool header:
+// "description... (took=3s)".
+func jobHeader(sty *styles.Styles, opts *ToolRenderOpts, action, shellID, description string, width int) string {
+	icon := toolIcon(sty, opts.Status)
 	jobPart := sty.Tool.JobToolName.Render("Job")
 	actionPart := sty.Tool.JobAction.Render("(" + action + ")")
 	prefix := fmt.Sprintf("%s %s %s", icon, jobPart, actionPart)
@@ -444,21 +450,33 @@ func jobHeader(sty *styles.Styles, status ToolStatus, action, shellID, descripti
 		prefix += " " + sty.Tool.JobPID.Render("PID "+shellID)
 	}
 
-	prefixWidth := lipgloss.Width(prefix)
-	if prefixWidth > width {
-		return ansi.Truncate(prefix, max(1, width), "…")
-	}
-	if description == "" {
-		return prefix
+	// Match the other headers: the duration shows once the call has
+	// taken long enough to matter, and never loses its place to a
+	// long description.
+	var took string
+	if opts.Elapsed >= toolTimerThreshold {
+		took = " " + sty.Tool.ParamMain.Render("(took="+common.FormatDuration(opts.Elapsed)+")")
 	}
 
-	availableWidth := width - prefixWidth - 1
+	// In a column too narrow for the whole prefix, cut the prefix rather
+	// than the duration, unless too little of the prefix would remain.
+	if lipgloss.Width(prefix+took) > width {
+		if room := width - lipgloss.Width(took); took != "" && room >= minJobPrefixWidth {
+			return ansi.Truncate(prefix, room, "…") + took
+		}
+		return ansi.Truncate(prefix+took, max(1, width), "…")
+	}
+	if description == "" {
+		return prefix + took
+	}
+
+	availableWidth := width - lipgloss.Width(prefix+took) - 1
 	if availableWidth < 10 {
-		return prefix
+		return prefix + took
 	}
 
 	truncatedDesc := ansi.Truncate(description, availableWidth, "…")
-	return prefix + " " + sty.Tool.JobDescription.Render(truncatedDesc)
+	return prefix + " " + sty.Tool.JobDescription.Render(truncatedDesc) + took
 }
 
 // joinToolParts joins header and body with a blank line separator.

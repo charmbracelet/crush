@@ -1307,15 +1307,14 @@ func (c *coordinator) readTools(workingDir string, withSkills bool) []fantasy.Ag
 // memory ledger. Sub-agents never do: they are the compaction's own machinery
 // and a memory of a memory is the erosion the ledger exists to prevent. The
 // ledger service being absent also disables it, so a build without one keeps
-// working unchanged. Recording is on unless explicitly disabled: the ledger
-// only pays for itself if it has been accumulating since the turns a later
-// compaction will replace.
+// working unchanged. Recording is opt-in because it makes an extra small-model
+// call after turns with enough new material.
 func (c *coordinator) observesMemory(isSubAgent bool) bool {
 	if isSubAgent || c.ledger == nil {
 		return false
 	}
 	co := c.cfg.Config().Options.Compaction
-	return co == nil || co.ObserveMemory == nil || *co.ObserveMemory
+	return co != nil && co.ObserveMemory != nil && *co.ObserveMemory
 }
 
 // buildModelFromSelection builds the model for an explicit selection,

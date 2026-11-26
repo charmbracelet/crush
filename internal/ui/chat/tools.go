@@ -531,7 +531,8 @@ func (t *baseToolMessageItem) elapsed() time.Duration {
 	switch {
 	case t.result != nil:
 		end = t.result.FinishedAtMs
-	case t.status == ToolStatusCanceled:
+	case t.status == ToolStatusCanceled, t.status == ToolStatusAwaitingPermission:
+		// Nothing has run yet: the clock restarts when the prompt is granted.
 		end = 0
 	}
 	if start == 0 || end < start {

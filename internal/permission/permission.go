@@ -35,6 +35,22 @@ func hookApproved(ctx context.Context, toolCallID string) bool {
 	return v == toolCallID
 }
 
+// promptGrantedKey is the context key for the callback run when a prompt
+// that made the call wait is granted.
+type promptGrantedKey struct{}
+
+// WithPromptGranted returns a context whose permission prompts call fn once
+// the person grants them, so the caller can tell waiting from running.
+func WithPromptGranted(ctx context.Context, fn func()) context.Context {
+	return context.WithValue(ctx, promptGrantedKey{}, fn)
+}
+
+func promptGranted(ctx context.Context) {
+	if fn, _ := ctx.Value(promptGrantedKey{}).(func()); fn != nil {
+		fn()
+	}
+}
+
 // PermissionMode represents the current permission mode.
 type PermissionMode int
 
@@ -409,6 +425,9 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		return false, ctx.Err()
 	case granted := <-respCh:
 		resolved(outcomeOf(granted))
+		if granted {
+			promptGranted(ctx)
+		}
 		return granted, nil
 	}
 }

@@ -4,12 +4,12 @@ import (
 	"context"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/permission"
 )
 
-// startReportingTool tells onStart when fantasy begins running a call.
-// That moment is later than when the call first streamed in: fantasy
-// runs calls only once the whole response has arrived, and calls that
-// cannot run in parallel wait for the ones ahead of them.
+// startReportingTool tells onStart when a call begins running: when fantasy
+// runs it, and again when a permission prompt it waited on is granted, so
+// its duration covers neither queueing nor the wait for approval.
 type startReportingTool struct {
 	fantasy.AgentTool
 	onStart func(callID string)
@@ -17,6 +17,7 @@ type startReportingTool struct {
 
 func (t *startReportingTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 	t.onStart(call.ID)
+	ctx = permission.WithPromptGranted(ctx, func() { t.onStart(call.ID) })
 	return t.AgentTool.Run(ctx, call)
 }
 

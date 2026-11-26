@@ -215,6 +215,9 @@ func (w *Workspace) initAgent(ctx context.Context, b *Backend, interactive, askQ
 		}
 		return false, nil
 	}
+	if !w.agentRequested {
+		w.agentRequested, w.agentInteractive, w.agentAsks = true, interactive, askQuestions
+	}
 	done, err := w.beginRun(b)
 	if err != nil {
 		return false, err

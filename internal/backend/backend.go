@@ -264,6 +264,10 @@ type Workspace struct {
 	// agentMu serializes initAgent's check-closing-then-create against
 	// other initAgent calls and against Shutdown's read of the coordinator.
 	agentMu sync.Mutex
+	// agentRequested records that a client asked for the agent, and
+	// whether interactively, so a credential that arrives later can start
+	// it the way that client wanted. Guarded by agentMu.
+	agentRequested, agentInteractive bool
 	// unwatchedMu, keyed by session ID, orders cancelUnwatchedRun against a
 	// client starting to view that session; it is taken before clientsMu.
 	unwatchedMu keyedMutex

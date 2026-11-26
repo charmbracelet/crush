@@ -192,6 +192,9 @@ func (w *Workspace) initAgent(ctx context.Context, b *Backend, interactive bool)
 	if w.Coordinator() != nil {
 		return false, nil
 	}
+	if !w.agentRequested {
+		w.agentRequested, w.agentInteractive = true, interactive
+	}
 	done, err := w.beginRun(b)
 	if err != nil {
 		return false, err

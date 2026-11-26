@@ -75,6 +75,9 @@ const TokenExchangeTimeout = 30 * time.Second
 // is not subject to this; see RefreshRejectedOAuthToken.
 const refreshCooldown = 60 * time.Second
 
+// ErrSignedOut is returned by a refresh whose login is no longer on disk; the provider needs a new sign-in.
+var ErrSignedOut = errors.New("signed out")
+
 // fileSnapshot captures metadata about a config file at a point in time.
 type fileSnapshot struct {
 	Exists  bool
@@ -364,13 +367,16 @@ func (s *ConfigStore) hyperClient() realHyperClient {
 }
 
 // freshOAuthToken renews an expired login and returns its token, or the old
-// one when renewal fails so the caller can still try it.
+// one when renewal fails so the caller can still try it. It returns nil
+// when the login was signed out in the meantime.
 func (s *ConfigStore) freshOAuthToken(ctx context.Context, scope Scope, providerID string) *oauth.Token {
 	pc, ok := s.Config().Providers.Get(providerID)
 	if !ok || pc.OAuthToken == nil || !pc.OAuthToken.IsExpired() {
 		return pc.OAuthToken
 	}
-	if err := s.RefreshOAuthToken(ctx, scope, providerID); err != nil {
+	if err := s.RefreshOAuthToken(ctx, scope, providerID); errors.Is(err, ErrSignedOut) {
+		return nil
+	} else if err != nil {
 		slog.Warn("Failed to refresh an expired OAuth token", "provider", providerID, "error", err)
 	}
 	if refreshed, ok := s.Config().Providers.Get(providerID); ok && refreshed.OAuthToken != nil {
@@ -649,48 +655,30 @@ func (s *ConfigStore) SetConfigField(scope Scope, key string, value any) error {
 //
 // The write is protected by an in-process mutex and a cross-process flock
 // to prevent races between concurrent writers in different processes.
-func (s *ConfigStore) SetConfigFields(scope Scope, kv map[string]any, remove ...string) error {
-	if err := s.writeConfigFields(scope, kv, remove...); err != nil {
+func (s *ConfigStore) SetConfigFields(scope Scope, kv map[string]any) error {
+	if err := s.atomicEdit(scope, kv, nil); err != nil {
 		return err
 	}
-	// Auto-reload to keep in-memory state fresh after config edits.
-	// We use context.Background() since this is an internal operation that
-	// shouldn't be cancelled by user context.
-	if err := s.autoReload(context.Background()); err != nil {
-		// Log warning but don't fail the write - disk is already updated.
-		slog.Warn("Config file updated but failed to reload in-memory state", "error", err)
-	}
+	s.reloadAfterWrite()
 	return nil
 }
 
-// writeConfigFields persists key/value pairs to the config file. It does not
-// touch in-memory config state or the staleness snapshot: callers either
-// reload (SetConfigFields, whose reload recaptures the snapshot) or have
-// already published an updated clone and capture the snapshot themselves
-// (update). Both of those run under writeMu, which is what keeps the
-// snapshot map free of concurrent writers.
-func (s *ConfigStore) writeConfigFields(scope Scope, kv map[string]any, remove ...string) error {
-	// Sort keys for deterministic output regardless of map iteration
-	// order. This also ensures consistent results when callers pass
-	// overlapping JSONPath keys (e.g. "a" and "a.b").
-	keys := make([]string, 0, len(kv))
-	for k := range kv {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-
+// atomicEdit deletes, then sets, JSON-path fields in the scope's config file in
+// one locked write. It leaves memory and the staleness snapshot to callers.
+func (s *ConfigStore) atomicEdit(scope Scope, set map[string]any, del []string) error {
+	// Sorted so output is deterministic and overlapping paths apply in order.
+	keys := slices.Sorted(maps.Keys(set))
 	return s.atomicWrite(scope, func(data []byte) ([]byte, error) {
 		v := string(data)
-		for _, key := range remove {
-			var sErr error
-			if v, sErr = sjson.Delete(v, key); sErr != nil {
-				return nil, fmt.Errorf("failed to delete config field %s: %w", key, sErr)
+		var err error
+		for _, key := range del {
+			if v, err = sjson.Delete(v, key); err != nil {
+				return nil, fmt.Errorf("failed to delete config field %s: %w", key, err)
 			}
 		}
 		for _, key := range keys {
-			var sErr error
-			if v, sErr = sjson.Set(v, key, kv[key]); sErr != nil {
-				return nil, fmt.Errorf("failed to set config field %s: %w", key, sErr)
+			if v, err = sjson.Set(v, key, set[key]); err != nil {
+				return nil, fmt.Errorf("failed to set config field %s: %w", key, err)
 			}
 		}
 		return []byte(v), nil
@@ -733,7 +721,7 @@ func (s *ConfigStore) updateLocked(scope Scope, mutate func(*Config) map[string]
 	if len(fields) == 0 {
 		return nil
 	}
-	if err := s.writeConfigFields(scope, fields); err != nil {
+	if err := s.atomicEdit(scope, fields, nil); err != nil {
 		return err
 	}
 	// Refresh the staleness snapshot so the file watcher does not treat
@@ -780,21 +768,50 @@ func (s *ConfigStore) pinPreferredModelLocked(modelType SelectedModelType, model
 //
 // The write is protected by an in-process mutex and a cross-process flock.
 func (s *ConfigStore) RemoveConfigField(scope Scope, key string) error {
-	err := s.atomicWrite(scope, func(data []byte) ([]byte, error) {
-		v, sErr := sjson.Delete(string(data), key)
-		if sErr != nil {
-			return nil, fmt.Errorf("failed to delete config field %s: %w", key, sErr)
-		}
-		return []byte(v), nil
-	})
-	if err != nil {
+	if err := s.atomicEdit(scope, nil, []string{key}); err != nil {
 		return err
 	}
+	s.reloadAfterWrite()
+	return nil
+}
 
+// reloadAfterWrite refreshes in-memory state from disk after a write. The
+// write has landed either way, so a failed reload is only logged.
+func (s *ConfigStore) reloadAfterWrite() {
 	if err := s.autoReload(context.Background()); err != nil {
 		slog.Warn("Config file updated but failed to reload in-memory state", "error", err)
 	}
+}
 
+// SignOut removes a provider's credential and extraFields in one write under the refresh lock.
+func (s *ConfigStore) SignOut(ctx context.Context, scope Scope, providerID string, extraFields ...string) error {
+	lockCtx, cancel := context.WithTimeout(ctx, refreshLockDeadline)
+	defer cancel()
+	release, err := lock.File(lockCtx, s.refreshLockPath(providerID))
+	if err != nil {
+		return fmt.Errorf("acquire refresh lock for provider %s: %w", providerID, err)
+	}
+	defer release()
+	if s.IsManagedProvider(providerID) {
+		return fmt.Errorf("sign out of provider %s: %w", providerID, ErrCredentialManaged)
+	}
+
+	var del []string
+	for _, field := range append([]string{"oauth", "api_key"}, extraFields...) {
+		del = append(del, ProviderPath(providerID, field))
+	}
+	if err := s.atomicEdit(scope, nil, del); err != nil {
+		return err
+	}
+	// Drop the unsaved token too, or the next refresh would save it back.
+	s.tokenMu.Lock()
+	delete(s.pendingPersist, providerID)
+	if pc, ok := s.Config().Providers.Get(providerID); ok {
+		pc.OAuthToken, pc.APIKey = nil, ""
+		s.Config().Providers.Set(providerID, pc)
+	}
+	s.tokenMu.Unlock()
+	s.reloadAfterWrite()
 	return nil
 }
 
@@ -851,114 +868,52 @@ func (s *ConfigStore) SetTransparentBackground(scope Scope, enabled bool) error 
 	})
 }
 
-// SetProviderAPIKey sets the API key for a provider and persists it.
-// A provider holds exactly one credential: storing an OAuth token replaces
-// a previously entered API key, and storing an API key removes a previous
-// login.
+// SetProviderAPIKey stores an API key or OAuth token as the provider's
+// credential. A provider holds exactly one: a login replaces the key, and a
+// key removes the login.
 func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey any) error {
 	// Reject a bad scope before waiting for the refresh lock.
 	if _, err := s.configPath(scope); err != nil {
 		return err
 	}
-	var providerConfig ProviderConfig
-	var exists bool
-	var setKeyOrToken func()
-	isToken := false
-
+	var set map[string]any
+	var del []string
+	var apply func(*ProviderConfig)
+	_, isToken := apiKey.(*oauth.Token)
 	switch v := apiKey.(type) {
 	case string:
-		// Either OAuth or an API key, never both: the key replaces a
-		// previous login, whose refreshes would otherwise overwrite it.
-		// Hold the refresh lock so one under way cannot land on top.
-		if err := s.withRefreshLock(providerID, func() error {
-			return s.SetConfigFields(scope, map[string]any{
-				ProviderPath(providerID, "api_key"): v,
-			}, CredentialFields(providerID)...)
-		}); err != nil {
-			return fmt.Errorf("failed to save api key to config file: %w", err)
-		}
-		setKeyOrToken = func() {
-			providerConfig.APIKey = v
-			providerConfig.OAuthToken = nil
-			providerConfig.ChatGPTModels = nil
-			providerConfig.GrokModels = nil
+		set = map[string]any{ProviderPath(providerID, "api_key"): v}
+		del = CredentialFields(providerID)
+		apply = func(pc *ProviderConfig) {
+			pc.APIKey = v
+			pc.OAuthToken, pc.ChatGPTModels, pc.GrokModels = nil, nil, nil
 		}
 	case *oauth.Token:
-		isToken = true
-		// Hold the refresh lock across the write so a peer's in-flight
-		// token exchange cannot land on top of a credential the user just
-		// obtained interactively — which would silently invalidate the
-		// login they only just completed.
-		fields := map[string]any{
-			ProviderPath(providerID, "oauth"): v,
-		}
-		if providerID != string(catwalk.InferenceProviderOpenAI) {
-			fields[ProviderPath(providerID, "api_key")] = v.AccessToken
-		}
-		if err := s.withRefreshLock(providerID, func() error {
-			return s.SetConfigFields(scope, fields)
-		}); err != nil {
-			return err
-		}
+		set = tokenFields(providerID, v)
 		if providerID == string(catwalk.InferenceProviderOpenAI) {
-			// Either OAuth or an API key, never both: the login retires
-			// any key that came before it.
-			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "api_key")); err != nil {
-				return err
-			}
+			del = []string{ProviderPath(providerID, "api_key")}
 		}
-		setKeyOrToken = func() {
-			providerConfig.OAuthToken = v
+		apply = func(pc *ProviderConfig) {
+			*pc = withToken(*pc, providerID, v)
 			if providerID == string(catwalk.InferenceProviderOpenAI) {
-				providerConfig.APIKey = ""
-				return
-			}
-			providerConfig.APIKey = v.AccessToken
-			if providerID == string(catwalk.InferenceProviderCopilot) {
-				providerConfig.SetupGitHubCopilot()
+				pc.APIKey = ""
 			}
 		}
+	default:
+		return fmt.Errorf("unsupported credential type for provider %s", providerID)
 	}
 
-	// Publish under tokenMu so a disk adoption that read the previous
-	// credential cannot overwrite this one.
-	s.tokenMu.Lock()
-	cfg := s.Config()
-	providerConfig, exists = cfg.Providers.Get(providerID)
-	if exists {
-		setKeyOrToken()
-		cfg.Providers.Set(providerID, providerConfig)
-	} else {
-		var foundProvider *catwalk.Provider
-		for _, p := range s.knownProviders {
-			if string(p.ID) == providerID {
-				foundProvider = &p
-				break
-			}
+	// Under the refresh lock, so a refresh in flight cannot write the old login back over this.
+	if err := s.withRefreshLock(providerID, func() error {
+		if err := s.atomicEdit(scope, set, del); err != nil {
+			return fmt.Errorf("failed to save credential to config file: %w", err)
 		}
-
-		if foundProvider != nil {
-			providerConfig = ProviderConfig{
-				ID:           providerID,
-				Name:         foundProvider.Name,
-				BaseURL:      foundProvider.APIEndpoint,
-				Type:         foundProvider.Type,
-				Disable:      false,
-				ExtraHeaders: make(map[string]string),
-				ExtraParams:  make(map[string]string),
-				Models:       foundProvider.Models,
-			}
-			setKeyOrToken()
-		} else {
-			s.tokenMu.Unlock()
-			return fmt.Errorf("provider with ID %s not found in known providers", providerID)
-		}
-		cfg.Providers.Set(providerID, providerConfig)
+		// Published after the reload, which re-derives catalog defaults such as a key template.
+		s.reloadAfterWrite()
+		return s.publishCredential(providerID, apply)
+	}); err != nil {
+		return err
 	}
-	// The new credential replaces any refreshed token still waiting to be
-	// saved, so that save must not be retried over it.
-	delete(s.pendingPersist, providerID)
-	s.tokenMu.Unlock()
 
 	// After authenticating with Hyper, re-fetch the provider catalog so
 	// the latest models are available without restarting.
@@ -980,8 +935,8 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 	}
 	// A provider whose catalog sits behind its login lists no models until
 	// signed in, so read the catalog now rather than at the next start.
-	if isToken && providerConfig.Catalog != nil {
-		s.refetchCatalog(providerID, providerConfig)
+	if pc, ok := s.Config().Providers.Get(providerID); isToken && ok && pc.Catalog != nil {
+		s.refetchCatalog(providerID, pc)
 	}
 	return nil
 }
@@ -1006,6 +961,36 @@ func (s *ConfigStore) refetchCatalog(providerID string, pc ProviderConfig) {
 	}
 	pc.Models = models
 	s.Config().Providers.Set(providerID, pc)
+}
+
+// publishCredential applies a new credential to the live provider config,
+// creating it from the known catalog if needed. Under tokenMu so a disk
+// adoption that read the previous credential cannot overwrite it.
+func (s *ConfigStore) publishCredential(providerID string, apply func(*ProviderConfig)) error {
+	s.tokenMu.Lock()
+	defer s.tokenMu.Unlock()
+	pc, ok := s.Config().Providers.Get(providerID)
+	if !ok {
+		i := slices.IndexFunc(s.knownProviders, func(p catwalk.Provider) bool { return string(p.ID) == providerID })
+		if i < 0 {
+			return fmt.Errorf("provider with ID %s not found in known providers", providerID)
+		}
+		known := s.knownProviders[i]
+		pc = ProviderConfig{
+			ID:           providerID,
+			Name:         known.Name,
+			BaseURL:      known.APIEndpoint,
+			Type:         known.Type,
+			ExtraHeaders: make(map[string]string),
+			ExtraParams:  make(map[string]string),
+			Models:       known.Models,
+		}
+	}
+	apply(&pc)
+	s.Config().Providers.Set(providerID, pc)
+	// The new credential supersedes an unsaved refreshed token.
+	delete(s.pendingPersist, providerID)
+	return nil
 }
 
 // fetchOpenAIModels fetches the ChatGPT model catalog from the Codex
@@ -1262,15 +1247,6 @@ func (s *ConfigStore) refreshOAuthTokenLocked(ctx context.Context, scope Scope, 
 		}
 	}
 
-	// Now that we hold the lock, disk is the authority on which credential
-	// is current: a peer may have rotated ours away while we waited. A
-	// failed read is not the same as "nothing newer", because spending our
-	// own refresh token after a peer rotated it revokes the whole family.
-	// So when disk cannot be read, nothing is exchanged.
-	diskToken, readErr := s.newerDiskToken(scope, providerID, entryToken)
-	if readErr != nil {
-		return fmt.Errorf("refresh OAuth token for provider %s: cannot tell whether another session rotated it: %w", providerID, readErr)
-	}
 	// An API key that another session saved in place of the login wins over
 	// the token we still hold, so take the key instead of overwriting it.
 	if s.HasConfigField(scope, ProviderPath(providerID, "api_key")) &&
@@ -1282,6 +1258,25 @@ func (s *ConfigStore) refreshOAuthTokenLocked(ctx context.Context, scope Scope, 
 			slog.Info("Not refreshing OAuth token; an API key replaced it", "provider", providerID)
 			return nil
 		}
+	}
+	// A reload that read disk before a sign-out can resurrect the token in memory, so disk decides.
+	switch onDisk, err := s.diskHoldsLogin(providerID); {
+	case err != nil:
+		return fmt.Errorf("refresh OAuth token for provider %s: cannot tell whether it was signed out: %w", providerID, err)
+	case !onDisk:
+		slog.Info("Not refreshing OAuth token; the login was removed from disk", "provider", providerID)
+		s.applyTokenIfUnchanged(providerID, entryToken, nil)
+		return fmt.Errorf("refresh OAuth token for provider %s: %w", providerID, ErrSignedOut)
+	}
+
+	// Now that we hold the lock, disk is the authority on which credential
+	// is current: a peer may have rotated ours away while we waited. A
+	// failed read is not the same as "nothing newer", because spending our
+	// own refresh token after a peer rotated it revokes the whole family.
+	// So when disk cannot be read, nothing is exchanged.
+	diskToken, readErr := s.newerDiskToken(scope, providerID, entryToken)
+	if readErr != nil {
+		return fmt.Errorf("refresh OAuth token for provider %s: cannot tell whether another session rotated it: %w", providerID, readErr)
 	}
 	// Disk may hold the very access token the provider just refused, under
 	// a refresh token a peer rotated. Adopting it would not repair
@@ -1839,7 +1834,13 @@ func (s *ConfigStore) withRefreshLock(providerID string, fn func() error) error 
 // path).
 func (s *ConfigStore) refreshLockPath(providerID string) string {
 	// A --clean start shares the lock of the sessions its logins came from.
-	dir := filepath.Join(filepath.Dir(cmp.Or(cleanLoginsPath(), s.globalDataPath)), "locks")
+	// A store with no data path (only a test builds one) locks under the
+	// temp dir rather than the current one, which is a source tree in tests.
+	base := filepath.Dir(cmp.Or(cleanLoginsPath(), s.globalDataPath))
+	if base == "." {
+		base = filepath.Join(os.TempDir(), "crush")
+	}
+	dir := filepath.Join(base, "locks")
 	_ = os.MkdirAll(dir, 0o755)
 	// Escaped so an ID with a slash, colon, or dots stays one valid file name in dir.
 	return filepath.Join(dir, url.QueryEscape(providerID)+".refresh.lock")
@@ -1908,6 +1909,14 @@ func (s *ConfigStore) setTokenLocked(providerConfig ProviderConfig, providerID s
 
 // withToken returns providerConfig carrying token as its credential.
 func withToken(providerConfig ProviderConfig, providerID string, token *oauth.Token) ProviderConfig {
+	if token == nil {
+		// Signing out also drops the key that only mirrored the login.
+		if old := providerConfig.OAuthToken; old != nil && providerConfig.APIKey == old.AccessToken {
+			providerConfig.APIKey = ""
+		}
+		providerConfig.OAuthToken = nil
+		return providerConfig
+	}
 	providerConfig.OAuthToken = token
 	// The OpenAI provider holds exactly one credential, so a ChatGPT
 	// token means there is no API key side by side with it.
@@ -1968,6 +1977,31 @@ func (s *ConfigStore) loadTokenFromDisk(scope Scope, providerID string) (*oauth.
 	}
 
 	return &token, nil
+}
+
+// diskHoldsLogin reports whether any JSON config file the store reads holds
+// an OAuth login for the provider, whichever scope it was saved in.
+func (s *ConfigStore) diskHoldsLogin(providerID string) (bool, error) {
+	key := ProviderPath(providerID, "oauth")
+	for _, path := range append(s.LoadedPaths(), s.globalDataPath, s.workspacePath) {
+		if filepath.Ext(path) != ".json" {
+			continue
+		}
+		data, err := fsext.ReadFile(path)
+		if os.IsNotExist(err) || (err == nil && len(bytes.TrimSpace(data)) == 0) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if !json.Valid(data) {
+			return false, fmt.Errorf("config file %s is not valid JSON", path)
+		}
+		if gjson.GetBytes(data, key).Exists() {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // nextRecentModels computes the recent-models list for the given type
@@ -2042,14 +2076,8 @@ func (s *ConfigStore) ImportCopilot() (*oauth.Token, bool) {
 	}
 
 	if err := s.SetProviderAPIKey(ScopeGlobal, string(catwalk.InferenceProviderCopilot), token); err != nil {
+		slog.Error("Unable to save GitHub Copilot token", "error", err)
 		return token, false
-	}
-
-	if err := s.SetConfigFields(ScopeGlobal, map[string]any{
-		"providers.copilot.api_key": token.AccessToken,
-		"providers.copilot.oauth":   token,
-	}); err != nil {
-		slog.Error("Unable to save GitHub Copilot token to disk", "error", err)
 	}
 
 	slog.Info("GitHub Copilot successfully imported")

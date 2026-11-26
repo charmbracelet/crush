@@ -253,6 +253,10 @@ type Workspace struct {
 	// so it is only created while missing ([Workspace.initAgent]) and never
 	// replaced; readers take it through [Workspace.Coordinator].
 	agentMu sync.RWMutex
+	// agentRequested records that a client asked for the agent, and
+	// whether interactively, so a credential that arrives later can start
+	// it the way that client wanted. Guarded by agentMu.
+	agentRequested, agentInteractive bool
 
 	// clientsMu guards clients. It is held only briefly (no IO).
 	clientsMu sync.Mutex

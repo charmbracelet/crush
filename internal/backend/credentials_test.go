@@ -124,10 +124,14 @@ func TestManagedCredential_WorkspaceOpenedWithoutProvider(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, ws.Cfg.Config().IsConfigured(), "the workspace must open without a provider")
 	require.Nil(t, ws.Coordinator())
+	// A client attaches before the credential arrives; with no provider
+	// its agent cannot start yet.
+	_ = b.InitAgent(t.Context(), ws.ID, false)
+	require.Nil(t, ws.Coordinator())
 
 	require.NoError(t, b.SetManagedCredential(t.Context(), id, config.ManagedCredential{AccessToken: "pushed-token"}))
 	coord := ws.Coordinator()
-	require.NotNil(t, coord, "the push initializes the agent")
+	require.NotNil(t, coord, "the push initializes the agent the client asked for")
 
 	sess, err := ws.Sessions.Create(t.Context(), "managed")
 	require.NoError(t, err)

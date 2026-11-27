@@ -1,12 +1,9 @@
 package model
 
 import (
-	"image"
-
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/workspace"
-	"github.com/charmbracelet/ultraviolet/layout"
 )
 
 // selectedLargeModel returns the currently selected large language model as
@@ -41,26 +38,23 @@ func (m *UI) landingView() string {
 	parts = append(parts, "", model)
 	infoSection := lipgloss.JoinVertical(lipgloss.Left, parts...)
 
-	var remainingHeightArea image.Rectangle
-	layout.Vertical(
-		layout.Len(lipgloss.Height(infoSection)+1),
-		layout.Fill(1),
-	).Split(m.layout.main).Assign(new(image.Rectangle), &remainingHeightArea)
-
-	sectionHeight := max(1, remainingHeightArea.Dy())
-	content := m.landingSections(width, sectionHeight)
+	// The columns get whatever the page frame (top padding, info section,
+	// spacer) leaves over.
+	pageHeight := m.layout.main.Dy() - 1
+	content := m.landingSections(width, pageHeight-1-lipgloss.Height(infoSection)-1)
 
 	return lipgloss.NewStyle().
 		Width(width).
-		Height(m.layout.main.Dy() - 1).
+		Height(pageHeight).
 		PaddingTop(1).
 		Render(
 			lipgloss.JoinVertical(lipgloss.Left, infoSection, "", content),
 		)
 }
 
-// landingSections renders the LSP, MCP, skills and channels columns.
-func (m *UI) landingSections(width, sectionHeight int) string {
+// landingSections renders the LSP, MCP, skills and channels columns in
+// height rows.
+func (m *UI) landingSections(width, height int) string {
 	// Channels are experimental and opt-in, so their column only appears
 	// once a server is opted in; otherwise the other columns keep their
 	// full width.
@@ -70,6 +64,10 @@ func (m *UI) landingSections(width, sectionHeight int) string {
 		columns = 4
 	}
 	mcpLspSectionWidth := min(30, (width-(columns-1))/columns)
+	// Rows left for list items once each column's heading and blank line
+	// are spent. Overshooting this clips the "and N more" hint off the
+	// bottom.
+	sectionHeight := max(1, height-2)
 
 	lspSection := m.lspInfo(mcpLspSectionWidth, sectionHeight, false)
 	mcpSection := m.mcpInfo(mcpLspSectionWidth, sectionHeight, false)

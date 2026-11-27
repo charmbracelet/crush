@@ -39,22 +39,34 @@ func (m *UI) landingView() string {
 	infoSection := lipgloss.JoinVertical(lipgloss.Left, parts...)
 
 	// The columns get whatever the page frame (top padding, info section,
-	// spacer) leaves over.
+	// spacer) leaves over, and are left out when that is too little to
+	// show a row.
 	pageHeight := m.layout.main.Dy() - 1
-	content := m.landingSections(width, pageHeight-1-lipgloss.Height(infoSection)-1)
+	page := infoSection
+	if content := m.landingSections(width, pageHeight-1-lipgloss.Height(infoSection)-1); content != "" {
+		page = lipgloss.JoinVertical(lipgloss.Left, infoSection, "", content)
+	}
 
 	return lipgloss.NewStyle().
 		Width(width).
 		Height(pageHeight).
+		MaxHeight(max(1, pageHeight)).
 		PaddingTop(1).
-		Render(
-			lipgloss.JoinVertical(lipgloss.Left, infoSection, "", content),
-		)
+		Render(page)
 }
 
 // landingSections renders the LSP, MCP, skills and channels columns in
-// height rows.
+// height rows, or nothing when height cannot fit a heading, its blank
+// line and one item.
 func (m *UI) landingSections(width, height int) string {
+	// Rows left for list items once each column's heading and blank line
+	// are spent. Overshooting this clips the "and N more" hint off the
+	// bottom.
+	sectionHeight := height - 2
+	if sectionHeight < 1 {
+		return ""
+	}
+
 	// Channels are experimental and opt-in, so their column only appears
 	// once a server is opted in; otherwise the other columns keep their
 	// full width.
@@ -64,10 +76,6 @@ func (m *UI) landingSections(width, height int) string {
 		columns = 4
 	}
 	mcpLspSectionWidth := min(30, (width-(columns-1))/columns)
-	// Rows left for list items once each column's heading and blank line
-	// are spent. Overshooting this clips the "and N more" hint off the
-	// bottom.
-	sectionHeight := max(1, height-2)
 
 	lspSection := m.lspInfo(mcpLspSectionWidth, sectionHeight, false)
 	mcpSection := m.mcpInfo(mcpLspSectionWidth, sectionHeight, false)

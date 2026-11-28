@@ -78,6 +78,16 @@ var badgeInkExceptions = map[string]map[string]string{
 		"Status.ModeBannerYolo":        "#575279",
 		"Editor.PromptYoloIconFocused": "#575279",
 	},
+	// Kanso's bgMostVisible is a surface role, so its warning fills use
+	// the canvas ink explicitly instead of that surface as text.
+	"kanso-evening-zen": {
+		"Status.WarnIndicator": "#171f18",
+		"Status.WarnMessage":   "#171f18",
+	},
+	"kanso-morning-matcha": {
+		"Status.WarnIndicator": "#faf9f4",
+		"Status.WarnMessage":   "#faf9f4",
+	},
 }
 
 // TestBadgeInk_BuiltinsKeepTheirInk pins the built-in themes' look: each

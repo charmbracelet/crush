@@ -2,6 +2,7 @@ package styles
 
 import (
 	"fmt"
+	"image/color"
 	"log/slog"
 	"sort"
 	"strings"
@@ -755,26 +756,361 @@ func kittOverrides(s Styles) Styles {
 	return s
 }
 
+// The Kanso themes are adapters of Kanso Matcha v1.3.0 (Morning Matcha is
+// the light mode, Evening Zen the dark mode). Semantic roles map to Crush's
+// palette here; the syntax, terminal, diff and markdown domain tokens are
+// applied in the overrides below. See kansoSyntax for the AA amendments.
+
+// kansoEveningZenOpts returns the Evening Zen (dark) palette. Colors come
+// from the design system's semantic roles: ink surfaces, matcha accents and
+// bright earthy status text. ink-3 is reserved for floating surfaces, which
+// is what Crush's bgMostVisible token paints.
+func kansoEveningZenOpts() quickStyleOpts {
+	return quickStyleOpts{
+		primary:   lipgloss.Color("#B0C39C"), // matcha-3
+		secondary: lipgloss.Color("#829875"), // matcha-2
+		accent:    lipgloss.Color("#A5C5C3"), // mist
+		keyword:   lipgloss.Color("#C1B1D2"), // wisteria
+
+		fgBase:       lipgloss.Color("#E9EEE2"), // text-primary
+		fgSubtle:     lipgloss.Color("#CBD3C2"), // text-secondary
+		fgMoreSubtle: lipgloss.Color("#B2BBAB"), // text-muted
+		fgMostSubtle: lipgloss.Color("#B2BBAB"), // text-muted
+
+		onPrimary: lipgloss.Color("#171F18"), // ink-0 on matcha-3
+
+		bgBase:         lipgloss.Color("#171F18"), // background / ink-0
+		bgLeastVisible: lipgloss.Color("#263326"), // surface / ink-1
+		bgLessVisible:  lipgloss.Color("#364735"), // surface-elevated / ink-2
+		bgMostVisible:  lipgloss.Color("#4A5B45"), // ink-3, floating surface
+
+		separator: lipgloss.Color("#3D4A3B"), // border-subtle
+
+		destructive:       lipgloss.Color("#E1ACA4"), // danger (bright terracotta text)
+		destructiveSubtle: lipgloss.Color("#D68D82"), // terracotta fill
+		error:             lipgloss.Color("#E1ACA4"),
+		warningSubtle:     lipgloss.Color("#D9BD7E"), // ochre
+		warning:           lipgloss.Color("#D9BD7E"),
+		attention:         lipgloss.Color("#C19A82"), // clay-1
+		busy:              lipgloss.Color("#B0C39C"),
+		info:              lipgloss.Color("#A5C5C3"),
+		infoMoreSubtle:    lipgloss.Color("#A5C5C3"),
+		infoMostSubtle:    lipgloss.Color("#829875"),
+		success:           lipgloss.Color("#D2E4BB"),
+		successMoreSubtle: lipgloss.Color("#B0C39C"),
+		successMostSubtle: lipgloss.Color("#829875"),
+
+		yolo:           lipgloss.Color("#D9BD7E"),
+		plan:           lipgloss.Color("#B0C39C"),
+		planMoreSubtle: lipgloss.Color("#829875"),
+
+		// Paired diff token backgrounds; gutter tints derive over bgBase.
+		diffInsertFg:     lipgloss.Color("#D2E4BB"), // diff.added
+		diffInsertCodeBg: lipgloss.Color("#3B4C35"), // diff.added-bg
+		diffDeleteFg:     lipgloss.Color("#E1ACA4"), // diff.removed
+		diffDeleteCodeBg: lipgloss.Color("#49332F"), // diff.removed-bg
+
+		button:         lipgloss.Color("#B0C39C"),
+		buttonSubtle:   lipgloss.Color("#3B4C35"), // surface-accent
+		buttonInactive: lipgloss.Color("#364735"), // surface-elevated
+		buttonHovered:  lipgloss.Color("#D2E4BB"),
+
+		// terminal.json / evening-zen.
+		ansiBlack:   lipgloss.Color("#171F18"),
+		ansiRed:     lipgloss.Color("#D68D82"),
+		ansiGreen:   lipgloss.Color("#B0C39C"),
+		ansiYellow:  lipgloss.Color("#D9BD7E"),
+		ansiBlue:    lipgloss.Color("#A5C5C3"),
+		ansiMagenta: lipgloss.Color("#C1B1D2"),
+		ansiCyan:    lipgloss.Color("#94AF9C"),
+		ansiWhite:   lipgloss.Color("#CBD3C2"),
+
+		ansiBrightBlack:   lipgloss.Color("#A6B09D"),
+		ansiBrightRed:     lipgloss.Color("#E4B5AE"),
+		ansiBrightGreen:   lipgloss.Color("#D2E4BB"),
+		ansiBrightYellow:  lipgloss.Color("#E6D4AB"),
+		ansiBrightBlue:    lipgloss.Color("#C5D9D8"),
+		ansiBrightMagenta: lipgloss.Color("#D7CCE2"),
+		ansiBrightCyan:    lipgloss.Color("#B9CBBF"),
+		ansiBrightWhite:   lipgloss.Color("#E9EEE2"),
+	}
+}
+
+// kansoMorningMatchaOpts returns the Morning Matcha (light) palette. The
+// canonical accent-primary (#89977A) only reaches 2.94:1 with paper text, so
+// primary uses matcha-4 (#626D4F) with paper-0 ink instead: a minimal step
+// within the same hue family, in the spirit of the design system's §8
+// documented amendments.
+func kansoMorningMatchaOpts() quickStyleOpts {
+	return quickStyleOpts{
+		primary:   lipgloss.Color("#626D4F"), // matcha-4, see note above
+		secondary: lipgloss.Color("#8A6654"), // clay-2
+		accent:    lipgloss.Color("#4F7075"), // mist
+		keyword:   lipgloss.Color("#79658B"), // wisteria
+
+		fgBase:       lipgloss.Color("#34382F"), // text-primary
+		fgSubtle:     lipgloss.Color("#616359"), // text-secondary
+		fgMoreSubtle: lipgloss.Color("#616359"), // text-muted
+		fgMostSubtle: lipgloss.Color("#616359"), // text-muted (shared by design)
+
+		onPrimary: lipgloss.Color("#FAF9F4"), // paper-0 on matcha-4
+
+		bgBase:         lipgloss.Color("#F3F1E9"), // background / paper-1
+		bgLeastVisible: lipgloss.Color("#E8E5DA"), // surface / paper-2
+		bgLessVisible:  lipgloss.Color("#FAF9F4"), // surface-elevated / paper-0
+		bgMostVisible:  lipgloss.Color("#D5D0C2"), // paper-3
+
+		separator: lipgloss.Color("#D5D0C2"), // border-subtle
+
+		destructive:       lipgloss.Color("#944E47"), // danger
+		destructiveSubtle: lipgloss.Color("#9A514A"), // terracotta fill
+		error:             lipgloss.Color("#944E47"),
+		warningSubtle:     lipgloss.Color("#80642F"), // ochre
+		warning:           lipgloss.Color("#795E2C"), // v1.1 warning text
+		attention:         lipgloss.Color("#80642F"),
+		busy:              lipgloss.Color("#626D4F"),
+		info:              lipgloss.Color("#48676B"),
+		infoMoreSubtle:    lipgloss.Color("#4F7075"),
+		infoMostSubtle:    lipgloss.Color("#4F7075"),
+		success:           lipgloss.Color("#5C664A"),
+		successMoreSubtle: lipgloss.Color("#89977A"),
+		successMostSubtle: lipgloss.Color("#626D4F"),
+
+		yolo:           lipgloss.Color("#80642F"),
+		plan:           lipgloss.Color("#626D4F"),
+		planMoreSubtle: lipgloss.Color("#DCE2D1"), // matcha-1 selection wash
+
+		// Paired diff token backgrounds; gutter tints derive over bgBase.
+		diffInsertFg:     lipgloss.Color("#5C664A"), // diff.added
+		diffInsertCodeBg: lipgloss.Color("#DCE2D1"), // diff.added-bg
+		diffDeleteFg:     lipgloss.Color("#914B45"), // diff.removed
+		diffDeleteCodeBg: lipgloss.Color("#EAD8D2"), // diff.removed-bg
+
+		button:         lipgloss.Color("#626D4F"),
+		buttonSubtle:   lipgloss.Color("#DCE2D1"), // surface-accent
+		buttonInactive: lipgloss.Color("#D5D0C2"), // paper-3
+		buttonHovered:  lipgloss.Color("#5C664A"), // accent-strong
+
+		// terminal.json / morning-matcha.
+		ansiBlack:   lipgloss.Color("#34382F"),
+		ansiRed:     lipgloss.Color("#9A514A"),
+		ansiGreen:   lipgloss.Color("#626D4F"),
+		ansiYellow:  lipgloss.Color("#80642F"),
+		ansiBlue:    lipgloss.Color("#4F7075"),
+		ansiMagenta: lipgloss.Color("#79658B"),
+		ansiCyan:    lipgloss.Color("#55756A"),
+		ansiWhite:   lipgloss.Color("#E8E5DA"),
+
+		ansiBrightBlack:   lipgloss.Color("#77796D"),
+		ansiBrightRed:     lipgloss.Color("#B87970"),
+		ansiBrightGreen:   lipgloss.Color("#89977A"),
+		ansiBrightYellow:  lipgloss.Color("#B69A65"),
+		ansiBrightBlue:    lipgloss.Color("#819BA0"),
+		ansiBrightMagenta: lipgloss.Color("#9A8AAE"),
+		ansiBrightCyan:    lipgloss.Color("#8BA99B"),
+		ansiBrightWhite:   lipgloss.Color("#FAF9F4"),
+	}
+}
+
+// kansoSyntax holds the Kanso syntax tokens needed by Crush's chroma config.
+// Morning Matcha's canonical syntax hues measure 3.3–4.3:1 on surface-sunken
+// (#E2DED2), below WCAG AA. Those values are stepped minimally within their
+// hue families (the design system's documented amendment policy); where an
+// existing semantic token already clears 4.5:1, the token is used directly.
+type kansoSyntax struct {
+	defaultColor color.Color
+	comment      color.Color
+	keyword      color.Color
+	function     color.Color
+	method       color.Color
+	stringColor  color.Color
+	number       color.Color
+	constant     color.Color
+	typeColor    color.Color
+	property     color.Color
+	tag          color.Color
+	attribute    color.Color
+	escape       color.Color
+	inserted     color.Color
+	deleted      color.Color
+}
+
+var kansoEveningSyntax = kansoSyntax{
+	defaultColor: lipgloss.Color("#E9EEE2"),
+	comment:      lipgloss.Color("#A6B09D"),
+	keyword:      lipgloss.Color("#C1B1D2"),
+	function:     lipgloss.Color("#B0C39C"),
+	method:       lipgloss.Color("#99AE89"),
+	stringColor:  lipgloss.Color("#D8B49B"),
+	number:       lipgloss.Color("#D9BD7E"),
+	constant:     lipgloss.Color("#D68D82"),
+	typeColor:    lipgloss.Color("#A5C5C3"),
+	property:     lipgloss.Color("#CBD3C2"),
+	tag:          lipgloss.Color("#B0C39C"),
+	attribute:    lipgloss.Color("#C1B1D2"),
+	escape:       lipgloss.Color("#D9BD7E"),
+	inserted:     lipgloss.Color("#D2E4BB"),
+	deleted:      lipgloss.Color("#E1ACA4"),
+}
+
+var kansoMorningSyntax = kansoSyntax{
+	defaultColor: lipgloss.Color("#34382F"),
+	comment:      lipgloss.Color("#616359"), // text-muted (stone-1 is 3.29:1)
+	keyword:      lipgloss.Color("#6C5A7C"), // wisteria, darkened ~11%
+	function:     lipgloss.Color("#5C664A"), // accent-strong
+	method:       lipgloss.Color("#4B675D"), // syntax.method, darkened ~12%
+	stringColor:  lipgloss.Color("#795A4A"), // clay-2, darkened ~12%
+	number:       lipgloss.Color("#7E5937"), // syntax.number, darkened ~18%
+	constant:     lipgloss.Color("#855649"), // syntax.constant, darkened ~9%
+	typeColor:    lipgloss.Color("#48666A"), // mist, darkened ~9%
+	property:     lipgloss.Color("#606257"), // stone-2, darkened ~8%
+	tag:          lipgloss.Color("#5C664A"), // accent-strong
+	attribute:    lipgloss.Color("#6C5A7C"), // wisteria, darkened ~11%
+	escape:       lipgloss.Color("#775D2C"), // ochre, darkened ~7%
+	inserted:     lipgloss.Color("#5C664A"), // diff.added
+	deleted:      lipgloss.Color("#914B45"), // diff.removed
+}
+
+// kansoApplyStyles applies the domain tokens and the shared fixes that
+// quickStyle cannot express. planInk is the ink for badges filled with
+// primary; bannerInk is the ink for the plan banner filled with
+// planMoreSubtle; quietInk is for text that would otherwise use bgMostVisible
+// as a foreground (too dim on a light surface, too dark on a dark canvas);
+// focus is the essential-boundary color for pill and shell bar borders.
+func kansoApplyStyles(s Styles, syn kansoSyntax, codeBg, planInk, bannerInk, quietInk, focus color.Color) Styles {
+	// markdown.json: code sits in a surface-sunken well with text-primary
+	// ink, in both the normal and quiet markdown variants.
+	s.Markdown.Code.Color = hex(syn.defaultColor)
+	s.Markdown.Code.BackgroundColor = hex(codeBg)
+	s.PlanMarkdown.Code.Color = hex(syn.defaultColor)
+	s.PlanMarkdown.Code.BackgroundColor = hex(codeBg)
+	s.Markdown.CodeBlock.Color = hex(syn.defaultColor)
+	s.QuietMarkdown.Code.Color = hex(syn.defaultColor)
+	s.QuietMarkdown.Code.BackgroundColor = hex(codeBg)
+	s.QuietMarkdown.CodeBlock.Color = hex(syn.defaultColor)
+	s.QuietMarkdown.CodeBlock.BackgroundColor = hex(codeBg)
+
+	chroma := s.Markdown.CodeBlock.Chroma
+	if chroma != nil {
+		chroma.Background.BackgroundColor = hex(codeBg)
+		chroma.Text.Color = hex(syn.defaultColor)
+		chroma.Comment.Color = hex(syn.comment)
+		chroma.CommentPreproc.Color = hex(syn.escape)
+		chroma.Keyword.Color = hex(syn.keyword)
+		chroma.KeywordReserved.Color = hex(syn.keyword)
+		chroma.KeywordNamespace.Color = hex(syn.keyword)
+		chroma.KeywordType.Color = hex(syn.typeColor)
+		chroma.Operator.Color = hex(syn.property)
+		chroma.Punctuation.Color = hex(syn.property)
+		chroma.Name.Color = hex(syn.property)
+		chroma.NameBuiltin.Color = hex(syn.typeColor)
+		chroma.NameTag.Color = hex(syn.tag)
+		chroma.NameAttribute.Color = hex(syn.attribute)
+		chroma.NameClass.Color = hex(syn.typeColor)
+		chroma.NameConstant.Color = hex(syn.constant)
+		chroma.NameDecorator.Color = hex(syn.escape)
+		chroma.NameException.Color = hex(syn.typeColor)
+		chroma.NameFunction.Color = hex(syn.function)
+		chroma.NameOther.Color = hex(syn.property)
+		chroma.Literal.Color = hex(syn.defaultColor)
+		chroma.LiteralNumber.Color = hex(syn.number)
+		chroma.LiteralDate.Color = hex(syn.number)
+		chroma.LiteralString.Color = hex(syn.stringColor)
+		chroma.LiteralStringEscape.Color = hex(syn.escape)
+		chroma.GenericDeleted.Color = hex(syn.deleted)
+		chroma.GenericInserted.Color = hex(syn.inserted)
+		chroma.GenericSubheading.Color = hex(syn.property)
+	}
+
+	// H1 and the plan/question badges are filled with primary. quickStyle
+	// paints their ink with warningSubtle / fgBase, which is unreadable here.
+	s.Markdown.H1.Color = hex(planInk)
+	s.PlanMarkdown.H1.Color = hex(planInk)
+	s.FilePicker.Selected = s.FilePicker.Selected.Foreground(planInk)
+	s.Editor.PromptQuestionIconFocused = s.Editor.PromptQuestionIconFocused.Foreground(planInk)
+	s.Editor.PromptBangIconFocused = s.Editor.PromptBangIconFocused.Foreground(planInk)
+	s.Status.ModeBadgePlan = s.Status.ModeBadgePlan.Foreground(planInk)
+	s.Status.ModeBannerPlanBadge = s.Status.ModeBadgePlan
+	s.Status.ModeBannerPlan = s.Status.ModeBannerPlan.Foreground(bannerInk)
+	// Status warning pills use bgMostVisible as ink; make the pairing explicit.
+	s.Status.WarnIndicator = s.Status.WarnIndicator.Foreground(planInk)
+	s.Status.WarnMessage = s.Status.WarnMessage.Foreground(planInk)
+
+	// bgMostVisible is a surface in Kanso, so it is too dim (or too dark)
+	// to double as a foreground on the canvas.
+	s.Tool.HookDeniedReason = s.Tool.HookDeniedReason.Foreground(quietInk)
+	s.Tool.HookRewrote = s.Tool.HookRewrote.Foreground(quietInk)
+	s.CompactDetails.Version = s.CompactDetails.Version.Foreground(quietInk)
+	s.Resource.OfflineIcon = s.Resource.OfflineIcon.Foreground(focus)
+	s.Messages.ShellBarBlurred = s.Messages.ShellBarBlurred.BorderForeground(focus)
+	s.Pills.Focused = s.Pills.Focused.BorderForeground(focus)
+
+	return s
+}
+
+// kansoEveningZenOverrides applies Evening Zen's syntax and surface fixes.
+func kansoEveningZenOverrides(s Styles) Styles {
+	return kansoApplyStyles(
+		s,
+		kansoEveningSyntax,
+		lipgloss.Color("#10160F"), // surface-sunken
+		lipgloss.Color("#171F18"), // ink-0 on matcha-3
+		lipgloss.Color("#171F18"), // ink-0 on matcha-2 banner
+		lipgloss.Color("#CBD3C2"), // text-secondary on the canvas
+		lipgloss.Color("#829875"), // border-strong
+	)
+}
+
+// kansoMorningMatchaOverrides applies Morning Matcha's syntax and the extra
+// light-surface fixes that the rose-pine-dawn theme also needs.
+func kansoMorningMatchaOverrides(s Styles) Styles {
+	s = kansoApplyStyles(
+		s,
+		kansoMorningSyntax,
+		lipgloss.Color("#E2DED2"), // surface-sunken
+		lipgloss.Color("#FAF9F4"), // paper-0 on matcha-4
+		lipgloss.Color("#34382F"), // text-primary on the matcha-1 banner
+		lipgloss.Color("#616359"), // text-secondary on the canvas
+		lipgloss.Color("#626D4F"), // focus
+	)
+
+	// Tool names pop in accent-strong so they lead the muted params.
+	name := func(st lipgloss.Style) lipgloss.Style {
+		return st.Foreground(lipgloss.Color("#5C664A")).Bold(true)
+	}
+	s.Tool.NameNormal = name(s.Tool.NameNormal)
+	s.Tool.NameNested = name(s.Tool.NameNested)
+	s.Tool.JobToolName = name(s.Tool.JobToolName)
+	s.Tool.MCPName = name(s.Tool.MCPName)
+	s.Tool.MCPArrow = s.Tool.MCPArrow.Foreground(lipgloss.Color("#5C664A"))
+
+	return s
+}
+
 // builtinThemes maps theme names to their quickStyleOpts palette definitions.
 var builtinThemes = map[string]func() quickStyleOpts{
-	"charmtone-panther": charmtoneOpts,
-	"gruvbox-dark":      gruvboxDarkOpts,
-	"keanu":             keanuOpts,
-	"rose-pine":         rosePineOpts,
-	"rose-pine-moon":    rosePineMoonOpts,
-	"rose-pine-dawn":    rosePineDawnOpts,
-	"kitt":              kittOpts,
+	"charmtone-panther":    charmtoneOpts,
+	"gruvbox-dark":         gruvboxDarkOpts,
+	"keanu":                keanuOpts,
+	"rose-pine":            rosePineOpts,
+	"rose-pine-moon":       rosePineMoonOpts,
+	"rose-pine-dawn":       rosePineDawnOpts,
+	"kitt":                 kittOpts,
+	"kanso-morning-matcha": kansoMorningMatchaOpts,
+	"kanso-evening-zen":    kansoEveningZenOpts,
 }
 
 // builtinThemeOverrides maps theme names to functions that apply
 // theme-specific style tweaks on top of the styles produced by
 // [quickStyle]. Themes without overrides are absent from the map.
 var builtinThemeOverrides = map[string]func(Styles) Styles{
-	"charmtone-panther": charmtoneOverrides,
-	"gruvbox-dark":      gruvboxDarkOverrides,
-	"keanu":             keanuOverrides,
-	"rose-pine-dawn":    rosePineDawnOverrides,
-	"kitt":              kittOverrides,
+	"charmtone-panther":    charmtoneOverrides,
+	"gruvbox-dark":         gruvboxDarkOverrides,
+	"keanu":                keanuOverrides,
+	"rose-pine-dawn":       rosePineDawnOverrides,
+	"kitt":                 kittOverrides,
+	"kanso-morning-matcha": kansoMorningMatchaOverrides,
+	"kanso-evening-zen":    kansoEveningZenOverrides,
 }
 
 // deprecatedThemeNames maps legacy built-in theme names to their current

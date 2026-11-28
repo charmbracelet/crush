@@ -1,0 +1,292 @@
+# Slash Commands in Chat
+
+This document explains how "`/something`" commands work in the Crush TUI and
+where to change things when adding or modifying a command. It is written for
+developers, not end users.
+
+> Line numbers in this document are anchors, not contracts: prefer searching
+> for the named symbol when the code has moved.
+
+## TL;DR
+
+- `/` is **not** parsed as an inline `/name arg` command. `Editor.Commands`
+  (`/`) opens the **command palette**, but only when the editor is empty.
+  `ctrl+p` (`KeyMap.Commands`) opens the same palette from anywhere.
+- The palette is a filterable dialog with three tabs: **System**, **User**
+  (custom markdown commands + user-invocable skills), and **MCP** (MCP server
+  prompts).
+- Selecting an item yields an `Action` value; `UI.handleDialogMsg` dispatches
+  it. Most actions either open another dialog, mutate UI/app state, or end in
+  `UI.sendMessage(content)`.
+- To add a built-in command: add a `CommandItem` in
+  `dialog.Commands.defaultCommands()` and handle its `Action` in
+  `UI.handleDialogMsg`.
+- To add a user command: drop a `.md` file in a commands directory; no Go code
+  changes are needed.
+
+## User-facing behavior
+
+| Input | Result |
+| --- | --- |
+| `/` on an empty editor | Opens the commands palette (`ui.go` → `openCommandsDialog`) |
+| `ctrl+p` anywhere (including a non-empty editor) | Opens/brings the palette to front |
+| Type in the palette | Filters the current tab's items (`list.SetFilter`) |
+| `↑`/`↓` (wrapping) | Move selection |
+| `enter` / `ctrl+y` | Run the selected command |
+| `tab` / `shift+tab` | Cycle System → User → MCP tabs (only shown when the tab has items) |
+| A key matching an item's `Shortcut()` | Runs that item directly (e.g. typing `ctrl+n`) |
+| `esc` | Closes the palette |
+
+The palette is a `dialog.Dialog` rendered on top of everything else through
+`dialog.Overlay`. All key messages are routed to the front dialog first
+(`UI.handleKeyPressMsg` → `handleDialogMsg` when `m.dialog.HasDialogs()`).
+
+## Architecture: end-to-end flow
+
+```
+ "/" or ctrl+p
+   │
+   ▼
+UI.openCommandsDialog()                       internal/ui/model/ui.go
+   │  dialog.NewCommands(com, sessionID, hasSession, hasTodos, hasQueue,
+   │                     transparent, customCommands, mcpPrompts)
+   ▼
+dialog.Commands (picker: System | User | MCP tabs)
+   │  HandleMsg(enter) → CommandItem.Action()
+   ▼
+UI.handleDialogMsg(action)                    internal/ui/model/ui.go
+   ├── ActionOpenDialog{...} / ActionNewSession / ActionToggle* / ...  → state change
+   ├── ActionRunCustomCommand  → [arguments dialog] → substituteArgs → UI.sendMessage
+   ├── ActionAttachSkill       → UI.attachSkill  → markdown attachment in composer
+   └── ActionRunMCPPrompt      → [arguments dialog] → UI.runMCPPrompt → UI.sendMessage
+   ▼
+UI.sendMessage(content) → Workspace.AgentRun → agent coordinator (local or via HTTP/SSE)
+```
+
+Async command loading at startup (both are `tea.Cmd`s so no I/O happens in
+`Update`):
+
+- `UI.loadCustomCommands()` → `commands.LoadCustomCommands(cfg)` +
+  `commands.FromSkillCatalog(ListSkills)` → `userCommandsLoadedMsg` →
+  `Commands.SetCustomCommands`.
+- `UI.loadMCPrompts()` → `Workspace.ListMCPPrompts` → `mcpPromptsLoadedMsg` →
+  `Commands.SetMCPPrompts`. MCP prompts are reloaded on MCP state changes via
+  `UI.handleStateChanged()`.
+
+Both "loaded" messages refresh the dialog **if it is open**; otherwise they
+only update `UI.customCommands` / `UI.mcpPrompts` for the next open.
+
+## Command sources
+
+### 1. System commands
+
+Defined in `dialog.Commands.defaultCommands()`
+(`internal/ui/dialog/commands.go`). Each entry is a `CommandItem`:
+
+```go
+NewCommandItem(c.com.Styles, "new_session", "New Session", "ctrl+n", ActionNewSession{}).
+    WithAliases("clear")
+```
+
+Fields: `id` (stable identity, used by `rebuildCommandItems` to keep selection),
+`title` (also the filter text), `shortcut` (right-hand hint key), `action`,
+optional `aliases` (extra filter words) and `description` (secondary line,
+used for skills).
+
+The current catalog (all conditional on session/model/window/env state):
+
+| ID | Title | Action |
+| --- | --- | --- |
+| `new_session` | New Session (alias `clear`) | `ActionNewSession` |
+| `switch_session` | Sessions | `ActionOpenDialog{SessionsID}` |
+| `switch_model` | Switch Model | `ActionOpenDialog{ModelsID}` |
+| `summarize` | Summarize Session (only with a session) | `ActionSummarize` |
+| `toggle_thinking` | Enable/Disable Thinking Mode | `ActionToggleThinking` |
+| `select_reasoning_effort` | Select Reasoning Effort | `ActionOpenDialog{ReasoningID}` |
+| `toggle_sidebar` | Toggle Sidebar (window ≥ 120 cols) | `ActionToggleCompactMode` |
+| `file_picker` | Open File Picker (vision models) | `ActionOpenDialog{FilePickerID}` |
+| `open_external_editor` | Open External Editor (`$EDITOR` set) | `ActionExternalEditor` |
+| `enable_docker_mcp` / `disable_docker_mcp` | Docker MCP Catalog toggle | `ActionEnableDockerMCP` / `ActionDisableDockerMCP` |
+| `toggle_mcps` | Toggle MCPs | `ActionOpenDialog{MCPTogglesID}` |
+| `toggle_skills` | Toggle Skills | `ActionOpenDialog{SkillsTogglesID}` |
+| `toggle_pills` | Toggle To-Dos/Queue | `ActionTogglePills` |
+| `select_notifications` | Notification Style | `ActionOpenDialog{NotificationsID}` |
+| `toggle_yolo` / `toggle_sysadmin` | Permission mode toggles | `ActionToggleYoloMode` / `ActionToggleSysadminMode` |
+| `toggle_help` | Toggle Help | `ActionToggleHelp` |
+| `init` | Initialize Project | `ActionInitializeProject` |
+| `toggle_transparent` | Enable/Disable Background Color | `ActionToggleTransparentBackground` |
+| `switch_theme` | Themes | `ActionOpenDialog{ThemeID}` |
+| `toggle_mouse` | Enable/Disable Mouse | `ActionToggleMouseSupport` |
+| `channels` | Channels | `ActionOpenDialog{ChannelsID}` |
+| `quit` | Quit (alias `exit`) | `tea.QuitMsg{}` |
+
+### 2. User commands (markdown files)
+
+`internal/commands/commands.go`:
+
+- Sources from `buildCommandSources`, in order (later sources append):
+  1. `~/.config/crush/commands` → IDs prefixed `user:`
+  2. `~/.crush/commands` → IDs prefixed `user:`
+  3. `<Options.DataDirectory>/commands` → IDs prefixed `project:`
+- `loadFromSource` walks directories recursively; only files ending in `.md`
+  (case-insensitive) are loaded. Invalid files are skipped.
+- ID = `prefix + relative path with path separators replaced by ":"`, minus
+  the `.md` suffix. Example: `~/.config/crush/commands/git/fixup.md` →
+  `user:git:fixup`. The ID is both the displayed name and the filter text.
+- File content is the **entire prompt text** sent to the model.
+- `extractArgNames` regex-scans content for `\$[A-Z][A-Z0-9_]*` (variable
+  `namedArgPattern`). Every distinct match becomes a **required** `Argument`
+  with `ID == Title == token name`.
+
+Example command file (`~/.config/crush/commands/review.md`):
+
+```markdown
+Review the changes in $SCOPE for correctness and report findings.
+```
+
+Selecting it opens the Arguments dialog asking for `SCOPE`, then the content is
+substituted (`$SCOPE` → value) and sent.
+
+### 3. Skills as commands
+
+`commands.FromSkillCatalog(skillEntries)` converts catalog entries with
+`UserInvocable: true` into `CustomCommand`s whose `Skill` field is set. Their
+names get a `user:`/`project:` prefix. See `README.md` for the frontmatter
+(`user-invocable: true`, `disable-model-invocation: true`).
+
+Selecting a skill command does **not** send a message: `setCommandItems` maps
+it to `ActionAttachSkill`, and `UI.attachSkill` reads the skill file and adds
+it as a `text/markdown` attachment to the composer. The user then writes the
+actual prompt around it.
+
+### 4. MCP prompts
+
+`commands.LoadMCPPrompts()` iterates `mcp.Prompts()` and produces `MCPPrompt`
+values with `ID = "<server>:<prompt name>"`, `ClientID`, `PromptID`, description
+and argument definitions (including `Required`). Selecting one maps to
+`ActionRunMCPPrompt`; after arguments, `UI.runMCPPrompt` calls
+`Workspace.GetMCPPrompt(clientID, promptID, args)` (MCP `prompts/get`, messages
+joined with spaces) and emits `sendMessageMsg`.
+
+## Arguments dialog
+
+`internal/ui/dialog/arguments.go` (`NewArguments`):
+
+- One `textinput` per `commands.Argument`; `↑/↓` and `tab`/`shift+tab` move
+  focus with wrap-around and keep the field visible in a viewport;
+  `description` is used as placeholder.
+- On confirm, required fields are checked (warning via `util.ReportWarn`); the
+  typed values are attached to a copy of the original action
+  (`ActionRunCustomCommand.Args` / `ActionRunMCPPrompt.Args`), which is then
+  returned as the new `Action`.
+- `UI.substituteArgs` replaces each `"$" + name` in the custom command content.
+  Note: this is a plain `strings.ReplaceAll`, so `$FOO` also matches inside
+  `$FOOBAR`; MCP prompt arguments are passed through to the server instead.
+
+## Key files
+
+| File | Role |
+| --- | --- |
+| `internal/ui/model/keys.go` | `/` (editor) and `ctrl+p` (global) bindings |
+| `internal/ui/model/ui.go` | Triggers, async loading, `handleDialogMsg` action dispatch, `sendMessage`, `substituteArgs`, `attachSkill`, `runMCPPrompt` |
+| `internal/ui/dialog/commands.go` | Palette `Dialog`: tabs, key handling, filtering, `defaultCommands()` |
+| `internal/ui/dialog/commands_item.go` | `CommandItem`: filter text, aliases, shortcut, rendering |
+| `internal/ui/dialog/arguments.go` | Argument collection dialog |
+| `internal/ui/dialog/actions.go` | All `Action*` type definitions |
+| `internal/ui/dialog/dialog.go`, `overlay_test.go` | `Dialog` interface and overlay stack |
+| `internal/commands/commands.go` | Command/skill/MCP-prompt discovery, IDs, `$ARG` extraction |
+| `internal/workspace/workspace.go` | `AgentRun`, `AgentSummarize`, `ListSkills`, `ReadSkill`, `ListMCPPrompts`, `GetMCPPrompt` (local + client/server implementations) |
+| `internal/agent/tools/mcp/prompts.go` | MCP prompt registry backing `mcp.Prompts()` |
+| `internal/ui/AGENTS.md` | **Required reading before any UI change** |
+| `docs/hooks/README.md` | Hook events that commands can trigger (e.g. `Summarize` → `PreCompact`) |
+
+## Recipes: implementing changes
+
+### Add a new built-in (system) command
+
+1. Define an `Action` struct in `internal/ui/dialog/actions.go` if an existing
+   one doesn't fit. Keep it a plain data type (no behavior).
+2. Append a `CommandItem` in `dialog.Commands.defaultCommands()`:
+   ```go
+   commands = append(commands,
+       NewCommandItem(c.com.Styles, "my_id", "My Command", "ctrl+x", ActionMyCommand{}))
+   ```
+   Guard it with the relevant conditions (`c.hasSession`, model capabilities,
+   config values) and add `.WithAliases(...)` so the filter finds it by
+   intuitive words. Verify the item appears when you type its title/alias.
+3. Add a `case dialog.ActionMyCommand:` to `UI.handleDialogMsg` in
+   `internal/ui/model/ui.go`. Close the palette (`m.dialog.CloseFrontDialog()`),
+   do the work via `m.com.Workspace.*` if it needs app state, and return any
+   `tea.Cmd` through `cmds`. **Do not do I/O in `Update`;** return a `tea.Cmd`
+   that produces a message and handle the result in `Update`.
+4. Add a test in `internal/ui/dialog/commands_test.go` (item present/absent,
+   filter matches) and, for the action, in `internal/ui/model` tests if
+   feasible.
+
+### Modify an existing command
+
+- Change its label/alias/condition in `defaultCommands()`.
+- Change its behavior in the matching `case` of `UI.handleDialogMsg`.
+- If the command needs to refresh an open palette, reuse the
+  `userCommandsLoadedMsg` / `mcpPromptsLoadedMsg` pattern: update
+  `UI.customCommands` / `UI.mcpPrompts` and call the dialog's `Set*`
+  method. If fields used in rendering change, use
+  `Commands.rebuildCommandItems()` to preserve filter and selection.
+
+### Change custom command discovery or argument parsing
+
+- Edit `buildCommandSources` (add/modify directories and prefixes),
+  `loadCommand` (ID/content), or `extractArgNames` (placeholder syntax).
+- Keep IDs unique and stable; IDs are used by skill catalog entries and tests.
+- Update `internal/commands/commands_test.go` (uses `t.TempDir()`,
+  `t.Parallel()`, `require`).
+
+### Add a new command type (tab)
+
+1. Extend `CommandType` and `String()`; add a `bool`-flag argument to
+   `NewCommands` / field as appropriate.
+2. Add the tab to `commandsRadioView`, `nextCommandType`,
+   `previousCommandType`, `hasCommandTypes`, and `setCommandItems`.
+3. Load the new data asynchronously in `UI.Init` and handle its "loaded"
+   message, mirroring `loadCustomCommands` / `loadMCPrompts`.
+4. Add an `Action*` and its handler in `UI.handleDialogMsg`.
+
+## Constraints and gotchas
+
+- **Single Bubble Tea model**: `UI` is the only `tea.Model`. `Commands` is a
+  plain dialog implementing `ID()`/`HandleMsg()`/`Draw()`; it must not spawn
+  nested models. Keep state changes in `HandleMsg`/`UI.Update`, not inside
+  `tea.Cmd` closures (commands may only produce messages).
+- **No I/O or expensive work in `Update` / `HandleMsg`**: use `tea.Cmd`
+  (e.g. `loadCustomCommands`, `runMCPPrompt`, `checkDockerMCPAvailabilityCmd`).
+- **Filtering uses `CommandItem.Filter()`**: title + aliases + description. Add
+  aliases for verbs users are likely to type.
+- **Rendering**: follow `internal/ui/AGENTS.md` dialog rules — size to the
+  dialog's *content* width (`area.Dx() - frame`), use `Padding` not `Margin`,
+  render styled segments separately, use shared helpers
+  (`renderDialogHelp`, `sizeDialogInput`, `common.DialogTitle`,
+  `joinScrollbar`, `applyInfoColumnVisibility`). Use `github.com/charmbracelet/x/ansi`
+  for ANSI string manipulation, never byte slicing.
+- **Client/server mode**: `UI` talks only to `Workspace` methods. A new command
+  that needs app state must be added to `internal/workspace/workspace.go` and
+  implemented by both `AppWorkspace` and `ClientWorkspace` (HTTP endpoint +
+  `Client` RPC + server handler in `internal/server`), otherwise it will work
+  locally but break in server mode.
+- **"Commands" naming collision**: `internal/commands` is the data-discovery
+  package; `dialog.Commands` is the palette. `UI.customCommands` holds
+  `[]commands.CustomCommand`.
+- **TUI compact mode** (`options.tui.compact_mode`) is unrelated to context
+  compaction/summarization; don't confuse the two.
+- Documentation note: `docs/hooks/README.md` refers to `/compact`, but the
+  current built-in entry is titled "Summarize Session" (no `compact` alias).
+  If you add such an alias, keep the docs and `defaultCommands()` in sync.
+
+## Tests
+
+- `internal/commands/commands_test.go` — discovery, IDs, argument extraction,
+  skill catalog conversion.
+- `internal/ui/dialog/commands_test.go` — picker rendering, filter retention
+  on resize, scrollbar, help/tab visibility.
+- `internal/ui/dialog/arguments_test.go` — argument form behavior.
+- Run with `go test ./internal/commands ./internal/ui/dialog` (UI snapshot
+  tests may need `-update` after intentional rendering changes).

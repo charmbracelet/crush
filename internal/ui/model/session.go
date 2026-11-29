@@ -124,6 +124,42 @@ func (m *UI) loadSession(sessionID string) tea.Cmd {
 	return m.sessionLoadCmd(ctx, seq, sessionID)
 }
 
+// countSummaries returns how many summarizations in msgs completed. Failed
+// or cancelled attempts are left out, as is one still streaming; it is
+// counted once the session points at it (see countSummary).
+func countSummaries(msgs []message.Message) int {
+	n := 0
+	for i := range msgs {
+		if !msgs[i].IsSummaryMessage {
+			continue
+		}
+		switch msgs[i].FinishReason() {
+		case "", message.FinishReasonCanceled, message.FinishReasonError:
+		default:
+			n++
+		}
+	}
+	return n
+}
+
+// countSummary records a completed summarization of sessionID.
+func (m *UI) countSummary(sessionID string) {
+	if m.summaries.sessionID != sessionID {
+		m.summaries.sessionID = sessionID
+		m.summaries.count = 0
+	}
+	m.summaries.count++
+}
+
+// summaryCount returns how many times the current session has been
+// summarized.
+func (m *UI) summaryCount() int {
+	if m.session == nil || m.summaries.sessionID != m.session.ID {
+		return 0
+	}
+	return m.summaries.count
+}
+
 // beginSessionLoad starts a new session load, superseding and cancelling any
 // load still in flight, and returns its context and sequence number. It must
 // run on the event loop.

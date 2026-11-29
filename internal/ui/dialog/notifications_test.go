@@ -73,3 +73,20 @@ func TestNotificationsNoDoubleBlankBeforeHelp(t *testing.T) {
 	}
 	require.Contains(t, strings.Join(rows, "\n"), "Disabled")
 }
+
+// TestNotificationsShortScreenKeepsList verifies the options list keeps
+// a row ahead of the description on short screens and that the border
+// stays whole. Previously the reserved description left the list no
+// rows and the border was cut at 10 rows (60 columns) and 11 (30).
+func TestNotificationsShortScreenKeepsList(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	for _, w := range []int{100, 60, 40, 30} {
+		for h := 16; h >= 9; h-- {
+			n := NewNotifications(&common.Common{Styles: &s, Workspace: notificationsTestWorkspace{}})
+			text := strings.Join(drawFits(t, n, w, h), "\n")
+			require.Contains(t, text, "Auto", "%dx%d", w, h)
+			require.Contains(t, text, "esc exit", "%dx%d", w, h)
+		}
+	}
+}

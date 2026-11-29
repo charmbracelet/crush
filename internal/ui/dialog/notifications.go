@@ -176,8 +176,17 @@ func (n *Notifications) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	var descView string
 	bodyHeight := f.height - f.ChromeHeight() - t.Dialog.List.GetVerticalFrameSize()
 	if descHeight > 0 {
-		descView = n.descriptionStyle(f.innerWidth).Height(descHeight).MarginBottom(1).Render(n.selectedDescription())
-		bodyHeight -= lipgloss.Height(descView)
+		// The list keeps at least one row: on a short screen the
+		// description is cut to the rows left, ending in an ellipsis,
+		// and left out once not even one line fits.
+		const descMargin = 1
+		lines := min(descHeight, bodyHeight-1-descMargin)
+		if lines >= 1 {
+			st := n.descriptionStyle(f.innerWidth)
+			desc := clampDialogLines(st.Render(n.selectedDescription()), lines)
+			descView = lipgloss.NewStyle().Height(lines).MarginBottom(descMargin).Render(desc)
+			bodyHeight -= lipgloss.Height(descView)
+		}
 	}
 	// Size the list to its options so no blank rows pile up before the help line.
 	n.list.SetSize(f.innerWidth, min(max(0, bodyHeight), len(n.list.Items())))
@@ -188,7 +197,9 @@ func (n *Notifications) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	} else {
 		n.list.ScrollToSelected()
 	}
-	f.AddPart(t.Dialog.List.Height(n.list.Height()).Render(n.list.Render()))
+	if n.list.Height() > 0 {
+		f.AddPart(t.Dialog.List.Height(n.list.Height()).Render(n.list.Render()))
+	}
 	f.AddPart(descView)
 	view := f.Render()
 

@@ -102,3 +102,14 @@ func TestArgumentsDescriptionBreaksLongWords(t *testing.T) {
 	d := newTestArguments(t, "See https://example.com/"+strings.Repeat("a", 120)+" for details.")
 	drawFits(t, d, 60, 30)
 }
+
+// TestArgumentsNarrowKeepsRightBorder verifies the fields leave room for
+// the prompt and cursor so the right border stays whole on narrow
+// screens. Previously at 36 columns and below the input ran into it.
+func TestArgumentsNarrowKeepsRightBorder(t *testing.T) {
+	t.Parallel()
+	for _, w := range []int{30, 33, 36, 40} {
+		drawFits(t, newTestArguments(t, ""), w, 30)
+		drawFits(t, newTestArguments(t, "Review a pull request."), w, 30)
+	}
+}

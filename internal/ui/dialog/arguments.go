@@ -295,9 +295,17 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		labelWidth := lipgloss.Width(labelText)
 		placeholderWidth := lipgloss.Width(a.inputs[i].Placeholder)
 
+		// The input line is the prompt, the text and the cursor cell,
+		// and the scrollbar sits beside it, so the text gets what is
+		// left of the content width after those.
+		const scrollbarWidth, cursorWidth = 1, 1
+		roomWidth := possibleWidth - scrollbarWidth - lipgloss.Width(a.inputs[i].Prompt) - cursorWidth
 		inputWidth := max(placeholderWidth, labelWidth, minInputWidth)
-		inputWidth = min(inputWidth, min(possibleWidth, maxInputWidth))
-		a.inputs[i].SetWidth(inputWidth)
+		inputWidth = max(1, min(inputWidth, roomWidth, maxInputWidth))
+		if inputWidth != a.inputs[i].Width() {
+			a.inputs[i].SetWidth(inputWidth)
+			a.inputs[i].SetCursor(a.inputs[i].Position())
+		}
 
 		inputLine := a.inputs[i].View()
 

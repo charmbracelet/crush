@@ -394,6 +394,31 @@ func (w *AppWorkspace) WorkingDir() string {
 	return w.store.WorkingDir()
 }
 
+// SwitchWorkingDir changes the directory tools operate in and rebuilds the
+// agent so its tools and prompts use the new directory. Config is still
+// loaded from the original directory and the switch is persisted in the
+// workspace config, so sessions keep their database and providers.
+// An empty dir restores the original directory.
+func (w *AppWorkspace) SwitchWorkingDir(ctx context.Context, dir string) error {
+	if dir == "" {
+		w.store.ResetWorkingDir()
+		if err := w.store.RemoveConfigField(config.ScopeWorkspace, "options.working_dir"); err != nil {
+			return fmt.Errorf("clearing working directory: %w", err)
+		}
+	} else {
+		if err := w.store.SetWorkingDir(dir); err != nil {
+			return err
+		}
+		if err := w.store.SetConfigField(config.ScopeWorkspace, "options.working_dir", dir); err != nil {
+			return fmt.Errorf("persisting working directory: %w", err)
+		}
+	}
+	if err := w.app.RestartAgent(ctx); err != nil {
+		return fmt.Errorf("reinitializing agent for working directory: %w", err)
+	}
+	return nil
+}
+
 func (w *AppWorkspace) GitBranch(context.Context) (string, error) {
 	return gitutil.CurrentBranch(w.store.WorkingDir()), nil
 }

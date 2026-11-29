@@ -100,7 +100,8 @@ The current catalog (all conditional on session/model/window/env state):
 | `new_session` | New Session (alias `clear`) | `ActionNewSession` |
 | `switch_session` | Sessions | `ActionOpenDialog{SessionsID}` |
 | `switch_model` | Switch Model | `ActionOpenDialog{ModelsID}` |
-| `summarize` | Summarize Session (only with a session) | `ActionSummarize` |
+| `worktrees` | Worktrees — create, remove or switch to a Git worktree | `ActionOpenDialog{WorktreesID}` |
+| `summarize` | Compact Session (aliases `compact`, `summarize`; only with a session) | `ActionSummarize` |
 | `toggle_thinking` | Enable/Disable Thinking Mode | `ActionToggleThinking` |
 | `select_reasoning_effort` | Select Reasoning Effort | `ActionOpenDialog{ReasoningID}` |
 | `toggle_sidebar` | Toggle Sidebar (window ≥ 120 cols) | `ActionToggleCompactMode` |
@@ -277,9 +278,18 @@ joined with spaces) and emits `sendMessageMsg`.
   `[]commands.CustomCommand`.
 - **TUI compact mode** (`options.tui.compact_mode`) is unrelated to context
   compaction/summarization; don't confuse the two.
-- Documentation note: `docs/hooks/README.md` refers to `/compact`, but the
-  current built-in entry is titled "Summarize Session" (no `compact` alias).
-  If you add such an alias, keep the docs and `defaultCommands()` in sync.
+- `/compact` is the `summarize` command item with a `compact` alias: the
+  palette filters aliases, so typing `/compact` selects it. It reuses
+  `ActionSummarize` → `Workspace.AgentSummarize` → `Agent.Summarize`, which
+  writes a summary message with `IsSummaryMessage` and sets
+  `Session.SummaryMessageID`; older messages stay in the database for the UI
+  transcript while future turns read from the summary onward.
+- `/worktree` opens `dialog.Worktrees`. Git operations run in `tea.Cmd`
+  through `internal/gitutil`; switching calls the optional
+  `Workspace.SwitchWorkingDir` (local workspaces only), which sets a runtime
+  working directory in `config.ConfigStore`, persists it in the workspace
+  config and rebuilds the agent. The process working directory is never
+  changed.
 
 ## Tests
 

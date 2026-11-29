@@ -41,6 +41,9 @@ type Runner struct {
 	source     Source
 	cwd        string
 	projectDir string
+	// cwdFn resolves the cwd on every hook run so a runtime worktree
+	// switch is visible to hooks without recreating the runner.
+	cwdFn func() string
 
 	// coreutils returns the mode hook commands run with, so a workspace's
 	// configuration (and its reloads) apply without extra wiring. nil
@@ -60,6 +63,24 @@ func WithCoreutils(src func() shell.CoreutilsMode) RunnerOption {
 	return func(r *Runner) {
 		r.coreutils = src
 	}
+}
+
+// WithWorkingDir returns a RunnerOption that resolves the working directory
+// on every hook run.
+func WithWorkingDir(fn func() string) RunnerOption {
+	return func(r *Runner) {
+		r.cwdFn = fn
+	}
+}
+
+// dir returns the current working directory for hooks.
+func (r *Runner) dir() string {
+	if r.cwdFn != nil {
+		if dir := r.cwdFn(); dir != "" {
+			return dir
+		}
+	}
+	return r.cwd
 }
 
 // NewRunner creates a Runner that reads hook configs from source.
@@ -93,8 +114,9 @@ func (r *Runner) Run(ctx context.Context, ev Event) AggregateResult {
 		return AggregateResult{}
 	}
 
-	envVars := BuildEnv(ev, r.cwd, r.projectDir)
-	payload := BuildPayload(ev, r.cwd)
+	dir := r.dir()
+	envVars := BuildEnv(ev, dir, r.projectDir)
+	payload := BuildPayload(ev, dir)
 
 	results := make([]HookResult, len(hooks))
 	var wg sync.WaitGroup
@@ -208,7 +230,7 @@ func (r *Runner) runOne(parentCtx context.Context, hook HookConfig, envVars []st
 	go func() {
 		done <- runShell(ctx, shell.RunOptions{
 			Command:   hook.Command,
-			Cwd:       r.cwd,
+			Cwd:       r.dir(),
 			Env:       envVars,
 			Stdin:     bytes.NewReader(payload),
 			Stdout:    &stdout,

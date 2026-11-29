@@ -615,6 +615,10 @@
             ".crush"
           ]
         },
+        "working_dir": {
+          "type": "string",
+          "description": "Directory tools operate in when a session is switched into a worktree"
+        },
         "disabled_tools": {
           "items": {
             "type": "string",
@@ -914,6 +918,13 @@
           "description": "Auto-discover models from /v1/models endpoint. When true with existing models they are merged (yours win)",
           "default": true
         },
+        "tool_aliases": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Aliases for built-in tools configured for this provider"
+        },
         "models": {
           "items": {
             "$ref": "#/$defs/Model"
@@ -1047,6 +1058,8 @@
           "examples": [
             "charmtone-panther",
             "gruvbox-dark",
+            "kanso-morning-matcha",
+            "kanso-evening-zen",
             "rose-pine",
             "keanu",
             "kitt"

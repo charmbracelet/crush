@@ -131,9 +131,9 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		return store.Config().Hooks
 	}, store.WorkingDir(), store.WorkingDir(), hooks.WithCoreutils(func() shell.CoreutilsMode {
 		return store.Config().Options.GetCoreutils()
-	}))
+	}), hooks.WithWorkingDir(store.WorkingDir))
 
-	permSvc := permission.NewPermissionService(store.WorkingDir(), allowedTools, permissionHooks{hookRunner})
+	permSvc := permission.NewPermissionService(store.WorkingDir(), allowedTools, permissionHooks{hookRunner}, store.WorkingDir)
 	if store.Overrides().PermissionMode != permission.PermissionModeNormal {
 		permSvc.SetPermissionMode(store.Overrides().PermissionMode)
 	}
@@ -144,7 +144,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		History:     files,
 		Permissions: permSvc,
 		Questions:   question.NewService(),
-		FileTracker: filetracker.NewService(q, store.WorkingDir()),
+		FileTracker: filetracker.NewService(q, store.WorkingDir(), store.WorkingDir),
 		Pinentry:    pinentry.DefaultService(),
 		LSPManager:  lsp.NewManager(store),
 		Skills:      skillsMgr,
@@ -920,15 +920,31 @@ func (app *App) InitCoderAgentNonInteractive(ctx context.Context) error {
 // flight keeps the existing coordinator, because swapping it then
 // would strand the run.
 func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
+	return app.initCoderAgentWith(ctx, interactive, false)
+}
+
+// RestartAgent rebuilds the coder coordinator so tools, prompts and other
+// cwd-bound state pick up a working-directory switch. A run in flight is
+// rejected rather than cancelled: callers (the worktree command) check that
+// the agent is idle before switching.
+func (app *App) RestartAgent(ctx context.Context) error {
+	return app.initCoderAgentWith(ctx, true, true)
+}
+
+func (app *App) initCoderAgentWith(ctx context.Context, interactive, force bool) error {
 	app.agentInitMu.Lock()
 	defer app.agentInitMu.Unlock()
 	if app.AgentCoordinator != nil {
-		if !interactive || app.agentInteractive {
-			return nil
-		}
-		if app.AgentCoordinator.IsBusy() {
-			slog.Warn("Keeping headless coder agent: interactive init raced a running turn")
-			return nil
+		if !force {
+			if !interactive || app.agentInteractive {
+				return nil
+			}
+			if app.AgentCoordinator.IsBusy() {
+				slog.Warn("Keeping headless coder agent: interactive init raced a running turn")
+				return nil
+			}
+		} else if app.AgentCoordinator.IsBusy() {
+			return fmt.Errorf("cannot restart agent while it is busy")
 		}
 		// Interactive upgrade: the headless coordinator is swapped out
 		// below. Cancel anything it still has in flight (the IsBusy

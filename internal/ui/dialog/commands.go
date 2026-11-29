@@ -450,11 +450,15 @@ func (c *Commands) defaultCommands() []*CommandItem {
 		NewCommandItem(c.com.Styles, "new_session", "New Session", "ctrl+n", ActionNewSession{}).WithAliases("clear"),
 		NewCommandItem(c.com.Styles, "switch_session", "Sessions", "ctrl+s", ActionOpenDialog{SessionsID}),
 		NewCommandItem(c.com.Styles, "switch_model", "Switch Model", "ctrl+l", ActionOpenDialog{ModelsID}),
+		NewCommandItem(c.com.Styles, "worktrees", "Worktrees", "", ActionOpenDialog{WorktreesID}).WithAliases("worktree"),
 	}
 
-	// Only show compact command if there's an active session
+	// Only show the compact command if there's an active session. Opening the
+	// commands palette and typing /compact selects this item.
 	if c.hasSession {
-		commands = append(commands, NewCommandItem(c.com.Styles, "summarize", "Summarize Session", "", ActionSummarize{SessionID: c.sessionID}))
+		commands = append(commands, NewCommandItem(
+			c.com.Styles, "summarize", "Compact Session", "", ActionSummarize{SessionID: c.sessionID},
+		).WithAliases("compact", "summarize"))
 	}
 
 	// Add reasoning toggle for models that support it

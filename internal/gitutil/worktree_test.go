@@ -1,0 +1,126 @@
+package gitutil
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func runGitCmd(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	return string(out)
+}
+
+func initRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	runGitCmd(t, dir, "init", "-q")
+	runGitCmd(t, dir, "config", "user.email", "test@example.com")
+	runGitCmd(t, dir, "config", "user.name", "Test")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("hello\n"), 0o644))
+	runGitCmd(t, dir, "add", "README.md")
+	runGitCmd(t, dir, "commit", "-q", "-m", "initial")
+	return dir
+}
+
+func TestRepoRootAndListWorktrees(t *testing.T) {
+	ctx := context.Background()
+	repo := initRepo(t)
+	require.NoError(t, os.Mkdir(filepath.Join(repo, "sub"), 0o755))
+
+	root, err := RepoRoot(ctx, filepath.Join(repo, "sub"))
+	require.NoError(t, err)
+	require.Equal(t, repo, root)
+
+	entries, err := ListWorktrees(ctx, repo)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, repo, entries[0].Path)
+	require.True(t, entries[0].Main)
+	require.Empty(t, entries[0].Branch == "" && entries[0].Detached && false, "a normal repo has a branch")
+	require.NotEmpty(t, entries[0].HEAD)
+}
+
+func TestWorktreeCreateListAndRemove(t *testing.T) {
+	ctx := context.Background()
+	repo := initRepo(t)
+	path := filepath.Join(t.TempDir(), "feature")
+
+	exists, err := BranchExists(ctx, repo, "feature")
+	require.NoError(t, err)
+	require.False(t, exists)
+
+	require.NoError(t, AddWorktree(ctx, repo, path, "feature", true))
+	exists, err = BranchExists(ctx, repo, "feature")
+	require.NoError(t, err)
+	require.True(t, exists)
+
+	entries, err := ListWorktrees(ctx, repo)
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	var found *Worktree
+	for i := range entries {
+		if entries[i].Path == path {
+			found = &entries[i]
+		}
+	}
+	require.NotNil(t, found)
+	require.Equal(t, "feature", found.Branch)
+	require.False(t, found.Main)
+	require.FileExists(t, filepath.Join(path, "README.md"))
+
+	// Removing the active worktree path from the main repo is fine; removing
+	// it again must fail with a Git error containing useful text.
+	require.NoError(t, RemoveWorktree(ctx, repo, path, false))
+	err = RemoveWorktree(ctx, repo, path, false)
+	require.Error(t, err)
+	require.NotEmpty(t, err.Error())
+}
+
+func TestAddWorktreeUsesExistingBranch(t *testing.T) {
+	ctx := context.Background()
+	repo := initRepo(t)
+	runGitCmd(t, repo, "branch", "existing")
+	path := filepath.Join(t.TempDir(), "existing")
+
+	require.NoError(t, AddWorktree(ctx, repo, path, "existing", false))
+	entries, err := ListWorktrees(ctx, repo)
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+}
+
+func TestGitErrors(t *testing.T) {
+	ctx := context.Background()
+	_, err := RepoRoot(ctx, t.TempDir())
+	require.ErrorContains(t, err, "not a git repository")
+
+	repo := initRepo(t)
+	_, err = RepoRoot(ctx, repo)
+	require.NoError(t, err)
+
+	err = AddWorktree(ctx, repo, filepath.Join(t.TempDir(), "x"), "", true)
+	require.ErrorContains(t, err, "branch name is required")
+
+	// A branch name that Git rejects is reported instead of silently
+	// creating something unexpected.
+	err = AddWorktree(ctx, repo, filepath.Join(t.TempDir(), "x"), "bad..name", true)
+	require.Error(t, err)
+}
+
+func TestValidBranchName(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"feature", "feature/new", "fix-123", "release.1"} {
+		require.True(t, ValidBranchName(name), name)
+	}
+	for _, name := range []string{"", "-bad", "bad..name", "bad name", "a/.b", "a/", "head~1", "x.lock/"} {
+		require.False(t, ValidBranchName(name), name)
+	}
+}

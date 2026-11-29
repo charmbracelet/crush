@@ -187,8 +187,11 @@ Registered in `register.go:21-29`:
 Flags: `--name`, `--type`, `--api-key` (template), `--base-url` (template),
 `--disable`, `--flat-rate`, `--discover-models`, `--system-prompt-prefix`,
 `--extra-header KEY VALUE` (template, repeatable), `--extra-body JSON`
-(object), `--provider-options JSON` (object), `--aws-auth-refresh CMD`.
-Repeated `add` of the same id updates in place; `remove` deletes the provider.
+(object), `--provider-options JSON` (object), `--aws-auth-refresh CMD`,
+`--tool-alias NAME TOOL` (repeatable). Tool aliases are scoped to the provider:
+the model sees `NAME` and calls resolve back to `TOOL`, with the original
+arguments preserved. Repeated `add` of the same id updates in place; `remove`
+deletes the provider.
 Provider types are normalized later by `config.NormalizeProviderType`.
 
 ### `model` — `model.go`

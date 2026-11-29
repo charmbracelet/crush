@@ -25,18 +25,38 @@ type Service interface {
 }
 
 type service struct {
-	q          *db.Queries
-	workingDir string
+	q            *db.Queries
+	workingDir   string
+	workingDirFn func() string
 }
 
 // NewService creates a new file tracker service. Paths are stored relative
 // to workingDir, the workspace directory, and not to the process working
 // directory, which for a server is wherever that server was started from.
-func NewService(q *db.Queries, workingDir string) Service {
+// An optional workingDirFn makes that directory dynamic for runtime
+// worktree switches.
+func NewService(q *db.Queries, workingDir string, workingDirFn ...func() string) Service {
 	if abs, err := filepath.Abs(workingDir); err == nil {
 		workingDir = abs
 	}
-	return &service{q: q, workingDir: workingDir}
+	var dirFn func() string
+	if len(workingDirFn) > 0 {
+		dirFn = workingDirFn[0]
+	}
+	return &service{q: q, workingDir: workingDir, workingDirFn: dirFn}
+}
+
+// dir returns the directory read paths are currently relative to.
+func (s *service) dir() string {
+	if s.workingDirFn != nil {
+		if dir := s.workingDirFn(); dir != "" {
+			if abs, err := filepath.Abs(dir); err == nil {
+				return abs
+			}
+			return dir
+		}
+	}
+	return s.workingDir
 }
 
 // RecordRead records when a file was read.
@@ -65,7 +85,7 @@ func (s *service) LastReadTime(ctx context.Context, sessionID, path string) time
 
 func (s *service) relpath(path string) string {
 	path = filepath.Clean(path)
-	relpath, err := filepath.Rel(s.workingDir, path)
+	relpath, err := filepath.Rel(s.dir(), path)
 	if err != nil {
 		slog.Warn("Error getting relpath", "error", err)
 		return path
@@ -82,7 +102,7 @@ func (s *service) ListReadFiles(ctx context.Context, sessionID string) ([]string
 
 	paths := make([]string, 0, len(readFiles))
 	for _, rf := range readFiles {
-		paths = append(paths, filepath.Join(s.workingDir, rf.Path))
+		paths = append(paths, filepath.Join(s.dir(), rf.Path))
 	}
 	return paths, nil
 }

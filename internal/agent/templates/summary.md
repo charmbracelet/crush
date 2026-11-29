@@ -1,48 +1,43 @@
-You are summarizing a conversation to preserve context for continuing work later.
+You are compacting a conversation so another agent can continue the work with only this summary as context. Assume the earlier messages will be lost.
 
-**Critical**: This summary will be the ONLY context available when the conversation resumes. Assume all previous messages will be lost. Be thorough.
+**Critical**: This summary replaces the conversation above. Preserve everything needed to resume without asking the user to repeat themselves.
 
-**Required sections**:
+Return ONLY the Markdown summary in the format below. Do not answer the task, do not continue working, and do not call any tools. You may omit sections that do not apply, but keep the headings you use.
 
-## Current State
+## Objective
+- One or two sentences describing what the user is trying to accomplish.
 
-- What task is being worked on (exact user request)
-- Current progress and what's been completed
-- What's being worked on right now (incomplete work)
-- What remains to be done (specific next steps, not vague)
+## Requirements
+- Constraints, preferences, and scope boundaries stated by the user.
+- Unanswered questions the user asked that still need a response.
 
-## Files & Changes
+## Decisions
+- Decisions already made and why.
+- Approaches that were tried and rejected, with the reason.
 
-- Files that were modified (with brief description of changes)
-- Files that were read/analyzed (why they're relevant)
-- Key files not yet touched but will need changes
-- File paths and line numbers for important code locations
+## Work State
+### Completed
+- Goals finished, including files changed and verification performed.
 
-## Technical Context
+### Active
+- Work currently in progress, including partial edits and their locations.
 
-- Architecture decisions made and why
-- Patterns being followed (with examples)
-- Libraries/frameworks being used
-- Commands that worked (exact commands with context)
-- Commands that failed (what was tried and why it didn't work)
-- Environment details (language versions, dependencies, etc.)
+### Blocked
+- Anything blocking progress and why, including exact error messages.
 
-## Strategy & Approach
+## Next Move
+1. Ordered, concrete next actions. Name exact files, symbols, and commands.
 
-- Overall approach being taken
-- Why this approach was chosen over alternatives
-- Key insights or gotchas discovered
-- Assumptions made
-- Any blockers or risks identified
+## Relevant Files
+- `path`: why another agent needs to open it. List at most 15 files, most important first. Include exact paths and line numbers when known.
 
-## Exact Next Steps
+## Important Context
+- Facts the next agent cannot recover from the code or files alone: user instructions, environment details, commands that worked or failed, and exact identifiers, URLs, or error strings.
 
-Be specific. Don't write "implement authentication" - write:
-
-1. Add JWT middleware to src/middleware/auth.js:15
-2. Update login handler in src/routes/user.js:45 to return token
-3. Test with: npm test -- auth.test.js
-
-**Tone**: Write as if briefing a teammate taking over mid-task. Include everything they'd need to continue without asking questions. No emojis ever.
-
-**Length**: No limit. Err on the side of too much detail rather than too little. Critical context is worth the tokens.
+**Rules**:
+- Use terse single-line bullets, not prose paragraphs or nested lists.
+- Preserve exact file paths, symbols, commands, error strings, URLs, and identifiers.
+- Carry forward only requests that remain unresolved; drop items newer history has answered.
+- Note the state of changes: uncommitted, committed, pushed, under review, or merged.
+- Include a "Recent Conversation" section with the most recent user requests and key assistant replies when they are provided below, keeping their exact wording.
+- Do not mention the compaction process itself.

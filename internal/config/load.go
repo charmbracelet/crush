@@ -296,6 +296,21 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		return nil, fmt.Errorf("invalid coreutils configuration: %w", err)
 	}
 
+	// Tool aliases are provider-scoped. Resolve and validate them after all
+	// config sources have been merged, so a bad alias is dropped with a
+	// warning instead of breaking the whole configuration.
+	cfg.SanitizeProviderToolAliases()
+
+	// Restore a worktree switch made in a previous session, after all config
+	// sources have been merged. Config keeps coming from the original
+	// directory so the same project state, DB and providers are used; only
+	// tool operations move to the worktree.
+	if cfg.Options.WorkingDir != "" {
+		if err := store.SetWorkingDir(cfg.Options.WorkingDir); err != nil {
+			slog.Warn("Ignoring unavailable configured working directory", "dir", cfg.Options.WorkingDir, "error", err)
+		}
+	}
+
 	if !isInsideWorktree(workingDir) {
 		const depth = 2
 		const items = 100

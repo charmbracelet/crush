@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -147,6 +148,13 @@ type ProviderConfig struct {
 	// merged in (user-specified models take precedence). When false,
 	// only explicitly listed models are used.
 	AutoDiscoverModels *bool `json:"discover_models,omitempty" jsonschema:"description=Auto-discover models from /v1/models endpoint. When true with existing models they are merged (yours win),default=true"`
+
+	// ToolAliases maps a name the model may call to the canonical name of
+	// an existing tool. Aliases are scoped to this provider: a tool alias
+	// configured for one provider does not affect any other provider.
+	// The wrapper presented to the model uses the alias while execution
+	// still dispatches to the original tool with its original arguments.
+	ToolAliases map[string]string `json:"tool_aliases,omitempty" jsonschema:"description=Aliases for built-in tools configured for this provider, keyed by alias name"`
 
 	// The provider models
 	Models []catwalk.Model `json:"models,omitempty" jsonschema:"description=List of models available from this provider"`
@@ -467,7 +475,11 @@ type Options struct {
 	// the SQLite database and workspace overrides. Relative paths are
 	// resolved against the working directory; absolute paths are used
 	// verbatim. After defaulting the stored value is always absolute.
-	DataDirectory             string       `json:"data_directory,omitempty" jsonschema:"description=Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.,default=.crush,example=.crush"`
+	DataDirectory string `json:"data_directory,omitempty" jsonschema:"description=Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.,default=.crush,example=.crush"`
+	// WorkingDir is the runtime directory tools operate in, persisted when a
+	// session switches into a worktree. It is managed by the worktree command
+	// and should not normally be edited by hand.
+	WorkingDir                string       `json:"working_dir,omitempty" jsonschema:"description=Directory tools operate in when a session is switched into a worktree"`
 	DisabledTools             []string     `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=bash,example=sourcegraph"`
 	DisableProviderAutoUpdate bool         `json:"disable_provider_auto_update,omitempty" jsonschema:"description=Disable providers auto-update,default=false"`
 	DisableSubagents          bool         `json:"disable_subagents,omitempty" jsonschema:"description=Prevent agents from starting subagents. Removes the agent\\, agent_dispatch\\, agent_send\\, agent_status\\, agent_stop\\, and agentic_fetch tools,default=false"`
@@ -1144,6 +1156,63 @@ func allToolNames() []string {
 
 // subagentToolNames are the tools that start or manage subagents.
 var subagentToolNames = []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "agentic_fetch"}
+
+// ValidToolAliasName reports whether name can be used as a tool name by the
+// model. Tool names are lowercase identifiers with underscores or dashes,
+// matching the built-in names and the generated MCP names.
+func ValidToolAliasName(name string) bool {
+	if name == "" || len(name) > 64 {
+		return false
+	}
+	for i, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z':
+		case i > 0 && (r >= '0' && r <= '9' || r == '_' || r == '-'):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// SanitizeProviderToolAliases validates the raw name pairs written by
+// `provider add --tool-alias` and drops structural errors. The direction of a
+// pair is resolved later, when the tools actually registered for a provider
+// are known; that lets aliases target MCP tools as well as built-ins.
+// Aliases stay scoped to their provider: no tool name is changed globally.
+func (c *Config) SanitizeProviderToolAliases() {
+	if c == nil || c.Providers == nil {
+		return
+	}
+	known := make(map[string]bool, len(allToolNames()))
+	for _, name := range allToolNames() {
+		known[name] = true
+	}
+
+	for id, provider := range c.Providers.Seq2() {
+		if len(provider.ToolAliases) == 0 {
+			continue
+		}
+		cleaned := make(map[string]string, len(provider.ToolAliases))
+		for first, second := range provider.ToolAliases {
+			if !ValidToolAliasName(first) || !ValidToolAliasName(second) {
+				slog.Warn("Ignoring tool alias: invalid name", "provider", id, "first", first, "second", second)
+				continue
+			}
+			if first == second || (known[first] && known[second]) {
+				slog.Warn("Ignoring ambiguous tool alias", "provider", id, "first", first, "second", second)
+				continue
+			}
+			cleaned[first] = second
+		}
+		if len(cleaned) == 0 {
+			provider.ToolAliases = nil
+		} else {
+			provider.ToolAliases = cleaned
+		}
+		c.Providers.Set(id, provider)
+	}
+}
 
 func resolveAllowedTools(allTools []string, disabledTools []string) []string {
 	if disabledTools == nil {

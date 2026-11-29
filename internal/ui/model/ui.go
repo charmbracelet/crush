@@ -40,6 +40,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/fsext"
+	"github.com/charmbracelet/crush/internal/gitutil"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/home"
 	"github.com/charmbracelet/crush/internal/lsp"
@@ -1675,6 +1676,14 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			slog.Error("Error reported", "error", msg.Msg)
 		}
 		cmds = append(cmds, m.status.Show(msg))
+	case worktreeSwitchedMsg:
+		// Stop servers bound to the old directory and reload the session so
+		// the sidebar, header and message list reflect the new worktree.
+		m.com.Workspace.LSPStopAll(context.Background())
+		if m.session != nil {
+			cmds = append(cmds, m.loadSession(m.session.ID))
+		}
+		cmds = append(cmds, m.status.Show(util.NewInfoMsg("Switched to worktree: "+msg.Path)))
 	case app.UpdateAvailableMsg:
 		text := fmt.Sprintf("Crush update available: v%s → v%s.", msg.CurrentVersion, msg.LatestVersion)
 		if msg.IsDevelopment {
@@ -2465,6 +2474,27 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 			return nil
 		})
 		m.dialog.CloseDialog(dialog.CommandsID)
+	case dialog.ActionWorktreeSwitch:
+		if m.isAgentBusy() {
+			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before switching worktrees..."))
+			break
+		}
+		m.dialog.CloseDialog(dialog.WorktreesID)
+		path := msg.Path
+		if msg.Main {
+			path = ""
+		}
+		cmds = append(cmds, m.switchWorktreeCmd(path))
+	case dialog.ActionWorktreeCreate:
+		m.dialog.CloseDialog(dialog.WorktreesID)
+		cmds = append(cmds, m.createWorktreeCmd(msg.Name))
+	case dialog.ActionWorktreeRemove:
+		if m.isAgentBusy() {
+			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before removing a worktree..."))
+			break
+		}
+		m.dialog.CloseDialog(dialog.WorktreesID)
+		cmds = append(cmds, m.removeWorktreeCmd(msg.Path, msg.Force))
 	case dialog.ActionToggleHelp:
 		m.status.ToggleHelp()
 		m.dialog.CloseDialog(dialog.CommandsID)
@@ -5905,6 +5935,10 @@ func (m *UI) openDialog(id string) tea.Cmd {
 		if cmd := m.openCommandsDialog(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case dialog.WorktreesID:
+		if cmd := m.openWorktreesDialog(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case dialog.ReasoningID:
 		if cmd := m.openReasoningDialog(); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -6000,6 +6034,121 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 	m.dialog.OpenDialog(commands)
 
 	return commands.InitialCmd()
+}
+
+// openWorktreesDialog opens the worktree picker and starts loading the list.
+func (m *UI) openWorktreesDialog() tea.Cmd {
+	if m.dialog.ContainsDialog(dialog.WorktreesID) {
+		m.dialog.BringToFront(dialog.WorktreesID)
+		return nil
+	}
+	w := dialog.NewWorktrees(m.com)
+	w.StartLoading()
+	m.dialog.OpenDialog(w)
+	return m.loadWorktreesCmd()
+}
+
+// loadWorktreesCmd loads the worktree list off the render path.
+func (m *UI) loadWorktreesCmd() tea.Cmd {
+	dir := m.com.Workspace.WorkingDir()
+	current := dir
+	return func() tea.Msg {
+		root, err := gitutil.RepoRoot(context.Background(), dir)
+		if err != nil {
+			return dialog.WorktreesLoadedMsg{Err: err}
+		}
+		entries, err := gitutil.ListWorktrees(context.Background(), root)
+		return dialog.WorktreesLoadedMsg{
+			Root:      root,
+			Current:   current,
+			Worktrees: entries,
+			Err:       err,
+		}
+	}
+}
+
+// worktreeSwitchedMsg is emitted after the working directory was switched.
+type worktreeSwitchedMsg struct {
+	Path string
+}
+
+// switchWorktreeCmd moves the active session into an existing worktree.
+func (m *UI) switchWorktreeCmd(path string) tea.Cmd {
+	ws := m.com.Workspace
+	return func() tea.Msg {
+		ctx := context.Background()
+		switcher, ok := ws.(interface {
+			SwitchWorkingDir(context.Context, string) error
+		})
+		if !ok {
+			return util.ReportWarn("Switching worktrees requires a local workspace.")()
+		}
+		if err := switcher.SwitchWorkingDir(ctx, path); err != nil {
+			return util.ReportError(err)()
+		}
+		display := path
+		if display == "" {
+			display = "main worktree"
+		}
+		return worktreeSwitchedMsg{Path: display}
+	}
+}
+
+// createWorktreeCmd creates a new worktree on a new branch.
+func (m *UI) createWorktreeCmd(name string) tea.Cmd {
+	dir := m.com.Workspace.WorkingDir()
+	return func() tea.Msg {
+		ctx := context.Background()
+		if !gitutil.ValidBranchName(name) {
+			return util.ReportWarn("Invalid branch name.")()
+		}
+		root, err := gitutil.RepoRoot(ctx, dir)
+		if err != nil {
+			return util.ReportError(err)()
+		}
+		entries, err := gitutil.ListWorktrees(ctx, root)
+		if err != nil {
+			return util.ReportError(err)()
+		}
+		for _, entry := range entries {
+			if entry.Branch == name {
+				return util.ReportWarn(fmt.Sprintf("Branch %q already has a worktree at %s.", name, entry.Path))()
+			}
+		}
+		exists, err := gitutil.BranchExists(ctx, root, name)
+		if err != nil {
+			return util.ReportError(err)()
+		}
+		// An existing branch without a worktree is checked out as-is
+		// instead of being recreated.
+		createBranch := !exists
+		path := filepath.Join(gitutil.DefaultWorktreeDir(root), name)
+		if _, statErr := os.Stat(path); statErr == nil {
+			return util.ReportWarn(fmt.Sprintf("Worktree path %q already exists.", path))()
+		}
+		if err := gitutil.AddWorktree(ctx, root, path, name, createBranch); err != nil {
+			return util.ReportError(err)()
+		}
+		return util.NewInfoMsg("Created worktree at " + path)
+	}
+}
+
+// removeWorktreeCmd removes a worktree, refusing to remove the active one.
+func (m *UI) removeWorktreeCmd(path string, force bool) tea.Cmd {
+	dir := m.com.Workspace.WorkingDir()
+	return func() tea.Msg {
+		ctx := context.Background()
+		if path == "" {
+			return util.ReportWarn("That worktree has no path.")()
+		}
+		if filepath.Clean(path) == filepath.Clean(dir) {
+			return util.ReportWarn("Switch away from a worktree before removing it.")()
+		}
+		if err := gitutil.RemoveWorktree(ctx, dir, path, force); err != nil {
+			return util.ReportError(err)()
+		}
+		return util.NewInfoMsg("Removed worktree " + path)
+	}
 }
 
 // openReasoningDialog opens the reasoning effort dialog.

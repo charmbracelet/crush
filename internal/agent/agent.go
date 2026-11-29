@@ -1594,7 +1594,7 @@ func (a *sessionAgent) summarize(ctx context.Context, largeModel Model, sessionI
 		return err
 	}
 
-	summaryPromptText := buildSummaryPrompt(currentSession.Todos)
+	summaryPromptText := buildSummaryPromptWithContext(currentSession.Todos, msgs)
 
 	resp, err := agent.Stream(genCtx, fantasy.AgentStreamCall{
 		Prompt:          summaryPromptText,
@@ -2614,6 +2614,13 @@ func (a *sessionAgent) workaroundProviderMediaLimitations(messages []fantasy.Mes
 
 // buildSummaryPrompt constructs the prompt text for session summarization.
 func buildSummaryPrompt(todos []session.Todo) string {
+	return buildSummaryPromptWithContext(todos, nil)
+}
+
+// buildSummaryPromptWithContext adds the most recent user and assistant
+// messages verbatim so compaction keeps recent context even though the
+// older messages in the transcript are replaced by the summary.
+func buildSummaryPromptWithContext(todos []session.Todo, msgs []message.Message) string {
 	var sb strings.Builder
 	sb.WriteString("Provide a detailed summary of our conversation above.")
 	if len(todos) > 0 {
@@ -2623,6 +2630,39 @@ func buildSummaryPrompt(todos []session.Todo) string {
 		}
 		sb.WriteString("\nInclude these tasks and their statuses in your summary. ")
 		sb.WriteString("Instruct the resuming assistant to use the `todos` tool to continue tracking progress on these tasks.")
+	}
+
+	const (
+		maxRecentChars  = 12_000
+		maxMessageChars = 2_000
+	)
+	type recentMessage struct {
+		role string
+		text string
+	}
+	var recent []recentMessage
+	used := 0
+	for i := len(msgs) - 1; i >= 0 && used < maxRecentChars; i-- {
+		msg := msgs[i]
+		if msg.Role != message.User && msg.Role != message.Assistant {
+			continue
+		}
+		text := strings.TrimSpace(msg.Content().Text)
+		if text == "" {
+			continue
+		}
+		if len(text) > maxMessageChars {
+			text = text[:maxMessageChars] + "…"
+		}
+		recent = append(recent, recentMessage{role: string(msg.Role), text: text})
+		used += len(text)
+	}
+	if len(recent) > 0 {
+		sb.WriteString("\n\n## Recent Conversation\n\n")
+		sb.WriteString("Keep the following most recent messages verbatim in the summary's \"Recent Conversation\" section:\n\n")
+		for i := len(recent) - 1; i >= 0; i-- {
+			fmt.Fprintf(&sb, "**%s**: %s\n\n", recent[i].role, recent[i].text)
+		}
 	}
 	return sb.String()
 }

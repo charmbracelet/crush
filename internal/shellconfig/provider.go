@@ -16,6 +16,7 @@ import (
 //	    [--discover-models true|false] [--system-prompt-prefix TEXT]
 //	    [--extra-header KEY VALUE] [--extra-body JSON]
 //	    [--provider-options JSON] [--aws-auth-refresh CMD]
+//	    [--tool-alias NAME TOOL]
 //	provider remove <id>   (alias: rm)
 //
 // "add" defines or updates a provider; repeated calls with the same <id>
@@ -53,11 +54,14 @@ var providerAddFlags = []flagSpec{
 	{name: "--extra-body", child: "extra_body", kind: flagJSONObject, op: opMergeChild},
 	{name: "--provider-options", child: "provider_options", kind: flagJSONObject, op: opMergeChild},
 	{name: "--aws-auth-refresh", jsonKey: "aws_auth_refresh", kind: flagString, op: opSet},
+	// --tool-alias NAME TOOL stores raw NAME -> TOOL pairs under
+	// tool_aliases. Config loading resolves which side is the built-in tool.
+	{name: "--tool-alias", child: "tool_aliases", kind: flagKeyValue, op: opSetChild},
 }
 
 func providerAdd(b *ConfigBuilder, args []string, stderr io.Writer) error {
 	if len(args) < 3 {
-		return usage(stderr, "usage: provider add <id> [--name NAME] [--type TYPE] [--api-key KEY] [--base-url URL] [--disable true|false] [--flat-rate true|false] [--discover-models true|false] [--system-prompt-prefix TEXT] [--extra-header KEY VALUE] [--extra-body JSON] [--provider-options JSON] [--aws-auth-refresh CMD]")
+		return usage(stderr, "usage: provider add <id> [--name NAME] [--type TYPE] [--api-key KEY] [--base-url URL] [--disable true|false] [--flat-rate true|false] [--discover-models true|false] [--system-prompt-prefix TEXT] [--extra-header KEY VALUE] [--extra-body JSON] [--provider-options JSON] [--aws-auth-refresh CMD] [--tool-alias NAME TOOL]")
 	}
 	id := args[2]
 	slog.Info("Provider defined in shell config", "provider", id)
@@ -66,8 +70,33 @@ func providerAdd(b *ConfigBuilder, args []string, stderr io.Writer) error {
 	if err := applyFlags(providerAddFlags, args, 3, p, "provider add", stderr); err != nil {
 		return err
 	}
+	if err := validateUniqueToolAliases(args, 3, stderr); err != nil {
+		return err
+	}
 
 	slog.Debug("Provider recorded", "provider", id)
+	return nil
+}
+
+// validateUniqueToolAliases rejects conflicting repeated --tool-alias flags.
+// Repeating the same mapping is harmless; naming a name twice with two
+// different targets would silently depend on argument order, so report it.
+func validateUniqueToolAliases(args []string, start int, stderr io.Writer) error {
+	seen := make(map[string]string)
+	for i := start; i < len(args); i++ {
+		if args[i] != "--tool-alias" {
+			continue
+		}
+		if i+2 >= len(args) {
+			return usage(stderr, "provider add: --tool-alias requires a name and a tool")
+		}
+		name, tool := args[i+1], args[i+2]
+		if previous, ok := seen[name]; ok && previous != tool {
+			return usage(stderr, fmt.Sprintf("provider add: conflicting tool aliases for %q: %q and %q", name, previous, tool))
+		}
+		seen[name] = tool
+		i += 2
+	}
 	return nil
 }
 

@@ -160,7 +160,15 @@ Flags:
       --extra-body JSON             merge a JSON object into request bodies
       --provider-options JSON       merge a provider-specific JSON object
       --aws-auth-refresh string     command run when AWS credentials expire (Bedrock only)
+      --tool-alias NAME TOOL        expose TOOL to the model as NAME (repeatable, provider-scoped)
 ```
+
+Tool aliases are configured per provider. Either argument order is accepted
+when exactly one name is a built-in tool, so `--tool-alias read view` and
+`--tool-alias view read` both make the model call `read` while the original
+`view` tool and its arguments are used for execution. Aliases must not
+conflict with existing tool names; invalid or ambiguous pairs are ignored
+with a warning. The original tool name stays available.
 
 ```bash
 provider add deepseek \

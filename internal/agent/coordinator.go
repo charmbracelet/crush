@@ -313,7 +313,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 
 	planSystemPrompt, err := c.newPrompt("plan", append(
 		c.skillOverrideOptions(),
-		prompt.WithToolNames(c.effectiveToolNames(planCfg, false)),
+		prompt.WithToolNames(c.toolNamesWithAliases(c.effectiveToolNames(planCfg, false), planCfg)),
 	)...)
 	if err != nil {
 		return nil, err
@@ -1067,6 +1067,39 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 	return result, nil
 }
 
+// toolAliasesFor returns the tool aliases configured for the provider that
+// serves the given model. Aliases never leak between providers.
+func (c *coordinator) toolAliasesFor(providerID string) map[string]string {
+	if providerID == "" {
+		return nil
+	}
+	providerCfg, ok := c.cfg.Config().Providers.Get(providerID)
+	if !ok {
+		return nil
+	}
+	return providerCfg.ToolAliases
+}
+
+// toolNamesWithAliases adds the aliases of the provider serving agent to a
+// tool name list, so prompts describe the names the model can actually call.
+func (c *coordinator) toolNamesWithAliases(names []string, agentCfg config.Agent) []string {
+	providerID := ""
+	if selected, ok := c.cfg.Config().Models[agentCfg.Model]; ok {
+		providerID = selected.Provider
+	}
+	aliases := c.toolAliasesFor(providerID)
+	if len(aliases) == 0 {
+		return names
+	}
+	out := slices.Clone(names)
+	for alias := range resolveToolAliases(names, aliases) {
+		if !slices.Contains(out, alias) {
+			out = append(out, alias)
+		}
+	}
+	return out
+}
+
 // effectiveToolNames narrows an agent's configured tool list to the tools
 // this coordinator actually attaches. Run mode decides how delegation
 // reports back: a TUI can receive a subagent's report as a later turn, a
@@ -1224,6 +1257,24 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	// per delegated turn. The top-level invocation of the subagent tool
 	// itself is still wrapped from the coder's side.
 	filteredTools = wrapToolsWithHooks(filteredTools, c.hookRunner, isSubAgent)
+
+	// Add provider-scoped aliases as the outermost wrappers, so hooks and
+	// permissions keep seeing the canonical tool name while the model only
+	// sees (and calls) the alias.
+	parent := parentModel()
+	aliases := c.toolAliasesFor(parent.ModelCfg.Provider)
+	if parent.ModelCfg.Provider == "" {
+		// A model override may not carry the provider id; fall back to the
+		// provider serving this agent's configured model. Never borrow
+		// aliases from another provider when one is explicitly known.
+		if selected, ok := c.cfg.Config().Models[agent.Model]; ok {
+			aliases = c.toolAliasesFor(selected.Provider)
+		}
+	}
+	filteredTools = applyToolAliases(filteredTools, aliases)
+	slices.SortFunc(filteredTools, func(a, b fantasy.AgentTool) int {
+		return strings.Compare(a.Info().Name, b.Info().Name)
+	})
 
 	return filteredTools, nil
 }

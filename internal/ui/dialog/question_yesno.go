@@ -3,6 +3,7 @@ package dialog
 import (
 	"image"
 	"maps"
+	"strings"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -140,22 +141,88 @@ func (d *YesNo) Height(width int) int {
 	return h
 }
 
-// Draw renders the yes/no question directly to screen.
-// Returns the cursor position when the note editor is active, or nil.
+// yesNoFit is which parts of a yes/no question fit a given height.
+type yesNoFit struct {
+	questionRows int  // header rows drawn, from the top
+	spaceAfterQ  bool // blank row below the question
+	description  bool // description and the blank row below it
+	spaceBefore  bool // blank row above the note
+	noteRows     int  // note rows drawn, from the top
+}
+
+// fitYesNo decides what a yes/no question draws in height rows. The
+// buttons and the question come first, then the note; the
+// description goes first as rows run out, then the blank spacers
+// one at a time, then the note and the question's trailing lines.
+func fitYesNo(height, questionRows, descRows, noteRows int) yesNoFit {
+	f := yesNoFit{
+		questionRows: questionRows,
+		spaceAfterQ:  true,
+		description:  descRows > 0,
+		spaceBefore:  noteRows > 0,
+		noteRows:     noteRows,
+	}
+	rows := func() int {
+		n := f.questionRows + 1 + f.noteRows
+		if f.spaceAfterQ {
+			n++
+		}
+		if f.description {
+			n += descRows + 1
+		}
+		if f.spaceBefore {
+			n++
+		}
+		return n
+	}
+	for _, drop := range []func(){
+		func() { f.description = false },
+		func() { f.spaceBefore = false },
+		func() { f.spaceAfterQ = false },
+	} {
+		if rows() <= height {
+			return f
+		}
+		drop()
+	}
+	f.noteRows = max(0, min(f.noteRows, height-1-f.questionRows))
+	f.questionRows = max(0, min(f.questionRows, height-1))
+	return f
+}
+
+// Draw renders the yes/no question directly to screen, fitting it to
+// the area. Returns the cursor position when the note editor is
+// active and visible, or nil.
 func (d *YesNo) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	d.lastWidth = area.Dx()
-	y := area.Min.Y
+	d.compositor = nil
+	if area.Dy() <= 0 || area.Dx() <= 0 {
+		return nil
+	}
 
-	// Draw question header.
-	qText := questionHeader(d.Styles, d.focused, d.Request.Text, area.Dx())
-	y += drawStyledText(scr, image.Rect(area.Min.X, y, area.Max.X, area.Max.Y), qText)
-	y++ // blank
-
-	// Draw optional description.
+	header := strings.Split(questionHeader(d.Styles, d.focused, d.Request.Text, area.Dx()), "\n")
+	var desc []string
 	if d.Request.Description != "" {
-		desc := questionDescription(d.Styles, d.Request.Description, area.Dx())
-		y += drawStyledText(scr, image.Rect(area.Min.X, y, area.Max.X, area.Max.Y), desc)
-		y++ // blank
+		desc = strings.Split(questionDescription(d.Styles, d.Request.Description, area.Dx()), "\n")
+	}
+	note, noteCur := d.standaloneNoteLines(area.Dx(), question.QuestionNoteKey)
+	fit := fitYesNo(area.Dy(), len(header), len(desc), len(note))
+
+	y := area.Min.Y
+	drawRows := func(rows []string) {
+		for _, ln := range rows {
+			drawStyledText(scr, image.Rect(area.Min.X, y, area.Max.X, y+1), ln)
+			y++
+		}
+	}
+
+	drawRows(header[:fit.questionRows])
+	if fit.spaceAfterQ {
+		y++
+	}
+	if fit.description {
+		drawRows(desc)
+		y++
 	}
 
 	// Draw buttons. Build compositor first so hover uses current geometry.
@@ -168,11 +235,20 @@ func (d *YesNo) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	buttonOptsList[0].Hovered = hoveredBtn == 0
 	buttonOptsList[1].Hovered = hoveredBtn == 1
 	buttons := common.ButtonGroup(d.Styles, buttonOptsList, " ")
-	y += drawStyledText(scr, image.Rect(area.Min.X, y, area.Max.X, area.Max.Y), buttons)
+	y += drawStyledText(scr, image.Rect(area.Min.X, y, area.Max.X, y+1), buttons)
 
 	// Draw note editor or saved note.
-	cur, _ := d.drawStandaloneNote(scr, area, y, question.QuestionNoteKey)
-	return cur
+	if fit.spaceBefore {
+		y++
+	}
+	noteTop := y - area.Min.Y
+	drawRows(note[:fit.noteRows])
+	if noteCur == nil || noteCur.Y >= fit.noteRows {
+		return nil
+	}
+	noteCur.Y += noteTop
+	noteCur.X = min(noteCur.X, area.Dx()-1)
+	return noteCur
 }
 
 // HeightChanged always returns false — Height is now pure.

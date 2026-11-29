@@ -239,6 +239,27 @@ func (e *questionEditor) noteCursor(screenRow, areaMinX, prefixWidth int) *tea.C
 	return tc
 }
 
+// standaloneNoteLines renders the note editor or saved note for
+// noteKey as rows at width, without the blank row that separates it
+// from the content above. cur is the editor cursor relative to the
+// first row, or nil when no editor is focused.
+func (e *questionEditor) standaloneNoteLines(width int, noteKey string) (lines []string, cur *tea.Cursor) {
+	const notePrefix = "> "
+	if e.activeNoteKey != "" && e.noteEditor.Focused() {
+		prefixWidth := lipgloss.Width(notePrefix)
+		e.noteEditor.SetWidth(width - 2 - prefixWidth)
+		if tc := e.noteEditor.Cursor(); tc != nil {
+			tc.X += prefixWidth
+			cur = tc
+		}
+		return hangIndent(notePrefix, strings.Split(e.noteEditor.View(), "\n")), cur
+	}
+	if saved, ok := e.notes[noteKey]; ok && saved != "" {
+		return wrapHanging(saved, width, notePrefix, e.Styles.Editor.QuestionNote), nil
+	}
+	return nil, nil
+}
+
 // drawStandaloneNote draws a note editor or saved note directly
 // onto the screen (not via line list). Used by YesNo which doesn't
 // use the line-list model. Returns the cursor or nil.

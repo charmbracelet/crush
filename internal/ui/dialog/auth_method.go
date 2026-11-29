@@ -3,7 +3,6 @@ package dialog
 import (
 	"cmp"
 	"image"
-	"slices"
 	"strings"
 	"time"
 
@@ -199,12 +198,8 @@ func (m *AuthMethod) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := m.com.Styles
 	width, innerWidth := authWidths(t, area, defaultAuthMethodDialogMaxWidth)
 
-	prompt := t.Dialog.AuthMethod.Prompt.Width(innerWidth).Render("How would you like to authenticate?")
-	if !m.isOnboarding {
-		// Keep a single blank line under the title.
-		prompt = "\n" + prompt
-	}
-	prompt += "\n"
+	promptText := t.Dialog.AuthMethod.Prompt.Width(innerWidth).Render("How would you like to authenticate?")
+	help := renderDialogHelp(t, &m.help, m, innerWidth)
 
 	// The OAuth card names the account the sign-in uses, which is
 	// provider-specific: ChatGPT for OpenAI, Grok for xAI.
@@ -213,27 +208,44 @@ func (m *AuthMethod) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		oauthCardLabel = "Grok Account\nwith Subscription"
 	}
 
-	rc := NewRenderContext(t, width)
-	rc.IsOnboarding = m.isOnboarding
-	if !m.isOnboarding {
-		rc.Title = "Authenticate with " + cmp.Or(m.provider.Name, string(m.provider.ID))
+	// gaps are the blank rows around the prompt and above the help:
+	// above the prompt (only under the title), below it, and above the
+	// help. A short screen sheds them once the cards are at their
+	// smallest.
+	gaps := [3]bool{!m.isOnboarding, true, true}
+	frame := func() *RenderContext {
+		prompt := promptText
+		if gaps[0] {
+			// Keep a single blank line under the title.
+			prompt = "\n" + prompt
+		}
+		if gaps[1] {
+			prompt += "\n"
+		}
+		rc := NewRenderContext(t, width)
+		rc.IsOnboarding = m.isOnboarding
+		if !m.isOnboarding {
+			rc.Title = "Authenticate with " + cmp.Or(m.provider.Name, string(m.provider.ID))
+		}
+		rc.AddPart(prompt)
+		rc.Help = help
+		if gaps[2] {
+			rc.Help = "\n" + help
+		}
+		return rc
 	}
-	rc.AddPart(prompt)
-	rc.Help = "\n" + renderDialogHelp(t, &m.help, m, innerWidth)
-	cardsAt := nextPartOrigin(rc)
 
 	layout := authMethodLayout(innerWidth)
 	render := func(l cardLayout) string {
+		rc := frame()
 		oauthCard := m.renderCard(oauthCardLabel, m.selected == 0, l.w, l.h)
 		apiKeyCard := m.renderCard("API Key", m.selected == 1, l.w, l.h)
 		cards := lipgloss.JoinVertical(lipgloss.Left, oauthCard, apiKeyCard)
 		if !l.stacked {
 			cards = lipgloss.JoinHorizontal(lipgloss.Top, oauthCard, strings.Repeat(" ", l.gap), apiKeyCard)
 		}
-		withCards := *rc
-		withCards.Parts = append(slices.Clip(rc.Parts),
-			lipgloss.NewStyle().Padding(0, authMethodCardMargin).Render(cards))
-		return withCards.Render()
+		rc.AddPart(lipgloss.NewStyle().Padding(0, authMethodCardMargin).Render(cards))
+		return rc.Render()
 	}
 
 	// Shrink the cards to fit a short screen; stacked cards share the cut.
@@ -246,6 +258,18 @@ func (m *AuthMethod) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		layout.h = max(authMethodMinCardHeight, layout.h-(over+cards-1)/cards)
 		view = render(layout)
 	}
+	// Still too tall with the cards at their smallest: drop the blank
+	// rows, the one above the help first, then those around the prompt.
+	for _, i := range []int{2, 1, 0} {
+		if lipgloss.Height(view) <= area.Dy() {
+			break
+		}
+		if gaps[i] {
+			gaps[i] = false
+			view = render(layout)
+		}
+	}
+	cardsAt := nextPartOrigin(frame())
 
 	viewWidth, viewHeight := lipgloss.Size(view)
 	viewWidth = min(viewWidth, area.Dx())

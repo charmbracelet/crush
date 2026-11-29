@@ -211,3 +211,20 @@ func TestAuthMethodTitle(t *testing.T) {
 	out := strings.Join(drawFits(t, newTestAuthMethod(), 100, 30), "\n")
 	require.Contains(t, out, "Authenticate with OpenAI")
 }
+
+// TestAuthMethodShedsGapsOnShortScreen verifies that once the cards are
+// at their smallest, the blank rows around the prompt and above the help
+// give way so the border stays whole, and the hit areas still match the
+// cards. Previously 60x11 cut the border with three blank rows left.
+func TestAuthMethodShedsGapsOnShortScreen(t *testing.T) {
+	t.Parallel()
+
+	for _, sz := range [][2]int{{60, 11}, {60, 9}, {100, 9}, {40, 16}, {40, 14}, {30, 16}} {
+		m := newTestAuthMethod()
+		text := strings.Join(drawFits(t, m, sz[0], sz[1]), "\n")
+		require.Contains(t, text, "choose", "%dx%d", sz[0], sz[1])
+		for _, onboarding := range []bool{false, true} {
+			requireAuthCardAreasMatch(t, onboarding, sz[0], sz[1])
+		}
+	}
+}

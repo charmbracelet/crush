@@ -113,3 +113,25 @@ func TestArgumentsNarrowKeepsRightBorder(t *testing.T) {
 		drawFits(t, newTestArguments(t, "Review a pull request."), w, 30)
 	}
 }
+
+// TestArgumentsShortScreenKeepsFocusedField verifies the focused field's
+// input stays on screen, ahead of the description, and that the cursor
+// is on its row or nil. Previously at 60x10 only the label showed while
+// the cursor sat on the help row, at 60x9 the field was blank beside the
+// description, and at 60x7 the border was cut.
+func TestArgumentsShortScreenKeepsFocusedField(t *testing.T) {
+	t.Parallel()
+	for _, desc := range []string{"", "Review a pull request and summarize the important changes."} {
+		for _, w := range []int{100, 60, 40, 30} {
+			for h := 12; h >= 6; h-- {
+				a := newTestArguments(t, desc)
+				lines := drawFits(t, a, w, h)
+				require.Contains(t, strings.Join(lines, "\n"), "> Pull request number", "%dx%d desc=%q", w, h, desc)
+				cur := a.Draw(uv.NewScreenBuffer(w, h), image.Rect(0, 0, w, h))
+				if cur != nil {
+					require.Contains(t, lines[cur.Y], "> Pull request number", "%dx%d desc=%q", w, h, desc)
+				}
+			}
+		}
+	}
+}

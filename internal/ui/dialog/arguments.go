@@ -30,6 +30,9 @@ const (
 	minInputWidth        = 30
 	maxViewportHeight    = 20
 	argumentsFieldHeight = 3 // label + input + spacing per field
+	// argumentsSpareRows are rows kept free of the dialog on a short
+	// screen, given up only to keep the focused field on screen.
+	argumentsSpareRows = 2
 	// argumentsMinWidth is the narrowest the dialog content gets when
 	// the screen allows it, wide enough for the whole help line.
 	argumentsMinWidth = 50
@@ -166,6 +169,21 @@ func (a *Arguments) ensureFieldVisible(fieldIndex int) {
 	// If field is below viewport, scroll down to show it at bottom
 	if fieldEnd > viewportTop+viewportHeight-1 {
 		a.viewport.SetYOffset(fieldEnd - viewportHeight + 1)
+	}
+}
+
+// keepInputVisible scrolls the viewport, height rows tall, just enough
+// to show the focused field's input row, as after the screen shrinks.
+func (a *Arguments) keepInputVisible(height int) {
+	if height <= 0 {
+		return
+	}
+	row := a.focused*argumentsFieldHeight + 1
+	switch top := a.viewport.YOffset(); {
+	case row < top:
+		a.viewport.SetYOffset(row)
+	case row >= top+height:
+		a.viewport.SetYOffset(row - height + 1)
 	}
 }
 
@@ -337,24 +355,41 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// room is the rows the frame, header, help and two rows of spacing
 	// leave for the description and the fields.
 	room := area.Dy() - s.Dialog.View.GetVerticalFrameSize() - dialogContentStyle.GetVerticalFrameSize() -
-		lipgloss.Height(header) - lipgloss.Height(helpView) - 2
+		lipgloss.Height(header) - lipgloss.Height(helpView) - argumentsSpareRows
 
 	// Add description if available. It wraps in full when there is
 	// room; on short screens it gives way to the first field and ends
 	// in an ellipsis so the cut is visible.
+	// The focused field's label and input come first: once they would
+	// not fit beside it, the description is left out.
+	const fieldRows = argumentsFieldHeight - 1
 	var description string
 	if a.description != "" {
 		descStyle := s.Dialog.Arguments.Description
-		maxLines := room - argumentsFieldHeight - descStyle.GetVerticalFrameSize()
-		description = descStyle.Render(clampDialogLines(ansi.Wrap(a.description, width, ""), max(1, maxLines)))
+		if room-fieldRows-descStyle.GetVerticalFrameSize() >= 1 {
+			maxLines := room - argumentsFieldHeight - descStyle.GetVerticalFrameSize()
+			description = descStyle.Render(clampDialogLines(ansi.Wrap(a.description, width, ""), max(1, maxLines)))
+		}
 	}
 
 	availableHeight := room - lipgloss.Height(description)
 	viewportHeight := min(height, maxViewportHeight, availableHeight)
+	if viewportHeight < fieldRows {
+		// Too short for the spare rows as well: give them up so the
+		// label and input still show, or just the input when only one
+		// row is left.
+		fullRoom := room + argumentsSpareRows
+		if description != "" {
+			fullRoom -= lipgloss.Height(description)
+		}
+		viewportHeight = min(height, fieldRows, fullRoom)
+	}
+	viewportHeight = max(0, viewportHeight)
 
 	a.viewport.SetWidth(width) // -1 for scrollbar
 	a.viewport.SetHeight(viewportHeight)
 	a.viewport.SetContent(renderedFields)
+	a.keepInputVisible(viewportHeight)
 
 	content := joinScrollbar(s, a.viewport.View(), viewportHeight, a.viewport.TotalLineCount(), viewportHeight, a.viewport.YOffset())
 	var contentParts []string
@@ -373,10 +408,14 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	dialog := s.Dialog.View.Render(view)
 
 	descriptionHeight := 0
-	if a.description != "" {
+	if description != "" {
 		descriptionHeight = lipgloss.Height(description)
 	}
 	cur := a.Cursor(descriptionHeight)
+	if row := a.focused*argumentsFieldHeight + 1 - a.viewport.YOffset(); row < 0 || row >= viewportHeight {
+		// The input row is scrolled out of the viewport.
+		cur = nil
+	}
 
 	DrawCenterCursor(scr, area, dialog, cur)
 	return cur

@@ -116,9 +116,10 @@ type App struct {
 // per-workspace skill discovery results computed by the caller; the
 // caller is responsible for constructing it (typically via
 // skills.NewManager + skills.DiscoverFromConfig). The app takes over the
-// caller's pooled database reference: App.Shutdown releases it, and so
-// does New itself when it fails.
-func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager) (*App, error) {
+// caller's pooled database reference, which App.Shutdown releases. The
+// coder agent is not built here: only the caller knows whether the app is
+// interactive, so it calls InitCoderAgent or InitCoderAgentNonInteractive.
+func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager) *App {
 	q := db.New(conn)
 	sessions := session.NewService(q, conn)
 	messages := message.NewService(q)
@@ -263,14 +264,8 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	// TODO: remove the concept of agent config, most likely.
 	if !cfg.IsConfigured() {
 		slog.Warn("No agent configuration found")
-		return app, nil
+		return app
 	}
-	if err := app.InitCoderAgent(ctx); err != nil {
-		// A failed app is never shut down, so undo what it started.
-		app.abortInit()
-		return nil, fmt.Errorf("failed to initialize coder agent: %w", err)
-	}
-	go app.refreshCatalogs(ctx, app.AgentCoordinator)
 
 	// Set up callback for LSP state updates.
 	app.LSPManager.SetCallback(handleLSPClientUpdate)
@@ -279,24 +274,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	// installed when configured-but-not-yet-started LSPs are announced.
 	go app.LSPManager.TrackConfigured(ctx)
 
-	return app, nil
-}
-
-// abortInit tears down an app that New is about to fail: it stops the
-// events pipeline and the prompt integrations, and drops the database and
-// MCP references the app holds. Nothing else references a failed app, so
-// without this they would stay held for the life of the process. The
-// database reference is the caller's conn, so it must not be used after
-// New fails.
-func (app *App) abortInit() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	app.herdrClient.Close()
-	for _, cleanup := range app.cleanupFuncs {
-		if err := cleanup(ctx); err != nil {
-			slog.Warn("Failed to clean up app after a failed start", "error", err)
-		}
-	}
+	return app
 }
 
 // refreshCatalogs updates cached catalogs; taking coordinator avoids racing InitCoderAgent.
@@ -378,9 +356,9 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 	// let it fail instead.
 	sshaskpass.DisableIntegration()
 
-	// Re-initialize the coder agent without interactive-only tools.
+	// Initialize the coder agent without interactive-only tools.
 	if err := app.InitCoderAgentNonInteractive(ctx); err != nil {
-		return fmt.Errorf("failed to reinitialize agent for non-interactive mode: %w", err)
+		return fmt.Errorf("failed to initialize agent for non-interactive mode: %w", err)
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -974,6 +952,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 	}
 	app.AgentCoordinator = coord
 	app.agentInteractive = interactive
+	go app.refreshCatalogs(app.globalCtx, coord)
 	return nil
 }
 

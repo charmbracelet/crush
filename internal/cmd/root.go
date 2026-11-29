@@ -438,7 +438,16 @@ func setupWorkspace(cmd *cobra.Command) (workspace.Workspace, func(), error) {
 	if clientServer {
 		return setupClientServerWorkspace(cmd)
 	}
-	return setupLocalWorkspace(cmd, store)
+	ws, cleanup, err := setupLocalWorkspace(cmd, store)
+	if err != nil {
+		return nil, nil, err
+	}
+	if ws.Config().IsConfigured() {
+		if err := ws.InitCoderAgent(cmd.Context()); err != nil {
+			slog.Error("Failed to initialize coder agent", "error", err)
+		}
+	}
+	return ws, cleanup, nil
 }
 
 // sysadminModeWarning is printed to stderr whenever -yy puts a session in
@@ -517,12 +526,7 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 		skills.WithWorkingDir(discoveryCfg.WorkingDir),
 	)
 
-	appInstance, err := app.New(ctx, conn, store, skillsMgr)
-	if err != nil {
-		_ = conn.Close()
-		slog.Error("Failed to create app instance", "error", err)
-		return nil, nil, err
-	}
+	appInstance := app.New(ctx, conn, store, skillsMgr)
 
 	if shouldEnableMetrics(cfg) {
 		event.Init()

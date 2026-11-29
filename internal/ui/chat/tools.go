@@ -766,7 +766,25 @@ func toolEarlyStateContent(sty *styles.Styles, opts *ToolRenderOpts, width int) 
 	default:
 		return "", false
 	}
+	if opts.Status != ToolStatusError {
+		// The state line sits flush with the item, so it may use the
+		// gutter the capped content width leaves on the right.
+		msg = truncateToWidth(msg, width+MessageLeftPaddingTotal)
+	}
 	return msg, true
+}
+
+// truncateToWidth cuts each line of s to width cells, marking a cut with
+// an ellipsis.
+func truncateToWidth(s string, width int) string {
+	width = max(1, width)
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		if lipgloss.Width(line) > width {
+			lines[i] = ansi.Truncate(line, width, "…")
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // toolTimerSuffix renders the live turn timer shown next to tool calls

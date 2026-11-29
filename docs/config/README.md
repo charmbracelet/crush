@@ -178,6 +178,8 @@ Parameter names can be remapped per alias with `--tool-param-alias`. Here
 parameter; either order is accepted when only one name exists in the tool's
 schema. Both the schema shown to the model and the arguments passed to the
 tool are rewritten, and parameters you do not remap pass through unchanged.
+For a ready-made mapping of OpenCode / Code Mode tool names and parameters
+onto Crush's tools, see [OpenCode-style tool aliases](../opencode-aliases/).
 
 ```bash
 provider add deepseek \

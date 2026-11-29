@@ -3,18 +3,22 @@ package dialog
 import (
 	"cmp"
 	"fmt"
+	"image"
 	"log/slog"
 	"slices"
+	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/v3/pkg/catwalk"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // ModelType represents the type of model to select.
@@ -70,7 +74,24 @@ const (
 // ModelsID is the identifier for the model selection dialog.
 const ModelsID = "models"
 
-const defaultModelsDialogMaxWidth = 73
+const (
+	defaultModelsDialogMaxWidth = 73
+	onboardingLogoHeight        = 4
+)
+
+// onboardingTopGap returns the empty lines kept between the logo and the
+// onboarding content. It shrinks on short terminals so the list keeps a
+// usable number of rows.
+func onboardingTopGap(height int) int {
+	switch {
+	case height >= 45:
+		return 6
+	case height >= 30:
+		return 4
+	default:
+		return 2
+	}
+}
 
 // Models represents a model selection dialog.
 type Models struct {
@@ -89,9 +110,13 @@ type Models struct {
 		Previous key.Binding
 		Close    key.Binding
 	}
-	list  *ModelsList
-	input textinput.Model
-	help  help.Model
+	list     *ModelsList
+	input    textinput.Model
+	help     help.Model
+	listArea image.Rectangle
+
+	lastClickTime time.Time
+	lastClickID   string
 }
 
 var _ Dialog = (*Models)(nil)
@@ -129,10 +154,7 @@ func NewModels(com *common.Common, isOnboarding bool) (*Models, error) {
 		key.WithKeys("ctrl+e"),
 		key.WithHelp("ctrl+e", "edit"),
 	)
-	m.keyMap.UpDown = key.NewBinding(
-		key.WithKeys("up", "down"),
-		key.WithHelp("↑/↓", "choose"),
-	)
+	m.keyMap.UpDown = upDownKey("choose")
 	m.keyMap.Next = key.NewBinding(
 		key.WithKeys("down", "ctrl+n"),
 		key.WithHelp("↓", "next item"),
@@ -142,6 +164,8 @@ func NewModels(com *common.Common, isOnboarding bool) (*Models, error) {
 		key.WithHelp("↑", "previous item"),
 	)
 	m.keyMap.Close = CloseKey
+	// Onboarding cannot be left before a model is chosen.
+	m.keyMap.Close.SetEnabled(!isOnboarding)
 
 	// A stale catalog must not keep this dialog from opening: it is the
 	// only way for the user to choose a model.
@@ -233,8 +257,62 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 			}
 			return ActionCmd{cmd}
 		}
+	case common.CoalescedWheelMsg:
+		if image.Pt(msg.Mouse.X, msg.Mouse.Y).In(m.listArea) {
+			m.list.ScrollBy(int(msg.DeltaY))
+		}
+	case tea.MouseClickMsg:
+		return m.handleMouseClick(msg)
 	}
 	return nil
+}
+
+// handleMouseClick selects a model item under the pointer and selects it
+// for use on a quick second click, matching the sessions dialog
+// behavior. Clicks on group headers, spacers, and the scrollbar column
+// neither select nor reset the double-click state.
+func (m *Models) handleMouseClick(msg tea.MouseClickMsg) Action {
+	if msg.Button != tea.MouseLeft {
+		m.resetMouseClick()
+		return nil
+	}
+	area := m.listArea
+	area.Max.X = min(area.Max.X, area.Min.X+m.list.Width())
+	point := image.Pt(msg.X, msg.Y)
+	if !point.In(area) {
+		m.resetMouseClick()
+		return nil
+	}
+	index, _ := m.list.ItemIndexAtPosition(point.X-area.Min.X, point.Y-area.Min.Y)
+	if index < 0 {
+		m.resetMouseClick()
+		return nil
+	}
+	modelItem, ok := m.list.ItemAt(index).(*ModelItem)
+	if !ok {
+		m.resetMouseClick()
+		return nil
+	}
+	m.list.Focus()
+	m.list.List.SetSelected(index)
+	m.list.ScrollToSelected()
+	now := time.Now()
+	if m.lastClickID == modelItem.ID() && now.Sub(m.lastClickTime) <= sessionDoubleClickThreshold {
+		m.resetMouseClick()
+		return ActionSelectModel{
+			Provider:  modelItem.prov,
+			Model:     modelItem.SelectedModel(),
+			ModelType: modelItem.SelectedModelType(),
+		}
+	}
+	m.lastClickTime = now
+	m.lastClickID = modelItem.ID()
+	return nil
+}
+
+func (m *Models) resetMouseClick() {
+	m.lastClickTime = time.Time{}
+	m.lastClickID = ""
 }
 
 // Cursor returns the cursor for the dialog.
@@ -242,8 +320,18 @@ func (m *Models) Cursor() *tea.Cursor {
 	return InputCursor(m.com.Styles, m.input.Cursor())
 }
 
-// modelTypeRadioView returns the radio view for model type selection.
-func (m *Models) modelTypeRadioView() string {
+// modelTypeRadioView returns the radio view for model type selection,
+// using the short "Large"/"Small" labels when the full ones would not fit
+// beside the title in width columns.
+func (m *Models) modelTypeRadioView(width int) string {
+	full := m.renderModelTypeRadio(ModelTypeLarge.String(), ModelTypeSmall.String())
+	if lipgloss.Width(full) <= width {
+		return full
+	}
+	return m.renderModelTypeRadio("Large", "Small")
+}
+
+func (m *Models) renderModelTypeRadio(largeLabel, smallLabel string) string {
 	t := m.com.Styles
 	textStyle := t.Radio.Label
 	largeRadioStyle := t.Radio.Off
@@ -258,49 +346,52 @@ func (m *Models) modelTypeRadioView() string {
 	smallRadio := smallRadioStyle.Padding(0, 1).Render()
 
 	return fmt.Sprintf("%s%s  %s%s",
-		largeRadio, textStyle.Render(ModelTypeLarge.String()),
-		smallRadio, textStyle.Render(ModelTypeSmall.String()))
+		largeRadio, textStyle.Render(largeLabel),
+		smallRadio, textStyle.Render(smallLabel))
+}
+
+// basePlaceholder returns the untruncated input placeholder.
+func (m *Models) basePlaceholder() string {
+	if m.isOnboarding {
+		return onboardingModelInputPlaceholder
+	}
+	return m.modelType.Placeholder()
 }
 
 // Draw implements [Dialog].
 func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := m.com.Styles
-	width := max(0, min(defaultModelsDialogMaxWidth, area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
-	height := max(0, min(defaultDialogHeight, area.Dy()-t.Dialog.View.GetVerticalBorderSize()))
-	innerWidth := width - t.Dialog.View.GetHorizontalFrameSize()
-	m.input.SetWidth(dialogInputTextWidth(t, m.input, innerWidth))
-
-	listHeight, listTotalHeight, _ := sizeDialogList(t, m.list, innerWidth, height)
-
-	rc := NewRenderContext(t, width)
-	rc.Title = "Switch Model"
-	rc.TitleInfo = m.modelTypeRadioView()
-
+	f := newPickerFrame(t, area, defaultModelsDialogMaxWidth, defaultDialogHeight, &m.input, &m.help, m)
+	// Ellipsize the placeholder instead of letting it cut off mid-word.
+	m.input.Placeholder = ansi.Truncate(m.basePlaceholder(), f.inputWidth, "…")
 	if m.isOnboarding {
-		titleText := t.Dialog.PrimaryText.Render("To start, let's choose a provider and model.")
-		rc.AddPart(titleText)
+		// Onboarding has no title or frame and sits below the logo.
+		f.IsOnboarding = true
+		f.height = max(0, area.Dy()-t.Dialog.View.GetVerticalBorderSize()-
+			onboardingLogoHeight-onboardingTopGap(area.Dy()))
+		f.AddPart(t.Dialog.PrimaryText.Render("To start, let's choose a provider and model."))
+	} else {
+		f.Title = "Switch Model"
+		const titleGap = 1
+		f.TitleInfo = m.modelTypeRadioView(f.innerWidth - t.Dialog.Title.GetHorizontalFrameSize() -
+			lipgloss.Width(f.Title) - titleGap)
 	}
+	f.addInput()
 
-	inputView := t.Dialog.InputPrompt.Render(m.input.View())
-	rc.AddPart(inputView)
-
-	listView := t.Dialog.List.Height(m.list.Height()).Render(m.list.Render())
-	listView = joinScrollbar(t, listView, listHeight, listTotalHeight, listHeight, m.list.Offset())
-	rc.AddPart(listView)
-
-	rc.Help = renderDialogHelp(t, &m.help, m, innerWidth)
+	msg := emptyNoMatches
+	if !m.list.HasModels() {
+		msg = "No models available."
+	}
+	f.addList(m.list, m.list.VisibleCount() == 0, msg, nil)
 
 	cur := m.Cursor()
+	view := f.Render()
+	m.listArea = f.listArea(area, view)
 
 	if m.isOnboarding {
-		rc.Title = ""
-		rc.TitleInfo = ""
-		rc.IsOnboarding = true
-		view := rc.Render()
 		cur = adjustOnboardingInputCursor(t, cur)
 		DrawOnboardingCursor(scr, area, view, cur)
 	} else {
-		view := rc.Render()
 		DrawCenterCursor(scr, area, view, cur)
 	}
 	return cur
@@ -309,21 +400,11 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 // ShortHelp returns the short help view.
 func (m *Models) ShortHelp() []key.Binding {
 	if m.isOnboarding {
-		return []key.Binding{
-			m.keyMap.UpDown,
-			m.keyMap.Select,
-		}
+		return dialogHelp(m.keyMap.Select, m.keyMap.Close, m.keyMap.UpDown)
 	}
-	h := []key.Binding{
-		m.keyMap.UpDown,
-		m.keyMap.Tab,
-		m.keyMap.Select,
-	}
-	if m.isSelectedConfigured() {
-		h = append(h, m.keyMap.Edit)
-	}
-	h = append(h, m.keyMap.Close)
-	return h
+	edit := m.keyMap.Edit
+	edit.SetEnabled(m.isSelectedConfigured())
+	return dialogHelp(m.keyMap.Select, m.keyMap.Close, m.keyMap.UpDown, m.keyMap.Tab, edit)
 }
 
 // FullHelp returns the full help view.
@@ -508,12 +589,7 @@ func (m *Models) setProviderItems() error {
 
 	// Set model groups in the list.
 	m.list.SetGroups(groups...)
-	m.list.SetSelectedItem(selectedItemID)
-	if selectedItemID != "" {
-		m.list.ScrollToSelected()
-	} else {
-		m.list.ScrollToTop()
-	}
+	m.selectInitialModel(selectedItemID)
 
 	// Update placeholder based on model type
 	if !m.isOnboarding {
@@ -521,6 +597,23 @@ func (m *Models) setProviderItems() error {
 	}
 
 	return nil
+}
+
+func (m *Models) selectInitialModel(selectedItemID string) {
+	if m.isOnboarding {
+		// Onboarding offers a fresh choice: keep Hyper, the first provider,
+		// and its first model visible even when startup derived a default
+		// model from environment credentials.
+		m.list.SelectFirst()
+		m.list.ScrollToTop()
+		return
+	}
+	m.list.SetSelectedItem(selectedItemID)
+	if selectedItemID != "" {
+		m.list.ScrollToSelected()
+	} else {
+		m.list.ScrollToTop()
+	}
 }
 
 func modelKey(providerID, modelID string) string {

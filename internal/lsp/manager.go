@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/config"
@@ -18,20 +19,34 @@ import (
 	"github.com/charmbracelet/crush/internal/fsext"
 	powernapconfig "github.com/charmbracelet/x/powernap/pkg/config"
 	powernap "github.com/charmbracelet/x/powernap/pkg/lsp"
+	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 	"github.com/sourcegraph/jsonrpc2"
 )
 
-const unavailableRetryDelay = 30 * time.Second
+const (
+	// unavailableRetryDelay is how long a server whose command is missing,
+	// or could not be spawned, is skipped before Crush looks for it again.
+	unavailableRetryDelay = 30 * time.Second
+	// maxStartFailureRetryDelay caps how long a server that keeps failing to
+	// initialize is skipped. The first failure waits unavailableRetryDelay,
+	// so a server that was only slow once comes back soon, and each further
+	// failure doubles the wait, because each retry spawns a process and may
+	// block for the full init timeout.
+	maxStartFailureRetryDelay = 5 * time.Minute
+)
 
 // Manager handles lazy initialization of LSP clients based on file types.
 type Manager struct {
-	clients     *csync.Map[string, *Client]
+	clients *csync.Map[string, *Client]
+	// unavailable maps server names to the time they may be retried.
 	unavailable *csync.Map[string, time.Time]
-	cfg         *config.ConfigStore
-	manager     *powernapconfig.Manager
-	callback    func(name string, client *Client)
-	now         func() time.Time
-	lookPath    func(string) (string, error)
+	// startFailures counts initialize failures in a row per server.
+	startFailures *csync.Map[string, *atomic.Int32]
+	cfg           *config.ConfigStore
+	manager       *powernapconfig.Manager
+	callback      func(name string, client *Client)
+	now           func() time.Time
+	lookPath      func(string) (string, error)
 }
 
 // NewManager creates a new LSP manager service.
@@ -62,13 +77,14 @@ func NewManager(cfg *config.ConfigStore) *Manager {
 	}
 
 	return &Manager{
-		clients:     csync.NewMap[string, *Client](),
-		unavailable: csync.NewMap[string, time.Time](),
-		cfg:         cfg,
-		manager:     manager,
-		callback:    func(string, *Client) {}, // default no-op callback
-		now:         time.Now,
-		lookPath:    exec.LookPath,
+		clients:       csync.NewMap[string, *Client](),
+		unavailable:   csync.NewMap[string, time.Time](),
+		startFailures: csync.NewMap[string, *atomic.Int32](),
+		cfg:           cfg,
+		manager:       manager,
+		callback:      func(string, *Client) {}, // default no-op callback
+		now:           time.Now,
+		lookPath:      exec.LookPath,
 	}
 }
 
@@ -109,8 +125,18 @@ func (s *Manager) Start(ctx context.Context, path string) {
 		return
 	}
 
-	var wg sync.WaitGroup
+	// Most of the bundled servers do not handle this file. Filter them out
+	// here so only servers that already have a client, or whose file types
+	// match, get a goroutine and the full start checks.
+	var (
+		wg   sync.WaitGroup
+		base = strings.ToLower(filepath.Base(path))
+		kind = powernap.DetectLanguage(path)
+	)
 	for name, server := range s.manager.GetServers() {
+		if _, ok := s.clients.Get(name); !ok && !matchesFiletype(server.FileTypes, base, kind) {
+			continue
+		}
 		wg.Go(func() {
 			s.startServer(name, path, server)
 		})
@@ -178,6 +204,9 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 		if !handles(server, filepath, s.cfg.WorkingDir()) {
 			return
 		}
+		if s.recentlyUnavailable(name) {
+			return
+		}
 	} else if !s.canAutoStart(name, filepath, s.cfg.WorkingDir(), server) {
 		return
 	}
@@ -200,6 +229,9 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 	)
 	if err != nil {
 		slog.Error("Failed to create LSP client", "name", name, "error", err)
+		// Usually the command is missing. Retrying that is cheap, so a
+		// server installed mid-session is picked up soon.
+		s.markUnavailable(name)
 		return
 	}
 	// Only store non-nil clients. If another goroutine raced us,
@@ -210,6 +242,11 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 			client.Shutdown()
 			s.callback(name, existing)
 			return
+		case StateError:
+			// A client left in the error state (for example by a failed
+			// restart) may still have a live server process. Shut it down
+			// before replacing it so the process is not orphaned.
+			existing.Shutdown()
 		}
 	}
 	s.clients.Set(name, client)
@@ -237,8 +274,11 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 		slog.Error("LSP client initialization failed", "name", name, "error", err)
 		client.Shutdown()
 		s.clients.Del(name)
+		s.markStartFailure(name)
 		return
 	}
+	s.clearUnavailable(name)
+	s.startFailures.Del(name)
 
 	if err := client.WaitForServerReady(initCtx); err != nil {
 		slog.Warn("LSP server not fully ready, continuing anyway", "name", name, "error", err)
@@ -259,14 +299,14 @@ func (s *Manager) canAutoStart(
 		return false
 	}
 
-	// Filtering by file type is cheap and usually rejects a server before the
-	// root marker check. Do both before searching PATH, which can require a stat
-	// for every directory in PATH for every bundled server.
-	if !handles(server, filePath, workDir) {
+	// The unavailable check is a map lookup. Filtering by file type is cheap
+	// and usually rejects a server before the root marker check, which may
+	// read the working directory. Do all of them before searching PATH,
+	// which can require a stat for every directory in PATH.
+	if s.recentlyUnavailable(name) {
 		return false
 	}
-
-	if s.recentlyUnavailable(name) {
+	if !handles(server, filePath, workDir) {
 		return false
 	}
 	if _, err := s.lookPath(server.Command); err != nil {
@@ -284,11 +324,11 @@ func (s *Manager) isUserConfigured(name string) bool {
 }
 
 func (s *Manager) recentlyUnavailable(name string) bool {
-	lastUnavailableAt, exists := s.unavailable.Get(name)
+	retryAt, exists := s.unavailable.Get(name)
 	if !exists {
 		return false
 	}
-	if s.now().Sub(lastUnavailableAt) < unavailableRetryDelay {
+	if s.now().Before(retryAt) {
 		return true
 	}
 	s.unavailable.Del(name)
@@ -296,11 +336,38 @@ func (s *Manager) recentlyUnavailable(name string) bool {
 }
 
 func (s *Manager) markUnavailable(name string) {
-	s.unavailable.Set(name, s.now())
+	s.markUnavailableFor(name, unavailableRetryDelay)
+}
+
+// markUnavailableFor skips the server for the given duration.
+func (s *Manager) markUnavailableFor(name string, delay time.Duration) {
+	s.unavailable.Set(name, s.now().Add(delay))
 }
 
 func (s *Manager) clearUnavailable(name string) {
 	s.unavailable.Del(name)
+}
+
+// markStartFailure skips a server that failed to initialize, doubling the
+// wait with each failure in a row.
+func (s *Manager) markStartFailure(name string) {
+	failures := s.startFailures.GetOrSet(name, func() *atomic.Int32 {
+		return new(atomic.Int32)
+	}).Add(1)
+	delay := unavailableRetryDelay << min(failures-1, 4)
+	s.markUnavailableFor(name, min(delay, maxStartFailureRetryDelay))
+}
+
+// ResetUnavailable lets a server that was skipped after failing to start be
+// tried again on its next use. An empty name resets every server.
+func (s *Manager) ResetUnavailable(name string) {
+	if name != "" {
+		s.unavailable.Del(name)
+		s.startFailures.Del(name)
+		return
+	}
+	s.unavailable.Reset(map[string]time.Time{})
+	s.startFailures.Reset(map[string]*atomic.Int32{})
 }
 
 func (s *Manager) buildConfig(name string, server *powernapconfig.ServerConfig) config.LSPConfig {
@@ -338,18 +405,34 @@ func handlesFiletype(sname string, fileTypes []string, filePath string) bool {
 
 	kind := powernap.DetectLanguage(filePath)
 	name := strings.ToLower(filepath.Base(filePath))
-	for _, filetype := range fileTypes {
-		suffix := strings.ToLower(filetype)
-		if !strings.HasPrefix(suffix, ".") {
-			suffix = "." + suffix
-		}
-		if strings.HasSuffix(name, suffix) || filetype == string(kind) {
-			slog.Debug("Handles file", "name", sname, "file", name, "filetype", filetype, "kind", kind)
-			return true
-		}
+	if matchesFiletype(fileTypes, name, kind) {
+		slog.Debug("Handles file", "name", sname, "file", name, "kind", kind)
+		return true
 	}
 
 	slog.Debug("Doesn't handle file", "name", sname, "file", name)
+	return false
+}
+
+// matchesFiletype reports whether a file with the given lowercased base name
+// and detected language matches any of fileTypes. An empty fileTypes matches
+// every file.
+func matchesFiletype(fileTypes []string, base string, kind protocol.LanguageKind) bool {
+	if len(fileTypes) == 0 {
+		return true
+	}
+	for _, filetype := range fileTypes {
+		if filetype == string(kind) {
+			return true
+		}
+		// Match base against "." + filetype without allocating.
+		ext := strings.TrimPrefix(strings.ToLower(filetype), ".")
+		if len(base) > len(ext) &&
+			base[len(base)-len(ext)-1] == '.' &&
+			strings.HasSuffix(base, ext) {
+			return true
+		}
+	}
 	return false
 }
 

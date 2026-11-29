@@ -52,15 +52,7 @@ var agenticFetchPromptTmpl []byte
 
 func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (fantasy.AgentTool, error) {
 	if client == nil {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.MaxIdleConns = 100
-		transport.MaxIdleConnsPerHost = 10
-		transport.IdleConnTimeout = 90 * time.Second
-
-		client = &http.Client{
-			Timeout:   30 * time.Second,
-			Transport: transport,
-		}
+		client = tools.DefaultHTTPClient(30 * time.Second)
 	}
 
 	return fantasy.NewParallelAgentTool(
@@ -179,6 +171,8 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (
 				Models:               c.smallOnlyModels,
 				SystemPromptPrefix:   smallProviderCfg.SystemPromptPrefix,
 				SystemPrompt:         systemPrompt,
+				Cfg:                  c.cfg,
+				Prompts:              c.promptTexts,
 				DisableAutoSummarize: c.cfg.Config().Options.DisableAutoSummarize,
 				Sessions:             c.sessions,
 				Messages:             c.messages,

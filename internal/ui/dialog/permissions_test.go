@@ -2,15 +2,19 @@ package dialog
 
 import (
 	"image"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/charmbracelet/crush/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -157,7 +161,7 @@ func TestPermissions_DangerousButtonsLookDifferent(t *testing.T) {
 	ordinary.selectedOption = optionIndex(PermissionAllow)
 	dangerous.selectedOption = optionIndex(PermissionAllow)
 
-	require.NotEqual(t, ordinary.renderButtonGroup("  "), dangerous.renderButtonGroup("  "))
+	require.NotEqual(t, ordinary.renderButtonGroup("  ", 0), dangerous.renderButtonGroup("  ", 0))
 }
 
 // TestPermissions_EscapeDenies verifies that escape denies the request.
@@ -194,4 +198,314 @@ func TestPermissions_TallerViewportClampsOffset(t *testing.T) {
 
 	maxOffset := max(0, p.viewport.TotalLineCount()-p.viewport.Height())
 	require.LessOrEqual(t, p.viewport.YOffset(), maxOffset)
+}
+
+// TestPermissions_BashSessionButtonNamesProgram verifies that the session
+// button names the program when its grant covers every call of it, and keeps
+// the plain label when the grant is keyed to the exact command.
+func TestPermissions_BashSessionButtonNamesProgram(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	com := &common.Common{Styles: &s}
+
+	buttons := func(program string) string {
+		p := NewPermissions(com, permission.PermissionRequest{
+			ID:       "perm-test",
+			ToolName: tools.BashToolName,
+			Params: tools.BashPermissionsParams{
+				Command:        "git commit -m x",
+				SessionProgram: program,
+			},
+		})
+		return ansi.Strip(p.renderButtonGroup("  ", 0))
+	}
+
+	require.Contains(t, buttons("git"), "Allow git for Session")
+	require.Contains(t, buttons(""), "Allow for Session")
+	require.NotContains(t, buttons(""), "git")
+}
+
+type permissionsTestWorkspace struct{ workspace.Workspace }
+
+func (permissionsTestWorkspace) WorkingDir() string { return "/tmp" }
+
+// TestPermissions_SmallWindowShowsContent verifies that in a window too
+// small for the normal layout the request content (the command or diff the
+// user is approving) stays visible and the whole dialog fits the area.
+// Previously the fixed chrome left a zero or negative viewport, so the user
+// approved blind, and at the smallest sizes the buttons and border were
+// clipped.
+func TestPermissions_SmallWindowShowsContent(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	com := &common.Common{Styles: &s, Workspace: permissionsTestWorkspace{}}
+
+	reqs := map[string]struct {
+		req  permission.PermissionRequest
+		want string
+	}{
+		"bash": {permission.PermissionRequest{
+			ID: "p", ToolName: tools.BashToolName, Path: "/tmp",
+			Params: tools.BashPermissionsParams{Command: "rm -rf /tmp/foo", Description: "Remove foo"},
+		}, "rm -rf /tmp/foo"},
+		"edit": {permission.PermissionRequest{
+			ID: "p", ToolName: tools.EditToolName, Path: "/tmp",
+			Params: tools.EditPermissionsParams{FilePath: "/tmp/a.go", OldContent: "a\nb\n", NewContent: "a\nc\n"},
+		}, "@@"},
+	}
+	for name, tc := range reqs {
+		for _, sz := range [][2]int{{40, 14}, {30, 10}} {
+			p := NewPermissions(com, tc.req)
+			lines := drawFits(t, p, sz[0], sz[1])
+			text := strings.Join(lines, "\n")
+			require.Containsf(t, text, tc.want, "%s at %dx%d hides the content:\n%s", name, sz[0], sz[1], text)
+			require.Contains(t, text, "Deny")
+			require.GreaterOrEqual(t, p.viewport.Height(), 3, "%s at %dx%d", name, sz[0], sz[1])
+		}
+	}
+}
+
+// TestPermissions_EscapeHelpSaysDeny verifies the help bar labels esc by
+// what it does: it refuses the request rather than just closing a view.
+func TestPermissions_EscapeHelpSaysDeny(t *testing.T) {
+	t.Parallel()
+
+	p := newTestPermissions(t)
+	for _, b := range p.ShortHelp() {
+		if b.Help().Key == "esc" {
+			require.Equal(t, "deny", b.Help().Desc)
+			return
+		}
+	}
+	t.Fatal("esc missing from help")
+}
+
+// TestPermissions_NarrowHelpKeepsEsc verifies esc is listed right after
+// the confirm key, so a narrow help line still says how to deny.
+func TestPermissions_NarrowHelpKeepsEsc(t *testing.T) {
+	t.Parallel()
+	p := newTestPermissions(t)
+	require.Equal(t, "esc", p.ShortHelp()[1].Help().Key)
+	for _, w := range []int{40, 30} {
+		text := strings.Join(drawFits(t, p, w, 30), "\n")
+		require.Containsf(t, text, "esc deny", "esc missing from the help at %d columns:\n%s", w, text)
+	}
+}
+
+// TestPermissions_TypicalContentFitsWithoutScrolling verifies that on a
+// 30-row screen a short MCP params blob is shown whole. Previously the
+// dialog was capped at half the screen, leaving a three-row viewport that
+// showed only the opening brace.
+func TestPermissions_TypicalContentFitsWithoutScrolling(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	com := &common.Common{Styles: &s, Workspace: permissionsTestWorkspace{}}
+	p := NewPermissions(com, permission.PermissionRequest{
+		ID:       "p",
+		ToolName: "mcp_github_create_issue",
+		Path:     "/tmp",
+		Params:   `{"owner":"charmbracelet","repo":"crush","title":"Bug","body":"text"}`,
+	})
+	text := strings.Join(drawFits(t, p, 100, 30), "\n")
+	require.Contains(t, text, `"title": "Bug"`)
+	require.Contains(t, text, "}")
+	require.False(t, p.canScroll(), "content should fit without scrolling:\n%s", text)
+}
+
+// TestPermissions_NarrowSimpleContentShrinks verifies that on a narrow
+// screen a short command keeps the dialog to its content height instead
+// of filling the screen with empty rows, and that the title lines up
+// with the body.
+func TestPermissions_NarrowSimpleContentShrinks(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	com := &common.Common{Styles: &s, Workspace: permissionsTestWorkspace{}}
+	p := NewPermissions(com, permission.PermissionRequest{
+		ID: "p", ToolName: tools.BashToolName, Path: "/tmp",
+		Params: tools.BashPermissionsParams{Command: "go test ./...", Description: "Run tests"},
+	})
+	lines := drawFits(t, p, 60, 30)
+	var rows []string
+	for _, l := range lines {
+		if strings.TrimSpace(l) != "" {
+			rows = append(rows, l)
+		}
+	}
+	require.Less(t, len(rows), 20, "dialog padded to fill the screen:\n%s", strings.Join(lines, "\n"))
+
+	col := func(sub string) int {
+		for _, l := range lines {
+			if i := strings.Index(l, sub); i >= 0 {
+				return ansi.StringWidth(l[:i])
+			}
+		}
+		return -1
+	}
+	require.Equal(t, col("Tool"), col("Permission Required"), "title not aligned with body")
+}
+
+// TestPermissions_ShortContentFitsShortWindow verifies one- and two-line
+// requests never outgrow a short window: the content viewport's minimum
+// height must give way to the room the chrome leaves.
+func TestPermissions_ShortContentFitsShortWindow(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	com := &common.Common{Styles: &s, Workspace: permissionsTestWorkspace{}}
+
+	for _, cmd := range []string{"ls", "ls\npwd"} {
+		for _, w := range []int{60, 100} {
+			for h := 5; h <= 20; h++ {
+				p := NewPermissions(com, permission.PermissionRequest{
+					ID:       "perm-test",
+					ToolName: tools.BashToolName,
+					Params:   tools.BashPermissionsParams{Command: cmd},
+				})
+				drawFits(t, p, w, h)
+			}
+		}
+	}
+}
+
+// TestPermissions_ShortWindowFavorsContent verifies a short window drops
+// spacing and help before it hides any of the request being approved.
+func TestPermissions_ShortWindowFavorsContent(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	com := &common.Common{Styles: &s, Workspace: permissionsTestWorkspace{}}
+	p := NewPermissions(com, permission.PermissionRequest{
+		ID:       "perm-test",
+		ToolName: "mcp_linear_create_issue",
+		Params:   `{"title":"a","team":"b","priority":1}`,
+	})
+	out := strings.Join(drawFits(t, p, 60, 14), "\n")
+	for _, want := range []string{`"title"`, `"team"`, `"priority"`} {
+		require.Contains(t, out, want)
+	}
+}
+
+// TestPermissions_ContentMemoizedPerWidth verifies non-diff content is
+// rendered once per width instead of on every frame, stays bounded, and is
+// dropped when the styles change.
+func TestPermissions_ContentMemoizedPerWidth(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	com := &common.Common{Styles: &s, Workspace: permissionsTestWorkspace{}}
+	lines := make([]string, 200)
+	for i := range lines {
+		lines[i] = "echo line " + strconv.Itoa(i)
+	}
+	p := NewPermissions(com, permission.PermissionRequest{
+		ID: "p", ToolName: tools.BashToolName, Path: "/tmp",
+		Params: tools.BashPermissionsParams{Command: strings.Join(lines, "\n")},
+	})
+
+	p.Draw(uv.NewScreenBuffer(100, 30), image.Rect(0, 0, 100, 30))
+	require.NotEmpty(t, p.contentCache)
+	require.LessOrEqual(t, len(p.contentCache), maxContentCacheWidths)
+	for w, out := range p.contentCache {
+		require.Equal(t, p.renderToolContent(w), out)
+	}
+
+	// A marker in the cache shows later frames reuse it.
+	for w := range p.contentCache {
+		p.contentCache[w] = "cached"
+	}
+	p.Draw(uv.NewScreenBuffer(100, 30), image.Rect(0, 0, 100, 30))
+	for w := range p.contentCache {
+		require.Equal(t, "cached", p.renderContent(w))
+	}
+
+	// Other sizes replace the cache rather than growing it.
+	for _, w := range []int{60, 70, 80, 90} {
+		p.Draw(uv.NewScreenBuffer(w, 30), image.Rect(0, 0, w, 30))
+		require.LessOrEqual(t, len(p.contentCache), maxContentCacheWidths)
+	}
+
+	p.RefreshStyles()
+	require.Empty(t, p.contentCache)
+
+	// Diffs keep their own viewport-keyed cache.
+	d := NewPermissions(com, permission.PermissionRequest{
+		ID: "p", ToolName: tools.EditToolName, Path: "/tmp",
+		Params: tools.EditPermissionsParams{FilePath: "/tmp/a.go", OldContent: "a\nb\n", NewContent: "a\nc\n"},
+	})
+	d.Draw(uv.NewScreenBuffer(100, 30), image.Rect(0, 0, 100, 30))
+	require.Empty(t, d.contentCache)
+}
+
+// TestFitChromeKeepsBoxGapsWhenContentScrolls verifies the blank rows
+// framing the content box survive when the content scrolls anyway, and go
+// only when even the minimum content would not fit.
+func TestFitChromeKeepsBoxGapsWhenContentScrolls(t *testing.T) {
+	t.Parallel()
+	c := permChrome{header: "title\n\ntool", buttons: "buttons", help: "help", gapAbove: true, gapBelow: true, helpGap: true}
+
+	// Content that cannot fit scrolls: the header's blank row and the help
+	// give way for more rows, but the box stays framed.
+	got := fitChrome(14, 40, 3, c, "")
+	require.True(t, got.gapAbove)
+	require.True(t, got.gapBelow)
+	require.Empty(t, got.help)
+	require.Equal(t, "title\ntool", got.header)
+
+	// Content that fits with everything shown keeps everything.
+	got = fitChrome(14, 6, 3, c, "")
+	require.True(t, got.gapAbove)
+	require.True(t, got.gapBelow)
+	require.Equal(t, "help", got.help)
+	require.Equal(t, "title\n\ntool", got.header)
+}
+
+// TestFitChromeShedsSpacersOneRowAtATime verifies a short window gives up
+// one row at a time, in order: help gap, the header's blank row, help, then
+// the gaps around the content box, and leaves no row unused.
+func TestFitChromeShedsSpacersOneRowAtATime(t *testing.T) {
+	t.Parallel()
+	c := permChrome{header: "title\n\ntool", buttons: "buttons", help: "help", gapAbove: true, gapBelow: true, helpGap: true}
+	for inner := 11; inner >= 6; inner-- {
+		got := fitChrome(inner, 3, 3, c, "")
+		require.Equalf(t, inner, got.height()+3, "rows used at inner height %d", inner)
+	}
+
+	// The header's blank row goes before the help line.
+	got := fitChrome(9, 3, 3, c, "")
+	require.Equal(t, "title\ntool", got.header)
+	require.Equal(t, "help", got.help)
+
+	// Then the help, with both box gaps still in place.
+	got = fitChrome(8, 3, 3, c, "")
+	require.Empty(t, got.help)
+	require.True(t, got.gapAbove)
+	require.True(t, got.gapBelow)
+
+	// Only then the gap above the box, and last the gap below.
+	got = fitChrome(7, 3, 3, c, "")
+	require.False(t, got.gapAbove)
+	require.True(t, got.gapBelow)
+	got = fitChrome(6, 3, 3, c, "")
+	require.False(t, got.gapBelow)
+}
+
+// TestPermissions_ShortWindowUsesEveryRow verifies a short window drops
+// the header's blank row before the gaps framing the content, rather than
+// leaving the content box touching its neighbors and a row unused.
+func TestPermissions_ShortWindowUsesEveryRow(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	com := &common.Common{Styles: &s, Workspace: permissionsTestWorkspace{}}
+	req := permission.PermissionRequest{
+		ID: "p", ToolName: tools.BashToolName, Path: "/tmp",
+		Params: tools.BashPermissionsParams{Command: strings.Repeat("echo hello world && ", 20) + "true", Description: "Long"},
+	}
+	blank := func(l string) bool { return strings.Trim(l, "│ ") == "" }
+	for _, h := range []int{12, 11} {
+		lines := drawFits(t, NewPermissions(com, req), 100, h)
+		text := strings.Join(lines, "\n")
+		require.Containsf(t, lines[h-1], "╰", "the dialog fills every row:\n%s", text)
+		buttons := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "Deny") })
+		require.Truef(t, blank(lines[buttons-1]), "a blank row separates the command from the buttons:\n%s", text)
+		if h == 11 {
+			require.Falsef(t, blank(lines[2]), "the header's blank row goes before the last box gap:\n%s", text)
+		}
+	}
 }

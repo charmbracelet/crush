@@ -50,16 +50,19 @@ type Client struct {
 	cancelCtx context.CancelFunc
 	resolver  config.VariableResolver
 
-	// Diagnostic change callback
-	onDiagnosticsChanged func(name string, count int)
+	// Diagnostic change callback. It is set from the manager callback while
+	// the server may already be publishing diagnostics, so it is atomic.
+	onDiagnosticsChanged atomic.Pointer[func(name string, count int)]
 
 	// Diagnostic cache
 	diagnostics *csync.VersionedMap[protocol.DocumentURI, []protocol.Diagnostic]
 
-	// Cached diagnostic counts to avoid map copy on every UI render.
-	diagCountsCache   DiagnosticCounts
-	diagCountsVersion uint64
-	diagCountsMu      sync.Mutex
+	// Running diagnostic totals, kept in step with diagnostics so that
+	// counting never needs to copy the whole map. diagMu also serializes
+	// writes to diagnostics so the totals cannot drift.
+	diagMu     sync.Mutex
+	diagCounts DiagnosticCounts
+	diagTotal  int
 
 	// Files are currently opened by the LSP
 	openFiles *csync.Map[string, *OpenFileInfo]
@@ -264,8 +267,15 @@ func (c *Client) Restart() error {
 
 	c.SetServerState(StateStopped)
 
-	c.diagCountsCache = DiagnosticCounts{}
-	c.diagCountsVersion = 0
+	// None of the files are open in the new server instance, even if
+	// closing some of them failed above.
+	for uri := range c.openFiles.Seq2() {
+		c.openFiles.Del(uri)
+	}
+
+	// Diagnostics from the old server instance are stale. The new server
+	// republishes them for the files reopened below.
+	c.clearDiagnostics()
 
 	if err := c.createPowernapClient(); err != nil {
 		return err
@@ -281,23 +291,39 @@ func (c *Client) Restart() error {
 	// don't crash on an unhandled response.
 	c.registerHandlers()
 
+	// On failure, kill the new server process so it does not outlive the
+	// failed restart. The client context is left alone so a later Restart
+	// can still recover.
 	if err := c.client.Initialize(initCtx, false); err != nil {
+		c.client.Kill()
 		c.SetServerState(StateError)
 		return fmt.Errorf("failed to initialize lsp client: %w", err)
 	}
 
 	if err := c.WaitForServerReady(initCtx); err != nil {
 		slog.Error("Server failed to become ready after restart", "name", c.name, "error", err)
+		c.client.Kill()
 		c.SetServerState(StateError)
 		return err
 	}
 
-	for _, uri := range openFiles {
-		if err := c.OpenFile(initCtx, uri); err != nil {
-			slog.Warn("Failed to reopen file after restart", "file", uri, "error", err)
+	c.reopenFiles(initCtx, openFiles)
+	return nil
+}
+
+// reopenFiles opens the files with the given URIs, the keys of openFiles,
+// in the LSP server.
+func (c *Client) reopenFiles(ctx context.Context, uris []string) {
+	for _, uri := range uris {
+		path, err := protocol.DocumentURI(uri).Path()
+		if err != nil {
+			slog.Warn("Failed to convert URI to path", "uri", uri, "error", err)
+			continue
+		}
+		if err := c.OpenFile(ctx, path); err != nil {
+			slog.Warn("Failed to reopen file after restart", "file", path, "error", err)
 		}
 	}
-	return nil
 }
 
 // ServerState represents the state of an LSP server
@@ -337,7 +363,18 @@ func (c *Client) FileTypes() []string {
 
 // SetDiagnosticsCallback sets the callback function for diagnostic changes
 func (c *Client) SetDiagnosticsCallback(callback func(name string, count int)) {
-	c.onDiagnosticsChanged = callback
+	if callback == nil {
+		c.onDiagnosticsChanged.Store(nil)
+		return
+	}
+	c.onDiagnosticsChanged.Store(&callback)
+}
+
+// notifyDiagnosticsChanged calls the diagnostics callback, if any.
+func (c *Client) notifyDiagnosticsChanged(count int) {
+	if cb := c.onDiagnosticsChanged.Load(); cb != nil {
+		(*cb)(c.name, count)
+	}
 }
 
 // WaitForServerReady waits for the server to be ready
@@ -400,25 +437,32 @@ func (c *Client) HandlesFile(path string) bool {
 
 // OpenFile opens a file in the LSP server.
 func (c *Client) OpenFile(ctx context.Context, filepath string) error {
+	_, err := c.EnsureFileOpen(ctx, filepath)
+	return err
+}
+
+// EnsureFileOpen opens a file in the LSP server if it handles the file and
+// the file is not open yet. It reports whether this call opened the file.
+func (c *Client) EnsureFileOpen(ctx context.Context, filepath string) (bool, error) {
 	if !c.HandlesFile(filepath) {
-		return nil
+		return false, nil
 	}
 
 	uri := string(protocol.URIFromPath(filepath))
 
 	if _, exists := c.openFiles.Get(uri); exists {
-		return nil // Already open
+		return false, nil // Already open
 	}
 
 	// Skip files that do not exist or cannot be read
 	content, err := os.ReadFile(filepath)
 	if err != nil {
-		return fmt.Errorf("error reading file: %w", err)
+		return false, fmt.Errorf("error reading file: %w", err)
 	}
 
 	// Notify the server about the opened document
 	if err = c.client.NotifyDidOpenTextDocument(ctx, uri, string(powernap.DetectLanguage(filepath)), 1, string(content)); err != nil {
-		return err
+		return false, err
 	}
 
 	c.openFiles.Set(uri, &OpenFileInfo{
@@ -426,7 +470,7 @@ func (c *Client) OpenFile(ctx context.Context, filepath string) error {
 		URI:     protocol.DocumentURI(uri),
 	})
 
-	return nil
+	return true, nil
 }
 
 // NotifyChange notifies the server about a file change.
@@ -496,41 +540,63 @@ func (c *Client) GetDiagnostics() map[protocol.DocumentURI][]protocol.Diagnostic
 	return c.diagnostics.Copy()
 }
 
-// GetDiagnosticCounts returns cached diagnostic counts by severity.
-// Uses the VersionedMap version to avoid recomputing on every call.
+// GetDiagnosticCounts returns diagnostic counts by severity.
 func (c *Client) GetDiagnosticCounts() DiagnosticCounts {
 	if c == nil {
 		return DiagnosticCounts{}
 	}
-	currentVersion := c.diagnostics.Version()
+	c.diagMu.Lock()
+	defer c.diagMu.Unlock()
+	return c.diagCounts
+}
 
-	c.diagCountsMu.Lock()
-	defer c.diagCountsMu.Unlock()
+// setFileDiagnostics replaces the diagnostics for a file and returns the
+// new total number of diagnostics across all files. Files without
+// diagnostics are removed from the cache.
+func (c *Client) setFileDiagnostics(uri protocol.DocumentURI, diags []protocol.Diagnostic) int {
+	c.diagMu.Lock()
+	defer c.diagMu.Unlock()
 
-	if currentVersion == c.diagCountsVersion {
-		return c.diagCountsCache
+	old, _ := c.diagnostics.Get(uri)
+	if len(diags) == 0 {
+		c.diagnostics.Del(uri)
+	} else {
+		c.diagnostics.Set(uri, diags)
 	}
+	c.diagCounts.add(old, -1)
+	c.diagCounts.add(diags, 1)
+	c.diagTotal += len(diags) - len(old)
+	return c.diagTotal
+}
 
-	// Recompute counts.
-	counts := DiagnosticCounts{}
-	for _, diags := range c.diagnostics.Seq2() {
-		for _, diag := range diags {
-			switch diag.Severity {
-			case protocol.SeverityError:
-				counts.Error++
-			case protocol.SeverityWarning:
-				counts.Warning++
-			case protocol.SeverityInformation:
-				counts.Information++
-			case protocol.SeverityHint:
-				counts.Hint++
-			}
+// clearDiagnostics removes all cached diagnostics and notifies the
+// diagnostics callback.
+func (c *Client) clearDiagnostics() {
+	c.diagMu.Lock()
+	for uri := range c.diagnostics.Seq2() {
+		c.diagnostics.Del(uri)
+	}
+	c.diagCounts = DiagnosticCounts{}
+	c.diagTotal = 0
+	c.diagMu.Unlock()
+
+	c.notifyDiagnosticsChanged(0)
+}
+
+// add adds (sign 1) or removes (sign -1) the given diagnostics.
+func (d *DiagnosticCounts) add(diags []protocol.Diagnostic, sign int) {
+	for _, diag := range diags {
+		switch diag.Severity {
+		case protocol.SeverityError:
+			d.Error += sign
+		case protocol.SeverityWarning:
+			d.Warning += sign
+		case protocol.SeverityInformation:
+			d.Information += sign
+		case protocol.SeverityHint:
+			d.Hint += sign
 		}
 	}
-
-	c.diagCountsCache = counts
-	c.diagCountsVersion = currentVersion
-	return counts
 }
 
 // OpenFileOnDemand opens a file only if it's not already open.

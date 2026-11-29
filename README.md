@@ -18,6 +18,7 @@
 - **Session-Based:** maintain multiple work sessions and contexts per project
 - **LSP-Enhanced:** Crush uses LSPs for additional context, just like you do
 - **Extensible:** add capabilities via MCPs (`http`, `stdio`, and `sse`)
+- **Channel-Ready:** MCP servers can push real-time events into your session via [Claude Channels](https://code.claude.com/docs/en/channels-reference) — CI failures, webhooks, and more, acting on them without you typing a thing
 - **Works Everywhere:** first-class support in every terminal on macOS, Linux, Windows (PowerShell and WSL), Android, FreeBSD, OpenBSD, and NetBSD
 - **Industrial Grade:** built on the Charm ecosystem, powering 25k+ applications, from leading open source projects to business-critical infrastructure
 
@@ -403,6 +404,10 @@ dialog.
 | Charmtone Pantera | `charmtone-panther` (default) |
 | Gruvbox Dark      | `gruvbox-dark`                |
 | Keanu             | `keanu`                       |
+| Rosé Pine         | `rose-pine`                   |
+| Rosé Pine Moon    | `rose-pine-moon`              |
+| Rosé Pine Dawn    | `rose-pine-dawn`              |
+| KITT              | `kitt`                        |
 
 ### LSPs
 
@@ -497,6 +502,12 @@ For other sessionless servers, mark them explicitly with
 `false` to force the default behavior for an auto-detected URL. The
 tradeoff is that a sessionless server won't push live
 tool/prompt/resource list-changed notifications.
+
+#### Channels (experimental)
+
+MCP servers can also act as channels, pushing events like webhooks, CI
+failures, or chat messages straight into your session. For details, see
+[the channels guide](./docs/channels/).
 
 ### Hooks
 

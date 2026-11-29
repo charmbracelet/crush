@@ -1,13 +1,12 @@
 package dialog
 
 import (
-	"fmt"
 	"image"
 	_ "image/jpeg" // register JPEG format
 	_ "image/png"  // register PNG format
 	"os"
 	"strings"
-	"sync"
+	"sync/atomic"
 
 	"charm.land/bubbles/v2/filepicker"
 	"charm.land/bubbles/v2/help"
@@ -18,6 +17,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/common"
 	fimage "github.com/charmbracelet/crush/internal/ui/image"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // FilePickerID is the identifier for the FilePicker dialog.
@@ -35,6 +35,12 @@ type FilePicker struct {
 	help            help.Model
 	previewingImage bool // indicates if an image is being previewed
 	isTmux          bool
+
+	// previewKey is the preview last requested; a load is scheduled only
+	// when it changes. previewGen is bumped with it so loads for previews
+	// the user has already moved past skip decoding.
+	previewKey filePickerPreviewKey
+	previewGen atomic.Uint64
 
 	km struct {
 		Select,
@@ -73,28 +79,25 @@ func NewFilePicker(com *common.Common) (*FilePicker, tea.Cmd) {
 	)
 	f.km.Down = key.NewBinding(
 		key.WithKeys("down", "j"),
-		key.WithHelp("down/j", "move down"),
+		key.WithHelp("↓/j", "move down"),
 	)
 	f.km.Up = key.NewBinding(
 		key.WithKeys("up", "k"),
-		key.WithHelp("up/k", "move up"),
+		key.WithHelp("↑/k", "move up"),
 	)
 	f.km.Forward = key.NewBinding(
 		key.WithKeys("right", "l"),
-		key.WithHelp("right/l", "move forward"),
+		key.WithHelp("→/l", "move forward"),
 	)
 	f.km.Backward = key.NewBinding(
 		key.WithKeys("left", "h"),
-		key.WithHelp("left/h", "move backward"),
+		key.WithHelp("←/h", "move backward"),
 	)
 	f.km.Navigate = key.NewBinding(
 		key.WithKeys("right", "l", "left", "h", "up", "k", "down", "j"),
-		key.WithHelp("↑↓←→", "navigate"),
+		key.WithHelp("↑/↓/←/→", "navigate"),
 	)
-	f.km.Close = key.NewBinding(
-		key.WithKeys("esc", "alt+esc"),
-		key.WithHelp("esc", "close/exit"),
-	)
+	f.km.Close = CloseKey
 
 	fp := filepicker.New()
 	fp.AllowedTypes = common.AllowedImageTypes
@@ -138,11 +141,7 @@ func (f *FilePicker) WorkingDir() string {
 
 // ShortHelp returns the short help key bindings for the [FilePicker] dialog.
 func (f *FilePicker) ShortHelp() []key.Binding {
-	return []key.Binding{
-		f.km.Navigate,
-		f.km.Select,
-		f.km.Close,
-	}
+	return dialogHelp(f.km.Select, f.km.Close, f.km.Navigate)
 }
 
 // FullHelp returns the full help key bindings for the [FilePicker] dialog.
@@ -179,28 +178,13 @@ func (f *FilePicker) HandleMsg(msg tea.Msg) Action {
 
 	var cmd tea.Cmd
 	f.fp, cmd = f.fp.Update(msg)
-	if selFile := f.fp.HighlightedPath(); selFile != "" {
-		var allowed bool
-		for _, allowedExt := range f.fp.AllowedTypes {
-			if strings.HasSuffix(strings.ToLower(selFile), allowedExt) {
-				allowed = true
-				break
-			}
-		}
-
-		f.previewingImage = allowed
-		if allowed && !fimage.HasTransmitted(selFile, f.imgPrevWidth, f.imgPrevHeight) {
-			f.previewingImage = false
-			img, err := loadImage(selFile)
-			if err == nil {
-				cmds = append(cmds, tea.Sequence(
-					f.imgEnc.Transmit(selFile, img, f.CellSize(), f.imgPrevWidth, f.imgPrevHeight, f.isTmux),
-					func() tea.Msg {
-						f.previewingImage = true
-						return nil
-					},
-				))
-			}
+	// The UI discards the actions returned for these messages, so a load
+	// scheduled there would never run while its key stayed recorded,
+	// leaving the preview stuck. The file list ignores them, so nothing
+	// about the preview changes on those anyway.
+	if !actionDiscarded(msg) {
+		if loadCmd := f.updatePreview(); loadCmd != nil {
+			cmds = append(cmds, loadCmd)
 		}
 	}
 	if cmd != nil {
@@ -214,28 +198,64 @@ func (f *FilePicker) HandleMsg(msg tea.Msg) Action {
 	return ActionCmd{tea.Batch(cmds...)}
 }
 
+// actionDiscarded reports whether the UI drops the action a dialog returns
+// for msg: it routes mouse motion, mouse release and coalesced wheel
+// messages to dialogs without dispatching what they return.
+func actionDiscarded(msg tea.Msg) bool {
+	switch msg.(type) {
+	case tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
+		return true
+	}
+	return false
+}
+
 const (
 	filePickerMinWidth  = 70
 	filePickerMinHeight = 10
+	// filePickerMinPreviewHeight is the shortest image preview worth
+	// showing; below it the preview is hidden to leave room for files.
+	filePickerMinPreviewHeight = 5
 )
 
 // Draw renders the [FilePicker] dialog as a string.
 func (f *FilePicker) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := f.com.Styles
 	width := max(0, min(filePickerMinWidth, area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
-	height := max(0, min(10, area.Dy()-t.Dialog.View.GetVerticalBorderSize()))
 	innerWidth := width - t.Dialog.View.GetHorizontalFrameSize()
 
-	// Scale down image preview on small screens. Hide it entirely
-	// when the dialog is too short to show both preview and files.
-	imgPrevHeight := 0
-	if height > 5 {
-		imgPrevHeight = filePickerMinHeight*2 - t.Dialog.ImagePreview.GetVerticalFrameSize()
+	const gap = 1
+	rc := NewRenderContext(t, width)
+	rc.Gap = gap
+	rc.Title = "Add Image"
+	rc.Help = renderDialogHelp(t, &f.help, f, innerWidth)
+	// Give the file list its rows first so it is never pushed off-screen.
+	avail := max(0, area.Dy()-rc.ChromeHeight())
+	height := min(filePickerMinHeight, avail)
+
+	// Preview in the height left. Once it is down to its minimum the file
+	// list gives up rows to keep it, down to as many rows as the preview's
+	// minimum, so the preview is not dropped while the list still has
+	// rows to spare; below that the preview is hidden. The size is
+	// recorded even before the directory has loaded, so the message that
+	// lists it already schedules the preview load: no later message is
+	// guaranteed to follow.
+	previewFrame := t.Dialog.ImagePreview.GetVerticalFrameSize()
+	imgPrevHeight := min(
+		filePickerMinHeight*2-previewFrame,
+		avail-height-gap-previewFrame,
+	)
+	if short := filePickerMinPreviewHeight - imgPrevHeight; short > 0 {
+		if spare := height - filePickerMinPreviewHeight; spare >= short {
+			height -= short
+			imgPrevHeight = filePickerMinPreviewHeight
+		} else {
+			imgPrevHeight = 0
+		}
 	}
 	imgPrevWidth := innerWidth - t.Dialog.ImagePreview.GetHorizontalFrameSize()
 	f.imgPrevWidth = imgPrevWidth
 	f.imgPrevHeight = imgPrevHeight
-	f.fp.SetHeight(height)
+	f.setListHeight(height)
 
 	styles := t.FilePicker
 	styles.File = styles.File.Width(innerWidth)
@@ -244,17 +264,15 @@ func (f *FilePicker) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	styles.DisabledSelected = styles.DisabledSelected.PaddingLeft(1).Width(innerWidth)
 	f.fp.Styles = styles
 
-	rc := NewRenderContext(t, width)
-	rc.Gap = 1
-	rc.Title = "Add Image"
-	rc.Help = renderDialogHelp(t, &f.help, f, innerWidth)
-
-	if imgPrevHeight > 0 {
+	// Show the preview only once there is something highlighted.
+	if imgPrevHeight > 0 && f.fp.HighlightedPath() != "" {
 		imgPreview := t.Dialog.ImagePreview.Align(lipgloss.Center).Width(innerWidth).Render(f.imagePreview(imgPrevWidth, imgPrevHeight))
 		rc.AddPart(imgPreview)
 	}
 
-	files := strings.TrimSpace(f.fp.View())
+	// Trim only trailing blank rows: leading spaces are the list's own
+	// left padding (e.g. before "Empty directory").
+	files := strings.TrimRight(f.fp.View(), " \n")
 	rc.AddPart(files)
 
 	view := rc.Render()
@@ -263,37 +281,24 @@ func (f *FilePicker) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	return nil
 }
 
-var (
-	imagePreviewCache = map[string]string{}
-	imagePreviewMutex sync.RWMutex
-)
+// setListHeight sizes the file list to height rows. The list's own
+// SetHeight only ever lowers the last visible row, so a list that shrank
+// would stay short once there is room again; a window size message makes
+// it recompute the visible rows from the first one. The picker's height is
+// managed here, so the message changes nothing else.
+func (f *FilePicker) setListHeight(height int) {
+	f.fp.SetHeight(height)
+	f.fp, _ = f.fp.Update(tea.WindowSizeMsg{Height: height})
+}
 
 // imagePreview returns the image preview section of the [FilePicker] dialog.
 func (f *FilePicker) imagePreview(imgPrevWidth, imgPrevHeight int) string {
 	if !f.previewingImage {
-		key := fmt.Sprintf("%dx%d", imgPrevWidth, imgPrevHeight)
-		imagePreviewMutex.RLock()
-		cached, ok := imagePreviewCache[key]
-		imagePreviewMutex.RUnlock()
-		if ok {
-			return cached
-		}
-
-		var sb strings.Builder
-		for y := range imgPrevHeight {
-			for range imgPrevWidth {
-				sb.WriteRune('█')
-			}
-			if y < imgPrevHeight-1 {
-				sb.WriteRune('\n')
-			}
-		}
-
-		imagePreviewMutex.Lock()
-		imagePreviewCache[key] = sb.String()
-		imagePreviewMutex.Unlock()
-
-		return sb.String()
+		// Until an image is ready, show a quiet hint centered in the
+		// preview area instead of a solid block.
+		hint := f.com.Styles.Dialog.ImagePreview.UnsetPadding().Render(
+			ansi.Truncate("No preview", imgPrevWidth, "…"))
+		return lipgloss.Place(imgPrevWidth, imgPrevHeight, lipgloss.Center, lipgloss.Center, hint)
 	}
 
 	if id := f.fp.HighlightedPath(); id != "" {
@@ -302,6 +307,84 @@ func (f *FilePicker) imagePreview(imgPrevWidth, imgPrevHeight int) string {
 	}
 
 	return ""
+}
+
+// filePickerPreviewKey identifies an image preview at a given size.
+type filePickerPreviewKey struct {
+	path          string
+	width, height int
+}
+
+// filePickerPreviewLoadedMsg is sent once a preview load has finished, so
+// the picker re-checks whether its preview is ready.
+type filePickerPreviewLoadedMsg struct{}
+
+// updatePreview refreshes the preview state for the highlighted file and
+// returns a command loading its image when it is not cached yet. Decoding
+// happens in the command, never on the UI goroutine.
+func (f *FilePicker) updatePreview() tea.Cmd {
+	selFile := f.fp.HighlightedPath()
+	allowed := selFile != "" && f.isAllowedImage(selFile)
+
+	var key filePickerPreviewKey
+	if allowed && f.imgPrevWidth > 0 && f.imgPrevHeight > 0 {
+		key = filePickerPreviewKey{path: selFile, width: f.imgPrevWidth, height: f.imgPrevHeight}
+	}
+
+	f.previewingImage = key != (filePickerPreviewKey{}) &&
+		fimage.HasTransmitted(key.path, key.width, key.height)
+
+	if key == f.previewKey {
+		return nil
+	}
+	f.previewKey = key
+	gen := f.previewGen.Add(1)
+	if key == (filePickerPreviewKey{}) || f.previewingImage {
+		return nil
+	}
+	return f.loadPreview(key, gen)
+}
+
+// isAllowedImage reports whether the path has an image extension the picker
+// can preview.
+func (f *FilePicker) isAllowedImage(path string) bool {
+	lower := strings.ToLower(path)
+	for _, allowedExt := range f.fp.AllowedTypes {
+		if strings.HasSuffix(lower, allowedExt) {
+			return true
+		}
+	}
+	return false
+}
+
+// loadPreview decodes and transmits the image for key, then reports back
+// with [filePickerPreviewLoadedMsg]. A load the user has already moved past
+// is dropped before it decodes anything.
+func (f *FilePicker) loadPreview(key filePickerPreviewKey, gen uint64) tea.Cmd {
+	return tea.Sequence(
+		f.previewLoader(key, gen),
+		func() tea.Msg { return filePickerPreviewLoadedMsg{} },
+	)
+}
+
+// previewLoader returns the command half of [FilePicker.loadPreview] that
+// decodes and transmits the image. It only reads state captured up front
+// and the atomic generation, so it is safe to run off the UI goroutine.
+func (f *FilePicker) previewLoader(key filePickerPreviewKey, gen uint64) tea.Cmd {
+	enc, cs, tmux := f.imgEnc, f.CellSize(), f.isTmux
+	return func() tea.Msg {
+		if f.previewGen.Load() != gen {
+			return nil
+		}
+		img, err := loadImage(key.path)
+		if err != nil {
+			return nil
+		}
+		if cmd := enc.Transmit(key.path, img, cs, key.width, key.height, tmux); cmd != nil {
+			return cmd()
+		}
+		return nil
+	}
 }
 
 func loadImage(path string) (img image.Image, err error) {

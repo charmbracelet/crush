@@ -71,6 +71,7 @@ type Shell struct {
 	mu         sync.Mutex
 	logger     Logger
 	blockFuncs []BlockFunc
+	coreutils  CoreutilsMode
 }
 
 // Options for creating a new shell
@@ -79,6 +80,9 @@ type Options struct {
 	Env        []string
 	Logger     Logger
 	BlockFuncs []BlockFunc
+	// Coreutils selects how core utilities execute. The zero value runs
+	// Turtle, used where no workspace configuration is available.
+	Coreutils CoreutilsMode
 }
 
 // NewShell creates a new shell instance with the given options
@@ -115,6 +119,7 @@ func NewShell(opts *Options) *Shell {
 		env:        env,
 		logger:     logger,
 		blockFuncs: opts.BlockFuncs,
+		coreutils:  opts.Coreutils,
 	}
 }
 
@@ -459,7 +464,7 @@ func isDynamicWord(word *syntax.Word) bool {
 // newInterp creates a new interpreter with the current shell state. A nil
 // stdin is equivalent to an empty input stream.
 func (s *Shell) newInterp(stdin io.Reader, stdout, stderr io.Writer) (*interp.Runner, error) {
-	return newRunner(s.cwd, s.env, stdin, stdout, stderr, s.blockFuncs)
+	return newRunner(s.cwd, s.env, stdin, stdout, stderr, s.blockFuncs, s.coreutils)
 }
 
 // updateShellFromRunner updates the shell from the interpreter after execution.
@@ -531,6 +536,23 @@ func ExitCode(err error) int {
 		return int(exitErr)
 	}
 	return 1
+}
+
+// Describe says how a finished command ended, or "" when it succeeded.
+func Describe(err error) string {
+	if err == nil {
+		return ""
+	}
+	if IsInterrupt(err) {
+		return "Command was aborted before completion"
+	}
+	if status, ok := errors.AsType[interp.ExitStatus](err); ok {
+		if status == 0 {
+			return ""
+		}
+		return fmt.Sprintf("Exit code %d", status)
+	}
+	return "Error: " + err.Error()
 }
 
 // ContainsCommandChaining reports whether command does anything beyond

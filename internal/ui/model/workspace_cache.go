@@ -106,9 +106,13 @@ type busyStateMsg struct {
 	// sessionBusy reports whether forSession itself has a run in flight,
 	// unlike agentBusy, which any session or shell command sets.
 	sessionBusy bool
-	// model is the coordinator's selected model, fetched by the same probe
-	// so the sidebar/landing model info renders from memoized state. Zero
-	// (and ignored) when ready is false.
+	// backgroundJobs is how many background shells the agent has running
+	// for forSession's tree.
+	backgroundJobs int
+	// model is the coordinator's active agent and selected model, fetched by
+	// the same probe so the sidebar/landing model info renders from
+	// memoized state and the input mode follows the shared agent. Zero (and
+	// ignored) when ready is false.
 	model workspace.AgentModel
 }
 
@@ -128,6 +132,8 @@ type promptQueueMsg struct {
 // rejected prompt gets no RunComplete, so err must end its turn.
 type agentRunSubmittedMsg struct {
 	sessionID string
+	// pendingID is the optimistic queue entry for the prompt, or zero.
+	pendingID uint64
 	err       error
 }
 
@@ -182,17 +188,36 @@ func (m *UI) dispatchBusyRefresh() tea.Cmd {
 	sessionID := m.currentSessionID()
 	return func() tea.Msg {
 		st := busyStateMsg{gen: gen, forSession: sessionID}
-		if ws.AgentIsReady() {
-			st.ready = true
-			st.agentBusy = ws.AgentIsBusy()
-			st.model = ws.AgentModel()
-			if sessionID != "" {
-				st.sessionBusy = ws.AgentIsSessionBusy(sessionID)
-			}
+		st.ready, st.agentBusy, st.model = probeAgent(ws)
+		if st.ready && sessionID != "" {
+			st.sessionBusy = ws.AgentIsSessionBusy(sessionID)
+			st.backgroundJobs = ws.AgentRunningBackgroundJobs(sessionID)
 		}
 		st.permMode = ws.PermissionMode()
 		return st
 	}
+}
+
+// agentStatusProber is implemented by workspaces that can report the
+// agent's readiness, busy state and model in one round trip.
+type agentStatusProber interface {
+	AgentStatus() workspace.AgentStatus
+}
+
+// probeAgent reports whether the agent is ready and, when it is, whether
+// it is busy and which model it runs. It runs off the Update goroutine.
+func probeAgent(ws workspace.Workspace) (ready, busy bool, model workspace.AgentModel) {
+	if p, ok := ws.(agentStatusProber); ok {
+		s := p.AgentStatus()
+		if s.ReadyErr != nil {
+			return false, false, workspace.AgentModel{}
+		}
+		return true, s.Busy, s.Model
+	}
+	if !ws.AgentIsReady() {
+		return false, false, workspace.AgentModel{}
+	}
+	return true, ws.AgentIsBusy(), ws.AgentModel()
 }
 
 // updateAgentModelCmd sequences a coordinator model rebuild
@@ -225,11 +250,12 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 	m.permModeCache.set(msg.permMode)
 	m.agentReady = msg.ready
 	m.agentModel = msg.model
-	if prevMode != msg.permMode {
-		// A remote/async toggle changed the permission mode: update the
-		// editor prompt function so the prompt icon/style tracks the new
-		// mode. The cache is written above and the placeholder is refreshed
-		// by the Update tail.
+	modeChanged := m.followMainAgent(msg.model.Agent)
+	if prevMode != msg.permMode || modeChanged {
+		// A remote/async toggle changed the permission or input mode:
+		// update the editor prompt function so the prompt icon/style tracks
+		// the new mode. The cache is written above and the placeholder is
+		// refreshed by the Update tail.
 		m.setEditorPrompt(msg.permMode)
 	}
 
@@ -241,17 +267,17 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 		// the agent is working. The authoritative probe re-enables it so
 		// freshly rendered spinners tick. When the probe reports idle the
 		// reload gate stands, keeping ghost spinners still.
-		m.chat.SetAnimationsAllowed(true)
+		m.animClock.frozen = false
 	}
 	if m.hasSession() && hasInProgressTodo(m.session.Todos) && busy && !m.todoIsSpinning {
 		m.todoIsSpinning = true
-		cmds = append(cmds, m.todoSpinner.Tick)
 	}
 	if m.todoIsSpinning && !busy {
 		m.todoIsSpinning = false
 	}
 	m.probedSession = msg.forSession
 	m.probedSessionBusy = msg.sessionBusy
+	m.backgroundJobs = msg.backgroundJobs
 	if prevBusy != busy {
 		m.renderPills()
 	}
@@ -267,14 +293,14 @@ func (m *UI) dispatchPromptQueueRefresh() tea.Cmd {
 		return nil
 	}
 	if !m.hasSession() {
-		m.promptQueueItems = nil
 		m.promptQueueCheckedAt = time.Now()
 		// Bump the generation so any in-flight fetch scoped to the
 		// now-departed session is discarded rather than repopulating the
 		// queue.
 		m.invalidatePromptQueue()
-		if m.promptQueue != 0 {
-			m.promptQueue = 0
+		prev := m.promptQueue.Shown()
+		m.promptQueue.Reset()
+		if prev != 0 {
 			m.updateLayoutAndSize()
 		}
 		return nil
@@ -307,14 +333,14 @@ func (m *UI) applyPromptQueue(msg promptQueueMsg) []tea.Cmd {
 		return nil
 	}
 	m.promptQueueCheckedAt = time.Now()
-	itemsChanged := !slices.Equal(m.promptQueueItems, msg.prompts)
-	countChanged := len(msg.prompts) != m.promptQueue
-	m.promptQueueItems = msg.prompts
-	m.promptQueue = len(msg.prompts)
+	prevItems := m.promptQueue.Items()
+	m.promptQueue.SetFetched(msg.prompts)
+	itemsChanged := !slices.Equal(prevItems, m.promptQueue.Items())
+	countChanged := len(prevItems) != m.promptQueue.Shown()
 	// A report waits in the queue until the model reads it, but its
 	// subagent is already done.
 	for _, prompt := range msg.prompts {
-		if report, ok := message.ParseSubAgentReportPrompt(prompt); ok {
+		if report, ok := message.ParseSubAgentReportPrompt(prompt); ok && !report.IsJob() {
 			m.markDispatchReported(report.Label)
 		}
 	}

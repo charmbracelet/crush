@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"charm.land/fantasy"
 
@@ -62,6 +63,8 @@ func turnEndReason(assistant *message.Message, runErr error) string {
 	switch {
 	case errors.Is(runErr, context.Canceled):
 		return canceledToolCallResult
+	case errors.Is(runErr, errRefused):
+		return refusedToolCallResult
 	case runErr != nil:
 		return failedToolCallResult
 	}
@@ -120,10 +123,11 @@ func settleToolCalls(ctx context.Context, messages message.Service, assistant *m
 		created, err := messages.Create(ctx, assistant.SessionID, message.CreateMessageParams{
 			Role: message.Tool,
 			Parts: []message.ContentPart{message.ToolResult{
-				ToolCallID: tc.ID,
-				Name:       tc.Name,
-				Content:    reason,
-				IsError:    true,
+				ToolCallID:   tc.ID,
+				Name:         tc.Name,
+				Content:      reason,
+				IsError:      true,
+				FinishedAtMs: time.Now().UnixMilli(),
 			}},
 		})
 		if err != nil {

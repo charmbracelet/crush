@@ -171,6 +171,7 @@ func (c *recordingCoordinator) Summarize(context.Context, string) error       { 
 func (c *recordingCoordinator) Model() agent.Model                            { return agent.Model{} }
 func (c *recordingCoordinator) UpdateModels(context.Context) error            { return nil }
 func (c *recordingCoordinator) SetMainAgent(string) error                     { return nil }
+func (c *recordingCoordinator) MainAgent() string                             { return "" }
 func (c *recordingCoordinator) GenerateTitle(context.Context, string, string) {}
 func (c *recordingCoordinator) SetHostContext(proto.HostContext)              {}
 func (c *recordingCoordinator) HostContext() proto.HostContext                { return proto.HostContext{} }
@@ -223,7 +224,7 @@ func insertChannelWorkspaceCfg(t *testing.T, b *Backend, srvName string, enabled
 	cfg, err := config.Init(t.Context(), wd, "", false)
 	require.NoError(t, err)
 	if enabled {
-		cfg.Overrides().EnabledChannels = []string{srvName}
+		cfg.UpdateOverrides(func(o *config.RuntimeOverrides) { o.EnabledChannels = []string{srvName} })
 	}
 
 	ws := &Workspace{

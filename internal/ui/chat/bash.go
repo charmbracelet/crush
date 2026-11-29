@@ -329,11 +329,14 @@ func jobHeader(sty *styles.Styles, status ToolStatus, action, shellID, descripti
 
 	prefix := fmt.Sprintf("%s %s %s %s", icon, jobPart, actionPart, pidPart)
 
+	prefixWidth := lipgloss.Width(prefix)
+	if prefixWidth > width {
+		return ansi.Truncate(prefix, max(1, width), "…")
+	}
 	if description == "" {
 		return prefix
 	}
 
-	prefixWidth := lipgloss.Width(prefix)
 	availableWidth := width - prefixWidth - 1
 	if availableWidth < 10 {
 		return prefix

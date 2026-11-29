@@ -1064,3 +1064,53 @@ func TestList_KeepScrollPosition_SkipsAnchoring(t *testing.T) {
 	})
 	require.Equal(t, "a8\na9\na10\na11\na12", l.Render())
 }
+
+func TestList_AnchorBelow_StreamingLastItemHoldsPosition(t *testing.T) {
+	t.Parallel()
+
+	head := &linesItem{Versioned: NewVersioned(), name: "h", n: 3}
+	stream := &linesItem{Versioned: NewVersioned(), name: "a", n: 20}
+	l := NewList(head, stream)
+	l.SetSize(20, 5)
+	l.offsetIdx, l.offsetLine = 1, 6
+	require.Equal(t, "a6\na7\na8\na9\na10", l.Render())
+
+	// A streaming reply grows at its end with nothing below it, so the
+	// lines being read stay put.
+	stream.n = 30
+	stream.Bump()
+	require.Equal(t, "a6\na7\na8\na9\na10", l.Render())
+}
+
+func TestList_AnchorBelow_ItemFillingViewportHoldsPosition(t *testing.T) {
+	t.Parallel()
+
+	top := &linesItem{Versioned: NewVersioned(), name: "a", n: 20}
+	below := &linesItem{Versioned: NewVersioned(), name: "b", n: 10}
+	l := NewList(top, below)
+	l.SetSize(20, 5)
+	l.offsetIdx, l.offsetLine = 0, 6
+	require.Equal(t, "a6\na7\na8\na9\na10", l.Render())
+
+	// Nothing below the item is on screen, so there is nothing to anchor.
+	top.n = 25
+	top.Bump()
+	require.Equal(t, "a6\na7\na8\na9\na10", l.Render())
+}
+
+func TestList_AnchorBelow_OnlyGapVisibleHoldsPosition(t *testing.T) {
+	t.Parallel()
+
+	top := &linesItem{Versioned: NewVersioned(), name: "a", n: 10}
+	below := &linesItem{Versioned: NewVersioned(), name: "b", n: 10}
+	l := NewList(top, below)
+	l.SetGap(1)
+	l.SetSize(20, 5)
+	l.offsetIdx, l.offsetLine = 0, 6
+	require.Equal(t, "a6\na7\na8\na9\n", l.Render())
+
+	// Only the gap shows under the item, so no rows below need anchoring.
+	top.n = 14
+	top.Bump()
+	require.Equal(t, "a6\na7\na8\na9\na10", l.Render())
+}

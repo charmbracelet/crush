@@ -357,7 +357,7 @@ func (l *List) render(idx int, item Item) *listCacheEntry {
 		l.totalHeightValid = false
 		// A partly scrolled-out first item grows into the offset, so the
 		// rows below it stay where the user is reading.
-		if idx == l.offsetIdx && l.offsetLine > 0 && entry.height > 0 {
+		if idx == l.offsetIdx && l.offsetLine > 0 && l.rowsBelowVisible(entry.height) {
 			l.offsetLine = max(0, l.offsetLine+len(lines)-entry.height)
 		}
 	}
@@ -365,6 +365,13 @@ func (l *List) render(idx int, item Item) *listCacheEntry {
 	// not mistaken for a later mutation.
 	*entry = listCacheEntry{width: l.width, version: rawItem.Version(), height: len(lines), lines: lines}
 	return entry
+}
+
+// rowsBelowVisible reports whether a later item shows under a first item
+// that was firstHeight lines tall.
+func (l *List) rowsBelowVisible(firstHeight int) bool {
+	return firstHeight > 0 && l.offsetIdx < len(l.items)-1 &&
+		firstHeight-l.offsetLine+max(l.gap, 0) < l.height
 }
 
 // invalidateAll drops every cache entry. Called on width changes.

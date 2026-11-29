@@ -457,11 +457,8 @@ func (p *Permissions) canScroll() bool {
 
 // ShortHelp implements [help.KeyMap].
 func (p *Permissions) ShortHelp() []key.Binding {
-	bindings := []key.Binding{
-		p.keyMap.Choose,
-		p.keyMap.Select,
-		p.keyMap.Close,
-	}
+	// Esc comes second so a narrow help line keeps it.
+	bindings := dialogHelp(p.keyMap.Select, p.keyMap.Close, p.keyMap.Choose)
 
 	if p.canScroll() {
 		bindings = append(bindings, p.keyMap.Scroll)

@@ -280,6 +280,18 @@ func TestPermissions_EscapeHelpSaysDeny(t *testing.T) {
 	t.Fatal("esc missing from help")
 }
 
+// TestPermissions_NarrowHelpKeepsEsc verifies esc is listed right after
+// the confirm key, so a narrow help line still says how to deny.
+func TestPermissions_NarrowHelpKeepsEsc(t *testing.T) {
+	t.Parallel()
+	p := newTestPermissions(t)
+	require.Equal(t, "esc", p.ShortHelp()[1].Help().Key)
+	for _, w := range []int{40, 30} {
+		text := strings.Join(drawFits(t, p, w, 30), "\n")
+		require.Containsf(t, text, "esc deny", "esc missing from the help at %d columns:\n%s", w, text)
+	}
+}
+
 // TestPermissions_TypicalContentFitsWithoutScrolling verifies that on a
 // 30-row screen a short MCP params blob is shown whole. Previously the
 // dialog was capped at half the screen, leaving a three-row viewport that

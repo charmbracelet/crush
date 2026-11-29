@@ -50,6 +50,7 @@ func NewWriteTool(
 	filetracker filetracker.Service,
 	workingDir string,
 ) fantasy.AgentTool {
+	root := fsext.NewRoot(workingDir)
 	return fantasy.NewAgentTool(
 		WriteToolName,
 		writeDescription,
@@ -100,17 +101,18 @@ func NewWriteTool(
 				strings.TrimPrefix(filePath, workingDir),
 			)
 
+			shown, scope, _ := root.Scope(filePath)
 			p, err := permissions.Request(
 				ctx,
 				permission.CreatePermissionRequest{
 					SessionID:   sessionID,
-					Path:        fsext.PathOrPrefix(filePath, workingDir),
+					Path:        scope,
 					ToolCallID:  call.ID,
 					ToolName:    WriteToolName,
 					Action:      "write",
-					Description: fmt.Sprintf("Create file %s", filePath),
+					Description: fmt.Sprintf("Create file %s", shown),
 					Params: WritePermissionsParams{
-						FilePath:   filePath,
+						FilePath:   shown,
 						OldContent: oldContent,
 						NewContent: params.Content,
 					},

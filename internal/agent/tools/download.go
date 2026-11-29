@@ -8,13 +8,13 @@ import (
 	"html/template"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/filepathext"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/permission"
 )
 
@@ -54,6 +54,7 @@ func NewDownloadTool(permissions permission.Service, workingDir string, client *
 	if client == nil {
 		client = DefaultHTTPClient(5 * time.Minute)
 	}
+	root := fsext.NewRoot(workingDir)
 	return fantasy.NewParallelAgentTool(
 		DownloadToolName,
 		downloadDescription(),
@@ -71,8 +72,15 @@ func NewDownloadTool(permissions permission.Service, workingDir string, client *
 			}
 
 			filePath := filepathext.SmartJoin(workingDir, params.FilePath)
-			relPath, _ := filepath.Rel(workingDir, filePath)
-			relPath = filepath.ToSlash(cmp.Or(relPath, filePath))
+			// Symlinks are resolved, so a link inside the working directory
+			// that points outside is shown, keyed and written as its target.
+			realPath, shown := resolveTarget(root, filePath)
+			relPath := shown
+			if shown == filePath {
+				rel, _ := filepath.Rel(workingDir, filePath)
+				relPath = cmp.Or(rel, filePath)
+			}
+			relPath = filepath.ToSlash(relPath)
 
 			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {
@@ -82,12 +90,21 @@ func NewDownloadTool(permissions permission.Service, workingDir string, client *
 			p, err := permissions.Request(
 				ctx,
 				permission.CreatePermissionRequest{
-					SessionID:   sessionID,
-					Path:        filePath,
+					SessionID: sessionID,
+					// The service turns an existing file's Path into its
+					// directory, which would change the key once the first
+					// download creates the file. Key on the directory, which
+					// is stable, and narrow the grant to the file itself.
+					Path:        filepath.Dir(realPath),
+					GrantKey:    realPath,
 					ToolName:    DownloadToolName,
 					Action:      "download",
-					Description: fmt.Sprintf("Download file from URL: %s to %s", params.URL, filePath),
-					Params:      DownloadPermissionsParams(params),
+					Description: fmt.Sprintf("Download file from URL: %s to %s", params.URL, shown),
+					Params: DownloadPermissionsParams{
+						URL:      params.URL,
+						FilePath: shown,
+						Timeout:  params.Timeout,
+					},
 				},
 			)
 			if err != nil {
@@ -130,12 +147,10 @@ func NewDownloadTool(permissions permission.Service, workingDir string, client *
 				)), nil
 			}
 
-			if err := ensureParentDir(filePath); err != nil {
-				return fantasy.NewTextErrorResponse("Download failed: " + err.Error()), nil
-			}
-
-			// Create the output file
-			outFile, err := os.Create(filePath)
+			// Write to the path that was resolved and approved, refusing any
+			// symlink that appeared along it since, such as one swapped in
+			// while the request was in flight.
+			outFile, err := fsext.CreateNoFollow(realPath, 0o666)
 			if err != nil {
 				return fantasy.NewTextErrorResponse("Failed to create output file: " + err.Error()), nil
 			}

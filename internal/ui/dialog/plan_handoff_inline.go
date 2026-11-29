@@ -38,6 +38,8 @@ type PlanHandoffInline struct {
 	hoverY          int
 	editor          textarea.Model
 	editorTextArea  image.Rectangle
+	editorScroll    int             // feedback rows scrolled above editorTextArea
+	buttonsArea     image.Rectangle // visible button rows from the last draw
 	selectionAnchor planHandoffSelectionPoint
 	selectionHead   planHandoffSelectionPoint
 	selectionSet    bool
@@ -238,7 +240,7 @@ func (p *PlanHandoffInline) choiceLayout(width int) planHandoffChoiceLayout {
 
 	hoveredBtn := -1
 	if p.focused {
-		hoveredBtn = common.HitButtonIndex(p.compositor, p.hoverX, p.hoverY)
+		hoveredBtn = p.hitButton(p.hoverX, p.hoverY)
 	}
 	// When the chat has focus the handoff keeps its focused layout but
 	// every button renders inactive: lighter than the blurred style so
@@ -293,41 +295,76 @@ func (p *PlanHandoffInline) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if p.editing {
 		return p.drawEditor(scr, area)
 	}
+	p.compositor = nil
+	p.buttonsArea = image.Rectangle{}
+	if area.Dy() <= 0 || area.Dx() <= 0 {
+		return nil
+	}
+
+	layout := p.choiceLayout(area.Dx())
+	buttons := strings.Split(common.ButtonGroup(p.com.Styles, layout.buttons, layout.spacing), "\n")
+	question := strings.Split(layout.question, "\n")
+
+	// The buttons come first, then the question, then the blank row
+	// between them. Stacked buttons that still don't fit show a
+	// window around the selected one.
+	buttonRows := min(len(buttons), area.Dy())
+	questionRows := min(len(question), area.Dy()-buttonRows)
+	blank := area.Dy()-buttonRows-questionRows > 0
 
 	y := area.Min.Y
-	layout := p.choiceLayout(area.Dx())
-	y += drawStyledText(scr, image.Rect(area.Min.X+planHandoffIndent, y, area.Max.X, area.Max.Y), layout.question)
-	y++ // blank
+	blockX := area.Min.X + planHandoffIndent
+	for _, ln := range question[:questionRows] {
+		drawStyledText(scr, image.Rect(blockX, y, area.Max.X, y+1), ln)
+		y++
+	}
+	if blank && questionRows > 0 {
+		y++
+	}
 
-	buttonsX := area.Min.X + planHandoffIndent
-	p.compositor = common.ButtonHitCompositor(p.com.Styles, layout.buttons, layout.spacing, buttonsX, y)
-	buttons := common.ButtonGroup(p.com.Styles, layout.buttons, layout.spacing)
-	drawStyledText(scr, image.Rect(buttonsX, y, area.Max.X, area.Max.Y), buttons)
-
+	first := 0
+	if buttonRows < len(buttons) && layout.spacing == "\n" {
+		first = min(max(0, p.selectedChoice-buttonRows+1), len(buttons)-buttonRows)
+	}
+	p.compositor = common.ButtonHitCompositor(p.com.Styles, layout.buttons, layout.spacing, blockX, y-first)
+	p.buttonsArea = image.Rect(blockX, y, area.Max.X, y+buttonRows)
+	for _, ln := range buttons[first : first+buttonRows] {
+		drawStyledText(scr, image.Rect(blockX, y, area.Max.X, y+1), ln)
+		y++
+	}
 	return nil
 }
 
+// hitButton returns the index of the visible button at x, y, or -1.
+func (p *PlanHandoffInline) hitButton(x, y int) int {
+	if !image.Pt(x, y).In(p.buttonsArea) {
+		return -1
+	}
+	return common.HitButtonIndex(p.compositor, x, y)
+}
+
+// drawEditor draws the feedback prompt and textarea, fitted to area.
+// The textarea keeps at least the cursor row, then the prompt, then
+// the blank row between them; a textarea taller than its rows
+// scrolls to keep the cursor in view.
 func (p *PlanHandoffInline) drawEditor(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	y := area.Min.Y
+	p.editorTextArea = image.Rectangle{}
+	p.editorScroll = 0
+	if area.Dy() <= 0 || area.Dx() <= 0 {
+		return nil
+	}
 	iconPrompt := questionIconPrompt(p.com.Styles, p.focused)
 	iconWidth := lipgloss.Width(iconPrompt)
 	blockX := area.Min.X + planHandoffIndent
 	questionText := p.com.Styles.Editor.QuestionUnselected.Render(
 		ansi.Wrap(planHandoffFeedbackPrompt, max(1, area.Dx()-planHandoffIndent-iconWidth), ""),
 	)
-	y += drawStyledText(scr, image.Rect(blockX, y, area.Max.X, area.Max.Y), iconPrompt+questionText)
-	y++
+	question := strings.Split(iconPrompt+questionText, "\n")
 
 	promptPrefix := p.com.Styles.Editor.QuestionBody.Render("> ")
 	prefixWidth := lipgloss.Width(promptPrefix)
 	p.SetWidth(area.Dx())
 	editorCursor := p.editor.Cursor()
-	p.editorTextArea = image.Rect(
-		blockX+prefixWidth,
-		y,
-		min(area.Max.X, blockX+prefixWidth+p.editor.Width()),
-		min(area.Max.Y, y+p.editor.Height()),
-	)
 	editorView := p.editor.View()
 	if start, end, ok := p.visualSelectionRange(); ok {
 		editorView = list.Highlight(
@@ -340,13 +377,37 @@ func (p *PlanHandoffInline) drawEditor(scr uv.Screen, area uv.Rectangle) *tea.Cu
 			list.ToHighlighter(p.com.Styles.TextSelection),
 		)
 	}
+	editorLines := hangIndent(promptPrefix, strings.Split(editorView, "\n"))
+
+	editorRows := min(len(editorLines), area.Dy())
+	questionRows := min(len(question), area.Dy()-editorRows)
+	blank := area.Dy()-editorRows-questionRows > 0
+
+	y := area.Min.Y
+	for _, ln := range question[:questionRows] {
+		drawStyledText(scr, image.Rect(blockX, y, area.Max.X, y+1), ln)
+		y++
+	}
+	if blank && questionRows > 0 {
+		y++
+	}
+
+	if editorCursor != nil && editorRows < len(editorLines) {
+		p.editorScroll = min(max(0, editorCursor.Y-editorRows+1), len(editorLines)-editorRows)
+	}
+	p.editorTextArea = image.Rect(
+		blockX+prefixWidth,
+		y,
+		min(area.Max.X, blockX+prefixWidth+p.editor.Width()),
+		min(area.Max.Y, y+editorRows),
+	)
 	var cursor *tea.Cursor
-	for row, text := range hangIndent(promptPrefix, strings.Split(editorView, "\n")) {
+	for row, text := range editorLines[p.editorScroll : p.editorScroll+editorRows] {
 		drawStyledText(scr, image.Rect(blockX, y+row, area.Max.X, y+row+1), text)
-		if editorCursor != nil && editorCursor.Y == row {
+		if editorCursor != nil && editorCursor.Y == p.editorScroll+row {
 			current := *editorCursor
-			current.X += planHandoffIndent + prefixWidth
-			current.Y += y - area.Min.Y
+			current.X = min(current.X+planHandoffIndent+prefixWidth, area.Dx()-1)
+			current.Y = y + row - area.Min.Y
 			cursor = &current
 		}
 	}
@@ -402,7 +463,7 @@ func (p *PlanHandoffInline) HandleMouseClick(x, y int) (bool, bool) {
 	if p.editing {
 		return false, false
 	}
-	switch idx := common.HitButtonIndex(p.compositor, x, y); idx {
+	switch idx := p.hitButton(x, y); idx {
 	case choiceStartCoding, choiceCodeYOLO:
 		p.selectedChoice = idx
 		p.runConfirm()
@@ -487,7 +548,7 @@ func (p *PlanHandoffInline) selectionPointAt(x, y int, clampToArea bool) (planHa
 	if cursor == nil {
 		return planHandoffSelectionPoint{}, p.editor, false
 	}
-	targetRow := y - p.editorTextArea.Min.Y
+	targetRow := y - p.editorTextArea.Min.Y + p.editorScroll
 	for cursor.Y < targetRow {
 		previousLine, previousInfo := editor.Line(), editor.LineInfo()
 		editor.CursorDown()

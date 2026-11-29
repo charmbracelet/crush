@@ -191,3 +191,26 @@ func TestQuestionChildrenLeaveCancelToForm(t *testing.T) {
 	_, handled, _ = sc.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
 	require.True(t, handled, "esc in the fill-in closes it")
 }
+
+// A short tabbed form folds its bordered tabs into a one-row label
+// rather than drawing part of a border or leaving content no rows.
+func TestQuestionFormShortHeightCompactsTabs(t *testing.T) {
+	t.Parallel()
+	for h := 1; h <= 8; h++ {
+		form, _ := newTestBatchForm(t)
+		scr := uv.NewScreenBuffer(80, h)
+		form.Draw(scr, image.Rect(0, 0, 80, h))
+		out := scr.String()
+		tops := strings.Count(out, "╭")
+		require.Falsef(t, tops > 0 && !strings.ContainsAny(out, "┘┴"), "h=%d: partial tab border:\n%s", h, out)
+		if h >= 7 {
+			require.Positivef(t, tops, "h=%d: bordered tabs expected:\n%s", h, out)
+			continue
+		}
+		require.Zerof(t, tops, "h=%d: bordered tabs need more rows:\n%s", h, out)
+		if h >= 2 {
+			require.Containsf(t, out, "· 1/3", "h=%d: compact tab label missing:\n%s", h, out)
+			require.Containsf(t, out, "Pick one", "h=%d: question missing:\n%s", h, out)
+		}
+	}
+}

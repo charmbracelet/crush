@@ -756,7 +756,7 @@ func toolEarlyStateContent(sty *styles.Styles, opts *ToolRenderOpts, width int) 
 	var msg string
 	switch opts.Status {
 	case ToolStatusError:
-		msg = toolErrorContent(sty, opts.Result, width)
+		msg = toolErrorBlock(sty, opts.Result, width, opts.ExpandedContent)
 	case ToolStatusCanceled:
 		msg = sty.Tool.StateCancelled.Render("Canceled.")
 	case ToolStatusAwaitingPermission:
@@ -797,6 +797,41 @@ func toolErrorContent(sty *styles.Styles, result *message.ToolResult, width int)
 	tagWidth := lipgloss.Width(errTag)
 	errContent = ansi.Truncate(errContent, width-tagWidth-3, "…")
 	return fmt.Sprintf("%s %s", errTag, sty.Tool.ErrorMessage.Render(errContent))
+}
+
+// toolErrorBlock formats a tool error under its ERROR or WARN tag. When
+// expanded the whole message wraps with a hanging indent under the tag;
+// collapsed it keeps to one line and says how much it hid.
+func toolErrorBlock(sty *styles.Styles, result *message.ToolResult, width int, expanded bool) string {
+	if result == nil {
+		return ""
+	}
+	tag, msgStyle := sty.Tool.ErrorTag.Render("ERROR"), sty.Tool.ErrorMessage
+	if strings.Contains(result.Content, "User denied permission") ||
+		strings.Contains(result.Content, "User cancelled") {
+		tag, msgStyle = sty.Tool.WarnTag.Render("WARN"), sty.Tool.WarnMessage
+	}
+	indent := lipgloss.Width(tag) + 1
+	textWidth := max(1, width-indent-2)
+	var lines []string
+	for _, para := range strings.Split(strings.TrimSpace(result.Content), "\n") {
+		lines = append(lines, strings.Split(ansi.Wrap(strings.TrimRight(para, " \t"), textWidth, ""), "\n")...)
+	}
+	if !expanded && len(lines) > 1 {
+		return toolErrorContent(sty, result, width) + "\n" + sty.Tool.ContentTruncation.
+			Width(max(1, width)).
+			Render(ansi.Truncate(fmt.Sprintf(assistantMessageTruncateFormat, len(lines)-1), max(1, width), "…"))
+	}
+	pad := strings.Repeat(" ", indent)
+	out := make([]string, len(lines))
+	for i, ln := range lines {
+		lead := pad
+		if i == 0 {
+			lead = tag + " "
+		}
+		out[i] = lead + msgStyle.Render(ln)
+	}
+	return strings.Join(out, "\n")
 }
 
 // toolIcon returns the status icon for a tool call.

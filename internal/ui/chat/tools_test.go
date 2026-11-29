@@ -1,8 +1,12 @@
 package chat
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -105,5 +109,29 @@ func TestPartialJSONFields(t *testing.T) {
 			got := partialJSONFields(tt.input)
 			require.Equal(t, tt.want, got)
 		})
+	}
+}
+
+// An expanded tool error shows the whole message wrapped under its tag;
+// collapsed it keeps one line and says how much it hid.
+func TestToolErrorWrapsWhenExpanded(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	result := &message.ToolResult{Content: "open /a/really/long/path/to/some/file.go: no such file or directory\nsecond line\nthird line"}
+	const width = 40
+
+	collapsed := ansi.Strip(toolErrorBlock(&sty, result, width, false))
+	require.Contains(t, collapsed, "lines hidden")
+	require.NotContains(t, collapsed, "third line")
+
+	expanded := ansi.Strip(toolErrorBlock(&sty, result, width, true))
+	require.Contains(t, expanded, "third line")
+	require.NotContains(t, expanded, "…")
+	lines := strings.Split(expanded, "\n")
+	textCol := strings.Index(lines[0], "open")
+	for _, ln := range lines[1:] {
+		require.LessOrEqual(t, ansi.StringWidth(ln), width)
+		require.Equal(t, strings.Repeat(" ", textCol), ln[:textCol], "continuation not hung under the tag: %q", ln)
 	}
 }

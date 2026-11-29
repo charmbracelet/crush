@@ -3,6 +3,7 @@ package dialog
 import (
 	"fmt"
 	"image"
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
@@ -15,11 +16,20 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// questionResponder extends InlineEditor with access to the last
-// response. Used internally by QuestionForm to collect answers
-// from child components.
+// questionResponder is a question tab inside a QuestionForm. It is an
+// [InlineEditor] whose HandleKey also reports whether it used the key,
+// so the form can give an unused esc its batch-wide meaning (cancel)
+// while esc inside a focused text field or note stays with the
+// question.
 type questionResponder interface {
-	InlineEditor
+	// HandleKey processes a key press. done reports that the question
+	// was answered; handled reports that the key was used.
+	HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd)
+	ShortHelp() []key.Binding
+	Height(width int) int
+	Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor
+	HeightChanged() bool
+	SetFocused(focused bool)
 	Response() question.Answer
 	SetHover(x, y int)
 	HandleMouseClick(x, y int) (done bool, handled bool)
@@ -73,6 +83,9 @@ var _ CollapsibleInlineEditor = (*QuestionForm)(nil)
 func NewQuestionForm(sty *styles.Styles, batch question.Request) *QuestionForm {
 	comps := make([]questionResponder, len(batch.Questions))
 	labels := make([]string, len(batch.Questions))
+	// The confirm summary has room to wrap, so it names each question
+	// in full rather than by its shortened tab label.
+	summaryLabels := make([]string, len(batch.Questions))
 	ids := make([]string, len(batch.Questions))
 	for i, req := range batch.Questions {
 		switch req.Type {
@@ -87,8 +100,10 @@ func NewQuestionForm(sty *styles.Styles, batch question.Request) *QuestionForm {
 		}
 		if req.Label != "" {
 			labels[i] = req.Label
+			summaryLabels[i] = req.Label
 		} else {
 			labels[i] = shortLabel(req.Text)
+			summaryLabels[i] = strings.Join(strings.Fields(req.Text), " ")
 		}
 		ids[i] = req.ID
 	}
@@ -109,7 +124,7 @@ func NewQuestionForm(sty *styles.Styles, batch question.Request) *QuestionForm {
 			sty,
 			confirmTitle,
 			batch.ConfirmDescription,
-			labels,
+			summaryLabels,
 			batch.Questions,
 			answers,
 		)
@@ -159,15 +174,14 @@ func NewQuestionForm(sty *styles.Styles, batch question.Request) *QuestionForm {
 	return f
 }
 
-// shortLabel truncates a question to at most three words for use
-// as a tab header.
+// tabLabelMaxWidth caps the width of a tab header derived from the
+// question text.
+const tabLabelMaxWidth = 24
+
+// shortLabel shortens a question to fit a tab header, cutting by
+// width with an ellipsis so a clipped label reads as clipped.
 func shortLabel(q string) string {
-	q = strings.ReplaceAll(q, "\n", " ")
-	words := strings.Fields(q)
-	if len(words) > 3 {
-		words = words[:3]
-	}
-	return strings.Join(words, " ")
+	return ansi.Truncate(strings.Join(strings.Fields(q), " "), tabLabelMaxWidth, "…")
 }
 
 // isConfirmTab reports whether the active tab is the confirm tab.
@@ -213,22 +227,19 @@ func (f *QuestionForm) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 
 	// Confirm tab delegates to ConfirmComponent.
 	if f.isConfirmTab() {
-		done, cmd := f.confirmComp.HandleKey(msg)
-		if done {
-			return true, cmd
-		}
-		return false, cmd
+		done, _, cmd := f.confirmComp.HandleKey(msg)
+		return done, cmd
 	}
 
-	// Global keys for question tabs.
-	if key.Matches(msg, f.keyClose) {
-		f.cancel()
-		return true, nil
-	}
-
-	// Route to active question.
+	// Route to active question. Esc inside a focused text field belongs
+	// to the question (it closes the field); an esc it leaves unused
+	// cancels the batch.
 	if f.activeIdx < f.numQuestions {
-		done, cmd := f.questions[f.activeIdx].HandleKey(msg)
+		done, handled, cmd := f.questions[f.activeIdx].HandleKey(msg)
+		if !handled && key.Matches(msg, f.keyClose) {
+			f.cancel()
+			return true, nil
+		}
 		if done {
 			resp := f.questions[f.activeIdx].Response()
 			f.answers[f.activeIdx] = &resp
@@ -337,6 +348,11 @@ func (f *QuestionForm) ShortHelp() []key.Binding {
 	bindings := []key.Binding{f.keyPrevTab, f.keyNextTab}
 	if f.activeIdx < f.numQuestions {
 		bindings = append(bindings, f.questions[f.activeIdx].ShortHelp()...)
+	}
+	// A question only lists esc while it keeps esc for a text field;
+	// otherwise esc cancels the batch.
+	if !slices.ContainsFunc(bindings, func(b key.Binding) bool { return b.Help().Key == cancelKey.Help().Key }) {
+		bindings = append(bindings, cancelKey)
 	}
 	return bindings
 }
@@ -451,7 +467,19 @@ func (f *QuestionForm) getQuestionText(idx int) string {
 func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	contentY := area.Min.Y
 
-	if f.showTabs {
+	chrome := f.tabChrome(area.Dy())
+	switch chrome {
+	case tabChromeCompact, tabChromeCompactTight:
+		f.drawCompactTabs(scr, area)
+		contentY = area.Min.Y + 1
+		if chrome == tabChromeCompact {
+			contentY++
+		}
+	case tabChromeNone:
+		f.compositor = nil
+	}
+
+	if chrome == tabChromeBordered {
 		const tabPadX = 1
 		tabHeight := 3
 
@@ -681,23 +709,93 @@ func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 
 		contentY = area.Min.Y + tabHeight + 1
-	} else {
-		f.compositor = nil
 	}
 
 	contentArea := image.Rect(area.Min.X, contentY, area.Max.X, area.Max.Y)
+	if contentArea.Dy() <= 0 || contentArea.Dx() <= 0 {
+		return nil
+	}
 
+	var cur *tea.Cursor
 	if f.isConfirmTab() {
-		return f.confirmComp.Draw(scr, contentArea)
+		cur = f.confirmComp.Draw(scr, contentArea)
+	} else if f.activeIdx < f.numQuestions {
+		cur = f.questions[f.activeIdx].Draw(scr, contentArea)
 	}
-	if f.activeIdx < f.numQuestions {
-		cur := f.questions[f.activeIdx].Draw(scr, contentArea)
-		if cur != nil {
-			cur.Y += contentY - area.Min.Y
+	if cur == nil {
+		return nil
+	}
+	// Question cursors are relative to the content area; the form's
+	// is relative to its own area, and only shown inside the content.
+	if cur.X < 0 || cur.X >= contentArea.Dx() || cur.Y < 0 || cur.Y >= contentArea.Dy() {
+		return nil
+	}
+	cur.Y += contentY - area.Min.Y
+	return cur
+}
+
+// tabChromeKind is how much tab bar a form draws above its content.
+type tabChromeKind int
+
+const (
+	// tabChromeNone draws no tab bar: a single question, or no room.
+	tabChromeNone tabChromeKind = iota
+	// tabChromeCompactTight draws the one-row label with no blank
+	// row below it.
+	tabChromeCompactTight
+	// tabChromeCompact draws the one-row label and a blank row.
+	tabChromeCompact
+	// tabChromeBordered draws the bordered tabs and a blank row.
+	tabChromeBordered
+)
+
+// formContentMinHeight is the content height a tabbed form keeps
+// before its tab bar may take any more rows.
+const formContentMinHeight = 3
+
+// tabChrome picks the tab bar that fits above the content at the given
+// height. Content keeps formContentMinHeight rows first; the bordered
+// tabs fold into a one-row label, then that label loses its blank row.
+// A tab border is never drawn in part.
+func (f *QuestionForm) tabChrome(height int) tabChromeKind {
+	switch {
+	case !f.showTabs || height < 2:
+		return tabChromeNone
+	case height >= 4+formContentMinHeight:
+		return tabChromeBordered
+	case height >= 2+formContentMinHeight:
+		return tabChromeCompact
+	default:
+		return tabChromeCompactTight
+	}
+}
+
+// drawCompactTabs draws the active tab as a one-row "label · n/m" line
+// followed by a rule, for forms too short for the bordered tabs.
+func (f *QuestionForm) drawCompactTabs(scr uv.Screen, area uv.Rectangle) {
+	f.compositor = nil
+	if len(f.labels) == 0 || area.Dx() <= 0 {
+		return
+	}
+	counter := fmt.Sprintf(" · %d/%d", f.activeIdx+1, len(f.labels))
+	label := f.labels[f.activeIdx]
+	labelBudget := max(1, area.Dx()-ansi.StringWidth(counter))
+	combined := ansi.Truncate(ansi.Truncate(label, labelBudget, "…")+counter, area.Dx(), "…")
+
+	textStyle := f.Styles.Tab.ActiveStyle
+	lineSide := f.Styles.Tab.InactiveBorder.Bottom
+	if !f.focused {
+		lineSide = f.Styles.Tab.InactiveBorderBlurred.Bottom
+	}
+	row := image.Rect(area.Min.X, area.Min.Y, area.Max.X, area.Min.Y+1)
+	uv.NewStyledString(textStyle.Styled(combined)).Draw(scr, row)
+	for lx := area.Min.X + ansi.StringWidth(combined) + 1; lx < area.Max.X; lx++ {
+		c := uv.NewCell(scr.WidthMethod(), lineSide.Content)
+		if c != nil {
+			c.Style = lineSide.Style
 		}
-		return cur
+		scr.SetCell(lx, area.Min.Y, c)
 	}
-	return nil
 }
 
 // HeightChanged reports whether any component's height changed.

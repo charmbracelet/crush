@@ -360,11 +360,7 @@ func (w *ClientWorkspace) AgentModel() AgentModel {
 	if err != nil {
 		return AgentModel{}
 	}
-	return AgentModel{
-		Agent:      info.MainAgent,
-		CatwalkCfg: info.Model,
-		ModelCfg:   info.ModelCfg,
-	}
+	return agentInfoModel(info)
 }
 
 func (w *ClientWorkspace) AgentIsReady() bool {
@@ -373,6 +369,23 @@ func (w *ClientWorkspace) AgentIsReady() bool {
 
 func (w *ClientWorkspace) AgentReadyErr() error {
 	info, err := w.client.GetAgentInfo(context.Background(), w.workspaceID())
+	return agentInfoReadyErr(info, err)
+}
+
+// AgentStatus answers AgentReadyErr, AgentIsBusy and AgentModel from a
+// single agent info request, so a caller that needs all three makes one
+// round trip instead of three.
+func (w *ClientWorkspace) AgentStatus() AgentStatus {
+	info, err := w.client.GetAgentInfo(context.Background(), w.workspaceID())
+	if err := agentInfoReadyErr(info, err); err != nil {
+		return AgentStatus{ReadyErr: err}
+	}
+	return AgentStatus{Busy: info.IsBusy, Model: agentInfoModel(info)}
+}
+
+// agentInfoReadyErr maps the result of an agent info request to the error
+// AgentReadyErr reports.
+func agentInfoReadyErr(info *proto.AgentInfo, err error) error {
 	if err != nil {
 		if errors.Is(err, client.ErrNotFound) {
 			// The server answered, it just does not know this workspace
@@ -391,8 +404,24 @@ func (w *ClientWorkspace) AgentReadyErr() error {
 	return nil
 }
 
+func agentInfoModel(info *proto.AgentInfo) AgentModel {
+	return AgentModel{
+		Agent:      info.MainAgent,
+		CatwalkCfg: info.Model,
+		ModelCfg:   info.ModelCfg,
+	}
+}
+
 func (w *ClientWorkspace) AgentQueuedPrompts(sessionID string) int {
 	count, err := w.client.GetAgentSessionQueuedPrompts(context.Background(), w.workspaceID(), sessionID)
+	if err != nil {
+		return 0
+	}
+	return count
+}
+
+func (w *ClientWorkspace) AgentRunningBackgroundJobs(sessionID string) int {
+	count, err := w.client.GetAgentSessionRunningJobs(context.Background(), w.workspaceID(), sessionID)
 	if err != nil {
 		return 0
 	}
@@ -749,7 +778,23 @@ func (w *ClientWorkspace) LSPGetStates() map[string]LSPClientInfo {
 	return result
 }
 
+// LSPGetDiagnosticCounts asks the server for the counts it keeps cached,
+// rather than fetching every diagnostic only to count them here.
 func (w *ClientWorkspace) LSPGetDiagnosticCounts(name string) lsp.DiagnosticCounts {
+	c, err := w.client.GetLSPDiagnosticCounts(context.Background(), w.workspaceID(), name)
+	if err == nil {
+		return lsp.DiagnosticCounts{
+			Error:       c.Error,
+			Warning:     c.Warning,
+			Information: c.Information,
+			Hint:        c.Hint,
+		}
+	}
+	if !errors.Is(err, client.ErrNotFound) {
+		return lsp.DiagnosticCounts{}
+	}
+	// A server predating the counts endpoint answers 404; count its full
+	// diagnostics instead.
 	diags, err := w.client.GetLSPDiagnostics(context.Background(), w.workspaceID(), name)
 	if err != nil {
 		return lsp.DiagnosticCounts{}
@@ -776,6 +821,10 @@ func (w *ClientWorkspace) LSPGetDiagnosticCounts(name string) lsp.DiagnosticCoun
 
 func (w *ClientWorkspace) Config() *config.Config {
 	return w.cached().Config
+}
+
+func (w *ClientWorkspace) ShouldOnboard() bool {
+	return w.cached().ShouldOnboard
 }
 
 func (w *ClientWorkspace) WorkingDir() string {
@@ -1865,6 +1914,7 @@ func protoToMessage(m proto.Message) message.Message {
 				Output: v.Output,
 				Failed: v.Failed,
 				Model:  v.Model,
+				Job:    v.Job,
 			})
 		}
 	}

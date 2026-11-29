@@ -936,3 +936,181 @@ func TestList_Restyle_KeepsHeights(t *testing.T) {
 	require.Equal(t, 2, items[19].renderHits)
 	require.Equal(t, 1, items[10].renderHits, "off-screen items keep their cached render")
 }
+
+// stableItem is a trackedItem that reports a stable height.
+type stableItem struct {
+	*trackedItem
+	lines int
+}
+
+func (s *stableItem) HeightStable() bool { return true }
+
+func (s *stableItem) Render(width int) string {
+	out := s.trackedItem.Render(width)
+	return out + strings.Repeat("\nx", max(0, s.lines-1))
+}
+
+// TestList_HeightStable_SkipsRenderForGeometry verifies a version bump on
+// an item with a stable height does not make TotalHeight render it, only
+// drawing does, and that a height which changed anyway is corrected once
+// the item is drawn.
+func TestList_HeightStable_SkipsRenderForGeometry(t *testing.T) {
+	t.Parallel()
+
+	items := make([]*stableItem, 0, 50)
+	listItems := make([]Item, 0, 50)
+	tracked := make([]*trackedItem, 0, 50)
+	for idx := range 50 {
+		item := &stableItem{trackedItem: newTrackedItem(strconv.Itoa(idx), "item "+strconv.Itoa(idx)), lines: 1}
+		items = append(items, item)
+		listItems = append(listItems, item)
+		tracked = append(tracked, item.trackedItem)
+	}
+	l := NewList(listItems...)
+	l.SetSize(40, 5)
+	require.Equal(t, 50, l.TotalHeight())
+	_ = l.Render()
+	before := totalRenderHits(tracked)
+
+	// Every item mutates, as filtering does when it sets new matches.
+	for _, item := range items {
+		item.Bump()
+	}
+	l.SetItems(listItems...)
+	require.Equal(t, 50, l.TotalHeight())
+	require.Equal(t, before, totalRenderHits(tracked), "geometry must not render")
+
+	_ = l.Render()
+	require.Equal(t, before+5, totalRenderHits(tracked), "only visible items re-render")
+
+	// A visible item whose height did change is corrected when drawn.
+	items[0].lines = 3
+	items[0].Bump()
+	l.SetItems(listItems...)
+	require.Equal(t, 50, l.TotalHeight())
+	_ = l.Render()
+	require.Equal(t, 52, l.TotalHeight())
+
+	// Width changes still re-render, since heights may differ there.
+	l.SetSize(30, 5)
+	before = totalRenderHits(tracked)
+	require.Equal(t, 52, l.TotalHeight())
+	require.Equal(t, before+50, totalRenderHits(tracked))
+}
+
+// linesItem renders n numbered lines under a name.
+type linesItem struct {
+	*Versioned
+	name string
+	n    int
+}
+
+func (i *linesItem) Render(int) string {
+	lines := make([]string, i.n)
+	for j := range lines {
+		lines[j] = i.name + strconv.Itoa(j)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func TestList_AnchorBelow_GrowingFirstItemKeepsRowsBelow(t *testing.T) {
+	t.Parallel()
+
+	top := &linesItem{Versioned: NewVersioned(), name: "a", n: 10}
+	below := &linesItem{Versioned: NewVersioned(), name: "b", n: 10}
+	l := NewList(top, below)
+	l.SetSize(20, 5)
+	l.offsetIdx, l.offsetLine = 0, 8
+	require.Equal(t, "a8\na9\nb0\nb1\nb2", l.Render())
+
+	// The partly scrolled-out first item grows at its end, as a running
+	// subagent does. The rows below it stay put.
+	top.n = 14
+	top.Bump()
+	require.Equal(t, "a12\na13\nb0\nb1\nb2", l.Render())
+
+	top.n = 11
+	top.Bump()
+	require.Equal(t, "a9\na10\nb0\nb1\nb2", l.Render())
+}
+
+func TestList_AnchorBelow_TopAlignedItemIsNotAnchored(t *testing.T) {
+	t.Parallel()
+
+	top := &linesItem{Versioned: NewVersioned(), name: "a", n: 2}
+	below := &linesItem{Versioned: NewVersioned(), name: "b", n: 10}
+	l := NewList(top, below)
+	l.SetSize(20, 4)
+	require.Equal(t, "a0\na1\nb0\nb1", l.Render())
+
+	top.n = 3
+	top.Bump()
+	require.Equal(t, "a0\na1\na2\nb0", l.Render())
+}
+
+func TestList_KeepScrollPosition_SkipsAnchoring(t *testing.T) {
+	t.Parallel()
+
+	top := &linesItem{Versioned: NewVersioned(), name: "a", n: 10}
+	below := &linesItem{Versioned: NewVersioned(), name: "b", n: 10}
+	l := NewList(top, below)
+	l.SetSize(20, 5)
+	l.offsetIdx, l.offsetLine = 0, 8
+	_ = l.Render()
+
+	l.KeepScrollPosition(func() {
+		top.n = 14
+		top.Bump()
+	})
+	require.Equal(t, "a8\na9\na10\na11\na12", l.Render())
+}
+
+func TestList_AnchorBelow_StreamingLastItemHoldsPosition(t *testing.T) {
+	t.Parallel()
+
+	head := &linesItem{Versioned: NewVersioned(), name: "h", n: 3}
+	stream := &linesItem{Versioned: NewVersioned(), name: "a", n: 20}
+	l := NewList(head, stream)
+	l.SetSize(20, 5)
+	l.offsetIdx, l.offsetLine = 1, 6
+	require.Equal(t, "a6\na7\na8\na9\na10", l.Render())
+
+	// A streaming reply grows at its end with nothing below it, so the
+	// lines being read stay put.
+	stream.n = 30
+	stream.Bump()
+	require.Equal(t, "a6\na7\na8\na9\na10", l.Render())
+}
+
+func TestList_AnchorBelow_ItemFillingViewportHoldsPosition(t *testing.T) {
+	t.Parallel()
+
+	top := &linesItem{Versioned: NewVersioned(), name: "a", n: 20}
+	below := &linesItem{Versioned: NewVersioned(), name: "b", n: 10}
+	l := NewList(top, below)
+	l.SetSize(20, 5)
+	l.offsetIdx, l.offsetLine = 0, 6
+	require.Equal(t, "a6\na7\na8\na9\na10", l.Render())
+
+	// Nothing below the item is on screen, so there is nothing to anchor.
+	top.n = 25
+	top.Bump()
+	require.Equal(t, "a6\na7\na8\na9\na10", l.Render())
+}
+
+func TestList_AnchorBelow_OnlyGapVisibleHoldsPosition(t *testing.T) {
+	t.Parallel()
+
+	top := &linesItem{Versioned: NewVersioned(), name: "a", n: 10}
+	below := &linesItem{Versioned: NewVersioned(), name: "b", n: 10}
+	l := NewList(top, below)
+	l.SetGap(1)
+	l.SetSize(20, 5)
+	l.offsetIdx, l.offsetLine = 0, 6
+	require.Equal(t, "a6\na7\na8\na9\n", l.Render())
+
+	// Only the gap shows under the item, so no rows below need anchoring.
+	top.n = 14
+	top.Bump()
+	require.Equal(t, "a6\na7\na8\na9\na10", l.Render())
+}

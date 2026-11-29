@@ -89,7 +89,7 @@ type SessionAgentCall struct {
 	// session Run returns ErrSessionIdle instead of starting one.
 	QueueOnly bool
 	Prompt    string
-	// Report is a subagent report this call delivers. It is written to
+	// Report is a subagent or job report this call delivers. It is written to
 	// the transcript only when delivered, so it lands where the model
 	// reads it. Prompt is still what the model reads for it.
 	Report *message.SubAgentReport
@@ -146,18 +146,23 @@ type SessionAgentCall struct {
 	// fantasy retries the stream transparently. Returning an error
 	// surfaces the original auth error without retry.
 	OnAuthRefresh func(ctx context.Context, err *fantasy.ProviderError) error
-	// channelMeta holds the attributes of the <channel> element a
-	// channel-originated turn was started with, parsed once at Run
-	// entry. It survives the auto-summarize continuation, whose Prompt
-	// is rewritten and no longer carries the element, so the reply
-	// target is not lost when a long channel turn is summarized.
-	channelMeta map[string]string
 	// Router, when non-nil, classifies the prompt and picks the model for
 	// this turn. Nil runs the turn on the large model.
 	Router ModelRouter
 	// routed carries an earlier routing decision so a summarize
 	// continuation resumes on the same model without re-classifying.
 	routed *RouteResult
+	// resumed marks a call re-queued after auto-compaction cut its turn
+	// short. Prompt stays the user's request; modelPrompt adds the note.
+	resumed bool
+}
+
+// modelPrompt is the prompt text the model and the transcript see.
+func (c SessionAgentCall) modelPrompt() string {
+	if !c.resumed {
+		return c.Prompt
+	}
+	return fmt.Sprintf("The previous session was interrupted because it got too long, the initial user request was: `%s`", c.Prompt)
 }
 
 // turnOptions returns the call options supplied by the caller for the
@@ -612,7 +617,7 @@ func (a *sessionAgent) settleDroppedCalls(drops []SessionAgentCall) {
 	for _, d := range drops {
 		if d.Report != nil {
 			if _, err := a.createUserMessage(ctx, d, ""); err != nil {
-				slog.Error("Failed to record a dropped subagent report", "session_id", d.SessionID, "error", err)
+				slog.Error("Failed to record a dropped report", "session_id", d.SessionID, "error", err)
 			}
 		}
 		if d.RunID == "" {
@@ -811,10 +816,6 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		call.Model = a.models().Large
 	}
 
-	if call.Channel != "" && call.channelMeta == nil {
-		call.channelMeta, _ = parseChannelMeta(call.Prompt)
-	}
-
 	// genCtx/cancel are the run context and its cancel func, created under
 	// the per-session dispatch mutex below so a concurrent Cancel can observe
 	// the activeRequests entry before the assistant message exists.
@@ -1010,12 +1011,11 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		return nil, fmt.Errorf("failed to get session messages: %w", err)
 	}
 	// Generate title from the first real (non-shell) user prompt in the
-	// background; Run must not wait on it. CancelAll drains it instead.
+	// background; Run must not wait on it. CancelAll stops it.
 	if !hasUserTextMessage(msgs) {
-		titleCtx := context.WithoutCancel(ctx)
-		a.titles.begin()
+		titleCtx, endTitle := a.titles.begin(ctx)
 		go func() {
-			defer a.titles.end()
+			defer endTitle()
 			a.generateTitle(titleCtx, call.SessionID, call.Prompt)
 		}()
 	}
@@ -1133,7 +1133,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		maxOutputTokens = &opts.MaxOutputTokens
 	}
 	result, err = agent.Stream(genCtx, fantasy.AgentStreamCall{
-		Prompt:           modelContext + message.PromptWithTextAttachments(call.Prompt, call.Attachments),
+		Prompt:           modelContext + message.PromptWithTextAttachments(call.modelPrompt(), call.Attachments),
 		Files:            files,
 		Messages:         history,
 		Headers:          sessionHeaders(call.SessionID),
@@ -1559,11 +1559,11 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			return nil, summarizeErr
 		case len(currentAssistant.ToolCalls()) > 0:
 			existing, _ := a.messageQueue.Get(call.SessionID)
-			call.Prompt = fmt.Sprintf("The previous session was interrupted because it got too long, the initial user request was: `%s`", call.Prompt)
+			call.resumed = true
 			// Resume on the same routed model instead of re-classifying
-			// the synthetic continuation prompt.
+			// the continuation prompt.
 			call.routed = routed
-			// The rewritten prompt is a new message, not the report.
+			// The continuation is a new message, not the report.
 			call.Report = nil
 			a.messageQueue.Set(call.SessionID, append(existing, call))
 			continued = true
@@ -1695,6 +1695,16 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		}
 		a.publishRunComplete(ctx, call, complete)
 	}
+	// The handoff nests the next turn inside this frame, and Go keeps a
+	// named result live while a function with defers is running. Drop this
+	// turn's step results, final message and attachments so a chain of
+	// queued turns or compaction continuations does not pin every earlier
+	// turn until the whole chain ends. Nothing reads them past this point:
+	// the deferred RunComplete is skipped, and the return value is
+	// replaced by the nested Run's.
+	result = nil
+	currentAssistant = nil
+	call.Attachments = nil
 	return a.Run(ctx, firstQueuedMessage)
 }
 
@@ -2222,7 +2232,7 @@ func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentC
 			Parts: []message.ContentPart{*call.Report},
 		})
 	}
-	parts := []message.ContentPart{message.TextContent{Text: call.Prompt, Hidden: call.HiddenUserMessage, Context: modelContext}}
+	parts := []message.ContentPart{message.TextContent{Text: call.modelPrompt(), Hidden: call.HiddenUserMessage, Context: modelContext}}
 	var attachmentParts []message.ContentPart
 	for _, attachment := range call.Attachments {
 		attachmentParts = append(attachmentParts, message.BinaryContent{Path: attachment.FilePath, MIMEType: attachment.MimeType, Data: attachment.Content})
@@ -2675,8 +2685,8 @@ func hasUserTextMessage(msgs []message.Message) bool {
 
 // GenerateTitle generates a session title based on the initial prompt.
 func (a *sessionAgent) GenerateTitle(ctx context.Context, sessionID string, userPrompt string) {
-	a.titles.begin()
-	defer a.titles.end()
+	ctx, endTitle := a.titles.begin(ctx)
+	defer endTitle()
 	a.generateTitle(ctx, sessionID, userPrompt)
 }
 
@@ -3083,14 +3093,16 @@ func (a *sessionAgent) CancelAll() {
 		for key := range a.acceptedRuns.Seq2() {
 			a.Cancel(key)
 		}
+		// Cancelled runs unwind in milliseconds; poll finely so quit is quick.
 		for a.IsBusy() {
 			if time.Now().After(deadline) {
 				slog.Warn("Gave up waiting for agent runs to cancel; their final state may not be recorded")
 				break
 			}
-			time.Sleep(200 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond)
 		}
 	}
+	a.titles.shutdown() // Don't wait on the model; stopped titles save a fallback.
 	if !a.titles.wait(time.Until(deadline)) {
 		slog.Warn("Gave up waiting for session title generation to finish")
 	}

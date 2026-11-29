@@ -69,6 +69,10 @@ type App struct {
 	FileTracker filetracker.Service
 	Pinentry    *pinentry.Service
 
+	// SessionRoots resolves subagent sessions to the top-level session
+	// they serve, remembering each answer.
+	SessionRoots *session.Roots
+
 	AgentCoordinator agent.Coordinator
 
 	LSPManager *lsp.Manager
@@ -119,8 +123,11 @@ type App struct {
 // New initializes a new application instance. skillsMgr carries the
 // per-workspace skill discovery results computed by the caller; the
 // caller is responsible for constructing it (typically via
-// skills.NewManager + skills.DiscoverFromConfig).
-func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager) (*App, error) {
+// skills.NewManager + skills.DiscoverFromConfig). The app takes over the
+// caller's pooled database reference, which App.Shutdown releases. The
+// coder agent is not built here: only the caller knows whether the app is
+// interactive, so it calls InitCoderAgent or InitCoderAgentNonInteractive.
+func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager) *App {
 	q := db.New(conn)
 	sessions := session.NewService(q, conn)
 	messages := message.NewService(q)
@@ -154,6 +161,8 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		Pinentry:    pinentry.DefaultService(),
 		LSPManager:  lsp.NewManager(store),
 		Skills:      skillsMgr,
+
+		SessionRoots: new(session.Roots),
 
 		globalCtx:  ctx,
 		hookRunner: hookRunner,
@@ -269,42 +278,25 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	// build a client with, so the agent starts once the sign-in lands.
 	if !cfg.IsConfigured() || !cfg.HasUsableSelection() {
 		slog.Warn("No agent configuration found")
-		return app, nil
+		return app
 	}
-	if err := app.InitCoderAgent(ctx); err != nil {
-		// A failed app is never shut down, so release its MCP reference.
-		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = mcp.Close(closeCtx)
-		cancel()
-		return nil, fmt.Errorf("failed to initialize coder agent: %w", err)
-	}
-	go app.refreshDiscoveredModels(ctx, app.AgentCoordinator)
 
 	// Set up callback for LSP state updates.
-	app.LSPManager.SetCallback(func(name string, client *lsp.Client) {
-		if client == nil {
-			updateLSPState(name, lsp.StateUnstarted, nil, nil, 0)
-			return
-		}
-		client.SetDiagnosticsCallback(updateLSPDiagnostics)
-		updateLSPState(name, client.GetServerState(), nil, client, 0)
-	})
+	app.LSPManager.SetCallback(handleLSPClientUpdate)
 
 	// TrackConfigured must run after SetCallback so the callback is already
 	// installed when configured-but-not-yet-started LSPs are announced.
 	go app.LSPManager.TrackConfigured(ctx)
 
-	return app, nil
+	return app
 }
 
-// refreshDiscoveredModels updates custom provider models that startup took
-// from the discovery cache. The coordinator is passed in rather than read
-// from app so this goroutine never races a later InitCoderAgent.
-func (app *App) refreshDiscoveredModels(ctx context.Context, coordinator agent.Coordinator) {
-	defer log.RecoverPanic("app.refreshDiscoveredModels", nil)
-	reloaded, err := app.config.RefreshDiscoveredModels(ctx)
+// refreshCatalogs updates cached catalogs; taking coordinator avoids racing InitCoderAgent.
+func (app *App) refreshCatalogs(ctx context.Context, coordinator agent.Coordinator) {
+	defer log.RecoverPanic("app.refreshCatalogs", nil)
+	reloaded, err := app.config.RefreshCatalogs(ctx)
 	if err != nil {
-		slog.Warn("Failed to apply refreshed provider models", "error", err)
+		slog.Warn("Failed to apply refreshed provider catalogs", "error", err)
 	}
 	if !reloaded {
 		return
@@ -378,9 +370,9 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 	// let it fail instead.
 	sshaskpass.DisableIntegration()
 
-	// Re-initialize the coder agent without interactive-only tools.
+	// Initialize the coder agent without interactive-only tools.
 	if err := app.InitCoderAgentNonInteractive(ctx); err != nil {
-		return fmt.Errorf("failed to reinitialize agent for non-interactive mode: %w", err)
+		return fmt.Errorf("failed to initialize agent for non-interactive mode: %w", err)
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -972,6 +964,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 		Interactive:  interactive,
 		ShellOwner:   app,
 		Ledger:       app.Ledger,
+		SessionRoots: app.SessionRoots,
 	})
 	if err != nil {
 		slog.Error("Failed to create coder agent", "err", err)
@@ -979,6 +972,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 	}
 	app.AgentCoordinator = coord
 	app.agentInteractive = interactive
+	go app.refreshCatalogs(app.globalCtx, coord)
 	return nil
 }
 
@@ -993,6 +987,17 @@ func (app *App) Agent() agent.Coordinator {
 	app.agentInitMu.Lock()
 	defer app.agentInitMu.Unlock()
 	return app.AgentCoordinator
+}
+
+// RunningBackgroundJobs reports how many background shells the agent has
+// running for the session tree sessionID belongs to, or 0 when that tree
+// cannot be resolved.
+func (app *App) RunningBackgroundJobs(ctx context.Context, sessionID string) int {
+	root, err := app.SessionRoots.Resolve(ctx, app.Sessions, sessionID)
+	if err != nil || root == "" {
+		return 0
+	}
+	return shell.GetBackgroundShellManager().Running(shell.JobScope{Owner: app, Session: root})
 }
 
 // Subscribe sends events to the TUI as tea.Msgs.

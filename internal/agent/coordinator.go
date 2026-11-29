@@ -171,6 +171,7 @@ type coordinator struct {
 	interactive  bool
 	shellOwner   any
 	ledger       ledger.Service
+	roots        *session.Roots
 
 	// agentMu guards mainAgent and mainAgentName: SetMainAgent runs on
 	// HTTP handler goroutines while runs, cancels, and probes read the
@@ -263,6 +264,10 @@ type CoordinatorOptions struct {
 	// Ledger persists session memory. Nil disables observation and leaves
 	// compaction summarizing with a model, which is the default.
 	Ledger ledger.Service
+	// SessionRoots resolves subagent sessions to their top-level session,
+	// so a subagent's background jobs belong to the session it serves.
+	// Nil gives the coordinator its own.
+	SessionRoots *session.Roots
 }
 
 func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, error) {
@@ -299,6 +304,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		interactive:     opts.Interactive,
 		hookRunner:      opts.HookRunner,
 		shellOwner:      opts.ShellOwner,
+		roots:           cmp.Or(opts.SessionRoots, new(session.Roots)),
 		dispatched:      csync.NewMap[string, *dispatchedAgent](),
 		backgroundAfter: subAgentBackgroundAfter,
 		ledger:          opts.Ledger,
@@ -315,7 +321,10 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 	}
 	c.promptTexts = promptTexts
 
-	coderPrompt, err := c.newPrompt("coder", c.skillOverrideOptions()...)
+	coderPrompt, err := c.newPrompt("coder", append(
+		c.skillOverrideOptions(),
+		prompt.WithToolNames(c.effectiveToolNames(agentCfg, false)),
+	)...)
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +418,7 @@ func (c *coordinator) RunAccepted(ctx context.Context, accept *AcceptedRun, sess
 // Accepted so sessionAgent.Run can consume the accept reservation under
 // dispatchMu; when nil (the in-process/local path) no accept tracking
 // applies.
-// runReport delivers a subagent report: it folds into a turn in progress, or
+// runReport delivers a subagent or job report: it folds into a turn in progress, or
 // starts one.
 func (c *coordinator) runReport(ctx context.Context, sessionID string, report message.SubAgentReport) (*fantasy.AgentResult, error) {
 	return c.run(ctx, nil, &report, sessionID, report.PromptText())
@@ -1111,10 +1120,14 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 // reports back: a TUI can receive a subagent's report as a later turn, a
 // headless run exits before one could arrive, so delegation blocks there and
 // detaches here. Subagents get neither, since they can neither fan out nor
-// ask questions.
+// ask questions. LSP tools exist only while LSP is configured or automatic.
 func (c *coordinator) effectiveToolNames(agentCfg config.Agent, isSubAgent bool) []string {
 	return slices.DeleteFunc(slices.Clone(agentCfg.AllowedTools), func(name string) bool {
 		switch name {
+		case tools.DiagnosticsToolName, tools.ReferencesToolName, tools.LSPRestartToolName,
+			tools.SymbolsToolName, tools.DefinitionToolName, tools.CallHierarchyToolName,
+			tools.RenameToolName, tools.ReplaceSymbolToolName:
+			return !c.lspEnabled()
 		case tools.QuestionToolName, tools.TerminalToolName:
 			return isSubAgent || !c.interactive
 		case AgentToolName:
@@ -1124,6 +1137,12 @@ func (c *coordinator) effectiveToolNames(agentCfg config.Agent, isSubAgent bool)
 		}
 		return false
 	})
+}
+
+// lspEnabled reports whether LSPs are configured or auto_lsp is on (nil or true).
+func (c *coordinator) lspEnabled() bool {
+	cfg := c.cfg.Config()
+	return len(cfg.LSP) > 0 || cfg.Options.AutoLSP == nil || *cfg.Options.AutoLSP
 }
 
 // buildTools builds an agent's tools. parentModel reports the model the
@@ -1174,13 +1193,18 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 
 	logFile := filepath.Join(c.cfg.Config().Options.DataDirectory, "logs", "crush.log")
 
+	jobs := tools.NewBackgroundJobs(c.shellOwner, c.sessions, c.roots)
+	if c.interactive && !isSubAgent {
+		jobs = jobs.WithReports(c.reportJob)
+	}
 	allTools = append(
 		allTools,
-		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, modelID, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, c.shellOwner, c.toolProgress),
+		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, modelID, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, jobs, c.toolProgress),
 		tools.NewCrushInfoTool(c.cfg, c.lspManager, c.allSkills, c.activeSkills, c.skillTracker),
 		tools.NewCrushLogsTool(logFile),
-		tools.NewJobOutputTool(c.cfg.Config().Options.DataDirectory, c.toolProgress),
-		tools.NewJobKillTool(),
+		tools.NewJobOutputTool(c.cfg.Config().Options.DataDirectory, jobs, c.toolProgress),
+		tools.NewJobKillTool(jobs),
+		tools.NewJobListTool(jobs),
 		tools.NewDownloadTool(c.permissions, c.cfg.WorkingDir(), nil),
 		tools.NewEditTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
 		tools.NewMultiEditTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
@@ -1210,20 +1234,17 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		allTools = append(allTools, tools.NewTerminalTool(c.permissions, c.terminal, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Permissions))
 	}
 
-	// Add LSP tools if user has configured LSPs or auto_lsp is enabled (nil or true).
-	if len(c.cfg.Config().LSP) > 0 || c.cfg.Config().Options.AutoLSP == nil || *c.cfg.Config().Options.AutoLSP {
-		allTools = append(
-			allTools,
-			tools.NewDiagnosticsTool(c.lspManager),
-			tools.NewReferencesTool(c.lspManager),
-			tools.NewLSPRestartTool(c.lspManager),
-			tools.NewSymbolsTool(c.lspManager),
-			tools.NewDefinitionTool(c.lspManager),
-			tools.NewCallHierarchyTool(c.lspManager),
-			tools.NewRenameTool(c.lspManager, c.permissions, c.history, c.filetracker),
-			tools.NewReplaceSymbolTool(c.lspManager, c.permissions, c.history, c.filetracker),
-		)
-	}
+	allTools = append(
+		allTools,
+		tools.NewDiagnosticsTool(c.lspManager),
+		tools.NewReferencesTool(c.lspManager),
+		tools.NewLSPRestartTool(c.lspManager),
+		tools.NewSymbolsTool(c.lspManager),
+		tools.NewDefinitionTool(c.lspManager),
+		tools.NewCallHierarchyTool(c.lspManager),
+		tools.NewRenameTool(c.lspManager, c.permissions, c.history, c.filetracker),
+		tools.NewReplaceSymbolTool(c.lspManager, c.permissions, c.history, c.filetracker),
+	)
 
 	if len(c.cfg.Config().MCP) > 0 {
 		allTools = append(

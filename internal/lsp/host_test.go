@@ -51,6 +51,9 @@ func TestMain(m *testing.M) {
 		os.Exit(lsphost.Main(context.Background(), os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	case filepath.Base(os.Args[0]) == fakeServerName:
 		os.Exit(runFakeServer())
+	case os.Getenv(fakeServerEnv) == "1":
+		runDiagnosticsFakeServer()
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }
@@ -455,6 +458,7 @@ func newTestManager(t *testing.T, workDir string, servers map[string]*powernapco
 	m := &Manager{
 		clients:              csync.NewMap[string, *Client](),
 		unavailable:          csync.NewMap[string, time.Time](),
+		startFailures:        csync.NewMap[string, *atomic.Int32](),
 		cfg:                  config.NewTestStoreIn(workDir, &config.Config{Options: &config.Options{}}),
 		manager:              catalog,
 		defaults:             maps.Clone(catalog.GetServers()),

@@ -90,6 +90,15 @@ func (l *List) SetSize(width, height int) {
 	l.height = height
 }
 
+// KeepScrollPosition runs fn, an in-place change the user made such as
+// expanding an item, without anchoring the rows below the first item.
+func (l *List) KeepScrollPosition(fn func()) {
+	idx, line := l.offsetIdx, l.offsetLine
+	fn()
+	l.itemHeight(idx)
+	l.offsetIdx, l.offsetLine = idx, line
+}
+
 // SetGap sets the gap between items.
 func (l *List) SetGap(gap int) {
 	l.gap = gap
@@ -268,9 +277,30 @@ func (l *List) itemHeight(idx int) int {
 		return 0
 	}
 	if entry == nil {
+		if h, ok := l.stableHeight(idx); ok {
+			return h
+		}
 		entry = l.render(idx, item)
 	}
 	return entry.height
+}
+
+// stableHeight returns the cached height of the item at idx when only its
+// version is out of date and the item reports that version bumps keep its
+// height (see [HeightStable]). The entry keeps its old version, so the
+// item still re-renders when drawn, and that render corrects the height
+// should it have changed after all.
+func (l *List) stableHeight(idx int) (int, bool) {
+	rawItem := l.items[idx]
+	hs, ok := rawItem.(HeightStable)
+	if !ok || !hs.HeightStable() {
+		return 0, false
+	}
+	entry := l.cache[rawItem]
+	if entry == nil || entry.width != l.width {
+		return 0, false
+	}
+	return entry.height, true
 }
 
 // drawEntry returns a current, drawable entry for the given index,
@@ -325,11 +355,23 @@ func (l *List) render(idx int, item Item) *listCacheEntry {
 	}
 	if entry.height != len(lines) {
 		l.totalHeightValid = false
+		// A partly scrolled-out first item grows into the offset, so the
+		// rows below it stay where the user is reading.
+		if idx == l.offsetIdx && l.offsetLine > 0 && l.rowsBelowVisible(entry.height) {
+			l.offsetLine = max(0, l.offsetLine+len(lines)-entry.height)
+		}
 	}
 	// The version is read after Render so a bump Render itself causes is
 	// not mistaken for a later mutation.
 	*entry = listCacheEntry{width: l.width, version: rawItem.Version(), height: len(lines), lines: lines}
 	return entry
+}
+
+// rowsBelowVisible reports whether a later item shows under a first item
+// that was firstHeight lines tall.
+func (l *List) rowsBelowVisible(firstHeight int) bool {
+	return firstHeight > 0 && l.offsetIdx < len(l.items)-1 &&
+		firstHeight-l.offsetLine+max(l.gap, 0) < l.height
 }
 
 // invalidateAll drops every cache entry. Called on width changes.
@@ -553,6 +595,7 @@ func (l *List) Render() string {
 // renderWindow collects at most budget lines starting at the scroll offset.
 func (l *List) renderWindow(budget int) []string {
 	lines := make([]string, 0, budget)
+	l.drawEntry(l.offsetIdx) // May anchor offsetLine, so draw before reading it.
 	currentIdx := l.offsetIdx
 	currentOffset := l.offsetLine
 

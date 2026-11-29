@@ -523,6 +523,7 @@ type Options struct {
 	DataDirectory             string       `json:"data_directory,omitempty" jsonschema:"description=Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.,default=.crush,example=.crush"`
 	DisabledTools             []string     `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=bash,example=sourcegraph"`
 	DisableProviderAutoUpdate bool         `json:"disable_provider_auto_update,omitempty" jsonschema:"description=Disable providers auto-update,default=false"`
+	DisableSubagents          bool         `json:"disable_subagents,omitempty" jsonschema:"description=Prevent agents from starting subagents. Removes the agent\\, agent_dispatch\\, agent_send\\, agent_status\\, agent_stop\\, and agentic_fetch tools,default=false"`
 	DisableDefaultProviders   bool         `json:"disable_default_providers,omitempty" jsonschema:"description=Ignore all default/embedded providers. When enabled\\, providers must be fully specified in the config file with base_url\\, models\\, and api_key - no merging with defaults occurs,default=false"`
 	Attribution               *Attribution `json:"attribution,omitempty" jsonschema:"description=Attribution settings for generated content"`
 	DisableMetrics            bool         `json:"disable_metrics,omitempty" jsonschema:"description=Disable sending metrics,default=false"`
@@ -532,7 +533,7 @@ type Options struct {
 	Notifications             string       `json:"notifications,omitempty" jsonschema:"description=Notification style to use. Options: auto (default)\\, native\\, osc\\, bell\\, disabled. Auto selects based on environment: native for local sessions\\, osc for SSH (with automatic OSC 99/777 detection).,enum=auto,enum=native,enum=osc,enum=bell,enum=disabled,default=auto"`
 	DisabledSkills            []string     `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=crush-config"`
 	RequestTimeout            *int         `json:"request_timeout,omitempty" jsonschema:"description=Timeout in seconds for each LLM API request. Streaming responses are aborted only after this much inactivity between tokens\\, so slow but active streams are never killed; the wait for the first token gets at least five minutes for prompt prefill. 0 disables it\\, negative values are invalid.,default=60,example=120,example=300,example=0"`
-	MaxBackgroundJobs         *int         `json:"max_background_jobs,omitempty" jsonschema:"description=How many background shell jobs may run at once. Jobs that have finished never count against it. 0 or negative restores the default.,default=50,example=10,example=200"`
+	MaxBackgroundJobs         *int         `json:"max_background_jobs,omitempty" jsonschema:"description=How many background shell jobs may run at once in each session. Jobs that have finished never count against it. Across all sessions at most 500 run at once\\, or this many if it is higher. 0 or negative restores the default.,default=50,example=10,example=200"`
 	// PinentryIntegrated renders GPG passphrase/PIN prompts as a native
 	// Crush dialog (loopback pinentry) instead of handing the terminal
 	// over to an external pinentry program. No GPG or git configuration
@@ -579,7 +580,7 @@ type ExperimentalOptions struct {
 }
 
 // DefaultMaxBackgroundJobs is how many background shell jobs may run at once
-// when the user has not set max_background_jobs.
+// in each session when the user has not set max_background_jobs.
 const DefaultMaxBackgroundJobs = 50
 
 // GetMaxBackgroundJobs returns the running-job ceiling, always positive.
@@ -1369,6 +1370,7 @@ func allToolNames() []string {
 		"crush_logs",
 		"job_output",
 		"job_kill",
+		"job_list",
 		"terminal",
 		"download",
 		"edit",
@@ -1395,6 +1397,9 @@ func allToolNames() []string {
 		"read_mcp_resource",
 	}
 }
+
+// subagentToolNames are the tools that start or manage subagents.
+var subagentToolNames = []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "agentic_fetch"}
 
 func resolveAllowedTools(allTools []string, disabledTools []string) []string {
 	if disabledTools == nil {
@@ -1454,9 +1459,13 @@ func filterSlice(data []string, mask []string, include bool) []string {
 }
 
 func (c *Config) SetupAgents() {
+	disabled := c.Options.DisabledTools
+	if c.Options.DisableSubagents {
+		disabled = append(slices.Clone(disabled), subagentToolNames...)
+	}
 	// Custom tools join the coder's list only: the task and plan agents
 	// filter to fixed read-only sets, so they never see them.
-	allowedTools := resolveAllowedTools(append(allToolNames(), c.enabledCustomToolNames()...), c.Options.DisabledTools)
+	allowedTools := resolveAllowedTools(append(allToolNames(), c.enabledCustomToolNames()...), disabled)
 
 	agents := map[string]Agent{
 		AgentCoder: {

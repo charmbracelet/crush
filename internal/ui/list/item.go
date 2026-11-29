@@ -51,7 +51,11 @@ func (vc *Versioned) Version() uint64 {
 // affect the rendered output must call Bump exactly once per
 // observable state change. Bumping more than once per change is
 // harmless other than a single extra cache miss.
+// Bump on a nil *Versioned is a no-op.
 func (vc *Versioned) Bump() {
+	if vc == nil {
+		return
+	}
 	vc.v++
 }
 
@@ -76,6 +80,18 @@ type Highlightable interface {
 	SetHighlight(startLine, startCol, endLine, endCol int)
 	// Highlight returns the current highlight positions within the item.
 	Highlight() (startLine, startCol, endLine, endCol int)
+}
+
+// HeightStable is implemented by items whose line count at a given width
+// does not change when their version does, such as picker rows whose match
+// or focus changes only restyle them. The list then reuses the last cached
+// height for scroll geometry instead of rendering the item again, and
+// renders it only when it is drawn. A height that does change anyway is
+// picked up on that draw.
+type HeightStable interface {
+	// HeightStable reports whether the item's height is stable across
+	// version bumps.
+	HeightStable() bool
 }
 
 // MouseClickable represents an item that can handle mouse click events.

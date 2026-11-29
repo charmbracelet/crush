@@ -438,7 +438,16 @@ func setupWorkspace(cmd *cobra.Command) (workspace.Workspace, func(), error) {
 	if clientServer {
 		return setupClientServerWorkspace(cmd)
 	}
-	return setupLocalWorkspace(cmd, store)
+	ws, cleanup, err := setupLocalWorkspace(cmd, store)
+	if err != nil {
+		return nil, nil, err
+	}
+	if ws.Config().IsConfigured() {
+		if err := ws.InitCoderAgent(cmd.Context()); err != nil {
+			slog.Error("Failed to initialize coder agent", "error", err)
+		}
+	}
+	return ws, cleanup, nil
 }
 
 // sysadminModeWarning is printed to stderr whenever -yy puts a session in
@@ -467,13 +476,18 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 	cwd := store.WorkingDir()
 
 	cfg := store.Config()
-	store.Overrides().EnabledChannels = channels
-	store.Overrides().Prompts = prompts
+	store.UpdateOverrides(func(o *config.RuntimeOverrides) {
+		o.EnabledChannels = channels
+		o.Prompts = prompts
+		switch {
+		case yoloCount > 1:
+			o.PermissionMode = permission.PermissionModeSysadmin
+		case yoloCount == 1:
+			o.PermissionMode = permission.PermissionModeYolo
+		}
+	})
 	if yoloCount > 1 {
-		store.Overrides().PermissionMode = permission.PermissionModeSysadmin
 		fmt.Fprintln(os.Stderr, sysadminModeWarning)
-	} else if yoloCount == 1 {
-		store.Overrides().PermissionMode = permission.PermissionModeYolo
 	}
 
 	if err := os.MkdirAll(cfg.Options.DataDirectory, 0o700); err != nil {
@@ -512,12 +526,7 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 		skills.WithWorkingDir(discoveryCfg.WorkingDir),
 	)
 
-	appInstance, err := app.New(ctx, conn, store, skillsMgr)
-	if err != nil {
-		_ = conn.Close()
-		slog.Error("Failed to create app instance", "error", err)
-		return nil, nil, err
-	}
+	appInstance := app.New(ctx, conn, store, skillsMgr)
 
 	if shouldEnableMetrics(cfg) {
 		event.Init()

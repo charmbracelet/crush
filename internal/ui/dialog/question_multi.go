@@ -7,7 +7,6 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -39,7 +38,7 @@ func NewMultiChoice(sty *styles.Styles, req question.Question) *MultiChoice {
 
 // HandleKey processes key events. Returns true when the user has
 // submitted or dismissed the question.
-func (d *MultiChoice) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
+func (d *MultiChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd) {
 	// Note editor takes priority when active.
 	if d.activeNoteKey != "" && d.noteEditor.Focused() {
 		cmd, handled := d.handleNoteKey(msg, d.keyClose, func() {
@@ -49,7 +48,7 @@ func (d *MultiChoice) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 			d.closeNote(d.noteKey())
 		})
 		if handled {
-			return false, cmd
+			return false, true, cmd
 		}
 	}
 
@@ -61,7 +60,7 @@ func (d *MultiChoice) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 			if !d.selected[idx] {
 				delete(d.selected, idx)
 			}
-			return false, nil
+			return false, true, nil
 		}
 	}
 
@@ -76,44 +75,38 @@ func (d *MultiChoice) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		}
 		return false, nil
 	}); handled {
-		return done, cmd
+		return done, true, cmd
 	}
 
 	switch {
-	case key.Matches(msg, d.keyClose):
-		d.answer(question.Answer{QuestionID: d.Request.ID})
-		return true, nil
 	case key.Matches(msg, d.keyDone):
 		if d.isFillIn() && !d.fillIn.Focused() {
 			d.fillIn.Focus()
-			return false, d.fillIn.Focus()
+			return false, true, d.fillIn.Focus()
 		}
 		d.answer(d.respond())
-		return true, nil
+		return true, true, nil
 	case key.Matches(msg, d.keyToggle):
 		// In hover mode, toggle the item under the mouse.
 		d.adoptHover()
 		if d.isFillIn() {
 			if !d.fillIn.Focused() {
 				d.fillIn.Focus()
-				return false, d.fillIn.Focus()
+				return false, true, d.fillIn.Focus()
 			}
-			var cmd tea.Cmd
 			d.fillIn, cmd = d.fillIn.Update(msg)
-			return false, cmd
+			return false, true, cmd
 		}
 		d.selected[d.cursorIdx] = !d.selected[d.cursorIdx]
 		if !d.selected[d.cursorIdx] {
 			delete(d.selected, d.cursorIdx)
 		}
+		return false, true, nil
 	case key.Matches(msg, d.keyNote) && !d.fillIn.Focused():
 		d.adoptHover()
-		return false, d.openNote(d.noteKey())
+		return false, true, d.openNote(d.noteKey())
 	}
-	if d.handleNavKey(msg) {
-		return false, nil
-	}
-	return false, nil
+	return false, d.handleNavKey(msg), nil
 }
 
 func (d *MultiChoice) answer(resp question.Answer) {
@@ -150,15 +143,15 @@ func (d *MultiChoice) respond() question.Answer {
 // ShortHelp returns key bindings for the status bar.
 func (d *MultiChoice) ShortHelp() []key.Binding {
 	if d.activeNoteKey != "" && d.noteEditor.Focused() {
-		return []key.Binding{d.keyClose, key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "save note"))}
+		return []key.Binding{backKey, key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "save note"))}
 	}
 	if d.isFillIn() && d.fillIn.Focused() {
-		return []key.Binding{d.navUp, d.keyDone, d.keyClose}
+		return []key.Binding{d.navUp, d.keyDone, backKey}
 	}
-	return []key.Binding{d.keyUp, d.keyDown, d.keyToggle, numKeyBinding(len(d.Request.Choices)), d.keyNote, d.keyDone, d.keyClose}
+	return []key.Binding{d.keyUp, d.keyDown, d.keyToggle, numKeyBinding(len(d.Request.Choices)), d.keyNote, d.keyDone}
 }
 
-func (d *MultiChoice) Height(width int) int { return d.height(width) }
+func (d *MultiChoice) Height(width int) int { return d.height(width, d.renderItem) }
 func (d *MultiChoice) HeightChanged() bool  { return d.heightChanged() }
 func (d *MultiChoice) SetFocused(f bool)    { d.setFocused(f) }
 func (d *MultiChoice) SetHover(x, y int)    { d.setHover(x, y) }
@@ -211,21 +204,20 @@ func (d *MultiChoice) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		fillPrefix = d.Styles.Editor.QuestionSelected.Render("> ")
 	}
 
-	unselectedHeader := d.Styles.Editor.QuestionUnselected
-	selectedStyle := d.Styles.Editor.QuestionSelected
+	return d.drawContent(scr, area, fillPrefix, d.renderItem)
+}
 
-	return d.drawContent(scr, area, fillPrefix, func(i int, ch question.Choice, active bool, innerWidth int) string {
-		style := unselectedHeader
-		if active {
-			style = selectedStyle
-		}
-		check := d.Styles.Editor.QuestionCheckOff.Render() + " "
-		if d.selected[i] {
-			check = d.Styles.Editor.QuestionCheckOn.Render() + " "
-		}
-		checkWidth := lipgloss.Width(check)
-		barWidth := 2 // "┃ " or "  ", applied by buildLines
-		labelIndent := strings.Repeat(" ", checkWidth)
-		return check + style.Render(wrapIndent(ch.Label, innerWidth-barWidth-checkWidth, labelIndent))
-	})
+// renderItem renders a choice's checkbox and label for both drawing
+// and height measurement, so the two always agree on how labels wrap.
+func (d *MultiChoice) renderItem(i int, ch question.Choice, active bool, innerWidth int) string {
+	style := d.Styles.Editor.QuestionUnselected
+	if active {
+		style = d.Styles.Editor.QuestionSelected
+	}
+	check := d.Styles.Editor.QuestionCheckOff.Render() + " "
+	if d.selected[i] {
+		check = d.Styles.Editor.QuestionCheckOn.Render() + " "
+	}
+	barWidth := 2 // "┃ " or "  ", applied by buildLines
+	return strings.Join(wrapHanging(ch.Label, innerWidth-barWidth, check, style), "\n")
 }

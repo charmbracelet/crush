@@ -291,3 +291,38 @@ func TestBashToolMessageItem_CompactCommandIsOneLine(t *testing.T) {
 	out = renderTool(t, ctx, "bash", map[string]any{"command": cmd}, nil, true, false)
 	require.Contains(t, out, "\n", "a top-level call still shows the command as written")
 }
+
+// A job header narrower than its label is cut to the width with an
+// ellipsis instead of spilling past the edge.
+func TestJobHeaderTruncatesToWidth(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	for _, width := range []int{10, 18, 24} {
+		for _, desc := range []string{"", "run the development server"} {
+			out := ansi.Strip(jobHeader(&sty, ToolStatusSuccess, "Output", "12345", desc, width))
+			require.LessOrEqualf(t, ansi.StringWidth(out), width, "width %d: %q", width, out)
+		}
+	}
+	require.Contains(t, ansi.Strip(jobHeader(&sty, ToolStatusSuccess, "Output", "12345", "", 18)), "…")
+}
+
+// A pending or running bash call fits a narrow chat column.
+func TestBashInFlightFitsNarrowWidth(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	calls := []message.ToolCall{
+		{ID: "p", Name: "bash", Input: `{"command":"ls"`},
+		{ID: "r", Name: "bash", Input: `{"command":"go test ./internal/ui/..."}`, Finished: true},
+		{ID: "j", Name: "job_output", Input: `{"shell_id":"12345"}`, Finished: true},
+	}
+	for _, tc := range calls {
+		for _, width := range []int{20, 24} {
+			item := NewToolMessageItem(&sty, "m", tc, nil, false, "/tmp")
+			for _, ln := range strings.Split(ansi.Strip(item.Render(width)), "\n") {
+				require.LessOrEqualf(t, ansi.StringWidth(ln), width, "%s at %d: %q", tc.Name, width, ln)
+			}
+		}
+	}
+}

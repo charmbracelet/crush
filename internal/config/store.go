@@ -128,6 +128,7 @@ type ConfigStore struct {
 	workspacePath      string   // .crush/crush.json
 	loadedPaths        []string // config files that were successfully loaded
 	knownProviders     []catwalk.Provider
+	providerGens       providerGens // The catalog versions knownProviders came from.
 	overrides          RuntimeOverrides
 	trackedConfigPaths []string                // unique, normalized config file paths
 	snapshots          map[string]fileSnapshot // path -> snapshot at last capture
@@ -223,6 +224,32 @@ func (s *ConfigStore) KnownProviders() []catwalk.Provider {
 	return s.knownProviders
 }
 
+// ShouldOnboard reports whether the interactive onboarding flow should be
+// shown. It stays true for a fresh install even when environment
+// credentials already make a default provider usable. Project and
+// workspace config files do not count: onboarding state lives in the
+// system, global user, and global data configs, so a repository-local
+// config (LSPs, MCPs, etc.) alone must not suppress onboarding.
+func (s *ConfigStore) ShouldOnboard() bool {
+	s.writeMu.RLock()
+	defer s.writeMu.RUnlock()
+	if !s.config.IsConfigured() {
+		return true
+	}
+	userScoped := []string{
+		systemConfigPath,
+		GlobalConfig(),
+		shellConfigSibling(GlobalConfig()),
+		GlobalConfigData(),
+	}
+	for _, loaded := range s.loadedPaths {
+		if slices.Contains(userScoped, filepath.Clean(loaded)) {
+			return false
+		}
+	}
+	return true
+}
+
 // RefetchHyperProvider re-fetches the Hyper provider catalog from the
 // remote API and updates the in-memory known providers list and config.
 // This is called after OAuth authentication completes so the latest
@@ -232,11 +259,10 @@ func (s *ConfigStore) RefetchHyperProvider(ctx context.Context) error {
 	// not the stale snapshot captured at startup. The syncer's original
 	// client closes over the startup config and would send an expired
 	// token after OAuth re-authentication.
-	freshClient := realHyperClient{
+	hyperSyncer.SetFetch(realHyperClient{
 		baseURL:    hyperp.BaseURL(),
 		resolveKey: func() string { return ResolveHyperAPIKey(s.Config()) },
-	}
-	hyperSyncer.SetClient(freshClient)
+	}.Get)
 
 	hyperProvider, err := hyperSyncer.Refetch(ctx)
 	if err != nil {
@@ -273,13 +299,8 @@ func (s *ConfigStore) RefetchHyperProvider(ctx context.Context) error {
 		}
 		nc.Providers.Set(string(hyperProvider.ID), pc)
 	}
+	nc.SetupAgents()
 	s.setConfig(nc)
-
-	// Also update the memoized provider list so callers of
-	// config.Providers() (e.g. the models dialog) see fresh data.
-	UpdateProviderInList(hyperProvider)
-
-	s.SetupAgents()
 	return nil
 }
 
@@ -288,11 +309,26 @@ func (s *ConfigStore) SetupAgents() {
 	s.Config().SetupAgents()
 }
 
-// Overrides returns the runtime overrides for this store.
-func (s *ConfigStore) Overrides() *RuntimeOverrides {
+// Overrides returns a copy of the runtime overrides for this store. A
+// reload replaces the overrides under writeMu, so callers get their own
+// copy instead of a pointer they would read without the lock. Use
+// [ConfigStore.UpdateOverrides] to change them.
+func (s *ConfigStore) Overrides() RuntimeOverrides {
 	s.writeMu.RLock()
 	defer s.writeMu.RUnlock()
-	return &s.overrides
+	o := s.overrides
+	o.EnabledChannels = slices.Clone(o.EnabledChannels)
+	o.Models = maps.Clone(o.Models)
+	o.Prompts = maps.Clone(o.Prompts)
+	return o
+}
+
+// UpdateOverrides changes the runtime overrides for this store under
+// writeMu.
+func (s *ConfigStore) UpdateOverrides(fn func(*RuntimeOverrides)) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	fn(&s.overrides)
 }
 
 // LoadedPaths returns the config file paths that were successfully loaded.
@@ -1654,17 +1690,6 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		return fmt.Errorf("invalid router configuration on reload: %w", err)
 	}
 
-	// Save current state for potential rollback BEFORE configureProviders,
-	// which may write to disk via RemoveConfigField (e.g. removing stale
-	// OAuth providers). Capturing after would snapshot a config that has
-	// already been mutated, and the rollback would restore corrupted state.
-	oldConfig := s.Config()
-	oldLoadedPaths := s.loadedPaths
-	oldResolver := s.resolver
-	oldKnownProviders := s.knownProviders
-	oldOverrides := s.overrides
-	oldWorkspacePath := s.workspacePath
-
 	// Preserve runtime overrides
 	overrides := s.overrides
 
@@ -1686,6 +1711,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	// like AWS_PROFILE are visible to the AWS SDK credential chain.
 	cfg.applyEnv(resolver)
 
+	gens := currentProviderGens()
 	providers, err := Providers(cfg)
 	if err != nil {
 		if len(providers) == 0 {
@@ -1698,46 +1724,34 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		return fmt.Errorf("failed to configure providers during reload: %w", err)
 	}
 
-	// Update store state BEFORE running model/agent setup (so they see new config)
+	// Finish models and agents before publishing, so readers never see a
+	// half-set-up config.
+	if !cfg.IsConfigured() {
+		slog.Warn("No providers configured after reload")
+	} else {
+		resolved, err := resolveSelectedModels(cfg, providers)
+		if err != nil {
+			return fmt.Errorf("failed to configure selected models during reload: %w", err)
+		}
+		cfg.Models[SelectedModelTypeLarge] = resolved.Large
+		cfg.Models[SelectedModelTypeSmall] = resolved.Small
+		// Logging out of the selected provider leaves nothing usable
+		// to build an agent with; the picker still lists its models,
+		// and signing in again completes the setup.
+		if !cfg.HasUsableSelection() {
+			slog.Warn("No signed-in provider after reload, waiting for a sign-in")
+		} else {
+			cfg.SetupAgents()
+		}
+	}
+
 	s.setConfig(cfg)
 	s.loadedPaths = loadedPaths
 	s.resolver = resolver
 	s.knownProviders = providers
+	s.providerGens = gens
 	s.overrides = overrides
 	s.workspacePath = workspacePath
-
-	// Mirror startup flow: setup models and agents against NEW config.
-	var setupErr error
-	if !cfg.IsConfigured() {
-		slog.Warn("No providers configured after reload")
-	} else {
-		resolved, resolveErr := resolveSelectedModels(cfg, providers)
-		if resolveErr != nil {
-			setupErr = fmt.Errorf("failed to configure selected models during reload: %w", resolveErr)
-		} else {
-			cfg.Models[SelectedModelTypeLarge] = resolved.Large
-			cfg.Models[SelectedModelTypeSmall] = resolved.Small
-			// Logging out of the selected provider leaves nothing usable
-			// to build an agent with; the picker still lists its models,
-			// and signing in again completes the setup.
-			if !cfg.HasUsableSelection() {
-				slog.Warn("No signed-in provider after reload, waiting for a sign-in")
-			} else {
-				s.SetupAgents()
-			}
-		}
-	}
-
-	// Rollback on setup failure
-	if setupErr != nil {
-		s.setConfig(oldConfig)
-		s.loadedPaths = oldLoadedPaths
-		s.resolver = oldResolver
-		s.knownProviders = oldKnownProviders
-		s.overrides = oldOverrides
-		s.workspacePath = oldWorkspacePath
-		return setupErr
-	}
 
 	// Rebuild staleness tracking. Track every discovered config path, not
 	// just the ones that loaded, so a config file created after this reload

@@ -72,12 +72,12 @@ func (c *controllerV1) handlePostWorkspaceLSPHost(w http.ResponseWriter, r *http
 // after the host announced itself knows about it. It runs after the stream
 // subscribed, like replayHostTheme, so a change racing the attach is
 // delivered again by the event loop rather than lost.
-func (c *controllerV1) replayLSPHost(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, workspaceID string) {
+func (c *controllerV1) replayLSPHost(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, workspaceID string) error {
 	st, err := c.backend.GetLSPHost(workspaceID)
 	if err != nil || st.LSPHost == nil {
-		return
+		return nil
 	}
-	c.writeEvent(w, r, flusher, pubsub.Event[proto.LSPHostState]{
+	return c.writeEvent(w, r, flusher, pubsub.Event[proto.LSPHostState]{
 		Type:    pubsub.UpdatedEvent,
 		Payload: st,
 	})

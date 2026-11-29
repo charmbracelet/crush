@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/attachments"
 	"github.com/charmbracelet/crush/internal/ui/chat"
@@ -1115,4 +1116,53 @@ func TestStatusModeBadge(t *testing.T) {
 		s.SetMode(tc.mode, tc.perm)
 		require.Contains(t, ansi.Strip(s.modeBadge()), tc.badge, tc.name)
 	}
+}
+
+// A tall inline editor on a short terminal must leave the chat a few rows
+// and never push the chat pane past the editor.
+func TestGenerateLayout_InlineEditorLeavesChatRows(t *testing.T) {
+	t.Parallel()
+
+	for _, size := range []struct{ w, h int }{{120, 20}, {60, 12}, {80, 12}, {40, 6}} {
+		u := newTestUI()
+		u.attachments = attachments.New(nil, attachments.Keymap{})
+		u.width, u.height = size.w, size.h
+		form := dialog.NewQuestionForm(u.com.Styles, question.Request{ID: "b", Questions: []question.Question{
+			{ID: "q1", Type: question.TypeFreeText, Text: "First?"},
+			{ID: "q2", Type: question.TypeFreeText, Text: "Second?"},
+			{ID: "q3", Type: question.TypeYesNo, Text: "Third?"},
+			{ID: "q4", Type: question.TypeYesNo, Text: "Fourth?"},
+		}})
+		form.SetFocused(true)
+		u.activeInline = form
+		u.updateLayoutAndSize()
+
+		l := u.layout
+		require.LessOrEqualf(t, l.main.Min.Y, l.main.Max.Y, "%dx%d: chat pane inverted: %v", size.w, size.h, l.main)
+		require.LessOrEqualf(t, l.main.Max.Y, l.editor.Min.Y, "%dx%d: chat overlaps editor", size.w, size.h)
+		require.LessOrEqualf(t, l.editor.Max.Y, l.status.Min.Y+1, "%dx%d: editor runs into help", size.w, size.h)
+		if size.h >= 12 {
+			require.GreaterOrEqualf(t, l.main.Dy(), 2, "%dx%d: chat lost its rows", size.w, size.h)
+		}
+	}
+}
+
+// The inline editor's cursor is hidden rather than placed outside the
+// editor area, such as on the help line.
+func TestInlineEditorCursorStaysInEditor(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.layout.editor = image.Rect(0, 10, 80, 13)
+	u.inlineCursor = tea.NewCursor(4, 2)
+	cur := u.inlineEditorCursor()
+	require.NotNil(t, cur)
+	require.Equal(t, 5, cur.X)
+	require.Equal(t, 12, cur.Y)
+
+	u.inlineCursor = tea.NewCursor(4, 3)
+	require.Nil(t, u.inlineEditorCursor(), "cursor below the editor must be hidden")
+	u.layout.editor = image.Rect(0, 10, 80, 10)
+	u.inlineCursor = tea.NewCursor(0, 0)
+	require.Nil(t, u.inlineEditorCursor(), "an empty editor shows no cursor")
 }

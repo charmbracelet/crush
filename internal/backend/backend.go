@@ -25,6 +25,7 @@ import (
 	"github.com/charmbracelet/crush/internal/projects"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/google/uuid"
@@ -289,11 +290,10 @@ type Workspace struct {
 	lspHostSeq uint64
 	lspHost    *proto.LSPHost
 
-	// rootCache memoizes [Backend.RootSessionID] resolutions, keyed by
-	// session ID. Session parentage is fixed at creation, so entries
-	// never go stale; the cache keeps a DB read per event per client
-	// off the SSE hot path.
-	rootCache sync.Map // map[string]string
+	// roots memoizes [Backend.RootSessionID] resolutions. Session
+	// parentage is fixed at creation, so entries never go stale; the
+	// cache keeps a DB read per event per client off the SSE hot path.
+	roots session.Roots
 
 	// shutdownFn is the function invoked by [Backend.teardown] to
 	// release the workspace's underlying resources. It defaults to the
@@ -545,9 +545,11 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 		return nil, proto.Workspace{}, fmt.Errorf("failed to initialize config: %w", err)
 	}
 
-	cfg.Overrides().EnabledChannels = args.Channels
-	cfg.Overrides().PermissionMode = proto.ProtoModeToPermission(args.PermissionMode)
-	cfg.Overrides().Prompts = args.Prompts
+	cfg.UpdateOverrides(func(o *config.RuntimeOverrides) {
+		o.EnabledChannels = args.Channels
+		o.PermissionMode = proto.ProtoModeToPermission(args.PermissionMode)
+		o.Prompts = args.Prompts
+	})
 
 	if err := createDotCrushDir(cfg.Config().Options.DataDirectory); err != nil {
 		return nil, proto.Workspace{}, fmt.Errorf("failed to create data directory: %w", err)
@@ -577,10 +579,7 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 		skills.WithWorkingDir(discoveryCfg.WorkingDir),
 	)
 
-	appWorkspace, err := app.New(b.ctx, conn, cfg, skillsMgr)
-	if err != nil {
-		return nil, proto.Workspace{}, fmt.Errorf("failed to create app workspace: %w", err)
-	}
+	appWorkspace := app.New(b.ctx, conn, cfg, skillsMgr)
 
 	wsCtx, wsCancel := context.WithCancel(b.ctx)
 	ws := &Workspace{
@@ -1500,6 +1499,7 @@ func workspaceToProto(ws *Workspace) proto.Workspace {
 		DataDir:        cfg.Options.DataDirectory,
 		Debug:          cfg.Options.Debug,
 		Config:         cfg,
+		ShouldOnboard:  ws.Cfg.ShouldOnboard(),
 		Version:        version.Version,
 	}
 	if ws.Skills != nil {

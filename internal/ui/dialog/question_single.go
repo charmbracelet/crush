@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // SingleChoice is an inline single-choice question component.
@@ -32,9 +33,9 @@ func NewSingleChoice(sty *styles.Styles, req question.Question) *SingleChoice {
 	}
 }
 
-// HandleKey processes key events. Returns true when the user has
-// made a selection or dismissed the question.
-func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
+// HandleKey processes key events. done reports the user made a
+// selection; handled reports the key was used.
+func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd) {
 	// Note editor takes priority when active.
 	if d.activeNoteKey != "" && d.noteEditor.Focused() {
 		cmd, handled := d.handleNoteKey(msg, d.keyClose, func() {
@@ -44,7 +45,7 @@ func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 			d.closeNote(d.noteKey())
 		})
 		if handled {
-			return false, cmd
+			return false, true, cmd
 		}
 	}
 
@@ -52,14 +53,15 @@ func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		if idx := d.numberKeyIndex(msg); idx >= 0 {
 			d.mouseActive = false
 			d.cursorIdx = idx
-			return false, nil
+			return false, true, nil
 		}
 	}
 
 	if done, cmd, handled := d.handleFillInFocused(msg, d.keyEnter, func() (bool, tea.Cmd) {
+		// Esc leaves the fill-in and keeps its text; it neither
+		// submits nor cancels.
 		d.fillIn.Blur()
-		d.answer(d.respond())
-		return true, nil
+		return false, nil
 	}, func() (bool, tea.Cmd) {
 		val := strings.TrimSpace(d.fillIn.Value())
 		if val != "" {
@@ -68,13 +70,10 @@ func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		}
 		return false, nil
 	}); handled {
-		return done, cmd
+		return done, true, cmd
 	}
 
 	switch {
-	case key.Matches(msg, d.keyClose):
-		d.answer(question.Answer{QuestionID: d.Request.ID})
-		return true, nil
 	case key.Matches(msg, d.keyEnter):
 		// In hover mode, act on the item under the mouse. Landing on
 		// the fill-in focuses it (mirroring a click) instead of
@@ -82,19 +81,16 @@ func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		if d.mouseActive {
 			d.adoptHover()
 			if d.isFillIn() {
-				return false, d.fillIn.Focus()
+				return false, true, d.fillIn.Focus()
 			}
 		}
 		d.answer(d.respond())
-		return true, nil
+		return true, true, nil
 	case key.Matches(msg, d.keyNote) && !d.fillIn.Focused():
 		d.adoptHover()
-		return false, d.openNote(d.noteKey())
+		return false, true, d.openNote(d.noteKey())
 	}
-	if d.handleNavKey(msg) {
-		return false, nil
-	}
-	return false, nil
+	return false, d.handleNavKey(msg), nil
 }
 
 func (d *SingleChoice) answer(resp question.Answer) {
@@ -145,15 +141,15 @@ func numKeyBinding(n int) key.Binding {
 // ShortHelp returns key bindings for the status bar.
 func (d *SingleChoice) ShortHelp() []key.Binding {
 	if d.activeNoteKey != "" && d.noteEditor.Focused() {
-		return []key.Binding{d.keyClose, key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "save note"))}
+		return []key.Binding{backKey, key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "save note"))}
 	}
 	if d.isFillIn() && d.fillIn.Focused() {
-		return []key.Binding{d.navUp, d.keyEnter, d.keyClose}
+		return []key.Binding{d.navUp, d.keyEnter, backKey}
 	}
-	return []key.Binding{d.keyUp, d.keyDown, d.keyEnter, numKeyBinding(len(d.Request.Choices)), d.keyNote, d.keyClose}
+	return []key.Binding{d.keyUp, d.keyDown, d.keyEnter, numKeyBinding(len(d.Request.Choices)), d.keyNote}
 }
 
-func (d *SingleChoice) Height(width int) int { return d.height(width) }
+func (d *SingleChoice) Height(width int) int { return d.height(width, d.renderItem) }
 func (d *SingleChoice) HeightChanged() bool  { return d.heightChanged() }
 func (d *SingleChoice) SetFocused(f bool)    { d.setFocused(f) }
 func (d *SingleChoice) SetHover(x, y int)    { d.setHover(x, y) }
@@ -207,24 +203,25 @@ func (d *SingleChoice) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		fillPrefix = d.Styles.Editor.QuestionSelected.Render("> ")
 	}
 
-	unselectedHeader := d.Styles.Editor.QuestionUnselected
-	selectedStyle := d.Styles.Editor.QuestionSelected
+	return d.drawContent(scr, area, fillPrefix, d.renderItem)
+}
 
-	return d.drawContent(scr, area, fillPrefix, func(i int, ch question.Choice, active bool, innerWidth int) string {
-		isSelected := false
-		if len(d.lastResponse.SelectedIDs) > 0 {
-			isSelected = d.lastResponse.SelectedIDs[0] == ch.ID
-		}
-		style := unselectedHeader
-		// In hover mode the committed choice stays pink so the user
-		// can see their selection while the bar tracks the mouse.
-		// While the fill-in is focused, though, the fill-in is the
-		// active answer, so suppress the choice pink to avoid the
-		// selection appearing to jump onto a choice mid-edit.
-		if active || (isSelected && d.mouseActive && !d.fillIn.Focused()) {
-			style = selectedStyle
-		}
-		barWidth := 2 // "┃ " or "  ", applied by buildLines
-		return style.Render(wrapIndent(ch.Label, innerWidth-barWidth, ""))
-	})
+// renderItem renders a choice's label for both drawing and height
+// measurement, so the two always agree on how labels wrap.
+func (d *SingleChoice) renderItem(i int, ch question.Choice, active bool, innerWidth int) string {
+	isSelected := false
+	if len(d.lastResponse.SelectedIDs) > 0 {
+		isSelected = d.lastResponse.SelectedIDs[0] == ch.ID
+	}
+	style := d.Styles.Editor.QuestionUnselected
+	// In hover mode the committed choice stays pink so the user
+	// can see their selection while the bar tracks the mouse.
+	// While the fill-in is focused, though, the fill-in is the
+	// active answer, so suppress the choice pink to avoid the
+	// selection appearing to jump onto a choice mid-edit.
+	if active || (isSelected && d.mouseActive && !d.fillIn.Focused()) {
+		style = d.Styles.Editor.QuestionSelected
+	}
+	barWidth := 2 // "┃ " or "  ", applied by buildLines
+	return style.Render(ansi.Wrap(ch.Label, innerWidth-barWidth, ""))
 }

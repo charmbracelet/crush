@@ -8,13 +8,11 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/sahilm/fuzzy"
 )
 
 // ChannelsID is the identifier for the channels dialog.
@@ -22,20 +20,17 @@ const ChannelsID = "channels"
 
 // ChannelItem wraps a channel server's ClientInfo as a filterable list item.
 type ChannelItem struct {
-	*list.Versioned
-	info    mcp.ClientInfo
-	t       *styles.Styles
-	m       fuzzy.Match
-	cache   map[int]string
-	focused bool
+	pickerRow
+	info mcp.ClientInfo
+	t    *styles.Styles
 }
 
-var _ ListItem = &ChannelItem{Versioned: list.NewVersioned()}
+var _ ListItem = &ChannelItem{pickerRow: newPickerRow()}
 
 // NewChannelItem creates a new ChannelItem.
 func NewChannelItem(t *styles.Styles, info mcp.ClientInfo) *ChannelItem {
 	return &ChannelItem{
-		Versioned: list.NewVersioned(),
+		pickerRow: newPickerRow(),
 		t:         t,
 		info:      info,
 	}
@@ -54,40 +49,9 @@ func (c *ChannelItem) ID() string {
 	return c.info.Name
 }
 
-// SetFocused implements ListItem.
-func (c *ChannelItem) SetFocused(focused bool) {
-	if c.focused == focused {
-		return
-	}
-	c.cache = nil
-	c.focused = focused
-	if c.Versioned != nil {
-		c.Bump()
-	}
-}
-
-// SetMatch implements ListItem.
-func (c *ChannelItem) SetMatch(match fuzzy.Match) {
-	if sameFuzzyMatch(c.m, match) {
-		return
-	}
-	c.cache = nil
-	c.m = match
-	if c.Versioned != nil {
-		c.Bump()
-	}
-}
-
 // Render implements ListItem.
 func (c *ChannelItem) Render(width int) string {
-	itemStyles := ListItemStyles{
-		ItemBlurred:     c.t.Dialog.NormalItem,
-		ItemFocused:     c.t.Dialog.SelectedItem,
-		InfoTextBlurred: c.t.Dialog.ListItem.InfoBlurred,
-		InfoTextFocused: c.t.Dialog.ListItem.InfoFocused,
-	}
-
-	return renderItem(itemStyles, c.info.Name, c.infoText(), c.focused, width, c.cache, &c.m)
+	return c.render(defaultListItemStyles(c.t), c.info.Name, c.infoText(), width)
 }
 
 // infoText is the status shown beside the server name: its connection state,
@@ -155,10 +119,9 @@ func NewChannels(com *common.Common, states map[string]mcp.ClientInfo) *Channels
 	d.input.SetStyles(com.Styles.TextInput)
 	d.input.Focus()
 
-	d.keyMap.UpDown = key.NewBinding(
-		key.WithKeys("up", "down"),
-		key.WithHelp("↑/↓", "choose"),
-	)
+	// Channels have no per-item action, so moving through the list is
+	// browsing, not choosing.
+	d.keyMap.UpDown = upDownKey("browse")
 	d.keyMap.Next = key.NewBinding(
 		key.WithKeys("down"),
 		key.WithHelp("↓", "next"),
@@ -167,9 +130,7 @@ func NewChannels(com *common.Common, states map[string]mcp.ClientInfo) *Channels
 		key.WithKeys("up"),
 		key.WithHelp("↑", "previous"),
 	)
-	closeKey := CloseKey
-	closeKey.SetHelp("esc", "close")
-	d.keyMap.Close = closeKey
+	d.keyMap.Close = CloseKey
 
 	return d
 }
@@ -277,35 +238,15 @@ func (d *Channels) Cursor() *tea.Cursor {
 
 // Draw implements Dialog.
 func (d *Channels) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	t := d.com.Styles
-	width := max(0, min(defaultDialogMaxWidth, area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
-	height := max(0, min(defaultDialogHeight, area.Dy()-t.Dialog.View.GetVerticalBorderSize()))
-	innerWidth := width - t.Dialog.View.GetHorizontalFrameSize()
-	heightOffset := t.Dialog.Title.GetVerticalFrameSize() + titleContentHeight +
-		t.Dialog.InputPrompt.GetVerticalFrameSize() + inputContentHeight +
-		t.Dialog.HelpView.GetVerticalFrameSize() +
-		t.Dialog.View.GetVerticalFrameSize()
-
-	d.input.SetWidth(max(0, innerWidth-t.Dialog.InputPrompt.GetHorizontalFrameSize()-1))
-
-	listHeight := height - heightOffset
-	listWidth := max(0, innerWidth-3)
-	d.list.SetSize(listWidth, listHeight)
-	d.help.SetWidth(innerWidth)
-
-	rc := NewRenderContext(t, width)
-	rc.Title = "Channels"
-	inputView := t.Dialog.InputPrompt.Render(d.input.View())
-	rc.AddPart(inputView)
-	listView := t.Dialog.List.Height(d.list.Height()).Render(d.list.Render())
-	scrollbar := common.Scrollbar(t, listHeight, d.list.TotalHeight(), listHeight, d.list.Offset())
-	if scrollbar != "" {
-		listView = lipgloss.JoinHorizontal(lipgloss.Top, listView, scrollbar)
+	f := newPickerFrame(d.com.Styles, area, defaultDialogMaxWidth, defaultDialogHeight, &d.input, &d.help, d)
+	f.Title = "Channels"
+	f.addInput()
+	msg := emptyNoMatches
+	if len(d.list.Items()) == 0 {
+		msg = "No channels."
 	}
-	rc.AddPart(listView)
-	rc.Help = d.help.View(d)
-
-	view := rc.Render()
+	f.addList(d.list, len(d.list.FilteredItems()) == 0, msg, nil)
+	view := f.Render()
 	cur := d.Cursor()
 	DrawCenterCursor(scr, area, view, cur)
 	return cur
@@ -313,10 +254,8 @@ func (d *Channels) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 // ShortHelp implements help.KeyMap.
 func (d *Channels) ShortHelp() []key.Binding {
-	return []key.Binding{
-		d.keyMap.UpDown,
-		d.keyMap.Close,
-	}
+	// Channels are only browsed; there is no main action.
+	return []key.Binding{d.keyMap.Close, d.keyMap.UpDown}
 }
 
 // FullHelp implements help.KeyMap.

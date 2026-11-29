@@ -35,6 +35,10 @@ type Workspace struct {
 	Version        string                  `json:"version,omitempty"`
 	ClientID       string                  `json:"client_id,omitempty"`
 	Config         *config.Config          `json:"config,omitempty"`
+	// ShouldOnboard reports whether the client should show the
+	// interactive onboarding flow. It stays true for a fresh install even
+	// when environment credentials already make a provider usable.
+	ShouldOnboard bool `json:"should_onboard,omitempty"`
 	// Env carries the client's environment on workspace creation requests
 	// only. Server responses omit it so secrets in the environment are not
 	// exposed to other clients.
@@ -537,6 +541,15 @@ type LSPClientInfo struct {
 	Error           error           `json:"error,omitempty"`
 	DiagnosticCount int             `json:"diagnostic_count,omitempty"`
 	ConnectedAt     time.Time       `json:"connected_at"`
+}
+
+// LSPDiagnosticCounts holds the number of diagnostics an LSP client
+// reports, by severity.
+type LSPDiagnosticCounts struct {
+	Error       int `json:"error"`
+	Warning     int `json:"warning"`
+	Information int `json:"information"`
+	Hint        int `json:"hint"`
 }
 
 // MarshalJSON implements the [json.Marshaler] interface.

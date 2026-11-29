@@ -19,7 +19,7 @@ func TestBackgroundShellManager_Start(t *testing.T) {
 	workingDir := t.TempDir()
 	manager := newBackgroundShellManager()
 
-	bgShell, err := manager.Start(ctx, nil, workingDir, nil, CoreutilsTurtle, "echo 'hello world'", "", testMaxJobs)
+	bgShell, err := manager.Start(ctx, JobScope{}, workingDir, nil, CoreutilsTurtle, "echo 'hello world'", "", testMaxJobs)
 	if err != nil {
 		t.Fatalf("failed to start background shell: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestBackgroundShellManager_Get(t *testing.T) {
 	workingDir := t.TempDir()
 	manager := newBackgroundShellManager()
 
-	bgShell, err := manager.Start(ctx, nil, workingDir, nil, CoreutilsTurtle, "echo 'test'", "", testMaxJobs)
+	bgShell, err := manager.Start(ctx, JobScope{}, workingDir, nil, CoreutilsTurtle, "echo 'test'", "", testMaxJobs)
 	if err != nil {
 		t.Fatalf("failed to start background shell: %v", err)
 	}
@@ -83,7 +83,7 @@ func TestBackgroundShellManager_Kill(t *testing.T) {
 	manager := newBackgroundShellManager()
 
 	// Start a long-running command
-	bgShell, err := manager.Start(ctx, nil, workingDir, nil, CoreutilsTurtle, "sleep 10", "", testMaxJobs)
+	bgShell, err := manager.Start(ctx, JobScope{}, workingDir, nil, CoreutilsTurtle, "sleep 10", "", testMaxJobs)
 	if err != nil {
 		t.Fatalf("failed to start background shell: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestBackgroundShell_IsDone(t *testing.T) {
 	workingDir := t.TempDir()
 	manager := newBackgroundShellManager()
 
-	bgShell, err := manager.Start(ctx, nil, workingDir, nil, CoreutilsTurtle, "echo 'quick'", "", testMaxJobs)
+	bgShell, err := manager.Start(ctx, JobScope{}, workingDir, nil, CoreutilsTurtle, "echo 'quick'", "", testMaxJobs)
 	if err != nil {
 		t.Fatalf("failed to start background shell: %v", err)
 	}
@@ -147,7 +147,7 @@ func TestBackgroundShell_WithBlockFuncs(t *testing.T) {
 		CommandsBlocker([]string{"curl", "wget"}),
 	}
 
-	bgShell, err := manager.Start(ctx, nil, workingDir, blockFuncs, CoreutilsTurtle, "curl example.com", "", testMaxJobs)
+	bgShell, err := manager.Start(ctx, JobScope{}, workingDir, blockFuncs, CoreutilsTurtle, "curl example.com", "", testMaxJobs)
 	if err != nil {
 		t.Fatalf("failed to start background shell: %v", err)
 	}
@@ -182,12 +182,12 @@ func TestBackgroundShellManager_List(t *testing.T) {
 	manager := newBackgroundShellManager()
 
 	// Start two shells
-	bgShell1, err := manager.Start(ctx, nil, workingDir, nil, CoreutilsTurtle, "sleep 1", "", testMaxJobs)
+	bgShell1, err := manager.Start(ctx, JobScope{}, workingDir, nil, CoreutilsTurtle, "sleep 1", "", testMaxJobs)
 	if err != nil {
 		t.Fatalf("failed to start first background shell: %v", err)
 	}
 
-	bgShell2, err := manager.Start(ctx, nil, workingDir, nil, CoreutilsTurtle, "sleep 1", "", testMaxJobs)
+	bgShell2, err := manager.Start(ctx, JobScope{}, workingDir, nil, CoreutilsTurtle, "sleep 1", "", testMaxJobs)
 	if err != nil {
 		t.Fatalf("failed to start second background shell: %v", err)
 	}
@@ -226,17 +226,17 @@ func TestBackgroundShellManager_KillAll(t *testing.T) {
 	manager := newBackgroundShellManager()
 
 	// Start multiple long-running shells
-	shell1, err := manager.Start(ctx, nil, workingDir, nil, CoreutilsTurtle, "sleep 10", "", testMaxJobs)
+	shell1, err := manager.Start(ctx, JobScope{}, workingDir, nil, CoreutilsTurtle, "sleep 10", "", testMaxJobs)
 	if err != nil {
 		t.Fatalf("failed to start shell 1: %v", err)
 	}
 
-	shell2, err := manager.Start(ctx, nil, workingDir, nil, CoreutilsTurtle, "sleep 10", "", testMaxJobs)
+	shell2, err := manager.Start(ctx, JobScope{}, workingDir, nil, CoreutilsTurtle, "sleep 10", "", testMaxJobs)
 	if err != nil {
 		t.Fatalf("failed to start shell 2: %v", err)
 	}
 
-	shell3, err := manager.Start(ctx, nil, workingDir, nil, CoreutilsTurtle, "sleep 10", "", testMaxJobs)
+	shell3, err := manager.Start(ctx, JobScope{}, workingDir, nil, CoreutilsTurtle, "sleep 10", "", testMaxJobs)
 	if err != nil {
 		t.Fatalf("failed to start shell 3: %v", err)
 	}
@@ -289,7 +289,7 @@ func TestBackgroundShellManager_KillAll_Timeout(t *testing.T) {
 	manager := newBackgroundShellManager()
 
 	// Start a shell that traps signals and ignores cancellation.
-	_, err := manager.Start(t.Context(), nil, workingDir, nil, CoreutilsTurtle, "trap '' TERM INT; sleep 60", "", testMaxJobs)
+	_, err := manager.Start(t.Context(), JobScope{}, workingDir, nil, CoreutilsTurtle, "trap '' TERM INT; sleep 60", "", testMaxJobs)
 	require.NoError(t, err)
 
 	// Short timeout to test the timeout path.
@@ -313,9 +313,9 @@ func TestBackgroundShellManager_KillOwned(t *testing.T) {
 	workingDir := t.TempDir()
 	manager := newBackgroundShellManager()
 
-	shellA, err := manager.Start(t.Context(), "a", workingDir, nil, CoreutilsTurtle, "sleep 10", "", testMaxJobs)
+	shellA, err := manager.Start(t.Context(), JobScope{Owner: "a"}, workingDir, nil, CoreutilsTurtle, "sleep 10", "", testMaxJobs)
 	require.NoError(t, err)
-	shellB, err := manager.Start(t.Context(), "b", workingDir, nil, CoreutilsTurtle, "sleep 10", "", testMaxJobs)
+	shellB, err := manager.Start(t.Context(), JobScope{Owner: "b"}, workingDir, nil, CoreutilsTurtle, "sleep 10", "", testMaxJobs)
 	require.NoError(t, err)
 
 	manager.KillOwned(t.Context(), "a")
@@ -353,8 +353,8 @@ func TestBackgroundShell_WaitContext_Canceled(t *testing.T) {
 
 const testMaxJobs = 50
 
-// track registers a fake job with the manager. When completedAt is zero the
-// job counts as still running.
+// track registers a fake job with the manager. completedAt is in Unix
+// seconds; when it is zero the job counts as still running.
 func track(m *BackgroundShellManager, id string, completedAt int64) {
 	bgShell := &BackgroundShell{
 		ID:     id,
@@ -364,7 +364,7 @@ func track(m *BackgroundShellManager, id string, completedAt int64) {
 		cancel: func() {},
 	}
 	if completedAt > 0 {
-		bgShell.completedAt.Store(completedAt)
+		bgShell.completedAt.Store(completedAt * int64(time.Second))
 		close(bgShell.done)
 	}
 	m.shells[id] = bgShell
@@ -378,7 +378,7 @@ func TestBackgroundShellManager_FinishedJobsDoNotBlockStart(t *testing.T) {
 		track(manager, fmt.Sprintf("done-%d", i), time.Now().Unix())
 	}
 
-	bgShell, err := manager.Start(t.Context(), nil, t.TempDir(), nil, CoreutilsTurtle, "echo hi", "", testMaxJobs)
+	bgShell, err := manager.Start(t.Context(), JobScope{}, t.TempDir(), nil, CoreutilsTurtle, "echo hi", "", testMaxJobs)
 	require.NoError(t, err)
 	require.NotEmpty(t, bgShell.ID)
 	bgShell.Wait()
@@ -391,10 +391,10 @@ func TestBackgroundShellManager_RunningJobsBlockStart(t *testing.T) {
 	track(manager, "running-0", 0)
 	track(manager, "running-1", 0)
 
-	_, err := manager.Start(t.Context(), nil, t.TempDir(), nil, CoreutilsTurtle, "echo hi", "", 2)
-	require.ErrorContains(t, err, "maximum number of running background jobs (2)")
+	_, err := manager.Start(t.Context(), JobScope{}, t.TempDir(), nil, CoreutilsTurtle, "echo hi", "", 2)
+	require.ErrorContains(t, err, "maximum number of running background jobs in this session (2)")
 
-	bgShell, err := manager.Start(t.Context(), nil, t.TempDir(), nil, CoreutilsTurtle, "echo hi", "", 3)
+	bgShell, err := manager.Start(t.Context(), JobScope{}, t.TempDir(), nil, CoreutilsTurtle, "echo hi", "", 3)
 	require.NoError(t, err, "a higher limit admits the job")
 	bgShell.Wait()
 }
@@ -408,7 +408,7 @@ func TestBackgroundShellManager_DropsStaleFinishedJobs(t *testing.T) {
 	track(manager, "stale", now.Add(-CompletedJobRetention).Unix()-1)
 	track(manager, "fresh", now.Unix())
 
-	bgShell, err := manager.Start(t.Context(), nil, t.TempDir(), nil, CoreutilsTurtle, "echo hi", "", testMaxJobs)
+	bgShell, err := manager.Start(t.Context(), JobScope{}, t.TempDir(), nil, CoreutilsTurtle, "echo hi", "", testMaxJobs)
 	require.NoError(t, err)
 	bgShell.Wait()
 
@@ -428,7 +428,7 @@ func TestBackgroundShellManager_PruneDropsOldestFinished(t *testing.T) {
 	}
 	track(manager, "running", 0)
 
-	bgShell, err := manager.Start(t.Context(), nil, t.TempDir(), nil, CoreutilsTurtle, "sleep 1", "", testMaxJobs)
+	bgShell, err := manager.Start(t.Context(), JobScope{}, t.TempDir(), nil, CoreutilsTurtle, "sleep 1", "", testMaxJobs)
 	require.NoError(t, err)
 
 	require.Len(t, manager.List(), MaxFinishedJobs+2)
@@ -440,4 +440,208 @@ func TestBackgroundShellManager_PruneDropsOldestFinished(t *testing.T) {
 	require.True(t, ok, "running jobs must never be dropped")
 
 	require.NoError(t, manager.Kill(t.Context(), bgShell.ID))
+}
+
+func TestBackgroundShellManager_PruneBoundsFinishedOutput(t *testing.T) {
+	t.Parallel()
+
+	manager := newBackgroundShellManager()
+	manager.maxFinishedOutput = 2*1024 + 512
+	out := []byte(strings.Repeat("x", 1024))
+	now := time.Now().Unix()
+	for i := range 4 {
+		id := fmt.Sprintf("done-%d", i)
+		track(manager, id, now+int64(i))
+		_, err := manager.shells[id].stdout.Write(out)
+		require.NoError(t, err)
+	}
+	track(manager, "running", 0)
+	_, err := manager.shells["running"].stdout.Write([]byte(strings.Repeat("x", 4096)))
+	require.NoError(t, err)
+
+	manager.mu.Lock()
+	manager.prune()
+	require.Equal(t, 1, manager.runningTotal())
+	manager.mu.Unlock()
+
+	for _, id := range []string{"done-0", "done-1"} {
+		_, ok := manager.Get(id)
+		require.False(t, ok, "oldest finished jobs beyond the byte budget are dropped")
+	}
+	for _, id := range []string{"done-2", "done-3", "running"} {
+		_, ok := manager.Get(id)
+		require.True(t, ok, "newer finished jobs and running jobs are kept")
+	}
+}
+
+func TestBackgroundShellManager_PrunesWhenJobFinishes(t *testing.T) {
+	t.Parallel()
+
+	manager := newBackgroundShellManager()
+	bgShell, err := manager.Start(t.Context(), JobScope{}, t.TempDir(), nil, CoreutilsTurtle, "sleep 0.5", "", testMaxJobs)
+	require.NoError(t, err)
+
+	manager.mu.Lock()
+	track(manager, "stale", time.Now().Add(-CompletedJobRetention).Unix()-1)
+	manager.mu.Unlock()
+
+	bgShell.Wait()
+	_, ok := manager.Get("stale")
+	require.False(t, ok, "finishing a job prunes without waiting for the next Start")
+	_, ok = manager.Get(bgShell.ID)
+	require.True(t, ok, "the job that just finished stays readable")
+}
+
+func TestBackgroundShellManager_Scoped(t *testing.T) {
+	t.Parallel()
+
+	manager := newBackgroundShellManager()
+	t.Cleanup(func() { manager.KillAll(context.Background()) })
+	mine := JobScope{Owner: "app", Session: "a"}
+	theirs := JobScope{Owner: "app", Session: "b"}
+
+	running, err := manager.Start(t.Context(), mine, t.TempDir(), nil, CoreutilsTurtle, "sleep 10", "", testMaxJobs)
+	require.NoError(t, err)
+	finished, err := manager.Start(t.Context(), mine, t.TempDir(), nil, CoreutilsTurtle, "true", "", testMaxJobs)
+	require.NoError(t, err)
+	finished.Wait()
+	other, err := manager.Start(t.Context(), theirs, t.TempDir(), nil, CoreutilsTurtle, "sleep 10", "", testMaxJobs)
+	require.NoError(t, err)
+	foreground, err := manager.Start(t.Context(), mine, t.TempDir(), nil, CoreutilsTurtle, "sleep 10", "", testMaxJobs)
+	require.NoError(t, err)
+	for _, job := range []*BackgroundShell{running, finished, other} {
+		job.MarkBackground()
+	}
+
+	_, ok := manager.Lookup(mine, other.ID)
+	require.False(t, ok)
+	got, ok := manager.Lookup(mine, running.ID)
+	require.True(t, ok)
+	require.Same(t, running, got)
+	_, ok = manager.Lookup(mine, foreground.ID)
+	require.False(t, ok, "a foreground shell is not reachable by ID")
+
+	require.Equal(t, []*BackgroundShell{running, finished}, manager.Jobs(mine))
+	require.Equal(t, 1, manager.Running(mine))
+	require.Equal(t, 1, manager.Running(theirs))
+}
+
+// stubbornCommand outlives a cancel until the SIGKILL after the grace
+// period. It must be a real process: the in-process sleep ends at once.
+const stubbornCommand = `sh -c 'trap "" INT; exec sleep 31'`
+
+// requireStubbornProcesses skips where a cancel cannot be ignored.
+func requireStubbornProcesses(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no SIGINT to ignore")
+	}
+}
+
+// TestBackgroundShellManager_KillTracksUntilExit guards that a shell whose
+// kill gave up waiting stays visible to shutdown until it exits, and is
+// forgotten once it does.
+func TestBackgroundShellManager_KillTracksUntilExit(t *testing.T) {
+	t.Parallel()
+
+	manager := newBackgroundShellManager()
+	t.Cleanup(func() { manager.KillAll(context.Background()) })
+	scope := JobScope{Owner: "app", Session: "a"}
+	requireStubbornProcesses(t)
+	job, err := manager.Start(t.Context(), scope, t.TempDir(), nil, CoreutilsTurtle, stubbornCommand, "", testMaxJobs)
+	require.NoError(t, err)
+	job.MarkBackground()
+	time.Sleep(200 * time.Millisecond)
+
+	gaveUp, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorContains(t, manager.Kill(gaveUp, job.ID), "may still be exiting")
+
+	_, tracked := manager.Get(job.ID)
+	require.True(t, tracked, "shutdown must still find a shell that is exiting")
+	require.Empty(t, manager.Jobs(scope), "a killed shell is no longer listed")
+	require.Zero(t, manager.Running(scope))
+
+	_, ok := manager.Lookup(scope, job.ID)
+	require.True(t, ok, "a kill that gave up can be retried by ID")
+
+	next, err := manager.Start(t.Context(), scope, t.TempDir(), nil, CoreutilsTurtle, "true", "", 1)
+	require.NoError(t, err, "a killed shell gives its session slot back")
+	next.Wait()
+
+	require.True(t, job.WaitContext(t.Context()))
+	require.Eventually(t, func() bool {
+		_, tracked := manager.Get(job.ID)
+		return !tracked
+	}, time.Second, 10*time.Millisecond, "an exited shell must be forgotten")
+}
+
+func TestBackgroundShellManager_KillForgetsExitedShell(t *testing.T) {
+	t.Parallel()
+
+	manager := newBackgroundShellManager()
+	job, err := manager.Start(t.Context(), JobScope{}, t.TempDir(), nil, CoreutilsTurtle, "sleep 30", "", testMaxJobs)
+	require.NoError(t, err)
+
+	require.NoError(t, manager.Kill(t.Context(), job.ID))
+	_, tracked := manager.Get(job.ID)
+	require.False(t, tracked)
+}
+
+// TestBackgroundShellManager_JobCapPerSession guards that the running-job
+// cap is counted per session, so one session filling it does not block
+// another.
+func TestBackgroundShellManager_JobCapPerSession(t *testing.T) {
+	t.Parallel()
+
+	manager := newBackgroundShellManager()
+	t.Cleanup(func() { manager.KillAll(context.Background()) })
+	busy := JobScope{Owner: "app", Session: "busy"}
+	idle := JobScope{Owner: "app", Session: "idle"}
+
+	for range 2 {
+		_, err := manager.Start(t.Context(), busy, t.TempDir(), nil, CoreutilsTurtle, "sleep 10", "", 2)
+		require.NoError(t, err)
+	}
+	_, err := manager.Start(t.Context(), busy, t.TempDir(), nil, CoreutilsTurtle, "sleep 10", "", 2)
+	require.ErrorContains(t, err, "in this session (2)")
+
+	job, err := manager.Start(t.Context(), idle, t.TempDir(), nil, CoreutilsTurtle, "true", "", 2)
+	require.NoError(t, err, "another session still has its own slots")
+	job.Wait()
+}
+
+// TestBackgroundShellManager_TotalCap guards that the running-job ceiling
+// across every session holds even when each session stays under its own
+// limit, and that a killed shell still exiting counts against it.
+func TestBackgroundShellManager_TotalCap(t *testing.T) {
+	t.Parallel()
+
+	manager := newBackgroundShellManager()
+	manager.maxTotal = 2
+	t.Cleanup(func() { manager.KillAll(context.Background()) })
+	a := JobScope{Owner: "app", Session: "a"}
+	b := JobScope{Owner: "app", Session: "b"}
+
+	_, err := manager.Start(t.Context(), a, t.TempDir(), nil, CoreutilsTurtle, "sleep 10", "", 2)
+	require.NoError(t, err)
+	requireStubbornProcesses(t)
+	stubborn, err := manager.Start(t.Context(), b, t.TempDir(), nil, CoreutilsTurtle, stubbornCommand, "", 2)
+	require.NoError(t, err)
+	stubborn.MarkBackground()
+	time.Sleep(200 * time.Millisecond)
+
+	_, err = manager.Start(t.Context(), b, t.TempDir(), nil, CoreutilsTurtle, "sleep 10", "", 2)
+	require.ErrorContains(t, err, "across all sessions (2)")
+
+	gaveUp, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.Error(t, manager.Kill(gaveUp, stubborn.ID))
+	if !stubborn.IsDone() {
+		_, err = manager.Start(t.Context(), b, t.TempDir(), nil, CoreutilsTurtle, "sleep 10", "", 2)
+		require.ErrorContains(t, err, "across all sessions", "a shell still exiting is a live process")
+	}
+
+	_, err = manager.Start(t.Context(), a, t.TempDir(), nil, CoreutilsTurtle, "sleep 10", "", 5)
+	require.NoError(t, err, "a higher per-session limit raises the ceiling")
 }

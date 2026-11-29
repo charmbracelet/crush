@@ -419,3 +419,26 @@ func TestPermissions_ContentMemoizedPerWidth(t *testing.T) {
 	d.Draw(uv.NewScreenBuffer(100, 30), image.Rect(0, 0, 100, 30))
 	require.Empty(t, d.contentCache)
 }
+
+// TestFitChromeKeepsBoxGapsWhenContentScrolls verifies the blank rows
+// framing the content box survive when the content scrolls anyway, and go
+// only when even the minimum content would not fit.
+func TestFitChromeKeepsBoxGapsWhenContentScrolls(t *testing.T) {
+	t.Parallel()
+	c := permChrome{header: "title\n\ntool", buttons: "buttons", help: "help", boxGaps: true, helpGap: true}
+
+	// Content that cannot fit scrolls: help gives way for more rows, but
+	// the box stays framed.
+	got := fitChrome(14, 40, 3, c, "")
+	require.True(t, got.boxGaps)
+	require.Empty(t, got.help)
+
+	// Content that fits with everything shown keeps everything.
+	got = fitChrome(14, 6, 3, c, "")
+	require.True(t, got.boxGaps)
+	require.Equal(t, "help", got.help)
+
+	// Too short for even the minimum: the box gaps give way.
+	got = fitChrome(8, 40, 3, c, "")
+	require.False(t, got.boxGaps)
+}

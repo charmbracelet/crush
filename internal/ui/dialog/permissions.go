@@ -407,7 +407,7 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		wantContent = minContent
 	}
 	chrome := fitChrome(maxHeight-dialogStyle.GetVerticalFrameSize(), wantContent, minContent,
-		permChrome{header: header, buttons: buttons, help: helpView, gaps: true}, compact)
+		permChrome{header: header, buttons: buttons, help: helpView, boxGaps: true, helpGap: true}, compact)
 	fixedHeight := chrome.height() + dialogStyle.GetVerticalFrameSize()
 	availableHeight := p.contentViewportHeight(maxHeight, fixedHeight, contentHeight)
 

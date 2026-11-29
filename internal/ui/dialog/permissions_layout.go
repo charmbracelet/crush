@@ -83,50 +83,54 @@ const minContentLines = 3
 // blank rows separate the parts.
 type permChrome struct {
 	header, buttons, help string
-	gaps                  bool
+	// boxGaps frames the content box with a blank row above and below;
+	// helpGap separates the buttons from the help line.
+	boxGaps, helpGap bool
 }
 
-// parts returns the dialog's rows top to bottom around content, which is
-// left out (with its gap) when empty, as is the help line.
 func (c permChrome) parts(content string) []string {
-	var gap []string
-	if c.gaps {
-		gap = []string{""}
+	gap := func(on bool) []string {
+		if on {
+			return []string{""}
+		}
+		return nil
 	}
 	parts := []string{c.header}
 	if content != "" {
-		parts = append(append(parts, gap...), content)
+		parts = append(append(append(parts, gap(c.boxGaps)...), content), gap(c.boxGaps)...)
 	}
-	parts = append(append(parts, gap...), c.buttons)
+	parts = append(parts, c.buttons)
 	if c.help != "" {
-		parts = append(append(parts, gap...), c.help)
+		parts = append(append(parts, gap(c.helpGap)...), c.help)
 	}
 	return parts
 }
 
-// height is how many rows the chrome takes around a content viewport.
 func (c permChrome) height() int {
 	return lipgloss.Height(strings.Join(c.parts(" "), "\n")) - 1
 }
 
-// fitChrome drops gaps, stacks of buttons and help until the content shows
-// in full, and cuts the header only when even minContent does not fit.
+// fitChrome frees rows for the content: the help line and stacked buttons
+// go first; the blank rows framing the content box, then the header, go
+// only when even minContent does not fit.
 func fitChrome(innerHeight, wantContent, minContent int, c permChrome, compact string) permChrome {
 	minContent = max(minContent, 1)
 	wantContent = max(wantContent, minContent)
-	short := func(n int) bool { return innerHeight-c.height() < n }
-	// Decoration gives way until the content shows in full.
-	if short(wantContent) {
-		c.gaps = false
+	short := func(c permChrome, n int) bool { return innerHeight-c.height() < n }
+	stacked := compact != "" && lipgloss.Height(c.buttons) > 1
+	if short(c, wantContent) {
+		c.helpGap = false
 	}
-	if short(wantContent) && compact != "" && lipgloss.Height(c.buttons) > 1 {
+	if short(c, wantContent) && stacked {
 		c.buttons = compact
 	}
-	if short(wantContent) {
+	if short(c, wantContent) {
 		c.help = ""
 	}
-	// The header only shrinks when even the minimum content does not fit.
-	if short(minContent) {
+	if short(c, minContent) {
+		c.boxGaps = false
+	}
+	if short(c, minContent) {
 		lines := slices.DeleteFunc(strings.Split(c.header, "\n"), func(l string) bool {
 			return strings.TrimSpace(ansi.Strip(l)) == ""
 		})

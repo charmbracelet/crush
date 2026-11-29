@@ -101,3 +101,30 @@ func TestSSHHostKeyKeepsGapBeforeFingerprint(t *testing.T) {
 	require.Positive(t, row)
 	require.Equal(t, "││", strings.ReplaceAll(strings.TrimSpace(lines[row-1]), " ", ""), "a blank row sits above the fingerprint")
 }
+
+// TestSSHShortTerminalShedsInputGapsBeforeKey verifies the blank rows
+// around the input go before the key rows: previously they were part of
+// the input and could not be shed, so a short terminal cut the key path
+// while keeping two empty rows.
+func TestSSHShortTerminalShedsInputGapsBeforeKey(t *testing.T) {
+	t.Parallel()
+
+	s := styles.CharmtonePantera()
+	for _, tc := range []struct {
+		prompt, want string
+		h            int
+	}{
+		{"Enter passphrase for key '/home/drew/.ssh/id_ed25519': ", "Key: /home/drew/.ssh/id_ed25519", 8},
+		{"Enter PIN for ED25519-SK key /some/very/long/path/to/the/key/id_ed25519_sk: ", "id_ed25519_sk", 7},
+	} {
+		req := sshaskpass.ParsePrompt(tc.prompt)
+		req.ID = "req"
+		m := NewSSH(&common.Common{Styles: &s}, req)
+		lines := drawFits(t, m, 60, tc.h)
+		text := strings.Join(lines, "\n")
+		require.Containsf(t, text, tc.want, "key row cut at 60x%d:\n%s", tc.h, text)
+		cur := m.Draw(uv.NewScreenBuffer(60, tc.h), image.Rect(0, 0, 60, tc.h))
+		require.NotNil(t, cur)
+		require.Contains(t, lines[cur.Y], "> ", "cursor lands on the input row at 60x%d", tc.h)
+	}
+}

@@ -144,7 +144,7 @@ func (m *SSH) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// have no input, just a blank row before the help.
 	var body string
 	if !m.confirm {
-		body = t.Dialog.InputPrompt.Render(m.input.View())
+		body = t.Dialog.InputPrompt.UnsetMarginTop().UnsetMarginBottom().Render(m.input.View())
 	}
 	content, above := credentialLayout{
 		header:  m.headerView(),
@@ -158,8 +158,9 @@ func (m *SSH) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	view := t.Dialog.View.Width(m.width).Render(content)
 	cur := InputCursor(t, m.input.Cursor())
 	if cur != nil {
-		// InputCursor assumes the input sits right under the title.
-		cur.Y += above
+		// InputCursor assumes the input, with its top margin, sits right
+		// under the title; the layout places the input and its margin.
+		cur.Y += above - t.Dialog.InputPrompt.GetMarginTop()
 	}
 	DrawCenterCursor(scr, area, view, cur)
 	return cur

@@ -55,3 +55,24 @@ func TestPinentrySmallTerminalKeepsInputVisible(t *testing.T) {
 		require.Contains(t, lines[cur.Y], "> ", "cursor lands on the input row at %dx%d", sz[0], sz[1])
 	}
 }
+
+// TestPinentryShortTerminalShedsInputGapsBeforeKey verifies the blank
+// rows around the input give way before the key rows in a short terminal.
+func TestPinentryShortTerminalShedsInputGapsBeforeKey(t *testing.T) {
+	t.Parallel()
+
+	s := styles.CharmtonePantera()
+	m := NewPinentry(&common.Common{Styles: &s}, pinentry.PromptRequest{
+		ID:     "req",
+		Kind:   pinentry.KindPassphrase,
+		Prompt: "Please enter the passphrase to unlock the OpenPGP secret key.",
+		Key:    pinentry.Key{KeyID: "877E0EA9036E900E", Holder: "Drew <drew@example.com>"},
+	})
+	lines := drawFits(t, m, 60, 7)
+	text := strings.Join(lines, "\n")
+	require.Contains(t, text, "877E0EA9036E900E", "key row cut:\n%s", text)
+	require.Contains(t, text, "Drew <drew@example.com>", "key row cut:\n%s", text)
+	cur := m.Draw(uv.NewScreenBuffer(60, 7), image.Rect(0, 0, 60, 7))
+	require.NotNil(t, cur)
+	require.Contains(t, lines[cur.Y], "> ", "cursor lands on the input row")
+}

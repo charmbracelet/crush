@@ -118,15 +118,16 @@ func (m *Pinentry) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		header:  m.headerView(),
 		message: t.Dialog.PromptMessage.Width(contentWidth).Render(m.req.Prompt),
 		keyRows: m.keyRows(contentWidth),
-		body:    t.Dialog.InputPrompt.Render(m.input.View()),
+		body:    t.Dialog.InputPrompt.UnsetMarginTop().UnsetMarginBottom().Render(m.input.View()),
 		help:    renderDialogHelp(t, &m.help, m, contentWidth),
 	}.fit(area.Dy() - t.Dialog.View.GetVerticalFrameSize())
 
 	view := t.Dialog.View.Width(m.width).Render(content)
 	cur := InputCursor(t, m.input.Cursor())
 	if cur != nil {
-		// InputCursor assumes the input sits right under the title.
-		cur.Y += above
+		// InputCursor assumes the input, with its top margin, sits right
+		// under the title; the layout places the input and its margin.
+		cur.Y += above - t.Dialog.InputPrompt.GetMarginTop()
 	}
 	DrawCenterCursor(scr, area, view, cur)
 	return cur

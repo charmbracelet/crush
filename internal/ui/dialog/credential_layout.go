@@ -15,7 +15,8 @@ type credentialLayout struct {
 	header  string
 	message string
 	keyRows []string
-	// body is the input row; confirm prompts have none.
+	// body is the input row, rendered without vertical margin; confirm
+	// prompts have none. Blank rows frame it while there is room.
 	body string
 	help string
 	// confirm marks a confirmation, which has no input and gets a blank
@@ -23,8 +24,9 @@ type credentialLayout struct {
 	confirm bool
 }
 
-// fit lays the parts out in height rows, shedding blank rows, then message
-// lines, then key rows, and returns how many rows sit above the input.
+// fit lays the parts out in height rows, shedding blank rows (those
+// framing the input last), then message lines, then key rows, and returns
+// how many rows sit above the input.
 func (l credentialLayout) fit(height int) (string, int) {
 	avail := height - lipgloss.Height(l.header) - lipgloss.Height(l.help)
 	if !l.confirm {
@@ -41,6 +43,11 @@ func (l credentialLayout) fit(height int) (string, int) {
 		}
 		avail--
 		return 1
+	}
+	inputAbove, inputBelow := 0, 0
+	if !l.confirm {
+		inputAbove = take()
+		inputBelow = take()
 	}
 	sep := 0
 	if message != "" && keys != "" {
@@ -62,10 +69,12 @@ func (l credentialLayout) fit(height int) (string, int) {
 		lines = append(lines, keys)
 	}
 	if !l.confirm {
+		lines = append(lines, make([]string, inputAbove)...)
 		lines = append(lines, l.body)
+		lines = append(lines, make([]string, inputBelow)...)
 	}
 	lines = append(lines, make([]string, spacer)...)
 	lines = append(lines, l.help)
-	above := gap + blockHeight(message) + sep + blockHeight(keys)
+	above := gap + blockHeight(message) + sep + blockHeight(keys) + inputAbove
 	return strings.Join(lines, "\n"), above
 }

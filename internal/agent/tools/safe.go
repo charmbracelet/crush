@@ -74,10 +74,9 @@ var gitCodeExecFlags = []string{
 //
 // Deliberately absent:
 //
-//   - env, nice, nohup, timeout: these execute an arbitrary command given
-//     to them. They are resolved by shell.ResolveArgv instead, which peels
-//     them and re-checks whatever is inside. (`time` needs no entry: it
-//     is a shell keyword, handled in safeStmt.)
+//   - env, nice, nohup, timeout: shell.ResolveArgv looks through them to
+//     the command they run, which is checked instead. (`time` needs no
+//     entry: it is a shell keyword, handled in safeStmt.)
 //   - kill, killall: signal arbitrary processes.
 //   - set, unset: mutate shell state.
 //   - git branch/tag/remote with operands, and any git subcommand that
@@ -212,9 +211,8 @@ var safeCommands = []safeCommand{
 		allowOperands: true,
 	},
 
-	// `env` with no command to run just prints the environment. The
-	// wrapper peel below only fires when there is an inner command, so
-	// this entry is reached exactly when there is not.
+	// Bare `env` prints the environment; this only matters if the user
+	// drops env from the block list.
 	{argv: []string{"env"}, restrictFlags: true, allowOperands: false},
 }
 
@@ -284,10 +282,16 @@ func bashGrantKey(command string, dangerous bool) string {
 	if !ok {
 		return command
 	}
-	argv = shell.ResolveArgv(argv)
-	if len(argv) == 0 {
+	inner, opaque, assigns := shell.ResolveArgv(argv)
+	if opaque || assigns || len(inner) == 0 {
 		return command
 	}
+	// A wrapper handed -- is an unusual enough spelling that it keeps the
+	// exact command rather than widening to the program it runs.
+	if slices.Contains(argv[:len(argv)-len(inner)], "--") {
+		return command
+	}
+	argv = inner
 	// Only a bare program name collapses. A path such as ./git or
 	// /tmp/x/git names a specific file, which may be a script in the repo
 	// rather than the program the user approved.
@@ -484,13 +488,11 @@ func safeStmt(stmt *syntax.Stmt, extra []safeCommand) bool {
 	return safeArgv(argv, extra)
 }
 
-// safeArgv reports whether a fully-literal argv is a safe command. The argv
-// is first resolved through any command wrapper, with the same peeling the
-// deny list applies, so the two lists cannot disagree about which command is
-// being run.
+// safeArgv reports whether a fully-literal argv is a safe command, judging
+// the command behind any wrappers just as the block list does.
 func safeArgv(argv []string, extra []safeCommand) bool {
-	argv = shell.ResolveArgv(argv)
-	if len(argv) == 0 {
+	argv, opaque, assigns := shell.ResolveArgv(argv)
+	if opaque || assigns || len(argv) == 0 {
 		return false
 	}
 	match := func(sc safeCommand) bool { return sc.matches(argv) }
@@ -515,10 +517,11 @@ func userSafeCommands(perms *config.Permissions) []safeCommand {
 		if len(argv) == 0 {
 			continue
 		}
-		// A wrapper in front would let the entry stand in for whatever the
-		// wrapper was handed, so resolve it the way every other list does
-		// and record what actually runs.
-		argv = shell.ResolveArgv(argv)
+		// Record what runs behind any wrappers, as every other list does.
+		argv, opaque, assigns := shell.ResolveArgv(argv)
+		if opaque || assigns {
+			continue
+		}
 		argv[0] = shell.NormalizeCommandName(argv[0])
 		out = append(out, safeCommand{
 			argv:          argv,

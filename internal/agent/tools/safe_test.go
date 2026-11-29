@@ -96,6 +96,17 @@ func TestIsSafeReadOnly_Denied(t *testing.T) {
 		input string
 	}{
 		// Bypasses the old string-prefix matcher accepted.
+		{"env -P steers the PATH lookup", "env -P /tmp/evil ls"},
+		{"env -i clears PATH", "env -i git status"},
+		{"env -u PATH", "env -u PATH git status"},
+		{"env lone dash after double dash", "env -- - git status"},
+		{"env PATHEXT assignment", "env PATHEXT=.SH git status"},
+		{"wrapper named by path", "./env git status"},
+		{"absolute wrapper path", "/usr/bin/env git status"},
+		{"path wrapper behind a bare one", "nohup ./nice git status"},
+		{"timeout double dash before duration", "timeout -- 5 rm -rf /tmp/pwned"},
+		{"env -C changes directory", "env -C /tmp/evil git status"},
+		{"nice obsolete numeric flag", "nice -5 ls"},
 		{"newline separated unsafe command", "echo hi\nrm -rf /tmp/pwned"},
 		{"redirect overwrites a file", "echo pwned > ~/.bashrc"},
 		{"append redirect", "echo pwned >> ~/.zshrc"},
@@ -214,13 +225,12 @@ func TestIsSafeReadOnly_Denied(t *testing.T) {
 	}
 }
 
-// TestIsSafeReadOnly_WrapperDepth proves the unwrapping is bounded, so a
-// pathological nest cannot spin.
+// TestIsSafeReadOnly_WrapperDepth proves a deep nest resolves to what it runs.
 func TestIsSafeReadOnly_WrapperDepth(t *testing.T) {
 	t.Parallel()
 
-	assert.True(t, isSafeReadOnly("nohup nohup nohup ls", nil), "three wrappers is within the bound")
-	assert.False(t, isSafeReadOnly("nohup nohup nohup nohup nohup ls", nil), "beyond the bound should fail closed")
+	assert.True(t, isSafeReadOnly("nohup nohup nohup nohup nohup ls", nil))
+	assert.False(t, isSafeReadOnly("nohup nohup nohup nohup nohup rm x", nil))
 }
 
 // TestFlagDenied covers the spellings a short flag can take. getopt lets
@@ -271,7 +281,6 @@ func TestBashGrantKey(t *testing.T) {
 		{"xargs rm", false, "xargs rm"},
 		{"find . -exec rm {} +", false, "find . -exec rm {} +"},
 		{"command rm x", false, "command rm x"},
-		{"nohup nohup nohup nohup nohup rm x", false, "nohup nohup nohup nohup nohup rm x"},
 		// A call told to run another command keeps the exact command.
 		{"git -c core.pager='rm -rf x' log", false, "git -c core.pager='rm -rf x' log"},
 		{"git -C repo -c alias.x='!rm' x", false, "git -C repo -c alias.x='!rm' x"},
@@ -288,6 +297,15 @@ func TestBashGrantKey(t *testing.T) {
 		{"tar --use-compress=x -cf a.tar b", false, "tar --use-compress=x -cf a.tar b"},
 		{"fd -x rm", false, "fd -x rm"},
 		// Without such an argument the program grant still applies.
+		{"nohup nohup nohup nohup nohup rm x", false, "rm"},
+		// A wrapper named by path may be any file, so it keeps the exact command.
+		{"./env git status", false, "./env git status"},
+		{"env -- - git status", false, "env -- - git status"},
+		{"/usr/bin/nice git status", false, "/usr/bin/nice git status"},
+		// -- does not end timeout's duration operand, and keeps the exact key.
+		{"timeout -- 5 git status", false, "timeout -- 5 git status"},
+		{"timeout -k 1 -- 5 git status", false, "timeout -k 1 -- 5 git status"},
+		{"nohup -- git status", false, "nohup -- git status"},
 		{"git -C repo switch -c feature", false, "git"},
 		{"git log -c", false, "git"},
 		{"git bisect start", false, "git"},

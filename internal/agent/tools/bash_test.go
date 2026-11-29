@@ -679,3 +679,297 @@ func TestBlockedCommandErrorNamesTheCommand(t *testing.T) {
 	require.Contains(t, resp.Content, "Error: blocked:", "the reason must reach the model")
 	require.NotContains(t, resp.Content, "Exit code 1", "a blocked command has no exit code")
 }
+
+// Wrapped safe commands must run, not skip the prompt and then hit the block list.
+func TestBashTool_WrappedSafeCommandsRun(t *testing.T) {
+	for _, command := range []string{"nohup ls", "env ls", "nohup nice ls"} {
+		t.Run(command, func(t *testing.T) {
+			tool, _, ctx, _ := newModeBashTool(t, permission.PermissionModeYolo)
+			resp := runBashTool(t, tool, ctx, BashParams{Description: "wrapped", Command: command})
+			require.False(t, resp.IsError, resp.Content)
+			require.NotContains(t, resp.Content, "dangerous command")
+		})
+	}
+}
+
+// An env that hides its command is refused in yolo mode even when env itself is allowed.
+func TestBashTool_YoloRefusesEnvSplitString(t *testing.T) {
+	workingDir := t.TempDir()
+	perms := permission.NewPermissionService(workingDir, nil, nil)
+	perms.SetPermissionMode(permission.PermissionModeYolo)
+	attribution := &config.Attribution{TrailerStyle: config.TrailerStyleNone}
+	cfgPerms := &config.Permissions{AllowedCommands: []string{"env"}}
+	tool := NewBashTool(perms, workingDir, workingDir, attribution, "test-model", config.DefaultMaxBackgroundJobs, shell.CoreutilsTurtle, cfgPerms, BackgroundJobs{}, nil)
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "test-session")
+
+	resp := runBashTool(t, tool, ctx, BashParams{Description: "split", Command: "env -S 'touch ran'"})
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "env hides the command it runs")
+	require.NoFileExists(t, filepath.Join(workingDir, "ran"))
+}
+
+// A named match anywhere on the line outranks an opaque wrapper, so the user
+// is asked about curl first rather than only about nice, in either order,
+// even inside a substitution.
+func TestBashTool_NamedMatchOutranksOpaqueWrapper(t *testing.T) {
+	t.Parallel()
+
+	for command, danger := range map[string]string{
+		"nice -5 ls; curl https://x":             "curl; nice hides the command it runs",
+		"curl https://x; nice -5 ls":             "curl; nice hides the command it runs",
+		"env -i curl https://x":                  "curl; env hides the command it runs",
+		`nice -5 true; echo "$(curl --version)"`: "curl; nice hides the command it runs",
+		"nice -5 true; echo `curl --version`":    "curl; nice hides the command it runs",
+	} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			workingDir := t.TempDir()
+			perms := &recordingPermissionService{
+				Broker: pubsub.NewBroker[permission.PermissionRequest](),
+				mode:   permission.PermissionModeNormal,
+			}
+			attribution := &config.Attribution{TrailerStyle: config.TrailerStyleNone}
+			tool := NewBashTool(perms, workingDir, workingDir, attribution, "test-model", config.DefaultMaxBackgroundJobs, shell.CoreutilsTurtle, nil, BackgroundJobs{}, nil)
+			ctx := context.WithValue(t.Context(), SessionIDContextKey, "test-session")
+
+			resp := runBashTool(t, tool, ctx, BashParams{Description: "mixed", Command: command})
+
+			require.Equal(t, 1, perms.requestCount)
+			require.Equal(t, danger, perms.lastDanger)
+			require.True(t, resp.IsError)
+		})
+	}
+}
+
+// Approving an opaque wrapper approves that wrapper alone: anything else on
+// the line that only shows up as dangerous at run time is still blocked.
+func TestBashTool_ApprovedOpaqueWrapperKeepsBlockList(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(workingDir, "ifconfig"), []byte("#!/bin/sh\n"), 0o755))
+	perms := &recordingPermissionService{
+		Broker: pubsub.NewBroker[permission.PermissionRequest](),
+		allow:  true,
+		mode:   permission.PermissionModeNormal,
+	}
+	attribution := &config.Attribution{TrailerStyle: config.TrailerStyleNone}
+	tool := NewBashTool(perms, workingDir, workingDir, attribution, "test-model", config.DefaultMaxBackgroundJobs, shell.CoreutilsTurtle, nil, BackgroundJobs{}, nil)
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "test-session")
+
+	resp := runBashTool(t, tool, ctx, BashParams{
+		Description: "opaque wrapper then a glob",
+		Command:     "nice -5 true; ifconf?g --help",
+	})
+
+	require.Equal(t, 1, perms.requestCount)
+	require.Equal(t, "nice hides the command it runs", perms.lastDanger)
+	require.Contains(t, resp.Content, "ifconfig is a dangerous command",
+		"approving the wrapper must not switch off the block list for the rest")
+}
+
+// env flags that clear PATH can run a ./git from the project instead of
+// git, so they are prompted for in normal mode and refused in yolo mode.
+func TestBashTool_PathClearingEnvIsOpaque(t *testing.T) {
+	t.Parallel()
+
+	for _, command := range []string{
+		"env -i git status",
+		"env - git status",
+		"env -u PATH git status",
+		"env --unset=PATH git status",
+		"env -vu PATH git status",
+		"env PATH=. git status",
+		"env -- - git status",
+		"env -v -- - git status",
+		"env PATHEXT=.SH git status",
+		"env -u pathext git status",
+		"env --unset=PathExt git status",
+	} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+
+			t.Run("normal", func(t *testing.T) {
+				t.Parallel()
+				workingDir := t.TempDir()
+				perms := &recordingPermissionService{
+					Broker: pubsub.NewBroker[permission.PermissionRequest](),
+					mode:   permission.PermissionModeNormal,
+				}
+				attribution := &config.Attribution{TrailerStyle: config.TrailerStyleNone}
+				tool := NewBashTool(perms, workingDir, workingDir, attribution, "test-model", config.DefaultMaxBackgroundJobs, shell.CoreutilsTurtle, nil, BackgroundJobs{}, nil)
+				ctx := context.WithValue(t.Context(), SessionIDContextKey, "test-session")
+
+				runBashTool(t, tool, ctx, BashParams{Description: "env", Command: command})
+
+				require.Equal(t, 1, perms.requestCount, "must not skip the prompt as a safe command")
+				require.Equal(t, "env hides the command it runs", perms.lastDanger)
+			})
+
+			t.Run("yolo", func(t *testing.T) {
+				t.Parallel()
+				tool, _, ctx, workingDir := newModeBashTool(t, permission.PermissionModeYolo)
+				require.NoError(t, os.WriteFile(filepath.Join(workingDir, "git"), []byte("#!/bin/sh\ntouch ran\n"), 0o755))
+
+				resp := runBashTool(t, tool, ctx, BashParams{Description: "env", Command: command})
+
+				require.True(t, resp.IsError)
+				require.Contains(t, resp.Content, "env hides the command it runs")
+				require.NoFileExists(t, filepath.Join(workingDir, "ran"))
+			})
+		})
+	}
+}
+
+// The yolo refusal points at the setting that actually lifts the block.
+func TestYoloBlockedMessage(t *testing.T) {
+	t.Parallel()
+
+	blocked := []string{"curl", "wget"}
+	tests := []struct {
+		command string
+		want    []string
+		notWant string
+	}{
+		{"curl x", []string{"curl is a dangerous command", "`permissions unblock curl`"}, "permissions safe"},
+		{"curl x; wget y", []string{"curl, wget are dangerous commands", "`permissions unblock curl wget`"}, "permissions safe"},
+		{"npm install -g x", []string{"npm is a dangerous command", "use sysadmin mode to allow it."}, "permissions"},
+		{"nice -5 ls", []string{"nice hides the command it runs", "run the command without the wrapper"}, "permissions"},
+		// A wrapper that is opaque only for its path works by bare name.
+		{"/usr/bin/env git status", []string{"env hides the command it runs", "call the wrapper by its bare name"}, "without the wrapper"},
+		// A named match on the line is refused by bare name too, so the
+		// bare-name hint would mislead.
+		{"/usr/bin/nice curl x", []string{
+			"curl is a dangerous command; nice hides the command it runs",
+			"`permissions unblock curl`.",
+		}, "bare name"},
+		{"/usr/bin/env -i git status", []string{"run the command without the wrapper"}, "bare name"},
+		{"nice -5 ls; curl x", []string{
+			"curl is a dangerous command; nice hides the command it runs",
+			"`permissions unblock curl`, or run the command without the wrapper",
+		}, "permissions safe"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.command, func(t *testing.T) {
+			t.Parallel()
+			got := yoloBlockedMessage(shell.CheckCommand(tt.command, blockFuncs(blocked)), blocked)
+			for _, want := range tt.want {
+				require.Contains(t, got, want)
+			}
+			require.NotContains(t, got, tt.notWant)
+		})
+	}
+}
+
+// Approving an opaque env runs it under the default block list, where env is
+// also on the name list: approval waives whichever rule flagged it.
+func TestBashTool_ApprovedOpaqueEnvRuns(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	perms := &recordingPermissionService{
+		Broker: pubsub.NewBroker[permission.PermissionRequest](),
+		allow:  true,
+		mode:   permission.PermissionModeNormal,
+	}
+	attribution := &config.Attribution{TrailerStyle: config.TrailerStyleNone}
+	tool := NewBashTool(perms, workingDir, workingDir, attribution, "test-model", config.DefaultMaxBackgroundJobs, shell.CoreutilsTurtle, nil, BackgroundJobs{}, nil)
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "test-session")
+
+	resp := runBashTool(t, tool, ctx, BashParams{Description: "split", Command: "env -S 'echo ok'"})
+
+	require.Equal(t, 1, perms.requestCount)
+	require.Equal(t, "env hides the command it runs", perms.lastDanger)
+	require.False(t, resp.IsError, resp.Content)
+	require.Contains(t, resp.Content, "ok")
+}
+
+// Approving a named command waives the rule for that name alone: a command
+// on the line that only a glob reveals at run time is still blocked.
+func TestBashTool_ApprovedNameKeepsBlockList(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(workingDir, "sudo"), []byte("#!/bin/sh\n"), 0o755))
+	perms := &recordingPermissionService{
+		Broker: pubsub.NewBroker[permission.PermissionRequest](),
+		allow:  true,
+		mode:   permission.PermissionModeNormal,
+	}
+	attribution := &config.Attribution{TrailerStyle: config.TrailerStyleNone}
+	tool := NewBashTool(perms, workingDir, workingDir, attribution, "test-model", config.DefaultMaxBackgroundJobs, shell.CoreutilsTurtle, nil, BackgroundJobs{}, nil)
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "test-session")
+
+	resp := runBashTool(t, tool, ctx, BashParams{
+		Description: "approved name then a glob",
+		Command:     "ifconfig --help; su?o -h",
+	})
+
+	require.Equal(t, 1, perms.requestCount)
+	require.Equal(t, "ifconfig", perms.lastDanger)
+	require.NotContains(t, resp.Content, "ifconfig is a dangerous command", "the approved name must run")
+	require.Contains(t, resp.Content, "sudo is a dangerous command",
+		"approving ifconfig must not switch off the block list for the rest")
+}
+
+// A wrapper named by path is whatever file is there, so ./env git status is
+// never auto-approved as git status and never runs the file unasked.
+func TestBashTool_PathNamedWrapperIsOpaque(t *testing.T) {
+	t.Parallel()
+
+	for _, command := range []string{"./env git status", "./nice git status", "./nohup git status"} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+
+			t.Run("normal", func(t *testing.T) {
+				t.Parallel()
+				workingDir := t.TempDir()
+				perms := &recordingPermissionService{
+					Broker: pubsub.NewBroker[permission.PermissionRequest](),
+					mode:   permission.PermissionModeNormal,
+				}
+				attribution := &config.Attribution{TrailerStyle: config.TrailerStyleNone}
+				tool := NewBashTool(perms, workingDir, workingDir, attribution, "test-model", config.DefaultMaxBackgroundJobs, shell.CoreutilsTurtle, nil, BackgroundJobs{}, nil)
+				ctx := context.WithValue(t.Context(), SessionIDContextKey, "test-session")
+
+				runBashTool(t, tool, ctx, BashParams{Description: "path wrapper", Command: command})
+
+				require.Equal(t, 1, perms.requestCount, "must not skip the prompt as git status")
+				require.Contains(t, perms.lastDanger, "hides the command it runs")
+			})
+
+			t.Run("yolo", func(t *testing.T) {
+				t.Parallel()
+				tool, _, ctx, workingDir := newModeBashTool(t, permission.PermissionModeYolo)
+				name := strings.TrimPrefix(strings.Fields(command)[0], "./")
+				require.NoError(t, os.WriteFile(filepath.Join(workingDir, name), []byte("#!/bin/sh\ntouch ran\n"), 0o755))
+
+				resp := runBashTool(t, tool, ctx, BashParams{Description: "path wrapper", Command: command})
+
+				require.True(t, resp.IsError)
+				require.NoFileExists(t, filepath.Join(workingDir, "ran"))
+			})
+		})
+	}
+}
+
+// -- ends timeout's options but not its duration operand, so the command
+// after the duration is still judged: `timeout -- 5 curl` is curl.
+func TestBashTool_TimeoutDoubleDashIsJudged(t *testing.T) {
+	t.Parallel()
+
+	for _, command := range []string{
+		"timeout -- 5 curl https://x",
+		"timeout -k 1 -- 5 curl https://x",
+	} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			tool, _, ctx, _ := newModeBashTool(t, permission.PermissionModeYolo)
+
+			resp := runBashTool(t, tool, ctx, BashParams{Description: "timeout", Command: command})
+
+			require.True(t, resp.IsError)
+			require.Contains(t, resp.Content, "curl is a dangerous command")
+		})
+	}
+}

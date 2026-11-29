@@ -103,7 +103,7 @@ func GetBackgroundShellManager() *BackgroundShellManager {
 // [MaxRunningJobs] are running in total. The shell is tagged with scope,
 // so lookups can be limited to it and [BackgroundShellManager.KillOwned]
 // can stop it with its owner's other shells.
-func (m *BackgroundShellManager) Start(ctx context.Context, scope JobScope, workingDir string, blockFuncs []BlockFunc, coreutils CoreutilsMode, command, description string, maxJobs int) (*BackgroundShell, error) {
+func (m *BackgroundShellManager) Start(ctx context.Context, scope JobScope, opts *Options, command, description string, maxJobs int) (*BackgroundShell, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -117,11 +117,7 @@ func (m *BackgroundShellManager) Start(ctx context.Context, scope JobScope, work
 
 	id := fmt.Sprintf("%03X", idCounter.Add(1))
 
-	shell := NewShell(&Options{
-		WorkingDir: workingDir,
-		BlockFuncs: blockFuncs,
-		Coreutils:  coreutils,
-	})
+	shell := NewShell(opts)
 
 	shellCtx, cancel := context.WithCancel(ctx)
 
@@ -129,7 +125,7 @@ func (m *BackgroundShellManager) Start(ctx context.Context, scope JobScope, work
 		ID:          id,
 		Command:     command,
 		Description: description,
-		WorkingDir:  workingDir,
+		WorkingDir:  shell.cwd,
 		Shell:       shell,
 		StartedAt:   time.Now(),
 		scope:       scope,

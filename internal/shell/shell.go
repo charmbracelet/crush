@@ -72,6 +72,7 @@ type Shell struct {
 	logger     Logger
 	blockFuncs []BlockFunc
 	coreutils  CoreutilsMode
+	hardenGit  bool
 }
 
 // Options for creating a new shell
@@ -83,6 +84,12 @@ type Options struct {
 	// Coreutils selects how core utilities execute. The zero value runs
 	// Turtle, used where no workspace configuration is available.
 	Coreutils CoreutilsMode
+	// HardenGit forces the git config overrides Crush applies to commands
+	// run without the user's approval, so a repository's own config cannot
+	// make git run a program. Set it only for such commands: it also
+	// switches off hooks, which approved commands such as `git commit`
+	// should keep.
+	HardenGit bool
 }
 
 // NewShell creates a new shell instance with the given options
@@ -120,6 +127,7 @@ func NewShell(opts *Options) *Shell {
 		logger:     logger,
 		blockFuncs: opts.BlockFuncs,
 		coreutils:  opts.Coreutils,
+		hardenGit:  opts.HardenGit,
 	}
 }
 
@@ -557,7 +565,13 @@ func isDynamicWord(word *syntax.Word) bool {
 // newInterp creates a new interpreter with the current shell state. A nil
 // stdin is equivalent to an empty input stream.
 func (s *Shell) newInterp(stdin io.Reader, stdout, stderr io.Writer) (*interp.Runner, error) {
-	return newRunner(s.cwd, s.env, stdin, stdout, stderr, s.blockFuncs, s.coreutils)
+	return newRunner(&Options{
+		WorkingDir: s.cwd,
+		Env:        s.env,
+		BlockFuncs: s.blockFuncs,
+		Coreutils:  s.coreutils,
+		HardenGit:  s.hardenGit,
+	}, stdin, stdout, stderr)
 }
 
 // updateShellFromRunner updates the shell from the interpreter after execution.

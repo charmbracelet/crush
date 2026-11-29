@@ -12,7 +12,7 @@ import (
 func finishedJob(t *testing.T, command, description string) *shell.BackgroundShell {
 	t.Helper()
 	m := shell.GetBackgroundShellManager()
-	job, err := m.Start(t.Context(), shell.JobScope{}, t.TempDir(), nil, shell.CoreutilsTurtle, command, description, 50)
+	job, err := m.Start(t.Context(), shell.JobScope{}, &shell.Options{WorkingDir: t.TempDir(), Coreutils: shell.CoreutilsTurtle}, command, description, 50)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = m.Kill(context.Background(), job.ID) })
 	job.Wait()

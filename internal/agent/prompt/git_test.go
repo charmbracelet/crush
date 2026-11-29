@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -87,4 +88,47 @@ func TestGetGitStatusReadsWorktreeBranch(t *testing.T) {
 	out, err := getGitStatus(context.Background(), linked)
 	require.NoError(t, err)
 	require.Contains(t, out, "Current branch: side-work\n")
+}
+
+// Prompt building runs before the user has approved anything, so the
+// repository's own config must not get to run a program through it.
+func TestGetGitStatusIgnoresRepoFsmonitor(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("canary commands use POSIX sh")
+	}
+
+	dir := newRepo(t, "hardened")
+	canary := filepath.Join(t.TempDir(), "canary")
+	runGit(t, dir, "config", "core.fsmonitor", "touch '"+canary+"'; false")
+
+	out, err := getGitStatus(context.Background(), dir)
+	require.NoError(t, err)
+	require.Contains(t, out, "Status: clean\n")
+	require.NoFileExists(t, canary, "building the prompt ran core.fsmonitor")
+
+	cmd := exec.CommandContext(context.Background(), "git", "status")
+	cmd.Dir = dir
+	_ = cmd.Run()
+	require.FileExists(t, canary, "plain git status should run core.fsmonitor, or this test proves nothing")
+}
+
+// A driver cannot be switched off by name, so the status is left out
+// rather than gathered with it in place.
+func TestGetGitStatusSkipsRepoWithDriver(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("canary commands use POSIX sh")
+	}
+
+	dir := newRepo(t, "hardened")
+	canary := filepath.Join(t.TempDir(), "canary")
+	runGit(t, dir, "config", "filter.x.clean", "touch '"+canary+"'; false")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".git", "info", "attributes"), []byte("*.txt filter=x\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("changed"), 0o644))
+
+	out, err := getGitStatus(context.Background(), dir)
+	require.NoError(t, err)
+	require.Equal(t, "Current branch: hardened\n", out)
+	require.NoFileExists(t, canary, "building the prompt ran a clean filter")
 }

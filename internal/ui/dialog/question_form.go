@@ -712,18 +712,26 @@ func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 
 	contentArea := image.Rect(area.Min.X, contentY, area.Max.X, area.Max.Y)
+	if contentArea.Dy() <= 0 || contentArea.Dx() <= 0 {
+		return nil
+	}
 
+	var cur *tea.Cursor
 	if f.isConfirmTab() {
-		return f.confirmComp.Draw(scr, contentArea)
+		cur = f.confirmComp.Draw(scr, contentArea)
+	} else if f.activeIdx < f.numQuestions {
+		cur = f.questions[f.activeIdx].Draw(scr, contentArea)
 	}
-	if f.activeIdx < f.numQuestions {
-		cur := f.questions[f.activeIdx].Draw(scr, contentArea)
-		if cur != nil {
-			cur.Y += contentY - area.Min.Y
-		}
-		return cur
+	if cur == nil {
+		return nil
 	}
-	return nil
+	// Question cursors are relative to the content area; the form's
+	// is relative to its own area, and only shown inside the content.
+	if cur.X < 0 || cur.X >= contentArea.Dx() || cur.Y < 0 || cur.Y >= contentArea.Dy() {
+		return nil
+	}
+	cur.Y += contentY - area.Min.Y
+	return cur
 }
 
 // tabChromeKind is how much tab bar a form draws above its content.

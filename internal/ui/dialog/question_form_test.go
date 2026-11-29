@@ -214,3 +214,27 @@ func TestQuestionFormShortHeightCompactsTabs(t *testing.T) {
 		}
 	}
 }
+
+// A form with no room for content shows no cursor, and a cursor it
+// does show stays inside its area.
+func TestQuestionFormCursorStaysInArea(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	for h := 0; h <= 8; h++ {
+		form := NewQuestionForm(&s, question.Request{ID: "b", Questions: []question.Question{
+			{ID: "q1", Type: question.TypeYesNo, Text: "Sure?"},
+			{ID: "q2", Type: question.TypeFreeText, Text: "Anything else?"},
+		}})
+		form.SetFocused(true)
+		form.HandleKey(tea.KeyPressMsg{Code: ']', Text: "]"})
+		scr := uv.NewScreenBuffer(80, max(h, 1))
+		cur := form.Draw(scr, image.Rect(0, 0, 80, h))
+		if h == 0 {
+			require.Nil(t, cur, "no content rows, no cursor")
+			continue
+		}
+		if cur != nil {
+			require.Lessf(t, cur.Y, h, "h=%d: cursor below the form", h)
+		}
+	}
+}

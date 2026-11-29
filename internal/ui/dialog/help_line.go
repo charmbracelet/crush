@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"cmp"
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/help"
@@ -18,13 +19,34 @@ func renderDialogHelp(t *styles.Styles, h *help.Model, km help.KeyMap, contentWi
 
 // shortHelpLine packs enabled bindings into width, ending in an ellipsis rather than overflowing or on a separator.
 func shortHelpLine(h *help.Model, bindings []key.Binding, width int) string {
+	line, keptEsc := packHelpLine(h, bindings, width)
+	if keptEsc {
+		return line
+	}
+	// When esc does not fit after the other hints, it goes first: the way
+	// out matters more than the hints before it.
+	for i, kb := range bindings {
+		if kb.Enabled() && kb.Help().Key == "esc" {
+			reordered := append([]key.Binding{kb}, slices.Delete(slices.Clone(bindings), i, i+1)...)
+			line, _ = packHelpLine(h, reordered, width)
+			break
+		}
+	}
+	return line
+}
+
+// packHelpLine packs bindings in order into width and reports whether an
+// esc binding is in the result (true when there is none to keep).
+func packHelpLine(h *help.Model, bindings []key.Binding, width int) (string, bool) {
+	hasEsc := slices.ContainsFunc(bindings, func(kb key.Binding) bool { return kb.Enabled() && kb.Help().Key == "esc" })
 	if width <= 0 {
-		return ""
+		return "", !hasEsc
 	}
 	sep := h.Styles.ShortSeparator.Inline(true).Render(h.ShortSeparator)
 	ellipsis := h.Styles.Ellipsis.Inline(true).Render(cmp.Or(h.Ellipsis, "…"))
 
 	var segs []string
+	var keys []string
 	total := 0
 	for _, kb := range bindings {
 		if !kb.Enabled() {
@@ -38,7 +60,8 @@ func shortHelpLine(h *help.Model, bindings []key.Binding, width int) string {
 			h.Styles.ShortDesc.Inline(true).Render(kb.Help().Desc)
 		w := lipgloss.Width(seg)
 		if total+w > width {
-			// End with an ellipsis, dropping earlier hints (with their separators) until it fits.
+			// End with an ellipsis, dropping earlier hints until it fits, but
+			// never drop esc for it: the way out matters more than the marker.
 			for {
 				tail := ellipsis
 				if len(segs) > 0 {
@@ -48,16 +71,17 @@ func shortHelpLine(h *help.Model, bindings []key.Binding, width int) string {
 					segs = append(segs, tail)
 					break
 				}
-				if len(segs) == 0 {
+				if len(segs) == 0 || keys[len(keys)-1] == "esc" {
 					break
 				}
 				total -= lipgloss.Width(segs[len(segs)-1])
-				segs = segs[:len(segs)-1]
+				segs, keys = segs[:len(segs)-1], keys[:len(keys)-1]
 			}
 			break
 		}
 		total += w
 		segs = append(segs, seg)
+		keys = append(keys, kb.Help().Key)
 	}
-	return strings.Join(segs, "")
+	return strings.Join(segs, ""), !hasEsc || slices.Contains(keys, "esc")
 }

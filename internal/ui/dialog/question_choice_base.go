@@ -3,6 +3,7 @@ package dialog
 import (
 	"fmt"
 	"image"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -57,6 +58,8 @@ type choiceList struct {
 	lastViewport int           // last viewport height from drawContent
 	fillInTop    int           // first fill-in row index, or -1
 	fillInBottom int           // last fill-in row index, or -1
+	headerRows   int           // rows of the question header in the last build
+	regionSkip   int           // rows before the scroll region (header and its spacer)
 
 	keyUp    key.Binding
 	keyDown  key.Binding
@@ -308,6 +311,7 @@ func (c *choiceList) buildLines(innerWidth int, fillInPrefix string, itemFn choi
 
 	// Question header + blank separator.
 	push(questionHeader(c.Styles, c.focused, c.Request.Text, innerWidth))
+	c.headerRows = len(lines)
 	push("")
 
 	// Optional markdown description + blank separator.
@@ -467,18 +471,47 @@ func (c *choiceList) drawContent(scr uv.Screen, area uv.Rectangle, fillInPrefix 
 	if overflow {
 		contentWidth = max(0, contentWidth-1)
 	}
-	c.lastLines = lines
-	c.lastViewport = viewport
-	c.clampScroll(lines, viewport)
+
+	// The question header is pinned above a scroll region holding the
+	// rest, so scrolling never leaves a fragment of the question. When
+	// rows run short the spacer below the header goes first, then the
+	// header's trailing lines; the region always keeps a row for the
+	// cursor item.
+	headerRows := min(c.headerRows, len(lines))
+	skip := min(headerRows+1, len(lines))
+	pinned, spacer := headerRows, skip-headerRows
+	if overflow {
+		if viewport-headerRows-spacer < 2 {
+			spacer = 0
+		}
+		pinned = min(headerRows, max(0, viewport-spacer-1))
+	}
+	region := lines[skip:]
+	regionTop := min(viewport, pinned+spacer)
+	regionViewport := viewport - regionTop
+	regionArea := image.Rect(area.Min.X, area.Min.Y+regionTop, area.Max.X, area.Max.Y)
+
+	c.regionSkip = skip
+	c.lastLines = region
+	c.lastViewport = regionViewport
+	c.clampScroll(region, regionViewport)
+
+	for row := range min(pinned, viewport) {
+		if ln := lines[row]; ln.text != "" {
+			y := area.Min.Y + row
+			uv.NewStyledString(ln.text).Draw(scr, image.Rect(area.Min.X, y, area.Min.X+contentWidth, y+1))
+		}
+	}
 
 	// Blit the visible window.
 	var cur *tea.Cursor
-	for screenRow := range viewport {
-		idx := c.scrollOffset + screenRow
-		if idx >= len(lines) {
+	for regionRow := range regionViewport {
+		idx := c.scrollOffset + regionRow
+		if idx >= len(region) {
 			break
 		}
-		ln := lines[idx]
+		ln := region[idx]
+		screenRow := regionTop + regionRow
 		y := area.Min.Y + screenRow
 		if ln.text != "" {
 			uv.NewStyledString(ln.text).Draw(scr, image.Rect(area.Min.X, y, area.Min.X+contentWidth, y+1))
@@ -497,31 +530,27 @@ func (c *choiceList) drawContent(scr uv.Screen, area uv.Rectangle, fillInPrefix 
 		}
 	}
 
-	// Clamp cursor to visible area to prevent overflow.
+	// Clamp cursor to the scroll region to prevent overflow.
 	if cur != nil {
-		if cur.Y < 0 {
-			cur.Y = 0
-		} else if cur.Y >= viewport {
-			cur.Y = viewport - 1
-		}
-		if cur.X < 0 {
-			cur.X = 0
-		} else if cur.X >= area.Dx() {
-			cur.X = area.Dx() - 1
+		if regionViewport <= 0 || area.Dx() <= 0 {
+			cur = nil
+		} else {
+			cur.Y = min(max(cur.Y, regionTop), viewport-1)
+			cur.X = min(max(cur.X, 0), area.Dx()-1)
 		}
 	}
 
-	// Scrollbar.
-	if overflow {
-		sb := common.Scrollbar(c.Styles, viewport, len(lines), viewport, c.scrollOffset)
+	// Scrollbar, beside the scroll region.
+	if overflow && regionViewport > 0 {
+		sb := common.Scrollbar(c.Styles, regionViewport, len(region), regionViewport, c.scrollOffset)
 		if sb != "" {
 			x := area.Max.X - 1
-			uv.NewStyledString(sb).Draw(scr, image.Rect(x, area.Min.Y, x+1, area.Min.Y+viewport))
+			uv.NewStyledString(sb).Draw(scr, image.Rect(x, regionArea.Min.Y, x+1, regionArea.Min.Y+regionViewport))
 		}
 	}
 
 	// Build hit layers for choice rows.
-	c.buildChoiceCompositor(lines, area, contentWidth)
+	c.buildChoiceCompositor(region, regionArea, contentWidth)
 
 	return cur
 }
@@ -594,10 +623,11 @@ func (c *choiceList) clampToBounds(lines []contentLine, viewport int) {
 	c.scrollOffset = min(max(0, c.scrollOffset), limit)
 	// When fill-in is active, ensure at least one fill-in line
 	// remains visible in the viewport.
-	if c.isFillIn() && c.fillInTop >= 0 {
-		fillInBottom := c.fillInBottom
-		if fillInBottom < 0 {
-			fillInBottom = c.fillInTop
+	if c.isFillIn() && c.fillInTop >= c.regionSkip {
+		fillInTop := c.fillInTop - c.regionSkip
+		fillInBottom := c.fillInBottom - c.regionSkip
+		if fillInBottom < fillInTop {
+			fillInBottom = fillInTop
 		}
 		// If scrolled past the fill-in entirely, pull back so
 		// the last fill-in line is at the bottom of the viewport.
@@ -606,8 +636,8 @@ func (c *choiceList) clampToBounds(lines []contentLine, viewport int) {
 		}
 		// If scrolled above the fill-in start while fill-in is
 		// taller than the viewport, pin to fill-in start.
-		if c.scrollOffset+viewport <= c.fillInTop && fillInBottom-c.fillInTop+1 >= viewport {
-			c.scrollOffset = c.fillInTop
+		if c.scrollOffset+viewport <= fillInTop && fillInBottom-fillInTop+1 >= viewport {
+			c.scrollOffset = fillInTop
 		}
 	}
 }
@@ -664,16 +694,22 @@ func (c *choiceList) clampScroll(lines []contentLine, viewport int) {
 		return
 	}
 
-	// Keep one line below the cursor visible (trailing pad on the
-	// last item, a separator otherwise) so the selection is never
-	// flush against the bottom edge.
-	below := min(cursorBottom+1, len(lines)-1)
-
-	// On the first selectable item, prefer the top so the header
-	// and description (nothing selectable sits above them) come
-	// into view.
+	// On the first selectable item, prefer the top so the
+	// description (nothing selectable sits above it) comes into view.
 	if c.cursorIdx == 0 {
 		c.scrollOffset = 0
+	}
+
+	// Keep one line below the cursor visible (trailing pad on the
+	// last item, a separator otherwise) so the selection is never
+	// flush against the bottom edge. The pad is the first thing to
+	// go: it never scrolls away description rows that would
+	// otherwise still show.
+	below := min(cursorBottom+1, len(lines)-1)
+	introRows := slices.IndexFunc(lines, func(ln contentLine) bool { return ln.choiceIdx >= 0 })
+	withoutPad := max(c.scrollOffset, cursorBottom-viewport+1)
+	if below-viewport+1 > withoutPad && withoutPad < introRows {
+		below = cursorBottom
 	}
 	// Push the window down if the cursor's bottom fell below it.
 	if below >= c.scrollOffset+viewport {

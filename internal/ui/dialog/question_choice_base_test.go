@@ -329,3 +329,26 @@ func TestChoiceHeightCountsWrappedLabels(t *testing.T) {
 		require.Containsf(t, out, "Something else?", "%s:\n%s", name, out)
 	}
 }
+
+// Scrolling to a low choice on a short viewport keeps the whole
+// question visible above the list instead of leaving a fragment.
+func TestChoiceListPinsQuestionWhileScrolling(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	d := NewSingleChoice(&s, question.Question{
+		ID: "q1", Type: question.TypeSingleChoice,
+		Text:        "Which database should we migrate the analytics store to?",
+		Description: "This affects the nightly jobs and dashboards.",
+		Choices:     []question.Choice{{ID: "a", Label: "Postgres"}, {ID: "b", Label: "MySQL"}, {ID: "c", Label: "SQLite"}},
+	})
+	d.SetFocused(true)
+	d.moveDown()
+	d.moveDown()
+	for h := 3; h <= 8; h++ {
+		scr := uv.NewScreenBuffer(58, h)
+		d.Draw(scr, image.Rect(0, 0, 58, h))
+		lines := strings.Split(scr.String(), "\n")
+		require.Containsf(t, lines[0], "Which database", "h=%d: question scrolled away:\n%s", h, scr.String())
+		require.Containsf(t, scr.String(), "SQLite", "h=%d: cursor choice hidden:\n%s", h, scr.String())
+	}
+}

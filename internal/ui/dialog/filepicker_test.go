@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -190,4 +191,64 @@ func TestFilePickerEmptyDirectoryPadded(t *testing.T) {
 	fp, _ := NewFilePicker(newPickerTestCommon())
 	lines := drawFits(t, fp, 100, 30)
 	require.Contains(t, strings.Join(lines, "\n"), "│  Empty directory")
+}
+
+// writeTestPNGs writes n small PNGs into a new temporary directory.
+func writeTestPNGs(t *testing.T, n int) string {
+	t.Helper()
+	dir, path := writeTestPNG(t)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	for i := 1; i < n; i++ {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("img%02d.png", i)), data, 0o644))
+	}
+	return dir
+}
+
+// countFileRows returns how many listed files the screen lines show.
+func countFileRows(lines []string) int {
+	n := 0
+	for _, l := range lines {
+		if strings.Contains(l, ".png") {
+			n++
+		}
+	}
+	return n
+}
+
+// TestFilePickerListRegrowsAfterShrink verifies the file list takes its
+// rows back once the terminal grows again. Previously the list only ever lost rows:
+// after shrinking and growing, 15 images showed in 6 rows instead of 10.
+func TestFilePickerListRegrowsAfterShrink(t *testing.T) {
+	t.Parallel()
+
+	fp, initCmd := newPreviewTestPicker(writeTestPNGs(t, 15))
+	drawFits(t, fp, 100, 40)
+	fp.HandleMsg(initCmd())
+
+	lines := drawFits(t, fp, 100, 40)
+	require.Equal(t, filePickerMinHeight, countFileRows(lines))
+
+	drawFits(t, fp, 100, 12)
+	lines = drawFits(t, fp, 100, 40)
+	require.Equal(t, filePickerMinHeight, countFileRows(lines), "the list regrows:\n%s", strings.Join(lines, "\n"))
+}
+
+// TestFilePickerPreviewShrinksGradually verifies that one row less does
+// not drop the whole preview: the file list gives up rows to keep the
+// preview at its minimum size first.
+func TestFilePickerPreviewShrinksGradually(t *testing.T) {
+	t.Parallel()
+
+	fp, initCmd := newPreviewTestPicker(writeTestPNGs(t, 15))
+	fp.HandleMsg(initCmd())
+	prev := filePickerMinHeight
+	for h := 22; h >= 17; h-- {
+		lines := drawFits(t, fp, 100, h)
+		text := strings.Join(lines, "\n")
+		require.Containsf(t, text, "No preview", "preview dropped at height %d:\n%s", h, text)
+		rows := countFileRows(lines)
+		require.GreaterOrEqualf(t, rows, prev-1, "list lost more than a row at height %d", h)
+		prev = rows
+	}
 }

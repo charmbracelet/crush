@@ -232,21 +232,30 @@ func (f *FilePicker) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	avail := max(0, area.Dy()-rc.ChromeHeight())
 	height := min(filePickerMinHeight, avail)
 
-	// Preview in the height left, hidden when there is too little room.
-	// The size is recorded even before the directory has loaded, so the
-	// message that lists it already schedules the preview load: no later
-	// message is guaranteed to follow.
+	// Preview in the height left. Once it is down to its minimum the file
+	// list gives up rows to keep it, down to as many rows as the preview's
+	// minimum, so the preview is not dropped while the list still has
+	// rows to spare; below that the preview is hidden. The size is
+	// recorded even before the directory has loaded, so the message that
+	// lists it already schedules the preview load: no later message is
+	// guaranteed to follow.
+	previewFrame := t.Dialog.ImagePreview.GetVerticalFrameSize()
 	imgPrevHeight := min(
-		filePickerMinHeight*2-t.Dialog.ImagePreview.GetVerticalFrameSize(),
-		avail-height-gap-t.Dialog.ImagePreview.GetVerticalFrameSize(),
+		filePickerMinHeight*2-previewFrame,
+		avail-height-gap-previewFrame,
 	)
-	if imgPrevHeight < filePickerMinPreviewHeight {
-		imgPrevHeight = 0
+	if short := filePickerMinPreviewHeight - imgPrevHeight; short > 0 {
+		if spare := height - filePickerMinPreviewHeight; spare >= short {
+			height -= short
+			imgPrevHeight = filePickerMinPreviewHeight
+		} else {
+			imgPrevHeight = 0
+		}
 	}
 	imgPrevWidth := innerWidth - t.Dialog.ImagePreview.GetHorizontalFrameSize()
 	f.imgPrevWidth = imgPrevWidth
 	f.imgPrevHeight = imgPrevHeight
-	f.fp.SetHeight(height)
+	f.setListHeight(height)
 
 	styles := t.FilePicker
 	styles.File = styles.File.Width(innerWidth)
@@ -270,6 +279,16 @@ func (f *FilePicker) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	DrawCenter(scr, area, view)
 	return nil
+}
+
+// setListHeight sizes the file list to height rows. The list's own
+// SetHeight only ever lowers the last visible row, so a list that shrank
+// would stay short once there is room again; a window size message makes
+// it recompute the visible rows from the first one. The picker's height is
+// managed here, so the message changes nothing else.
+func (f *FilePicker) setListHeight(height int) {
+	f.fp.SetHeight(height)
+	f.fp, _ = f.fp.Update(tea.WindowSizeMsg{Height: height})
 }
 
 // imagePreview returns the image preview section of the [FilePicker] dialog.

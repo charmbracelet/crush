@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sync"
 
 	"charm.land/bubbles/v2/textarea"
@@ -41,23 +44,56 @@ type promptState struct {
 
 var joySetupOnce sync.Once
 
+// promptCommands matches the names of joy's keybinds that cannot work in
+// the prompt: those that open a prompt of joy's own, which the prompt does
+// not draw (the : command line, searches, regex selects, shell pipes,
+// renames), and those that need a file, a buffer, a window, the workspace,
+// git, a language server, the REPL or the debugger.
+var promptCommands = regexp.MustCompile(`(^|\.)command(-mode|-palette)?$|execute-extended-command|` +
+	`search-(forward|backward)$|^helix\.r?search$|global-search|search-project|^(find|find-next|find-previous|replace)$|` +
+	`isearch|query-replace|select-regex|^helix\.split-selection$|keep-selections|remove-selections|shell-|` +
+	`rename|code-action|show-corrections|^(go-to-line|emacs\.goto-line)$|replace-string|dired|` +
+	`file|buffer|window|picker|explorer|symbol|diagnostic|definition|declaration|implementation|reference|` +
+	`hover|(^|\.)git-|repl-send|dap-|fold|format|project|workspace|recent-files|-test$|save|write|config|` +
+	`^(word-wrap|line-numbers|status-bar)$`)
+
+// promptKeeps are names promptCommands matches that only edit or move in
+// the text, so they stay.
+var promptKeeps = []string{
+	"helix.goto-file-start",
+	"helix.goto-window-top", "helix.goto-window-center", "helix.goto-window-bottom",
+	"emacs.beginning-of-buffer", "emacs.end-of-buffer", "emacs.mark-whole-buffer",
+	"emacs.kill-ring-save", "emacs.keyboard-quit",
+}
+
+// promptKeybinds is how the prompt rebinds joy's keys: crush owns quit, the
+// clipboard and the help, and the commands that cannot work in a prompt
+// are unbound, which also drops them from the key hints.
+func promptKeybinds() map[string][]string {
+	bindings := map[string][]string{
+		"select-all": {"ctrl+shift+a"},
+		"copy":       {},
+		"paste":      {},
+		"cut":        {},
+		"quit":       {},
+		"help":       {},
+	}
+	for _, kb := range joyeditor.AllKeybinds() {
+		name := kb.Name()
+		if promptCommands.MatchString(name) && !slices.Contains(promptKeeps, name) {
+			bindings[name] = []string{}
+		}
+	}
+	return bindings
+}
+
 // newPromptEditor creates the prompt editor with joy's file-oriented
 // features off and the keys crush handles itself unbound.
 func newPromptEditor() promptEditor {
 	joySetupOnce.Do(func() {
-		// crush owns quit, the clipboard and its help; the prompt has no
-		// file to save and no joy config to open.
-		_ = joyeditor.Rebind(map[string][]string{
-			"select-all":  {"ctrl+shift+a"},
-			"copy":        {},
-			"paste":       {},
-			"cut":         {},
-			"quit":        {},
-			"save":        {},
-			"open-config": {},
-			"help":        {},
-			"go-to-line":  {},
-		})
+		if err := joyeditor.Rebind(promptKeybinds()); err != nil {
+			slog.Error("Failed to set the prompt's keybinds", "error", err)
+		}
 		// crush paints its own background.
 		joyeditor.SetThemeBackground(false)
 	})
@@ -343,24 +379,10 @@ func (p *promptEditor) LineInfo() promptLineInfo {
 	}
 }
 
-// joyThemeDir is where the prompt's theme, derived from crush's styles, is
-// written for joy to load.
-var (
-	joyThemeDirOnce sync.Once
-	joyThemeDir     string
-)
-
 // SetStyles restyles the prompt from crush's textarea styles, bridging
 // them into a joy theme.
 func (p *promptEditor) SetStyles(s textarea.Styles) {
 	p.ensure()
-	joyThemeDirOnce.Do(func() {
-		joyThemeDir, _ = os.MkdirTemp("", "crush-joy-")
-	})
-	if joyThemeDir == "" {
-		return
-	}
-
 	styles := map[string]any{}
 	if fg := hexColor(s.Focused.Text.GetForeground()); fg != "" {
 		styles["text"] = map[string]string{"fg": fg}
@@ -391,11 +413,9 @@ func (p *promptEditor) SetStyles(s textarea.Styles) {
 	if err != nil {
 		return
 	}
-	if err := os.WriteFile(filepath.Join(joyThemeDir, "crush.json"), data, 0o600); err != nil {
-		return
-	}
-	t, err := joyeditor.LoadTheme("crush", joyThemeDir, true)
+	t, err := loadJoyTheme(data)
 	if err != nil {
+		slog.Error("Failed to style the prompt", "error", err)
 		return
 	}
 	joyeditor.SetTheme(t)
@@ -459,4 +479,41 @@ func (m *UI) scrollPromptKeyHints(msg tea.KeyPressMsg) bool {
 	}
 	title, hints := m.prompt.ModalHints(nil)
 	return len(hints) > 0 && joyeditor.ScrollKeyHints(msg, title, hints, m.height)
+}
+
+// focusPromptToInsert moves the focus to a vim or Helix prompt when one of
+// the keys entering insert mode is pressed with the chat or the sidebar
+// focused, and runs it there, so i always starts typing. It reports
+// whether it did.
+func (m *UI) focusPromptToInsert(msg tea.KeyPressMsg) (tea.Cmd, bool) {
+	if (m.focus != uiFocusMain && m.focus != uiFocusSidebar) || m.activeInline != nil || !m.prompt.Modal() {
+		return nil, false
+	}
+	switch msg.String() {
+	case "i", "a", "I", "A", "o", "O":
+	default:
+		return nil, false
+	}
+	m.focus = uiFocusEditor
+	m.sidebarScrollbarVisible = false
+	m.chat.Blur()
+	cmd := m.prompt.Focus()
+	if !m.prompt.Resting() {
+		return cmd, true // already inserting: focusing is enough
+	}
+	return tea.Batch(cmd, m.updateTextarea(msg)), true
+}
+
+// loadJoyTheme loads the joy theme file data: joy reads themes from a
+// directory, so it is written to a temporary one, removed once loaded.
+func loadJoyTheme(data []byte) (*joyeditor.Theme, error) {
+	dir, err := os.MkdirTemp("", "crush-joy-")
+	if err != nil {
+		return nil, err //nolint:wrapcheck
+	}
+	defer os.RemoveAll(dir)
+	if err := os.WriteFile(filepath.Join(dir, "crush.json"), data, 0o600); err != nil {
+		return nil, err //nolint:wrapcheck
+	}
+	return joyeditor.LoadTheme("crush", dir, true) //nolint:wrapcheck
 }

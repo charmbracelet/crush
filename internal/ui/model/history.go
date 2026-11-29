@@ -93,6 +93,13 @@ func (m *UI) handleHistoryDown(msg tea.Msg) tea.Cmd {
 // handleHistoryEscape handles escape for exiting history navigation.
 func (m *UI) handleHistoryEscape(msg tea.Msg) tea.Cmd {
 	prevHeight := m.prompt.Height()
+	// In vim and Helix modes Esc is the editor's, to leave insert mode: it
+	// stops browsing the history and keeps the recalled prompt to edit.
+	if m.promptHistory.index >= 0 && m.prompt.Modal() {
+		m.promptHistory.index = -1
+		m.promptHistory.draft = m.prompt.Value()
+		return m.updateTextarea(msg)
+	}
 	// Return to current draft when browsing history.
 	if m.promptHistory.index >= 0 {
 		m.promptHistory.index = -1

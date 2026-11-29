@@ -3530,8 +3530,16 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 		cmds = append(cmds, m.updateInitializeView(msg)...)
 		return tea.Batch(cmds...)
 	case uiChat, uiLanding:
+		if cmd, ok := m.focusPromptToInsert(msg); ok {
+			return tea.Batch(append(cmds, cmd)...)
+		}
 		switch m.focus {
 		case uiFocusEditor:
+			// Keys reaching the prompt find it focused, whichever way
+			// the focus got here: blurred, it would ignore them.
+			if !m.prompt.Focused() {
+				cmds = append(cmds, m.prompt.Focus())
+			}
 			// Handle completions if open.
 			if m.completionsOpen {
 				if msg, ok := m.completions.Update(msg); ok {
@@ -4025,7 +4033,7 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	m.status.SetHideHelp(isOnboarding)
 	m.status.SetMode(m.mode, m.permModeCached())
 	editorMode := ""
-	if (m.state == uiChat || m.state == uiLanding) && m.activeInline == nil {
+	if m.promptActive() {
 		editorMode = m.prompt.ModeName()
 	}
 	m.status.SetEditorMode(editorMode)

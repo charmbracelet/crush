@@ -3,6 +3,7 @@ package model
 import (
 	"strings"
 	"testing"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/require"
@@ -11,7 +12,7 @@ import (
 // pressKey sends a key through Update, as a running program would.
 func pressKey(p *promptEditor, code rune) {
 	msg := tea.KeyPressMsg{Code: code}
-	if code >= 0x20 && code != 0x7f {
+	if unicode.IsPrint(code) {
 		msg.Text = string(code)
 	}
 	*p, _ = p.Update(msg)
@@ -143,15 +144,12 @@ func TestPromptEditorResting(t *testing.T) {
 		pressKey(&p, tea.KeyEscape)
 		require.True(t, p.Resting())
 
+		// : and / open joy's prompts, which the prompt does not draw:
+		// they are unbound, and leave it in normal mode.
 		pressKey(&p, ':')
-		require.False(t, p.Resting(), "command line open")
-		pressKey(&p, tea.KeyEscape)
-		require.True(t, p.Resting())
-
+		require.True(t, p.Resting(), "no command line")
 		pressKey(&p, '/')
-		require.False(t, p.Resting(), "search prompt open")
-		pressKey(&p, tea.KeyEscape)
-		require.True(t, p.Resting())
+		require.True(t, p.Resting(), "no search prompt")
 		require.Equal(t, "hello", p.Value())
 	})
 

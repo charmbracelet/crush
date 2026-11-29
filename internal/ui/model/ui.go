@@ -4789,6 +4789,13 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 		// editor
 		// ------
 		// help
+		// The blank row above the header is the first thing a short
+		// terminal gives up, before any landing content. The model info
+		// is usually two rows; layout must not render it to find out.
+		mainRows := appRect.Dy() - landingHeaderHeight - editorHeight
+		if appRect.Min.Y > area.Min.Y && mainRows < landingFullHeight(2) {
+			appRect.Min.Y--
+		}
 		var headerRect, mainRect image.Rectangle
 		layout.Vertical(
 			layout.Len(landingHeaderHeight),

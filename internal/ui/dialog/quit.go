@@ -177,24 +177,31 @@ func (q *Quit) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// off-screen, and each wrapped line is centered like the rest of the
 	// dialog rather than hanging off the left. The button row is blank
 	// while measuring: the buttons are painted as layers on top of it so
-	// their bounds double as mouse hit regions.
-	render := func(textWidth int, buttonRow string) (string, int) {
+	// their bounds double as mouse hit regions. shed drops parts for a
+	// short terminal: 1 drops the hints, 2 also the blank rows.
+	render := func(textWidth int, buttonRow string, shed int) (string, int) {
 		wrap := func(s string) string {
 			wrapped := balancedWrap(s, textWidth)
 			return lipgloss.NewStyle().Width(lipgloss.Width(wrapped)).Align(lipgloss.Center).Render(wrapped)
 		}
+		var blank []string
+		if shed < 2 {
+			blank = []string{""}
+		}
 		lines := []string{wrap(quitQuestion)}
 		if warningText != "" {
-			lines = append(lines, "", warningStyle.Render(wrap(warningText)))
+			lines = append(append(lines, blank...), warningStyle.Render(wrap(warningText)))
 		}
-		lines = append(lines, "")
+		lines = append(lines, blank...)
 		buttonLine := blockHeight(strings.Join(lines, "\n"))
-		lines = append(lines,
-			buttonRow,
-			"",
-			hintStyle.Render(wrap(quitHintLineOne)),
-			hintStyle.Render(wrap(quitHintLineTwo)),
-		)
+		lines = append(lines, buttonRow)
+		if shed < 1 {
+			lines = append(lines,
+				"",
+				hintStyle.Render(wrap(quitHintLineOne)),
+				hintStyle.Render(wrap(quitHintLineTwo)),
+			)
+		}
 		return baseStyle.Render(lipgloss.JoinVertical(lipgloss.Center, lines...)), buttonLine
 	}
 
@@ -203,10 +210,17 @@ func (q *Quit) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	frameStyle := q.com.Styles.Dialog.Quit.Frame
 	blankRow := strings.Repeat(" ", buttonsWidth)
 	textWidth := max(buttonsWidth, area.Dx()-frameStyle.GetHorizontalFrameSize()-baseStyle.GetHorizontalFrameSize())
-	content, buttonLine := render(textWidth, blankRow)
+	content, buttonLine := render(textWidth, blankRow, 0)
 	if lipgloss.Height(content)+frameStyle.GetVerticalFrameSize() > area.Dy() {
 		textWidth = max(buttonsWidth, area.Dx()-frameStyle.GetHorizontalBorderSize()-baseStyle.GetHorizontalFrameSize())
-		content, buttonLine = render(textWidth, blankRow)
+		content, buttonLine = render(textWidth, blankRow, 0)
+	}
+	// Still too tall without the padding: drop the hints, then the blank
+	// rows, before the border is clipped.
+	shed := 0
+	for shed < 2 && lipgloss.Height(content)+frameStyle.GetVerticalBorderSize() > area.Dy() {
+		shed++
+		content, buttonLine = render(textWidth, blankRow, shed)
 	}
 
 	// Drop whichever padding the measured content leaves no room for.
@@ -245,7 +259,7 @@ func (q *Quit) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	} else {
 		// The buttons don't fit on screen as layers, so render them inline
 		// as part of the content instead: the user always sees them.
-		inline, _ := render(textWidth, buttons)
+		inline, _ := render(textWidth, buttons, shed)
 		DrawCenter(scr, area, frameStyle.Render(inline))
 	}
 	return nil

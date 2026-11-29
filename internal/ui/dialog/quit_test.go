@@ -107,3 +107,24 @@ func widest(s string) int {
 	}
 	return n
 }
+
+// TestQuitShortTerminalKeepsBorder verifies a short terminal drops the
+// hint lines, then the blank rows, before the bottom border is clipped,
+// and that the buttons stay clickable where they are painted.
+// Previously only the frame padding was dropped, so the border went at
+// seven rows (nine with a subagent warning).
+func TestQuitShortTerminalKeepsBorder(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ subagents, minH int }{{0, 5}, {1, 7}, {3, 7}} {
+		for h := 9; h >= tc.minH; h-- {
+			q := NewQuit(newPickerTestCommon(), tc.subagents)
+			lines := drawFits(t, q, 60, h)
+			text := strings.Join(lines, "\n")
+			require.Containsf(t, text, "Nope", "buttons missing at 60x%d:\n%s", h, text)
+			require.NotNilf(t, q.compositor, "buttons not clickable at 60x%d", h)
+			x, y := quitButtonPoint(t, q, 1)
+			require.Containsf(t, lines[y][x-3:], "Nope", "hit region misses the button at 60x%d", h)
+		}
+	}
+}

@@ -159,10 +159,11 @@ func (r *Reasoning) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	f := newPickerFrame(t, area, reasoningDialogMaxWidth, 0, &r.input, &r.help, r)
 	f.Title = "Select Reasoning Effort"
 	f.addInput()
-	// Fit the dialog to the list content, within the min/max bounds.
+	// Fit the dialog to the list content, within the min/max bounds, and
+	// then to the area: the minimum must not push the border off-screen.
 	border := t.Dialog.View.GetVerticalBorderSize()
 	desired := f.ChromeHeight() + t.Dialog.List.GetVerticalFrameSize() + r.list.TotalHeight() - border
-	f.height = max(reasoningDialogMinHeight, min(reasoningDialogMaxHeight, desired, area.Dy()-border)) + border
+	f.height = max(0, min(max(reasoningDialogMinHeight, min(reasoningDialogMaxHeight, desired)), area.Dy()-border)) + border
 
 	visibleCount := len(r.list.FilteredItems())
 	f.addList(r.list, visibleCount == 0, emptyNoMatches, func(int) {

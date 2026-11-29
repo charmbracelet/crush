@@ -60,10 +60,15 @@ func (t *aliasedTool) SetProviderOptions(opts fantasy.ProviderOptions) {
 	t.inner.SetProviderOptions(opts)
 }
 
-// paramProperties returns the top-level properties of a tool's JSON schema.
-func paramProperties(parameters map[string]any) map[string]any {
-	properties, _ := parameters["properties"].(map[string]any)
-	return properties
+// paramSchema returns the tool's parameter properties and whether they live
+// under a "properties" key. fantasy's ToolInfo.Parameters is a flat map of
+// parameter name to schema; MCP tools may supply a raw JSON Schema object
+// with a nested "properties" map.
+func paramSchema(parameters map[string]any) (map[string]any, bool) {
+	if properties, ok := parameters["properties"].(map[string]any); ok {
+		return properties, true
+	}
+	return parameters, false
 }
 
 // resolveParamAliases turns configured name pairs into model param -> tool
@@ -73,7 +78,7 @@ func resolveParamAliases(inner fantasy.AgentTool, raw map[string]string) map[str
 	if len(raw) == 0 {
 		return nil
 	}
-	properties := paramProperties(inner.Info().Parameters)
+	properties, _ := paramSchema(inner.Info().Parameters)
 	resolved := make(map[string]string, len(raw))
 	for first, second := range raw {
 		_, firstExists := properties[first]
@@ -110,16 +115,19 @@ func exposedParameters(parameters map[string]any, params map[string]string) map[
 	for key, value := range parameters {
 		out[key] = value
 	}
-	if properties, ok := out["properties"].(map[string]any); ok {
-		renamed := make(map[string]any, len(properties))
-		for name, schema := range properties {
-			if alias, ok := reverse[name]; ok {
-				renamed[alias] = schema
-			} else {
-				renamed[name] = schema
-			}
+	properties, nested := paramSchema(out)
+	renamed := make(map[string]any, len(properties))
+	for name, schema := range properties {
+		if alias, ok := reverse[name]; ok {
+			renamed[alias] = schema
+		} else {
+			renamed[name] = schema
 		}
+	}
+	if nested {
 		out["properties"] = renamed
+	} else {
+		out = renamed
 	}
 	if names, ok := out["required"].([]any); ok {
 		renamed := make([]any, len(names))

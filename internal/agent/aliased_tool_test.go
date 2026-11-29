@@ -78,6 +78,46 @@ func TestAliasedToolRemapsParameterNames(t *testing.T) {
 	require.Equal(t, float64(12), got["offset"], "unmapped parameters pass through")
 }
 
+type fantasyViewInput struct {
+	FilePath string `json:"file_path"`
+	Offset   int    `json:"offset,omitempty"`
+}
+
+// fantasy generates a flat parameter map (name -> schema), unlike a raw JSON
+// Schema object. The alias must rewrite that map and ToolInfo.Required or the
+// model is shown the original parameter and validation rejects its call.
+func TestAliasedToolWithFantasyGeneratedSchema(t *testing.T) {
+	t.Parallel()
+
+	for _, mapping := range []map[string]string{
+		{"filePath": "file_path"},
+		{"file_path": "filePath"},
+	} {
+		var got fantasyViewInput
+		inner := fantasy.NewAgentTool("view", "read a file",
+			func(_ context.Context, input fantasyViewInput, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
+				got = input
+				return fantasy.NewTextResponse("ok"), nil
+			})
+		wrapped := newAliasedTool(inner, "read", "view", mapping)
+
+		info := wrapped.Info()
+		require.Equal(t, "read", info.Name)
+		require.Contains(t, info.Parameters, "filePath")
+		require.NotContains(t, info.Parameters, "file_path")
+		require.Contains(t, info.Required, "filePath")
+		require.NotContains(t, info.Required, "file_path")
+
+		_, err := wrapped.Run(context.Background(), fantasy.ToolCall{
+			Name:  "read",
+			Input: `{"filePath":"main.go","offset":7}`,
+		})
+		require.NoError(t, err)
+		require.Equal(t, "main.go", got.FilePath)
+		require.Equal(t, 7, got.Offset)
+	}
+}
+
 func TestResolveParamAliasesRejectsInvalidMappings(t *testing.T) {
 	t.Parallel()
 

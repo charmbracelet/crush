@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 
+	"github.com/charmbracelet/crush/internal/agent"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/history"
@@ -54,9 +55,15 @@ func (b *Backend) GetAgentSession(ctx context.Context, workspaceID, sessionID st
 		return proto.AgentSession{}, err
 	}
 
-	var isSessionBusy bool
+	var (
+		isSessionBusy bool
+		model         agent.Model
+	)
 	if coord := ws.Coordinator(); coord != nil {
 		isSessionBusy = coord.IsSessionBusy(sessionID)
+		// A model that fails to build is reported as unknown, not as an
+		// error, so the busy state still reads.
+		model, _ = coord.SessionModel(ctx, sessionID)
 	}
 
 	return proto.AgentSession{
@@ -64,7 +71,9 @@ func (b *Backend) GetAgentSession(ctx context.Context, workspaceID, sessionID st
 			ID:    se.ID,
 			Title: se.Title,
 		},
-		IsBusy: isSessionBusy,
+		IsBusy:   isSessionBusy,
+		Model:    model.CatwalkCfg,
+		ModelCfg: model.ModelCfg,
 	}, nil
 }
 

@@ -449,6 +449,21 @@ func (w *ClientWorkspace) UpdateAgentModel(ctx context.Context) error {
 	return w.client.UpdateAgent(ctx, w.workspaceID())
 }
 
+// SetSessionModel pins a session to a model selection on the server,
+// applying from its next turn.
+func (w *ClientWorkspace) SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error {
+	return w.client.SetSessionModel(ctx, w.workspaceID(), sessionID, model)
+}
+
+// AgentSessionStatus answers from a single request.
+func (w *ClientWorkspace) AgentSessionStatus(sessionID string) (busy bool, model AgentModel) {
+	info, err := w.client.GetAgentSessionInfo(context.Background(), w.workspaceID(), sessionID)
+	if err != nil {
+		return false, AgentModel{}
+	}
+	return info.IsBusy, AgentModel{CatwalkCfg: info.Model, ModelCfg: info.ModelCfg}
+}
+
 func (w *ClientWorkspace) InitCoderAgent(ctx context.Context) error {
 	return w.client.InitiateAgentProcessing(ctx, w.workspaceID(), true)
 }

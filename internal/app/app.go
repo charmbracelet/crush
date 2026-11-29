@@ -5,7 +5,6 @@ package app
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -380,17 +379,6 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 		}
 	}
 
-	// The reasoning effort applies to the model that will actually run.
-	// On a continued session without an explicit model override, the
-	// model is resolved later from the session's last assistant message,
-	// so the override is applied after that restore instead.
-	deferredEffort := (continueSessionID != "" || useLast) && largeModel == "" && smallModel == ""
-	if reasoningEffort != "" && !deferredEffort {
-		if err := app.overrideReasoningEffort(ctx, reasoningEffort); err != nil {
-			return err
-		}
-	}
-
 	var (
 		spinner   *format.Spinner
 		stderrTTY bool
@@ -449,20 +437,19 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 
 	if continueSessionID != "" || useLast {
 		slog.Info("Continuing session for non-interactive run", "session_id", sess.ID)
-		// If no explicit model override was requested, restore the
-		// model/provider from the last assistant message in the
-		// session, provided it is still available.
-		if largeModel == "" && smallModel == "" {
-			if err := app.restoreModelFromSession(ctx, sess.ID); err != nil {
-				slog.Warn("Failed to restore model from session", "error", err)
-			}
-		}
 	} else {
 		slog.Info("Created session for non-interactive run", "session_id", sess.ID)
 	}
 
-	if reasoningEffort != "" && deferredEffort {
-		if err := app.overrideReasoningEffort(ctx, reasoningEffort); err != nil {
+	// An explicit --model outranks the model a continued session last
+	// replied with.
+	if largeModel != "" {
+		if err := app.Agent().SetSessionModel(ctx, sess.ID, app.config.Config().Models[config.SelectedModelTypeLarge]); err != nil {
+			return fmt.Errorf("failed to set session model: %w", err)
+		}
+	}
+	if reasoningEffort != "" {
+		if err := app.overrideReasoningEffort(ctx, sess.ID, reasoningEffort); err != nil {
 			return err
 		}
 	}
@@ -523,54 +510,6 @@ func (app *App) UpdateAgentModel(ctx context.Context) error {
 	return coord.UpdateModels(ctx)
 }
 
-// restoreModelFromSession reads the last assistant message in the
-// session and, if it used a different provider/model than the current
-// config, overrides the preferred model in-memory (non-persistent)
-// provided the provider/model is still available. This ensures that
-// continuing a session uses the same model that produced the last
-// response.
-func (app *App) restoreModelFromSession(ctx context.Context, sessionID string) error {
-	lastMsg, err := app.Messages.GetLastAssistantMessage(ctx, sessionID)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		return fmt.Errorf("failed to get last assistant message: %w", err)
-	}
-	if lastMsg.Provider == "" || lastMsg.Model == "" {
-		return nil
-	}
-
-	cfg := app.config.Config()
-	currentLarge := cfg.Models[config.SelectedModelTypeLarge]
-	if currentLarge.Provider == lastMsg.Provider && currentLarge.Model == lastMsg.Model {
-		return nil
-	}
-
-	if !cfg.IsModelAvailable(lastMsg.Provider, lastMsg.Model) {
-		slog.Debug("Skipping model restoration: provider/model not available",
-			"provider", lastMsg.Provider,
-			"model", lastMsg.Model)
-		return nil
-	}
-
-	app.config.OverridePreferredModel(config.SelectedModelTypeLarge, config.SelectedModel{
-		Provider: lastMsg.Provider,
-		Model:    lastMsg.Model,
-	})
-	if _, ok := cfg.Models[config.SelectedModelTypeSmall]; !ok {
-		smallModel := app.GetDefaultSmallModel(lastMsg.Provider)
-		app.config.OverridePreferredModel(config.SelectedModelTypeSmall, smallModel)
-	}
-	if err := app.Agent().UpdateModels(ctx); err != nil {
-		return fmt.Errorf("failed to update agent models: %w", err)
-	}
-	slog.Info("Restored model from session",
-		"provider", lastMsg.Provider,
-		"model", lastMsg.Model)
-	return nil
-}
-
 // overrideModelsForNonInteractive parses the model strings and temporarily
 // overrides the model configurations, then rebuilds the agent.
 // Format: "model-name" (searches all providers) or "provider/model-name".
@@ -624,16 +563,14 @@ func (app *App) overrideModelsForNonInteractive(ctx context.Context, largeModel,
 }
 
 // overrideReasoningEffort validates the requested reasoning effort against
-// the large model in effect for this run (which may have been overridden by
-// --model or restored from a continued session) and applies it as an
-// in-memory override.
-func (app *App) overrideReasoningEffort(ctx context.Context, reasoningEffort string) error {
-	cfg := app.config.Config()
-	selected, ok := cfg.Models[config.SelectedModelTypeLarge]
-	if !ok {
-		return fmt.Errorf("no large model selected; set one with the --model flag or 'model large'")
+// the model the session runs on and applies it to that session.
+func (app *App) overrideReasoningEffort(ctx context.Context, sessionID, reasoningEffort string) error {
+	model, err := app.Agent().SessionModel(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("no large model to apply the reasoning effort to: %w", err)
 	}
-	if err := cfg.ValidateReasoningEffort(selected.Provider, selected.Model, reasoningEffort); err != nil {
+	selected := model.ModelCfg
+	if err := app.config.Config().ValidateReasoningEffort(selected.Provider, selected.Model, reasoningEffort); err != nil {
 		return err
 	}
 	selected.ReasoningEffort = reasoningEffort
@@ -641,8 +578,7 @@ func (app *App) overrideReasoningEffort(ctx context.Context, reasoningEffort str
 		"provider", selected.Provider,
 		"model", selected.Model,
 		"reasoning_effort", reasoningEffort)
-	app.config.OverridePreferredModel(config.SelectedModelTypeLarge, selected)
-	return app.Agent().UpdateModels(ctx)
+	return app.Agent().SetSessionModel(ctx, sessionID, selected)
 }
 
 // GetDefaultSmallModel returns the default small model for the given

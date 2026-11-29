@@ -208,17 +208,6 @@ func runNonInteractive(
 		}
 	}
 
-	// The reasoning effort applies to the model that will actually run.
-	// On a continued session without an explicit model override, the
-	// model is resolved later from the session's last assistant message,
-	// so the override is applied after that restore instead.
-	deferredEffort := (continueSessionID != "" || useLast) && largeModel == "" && smallModel == ""
-	if reasoningEffort != "" && !deferredEffort {
-		if err := overrideReasoningEffort(ctx, c, ws.ID, reasoningEffort); err != nil {
-			return err
-		}
-	}
-
 	var (
 		spinner   *format.Spinner
 		stderrTTY bool
@@ -267,20 +256,19 @@ func runNonInteractive(
 	}
 	if continueSessionID != "" || useLast {
 		slog.Info("Continuing session for non-interactive run", "session_id", sess.ID)
-		// If no explicit model override was requested, restore the
-		// model/provider from the last assistant message in the
-		// session, provided it is still available.
-		if largeModel == "" && smallModel == "" {
-			if err := restoreModelFromSession(ctx, c, ws, sess.ID); err != nil {
-				slog.Warn("Failed to restore model from session", "error", err)
-			}
-		}
 	} else {
 		slog.Info("Created session for non-interactive run", "session_id", sess.ID)
 	}
 
-	if reasoningEffort != "" && deferredEffort {
-		if err := overrideReasoningEffort(ctx, c, ws.ID, reasoningEffort); err != nil {
+	// An explicit --model outranks the model a continued session last
+	// replied with.
+	if largeModel != "" {
+		if err := pinSessionToDefault(ctx, c, ws.ID, sess.ID); err != nil {
+			return err
+		}
+	}
+	if reasoningEffort != "" {
+		if err := overrideReasoningEffort(ctx, c, ws.ID, sess.ID, reasoningEffort); err != nil {
 			return err
 		}
 	}
@@ -665,75 +653,31 @@ func overrideModels(
 	return c.UpdateAgent(ctx, ws.ID)
 }
 
-// restoreModelFromSession reads the last assistant message in the
-// session and, if it used a different provider/model than the current
-// config, updates the preferred model on the server provided the
-// provider/model is still available. This ensures that continuing a
-// session uses the same model that produced the last response.
-func restoreModelFromSession(ctx context.Context, c *client.Client, ws *proto.Workspace, sessionID string) error {
-	msgs, err := c.ListMessages(ctx, ws.ID, sessionID)
-	if err != nil {
-		return fmt.Errorf("failed to list messages: %w", err)
-	}
-
-	var lastAssistant *proto.Message
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == proto.Assistant && !msgs[i].IsSummaryMessage {
-			lastAssistant = &msgs[i]
-			break
-		}
-	}
-	if lastAssistant == nil || lastAssistant.Provider == "" || lastAssistant.Model == "" {
-		return nil
-	}
-
-	cfg := ws.Config
-	currentLarge := cfg.Models[config.SelectedModelTypeLarge]
-	if currentLarge.Provider == lastAssistant.Provider && currentLarge.Model == lastAssistant.Model {
-		return nil
-	}
-
-	if !cfg.IsModelAvailable(lastAssistant.Provider, lastAssistant.Model) {
-		slog.Debug("Skipping model restoration: provider/model not available",
-			"provider", lastAssistant.Provider,
-			"model", lastAssistant.Model)
-		return nil
-	}
-
-	selectedModel := config.SelectedModel{
-		Provider: lastAssistant.Provider,
-		Model:    lastAssistant.Model,
-	}
-	if err := c.UpdatePreferredModel(ctx, ws.ID, config.ScopeWorkspace, config.SelectedModelTypeLarge, selectedModel); err != nil {
-		return fmt.Errorf("failed to set large model: %w", err)
-	}
-
-	if _, ok := cfg.Models[config.SelectedModelTypeSmall]; !ok {
-		sm, err := c.GetDefaultSmallModel(ctx, ws.ID, lastAssistant.Provider)
-		if err != nil {
-			slog.Warn("Failed to get default small model", "error", err)
-		} else if sm != nil {
-			if err := c.UpdatePreferredModel(ctx, ws.ID, config.ScopeWorkspace, config.SelectedModelTypeSmall, *sm); err != nil {
-				slog.Warn("Failed to set small model during session restore", "error", err)
-			}
-		}
-	}
-
-	return c.UpdateAgent(ctx, ws.ID)
-}
-
-// overrideReasoningEffort validates the requested reasoning effort against
-// the large model in effect for this run (which may have been overridden by
-// --model or restored from a continued session) and applies it on the
-// server.
-func overrideReasoningEffort(ctx context.Context, c *client.Client, wsID, reasoningEffort string) error {
+// pinSessionToDefault pins a session to the server's default large model.
+func pinSessionToDefault(ctx context.Context, c *client.Client, wsID, sessionID string) error {
 	cfg, err := c.GetConfig(ctx, wsID)
 	if err != nil {
 		return fmt.Errorf("failed to get config: %w", err)
 	}
+	if err := c.SetSessionModel(ctx, wsID, sessionID, cfg.Models[config.SelectedModelTypeLarge]); err != nil {
+		return fmt.Errorf("failed to set session model: %w", err)
+	}
+	return nil
+}
 
-	selected, ok := cfg.Models[config.SelectedModelTypeLarge]
-	if !ok {
+// overrideReasoningEffort validates the requested reasoning effort against
+// the model the session runs on and applies it to that session.
+func overrideReasoningEffort(ctx context.Context, c *client.Client, wsID, sessionID, reasoningEffort string) error {
+	cfg, err := c.GetConfig(ctx, wsID)
+	if err != nil {
+		return fmt.Errorf("failed to get config: %w", err)
+	}
+	info, err := c.GetAgentSessionInfo(ctx, wsID, sessionID)
+	if err != nil {
+		return fmt.Errorf("failed to get the session's model: %w", err)
+	}
+	selected := info.ModelCfg
+	if selected.Model == "" {
 		return fmt.Errorf("no large model selected; set one with the --model flag or 'model large'")
 	}
 	if err := cfg.ValidateReasoningEffort(selected.Provider, selected.Model, reasoningEffort); err != nil {
@@ -744,10 +688,7 @@ func overrideReasoningEffort(ctx context.Context, c *client.Client, wsID, reason
 		"provider", selected.Provider,
 		"model", selected.Model,
 		"reasoning_effort", reasoningEffort)
-	if err := c.UpdatePreferredModel(ctx, wsID, config.ScopeWorkspace, config.SelectedModelTypeLarge, selected); err != nil {
-		return fmt.Errorf("failed to set reasoning effort: %w", err)
-	}
-	return c.UpdateAgent(ctx, wsID)
+	return c.SetSessionModel(ctx, wsID, sessionID, selected)
 }
 
 type modelMatch struct {

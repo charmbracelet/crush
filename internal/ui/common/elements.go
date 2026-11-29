@@ -61,8 +61,7 @@ type ModelContextInfo struct {
 	ModelContext   int64
 	Cost           float64
 	EstimatedUsage bool
-	// Summaries is how many times the session has been summarized.
-	Summaries int
+	SummaryCount   int
 }
 
 // ModelInfo renders model information including name, provider, reasoning
@@ -103,9 +102,9 @@ func ModelInfo(t *styles.Styles, modelName, providerName, reasoningInfo string, 
 	if context != nil {
 		formattedInfo := formatTokensAndCost(t, context.ContextUsed, context.ModelContext, context.Cost, context.EstimatedUsage)
 		parts = append(parts, lipgloss.NewStyle().PaddingLeft(2).Render(formattedInfo))
-		if context.Summaries > 0 {
+		if context.SummaryCount > 0 {
 			parts = append(parts, lipgloss.NewStyle().PaddingLeft(2).Render(
-				t.ModelInfo.TokenCount.Render(FormatSummaries(context.Summaries)),
+				t.ModelInfo.TokenCount.Render(FormatSummaries(context.SummaryCount)),
 			))
 		}
 	}

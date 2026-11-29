@@ -4782,6 +4782,7 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 			layout.Fill(1),
 		).Split(appRect).Assign(&headerRect, &mainRect)
 		var editorRect image.Rectangle
+		editorHeight := m.fitInlineEditorHeight(editorHeight, mainRect.Dy(), 0)
 		layout.Vertical(
 			layout.Len(mainRect.Dy()-editorHeight),
 			layout.Fill(1),
@@ -4821,6 +4822,7 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 			// Add one line gap between header and main content
 			mainRect.Min.Y += 1
 			var editorRect image.Rectangle
+			editorHeight := m.fitInlineEditorHeight(editorHeight, mainRect.Dy(), inlineChatReserve)
 			layout.Vertical(
 				layout.Len(mainRect.Dy()-editorHeight),
 				layout.Fill(1),
@@ -4840,8 +4842,9 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 			} else {
 				uiLayout.main = mainRect
 			}
-			// Add bottom margin to main
-			uiLayout.main.Max.Y -= 1
+			// Add bottom margin to main, without inverting a main pane
+			// the editor already squeezed to nothing.
+			uiLayout.main.Max.Y = max(uiLayout.main.Min.Y, uiLayout.main.Max.Y-1)
 			uiLayout.editor = editorRect
 		} else {
 			// Layout
@@ -4863,6 +4866,7 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 			// Add padding left
 			sideRect.Min.X += 1
 			var editorRect image.Rectangle
+			editorHeight := m.fitInlineEditorHeight(editorHeight, mainRect.Dy(), inlineChatReserve)
 			layout.Vertical(
 				layout.Len(mainRect.Dy()-editorHeight),
 				layout.Fill(1),
@@ -4882,13 +4886,38 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 			} else {
 				uiLayout.main = mainRect
 			}
-			// Add bottom margin to main
-			uiLayout.main.Max.Y -= 1
+			// Add bottom margin to main, without inverting a main pane
+			// the editor already squeezed to nothing.
+			uiLayout.main.Max.Y = max(uiLayout.main.Min.Y, uiLayout.main.Max.Y-1)
 			uiLayout.editor = editorRect
 		}
 	}
 
 	return uiLayout
+}
+
+const (
+	// inlineChatReserve is the height kept for the chat above an inline
+	// editor: two rows of messages plus the chat's bottom margin.
+	inlineChatReserve = 3
+	// inlineEditorMinHeight is the height an inline editor keeps before
+	// it gives up rows to the chat reserve, so a question stays usable
+	// on a very short terminal.
+	inlineEditorMinHeight = 3
+)
+
+// fitInlineEditorHeight caps the height of an active inline editor so it
+// never claims more than the space it shares with the pane above it. The
+// pane keeps reserve rows while the editor still has inlineEditorMinHeight;
+// below that the editor wins, but never more than avail. The textarea is
+// sized by its own limits and passes through unchanged.
+func (m *UI) fitInlineEditorHeight(editorHeight, avail, reserve int) int {
+	if m.activeInline == nil {
+		return editorHeight
+	}
+	avail = max(0, avail)
+	limit := max(avail-reserve, min(avail, inlineEditorMinHeight))
+	return max(0, min(editorHeight, limit))
 }
 
 // uiLayout defines the positioning of UI elements.

@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"image"
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/help"
@@ -58,12 +59,15 @@ func authWidths(t *styles.Styles, area uv.Rectangle, maxWidth int) (width, inner
 	return width, width - t.Dialog.View.GetHorizontalFrameSize()
 }
 
-// authFrame lays out a sign-in dialog width cells wide: the title, the
-// body and the help line on the dialog frame. During onboarding there is
-// no frame, so the title is plain text instead of the gradient title bar,
-// and an empty title is left out. cur, relative to the body, comes back
-// relative to the whole view.
-func authFrame(t *styles.Styles, width int, title, body, help string, cur *tea.Cursor, onboarding bool) (string, *tea.Cursor) {
+// authFrame lays out a sign-in dialog width cells wide and at most
+// height rows tall: the title, the body parts and the help line on the
+// dialog frame. During onboarding there is no frame, so the title is
+// plain text instead of the gradient title bar, and an empty title is
+// left out. When the parts are taller than the room left, they are fit
+// to it (see fitAuthParts) so the help line and border stay on screen.
+// The returned cursor is the one carried by a part, relative to the
+// whole view, or nil when that part's row was cut.
+func authFrame(t *styles.Styles, width, height int, title string, parts []authPart, help string, onboarding bool) (string, *tea.Cursor) {
 	rc := NewRenderContext(t, width)
 	rc.IsOnboarding = onboarding
 	if !onboarding {
@@ -71,14 +75,178 @@ func authFrame(t *styles.Styles, width int, title, body, help string, cur *tea.C
 	} else if title != "" {
 		rc.AddPart(t.Dialog.PrimaryText.Render(title))
 	}
+	rc.Help = help
+	origin := nextPartOrigin(rc)
+	body, cur := fitAuthParts(parts, height-rc.ChromeHeight())
 	if cur != nil {
-		origin := nextPartOrigin(rc)
 		cur.X += origin.X
 		cur.Y += origin.Y
 	}
 	rc.AddPart(body)
-	rc.Help = help
 	return rc.Render(), cur
+}
+
+// authPartKind says how a sign-in body part gives way on a short screen.
+type authPartKind int
+
+const (
+	// authText is kept whole unless nothing else is left to shed.
+	authText authPartKind = iota
+	// authGap is one blank spacer row, dropped when short.
+	authGap
+	// authClip is cut down to as little as one row, ending in an
+	// ellipsis, such as a long URL broken over several lines.
+	authClip
+	// authBox is a block drawn at a given height that shrinks toward
+	// authBoxMinHeight, such as the device code box.
+	authBox
+)
+
+// authBoxMinHeight is the shortest an authBox part shrinks to: its
+// content with one row of padding above and below.
+const authBoxMinHeight = 3
+
+// authPart is one piece of a sign-in dialog body.
+type authPart struct {
+	kind authPartKind
+	text string
+	// height and render draw an authBox part at a given height.
+	height int
+	render func(height int) string
+	// cur, relative to text, is the cursor of an input in this part.
+	cur *tea.Cursor
+}
+
+// authGapPart is one blank spacer row.
+func authGapPart() authPart { return authPart{kind: authGap} }
+
+// authTextPart is text kept whole while anything else can give way.
+func authTextPart(text string) authPart { return authPart{text: text} }
+
+// authClipPart is text that can be cut to one row with an ellipsis.
+func authClipPart(text string) authPart { return authPart{kind: authClip, text: text} }
+
+// joinAuthParts renders parts one below the other, as they are drawn when
+// there is room for all of them.
+func joinAuthParts(parts []authPart) string {
+	s, _ := fitAuthParts(parts, -1)
+	return s
+}
+
+// authGapOrder lists the indexes of the blank spacers in parts in the
+// order they are dropped: those between content from the bottom up,
+// then the trailing ones, then the leading ones.
+func authGapOrder(parts []authPart) []int {
+	isText := func(p authPart) bool { return p.kind != authGap }
+	first := slices.IndexFunc(parts, isText)
+	if first < 0 {
+		first = len(parts)
+	}
+	last := len(parts) - 1
+	for last >= 0 && parts[last].kind == authGap {
+		last--
+	}
+	var order []int
+	for i := last; i > first; i-- {
+		if parts[i].kind == authGap {
+			order = append(order, i)
+		}
+	}
+	for i := len(parts) - 1; i > max(last, first-1); i-- {
+		order = append(order, i)
+	}
+	for i := first - 1; i >= 0; i-- {
+		order = append(order, i)
+	}
+	return order
+}
+
+// fitAuthParts renders parts one below the other in at most rows rows
+// and returns the cursor of the part that has one, relative to the
+// result. rows < 0 means no limit. Parts too tall for rows give way in
+// order: boxes shrink toward authBoxMinHeight, blank spacers go one at
+// a time (those between content first, then the ones at the bottom,
+// then at the top), clippable parts are cut from the last one up, and
+// finally the body is cut at the bottom. The cursor is nil once its row
+// is cut.
+func fitAuthParts(parts []authPart, rows int) (string, *tea.Cursor) {
+	parts = slices.Clone(parts)
+	for i, p := range parts {
+		if p.kind == authBox {
+			parts[i].text = p.render(p.height)
+		}
+	}
+	dropped := make([]bool, len(parts))
+	over := func() int {
+		if rows < 0 {
+			return 0
+		}
+		h := 0
+		for i, p := range parts {
+			if !dropped[i] {
+				h += lipgloss.Height(p.text)
+			}
+		}
+		return h - rows
+	}
+
+	for i, p := range parts {
+		if cut := min(over(), p.height-authBoxMinHeight); p.kind == authBox && cut > 0 {
+			parts[i].height -= cut
+			parts[i].text = p.render(parts[i].height)
+		}
+	}
+
+	for _, i := range authGapOrder(parts) {
+		if over() <= 0 {
+			break
+		}
+		dropped[i] = true
+	}
+	kept := parts[:0]
+	for i, p := range parts {
+		if !dropped[i] {
+			kept = append(kept, p)
+		}
+	}
+	parts, dropped = kept, dropped[:len(kept)]
+	clear(dropped)
+
+	for i := len(parts) - 1; i >= 0; i-- {
+		o := over()
+		if o <= 0 {
+			break
+		}
+		if h := lipgloss.Height(parts[i].text); parts[i].kind == authClip && h > 1 {
+			parts[i].text = clampDialogLines(parts[i].text, max(1, h-o))
+		}
+	}
+
+	var (
+		texts []string
+		cur   *tea.Cursor
+		y     int
+	)
+	for _, p := range parts {
+		if p.cur != nil {
+			c := *p.cur
+			c.Y += y
+			cur = &c
+		}
+		texts = append(texts, p.text)
+		y += lipgloss.Height(p.text)
+	}
+	body := lipgloss.JoinVertical(lipgloss.Left, texts...)
+	if len(texts) == 0 {
+		body = ""
+	}
+	if rows >= 0 && lipgloss.Height(body) > rows {
+		body = clampDialogLines(body, rows)
+		if cur != nil && cur.Y >= rows {
+			cur = nil
+		}
+	}
+	return body, cur
 }
 
 // nextPartOrigin is where the next part added to rc lands in its rendered
@@ -150,33 +318,57 @@ func authSpinnerLine(t *styles.Styles, sp spinner.Model, width int, msg string) 
 		Render(t.Dialog.OAuth.Success.Render(sp.View()) + status.Render(msg))
 }
 
-// authSuccessBlock renders the sign-in confirmation, sized to width and
-// padded by one cell on every side.
-func authSuccessBlock(t *styles.Styles, width int) string {
-	return t.Dialog.OAuth.Success.
-		Width(width).
-		Padding(1).
-		Render("Authentication successful!")
+// authSuccessParts is the sign-in confirmation, sized to width and
+// inset by one cell, between blank rows.
+func authSuccessParts(t *styles.Styles, width int) []authPart {
+	return []authPart{
+		authGapPart(),
+		authTextPart(t.Dialog.OAuth.Success.Width(width).Padding(0, 1).Render("Authentication successful!")),
+		authGapPart(),
+	}
 }
 
-// authErrorBlock renders a failed sign-in: an "Authentication failed."
-// header and, when there is one, the reason below it, flattened onto one
-// line and wrapped to width. Both are inset by one cell and framed by
-// blank lines.
-func authErrorBlock(t *styles.Styles, width int, reason string) string {
+// authErrorParts is a failed sign-in: an "Authentication failed." header
+// and, when there is one, the reason below it, flattened onto one line
+// and wrapped to width. Both are inset by one cell and framed by blank
+// lines; the reason is cut short with an ellipsis when there is no room.
+func authErrorParts(t *styles.Styles, width int, reason string) []authPart {
 	header := t.Dialog.OAuth.ErrorText.
 		Width(width).
 		Padding(0, 1).
 		Render("Authentication failed.")
 	reason = strings.Join(strings.Fields(reason), " ")
 	if reason == "" {
-		return lipgloss.JoinVertical(lipgloss.Left, "", header, "")
+		return []authPart{authGapPart(), authTextPart(header), authGapPart()}
 	}
 	detail := t.Dialog.OAuth.StatusText.
 		Width(width).
 		Padding(0, 1).
 		Render(reason)
-	return lipgloss.JoinVertical(lipgloss.Left, "", header, "", detail, "")
+	return []authPart{authGapPart(), authTextPart(header), authGapPart(), authClipPart(detail), authGapPart()}
+}
+
+// authErrorBlock renders authErrorParts with room for all of it.
+func authErrorBlock(t *styles.Styles, width int, reason string) string {
+	return joinAuthParts(authErrorParts(t, width, reason))
+}
+
+// authInputParts is a text input drawn in the dialog's input style,
+// view being its rendered line and cur its cursor, with the style's
+// blank rows above and below as spacers that give way when short.
+func authInputParts(t *styles.Styles, view string, cur *tea.Cursor) []authPart {
+	style := t.Dialog.InputPrompt.UnsetMarginTop().UnsetMarginBottom()
+	part := authTextPart(style.Render(view))
+	part.cur = offsetByFrame(style, cur)
+	var parts []authPart
+	for range t.Dialog.InputPrompt.GetMarginTop() {
+		parts = append(parts, authGapPart())
+	}
+	parts = append(parts, part)
+	for range t.Dialog.InputPrompt.GetMarginBottom() {
+		parts = append(parts, authGapPart())
+	}
+	return parts
 }
 
 // errText is the message of err, or "" when there is none.

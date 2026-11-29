@@ -194,3 +194,38 @@ func TestOAuthSpinnerSingleSpace(t *testing.T) {
 	require.Contains(t, out, "Fetching models...")
 	require.NotContains(t, out, "  Fetching models...")
 }
+
+// TestOAuthShrinksToShortScreen verifies the sign-in keeps its border,
+// help line and device code on screens shorter than its natural height:
+// the code box gives up its padding and the spacers go before anything
+// is cut. Previously one row short cut the bottom border and the help.
+func TestOAuthShrinksToShortScreen(t *testing.T) {
+	t.Parallel()
+
+	for _, w := range []int{100, 60, 40, 30} {
+		for h := 24; h >= 12; h-- {
+			device := newTestOAuth(false)
+			device.HandleMsg(ActionInitiateOAuth{UserCode: "ABCD-EFGH", VerificationURL: "https://github.com/login/device"})
+			out := strings.Join(drawFits(t, device, w, h), "\n")
+			require.Contains(t, out, "ABCD-EFGH", "%dx%d", w, h)
+			// The way out always stays; the main action too where both fit.
+			require.Contains(t, out, "esc cancel", "%dx%d", w, h)
+			if w >= 40 {
+				require.Contains(t, out, "enter copy & open", "%dx%d", w, h)
+			}
+
+			paste := newTestOAuth(true)
+			paste.HandleMsg(ActionInitiateOAuth{VerificationURL: testOAuthURL})
+			paste.HandleMsg(tea.KeyPressMsg{Code: tea.KeyTab})
+			scr := uv.NewScreenBuffer(w, h)
+			lines := drawFits(t, paste, w, h)
+			require.Contains(t, strings.Join(lines, "\n"), "esc back", "%dx%d", w, h)
+			if w >= 40 {
+				require.Contains(t, strings.Join(lines, "\n"), "enter submit code", "%dx%d", w, h)
+			}
+			if cur := paste.Draw(scr, scr.Bounds()); cur != nil {
+				require.Contains(t, lines[cur.Y], "> ", "%dx%d", w, h)
+			}
+		}
+	}
+}

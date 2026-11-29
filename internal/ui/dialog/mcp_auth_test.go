@@ -150,3 +150,23 @@ func TestMCPAuthSpinnerSingleSpace(t *testing.T) {
 	require.Contains(t, out, "Waiting for authorization...")
 	require.NotContains(t, out, "  Waiting for authorization...")
 }
+
+// TestMCPAuthShrinksToShortScreen verifies the MCP sign-in keeps its
+// border and help on screens shorter than its natural height.
+func TestMCPAuthShrinksToShortScreen(t *testing.T) {
+	t.Parallel()
+
+	for _, w := range []int{100, 60, 40, 30} {
+		for h := 10; h >= 6; h-- {
+			m := newTestMCPAuth("linear")
+			m.authURLFn = func(string) string { return "https://linear.app/oauth/authorize?client_id=abc" }
+			m.state = MCPAuthStateAuthenticating
+			out := strings.Join(drawFits(t, m, w, h), "\n")
+			// The way out always stays; the main action too where both fit.
+			require.Contains(t, out, "esc cancel", "%dx%d", w, h)
+			if w >= 40 {
+				require.Contains(t, out, "enter open browser", "%dx%d", w, h)
+			}
+		}
+	}
+}

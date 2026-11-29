@@ -3,7 +3,6 @@ package dialog
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
@@ -277,26 +276,25 @@ func (m *OAuth) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := m.com.Styles
 	width, innerWidth := authWidths(t, area, authDialogMaxWidth)
 	title := fmt.Sprintf("Authenticate with %s", m.oAuthProvider.name())
-	body, cur := m.body(innerWidth)
 	help := renderDialogHelp(t, &m.help, m, innerWidth)
-	view, cur := authFrame(t, width, title, body, help, cur, m.isOnboarding)
+	view, cur := authFrame(t, width, area.Dy(), title, m.body(innerWidth), help, m.isOnboarding)
 	authDraw(scr, area, view, cur, m.isOnboarding)
 	return cur
 }
 
 // body renders the dialog's content for the current state, innerWidth
-// cells wide, and the paste field's cursor within it while the field is
-// focused.
-func (m *OAuth) body(innerWidth int) (string, *tea.Cursor) {
+// cells wide; the paste field carries its cursor while it is focused.
+func (m *OAuth) body(innerWidth int) []authPart {
 	var (
 		t               = m.com.Styles
 		statusTextStyle = t.Dialog.OAuth.StatusText
+		gap             = authGapPart()
 	)
 
 	switch m.State {
 	case OAuthStateInitializing:
 		status := authSpinnerLine(t, m.spinner, innerWidth, "Initializing...")
-		return lipgloss.JoinVertical(lipgloss.Left, "", status, ""), nil
+		return []authPart{gap, authTextPart(status), gap}
 
 	case OAuthStateDisplay:
 		flow := m.flowCopy()
@@ -310,64 +308,64 @@ func (m *OAuth) body(innerWidth int) (string, *tea.Cursor) {
 				t.Dialog.OAuth.Enter.Render("enter") +
 				t.Dialog.OAuth.Instructions.Render(" to "+flow.enterHint+"."))
 
-		elements := []string{"", instructions, ""}
+		parts := []authPart{gap, authTextPart(instructions), gap}
 		if m.deviceFlow() {
-			codeBox := lipgloss.NewStyle().
-				Width(innerWidth).
-				Height(7).
-				Align(lipgloss.Center, lipgloss.Center).
-				Background(t.Dialog.OAuth.UserCodeBg).
-				Render(
-					t.Dialog.OAuth.UserCode.Render(m.userCode),
-				)
-			elements = append(elements, codeBox, "")
+			// The code box gives up its padding rows first on a short
+			// screen, down to the code with one row around it.
+			codeBox := authPart{
+				kind:   authBox,
+				height: oauthCodeBoxHeight,
+				render: func(height int) string {
+					return lipgloss.NewStyle().
+						Width(innerWidth).
+						Height(height).
+						Align(lipgloss.Center, lipgloss.Center).
+						Background(t.Dialog.OAuth.UserCodeBg).
+						Render(t.Dialog.OAuth.UserCode.Render(m.userCode))
+				},
+			}
+			parts = append(parts, codeBox, gap)
 		}
 
 		url := authLinkBlock(t, innerWidth, m.verificationURL, "oauth-verify", "Browser not opening? Pay a visit to:")
-
 		waiting := authSpinnerLine(t, m.spinner, innerWidth, flow.waiting)
+		parts = append(parts, authClipPart(url), gap, authTextPart(waiting), gap)
 
-		elements = append(elements, url, "", waiting, "")
-
-		var cur *tea.Cursor
 		if m.codeEntryActive() {
 			// The manual fallback: the authorization page shows a code
 			// to paste when the redirect cannot come back on its own.
-			inputStyle := t.Dialog.InputPrompt
 			sizeDialogInput(t, &m.codeInput, innerWidth)
-			elements = append(elements,
-				statusTextStyle.
-					Width(innerWidth).
-					Padding(0, 1).
-					Render("Declined or browser didn't connect? Enter the code from the page:"),
-			)
+			parts = append(parts, authClipPart(statusTextStyle.
+				Width(innerWidth).
+				Padding(0, 1).
+				Render("Declined or browser didn't connect? Enter the code from the page:")))
+			var cur *tea.Cursor
 			if m.codeInput.Focused() {
-				cur = offsetByFrame(inputStyle, m.codeInput.Cursor())
-				if cur != nil {
-					cur.Y += lipgloss.Height(strings.Join(elements, "\n"))
-				}
+				cur = m.codeInput.Cursor()
 			}
-			elements = append(elements, inputStyle.Render(m.codeInput.View()))
+			parts = append(parts, authInputParts(t, m.codeInput.View(), cur)...)
 		}
-
-		return lipgloss.JoinVertical(lipgloss.Left, elements...), cur
+		return parts
 
 	case OAuthStateSuccess:
-		return authSuccessBlock(t, innerWidth), nil
+		return authSuccessParts(t, innerWidth)
 
 	case OAuthStateSaving:
 		status := authSpinnerLine(t, m.spinner, innerWidth, "Fetching models...")
 		// No keys work while saving, so the empty help row below
 		// stands in for the trailing blank line.
-		return lipgloss.JoinVertical(lipgloss.Left, "", status), nil
+		return []authPart{gap, authTextPart(status)}
 
 	case OAuthStateError:
-		return authErrorBlock(t, innerWidth, m.errMsg), nil
+		return authErrorParts(t, innerWidth, m.errMsg)
 
 	default:
-		return "", nil
+		return nil
 	}
 }
+
+// oauthCodeBoxHeight is the device code box's height with room to spare.
+const oauthCodeBoxHeight = 7
 
 // FullHelp returns the full help view.
 func (m *OAuth) FullHelp() [][]key.Binding {

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
@@ -74,4 +75,51 @@ func requireLinkDrawn(t *testing.T, lines []string, url string, w int) {
 	for _, l := range strings.Split(ansi.Strip(authLinkBlock(&s, inner, url, "test", "")), "\n") {
 		require.Contains(t, screen, l, "width %d", w)
 	}
+}
+
+// TestFitAuthPartsShedsInOrder verifies a sign-in body gives way in
+// order: the box shrinks first, then spacers, then clippable text, and
+// the cursor is dropped once its row is cut.
+func TestFitAuthPartsShedsInOrder(t *testing.T) {
+	t.Parallel()
+
+	box := authPart{kind: authBox, height: 5, render: func(h int) string {
+		return strings.TrimSuffix(strings.Repeat("b\n", h), "\n")
+	}}
+	input := authTextPart("input")
+	input.cur = &tea.Cursor{}
+	parts := []authPart{authGapPart(), input, authGapPart(), box, authGapPart(), authClipPart("u1\nu2\nu3"), authGapPart()}
+
+	fit := func(rows int) (string, *tea.Cursor) {
+		out, cur := fitAuthParts(parts, rows)
+		lines := strings.Split(out, "\n")
+		for i, l := range lines {
+			lines[i] = strings.TrimRight(l, " ")
+		}
+		return strings.Join(lines, "\n"), cur
+	}
+	full, cur := fit(-1)
+	require.Equal(t, 13, lipgloss.Height(full))
+	require.Equal(t, 1, cur.Y)
+
+	// Two rows short: the box gives up two rows, nothing else changes.
+	out, _ := fit(11)
+	require.Equal(t, "\ninput\n\nb\nb\nb\n\nu1\nu2\nu3\n", out)
+
+	// Then spacers between content go, bottom first, before the ones
+	// at the top and bottom of the body.
+	out, _ = fit(10)
+	require.Equal(t, "\ninput\n\nb\nb\nb\nu1\nu2\nu3\n", out)
+	out, _ = fit(9)
+	require.Equal(t, "\ninput\nb\nb\nb\nu1\nu2\nu3\n", out)
+
+	// Then the clippable text is cut with an ellipsis, which takes the
+	// last cell of a full-width line.
+	out, cur = fit(5)
+	require.Equal(t, "input\nb\nb\nb\nu…", out)
+	require.Equal(t, 0, cur.Y)
+
+	// With no room for the input row the cursor is gone.
+	_, cur = fitAuthParts([]authPart{authTextPart("a\nb"), input}, 2)
+	require.Nil(t, cur)
 }

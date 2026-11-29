@@ -87,3 +87,24 @@ func TestAWSSSOEscLabels(t *testing.T) {
 	m.Finish("")
 	require.Equal(t, finishKey("close").Keys(), m.ShortHelp()[0].Keys(), "finished")
 }
+
+// TestAWSSSOShrinksToShortScreen verifies the SSO prompt keeps its border
+// and help on short screens, cutting the URL with an ellipsis once the
+// spacers are gone. Previously 9 rows at 60 columns cut the border.
+func TestAWSSSOShrinksToShortScreen(t *testing.T) {
+	t.Parallel()
+
+	for _, w := range []int{100, 60, 40, 30} {
+		for h := 12; h >= 6; h-- {
+			m := newTestAWSSSO()
+			m.SetURL("https://device.sso.us-east-1.amazonaws.com/?user_code=ABCD-EFGH")
+			out := strings.Join(drawFits(t, m, w, h), "\n")
+			// The way out always stays; the main action too where both fit.
+			require.Contains(t, out, "esc cancel", "%dx%d", w, h)
+			if w >= 40 {
+				require.Contains(t, out, "enter open in browser", "%dx%d", w, h)
+			}
+			require.Contains(t, out, "https://", "%dx%d", w, h)
+		}
+	}
+}

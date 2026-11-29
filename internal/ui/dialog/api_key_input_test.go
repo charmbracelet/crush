@@ -129,3 +129,22 @@ func TestAPIKeyInputPlaceholderNotRedundant(t *testing.T) {
 	require.Contains(t, out, "> Paste your key...")
 	require.NotContains(t, out, "Enter your API key")
 }
+
+// TestAPIKeyInputShrinksToShortScreen verifies the key prompt keeps its
+// border, input and help on short screens, cutting the note about where
+// the key is saved instead. Previously 10 rows at 60 columns cut the
+// bottom border and the help.
+func TestAPIKeyInputShrinksToShortScreen(t *testing.T) {
+	t.Parallel()
+
+	for _, w := range []int{100, 60, 40, 30} {
+		for h := 16; h >= 7; h-- {
+			m := newTestAPIKeyInput()
+			lines := drawFits(t, m, w, h)
+			require.Contains(t, strings.Join(lines, "\n"), "esc exit", "%dx%d", w, h)
+			cur := m.Draw(uv.NewScreenBuffer(w, h), uvRect(w, h))
+			require.NotNil(t, cur, "%dx%d", w, h)
+			require.Contains(t, lines[cur.Y], "> Paste", "%dx%d", w, h)
+		}
+	}
+}

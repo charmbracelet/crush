@@ -7,7 +7,6 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -213,7 +212,7 @@ func (m *MCPAuth) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := m.com.Styles
 	width, innerWidth := authWidths(t, area, authDialogMaxWidth)
 	help := renderDialogHelp(t, &m.help, m, innerWidth)
-	view, _ := authFrame(t, width, m.title(), m.body(innerWidth), help, nil, false)
+	view, _ := authFrame(t, width, area.Dy(), m.title(), m.body(innerWidth), help, false)
 	DrawCenter(scr, area, view)
 	return nil
 }
@@ -230,42 +229,36 @@ func (m *MCPAuth) title() string {
 
 // body renders the dialog's content for the current state, innerWidth
 // cells wide.
-func (m *MCPAuth) body(innerWidth int) string {
+func (m *MCPAuth) body(innerWidth int) []authPart {
 	t := m.com.Styles
 	server := m.currentServer()
+	gap := authGapPart()
 
 	// The URL alone, with no label: the title already says what it is.
-	urlText := func(u string) string {
-		return authLinkBlock(t, innerWidth, u, "mcp-oauth", "")
+	urlText := func(u string) authPart {
+		return authClipPart(authLinkBlock(t, innerWidth, u, "mcp-oauth", ""))
 	}
 
 	switch m.state {
 	case MCPAuthStatePrompt:
-		return lipgloss.JoinVertical(
-			lipgloss.Left,
-			"",
-			urlText(server.URL),
-			"",
-		)
+		return []authPart{gap, urlText(server.URL), gap}
 
 	case MCPAuthStateAuthenticating:
-		return lipgloss.JoinVertical(
-			lipgloss.Left,
-			"",
-			authSpinnerLine(t, m.spinner, innerWidth, "Waiting for authorization..."),
-			"",
-			urlText(m.authURL()),
-			"",
-		)
+		waiting := authSpinnerLine(t, m.spinner, innerWidth, "Waiting for authorization...")
+		parts := []authPart{gap, authTextPart(waiting), gap}
+		if u := m.authURL(); u != "" {
+			parts = append(parts, urlText(u), gap)
+		}
+		return parts
 
 	case MCPAuthStateSuccess:
-		return authSuccessBlock(t, innerWidth)
+		return authSuccessParts(t, innerWidth)
 
 	case MCPAuthStateError:
-		return authErrorBlock(t, innerWidth, errText(m.err))
+		return authErrorParts(t, innerWidth, errText(m.err))
 
 	default:
-		return ""
+		return nil
 	}
 }
 

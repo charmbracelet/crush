@@ -4,7 +4,6 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/pkg/browser"
@@ -130,15 +129,16 @@ func (m *AWSSSO) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := m.com.Styles
 	width, innerWidth := authWidths(t, area, authDialogMaxWidth)
 	help := renderDialogHelp(t, &m.help, m, innerWidth)
-	view, _ := authFrame(t, width, "AWS SSO Authentication", m.body(innerWidth), help, nil, false)
+	view, _ := authFrame(t, width, area.Dy(), "AWS SSO Authentication", m.body(innerWidth), help, false)
 	DrawCenter(scr, area, view)
 	return nil
 }
 
 // body renders the dialog's content for the current state, innerWidth
 // cells wide.
-func (m *AWSSSO) body(innerWidth int) string {
+func (m *AWSSSO) body(innerWidth int) []authPart {
 	t := m.com.Styles
+	gap := authGapPart()
 
 	switch m.state {
 	case awsSSOStateWaiting:
@@ -147,31 +147,22 @@ func (m *AWSSSO) body(innerWidth int) string {
 			// Show the whole URL, broken at fixed widths: the user code
 			// sits at its end. Each piece keeps the hyperlink.
 			urlBox := authLinkBlock(t, innerWidth, m.url, "aws-sso-verify", "")
-
 			waiting := authSpinnerLine(t, m.spinner, innerWidth, "Waiting for authentication...")
-
-			return lipgloss.JoinVertical(
-				lipgloss.Left,
-				"",
-				urlBox,
-				"",
-				waiting,
-				"",
-			)
+			return []authPart{gap, authClipPart(urlBox), gap, authTextPart(waiting), gap}
 		}
 
 		// No URL yet; still waiting for command output.
 		spinnerLine := authSpinnerLine(t, m.spinner, innerWidth, "Starting "+m.command+"...")
-		return lipgloss.JoinVertical(lipgloss.Left, "", spinnerLine, "")
+		return []authPart{gap, authTextPart(spinnerLine), gap}
 
 	case awsSSOStateSuccess:
-		return authSuccessBlock(t, innerWidth)
+		return authSuccessParts(t, innerWidth)
 
 	case awsSSOStateError:
-		return authErrorBlock(t, innerWidth, m.errMsg)
+		return authErrorParts(t, innerWidth, m.errMsg)
 
 	default:
-		return ""
+		return nil
 	}
 }
 

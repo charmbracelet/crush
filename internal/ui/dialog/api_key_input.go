@@ -2,7 +2,6 @@ package dialog
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/key"
@@ -146,19 +145,19 @@ func (m *APIKeyInput) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	sizeDialogInput(t, &m.input, contentWidth)
 
 	textStyle := t.Dialog.SecondaryText
-	body := strings.Join([]string{
-		t.Dialog.InputPrompt.Render(m.input.View()),
-		textStyle.Width(contentWidth).Render("This will be written in your global configuration:"),
+	// The input is the first thing in the body; the note about where
+	// the key is saved gives way first on a short screen.
+	parts := authInputParts(t, m.input.View(), m.input.Cursor())
+	parts = append(parts,
+		authClipPart(textStyle.Width(contentWidth).Render("This will be written in your global configuration:")),
 		// Break the path at any character: it has no spaces to wrap at,
 		// and continuation lines must keep the padding.
-		textStyle.Width(contentWidth).Render(ansi.Hardwrap(config.GlobalConfigData(),
-			max(1, contentWidth-textStyle.GetHorizontalFrameSize()), true)),
-		"",
-	}, "\n")
+		authClipPart(textStyle.Width(contentWidth).Render(ansi.Hardwrap(config.GlobalConfigData(),
+			max(1, contentWidth-textStyle.GetHorizontalFrameSize()), true))),
+		authGapPart(),
+	)
 	help := renderDialogHelp(t, &m.help, m, contentWidth)
-	// The input is the first thing in the body.
-	cur := offsetByFrame(t.Dialog.InputPrompt, m.input.Cursor())
-	view, cur := authFrame(t, width, m.dialogTitle(), body, help, cur, m.isOnboarding)
+	view, cur := authFrame(t, width, area.Dy(), m.dialogTitle(), parts, help, m.isOnboarding)
 	authDraw(scr, area, view, cur, m.isOnboarding)
 	return cur
 }

@@ -1,9 +1,8 @@
-package util
+package lsp
 
 import (
 	"bytes"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 
@@ -11,18 +10,8 @@ import (
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 )
 
-func applyTextEdits(uri protocol.DocumentURI, edits []protocol.TextEdit, encoding powernap.OffsetEncoding) error {
-	path, err := uri.Path()
-	if err != nil {
-		return fmt.Errorf("invalid URI: %w", err)
-	}
-
-	// Read the file content
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("failed to read file: %w", err)
-	}
-
+// editContent returns content with edits applied; it does not touch the filesystem.
+func editContent(content []byte, edits []protocol.TextEdit, encoding powernap.OffsetEncoding) ([]byte, error) {
 	// Detect line ending style
 	var lineEnding string
 	if bytes.Contains(content, []byte("\r\n")) {
@@ -41,7 +30,7 @@ func applyTextEdits(uri protocol.DocumentURI, edits []protocol.TextEdit, encodin
 	for i, edit1 := range edits {
 		for j := i + 1; j < len(edits); j++ {
 			if rangesOverlap(edit1.Range, edits[j].Range) {
-				return fmt.Errorf("overlapping edits detected between edit %d and %d", i, j)
+				return nil, fmt.Errorf("overlapping edits detected between edit %d and %d", i, j)
 			}
 		}
 	}
@@ -60,7 +49,7 @@ func applyTextEdits(uri protocol.DocumentURI, edits []protocol.TextEdit, encodin
 	for _, edit := range sortedEdits {
 		newLines, err := applyTextEdit(lines, edit, encoding)
 		if err != nil {
-			return fmt.Errorf("failed to apply edit: %w", err)
+			return nil, fmt.Errorf("failed to apply edit: %w", err)
 		}
 		lines = newLines
 	}
@@ -79,11 +68,7 @@ func applyTextEdits(uri protocol.DocumentURI, edits []protocol.TextEdit, encodin
 		newContent.WriteString(lineEnding)
 	}
 
-	if err := os.WriteFile(path, []byte(newContent.String()), 0o644); err != nil {
-		return fmt.Errorf("failed to write file: %w", err)
-	}
-
-	return nil
+	return []byte(newContent.String()), nil
 }
 
 func applyTextEdit(lines []string, edit protocol.TextEdit, encoding powernap.OffsetEncoding) ([]string, error) {
@@ -167,86 +152,6 @@ func applyTextEdit(lines []string, edit protocol.TextEdit, encoding powernap.Off
 	return result, nil
 }
 
-// applyDocumentChange applies a DocumentChange (create/rename/delete operations)
-func applyDocumentChange(change protocol.DocumentChange, encoding powernap.OffsetEncoding) error {
-	if change.CreateFile != nil {
-		path, err := change.CreateFile.URI.Path()
-		if err != nil {
-			return fmt.Errorf("invalid URI: %w", err)
-		}
-
-		if change.CreateFile.Options != nil {
-			if change.CreateFile.Options.Overwrite {
-				// Proceed with overwrite
-			} else if change.CreateFile.Options.IgnoreIfExists {
-				if _, err := os.Stat(path); err == nil {
-					return nil // File exists and we're ignoring it
-				}
-			}
-		}
-		if err := os.WriteFile(path, []byte(""), 0o644); err != nil {
-			return fmt.Errorf("failed to create file: %w", err)
-		}
-	}
-
-	if change.DeleteFile != nil {
-		path, err := change.DeleteFile.URI.Path()
-		if err != nil {
-			return fmt.Errorf("invalid URI: %w", err)
-		}
-
-		if change.DeleteFile.Options != nil && change.DeleteFile.Options.Recursive {
-			if err := os.RemoveAll(path); err != nil {
-				return fmt.Errorf("failed to delete directory recursively: %w", err)
-			}
-		} else {
-			if err := os.Remove(path); err != nil {
-				return fmt.Errorf("failed to delete file: %w", err)
-			}
-		}
-	}
-
-	if change.RenameFile != nil {
-		var newPath, oldPath string
-		var err error
-
-		oldPath, err = change.RenameFile.OldURI.Path()
-		if err != nil {
-			return err
-		}
-
-		newPath, err = change.RenameFile.NewURI.Path()
-		if err != nil {
-			return err
-		}
-
-		if change.RenameFile.Options != nil {
-			if !change.RenameFile.Options.Overwrite {
-				if _, err := os.Stat(newPath); err == nil {
-					return fmt.Errorf("target file already exists and overwrite is not allowed: %s", newPath)
-				}
-			}
-		}
-		if err := os.Rename(oldPath, newPath); err != nil {
-			return fmt.Errorf("failed to rename file: %w", err)
-		}
-	}
-
-	if change.TextDocumentEdit != nil {
-		textEdits := make([]protocol.TextEdit, len(change.TextDocumentEdit.Edits))
-		for i, edit := range change.TextDocumentEdit.Edits {
-			var err error
-			textEdits[i], err = edit.AsTextEdit()
-			if err != nil {
-				return fmt.Errorf("invalid edit type: %w", err)
-			}
-		}
-		return applyTextEdits(change.TextDocumentEdit.TextDocument.URI, textEdits, encoding)
-	}
-
-	return nil
-}
-
 // utf32ToByteOffset converts a UTF-32 codepoint offset to a byte offset.
 func utf32ToByteOffset(lineText string, codepointOffset uint32) int {
 	if codepointOffset == 0 {
@@ -261,27 +166,6 @@ func utf32ToByteOffset(lineText string, codepointOffset uint32) int {
 		codepointCount++
 	}
 	return len(lineText)
-}
-
-// ApplyWorkspaceEdit applies the given WorkspaceEdit to the filesystem.
-// The encoding parameter specifies the position encoding used by the LSP server
-// (UTF8, UTF16, or UTF32). This affects how character offsets are interpreted.
-func ApplyWorkspaceEdit(edit protocol.WorkspaceEdit, encoding powernap.OffsetEncoding) error {
-	// Handle Changes field
-	for uri, textEdits := range edit.Changes {
-		if err := applyTextEdits(uri, textEdits, encoding); err != nil {
-			return fmt.Errorf("failed to apply text edits: %w", err)
-		}
-	}
-
-	// Handle DocumentChanges field
-	for _, change := range edit.DocumentChanges {
-		if err := applyDocumentChange(change, encoding); err != nil {
-			return fmt.Errorf("failed to apply document change: %w", err)
-		}
-	}
-
-	return nil
 }
 
 // rangesOverlap checks if two LSP ranges overlap.

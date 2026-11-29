@@ -1,4 +1,4 @@
-package util
+package lsp
 
 import (
 	"testing"

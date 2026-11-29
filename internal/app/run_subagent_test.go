@@ -146,8 +146,7 @@ func newRunTestApp(t *testing.T, baseURL string) *App {
 	require.NoError(t, err)
 	conn, err := db.Connect(t.Context(), dataDir)
 	require.NoError(t, err)
-	app, err := New(t.Context(), conn, store, skills.NewManager(nil, nil, nil), false)
-	require.NoError(t, err)
+	app := New(t.Context(), conn, store, skills.NewManager(nil, nil, nil))
 	t.Cleanup(app.Shutdown)
 	return app
 }

@@ -438,7 +438,16 @@ func setupWorkspace(cmd *cobra.Command) (workspace.Workspace, func(), error) {
 	if clientServer {
 		return setupClientServerWorkspace(cmd)
 	}
-	return setupLocalWorkspace(cmd, store, true)
+	ws, cleanup, err := setupLocalWorkspace(cmd, store)
+	if err != nil {
+		return nil, nil, err
+	}
+	if ws.Config().IsConfigured() {
+		if err := ws.InitCoderAgent(cmd.Context()); err != nil {
+			slog.Error("Failed to initialize coder agent", "error", err)
+		}
+	}
+	return ws, cleanup, nil
 }
 
 // sysadminModeWarning is printed to stderr whenever -yy puts a session in
@@ -448,7 +457,7 @@ const sysadminModeWarning = "Warning: sysadmin mode is active. Every command is 
 
 // setupLocalWorkspace creates an in-process app.App and wraps it in an
 // AppWorkspace. A nil store is loaded here.
-func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore, interactive bool) (workspace.Workspace, func(), error) {
+func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspace.Workspace, func(), error) {
 	debug, _ := cmd.Flags().GetBool("debug")
 	yoloCount, _ := cmd.Flags().GetCount("yolo")
 	channels, _ := cmd.Flags().GetStringSlice("channels")
@@ -517,12 +526,7 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore, interact
 		skills.WithWorkingDir(discoveryCfg.WorkingDir),
 	)
 
-	appInstance, err := app.New(ctx, conn, store, skillsMgr, interactive)
-	if err != nil {
-		_ = conn.Close()
-		slog.Error("Failed to create app instance", "error", err)
-		return nil, nil, err
-	}
+	appInstance := app.New(ctx, conn, store, skillsMgr)
 
 	if shouldEnableMetrics(cfg) {
 		event.Init()

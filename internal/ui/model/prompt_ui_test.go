@@ -3,8 +3,10 @@ package model
 import (
 	"strings"
 	"testing"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
+	joyeditor "charm.land/superjoy/editor"
 	"github.com/charmbracelet/crush/internal/permission"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -14,7 +16,7 @@ import (
 // press sends one key to the UI, as the runtime would.
 func press(m *UI, code rune) {
 	msg := tea.KeyPressMsg{Code: code}
-	if code >= 0x20 && code != 0x7f {
+	if unicode.IsPrint(code) {
 		msg.Text = string(code)
 	}
 	_, _ = m.Update(msg)
@@ -149,5 +151,112 @@ func TestPromptKeyHintsDrawnAtFarRight(t *testing.T) {
 	press(m, tea.KeyEscape)
 	for _, l := range draw() {
 		require.NotContains(t, l, "of 13", "popup gone after esc")
+	}
+}
+
+// With the chat focused, i in a vim or Helix prompt moves the focus back
+// to the prompt and enters insert mode, as after clicking a reply or
+// switching sessions from the chat.
+func TestModalInsertKeyFromChatFocusesPrompt(t *testing.T) {
+	for _, mode := range []string{"vim", "helix"} {
+		t.Run(mode, func(t *testing.T) {
+			m, _ := modalUI(t, mode, false)
+			m.focus = uiFocusMain
+			m.prompt.Blur()
+			m.chat.Focus()
+			require.False(t, m.promptActive())
+
+			press(m, 'i')
+			require.Equal(t, uiFocusEditor, m.focus)
+			require.True(t, m.prompt.Focused())
+			require.Equal(t, "INSERT", m.prompt.ModeName())
+			press(m, 'x')
+			require.Equal(t, "x", m.prompt.Value(), "the i itself is not typed")
+		})
+	}
+}
+
+// Emacs mode keeps i in the chat for the chat.
+func TestEmacsInsertKeyStaysInChat(t *testing.T) {
+	m, _ := modalUI(t, "emacs", false)
+	m.focus = uiFocusMain
+	m.prompt.Blur()
+	press(m, 'i')
+	require.Equal(t, uiFocusMain, m.focus)
+	require.Empty(t, m.prompt.Value())
+}
+
+// Keys reaching the prompt focus it even when a path set the UI's focus
+// to the editor without focusing the prompt: blurred, it ignores keys.
+func TestPromptFocusedWhenKeysReachIt(t *testing.T) {
+	m, _ := modalUI(t, "vim", false)
+	m.prompt.Blur()
+	press(m, 'i')
+	press(m, 'x')
+	require.Equal(t, "x", m.prompt.Value())
+}
+
+// The mode badge, which Draw shows only for an active prompt, is hidden
+// while the chat has the keys.
+func TestEditorModeBadgeOnlyWhenPromptFocused(t *testing.T) {
+	m, _ := modalUI(t, "vim", false)
+	require.True(t, m.promptActive())
+	m.focus = uiFocusMain
+	m.prompt.Blur()
+	require.False(t, m.promptActive())
+}
+
+// Commands that cannot work in a prompt are unbound, and their keys do
+// not open joy's own prompts, which the prompt does not draw.
+func TestPromptCommandsDisabled(t *testing.T) {
+	require.NoError(t, joyeditor.Rebind(promptKeybinds()), "every name is joy's")
+
+	off := promptKeybinds()
+	for _, name := range []string{
+		"vim.command", "helix.command-mode", "command-palette", "vim.search-forward",
+		"helix.search", "helix.select-regex", "helix.shell-pipe", "helix.file-picker",
+		"helix.file-explorer", "vim.git-graph", "vim.goto-definition", "find", "replace",
+		"emacs.execute-extended-command", "emacs.find-file", "line-numbers", "status-bar",
+	} {
+		require.Contains(t, off, name)
+	}
+	for _, name := range []string{
+		"vim.replace-char", "helix.replace", "helix.replay-macro", "emacs.digit-argument",
+		"emacs.recenter-top-bottom", "helix.goto-line-start", "helix.goto-file-start",
+		"emacs.kill-ring-save", "vim.search-next", "vim.open-below", "undo",
+	} {
+		require.NotContains(t, off, name, "%s edits or moves in the text", name)
+	}
+
+	for _, mode := range []string{"vim", "helix"} {
+		for _, opener := range []rune{':', '/'} {
+			p := newPromptEditor()
+			p.SetMode(mode)
+			p.SetValue("hello")
+			pressKey(&p, opener)
+			require.False(t, p.OverlayOpen(), "%s %c opens no prompt", mode, opener)
+			pressKey(&p, 'i')
+			require.Equal(t, "INSERT", p.ModeName(), "%s: i after %c", mode, opener)
+		}
+	}
+}
+
+// In vim and Helix modes Esc after recalling a prompt from the history
+// leaves insert mode and keeps the recalled prompt to edit.
+func TestModalEscWhileBrowsingHistory(t *testing.T) {
+	for _, mode := range []string{"vim", "helix"} {
+		t.Run(mode, func(t *testing.T) {
+			m, _ := modalUI(t, mode, false)
+			m.promptHistory.messages = []string{"recalled"}
+			press(m, 'i')
+			press(m, tea.KeyUp)
+			require.Equal(t, "recalled", m.prompt.Value())
+			require.GreaterOrEqual(t, m.promptHistory.index, 0)
+
+			press(m, tea.KeyEscape)
+			require.Equal(t, "NORMAL", m.prompt.ModeName(), "esc leaves insert mode")
+			require.Equal(t, "recalled", m.prompt.Value(), "the recalled prompt stays")
+			require.Equal(t, -1, m.promptHistory.index)
+		})
 	}
 }

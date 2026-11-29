@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"image"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -425,20 +426,74 @@ func TestPermissions_ContentMemoizedPerWidth(t *testing.T) {
 // only when even the minimum content would not fit.
 func TestFitChromeKeepsBoxGapsWhenContentScrolls(t *testing.T) {
 	t.Parallel()
-	c := permChrome{header: "title\n\ntool", buttons: "buttons", help: "help", boxGaps: true, helpGap: true}
+	c := permChrome{header: "title\n\ntool", buttons: "buttons", help: "help", gapAbove: true, gapBelow: true, helpGap: true}
 
-	// Content that cannot fit scrolls: help gives way for more rows, but
-	// the box stays framed.
+	// Content that cannot fit scrolls: the header's blank row and the help
+	// give way for more rows, but the box stays framed.
 	got := fitChrome(14, 40, 3, c, "")
-	require.True(t, got.boxGaps)
+	require.True(t, got.gapAbove)
+	require.True(t, got.gapBelow)
 	require.Empty(t, got.help)
+	require.Equal(t, "title\ntool", got.header)
 
 	// Content that fits with everything shown keeps everything.
 	got = fitChrome(14, 6, 3, c, "")
-	require.True(t, got.boxGaps)
+	require.True(t, got.gapAbove)
+	require.True(t, got.gapBelow)
+	require.Equal(t, "help", got.help)
+	require.Equal(t, "title\n\ntool", got.header)
+}
+
+// TestFitChromeShedsSpacersOneRowAtATime verifies a short window gives up
+// one row at a time, in order: help gap, the header's blank row, help, then
+// the gaps around the content box, and leaves no row unused.
+func TestFitChromeShedsSpacersOneRowAtATime(t *testing.T) {
+	t.Parallel()
+	c := permChrome{header: "title\n\ntool", buttons: "buttons", help: "help", gapAbove: true, gapBelow: true, helpGap: true}
+	for inner := 11; inner >= 6; inner-- {
+		got := fitChrome(inner, 3, 3, c, "")
+		require.Equalf(t, inner, got.height()+3, "rows used at inner height %d", inner)
+	}
+
+	// The header's blank row goes before the help line.
+	got := fitChrome(9, 3, 3, c, "")
+	require.Equal(t, "title\ntool", got.header)
 	require.Equal(t, "help", got.help)
 
-	// Too short for even the minimum: the box gaps give way.
-	got = fitChrome(8, 40, 3, c, "")
-	require.False(t, got.boxGaps)
+	// Then the help, with both box gaps still in place.
+	got = fitChrome(8, 3, 3, c, "")
+	require.Empty(t, got.help)
+	require.True(t, got.gapAbove)
+	require.True(t, got.gapBelow)
+
+	// Only then the gap above the box, and last the gap below.
+	got = fitChrome(7, 3, 3, c, "")
+	require.False(t, got.gapAbove)
+	require.True(t, got.gapBelow)
+	got = fitChrome(6, 3, 3, c, "")
+	require.False(t, got.gapBelow)
+}
+
+// TestPermissions_ShortWindowUsesEveryRow verifies a short window drops
+// the header's blank row before the gaps framing the content, rather than
+// leaving the content box touching its neighbors and a row unused.
+func TestPermissions_ShortWindowUsesEveryRow(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	com := &common.Common{Styles: &s, Workspace: permissionsTestWorkspace{}}
+	req := permission.PermissionRequest{
+		ID: "p", ToolName: tools.BashToolName, Path: "/tmp",
+		Params: tools.BashPermissionsParams{Command: strings.Repeat("echo hello world && ", 20) + "true", Description: "Long"},
+	}
+	blank := func(l string) bool { return strings.Trim(l, "│ ") == "" }
+	for _, h := range []int{12, 11} {
+		lines := drawFits(t, NewPermissions(com, req), 100, h)
+		text := strings.Join(lines, "\n")
+		require.Containsf(t, lines[h-1], "╰", "the dialog fills every row:\n%s", text)
+		buttons := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "Deny") })
+		require.Truef(t, blank(lines[buttons-1]), "a blank row separates the command from the buttons:\n%s", text)
+		if h == 11 {
+			require.Falsef(t, blank(lines[2]), "the header's blank row goes before the last box gap:\n%s", text)
+		}
+	}
 }

@@ -83,9 +83,9 @@ const minContentLines = 3
 // blank rows separate the parts.
 type permChrome struct {
 	header, buttons, help string
-	// boxGaps frames the content box with a blank row above and below;
-	// helpGap separates the buttons from the help line.
-	boxGaps, helpGap bool
+	// gapAbove and gapBelow frame the content box with a blank row on
+	// either side; helpGap separates the buttons from the help line.
+	gapAbove, gapBelow, helpGap bool
 }
 
 func (c permChrome) parts(content string) []string {
@@ -97,7 +97,7 @@ func (c permChrome) parts(content string) []string {
 	}
 	parts := []string{c.header}
 	if content != "" {
-		parts = append(append(append(parts, gap(c.boxGaps)...), content), gap(c.boxGaps)...)
+		parts = append(append(append(parts, gap(c.gapAbove)...), content), gap(c.gapBelow)...)
 	}
 	parts = append(parts, c.buttons)
 	if c.help != "" {
@@ -110,9 +110,15 @@ func (c permChrome) height() int {
 	return lipgloss.Height(strings.Join(c.parts(" "), "\n")) - 1
 }
 
-// fitChrome frees rows for the content: the help line and stacked buttons
-// go first; the blank rows framing the content box, then the header, go
-// only when even minContent does not fit.
+// isBlankLine reports whether a rendered line shows nothing.
+func isBlankLine(l string) bool {
+	return strings.TrimSpace(ansi.Strip(l)) == ""
+}
+
+// fitChrome frees rows for the content in this order: the help gap and
+// stacked buttons, the header's own blank rows, then the help line. Only
+// when even minContent does not fit do the gaps framing the content box
+// go (above, then below), and last the header lines.
 func fitChrome(innerHeight, wantContent, minContent int, c permChrome, compact string) permChrome {
 	minContent = max(minContent, 1)
 	wantContent = max(wantContent, minContent)
@@ -124,20 +130,36 @@ func fitChrome(innerHeight, wantContent, minContent int, c permChrome, compact s
 	if short(c, wantContent) && stacked {
 		c.buttons = compact
 	}
+	for short(c, wantContent) && dropLastBlankLine(&c.header) {
+	}
 	if short(c, wantContent) {
 		c.help = ""
 	}
 	if short(c, minContent) {
-		c.boxGaps = false
+		c.gapAbove = false
 	}
 	if short(c, minContent) {
-		lines := slices.DeleteFunc(strings.Split(c.header, "\n"), func(l string) bool {
-			return strings.TrimSpace(ansi.Strip(l)) == ""
-		})
+		c.gapBelow = false
+	}
+	if short(c, minContent) {
+		lines := strings.Split(c.header, "\n")
 		keep := innerHeight - lipgloss.Height(c.buttons) - minContent
 		c.header = strings.Join(lines[:max(1, min(len(lines), keep))], "\n")
 	}
 	return c
+}
+
+// dropLastBlankLine removes the last blank line from block and reports
+// whether there was one.
+func dropLastBlankLine(block *string) bool {
+	lines := strings.Split(*block, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if isBlankLine(lines[i]) {
+			*block = strings.Join(slices.Delete(lines, i, i+1), "\n")
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Permissions) renderHeader(contentWidth int) string {

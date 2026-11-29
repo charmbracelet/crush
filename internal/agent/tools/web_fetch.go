@@ -21,15 +21,33 @@ var webFetchDescriptionTpl = template.Must(
 		Parse(string(webFetchDescriptionTmpl)),
 )
 
+type webFetchDescriptionData struct {
+	GhAvailable bool
+	// Readers names the tools that can read a saved large page, e.g.
+	// "view and grep"; empty means large pages are truncated inline.
+	Readers        string
+	LargeContentKB int
+}
+
+func webFetchDescription(readers []string) string {
+	return renderTemplate(webFetchDescriptionTpl, webFetchDescriptionData{
+		GhAvailable:    ghAvailable,
+		Readers:        strings.Join(readers, " and "),
+		LargeContentKB: LargeContentThreshold / 1000,
+	})
+}
+
 // NewWebFetchTool creates a simple web fetch tool for subagents (no permissions needed).
-func NewWebFetchTool(workingDir string, client *http.Client) fantasy.AgentTool {
+// readers names the tools the subagent can read a saved page with; without
+// any, large pages are truncated inline instead of saved to a file.
+func NewWebFetchTool(workingDir string, client *http.Client, readers []string) fantasy.AgentTool {
 	if client == nil {
 		client = DefaultHTTPClient(30 * time.Second)
 	}
 
 	return fantasy.NewParallelAgentTool(
 		WebFetchToolName,
-		renderToolDescription(webFetchDescriptionTpl),
+		webFetchDescription(readers),
 		func(ctx context.Context, params WebFetchParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.URL == "" {
 				return fantasy.NewTextErrorResponse("url is required"), nil
@@ -40,10 +58,18 @@ func NewWebFetchTool(workingDir string, client *http.Client) fantasy.AgentTool {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to fetch URL: %s", err)), nil
 			}
 
-			hasLargeContent := len(content) > LargeContentThreshold
 			var result strings.Builder
 
-			if hasLargeContent {
+			switch {
+			case len(content) <= LargeContentThreshold:
+				fmt.Fprintf(&result, "Fetched content from %s:\n\n", params.URL)
+				result.WriteString(content)
+			case len(readers) == 0:
+				fmt.Fprintf(&result, "Fetched content from %s:\n\n", params.URL)
+				kept := TruncateUTF8(content, LargeContentThreshold)
+				result.WriteString(kept)
+				fmt.Fprintf(&result, "\n\nThe page was truncated to its first %d of %d bytes.", len(kept), len(content))
+			default:
 				tempFile, err := os.CreateTemp(workingDir, "page-*.md")
 				if err != nil {
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to create temporary file: %s", err)), nil
@@ -60,10 +86,11 @@ func NewWebFetchTool(workingDir string, client *http.Client) fantasy.AgentTool {
 
 				fmt.Fprintf(&result, "Fetched content from %s (large page)\n\n", params.URL)
 				fmt.Fprintf(&result, "Content saved to: %s\n\n", tempFilePath)
-				result.WriteString("Use the view and grep tools to analyze this file.")
-			} else {
-				fmt.Fprintf(&result, "Fetched content from %s:\n\n", params.URL)
-				result.WriteString(content)
+				noun := "tools"
+				if len(readers) == 1 {
+					noun = "tool"
+				}
+				fmt.Fprintf(&result, "Use the %s %s to analyze this file.", strings.Join(readers, " and "), noun)
 			}
 
 			return fantasy.NewTextResponse(result.String()), nil

@@ -188,10 +188,12 @@ Flags: `--name`, `--type`, `--api-key` (template), `--base-url` (template),
 `--disable`, `--flat-rate`, `--discover-models`, `--system-prompt-prefix`,
 `--extra-header KEY VALUE` (template, repeatable), `--extra-body JSON`
 (object), `--provider-options JSON` (object), `--aws-auth-refresh CMD`,
-`--tool-alias NAME TOOL` (repeatable). Tool aliases are scoped to the provider:
-the model sees `NAME` and calls resolve back to `TOOL`, with the original
-arguments preserved. Repeated `add` of the same id updates in place; `remove`
-deletes the provider.
+`--tool-alias NAME TOOL` (repeatable) and `--tool-param-alias NAME PARAM
+TOOL_PARAM` (repeatable). Tool aliases are scoped to the provider: the model
+sees `NAME` and calls resolve back to `TOOL`. Parameter remappings rewrite the
+alias's schema and call arguments from `PARAM` to `TOOL_PARAM`; unmapped
+arguments pass through. Repeated `add` of the same id updates in place;
+`remove` deletes the provider.
 Provider types are normalized later by `config.NormalizeProviderType`.
 
 ### `model` — `model.go`

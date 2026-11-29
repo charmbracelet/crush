@@ -161,6 +161,9 @@ Flags:
       --provider-options JSON       merge a provider-specific JSON object
       --aws-auth-refresh string     command run when AWS credentials expire (Bedrock only)
       --tool-alias NAME TOOL        expose TOOL to the model as NAME (repeatable, provider-scoped)
+      --tool-param-alias NAME PARAM TOOL_PARAM
+                                    map a parameter name the model sends for
+                                    NAME to TOOL_PARAM (repeatable)
 ```
 
 Tool aliases are configured per provider. Either argument order is accepted
@@ -169,6 +172,12 @@ when exactly one name is a built-in tool, so `--tool-alias read view` and
 `view` tool and its arguments are used for execution. Aliases must not
 conflict with existing tool names; invalid or ambiguous pairs are ignored
 with a warning. The original tool name stays available.
+
+Parameter names can be remapped per alias with `--tool-param-alias`. Here
+`PARAM` is the name the model sends and `TOOL_PARAM` is the original tool's
+parameter; either order is accepted when only one name exists in the tool's
+schema. Both the schema shown to the model and the arguments passed to the
+tool are rewritten, and parameters you do not remap pass through unchanged.
 
 ```bash
 provider add deepseek \

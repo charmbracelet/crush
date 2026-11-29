@@ -156,6 +156,11 @@ type ProviderConfig struct {
 	// still dispatches to the original tool with its original arguments.
 	ToolAliases map[string]string `json:"tool_aliases,omitempty" jsonschema:"description=Aliases for built-in tools configured for this provider, keyed by alias name"`
 
+	// ToolParamAliases maps a tool alias to the parameter names the model
+	// sends and the parameter names the real tool expects. Keys in the inner
+	// map are model-facing names; values are the original tool's names.
+	ToolParamAliases map[string]map[string]string `json:"tool_param_aliases,omitempty" jsonschema:"description=Parameter name remappings for tool aliases, keyed by alias name"`
+
 	// The provider models
 	Models []catwalk.Model `json:"models,omitempty" jsonschema:"description=List of models available from this provider"`
 
@@ -1209,6 +1214,27 @@ func (c *Config) SanitizeProviderToolAliases() {
 			provider.ToolAliases = nil
 		} else {
 			provider.ToolAliases = cleaned
+		}
+
+		if len(provider.ToolParamAliases) > 0 {
+			params := make(map[string]map[string]string, len(provider.ToolParamAliases))
+			for alias, mapping := range provider.ToolParamAliases {
+				if _, ok := cleaned[alias]; !ok || len(mapping) == 0 {
+					continue
+				}
+				valid := make(map[string]string, len(mapping))
+				for from, to := range mapping {
+					if !ValidToolAliasName(from) || !ValidToolAliasName(to) || from == to || valid[from] != "" {
+						slog.Warn("Ignoring parameter alias: invalid mapping", "provider", id, "alias", alias, "from", from, "to", to)
+						continue
+					}
+					valid[from] = to
+				}
+				if len(valid) > 0 {
+					params[alias] = valid
+				}
+			}
+			provider.ToolParamAliases = params
 		}
 		c.Providers.Set(id, provider)
 	}

@@ -1080,6 +1080,19 @@ func (c *coordinator) toolAliasesFor(providerID string) map[string]string {
 	return providerCfg.ToolAliases
 }
 
+// toolParamAliasesFor returns parameter remappings for a provider's tool
+// aliases. Like the aliases themselves, they never leak between providers.
+func (c *coordinator) toolParamAliasesFor(providerID string) map[string]map[string]string {
+	if providerID == "" {
+		return nil
+	}
+	providerCfg, ok := c.cfg.Config().Providers.Get(providerID)
+	if !ok {
+		return nil
+	}
+	return providerCfg.ToolParamAliases
+}
+
 // toolNamesWithAliases adds the aliases of the provider serving agent to a
 // tool name list, so prompts describe the names the model can actually call.
 func (c *coordinator) toolNamesWithAliases(names []string, agentCfg config.Agent) []string {
@@ -1262,16 +1275,16 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	// permissions keep seeing the canonical tool name while the model only
 	// sees (and calls) the alias.
 	parent := parentModel()
-	aliases := c.toolAliasesFor(parent.ModelCfg.Provider)
-	if parent.ModelCfg.Provider == "" {
+	providerID := parent.ModelCfg.Provider
+	if providerID == "" {
 		// A model override may not carry the provider id; fall back to the
 		// provider serving this agent's configured model. Never borrow
 		// aliases from another provider when one is explicitly known.
 		if selected, ok := c.cfg.Config().Models[agent.Model]; ok {
-			aliases = c.toolAliasesFor(selected.Provider)
+			providerID = selected.Provider
 		}
 	}
-	filteredTools = applyToolAliases(filteredTools, aliases)
+	filteredTools = applyToolAliases(filteredTools, c.toolAliasesFor(providerID), c.toolParamAliasesFor(providerID))
 	slices.SortFunc(filteredTools, func(a, b fantasy.AgentTool) int {
 		return strings.Compare(a.Info().Name, b.Info().Name)
 	})

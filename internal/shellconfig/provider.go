@@ -16,7 +16,7 @@ import (
 //	    [--discover-models true|false] [--system-prompt-prefix TEXT]
 //	    [--extra-header KEY VALUE] [--extra-body JSON]
 //	    [--provider-options JSON] [--aws-auth-refresh CMD]
-//	    [--tool-alias NAME TOOL]
+//	    [--tool-alias NAME TOOL] [--tool-param-alias NAME PARAM TOOL_PARAM]
 //	provider remove <id>   (alias: rm)
 //
 // "add" defines or updates a provider; repeated calls with the same <id>
@@ -57,11 +57,14 @@ var providerAddFlags = []flagSpec{
 	// --tool-alias NAME TOOL stores raw NAME -> TOOL pairs under
 	// tool_aliases. Config loading resolves which side is the built-in tool.
 	{name: "--tool-alias", child: "tool_aliases", kind: flagKeyValue, op: opSetChild},
+	// --tool-param-alias NAME PARAM TOOL_PARAM maps a parameter name the
+	// model sends for alias NAME to the parameter name of the real tool.
+	{name: "--tool-param-alias", child: "tool_param_aliases", kind: flagKeyTriple, op: opSetChildMap},
 }
 
 func providerAdd(b *ConfigBuilder, args []string, stderr io.Writer) error {
 	if len(args) < 3 {
-		return usage(stderr, "usage: provider add <id> [--name NAME] [--type TYPE] [--api-key KEY] [--base-url URL] [--disable true|false] [--flat-rate true|false] [--discover-models true|false] [--system-prompt-prefix TEXT] [--extra-header KEY VALUE] [--extra-body JSON] [--provider-options JSON] [--aws-auth-refresh CMD] [--tool-alias NAME TOOL]")
+		return usage(stderr, "usage: provider add <id> [--name NAME] [--type TYPE] [--api-key KEY] [--base-url URL] [--disable true|false] [--flat-rate true|false] [--discover-models true|false] [--system-prompt-prefix TEXT] [--extra-header KEY VALUE] [--extra-body JSON] [--provider-options JSON] [--aws-auth-refresh CMD] [--tool-alias NAME TOOL] [--tool-param-alias NAME PARAM TOOL_PARAM]")
 	}
 	id := args[2]
 	slog.Info("Provider defined in shell config", "provider", id)
@@ -83,19 +86,31 @@ func providerAdd(b *ConfigBuilder, args []string, stderr io.Writer) error {
 // different targets would silently depend on argument order, so report it.
 func validateUniqueToolAliases(args []string, start int, stderr io.Writer) error {
 	seen := make(map[string]string)
+	seenParams := make(map[string]string)
 	for i := start; i < len(args); i++ {
-		if args[i] != "--tool-alias" {
-			continue
+		switch args[i] {
+		case "--tool-alias":
+			if i+2 >= len(args) {
+				return usage(stderr, "provider add: --tool-alias requires a name and a tool")
+			}
+			name, tool := args[i+1], args[i+2]
+			if previous, ok := seen[name]; ok && previous != tool {
+				return usage(stderr, fmt.Sprintf("provider add: conflicting tool aliases for %q: %q and %q", name, previous, tool))
+			}
+			seen[name] = tool
+			i += 2
+		case "--tool-param-alias":
+			if i+3 >= len(args) {
+				return usage(stderr, "provider add: --tool-param-alias requires a name and two parameters")
+			}
+			key := args[i+1] + "." + args[i+2]
+			toolParam := args[i+3]
+			if previous, ok := seenParams[key]; ok && previous != toolParam {
+				return usage(stderr, fmt.Sprintf("provider add: conflicting parameter aliases for %q: %q and %q", key, previous, toolParam))
+			}
+			seenParams[key] = toolParam
+			i += 3
 		}
-		if i+2 >= len(args) {
-			return usage(stderr, "provider add: --tool-alias requires a name and a tool")
-		}
-		name, tool := args[i+1], args[i+2]
-		if previous, ok := seen[name]; ok && previous != tool {
-			return usage(stderr, fmt.Sprintf("provider add: conflicting tool aliases for %q: %q and %q", name, previous, tool))
-		}
-		seen[name] = tool
-		i += 2
 	}
 	return nil
 }

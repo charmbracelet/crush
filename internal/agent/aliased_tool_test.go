@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"charm.land/fantasy"
@@ -9,12 +10,15 @@ import (
 )
 
 type recordingTool struct {
-	name    string
-	gotCall fantasy.ToolCall
-	opts    fantasy.ProviderOptions
+	name       string
+	parameters map[string]any
+	gotCall    fantasy.ToolCall
+	opts       fantasy.ProviderOptions
 }
 
-func (r *recordingTool) Info() fantasy.ToolInfo { return fantasy.ToolInfo{Name: r.name} }
+func (r *recordingTool) Info() fantasy.ToolInfo {
+	return fantasy.ToolInfo{Name: r.name, Parameters: r.parameters}
+}
 func (r *recordingTool) Run(_ context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 	r.gotCall = call
 	return fantasy.NewTextResponse("ok"), nil
@@ -28,7 +32,7 @@ func TestAliasedToolPresentsAliasAndResolvesCall(t *testing.T) {
 	t.Parallel()
 
 	inner := &recordingTool{name: "view"}
-	wrapped := newAliasedTool(inner, "read", "view")
+	wrapped := newAliasedTool(inner, "read", "view", nil)
 
 	info := wrapped.Info()
 	require.Equal(t, "read", info.Name)
@@ -44,6 +48,51 @@ func TestAliasedToolPresentsAliasAndResolvesCall(t *testing.T) {
 	require.Equal(t, "view", inner.gotCall.Name)
 	require.Equal(t, "call-1", inner.gotCall.ID)
 	require.Equal(t, `{"path":"file.go"}`, inner.gotCall.Input, "arguments are unchanged")
+}
+
+func TestAliasedToolRemapsParameterNames(t *testing.T) {
+	t.Parallel()
+
+	inner := &recordingTool{name: "view", parameters: map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"path": map[string]any{"type": "string"}},
+		"required":   []any{"path"},
+	}}
+	wrapped := newAliasedTool(inner, "read", "view", map[string]string{"file_path": "path"})
+
+	info := wrapped.Info()
+	properties := info.Parameters["properties"].(map[string]any)
+	require.Contains(t, properties, "file_path", "the model sees the alias parameter")
+	require.NotContains(t, properties, "path")
+	require.Equal(t, []any{"file_path"}, info.Parameters["required"])
+
+	_, err := wrapped.Run(context.Background(), fantasy.ToolCall{
+		Name:  "read",
+		Input: `{"file_path":"main.go","offset":12}`,
+	})
+	require.NoError(t, err)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal([]byte(inner.gotCall.Input), &got))
+	require.Equal(t, "main.go", got["path"])
+	require.NotContains(t, got, "file_path")
+	require.Equal(t, float64(12), got["offset"], "unmapped parameters pass through")
+}
+
+func TestResolveParamAliasesRejectsInvalidMappings(t *testing.T) {
+	t.Parallel()
+
+	inner := &recordingTool{name: "view", parameters: map[string]any{
+		"properties": map[string]any{"path": map[string]any{}},
+	}}
+	// Both orders resolve to the same mapping when only one name is real.
+	for _, raw := range []map[string]string{
+		{"file_path": "path"},
+		{"path": "file_path"},
+	} {
+		require.Equal(t, map[string]string{"file_path": "path"}, resolveParamAliases(inner, raw))
+	}
+	require.Empty(t, resolveParamAliases(inner, map[string]string{"unknown": "missing"}))
+	require.Empty(t, resolveParamAliases(inner, map[string]string{"path": "path"}))
 }
 
 func TestResolveToolAliases(t *testing.T) {
@@ -74,7 +123,7 @@ func TestApplyToolAliases(t *testing.T) {
 	tools := applyToolAliases([]fantasy.AgentTool{view, grep}, map[string]string{
 		"read":   "view",
 		"lookup": "grep",
-	})
+	}, nil)
 
 	require.Len(t, tools, 4, "each alias adds a view while keeping the original")
 	names := make([]string, 0, len(tools))

@@ -925,6 +925,16 @@
           "type": "object",
           "description": "Aliases for built-in tools configured for this provider"
         },
+        "tool_param_aliases": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "type": "object",
+          "description": "Parameter name remappings for tool aliases"
+        },
         "models": {
           "items": {
             "$ref": "#/$defs/Model"

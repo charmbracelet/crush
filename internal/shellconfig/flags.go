@@ -23,6 +23,9 @@ const (
 	// flagKeyValue consumes two args (KEY VALUE) and stores them as a map
 	// entry, e.g. --env NAME VALUE.
 	flagKeyValue
+	// flagKeyTriple consumes three args (KEY NAME VALUE) and stores them as
+	// a nested map entry, e.g. --tool-param-alias read file_path path.
+	flagKeyTriple
 	// flagJSONObject parses the value as a JSON object (map), rejecting
 	// arrays and scalars.
 	flagJSONObject
@@ -47,6 +50,9 @@ const (
 	// opSetInChild assigns childMap(target, child)[jsonKey] = value, e.g.
 	// --price-input F stored under pricing.input.
 	opSetInChild
+	// opSetChildMap assigns childMap(childMap(target, child)[k1])[k2] = k3,
+	// e.g. a per-alias parameter mapping.
+	opSetChildMap
 )
 
 // flagSpec declares one command-line flag: how it parses, where it writes,
@@ -177,6 +183,12 @@ func parseFlagValue(spec flagSpec, args []string, i int) (any, int, error) {
 		}
 		return [2]string{args[i+1], args[i+2]}, i + 3, nil
 
+	case flagKeyTriple:
+		if i+3 >= len(args) {
+			return nil, 0, fmt.Errorf("%s: --%s requires a name and two parameters", args[0], name)
+		}
+		return [3]string{args[i+1], args[i+2], args[i+3]}, i + 4, nil
+
 	case flagJSONObject:
 		v, err := nextArg(args, i, name)
 		if err != nil {
@@ -230,5 +242,9 @@ func storeFlag(target map[string]any, spec flagSpec, val any) {
 		}
 	case opSetInChild:
 		childMap(target, spec.child)[spec.jsonKey] = val
+	case opSetChildMap:
+		if kv, ok := val.([3]string); ok {
+			childMap(childMap(target, spec.child), kv[0])[kv[1]] = kv[2]
+		}
 	}
 }

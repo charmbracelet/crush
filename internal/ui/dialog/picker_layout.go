@@ -42,7 +42,12 @@ type pickerList interface {
 
 // sizeDialogList sizes l to bodyHeight less the list frame, reserving a scrollbar column only when it overflows.
 func sizeDialogList(t *styles.Styles, l sizer, innerWidth, bodyHeight int) (listHeight, listTotalHeight, listWidth int) {
-	listHeight = max(0, bodyHeight-t.Dialog.List.GetVerticalFrameSize())
+	return sizeStyledList(t.Dialog.List, l, innerWidth, bodyHeight)
+}
+
+// sizeStyledList is sizeDialogList for a given list style.
+func sizeStyledList(st lipgloss.Style, l sizer, innerWidth, bodyHeight int) (listHeight, listTotalHeight, listWidth int) {
+	listHeight = max(0, bodyHeight-st.GetVerticalFrameSize())
 	listTotalHeight = l.TotalHeight()
 	scrollbarWidth := 0
 	if listTotalHeight > listHeight {
@@ -55,7 +60,13 @@ func sizeDialogList(t *styles.Styles, l sizer, innerWidth, bodyHeight int) (list
 
 // renderPickerList sizes l into bodyHeight and renders it with its scrollbar, or emptyMsg when empty; prepare runs once it is sized. It returns "" when there is no room for rows.
 func renderPickerList(t *styles.Styles, l pickerList, innerWidth, bodyHeight int, empty bool, emptyMsg string, prepare func(listWidth int)) (view string, listWidth, listHeight int) {
-	listHeight, listTotalHeight, listWidth := sizeDialogList(t, l, innerWidth, bodyHeight)
+	st := t.Dialog.List
+	// With a single row left, the bottom margin would leave no room for
+	// the list at all; spend the row on a list row instead.
+	if bodyHeight == 1 && bodyHeight <= st.GetVerticalFrameSize() {
+		st = st.UnsetMarginBottom()
+	}
+	listHeight, listTotalHeight, listWidth := sizeStyledList(st, l, innerWidth, bodyHeight)
 	if prepare != nil {
 		prepare(listWidth)
 	}
@@ -66,7 +77,7 @@ func renderPickerList(t *styles.Styles, l pickerList, innerWidth, bodyHeight int
 	if empty {
 		body = dialogEmptyState(t, emptyMsg, listWidth)
 	}
-	view = t.Dialog.List.Height(listHeight).Render(body)
+	view = st.Height(listHeight).Render(body)
 	return joinScrollbar(t, view, listHeight, listTotalHeight, listHeight, l.Offset()), listWidth, listHeight
 }
 

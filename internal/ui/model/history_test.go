@@ -65,6 +65,28 @@ func TestSyncBangModeSecondBangEngagesInteractive(t *testing.T) {
 	require.True(t, u.interactiveBang)
 }
 
+func TestSyncBangModeThirdBangMakesTerminalPrivate(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.com.Workspace = historyWorkspace{}
+
+	for range 2 {
+		u.textarea.SetValue("!")
+		u.syncBangModeFromTextarea()
+	}
+	require.True(t, u.interactiveBang)
+	require.False(t, u.privateBang)
+
+	u.textarea.SetValue("!")
+	u.syncBangModeFromTextarea()
+	require.True(t, u.privateBang)
+
+	u.textarea.SetValue("plain text")
+	u.syncBangModeFromTextarea()
+	require.False(t, u.privateBang, "leaving bang mode drops private mode too")
+}
+
 func TestSyncBangModeInteractiveDisengagesWithBangMode(t *testing.T) {
 	t.Parallel()
 

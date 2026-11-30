@@ -69,7 +69,7 @@ func (mt ModelType) Placeholder() string {
 }
 
 const (
-	onboardingModelInputPlaceholder = "Find your fave"
+	onboardingModelInputPlaceholder = "Filter models"
 	largeModelInputPlaceholder      = "Choose a model for large, complex tasks"
 	smallModelInputPlaceholder      = "Choose a model for small, simple tasks"
 )
@@ -430,11 +430,15 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// Ellipsize the placeholder instead of letting it cut off mid-word.
 	m.input.Placeholder = ansi.Truncate(m.basePlaceholder(), f.inputWidth, "…")
 	if m.isOnboarding {
-		// Onboarding has no title or frame and sits below the logo.
+		// Onboarding has no frame and sits below the wordmark. Its title
+		// and subtitle answer "what is this" from inside the dialog, so
+		// there is no intro line floating above the list.
+		mp := t.Dialog.Models.ModelPicker
 		f.IsOnboarding = true
 		f.height = max(0, area.Dy()-t.Dialog.View.GetVerticalBorderSize()-
 			onboardingLogoHeight-onboardingTopGap(area.Dy()))
-		f.AddPart(t.Dialog.PrimaryText.Render("To start, let's choose a provider and model."))
+		f.AddPart(mp.Title.Render("Choose a model to begin"))
+		f.AddPart(t.Dialog.SecondaryText.Render("You can change this anytime with ctrl+l."))
 	} else {
 		// The zen picker trades the gradient banner for a small wordmark,
 		// a horizontal hairline and a quiet frame.

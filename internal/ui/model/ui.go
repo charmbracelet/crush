@@ -5639,19 +5639,14 @@ func mimeOf(content []byte) string {
 }
 
 var readyPlaceholders = [...]string{
-	"Ready!",
-	"Ready...",
-	"Ready?",
+	"Ready",
 	"Ready for instructions",
 }
 
 var workingPlaceholders = [...]string{
-	"Working!",
-	"Working...",
-	"Brrrrr...",
-	"Prrrrrrrr...",
-	"Processing...",
-	"Thinking...",
+	"Working",
+	"Thinking",
+	"Processing",
 }
 
 // randomizePlaceholders selects random placeholder text for the textarea's

@@ -14,7 +14,6 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/sahilm/fuzzy"
 )
 
 const (
@@ -54,12 +53,9 @@ type Terminals struct {
 
 // TerminalItem is a running terminal in the terminals dialog.
 type TerminalItem struct {
-	*list.Versioned
-	entry   TerminalEntry
-	t       *styles.Styles
-	m       fuzzy.Match
-	cache   map[int]string
-	focused bool
+	pickerRow
+	entry TerminalEntry
+	t     *styles.Styles
 }
 
 var (
@@ -108,7 +104,7 @@ func NewTerminals(com *common.Common, entries []TerminalEntry) *Terminals {
 
 	items := make([]list.FilterableItem, 0, len(entries))
 	for _, entry := range entries {
-		items = append(items, &TerminalItem{Versioned: list.NewVersioned(), entry: entry, t: com.Styles})
+		items = append(items, &TerminalItem{pickerRow: newPickerRow(), entry: entry, t: com.Styles})
 	}
 	d.list.SetItems(items...)
 	d.list.SetSelected(0)
@@ -183,36 +179,25 @@ func (d *Terminals) Cursor() *tea.Cursor {
 
 // Draw implements [Dialog].
 func (d *Terminals) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	t := d.com.Styles
-	width := max(0, min(terminalsDialogMaxWidth, area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
-	height := max(0, min(terminalsDialogMaxHeight, area.Dy()-t.Dialog.View.GetVerticalBorderSize()))
-	innerWidth := width - t.Dialog.View.GetHorizontalFrameSize()
-	heightOffset := t.Dialog.Title.GetVerticalFrameSize() + titleContentHeight +
-		t.Dialog.InputPrompt.GetVerticalFrameSize() + inputContentHeight +
-		t.Dialog.HelpView.GetVerticalFrameSize() +
-		t.Dialog.View.GetVerticalFrameSize()
+	f := newPickerFrame(d.com.Styles, area, terminalsDialogMaxWidth, terminalsDialogMaxHeight, &d.input, &d.help, d)
+	f.Title = "Terminals"
+	f.addInput()
 
-	d.input.SetWidth(dialogInputTextWidth(t, d.input, innerWidth))
-	d.list.SetSize(innerWidth, max(0, height-heightOffset))
-
-	rc := NewRenderContext(t, width)
-	rc.Title = "Terminals"
-	rc.AddPart(t.Dialog.InputPrompt.Render(d.input.View()))
-
+	visibleCount := len(d.list.FilteredItems())
+	emptyMsg := emptyNoMatches
 	if len(d.list.Items()) == 0 {
-		rc.AddPart(t.Dialog.SecondaryText.Width(innerWidth).Padding(0, 1).Render("No running terminals."))
-	} else {
-		if d.list.Height() >= len(d.list.FilteredItems()) {
+		emptyMsg = "No running terminals."
+	}
+	f.addList(d.list, visibleCount == 0, emptyMsg, func(int) {
+		if d.list.Height() >= visibleCount {
 			d.list.ScrollToTop()
 		} else {
 			d.list.ScrollToSelected()
 		}
-		rc.AddPart(t.Dialog.List.Height(d.list.Height()).Render(d.list.Render()))
-	}
-	rc.Help = renderDialogHelp(t, &d.help, d, innerWidth)
+	})
 
 	cur := d.Cursor()
-	DrawCenterCursor(scr, area, rc.Render(), cur)
+	DrawCenterCursor(scr, area, f.Render(), cur)
 	return cur
 }
 
@@ -241,26 +226,6 @@ func (i *TerminalItem) ID() string {
 	return i.entry.Session.ID()
 }
 
-// SetFocused sets the focus state of the item.
-func (i *TerminalItem) SetFocused(focused bool) {
-	if i.focused == focused {
-		return
-	}
-	i.cache = nil
-	i.focused = focused
-	i.Bump()
-}
-
-// SetMatch sets the fuzzy match for the item.
-func (i *TerminalItem) SetMatch(m fuzzy.Match) {
-	if sameFuzzyMatch(i.m, m) {
-		return
-	}
-	i.cache = nil
-	i.m = m
-	i.Bump()
-}
-
 // Render returns the string representation of the item.
 func (i *TerminalItem) Render(width int) string {
 	info := []string{"hidden"}
@@ -275,11 +240,5 @@ func (i *TerminalItem) Render(width int) string {
 	} else {
 		info = append(info, "you drive")
 	}
-	st := ListItemStyles{
-		ItemBlurred:     i.t.Dialog.NormalItem,
-		ItemFocused:     i.t.Dialog.SelectedItem,
-		InfoTextBlurred: i.t.Dialog.ListItem.InfoBlurred,
-		InfoTextFocused: i.t.Dialog.ListItem.InfoFocused,
-	}
-	return renderItem(st, i.title(), strings.Join(info, " · "), i.focused, width, i.cache, &i.m)
+	return i.render(defaultListItemStyles(i.t), i.title(), strings.Join(info, " · "), width)
 }

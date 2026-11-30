@@ -274,6 +274,14 @@ type UI struct {
 	state uiState
 	mode  uiInputMode
 
+	// firstScreenFrame drives the slow breathing dot on the first run.
+	firstScreenFrame int
+	// firstScreenNotice is a transient hint shown under the first screen.
+	firstScreenNotice string
+	// firstScreenProbe is the one-shot environment snapshot shown on the
+	// first screen. It is gathered off-thread at startup.
+	firstScreenProbe firstScreenProbe
+
 	// Frame memoization (see framecache.go). scrollOnlyUpdate is set by
 	// handlers that change nothing but the chat scroll position; frameDirty
 	// overrides it when a layout change happens in the same update.
@@ -677,6 +685,10 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 
 	// set initial state
 	ui.setState(desiredState, desiredFocus)
+	if desiredState == uiOnboarding {
+		// The first screen asks one question, so keep its input quiet too.
+		ui.textarea.Placeholder = "Ask anything…"
+	}
 
 	opts := com.Config().Options
 
@@ -702,7 +714,12 @@ func (m *UI) SetProgram(program *tea.Program) {
 func (m *UI) Init() tea.Cmd {
 	var cmds []tea.Cmd
 	if m.state == uiOnboarding {
-		if cmd := m.openModelsDialog(); cmd != nil {
+		// The first screen is a landing, not a modal: no model picker is
+		// pushed. Only the quiet breathing dot needs the animation clock.
+		if cmd := m.animClock.ensure(func() bool { return m.state == uiOnboarding }); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		if cmd := m.firstScreenProbeCmd(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 	}
@@ -1667,6 +1684,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.hyperCreditsTicker())
 	case gitBranchUpdatedMsg:
 		m.gitBranch = msg.branch
+	case firstScreenProbeMsg:
+		m.firstScreenProbe = msg.probe
 	case nerdFontsMsg:
 		m.nerdFonts = bool(msg)
 	case gitBranchPollMsg:
@@ -1749,25 +1768,31 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// This logic gets triggered on any message type, but should it?
 	prevPlaceholder := m.textarea.Placeholder
-	switch m.focus {
-	case uiFocusMain:
-	case uiFocusEditor:
-		// Textarea placeholder logic
-		if m.bangMode {
-			m.textarea.Placeholder = "Run a shell command"
-		} else if m.isAgentBusy() {
-			m.textarea.Placeholder = m.workingPlaceholder
-		} else if m.mode == uiInputModePlan {
-			m.textarea.Placeholder = "Let's plan"
-		} else {
-			m.textarea.Placeholder = m.readyPlaceholder
-		}
-		if !m.bangMode && m.mode != uiInputModePlan {
-			switch m.permModeCached() {
-			case permission.PermissionModeYolo:
-				m.textarea.Placeholder = "Go crazy"
-			case permission.PermissionModeSysadmin:
-				m.textarea.Placeholder = "Sysadmin mode!"
+	if m.state == uiOnboarding {
+		// The first screen asks one quiet question; keep its prompt free of
+		// the rotating development placeholders used in normal chat.
+		m.textarea.Placeholder = "Ask anything…"
+	} else {
+		switch m.focus {
+		case uiFocusMain:
+		case uiFocusEditor:
+			// Textarea placeholder logic
+			if m.bangMode {
+				m.textarea.Placeholder = "Run a shell command"
+			} else if m.isAgentBusy() {
+				m.textarea.Placeholder = m.workingPlaceholder
+			} else if m.mode == uiInputModePlan {
+				m.textarea.Placeholder = "Let's plan"
+			} else {
+				m.textarea.Placeholder = m.readyPlaceholder
+			}
+			if !m.bangMode && m.mode != uiInputModePlan {
+				switch m.permModeCached() {
+				case permission.PermissionModeYolo:
+					m.textarea.Placeholder = "Go crazy"
+				case permission.PermissionModeSysadmin:
+					m.textarea.Placeholder = "Sysadmin mode!"
+				}
 			}
 		}
 	}
@@ -1797,6 +1822,15 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.ensureAnimating(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	}
+	if m.state == uiOnboarding {
+		// The first screen has its own slow breathing dot; the transcript
+		// clock above is deliberately left alone for this state.
+		if cmd := m.animClock.ensure(func() bool { return m.state == uiOnboarding }); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	}
+	if m.state == uiChat {
 		// Same for the chat scrollbar's auto-hide: a scroll may be applied
 		// from anywhere, so the deadline is armed here instead of being
 		// handed back to each call site to forward.
@@ -1823,7 +1857,17 @@ func (m *UI) ensureAnimating() tea.Cmd {
 // that did keeps the view pinned to the bottom while following, since
 // animated items can change height. The Update tail re-arms the clock.
 func (m *UI) handleAnimTick(msg animTickMsg) {
-	if !m.animClock.accept(msg) || m.state != uiChat {
+	if !m.animClock.accept(msg) {
+		m.markScrollOnly()
+		return
+	}
+	if m.state == uiOnboarding {
+		// Advance the breathing dot. The first screen is not frame-cached,
+		// so the next View picks the new glyph up directly.
+		m.firstScreenFrame++
+		return
+	}
+	if m.state != uiChat {
 		m.markScrollOnly()
 		return
 	}
@@ -2360,26 +2404,14 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		return tea.Batch(cmds...)
 	}
 
-	isOnboarding := m.state == uiOnboarding
-
 	switch msg := action.(type) {
 	// Generic dialog messages
 	case dialog.ActionClose:
-		if isOnboarding && m.dialog.ContainsDialog(dialog.ModelsID) {
-			break
-		}
-
 		if m.dialog.ContainsDialog(dialog.FilePickerID) {
 			defer fimage.ResetCache()
 		}
 
 		m.dialog.CloseFrontDialog()
-
-		if isOnboarding {
-			if cmd := m.openModelsDialog(); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-		}
 
 		if m.focus == uiFocusEditor {
 			cmds = append(cmds, m.textarea.Focus())
@@ -2391,12 +2423,6 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 
 		if msg.Cmd != nil {
 			cmds = append(cmds, msg.Cmd)
-		}
-
-		if isOnboarding {
-			if cmd := m.openModelsDialog(); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
 		}
 
 		if m.focus == uiFocusEditor {
@@ -3465,6 +3491,53 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 
 	switch m.state {
 	case uiOnboarding:
+		if m.firstScreenNotice != "" {
+			m.firstScreenNotice = ""
+		}
+		switch {
+		case key.Matches(msg, m.keyMap.Models):
+			if cmd := m.openFirstScreenModelsDialog(); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			return tea.Batch(cmds...)
+		case key.Matches(msg, m.keyMap.Commands):
+			if cmd := m.openCommandsDialog(); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			return tea.Batch(cmds...)
+		case m.textarea.Value() == "" && key.Matches(msg, firstScreenQuickDiffKey) &&
+			m.firstScreenProbe.GitStatus != "" && m.firstScreenProbe.GitStatus != "clean":
+			m.textarea.SetValue("Review the unstaged diff and explain the changes.")
+			return tea.Batch(cmds...)
+		case m.textarea.Value() == "" && key.Matches(msg, firstScreenQuickDiagKey) &&
+			m.lspErrorCount() > 0:
+			m.textarea.SetValue("Fix the LSP diagnostics in this workspace.")
+			return tea.Batch(cmds...)
+		case key.Matches(msg, m.keyMap.Editor.SendMessage):
+			prevHeight := m.textarea.Height()
+			value := strings.TrimSpace(m.textarea.Value())
+			m.textarea.Reset()
+			if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			if value == "" {
+				return tea.Batch(cmds...)
+			}
+			if !m.agentReady {
+				m.firstScreenNotice = "Connect a provider with ctrl+l to begin"
+				return tea.Batch(cmds...)
+			}
+			if cmd := m.beginFromFirstScreen(value); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			return tea.Batch(cmds...)
+		case key.Matches(msg, m.keyMap.Editor.Newline):
+			prevHeight := m.textarea.Height()
+			m.textarea.InsertRune('\n')
+			cmds = append(cmds, m.updateTextareaWithPrevHeight(msg, prevHeight))
+			return tea.Batch(cmds...)
+		}
+		cmds = append(cmds, m.updateTextarea(msg))
 		return tea.Batch(cmds...)
 	case uiInitialize:
 		cmds = append(cmds, m.updateInitializeView(msg)...)
@@ -3893,10 +3966,10 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	switch m.state {
 	case uiOnboarding:
-		m.drawHeader(scr, layout.header)
-
-		// NOTE: Onboarding flow will be rendered as dialogs below, but
-		// positioned at the bottom left of the screen.
+		main := uv.NewStyledString(m.firstScreenView(layout.main.Dx(), layout.main.Dy()))
+		main.Draw(scr, layout.main)
+		editor := uv.NewStyledString(m.firstScreenEditorView(layout.editor.Dx()))
+		editor.Draw(scr, layout.editor)
 
 	case uiInitialize:
 		m.drawHeader(scr, layout.header)
@@ -4001,6 +4074,17 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// accordingly.
 	if m.dialog.HasDialogs() {
 		return m.dialog.Draw(scr, scr.Bounds())
+	}
+
+	if m.state == uiOnboarding {
+		if m.focus == uiFocusEditor && m.textarea.Focused() {
+			cur := m.textarea.Cursor()
+			offset, _ := firstScreenMetrics(m.layout.editor.Dx())
+			cur.X += m.layout.editor.Min.X + offset + 1 // border
+			cur.Y += m.layout.editor.Min.Y + 1          // top border
+			return cur
+		}
+		return nil
 	}
 
 	switch m.focus {
@@ -4626,7 +4710,11 @@ func (m *UI) updateSize() {
 
 	m.chat.SetSize(m.layout.main.Dx(), m.layout.main.Dy())
 	m.textarea.MaxHeight = TextareaMaxHeight
-	m.textarea.SetWidth(m.layout.editor.Dx())
+	editorWidth := m.layout.editor.Dx()
+	if m.state == uiOnboarding {
+		editorWidth = firstScreenInputWidth(editorWidth)
+	}
+	m.textarea.SetWidth(editorWidth)
 	if resizable, ok := m.activeInline.(dialog.ResizableInlineEditor); ok {
 		resizable.SetWidth(m.layout.editor.Dx())
 	}
@@ -4701,7 +4789,7 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 
 	// Handle different app states
 	switch m.state {
-	case uiOnboarding, uiInitialize:
+	case uiInitialize:
 		// Layout
 		//
 		// header
@@ -4717,6 +4805,18 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 		).Split(appRect).Assign(&headerRect, &mainRect)
 		uiLayout.header = headerRect
 		uiLayout.main = mainRect
+
+	case uiOnboarding:
+		// The first screen has no header: a quiet column holds the static
+		// text, and the editor block holds the input, status and hints.
+		firstEditorHeight := m.textarea.Height() + firstScreenEditorMargin
+		var mainRect, editorRect image.Rectangle
+		layout.Vertical(
+			layout.Len(appRect.Dy()-firstEditorHeight),
+			layout.Fill(1),
+		).Split(appRect).Assign(&mainRect, &editorRect)
+		uiLayout.main = mainRect
+		uiLayout.editor = editorRect
 
 	case uiLanding:
 		// Layout
@@ -5989,6 +6089,40 @@ func (m *UI) openQuitDialog() tea.Cmd {
 	quitDialog := dialog.NewQuit(m.com, m.runningSubAgents())
 	m.dialog.OpenDialog(quitDialog)
 	return nil
+}
+
+// openFirstScreenModelsDialog opens the regular, framed model picker from the
+// quiet first screen. Selecting a model leaves onboarding through the usual
+// ActionSelectedModel path.
+func (m *UI) openFirstScreenModelsDialog() tea.Cmd {
+	if m.dialog.ContainsDialog(dialog.ModelsID) {
+		m.dialog.BringToFront(dialog.ModelsID)
+		return nil
+	}
+	modelsDialog, err := dialog.NewModels(m.com, false)
+	if err != nil {
+		return util.ReportError(err)
+	}
+	m.dialog.OpenDialog(modelsDialog)
+	return nil
+}
+
+// beginFromFirstScreen leaves onboarding and sends the first prompt with the
+// already configured model, without ever showing a setup modal.
+func (m *UI) beginFromFirstScreen(content string) tea.Cmd {
+	var cmds []tea.Cmd
+	m.com.Config().SetupAgents()
+	cmds = append(cmds, m.updateAgentModelCmd(func() tea.Msg {
+		if err := m.com.Workspace.InitCoderAgent(context.TODO()); err != nil {
+			return util.ReportError(err)()
+		}
+		return nil
+	}))
+	m.setState(uiLanding, uiFocusEditor)
+	m.invalidateBusyCaches()
+	cmds = append(cmds, m.dispatchBusyRefresh())
+	cmds = append(cmds, func() tea.Msg { return sendMessageMsg{Content: content} })
+	return tea.Sequence(cmds...)
 }
 
 // openModelsDialog opens the models dialog.

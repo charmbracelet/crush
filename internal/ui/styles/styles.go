@@ -129,6 +129,22 @@ type Styles struct {
 		Title   lipgloss.Style
 	}
 
+	// FirstScreen styles the quiet, single-action first-run screen. Every
+	// field is token-driven in quickStyle so custom themes inherit it.
+	FirstScreen struct {
+		Hairline  lipgloss.Style // Left margin rule.
+		Wordmark  lipgloss.Style // Small "crush" wordmark.
+		Tagline   lipgloss.Style // One-line intent statement.
+		Context   lipgloss.Style // cwd and git branch.
+		Prompt    lipgloss.Style // Invitation above the input.
+		Status    lipgloss.Style // Current model / connection state.
+		Dot       lipgloss.Style // Breathing readiness dot.
+		HintKey   lipgloss.Style // Key names in the help line.
+		HintText  lipgloss.Style // Action names in the help line.
+		InputEdge lipgloss.Style // Border of the input box.
+		Notice    lipgloss.Style // Transient guidance line.
+	}
+
 	// Tool calls
 	ToolCallSuccess lipgloss.Style
 

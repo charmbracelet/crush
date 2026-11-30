@@ -816,6 +816,20 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.CompactDetails.View = base.Padding(0, 1, 1, 1).Border(lipgloss.RoundedBorder()).BorderForeground(o.primary)
 	s.CompactDetails.Version = lipgloss.NewStyle().Foreground(o.separator)
 
+	// The first screen is deliberately quieter than the rest of the UI: the
+	// only accents are the wordmark, the readiness dot and the input edge.
+	s.FirstScreen.Hairline = lipgloss.NewStyle().Foreground(o.separator)
+	s.FirstScreen.Wordmark = base.Bold(true)
+	s.FirstScreen.Tagline = subtle.Italic(true)
+	s.FirstScreen.Context = subtle
+	s.FirstScreen.Prompt = base
+	s.FirstScreen.Status = muted
+	s.FirstScreen.Dot = lipgloss.NewStyle().Foreground(o.success)
+	s.FirstScreen.HintKey = muted
+	s.FirstScreen.HintText = subtle
+	s.FirstScreen.InputEdge = lipgloss.NewStyle().BorderForeground(o.bgMostVisible)
+	s.FirstScreen.Notice = lipgloss.NewStyle().Foreground(o.warning)
+
 	// Tool rendering styles
 	s.Tool.IconPending = base.Foreground(o.successMostSubtle).SetString(ToolPending)
 	s.Tool.IconSuccess = base.Foreground(o.success).SetString(ToolSuccess)

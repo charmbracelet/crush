@@ -14,7 +14,8 @@ import (
 // subAgentSpinnerFrames animates the running marker. The sidebar is rebuilt
 // on every animation tick while a dispatch item is spinning, so deriving the
 // frame from the clock is enough to make it move without its own ticker.
-var subAgentSpinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+// The frames are the ensō arc: the one working glyph in the system.
+var subAgentSpinnerFrames = []string{"◜", "◝", "◞", "◟"}
 
 // subAgentSpinner returns the frame for the given moment. The glyph period
 // is a whole number of animation frames so every glyph holds equally long.

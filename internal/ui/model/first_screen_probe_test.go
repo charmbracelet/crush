@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/attachments"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/workspace"
@@ -23,6 +25,9 @@ type probeWorkspace struct {
 
 func (w *probeWorkspace) Config() *config.Config { return &config.Config{} }
 func (w *probeWorkspace) WorkingDir() string     { return w.dir }
+func (w *probeWorkspace) ListSessions(context.Context) ([]session.Session, error) {
+	return nil, nil
+}
 
 func TestFirstScreenProbeCmd(t *testing.T) {
 	dir := t.TempDir()
@@ -50,8 +55,9 @@ func TestFirstScreenViewScratchpad(t *testing.T) {
 	ui.firstScreenProbe = firstScreenProbe{Scratchpad: true}
 
 	view := ansi.Strip(ui.firstScreenView(80, 19))
-	require.Contains(t, view, "scratchpad · no git checkpoints")
-	require.Contains(t, view, "Less noise. More presence.")
+	require.Contains(t, view, "scratchpad · / · no git checkpoints")
+	require.Contains(t, view, "crush")
+	require.NotContains(t, view, "Less noise. More presence.")
 }
 
 func TestFirstScreenViewCompact(t *testing.T) {

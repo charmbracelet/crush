@@ -25,6 +25,10 @@ type animClock struct {
 	// idle may hold an assistant message that never got a Finish part.
 	frozen bool
 
+	// reduceMotion is the user's preference: it outranks every unfreeze
+	// below, so no spinner or transition ever arms a tick once set.
+	reduceMotion bool
+
 	running bool
 	gen     uint64
 	armedAt time.Time
@@ -37,7 +41,7 @@ type animClock struct {
 // so the per-update cost of an already running clock stays constant. It is
 // the only place a tick is armed.
 func (c *animClock) ensure(wanted func() bool) tea.Cmd {
-	if c.frozen {
+	if c.frozen || c.reduceMotion {
 		c.running = false
 		return nil
 	}

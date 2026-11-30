@@ -2,61 +2,120 @@ package model
 
 import (
 	"fmt"
-	"sort"
+	"image"
 	"strings"
+	"time"
 
+	"charm.land/bubbles/v2/spinner"
 	"charm.land/lipgloss/v2"
 
 	"github.com/charmbracelet/crush/internal/home"
+	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/charmbracelet/x/ansi"
 )
 
-// The first screen is a landing, not a form: one small wordmark, a single
-// invitation, an input, and a quiet status line. Everything else is negative
-// space. Geometry lives here so Draw and the frame cache agree on it.
+// The home screen is one component rendered in two states: uiOnboarding
+// before a model is connected and uiLanding afterwards. Both share the same
+// axis, prompt surface, chip and bottom-anchored footer. Geometry lives here
+// so Draw and the frame cache agree on it.
 const (
-	firstScreenMaxColumn    = 64
-	firstScreenMinColumn    = 36
-	firstScreenEditorMargin = 14 // room for the input box, status and hints
+	firstScreenMaxColumn = 76
+	firstScreenMinColumn = 36
+	// The prompt function reserves two columns. Chrome hangs there, so all
+	// text begins two columns to the right of the surface edge.
+	firstScreenAxisIndent = 2
+	// Prompt row, padding row above, chip row and one row of breathing room.
+	firstScreenEditorMargin = 4
+	firstScreenNarrowWidth  = 60
 )
 
-// firstScreenMetrics returns the left offset and width of the quiet column.
-// The column sits slightly left of centre so the composition stays asymmetric.
+// Ensō family: an open ring means incomplete, a turning arc means working,
+// and a filled ring means ready.
+const (
+	ensoOpen = "○"
+	ensoHalf = "◐"
+	ensoFull = "●"
+	homeBar  = "▎"
+)
+
+// homeDockFrames is how many animation frames the prompt takes to step
+// from the home column down to the chat chrome. Three steps read as a
+// settle without becoming a slide.
+const homeDockFrames = 3
+
+// ensoArc is the working animation: a quarter turn per frame, so the arc
+// draws a full circle every four ticks. A frozen clock leaves the index
+// where it is, so the glyph sits still instead of spinning.
+var ensoArc = []string{"◜", "◝", "◞", "◟"}
+
+// ensoSpinner is the same arc packaged for the components that ride an
+// independent spinner tick (todos) rather than the shared clock.
+var ensoSpinner = spinner.Spinner{Frames: ensoArc, FPS: time.Second / 12}
+
+// homeDockState captures the editor rectangle the home prompt occupied
+// when the first send docked, so the dock can interpolate from it.
+type homeDockState struct {
+	frame  int
+	editor image.Rectangle
+}
+
+// startHomeDock arms the dock unless the user asked for reduced motion.
+// The editor rectangle is read from the layout computed for the home
+// state, which is still current at this point.
+func (m *UI) startHomeDock() {
+	if m.reduceMotion {
+		return
+	}
+	m.homeDock = &homeDockState{editor: m.layout.editor}
+}
+
+// applyHomeDock slides the editor between its home and chat positions
+// while the first send docks, growing the transcript above it. The prompt
+// keeps rendering as the home surface for the duration of the dock, so
+// the step reads as one surface settling rather than two screens.
+func (m *UI) applyHomeDock(l *uiLayout) {
+	d := m.homeDock
+	if d == nil || m.state != uiChat {
+		// Only the chat layout interpolates; a dock outliving its state
+		// change (back to the home screen) leaves the layout alone.
+		return
+	}
+	t := float64(d.frame) / float64(homeDockFrames)
+	from, to := d.editor, l.editor
+	top := from.Min.Y + int(float64(to.Min.Y-from.Min.Y)*t)
+	bottom := from.Max.Y + int(float64(to.Max.Y-from.Max.Y)*t)
+	l.editor = image.Rect(to.Min.X, top, to.Max.X, bottom)
+	// The pills ride along directly above the prompt, as they do at rest.
+	mainBottom := top - 1
+	if l.pills.Dy() > 0 {
+		l.pills.Max.Y = top
+		l.pills.Min.Y = top - l.pills.Dy()
+		mainBottom = l.pills.Min.Y - 1
+	}
+	if l.main.Dy() > 0 {
+		l.main.Max.Y = max(l.main.Min.Y+1, mainBottom)
+	}
+}
+
+// firstScreenMetrics returns the left edge and width of the quiet column.
+// The column is centred, but clamped to the terminal on very narrow screens.
 func firstScreenMetrics(width int) (offset, column int) {
+	if width <= 0 {
+		return 0, 0
+	}
 	column = min(firstScreenMaxColumn, max(firstScreenMinColumn, width))
+	column = min(column, width)
 	offset = max(0, (width-column)/2)
 	return offset, column
 }
 
 // firstScreenInputWidth is the width the textarea should be given for the
-// first screen. The border lives inside this width.
+// home prompt. The reserved prompt columns live inside this width.
 func firstScreenInputWidth(editorWidth int) int {
 	_, column := firstScreenMetrics(editorWidth)
-	return max(1, column-2)
-}
-
-// firstScreenDot returns a slow breathing glyph. The shared animation clock
-// advances at 20fps, so each glyph holds for about a second.
-var firstScreenDots = []string{"·", "◦", "○", "●"}
-
-func (m *UI) firstScreenDot() string {
-	if m.animClock.frozen {
-		return firstScreenDots[len(firstScreenDots)-1]
-	}
-	return firstScreenDots[(m.firstScreenFrame/20)%len(firstScreenDots)]
-}
-
-func (m *UI) firstScreenLine(prefix, text string) string {
-	return prefix + m.com.Styles.FirstScreen.Hairline.Render(styles.BorderThin) + " " + text
-}
-
-func firstScreenModelName(model *workspace.AgentModel) string {
-	if name := model.CatwalkCfg.Name; name != "" {
-		return name
-	}
-	return model.ModelCfg.Model
+	return max(1, column-firstScreenAxisIndent)
 }
 
 // firstScreenFill clamps the composed lines to the available height, then
@@ -68,154 +127,252 @@ func firstScreenFill(lines []string, width, height int) string {
 	return lipgloss.NewStyle().Width(width).Height(height).Render(strings.Join(lines, "\n"))
 }
 
-// firstScreenContextDetail renders instruction files, language servers and
-// MCP servers from already-memoized state. It never probes on a render path.
-func (m *UI) firstScreenContextDetail() string {
-	var parts []string
-	if files := m.firstScreenProbe.ContextFiles; len(files) > 0 {
-		parts = append(parts, strings.Join(files, " · "))
-	}
-	if names := m.firstScreenLSPNames(); len(names) > 0 {
-		sort.Strings(names)
-		label := strings.Join(names, ",")
-		if errs := m.lspErrorCount(); errs > 0 {
-			label += fmt.Sprintf(" (%d)", errs)
+// firstScreenPathParts splits a working directory into an elided parent and
+// an emphasised leaf. The leaf and the git fact are never truncated; the
+// parent is elided from the left so the useful end of the path survives.
+func firstScreenPathParts(dir string) (parent, leaf string) {
+	p := home.Short(dir)
+	if !strings.HasPrefix(p, "~") {
+		trimmed := strings.TrimRight(p, "/")
+		parts := strings.Split(trimmed, "/")
+		if len(parts) > 2 {
+			return "…/" + parts[len(parts)-2] + "/", parts[len(parts)-1]
 		}
-		parts = append(parts, label)
 	}
-	if n := len(m.mcpStates); n > 0 {
-		parts = append(parts, fmt.Sprintf("%d mcp", n))
+	i := strings.LastIndex(p, "/")
+	if i < 0 {
+		return "", p
 	}
-	if len(parts) == 0 {
-		return ""
+	parent, leaf = p[:i+1], p[i+1:]
+	const maxParentWidth = 28
+	if ansi.StringWidth(parent) > maxParentWidth {
+		parts := strings.Split(strings.TrimRight(parent, "/"), "/")
+		for len(parts) > 1 {
+			candidate := "…/" + strings.Join(parts[1:], "/") + "/"
+			if ansi.StringWidth(candidate) <= maxParentWidth {
+				parent = candidate
+				break
+			}
+			parts = parts[1:]
+		}
 	}
-	return strings.Join(parts, "  ·  ")
+	return parent, leaf
 }
 
-// firstScreenProviderLabel only speaks up when the environment scan actually
-// found a credential. Otherwise the quiet status under the input carries the
-// provider state, so the screen does not say the same thing twice.
-func (m *UI) firstScreenProviderLabel() string {
-	if provider := m.firstScreenProbe.Provider; provider != "" {
-		return "provider  " + provider
+// firstScreenContext renders the shared context grammar: where, then an
+// optional git fact. Defaults are silent, so a clean tree adds no segment.
+func (m *UI) firstScreenContext() string {
+	s := m.com.Styles.FirstScreen
+	parent, leaf := firstScreenPathParts(m.com.Workspace.WorkingDir())
+
+	var segments []string
+	if m.firstScreenProbe.Scratchpad {
+		segments = append(segments, s.ContextParent.Render("scratchpad"))
 	}
-	return ""
+	if parent != "" || leaf != "" {
+		segments = append(segments, s.ContextParent.Render(parent)+s.ContextLeaf.Render(leaf))
+	}
+	if m.firstScreenProbe.Scratchpad {
+		segments = append(segments, s.ContextParent.Render("no git checkpoints"))
+	} else if branch := m.gitBranchLabel(); branch != "" {
+		if status := m.firstScreenProbe.GitStatus; status != "" && status != "clean" {
+			branch += "*"
+		}
+		segments = append(segments, s.ContextParent.Render(branch))
+	}
+	return strings.Join(segments, " "+s.ContextParent.Render("·")+" ")
 }
 
-// firstScreenView renders the static part of the first screen: the wordmark,
-// the intent line, the project context and the invitation above the input.
-// Tall terminals get the full situation line; compact terminals get one
-// whisper bar instead.
+// firstScreenModelName returns the display name of a connected model.
+func firstScreenModelName(model *workspace.AgentModel) string {
+	if name := model.CatwalkCfg.Name; name != "" {
+		return name
+	}
+	return model.ModelCfg.Model
+}
+
+// firstScreenView renders the static part of the home screen: the wordmark,
+// the context line and any deviation-only hints. The prompt itself is
+// rendered with the textarea in the editor rectangle.
 func (m *UI) firstScreenView(width, height int) string {
-	if height <= 0 {
+	if height <= 0 || width <= 0 {
 		return ""
 	}
 	s := m.com.Styles.FirstScreen
 	offset, _ := firstScreenMetrics(width)
-	prefix := strings.Repeat(" ", offset)
-	_, column := firstScreenMetrics(width)
-	line := func(text string) string {
-		return m.firstScreenLine(prefix, ansi.Truncate(text, max(1, column-2), "…"))
-	}
+	pad := strings.Repeat(" ", offset+firstScreenAxisIndent)
 
-	// Keep the path short enough that branch, dirtiness and language still
-	// fit inside the calm column on deeply nested directories.
-	cwd := ansi.Truncate(home.Short(m.com.Workspace.WorkingDir()), 28, "…")
-	branch := m.gitBranchLabel()
-	status := m.firstScreenProbe.GitStatus
-
-	// Compact terminals collapse the whole overview into a single whisper bar.
-	if m.height > 0 && m.height < 18 {
-		parts := []string{cwd}
-		if branch != "" {
-			parts = append(parts, branch)
+	lines := []string{"", pad + s.Wordmark.Render("crush"), "", pad + m.firstScreenContext()}
+	if width >= firstScreenNarrowWidth {
+		// Quick starts are deviation-only, and they wear the same
+		// two-tone grammar as every other key on screen: a lighter key
+		// and a dimmer verb.
+		if quick := m.firstScreenQuickStarts(); len(quick) > 0 {
+			var rows []string
+			for _, action := range quick {
+				key, verb, _ := strings.Cut(action, " ")
+				rows = append(rows, s.HintKey.Render(key)+" "+s.HintText.Render(verb))
+			}
+			lines = append(lines, "", pad+strings.Join(rows, "  ·  "))
 		}
-		if status != "" && status != "clean" {
-			parts[0] += "*"
-			parts = append(parts, status)
-		}
-		if names := m.firstScreenLSPNames(); len(names) > 0 {
-			sort.Strings(names)
-			parts = append(parts, "lsp:"+names[0])
-		}
-		if model := m.selectedLargeModel(); model != nil {
-			parts = append(parts, firstScreenModelName(model))
-		}
-		return firstScreenFill([]string{"", line(s.Context.Render(strings.Join(parts, "  ·  "))), ""}, width, height)
-	}
-
-	medium := m.height >= 18 && m.height <= 27
-	context := cwd
-	if branch != "" {
-		context += "  ·  " + branch
-	}
-	if status != "" {
-		context += "  ·  " + status
-	}
-	if lang := m.firstScreenProbe.Language; lang != "" {
-		context += "  ·  " + lang
-	}
-	if m.firstScreenProbe.Scratchpad {
-		// Put the notice first so truncation of a long cwd never hides it.
-		context = "scratchpad · no git checkpoints  ·  " + context
-	}
-
-	lines := []string{
-		"",
-		line(s.Wordmark.Render("crush")),
-		"",
-		line(s.Tagline.Render("Less noise. More presence.")),
-		"",
-		line(s.Context.Render(context)),
-	}
-	if !medium {
-		if detail := m.firstScreenContextDetail(); detail != "" {
-			lines = append(lines, "", line(s.Context.Render(detail)))
+		if title := m.firstScreenProbe.LastSessionTitle; title != "" {
+			age := m.firstScreenProbe.LastSessionAge
+			resume := `resume "` + title + `"`
+			if age != "" {
+				resume += " · " + age
+			}
+			resume += " · ctrl+s"
+			lines = append(lines, "", pad+s.ContextParent.Render(resume))
 		}
 	}
-	if provider := m.firstScreenProviderLabel(); provider != "" {
-		lines = append(lines, "", line(s.Status.Render(provider)))
-	}
-	lines = append(lines, "", line(s.Prompt.Render("What shall we build?")))
-	if quick := m.firstScreenQuickStarts(); len(quick) > 0 {
-		lines = append(lines, "", line(s.HintText.Render("quick  "+strings.Join(quick, "  ·  "))))
-	}
-	lines = append(lines, "")
 	return firstScreenFill(lines, width, height)
 }
 
-// firstScreenEditorView renders the input box and the quiet status/help lines
-// below it. Keeping these in the editor block preserves the textarea cursor
-// plumbing while letting the rest of the screen stay still.
+// firstScreenChip renders the connected-state chip. The key sits at the
+// right edge of the measure and appears only once, next to its object.
+// The glyph carries the state: an open ring means no model yet, a turning
+// arc means connecting, a half ring is the three-frame fill as the ring
+// closes, and a filled ring names the model.
+func (m *UI) firstScreenChip(column int) string {
+	s := m.com.Styles.FirstScreen
+	narrow := column < firstScreenNarrowWidth
+
+	glyph, state, verb := s.Dot.Render(ensoOpen), "no model yet", "set up"
+	model := m.selectedLargeModel()
+	switch {
+	case m.homeConnecting:
+		glyph, state, verb = s.Dot.Render(m.ensoArcFrame()), "connecting", ""
+	case model != nil:
+		glyph, state, verb = s.Dot.Render(ensoFull), firstScreenModelName(model), "switch"
+	}
+	if m.homeConnectFrames > 0 {
+		glyph = s.Dot.Render(ensoHalf)
+	}
+	if narrow {
+		verb = ""
+	}
+
+	left := glyph + "  " + s.Status.Render(state)
+	if mode := m.permModeCached(); mode != permission.PermissionModeNormal {
+		left = s.Warn.Render("! ") + left
+	}
+	right := s.HintKey.Render("ctrl+l")
+	if verb != "" {
+		right += " " + s.HintText.Render(verb)
+	}
+	gap := max(1, column-firstScreenAxisIndent-ansi.StringWidth(left)-ansi.StringWidth(right))
+	return left + strings.Repeat(" ", gap) + right
+}
+
+// firstScreenBusy renders the ensō arc and the elapsed time while the
+// agent works under the home prompt. It is the one thing that moves; the
+// elapsed counter is the only live number on the screen.
+func (m *UI) firstScreenBusy() string {
+	if !m.isAgentBusy() {
+		return ""
+	}
+	s := m.com.Styles.FirstScreen
+	elapsed := ""
+	if !m.homeBusySince.IsZero() {
+		elapsed = "  " + s.HintText.Render(homeElapsed(time.Since(m.homeBusySince)))
+	}
+	return s.Dot.Render(m.ensoArcFrame()) + "  " + s.Status.Render("working") + elapsed
+}
+
+// homeElapsed formats a duration for the busy line: seconds under a
+// minute, then whole minutes.
+func homeElapsed(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
+	return fmt.Sprintf("%dm %02ds", int(d.Minutes()), int(d.Seconds())%60)
+}
+
+// ensoArcFrame returns the current working glyph.
+func (m *UI) ensoArcFrame() string {
+	return ensoArc[m.homeFrame%len(ensoArc)]
+}
+
+// homeAnimating reports whether the home screen has anything moving. It
+// is consulted only when a tick could be armed, so the per-update cost of
+// a still screen stays constant.
+func (m *UI) homeAnimating() bool {
+	return m.homeConnectFrames > 0 || m.homeConnecting || m.isAgentBusy()
+}
+
+// firstScreenEditorView renders the filled prompt surface and the chip. When
+// background colours are disabled the surface degrades to rules above and
+// below the input.
 func (m *UI) firstScreenEditorView(width int) string {
+	if width <= 0 {
+		return ""
+	}
 	s := m.com.Styles.FirstScreen
 	offset, column := firstScreenMetrics(width)
-	prefix := strings.Repeat(" ", offset)
+	// The surface hangs two columns left of the axis; the chrome under
+	// it (chip, busy line, notice) is text and starts on the axis.
+	pad := strings.Repeat(" ", offset)
+	textPad := pad + strings.Repeat(" ", firstScreenAxisIndent)
+	narrow := column < firstScreenNarrowWidth
+	surface := s.Surface.Width(column)
 
-	inputWidth := min(column, width-offset)
-	input := s.InputEdge.Copy().
-		Border(lipgloss.NormalBorder(), true).
-		Width(max(0, inputWidth-2)).
-		Render(m.textarea.View())
-
-	boxLines := strings.Split(input, "\n")
-	for i := range boxLines {
-		boxLines[i] = prefix + boxLines[i]
-	}
-	lines := append(boxLines, "")
-	if model := m.selectedLargeModel(); model != nil {
-		lines = append(lines, prefix+s.Status.Render(s.Dot.Render(m.firstScreenDot())+"  "+firstScreenModelName(model)+" · ready"))
+	var lines []string
+	if m.isTransparent {
+		rule := s.Hairline.Render(strings.Repeat(styles.SectionSeparator, column))
+		if !narrow {
+			lines = append(lines, pad+rule)
+		}
+		for _, line := range strings.Split(m.textarea.View(), "\n") {
+			lines = append(lines, pad+line)
+		}
+		if !narrow {
+			lines = append(lines, pad+rule)
+		}
 	} else {
-		lines = append(lines, prefix+s.Status.Render(s.Dot.Render("○")+"  no provider yet"))
+		if !narrow {
+			lines = append(lines, pad+surface.Render(""))
+		}
+		for _, line := range strings.Split(m.textarea.View(), "\n") {
+			lines = append(lines, pad+surface.Render(line))
+		}
+		if !narrow {
+			lines = append(lines, pad+surface.Render(""))
+		}
 	}
-	lines = append(lines, "")
-
-	key := func(k, label string) string { return s.HintKey.Render(k) + " " + s.HintText.Render(label) }
-	sep := s.HintText.Render("  ·  ")
-	hint := key("enter", "begin") + sep + key("ctrl+l", "model") + sep + key("ctrl+p", "commands")
-	lines = append(lines, prefix+hint)
+	lines = append(lines, textPad+m.firstScreenChip(column))
+	if busy := m.firstScreenBusy(); busy != "" {
+		lines = append(lines, textPad+busy)
+	}
 	if m.firstScreenNotice != "" {
-		lines = append(lines, prefix+s.Notice.Render(m.firstScreenNotice))
+		lines = append(lines, textPad+s.Notice.Render(m.firstScreenNotice))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// homeFooter renders the state-aware, bottom-anchored key bar. Global keys
+// live here; local keys stay on the object they act on.
+func (m *UI) homeFooter(width int) string {
+	if width <= 0 {
+		return ""
+	}
+	s := m.com.Styles.FirstScreen
+	key := func(k, verb string) string {
+		out := s.HintKey.Render(k)
+		if verb != "" {
+			out += " " + s.HintText.Render(verb)
+		}
+		return out
+	}
+	// The footer is the home chrome's last line: its text starts on the
+	// same axis as the column above it.
+	offset, _ := firstScreenMetrics(width)
+	pad := strings.Repeat(" ", offset+firstScreenAxisIndent)
+	if width < firstScreenNarrowWidth {
+		return pad + key("ctrl+p", "")
+	}
+	// Two pairs only: the home screen keeps its global keys to the ones
+	// that act on it. ctrl+l lives on the chip; the full help is a chat
+	// surface, so it is not advertised where it does nothing.
+	sep := "  " + s.HintText.Render("·") + "  "
+	return pad + key("ctrl+p", "commands") + sep + key("ctrl+c", "quit")
 }

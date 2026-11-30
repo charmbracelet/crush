@@ -224,10 +224,20 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 	}
 	prevBusy := m.isAgentBusy()
 	prevMode := m.permModeCached()
+	prevReady := m.agentReady
 	m.agentBusyCache.set(msg.agentBusy)
 	m.permModeCache.set(msg.permMode)
 	m.agentReady = msg.ready
 	m.agentModel = msg.model
+	if m.isHome() && msg.ready {
+		// The model is live: close the ring, and clear the connecting
+		// arc the chip wore while the agent came up.
+		m.homeConnecting = false
+		if !prevReady && !m.reduceMotion {
+			// The three-frame ○→◐→● fill plays on connect.
+			m.homeConnectFrames = 3
+		}
+	}
 	modeChanged := m.followMainAgent(msg.model.Agent)
 	if prevMode != msg.permMode || modeChanged {
 		// A remote/async toggle changed the permission or input mode:
@@ -239,6 +249,13 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 
 	var cmds []tea.Cmd
 	busy := m.isAgentBusy()
+	// The home prompt shows elapsed time while the agent works, so the
+	// busy line needs to know when the turn started and when it ended.
+	if busy && m.homeBusySince.IsZero() {
+		m.homeBusySince = time.Now()
+	} else if !busy {
+		m.homeBusySince = time.Time{}
+	}
 	if busy {
 		// A session reload that raced an unpopulated busy cache (the
 		// zero-value read at boot) froze the animation clock even though

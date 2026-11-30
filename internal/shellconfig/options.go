@@ -254,10 +254,11 @@ var optionSpecs = map[string]optionSpec{
 
 // uiBoolKeys maps boolean "option ui" keys to their options.tui JSON keys.
 var uiBoolKeys = map[string]string{
-	"compact":     "compact_mode",
-	"transparent": "transparent",
-	"mouse":       "mouse",
-	"nerd-fonts":  "nerd_fonts",
+	"compact":       "compact_mode",
+	"transparent":   "transparent",
+	"mouse":         "mouse",
+	"nerd-fonts":    "nerd_fonts",
+	"reduce-motion": "reduce_motion",
 }
 
 // optionPrompt implements "option prompt <name> <path>", pointing a built-in
@@ -279,7 +280,7 @@ func optionPrompt(options map[string]any, args []string, stderr io.Writer) error
 // that live under options.tui rather than as top-level options.
 func optionUI(options map[string]any, args []string, stderr io.Writer) error {
 	if len(args) != 4 {
-		return usage(stderr, "usage: option ui <compact|diff|transparent|mouse|nerd-fonts|scrollbar|completions-max-depth|completions-max-items|exit-banner> <value>")
+		return usage(stderr, "usage: option ui <compact|diff|transparent|mouse|nerd-fonts|reduce-motion|scrollbar|completions-max-depth|completions-max-items|exit-banner> <value>")
 	}
 
 	key := args[2]

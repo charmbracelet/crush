@@ -274,8 +274,31 @@ type UI struct {
 	state uiState
 	mode  uiInputMode
 
-	// firstScreenFrame drives the slow breathing dot on the first run.
-	firstScreenFrame int
+	// homeFrame advances on every animation tick while the home screen has
+	// something moving: the ensō arc, the connect fill, the busy line. It
+	// is never read directly; renderers index it modulo their frames.
+	homeFrame int
+	// homeConnectFrames counts down the three-frame ○→◐→● fill after a
+	// model connects, so the ring visibly closes.
+	homeConnectFrames int
+	// homeConnecting marks the gap between picking a model (or sending the
+	// first prompt) and the agent reporting ready, when the chip shows a
+	// turning arc instead of the open ring.
+	homeConnecting bool
+	// homeBusySince is when the home prompt first observed the agent
+	// busy; zero when idle. It drives the elapsed counter under the prompt.
+	homeBusySince time.Time
+	// homeDock animates the prompt stepping down from the home column to
+	// the chat position over three frames; nil when no dock is in flight.
+	homeDock *homeDockState
+	// homePrompt records that the shared home prompt is installed. It is
+	// set by setState rather than inferred from state, so partial UI
+	// fixtures used by tests keep the normal chat prompt.
+	homePrompt bool
+	// reduceMotion is the user's animation preference, mirrored into the
+	// animation clock. It gates the connect fill and the dock in addition
+	// to every spinner.
+	reduceMotion bool
 	// firstScreenNotice is a transient hint shown under the first screen.
 	firstScreenNotice string
 	// firstScreenProbe is the one-shot environment snapshot shown on the
@@ -605,7 +628,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	)
 
 	todoSpinner := spinner.New(
-		spinner.WithSpinner(spinner.MiniDot),
+		spinner.WithSpinner(ensoSpinner),
 		spinner.WithStyle(com.Styles.Pills.TodoSpinner),
 	)
 
@@ -685,9 +708,9 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 
 	// set initial state
 	ui.setState(desiredState, desiredFocus)
-	if desiredState == uiOnboarding {
-		// The first screen asks one question, so keep its input quiet too.
-		ui.textarea.Placeholder = "Ask anything…"
+	if ui.isHome() {
+		// The home screen asks one question, so keep its input quiet too.
+		ui.textarea.Placeholder = "What shall we build?"
 	}
 
 	opts := com.Config().Options
@@ -698,6 +721,11 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	ui.isTransparent = opts.TUI.IsTransparent()
 	// enable mouse support (default on)
 	ui.mouseEnabled = opts.TUI.Mouse == nil || *opts.TUI.Mouse
+	// reduced motion keeps the shared clock from ever arming a tick, so
+	// no spinner or transition moves. The clock carries the flag so every
+	// unfreeze below defers to it.
+	ui.reduceMotion = opts.TUI.IsReduceMotion()
+	ui.animClock.reduceMotion = ui.reduceMotion
 
 	return ui
 }
@@ -713,10 +741,13 @@ func (m *UI) SetProgram(program *tea.Program) {
 // Init initializes the UI model.
 func (m *UI) Init() tea.Cmd {
 	var cmds []tea.Cmd
-	if m.state == uiOnboarding {
+	if m.isHome() {
 		// The first screen is a landing, not a modal: no model picker is
-		// pushed. Only the quiet breathing dot needs the animation clock.
-		if cmd := m.animClock.ensure(func() bool { return m.state == uiOnboarding }); cmd != nil {
+		// pushed. Only the ensō glyphs need the animation clock, and the
+		// one-shot probe gathers the context line's facts. Both home
+		// states need them: a connected workspace still shows where it
+		// is and whether rollback exists.
+		if cmd := m.animClock.ensure(m.homeAnimating); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 		if cmd := m.firstScreenProbeCmd(); cmd != nil {
@@ -882,14 +913,59 @@ func (m *UI) shouldSendNotification() bool {
 	return m.caps.ReportFocusEvents && !m.notifyWindowFocused
 }
 
+// isHome reports whether the UI is showing the shared home component. Both
+// onboarding and landing render it; only the chip's state differs.
+func (m *UI) isHome() bool {
+	return m.state == uiOnboarding || m.state == uiLanding
+}
+
+// applyHomeEditorHeight gives the home prompt a single row while it is idle.
+// Chat keeps the taller minimum, so multi-line editing behaves as before.
+// A dock in flight keeps the home prompt installed: the surface is still
+// visually the home prompt until it settles.
+func (m *UI) applyHomeEditorHeight() {
+	m.homePrompt = m.isHome() || m.homeDock != nil
+	if m.homePrompt {
+		m.textarea.MinHeight = 1
+		m.textarea.SetHeight(1)
+	} else {
+		m.textarea.MinHeight = TextareaMinHeight
+		m.textarea.SetHeight(TextareaMinHeight)
+	}
+	m.applyTextareaStyles()
+}
+
+// applyTextareaStyles installs the textarea styles for the current
+// surface. The home prompt borrows the system's own voice for its
+// placeholder — italic, one dim step up from the chat placeholder —
+// because on the home screen the invitation is Crush speaking, not the
+// user's text.
+func (m *UI) applyTextareaStyles() {
+	sty := m.com.Styles.Editor.Textarea
+	if m.homePrompt {
+		for _, state := range []*textarea.StyleState{&sty.Focused, &sty.Blurred} {
+			state.Placeholder = m.com.Styles.FirstScreen.Voice
+		}
+	}
+	m.textarea.SetStyles(sty)
+}
+
 // setState changes the UI state and focus.
 func (m *UI) setState(state uiState, focus uiFocusState) {
 	if state == uiLanding {
 		// Always turn off compact mode when going to landing
 		m.isCompact = false
 	}
+	if state == uiChat && m.isHome() {
+		// Leaving the home screen for the first time: capture the home
+		// prompt position so the dock can step the surface down to the
+		// chat chrome. Skipped under reduced motion (a hard cut instead).
+		m.startHomeDock()
+	}
 	m.state = state
 	m.focus = focus
+	m.applyHomeEditorHeight()
+	m.setEditorPrompt(m.permModeCached())
 	// Changing the state may change layout, so update it.
 	m.updateLayoutAndSize()
 }
@@ -1768,10 +1844,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// This logic gets triggered on any message type, but should it?
 	prevPlaceholder := m.textarea.Placeholder
-	if m.state == uiOnboarding {
-		// The first screen asks one quiet question; keep its prompt free of
-		// the rotating development placeholders used in normal chat.
-		m.textarea.Placeholder = "Ask anything…"
+	if m.homePrompt {
+		// The home screen asks one quiet question in the system's voice;
+		// keep it free of the rotating chat placeholders.
+		m.textarea.Placeholder = "What shall we build?"
 	} else {
 		switch m.focus {
 		case uiFocusMain:
@@ -1823,10 +1899,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 	}
-	if m.state == uiOnboarding {
-		// The first screen has its own slow breathing dot; the transcript
-		// clock above is deliberately left alone for this state.
-		if cmd := m.animClock.ensure(func() bool { return m.state == uiOnboarding }); cmd != nil {
+	if m.isHome() {
+		// The home screen animates its own ensō arc, connect fill and
+		// busy line; the transcript clock above is left alone for it.
+		if cmd := m.animClock.ensure(m.homeAnimating); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 	}
@@ -1845,10 +1921,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // ensureAnimating arms the shared clock while a visible transcript item is
-// spinning or a subagent is running, whose spinners live in the chrome.
+// spinning, a subagent is running, or the first-send dock is stepping the
+// prompt down: those spinners live in the chrome.
 func (m *UI) ensureAnimating() tea.Cmd {
 	return m.animClock.ensure(func() bool {
-		return m.subAgentsRunning > 0 || m.chat.hasVisibleAnimation()
+		return m.homeDock != nil || m.subAgentsRunning > 0 || m.chat.hasVisibleAnimation()
 	})
 }
 
@@ -1861,10 +1938,28 @@ func (m *UI) handleAnimTick(msg animTickMsg) {
 		m.markScrollOnly()
 		return
 	}
-	if m.state == uiOnboarding {
-		// Advance the breathing dot. The first screen is not frame-cached,
-		// so the next View picks the new glyph up directly.
-		m.firstScreenFrame++
+	if d := m.homeDock; d != nil {
+		// The dock is a three-frame step, so each tick recomputes the
+		// layout and drops the frame cache: the editor has moved.
+		d.frame++
+		if d.frame >= homeDockFrames {
+			// The prompt has settled: hand it over to the chat chrome.
+			m.homeDock = nil
+			m.applyHomeEditorHeight()
+			m.setEditorPrompt(m.permModeCached())
+		}
+		m.updateLayoutAndSize()
+		m.invalidateFrames()
+		return
+	}
+	if m.isHome() {
+		// Advance the ensō arc, the connect fill and the busy line. The
+		// home screen is not frame-cached, so the next View picks the new
+		// glyphs up directly.
+		m.homeFrame++
+		if m.homeConnectFrames > 0 {
+			m.homeConnectFrames--
+		}
 		return
 	}
 	if m.state != uiChat {
@@ -3236,6 +3331,9 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 	m.dialog.CloseDialog(dialog.ModelsID)
 
 	if isOnboarding {
+		// The chip shows a turning arc while the agent comes up: the open
+		// ring would claim no model is selected, which is no longer true.
+		m.homeConnecting = true
 		m.setState(uiLanding, uiFocusEditor)
 		m.com.Config().SetupAgents()
 		if err := m.com.Workspace.InitCoderAgent(context.TODO()); err != nil {
@@ -3514,18 +3612,22 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			m.textarea.SetValue("Fix the LSP diagnostics in this workspace.")
 			return tea.Batch(cmds...)
 		case key.Matches(msg, m.keyMap.Editor.SendMessage):
-			prevHeight := m.textarea.Height()
 			value := strings.TrimSpace(m.textarea.Value())
-			m.textarea.Reset()
-			if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
 			if value == "" {
 				return tea.Batch(cmds...)
 			}
 			if !m.agentReady {
-				m.firstScreenNotice = "Connect a provider with ctrl+l to begin"
+				// Enter is a path to setup, not a dead end. Keep the
+				// composed text so it survives the model picker.
+				if cmd := m.openFirstScreenModelsDialog(); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
 				return tea.Batch(cmds...)
+			}
+			prevHeight := m.textarea.Height()
+			m.textarea.Reset()
+			if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
+				cmds = append(cmds, cmd)
 			}
 			if cmd := m.beginFromFirstScreen(value); cmd != nil {
 				cmds = append(cmds, cmd)
@@ -3965,21 +4067,8 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	screen.Clear(scr)
 
 	switch m.state {
-	case uiOnboarding:
+	case uiOnboarding, uiLanding:
 		main := uv.NewStyledString(m.firstScreenView(layout.main.Dx(), layout.main.Dy()))
-		main.Draw(scr, layout.main)
-		editor := uv.NewStyledString(m.firstScreenEditorView(layout.editor.Dx()))
-		editor.Draw(scr, layout.editor)
-
-	case uiInitialize:
-		m.drawHeader(scr, layout.header)
-
-		main := uv.NewStyledString(m.initializeView())
-		main.Draw(scr, layout.main)
-
-	case uiLanding:
-		m.drawHeader(scr, layout.header)
-		main := uv.NewStyledString(m.landingView())
 		main.Draw(scr, layout.main)
 
 		if m.activeInline != nil {
@@ -3991,10 +4080,16 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 				m.inlineCursor = m.activeInline.Draw(scr, layout.editor)
 			}
 		} else {
-			editor := uv.NewStyledString(m.renderEditorView(scr.Bounds().Dx()))
+			editor := uv.NewStyledString(m.firstScreenEditorView(layout.editor.Dx()))
 			editor.Draw(scr, layout.editor)
 			m.inlineCursor = nil
 		}
+
+	case uiInitialize:
+		m.drawHeader(scr, layout.header)
+
+		main := uv.NewStyledString(m.initializeView())
+		main.Draw(scr, layout.main)
 
 	case uiChat:
 		if m.isCompact {
@@ -4016,6 +4111,12 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			} else {
 				m.inlineCursor = m.activeInline.Draw(scr, layout.editor)
 			}
+		} else if m.homeDock != nil {
+			// The first send is still docking: keep drawing the home
+			// prompt surface until the prompt settles in the chat chrome.
+			editor := uv.NewStyledString(m.firstScreenEditorView(layout.editor.Dx()))
+			editor.Draw(scr, layout.editor)
+			m.inlineCursor = nil
 		} else {
 			editorWidth := scr.Bounds().Dx()
 			if !m.isCompact {
@@ -4032,15 +4133,19 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 	}
 
-	isOnboarding := m.state == uiOnboarding
+	isHome := m.isHome()
 
-	// Add status and help layer
-	m.status.SetHideHelp(isOnboarding)
+	// Add status and help layer. The home screen draws its own anchored
+	// key bar; notifications still paint over it.
+	m.status.SetHideHelp(isHome)
+	if isHome {
+		uv.NewStyledString(m.homeFooter(layout.status.Dx())).Draw(scr, layout.status)
+	}
 	m.status.SetMode(m.mode, m.permModeCached())
 	m.status.Draw(scr, layout.status)
 
 	// Draw completions popup if open
-	if !isOnboarding && m.completionsOpen && m.completions.HasItems() {
+	if !isHome && m.completionsOpen && m.completions.HasItems() {
 		w, h := m.completions.Size()
 		x := m.completionsPositionStart.X
 		y := m.completionsPositionStart.Y - h
@@ -4235,12 +4340,13 @@ func (m *UI) ShortHelp() []key.Binding {
 			tab.SetHelp("tab", "focus editor")
 		}
 
+		// No models key here: the chip next to the prompt owns ctrl+l,
+		// and a key appears once, next to the thing it acts on.
 		binds = append(
 			binds,
 			tab,
 			k.ShiftTab,
 			commands,
-			k.Models,
 		)
 
 		if m.canToggleSidebar() {
@@ -4711,7 +4817,7 @@ func (m *UI) updateSize() {
 	m.chat.SetSize(m.layout.main.Dx(), m.layout.main.Dy())
 	m.textarea.MaxHeight = TextareaMaxHeight
 	editorWidth := m.layout.editor.Dx()
-	if m.state == uiOnboarding {
+	if m.homePrompt {
 		editorWidth = firstScreenInputWidth(editorWidth)
 	}
 	m.textarea.SetWidth(editorWidth)
@@ -4806,44 +4912,18 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 		uiLayout.header = headerRect
 		uiLayout.main = mainRect
 
-	case uiOnboarding:
-		// The first screen has no header: a quiet column holds the static
-		// text, and the editor block holds the input, status and hints.
-		firstEditorHeight := m.textarea.Height() + firstScreenEditorMargin
-		var mainRect, editorRect image.Rectangle
-		layout.Vertical(
-			layout.Len(appRect.Dy()-firstEditorHeight),
-			layout.Fill(1),
-		).Split(appRect).Assign(&mainRect, &editorRect)
-		uiLayout.main = mainRect
-		uiLayout.editor = editorRect
-
-	case uiLanding:
-		// Layout
-		//
-		// header
-		// ------
-		// main
-		// ------
-		// editor
-		// ------
-		// help
-		var headerRect, mainRect image.Rectangle
-		layout.Vertical(
-			layout.Len(landingHeaderHeight),
-			layout.Fill(1),
-		).Split(appRect).Assign(&headerRect, &mainRect)
-		var editorRect image.Rectangle
-		layout.Vertical(
-			layout.Len(mainRect.Dy()-editorHeight),
-			layout.Fill(1),
-		).Split(mainRect).Assign(&mainRect, &editorRect)
-		// Remove extra padding from editor (but keep it for header and main)
-		editorRect.Min.X -= 1
-		editorRect.Max.X += 1
-		uiLayout.header = headerRect
-		uiLayout.main = mainRect
-		uiLayout.editor = editorRect
+	case uiOnboarding, uiLanding:
+		// Both home states share one component. The static column sits
+		// above the prompt surface, which rests near the optical centre
+		// instead of being pinned to the bottom of the terminal.
+		homeEditorHeight := max(m.textarea.Height()+firstScreenEditorMargin, editorHeight+1)
+		available := appRect.Dy()
+		top := max(0, available*2/5-homeEditorHeight/2)
+		top = min(top, max(0, available-homeEditorHeight))
+		editorTop := appRect.Min.Y + top
+		editorBottom := min(appRect.Max.Y, editorTop+homeEditorHeight)
+		uiLayout.main = image.Rect(appRect.Min.X, appRect.Min.Y, appRect.Max.X, editorTop)
+		uiLayout.editor = image.Rect(appRect.Min.X, editorTop, appRect.Max.X, editorBottom)
 
 	case uiChat:
 		if m.isCompact {
@@ -4939,6 +5019,10 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 			uiLayout.editor = editorRect
 		}
 	}
+
+	// While the first send docks, the editor and the transcript interpolate
+	// between their home and chat positions.
+	m.applyHomeDock(&uiLayout)
 
 	return uiLayout
 }
@@ -5095,6 +5179,14 @@ func (m *UI) toggleModeAndReport(target permission.PermissionMode) tea.Cmd {
 // setEditorPrompt configures the textarea prompt function based on the current
 // permission mode, or whether plan or bang mode is enabled.
 func (m *UI) setEditorPrompt(mode permission.PermissionMode) {
+	if m.homePrompt {
+		// The home prompt is a surface with a hanging bar, not a chevron
+		// or a continuation gutter. This is checked first so permission
+		// toggles cannot leak a chat prompt into the home screen, and so
+		// a dock in flight keeps the bar until the prompt settles.
+		m.textarea.SetPromptFunc(firstScreenAxisIndent, m.homePromptFunc)
+		return
+	}
 	if m.bangMode {
 		m.textarea.SetPromptFunc(4, m.bangPromptFunc)
 		return
@@ -5111,6 +5203,16 @@ func (m *UI) setEditorPrompt(mode permission.PermissionMode) {
 	default:
 		m.textarea.SetPromptFunc(4, m.normalPromptFunc)
 	}
+}
+
+// homePromptFunc returns the hanging bar that doubles as the focus
+// indicator. The two-column reservation puts it at axis minus two.
+func (m *UI) homePromptFunc(info textarea.PromptInfo) string {
+	s := m.com.Styles.FirstScreen
+	if info.Focused {
+		return s.Bar.Render(homeBar) + " "
+	}
+	return s.BarInactive.Render(homeBar) + " "
 }
 
 // normalPromptFunc returns the normal editor prompt style ("> " on the
@@ -5636,7 +5738,7 @@ func (m *UI) refreshStyles() {
 	if m.layout.sidebar.Dx() > 0 {
 		m.cacheSidebarLogo(m.layout.sidebar.Dx())
 	}
-	m.textarea.SetStyles(t.Editor.Textarea)
+	m.applyTextareaStyles()
 	m.completions.SetStyles(t.Completions.Normal, t.Completions.Focused, t.Completions.Match)
 	m.attachments.SetStyles(t.Attachments)
 	m.todoSpinner.Style = t.Pills.TodoSpinner

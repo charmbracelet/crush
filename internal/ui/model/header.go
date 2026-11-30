@@ -52,12 +52,15 @@ func (h *header) refresh() {
 	if !isHyper {
 		charm = " " + charm
 	}
-	name := "CRUSH"
+	// The compact session header is one line: `crush · path · branch ·
+	// ctx`. It wears the same lowercase wordmark as the home screen, so
+	// the gradient logo stays a first-run and sidebar moment only.
+	name := "crush"
 	if isHyper {
-		name = "HYPERCRUSH"
+		name = "hypercrush"
 	}
 	h.compactLogo = t.Header.Charm.Render(charm) + " " +
-		styles.ApplyBoldForegroundGrad(t.Header.LogoGradCanvas, name, t.Header.LogoGradFromColor, t.Header.LogoGradToColor) + " "
+		t.FirstScreen.Wordmark.Render(name) + " "
 	// Force drawHeader to re-render the wide logo on the next frame.
 	h.width = 0
 	h.logo = ""

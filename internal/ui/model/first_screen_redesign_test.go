@@ -1,0 +1,222 @@
+package model
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"charm.land/bubbles/v2/textarea"
+	"charm.land/catwalk/v3/pkg/catwalk"
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/workspace"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/stretchr/testify/require"
+)
+
+func newHomeEditorUI() *UI {
+	ui := newPrismTestUI()
+	ui.state = uiOnboarding
+	ui.focus = uiFocusEditor
+	ui.homePrompt = true
+	ui.textarea = textarea.New()
+	ui.textarea.SetWidth(firstScreenInputWidth(80))
+	ui.textarea.SetPromptFunc(firstScreenAxisIndent, ui.homePromptFunc)
+	ui.textarea.Placeholder = "What shall we build?"
+	return ui
+}
+
+func TestHomePromptHasNoChevronOrGutter(t *testing.T) {
+	t.Parallel()
+
+	ui := newHomeEditorUI()
+	view := ansi.Strip(ui.firstScreenEditorView(80))
+	require.Contains(t, view, homeBar)
+	require.NotContains(t, view, ":::")
+	require.Contains(t, view, "What shall we build?")
+}
+
+func TestHomeChipIsKeyedUnit(t *testing.T) {
+	t.Parallel()
+
+	ui := newHomeEditorUI()
+	view := ansi.Strip(ui.firstScreenEditorView(80))
+	require.Contains(t, view, ensoOpen+"  no model yet")
+	require.Contains(t, view, "ctrl+l")
+	require.Contains(t, view, "set up")
+	// The key is shown once, next to its object, not in the footer.
+	require.NotContains(t, view, "begin")
+}
+
+func TestHomeContextElidesFromTheLeft(t *testing.T) {
+	t.Parallel()
+
+	parent, leaf := firstScreenPathParts("/opt/very/deep/nested/project/scripts/tui-capture")
+	require.Equal(t, "…/scripts/", parent)
+	require.Equal(t, "tui-capture", leaf)
+}
+
+func TestHomeFooterIsGlobalAndTerse(t *testing.T) {
+	t.Parallel()
+
+	ui := newHomeEditorUI()
+	view := ansi.Strip(ui.homeFooter(80))
+	require.Contains(t, view, "ctrl+p")
+	require.Contains(t, view, "commands")
+	require.Contains(t, view, "quit")
+	require.NotContains(t, view, "ctrl+l")
+
+	narrow := ansi.Strip(ui.homeFooter(40))
+	require.Contains(t, narrow, "ctrl+p")
+	require.NotContains(t, narrow, "quit")
+}
+
+func TestHomeNarrowLayoutDropsPadding(t *testing.T) {
+	t.Parallel()
+
+	ui := newHomeEditorUI()
+	wide := strings.Count(ansi.Strip(ui.firstScreenEditorView(80)), "\n")
+	narrow := strings.Count(ansi.Strip(ui.firstScreenEditorView(48)), "\n")
+	require.Less(t, narrow, wide)
+}
+
+func TestHomeResumeLine(t *testing.T) {
+	t.Parallel()
+
+	ui := newHomeEditorUI()
+	ui.firstScreenProbe.LastSessionTitle = "Add dark mode"
+	ui.firstScreenProbe.LastSessionAge = "2 hours ago"
+	wide := ansi.Strip(ui.firstScreenView(80, 19))
+	require.Contains(t, wide, `resume "Add dark mode" · 2 hours ago · ctrl+s`)
+	require.NotContains(t, ansi.Strip(ui.firstScreenView(48, 19)), "resume")
+}
+
+func TestHomeRiskMarker(t *testing.T) {
+	t.Parallel()
+
+	ui := newHomeEditorUI()
+	require.NotContains(t, ansi.Strip(ui.firstScreenEditorView(80)), "!")
+	ui.permModeCache.set(permission.PermissionModeYolo)
+	require.Contains(t, ansi.Strip(ui.firstScreenEditorView(80)), "!")
+}
+
+// homeReadyModel returns a UI on the home screen with a connected model.
+func homeReadyModel() *UI {
+	ui := newHomeEditorUI()
+	ui.agentReady = true
+	ui.agentModel = workspace.AgentModel{
+		Agent:      config.AgentCoder,
+		CatwalkCfg: catwalk.Model{Name: "Claude Sonnet"},
+		ModelCfg:   config.SelectedModel{Provider: "anthropic", Model: "claude-sonnet-4-5"},
+	}
+	return ui
+}
+
+// containsEnsoArc reports whether the view shows a working glyph.
+func containsEnsoArc(view string) bool {
+	for _, glyph := range ensoArc {
+		if strings.Contains(view, glyph) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestHomeChipShowsConnectingArc(t *testing.T) {
+	t.Parallel()
+
+	ui := newHomeEditorUI()
+	ui.homeConnecting = true
+	view := ansi.Strip(ui.firstScreenEditorView(80))
+	require.Contains(t, view, "connecting")
+	require.NotContains(t, view, "no model yet")
+	require.NotContains(t, view, "set up")
+	require.True(t, containsEnsoArc(view), "the turning arc is one of the four ensō quadrant glyphs")
+}
+
+func TestHomeChipConnectFillRendersHalfRing(t *testing.T) {
+	t.Parallel()
+
+	ui := homeReadyModel()
+	ui.homeConnectFrames = 3
+	view := ansi.Strip(ui.firstScreenEditorView(80))
+	// While the fill plays the ring is half drawn, not yet filled.
+	require.Contains(t, view, ensoHalf)
+	require.NotContains(t, view, ensoFull)
+
+	ui.homeConnectFrames = 0
+	view = ansi.Strip(ui.firstScreenEditorView(80))
+	require.Contains(t, view, ensoFull+"  Claude Sonnet")
+	require.Contains(t, view, "switch")
+}
+
+func TestHomeBusyLineShowsArcAndElapsed(t *testing.T) {
+	t.Parallel()
+
+	ui := newHomeEditorUI()
+	// The busy line only appears while the agent works.
+	require.Empty(t, ui.firstScreenBusy())
+
+	ui.agentBusyCache.set(true)
+	ui.homeBusySince = time.Now().Add(-65 * time.Second)
+	view := ansi.Strip(ui.firstScreenEditorView(80))
+	require.Contains(t, view, "working")
+	require.Contains(t, view, "1m 05s")
+	require.True(t, containsEnsoArc(view), "the busy line draws the ensō arc")
+	require.Contains(t, view, homeBar, "the prompt keeps its bar while busy")
+}
+
+func TestHomeDockStepsThePromptDown(t *testing.T) {
+	t.Parallel()
+
+	ui := newHomeEditorUI()
+	ui.updateLayoutAndSize()
+	ui.setState(uiChat, uiFocusEditor)
+	require.NotNil(t, ui.homeDock, "the first send must arm the dock")
+
+	// The dock starts at the home prompt position, one frame before it
+	// moves, and ends where the chat editor rests.
+	docked := ui.generateLayout(ui.width, ui.height)
+	require.Equal(t, ui.homeDock.editor.Min.Y, docked.editor.Min.Y, "the dock starts where the prompt lives")
+
+	ui.homeDock.frame = 1
+	mid := ui.generateLayout(ui.width, ui.height)
+	require.Greater(t, mid.editor.Min.Y, ui.homeDock.editor.Min.Y)
+	require.Less(t, mid.editor.Min.Y, mid.editor.Max.Y-1)
+
+	// At the last frame the editor has arrived: the layout equals the
+	// one the chat computes with no dock in flight.
+	ui.homeDock.frame = homeDockFrames
+	arrived := ui.generateLayout(ui.width, ui.height)
+	ui.homeDock = nil
+	rest := ui.generateLayout(ui.width, ui.height)
+	require.Equal(t, rest.editor, arrived.editor)
+	require.Equal(t, rest.main, arrived.main)
+}
+
+func TestReduceMotionFreezesClockAndDock(t *testing.T) {
+	t.Parallel()
+
+	ui := newHomeEditorUI()
+	ui.reduceMotion = true
+	ui.animClock.reduceMotion = true
+	ui.updateLayoutAndSize()
+
+	require.Nil(t, ui.animClock.ensure(func() bool { return true }))
+	require.False(t, ui.animClock.running)
+
+	ui.setState(uiChat, uiFocusEditor)
+	require.Nil(t, ui.homeDock, "reduced motion cuts instead of stepping")
+}
+
+func TestConnectingClearsWhenTheAgentReportsReady(t *testing.T) {
+	t.Parallel()
+
+	ui := homeReadyModel()
+	// The agent has been picked but has not reported ready yet.
+	ui.agentReady = false
+	ui.homeConnecting = true
+	ui.applyBusyState(busyStateMsg{gen: ui.busyFetchGen, ready: true, model: ui.agentModel})
+	require.False(t, ui.homeConnecting)
+	require.Equal(t, 3, ui.homeConnectFrames, "the ring closes over three frames")
+}

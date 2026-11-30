@@ -114,8 +114,8 @@ func (p *CreatePermissionRequest) UnmarshalJSON(data []byte) error {
 
 func unmarshalToolParams(toolName string, raw json.RawMessage) (any, error) {
 	switch toolName {
-	case BashToolName:
-		var params BashPermissionsParams
+	case ShellToolName:
+		var params ShellPermissionsParams
 		if err := json.Unmarshal(raw, &params); err != nil {
 			return nil, err
 		}
@@ -156,8 +156,8 @@ func unmarshalToolParams(toolName string, raw json.RawMessage) (any, error) {
 			return nil, err
 		}
 		return params, nil
-	case ViewToolName:
-		var params ViewPermissionsParams
+	case ReadToolName:
+		var params ReadPermissionsParams
 		if err := json.Unmarshal(raw, &params); err != nil {
 			return nil, err
 		}

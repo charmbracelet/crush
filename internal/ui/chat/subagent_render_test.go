@@ -155,7 +155,7 @@ func TestDispatchCollapsesOlderToolCalls(t *testing.T) {
 	for i := range collapsedNestedTools + 5 {
 		id := fmt.Sprintf("n%02d", i)
 		item.AddNestedTool(NewToolMessageItem(&sty, "m", message.ToolCall{
-			ID: id, Name: "view", Input: fmt.Sprintf(`{"file_path":"/tmp/f%02d.go"}`, i), Finished: true,
+			ID: id, Name: "read", Input: fmt.Sprintf(`{"file_path":"/tmp/f%02d.go"}`, i), Finished: true,
 		}, &message.ToolResult{ToolCallID: id}, false, "/tmp"))
 	}
 

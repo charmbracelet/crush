@@ -199,10 +199,10 @@ func TestPermissions_TallerViewportClampsOffset(t *testing.T) {
 	require.LessOrEqual(t, p.viewport.YOffset(), maxOffset)
 }
 
-// TestPermissions_BashSessionButtonNamesProgram verifies that the session
+// TestPermissions_ShellSessionButtonNamesProgram verifies that the session
 // button names the program when its grant covers every call of it, and keeps
 // the plain label when the grant is keyed to the exact command.
-func TestPermissions_BashSessionButtonNamesProgram(t *testing.T) {
+func TestPermissions_ShellSessionButtonNamesProgram(t *testing.T) {
 	t.Parallel()
 	s := styles.CharmtonePantera()
 	com := &common.Common{Styles: &s}
@@ -210,8 +210,8 @@ func TestPermissions_BashSessionButtonNamesProgram(t *testing.T) {
 	buttons := func(program string) string {
 		p := NewPermissions(com, permission.PermissionRequest{
 			ID:       "perm-test",
-			ToolName: tools.BashToolName,
-			Params: tools.BashPermissionsParams{
+			ToolName: tools.ShellToolName,
+			Params: tools.ShellPermissionsParams{
 				Command:        "git commit -m x",
 				SessionProgram: program,
 			},
@@ -244,8 +244,8 @@ func TestPermissions_SmallWindowShowsContent(t *testing.T) {
 		want string
 	}{
 		"bash": {permission.PermissionRequest{
-			ID: "p", ToolName: tools.BashToolName, Path: "/tmp",
-			Params: tools.BashPermissionsParams{Command: "rm -rf /tmp/foo", Description: "Remove foo"},
+			ID: "p", ToolName: tools.ShellToolName, Path: "/tmp",
+			Params: tools.ShellPermissionsParams{Command: "rm -rf /tmp/foo", Description: "Remove foo"},
 		}, "rm -rf /tmp/foo"},
 		"edit": {permission.PermissionRequest{
 			ID: "p", ToolName: tools.EditToolName, Path: "/tmp",
@@ -308,8 +308,8 @@ func TestPermissions_NarrowSimpleContentShrinks(t *testing.T) {
 	s := styles.CharmtonePantera()
 	com := &common.Common{Styles: &s, Workspace: permissionsTestWorkspace{}}
 	p := NewPermissions(com, permission.PermissionRequest{
-		ID: "p", ToolName: tools.BashToolName, Path: "/tmp",
-		Params: tools.BashPermissionsParams{Command: "go test ./...", Description: "Run tests"},
+		ID: "p", ToolName: tools.ShellToolName, Path: "/tmp",
+		Params: tools.ShellPermissionsParams{Command: "go test ./...", Description: "Run tests"},
 	})
 	lines := drawFits(t, p, 60, 30)
 	var rows []string
@@ -344,8 +344,8 @@ func TestPermissions_ShortContentFitsShortWindow(t *testing.T) {
 			for h := 5; h <= 20; h++ {
 				p := NewPermissions(com, permission.PermissionRequest{
 					ID:       "perm-test",
-					ToolName: tools.BashToolName,
-					Params:   tools.BashPermissionsParams{Command: cmd},
+					ToolName: tools.ShellToolName,
+					Params:   tools.ShellPermissionsParams{Command: cmd},
 				})
 				drawFits(t, p, w, h)
 			}

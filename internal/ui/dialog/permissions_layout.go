@@ -169,7 +169,7 @@ func (p *Permissions) renderHeader(contentWidth int) string {
 	// Show generic Path only for tools that don't render their own file/path line.
 	switch p.permission.ToolName {
 	case tools.EditToolName, tools.WriteToolName, tools.MultiEditToolName,
-		tools.ViewToolName, tools.ReplaceSymbolToolName,
+		tools.ReadToolName, tools.ReplaceSymbolToolName,
 		tools.DownloadToolName, tools.LSToolName:
 		// These tools show their own File/Directory line below.
 	default:
@@ -178,8 +178,8 @@ func (p *Permissions) renderHeader(contentWidth int) string {
 
 	// Add tool-specific header info.
 	switch p.permission.ToolName {
-	case tools.BashToolName:
-		if params, ok := p.permission.Params.(tools.BashPermissionsParams); ok {
+	case tools.ShellToolName:
+		if params, ok := p.permission.Params.(tools.ShellPermissionsParams); ok {
 			lines = append(lines, p.renderKeyValue("Desc", params.Description, contentWidth))
 		}
 	case tools.DownloadToolName:
@@ -187,7 +187,7 @@ func (p *Permissions) renderHeader(contentWidth int) string {
 			lines = append(lines, p.renderKeyValue("URL", params.URL, contentWidth))
 			lines = append(lines, p.renderKeyValue("File", fsext.PrettyPath(params.FilePath), contentWidth))
 		}
-	case tools.EditToolName, tools.WriteToolName, tools.MultiEditToolName, tools.ViewToolName, tools.ReplaceSymbolToolName:
+	case tools.EditToolName, tools.WriteToolName, tools.MultiEditToolName, tools.ReadToolName, tools.ReplaceSymbolToolName:
 		var filePath string
 		switch params := p.permission.Params.(type) {
 		case tools.EditPermissionsParams:
@@ -196,7 +196,7 @@ func (p *Permissions) renderHeader(contentWidth int) string {
 			filePath = params.FilePath
 		case tools.MultiEditPermissionsParams:
 			filePath = params.FilePath
-		case tools.ViewPermissionsParams:
+		case tools.ReadPermissionsParams:
 			filePath = params.FilePath
 		case tools.ReplaceSymbolPermissionsParams:
 			filePath = params.FilePath
@@ -287,7 +287,7 @@ func (p *Permissions) renderButtonGroup(spacing string, padding int) string {
 // every call of its program, the button names the program so the user can
 // see how far the approval reaches.
 func (p *Permissions) sessionButtonLabel(o permissionOption) (string, int) {
-	params, ok := p.permission.Params.(tools.BashPermissionsParams)
+	params, ok := p.permission.Params.(tools.ShellPermissionsParams)
 	if !ok || params.SessionProgram == "" {
 		return o.text, o.underlineIndex
 	}

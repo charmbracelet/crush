@@ -60,16 +60,16 @@ type QuestionItem struct {
 	Type        string           `json:"type" description:"The type of question: yes_no, single_choice, multi_choice, or free_text"`
 	Question    string           `json:"question" description:"The question text"`
 	Description string           `json:"description" description:"Required markdown description shown below the question"`
-	Choices     []QuestionChoice `json:"choices,omitempty" description:"List of choices"`
-	Options     []QuestionChoice `json:"options,omitempty"` // alias for Choices
+	Choices     []QuestionChoice `json:"-"` // deprecated wire name; kept for Go callers
+	Options     []QuestionChoice `json:"options,omitempty" description:"List of choices"`
 }
 
-// GetChoices returns choices, preferring the Choices field over Options.
+// GetChoices returns choices, preferring Options over the deprecated Choices.
 func (q QuestionItem) GetChoices() []QuestionChoice {
-	if len(q.Choices) > 0 {
-		return q.Choices
+	if len(q.Options) > 0 {
+		return q.Options
 	}
-	return q.Options
+	return q.Choices
 }
 
 // QuestionChoice represents a selectable option.

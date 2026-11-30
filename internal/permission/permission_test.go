@@ -22,36 +22,36 @@ func TestPermissionService_AllowedCommands(t *testing.T) {
 	}{
 		{
 			name:         "tool in allowlist",
-			allowedTools: []string{"bash", "view"},
-			toolName:     "bash",
+			allowedTools: []string{"shell", "read"},
+			toolName:     "shell",
 			action:       "execute",
 			expected:     true,
 		},
 		{
 			name:         "tool:action in allowlist",
-			allowedTools: []string{"bash:execute", "edit:create"},
-			toolName:     "bash",
+			allowedTools: []string{"shell:execute", "edit:create"},
+			toolName:     "shell",
 			action:       "execute",
 			expected:     true,
 		},
 		{
 			name:         "tool not in allowlist",
-			allowedTools: []string{"view", "ls"},
-			toolName:     "bash",
+			allowedTools: []string{"read", "ls"},
+			toolName:     "shell",
 			action:       "execute",
 			expected:     false,
 		},
 		{
 			name:         "tool:action not in allowlist",
-			allowedTools: []string{"bash:read", "edit:create"},
-			toolName:     "bash",
+			allowedTools: []string{"shell:read", "edit:create"},
+			toolName:     "shell",
 			action:       "execute",
 			expected:     false,
 		},
 		{
 			name:         "empty allowlist",
 			allowedTools: []string{},
-			toolName:     "bash",
+			toolName:     "shell",
 			action:       "execute",
 			expected:     false,
 		},
@@ -105,7 +105,7 @@ func TestPermissionService_SkipMode(t *testing.T) {
 
 		result, err := service.Request(t.Context(), CreatePermissionRequest{
 			SessionID:   "test-session",
-			ToolName:    "bash",
+			ToolName:    "shell",
 			Action:      "execute",
 			Description: "test command",
 			Path:        "/tmp",
@@ -125,7 +125,7 @@ func TestPermissionService_SkipMode(t *testing.T) {
 		result, err := service.Request(t.Context(), CreatePermissionRequest{
 			SessionID:   "test-session",
 			ToolCallID:  "test-call",
-			ToolName:    "bash",
+			ToolName:    "shell",
 			Action:      "execute",
 			Description: "dangerous command",
 			Path:        "/tmp",
@@ -144,7 +144,7 @@ func TestPermissionService_SkipMode(t *testing.T) {
 			result, err := service.Request(t.Context(), CreatePermissionRequest{
 				SessionID:   "test-session",
 				ToolCallID:  "test-call",
-				ToolName:    "bash",
+				ToolName:    "shell",
 				Action:      "execute",
 				Description: "dangerous command",
 				Path:        "/tmp",
@@ -158,7 +158,7 @@ func TestPermissionService_SkipMode(t *testing.T) {
 		// Wait for permission request to be published.
 		events := service.Subscribe(t.Context())
 		event := <-events
-		assert.Equal(t, "bash", event.Payload.ToolName)
+		assert.Equal(t, "shell", event.Payload.ToolName)
 		assert.Equal(t, "sudo", event.Payload.Danger)
 
 		// Grant the permission.
@@ -172,7 +172,7 @@ func TestPermissionService_SkipMode(t *testing.T) {
 
 		result, err := service.Request(t.Context(), CreatePermissionRequest{
 			SessionID:   "test-session",
-			ToolName:    "bash",
+			ToolName:    "shell",
 			Action:      "execute",
 			Description: "dangerous command",
 			Path:        "/tmp",
@@ -208,7 +208,7 @@ func TestPermissionService_HookApproval(t *testing.T) {
 		granted, err := service.Request(ctx, CreatePermissionRequest{
 			SessionID:   "s1",
 			ToolCallID:  "call-42",
-			ToolName:    "bash",
+			ToolName:    "shell",
 			Action:      "execute",
 			Description: "hook-approved command",
 			Path:        "/tmp",
@@ -235,7 +235,7 @@ func TestPermissionService_HookApproval(t *testing.T) {
 			granted, err = service.Request(ctx, CreatePermissionRequest{
 				SessionID:   "s1",
 				ToolCallID:  "call-other",
-				ToolName:    "bash",
+				ToolName:    "shell",
 				Action:      "execute",
 				Description: "unrelated call",
 				Path:        "/tmp",
@@ -260,7 +260,7 @@ func TestPermissionService_HookApproval(t *testing.T) {
 		granted, err := service.Request(ctx, CreatePermissionRequest{
 			SessionID:  "s1",
 			ToolCallID: "call-99",
-			ToolName:   "view",
+			ToolName:   "read",
 			Action:     "read",
 			Path:       "/tmp",
 		})
@@ -712,7 +712,7 @@ func TestActiveRequests(t *testing.T) {
 			granted, _ := service.Request(t.Context(), CreatePermissionRequest{
 				SessionID:   "s1",
 				ToolCallID:  "call-1",
-				ToolName:    "bash",
+				ToolName:    "shell",
 				Action:      "execute",
 				Description: "run a command",
 				Path:        "/tmp",
@@ -744,7 +744,7 @@ func TestActiveRequests(t *testing.T) {
 			_, _ = service.Request(ctx, CreatePermissionRequest{
 				SessionID:   "s1",
 				ToolCallID:  "call-2",
-				ToolName:    "bash",
+				ToolName:    "shell",
 				Action:      "execute",
 				Description: "run a command",
 				Path:        "/tmp",
@@ -778,7 +778,7 @@ func TestRequestScopes(t *testing.T) {
 			_, _ = service.Request(t.Context(), CreatePermissionRequest{
 				SessionID:  sessionID,
 				ToolCallID: "call-" + sessionID,
-				ToolName:   "bash",
+				ToolName:   "shell",
 				Action:     "execute",
 				Path:       "/tmp",
 			})
@@ -819,7 +819,7 @@ func TestNotificationsCarrySessionID(t *testing.T) {
 		granted, _ := service.Request(t.Context(), CreatePermissionRequest{
 			SessionID:   "s-notify",
 			ToolCallID:  "call-3",
-			ToolName:    "view",
+			ToolName:    "read",
 			Action:      "read",
 			Description: "read a file",
 			Path:        "/tmp",
@@ -915,7 +915,7 @@ func TestPromptObserverHearsShownThenResolved(t *testing.T) {
 	done := make(chan bool)
 	go func() {
 		granted, _ := service.Request(t.Context(), CreatePermissionRequest{
-			SessionID: "s", ToolCallID: "c1", ToolName: "bash", Action: "execute", Path: "/tmp",
+			SessionID: "s", ToolCallID: "c1", ToolName: "shell", Action: "execute", Path: "/tmp",
 		})
 		done <- granted
 	}()
@@ -931,7 +931,7 @@ func TestPermissionService_InheritAutoApproval(t *testing.T) {
 
 	request := func(service Service, ctx context.Context) (bool, error) {
 		return service.Request(ctx, CreatePermissionRequest{
-			SessionID: "child", ToolCallID: "c1", ToolName: "view", Action: "read", Path: "/tmp",
+			SessionID: "child", ToolCallID: "c1", ToolName: "read", Action: "read", Path: "/tmp",
 		})
 	}
 

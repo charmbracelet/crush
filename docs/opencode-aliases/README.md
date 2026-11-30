@@ -26,52 +26,26 @@ provider add <id> \
   ambiguous, duplicate and conflicting mappings are ignored with a warning,
   or rejected at config-load time for directly conflicting repeats.
 
-## Crush tools vs. OpenCode / Code Mode tools
+## OpenCode-style names are now built in
 
-| OpenCode-style tool | Crush tool | Crush arguments | Mapping notes |
-| --- | --- | --- | --- |
-| `read` | `view` | `file_path`, `offset?`, `limit?` | Remap `path` → `file_path`. Same semantics. |
-| `write` | `write` | `file_path`, `content` | Remap `path` → `file_path`. |
-| `edit` | `edit` / `multiedit` | `file_path`, `old_string`, `new_string`, `replace_all?` | Remap `path`, `oldString`, `newString`, `replaceAll`. |
-| `glob` | `glob` | `pattern`, `path?` | No `hidden` or `limit` parameter. |
-| `grep` | `grep` | `pattern`, `path?`, `include?`, `literal_text?` | Remap `literal` → `literal_text`. No `caseSensitive` or `limit`. |
-| `shell` | `bash` | `description` (required), `command`, `working_dir?`, `run_in_background?`, `auto_background_after?` | Remap `workdir` → `working_dir`, `background` → `run_in_background`. No `timeout`. |
-| `webfetch` | `fetch` | `url`, `format` (required), `timeout?` | Close match; `format` must be supplied. |
-| `websearch` | `agentic_fetch` | `url?`, `prompt` | Remap `query` → `prompt`. Implemented as a small-model research subagent, not a direct search API. |
-| `question` | `question` | `questions[]{question, header, options[], multiple?}` | Exact match; interactive sessions only. |
-| `skill` | *(none)* | — | Skills are discovered by `crush_info` and loaded by `view` on a `SKILL.md` path. |
-| `subagent` | `agent` (headless) / `agent_dispatch` (interactive) | `prompt`, `access?` / `prompt`, `label`, `access?`, `model?`, `provider?`, `reasoning?` | Remap `description` → `label`. No `agent`, `sessionID` or `background` argument. |
-| `execute` | *(none)* | — | No Code Mode tool. `bash` is the closest built-in; `mcp_docker_code-mode` exists only when the Docker MCP server is enabled. |
+The names below used to need an alias. They are now the real tool names, so
+no configuration is required:
 
-Names that are identical in both sets (`write`, `edit`, `glob`, `grep`,
-`question`) need no alias. Aliasing a name to itself is ignored.
+| OpenCode-style tool | Status |
+| --- | --- |
+| `read` | built in (was `view`) |
+| `shell` | built in (was `bash`) |
+| `grep` with `literal` | built in (was `literal_text`) |
+| `webfetch` | `fetch` (Phase 3) |
+| `websearch` | `agentic_fetch` (Phase 3) |
+| `subagent` | delegation tools (Phase 3) |
+| `question` with `options` | built in (was `choices`) |
 
-## Ready-to-use configuration
+Old configs that alias these names (`--tool-alias read view`) now resolve to a
+tool that no longer exists; the alias is dropped with a warning and the built-in
+name is used. See the migration plan for the one-release compatibility seeding.
 
-Add this to the provider block in `crushrc`, after the provider is defined:
-
-```sh
-provider add myllm \
-  --type openai-compat \
-  --base-url "http://localhost:1234/v1" \
-  --api-key "$MYLLM_API_KEY" \
-  --tool-alias read view \
-  --tool-param-alias read path file_path \
-  --tool-alias shell bash \
-  --tool-param-alias shell workdir working_dir \
-  --tool-param-alias shell background run_in_background \
-  --tool-alias webfetch fetch \
-  --tool-alias websearch agentic_fetch \
-  --tool-param-alias websearch query prompt \
-  --tool-alias subagent agent_dispatch \
-  --tool-param-alias subagent description label
-model add myllm/model --name "Model"
-model large myllm/model
-```
-
-With this configuration the model sees `read`, `shell`, `webfetch`,
-`websearch` and `subagent`. Calls are resolved back to `view`, `bash`, `fetch`,
-`agentic_fetch` and `agent_dispatch` with the original tool's arguments.
+Aliases remain useful for the cases below.
 
 ## Crush-only tools
 

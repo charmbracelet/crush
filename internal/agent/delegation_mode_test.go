@@ -21,7 +21,7 @@ func TestEffectiveToolNamesByRunMode(t *testing.T) {
 			AgentDispatchToolName,
 			AgentSendToolName,
 			"question",
-			"view",
+			"read",
 		},
 	}
 
@@ -34,18 +34,18 @@ func TestEffectiveToolNamesByRunMode(t *testing.T) {
 		{
 			name:        "interactive delegates detached",
 			interactive: true,
-			want:        []string{AgentDispatchToolName, AgentSendToolName, "question", "view"},
+			want:        []string{AgentDispatchToolName, AgentSendToolName, "question", "read"},
 		},
 		{
 			name:        "headless delegates blocking",
 			interactive: false,
-			want:        []string{AgentToolName, "view"},
+			want:        []string{AgentToolName, "read"},
 		},
 		{
 			name:        "subagents neither fan out nor ask",
 			interactive: true,
 			isSubAgent:  true,
-			want:        []string{"view"},
+			want:        []string{"read"},
 		},
 	}
 
@@ -63,10 +63,10 @@ func TestEffectiveToolNamesByRunMode(t *testing.T) {
 func TestEffectiveToolNamesKeepsConfigAuthoritative(t *testing.T) {
 	t.Parallel()
 
-	agentCfg := config.Agent{AllowedTools: []string{"view"}}
+	agentCfg := config.Agent{AllowedTools: []string{"read"}}
 	for _, interactive := range []bool{true, false} {
 		c := &coordinator{interactive: interactive}
-		assert.Equal(t, []string{"view"}, c.effectiveToolNames(agentCfg, false))
+		assert.Equal(t, []string{"read"}, c.effectiveToolNames(agentCfg, false))
 	}
 }
 

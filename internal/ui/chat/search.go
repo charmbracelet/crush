@@ -100,7 +100,7 @@ func partialGrepParams(input string) tools.GrepParams {
 	params.Pattern, _ = fields["pattern"].(string)
 	params.Path, _ = fields["path"].(string)
 	params.Include, _ = fields["include"].(string)
-	params.LiteralText, _ = fields["literal_text"].(bool)
+	params.Literal, _ = fields["literal"].(bool)
 	return params
 }
 
@@ -128,7 +128,7 @@ func (g *GrepToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 	if params.Include != "" {
 		toolParams = append(toolParams, "include", params.Include)
 	}
-	if params.LiteralText {
+	if params.Literal {
 		toolParams = append(toolParams, "literal", "true")
 	}
 

@@ -25,7 +25,7 @@ puts there is concatenated into what the model sees. That's fine for short notes
 
 `context_files` is the lazy alternative: the hook returns **paths**, not
 contents. Crush tells the agent the files exist and are relevant, and the agent
-decides whether to open them with its existing `view` tool.
+decides whether to open them with its existing `read` tool.
 
 ### Proposed shape
 
@@ -111,7 +111,7 @@ Additive, per-hook. Zero-value matches current default (skip subagents):
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^bash$",
+        "matcher": "^shell$",
         "command": "./hooks/audit.sh",
         "include_sub_agents": true, // default false
       },

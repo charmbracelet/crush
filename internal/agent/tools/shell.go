@@ -24,7 +24,7 @@ import (
 	"github.com/charmbracelet/crush/internal/shell"
 )
 
-type BashParams struct {
+type ShellParams struct {
 	Description         string `json:"description" description:"A brief description of what the command does, try to keep it under 30 characters or so"`
 	Command             string `json:"command" description:"The command to execute"`
 	WorkingDir          string `json:"working_dir,omitempty" description:"The working directory to execute the command in (defaults to current directory)"`
@@ -32,7 +32,7 @@ type BashParams struct {
 	AutoBackgroundAfter int    `json:"auto_background_after,omitempty" description:"Seconds to wait before automatically moving the command to a background job (default: 60)"`
 }
 
-type BashPermissionsParams struct {
+type ShellPermissionsParams struct {
 	Description         string `json:"description"`
 	Command             string `json:"command"`
 	WorkingDir          string `json:"working_dir"`
@@ -44,7 +44,7 @@ type BashPermissionsParams struct {
 	SessionProgram string `json:"session_program,omitempty"`
 }
 
-type BashResponseMetadata struct {
+type ShellResponseMetadata struct {
 	StartTime        int64  `json:"start_time"`
 	EndTime          int64  `json:"end_time"`
 	Output           string `json:"output"`
@@ -55,22 +55,22 @@ type BashResponseMetadata struct {
 }
 
 const (
-	BashToolName = "bash"
+	ShellToolName = "shell"
 
 	DefaultAutoBackgroundAfter = 60 // Commands taking longer automatically become background jobs
 	MaxOutputLength            = 30000
-	BashNoOutput               = "no output"
+	ShellNoOutput              = "no output"
 )
 
-//go:embed bash.md.tpl
-var bashDescriptionTmpl []byte
+//go:embed shell.md.tpl
+var shellDescriptionTmpl []byte
 
-var bashDescriptionTpl = template.Must(
-	template.New("bashDescription").
-		Parse(string(bashDescriptionTmpl)),
+var shellDescriptionTpl = template.Must(
+	template.New("shellDescription").
+		Parse(string(shellDescriptionTmpl)),
 )
 
-type bashDescriptionData struct {
+type shellDescriptionData struct {
 	BannedCommands  string
 	MaxOutputLength int
 	Attribution     config.Attribution
@@ -208,9 +208,9 @@ func resolveBlockedCommands(perms *config.Permissions) []string {
 	return deduped
 }
 
-func bashDescription(attribution *config.Attribution, modelID string, blocked []string) string {
+func shellDescription(attribution *config.Attribution, modelID string, blocked []string) string {
 	var out bytes.Buffer
-	if err := bashDescriptionTpl.Execute(&out, bashDescriptionData{
+	if err := shellDescriptionTpl.Execute(&out, shellDescriptionData{
 		BannedCommands:  strings.Join(blocked, ", "),
 		MaxOutputLength: MaxOutputLength,
 		Attribution:     *attribution,
@@ -260,16 +260,16 @@ func blockFuncs(blocked []string) []shell.BlockFunc {
 	}
 }
 
-// NewBashTool returns the bash tool. Every shell it starts is tagged with
+// NewShellTool returns the bash tool. Every shell it starts is tagged with
 // shellOwner, so the owner can stop them with
 // [shell.BackgroundShellManager.KillOwned].
-func NewBashTool(permissions permission.Service, workingDir, spillDir string, attribution *config.Attribution, modelID string, maxBackgroundJobs int, coreutils shell.CoreutilsMode, perms *config.Permissions, shellOwner any, progress pubsub.Publisher[ToolProgress]) fantasy.AgentTool {
+func NewShellTool(permissions permission.Service, workingDir, spillDir string, attribution *config.Attribution, modelID string, maxBackgroundJobs int, coreutils shell.CoreutilsMode, perms *config.Permissions, shellOwner any, progress pubsub.Publisher[ToolProgress]) fantasy.AgentTool {
 	blocked := resolveBlockedCommands(perms)
 	userSafe := userSafeCommands(perms)
 	return fantasy.NewAgentTool(
-		BashToolName,
-		string(bashDescription(attribution, modelID, blocked)),
-		func(ctx context.Context, params BashParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		ShellToolName,
+		string(shellDescription(attribution, modelID, blocked)),
+		func(ctx context.Context, params ShellParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.Command == "" {
 				return fantasy.NewTextErrorResponse("missing command"), nil
 			}
@@ -297,8 +297,8 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 				// Path is only the working directory here, so key the
 				// session grant to the program being run, or to the exact
 				// command when a program-wide grant would be too broad.
-				grantKey := bashGrantKey(params.Command, check.Matched)
-				permParams := BashPermissionsParams{
+				grantKey := shellGrantKey(params.Command, check.Matched)
+				permParams := ShellPermissionsParams{
 					Description:         params.Description,
 					Command:             params.Command,
 					WorkingDir:          params.WorkingDir,
@@ -316,7 +316,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 						SessionID:   sessionID,
 						Path:        execWorkingDir,
 						ToolCallID:  call.ID,
-						ToolName:    BashToolName,
+						ToolName:    ShellToolName,
 						Action:      "execute",
 						Description: description,
 						Params:      permParams,
@@ -338,7 +338,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 				blocksToUse = blockFuncs(blocked)
 			}
 			reporter := newProgressReporter(progress, sessionID, call.ID)
-			return executeBashCommand(ctx, params, execWorkingDir, spillDir, blocksToUse, maxBackgroundJobs, coreutils, shellOwner, reporter)
+			return executeShellCommand(ctx, params, execWorkingDir, spillDir, blocksToUse, maxBackgroundJobs, coreutils, shellOwner, reporter)
 		},
 	)
 }
@@ -348,7 +348,7 @@ func yoloBlockedMessage(command string) string {
 	return fmt.Sprintf("blocked: %s is a dangerous command, and yolo mode blocks dangerous commands without asking. Tell the user: they can switch to normal mode to be asked about it, use sysadmin mode to allow it, or mark it safe with `permissions safe`.", command)
 }
 
-func executeBashCommand(ctx context.Context, params BashParams, execWorkingDir, spillDir string, blockFuncsToUse []shell.BlockFunc, maxBackgroundJobs int, coreutils shell.CoreutilsMode, shellOwner any, progress *progressReporter) (fantasy.ToolResponse, error) {
+func executeShellCommand(ctx context.Context, params ShellParams, execWorkingDir, spillDir string, blockFuncsToUse []shell.BlockFunc, maxBackgroundJobs int, coreutils shell.CoreutilsMode, shellOwner any, progress *progressReporter) (fantasy.ToolResponse, error) {
 	// If explicitly requested as background, start immediately with detached context
 	if params.RunInBackground {
 		startTime := time.Now()
@@ -369,7 +369,7 @@ func executeBashCommand(ctx context.Context, params BashParams, execWorkingDir, 
 
 			stdout = formatOutput(stdout, stderr, execErr, spillDir)
 
-			metadata := BashResponseMetadata{
+			metadata := ShellResponseMetadata{
 				StartTime:        startTime.UnixMilli(),
 				EndTime:          time.Now().UnixMilli(),
 				Output:           stdout,
@@ -378,14 +378,14 @@ func executeBashCommand(ctx context.Context, params BashParams, execWorkingDir, 
 				WorkingDirectory: bgShell.WorkingDir,
 			}
 			if stdout == "" {
-				return fantasy.WithResponseMetadata(fantasy.NewTextResponse(BashNoOutput), metadata), nil
+				return fantasy.WithResponseMetadata(fantasy.NewTextResponse(ShellNoOutput), metadata), nil
 			}
 			stdout += fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(bgShell.WorkingDir))
 			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(stdout), metadata), nil
 		}
 
 		// Still running after fast-failure check - return as background job
-		metadata := BashResponseMetadata{
+		metadata := ShellResponseMetadata{
 			StartTime:        startTime.UnixMilli(),
 			EndTime:          time.Now().UnixMilli(),
 			Description:      params.Description,
@@ -441,7 +441,7 @@ wait:
 
 		stdout = formatOutput(stdout, stderr, execErr, spillDir)
 
-		metadata := BashResponseMetadata{
+		metadata := ShellResponseMetadata{
 			StartTime:        startTime.UnixMilli(),
 			EndTime:          time.Now().UnixMilli(),
 			Output:           stdout,
@@ -450,14 +450,14 @@ wait:
 			WorkingDirectory: bgShell.WorkingDir,
 		}
 		if stdout == "" {
-			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(BashNoOutput), metadata), nil
+			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(ShellNoOutput), metadata), nil
 		}
 		stdout += fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(bgShell.WorkingDir))
 		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(stdout), metadata), nil
 	}
 
 	// Still running - keep as background job
-	metadata := BashResponseMetadata{
+	metadata := ShellResponseMetadata{
 		StartTime:        startTime.UnixMilli(),
 		EndTime:          time.Now().UnixMilli(),
 		Description:      params.Description,

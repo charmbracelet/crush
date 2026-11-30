@@ -31,7 +31,7 @@ func TestQuestionParamsUnmarshalJSON_StringEncodedArray(t *testing.T) {
 
 func TestQuestionParamsUnmarshalJSON_StringEncodedWithWhitespace(t *testing.T) {
 	t.Parallel()
-	inner := `  [{"type":"single_choice","question":"Pick","description":"d","choices":[{"id":"a","label":"A"}]}]  `
+	inner := `  [{"type":"single_choice","question":"Pick","description":"d","options":[{"id":"a","label":"A"}]}]  `
 	encoded, _ := json.Marshal(inner)
 	input := `{"questions": ` + string(encoded) + `, "confirm_title": "Go?"}`
 	var p QuestionParams

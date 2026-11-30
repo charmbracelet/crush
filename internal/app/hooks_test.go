@@ -60,7 +60,7 @@ func TestPermissionHooksPairRequestWithResult(t *testing.T) {
 	requests := perms.Subscribe(ctx)
 	go func() {
 		_, _ = perms.Request(ctx, permission.CreatePermissionRequest{
-			SessionID: "s", ToolCallID: "c1", ToolName: "bash", Action: "execute", Path: t.TempDir(),
+			SessionID: "s", ToolCallID: "c1", ToolName: "shell", Action: "execute", Path: t.TempDir(),
 			Params: map[string]string{"command": "ls"},
 		})
 	}()
@@ -68,8 +68,8 @@ func TestPermissionHooksPairRequestWithResult(t *testing.T) {
 	require.True(t, perms.Deny(pending))
 
 	lines := waitForLines(t, read, 2)
-	require.Equal(t, "PermissionRequest bash", lines[0])
-	require.Equal(t, "PermissionResult bash denied", lines[1])
+	require.Equal(t, "PermissionRequest shell", lines[0])
+	require.Equal(t, "PermissionResult shell denied", lines[1])
 }
 
 func TestPermissionHooksCancelledAndAutoApproved(t *testing.T) {
@@ -82,7 +82,7 @@ func TestPermissionHooksCancelledAndAutoApproved(t *testing.T) {
 	// fires for it.
 	perms.AutoApproveSession("auto")
 	granted, err := perms.Request(ctx, permission.CreatePermissionRequest{
-		SessionID: "auto", ToolCallID: "c0", ToolName: "view", Action: "read", Path: t.TempDir(),
+		SessionID: "auto", ToolCallID: "c0", ToolName: "read", Action: "read", Path: t.TempDir(),
 	})
 	require.NoError(t, err)
 	require.True(t, granted)

@@ -242,7 +242,7 @@ func TestFlagDenied(t *testing.T) {
 	assert.False(t, flagDenied("--iso-8601=seconds", deny))
 }
 
-func TestBashGrantKey(t *testing.T) {
+func TestShellGrantKey(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -301,6 +301,6 @@ func TestBashGrantKey(t *testing.T) {
 		{"sudo rm -rf /", true, "sudo rm -rf /"},
 	}
 	for _, tt := range tests {
-		assert.Equal(t, tt.want, bashGrantKey(tt.command, tt.dangerous), tt.command)
+		assert.Equal(t, tt.want, shellGrantKey(tt.command, tt.dangerous), tt.command)
 	}
 }

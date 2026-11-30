@@ -14,7 +14,7 @@ func TestRetryDropsStaleToolItems(t *testing.T) {
 	t.Parallel()
 	u := newTestUI()
 	sty := u.com.Styles
-	kept := message.ToolCall{ID: "kept", Name: "bash", Input: `{"command":"ls"}`}
+	kept := message.ToolCall{ID: "kept", Name: "shell", Input: `{"command":"ls"}`}
 	u.chat.AppendMessages(chat.NewToolMessageItem(sty, "m0", message.ToolCall{ID: "other", Name: "write"}, nil, false, "/tmp"))
 	for _, tc := range []message.ToolCall{kept, {ID: "gone", Name: "write"}} {
 		u.chat.AppendMessages(chat.NewToolMessageItem(sty, "m1", tc, nil, false, "/tmp"))

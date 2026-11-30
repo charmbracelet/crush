@@ -50,7 +50,7 @@ func TestTruncationEmptyBodyStillRenders(t *testing.T) {
 		ID:   "truncated-2",
 		Role: message.Assistant,
 		Parts: []message.ContentPart{
-			message.ToolCall{ID: "call-1", Name: "bash", Input: `{"command": "ls"}`},
+			message.ToolCall{ID: "call-1", Name: "shell", Input: `{"command": "ls"}`},
 			message.Finish{
 				Reason: message.FinishReasonMaxTokens,
 				Time:   testFinishTime,

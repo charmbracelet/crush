@@ -94,7 +94,7 @@ func TestFallbackStepUsageEstimatesToolCalls(t *testing.T) {
 			Content: fantasy.ResponseContent{
 				fantasy.ToolCallContent{
 					ToolCallID: "tool-call-1",
-					ToolName:   "view",
+					ToolName:   "read",
 					Input:      `{"file_path":"/tmp/example.go"}`,
 				},
 			},
@@ -154,7 +154,7 @@ func TestFallbackStepUsageSkipsClientToolResultsAsOutput(t *testing.T) {
 			Content: fantasy.ResponseContent{
 				fantasy.ToolResultContent{
 					ToolCallID: "tool-call-1",
-					ToolName:   "bash",
+					ToolName:   "shell",
 					Result: fantasy.ToolResultOutputContentText{
 						Text: "large client-executed payload that should not count as model output tokens",
 					},

@@ -23,19 +23,19 @@ type ToolResponse struct {
 	IsError  bool             `json:"is_error"`
 }
 
-const BashToolName = "bash"
+const ShellToolName = "shell"
 
-// BashParams represents the parameters for the bash tool.
-type BashParams struct {
+// ShellParams represents the parameters for the shell tool.
+type ShellParams struct {
 	Command string `json:"command"`
 	Timeout int    `json:"timeout"`
 }
 
-// BashPermissionsParams represents the permission parameters for the bash tool.
-type BashPermissionsParams = tools.BashPermissionsParams
+// ShellPermissionsParams represents the permission parameters for the shell tool.
+type ShellPermissionsParams = tools.ShellPermissionsParams
 
-// BashResponseMetadata represents the metadata for a bash tool response.
-type BashResponseMetadata struct {
+// ShellResponseMetadata represents the metadata for a shell tool response.
+type ShellResponseMetadata struct {
 	StartTime        int64  `json:"start_time"`
 	EndTime          int64  `json:"end_time"`
 	Output           string `json:"output"`
@@ -117,10 +117,10 @@ const GrepToolName = "grep"
 
 // GrepParams represents the parameters for the grep tool.
 type GrepParams struct {
-	Pattern     string `json:"pattern"`
-	Path        string `json:"path"`
-	Include     string `json:"include"`
-	LiteralText bool   `json:"literal_text"`
+	Pattern string `json:"pattern"`
+	Path    string `json:"path"`
+	Include string `json:"include"`
+	Literal bool   `json:"literal"`
 }
 
 // GrepResponseMetadata represents the metadata for a grep tool response.
@@ -204,20 +204,20 @@ type SourcegraphResponseMetadata struct {
 	Truncated       bool `json:"truncated"`
 }
 
-const ViewToolName = "view"
+const ReadToolName = "read"
 
-// ViewParams represents the parameters for the view tool.
-type ViewParams struct {
+// ReadParams represents the parameters for the view tool.
+type ReadParams struct {
 	FilePath string `json:"file_path"`
 	Offset   int    `json:"offset"`
 	Limit    int    `json:"limit"`
 }
 
-// ViewPermissionsParams represents the permission parameters for the view tool.
-type ViewPermissionsParams = tools.ViewPermissionsParams
+// ReadPermissionsParams represents the permission parameters for the view tool.
+type ReadPermissionsParams = tools.ReadPermissionsParams
 
-// ViewResponseMetadata represents the metadata for a view tool response.
-type ViewResponseMetadata struct {
+// ReadResponseMetadata represents the metadata for a view tool response.
+type ReadResponseMetadata struct {
 	FilePath string `json:"file_path"`
 	Content  string `json:"content"`
 }

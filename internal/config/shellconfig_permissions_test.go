@@ -42,22 +42,22 @@ func loadCrushShErr(t *testing.T, script string) (*config.ConfigStore, error) {
 }
 
 func TestShellConfigPermissionsAllow(t *testing.T) {
-	store := loadCrushSh(t, `permissions allow bash view`)
+	store := loadCrushSh(t, `permissions allow shell read`)
 
 	require.NotNil(t, store.Config().Permissions)
-	require.ElementsMatch(t, []string{"bash", "view"}, store.Config().Permissions.AllowedTools)
+	require.ElementsMatch(t, []string{"shell", "read"}, store.Config().Permissions.AllowedTools)
 }
 
 func TestShellConfigPermissionsAccumulateAndDedup(t *testing.T) {
-	store := loadCrushSh(t, `permissions allow bash
-permissions allow view
-permissions allow bash`)
+	store := loadCrushSh(t, `permissions allow shell
+permissions allow read
+permissions allow shell`)
 
-	require.Equal(t, []string{"bash", "view"}, store.Config().Permissions.AllowedTools)
+	require.Equal(t, []string{"shell", "read"}, store.Config().Permissions.AllowedTools)
 }
 
 func TestShellConfigPermissionsLegacyFlagFails(t *testing.T) {
-	_, err := loadCrushShErr(t, `permissions --allow bash`)
+	_, err := loadCrushShErr(t, `permissions --allow shell`)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "unknown subcommand")
 }
@@ -70,27 +70,27 @@ func TestShellConfigPermissionsAllowRequiresTool(t *testing.T) {
 
 // deny hides tools from the agent by writing options.disabled_tools.
 func TestShellConfigPermissionsDeny(t *testing.T) {
-	store := loadCrushSh(t, `permissions deny bash sourcegraph
-permissions deny bash`)
+	store := loadCrushSh(t, `permissions deny shell sourcegraph
+permissions deny shell`)
 
-	require.Equal(t, []string{"bash", "sourcegraph"}, store.Config().Options.DisabledTools)
+	require.Equal(t, []string{"shell", "sourcegraph"}, store.Config().Options.DisabledTools)
 }
 
 // When a tool is both allowed and denied, deny wins: the tool lands in
 // disabled_tools which removes it from the agent entirely, regardless of
 // its presence in the allow-list.
 func TestShellConfigPermissionsDenyWinsOverAllow(t *testing.T) {
-	store := loadCrushSh(t, `permissions allow bash view
-permissions deny bash`)
+	store := loadCrushSh(t, `permissions allow shell read
+permissions deny shell`)
 
-	require.ElementsMatch(t, []string{"bash", "view"}, store.Config().Permissions.AllowedTools)
-	require.Equal(t, []string{"bash"}, store.Config().Options.DisabledTools)
+	require.ElementsMatch(t, []string{"shell", "read"}, store.Config().Permissions.AllowedTools)
+	require.Equal(t, []string{"shell"}, store.Config().Options.DisabledTools)
 
 	// SetupAgents resolves the effective tool set; denied tools are excluded.
 	cfg := store.Config()
 	cfg.SetupAgents()
-	require.NotContains(t, cfg.Agents[config.AgentCoder].AllowedTools, "bash")
-	require.Contains(t, cfg.Agents[config.AgentCoder].AllowedTools, "view")
+	require.NotContains(t, cfg.Agents[config.AgentCoder].AllowedTools, "shell")
+	require.Contains(t, cfg.Agents[config.AgentCoder].AllowedTools, "read")
 }
 
 func TestShellConfigPermissionsSafeCommands(t *testing.T) {
@@ -127,19 +127,19 @@ permissions safe "go build"`)
 func TestShellConfigPermissionsCommandListsCoexistWithTools(t *testing.T) {
 	// The tool verbs and the command verbs write to different places and
 	// must not tread on each other.
-	store := loadCrushSh(t, `permissions allow view
+	store := loadCrushSh(t, `permissions allow read
 permissions deny write
 permissions safe "go build"
 permissions block kubectl`)
 
 	cfg := store.Config()
-	require.Equal(t, []string{"view"}, cfg.Permissions.AllowedTools)
+	require.Equal(t, []string{"read"}, cfg.Permissions.AllowedTools)
 	require.Contains(t, cfg.Options.DisabledTools, "write")
 	require.Equal(t, []string{"go build"}, cfg.Permissions.SafeCommands)
 	require.Equal(t, []string{"kubectl"}, cfg.Permissions.BlockedCommands)
 }
 
 func TestShellConfigPermissionsUnknownSubcommand(t *testing.T) {
-	_, err := loadCrushShErr(t, `permissions frobnicate bash`)
+	_, err := loadCrushShErr(t, `permissions frobnicate shell`)
 	require.Error(t, err)
 }

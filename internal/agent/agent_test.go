@@ -101,7 +101,7 @@ func TestCoderAgent(t *testing.T) {
 				for _, msg := range msgs {
 					if msg.Role == message.Assistant {
 						for _, tc := range msg.ToolCalls() {
-							if tc.Name == tools.ViewToolName {
+							if tc.Name == tools.ReadToolName {
 								tcID = tc.ID
 							}
 						}
@@ -143,7 +143,7 @@ func TestCoderAgent(t *testing.T) {
 				for _, msg := range msgs {
 					if msg.Role == message.Assistant {
 						for _, tc := range msg.ToolCalls() {
-							if tc.Name == tools.ViewToolName {
+							if tc.Name == tools.ReadToolName {
 								readTCID = tc.ID
 							}
 							if tc.Name == tools.EditToolName || tc.Name == tools.WriteToolName {
@@ -188,13 +188,13 @@ func TestCoderAgent(t *testing.T) {
 				msgs, err := env.messages.List(t.Context(), session.ID)
 				require.NoError(t, err)
 
-				foundBash := false
+				foundShell := false
 				var bashTCID string
 
 				for _, msg := range msgs {
 					if msg.Role == message.Assistant {
 						for _, tc := range msg.ToolCalls() {
-							if tc.Name == tools.BashToolName {
+							if tc.Name == tools.ShellToolName {
 								bashTCID = tc.ID
 							}
 						}
@@ -202,13 +202,13 @@ func TestCoderAgent(t *testing.T) {
 					if msg.Role == message.Tool {
 						for _, tr := range msg.ToolResults() {
 							if tr.ToolCallID == bashTCID {
-								foundBash = true
+								foundShell = true
 							}
 						}
 					}
 				}
 
-				require.True(t, foundBash, "Expected to find a bash operation")
+				require.True(t, foundShell, "Expected to find a shell operation")
 
 				testFilePath := filepath.Join(env.workingDir, "test.txt")
 				content, err := os.ReadFile(testFilePath)
@@ -878,7 +878,7 @@ func TestPreparePrompt_OrphanedToolUseMixed(t *testing.T) {
 		Parts: []message.ContentPart{
 			message.ToolCall{
 				ID:       "call_ok",
-				Name:     "view",
+				Name:     "read",
 				Input:    `{"path":"/foo"}`,
 				Finished: true,
 			},
@@ -898,7 +898,7 @@ func TestPreparePrompt_OrphanedToolUseMixed(t *testing.T) {
 		Parts: []message.ContentPart{
 			message.ToolResult{
 				ToolCallID: "call_ok",
-				Name:       "view",
+				Name:       "read",
 				Content:    "file contents",
 			},
 		},
@@ -988,13 +988,13 @@ func TestPreparePrompt_NonAdjacentToolResults(t *testing.T) {
 		Parts: []message.ContentPart{
 			message.ToolCall{
 				ID:       "call_A",
-				Name:     "bash",
+				Name:     "shell",
 				Input:    `{"command":"date"}`,
 				Finished: true,
 			},
 			message.ToolCall{
 				ID:       "call_B",
-				Name:     "bash",
+				Name:     "shell",
 				Input:    `{"command":"uptime"}`,
 				Finished: true,
 			},
@@ -1017,7 +1017,7 @@ func TestPreparePrompt_NonAdjacentToolResults(t *testing.T) {
 		Parts: []message.ContentPart{
 			message.ToolResult{
 				ToolCallID: "call_A",
-				Name:       "bash",
+				Name:       "shell",
 				Content:    "Fri May 2 21:00:00 UTC 2026",
 			},
 		},
@@ -1029,7 +1029,7 @@ func TestPreparePrompt_NonAdjacentToolResults(t *testing.T) {
 		Parts: []message.ContentPart{
 			message.ToolResult{
 				ToolCallID: "call_B",
-				Name:       "bash",
+				Name:       "shell",
 				Content:    "21:00  up 3 days",
 			},
 		},
@@ -1075,7 +1075,7 @@ func TestPreparePrompt_ResultBeforeAssistant(t *testing.T) {
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Tool,
 		Parts: []message.ContentPart{
-			message.ToolResult{ToolCallID: "call_X", Name: "bash", Content: "result"},
+			message.ToolResult{ToolCallID: "call_X", Name: "shell", Content: "result"},
 		},
 	})
 	require.NoError(t, err)
@@ -1083,7 +1083,7 @@ func TestPreparePrompt_ResultBeforeAssistant(t *testing.T) {
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Assistant,
 		Parts: []message.ContentPart{
-			message.ToolCall{ID: "call_X", Name: "bash", Input: `{}`, Finished: true},
+			message.ToolCall{ID: "call_X", Name: "shell", Input: `{}`, Finished: true},
 		},
 	})
 	require.NoError(t, err)
@@ -1115,9 +1115,9 @@ func TestPreparePrompt_ResultBeforeAssistant(t *testing.T) {
 // the other way round, so a stored error never shadows a later result.
 func TestPreparePrompt_DuplicateResultsKeepTheRealOne(t *testing.T) {
 	t.Parallel()
-	stale := message.ToolResult{ToolCallID: "call_X", Name: "bash", Content: interruptedToolCallResult, IsError: true}
-	output := message.ToolResult{ToolCallID: "call_X", Name: "bash", Content: "real output"}
-	failure := message.ToolResult{ToolCallID: "call_X", Name: "bash", Content: "exit status 1", IsError: true}
+	stale := message.ToolResult{ToolCallID: "call_X", Name: "shell", Content: interruptedToolCallResult, IsError: true}
+	output := message.ToolResult{ToolCallID: "call_X", Name: "shell", Content: "real output"}
+	failure := message.ToolResult{ToolCallID: "call_X", Name: "shell", Content: "exit status 1", IsError: true}
 	for name, tc := range map[string]struct {
 		stored []message.ToolResult
 		want   fantasy.ToolResultOutputContent
@@ -1136,7 +1136,7 @@ func TestPreparePrompt_DuplicateResultsKeepTheRealOne(t *testing.T) {
 
 			_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 				Role:  message.Assistant,
-				Parts: []message.ContentPart{message.ToolCall{ID: "call_X", Name: "bash", Input: `{}`, Finished: true}},
+				Parts: []message.ContentPart{message.ToolCall{ID: "call_X", Name: "shell", Input: `{}`, Finished: true}},
 			})
 			require.NoError(t, err)
 			for _, tr := range tc.stored {
@@ -1178,7 +1178,7 @@ func TestPreparePrompt_BundledResultsAcrossAssistants(t *testing.T) {
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Assistant,
 		Parts: []message.ContentPart{
-			message.ToolCall{ID: "call_1", Name: "bash", Input: `{}`, Finished: true},
+			message.ToolCall{ID: "call_1", Name: "shell", Input: `{}`, Finished: true},
 		},
 	})
 	require.NoError(t, err)
@@ -1194,7 +1194,7 @@ func TestPreparePrompt_BundledResultsAcrossAssistants(t *testing.T) {
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Assistant,
 		Parts: []message.ContentPart{
-			message.ToolCall{ID: "call_2", Name: "view", Input: `{"path":"/foo"}`, Finished: true},
+			message.ToolCall{ID: "call_2", Name: "read", Input: `{"path":"/foo"}`, Finished: true},
 		},
 	})
 	require.NoError(t, err)
@@ -1203,8 +1203,8 @@ func TestPreparePrompt_BundledResultsAcrossAssistants(t *testing.T) {
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Tool,
 		Parts: []message.ContentPart{
-			message.ToolResult{ToolCallID: "call_2", Name: "view", Content: "file contents"},
-			message.ToolResult{ToolCallID: "call_1", Name: "bash", Content: "output"},
+			message.ToolResult{ToolCallID: "call_2", Name: "read", Content: "file contents"},
+			message.ToolResult{ToolCallID: "call_1", Name: "shell", Content: "output"},
 		},
 	})
 	require.NoError(t, err)
@@ -1246,7 +1246,7 @@ func TestPreparePrompt_DropsOrphanedToolResults(t *testing.T) {
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Tool,
 		Parts: []message.ContentPart{
-			message.ToolResult{ToolCallID: "call_gone", Name: "bash", Content: "output"},
+			message.ToolResult{ToolCallID: "call_gone", Name: "shell", Content: "output"},
 		},
 	})
 	require.NoError(t, err)

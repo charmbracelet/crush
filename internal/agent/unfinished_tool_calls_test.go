@@ -30,7 +30,7 @@ func TestSettleTurn(t *testing.T) {
 	require.NoError(t, err)
 
 	// One call that landed normally, one cut off mid arguments.
-	assistant.AddToolCall(message.ToolCall{ID: "done", Name: "view", Input: `{"file_path":"a"}`, Finished: true})
+	assistant.AddToolCall(message.ToolCall{ID: "done", Name: "read", Input: `{"file_path":"a"}`, Finished: true})
 	assistant.AddToolCall(message.ToolCall{ID: "cutoff", Name: "write", Finished: false})
 	assistant.AddFinish(message.FinishReasonMaxTokens, "", "")
 	require.NoError(t, env.messages.Update(t.Context(), assistant))
@@ -83,7 +83,7 @@ func TestSettleTurnReportsRefusal(t *testing.T) {
 		Parts: []message.ContentPart{},
 	})
 	require.NoError(t, err)
-	assistant.AddToolCall(message.ToolCall{ID: "cutoff", Name: "bash", Finished: false})
+	assistant.AddToolCall(message.ToolCall{ID: "cutoff", Name: "shell", Finished: false})
 	assistant.AddFinish(message.FinishReasonContentFilter, "", "")
 	require.NoError(t, env.messages.Update(t.Context(), assistant))
 
@@ -117,7 +117,7 @@ func TestSettleTurnLeavesCompleteTurnsAlone(t *testing.T) {
 		Parts: []message.ContentPart{},
 	})
 	require.NoError(t, err)
-	assistant.AddToolCall(message.ToolCall{ID: "done", Name: "view", Input: `{}`, Finished: true})
+	assistant.AddToolCall(message.ToolCall{ID: "done", Name: "read", Input: `{}`, Finished: true})
 	assistant.AddFinish(message.FinishReasonToolUse, "", "")
 	require.NoError(t, env.messages.Update(t.Context(), assistant))
 
@@ -158,8 +158,8 @@ func TestSettleTurnOnRunError(t *testing.T) {
 			assistant, err := env.messages.Create(t.Context(), sess.ID, message.CreateMessageParams{
 				Role: message.Assistant,
 				Parts: []message.ContentPart{
-					message.ToolCall{ID: "done", Name: "view", Input: `{}`, Finished: true},
-					message.ToolCall{ID: "running", Name: "bash", Input: `{}`, Finished: true},
+					message.ToolCall{ID: "done", Name: "read", Input: `{}`, Finished: true},
+					message.ToolCall{ID: "running", Name: "shell", Input: `{}`, Finished: true},
 					message.ToolCall{ID: "cutoff", Name: "write", Finished: false},
 				},
 			})

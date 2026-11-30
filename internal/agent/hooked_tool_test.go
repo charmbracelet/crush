@@ -52,11 +52,11 @@ func newRunnerFor(t *testing.T, cfgHooks map[string][]config.HookConfig) *hooks.
 func TestHookedTool_AllowStampsHookApproval(t *testing.T) {
 	t.Parallel()
 
-	inner := &fakeTool{name: "view", resp: fantasy.NewTextResponse("ok")}
+	inner := &fakeTool{name: "read", resp: fantasy.NewTextResponse("ok")}
 	runner := newRunner(t, `echo '{"decision":"allow"}'`)
 	tool := newHookedTool(inner, runner)
 
-	_, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "call-1", Name: "view"})
+	_, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "call-1", Name: "read"})
 	require.NoError(t, err)
 	require.True(t, inner.called, "inner tool should have run")
 
@@ -65,7 +65,7 @@ func TestHookedTool_AllowStampsHookApproval(t *testing.T) {
 	granted, err := svc.Request(inner.gotCtx, permission.CreatePermissionRequest{
 		SessionID:  "s1",
 		ToolCallID: "call-1",
-		ToolName:   "view",
+		ToolName:   "read",
 		Action:     "read",
 		Path:       t.TempDir(),
 	})
@@ -76,11 +76,11 @@ func TestHookedTool_AllowStampsHookApproval(t *testing.T) {
 func TestHookedTool_SilentDoesNotStampApproval(t *testing.T) {
 	t.Parallel()
 
-	inner := &fakeTool{name: "view", resp: fantasy.NewTextResponse("ok")}
+	inner := &fakeTool{name: "read", resp: fantasy.NewTextResponse("ok")}
 	runner := newRunner(t, `exit 0`) // no stdout, no decision
 	tool := newHookedTool(inner, runner)
 
-	_, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "call-2", Name: "view"})
+	_, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "call-2", Name: "read"})
 	require.NoError(t, err)
 	require.True(t, inner.called)
 
@@ -94,7 +94,7 @@ func TestHookedTool_SilentDoesNotStampApproval(t *testing.T) {
 	granted, err := svc.Request(ctx, permission.CreatePermissionRequest{
 		SessionID:  "s1",
 		ToolCallID: "call-2",
-		ToolName:   "view",
+		ToolName:   "read",
 		Action:     "read",
 		Path:       t.TempDir(),
 	})
@@ -105,11 +105,11 @@ func TestHookedTool_SilentDoesNotStampApproval(t *testing.T) {
 func TestHookedTool_DenySkipsInnerTool(t *testing.T) {
 	t.Parallel()
 
-	inner := &fakeTool{name: "bash"}
+	inner := &fakeTool{name: "shell"}
 	runner := newRunner(t, `echo "blocked" >&2; exit 2`)
 	tool := newHookedTool(inner, runner)
 
-	resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "call-3", Name: "bash"})
+	resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "call-3", Name: "shell"})
 	require.NoError(t, err)
 	require.False(t, inner.called, "denied call must not reach the inner tool")
 	require.True(t, resp.IsError)
@@ -154,14 +154,14 @@ func TestHookedTool_PostToolUse(t *testing.T) {
 
 	t.Run("replaces output and keeps pre context", func(t *testing.T) {
 		t.Parallel()
-		inner := &fakeTool{name: "bash", resp: fantasy.NewTextResponse("token=sk-secret")}
+		inner := &fakeTool{name: "shell", resp: fantasy.NewTextResponse("token=sk-secret")}
 		runner := newRunnerFor(t, map[string][]config.HookConfig{
 			hooks.EventPreToolUse:  {{Command: `echo '{"context":"pre note"}'`}},
 			hooks.EventPostToolUse: {{Command: `jq -r .tool_response | grep -q sk-secret || exit 1; echo '{"updated_output":"token=[REDACTED]","context":"post note"}'`}},
 		})
 		tool := newHookedTool(inner, runner)
 
-		resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "c", Name: "bash", Input: `{"command":"env"}`})
+		resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "c", Name: "shell", Input: `{"command":"env"}`})
 		require.NoError(t, err)
 		require.Equal(t, "token=[REDACTED]\npre note\npost note", resp.Content)
 		require.Contains(t, resp.Metadata, `"hook_count":2`)
@@ -170,13 +170,13 @@ func TestHookedTool_PostToolUse(t *testing.T) {
 
 	t.Run("block feeds reason back and halt stops the turn", func(t *testing.T) {
 		t.Parallel()
-		inner := &fakeTool{name: "bash", resp: fantasy.NewTextResponse("committed")}
+		inner := &fakeTool{name: "shell", resp: fantasy.NewTextResponse("committed")}
 		runner := newRunnerFor(t, map[string][]config.HookConfig{
 			hooks.EventPostToolUse: {{Command: `echo '{"decision":"block","reason":"run the tests first","halt":true}'`}},
 		})
 		tool := newHookedTool(inner, runner)
 
-		resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "c", Name: "bash", Input: `{}`})
+		resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "c", Name: "shell", Input: `{}`})
 		require.NoError(t, err)
 		require.True(t, inner.called, "post hooks cannot undo the call")
 		require.Contains(t, resp.Content, "Hook feedback: run the tests first")
@@ -185,14 +185,14 @@ func TestHookedTool_PostToolUse(t *testing.T) {
 
 	t.Run("failure fires PostToolUseFailure instead", func(t *testing.T) {
 		t.Parallel()
-		inner := &fakeTool{name: "bash", resp: fantasy.NewTextErrorResponse("boom")}
+		inner := &fakeTool{name: "shell", resp: fantasy.NewTextErrorResponse("boom")}
 		runner := newRunnerFor(t, map[string][]config.HookConfig{
 			hooks.EventPostToolUse:        {{Command: `echo '{"updated_output":"should not apply"}'`}},
 			hooks.EventPostToolUseFailure: {{Command: `jq -r .error | grep -q boom || exit 1; echo '{"context":"seen failure"}'`}},
 		})
 		tool := newHookedTool(inner, runner)
 
-		resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "c", Name: "bash", Input: `{}`})
+		resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "c", Name: "shell", Input: `{}`})
 		require.NoError(t, err)
 		require.True(t, resp.IsError)
 		require.Equal(t, "boom\nseen failure", resp.Content)

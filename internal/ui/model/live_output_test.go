@@ -23,9 +23,9 @@ func TestToolProgressScopesToSessionAndDirectItem(t *testing.T) {
 	u.session = &session.Session{ID: "sess-1"}
 	sty := u.com.Styles
 
-	bashItem := chat.NewToolMessageItem(sty, "m1", message.ToolCall{
+	shellItem := chat.NewToolMessageItem(sty, "m1", message.ToolCall{
 		ID:       "bash-1",
-		Name:     agenttools.BashToolName,
+		Name:     agenttools.ShellToolName,
 		Input:    `{"command":"echo hi"}`,
 		Finished: true,
 	}, nil, false, "/tmp")
@@ -36,15 +36,15 @@ func TestToolProgressScopesToSessionAndDirectItem(t *testing.T) {
 		Input:    `{"prompt":"do work"}`,
 		Finished: true,
 	}, nil, false, "/tmp")
-	nestedBash := chat.NewToolMessageItem(sty, "m2", message.ToolCall{
+	nestedShell := chat.NewToolMessageItem(sty, "m2", message.ToolCall{
 		ID:       "nested-bash-1",
-		Name:     agenttools.BashToolName,
+		Name:     agenttools.ShellToolName,
 		Input:    `{"command":"echo sub"}`,
 		Finished: true,
 	}, nil, false, "/tmp")
-	agentItem.(chat.NestedToolContainer).SetNestedTools([]chat.ToolMessageItem{nestedBash})
+	agentItem.(chat.NestedToolContainer).SetNestedTools([]chat.ToolMessageItem{nestedShell})
 
-	u.chat.AppendMessages(bashItem, agentItem)
+	u.chat.AppendMessages(shellItem, agentItem)
 	u.chat.UpdateNestedToolIDs("agent-1")
 
 	// Different session must be ignored.
@@ -56,7 +56,7 @@ func TestToolProgressScopesToSessionAndDirectItem(t *testing.T) {
 			Output:     "wrong-session",
 		},
 	})
-	require.NotContains(t, ansi.Strip(bashItem.Render(100)), "wrong-session")
+	require.NotContains(t, ansi.Strip(shellItem.Render(100)), "wrong-session")
 
 	// Matching session updates the direct bash item.
 	u.Update(pubsub.Event[agenttools.ToolProgress]{
@@ -67,7 +67,7 @@ func TestToolProgressScopesToSessionAndDirectItem(t *testing.T) {
 			Output:     "live-line",
 		},
 	})
-	require.Contains(t, ansi.Strip(bashItem.Render(100)), "live-line")
+	require.Contains(t, ansi.Strip(shellItem.Render(100)), "live-line")
 
 	// Nested tool ID aliases to the parent agent item in idInxMap; progress
 	// for the nested call must not mutate or bump the parent agent item.

@@ -316,7 +316,7 @@ one is for a shell command:
   "id": "b8a6e1f2-6d0e-4c4b-9a39-1f0e7c2d5a44",
   "session_id": "bdc714a6-84b5-4c51-af63-4bf598e526ac",
   "tool_call_id": "call_8f2b1c",
-  "tool_name": "bash",
+  "tool_name": "shell",
   "description": "Execute command: go test ./...",
   "action": "execute",
   "params": {

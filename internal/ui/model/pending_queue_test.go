@@ -137,7 +137,7 @@ func TestPromptSentDuringAToolRunIsNotEchoed(t *testing.T) {
 	m.appendSessionMessage(message.Message{
 		ID: "a1", Role: message.Assistant, SessionID: "s1",
 		Parts: []message.ContentPart{message.ToolCall{
-			ID: "tc1", Name: "bash", Input: "{}", Finished: true,
+			ID: "tc1", Name: "shell", Input: "{}", Finished: true,
 		}},
 	})
 
@@ -158,7 +158,7 @@ func TestPromptSentDuringAnUnsentRunIsNotEchoed(t *testing.T) {
 	m.appendSessionMessage(message.Message{
 		ID: "a1", Role: message.Assistant, SessionID: "s1",
 		Parts: []message.ContentPart{message.ToolCall{
-			ID: "tc1", Name: "bash", Input: "{}", Finished: true,
+			ID: "tc1", Name: "shell", Input: "{}", Finished: true,
 		}},
 	})
 	m.applyBusyState(busyStateMsg{

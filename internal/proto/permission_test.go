@@ -25,17 +25,17 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 		assert   func(t *testing.T, got any)
 	}{
 		{
-			name:     "bash",
-			toolName: tools.BashToolName,
-			params: tools.BashPermissionsParams{
+			name:     "shell",
+			toolName: tools.ShellToolName,
+			params: tools.ShellPermissionsParams{
 				Description:     "list files",
 				Command:         "ls -la",
 				WorkingDir:      "/tmp",
 				RunInBackground: false,
 			},
 			assert: func(t *testing.T, got any) {
-				v, ok := got.(tools.BashPermissionsParams)
-				require.True(t, ok, "params must decode as tools.BashPermissionsParams, got %T", got)
+				v, ok := got.(tools.ShellPermissionsParams)
+				require.True(t, ok, "params must decode as tools.ShellPermissionsParams, got %T", got)
 				require.Equal(t, "list files", v.Description)
 				require.Equal(t, "ls -la", v.Command)
 				require.Equal(t, "/tmp", v.WorkingDir)
@@ -102,16 +102,16 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 			},
 		},
 		{
-			name:     "view",
-			toolName: tools.ViewToolName,
-			params: tools.ViewPermissionsParams{
+			name:     "read",
+			toolName: tools.ReadToolName,
+			params: tools.ReadPermissionsParams{
 				FilePath: "/tmp/x.go",
 				Offset:   10,
 				Limit:    100,
 			},
 			assert: func(t *testing.T, got any) {
-				v, ok := got.(tools.ViewPermissionsParams)
-				require.True(t, ok, "params must decode as tools.ViewPermissionsParams, got %T", got)
+				v, ok := got.(tools.ReadPermissionsParams)
+				require.True(t, ok, "params must decode as tools.ReadPermissionsParams, got %T", got)
 				require.Equal(t, "/tmp/x.go", v.FilePath)
 			},
 		},

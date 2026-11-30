@@ -1149,7 +1149,7 @@ func allToolNames() []string {
 		"agent_send",
 		"agent_status",
 		"agent_stop",
-		"bash",
+		"shell",
 		"crush_info",
 		"crush_logs",
 		"job_output",
@@ -1173,7 +1173,7 @@ func allToolNames() []string {
 		"question",
 		"sourcegraph",
 		"todos",
-		"view",
+		"read",
 		"write",
 		"list_mcp_resources",
 		"read_mcp_resource",
@@ -1270,7 +1270,7 @@ func resolveAllowedTools(allTools []string, disabledTools []string) []string {
 }
 
 func resolveReadOnlyTools(tools []string) []string {
-	readOnlyTools := []string{"glob", "grep", "ls", "lsp_call_hierarchy", "lsp_definition", "lsp_symbols", "sourcegraph", "view"}
+	readOnlyTools := []string{"glob", "grep", "ls", "lsp_call_hierarchy", "lsp_definition", "lsp_symbols", "sourcegraph", "read"}
 	// filter to only include tools that are in allowedtools (include mode)
 	return filterSlice(tools, readOnlyTools, true)
 }
@@ -1294,7 +1294,7 @@ func resolvePlanTools(tools []string) []string {
 		"lsp_symbols",
 		"question",
 		"sourcegraph",
-		"view",
+		"read",
 	}
 	return filterSlice(tools, planTools, true)
 }
@@ -1303,7 +1303,7 @@ func resolvePlanTools(tools []string) []string {
 // read-only set plus bash, so it can run git diff, tests, and rg while
 // reviewing. It still cannot edit or write files.
 func resolveTaskTools(tools []string) []string {
-	return filterSlice(tools, append(resolveReadOnlyTools(tools), "bash"), true)
+	return filterSlice(tools, append(resolveReadOnlyTools(tools), "shell"), true)
 }
 
 func filterSlice(data []string, mask []string, include bool) []string {

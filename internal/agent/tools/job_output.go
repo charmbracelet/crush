@@ -17,7 +17,7 @@ const (
 
 	// jobOutputWaitLimit caps how long a wait=true call blocks, so a long
 	// job hands control back to the agent instead of stalling the turn.
-	// Keep job_output.md, bash.md.tpl, and the wait param in sync.
+	// Keep job_output.md, shell.md.tpl, and the wait param in sync.
 	jobOutputWaitLimit = 2 * time.Minute
 )
 
@@ -94,7 +94,7 @@ func newJobOutputTool(spillDir string, progress pubsub.Publisher[ToolProgress], 
 			}
 
 			if output == "" {
-				output = BashNoOutput
+				output = ShellNoOutput
 			}
 
 			result := fmt.Sprintf("Status: %s\n\n%s", status, output)

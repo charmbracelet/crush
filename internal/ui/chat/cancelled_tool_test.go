@@ -9,14 +9,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// renderCancelledBash renders a finished bash call with the given result as
+// renderCancelledShell renders a finished bash call with the given result as
 // plain text.
-func renderCancelledBash(t *testing.T, result message.ToolResult, canceled bool) string {
+func renderCancelledShell(t *testing.T, result message.ToolResult, canceled bool) string {
 	t.Helper()
 	sty := styles.CharmtonePantera()
 	result.ToolCallID = "c1"
 	item := NewToolMessageItem(&sty, "m1",
-		message.ToolCall{ID: "c1", Name: "bash", Input: `{"command":"ls"}`, Finished: true},
+		message.ToolCall{ID: "c1", Name: "shell", Input: `{"command":"ls"}`, Finished: true},
 		&result, canceled, "/tmp",
 	)
 	return ansi.Strip(item.Render(120))
@@ -28,7 +28,7 @@ func TestCancelledTurnRendersToolErrorAsCancelled(t *testing.T) {
 	t.Parallel()
 
 	for _, content := range []string{"tool call was interrupted and did not produce a result", "context canceled"} {
-		out := renderCancelledBash(t, message.ToolResult{Content: content, IsError: true}, true)
+		out := renderCancelledShell(t, message.ToolResult{Content: content, IsError: true}, true)
 		require.Contains(t, out, "Canceled")
 		require.NotContains(t, out, content)
 	}
@@ -38,7 +38,7 @@ func TestCancelledTurnRendersToolErrorAsCancelled(t *testing.T) {
 func TestCancelledTurnKeepsSuccessfulToolOutput(t *testing.T) {
 	t.Parallel()
 
-	out := renderCancelledBash(t, message.ToolResult{Content: "main.go"}, true)
+	out := renderCancelledShell(t, message.ToolResult{Content: "main.go"}, true)
 	require.Contains(t, out, "main.go")
 	require.NotContains(t, out, "Canceled")
 }
@@ -47,5 +47,5 @@ func TestCancelledTurnKeepsSuccessfulToolOutput(t *testing.T) {
 func TestToolErrorStillRendersAsError(t *testing.T) {
 	t.Parallel()
 
-	require.Contains(t, renderCancelledBash(t, message.ToolResult{Content: "no such file", IsError: true}, false), "no such file")
+	require.Contains(t, renderCancelledShell(t, message.ToolResult{Content: "no such file", IsError: true}, false), "no such file")
 }

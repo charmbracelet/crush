@@ -25,7 +25,7 @@ func TestHandlePermissionNotification_RemoteGrantClosesDialog(t *testing.T) {
 	perm := permission.PermissionRequest{
 		ID:         "perm-1",
 		ToolCallID: "tool-call-X",
-		ToolName:   "bash",
+		ToolName:   "shell",
 	}
 	u.dialog.OpenDialogWithGrace(dialog.NewPermissions(u.com, perm))
 	require.True(t, u.dialog.ContainsDialog(dialog.PermissionsID))
@@ -117,7 +117,7 @@ func permissionEvent(id string) pubsub.Event[permission.PermissionRequest] {
 			ID:         id,
 			SessionID:  "s1",
 			ToolCallID: "tool-call-" + id,
-			ToolName:   "bash",
+			ToolName:   "shell",
 		},
 	}
 }

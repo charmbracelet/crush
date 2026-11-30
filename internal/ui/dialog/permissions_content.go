@@ -12,8 +12,8 @@ import (
 
 func (p *Permissions) renderContent(width int) string {
 	switch p.permission.ToolName {
-	case tools.BashToolName:
-		return p.renderBashContent(width)
+	case tools.ShellToolName:
+		return p.renderShellContent(width)
 	case tools.EditToolName:
 		return p.renderEditContent(width)
 	case tools.WriteToolName:
@@ -28,7 +28,7 @@ func (p *Permissions) renderContent(width int) string {
 		return p.renderFetchContent(width)
 	case tools.AgenticFetchToolName:
 		return p.renderAgenticFetchContent(width)
-	case tools.ViewToolName:
+	case tools.ReadToolName:
 		return p.renderViewContent(width)
 	case tools.LSToolName:
 		return p.renderLSContent(width)
@@ -37,13 +37,13 @@ func (p *Permissions) renderContent(width int) string {
 	}
 }
 
-func (p *Permissions) renderBashContent(width int) string {
-	params, ok := p.permission.Params.(tools.BashPermissionsParams)
+func (p *Permissions) renderShellContent(width int) string {
+	params, ok := p.permission.Params.(tools.ShellPermissionsParams)
 	if !ok {
 		return ""
 	}
 
-	cmd := common.StripBashDisplayPrefix(params.Command, p.com.Workspace.WorkingDir())
+	cmd := common.StripShellDisplayPrefix(params.Command, p.com.Workspace.WorkingDir())
 	command, err := common.SyntaxHighlightLexerName(p.com.Styles, cmd, "bash", p.com.Styles.Dialog.ContentPanelBg)
 	if err != nil {
 		command = cmd
@@ -152,7 +152,7 @@ func (p *Permissions) renderAgenticFetchContent(width int) string {
 }
 
 func (p *Permissions) renderViewContent(width int) string {
-	params, ok := p.permission.Params.(tools.ViewPermissionsParams)
+	params, ok := p.permission.Params.(tools.ReadPermissionsParams)
 	if !ok {
 		return ""
 	}

@@ -261,14 +261,14 @@ func NewToolMessageItem(
 ) ToolMessageItem {
 	var item ToolMessageItem
 	switch toolCall.Name {
-	case tools.BashToolName:
-		item = NewBashToolMessageItem(sty, toolCall, result, canceled, workingDir)
+	case tools.ShellToolName:
+		item = NewShellToolMessageItem(sty, toolCall, result, canceled, workingDir)
 	case tools.JobOutputToolName:
 		item = NewJobOutputToolMessageItem(sty, toolCall, result, canceled, workingDir)
 	case tools.JobKillToolName:
 		item = NewJobKillToolMessageItem(sty, toolCall, result, canceled)
-	case tools.ViewToolName:
-		item = NewViewToolMessageItem(sty, toolCall, result, canceled)
+	case tools.ReadToolName:
+		item = NewReadToolMessageItem(sty, toolCall, result, canceled)
 	case tools.WriteToolName:
 		item = NewWriteToolMessageItem(sty, toolCall, result, canceled)
 	case tools.EditToolName:
@@ -1437,15 +1437,15 @@ func (t *baseToolMessageItem) formatToolForCopy() string {
 // formatParametersForCopy formats tool parameters for clipboard copying.
 func (t *baseToolMessageItem) formatParametersForCopy() string {
 	switch t.toolCall.Name {
-	case tools.BashToolName:
-		var params tools.BashParams
+	case tools.ShellToolName:
+		var params tools.ShellParams
 		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
 			cmd := strings.ReplaceAll(params.Command, "\n", " ")
 			cmd = strings.ReplaceAll(cmd, "\t", "    ")
 			return fmt.Sprintf("**Command:** %s", cmd)
 		}
-	case tools.ViewToolName:
-		var params tools.ViewParams
+	case tools.ReadToolName:
+		var params tools.ReadParams
 		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
 			var parts []string
 			parts = append(parts, fmt.Sprintf("**File:** %s", fsext.PrettyPath(params.FilePath)))
@@ -1516,7 +1516,7 @@ func (t *baseToolMessageItem) formatParametersForCopy() string {
 			if params.Include != "" {
 				parts = append(parts, fmt.Sprintf("**Include:** %s", params.Include))
 			}
-			if params.LiteralText {
+			if params.Literal {
 				parts = append(parts, "**Literal:** true")
 			}
 			return strings.Join(parts, "\n")
@@ -1629,9 +1629,9 @@ func (t *baseToolMessageItem) formatResultForCopy() string {
 	}
 
 	switch t.toolCall.Name {
-	case tools.BashToolName:
-		return t.formatBashResultForCopy()
-	case tools.ViewToolName:
+	case tools.ShellToolName:
+		return t.formatShellResultForCopy()
+	case tools.ReadToolName:
 		return t.formatViewResultForCopy()
 	case tools.EditToolName:
 		return t.formatEditResultForCopy()
@@ -1654,19 +1654,19 @@ func (t *baseToolMessageItem) formatResultForCopy() string {
 	}
 }
 
-// formatBashResultForCopy formats bash tool results for clipboard.
-func (t *baseToolMessageItem) formatBashResultForCopy() string {
+// formatShellResultForCopy formats bash tool results for clipboard.
+func (t *baseToolMessageItem) formatShellResultForCopy() string {
 	if t.result == nil {
 		return ""
 	}
 
-	var meta tools.BashResponseMetadata
+	var meta tools.ShellResponseMetadata
 	if t.result.Metadata != "" {
 		json.Unmarshal([]byte(t.result.Metadata), &meta)
 	}
 
 	output := meta.Output
-	if output == "" && t.result.Content != tools.BashNoOutput {
+	if output == "" && t.result.Content != tools.ShellNoOutput {
 		output = t.result.Content
 	}
 
@@ -1683,7 +1683,7 @@ func (t *baseToolMessageItem) formatViewResultForCopy() string {
 		return ""
 	}
 
-	var meta tools.ViewResponseMetadata
+	var meta tools.ReadResponseMetadata
 	if t.result.Metadata != "" {
 		json.Unmarshal([]byte(t.result.Metadata), &meta)
 	}
@@ -1973,8 +1973,8 @@ func prettifyToolName(name string) string {
 		return "Subagent Status"
 	case agent.AgentStopToolName:
 		return "Stop Subagent"
-	case tools.BashToolName:
-		return "Bash"
+	case tools.ShellToolName:
+		return "Shell"
 	case tools.JobOutputToolName:
 		return "Job: Output"
 	case tools.JobKillToolName:
@@ -2003,7 +2003,7 @@ func prettifyToolName(name string) string {
 		return "Sourcegraph"
 	case tools.TodosToolName:
 		return "To-Do"
-	case tools.ViewToolName:
+	case tools.ReadToolName:
 		return "View"
 	case tools.WriteToolName:
 		return "Write"

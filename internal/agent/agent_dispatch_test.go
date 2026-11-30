@@ -251,7 +251,7 @@ func TestAgentStatusToolReportsLiveAndInterruptedSubAgents(t *testing.T) {
 		Role: message.Assistant,
 		Parts: []message.ContentPart{
 			message.TextContent{Text: "looking around"},
-			message.ToolCall{ID: "x0", Name: "bash", Finished: true},
+			message.ToolCall{ID: "x0", Name: "shell", Finished: true},
 			message.ToolCall{ID: "x1", Name: "grep", Input: `{"pattern": "foo"}`, Finished: true},
 		},
 	})
@@ -259,7 +259,7 @@ func TestAgentStatusToolReportsLiveAndInterruptedSubAgents(t *testing.T) {
 	// A call the provider cut off before any input was written.
 	_, err = env.messages.Create(ctx, childID, message.CreateMessageParams{
 		Role:  message.Tool,
-		Parts: []message.ContentPart{message.ToolResult{ToolCallID: "x0", Name: "bash", Content: "refused", IsError: true}},
+		Parts: []message.ContentPart{message.ToolResult{ToolCallID: "x0", Name: "shell", Content: "refused", IsError: true}},
 	})
 	require.NoError(t, err)
 	entry := newDispatchedAgent("live", accessRead, childID, parent.ID, nil)

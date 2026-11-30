@@ -837,10 +837,11 @@ func toolErrorBlock(sty *styles.Styles, result *message.ToolResult, width int, e
 	for _, para := range strings.Split(strings.TrimSpace(result.Content), "\n") {
 		lines = append(lines, strings.Split(ansi.Wrap(strings.TrimRight(para, " \t"), textWidth, ""), "\n")...)
 	}
-	if !expanded && len(lines) > 1 {
-		return toolErrorContent(sty, result, width) + "\n" + sty.Tool.ContentTruncation.
-			Width(max(1, width)).
-			Render(ansi.Truncate(fmt.Sprintf(assistantMessageTruncateFormat, len(lines)-1), max(1, width), "…"))
+	// Short errors show in full; only long ones collapse, like tool output.
+	hidden := 0
+	if !expanded && len(lines) > responseContextHeight {
+		hidden = len(lines) - responseContextHeight
+		lines = lines[:responseContextHeight]
 	}
 	pad := strings.Repeat(" ", indent)
 	out := make([]string, len(lines))
@@ -850,6 +851,11 @@ func toolErrorBlock(sty *styles.Styles, result *message.ToolResult, width int, e
 			lead = tag + " "
 		}
 		out[i] = lead + msgStyle.Render(ln)
+	}
+	if hidden > 0 {
+		out = append(out, sty.Tool.ContentTruncation.
+			Width(max(1, width)).
+			Render(ansi.Truncate(fmt.Sprintf(assistantMessageTruncateFormat, hidden), max(1, width), "…")))
 	}
 	return strings.Join(out, "\n")
 }

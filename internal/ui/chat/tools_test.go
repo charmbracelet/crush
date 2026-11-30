@@ -121,9 +121,17 @@ func TestToolErrorWrapsWhenExpanded(t *testing.T) {
 	result := &message.ToolResult{Content: "open /a/really/long/path/to/some/file.go: no such file or directory\nsecond line\nthird line"}
 	const width = 40
 
+	// A short error that merely wraps shows in full even when collapsed.
 	collapsed := ansi.Strip(toolErrorBlock(&sty, result, width, false))
+	require.Contains(t, collapsed, "third line")
+	require.NotContains(t, collapsed, "lines hidden")
+
+	// A long one collapses to the usual output height.
+	long := &message.ToolResult{Content: strings.Repeat("line\n", responseContextHeight+5) + "last line"}
+	collapsed = ansi.Strip(toolErrorBlock(&sty, long, width, false))
 	require.Contains(t, collapsed, "lines hidden")
-	require.NotContains(t, collapsed, "third line")
+	require.NotContains(t, collapsed, "last line")
+	require.Contains(t, ansi.Strip(toolErrorBlock(&sty, long, width, true)), "last line")
 
 	expanded := ansi.Strip(toolErrorBlock(&sty, result, width, true))
 	require.Contains(t, expanded, "third line")

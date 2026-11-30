@@ -285,17 +285,16 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 			execWorkingDir := cmp.Or(params.WorkingDir, workingDir)
 
 			// Check whether the command is dangerous so we can surface a
-			// warning in the permission dialog. A safe command the block
-			// list would refuse at runtime must not skip the prompt.
+			// warning in the permission dialog.
 			check := shell.CheckCommand(params.Command, blockFuncs(blocked))
-			safeReadOnly := !check.Matched && isSafeReadOnly(params.Command, userSafe)
+			auto, gitReason := autoApproved(ctx, params.Command, execWorkingDir, check, userSafe)
 
 			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {
 				return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for executing shell command")
 			}
 			mode := permissions.PermissionMode()
-			if !safeReadOnly {
+			if !auto {
 				if check.Matched && mode.RefusesDangerous() {
 					return fantasy.NewTextErrorResponse(yoloBlockedMessage(check, blocked)), nil
 				}
@@ -326,7 +325,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 						Action:      "execute",
 						Description: description,
 						Params:      permParams,
-						Danger:      check.Reason,
+						Danger:      cmp.Or(check.Reason, gitReason),
 						GrantKey:    grantKey,
 					},
 				)
@@ -351,9 +350,32 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 				return fantasy.NewTextErrorResponse(err.Error()), nil
 			}
 			reporter := newProgressReporter(progress, sessionID, call.ID)
-			return executeBashCommand(ctx, params, execWorkingDir, spillDir, blocksToUse, maxBackgroundJobs, coreutils, jobs, scope, reporter)
+			shellOpts := &shell.Options{
+				WorkingDir: execWorkingDir,
+				BlockFuncs: blocksToUse,
+				Coreutils:  coreutils,
+				// Nobody approved this command, so git runs hardened.
+				HardenGit: auto,
+			}
+			return executeBashCommand(ctx, params, shellOpts, spillDir, maxBackgroundJobs, jobs, scope, reporter)
 		},
 	)
+}
+
+// autoApproved reports whether command may run without a prompt: it is
+// read-only, the block list doesn't name it, and any git it runs sees only
+// inert repository config. gitReason says why git config stopped it.
+func autoApproved(ctx context.Context, command, dir string, check shell.CommandCheck, userSafe []safeCommand) (ok bool, gitReason string) {
+	programs, safe := safeCommandsIn(command, userSafe)
+	if !safe || check.Matched {
+		return false, ""
+	}
+	if slices.Contains(programs, "git") {
+		if reason, untrusted := shell.UntrustedGitConfig(ctx, dir); untrusted {
+			return false, reason
+		}
+	}
+	return true, ""
 }
 
 // yoloBlockedMessage names the way out so the model doesn't retry variations.
@@ -382,13 +404,13 @@ func yoloBlockedMessage(check shell.CommandCheck, blocked []string) string {
 	return fmt.Sprintf("blocked: %s, and yolo mode blocks dangerous commands without asking. Tell the user: they can switch to normal mode to be asked about it or use sysadmin mode to allow it%s.", check.Blocked(), fix)
 }
 
-func executeBashCommand(ctx context.Context, params BashParams, execWorkingDir, spillDir string, blockFuncsToUse []shell.BlockFunc, maxBackgroundJobs int, coreutils shell.CoreutilsMode, jobs BackgroundJobs, scope shell.JobScope, progress *progressReporter) (fantasy.ToolResponse, error) {
+func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell.Options, spillDir string, maxBackgroundJobs int, jobs BackgroundJobs, scope shell.JobScope, progress *progressReporter) (fantasy.ToolResponse, error) {
 	// If explicitly requested as background, start immediately with detached context
 	if params.RunInBackground {
 		startTime := time.Now()
 		bgManager := shell.GetBackgroundShellManager()
 		// Use background context so it continues after tool returns
-		bgShell, err := bgManager.Start(context.Background(), scope, execWorkingDir, blockFuncsToUse, coreutils, params.Command, params.Description, maxBackgroundJobs)
+		bgShell, err := bgManager.Start(context.Background(), scope, shellOpts, params.Command, params.Description, maxBackgroundJobs)
 		if err != nil {
 			return fantasy.NewTextErrorResponse("Failed to start background shell: " + err.Error()), nil
 		}
@@ -447,7 +469,7 @@ func executeBashCommand(ctx context.Context, params BashParams, execWorkingDir, 
 
 	// Start with detached context so it can survive if moved to background
 	bgManager := shell.GetBackgroundShellManager()
-	bgShell, err := bgManager.Start(context.Background(), scope, execWorkingDir, blockFuncsToUse, coreutils, params.Command, params.Description, maxBackgroundJobs)
+	bgShell, err := bgManager.Start(context.Background(), scope, shellOpts, params.Command, params.Description, maxBackgroundJobs)
 	if err != nil {
 		return fantasy.NewTextErrorResponse("Failed to start shell: " + err.Error()), nil
 	}

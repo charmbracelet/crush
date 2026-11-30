@@ -78,6 +78,7 @@ func (h *header) drawHeader(
 	runningSubAgents int,
 	backgroundJobs int,
 	contextWindow int64,
+	summaryCount int,
 ) {
 	t := h.com.Styles
 	if width != h.width || compact != h.compact {
@@ -111,6 +112,7 @@ func (h *header) drawHeader(
 		runningSubAgents,
 		backgroundJobs,
 		contextWindow,
+		summaryCount,
 	)
 
 	remainingWidth := width -
@@ -147,6 +149,7 @@ func renderHeaderDetails(
 	runningSubAgents int,
 	backgroundJobs int,
 	contextWindow int64,
+	summaryCount int,
 ) string {
 	t := com.Styles
 
@@ -174,6 +177,9 @@ func renderHeaderDetails(
 		percentageText := fmt.Sprintf("%d%%", int(percentage))
 		if session.EstimatedUsage {
 			percentageText = "~" + percentageText
+		}
+		if summaryCount > 0 {
+			percentageText += fmt.Sprintf(" ↻%d", summaryCount)
 		}
 		formattedPercentage := t.Header.Percentage.Render(percentageText)
 		parts = append(parts, formattedPercentage)

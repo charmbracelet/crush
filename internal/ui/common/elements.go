@@ -61,6 +61,7 @@ type ModelContextInfo struct {
 	ModelContext   int64
 	Cost           float64
 	EstimatedUsage bool
+	SummaryCount   int
 }
 
 // ModelInfo renders model information including name, provider, reasoning
@@ -101,6 +102,11 @@ func ModelInfo(t *styles.Styles, modelName, providerName, reasoningInfo string, 
 	if context != nil {
 		formattedInfo := formatTokensAndCost(t, context.ContextUsed, context.ModelContext, context.Cost, context.EstimatedUsage)
 		parts = append(parts, lipgloss.NewStyle().PaddingLeft(2).Render(formattedInfo))
+		if context.SummaryCount > 0 {
+			parts = append(parts, lipgloss.NewStyle().PaddingLeft(2).Render(
+				t.ModelInfo.TokenCount.Render(FormatSummaries(context.SummaryCount)),
+			))
+		}
 	}
 
 	if providerName == hyper.DisplayName && hyperCredits != nil {
@@ -154,6 +160,14 @@ func formatTokensAndCost(t *styles.Styles, tokens, contextWindow int64, cost flo
 	}
 
 	return fmt.Sprintf("%s %s", formattedTokens, formattedCost)
+}
+
+// FormatSummaries describes how many times a session has been summarized.
+func FormatSummaries(n int) string {
+	if n == 1 {
+		return "Summarized once"
+	}
+	return fmt.Sprintf("Summarized %d times", n)
 }
 
 // FormatCredits formats an integer with comma separators for thousands.

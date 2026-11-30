@@ -239,6 +239,13 @@ type UI struct {
 	session      *session.Session
 	sessionFiles []SessionFile
 
+	// summaries counts the completed summarizations of the session it
+	// names; see summaryCount.
+	summaries struct {
+		sessionID string
+		count     int
+	}
+
 	// keeps track of read files while we don't have a session id
 	sessionFileReads []string
 
@@ -1045,6 +1052,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.setState(uiChat, m.focus)
 		m.session = msg.session
+		m.summaries.sessionID = msg.session.ID
+		m.summaries.count = countSummaries(msg.messages)
 		m.sidebarOffset = 0
 		m.sessionFiles = msg.files
 		// Session switch: the memoized busy state and queued prompts
@@ -1181,6 +1190,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			prevHasInProgress := hasInProgressTodo(m.session.Todos)
 			prevPillsHeight := m.pillsAreaHeight()
 			m.updateHyperCredits()
+			if id := msg.Payload.SummaryMessageID; id != "" && id != m.session.SummaryMessageID {
+				m.countSummary(msg.Payload.ID)
+			}
 			m.session = &msg.Payload
 			if !prevHasInProgress && hasInProgressTodo(m.session.Todos) {
 				m.todoIsSpinning = true
@@ -3846,6 +3858,7 @@ func (m *UI) drawHeader(scr uv.Screen, area uv.Rectangle) {
 		m.subAgentsRunning,
 		m.backgroundJobs,
 		m.currentContextWindow(),
+		m.summaryCount(),
 	)
 }
 

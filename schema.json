@@ -54,7 +54,7 @@
         },
         "tail_tokens": {
           "type": "integer",
-          "description": "Tokens of recent conversation a compaction keeps verbatim. When unset this is 15% of the model's context window",
+          "description": "Tokens of recent conversation a compaction keeps verbatim. When unset this is 15% of the model's context window; a set value is capped at 25% of the window",
           "examples": [
             8000,
             40000

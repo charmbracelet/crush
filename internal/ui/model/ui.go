@@ -4685,10 +4685,11 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 		// ------
 		// help
 		// The blank row above the header is the first thing a short
-		// terminal gives up, before any landing content. The model info
-		// is usually two rows; layout must not render it to find out.
+		// terminal gives up, before any landing content, and only when
+		// the full landing layout does not fit without it.
 		mainRows := appRect.Dy() - landingHeaderHeight - editorHeight
-		if appRect.Min.Y > area.Min.Y && mainRows < landingFullHeight(2) {
+		modelRows := lipgloss.Height(m.modelInfo(appRect.Dx()))
+		if appRect.Min.Y > area.Min.Y && mainRows < landingFullHeight(modelRows) {
 			appRect.Min.Y--
 		}
 		var headerRect, mainRect image.Rectangle

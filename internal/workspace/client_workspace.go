@@ -1742,6 +1742,8 @@ func protoToMessage(m proto.Message) message.Message {
 		Provider:                m.Provider,
 		PrismModelID:            m.PrismModelID,
 		PrismModelName:          m.PrismModelName,
+		PrismModelEffortID:      m.PrismModelEffortID,
+		PrismModelEffortName:    m.PrismModelEffortName,
 		PrismHypercreditSavings: m.PrismHypercreditSavings,
 		PrismDollarSavings:      m.PrismDollarSavings,
 		CreatedAt:               m.CreatedAt,

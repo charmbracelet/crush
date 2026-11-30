@@ -409,7 +409,13 @@ func (a *AssistantInfoItem) renderContent(width int) string {
 	// A Prism-routed turn shows the model that actually served the
 	// request, with the arrow and any savings suffix subdued.
 	if a.message.PrismModelName != "" {
-		routedModel := a.sty.Messages.AssistantInfoModel.Render(a.message.PrismModelName)
+		routedModelName := a.message.PrismModelName
+		// The reasoning effort arrives independently of the model name, so
+		// it only shows when the router reported it.
+		if a.message.PrismModelEffortName != "" {
+			routedModelName = fmt.Sprintf("%s (%s)", routedModelName, a.message.PrismModelEffortName)
+		}
+		routedModel := a.sty.Messages.AssistantInfoModel.Render(routedModelName)
 		arrow := a.sty.Messages.AssistantInfoProvider.Render("→")
 		modelFormatted = fmt.Sprintf("%s %s %s", modelFormatted, arrow, routedModel)
 	}

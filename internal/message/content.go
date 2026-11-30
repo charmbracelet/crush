@@ -330,6 +330,8 @@ type Message struct {
 	IsSummaryMessage        bool
 	PrismModelID            string
 	PrismModelName          string
+	PrismModelEffortID      string
+	PrismModelEffortName    string
 	PrismHypercreditSavings *float64
 	PrismDollarSavings      *float64
 }

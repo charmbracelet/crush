@@ -465,6 +465,8 @@ func (s *service) write(ctx context.Context, msg Message) error {
 		ModelName:               sql.NullString{String: msg.ModelName, Valid: msg.ModelName != ""},
 		PrismModelID:            sql.NullString{String: msg.PrismModelID, Valid: msg.PrismModelID != ""},
 		PrismModelName:          sql.NullString{String: msg.PrismModelName, Valid: msg.PrismModelName != ""},
+		PrismModelEffortID:      sql.NullString{String: msg.PrismModelEffortID, Valid: msg.PrismModelEffortID != ""},
+		PrismModelEffortName:    sql.NullString{String: msg.PrismModelEffortName, Valid: msg.PrismModelEffortName != ""},
 		PrismHypercreditSavings: nullableFloat(msg.PrismHypercreditSavings),
 		PrismDollarSavings:      nullableFloat(msg.PrismDollarSavings),
 		FinishedAt:              finishedAt,
@@ -629,6 +631,8 @@ func (s *service) fromDBItem(item db.Message) (Message, error) {
 		IsSummaryMessage:        item.IsSummaryMessage != 0,
 		PrismModelID:            item.PrismModelID.String,
 		PrismModelName:          item.PrismModelName.String,
+		PrismModelEffortID:      item.PrismModelEffortID.String,
+		PrismModelEffortName:    item.PrismModelEffortName.String,
 		PrismHypercreditSavings: floatPtr(item.PrismHypercreditSavings),
 		PrismDollarSavings:      floatPtr(item.PrismDollarSavings),
 	}, nil

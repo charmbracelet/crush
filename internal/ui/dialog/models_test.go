@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"charm.land/bubbles/v2/help"
+	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/v3/pkg/catwalk"
@@ -124,6 +125,45 @@ func TestModelsListUsesAvailableHeight(t *testing.T) {
 	regular.Draw(scr, area)
 	require.LessOrEqual(t, regular.list.Height(), defaultDialogHeight,
 		"the regular models dialog must keep its standard height")
+}
+
+// TestModelsFilterIsOptIn verifies that the picker opens as a list, that the
+// filter can be revealed, and that Escape clears it before closing the dialog.
+func TestModelsFilterIsOptIn(t *testing.T) {
+	t.Parallel()
+
+	m := newModelsTestDialog(t, false)
+	m.keyMap.Close = CloseKey
+	m.keyMap.Filter = key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter"))
+
+	require.False(t, m.filterOpen)
+	require.Nil(t, m.Cursor(), "a hidden input must not leave a cursor on screen")
+
+	m.HandleMsg(tea.KeyPressMsg{Code: '/', Text: "/"})
+	require.True(t, m.filterOpen)
+	require.NotNil(t, m.Cursor())
+
+	require.Nil(t, m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEsc}),
+		"the first Escape clears the filter instead of closing the dialog")
+	require.False(t, m.filterOpen)
+	require.Empty(t, m.input.Value())
+
+	_, ok := m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEsc}).(ActionClose)
+	require.True(t, ok, "the second Escape closes the dialog")
+}
+
+// TestModelsTypingOpensFilter keeps filtering one keystroke away without
+// showing the field on open.
+func TestModelsTypingOpensFilter(t *testing.T) {
+	t.Parallel()
+
+	m := newModelsTestDialog(t, false)
+	m.keyMap.Close = CloseKey
+	m.keyMap.Filter = key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter"))
+
+	m.HandleMsg(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	require.True(t, m.filterOpen)
+	require.Equal(t, "q", m.input.Value())
 }
 
 // screenRow returns the rendered text of one screen row, used to assert
@@ -332,12 +372,18 @@ func newPickerTestModels() *Models {
 // the placeholder instead of cutting it mid-word.
 func TestModelsNarrowKeepsContext(t *testing.T) {
 	t.Parallel()
-	text := strings.Join(drawFits(t, newPickerTestModels(), 40, 30), "\n")
+	// The filter is hidden until requested; open it so the placeholder and
+	// its truncation are actually on screen.
+	narrow := newPickerTestModels()
+	narrow.filterOpen = true
+	text := strings.Join(drawFits(t, narrow, 40, 30), "\n")
 	require.Contains(t, text, "Large")
 	require.Contains(t, text, "Small")
 	require.Contains(t, text, "…")
 
-	text = strings.Join(drawFits(t, newPickerTestModels(), 100, 30), "\n")
+	wide := newPickerTestModels()
+	wide.filterOpen = true
+	text = strings.Join(drawFits(t, wide, 100, 30), "\n")
 	require.Contains(t, text, "Large Task")
 	require.Contains(t, text, largeModelInputPlaceholder)
 }

@@ -6,7 +6,9 @@ import (
 	"image"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -16,6 +18,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -75,7 +78,7 @@ const (
 const ModelsID = "models"
 
 const (
-	defaultModelsDialogMaxWidth = 73
+	defaultModelsDialogMaxWidth = 64
 	onboardingLogoHeight        = 4
 )
 
@@ -97,6 +100,9 @@ func onboardingTopGap(height int) int {
 type Models struct {
 	com          *common.Common
 	isOnboarding bool
+	// filterOpen hides the search field until the user asks for it, so the
+	// picker opens as a list rather than a form.
+	filterOpen bool
 
 	modelType ModelType
 	providers []catwalk.Provider
@@ -109,6 +115,7 @@ type Models struct {
 		Next     key.Binding
 		Previous key.Binding
 		Close    key.Binding
+		Filter   key.Binding
 	}
 	list     *ModelsList
 	input    textinput.Model
@@ -127,6 +134,7 @@ func NewModels(com *common.Common, isOnboarding bool) (*Models, error) {
 	m := &Models{}
 	m.com = com
 	m.isOnboarding = isOnboarding
+	m.filterOpen = isOnboarding
 
 	help := help.New()
 	help.Styles = t.DialogHelpStyles()
@@ -164,6 +172,10 @@ func NewModels(com *common.Common, isOnboarding bool) (*Models, error) {
 		key.WithHelp("↑", "previous item"),
 	)
 	m.keyMap.Close = CloseKey
+	m.keyMap.Filter = key.NewBinding(
+		key.WithKeys("/"),
+		key.WithHelp("/", "filter"),
+	)
 	// Onboarding cannot be left before a model is chosen.
 	m.keyMap.Close.SetEnabled(!isOnboarding)
 
@@ -196,7 +208,13 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 	case tea.KeyPressMsg:
 		switch {
 		case key.Matches(msg, m.keyMap.Close):
+			if !m.isOnboarding && m.filterOpen {
+				m.closeFilter()
+				return nil
+			}
 			return ActionClose{}
+		case !m.isOnboarding && key.Matches(msg, m.keyMap.Filter):
+			return ActionCmd{m.openFilter()}
 		case key.Matches(msg, m.keyMap.Previous):
 			m.list.Focus()
 			if m.list.IsSelectedFirst() {
@@ -245,9 +263,21 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 				return util.ReportError(err)
 			}
 		default:
+			var cmds []tea.Cmd
+			// Typing a word character while the field is hidden opens it
+			// with that character, so filtering stays one keystroke away.
+			if !m.isOnboarding && !m.filterOpen && len(msg.Text) == 1 {
+				for _, r := range msg.Text {
+					if unicode.IsLetter(r) || unicode.IsDigit(r) {
+						cmds = append(cmds, m.openFilter())
+						break
+					}
+				}
+			}
 			prevValue := m.input.Value()
 			var cmd tea.Cmd
 			m.input, cmd = m.input.Update(msg)
+			cmds = append(cmds, cmd)
 			value := m.input.Value()
 			if value != prevValue {
 				m.list.Focus()
@@ -255,7 +285,7 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 				m.list.SelectFirst()
 				m.list.ScrollToTop()
 			}
-			return ActionCmd{cmd}
+			return ActionCmd{tea.Batch(cmds...)}
 		}
 	case common.CoalescedWheelMsg:
 		if image.Pt(msg.Mouse.X, msg.Mouse.Y).In(m.listArea) {
@@ -315,8 +345,28 @@ func (m *Models) resetMouseClick() {
 	m.lastClickID = ""
 }
 
-// Cursor returns the cursor for the dialog.
+// openFilter reveals the filter field and focuses it.
+func (m *Models) openFilter() tea.Cmd {
+	m.filterOpen = true
+	return m.input.Focus()
+}
+
+// closeFilter hides the filter field and clears its query.
+func (m *Models) closeFilter() {
+	m.filterOpen = false
+	m.input.SetValue("")
+	m.input.Blur()
+	m.list.SetFilter("")
+	m.list.SelectFirst()
+	m.list.ScrollToTop()
+}
+
+// Cursor returns the cursor for the dialog. There is no cursor while the
+// filter is hidden, because there is no input field on screen to host it.
 func (m *Models) Cursor() *tea.Cursor {
+	if !m.isOnboarding && !m.filterOpen {
+		return nil
+	}
 	return InputCursor(m.com.Styles, m.input.Cursor())
 }
 
@@ -371,12 +421,20 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			onboardingLogoHeight-onboardingTopGap(area.Dy()))
 		f.AddPart(t.Dialog.PrimaryText.Render("To start, let's choose a provider and model."))
 	} else {
-		f.Title = "Switch Model"
-		const titleGap = 1
-		f.TitleInfo = m.modelTypeRadioView(f.innerWidth - t.Dialog.Title.GetHorizontalFrameSize() -
-			lipgloss.Width(f.Title) - titleGap)
+		// The zen picker trades the gradient banner for a small wordmark,
+		// a horizontal hairline and a quiet frame.
+		mp := t.Dialog.Models.ModelPicker
+		f.ViewStyle = mp.View
+		wordmark := mp.Title.Render("model")
+		radio := m.modelTypeRadioView(f.innerWidth - lipgloss.Width("model") - 2)
+		ruleWidth := max(0, f.innerWidth-lipgloss.Width("model")-lipgloss.Width(radio)-2)
+		rule := lipgloss.NewStyle().Foreground(mp.RuleColor).
+			Render(strings.Repeat(styles.SectionSeparator, ruleWidth))
+		f.AddPart(wordmark + " " + rule + " " + radio)
 	}
-	f.addInput()
+	if m.isOnboarding || m.filterOpen {
+		f.addInput()
+	}
 
 	msg := emptyNoMatches
 	if !m.list.HasModels() {
@@ -402,9 +460,16 @@ func (m *Models) ShortHelp() []key.Binding {
 	if m.isOnboarding {
 		return dialogHelp(m.keyMap.Select, m.keyMap.Close, m.keyMap.UpDown)
 	}
+	selectKey := m.keyMap.Select
+	selectKey.SetHelp("enter", "use")
+	chooseKey := m.keyMap.UpDown
+	chooseKey.SetHelp("↑↓", "choose")
+	tabKey := m.keyMap.Tab
+	tabKey.SetHelp("tab", "large/small")
 	edit := m.keyMap.Edit
+	edit.SetHelp("ctrl+e", "reconnect")
 	edit.SetEnabled(m.isSelectedConfigured())
-	return dialogHelp(m.keyMap.Select, m.keyMap.Close, m.keyMap.UpDown, m.keyMap.Tab, edit)
+	return dialogHelp(selectKey, m.keyMap.Close, chooseKey, tabKey, m.keyMap.Filter, edit)
 }
 
 // FullHelp returns the full help view.

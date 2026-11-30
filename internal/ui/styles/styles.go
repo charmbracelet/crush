@@ -591,6 +591,17 @@ type Styles struct {
 
 		Models struct {
 			ConfiguredText lipgloss.Style // "Configured" badge shown on the ModelGroup header
+
+			// ModelPicker styles the quiet, zen version of the model picker.
+			// Every field is token-driven in quickStyle so custom themes
+			// inherit it.
+			ModelPicker struct {
+				Title      lipgloss.Style // Small "model" wordmark.
+				RuleColor  color.Color    // Color of the quiet title rule.
+				GroupTitle lipgloss.Style // Provider group label.
+				GroupLine  lipgloss.Style // Rule beside a provider label.
+				View       lipgloss.Style // Dialog frame.
+			}
 		}
 
 		Permissions struct {

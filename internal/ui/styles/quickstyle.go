@@ -1187,6 +1187,14 @@ func quickStyle(o quickStyleOpts) Styles {
 	// Dialog.Models
 	s.Dialog.Models.ConfiguredText = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 
+	// The model picker keeps the first screen's restraint: a quiet frame,
+	// a small wordmark and hairline rules instead of a gradient banner.
+	s.Dialog.Models.ModelPicker.Title = base.Bold(true)
+	s.Dialog.Models.ModelPicker.RuleColor = o.separator
+	s.Dialog.Models.ModelPicker.GroupTitle = muted
+	s.Dialog.Models.ModelPicker.GroupLine = lipgloss.NewStyle().Foreground(o.separator)
+	s.Dialog.Models.ModelPicker.View = base.Border(lipgloss.RoundedBorder()).BorderForeground(o.separator)
+
 	// Dialog.Permissions
 	s.Dialog.Permissions.KeyText = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Dialog.Permissions.ValueText = lipgloss.NewStyle().Foreground(o.fgBase)

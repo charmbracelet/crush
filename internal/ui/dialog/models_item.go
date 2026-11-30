@@ -1,14 +1,34 @@
 package dialog
 
 import (
+	"strings"
+
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
+
+// quietSection renders a provider label with a hairline rule. It mirrors
+// common.Section's geometry but uses the picker's quiet tokens so a group
+// header reads as a label rather than a decorated section banner.
+func quietSection(t *styles.Styles, text string, width int, info string) string {
+	remaining := width - ansi.StringWidth(text) - 1
+	if info != "" {
+		remaining -= ansi.StringWidth(info) + 1
+	}
+	label := t.Dialog.Models.ModelPicker.GroupTitle.Render(text)
+	if remaining <= 0 {
+		return label
+	}
+	line := t.Dialog.Models.ModelPicker.GroupLine.Render(strings.Repeat(styles.SectionSeparator, remaining))
+	if info != "" {
+		return label + " " + line + " " + info
+	}
+	return label + " " + line
+}
 
 // ModelGroup represents a group of model items.
 type ModelGroup struct {
@@ -51,7 +71,7 @@ func (m *ModelGroup) Render(width int) string {
 	// Keep the "Configured" badge only when the full title fits beside it
 	// (plus a separator). Otherwise drop it and let the title use the whole
 	// width, rather than truncating the title to reserve room for a badge
-	// that common.Section would then drop anyway, leaving dead space.
+	// that the quiet section would then drop anyway, leaving dead space.
 	if configured != "" && lipgloss.Width(title)+lipgloss.Width(configured)+3 > width {
 		configured = ""
 	}
@@ -59,7 +79,7 @@ func (m *ModelGroup) Render(width int) string {
 		title = ansi.Truncate(title, max(0, width-1), "…")
 	}
 
-	return common.Section(m.t, title, width, configured)
+	return quietSection(m.t, title, width, configured)
 }
 
 // ModelItem represents a list item for a model type.

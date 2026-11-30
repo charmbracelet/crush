@@ -89,9 +89,9 @@ func (m *UI) applyHomeDock(l *uiLayout) {
 	l.editor = image.Rect(to.Min.X, top, to.Max.X, bottom)
 	// The pills ride along directly above the prompt, as they do at rest.
 	mainBottom := top - 1
-	if l.pills.Dy() > 0 {
+	if h := l.pills.Dy(); h > 0 {
 		l.pills.Max.Y = top
-		l.pills.Min.Y = top - l.pills.Dy()
+		l.pills.Min.Y = top - h
 		mainBottom = l.pills.Min.Y - 1
 	}
 	if l.main.Dy() > 0 {

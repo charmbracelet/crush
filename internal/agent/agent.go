@@ -244,8 +244,9 @@ type sessionAgent struct {
 	sessions   session.Service
 	messages   message.Service
 	// cfg backs channel reply routing (config lookup + MCP tool
-	// invocation). Nil in tests and subagents that never see channel
-	// turns; sendChannelReply treats nil as "routing disabled".
+	// invocation) and cache warming settings. Nil in tests and subagents
+	// that never see channel turns; sendChannelReply treats nil as
+	// "routing disabled".
 	cfg                  *config.ConfigStore
 	disableAutoSummarize bool
 	// prompts is every prompt's text as read at startup; summarize and
@@ -925,6 +926,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	largeModel := call.Model
 	systemPrompt := a.systemPrompt.Get()
 	promptPrefix := largeModel.SystemPromptPrefix
+	var cacheWarmEvery time.Duration
+	if a.cfg != nil {
+		cacheWarmEvery = a.cfg.Config().Options.GetCacheWarmingInterval()
+	}
 	var instructions strings.Builder
 
 	for _, server := range mcp.GetStates() {
@@ -941,10 +946,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		systemPrompt += "\n\n<mcp-instructions>\n" + s + "\n</mcp-instructions>"
 	}
 
-	if len(agentTools) > 0 {
-		// Add Anthropic caching to the last tool.
-		agentTools[len(agentTools)-1].SetProviderOptions(a.getCacheControlOptions())
-	}
+	agentTools = markLastToolForCache(agentTools, a.getCacheControlOptions())
 
 	agent := fantasy.NewAgent(
 		largeModel.Model,
@@ -1032,6 +1034,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				callContext,
 				filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates()),
 			)
+			prepared.Tools = markLastToolForCache(prepared.Tools, a.getCacheControlOptions())
 
 			// Drain queued follow-up prompts for this step. Calls covered
 			// by a cancel recorded while they sat in the queue are dropped:
@@ -1089,6 +1092,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			if promptPrefix != "" {
 				prepared.Messages = append([]fantasy.Message{fantasy.NewSystemMessage(promptPrefix)}, prepared.Messages...)
 			}
+			prepared.Tools = wrapToolsWithCacheWarmer(
+				prepared.Tools,
+				newCacheWarmer(largeModel, prepared.Messages, prepared.Tools, call.ProviderOptions, sessionHeaders(call.SessionID), cacheWarmEvery),
+			)
 
 			sessionLock.Lock()
 			stepMessages = cloneFantasyMessages(prepared.Messages)
@@ -1735,6 +1742,32 @@ func (a *sessionAgent) getCacheControlOptions() fantasy.ProviderOptions {
 			CacheControl: anthropic.CacheControl{Type: "ephemeral"},
 		},
 	}
+}
+
+// markLastToolForCache puts the cache marker on the last tool of a
+// request-local copy. The tool objects are shared across sessions and
+// steps, so setting it on them would leave stale markers behind once the
+// last tool changes, pushing requests past Anthropic's 4-marker limit.
+func markLastToolForCache(tools []fantasy.AgentTool, opts fantasy.ProviderOptions) []fantasy.AgentTool {
+	if len(tools) == 0 {
+		return tools
+	}
+	marked := slices.Clone(tools)
+	marked[len(marked)-1] = &cacheMarkedTool{AgentTool: tools[len(tools)-1], opts: opts}
+	return marked
+}
+
+type cacheMarkedTool struct {
+	fantasy.AgentTool
+	opts fantasy.ProviderOptions
+}
+
+func (t *cacheMarkedTool) ProviderOptions() fantasy.ProviderOptions {
+	return t.opts
+}
+
+func (t *cacheMarkedTool) SetProviderOptions(opts fantasy.ProviderOptions) {
+	t.opts = opts
 }
 
 // sessionHeaders returns the HTTP headers we use for cache affinity on

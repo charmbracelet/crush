@@ -61,3 +61,14 @@ func TestOptionsRequestTimeoutFromJSON(t *testing.T) {
 	require.Equal(t, 300, *cfg.Options.RequestTimeout)
 	require.Equal(t, 5*time.Minute, cfg.Options.GetRequestTimeout())
 }
+
+func TestOptionsGetCacheWarmingInterval(t *testing.T) {
+	t.Parallel()
+
+	require.Zero(t, (*Options)(nil).GetCacheWarmingInterval())
+	require.Zero(t, (&Options{}).GetCacheWarmingInterval())
+	require.Zero(t, (&Options{CacheWarmingInterval: ptr(60)}).GetCacheWarmingInterval())
+	require.Equal(t, DefaultCacheWarmingInterval, (&Options{CacheWarming: true}).GetCacheWarmingInterval())
+	require.Equal(t, DefaultCacheWarmingInterval, (&Options{CacheWarming: true, CacheWarmingInterval: ptr(0)}).GetCacheWarmingInterval())
+	require.Equal(t, time.Minute, (&Options{CacheWarming: true, CacheWarmingInterval: ptr(60)}).GetCacheWarmingInterval())
+}

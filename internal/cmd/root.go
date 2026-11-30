@@ -75,6 +75,8 @@ func init() {
 	rootCmd.PersistentFlags().StringVarP(&clientHost, "host", "H", server.DefaultHost(), "Connect to a specific crush server host (for advanced users)")
 	rootCmd.Flags().BoolP("help", "h", false, "Help")
 	rootCmd.PersistentFlags().CountP("yolo", "y", "Skip permission prompts: -y to stop being asked and block dangerous commands, -yy to allow them too")
+	rootCmd.PersistentFlags().Bool("normal", false, "Ask before running commands that need permission, overriding a yolo or sysadmin default_mode")
+	rootCmd.MarkFlagsMutuallyExclusive("yolo", "normal")
 	rootCmd.PersistentFlags().StringSlice("channels", nil, "MCP servers to enable as channels (repeatable), e.g. --channels server:webhook")
 	_ = rootCmd.PersistentFlags().MarkHidden("channels")
 	addPromptFlag(rootCmd.PersistentFlags())
@@ -121,6 +123,9 @@ crush -y
 
 # Run in sysadmin mode (skip prompts and allow dangerous commands too)
 crush -yy
+
+# Ask for permission again, even when default_mode is yolo or sysadmin
+crush --normal
 
 # Run with custom data directory
 crush --data-dir /path/to/custom/.crush
@@ -456,11 +461,29 @@ func setupWorkspace(cmd *cobra.Command) (workspace.Workspace, func(), error) {
 // rather than being spelled out twice.
 const sysadminModeWarning = "Warning: sysadmin mode is active. Every command is auto-approved, and the block list that catches dangerous commands at run time is switched off."
 
+// requestedPermissionMode returns the permission mode the command line asks
+// for, or "" when it leaves the choice to options.default_mode. `crush run`
+// never takes yolo or sysadmin from default_mode, just as it never starts in
+// plan mode: default_mode only shapes interactive sessions, so a headless run
+// skips prompts and the dangerous command block list only when -y says so.
+func requestedPermissionMode(cmd *cobra.Command) proto.WorkspacePermissionMode {
+	yoloCount, _ := cmd.Flags().GetCount("yolo")
+	normal, _ := cmd.Flags().GetBool("normal")
+	switch {
+	case yoloCount > 1:
+		return proto.WorkspacePermissionModeSysadmin
+	case yoloCount == 1:
+		return proto.WorkspacePermissionModeYolo
+	case normal || cmd.Name() == "run":
+		return proto.WorkspacePermissionModeNormal
+	}
+	return ""
+}
+
 // setupLocalWorkspace creates an in-process app.App and wraps it in an
 // AppWorkspace. A nil store is loaded here.
 func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspace.Workspace, func(), error) {
 	debug, _ := cmd.Flags().GetBool("debug")
-	yoloCount, _ := cmd.Flags().GetCount("yolo")
 	channels, _ := cmd.Flags().GetStringSlice("channels")
 	ctx := cmd.Context()
 
@@ -480,13 +503,9 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 	store.UpdateOverrides(func(o *config.RuntimeOverrides) {
 		o.EnabledChannels = channels
 		o.Prompts = prompts
-		switch {
-		case yoloCount > 1:
-			o.PermissionMode = permission.PermissionModeSysadmin
-		case yoloCount == 1:
-			o.PermissionMode = permission.PermissionModeYolo
-		default:
-			o.PermissionMode = cfg.Options.DefaultPermissionMode()
+		o.PermissionMode = cfg.Options.DefaultPermissionMode()
+		if mode := requestedPermissionMode(cmd); mode != "" {
+			o.PermissionMode = proto.ProtoModeToPermission(mode)
 		}
 	})
 	if store.Overrides().PermissionMode == permission.PermissionModeSysadmin {
@@ -612,7 +631,6 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 	}
 
 	debug, _ := cmd.Flags().GetBool("debug")
-	yoloCount, _ := cmd.Flags().GetCount("yolo")
 	channels, _ := cmd.Flags().GetStringSlice("channels")
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 
@@ -626,14 +644,9 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 		return nil, nil, nil, err
 	}
 
-	// Without -y the mode is left unset, so the server starts the project in
-	// the default mode its configuration names.
-	var wsPermMode proto.WorkspacePermissionMode
-	if yoloCount > 1 {
-		wsPermMode = proto.WorkspacePermissionModeSysadmin
-	} else if yoloCount == 1 {
-		wsPermMode = proto.WorkspacePermissionModeYolo
-	}
+	// When the command line names no mode it is left unset, so the server
+	// starts the project in the default mode its configuration names.
+	wsPermMode := requestedPermissionMode(cmd)
 
 	wsReq := proto.Workspace{
 		Path:           cwd,

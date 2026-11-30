@@ -575,9 +575,12 @@ Select the mode Crush starts in.
 option default-mode plan
 ```
 
-The `-y` and `-yy` flags take precedence over the configured mode. In
-client/server mode a project the server already has open keeps the mode it
-is running in.
+The `-y` and `-yy` flags take precedence over the configured mode, and
+`--normal` brings back permission prompts for one launch when the configured
+mode is `yolo` or `sysadmin`. The configured mode only shapes interactive
+sessions: `crush run` always codes, and skips the dangerous command block
+list only when `-yy` is given. In client/server mode a project the server
+already has open keeps the mode it is running in.
 
 #### `option reset`
 

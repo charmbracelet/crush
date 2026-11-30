@@ -124,6 +124,10 @@ type Models struct {
 
 	lastClickTime time.Time
 	lastClickID   string
+
+	// breadcrumb is the trail of dialogs opened to reach this
+	// one, shown ahead of the title. Empty at the bottom of the stack.
+	breadcrumb string
 }
 
 var _ Dialog = (*Models)(nil)
@@ -437,9 +441,20 @@ func (m *Models) basePlaceholder() string {
 }
 
 // Draw implements [Dialog].
+// SetBreadcrumb implements [BreadcrumbSink]. The overlay sets the trail
+// before each draw; an empty trail means this dialog is the bottom of
+// the stack.
+func (m *Models) SetBreadcrumb(trail string) {
+	m.breadcrumb = trail
+}
+
+// DialogTitle implements [TitledDialog].
+func (m *Models) DialogTitle() string { return "model" }
+
 func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := m.com.Styles
 	f := newPickerFrame(t, area, defaultModelsDialogMaxWidth, defaultDialogHeight, &m.input, &m.help, m)
+	f.Breadcrumb = m.breadcrumb
 	// Ellipsize the placeholder instead of letting it cut off mid-word.
 	m.input.Placeholder = ansi.Truncate(m.basePlaceholder(), f.inputWidth, "…")
 	if m.isOnboarding {

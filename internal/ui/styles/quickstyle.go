@@ -1196,6 +1196,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.ListItem.InfoFocused = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Dialog.ValueOn = base.Foreground(o.fgBase)
 	s.Dialog.ValueWarn = base.Foreground(o.warning)
+	s.Dialog.Breadcrumb = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 
 	// Dialog.Models
 	s.Dialog.Models.ConfiguredText = lipgloss.NewStyle().Foreground(o.fgMostSubtle)

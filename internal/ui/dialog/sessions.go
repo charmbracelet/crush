@@ -62,6 +62,10 @@ type Session struct {
 		CancelDelete  key.Binding
 		Close         key.Binding
 	}
+
+	// breadcrumb is the trail of dialogs opened to reach this
+	// one, shown ahead of the title. Empty at the bottom of the stack.
+	breadcrumb string
 }
 
 var _ Dialog = (*Session)(nil)
@@ -278,9 +282,20 @@ func (s *Session) Cursor() *tea.Cursor {
 }
 
 // Draw implements [Dialog].
+// SetBreadcrumb implements [BreadcrumbSink]. The overlay sets the trail
+// before each draw; an empty trail means this dialog is the bottom of
+// the stack.
+func (s *Session) SetBreadcrumb(trail string) {
+	s.breadcrumb = trail
+}
+
+// DialogTitle implements [TitledDialog].
+func (s *Session) DialogTitle() string { return "Sessions" }
+
 func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := s.com.Styles
 	f := newPickerFrame(t, area, defaultDialogMaxWidth, defaultDialogHeight, &s.input, &s.help, s)
+	f.Breadcrumb = s.breadcrumb
 	f.Title = "Sessions"
 	var cur *tea.Cursor
 	var renaming *SessionItem

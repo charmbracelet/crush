@@ -88,6 +88,10 @@ type Commands struct {
 
 	dockerMCPAvailable     *bool
 	dockerMCPCheckInFlight bool
+
+	// breadcrumb is the trail of dialogs opened to reach this
+	// one, shown ahead of the title. Empty at the bottom of the stack.
+	breadcrumb string
 }
 
 var _ Dialog = (*Commands)(nil)
@@ -316,6 +320,16 @@ func commandsRadioView(sty *styles.Styles, selected CommandType, hasUserCmds boo
 }
 
 // Draw implements [Dialog].
+// SetBreadcrumb implements [BreadcrumbSink]. The overlay sets the trail
+// before each draw; an empty trail means this dialog is the bottom of
+// the stack.
+func (c *Commands) SetBreadcrumb(trail string) {
+	c.breadcrumb = trail
+}
+
+// DialogTitle implements [TitledDialog].
+func (c *Commands) DialogTitle() string { return "Commands" }
+
 func (c *Commands) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := c.com.Styles
 	if area.Dx() != c.windowWidth && c.selected == SystemCommands {
@@ -325,6 +339,7 @@ func (c *Commands) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 
 	f := newPickerFrame(t, area, defaultDialogMaxWidth, commandsDialogMaxHeight, &c.input, &c.help, c)
+	f.Breadcrumb = c.breadcrumb
 	f.Title = "Commands"
 	f.TitleInfo = commandsRadioView(t, c.selected, len(c.customCommands) > 0, len(c.mcpPrompts) > 0)
 	if c.loading {

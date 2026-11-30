@@ -4178,7 +4178,7 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// the full screen bounds because the dialogs will position themselves
 	// accordingly.
 	if m.dialog.HasDialogs() {
-		return m.dialog.Draw(scr, scr.Bounds())
+		return m.dialog.Draw(scr, scr.Bounds(), m.com.Styles.Background)
 	}
 
 	if (m.isHome() || m.homeDock != nil) && m.activeInline == nil {

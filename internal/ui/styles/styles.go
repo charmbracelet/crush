@@ -602,6 +602,10 @@ type Styles struct {
 		ValueOn   lipgloss.Style
 		ValueWarn lipgloss.Style
 
+		// Breadcrumb styles the trail of dialogs opened to reach the
+		// one on screen, ahead of its title.
+		Breadcrumb lipgloss.Style
+
 		Models struct {
 			ConfiguredText lipgloss.Style // "Configured" badge shown on the ModelGroup header
 

@@ -58,10 +58,10 @@ func TestNewCacheWarmerWarmsEveryProvider(t *testing.T) {
 
 	for _, provider := range []string{"anthropic", "bedrock", "bedrock-europe", "vercel", "openai", "gemini", "openrouter"} {
 		model.ModelCfg.Provider = provider
-		require.NotNil(t, newCacheWarmer(model, messages, nil, nil, time.Minute), provider)
+		require.NotNil(t, newCacheWarmer(model, messages, nil, nil, nil, time.Minute), provider)
 	}
-	require.Nil(t, newCacheWarmer(model, nil, nil, nil, time.Minute))
-	require.Nil(t, newCacheWarmer(model, messages, nil, nil, 0), "off by default")
+	require.Nil(t, newCacheWarmer(model, nil, nil, nil, nil, time.Minute))
+	require.Nil(t, newCacheWarmer(model, messages, nil, nil, nil, 0), "off by default")
 }
 
 func thinkingOpts(budget int64) fantasy.ProviderOptions {
@@ -79,7 +79,7 @@ func TestNewCacheWarmerThinkingBelowThresholdSkips(t *testing.T) {
 	}
 	messages := []fantasy.Message{fantasy.NewUserMessage("hello")}
 
-	require.Nil(t, newCacheWarmer(model, messages, nil, thinkingOpts(2000), time.Minute))
+	require.Nil(t, newCacheWarmer(model, messages, nil, thinkingOpts(2000), nil, time.Minute))
 }
 
 func TestNewCacheWarmerThinkingAboveThresholdWarmsWithSameBudget(t *testing.T) {
@@ -94,7 +94,7 @@ func TestNewCacheWarmerThinkingAboveThresholdWarmsWithSameBudget(t *testing.T) {
 	messages := []fantasy.Message{fantasy.NewUserMessage(big)}
 	opts := thinkingOpts(budget)
 
-	warmer := newCacheWarmer(model, messages, nil, opts, time.Minute)
+	warmer := newCacheWarmer(model, messages, nil, opts, nil, time.Minute)
 	require.NotNil(t, warmer)
 	require.True(t, warmer.warm(t.Context()))
 
@@ -118,7 +118,7 @@ func TestNewCacheWarmerAdaptiveUsesMinimalTokens(t *testing.T) {
 	effort := anthropic.Effort("high")
 	opts := fantasy.ProviderOptions{anthropic.Name: &anthropic.ProviderOptions{Effort: &effort}}
 
-	warmer := newCacheWarmer(model, []fantasy.Message{fantasy.NewUserMessage("hello")}, nil, opts, time.Minute)
+	warmer := newCacheWarmer(model, []fantasy.Message{fantasy.NewUserMessage("hello")}, nil, opts, nil, time.Minute)
 	require.NotNil(t, warmer)
 	require.True(t, warmer.warm(t.Context()))
 
@@ -242,4 +242,16 @@ func (t *sleepTool) ProviderOptions() fantasy.ProviderOptions {
 
 func (t *sleepTool) SetProviderOptions(opts fantasy.ProviderOptions) {
 	t.opts = opts
+}
+
+func TestCacheWarmerSendsSessionHeaders(t *testing.T) {
+	fake := &fakeCacheWarmModel{}
+	headers := sessionHeaders("session-1")
+	warmer := newCacheWarmer(Model{Model: fake}, []fantasy.Message{fantasy.NewUserMessage("hello")}, nil, nil, headers, time.Minute)
+	require.NotNil(t, warmer)
+	require.True(t, warmer.warm(t.Context()))
+
+	call := fake.lastCall.Load()
+	require.NotNil(t, call)
+	require.Equal(t, headers, call.Headers)
 }

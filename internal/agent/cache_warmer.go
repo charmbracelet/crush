@@ -42,6 +42,7 @@ type cacheWarmer struct {
 	tools           []fantasy.Tool
 	providerOptions fantasy.ProviderOptions
 	userAgent       string
+	headers         map[string]string
 	maxOutputTokens int64
 	warmEvery       time.Duration
 	maxPerRun       int
@@ -52,7 +53,7 @@ type cacheWarmer struct {
 
 // newCacheWarmer returns nil when warmEvery is zero, which means cache
 // warming is off.
-func newCacheWarmer(model Model, messages []fantasy.Message, tools []fantasy.AgentTool, providerOptions fantasy.ProviderOptions, warmEvery time.Duration) *cacheWarmer {
+func newCacheWarmer(model Model, messages []fantasy.Message, tools []fantasy.AgentTool, providerOptions fantasy.ProviderOptions, headers map[string]string, warmEvery time.Duration) *cacheWarmer {
 	if warmEvery <= 0 || len(messages) == 0 {
 		return nil
 	}
@@ -77,6 +78,7 @@ func newCacheWarmer(model Model, messages []fantasy.Message, tools []fantasy.Age
 		tools:           warmTools,
 		providerOptions: providerOptions,
 		userAgent:       userAgent,
+		headers:         headers,
 		maxOutputTokens: maxOutputTokens,
 		warmEvery:       warmEvery,
 		maxPerRun:       cacheWarmMaxPerRun,
@@ -196,6 +198,7 @@ func (w *cacheWarmer) warm(ctx context.Context) bool {
 		Tools:           w.tools,
 		MaxOutputTokens: &maxOutputTokens,
 		UserAgent:       w.userAgent,
+		Headers:         w.headers,
 		ProviderOptions: w.providerOptions,
 	})
 	if err != nil {

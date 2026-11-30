@@ -195,7 +195,8 @@ The pipeline used for the screenshots in this folder:
    that handles SGR, `H/f`, `J`, `K`, cursor moves and CRLF; emit the final grid
    as linear SGR text (`<name>.linear.ansi`). This step is required because
    `freeze` ignores cursor-control sequences.
-3. **Render / judge** — `freeze <name>.linear.ansi -o <name>.png -W 110 -H 34`,
+3. **Render / judge** — `freeze <name>.linear.ansi -o <name>.png` (let it size
+   from the content; current `freeze` treats `-W`/`-H` as *pixel* dimensions),
    then semantic LLM judging against custom criteria.
 
 Artifacts in this folder: `crush-onboarding.png`, `opencode-home.png`.
@@ -260,3 +261,45 @@ implements only the calmer first screen:
   hard 15ms guarantee is not meaningful once network probes are involved.
 - Model names in the reference are illustrative; the status line uses the
   model name resolved by the running configuration.
+
+## 7. Implemented: the quiet model picker
+
+Opening the picker with `ctrl+l` now keeps the same restraint as the landing
+screen; it no longer starts as a form with a gradient banner.
+
+- The dialog opens as a **list**: the search field is hidden and blurred until
+  requested, so arrow keys and double-click are immediately useful. The frame
+  is capped at 64 cells, matching the first screen's measure.
+- `/` reveals the filter; typing a letter or digit opens it with that
+  character already entered. `esc` clears the query first and only closes the
+  picker on a second press. The help line follows along: `esc clear` while the
+  field is open, `esc exit` otherwise, with `/ filter` shown only when it is
+  still available.
+- The banner becomes a small `model` wordmark, a hairline rule and the
+  Large/Small switch. Provider group headers use the same hairline language,
+  with the `Configured` badge kept only when the full label fits. On very
+  narrow terminals the title row degrades instead of wrapping and clipping
+  the frame.
+- Hints are quiet and explicit: `enter use`, `↑↓ choose`, `tab large/small`,
+  `/ filter`, `ctrl+e reconnect` (only on a configured provider).
+- Every new colour is a token in `quickStyle` (`Dialog.Models.ModelPicker`),
+  so custom themes inherit the quiet look rather than hardcoded Charmtone
+  colours.
+
+Capture the picker with the key-driving flag from the
+[harness](../../scripts/tui-capture/README.md):
+
+```sh
+cd scripts/tui-capture
+go run . -out models.ansi -secs 20 -settle 16s -w 110 -h 34 -keys 'ctrl+l' -- /path/to/crush
+go run ./render -in models.ansi -out models.linear.ansi -w 110 -h 34
+freeze models.linear.ansi -o crush-quiet-models.png
+```
+
+The longer settle leaves time for the terminal capability probes before
+`ctrl+l` is sent. Add `,/` to `-keys` to capture the revealed filter instead.
+
+[`crush-quiet-models.png`](crush-quiet-models.png) is a real capture of the
+result. As with the other frames, grid replay leaves a few artifacts where the
+landing screen's hints show through the transparent dialog frame; the layout
+and key hints are the evidence here, not pixel fidelity.

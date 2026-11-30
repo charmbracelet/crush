@@ -23,6 +23,7 @@ func main() {
 	height := flag.Int("h", 34, "terminal height")
 	dir := flag.String("dir", "", "working directory")
 	keys := flag.String("keys", "", "comma-separated keys sent after startup, e.g. ctrl+l,/")
+	settle := flag.Duration("settle", 2*time.Second, "time to wait for the first frame before sending -keys")
 	flag.Parse()
 
 	args := flag.Args()
@@ -61,8 +62,10 @@ func main() {
 	elapsed := time.Duration(*secs) * time.Second
 	if *keys != "" {
 		// Let the TUI settle on its initial screen before driving it.
-		time.Sleep(2 * time.Second)
-		elapsed -= 2 * time.Second
+		// Capability probes can delay the first frame well past 2s on
+		// some terminals, so this is configurable.
+		time.Sleep(*settle)
+		elapsed -= *settle
 		for _, key := range strings.Split(*keys, ",") {
 			if _, err := pt.Write(keyBytes(strings.TrimSpace(key))); err != nil {
 				fmt.Fprintln(os.Stderr, "write key:", err)

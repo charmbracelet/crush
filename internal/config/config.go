@@ -365,7 +365,7 @@ type CompactionOptions struct {
 	PruneToolResults *bool `json:"prune_tool_results,omitempty" jsonschema:"description=Replace the output of stale tool calls with a one-line skeleton naming what ran; stored history is never modified,default=true"`
 	// TailTokens is how much of the most recent conversation a compaction
 	// keeps verbatim instead of folding into its checkpoint.
-	TailTokens int `json:"tail_tokens,omitempty" jsonschema:"description=Tokens of recent conversation a compaction keeps verbatim. When unset this is 15% of the model's context window,example=8000,example=40000"`
+	TailTokens int `json:"tail_tokens,omitempty" jsonschema:"description=Tokens of recent conversation a compaction keeps verbatim. When unset this is 15% of the model's context window; a set value is capped at 25% of the window,example=8000,example=40000"`
 	// ObserveMemory distills each completed turn into a session memory
 	// ledger using the small model. Recorded memory is attached to every
 	// checkpoint verbatim, so decisions and constraints persist across

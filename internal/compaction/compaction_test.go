@@ -316,6 +316,11 @@ func TestTailBudget(t *testing.T) {
 
 	// An explicit configuration is what the user asked for.
 	require.Equal(t, int64(8_000), TailBudget(600_000, 8_000))
+	// Up to a share of the window, so a tail sized for a large model does not
+	// fill a smaller one after a model switch.
+	require.Equal(t, int64(20_000), TailBudget(80_000, 40_000))
+	require.Equal(t, int64(MinTailTokens), TailBudget(8_192, 40_000))
+	require.Equal(t, int64(40_000), TailBudget(0, 40_000))
 	// Otherwise the window decides, because a fifth of a frontier model is not
 	// a fifth of a phone model.
 	require.Equal(t, int64(90_000), TailBudget(600_000, 0))

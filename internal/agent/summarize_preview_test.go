@@ -86,6 +86,30 @@ func TestDiscardSummarizeChangesNothing(t *testing.T) {
 	}
 }
 
+// TestDiscardSummarizeRefusesAnAcceptedCheckpoint keeps a late discard from
+// deleting the live checkpoint and sending the whole raw history again.
+func TestDiscardSummarizeRefusesAnAcceptedCheckpoint(t *testing.T) {
+	env := testEnv(t)
+	model := &recordingModel{text: "accepted"}
+	sa := testSessionAgent(env, model, nil, "test prompt").(*sessionAgent)
+	ctx := t.Context()
+
+	sess, err := env.sessions.Create(ctx, "test")
+	require.NoError(t, err)
+	seedSizedTurns(t, env, sess.ID, 6, 5_000)
+
+	preview, err := sa.SummarizePreview(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil)
+	require.NoError(t, err)
+	require.NoError(t, sa.ConfirmSummarize(ctx, sess.ID, preview))
+	require.ErrorContains(t, sa.DiscardSummarize(ctx, sess.ID, preview.CheckpointID), "already in use")
+
+	_, err = env.messages.Get(ctx, preview.CheckpointID)
+	require.NoError(t, err, "the live checkpoint must survive")
+	after, err := env.sessions.Get(ctx, sess.ID)
+	require.NoError(t, err)
+	require.Equal(t, preview.CheckpointID, after.SummaryMessageID)
+}
+
 // TestConfirmSummarizeWithoutAPreview refuses rather than corrupting counters
 // with an empty pointer pair.
 func TestConfirmSummarizeWithoutAPreview(t *testing.T) {

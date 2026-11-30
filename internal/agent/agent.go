@@ -2111,11 +2111,19 @@ func (a *sessionAgent) ConfirmSummarize(ctx context.Context, sessionID string, p
 	return nil
 }
 
-// DiscardSummarize throws away a previewed checkpoint. The session was never
-// pointed at it, so this only removes the row.
+// DiscardSummarize throws away a previewed checkpoint. It refuses a checkpoint
+// the session already points at, since deleting that would silently send the
+// whole raw history again.
 func (a *sessionAgent) DiscardSummarize(ctx context.Context, sessionID, checkpointID string) error {
 	if checkpointID == "" {
 		return errors.New("nothing to discard")
+	}
+	currentSession, err := a.sessions.Get(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("failed to get session: %w", err)
+	}
+	if checkpointID == currentSession.SummaryMessageID || checkpointID == currentSession.PrevSummaryMessageID {
+		return errors.New("the checkpoint is already in use and cannot be discarded")
 	}
 	a.clearPendingPreview(sessionID, checkpointID)
 	if err := a.messages.Delete(ctx, checkpointID); err != nil {

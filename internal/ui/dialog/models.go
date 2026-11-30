@@ -148,7 +148,13 @@ func NewModels(com *common.Common, isOnboarding bool) (*Models, error) {
 	m.input.SetVirtualCursor(false)
 	m.input.Placeholder = onboardingModelInputPlaceholder
 	m.input.SetStyles(com.Styles.TextInput)
-	m.input.Focus()
+	if isOnboarding {
+		m.input.Focus()
+	} else {
+		// The regular picker opens as a list. A focused but hidden input
+		// would still consume keystrokes and filter the list invisibly.
+		m.setFilterOpen(false)
+	}
 
 	m.keyMap.Tab = key.NewBinding(
 		key.WithKeys("tab", "shift+tab"),
@@ -345,17 +351,26 @@ func (m *Models) resetMouseClick() {
 	m.lastClickID = ""
 }
 
+// setFilterOpen reveals or hides the filter field and keeps input focus in
+// sync: a blurred input cannot consume keys meant for the list.
+func (m *Models) setFilterOpen(open bool) tea.Cmd {
+	m.filterOpen = open
+	if open {
+		return m.input.Focus()
+	}
+	m.input.Blur()
+	return nil
+}
+
 // openFilter reveals the filter field and focuses it.
 func (m *Models) openFilter() tea.Cmd {
-	m.filterOpen = true
-	return m.input.Focus()
+	return m.setFilterOpen(true)
 }
 
 // closeFilter hides the filter field and clears its query.
 func (m *Models) closeFilter() {
-	m.filterOpen = false
+	m.setFilterOpen(false)
 	m.input.SetValue("")
-	m.input.Blur()
 	m.list.SetFilter("")
 	m.list.SelectFirst()
 	m.list.ScrollToTop()
@@ -425,12 +440,25 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		// a horizontal hairline and a quiet frame.
 		mp := t.Dialog.Models.ModelPicker
 		f.ViewStyle = mp.View
-		wordmark := mp.Title.Render("model")
-		radio := m.modelTypeRadioView(f.innerWidth - lipgloss.Width("model") - 2)
-		ruleWidth := max(0, f.innerWidth-lipgloss.Width("model")-lipgloss.Width(radio)-2)
-		rule := lipgloss.NewStyle().Foreground(mp.RuleColor).
-			Render(strings.Repeat(styles.SectionSeparator, ruleWidth))
-		f.AddPart(wordmark + " " + rule + " " + radio)
+		const title = "model"
+		wordmark := mp.Title.Render(title)
+		radio := m.modelTypeRadioView(f.innerWidth - len(title) - 2)
+		radioWidth := lipgloss.Width(radio)
+		switch {
+		case len(title)+radioWidth+2 <= f.innerWidth:
+			// The hairline fills whatever is left between the wordmark
+			// and the Large/Small switch.
+			ruleWidth := f.innerWidth - len(title) - radioWidth - 2
+			rule := lipgloss.NewStyle().Foreground(mp.RuleColor).
+				Render(strings.Repeat(styles.SectionSeparator, ruleWidth))
+			f.AddPart(wordmark + " " + rule + " " + radio)
+		case radioWidth <= f.innerWidth:
+			// Too narrow for the wordmark: keep the switch so the user
+			// can still see which model size is selected.
+			f.AddPart(radio)
+		case len(title) <= f.innerWidth:
+			f.AddPart(wordmark)
+		}
 	}
 	if m.isOnboarding || m.filterOpen {
 		f.addInput()
@@ -469,7 +497,18 @@ func (m *Models) ShortHelp() []key.Binding {
 	edit := m.keyMap.Edit
 	edit.SetHelp("ctrl+e", "reconnect")
 	edit.SetEnabled(m.isSelectedConfigured())
-	return dialogHelp(selectKey, m.keyMap.Close, chooseKey, tabKey, m.keyMap.Filter, edit)
+	closeKey := m.keyMap.Close
+	if m.filterOpen {
+		// Escape clears the query while the field is showing; it only
+		// exits the picker on the next press.
+		closeKey.SetHelp("esc", "clear")
+	}
+	rest := []key.Binding{chooseKey, tabKey}
+	if !m.filterOpen {
+		rest = append(rest, m.keyMap.Filter)
+	}
+	rest = append(rest, edit)
+	return dialogHelp(selectKey, closeKey, rest...)
 }
 
 // FullHelp returns the full help view.

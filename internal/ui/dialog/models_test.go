@@ -166,6 +166,59 @@ func TestModelsTypingOpensFilter(t *testing.T) {
 	require.Equal(t, "q", m.input.Value())
 }
 
+// TestModelsHiddenFilterDoesNotConsumeKeys guards the list-first behaviour:
+// while the field is hidden it is blurred, so even stray punctuation cannot
+// filter the list invisibly.
+func TestModelsHiddenFilterDoesNotConsumeKeys(t *testing.T) {
+	t.Parallel()
+
+	m := newModelsTestDialog(t, false)
+	m.keyMap.Close = CloseKey
+	m.keyMap.Filter = key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter"))
+	// Simulate an input that was focused before the filter was hidden:
+	// hiding it must blur the field so it cannot consume list keys.
+	m.input.Focus()
+	m.setFilterOpen(false)
+
+	for _, text := range []string{"-", "."} {
+		r := []rune(text)[0]
+		m.HandleMsg(tea.KeyPressMsg{Code: r, Text: text})
+	}
+	require.False(t, m.filterOpen)
+	require.Empty(t, m.input.Value())
+	require.Empty(t, m.list.query, "a hidden field must not filter the list")
+
+	m.HandleMsg(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	require.True(t, m.filterOpen)
+	require.Equal(t, "q", m.input.Value())
+}
+
+// TestModelsFilterHelpTracksEscape checks that the hint follows Escape's
+// current action: clear while the field is open, exit otherwise.
+func TestModelsFilterHelpTracksEscape(t *testing.T) {
+	t.Parallel()
+
+	m := newModelsTestDialog(t, false)
+	m.keyMap.Close = CloseKey
+	m.keyMap.Filter = key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter"))
+
+	help := m.ShortHelp()
+	require.Equal(t, CloseKey.Help().Desc, escLabel(help))
+	var hasFilter bool
+	for _, b := range help {
+		hasFilter = hasFilter || b.Help().Key == "/"
+	}
+	require.True(t, hasFilter, "a closed filter advertises its shortcut")
+
+	m.HandleMsg(tea.KeyPressMsg{Code: '/', Text: "/"})
+	require.Equal(t, "clear", escLabel(m.ShortHelp()),
+		"escape clears the query before it exits the picker")
+	for _, b := range m.ShortHelp() {
+		require.NotEqual(t, "/", b.Help().Key,
+			"an open filter no longer needs to advertise its shortcut")
+	}
+}
+
 // screenRow returns the rendered text of one screen row, used to assert
 // that computed dialog geometry matches what was actually drawn.
 func screenRow(scr uv.Screen, y int) string {
@@ -386,4 +439,15 @@ func TestModelsNarrowKeepsContext(t *testing.T) {
 	text = strings.Join(drawFits(t, wide, 100, 30), "\n")
 	require.Contains(t, text, "Large Task")
 	require.Contains(t, text, largeModelInputPlaceholder)
+}
+
+// TestModelsVeryNarrowKeepsFrame checks that the quiet title row degrades
+// instead of wrapping and clipping the dialog frame on tiny terminals.
+func TestModelsVeryNarrowKeepsFrame(t *testing.T) {
+	t.Parallel()
+
+	for _, width := range []int{20, 24, 30} {
+		m := newPickerTestModels()
+		drawFits(t, m, width, 24)
+	}
 }

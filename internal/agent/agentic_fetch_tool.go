@@ -13,6 +13,7 @@ import (
 
 	"charm.land/fantasy"
 
+	"github.com/charmbracelet/crush/internal/agent/hyper"
 	"github.com/charmbracelet/crush/internal/agent/prompt"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -232,8 +233,30 @@ func (c *coordinator) fetchSubAgent(parentID, systemPrompt string, fetchTools []
 func (c *coordinator) fetchSubagentTools(tmpDir string, client *http.Client, allowed []string, small Model) []fantasy.AgentTool {
 	return wrapToolsWithHooks(append([]fantasy.AgentTool{
 		tools.NewWebFetchTool(tmpDir, client, pageReaders(allowed)),
-		tools.NewWebSearchTool(client),
+		tools.NewWebSearchTool(client, c.hyperWebSearch(client)),
 	}, onlyAllowedTools(append(c.readTools(tmpDir, false, small), tools.NewSourcegraphTool(client)), allowed)...), c.hookRunner)
+}
+
+// hyperWebSearch returns a searcher that goes through Hyper while there is
+// a Hyper key to present, so people signed into Hyper search on their plan
+// rather than scraping DuckDuckGo. The key is read on every search because
+// an OAuth token can be refreshed between calls.
+func (c *coordinator) hyperWebSearch(client *http.Client) tools.WebSearcher {
+	return func(ctx context.Context, query string) ([]tools.SearchResult, error) {
+		apiKey := c.hyperAPIKey()
+		if apiKey == "" {
+			return nil, errors.New("not signed in to Hyper")
+		}
+		hits, err := hyper.Search(ctx, client, apiKey, query)
+		if err != nil {
+			return nil, err
+		}
+		results := make([]tools.SearchResult, len(hits))
+		for i, hit := range hits {
+			results[i] = tools.SearchResult{Title: hit.Title, Link: hit.URL, Snippet: hit.Description}
+		}
+		return results, nil
+	}
 }
 
 // pageReaders returns the allowed tools that can read a large page saved to

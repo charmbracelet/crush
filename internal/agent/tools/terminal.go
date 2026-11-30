@@ -640,6 +640,9 @@ func (h terminalHost) start(ctx context.Context, params TerminalParams) (termina
 	})
 	if err != nil {
 		if errors.Is(err, shell.ErrInteractiveActive) {
+			if active, ok := manager.Active(); ok && active.Private() {
+				return terminalError("the user has a private terminal open, and only one can run at a time. You cannot see or end it; ask the user to close it, or use the bash tool instead"), nil
+			}
 			if active, ok := manager.Active(); ok && active.Owner() != "" && active.Owner() != h.chat {
 				return terminalError("a terminal from another chat is already running, and only one can run at a time. You cannot see or end it; ask the user to close it from /terminals, or use the bash tool instead"), nil
 			}
@@ -1115,7 +1118,7 @@ func (h terminalHost) kill(ctx context.Context, params TerminalParams) (terminal
 func resolveInteractiveSession(chat, id string, mustControl bool) (*shell.InteractiveSession, error) {
 	manager := shell.GetInteractiveSessionManager()
 	visible := func(s *shell.InteractiveSession) bool {
-		return s.Owner() == "" || s.Owner() == chat
+		return !s.Private() && (s.Owner() == "" || s.Owner() == chat)
 	}
 
 	var session *shell.InteractiveSession

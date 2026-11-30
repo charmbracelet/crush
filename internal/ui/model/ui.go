@@ -383,6 +383,9 @@ type UI struct {
 	// the command in the embedded interactive terminal (typed with a
 	// second leading "!", or bang mode with an empty command).
 	interactiveBang bool
+	// privateBang marks an interactive terminal typed with a third "!":
+	// the agent can neither see it nor get its transcript.
+	privateBang bool
 
 	// activeTerminal is the embedded interactive terminal session the
 	// terminal dialog is showing. Nil when no session is open.
@@ -1934,7 +1937,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case uiFocusMain:
 	case uiFocusEditor:
 		// Textarea placeholder logic
-		if m.bangMode {
+		if m.bangMode && m.privateBang {
+			m.textarea.Placeholder = "Run in a private terminal the agent can't see"
+		} else if m.bangMode {
 			m.textarea.Placeholder = "Run a shell command"
 		} else if m.isAgentBusy() {
 			m.textarea.Placeholder = m.workingPlaceholder
@@ -3742,16 +3747,17 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				}
 
 				if m.bangMode {
-					interactive := m.interactiveBang
+					interactive, private := m.interactiveBang, m.privateBang
 					m.bangMode = false
 					m.interactiveBang = false
+					m.privateBang = false
 					m.setEditorPrompt(m.permModeCached())
 					m.randomizePlaceholders()
 					m.historyReset()
 					if interactive || value == "" {
 						// "!!command" runs it in the embedded interactive
 						// terminal; a bare "!" opens a shell there.
-						return tea.Batch(m.openInteractiveShell(value))
+						return tea.Batch(m.openInteractiveShell(value, private))
 					}
 					return tea.Batch(m.runShellCommand(value))
 				}
@@ -3850,6 +3856,8 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				// Bang mode: backspace on already-empty prompt exits.
 				if m.bangMode && m.bangWasEmpty && msg.Code == tea.KeyBackspace {
 					m.bangMode = false
+					m.interactiveBang = false
+					m.privateBang = false
 					m.bangWasEmpty = false
 					m.setEditorPrompt(m.permModeCached())
 					break
@@ -3901,9 +3909,13 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					m.textarea.SetCursorColumn(max(0, col-(len(newVal)-len(stripped))))
 					_ = line // cursor line doesn't change; prefix removed
 					m.setEditorPrompt(m.permModeCached())
-				} else if m.bangMode && !m.interactiveBang && strings.HasPrefix(trimmedNew, "!") && !strings.HasPrefix(trimmedCur, "!") {
+				} else if m.bangMode && !m.privateBang && strings.HasPrefix(trimmedNew, "!") && !strings.HasPrefix(trimmedCur, "!") {
 					// A second leading "!" engages the embedded interactive
-					// terminal ("!!command"); strip it like the first.
+					// terminal ("!!command"), and a third makes it private
+					// ("!!!command"); strip it like the first.
+					if m.interactiveBang {
+						m.privateBang = true
+					}
 					m.interactiveBang = true
 					col := m.textarea.Column()
 					stripped := trimmedNew[1:]
@@ -6512,7 +6524,8 @@ func (m *UI) handleQuestionNotification(_ question.Notification) {
 
 // openInteractiveShell starts an interactive terminal the user asked for
 // with the bang prefix. An empty command opens a bare interactive shell.
-func (m *UI) openInteractiveShell(command string) tea.Cmd {
+// A private one is hidden from the agent and keeps no transcript.
+func (m *UI) openInteractiveShell(command string, private bool) tea.Cmd {
 	if m.activeTerminal != nil {
 		return util.ReportError(errTerminalRunning)
 	}
@@ -6525,6 +6538,7 @@ func (m *UI) openInteractiveShell(command string) tea.Cmd {
 			WorkingDir: workingDir,
 			Cols:       cols,
 			Rows:       rows,
+			Private:    private,
 		})
 		if err != nil {
 			return terminalSpawnErrorMsg{Err: err}
@@ -7008,7 +7022,8 @@ func (m *UI) closeTerminalDialog(result dialog.TerminalResult) tea.Cmd {
 	}
 
 	var cmds []tea.Cmd
-	if !active.agentStarted {
+	// A private terminal never reaches the chat the agent reads.
+	if !active.agentStarted && !active.session.Private() {
 		command := cmp.Or(active.userCommand, "interactive shell")
 		cmds = append(cmds, m.persistTerminalResult(command, result))
 	}

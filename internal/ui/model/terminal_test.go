@@ -228,6 +228,35 @@ func TestUserInteractiveShellPersistsOnExit(t *testing.T) {
 	require.Contains(t, ws.persisted.output, "user-shell")
 }
 
+func TestPrivateShellIsNotPersisted(t *testing.T) {
+	needsPOSIXShell(t)
+
+	u, ws := newTerminalTestUI(t)
+	u.session = &session.Session{ID: "user-session"}
+
+	session, err := shell.NewInteractiveSession(shell.InteractiveSessionOptions{
+		Command:    "printf 'secret\\n'",
+		WorkingDir: t.TempDir(),
+		Private:    true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, shell.GetInteractiveSessionManager().Register(session))
+	t.Cleanup(func() { stopInteractiveSession(session) })
+
+	_, cmd := u.Update(terminalSessionMsg{Session: session, UserCommand: "printf 'secret\\n'"})
+	_ = runCmdSync(cmd)
+	select {
+	case <-session.Done():
+	case <-time.After(15 * time.Second):
+		t.Fatal("session did not exit")
+	}
+
+	_, done := u.Update(dialog.TerminalExitMsg{})
+	_ = runCmdSync(done)
+	require.Nil(t, u.activeTerminal)
+	require.Nil(t, ws.persisted, "a private terminal leaves nothing in the chat")
+}
+
 func TestTerminalSpawnErrorReportsInfo(t *testing.T) {
 	u, _ := newTerminalTestUI(t)
 	_, cmd := u.Update(terminalSpawnErrorMsg{Err: errTestSpawn})

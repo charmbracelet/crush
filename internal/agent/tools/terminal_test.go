@@ -286,6 +286,31 @@ func TestTerminalToolStartBusyInAnotherChat(t *testing.T) {
 	require.NotContains(t, resp.Content, "kill")
 }
 
+func TestTerminalPrivateSessionIsInvisible(t *testing.T) {
+	needsPOSIXShell(t)
+
+	resetTerminalManager(t)
+
+	tool, _ := newTerminalToolForTest(t)
+	private, err := shell.NewInteractiveSession(shell.InteractiveSessionOptions{Command: "cat", WorkingDir: t.TempDir(), Private: true})
+	require.NoError(t, err)
+	require.NoError(t, shell.GetInteractiveSessionManager().Register(private))
+
+	for _, action := range []string{"read", "take", "write"} {
+		resp := runTerminalTool(t, tool, TerminalParams{Action: action, SessionID: private.ID(), Text: "x"})
+		require.True(t, resp.IsError, action)
+		require.Contains(t, resp.Content, "not found", action)
+	}
+	resp := runTerminalTool(t, tool, TerminalParams{Action: "read"})
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "no terminal session is running")
+
+	start := runTerminalTool(t, tool, TerminalParams{Action: "start", Command: "sleep 30", Wait: agentDriven()})
+	require.True(t, start.IsError)
+	require.Contains(t, start.Content, "private terminal")
+	require.NotContains(t, start.Content, private.ID(), "the private session's ID is not revealed")
+}
+
 func TestTerminalToolStartBlocked(t *testing.T) {
 	resetTerminalManager(t)
 

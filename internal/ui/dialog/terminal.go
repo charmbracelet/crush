@@ -477,8 +477,11 @@ func (t *TerminalDialog) renderStatus() string {
 	sty := t.com.Styles
 
 	owner := sty.Terminal.Owner.Render("user")
-	if t.agentDriven {
+	switch {
+	case t.agentDriven:
 		owner = sty.Terminal.Owner.Render("agent")
+	case t.session.Private():
+		owner = sty.Terminal.Owner.Render("private")
 	}
 
 	state := sty.Terminal.Running.Render("● running")

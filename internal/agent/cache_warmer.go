@@ -9,15 +9,17 @@ import (
 	"sync"
 	"time"
 
-	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/schema"
 )
 
 const (
-	cacheWarmInterval        = 4 * time.Minute
-	cacheWarmMaxOutputTokens = int64(1)
+	cacheWarmInterval = 4 * time.Minute
+
+	// cacheWarmMaxOutputTokens is the smallest output cap every provider
+	// accepts; the OpenAI Responses API rejects anything below 16.
+	cacheWarmMaxOutputTokens = int64(16)
 
 	// cacheWarmMaxPerRun caps how many warm requests a single tool run may
 	// send, so a hung tool cannot keep paying for warms indefinitely.
@@ -53,7 +55,7 @@ type cacheWarmer struct {
 }
 
 func newCacheWarmer(model Model, messages []fantasy.Message, tools []fantasy.AgentTool, providerOptions fantasy.ProviderOptions) *cacheWarmer {
-	if cacheWarmingDisabled() || !cacheWarmingSupportedProvider(model.ModelCfg.Provider) || len(messages) == 0 {
+	if cacheWarmingDisabled() || len(messages) == 0 {
 		return nil
 	}
 	warmTools := cacheWarmTools(tools)
@@ -63,7 +65,7 @@ func newCacheWarmer(model Model, messages []fantasy.Message, tools []fantasy.Age
 	// manual thinking mode max_tokens must exceed budget_tokens, so the warm
 	// call may produce up to budget+1 output tokens; only warm when the
 	// prefix is large enough for that to pay off. Adaptive/effort-only
-	// setups have no budget rule and keep the 1-token warm.
+	// setups have no budget rule and keep the minimal warm.
 	maxOutputTokens := cacheWarmMaxOutputTokens
 	if budget := thinkingBudget(providerOptions); budget > 0 {
 		maxOutputTokens = budget + 1
@@ -99,18 +101,6 @@ func estimatePromptTokens(messages []fantasy.Message, tools []fantasy.Tool) int6
 func cacheWarmingDisabled() bool {
 	disabled, _ := strconv.ParseBool(os.Getenv("CRUSH_DISABLE_CACHE_WARMING"))
 	return disabled
-}
-
-func cacheWarmingSupportedProvider(provider string) bool {
-	switch provider {
-	case string(catwalk.InferenceProviderAnthropic),
-		string(catwalk.InferenceProviderBedrock),
-		string(catwalk.InferenceProviderBedrockEurope),
-		string(catwalk.InferenceProviderVercel):
-		return true
-	default:
-		return false
-	}
 }
 
 // thinkingBudget returns the Anthropic manual extended-thinking budget set

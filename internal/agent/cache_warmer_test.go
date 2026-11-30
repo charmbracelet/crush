@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
 	"github.com/charmbracelet/crush/internal/config"
@@ -53,22 +52,15 @@ func TestCacheWarmingToolSkipsShortRunningTool(t *testing.T) {
 	require.Zero(t, model.calls.Load())
 }
 
-func TestNewCacheWarmerGuardsUnsupportedProviders(t *testing.T) {
-	model := Model{
-		Model: &fakeCacheWarmModel{},
-		ModelCfg: config.SelectedModel{
-			Provider: "openai",
-		},
-		CatwalkCfg: catwalk.Model{},
-	}
+func TestNewCacheWarmerWarmsEveryProvider(t *testing.T) {
+	model := Model{Model: &fakeCacheWarmModel{}}
 	messages := []fantasy.Message{fantasy.NewUserMessage("hello")}
 
-	require.Nil(t, newCacheWarmer(model, messages, nil, nil))
-
-	for _, provider := range []string{"anthropic", "bedrock", "bedrock-europe", "vercel"} {
+	for _, provider := range []string{"anthropic", "bedrock", "bedrock-europe", "vercel", "openai", "gemini", "openrouter"} {
 		model.ModelCfg.Provider = provider
 		require.NotNil(t, newCacheWarmer(model, messages, nil, nil), provider)
 	}
+	require.Nil(t, newCacheWarmer(model, nil, nil, nil))
 }
 
 func thinkingOpts(budget int64) fantasy.ProviderOptions {
@@ -116,7 +108,7 @@ func TestNewCacheWarmerThinkingAboveThresholdWarmsWithSameBudget(t *testing.T) {
 	require.Len(t, call.Prompt, 1)
 }
 
-func TestNewCacheWarmerAdaptiveUsesOneToken(t *testing.T) {
+func TestNewCacheWarmerAdaptiveUsesMinimalTokens(t *testing.T) {
 	fake := &fakeCacheWarmModel{}
 	model := Model{
 		Model:    fake,

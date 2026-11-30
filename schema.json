@@ -127,6 +127,20 @@
       "additionalProperties": false,
       "type": "object"
     },
+    "DefaultCapabilities": {
+      "properties": {
+        "vision": {
+          "type": "boolean",
+          "description": "Force vision support on discovered models"
+        },
+        "audio": {
+          "type": "boolean",
+          "description": "Force audio support on discovered models"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
     "EffortLevel": {
       "properties": {
         "value": {
@@ -917,6 +931,10 @@
           "type": "boolean",
           "description": "Auto-discover models from /v1/models endpoint. When true with existing models they are merged (yours win)",
           "default": true
+        },
+        "default_capabilities": {
+          "$ref": "#/$defs/DefaultCapabilities",
+          "description": "Capability overrides applied to models discovered from this provider"
         },
         "tool_aliases": {
           "additionalProperties": {

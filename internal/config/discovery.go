@@ -50,14 +50,19 @@ func discoveryJobs(c *Config, known map[string]bool) []discoveryJob {
 		if !wanted {
 			continue
 		}
+		cfg := discover.Config{
+			ID:           cmp.Or(pc.ID, id),
+			BaseURL:      pc.BaseURL,
+			APIKey:       pc.APIKey,
+			ExtraHeaders: pc.ExtraHeaders,
+		}
+		if pc.DefaultCapabilities != nil {
+			cfg.DefaultVision = pc.DefaultCapabilities.Vision
+			cfg.DefaultAudio = pc.DefaultCapabilities.Audio
+		}
 		jobs = append(jobs, discoveryJob{
-			id: id,
-			cfg: discover.Config{
-				ID:           cmp.Or(pc.ID, id),
-				BaseURL:      pc.BaseURL,
-				APIKey:       pc.APIKey,
-				ExtraHeaders: pc.ExtraHeaders,
-			},
+			id:           id,
+			cfg:          cfg,
 			providerType: string(cmp.Or(pc.Type, catwalk.TypeCompletions)),
 		})
 	}

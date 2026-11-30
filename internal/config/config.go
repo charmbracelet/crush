@@ -92,6 +92,14 @@ type SelectedModel struct {
 	ProviderOptions map[string]any `json:"provider_options,omitempty" jsonschema:"description=Additional provider-specific options for the model"`
 }
 
+// DefaultCapabilities overrides the capabilities of models discovered from
+// a provider's /v1/models endpoint. A nil capability leaves the value the
+// endpoint reported (or the one Crush inferred) in place; a non-nil one wins.
+type DefaultCapabilities struct {
+	Vision *bool `json:"vision,omitempty" jsonschema:"description=Force vision support on discovered models, overriding what the endpoint reports"`
+	Audio  *bool `json:"audio,omitempty" jsonschema:"description=Force audio support on discovered models, overriding what the endpoint reports"`
+}
+
 type ProviderConfig struct {
 	// The provider's id.
 	ID string `json:"id,omitempty" jsonschema:"description=Unique identifier for the provider,example=openai"`
@@ -148,6 +156,12 @@ type ProviderConfig struct {
 	// merged in (user-specified models take precedence). When false,
 	// only explicitly listed models are used.
 	AutoDiscoverModels *bool `json:"discover_models,omitempty" jsonschema:"description=Auto-discover models from /v1/models endpoint. When true with existing models they are merged (yours win),default=true"`
+
+	// DefaultCapabilities overrides capabilities on models discovered from
+	// this provider's /v1/models endpoint, for endpoints that omit or
+	// misreport modalities. Models the user listed explicitly are never
+	// touched: discovery skips them entirely.
+	DefaultCapabilities *DefaultCapabilities `json:"default_capabilities,omitempty" jsonschema:"description=Capability overrides applied to models discovered from this provider"`
 
 	// ToolAliases maps a name the model may call to the canonical name of
 	// an existing tool. Aliases are scoped to this provider: a tool alias

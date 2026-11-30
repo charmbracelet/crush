@@ -36,6 +36,38 @@ func TestLoadShellConfig_Provider(t *testing.T) {
 	require.Equal(t, "https://api.openai.com/v1", openai["base_url"])
 }
 
+// TestLoadShellConfig_ProviderDefaultCapabilities verifies that
+// --default-vision/--default-audio land under default_capabilities, and that
+// setting only one leaves the other unset rather than defaulted to false.
+func TestLoadShellConfig_ProviderDefaultCapabilities(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	script := `provider add mygw --api-key key --base-url "http://192.168.1.4:8080/v1" --default-vision true`
+	path := filepath.Join(dir, "crushrc")
+
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+
+	defaults, ok := result["providers"].(map[string]any)["mygw"].(map[string]any)["default_capabilities"].(map[string]any)
+	require.True(t, ok, "default_capabilities should be an object")
+	require.Equal(t, true, defaults["vision"])
+	_, hasAudio := defaults["audio"]
+	require.False(t, hasAudio, "an unset capability must not be written at all")
+
+	// And a "false" override is representable.
+	jsonBytes, err = LoadShellConfig(t.Context(), path, []byte(`provider add mygw --api-key key --base-url "http://192.168.1.4:8080/v1" --default-vision false`))
+	require.NoError(t, err)
+
+	var result2 map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result2))
+	defaults = result2["providers"].(map[string]any)["mygw"].(map[string]any)["default_capabilities"].(map[string]any)
+	require.Equal(t, false, defaults["vision"])
+}
+
 // TestLoadShellConfig_FlagBoolCaseInsensitive verifies that flag booleans
 // accept mixed-case values like TRUE/False.
 func TestLoadShellConfig_FlagBoolCaseInsensitive(t *testing.T) {

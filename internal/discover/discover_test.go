@@ -73,6 +73,105 @@ func TestDiscoverModels_ExistingModelsWin(t *testing.T) {
 	require.Equal(t, "model-b", models[1].Name)
 }
 
+func TestDiscoverModels_PopulatesCapabilitiesAndContextWindow(t *testing.T) {
+	// An entry in the shape the OpenCode gateway publishes: capabilities and
+	// limits under "metadata", with no "vision" flag of its own.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"data": [
+				{
+					"id": "deepseek-v4.1-flash-free",
+					"owned_by": "opencode",
+					"context_window": 200000,
+					"max_output": 32000,
+					"metadata": {
+						"context_window": 200000,
+						"input_modalities": ["text", "image"]
+					},
+					"cost": {"input": 0, "output": 0}
+				},
+				{
+					"id": "big-pickle",
+					"owned_by": "opencode",
+					"context_window": 200000,
+					"metadata": {
+						"input_modalities": ["text"]
+					}
+				},
+				{
+					"id": "mimo-v2.6-flash-free",
+					"owned_by": "opencode",
+					"metadata": {
+						"input_modalities": ["text", "image", "audio", "video"]
+					}
+				},
+				{
+					"id": "plain",
+					"owned_by": "opencode"
+				}
+			]
+		}`))
+	}))
+	defer server.Close()
+
+	cfg := Config{
+		ID:      "test",
+		BaseURL: server.URL + "/v1",
+		APIKey:  "test-key",
+	}
+
+	models, err := DiscoverModels(context.Background(), cfg, &mockResolver{})
+	require.NoError(t, err)
+	require.Len(t, models, 4)
+
+	// Image-capable model: vision inferred, context window read from the
+	// top-level value, and max output/pricing left alone.
+	require.Equal(t, catwalk.Capabilities{Vision: true}, models[0].Capabilities)
+	require.Equal(t, int64(200000), models[0].ContextWindow)
+	require.Equal(t, int64(0), models[0].DefaultMaxTokens)
+	require.Equal(t, catwalk.Pricing{}, models[0].Pricing)
+
+	// Text-only model: no vision, context window still populated.
+	require.Equal(t, catwalk.Capabilities{}, models[1].Capabilities)
+	require.Equal(t, int64(200000), models[1].ContextWindow)
+
+	// Audio modality: audio capability inferred too.
+	require.Equal(t, catwalk.Capabilities{Vision: true, Audio: true}, models[2].Capabilities)
+
+	// Bare entry: nothing inferred at all.
+	require.Equal(t, catwalk.Model{ID: "plain", Name: "plain"}, models[3])
+}
+
+func TestDiscoverModels_DefaultCapabilitiesOverrideEndpoint(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"data": [
+				{"id": "has-image", "metadata": {"input_modalities": ["text", "image"]}},
+				{"id": "no-image", "metadata": {"input_modalities": ["text"]}}
+			]
+		}`))
+	}))
+	defer server.Close()
+
+	vision, audio := false, true
+	cfg := Config{
+		ID:            "test",
+		BaseURL:       server.URL + "/v1",
+		APIKey:        "test-key",
+		DefaultVision: &vision,
+		DefaultAudio:  &audio,
+	}
+
+	models, err := DiscoverModels(context.Background(), cfg, &mockResolver{})
+	require.NoError(t, err)
+	require.Len(t, models, 2)
+
+	require.Equal(t, catwalk.Capabilities{Vision: false, Audio: true}, models[0].Capabilities)
+	require.Equal(t, catwalk.Capabilities{Vision: false, Audio: true}, models[1].Capabilities)
+}
+
 func TestDiscoverModels_HTTPError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)

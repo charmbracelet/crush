@@ -485,6 +485,8 @@ Boolean Keys:
                                  Crush dialog instead of an external
                                  pinentry program; never modifies GPG or
                                  git configuration (default true)
+  cache-warming                  keep the prompt cache warm during long tool
+                                 runs (default false)
   metrics                        send anonymous usage metrics
   auto-summarize                 automatically summarize long conversations
   provider-auto-update           update the provider catalog automatically
@@ -517,6 +519,8 @@ Integer Keys:
                                    passphrase in memory so repeated signing
                                    does not re-prompt; 0 disables it
                                    (default 0)
+  cache-warming-interval int       seconds a tool runs before each cache
+                                   warming request (default 240)
 
 List Keys:
   context-path string             append a project context path

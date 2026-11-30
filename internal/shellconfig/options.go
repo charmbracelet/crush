@@ -40,6 +40,8 @@ import (
 //	option pinentry-cache-timeout 300
 //	option coreutils turtle
 //	option experimental client-server true
+//	option cache-warming true
+//	option cache-warming-interval 240
 //
 // Boolean shortcuts: for boolean fields, omitting the value sets it to true.
 func handleOption(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -228,6 +230,8 @@ var optionSpecs = map[string]optionSpec{
 	"progress":            {jsonKey: "progress", kind: optBool},
 	"pinentry-integrated": {jsonKey: "pinentry_integrated", kind: optBool},
 
+	"cache-warming": {jsonKey: "cache_warming", kind: optBool},
+
 	// Boolean fields exposed positively but stored as their negation.
 	"metrics":              {jsonKey: "disable_metrics", kind: optBool, inverted: true},
 	"auto-summarize":       {jsonKey: "disable_auto_summarize", kind: optBool, inverted: true},
@@ -244,6 +248,7 @@ var optionSpecs = map[string]optionSpec{
 	"request-timeout":        {jsonKey: "request_timeout", kind: optInt},
 	"max-background-jobs":    {jsonKey: "max_background_jobs", kind: optInt},
 	"pinentry-cache-timeout": {jsonKey: "pinentry_cache_timeout", kind: optInt},
+	"cache-warming-interval": {jsonKey: "cache_warming_interval", kind: optInt},
 
 	// List fields. Keys are singular because each call appends one value.
 	"context-path":        {jsonKey: "context_paths", kind: optList},

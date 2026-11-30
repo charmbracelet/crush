@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"os"
-	"strconv"
 	"sync"
 	"time"
 
@@ -15,8 +13,6 @@ import (
 )
 
 const (
-	cacheWarmInterval = 4 * time.Minute
-
 	// cacheWarmMaxOutputTokens is the smallest output cap every provider
 	// accepts; the OpenAI Responses API rejects anything below 16.
 	cacheWarmMaxOutputTokens = int64(16)
@@ -54,8 +50,10 @@ type cacheWarmer struct {
 	lastWarm time.Time
 }
 
-func newCacheWarmer(model Model, messages []fantasy.Message, tools []fantasy.AgentTool, providerOptions fantasy.ProviderOptions) *cacheWarmer {
-	if cacheWarmingDisabled() || len(messages) == 0 {
+// newCacheWarmer returns nil when warmEvery is zero, which means cache
+// warming is off.
+func newCacheWarmer(model Model, messages []fantasy.Message, tools []fantasy.AgentTool, providerOptions fantasy.ProviderOptions, warmEvery time.Duration) *cacheWarmer {
+	if warmEvery <= 0 || len(messages) == 0 {
 		return nil
 	}
 	warmTools := cacheWarmTools(tools)
@@ -80,7 +78,7 @@ func newCacheWarmer(model Model, messages []fantasy.Message, tools []fantasy.Age
 		providerOptions: providerOptions,
 		userAgent:       userAgent,
 		maxOutputTokens: maxOutputTokens,
-		warmEvery:       cacheWarmInterval,
+		warmEvery:       warmEvery,
 		maxPerRun:       cacheWarmMaxPerRun,
 	}
 }
@@ -96,11 +94,6 @@ func estimatePromptTokens(messages []fantasy.Message, tools []fantasy.Tool) int6
 		chars += len(data)
 	}
 	return int64(chars / cacheWarmCharsPerToken)
-}
-
-func cacheWarmingDisabled() bool {
-	disabled, _ := strconv.ParseBool(os.Getenv("CRUSH_DISABLE_CACHE_WARMING"))
-	return disabled
 }
 
 // thinkingBudget returns the Anthropic manual extended-thinking budget set

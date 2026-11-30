@@ -490,6 +490,8 @@ type Options struct {
 	Prompts              PromptPaths          `json:"prompts,omitempty" jsonschema:"description=Files that replace Crush's built-in prompts\\, keyed by prompt name. A replacement is used verbatim\\, so anything the built-in template injected (skills\\, context files\\, LSP status) is lost unless the replacement asks for it too."`
 	Experimental         *ExperimentalOptions `json:"experimental,omitempty" jsonschema:"description=Experimental features. They are unfinished and may change or be removed in any release."`
 	Coreutils            CoreutilsMode        `json:"coreutils,omitempty" jsonschema:"description=How core utilities run in Crush shells.,enum=turtle,enum=system,enum=auto,enum=off,default=auto"`
+	CacheWarming         bool                 `json:"cache_warming,omitempty" jsonschema:"description=Keep the provider prompt cache warm while a tool runs for a long time by sending small background requests,default=false"`
+	CacheWarmingInterval *int                 `json:"cache_warming_interval,omitempty" jsonschema:"description=Seconds a tool must run before each cache warming request. Keep it below the provider's cache lifetime.,default=240,example=240,example=3000"`
 }
 
 // CoreutilsMode is the shell package's coreutils mode, aliased so configs
@@ -587,6 +589,22 @@ func (o *Options) GetPinentryCacheTimeout() time.Duration {
 		return 0
 	}
 	return time.Duration(*o.PinentryCacheTimeout) * time.Second
+}
+
+// DefaultCacheWarmingInterval stays under Anthropic's five-minute prompt
+// cache lifetime.
+const DefaultCacheWarmingInterval = 4 * time.Minute
+
+// GetCacheWarmingInterval returns how long a tool runs before each cache
+// warming request, or zero when cache warming is off.
+func (o *Options) GetCacheWarmingInterval() time.Duration {
+	if o == nil || !o.CacheWarming {
+		return 0
+	}
+	if o.CacheWarmingInterval == nil || *o.CacheWarmingInterval <= 0 {
+		return DefaultCacheWarmingInterval
+	}
+	return time.Duration(*o.CacheWarmingInterval) * time.Second
 }
 
 type MCPs map[string]MCPConfig

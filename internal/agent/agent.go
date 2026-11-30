@@ -244,8 +244,9 @@ type sessionAgent struct {
 	sessions   session.Service
 	messages   message.Service
 	// cfg backs channel reply routing (config lookup + MCP tool
-	// invocation). Nil in tests and subagents that never see channel
-	// turns; sendChannelReply treats nil as "routing disabled".
+	// invocation) and cache warming settings. Nil in tests and subagents
+	// that never see channel turns; sendChannelReply treats nil as
+	// "routing disabled".
 	cfg                  *config.ConfigStore
 	disableAutoSummarize bool
 	// prompts is every prompt's text as read at startup; summarize and
@@ -925,6 +926,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	largeModel := call.Model
 	systemPrompt := a.systemPrompt.Get()
 	promptPrefix := largeModel.SystemPromptPrefix
+	var cacheWarmEvery time.Duration
+	if a.cfg != nil {
+		cacheWarmEvery = a.cfg.Config().Options.GetCacheWarmingInterval()
+	}
 	var instructions strings.Builder
 
 	for _, server := range mcp.GetStates() {
@@ -1094,7 +1099,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			}
 			prepared.Tools = wrapToolsWithCacheWarmer(
 				prepared.Tools,
-				newCacheWarmer(largeModel, prepared.Messages, prepared.Tools, call.ProviderOptions),
+				newCacheWarmer(largeModel, prepared.Messages, prepared.Tools, call.ProviderOptions, cacheWarmEvery),
 			)
 
 			sessionLock.Lock()

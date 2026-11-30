@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -225,22 +224,7 @@ func searchWithRipgrepBinary(ctx context.Context, rg, pattern, path, include str
 	if rg == "" {
 		return nil, false, fmt.Errorf("ripgrep not found in $PATH")
 	}
-	cmd := rgSearchCmd(ctx, rg, pattern, path, include)
-
-	// Only add ignore files if they exist
-	for _, ignoreFile := range []string{".gitignore", ".crushignore"} {
-		ignorePath := filepath.Join(path, ignoreFile)
-		if _, err := os.Stat(ignorePath); err == nil {
-			cmd.Args = append(cmd.Args, "--ignore-file", ignorePath)
-		}
-	}
-
-	// A single file never contributes more than limit matches to the
-	// result, so cap the matching lines per file. The extra line keeps
-	// the truncated flag accurate when one file has more than limit.
-	if limit > 0 {
-		cmd.Args = append(cmd.Args, "--max-count", strconv.Itoa(limit+1))
-	}
+	cmd := rgSearchCmd(ctx, rg, pattern, path, include, limit, rgIgnoreFiles(path))
 
 	// Stream ripgrep's output instead of buffering it: a broad pattern
 	// over a large tree can produce hundreds of MB of JSON, of which we

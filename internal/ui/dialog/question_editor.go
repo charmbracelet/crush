@@ -211,6 +211,8 @@ func (e *questionEditor) savedNoteHeight(noteKey string, width int) int {
 // fillInCursor returns the hardware cursor position for the fill-in
 // textarea when it's focused. areaMinX is the left edge of the
 // content area; prefixWidth is the visual width of the "> " prompt.
+// The row also starts with the selection gutter, so the cursor clears
+// both it and the prompt.
 func (e *questionEditor) fillInCursor(screenRow, areaMinX, prefixWidth int) *tea.Cursor {
 	if !e.fillIn.Focused() {
 		return nil
@@ -219,7 +221,7 @@ func (e *questionEditor) fillInCursor(screenRow, areaMinX, prefixWidth int) *tea
 	if tc == nil {
 		return nil
 	}
-	tc.X += areaMinX + 1 + prefixWidth
+	tc.X += areaMinX + len(questionGutter) + prefixWidth
 	tc.Y += screenRow
 	return tc
 }
@@ -234,7 +236,7 @@ func (e *questionEditor) noteCursor(screenRow, areaMinX, prefixWidth int) *tea.C
 	if tc == nil {
 		return nil
 	}
-	tc.X += areaMinX + 1 + prefixWidth
+	tc.X += areaMinX + len(questionGutter) + prefixWidth
 	tc.Y += screenRow
 	return tc
 }

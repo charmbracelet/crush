@@ -4181,12 +4181,12 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		return m.dialog.Draw(scr, scr.Bounds())
 	}
 
-	if m.state == uiOnboarding {
+	if (m.isHome() || m.homeDock != nil) && m.activeInline == nil {
 		if m.focus == uiFocusEditor && m.textarea.Focused() {
 			cur := m.textarea.Cursor()
 			offset, _ := firstScreenMetrics(m.layout.editor.Dx())
-			cur.X += m.layout.editor.Min.X + offset + 1 // border
-			cur.Y += m.layout.editor.Min.Y + 1          // top border
+			cur.X += m.layout.editor.Min.X + offset
+			cur.Y += m.layout.editor.Min.Y + 1 // padding row above the prompt
 			return cur
 		}
 		return nil

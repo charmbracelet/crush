@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/workspace"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
@@ -207,6 +208,29 @@ func TestReduceMotionFreezesClockAndDock(t *testing.T) {
 
 	ui.setState(uiChat, uiFocusEditor)
 	require.Nil(t, ui.homeDock, "reduced motion cuts instead of stepping")
+}
+
+func TestHomeCursorUsesTheCenteredColumn(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range []uiState{uiOnboarding, uiLanding} {
+		ui := newHomeEditorUI()
+		ui.state = state
+		ui.width, ui.height = 80, 24
+		ui.textarea.Focus()
+		ui.textarea.SetVirtualCursor(false)
+		ui.textarea.SetValue("abcdef")
+		ui.textarea.CursorEnd()
+		ui.layout = ui.generateLayout(80, 24)
+
+		scr := uv.NewScreenBuffer(80, 24)
+		cur := ui.Draw(scr, scr.Bounds())
+		require.NotNil(t, cur)
+
+		offset, _ := firstScreenMetrics(ui.layout.editor.Dx())
+		want := ui.layout.editor.Min.X + offset + ui.textarea.Cursor().X
+		require.Equal(t, want, cur.X, "cursor must follow the centered prompt column in %v", state)
+	}
 }
 
 func TestConnectingClearsWhenTheAgentReportsReady(t *testing.T) {

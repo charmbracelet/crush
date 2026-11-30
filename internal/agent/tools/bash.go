@@ -114,8 +114,8 @@ var defaultBlockedCommands = []string{
 	"su",
 	"sudo",
 
-	// Indirect execution: these run a command name the static check can't
-	// see, so whatever they wrap would never be flagged on its own.
+	// Indirect execution. eval and xargs run commands the check can't see;
+	// env and nohup are looked through, so these only catch them bare.
 	"env",
 	"eval",
 	"nohup",
@@ -237,6 +237,7 @@ func bashDescription(attribution *config.Attribution, modelID string, blocked []
 func blockFuncs(blocked []string) []shell.BlockFunc {
 	return []shell.BlockFunc{
 		shell.CommandsBlocker(blocked),
+		shell.OpaqueWrapperBlocker(),
 
 		// System package managers
 		shell.ArgumentsBlocker("apk", []string{"add"}, nil),
@@ -283,21 +284,20 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 			// Determine working directory
 			execWorkingDir := cmp.Or(params.WorkingDir, workingDir)
 
-			safeReadOnly := isSafeReadOnly(params.Command, userSafe)
+			// Check whether the command is dangerous so we can surface a
+			// warning in the permission dialog. A safe command the block
+			// list would refuse at runtime must not skip the prompt.
+			check := shell.CheckCommand(params.Command, blockFuncs(blocked))
+			safeReadOnly := !check.Matched && isSafeReadOnly(params.Command, userSafe)
 
 			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {
 				return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for executing shell command")
 			}
-			// Check whether the command is dangerous so we can surface a
-			// warning in the permission dialog.
-			var check shell.CommandCheck
 			mode := permissions.PermissionMode()
 			if !safeReadOnly {
-				check = shell.CheckCommand(params.Command, blockFuncs(blocked))
-
 				if check.Matched && mode.RefusesDangerous() {
-					return fantasy.NewTextErrorResponse(yoloBlockedMessage(check.Reason)), nil
+					return fantasy.NewTextErrorResponse(yoloBlockedMessage(check, blocked)), nil
 				}
 
 				// Path is only the working directory here, so key the
@@ -338,10 +338,13 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 				}
 			}
 
-			// A named match reaching here was approved at a prompt; keep the block list for everything else.
+			// A match reaching here was approved at a prompt. Waive exactly
+			// what the prompt showed and keep the block list for
+			// everything else, so approving one command cannot carry
+			// another on the line past it.
 			var blocksToUse []shell.BlockFunc
-			if !check.Matched && mode != permission.PermissionModeSysadmin {
-				blocksToUse = blockFuncs(blocked)
+			if mode != permission.PermissionModeSysadmin {
+				blocksToUse = shell.Approve(blockFuncs(blocked), check)
 			}
 			scope, err := jobs.Scope(ctx)
 			if err != nil {
@@ -354,8 +357,29 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 }
 
 // yoloBlockedMessage names the way out so the model doesn't retry variations.
-func yoloBlockedMessage(command string) string {
-	return fmt.Sprintf("blocked: %s is a dangerous command, and yolo mode blocks dangerous commands without asking. Tell the user: they can switch to normal mode to be asked about it, use sysadmin mode to allow it, or mark it safe with `permissions safe`.", command)
+// `permissions unblock` only lifts the flat command list, so it is offered
+// only for commands on it; the argument rules have no switch of their own.
+func yoloBlockedMessage(check shell.CommandCheck, blocked []string) string {
+	var fix string
+	unblockable := slices.DeleteFunc(slices.Clone(check.Names), func(name string) bool {
+		return !slices.Contains(blocked, name)
+	})
+	if len(unblockable) > 0 {
+		fix += ", or drop it from the block list with `permissions unblock " + strings.Join(unblockable, " ") + "`"
+	}
+	// A wrapper named by path is opaque only because it may be any file,
+	// so the way out is its bare name; anything else needs the wrapper gone.
+	// The bare name only helps when no command on the line is refused by
+	// name: `nice curl x` is still refused for curl.
+	byPath := len(check.Names) == 0 && slices.ContainsFunc(check.Wrappers, shell.OpaqueOnlyByPath)
+	hides := slices.ContainsFunc(check.Wrappers, func(argv []string) bool { return !shell.OpaqueOnlyByPath(argv) })
+	if byPath {
+		fix += ", or call the wrapper by its bare name instead of a path"
+	}
+	if hides || (check.Hidden && len(check.Wrappers) == 0) {
+		fix += ", or run the command without the wrapper"
+	}
+	return fmt.Sprintf("blocked: %s, and yolo mode blocks dangerous commands without asking. Tell the user: they can switch to normal mode to be asked about it or use sysadmin mode to allow it%s.", check.Blocked(), fix)
 }
 
 func executeBashCommand(ctx context.Context, params BashParams, execWorkingDir, spillDir string, blockFuncsToUse []shell.BlockFunc, maxBackgroundJobs int, coreutils shell.CoreutilsMode, jobs BackgroundJobs, scope shell.JobScope, progress *progressReporter) (fantasy.ToolResponse, error) {

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	_ "embed"
 	"errors"
@@ -484,9 +485,11 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 			o.PermissionMode = permission.PermissionModeSysadmin
 		case yoloCount == 1:
 			o.PermissionMode = permission.PermissionModeYolo
+		default:
+			o.PermissionMode = cfg.Options.DefaultPermissionMode()
 		}
 	})
-	if yoloCount > 1 {
+	if store.Overrides().PermissionMode == permission.PermissionModeSysadmin {
 		fmt.Fprintln(os.Stderr, sysadminModeWarning)
 	}
 
@@ -623,7 +626,9 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 		return nil, nil, nil, err
 	}
 
-	wsPermMode := proto.WorkspacePermissionModeNormal
+	// Without -y the mode is left unset, so the server starts the project in
+	// the default mode its configuration names.
+	var wsPermMode proto.WorkspacePermissionMode
 	if yoloCount > 1 {
 		wsPermMode = proto.WorkspacePermissionModeSysadmin
 	} else if yoloCount == 1 {
@@ -688,13 +693,14 @@ func sayGoodbye(c *client.Client, workspaceID string) {
 // warnPermissionMode tells the user which permission mode the project runs
 // in on the server. A project the server already has open keeps its mode,
 // whatever -y or -yy asked for, and an earlier client may have left it more
-// permissive than this one asked for.
+// permissive than this one asked for. An empty requested mode asks for the
+// configured default, so only the sysadmin warning applies to it.
 func warnPermissionMode(w io.Writer, requested, actual proto.WorkspacePermissionMode) {
 	if actual == "" {
 		// The server predates reporting the mode.
-		actual = requested
+		actual = cmp.Or(requested, proto.WorkspacePermissionModeNormal)
 	}
-	if actual != requested {
+	if requested != "" && actual != requested {
 		fmt.Fprintf(w, "Warning: this project is already open on the server in %s mode, and it stays in that mode.\n", actual)
 	}
 	if actual == proto.WorkspacePermissionModeSysadmin {

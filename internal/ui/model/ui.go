@@ -925,10 +925,15 @@ func (m *UI) loadCustomCommands() tea.Cmd {
 // scaledWheelLines converts a coalesced wheel delta into whole scroll lines
 // using the configured scroll speed multiplier. Fractional results below one
 // line are accumulated so sub-1 speeds still scroll over successive events.
+// A change of scroll direction drops the leftover fraction, matching the
+// wheel filter restarting its count on a direction flip.
 func (m *UI) scaledWheelLines(delta float64) int {
 	speed := config.DefaultScrollSpeed
 	if cfg := m.com.Config(); cfg != nil && cfg.Options != nil {
 		speed = cfg.Options.TUI.ScrollSpeedValue()
+	}
+	if m.wheelRemainder != 0 && (delta > 0) != (m.wheelRemainder > 0) {
+		m.wheelRemainder = 0
 	}
 	scaled := delta*speed + m.wheelRemainder
 	lines := int(scaled)

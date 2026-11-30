@@ -116,6 +116,17 @@ func TestScaledWheelLines(t *testing.T) {
 			speed:  speed(0.5),
 			events: []event{{delta: 1, lines: 0}, {delta: 1, lines: 1}, {delta: 1, lines: 0}, {delta: 1, lines: 1}},
 		},
+		{
+			name:  "direction change resets accumulated remainder",
+			speed: speed(0.5),
+			events: []event{
+				{delta: 1, lines: 0},  // remainder: +0.5
+				{delta: -1, lines: 0}, // remainder discarded, new: -0.5
+				{delta: -1, lines: -1},
+				{delta: -1, lines: 0},
+				{delta: 1, lines: 0}, // remainder discarded again
+			},
+		},
 	}
 
 	for _, tt := range tests {

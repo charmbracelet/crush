@@ -596,6 +596,12 @@ type Styles struct {
 			InfoFocused lipgloss.Style
 		}
 
+		// ValueOn and ValueWarn style the on/off values a command row
+		// shows in its info column. Warn is reserved for the permissive
+		// modes, so "on" there reads as a warning rather than a fact.
+		ValueOn   lipgloss.Style
+		ValueWarn lipgloss.Style
+
 		Models struct {
 			ConfiguredText lipgloss.Style // "Configured" badge shown on the ModelGroup header
 

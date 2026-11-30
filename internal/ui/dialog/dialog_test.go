@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"charm.land/bubbles/v2/key"
+	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/stretchr/testify/require"
 )
 
@@ -12,7 +13,7 @@ import (
 func TestPickerEscLabels(t *testing.T) {
 	t.Parallel()
 	com := newPickerTestCommon()
-	commandsDialog, err := NewCommands(com, "", false, false, false, false, nil, nil)
+	commandsDialog, err := NewCommands(com, "", permission.PermissionModeNormal, false, false, false, false, nil, nil)
 	require.NoError(t, err)
 	fp, _ := NewFilePicker(com)
 
@@ -29,7 +30,7 @@ func TestPickerEscLabels(t *testing.T) {
 func TestPickerHelpPutsEscNearTheFront(t *testing.T) {
 	t.Parallel()
 	com := newPickerTestCommon()
-	commandsDialog, err := NewCommands(com, "", false, false, false, false, nil, nil)
+	commandsDialog, err := NewCommands(com, "", permission.PermissionModeNormal, false, false, false, false, nil, nil)
 	require.NoError(t, err)
 	fp, _ := NewFilePicker(com)
 

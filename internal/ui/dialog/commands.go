@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -31,6 +32,11 @@ func (c CommandType) String() string { return []string{"System", "User", "MCP"}[
 
 const (
 	sidebarCompactModeBreakpoint = 120
+
+	// commandsDialogMaxHeight lets the grouped palette show several
+	// sections at once instead of scrolling past one or two. It still
+	// clamps to the terminal, like every other dialog.
+	commandsDialogMaxHeight = 30
 )
 
 const (
@@ -63,7 +69,10 @@ type Commands struct {
 	// transparent is whether the background color is off on screen,
 	// which a host theme can make differ from the config.
 	transparent bool
-	selected    CommandType
+	// permMode is the live permission mode, so the permissive modes can
+	// show their current state instead of a verb guessing at it.
+	permMode permission.PermissionMode
+	selected CommandType
 
 	spinner spinner.Model
 	loading bool
@@ -84,12 +93,14 @@ type Commands struct {
 var _ Dialog = (*Commands)(nil)
 
 // NewCommands creates a new commands dialog. transparent is whether the
-// background color is currently off on screen.
-func NewCommands(com *common.Common, sessionID string, hasSession, hasTodos, hasQueue, transparent bool, customCommands []commands.CustomCommand, mcpPrompts []commands.MCPPrompt) (*Commands, error) {
+// background color is currently off on screen; permMode is the live
+// permission mode.
+func NewCommands(com *common.Common, sessionID string, permMode permission.PermissionMode, hasSession, hasTodos, hasQueue, transparent bool, customCommands []commands.CustomCommand, mcpPrompts []commands.MCPPrompt) (*Commands, error) {
 	c := &Commands{
 		com:            com,
 		selected:       SystemCommands,
 		sessionID:      sessionID,
+		permMode:       permMode,
 		hasSession:     hasSession,
 		hasTodos:       hasTodos,
 		hasQueue:       hasQueue,
@@ -184,6 +195,7 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
 			} else {
 				c.list.SelectPrev()
 			}
+			c.skipToCommand(-1)
 			c.list.ScrollToSelected()
 		case key.Matches(msg, c.keyMap.Next):
 			c.list.Focus()
@@ -192,6 +204,7 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
 			} else {
 				c.list.SelectNext()
 			}
+			c.skipToCommand(1)
 			c.list.ScrollToSelected()
 		case key.Matches(msg, c.keyMap.Select):
 			if selectedItem := c.list.SelectedItem(); selectedItem != nil {
@@ -221,6 +234,7 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
 				c.list.SetFilter(value)
 				c.list.ScrollToTop()
 				c.list.SetSelected(0)
+				c.skipToCommand(1)
 			}
 			return ActionCmd{cmd}
 		}
@@ -245,6 +259,33 @@ func (c *Commands) InitialCmd() tea.Cmd {
 // Cursor returns the cursor position relative to the dialog.
 func (c *Commands) Cursor() *tea.Cursor {
 	return InputCursor(c.com.Styles, c.input.Cursor())
+}
+
+// skipToCommand moves the selection off group labels and spacers, which
+// are rows the user cannot act on. dir is +1 forward, -1 backward; the
+// walk is bounded by the list length so a list with no commands cannot
+// spin.
+func (c *Commands) skipToCommand(dir int) {
+	for range c.list.Len() {
+		if _, ok := c.list.SelectedItem().(*CommandItem); ok {
+			return
+		}
+		if dir > 0 && c.list.SelectNext() {
+			continue
+		}
+		if dir < 0 && c.list.SelectPrev() {
+			continue
+		}
+		// Dead end in this direction: turn around before giving up, so
+		// navigation never rests on a label or the trailing spacer.
+		if dir > 0 && c.list.SelectPrev() {
+			continue
+		}
+		if dir < 0 && c.list.SelectNext() {
+			continue
+		}
+		return
+	}
 }
 
 // commandsRadioView generates the command type selector radio buttons.
@@ -283,7 +324,7 @@ func (c *Commands) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		c.rebuildCommandItems()
 	}
 
-	f := newPickerFrame(t, area, defaultDialogMaxWidth, defaultDialogHeight, &c.input, &c.help, c)
+	f := newPickerFrame(t, area, defaultDialogMaxWidth, commandsDialogMaxHeight, &c.input, &c.help, c)
 	f.Title = "Commands"
 	f.TitleInfo = commandsRadioView(t, c.selected, len(c.customCommands) > 0, len(c.mcpPrompts) > 0)
 	if c.loading {
@@ -378,9 +419,7 @@ func (c *Commands) setCommandItems(commandType CommandType) {
 	commandItems := []list.FilterableItem{}
 	switch c.selected {
 	case SystemCommands:
-		for _, cmd := range c.defaultCommands() {
-			commandItems = append(commandItems, cmd)
-		}
+		commandItems = flattenCommandGroups(c.systemCommandGroups())
 	case UserCommands:
 		for _, cmd := range c.customCommands {
 			var action Action
@@ -416,6 +455,7 @@ func (c *Commands) setCommandItems(commandType CommandType) {
 	c.list.SetFilter("")
 	c.list.ScrollToTop()
 	c.list.SetSelected(0)
+	c.skipToCommand(1)
 	c.input.SetValue("")
 }
 
@@ -444,59 +484,62 @@ func (c *Commands) rebuildCommandItems() {
 	}
 }
 
-// defaultCommands returns the list of default system commands.
-func (c *Commands) defaultCommands() []*CommandItem {
-	commands := []*CommandItem{
-		NewCommandItem(c.com.Styles, "new_session", "New Session", "ctrl+n", ActionNewSession{}).WithAliases("clear"),
-		NewCommandItem(c.com.Styles, "switch_session", "Sessions", "ctrl+s", ActionOpenDialog{SessionsID}),
-		NewCommandItem(c.com.Styles, "switch_model", "Switch Model", "ctrl+l", ActionOpenDialog{ModelsID}),
-		NewCommandItem(c.com.Styles, "worktrees", "Worktrees", "", ActionOpenDialog{WorktreesID}).WithAliases("worktree"),
+// systemCommandGroups returns the system commands as labeled groups, so
+// the palette reads as an instrument panel: session actions, view chrome,
+// agent behavior, project actions. Every toggle carries its current state
+// (on/off) instead of a verb guessing at it; rows that open another
+// dialog carry a "›".
+func (c *Commands) systemCommandGroups() []commandGroup {
+	t := c.com.Styles
+	cfg := c.com.Config()
+
+	group := func(title string) commandGroup {
+		return commandGroup{title: title, t: t}
 	}
 
-	// Only show the compact command if there's an active session. Opening the
-	// commands palette and typing /compact selects this item.
+	session := group(commandGroupSession)
+	session.add(NewCommandItem(t, "new_session", "New session", "ctrl+n", ActionNewSession{}).WithAliases("clear"))
+	session.add(NewCommandItem(t, "switch_session", "Sessions", "ctrl+s", ActionOpenDialog{SessionsID}))
+	// Only show the compact command if there's an active session. Opening
+	// the commands palette and typing /compact selects this item.
 	if c.hasSession {
-		commands = append(commands, NewCommandItem(
-			c.com.Styles, "summarize", "Compact Session", "", ActionSummarize{SessionID: c.sessionID},
+		session.add(NewCommandItem(
+			t, "summarize", "Compact session", "", ActionSummarize{SessionID: c.sessionID},
 		).WithAliases("compact", "summarize"))
 	}
+	session.add(NewCommandItem(t, "quit", "Quit", "ctrl+c", tea.QuitMsg{}).WithAliases("exit"))
 
-	// Add reasoning toggle for models that support it
-	cfg := c.com.Config()
-	if agentCfg, ok := cfg.Agents[config.AgentCoder]; ok {
-		providerCfg := cfg.GetProviderForModel(agentCfg.Model)
-		model := cfg.GetModelByType(agentCfg.Model)
-		if providerCfg != nil && model != nil && model.CanReason() {
-			selectedModel := cfg.Models[agentCfg.Model]
-			effortLevels := model.ReasoningEffortLevels()
-
-			// Anthropic models: thinking toggle
-			if len(effortLevels) == 0 {
-				status := "Enable"
-				if selectedModel.Think {
-					status = "Disable"
-				}
-				commands = append(commands, NewCommandItem(c.com.Styles, "toggle_thinking", status+" Thinking Mode", "", ActionToggleThinking{}))
-			}
-
-			// OpenAI models: reasoning effort dialog
-			if len(effortLevels) > 0 {
-				commands = append(commands, NewCommandItem(c.com.Styles, "select_reasoning_effort", "Select Reasoning Effort", "", ActionOpenDialog{
-					DialogID: ReasoningID,
-				}))
-			}
-		}
-	}
-	// Only show toggle compact mode command if window width is larger than compact breakpoint (120)
+	view := group(commandGroupView)
+	view.add(NewCommandItem(t, "toggle_help", "Help", "ctrl+g", ActionToggleHelp{}))
+	// Only show the compact command if window width is larger than compact breakpoint (120)
 	if c.windowWidth >= sidebarCompactModeBreakpoint && c.hasSession {
-		commands = append(commands, NewCommandItem(c.com.Styles, "toggle_sidebar", "Toggle Sidebar", "ctrl+b", ActionToggleCompactMode{}))
+		view.add(NewCommandItem(t, "toggle_sidebar", "Sidebar", "ctrl+b", ActionToggleCompactMode{}))
 	}
+	view.add(NewCommandItem(t, "switch_theme", "Themes", "", ActionOpenDialog{ThemeID}).WithDrill())
+	view.add(NewCommandItem(t, "select_notifications", "Notifications", "", ActionOpenDialog{DialogID: NotificationsID}).WithDrill())
+	// The background color toggle follows what is on screen, which the
+	// command flips: the value column states the current one.
+	if c.transparent {
+		view.add(NewCommandItem(t, "toggle_transparent", "Background color", "", ActionToggleTransparentBackground{}).WithValue("off", false))
+	} else {
+		view.add(NewCommandItem(t, "toggle_transparent", "Background color", "", ActionToggleTransparentBackground{}).WithValue("on", false))
+	}
+	// Mouse support is on unless the config turned it off.
+	mouseOn := cfg == nil || cfg.Options == nil || cfg.Options.TUI.Mouse == nil || *cfg.Options.TUI.Mouse
+	mouseValue := "off"
+	if mouseOn {
+		mouseValue = "on"
+	}
+	view.add(NewCommandItem(t, "toggle_mouse", "Mouse", "", ActionToggleMouseSupport{}).WithValue(mouseValue, false))
+
+	agent := group(commandGroupAgent)
+	agent.add(NewCommandItem(t, "switch_model", "Switch model", "ctrl+l", ActionOpenDialog{ModelsID}))
 	if c.hasSession {
 		cfgPrime := c.com.Config()
 		agentCfg := cfgPrime.Agents[config.AgentCoder]
 		model := cfgPrime.GetModelByType(agentCfg.Model)
 		if model != nil && model.Capabilities.Vision {
-			commands = append(commands, NewCommandItem(c.com.Styles, "file_picker", "Open File Picker", "ctrl+f", ActionOpenDialog{
+			agent.add(NewCommandItem(t, "file_picker", "File picker", "ctrl+f", ActionOpenDialog{
 				DialogID: FilePickerID,
 			}))
 		}
@@ -508,84 +551,84 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	// because os.Getenv does IO is breaks the TEA paradigm and is generally an
 	// antipattern.
 	if os.Getenv("EDITOR") != "" {
-		commands = append(commands, NewCommandItem(c.com.Styles, "open_external_editor", "Open External Editor", "ctrl+o", ActionExternalEditor{}))
+		agent.add(NewCommandItem(t, "open_external_editor", "External editor", "ctrl+o", ActionExternalEditor{}))
 	}
 
-	// Add Docker MCP command if available and not already enabled.
-	if !cfg.IsDockerMCPEnabled() && c.dockerMCPAvailable != nil && *c.dockerMCPAvailable {
-		commands = append(commands, NewCommandItem(c.com.Styles, "enable_docker_mcp", "Enable Docker MCP Catalog", "", ActionEnableDockerMCP{}))
+	// Reasoning controls depend on the selected model's capabilities.
+	if c.hasSession {
+		agentCfg := cfg.Agents[config.AgentCoder]
+		providerCfg := cfg.GetProviderForModel(agentCfg.Model)
+		model := cfg.GetModelByType(agentCfg.Model)
+		if providerCfg != nil && model != nil && model.CanReason() {
+			selectedModel := cfg.Models[agentCfg.Model]
+			effortLevels := model.ReasoningEffortLevels()
+
+			// Anthropic models: thinking toggle, stated as its current value.
+			if len(effortLevels) == 0 {
+				thinkValue := "off"
+				if selectedModel.Think {
+					thinkValue = "on"
+				}
+				agent.add(NewCommandItem(t, "toggle_thinking", "Thinking mode", "", ActionToggleThinking{}).WithValue(thinkValue, false))
+			}
+
+			// OpenAI models: reasoning effort dialog.
+			if len(effortLevels) > 0 {
+				agent.add(NewCommandItem(t, "select_reasoning_effort", "Reasoning effort", "", ActionOpenDialog{
+					DialogID: ReasoningID,
+				}).WithDrill())
+			}
+		}
 	}
 
-	// Add disable Docker MCP command if it's currently enabled
-	if cfg.IsDockerMCPEnabled() {
-		commands = append(commands, NewCommandItem(c.com.Styles, "disable_docker_mcp", "Disable Docker MCP Catalog", "", ActionDisableDockerMCP{}))
+	// The permissive modes lead with their state: "on" reads in the
+	// warning color, and the home screen carries the matching marker.
+	yoloValue, sysadminValue := "off", "off"
+	if c.permMode == permission.PermissionModeYolo {
+		yoloValue = "on"
 	}
-
-	// Toggle MCP servers for this repository when any are configured.
-	if len(cfg.MCP) > 0 {
-		commands = append(commands, NewCommandItem(c.com.Styles, "toggle_mcps", "Toggle MCPs", "", ActionOpenDialog{
-			DialogID: MCPTogglesID,
-		}))
+	if c.permMode == permission.PermissionModeSysadmin {
+		sysadminValue = "on"
 	}
-
-	// Toggle skills for this repository when any are configured.
-	if len(cfg.Options.SkillsPaths) > 0 {
-		commands = append(commands, NewCommandItem(c.com.Styles, "toggle_skills", "Toggle Skills", "", ActionOpenDialog{
-			DialogID: SkillsTogglesID,
-		}))
-	}
+	agent.add(NewCommandItem(t, "toggle_yolo", "Yolo mode", "", ActionToggleYoloMode{}).WithValue(yoloValue, yoloValue == "on"))
+	agent.add(NewCommandItem(t, "toggle_sysadmin", "Sysadmin mode", "", ActionToggleSysadminMode{}).WithValue(sysadminValue, sysadminValue == "on"))
 
 	if c.hasTodos || c.hasQueue {
 		var label string
 		switch {
 		case c.hasTodos && c.hasQueue:
-			label = "Toggle To-Dos/Queue"
+			label = "To-dos/queue"
 		case c.hasQueue:
-			label = "Toggle Queue"
+			label = "Queue"
 		default:
-			label = "Toggle To-Dos"
+			label = "To-dos"
 		}
-		commands = append(commands, NewCommandItem(c.com.Styles, "toggle_pills", label, "ctrl+t", ActionTogglePills{}))
+		agent.add(NewCommandItem(t, "toggle_pills", label, "ctrl+t", ActionTogglePills{}))
 	}
 
-	// Add a command for selecting notification style via picker dialog.
-	notificationLabel := "Notification Style"
-	commands = append(commands, NewCommandItem(c.com.Styles, "select_notifications", notificationLabel, "", ActionOpenDialog{DialogID: NotificationsID}))
-
-	commands = append(
-		commands,
-		NewCommandItem(c.com.Styles, "toggle_yolo", "Toggle Yolo Mode", "ctrl+y", ActionToggleYoloMode{}),
-		NewCommandItem(c.com.Styles, "toggle_sysadmin", "Toggle Sysadmin Mode", "", ActionToggleSysadminMode{}),
-		NewCommandItem(c.com.Styles, "toggle_help", "Toggle Help", "ctrl+g", ActionToggleHelp{}),
-		NewCommandItem(c.com.Styles, "init", "Initialize Project", "", ActionInitializeProject{}),
-	)
-
-	// Add transparent background toggle. The label follows what is on
-	// screen, which the toggle flips.
-	transparentLabel := "Disable Background Color"
-	if c.transparent {
-		transparentLabel = "Enable Background Color"
+	project := group(commandGroupProject)
+	project.add(NewCommandItem(t, "init", "Initialize project", "", ActionInitializeProject{}))
+	project.add(NewCommandItem(t, "worktrees", "Worktrees", "", ActionOpenDialog{WorktreesID}).WithAliases("worktree").WithDrill())
+	if len(cfg.MCP) > 0 {
+		project.add(NewCommandItem(t, "toggle_mcps", "MCPs", "", ActionOpenDialog{
+			DialogID: MCPTogglesID,
+		}).WithDrill())
 	}
-	commands = append(commands, NewCommandItem(c.com.Styles, "toggle_transparent", transparentLabel, "", ActionToggleTransparentBackground{}))
-
-	commands = append(commands, NewCommandItem(c.com.Styles, "switch_theme", "Themes", "", ActionOpenDialog{ThemeID}))
-
-	// Add mouse support toggle.
-	mouseLabel := "Disable Mouse"
-	if cfg != nil && cfg.Options != nil && cfg.Options.TUI.Mouse != nil && !*cfg.Options.TUI.Mouse {
-		mouseLabel = "Enable Mouse"
+	if len(cfg.Options.SkillsPaths) > 0 {
+		project.add(NewCommandItem(t, "toggle_skills", "Skills", "", ActionOpenDialog{
+			DialogID: SkillsTogglesID,
+		}).WithDrill())
 	}
-	commands = append(commands, NewCommandItem(c.com.Styles, "toggle_mouse", mouseLabel, "", ActionToggleMouseSupport{}))
+	project.add(NewCommandItem(t, "channels", "Channels", "", ActionOpenDialog{DialogID: ChannelsID}).WithDrill())
+	// Docker MCP catalog is one row whose value states whether it is on;
+	// Enter runs the enabling or disabling half.
+	if cfg.IsDockerMCPEnabled() {
+		project.add(NewCommandItem(t, "disable_docker_mcp", "Docker MCP catalog", "", ActionDisableDockerMCP{}).WithValue("on", false))
+	} else if c.dockerMCPAvailable != nil && *c.dockerMCPAvailable {
+		project.add(NewCommandItem(t, "enable_docker_mcp", "Docker MCP catalog", "", ActionEnableDockerMCP{}).WithValue("off", false))
+	}
 
-	// Add Channels command — opens the channels management dialog.
-	commands = append(commands, NewCommandItem(c.com.Styles, "channels", "Channels", "", ActionOpenDialog{DialogID: ChannelsID}))
-
-	commands = append(
-		commands,
-		NewCommandItem(c.com.Styles, "quit", "Quit", "ctrl+c", tea.QuitMsg{}).WithAliases("exit"),
-	)
-
-	return commands
+	return []commandGroup{session, view, agent, project}
 }
 
 // SetCustomCommands sets the custom commands and refreshes the view if user commands are currently displayed.

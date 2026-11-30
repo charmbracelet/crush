@@ -1194,6 +1194,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	// keep it readable on the focused row.
 	s.Dialog.ListItem.InfoBlurred = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Dialog.ListItem.InfoFocused = lipgloss.NewStyle().Foreground(o.fgBase)
+	s.Dialog.ValueOn = base.Foreground(o.fgBase)
+	s.Dialog.ValueWarn = base.Foreground(o.warning)
 
 	// Dialog.Models
 	s.Dialog.Models.ConfiguredText = lipgloss.NewStyle().Foreground(o.fgMostSubtle)

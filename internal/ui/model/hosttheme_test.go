@@ -451,7 +451,7 @@ func TestHostTheme_TransparencyToggle(t *testing.T) {
 	require.True(t, m.isTransparent)
 	// The palette offers what the toggle does, although the config still
 	// has the background color on.
-	require.Equal(t, "Enable Background Color", transparencyLabel(t, m))
+	require.Equal(t, "off", transparencyValue(t, m))
 
 	msgs := runDialogAction(m, dialog.ActionToggleTransparentBackground{})
 	require.Equal(t, []tea.Msg{transparencyToggledMsg{transparent: false}}, msgs)
@@ -463,12 +463,13 @@ func TestHostTheme_TransparencyToggle(t *testing.T) {
 	require.False(t, m.isTransparent)
 	require.False(t, m.hostTheme.transparent)
 	require.True(t, m.hostTheme.active, "the host's colors stay")
-	require.Equal(t, "Disable Background Color", transparencyLabel(t, m))
+	require.Equal(t, "on", transparencyValue(t, m))
 }
 
-// transparencyLabel opens the command palette, filters it down to the
-// background color toggle and returns the label it shows.
-func transparencyLabel(t *testing.T, m *UI) string {
+// transparencyValue opens the command palette, filters it down to the
+// background color row and returns the on/off value it shows. The row
+// states its current state instead of a verb guessing at it.
+func transparencyValue(t *testing.T, m *UI) string {
 	t.Helper()
 	_ = m.openCommandsDialog()
 	defer m.dialog.CloseDialog(dialog.CommandsID)
@@ -481,12 +482,16 @@ func transparencyLabel(t *testing.T, m *UI) string {
 	scr := uv.NewScreenBuffer(w, h)
 	d.Draw(scr, image.Rect(0, 0, w, h))
 	out := ansi.Strip(scr.Render())
-	for _, label := range []string{"Enable Background Color", "Disable Background Color"} {
-		if strings.Contains(out, label) {
-			return label
+	for _, line := range strings.Split(out, "\n") {
+		if !strings.Contains(line, "Background color") {
+			continue
 		}
+		// The dialog's border prints after the value column.
+		fields := strings.Fields(strings.TrimRight(line, " \t\u2502"))
+		require.NotEmpty(t, fields, "the row must render its value")
+		return fields[len(fields)-1]
 	}
-	require.Failf(t, "no background color toggle in the palette", "%s", out)
+	require.Failf(t, "no background color row in the palette", "%s", out)
 	return ""
 }
 

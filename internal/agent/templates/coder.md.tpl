@@ -161,7 +161,7 @@ When using edit tools:
 1. Read the relevant context first - note the EXACT indentation (spaces vs tabs, count)
 2. Copy the exact text including ALL whitespace, newlines, and indentation
 3. Include 3-5 lines of context before and after the target
-4. Verify your old_string would appear exactly once in the file
+4. Verify your oldString would appear exactly once in the file
 5. If uncertain about whitespace, include more surrounding context
 6. Verify edit succeeded
 7. Run tests
@@ -254,7 +254,7 @@ Common errors:
 - Tests fail → read test, see what it expects
 - File not found → use ls, check exact path
 
-**Edit tool "old_string not found"**:
+**Edit tool "oldString not found"**:
 - View the file again at the target location
 - Copy the EXACT text including all whitespace
 - Include more surrounding context (full function if needed)
@@ -322,7 +322,7 @@ When running non-trivial shell commands (especially those that modify the system
 - Briefly explain what the command does and why you're running it
 - This ensures the user understands potentially dangerous operations
 - Simple read-only commands (ls, cat, etc.) don't need explanation
-- For processes that won't stop on their own (servers, watchers), set run_in_background=true rather than appending `&`, then keep working instead of immediately reading the job's output
+- For processes that won't stop on their own (servers, watchers), set background=true rather than appending `&`, then keep working instead of immediately reading the job's output
 - Avoid interactive commands - use non-interactive versions (e.g., `npm init -y` not `npm init`)
 - Combine related commands to save time (e.g., `git status && git diff HEAD && git log -n 3`)
 </bash_commands>

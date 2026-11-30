@@ -34,7 +34,7 @@ func TestMessageToProtoToolResult(t *testing.T) {
 				Content:    "<file>\n  1| hi\n</file>",
 				Data:       "base64data",
 				MIMEType:   "image/png",
-				Metadata:   `{"file_path":"/tmp/x","content":"hi"}`,
+				Metadata:   `{"path":"/tmp/x","content":"hi"}`,
 				IsError:    false,
 			},
 		},
@@ -49,7 +49,7 @@ func TestMessageToProtoToolResult(t *testing.T) {
 	require.Equal(t, "<file>\n  1| hi\n</file>", tr.Content)
 	require.Equal(t, "base64data", tr.Data)
 	require.Equal(t, "image/png", tr.MIMEType)
-	require.Equal(t, `{"file_path":"/tmp/x","content":"hi"}`, tr.Metadata)
+	require.Equal(t, `{"path":"/tmp/x","content":"hi"}`, tr.Metadata)
 	require.False(t, tr.IsError)
 }
 

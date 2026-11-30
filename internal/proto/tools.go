@@ -44,7 +44,7 @@ type ShellResponseMetadata struct {
 
 // DiagnosticsParams represents the parameters for the diagnostics tool.
 type DiagnosticsParams struct {
-	FilePath string `json:"file_path"`
+	FilePath string `json:"path"`
 }
 
 const DownloadToolName = "download"
@@ -52,7 +52,7 @@ const DownloadToolName = "download"
 // DownloadParams represents the parameters for the download tool.
 type DownloadParams struct {
 	URL      string `json:"url"`
-	FilePath string `json:"file_path"`
+	FilePath string `json:"path"`
 	Timeout  int    `json:"timeout,omitempty"`
 }
 
@@ -63,10 +63,10 @@ const EditToolName = "edit"
 
 // EditParams represents the parameters for the edit tool.
 type EditParams struct {
-	FilePath   string `json:"file_path"`
-	OldString  string `json:"old_string"`
-	NewString  string `json:"new_string"`
-	ReplaceAll bool   `json:"replace_all,omitempty"`
+	FilePath   string `json:"path"`
+	OldString  string `json:"oldString"`
+	NewString  string `json:"newString"`
+	ReplaceAll bool   `json:"replaceAll,omitempty"`
 }
 
 // EditPermissionsParams represents the permission parameters for the edit tool.
@@ -158,14 +158,14 @@ const MultiEditToolName = "multiedit"
 
 // MultiEditOperation represents a single edit operation in a multi-edit.
 type MultiEditOperation struct {
-	OldString  string `json:"old_string"`
-	NewString  string `json:"new_string"`
-	ReplaceAll bool   `json:"replace_all,omitempty"`
+	OldString  string `json:"oldString"`
+	NewString  string `json:"newString"`
+	ReplaceAll bool   `json:"replaceAll,omitempty"`
 }
 
 // MultiEditParams represents the parameters for the multi-edit tool.
 type MultiEditParams struct {
-	FilePath string               `json:"file_path"`
+	FilePath string               `json:"path"`
 	Edits    []MultiEditOperation `json:"edits"`
 }
 
@@ -208,7 +208,7 @@ const ReadToolName = "read"
 
 // ReadParams represents the parameters for the view tool.
 type ReadParams struct {
-	FilePath string `json:"file_path"`
+	FilePath string `json:"path"`
 	Offset   int    `json:"offset"`
 	Limit    int    `json:"limit"`
 }
@@ -218,7 +218,7 @@ type ReadPermissionsParams = tools.ReadPermissionsParams
 
 // ReadResponseMetadata represents the metadata for a view tool response.
 type ReadResponseMetadata struct {
-	FilePath string `json:"file_path"`
+	FilePath string `json:"path"`
 	Content  string `json:"content"`
 }
 
@@ -226,7 +226,7 @@ const WriteToolName = "write"
 
 // WriteParams represents the parameters for the write tool.
 type WriteParams struct {
-	FilePath string `json:"file_path"`
+	FilePath string `json:"path"`
 	Content  string `json:"content"`
 }
 

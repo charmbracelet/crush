@@ -193,7 +193,7 @@ func TestBuildEnv(t *testing.T) {
 	env := BuildEnv(Event{
 		Name:      EventPreToolUse,
 		SessionID: "sess-1",
-		Tool:      &ToolCall{Name: "shell", Input: `{"command":"ls","file_path":"/tmp/f.txt"}`},
+		Tool:      &ToolCall{Name: "shell", Input: `{"command":"ls","path":"/tmp/f.txt"}`},
 	}, "/work", "/project")
 
 	envMap := make(map[string]string)

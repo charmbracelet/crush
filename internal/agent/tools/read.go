@@ -45,13 +45,13 @@ func readDescription() string {
 }
 
 type ReadParams struct {
-	FilePath string `json:"file_path" description:"The path to the file to read"`
+	FilePath string `json:"path" description:"The path to the file to read"`
 	Offset   int    `json:"offset,omitempty" description:"The line number to start reading from (0-based)"`
 	Limit    int    `json:"limit,omitempty" description:"The number of lines to read (defaults to 200)"`
 }
 
 type ReadPermissionsParams struct {
-	FilePath string `json:"file_path"`
+	FilePath string `json:"path"`
 	Offset   int    `json:"offset"`
 	Limit    int    `json:"limit"`
 }
@@ -64,7 +64,7 @@ const (
 )
 
 type ReadResponseMetadata struct {
-	FilePath            string           `json:"file_path"`
+	FilePath            string           `json:"path"`
 	Content             string           `json:"content"`
 	ResourceType        ReadResourceType `json:"resource_type,omitempty"`
 	ResourceName        string           `json:"resource_name,omitempty"`

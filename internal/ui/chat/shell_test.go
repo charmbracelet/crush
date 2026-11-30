@@ -180,26 +180,26 @@ func TestShellToolMessageItem_CwdHint(t *testing.T) {
 		return renderTool(t, ctx, "bash", input, metadata, false, false)
 	}
 
-	out := render(map[string]any{"command": "go test ./...", "working_dir": filepath.Join(workspace, "internal", "ui")}, nil)
+	out := render(map[string]any{"command": "go test ./...", "workdir": filepath.Join(workspace, "internal", "ui")}, nil)
 	require.Contains(t, out, "go test ./... (cwd=internal/ui)")
 
-	out = render(map[string]any{"command": "ls", "working_dir": filepath.Join("internal", "ui")}, nil)
+	out = render(map[string]any{"command": "ls", "workdir": filepath.Join("internal", "ui")}, nil)
 	require.Contains(t, out, "(cwd=internal/ui)", "relative dirs resolve against the workspace")
 
 	out = render(
-		map[string]any{"command": "ls", "working_dir": filepath.Join(workspace, "internal")},
+		map[string]any{"command": "ls", "workdir": filepath.Join(workspace, "internal")},
 		map[string]any{"working_directory": filepath.Join(workspace, "other")},
 	)
 	require.Contains(t, out, "(cwd=other)", "result metadata wins over the input")
 
-	out = render(map[string]any{"command": "ls", "working_dir": workspace}, nil)
+	out = render(map[string]any{"command": "ls", "workdir": workspace}, nil)
 	require.NotContains(t, out, "cwd=")
 
-	out = render(map[string]any{"command": "cd sub && ls", "working_dir": filepath.Join(workspace, "sub")}, nil)
+	out = render(map[string]any{"command": "cd sub && ls", "workdir": filepath.Join(workspace, "sub")}, nil)
 	require.NotContains(t, out, "cwd=", "a leading cd already says where it runs")
 
 	out = render(
-		map[string]any{"command": "make build", "run_in_background": true},
+		map[string]any{"command": "make build", "background": true},
 		map[string]any{"background": true, "shell_id": "sh-1", "working_directory": filepath.Join(workspace, "sub"), "description": "build it"},
 	)
 	require.Contains(t, out, "PID sh-1 build it (cwd=sub)")
@@ -262,10 +262,10 @@ func TestShellToolMessageItem_DescriptionHeader(t *testing.T) {
 	require.NotContains(t, strings.Join(render(multi, false, false), "\n"), "then the suite")
 	require.Contains(t, strings.Join(render(multi, true, false), "\n"), "then the suite")
 
-	out := render(map[string]any{"command": "sleep 5", "description": "wait", "run_in_background": true}, false, false)
+	out := render(map[string]any{"command": "sleep 5", "description": "wait", "background": true}, false, false)
 	require.Contains(t, out[0], "wait (background=true)")
 
-	out = render(map[string]any{"command": "echo hi", "working_dir": filepath.Join(workspace, "sub"), "description": "do things"}, false, false)
+	out = render(map[string]any{"command": "echo hi", "workdir": filepath.Join(workspace, "sub"), "description": "do things"}, false, false)
 	require.Contains(t, out[0], "Shell do things (cwd=sub)")
 
 	out = render(map[string]any{"command": "echo hi", "description": "do things"}, false, true)

@@ -22,14 +22,14 @@ import (
 )
 
 type EditParams struct {
-	FilePath   string `json:"file_path" description:"The absolute path to the file to modify"`
-	OldString  string `json:"old_string" description:"The text to replace"`
-	NewString  string `json:"new_string" description:"The text to replace it with"`
-	ReplaceAll bool   `json:"replace_all,omitempty" description:"Replace all occurrences of old_string (default false)"`
+	FilePath   string `json:"path" description:"The absolute path to the file to modify"`
+	OldString  string `json:"oldString" description:"The text to replace"`
+	NewString  string `json:"newString" description:"The text to replace it with"`
+	ReplaceAll bool   `json:"replaceAll,omitempty" description:"Replace all occurrences of old_string (default false)"`
 }
 
 type EditPermissionsParams struct {
-	FilePath   string `json:"file_path"`
+	FilePath   string `json:"path"`
 	OldContent string `json:"old_content,omitempty"`
 	NewContent string `json:"new_content,omitempty"`
 }

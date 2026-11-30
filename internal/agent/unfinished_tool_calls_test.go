@@ -30,7 +30,7 @@ func TestSettleTurn(t *testing.T) {
 	require.NoError(t, err)
 
 	// One call that landed normally, one cut off mid arguments.
-	assistant.AddToolCall(message.ToolCall{ID: "done", Name: "read", Input: `{"file_path":"a"}`, Finished: true})
+	assistant.AddToolCall(message.ToolCall{ID: "done", Name: "read", Input: `{"path":"a"}`, Finished: true})
 	assistant.AddToolCall(message.ToolCall{ID: "cutoff", Name: "write", Finished: false})
 	assistant.AddFinish(message.FinishReasonMaxTokens, "", "")
 	require.NoError(t, env.messages.Update(t.Context(), assistant))

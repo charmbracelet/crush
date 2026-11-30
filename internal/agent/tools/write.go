@@ -25,12 +25,12 @@ import (
 var writeDescription string
 
 type WriteParams struct {
-	FilePath string `json:"file_path" description:"The path to the file to write"`
+	FilePath string `json:"path" description:"The path to the file to write"`
 	Content  string `json:"content" description:"The content to write to the file"`
 }
 
 type WritePermissionsParams struct {
-	FilePath   string `json:"file_path"`
+	FilePath   string `json:"path"`
 	OldContent string `json:"old_content,omitempty"`
 	NewContent string `json:"new_content,omitempty"`
 }

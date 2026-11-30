@@ -27,17 +27,17 @@ import (
 type ShellParams struct {
 	Description         string `json:"description" description:"A brief description of what the command does, try to keep it under 30 characters or so"`
 	Command             string `json:"command" description:"The command to execute"`
-	WorkingDir          string `json:"working_dir,omitempty" description:"The working directory to execute the command in (defaults to current directory)"`
-	RunInBackground     bool   `json:"run_in_background,omitempty" description:"Set to true (boolean) to run this command in the background. Use job_output to read the output later."`
-	AutoBackgroundAfter int    `json:"auto_background_after,omitempty" description:"Seconds to wait before automatically moving the command to a background job (default: 60)"`
+	WorkingDir          string `json:"workdir,omitempty" description:"The working directory to execute the command in (defaults to current directory)"`
+	RunInBackground     bool   `json:"background,omitempty" description:"Set to true (boolean) to run this command in the background. Use job_output to read the output later."`
+	AutoBackgroundAfter int    `json:"timeout,omitempty" description:"Seconds to wait before automatically moving the command to a background job (default: 60)"`
 }
 
 type ShellPermissionsParams struct {
 	Description         string `json:"description"`
 	Command             string `json:"command"`
-	WorkingDir          string `json:"working_dir"`
-	RunInBackground     bool   `json:"run_in_background"`
-	AutoBackgroundAfter int    `json:"auto_background_after"`
+	WorkingDir          string `json:"workdir"`
+	RunInBackground     bool   `json:"background"`
+	AutoBackgroundAfter int    `json:"timeout"`
 	// SessionProgram is set when "allow for session" would approve every
 	// later call of this program rather than only this exact command, so
 	// the prompt can say so.

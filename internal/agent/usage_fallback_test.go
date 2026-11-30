@@ -95,7 +95,7 @@ func TestFallbackStepUsageEstimatesToolCalls(t *testing.T) {
 				fantasy.ToolCallContent{
 					ToolCallID: "tool-call-1",
 					ToolName:   "read",
-					Input:      `{"file_path":"/tmp/example.go"}`,
+					Input:      `{"path":"/tmp/example.go"}`,
 				},
 			},
 		},

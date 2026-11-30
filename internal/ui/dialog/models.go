@@ -415,6 +415,19 @@ func (m *Models) renderModelTypeRadio(largeLabel, smallLabel string) string {
 		smallRadio, textStyle.Render(smallLabel))
 }
 
+// emptyListMessage states why the list shows nothing: no models are
+// available at all, or none match what was typed, with the way out.
+func (m *Models) emptyListMessage() string {
+	switch {
+	case !m.list.HasModels():
+		return "No models available."
+	case m.input.Value() != "":
+		return fmt.Sprintf("No model matches %q. esc clears.", m.input.Value())
+	default:
+		return emptyNoMatches
+	}
+}
+
 // basePlaceholder returns the untruncated input placeholder.
 func (m *Models) basePlaceholder() string {
 	if m.isOnboarding {
@@ -468,11 +481,7 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		f.addInput()
 	}
 
-	msg := emptyNoMatches
-	if !m.list.HasModels() {
-		msg = "No models available."
-	}
-	f.addList(m.list, m.list.VisibleCount() == 0, msg, nil)
+	f.addList(m.list, m.list.VisibleCount() == 0, m.emptyListMessage(), nil)
 
 	cur := m.Cursor()
 	view := f.Render()

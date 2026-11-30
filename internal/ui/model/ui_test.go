@@ -4,6 +4,7 @@ import (
 	"context"
 	"image"
 	"slices"
+	"strconv"
 	"testing"
 
 	"charm.land/bubbles/v2/key"
@@ -1118,7 +1119,7 @@ func TestStatusModeBadge(t *testing.T) {
 }
 
 // A tall inline editor on a short terminal must leave the chat a few rows
-// and never push the chat pane past the editor.
+// unless it fits whole, and never push the chat pane past the editor.
 func TestGenerateLayout_InlineEditorLeavesChatRows(t *testing.T) {
 	t.Parallel()
 
@@ -1140,9 +1141,37 @@ func TestGenerateLayout_InlineEditorLeavesChatRows(t *testing.T) {
 		require.LessOrEqualf(t, l.main.Min.Y, l.main.Max.Y, "%dx%d: chat pane inverted: %v", size.w, size.h, l.main)
 		require.LessOrEqualf(t, l.main.Max.Y, l.editor.Min.Y, "%dx%d: chat overlaps editor", size.w, size.h)
 		require.LessOrEqualf(t, l.editor.Max.Y, l.status.Min.Y+1, "%dx%d: editor runs into help", size.w, size.h)
-		if size.h >= 12 {
+		if size.h >= 12 && l.editor.Dy() < form.Height(u.editorContentWidth()) {
 			require.GreaterOrEqualf(t, l.main.Dy(), 2, "%dx%d: chat lost its rows", size.w, size.h)
 		}
+	}
+}
+
+// An inline editor that fits keeps its full height; the chat only gets
+// rows back from an editor that has to scroll anyway.
+func TestGenerateLayout_InlineEditorThatFitsKeepsItsHeight(t *testing.T) {
+	t.Parallel()
+
+	choices := make([]question.Choice, 0, 4)
+	for i := range 4 {
+		id := strconv.Itoa(i)
+		choices = append(choices, question.Choice{ID: "c" + id, Label: "Option " + id, Description: "About option " + id})
+	}
+	for _, size := range []struct{ w, h int }{{120, 40}, {100, 30}, {80, 24}} {
+		u := newTestUI()
+		u.attachments = attachments.New(nil, attachments.Keymap{})
+		u.width, u.height = size.w, size.h
+		u.isCompact = size.w < compactModeWidthBreakpoint || size.h < compactModeHeightBreakpoint
+		form := dialog.NewQuestionForm(u.com.Styles, question.Request{ID: "b", Questions: []question.Question{
+			{ID: "q1", Type: question.TypeSingleChoice, Text: "Which one?", Description: "Pick one.", Choices: choices},
+		}})
+		form.SetFocused(true)
+		u.activeInline = form
+		u.updateLayoutAndSize()
+
+		want := form.Height(u.editorContentWidth())
+		require.Equalf(t, want, u.layout.editor.Dy(), "%dx%d: editor lost rows it fits in", size.w, size.h)
+		require.LessOrEqualf(t, u.layout.main.Min.Y, u.layout.main.Max.Y, "%dx%d: chat pane inverted", size.w, size.h)
 	}
 }
 

@@ -4822,15 +4822,20 @@ const (
 )
 
 // fitInlineEditorHeight caps the height of an active inline editor so it
-// never claims more than the space it shares with the pane above it. The
-// pane keeps reserve rows while the editor still has inlineEditorMinHeight;
-// below that the editor wins, but never more than avail. The textarea is
-// sized by its own limits and passes through unchanged.
+// never claims more than the space it shares with the pane above it. An
+// editor that fits keeps its full height. One that does not has to scroll
+// anyway, so the pane keeps reserve rows while the editor still has
+// inlineEditorMinHeight; below that the editor wins, but never more than
+// avail. The textarea is sized by its own limits and passes through
+// unchanged.
 func (m *UI) fitInlineEditorHeight(editorHeight, avail, reserve int) int {
 	if m.activeInline == nil {
 		return editorHeight
 	}
 	avail = max(0, avail)
+	if editorHeight <= avail {
+		return max(0, editorHeight)
+	}
 	limit := max(avail-reserve, min(avail, inlineEditorMinHeight))
 	return max(0, min(editorHeight, limit))
 }

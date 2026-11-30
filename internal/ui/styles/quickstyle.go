@@ -810,7 +810,6 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Header.GitBranch = muted
 	s.Header.Separator = subtle
 	s.Header.Wrapper = lipgloss.NewStyle().Foreground(o.fgBase)
-	s.Header.LogoGradCanvas = lipgloss.NewStyle()
 	s.Header.LogoGradFromColor = o.secondary
 	s.Header.LogoGradToColor = o.primary
 
@@ -1018,17 +1017,9 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Tab.ActiveStyle = uv.Style{Fg: o.fgBase}
 	s.Tab.InactiveStyle = uv.Style{Fg: o.fgMoreSubtle}
 
-	// Logo
-	s.Logo.FieldColor = o.primary
-	s.Logo.TitleColorA = o.secondary
-	s.Logo.TitleColorB = o.primary
-	s.Logo.CharmColor = o.secondary
-	s.Logo.VersionColor = o.primary
-	s.Logo.SmallCharm = lipgloss.NewStyle().Foreground(o.secondary)
-	s.Logo.SmallDiagonals = lipgloss.NewStyle().Foreground(o.primary)
-	s.Logo.GradCanvas = lipgloss.NewStyle()
-	s.Logo.SmallGradFromColor = o.secondary
-	s.Logo.SmallGradToColor = o.primary
+	// Logo. One solid accent: the wordmark is shape, not a gradient.
+	s.Logo.Wordmark = o.primary
+	s.Logo.SmallWordmark = o.primary
 
 	// Section
 	s.Section.Title = subtle

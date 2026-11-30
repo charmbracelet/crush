@@ -166,7 +166,9 @@ func TestRenderUsesActiveTheme(t *testing.T) {
 			require.Contains(t, got, "\x1b[1mSession  \x1b[mFix the flaky test")
 			require.Contains(t, got, "\x1b[1mContinue \x1b[mcrush -s 3d4a966")
 			if banner == config.ExitBannerDefault {
-				require.Contains(t, got, "38;2;86;205;120m")
+				// The wordmark paints in the active theme's accent, solid:
+				// #12ab34 is 38;2;18;171;52.
+				require.Contains(t, got, "38;2;18;171;52m")
 				require.Contains(t, got, "\n   Thanks for using Crush!")
 			}
 		})

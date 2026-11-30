@@ -118,7 +118,6 @@ type Styles struct {
 		GitBranch         lipgloss.Style // Style for the current git branch name
 		Separator         lipgloss.Style // Style for separator dots (•)
 		Wrapper           lipgloss.Style // Outer container for the entire header row
-		LogoGradCanvas    lipgloss.Style // Canvas for the compact "CRUSH" gradient
 		LogoGradFromColor color.Color    // "CRUSH" wordmark gradient start
 		LogoGradToColor   color.Color    // "CRUSH" wordmark gradient end
 	}
@@ -267,16 +266,10 @@ type Styles struct {
 
 	// Logo
 	Logo struct {
-		FieldColor         color.Color
-		TitleColorA        color.Color
-		TitleColorB        color.Color
-		CharmColor         color.Color
-		VersionColor       color.Color
-		SmallCharm         lipgloss.Style // "Charm™" label in SmallRender
-		SmallDiagonals     lipgloss.Style // Diagonal line fill in SmallRender
-		GradCanvas         lipgloss.Style // Blank canvas for gradient painting
-		SmallGradFromColor color.Color    // Small "Crush" wordmark gradient start
-		SmallGradToColor   color.Color    // Small "Crush" wordmark gradient end
+		// Wordmark is the single color the pixel wordmark is painted in.
+		Wordmark color.Color
+		// SmallWordmark is the color of the sidebar's small wordmark.
+		SmallWordmark color.Color
 	}
 
 	// Working indicator gradient (spinners/shimmers on assistant "thinking",

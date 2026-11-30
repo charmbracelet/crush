@@ -10,7 +10,6 @@ import (
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/logo"
 	"github.com/charmbracelet/crush/internal/ui/styles"
-	"github.com/charmbracelet/crush/internal/version"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -52,13 +51,9 @@ func Render(t *styles.Styles, banner config.ExitBanner, sess *session.Session, w
 
 // logoSection returns the ASCII art logo followed by the parting message.
 func logoSection(t *styles.Styles, contentWidth int) string {
-	crushLogo := logo.Render(t.Logo.GradCanvas, version.Version, true, logo.Opts{
-		FieldColor:   t.Logo.FieldColor,
-		TitleColorA:  t.Logo.TitleColorA,
-		TitleColorB:  t.Logo.TitleColorB,
-		CharmColor:   t.Logo.CharmColor,
-		VersionColor: t.Logo.VersionColor,
-		Hyper:        false,
+	crushLogo := logo.Render(true, logo.Opts{
+		WordmarkColor: t.Logo.Wordmark,
+		Hyper:         false,
 	})
 	// Wrap the greeting and the message together: wrapping only the message
 	// leaves the greeting's own width unaccounted for and overflows the frame.

@@ -188,7 +188,7 @@ option reset <list-key>    # clear a list option back to empty
   `auto-summarize`, `provider-auto-update`,
   `default-providers`, `subagents`. Example: `option metrics false` disables
   metrics; `option subagents false` stops agents from starting subagents.
-- **String keys**: `data-directory`, `initialize-as`, `notifications`.
+- **String keys**: `data-directory`, `initialize-as`, `notifications`, `default-mode` (`normal`, `yolo`, `sysadmin`, or `plan`: the mode Crush starts in).
 - **Attribution keys**: `attribution-trailer-style` (`none`, `co-authored-by`,
   `assisted-by`) and `attribution-generated-with` (boolean).
 - **UI settings**: `option ui compact BOOL`, `option ui diff unified|split`,

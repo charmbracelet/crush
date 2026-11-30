@@ -898,6 +898,16 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 		slog.Error("Failed to create coder agent", "err", err)
 		return err
 	}
+	// An interactive session opens in the configured default mode. A
+	// headless coordinator starts on the coder, since nobody is there to
+	// hand a plan over. A headless run that joins a coordinator an
+	// interactive client built finds it in whatever mode that client chose,
+	// so `crush run` switches it to the coder itself.
+	if interactive && app.config.Config().Options.StartsInPlanMode() {
+		if err := coord.SetMainAgent(config.AgentPlan); err != nil {
+			slog.Warn("Failed to start in plan mode", "error", err)
+		}
+	}
 	app.AgentCoordinator = coord
 	app.agentInteractive = interactive
 	go app.refreshCatalogs(app.globalCtx, coord)

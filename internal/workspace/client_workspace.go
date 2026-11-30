@@ -1274,14 +1274,15 @@ func (w *ClientWorkspace) recoverWorkspace() error {
 }
 
 // restoreMainAgent switches a freshly initialized agent back to the main
-// agent this client chose. The new coordinator runs the coder agent, so a
-// client in plan mode would otherwise get write tools while its UI still
-// says plan mode; a client on the coder agent needs nothing.
+// agent this client chose. The new coordinator starts in the configured
+// default mode, so a client that switched away from it would otherwise run
+// the wrong agent while its UI shows the mode it chose. A client that never
+// switched needs nothing.
 func (w *ClientWorkspace) restoreMainAgent() {
 	w.mu.RLock()
 	agentID := w.mainAgent
 	w.mu.RUnlock()
-	if agentID == "" || agentID == config.AgentCoder {
+	if agentID == "" {
 		return
 	}
 	if err := w.client.SetMainAgent(w.subCtx, w.workspaceID(), agentID); err != nil {

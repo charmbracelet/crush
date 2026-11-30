@@ -129,6 +129,11 @@ crush run --continue "Follow up on your last response"
 			if err := clientWs.InitCoderAgentNonInteractive(ctx); err != nil {
 				return fmt.Errorf("failed to initialize agent: %w", err)
 			}
+			restore, err := useCoderAgent(ctx, c, ws.ID)
+			if err != nil {
+				return err
+			}
+			defer restore()
 
 			if sessionID != "" {
 				sess, err := resolveSessionByID(ctx, c, ws.ID, sessionID)
@@ -184,6 +189,28 @@ func init() {
 	runCmd.Flags().StringP("session", "s", "", "Continue a previous session by ID")
 	runCmd.Flags().BoolP("continue", "C", false, "Continue the most recent session")
 	runCmd.MarkFlagsMutuallyExclusive("session", "continue")
+}
+
+// useCoderAgent makes sure a headless run codes. The server shares one agent
+// between every client of a project, and an interactive client may have it
+// in plan mode (options.default_mode, or a toggle), which would make the run
+// plan with nobody there to hand the plan over. The returned func puts plan
+// mode back for that client once the run is over.
+func useCoderAgent(ctx context.Context, c *client.Client, workspaceID string) (func(), error) {
+	info, err := c.GetAgentInfo(ctx, workspaceID)
+	if err != nil || info.MainAgent != config.AgentPlan {
+		return func() {}, nil
+	}
+	if err := c.SetMainAgent(ctx, workspaceID, config.AgentCoder); err != nil {
+		return nil, fmt.Errorf("the project is in plan mode on the server and could not switch to code mode: %w", err)
+	}
+	return func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := c.SetMainAgent(ctx, workspaceID, config.AgentPlan); err != nil {
+			slog.Warn("Failed to switch the project back to plan mode", "error", err)
+		}
+	}, nil
 }
 
 // runNonInteractive executes the agent via the server and streams output

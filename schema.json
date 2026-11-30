@@ -757,6 +757,17 @@
             240,
             3000
           ]
+        },
+        "default_mode": {
+          "type": "string",
+          "enum": [
+            "normal",
+            "yolo",
+            "sysadmin",
+            "plan"
+          ],
+          "description": "Mode Crush starts in. yolo and sysadmin skip permission prompts (sysadmin also allows dangerous commands), plan starts the planning agent. The -y and -yy flags and --normal take precedence over yolo and sysadmin. crush run ignores this setting.",
+          "default": "normal"
         }
       },
       "additionalProperties": false,

@@ -39,6 +39,7 @@ import (
 //	option pinentry-integrated false
 //	option pinentry-cache-timeout 300
 //	option coreutils turtle
+//	option default-mode plan
 //	option experimental client-server true
 //	option cache-warming true
 //	option cache-warming-interval 240
@@ -135,6 +136,17 @@ func handleOption(ctx context.Context, args []string, stdin io.Reader, stdout, s
 			return usage(stderr, fmt.Sprintf("option: coreutils expects turtle, system, auto, or off, got %q", val))
 		}
 		o["coreutils"] = val
+		slog.Info("Option set in shell config", "key", key, "value", val)
+		return nil
+	}
+
+	if key == "default-mode" {
+		switch val {
+		case "normal", "yolo", "sysadmin", "plan":
+		default:
+			return usage(stderr, fmt.Sprintf("option: default-mode expects normal, yolo, sysadmin, or plan, got %q", val))
+		}
+		o["default_mode"] = val
 		slog.Info("Option set in shell config", "key", key, "value", val)
 		return nil
 	}

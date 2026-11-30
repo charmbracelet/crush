@@ -1087,7 +1087,7 @@
         },
         "scroll_speed": {
           "type": "number",
-          "description": "Multiplier applied to mouse wheel scroll distance in the TUI (1 disables acceleration, lower values scroll slower, higher values scroll faster)",
+          "description": "Multiplier applied to mouse wheel scroll distance in the TUI (1 is the default speed, lower values scroll slower, higher values scroll faster)",
           "default": 1,
           "examples": [
             2,

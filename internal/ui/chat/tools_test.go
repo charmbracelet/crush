@@ -143,3 +143,23 @@ func TestToolErrorWrapsWhenExpanded(t *testing.T) {
 		require.Equal(t, strings.Repeat(" ", textCol), ln[:textCol], "continuation not hung under the tag: %q", ln)
 	}
 }
+
+// A long path in an error breaks at its slashes, so the word before it
+// stays on the first line and file names are not split.
+func TestToolErrorWrapsPathsAtSlashes(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	result := &message.ToolResult{Content: "open /Users/someone/code/project/internal/ui/chat/a_rather_long_file_name.go: no such file or directory"}
+	for _, width := range []int{40, 60, 80} {
+		out := ansi.Strip(toolErrorBlock(&sty, result, width, false))
+		lines := strings.Split(out, "\n")
+		require.Containsf(t, lines[0], "open /Users/", "width %d: path pushed off the first line:\n%s", width, out)
+		require.Containsf(t, out, "a_rather_long_file_name.go", "width %d: file name split:\n%s", width, out)
+		textCol := strings.Index(lines[0], "open")
+		for _, ln := range lines[1:] {
+			require.LessOrEqualf(t, ansi.StringWidth(ln), width, "width %d: line too wide: %q", width, ln)
+			require.Equalf(t, strings.Repeat(" ", textCol), ln[:textCol], "width %d: continuation not hung: %q", width, ln)
+		}
+	}
+}

@@ -835,7 +835,9 @@ func toolErrorBlock(sty *styles.Styles, result *message.ToolResult, width int, e
 	textWidth := max(1, width-indent-2)
 	var lines []string
 	for _, para := range strings.Split(strings.TrimSpace(result.Content), "\n") {
-		lines = append(lines, strings.Split(ansi.Wrap(strings.TrimRight(para, " \t"), textWidth, ""), "\n")...)
+		// Paths break at their slashes rather than mid-name, so a long
+		// path does not leave the word before it alone on a line.
+		lines = append(lines, strings.Split(ansi.Wrap(strings.TrimRight(para, " \t"), textWidth, "/"), "\n")...)
 	}
 	// Short errors show in full; only long ones collapse, like tool output.
 	hidden := 0

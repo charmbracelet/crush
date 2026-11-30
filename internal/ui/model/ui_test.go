@@ -5,6 +5,7 @@ import (
 	"image"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"charm.land/bubbles/v2/key"
@@ -18,6 +19,7 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/ui/attachments"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -1193,4 +1195,41 @@ func TestInlineEditorCursorStaysInEditor(t *testing.T) {
 	u.layout.editor = image.Rect(0, 10, 80, 10)
 	u.inlineCursor = tea.NewCursor(0, 0)
 	require.Nil(t, u.inlineEditorCursor(), "an empty editor shows no cursor")
+}
+
+// The compact details panel keeps the last row of its area free at
+// normal heights rather than drawing its bottom border onto the row
+// where the editor starts.
+func TestDrawSessionDetails_StopsAboveEditor(t *testing.T) {
+	t.Parallel()
+
+	for _, size := range []struct{ w, h int }{{100, 30}, {80, 24}} {
+		u := newTestUI()
+		u.com.Workspace = &testWorkspace{cfg: &config.Config{
+			Options:   &config.Options{},
+			Providers: csync.NewMap[string, config.ProviderConfig](),
+		}}
+		u.attachments = attachments.New(nil, attachments.Keymap{})
+		u.session = &session.Session{ID: "s1", Title: "Fix the layout"}
+		for i := range 12 {
+			u.skillStates = append(u.skillStates, &skills.SkillState{Name: "skill-" + strconv.Itoa(i), Path: "/s/" + strconv.Itoa(i) + "/SKILL.md"})
+		}
+		u.width, u.height = size.w, size.h
+		u.isCompact = true
+		u.detailsOpen = true
+		u.updateLayoutAndSize()
+
+		scr := uv.NewScreenBuffer(size.w, size.h)
+		u.drawSessionDetails(scr, u.layout.sessionDetails)
+		bottom := -1
+		for y, line := range strings.Split(ansi.Strip(scr.Render()), "\n") {
+			if strings.Contains(line, "╰") {
+				bottom = y
+			}
+		}
+		require.GreaterOrEqualf(t, bottom, 0, "%dx%d: panel has no bottom border", size.w, size.h)
+		// The details area reaches the editor's first row; the panel keeps
+		// that row free.
+		require.Lessf(t, bottom, u.layout.sessionDetails.Max.Y-1, "%dx%d: panel border runs to the editor row", size.w, size.h)
+	}
 }

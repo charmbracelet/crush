@@ -6710,12 +6710,16 @@ func (m *UI) drawSessionDetails(scr uv.Screen, area uv.Rectangle) {
 	version := s.CompactDetails.Version.Width(width).AlignHorizontal(lipgloss.Right).Render(version.Version)
 
 	// Spacers go first when the terminal is short, so the sections keep
-	// as many rows as possible.
+	// as many rows as possible. The sections normally leave a spare row
+	// so the panel stops short of the editor; a short terminal spends it
+	// on an item too.
 	detailsHeader := lipgloss.JoinVertical(lipgloss.Left, title, "", m.modelInfo(width), "")
 	remainingHeight := height - lipgloss.Height(detailsHeader) - lipgloss.Height(version)
+	sectionChrome := 3 // section title, spacing and the spare row
 	if remainingHeight < 3 {
 		detailsHeader = lipgloss.JoinVertical(lipgloss.Left, title, m.modelInfo(width))
 		remainingHeight = height - lipgloss.Height(detailsHeader) - lipgloss.Height(version)
+		sectionChrome = 2
 	}
 
 	const maxSectionWidth = 50
@@ -6727,7 +6731,7 @@ func (m *UI) drawSessionDetails(scr uv.Screen, area uv.Rectangle) {
 		columns++
 	}
 	sectionWidth := max(1, min(maxSectionWidth, (width-(columns-1))/columns)) // one space between columns
-	maxItemsPerSection := remainingHeight - 2                                 // Account for section title and spacing
+	maxItemsPerSection := remainingHeight - sectionChrome
 
 	var sections string
 	if maxItemsPerSection >= 1 {

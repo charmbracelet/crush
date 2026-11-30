@@ -13,6 +13,8 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/env"
+	"github.com/charmbracelet/crush/internal/fsext"
+	"github.com/charmbracelet/crush/internal/lsp/lsptest"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 	"github.com/stretchr/testify/require"
 )
@@ -265,7 +267,7 @@ func TestEnsureFileOpenReportsAlreadyOpenFiles(t *testing.T) {
 
 	dir := t.TempDir()
 	c := newTestClient()
-	c.cwd = dir
+	c.root = fsext.NewRoot(dir)
 	c.fileTypes = []string{"go"}
 
 	path := filepath.Join(dir, "main.go")
@@ -286,13 +288,7 @@ func TestEnsureFileOpenReportsAlreadyOpenFiles(t *testing.T) {
 func newFakeServerClient(t *testing.T, dir string) *Client {
 	t.Helper()
 
-	exe, err := os.Executable()
-	require.NoError(t, err)
-	cfg := config.LSPConfig{
-		Command:   exe,
-		FileTypes: []string{"go"},
-		Env:       map[string]string{fakeServerEnv: "1"},
-	}
+	cfg := lsptest.Config(t, "go")
 	resolver := config.NewShellVariableResolver(env.NewFromMap(map[string]string{}))
 	c, err := New("fake", cfg, resolver, dir, false)
 	require.NoError(t, err)
@@ -347,4 +343,60 @@ func TestRestartReopensFiles(t *testing.T) {
 		return len(c.GetFileDiagnostics(uri)) == 1
 	}, 5*time.Second, 10*time.Millisecond)
 	require.Equal(t, DiagnosticCounts{Error: 1}, c.GetDiagnosticCounts())
+}
+
+func TestServerApplyEditIsDeclined(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	canary := filepath.Join(dir, "canary.txt")
+	require.NoError(t, os.WriteFile(canary, []byte("keep me"), 0o644))
+	trigger := filepath.Join(dir, lsptest.ApplyEditTrigger)
+	require.NoError(t, os.WriteFile(trigger, []byte(canary), 0o644))
+	uri := protocol.URIFromPath(trigger)
+	c := newFakeServerClient(t, dir)
+
+	require.NoError(t, c.OpenFile(t.Context(), trigger))
+	require.Eventually(t, func() bool {
+		return len(c.GetFileDiagnostics(uri)) == 1
+	}, 5*time.Second, 10*time.Millisecond)
+
+	var result protocol.ApplyWorkspaceEditResult
+	require.NoError(t, json.Unmarshal([]byte(c.GetFileDiagnostics(uri)[0].Message), &result))
+	require.False(t, result.Applied)
+	require.Equal(t, applyEditDeclinedReason, result.FailureReason)
+
+	content, err := os.ReadFile(canary)
+	require.NoError(t, err)
+	require.Equal(t, "keep me", string(content))
+}
+
+func TestClientDoesNotReadThroughOutwardSymlinks(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	dir := filepath.Join(base, "proj")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	secret := filepath.Join(base, "secret.go")
+	require.NoError(t, os.WriteFile(secret, []byte("package secret\n"), 0o644))
+	link := filepath.Join(dir, "link.go")
+	require.NoError(t, os.Symlink(secret, link))
+	c := newFakeServerClient(t, dir)
+
+	// The link is inside the root by name, but its contents are not.
+	opened, err := c.EnsureFileOpen(t.Context(), link)
+	require.Error(t, err)
+	require.False(t, opened)
+	require.False(t, c.IsFileOpen(link), "nothing is sent to the server")
+
+	// A file opened while it was inside is not re-read once it leads out.
+	path := filepath.Join(dir, "main.go")
+	require.NoError(t, os.WriteFile(path, []byte("package main\n"), 0o644))
+	require.NoError(t, c.OpenFile(t.Context(), path))
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.Symlink(secret, path))
+	require.Error(t, c.NotifyChange(t.Context(), path))
+	info, ok := c.openFiles.Get(string(protocol.URIFromPath(path)))
+	require.True(t, ok)
+	require.Equal(t, int32(1), info.Version, "no change is sent to the server")
 }

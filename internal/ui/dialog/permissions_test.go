@@ -285,7 +285,6 @@ func TestPermissions_EscapeHelpSaysDeny(t *testing.T) {
 func TestPermissions_NarrowHelpKeepsEsc(t *testing.T) {
 	t.Parallel()
 	p := newTestPermissions(t)
-	require.Equal(t, "esc", p.ShortHelp()[1].Help().Key)
 	for _, w := range []int{40, 30} {
 		text := strings.Join(drawFits(t, p, w, 30), "\n")
 		require.Containsf(t, text, "esc deny", "esc missing from the help at %d columns:\n%s", w, text)

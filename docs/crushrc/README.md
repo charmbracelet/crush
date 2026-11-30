@@ -186,6 +186,7 @@ Registered in `register.go:21-29`:
 `provider add <id> [flags]` / `provider remove|rm <id>` → `providers.<id>.*`.
 Flags: `--name`, `--type`, `--api-key` (template), `--base-url` (template),
 `--disable`, `--flat-rate`, `--discover-models`, `--system-prompt-prefix`,
+`--default-vision true|false`, `--default-audio true|false`,
 `--extra-header KEY VALUE` (template, repeatable), `--extra-body JSON`
 (object), `--provider-options JSON` (object), `--aws-auth-refresh CMD`,
 `--tool-alias NAME TOOL` (repeatable) and `--tool-param-alias NAME PARAM
@@ -195,6 +196,12 @@ alias's schema and call arguments from `PARAM` to `TOOL_PARAM`; unmapped
 arguments pass through. Repeated `add` of the same id updates in place;
 `remove` deletes the provider.
 Provider types are normalized later by `config.NormalizeProviderType`.
+
+`--default-vision` / `--default-audio` write `default_capabilities.*`, which
+override capabilities on **models discovered from that provider's
+`/v1/models` endpoint**. Only set one capability if you only want to force one:
+an omitted capability keeps whatever discovery found. Models you listed
+explicitly with `model add` are never touched, since discovery skips them.
 
 ### `model` — `model.go`
 `model add <provider>/<id>`, `model remove|rm <id>`, `model large|small

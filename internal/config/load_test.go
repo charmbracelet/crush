@@ -1252,6 +1252,95 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 		require.Equal(t, "discovered-model", p.Models[1].ID)
 	})
 
+	t.Run("custom provider discovers capabilities without a per-model block", func(t *testing.T) {
+		// An OpenCode-gateway-shaped payload: everything lives under
+		// "metadata" and no model is listed in config.
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data": [
+				{
+					"id": "deepseek-v4.1-flash-free",
+					"owned_by": "opencode",
+					"context_window": 200000,
+					"max_output": 32000,
+					"metadata": {"context_window": 200000, "input_modalities": ["text", "image"]},
+					"cost": {"input": 0, "output": 0}
+				},
+				{
+					"id": "big-pickle",
+					"owned_by": "opencode",
+					"context_window": 200000,
+					"metadata": {"input_modalities": ["text"]}
+				}
+			]}`))
+		}))
+		defer server.Close()
+
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"mygw": {
+					APIKey:  "sk-local",
+					BaseURL: server.URL + "/v1",
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		require.NoError(t, err)
+
+		p, exists := cfg.Providers.Get("mygw")
+		require.True(t, exists)
+		require.Len(t, p.Models, 2)
+
+		// Vision is inferred, context window read from the endpoint, and
+		// max tokens/pricing deliberately left alone.
+		require.Equal(t, "deepseek-v4.1-flash-free", p.Models[0].ID)
+		require.True(t, p.Models[0].Capabilities.Vision)
+		require.Equal(t, int64(200000), p.Models[0].ContextWindow)
+		require.Equal(t, int64(0), p.Models[0].DefaultMaxTokens)
+		require.Equal(t, catwalk.Pricing{}, p.Models[0].Pricing)
+
+		require.Equal(t, "big-pickle", p.Models[1].ID)
+		require.False(t, p.Models[1].Capabilities.Vision)
+		require.Equal(t, int64(200000), p.Models[1].ContextWindow)
+	})
+
+	t.Run("custom provider default capabilities override what the endpoint reports", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data": [
+				{"id": "text-only-gw-model", "metadata": {"input_modalities": ["text"]}}
+			]}`))
+		}))
+		defer server.Close()
+
+		vision := true
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"mygw": {
+					APIKey:              "sk-local",
+					BaseURL:             server.URL + "/v1",
+					DefaultCapabilities: &DefaultCapabilities{Vision: &vision},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		require.NoError(t, err)
+
+		p, exists := cfg.Providers.Get("mygw")
+		require.True(t, exists)
+		require.Len(t, p.Models, 1)
+		require.True(t, p.Models[0].Capabilities.Vision,
+			"default_capabilities must override what the endpoint reported")
+	})
+
 	t.Run("custom provider with models and no discover_models uses only listed models", func(t *testing.T) {
 		cfg := &Config{
 			Providers: csync.NewMapFrom(map[string]ProviderConfig{

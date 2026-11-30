@@ -83,6 +83,11 @@ type Config struct {
 	// Existing models from config — IDs present in this list are skipped
 	// during discovery (user-specified models win).
 	ExistingModels []catwalk.Model
+	// DefaultVision and DefaultAudio force capabilities onto every model
+	// discovered here, for endpoints that misreport or omit modalities. A
+	// nil pointer leaves the value the endpoint reported in place.
+	DefaultVision *bool
+	DefaultAudio  *bool
 }
 
 // Resolver resolves variable references (e.g. $ENV_VAR) in config values.
@@ -91,12 +96,7 @@ type Resolver interface {
 }
 
 type modelsResponse struct {
-	Data []struct {
-		ID      string `json:"id"`
-		Object  string `json:"object"`
-		Created int64  `json:"created"`
-		OwnedBy string `json:"owned_by"`
-	} `json:"data"`
+	Data []discoveredModel
 }
 
 // DiscoverModels fetches available models from the provider's /models endpoint.
@@ -130,15 +130,19 @@ func DiscoverModels(ctx context.Context, cfg Config, resolver Resolver) ([]catwa
 	result := make([]catwalk.Model, len(cfg.ExistingModels))
 	copy(result, cfg.ExistingModels)
 
-	// Append discovered models not already in the list.
-	for _, e := range modelsResp.Data {
-		if _, ok := existing[e.ID]; ok {
+	// Append discovered models not already in the list, populating the
+	// capabilities and limits the endpoint reported for each of them.
+	for _, entry := range modelsResp.Data {
+		if _, ok := existing[entry.ID]; ok {
 			continue
 		}
-		result = append(result, catwalk.Model{
-			ID:   e.ID,
-			Name: e.ID,
-		})
+		model := catwalk.Model{
+			ID:   entry.ID,
+			Name: entry.ID,
+		}
+		applyDiscoveredMetadata(&model, entry)
+		applyDefaultCapabilities(&model, cfg.DefaultVision, cfg.DefaultAudio)
+		result = append(result, model)
 	}
 
 	return result, nil

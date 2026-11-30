@@ -912,13 +912,32 @@ provider add llamacpp \
   --base-url "http://localhost:2222"
 ```
 
-#### Manual Model Configuration
+Discovered models are not bare IDs: Crush reads the context window, display
+name, and modalities each entry reports and fills those in, so a
+vision-capable model behind an OpenAI-compatible endpoint is usable for
+reading images without any extra configuration. `vision` and `audio`
+capabilities are inferred from the modalities a model lists (`image` and
+`audio` respectively), and context windows from `context_window`,
+`context_length`, or `max_context_length`. Endpoints that publish nothing
+about themselves simply yield IDs, as before.
 
-You can still list models explicitly. User-defined models always take
-precedence over discovered ones, and any fields you set won't be overwritten
-by auto-discovery. Auto discovery will run if the model list is empty for any
-`openai-compat` provider or if you pass `"discover_models": true` it will merge
-the found models with your hand configured ones.
+```bash
+# This gateway reports modalities itself: no model add needed, and images work.
+provider add mygw --base-url http://192.168.1.4:8080/v1 --api-key sk-local
+model large mygw/deepseek-v4.1-flash-free
+```
+
+If an endpoint under-reports (a vision-capable model that lists no modalities)
+force it for every model it discovers:
+
+```bash
+provider add mygw --base-url http://192.168.1.4:8080/v1 \
+  --api-key sk-local --default-vision true
+```
+
+`--default-vision`/`--default-audio` only affect discovered models. Use
+`model add ... --supports-images true` to set capabilities on a model you
+listed yourself.
 
 ```bash
 # crushrc

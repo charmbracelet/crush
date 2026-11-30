@@ -1263,7 +1263,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				}
 			}
 			currentAssistant.AddFinish(finishReason, finishMessage, finishDetails)
-			currentAssistant.PrismModelID, currentAssistant.PrismModelName = extractPrismModel(stepResult.ProviderMetadata)
+			setPrismModel(currentAssistant, extractPrismModel(stepResult.ProviderMetadata))
 			currentAssistant.PrismHypercreditSavings, currentAssistant.PrismDollarSavings = extractPrismSavings(stepResult.ProviderMetadata)
 			sessionLock.Lock()
 			defer sessionLock.Unlock()
@@ -1686,7 +1686,7 @@ func (a *sessionAgent) summarize(ctx context.Context, largeModel Model, sessionI
 
 	var overrideCost *float64
 	for _, step := range resp.Steps {
-		summaryMessage.PrismModelID, summaryMessage.PrismModelName = extractPrismModel(step.ProviderMetadata)
+		setPrismModel(&summaryMessage, extractPrismModel(step.ProviderMetadata))
 		summaryMessage.PrismHypercreditSavings, summaryMessage.PrismDollarSavings = extractPrismSavings(step.ProviderMetadata)
 		stepCost := a.openrouterCost(step.ProviderMetadata)
 		if stepCost != nil {
@@ -2198,21 +2198,45 @@ func (a *sessionAgent) openrouterCost(metadata fantasy.ProviderMetadata) *float6
 	return &opts.Usage.Cost
 }
 
-// extractPrismModel returns the ID and name of the model that actually
-// served the turn, as reported by the Hyper Prism model router headers,
-// or empty strings when the turn was not routed through a Prism model.
-func extractPrismModel(metadata fantasy.ProviderMetadata) (modelID, modelName string) {
+// prismModel describes the model that actually served a turn, as reported
+// by the Hyper Prism model router headers. The zero value means the turn
+// was not routed through a Prism model.
+type prismModel struct {
+	ID         string
+	Name       string
+	EffortID   string
+	EffortName string
+}
+
+// setPrismModel copies the routed model and reasoning effort reported by
+// the Prism headers onto the message.
+func setPrismModel(msg *message.Message, prism prismModel) {
+	msg.PrismModelID = prism.ID
+	msg.PrismModelName = prism.Name
+	msg.PrismModelEffortID = prism.EffortID
+	msg.PrismModelEffortName = prism.EffortName
+}
+
+// extractPrismModel returns the ID, name, and reasoning effort of the model
+// that actually served the turn, as reported by the Hyper Prism model
+// router headers, or zero values when the turn was not routed through a
+// Prism model. The effort fields are empty whenever the router did not
+// report them, even when the model ID and name are present.
+func extractPrismModel(metadata fantasy.ProviderMetadata) prismModel {
 	openaiMeta, ok := metadata[openai.Name]
 	if !ok {
-		return "", ""
+		return prismModel{}
 	}
 	pm, ok := openaiMeta.(*openai.ProviderMetadata)
 	if !ok {
-		return "", ""
+		return prismModel{}
 	}
-	_ = pm.ExtraField(hyper.PrismModelIDField, &modelID)
-	_ = pm.ExtraField(hyper.PrismModelNameField, &modelName)
-	return modelID, modelName
+	var prism prismModel
+	_ = pm.ExtraField(hyper.PrismModelIDField, &prism.ID)
+	_ = pm.ExtraField(hyper.PrismModelNameField, &prism.Name)
+	_ = pm.ExtraField(hyper.PrismModelEffortIDField, &prism.EffortID)
+	_ = pm.ExtraField(hyper.PrismModelEffortNameField, &prism.EffortName)
+	return prism
 }
 
 // modelDisplayName resolves the display name of a model from the
@@ -2235,7 +2259,7 @@ func (a *sessionAgent) modelForStepCost(model Model, metadata fantasy.ProviderMe
 	if model.ModelCfg.Provider != hyper.Name || a.cfg == nil {
 		return model
 	}
-	routedModelID, _ := extractPrismModel(metadata)
+	routedModelID := extractPrismModel(metadata).ID
 	if routedModelID == "" {
 		return model
 	}

@@ -33,6 +33,8 @@ type Message struct {
 	Provider                string        `json:"provider"`
 	PrismModelID            string        `json:"prism_model_id,omitempty"`
 	PrismModelName          string        `json:"prism_model_name,omitempty"`
+	PrismModelEffortID      string        `json:"prism_model_effort_id,omitempty"`
+	PrismModelEffortName    string        `json:"prism_model_effort_name,omitempty"`
 	PrismHypercreditSavings *float64      `json:"prism_hypercredit_savings,omitempty"`
 	PrismDollarSavings      *float64      `json:"prism_dollar_savings,omitempty"`
 	CreatedAt               int64         `json:"created_at"`

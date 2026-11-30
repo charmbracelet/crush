@@ -522,6 +522,42 @@ func TestSessionSwitchDropsDeadTerminal(t *testing.T) {
 	require.False(t, stillRegistered, "the dead session is dropped from the manager")
 }
 
+// TestTerminalsDialogOpensHiddenTerminalsChat checks that picking a
+// terminal hidden with another chat opens that chat, which shows it.
+func TestTerminalsDialogOpensHiddenTerminalsChat(t *testing.T) {
+	needsPOSIXShell(t)
+
+	u, term := newAttachedTerminalUI(t)
+	u.session = &session.Session{ID: "sess-A"}
+	_, _ = u.Update(loadSessionMsg{session: &session.Session{ID: "sess-B"}})
+	require.NotNil(t, u.detachedTerminal)
+
+	cmd := u.showTerminal(term)
+	require.NotNil(t, cmd, "the chat the terminal belongs to is loaded")
+	require.Nil(t, u.activeTerminal, "nothing shows until that chat is open")
+}
+
+// TestTerminalsDialogKillFreesHiddenSlot checks that ending a hidden
+// terminal from the dialog lets a new one start.
+func TestTerminalsDialogKillFreesHiddenSlot(t *testing.T) {
+	needsPOSIXShell(t)
+
+	u, term := newAttachedTerminalUI(t)
+	u.session = &session.Session{ID: "sess-A"}
+	_, _ = u.Update(loadSessionMsg{session: &session.Session{ID: "sess-B"}})
+
+	_ = runCmdSync(u.killTerminal(term))
+	select {
+	case <-term.Done():
+	case <-time.After(15 * time.Second):
+		t.Fatal("session did not exit in time")
+	}
+
+	require.Nil(t, u.detachedTerminal)
+	_, active := shell.GetInteractiveSessionManager().Active()
+	require.False(t, active, "the terminal slot is free again")
+}
+
 func TestAgentDrivenTerminalFullscreenAbsorbsKeys(t *testing.T) {
 	u, _ := newAgentDrivenTerminalUI(t)
 

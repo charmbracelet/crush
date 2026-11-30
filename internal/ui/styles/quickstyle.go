@@ -718,13 +718,15 @@ func quickStyle(o quickStyleOpts) Styles {
 		},
 	}
 
+	// The help bar uses the same two-tone grammar as the home footer: a
+	// lighter key and a dimmer verb, in ink-2 and ink-3.
 	s.Help = help.Styles{
-		ShortKey:       base.Foreground(o.fgMoreSubtle),
-		ShortDesc:      base.Foreground(o.fgMostSubtle),
+		ShortKey:       base.Foreground(o.fgSubtle),
+		ShortDesc:      base.Foreground(o.fgMoreSubtle),
 		ShortSeparator: base.Foreground(o.separator),
 		Ellipsis:       base.Foreground(o.separator),
-		FullKey:        base.Foreground(o.fgMoreSubtle),
-		FullDesc:       base.Foreground(o.fgMostSubtle),
+		FullKey:        base.Foreground(o.fgSubtle),
+		FullDesc:       base.Foreground(o.fgMoreSubtle),
 		FullSeparator:  base.Foreground(o.separator),
 	}
 
@@ -816,19 +818,26 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.CompactDetails.View = base.Padding(0, 1, 1, 1).Border(lipgloss.RoundedBorder()).BorderForeground(o.primary)
 	s.CompactDetails.Version = lipgloss.NewStyle().Foreground(o.separator)
 
-	// The first screen is deliberately quieter than the rest of the UI: the
-	// only accents are the wordmark, the readiness dot and the input edge.
+	// The home screen is deliberately quieter than the rest of the UI. All
+	// of these are built from palette tokens; the one accent is the ensō.
 	s.FirstScreen.Hairline = lipgloss.NewStyle().Foreground(o.separator)
 	s.FirstScreen.Wordmark = base.Bold(true)
-	s.FirstScreen.Tagline = subtle.Italic(true)
-	s.FirstScreen.Context = subtle
+	s.FirstScreen.Tagline = muted.Italic(true)
+	s.FirstScreen.Context = muted
+	s.FirstScreen.ContextParent = muted
+	s.FirstScreen.ContextLeaf = lipgloss.NewStyle().Foreground(o.fgSubtle)
 	s.FirstScreen.Prompt = base
-	s.FirstScreen.Status = muted
+	s.FirstScreen.Voice = muted.Italic(true)
+	s.FirstScreen.Status = lipgloss.NewStyle().Foreground(o.fgSubtle)
 	s.FirstScreen.Dot = lipgloss.NewStyle().Foreground(o.success)
-	s.FirstScreen.HintKey = muted
-	s.FirstScreen.HintText = subtle
+	s.FirstScreen.HintKey = lipgloss.NewStyle().Foreground(o.fgSubtle)
+	s.FirstScreen.HintText = muted
 	s.FirstScreen.InputEdge = lipgloss.NewStyle().BorderForeground(o.bgMostVisible)
-	s.FirstScreen.Notice = lipgloss.NewStyle().Foreground(o.warning)
+	s.FirstScreen.Surface = lipgloss.NewStyle().Background(o.bgLeastVisible)
+	s.FirstScreen.Bar = lipgloss.NewStyle().Foreground(o.accent)
+	s.FirstScreen.BarInactive = lipgloss.NewStyle().Foreground(o.separator)
+	s.FirstScreen.Warn = lipgloss.NewStyle().Foreground(o.warning)
+	s.FirstScreen.Notice = lipgloss.NewStyle().Foreground(o.error)
 
 	// Tool rendering styles
 	s.Tool.IconPending = base.Foreground(o.successMostSubtle).SetString(ToolPending)
@@ -1092,8 +1101,10 @@ func quickStyle(o quickStyleOpts) Styles {
 	}
 
 	s.Messages.NoContent = lipgloss.NewStyle().Foreground(o.fgBase)
+	// The user rail is a bar, not a border: a hairline when the message is
+	// blurred and the accent when it holds focus.
 	s.Messages.UserBlurred = s.Messages.NoContent.PaddingLeft(1).BorderLeft(true).
-		BorderForeground(o.primary).BorderStyle(lipgloss.NormalBorder())
+		BorderForeground(o.separator).BorderStyle(lipgloss.NormalBorder())
 	s.Messages.UserFocused = s.Messages.NoContent.PaddingLeft(1).BorderLeft(true).
 		BorderForeground(o.primary).BorderStyle(messageFocussedBorder)
 	s.Messages.AssistantBlurred = s.Messages.NoContent.PaddingLeft(2)
@@ -1193,7 +1204,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Models.ModelPicker.RuleColor = o.separator
 	s.Dialog.Models.ModelPicker.GroupTitle = muted
 	s.Dialog.Models.ModelPicker.GroupLine = lipgloss.NewStyle().Foreground(o.separator)
-	s.Dialog.Models.ModelPicker.View = base.Border(lipgloss.RoundedBorder()).BorderForeground(o.separator)
+	s.Dialog.Models.ModelPicker.View = base.Background(o.bgBase).Border(lipgloss.RoundedBorder()).BorderForeground(o.separator)
 
 	// Dialog.Permissions
 	s.Dialog.Permissions.KeyText = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
@@ -1205,7 +1216,9 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Quit.Hint = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Dialog.Quit.Warning = lipgloss.NewStyle().Foreground(o.destructive)
 	s.Dialog.Quit.Frame = lipgloss.NewStyle().BorderForeground(o.primary).Border(lipgloss.RoundedBorder()).Padding(1, 1)
-	s.Dialog.View = base.Border(lipgloss.RoundedBorder()).BorderForeground(o.primary)
+	// Dialogs are floating surfaces: an opaque fill keeps underlying chrome
+	// from bleeding through the rounded hairline.
+	s.Dialog.View = base.Background(o.bgBase).Border(lipgloss.RoundedBorder()).BorderForeground(o.primary)
 	s.Dialog.PrimaryText = base.Padding(0, 1).Foreground(o.primary)
 	s.Dialog.SecondaryText = base.Padding(0, 1).Foreground(o.fgMostSubtle)
 	s.Dialog.HelpView = base.Padding(0, 1).AlignHorizontal(lipgloss.Left)
@@ -1217,7 +1230,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Help.FullDesc = base.Foreground(o.fgMostSubtle)
 	s.Dialog.Help.FullSeparator = base.Foreground(o.separator)
 	s.Dialog.NormalItem = base.Padding(0, 1).Foreground(o.fgBase)
-	s.Dialog.SelectedItem = base.Padding(0, 1).Background(o.primary).Foreground(o.onPrimary)
+	// A muted fill plus ink-1 text marks selection without a saturated band.
+	s.Dialog.SelectedItem = base.Padding(0, 1).Background(o.planMoreSubtle).Foreground(o.fgBase)
 	s.Dialog.InputPrompt = base.Margin(1, 1)
 	s.Dialog.PromptMessage = base.Foreground(o.fgSubtle).Padding(0, 1)
 	s.Dialog.PromptKey = base.Foreground(o.fgSubtle).Padding(0, 1)

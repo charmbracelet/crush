@@ -88,6 +88,14 @@ var badgeInkExceptions = map[string]map[string]string{
 		"Status.WarnIndicator": "#faf9f4",
 		"Status.WarnMessage":   "#faf9f4",
 	},
+	// Murasaki Ink Light's message fills are pale tints of the signal
+	// hues, so their text takes the sumi ink instead of the paper surface.
+	"murasaki-ink-light": {
+		"Status.SuccessMessage": "#2a2622",
+		"Status.InfoMessage":    "#2a2622",
+		"Status.UpdateMessage":  "#2a2622",
+		"Status.WarnMessage":    "#2a2622",
+	},
 }
 
 // TestBadgeInk_BuiltinsKeepTheirInk pins the built-in themes' look: each

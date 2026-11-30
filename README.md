@@ -401,7 +401,9 @@ dialog.
 
 | Theme                | Name                          |
 | -------------------- | ----------------------------- |
-| Charmtone Pantera    | `charmtone-panther` (default) |
+| Murasaki Ink         | `murasaki-ink` (default)      |
+| Murasaki Ink Light   | `murasaki-ink-light`          |
+| Charmtone Pantera    | `charmtone-panther`           |
 | Gruvbox Dark         | `gruvbox-dark`                |
 | Kanso Evening Zen    | `kanso-evening-zen`           |
 | Kanso Morning Matcha | `kanso-morning-matcha`        |

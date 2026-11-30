@@ -27,26 +27,23 @@ func ThemeKeyForProvider(providerID string) string {
 }
 
 // ThemeForProvider returns the Styles associated with the given provider
-// ID. Unknown or empty provider IDs yield the default Charmtone Pantera
-// theme.
+// ID. Unknown or empty provider IDs yield the default Murasaki Ink theme.
 func ThemeForProvider(providerID string) Styles {
 	return ThemeForKey(ThemeKeyForProvider(providerID))
 }
 
 // ThemeForKey returns the Styles for a key returned by
-// [ThemeKeyForProvider]. Unknown keys yield the default Charmtone Pantera
-// theme.
+// [ThemeKeyForProvider]. Unknown keys yield the default Murasaki Ink theme.
 func ThemeForKey(key string) Styles {
 	switch key {
 	case "hyper":
 		return HypercrushObsidiana()
 	default:
-		return CharmtonePantera()
+		return MurasakiInk()
 	}
 }
 
-// CharmtonePantera returns the Charmtone dark theme. It's the default style
-// for the UI.
+// CharmtonePantera returns the Charmtone dark theme.
 func CharmtonePantera() Styles {
 	return charmtoneOverrides(quickStyle(charmtoneOpts()))
 }
@@ -173,6 +170,183 @@ func charmtoneOverrides(s Styles) Styles {
 // HypercrushObsidiana returns the Hypercrush dark theme.
 func HypercrushObsidiana() Styles {
 	return CharmtonePantera()
+}
+
+// murasakiInkOpts returns the Murasaki Ink palette: a warm charcoal ground,
+// washi-warm ink and a single muted violet seal. Signal hues are desaturated
+// and reserved for deviations, so none of them competes with the accent.
+func murasakiInkOpts() quickStyleOpts {
+	return quickStyleOpts{
+		primary:   lipgloss.Color("#A898EE"), // ink-violet seal
+		secondary: lipgloss.Color("#C4B5F5"), // pale violet, gradients only
+		accent:    lipgloss.Color("#A898EE"),
+		keyword:   lipgloss.Color("#BCA9F2"),
+
+		fgBase:       lipgloss.Color("#E8E3DA"), // ink-1
+		fgSubtle:     lipgloss.Color("#A8A29A"), // ink-2
+		fgMoreSubtle: lipgloss.Color("#6E6860"), // ink-3
+		fgMostSubtle: lipgloss.Color("#4A463F"), // ink-4, meta only
+
+		onPrimary: lipgloss.Color("#161513"),
+
+		bgBase:         lipgloss.Color("#161513"), // ground
+		bgLeastVisible: lipgloss.Color("#1E1C1A"), // surface
+		bgLessVisible:  lipgloss.Color("#282521"), // raised
+		bgMostVisible:  lipgloss.Color("#34302A"),
+
+		separator: lipgloss.Color("#34312C"),
+
+		destructive:       lipgloss.Color("#D9645A"),
+		destructiveSubtle: lipgloss.Color("#8A4038"),
+		error:             lipgloss.Color("#D9645A"), // rust
+		warningSubtle:     lipgloss.Color("#B0802F"),
+		warning:           lipgloss.Color("#D9A441"), // ochre
+		attention:         lipgloss.Color("#D9A441"),
+		busy:              lipgloss.Color("#A898EE"),
+		info:              lipgloss.Color("#9AA9C4"),
+		infoMoreSubtle:    lipgloss.Color("#6B7891"),
+		infoMostSubtle:    lipgloss.Color("#454E60"),
+		success:           lipgloss.Color("#8FB98B"), // sage
+		successMoreSubtle: lipgloss.Color("#6D936A"),
+		successMostSubtle: lipgloss.Color("#5C7F59"),
+		yolo:              lipgloss.Color("#D9A441"),
+		plan:              lipgloss.Color("#A898EE"),
+		planMoreSubtle:    lipgloss.Color("#342D52"), // accent-fill
+
+		diffInsertFg:       lipgloss.Color("#8FB98B"),
+		diffInsertCodeBg:   lipgloss.Color("#1E2A1C"),
+		diffInsertGutterBg: lipgloss.Color("#172019"),
+		diffDeleteFg:       lipgloss.Color("#D9645A"),
+		diffDeleteCodeBg:   lipgloss.Color("#2A1A18"),
+		diffDeleteGutterBg: lipgloss.Color("#201413"),
+
+		button:         lipgloss.Color("#A898EE"),
+		buttonSubtle:   lipgloss.Color("#282521"),
+		buttonInactive: lipgloss.Color("#4A463F"),
+		buttonHovered:  lipgloss.Color("#C4B5F5"),
+
+		ansiBlack:   lipgloss.Color("#161513"),
+		ansiRed:     lipgloss.Color("#D9645A"),
+		ansiGreen:   lipgloss.Color("#8FB98B"),
+		ansiYellow:  lipgloss.Color("#D9A441"),
+		ansiBlue:    lipgloss.Color("#A898EE"),
+		ansiMagenta: lipgloss.Color("#B9A0E8"),
+		ansiCyan:    lipgloss.Color("#8FA9B8"),
+		ansiWhite:   lipgloss.Color("#A8A29A"),
+
+		ansiBrightBlack:   lipgloss.Color("#34312C"),
+		ansiBrightRed:     lipgloss.Color("#E8837A"),
+		ansiBrightGreen:   lipgloss.Color("#A9CCA5"),
+		ansiBrightYellow:  lipgloss.Color("#EBC06A"),
+		ansiBrightBlue:    lipgloss.Color("#C4B5F5"),
+		ansiBrightMagenta: lipgloss.Color("#D3BEF5"),
+		ansiBrightCyan:    lipgloss.Color("#AEC7D4"),
+		ansiBrightWhite:   lipgloss.Color("#E8E3DA"),
+	}
+}
+
+// murasakiInkOverrides retints the two home styles that quickStyle derives
+// from status and surface roles rather than from the accent token.
+func murasakiInkOverrides(s Styles) Styles {
+	o := murasakiInkOpts()
+	s = legibleBadges(s, o)
+	s.FirstScreen.Dot = s.FirstScreen.Dot.Foreground(o.primary)
+	s.FirstScreen.InputEdge = s.FirstScreen.InputEdge.BorderForeground(o.separator)
+	return s
+}
+
+// MurasakiInk returns the Murasaki Ink dark theme: warm charcoal ground,
+// washi-warm ink and a single muted violet seal. It is the default theme.
+func MurasakiInk() Styles {
+	return murasakiInkOverrides(quickStyle(murasakiInkOpts()))
+}
+
+// murasakiInkLightOpts returns the Murasaki Ink light palette: washi paper
+// ground, sumi ink and the same violet seal deepened for a light ground.
+func murasakiInkLightOpts() quickStyleOpts {
+	return quickStyleOpts{
+		primary:   lipgloss.Color("#6A4BC0"), // deepened ink-violet seal
+		secondary: lipgloss.Color("#9B86E0"), // pale violet, gradients only
+		accent:    lipgloss.Color("#6A4BC0"),
+		keyword:   lipgloss.Color("#7E5FD6"),
+
+		fgBase:       lipgloss.Color("#2A2622"), // sumi ink
+		fgSubtle:     lipgloss.Color("#575146"),
+		fgMoreSubtle: lipgloss.Color("#857E70"),
+		fgMostSubtle: lipgloss.Color("#A79F90"),
+
+		onPrimary: lipgloss.Color("#FFFFFF"),
+
+		bgBase:         lipgloss.Color("#F3EFE6"), // washi paper
+		bgLeastVisible: lipgloss.Color("#FBF8F1"), // surface
+		bgLessVisible:  lipgloss.Color("#FDFBF6"), // raised
+		bgMostVisible:  lipgloss.Color("#E9E2D3"),
+
+		separator: lipgloss.Color("#D5CCBB"),
+
+		destructive:       lipgloss.Color("#A93F35"),
+		destructiveSubtle: lipgloss.Color("#C98D85"),
+		error:             lipgloss.Color("#A93F35"),
+		warningSubtle:     lipgloss.Color("#C9A25A"),
+		warning:           lipgloss.Color("#8A6410"),
+		attention:         lipgloss.Color("#8A6410"),
+		busy:              lipgloss.Color("#6A4BC0"),
+		info:              lipgloss.Color("#46587C"),
+		infoMoreSubtle:    lipgloss.Color("#71809B"),
+		infoMostSubtle:    lipgloss.Color("#A9B2C4"),
+		success:           lipgloss.Color("#4E7A46"),
+		successMoreSubtle: lipgloss.Color("#7AA672"),
+		successMostSubtle: lipgloss.Color("#A9C4A2"),
+		yolo:              lipgloss.Color("#8A6410"),
+		plan:              lipgloss.Color("#6A4BC0"),
+		planMoreSubtle:    lipgloss.Color("#E3DAF9"), // selection fill
+
+		diffInsertFg:       lipgloss.Color("#3F6B37"),
+		diffInsertCodeBg:   lipgloss.Color("#DCE8D4"),
+		diffInsertGutterBg: lipgloss.Color("#D2E2C8"),
+		diffDeleteFg:       lipgloss.Color("#A93F35"),
+		diffDeleteCodeBg:   lipgloss.Color("#F2DCD6"),
+		diffDeleteGutterBg: lipgloss.Color("#EBD2CC"),
+
+		button:         lipgloss.Color("#6A4BC0"),
+		buttonSubtle:   lipgloss.Color("#E9E2D3"),
+		buttonInactive: lipgloss.Color("#A79F90"),
+		buttonHovered:  lipgloss.Color("#8B6FD9"),
+
+		ansiBlack:   lipgloss.Color("#2A2622"),
+		ansiRed:     lipgloss.Color("#A93F35"),
+		ansiGreen:   lipgloss.Color("#4E7A46"),
+		ansiYellow:  lipgloss.Color("#8A6410"),
+		ansiBlue:    lipgloss.Color("#4C5FA8"),
+		ansiMagenta: lipgloss.Color("#7A4FA8"),
+		ansiCyan:    lipgloss.Color("#3E7A86"),
+		ansiWhite:   lipgloss.Color("#A79F90"),
+
+		ansiBrightBlack:   lipgloss.Color("#857E70"),
+		ansiBrightRed:     lipgloss.Color("#C4574C"),
+		ansiBrightGreen:   lipgloss.Color("#63975A"),
+		ansiBrightYellow:  lipgloss.Color("#A87F1A"),
+		ansiBrightBlue:    lipgloss.Color("#5F77C4"),
+		ansiBrightMagenta: lipgloss.Color("#9668C4"),
+		ansiBrightCyan:    lipgloss.Color("#4E93A0"),
+		ansiBrightWhite:   lipgloss.Color("#FBF8F1"),
+	}
+}
+
+// MurasakiInkLight returns the Murasaki Ink light theme, the washi
+// counterpart of [MurasakiInk].
+func MurasakiInkLight() Styles {
+	return murasakiInkLightOverrides(quickStyle(murasakiInkLightOpts()))
+}
+
+// murasakiInkLightOverrides applies the same home retints as the dark
+// theme, from the light palette.
+func murasakiInkLightOverrides(s Styles) Styles {
+	o := murasakiInkLightOpts()
+	s = legibleBadges(s, o)
+	s.FirstScreen.Dot = s.FirstScreen.Dot.Foreground(o.primary)
+	s.FirstScreen.InputEdge = s.FirstScreen.InputEdge.BorderForeground(o.separator)
+	return s
 }
 
 // gruvboxDarkOpts returns the quickStyleOpts for the Gruvbox Dark theme,
@@ -1098,6 +1272,8 @@ var builtinThemes = map[string]func() quickStyleOpts{
 	"kitt":                 kittOpts,
 	"kanso-morning-matcha": kansoMorningMatchaOpts,
 	"kanso-evening-zen":    kansoEveningZenOpts,
+	"murasaki-ink":         murasakiInkOpts,
+	"murasaki-ink-light":   murasakiInkLightOpts,
 }
 
 // builtinThemeOverrides maps theme names to functions that apply
@@ -1111,6 +1287,8 @@ var builtinThemeOverrides = map[string]func(Styles) Styles{
 	"kitt":                 kittOverrides,
 	"kanso-morning-matcha": kansoMorningMatchaOverrides,
 	"kanso-evening-zen":    kansoEveningZenOverrides,
+	"murasaki-ink":         murasakiInkOverrides,
+	"murasaki-ink-light":   murasakiInkLightOverrides,
 }
 
 // deprecatedThemeNames maps legacy built-in theme names to their current
@@ -1139,15 +1317,13 @@ func BuiltinThemeNames() []string {
 	return names
 }
 
-// LoadTheme loads a theme by name. User theme files (in ThemeDirs) take
-// precedence over built-in themes of the same name. Returns
-// CharmtonePantera styles for an empty name. Returns an error if the
-// name is not recognized as either a user file or a built-in.
 // LoadTheme loads a theme by name. Global user theme files take precedence
-// over built-in themes of the same name. Empty names use tone.
+// over built-in themes of the same name. Empty names use the default
+// Murasaki Ink theme. Returns an error if the name is not recognized as
+// either a user file or a built-in.
 func LoadTheme(name string) (Styles, error) {
 	if name == "" {
-		return CharmtonePantera(), nil
+		return MurasakiInk(), nil
 	}
 	key := normalizeThemeName(name)
 
@@ -1171,14 +1347,14 @@ func LoadTheme(name string) (Styles, error) {
 }
 
 // ThemeFromConfig resolves the configured theme name, falling back to the
-// default Charmtone theme when the config value is empty or invalid. The
+// default Murasaki Ink theme when the config value is empty or invalid. The
 // fallback is logged so a missing or broken theme file is not silently
 // replaced by different colors.
 func ThemeFromConfig(name string) Styles {
 	s, err := LoadTheme(name)
 	if err != nil {
 		slog.Warn("Falling back to the default theme", "configured_theme", name, "reason", err)
-		return CharmtonePantera()
+		return MurasakiInk()
 	}
 	return s
 }

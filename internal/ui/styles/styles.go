@@ -129,20 +129,27 @@ type Styles struct {
 		Title   lipgloss.Style
 	}
 
-	// FirstScreen styles the quiet, single-action first-run screen. Every
-	// field is token-driven in quickStyle so custom themes inherit it.
+	// FirstScreen styles the quiet, single-action home screen. Every field
+	// is token-driven in quickStyle so custom themes inherit it.
 	FirstScreen struct {
-		Hairline  lipgloss.Style // Left margin rule.
-		Wordmark  lipgloss.Style // Small "crush" wordmark.
-		Tagline   lipgloss.Style // One-line intent statement.
-		Context   lipgloss.Style // cwd and git branch.
-		Prompt    lipgloss.Style // Invitation above the input.
-		Status    lipgloss.Style // Current model / connection state.
-		Dot       lipgloss.Style // Breathing readiness dot.
-		HintKey   lipgloss.Style // Key names in the help line.
-		HintText  lipgloss.Style // Action names in the help line.
-		InputEdge lipgloss.Style // Border of the input box.
-		Notice    lipgloss.Style // Transient guidance line.
+		Hairline      lipgloss.Style // Left margin rule, used as the no-fill fallback.
+		Wordmark      lipgloss.Style // Small "crush" wordmark.
+		Tagline       lipgloss.Style // One-line intent statement, used on splash and About.
+		Context       lipgloss.Style // Quietest context fallback.
+		ContextParent lipgloss.Style // Elided parent path.
+		ContextLeaf   lipgloss.Style // Emphasised leaf path.
+		Prompt        lipgloss.Style // Invitation above the input.
+		Voice         lipgloss.Style // Italic system voice: the placeholder.
+		Status        lipgloss.Style // Chip state text.
+		Dot           lipgloss.Style // Ensō status glyph.
+		HintKey       lipgloss.Style // Key names in the help line.
+		HintText      lipgloss.Style // Verb names in the help line.
+		InputEdge     lipgloss.Style // Hairline fallback when fills are disabled.
+		Surface       lipgloss.Style // Filled prompt surface.
+		Bar           lipgloss.Style // Focused left bar.
+		BarInactive   lipgloss.Style // Unfocused left bar.
+		Warn          lipgloss.Style // Persistent risk-mode marker.
+		Notice        lipgloss.Style // Transient guidance line.
 	}
 
 	// Tool calls

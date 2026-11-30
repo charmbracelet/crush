@@ -1064,9 +1064,10 @@
         "active_theme": {
           "type": "string",
           "description": "Name of the currently active theme",
-          "default": "charmtone-panther",
+          "default": "murasaki-ink",
           "examples": [
-            "charmtone-panther",
+            "murasaki-ink",
+            "murasaki-ink-light",
             "gruvbox-dark",
             "kanso-morning-matcha",
             "kanso-evening-zen",
@@ -1112,6 +1113,9 @@
           ],
           "description": "Exit banner style after quitting Crush",
           "default": "default"
+        },
+        "reduce_motion": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false,

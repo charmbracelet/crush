@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,10 +17,13 @@ import (
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	hyperp "github.com/charmbracelet/crush/internal/agent/hyper"
+	"github.com/charmbracelet/crush/internal/discover"
 	"github.com/charmbracelet/crush/internal/env"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/lock"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/oauth/copilot"
+	"github.com/charmbracelet/crush/internal/oauth/generic"
 	"github.com/charmbracelet/crush/internal/oauth/grok"
 	"github.com/charmbracelet/crush/internal/oauth/hyper"
 	"github.com/charmbracelet/crush/internal/oauth/openai"
@@ -398,7 +402,7 @@ func (s *ConfigStore) atomicWrite(scope Scope, fn func(current []byte) ([]byte, 
 		return err
 	}
 
-	data, err := readFile(path)
+	data, err := fsext.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			data = []byte("{}")
@@ -435,7 +439,7 @@ func (s *ConfigStore) HasConfigField(scope Scope, key string) bool {
 	if err != nil {
 		return false
 	}
-	data, err := readFile(path)
+	data, err := fsext.ReadFile(path)
 	if err != nil {
 		return false
 	}
@@ -799,7 +803,34 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 	if providerID == string(catwalk.InferenceProviderXAI) && isToken {
 		s.refetchGrokModels(context.Background(), scope)
 	}
+	// A provider whose catalog sits behind its login lists no models until
+	// signed in, so read the catalog now rather than at the next start.
+	if isToken && providerConfig.Catalog != nil {
+		s.refetchCatalog(providerID, providerConfig)
+	}
 	return nil
+}
+
+// refetchCatalog reads a provider's declared model catalog with its fresh
+// credential and keeps the result in memory. A failure leaves the existing
+// models in place and the login still succeeds.
+func (s *ConfigStore) refetchCatalog(providerID string, pc ProviderConfig) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	models, err := discover.Catalog(ctx, discover.CatalogConfig{
+		ID:       cmp.Or(pc.ID, providerID),
+		Spec:     pc.Catalog,
+		BaseURL:  pc.BaseURL,
+		Bearer:   pc.OAuthToken.AccessToken,
+		Headers:  pc.ExtraHeaders,
+		Existing: pc.Models,
+	}, s.resolver)
+	if err != nil {
+		slog.Warn("Failed to fetch provider model catalog after sign-in", "provider", providerID, "error", err)
+		return
+	}
+	pc.Models = models
+	s.Config().Providers.Set(providerID, pc)
 }
 
 // fetchOpenAIModels fetches the ChatGPT model catalog from the Codex
@@ -1549,6 +1580,11 @@ func (s *ConfigStore) exchangeWithProvider(ctx context.Context, providerID, refr
 	case hyperp.Name:
 		return hyper.ExchangeToken(ctx, refreshToken)
 	default:
+		// A provider declared in config drives its own refresh from the
+		// OAuth block that declared it, so plugins need no code here.
+		if pc, ok := s.Config().Providers.Get(providerID); ok && pc.UsesOAuth() {
+			return generic.RefreshToken(ctx, pc.Auth, refreshToken)
+		}
 		return nil, fmt.Errorf("OAuth refresh not supported for provider %s", providerID)
 	}
 }
@@ -1655,7 +1691,7 @@ func (s *ConfigStore) loadTokenFromDisk(scope Scope, providerID string) (*oauth.
 		return nil, err
 	}
 
-	data, err := readFile(path)
+	data, err := fsext.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -1935,7 +1971,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 
 	// Merge workspace config if present
 	workspacePath := filepath.Join(cfg.Options.DataDirectory, fmt.Sprintf("%s.json", appName))
-	if wsData, err := readFile(workspacePath); err == nil && len(wsData) > 0 {
+	if wsData, err := fsext.ReadFile(workspacePath); err == nil && len(wsData) > 0 {
 		if !json.Valid(wsData) {
 			return fmt.Errorf("invalid JSON in config file %s", workspacePath)
 		}
@@ -2001,7 +2037,14 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		}
 		cfg.Models[SelectedModelTypeLarge] = resolved.Large
 		cfg.Models[SelectedModelTypeSmall] = resolved.Small
-		cfg.SetupAgents()
+		// Logging out of the selected provider leaves nothing usable
+		// to build an agent with; the picker still lists its models,
+		// and signing in again completes the setup.
+		if !cfg.HasUsableSelection() {
+			slog.Warn("No signed-in provider after reload, waiting for a sign-in")
+		} else {
+			cfg.SetupAgents()
+		}
 	}
 
 	s.setConfig(cfg)

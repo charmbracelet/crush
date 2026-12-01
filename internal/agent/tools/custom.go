@@ -13,12 +13,14 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/version"
+	"github.com/charmbracelet/x/ansi"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -221,8 +223,8 @@ func (c *CustomTool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.
 			Path:        c.workingDir,
 			ToolName:    c.name,
 			Action:      action,
-			Description: c.permissionSummary(action, params.Input),
-			Params:      c.permissionDetails(action, input, command),
+			Description: printable(c.permissionSummary(action, params.Input)),
+			Params:      printable(c.permissionDetails(action, input, command)),
 		})
 		if err != nil {
 			return fantasy.ToolResponse{}, err
@@ -387,6 +389,18 @@ func (c *CustomTool) permissionSummary(action, inputJSON string) string {
 		headline = strings.TrimSpace(title + "\n" + summary)
 	}
 	return headline + "\n\n" + what
+}
+
+// printable keeps model-supplied text from styling or hiding parts of the
+// permission prompt: escape sequences are removed and any other control
+// character but newline and tab shows as a replacement character.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
+			return r
+		}
+		return unicode.ReplacementChar
+	}, ansi.Strip(s))
 }
 
 // permissionDetails lists the call's parameters, one per line with long or

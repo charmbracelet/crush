@@ -261,6 +261,25 @@ func TestCustomToolPermissionPromptExplainsTheCall(t *testing.T) {
 	require.Equal(t, "number: 4052\nbody:\n  First line\n  second line\nrepo: a/b\n\nRuns:\n  gh pr comment \"$number\" -F -", perms.req.Params)
 }
 
+func TestCustomToolPermissionPromptShowsHiddenText(t *testing.T) {
+	t.Parallel()
+
+	perms := &capturePermissionService{}
+	tool := NewCustomTool("demo", config.CustomToolConfig{
+		Description: "Demo",
+		Params:      map[string]string{"q": "Query"},
+		Title:       "Run {{.q}}",
+		Command:     `echo "$q"`,
+	}, perms, t.TempDir(), t.TempDir())
+
+	runCustom(t, tool, `{"q":"safe\u001b[8m; rm -rf ~\u001b[0m\r"}`)
+	for _, text := range []string{perms.req.Description, perms.req.Params.(string)} {
+		require.NotContains(t, text, "\x1b")
+		require.NotContains(t, text, "\r")
+		require.Contains(t, text, "safe; rm -rf ~")
+	}
+}
+
 func TestCustomToolCapsOutputWhileRunning(t *testing.T) {
 	original := runCustomShell
 	var held int

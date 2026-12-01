@@ -2,11 +2,49 @@ package chat
 
 import (
 	"encoding/json"
+	"fmt"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 )
+
+// quoteSearchPattern wraps a search pattern in double quotes for the header.
+func quoteSearchPattern(pattern string) string {
+	return `"` + pattern + `"`
+}
+
+// matchCountSuffix formats a match count for a search header.
+func matchCountSuffix(n int) string {
+	if n == 1 {
+		return " (1 match)"
+	}
+	return fmt.Sprintf(" (%d matches)", n)
+}
+
+// globMatchCount reports the file count from a successful glob result.
+func globMatchCount(opts *ToolRenderOpts) (int, bool) {
+	if opts.Result == nil || opts.Result.IsError {
+		return 0, false
+	}
+	var meta tools.GlobResponseMetadata
+	if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err != nil {
+		return 0, false
+	}
+	return meta.NumberOfFiles, true
+}
+
+// grepMatchCount reports the match count from a successful grep result.
+func grepMatchCount(opts *ToolRenderOpts) (int, bool) {
+	if opts.Result == nil || opts.Result.IsError {
+		return 0, false
+	}
+	var meta tools.GrepResponseMetadata
+	if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err != nil {
+		return 0, false
+	}
+	return meta.NumberOfMatches, true
+}
 
 // -----------------------------------------------------------------------------
 // Glob Tool
@@ -35,8 +73,8 @@ type GlobToolRenderContext struct{}
 // RenderTool implements the [ToolRenderer] interface.
 func (g *GlobToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	cappedWidth := cappedMessageWidth(width)
-	if opts.IsStreamingInput() {
-		return pendingTool(sty, "Glob", opts.Anim, opts.Compact)
+	if opts.IsStreamingInput() || (opts.Result == nil && opts.Status == ToolStatusRunning) {
+		return pendingInlineTool(sty, "Finding files…", opts.Anim)
 	}
 
 	var params tools.GlobParams
@@ -44,7 +82,11 @@ func (g *GlobToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, cappedWidth)
 	}
 
-	toolParams := []string{params.Pattern}
+	main := quoteSearchPattern(params.Pattern)
+	if n, ok := globMatchCount(opts); ok {
+		main += matchCountSuffix(n)
+	}
+	toolParams := []string{main}
 	if params.Path != "" {
 		toolParams = append(toolParams, "path", params.Path)
 	}
@@ -91,36 +133,23 @@ func NewGrepToolMessageItem(
 // GrepToolRenderContext renders grep tool messages.
 type GrepToolRenderContext struct{}
 
-// partialGrepParams recovers the grep parameters that already finished
-// streaming from a partial tool call input.
-func partialGrepParams(input string) tools.GrepParams {
-	fields := partialJSONFields(input)
-	var params tools.GrepParams
-	params.Pattern, _ = fields["pattern"].(string)
-	params.Path, _ = fields["path"].(string)
-	params.Include, _ = fields["include"].(string)
-	params.Literal, _ = fields["literal"].(bool)
-	return params
-}
-
 // RenderTool implements the [ToolRenderer] interface.
 func (g *GrepToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	cappedWidth := cappedMessageWidth(width)
-	var params tools.GrepParams
-	if err := json.Unmarshal([]byte(opts.ToolCall.Input), &params); err != nil {
-		if !opts.IsStreamingInput() {
-			return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, cappedWidth)
-		}
-		// While the tool call input is still streaming it is incomplete
-		// and not valid JSON yet. Show whatever fields already arrived,
-		// or the plain spinner until the pattern is complete.
-		params = partialGrepParams(opts.ToolCall.Input)
-		if params.Pattern == "" {
-			return pendingTool(sty, "Grep", opts.Anim, opts.Compact)
-		}
+	if opts.IsStreamingInput() || (opts.Result == nil && opts.Status == ToolStatusRunning) {
+		return pendingInlineTool(sty, "Searching content…", opts.Anim)
 	}
 
-	toolParams := []string{params.Pattern}
+	var params tools.GrepParams
+	if err := json.Unmarshal([]byte(opts.ToolCall.Input), &params); err != nil {
+		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, cappedWidth)
+	}
+
+	main := quoteSearchPattern(params.Pattern)
+	if n, ok := grepMatchCount(opts); ok {
+		main += matchCountSuffix(n)
+	}
+	toolParams := []string{main}
 	if params.Path != "" {
 		toolParams = append(toolParams, "path", params.Path)
 	}
@@ -129,15 +158,6 @@ func (g *GrepToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 	}
 	if params.Literal {
 		toolParams = append(toolParams, "literal", "true")
-	}
-
-	if opts.IsStreamingInput() {
-		header := toolHeader(sty, opts.Status, "Grep", cappedWidth, opts, toolParams...)
-		var animView string
-		if opts.Anim != nil {
-			animView = opts.Anim.Render()
-		}
-		return header + " " + animView
 	}
 
 	header := toolHeader(sty, opts.Status, "Grep", cappedWidth, opts, toolParams...)

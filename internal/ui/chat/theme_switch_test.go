@@ -60,14 +60,14 @@ func TestClearItemCache_ReachesNestedTools(t *testing.T) {
 			}
 
 			// Rendering the parent caches the child's render too.
-			require.NotContains(t, parent.Render(80), sgrColor("#ff0404")+"*.go")
+			require.NotContains(t, parent.Render(80), sgrColor("#ff0404")+"\"*.go\"")
 
 			sty = switchedStyles(t, "#010203")
 			ClearItemCache(parent)
 
 			// The pattern is drawn by the nested tool alone, in
 			// fg_most_subtle.
-			require.Contains(t, parent.Render(80), sgrColor("#ff0404")+"*.go",
+			require.Contains(t, parent.Render(80), sgrColor("#ff0404")+"\"*.go\"",
 				"nested tool kept its old-theme render")
 		})
 	}

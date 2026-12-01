@@ -1983,6 +1983,8 @@ func (m *UI) setSessionMessages(msgs []message.Message) tea.Cmd {
 	// session re-enable the clock.
 	m.animClock.frozen = !m.isAgentBusy()
 
+	items = chat.GroupMessageItems(m.com.Styles, items)
+
 	if cmd := m.chat.SetMessages(items...); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
@@ -2199,7 +2201,7 @@ func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 	case message.Assistant:
 		items := chat.ExtractMessageItems(m.com.Styles, &msg, nil, m.com.Workspace.WorkingDir())
 		m.setMessagePlanFlags(items)
-		m.chat.AppendMessages(items...)
+		m.chat.AppendGroupedMessages(m.com.Styles, items...)
 		if m.chat.Follow() {
 			m.chat.ScrollToBottom()
 		}
@@ -2212,16 +2214,15 @@ func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 		}
 	case message.Tool:
 		for _, tr := range msg.ToolResults() {
-			toolItem := m.chat.MessageItem(tr.ToolCallID)
+			toolItem := m.chat.ToolItem(tr.ToolCallID)
 			if toolItem == nil {
 				// we should have an item!
 				continue
 			}
-			if toolMsgItem, ok := toolItem.(chat.ToolMessageItem); ok {
-				toolMsgItem.SetResult(&tr)
-				if m.chat.Follow() {
-					m.chat.ScrollToBottom()
-				}
+			toolItem.SetResult(&tr)
+			m.chat.TouchToolItem(tr.ToolCallID)
+			if m.chat.Follow() {
+				m.chat.ScrollToBottom()
 			}
 		}
 	}
@@ -2344,13 +2345,14 @@ func (m *UI) updateSessionMessage(msg message.Message) tea.Cmd {
 
 	var items []chat.MessageItem
 	for _, tc := range msg.ToolCalls() {
-		existingToolItem := m.chat.MessageItem(tc.ID)
-		if toolItem, ok := existingToolItem.(chat.ToolMessageItem); ok {
-			existingToolCall := toolItem.ToolCall()
+		existingToolItem := m.chat.ToolItem(tc.ID)
+		if existingToolItem != nil {
+			existingToolCall := existingToolItem.ToolCall()
 			// only update if finished state changed or input changed
 			// to avoid clearing the cache
 			if (tc.Finished && !existingToolCall.Finished) || tc.Input != existingToolCall.Input {
-				toolItem.SetToolCall(tc)
+				existingToolItem.SetToolCall(tc)
+				m.chat.TouchToolItem(tc.ID)
 			}
 		}
 		if existingToolItem == nil {
@@ -2358,7 +2360,7 @@ func (m *UI) updateSessionMessage(msg message.Message) tea.Cmd {
 		}
 	}
 
-	m.chat.AppendMessages(items...)
+	m.chat.AppendGroupedMessages(m.com.Styles, items...)
 	if m.chat.Follow() {
 		m.chat.ScrollToBottom()
 		m.chat.SelectLast()
@@ -2386,11 +2388,11 @@ func (m *UI) handleChildSessionMessage(event pubsub.Event[message.Message]) tea.
 	// may have been frozen by a non-busy session reload.
 	m.animClock.frozen = false
 
-	// Find the parent agent tool item. A nested tool's ID also maps to its
-	// parent, so the ID check keeps this to the item that owns the session.
-	item := m.chat.MessageItem(toolCallID)
+	// Find the parent agent tool item. ToolItem only returns the item that
+	// owns the call, so a nested tool's ID cannot alias a parent.
+	item := m.chat.ToolItem(toolCallID)
 	agentItem, ok := item.(chat.NestedToolContainer)
-	if tool, isTool := item.(chat.ToolMessageItem); !ok || !isTool || tool.ToolCall().ID != toolCallID {
+	if !ok {
 		return nil
 	}
 
@@ -6486,14 +6488,13 @@ func (m *UI) collapsedInlineEditor() (dialog.CollapsibleInlineEditor, bool) {
 
 // handlePermissionNotification updates tool items when permission state changes.
 func (m *UI) handlePermissionNotification(notification permission.PermissionNotification) {
-	if toolItem := m.chat.MessageItem(notification.ToolCallID); toolItem != nil {
-		if permItem, ok := toolItem.(chat.ToolMessageItem); ok {
-			if notification.Granted {
-				permItem.SetStatus(chat.ToolStatusRunning)
-			} else if !notification.Cancelled {
-				permItem.SetStatus(chat.ToolStatusAwaitingPermission)
-			}
+	if permItem := m.chat.ToolItem(notification.ToolCallID); permItem != nil {
+		if notification.Granted {
+			permItem.SetStatus(chat.ToolStatusRunning)
+		} else if !notification.Cancelled {
+			permItem.SetStatus(chat.ToolStatusAwaitingPermission)
 		}
+		m.chat.TouchToolItem(notification.ToolCallID)
 	}
 
 	// If this notification reflects a final resolution (granted or denied),

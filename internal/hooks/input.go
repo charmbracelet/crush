@@ -38,6 +38,10 @@ type Payload struct {
 	Source               string          `json:"source,omitempty"`
 	Reason               string          `json:"reason,omitempty"`
 	Trigger              string          `json:"trigger,omitempty"`
+	// Transcript is a reasoning-blind excerpt of the recent conversation
+	// (user messages and tool calls only). It is populated only for hooks
+	// that opt in via include_transcript, so existing hooks are unaffected.
+	Transcript string `json:"transcript,omitempty"`
 }
 
 // BuildPayload constructs the JSON stdin payload for an event.
@@ -54,6 +58,7 @@ func BuildPayload(ev Event, cwd string) []byte {
 		Source:               ev.Source,
 		Reason:               ev.Reason,
 		Trigger:              ev.Trigger,
+		Transcript:           ev.Transcript,
 	}
 	if ev.Tool != nil {
 		p.ToolName = ev.Tool.Name
@@ -90,6 +95,9 @@ func BuildEnv(ev Event, cwd, projectDir string) []string {
 		fmt.Sprintf("CRUSH_PROJECT_DIR=%s", projectDir),
 		fmt.Sprintf("CLAUDE_PROJECT_DIR=%s", projectDir),
 	)
+	if ev.Transcript != "" {
+		env = append(env, fmt.Sprintf("CRUSH_TRANSCRIPT=%s", ev.Transcript))
+	}
 	if ev.Tool == nil {
 		return env
 	}

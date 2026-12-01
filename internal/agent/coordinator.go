@@ -27,6 +27,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/prompt"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	"github.com/charmbracelet/crush/internal/automode"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
@@ -337,6 +338,17 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		dispatched:      csync.NewMap[string, *dispatchedAgent](),
 		backgroundAfter: subAgentBackgroundAfter,
 		ledger:          opts.Ledger,
+	}
+
+	// Bridge policy hooks onto the permission service. The native auto mode
+	// decides requests that would otherwise prompt while the session is in
+	// auto mode, with external PrePermission/PermissionDenied hooks as
+	// fallback. Config is read fresh on every dispatch, so reloads apply.
+	if opts.Permissions != nil && opts.Messages != nil {
+		opts.Permissions.SetPermissionHooks(compositeHooks{
+			primary:   automode.New(c.automodeOptions(amOrDefault(opts.Config))),
+			secondary: newPermissionHookDispatcher(opts.Config, opts.Messages),
+		})
 	}
 
 	agentCfg, ok := opts.Config.Config().Agents[config.AgentCoder]
@@ -1315,6 +1327,10 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	// per delegated turn. The top-level invocation of the subagent tool
 	// itself is still wrapped from the coder's side.
 	filteredTools = wrapToolsWithHooks(filteredTools, c.hookRunner, isSubAgent)
+	// Auto mode escalates the calls its classifier is unsure about. When the
+	// human approves one, the tool response says so, which is the only way
+	// the model learns that the same call was not free.
+	filteredTools = wrapToolsWithEscalationNotes(filteredTools, c.permissions)
 
 	return filteredTools, nil
 }

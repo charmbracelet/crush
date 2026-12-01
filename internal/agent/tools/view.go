@@ -143,7 +143,7 @@ func NewViewTool(
 					return fantasy.ToolResponse{}, err
 				}
 				if !granted {
-					return NewPermissionDeniedResponse(), nil
+					return PermissionDeniedResponse(permissions, call.ID), nil
 				}
 			}
 

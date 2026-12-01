@@ -609,7 +609,7 @@ type Options struct {
 	Coreutils            CoreutilsMode        `json:"coreutils,omitempty" jsonschema:"description=How core utilities run in Crush shells.,enum=turtle,enum=system,enum=auto,enum=off,default=auto"`
 	CacheWarming         bool                 `json:"cache_warming,omitempty" jsonschema:"description=Keep the provider prompt cache warm while a tool runs for a long time by sending small background requests,default=false"`
 	CacheWarmingInterval *int                 `json:"cache_warming_interval,omitempty" jsonschema:"description=Seconds a tool must run before each cache warming request. Keep it below the provider's cache lifetime.,default=240,example=240,example=3000"`
-	DefaultMode          DefaultMode          `json:"default_mode,omitempty" jsonschema:"description=Mode Crush starts in. yolo and sysadmin skip permission prompts (sysadmin also allows dangerous commands)\\, plan starts the planning agent. The -y and -yy flags and --normal take precedence over yolo and sysadmin. crush run ignores this setting.,enum=normal,enum=yolo,enum=sysadmin,enum=plan,default=normal"`
+	DefaultMode          DefaultMode          `json:"default_mode,omitempty" jsonschema:"description=Mode Crush starts in. auto has a safety classifier decide each command the cheaper rules leave open\\, asking a human only when unsure; yolo and sysadmin skip permission prompts (sysadmin also allows dangerous commands)\\, plan starts the planning agent. The -y and -yy flags and --normal take precedence over yolo and sysadmin. crush run ignores this setting.,enum=normal,enum=auto,enum=yolo,enum=sysadmin,enum=plan,default=normal"`
 }
 
 // DefaultMode is the mode Crush starts in.
@@ -617,7 +617,11 @@ type DefaultMode string
 
 // Default mode values.
 const (
-	DefaultModeNormal   DefaultMode = "normal"
+	DefaultModeNormal DefaultMode = "normal"
+	// DefaultModeAuto starts in auto mode: a safety classifier decides each
+	// command the cheaper rules leave open, and a human is asked only when
+	// the classifier is unsure.
+	DefaultModeAuto     DefaultMode = "auto"
 	DefaultModeYolo     DefaultMode = "yolo"
 	DefaultModeSysadmin DefaultMode = "sysadmin"
 	DefaultModePlan     DefaultMode = "plan"
@@ -630,6 +634,8 @@ func (o *Options) DefaultPermissionMode() permission.PermissionMode {
 		return permission.PermissionModeNormal
 	}
 	switch o.DefaultMode {
+	case DefaultModeAuto:
+		return permission.PermissionModeAuto
 	case DefaultModeYolo:
 		return permission.PermissionModeYolo
 	case DefaultModeSysadmin:
@@ -1197,6 +1203,11 @@ type Config struct {
 
 	Hooks map[string][]HookConfig `json:"hooks,omitempty" jsonschema:"description=User-defined shell commands that fire on hook events (e.g. PreToolUse)"`
 
+	// AutoMode tunes the classifier that decides requests while the
+	// permission mode is auto. Starting in it is options.default_mode =
+	// "auto"; this section only changes how it decides.
+	AutoMode *AutoModeConfig `json:"auto_mode,omitempty" jsonschema:"description=Settings for the auto permission mode's classifier"`
+
 	CustomTools map[string]CustomToolConfig `json:"custom_tools,omitempty" jsonschema:"description=Agent tools backed by shell commands, usually declared by plugins"`
 
 	Widgets map[string]WidgetConfig `json:"widgets,omitempty" jsonschema:"description=Text drawn in the TUI by plugins\\, animated by frames or refreshed from a command"`
@@ -1763,4 +1774,48 @@ func ptrValOr[T any](t *T, el T) T {
 		return el
 	}
 	return *t
+}
+
+// AutoModeClassifier picks the model that grades requests while the
+// permission mode is auto.
+type AutoModeClassifier struct {
+	Provider string `json:"provider" jsonschema:"required,description=Provider the classifier model comes from"`
+	Model    string `json:"model" jsonschema:"required,description=Classifier model id"`
+}
+
+// AutoModeConfig tunes how the auto permission mode decides. It has no
+// enable flag: the permission mode is the switch, so a session is in auto
+// mode exactly when its mode says so. Without a classifier model it runs
+// rules-only, with anything ambiguous going to the prompt.
+type AutoModeConfig struct {
+	// Classifier selects the grading model, referencing a provider and
+	// model already in this config. Falling back to the small model slot
+	// and then the primary model keeps one model setting working for both.
+	Classifier *AutoModeClassifier `json:"classifier,omitempty" jsonschema:"description=Classifier model selection"`
+	// MaxTokens caps the classifier completion length. Reasoning models
+	// need a generous budget. Default 1024.
+	MaxTokens int `json:"max_tokens,omitempty" jsonschema:"description=Max completion tokens for the classifier,default=1024"`
+	// TimeoutSeconds bounds each classification (both LLM stages).
+	// Default 60.
+	TimeoutSeconds int `json:"timeout_seconds,omitempty" jsonschema:"description=Per-evaluation timeout in seconds,default=60"`
+	// FailOpen allows on classifier failure instead of escalating to the
+	// prompt. Default false, because allowing on a crash is the direction
+	// that surprises people.
+	FailOpen bool `json:"fail_open,omitempty" jsonschema:"description=Allow on classifier failure instead of escalating,default=false"`
+	// MaxConsecutiveDenials and MaxTotalDenials pause the classifier once
+	// exceeded, so a runaway agent falls back to asking a human instead of
+	// grinding through denials. Defaults 3 and 20.
+	MaxConsecutiveDenials int `json:"max_consecutive_denials,omitempty" jsonschema:"description=Consecutive denials before auto mode pauses and asks,default=3"`
+	MaxTotalDenials       int `json:"max_total_denials,omitempty" jsonschema:"description=Total denials before auto mode pauses and asks,default=20"`
+	// Environment is prose describing trusted repos, domains, buckets and
+	// services, injected into the classifier prompts.
+	Environment []string `json:"environment,omitempty" jsonschema:"description=Prose describing the trusted environment, injected into classifier prompts"`
+	// PromptStage1File and PromptStage2File replace the built-in classifier
+	// prompts with template files. Placeholders: {{cwd}}, {{tool}},
+	// {{params}}, {{environment}}, {{transcript}}.
+	PromptStage1File string `json:"prompt_stage1_file,omitempty" jsonschema:"description=Optional stage 1 (fast filter) prompt template file"`
+	PromptStage2File string `json:"prompt_stage2_file,omitempty" jsonschema:"description=Optional stage 2 (chain of thought) prompt template file"`
+	// TranscriptMaxChars caps the conversation excerpt the classifier
+	// sees. Default 24000.
+	TranscriptMaxChars int `json:"transcript_max_chars,omitempty" jsonschema:"description=Max characters of transcript passed to the classifier,default=24000"`
 }

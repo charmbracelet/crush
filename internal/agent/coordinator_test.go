@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,6 +15,9 @@ import (
 	"charm.land/fantasy/providers/openaicompat"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/discover"
+	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -820,4 +824,104 @@ func TestCoordinatorSetMainAgent(t *testing.T) {
 		require.Error(t, err)
 		assert.ErrorIs(t, err, errMainAgentNotFound)
 	})
+}
+
+type planModeProbeModel struct {
+	finishStreamModel
+	prompts     []fantasy.Prompt
+	firstStream func()
+}
+
+func (m *planModeProbeModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+	m.prompts = append(m.prompts, cloneFantasyMessages(call.Prompt))
+	if len(m.prompts) == 1 {
+		m.firstStream()
+	}
+	return m.finishStreamModel.Stream(ctx, call)
+}
+
+func TestCoordinatorPlanModeReminderDoesNotReplay(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	env := testEnv(t)
+	cfg := testConfigStore()
+	cfg.Config().Options.Attribution = &config.Attribution{}
+	probe := &planModeProbeModel{finishStreamModel: finishStreamModel{text: "Understood."}}
+	selection := config.SelectedModel{Provider: probe.Provider(), Model: probe.Model()}
+	cfg.Config().Models = map[config.SelectedModelType]config.SelectedModel{
+		config.SelectedModelTypeLarge: selection,
+	}
+	cfg.Config().Providers.Set(selection.Provider, config.ProviderConfig{ID: selection.Provider})
+	cfg.Config().Agents = map[string]config.Agent{config.AgentPlan: {}, config.AgentCoder: {}}
+	coder := testSessionAgent(env, probe, &probe.finishStreamModel, "Custom coder instructions.")
+	plan := testSessionAgent(env, probe, &probe.finishStreamModel, "Custom planner instructions.")
+	c := &coordinator{
+		cfg: cfg, sessions: env.sessions, messages: env.messages, permissions: env.permissions,
+		interactive: true, roots: new(session.Roots),
+		skillsMgr: skills.NewManager(nil, nil, nil), skillTracker: skills.NewTracker(nil),
+		agents: map[string]SessionAgent{config.AgentCoder: coder, config.AgentPlan: plan},
+	}
+	c.builds = map[buildKey]*sharedBuild{
+		c.buildKeyFor(selection, false): {
+			c: c, cfg: cfg.Config(),
+			model: Model{Model: probe, ModelCfg: selection, CatwalkCfg: catwalk.Model{ContextWindow: 200000}},
+		},
+	}
+	t.Cleanup(plan.CancelAll)
+	t.Cleanup(coder.CancelAll)
+
+	sess, err := env.sessions.Create(ctx, "mode switch")
+	require.NoError(t, err)
+	require.NoError(t, c.SetMainAgent(config.AgentPlan))
+	probe.firstStream = func() {
+		// Queue a standalone plan turn, then switch while the first turn
+		// is still executing. The queued turn still belongs to the planner.
+		result, err := c.Run(WithRunID(ctx, "queued-plan-turn"), sess.ID, "Refine the plan.")
+		require.NoError(t, err)
+		require.Nil(t, result)
+		require.NoError(t, c.SetMainAgent(config.AgentCoder))
+	}
+	_, err = c.Run(ctx, sess.ID, "Draft a plan.")
+	require.NoError(t, err)
+	_, err = c.Run(ctx, sess.ID, "Implement it.")
+	require.NoError(t, err)
+	require.Len(t, probe.prompts, 3)
+
+	const reminder = "PLAN MODE IS ACTIVE."
+	requests := []string{"Draft a plan.", "Refine the plan.", "Implement it."}
+	for i, prompt := range probe.prompts {
+		var userText []string
+		var systemText string
+		for _, wire := range openAICompatMessages(t, prompt) {
+			var msg struct{ Role, Content string }
+			require.NoError(t, json.Unmarshal(wire, &msg))
+			switch msg.Role {
+			case "system":
+				systemText += msg.Content
+			case "user":
+				require.NotContains(t, msg.Content, reminder)
+				userText = append(userText, msg.Content)
+			}
+		}
+		require.GreaterOrEqual(t, len(userText), i+1)
+		require.Equal(t, requests[:i+1], userText[len(userText)-i-1:])
+		if i < 2 {
+			require.Contains(t, systemText, "Custom planner instructions.")
+			require.Contains(t, systemText, reminder)
+		} else {
+			require.Contains(t, systemText, "Custom coder instructions.")
+			require.NotContains(t, systemText, reminder)
+		}
+	}
+
+	transcript, err := env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+	var stored []string
+	for _, msg := range transcript {
+		if msg.Role == message.User {
+			stored = append(stored, msg.Content().String())
+		}
+	}
+	require.Equal(t, requests, stored)
 }

@@ -152,6 +152,9 @@ type SessionAgentCall struct {
 	// resumed marks a call re-queued after auto-compaction cut its turn
 	// short. Prompt stays the user's request; modelPrompt adds the note.
 	resumed bool
+	// planMode is captured with the executing agent at dispatch, not
+	// re-read when a queued call eventually starts.
+	planMode bool
 }
 
 // modelPrompt is the prompt text the model and the transcript see.
@@ -942,6 +945,11 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	agentTools := filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates())
 	largeModel := call.Model
 	systemPrompt := a.systemPrompt.Get()
+	if call.planMode {
+		// Keep the reminder out of stored user messages and history replay.
+		// It applies to this request and any follow-ups folded into it.
+		systemPrompt += "\n\nPLAN MODE IS ACTIVE. Investigate and plan, but do not implement changes until the user approves the plan."
+	}
 	promptPrefix := largeModel.SystemPromptPrefix
 	var cacheWarmEvery time.Duration
 	if a.cfg != nil {

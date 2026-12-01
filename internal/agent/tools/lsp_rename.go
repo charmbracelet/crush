@@ -97,7 +97,7 @@ func NewRenameTool(
 				return fantasy.ToolResponse{}, fmt.Errorf("permission request failed: %w", err)
 			}
 			if !granted {
-				return NewPermissionDeniedResponse(), nil
+				return PermissionDeniedResponse(permissions, call.ID), nil
 			}
 
 			if files != nil {

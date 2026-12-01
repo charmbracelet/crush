@@ -973,3 +973,10 @@ func TestBashTool_TimeoutDoubleDashIsJudged(t *testing.T) {
 		})
 	}
 }
+
+func (m *mockBashPermissionService) SetPermissionHooks(permission.PermissionHooks)  {}
+func (m *mockBashPermissionService) DenialReason(string) string                     { return "" }
+func (m *mockBashPermissionService) EscalationNote(string) string                   { return "" }
+func (m *recordingPermissionService) SetPermissionHooks(permission.PermissionHooks) {}
+func (m *recordingPermissionService) DenialReason(string) string                    { return "" }
+func (m *recordingPermissionService) EscalationNote(string) string                  { return "" }

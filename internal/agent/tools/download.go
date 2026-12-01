@@ -111,7 +111,7 @@ func NewDownloadTool(permissions permission.Service, workingDir string, client *
 				return fantasy.ToolResponse{}, err
 			}
 			if !p {
-				return NewPermissionDeniedResponse(), nil
+				return PermissionDeniedResponse(permissions, call.ID), nil
 			}
 
 			// Handle timeout with context

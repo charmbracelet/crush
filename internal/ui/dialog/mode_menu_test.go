@@ -1,0 +1,175 @@
+package dialog
+
+import (
+	"image"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/crush/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/stretchr/testify/require"
+)
+
+// newTestModeMenu draws a mode menu opened from a badge in the bottom-left
+// corner of a w×h screen, as the status bar puts it.
+func newTestModeMenu(t *testing.T, current Mode, w, h int, pressed bool) (*ModeMenu, uv.ScreenBuffer) {
+	t.Helper()
+	sty := styles.CharmtonePantera()
+	d := NewModeMenu(&common.Common{Styles: &sty}, current, image.Pt(1, h-2), pressed)
+	return d, drawModeMenu(d, w, h)
+}
+
+func drawModeMenu(d *ModeMenu, w, h int) uv.ScreenBuffer {
+	scr := uv.NewScreenBuffer(w, h)
+	d.Draw(scr, image.Rect(0, 0, w, h))
+	return scr
+}
+
+func modeKey(s string) tea.KeyPressMsg {
+	switch s {
+	case "up":
+		return tea.KeyPressMsg{Code: tea.KeyUp}
+	case "down":
+		return tea.KeyPressMsg{Code: tea.KeyDown}
+	case "enter":
+		return tea.KeyPressMsg{Code: tea.KeyEnter}
+	case "esc":
+		return tea.KeyPressMsg{Code: tea.KeyEscape}
+	}
+	return tea.KeyPressMsg{Code: rune(s[0]), Text: s}
+}
+
+// modePoint is a cell inside the rows mode m was drawn on.
+func modePoint(d *ModeMenu, m Mode) (int, int) {
+	r := d.rows[m]
+	return r.Min.X + r.Dx()/2, r.Max.Y - 1
+}
+
+func click(x, y int, button tea.MouseButton) tea.MouseClickMsg {
+	return tea.MouseClickMsg(tea.Mouse{X: x, Y: y, Button: button})
+}
+
+func TestModeMenuOpensUpFromTheBadge(t *testing.T) {
+	t.Parallel()
+
+	d, _ := newTestModeMenu(t, ModeCode, 100, 40, false)
+	require.Equal(t, 1, d.frame.Min.X, "the menu lines up with the badge")
+	require.Equal(t, 38, d.frame.Max.Y, "the menu sits right on top of the badge")
+	require.True(t, d.HandlesHover(), "the menu focuses the mode under the pointer")
+}
+
+// The rows the menu hit tests must be the rows it paints each mode on, so a
+// click lands on the mode under the pointer.
+func TestModeMenuHitRowsMatchWhatIsDrawn(t *testing.T) {
+	t.Parallel()
+
+	d, scr := newTestModeMenu(t, ModeYolo, 100, 40, false)
+	lines := strings.Split(screenText(scr), "\n")
+	for m, o := range modeOptions {
+		r := d.rows[m]
+		require.Contains(t, lines[r.Min.Y], o.name, "first row of %s", o.name)
+		require.Contains(t, lines[r.Max.Y-1], o.desc, "last row of %s", o.name)
+	}
+	require.Contains(t, lines[d.rows[ModeYolo].Min.Y], "✓ 3", "the current mode is checked")
+	require.NotContains(t, lines[d.rows[ModeCode].Min.Y], "✓")
+}
+
+// The frame always lands whole on screen; without room to say what each
+// mode does, the menu lists just the names.
+func TestModeMenuFitsTheScreen(t *testing.T) {
+	t.Parallel()
+
+	for _, size := range []struct{ w, h int }{{120, 40}, {60, 20}, {30, 12}, {20, 8}} {
+		sty := styles.CharmtonePantera()
+		d := NewModeMenu(&common.Common{Styles: &sty}, ModeCode, image.Pt(1, size.h-2), false)
+		lines := drawFits(t, d, size.w, size.h)
+		text := strings.Join(lines, "\n")
+		for _, o := range modeOptions {
+			require.Contains(t, text, o.name, "%dx%d", size.w, size.h)
+		}
+		if size.h < 15 {
+			require.NotContains(t, text, modeOptions[ModeCode].desc, "%dx%d", size.w, size.h)
+		}
+	}
+}
+
+func TestModeMenuKeys(t *testing.T) {
+	t.Parallel()
+
+	d, _ := newTestModeMenu(t, ModeCode, 100, 40, false)
+	require.Equal(t, ModeCode, d.selected, "the current mode starts focused")
+
+	require.Nil(t, d.HandleMsg(modeKey("up")))
+	require.Equal(t, ModeSysadmin, d.selected, "up wraps to the last mode")
+	require.Nil(t, d.HandleMsg(modeKey("down")))
+	require.Equal(t, ModeCode, d.selected, "down wraps to the first mode")
+	require.Nil(t, d.HandleMsg(modeKey("j")))
+	require.Nil(t, d.HandleMsg(modeKey("j")))
+	require.Equal(t, ModeYolo, d.selected)
+	require.Nil(t, d.HandleMsg(modeKey("k")))
+	require.Equal(t, ModePlan, d.selected)
+
+	require.Equal(t, ActionSelectMode{Mode: ModePlan}, d.HandleMsg(modeKey("enter")))
+	for i, want := range []Mode{ModeCode, ModePlan, ModeYolo, ModeSysadmin} {
+		require.Equal(t, ActionSelectMode{Mode: want}, d.HandleMsg(modeKey(string(rune('1'+i)))))
+	}
+	require.Nil(t, d.HandleMsg(modeKey("5")))
+	require.IsType(t, ActionClose{}, d.HandleMsg(modeKey("esc")))
+}
+
+func TestModeMenuMouse(t *testing.T) {
+	t.Parallel()
+
+	d, _ := newTestModeMenu(t, ModeCode, 100, 40, false)
+
+	x, y := modePoint(d, ModeSysadmin)
+	require.Nil(t, d.HandleMsg(tea.MouseMotionMsg(tea.Mouse{X: x, Y: y})))
+	require.Equal(t, ModeSysadmin, d.selected, "hovering a mode focuses it")
+	// The padding beside a mode is part of it.
+	require.Nil(t, d.HandleMsg(tea.MouseMotionMsg(tea.Mouse{X: d.frame.Min.X + 1, Y: d.rows[ModePlan].Min.Y})))
+	require.Equal(t, ModePlan, d.selected)
+	require.Nil(t, d.HandleMsg(tea.MouseMotionMsg(tea.Mouse{X: 90, Y: 5})))
+	require.Equal(t, ModePlan, d.selected, "leaving the menu keeps the focus")
+
+	x, y = modePoint(d, ModeYolo)
+	require.Equal(t, ActionSelectMode{Mode: ModeYolo}, d.HandleMsg(click(x, y, tea.MouseLeft)))
+	require.Nil(t, d.HandleMsg(click(x, y, tea.MouseRight)), "only a left click picks")
+	require.Nil(t, d.HandleMsg(click(d.frame.Min.X+3, d.frame.Min.Y, tea.MouseLeft)), "the title is not a mode")
+
+	require.IsType(t, ActionClose{}, d.HandleMsg(click(90, 5, tea.MouseLeft)), "a click outside closes the menu")
+	require.IsType(t, ActionClose{}, d.HandleMsg(click(90, 5, tea.MouseRight)))
+}
+
+// Pressing on the badge and releasing over a mode picks it, as in a native
+// menu; a plain click on the badge leaves the menu open.
+func TestModeMenuDragToPick(t *testing.T) {
+	t.Parallel()
+
+	release := func(x, y int) tea.MouseReleaseMsg {
+		return tea.MouseReleaseMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseLeft})
+	}
+
+	d, _ := newTestModeMenu(t, ModeCode, 100, 40, true)
+	x, y := modePoint(d, ModeYolo)
+	require.Nil(t, d.HandleMsg(tea.MouseMotionMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseLeft})))
+	require.Equal(t, ActionSelectMode{Mode: ModeYolo}, d.HandleMsg(release(x, y)))
+
+	d, _ = newTestModeMenu(t, ModeCode, 100, 40, true)
+	require.Nil(t, d.HandleMsg(release(2, 38)), "releasing on the badge keeps the menu open")
+	require.Nil(t, d.HandleMsg(release(x, y)), "a release with no press picks nothing")
+
+	// A press on the menu's frame waits for a drag onto a mode too.
+	require.Nil(t, d.HandleMsg(click(d.frame.Min.X+3, d.frame.Min.Y, tea.MouseLeft)))
+	require.Equal(t, ActionSelectMode{Mode: ModeYolo}, d.HandleMsg(release(x, y)))
+}
+
+func TestModeMenuFollowsItsAnchor(t *testing.T) {
+	t.Parallel()
+
+	d, _ := newTestModeMenu(t, ModeCode, 100, 40, false)
+	d.SetAnchor(image.Pt(1, 28))
+	drawModeMenu(d, 100, 40)
+	require.Equal(t, 28, d.frame.Max.Y, "a resize moves the menu with its badge")
+}

@@ -939,6 +939,24 @@ func TestResetPlanModeState_NoopInCodeMode(t *testing.T) {
 	require.Empty(t, ws.setMainCalledWith)
 }
 
+// TestResetPlanModeState_DefaultPlan pins options.default_mode plan: a new
+// or switched session falls back to plan mode rather than code.
+func TestResetPlanModeState_DefaultPlan(t *testing.T) {
+	t.Parallel()
+	u, ws := newPlanUI(t, "sess-1")
+	ws.cfg.Options = &config.Options{DefaultMode: config.DefaultModePlan}
+
+	require.Nil(t, u.resetPlanModeState(), "already in the default mode")
+	require.Empty(t, ws.setMainCalledWith)
+
+	u.mode = uiInputModeCode
+	cmd := u.resetPlanModeState()
+	require.NotNil(t, cmd)
+	applyModeSwitchMsg(u, cmd)
+	require.Equal(t, uiInputModePlan, u.mode)
+	require.Equal(t, config.AgentPlan, ws.setMainCalledWith)
+}
+
 // probeMainAgent applies a busy probe result reporting agent as the
 // workspace's main agent, which is how another client's switch arrives.
 func probeMainAgent(u *UI, agent string) []tea.Cmd {

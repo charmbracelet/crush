@@ -18,6 +18,7 @@ import (
 	"github.com/charmbracelet/crush/internal/hooks"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/oauth/copilot"
+	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/invopop/jsonschema"
 )
@@ -529,6 +530,39 @@ type Options struct {
 	Coreutils            CoreutilsMode        `json:"coreutils,omitempty" jsonschema:"description=How core utilities run in Crush shells.,enum=turtle,enum=system,enum=auto,enum=off,default=auto"`
 	CacheWarming         bool                 `json:"cache_warming,omitempty" jsonschema:"description=Keep the provider prompt cache warm while a tool runs for a long time by sending small background requests,default=false"`
 	CacheWarmingInterval *int                 `json:"cache_warming_interval,omitempty" jsonschema:"description=Seconds a tool must run before each cache warming request. Keep it below the provider's cache lifetime.,default=240,example=240,example=3000"`
+	DefaultMode          DefaultMode          `json:"default_mode,omitempty" jsonschema:"description=Mode Crush starts in. yolo and sysadmin skip permission prompts (sysadmin also allows dangerous commands)\\, plan starts the planning agent. The -y and -yy flags and --normal take precedence over yolo and sysadmin. crush run ignores this setting.,enum=normal,enum=yolo,enum=sysadmin,enum=plan,default=normal"`
+}
+
+// DefaultMode is the mode Crush starts in.
+type DefaultMode string
+
+// Default mode values.
+const (
+	DefaultModeNormal   DefaultMode = "normal"
+	DefaultModeYolo     DefaultMode = "yolo"
+	DefaultModeSysadmin DefaultMode = "sysadmin"
+	DefaultModePlan     DefaultMode = "plan"
+)
+
+// DefaultPermissionMode returns the permission mode the configured default
+// mode starts in. Plan and normal both start with normal permissions.
+func (o *Options) DefaultPermissionMode() permission.PermissionMode {
+	if o == nil {
+		return permission.PermissionModeNormal
+	}
+	switch o.DefaultMode {
+	case DefaultModeYolo:
+		return permission.PermissionModeYolo
+	case DefaultModeSysadmin:
+		return permission.PermissionModeSysadmin
+	default:
+		return permission.PermissionModeNormal
+	}
+}
+
+// StartsInPlanMode reports whether Crush starts with the plan agent.
+func (o *Options) StartsInPlanMode() bool {
+	return o != nil && o.DefaultMode == DefaultModePlan
 }
 
 // CoreutilsMode is the shell package's coreutils mode, aliased so configs

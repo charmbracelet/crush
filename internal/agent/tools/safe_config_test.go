@@ -33,7 +33,8 @@ func TestUserSafeCommands(t *testing.T) {
 		"timeout 5 go build",
 	}
 	for _, c := range safe {
-		require.True(t, isSafeReadOnly(c, us), "%q should be safe", c)
+		_, ok := safeCommandsIn(c, us)
+		require.True(t, ok, "%q should be safe", c)
 	}
 
 	unsafe := []string{
@@ -47,11 +48,13 @@ func TestUserSafeCommands(t *testing.T) {
 		"GOFLAGS=-x go build", // nor an environment prefix
 	}
 	for _, c := range unsafe {
-		require.False(t, isSafeReadOnly(c, us), "%q should not be safe", c)
+		_, ok := safeCommandsIn(c, us)
+		require.False(t, ok, "%q should not be safe", c)
 	}
 
 	// Nothing configured means nothing extra is safe.
-	require.False(t, isSafeReadOnly("go build", nil))
+	_, ok := safeCommandsIn("go build", nil)
+	require.False(t, ok)
 	require.Empty(t, userSafeCommands(nil))
 }
 

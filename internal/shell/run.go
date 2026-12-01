@@ -96,7 +96,12 @@ func Run(ctx context.Context, opts RunOptions) (err error) {
 		return fmt.Errorf("could not parse command: %w", err)
 	}
 
-	runner, err := newRunner(opts.Cwd, opts.Env, opts.Stdin, stdout, stderr, opts.BlockFuncs, opts.Coreutils)
+	runner, err := newRunner(&Options{
+		WorkingDir: opts.Cwd,
+		Env:        opts.Env,
+		BlockFuncs: opts.BlockFuncs,
+		Coreutils:  opts.Coreutils,
+	}, opts.Stdin, stdout, stderr)
 	if err != nil {
 		return fmt.Errorf("could not run command: %w", err)
 	}
@@ -224,15 +229,19 @@ func RunAndCapturePTY(ctx context.Context, opts RunOptions) (CaptureResult, erro
 
 // newRunner constructs an [interp.Runner] configured with the standard
 // Crush handler stack. Shared by the stateless [Run] entrypoint and the
-// stateful [Shell] so the two surfaces cannot drift.
-func newRunner(cwd string, env []string, stdin io.Reader, stdout, stderr io.Writer, blockFuncs []BlockFunc, coreutils CoreutilsMode) (*interp.Runner, error) {
-	env = withNonInteractiveEnv(env)
+// stateful [Shell] so the two surfaces cannot drift. opts.WorkingDir and
+// opts.Env are used as given; opts.Logger is ignored.
+func newRunner(opts *Options, stdin io.Reader, stdout, stderr io.Writer) (*interp.Runner, error) {
+	env := withNonInteractiveEnv(opts.Env)
+	if opts.HardenGit {
+		env = withGitHardening(env)
+	}
 	return interp.New(
 		interp.StdIO(stdin, stdout, stderr),
 		interp.Interactive(false),
 		interp.Env(expand.ListEnviron(env...)),
-		interp.Dir(cwd),
-		execHandlerOption(blockFuncs, coreutils),
+		interp.Dir(opts.WorkingDir),
+		execHandlerOption(opts.BlockFuncs, opts.Coreutils),
 	)
 }
 
@@ -414,10 +423,8 @@ func blockHandler(blockFuncs []BlockFunc) execMiddleware {
 			}
 			for _, blockFunc := range blockFuncs {
 				if blockFunc(args) {
-					// Name the command that was recognised, not the wrapper
-					// in front of it, so this agrees with the warning the
-					// static check would have shown for the same command.
-					return fmt.Errorf("blocked: %s is a dangerous command", normalizeCommand(ResolveArgv(args)[0]))
+					// Name what the static check would have named.
+					return fmt.Errorf("blocked: %s", blockSentence(blockedName(args, blockFunc)))
 				}
 			}
 			return next(ctx, args)

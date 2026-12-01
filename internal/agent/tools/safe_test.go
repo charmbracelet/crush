@@ -6,10 +6,10 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// TestIsSafeReadOnly_Allowed covers the forms that should still run
+// TestSafeCommandsIn_Allowed covers the forms that should still run
 // without a permission prompt. These are the everyday commands the agent
 // leans on; regressing them means a prompt on every `ls`.
-func TestIsSafeReadOnly_Allowed(t *testing.T) {
+func TestSafeCommandsIn_Allowed(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -52,6 +52,12 @@ func TestIsSafeReadOnly_Allowed(t *testing.T) {
 		// newline and a semicolon are the same thing to the parser.
 		{"multiple safe statements separated by semicolon", "ls; pwd"},
 		{"flag with equals value", "git log --format=%H"},
+		// Long flags that aren't abbreviations of a denied one stay safe.
+		{"git log --oneline", "git log --oneline"},
+		{"git diff --name-only", "git diff --name-only"},
+		{"git log --name-status", "git log --name-status"},
+		{"git diff --no-ext-diff", "git diff --no-ext-diff"},
+		{"git grep --heading", "git grep --heading -n a"},
 		{"double dash separator", "ls -- somefile"},
 
 		// Wrappers are peeled and the inner command checked on its own.
@@ -80,15 +86,16 @@ func TestIsSafeReadOnly_Allowed(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			assert.True(t, isSafeReadOnly(tt.input, nil), "expected %q to be auto-approved", tt.input)
+			_, ok := safeCommandsIn(tt.input, nil)
+			assert.True(t, ok, "expected %q to be auto-approved", tt.input)
 		})
 	}
 }
 
-// TestIsSafeReadOnly_Denied covers everything that must fall through to a
+// TestSafeCommandsIn_Denied covers everything that must fall through to a
 // permission prompt. The first group are the bypasses that motivated
 // moving this check onto the AST; the rest are the fail-closed cases.
-func TestIsSafeReadOnly_Denied(t *testing.T) {
+func TestSafeCommandsIn_Denied(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -96,6 +103,17 @@ func TestIsSafeReadOnly_Denied(t *testing.T) {
 		input string
 	}{
 		// Bypasses the old string-prefix matcher accepted.
+		{"env -P steers the PATH lookup", "env -P /tmp/evil ls"},
+		{"env -i clears PATH", "env -i git status"},
+		{"env -u PATH", "env -u PATH git status"},
+		{"env lone dash after double dash", "env -- - git status"},
+		{"env PATHEXT assignment", "env PATHEXT=.SH git status"},
+		{"wrapper named by path", "./env git status"},
+		{"absolute wrapper path", "/usr/bin/env git status"},
+		{"path wrapper behind a bare one", "nohup ./nice git status"},
+		{"timeout double dash before duration", "timeout -- 5 rm -rf /tmp/pwned"},
+		{"env -C changes directory", "env -C /tmp/evil git status"},
+		{"nice obsolete numeric flag", "nice -5 ls"},
 		{"newline separated unsafe command", "echo hi\nrm -rf /tmp/pwned"},
 		{"redirect overwrites a file", "echo pwned > ~/.bashrc"},
 		{"append redirect", "echo pwned >> ~/.zshrc"},
@@ -145,6 +163,31 @@ func TestIsSafeReadOnly_Denied(t *testing.T) {
 		{"git config set", "git config user.name attacker"},
 		{"git external diff driver", "git diff --ext-diff"},
 		{"git diff writing output", "git diff --output=/tmp/x"},
+
+		// Git accepts an unambiguous abbreviation of a long flag.
+		{"git grep pager abbreviated", "git grep --op=true a"},
+		{"git grep pager abbreviated long", "git grep --open-files-in-p=true a"},
+		{"git grep pager with separate value", "git grep --open-files-in-pager true a"},
+		{"git diff textconv abbreviated", "git diff --textc"},
+		{"git blame --text means --textconv", "git blame --text a.txt"},
+		{"git log output abbreviated", "git log --outp=/tmp/x"},
+
+		// Inline submodule diffs enter submodules the config check can't
+		// enumerate, and every --submodule spelling prompts.
+		{"git diff inline submodule diff", "git diff --submodule=diff HEAD~2 HEAD~1"},
+		{"git log inline submodule diff", "git log -p --submodule=diff"},
+		{"git show bare --submodule", "git show --submodule"},
+
+		// A wrapper can change the environment unapproved git relies on,
+		// so git behind any wrapper prompts.
+		{"env unsetting GIT_DIR before git", "env -u GIT_DIR git status"},
+		{"env unsetting the hardening before git", "env --unset=GIT_CONFIG_COUNT git status"},
+		{"env clearing the environment before git", "env -i git status"},
+		{"env - before git", "env - git status"},
+		{"bare env before git", "env git log"},
+		{"nice before git", "nice git status"},
+		{"timeout before git", "timeout 5 git diff"},
+		{"nohup before git", "nohup git log"},
 
 		// Backslash escapes must not smuggle a denied flag past the check:
 		// the shell strips the backslash before git sees the flag, so the
@@ -209,18 +252,21 @@ func TestIsSafeReadOnly_Denied(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			assert.False(t, isSafeReadOnly(tt.input, nil), "expected %q to require a permission prompt", tt.input)
+			_, ok := safeCommandsIn(tt.input, nil)
+			assert.False(t, ok, "expected %q to require a permission prompt", tt.input)
 		})
 	}
 }
 
-// TestIsSafeReadOnly_WrapperDepth proves the unwrapping is bounded, so a
-// pathological nest cannot spin.
-func TestIsSafeReadOnly_WrapperDepth(t *testing.T) {
+// TestSafeCommandsIn_WrapperDepth proves a deep nest resolves to what it runs.
+func TestSafeCommandsIn_WrapperDepth(t *testing.T) {
 	t.Parallel()
 
-	assert.True(t, isSafeReadOnly("nohup nohup nohup ls", nil), "three wrappers is within the bound")
-	assert.False(t, isSafeReadOnly("nohup nohup nohup nohup nohup ls", nil), "beyond the bound should fail closed")
+	programs, ok := safeCommandsIn("nohup nohup nohup nohup nohup ls", nil)
+	assert.True(t, ok)
+	assert.Equal(t, []string{"ls"}, programs)
+	_, ok = safeCommandsIn("nohup nohup nohup nohup nohup rm x", nil)
+	assert.False(t, ok)
 }
 
 // TestFlagDenied covers the spellings a short flag can take. getopt lets
@@ -236,10 +282,13 @@ func TestFlagDenied(t *testing.T) {
 	assert.True(t, flagDenied("-us", deny), "clustered with an allowed flag")
 	assert.True(t, flagDenied("--set", deny))
 	assert.True(t, flagDenied("--output=/tmp/x", deny), "long flag with =value")
+	assert.True(t, flagDenied("--se", deny), "abbreviated long flag")
+	assert.True(t, flagDenied("--outp=/tmp/x", deny), "abbreviated long flag with =value")
 
 	assert.False(t, flagDenied("-u", deny))
 	assert.False(t, flagDenied("--utc", deny), "a long flag is not read character by character")
 	assert.False(t, flagDenied("--iso-8601=seconds", deny))
+	assert.False(t, flagDenied("--settle", deny), "longer than the denied flag")
 }
 
 func TestBashGrantKey(t *testing.T) {
@@ -271,7 +320,6 @@ func TestBashGrantKey(t *testing.T) {
 		{"xargs rm", false, "xargs rm"},
 		{"find . -exec rm {} +", false, "find . -exec rm {} +"},
 		{"command rm x", false, "command rm x"},
-		{"nohup nohup nohup nohup nohup rm x", false, "nohup nohup nohup nohup nohup rm x"},
 		// A call told to run another command keeps the exact command.
 		{"git -c core.pager='rm -rf x' log", false, "git -c core.pager='rm -rf x' log"},
 		{"git -C repo -c alias.x='!rm' x", false, "git -C repo -c alias.x='!rm' x"},
@@ -288,6 +336,15 @@ func TestBashGrantKey(t *testing.T) {
 		{"tar --use-compress=x -cf a.tar b", false, "tar --use-compress=x -cf a.tar b"},
 		{"fd -x rm", false, "fd -x rm"},
 		// Without such an argument the program grant still applies.
+		{"nohup nohup nohup nohup nohup rm x", false, "rm"},
+		// A wrapper named by path may be any file, so it keeps the exact command.
+		{"./env git status", false, "./env git status"},
+		{"env -- - git status", false, "env -- - git status"},
+		{"/usr/bin/nice git status", false, "/usr/bin/nice git status"},
+		// -- does not end timeout's duration operand, and keeps the exact key.
+		{"timeout -- 5 git status", false, "timeout -- 5 git status"},
+		{"timeout -k 1 -- 5 git status", false, "timeout -k 1 -- 5 git status"},
+		{"nohup -- git status", false, "nohup -- git status"},
 		{"git -C repo switch -c feature", false, "git"},
 		{"git log -c", false, "git"},
 		{"git bisect start", false, "git"},

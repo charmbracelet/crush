@@ -382,3 +382,32 @@ func TestSearchWithRipgrepBinary(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+// The pattern and path come from the model, so ripgrep must never read
+// them as options; --pre would run a program for every file searched.
+func TestRgSearchCmdKeepsInputsOutOfOptions(t *testing.T) {
+	t.Parallel()
+
+	cmd := rgSearchCmd(t.Context(), "rg", "--pre=x", "-L", "*.go", 10, []string{"-L/.gitignore"})
+	require.Contains(t, cmd.Args, "-L/.gitignore")
+	require.Equal(t, []string{"-e", "--pre=x", "--", "-L"}, cmd.Args[len(cmd.Args)-4:])
+}
+
+func TestSearchWithRipgrepBinaryPatternIsNotAnOption(t *testing.T) {
+	t.Parallel()
+
+	rg := testRgPath()
+	if rg == "" {
+		t.Skip("rg is not in $PATH")
+	}
+
+	// Read as an option, --version prints text the collector discards,
+	// so only a pattern search returns the match.
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("--version\n"), 0o644))
+
+	got, _, err := searchWithRipgrepBinary(t.Context(), rg, "--version", dir, "", 10)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, "--version", got[0].lineText)
+}

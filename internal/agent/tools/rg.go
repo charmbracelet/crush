@@ -3,8 +3,10 @@ package tools
 import (
 	"context"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -46,15 +48,38 @@ func getRgCmd(ctx context.Context, globPattern string) *exec.Cmd {
 	return exec.CommandContext(ctx, name, args...)
 }
 
+// rgIgnoreFiles returns the .gitignore and .crushignore files that exist
+// directly under path.
+func rgIgnoreFiles(path string) []string {
+	var files []string
+	for _, name := range []string{".gitignore", ".crushignore"} {
+		ignorePath := filepath.Join(path, name)
+		if _, err := os.Stat(ignorePath); err == nil {
+			files = append(files, ignorePath)
+		}
+	}
+	return files
+}
+
 // rgSearchCmd builds a ripgrep search command that runs the rg binary at
-// name.
-func rgSearchCmd(ctx context.Context, name, pattern, path, include string) *exec.Cmd {
+// name, honouring the given ignore files. It owns every flag, so the
+// model's pattern and path always land after -e and --, where ripgrep
+// cannot read them as options like --pre.
+func rgSearchCmd(ctx context.Context, name, pattern, path, include string, limit int, ignoreFiles []string) *exec.Cmd {
 	// Use -n to show line numbers, -0 for null separation to handle Windows paths
-	args := []string{"--json", "-H", "-n", "-0", pattern}
+	args := []string{"--json", "-H", "-n", "-0"}
 	if include != "" {
 		args = append(args, "--glob", include)
 	}
-	args = append(args, path)
+	for _, ignoreFile := range ignoreFiles {
+		args = append(args, "--ignore-file", ignoreFile)
+	}
+	// One file never contributes more than limit matches; the extra line
+	// keeps the truncated flag accurate when one file has more.
+	if limit > 0 {
+		args = append(args, "--max-count", strconv.Itoa(limit+1))
+	}
+	args = append(args, "-e", pattern, "--", path)
 
 	return exec.CommandContext(ctx, name, args...)
 }

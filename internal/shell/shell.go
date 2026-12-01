@@ -72,6 +72,7 @@ type Shell struct {
 	logger     Logger
 	blockFuncs []BlockFunc
 	coreutils  CoreutilsMode
+	hardenGit  bool
 }
 
 // Options for creating a new shell
@@ -83,6 +84,12 @@ type Options struct {
 	// Coreutils selects how core utilities execute. The zero value runs
 	// Turtle, used where no workspace configuration is available.
 	Coreutils CoreutilsMode
+	// HardenGit forces the git config overrides Crush applies to commands
+	// run without the user's approval, so a repository's own config cannot
+	// make git run a program. Set it only for such commands: it also
+	// switches off hooks, which approved commands such as `git commit`
+	// should keep.
+	HardenGit bool
 }
 
 // NewShell creates a new shell instance with the given options
@@ -120,6 +127,7 @@ func NewShell(opts *Options) *Shell {
 		logger:     logger,
 		blockFuncs: opts.BlockFuncs,
 		coreutils:  opts.Coreutils,
+		hardenGit:  opts.HardenGit,
 	}
 }
 
@@ -202,17 +210,52 @@ func CommandsBlocker(cmds []string) BlockFunc {
 		bannedSet[normalizeCommand(cmd)] = struct{}{}
 	}
 
-	return func(args []string) bool {
-		// Resolve through any wrapper first: `nice curl` is an invocation
-		// of curl, and a rule about curl has to see it as one. The list of
-		// commands allowed to skip a prompt peels the same way, so both
-		// answer "what actually runs here" identically.
-		args = ResolveArgv(args)
-		if len(args) == 0 {
-			return false
-		}
+	// `nice curl` runs curl, so the command behind any wrappers is judged.
+	return innermost(func(args []string) bool {
 		_, ok := bannedSet[normalizeCommand(args[0])]
 		return ok
+	})
+}
+
+// OpaqueWrapperBlocker blocks a wrapper that hides the command it runs, such
+// as `env -S 'curl x'` or `nice -5 curl`, or changes where its name is looked
+// up, such as `env -i git`, since no other check can vouch for it.
+func OpaqueWrapperBlocker() BlockFunc {
+	return func(args []string) bool {
+		_, opaque, _ := ResolveArgv(args)
+		return opaque
+	}
+}
+
+// Approve lifts blockFuncs for exactly what check showed a user, so an
+// approved command runs while the rest of the block list stays on. Each
+// named command in check.Names passes whichever rule names it; each opaque
+// wrapper argv in check.Wrappers passes whichever rule flagged it, the
+// opaque rule or a name rule on the wrapper itself. Anything else, such as a
+// command only a glob or a variable reveals at run time, is still refused.
+func Approve(blockFuncs []BlockFunc, check CommandCheck) []BlockFunc {
+	if len(check.Names) == 0 && len(check.Wrappers) == 0 {
+		return blockFuncs
+	}
+	out := make([]BlockFunc, len(blockFuncs))
+	for i, blockFunc := range blockFuncs {
+		out[i] = func(args []string) bool {
+			if !blockFunc(args) || slices.ContainsFunc(check.Wrappers, func(a []string) bool { return slices.Equal(a, args) }) {
+				return false
+			}
+			name, hidden := blockedName(args, blockFunc)
+			return hidden || !slices.Contains(check.Names, name)
+		}
+	}
+	return out
+}
+
+// innermost lifts a check on one command into a BlockFunc that judges the
+// command an argv runs behind any wrappers.
+func innermost(match func(args []string) bool) BlockFunc {
+	return func(args []string) bool {
+		inner, _, _ := ResolveArgv(args)
+		return len(inner) > 0 && match(inner)
 	}
 }
 
@@ -231,11 +274,14 @@ type Rule struct {
 }
 
 // Match reports whether the given expanded argument list is blocked by the
-// rule. The argv is resolved through any command wrapper first, so a rule
-// about `npm install -g` catches `nice npm install -g` too.
+// rule. The command behind any wrappers is judged, so a rule about
+// `npm install -g` catches `nice npm install -g` too.
 func (r Rule) Match(args []string) bool {
-	args = ResolveArgv(args)
-	if len(args) == 0 || normalizeCommand(args[0]) != normalizeCommand(r.Command) {
+	return innermost(r.matchLayer)(args)
+}
+
+func (r Rule) matchLayer(args []string) bool {
+	if normalizeCommand(args[0]) != normalizeCommand(r.Command) {
 		return false
 	}
 
@@ -338,15 +384,46 @@ func IsCommandBlocked(command string, blockFuncs []BlockFunc) bool {
 // on it.
 type CommandCheck struct {
 	// Matched reports that a command was recognised on the deny list by
-	// name. Reason then names it.
+	// name, or as an opaque wrapper. Reason then names it.
 	Matched bool
 	// Reason is a short human-readable explanation, or empty when nothing
 	// looked wrong.
 	Reason string
+	// Names lists every command on the line that matched the deny list by
+	// name, in order. Approving the command approves exactly these names;
+	// see [Approve].
+	Names []string
+	// Hidden reports that the match is a wrapper hiding its command, and
+	// that no command on the line matched by name.
+	Hidden bool
+	// Wrappers lists every opaque wrapper argv on the line, as expanded
+	// statically. Approving the command approves exactly these argvs.
+	Wrappers [][]string
+	// wrapperReason explains the first of Wrappers.
+	wrapperReason string
 }
 
 // Dangerous reports whether the check found anything worth warning about.
 func (c CommandCheck) Dangerous() bool { return c.Reason != "" }
+
+// Blocked is the sentence the runtime block reports for a match, such as
+// "curl is a dangerous command".
+func (c CommandCheck) Blocked() string {
+	if len(c.Names) == 0 {
+		if c.Hidden {
+			return c.Reason
+		}
+		return blockSentence(c.Reason, false)
+	}
+	sentence := blockSentence(c.Names[0], false)
+	if len(c.Names) > 1 {
+		sentence = strings.Join(c.Names, ", ") + " are dangerous commands"
+	}
+	if c.wrapperReason != "" {
+		sentence += "; " + c.wrapperReason
+	}
+	return sentence
+}
 
 // CheckCommand statically inspects a command string for anything dangerous.
 //
@@ -384,37 +461,44 @@ func CheckCommand(command string, blockFuncs []BlockFunc) CommandCheck {
 		},
 	}
 
+	// Every node is visited: a named match anywhere on the line outranks an
+	// opaque wrapper, which outranks a vaguer finding, and a substitution
+	// that cannot be expanded is still searched, so `echo "$(curl x)"`
+	// reports curl. Each finding is recorded so approving the command can
+	// waive exactly what the user was shown.
 	var result CommandCheck
+	var vague string
 	syntax.Walk(file, func(node syntax.Node) bool {
-		// Returning false prunes the current subtree but the walk carries
-		// on, so without this guard a later, vaguer finding would overwrite
-		// the name of the command that was actually recognised.
-		if result.Matched {
-			return false
-		}
 		switch node := node.(type) {
 		case *syntax.CallExpr:
 			if len(node.Args) == 0 {
 				return true
 			}
 			if isDynamicWord(node.Args[0]) {
-				result.Reason = cmp.Or(result.Reason, "expansion in command name")
-				return false
+				vague = cmp.Or(vague, "expansion in command name")
+				return true
 			}
 			args, err := expand.Fields(cfg, node.Args...)
 			if err != nil {
 				// A substitution or expansion we can't resolve without running
 				// something. Be conservative and treat it as dangerous.
-				result.Reason = cmp.Or(result.Reason, "substitution in arguments")
-				return false
+				vague = cmp.Or(vague, "substitution in arguments")
+				return true
 			}
 			for _, blockFunc := range blockFuncs {
-				if blockFunc(args) {
-					// A named match outranks anything found earlier: it is the
-					// most specific thing that can be said about the command,
-					// and the only finding a user can act on.
-					result = CommandCheck{Matched: true, Reason: normalizeCommand(ResolveArgv(args)[0])}
-					return false
+				if !blockFunc(args) {
+					continue
+				}
+				name, hidden := blockedName(args, blockFunc)
+				if !hidden {
+					if !slices.Contains(result.Names, name) {
+						result.Names = append(result.Names, name)
+					}
+					continue
+				}
+				result.wrapperReason = cmp.Or(result.wrapperReason, blockSentence(name, true))
+				if !slices.ContainsFunc(result.Wrappers, func(a []string) bool { return slices.Equal(a, args) }) {
+					result.Wrappers = append(result.Wrappers, args)
 				}
 			}
 		case *syntax.Redirect:
@@ -427,13 +511,30 @@ func CheckCommand(command string, blockFuncs []BlockFunc) CommandCheck {
 				return true
 			}
 			if _, err := expand.Fields(cfg, node.Word); err != nil {
-				result.Reason = cmp.Or(result.Reason, "process substitution in redirect position")
-				return false
+				vague = cmp.Or(vague, "process substitution in redirect position")
 			}
 		}
 		return true
 	})
 
+	switch {
+	case len(result.Names) > 0:
+		// A named match is the most specific thing that can be said about
+		// the command, and the only finding a user can act on, so it
+		// leads. Any opaque wrapper follows, since approving the command
+		// approves it too.
+		result.Matched = true
+		result.Reason = strings.Join(result.Names, ", ")
+		if result.wrapperReason != "" {
+			result.Reason += "; " + result.wrapperReason
+		}
+	case len(result.Wrappers) > 0:
+		result.Matched = true
+		result.Hidden = true
+		result.Reason = result.wrapperReason
+	default:
+		result.Reason = vague
+	}
 	return result
 }
 
@@ -464,7 +565,13 @@ func isDynamicWord(word *syntax.Word) bool {
 // newInterp creates a new interpreter with the current shell state. A nil
 // stdin is equivalent to an empty input stream.
 func (s *Shell) newInterp(stdin io.Reader, stdout, stderr io.Writer) (*interp.Runner, error) {
-	return newRunner(s.cwd, s.env, stdin, stdout, stderr, s.blockFuncs, s.coreutils)
+	return newRunner(&Options{
+		WorkingDir: s.cwd,
+		Env:        s.env,
+		BlockFuncs: s.blockFuncs,
+		Coreutils:  s.coreutils,
+		HardenGit:  s.hardenGit,
+	}, stdin, stdout, stderr)
 }
 
 // updateShellFromRunner updates the shell from the interpreter after execution.

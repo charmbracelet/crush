@@ -28,7 +28,7 @@ func TestBackgroundShell_Integration(t *testing.T) {
 
 	// Start a background shell
 	bgManager := shell.GetBackgroundShellManager()
-	bgShell, err := bgManager.Start(ctx, shell.JobScope{}, workingDir, nil, shell.CoreutilsTurtle, "echo 'hello background' && echo 'done'", "", testMaxJobs)
+	bgShell, err := bgManager.Start(ctx, shell.JobScope{}, &shell.Options{WorkingDir: workingDir, Coreutils: shell.CoreutilsTurtle}, "echo 'hello background' && echo 'done'", "", testMaxJobs)
 	require.NoError(t, err)
 	require.NotEmpty(t, bgShell.ID)
 
@@ -55,7 +55,7 @@ func TestBackgroundShell_Kill(t *testing.T) {
 
 	// Start a long-running background shell
 	bgManager := shell.GetBackgroundShellManager()
-	bgShell, err := bgManager.Start(ctx, shell.JobScope{}, workingDir, nil, shell.CoreutilsTurtle, "sleep 100", "", testMaxJobs)
+	bgShell, err := bgManager.Start(ctx, shell.JobScope{}, &shell.Options{WorkingDir: workingDir, Coreutils: shell.CoreutilsTurtle}, "sleep 100", "", testMaxJobs)
 	require.NoError(t, err)
 
 	// Kill it
@@ -78,7 +78,7 @@ func TestBackgroundShell_MultipleOutputCalls(t *testing.T) {
 
 	// Start a background shell
 	bgManager := shell.GetBackgroundShellManager()
-	bgShell, err := bgManager.Start(ctx, shell.JobScope{}, workingDir, nil, shell.CoreutilsTurtle, "echo 'step 1' && echo 'step 2' && echo 'step 3'", "", testMaxJobs)
+	bgShell, err := bgManager.Start(ctx, shell.JobScope{}, &shell.Options{WorkingDir: workingDir, Coreutils: shell.CoreutilsTurtle}, "echo 'step 1' && echo 'step 2' && echo 'step 3'", "", testMaxJobs)
 	require.NoError(t, err)
 	defer bgManager.Kill(ctx, bgShell.ID)
 
@@ -118,7 +118,7 @@ func TestBackgroundShell_EmptyOutput(t *testing.T) {
 
 	// Start a background shell with no output
 	bgManager := shell.GetBackgroundShellManager()
-	bgShell, err := bgManager.Start(ctx, shell.JobScope{}, workingDir, nil, shell.CoreutilsTurtle, "sleep 0.1", "", testMaxJobs)
+	bgShell, err := bgManager.Start(ctx, shell.JobScope{}, &shell.Options{WorkingDir: workingDir, Coreutils: shell.CoreutilsTurtle}, "sleep 0.1", "", testMaxJobs)
 	require.NoError(t, err)
 	defer bgManager.Kill(ctx, bgShell.ID)
 
@@ -140,7 +140,7 @@ func TestBackgroundShell_ExitCode(t *testing.T) {
 
 	// Start a background shell that exits with non-zero code
 	bgManager := shell.GetBackgroundShellManager()
-	bgShell, err := bgManager.Start(ctx, shell.JobScope{}, workingDir, nil, shell.CoreutilsTurtle, "echo 'failing' && exit 42", "", testMaxJobs)
+	bgShell, err := bgManager.Start(ctx, shell.JobScope{}, &shell.Options{WorkingDir: workingDir, Coreutils: shell.CoreutilsTurtle}, "echo 'failing' && exit 42", "", testMaxJobs)
 	require.NoError(t, err)
 	defer bgManager.Kill(ctx, bgShell.ID)
 
@@ -168,7 +168,7 @@ func TestBackgroundShell_WithBlockFuncs(t *testing.T) {
 
 	// Start a background shell with a blocked command
 	bgManager := shell.GetBackgroundShellManager()
-	bgShell, err := bgManager.Start(ctx, shell.JobScope{}, workingDir, blockFuncs, shell.CoreutilsTurtle, "curl example.com", "", testMaxJobs)
+	bgShell, err := bgManager.Start(ctx, shell.JobScope{}, &shell.Options{WorkingDir: workingDir, BlockFuncs: blockFuncs, Coreutils: shell.CoreutilsTurtle}, "curl example.com", "", testMaxJobs)
 	require.NoError(t, err)
 	defer bgManager.Kill(ctx, bgShell.ID)
 
@@ -197,7 +197,7 @@ func TestBackgroundShell_StdoutAndStderr(t *testing.T) {
 
 	// Start a background shell with both stdout and stderr
 	bgManager := shell.GetBackgroundShellManager()
-	bgShell, err := bgManager.Start(ctx, shell.JobScope{}, workingDir, nil, shell.CoreutilsTurtle, "echo 'stdout message' && echo 'stderr message' >&2", "", testMaxJobs)
+	bgShell, err := bgManager.Start(ctx, shell.JobScope{}, &shell.Options{WorkingDir: workingDir, Coreutils: shell.CoreutilsTurtle}, "echo 'stdout message' && echo 'stderr message' >&2", "", testMaxJobs)
 	require.NoError(t, err)
 	defer bgManager.Kill(ctx, bgShell.ID)
 
@@ -219,7 +219,7 @@ func TestBackgroundShell_ConcurrentAccess(t *testing.T) {
 
 	// Start a background shell
 	bgManager := shell.GetBackgroundShellManager()
-	bgShell, err := bgManager.Start(ctx, shell.JobScope{}, workingDir, nil, shell.CoreutilsTurtle, "for i in 1 2 3 4 5; do echo \"line $i\"; sleep 0.05; done", "", testMaxJobs)
+	bgShell, err := bgManager.Start(ctx, shell.JobScope{}, &shell.Options{WorkingDir: workingDir, Coreutils: shell.CoreutilsTurtle}, "for i in 1 2 3 4 5; do echo \"line $i\"; sleep 0.05; done", "", testMaxJobs)
 	require.NoError(t, err)
 	defer bgManager.Kill(ctx, bgShell.ID)
 
@@ -272,7 +272,7 @@ func TestBackgroundShell_List(t *testing.T) {
 	// Start multiple background shells
 	shells := make([]*shell.BackgroundShell, 3)
 	for i := range 3 {
-		bgShell, err := bgManager.Start(ctx, shell.JobScope{}, workingDir, nil, shell.CoreutilsTurtle, "sleep 1", "", testMaxJobs)
+		bgShell, err := bgManager.Start(ctx, shell.JobScope{}, &shell.Options{WorkingDir: workingDir, Coreutils: shell.CoreutilsTurtle}, "sleep 1", "", testMaxJobs)
 		require.NoError(t, err)
 		shells[i] = bgShell
 	}
@@ -301,7 +301,7 @@ func TestBackgroundShell_AutoBackground(t *testing.T) {
 	t.Run("quick command completes synchronously", func(t *testing.T) {
 		t.Parallel()
 		bgManager := shell.GetBackgroundShellManager()
-		bgShell, err := bgManager.Start(ctx, shell.JobScope{}, workingDir, nil, shell.CoreutilsTurtle, "echo 'quick'", "", testMaxJobs)
+		bgShell, err := bgManager.Start(ctx, shell.JobScope{}, &shell.Options{WorkingDir: workingDir, Coreutils: shell.CoreutilsTurtle}, "echo 'quick'", "", testMaxJobs)
 		require.NoError(t, err)
 
 		// Wait threshold time
@@ -322,7 +322,7 @@ func TestBackgroundShell_AutoBackground(t *testing.T) {
 	t.Run("long command stays in background", func(t *testing.T) {
 		t.Parallel()
 		bgManager := shell.GetBackgroundShellManager()
-		bgShell, err := bgManager.Start(ctx, shell.JobScope{}, workingDir, nil, shell.CoreutilsTurtle, "sleep 20 && echo '20 seconds completed'", "", testMaxJobs)
+		bgShell, err := bgManager.Start(ctx, shell.JobScope{}, &shell.Options{WorkingDir: workingDir, Coreutils: shell.CoreutilsTurtle}, "sleep 20 && echo '20 seconds completed'", "", testMaxJobs)
 		require.NoError(t, err)
 		defer bgManager.Kill(ctx, bgShell.ID)
 
@@ -378,11 +378,11 @@ func TestJobTools_ScopedToSessionTree(t *testing.T) {
 	jobs := NewBackgroundJobs(owner, sessions, new(session.Roots))
 
 	bgManager := shell.GetBackgroundShellManager()
-	started, err := bgManager.Start(t.Context(), mustScope(t, jobs, "child"), t.TempDir(), nil, shell.CoreutilsTurtle, "sleep 10", "child job", testMaxJobs)
+	started, err := bgManager.Start(t.Context(), mustScope(t, jobs, "child"), &shell.Options{WorkingDir: t.TempDir(), Coreutils: shell.CoreutilsTurtle}, "sleep 10", "child job", testMaxJobs)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = bgManager.Kill(context.Background(), started.ID) })
 	started.MarkBackground()
-	foreign, err := bgManager.Start(t.Context(), mustScope(t, jobs, "other"), t.TempDir(), nil, shell.CoreutilsTurtle, "sleep 10", "", testMaxJobs)
+	foreign, err := bgManager.Start(t.Context(), mustScope(t, jobs, "other"), &shell.Options{WorkingDir: t.TempDir(), Coreutils: shell.CoreutilsTurtle}, "sleep 10", "", testMaxJobs)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = bgManager.Kill(context.Background(), foreign.ID) })
 	foreign.MarkBackground()
@@ -415,7 +415,7 @@ func TestJobTools_ForegroundShellUnreachable(t *testing.T) {
 
 	jobs := NewBackgroundJobs(new(int), nil, nil)
 	bgManager := shell.GetBackgroundShellManager()
-	foreground, err := bgManager.Start(t.Context(), mustScope(t, jobs, "s"), t.TempDir(), nil, shell.CoreutilsTurtle, "sleep 10", "", testMaxJobs)
+	foreground, err := bgManager.Start(t.Context(), mustScope(t, jobs, "s"), &shell.Options{WorkingDir: t.TempDir(), Coreutils: shell.CoreutilsTurtle}, "sleep 10", "", testMaxJobs)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = bgManager.Kill(context.Background(), foreground.ID) })
 
@@ -600,7 +600,7 @@ func TestJobOutput_WaitLimit(t *testing.T) {
 
 	t.Run("gives up on a job that outlives the limit", func(t *testing.T) {
 		t.Parallel()
-		bgShell, err := bgManager.Start(t.Context(), mustScope(t, jobs, "s"), t.TempDir(), nil, shell.CoreutilsTurtle, "echo started && sleep 100", "", testMaxJobs)
+		bgShell, err := bgManager.Start(t.Context(), mustScope(t, jobs, "s"), &shell.Options{WorkingDir: t.TempDir(), Coreutils: shell.CoreutilsTurtle}, "echo started && sleep 100", "", testMaxJobs)
 		require.NoError(t, err)
 		defer bgManager.Kill(context.Background(), bgShell.ID)
 		bgShell.MarkBackground()
@@ -614,7 +614,7 @@ func TestJobOutput_WaitLimit(t *testing.T) {
 
 	t.Run("returns the result when the job finishes first", func(t *testing.T) {
 		t.Parallel()
-		bgShell, err := bgManager.Start(t.Context(), mustScope(t, jobs, "s"), t.TempDir(), nil, shell.CoreutilsTurtle, "echo hi", "", testMaxJobs)
+		bgShell, err := bgManager.Start(t.Context(), mustScope(t, jobs, "s"), &shell.Options{WorkingDir: t.TempDir(), Coreutils: shell.CoreutilsTurtle}, "echo hi", "", testMaxJobs)
 		require.NoError(t, err)
 		defer bgManager.Kill(context.Background(), bgShell.ID)
 		bgShell.MarkBackground()
@@ -626,7 +626,7 @@ func TestJobOutput_WaitLimit(t *testing.T) {
 
 	t.Run("cancellation does not claim the limit ran out", func(t *testing.T) {
 		t.Parallel()
-		bgShell, err := bgManager.Start(t.Context(), mustScope(t, jobs, "s"), t.TempDir(), nil, shell.CoreutilsTurtle, "sleep 100", "", testMaxJobs)
+		bgShell, err := bgManager.Start(t.Context(), mustScope(t, jobs, "s"), &shell.Options{WorkingDir: t.TempDir(), Coreutils: shell.CoreutilsTurtle}, "sleep 100", "", testMaxJobs)
 		require.NoError(t, err)
 		defer bgManager.Kill(context.Background(), bgShell.ID)
 		bgShell.MarkBackground()

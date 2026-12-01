@@ -502,6 +502,8 @@ String Keys:
                                    or disabled
   coreutils string                 core utilities used by shell commands:
                                    turtle, system, auto, or off (default auto)
+  default-mode string              mode Crush starts in: normal, yolo,
+                                   sysadmin, or plan (default normal)
   attribution-trailer-style string attribution trailer: none, co-authored-by,
                                    or assisted-by
 
@@ -556,6 +558,29 @@ option coreutils turtle
 The setting applies to the agent's bash tool, `!` commands, and hooks. A
 `crushrc` itself always runs with Turtle while its own configuration is
 being read.
+
+#### `option default-mode`
+
+Select the mode Crush starts in.
+
+- `normal` (default): ask before running anything that needs permission.
+- `yolo`: skip permission prompts; dangerous commands stay blocked. Same as
+  `-y`.
+- `sysadmin`: skip permission prompts and allow dangerous commands too.
+  Same as `-yy`.
+- `plan`: start with the planning agent. New sessions start in plan mode
+  too.
+
+```bash
+option default-mode plan
+```
+
+The `-y` and `-yy` flags take precedence over the configured mode, and
+`--normal` brings back permission prompts for one launch when the configured
+mode is `yolo` or `sysadmin`. The configured mode only shapes interactive
+sessions: `crush run` always codes, and skips the dangerous command block
+list only when `-yy` is given. In client/server mode a project the server
+already has open keeps the mode it is running in.
 
 #### `option reset`
 

@@ -350,12 +350,14 @@ func TestMessageToProtoPrismModel(t *testing.T) {
 	t.Parallel()
 
 	src := message.Message{
-		ID:             "m1",
-		Role:           message.Assistant,
-		Model:          "prism-model",
-		Provider:       "hyper",
-		PrismModelID:   "prism-42",
-		PrismModelName: "GLM 5.3",
+		ID:                   "m1",
+		Role:                 message.Assistant,
+		Model:                "prism-model",
+		Provider:             "hyper",
+		PrismModelID:         "prism-42",
+		PrismModelName:       "GLM 5.3",
+		PrismModelEffortID:   "high",
+		PrismModelEffortName: "High",
 
 		PrismHypercreditSavings: ptrFloat(1.5),
 		PrismDollarSavings:      ptrFloat(0.002),
@@ -364,6 +366,8 @@ func TestMessageToProtoPrismModel(t *testing.T) {
 	got := messageToProto(src)
 	require.Equal(t, "prism-42", got.PrismModelID)
 	require.Equal(t, "GLM 5.3", got.PrismModelName)
+	require.Equal(t, "high", got.PrismModelEffortID)
+	require.Equal(t, "High", got.PrismModelEffortName)
 	require.NotNil(t, got.PrismHypercreditSavings)
 	require.Equal(t, 1.5, *got.PrismHypercreditSavings)
 	require.NotNil(t, got.PrismDollarSavings)

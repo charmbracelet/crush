@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/charmbracelet/crush/internal/filepathext"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 )
@@ -25,8 +27,8 @@ type resolvedSymbol struct {
 // returns the first match position that a running LSP client confirms
 // is a valid identifier. Matches inside comments or strings are skipped
 // automatically because the LSP will reject them.
-func resolveSymbol(ctx context.Context, lspManager *lsp.Manager, symbol, workingDir string) (*resolvedSymbol, error) {
-	results, err := resolveSymbolResults(ctx, lspManager, symbol, workingDir)
+func resolveSymbol(ctx context.Context, lspManager *lsp.Manager, root fsext.Root, symbol, path string) (*resolvedSymbol, error) {
+	results, err := resolveSymbolResults(ctx, lspManager, root, symbol, path)
 	if err != nil {
 		return nil, err
 	}
@@ -45,18 +47,25 @@ func resolveSymbol(ctx context.Context, lspManager *lsp.Manager, symbol, working
 	return results[0], nil
 }
 
-// resolveSymbolResults greps for a symbol and returns all viable
-// {client, path, position} tuples. Callers that need just one match
-// (definition, rename, call hierarchy) use resolveSymbol; callers that
-// want to iterate all matches (references) use this directly.
-func resolveSymbolResults(ctx context.Context, lspManager *lsp.Manager, symbol, workingDir string) ([]*resolvedSymbol, error) {
-	lspManager.Start(ctx, workingDir)
+// resolveSymbolResults greps for a symbol below path, resolved against the
+// working directory root, and returns all viable {client, path, position}
+// tuples. Callers that need just one match (definition, rename, call
+// hierarchy) use resolveSymbol; callers that want to iterate all matches
+// (references) use this directly.
+func resolveSymbolResults(ctx context.Context, lspManager *lsp.Manager, root fsext.Root, symbol, path string) ([]*resolvedSymbol, error) {
+	searchPath := filepathext.SmartJoin(root.Lexical, cmp.Or(path, root.Lexical))
+	// Like grep, resolve symlinks so a link inside the project cannot lead the search outside it.
+	realPath, inside := root.Resolve(searchPath)
+	if !inside {
+		return nil, fmt.Errorf("path %s is outside the working directory", searchPath)
+	}
+	lspManager.Start(ctx, searchPath)
 
 	// Use word boundaries to avoid matching inside larger identifiers
 	// (e.g. "Bar" inside "myBar"). The symbol is already QuoteMeta'd
 	// so dots and other regex metacharacters are escaped.
 	pattern := `\b` + regexp.QuoteMeta(symbol) + `\b`
-	matches, _, err := searchFiles(ctx, pattern, workingDir, "", 100)
+	matches, _, err := searchFiles(ctx, pattern, realPath, "", 100)
 	if err != nil {
 		return nil, fmt.Errorf("failed to search for symbol: %w", err)
 	}
@@ -64,13 +73,10 @@ func resolveSymbolResults(ctx context.Context, lspManager *lsp.Manager, symbol, 
 		return nil, fmt.Errorf("symbol '%s' not found in grep results", symbol)
 	}
 
+	searched := fsext.Root{Lexical: searchPath, Physical: realPath}
 	var results []*resolvedSymbol
 	for _, match := range matches {
-		absPath, err := filepath.Abs(match.path)
-		if err != nil {
-			continue
-		}
-
+		absPath := searched.Rebase(match.path)
 		client := findLSPClient(lspManager, absPath)
 		if client == nil {
 			continue
@@ -101,50 +107,6 @@ func findLSPClient(lspManager *lsp.Manager, filePath string) *lsp.Client {
 		}
 	}
 	return nil
-}
-
-// collectAffectedFiles extracts all unique file paths from a WorkspaceEdit.
-func collectAffectedFiles(edit *protocol.WorkspaceEdit) []string {
-	seen := make(map[string]struct{})
-	var files []string
-
-	for uri := range edit.Changes {
-		path, err := uri.Path()
-		if err != nil {
-			continue
-		}
-		if _, ok := seen[path]; !ok {
-			seen[path] = struct{}{}
-			files = append(files, path)
-		}
-	}
-
-	addURI := func(uri protocol.DocumentURI) {
-		path, err := uri.Path()
-		if err != nil {
-			return
-		}
-		if _, ok := seen[path]; !ok {
-			seen[path] = struct{}{}
-			files = append(files, path)
-		}
-	}
-
-	for _, change := range edit.DocumentChanges {
-		switch {
-		case change.TextDocumentEdit != nil:
-			addURI(change.TextDocumentEdit.TextDocument.URI)
-		case change.CreateFile != nil:
-			addURI(change.CreateFile.URI)
-		case change.RenameFile != nil:
-			addURI(change.RenameFile.OldURI)
-			addURI(change.RenameFile.NewURI)
-		case change.DeleteFile != nil:
-			addURI(change.DeleteFile.URI)
-		}
-	}
-
-	return files
 }
 
 // isNoIdentifierError checks if an error indicates the grep match was not

@@ -528,6 +528,10 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	cfg.UpdateOverrides(func(o *config.RuntimeOverrides) {
 		o.EnabledChannels = args.Channels
 		o.PermissionMode = proto.ProtoModeToPermission(args.PermissionMode)
+		if args.PermissionMode == "" {
+			// The client did not ask for a mode: start in the configured one.
+			o.PermissionMode = cfg.Config().Options.DefaultPermissionMode()
+		}
 		o.Prompts = args.Prompts
 	})
 
@@ -551,13 +555,7 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	// hosts multiple workspaces concurrently, so the manager is
 	// constructed WITHOUT WithGlobalMirror to prevent last-writer-wins
 	// cross-talk between workspaces.
-	discoveryCfg := skillsDiscoveryConfig(cfg)
-	allSkills, activeSkills, skillStates := skills.DiscoverFromConfig(discoveryCfg)
-	skillsMgr := skills.NewManager(
-		allSkills, activeSkills, skillStates,
-		skills.WithResolvedPaths(discoveryCfg.ResolvePaths()),
-		skills.WithWorkingDir(discoveryCfg.WorkingDir),
-	)
+	skillsMgr := skills.NewManagerFromConfig(skillsDiscoveryConfig(cfg), config.ProjectBoundary(cfg.WorkingDir()))
 
 	appWorkspace := app.New(b.ctx, conn, cfg, skillsMgr)
 
@@ -1500,10 +1498,13 @@ func joinMismatch(existing *Workspace, args proto.Workspace) error {
 func logFirstWinsMismatch(existing *Workspace, args proto.Workspace) {
 	existingCfg := existing.Cfg.Config()
 	existingChannels := existing.Cfg.Overrides().EnabledChannels
-	// Compare the internal modes so an unset request ("") matches the
-	// normalized default ("normal") instead of spuriously logging.
+	// Compare the internal modes. An unset request ("") asks for whatever
+	// mode the project starts in, so it never counts as a mismatch.
 	existingMode := existing.Cfg.Overrides().PermissionMode
-	requestedMode := proto.ProtoModeToPermission(args.PermissionMode)
+	requestedMode := existingMode
+	if args.PermissionMode != "" {
+		requestedMode = proto.ProtoModeToPermission(args.PermissionMode)
+	}
 	envDiffers := !stringSlicesEqual(existing.Env, args.Env)
 	if existingMode == requestedMode &&
 		existingCfg.Options.Debug == args.Debug &&

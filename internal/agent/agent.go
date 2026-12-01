@@ -548,6 +548,23 @@ func (a *sessionAgent) drainQueueForStep(sessionID string) (fold, canceled []Ses
 	return fold, canceled
 }
 
+// midTurnCall marks a queued call folded into a running turn and returns
+// the model-only note to store ahead of its prompt. Folded calls share a
+// user turn with the step's tool results, so each is framed as new input to
+// act on. Hidden prompts are harness scaffolding and stay as they are.
+func midTurnCall(call SessionAgentCall) (SessionAgentCall, string) {
+	if call.Report != nil {
+		report := *call.Report
+		report.MidTurn = true
+		call.Report = &report
+		return call, ""
+	}
+	if call.HiddenUserMessage {
+		return call, ""
+	}
+	return call, message.MidTurnUserNote
+}
+
 type foldedPromptInsertion struct {
 	index    int
 	messages []fantasy.Message
@@ -1093,7 +1110,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			a.settleDroppedCalls(canceled)
 			var foldedMessages []fantasy.Message
 			for _, queued := range fold {
-				userMessage, createErr := a.createUserMessage(callContext, queued, "")
+				queued, note := midTurnCall(queued)
+				userMessage, createErr := a.createUserMessage(callContext, queued, note)
 				if createErr != nil {
 					return callContext, prepared, createErr
 				}
@@ -1287,7 +1305,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				}
 			}
 			currentAssistant.AddFinish(finishReason, finishMessage, finishDetails)
-			currentAssistant.PrismModelID, currentAssistant.PrismModelName = extractPrismModel(stepResult.ProviderMetadata)
+			setPrismModel(currentAssistant, extractPrismModel(stepResult.ProviderMetadata))
 			currentAssistant.PrismHypercreditSavings, currentAssistant.PrismDollarSavings = extractPrismSavings(stepResult.ProviderMetadata)
 			sessionLock.Lock()
 			defer sessionLock.Unlock()
@@ -1881,7 +1899,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	var overrideCost *float64
 	if resp != nil {
 		for _, step := range resp.Steps {
-			summaryMessage.PrismModelID, summaryMessage.PrismModelName = extractPrismModel(step.ProviderMetadata)
+			setPrismModel(&summaryMessage, extractPrismModel(step.ProviderMetadata))
 			summaryMessage.PrismHypercreditSavings, summaryMessage.PrismDollarSavings = extractPrismSavings(step.ProviderMetadata)
 			stepCost := a.openrouterCost(step.ProviderMetadata)
 			if stepCost != nil {
@@ -2772,21 +2790,45 @@ func (a *sessionAgent) openrouterCost(metadata fantasy.ProviderMetadata) *float6
 	return &opts.Usage.Cost
 }
 
-// extractPrismModel returns the ID and name of the model that actually
-// served the turn, as reported by the Hyper Prism model router headers,
-// or empty strings when the turn was not routed through a Prism model.
-func extractPrismModel(metadata fantasy.ProviderMetadata) (modelID, modelName string) {
+// prismModel describes the model that actually served a turn, as reported
+// by the Hyper Prism model router headers. The zero value means the turn
+// was not routed through a Prism model.
+type prismModel struct {
+	ID         string
+	Name       string
+	EffortID   string
+	EffortName string
+}
+
+// setPrismModel copies the routed model and reasoning effort reported by
+// the Prism headers onto the message.
+func setPrismModel(msg *message.Message, prism prismModel) {
+	msg.PrismModelID = prism.ID
+	msg.PrismModelName = prism.Name
+	msg.PrismModelEffortID = prism.EffortID
+	msg.PrismModelEffortName = prism.EffortName
+}
+
+// extractPrismModel returns the ID, name, and reasoning effort of the model
+// that actually served the turn, as reported by the Hyper Prism model
+// router headers, or zero values when the turn was not routed through a
+// Prism model. The effort fields are empty whenever the router did not
+// report them, even when the model ID and name are present.
+func extractPrismModel(metadata fantasy.ProviderMetadata) prismModel {
 	openaiMeta, ok := metadata[openai.Name]
 	if !ok {
-		return "", ""
+		return prismModel{}
 	}
 	pm, ok := openaiMeta.(*openai.ProviderMetadata)
 	if !ok {
-		return "", ""
+		return prismModel{}
 	}
-	_ = pm.ExtraField(hyper.PrismModelIDField, &modelID)
-	_ = pm.ExtraField(hyper.PrismModelNameField, &modelName)
-	return modelID, modelName
+	var prism prismModel
+	_ = pm.ExtraField(hyper.PrismModelIDField, &prism.ID)
+	_ = pm.ExtraField(hyper.PrismModelNameField, &prism.Name)
+	_ = pm.ExtraField(hyper.PrismModelEffortIDField, &prism.EffortID)
+	_ = pm.ExtraField(hyper.PrismModelEffortNameField, &prism.EffortName)
+	return prism
 }
 
 // modelDisplayName resolves the display name of a model from the
@@ -2809,7 +2851,7 @@ func (a *sessionAgent) modelForStepCost(model Model, metadata fantasy.ProviderMe
 	if model.ModelCfg.Provider != hyper.Name || a.cfg == nil {
 		return model
 	}
-	routedModelID, _ := extractPrismModel(metadata)
+	routedModelID := extractPrismModel(metadata).ID
 	if routedModelID == "" {
 		return model
 	}

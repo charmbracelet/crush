@@ -296,6 +296,10 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		return nil, fmt.Errorf("invalid coreutils configuration: %w", err)
 	}
 
+	if err := cfg.ValidateDefaultMode(); err != nil {
+		return nil, fmt.Errorf("invalid default mode configuration: %w", err)
+	}
+
 	if !isInsideWorktree(workingDir) {
 		const depth = 2
 		const items = 100
@@ -727,7 +731,7 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 	if dataDir != "" {
 		c.Options.DataDirectory = dataDir
 	} else if c.Options.DataDirectory == "" {
-		if path, ok := fsext.LookupClosestBounded(workingDir, projectBoundary(workingDir), defaultDataDirectory); ok {
+		if path, ok := fsext.LookupClosestBounded(workingDir, ProjectBoundary(workingDir), defaultDataDirectory); ok {
 			c.Options.DataDirectory = path
 		} else {
 			c.Options.DataDirectory = filepath.Join(workingDir, defaultDataDirectory)
@@ -1067,7 +1071,7 @@ func lookupConfigs(cwd string) []string {
 		appName + ".json",
 	}
 
-	foundConfigs, err := fsext.LookupBounded(cwd, projectBoundary(cwd), configNames...)
+	foundConfigs, err := fsext.LookupBounded(cwd, ProjectBoundary(cwd), configNames...)
 	if err != nil {
 		// returns at least default configs
 		return configPaths
@@ -1473,12 +1477,12 @@ func computeWorktreeRoot(dir string) string {
 	return abs
 }
 
-// projectBoundary returns the directory at which an upward configuration
+// ProjectBoundary returns the directory at which an upward configuration
 // search rooted at dir should stop. It is the git working tree root when
 // one can be detected, otherwise dir itself. Returning dir as a
 // fallback keeps Crush from silently adopting state files placed above
 // the current project.
-func projectBoundary(dir string) string {
+func ProjectBoundary(dir string) string {
 	if root := worktreeRoot(dir); root != "" {
 		return root
 	}
@@ -1577,6 +1581,20 @@ func (c *Config) ValidateCoreutils() error {
 		return nil
 	default:
 		return fmt.Errorf("unknown coreutils mode %q, expected turtle, system, auto, or off", string(c.Options.Coreutils))
+	}
+}
+
+// ValidateDefaultMode rejects unknown default modes, so a typo fails at
+// startup instead of silently starting in normal mode.
+func (c *Config) ValidateDefaultMode() error {
+	if c.Options == nil {
+		return nil
+	}
+	switch c.Options.DefaultMode {
+	case "", DefaultModeNormal, DefaultModeYolo, DefaultModeSysadmin, DefaultModePlan:
+		return nil
+	default:
+		return fmt.Errorf("unknown default mode %q, expected normal, yolo, sysadmin, or plan", string(c.Options.DefaultMode))
 	}
 }
 

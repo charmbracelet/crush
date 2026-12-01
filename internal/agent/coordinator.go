@@ -1356,6 +1356,7 @@ func (c *coordinator) hyperAPIKey() string {
 func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string, isSubAgent bool, token *oauth.Token, gw *oauth.GatewaySpec) (fantasy.Provider, error) {
 	var opts []anthropic.Option
 	var httpClient *http.Client
+	var stripAPIKey bool
 
 	switch {
 	case providerID == string(catwalk.InferenceProviderCopilot):
@@ -1369,9 +1370,10 @@ func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map
 	case token != nil:
 		// A subscription login: the OAuth access token is the credential,
 		// carried as a bearer header, with no API key at all. Sending
-		// x-api-key too would make the API answer 401.
-		// NOTE: Prevent the SDK from picking up the API key from env.
-		os.Setenv("ANTHROPIC_API_KEY", "")
+		// x-api-key too would make the API answer 401. Strip the header
+		// per client instead of mutating ANTHROPIC_API_KEY in the process
+		// environment, which would break the built-in Anthropic provider.
+		stripAPIKey = true
 		headers["Authorization"] = "Bearer " + token.AccessToken
 	case strings.HasPrefix(apiKey, "Bearer "):
 		// NOTE: Prevent the SDK from picking up the API key from env.
@@ -1408,10 +1410,30 @@ func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map
 		}
 		httpClient = &http.Client{Transport: adapter}
 	}
+	if stripAPIKey {
+		if httpClient == nil {
+			httpClient = &http.Client{}
+		}
+		httpClient.Transport = stripAPIKeyTransport{base: httpClient.Transport}
+	}
 	if httpClient != nil {
 		opts = append(opts, anthropic.WithHTTPClient(httpClient))
 	}
 	return anthropic.New(opts...)
+}
+
+type stripAPIKeyTransport struct {
+	base http.RoundTripper
+}
+
+func (t stripAPIKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.Header.Del("X-Api-Key")
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(clone)
 }
 
 func (c *coordinator) buildOpenaiProvider(baseURL, apiKey string, headers map[string]string, token *oauth.Token, wireType catwalk.Type) (fantasy.Provider, error) {

@@ -26,6 +26,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/prompt"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	"github.com/charmbracelet/crush/internal/codemode"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/discover"
@@ -1216,6 +1217,21 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	// per delegated turn. The top-level invocation of the subagent tool
 	// itself is still wrapped from the coder's side.
 	filteredTools = wrapToolsWithHooks(filteredTools, c.hookRunner, isSubAgent)
+
+	// The execute tool runs JavaScript against the agent's other tools. Its
+	// catalog is built lazily from the already hook-wrapped tools, so calls
+	// made from inside a program still fire hooks and permission checks.
+	// execute itself, subagents, and questions are never catalogued.
+	if slices.Contains(allowed, tools.ExecuteToolName) {
+		catalogTools := append([]fantasy.AgentTool(nil), filteredTools...)
+		executeTool := tools.NewExecuteTool(
+			func() codemode.Catalog { return tools.BuildExecuteCatalog(catalogTools) },
+			codemode.Options{},
+		)
+		filteredTools = append(filteredTools, wrapToolsWithHooks(
+			[]fantasy.AgentTool{executeTool}, c.hookRunner, isSubAgent,
+		)...)
+	}
 
 	// Add provider-scoped aliases as the outermost wrappers, so hooks and
 	// permissions keep seeing the canonical tool name while the model only

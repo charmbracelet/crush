@@ -892,7 +892,7 @@ func TestConfig_setupAgentsWithNoDisabledTools(t *testing.T) {
 	cfg.SetupAgents()
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
-	assert.Equal(t, []string{"subagent", "shell", "edit", "glob", "grep", "question", "read", "write", "list_mcp_resources", "read_mcp_resource", "skill"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"subagent", "shell", "edit", "glob", "grep", "question", "read", "write", "list_mcp_resources", "read_mcp_resource", "skill", "execute"}, coderAgent.AllowedTools)
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)
@@ -918,7 +918,7 @@ func TestConfig_setupAgentsWithDisabledTools(t *testing.T) {
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
 
-	assert.Equal(t, []string{"subagent", "shell", "question", "read", "write", "list_mcp_resources", "read_mcp_resource", "skill"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"subagent", "shell", "question", "read", "write", "list_mcp_resources", "read_mcp_resource", "skill", "execute"}, coderAgent.AllowedTools)
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)
@@ -940,7 +940,7 @@ func TestConfig_setupAgentsWithSubagentsDisabled(t *testing.T) {
 	cfg.SetupAgents()
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
-	assert.Equal(t, []string{"shell", "glob", "grep", "question", "read", "write", "list_mcp_resources", "read_mcp_resource", "skill"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"shell", "glob", "grep", "question", "read", "write", "list_mcp_resources", "read_mcp_resource", "skill", "execute"}, coderAgent.AllowedTools)
 	assert.Equal(t, []string{"edit"}, cfg.Options.DisabledTools)
 
 	planAgent, ok := cfg.Agents[AgentPlan]
@@ -964,7 +964,7 @@ func TestConfig_setupAgentsWithEveryReadOnlyToolDisabled(t *testing.T) {
 	cfg.SetupAgents()
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
-	assert.Equal(t, []string{"subagent", "edit", "question", "write", "list_mcp_resources", "read_mcp_resource", "skill"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"subagent", "edit", "question", "write", "list_mcp_resources", "read_mcp_resource", "skill", "execute"}, coderAgent.AllowedTools)
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)

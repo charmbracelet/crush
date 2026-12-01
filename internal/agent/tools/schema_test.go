@@ -8,6 +8,7 @@ import (
 	"charm.land/fantasy"
 	"github.com/stretchr/testify/require"
 
+	"github.com/charmbracelet/crush/internal/codemode"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/permission/testutil"
@@ -80,6 +81,12 @@ func TestMigratedToolSchemas(t *testing.T) {
 			tool:         NewSkillTool(nil, nil),
 			wantParams:   []string{"id"},
 			wantRequired: []string{"id"},
+		},
+		{
+			name:         "execute",
+			tool:         NewExecuteTool(func() codemode.Catalog { return codemode.Catalog{} }, codemode.Options{}),
+			wantParams:   []string{"code"},
+			wantRequired: []string{"code"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

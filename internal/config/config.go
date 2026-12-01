@@ -1144,6 +1144,7 @@ func allToolNames() []string {
 		"list_mcp_resources",
 		"read_mcp_resource",
 		"skill",
+		"execute",
 	}
 }
 

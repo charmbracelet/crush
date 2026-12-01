@@ -269,6 +269,35 @@ func TestPrunePolicyForWindow(t *testing.T) {
 	require.Equal(t, DefaultPrunePolicy, PrunePolicyForWindow(0, 0))
 }
 
+// Pruning waits for the window to fill: below StartTokens the model keeps
+// every word it read, and once past it the transcript, not the pruned view,
+// decides, so pruning doesn't stop and start again turn by turn.
+func TestPruneStartsWhenTheWindowFills(t *testing.T) {
+	t.Parallel()
+
+	msgs := staleSession(
+		toolTurn("old", 4_000, message.ToolResult{Name: "view", ToolCallID: "call-old"}),
+		recent("r0"),
+		recent("r1"),
+	)
+	size := EstimateAll(msgs)
+
+	early := testPolicy
+	early.StartTokens = size + 1
+	got, saved := Prune(msgs, early)
+	require.Zero(t, saved)
+	require.Equal(t, msgs, got)
+
+	full := testPolicy
+	full.StartTokens = size
+	got, saved = Prune(msgs, full)
+	require.Positive(t, saved)
+	require.Less(t, EstimateAll(got), full.StartTokens, "the view is under the start, the transcript is not")
+
+	window := PrunePolicyForWindow(200_000, 0)
+	require.Equal(t, int64(200_000*PruneStartRatio), window.StartTokens)
+}
+
 func TestRegionLimit(t *testing.T) {
 	t.Parallel()
 

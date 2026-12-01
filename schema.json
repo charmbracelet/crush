@@ -132,6 +132,79 @@
       "additionalProperties": false,
       "type": "object"
     },
+    "AutoModeClassifier": {
+      "properties": {
+        "provider": {
+          "type": "string",
+          "description": "Provider the classifier model comes from"
+        },
+        "model": {
+          "type": "string",
+          "description": "Classifier model id"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "provider",
+        "model"
+      ]
+    },
+    "AutoModeConfig": {
+      "properties": {
+        "classifier": {
+          "$ref": "#/$defs/AutoModeClassifier",
+          "description": "Classifier model selection"
+        },
+        "max_tokens": {
+          "type": "integer",
+          "description": "Max completion tokens for the classifier",
+          "default": 1024
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "description": "Per-evaluation timeout in seconds",
+          "default": 60
+        },
+        "fail_open": {
+          "type": "boolean",
+          "description": "Allow on classifier failure instead of escalating",
+          "default": false
+        },
+        "max_consecutive_denials": {
+          "type": "integer",
+          "description": "Consecutive denials before auto mode pauses and asks",
+          "default": 3
+        },
+        "max_total_denials": {
+          "type": "integer",
+          "description": "Total denials before auto mode pauses and asks",
+          "default": 20
+        },
+        "environment": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Prose describing the trusted environment"
+        },
+        "prompt_stage1_file": {
+          "type": "string",
+          "description": "Optional stage 1 (fast filter) prompt template file"
+        },
+        "prompt_stage2_file": {
+          "type": "string",
+          "description": "Optional stage 2 (chain of thought) prompt template file"
+        },
+        "transcript_max_chars": {
+          "type": "integer",
+          "description": "Max characters of transcript passed to the classifier",
+          "default": 24000
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
     "Capabilities": {
       "properties": {
         "vision": {
@@ -280,6 +353,10 @@
           },
           "type": "object",
           "description": "User-defined shell commands that fire on hook events (e.g. PreToolUse)"
+        },
+        "auto_mode": {
+          "$ref": "#/$defs/AutoModeConfig",
+          "description": "Settings for the auto permission mode's classifier"
         },
         "custom_tools": {
           "additionalProperties": {
@@ -528,6 +605,10 @@
           "type": "integer",
           "description": "Timeout in seconds for the hook command",
           "default": 30
+        },
+        "include_transcript": {
+          "type": "boolean",
+          "description": "When true"
         }
       },
       "additionalProperties": false,
@@ -1125,11 +1206,12 @@
           "type": "string",
           "enum": [
             "normal",
+            "auto",
             "yolo",
             "sysadmin",
             "plan"
           ],
-          "description": "Mode Crush starts in. yolo and sysadmin skip permission prompts (sysadmin also allows dangerous commands), plan starts the planning agent. The -y and -yy flags and --normal take precedence over yolo and sysadmin. crush run ignores this setting.",
+          "description": "Mode Crush starts in. auto has a safety classifier decide each command the cheaper rules leave open, asking a human only when unsure; yolo and sysadmin skip permission prompts (sysadmin also allows dangerous commands), plan starts the planning agent. The -y and -yy flags and --normal take precedence over yolo and sysadmin. crush run ignores this setting.",
           "default": "normal"
         }
       },

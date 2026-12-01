@@ -690,6 +690,7 @@ type Styles struct {
 		// shows where the badge opens the mode menu.
 		ModeBadgeCode     lipgloss.Style
 		ModeBadgePlan     lipgloss.Style
+		ModeBadgeAuto     lipgloss.Style
 		ModeBadgeYolo     lipgloss.Style
 		ModeBadgeSysadmin lipgloss.Style
 		// The prompt's vim or Helix mode: insert mode, and the others

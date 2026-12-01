@@ -2950,6 +2950,9 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			cmds = append(cmds, m.toggleModeAndReport(permission.PermissionModeYolo))
 		}
 		m.dialog.CloseDialog(dialog.CommandsID)
+	case dialog.ActionToggleAutoMode:
+		cmds = append(cmds, m.toggleModeAndReport(permission.PermissionModeAuto))
+		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionToggleSysadminMode:
 		cmds = append(cmds, m.toggleModeAndReport(permission.PermissionModeSysadmin))
 		m.dialog.CloseDialog(dialog.CommandsID)
@@ -5813,6 +5816,8 @@ func (m *UI) toggleMode(target permission.PermissionMode) (enabled bool) {
 // permissionModeName is the human-readable name for a permission mode.
 func permissionModeName(mode permission.PermissionMode) string {
 	switch mode {
+	case permission.PermissionModeAuto:
+		return "auto"
 	case permission.PermissionModeYolo:
 		return "yolo"
 	case permission.PermissionModeSysadmin:

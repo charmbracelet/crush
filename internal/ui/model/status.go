@@ -175,6 +175,8 @@ func (s *Status) menuBadge() string {
 		return s.renderBadge(t.Status.ModeBadgePlan)
 	case s.permMode == permission.PermissionModeSysadmin:
 		return s.renderBadge(t.Status.ModeBadgeSysadmin)
+	case s.permMode == permission.PermissionModeAuto:
+		return s.renderBadge(t.Status.ModeBadgeAuto)
 	case s.permMode == permission.PermissionModeYolo:
 		return s.renderBadge(t.Status.ModeBadgeYolo)
 	case s.modeMenu:

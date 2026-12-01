@@ -1273,10 +1273,21 @@ func lookupConfigs(cwd string) []string {
 	return append(append(configPaths, lookupPlugins(cwd)...), foundConfigs...)
 }
 
+// ProjectPluginsDir returns the project's .crush/plugins directory, walking up
+// to ProjectBoundary(cwd) to find the nearest existing .crush directory and
+// falling back to ProjectBoundary(cwd)/.crush/plugins when none exists yet.
+func ProjectPluginsDir(cwd string) string {
+	boundary := ProjectBoundary(cwd)
+	if dir, ok := fsext.LookupClosestBounded(cwd, boundary, defaultDataDirectory); ok {
+		return filepath.Join(dir, plugins.PluginDirName)
+	}
+	return plugins.ProjectRoot(boundary)
+}
+
 // lookupPlugins returns plugin scripts in load order: global first, then the
-// working directory's.
+// project's.
 func lookupPlugins(cwd string) []string {
-	return plugins.Scripts(plugins.GlobalRoot(GlobalConfig()), plugins.ProjectRoot(cwd))
+	return plugins.Scripts(plugins.GlobalRoot(GlobalConfig()), ProjectPluginsDir(cwd))
 }
 
 // isShellConfig reports whether a config path is executed as Bash rather

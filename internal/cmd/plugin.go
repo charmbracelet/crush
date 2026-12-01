@@ -398,7 +398,7 @@ func pluginInstallRoot(cmd *cobra.Command) (string, error) {
 		return "", err
 	}
 	if pluginInstallProject {
-		return plugins.ProjectRoot(cwd), nil
+		return config.ProjectPluginsDir(cwd), nil
 	}
 	return plugins.GlobalRoot(config.GlobalConfig()), nil
 }
@@ -414,7 +414,7 @@ func pluginScope(cmd *cobra.Command) ([]plugins.ScopedRoot, error) {
 	if pluginGlobalScope && pluginProjectScope {
 		return nil, errors.New("choose only one of --global and --project")
 	}
-	return plugins.Roots(plugins.GlobalRoot(config.GlobalConfig()), cwd, pluginGlobalScope, pluginProjectScope), nil
+	return plugins.Roots(plugins.GlobalRoot(config.GlobalConfig()), config.ProjectPluginsDir(cwd), pluginGlobalScope, pluginProjectScope), nil
 }
 
 // pluginTargets finds every install of one source, which is how uninstall and

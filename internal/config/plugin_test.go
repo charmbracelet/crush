@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -301,4 +302,34 @@ model add shared/m1 --name M1`
 	pc, ok := store.Config().Providers.Get("shared")
 	require.True(t, ok)
 	require.Equal(t, "https://last.example/v1", pc.BaseURL, "the last script in name order should win")
+}
+
+// Project plugins live at the git root's .crush/plugins and must still load
+// when Crush starts in a subdirectory.
+func TestProjectPluginsResolveFromSubdirectory(t *testing.T) {
+	isolateConfig(t)
+	repo := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), "git", "init", repo)
+	require.NoError(t, cmd.Run())
+	sub := filepath.Join(repo, "a", "b")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+
+	// Resolve symlinks (e.g. /var -> /private/var on macOS) so the path
+	// matches git rev-parse --show-toplevel.
+	repoReal, err := filepath.EvalSymlinks(repo)
+	require.NoError(t, err)
+
+	// Before .crush exists anywhere, ProjectPluginsDir still points at the repo root.
+	wantPlugins := filepath.Join(repoReal, ".crush", "plugins")
+	require.Equal(t, wantPlugins, config.ProjectPluginsDir(sub))
+
+	writePlugin(t, repo, "root.sh", `provider add rootprov --type openai-compat --base-url "https://root.example/v1" --api-key k --discover-models false
+model add rootprov/m1 --name M1`)
+
+	require.Equal(t, wantPlugins, config.ProjectPluginsDir(sub))
+
+	store, err := config.Load(t.Context(), sub, t.TempDir(), false)
+	require.NoError(t, err)
+	_, ok := store.Config().Providers.Get("rootprov")
+	require.True(t, ok, "project plugin at repo root should load from subdirectory")
 }

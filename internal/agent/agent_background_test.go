@@ -9,10 +9,8 @@ import (
 
 	"charm.land/fantasy"
 
-	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
-	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -20,7 +18,6 @@ import (
 func TestBackgroundLabel(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "agent-123456", backgroundLabel(AgentToolName, "toolcall123456"))
-	assert.Equal(t, "search-abc123", backgroundLabel(tools.AgenticFetchToolName, "toolu_abc123"))
 }
 
 // A non-interactive coordinator keeps blocking, so the agent's output comes
@@ -149,51 +146,3 @@ func TestRunSubAgentMaybeBackground_Background(t *testing.T) {
 
 // dispatchHistory promotes a backgrounded blocking call to a first-class
 // subagent, and a later report closes it, just as for a dispatch.
-func TestDispatchHistoryBackgroundedBlockingCall(t *testing.T) {
-	t.Parallel()
-
-	bgMeta, err := json.Marshal(AgentBackgroundMetadata{
-		Label:        "search-1",
-		Backgrounded: true,
-		Access:       accessRead,
-		Task:         "search x",
-	})
-	require.NoError(t, err)
-
-	fetchInput, err := json.Marshal(tools.AgenticFetchParams{Prompt: "search x"})
-	require.NoError(t, err)
-
-	msgs := []message.Message{
-		{ID: "m1", Role: message.Assistant, Parts: []message.ContentPart{
-			message.ToolCall{ID: "c1", Name: tools.AgenticFetchToolName, Input: string(fetchInput), Finished: true},
-			// A second blocking call that finished in the foreground has
-			// no background metadata, so it must not become a subagent.
-			message.ToolCall{ID: "c2", Name: AgentToolName, Input: `{"prompt":"quick"}`, Finished: true},
-		}},
-		{ID: "t1", Role: message.Tool, Parts: []message.ContentPart{
-			message.ToolResult{ToolCallID: "c1", Name: tools.AgenticFetchToolName, Content: "moved to background", Metadata: string(bgMeta)},
-			message.ToolResult{ToolCallID: "c2", Name: AgentToolName, Content: "quick answer"},
-		}},
-	}
-
-	records := dispatchHistory(msgs)
-	require.Equal(t, []string{"search-1"}, records.order)
-
-	rec := records.byLabel["search-1"]
-	require.NotNil(t, rec)
-	assert.Equal(t, tools.AgenticFetchToolName, rec.Tool)
-	assert.Equal(t, "m1", rec.MessageID)
-	assert.Equal(t, "c1", rec.CallID)
-	assert.Equal(t, "search x", rec.Task)
-	assert.True(t, rec.Open)
-
-	// A report under that label closes it.
-	msgs = append(msgs, message.Message{ID: "u1", Role: message.User, Parts: []message.ContentPart{
-		message.SubAgentReport{Label: "search-1", Output: "found"},
-	}})
-	rec = dispatchHistory(msgs).byLabel["search-1"]
-	require.NotNil(t, rec)
-	assert.False(t, rec.Open)
-	require.NotNil(t, rec.LastReport)
-	assert.Equal(t, "found", rec.LastReport.Output)
-}

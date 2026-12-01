@@ -871,13 +871,6 @@ func (c *coordinator) rehydrateDispatch(ctx context.Context, parentSessionID, la
 	if !ok {
 		return nil, fmt.Errorf("no dispatch recorded for label %q", label)
 	}
-	// A backgrounded search ran on a fetch subagent, not a task agent, so
-	// it cannot be rebuilt from the task variants below. Its session is
-	// kept, but reopening it after a restart is not supported.
-	if record.Tool == tools.AgenticFetchToolName {
-		return nil, fmt.Errorf("subagent %q was a search and cannot be resumed", label)
-	}
-
 	// Rehydration replays the access level recorded in the transcript, so
 	// both variants have to be available to look it up. A read-only parent
 	// could never have recorded a write dispatch in the first place.

@@ -1140,8 +1140,6 @@ func allToolNames() []string {
 		"agent_stop",
 		"shell",
 		"edit",
-		"fetch",
-		"agentic_fetch",
 		"glob",
 		"grep",
 		"question",
@@ -1153,7 +1151,7 @@ func allToolNames() []string {
 }
 
 // subagentToolNames are the tools that start or manage subagents.
-var subagentToolNames = []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "agentic_fetch"}
+var subagentToolNames = []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop"}
 
 // ValidToolAliasName reports whether name can be used as a tool name by the
 // model. Tool names are lowercase identifiers with underscores or dashes,

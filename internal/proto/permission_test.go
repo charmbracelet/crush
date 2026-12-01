@@ -86,33 +86,6 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 			},
 		},
 		{
-			name:     "fetch",
-			toolName: tools.FetchToolName,
-			params: tools.FetchPermissionsParams{
-				URL:    "https://example.com",
-				Format: "text",
-			},
-			assert: func(t *testing.T, got any) {
-				v, ok := got.(tools.FetchPermissionsParams)
-				require.True(t, ok, "params must decode as tools.FetchPermissionsParams, got %T", got)
-				require.Equal(t, "https://example.com", v.URL)
-			},
-		},
-		{
-			name:     "agentic_fetch",
-			toolName: tools.AgenticFetchToolName,
-			params: tools.AgenticFetchPermissionsParams{
-				URL:    "https://example.com",
-				Prompt: "summarize this page",
-			},
-			assert: func(t *testing.T, got any) {
-				v, ok := got.(tools.AgenticFetchPermissionsParams)
-				require.True(t, ok, "params must decode as tools.AgenticFetchPermissionsParams, got %T", got)
-				require.Equal(t, "https://example.com", v.URL)
-				require.Equal(t, "summarize this page", v.Prompt)
-			},
-		},
-		{
 			name:     "mcp",
 			toolName: "mcp_github_create_issue",
 			params:   `{"repo":"charmbracelet/crush"}`,

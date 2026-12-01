@@ -36,8 +36,8 @@ no configuration is required:
 | `read` | built in (was `view`) |
 | `shell` | built in (was `bash`) |
 | `grep` with `literal` | built in (was `literal_text`) |
-| `webfetch` | `fetch` (Phase 3) |
-| `websearch` | `agentic_fetch` (Phase 3) |
+| `webfetch` | *(none — no fetch tool)* |
+| `websearch` | *(none — no search tool)* |
 | `subagent` | delegation tools (Phase 3) |
 | `question` with `options` | built in (was `choices`) |
 
@@ -55,8 +55,7 @@ These have no counterpart in the OpenCode-style list: `crush_info`,
 `lsp_restart`, `lsp_symbols`, `lsp_definition`, `lsp_call_hierarchy`,
 `lsp_rename`, `lsp_replace_symbol`), the MCP resource tools
 (`list_mcp_resources`, `read_mcp_resource`), and the delegation tools
-(`agent_send`, `agent_status`, `agent_stop`). `web_fetch` and `web_search`
-exist only inside the `agentic_fetch` subagent. MCP server tools are exposed
+(`agent_send`, `agent_status`, `agent_stop`). MCP server tools are exposed
 as `mcp_<server>_<tool>` and can be aliased like any other tool; their
 parameters come from the MCP server's own schema.
 
@@ -67,7 +66,7 @@ Aliases change names only. They cannot:
 - add parameters a Crush tool does not accept (`hidden`, `limit`,
   `caseSensitive`, `timeout`, `sessionID`, etc.);
 - change which parameters are required;
-- change tool semantics (for example make `agentic_fetch` a direct web-search
-  API, or provide a `skill` or `execute` tool).
+- provide a `webfetch`, `websearch`, `skill` or `execute` tool (these need
+  real implementations).
 
 Such gaps need a real tool implementation, not configuration.

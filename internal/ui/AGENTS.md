@@ -132,7 +132,6 @@ tool names to specific types:
 
 | File                  | Tools rendered                                 |
 | --------------------- | ---------------------------------------------- |
-| `chat/fetch.go`       | Fetch, WebFetch, WebSearch                     |
 | `chat/agent.go`       | Agent, AgenticFetch                            |
 | `chat/mcp.go`         | MCP tools (`mcp_` prefix)                      |
 | `chat/generic.go`     | Fallback for unrecognized tools                |

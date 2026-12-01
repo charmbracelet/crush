@@ -92,7 +92,7 @@ func dispatchHistory(msgs []message.Message) dispatchRecords {
 	for _, msg := range msgs {
 		for _, call := range msg.ToolCalls() {
 			switch call.Name {
-			case AgentToolName, tools.AgenticFetchToolName:
+			case AgentToolName:
 				bgCallMsg[call.ID] = msg.ID
 				continue
 			case AgentDispatchToolName:
@@ -160,7 +160,7 @@ func dispatchHistory(msgs []message.Message) dispatchRecords {
 						record.Model, record.Provider, record.Reasoning = meta.Model, meta.Provider, meta.Reasoning
 					}
 				}
-			case AgentToolName, tools.AgenticFetchToolName:
+			case AgentToolName:
 				// A blocking subagent that outran the threshold and was
 				// moved to the background behaves from here on exactly
 				// like a dispatch: its result carries the label it took,

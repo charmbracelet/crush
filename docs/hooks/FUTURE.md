@@ -85,7 +85,7 @@ envelopes keep working unchanged. No version bump required.
 ### Background
 
 Today hooks fire **only** on the top-level agent's tool calls. Subagents
-(`agent` task tool, `agentic_fetch`, future delegated loops) run without hook
+(`agent` task tool, future delegated loops) run without hook
 interception so a single delegated turn doesn't trigger the user's hook N times.
 
 The outer subagent tool call itself is hooked, so blanket policy like "never

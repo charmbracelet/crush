@@ -7,8 +7,6 @@ import (
 	"time"
 
 	"charm.land/fantasy"
-
-	"github.com/charmbracelet/crush/internal/agent/tools"
 )
 
 // subAgentBackgroundAfter is how long a blocking subagent tool call runs in
@@ -28,11 +26,8 @@ type AgentBackgroundMetadata struct {
 }
 
 // backgroundLabel labels an auto-backgrounded subagent after its tool call.
-func backgroundLabel(toolName, callID string) string {
+func backgroundLabel(_ string, callID string) string {
 	prefix := "agent"
-	if toolName == tools.AgenticFetchToolName {
-		prefix = "search"
-	}
 	id := callID
 	if i := strings.LastIndexAny(id, "_-"); i >= 0 && i+1 < len(id) {
 		id = id[i+1:]

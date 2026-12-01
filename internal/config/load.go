@@ -1099,16 +1099,18 @@ func (c *Config) defaultModelSelection(knownProviders []catwalk.Provider) (large
 		return largeModel, smallModel, err
 	}
 
-	enabledProviders := c.UsableProviders()
+	enabledProviders := slices.DeleteFunc(c.UsableProviders(), func(p ProviderConfig) bool {
+		return len(p.Models) == 0
+	})
 	slices.SortFunc(enabledProviders, func(a, b ProviderConfig) int {
 		return strings.Compare(a.ID, b.ID)
 	})
 
 	if len(enabledProviders) == 0 {
 		if c.Providers.Len() > 0 {
-			// Every provider declared is one that still needs a sign-in.
-			// There is no default to pick yet, which is not an error: the
-			// picker lists the models and signing in resolves it.
+			// Every provider declared either still needs a sign-in or could
+			// not load its catalog yet. Leave selection empty so Crush still
+			// starts and the user can sign in or retry.
 			return largeModel, smallModel, nil
 		}
 		err = fmt.Errorf("no providers configured, please configure at least one provider")
@@ -1116,10 +1118,6 @@ func (c *Config) defaultModelSelection(knownProviders []catwalk.Provider) (large
 	}
 
 	providerConfig := enabledProviders[0]
-	if len(providerConfig.Models) == 0 {
-		err = fmt.Errorf("provider %s has no models configured", providerConfig.ID)
-		return largeModel, smallModel, err
-	}
 	defaultLargeModel := c.GetModel(providerConfig.ID, providerConfig.Models[0].ID)
 	largeModel = SelectedModel{
 		Provider:  providerConfig.ID,

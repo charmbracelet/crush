@@ -442,22 +442,20 @@ func (w *ClientWorkspace) AgentSetMain(agentID string) error {
 	return nil
 }
 
-// errPreviewOverWireIsUnsupported marks the checkpoint-preview methods as
-// local-only. A remote workspace could stage through a new endpoint, but until
-// it exists the honest answer is "not here" rather than a preview that quietly
-// commits.
-var errPreviewOverWireIsUnsupported = errors.New("checkpoint preview requires a local workspace")
-
-func (w *ClientWorkspace) AgentSummarizePreview(context.Context, string, string) (compaction.Preview, error) {
-	return compaction.Preview{}, errPreviewOverWireIsUnsupported
+func (w *ClientWorkspace) AgentSummarizePreview(ctx context.Context, sessionID, instructions string) (compaction.Preview, error) {
+	preview, err := w.client.AgentSummarizePreviewSession(ctx, w.workspaceID(), sessionID, instructions)
+	if err != nil {
+		return compaction.Preview{}, err
+	}
+	return preview.Compaction(), nil
 }
 
-func (w *ClientWorkspace) AgentConfirmSummarize(context.Context, string, compaction.Preview) error {
-	return errPreviewOverWireIsUnsupported
+func (w *ClientWorkspace) AgentConfirmSummarize(ctx context.Context, sessionID string, preview compaction.Preview) error {
+	return w.client.AgentConfirmSummarizeSession(ctx, w.workspaceID(), sessionID, proto.SummarizePreviewFromCompaction(preview))
 }
 
-func (w *ClientWorkspace) AgentDiscardSummarize(context.Context, string, string) error {
-	return errPreviewOverWireIsUnsupported
+func (w *ClientWorkspace) AgentDiscardSummarize(ctx context.Context, sessionID, checkpointID string) error {
+	return w.client.AgentDiscardSummarizeSession(ctx, w.workspaceID(), sessionID, checkpointID)
 }
 
 func (w *ClientWorkspace) AgentRestoreSummarize(ctx context.Context, sessionID string) error {

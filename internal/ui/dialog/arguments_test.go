@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -179,4 +180,18 @@ func TestCompactArgumentIsOptional(t *testing.T) {
 	arguments := compactArguments()
 	require.Len(t, arguments, 1)
 	require.False(t, arguments[0].Required)
+}
+
+// TestArgumentsInputFillsDialog verifies the input spans the whole dialog
+// instead of stopping short of the right edge. Previously a short label left
+// the input at its minimum width inside a wider dialog.
+func TestArgumentsInputFillsDialog(t *testing.T) {
+	t.Parallel()
+	for _, w := range []int{40, 100} {
+		a := compactDialog(t)
+		drawFits(t, a, w, 30)
+		in := a.inputs[0]
+		require.Equalf(t, a.viewport.Width(), lipgloss.Width(in.Prompt)+in.Width()+1,
+			"input does not fill the dialog at %d cols", w)
+	}
 }

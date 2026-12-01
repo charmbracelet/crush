@@ -487,3 +487,81 @@ func postEmpty(t *testing.T, rt http.RoundTripper, url string) (*http.Response, 
 	req.Header.Set("Content-Type", "application/json")
 	return (&http.Client{Transport: rt}).Do(req)
 }
+
+// TestDocumentedGatewayExample runs the exact jq programs from
+// docs/config/README.md against both plain and SSE Gemini responses.
+func TestDocumentedGatewayExample(t *testing.T) {
+	t.Parallel()
+
+	const reqProg = `.url as $u | .body as $b | .token as $t | .request_id as $id
+		| {url: ("https://gateway.example.com/v1internal:" + ($u | capture(":(?<v>[a-zA-Z]+)").v)),
+		   headers: {Authorization: ("Bearer " + $t), "Content-Type": "application/json"},
+		   drop_headers: ["x-goog-api-key"],
+		   body: {model: $b.model, requestId: $id, request: $b}}`
+	const respProg = `if .event then [(.data.response // .data)] else (.body.response // .body) end`
+
+	var gotURL, gotAuth, gotAPIKey string
+	var gotBody map[string]any
+
+	base := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		gotURL = req.URL.String()
+		gotAuth = req.Header.Get("Authorization")
+		gotAPIKey = req.Header.Get("x-goog-api-key")
+		raw, err := io.ReadAll(req.Body)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(raw, &gotBody))
+
+		if strings.HasSuffix(gotURL, ":streamGenerateContent") {
+			sse := "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}}\n\n"
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(sse)),
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"response":{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}}`)),
+		}, nil
+	})
+
+	adapter, err := New(&oauth.GatewaySpec{Request: reqProg, Response: respProg}, "tok-1", base)
+	require.NoError(t, err)
+
+	// Non-streaming request.
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+		"https://api.example.com/v1beta/models/gemini-2.5-pro:generateContent",
+		strings.NewReader(`{"model":"gemini-2.5-pro"}`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", "secret")
+	resp, err := (&http.Client{Transport: adapter}).Do(req)
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	require.NoError(t, err)
+	require.Equal(t, "https://gateway.example.com/v1internal:generateContent", gotURL)
+	require.Equal(t, "Bearer tok-1", gotAuth)
+	require.Empty(t, gotAPIKey)
+	require.Equal(t, "gemini-2.5-pro", gotBody["model"])
+	var plain map[string]any
+	require.NoError(t, json.Unmarshal(body, &plain))
+	require.Equal(t, "ok", firstText(t, plain))
+
+	// Streaming request with query string (?alt=sse).
+	req, err = http.NewRequestWithContext(t.Context(), http.MethodPost,
+		"https://api.example.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+		strings.NewReader(`{"model":"gemini-2.5-pro"}`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = (&http.Client{Transport: adapter}).Do(req)
+	require.NoError(t, err)
+	streamBody, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	require.NoError(t, err)
+	require.Equal(t, "https://gateway.example.com/v1internal:streamGenerateContent", gotURL)
+	events := parseEvents(t, string(streamBody))
+	require.Len(t, events, 1)
+	require.Equal(t, "hi", firstText(t, events[0]))
+}

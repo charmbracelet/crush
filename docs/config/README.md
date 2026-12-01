@@ -377,10 +377,10 @@ it), `headers` to set, `drop_headers` to remove, and `body` to replace:
 ```bash
 provider add example   --type google   --base-url "https://api.example.com/"   --gateway-request '
       .url as $u | .body as $b | .token as $t | .request_id as $id
-      | {url: ("https://gateway.example.com/v1internal" + ($u | capture(":/(?<v>[a-zA-Z]+)$").v)),
+      | {url: ("https://gateway.example.com/v1internal:" + ($u | capture(":(?<v>[a-zA-Z]+)").v)),
          headers: {Authorization: ("Bearer " + $t), "Content-Type": "application/json"},
          drop_headers: ["x-goog-api-key"],
-         body: {model: $b.model, requestId: $id, request: $b}}'   --gateway-response '(.body.response // .body)'
+         body: {model: $b.model, requestId: $id, request: $b}}'   --gateway-response 'if .event then [(.data.response // .data)] else (.body.response // .body) end'
 ```
 
 The response program runs once per reply: for a plain body it receives

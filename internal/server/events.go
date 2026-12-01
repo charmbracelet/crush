@@ -352,7 +352,6 @@ func sessionToProto(s session.Session) proto.Session {
 		CompletionTokens: s.CompletionTokens,
 		EstimatedUsage:   s.EstimatedUsage,
 		Cost:             s.Cost,
-		Todos:            todosToProto(s.Todos),
 		Channel:          s.Channel,
 		CreatedAt:        s.CreatedAt,
 		UpdatedAt:        s.UpdatedAt,
@@ -373,13 +372,6 @@ func protoToSession(s proto.Session) session.Session {
 		Channel:          s.Channel,
 		CreatedAt:        s.CreatedAt,
 		UpdatedAt:        s.UpdatedAt,
-	}
-	for _, t := range s.Todos {
-		sess.Todos = append(sess.Todos, session.Todo{
-			Content:    t.Content,
-			Status:     session.TodoStatus(t.Status),
-			ActiveForm: t.ActiveForm,
-		})
 	}
 	return sess
 }
@@ -406,21 +398,6 @@ func attachedClients(ws *backend.Workspace, sessionID string) int {
 		return 0
 	}
 	return ws.AttachedClientsForSession(sessionID)
-}
-
-func todosToProto(todos []session.Todo) []proto.Todo {
-	if len(todos) == 0 {
-		return nil
-	}
-	out := make([]proto.Todo, len(todos))
-	for i, t := range todos {
-		out[i] = proto.Todo{
-			Content:    t.Content,
-			Status:     string(t.Status),
-			ActiveForm: t.ActiveForm,
-		}
-	}
-	return out
 }
 
 func fileToProto(f history.File) proto.File {

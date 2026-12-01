@@ -1153,7 +1153,6 @@ func allToolNames() []string {
 		"glob",
 		"grep",
 		"question",
-		"todos",
 		"read",
 		"write",
 		"list_mcp_resources",

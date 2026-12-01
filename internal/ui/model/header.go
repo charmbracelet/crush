@@ -48,19 +48,14 @@ func newHeader(com *common.Common) *header {
 func (h *header) refresh() {
 	t := h.com.Styles
 	isHyper := h.com.IsHyper()
-	charm := "Charm™"
-	if !isHyper {
-		charm = " " + charm
-	}
 	// The compact session header is one line: `crush · path · branch ·
-	// ctx`. It wears the same lowercase wordmark as the home screen, so
-	// the gradient logo stays a first-run and sidebar moment only.
+	// ctx`. It wears the same lowercase wordmark as the home screen, and
+	// no brand badge: the legal mark is not a status-line segment.
 	name := "crush"
 	if isHyper {
 		name = "hypercrush"
 	}
-	h.compactLogo = t.Header.Charm.Render(charm) + " " +
-		t.FirstScreen.Wordmark.Render(name) + " "
+	h.compactLogo = t.FirstScreen.Wordmark.Render(name) + " "
 	// Force drawHeader to re-render the wide logo on the next frame.
 	h.width = 0
 	h.logo = ""

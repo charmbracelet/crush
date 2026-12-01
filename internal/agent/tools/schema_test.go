@@ -60,13 +60,13 @@ func TestMigratedToolSchemas(t *testing.T) {
 		{
 			name:         "glob",
 			tool:         NewGlobTool(wd, config.ToolGlob{}),
-			wantParams:   []string{"path", "pattern"},
+			wantParams:   []string{"hidden", "limit", "path", "pattern"},
 			wantRequired: []string{"pattern"},
 		},
 		{
 			name:         "grep",
 			tool:         NewGrepTool(wd, config.ToolGrep{}),
-			wantParams:   []string{"include", "literal", "path", "pattern"},
+			wantParams:   []string{"caseSensitive", "include", "limit", "literal", "path", "pattern"},
 			wantRequired: []string{"pattern"},
 		},
 		{
@@ -74,6 +74,12 @@ func TestMigratedToolSchemas(t *testing.T) {
 			tool:         NewQuestionTool(nil),
 			wantParams:   []string{"questions"},
 			wantRequired: []string{"questions"},
+		},
+		{
+			name:         "skill",
+			tool:         NewSkillTool(nil, nil),
+			wantParams:   []string{"id"},
+			wantRequired: []string{"id"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

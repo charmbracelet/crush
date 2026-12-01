@@ -67,10 +67,27 @@ var (
 )
 
 type GrepParams struct {
-	Pattern string `json:"pattern" description:"The regex pattern to search for in file contents"`
-	Path    string `json:"path,omitempty" description:"The directory to search in. Defaults to the current working directory."`
-	Include string `json:"include,omitempty" description:"File pattern to include in the search (e.g. \"*.js\", \"*.{ts,tsx}\")"`
-	Literal bool   `json:"literal,omitempty" description:"If true, the pattern will be treated as literal text with special regex characters escaped. Default is false."`
+	Pattern       string `json:"pattern" description:"Regular expression or literal text to match in file contents."`
+	Path          string `json:"path,omitempty" description:"File or directory to search. Defaults to the current working directory."`
+	Include       string `json:"include,omitempty" description:"Glob pattern to filter files (for example, \"*.js\" or \"*.{ts,tsx}\")"`
+	Literal       bool   `json:"literal,omitempty" description:"Treat pattern as exact text instead of a regular expression (default: false)."`
+	CaseSensitive bool   `json:"caseSensitive,omitempty" description:"Use case-sensitive matching (default: true)."`
+	Limit         int    `json:"limit,omitempty" description:"Maximum number of matching lines to return (default: 100)"`
+}
+
+// UnmarshalJSON makes caseSensitive default to true, matching OpenCode and
+// ripgrep, while still honoring an explicit false.
+func (p *GrepParams) UnmarshalJSON(data []byte) error {
+	type alias GrepParams
+	aux := struct {
+		*alias
+		CaseSensitive *bool `json:"caseSensitive"`
+	}{alias: (*alias)(p)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	p.CaseSensitive = aux.CaseSensitive == nil || *aux.CaseSensitive
+	return nil
 }
 
 type grepMatch struct {
@@ -105,7 +122,7 @@ type grepDescriptionData struct {
 
 func grepDescription() string {
 	return renderTemplate(grepDescriptionTpl, grepDescriptionData{
-		MaxResults: 100,
+		MaxResults: defaultSearchLimit,
 	})
 }
 
@@ -137,10 +154,15 @@ func NewGrepTool(workingDir string, config config.ToolGrep) fantasy.AgentTool {
 
 			searchPath := cmp.Or(params.Path, workingDir)
 
+			limit := params.Limit
+			if limit <= 0 {
+				limit = defaultSearchLimit
+			}
+
 			searchCtx, cancel := context.WithTimeout(ctx, config.GetTimeout())
 			defer cancel()
 
-			matches, truncated, err := searchFiles(searchCtx, searchPattern, searchPath, params.Include, 100)
+			matches, truncated, err := searchFiles(searchCtx, searchPattern, searchPath, params.Include, limit, params.CaseSensitive)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("error searching files: %v", err)), nil
 			}
@@ -191,10 +213,10 @@ func NewGrepTool(workingDir string, config config.ToolGrep) fantasy.AgentTool {
 	)
 }
 
-func searchFiles(ctx context.Context, pattern, rootPath, include string, limit int) ([]grepMatch, bool, error) {
-	matches, err := searchWithRipgrep(ctx, pattern, rootPath, include)
+func searchFiles(ctx context.Context, pattern, rootPath, include string, limit int, caseSensitive bool) ([]grepMatch, bool, error) {
+	matches, err := searchWithRipgrep(ctx, pattern, rootPath, include, caseSensitive)
 	if err != nil {
-		matches, err = searchFilesWithRegex(pattern, rootPath, include)
+		matches, err = searchFilesWithRegex(pattern, rootPath, include, caseSensitive)
 		if err != nil {
 			return nil, false, err
 		}
@@ -215,8 +237,8 @@ func searchFiles(ctx context.Context, pattern, rootPath, include string, limit i
 	return matches, truncated, nil
 }
 
-func searchWithRipgrep(ctx context.Context, pattern, path, include string) ([]grepMatch, error) {
-	cmd := getRgSearchCmd(ctx, pattern, path, include)
+func searchWithRipgrep(ctx context.Context, pattern, path, include string, caseSensitive bool) ([]grepMatch, error) {
+	cmd := getRgSearchCmd(ctx, pattern, path, include, caseSensitive)
 	if cmd == nil {
 		return nil, fmt.Errorf("ripgrep not found in $PATH")
 	}
@@ -284,8 +306,12 @@ type ripgrepMatch struct {
 	} `json:"data"`
 }
 
-func searchFilesWithRegex(pattern, rootPath, include string) ([]grepMatch, error) {
+func searchFilesWithRegex(pattern, rootPath, include string, caseSensitive bool) ([]grepMatch, error) {
 	matches := []grepMatch{}
+
+	if !caseSensitive {
+		pattern = "(?i)" + pattern
+	}
 
 	// Use cached regex compilation
 	regex, err := searchRegexCache.get(pattern)

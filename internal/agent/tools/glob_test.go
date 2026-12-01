@@ -23,7 +23,7 @@ func TestGlobFilesScopedPrefixMatchesUnscoped(t *testing.T) {
 	mkfile("a/other.txt")
 	mkfile("z/three.go")
 
-	got, _, err := globFiles(context.Background(), "a/**/*.go", root, 100)
+	got, _, err := globFiles(context.Background(), "a/**/*.go", root, 100, false)
 	require.NoError(t, err)
 	require.Len(t, got, 2)
 	for _, p := range got {
@@ -46,7 +46,7 @@ func TestGlobFilesDoesNotFollowSymlinkEscape(t *testing.T) {
 		t.Skipf("symlinks unsupported: %v", err)
 	}
 
-	got, _, err := globFiles(context.Background(), "**/*.go", project, 100)
+	got, _, err := globFiles(context.Background(), "**/*.go", project, 100, false)
 	require.NoError(t, err)
 	for _, p := range got {
 		require.NotContains(t, p, "secret.go", "glob followed a symlink out of the search root")
@@ -67,8 +67,27 @@ func TestGlobFilesCapsResultsOnLargeTree(t *testing.T) {
 		require.NoError(t, os.WriteFile(name, []byte("x"), 0o644))
 	}
 
-	got, truncated, err := globFiles(context.Background(), "**/*.go", root, 10)
+	got, truncated, err := globFiles(context.Background(), "**/*.go", root, 10, false)
 	require.NoError(t, err)
 	require.LessOrEqual(t, len(got), 10, "must not exceed limit")
 	require.True(t, truncated, "should report truncation on an over-limit tree")
+}
+
+func TestGlobFilesHidden(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "visible.go"), []byte("x"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".hidden.go"), []byte("x"), 0o644))
+
+	excluded, _, err := globFiles(context.Background(), "**/*.go", root, 100, false)
+	require.NoError(t, err)
+	require.Equal(t, []string{filepath.Join(root, "visible.go")}, excluded)
+
+	included, _, err := globFiles(context.Background(), "**/*.go", root, 100, true)
+	require.NoError(t, err)
+	require.ElementsMatch(t,
+		[]string{filepath.Join(root, "visible.go"), filepath.Join(root, ".hidden.go")},
+		included,
+	)
 }

@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -85,9 +86,11 @@ func TestGrepWithIgnoreFiles(t *testing.T) {
 
 	// Test both implementations
 	for name, fn := range map[string]func(pattern, path, include string) ([]grepMatch, error){
-		"regex": searchFilesWithRegex,
+		"regex": func(pattern, path, include string) ([]grepMatch, error) {
+			return searchFilesWithRegex(pattern, path, include, true)
+		},
 		"rg": func(pattern, path, include string) ([]grepMatch, error) {
-			return searchWithRipgrep(t.Context(), pattern, path, include)
+			return searchWithRipgrep(t.Context(), pattern, path, include, true)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -145,9 +148,11 @@ func TestSearchImplementations(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(tempDir, ".crushignore"), []byte("file5.txt\n"), 0o644))
 
 	for name, fn := range map[string]func(pattern, path, include string) ([]grepMatch, error){
-		"regex": searchFilesWithRegex,
+		"regex": func(pattern, path, include string) ([]grepMatch, error) {
+			return searchFilesWithRegex(pattern, path, include, true)
+		},
 		"rg": func(pattern, path, include string) ([]grepMatch, error) {
-			return searchWithRipgrep(t.Context(), pattern, path, include)
+			return searchWithRipgrep(t.Context(), pattern, path, include, true)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -401,9 +406,11 @@ func TestMultipleMatchesPerFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "file.txt"), []byte(content), 0o644))
 
 	for name, fn := range map[string]func(pattern, path, include string) ([]grepMatch, error){
-		"regex": searchFilesWithRegex,
+		"regex": func(pattern, path, include string) ([]grepMatch, error) {
+			return searchFilesWithRegex(pattern, path, include, true)
+		},
 		"rg": func(pattern, path, include string) ([]grepMatch, error) {
-			return searchWithRipgrep(t.Context(), pattern, path, include)
+			return searchWithRipgrep(t.Context(), pattern, path, include, true)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -433,9 +440,11 @@ func TestColumnMatch(t *testing.T) {
 
 	// Test both implementations
 	for name, fn := range map[string]func(pattern, path, include string) ([]grepMatch, error){
-		"regex": searchFilesWithRegex,
+		"regex": func(pattern, path, include string) ([]grepMatch, error) {
+			return searchFilesWithRegex(pattern, path, include, true)
+		},
 		"rg": func(pattern, path, include string) ([]grepMatch, error) {
-			return searchWithRipgrep(t.Context(), pattern, path, include)
+			return searchWithRipgrep(t.Context(), pattern, path, include, true)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -455,4 +464,33 @@ func TestColumnMatch(t *testing.T) {
 			require.Equal(t, "testdata/grep.txt", filepath.ToSlash(filepath.Clean(match.path)))
 		})
 	}
+}
+
+func TestGrepParamsCaseSensitiveDefaultsTrue(t *testing.T) {
+	t.Parallel()
+
+	var p GrepParams
+	require.NoError(t, json.Unmarshal([]byte(`{"pattern":"x"}`), &p))
+	require.True(t, p.CaseSensitive, "caseSensitive must default to true")
+
+	require.NoError(t, json.Unmarshal([]byte(`{"pattern":"x","caseSensitive":false}`), &p))
+	require.False(t, p.CaseSensitive)
+
+	require.NoError(t, json.Unmarshal([]byte(`{"pattern":"x","caseSensitive":true}`), &p))
+	require.True(t, p.CaseSensitive)
+}
+
+func TestSearchFilesWithRegexCaseSensitivity(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "a.txt"), []byte("Hello World\n"), 0o644))
+
+	sensitive, err := searchFilesWithRegex("hello", root, "", true)
+	require.NoError(t, err)
+	require.Empty(t, sensitive, "case-sensitive search must not match different case")
+
+	insensitive, err := searchFilesWithRegex("hello", root, "", false)
+	require.NoError(t, err)
+	require.Len(t, insensitive, 1, "case-insensitive search must match")
 }

@@ -1072,6 +1072,9 @@ being read.
 Select the mode Crush starts in.
 
 - `normal` (default): ask before running anything that needs permission.
+- `auto`: a safety classifier decides each command the cheaper rules leave
+  open. Obvious reads and edits run, obvious damage is refused, and you are
+  asked only when it is unsure.
 - `yolo`: skip permission prompts; dangerous commands stay blocked. Same as
   `-y`.
 - `sysadmin`: skip permission prompts and allow dangerous commands too.

@@ -120,6 +120,8 @@ func (s *Status) modeBadge() string {
 	switch s.permMode {
 	case permission.PermissionModeSysadmin:
 		return t.Status.ModeBadgeSysadmin.String()
+	case permission.PermissionModeAuto:
+		return t.Status.ModeBadgeAuto.String()
 	case permission.PermissionModeYolo:
 		return t.Status.ModeBadgeYolo.String()
 	}

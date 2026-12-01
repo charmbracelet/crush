@@ -127,7 +127,7 @@ wins when rewriting input, but first deny wins when blocking.
 
 ## Events
 
-Crush supports 13 hook events. Event names are case-insensitive and accept
+Crush supports 15 hook events. Event names are case-insensitive and accept
 snake_case (`PreToolUse`, `pre_tool_use`, `PRETOOLUSE` all work). An unknown
 event name is a config error.
 
@@ -138,6 +138,8 @@ event name is a config error.
 | `PostToolUseFailure` | After a tool fails                             | halt, context, feedback                  | tool name | same                        |
 | `PermissionRequest`  | Permission prompt shown                        | observe                                  | tool name | same (observe only here)    |
 | `PermissionResult`   | Prompt granted, denied, or cancelled           | observe                                  | tool name | none                        |
+| `PrePermission`        | About to show a permission prompt                | allow/deny, halt                           | tool name   | none                          |
+| `PermissionDenied`     | A permission request was denied                  | observe                                    | tool name   | none                          |
 | `SessionStart`       | Session created, or resumed with `--continue`  | observe                                  | —         | same                        |
 | `SessionEnd`         | App exits (2s budget)                          | observe                                  | —         | same                        |
 | `TurnStart`          | Agent begins processing a prompt               | observe                                  | —         | `UserPromptSubmit`          |
@@ -169,6 +171,22 @@ per delegated turn. The outer subagent tool call itself _is_ hooked.
 mode never prompt and so fire neither. `PermissionResult` always follows its
 `PermissionRequest`, even when the turn is cancelled while the prompt is open;
 its `decision` field says which way it went.
+**`PrePermission` decides instead of you.** It fires at the moment a prompt
+would appear, after the allow-list, `PreToolUse` approvals, and any permission
+already granted for the session have been used, so it never runs twice for the
+same call. Returning `decision: "allow"` grants the call and shows no prompt;
+`decision: "block"` denies it and hands the `reason` to the model as the tool's
+error, so it stops retrying the call in a new shape. Silence falls through to
+the prompt. Several hooks may be configured and the first one with a decision
+wins. This is the same seam the built-in `auto` permission mode uses, so a hook
+here overrides the classifier rather than replacing it: it runs after the
+classifier has had its say.
+
+**`PermissionDenied` reports a refusal.** It fires after a request was denied,
+by you or by policy, and cannot change the outcome. Use it to notify, log, or
+count. It is fire-and-forget: a denial never waits for the hook.
+
+
 
 **SessionEnd** fires once, for the session you were last working in, after the
 running turn has been cancelled (so you will see `Interrupt` first). It has a

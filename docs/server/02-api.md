@@ -122,15 +122,15 @@ If the directory is already open, you get that workspace back as it is, and the
 fields below are ignored, except for `channels` and `prompts`. If it isn't, these fields set
 up the new workspace:
 
-| Field             | What it does                                                                                                                                                         |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `permission_mode` | `normal` asks before anything risky. `yolo` never asks, but blocks dangerous commands. `sysadmin` never asks and blocks nothing.                                     |
-| `data_dir`        | Where the project's data goes. Defaults to the `data-directory` config option, or `.crush` in the project.                                                           |
-| `debug`           | Turns on the workspace's `debug` option.                                                                                                                             |
-| `env`             | A list of `KEY=value` strings for commands run through the `shell` endpoint.                                                                                         |
-| `version`         | Your Crush version. The server logs a warning if it doesn't match its own.                                                                                           |
-| `channels`        | MCP servers to use as channels. If the directory is already open, this must match its list, or the request fails with a `500`.                                       |
-| `prompts`         | Files that replace built-in prompts, keyed by prompt name, like `--prompt`. If the directory is already open with different prompts, the request fails with a `409`. |
+| Field             | What it does                                                                                                                                                                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `permission_mode` | `normal` asks before anything risky. `auto` has a safety classifier decide each request the cheaper rules leave open, asking only when unsure. `yolo` never asks, but blocks dangerous commands. `sysadmin` never asks and blocks nothing. |
+| `data_dir`        | Where the project's data goes. Defaults to the `data-directory` config option, or `.crush` in the project.                                                                                                                                 |
+| `debug`           | Turns on the workspace's `debug` option.                                                                                                                                                                                                   |
+| `env`             | A list of `KEY=value` strings for commands run through the `shell` endpoint.                                                                                                                                                               |
+| `version`         | Your Crush version. The server logs a warning if it doesn't match its own.                                                                                                                                                                 |
+| `channels`        | MCP servers to use as channels. If the directory is already open, this must match its list, or the request fails with a `500`.                                                                                                             |
+| `prompts`         | Files that replace built-in prompts, keyed by prompt name, like `--prompt`. If the directory is already open with different prompts, the request fails with a `409`.                                                                       |
 
 ### Staying connected
 
@@ -581,7 +581,7 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 | Method | Path                               | What it does                                                                                             |
 | ------ | ---------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | `POST` | `{id}/permissions/grant`           | Answers a permission request.                                                                            |
-| `POST` | `{id}/permissions/mode`            | Sets the permission mode to `normal`, `yolo`, or `sysadmin`. Anything else counts as `normal`.           |
+| `POST` | `{id}/permissions/mode`            | Sets the permission mode to `normal`, `auto`, `yolo`, or `sysadmin`. Anything else counts as `normal`.   |
 | `POST` | `{id}/sessions/{sid}/auto-approve` | Grants every permission request the session raises from now on, as `crush run` does for its own session. |
 | `POST` | `{id}/questions/answer`            | Answers a batch of questions.                                                                            |
 | `POST` | `{id}/questions/cancel`            | Dismisses a batch of questions.                                                                          |

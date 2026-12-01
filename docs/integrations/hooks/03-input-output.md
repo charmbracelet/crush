@@ -28,8 +28,16 @@ The available environment variables are:
 | `CLAUDE_PROJECT_DIR`         | Same as `CRUSH_PROJECT_DIR`, for scripts written for Claude Code. |
 | `CRUSH_TOOL_INPUT_COMMAND`   | For `bash` calls: the shell command being run.                    |
 | `CRUSH_TOOL_INPUT_FILE_PATH` | For file tools: the target file path.                             |
+| `CRUSH_TRANSCRIPT`             | For hooks with `include_transcript`: the reasoning-blind conversation excerpt. |
 
 The `CRUSH_TOOL_*` variables are only set on events that carry a tool call.
+
+`CRUSH_TRANSCRIPT` is only set for hooks that set `"include_transcript": true`.
+It holds a reasoning-blind excerpt of the session: user messages and tool calls
+only, so assistant prose, tool output, and model reasoning stay out of it. The
+excerpt is capped at the most recent 60 entries, with long entries
+middle-truncated. The same text arrives in the JSON payload as `transcript`.
+
 
 The `CRUSH`, `AGENT`, and `AI_AGENT` markers are also set by the `bash`
 tool, so a script can detect "am I running under Crush?" the same way in

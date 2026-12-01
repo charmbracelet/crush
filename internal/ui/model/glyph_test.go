@@ -51,17 +51,17 @@ func TestHandleGlyphRegistersHexy(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			resetHypercreditGlyph(t)
 			m := &UI{}
-			require.Equal(t, "◆", styles.HypercreditIcon(), "◆ until detection finishes")
+			require.Equal(t, "◆ ", styles.HypercreditIcon(), "◆ until detection finishes")
 
 			out := glyphReply(t, m, c.support)
 			require.True(t, strings.HasPrefix(out, "\x1b_25a1;r;cp=100000;"+c.format+";reply=2;width=1;"), "%q", out)
 			require.True(t, strings.HasSuffix(out, "\x1b_25a1;q;cp=100000\x1b\\"), "registration is followed by a query: %q", out)
-			require.Equal(t, "◆", styles.HypercreditIcon(), "◆ until the registration is confirmed")
+			require.Equal(t, "◆ ", styles.HypercreditIcon(), "◆ until the registration is confirmed")
 
 			require.Empty(t, glyphReply(t, m, c.support), "hexy is registered once")
 
 			glyphReply(t, m, "\x1b_25a1;q;cp=100000;status=glossary\x1b\\")
-			require.Equal(t, "\U00100000", styles.HypercreditIcon())
+			require.Equal(t, "\U00100000\u00a0", styles.HypercreditIcon())
 
 			require.Equal(t, "\x1b_25a1;c;reply=0\x1b\\", m.ClearGlyphs())
 		})
@@ -73,7 +73,7 @@ func TestHandleGlyphFallsBack(t *testing.T) {
 		resetHypercreditGlyph(t)
 		m := &UI{}
 		m.caps.Update(uv.PrimaryDeviceAttributesEvent{62, 22})
-		require.Equal(t, "◆", styles.HypercreditIcon())
+		require.Equal(t, "◆ ", styles.HypercreditIcon())
 		require.Empty(t, m.ClearGlyphs(), "nothing is sent to a terminal that didn't answer the probe")
 	})
 
@@ -83,7 +83,7 @@ func TestHandleGlyphFallsBack(t *testing.T) {
 		require.Empty(t, glyphReply(t, m, "\x1b_25a1;s;fmt=colrv0,colrv1\x1b\\"))
 		require.Empty(t, glyphReply(t, m, "\x1b_25a1;s;fmt=\x1b\\"))
 		glyphReply(t, m, "\x1b_25a1;q;cp=100000;status=glossary\x1b\\")
-		require.Equal(t, "◆", styles.HypercreditIcon())
+		require.Equal(t, "◆ ", styles.HypercreditIcon())
 		require.Empty(t, m.ClearGlyphs())
 	})
 
@@ -93,7 +93,7 @@ func TestHandleGlyphFallsBack(t *testing.T) {
 		glyphReply(t, m, "\x1b_25a1;s;fmt=glyf\x1b\\")
 		glyphReply(t, m, "\x1b_25a1;r;cp=100000;status=1;reason=malformed_payload\x1b\\")
 		glyphReply(t, m, "\x1b_25a1;q;cp=100000;status=\x1b\\")
-		require.Equal(t, "◆", styles.HypercreditIcon())
+		require.Equal(t, "◆ ", styles.HypercreditIcon())
 	})
 
 	t.Run("ghostty confirms but doesn't draw", func(t *testing.T) {
@@ -102,7 +102,7 @@ func TestHandleGlyphFallsBack(t *testing.T) {
 		m.caps.TerminalVersion = "ghostty 1.4.0"
 		glyphReply(t, m, "\x1b_25a1;s;fmt=glyf\x1b\\")
 		glyphReply(t, m, "\x1b_25a1;q;cp=100000;status=glossary\x1b\\")
-		require.Equal(t, "◆", styles.HypercreditIcon())
+		require.Equal(t, "◆ ", styles.HypercreditIcon())
 	})
 
 	t.Run("kitty started from a ghostty shell", func(t *testing.T) {
@@ -112,7 +112,7 @@ func TestHandleGlyphFallsBack(t *testing.T) {
 		m.caps.TerminalVersion = "kitty(0.51.1)"
 		glyphReply(t, m, "\x1b_25a1;s;fmt=vg\x1b\\")
 		glyphReply(t, m, "\x1b_25a1;q;cp=100000;status=glossary\x1b\\")
-		require.Equal(t, "\U00100000", styles.HypercreditIcon())
+		require.Equal(t, "\U00100000\u00a0", styles.HypercreditIcon())
 	})
 
 	t.Run("query for another codepoint", func(t *testing.T) {
@@ -120,7 +120,7 @@ func TestHandleGlyphFallsBack(t *testing.T) {
 		m := &UI{}
 		glyphReply(t, m, "\x1b_25a1;s;fmt=vg\x1b\\")
 		glyphReply(t, m, "\x1b_25a1;q;cp=100001;status=glossary\x1b\\")
-		require.Equal(t, "◆", styles.HypercreditIcon())
+		require.Equal(t, "◆ ", styles.HypercreditIcon())
 	})
 }
 

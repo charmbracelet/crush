@@ -37,16 +37,6 @@ func TestRegister(t *testing.T) {
 	}
 }
 
-func TestGlyphFitsOneCell(t *testing.T) {
-	t.Parallel()
-	// kitty spans a glyph over ceil(w/h * cell height / cell width) cells,
-	// and cells are rarely more than three times as tall as wide.
-	require.LessOrEqual(t, vgViewBox[2]/vgViewBox[3], 1.0/3)
-	require.LessOrEqual(t, float64(glyfAdvance)/glyfLineHeight, 1.0/3)
-	// Centred on the icon, which spans 0 to the em vertically.
-	require.Equal(t, glyfUPM, 2*glyfYMin+glyfLineHeight)
-}
-
 func TestVGPayload(t *testing.T) {
 	t.Parallel()
 	require.LessOrEqual(t, len(vgPayload), 32*1024)

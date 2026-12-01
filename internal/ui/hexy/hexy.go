@@ -38,8 +38,7 @@ func Register(formats []string) (string, bool) {
 			Width:        1,
 			UnitsPerEm:   glyfUPM,
 			AdvanceWidth: glyfAdvance,
-			LineHeight:   glyfLineHeight,
-			YMin:         glyfYMin,
+			LineHeight:   glyfUPM,
 		})
 	default:
 		return "", false

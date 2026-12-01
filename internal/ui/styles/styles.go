@@ -24,13 +24,18 @@ import (
 // hypercreditGlyph is set once the terminal draws hexy at its codepoint.
 var hypercreditGlyph atomic.Bool
 
-// HypercreditIcon returns the Hypercredit icon: hexy where the terminal
-// confirmed its Glyph Protocol registration, and ◆ otherwise.
+// HypercreditIcon returns the Hypercredit icon followed by the space that
+// separates it from the figure after it: hexy where the terminal confirmed
+// its Glyph Protocol registration, and ◆ otherwise.
+//
+// After hexy the space is a no-break space: kitty draws a private use
+// character followed by plain spaces across them, which would make hexy
+// two cells wide.
 func HypercreditIcon() string {
 	if hypercreditGlyph.Load() {
-		return string(hexy.Codepoint)
+		return string(hexy.Codepoint) + "\u00a0"
 	}
-	return "◆"
+	return "◆ "
 }
 
 // SetHypercreditGlyph sets whether the terminal draws hexy, which makes

@@ -590,6 +590,25 @@ type Styles struct {
 			Frame   lipgloss.Style // Outer rounded border framing the quit dialog
 		}
 
+		// ModeMenu styles the popover the mode badge opens.
+		ModeMenu struct {
+			Title       lipgloss.Style // "Mode" set into the top border
+			Name        lipgloss.Style // Mode name
+			NameFocused lipgloss.Style // Mode name under the cursor
+			Desc        lipgloss.Style // What the mode does
+			DescFocused lipgloss.Style // What the mode under the cursor does
+			Key         lipgloss.Style // Number that picks the mode
+			KeyFocused  lipgloss.Style // Number of the mode under the cursor
+			FocusedBg   color.Color    // Background of the mode under the cursor
+
+			// Accents tint the frame, the focus bar and the check mark with
+			// the color of the mode's badge.
+			CodeAccent     color.Color
+			PlanAccent     color.Color
+			YoloAccent     color.Color
+			SysadminAccent color.Color
+		}
+
 		APIKey struct {
 			Spinner lipgloss.Style // Loading spinner while validating the key
 		}
@@ -644,7 +663,9 @@ type Styles struct {
 	Status struct {
 		Help lipgloss.Style
 
-		// Mode badges shown before the help hints.
+		// Mode badges shown before the help hints. The code badge only
+		// shows where the badge opens the mode menu.
+		ModeBadgeCode     lipgloss.Style
 		ModeBadgePlan     lipgloss.Style
 		ModeBadgeYolo     lipgloss.Style
 		ModeBadgeSysadmin lipgloss.Style

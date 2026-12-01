@@ -1183,6 +1183,22 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Quit.Hint = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Dialog.Quit.Warning = lipgloss.NewStyle().Foreground(o.destructive)
 	s.Dialog.Quit.Frame = lipgloss.NewStyle().BorderForeground(o.primary).Border(lipgloss.RoundedBorder()).Padding(1, 1)
+
+	// Dialog.ModeMenu. Each mode's accent is the fill of its status badge,
+	// so the menu previews the badge a choice leads to. Code has a quiet
+	// badge, so it borrows the green of the code prompt.
+	s.Dialog.ModeMenu.Title = base.Foreground(o.fgMoreSubtle)
+	s.Dialog.ModeMenu.Name = base
+	s.Dialog.ModeMenu.NameFocused = base.Bold(true)
+	s.Dialog.ModeMenu.Desc = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+	s.Dialog.ModeMenu.DescFocused = lipgloss.NewStyle().Foreground(o.fgSubtle)
+	s.Dialog.ModeMenu.Key = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
+	s.Dialog.ModeMenu.KeyFocused = lipgloss.NewStyle().Foreground(o.fgSubtle)
+	s.Dialog.ModeMenu.FocusedBg = o.bgLessVisible
+	s.Dialog.ModeMenu.CodeAccent = o.success
+	s.Dialog.ModeMenu.PlanAccent = o.primary
+	s.Dialog.ModeMenu.YoloAccent = o.busy
+	s.Dialog.ModeMenu.SysadminAccent = o.destructive
 	s.Dialog.View = base.Border(lipgloss.RoundedBorder()).BorderForeground(o.primary)
 	s.Dialog.PrimaryText = base.Padding(0, 1).Foreground(o.primary)
 	s.Dialog.SecondaryText = base.Padding(0, 1).Foreground(o.fgMostSubtle)
@@ -1259,6 +1275,9 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Sessions.InfoFocused = lipgloss.NewStyle().Foreground(o.fgBase)
 
 	s.Status.Help = lipgloss.NewStyle().Padding(0, 1)
+	// The code badge marks the default mode, so it stays quiet: a muted
+	// fill with the green of the code prompt.
+	s.Status.ModeBadgeCode = lipgloss.NewStyle().Foreground(badgeInk(o.bgLessVisible, o.success, o.fgBase)).Background(o.bgLessVisible).Padding(0, 1).Bold(true).SetString("CODE MODE")
 	s.Status.ModeBadgePlan = lipgloss.NewStyle().Foreground(o.fgBase).Background(o.primary).Padding(0, 1).Bold(true).SetString("PLAN MODE")
 	s.Status.ModeBadgeYolo = lipgloss.NewStyle().Foreground(badgeInk(o.busy, o.bgBase, o.fgBase)).Background(o.busy).Padding(0, 1).Bold(true).SetString("YOLO MODE")
 	s.Status.ModeBadgeSysadmin = lipgloss.NewStyle().Foreground(badgeInk(o.destructive, o.bgBase, o.fgBase)).Background(o.destructive).Padding(0, 1).Bold(true).SetString("SYSADMIN MODE")
@@ -1268,7 +1287,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Status.ModeBannerYolo = lipgloss.NewStyle().Foreground(badgeInk(o.yolo, o.bgBase, o.fgBase)).Background(o.yolo).Padding(0, 1)
 	s.Status.ModeBannerSysadminBadge = s.Status.ModeBadgeSysadmin
 	s.Status.ModeBannerSysadmin = lipgloss.NewStyle().Foreground(badgeInk(o.destructiveSubtle, o.bgBase, o.fgBase)).Background(o.destructiveSubtle).Padding(0, 1)
-	s.Status.ModeBannerCodeBadge = lipgloss.NewStyle().Foreground(o.bgBase).Background(o.fgBase).Padding(0, 1).Bold(true).SetString("OKAY!")
+	s.Status.ModeBannerCodeBadge = s.Status.ModeBadgeCode
 	s.Status.ModeBannerCode = lipgloss.NewStyle().Foreground(badgeInk(o.bgMostVisible, o.fgBase, o.bgBase)).Background(o.bgMostVisible).Padding(0, 1)
 	// The badges and toasts write a background role on a status fill;
 	// badgeInk swaps it for fgBase where that reads better (light themes).

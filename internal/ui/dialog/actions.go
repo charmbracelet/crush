@@ -104,6 +104,10 @@ type (
 	ActionSelectReasoningEffort struct {
 		Effort string
 	}
+	// ActionSelectMode switches to the mode picked in the mode menu.
+	ActionSelectMode struct {
+		Mode Mode
+	}
 	// ActionPermissionResponse carries the user's decision on a
 	// permission request.
 	ActionPermissionResponse struct {

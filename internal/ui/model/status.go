@@ -1,6 +1,7 @@
 package model
 
 import (
+	"image"
 	"strings"
 	"time"
 
@@ -43,6 +44,12 @@ type Status struct {
 	// hints.
 	inputMode uiInputMode
 	permMode  permission.PermissionMode
+	// modeMenu is set where the badge opens the mode menu, so it shows in
+	// code mode too; modeMenuOpen is set while that menu is open.
+	modeMenu, modeMenuOpen bool
+	// badgeArea is where the last Draw put a mode badge that opens the
+	// mode menu, or empty when it drew none or a message covered it.
+	badgeArea image.Rectangle
 }
 
 // NewStatus creates a new status bar and help model.
@@ -108,22 +115,50 @@ func (s *Status) SetMode(mode uiInputMode, permMode permission.PermissionMode) {
 	s.permMode = permMode
 }
 
-// modeBadge renders the badge for the current mode, or an empty string in
-// the default coding mode.
+// SetModeMenu sets whether the mode badge opens the mode menu, and whether
+// that menu is open.
+func (s *Status) SetModeMenu(enabled, open bool) {
+	s.modeMenu = enabled
+	s.modeMenuOpen = open
+}
+
+// ModeBadgeContains reports whether x, y lies on the mode badge as last
+// drawn, where that badge opens the mode menu.
+func (s *Status) ModeBadgeContains(x, y int) bool {
+	return image.Pt(x, y).In(s.badgeArea)
+}
+
+// modeBadge renders the badge for the current mode. The default coding mode
+// has none, unless the badge opens the mode menu.
 func (s *Status) modeBadge() string {
 	t := s.com.Styles
 	// Mirror the editor prompt precedence: planning wins over YOLO, which
 	// can be carried into plan mode.
-	if s.inputMode == uiInputModePlan {
-		return t.Status.ModeBadgePlan.String()
-	}
-	switch s.permMode {
-	case permission.PermissionModeSysadmin:
-		return t.Status.ModeBadgeSysadmin.String()
-	case permission.PermissionModeYolo:
-		return t.Status.ModeBadgeYolo.String()
+	switch {
+	case s.inputMode == uiInputModePlan:
+		return s.renderBadge(t.Status.ModeBadgePlan)
+	case s.permMode == permission.PermissionModeSysadmin:
+		return s.renderBadge(t.Status.ModeBadgeSysadmin)
+	case s.permMode == permission.PermissionModeYolo:
+		return s.renderBadge(t.Status.ModeBadgeYolo)
+	case s.modeMenu:
+		return s.renderBadge(t.Status.ModeBadgeCode)
 	}
 	return ""
+}
+
+// renderBadge renders a mode badge. Where the badge opens the mode menu it
+// ends in a caret, pointing up, the way the menu opens, and down while the
+// menu is open.
+func (s *Status) renderBadge(badge lipgloss.Style) string {
+	switch {
+	case !s.modeMenu:
+		return badge.String()
+	case s.modeMenuOpen:
+		return badge.Render("▾")
+	default:
+		return badge.Render("▴")
+	}
 }
 
 // SetWidth sets the width of the status bar and help view.
@@ -150,6 +185,8 @@ func (s *Status) SetHideHelp(hideHelp bool) {
 
 // Draw draws the status bar onto the screen.
 func (s *Status) Draw(scr uv.Screen, area uv.Rectangle) {
+	s.badgeArea = image.Rectangle{}
+	badgeX := area.Min.X + badgeLeftInset
 	if !s.hideHelp {
 		helpStyle := s.com.Styles.Status.Help
 		helpWidth := area.Dx() - helpStyle.GetPaddingLeft() - helpStyle.GetPaddingRight()
@@ -158,6 +195,9 @@ func (s *Status) Draw(scr uv.Screen, area uv.Rectangle) {
 			// Shrink the hints so the badge does not push them past the
 			// status area.
 			helpWidth -= lipgloss.Width(badge) + 1 + badgeLeftInset
+			if s.modeMenu {
+				s.badgeArea = image.Rect(badgeX, area.Min.Y, badgeX+lipgloss.Width(badge), area.Min.Y+1)
+			}
 		}
 		s.help.SetWidth(max(0, helpWidth))
 		helpView := helpStyle.Render(s.help.View(s.helpKm))
@@ -176,47 +216,45 @@ func (s *Status) Draw(scr uv.Screen, area uv.Rectangle) {
 		return
 	}
 
-	var indStyle lipgloss.Style
-	var msgStyle lipgloss.Style
-	// Mode banners show the same badge that sits next to the help hints, so
-	// they honor the same left inset to keep the indicator from jumping when
-	// the banner appears or expires.
-	indInset := 0
+	t := s.com.Styles
+	var indStyle, msgStyle lipgloss.Style
+	// Mode banners lead with the mode badge, drawn where the badge next to
+	// the help hints sits so it does not jump when the banner appears or
+	// expires.
+	modeBanner := false
 	switch s.msg.Type {
 	case util.InfoTypePlan:
-		indStyle = s.com.Styles.Status.ModeBannerPlanBadge
-		msgStyle = s.com.Styles.Status.ModeBannerPlan
-		indInset = badgeLeftInset
+		indStyle, msgStyle, modeBanner = t.Status.ModeBannerPlanBadge, t.Status.ModeBannerPlan, true
 	case util.InfoTypeYolo:
-		indStyle = s.com.Styles.Status.ModeBannerYoloBadge
-		msgStyle = s.com.Styles.Status.ModeBannerYolo
-		indInset = badgeLeftInset
+		indStyle, msgStyle, modeBanner = t.Status.ModeBannerYoloBadge, t.Status.ModeBannerYolo, true
 	case util.InfoTypeSysadmin:
-		indStyle = s.com.Styles.Status.ModeBannerSysadminBadge
-		msgStyle = s.com.Styles.Status.ModeBannerSysadmin
-		indInset = badgeLeftInset
+		indStyle, msgStyle, modeBanner = t.Status.ModeBannerSysadminBadge, t.Status.ModeBannerSysadmin, true
 	case util.InfoTypeCode:
-		indStyle = s.com.Styles.Status.ModeBannerCodeBadge
-		msgStyle = s.com.Styles.Status.ModeBannerCode
-		indInset = badgeLeftInset
+		indStyle, msgStyle, modeBanner = t.Status.ModeBannerCodeBadge, t.Status.ModeBannerCode, true
 	case util.InfoTypeError:
-		indStyle = s.com.Styles.Status.ErrorIndicator
-		msgStyle = s.com.Styles.Status.ErrorMessage
+		indStyle, msgStyle = t.Status.ErrorIndicator, t.Status.ErrorMessage
 	case util.InfoTypeWarn:
-		indStyle = s.com.Styles.Status.WarnIndicator
-		msgStyle = s.com.Styles.Status.WarnMessage
+		indStyle, msgStyle = t.Status.WarnIndicator, t.Status.WarnMessage
 	case util.InfoTypeUpdate:
-		indStyle = s.com.Styles.Status.UpdateIndicator
-		msgStyle = s.com.Styles.Status.UpdateMessage
+		indStyle, msgStyle = t.Status.UpdateIndicator, t.Status.UpdateMessage
 	case util.InfoTypeInfo:
-		indStyle = s.com.Styles.Status.InfoIndicator
-		msgStyle = s.com.Styles.Status.InfoMessage
+		indStyle, msgStyle = t.Status.InfoIndicator, t.Status.InfoMessage
 	case util.InfoTypeSuccess:
-		indStyle = s.com.Styles.Status.SuccessIndicator
-		msgStyle = s.com.Styles.Status.SuccessMessage
+		indStyle, msgStyle = t.Status.SuccessIndicator, t.Status.SuccessMessage
 	}
 
 	ind := indStyle.String()
+	indInset := 0
+	// The message covers the badge next to the help hints; a mode banner
+	// brings its own, which opens the menu the same way.
+	s.badgeArea = image.Rectangle{}
+	if modeBanner {
+		ind = s.renderBadge(indStyle)
+		indInset = badgeLeftInset
+		if s.modeMenu {
+			s.badgeArea = image.Rect(badgeX, area.Min.Y, badgeX+lipgloss.Width(ind), area.Min.Y+1)
+		}
+	}
 	indWidth := lipgloss.Width(ind)
 	msgPad := msgStyle.GetPaddingLeft() + msgStyle.GetPaddingRight()
 	avail := max(0, area.Dx()-indWidth-msgPad-indInset)

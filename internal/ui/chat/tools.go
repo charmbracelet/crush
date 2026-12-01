@@ -47,6 +47,7 @@ type ToolStatus int
 
 const (
 	ToolStatusAwaitingPermission ToolStatus = iota
+	ToolStatusStreaming
 	ToolStatusRunning
 	ToolStatusSuccess
 	ToolStatusError
@@ -513,6 +514,12 @@ func (t *baseToolMessageItem) Status() ToolStatus {
 func (t *baseToolMessageItem) computeStatus() ToolStatus {
 	switch {
 	case t.result == nil:
+		// The model is still emitting the call's arguments: keep this
+		// distinct from an executing call so renderers can show a
+		// preparing label.
+		if t.status == ToolStatusRunning && !t.toolCall.Finished {
+			return ToolStatusStreaming
+		}
 		return t.status
 	case t.result.IsError && t.status == ToolStatusCanceled:
 		return ToolStatusCanceled // an interruption, not a real error
@@ -686,7 +693,7 @@ func toolEarlyStateContent(sty *styles.Styles, opts *ToolRenderOpts, width int) 
 		msg = sty.Tool.StateCancelled.Render("Canceled.")
 	case ToolStatusAwaitingPermission:
 		msg = sty.Tool.StateWaiting.Render("Requesting permission...") + toolTimerSuffix(sty)
-	case ToolStatusRunning:
+	case ToolStatusStreaming, ToolStatusRunning:
 		msg = sty.Tool.StateWaiting.Render(waitingForToolMessage(opts))
 	default:
 		return "", false

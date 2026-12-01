@@ -29,9 +29,10 @@ func newAttachmentClickTestUI(t *testing.T) (*UI, int) {
 	u.attachments = attachments.New(renderer, attachments.Keymap{})
 	u.updateLayoutAndSize()
 	require.True(t, u.attachments.Update(message.Attachment{FileName: "test.txt"}))
-	_ = u.attachments.Render(u.layout.editor.Dx())
+	innerWidth := max(0, u.layout.editor.Dx()-composerFrameWidth)
+	_ = u.attachments.Render(innerWidth)
 
-	for x := range u.layout.editor.Dx() {
+	for x := range innerWidth {
 		if renderer.HitTestRemove(u.attachments.List(), x) == 0 {
 			return u, x
 		}
@@ -53,7 +54,7 @@ func TestAttachmentClickIgnoredWhileInlineEditorIsActive(t *testing.T) {
 	})
 
 	_, _ = u.Update(tea.MouseClickMsg(tea.Mouse{
-		X:      u.layout.editor.Min.X + removeX,
+		X:      u.layout.editor.Min.X + composerFrameWidth + removeX,
 		Y:      u.layout.editor.Min.Y,
 		Button: uv.MouseLeft,
 	}))
@@ -80,7 +81,7 @@ func TestAttachmentClickRequiresLeftMouseButton(t *testing.T) {
 
 			u, removeX := newAttachmentClickTestUI(t)
 			_, _ = u.Update(tea.MouseClickMsg(tea.Mouse{
-				X:      u.layout.editor.Min.X + removeX,
+				X:      u.layout.editor.Min.X + composerFrameWidth + removeX,
 				Y:      u.layout.editor.Min.Y,
 				Button: tt.button,
 			}))

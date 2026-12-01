@@ -845,6 +845,22 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Tool.IconError = base.Foreground(o.error).SetString(ToolError)
 	s.Tool.IconCancelled = muted.SetString(ToolPending)
 
+	// Raised panel chrome, modelled on OpenCode's BlockTool: a heavy left
+	// rule over the surface tint, with 2-column and 1-line padding.
+	panelBorder := lipgloss.ThickBorder()
+	s.Tool.Panel = lipgloss.NewStyle().
+		Background(o.bgLeastVisible).
+		Border(panelBorder, false, false, false, true).
+		BorderForeground(o.bgBase).
+		Padding(1, 2)
+	s.Tool.PanelHover = s.Tool.Panel.
+		Background(o.bgLessVisible).
+		BorderForeground(o.bgMostVisible)
+	s.Tool.PanelWarning = s.Tool.Panel.BorderForeground(o.warning)
+	s.Tool.PanelHeader = muted
+	s.Tool.PanelHeaderWarning = lipgloss.NewStyle().Foreground(o.warning)
+	s.Tool.PanelError = lipgloss.NewStyle().Foreground(o.error)
+
 	s.Tool.NameNormal = base.Foreground(o.info)
 	s.Tool.NameNested = base.Foreground(o.info)
 
@@ -947,6 +963,21 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Button.Negative = lipgloss.NewStyle().Foreground(o.onPrimary).Background(o.error)
 
 	// Editor
+	// The composer frame: a heavy left rule with a bottom edge that reads as
+	// a raised input surface. Focused uses the accent, blurred the hairline.
+	composerBorder := lipgloss.Border{Left: "┃", Bottom: "▀", BottomLeft: "╹"}
+	s.Editor.Frame = lipgloss.NewStyle().
+		Border(composerBorder, false, false, true, true).
+		BorderForeground(o.primary)
+	s.Editor.FrameBlurred = lipgloss.NewStyle().
+		Border(composerBorder, false, false, true, true).
+		BorderForeground(o.fgMoreSubtle)
+	s.Editor.FrameShell = lipgloss.NewStyle().
+		Border(composerBorder, false, false, true, true).
+		BorderForeground(o.success)
+	s.Editor.FrameShellBlurred = lipgloss.NewStyle().
+		Border(composerBorder, false, false, true, true).
+		BorderForeground(o.successMoreSubtle)
 	s.Editor.PromptNormalIconFocused = lipgloss.NewStyle().Foreground(o.success).Bold(true).SetString("  > ")
 	s.Editor.PromptNormalIconBlurred = s.Editor.PromptNormalIconFocused.Foreground(o.fgMoreSubtle).Bold(false)
 	s.Editor.PromptNormalFocused = lipgloss.NewStyle().Foreground(o.successMostSubtle).SetString("::: ")
@@ -1099,6 +1130,18 @@ func quickStyle(o quickStyleOpts) Styles {
 	messageFocussedBorder := lipgloss.Border{
 		Left: "▌",
 	}
+
+	// Raised user-message block: a surface fill behind a heavy left rule.
+	// The rule is tinted by the agent (surrogate secondary) and dims to the
+	// separator while the prompt is queued.
+	blockChrome := lipgloss.NewStyle().
+		Foreground(o.fgBase).
+		Background(o.bgLeastVisible).
+		Border(panelBorder, false, false, false, true).
+		Padding(1, 2)
+	s.Messages.BlockBlurred = blockChrome.BorderForeground(o.secondary)
+	s.Messages.BlockFocused = blockChrome.BorderForeground(o.primary)
+	s.Messages.BlockPending = blockChrome.BorderForeground(o.separator)
 
 	s.Messages.NoContent = lipgloss.NewStyle().Foreground(o.fgBase)
 	// The user rail is a bar, not a border: a hairline when the message is

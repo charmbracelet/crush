@@ -33,7 +33,9 @@ func renderedLines(t *testing.T, text string, width int) []string {
 	out := newTestUserItem(t, text).RawRender(width)
 	lines := strings.Split(out, "\n")
 	for i, l := range lines {
-		lines[i] = strings.TrimSpace(ansi.Strip(l))
+		// Strip the raised block's left rule and padding so assertions
+		// talk about the message body, not its chrome.
+		lines[i] = strings.TrimLeft(strings.TrimSpace(ansi.Strip(l)), "┃ ")
 	}
 	return lines
 }

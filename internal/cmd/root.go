@@ -366,15 +366,21 @@ func clientServerEnabled(opts *config.ExperimentalOptions) bool {
 	return opts.GetClientServer()
 }
 
-// clientServerMode decides between local and client/server mode. When the
-// environment does not decide, it fully loads the config, which local mode
-// needs anyway, and returns the store for reuse (nil otherwise). --host
+type configLoader func(context.Context, string, string, bool) (*config.ConfigStore, error)
+
+func clientServerMode(cmd *cobra.Command) (bool, *config.ConfigStore, error) {
+	return clientServerModeWithConfig(cmd, config.Init)
+}
+
+// clientServerModeWithConfig decides between local and client/server mode. When the
+// environment does not decide, it loads the config the command needs
+// and returns the store for reuse in local mode. --host
 // always picks client/server mode. When client/server mode wins, the
 // experimental options are exported so the server timeouts apply here and
 // in any server this process spawns; only then, and only if the
 // environment or --host chose the mode, is the config read a second,
 // lighter way.
-func clientServerMode(cmd *cobra.Command) (bool, *config.ConfigStore, error) {
+func clientServerModeWithConfig(cmd *cobra.Command, load configLoader) (bool, *config.ConfigStore, error) {
 	if cmd.Flags().Changed("host") || os.Getenv("CRUSH_CLIENT_SERVER") != "" {
 		if !useClientServer(cmd) {
 			return false, nil, nil
@@ -391,7 +397,7 @@ func clientServerMode(cmd *cobra.Command) (bool, *config.ConfigStore, error) {
 		return true, nil, nil
 	}
 
-	store, err := loadLocalConfig(cmd)
+	store, err := loadLocalConfig(cmd, load)
 	if err != nil {
 		return false, nil, err
 	}
@@ -403,16 +409,14 @@ func clientServerMode(cmd *cobra.Command) (bool, *config.ConfigStore, error) {
 	return true, nil, nil
 }
 
-// loadLocalConfig loads the full config for the command's working
-// directory.
-func loadLocalConfig(cmd *cobra.Command) (*config.ConfigStore, error) {
+func loadLocalConfig(cmd *cobra.Command, load configLoader) (*config.ConfigStore, error) {
 	debug, _ := cmd.Flags().GetBool("debug")
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 	cwd, err := ResolveCwd(cmd)
 	if err != nil {
 		return nil, err
 	}
-	return config.Init(cmd.Context(), cwd, dataDir, debug)
+	return load(cmd.Context(), cwd, dataDir, debug)
 }
 
 // setupWorkspaceWithProgressBar wraps setupWorkspace with an optional
@@ -493,7 +497,7 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 	}
 
 	if store == nil {
-		if store, err = loadLocalConfig(cmd); err != nil {
+		if store, err = loadLocalConfig(cmd, config.Init); err != nil {
 			return nil, nil, err
 		}
 	}

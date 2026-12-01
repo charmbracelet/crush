@@ -159,11 +159,11 @@ func (s serverSessionStore) RenameSession(ctx context.Context, sess session.Sess
 	return err
 }
 
-func sessionSetup(cmd *cobra.Command) (context.Context, sessionStore, func(), error) {
+func sessionSetup(cmd *cobra.Command, load configLoader) (context.Context, sessionStore, func(), error) {
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 	ctx := cmd.Context()
 
-	clientServer, cfg, err := clientServerMode(cmd)
+	clientServer, cfg, err := clientServerModeWithConfig(cmd, load)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -179,11 +179,7 @@ func sessionSetup(cmd *cobra.Command) (context.Context, sessionStore, func(), er
 	}
 
 	if cfg == nil {
-		cwd, err := ResolveCwd(cmd)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		cfg, err = config.Init(cmd.Context(), cwd, dataDir, false)
+		cfg, err = loadLocalConfig(cmd, load)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("failed to initialize config: %w", err)
 		}
@@ -212,7 +208,7 @@ func sessionSetup(cmd *cobra.Command) (context.Context, sessionStore, func(), er
 func runSessionList(cmd *cobra.Command, _ []string) error {
 	event.SetNonInteractive(true)
 
-	ctx, svc, cleanup, err := sessionSetup(cmd)
+	ctx, svc, cleanup, err := sessionSetup(cmd, config.LoadForReporting)
 	if err != nil {
 		return err
 	}
@@ -336,7 +332,7 @@ func resolveSessionID(ctx context.Context, svc sessionFinder, id string) (sessio
 func runSessionShow(cmd *cobra.Command, args []string) error {
 	event.SetNonInteractive(true)
 
-	ctx, svc, cleanup, err := sessionSetup(cmd)
+	ctx, svc, cleanup, err := sessionSetup(cmd, config.Init)
 	if err != nil {
 		return err
 	}
@@ -364,7 +360,7 @@ func runSessionShow(cmd *cobra.Command, args []string) error {
 func runSessionDelete(cmd *cobra.Command, args []string) error {
 	event.SetNonInteractive(true)
 
-	ctx, svc, cleanup, err := sessionSetup(cmd)
+	ctx, svc, cleanup, err := sessionSetup(cmd, config.Init)
 	if err != nil {
 		return err
 	}
@@ -400,7 +396,7 @@ func runSessionDelete(cmd *cobra.Command, args []string) error {
 func runSessionRename(cmd *cobra.Command, args []string) error {
 	event.SetNonInteractive(true)
 
-	ctx, svc, cleanup, err := sessionSetup(cmd)
+	ctx, svc, cleanup, err := sessionSetup(cmd, config.Init)
 	if err != nil {
 		return err
 	}
@@ -437,7 +433,7 @@ func runSessionRename(cmd *cobra.Command, args []string) error {
 func runSessionLast(cmd *cobra.Command, _ []string) error {
 	event.SetNonInteractive(true)
 
-	ctx, svc, cleanup, err := sessionSetup(cmd)
+	ctx, svc, cleanup, err := sessionSetup(cmd, config.Init)
 	if err != nil {
 		return err
 	}

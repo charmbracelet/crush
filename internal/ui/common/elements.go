@@ -105,7 +105,7 @@ func ModelInfo(t *styles.Styles, modelName, providerName, reasoningInfo string, 
 	}
 
 	if providerName == hyper.DisplayName && hyperCredits != nil {
-		hcInfo := t.ModelInfo.HypercreditIcon.Render(styles.HypercreditIcon)
+		hcInfo := t.ModelInfo.HypercreditIcon.Render(styles.HypercreditIcon())
 		hcInfo += " "
 		hcInfo += t.ModelInfo.HypercreditText.Render(fmt.Sprintf("%s Hypercredits", FormatCredits(*hyperCredits)))
 		parts = append(parts, "", hcInfo)
@@ -114,7 +114,7 @@ func ModelInfo(t *styles.Styles, modelName, providerName, reasoningInfo string, 
 	// One line per limit the model in use draws from, spelled out with the
 	// refill time, since the sidebar has the room the header does not.
 	for _, meter := range usageMeters {
-		info := t.ModelInfo.HypercreditIcon.Render(styles.HypercreditIcon)
+		info := t.ModelInfo.HypercreditIcon.Render(styles.HypercreditIcon())
 		info += " "
 		info += t.ModelInfo.HypercreditText.Render(meter.Summary())
 		parts = append(parts, "", info)

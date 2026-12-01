@@ -359,6 +359,9 @@ type UI struct {
 
 	// caps hold different terminal capabilities that we query for.
 	caps common.Capabilities
+	// hexyRegistered is set once hexy is sent to the terminal for
+	// registration.
+	hexyRegistered bool
 
 	// Editor components
 	textarea textarea.Model
@@ -1023,6 +1026,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.updateNotificationBackend()
 	case uv.UnknownOscEvent:
 		m.updateNotificationBackend()
+	case tea.GlyphMsg:
+		if cmd := m.handleGlyph(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case tea.FocusMsg:
 		slowPoll := m.gitBranchPollDelay() == gitBranchBlurredPollInterval
 		m.notifyWindowFocused = true

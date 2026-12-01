@@ -184,7 +184,7 @@ func renderHeaderDetails(
 	}
 
 	if com.IsHyper() && hyperCredits != nil {
-		hc := t.Header.HypercreditIcon.Render(styles.HypercreditIcon) + " " + t.Header.Percentage.Render(common.FormatCredits(*hyperCredits))
+		hc := t.Header.HypercreditIcon.Render(styles.HypercreditIcon()) + " " + t.Header.Percentage.Render(common.FormatCredits(*hyperCredits))
 		parts = append(parts, hc)
 	}
 
@@ -199,7 +199,7 @@ func renderHeaderDetails(
 				segments = append(segments, fmt.Sprintf("%s %g", meter.Tag(), meter.Left))
 			}
 		}
-		quota := t.Header.HypercreditIcon.Render(styles.HypercreditIcon) + " " +
+		quota := t.Header.HypercreditIcon.Render(styles.HypercreditIcon()) + " " +
 			t.Header.Percentage.Render(strings.Join(segments, " · "))
 		parts = append(parts, quota)
 	}

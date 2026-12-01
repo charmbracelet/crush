@@ -691,6 +691,51 @@ func (c *Client) AgentSummarizeSession(ctx context.Context, id string, sessionID
 	return nil
 }
 
+// AgentSummarizePreviewSession writes a checkpoint for a session without
+// adopting it.
+func (c *Client) AgentSummarizePreviewSession(ctx context.Context, id, sessionID, instructions string) (proto.SummarizePreview, error) {
+	body := jsonBody(proto.SessionSummarizeRequest{Instructions: instructions})
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/summarize/preview", id, sessionID), nil, body, http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return proto.SummarizePreview{}, fmt.Errorf("failed to preview checkpoint: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return proto.SummarizePreview{}, fmt.Errorf("failed to preview checkpoint: %w", err)
+	}
+	var preview proto.SummarizePreview
+	if err := json.NewDecoder(rsp.Body).Decode(&preview); err != nil {
+		return proto.SummarizePreview{}, fmt.Errorf("failed to decode checkpoint preview: %w", err)
+	}
+	return preview, nil
+}
+
+// AgentConfirmSummarizeSession adopts a previewed checkpoint.
+func (c *Client) AgentConfirmSummarizeSession(ctx context.Context, id, sessionID string, preview proto.SummarizePreview) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/summarize/preview/accept", id, sessionID), nil, jsonBody(preview), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to accept checkpoint: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to accept checkpoint: %w", err)
+	}
+	return nil
+}
+
+// AgentDiscardSummarizeSession throws away a previewed checkpoint.
+func (c *Client) AgentDiscardSummarizeSession(ctx context.Context, id, sessionID, checkpointID string) error {
+	rsp, err := c.delete(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/summarize/preview/%s", id, sessionID, url.PathEscape(checkpointID)), nil, nil)
+	if err != nil {
+		return fmt.Errorf("failed to discard checkpoint: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to discard checkpoint: %w", err)
+	}
+	return nil
+}
+
 // AgentRestoreSummarizeSession undoes a session's most recent compaction.
 func (c *Client) AgentRestoreSummarizeSession(ctx context.Context, id string, sessionID string) error {
 	rsp, err := c.delete(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/summarize", id, sessionID), nil, nil)

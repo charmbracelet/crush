@@ -504,8 +504,14 @@ func TestRefreshTokenReportsRejectedClient(t *testing.T) {
 func TestBrowserFlowStateMismatch(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/authorize":
+			w.WriteHeader(http.StatusOK)
+		case "/token":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"access_token":"fresh","expires_in":60}`)
+		}
 	}))
 	defer server.Close()
 
@@ -520,12 +526,32 @@ func TestBrowserFlowStateMismatch(t *testing.T) {
 	_, err = flow.Start(context.Background())
 	require.NoError(t, err)
 
-	resp, err := get(t, flow.RedirectURI()+"?code=abc&state=forged")
+	// Missing and mismatched states are rejected at the callback handler
+	// without terminating the pending sign-in.
+	for _, query := range []string{"?code=attacker", "?code=abc&state=forged"} {
+		resp, err := get(t, flow.RedirectURI()+query)
+		require.NoError(t, err)
+		resp.Body.Close()
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	}
+
+	// A pasted callback URL with missing or wrong state is also rejected.
+	_, err = flow.CompleteWithCode(context.Background(), flow.RedirectURI()+"?code=attacker")
+	require.ErrorContains(t, err, "state mismatch")
+	_, err = flow.CompleteWithCode(context.Background(), flow.RedirectURI()+"?code=abc&state=forged")
+	require.ErrorContains(t, err, "state mismatch")
+
+	// The real callback with matching state still finishes the flow.
+	authURL, err := url.Parse(flow.URL())
+	require.NoError(t, err)
+	resp, err := get(t, flow.RedirectURI()+"?code=real&state="+url.QueryEscape(authURL.Query().Get("state")))
 	require.NoError(t, err)
 	resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
 
-	_, err = flow.Wait(context.Background())
-	require.ErrorContains(t, err, "state mismatch")
+	token, err := flow.Wait(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "fresh", token.AccessToken)
 }
 
 func TestBrowserFlowCompleteWithCode(t *testing.T) {
@@ -784,10 +810,9 @@ func TestMetadataURLs(t *testing.T) {
 	}, urls)
 }
 
-// Anthropic's OAuth redirects back without echoing state: the exchange is
-// still bound to this flow by the single-use code and the PKCE verifier, so
-// its absence must not refuse the sign-in.
-func TestBrowserFlowAcceptsAbsentState(t *testing.T) {
+// Anthropic's OAuth redirects back without echoing state and validates state
+// on its JSON token endpoint instead.
+func TestBrowserFlowAcceptsAbsentStateForJSONTokenEndpoint(t *testing.T) {
 	t.Parallel()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -795,8 +820,10 @@ func TestBrowserFlowAcceptsAbsentState(t *testing.T) {
 		case "/authorize":
 			w.WriteHeader(http.StatusOK)
 		case "/token":
-			require.NoError(t, r.ParseForm())
-			require.Equal(t, "real-code", r.PostForm.Get("code"))
+			var body map[string]any
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			require.Equal(t, "real-code", body["code"])
+			require.NotEmpty(t, body["state"])
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, `{"access_token":"fresh","refresh_token":"rt","expires_in":60}`)
 		}
@@ -804,9 +831,10 @@ func TestBrowserFlowAcceptsAbsentState(t *testing.T) {
 	defer server.Close()
 
 	flow, err := newBrowserFlow(&oauth.AuthSpec{
-		ClientID:     "crush",
-		AuthorizeURL: server.URL + "/authorize",
-		TokenURL:     server.URL + "/token",
+		ClientID:      "crush",
+		AuthorizeURL:  server.URL + "/authorize",
+		TokenURL:      server.URL + "/token",
+		TokenEncoding: "json",
 	}, "Claude", Endpoints{})
 	require.NoError(t, err)
 	defer flow.Close()
@@ -977,7 +1005,9 @@ func TestStartFlowDeniedConsentIsAnError(t *testing.T) {
 	require.True(t, ok, "got %T", flow)
 	require.Empty(t, prompt.UserCode)
 
-	resp, err := get(t, browser.RedirectURI()+"?error=access_denied&error_description=nope")
+	authURL, err := url.Parse(browser.URL())
+	require.NoError(t, err)
+	resp, err := get(t, browser.RedirectURI()+"?error=access_denied&error_description=nope&state="+url.QueryEscape(authURL.Query().Get("state")))
 	require.NoError(t, err)
 	resp.Body.Close()
 

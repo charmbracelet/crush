@@ -178,11 +178,7 @@ func (f *BrowserFlow) Wait(ctx context.Context) (*oauth.Token, error) {
 	if code := query.Get("error"); code != "" {
 		return nil, fmt.Errorf("authorization failed: %s: %s", code, query.Get("error_description"))
 	}
-	// A callback that carries state must match it. Some providers redirect
-	// back without echoing it, and the exchange is still bound to this flow
-	// by the single-use code and the PKCE verifier, so their absence is not a
-	// reason to refuse the sign-in.
-	if got := query.Get("state"); got != "" && got != f.state {
+	if !f.validState(query.Get("state")) {
 		return nil, errors.New("authorization state mismatch")
 	}
 	code := query.Get("code")
@@ -190,6 +186,17 @@ func (f *BrowserFlow) Wait(ctx context.Context) (*oauth.Token, error) {
 		return nil, errors.New("authorization response contained no code")
 	}
 	return f.exchange(ctx, code)
+}
+
+// validState reports whether the state returned by a callback matches this
+// flow. JSON token endpoints (such as Anthropic's) verify state during the
+// token exchange itself and may omit it from the redirect; every other
+// provider must echo the exact state parameter.
+func (f *BrowserFlow) validState(got string) bool {
+	if got == "" && f.spec.UsesJSONToken() {
+		return true
+	}
+	return got == f.state
 }
 
 // CompleteWithCode finishes the flow with a code pasted back from the
@@ -201,22 +208,21 @@ func (f *BrowserFlow) CompleteWithCode(ctx context.Context, input string) (*oaut
 		return nil, errors.New("no code entered")
 	}
 
-	var code, state string
+	var code string
 	if u, err := url.Parse(input); err == nil && u.Scheme != "" && u.Host != "" {
 		query := u.Query()
 		if errCode := query.Get("error"); errCode != "" {
 			return nil, fmt.Errorf("authorization failed: %s: %s", errCode, query.Get("error_description"))
 		}
+		if !f.validState(query.Get("state")) {
+			return nil, errors.New("authorization state mismatch")
+		}
 		code = query.Get("code")
 		if code == "" {
 			return nil, errors.New("pasted URL contained no code")
 		}
-		state = query.Get("state")
 	} else {
 		code = input
-	}
-	if state != "" && state != f.state {
-		return nil, errors.New("authorization state mismatch")
 	}
 	return f.exchange(ctx, code)
 }
@@ -253,9 +259,14 @@ func (f *BrowserFlow) handleStart(w http.ResponseWriter, _ *http.Request) {
 }
 
 // handleCallback renders the landing page and hands the redirect request to
-// the waiting flow.
+// the waiting flow. Requests whose state does not match this flow are
+// rejected and ignored so stray or forged callbacks cannot hijack or abort it.
 func (f *BrowserFlow) handleCallback(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
+	if !f.validState(query.Get("state")) {
+		http.Error(w, "invalid authorization state", http.StatusBadRequest)
+		return
+	}
 	if err := callback.Serve(w, callback.Result{
 		Subject:          f.subject,
 		ErrorCode:        query.Get("error"),

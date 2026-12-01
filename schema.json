@@ -49,7 +49,7 @@
       "properties": {
         "prune_tool_results": {
           "type": "boolean",
-          "description": "Replace the output of stale tool calls with a one-line skeleton naming what ran; stored history is never modified",
+          "description": "Once the context window is 60% full replace the output of stale tool calls with a one-line skeleton naming what ran; stored history is never modified",
           "default": true
         },
         "tail_tokens": {

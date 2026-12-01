@@ -39,6 +39,11 @@ type PrunePolicy struct {
 	// ProtectedTools name tools whose output is worth keeping in full: state
 	// the model cannot re-derive, or words the user typed.
 	ProtectedTools []string
+	// StartTokens is how large the transcript must be before anything is
+	// pruned. Below it the window has room, and pruning would only make the
+	// model read again what it just read, and miss the prompt cache doing
+	// so. Zero prunes at any size.
+	StartTokens int64
 }
 
 // DefaultPrunePolicy protects the recent working set and only acts when it can
@@ -58,6 +63,8 @@ const (
 	// MinPruneReclaimTokens is the smallest saving worth rewriting history
 	// for, however the other budgets scale.
 	MinPruneReclaimTokens = 2_048
+	// PruneStartRatio is how full the window must be before pruning starts.
+	PruneStartRatio = 0.6
 )
 
 // PrunePolicyForWindow sizes a pruning pass for a model. The protection window
@@ -72,6 +79,7 @@ func PrunePolicyForWindow(contextWindow, configuredTail int64) PrunePolicy {
 	tail := TailBudget(contextWindow, configuredTail)
 	p.ProtectTokens = min(p.ProtectTokens, max(tail/2, MinPruneProtectTokens))
 	p.MinimumReclaim = max(p.ProtectTokens/2, MinPruneReclaimTokens)
+	p.StartTokens = int64(float64(contextWindow) * PruneStartRatio)
 	return p
 }
 
@@ -89,6 +97,12 @@ func PrunePolicyForWindow(contextWindow, configuredTail int64) PrunePolicy {
 // pure view decision.
 func Prune(msgs []message.Message, policy PrunePolicy) ([]message.Message, int64) {
 	if policy.Disabled || len(msgs) == 0 {
+		return msgs, 0
+	}
+	// Measured on the full transcript, not the view: once pruning starts it
+	// keeps going, rather than stopping as soon as it has made room and
+	// putting the output back, which would miss the cache every other turn.
+	if policy.StartTokens > 0 && EstimateAll(msgs) < policy.StartTokens {
 		return msgs, 0
 	}
 

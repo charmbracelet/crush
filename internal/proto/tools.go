@@ -42,11 +42,6 @@ type ShellResponseMetadata struct {
 	WorkingDirectory string `json:"working_directory"`
 }
 
-// DiagnosticsParams represents the parameters for the diagnostics tool.
-type DiagnosticsParams struct {
-	FilePath string `json:"path"`
-}
-
 const EditToolName = "edit"
 
 // EditParams represents the parameters for the edit tool.
@@ -126,13 +121,6 @@ type TreeNode struct {
 	Type     string      `json:"type"`
 	Children []*TreeNode `json:"children,omitempty"`
 }
-
-// ReplaceSymbolToolName is the name of the lsp_replace_symbol tool.
-const ReplaceSymbolToolName = tools.ReplaceSymbolToolName
-
-// ReplaceSymbolPermissionsParams represents the permission parameters for the
-// lsp_replace_symbol tool.
-type ReplaceSymbolPermissionsParams = tools.ReplaceSymbolPermissionsParams
 
 const ReadToolName = "read"
 

@@ -113,16 +113,6 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 			},
 		},
 		{
-			name:     "replace_symbol",
-			toolName: tools.ReplaceSymbolToolName,
-			params:   tools.ReplaceSymbolPermissionsParams{FilePath: "/tmp/x.go"},
-			assert: func(t *testing.T, got any) {
-				v, ok := got.(tools.ReplaceSymbolPermissionsParams)
-				require.True(t, ok, "got %T", got)
-				require.Equal(t, "/tmp/x.go", v.FilePath)
-			},
-		},
-		{
 			name:     "mcp",
 			toolName: "mcp_github_create_issue",
 			params:   `{"repo":"charmbracelet/crush"}`,

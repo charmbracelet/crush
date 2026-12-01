@@ -1140,14 +1140,6 @@ func allToolNames() []string {
 		"agent_stop",
 		"shell",
 		"edit",
-		"lsp_diagnostics",
-		"lsp_references",
-		"lsp_restart",
-		"lsp_symbols",
-		"lsp_definition",
-		"lsp_call_hierarchy",
-		"lsp_rename",
-		"lsp_replace_symbol",
 		"fetch",
 		"agentic_fetch",
 		"glob",
@@ -1250,7 +1242,7 @@ func resolveAllowedTools(allTools []string, disabledTools []string) []string {
 }
 
 func resolveReadOnlyTools(tools []string) []string {
-	readOnlyTools := []string{"glob", "grep", "lsp_call_hierarchy", "lsp_definition", "lsp_symbols", "read"}
+	readOnlyTools := []string{"glob", "grep", "read"}
 	// filter to only include tools that are in allowedtools (include mode)
 	return filterSlice(tools, readOnlyTools, true)
 }
@@ -1268,9 +1260,6 @@ func resolvePlanTools(tools []string) []string {
 		"agent_stop",
 		"glob",
 		"grep",
-		"lsp_call_hierarchy",
-		"lsp_definition",
-		"lsp_symbols",
 		"question",
 		"read",
 	}

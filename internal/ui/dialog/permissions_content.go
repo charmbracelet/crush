@@ -18,8 +18,6 @@ func (p *Permissions) renderContent(width int) string {
 		return p.renderEditContent(width)
 	case tools.WriteToolName:
 		return p.renderWriteContent(width)
-	case tools.ReplaceSymbolToolName:
-		return p.renderReplaceSymbolContent(width)
 	case tools.FetchToolName:
 		return p.renderFetchContent(width)
 	case tools.AgenticFetchToolName:
@@ -55,14 +53,6 @@ func (p *Permissions) renderEditContent(contentWidth int) string {
 
 func (p *Permissions) renderWriteContent(contentWidth int) string {
 	params, ok := p.permission.Params.(tools.WritePermissionsParams)
-	if !ok {
-		return ""
-	}
-	return p.renderDiff(params.FilePath, params.OldContent, params.NewContent, contentWidth)
-}
-
-func (p *Permissions) renderReplaceSymbolContent(contentWidth int) string {
-	params, ok := p.permission.Params.(tools.ReplaceSymbolPermissionsParams)
 	if !ok {
 		return ""
 	}

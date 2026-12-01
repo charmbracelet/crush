@@ -2540,7 +2540,8 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 
 	// Open dialog message.
 	case dialog.ActionOpenDialog:
-		m.dialog.CloseDialog(dialog.CommandsID)
+		// Keep the palette in the stack: a sub-dialog shows the trail of
+		// how it was reached, and esc returns one level to the palette.
 		if cmd := m.openDialog(msg.DialogID); cmd != nil {
 			cmds = append(cmds, cmd)
 		}

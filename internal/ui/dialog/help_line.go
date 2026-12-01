@@ -1,7 +1,6 @@
 package dialog
 
 import (
-	"cmp"
 	"strings"
 
 	"charm.land/bubbles/v2/help"
@@ -16,13 +15,15 @@ func renderDialogHelp(t *styles.Styles, h *help.Model, km help.KeyMap, contentWi
 	return t.Dialog.HelpView.Render(shortHelpLine(h, km.ShortHelp(), textWidth))
 }
 
-// shortHelpLine packs enabled bindings into width, ending in an ellipsis rather than overflowing or on a separator.
+// shortHelpLine packs enabled bindings into width. Hints that do not fit
+// are dropped from the right by priority: the bar is never ellipsized and
+// never runs over the dialog's width. Keys and labels are separated by
+// three spaces, not bullets.
 func shortHelpLine(h *help.Model, bindings []key.Binding, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	sep := h.Styles.ShortSeparator.Inline(true).Render(h.ShortSeparator)
-	ellipsis := h.Styles.Ellipsis.Inline(true).Render(cmp.Or(h.Ellipsis, "…"))
+	const sep = "   "
 
 	var segs []string
 	total := 0
@@ -38,22 +39,6 @@ func shortHelpLine(h *help.Model, bindings []key.Binding, width int) string {
 			h.Styles.ShortDesc.Inline(true).Render(kb.Help().Desc)
 		w := lipgloss.Width(seg)
 		if total+w > width {
-			// End with an ellipsis, dropping earlier hints (with their separators) until it fits.
-			for {
-				tail := ellipsis
-				if len(segs) > 0 {
-					tail = " " + ellipsis
-				}
-				if total+lipgloss.Width(tail) <= width {
-					segs = append(segs, tail)
-					break
-				}
-				if len(segs) == 0 {
-					break
-				}
-				total -= lipgloss.Width(segs[len(segs)-1])
-				segs = segs[:len(segs)-1]
-			}
 			break
 		}
 		total += w

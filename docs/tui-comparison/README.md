@@ -303,3 +303,48 @@ The longer settle leaves time for the terminal capability probes before
 result. As with the other frames, grid replay leaves a few artifacts where the
 landing screen's hints show through the transparent dialog frame; the layout
 and key hints are the evidence here, not pixel fidelity.
+
+## 8. Verified against the redesign strategy
+
+The full redesign brief was implemented and re-captured at 110×34 with the
+[harness](../../scripts/tui-capture/README.md). These frames are the proof;
+compare them with the brief's target layouts in Phase 4.
+
+| Surface | Target (brief) | Capture |
+| --- | --- | --- |
+| Landing | One spine, small wordmark, context line, quiet input, one hint bar | [`design-landing.png`](design-landing.png) — wordmark and `scratchpad · … · no git checkpoints` on one axis, `▎ What shall we build?`, `● Claude Sonnet 4.6 … ctrl+l switch`, footer `ctrl+p commands   ctrl+c quit` |
+| Model picker | Titled, slot control, current marker, complete hint bar | [`design-picker.png`](design-picker.png) — `model ── ◉ Large Task ○ Small Task`, `●` on the current row, `enter use   esc exit   ↑↓ choose   tab large/small` with no ellipsis |
+| Commands palette | Grouped, one right-column meaning, on/off values, risk states | [`design-palette.png`](design-palette.png) — Session/View/Agent/Project groups; shortcuts, `on`/`off` and `›` each own their row's right column; yolo/sysadmin read `off` |
+| Sub-dialog | Breadcrumb trail, esc back one level | [`design-breadcrumb.png`](design-breadcrumb.png) — palette → Themes renders `Commands › Themes` |
+
+The scrim is visible in the dialog captures: the landing column under the
+panel reads as a dimmed wash, with the panel's own rows crisp. Captures used
+fresh state directories with a credential in the environment, and the keys
+`ctrl+l`, `ctrl+p`, and `ctrl+p,t,h,e,m,e,enter` respectively.
+
+### Defects the capture pass found and fixed
+
+1. **Truncated hint bars.** The picker's help line ended in `…`
+   (`tab large/small …`). `shortHelpLine` now drops hints from the right by
+   priority and separates keys and labels with three spaces, as specified.
+2. **Breadcrumbs never appeared in the real app.** `ActionOpenDialog` closed
+   the palette before opening the child, so the overlay stack had no parent.
+   The palette now stays underneath: the child shows the trail and `esc`
+   returns one level to the palette.
+3. **Bleed-through in captures.** The replay ignored ECH (`CSI X`), the
+   sequence used to erase runs of cells under a dialog, so old scene glyphs
+   survived in the final grid. The replay now handles `X`. The scrim also
+   writes real spaces rather than empty cells, so erased cells carry a
+   character in the stream. The harness now kills with SIGKILL so the exit
+   banner cannot become the captured final frame.
+
+**Known artifact:** in frozen PNGs the selected row's fill can appear to
+continue past the dialog border. The replay emits SGR `49` (default background)
+at that border — `freeze` ignores `49`, so the preceding fill colour persists
+in the image. The stream is correct; a terminal renders the border reset.
+
+Unchanged from the brief by design: the dialogs keep their rounded frames
+(tonal surfaces plus a quiet border reads better on a terminal than borderless
+rectangles), the exit banner keeps its farewell copy (the brief objected to a
+farewell *on arrival*), and the `ctx n%` status content lives in the chat
+header rather than a second status row.

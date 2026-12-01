@@ -38,6 +38,12 @@ func scrimScreen(scr uv.Screen, area image.Rectangle, base color.Color) {
 			cell.Style.Fg = blendToward(cell.Style.Fg, baseC)
 			cell.Style.Bg = blendToward(cell.Style.Bg, baseC)
 			cell.Style.UnderlineColor = blendToward(cell.Style.UnderlineColor, baseC)
+			// The scene's glyphs go too: a scrim is a dimmed wash, not
+			// live text bleeding through the panel drawn on top. Write
+			// a real space (not an empty cell): uv emits no character
+			// for empty cells, which would leave the old glyphs on a
+			// terminal and in captures, and lose leading padding too.
+			cell.Content = " "
 		}
 	}
 }

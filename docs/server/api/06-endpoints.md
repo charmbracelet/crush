@@ -56,22 +56,25 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 
 ### Agent
 
-| Method | Path                                       | What it does                                                                                    |
-| ------ | ------------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| `GET`  | `{id}/agent`                               | Whether the agent is ready or busy, and which model it uses.                                    |
-| `POST` | `{id}/agent`                               | Sends a prompt. Answers `202`.                                                                  |
-| `POST` | `{id}/agent/init`                          | Sets the agent up.                                                                              |
-| `POST` | `{id}/agent/update`                        | Reloads the agent's model settings.                                                             |
-| `POST` | `{id}/agent/main`                          | Switches between the `coder` and `plan` agents. Returns `409` while the agent is busy.          |
-| `GET`  | `{id}/agent/default-small-model`           | The default small model for a provider. Takes `provider_id`.                                    |
-| `GET`  | `{id}/agent/sessions/{sid}`                | The session, plus whether the agent is busy in it.                                              |
-| `POST` | `{id}/agent/sessions/{sid}/cancel`         | Cancels what the agent is doing in the session.                                                 |
-| `GET`  | `{id}/agent/sessions/{sid}/prompts/queued` | How many prompts are waiting.                                                                   |
-| `GET`  | `{id}/agent/sessions/{sid}/prompts/list`   | The waiting prompts.                                                                            |
-| `POST` | `{id}/agent/sessions/{sid}/prompts/clear`  | Throws the waiting prompts away.                                                                |
-| `POST` | `{id}/agent/sessions/{sid}/notes`          | Leaves a note for the next prompt.                                                              |
-| `POST` | `{id}/agent/sessions/{sid}/summarize`      | Summarizes the session so it takes up less context.                                             |
-| `POST` | `{id}/agent/sessions/{sid}/shell`          | Runs a shell command in the project, like `!` in the TUI, and returns its output and exit code. |
+| Method   | Path                                                 | What it does                                                                                    |
+| -------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `GET`    | `{id}/agent`                                         | Whether the agent is ready or busy, and which model it uses.                                    |
+| `POST`   | `{id}/agent`                                         | Sends a prompt. Answers `202`.                                                                  |
+| `POST`   | `{id}/agent/init`                                    | Sets the agent up.                                                                              |
+| `POST`   | `{id}/agent/update`                                  | Reloads the agent's model settings.                                                             |
+| `POST`   | `{id}/agent/main`                                    | Switches between the `coder` and `plan` agents. Returns `409` while the agent is busy.          |
+| `GET`    | `{id}/agent/default-small-model`                     | The default small model for a provider. Takes `provider_id`.                                    |
+| `GET`    | `{id}/agent/sessions/{sid}`                          | The session, plus whether the agent is busy in it.                                              |
+| `POST`   | `{id}/agent/sessions/{sid}/cancel`                   | Cancels what the agent is doing in the session.                                                 |
+| `GET`    | `{id}/agent/sessions/{sid}/prompts/queued`           | How many prompts are waiting.                                                                   |
+| `GET`    | `{id}/agent/sessions/{sid}/prompts/list`             | The waiting prompts.                                                                            |
+| `POST`   | `{id}/agent/sessions/{sid}/prompts/clear`            | Throws the waiting prompts away.                                                                |
+| `POST`   | `{id}/agent/sessions/{sid}/notes`                    | Leaves a note for the next prompt.                                                              |
+| `POST`   | `{id}/agent/sessions/{sid}/summarize`                | Summarizes the session so it takes up less context.                                             |
+| `POST`   | `{id}/agent/sessions/{sid}/summarize/preview`        | Writes a checkpoint to read before keeping it. The session is unchanged until it is accepted.   |
+| `POST`   | `{id}/agent/sessions/{sid}/summarize/preview/accept` | Keeps a previewed checkpoint. The body is the preview as the server returned it.                |
+| `DELETE` | `{id}/agent/sessions/{sid}/summarize/preview/{cid}`  | Throws a previewed checkpoint away.                                                             |
+| `POST`   | `{id}/agent/sessions/{sid}/shell`                    | Runs a shell command in the project, like `!` in the TUI, and returns its output and exit code. |
 
 ### Permissions and prompts
 

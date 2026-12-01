@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -318,6 +319,46 @@ func (b *Backend) RestoreSummarizeSession(ctx context.Context, workspaceID, sess
 	}
 
 	return ws.AgentCoordinator.RestoreSummarize(ctx, sessionID)
+}
+
+// SummarizePreviewSession writes a checkpoint for a session without adopting
+// it.
+func (b *Backend) SummarizePreviewSession(ctx context.Context, workspaceID, sessionID, instructions string) (compaction.Preview, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return compaction.Preview{}, err
+	}
+	coord := ws.Coordinator()
+	if coord == nil {
+		return compaction.Preview{}, ErrAgentNotInitialized
+	}
+	return coord.SummarizePreview(ctx, sessionID, instructions)
+}
+
+// ConfirmSummarizeSession adopts a previewed checkpoint.
+func (b *Backend) ConfirmSummarizeSession(ctx context.Context, workspaceID, sessionID string, preview compaction.Preview) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	coord := ws.Coordinator()
+	if coord == nil {
+		return ErrAgentNotInitialized
+	}
+	return coord.ConfirmSummarize(ctx, sessionID, preview)
+}
+
+// DiscardSummarizeSession throws away a previewed checkpoint.
+func (b *Backend) DiscardSummarizeSession(ctx context.Context, workspaceID, sessionID, checkpointID string) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	coord := ws.Coordinator()
+	if coord == nil {
+		return ErrAgentNotInitialized
+	}
+	return coord.DiscardSummarize(ctx, sessionID, checkpointID)
 }
 
 // QueuedPrompts returns the number of queued prompts for the session.

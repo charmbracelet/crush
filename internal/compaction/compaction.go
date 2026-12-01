@@ -56,17 +56,24 @@ const (
 	// MinTailTokens is the smallest tail ever retained, below which the model
 	// is left with no working set at all.
 	MinTailTokens = 4_096
+	// MaxConfiguredTailRatio caps a configured tail at a share of the window.
+	// A tail sized for a large model would otherwise fill most of a smaller
+	// one after a model switch, and every step would compact again.
+	MaxConfiguredTailRatio = 0.25
 )
 
 // TailBudget returns how many tokens of recent conversation a compaction keeps
-// verbatim: an explicit configuration always wins, otherwise a fraction of the
-// model's context window.
+// verbatim: an explicit configuration wins up to MaxConfiguredTailRatio of the
+// window, otherwise a fraction of the model's context window.
 func TailBudget(contextWindow, configured int64) int64 {
-	if configured > 0 {
-		return configured
-	}
 	if contextWindow <= 0 {
+		if configured > 0 {
+			return configured
+		}
 		return DefaultPolicy.KeepRecentTokens
+	}
+	if configured > 0 {
+		return min(configured, max(int64(float64(contextWindow)*MaxConfiguredTailRatio), MinTailTokens))
 	}
 	return max(int64(float64(contextWindow)*TailWindowRatio), MinTailTokens)
 }

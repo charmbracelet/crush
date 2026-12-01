@@ -575,13 +575,7 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	// hosts multiple workspaces concurrently, so the manager is
 	// constructed WITHOUT WithGlobalMirror to prevent last-writer-wins
 	// cross-talk between workspaces.
-	discoveryCfg := skillsDiscoveryConfig(cfg)
-	allSkills, activeSkills, skillStates := skills.DiscoverFromConfig(discoveryCfg)
-	skillsMgr := skills.NewManager(
-		allSkills, activeSkills, skillStates,
-		skills.WithResolvedPaths(discoveryCfg.ResolvePaths()),
-		skills.WithWorkingDir(discoveryCfg.WorkingDir),
-	)
+	skillsMgr := skills.NewManagerFromConfig(skillsDiscoveryConfig(cfg), config.ProjectBoundary(cfg.WorkingDir()))
 
 	appWorkspace := app.New(b.ctx, conn, cfg, skillsMgr)
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -273,6 +274,7 @@ func TestProcessMultiEditExistingFilePartialFailure(t *testing.T) {
 		files:       &mockHistoryService{},
 		filetracker: &mockEditFileTracker{lastRead: time.Now().Add(time.Second)},
 		workingDir:  dir,
+		root:        fsext.NewRoot(dir),
 	}
 	params := MultiEditParams{
 		FilePath: filePath,
@@ -312,6 +314,7 @@ func TestProcessMultiEditWithCreationPartialFailure(t *testing.T) {
 		files:       &mockHistoryService{},
 		filetracker: &mockEditFileTracker{},
 		workingDir:  dir,
+		root:        fsext.NewRoot(dir),
 	}
 	params := MultiEditParams{
 		FilePath: filePath,

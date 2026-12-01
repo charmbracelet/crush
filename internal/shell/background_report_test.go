@@ -26,7 +26,7 @@ func (c reportCounter) got() bool {
 
 func startReporting(t *testing.T, m *BackgroundShellManager, command string) (*BackgroundShell, reportCounter) {
 	t.Helper()
-	bgShell, err := m.Start(t.Context(), JobScope{}, t.TempDir(), nil, CoreutilsTurtle, command, "", testMaxJobs)
+	bgShell, err := m.Start(t.Context(), JobScope{}, &Options{WorkingDir: t.TempDir(), Coreutils: CoreutilsTurtle}, command, "", testMaxJobs)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = m.Kill(context.Background(), bgShell.ID) })
 	reports := make(reportCounter, 4)
@@ -56,7 +56,7 @@ func TestBackgroundShell_ReportWhenDone(t *testing.T) {
 	t.Run("a job killed at shutdown stays quiet", func(t *testing.T) {
 		t.Parallel()
 		owner := new(int)
-		bgShell, err := m.Start(t.Context(), JobScope{Owner: owner}, t.TempDir(), nil, CoreutilsTurtle, "sleep 100", "", testMaxJobs)
+		bgShell, err := m.Start(t.Context(), JobScope{Owner: owner}, &Options{WorkingDir: t.TempDir(), Coreutils: CoreutilsTurtle}, "sleep 100", "", testMaxJobs)
 		require.NoError(t, err)
 		reports := make(reportCounter, 4)
 		bgShell.ReportWhenDone(reports.report)

@@ -208,10 +208,10 @@ func dispatchShebang(ctx context.Context, base interp.ExecHandlerFunc, scriptPat
 	// apply at all: past here the interpreter is a separate process and
 	// what it runs is nobody's business but its own.
 	for _, blockFunc := range blockFuncs {
-		if blockFunc(append([]string{interpreter}, cmdArgs...)) {
+		if argv := append([]string{interpreter}, cmdArgs...); blockFunc(argv) {
 			return fmt.Errorf(
-				"blocked: %s is a dangerous command, named by the shebang in %s",
-				normalizeCommand(interpreter), filepath.Base(scriptPath),
+				"blocked: %s, named by the shebang in %s",
+				blockSentence(blockedName(argv, blockFunc)), filepath.Base(scriptPath),
 			)
 		}
 	}

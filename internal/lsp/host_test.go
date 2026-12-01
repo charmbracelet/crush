@@ -27,6 +27,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/env"
+	"github.com/charmbracelet/crush/internal/lsp/lsptest"
 	"github.com/charmbracelet/crush/internal/lsphost"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/sourcegraph/jsonrpc2"
@@ -51,11 +52,8 @@ func TestMain(m *testing.M) {
 		os.Exit(lsphost.Main(context.Background(), os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	case filepath.Base(os.Args[0]) == fakeServerName:
 		os.Exit(runFakeServer())
-	case os.Getenv(fakeServerEnv) == "1":
-		runDiagnosticsFakeServer()
-		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	lsptest.Main(m)
 }
 
 // fakeLSPHandler answers the few requests a client needs to start and stop,

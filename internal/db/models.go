@@ -64,6 +64,8 @@ type Message struct {
 	RouterName              sql.NullString  `json:"router_name"`
 	RouteName               sql.NullString  `json:"route_name"`
 	ModelName               sql.NullString  `json:"model_name"`
+	PrismModelEffortID      sql.NullString  `json:"prism_model_effort_id"`
+	PrismModelEffortName    sql.NullString  `json:"prism_model_effort_name"`
 }
 
 type ReadFile struct {

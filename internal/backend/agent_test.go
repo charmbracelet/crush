@@ -69,7 +69,7 @@ func (c *blockingCoordinator) UpdateModels(context.Context) error               
 func (c *blockingCoordinator) MainAgent() string                                 { return "" }
 func (c *blockingCoordinator) GenerateTitle(context.Context, string, string)     {}
 func (c *blockingCoordinator) SetHostContext(proto.HostContext)                  {}
-func (c *blockingCoordinator) HostContext() proto.HostContext { return proto.HostContext{} }
+func (c *blockingCoordinator) HostContext() proto.HostContext                    { return proto.HostContext{} }
 
 func (c *blockingCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil

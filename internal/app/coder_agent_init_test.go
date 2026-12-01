@@ -40,6 +40,16 @@ func (c *initFakeCoordinator) QueuedPromptsList(string) []string               {
 func (c *initFakeCoordinator) ClearQueue(string)                               {}
 func (c *initFakeCoordinator) Summarize(context.Context, string, string) error { return nil }
 func (c *initFakeCoordinator) RestoreSummarize(context.Context, string) error  { return nil }
+func (c *initFakeCoordinator) Model() agent.Model                              { return agent.Model{} }
+
+func (c *initFakeCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
+
+func (c *initFakeCoordinator) SessionModel(context.Context, string) (agent.Model, error) {
+	return agent.Model{}, nil
+}
+func (c *initFakeCoordinator) UpdateModels(context.Context) error { return nil }
 func (c *initFakeCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
 }
@@ -48,17 +58,6 @@ func (c *initFakeCoordinator) ConfirmSummarize(context.Context, string, compacti
 	return nil
 }
 func (c *initFakeCoordinator) DiscardSummarize(context.Context, string, string) error { return nil }
-func (c *initFakeCoordinator) Model() agent.Model                                     { return agent.Model{} }
-func (c *initFakeCoordinator) UpdateModels(context.Context) error                     { return nil }
-
-func (c *initFakeCoordinator) SessionModel(context.Context, string) (agent.Model, error) {
-	return agent.Model{}, nil
-}
-
-func (c *initFakeCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
-	return nil
-}
-
 func (c *initFakeCoordinator) GenerateTitle(context.Context, string, string) {
 }
 

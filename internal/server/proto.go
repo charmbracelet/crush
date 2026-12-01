@@ -832,6 +832,49 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionSummarize(w http.ResponseW
 	w.WriteHeader(http.StatusOK)
 }
 
+// handlePostWorkspaceAgentSessionSummarizePreview writes a checkpoint
+// without adopting it.
+func (c *controllerV1) handlePostWorkspaceAgentSessionSummarizePreview(w http.ResponseWriter, r *http.Request) {
+	var req proto.SessionSummarizeRequest
+	if r.Body != nil && r.ContentLength > 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonError(w, http.StatusBadRequest, "failed to decode request body: "+err.Error())
+			return
+		}
+	}
+	preview, err := c.backend.SummarizePreviewSession(r.Context(), r.PathValue("id"), r.PathValue("sid"), req.Instructions)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, proto.SummarizePreviewFromCompaction(preview))
+}
+
+// handlePostWorkspaceAgentSessionSummarizePreviewAccept adopts a previewed
+// checkpoint.
+func (c *controllerV1) handlePostWorkspaceAgentSessionSummarizePreviewAccept(w http.ResponseWriter, r *http.Request) {
+	var preview proto.SummarizePreview
+	if err := json.NewDecoder(r.Body).Decode(&preview); err != nil || preview.CheckpointID == "" {
+		jsonError(w, http.StatusBadRequest, "failed to decode request")
+		return
+	}
+	if err := c.backend.ConfirmSummarizeSession(r.Context(), r.PathValue("id"), r.PathValue("sid"), preview.Compaction()); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// handleDeleteWorkspaceAgentSessionSummarizePreview discards a previewed
+// checkpoint.
+func (c *controllerV1) handleDeleteWorkspaceAgentSessionSummarizePreview(w http.ResponseWriter, r *http.Request) {
+	if err := c.backend.DiscardSummarizeSession(r.Context(), r.PathValue("id"), r.PathValue("sid"), r.PathValue("cid")); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
 // handleDeleteWorkspaceAgentSessionSummarize undoes a session compaction.
 func (c *controllerV1) handleDeleteWorkspaceAgentSessionSummarize(w http.ResponseWriter, r *http.Request) {
 	if err := c.backend.RestoreSummarizeSession(r.Context(), r.PathValue("id"), r.PathValue("sid")); err != nil {

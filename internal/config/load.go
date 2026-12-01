@@ -826,7 +826,7 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 	if dataDir != "" {
 		c.Options.DataDirectory = dataDir
 	} else if c.Options.DataDirectory == "" {
-		if path, ok := fsext.LookupClosestBounded(workingDir, projectBoundary(workingDir), defaultDataDirectory); ok {
+		if path, ok := fsext.LookupClosestBounded(workingDir, ProjectBoundary(workingDir), defaultDataDirectory); ok {
 			c.Options.DataDirectory = path
 		} else {
 			c.Options.DataDirectory = filepath.Join(workingDir, defaultDataDirectory)
@@ -1172,7 +1172,7 @@ func lookupConfigs(cwd string) []string {
 		appName + ".json",
 	}
 
-	foundConfigs, err := fsext.LookupBounded(cwd, projectBoundary(cwd), configNames...)
+	foundConfigs, err := fsext.LookupBounded(cwd, ProjectBoundary(cwd), configNames...)
 	if err != nil {
 		// returns at least default configs
 		return configPaths
@@ -1659,12 +1659,12 @@ func computeWorktreeRoot(dir string) string {
 	return abs
 }
 
-// projectBoundary returns the directory at which an upward configuration
+// ProjectBoundary returns the directory at which an upward configuration
 // search rooted at dir should stop. It is the git working tree root when
 // one can be detected, otherwise dir itself. Returning dir as a
 // fallback keeps Crush from silently adopting state files placed above
 // the current project.
-func projectBoundary(dir string) string {
+func ProjectBoundary(dir string) string {
 	if root := worktreeRoot(dir); root != "" {
 		return root
 	}

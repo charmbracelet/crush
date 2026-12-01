@@ -359,10 +359,10 @@ type CompactionOptions struct {
 	// and how much was dropped. The tool call itself stays, so the model
 	// knows what it already tried and can run it again. Stored transcripts
 	// are never modified.
-	PruneToolResults *bool `json:"prune_tool_results,omitempty" jsonschema:"description=Replace the output of stale tool calls with a one-line skeleton naming what ran; stored history is never modified,default=true"`
+	PruneToolResults *bool `json:"prune_tool_results,omitempty" jsonschema:"description=Once the context window is 60% full replace the output of stale tool calls with a one-line skeleton naming what ran; stored history is never modified,default=true"`
 	// TailTokens is how much of the most recent conversation a compaction
 	// keeps verbatim instead of folding into its checkpoint.
-	TailTokens int `json:"tail_tokens,omitempty" jsonschema:"description=Tokens of recent conversation a compaction keeps verbatim. When unset this is 15% of the model's context window,example=8000,example=40000"`
+	TailTokens int `json:"tail_tokens,omitempty" jsonschema:"description=Tokens of recent conversation a compaction keeps verbatim. When unset this is 15% of the model's context window; a set value is capped at 25% of the window,example=8000,example=40000"`
 	// ObserveMemory distills each completed turn into a session memory
 	// ledger using the small model. Recorded memory is attached to every
 	// checkpoint verbatim, so decisions and constraints persist across
@@ -379,6 +379,7 @@ type TUIOptions struct {
 	Completions Completions `json:"completions,omitzero" jsonschema:"description=Completions UI options"`
 	Transparent *bool       `json:"transparent,omitempty" jsonschema:"description=Enable transparent background for the TUI interface,default=false"`
 	Scrollbar   string      `json:"scrollbar,omitempty" jsonschema:"description=Chat scrollbar visibility,enum=default,enum=always,enum=never,default=default"`
+	ScrollSpeed *float64    `json:"scroll_speed,omitempty" jsonschema:"description=Multiplier applied to mouse wheel scroll distance in the chat (1 is the default speed\\, lower values scroll slower\\, higher values scroll faster),default=1,example=2,example=3"`
 	Mouse       *bool       `json:"mouse,omitempty" jsonschema:"description=Enable terminal mouse capture for selection\\, clicks\\, and scrolling in the TUI. Disable to let the terminal emulator or tmux handle text selection and copy/paste,default=true"`
 	NerdFonts   *bool       `json:"nerd_fonts,omitempty" jsonschema:"description=Override Nerd Font glyph detection for the TUI: true forces glyphs on\\, false forces them off\\, and unset keeps automatic detection"`
 	ExitBanner  ExitBanner  `json:"exit_banner,omitempty" jsonschema:"description=Exit banner style after quitting Crush,enum=default,enum=compact,enum=none,default=default"`
@@ -390,6 +391,20 @@ type TUIOptions struct {
 // without unwrapping either.
 func (t *TUIOptions) IsTransparent() bool {
 	return t != nil && t.Transparent != nil && *t.Transparent
+}
+
+// DefaultScrollSpeed is the wheel-to-lines multiplier used when the user has
+// not configured one.
+const DefaultScrollSpeed = 1.0
+
+// ScrollSpeedValue returns the configured scroll speed multiplier. The nil
+// receiver and the unset pointer both mean the default. Values are clamped to
+// a small positive minimum so scrolling never inverts or stalls.
+func (t *TUIOptions) ScrollSpeedValue() float64 {
+	if t == nil || t.ScrollSpeed == nil {
+		return DefaultScrollSpeed
+	}
+	return max(*t.ScrollSpeed, 0.1)
 }
 
 // UnmarshalJSON tolerates the legacy string form of the "theme" field.

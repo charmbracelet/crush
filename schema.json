@@ -183,12 +183,12 @@
       "properties": {
         "prune_tool_results": {
           "type": "boolean",
-          "description": "Replace the output of stale tool calls with a one-line skeleton naming what ran; stored history is never modified",
+          "description": "Once the context window is 60% full replace the output of stale tool calls with a one-line skeleton naming what ran; stored history is never modified",
           "default": true
         },
         "tail_tokens": {
           "type": "integer",
-          "description": "Tokens of recent conversation a compaction keeps verbatim. When unset this is 15% of the model's context window",
+          "description": "Tokens of recent conversation a compaction keeps verbatim. When unset this is 15% of the model's context window; a set value is capped at 25% of the window",
           "examples": [
             8000,
             40000
@@ -1484,6 +1484,15 @@
           ],
           "description": "Chat scrollbar visibility",
           "default": "default"
+        },
+        "scroll_speed": {
+          "type": "number",
+          "description": "Multiplier applied to mouse wheel scroll distance in the chat (1 is the default speed, lower values scroll slower, higher values scroll faster)",
+          "default": 1,
+          "examples": [
+            2,
+            3
+          ]
         },
         "mouse": {
           "type": "boolean",

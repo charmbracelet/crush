@@ -328,10 +328,16 @@ func isGitRepo(dir string) bool {
 }
 
 func getGitStatus(ctx context.Context, dir string) (string, error) {
+	branch := getGitBranch(dir)
+	// Nobody approved these commands, so git runs hardened, and not at all
+	// unless the repository's config is known to be inert.
+	if _, untrusted := shell.UntrustedGitConfig(ctx, dir); untrusted {
+		return branch, nil
+	}
 	sh := shell.NewShell(&shell.Options{
 		WorkingDir: dir,
+		HardenGit:  true,
 	})
-	branch := getGitBranch(dir)
 	status, err := getGitStatusSummary(ctx, sh)
 	if err != nil {
 		return "", err

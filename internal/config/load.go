@@ -1864,9 +1864,16 @@ var customToolParam = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 
 // ValidateCustomTools checks every declared custom tool so a broken plugin
 // fails the load naming the tool, rather than failing the first request.
+// A tool that only carries overrides, such as a crushrc turning off a tool
+// whose plugin is gone, is dropped with a warning instead.
 func (c *Config) ValidateCustomTools() error {
 	builtin := allToolNames()
 	for name, t := range c.CustomTools {
+		if overridesOnly(t) {
+			slog.Warn("Ignoring settings for a tool nothing declares", "tool", name)
+			delete(c.CustomTools, name)
+			continue
+		}
 		switch {
 		case !customToolName.MatchString(name):
 			return fmt.Errorf("tool %q: name must match %s", name, customToolName)
@@ -1934,6 +1941,20 @@ func (c *Config) ValidateCustomTools() error {
 		}
 	}
 	return nil
+}
+
+// overridesOnly reports whether a tool has no description or command of its
+// own or in any action, so it only adjusts a tool declared elsewhere.
+func overridesOnly(t CustomToolConfig) bool {
+	if t.Description != "" || t.Command != "" {
+		return false
+	}
+	for _, a := range t.Actions {
+		if a.Description != "" || a.Command != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // validSchemaType reports whether a property's "type" is absent, a JSON

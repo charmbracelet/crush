@@ -873,7 +873,8 @@ a JSON Schema type. A tool name must match `^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$`,
 must not be a built-in tool's, and must not start with `mcp_`. A broken
 declaration fails the load, naming the tool. A later config can tweak a
 plugin's tool (`tool add jira_search --timeout 120`) or turn it off
-(`--disabled true`) without repeating it.
+(`--disabled true`) without repeating it. Such settings for a tool nothing
+declares, say after its plugin is removed, are ignored with a warning.
 
 #### `tool action`
 

@@ -140,6 +140,19 @@ tool action GitHub pr_list --skip-permission false`), 0o644))
 	require.False(t, store.Config().CustomTools["jira_search"].Disabled)
 }
 
+// TestLeftoverToolOverridesAreIgnored keeps Crush starting when a crushrc
+// still adjusts a tool whose plugin was removed or lives in another project.
+func TestLeftoverToolOverridesAreIgnored(t *testing.T) {
+	isolated := isolateConfig(t)
+	require.NoError(t, os.WriteFile(filepath.Join(isolated, ".config", "crush", "crushrc"), []byte(`tool add jira_search --disabled true
+tool add other --skip-permission false --timeout 5
+tool action GitHub pr_list --skip-permission false`), 0o644))
+
+	store, err := config.Load(t.Context(), t.TempDir(), t.TempDir(), false)
+	require.NoError(t, err)
+	require.Empty(t, store.Config().CustomTools)
+}
+
 func TestInvalidToolActionFailsLoad(t *testing.T) {
 	for name, script := range map[string]string{
 		"no command anywhere": `tool add x --description d

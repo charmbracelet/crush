@@ -314,22 +314,30 @@ func TestProjectPluginsResolveFromSubdirectory(t *testing.T) {
 	sub := filepath.Join(repo, "a", "b")
 	require.NoError(t, os.MkdirAll(sub, 0o755))
 
-	// Resolve symlinks (e.g. /var -> /private/var on macOS) so the path
-	// matches git rev-parse --show-toplevel.
-	repoReal, err := filepath.EvalSymlinks(repo)
-	require.NoError(t, err)
-
 	// Before .crush exists anywhere, ProjectPluginsDir still points at the repo root.
-	wantPlugins := filepath.Join(repoReal, ".crush", "plugins")
-	require.Equal(t, wantPlugins, config.ProjectPluginsDir(sub))
+	requireRepoPluginsDir(t, repo, config.ProjectPluginsDir(sub))
 
 	writePlugin(t, repo, "root.sh", `provider add rootprov --type openai-compat --base-url "https://root.example/v1" --api-key k --discover-models false
 model add rootprov/m1 --name M1`)
 
-	require.Equal(t, wantPlugins, config.ProjectPluginsDir(sub))
+	requireRepoPluginsDir(t, repo, config.ProjectPluginsDir(sub))
 
 	store, err := config.Load(t.Context(), sub, t.TempDir(), false)
 	require.NoError(t, err)
 	_, ok := store.Config().Providers.Get("rootprov")
 	require.True(t, ok, "project plugin at repo root should load from subdirectory")
+}
+
+// requireRepoPluginsDir checks that got is repo's .crush/plugins. The root
+// is compared as a directory, not a string, because macOS (/var vs
+// /private/var) and Windows (8.3 short names) spell one path several ways.
+func requireRepoPluginsDir(t *testing.T, repo, got string) {
+	t.Helper()
+	require.Equal(t, "plugins", filepath.Base(got))
+	require.Equal(t, ".crush", filepath.Base(filepath.Dir(got)))
+	want, err := os.Stat(repo)
+	require.NoError(t, err)
+	root, err := os.Stat(filepath.Dir(filepath.Dir(got)))
+	require.NoError(t, err)
+	require.True(t, os.SameFile(want, root), "%s is not under %s", got, repo)
 }

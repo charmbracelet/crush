@@ -96,6 +96,23 @@ func TestHandleGlyphFallsBack(t *testing.T) {
 		require.Equal(t, "◆", styles.HypercreditIcon())
 	})
 
+	t.Run("ghostty confirms but doesn't draw", func(t *testing.T) {
+		for name, caps := range map[string]func(*UI){
+			"by version":      func(m *UI) { m.caps.TerminalVersion = "ghostty 1.4.0" },
+			"by TERM_PROGRAM": func(m *UI) { m.caps.Env = []string{"TERM_PROGRAM=ghostty"} },
+			"by TERM":         func(m *UI) { m.caps.Env = []string{"TERM=xterm-ghostty"} },
+		} {
+			t.Run(name, func(t *testing.T) {
+				resetHypercreditGlyph(t)
+				m := &UI{}
+				caps(m)
+				glyphReply(t, m, "\x1b_25a1;s;fmt=glyf\x1b\\")
+				glyphReply(t, m, "\x1b_25a1;q;cp=100000;status=glossary\x1b\\")
+				require.Equal(t, "◆", styles.HypercreditIcon())
+			})
+		}
+	})
+
 	t.Run("query for another codepoint", func(t *testing.T) {
 		resetHypercreditGlyph(t)
 		m := &UI{}

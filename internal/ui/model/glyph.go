@@ -3,6 +3,7 @@ package model
 import (
 	"log/slog"
 	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -36,10 +37,21 @@ func (m *UI) handleGlyph(msg tea.GlyphMsg) tea.Cmd {
 		}
 	case 'q':
 		if msg.Codepoint == hexy.Codepoint && m.hexyRegistered {
-			styles.SetHypercreditGlyph(slices.Contains(msg.Coverage(), "glossary"))
+			styles.SetHypercreditGlyph(slices.Contains(msg.Coverage(), "glossary") && !m.isGhostty())
 		}
 	}
 	return nil
+}
+
+// isGhostty reports whether the terminal is Ghostty, which accepts
+// registrations and reports them in queries but doesn't draw them yet.
+//
+// ponytail: drop this once Ghostty ships the glyph protocol renderer
+// (ghostty-org/ghostty#12938), or gate it on that version.
+func (m *UI) isGhostty() bool {
+	return strings.Contains(strings.ToLower(m.caps.TerminalVersion), "ghostty") ||
+		m.caps.Env.Getenv("TERM_PROGRAM") == "ghostty" ||
+		m.caps.Env.Getenv("TERM") == "xterm-ghostty"
 }
 
 // ClearGlyphs returns the sequence that clears the glyphs registered with the

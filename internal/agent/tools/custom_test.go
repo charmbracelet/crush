@@ -1,7 +1,9 @@
 package tools
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -250,4 +252,24 @@ func TestCustomToolPermissionPromptExplainsTheCall(t *testing.T) {
 	require.Equal(t, "GitHub:pr_comment", perms.req.ToolName+":"+perms.req.Action)
 	require.Equal(t, "Comment on PR #4052\n\"First line second l…\"\n\nPost a comment on a pull request.", perms.req.Description)
 	require.Equal(t, "number: 4052\nbody:\n  First line\n  second line\nrepo: a/b\n\nRuns:\n  gh pr comment \"$number\" -F -", perms.req.Params)
+}
+
+func TestCustomToolCapsOutputWhileRunning(t *testing.T) {
+	original := runCustomShell
+	var held int
+	runCustomShell = func(_ context.Context, opts shell.RunOptions) error {
+		chunk := bytes.Repeat([]byte("y\n"), 32<<10)
+		for range 256 {
+			if _, err := opts.Stdout.Write(chunk); err != nil {
+				return err
+			}
+		}
+		held = len(opts.Stdout.(fmt.Stringer).String())
+		return nil
+	}
+	t.Cleanup(func() { runCustomShell = original })
+
+	resp := runCustom(t, newTestCustomTool(t, config.CustomToolConfig{Command: `yes`}), `{}`)
+	require.False(t, resp.IsError)
+	require.Less(t, held, 2<<20)
 }

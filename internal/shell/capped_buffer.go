@@ -173,3 +173,13 @@ func ringByte(older, newer []byte, i int) byte {
 	}
 	return newer[i-len(older)]
 }
+
+// CappedBuffer is the bounded stream buffer the shell keeps command output
+// in, for callers of [Run] that must not hold unbounded output either.
+type CappedBuffer = cappedBuffer
+
+// NewCappedBuffer returns a buffer that keeps the first and last part of a
+// stream, up to the same limit the shell applies to its own output.
+func NewCappedBuffer() *CappedBuffer {
+	return newCappedBuffer(maxKeptOutput)
+}

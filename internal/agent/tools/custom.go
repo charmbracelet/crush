@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -235,7 +234,7 @@ func (c *CustomTool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	var stdout, stderr bytes.Buffer
+	stdout, stderr := shell.NewCappedBuffer(), shell.NewCappedBuffer()
 	run := runCustomShell
 	script := prelude(c.Info().Parameters, input) + command
 	env := c.env(sessionID, params.Input)
@@ -249,8 +248,8 @@ func (c *CustomTool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.
 			Cwd:     c.workingDir,
 			Env:     env,
 			Stdin:   strings.NewReader(params.Input),
-			Stdout:  &stdout,
-			Stderr:  &stderr,
+			Stdout:  stdout,
+			Stderr:  stderr,
 		})
 	}()
 

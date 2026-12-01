@@ -1822,9 +1822,17 @@ func ValidatePromptNames(prompts PromptPaths) error {
 	return nil
 }
 
-// customToolName is what a tool name may look like on the wire: the strictest
-// provider (Anthropic) rejects a whole request over one bad name.
-var customToolName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+// customToolName is what a tool name may look like on the wire: Anthropic
+// caps the length and characters, Gemini wants a leading letter or
+// underscore, and either rejects a whole request over one bad name.
+var customToolName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$`)
+
+// customToolProperty is what a schema property name may look like on the
+// wire, per Anthropic's rule for input schema keys.
+var customToolProperty = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,64}$`)
+
+// schemaTypes are the JSON Schema type names.
+var schemaTypes = []string{"string", "number", "integer", "boolean", "object", "array", "null"}
 
 // customToolParam is what a parameter name may look like: it becomes a shell
 // variable in the command, so it has to be a lowercase identifier.
@@ -1859,6 +1867,17 @@ func (c *Config) ValidateCustomTools() error {
 			props, ok := t.Schema["properties"].(map[string]any)
 			if !ok {
 				return fmt.Errorf("tool %q: schema must have a properties object", name)
+			}
+			for p, v := range props {
+				def, ok := v.(map[string]any)
+				switch {
+				case !customToolProperty.MatchString(p):
+					return fmt.Errorf("tool %q: schema property %q must match %s", name, p, customToolProperty)
+				case !ok:
+					return fmt.Errorf("tool %q: schema property %q must be an object", name, p)
+				case !validSchemaType(def["type"]):
+					return fmt.Errorf("tool %q: schema property %q has an invalid type %v", name, p, def["type"])
+				}
 			}
 			for _, r := range t.Required {
 				if _, ok := props[r]; !ok {
@@ -1895,6 +1914,25 @@ func (c *Config) ValidateCustomTools() error {
 		}
 	}
 	return nil
+}
+
+// validSchemaType reports whether a property's "type" is absent, a JSON
+// Schema type name, or a non-empty list of them.
+func validSchemaType(v any) bool {
+	switch v := v.(type) {
+	case nil:
+		return true
+	case string:
+		return slices.Contains(schemaTypes, v)
+	case []any:
+		for _, t := range v {
+			if s, ok := t.(string); !ok || !slices.Contains(schemaTypes, s) {
+				return false
+			}
+		}
+		return len(v) > 0
+	}
+	return false
 }
 
 // validateToolTemplates parses the display templates so a typo fails the

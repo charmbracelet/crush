@@ -140,8 +140,8 @@ You can set these on the tool, or on an action to override the tool's.
 
 ## Rules and gotchas
 
-- Tool names can use letters, numbers, `_` and `-`, up to 64 characters.
-  They can't reuse a built-in tool's name or start with `mcp_`.
+- Tool names start with a letter or `_`, then use letters, numbers, `_` and
+  `-`, up to 64 characters. They can't reuse a built-in tool's name or start with `mcp_`.
 - Parameter names have to be valid lowercase shell variable names, like
   `issue_id`.
 - `--param` covers string parameters. If you need numbers, arrays, or nested

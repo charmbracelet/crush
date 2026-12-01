@@ -48,6 +48,13 @@ func TestCustomToolInfo(t *testing.T) {
 
 	info = newTestCustomTool(t, config.CustomToolConfig{
 		Description: "d",
+		Params:      map[string]string{"q": "query"},
+		Required:    []string{"q", "q"},
+	}).Info()
+	require.Equal(t, []string{"q"}, info.Required)
+
+	info = newTestCustomTool(t, config.CustomToolConfig{
+		Description: "d",
 		Schema:      map[string]any{"properties": map[string]any{"n": map[string]any{"type": "number"}}},
 	}).Info()
 	require.Contains(t, info.Parameters, "n")

@@ -867,10 +867,12 @@ When the agent calls the tool:
 - Only the coder agent gets custom tools; the read-only task and plan agents
   do not.
 
-Parameter names must be lowercase shell identifiers. A tool name must match
-`^[a-zA-Z0-9_-]{1,64}$`, must not be a built-in tool's, and must not start with
-`mcp_`. A broken declaration fails the load, naming the tool. A later config
-can tweak a plugin's tool (`tool add jira_search --timeout 120`) or turn it off
+Parameter names must be lowercase shell identifiers. Each `--schema` property
+must be an object named like `^[a-zA-Z0-9_.-]{1,64}$`, and its `type`, if set,
+a JSON Schema type. A tool name must match `^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$`,
+must not be a built-in tool's, and must not start with `mcp_`. A broken
+declaration fails the load, naming the tool. A later config can tweak a
+plugin's tool (`tool add jira_search --timeout 120`) or turn it off
 (`--disabled true`) without repeating it.
 
 #### `tool action`

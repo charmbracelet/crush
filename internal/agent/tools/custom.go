@@ -76,7 +76,9 @@ func (c *CustomTool) Info() fantasy.ToolInfo {
 	for name, desc := range c.cfg.Params {
 		parameters[name] = map[string]any{"type": "string", "description": desc}
 	}
-	required := slices.Clone(c.cfg.Required)
+	// Merged configs may each append the same name; JSON Schema forbids
+	// repeats.
+	required := slices.Compact(slices.Sorted(slices.Values(c.cfg.Required)))
 	if required == nil {
 		required = []string{}
 	}

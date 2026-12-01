@@ -73,6 +73,11 @@ func TestInvalidPluginToolFailsLoad(t *testing.T) {
 		"no description":    `tool add x --command c`,
 		"unknown require":   `tool add x --description d --command c --param a A --required b`,
 		"schema and params": `tool add x --description d --command c --param a A --schema '{"properties":{}}'`,
+		"leading digit":     `tool add 9tool --description d --command c`,
+		"bare property":     `tool add x --description d --command c --schema '{"properties":{"n":"string"}}'`,
+		"property name":     `tool add x --description d --command c --schema '{"properties":{"has space":{"type":"string"}}}'`,
+		"property type":     `tool add x --description d --command c --schema '{"properties":{"n":{"type":"strng"}}}'`,
+		"type list":         `tool add x --description d --command c --schema '{"properties":{"n":{"type":["string",1]}}}'`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			isolateConfig(t)
@@ -82,6 +87,14 @@ func TestInvalidPluginToolFailsLoad(t *testing.T) {
 			require.ErrorContains(t, err, "invalid tool configuration")
 		})
 	}
+}
+
+func TestValidPluginToolSchemaLoads(t *testing.T) {
+	isolateConfig(t)
+	workDir := t.TempDir()
+	writePlugin(t, workDir, "ok.sh", `tool add _x --description d --command c --required n --schema '{"properties":{"n":{"type":["string","null"]},"m":{"description":"any"}}}'`)
+	_, err := config.Load(t.Context(), workDir, t.TempDir(), false)
+	require.NoError(t, err)
 }
 
 // TestCrushrcCanReinstatePromptForPluginAction lets a user overrule a plugin

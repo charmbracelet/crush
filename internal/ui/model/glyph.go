@@ -44,14 +44,15 @@ func (m *UI) handleGlyph(msg tea.GlyphMsg) tea.Cmd {
 }
 
 // isGhostty reports whether the terminal is Ghostty, which accepts
-// registrations and reports them in queries but doesn't draw them yet.
+// registrations and reports them in queries but doesn't draw them yet. It
+// goes by the terminal's version reply, not the environment, which a
+// terminal started from a Ghostty shell inherits. The reply arrives before
+// the query's, since it was requested with the probe.
 //
 // ponytail: drop this once Ghostty ships the glyph protocol renderer
 // (ghostty-org/ghostty#12938), or gate it on that version.
 func (m *UI) isGhostty() bool {
-	return strings.Contains(strings.ToLower(m.caps.TerminalVersion), "ghostty") ||
-		m.caps.Env.Getenv("TERM_PROGRAM") == "ghostty" ||
-		m.caps.Env.Getenv("TERM") == "xterm-ghostty"
+	return strings.Contains(strings.ToLower(m.caps.TerminalVersion), "ghostty")
 }
 
 // ClearGlyphs returns the sequence that clears the glyphs registered with the

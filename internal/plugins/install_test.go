@@ -318,6 +318,25 @@ func TestInstallNamesPreservedReleaseWhenRollbackFails(t *testing.T) {
 	require.Equal(t, commitOne, mustLoad(t, preserved).Commit)
 }
 
+func TestInstallRefusesLocalEditsWithoutForce(t *testing.T) {
+	root := t.TempDir()
+	f := newFakeGitHub(t)
+	f.publish(testRepo, DefaultRef, commitOne, map[string]string{"one.sh": oneScript})
+	install(t, root, f, testRepo)
+
+	dir := Dir(root, mustSource(t, testRepo))
+	scriptPath := filepath.Join(dir, "one.sh")
+	require.NoError(t, os.WriteFile(scriptPath, []byte("# local edit\n"), scriptPerm))
+
+	f.publish(testRepo, DefaultRef, commitTwo, map[string]string{"one.sh": twoScript})
+	_, err := installErr(t, root, f, testRepo)
+	require.ErrorContains(t, err, "local changes")
+
+	got, err := os.ReadFile(scriptPath)
+	require.NoError(t, err)
+	require.Equal(t, "# local edit\n", string(got))
+}
+
 // Publishing replaces the whole directory, so one the installer does not own
 // is refused instead of deleted.
 func TestInstallRefusesUnmanagedDirectory(t *testing.T) {

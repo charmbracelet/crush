@@ -155,6 +155,34 @@ func TestUpdateCanRetargetTheRef(t *testing.T) {
 	require.Equal(t, "release/2", mustLoad(t, Dir(root, mustSource(t, testRepo))).Ref)
 }
 
+func TestUpdateForceRestoresLocalEditsAtSameCommit(t *testing.T) {
+	root := t.TempDir()
+	f := newFakeGitHub(t)
+	f.publish(testRepo, DefaultRef, commitOne, map[string]string{"one.sh": oneScript})
+	install(t, root, f, testRepo)
+
+	dir := Dir(root, mustSource(t, testRepo))
+	scriptPath := filepath.Join(dir, "one.sh")
+	require.NoError(t, os.WriteFile(scriptPath, []byte("echo tampered\n"), scriptPerm))
+
+	res, err := Update(context.Background(), UpdateOptions{
+		Root:   root,
+		Source: mustSource(t, testRepo),
+		Force:  true,
+		GitHub: f.client(),
+	})
+	require.NoError(t, err)
+	require.False(t, res.UpToDate)
+
+	got, err := os.ReadFile(scriptPath)
+	require.NoError(t, err)
+	require.Equal(t, oneScript, string(got))
+
+	diff, err := mustLoad(t, dir).Diff(dir)
+	require.NoError(t, err)
+	require.True(t, diff.Empty())
+}
+
 func TestUpdateReportsMissingInstall(t *testing.T) {
 	root := t.TempDir()
 	_, err := Update(context.Background(), UpdateOptions{Root: root, Source: mustSource(t, testRepo), GitHub: newFakeGitHub(t).client()})

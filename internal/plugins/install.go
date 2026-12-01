@@ -24,6 +24,7 @@ type Options struct {
 	// repository's default branch, and an existing install keeps the ref it
 	// was installed from.
 	Ref    string
+	Force  bool
 	GitHub GitHub
 }
 
@@ -67,12 +68,26 @@ func Install(ctx context.Context, opts Options) (Result, error) {
 		return Result{}, fmt.Errorf("%s already holds plugins from %s", dir, previous.Source)
 	}
 
+	var localDiff Diff
+	if previous.Commit != "" {
+		localDiff, err = previous.Diff(dir)
+		if err != nil {
+			return Result{}, err
+		}
+		if !localDiff.Empty() && !opts.Force {
+			return Result{}, fmt.Errorf(
+				"%s has local changes (%s); run crush plugin trust %s to accept them, or pass --force to overwrite",
+				opts.Source, strings.Join(localDiff.Names(), ", "), opts.Source,
+			)
+		}
+	}
+
 	ref := cmp.Or(opts.Ref, previous.Ref, DefaultRef)
 	commit, err := opts.GitHub.ResolveRef(ctx, opts.Source, ref)
 	if err != nil {
 		return Result{}, err
 	}
-	if previous.Commit != "" && previous.Commit == commit.SHA {
+	if previous.Commit != "" && previous.Commit == commit.SHA && localDiff.Empty() {
 		return Result{Dir: dir, Manifest: previous, Previous: previous.Commit, UpToDate: true}, nil
 	}
 

@@ -126,6 +126,7 @@ way, and what it does is what it does.`,
 
 func init() {
 	pluginInstallCmd.Flags().BoolVar(&pluginInstallProject, "project", false, "install into .crush/plugins instead of the user-wide directory")
+	pluginInstallCmd.Flags().BoolVar(&pluginForce, "force", false, "overwrite local changes instead of leaving an install alone")
 	for _, c := range []*cobra.Command{pluginUpdateCmd, pluginListCmd, pluginUninstallCmd, pluginTrustCmd} {
 		c.Flags().BoolVar(&pluginGlobalScope, "global", false, "act on the user-wide plugins directory only")
 		c.Flags().BoolVar(&pluginProjectScope, "project", false, "act on .crush/plugins only")
@@ -157,6 +158,7 @@ func runPluginInstall(cmd *cobra.Command, args []string) error {
 		Root:   root,
 		Source: src,
 		Ref:    ref,
+		Force:  pluginForce,
 		GitHub: newGitHubClient(),
 	})
 	if err != nil {

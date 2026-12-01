@@ -53,6 +53,7 @@ func Update(ctx context.Context, opts UpdateOptions) (Result, error) {
 		Root:   opts.Root,
 		Source: opts.Source,
 		Ref:    cmp.Or(opts.Ref, recorded.Ref, DefaultRef),
+		Force:  opts.Force,
 		GitHub: opts.GitHub,
 	})
 	if err != nil {

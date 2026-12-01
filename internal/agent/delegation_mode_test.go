@@ -17,9 +17,7 @@ func TestEffectiveToolNamesByRunMode(t *testing.T) {
 
 	agentCfg := config.Agent{
 		AllowedTools: []string{
-			AgentToolName,
-			AgentDispatchToolName,
-			AgentSendToolName,
+			SubagentToolName,
 			"question",
 			"read",
 		},
@@ -34,12 +32,12 @@ func TestEffectiveToolNamesByRunMode(t *testing.T) {
 		{
 			name:        "interactive delegates detached",
 			interactive: true,
-			want:        []string{AgentDispatchToolName, AgentSendToolName, "question", "read"},
+			want:        []string{SubagentToolName, "question", "read"},
 		},
 		{
 			name:        "headless delegates blocking",
 			interactive: false,
-			want:        []string{AgentToolName, "read"},
+			want:        []string{SubagentToolName, "read"},
 		},
 		{
 			name:        "subagents neither fan out nor ask",

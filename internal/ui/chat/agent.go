@@ -31,7 +31,7 @@ type AgentToolMessageItem struct {
 
 	nestedTools []ToolMessageItem
 
-	// dispatchLabel is set for agent_dispatch calls, which return as soon
+	// dispatchLabel is set for subagent calls that were handed off, which return as soon
 	// as the subagent starts. Such an item keeps spinning until the
 	// subagent's report arrives and clears it, since the tool result
 	// landing says only that the subagent launched, not that it is done.
@@ -72,11 +72,11 @@ func NewAgentToolMessageItem(
 	return t
 }
 
-// parseDispatchLabel reads the subagent's label out of an agent_dispatch
+// parseDispatchLabel reads the subagent's label out of a subagent
 // call. The tool call arrives with its input still streaming, so the label is
 // re-read on every update until it parses rather than once at construction.
 func (a *AgentToolMessageItem) parseDispatchLabel(toolCall message.ToolCall) {
-	if toolCall.Name != agent.AgentDispatchToolName || a.dispatchLabel != "" {
+	if toolCall.Name != agent.SubagentToolName || a.dispatchLabel != "" {
 		return
 	}
 	var params agent.AgentDispatchParams
@@ -294,7 +294,7 @@ func (r *AgentToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 	if r.agent.dispatchLabel != "" {
 		header = subagentHeader(sty, opts.Status, prettifyToolName(opts.ToolCall.Name), r.agent.dispatchLabel, dispatchRunModel(opts), cappedWidth, opts)
 	} else {
-		header = toolHeader(sty, opts.Status, "Agent", cappedWidth, opts)
+		header = toolHeader(sty, opts.Status, prettifyToolName(opts.ToolCall.Name), cappedWidth, opts)
 	}
 	if opts.Compact {
 		return header

@@ -1,15 +1,15 @@
-Launch a subagent that works in its own context window and reports back a single result.
+Launch a `subagent` that works in its own context window and reports back a single result.
 
 Use this to:
-- Fan out independent work. Emit several agent calls in one message and they run concurrently (up to 5 at a time). Reviewing several aspects of a change, searching several subsystems, or checking several hypotheses are all a good fit.
+- Fan out independent work. Emit several `subagent` calls in one message and they run concurrently. Reviewing several aspects of a change, searching several subsystems, or checking several hypotheses are all a good fit.
 - Keep your own context clean. A subagent can read a large amount of material and hand back only the conclusion, which extends how long this session runs before it needs compaction.
 
-Set `access` to choose how much the subagent can do:
-- `read` (the default) gives it glob, grep, ls, read, shell, and the LSP tools. It can inspect and run things but cannot change files. Use it for review, search, and investigation.
-- `write` adds the editing tools, so it can carry out a change end to end. Use it when the task is a self-contained piece of work you want done rather than described. Give it a scope it will not collide with, since parallel write subagents editing the same files will clobber each other.
+Parameters:
+- `agent` — `read` (the default) lets it inspect the codebase and run commands but not change files; `write` also allows edits. Use `read` for review and investigation, `write` for self-contained changes with a scope that will not collide with other subagents.
+- `description` — a short label for this subagent's scope. It names the background task when the call is handed off.
+- `prompt` — a standalone brief: what to examine or do, and what shape the answer should take. Subagents cannot see your conversation, each other, or anything you did not put in the prompt.
+- `background` — start the subagent detached instead of waiting for it. Its report arrives later and wakes you.
+- `sessionID` — continue an existing subagent session, when resuming work.
+- `model` — optional model override for this subagent.
 
-Either way the subagent cannot launch further subagents.
-
-Each call is independent: subagents cannot see your conversation, each other, or anything you did not put in the prompt. Write the prompt as a standalone brief. Say what to examine, what to do, and what shape the answer should take. State the scope explicitly, since two subagents given overlapping scopes will duplicate each other's work.
-
-You get one text response back per call and cannot reply to it or ask a follow-up. The call does not return until the subagent finishes. If the work needs a conversation, do it yourself.
+Subagents cannot launch further subagents. You get one text response back per call; if the work needs a conversation, do it yourself.

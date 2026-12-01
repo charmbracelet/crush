@@ -273,12 +273,10 @@ func NewToolMessageItem(
 		item = NewGlobToolMessageItem(sty, toolCall, result, canceled)
 	case tools.GrepToolName:
 		item = NewGrepToolMessageItem(sty, toolCall, result, canceled)
-	case agent.AgentToolName, agent.AgentDispatchToolName:
-		item = NewAgentToolMessageItem(sty, toolCall, result, canceled)
-	case agent.AgentSendToolName, agent.AgentStatusToolName, agent.AgentStopToolName:
-		item = NewAgentControlToolMessageItem(sty, toolCall, result, canceled)
 	case tools.QuestionToolName:
 		item = NewQuestionToolMessageItem(sty, toolCall, result, canceled)
+	case agent.SubagentToolName:
+		item = NewAgentToolMessageItem(sty, toolCall, result, canceled)
 	default:
 		if IsDockerMCPTool(toolCall.Name) {
 			item = NewDockerMCPToolMessageItem(sty, toolCall, result, canceled)
@@ -1414,36 +1412,10 @@ func (t *baseToolMessageItem) formatParametersForCopy() string {
 			}
 			return strings.Join(parts, "\n")
 		}
-	case agent.AgentToolName:
+	case agent.SubagentToolName:
 		var params agent.AgentParams
 		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
 			return fmt.Sprintf("**Task:**\n%s", params.Prompt)
-		}
-	case agent.AgentDispatchToolName:
-		var params agent.AgentDispatchParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			return fmt.Sprintf("**Task (%s):**\n%s", params.Label, params.Prompt)
-		}
-	case agent.AgentSendToolName:
-		var params agent.AgentSendParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			return fmt.Sprintf("**To %s:**\n%s", params.Label, params.Message)
-		}
-	case agent.AgentStatusToolName:
-		var params agent.AgentStatusParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			if params.Label == "" {
-				return "**Subagents:** all"
-			}
-			return fmt.Sprintf("**Subagent:** %s", params.Label)
-		}
-	case agent.AgentStopToolName:
-		var params agent.AgentStopParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			if params.Reason == "" {
-				return fmt.Sprintf("**Stop:** %s", params.Label)
-			}
-			return fmt.Sprintf("**Stop:** %s\n**Reason:** %s", params.Label, params.Reason)
 		}
 	}
 
@@ -1485,8 +1457,6 @@ func (t *baseToolMessageItem) formatResultForCopy() string {
 		return t.formatEditResultForCopy()
 	case tools.WriteToolName:
 		return t.formatWriteResultForCopy()
-	case agent.AgentToolName, agent.AgentDispatchToolName:
-		return t.formatAgentResultForCopy()
 	default:
 		return t.result.Content
 	}
@@ -1701,16 +1671,8 @@ func (t *baseToolMessageItem) formatAgentResultForCopy() string {
 // prettifyToolName returns a human-readable name for tool names.
 func prettifyToolName(name string) string {
 	switch name {
-	case agent.AgentToolName:
-		return "Agent"
-	case agent.AgentDispatchToolName:
+	case agent.SubagentToolName:
 		return "Create Subagent"
-	case agent.AgentSendToolName:
-		return "Message Subagent"
-	case agent.AgentStatusToolName:
-		return "Subagent Status"
-	case agent.AgentStopToolName:
-		return "Stop Subagent"
 	case tools.ShellToolName:
 		return "Shell"
 	case tools.EditToolName:

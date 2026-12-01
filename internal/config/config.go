@@ -508,7 +508,7 @@ type Options struct {
 	WorkingDir                string       `json:"working_dir,omitempty" jsonschema:"description=Directory tools operate in when a session is switched into a worktree"`
 	DisabledTools             []string     `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=shell,example=fetch"`
 	DisableProviderAutoUpdate bool         `json:"disable_provider_auto_update,omitempty" jsonschema:"description=Disable providers auto-update,default=false"`
-	DisableSubagents          bool         `json:"disable_subagents,omitempty" jsonschema:"description=Prevent agents from starting subagents. Removes the agent\\, agent_dispatch\\, agent_send\\, agent_status\\, agent_stop\\, and agentic_fetch tools,default=false"`
+	DisableSubagents          bool         `json:"disable_subagents,omitempty" jsonschema:"description=Prevent agents from starting subagents. Removes the subagent tool,default=false"`
 	DisableDefaultProviders   bool         `json:"disable_default_providers,omitempty" jsonschema:"description=Ignore all default/embedded providers. When enabled\\, providers must be fully specified in the config file with base_url\\, models\\, and api_key - no merging with defaults occurs,default=false"`
 	Attribution               *Attribution `json:"attribution,omitempty" jsonschema:"description=Attribution settings for generated content"`
 	DisableMetrics            bool         `json:"disable_metrics,omitempty" jsonschema:"description=Disable sending metrics,default=false"`
@@ -1133,11 +1133,7 @@ const maxRecentModelsPerType = 5
 
 func allToolNames() []string {
 	return []string{
-		"agent",
-		"agent_dispatch",
-		"agent_send",
-		"agent_status",
-		"agent_stop",
+		"subagent",
 		"shell",
 		"edit",
 		"glob",
@@ -1151,7 +1147,7 @@ func allToolNames() []string {
 }
 
 // subagentToolNames are the tools that start or manage subagents.
-var subagentToolNames = []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop"}
+var subagentToolNames = []string{"subagent"}
 
 // ValidToolAliasName reports whether name can be used as a tool name by the
 // model. Tool names are lowercase identifiers with underscores or dashes,
@@ -1251,11 +1247,6 @@ func resolvePlanTools(tools []string) []string {
 	// delegation styles are listed; the coordinator keeps whichever one
 	// suits the run mode.
 	planTools := []string{
-		"agent",
-		"agent_dispatch",
-		"agent_send",
-		"agent_status",
-		"agent_stop",
 		"glob",
 		"grep",
 		"question",

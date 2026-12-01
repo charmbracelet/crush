@@ -1123,10 +1123,8 @@ func (c *coordinator) effectiveToolNames(agentCfg config.Agent, isSubAgent bool)
 		switch name {
 		case tools.QuestionToolName:
 			return isSubAgent || !c.interactive
-		case AgentToolName:
-			return isSubAgent || c.interactive
-		case AgentDispatchToolName, AgentSendToolName, AgentStatusToolName, AgentStopToolName:
-			return isSubAgent || !c.interactive
+		case SubagentToolName:
+			return isSubAgent
 		}
 		return false
 	})
@@ -1138,30 +1136,13 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	allowed := c.effectiveToolNames(agent, isSubAgent)
 
 	var allTools []fantasy.AgentTool
-	if slices.Contains(allowed, AgentToolName) {
-		agentTool, err := c.agentTool(ctx, agent.ID)
+	if slices.Contains(allowed, SubagentToolName) {
+		subagentTool, err := c.agentTool(ctx, agent.ID)
 		if err != nil {
 			return nil, err
 		}
-		allTools = append(allTools, agentTool)
+		allTools = append(allTools, subagentTool)
 	}
-	if slices.Contains(allowed, AgentDispatchToolName) {
-		dispatchTool, err := c.agentDispatchTool(ctx, agent.ID, parentModel)
-		if err != nil {
-			return nil, err
-		}
-		allTools = append(allTools, dispatchTool)
-	}
-	if slices.Contains(allowed, AgentSendToolName) {
-		allTools = append(allTools, c.agentSendTool(parentModel))
-	}
-	if slices.Contains(allowed, AgentStatusToolName) {
-		allTools = append(allTools, c.agentStatusTool())
-	}
-	if slices.Contains(allowed, AgentStopToolName) {
-		allTools = append(allTools, c.agentStopTool())
-	}
-
 	// Get the model name for the agent
 	modelID := ""
 	if modelCfg, ok := c.cfg.Config().Models[agent.Model]; ok {
@@ -1229,7 +1210,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	})
 
 	// Wrap tools with hook interception for the top-level agent only.
-	// Subagents (the `agent` task tool, etc.) run
+	// Subagents run
 	// without hook interception to avoid firing the user's hook N times
 	// per delegated turn. The top-level invocation of the subagent tool
 	// itself is still wrapped from the coder's side.
@@ -1965,6 +1946,9 @@ type subAgentParams struct {
 	// subagents roll their cost up themselves after every run, including
 	// runs that fail or are stopped part-way.
 	SkipCostRollup bool
+	// Background requests that the subagent be detached immediately
+	// rather than after the normal auto-background threshold.
+	Background bool
 }
 
 // callTopK returns topK for use on fantasy.Call.TopK, suppressing it for

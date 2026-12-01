@@ -54,11 +54,11 @@ func TestRunNonInteractiveApprovesSubAgentTools(t *testing.T) {
 		finishReason := "stop"
 		switch {
 		case req.answersToolCall():
-			if !req.offers(agent.AgentToolName) && bytes.Contains(body, []byte("marker.txt")) {
+			if !req.offers(agent.SubagentToolName) && bytes.Contains(body, []byte("marker.txt")) {
 				listed.Store(true)
 			}
-		case req.offers(agent.AgentToolName):
-			reply, finishReason = toolCallReply(agent.AgentToolName, agentArgs), "tool_calls"
+		case req.offers(agent.SubagentToolName):
+			reply, finishReason = toolCallReply(agent.SubagentToolName, agentArgs), "tool_calls"
 		case req.offers(tools.GlobToolName):
 			reply, finishReason = toolCallReply(tools.GlobToolName, globArgs), "tool_calls"
 		}

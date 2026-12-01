@@ -32,7 +32,7 @@ func TestToolProgressScopesToSessionAndDirectItem(t *testing.T) {
 
 	agentItem := chat.NewToolMessageItem(sty, "m1", message.ToolCall{
 		ID:       "agent-1",
-		Name:     agent.AgentToolName,
+		Name:     agent.SubagentToolName,
 		Input:    `{"prompt":"do work"}`,
 		Finished: true,
 	}, nil, false, "/tmp")

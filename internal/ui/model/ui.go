@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -2220,14 +2219,6 @@ func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 			}
 			if toolMsgItem, ok := toolItem.(chat.ToolMessageItem); ok {
 				toolMsgItem.SetResult(&tr)
-				// Reopening a finished subagent puts it back to work, so
-				// its dispatch item has to start spinning again.
-				if tr.Name == agent.AgentSendToolName && tr.Metadata != "" {
-					var meta agent.AgentSendResponseMetadata
-					if json.Unmarshal([]byte(tr.Metadata), &meta) == nil && meta.Reopened {
-						m.markDispatchRunning(meta.Label)
-					}
-				}
 				if m.chat.Follow() {
 					m.chat.ScrollToBottom()
 				}
@@ -7169,7 +7160,7 @@ func (m *UI) markDispatchRunning(label string) {
 	m.animClock.frozen = false
 }
 
-// markDispatchReported stops the spinner on the agent_dispatch item that
+// markDispatchReported stops the spinner on the subagent item that
 // launched the subagent with this label.
 func (m *UI) markDispatchReported(label string) {
 	if label == "" {

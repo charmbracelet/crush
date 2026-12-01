@@ -17,7 +17,7 @@ import (
 
 func TestBackgroundLabel(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, "agent-123456", backgroundLabel(AgentToolName, "toolcall123456"))
+	assert.Equal(t, "agent-123456", backgroundLabel(SubagentToolName, "toolcall123456"))
 }
 
 // A non-interactive coordinator keeps blocking, so the agent's output comes
@@ -37,7 +37,7 @@ func TestRunSubAgentMaybeBackground_Headless(t *testing.T) {
 		return agentResultWithText("blocking answer"), nil
 	})
 
-	resp, err := coord.runSubAgentMaybeBackground(t.Context(), AgentToolName, accessRead, subAgentParams{
+	resp, err := coord.runSubAgentMaybeBackground(t.Context(), SubagentToolName, accessRead, subAgentParams{
 		Agent:          agent,
 		SessionID:      parent.ID,
 		AgentMessageID: "msg-1",
@@ -67,7 +67,7 @@ func TestRunSubAgentMaybeBackground_Foreground(t *testing.T) {
 		return agentResultWithText("fast answer"), nil
 	})
 
-	resp, err := coord.runSubAgentMaybeBackground(t.Context(), AgentToolName, accessRead, subAgentParams{
+	resp, err := coord.runSubAgentMaybeBackground(t.Context(), SubagentToolName, accessRead, subAgentParams{
 		Agent:          agent,
 		SessionID:      parent.ID,
 		AgentMessageID: "msg-1",
@@ -102,7 +102,7 @@ func TestRunSubAgentMaybeBackground_Background(t *testing.T) {
 		return nil, ctx.Err()
 	})
 
-	resp, err := coord.runSubAgentMaybeBackground(t.Context(), AgentToolName, accessRead, subAgentParams{
+	resp, err := coord.runSubAgentMaybeBackground(t.Context(), SubagentToolName, accessRead, subAgentParams{
 		Agent:          agent,
 		SessionID:      parent.ID,
 		AgentMessageID: "msg-1",

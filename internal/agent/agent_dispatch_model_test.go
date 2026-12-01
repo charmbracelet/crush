@@ -14,7 +14,6 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
 
-	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/message"
@@ -290,7 +289,7 @@ func dispatchOverrideCall(t *testing.T, id, label, access, model, provider strin
 		Provider: provider,
 	})
 	require.NoError(t, err)
-	return message.ToolCall{ID: id, Name: AgentDispatchToolName, Input: string(input), Finished: true}
+	return message.ToolCall{ID: id, Name: SubagentToolName, Input: string(input), Finished: true}
 }
 
 func TestDispatchHistoryRecordsModelOverride(t *testing.T) {
@@ -311,8 +310,8 @@ func TestDispatchHistoryRecordsModelOverride(t *testing.T) {
 			dispatchCall(t, "c2", "b", ""),
 		}},
 		{ID: "t1", Role: message.Tool, Parts: []message.ContentPart{
-			message.ToolResult{ToolCallID: "c1", Name: AgentDispatchToolName, Content: "started", Metadata: string(startedMeta)},
-			message.ToolResult{ToolCallID: "c2", Name: AgentDispatchToolName, Content: "started"},
+			message.ToolResult{ToolCallID: "c1", Name: SubagentToolName, Content: "started", Metadata: string(startedMeta)},
+			message.ToolResult{ToolCallID: "c2", Name: SubagentToolName, Content: "started"},
 		}},
 	}
 
@@ -324,85 +323,6 @@ func TestDispatchHistoryRecordsModelOverride(t *testing.T) {
 	require.Empty(t, b.Model)
 	require.Empty(t, b.Provider)
 	require.Empty(t, b.Reasoning)
-}
-
-func TestDispatchToolRunsOverrideModel(t *testing.T) {
-	t.Parallel()
-	c, env := newOverrideTestCoordinator(t)
-	ctx := t.Context()
-
-	// A parent model gives a model-only override a provider to inherit.
-	agents, err := c.taskAgents(ctx, false)
-	require.NoError(t, err)
-
-	tool, err := c.agentDispatchTool(ctx, config.AgentCoder, agents[accessRead].Model)
-	require.NoError(t, err)
-
-	parent, err := env.sessions.Create(ctx, "parent")
-	require.NoError(t, err)
-
-	newCall := func(id, input string) (context.Context, fantasy.ToolCall) {
-		assistant, err := env.messages.Create(ctx, parent.ID, message.CreateMessageParams{
-			Role:  message.Assistant,
-			Parts: []message.ContentPart{message.TextContent{Text: "dispatching"}},
-		})
-		require.NoError(t, err)
-		callCtx := context.WithValue(ctx, tools.SessionIDContextKey, parent.ID)
-		callCtx = context.WithValue(callCtx, tools.MessageIDContextKey, assistant.ID)
-		return callCtx, fantasy.ToolCall{ID: id, Name: AgentDispatchToolName, Input: input}
-	}
-
-	// A refused override leaves the label free for a retry.
-	callCtx, call := newCall("c1", `{"prompt":"do","label":"ov","provider":"other"}`)
-	resp, err := tool.Run(callCtx, call)
-	require.NoError(t, err)
-	require.True(t, resp.IsError)
-	require.Contains(t, resp.Content, "provider is given without model")
-
-	callCtx, call = newCall("c2", `{"prompt":"do","label":"ov","model":"gone-model"}`)
-	resp, err = tool.Run(callCtx, call)
-	require.NoError(t, err)
-	require.True(t, resp.IsError)
-	require.Contains(t, resp.Content, `model "gone-model" is not available from provider "mock"`)
-
-	callCtx, call = newCall("c3", `{"prompt":"do","label":"ov","model":"mock-model"}`)
-	resp, err = tool.Run(callCtx, call)
-	require.NoError(t, err)
-	require.False(t, resp.IsError, resp.Content)
-
-	// The result records the resolved override, so a restart rehydrates on
-	// the provider the dispatch actually used.
-	var meta AgentDispatchResponseMetadata
-	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
-	ovName := meta.Label
-	require.True(t, strings.HasSuffix(ovName, "-ov"), "a dispatch is given a first name: %s", ovName)
-	require.Equal(t, "mock-model", meta.Model)
-	require.Equal(t, "mock", meta.Provider, "a model-only dispatch records the inherited provider")
-	require.Empty(t, meta.Reasoning)
-
-	callCtx, call = newCall("c4", `{"prompt":"do","label":"thunk","reasoning":"high"}`)
-	resp, err = tool.Run(callCtx, call)
-	require.NoError(t, err)
-	require.False(t, resp.IsError, resp.Content)
-	meta = AgentDispatchResponseMetadata{}
-	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
-	thunkName := meta.Label
-	require.NotEqual(t, strings.Split(ovName, "-")[0], strings.Split(thunkName, "-")[0], "two dispatches in a row get different names")
-	require.Empty(t, meta.Model, "reasoning alone records no model, so a resume rides the default")
-	require.Equal(t, "high", meta.Reasoning, "only the settings the call asked for are recorded")
-	entry, ok := c.dispatched.Get(dispatchKey(parent.ID, thunkName))
-	require.True(t, ok)
-	require.Equal(t, "high", entry.agent.Model().ModelCfg.ReasoningEffort)
-	entry.stop("test done")
-	require.True(t, entry.awaitSettled(10*time.Second))
-
-	entry, ok = c.dispatched.Get(dispatchKey(parent.ID, ovName))
-	require.True(t, ok)
-	require.Equal(t, "mock-model", entry.agent.Model().ModelCfg.Model)
-	require.Equal(t, "mock", entry.agent.Model().ModelCfg.Provider)
-
-	entry.stop("test done")
-	require.True(t, entry.awaitSettled(10*time.Second))
 }
 
 func TestRehydrateDispatchRestoresModelOverride(t *testing.T) {
@@ -434,8 +354,8 @@ func TestRehydrateDispatchRestoresModelOverride(t *testing.T) {
 	_, err = env.messages.Create(ctx, parent.ID, message.CreateMessageParams{
 		Role: message.Tool,
 		Parts: []message.ContentPart{
-			message.ToolResult{ToolCallID: "c1", Name: AgentDispatchToolName, Content: "started"},
-			message.ToolResult{ToolCallID: "c3", Name: AgentDispatchToolName, Content: "started", Metadata: string(monoMeta)},
+			message.ToolResult{ToolCallID: "c1", Name: SubagentToolName, Content: "started"},
+			message.ToolResult{ToolCallID: "c3", Name: SubagentToolName, Content: "started", Metadata: string(monoMeta)},
 		},
 	})
 	require.NoError(t, err)
@@ -456,7 +376,7 @@ func TestRehydrateDispatchRestoresModelOverride(t *testing.T) {
 		Parts: []message.ContentPart{
 			dispatchOverrideCall(t, "c4", "crash", "", "mock-model", ""),
 			dispatchOverrideCall(t, "c5", "orphan", "", "other-model", ""),
-			message.ToolCall{ID: "c6", Name: AgentDispatchToolName, Input: string(thunkInput), Finished: true},
+			message.ToolCall{ID: "c6", Name: SubagentToolName, Input: string(thunkInput), Finished: true},
 		},
 	})
 	require.NoError(t, err)
@@ -481,7 +401,7 @@ func TestRehydrateDispatchRestoresModelOverride(t *testing.T) {
 	_, err = env.messages.Create(ctx, parent.ID, message.CreateMessageParams{
 		Role: message.Tool,
 		Parts: []message.ContentPart{
-			message.ToolResult{ToolCallID: "c6", Name: AgentDispatchToolName, Content: "started", Metadata: string(thunkMeta)},
+			message.ToolResult{ToolCallID: "c6", Name: SubagentToolName, Content: "started", Metadata: string(thunkMeta)},
 		},
 	})
 	require.NoError(t, err)
@@ -640,95 +560,55 @@ func TestModelIDListCapsLongCatalogs(t *testing.T) {
 	require.True(t, strings.HasSuffix(list, ", and 3 more"), list)
 }
 
-// A refused subagent can be moved to another model by agent_send, keeping
-// its session, and a restart resumes it there.
-func TestAgentSendMovesSubagentToAnotherModel(t *testing.T) {
+// A finished subagent can be moved to another model while keeping its
+// session, so a restart resumes it there.
+func TestSendOnNewModelMovesSubagent(t *testing.T) {
 	t.Parallel()
 	c, env := newOverrideTestCoordinator(t)
 	ctx := t.Context()
 	agents, err := c.taskAgents(ctx, false)
 	require.NoError(t, err)
-	dispatch, err := c.agentDispatchTool(ctx, config.AgentCoder, agents[accessRead].Model)
-	require.NoError(t, err)
-	send := c.agentSendTool(agents[accessRead].Model)
+	parentModel := agents[accessRead].Model()
+	initial, _, _, refusal := c.overrideDispatchAgent(ctx, accessRead, AgentDispatchParams{Model: "mock-model"}, parentModel)
+	require.Empty(t, refusal)
 
 	parent, err := env.sessions.Create(ctx, "parent")
 	require.NoError(t, err)
-	assistant, err := env.messages.Create(ctx, parent.ID, message.CreateMessageParams{
-		Role:  message.Assistant,
-		Parts: []message.ContentPart{message.TextContent{Text: "dispatching"}},
-	})
-	require.NoError(t, err)
-	callCtx := context.WithValue(ctx, tools.SessionIDContextKey, parent.ID)
-	callCtx = context.WithValue(callCtx, tools.MessageIDContextKey, assistant.ID)
+	entry := newDispatchedAgent("ir", accessRead, "child-ir", parent.ID, initial)
 
-	resp, err := dispatch.Run(callCtx, fantasy.ToolCall{ID: "d1", Name: AgentDispatchToolName, Input: `{"prompt":"do","label":"ir","model":"mock-model"}`})
-	require.NoError(t, err)
-	require.False(t, resp.IsError, resp.Content)
-	var dmeta AgentDispatchResponseMetadata
-	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &dmeta))
-	entry, ok := c.dispatched.Get(dispatchKey(parent.ID, dmeta.Label))
+	// A running subagent cannot be moved.
+	runCtx, gen, ok := entry.claim()
 	require.True(t, ok)
-	sessionID := entry.SessionID
-
-	input := func(extra string) string {
-		return `{"label":"` + dmeta.Label + `","message":"carry on"` + extra + `}`
-	}
-	sendCall := func(extra string) fantasy.ToolResponse {
-		resp, err := send.Run(callCtx, fantasy.ToolCall{ID: "s", Name: AgentSendToolName, Input: input(extra)})
-		require.NoError(t, err)
-		return resp
-	}
-
-	// Not switched while it is running.
-	require.True(t, entry.running())
-	resp = sendCall(`,"model":"other-model","provider":"other"`)
+	c.runDispatched(runCtx, entry, gen, func(ctx context.Context) (fantasy.ToolResponse, error) {
+		<-ctx.Done()
+		return fantasy.NewTextErrorResponse("canceled"), nil
+	})
+	params := AgentSendParams{Message: "carry on", Model: "other-model", Provider: "other"}
+	resp := c.sendOnNewModel(ctx, entry, params, parentModel)
 	require.True(t, resp.IsError)
-	require.Contains(t, resp.Content, "agent_stop")
+	require.Contains(t, resp.Content, "wait for it to finish")
 
 	entry.stop("refused")
 	require.True(t, entry.awaitSettled(10*time.Second))
 
 	// A model that cannot be served is refused and changes nothing.
-	resp = sendCall(`,"model":"gone-model"`)
+	resp = c.sendOnNewModel(ctx, entry, AgentSendParams{Message: "carry on", Model: "gone-model"}, parentModel)
 	require.True(t, resp.IsError)
 	require.Equal(t, "mock-model", entry.runner().Model().ModelCfg.Model)
 
-	resp = sendCall(`,"model":"other-model","provider":"other"`)
+	resp = c.sendOnNewModel(ctx, entry, params, parentModel)
 	require.False(t, resp.IsError, resp.Content)
-	var smeta AgentSendResponseMetadata
-	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &smeta))
-	require.True(t, smeta.Reopened)
-	require.Equal(t, "other-model", smeta.Model)
-	require.Equal(t, "other", smeta.Provider)
+	var meta AgentSendResponseMetadata
+	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+	require.True(t, meta.Reopened)
+	require.Equal(t, "other-model", meta.Model)
+	require.Equal(t, "other", meta.Provider)
 
-	entry, ok = c.dispatched.Get(dispatchKey(parent.ID, dmeta.Label))
+	entry, ok = c.dispatched.Get(dispatchKey(parent.ID, "ir"))
 	require.True(t, ok)
-	require.Equal(t, sessionID, entry.SessionID, "the subagent keeps its session")
+	require.Equal(t, "child-ir", entry.SessionID, "the subagent keeps its session")
 	require.Equal(t, "other-model", entry.runner().Model().ModelCfg.Model)
 	require.Equal(t, "other", entry.runner().Model().ModelCfg.Provider)
 	entry.stop("test done")
 	require.True(t, entry.awaitSettled(10*time.Second))
-
-	// The transcript records the switch, so a restart resumes on it.
-	records := dispatchHistory([]message.Message{
-		{ID: assistant.ID, Role: message.Assistant, Parts: []message.ContentPart{
-			message.ToolCall{ID: "d1", Name: AgentDispatchToolName, Input: `{"prompt":"do","label":"ir","model":"mock-model"}`, Finished: true},
-		}},
-		{Role: message.Tool, Parts: []message.ContentPart{
-			message.ToolResult{ToolCallID: "d1", Name: AgentDispatchToolName, Metadata: mustJSON(t, dmeta)},
-			message.ToolResult{ToolCallID: "s", Name: AgentSendToolName, Metadata: mustJSON(t, smeta)},
-		}},
-	})
-	record := records.byLabel[dmeta.Label]
-	require.NotNil(t, record)
-	require.Equal(t, "other-model", record.Model)
-	require.Equal(t, "other", record.Provider)
-}
-
-func mustJSON(t *testing.T, v any) string {
-	t.Helper()
-	b, err := json.Marshal(v)
-	require.NoError(t, err)
-	return string(b)
 }

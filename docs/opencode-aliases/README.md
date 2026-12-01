@@ -47,17 +47,17 @@ name is used. See the migration plan for the one-release compatibility seeding.
 
 Aliases remain useful for the cases below.
 
-## Crush-only tools
+## Removed tools
 
-These have no counterpart in the OpenCode-style list: `crush_info`,
-`crush_logs`, `job_output`, `job_kill`, `download`, `ls`, `sourcegraph`,
-`todos`, `multiedit`, the LSP tools (`lsp_diagnostics`, `lsp_references`,
-`lsp_restart`, `lsp_symbols`, `lsp_definition`, `lsp_call_hierarchy`,
-`lsp_rename`, `lsp_replace_symbol`), the MCP resource tools
-(`list_mcp_resources`, `read_mcp_resource`), and the delegation tools
-(`agent_send`, `agent_status`, `agent_stop`). MCP server tools are exposed
-as `mcp_<server>_<tool>` and can be aliased like any other tool; their
-parameters come from the MCP server's own schema.
+The following Crush tools were removed in the OpenCode alignment:
+`crush_info`, `crush_logs`, `job_output`, `job_kill`, `download`, `ls`,
+`sourcegraph`, `todos`, `multiedit`, the `lsp_*` tools, `fetch`,
+`agentic_fetch` and its inner web tools. The delegation tools are now the
+single `subagent` tool. Aliases targeting any of these names are dropped
+with a warning.
+
+MCP server tools are exposed as `mcp_<server>_<tool>` and can be aliased like
+any other tool; their parameters come from the MCP server's own schema.
 
 ## Limitations
 

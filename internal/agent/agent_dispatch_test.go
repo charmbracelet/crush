@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"charm.land/fantasy"
-	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
@@ -20,7 +19,7 @@ func dispatchCall(t *testing.T, id, label, access string) message.ToolCall {
 	t.Helper()
 	input, err := json.Marshal(AgentDispatchParams{Prompt: "do " + label, Label: label, Access: access})
 	require.NoError(t, err)
-	return message.ToolCall{ID: id, Name: AgentDispatchToolName, Input: string(input), Finished: true}
+	return message.ToolCall{ID: id, Name: SubagentToolName, Input: string(input), Finished: true}
 }
 
 func TestDispatchHistory(t *testing.T) {
@@ -35,8 +34,8 @@ func TestDispatchHistory(t *testing.T) {
 			dispatchCall(t, "c2", "b", "write"),
 		}},
 		{ID: "t1", Role: message.Tool, Parts: []message.ContentPart{
-			message.ToolResult{ToolCallID: "c1", Name: AgentDispatchToolName, Content: "started"},
-			message.ToolResult{ToolCallID: "c2", Name: AgentDispatchToolName, Content: "started"},
+			message.ToolResult{ToolCallID: "c1", Name: SubagentToolName, Content: "started"},
+			message.ToolResult{ToolCallID: "c2", Name: SubagentToolName, Content: "started"},
 		}},
 		{ID: "u1", Role: message.User, Parts: []message.ContentPart{
 			message.SubAgentReport{Label: "a", Output: "done"},
@@ -46,7 +45,7 @@ func TestDispatchHistory(t *testing.T) {
 			dispatchCall(t, "c3", "b", ""),
 		}},
 		{ID: "t2", Role: message.Tool, Parts: []message.ContentPart{
-			message.ToolResult{ToolCallID: "c3", Name: AgentDispatchToolName, Content: "already running", IsError: true},
+			message.ToolResult{ToolCallID: "c3", Name: SubagentToolName, Content: "already running", IsError: true},
 		}},
 		// A follow-up reopens a finished subagent.
 		{ID: "t3", Role: message.Tool, Parts: []message.ContentPart{
@@ -200,8 +199,8 @@ func TestReconcileDispatchesReportsInterruptedOnce(t *testing.T) {
 	_, err = env.messages.Create(ctx, parent.ID, message.CreateMessageParams{
 		Role: message.Tool,
 		Parts: []message.ContentPart{
-			message.ToolResult{ToolCallID: "c1", Name: AgentDispatchToolName, Content: "started"},
-			message.ToolResult{ToolCallID: "c2", Name: AgentDispatchToolName, Content: "started"},
+			message.ToolResult{ToolCallID: "c1", Name: SubagentToolName, Content: "started"},
+			message.ToolResult{ToolCallID: "c2", Name: SubagentToolName, Content: "started"},
 		},
 	})
 	require.NoError(t, err)
@@ -227,7 +226,7 @@ func TestReconcileDispatchesReportsInterruptedOnce(t *testing.T) {
 	require.False(t, dispatchHistory(msgs).byLabel["cut-off"].Open)
 }
 
-func TestAgentStatusToolReportsLiveAndInterruptedSubAgents(t *testing.T) {
+func TestDescribeDispatchReportsLiveAndInterruptedSubAgents(t *testing.T) {
 	t.Parallel()
 	c, env := newDispatchTestCoordinator(t)
 	ctx := t.Context()
@@ -237,8 +236,8 @@ func TestAgentStatusToolReportsLiveAndInterruptedSubAgents(t *testing.T) {
 	assistant, err := env.messages.Create(ctx, parent.ID, message.CreateMessageParams{
 		Role: message.Assistant,
 		Parts: []message.ContentPart{
-			dispatchCall(t, "c1", "live", ""),
-			dispatchCall(t, "c2", "dead", "write"),
+			message.ToolCall{ID: "c1", Name: AgentDispatchToolName, Input: `{"prompt":"do live","label":"live","access":"read"}`, Finished: true},
+			message.ToolCall{ID: "c2", Name: AgentDispatchToolName, Input: `{"prompt":"do dead","label":"dead","access":"write"}`, Finished: true},
 		},
 	})
 	require.NoError(t, err)
@@ -267,26 +266,24 @@ func TestAgentStatusToolReportsLiveAndInterruptedSubAgents(t *testing.T) {
 	require.True(t, ok)
 	c.dispatched.Set(dispatchKey(parent.ID, "live"), entry)
 
-	tool := c.agentStatusTool()
-	toolCtx := context.WithValue(ctx, tools.SessionIDContextKey, parent.ID)
-
-	resp, err := tool.Run(toolCtx, fantasy.ToolCall{ID: "s1", Name: AgentStatusToolName, Input: `{}`})
+	msgs, err := env.messages.List(ctx, parent.ID)
 	require.NoError(t, err)
-	require.False(t, resp.IsError, resp.Content)
-	require.Contains(t, resp.Content, "- live: running")
-	require.Contains(t, resp.Content, `grep {"pattern":"foo"} [running]`)
-	require.Contains(t, resp.Content, "- dead: interrupted")
-	require.Contains(t, resp.Content, "write access")
+	records := dispatchHistory(msgs)
 
-	resp, err = tool.Run(toolCtx, fantasy.ToolCall{ID: "s2", Name: AgentStatusToolName, Input: `{"label":"live"}`})
-	require.NoError(t, err)
-	require.Contains(t, resp.Content, "Task:\ndo live")
-	require.Contains(t, resp.Content, "Latest output:\nlooking around")
-	require.Contains(t, resp.Content, "\n- bash [error]\n")
+	live, sum := c.describeDispatch(ctx, parent.ID, records.byLabel["live"], false)
+	require.Equal(t, SubagentRunning, sum.State)
+	require.Contains(t, live, "- live: running")
+	require.Contains(t, live, `grep {"pattern":"foo"} [running]`)
 
-	resp, err = tool.Run(toolCtx, fantasy.ToolCall{ID: "s3", Name: AgentStatusToolName, Input: `{"label":"nope"}`})
-	require.NoError(t, err)
-	require.True(t, resp.IsError)
+	dead, sum := c.describeDispatch(ctx, parent.ID, records.byLabel["dead"], false)
+	require.Equal(t, SubagentInterrupted, sum.State)
+	require.Contains(t, dead, "- dead: interrupted")
+	require.Contains(t, dead, "write access")
+
+	detail, _ := c.describeDispatch(ctx, parent.ID, records.byLabel["live"], true)
+	require.Contains(t, detail, "Task:\ndo live")
+	require.Contains(t, detail, "Latest output:\nlooking around")
+	require.Contains(t, detail, "\n- bash [error]\n")
 }
 
 // Finished subagents past the cap are forgotten, newest kept; running ones

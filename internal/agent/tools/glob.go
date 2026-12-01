@@ -79,7 +79,7 @@ func NewGlobTool(permissions permission.Service, workingDir string, cfg config.T
 					return fantasy.ToolResponse{}, err
 				}
 				if !granted {
-					return NewPermissionDeniedResponse(), nil
+					return PermissionDeniedResponse(permissions, call.ID), nil
 				}
 			}
 

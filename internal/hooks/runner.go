@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,10 @@ type Runner struct {
 	// falls back to the shell default.
 	coreutils func() shell.CoreutilsMode
 
+	// transcript returns the reasoning-blind conversation excerpt that
+	// hooks opt into with include_transcript. nil leaves the field empty.
+	transcript TranscriptProvider
+
 	matchersMu sync.Mutex
 	matchers   map[string]*regexp.Regexp // nil value: pattern did not compile
 }
@@ -62,6 +67,19 @@ type RunnerOption func(*Runner)
 func WithCoreutils(src func() shell.CoreutilsMode) RunnerOption {
 	return func(r *Runner) {
 		r.coreutils = src
+	}
+}
+
+// TranscriptProvider returns a reasoning-blind excerpt of the recent
+// session conversation (user messages and tool calls only; assistant
+// prose, tool outputs and reasoning are stripped) for the given session.
+type TranscriptProvider func(ctx context.Context, sessionID string) string
+
+// WithTranscriptProvider returns a RunnerOption that supplies the
+// conversation excerpt for hooks configured with include_transcript.
+func WithTranscriptProvider(p TranscriptProvider) RunnerOption {
+	return func(r *Runner) {
+		r.transcript = p
 	}
 }
 
@@ -101,11 +119,27 @@ func (r *Runner) Run(ctx context.Context, ev Event) AggregateResult {
 	envVars := BuildEnv(ev, r.cwd, r.projectDir)
 	payload := BuildPayload(ev, r.cwd)
 
+	// The conversation excerpt is per-hook: one hook asking for it must not
+	// hand it to the others, and the ones that did not ask pay nothing.
+	var envWithTranscript []string
+	var payloadWithTranscript []byte
+	if ev.Transcript == "" && r.transcript != nil &&
+		slices.ContainsFunc(hooks, func(h HookConfig) bool { return h.IncludeTranscript }) {
+		withTranscript := ev
+		withTranscript.Transcript = r.transcript(ctx, ev.SessionID)
+		envWithTranscript = BuildEnv(withTranscript, r.cwd, r.projectDir)
+		payloadWithTranscript = BuildPayload(withTranscript, r.cwd)
+	}
+
 	results := make([]HookResult, len(hooks))
 	var wg sync.WaitGroup
 	for i, h := range hooks {
 		wg.Go(func() {
-			results[i] = r.runOne(ctx, h, envVars, payload, ev.Name == EventPreToolUse && h.OnError == OnErrorDeny)
+			hookEnv, hookPayload := envVars, payload
+			if h.IncludeTranscript && envWithTranscript != nil {
+				hookEnv, hookPayload = envWithTranscript, payloadWithTranscript
+			}
+			results[i] = r.runOne(ctx, h, hookEnv, hookPayload, ev.Name == EventPreToolUse && h.OnError == OnErrorDeny)
 		})
 	}
 	wg.Wait()

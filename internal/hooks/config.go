@@ -25,6 +25,12 @@ type HookConfig struct {
 	Timeout int `json:"timeout,omitempty" jsonschema:"description=Timeout in seconds for the hook command,default=30"`
 	// What a failing PreToolUse hook means. Empty or "allow" is no opinion.
 	OnError string `json:"on_error,omitempty" jsonschema:"description=What a PreToolUse hook failure (timeout / non-blocking error / command that cannot run) does. allow (default) treats it as no opinion; deny blocks the tool call,enum=allow,enum=deny"`
+	// IncludeTranscript, when true, adds a reasoning-blind excerpt of the
+	// recent session conversation (user messages and tool calls only;
+	// assistant prose and tool outputs are stripped) to the hook payload
+	// and to CRUSH_TRANSCRIPT. Opt-in: hooks that do not set it are
+	// unaffected.
+	IncludeTranscript bool `json:"include_transcript,omitempty" jsonschema:"description=When true, include a reasoning-blind excerpt of the recent conversation transcript in the hook payload"`
 }
 
 // DisplayName returns the hook name for display purposes. It returns Name

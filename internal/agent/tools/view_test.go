@@ -450,3 +450,7 @@ func TestSniffImageMimeType(t *testing.T) {
 		})
 	}
 }
+
+func (m *mockViewPermissionService) SetPermissionHooks(permission.PermissionHooks) {}
+func (m *mockViewPermissionService) DenialReason(string) string                    { return "" }
+func (m *mockViewPermissionService) EscalationNote(string) string                  { return "" }

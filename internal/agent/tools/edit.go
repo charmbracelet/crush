@@ -153,12 +153,14 @@ func createNewFile(edit editContext, filePath, content string, call fantasy.Tool
 		return fantasy.ToolResponse{}, err
 	}
 	if !p {
-		return NewPermissionDeniedResponse(EditResponseMetadata{
+		resp := PermissionDeniedResponse(edit.permissions, call.ID)
+		resp = fantasy.WithResponseMetadata(resp, EditResponseMetadata{
 			OldContent: "",
 			NewContent: content,
 			Additions:  additions,
 			Removals:   removals,
-		}), nil
+		})
+		return resp, nil
 	}
 
 	if err = writeFileWithParents(filePath, []byte(content)); err != nil {
@@ -423,12 +425,14 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 		return fantasy.ToolResponse{}, err
 	}
 	if !p {
-		return NewPermissionDeniedResponse(EditResponseMetadata{
+		resp := PermissionDeniedResponse(edit.permissions, call.ID)
+		resp = fantasy.WithResponseMetadata(resp, EditResponseMetadata{
 			OldContent: oldContent,
 			NewContent: newContent,
 			Additions:  additions,
 			Removals:   removals,
-		}), nil
+		})
+		return resp, nil
 	}
 
 	writeContent := restoreLineEndings(rawContent, oldContent, newContent)
@@ -498,12 +502,14 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 		return fantasy.ToolResponse{}, err
 	}
 	if !p {
-		return NewPermissionDeniedResponse(EditResponseMetadata{
+		resp := PermissionDeniedResponse(edit.permissions, call.ID)
+		resp = fantasy.WithResponseMetadata(resp, EditResponseMetadata{
 			OldContent: oldContent,
 			NewContent: result,
 			Additions:  additions,
 			Removals:   removals,
-		}), nil
+		})
+		return resp, nil
 	}
 
 	writeContent := restoreLineEndings(rawContent, oldContent, result)

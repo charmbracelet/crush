@@ -311,10 +311,7 @@ func postForm(ctx context.Context, spec *oauth.AuthSpec, endpoint string, vals u
 		return fmt.Errorf("read response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		err := &oauth.TokenExchangeError{
-			StatusCode: resp.StatusCode,
-			Body:       string(body),
-		}
+		err := oauth.NewTokenExchangeError(resp.StatusCode, string(body))
 		// A rejected client is a configuration problem, and the credential
 		// can arrive from two places, so name them: without this the user
 		// sees only the server's wording and has no idea where to look.

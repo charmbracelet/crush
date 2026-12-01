@@ -495,6 +495,36 @@ func TestPathDedupe_FirstWinsKeepsOriginalEnv(t *testing.T) {
 	require.Empty(t, got.Env, "GetWorkspaceProto must not leak workspace Env")
 }
 
+// TestCreateWorkspace_DefaultMode verifies a client that asks for no
+// permission mode gets the one options.default_mode names, while an explicit
+// request still wins over it.
+func TestCreateWorkspace_DefaultMode(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+
+	b := New(context.Background(), nil, func() {})
+	b.SetCreateGrace(2 * time.Second)
+	t.Cleanup(func() { drainBackend(t, b) })
+
+	for _, tt := range []struct {
+		requested, want proto.WorkspacePermissionMode
+	}{
+		{"", proto.WorkspacePermissionModeSysadmin},
+		{proto.WorkspacePermissionModeNormal, proto.WorkspacePermissionModeNormal},
+		{proto.WorkspacePermissionModeYolo, proto.WorkspacePermissionModeYolo},
+	} {
+		cwd := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(cwd, "crush.json"), []byte(`{"options":{"default_mode":"sysadmin"}}`), 0o644))
+		args := protoWS(cwd, t.TempDir(), uuid.New().String())
+		args.PermissionMode = tt.requested
+		_, got, err := b.CreateWorkspace(args)
+		require.NoError(t, err)
+		require.Equal(t, tt.want, got.PermissionMode, "requested %q", tt.requested)
+	}
+}
+
 // TestPathDedupe_Symlink confirms two paths that resolve to the same
 // target share a workspace.
 func TestPathDedupe_Symlink(t *testing.T) {

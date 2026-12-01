@@ -85,3 +85,43 @@ func TestConfirmShortHeightPinsButtons(t *testing.T) {
 	c.Draw(scr, image.Rect(0, 0, 60, 4))
 	require.Contains(t, scr.String(), "Three", "summary did not scroll:\n%s", scr.String())
 }
+
+// A confirm tab too short for its description shows every answer before
+// it spends rows on the description or blank spacers, and the
+// description is still a scroll up away.
+func TestConfirmShortHeightShowsAnswersFirst(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	yes := true
+	answers := []*question.Answer{{QuestionID: "q1", FillInText: "Postgres"}, {QuestionID: "q2", Yes: &yes}, nil}
+	c := NewConfirmComponent(&s, "", "Double-check the answers below before the agent continues with the migration.",
+		[]string{"Database", "Backups", "Notes"}, []question.Question{{ID: "q1"}, {ID: "q2"}, {ID: "q3"}}, answers)
+
+	// Title, three bullets, warning and buttons.
+	const h = 6
+	scr := uv.NewScreenBuffer(80, h)
+	c.Draw(scr, image.Rect(0, 0, 80, h))
+	out := scr.String()
+	for _, want := range []string{"Ready to go?", "Database: Postgres", "Backups: Yes", "Notes: (not answered)", "unanswered", "Yup!"} {
+		require.Containsf(t, out, want, "missing %q:\n%s", want, out)
+	}
+	require.NotContains(t, out, "Double-check", "description shown in place of answers:\n%s", out)
+
+	for range 3 {
+		c.HandleKey(tea.KeyPressMsg{Code: tea.KeyUp})
+	}
+	scr = uv.NewScreenBuffer(80, h)
+	c.Draw(scr, image.Rect(0, 0, 80, h))
+	require.Contains(t, scr.String(), "Double-check", "description not reachable by scrolling:\n%s", scr.String())
+
+	// With room for everything it renders exactly as before: no scroll.
+	c = NewConfirmComponent(&s, "", "Short description.", []string{"Database"}, []question.Question{{ID: "q1"}}, answers[:1])
+	full := c.Height(80)
+	scr = uv.NewScreenBuffer(80, full)
+	c.Draw(scr, image.Rect(0, 0, 80, full))
+	lines := strings.Split(scr.String(), "\n")
+	require.Contains(t, lines[2], "Short description.")
+	require.Empty(t, strings.TrimSpace(lines[3]))
+	require.Contains(t, lines[4], "Database: Postgres")
+	require.False(t, c.scrollable)
+}

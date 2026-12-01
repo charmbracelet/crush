@@ -75,6 +75,17 @@ var (
 	errModelNotFound              = errors.New("model not found in provider config")
 )
 
+// aheadRefreshTimeout bounds an OAuth renewal that runs ahead of expiry.
+// It is detached from the turn, so nothing else would ever stop it.
+const aheadRefreshTimeout = 2 * time.Minute
+
+// backgroundRefreshShutdownWait bounds how long shutdown waits for an
+// ahead-of-time OAuth renewal to save its result. Shutdown cancels a
+// renewal that has not reached the provider yet, so the wait only matters
+// for one whose exchange is already in flight, and it has to cover that
+// exchange plus the write to disk.
+const backgroundRefreshShutdownWait = config.TokenExchangeTimeout + 5*time.Second
+
 // servingProvider returns the fantasy provider package that serves the
 // given provider and model. Providers with bespoke SDKs (Bedrock, Azure,
 // Google, Vertex AI, OpenRouter, Vercel, Hyper) are selected by ID;
@@ -148,6 +159,10 @@ type Coordinator interface {
 	DiscardSummarize(context.Context, string, string) error
 	Model() Model
 	UpdateModels(ctx context.Context) error
+	// SetSessionModel pins a session's model from its next turn on.
+	SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error
+	// SessionModel reports the model a session runs on.
+	SessionModel(ctx context.Context, sessionID string) (Model, error)
 	GenerateTitle(ctx context.Context, sessionID, prompt string)
 	// SetHostContext records what the host application has in view;
 	// each run from then on tells the model about it.
@@ -182,17 +197,17 @@ type coordinator struct {
 	agents        map[string]SessionAgent
 	hookRunner    *hooks.Runner
 
-	// models is shared by every agent; rebuildMu serializes rebuilds of it.
-	models    csync.Value[coordinatorModels]
-	rebuildMu sync.Mutex
-
 	// awsRefresh shares one AWS SSO login among requests that need it.
 	awsRefresh singleflight.Group
-	// modelsGen counts rebuilds; override models rebuild when it moves.
+	// modelsGen counts rebuilds; shared builds refresh when it moves.
 	modelsGen atomic.Uint64
-	// overrideModels shares builds of per-dispatch model overrides.
-	overrideModelsMu sync.Mutex
-	overrideModels   map[overrideModelKey]*overrideModel
+	// builds shares provider clients across every agent and session.
+	buildsMu sync.Mutex
+	builds   map[buildKey]*sharedBuild
+
+	// sessionModels is the selection each session is pinned to.
+	sessionModelsMu sync.Mutex
+	sessionModels   map[string]config.SelectedModel
 
 	// dispatched tracks detached subagents by parent session and label.
 	dispatched *csync.Map[string, *dispatchedAgent]
@@ -237,6 +252,19 @@ type coordinator struct {
 	// titles is shared by every agent built here, sub-agents included, so
 	// CancelAll on the current agent drains all title generation.
 	titles titleTracker
+
+	// bgRefreshMu guards bgRefreshClosed and bgRefreshInFlight, and makes
+	// checking them and registering with bgRefreshes one step, so shutdown
+	// cannot miss a renewal that starts just as it begins.
+	bgRefreshMu       sync.Mutex
+	bgRefreshClosed   bool
+	bgRefreshCtx      context.Context // cancelled when shutdown begins
+	bgRefreshCancel   context.CancelFunc
+	bgRefreshInFlight map[string]bool // provider ID -> ahead-of-time renewal running
+	bgRefreshes       sync.WaitGroup
+	// refreshAhead performs an ahead-of-time renewal. Nil means the
+	// config store's RefreshOAuthToken; tests substitute their own.
+	refreshAhead func(ctx context.Context, providerID string) error
 }
 
 // CoordinatorOptions holds the dependencies for NewCoordinator. Using a
@@ -462,7 +490,10 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 		slog.Error("Failed to rebuild system prompt after skill toggle", "error", err)
 	}
 
-	model := agent.Model()
+	model, err := c.modelForSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
 	maxTokens := model.CatwalkCfg.DefaultMaxTokens
 	if model.ModelCfg.MaxTokens != 0 {
 		maxTokens = model.ModelCfg.MaxTokens
@@ -541,22 +572,6 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	beforeLoaded := c.skillTracker.LoadedNames()
 	result, originalErr := run()
 	logTurnSkillUsage(sessionID, prompt, c.activeSkills, c.skillTracker, beforeLoaded)
-
-	// A provider error the SDK could not decode arrives without its HTTP
-	// status, so fantasy never recognises it as a 401 and never calls the
-	// auth-refresh hook. On a provider that signs in by OAuth the likeliest
-	// cause is a credential this session no longer shares with its peers,
-	// so renew it here. The turn still fails — retrying it would replay a
-	// prompt whose cost the user has already paid — but the next one starts
-	// from a good credential instead of failing the same way.
-	if originalErr != nil && isUndecodableProviderError(originalErr) && providerCfg.OAuthToken != nil {
-		slog.Warn("Provider sent an error body the SDK could not decode; refreshing credentials",
-			"provider", providerCfg.ID, "error", originalErr)
-		if err := c.retryAfterUnauthorized(ctx, providerCfg); err != nil {
-			slog.Error("Failed to refresh credentials after an undecodable provider error",
-				"provider", providerCfg.ID, "error", err)
-		}
-	}
 
 	c.askToSignInAgain(originalErr, model)
 
@@ -1042,11 +1057,6 @@ func (c *coordinator) buildAgent(ctx context.Context, ready *errgroup.Group, pro
 // a model override passes a function serving that override, so every
 // per-turn model read picks it up.
 func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.Group, prompt *prompt.Prompt, agent config.Agent, isSubAgent bool, modelsFn func() ModelSet) (SessionAgent, error) {
-	if c.models.Get().large.Model == nil {
-		if err := c.rebuildModels(ctx); err != nil {
-			return nil, err
-		}
-	}
 	models := c.mainModels
 	if isSubAgent {
 		models = c.subAgentModels
@@ -1055,11 +1065,14 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		models = modelsFn
 	}
 	large := models().Large
+	if large.Model == nil {
+		// Surface why the configured model does not build.
+		_, err := c.slotModel(config.SelectedModelTypeLarge, isSubAgent)
+		return nil, cmp.Or(err, errModelNotFound)
+	}
 
-	largeProviderCfg, _ := c.cfg.Config().Providers.Get(large.ModelCfg.Provider)
 	result := NewSessionAgent(SessionAgentOptions{
 		Models:               models,
-		SystemPromptPrefix:   largeProviderCfg.SystemPromptPrefix,
 		SystemPrompt:         "",
 		IsSubAgent:           isSubAgent,
 		DisableAutoSummarize: c.cfg.Config().Options.DisableAutoSummarize,
@@ -1104,7 +1117,7 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 	})
 
 	ready.Go(func() error {
-		tools, err := c.buildTools(initCtx, agent, isSubAgent, func() Model { return models().Large })
+		tools, err := c.buildTools(initCtx, agent, isSubAgent)
 		if err != nil {
 			return err
 		}
@@ -1145,9 +1158,8 @@ func (c *coordinator) lspEnabled() bool {
 	return len(cfg.LSP) > 0 || cfg.Options.AutoLSP == nil || *cfg.Options.AutoLSP
 }
 
-// buildTools builds an agent's tools. parentModel reports the model the
-// agent runs on, which a dispatched subagent inherits.
-func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubAgent bool, parentModel func() Model) ([]fantasy.AgentTool, error) {
+// buildTools builds an agent's tools.
+func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubAgent bool) ([]fantasy.AgentTool, error) {
 	allowed := c.effectiveToolNames(agent, isSubAgent)
 
 	var allTools []fantasy.AgentTool
@@ -1159,14 +1171,14 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		allTools = append(allTools, agentTool)
 	}
 	if slices.Contains(allowed, AgentDispatchToolName) {
-		dispatchTool, err := c.agentDispatchTool(ctx, agent.ID, parentModel)
+		dispatchTool, err := c.agentDispatchTool(ctx, agent.ID)
 		if err != nil {
 			return nil, err
 		}
 		allTools = append(allTools, dispatchTool)
 	}
 	if slices.Contains(allowed, AgentSendToolName) {
-		allTools = append(allTools, c.agentSendTool(parentModel))
+		allTools = append(allTools, c.agentSendTool())
 	}
 	if slices.Contains(allowed, AgentStatusToolName) {
 		allTools = append(allTools, c.agentStatusTool())
@@ -1314,18 +1326,6 @@ func (c *coordinator) observesMemory(isSubAgent bool) bool {
 	return co != nil && co.ObserveMemory != nil && *co.ObserveMemory
 }
 
-// buildModel builds the model selected for one slot from the live config.
-// isSubAgent marks requests as agent-initiated for providers that bill on it.
-func (c *coordinator) buildModel(ctx context.Context, slot config.SelectedModelType, isSubAgent bool) (Model, error) {
-	modelCfg, ok := c.cfg.Config().Models[slot]
-	if !ok {
-		return Model{}, fmt.Errorf("%s %w", slot, errModelNotSelected)
-	}
-	return c.buildSelectedModel(ctx, modelCfg, isSubAgent,
-		fmt.Errorf("%s %w", slot, errModelProviderNotConfigured),
-		fmt.Errorf("%s %w", slot, errModelNotFound))
-}
-
 // buildModelFromSelection builds the model for an explicit selection,
 // rather than one of the configured slots. A per-dispatch model override
 // goes through here, so an override gets everything a configured model
@@ -1388,6 +1388,8 @@ func (c *coordinator) buildSelectedModel(ctx context.Context, modelCfg config.Se
 		FlatRate:     providerCfg.FlatRate,
 		OAuth:        providerCfg.OAuthToken != nil,
 		ProviderName: providerCfg.Name,
+
+		SystemPromptPrefix: providerCfg.SystemPromptPrefix,
 	}, nil
 }
 
@@ -1398,8 +1400,9 @@ func (c *coordinator) hyperAPIKey() string {
 	return config.ResolveHyperAPIKey(c.cfg.Config())
 }
 
-func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string, token *oauth.Token, gw *oauth.GatewaySpec) (fantasy.Provider, error) {
+func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string, isSubAgent bool, token *oauth.Token, gw *oauth.GatewaySpec) (fantasy.Provider, error) {
 	var opts []anthropic.Option
+	var httpClient *http.Client
 
 	switch {
 	case token != nil:
@@ -1409,6 +1412,14 @@ func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map
 		// NOTE: Prevent the SDK from picking up the API key from env.
 		os.Setenv("ANTHROPIC_API_KEY", "")
 		headers["Authorization"] = "Bearer " + token.AccessToken
+	case providerID == string(catwalk.InferenceProviderCopilot):
+		// Copilot's Messages endpoint authenticates with a bearer token and
+		// derives billing from the X-Initiator header, which the Copilot
+		// client sets.
+		// NOTE: Prevent the SDK from picking up the API key from env.
+		os.Setenv("ANTHROPIC_API_KEY", "")
+		headers["Authorization"] = "Bearer " + apiKey
+		httpClient = copilot.NewClient(isSubAgent, c.cfg.Config().Options.Debug)
 	case strings.HasPrefix(apiKey, "Bearer "):
 		// NOTE: Prevent the SDK from picking up the API key from env.
 		os.Setenv("ANTHROPIC_API_KEY", "")
@@ -1430,8 +1441,7 @@ func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map
 		opts = append(opts, anthropic.WithBaseURL(baseURL))
 	}
 
-	var httpClient *http.Client
-	if c.cfg.Config().Options.Debug {
+	if httpClient == nil && c.cfg.Config().Options.Debug {
 		httpClient = log.NewHTTPClient()
 	}
 	if gw != nil {
@@ -1762,7 +1772,7 @@ func (c *coordinator) buildProvider(providerCfg config.ProviderConfig, model con
 		// prefix the chat completions and responses endpoints use.
 		if wireType == catwalk.TypeMessages {
 			baseURL = strings.TrimSuffix(baseURL, "/v1")
-			return c.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, nil, providerCfg.Gateway)
+			return c.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, isSubAgent, nil, providerCfg.Gateway)
 		}
 		return c.buildOpenaiCompatProvider(baseURL, apiKey, headers, providerCfg.ExtraBody, providerCfg.ID, isSubAgent, wireType)
 	case string(catwalk.InferenceProviderOpenAI):
@@ -1793,7 +1803,7 @@ func (c *coordinator) buildProvider(providerCfg config.ProviderConfig, model con
 		if providerCfg.UsesOAuth() {
 			token = providerCfg.OAuthToken
 		}
-		return c.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, token, providerCfg.Gateway)
+		return c.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, isSubAgent, token, providerCfg.Gateway)
 	case catwalk.TypeResponses:
 		return c.buildOpenaiProvider(baseURL, apiKey, headers, providerCfg.OAuthToken, wireType)
 	case catwalk.TypeCompletions, catwalk.Type(hyper.Name):
@@ -1860,6 +1870,7 @@ func (c *coordinator) Cancel(sessionID string) {
 func (c *coordinator) CancelAll() {
 	c.currentAgent().CancelAll()
 	c.stopAllDispatched(stopForShutdown, 5*time.Second)
+	c.stopBackgroundRefreshes(backgroundRefreshShutdownWait)
 }
 
 func (c *coordinator) ClearQueue(sessionID string) {
@@ -1903,23 +1914,23 @@ func (c *coordinator) UpdateModels(ctx context.Context) error {
 	c.cfg.RefetchOpenAIChatGPTModels(ctx)
 	c.cfg.RefetchGrokModels(ctx)
 
+	// Callers may have changed a credential in place.
+	if err := c.rebuildModels(ctx); err != nil {
+		return err
+	}
 	agent, name := c.activeAgent()
 	return c.updateAgentModels(ctx, agent, name)
 }
 
-// updateAgentModels rebuilds the shared models and the given agent's tools
-// from the current config.
+// updateAgentModels rebuilds the given agent's tools from the current
+// config. Models refresh on their own when the config moves.
 func (c *coordinator) updateAgentModels(ctx context.Context, agent SessionAgent, name string) error {
-	if err := c.rebuildModels(ctx); err != nil {
-		return err
-	}
-
 	agentCfg, ok := c.cfg.Config().Agents[name]
 	if !ok {
 		return fmt.Errorf("%w: %s", errMainAgentNotFound, name)
 	}
 
-	tools, err := c.buildTools(ctx, agentCfg, false, agent.Model)
+	tools, err := c.buildTools(ctx, agentCfg, false)
 	if err != nil {
 		return err
 	}
@@ -1937,7 +1948,10 @@ func (c *coordinator) QueuedPromptsList(sessionID string) []string {
 
 func (c *coordinator) Summarize(ctx context.Context, sessionID, instructions string) error {
 	agent := c.currentAgent()
-	model := agent.Model()
+	model, err := c.modelForSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
 	providerCfg, ok := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 	if !ok {
 		return errModelProviderNotConfigured
@@ -1992,11 +2006,6 @@ func (c *coordinator) GenerateTitle(ctx context.Context, sessionID, prompt strin
 	agent.GenerateTitle(ctx, sessionID, prompt)
 }
 
-// refreshTokenIfExpired proactively refreshes the OAuth token if it has expired.
-// aheadRefreshTimeout bounds an OAuth renewal that runs ahead of expiry.
-// It is detached from the turn, so nothing else would ever stop it.
-const aheadRefreshTimeout = 2 * time.Minute
-
 // refreshTokenIfExpired brings the OAuth credential up to date before a
 // turn uses it.
 //
@@ -2015,9 +2024,7 @@ func (c *coordinator) refreshTokenIfExpired(ctx context.Context, providerCfg con
 	// Disk is the authority on which credential is current, since a peer
 	// may have rotated ours away while this session sat idle. Reconcile
 	// before judging expiry so the decision is made against the live
-	// token rather than against a snapshot from hours ago. Presenting a
-	// retired refresh token to a provider that rotates them costs the
-	// whole token family rather than just the attempt.
+	// token rather than against a snapshot from hours ago.
 	if adopted, err := c.cfg.AdoptNewerDiskToken(config.ScopeGlobal, providerCfg.ID); err != nil {
 		slog.Warn("Failed to reconcile the OAuth token with disk",
 			"provider", providerCfg.ID, "error", err)
@@ -2025,7 +2032,7 @@ func (c *coordinator) refreshTokenIfExpired(ctx context.Context, providerCfg con
 		if current, ok := c.cfg.Config().Providers.Get(providerCfg.ID); ok {
 			providerCfg = current
 		}
-		if err := c.UpdateModels(ctx); err != nil {
+		if err := c.rebuildModels(ctx); err != nil {
 			return err
 		}
 	}
@@ -2057,25 +2064,96 @@ func (c *coordinator) refreshTokenIfExpired(ctx context.Context, providerCfg con
 // lands the inline path picks it up once the token actually expires.
 //
 // The work is detached from the turn's context so that finishing or
-// cancelling the turn does not abort an exchange already in flight —
-// abandoning one halfway is how a rotated token gets lost. Concurrent
-// attempts collapse in the store's single-flight, so a burst of turns
-// inside the window still produces one exchange.
+// cancelling the turn does not abort an exchange already in flight, since
+// abandoning one halfway is how a rotated token gets lost. At most one
+// renewal per provider runs at a time, none start once shutdown has begun,
+// and shutdown waits for the ones running to save their result.
 func (c *coordinator) refreshOAuth2TokenAhead(ctx context.Context, providerCfg config.ProviderConfig) {
+	c.bgRefreshMu.Lock()
+	if c.bgRefreshClosed || c.bgRefreshInFlight[providerCfg.ID] {
+		c.bgRefreshMu.Unlock()
+		return
+	}
+	if c.bgRefreshInFlight == nil {
+		c.bgRefreshInFlight = make(map[string]bool)
+	}
+	if c.bgRefreshCtx == nil {
+		c.bgRefreshCtx, c.bgRefreshCancel = context.WithCancel(context.Background())
+	}
+	shutdownCtx := c.bgRefreshCtx
+	c.bgRefreshInFlight[providerCfg.ID] = true
+	c.bgRefreshes.Add(1)
+	c.bgRefreshMu.Unlock()
+
 	token := providerCfg.OAuthToken
 	slog.Info("OAuth token nearing expiry, refreshing ahead of the turn",
 		"provider", providerCfg.ID,
 		"refresh_token", token.Fingerprint(),
 		"expires_in_s", token.ExpiresInSeconds())
 
+	// Detached from the turn, but cancelled when shutdown begins. The store
+	// checks this context while waiting for the refresh lock and right
+	// before the exchange; once an exchange has started it runs to
+	// completion regardless, and shutdown waits for it.
 	detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), aheadRefreshTimeout)
+	stopOnShutdown := context.AfterFunc(shutdownCtx, cancel)
 	go func() {
-		defer cancel()
-		if err := c.refreshOAuth2Token(detached, providerCfg); err != nil {
+		defer func() {
+			stopOnShutdown()
+			cancel()
+			c.bgRefreshMu.Lock()
+			delete(c.bgRefreshInFlight, providerCfg.ID)
+			c.bgRefreshMu.Unlock()
+			c.bgRefreshes.Done()
+		}()
+		refresh := c.refreshAhead
+		if refresh == nil {
+			refresh = func(ctx context.Context, providerID string) error {
+				return c.cfg.RefreshOAuthToken(ctx, config.ScopeGlobal, providerID)
+			}
+		}
+		if err := refresh(detached, providerCfg.ID); err != nil {
 			slog.Warn("Ahead-of-time OAuth refresh failed; continuing with the current token",
+				"provider", providerCfg.ID, "error", err)
+			return
+		}
+		// Rebuild only when the credential actually changed. A refresh
+		// that found the token just issued leaves it as it was.
+		if live, ok := c.cfg.Config().Providers.Get(providerCfg.ID); ok &&
+			live.OAuthToken != nil && live.OAuthToken.AccessToken == token.AccessToken {
+			return
+		}
+		if err := c.rebuildModels(detached); err != nil {
+			slog.Warn("Failed to rebuild models after ahead-of-time OAuth refresh",
 				"provider", providerCfg.ID, "error", err)
 		}
 	}()
+}
+
+// stopBackgroundRefreshes stops new ahead-of-time OAuth renewals from
+// starting, cancels those that have not reached the provider yet, and
+// waits up to timeout for those whose exchange is in flight. An exchange that
+// has reached the provider has already retired the refresh token it
+// spent, so exiting before its replacement is saved would leave the next
+// start holding a credential the provider has forgotten.
+func (c *coordinator) stopBackgroundRefreshes(timeout time.Duration) {
+	c.bgRefreshMu.Lock()
+	c.bgRefreshClosed = true
+	if c.bgRefreshCancel != nil {
+		c.bgRefreshCancel()
+	}
+	c.bgRefreshMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		c.bgRefreshes.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		slog.Warn("Shutting down with an OAuth refresh still in flight", "waited", timeout)
+	}
 }
 
 // retryAfterUnauthorized attempts to refresh credentials after an auth error
@@ -2083,21 +2161,35 @@ func (c *coordinator) refreshOAuth2TokenAhead(ctx context.Context, providerCfg c
 // refresh token is revoked, and for Bedrock providers whose AWS SSO session
 // has expired, it triggers interactive re-authentication and blocks until the
 // user completes it (or the context is cancelled).
-func (c *coordinator) retryAfterUnauthorized(ctx context.Context, providerCfg config.ProviderConfig) error {
+//
+// rejected is the OAuth token the refused request was sent with, if known.
+func (c *coordinator) retryAfterUnauthorized(ctx context.Context, providerCfg config.ProviderConfig, rejected *oauth.Token) error {
 	switch {
 	case providerCfg.OAuthToken != nil:
 		slog.Debug("Received 401. Refreshing token and retrying", "provider", providerCfg.ID)
-		if err := c.refreshOAuth2Token(ctx, providerCfg); err != nil {
+		if err := c.refreshRejectedOAuth2Token(ctx, providerCfg, rejected); err != nil {
 			// If the refresh token was revoked, trigger interactive
 			// re-auth and wait for the user to complete it.
 			var exchangeErr *oauth.TokenExchangeError
-			if c.notify != nil && errors.As(err, &exchangeErr) && exchangeErr.IsRefreshTokenRevoked() {
-				slog.Info("Refresh token revoked, waiting for re-authentication", "provider", providerCfg.ID)
-				c.notify.Publish(pubsub.CreatedEvent, notify.Notification{
-					Type:       notify.TypeReAuthenticate,
-					ProviderID: providerCfg.ID,
-				})
-				return c.waitForInteractiveReauth(ctx, providerCfg.ID)
+			if errors.As(err, &exchangeErr) && exchangeErr.IsRefreshTokenRevoked() {
+				// A rejected exchange also happens when a peer rotated
+				// the family and its replacement had not reached disk
+				// yet, which is indistinguishable from revocation here.
+				// Look once more before spending the user's attention.
+				if adopted, adoptErr := c.cfg.AdoptPeerRefreshedToken(ctx, config.ScopeGlobal, providerCfg.ID); adoptErr != nil {
+					slog.Warn("Failed to look for a token refreshed by another session",
+						"provider", providerCfg.ID, "error", adoptErr)
+				} else if adopted {
+					return c.rebuildModels(ctx)
+				}
+				if c.notify != nil {
+					slog.Info("Refresh token revoked, waiting for re-authentication", "provider", providerCfg.ID)
+					c.notify.Publish(pubsub.CreatedEvent, notify.Notification{
+						Type:       notify.TypeReAuthenticate,
+						ProviderID: providerCfg.ID,
+					})
+					return c.waitForInteractiveReauth(ctx, providerCfg.ID)
+				}
 			}
 			return err
 		}
@@ -2155,29 +2247,6 @@ func isUnauthorized(err error) bool {
 	return errors.As(err, &providerErr) && providerErr.StatusCode == http.StatusUnauthorized
 }
 
-// isUndecodableProviderError reports whether err is the provider SDK
-// failing to decode an error response body.
-//
-// A provider that answers with something other than its documented error
-// envelope — a bare string from a gateway, say — leaves the SDK unable to
-// build the typed error it reports status codes through, so it returns the
-// decode failure instead and the HTTP status is lost with it. An expired
-// credential then arrives looking like a JSON problem rather than a 401,
-// which is enough for every recovery path keyed on that status to sit out:
-// no refresh is attempted, no sign-in is offered, and the raw decoder
-// message is what the user is left holding.
-//
-// Matching on the target type keeps this to the case worth catching. A
-// decode failure anywhere else in the response is a different bug and is
-// better left visible.
-func isUndecodableProviderError(err error) bool {
-	var typeErr *json.UnmarshalTypeError
-	if !errors.As(err, &typeErr) || typeErr.Type == nil {
-		return false
-	}
-	return strings.HasSuffix(typeErr.Type.String(), "apierror.Error")
-}
-
 // makeAuthRefreshCallback returns an OnAuthRefresh callback for fantasy that
 // delegates to the coordinator's existing credential refresh logic. Returns
 // nil if no refresh mechanism is configured for the provider.
@@ -2187,13 +2256,32 @@ func (c *coordinator) makeAuthRefreshCallback(providerCfg config.ProviderConfig)
 		providerCfg.AWSAuthRefresh == "" {
 		return nil
 	}
+	// The callback is built just before the request goes out, so the live
+	// token now is the one a 401 will have refused. Remembering it lets a
+	// burst of refusals renew once instead of once each.
+	var rejected *oauth.Token
+	if live, ok := c.cfg.Config().Providers.Get(providerCfg.ID); ok {
+		rejected = live.OAuthToken
+	}
 	return func(ctx context.Context, _ *fantasy.ProviderError) error {
-		return c.retryAfterUnauthorized(ctx, providerCfg)
+		return c.retryAfterUnauthorized(ctx, providerCfg, rejected)
 	}
 }
 
+// refreshOAuth2Token renews an expired OAuth credential and rebuilds the
+// models so the next request carries it.
 func (c *coordinator) refreshOAuth2Token(ctx context.Context, providerCfg config.ProviderConfig) error {
 	if err := c.cfg.RefreshOAuthToken(ctx, config.ScopeGlobal, providerCfg.ID); err != nil {
+		slog.Error("Failed to refresh expired OAuth token", "provider", providerCfg.ID, "error", err)
+		return err
+	}
+	return c.rebuildModels(ctx)
+}
+
+// refreshRejectedOAuth2Token renews an OAuth credential the provider just
+// refused, unless it was already replaced since, and rebuilds the models.
+func (c *coordinator) refreshRejectedOAuth2Token(ctx context.Context, providerCfg config.ProviderConfig, rejected *oauth.Token) error {
+	if err := c.cfg.RefreshRejectedOAuthToken(ctx, config.ScopeGlobal, providerCfg.ID, rejected); err != nil {
 		slog.Error("Failed to refresh OAuth token after 401 error", "provider", providerCfg.ID, "error", err)
 		return err
 	}

@@ -12,7 +12,7 @@ import (
 func TestFingerprintDisclosesNothing(t *testing.T) {
 	t.Parallel()
 
-	const secret = "sk-ant-ort01-not-a-real-refresh-token"
+	const secret = "not-a-real-refresh-token"
 	tok := &Token{RefreshToken: secret}
 	fp := tok.Fingerprint()
 

@@ -2,7 +2,9 @@ package config
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -48,8 +50,8 @@ func tokenIssuedAgo(ago, lifetime time.Duration) *oauth.Token {
 
 // TestRefreshOAuthToken_SkipsJustIssuedCredential covers the burst that
 // costs a rotating provider its whole token family: a turn refreshes, and
-// seconds later a 401 already in flight, an undecodable error body, and a
-// usage poll each ask for a refresh of their own. Every one of those
+// seconds later an ahead-of-time renewal and a usage poll each ask for a
+// refresh of their own. Every one of those
 // exchanges retires the one before it, leaving the other sessions holding
 // something the provider has forgotten.
 func TestRefreshOAuthToken_SkipsJustIssuedCredential(t *testing.T) {
@@ -100,7 +102,7 @@ func TestRefreshOAuthToken_ExchangesOlderCredential(t *testing.T) {
 //
 // A refresh is asked for by whatever is running at the time: a turn, or a
 // panel poll with a short budget of its own. When that caller goes away
-// mid-exchange — the turn ends, the budget lapses — the provider has
+// mid-exchange (the turn ends, the budget lapses), the provider has
 // already retired the refresh token we presented, and its replacement is
 // dropped on the floor. What stays on disk is dead, and every session
 // sharing the account discovers that separately, one forced sign-in each.
@@ -129,4 +131,83 @@ func TestRefreshOAuthToken_ExchangeSurvivesCallerCancellation(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, onDisk)
 	require.Equal(t, "rt1", onDisk.RefreshToken, "the rotated credential must reach disk for peers to adopt")
+}
+
+// TestRefreshRejectedOAuthToken_ExchangesAJustIssuedCredential covers a
+// provider refusing a token that was issued moments ago. The cooldown that
+// protects against redundant renewals must not apply: the provider has just
+// said this credential is no good, so renewing it is the only way forward.
+func TestRefreshRejectedOAuthToken_ExchangesAJustIssuedCredential(t *testing.T) {
+	isolateHyperCredentials(t)
+
+	var exchanges atomic.Int64
+	held := tokenIssuedAgo(2*time.Second, time.Hour)
+	store := newStoreHoldingToken(t,
+		filepath.Join(t.TempDir(), "crush.json"),
+		held,
+		func(ctx context.Context, providerID, refreshToken string) (*oauth.Token, error) {
+			exchanges.Add(1)
+			return &oauth.Token{AccessToken: "at1", RefreshToken: "rt1", ExpiresIn: 3600, ExpiresAt: time.Now().Add(time.Hour).Unix()}, nil
+		})
+
+	require.NoError(t, store.RefreshRejectedOAuthToken(context.Background(), ScopeGlobal, "hyper", held))
+	require.Equal(t, int64(1), exchanges.Load())
+
+	pc, ok := store.config.Providers.Get("hyper")
+	require.True(t, ok)
+	require.Equal(t, "rt1", pc.OAuthToken.RefreshToken)
+}
+
+// TestRefreshRejectedOAuthToken_SkipsACredentialAlreadyReplaced covers the
+// second of several requests refused on the same token. The first already
+// renewed it, so this one reports success without spending another
+// exchange, and its retry uses the replacement.
+func TestRefreshRejectedOAuthToken_SkipsACredentialAlreadyReplaced(t *testing.T) {
+	isolateHyperCredentials(t)
+
+	var exchanges atomic.Int64
+	store := newStoreHoldingToken(t,
+		filepath.Join(t.TempDir(), "crush.json"),
+		&oauth.Token{AccessToken: "at1", RefreshToken: "rt1", ExpiresIn: 3600, ExpiresAt: time.Now().Add(50 * time.Minute).Unix()},
+		func(ctx context.Context, providerID, refreshToken string) (*oauth.Token, error) {
+			exchanges.Add(1)
+			return nil, fmt.Errorf("unexpected exchange")
+		})
+
+	rejected := &oauth.Token{AccessToken: "at0", RefreshToken: "rt0"}
+	require.NoError(t, store.RefreshRejectedOAuthToken(context.Background(), ScopeGlobal, "hyper", rejected))
+	require.Zero(t, exchanges.Load())
+
+	pc, ok := store.config.Providers.Get("hyper")
+	require.True(t, ok)
+	require.Equal(t, "at1", pc.OAuthToken.AccessToken)
+}
+
+// TestRefreshRejectedOAuthToken_BurstRenewsOnce has many requests refused
+// on the same token ask for a renewal at once. Exactly one exchange runs.
+func TestRefreshRejectedOAuthToken_BurstRenewsOnce(t *testing.T) {
+	isolateHyperCredentials(t)
+
+	var exchanges atomic.Int64
+	held := tokenIssuedAgo(50*time.Minute, time.Hour)
+	store := newStoreHoldingToken(t,
+		filepath.Join(t.TempDir(), "crush.json"),
+		held,
+		func(ctx context.Context, providerID, refreshToken string) (*oauth.Token, error) {
+			exchanges.Add(1)
+			time.Sleep(20 * time.Millisecond)
+			return &oauth.Token{AccessToken: "at1", RefreshToken: "rt1", ExpiresIn: 3600, ExpiresAt: time.Now().Add(time.Hour).Unix()}, nil
+		})
+
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 10 {
+		wg.Go(func() {
+			<-start
+			require.NoError(t, store.RefreshRejectedOAuthToken(context.Background(), ScopeGlobal, "hyper", held))
+		})
+	}
+	close(start)
+	wg.Wait()
+	require.Equal(t, int64(1), exchanges.Load())
 }

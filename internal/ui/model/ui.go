@@ -753,6 +753,11 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 		ui.agentModel = com.Workspace.AgentModel()
 	}
 	ui.mode = uiInputModeCode
+	if ui.agentModel.Agent == config.AgentPlan {
+		// The workspace opened in plan mode (options.default_mode), or
+		// another client of a server workspace is planning.
+		ui.mode = uiInputModePlan
+	}
 	ui.setEditorPrompt(permMode)
 	ui.randomizePlaceholders()
 	ui.prompt.SetPlaceholder(ui.readyPlaceholder)
@@ -1170,9 +1175,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.loadNestedTranscriptsCmd(msgs); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
-		if cmd := m.restoreModelFromSession(msgs); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
+		m.recordLastAssistantModel(msgs)
 		if cmd := m.autoExpandPillsIfReasonable(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
@@ -3358,92 +3361,29 @@ func (m *UI) gitBranchPollDelay() time.Duration {
 	return gitBranchPollInterval
 }
 
-// restoreModelFromSession checks the last assistant message in the
-// loaded session and, if it used a different provider/model than the
-// current config, restores that model/provider provided it is still
-// available. Returns a tea.Cmd that rebuilds the agent models if a
-// switch was made, or nil if no switch was needed.
-func (m *UI) restoreModelFromSession(msgs []message.Message) tea.Cmd {
-	var lastAssistant *message.Message
+// recordLastAssistantModel notes which model answered the loaded session's
+// latest assistant message, for the sidebar. Summaries do not count.
+func (m *UI) recordLastAssistantModel(msgs []message.Message) {
+	m.lastAssistantModel = config.SelectedModel{}
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if msgs[i].Role == message.Assistant && !msgs[i].IsSummaryMessage {
-			lastAssistant = &msgs[i]
-			break
+			m.lastAssistantModel = config.SelectedModel{Provider: msgs[i].Provider, Model: msgs[i].Model}
+			return
 		}
 	}
-	if lastAssistant == nil || lastAssistant.Provider == "" || lastAssistant.Model == "" {
-		return nil
-	}
-	m.lastAssistantModel = config.SelectedModel{Provider: lastAssistant.Provider, Model: lastAssistant.Model}
-
-	cfg := m.com.Config()
-	if cfg == nil {
-		return nil
-	}
-
-	// A router picks the model per prompt; restoring the routed model as
-	// the large model would switch routing off.
-	if cfg.ActiveRouter != "" {
-		return nil
-	}
-
-	currentLarge := cfg.Models[config.SelectedModelTypeLarge]
-	if currentLarge.Provider == lastAssistant.Provider && currentLarge.Model == lastAssistant.Model {
-		return nil
-	}
-
-	if !cfg.IsModelAvailable(lastAssistant.Provider, lastAssistant.Model) {
-		slog.Debug("Skipping model restoration: provider/model not available",
-			"provider", lastAssistant.Provider,
-			"model", lastAssistant.Model)
-		return nil
-	}
-
-	selectedModel := config.SelectedModel{
-		Provider: lastAssistant.Provider,
-		Model:    lastAssistant.Model,
-	}
-	if err := m.com.Workspace.UpdatePreferredModel(config.ScopeGlobal, config.SelectedModelTypeLarge, selectedModel); err != nil {
-		slog.Error("Failed to restore model from session", "error", err)
-		return nil
-	}
-
-	m.applyThemeForProvider(lastAssistant.Provider)
-
-	if _, ok := cfg.Models[config.SelectedModelTypeSmall]; !ok {
-		smallModel := m.com.Workspace.GetDefaultSmallModel(lastAssistant.Provider)
-		if err := m.com.Workspace.UpdatePreferredModel(config.ScopeGlobal, config.SelectedModelTypeSmall, smallModel); err != nil {
-			slog.Error("Failed to set small model during session restore", "error", err)
-		}
-	}
-
-	return m.updateAgentModelCmd(func() tea.Msg {
-		if err := m.com.Workspace.UpdateAgentModel(context.TODO()); err != nil {
-			return util.ReportError(err)()
-		}
-		slog.Info("Restored model from session",
-			"provider", lastAssistant.Provider,
-			"model", lastAssistant.Model)
-		return nil
-	})
 }
 
 // updateCoderModel applies change to the coder model's settings, saves them
 // and rebuilds the agent's models. change returns the message to report.
 func (m *UI) updateCoderModel(change func(*config.SelectedModel) string) tea.Cmd {
-	cfg := m.com.Config()
-	if cfg == nil {
-		return util.ReportError(errors.New("configuration not found"))
-	}
-
-	agentCfg, ok := cfg.Agents[config.AgentCoder]
+	current, ok := m.currentModel()
 	if !ok {
 		return util.ReportError(errors.New("agent configuration not found"))
 	}
 
-	model := cfg.Models[agentCfg.Model]
+	model := current.ModelCfg
 	info := change(&model)
-	if err := m.com.Workspace.UpdatePreferredModel(config.ScopeGlobal, agentCfg.Model, model); err != nil {
+	if err := saveModelPick(m.com.Workspace, m.currentSessionID(), config.SelectedModelTypeLarge, model); err != nil {
 		return util.ReportError(err)
 	}
 
@@ -3566,7 +3506,13 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 	}
 
 	routersDisabled := false
-	if err := m.com.Workspace.UpdatePreferredModel(config.ScopeGlobal, msg.ModelType, msg.Model); err != nil {
+	// A large pick also switches the session it was made in; other
+	// sessions keep their models.
+	sessionID := ""
+	if msg.ModelType == config.SelectedModelTypeLarge && !isOnboarding {
+		sessionID = m.currentSessionID()
+	}
+	if err := saveModelPick(m.com.Workspace, sessionID, msg.ModelType, msg.Model); err != nil {
 		cmds = append(cmds, util.ReportError(err))
 	} else {
 		if msg.ModelType == config.SelectedModelTypeLarge && cfg.ActiveRouter != "" {
@@ -4361,6 +4307,7 @@ func (m *UI) drawHeader(scr uv.Screen, area uv.Rectangle) {
 		m.gitBranchLabel(),
 		m.subAgentsRunning,
 		m.backgroundJobs,
+		m.currentContextWindow(),
 	)
 }
 
@@ -4980,51 +4927,6 @@ func (m *UI) inlineFocusHelp() key.Binding {
 	return tab
 }
 
-func (m *UI) currentModelSupportsImages() bool {
-	cfg := m.com.Config()
-	if cfg == nil {
-		return false
-	}
-	agentCfg, ok := cfg.Agents[config.AgentCoder]
-	if !ok {
-		return false
-	}
-	model := cfg.GetModelByType(agentCfg.Model)
-	return model != nil && model.Capabilities.Vision
-}
-
-func (m *UI) currentModelSupportsAudio() bool {
-	cfg := m.com.Config()
-	if cfg == nil {
-		return false
-	}
-	agentCfg, ok := cfg.Agents[config.AgentCoder]
-	if !ok {
-		return false
-	}
-	model := cfg.GetModelByType(agentCfg.Model)
-	return model != nil && model.Capabilities.Audio
-}
-
-// currentModelMaxAttachments returns the maximum number of attachments the
-// current model accepts in a single request. Zero means the provider does
-// not enforce a hard limit.
-func (m *UI) currentModelMaxAttachments() int {
-	cfg := m.com.Config()
-	if cfg == nil {
-		return 0
-	}
-	agentCfg, ok := cfg.Agents[config.AgentCoder]
-	if !ok {
-		return 0
-	}
-	model := cfg.GetModelByType(agentCfg.Model)
-	if model == nil {
-		return 0
-	}
-	return model.MaxAttachments
-}
-
 // attachmentsLimitReached reports whether the current model's attachment
 // limit is already exhausted by the pending attachments.
 func (m *UI) attachmentsLimitReached() bool {
@@ -5299,10 +5201,11 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 		// ------
 		// help
 		// The blank row above the header is the first thing a short
-		// terminal gives up, before any landing content. The model info
-		// is usually two rows; layout must not render it to find out.
+		// terminal gives up, before any landing content, and only when
+		// the full landing layout does not fit without it.
 		mainRows := appRect.Dy() - landingHeaderHeight - editorHeight
-		if appRect.Min.Y > area.Min.Y && mainRows < landingFullHeight(2) {
+		modelRows := lipgloss.Height(m.modelInfo(appRect.Dx()))
+		if appRect.Min.Y > area.Min.Y && mainRows < landingFullHeight(modelRows) {
 			appRect.Min.Y--
 		}
 		var headerRect, mainRect image.Rectangle
@@ -5487,15 +5390,20 @@ const (
 )
 
 // fitInlineEditorHeight caps the height of an active inline editor so it
-// never claims more than the space it shares with the pane above it. The
-// pane keeps reserve rows while the editor still has inlineEditorMinHeight;
-// below that the editor wins, but never more than avail. The textarea is
-// sized by its own limits and passes through unchanged.
+// never claims more than the space it shares with the pane above it. An
+// editor that fits keeps its full height. One that does not has to scroll
+// anyway, so the pane keeps reserve rows while the editor still has
+// inlineEditorMinHeight; below that the editor wins, but never more than
+// avail. The textarea is sized by its own limits and passes through
+// unchanged.
 func (m *UI) fitInlineEditorHeight(editorHeight, avail, reserve int) int {
 	if m.activeInline == nil {
 		return editorHeight
 	}
 	avail = max(0, avail)
+	if editorHeight <= avail {
+		return max(0, editorHeight)
+	}
 	limit := max(avail-reserve, min(avail, inlineEditorMinHeight))
 	return max(0, min(editorHeight, limit))
 }
@@ -7382,18 +7290,23 @@ func (m *UI) handlePlanHandoff(rc notify.RunComplete) tea.Cmd {
 	return nil
 }
 
-// resetPlanModeState drops any pending plan handoff and, when plan mode is
-// active, switches back to code mode. Used when the UI moves to a different
-// session, since plan mode is scoped to the session it was enabled in. Plan
-// mode followed from another client is kept: the agent is shared, so
-// switching it back would end planning in the client that enabled it.
+// resetPlanModeState drops any pending plan handoff and switches back to the
+// default input mode (code, or plan when options.default_mode says so). Used
+// when the UI moves to a different session, since plan mode is scoped to the
+// session it was enabled in. A mode followed from another client is kept:
+// the agent is shared, so switching it back would end planning in the
+// client that enabled it.
 func (m *UI) resetPlanModeState() tea.Cmd {
 	m.setPlanReadyPending("")
 	if _, ok := m.activeInline.(*dialog.PlanHandoffInline); ok {
 		m.activeInline = nil
 		m.prompt.Focus()
 	}
-	if m.mode != uiInputModePlan || m.modeAdopted {
+	target := uiInputModeCode
+	if cfg := m.com.Config(); cfg != nil && cfg.Options.StartsInPlanMode() {
+		target = uiInputModePlan
+	}
+	if m.mode == target || m.modeAdopted {
 		return nil
 	}
 	// The backend rejects agent switches while a run is active (409). When
@@ -7403,7 +7316,7 @@ func (m *UI) resetPlanModeState() tea.Cmd {
 	if m.isAgentBusy() {
 		return nil
 	}
-	return m.setInputMode(uiInputModeCode)
+	return m.setInputMode(target)
 }
 
 // setPlanReadyPending records (or clears, with an empty ID) the session that
@@ -7975,12 +7888,16 @@ func (m *UI) drawSessionDetails(scr uv.Screen, area uv.Rectangle) {
 	version := s.CompactDetails.Version.Width(width).AlignHorizontal(lipgloss.Right).Render(version.Version)
 
 	// Spacers go first when the terminal is short, so the sections keep
-	// as many rows as possible.
+	// as many rows as possible. The sections normally leave a spare row
+	// so the panel stops short of the editor; a short terminal spends it
+	// on an item too.
 	detailsHeader := lipgloss.JoinVertical(lipgloss.Left, title, "", m.modelInfo(width), "")
 	remainingHeight := height - lipgloss.Height(detailsHeader) - lipgloss.Height(version)
+	sectionChrome := 3 // section title, spacing and the spare row
 	if remainingHeight < 3 {
 		detailsHeader = lipgloss.JoinVertical(lipgloss.Left, title, m.modelInfo(width))
 		remainingHeight = height - lipgloss.Height(detailsHeader) - lipgloss.Height(version)
+		sectionChrome = 2
 	}
 
 	const maxSectionWidth = 50
@@ -7992,7 +7909,7 @@ func (m *UI) drawSessionDetails(scr uv.Screen, area uv.Rectangle) {
 		columns++
 	}
 	sectionWidth := max(1, min(maxSectionWidth, (width-(columns-1))/columns)) // one space between columns
-	maxItemsPerSection := remainingHeight - 2                                 // Account for section title and spacing
+	maxItemsPerSection := remainingHeight - sectionChrome
 
 	var sections string
 	if maxItemsPerSection >= 1 {

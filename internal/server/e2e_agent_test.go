@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/config"
+
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/app"
@@ -236,6 +238,14 @@ func (c *scriptedCoordinator) MainAgent() string                                
 func (c *scriptedCoordinator) GenerateTitle(context.Context, string, string)          {}
 func (c *scriptedCoordinator) SetHostContext(proto.HostContext)                       {}
 func (c *scriptedCoordinator) HostContext() proto.HostContext                         { return proto.HostContext{} }
+
+func (c *scriptedCoordinator) SessionModel(context.Context, string) (agent.Model, error) {
+	return agent.Model{}, nil
+}
+
+func (c *scriptedCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
 
 // agentE2EHarness extends the SSE harness with a scripted coordinator
 // wired into the workspace's embedded app.App, so POST /agent drives a

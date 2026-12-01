@@ -103,7 +103,7 @@ func (f *DeviceFlow) Wait(ctx context.Context) (*oauth.Token, error) {
 		if !errors.As(err, &exchangeErr) {
 			return nil, err
 		}
-		switch errorCode(exchangeErr.Body) {
+		switch errorCode(exchangeErr.Body()) {
 		case "authorization_pending":
 			// Keep waiting for the user.
 		case "slow_down":

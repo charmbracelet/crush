@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/compaction"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/google/uuid"
@@ -64,6 +65,14 @@ func (c *errorCoordinator) ConfirmSummarize(context.Context, string, compaction.
 	return nil
 }
 func (c *errorCoordinator) DiscardSummarize(context.Context, string, string) error { return nil }
+
+func (c *errorCoordinator) SessionModel(context.Context, string) (agent.Model, error) {
+	return agent.Model{}, nil
+}
+
+func (c *errorCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
 
 // insertRunCompleteWorkspace installs a workspace backed by a real
 // app.App (so the runCompletions broker exists) with the given

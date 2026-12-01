@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,35 +14,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestUndecodableProviderErrorIsRecognised reproduces the failure with the
-// SDK that actually produces it. An OpenAI-compatible gateway rejects a
-// request with a bare JSON string instead of an error object, the SDK cannot
-// decode that into the typed error it reports status codes through, and the
-// decode failure is what reaches us with the HTTP status gone. Recognising
-// it is the only thing standing between an expired credential and a message
-// nobody can act on.
-func TestUndecodableProviderErrorIsRecognised(t *testing.T) {
-	t.Parallel()
-
-	for _, body := range []string{`"Unauthorized"`, `"Overloaded"`} {
-		var apiErr openai.Error
-		err := apiErr.UnmarshalJSON([]byte(body))
-		require.Error(t, err, "a bare string must not decode into the SDK error type")
-		require.True(t, isUndecodableProviderError(err), "got %T: %v", err, err)
-		require.True(t, isUndecodableProviderError(fmt.Errorf("stream failed: %w", err)),
-			"the check has to survive wrapping on the way up")
-	}
-}
-
-// TestProviderSDKKeepsStatusOnAnUndecodableBody guards the dependency this
-// whole recovery path is a backstop for.
+// TestProviderSDKKeepsStatusOnAnUndecodableBody guards the dependency every
+// status-keyed recovery path (OAuth renewal on a 401 included) relies on.
 //
 // The SDK decodes an error body into its typed error to read the status code
 // off it, and a body that is not the documented envelope fails that decode.
-// If the SDK ever returns the decode failure and drops the status with it,
-// an expired credential arrives looking like a JSON problem and every
-// recovery path keyed on the status sits out. If a dependency change puts
-// that back, this fails here rather than in front of a user.
+// The upstream SDK returns the decode failure and the status goes with it;
+// the fork Crush builds against keeps the status and carries the raw body
+// through instead, which is the difference between "rate limited, wait" and
+// a line about JSON that nobody can act on.
+//
+// If a dependency change ever puts the unpatched SDK back, this fails here
+// rather than in front of a user.
 func TestProviderSDKKeepsStatusOnAnUndecodableBody(t *testing.T) {
 	t.Parallel()
 
@@ -81,31 +63,9 @@ func TestProviderSDKKeepsStatusOnAnUndecodableBody(t *testing.T) {
 	}
 }
 
-// TestUndecodableProviderErrorIgnoresOtherFailures keeps the check narrow.
-// Widening it to any decode failure would route unrelated bugs into the
-// credential-refresh path, where they would be quietly retried instead of
-// reported.
-func TestUndecodableProviderErrorIgnoresOtherFailures(t *testing.T) {
-	t.Parallel()
-
-	var payload struct {
-		Count int `json:"count"`
-	}
-	decodeErr := json.Unmarshal([]byte(`{"count":"lots"}`), &payload)
-	require.Error(t, decodeErr)
-
-	for _, err := range []error{
-		decodeErr,
-		fmt.Errorf("plain failure"),
-		&fantasy.ProviderError{StatusCode: 401, Message: "unauthorized"},
-		&fantasy.ProviderError{StatusCode: 500, Message: "boom"},
-	} {
-		require.False(t, isUndecodableProviderError(err), "%T should not match", err)
-	}
-}
-
-// TestUnauthorizedStillOnlyMatchesA401 guards the boundary between the two
-// checks: the new one must not quietly widen what counts as a 401.
+// TestUnauthorizedStillOnlyMatchesA401 keeps the 401 check from widening:
+// a body the SDK could not decode carries no status, so it must not be
+// treated as a refused credential.
 func TestUnauthorizedStillOnlyMatchesA401(t *testing.T) {
 	t.Parallel()
 

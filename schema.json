@@ -1058,6 +1058,31 @@
           ],
           "description": "How core utilities run in Crush shells.",
           "default": "auto"
+        },
+        "cache_warming": {
+          "type": "boolean",
+          "description": "Keep the provider prompt cache warm while a tool runs for a long time by sending small background requests",
+          "default": false
+        },
+        "cache_warming_interval": {
+          "type": "integer",
+          "description": "Seconds a tool must run before each cache warming request. Keep it below the provider's cache lifetime.",
+          "default": 240,
+          "examples": [
+            240,
+            3000
+          ]
+        },
+        "default_mode": {
+          "type": "string",
+          "enum": [
+            "normal",
+            "yolo",
+            "sysadmin",
+            "plan"
+          ],
+          "description": "Mode Crush starts in. yolo and sysadmin skip permission prompts (sysadmin also allows dangerous commands), plan starts the planning agent. The -y and -yy flags and --normal take precedence over yolo and sysadmin. crush run ignores this setting.",
+          "default": "normal"
         }
       },
       "additionalProperties": false,

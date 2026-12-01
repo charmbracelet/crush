@@ -211,6 +211,10 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		return nil, fmt.Errorf("invalid coreutils configuration: %w", err)
 	}
 
+	if err := cfg.ValidateDefaultMode(); err != nil {
+		return nil, fmt.Errorf("invalid default mode configuration: %w", err)
+	}
+
 	if !isInsideWorktree(workingDir) {
 		const depth = 2
 		const items = 100
@@ -1929,6 +1933,20 @@ func (c *Config) ValidateCoreutils() error {
 		return nil
 	default:
 		return fmt.Errorf("unknown coreutils mode %q, expected turtle, system, auto, or off", string(c.Options.Coreutils))
+	}
+}
+
+// ValidateDefaultMode rejects unknown default modes, so a typo fails at
+// startup instead of silently starting in normal mode.
+func (c *Config) ValidateDefaultMode() error {
+	if c.Options == nil {
+		return nil
+	}
+	switch c.Options.DefaultMode {
+	case "", DefaultModeNormal, DefaultModeYolo, DefaultModeSysadmin, DefaultModePlan:
+		return nil
+	default:
+		return fmt.Errorf("unknown default mode %q, expected normal, yolo, sysadmin, or plan", string(c.Options.DefaultMode))
 	}
 }
 

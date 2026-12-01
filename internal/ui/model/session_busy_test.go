@@ -102,6 +102,12 @@ func (w *countingWorkspace) AgentModel() workspace.AgentModel {
 	return w.model
 }
 
+// AgentSessionStatus reports the default model, as for a session not yet
+// pinned.
+func (w *countingWorkspace) AgentSessionStatus(string) (bool, workspace.AgentModel) {
+	return w.agentBusy, w.AgentModel()
+}
+
 func (w *countingWorkspace) LSPGetStates() map[string]workspace.LSPClientInfo {
 	w.lspStateCalls++
 	return w.lspStates
@@ -749,13 +755,19 @@ func TestBusyRefreshCarriesReadyAndModel(t *testing.T) {
 // the client/server workspace does.
 type statusWorkspace struct {
 	countingWorkspace
-	status      workspace.AgentStatus
-	statusCalls int
+	status             workspace.AgentStatus
+	statusCalls        int
+	sessionStatusCalls int
 }
 
 func (w *statusWorkspace) AgentStatus() workspace.AgentStatus {
 	w.statusCalls++
 	return w.status
+}
+
+func (w *statusWorkspace) AgentSessionStatus(string) (bool, workspace.AgentModel) {
+	w.sessionStatusCalls++
+	return w.status.Busy, w.status.Model
 }
 
 // TestBusyRefreshUsesSingleAgentStatus: a workspace that reports the
@@ -774,12 +786,48 @@ func TestBusyRefreshUsesSingleAgentStatus(t *testing.T) {
 	runCmds(m, cmd)
 
 	require.Equal(t, 1, ws.statusCalls)
+	require.LessOrEqual(t, ws.sessionStatusCalls, 1)
 	require.Zero(t, ws.agentBusyCalls)
 	require.Zero(t, ws.modelCalls)
 	require.True(t, m.agentReady)
 	sel := m.selectedLargeModel()
 	require.NotNil(t, sel)
 	require.Equal(t, "test-model", sel.ModelCfg.Model)
+}
+
+// sessionModelWorkspace runs its session on a model off the default.
+type sessionModelWorkspace struct {
+	statusWorkspace
+	sessionModel workspace.AgentModel
+}
+
+func (w *sessionModelWorkspace) AgentSessionStatus(string) (bool, workspace.AgentModel) {
+	return false, w.sessionModel
+}
+
+// TestBusyRefreshShowsSessionModel: the probe reports the current session's
+// model in place of the default while keeping the workspace's agent, so
+// the input mode still follows it.
+func TestBusyRefreshShowsSessionModel(t *testing.T) {
+	pinTTLs(t)
+
+	ws := &sessionModelWorkspace{
+		statusWorkspace: statusWorkspace{status: workspace.AgentStatus{Model: workspace.AgentModel{
+			Agent:    config.AgentPlan,
+			ModelCfg: config.SelectedModel{Model: "default-model", Provider: "prov"},
+		}}},
+		sessionModel: workspace.AgentModel{ModelCfg: config.SelectedModel{Model: "session-model", Provider: "prov"}},
+	}
+	m := newBusyUI(ws)
+
+	_, cmd := m.Update(plainMsg{}) // stale caches: the backstop dispatches
+	runCmds(m, cmd)
+
+	sel := m.selectedLargeModel()
+	require.NotNil(t, sel)
+	require.Equal(t, "session-model", sel.ModelCfg.Model)
+	require.Equal(t, config.AgentPlan, sel.Agent)
+	require.Equal(t, uiInputModePlan, m.mode)
 }
 
 // TestAgentModelChangedRefreshesModel: after a model change

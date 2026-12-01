@@ -188,6 +188,14 @@ func (c *recordingCoordinator) ConfirmSummarize(context.Context, string, compact
 
 func (c *recordingCoordinator) DiscardSummarize(context.Context, string, string) error { return nil }
 
+func (c *recordingCoordinator) SessionModel(context.Context, string) (agent.Model, error) {
+	return agent.Model{}, nil
+}
+
+func (c *recordingCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
+
 // fullFakeSessions adapts fakeChannelSessions to the full session.Service
 // interface by embedding it; only the channelSessionStore subset is
 // implemented, which is all the channel router touches.

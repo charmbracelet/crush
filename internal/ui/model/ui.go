@@ -3578,14 +3578,20 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 		return tea.Batch(cmds...)
 	}
 
-	// Handle cancel key when agent is busy.
-	if key.Matches(msg, m.keyMap.Chat.Cancel) {
-		if m.isAgentBusy() {
-			if cmd := m.cancelAgent(); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-			return tea.Batch(cmds...)
+	// Handle the interrupt key when the agent is busy. Esc only means
+	// "interrupt" while the composer is focused and nothing is layered
+	// over it: the autocomplete popup and shell (bang) mode claim esc
+	// first, and an unfocused input leaves esc to its other jobs (clear
+	// selection, close dialogs).
+	if key.Matches(msg, m.keyMap.Chat.Cancel) &&
+		m.isAgentBusy() &&
+		m.focus == uiFocusEditor &&
+		!m.completionsOpen &&
+		!m.bangMode {
+		if cmd := m.cancelAgent(); cmd != nil {
+			cmds = append(cmds, cmd)
 		}
+		return tea.Batch(cmds...)
 	}
 
 	switch m.state {
@@ -3805,6 +3811,13 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				if cmd != nil {
 					cmds = append(cmds, cmd)
 				}
+			case m.bangMode && key.Matches(msg, m.keyMap.Editor.Escape):
+				// Shell mode consumes esc: leave it without arming an
+				// interrupt, mirroring the empty-prompt backspace exit
+				// below.
+				m.bangMode = false
+				m.bangWasEmpty = false
+				m.setEditorPrompt(m.permModeCached())
 			case key.Matches(msg, m.keyMap.Editor.Escape):
 				cmd := m.handleHistoryEscape(msg)
 				if cmd != nil {
@@ -4327,9 +4340,9 @@ func (m *UI) ShortHelp() []key.Binding {
 		if m.isAgentBusy() {
 			cancelBinding := k.Chat.Cancel
 			if m.isCanceling {
-				cancelBinding.SetHelp("esc", "press again to cancel")
-			} else if m.promptQueue.ServerQueued() {
-				cancelBinding.SetHelp("esc", "clear queue")
+				cancelBinding.SetHelp("esc", "again to interrupt")
+			} else {
+				cancelBinding.SetHelp("esc", "interrupt")
 			}
 			binds = append(binds, cancelBinding)
 		}
@@ -4443,9 +4456,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 		if m.isAgentBusy() {
 			cancelBinding := k.Chat.Cancel
 			if m.isCanceling {
-				cancelBinding.SetHelp("esc", "press again to cancel")
-			} else if m.promptQueue.ServerQueued() {
-				cancelBinding.SetHelp("esc", "clear queue")
+				cancelBinding.SetHelp("esc", "again to interrupt")
+			} else {
+				cancelBinding.SetHelp("esc", "interrupt")
 			}
 			binds = append(binds, []key.Binding{cancelBinding})
 		}
@@ -6055,7 +6068,7 @@ func (m *UI) runShellCommandInternal(command string, isFirstMessage bool) tea.Cm
 	return tea.Batch(cmds...)
 }
 
-const cancelTimerDuration = 2 * time.Second
+const cancelTimerDuration = 5 * time.Second
 
 // cancelTimerCmd creates a command that expires the cancel timer.
 func cancelTimerCmd() tea.Cmd {
@@ -6099,18 +6112,9 @@ func (m *UI) cancelAgent() tea.Cmd {
 		return m.dispatchBusyRefresh()
 	}
 
-	// Queued prompts pending: esc clears the queue, decided from the cached
-	// queue rather than a synchronous workspace probe.
-	if m.promptQueue.ServerQueued() {
-		m.com.Workspace.AgentClearQueue(m.session.ID)
-		m.promptQueue.ClearServer()
-		m.promptQueueCheckedAt = time.Now()
-		// Bump the queue generation so a fetch started before this clear
-		// cannot land and repopulate the pill we just emptied.
-		m.invalidatePromptQueue()
-		m.updateLayoutAndSize()
-		return nil
-	}
+	// Queued prompts no longer change the meaning of the first press: esc
+	// is always a uniform double-press interrupt. The queued prompts are
+	// settled when the run is actually cancelled (see the branch above).
 
 	// First escape press - set canceling state and start timer.
 	m.isCanceling = true

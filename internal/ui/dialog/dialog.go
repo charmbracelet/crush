@@ -1,6 +1,8 @@
 package dialog
 
 import (
+	"image/color"
+	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/key"
@@ -339,10 +341,65 @@ func DrawOnboardingCursor(scr uv.Screen, area uv.Rectangle, view string, cur *te
 }
 
 // Draw renders the overlay and its dialogs.
-func (d *Overlay) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+func (d *Overlay) Draw(scr uv.Screen, area uv.Rectangle, base color.Color) *tea.Cursor {
 	var cur *tea.Cursor
-	for _, dialog := range d.dialogs {
-		cur = dialog.Draw(scr, area)
+
+	// Every dialog below the top one draws first: the scrim below then
+	// pushes them back together with the scene, so focus belongs to the
+	// top dialog alone.
+	for _, dialog := range d.dialogs[:max(0, len(d.dialogs)-1)] {
+		if c := dialog.Draw(scr, area); c != nil {
+			cur = c
+		}
 	}
+	if len(d.dialogs) == 0 {
+		return cur
+	}
+
+	scrimScreen(scr, area, base)
+
+	// The top dialog shows how it was reached, so a sub-dialog reads as
+	// one level deeper instead of a second surface with no history.
+	top := d.dialogs[len(d.dialogs)-1]
+	if sink, ok := top.(BreadcrumbSink); ok {
+		sink.SetBreadcrumb(d.breadcrumb())
+	}
+	cur = top.Draw(scr, area)
 	return cur
+}
+
+// breadcrumb returns the trail of titled dialogs below the top one,
+// ending in a separator, so a title can read "Commands › Themes". An
+// empty stack below yields no trail at all.
+func (d *Overlay) breadcrumb() string {
+	var titles []string
+	for _, dlg := range d.dialogs[:max(0, len(d.dialogs)-1)] {
+		if t, ok := dlg.(TitledDialog); ok {
+			titles = append(titles, t.DialogTitle())
+		}
+	}
+	if len(titles) == 0 {
+		return ""
+	}
+	return strings.Join(titles, " "+breadcrumbSeparator+" ") + " " + breadcrumbSeparator + " "
+}
+
+// breadcrumbSeparator joins the levels of a breadcrumb trail.
+const breadcrumbSeparator = "›"
+
+// TitledDialog is a dialog that can name itself, so dialogs opening
+// above it can show how they were reached.
+type TitledDialog interface {
+	Dialog
+	// DialogTitle returns the dialog's name for a breadcrumb trail.
+	DialogTitle() string
+}
+
+// BreadcrumbSink is a dialog that shows how it was reached when it opens
+// above another titled dialog. The trail is set before each Draw.
+type BreadcrumbSink interface {
+	Dialog
+	// SetBreadcrumb sets the trail, e.g. "Commands › ". Empty when this
+	// dialog is the bottom of the stack.
+	SetBreadcrumb(trail string)
 }

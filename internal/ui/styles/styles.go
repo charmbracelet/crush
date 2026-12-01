@@ -116,7 +116,6 @@ type Styles struct {
 
 	// Header
 	Header struct {
-		Charm             lipgloss.Style // Style for "Charm™" label
 		Diagonals         lipgloss.Style // Style for diagonal separators (╱)
 		Percentage        lipgloss.Style // Style for context percentage
 		HypercreditIcon   lipgloss.Style // Style for Hypercredit count (◆ N)
@@ -126,7 +125,6 @@ type Styles struct {
 		GitBranch         lipgloss.Style // Style for the current git branch name
 		Separator         lipgloss.Style // Style for separator dots (•)
 		Wrapper           lipgloss.Style // Outer container for the entire header row
-		LogoGradCanvas    lipgloss.Style // Canvas for the compact "CRUSH" gradient
 		LogoGradFromColor color.Color    // "CRUSH" wordmark gradient start
 		LogoGradToColor   color.Color    // "CRUSH" wordmark gradient end
 	}
@@ -198,6 +196,14 @@ type Styles struct {
 	// Editor
 	Editor struct {
 		Textarea textarea.Styles
+
+		// Frame is the heavy-ish border around the chat composer. It draws a
+		// left rule and a bottom edge; the body keeps its own padding.
+		Frame        lipgloss.Style
+		FrameBlurred lipgloss.Style
+		// Shell (bang) mode tint.
+		FrameShell        lipgloss.Style
+		FrameShellBlurred lipgloss.Style
 
 		// Normal mode prompt ("> " icon on the first line, "::: " after).
 		PromptNormalIconFocused lipgloss.Style
@@ -275,16 +281,10 @@ type Styles struct {
 
 	// Logo
 	Logo struct {
-		FieldColor         color.Color
-		TitleColorA        color.Color
-		TitleColorB        color.Color
-		CharmColor         color.Color
-		VersionColor       color.Color
-		SmallCharm         lipgloss.Style // "Charm™" label in SmallRender
-		SmallDiagonals     lipgloss.Style // Diagonal line fill in SmallRender
-		GradCanvas         lipgloss.Style // Blank canvas for gradient painting
-		SmallGradFromColor color.Color    // Small "Crush" wordmark gradient start
-		SmallGradToColor   color.Color    // Small "Crush" wordmark gradient end
+		// Wordmark is the single color the pixel wordmark is painted in.
+		Wordmark color.Color
+		// SmallWordmark is the color of the sidebar's small wordmark.
+		SmallWordmark color.Color
 	}
 
 	// Working indicator gradient (spinners/shimmers on assistant "thinking",
@@ -377,6 +377,12 @@ type Styles struct {
 		UserFocused      lipgloss.Style
 		AssistantBlurred lipgloss.Style
 		AssistantFocused lipgloss.Style
+
+		// Raised user-message block. The left rule is tinted by state:
+		// focus, normal, and pending (queued) variants.
+		BlockBlurred lipgloss.Style
+		BlockFocused lipgloss.Style
+		BlockPending lipgloss.Style
 		NoContent        lipgloss.Style
 		Thinking         lipgloss.Style
 		ErrorTag         lipgloss.Style
@@ -427,6 +433,16 @@ type Styles struct {
 		IconSuccess   lipgloss.Style
 		IconError     lipgloss.Style
 		IconCancelled lipgloss.Style
+
+		// Raised panel chrome (see panel.go). Panel and its variants carry
+		// the background, heavy left rule, and padding; the header and error
+		// styles paint the inner rows.
+		Panel              lipgloss.Style
+		PanelHover         lipgloss.Style
+		PanelWarning       lipgloss.Style
+		PanelHeader        lipgloss.Style
+		PanelHeaderWarning lipgloss.Style
+		PanelError         lipgloss.Style
 
 		// Tool name styles
 		NameNormal lipgloss.Style // Top-level tool name
@@ -603,6 +619,16 @@ type Styles struct {
 			InfoBlurred lipgloss.Style
 			InfoFocused lipgloss.Style
 		}
+
+		// ValueOn and ValueWarn style the on/off values a command row
+		// shows in its info column. Warn is reserved for the permissive
+		// modes, so "on" there reads as a warning rather than a fact.
+		ValueOn   lipgloss.Style
+		ValueWarn lipgloss.Style
+
+		// Breadcrumb styles the trail of dialogs opened to reach the
+		// one on screen, ahead of its title.
+		Breadcrumb lipgloss.Style
 
 		Models struct {
 			ConfiguredText lipgloss.Style // "Configured" badge shown on the ModelGroup header

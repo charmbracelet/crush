@@ -13,8 +13,8 @@ import (
 )
 
 type cell struct {
-	r    rune
-	sgr  string
+	r   rune
+	sgr string
 }
 
 type screen struct {

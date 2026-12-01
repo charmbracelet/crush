@@ -42,6 +42,8 @@ type UserMessageItem struct {
 	attachments *attachments.Renderer
 	message     *message.Message
 	sty         *styles.Styles
+	// pending dims the block's left rule while the prompt is queued.
+	pending bool
 }
 
 // newAttachmentRenderer builds the renderer user messages use to draw their
@@ -69,6 +71,39 @@ func (m *UserMessageItem) Message() *message.Message {
 	return m.message
 }
 
+// blockStyle returns the raised block chrome for the current focus/pending
+// state.
+func (m *UserMessageItem) blockStyle() lipgloss.Style {
+	switch {
+	case m.pending:
+		return m.sty.Messages.BlockPending
+	case m.focused:
+		return m.sty.Messages.BlockFocused
+	default:
+		return m.sty.Messages.BlockBlurred
+	}
+}
+
+// SetFocused implements MessageItem. The block chrome depends on focus, so
+// the raw render cache must be dropped when it flips.
+func (m *UserMessageItem) SetFocused(focused bool) {
+	if m.focused == focused {
+		return
+	}
+	m.focusableMessageItem.SetFocused(focused)
+	m.clearCache()
+}
+
+// SetPending marks the message as queued, dimming its left rule.
+func (m *UserMessageItem) SetPending(pending bool) {
+	if m.pending == pending {
+		return
+	}
+	m.pending = pending
+	m.clearCache()
+	m.Bump()
+}
+
 // RawRender implements [MessageItem].
 func (m *UserMessageItem) RawRender(width int) string {
 	cappedWidth := cappedMessageWidth(width)
@@ -79,39 +114,42 @@ func (m *UserMessageItem) RawRender(width int) string {
 		return m.renderHighlighted(content, cappedWidth, height)
 	}
 
+	block := m.blockStyle()
+	innerWidth := max(0, cappedWidth-block.GetHorizontalFrameSize())
+	content = block.Width(cappedWidth).Render(m.renderBody(innerWidth))
+	height = lipgloss.Height(content)
+	m.setCachedRender(content, cappedWidth, height)
+	return m.renderHighlighted(content, cappedWidth, height)
+}
+
+// renderBody renders the message text (and any attachments) at the given
+// inner width.
+func (m *UserMessageItem) renderBody(width int) string {
 	msgContent := strings.TrimSpace(m.message.Content().Text)
 
-	// Check if this is a skill invocation (loaded_skill XML)
-	if strings.HasPrefix(msgContent, "<loaded_skill>") {
-		content = m.renderSkillInvocation(msgContent, cappedWidth)
-		height = lipgloss.Height(content)
-		m.setCachedRender(content, cappedWidth, height)
-		return m.renderHighlighted(content, cappedWidth, height)
-	}
+	var content string
+	switch {
+	case strings.HasPrefix(msgContent, "<loaded_skill>"):
+		content = m.renderSkillInvocation(msgContent, width)
+	case strings.HasPrefix(msgContent, "<channel"):
+		content = m.renderChannelMessage(msgContent, width)
+	default:
+		renderer := common.UserMarkdownRenderer(m.sty, width)
+		mu := common.LockMarkdownRenderer(renderer)
 
-	// Check if this is a channel-originated message.
-	if strings.HasPrefix(msgContent, "<channel") {
-		content = m.renderChannelMessage(msgContent, cappedWidth)
-		height = lipgloss.Height(content)
-		m.setCachedRender(content, cappedWidth, height)
-		return m.renderHighlighted(content, cappedWidth, height)
-	}
+		mu.Lock()
+		result, err := renderer.Render(msgContent)
+		mu.Unlock()
 
-	renderer := common.UserMarkdownRenderer(m.sty, cappedWidth)
-	mu := common.LockMarkdownRenderer(renderer)
-
-	mu.Lock()
-	result, err := renderer.Render(msgContent)
-	mu.Unlock()
-
-	if err != nil {
-		content = msgContent
-	} else {
-		content = strings.TrimSuffix(result, "\n")
+		if err != nil {
+			content = msgContent
+		} else {
+			content = strings.TrimSuffix(result, "\n")
+		}
 	}
 
 	if len(m.message.BinaryContent()) > 0 {
-		attachmentsStr := m.renderAttachments(cappedWidth)
+		attachmentsStr := m.renderAttachments(width)
 		if content == "" {
 			content = attachmentsStr
 		} else {
@@ -119,9 +157,7 @@ func (m *UserMessageItem) RawRender(width int) string {
 		}
 	}
 
-	height = lipgloss.Height(content)
-	m.setCachedRender(content, cappedWidth, height)
-	return m.renderHighlighted(content, cappedWidth, height)
+	return content
 }
 
 // renderSkillInvocation renders a loaded_skill XML as a special UI element.
@@ -187,10 +223,9 @@ func (m *UserMessageItem) fallbackRender(content string, width int) string {
 
 // Render implements MessageItem.
 func (m *UserMessageItem) Render(width int) string {
-	// Bypass the prefix cache while a highlight range is active so
-	// selection drags reflect immediately without invalidating the
-	// cache. Highlight changes are intentionally applied "above" the
-	// prefix cache.
+	// The raised block already carries the focus/pending tint, so there is
+	// no per-line prefix to prepend. Keep the prefixed cache keyed by focus
+	// so it still invalidates when focus flips.
 	useCache := !m.isHighlighted()
 	var key uint64
 	if m.focused {
@@ -201,17 +236,7 @@ func (m *UserMessageItem) Render(width int) string {
 			return cached
 		}
 	}
-	var prefix string
-	if m.focused {
-		prefix = m.sty.Messages.UserFocused.Render()
-	} else {
-		prefix = m.sty.Messages.UserBlurred.Render()
-	}
-	lines := strings.Split(m.RawRender(width), "\n")
-	for i, line := range lines {
-		lines[i] = prefix + line
-	}
-	out := strings.Join(lines, "\n")
+	out := m.RawRender(width)
 	if useCache {
 		m.setCachedPrefixedRender(out, width, key)
 	}

@@ -37,6 +37,10 @@ type Reasoning struct {
 		UpDown   key.Binding
 		Close    key.Binding
 	}
+
+	// breadcrumb is the trail of dialogs opened to reach this
+	// one, shown ahead of the title. Empty at the bottom of the stack.
+	breadcrumb string
 }
 
 // ReasoningItem represents a reasoning effort list item.
@@ -154,9 +158,20 @@ func (r *Reasoning) Cursor() *tea.Cursor {
 }
 
 // Draw implements [Dialog].
+// SetBreadcrumb implements [BreadcrumbSink]. The overlay sets the trail
+// before each draw; an empty trail means this dialog is the bottom of
+// the stack.
+func (r *Reasoning) SetBreadcrumb(trail string) {
+	r.breadcrumb = trail
+}
+
+// DialogTitle implements [TitledDialog].
+func (r *Reasoning) DialogTitle() string { return "Reasoning effort" }
+
 func (r *Reasoning) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := r.com.Styles
 	f := newPickerFrame(t, area, reasoningDialogMaxWidth, 0, &r.input, &r.help, r)
+	f.Breadcrumb = r.breadcrumb
 	f.Title = "Select Reasoning Effort"
 	f.addInput()
 	// Fit the dialog to the list content, within the min/max bounds.

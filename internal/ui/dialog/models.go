@@ -69,7 +69,7 @@ func (mt ModelType) Placeholder() string {
 }
 
 const (
-	onboardingModelInputPlaceholder = "Find your fave"
+	onboardingModelInputPlaceholder = "Filter models"
 	largeModelInputPlaceholder      = "Choose a model for large, complex tasks"
 	smallModelInputPlaceholder      = "Choose a model for small, simple tasks"
 )
@@ -124,6 +124,10 @@ type Models struct {
 
 	lastClickTime time.Time
 	lastClickID   string
+
+	// breadcrumb is the trail of dialogs opened to reach this
+	// one, shown ahead of the title. Empty at the bottom of the stack.
+	breadcrumb string
 }
 
 var _ Dialog = (*Models)(nil)
@@ -415,6 +419,19 @@ func (m *Models) renderModelTypeRadio(largeLabel, smallLabel string) string {
 		smallRadio, textStyle.Render(smallLabel))
 }
 
+// emptyListMessage states why the list shows nothing: no models are
+// available at all, or none match what was typed, with the way out.
+func (m *Models) emptyListMessage() string {
+	switch {
+	case !m.list.HasModels():
+		return "No models available."
+	case m.input.Value() != "":
+		return fmt.Sprintf("No model matches %q. esc clears.", m.input.Value())
+	default:
+		return emptyNoMatches
+	}
+}
+
 // basePlaceholder returns the untruncated input placeholder.
 func (m *Models) basePlaceholder() string {
 	if m.isOnboarding {
@@ -424,17 +441,32 @@ func (m *Models) basePlaceholder() string {
 }
 
 // Draw implements [Dialog].
+// SetBreadcrumb implements [BreadcrumbSink]. The overlay sets the trail
+// before each draw; an empty trail means this dialog is the bottom of
+// the stack.
+func (m *Models) SetBreadcrumb(trail string) {
+	m.breadcrumb = trail
+}
+
+// DialogTitle implements [TitledDialog].
+func (m *Models) DialogTitle() string { return "model" }
+
 func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := m.com.Styles
 	f := newPickerFrame(t, area, defaultModelsDialogMaxWidth, defaultDialogHeight, &m.input, &m.help, m)
+	f.Breadcrumb = m.breadcrumb
 	// Ellipsize the placeholder instead of letting it cut off mid-word.
 	m.input.Placeholder = ansi.Truncate(m.basePlaceholder(), f.inputWidth, "…")
 	if m.isOnboarding {
-		// Onboarding has no title or frame and sits below the logo.
+		// Onboarding has no frame and sits below the wordmark. Its title
+		// and subtitle answer "what is this" from inside the dialog, so
+		// there is no intro line floating above the list.
+		mp := t.Dialog.Models.ModelPicker
 		f.IsOnboarding = true
 		f.height = max(0, area.Dy()-t.Dialog.View.GetVerticalBorderSize()-
 			onboardingLogoHeight-onboardingTopGap(area.Dy()))
-		f.AddPart(t.Dialog.PrimaryText.Render("To start, let's choose a provider and model."))
+		f.AddPart(mp.Title.Render("Choose a model to begin"))
+		f.AddPart(t.Dialog.SecondaryText.Render("You can change this anytime with ctrl+l."))
 	} else {
 		// The zen picker trades the gradient banner for a small wordmark,
 		// a horizontal hairline and a quiet frame.
@@ -464,11 +496,7 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		f.addInput()
 	}
 
-	msg := emptyNoMatches
-	if !m.list.HasModels() {
-		msg = "No models available."
-	}
-	f.addList(m.list, m.list.VisibleCount() == 0, msg, nil)
+	f.addList(m.list, m.list.VisibleCount() == 0, m.emptyListMessage(), nil)
 
 	cur := m.Cursor()
 	view := f.Render()

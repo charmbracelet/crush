@@ -154,9 +154,9 @@ func TestQueuedPrompt_SessionSwitchDropsPending(t *testing.T) {
 	require.Zero(t, m.promptQueue.Shown())
 }
 
-// TestQueuedPrompt_EscWithOnlyPendingCancels pins that esc clears only the
-// server queue: prompts still being submitted are not there to clear, so
-// esc arms and then cancels the running turn instead.
+// TestQueuedPrompt_EscWithOnlyPendingCancels pins that prompts still being
+// submitted (not yet in the server queue) do not change the double-press:
+// esc arms, then cancels the running turn.
 func TestQueuedPrompt_EscWithOnlyPendingCancels(t *testing.T) {
 	m, ws := newQueueUI(t)
 
@@ -171,8 +171,8 @@ func TestQueuedPrompt_EscWithOnlyPendingCancels(t *testing.T) {
 	require.Equal(t, 1, ws.cancelCalls, "second esc cancels the turn")
 }
 
-// The esc hint must match what esc does: with only pending prompts it does
-// not clear a queue.
+// The esc hint must match what esc does: it always interrupts, regardless
+// of queued prompts, and never claims to clear the queue.
 func TestQueuedPrompt_EscHelpMatchesQueue(t *testing.T) {
 	m, ws := newQueueUI(t)
 	m.state = uiChat
@@ -190,11 +190,11 @@ func TestQueuedPrompt_EscHelpMatchesQueue(t *testing.T) {
 
 	submit(t, m, "next")
 	ws.queued = nil
-	require.NotContains(t, escHelps(), "clear queue", "pending prompts are not in the queue esc clears")
+	require.Equal(t, []string{"interrupt", "interrupt"}, escHelps())
 
 	ws.queued = []string{"next"}
 	fetch(m, ws)
-	require.Equal(t, []string{"clear queue", "clear queue"}, escHelps())
+	require.Equal(t, []string{"interrupt", "interrupt"}, escHelps())
 }
 
 func TestQueuedPrompt_HiddenNeverShows(t *testing.T) {

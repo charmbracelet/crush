@@ -56,6 +56,10 @@ type Theme struct {
 		CancelDelete  key.Binding
 		Close         key.Binding
 	}
+
+	// breadcrumb is the trail of dialogs opened to reach this
+	// one, shown ahead of the title. Empty at the bottom of the stack.
+	breadcrumb string
 }
 
 // ThemeSectionHeader is a non-selectable section divider in the theme
@@ -447,9 +451,20 @@ func (th *Theme) currentThemeName() string {
 	return cfg.Options.TUI.ActiveTheme
 }
 
+// SetBreadcrumb implements [BreadcrumbSink]. The overlay sets the trail
+// before each draw; an empty trail means this dialog is the bottom of
+// the stack.
+func (th *Theme) SetBreadcrumb(trail string) {
+	th.breadcrumb = trail
+}
+
+// DialogTitle implements [TitledDialog].
+func (th *Theme) DialogTitle() string { return "Themes" }
+
 func (th *Theme) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := th.com.Styles
 	f := newPickerFrame(t, area, defaultDialogMaxWidth, defaultDialogHeight, &th.input, &th.help, th)
+	f.Breadcrumb = th.breadcrumb
 	f.Title = "Themes"
 	var cur *tea.Cursor
 	var renaming *ThemeItem

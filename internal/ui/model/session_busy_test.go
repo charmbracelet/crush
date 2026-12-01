@@ -458,10 +458,11 @@ func TestSendMessageSetsOptimisticBusy(t *testing.T) {
 	require.Equal(t, 1, ws.cancelCalls, "second esc press must cancel the agent")
 }
 
-// TestCancelAgentClearsQueueFromCachedCount: the queue-clear decision must
-// come from the memoized count — no synchronous AgentQueuedPrompts probe —
-// and clearing must zero the cached count immediately.
-func TestCancelAgentClearsQueueFromCachedCount(t *testing.T) {
+// TestCancelAgentUniformDoublePress pins that queued prompts no longer
+// change the meaning of esc: the first press always arms without touching
+// the queue (and without a synchronous AgentQueuedPrompts probe), and the
+// second press aborts the run.
+func TestCancelAgentUniformDoublePress(t *testing.T) {
 	pinTTLs(t)
 
 	ws := &countingWorkspace{ready: true, queued: []string{"a"}}
@@ -471,13 +472,15 @@ func TestCancelAgentClearsQueueFromCachedCount(t *testing.T) {
 	ws.resetCounters()
 
 	cmd := m.cancelAgent()
-	require.Nil(t, cmd)
-	require.Equal(t, 1, ws.clearQueueCalls, "esc with a queue must clear it")
-	require.Zero(t, ws.queuedCalls, "the decision must use the cached count, not a probe")
-	require.Zero(t, ws.queueListCalls, "the decision must use the cached count, not a probe")
-	require.Zero(t, m.promptQueue.Shown(), "the cached count must be zeroed immediately")
-	require.Empty(t, m.promptQueue.Items())
-	require.False(t, m.isCanceling, "clearing the queue must not arm cancellation")
+	require.NotNil(t, cmd, "first esc must arm the double-press")
+	require.True(t, m.isCanceling)
+	require.Zero(t, ws.clearQueueCalls, "the first press must not clear the queue")
+	require.Zero(t, ws.queuedCalls, "arming must use the cached count, not a probe")
+	require.Zero(t, ws.queueListCalls, "arming must use the cached count, not a probe")
+
+	m.cancelAgent()
+	require.False(t, m.isCanceling)
+	require.Equal(t, 1, ws.cancelCalls, "second esc must cancel the agent")
 }
 
 // TestBackstopRefreshesStaleCaches: when the memoized state outlives its TTL

@@ -92,6 +92,10 @@ type Channels struct {
 		UpDown,
 		Close key.Binding
 	}
+
+	// breadcrumb is the trail of dialogs opened to reach this
+	// one, shown ahead of the title. Empty at the bottom of the stack.
+	breadcrumb string
 }
 
 var _ Dialog = (*Channels)(nil)
@@ -237,8 +241,19 @@ func (d *Channels) Cursor() *tea.Cursor {
 }
 
 // Draw implements Dialog.
+// SetBreadcrumb implements [BreadcrumbSink]. The overlay sets the trail
+// before each draw; an empty trail means this dialog is the bottom of
+// the stack.
+func (d *Channels) SetBreadcrumb(trail string) {
+	d.breadcrumb = trail
+}
+
+// DialogTitle implements [TitledDialog].
+func (d *Channels) DialogTitle() string { return "Channels" }
+
 func (d *Channels) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	f := newPickerFrame(d.com.Styles, area, defaultDialogMaxWidth, defaultDialogHeight, &d.input, &d.help, d)
+	f.Breadcrumb = d.breadcrumb
 	f.Title = "Channels"
 	f.addInput()
 	msg := emptyNoMatches

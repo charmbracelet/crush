@@ -77,12 +77,6 @@ const (
 	compactModeHeightBreakpoint = 30
 )
 
-// If pasted text has more than 10 newlines, treat it as a file attachment.
-const pasteLinesThreshold = 10
-
-// If pasted text has more than 1000 columns, treat it as a file attachment.
-const pasteColsThreshold = 1000
-
 // Session details panel max height.
 const sessionDetailsMaxHeight = 20
 
@@ -372,6 +366,9 @@ type UI struct {
 
 	// Editor components
 	textarea textarea.Model
+
+	// pastes backs the atomic labels shown for large pasted text.
+	pastes pasteStore
 
 	// textareaMouseSelecting tracks whether a mouse selection gesture is
 	// currently in progress within the textarea (left button held after a
@@ -1430,6 +1427,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// editor layout area, above the textarea.
 		if m.activeInline == nil && msg.Button == uv.MouseLeft && len(m.attachments.List()) > 0 && msg.Y == m.layout.editor.Min.Y {
 			relX := msg.X - m.layout.editor.Min.X
+			if m.state == uiChat && m.homeDock == nil {
+				relX -= composerFrameWidth
+			}
 			if m.changeAttachments(func() bool { return m.attachments.HandleClick(relX) }) {
 				return m, tea.Batch(cmds...)
 			}
@@ -1657,6 +1657,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		prevHeight := m.textarea.Height()
 		m.textarea.SetValue(msg.Text)
 		m.textarea.MoveToEnd()
+		m.pastes.reset()
 		m.syncBangModeFromTextarea()
 		cmds = append(cmds, m.updateTextareaWithPrevHeight(msg, prevHeight))
 	case shellStreamMsg:
@@ -2491,7 +2492,8 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 
 	// Open dialog message.
 	case dialog.ActionOpenDialog:
-		m.dialog.CloseDialog(dialog.CommandsID)
+		// Keep the palette in the stack: a sub-dialog shows the trail of
+		// how it was reached, and esc returns one level to the palette.
 		if cmd := m.openDialog(msg.DialogID); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
@@ -2575,7 +2577,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 			cmds = append(cmds, util.ReportWarn("Agent is working, please wait..."))
 			break
 		}
-		editorValue := m.textarea.Value()
+		editorValue := m.expandPastedText(m.textarea.Value())
 		if m.bangMode {
 			editorValue = "!" + editorValue
 		}
@@ -3514,14 +3516,20 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 		return tea.Batch(cmds...)
 	}
 
-	// Handle cancel key when agent is busy.
-	if key.Matches(msg, m.keyMap.Chat.Cancel) {
-		if m.isAgentBusy() {
-			if cmd := m.cancelAgent(); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-			return tea.Batch(cmds...)
+	// Handle the interrupt key when the agent is busy. Esc only means
+	// "interrupt" while the composer is focused and nothing is layered
+	// over it: the autocomplete popup and shell (bang) mode claim esc
+	// first, and an unfocused input leaves esc to its other jobs (clear
+	// selection, close dialogs).
+	if key.Matches(msg, m.keyMap.Chat.Cancel) &&
+		m.isAgentBusy() &&
+		m.focus == uiFocusEditor &&
+		!m.completionsOpen &&
+		!m.bangMode {
+		if cmd := m.cancelAgent(); cmd != nil {
+			cmds = append(cmds, cmd)
 		}
+		return tea.Batch(cmds...)
 	}
 
 	switch m.state {
@@ -3561,8 +3569,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				}
 				return tea.Batch(cmds...)
 			}
+			value = m.expandPastedText(value)
 			prevHeight := m.textarea.Height()
 			m.textarea.Reset()
+			m.pastes.reset()
 			if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
@@ -3653,6 +3663,8 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				}
 
 				value = strings.TrimSpace(value)
+				value = m.expandPastedText(value)
+				m.pastes.reset()
 				if value == "exit" || value == "quit" {
 					return m.openQuitDialog()
 				}
@@ -3703,7 +3715,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					cmds = append(cmds, util.ReportWarn("Agent is working, please wait..."))
 					break
 				}
-				editorValue := m.textarea.Value()
+				editorValue := m.expandPastedText(m.textarea.Value())
 				if m.bangMode {
 					editorValue = "!" + editorValue
 				}
@@ -3716,7 +3728,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			case key.Matches(msg, m.keyMap.Editor.CopySelection):
 				if m.textarea.HasSelection() {
 					cmds = append(cmds, common.CopyToClipboardWithCallback(
-						m.textarea.SelectedText(),
+						m.selectedPasteText(),
 						"Selection copied to clipboard",
 						nil,
 					))
@@ -3725,7 +3737,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			case key.Matches(msg, m.keyMap.Editor.CutSelection):
 				if m.textarea.HasSelection() {
 					cmds = append(cmds, common.CopyToClipboardWithCallback(
-						m.textarea.SelectedText(),
+						m.selectedPasteText(),
 						"Selection cut to clipboard",
 						nil,
 					))
@@ -3741,6 +3753,13 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				if cmd != nil {
 					cmds = append(cmds, cmd)
 				}
+			case m.bangMode && key.Matches(msg, m.keyMap.Editor.Escape):
+				// Shell mode consumes esc: leave it without arming an
+				// interrupt, mirroring the empty-prompt backspace exit
+				// below.
+				m.bangMode = false
+				m.bangWasEmpty = false
+				m.setEditorPrompt(m.permModeCached())
 			case key.Matches(msg, m.keyMap.Editor.Escape):
 				cmd := m.handleHistoryEscape(msg)
 				if cmd != nil {
@@ -4115,7 +4134,7 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// the full screen bounds because the dialogs will position themselves
 	// accordingly.
 	if m.dialog.HasDialogs() {
-		return m.dialog.Draw(scr, scr.Bounds())
+		return m.dialog.Draw(scr, scr.Bounds(), m.com.Styles.Background)
 	}
 
 	if (m.isHome() || m.homeDock != nil) && m.activeInline == nil {
@@ -4151,7 +4170,10 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 		if m.textarea.Focused() {
 			cur := m.textarea.Cursor()
-			cur.X++                            // Adjust for app margins
+			cur.X++ // Adjust for app margins
+			if m.state == uiChat && m.homeDock == nil {
+				cur.X += composerFrameWidth // Adjust for the composer frame
+			}
 			cur.Y += m.layout.editor.Min.Y + 1 // Offset for attachments row
 			return cur
 		}
@@ -4263,9 +4285,9 @@ func (m *UI) ShortHelp() []key.Binding {
 		if m.isAgentBusy() {
 			cancelBinding := k.Chat.Cancel
 			if m.isCanceling {
-				cancelBinding.SetHelp("esc", "press again to cancel")
-			} else if m.promptQueue.ServerQueued() {
-				cancelBinding.SetHelp("esc", "clear queue")
+				cancelBinding.SetHelp("esc", "again to interrupt")
+			} else {
+				cancelBinding.SetHelp("esc", "interrupt")
 			}
 			binds = append(binds, cancelBinding)
 		}
@@ -4376,9 +4398,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 		if m.isAgentBusy() {
 			cancelBinding := k.Chat.Cancel
 			if m.isCanceling {
-				cancelBinding.SetHelp("esc", "press again to cancel")
-			} else if m.promptQueue.ServerQueued() {
-				cancelBinding.SetHelp("esc", "clear queue")
+				cancelBinding.SetHelp("esc", "again to interrupt")
+			} else {
+				cancelBinding.SetHelp("esc", "interrupt")
 			}
 			binds = append(binds, []key.Binding{cancelBinding})
 		}
@@ -4684,12 +4706,17 @@ func (m *UI) forwardMouseToTextarea(msg tea.MouseMsg) (bool, tea.Cmd) {
 	// The textarea is rendered inside layout.editor below the attachments
 	// row. renderEditorView always reserves the first row for attachments
 	// (an empty line when there are none), so the textarea always starts
-	// one row below the editor top.
+	// one row below the editor top. In chat the composer frame insets it by
+	// one column.
 	const attachmentsRow = 1
-	origin := image.Pt(m.layout.editor.Min.X, m.layout.editor.Min.Y+attachmentsRow)
+	frame := 0
+	if m.state == uiChat && m.homeDock == nil {
+		frame = composerFrameWidth
+	}
+	origin := image.Pt(m.layout.editor.Min.X+frame, m.layout.editor.Min.Y+attachmentsRow)
 
 	// The textarea occupies its own height starting at the origin.
-	area := image.Rectangle{Min: origin, Max: origin.Add(image.Pt(m.layout.editor.Dx(), m.textarea.Height()))}
+	area := image.Rectangle{Min: origin, Max: origin.Add(image.Pt(max(0, m.layout.editor.Dx()-frame), m.textarea.Height()))}
 	if !image.Pt(mouse.X, mouse.Y).In(area) {
 		return false, nil
 	}
@@ -4748,8 +4775,11 @@ func (m *UI) updateSize() {
 	m.chat.SetSize(m.layout.main.Dx(), m.layout.main.Dy())
 	m.textarea.MaxHeight = TextareaMaxHeight
 	editorWidth := m.layout.editor.Dx()
-	if m.homePrompt {
+	switch {
+	case m.homePrompt:
 		editorWidth = firstScreenInputWidth(editorWidth)
+	case m.state == uiChat && m.activeInline == nil && m.homeDock == nil:
+		editorWidth = max(0, editorWidth-composerFrameWidth)
 	}
 	m.textarea.SetWidth(editorWidth)
 	if resizable, ok := m.activeInline.(dialog.ResizableInlineEditor); ok {
@@ -5508,15 +5538,19 @@ func (m *UI) insertMCPResourceCompletion(item completions.ResourceCompletionValu
 
 // completionsPosition returns the X and Y position for the completions popup.
 func (m *UI) completionsPosition() image.Point {
+	frame := 0
+	if m.state == uiChat && m.homeDock == nil {
+		frame = composerFrameWidth
+	}
 	cur := m.textarea.Cursor()
 	if cur == nil {
 		return image.Point{
-			X: m.layout.editor.Min.X,
+			X: m.layout.editor.Min.X + frame,
 			Y: m.layout.editor.Min.Y,
 		}
 	}
 	return image.Point{
-		X: cur.X + m.layout.editor.Min.X,
+		X: cur.X + m.layout.editor.Min.X + frame,
 		Y: m.layout.editor.Min.Y + cur.Y,
 	}
 }
@@ -5570,19 +5604,14 @@ func mimeOf(content []byte) string {
 }
 
 var readyPlaceholders = [...]string{
-	"Ready!",
-	"Ready...",
-	"Ready?",
+	"Ready",
 	"Ready for instructions",
 }
 
 var workingPlaceholders = [...]string{
-	"Working!",
-	"Working...",
-	"Brrrrr...",
-	"Prrrrrrrr...",
-	"Processing...",
-	"Thinking...",
+	"Working",
+	"Thinking",
+	"Processing",
 }
 
 // randomizePlaceholders selects random placeholder text for the textarea's
@@ -5594,15 +5623,15 @@ func (m *UI) randomizePlaceholders() {
 
 // renderEditorView renders the editor view with attachments if any.
 func (m *UI) renderEditorView(width int) string {
+	inner := max(0, width-composerFrameWidth)
 	var attachmentsView string
 	if len(m.attachments.List()) > 0 {
-		attachmentsView = m.attachments.Render(width)
+		attachmentsView = m.attachments.Render(inner)
 	}
-	return strings.Join([]string{
-		attachmentsView,
-		m.textarea.View(),
-		"", // margin at bottom of editor
-	}, "\n")
+	// The frame's bottom edge occupies the row that used to be a blank
+	// margin, so the body is just the attachments row and the textarea.
+	body := strings.Join([]string{attachmentsView, m.textarea.View()}, "\n")
+	return m.frameComposer(width, body)
 }
 
 // cacheSidebarLogo renders and caches the sidebar logo at the specified width.
@@ -5989,7 +6018,7 @@ func (m *UI) runShellCommandInternal(command string, isFirstMessage bool) tea.Cm
 	return tea.Batch(cmds...)
 }
 
-const cancelTimerDuration = 2 * time.Second
+const cancelTimerDuration = 5 * time.Second
 
 // cancelTimerCmd creates a command that expires the cancel timer.
 func cancelTimerCmd() tea.Cmd {
@@ -6031,18 +6060,9 @@ func (m *UI) cancelAgent() tea.Cmd {
 		return m.dispatchBusyRefresh()
 	}
 
-	// Queued prompts pending: esc clears the queue, decided from the cached
-	// queue rather than a synchronous workspace probe.
-	if m.promptQueue.ServerQueued() {
-		m.com.Workspace.AgentClearQueue(m.session.ID)
-		m.promptQueue.ClearServer()
-		m.promptQueueCheckedAt = time.Now()
-		// Bump the queue generation so a fetch started before this clear
-		// cannot land and repopulate the pill we just emptied.
-		m.invalidatePromptQueue()
-		m.updateLayoutAndSize()
-		return nil
-	}
+	// Queued prompts no longer change the meaning of the first press: esc
+	// is always a uniform double-press interrupt. The queued prompts are
+	// settled when the run is actually cancelled (see the branch above).
 
 	// First escape press - set canceling state and start timer.
 	m.isCanceling = true
@@ -6189,7 +6209,7 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 	}
 	hasQueue := m.promptQueue.Shown() > 0
 
-	commands, err := dialog.NewCommands(m.com, sessionID, hasSession, hasQueue, m.isTransparent, m.customCommands, m.mcpPrompts)
+	commands, err := dialog.NewCommands(m.com, sessionID, m.permModeCached(), hasSession, hasQueue, m.isTransparent, m.customCommands, m.mcpPrompts)
 	if err != nil {
 		return util.ReportError(err)
 	}
@@ -6775,22 +6795,11 @@ func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
 		return nil
 	}
 
-	if hasPasteExceededThreshold(msg) {
-		return func() tea.Msg {
-			content := []byte(msg.Content)
-			if int64(len(content)) > common.MaxAttachmentSize {
-				return util.ReportWarn("Paste is too big (>5mb)")
-			}
-			name := fmt.Sprintf("paste_%d.txt", m.pasteIdx())
-			mimeBufferSize := min(512, len(content))
-			mimeType := http.DetectContentType(content[:mimeBufferSize])
-			return message.Attachment{
-				FileName: name,
-				FilePath: name,
-				MimeType: mimeType,
-				Content:  content,
-			}
+	if label, ok := pasteLabel(msg.Content); ok {
+		if int64(len(msg.Content)) > common.MaxAttachmentSize {
+			return util.ReportWarn("Paste is too big (>5mb)")
 		}
+		return m.insertPasteLabel(label, strings.TrimSpace(msg.Content))
 	}
 
 	// Attempt to parse pasted content as file paths. If possible to parse,
@@ -6831,20 +6840,60 @@ func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-func hasPasteExceededThreshold(msg tea.PasteMsg) bool {
-	var (
-		lineCount = 0
-		colCount  = 0
-	)
-	for line := range strings.SplitSeq(msg.Content, "\n") {
-		lineCount++
-		colCount = max(colCount, len(line))
+// insertPasteLabel inserts label at the cursor, backing it with text. Pasting
+// the same text again right after its label expands the label instead.
+func (m *UI) insertPasteLabel(label, text string) tea.Cmd {
+	prevHeight := m.textarea.Height()
+	if m.textarea.HasSelection() {
+		m.textarea.DeleteSelection()
+	}
+	if m.expandRepeatedPaste(text) {
+		return m.handleTextareaHeightChange(prevHeight)
+	}
+	start := textareaCursorOffset(m.textarea)
+	m.textarea.InsertString(label + " ")
+	m.pastes.add(label, text, start)
+	m.checkBangModeAfterPaste()
+	return m.handleTextareaHeightChange(prevHeight)
+}
 
-		if lineCount > pasteLinesThreshold || colCount > pasteColsThreshold {
-			return true
+// expandRepeatedPaste expands a label whose paste text matches text when the
+// cursor sits right after it, mirroring OpenCode's re-paste behavior.
+func (m *UI) expandRepeatedPaste(text string) bool {
+	value := m.textarea.Value()
+	cursor := textareaCursorOffset(m.textarea)
+	for _, located := range m.pastes.locate(value) {
+		if located.text != text {
+			continue
 		}
+		if located.end != cursor && located.end+1 != cursor {
+			continue
+		}
+		m.textarea.SetValue(value[:located.start] + text + value[located.end:])
+		m.pastes.removeAt(located.index)
+		return true
 	}
 	return false
+}
+
+// expandPastedText replaces collapse labels in text with their full text.
+func (m *UI) expandPastedText(text string) string {
+	return m.pastes.expand(text)
+}
+
+// selectedPasteText returns the current textarea selection with any collapse
+// labels fully inside it expanded, for the clipboard.
+func (m *UI) selectedPasteText() string {
+	value := m.textarea.Value()
+	start, end, ok := m.textarea.Selection()
+	if !ok {
+		return value
+	}
+	return m.pastes.expandRange(
+		value,
+		textareaPositionOffset(value, start.Row, start.Col),
+		textareaPositionOffset(value, end.Row, end.Col),
+	)
 }
 
 // handleFilePathPaste handles a pasted file path.
@@ -6960,7 +7009,7 @@ func (m *UI) pasteImageFromClipboard() tea.Msg {
 	}
 }
 
-var pasteRE = regexp.MustCompile(`paste_(\d+).txt`)
+var pasteRE = regexp.MustCompile(`paste_(\d+)\.\w+`)
 
 func (m *UI) pasteIdx() int {
 	result := 0
@@ -7133,14 +7182,10 @@ func (m *UI) disableDockerMCP() tea.Msg {
 
 // renderLogo renders the Crush logo with the given styles and dimensions.
 func renderLogo(t *styles.Styles, compact, hyper bool, width int) string {
-	return logo.Render(t.Logo.GradCanvas, version.Version, compact, logo.Opts{
-		FieldColor:   t.Logo.FieldColor,
-		TitleColorA:  t.Logo.TitleColorA,
-		TitleColorB:  t.Logo.TitleColorB,
-		CharmColor:   t.Logo.CharmColor,
-		VersionColor: t.Logo.VersionColor,
-		Width:        width,
-		Hyper:        hyper,
+	return logo.Render(compact, logo.Opts{
+		WordmarkColor: t.Logo.Wordmark,
+		Width:         width,
+		Hyper:         hyper,
 	})
 }
 

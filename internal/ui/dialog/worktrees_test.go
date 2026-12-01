@@ -5,6 +5,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/gitutil"
+	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/stretchr/testify/require"
 )
 
@@ -24,7 +25,7 @@ func newTestWorktrees(t *testing.T) *Worktrees {
 
 func TestCompactAliasFilters(t *testing.T) {
 	t.Parallel()
-	c, err := NewCommands(newPickerTestCommon(), "s1", true, false, false, nil, nil)
+	c, err := NewCommands(newPickerTestCommon(), "s1", permission.PermissionModeNormal, true, false, false, nil, nil)
 	require.NoError(t, err)
 	for _, r := range "compact" {
 		c.HandleMsg(keyMsg(r))

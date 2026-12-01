@@ -53,10 +53,9 @@ func TestPickersShowEmptyState(t *testing.T) {
 	})
 }
 
-// TestShortHelpLineAlwaysMarksDroppedHints verifies a truncated help line
-// ends with an ellipsis even when that means dropping one more hint, so
-// hints are never dropped silently.
-func TestShortHelpLineAlwaysMarksDroppedHints(t *testing.T) {
+// TestShortHelpLineDropsTrailingHints verifies hints drop from the right
+// by priority rather than being ellipsized: the bar is never truncated.
+func TestShortHelpLineDropsTrailingHints(t *testing.T) {
 	t.Parallel()
 	h := help.New()
 	bindings := []key.Binding{
@@ -65,15 +64,14 @@ func TestShortHelpLineAlwaysMarksDroppedHints(t *testing.T) {
 		key.NewBinding(key.WithKeys("c"), key.WithHelp("cc", "three")),
 	}
 	full := ansi.Strip(shortHelpLine(&h, bindings, 100))
-	require.Equal(t, "aa one • bb two • cc three", full)
+	require.Equal(t, "aa one   bb two   cc three", full)
 
-	// "aa one • bb two" fills the width exactly; there is no room for
-	// " …", so "bb two" must give way to it.
-	got := ansi.Strip(shortHelpLine(&h, bindings, ansi.StringWidth("aa one • bb two")))
-	require.Equal(t, "aa one …", got)
+	// "aa one   bb two" fills the width exactly: the third hint drops.
+	got := ansi.Strip(shortHelpLine(&h, bindings, ansi.StringWidth("aa one   bb two")))
+	require.Equal(t, "aa one   bb two", got)
 
-	// Too narrow for anything but the ellipsis.
-	require.Equal(t, "…", ansi.Strip(shortHelpLine(&h, bindings, 3)))
+	// Nothing fits: the bar is empty, never an ellipsis.
+	require.Empty(t, ansi.Strip(shortHelpLine(&h, bindings, 3)))
 	require.Empty(t, shortHelpLine(&h, bindings, 0))
 }
 

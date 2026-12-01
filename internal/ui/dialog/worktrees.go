@@ -73,6 +73,10 @@ type Worktrees struct {
 	keyMap struct {
 		Select, Create, Remove, Next, Previous, Back, Close key.Binding
 	}
+
+	// breadcrumb is the trail of dialogs opened to reach this
+	// one, shown ahead of the title. Empty at the bottom of the stack.
+	breadcrumb string
 }
 
 var _ Dialog = (*Worktrees)(nil)
@@ -277,6 +281,16 @@ func (w *Worktrees) ShortHelp() []key.Binding {
 func (w *Worktrees) FullHelp() [][]key.Binding { return [][]key.Binding{w.ShortHelp()} }
 
 // Draw implements [Dialog].
+// SetBreadcrumb implements [BreadcrumbSink]. The overlay sets the trail
+// before each draw; an empty trail means this dialog is the bottom of
+// the stack.
+func (w *Worktrees) SetBreadcrumb(trail string) {
+	w.breadcrumb = trail
+}
+
+// DialogTitle implements [TitledDialog].
+func (w *Worktrees) DialogTitle() string { return "Worktrees" }
+
 func (w *Worktrees) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := w.com.Styles
 	title := "Worktrees"
@@ -287,6 +301,7 @@ func (w *Worktrees) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		title = "Remove Worktree"
 	}
 	f := newPickerFrame(t, area, defaultDialogMaxWidth, defaultDialogHeight, &w.input, &w.help, w)
+	f.Breadcrumb = w.breadcrumb
 	f.Title = title
 	if w.loading {
 		f.Help = t.Dialog.HelpView.Width(f.innerWidth).Render("Loading worktrees…")

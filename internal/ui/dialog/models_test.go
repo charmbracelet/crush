@@ -18,6 +18,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -101,6 +102,24 @@ func TestModelsOnboardingStartsAtTopAndShowsHyper(t *testing.T) {
 	m.Draw(scr, area)
 	require.Contains(t, m.list.Render(), "Hyper")
 	require.Less(t, m.list.Offset(), 2, "Hyper must remain visible at the top after drawing")
+}
+
+func TestModelsEmptySearchStateNamesTheQuery(t *testing.T) {
+	t.Parallel()
+
+	m := newModelsTestDialog(t, false)
+	m.keyMap.Filter = key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter"))
+	m.openFilter()
+	m.input.SetValue("zzz-no-such-model")
+	m.list.SetFilter("zzz-no-such-model")
+
+	area := image.Rect(0, 0, 100, 40)
+	scr := uv.NewScreenBuffer(100, 40)
+	m.Draw(scr, area)
+
+	out := ansi.Strip(scr.Render())
+	require.Contains(t, out, `No model matches "zzz-no-such-model". esc clears.`,
+		"an empty search must name the query and the way out")
 }
 
 func TestModelsListUsesAvailableHeight(t *testing.T) {

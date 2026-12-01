@@ -50,6 +50,10 @@ type Notifications struct {
 		UpDown   key.Binding
 		Close    key.Binding
 	}
+
+	// breadcrumb is the trail of dialogs opened to reach this
+	// one, shown ahead of the title. Empty at the bottom of the stack.
+	breadcrumb string
 }
 
 // NotificationItem represents a notification style list item.
@@ -164,9 +168,20 @@ func (n *Notifications) Cursor() *tea.Cursor {
 }
 
 // Draw implements [Dialog].
+// SetBreadcrumb implements [BreadcrumbSink]. The overlay sets the trail
+// before each draw; an empty trail means this dialog is the bottom of
+// the stack.
+func (n *Notifications) SetBreadcrumb(trail string) {
+	n.breadcrumb = trail
+}
+
+// DialogTitle implements [TitledDialog].
+func (n *Notifications) DialogTitle() string { return "Notifications" }
+
 func (n *Notifications) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := n.com.Styles
 	f := newPickerFrame(t, area, notificationsDialogMaxWidth, notificationsDialogMaxHeight, &n.input, &n.help, n)
+	f.Breadcrumb = n.breadcrumb
 	// Reserve the tallest description so moving between options doesn't resize the dialog.
 	descHeight := n.descriptionHeight(f.innerWidth)
 	f.fitHeight(area, notificationsDialogMaxHeight+descHeight)

@@ -33,6 +33,10 @@ type RenderContext struct {
 	// Title is the title of the dialog. This will be styled using the default
 	// dialog title style and prepended to the content parts slice.
 	Title string
+	// Breadcrumb is the trail of dialogs opened to get here, e.g.
+	// "Commands › ". It renders in a quiet style ahead of the title, and
+	// is dropped before the title when the row is too narrow for both.
+	Breadcrumb string
 	// TitleInfo is additional information to display next to the title. This
 	// part is displayed as is, any styling must be applied before setting this
 	// field.
@@ -89,8 +93,19 @@ func (rc *RenderContext) Render() string {
 			titleInfo = ""
 			titleInfoWidth = 0
 		}
+		titleWidth := contentWidth - titleInfoWidth
+		var breadcrumb string
+		if rc.Breadcrumb != "" {
+			trail := rc.Styles.Dialog.Breadcrumb.Render(rc.Breadcrumb)
+			// Keep the trail only when the title still fits beside it.
+			if lipgloss.Width(trail)+lipgloss.Width(rc.Title) <= contentWidth-titleInfoWidth {
+				breadcrumb = trail
+				titleWidth -= lipgloss.Width(trail)
+			}
+		}
 		title := common.DialogTitle(rc.Styles, rc.Title,
-			max(0, contentWidth-titleInfoWidth), rc.TitleGradientFromColor, rc.TitleGradientToColor)
+			max(0, titleWidth), rc.TitleGradientFromColor, rc.TitleGradientToColor)
+		title = breadcrumb + title
 		if len(titleInfo) > 0 {
 			title += titleInfo
 		}

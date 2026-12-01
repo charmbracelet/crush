@@ -1026,6 +1026,32 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	completedToolCalls := csync.NewMap[string, struct{}]()
 	// Calls that got a reply this turn; the rest are settled when it ends.
 	answeredToolCalls := csync.NewMap[string, struct{}]()
+	// Fantasy delivers provider-executed results during streaming, before
+	// OnToolCall confirms the matching call. Do not persist them unpaired.
+	var providerToolResults map[string]fantasy.ToolResultContent
+	recordToolResult := func(result fantasy.ToolResultContent) error {
+		toolResult := a.convertToToolResult(result)
+		if _, ok := sanitizedToolCalls.Get(result.ToolCallID); ok {
+			toolResult.Content = "Tool call failed: arguments were not valid JSON. Please check your tool call format and try again."
+			toolResult.IsError = true
+		} else if toolResult.IsError && genCtx.Err() != nil {
+			// The turn was cancelled out from under the tool.
+			toolResult.Content = interruptedToolCallResult
+		}
+		if !toolResult.IsError && toolResult.Name != "" {
+			completedToolCalls.Set(toolResult.Name, struct{}{})
+		}
+		toolResult.FinishedAtMs = time.Now().UnixMilli()
+		// Use parent ctx instead of genCtx to record results on cancellation.
+		_, err := a.messages.Create(ctx, currentAssistant.SessionID, message.CreateMessageParams{
+			Role:  message.Tool,
+			Parts: []message.ContentPart{toolResult},
+		})
+		if err == nil {
+			answeredToolCalls.Set(result.ToolCallID, struct{}{})
+		}
+		return err
+	}
 	// Don't send MaxOutputTokens if 0 — some providers (e.g. LM Studio) reject it
 	var maxOutputTokens *int64
 	if call.MaxOutputTokens > 0 {
@@ -1134,6 +1160,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			callContext = context.WithValue(callContext, tools.ChannelContextKey, call.Channel)
 			callContext = context.WithValue(callContext, tools.SupportsImagesContextKey, largeModel.CatwalkCfg.Capabilities.Vision)
 			callContext = context.WithValue(callContext, tools.ModelNameContextKey, largeModel.CatwalkCfg.Name)
+			clear(providerToolResults)
 			currentAssistant = &assistantMsg
 			return callContext, prepared, err
 		},
@@ -1172,7 +1199,25 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			currentAssistant.AppendContent(text)
 			return a.messages.Update(genCtx, *currentAssistant)
 		},
+		OnChunk: func(part fantasy.StreamPart) error {
+			// Check the final name before Fantasy can repair or dispatch the
+			// call. OnToolCall is skipped for some provider finish reasons.
+			if part.Type != fantasy.StreamPartTypeToolCall || strings.TrimSpace(part.ToolCallName) != "" {
+				return nil
+			}
+			// A named start may already be in the transcript. Remove it so
+			// error cleanup doesn't settle it as though it were a real call.
+			currentAssistant.Parts = slices.DeleteFunc(currentAssistant.Parts, func(content message.ContentPart) bool {
+				tc, ok := content.(message.ToolCall)
+				return ok && tc.ID == part.ID
+			})
+			return errors.New("the provider returned a tool call with an empty name; please try again")
+		},
 		OnToolInputStart: func(id string, toolName string) error {
+			// The start is provisional; a later completed call may supply a name.
+			if strings.TrimSpace(toolName) == "" {
+				return nil
+			}
 			toolCall := message.ToolCall{
 				ID:               id,
 				Name:             toolName,
@@ -1191,6 +1236,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			// On the final attempt (no more retries), any partial content
 			// stays in the message as useful context beneath the error.
 			currentAssistant.ResetStreamedContent()
+			clear(providerToolResults)
 			if updateErr := a.messages.Update(genCtx, *currentAssistant); updateErr != nil {
 				slog.Error("Failed to reset message on retry", "error", updateErr)
 			}
@@ -1217,33 +1263,25 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			currentAssistant.AddToolCall(toolCall)
 			// Use parent ctx instead of genCtx to ensure the update succeeds
 			// even if the request is canceled mid-stream
-			return a.messages.Update(ctx, *currentAssistant)
+			if err := a.messages.Update(ctx, *currentAssistant); err != nil {
+				return err
+			}
+			if result, ok := providerToolResults[tc.ToolCallID]; ok {
+				delete(providerToolResults, tc.ToolCallID)
+				result.ToolName = tc.ToolName
+				return recordToolResult(result)
+			}
+			return nil
 		},
 		OnToolResult: func(result fantasy.ToolResultContent) error {
-			toolResult := a.convertToToolResult(result)
-			if _, ok := sanitizedToolCalls.Get(result.ToolCallID); ok {
-				toolResult.Content = "Tool call failed: arguments were not valid JSON. Please check your tool call format and try again."
-				toolResult.IsError = true
-			} else if toolResult.IsError && genCtx.Err() != nil {
-				// The turn was cancelled out from under the tool.
-				toolResult.Content = interruptedToolCallResult
+			if result.ProviderExecuted {
+				if providerToolResults == nil {
+					providerToolResults = make(map[string]fantasy.ToolResultContent)
+				}
+				providerToolResults[result.ToolCallID] = result
+				return nil
 			}
-			if !toolResult.IsError && toolResult.Name != "" {
-				completedToolCalls.Set(toolResult.Name, struct{}{})
-			}
-			toolResult.FinishedAtMs = time.Now().UnixMilli()
-			// Use parent ctx instead of genCtx to ensure the message is created
-			// even if the request is canceled mid-stream
-			_, createMsgErr := a.messages.Create(ctx, currentAssistant.SessionID, message.CreateMessageParams{
-				Role: message.Tool,
-				Parts: []message.ContentPart{
-					toolResult,
-				},
-			})
-			if createMsgErr == nil {
-				answeredToolCalls.Set(result.ToolCallID, struct{}{})
-			}
-			return createMsgErr
+			return recordToolResult(result)
 		},
 		OnStepFinish: func(stepResult fantasy.StepResult) error {
 			for _, w := range stepResult.Warnings {
@@ -2552,6 +2590,10 @@ func (a *sessionAgent) convertToToolResult(result fantasy.ToolResultContent) mes
 		ToolCallID: result.ToolCallID,
 		Name:       result.ToolName,
 		Metadata:   result.ClientMetadata,
+	}
+	// Streamed provider-executed results can carry only provider metadata.
+	if result.Result == nil {
+		return baseResult
 	}
 
 	switch result.Result.GetType() {

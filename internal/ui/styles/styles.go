@@ -680,6 +680,7 @@ type Styles struct {
 		// shows where the badge opens the mode menu.
 		ModeBadgeNormal   lipgloss.Style
 		ModeBadgePlan     lipgloss.Style
+		ModeBadgeAuto     lipgloss.Style
 		ModeBadgeYolo     lipgloss.Style
 		ModeBadgeSysadmin lipgloss.Style
 

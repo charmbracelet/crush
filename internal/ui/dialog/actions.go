@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -128,6 +129,13 @@ type (
 	ActionSSHCancel struct {
 		RequestID string
 	}
+	// Messages for the terminals dialog.
+	ActionOpenTerminal struct {
+		Session *shell.InteractiveSession
+	}
+	ActionKillTerminal struct {
+		Session *shell.InteractiveSession
+	}
 	// ActionRunCustomCommand is a message to run a custom command.
 	ActionRunCustomCommand struct {
 		Content   string
@@ -154,6 +162,34 @@ type (
 	ActionEnableDockerMCP struct{}
 	// ActionDisableDockerMCP is a message to disable Docker MCP.
 	ActionDisableDockerMCP struct{}
+
+	// ActionTerminalInput carries interactive terminal input. The apply
+	// function queues it for the child without blocking; the model runs it
+	// on the update loop so keystrokes reach the child in order.
+	ActionTerminalInput struct {
+		Apply func()
+	}
+
+	// ActionTerminalKill asks the model to terminate the interactive
+	// session's process. The result still arrives through the exit
+	// message path.
+	ActionTerminalKill struct{}
+
+	// ActionTerminalFullscreen asks the model to toggle the terminal
+	// between the docked panel and a full-window overlay.
+	ActionTerminalFullscreen struct{}
+
+	// ActionTerminalHandover asks the model to move the keyboard of a
+	// terminal the agent owns: to the agent when ToAgent, else to the user.
+	ActionTerminalHandover struct {
+		ToAgent bool
+	}
+
+	// ActionTerminalComplete is sent when an interactive terminal's
+	// process exited, carrying the final transcript.
+	ActionTerminalComplete struct {
+		Result TerminalResult
+	}
 )
 
 // Messages for MCP OAuth authentication dialog.

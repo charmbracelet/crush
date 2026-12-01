@@ -1273,7 +1273,8 @@ func lookupConfigs(cwd string) []string {
 
 	// Plugins come before the project configs so a project's own crushrc can
 	// still override anything a plugin declares, while a plugin can still
-	// override the user's global config.
+	// override the user's global config. Custom tools are the exception; see
+	// loadFromConfigPaths.
 	return append(append(configPaths, lookupPlugins(cwd)...), foundConfigs...)
 }
 
@@ -1307,6 +1308,13 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 	var configs [][]byte
 	var loaded []string
 
+	// The user's global tool settings are applied again after the plugins,
+	// so turning off a plugin's tool or its prompt skipping in the global
+	// crushrc holds, as it does in a project's.
+	globalUser := []string{GlobalConfig(), shellConfigSibling(GlobalConfig())}
+	var globalTools [][]byte
+	afterPlugins := -1
+
 	// Track directories that have both crush.json and crushrc to warn
 	// about potential confusion, along with the top-level keys each
 	// defines so we can report conflicts.
@@ -1329,6 +1337,7 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 		}
 
 		dir := filepath.Dir(path)
+		before := len(configs)
 		if isShellConfig(path) {
 			jsonBytes, err := shellconfig.LoadShellConfig(ctx, path, data)
 			if err != nil {
@@ -1342,6 +1351,9 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 				addTopLevelKeys(shDirKeys, dir, jsonBytes)
 				configs = append(configs, jsonBytes)
 				loaded = append(loaded, path)
+				if strings.HasSuffix(path, ".sh") {
+					afterPlugins = len(configs)
+				}
 			}
 		} else {
 			if !json.Valid(data) {
@@ -1353,6 +1365,14 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 			configs = append(configs, data)
 			loaded = append(loaded, path)
 		}
+		if len(configs) > before && slices.Contains(globalUser, path) {
+			if tools := gjson.GetBytes(configs[len(configs)-1], "custom_tools"); tools.Exists() {
+				globalTools = append(globalTools, []byte(`{"custom_tools":`+tools.Raw+`}`))
+			}
+		}
+	}
+	if afterPlugins >= 0 {
+		configs = slices.Insert(configs, afterPlugins, globalTools...)
 	}
 
 	// Warn if both a JSON config and a crushrc exist in the same directory

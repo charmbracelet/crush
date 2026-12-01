@@ -113,6 +113,33 @@ tool action GitHub pr_list --description "List" --command 'gh pr list' --skip-pe
 	require.Equal(t, "gh pr list", a.Command)
 }
 
+// TestGlobalCrushrcOverridesPluginTool keeps the user in charge of a
+// plugin's tools from the global crushrc too, even though a plugin outranks
+// it for providers; a project crushrc still has the last word.
+func TestGlobalCrushrcOverridesPluginTool(t *testing.T) {
+	isolated := isolateConfig(t)
+	workDir := t.TempDir()
+	writePlugin(t, workDir, "tools.sh", jiraPlugin+"\n"+`tool add GitHub --description "GitHub" --skip-permission true
+tool action GitHub pr_list --description "List" --command 'gh pr list' --skip-permission true`)
+	require.NoError(t, os.WriteFile(filepath.Join(isolated, ".config", "crush", "crushrc"), []byte(`tool add jira_search --disabled true
+tool add GitHub --skip-permission false
+tool action GitHub pr_list --skip-permission false`), 0o644))
+
+	store, err := config.Load(t.Context(), workDir, t.TempDir(), false)
+	require.NoError(t, err)
+	tools := store.Config().CustomTools
+	require.True(t, tools["jira_search"].Disabled)
+	require.Equal(t, "jq -r .jql", tools["jira_search"].Command)
+	require.False(t, tools["GitHub"].SkipPermission)
+	require.False(t, tools["GitHub"].Actions["pr_list"].SkipPermission)
+	require.Equal(t, "gh pr list", tools["GitHub"].Actions["pr_list"].Command)
+
+	require.NoError(t, os.WriteFile(filepath.Join(workDir, "crushrc"), []byte(`tool add jira_search --disabled false`), 0o644))
+	store, err = config.Load(t.Context(), workDir, t.TempDir(), false)
+	require.NoError(t, err)
+	require.False(t, store.Config().CustomTools["jira_search"].Disabled)
+}
+
 func TestInvalidToolActionFailsLoad(t *testing.T) {
 	for name, script := range map[string]string{
 		"no command anywhere": `tool add x --description d

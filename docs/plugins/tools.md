@@ -150,9 +150,9 @@ You can set these on the tool, or on an action to override the tool's.
   arrives as JSON, ready for `jq`.
 - A mistake in a tool declaration stops Crush from starting and names the
   tool, so you find out right away rather than in the middle of a task.
-- You can tweak a plugin's tool from your own `crushrc` without copying it:
-  `tool add jira_search --timeout 120`. To switch one off, use
-  `tool add jira_search --disabled true`.
+- You can tweak a plugin's tool from your own `crushrc`, global or project,
+  without copying it: `tool add jira_search --timeout 120`. To switch one
+  off, use `tool add jira_search --disabled true`.
 - If a plugin skips the permission prompt for an action and you'd rather it
   didn't, declare that action again in your `crushrc` with
   `--skip-permission false`.

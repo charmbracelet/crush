@@ -54,7 +54,7 @@ visible, key hints discoverable, clear hierarchy, no broken characters.
 ## Limitations
 
 - The grid replay implements a pragmatic subset of VT (SGR, `H/f`, `J`, `K`,
-  cursor moves, CRLF, tabs). Complex DCS/OSC payloads are ignored.
+  `X` (ECH), cursor moves, CRLF, tabs). Complex DCS/OSC payloads are ignored.
 - A few non-ASCII glyphs may still be mangled by ConPTY; treat screenshots as
   layout evidence, not pixel-perfect reproductions.
 - Kill-after-timeout means the final frame may be partial. Capture longer than

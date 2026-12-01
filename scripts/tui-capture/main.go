@@ -123,5 +123,8 @@ func killProcessTree(pid int) {
 		_ = exec.Command("taskkill", "/PID", fmt.Sprint(pid), "/T", "/F").Run()
 		return
 	}
-	_ = exec.Command("kill", "-TERM", fmt.Sprint(pid)).Run()
+	// SIGTERM lets a TUI draw its farewell screen into the stream,
+	// which then becomes the captured final frame. SIGKILL leaves the
+	// last interactive frame intact.
+	_ = exec.Command("kill", "-KILL", fmt.Sprint(pid)).Run()
 }

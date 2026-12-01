@@ -1447,6 +1447,9 @@
         "expires_at": {
           "type": "integer"
         },
+        "no_expiry": {
+          "type": "boolean"
+        },
         "client": {
           "$ref": "#/$defs/OAuthClient"
         }

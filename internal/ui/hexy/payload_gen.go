@@ -3,15 +3,17 @@
 package hexy
 
 // vgViewBox is the viewBox of the vg payload.
-var vgViewBox = [4]float64{0, 0, 480, 480}
+var vgViewBox = [4]float64{0, -480, 480, 1440}
 
 // vgPayload is hexy as Glyph Protocol vg layers.
 const vgPayload = "fill=nonzero,fg:M248 0L468 14L480 238L232 480L12 466L0 242Z"
 
 // Metrics of the glyf payload, in font units.
 const (
-	glyfUPM     = 1000
-	glyfAdvance = 1000
+	glyfUPM        = 1000
+	glyfAdvance    = 1000
+	glyfLineHeight = 3000
+	glyfYMin       = -1000
 )
 
 // glyfPayload is hexy as a TrueType simple glyph, without hinting.

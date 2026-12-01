@@ -11,7 +11,7 @@ import (
 
 func newPickerTestCommands(t *testing.T) *Commands {
 	t.Helper()
-	c, err := NewCommands(newPickerTestCommon(), "", permission.PermissionModeNormal, false, false, false, false, nil, nil)
+	c, err := NewCommands(newPickerTestCommon(), "", permission.PermissionModeNormal, false, false, false, nil, nil)
 	require.NoError(t, err)
 	return c
 }
@@ -50,7 +50,7 @@ func TestCommandsHelpHidesTabWithoutLists(t *testing.T) {
 	require.NotContains(t, text, "tab")
 	require.Contains(t, text, "esc")
 
-	c, err := NewCommands(newPickerTestCommon(), "", permission.PermissionModeNormal, false, false, false, false,
+	c, err := NewCommands(newPickerTestCommon(), "", permission.PermissionModeNormal, false, false, false,
 		[]commands.CustomCommand{{ID: "user:hi", Name: "hi"}}, nil)
 	require.NoError(t, err)
 	help := c.ShortHelp()

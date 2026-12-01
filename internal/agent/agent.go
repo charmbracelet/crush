@@ -1594,7 +1594,7 @@ func (a *sessionAgent) summarize(ctx context.Context, largeModel Model, sessionI
 		return err
 	}
 
-	summaryPromptText := buildSummaryPromptWithContext(currentSession.Todos, msgs)
+	summaryPromptText := buildSummaryPrompt(msgs)
 
 	resp, err := agent.Stream(genCtx, fantasy.AgentStreamCall{
 		Prompt:          summaryPromptText,
@@ -1768,7 +1768,6 @@ func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, sup
 			fmt.Sprintf(
 				"<system_reminder>%s</system_reminder>",
 				`This is a reminder that your todo list is currently empty. DO NOT mention this to the user explicitly because they are already aware.
-If you are working on tasks that would benefit from a todo list please use the "todos" tool to create one.
 If not, please feel free to ignore. Again do not mention this message to the user.`,
 			),
 		))
@@ -2612,25 +2611,12 @@ func (a *sessionAgent) workaroundProviderMediaLimitations(messages []fantasy.Mes
 	return convertedMessages
 }
 
-// buildSummaryPrompt constructs the prompt text for session summarization.
-func buildSummaryPrompt(todos []session.Todo) string {
-	return buildSummaryPromptWithContext(todos, nil)
-}
-
-// buildSummaryPromptWithContext adds the most recent user and assistant
-// messages verbatim so compaction keeps recent context even though the
-// older messages in the transcript are replaced by the summary.
-func buildSummaryPromptWithContext(todos []session.Todo, msgs []message.Message) string {
+// buildSummaryPrompt adds the most recent user and assistant messages
+// verbatim so compaction keeps recent context even though the older
+// messages in the transcript are replaced by the summary.
+func buildSummaryPrompt(msgs []message.Message) string {
 	var sb strings.Builder
 	sb.WriteString("Provide a detailed summary of our conversation above.")
-	if len(todos) > 0 {
-		sb.WriteString("\n\n## Current Todo List\n\n")
-		for _, t := range todos {
-			fmt.Fprintf(&sb, "- [%s] %s\n", t.Status, t.Content)
-		}
-		sb.WriteString("\nInclude these tasks and their statuses in your summary. ")
-		sb.WriteString("Instruct the resuming assistant to use the `todos` tool to continue tracking progress on these tasks.")
-	}
 
 	const (
 		maxRecentChars  = 12_000

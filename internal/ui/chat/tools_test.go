@@ -38,8 +38,8 @@ func TestPartialJSONFields(t *testing.T) {
 		},
 		{
 			name:  "several complete fields",
-			input: `{"pattern":"foo","path":".","literal_text":true`,
-			want:  map[string]any{"pattern": "foo", "path": ".", "literal_text": true},
+			input: `{"pattern":"foo","path":".","literal":true`,
+			want:  map[string]any{"pattern": "foo", "path": ".", "literal": true},
 		},
 		{
 			name:  "duplicate key overwrites",
@@ -73,7 +73,7 @@ func TestPartialJSONFields(t *testing.T) {
 		},
 		{
 			name:  "partial bool is ignored",
-			input: `{"pattern":"foo","literal_text":tr`,
+			input: `{"pattern":"foo","literal":tr`,
 			want:  map[string]any{"pattern": "foo"},
 		},
 		{

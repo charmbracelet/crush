@@ -218,7 +218,7 @@ func (c *coordinator) sendOnNewModel(ctx context.Context, entry *dispatchedAgent
 	if entry.stopping() {
 		entry.awaitSettled(10 * time.Second)
 	}
-	running := fmt.Sprintf("subagent %q is running; stop it with agent_stop before moving it to another model", entry.Label)
+	running := fmt.Sprintf("subagent %q is running; wait for it to finish before moving it to another model", entry.Label)
 	if entry.running() {
 		return fantasy.NewTextErrorResponse(running)
 	}

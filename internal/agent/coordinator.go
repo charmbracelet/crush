@@ -13,7 +13,6 @@ import (
 	"maps"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1124,10 +1123,8 @@ func (c *coordinator) effectiveToolNames(agentCfg config.Agent, isSubAgent bool)
 		switch name {
 		case tools.QuestionToolName:
 			return isSubAgent || !c.interactive
-		case AgentToolName:
-			return isSubAgent || c.interactive
-		case AgentDispatchToolName, AgentSendToolName, AgentStatusToolName, AgentStopToolName:
-			return isSubAgent || !c.interactive
+		case SubagentToolName:
+			return isSubAgent
 		}
 		return false
 	})
@@ -1139,38 +1136,13 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	allowed := c.effectiveToolNames(agent, isSubAgent)
 
 	var allTools []fantasy.AgentTool
-	if slices.Contains(allowed, AgentToolName) {
-		agentTool, err := c.agentTool(ctx, agent.ID)
+	if slices.Contains(allowed, SubagentToolName) {
+		subagentTool, err := c.agentTool(ctx, agent.ID)
 		if err != nil {
 			return nil, err
 		}
-		allTools = append(allTools, agentTool)
+		allTools = append(allTools, subagentTool)
 	}
-	if slices.Contains(allowed, AgentDispatchToolName) {
-		dispatchTool, err := c.agentDispatchTool(ctx, agent.ID, parentModel)
-		if err != nil {
-			return nil, err
-		}
-		allTools = append(allTools, dispatchTool)
-	}
-	if slices.Contains(allowed, AgentSendToolName) {
-		allTools = append(allTools, c.agentSendTool(parentModel))
-	}
-	if slices.Contains(allowed, AgentStatusToolName) {
-		allTools = append(allTools, c.agentStatusTool())
-	}
-	if slices.Contains(allowed, AgentStopToolName) {
-		allTools = append(allTools, c.agentStopTool())
-	}
-
-	if slices.Contains(allowed, tools.AgenticFetchToolName) {
-		agenticFetchTool, err := c.agenticFetchTool(ctx, nil)
-		if err != nil {
-			return nil, err
-		}
-		allTools = append(allTools, agenticFetchTool)
-	}
-
 	// Get the model name for the agent
 	modelID := ""
 	if modelCfg, ok := c.cfg.Config().Models[agent.Model]; ok {
@@ -1179,25 +1151,13 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		}
 	}
 
-	logFile := filepath.Join(c.cfg.Config().Options.DataDirectory, "logs", "crush.log")
-
 	allTools = append(
 		allTools,
-		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, modelID, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, c.shellOwner, c.toolProgress),
-		tools.NewCrushInfoTool(c.cfg, c.lspManager, c.allSkills, c.activeSkills, c.skillTracker),
-		tools.NewCrushLogsTool(logFile),
-		tools.NewJobOutputTool(c.cfg.Config().Options.DataDirectory, c.toolProgress),
-		tools.NewJobKillTool(),
-		tools.NewDownloadTool(c.permissions, c.cfg.WorkingDir(), nil),
+		tools.NewShellTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, modelID, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, c.shellOwner, c.toolProgress),
 		tools.NewEditTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
-		tools.NewMultiEditTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
-		tools.NewFetchTool(c.permissions, c.cfg.WorkingDir(), nil),
 		tools.NewGlobTool(c.cfg.WorkingDir(), c.cfg.Config().Tools.Glob),
 		tools.NewGrepTool(c.cfg.WorkingDir(), c.cfg.Config().Tools.Grep),
-		tools.NewLsTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Tools.Ls),
-		tools.NewSourcegraphTool(nil),
-		tools.NewTodosTool(c.sessions),
-		tools.NewViewTool(c.lspManager, c.permissions, c.filetracker, c.skillTracker, c.cfg.WorkingDir(), c.cfg.Config().Options.SkillsPaths...),
+		tools.NewReadTool(c.lspManager, c.permissions, c.filetracker, c.skillTracker, c.cfg.WorkingDir(), c.cfg.Config().Options.SkillsPaths...),
 		tools.NewWriteTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
 	)
 
@@ -1205,21 +1165,6 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	// is what decides both.
 	if slices.Contains(allowed, tools.QuestionToolName) {
 		allTools = append(allTools, tools.NewQuestionTool(c.questions))
-	}
-
-	// Add LSP tools if user has configured LSPs or auto_lsp is enabled (nil or true).
-	if len(c.cfg.Config().LSP) > 0 || c.cfg.Config().Options.AutoLSP == nil || *c.cfg.Config().Options.AutoLSP {
-		allTools = append(
-			allTools,
-			tools.NewDiagnosticsTool(c.lspManager),
-			tools.NewReferencesTool(c.lspManager),
-			tools.NewLSPRestartTool(c.lspManager),
-			tools.NewSymbolsTool(c.lspManager),
-			tools.NewDefinitionTool(c.lspManager),
-			tools.NewCallHierarchyTool(c.lspManager),
-			tools.NewRenameTool(c.lspManager, c.permissions, c.history, c.filetracker),
-			tools.NewReplaceSymbolTool(c.lspManager, c.permissions, c.history, c.filetracker),
-		)
 	}
 
 	if len(c.cfg.Config().MCP) > 0 {
@@ -1265,7 +1210,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	})
 
 	// Wrap tools with hook interception for the top-level agent only.
-	// Subagents (the `agent` task tool, `agentic_fetch`, etc.) run
+	// Subagents run
 	// without hook interception to avoid firing the user's hook N times
 	// per delegated turn. The top-level invocation of the subagent tool
 	// itself is still wrapped from the coder's side.
@@ -2001,6 +1946,9 @@ type subAgentParams struct {
 	// subagents roll their cost up themselves after every run, including
 	// runs that fail or are stopped part-way.
 	SkipCostRollup bool
+	// Background requests that the subagent be detached immediately
+	// rather than after the normal auto-background threshold.
+	Background bool
 }
 
 // callTopK returns topK for use on fantasy.Call.TopK, suppressing it for

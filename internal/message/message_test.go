@@ -187,7 +187,7 @@ func TestUpdate_ToolCallStructuralChangeFlushes(t *testing.T) {
 	require.NoError(t, err)
 
 	// Adding a new tool call is a structural change → sync flush.
-	msg.AddToolCall(ToolCall{ID: "tc1", Name: "view", Finished: false})
+	msg.AddToolCall(ToolCall{ID: "tc1", Name: "read", Finished: false})
 	require.NoError(t, svc.Update(t.Context(), msg))
 
 	got, err := svc.Get(t.Context(), msg.ID)
@@ -196,7 +196,7 @@ func TestUpdate_ToolCallStructuralChangeFlushes(t *testing.T) {
 	require.Equal(t, "tc1", got.ToolCalls()[0].ID)
 
 	// Marking the tool call finished is also a structural change.
-	msg.AddToolCall(ToolCall{ID: "tc1", Name: "view", Input: "{}", Finished: true})
+	msg.AddToolCall(ToolCall{ID: "tc1", Name: "read", Input: "{}", Finished: true})
 	require.NoError(t, svc.Update(t.Context(), msg))
 
 	got, err = svc.Get(t.Context(), msg.ID)
@@ -634,13 +634,13 @@ func TestUpdate_StructuralFlushUsesMustDeliver(t *testing.T) {
 		{
 			name: "tool call add",
 			mut: func(m *Message) {
-				m.AddToolCall(ToolCall{ID: "tc1", Name: "view"})
+				m.AddToolCall(ToolCall{ID: "tc1", Name: "read"})
 			},
 		},
 		{
 			name: "tool call finish",
 			mut: func(m *Message) {
-				m.AddToolCall(ToolCall{ID: "tc1", Name: "view", Input: "{}", Finished: true})
+				m.AddToolCall(ToolCall{ID: "tc1", Name: "read", Input: "{}", Finished: true})
 			},
 		},
 		{
@@ -730,7 +730,7 @@ func TestPendingStateDoesNotRetainPayload(t *testing.T) {
 	require.NoError(t, err)
 
 	msg.AppendReasoningContent(strings.Repeat("x", 64*1024))
-	msg.AddToolCall(ToolCall{ID: "tc-1", Name: "bash", Finished: true})
+	msg.AddToolCall(ToolCall{ID: "tc-1", Name: "shell", Finished: true})
 	msg.AddFinish(FinishReasonEndTurn, "", "")
 	require.NoError(t, svc.Update(t.Context(), msg))
 	require.NoError(t, svc.Flush(t.Context(), msg.ID))
@@ -765,7 +765,7 @@ func TestShouldFlushNow_AgainstCompactBaseline(t *testing.T) {
 
 		// Land a baseline: one unfinished tool call, reasoning still open.
 		msg.AppendReasoningContent("thinking")
-		msg.AddToolCall(ToolCall{ID: "tc1", Name: "view", Finished: false})
+		msg.AddToolCall(ToolCall{ID: "tc1", Name: "read", Finished: false})
 		require.NoError(t, svc.Update(t.Context(), msg))
 		got, err := svc.Get(t.Context(), msg.ID)
 		require.NoError(t, err)
@@ -794,7 +794,7 @@ func TestShouldFlushNow_AgainstCompactBaseline(t *testing.T) {
 		t.Parallel()
 		svc, msg := setup(t)
 
-		msg.AddToolCall(ToolCall{ID: "tc1", Name: "view", Input: "{}", Finished: true})
+		msg.AddToolCall(ToolCall{ID: "tc1", Name: "read", Input: "{}", Finished: true})
 		require.NoError(t, svc.Update(t.Context(), msg))
 
 		got, err := svc.Get(t.Context(), msg.ID)
@@ -806,7 +806,7 @@ func TestShouldFlushNow_AgainstCompactBaseline(t *testing.T) {
 		t.Parallel()
 		svc, msg := setup(t)
 
-		msg.AddToolCall(ToolCall{ID: "tc2", Name: "bash", Finished: false})
+		msg.AddToolCall(ToolCall{ID: "tc2", Name: "shell", Finished: false})
 		require.NoError(t, svc.Update(t.Context(), msg))
 
 		got, err := svc.Get(t.Context(), msg.ID)

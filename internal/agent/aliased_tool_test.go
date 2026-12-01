@@ -19,6 +19,7 @@ type recordingTool struct {
 func (r *recordingTool) Info() fantasy.ToolInfo {
 	return fantasy.ToolInfo{Name: r.name, Parameters: r.parameters}
 }
+
 func (r *recordingTool) Run(_ context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 	r.gotCall = call
 	return fantasy.NewTextResponse("ok"), nil
@@ -31,21 +32,21 @@ func (r *recordingTool) SetProviderOptions(opts fantasy.ProviderOptions) {
 func TestAliasedToolPresentsAliasAndResolvesCall(t *testing.T) {
 	t.Parallel()
 
-	inner := &recordingTool{name: "view"}
-	wrapped := newAliasedTool(inner, "read", "view", nil)
+	inner := &recordingTool{name: "read"}
+	wrapped := newAliasedTool(inner, "peek", "read", nil)
 
 	info := wrapped.Info()
-	require.Equal(t, "read", info.Name)
-	require.Equal(t, "view", inner.Info().Name, "the original tool keeps its name")
+	require.Equal(t, "peek", info.Name)
+	require.Equal(t, "read", inner.Info().Name, "the original tool keeps its name")
 
 	resp, err := wrapped.Run(context.Background(), fantasy.ToolCall{
 		ID:    "call-1",
-		Name:  "read",
+		Name:  "peek",
 		Input: `{"path":"file.go"}`,
 	})
 	require.NoError(t, err)
 	require.Equal(t, "ok", resp.Content)
-	require.Equal(t, "view", inner.gotCall.Name)
+	require.Equal(t, "read", inner.gotCall.Name)
 	require.Equal(t, "call-1", inner.gotCall.ID)
 	require.Equal(t, `{"path":"file.go"}`, inner.gotCall.Input, "arguments are unchanged")
 }
@@ -53,12 +54,12 @@ func TestAliasedToolPresentsAliasAndResolvesCall(t *testing.T) {
 func TestAliasedToolRemapsParameterNames(t *testing.T) {
 	t.Parallel()
 
-	inner := &recordingTool{name: "view", parameters: map[string]any{
+	inner := &recordingTool{name: "read", parameters: map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"path": map[string]any{"type": "string"}},
 		"required":   []any{"path"},
 	}}
-	wrapped := newAliasedTool(inner, "read", "view", map[string]string{"file_path": "path"})
+	wrapped := newAliasedTool(inner, "peek", "read", map[string]string{"file_path": "path"})
 
 	info := wrapped.Info()
 	properties := info.Parameters["properties"].(map[string]any)
@@ -67,7 +68,7 @@ func TestAliasedToolRemapsParameterNames(t *testing.T) {
 	require.Equal(t, []any{"file_path"}, info.Parameters["required"])
 
 	_, err := wrapped.Run(context.Background(), fantasy.ToolCall{
-		Name:  "read",
+		Name:  "peek",
 		Input: `{"file_path":"main.go","offset":12}`,
 	})
 	require.NoError(t, err)
@@ -78,7 +79,7 @@ func TestAliasedToolRemapsParameterNames(t *testing.T) {
 	require.Equal(t, float64(12), got["offset"], "unmapped parameters pass through")
 }
 
-type fantasyViewInput struct {
+type fantasyReadInput struct {
 	FilePath string `json:"file_path"`
 	Offset   int    `json:"offset,omitempty"`
 }
@@ -93,23 +94,23 @@ func TestAliasedToolWithFantasyGeneratedSchema(t *testing.T) {
 		{"filePath": "file_path"},
 		{"file_path": "filePath"},
 	} {
-		var got fantasyViewInput
-		inner := fantasy.NewAgentTool("view", "read a file",
-			func(_ context.Context, input fantasyViewInput, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		var got fantasyReadInput
+		inner := fantasy.NewAgentTool("read", "read a file",
+			func(_ context.Context, input fantasyReadInput, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
 				got = input
 				return fantasy.NewTextResponse("ok"), nil
 			})
-		wrapped := newAliasedTool(inner, "read", "view", mapping)
+		wrapped := newAliasedTool(inner, "peek", "read", mapping)
 
 		info := wrapped.Info()
-		require.Equal(t, "read", info.Name)
+		require.Equal(t, "peek", info.Name)
 		require.Contains(t, info.Parameters, "filePath")
 		require.NotContains(t, info.Parameters, "file_path")
 		require.Contains(t, info.Required, "filePath")
 		require.NotContains(t, info.Required, "file_path")
 
 		_, err := wrapped.Run(context.Background(), fantasy.ToolCall{
-			Name:  "read",
+			Name:  "peek",
 			Input: `{"filePath":"main.go","offset":7}`,
 		})
 		require.NoError(t, err)
@@ -121,7 +122,7 @@ func TestAliasedToolWithFantasyGeneratedSchema(t *testing.T) {
 func TestResolveParamAliasesRejectsInvalidMappings(t *testing.T) {
 	t.Parallel()
 
-	inner := &recordingTool{name: "view", parameters: map[string]any{
+	inner := &recordingTool{name: "read", parameters: map[string]any{
 		"properties": map[string]any{"path": map[string]any{}},
 	}}
 	// Both orders resolve to the same mapping when only one name is real.
@@ -138,37 +139,37 @@ func TestResolveParamAliasesRejectsInvalidMappings(t *testing.T) {
 func TestResolveToolAliases(t *testing.T) {
 	t.Parallel()
 
-	names := []string{"view", "grep", "mcp_github_search"}
+	names := []string{"read", "grep", "mcp_github_search"}
 	for _, raw := range []map[string]string{
-		{"read": "view"},
-		{"view": "read"},
+		{"peek": "read"},
+		{"read": "peek"},
 	} {
-		require.Equal(t, map[string]string{"read": "view"}, resolveToolAliases(names, raw))
+		require.Equal(t, map[string]string{"peek": "read"}, resolveToolAliases(names, raw))
 	}
 	// MCP tools are existing tools too, so they can be aliased.
 	require.Equal(t, map[string]string{"search": "mcp_github_search"},
 		resolveToolAliases(names, map[string]string{"search": "mcp_github_search"}))
 	// Alias names that collide with a real tool, ambiguous pairs and unknown
 	// targets are ignored.
-	require.Empty(t, resolveToolAliases(names, map[string]string{"grep": "view"}))
+	require.Empty(t, resolveToolAliases(names, map[string]string{"grep": "read"}))
 	require.Empty(t, resolveToolAliases(names, map[string]string{"foo": "bar"}))
-	require.Empty(t, resolveToolAliases(names, map[string]string{"view": "grep"}))
+	require.Empty(t, resolveToolAliases(names, map[string]string{"read": "grep"}))
 }
 
 func TestApplyToolAliases(t *testing.T) {
 	t.Parallel()
 
-	view := &recordingTool{name: "view"}
+	readTool := &recordingTool{name: "read"}
 	grep := &recordingTool{name: "grep"}
-	tools := applyToolAliases([]fantasy.AgentTool{view, grep}, map[string]string{
-		"read":   "view",
+	tools := applyToolAliases([]fantasy.AgentTool{readTool, grep}, map[string]string{
+		"peek":   "read",
 		"lookup": "grep",
 	}, nil)
 
-	require.Len(t, tools, 4, "each alias adds a view while keeping the original")
+	require.Len(t, tools, 4, "each alias adds a copy while keeping the original")
 	names := make([]string, 0, len(tools))
 	for _, tool := range tools {
 		names = append(names, tool.Info().Name)
 	}
-	require.ElementsMatch(t, []string{"view", "grep", "read", "lookup"}, names)
+	require.ElementsMatch(t, []string{"read", "grep", "peek", "lookup"}, names)
 }

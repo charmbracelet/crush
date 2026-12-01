@@ -33,7 +33,7 @@ func findCommand(c *Commands, id string) *CommandItem {
 func TestCommandsPaletteIsGrouped(t *testing.T) {
 	t.Parallel()
 
-	c, err := NewCommands(newPickerTestCommon(), "", permission.PermissionModeNormal, true, false, false, false, nil, nil)
+	c, err := NewCommands(newPickerTestCommon(), "", permission.PermissionModeNormal, true, false, false, nil, nil)
 	require.NoError(t, err)
 
 	out := drawCommands(t, c)
@@ -48,7 +48,7 @@ func TestCommandsPaletteIsGrouped(t *testing.T) {
 func TestCommandsNavigationNeverRestsOnLabels(t *testing.T) {
 	t.Parallel()
 
-	c, err := NewCommands(newPickerTestCommon(), "", permission.PermissionModeNormal, true, false, false, false, nil, nil)
+	c, err := NewCommands(newPickerTestCommon(), "", permission.PermissionModeNormal, true, false, false, nil, nil)
 	require.NoError(t, err)
 
 	_, ok := c.list.SelectedItem().(*CommandItem)
@@ -77,7 +77,7 @@ func TestCommandsNavigationNeverRestsOnLabels(t *testing.T) {
 func TestCommandsTogglesShowTheirState(t *testing.T) {
 	t.Parallel()
 
-	c, err := NewCommands(newPickerTestCommon(), "", permission.PermissionModeNormal, true, false, false, false, nil, nil)
+	c, err := NewCommands(newPickerTestCommon(), "", permission.PermissionModeNormal, true, false, false, nil, nil)
 	require.NoError(t, err)
 
 	mouse := findCommand(c, "toggle_mouse")
@@ -105,7 +105,7 @@ func TestCommandsTogglesShowTheirState(t *testing.T) {
 func TestCommandsPermissiveModesWarnWhenOn(t *testing.T) {
 	t.Parallel()
 
-	c, err := NewCommands(newPickerTestCommon(), "", permission.PermissionModeYolo, true, false, false, false, nil, nil)
+	c, err := NewCommands(newPickerTestCommon(), "", permission.PermissionModeYolo, true, false, false, nil, nil)
 	require.NoError(t, err)
 
 	yolo := findCommand(c, "toggle_yolo")
@@ -130,7 +130,7 @@ func TestCommandsPermissiveModesWarnWhenOn(t *testing.T) {
 func TestCommandsDrillRowsShowMarker(t *testing.T) {
 	t.Parallel()
 
-	c, err := NewCommands(newPickerTestCommon(), "", permission.PermissionModeNormal, true, false, false, false, nil, nil)
+	c, err := NewCommands(newPickerTestCommon(), "", permission.PermissionModeNormal, true, false, false, nil, nil)
 	require.NoError(t, err)
 
 	for _, id := range []string{"switch_theme", "channels", "worktrees"} {
@@ -146,7 +146,7 @@ func TestCommandsDrillRowsShowMarker(t *testing.T) {
 func TestCommandsFilteringHidesLabels(t *testing.T) {
 	t.Parallel()
 
-	c, err := NewCommands(newPickerTestCommon(), "", permission.PermissionModeNormal, true, false, false, false, nil, nil)
+	c, err := NewCommands(newPickerTestCommon(), "", permission.PermissionModeNormal, true, false, false, nil, nil)
 	require.NoError(t, err)
 
 	c.list.SetFilter("mouse")

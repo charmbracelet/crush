@@ -201,7 +201,7 @@ func TestLoadShellConfig_Permissions(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	script := `permissions allow bash view`
+	script := `permissions allow shell read`
 	path := filepath.Join(dir, "crushrc")
 
 	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
@@ -213,8 +213,8 @@ func TestLoadShellConfig_Permissions(t *testing.T) {
 	perms := result["permissions"].(map[string]any)
 	tools := perms["allowed_tools"].([]any)
 	require.Len(t, tools, 2)
-	require.Equal(t, "bash", tools[0])
-	require.Equal(t, "view", tools[1])
+	require.Equal(t, "shell", tools[0])
+	require.Equal(t, "read", tools[1])
 }
 
 // TestLoadShellConfig_PermissionsDeny verifies that `permissions deny` writes
@@ -226,7 +226,7 @@ func TestLoadShellConfig_PermissionsDeny(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	script := `permissions deny bash sourcegraph`
+	script := `permissions deny shell sourcegraph`
 	path := filepath.Join(dir, "crushrc")
 
 	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
@@ -237,7 +237,7 @@ func TestLoadShellConfig_PermissionsDeny(t *testing.T) {
 
 	opts := result["options"].(map[string]any)
 	disabled := opts["disabled_tools"].([]any)
-	require.Equal(t, []any{"bash", "sourcegraph"}, disabled)
+	require.Equal(t, []any{"shell", "sourcegraph"}, disabled)
 	require.NotContains(t, result, "permissions",
 		"deny must not create a permissions section")
 }
@@ -247,7 +247,7 @@ func TestLoadShellConfig_Hook(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	script := `hook add PreToolUse --command "echo running" --matcher "bash" --timeout 10 --name "my-hook"`
+	script := `hook add PreToolUse --command "echo running" --matcher "shell" --timeout 10 --name "my-hook"`
 	path := filepath.Join(dir, "crushrc")
 
 	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
@@ -261,7 +261,7 @@ func TestLoadShellConfig_Hook(t *testing.T) {
 	require.Len(t, preToolUse, 1)
 	hook := preToolUse[0].(map[string]any)
 	require.Equal(t, "echo running", hook["command"])
-	require.Equal(t, "bash", hook["matcher"])
+	require.Equal(t, "shell", hook["matcher"])
 	require.EqualValues(t, 10, hook["timeout"])
 	require.Equal(t, "my-hook", hook["name"])
 }
@@ -486,10 +486,10 @@ mcp add github --type stdio --command npx --args "-y" --args "@modelcontextproto
 lsp add gopls --command gopls --filetypes go --root-markers go.mod
 
 # Permissions
-permissions allow bash view
+permissions allow shell read
 
 # Hooks
-hook add PreToolUse --command "echo running" --matcher "bash" --timeout 10
+hook add PreToolUse --command "echo running" --matcher "shell" --timeout 10
 
 # Options
 option data-directory .crush

@@ -114,14 +114,8 @@ func (p *CreatePermissionRequest) UnmarshalJSON(data []byte) error {
 
 func unmarshalToolParams(toolName string, raw json.RawMessage) (any, error) {
 	switch toolName {
-	case BashToolName:
-		var params BashPermissionsParams
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, err
-		}
-		return params, nil
-	case DownloadToolName:
-		var params DownloadPermissionsParams
+	case ShellToolName:
+		var params ShellPermissionsParams
 		if err := json.Unmarshal(raw, &params); err != nil {
 			return nil, err
 		}
@@ -138,38 +132,8 @@ func unmarshalToolParams(toolName string, raw json.RawMessage) (any, error) {
 			return nil, err
 		}
 		return params, nil
-	case MultiEditToolName:
-		var params MultiEditPermissionsParams
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, err
-		}
-		return params, nil
-	case FetchToolName:
-		var params FetchPermissionsParams
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, err
-		}
-		return params, nil
-	case AgenticFetchToolName:
-		var params AgenticFetchPermissionsParams
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, err
-		}
-		return params, nil
-	case ViewToolName:
-		var params ViewPermissionsParams
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, err
-		}
-		return params, nil
-	case LSToolName:
-		var params LSPermissionsParams
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, err
-		}
-		return params, nil
-	case ReplaceSymbolToolName:
-		var params ReplaceSymbolPermissionsParams
+	case ReadToolName:
+		var params ReadPermissionsParams
 		if err := json.Unmarshal(raw, &params); err != nil {
 			return nil, err
 		}

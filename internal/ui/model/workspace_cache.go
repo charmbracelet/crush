@@ -264,13 +264,6 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 		// reload gate stands, keeping ghost spinners still.
 		m.animClock.frozen = false
 	}
-	if m.hasSession() && hasInProgressTodo(m.session.Todos) && busy && !m.todoIsSpinning {
-		m.todoIsSpinning = true
-		cmds = append(cmds, m.todoSpinner.Tick)
-	}
-	if m.todoIsSpinning && !busy {
-		m.todoIsSpinning = false
-	}
 	m.probedSession = msg.forSession
 	m.probedSessionBusy = msg.sessionBusy
 	if prevBusy != busy {

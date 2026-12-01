@@ -47,6 +47,7 @@ type ToolStatus int
 
 const (
 	ToolStatusAwaitingPermission ToolStatus = iota
+	ToolStatusStreaming
 	ToolStatusRunning
 	ToolStatusSuccess
 	ToolStatusError
@@ -209,7 +210,7 @@ func newBaseToolMessageItem(
 	canceled bool,
 ) *baseToolMessageItem {
 	// we only do full width for diffs (as far as I know)
-	hasCappedWidth := toolCall.Name != tools.EditToolName && toolCall.Name != tools.MultiEditToolName
+	hasCappedWidth := toolCall.Name != tools.EditToolName
 
 	status := ToolStatusRunning
 	if canceled {
@@ -261,62 +262,22 @@ func NewToolMessageItem(
 ) ToolMessageItem {
 	var item ToolMessageItem
 	switch toolCall.Name {
-	case tools.BashToolName:
-		item = NewBashToolMessageItem(sty, toolCall, result, canceled, workingDir)
-	case tools.JobOutputToolName:
-		item = NewJobOutputToolMessageItem(sty, toolCall, result, canceled, workingDir)
-	case tools.JobKillToolName:
-		item = NewJobKillToolMessageItem(sty, toolCall, result, canceled)
-	case tools.ViewToolName:
-		item = NewViewToolMessageItem(sty, toolCall, result, canceled)
+	case tools.ShellToolName:
+		item = NewShellToolMessageItem(sty, toolCall, result, canceled, workingDir)
+	case tools.ReadToolName:
+		item = NewReadToolMessageItem(sty, toolCall, result, canceled)
 	case tools.WriteToolName:
 		item = NewWriteToolMessageItem(sty, toolCall, result, canceled)
 	case tools.EditToolName:
 		item = NewEditToolMessageItem(sty, toolCall, result, canceled)
-	case tools.MultiEditToolName:
-		item = NewMultiEditToolMessageItem(sty, toolCall, result, canceled)
 	case tools.GlobToolName:
 		item = NewGlobToolMessageItem(sty, toolCall, result, canceled)
 	case tools.GrepToolName:
 		item = NewGrepToolMessageItem(sty, toolCall, result, canceled)
-	case tools.LSToolName:
-		item = NewLSToolMessageItem(sty, toolCall, result, canceled)
-	case tools.DownloadToolName:
-		item = NewDownloadToolMessageItem(sty, toolCall, result, canceled)
-	case tools.FetchToolName:
-		item = NewFetchToolMessageItem(sty, toolCall, result, canceled)
-	case tools.SourcegraphToolName:
-		item = NewSourcegraphToolMessageItem(sty, toolCall, result, canceled)
-	case tools.DiagnosticsToolName:
-		item = NewDiagnosticsToolMessageItem(sty, toolCall, result, canceled)
-	case agent.AgentToolName, agent.AgentDispatchToolName:
-		item = NewAgentToolMessageItem(sty, toolCall, result, canceled)
-	case agent.AgentSendToolName, agent.AgentStatusToolName, agent.AgentStopToolName:
-		item = NewAgentControlToolMessageItem(sty, toolCall, result, canceled)
-	case tools.AgenticFetchToolName:
-		item = NewAgenticFetchToolMessageItem(sty, toolCall, result, canceled)
-	case tools.WebFetchToolName:
-		item = NewWebFetchToolMessageItem(sty, toolCall, result, canceled)
-	case tools.WebSearchToolName:
-		item = NewWebSearchToolMessageItem(sty, toolCall, result, canceled)
-	case tools.TodosToolName:
-		item = NewTodosToolMessageItem(sty, toolCall, result, canceled)
 	case tools.QuestionToolName:
 		item = NewQuestionToolMessageItem(sty, toolCall, result, canceled)
-	case tools.ReferencesToolName:
-		item = NewReferencesToolMessageItem(sty, toolCall, result, canceled)
-	case tools.DefinitionToolName:
-		item = NewDefinitionToolMessageItem(sty, toolCall, result, canceled)
-	case tools.RenameToolName:
-		item = NewRenameToolMessageItem(sty, toolCall, result, canceled)
-	case tools.ReplaceSymbolToolName:
-		item = NewReplaceSymbolToolMessageItem(sty, toolCall, result, canceled)
-	case tools.CallHierarchyToolName:
-		item = NewCallHierarchyToolMessageItem(sty, toolCall, result, canceled)
-	case tools.SymbolsToolName:
-		item = NewSymbolsToolMessageItem(sty, toolCall, result, canceled)
-	case tools.LSPRestartToolName:
-		item = NewLSPRestartToolMessageItem(sty, toolCall, result, canceled)
+	case agent.SubagentToolName:
+		item = NewAgentToolMessageItem(sty, toolCall, result, canceled)
 	default:
 		if IsDockerMCPTool(toolCall.Name) {
 			item = NewDockerMCPToolMessageItem(sty, toolCall, result, canceled)
@@ -553,6 +514,12 @@ func (t *baseToolMessageItem) Status() ToolStatus {
 func (t *baseToolMessageItem) computeStatus() ToolStatus {
 	switch {
 	case t.result == nil:
+		// The model is still emitting the call's arguments: keep this
+		// distinct from an executing call so renderers can show a
+		// preparing label.
+		if t.status == ToolStatusRunning && !t.toolCall.Finished {
+			return ToolStatusStreaming
+		}
 		return t.status
 	case t.result.IsError && t.status == ToolStatusCanceled:
 		return ToolStatusCanceled // an interruption, not a real error
@@ -726,7 +693,7 @@ func toolEarlyStateContent(sty *styles.Styles, opts *ToolRenderOpts, width int) 
 		msg = sty.Tool.StateCancelled.Render("Canceled.")
 	case ToolStatusAwaitingPermission:
 		msg = sty.Tool.StateWaiting.Render("Requesting permission...") + toolTimerSuffix(sty)
-	case ToolStatusRunning:
+	case ToolStatusStreaming, ToolStatusRunning:
 		msg = sty.Tool.StateWaiting.Render(waitingForToolMessage(opts))
 	default:
 		return "", false
@@ -1260,47 +1227,6 @@ func formatNonZero(value int) string {
 	return fmt.Sprintf("%d", value)
 }
 
-// toolOutputMultiEditDiffContent renders a diff with optional failed edits note.
-func toolOutputMultiEditDiffContent(sty *styles.Styles, file string, meta tools.MultiEditResponseMetadata, totalEdits, width int, expanded bool) string {
-	bodyWidth := width - toolBodyLeftPaddingTotal
-
-	formatter := common.DiffFormatter(sty).
-		Before(file, meta.OldContent).
-		After(file, meta.NewContent).
-		Width(bodyWidth)
-
-	// Use split view for wide terminals.
-	if width > maxTextWidth {
-		formatter = formatter.Split()
-	}
-
-	formatted := formatter.String()
-	lines := strings.Split(formatted, "\n")
-
-	// Truncate if needed.
-	maxLines := collapsedMaxLines(len(lines))
-	if expanded {
-		maxLines = len(lines)
-	}
-
-	if len(lines) > maxLines && !expanded {
-		truncMsg := sty.Tool.DiffTruncation.
-			Width(bodyWidth).
-			Render(fmt.Sprintf(assistantMessageTruncateFormat, len(lines)-maxLines))
-		formatted = truncMsg + "\n" + strings.Join(lines[:maxLines], "\n")
-	}
-
-	// Add failed edits note if any exist.
-	if len(meta.EditsFailed) > 0 {
-		noteTag := sty.Tool.NoteTag.Render("Note")
-		noteMsg := fmt.Sprintf("%d of %d edits succeeded", meta.EditsApplied, totalEdits)
-		note := fmt.Sprintf("%s %s", noteTag, sty.Tool.NoteMessage.Render(noteMsg))
-		formatted = formatted + "\n\n" + note
-	}
-
-	return sty.Tool.Body.Render(formatted)
-}
-
 // roundedTree styles a tool tree so multiline children stay aligned: the
 // enumerator draws each branch and the indenter continues it down the child's
 // wrapped lines. They share one width because the continuation bar only lines
@@ -1437,15 +1363,15 @@ func (t *baseToolMessageItem) formatToolForCopy() string {
 // formatParametersForCopy formats tool parameters for clipboard copying.
 func (t *baseToolMessageItem) formatParametersForCopy() string {
 	switch t.toolCall.Name {
-	case tools.BashToolName:
-		var params tools.BashParams
+	case tools.ShellToolName:
+		var params tools.ShellParams
 		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
 			cmd := strings.ReplaceAll(params.Command, "\n", " ")
 			cmd = strings.ReplaceAll(cmd, "\t", "    ")
 			return fmt.Sprintf("**Command:** %s", cmd)
 		}
-	case tools.ViewToolName:
-		var params tools.ViewParams
+	case tools.ReadToolName:
+		var params tools.ReadParams
 		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
 			var parts []string
 			parts = append(parts, fmt.Sprintf("**File:** %s", fsext.PrettyPath(params.FilePath)))
@@ -1462,48 +1388,10 @@ func (t *baseToolMessageItem) formatParametersForCopy() string {
 		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
 			return fmt.Sprintf("**File:** %s", fsext.PrettyPath(params.FilePath))
 		}
-	case tools.MultiEditToolName:
-		var params tools.MultiEditParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			var parts []string
-			parts = append(parts, fmt.Sprintf("**File:** %s", fsext.PrettyPath(params.FilePath)))
-			parts = append(parts, fmt.Sprintf("**Edits:** %d", len(params.Edits)))
-			return strings.Join(parts, "\n")
-		}
 	case tools.WriteToolName:
 		var params tools.WriteParams
 		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
 			return fmt.Sprintf("**File:** %s", fsext.PrettyPath(params.FilePath))
-		}
-	case tools.FetchToolName:
-		var params tools.FetchParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			var parts []string
-			parts = append(parts, fmt.Sprintf("**URL:** %s", params.URL))
-			if params.Format != "" {
-				parts = append(parts, fmt.Sprintf("**Format:** %s", params.Format))
-			}
-			if params.Timeout > 0 {
-				parts = append(parts, fmt.Sprintf("**Timeout:** %ds", params.Timeout))
-			}
-			return strings.Join(parts, "\n")
-		}
-	case tools.AgenticFetchToolName:
-		var params tools.AgenticFetchParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			var parts []string
-			if params.URL != "" {
-				parts = append(parts, fmt.Sprintf("**URL:** %s", params.URL))
-			}
-			if params.Prompt != "" {
-				parts = append(parts, fmt.Sprintf("**Prompt:** %s", params.Prompt))
-			}
-			return strings.Join(parts, "\n")
-		}
-	case tools.WebFetchToolName:
-		var params tools.WebFetchParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			return fmt.Sprintf("**URL:** %s", params.URL)
 		}
 	case tools.GrepToolName:
 		var params tools.GrepParams
@@ -1516,7 +1404,7 @@ func (t *baseToolMessageItem) formatParametersForCopy() string {
 			if params.Include != "" {
 				parts = append(parts, fmt.Sprintf("**Include:** %s", params.Include))
 			}
-			if params.LiteralText {
+			if params.Literal {
 				parts = append(parts, "**Literal:** true")
 			}
 			return strings.Join(parts, "\n")
@@ -1531,71 +1419,10 @@ func (t *baseToolMessageItem) formatParametersForCopy() string {
 			}
 			return strings.Join(parts, "\n")
 		}
-	case tools.LSToolName:
-		var params tools.LSParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			path := params.Path
-			if path == "" {
-				path = "."
-			}
-			return fmt.Sprintf("**Path:** %s", fsext.PrettyPath(path))
-		}
-	case tools.DownloadToolName:
-		var params tools.DownloadParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			var parts []string
-			parts = append(parts, fmt.Sprintf("**URL:** %s", params.URL))
-			parts = append(parts, fmt.Sprintf("**File Path:** %s", fsext.PrettyPath(params.FilePath)))
-			if params.Timeout > 0 {
-				parts = append(parts, fmt.Sprintf("**Timeout:** %s", (time.Duration(params.Timeout)*time.Second).String()))
-			}
-			return strings.Join(parts, "\n")
-		}
-	case tools.SourcegraphToolName:
-		var params tools.SourcegraphParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			var parts []string
-			parts = append(parts, fmt.Sprintf("**Query:** %s", params.Query))
-			if params.Count > 0 {
-				parts = append(parts, fmt.Sprintf("**Count:** %d", params.Count))
-			}
-			if params.ContextWindow > 0 {
-				parts = append(parts, fmt.Sprintf("**Context:** %d", params.ContextWindow))
-			}
-			return strings.Join(parts, "\n")
-		}
-	case tools.DiagnosticsToolName:
-		return "**Project:** diagnostics"
-	case agent.AgentToolName:
+	case agent.SubagentToolName:
 		var params agent.AgentParams
 		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
 			return fmt.Sprintf("**Task:**\n%s", params.Prompt)
-		}
-	case agent.AgentDispatchToolName:
-		var params agent.AgentDispatchParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			return fmt.Sprintf("**Task (%s):**\n%s", params.Label, params.Prompt)
-		}
-	case agent.AgentSendToolName:
-		var params agent.AgentSendParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			return fmt.Sprintf("**To %s:**\n%s", params.Label, params.Message)
-		}
-	case agent.AgentStatusToolName:
-		var params agent.AgentStatusParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			if params.Label == "" {
-				return "**Subagents:** all"
-			}
-			return fmt.Sprintf("**Subagent:** %s", params.Label)
-		}
-	case agent.AgentStopToolName:
-		var params agent.AgentStopParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			if params.Reason == "" {
-				return fmt.Sprintf("**Stop:** %s", params.Label)
-			}
-			return fmt.Sprintf("**Stop:** %s\n**Reason:** %s", params.Label, params.Reason)
 		}
 	}
 
@@ -1629,44 +1456,32 @@ func (t *baseToolMessageItem) formatResultForCopy() string {
 	}
 
 	switch t.toolCall.Name {
-	case tools.BashToolName:
-		return t.formatBashResultForCopy()
-	case tools.ViewToolName:
+	case tools.ShellToolName:
+		return t.formatShellResultForCopy()
+	case tools.ReadToolName:
 		return t.formatViewResultForCopy()
 	case tools.EditToolName:
 		return t.formatEditResultForCopy()
-	case tools.MultiEditToolName:
-		return t.formatMultiEditResultForCopy()
 	case tools.WriteToolName:
 		return t.formatWriteResultForCopy()
-	case tools.FetchToolName:
-		return t.formatFetchResultForCopy()
-	case tools.AgenticFetchToolName:
-		return t.formatAgenticFetchResultForCopy()
-	case tools.WebFetchToolName:
-		return t.formatWebFetchResultForCopy()
-	case agent.AgentToolName, agent.AgentDispatchToolName:
-		return t.formatAgentResultForCopy()
-	case tools.DownloadToolName, tools.GrepToolName, tools.GlobToolName, tools.LSToolName, tools.SourcegraphToolName, tools.DiagnosticsToolName, tools.TodosToolName:
-		return fmt.Sprintf("```\n%s\n```", t.result.Content)
 	default:
 		return t.result.Content
 	}
 }
 
-// formatBashResultForCopy formats bash tool results for clipboard.
-func (t *baseToolMessageItem) formatBashResultForCopy() string {
+// formatShellResultForCopy formats bash tool results for clipboard.
+func (t *baseToolMessageItem) formatShellResultForCopy() string {
 	if t.result == nil {
 		return ""
 	}
 
-	var meta tools.BashResponseMetadata
+	var meta tools.ShellResponseMetadata
 	if t.result.Metadata != "" {
 		json.Unmarshal([]byte(t.result.Metadata), &meta)
 	}
 
 	output := meta.Output
-	if output == "" && t.result.Content != tools.BashNoOutput {
+	if output == "" && t.result.Content != tools.ShellNoOutput {
 		output = t.result.Content
 	}
 
@@ -1683,7 +1498,7 @@ func (t *baseToolMessageItem) formatViewResultForCopy() string {
 		return ""
 	}
 
-	var meta tools.ViewResponseMetadata
+	var meta tools.ReadResponseMetadata
 	if t.result.Metadata != "" {
 		json.Unmarshal([]byte(t.result.Metadata), &meta)
 	}
@@ -1777,38 +1592,6 @@ func (t *baseToolMessageItem) formatEditResultForCopy() string {
 }
 
 // formatMultiEditResultForCopy formats multi-edit tool results for clipboard.
-func (t *baseToolMessageItem) formatMultiEditResultForCopy() string {
-	if t.result == nil || t.result.Metadata == "" {
-		if t.result != nil {
-			return t.result.Content
-		}
-		return ""
-	}
-
-	var meta tools.MultiEditResponseMetadata
-	if json.Unmarshal([]byte(t.result.Metadata), &meta) != nil {
-		return t.result.Content
-	}
-
-	var params tools.MultiEditParams
-	json.Unmarshal([]byte(t.toolCall.Input), &params)
-
-	var result strings.Builder
-	if meta.OldContent != "" || meta.NewContent != "" {
-		fileName := params.FilePath
-		if fileName != "" {
-			fileName = fsext.PrettyPath(fileName)
-		}
-		diffContent, additions, removals := diff.GenerateDiff(meta.OldContent, meta.NewContent, fileName)
-
-		fmt.Fprintf(&result, "Changes: +%d -%d\n", additions, removals)
-		result.WriteString("```diff\n")
-		result.WriteString(diffContent)
-		result.WriteString("\n```")
-	}
-
-	return result.String()
-}
 
 // formatWriteResultForCopy formats write tool results for clipboard.
 func (t *baseToolMessageItem) formatWriteResultForCopy() string {
@@ -1872,78 +1655,10 @@ func (t *baseToolMessageItem) formatWriteResultForCopy() string {
 }
 
 // formatFetchResultForCopy formats fetch tool results for clipboard.
-func (t *baseToolMessageItem) formatFetchResultForCopy() string {
-	if t.result == nil {
-		return ""
-	}
-
-	var params tools.FetchParams
-	if json.Unmarshal([]byte(t.toolCall.Input), &params) != nil {
-		return t.result.Content
-	}
-
-	var result strings.Builder
-	if params.URL != "" {
-		fmt.Fprintf(&result, "URL: %s\n", params.URL)
-	}
-	if params.Format != "" {
-		fmt.Fprintf(&result, "Format: %s\n", params.Format)
-	}
-	if params.Timeout > 0 {
-		fmt.Fprintf(&result, "Timeout: %ds\n", params.Timeout)
-	}
-	result.WriteString("\n")
-
-	result.WriteString(t.result.Content)
-
-	return result.String()
-}
 
 // formatAgenticFetchResultForCopy formats agentic fetch tool results for clipboard.
-func (t *baseToolMessageItem) formatAgenticFetchResultForCopy() string {
-	if t.result == nil {
-		return ""
-	}
-
-	var params tools.AgenticFetchParams
-	if json.Unmarshal([]byte(t.toolCall.Input), &params) != nil {
-		return t.result.Content
-	}
-
-	var result strings.Builder
-	if params.URL != "" {
-		fmt.Fprintf(&result, "URL: %s\n", params.URL)
-	}
-	if params.Prompt != "" {
-		fmt.Fprintf(&result, "Prompt: %s\n\n", params.Prompt)
-	}
-
-	result.WriteString("```markdown\n")
-	result.WriteString(t.result.Content)
-	result.WriteString("\n```")
-
-	return result.String()
-}
 
 // formatWebFetchResultForCopy formats web fetch tool results for clipboard.
-func (t *baseToolMessageItem) formatWebFetchResultForCopy() string {
-	if t.result == nil {
-		return ""
-	}
-
-	var params tools.WebFetchParams
-	if json.Unmarshal([]byte(t.toolCall.Input), &params) != nil {
-		return t.result.Content
-	}
-
-	var result strings.Builder
-	fmt.Fprintf(&result, "URL: %s\n\n", params.URL)
-	result.WriteString("```markdown\n")
-	result.WriteString(t.result.Content)
-	result.WriteString("\n```")
-
-	return result.String()
-}
 
 // formatAgentResultForCopy formats agent tool results for clipboard.
 func (t *baseToolMessageItem) formatAgentResultForCopy() string {
@@ -1963,47 +1678,17 @@ func (t *baseToolMessageItem) formatAgentResultForCopy() string {
 // prettifyToolName returns a human-readable name for tool names.
 func prettifyToolName(name string) string {
 	switch name {
-	case agent.AgentToolName:
-		return "Agent"
-	case agent.AgentDispatchToolName:
+	case agent.SubagentToolName:
 		return "Create Subagent"
-	case agent.AgentSendToolName:
-		return "Message Subagent"
-	case agent.AgentStatusToolName:
-		return "Subagent Status"
-	case agent.AgentStopToolName:
-		return "Stop Subagent"
-	case tools.BashToolName:
-		return "Bash"
-	case tools.JobOutputToolName:
-		return "Job: Output"
-	case tools.JobKillToolName:
-		return "Job: Kill"
-	case tools.DownloadToolName:
-		return "Download"
+	case tools.ShellToolName:
+		return "Shell"
 	case tools.EditToolName:
 		return "Edit"
-	case tools.MultiEditToolName:
-		return "Multi-Edit"
-	case tools.FetchToolName:
-		return "Fetch"
-	case tools.AgenticFetchToolName:
-		return "Agentic Fetch"
-	case tools.WebFetchToolName:
-		return "Fetch"
-	case tools.WebSearchToolName:
-		return "Search"
 	case tools.GlobToolName:
 		return "Glob"
 	case tools.GrepToolName:
 		return "Grep"
-	case tools.LSToolName:
-		return "List"
-	case tools.SourcegraphToolName:
-		return "Sourcegraph"
-	case tools.TodosToolName:
-		return "To-Do"
-	case tools.ViewToolName:
+	case tools.ReadToolName:
 		return "View"
 	case tools.WriteToolName:
 		return "Write"

@@ -14,7 +14,7 @@ func dispatchItem(t *testing.T) *AgentToolMessageItem {
 	sty := styles.CharmtonePantera()
 	item := NewToolMessageItem(&sty, "msg-1", message.ToolCall{
 		ID:       "call-1",
-		Name:     agent.AgentDispatchToolName,
+		Name:     agent.SubagentToolName,
 		Input:    `{"prompt":"look into it","label":"audit"}`,
 		Finished: true,
 	}, &message.ToolResult{
@@ -57,7 +57,7 @@ func TestSyncAgentToolHasNoDispatchStatus(t *testing.T) {
 
 	sty := styles.CharmtonePantera()
 	item := NewToolMessageItem(&sty, "msg-1", message.ToolCall{
-		ID: "call-1", Name: agent.AgentToolName, Input: `{"prompt":"go"}`, Finished: true,
+		ID: "call-1", Name: agent.SubagentToolName, Input: `{"prompt":"go"}`, Finished: true,
 	}, &message.ToolResult{ToolCallID: "call-1", Content: "done"}, false, "/tmp")
 
 	_, ok := item.(*AgentToolMessageItem).DispatchStatus()
@@ -78,7 +78,7 @@ func TestRefusedDispatchHasNoStatus(t *testing.T) {
 	sty := styles.CharmtonePantera()
 	item := NewToolMessageItem(&sty, "msg-1", message.ToolCall{
 		ID:       "call-1",
-		Name:     agent.AgentDispatchToolName,
+		Name:     agent.SubagentToolName,
 		Input:    `{"prompt":"look","label":"audit"}`,
 		Finished: true,
 	}, &message.ToolResult{ToolCallID: "call-1", Content: "unknown model", IsError: true}, false, "/tmp")
@@ -92,7 +92,7 @@ func TestBackgroundedAgentCallIsADispatch(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
 	item := NewToolMessageItem(&sty, "msg-1", message.ToolCall{
-		ID: "call-1", Name: agent.AgentToolName, Input: `{"prompt":"long"}`, Finished: true,
+		ID: "call-1", Name: agent.SubagentToolName, Input: `{"prompt":"long"}`, Finished: true,
 	}, nil, false, "/tmp").(*AgentToolMessageItem)
 	_, ok := item.DispatchStatus()
 	require.False(t, ok, "a blocking call is not a dispatch")

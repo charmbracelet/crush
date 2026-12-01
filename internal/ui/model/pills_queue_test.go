@@ -41,7 +41,6 @@ func TestExpandedPillsLeaveRoomForAttachments(t *testing.T) {
 	u.session = &session.Session{ID: "s1"}
 	u.promptQueue.SetFetched([]string{"queued"})
 	u.pillsExpanded = true
-	u.focusedPillSection = pillSectionQueue
 
 	u.updateLayoutAndSize()
 	without := u.layout.pills.Dy()

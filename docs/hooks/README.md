@@ -58,7 +58,7 @@ a global hook (`~/.config/crush/crushrc`), use an absolute path instead.
 # Name provides a friendly name to show in the TUI
 # Timeout ensures a reasonable cancellation window in case something goes wrong
 hook add PreToolUse \
-  --matcher '^bash$' \
+  --matcher '^shell$' \
   --command "./no-haskell.sh" \
   --name "no-haskell" \
   --timeout 30
@@ -90,7 +90,7 @@ That's basically it. For the full guide on how hooks work, however, read on.
 ## Execution model
 
 Hooks run through Crush's embedded POSIX shell (`mvdan.cc/sh`) — the same
-interpreter the `bash` tool uses. Inline commands and shebang-less scripts
+interpreter the `shell` tool uses. Inline commands and shebang-less scripts
 execute in-process; scripts with a `#!` shebang dispatch to the named
 interpreter via `os/exec`. This contract is identical on macOS, Linux, and
 Windows.
@@ -116,7 +116,7 @@ What this means in practice:
   "no opinion".
 - **Environment**: every hook sees `CRUSH=1`, `AGENT=crush`, and
   `AI_AGENT=crush` on top of the `CRUSH_*` hook-specific variables. These
-  three markers are guaranteed and match what the `bash` tool sets, so
+  three markers are guaranteed and match what the `shell` tool sets, so
   scripts that detect "am I being run by an AI agent?" behave the same in
   both contexts.
 - **Timeout behavior**: when a hook exceeds its timeout, Crush cancels the
@@ -137,7 +137,7 @@ project level, with project level hooks taking precedence. Each hook is one
 # tool name; timeout: seconds, default 30.
 hook add PreToolUse \
   --name "no-rm-rf" \
-  --matcher '^bash$' \
+  --matcher '^shell$' \
   --command "./hooks/my-hot-hook.sh" \
   --timeout 10
 hook add TurnEnd \
@@ -187,7 +187,7 @@ event name is a config error.
 | `PreCompact`         | Before context compaction (auto or `/compact`) | block                                    | —         | same                        |
 | `PostCompact`        | After context compaction                       | observe                                  | —         | same                        |
 
-**Matcher** is a regex tested against the tool name (e.g. `^bash$`,
+**Matcher** is a regex tested against the tool name (e.g. `^shell$`,
 `^(edit|write)$`, `^mcp_`). Omit it to match every tool. It is only accepted on
 the events that carry a tool name; configuring one elsewhere is a config error.
 
@@ -309,8 +309,8 @@ Hooks are keyed by event name. Only `command` is required:
 ```jsonc
 {
   "hooks": {
-    "PreToolUse": [{ "matcher": "^bash$", "command": "./hooks/check.sh" }],
-    "PostToolUse": [{ "matcher": "^bash$", "command": "./hooks/redact.sh" }],
+    "PreToolUse": [{ "matcher": "^shell$", "command": "./hooks/check.sh" }],
+    "PostToolUse": [{ "matcher": "^shell$", "command": "./hooks/redact.sh" }],
     "TurnEnd": [{ "command": "./hooks/notify-idle.sh" }],
     "PreCompact": [{ "command": "./hooks/maybe-skip-compact.sh" }],
   },
@@ -355,12 +355,12 @@ The available environment variables are:
 | `AGENT`                      | Always `crush`.                                |
 | `AI_AGENT`                   | Always `crush`.                                |
 | `CRUSH_EVENT`                | The hook event name (e.g. `PreToolUse`).       |
-| `CRUSH_TOOL_NAME`            | The tool being called (e.g. `bash`).           |
+| `CRUSH_TOOL_NAME`            | The tool being called (e.g. `shell`).           |
 | `CRUSH_SESSION_ID`           | Current session ID.                            |
 | `CRUSH_CWD`                  | Working directory.                             |
 | `CRUSH_PROJECT_DIR`          | Project root directory.                        |
 | `CLAUDE_PROJECT_DIR`         | Same as `CRUSH_PROJECT_DIR`, for scripts written for Claude Code. |
-| `CRUSH_TOOL_INPUT_COMMAND`   | For `bash` calls: the shell command being run. |
+| `CRUSH_TOOL_INPUT_COMMAND`   | For `shell` calls: the shell command being run. |
 | `CRUSH_TOOL_INPUT_FILE_PATH` | For file tools: the target file path.          |
 
 The `CRUSH_TOOL_*` variables are only set on events that carry a tool call.
@@ -379,7 +379,7 @@ Standard input provides the full context as JSON:
   "hook_event_name": "PreToolUse", // Same thing, under Claude Code's name
   "session_id": "313909e", // Current session ID
   "cwd": "/home/user/project", // Working directory
-  "tool_name": "bash", // The tool being called
+  "tool_name": "shell", // The tool being called
   "tool_input": { "command": "rm -rf /" }, // The tool's input
   "tool_use_id": "call_01", // The tool call ID
 }
@@ -540,7 +540,7 @@ Prevent the agent from running `rm -rf` in bash:
 
 ```bash
 hook add PreToolUse \
-  --matcher '^bash$' \
+  --matcher '^shell$' \
   --command "./hooks/no-rm-rf.sh"
 ```
 
@@ -571,7 +571,7 @@ hook add PreToolUse \
 ```
 
 No script file needed — the command is inline. Every `view`/`ls`/`grep`/`glob`
-call now runs without prompting. Add the `bash` tool to this list at your own
+call now runs without prompting. Add the `shell` tool to this list at your own
 risk; consider a more targeted allowlist instead:
 
 ```bash
@@ -650,7 +650,7 @@ Hooks aren't limited to shell scripts: any executable works. Here's the same
 
 ```bash
 hook add PreToolUse \
-  --matcher '^bash$' \
+  --matcher '^shell$' \
   --command "lua ./hooks/no-rm-rf.lua"
 ```
 
@@ -668,7 +668,7 @@ end
 
 ```bash
 hook add PreToolUse \
-  --matcher '^bash$' \
+  --matcher '^shell$' \
   --command "node ./hooks/no-rm-rf.js"
 ```
 
@@ -746,7 +746,7 @@ Each entry under a `hooks.<EventName>` array:
   "name": "no-rm-rf",
 
   // string. Optional. Regex tested against the tool name. Omit to match all.
-  "matcher": "^bash$",
+  "matcher": "^shell$",
 
   // string. Required. Shell command to run.
   "command": "./hooks/my-hook.sh",
@@ -786,7 +786,7 @@ Present in every hook event:
   // ...common fields...
 
   // string. The tool being called.
-  "tool_name": "bash",
+  "tool_name": "shell",
 
   // object. Raw JSON input the model sent to the tool. Shape is per-tool.
   // For the permission events this is the request the prompt showed.

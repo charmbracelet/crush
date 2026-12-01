@@ -36,18 +36,18 @@ func TestNewAliasResolverFiltersAliases(t *testing.T) {
 
 	resolver := NewAliasResolver(
 		map[string]string{
-			"read":   "view",
+			"peek":   "edit",
 			"search": "grep",
 			"bad":    "missing",
-			"view":   "grep",
+			"edit":   "grep",
 			"self":   "self",
-			"":       "view",
+			"":       "edit",
 		},
 		map[string]string{
 			"read": "grep",
 			"list": "ls",
 		},
-		aliasTools("view", "grep", "ls"),
+		aliasTools("edit", "grep", "ls"),
 	)
 
 	for alias, expected := range map[string]string{
@@ -60,7 +60,7 @@ func TestNewAliasResolverFiltersAliases(t *testing.T) {
 		require.Equal(t, expected, got)
 	}
 
-	for _, alias := range []string{"bad", "view", "self", "", "missing"} {
+	for _, alias := range []string{"bad", "edit", "self", "", "missing"} {
 		_, ok := resolver.Resolve(alias)
 		require.False(t, ok, "alias %q should not resolve", alias)
 	}
@@ -70,25 +70,25 @@ func TestAliasResolverRepairToolCall(t *testing.T) {
 	t.Parallel()
 
 	resolver := NewAliasResolver(
-		map[string]string{"read": "view"},
+		map[string]string{"peek": "edit"},
 		nil,
-		aliasTools("view"),
+		aliasTools("edit"),
 	)
 	ctx := context.Background()
 
 	t.Run("alias", func(t *testing.T) {
 		original := fantasy.ToolCallContent{
 			ToolCallID: "call-1",
-			ToolName:   "read",
+			ToolName:   "peek",
 			Input:      `{"path":"file.go"}`,
 		}
 		repaired, err := resolver.RepairToolCall(ctx, fantasy.ToolCallRepairOptions{OriginalToolCall: original})
 		require.NoError(t, err)
 		require.NotNil(t, repaired)
-		require.Equal(t, "view", repaired.ToolName)
+		require.Equal(t, "edit", repaired.ToolName)
 		require.Equal(t, original.ToolCallID, repaired.ToolCallID)
 		require.Equal(t, original.Input, repaired.Input)
-		require.Equal(t, "read", original.ToolName)
+		require.Equal(t, "peek", original.ToolName)
 	})
 
 	t.Run("no alias", func(t *testing.T) {

@@ -30,7 +30,7 @@ Only `PreToolUse` (allow/deny/halt/rewrite/context), `PostToolUse`
 (halt/replace output/context/feedback), `PostToolUseFailure`
 (halt/context), and `PreCompact` (block) honor output. The rest are
 observe-only. Turn and tool events fire only for the top-level agent, never
-for subagents (`agentic_fetch`, the task tool), so a `TurnEnd` hook runs
+for subagents (the task tool), so a `TurnEnd` hook runs
 once per user prompt.
 
 Per-event payload extras: `PostToolUse` has `tool_response` (the output

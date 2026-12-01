@@ -37,7 +37,7 @@ func killedTurn(t *testing.T, env fakeEnv, finished bool) (session.Session, mess
 		Parts: []message.ContentPart{
 			message.ToolCall{
 				ID:       "call_killed",
-				Name:     "bash",
+				Name:     "shell",
 				Input:    input,
 				Finished: finished,
 			},
@@ -113,7 +113,7 @@ func TestRepairInterruptedToolCalls_RepairsFinishedTurn(t *testing.T) {
 	assistant, err := env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Assistant,
 		Parts: []message.ContentPart{
-			message.ToolCall{ID: "call_a", Name: "bash", Input: "{}", Finished: true},
+			message.ToolCall{ID: "call_a", Name: "shell", Input: "{}", Finished: true},
 			message.Finish{Reason: message.FinishReasonEndTurn, Time: 1000},
 		},
 	})
@@ -146,14 +146,14 @@ func TestRepairInterruptedToolCalls_LeavesSettledCallsAlone(t *testing.T) {
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Assistant,
 		Parts: []message.ContentPart{
-			message.ToolCall{ID: "call_ok", Name: "bash", Input: `{"command":"ls"}`, Finished: true},
+			message.ToolCall{ID: "call_ok", Name: "shell", Input: `{"command":"ls"}`, Finished: true},
 			message.Finish{Reason: message.FinishReasonEndTurn, Time: 1000},
 		},
 	})
 	require.NoError(t, err)
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role:  message.Tool,
-		Parts: []message.ContentPart{message.ToolResult{ToolCallID: "call_ok", Name: "bash", Content: "ok"}},
+		Parts: []message.ContentPart{message.ToolResult{ToolCallID: "call_ok", Name: "shell", Content: "ok"}},
 	})
 	require.NoError(t, err)
 
@@ -201,8 +201,8 @@ func TestRepairInterruptedToolCalls_HandlesParallelCalls(t *testing.T) {
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Assistant,
 		Parts: []message.ContentPart{
-			message.ToolCall{ID: "call_1", Name: "bash", Input: `{"command":"ls"}`, Finished: true},
-			message.ToolCall{ID: "call_2", Name: "view", Input: "", Finished: false},
+			message.ToolCall{ID: "call_1", Name: "shell", Input: `{"command":"ls"}`, Finished: true},
+			message.ToolCall{ID: "call_2", Name: "read", Input: "", Finished: false},
 			message.ToolCall{ID: "call_3", Name: "grep", Input: `{"pattern":"x"}`, Finished: true},
 		},
 	})
@@ -210,7 +210,7 @@ func TestRepairInterruptedToolCalls_HandlesParallelCalls(t *testing.T) {
 	// Only the middle call got an answer before the process died.
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role:  message.Tool,
-		Parts: []message.ContentPart{message.ToolResult{ToolCallID: "call_2", Name: "view", Content: "file"}},
+		Parts: []message.ContentPart{message.ToolResult{ToolCallID: "call_2", Name: "read", Content: "file"}},
 	})
 	require.NoError(t, err)
 
@@ -273,7 +273,7 @@ func TestListSettledMessages_KeepsHalfWrittenArguments(t *testing.T) {
 	require.NoError(t, err)
 	assistant, err := env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role:  message.Assistant,
-		Parts: []message.ContentPart{message.ToolCall{ID: "call_partial", Name: "bash", Input: partial}},
+		Parts: []message.ContentPart{message.ToolCall{ID: "call_partial", Name: "shell", Input: partial}},
 	})
 	require.NoError(t, err)
 
@@ -301,14 +301,14 @@ func TestListSettledMessages_HealthySessionIsUntouched(t *testing.T) {
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Assistant,
 		Parts: []message.ContentPart{
-			message.ToolCall{ID: "call_ok", Name: "bash", Input: `{"command":"ls"}`, Finished: true},
+			message.ToolCall{ID: "call_ok", Name: "shell", Input: `{"command":"ls"}`, Finished: true},
 			message.Finish{Reason: message.FinishReasonEndTurn, Time: 1000},
 		},
 	})
 	require.NoError(t, err)
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role:  message.Tool,
-		Parts: []message.ContentPart{message.ToolResult{ToolCallID: "call_ok", Name: "bash", Content: "ok"}},
+		Parts: []message.ContentPart{message.ToolResult{ToolCallID: "call_ok", Name: "shell", Content: "ok"}},
 	})
 	require.NoError(t, err)
 

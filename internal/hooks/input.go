@@ -92,7 +92,14 @@ func BuildEnv(ev Event, cwd, projectDir string) []string {
 	if cmd := gjson.Get(ev.Tool.Input, "command"); cmd.Exists() {
 		env = append(env, fmt.Sprintf("CRUSH_TOOL_INPUT_COMMAND=%s", cmd.String()))
 	}
-	if fp := gjson.Get(ev.Tool.Input, "file_path"); fp.Exists() {
+	// Tools renamed in the OpenCode alignment send "path"; sessions written
+	// by older builds (and Crush variants that kept the old name) still say
+	// "file_path", so accept both before giving up on the variable.
+	fp := gjson.Get(ev.Tool.Input, "path")
+	if !fp.Exists() {
+		fp = gjson.Get(ev.Tool.Input, "file_path")
+	}
+	if fp.Exists() {
 		env = append(env, fmt.Sprintf("CRUSH_TOOL_INPUT_FILE_PATH=%s", fp.String()))
 	}
 	return env

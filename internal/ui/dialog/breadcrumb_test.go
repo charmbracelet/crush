@@ -25,7 +25,7 @@ func TestBreadcrumbShowsHowTheTopDialogWasReached(t *testing.T) {
 	t.Parallel()
 
 	com := newPickerTestCommon()
-	commands, err := NewCommands(com, "", permission.PermissionModeNormal, true, false, false, false, nil, nil)
+	commands, err := NewCommands(com, "", permission.PermissionModeNormal, true, false, false, nil, nil)
 	require.NoError(t, err)
 	theme := NewTheme(com)
 
@@ -44,7 +44,7 @@ func TestBreadcrumbEmptyAtTheBottom(t *testing.T) {
 	t.Parallel()
 
 	com := newPickerTestCommon()
-	commands, err := NewCommands(com, "", permission.PermissionModeNormal, true, false, false, false, nil, nil)
+	commands, err := NewCommands(com, "", permission.PermissionModeNormal, true, false, false, nil, nil)
 	require.NoError(t, err)
 
 	o := NewOverlay(commands)
@@ -60,7 +60,7 @@ func TestBreadcrumbDropsWhenNarrow(t *testing.T) {
 	t.Parallel()
 
 	com := newPickerTestCommon()
-	commands, err := NewCommands(com, "", permission.PermissionModeNormal, true, false, false, false, nil, nil)
+	commands, err := NewCommands(com, "", permission.PermissionModeNormal, true, false, false, nil, nil)
 	require.NoError(t, err)
 
 	// Narrow the terminal until the trail no longer fits beside the
@@ -84,7 +84,7 @@ func TestBreadcrumbTrailsMultipleLevels(t *testing.T) {
 	t.Parallel()
 
 	com := newPickerTestCommon()
-	commands, err := NewCommands(com, "", permission.PermissionModeNormal, true, false, false, false, nil, nil)
+	commands, err := NewCommands(com, "", permission.PermissionModeNormal, true, false, false, nil, nil)
 	require.NoError(t, err)
 	models := newModelsTestDialog(t, false)
 	theme := NewTheme(com)
@@ -103,7 +103,7 @@ func TestBreadcrumbSinkInterface(t *testing.T) {
 
 	com := newPickerTestCommon()
 	var sinks []BreadcrumbSink
-	commands, err := NewCommands(com, "", permission.PermissionModeNormal, true, false, false, false, nil, nil)
+	commands, err := NewCommands(com, "", permission.PermissionModeNormal, true, false, false, nil, nil)
 	require.NoError(t, err)
 	sinks = append(sinks, commands, newModelsTestDialog(t, false), NewTheme(com))
 

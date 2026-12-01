@@ -22,7 +22,7 @@ func TestGrepToolMessageItem_PendingShowsSearchParameters(t *testing.T) {
 		ToolCall: message.ToolCall{
 			ID:       "grep1",
 			Name:     "grep",
-			Input:    `{"pattern":"A9041","path":".","include":"*.go","literal_text":true}`,
+			Input:    `{"pattern":"A9041","path":".","include":"*.go","literal":true}`,
 			Finished: false,
 		},
 		Status: ToolStatusRunning,
@@ -97,7 +97,7 @@ func TestGrepToolMessageItem_PendingPartialInputShowsCompleteFields(t *testing.T
 		},
 		{
 			name:     "all fields closed, closing brace missing",
-			input:    `{"pattern":"foo","path":".","include":"*.go","literal_text":true`,
+			input:    `{"pattern":"foo","path":".","include":"*.go","literal":true`,
 			contains: []string{"foo", "path=.", "include=*.go", "literal=true"},
 			missing:  []string{},
 		},

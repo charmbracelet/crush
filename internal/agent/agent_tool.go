@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"errors"
@@ -18,12 +19,16 @@ import (
 var agentToolDescription string
 
 type AgentParams struct {
-	Prompt string `json:"prompt" description:"The task for the agent to perform"`
-	Access string `json:"access,omitempty" description:"\"read\" (default) for a subagent that can only inspect the codebase, or \"write\" for one that can also edit files"`
+	Agent       string `json:"agent,omitempty" description:"Subagent type: \"read\" (default) inspects the codebase, \"write\" can also edit files"`
+	Description string `json:"description" description:"A short label for this subagent's scope"`
+	Prompt      string `json:"prompt" description:"The task for the agent to perform"`
+	SessionID   string `json:"sessionID,omitempty" description:"An existing subagent session to continue, when resuming"`
+	Background  bool   `json:"background,omitempty" description:"Start this subagent in the background and report its result later"`
+	Model       string `json:"model,omitempty" description:"Model override for this subagent"`
 }
 
 const (
-	AgentToolName = "agent"
+	SubagentToolName = "subagent"
 
 	accessRead  = "read"
 	accessWrite = "write"
@@ -133,14 +138,14 @@ func (c *coordinator) agentTool(ctx context.Context, parentAgentID string) (fant
 		return nil, err
 	}
 	return fantasy.NewParallelAgentTool(
-		AgentToolName,
+		SubagentToolName,
 		agentToolDescription,
 		func(ctx context.Context, params AgentParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.Prompt == "" {
 				return fantasy.NewTextErrorResponse("prompt is required"), nil
 			}
 
-			agent, refusal := resolveSubAgent(agents, params.Access, readOnly)
+			agent, refusal := resolveSubAgent(agents, accessOrRead(params.Agent), readOnly)
 			if refusal != "" {
 				return fantasy.NewTextErrorResponse(refusal), nil
 			}
@@ -155,13 +160,14 @@ func (c *coordinator) agentTool(ctx context.Context, parentAgentID string) (fant
 				return fantasy.ToolResponse{}, errors.New("agent message id missing from context")
 			}
 
-			return c.runSubAgentMaybeBackground(ctx, AgentToolName, params.Access, subAgentParams{
+			return c.runSubAgentMaybeBackground(ctx, SubagentToolName, accessOrRead(params.Agent), subAgentParams{
 				Agent:          agent,
 				SessionID:      sessionID,
 				AgentMessageID: agentMessageID,
 				ToolCallID:     call.ID,
 				Prompt:         params.Prompt,
-				SessionTitle:   "New Agent Session",
+				SessionTitle:   cmp.Or(params.Description, "New Agent Session"),
+				Background:     params.Background,
 			})
 		},
 	), nil

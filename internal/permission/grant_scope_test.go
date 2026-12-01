@@ -39,7 +39,7 @@ func TestSessionGrantDoesNotCoverADifferentCommand(t *testing.T) {
 	benign := make(chan bool, 1)
 	go func() {
 		ok, _ := svc.Request(t.Context(), CreatePermissionRequest{
-			SessionID: "s", ToolCallID: "c1", ToolName: "bash",
+			SessionID: "s", ToolCallID: "c1", ToolName: "shell",
 			Action: "execute", Description: "ls", Path: "/work",
 			GrantKey: "ls",
 		})
@@ -56,7 +56,7 @@ func TestSessionGrantDoesNotCoverADifferentCommand(t *testing.T) {
 
 	// The same command again rides the grant and must not prompt.
 	repeat, err := svc.Request(t.Context(), CreatePermissionRequest{
-		SessionID: "s", ToolCallID: "c2", ToolName: "bash",
+		SessionID: "s", ToolCallID: "c2", ToolName: "shell",
 		Action: "execute", Description: "ls", Path: "/work",
 		GrantKey: "ls",
 	})
@@ -67,7 +67,7 @@ func TestSessionGrantDoesNotCoverADifferentCommand(t *testing.T) {
 	dangerous := make(chan bool, 1)
 	go func() {
 		ok, _ := svc.Request(t.Context(), CreatePermissionRequest{
-			SessionID: "s", ToolCallID: "c3", ToolName: "bash",
+			SessionID: "s", ToolCallID: "c3", ToolName: "shell",
 			Action: "execute", Description: "sudo rm -rf /", Path: "/work",
 			GrantKey: "sudo rm -rf /", Danger: "sudo",
 		})
@@ -96,7 +96,7 @@ func TestGrantIgnoresFieldsSuppliedByTheAnswer(t *testing.T) {
 	done := make(chan bool, 1)
 	go func() {
 		ok, _ := svc.Request(t.Context(), CreatePermissionRequest{
-			SessionID: "s", ToolCallID: "c1", ToolName: "view",
+			SessionID: "s", ToolCallID: "c1", ToolName: "read",
 			Action: "read", Description: "read notes.txt", Path: "/work/notes.txt",
 		})
 		done <- ok
@@ -113,7 +113,7 @@ func TestGrantIgnoresFieldsSuppliedByTheAnswer(t *testing.T) {
 	// Answer with the right ID but a wholly different, far broader claim
 	// about what was being asked.
 	forged := issued
-	forged.ToolName = "bash"
+	forged.ToolName = "shell"
 	forged.Action = "execute"
 	forged.Path = "/work"
 	forged.GrantKey = ""
@@ -125,7 +125,7 @@ func TestGrantIgnoresFieldsSuppliedByTheAnswer(t *testing.T) {
 	bash := make(chan bool, 1)
 	go func() {
 		ok, _ := svc.Request(t.Context(), CreatePermissionRequest{
-			SessionID: "s", ToolCallID: "c2", ToolName: "bash",
+			SessionID: "s", ToolCallID: "c2", ToolName: "shell",
 			Action: "execute", Description: "sudo rm -rf /", Path: "/work",
 			GrantKey: "sudo rm -rf /",
 		})
@@ -153,7 +153,7 @@ func TestNotificationUsesTheStoredToolCallID(t *testing.T) {
 
 	go func() {
 		svc.Request(t.Context(), CreatePermissionRequest{
-			SessionID: "s", ToolCallID: "real-call", ToolName: "view",
+			SessionID: "s", ToolCallID: "real-call", ToolName: "read",
 			Action: "read", Description: "read x", Path: "/work/x",
 		})
 	}()

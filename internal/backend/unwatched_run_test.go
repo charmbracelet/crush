@@ -48,7 +48,7 @@ func (c *sessionRunCoordinator) startRun(t *testing.T, ws *Workspace, sessionID 
 		_, err := ws.Permissions.Request(ctx, permission.CreatePermissionRequest{
 			SessionID:  sessionID,
 			ToolCallID: "tc-" + sessionID,
-			ToolName:   "bash",
+			ToolName:   "shell",
 			Action:     "execute",
 			Path:       ws.Path,
 		})

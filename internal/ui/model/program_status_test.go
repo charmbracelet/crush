@@ -60,7 +60,7 @@ func TestProgramStatus(t *testing.T) {
 			name: "permission wins over a question",
 			setup: func(u *UI) {
 				u.activeInline = dialog.NewQuestionForm(u.com.Styles, question.Request{})
-				u.dialog.OpenDialogWithGrace(dialog.NewPermissions(u.com, permission.PermissionRequest{ID: "p", ToolName: "bash"}))
+				u.dialog.OpenDialogWithGrace(dialog.NewPermissions(u.com, permission.PermissionRequest{ID: "p", ToolName: "shell"}))
 			},
 			want: tea.ProgramStatus{
 				State: tea.ProgramStateBlocked, App: "crush",

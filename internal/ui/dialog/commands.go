@@ -64,7 +64,6 @@ type Commands struct {
 
 	sessionID  string
 	hasSession bool
-	hasTodos   bool
 	hasQueue   bool
 	// transparent is whether the background color is off on screen,
 	// which a host theme can make differ from the config.
@@ -99,14 +98,13 @@ var _ Dialog = (*Commands)(nil)
 // NewCommands creates a new commands dialog. transparent is whether the
 // background color is currently off on screen; permMode is the live
 // permission mode.
-func NewCommands(com *common.Common, sessionID string, permMode permission.PermissionMode, hasSession, hasTodos, hasQueue, transparent bool, customCommands []commands.CustomCommand, mcpPrompts []commands.MCPPrompt) (*Commands, error) {
+func NewCommands(com *common.Common, sessionID string, permMode permission.PermissionMode, hasSession, hasQueue, transparent bool, customCommands []commands.CustomCommand, mcpPrompts []commands.MCPPrompt) (*Commands, error) {
 	c := &Commands{
 		com:            com,
 		selected:       SystemCommands,
 		sessionID:      sessionID,
 		permMode:       permMode,
 		hasSession:     hasSession,
-		hasTodos:       hasTodos,
 		hasQueue:       hasQueue,
 		transparent:    transparent,
 		customCommands: customCommands,
@@ -608,17 +606,8 @@ func (c *Commands) systemCommandGroups() []commandGroup {
 	agent.add(NewCommandItem(t, "toggle_yolo", "Yolo mode", "", ActionToggleYoloMode{}).WithValue(yoloValue, yoloValue == "on"))
 	agent.add(NewCommandItem(t, "toggle_sysadmin", "Sysadmin mode", "", ActionToggleSysadminMode{}).WithValue(sysadminValue, sysadminValue == "on"))
 
-	if c.hasTodos || c.hasQueue {
-		var label string
-		switch {
-		case c.hasTodos && c.hasQueue:
-			label = "To-dos/queue"
-		case c.hasQueue:
-			label = "Queue"
-		default:
-			label = "To-dos"
-		}
-		agent.add(NewCommandItem(t, "toggle_pills", label, "ctrl+t", ActionTogglePills{}))
+	if c.hasQueue {
+		agent.add(NewCommandItem(t, "toggle_pills", "Queue", "ctrl+t", ActionTogglePills{}))
 	}
 
 	project := group(commandGroupProject)

@@ -2,22 +2,14 @@ package agent
 
 import (
 	"context"
-	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
-	"charm.land/fantasy"
-
-	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
 )
-
-//go:embed templates/agent_status_tool.md
-var agentStatusToolDescription string
 
 const AgentStatusToolName = "agent_status"
 
@@ -92,9 +84,10 @@ func dispatchHistory(msgs []message.Message) dispatchRecords {
 	for _, msg := range msgs {
 		for _, call := range msg.ToolCalls() {
 			switch call.Name {
-			case AgentToolName, tools.AgenticFetchToolName:
+			case SubagentToolName:
 				bgCallMsg[call.ID] = msg.ID
-				continue
+				// The single tool records launched subagents under the same
+				// name, carrying the dispatch shape in its input.
 			case AgentDispatchToolName:
 			default:
 				continue
@@ -113,7 +106,7 @@ func dispatchHistory(msgs []message.Message) dispatchRecords {
 				Task:      params.Prompt,
 				MessageID: msg.ID,
 				CallID:    call.ID,
-				Tool:      AgentDispatchToolName,
+				Tool:      call.Name,
 				Model:     strings.TrimSpace(params.Model),
 				Provider:  strings.TrimSpace(params.Provider),
 				Reasoning: strings.TrimSpace(params.Reasoning),
@@ -123,32 +116,35 @@ func dispatchHistory(msgs []message.Message) dispatchRecords {
 			records.link(record, label)
 			byCallID[call.ID] = record
 		}
+		applyDispatchResult := func(result message.ToolResult) {
+			record, ok := byCallID[result.ToolCallID]
+			if !ok {
+				return
+			}
+			// A refused dispatch never started anything, so the label
+			// still means whatever it meant before.
+			if result.IsError {
+				records.unlink(record)
+				return
+			}
+			// A started dispatch records the name it gave the subagent
+			// and the model override it resolved, so a restart resumes
+			// on the provider the dispatch actually used.
+			var meta AgentDispatchResponseMetadata
+			if result.Metadata != "" && json.Unmarshal([]byte(result.Metadata), &meta) == nil {
+				record.Model = meta.Model
+				record.Provider = meta.Provider
+				record.Reasoning = meta.Reasoning
+			}
+			if name := strings.TrimSpace(meta.Label); name != "" && name != record.Label {
+				records.unlink(record)
+				records.link(record, name)
+			}
+		}
 		for _, result := range msg.ToolResults() {
 			switch result.Name {
 			case AgentDispatchToolName:
-				record, ok := byCallID[result.ToolCallID]
-				if !ok {
-					continue
-				}
-				// A refused dispatch never started anything, so the label
-				// still means whatever it meant before.
-				if result.IsError {
-					records.unlink(record)
-					continue
-				}
-				// A started dispatch records the name it gave the subagent
-				// and the model override it resolved, so a restart resumes
-				// on the provider the dispatch actually used.
-				var meta AgentDispatchResponseMetadata
-				if result.Metadata != "" && json.Unmarshal([]byte(result.Metadata), &meta) == nil {
-					record.Model = meta.Model
-					record.Provider = meta.Provider
-					record.Reasoning = meta.Reasoning
-				}
-				if name := strings.TrimSpace(meta.Label); name != "" && name != record.Label {
-					records.unlink(record)
-					records.link(record, name)
-				}
+				applyDispatchResult(result)
 			case AgentSendToolName:
 				var meta AgentSendResponseMetadata
 				if result.Metadata == "" || json.Unmarshal([]byte(result.Metadata), &meta) != nil || !meta.Reopened {
@@ -160,27 +156,30 @@ func dispatchHistory(msgs []message.Message) dispatchRecords {
 						record.Model, record.Provider, record.Reasoning = meta.Model, meta.Provider, meta.Reasoning
 					}
 				}
-			case AgentToolName, tools.AgenticFetchToolName:
+			case SubagentToolName:
 				// A blocking subagent that outran the threshold and was
 				// moved to the background behaves from here on exactly
 				// like a dispatch: its result carries the label it took,
 				// and its report lands later under that label.
 				var meta AgentBackgroundMetadata
-				if result.Metadata == "" || json.Unmarshal([]byte(result.Metadata), &meta) != nil || !meta.Backgrounded {
+				if result.Metadata != "" && json.Unmarshal([]byte(result.Metadata), &meta) == nil && meta.Backgrounded {
+					label := strings.TrimSpace(meta.Label)
+					if label == "" {
+						continue
+					}
+					records.link(&dispatchRecord{
+						Access:    accessOrRead(meta.Access),
+						Task:      meta.Task,
+						MessageID: bgCallMsg[result.ToolCallID],
+						CallID:    result.ToolCallID,
+						Tool:      result.Name,
+						Open:      true,
+					}, label)
 					continue
 				}
-				label := strings.TrimSpace(meta.Label)
-				if label == "" {
-					continue
-				}
-				records.link(&dispatchRecord{
-					Access:    accessOrRead(meta.Access),
-					Task:      meta.Task,
-					MessageID: bgCallMsg[result.ToolCallID],
-					CallID:    result.ToolCallID,
-					Tool:      result.Name,
-					Open:      true,
-				}, label)
+				// Otherwise this is a dispatch-shaped result from the
+				// single tool.
+				applyDispatchResult(result)
 			}
 		}
 		for _, report := range msg.SubAgentReports() {
@@ -221,75 +220,11 @@ func (c *coordinator) reconcileDispatches(ctx context.Context, agent SessionAgen
 		}
 		c.recordDispatchReport(sessionID, message.SubAgentReport{
 			Label:  label,
-			Output: "Interrupted: Crush exited while this subagent was running. Its session is kept; agent_send resumes it with its work in context.",
+			Output: "Interrupted: Crush exited while this subagent was running. Its session is kept; a subagent call with its sessionID resumes it with the work in context.",
 			Failed: true,
 		})
 	}
 }
-
-// agentStatusTool lets the main agent see what its subagents are doing.
-func (c *coordinator) agentStatusTool() fantasy.AgentTool {
-	return fantasy.NewParallelAgentTool(
-		AgentStatusToolName,
-		agentStatusToolDescription,
-		func(ctx context.Context, params AgentStatusParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-			parentSessionID := tools.GetSessionFromContext(ctx)
-			if parentSessionID == "" {
-				return fantasy.ToolResponse{}, errors.New("session id missing from context")
-			}
-			msgs, err := c.messages.List(ctx, parentSessionID)
-			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("read session: %w", err)
-			}
-			records := dispatchHistory(msgs)
-
-			if label := strings.TrimSpace(params.Label); label != "" {
-				record, ok := records.byLabel[label]
-				if !ok {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf(
-						"no subagent %q; known: %s",
-						label, knownLabels(records),
-					)), nil
-				}
-				text, sum := c.describeDispatch(ctx, parentSessionID, record, true)
-				if sum.State == SubagentRunning {
-					text += "\n\n" + stillRunningNote
-				}
-				return fantasy.WithResponseMetadata(fantasy.NewTextResponse(text),
-					AgentStatusResponseMetadata{Agents: []AgentStatusSummary{sum}}), nil
-			}
-
-			if len(records.order) == 0 {
-				return fantasy.NewTextResponse("No subagents dispatched."), nil
-			}
-			var (
-				lines   []string
-				meta    AgentStatusResponseMetadata
-				running bool
-			)
-			for _, label := range records.order {
-				record, ok := records.byLabel[label]
-				if !ok {
-					continue
-				}
-				text, sum := c.describeDispatch(ctx, parentSessionID, record, false)
-				lines = append(lines, text)
-				meta.Agents = append(meta.Agents, sum)
-				running = running || sum.State == SubagentRunning
-			}
-			if running {
-				lines = append(lines, "", stillRunningNote)
-			}
-			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(strings.Join(lines, "\n")), meta), nil
-		},
-	)
-}
-
-// stillRunningNote ends a status result that shows a subagent still at work.
-// A model that has run out of other work reaches for agent_status as a way
-// to wait, and calls it again on every answer that says "running".
-const stillRunningNote = "Running subagents report on their own and wake you when they do. " +
-	"If nothing else needs doing, end your turn now rather than checking again."
 
 func knownLabels(records dispatchRecords) string {
 	var labels []string

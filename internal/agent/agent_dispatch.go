@@ -2,8 +2,6 @@ package agent
 
 import (
 	"context"
-	_ "embed"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -16,18 +14,8 @@ import (
 
 	"charm.land/fantasy"
 
-	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
 )
-
-//go:embed templates/agent_dispatch_tool.md
-var agentDispatchToolDescription string
-
-//go:embed templates/agent_send_tool.md
-var agentSendToolDescription string
-
-//go:embed templates/agent_stop_tool.md
-var agentStopToolDescription string
 
 const (
 	AgentDispatchToolName = "agent_dispatch"
@@ -109,15 +97,7 @@ const (
 	dispatchStopped
 )
 
-// reportArrivesOnItsOwn closes every result that leaves a subagent working.
-// Models read a started-but-unfinished job as something to wait on, and
-// without this they sleep and poll agent_status until the report lands,
-// which it would have done anyway.
-const reportArrivesOnItsOwn = " The report arrives on its own and wakes you, so carry on with" +
-	" anything that does not need it, then end your turn. Do not sleep or" +
-	" check agent_status to wait for it."
-
-// SubagentState is a subagent's state as agent_status reports it.
+// SubagentState is a subagent's state as recorded in a parent transcript.
 type SubagentState string
 
 const (
@@ -375,108 +355,6 @@ func dispatchKey(parentSessionID, label string) string {
 	return parentSessionID + "\x00" + label
 }
 
-// agentDispatchTool launches a subagent that runs detached from this tool
-// call. The tool returns as soon as the subagent starts; the result is
-// delivered later as a message into the parent session.
-func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID string, parentModel func() Model) (fantasy.AgentTool, error) {
-	readOnly := readOnlyParent(parentAgentID)
-	agents, err := c.taskAgents(ctx, readOnly)
-	if err != nil {
-		return nil, err
-	}
-
-	return fantasy.NewParallelAgentTool(
-		AgentDispatchToolName,
-		strings.TrimSpace(agentDispatchToolDescription)+dispatchModelCatalog(c.cfg.Config(), parentModel()),
-		func(ctx context.Context, params AgentDispatchParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-			if params.Prompt == "" {
-				return fantasy.NewTextErrorResponse("prompt is required"), nil
-			}
-			if strings.TrimSpace(params.Label) == "" {
-				return fantasy.NewTextErrorResponse("label is required"), nil
-			}
-
-			agent, refusal := resolveSubAgent(agents, params.Access, readOnly)
-			if refusal != "" {
-				return fantasy.NewTextErrorResponse(refusal), nil
-			}
-			agentMessageID := tools.GetMessageFromContext(ctx)
-			if agentMessageID == "" {
-				return fantasy.ToolResponse{}, errors.New("agent message id missing from context")
-			}
-
-			// A model override swaps the shared subagent for a dedicated
-			// one running on the requested model. It is resolved before the
-			// label is taken, so a refused override leaves the label free
-			// and the call can be retried immediately.
-			access := accessOrRead(params.Access)
-			overrideAgent, sel, hasOverride, refusal := c.overrideDispatchAgent(ctx, access, params, parentModel())
-			if refusal != "" {
-				return fantasy.NewTextErrorResponse(refusal), nil
-			}
-			if overrideAgent != nil {
-				agent = overrideAgent
-			}
-
-			parentSessionID := tools.GetSessionFromContext(ctx)
-			if parentSessionID == "" {
-				return fantasy.ToolResponse{}, errors.New("session id missing from context")
-			}
-
-			// The sub-session ID derives from the bare tool call ID so the
-			// UI can walk back from a child-session event to this tool's
-			// chat item and nest the subagent's tool calls under it.
-			toolCallID := call.ID
-
-			// Named last, so a refused dispatch does not use up a first name.
-			label := c.names.name(params.Label)
-
-			// Checking the label and registering the entry happen under
-			// one lock, so two parallel dispatches cannot both take it.
-			key := dispatchKey(parentSessionID, label)
-			c.dispatchMu.Lock()
-			if existing, ok := c.dispatched.Get(key); ok && existing.running() {
-				c.dispatchMu.Unlock()
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("subagent %q is already running; pick another label or stop it first", label)), nil
-			}
-			entry := newDispatchedAgent(
-				label,
-				access,
-				c.sessions.CreateAgentToolSessionID(agentMessageID, toolCallID),
-				parentSessionID,
-				agent,
-			)
-			runCtx, gen, _ := entry.claim()
-			c.dispatched.Set(key, entry)
-			c.dispatchMu.Unlock()
-
-			c.runDispatched(runCtx, entry, gen, func(ctx context.Context) (fantasy.ToolResponse, error) {
-				return c.runSubAgent(ctx, subAgentParams{
-					Agent:          agent,
-					SessionID:      parentSessionID,
-					AgentMessageID: agentMessageID,
-					ToolCallID:     toolCallID,
-					Prompt:         params.Prompt,
-					SessionTitle:   "Subagent: " + label,
-					SkipCostRollup: true,
-				})
-			})
-
-			meta := AgentDispatchResponseMetadata{
-				Label:    label,
-				RunModel: modelDisplayName(agent.Model()),
-			}
-			if hasOverride {
-				meta.Model, meta.Provider, meta.Reasoning = overrideRecord(params, sel)
-			}
-			return fantasy.WithResponseMetadata(
-				fantasy.NewTextResponse(fmt.Sprintf("Started subagent %q.", label)+reportArrivesOnItsOwn),
-				meta,
-			), nil
-		},
-	), nil
-}
-
 // runDispatched runs one generation of a subagent in the background, then
 // settles the entry and reports the outcome to the parent.
 func (c *coordinator) runDispatched(ctx context.Context, entry *dispatchedAgent, gen uint64, run func(context.Context) (fantasy.ToolResponse, error)) {
@@ -513,7 +391,7 @@ func (c *coordinator) runDispatched(ctx context.Context, entry *dispatchedAgent,
 	}()
 }
 
-// runner is the agent running this subagent; agent_send can swap it.
+// runner is the agent running this subagent; a model-override resume can swap it.
 func (d *dispatchedAgent) runner() SessionAgent {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -673,130 +551,6 @@ func (c *coordinator) recordDispatchReport(parentSessionID string, report messag
 	return msg, true
 }
 
-// agentSendTool delivers a message to a running detached subagent. The
-// message is queued on the subagent's session, where sessionAgent folds it
-// into the subagent's turn at its next step.
-func (c *coordinator) agentSendTool(parentModel func() Model) fantasy.AgentTool {
-	return fantasy.NewParallelAgentTool(
-		AgentSendToolName,
-		agentSendToolDescription,
-		func(ctx context.Context, params AgentSendParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-			label := strings.TrimSpace(params.Label)
-			if label == "" {
-				return fantasy.NewTextErrorResponse("label is required"), nil
-			}
-			if params.Message == "" {
-				return fantasy.NewTextErrorResponse("message is required"), nil
-			}
-
-			parentSessionID := tools.GetSessionFromContext(ctx)
-			if parentSessionID == "" {
-				return fantasy.ToolResponse{}, errors.New("session id missing from context")
-			}
-
-			key := dispatchKey(parentSessionID, label)
-			entry, ok := c.dispatched.Get(key)
-			if !ok {
-				// Not in the registry, which after a restart is every
-				// subagent. The transcript and the child session still hold
-				// the work, so rebuild the entry rather than refusing.
-				rebuilt, err := c.rehydrateDispatch(ctx, parentSessionID, label)
-				if err != nil {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf(
-						"no subagent %q; running: %s",
-						label, c.runningDispatchLabels(parentSessionID),
-					)), nil
-				}
-				entry = rebuilt
-			}
-
-			if params.switchesModel() {
-				return c.sendOnNewModel(ctx, entry, params, parentModel()), nil
-			}
-
-			// Each pass either folds the message into a running turn or
-			// reopens a finished subagent. Losing a race to another follow-up
-			// that reopened it first means its new run takes the message.
-			for range 3 {
-				if current, ok := c.dispatched.Get(key); ok {
-					entry = current
-				}
-				if entry.stopping() {
-					entry.awaitSettled(10 * time.Second)
-				}
-				if entry.awaitDeliverable(ctx) {
-					agent := entry.runner()
-					agentCall, err := c.subAgentCall(agent, entry.SessionID, params.Message)
-					if err != nil {
-						return fantasy.NewTextErrorResponse("Failed to deliver message: " + err.Error()), nil
-					}
-					agentCall.QueueOnly = true
-					_, err = agent.Run(context.WithoutCancel(ctx), agentCall)
-					if err == nil {
-						return fantasy.WithResponseMetadata(fantasy.NewTextResponse(fmt.Sprintf(
-							"Delivered to %q. It will answer in its report.",
-							label,
-						)+reportArrivesOnItsOwn), AgentSendResponseMetadata{Label: label}), nil
-					}
-					if !errors.Is(err, ErrSessionIdle) {
-						return fantasy.NewTextErrorResponse("Failed to deliver message: " + err.Error()), nil
-					}
-					entry.awaitSettled(10 * time.Second)
-				}
-				if c.reopen(entry, params.Message, nil) {
-					return fantasy.WithResponseMetadata(fantasy.NewTextResponse(fmt.Sprintf(
-						"Delivered to %q, which had finished. It will answer in a new report.",
-						label,
-					)+reportArrivesOnItsOwn), AgentSendResponseMetadata{Label: label, Reopened: true}), nil
-				}
-			}
-			if ctx.Err() != nil {
-				return fantasy.ToolResponse{}, ctx.Err()
-			}
-			return fantasy.NewTextErrorResponse(fmt.Sprintf(
-				"subagent %q is still starting up and could not take the message yet; try again shortly",
-				label,
-			)), nil
-		},
-	)
-}
-
-// agentStopTool stops a running detached subagent. Its session is kept, so a
-// later agent_send resumes it with its work still in context.
-func (c *coordinator) agentStopTool() fantasy.AgentTool {
-	return fantasy.NewParallelAgentTool(
-		AgentStopToolName,
-		agentStopToolDescription,
-		func(ctx context.Context, params AgentStopParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-			label := strings.TrimSpace(params.Label)
-			if label == "" {
-				return fantasy.NewTextErrorResponse("label is required"), nil
-			}
-			parentSessionID := tools.GetSessionFromContext(ctx)
-			if parentSessionID == "" {
-				return fantasy.ToolResponse{}, errors.New("session id missing from context")
-			}
-
-			entry, ok := c.dispatched.Get(dispatchKey(parentSessionID, label))
-			if !ok || !entry.running() {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf(
-					"subagent %q is not running; running: %s",
-					label, c.runningDispatchLabels(parentSessionID),
-				)), nil
-			}
-			reason := strings.TrimSpace(params.Reason)
-			if reason == "" {
-				reason = "stopped by the main agent"
-			}
-			entry.stop(reason)
-			if !entry.awaitSettled(10 * time.Second) {
-				return fantasy.NewTextResponse(fmt.Sprintf("Stopping subagent %q.", label)), nil
-			}
-			return fantasy.NewTextResponse(fmt.Sprintf("Stopped subagent %q.", label)), nil
-		},
-	)
-}
-
 // keptFinishedDispatches is how many finished subagents stay in the registry.
 // Each pins its agent; a forgotten one is rebuilt from the transcript if it
 // is messaged again.
@@ -871,13 +625,6 @@ func (c *coordinator) rehydrateDispatch(ctx context.Context, parentSessionID, la
 	if !ok {
 		return nil, fmt.Errorf("no dispatch recorded for label %q", label)
 	}
-	// A backgrounded search ran on a fetch subagent, not a task agent, so
-	// it cannot be rebuilt from the task variants below. Its session is
-	// kept, but reopening it after a restart is not supported.
-	if record.Tool == tools.AgenticFetchToolName {
-		return nil, fmt.Errorf("subagent %q was a search and cannot be resumed", label)
-	}
-
 	// Rehydration replays the access level recorded in the transcript, so
 	// both variants have to be available to look it up. A read-only parent
 	// could never have recorded a write dispatch in the first place.

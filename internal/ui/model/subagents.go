@@ -28,7 +28,7 @@ func subAgentSpinner(now time.Time) string {
 // subAgentIdleRetention is how long a finished subagent stays in the
 // sidebar. Without it the section only ever grows, since every dispatch
 // leaves a row behind for the rest of the session. A retired subagent is
-// hidden, not gone: agent_send can still reach it.
+// hidden, not gone: the subagent can still be resumed by sessionID.
 const subAgentIdleRetention = 5 * time.Minute
 
 // subAgentStatuses reads the dispatched subagents out of the chat itself.

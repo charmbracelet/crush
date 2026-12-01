@@ -189,6 +189,14 @@ type Styles struct {
 	Editor struct {
 		Textarea textarea.Styles
 
+		// Frame is the heavy-ish border around the chat composer. It draws a
+		// left rule and a bottom edge; the body keeps its own padding.
+		Frame        lipgloss.Style
+		FrameBlurred lipgloss.Style
+		// Shell (bang) mode tint.
+		FrameShell        lipgloss.Style
+		FrameShellBlurred lipgloss.Style
+
 		// Normal mode prompt ("> " icon on the first line, "::: " after).
 		PromptNormalIconFocused lipgloss.Style
 		PromptNormalIconBlurred lipgloss.Style
@@ -361,6 +369,12 @@ type Styles struct {
 		UserFocused      lipgloss.Style
 		AssistantBlurred lipgloss.Style
 		AssistantFocused lipgloss.Style
+
+		// Raised user-message block. The left rule is tinted by state:
+		// focus, normal, and pending (queued) variants.
+		BlockBlurred lipgloss.Style
+		BlockFocused lipgloss.Style
+		BlockPending lipgloss.Style
 		NoContent        lipgloss.Style
 		Thinking         lipgloss.Style
 		ErrorTag         lipgloss.Style
@@ -412,6 +426,16 @@ type Styles struct {
 		IconError     lipgloss.Style
 		IconCancelled lipgloss.Style
 
+		// Raised panel chrome (see panel.go). Panel and its variants carry
+		// the background, heavy left rule, and padding; the header and error
+		// styles paint the inner rows.
+		Panel              lipgloss.Style
+		PanelHover         lipgloss.Style
+		PanelWarning       lipgloss.Style
+		PanelHeader        lipgloss.Style
+		PanelHeaderWarning lipgloss.Style
+		PanelError         lipgloss.Style
+
 		// Tool name styles
 		NameNormal lipgloss.Style // Top-level tool name
 		NameNested lipgloss.Style // Nested child tool name (inside Agent/Agentic Fetch)
@@ -457,7 +481,7 @@ type Styles struct {
 		JobIconPending lipgloss.Style // Pending job icon (green dark)
 		JobIconError   lipgloss.Style // Error job icon (red dark)
 		JobIconSuccess lipgloss.Style // Success job icon (green)
-		JobToolName    lipgloss.Style // Job tool name "Bash" (blue)
+		JobToolName    lipgloss.Style // Job tool name "Shell" (blue)
 		JobAction      lipgloss.Style // Action text (Start, Output, Kill)
 		JobPID         lipgloss.Style // PID text
 		JobDescription lipgloss.Style // Description text

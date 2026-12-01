@@ -169,7 +169,7 @@ Flags:
 Tool aliases are configured per provider. Either argument order is accepted
 when exactly one name is a built-in tool, so `--tool-alias read view` and
 `--tool-alias view read` both make the model call `read` while the original
-`view` tool and its arguments are used for execution. Aliases must not
+`read` tool and its arguments are used for execution. Aliases must not
 conflict with existing tool names; invalid or ambiguous pairs are ignored
 with a warning. The original tool name stays available.
 
@@ -427,7 +427,7 @@ Flags:
 ```
 
 ```bash
-hook add PreToolUse --matcher "^bash$" \
+hook add PreToolUse --matcher "^shell$" \
   --command "./hooks/no-haskell.sh" --name no-haskell
 ```
 
@@ -509,7 +509,7 @@ Boolean Keys:
   provider-auto-update           update the provider catalog automatically
   default-providers              include built-in providers
   subagents                      let agents start subagents (agent,
-                                 agent_dispatch, agentic_fetch)
+                                 subagent)
   attribution-generated-with     add the Generated with Crush line
 
 String Keys:

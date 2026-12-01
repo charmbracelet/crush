@@ -11,14 +11,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestBashToolRendersLiveOutputUntilResult verifies that streamed output
+// TestShellToolRendersLiveOutputUntilResult verifies that streamed output
 // replaces the waiting message and is itself replaced by the final result.
-func TestBashToolRendersLiveOutputUntilResult(t *testing.T) {
+func TestShellToolRendersLiveOutputUntilResult(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	tc := message.ToolCall{ID: "call1", Name: tools.BashToolName, Input: `{"command":"python count.py"}`, Finished: true}
-	item := NewBashToolMessageItem(&sty, tc, nil, false, "")
+	tc := message.ToolCall{ID: "call1", Name: tools.ShellToolName, Input: `{"command":"python count.py"}`, Finished: true}
+	item := NewShellToolMessageItem(&sty, tc, nil, false, "")
 	live := item.(LiveOutputItem)
 
 	require.Contains(t, ansi.Strip(item.Render(100)), "Waiting for tool response")
@@ -37,30 +37,14 @@ func TestBashToolRendersLiveOutputUntilResult(t *testing.T) {
 	require.NotContains(t, ansi.Strip(item.Render(100)), "late chunk")
 }
 
-// TestJobOutputToolRendersLiveOutput verifies that a waiting job output call
-// shows streamed output under its header.
-func TestJobOutputToolRendersLiveOutput(t *testing.T) {
-	t.Parallel()
-
-	sty := styles.CharmtonePantera()
-	tc := message.ToolCall{ID: "call2", Name: tools.JobOutputToolName, Input: `{"shell_id":"001","wait":true}`, Finished: true}
-	item := NewJobOutputToolMessageItem(&sty, tc, nil, false, "")
-	live := item.(LiveOutputItem)
-
-	require.True(t, live.SetLiveOutput("tick 1\ntick 2"))
-	rendered := ansi.Strip(item.Render(100))
-	require.Contains(t, rendered, "PID 001")
-	require.Contains(t, rendered, "tick 2")
-}
-
 // TestLiveOutputShowsTailWhenCollapsed verifies that collapsed live output
 // keeps the newest lines rather than the oldest.
 func TestLiveOutputShowsTailWhenCollapsed(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	tc := message.ToolCall{ID: "call3", Name: tools.BashToolName, Input: `{"command":"seq 100"}`, Finished: true}
-	item := NewBashToolMessageItem(&sty, tc, nil, false, "")
+	tc := message.ToolCall{ID: "call3", Name: tools.ShellToolName, Input: `{"command":"seq 100"}`, Finished: true}
+	item := NewShellToolMessageItem(&sty, tc, nil, false, "")
 
 	var lines []string
 	for i := range 100 {
@@ -85,8 +69,8 @@ func TestLiveOutputControlOnlyFallsBackToWaiting(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	tc := message.ToolCall{ID: "call4", Name: tools.BashToolName, Input: `{"command":"sleep 1"}`, Finished: true}
-	item := NewBashToolMessageItem(&sty, tc, nil, false, "")
+	tc := message.ToolCall{ID: "call4", Name: tools.ShellToolName, Input: `{"command":"sleep 1"}`, Finished: true}
+	item := NewShellToolMessageItem(&sty, tc, nil, false, "")
 	item.(LiveOutputItem).SetLiveOutput("\x1b[?25l")
 
 	require.Contains(t, ansi.Strip(item.Render(100)), "Waiting for tool response")
@@ -96,8 +80,8 @@ func TestLiveOutputIgnoredAndClearedWhenCanceled(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	tc := message.ToolCall{ID: "call5", Name: tools.BashToolName, Input: `{"command":"sleep 10"}`, Finished: true}
-	item := NewBashToolMessageItem(&sty, tc, nil, false, "")
+	tc := message.ToolCall{ID: "call5", Name: tools.ShellToolName, Input: `{"command":"sleep 10"}`, Finished: true}
+	item := NewShellToolMessageItem(&sty, tc, nil, false, "")
 	live := item.(LiveOutputItem)
 
 	require.True(t, live.SetLiveOutput("running..."))

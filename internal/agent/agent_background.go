@@ -7,8 +7,6 @@ import (
 	"time"
 
 	"charm.land/fantasy"
-
-	"github.com/charmbracelet/crush/internal/agent/tools"
 )
 
 // subAgentBackgroundAfter is how long a blocking subagent tool call runs in
@@ -18,8 +16,8 @@ const subAgentBackgroundAfter = 60 * time.Second
 
 // AgentBackgroundMetadata marks a blocking subagent tool result as handed
 // off to the background. The parent transcript carries it so the subagent
-// can be replayed as a running dispatch: shown by agent_status, reconciled
-// after a restart, and reached by agent_send and agent_stop.
+// can be replayed as a running dispatch: reported on reconciliation after a
+// restart, and reached again through its session.
 type AgentBackgroundMetadata struct {
 	Label        string `json:"label"`
 	Backgrounded bool   `json:"backgrounded"`
@@ -28,11 +26,8 @@ type AgentBackgroundMetadata struct {
 }
 
 // backgroundLabel labels an auto-backgrounded subagent after its tool call.
-func backgroundLabel(toolName, callID string) string {
+func backgroundLabel(_ string, callID string) string {
 	prefix := "agent"
-	if toolName == tools.AgenticFetchToolName {
-		prefix = "search"
-	}
 	id := callID
 	if i := strings.LastIndexAny(id, "_-"); i >= 0 && i+1 < len(id) {
 		id = id[i+1:]
@@ -50,8 +45,8 @@ func backgroundLabel(toolName, callID string) string {
 // to the background if it outruns the threshold. A headless run has no later
 // turn to deliver a report into, so there the call always blocks, exactly as
 // before. In an interactive run a long call is handed to the dispatch
-// registry: the tool returns a notice, the result arrives later as a report,
-// and agent_status, agent_send, and agent_stop can reach it meanwhile.
+// registry: the tool returns a notice, and the result arrives later as a
+// report into the parent session.
 func (c *coordinator) runSubAgentMaybeBackground(
 	ctx context.Context,
 	toolName, access string,
@@ -61,6 +56,24 @@ func (c *coordinator) runSubAgentMaybeBackground(
 		return c.runSubAgent(ctx, params)
 	}
 	access = accessOrRead(access)
+
+	if params.Background && ctx.Err() == nil {
+		label := c.names.name(backgroundLabel(toolName, params.ToolCallID))
+		childSessionID := c.sessions.CreateAgentToolSessionID(params.AgentMessageID, params.ToolCallID)
+		entry := newDispatchedAgent(label, access, childSessionID, params.SessionID, params.Agent)
+		params.SkipCostRollup = true
+		key := dispatchKey(params.SessionID, label)
+		c.dispatchMu.Lock()
+		c.dispatched.Set(key, entry)
+		runCtx, gen, _ := entry.claim()
+		done := entry.runInline(gen)
+		c.dispatchMu.Unlock()
+		c.runDispatched(runCtx, entry, gen, func(ctx context.Context) (fantasy.ToolResponse, error) {
+			return c.runSubAgent(ctx, params)
+		})
+		_ = done
+		return backgroundNotice(label, access, params.Prompt, 0), nil
+	}
 
 	label := c.names.name(backgroundLabel(toolName, params.ToolCallID))
 	childSessionID := c.sessions.CreateAgentToolSessionID(params.AgentMessageID, params.ToolCallID)
@@ -118,9 +131,9 @@ func backgroundNotice(label, access, prompt string, after time.Duration) fantasy
 	notice := fmt.Sprintf(
 		"Still working after %s, so this subagent moved to the background as %q. "+
 			"Its report arrives under that label when it finishes and wakes you, so carry on "+
-			"with anything that does not need it, then end your turn. Do not sleep or check "+
-			"%s to wait for it. Steer it with %s, or stop it with %s.",
-		after, label, AgentStatusToolName, AgentSendToolName, AgentStopToolName,
+			"with anything that does not need it, then end your turn. Do not sleep or poll "+
+			"to wait for it.",
+		after, label,
 	)
 	return fantasy.WithResponseMetadata(
 		fantasy.NewTextResponse(notice),

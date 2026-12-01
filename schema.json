@@ -637,7 +637,7 @@
           "items": {
             "type": "string",
             "examples": [
-              "bash",
+              "shell",
               "sourcegraph"
             ]
           },
@@ -772,8 +772,8 @@
           "items": {
             "type": "string",
             "examples": [
-              "bash",
-              "view"
+              "shell",
+              "read"
             ]
           },
           "type": "array",

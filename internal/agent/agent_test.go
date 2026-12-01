@@ -3,7 +3,6 @@ package agent
 import (
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -18,7 +17,6 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/session"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -101,7 +99,7 @@ func TestCoderAgent(t *testing.T) {
 				for _, msg := range msgs {
 					if msg.Role == message.Assistant {
 						for _, tc := range msg.ToolCalls() {
-							if tc.Name == tools.ViewToolName {
+							if tc.Name == tools.ReadToolName {
 								tcID = tc.ID
 							}
 						}
@@ -143,7 +141,7 @@ func TestCoderAgent(t *testing.T) {
 				for _, msg := range msgs {
 					if msg.Role == message.Assistant {
 						for _, tc := range msg.ToolCalls() {
-							if tc.Name == tools.ViewToolName {
+							if tc.Name == tools.ReadToolName {
 								readTCID = tc.ID
 							}
 							if tc.Name == tools.EditToolName || tc.Name == tools.WriteToolName {
@@ -188,13 +186,13 @@ func TestCoderAgent(t *testing.T) {
 				msgs, err := env.messages.List(t.Context(), session.ID)
 				require.NoError(t, err)
 
-				foundBash := false
+				foundShell := false
 				var bashTCID string
 
 				for _, msg := range msgs {
 					if msg.Role == message.Assistant {
 						for _, tc := range msg.ToolCalls() {
-							if tc.Name == tools.BashToolName {
+							if tc.Name == tools.ShellToolName {
 								bashTCID = tc.ID
 							}
 						}
@@ -202,100 +200,18 @@ func TestCoderAgent(t *testing.T) {
 					if msg.Role == message.Tool {
 						for _, tr := range msg.ToolResults() {
 							if tr.ToolCallID == bashTCID {
-								foundBash = true
+								foundShell = true
 							}
 						}
 					}
 				}
 
-				require.True(t, foundBash, "Expected to find a bash operation")
+				require.True(t, foundShell, "Expected to find a shell operation")
 
 				testFilePath := filepath.Join(env.workingDir, "test.txt")
 				content, err := os.ReadFile(testFilePath)
 				require.NoError(t, err)
 				require.Contains(t, string(content), "hello bash")
-			})
-			t.Run("download tool", func(t *testing.T) {
-				agent, env := setupAgent(t, pair)
-
-				session, err := env.sessions.Create(t.Context(), "New Session")
-				require.NoError(t, err)
-
-				res, err := agent.Run(t.Context(), SessionAgentCall{
-					Prompt:          "download the file from https://example-files.online-convert.com/document/txt/example.txt and save it as example.txt",
-					SessionID:       session.ID,
-					MaxOutputTokens: 10000,
-				})
-				require.NoError(t, err)
-				assert.NotNil(t, res)
-
-				msgs, err := env.messages.List(t.Context(), session.ID)
-				require.NoError(t, err)
-
-				foundDownload := false
-				var downloadTCID string
-
-				for _, msg := range msgs {
-					if msg.Role == message.Assistant {
-						for _, tc := range msg.ToolCalls() {
-							if tc.Name == tools.DownloadToolName {
-								downloadTCID = tc.ID
-							}
-						}
-					}
-					if msg.Role == message.Tool {
-						for _, tr := range msg.ToolResults() {
-							if tr.ToolCallID == downloadTCID {
-								foundDownload = true
-							}
-						}
-					}
-				}
-
-				require.True(t, foundDownload, "Expected to find a download operation")
-
-				examplePath := filepath.Join(env.workingDir, "example.txt")
-				_, err = os.Stat(examplePath)
-				require.NoError(t, err, "Expected example.txt file to exist")
-			})
-			t.Run("fetch tool", func(t *testing.T) {
-				agent, env := setupAgent(t, pair)
-
-				session, err := env.sessions.Create(t.Context(), "New Session")
-				require.NoError(t, err)
-
-				res, err := agent.Run(t.Context(), SessionAgentCall{
-					Prompt:          "fetch the content from https://example-files.online-convert.com/website/html/example.html and tell me if it contains the word 'John Doe'",
-					SessionID:       session.ID,
-					MaxOutputTokens: 10000,
-				})
-				require.NoError(t, err)
-				assert.NotNil(t, res)
-
-				msgs, err := env.messages.List(t.Context(), session.ID)
-				require.NoError(t, err)
-
-				foundFetch := false
-				var fetchTCID string
-
-				for _, msg := range msgs {
-					if msg.Role == message.Assistant {
-						for _, tc := range msg.ToolCalls() {
-							if tc.Name == tools.FetchToolName {
-								fetchTCID = tc.ID
-							}
-						}
-					}
-					if msg.Role == message.Tool {
-						for _, tr := range msg.ToolResults() {
-							if tr.ToolCallID == fetchTCID {
-								foundFetch = true
-							}
-						}
-					}
-				}
-
-				require.True(t, foundFetch, "Expected to find a fetch operation")
 			})
 			t.Run("glob tool", func(t *testing.T) {
 				agent, env := setupAgent(t, pair)
@@ -377,130 +293,6 @@ func TestCoderAgent(t *testing.T) {
 
 				require.True(t, foundGrep, "Expected to find a grep operation")
 			})
-			t.Run("ls tool", func(t *testing.T) {
-				agent, env := setupAgent(t, pair)
-
-				session, err := env.sessions.Create(t.Context(), "New Session")
-				require.NoError(t, err)
-
-				res, err := agent.Run(t.Context(), SessionAgentCall{
-					Prompt:          "use ls to list the files in the current directory",
-					SessionID:       session.ID,
-					MaxOutputTokens: 10000,
-				})
-				require.NoError(t, err)
-				assert.NotNil(t, res)
-
-				msgs, err := env.messages.List(t.Context(), session.ID)
-				require.NoError(t, err)
-
-				foundLS := false
-				var lsTCID string
-
-				for _, msg := range msgs {
-					if msg.Role == message.Assistant {
-						for _, tc := range msg.ToolCalls() {
-							if tc.Name == tools.LSToolName {
-								lsTCID = tc.ID
-							}
-						}
-					}
-					if msg.Role == message.Tool {
-						for _, tr := range msg.ToolResults() {
-							if tr.ToolCallID == lsTCID {
-								foundLS = true
-								require.Contains(t, tr.Content, "main.go", "Expected ls to list main.go")
-								require.Contains(t, tr.Content, "go.mod", "Expected ls to list go.mod")
-							}
-						}
-					}
-				}
-
-				require.True(t, foundLS, "Expected to find an ls operation")
-			})
-			t.Run("multiedit tool", func(t *testing.T) {
-				agent, env := setupAgent(t, pair)
-
-				session, err := env.sessions.Create(t.Context(), "New Session")
-				require.NoError(t, err)
-
-				res, err := agent.Run(t.Context(), SessionAgentCall{
-					Prompt:          "use multiedit to change 'Hello, World!' to 'Hello, Crush!' and add a comment '// Greeting' above the fmt.Println line in main.go",
-					SessionID:       session.ID,
-					MaxOutputTokens: 10000,
-				})
-				require.NoError(t, err)
-				assert.NotNil(t, res)
-
-				msgs, err := env.messages.List(t.Context(), session.ID)
-				require.NoError(t, err)
-
-				foundMultiEdit := false
-				var multiEditTCID string
-
-				for _, msg := range msgs {
-					if msg.Role == message.Assistant {
-						for _, tc := range msg.ToolCalls() {
-							if tc.Name == tools.MultiEditToolName {
-								multiEditTCID = tc.ID
-							}
-						}
-					}
-					if msg.Role == message.Tool {
-						for _, tr := range msg.ToolResults() {
-							if tr.ToolCallID == multiEditTCID {
-								foundMultiEdit = true
-							}
-						}
-					}
-				}
-
-				require.True(t, foundMultiEdit, "Expected to find a multiedit operation")
-
-				mainGoPath := filepath.Join(env.workingDir, "main.go")
-				content, err := os.ReadFile(mainGoPath)
-				require.NoError(t, err)
-				require.Contains(t, string(content), "Hello, Crush!", "Expected file to contain 'Hello, Crush!'")
-			})
-			t.Run("sourcegraph tool", func(t *testing.T) {
-				agent, env := setupAgent(t, pair)
-
-				session, err := env.sessions.Create(t.Context(), "New Session")
-				require.NoError(t, err)
-
-				res, err := agent.Run(t.Context(), SessionAgentCall{
-					Prompt:          "use sourcegraph to search for 'func main' in Go repositories",
-					SessionID:       session.ID,
-					MaxOutputTokens: 10000,
-				})
-				require.NoError(t, err)
-				assert.NotNil(t, res)
-
-				msgs, err := env.messages.List(t.Context(), session.ID)
-				require.NoError(t, err)
-
-				foundSourcegraph := false
-				var sourcegraphTCID string
-
-				for _, msg := range msgs {
-					if msg.Role == message.Assistant {
-						for _, tc := range msg.ToolCalls() {
-							if tc.Name == tools.SourcegraphToolName {
-								sourcegraphTCID = tc.ID
-							}
-						}
-					}
-					if msg.Role == message.Tool {
-						for _, tr := range msg.ToolResults() {
-							if tr.ToolCallID == sourcegraphTCID {
-								foundSourcegraph = true
-							}
-						}
-					}
-				}
-
-				require.True(t, foundSourcegraph, "Expected to find a sourcegraph operation")
-			})
 			t.Run("write tool", func(t *testing.T) {
 				agent, env := setupAgent(t, pair)
 
@@ -553,7 +345,7 @@ func TestCoderAgent(t *testing.T) {
 				require.NoError(t, err)
 
 				res, err := agent.Run(t.Context(), SessionAgentCall{
-					Prompt:          "use glob to find all .go files and use ls to list the current directory, it is very important that you run both tool calls in parallel",
+					Prompt:          "use glob to find all .go files and use grep to search for TODO comments, it is very important that you run both tool calls in parallel",
 					SessionID:       session.ID,
 					MaxOutputTokens: 10000,
 				})
@@ -582,27 +374,27 @@ func TestCoderAgent(t *testing.T) {
 				require.GreaterOrEqual(t, len(toolCalls), 2, "Expected at least 2 tool calls in parallel")
 
 				foundGlob := false
-				foundLS := false
-				var globTCID, lsTCID string
+				foundGrep := false
+				var globTCID, grepTCID string
 
 				for _, tc := range toolCalls {
 					if tc.Name == tools.GlobToolName {
 						foundGlob = true
 						globTCID = tc.ID
 					}
-					if tc.Name == tools.LSToolName {
-						foundLS = true
-						lsTCID = tc.ID
+					if tc.Name == tools.GrepToolName {
+						foundGrep = true
+						grepTCID = tc.ID
 					}
 				}
 
 				require.True(t, foundGlob, "Expected to find a glob tool call")
-				require.True(t, foundLS, "Expected to find an ls tool call")
+				require.True(t, foundGrep, "Expected to find a grep tool call")
 
 				require.GreaterOrEqual(t, len(toolMsgs), 2, "Expected at least 2 tool results in the same message")
 
 				foundGlobResult := false
-				foundLSResult := false
+				foundGrepResult := false
 
 				for _, msg := range toolMsgs {
 					for _, tr := range msg.ToolResults() {
@@ -611,51 +403,16 @@ func TestCoderAgent(t *testing.T) {
 							require.Contains(t, tr.Content, "main.go", "Expected glob result to contain main.go")
 							require.False(t, tr.IsError, "Expected glob result to not be an error")
 						}
-						if tr.ToolCallID == lsTCID {
-							foundLSResult = true
-							require.Contains(t, tr.Content, "main.go", "Expected ls result to contain main.go")
-							require.False(t, tr.IsError, "Expected ls result to not be an error")
+						if tr.ToolCallID == grepTCID {
+							foundGrepResult = true
+							require.False(t, tr.IsError, "Expected grep result to not be an error")
 						}
 					}
 				}
 
 				require.True(t, foundGlobResult, "Expected to find glob tool result")
-				require.True(t, foundLSResult, "Expected to find ls tool result")
+				require.True(t, foundGrepResult, "Expected to find grep tool result")
 			})
-		})
-	}
-}
-
-func makeTestTodos(n int) []session.Todo {
-	todos := make([]session.Todo, n)
-	for i := range n {
-		todos[i] = session.Todo{
-			Status:  session.TodoStatusPending,
-			Content: fmt.Sprintf("Task %d: Implement feature with some description that makes it realistic", i),
-		}
-	}
-	return todos
-}
-
-func BenchmarkBuildSummaryPrompt(b *testing.B) {
-	cases := []struct {
-		name     string
-		numTodos int
-	}{
-		{"0todos", 0},
-		{"5todos", 5},
-		{"10todos", 10},
-		{"50todos", 50},
-	}
-
-	for _, tc := range cases {
-		todos := makeTestTodos(tc.numTodos)
-
-		b.Run(tc.name, func(b *testing.B) {
-			b.ReportAllocs()
-			for range b.N {
-				_ = buildSummaryPrompt(todos)
-			}
 		})
 	}
 }
@@ -878,7 +635,7 @@ func TestPreparePrompt_OrphanedToolUseMixed(t *testing.T) {
 		Parts: []message.ContentPart{
 			message.ToolCall{
 				ID:       "call_ok",
-				Name:     "view",
+				Name:     "read",
 				Input:    `{"path":"/foo"}`,
 				Finished: true,
 			},
@@ -898,7 +655,7 @@ func TestPreparePrompt_OrphanedToolUseMixed(t *testing.T) {
 		Parts: []message.ContentPart{
 			message.ToolResult{
 				ToolCallID: "call_ok",
-				Name:       "view",
+				Name:       "read",
 				Content:    "file contents",
 			},
 		},
@@ -988,13 +745,13 @@ func TestPreparePrompt_NonAdjacentToolResults(t *testing.T) {
 		Parts: []message.ContentPart{
 			message.ToolCall{
 				ID:       "call_A",
-				Name:     "bash",
+				Name:     "shell",
 				Input:    `{"command":"date"}`,
 				Finished: true,
 			},
 			message.ToolCall{
 				ID:       "call_B",
-				Name:     "bash",
+				Name:     "shell",
 				Input:    `{"command":"uptime"}`,
 				Finished: true,
 			},
@@ -1017,7 +774,7 @@ func TestPreparePrompt_NonAdjacentToolResults(t *testing.T) {
 		Parts: []message.ContentPart{
 			message.ToolResult{
 				ToolCallID: "call_A",
-				Name:       "bash",
+				Name:       "shell",
 				Content:    "Fri May 2 21:00:00 UTC 2026",
 			},
 		},
@@ -1029,7 +786,7 @@ func TestPreparePrompt_NonAdjacentToolResults(t *testing.T) {
 		Parts: []message.ContentPart{
 			message.ToolResult{
 				ToolCallID: "call_B",
-				Name:       "bash",
+				Name:       "shell",
 				Content:    "21:00  up 3 days",
 			},
 		},
@@ -1075,7 +832,7 @@ func TestPreparePrompt_ResultBeforeAssistant(t *testing.T) {
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Tool,
 		Parts: []message.ContentPart{
-			message.ToolResult{ToolCallID: "call_X", Name: "bash", Content: "result"},
+			message.ToolResult{ToolCallID: "call_X", Name: "shell", Content: "result"},
 		},
 	})
 	require.NoError(t, err)
@@ -1083,7 +840,7 @@ func TestPreparePrompt_ResultBeforeAssistant(t *testing.T) {
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Assistant,
 		Parts: []message.ContentPart{
-			message.ToolCall{ID: "call_X", Name: "bash", Input: `{}`, Finished: true},
+			message.ToolCall{ID: "call_X", Name: "shell", Input: `{}`, Finished: true},
 		},
 	})
 	require.NoError(t, err)
@@ -1115,9 +872,9 @@ func TestPreparePrompt_ResultBeforeAssistant(t *testing.T) {
 // the other way round, so a stored error never shadows a later result.
 func TestPreparePrompt_DuplicateResultsKeepTheRealOne(t *testing.T) {
 	t.Parallel()
-	stale := message.ToolResult{ToolCallID: "call_X", Name: "bash", Content: interruptedToolCallResult, IsError: true}
-	output := message.ToolResult{ToolCallID: "call_X", Name: "bash", Content: "real output"}
-	failure := message.ToolResult{ToolCallID: "call_X", Name: "bash", Content: "exit status 1", IsError: true}
+	stale := message.ToolResult{ToolCallID: "call_X", Name: "shell", Content: interruptedToolCallResult, IsError: true}
+	output := message.ToolResult{ToolCallID: "call_X", Name: "shell", Content: "real output"}
+	failure := message.ToolResult{ToolCallID: "call_X", Name: "shell", Content: "exit status 1", IsError: true}
 	for name, tc := range map[string]struct {
 		stored []message.ToolResult
 		want   fantasy.ToolResultOutputContent
@@ -1136,7 +893,7 @@ func TestPreparePrompt_DuplicateResultsKeepTheRealOne(t *testing.T) {
 
 			_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 				Role:  message.Assistant,
-				Parts: []message.ContentPart{message.ToolCall{ID: "call_X", Name: "bash", Input: `{}`, Finished: true}},
+				Parts: []message.ContentPart{message.ToolCall{ID: "call_X", Name: "shell", Input: `{}`, Finished: true}},
 			})
 			require.NoError(t, err)
 			for _, tr := range tc.stored {
@@ -1178,7 +935,7 @@ func TestPreparePrompt_BundledResultsAcrossAssistants(t *testing.T) {
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Assistant,
 		Parts: []message.ContentPart{
-			message.ToolCall{ID: "call_1", Name: "bash", Input: `{}`, Finished: true},
+			message.ToolCall{ID: "call_1", Name: "shell", Input: `{}`, Finished: true},
 		},
 	})
 	require.NoError(t, err)
@@ -1194,7 +951,7 @@ func TestPreparePrompt_BundledResultsAcrossAssistants(t *testing.T) {
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Assistant,
 		Parts: []message.ContentPart{
-			message.ToolCall{ID: "call_2", Name: "view", Input: `{"path":"/foo"}`, Finished: true},
+			message.ToolCall{ID: "call_2", Name: "read", Input: `{"path":"/foo"}`, Finished: true},
 		},
 	})
 	require.NoError(t, err)
@@ -1203,8 +960,8 @@ func TestPreparePrompt_BundledResultsAcrossAssistants(t *testing.T) {
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Tool,
 		Parts: []message.ContentPart{
-			message.ToolResult{ToolCallID: "call_2", Name: "view", Content: "file contents"},
-			message.ToolResult{ToolCallID: "call_1", Name: "bash", Content: "output"},
+			message.ToolResult{ToolCallID: "call_2", Name: "read", Content: "file contents"},
+			message.ToolResult{ToolCallID: "call_1", Name: "shell", Content: "output"},
 		},
 	})
 	require.NoError(t, err)
@@ -1246,7 +1003,7 @@ func TestPreparePrompt_DropsOrphanedToolResults(t *testing.T) {
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Tool,
 		Parts: []message.ContentPart{
-			message.ToolResult{ToolCallID: "call_gone", Name: "bash", Content: "output"},
+			message.ToolResult{ToolCallID: "call_gone", Name: "shell", Content: "output"},
 		},
 	})
 	require.NoError(t, err)

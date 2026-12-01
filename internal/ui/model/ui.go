@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -77,12 +76,6 @@ const (
 	compactModeWidthBreakpoint  = 120
 	compactModeHeightBreakpoint = 30
 )
-
-// If pasted text has more than 10 newlines, treat it as a file attachment.
-const pasteLinesThreshold = 10
-
-// If pasted text has more than 1000 columns, treat it as a file attachment.
-const pasteColsThreshold = 1000
 
 // Session details panel max height.
 const sessionDetailsMaxHeight = 20
@@ -374,6 +367,9 @@ type UI struct {
 	// Editor components
 	textarea textarea.Model
 
+	// pastes backs the atomic labels shown for large pasted text.
+	pastes pasteStore
+
 	// textareaMouseSelecting tracks whether a mouse selection gesture is
 	// currently in progress within the textarea (left button held after a
 	// click inside the textarea region).
@@ -481,9 +477,8 @@ type UI struct {
 	detailsOpen bool
 
 	// pills state
-	pillsExpanded      bool
-	pillsAutoExpanded  bool
-	focusedPillSection pillSection
+	pillsExpanded     bool
+	pillsAutoExpanded bool
 	// promptQueue is what the queue pill shows. Its server side is
 	// event-driven with a TTL backstop, fetched off-thread by
 	// dispatchPromptQueueRefresh (see workspace_cache.go).
@@ -517,10 +512,6 @@ type UI struct {
 	probedSession     string
 	probedSessionBusy bool
 	pillsView         string
-
-	// Todo spinner
-	todoSpinner    spinner.Model
-	todoIsSpinning bool
 
 	// pending is the turn this client sent; the placeholder items in the
 	// chat are derived from it by syncPendingItem.
@@ -627,11 +618,6 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 		com.Styles.Completions.Match,
 	)
 
-	todoSpinner := spinner.New(
-		spinner.WithSpinner(ensoSpinner),
-		spinner.WithStyle(com.Styles.Pills.TodoSpinner),
-	)
-
 	// Attachments component
 	attachments := attachments.New(
 		attachments.NewRenderer(com.Styles.Attachments),
@@ -653,7 +639,6 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 		header:              header,
 		completions:         comp,
 		attachments:         attachments,
-		todoSpinner:         todoSpinner,
 		frames:              newFrameCache(frameCacheTTL, frameCacheMaxEntries),
 		lspStates:           make(map[string]workspace.LSPClientInfo),
 		mcpStates:           make(map[string]mcp.ClientInfo),
@@ -1134,14 +1119,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.runShellCommandInternal(m.pendingBangCommand, true))
 			m.pendingBangCommand = ""
 		}
-		if hasInProgressTodo(m.session.Todos) {
-			// only start spinner if there is an in-progress todo
-			if m.isAgentBusy() {
-				m.todoIsSpinning = true
-				cmds = append(cmds, m.todoSpinner.Tick)
-			}
-			m.updateLayoutAndSize()
-		}
 		// Reload prompt history for the new session.
 		m.historyReset()
 		cmds = append(cmds, m.loadPromptHistory())
@@ -1232,14 +1209,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		if m.session != nil && msg.Payload.ID == m.session.ID {
-			prevHasInProgress := hasInProgressTodo(m.session.Todos)
 			prevPillsHeight := m.pillsAreaHeight()
 			m.updateHyperCredits()
 			m.session = &msg.Payload
-			if !prevHasInProgress && hasInProgressTodo(m.session.Todos) {
-				m.todoIsSpinning = true
-				cmds = append(cmds, m.todoSpinner.Tick)
-			}
 			// The pills panel reserves vertical space that the chat area
 			// must yield. Recompute the layout whenever that footprint
 			// changes (todos appearing, the list growing, etc.) so the
@@ -1287,15 +1259,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.updateSessionMessage(msg.Payload))
 		case pubsub.DeletedEvent:
 			m.chat.RemoveMessage(msg.Payload.ID)
-		}
-		// start the spinner if there is a new message
-		if hasInProgressTodo(m.session.Todos) && m.isAgentBusy() && !m.todoIsSpinning {
-			m.todoIsSpinning = true
-			cmds = append(cmds, m.todoSpinner.Tick)
-		}
-		// stop the spinner if the agent is not busy anymore
-		if m.todoIsSpinning && !m.isAgentBusy() {
-			m.todoIsSpinning = false
 		}
 		// there is a number of things that could change the pills here so we want to re-render
 		m.renderPills()
@@ -1464,6 +1427,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// editor layout area, above the textarea.
 		if m.activeInline == nil && msg.Button == uv.MouseLeft && len(m.attachments.List()) > 0 && msg.Y == m.layout.editor.Min.Y {
 			relX := msg.X - m.layout.editor.Min.X
+			if m.state == uiChat && m.homeDock == nil {
+				relX -= composerFrameWidth
+			}
 			if m.changeAttachments(func() bool { return m.attachments.HandleClick(relX) }) {
 				return m, tea.Batch(cmds...)
 			}
@@ -1671,15 +1637,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, cmd)
 			}
 		}
-		if m.state == uiChat && m.hasSession() && hasInProgressTodo(m.session.Todos) && m.todoIsSpinning {
-			var cmd tea.Cmd
-			m.todoSpinner, cmd = m.todoSpinner.Update(msg)
-			if cmd != nil {
-				m.renderPills()
-				cmds = append(cmds, cmd)
-			}
-		}
-
 	case tea.KeyPressMsg:
 		if cmd := m.handleKeyPressMsg(msg); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -1700,6 +1657,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		prevHeight := m.textarea.Height()
 		m.textarea.SetValue(msg.Text)
 		m.textarea.MoveToEnd()
+		m.pastes.reset()
 		m.syncBangModeFromTextarea()
 		cmds = append(cmds, m.updateTextareaWithPrevHeight(msg, prevHeight))
 	case shellStreamMsg:
@@ -2262,14 +2220,6 @@ func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 			}
 			if toolMsgItem, ok := toolItem.(chat.ToolMessageItem); ok {
 				toolMsgItem.SetResult(&tr)
-				// Reopening a finished subagent puts it back to work, so
-				// its dispatch item has to start spinning again.
-				if tr.Name == agent.AgentSendToolName && tr.Metadata != "" {
-					var meta agent.AgentSendResponseMetadata
-					if json.Unmarshal([]byte(tr.Metadata), &meta) == nil && meta.Reopened {
-						m.markDispatchRunning(meta.Label)
-					}
-				}
 				if m.chat.Follow() {
 					m.chat.ScrollToBottom()
 				}
@@ -2625,7 +2575,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 			cmds = append(cmds, util.ReportWarn("Agent is working, please wait..."))
 			break
 		}
-		editorValue := m.textarea.Value()
+		editorValue := m.expandPastedText(m.textarea.Value())
 		if m.bangMode {
 			editorValue = "!" + editorValue
 		}
@@ -3487,20 +3437,6 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				}
 				return true
 			}
-		case key.Matches(msg, m.keyMap.Chat.PillLeft):
-			if m.state == uiChat && m.hasSession() && m.pillsExpanded && m.focus != uiFocusEditor {
-				if cmd := m.switchPillSection(-1); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-				return true
-			}
-		case key.Matches(msg, m.keyMap.Chat.PillRight):
-			if m.state == uiChat && m.hasSession() && m.pillsExpanded && m.focus != uiFocusEditor {
-				if cmd := m.switchPillSection(1); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-				return true
-			}
 		case key.Matches(msg, m.keyMap.Suspend):
 			if m.isAgentBusy() {
 				cmds = append(cmds, util.ReportWarn("Agent is busy, please wait..."))
@@ -3631,8 +3567,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				}
 				return tea.Batch(cmds...)
 			}
+			value = m.expandPastedText(value)
 			prevHeight := m.textarea.Height()
 			m.textarea.Reset()
+			m.pastes.reset()
 			if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
@@ -3723,6 +3661,8 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				}
 
 				value = strings.TrimSpace(value)
+				value = m.expandPastedText(value)
+				m.pastes.reset()
 				if value == "exit" || value == "quit" {
 					return m.openQuitDialog()
 				}
@@ -3773,7 +3713,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					cmds = append(cmds, util.ReportWarn("Agent is working, please wait..."))
 					break
 				}
-				editorValue := m.textarea.Value()
+				editorValue := m.expandPastedText(m.textarea.Value())
 				if m.bangMode {
 					editorValue = "!" + editorValue
 				}
@@ -3786,7 +3726,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			case key.Matches(msg, m.keyMap.Editor.CopySelection):
 				if m.textarea.HasSelection() {
 					cmds = append(cmds, common.CopyToClipboardWithCallback(
-						m.textarea.SelectedText(),
+						m.selectedPasteText(),
 						"Selection copied to clipboard",
 						nil,
 					))
@@ -3795,7 +3735,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			case key.Matches(msg, m.keyMap.Editor.CutSelection):
 				if m.textarea.HasSelection() {
 					cmds = append(cmds, common.CopyToClipboardWithCallback(
-						m.textarea.SelectedText(),
+						m.selectedPasteText(),
 						"Selection cut to clipboard",
 						nil,
 					))
@@ -4228,7 +4168,10 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 		if m.textarea.Focused() {
 			cur := m.textarea.Cursor()
-			cur.X++                            // Adjust for app margins
+			cur.X++ // Adjust for app margins
+			if m.state == uiChat && m.homeDock == nil {
+				cur.X += composerFrameWidth // Adjust for the composer frame
+			}
 			cur.Y += m.layout.editor.Min.Y + 1 // Offset for attachments row
 			return cur
 		}
@@ -4388,9 +4331,6 @@ func (m *UI) ShortHelp() []key.Binding {
 				k.Chat.PageDown,
 				k.Chat.Copy,
 			)
-			if m.pillsExpanded && hasIncompleteTodos(m.session.Todos) && m.promptQueue.Shown() > 0 {
-				binds = append(binds, k.Chat.PillLeft)
-			}
 		}
 	default:
 		// TODO: other states
@@ -4551,9 +4491,6 @@ func (m *UI) FullHelp() [][]key.Binding {
 					k.Chat.ClearHighlight,
 				},
 			)
-			if m.pillsExpanded && hasIncompleteTodos(m.session.Todos) && m.promptQueue.Shown() > 0 {
-				binds = append(binds, []key.Binding{k.Chat.PillLeft})
-			}
 		}
 	default:
 		if m.session == nil {
@@ -4767,12 +4704,17 @@ func (m *UI) forwardMouseToTextarea(msg tea.MouseMsg) (bool, tea.Cmd) {
 	// The textarea is rendered inside layout.editor below the attachments
 	// row. renderEditorView always reserves the first row for attachments
 	// (an empty line when there are none), so the textarea always starts
-	// one row below the editor top.
+	// one row below the editor top. In chat the composer frame insets it by
+	// one column.
 	const attachmentsRow = 1
-	origin := image.Pt(m.layout.editor.Min.X, m.layout.editor.Min.Y+attachmentsRow)
+	frame := 0
+	if m.state == uiChat && m.homeDock == nil {
+		frame = composerFrameWidth
+	}
+	origin := image.Pt(m.layout.editor.Min.X+frame, m.layout.editor.Min.Y+attachmentsRow)
 
 	// The textarea occupies its own height starting at the origin.
-	area := image.Rectangle{Min: origin, Max: origin.Add(image.Pt(m.layout.editor.Dx(), m.textarea.Height()))}
+	area := image.Rectangle{Min: origin, Max: origin.Add(image.Pt(max(0, m.layout.editor.Dx()-frame), m.textarea.Height()))}
 	if !image.Pt(mouse.X, mouse.Y).In(area) {
 		return false, nil
 	}
@@ -4831,8 +4773,11 @@ func (m *UI) updateSize() {
 	m.chat.SetSize(m.layout.main.Dx(), m.layout.main.Dy())
 	m.textarea.MaxHeight = TextareaMaxHeight
 	editorWidth := m.layout.editor.Dx()
-	if m.homePrompt {
+	switch {
+	case m.homePrompt:
 		editorWidth = firstScreenInputWidth(editorWidth)
+	case m.state == uiChat && m.activeInline == nil && m.homeDock == nil:
+		editorWidth = max(0, editorWidth-composerFrameWidth)
 	}
 	m.textarea.SetWidth(editorWidth)
 	if resizable, ok := m.activeInline.(dialog.ResizableInlineEditor); ok {
@@ -5591,15 +5536,19 @@ func (m *UI) insertMCPResourceCompletion(item completions.ResourceCompletionValu
 
 // completionsPosition returns the X and Y position for the completions popup.
 func (m *UI) completionsPosition() image.Point {
+	frame := 0
+	if m.state == uiChat && m.homeDock == nil {
+		frame = composerFrameWidth
+	}
 	cur := m.textarea.Cursor()
 	if cur == nil {
 		return image.Point{
-			X: m.layout.editor.Min.X,
+			X: m.layout.editor.Min.X + frame,
 			Y: m.layout.editor.Min.Y,
 		}
 	}
 	return image.Point{
-		X: cur.X + m.layout.editor.Min.X,
+		X: cur.X + m.layout.editor.Min.X + frame,
 		Y: m.layout.editor.Min.Y + cur.Y,
 	}
 }
@@ -5672,15 +5621,15 @@ func (m *UI) randomizePlaceholders() {
 
 // renderEditorView renders the editor view with attachments if any.
 func (m *UI) renderEditorView(width int) string {
+	inner := max(0, width-composerFrameWidth)
 	var attachmentsView string
 	if len(m.attachments.List()) > 0 {
-		attachmentsView = m.attachments.Render(width)
+		attachmentsView = m.attachments.Render(inner)
 	}
-	return strings.Join([]string{
-		attachmentsView,
-		m.textarea.View(),
-		"", // margin at bottom of editor
-	}, "\n")
+	// The frame's bottom edge occupies the row that used to be a blank
+	// margin, so the body is just the attachments row and the textarea.
+	body := strings.Join([]string{attachmentsView, m.textarea.View()}, "\n")
+	return m.frameComposer(width, body)
 }
 
 // cacheSidebarLogo renders and caches the sidebar logo at the specified width.
@@ -5750,7 +5699,6 @@ func (m *UI) refreshStyles() {
 	m.applyTextareaStyles()
 	m.completions.SetStyles(t.Completions.Normal, t.Completions.Focused, t.Completions.Match)
 	m.attachments.SetStyles(t.Attachments)
-	m.todoSpinner.Style = t.Pills.TodoSpinner
 	m.status.help.Styles = t.Help
 	m.dialog.RefreshStyles()
 	if r, ok := m.activeInline.(dialog.StyleRefresher); ok {
@@ -6102,11 +6050,9 @@ func (m *UI) cancelAgent() tea.Cmd {
 		}
 
 		m.com.Workspace.AgentCancel(m.session.ID)
-		// Stop the spinning todo indicator and drop the memoized busy
-		// state the cancel just changed; the pill re-renders now from
-		// last-known state and again when the off-thread refresh (and
-		// the agent's own events) land.
-		m.todoIsSpinning = false
+		// Drop the memoized busy state the cancel just changed; the pill
+		// re-renders now from last-known state and again when the
+		// off-thread refresh (and the agent's own events) land.
 		m.invalidateBusyCaches()
 		m.renderPills()
 		return m.dispatchBusyRefresh()
@@ -6259,10 +6205,9 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 	if hasSession {
 		sessionID = m.session.ID
 	}
-	hasTodos := hasSession && hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue.Shown() > 0
 
-	commands, err := dialog.NewCommands(m.com, sessionID, m.permModeCached(), hasSession, hasTodos, hasQueue, m.isTransparent, m.customCommands, m.mcpPrompts)
+	commands, err := dialog.NewCommands(m.com, sessionID, m.permModeCached(), hasSession, hasQueue, m.isTransparent, m.customCommands, m.mcpPrompts)
 	if err != nil {
 		return util.ReportError(err)
 	}
@@ -6849,22 +6794,11 @@ func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
 		return nil
 	}
 
-	if hasPasteExceededThreshold(msg) {
-		return func() tea.Msg {
-			content := []byte(msg.Content)
-			if int64(len(content)) > common.MaxAttachmentSize {
-				return util.ReportWarn("Paste is too big (>5mb)")
-			}
-			name := fmt.Sprintf("paste_%d.txt", m.pasteIdx())
-			mimeBufferSize := min(512, len(content))
-			mimeType := http.DetectContentType(content[:mimeBufferSize])
-			return message.Attachment{
-				FileName: name,
-				FilePath: name,
-				MimeType: mimeType,
-				Content:  content,
-			}
+	if label, ok := pasteLabel(msg.Content); ok {
+		if int64(len(msg.Content)) > common.MaxAttachmentSize {
+			return util.ReportWarn("Paste is too big (>5mb)")
 		}
+		return m.insertPasteLabel(label, strings.TrimSpace(msg.Content))
 	}
 
 	// Attempt to parse pasted content as file paths. If possible to parse,
@@ -6905,20 +6839,60 @@ func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-func hasPasteExceededThreshold(msg tea.PasteMsg) bool {
-	var (
-		lineCount = 0
-		colCount  = 0
-	)
-	for line := range strings.SplitSeq(msg.Content, "\n") {
-		lineCount++
-		colCount = max(colCount, len(line))
+// insertPasteLabel inserts label at the cursor, backing it with text. Pasting
+// the same text again right after its label expands the label instead.
+func (m *UI) insertPasteLabel(label, text string) tea.Cmd {
+	prevHeight := m.textarea.Height()
+	if m.textarea.HasSelection() {
+		m.textarea.DeleteSelection()
+	}
+	if m.expandRepeatedPaste(text) {
+		return m.handleTextareaHeightChange(prevHeight)
+	}
+	start := textareaCursorOffset(m.textarea)
+	m.textarea.InsertString(label + " ")
+	m.pastes.add(label, text, start)
+	m.checkBangModeAfterPaste()
+	return m.handleTextareaHeightChange(prevHeight)
+}
 
-		if lineCount > pasteLinesThreshold || colCount > pasteColsThreshold {
-			return true
+// expandRepeatedPaste expands a label whose paste text matches text when the
+// cursor sits right after it, mirroring OpenCode's re-paste behavior.
+func (m *UI) expandRepeatedPaste(text string) bool {
+	value := m.textarea.Value()
+	cursor := textareaCursorOffset(m.textarea)
+	for _, located := range m.pastes.locate(value) {
+		if located.text != text {
+			continue
 		}
+		if located.end != cursor && located.end+1 != cursor {
+			continue
+		}
+		m.textarea.SetValue(value[:located.start] + text + value[located.end:])
+		m.pastes.removeAt(located.index)
+		return true
 	}
 	return false
+}
+
+// expandPastedText replaces collapse labels in text with their full text.
+func (m *UI) expandPastedText(text string) string {
+	return m.pastes.expand(text)
+}
+
+// selectedPasteText returns the current textarea selection with any collapse
+// labels fully inside it expanded, for the clipboard.
+func (m *UI) selectedPasteText() string {
+	value := m.textarea.Value()
+	start, end, ok := m.textarea.Selection()
+	if !ok {
+		return value
+	}
+	return m.pastes.expandRange(
+		value,
+		textareaPositionOffset(value, start.Row, start.Col),
+		textareaPositionOffset(value, end.Row, end.Col),
+	)
 }
 
 // handleFilePathPaste handles a pasted file path.
@@ -7034,7 +7008,7 @@ func (m *UI) pasteImageFromClipboard() tea.Msg {
 	}
 }
 
-var pasteRE = regexp.MustCompile(`paste_(\d+).txt`)
+var pasteRE = regexp.MustCompile(`paste_(\d+)\.\w+`)
 
 func (m *UI) pasteIdx() int {
 	result := 0
@@ -7231,7 +7205,7 @@ func (m *UI) markDispatchRunning(label string) {
 	m.animClock.frozen = false
 }
 
-// markDispatchReported stops the spinner on the agent_dispatch item that
+// markDispatchReported stops the spinner on the subagent item that
 // launched the subagent with this label.
 func (m *UI) markDispatchReported(label string) {
 	if label == "" {

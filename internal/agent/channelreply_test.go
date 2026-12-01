@@ -141,7 +141,7 @@ func TestChannelReplyDelivered(t *testing.T) {
 	require.True(t, channelReplyDelivered(reply, "signal", completed("mcp_signal_send_message_to_user")))
 	require.True(t, channelReplyDelivered(reply, "signal", completed("mcp_signal_send_message_to_group")))
 	require.True(t, channelReplyDelivered(reply, "signal", completed("mcp_signal_send")))
-	require.False(t, channelReplyDelivered(reply, "signal", completed("mcp_signal_mark_read", "bash")))
+	require.False(t, channelReplyDelivered(reply, "signal", completed("mcp_signal_mark_read", "shell")))
 	// A same-named tool on a different server does not count as a reply.
 	require.False(t, channelReplyDelivered(reply, "signal", completed("mcp_other_send_message_to_user")))
 	require.False(t, channelReplyDelivered(reply, "signal", completed()))

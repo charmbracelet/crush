@@ -506,9 +506,9 @@ type Options struct {
 	// session switches into a worktree. It is managed by the worktree command
 	// and should not normally be edited by hand.
 	WorkingDir                string       `json:"working_dir,omitempty" jsonschema:"description=Directory tools operate in when a session is switched into a worktree"`
-	DisabledTools             []string     `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=bash,example=sourcegraph"`
+	DisabledTools             []string     `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=shell,example=fetch"`
 	DisableProviderAutoUpdate bool         `json:"disable_provider_auto_update,omitempty" jsonschema:"description=Disable providers auto-update,default=false"`
-	DisableSubagents          bool         `json:"disable_subagents,omitempty" jsonschema:"description=Prevent agents from starting subagents. Removes the agent\\, agent_dispatch\\, agent_send\\, agent_status\\, agent_stop\\, and agentic_fetch tools,default=false"`
+	DisableSubagents          bool         `json:"disable_subagents,omitempty" jsonschema:"description=Prevent agents from starting subagents. Removes the subagent tool,default=false"`
 	DisableDefaultProviders   bool         `json:"disable_default_providers,omitempty" jsonschema:"description=Ignore all default/embedded providers. When enabled\\, providers must be fully specified in the config file with base_url\\, models\\, and api_key - no merging with defaults occurs,default=false"`
 	Attribution               *Attribution `json:"attribution,omitempty" jsonschema:"description=Attribution settings for generated content"`
 	DisableMetrics            bool         `json:"disable_metrics,omitempty" jsonschema:"description=Disable sending metrics,default=false"`
@@ -888,19 +888,8 @@ type Agent struct {
 }
 
 type Tools struct {
-	Ls   ToolLs   `json:"ls,omitzero"`
 	Grep ToolGrep `json:"grep,omitzero"`
 	Glob ToolGlob `json:"glob,omitzero"`
-}
-
-type ToolLs struct {
-	MaxDepth *int `json:"max_depth,omitempty" jsonschema:"description=Maximum depth for the ls tool,default=0,example=10"`
-	MaxItems *int `json:"max_items,omitempty" jsonschema:"description=Maximum number of items to return for the ls tool,default=1000,example=100"`
-}
-
-// Limits returns the user-defined max-depth and max-items, or their defaults.
-func (t ToolLs) Limits() (depth, items int) {
-	return ptrValOr(t.MaxDepth, 0), ptrValOr(t.MaxItems, 0)
 }
 
 type ToolGrep struct {
@@ -1144,36 +1133,13 @@ const maxRecentModelsPerType = 5
 
 func allToolNames() []string {
 	return []string{
-		"agent",
-		"agent_dispatch",
-		"agent_send",
-		"agent_status",
-		"agent_stop",
-		"bash",
-		"crush_info",
-		"crush_logs",
-		"job_output",
-		"job_kill",
-		"download",
+		"subagent",
+		"shell",
 		"edit",
-		"multiedit",
-		"lsp_diagnostics",
-		"lsp_references",
-		"lsp_restart",
-		"lsp_symbols",
-		"lsp_definition",
-		"lsp_call_hierarchy",
-		"lsp_rename",
-		"lsp_replace_symbol",
-		"fetch",
-		"agentic_fetch",
 		"glob",
 		"grep",
-		"ls",
 		"question",
-		"sourcegraph",
-		"todos",
-		"view",
+		"read",
 		"write",
 		"list_mcp_resources",
 		"read_mcp_resource",
@@ -1181,7 +1147,7 @@ func allToolNames() []string {
 }
 
 // subagentToolNames are the tools that start or manage subagents.
-var subagentToolNames = []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "agentic_fetch"}
+var subagentToolNames = []string{"subagent"}
 
 // ValidToolAliasName reports whether name can be used as a tool name by the
 // model. Tool names are lowercase identifiers with underscores or dashes,
@@ -1270,7 +1236,7 @@ func resolveAllowedTools(allTools []string, disabledTools []string) []string {
 }
 
 func resolveReadOnlyTools(tools []string) []string {
-	readOnlyTools := []string{"glob", "grep", "ls", "lsp_call_hierarchy", "lsp_definition", "lsp_symbols", "sourcegraph", "view"}
+	readOnlyTools := []string{"glob", "grep", "read"}
 	// filter to only include tools that are in allowedtools (include mode)
 	return filterSlice(tools, readOnlyTools, true)
 }
@@ -1281,20 +1247,10 @@ func resolvePlanTools(tools []string) []string {
 	// delegation styles are listed; the coordinator keeps whichever one
 	// suits the run mode.
 	planTools := []string{
-		"agent",
-		"agent_dispatch",
-		"agent_send",
-		"agent_status",
-		"agent_stop",
 		"glob",
 		"grep",
-		"ls",
-		"lsp_call_hierarchy",
-		"lsp_definition",
-		"lsp_symbols",
 		"question",
-		"sourcegraph",
-		"view",
+		"read",
 	}
 	return filterSlice(tools, planTools, true)
 }
@@ -1303,7 +1259,7 @@ func resolvePlanTools(tools []string) []string {
 // read-only set plus bash, so it can run git diff, tests, and rg while
 // reviewing. It still cannot edit or write files.
 func resolveTaskTools(tools []string) []string {
-	return filterSlice(tools, append(resolveReadOnlyTools(tools), "bash"), true)
+	return filterSlice(tools, append(resolveReadOnlyTools(tools), "shell"), true)
 }
 
 func filterSlice(data []string, mask []string, include bool) []string {

@@ -256,7 +256,7 @@ func isSafeReadOnly(command string, extra []safeCommand) bool {
 	return safeStmts(file.Stmts, extra)
 }
 
-// bashGrantKey returns what "allow for session" covers for a command. A
+// shellGrantKey returns what "allow for session" covers for a command. A
 // single plain command run by bare name is keyed by its program name, so
 // approving `git commit -m x` approves every later `git` call. Anything else
 // (lists, pipes, redirections, env assignments, non-literal words, a path
@@ -264,7 +264,7 @@ func isSafeReadOnly(command string, extra []safeCommand) bool {
 // told to run another command such as `git -c core.pager=...`, or a command
 // flagged dangerous) is keyed by the exact command text, so one approval
 // cannot widen into something the user never saw.
-func bashGrantKey(command string, dangerous bool) string {
+func shellGrantKey(command string, dangerous bool) string {
 	if dangerous {
 		return command
 	}

@@ -12,37 +12,37 @@ import (
 )
 
 // -----------------------------------------------------------------------------
-// View Tool
+// Read Tool
 // -----------------------------------------------------------------------------
 
-// ViewToolMessageItem is a message item that represents a view tool call.
-type ViewToolMessageItem struct {
+// ReadToolMessageItem is a message item that represents a view tool call.
+type ReadToolMessageItem struct {
 	*baseToolMessageItem
 }
 
-var _ ToolMessageItem = (*ViewToolMessageItem)(nil)
+var _ ToolMessageItem = (*ReadToolMessageItem)(nil)
 
-// NewViewToolMessageItem creates a new [ViewToolMessageItem].
-func NewViewToolMessageItem(
+// NewReadToolMessageItem creates a new [ReadToolMessageItem].
+func NewReadToolMessageItem(
 	sty *styles.Styles,
 	toolCall message.ToolCall,
 	result *message.ToolResult,
 	canceled bool,
 ) ToolMessageItem {
-	return newBaseToolMessageItem(sty, toolCall, result, &ViewToolRenderContext{}, canceled)
+	return newBaseToolMessageItem(sty, toolCall, result, &ReadToolRenderContext{}, canceled)
 }
 
-// ViewToolRenderContext renders view tool messages.
-type ViewToolRenderContext struct{}
+// ReadToolRenderContext renders view tool messages.
+type ReadToolRenderContext struct{}
 
 // RenderTool implements the [ToolRenderer] interface.
-func (v *ViewToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
+func (v *ReadToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	cappedWidth := cappedMessageWidth(width)
 	if opts.IsStreamingInput() {
-		return pendingTool(sty, "View", opts.Anim, opts.Compact)
+		return pendingTool(sty, "Read", opts.Anim, opts.Compact)
 	}
 
-	var params tools.ViewParams
+	var params tools.ReadParams
 	if err := json.Unmarshal([]byte(opts.ToolCall.Input), &params); err != nil {
 		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, cappedWidth)
 	}
@@ -56,7 +56,7 @@ func (v *ViewToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		toolParams = append(toolParams, "offset", fmt.Sprintf("%d", params.Offset))
 	}
 
-	header := toolHeader(sty, opts.Status, "View", cappedWidth, opts, toolParams...)
+	header := toolHeader(sty, opts.Status, "Read", cappedWidth, opts, toolParams...)
 	if opts.Compact {
 		return header
 	}
@@ -76,14 +76,14 @@ func (v *ViewToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 	}
 
 	// Try to get content from metadata first (contains actual file content).
-	var meta tools.ViewResponseMetadata
+	var meta tools.ReadResponseMetadata
 	content := opts.Result.Content
 	if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err == nil && meta.Content != "" {
 		content = meta.Content
 	}
 
 	// Handle skill content.
-	if meta.ResourceType == tools.ViewResourceSkill {
+	if meta.ResourceType == tools.ReadResourceSkill {
 		body := toolOutputSkillContent(sty, meta.ResourceName, meta.ResourceDescription)
 		return joinToolParts(header, body)
 	}
@@ -242,144 +242,3 @@ func (e *EditToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 }
 
 // -----------------------------------------------------------------------------
-// MultiEdit Tool
-// -----------------------------------------------------------------------------
-
-// MultiEditToolMessageItem is a message item that represents a multi-edit tool call.
-type MultiEditToolMessageItem struct {
-	*baseToolMessageItem
-}
-
-var _ ToolMessageItem = (*MultiEditToolMessageItem)(nil)
-
-// NewMultiEditToolMessageItem creates a new [MultiEditToolMessageItem].
-func NewMultiEditToolMessageItem(
-	sty *styles.Styles,
-	toolCall message.ToolCall,
-	result *message.ToolResult,
-	canceled bool,
-) ToolMessageItem {
-	return newBaseToolMessageItem(sty, toolCall, result, &MultiEditToolRenderContext{}, canceled)
-}
-
-// MultiEditToolRenderContext renders multi-edit tool messages.
-type MultiEditToolRenderContext struct{}
-
-// RenderTool implements the [ToolRenderer] interface.
-func (m *MultiEditToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
-	// MultiEdit tool uses full width for diffs.
-	if opts.IsStreamingInput() {
-		return pendingTool(sty, "Multi-Edit", opts.Anim, opts.Compact)
-	}
-
-	var params tools.MultiEditParams
-	if err := json.Unmarshal([]byte(opts.ToolCall.Input), &params); err != nil {
-		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, width)
-	}
-
-	file := fsext.PrettyPath(params.FilePath)
-	toolParams := []string{file}
-	if len(params.Edits) > 0 {
-		toolParams = append(toolParams, "edits", fmt.Sprintf("%d", len(params.Edits)))
-	}
-
-	header := toolHeader(sty, opts.Status, "Multi-Edit", width, opts, toolParams...)
-	if opts.Compact {
-		return header
-	}
-
-	if !opts.HasResult() {
-		if earlyState, ok := toolEarlyStateContent(sty, opts, width); ok {
-			return joinToolParts(header, earlyState)
-		}
-		return header
-	}
-
-	// Get diff content from metadata.
-	var meta tools.MultiEditResponseMetadata
-	if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err != nil {
-		bodyWidth := width - toolBodyLeftPaddingTotal
-		body := sty.Tool.Body.Render(toolOutputPlainContent(sty, opts.Result.Content, bodyWidth, opts.ExpandedContent))
-		return joinToolParts(header, body)
-	}
-
-	// Render diff with optional failed edits note.
-	diff := toolOutputMultiEditDiffContent(sty, file, meta, len(params.Edits), width, opts.ExpandedContent)
-
-	// On error (e.g. denied permission), show the error above the diff. An
-	// edit can also fail before there is any diff to show — refusing to touch
-	// a file that was never read, for one — and then the metadata carries no
-	// content. Rendering a diff of nothing still emits its padding, which
-	// reads as a stray blank line hanging under the error.
-	if opts.Result.IsError {
-		errLine := toolErrorContent(sty, opts.Result, width)
-		if meta.OldContent == "" && meta.NewContent == "" {
-			return joinToolParts(header, errLine)
-		}
-		return strings.Join([]string{header, "", errLine, "", diff}, "\n")
-	}
-
-	return joinToolParts(header, diff)
-}
-
-// -----------------------------------------------------------------------------
-// Download Tool
-// -----------------------------------------------------------------------------
-
-// DownloadToolMessageItem is a message item that represents a download tool call.
-type DownloadToolMessageItem struct {
-	*baseToolMessageItem
-}
-
-var _ ToolMessageItem = (*DownloadToolMessageItem)(nil)
-
-// NewDownloadToolMessageItem creates a new [DownloadToolMessageItem].
-func NewDownloadToolMessageItem(
-	sty *styles.Styles,
-	toolCall message.ToolCall,
-	result *message.ToolResult,
-	canceled bool,
-) ToolMessageItem {
-	return newBaseToolMessageItem(sty, toolCall, result, &DownloadToolRenderContext{}, canceled)
-}
-
-// DownloadToolRenderContext renders download tool messages.
-type DownloadToolRenderContext struct{}
-
-// RenderTool implements the [ToolRenderer] interface.
-func (d *DownloadToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
-	cappedWidth := cappedMessageWidth(width)
-	if opts.IsStreamingInput() {
-		return pendingTool(sty, "Download", opts.Anim, opts.Compact)
-	}
-
-	var params tools.DownloadParams
-	if err := json.Unmarshal([]byte(opts.ToolCall.Input), &params); err != nil {
-		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, cappedWidth)
-	}
-
-	toolParams := []string{params.URL}
-	if params.FilePath != "" {
-		toolParams = append(toolParams, "file_path", fsext.PrettyPath(params.FilePath))
-	}
-	if params.Timeout != 0 {
-		toolParams = append(toolParams, "timeout", formatTimeout(params.Timeout))
-	}
-
-	header := toolHeader(sty, opts.Status, "Download", cappedWidth, opts, toolParams...)
-	if opts.Compact {
-		return header
-	}
-
-	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
-		return joinToolParts(header, earlyState)
-	}
-
-	if opts.HasEmptyResult() {
-		return header
-	}
-
-	bodyWidth := cappedWidth - toolBodyLeftPaddingTotal
-	body := sty.Tool.Body.Render(toolOutputPlainContent(sty, opts.Result.Content, bodyWidth, opts.ExpandedContent))
-	return joinToolParts(header, body)
-}

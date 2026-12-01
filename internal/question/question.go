@@ -103,9 +103,6 @@ func (q Question) Validate() error {
 	if len(q.Text) > MaxQuestionLength {
 		return fmt.Errorf("%s: text exceeds %d characters (got %d)", label, MaxQuestionLength, len(q.Text))
 	}
-	if q.Description == "" {
-		return fmt.Errorf("%s: description is required", label)
-	}
 	if len(q.Description) > MaxDescriptionLength {
 		return fmt.Errorf("%s: description exceeds %d characters (got %d)", label, MaxDescriptionLength, len(q.Description))
 	}
@@ -113,8 +110,8 @@ func (q Question) Validate() error {
 	case TypeYesNo, TypeFreeText:
 		// No choices needed.
 	case TypeSingleChoice, TypeMultiChoice:
-		if len(q.Choices) < 2 {
-			return fmt.Errorf("%s: %s requires at least 2 choices in the \"choices\" array (got %d). Use \"choices\", not \"options\"", label, q.Type, len(q.Choices))
+		if len(q.Choices) < 1 {
+			return fmt.Errorf("%s: %s requires at least 1 choice in the \"options\" array (got %d)", label, q.Type, len(q.Choices))
 		}
 		if len(q.Choices) > MaxChoices {
 			return fmt.Errorf("%s: choices exceed maximum of %d (got %d)", label, MaxChoices, len(q.Choices))

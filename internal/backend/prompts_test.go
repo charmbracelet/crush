@@ -188,7 +188,7 @@ func TestSetCurrentSession_RepublishesPendingPermission(t *testing.T) {
 		_, _ = a.Permissions.Request(reqCtx, permission.CreatePermissionRequest{
 			SessionID:  "s-1",
 			ToolCallID: "tc-1",
-			ToolName:   "bash",
+			ToolName:   "shell",
 			Action:     "execute",
 			Path:       ws.Path,
 		})
@@ -305,7 +305,7 @@ func TestCreateWorkspace_PermissionPromptsWaitPerTopLevelSession(t *testing.T) {
 		wg.Go(func() {
 			_, _ = ws.Permissions.Request(ctx, permission.CreatePermissionRequest{
 				SessionID: sessionID, ToolCallID: "tc-" + sessionID,
-				ToolName: "bash", Action: "execute", Path: ws.Path,
+				ToolName: "shell", Action: "execute", Path: ws.Path,
 			})
 		})
 	}

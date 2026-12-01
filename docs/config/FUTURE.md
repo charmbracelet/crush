@@ -7,7 +7,7 @@ it as a scratchpad for what's next, not as documentation of current behavior.
 > [!NOTE]
 > This document was largely LLM-generated.
 
-## Real-time config from the `bash` tool
+## Real-time config from the `shell` tool
 
 **Status:** planned, not implemented.
 
@@ -17,7 +17,7 @@ Right now `crushrc` runs once, at startup. If you want to change something
 mid-session — swap the large model, allow a tool, add an MCP server — you edit
 the file and restart.
 
-The idea: let the agent's `bash` tool run the same config commands
+The idea: let the agent's `shell` tool run the same config commands
 (`model large …`, `option …`, `mcp add …`) to reconfigure the **running
 session**. The mental model is exactly a shell and its `.bashrc`:
 

@@ -1,357 +1,257 @@
 package chat
 
 import (
+	"cmp"
+	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
-	"sync/atomic"
+	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-
-	"github.com/charmbracelet/crush/internal/ui/anim"
+	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
 
-// shellSeq provides unique IDs for ShellItems even when the same
-// command is run multiple times.
-var shellSeq atomic.Int64
+// -----------------------------------------------------------------------------
+// Shell Tool
+// -----------------------------------------------------------------------------
 
-const (
-	shellMaxCollapsedLines = 10
-	shellHScrollStep       = 5
-)
-
-// ShellItem renders a bang-mode shell command result in the chat with a
-// vertical bar on the left and plain-text output.
-type ShellItem struct {
-	*list.Versioned
-	*highlightableMessageItem
-	*cachedMessageItem
-	*focusableMessageItem
-
-	id              string
-	command         string
-	output          strings.Builder
-	exitCode        int
-	expandedContent bool
-	xOffset         int
-	maxLineWidth    int // computed during render, used to clamp xOffset
-	sty             *styles.Styles
-	pending         bool
-	anim            *anim.Anim
+// ShellToolMessageItem is a message item that represents a bash tool call.
+type ShellToolMessageItem struct {
+	*baseToolMessageItem
 }
 
-var (
-	_ Expandable         = (*ShellItem)(nil)
-	_ list.Highlightable = (*ShellItem)(nil)
-	_ KeyEventHandler    = (*ShellItem)(nil)
-	_ Animatable         = (*ShellItem)(nil)
-)
+var _ ToolMessageItem = (*ShellToolMessageItem)(nil)
 
-// NewShellItem creates a new ShellItem for displaying bang-mode results.
-func NewShellItem(sty *styles.Styles, command, output string, exitCode int) MessageItem {
-	v := list.NewVersioned()
-	s := &ShellItem{
-		Versioned:                v,
-		highlightableMessageItem: defaultHighlighter(sty, v),
-		cachedMessageItem:        &cachedMessageItem{},
-		focusableMessageItem:     newFocusableMessageItem(v),
-		id:                       fmt.Sprintf("shell-%d-%s", shellSeq.Add(1), command),
-		command:                  command,
-		exitCode:                 exitCode,
-		sty:                      sty,
-	}
-	s.replaceOutput(output)
-	return s
+// NewShellToolMessageItem creates a new [ShellToolMessageItem].
+func NewShellToolMessageItem(
+	sty *styles.Styles,
+	toolCall message.ToolCall,
+	result *message.ToolResult,
+	canceled bool,
+	workingDir string,
+) ToolMessageItem {
+	base := newBaseToolMessageItem(sty, toolCall, result, &ShellToolRenderContext{workingDir: workingDir}, canceled)
+	return &ShellToolMessageItem{baseToolMessageItem: base}
 }
 
-// NewPendingShellItem creates a ShellItem in a pending/running state that
-// displays a spinner until Complete is called with the results.
-func NewPendingShellItem(sty *styles.Styles, command string) *ShellItem {
-	v := list.NewVersioned()
-	id := fmt.Sprintf("shell-%d-%s", shellSeq.Add(1), command)
-	s := &ShellItem{
-		Versioned:                v,
-		highlightableMessageItem: defaultHighlighter(sty, v),
-		cachedMessageItem:        &cachedMessageItem{},
-		focusableMessageItem:     newFocusableMessageItem(v),
-		id:                       id,
-		command:                  command,
-		sty:                      sty,
-		pending:                  true,
-	}
-	s.anim = anim.New(anim.Settings{
-		ID:         id,
-		Label:      "Running",
-		LabelColor: sty.WorkingLabelColor,
-		GradColorA: sty.WorkingGradFromColor,
-		GradColorB: sty.WorkingGradToColor,
-		NoScramble: true,
-	})
-	return s
+// ShellToolRenderContext renders bash tool messages.
+type ShellToolRenderContext struct {
+	workingDir string
 }
 
-// Complete transitions a pending ShellItem to a finished state with output.
-func (s *ShellItem) Complete(output string, exitCode int) {
-	s.replaceOutput(output)
-	s.exitCode = exitCode
-	s.pending = false
-	s.Bump()
-}
-
-// AppendOutput appends incremental output to a pending ShellItem.
-func (s *ShellItem) AppendOutput(chunk string) {
-	if !s.pending {
-		return
-	}
-	s.output.WriteString(chunk)
-	s.Bump()
-}
-
-func (s *ShellItem) replaceOutput(output string) {
-	s.output.Reset()
-	s.output.Grow(len(output))
-	s.output.WriteString(output)
-}
-
-func (s *ShellItem) ID() string          { return s.id }
-func (s *ShellItem) FilterValue() string { return s.command }
-
-// Spinning implements [Animatable].
-func (s *ShellItem) Spinning() bool {
-	return s.pending
-}
-
-// restyleAnim implements [animRestyler].
-func (s *ShellItem) restyleAnim() {
-	if s.anim == nil {
-		return
-	}
-	s.anim.SetColors(s.sty.WorkingLabelColor, s.sty.WorkingGradFromColor, s.sty.WorkingGradToColor, nil)
-}
-
-// Advance advances the spinner animation for pending shell items.
-func (s *ShellItem) Advance() bool {
-	if !s.pending || !s.anim.Advance() {
-		return false
-	}
-	s.Bump()
-	return true
-}
-
-func (s *ShellItem) Render(width int) string {
-	innerWidth := max(0, width-MessageLeftPaddingTotal)
-	content := s.RawRender(innerWidth)
-
-	var prefix string
-	if s.focused {
-		prefix = s.sty.Messages.ShellBarFocused.Render()
-	} else {
-		prefix = s.sty.Messages.ShellBarBlurred.Render()
-	}
-	lines := strings.Split(content, "\n")
-	for i, ln := range lines {
-		lines[i] = prefix + ln
-	}
-	out := strings.Join(lines, "\n")
-
-	return s.renderHighlighted(out, width, lipgloss.Height(out))
-}
-
-// HandleMouseClick implements MouseClickable so clicks select this item.
-func (s *ShellItem) HandleMouseClick(btn ansi.MouseButton, x, y int) bool {
-	return btn == ansi.MouseLeft
-}
-
-// HandleKeyEvent implements KeyEventHandler for copy and horizontal scrolling.
-func (s *ShellItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
-	switch k := key.String(); k {
-	case "c", "y":
-		text := "$ " + s.command + "\n" + ansi.Strip(s.output.String())
-		return true, common.CopyToClipboard(text, "Shell output copied to clipboard")
-	case "shift+left", "H":
-		if s.xOffset > 0 {
-			s.xOffset = max(0, s.xOffset-shellHScrollStep)
-			s.Bump()
-			return true, nil
-		}
-	case "shift+right", "L":
-		s.xOffset = min(s.xOffset+shellHScrollStep, s.maxLineWidth)
-		s.Bump()
-		return true, nil
-	}
-	return false, nil
-}
-
-// ScrollHorizontal adjusts the horizontal scroll offset by delta columns.
-func (s *ShellItem) ScrollHorizontal(delta int) {
-	s.xOffset = min(max(0, s.xOffset+delta), s.maxLineWidth)
-	s.Bump()
-}
-
-// ToggleExpanded toggles the expanded state and invalidates the cache.
-func (s *ShellItem) ToggleExpanded() bool {
-	s.expandedContent = !s.expandedContent
-	s.Bump()
-	return s.expandedContent
-}
-
-func (s *ShellItem) RawRender(width int) string {
+// RenderTool implements the [ToolRenderer] interface.
+func (b *ShellToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	cappedWidth := cappedMessageWidth(width)
+	if opts.IsStreamingInput() {
+		return pendingTool(sty, "Shell", opts.Anim, opts.Compact)
+	}
 
-	cmd := strings.ReplaceAll(s.command, "\n", " ")
+	var params tools.ShellParams
+	if err := json.Unmarshal([]byte(opts.ToolCall.Input), &params); err != nil {
+		params.Command = "failed to parse command"
+	}
+
+	// Check if this is a background job.
+	var meta tools.ShellResponseMetadata
+	if opts.HasResult() {
+		_ = json.Unmarshal([]byte(opts.Result.Metadata), &meta)
+	}
+
+	cwd := cwdHint(b.workingDir, cmp.Or(meta.WorkingDirectory, params.WorkingDir), params.Command)
+
+	if meta.Background {
+		description := withCwd(cmp.Or(meta.Description, params.Command), cwd)
+		content := "Command: " + params.Command + "\n" + opts.Result.Content
+		return renderJobTool(sty, opts, cappedWidth, "Start", meta.ShellID, description, content)
+	}
+
+	cmd := params.Command
+	if opts.Compact {
+		cmd = singleLine(cmd)
+	}
 	cmd = strings.ReplaceAll(cmd, "\t", "    ")
-
-	var prompt string
-	if s.focused {
-		prompt = s.sty.Messages.ShellPrompt.Render("$")
-	} else {
-		prompt = s.sty.Messages.ShellPromptBlurred.Render("$")
+	cmd = common.StripShellDisplayPrefix(cmd, b.workingDir)
+	if highlighted, err := common.SyntaxHighlightLexerName(sty, cmd, "bash", nil); err == nil {
+		cmd = highlighted
 	}
 
-	highlighted := s.sty.Messages.ShellCommand.Render(cmd)
-	header := prompt + " " + highlighted
-
-	if s.pending {
-		if s.output.Len() == 0 {
-			// Nothing streamed yet: show the spinner under the header.
-			return header + "\n" + s.anim.Render()
-		}
-	} else if s.exitCode != 0 {
-		header += " " + s.sty.Messages.ShellExitCode.Render(fmt.Sprintf("(exit %d)", s.exitCode))
+	var options []string
+	if cwd != "" {
+		options = append(options, "cwd", cwd)
+	}
+	if params.RunInBackground {
+		options = append(options, "background", "true")
+	}
+	// Show how long the command ran (or has been running) beside the
+	// command; sub-second runs are noise, so they show nothing.
+	if opts.Elapsed >= time.Second {
+		options = append(options, "took", common.FormatDuration(opts.Elapsed))
 	}
 
-	if s.output.Len() == 0 {
+	header := shellHeader(sty, opts, cappedWidth, params.Description, cmd, options)
+	if opts.Compact {
 		return header
 	}
 
-	// Remap raw ANSI 16-color codes onto legible Charmtone colors so
-	// dark terminal defaults don't render illegibly on Crush's
-	// background.
-	// Strip trailing whitespace and bare ANSI resets before remapping.
-	// Programs like `task` emit "\x1b[0m\n" after their last line of
-	// output; trimming only "\n" misses these because the reset bytes
-	// sit between the content and the newline.
-	fullOutput := s.output.String()
-	raw := fullOutput
-	for {
-		trimmed := strings.TrimRight(raw, " \t\r\n")
-		trimmed = strings.TrimSuffix(trimmed, "\x1b[0m")
-		if trimmed == raw {
-			break
-		}
-		raw = trimmed
+	if live, ok := toolLiveOutputContent(sty, opts, cappedWidth); ok {
+		return joinToolParts(header, live)
 	}
-	if raw == "" {
+
+	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
+		return joinToolParts(header, earlyState)
+	}
+
+	if !opts.HasResult() {
 		return header
 	}
 
-	// Count lines from the trimmed output directly so truncation
-	// logic cannot drift from the trimming loop above.
-	totalLines := strings.Count(raw, "\n") + 1
-	truncatedCount := 0
-	if !s.expandedContent && totalLines > shellMaxCollapsedLines {
-		truncatedCount = totalLines - shellMaxCollapsedLines
-		if s.pending {
-			raw = lastLines(raw, shellMaxCollapsedLines)
-		} else {
-			raw = firstLines(raw, shellMaxCollapsedLines)
-		}
+	output := meta.Output
+	if output == "" && opts.Result.Content != tools.ShellNoOutput {
+		output = opts.Result.Content
+	}
+	if output == "" {
+		return header
 	}
 
-	// Normalize CRLF before stripping cursor controls so a bare CR still
-	// resets its line when followed by an erase sequence.
-	raw = strings.ReplaceAll(raw, "\r\n", "\n")
-	raw = common.StripCursorControl(raw)
-	output := common.RemapANSI16(raw, s.sty.ANSI)
-	lines := strings.Split(output, "\n")
-
-	// Compute max line width for scroll clamping.
-	maxW := 0
-	for _, ln := range lines {
-		w := ansi.StringWidth(ln)
-		if w > maxW {
-			maxW = w
-		}
-	}
-	s.maxLineWidth = max(0, maxW-cappedWidth)
-	// A wider item or collapsed output can leave the offset past the
-	// widest line, which would scroll every line out of view.
-	s.xOffset = min(s.xOffset, s.maxLineWidth)
-
-	var body strings.Builder
-
-	// When streaming, hidden lines are above the visible tail, so show
-	// the "more lines" notice before the output.
-	if truncatedCount > 0 && s.pending {
-		body.WriteString(s.sty.Messages.ShellTruncation.Render(
-			fmt.Sprintf("… %d earlier lines", truncatedCount),
-		))
-		body.WriteString("\n")
-	}
-
-	for _, ln := range lines {
-		scrolled := ansi.GraphemeWidth.Cut(ln, s.xOffset, len(ln))
-		truncated := ansi.Truncate(scrolled, cappedWidth, "…")
-		if s.xOffset > 0 && strings.TrimSpace(truncated) != "" {
-			truncated = "…" + truncated
-		}
-		body.WriteString(s.sty.Messages.ShellOutput.Render(truncated))
-		body.WriteString("\n")
-	}
-
-	// When finished, hidden lines are below, so show the notice after.
-	if truncatedCount > 0 && !s.pending && !s.expandedContent {
-		body.WriteString(s.sty.Messages.ShellTruncation.Render(
-			fmt.Sprintf("… %d more lines", truncatedCount),
-		))
-		return header + "\n" + body.String()
-	}
-
-	result := header + "\n" + strings.TrimRight(body.String(), "\n")
-
-	// While streaming, keep the spinner pinned below the latest output.
-	if s.pending {
-		result += "\n" + s.anim.Render()
-	}
-
-	return result
+	bodyWidth := cappedWidth - toolBodyLeftPaddingTotal
+	body := sty.Tool.Body.Render(toolOutputPlainContent(sty, output, bodyWidth, opts.ExpandedContent))
+	return joinToolParts(header, body)
 }
 
-func firstLines(s string, count int) string {
-	if count <= 0 {
-		return ""
-	}
-	end := 0
-	for i := range count {
-		next := strings.IndexByte(s[end:], '\n')
-		if next < 0 {
-			return s
+// shellHeader leads with the model's description, when there is one, and puts
+// the command below it. The command always wraps and is never truncated.
+func shellHeader(sty *styles.Styles, opts *ToolRenderOpts, width int, description, cmd string, options []string) string {
+	description = strings.ReplaceAll(strings.TrimSpace(description), "\t", "    ")
+	showDescription := description != "" && !opts.Compact
+
+	cmdOpts := *opts
+	cmdOpts.ExpandedContent = true
+	lead, leadOpts := cmd, &cmdOpts
+	if showDescription {
+		if !opts.ExpandedContent {
+			description, _, _ = strings.Cut(description, "\n")
 		}
-		end += next
-		if i == count-1 {
-			// Remove both bytes if the delimiter is CRLF.
-			return strings.TrimSuffix(s[:end], "\r")
-		}
-		end++
+		lead, leadOpts = sty.Tool.Description.Render(description), opts
 	}
-	return s
+
+	header := toolHeader(sty, opts.Status, "Shell", width, leadOpts, append([]string{lead}, options...)...)
+	if !showDescription {
+		return header
+	}
+	// The command sits below the description, in the output's column.
+	indent := toolBodyLeftPaddingTotal
+	return header + "\n\n" + indentLines(toolParamList(sty, []string{cmd}, width-indent, &cmdOpts), indent)
 }
 
-func lastLines(s string, count int) string {
-	if count <= 0 {
+// singleLine joins a multi-line command onto one line, dropping each
+// continuation line's indent. A subagent's tool calls are one line each,
+// and a heredoc or inline script would otherwise spill its first lines into
+// the tree before the truncation hides the rest.
+func singleLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimSpace(line)
+	}
+	return strings.Join(slices.DeleteFunc(lines, func(l string) bool { return l == "" }), " ")
+}
+
+// cwdHint returns where a command ran, relative to the workspace, or "" when
+// it ran in the workspace or the command itself starts with a cd.
+func cwdHint(workspace, dir, command string) string {
+	if dir == "" || workspace == "" {
 		return ""
 	}
-	start := len(s)
-	for range count {
-		previous := strings.LastIndexByte(s[:start], '\n')
-		if previous < 0 {
-			return s
-		}
-		start = previous
+	if strings.HasPrefix(strings.TrimSpace(common.StripShellDisplayPrefix(command, workspace)), "cd ") {
+		return ""
 	}
-	return s[start+1:]
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(workspace, dir)
+	}
+	rel, err := filepath.Rel(workspace, dir)
+	if err != nil || rel == "." {
+		return ""
+	}
+	return filepath.ToSlash(rel)
+}
+
+// withCwd appends a "(cwd=dir)" hint to a job description.
+func withCwd(description, cwd string) string {
+	if cwd == "" {
+		return description
+	}
+	return strings.TrimSpace(description + " (cwd=" + cwd + ")")
+}
+
+func renderJobTool(sty *styles.Styles, opts *ToolRenderOpts, width int, action, shellID, description, content string) string {
+	header := jobHeader(sty, opts.Status, action, shellID, description, width)
+	if opts.Compact {
+		return header
+	}
+
+	if live, ok := toolLiveOutputContent(sty, opts, width); ok {
+		return joinToolParts(header, live)
+	}
+
+	if earlyState, ok := toolEarlyStateContent(sty, opts, width); ok {
+		return joinToolParts(header, earlyState)
+	}
+
+	if content == "" {
+		return header
+	}
+
+	bodyWidth := width - toolBodyLeftPaddingTotal
+	body := sty.Tool.Body.Render(toolOutputPlainContent(sty, content, bodyWidth, opts.ExpandedContent))
+	return joinToolParts(header, body)
+}
+
+// jobHeader builds a header for job-related tools.
+// Format: "● Job (Action) PID shellID description..."
+func jobHeader(sty *styles.Styles, status ToolStatus, action, shellID, description string, width int) string {
+	icon := toolIcon(sty, status)
+	jobPart := sty.Tool.JobToolName.Render("Job")
+	actionPart := sty.Tool.JobAction.Render("(" + action + ")")
+	pidPart := sty.Tool.JobPID.Render("PID " + shellID)
+
+	prefix := fmt.Sprintf("%s %s %s %s", icon, jobPart, actionPart, pidPart)
+
+	if description == "" {
+		return prefix
+	}
+
+	prefixWidth := lipgloss.Width(prefix)
+	availableWidth := width - prefixWidth - 1
+	if availableWidth < 10 {
+		return prefix
+	}
+
+	truncatedDesc := ansi.Truncate(description, availableWidth, "…")
+	return prefix + " " + sty.Tool.JobDescription.Render(truncatedDesc)
+}
+
+// joinToolParts joins header and body with a blank line separator.
+func joinToolParts(header, body string) string {
+	return strings.Join([]string{header, "", body}, "\n")
+}
+
+// toolLiveOutputContent renders output streamed while a tool is still
+// running. When collapsed it shows the newest lines rather than the first,
+// since those are the ones still changing. Returns false when there is a
+// result or no visible live output yet.
+func toolLiveOutputContent(sty *styles.Styles, opts *ToolRenderOpts, width int) (string, bool) {
+	if opts.HasResult() || opts.LiveOutput == "" || opts.Status != ToolStatusRunning {
+		return "", false
+	}
+	bodyWidth := width - toolBodyLeftPaddingTotal
+	content := renderPlainToolOutput(sty, opts.LiveOutput, bodyWidth, opts.ExpandedContent, true)
+	if content == "" {
+		return "", false
+	}
+	return sty.Tool.Body.Render(content), true
 }

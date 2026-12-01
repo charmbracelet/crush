@@ -15,8 +15,8 @@ func replayDispatchItem(t *testing.T, sty *styles.Styles, messageID, callID, lab
 	t.Helper()
 	input, err := json.Marshal(agent.AgentDispatchParams{Prompt: "go", Label: label})
 	require.NoError(t, err)
-	call := message.ToolCall{ID: callID, Name: agent.AgentDispatchToolName, Input: string(input), Finished: true}
-	result := &message.ToolResult{ToolCallID: callID, Name: agent.AgentDispatchToolName, Content: "started", IsError: refused}
+	call := message.ToolCall{ID: callID, Name: agent.SubagentToolName, Input: string(input), Finished: true}
+	result := &message.ToolResult{ToolCallID: callID, Name: agent.SubagentToolName, Content: "started", IsError: refused}
 	item, ok := chat.NewToolMessageItem(sty, messageID, call, result, false, "").(*chat.AgentToolMessageItem)
 	require.True(t, ok)
 	return item
@@ -40,7 +40,7 @@ func TestReplayDispatchReportsSettlesDeadSubAgents(t *testing.T) {
 		{ID: "m1", Role: message.Assistant, Parts: []message.ContentPart{live.ToolCall(), dead.ToolCall(), old.ToolCall()}},
 		{ID: "m2", Role: message.Assistant, Parts: []message.ContentPart{newer.ToolCall(), refused.ToolCall()}},
 		{ID: "t2", Role: message.Tool, Parts: []message.ContentPart{
-			message.ToolResult{ToolCallID: "c5", Name: agent.AgentDispatchToolName, IsError: true},
+			message.ToolResult{ToolCallID: "c5", Name: agent.SubagentToolName, IsError: true},
 		}},
 	}
 	busy := map[string]bool{"c1": true, "c3": true, "c4": true}

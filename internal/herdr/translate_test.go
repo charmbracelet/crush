@@ -52,7 +52,7 @@ func TestTranslateDomainRunComplete(t *testing.T) {
 func TestTranslateDomainPermissionRequest(t *testing.T) {
 	t.Parallel()
 	ev := pubsub.Event[permission.PermissionRequest]{
-		Payload: permission.PermissionRequest{ToolName: "bash"},
+		Payload: permission.PermissionRequest{ToolName: "shell"},
 	}
 	assert.Equal(t, PermissionRequested{}, Translate(ev))
 }
@@ -94,7 +94,7 @@ func TestTranslateProtoRunComplete(t *testing.T) {
 func TestTranslateProtoPermissionRequest(t *testing.T) {
 	t.Parallel()
 	ev := pubsub.Event[proto.PermissionRequest]{
-		Payload: proto.PermissionRequest{ToolName: "bash"},
+		Payload: proto.PermissionRequest{ToolName: "shell"},
 	}
 	assert.Equal(t, PermissionRequested{}, Translate(ev))
 }

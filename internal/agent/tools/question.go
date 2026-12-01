@@ -17,11 +17,10 @@ const QuestionToolName = "question"
 //go:embed question.md
 var questionDescription string
 
-// QuestionParams defines the parameters for the question tool.
+// QuestionParams defines the parameters for the question tool. It mirrors
+// OpenCode's schema exactly.
 type QuestionParams struct {
-	Questions          []QuestionItem `json:"questions" description:"List of questions to present. Single item = no tabs, multiple = tabbed form."`
-	ConfirmTitle       string         `json:"confirm_title,omitempty" description:"Title for the confirmation tab. Required for multi-question batches."`
-	ConfirmDescription string         `json:"confirm_description,omitempty" description:"Description for the confirmation tab. Required for multi-question batches."`
+	Questions []QuestionItem `json:"questions" description:"Questions to ask"`
 }
 
 // UnmarshalJSON handles models that double-serialize the questions field as a
@@ -41,42 +40,70 @@ func (p *QuestionParams) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	// Try array first.
-	if err := json.Unmarshal(aux.Questions, &p.Questions); err != nil {
-		// Fall back to string-encoded JSON array.
-		var s string
-		if err2 := json.Unmarshal(aux.Questions, &s); err2 != nil {
-			return err
-		}
-		if err2 := json.Unmarshal([]byte(strings.TrimSpace(s)), &p.Questions); err2 != nil {
-			return fmt.Errorf("questions must be an array: %w", err2)
-		}
+	if err := json.Unmarshal(aux.Questions, &p.Questions); err == nil {
+		return nil
+	}
+	// Fall back to a string-encoded JSON array.
+	var s string
+	if err := json.Unmarshal(aux.Questions, &s); err != nil {
+		return fmt.Errorf("questions must be an array: %w", err)
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(s)), &p.Questions); err != nil {
+		return fmt.Errorf("questions must be an array: %w", err)
 	}
 	return nil
 }
 
-// QuestionItem is a single question from the tool input.
+// QuestionItem is a single question from the tool input, matching OpenCode's
+// Question.Prompt.
 type QuestionItem struct {
-	Label       string           `json:"label,omitempty" description:"Short tab header label (3 words max)."`
-	Type        string           `json:"type" description:"The type of question: yes_no, single_choice, multi_choice, or free_text"`
-	Question    string           `json:"question" description:"The question text"`
-	Description string           `json:"description" description:"Required markdown description shown below the question"`
-	Choices     []QuestionChoice `json:"choices,omitempty" description:"List of choices"`
-	Options     []QuestionChoice `json:"options,omitempty"` // alias for Choices
-}
-
-// GetChoices returns choices, preferring the Choices field over Options.
-func (q QuestionItem) GetChoices() []QuestionChoice {
-	if len(q.Choices) > 0 {
-		return q.Choices
-	}
-	return q.Options
+	Question string           `json:"question" description:"Complete question"`
+	Header   string           `json:"header" description:"Very short label (max 30 chars)"`
+	Options  []QuestionChoice `json:"options" description:"Available choices"`
+	Multiple bool             `json:"multiple,omitempty" description:"Allow selecting multiple choices"`
 }
 
 // QuestionChoice represents a selectable option.
 type QuestionChoice struct {
-	ID          string `json:"id" description:"Unique identifier for this choice"`
-	Label       string `json:"label" description:"Display text for this choice"`
-	Description string `json:"description,omitempty" description:"Optional description for this choice"`
+	Label       string `json:"label" description:"Display text (1-5 words, concise)"`
+	Description string `json:"description" description:"Explanation of choice"`
+}
+
+// toQuestion converts an OpenCode question into the internal question model.
+// Questions without options become free text, and `multiple` asks for a
+// multi-select list. Option labels double as their IDs, as OpenCode answers
+// with the labels themselves.
+func (item QuestionItem) toQuestion() (question.Question, error) {
+	label := strings.TrimSpace(item.Header)
+	if label == "" {
+		label = item.Question
+	}
+	qType := question.TypeSingleChoice
+	switch {
+	case len(item.Options) == 0:
+		qType = question.TypeFreeText
+	case item.Multiple:
+		qType = question.TypeMultiChoice
+	}
+	choices := make([]question.Choice, len(item.Options))
+	seen := make(map[string]bool, len(item.Options))
+	for i, opt := range item.Options {
+		id := strings.TrimSpace(opt.Label)
+		if id == "" {
+			return question.Question{}, fmt.Errorf("[%s] option %d must have a label", label, i+1)
+		}
+		if seen[id] {
+			return question.Question{}, fmt.Errorf("[%s] duplicate option label %q", label, id)
+		}
+		seen[id] = true
+		choices[i] = question.Choice{ID: id, Label: opt.Label, Description: opt.Description}
+	}
+	return question.Question{
+		Type:    qType,
+		Label:   label,
+		Text:    item.Question,
+		Choices: choices,
+	}, nil
 }
 
 // QuestionResponseMetadata carries the structured questions and answers so
@@ -103,29 +130,17 @@ func NewQuestionTool(svc question.Service) fantasy.AgentTool {
 
 			questions := make([]question.Question, len(params.Questions))
 			for i, item := range params.Questions {
-				qType := question.Type(item.Type)
-				if qType != question.TypeYesNo && qType != question.TypeSingleChoice && qType != question.TypeMultiChoice && qType != question.TypeFreeText {
-					label := item.Label
-					if label == "" {
-						label = item.Question
-					}
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("question %d [%s]: invalid type %q (must be yes_no, single_choice, multi_choice, or free_text)", i+1, label, item.Type)), nil
+				q, err := item.toQuestion()
+				if err != nil {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("question %d: %v", i+1, err)), nil
 				}
-				questions[i] = question.Question{
-					Type:        qType,
-					Label:       item.Label,
-					Text:        item.Question,
-					Description: item.Description,
-					Choices:     convertChoices(item.GetChoices()),
-				}
+				questions[i] = q
 			}
 
 			req := question.Request{
-				SessionID:          sessionID,
-				ToolCallID:         call.ID,
-				Questions:          questions,
-				ConfirmTitle:       params.ConfirmTitle,
-				ConfirmDescription: params.ConfirmDescription,
+				SessionID:  sessionID,
+				ToolCallID: call.ID,
+				Questions:  questions,
 			}
 
 			answers, err := svc.Ask(ctx, req)
@@ -143,68 +158,40 @@ func NewQuestionTool(svc question.Service) fantasy.AgentTool {
 	)
 }
 
-func convertChoices(in []QuestionChoice) []question.Choice {
-	out := make([]question.Choice, len(in))
-	for i, c := range in {
-		out[i] = question.Choice{ID: c.ID, Label: c.Label, Description: c.Description}
-	}
-	return out
-}
-
-// formatAnswers converts answers into a tool response string for the LLM.
+// formatAnswers converts answers into the OpenCode-compatible tool response
+// string and attaches the structured metadata for the UI.
 func formatAnswers(answers []question.Answer, questions []question.Question) (fantasy.ToolResponse, error) {
-	var b strings.Builder
-	for i, answer := range answers {
-		if i > 0 {
-			b.WriteString("\n\n")
-		}
-		if i < len(questions) {
-			fmt.Fprintf(&b, "Q%d: %s\n", i+1, questions[i].Text)
-		}
-		formatted, _ := formatAnswer(&answer, question.Type(""))
-		b.WriteString(formatted.Content)
+	parts := make([]string, len(questions))
+	for i, q := range questions {
+		parts[i] = fmt.Sprintf("%q=%q", q.Text, answerText(answers, i))
 	}
+	content := "User has answered your questions: " + strings.Join(parts, ", ") + ". You can now continue with the user's answers in mind."
+
 	meta := QuestionResponseMetadata{Questions: questions, Answers: answers}
-	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(b.String()), meta), nil
+	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(content), meta), nil
 }
 
-// formatAnswer formats a single answer for the LLM.
-func formatAnswer(answer *question.Answer, _ question.Type) (fantasy.ToolResponse, error) {
-	var b strings.Builder
-
-	switch {
-	case answer.Yes != nil:
+// answerText renders one answer as a comma-separated string of the selected
+// option labels, any free-text, or a yes/no value.
+func answerText(answers []question.Answer, i int) string {
+	if i >= len(answers) {
+		return "Unanswered"
+	}
+	answer := answers[i]
+	var values []string
+	if answer.Yes != nil {
 		if *answer.Yes {
-			b.WriteString("User answered: yes")
+			values = append(values, "Yes")
 		} else {
-			b.WriteString("User answered: no")
-		}
-	case len(answer.SelectedIDs) > 0 || answer.FillInText != "":
-		// Selections and free-text can coexist for multi-choice;
-		// report both so the model sees the complete answer.
-		var parts []string
-		if len(answer.SelectedIDs) > 0 {
-			data, _ := json.Marshal(answer.SelectedIDs)
-			parts = append(parts, fmt.Sprintf("User selected: %s", string(data)))
-		}
-		if answer.FillInText != "" {
-			parts = append(parts, fmt.Sprintf("User provided: %s", answer.FillInText))
-		}
-		b.WriteString(strings.Join(parts, "\n"))
-	default:
-		b.WriteString("User skipped this question")
-	}
-
-	if len(answer.Notes) > 0 {
-		b.WriteString("\n\nNotes:")
-		for key, note := range answer.Notes {
-			if key == question.QuestionNoteKey {
-				fmt.Fprintf(&b, "\n- %s", note)
-			} else {
-				fmt.Fprintf(&b, "\n- [%s]: %s", key, note)
-			}
+			values = append(values, "No")
 		}
 	}
-
-	return fantasy.NewTextResponse(b.String()), nil
+	values = append(values, answer.SelectedIDs...)
+	if answer.FillInText != "" {
+		values = append(values, answer.FillInText)
+	}
+	if len(values) == 0 {
+		return "Unanswered"
+	}
+	return strings.Join(values, ", ")
 }

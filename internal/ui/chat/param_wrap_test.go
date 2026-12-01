@@ -92,7 +92,7 @@ func TestToolHeaderStaysWithinWidth(t *testing.T) {
 
 	for _, cmd := range commands {
 		for width := 30; width <= 100; width++ {
-			out := toolHeader(&sty, ToolStatusSuccess, "Bash", width, opts, cmd)
+			out := toolHeader(&sty, ToolStatusSuccess, "Shell", width, opts, cmd)
 			for i, line := range strings.Split(out, "\n") {
 				require.LessOrEqual(t, lipgloss.Width(line), width,
 					"line %d of %q at width %d overruns the pane: %q", i, cmd, width, line)

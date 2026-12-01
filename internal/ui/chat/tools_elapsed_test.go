@@ -15,8 +15,8 @@ func TestBaseToolMessageItemElapsed(t *testing.T) {
 
 	sty := styles.CharmtonePantera()
 	start := time.Now().Add(-5 * time.Second).UnixMilli()
-	tc := message.ToolCall{ID: "toolu_1", Name: "bash", StartedAtMs: start}
-	item := newBaseToolMessageItem(&sty, tc, nil, &BashToolRenderContext{}, false)
+	tc := message.ToolCall{ID: "toolu_1", Name: "shell", StartedAtMs: start}
+	item := newBaseToolMessageItem(&sty, tc, nil, &ShellToolRenderContext{}, false)
 	require.GreaterOrEqual(t, item.elapsed(), 5*time.Second, "a live tool counts from its recorded start")
 
 	// Arguments finishing is not the tool finishing: the timer keeps running.
@@ -36,11 +36,11 @@ func TestBaseToolMessageItemElapsedUnknownStart(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	tc := message.ToolCall{ID: "old", Name: "bash", Finished: true}
-	item := newBaseToolMessageItem(&sty, tc, &message.ToolResult{ToolCallID: "old"}, &BashToolRenderContext{}, false)
+	tc := message.ToolCall{ID: "old", Name: "shell", Finished: true}
+	item := newBaseToolMessageItem(&sty, tc, &message.ToolResult{ToolCallID: "old"}, &ShellToolRenderContext{}, false)
 	require.Zero(t, item.elapsed(), "rows stored before timing was recorded show no duration")
 
-	canceled := newBaseToolMessageItem(&sty, message.ToolCall{ID: "c", StartedAtMs: 1}, nil, &BashToolRenderContext{}, true)
+	canceled := newBaseToolMessageItem(&sty, message.ToolCall{ID: "c", StartedAtMs: 1}, nil, &ShellToolRenderContext{}, true)
 	require.Zero(t, canceled.elapsed(), "a canceled call stops counting until its reply lands")
 }
 
@@ -48,8 +48,8 @@ func TestBaseToolMessageItemSpinnerTimer(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	tc := message.ToolCall{ID: "toolu_1", Name: "view", StartedAtMs: time.Now().UnixMilli()}
-	item := newBaseToolMessageItem(&sty, tc, nil, &ViewToolRenderContext{}, false)
+	tc := message.ToolCall{ID: "toolu_1", Name: "read", StartedAtMs: time.Now().UnixMilli()}
+	item := newBaseToolMessageItem(&sty, tc, nil, &ReadToolRenderContext{}, false)
 
 	// A quick tool with no active turn has nothing to show yet.
 	require.Empty(t, item.spinnerTimer(), "no turn active, no timer")

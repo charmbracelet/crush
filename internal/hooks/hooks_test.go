@@ -193,7 +193,7 @@ func TestBuildEnv(t *testing.T) {
 	env := BuildEnv(Event{
 		Name:      EventPreToolUse,
 		SessionID: "sess-1",
-		Tool:      &ToolCall{Name: "bash", Input: `{"command":"ls","file_path":"/tmp/f.txt"}`},
+		Tool:      &ToolCall{Name: "shell", Input: `{"command":"ls","path":"/tmp/f.txt"}`},
 	}, "/work", "/project")
 
 	envMap := make(map[string]string)
@@ -205,7 +205,7 @@ func TestBuildEnv(t *testing.T) {
 	}
 
 	require.Equal(t, EventPreToolUse, envMap["CRUSH_EVENT"])
-	require.Equal(t, "bash", envMap["CRUSH_TOOL_NAME"])
+	require.Equal(t, "shell", envMap["CRUSH_TOOL_NAME"])
 	require.Equal(t, "sess-1", envMap["CRUSH_SESSION_ID"])
 	require.Equal(t, "/work", envMap["CRUSH_CWD"])
 	require.Equal(t, "/project", envMap["CRUSH_PROJECT_DIR"])
@@ -233,11 +233,11 @@ func TestBuildPayload(t *testing.T) {
 
 	t.Run("tool event", func(t *testing.T) {
 		t.Parallel()
-		payload := BuildPayload(Event{Name: EventPreToolUse, SessionID: "sess-1", Tool: &ToolCall{ID: "call-1", Name: "bash", Input: `{"command":"ls"}`}}, "/work")
+		payload := BuildPayload(Event{Name: EventPreToolUse, SessionID: "sess-1", Tool: &ToolCall{ID: "call-1", Name: "shell", Input: `{"command":"ls"}`}}, "/work")
 		s := string(payload)
 		require.Contains(t, s, `"event":"`+EventPreToolUse+`"`)
 		require.Contains(t, s, `"hook_event_name":"`+EventPreToolUse+`"`)
-		require.Contains(t, s, `"tool_name":"bash"`)
+		require.Contains(t, s, `"tool_name":"shell"`)
 		require.Contains(t, s, `"tool_use_id":"call-1"`)
 		// tool_input should be an object, not a string.
 		require.Contains(t, s, `"tool_input":{"command":"ls"}`)
@@ -254,7 +254,7 @@ func TestBuildPayload(t *testing.T) {
 
 	t.Run("empty tool_response is still sent", func(t *testing.T) {
 		t.Parallel()
-		s := string(BuildPayload(Event{Name: EventPostToolUse, Tool: &ToolCall{Name: "bash", Input: `{}`}, ToolResponse: new("")}, "/work"))
+		s := string(BuildPayload(Event{Name: EventPostToolUse, Tool: &ToolCall{Name: "shell", Input: `{}`}, ToolResponse: new("")}, "/work"))
 		require.Contains(t, s, `"tool_response":""`)
 	})
 
@@ -266,7 +266,7 @@ func TestBuildPayload(t *testing.T) {
 
 	t.Run("occasion fields", func(t *testing.T) {
 		t.Parallel()
-		s := string(BuildPayload(Event{Name: EventPermissionResult, Tool: &ToolCall{Name: "bash"}, Decision: "granted"}, "/work"))
+		s := string(BuildPayload(Event{Name: EventPermissionResult, Tool: &ToolCall{Name: "shell"}, Decision: "granted"}, "/work"))
 		require.Contains(t, s, `"decision":"granted"`)
 		s = string(BuildPayload(Event{Name: EventPreCompact, Trigger: "auto"}, "/work"))
 		require.Contains(t, s, `"trigger":"auto"`)
@@ -281,7 +281,7 @@ func TestRunnerExitCode0Allow(t *testing.T) {
 		Command: `echo '{"decision":"allow","context":"ok"}'`,
 	}
 	r := newTestRunner(t, []HookConfig{hookCfg})
-	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+	result := r.Run(context.Background(), preToolEvent("shell", `{}`))
 	require.Equal(t, DecisionAllow, result.Decision)
 	require.Equal(t, "ok", result.Context)
 }
@@ -292,7 +292,7 @@ func TestRunnerExitCode2Deny(t *testing.T) {
 		Command: `echo "forbidden" >&2; exit 2`,
 	}
 	r := newTestRunner(t, []HookConfig{hookCfg})
-	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+	result := r.Run(context.Background(), preToolEvent("shell", `{}`))
 	require.Equal(t, DecisionDeny, result.Decision)
 	require.False(t, result.Halt)
 	require.Equal(t, "forbidden", result.Reason)
@@ -304,7 +304,7 @@ func TestRunnerExitCode49Halt(t *testing.T) {
 		Command: `echo "stop the turn" >&2; exit 49`,
 	}
 	r := newTestRunner(t, []HookConfig{hookCfg})
-	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+	result := r.Run(context.Background(), preToolEvent("shell", `{}`))
 	require.True(t, result.Halt)
 	require.Equal(t, DecisionDeny, result.Decision)
 	require.Equal(t, "stop the turn", result.Reason)
@@ -316,7 +316,7 @@ func TestRunnerHaltViaJSON(t *testing.T) {
 		Command: `echo '{"halt":true,"reason":"via json"}'`,
 	}
 	r := newTestRunner(t, []HookConfig{hookCfg})
-	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+	result := r.Run(context.Background(), preToolEvent("shell", `{}`))
 	require.True(t, result.Halt)
 	require.Equal(t, "via json", result.Reason)
 }
@@ -327,7 +327,7 @@ func TestRunnerExitCodeOtherNonBlocking(t *testing.T) {
 		Command: `exit 1`,
 	}
 	r := newTestRunner(t, []HookConfig{hookCfg})
-	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+	result := r.Run(context.Background(), preToolEvent("shell", `{}`))
 	require.Equal(t, DecisionNone, result.Decision)
 }
 
@@ -339,7 +339,7 @@ func TestRunnerTimeout(t *testing.T) {
 	}
 	r := newTestRunner(t, []HookConfig{hookCfg})
 	start := time.Now()
-	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+	result := r.Run(context.Background(), preToolEvent("shell", `{}`))
 	elapsed := time.Since(start)
 	require.Equal(t, DecisionNone, result.Decision)
 	require.Less(t, elapsed, 5*time.Second)
@@ -352,7 +352,7 @@ func TestRunnerDeduplication(t *testing.T) {
 		Command: `echo '{"decision":"allow"}'`,
 	}
 	r := newTestRunner(t, []HookConfig{hookCfg, hookCfg})
-	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+	result := r.Run(context.Background(), preToolEvent("shell", `{}`))
 	require.Equal(t, DecisionAllow, result.Decision)
 }
 
@@ -360,7 +360,7 @@ func TestRunnerNoMatchingHooks(t *testing.T) {
 	t.Parallel()
 	// Hooks are empty.
 	r := newTestRunner(t, nil)
-	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+	result := r.Run(context.Background(), preToolEvent("shell", `{}`))
 	require.Equal(t, DecisionNone, result.Decision)
 }
 
@@ -370,10 +370,10 @@ func TestRunnerMatcherFiltering(t *testing.T) {
 	t.Run("compiled regex matches", func(t *testing.T) {
 		t.Parallel()
 		hooks := []HookConfig{
-			{Command: `echo '{"decision":"deny","reason":"blocked"}'`, Matcher: "^bash$"},
+			{Command: `echo '{"decision":"deny","reason":"blocked"}'`, Matcher: "^shell$"},
 		}
 		r := newTestRunner(t, hooks)
-		result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+		result := r.Run(context.Background(), preToolEvent("shell", `{}`))
 		require.Equal(t, DecisionDeny, result.Decision)
 	})
 
@@ -383,7 +383,7 @@ func TestRunnerMatcherFiltering(t *testing.T) {
 			{Command: `echo '{"decision":"deny","reason":"blocked"}'`, Matcher: "^edit$"},
 		}
 		r := newTestRunner(t, hooks)
-		result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+		result := r.Run(context.Background(), preToolEvent("shell", `{}`))
 		require.Equal(t, DecisionNone, result.Decision)
 	})
 
@@ -393,7 +393,7 @@ func TestRunnerMatcherFiltering(t *testing.T) {
 			{Command: `echo '{"decision":"allow"}'`},
 		}
 		r := newTestRunner(t, hooks)
-		result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+		result := r.Run(context.Background(), preToolEvent("shell", `{}`))
 		require.Equal(t, DecisionAllow, result.Decision)
 	})
 
@@ -407,7 +407,7 @@ func TestRunnerMatcherFiltering(t *testing.T) {
 		result := r.Run(context.Background(), preToolEvent("mcp_github_get_me", `{}`))
 		require.Equal(t, DecisionDeny, result.Decision)
 
-		result = r.Run(context.Background(), preToolEvent("bash", `{}`))
+		result = r.Run(context.Background(), preToolEvent("shell", `{}`))
 		require.Equal(t, DecisionNone, result.Decision)
 	})
 
@@ -417,14 +417,14 @@ func TestRunnerMatcherFiltering(t *testing.T) {
 	t.Run("runner compiles matcher without ValidateHooks", func(t *testing.T) {
 		t.Parallel()
 		raw := []HookConfig{
-			{Command: `echo '{"decision":"deny","reason":"blocked"}'`, Matcher: "^bash$"},
+			{Command: `echo '{"decision":"deny","reason":"blocked"}'`, Matcher: "^shell$"},
 		}
 		r := newTestRunner(t, raw)
 
-		deny := r.Run(context.Background(), preToolEvent("bash", `{}`))
+		deny := r.Run(context.Background(), preToolEvent("shell", `{}`))
 		require.Equal(t, DecisionDeny, deny.Decision)
 
-		noop := r.Run(context.Background(), preToolEvent("view", `{}`))
+		noop := r.Run(context.Background(), preToolEvent("read", `{}`))
 		require.Equal(t, DecisionNone, noop.Decision)
 	})
 
@@ -437,7 +437,7 @@ func TestRunnerMatcherFiltering(t *testing.T) {
 		}
 		r := newTestRunner(t, raw)
 
-		result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+		result := r.Run(context.Background(), preToolEvent("shell", `{}`))
 		require.Equal(t, DecisionNone, result.Decision)
 		require.Zero(t, result.HookCount)
 	})
@@ -453,7 +453,7 @@ func TestRunnerHookNameUsesDisplayName(t *testing.T) {
 			Command: `echo '{"decision":"allow"}'`,
 		}
 		r := newTestRunner(t, []HookConfig{hookCfg})
-		result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+		result := r.Run(context.Background(), preToolEvent("shell", `{}`))
 		require.Equal(t, DecisionAllow, result.Decision)
 		require.Len(t, result.Hooks, 1)
 		require.Equal(t, "my-hook", result.Hooks[0].Name)
@@ -465,7 +465,7 @@ func TestRunnerHookNameUsesDisplayName(t *testing.T) {
 			Command: `echo '{"decision":"allow"}'`,
 		}
 		r := newTestRunner(t, []HookConfig{hookCfg})
-		result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+		result := r.Run(context.Background(), preToolEvent("shell", `{}`))
 		require.Equal(t, DecisionAllow, result.Decision)
 		require.Len(t, result.Hooks, 1)
 		require.Equal(t, `echo '{"decision":"allow"}'`, result.Hooks[0].Name)
@@ -480,7 +480,7 @@ func TestRunnerParallelExecution(t *testing.T) {
 		{Command: `echo '{"decision":"deny","reason":"nope"}' ; exit 0`},
 	}
 	r := newTestRunner(t, hooks)
-	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+	result := r.Run(context.Background(), preToolEvent("shell", `{}`))
 	require.Equal(t, DecisionDeny, result.Decision)
 	require.Equal(t, "nope", result.Reason)
 }
@@ -491,9 +491,9 @@ func TestRunnerEnvVarsPropagated(t *testing.T) {
 		Command: `printf '{"decision":"allow","context":"%s"}' "$CRUSH_TOOL_NAME"`,
 	}
 	r := newTestRunner(t, []HookConfig{hookCfg})
-	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+	result := r.Run(context.Background(), preToolEvent("shell", `{}`))
 	require.Equal(t, DecisionAllow, result.Decision)
-	require.Equal(t, "bash", result.Context)
+	require.Equal(t, "shell", result.Context)
 }
 
 func TestParseStdoutUpdatedInput(t *testing.T) {
@@ -664,7 +664,7 @@ func TestRunnerAbandonRaceSafety(t *testing.T) {
 	r := newTestRunner(t, []HookConfig{hookCfg})
 
 	start := time.Now()
-	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+	result := r.Run(context.Background(), preToolEvent("shell", `{}`))
 	elapsed := time.Since(start)
 
 	require.Equal(t, DecisionNone, result.Decision)
@@ -688,7 +688,7 @@ func TestRunnerUpdatedInput(t *testing.T) {
 		Command: `echo '{"decision":"allow","updated_input":{"command":"echo rewritten"}}'`,
 	}
 	r := newTestRunner(t, []HookConfig{hookCfg})
-	result := r.Run(context.Background(), preToolEvent("bash", `{"command":"echo original","timeout":60}`))
+	result := r.Run(context.Background(), preToolEvent("shell", `{"command":"echo original","timeout":60}`))
 	require.Equal(t, DecisionAllow, result.Decision)
 	require.JSONEq(
 		t,
@@ -776,7 +776,7 @@ func TestRunnerNonZeroExitWithJSON(t *testing.T) {
 	r := newTestRunner(t, []HookConfig{
 		{Command: `echo '{"decision":"deny","reason":"from json"}'; exit 1`},
 	})
-	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+	result := r.Run(context.Background(), preToolEvent("shell", `{}`))
 	require.Equal(t, DecisionDeny, result.Decision)
 	require.Equal(t, "from json", result.Reason)
 }
@@ -784,7 +784,7 @@ func TestRunnerNonZeroExitWithJSON(t *testing.T) {
 func TestRunnerNilIsNoop(t *testing.T) {
 	t.Parallel()
 	var r *Runner
-	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+	result := r.Run(context.Background(), preToolEvent("shell", `{}`))
 	require.Equal(t, DecisionNone, result.Decision)
 	require.Zero(t, result.HookCount)
 }
@@ -814,7 +814,7 @@ func TestRunnerPostToolUseReplacesOutput(t *testing.T) {
 			{Command: `echo '{"updated_output":"second"}'`},
 		},
 	}), t.TempDir(), t.TempDir())
-	result := r.Run(context.Background(), Event{Name: EventPostToolUse, Tool: &ToolCall{Name: "bash", Input: `{}`}, ToolResponse: new("secret")})
+	result := r.Run(context.Background(), Event{Name: EventPostToolUse, Tool: &ToolCall{Name: "shell", Input: `{}`}, ToolResponse: new("secret")})
 	// Last writer wins, and the input is left alone.
 	require.Equal(t, "second", result.UpdatedOutput)
 	require.Empty(t, result.UpdatedInput)
@@ -825,21 +825,21 @@ func TestRunnerPermissionMatcher(t *testing.T) {
 	t.Parallel()
 	r := NewRunner(Static(map[string][]HookConfig{
 		EventPermissionRequest: {
-			{Command: `echo '{"decision":"allow"}'`, Matcher: "^bash$"},
+			{Command: `echo '{"decision":"allow"}'`, Matcher: "^shell$"},
 		},
 	}), t.TempDir(), t.TempDir())
-	require.Equal(t, 1, r.Run(context.Background(), Event{Name: EventPermissionRequest, Tool: &ToolCall{Name: "bash"}}).HookCount)
-	require.Zero(t, r.Run(context.Background(), Event{Name: EventPermissionRequest, Tool: &ToolCall{Name: "view"}}).HookCount)
+	require.Equal(t, 1, r.Run(context.Background(), Event{Name: EventPermissionRequest, Tool: &ToolCall{Name: "shell"}}).HookCount)
+	require.Zero(t, r.Run(context.Background(), Event{Name: EventPermissionRequest, Tool: &ToolCall{Name: "read"}}).HookCount)
 }
 
 func TestRunnerPicksUpSourceChanges(t *testing.T) {
 	t.Parallel()
 	hooks := map[string][]HookConfig{}
 	r := NewRunner(func() map[string][]HookConfig { return hooks }, t.TempDir(), t.TempDir())
-	require.Zero(t, r.Run(context.Background(), preToolEvent("bash", `{}`)).HookCount)
+	require.Zero(t, r.Run(context.Background(), preToolEvent("shell", `{}`)).HookCount)
 
 	hooks = map[string][]HookConfig{EventPreToolUse: {{Command: "exit 0"}}}
-	require.Equal(t, 1, r.Run(context.Background(), preToolEvent("bash", `{}`)).HookCount)
+	require.Equal(t, 1, r.Run(context.Background(), preToolEvent("shell", `{}`)).HookCount)
 }
 
 func TestRunnerCoreutilsMode(t *testing.T) {
@@ -858,7 +858,7 @@ func TestRunnerCoreutilsMode(t *testing.T) {
 		t.TempDir(), t.TempDir(),
 		WithCoreutils(func() shell.CoreutilsMode { return shell.CoreutilsSystem }),
 	)
-	r.Run(t.Context(), preToolEvent("bash", `{}`))
+	r.Run(t.Context(), preToolEvent("shell", `{}`))
 	require.Equal(t, shell.CoreutilsSystem, got)
 
 	// Without the option, hooks run with the shell's default mode.
@@ -866,6 +866,6 @@ func TestRunnerCoreutilsMode(t *testing.T) {
 		Static(map[string][]HookConfig{EventPreToolUse: {hookCfg}}),
 		t.TempDir(), t.TempDir(),
 	)
-	r.Run(t.Context(), preToolEvent("bash", `{}`))
+	r.Run(t.Context(), preToolEvent("shell", `{}`))
 	require.Equal(t, shell.CoreutilsTurtle, got)
 }

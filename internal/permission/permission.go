@@ -41,6 +41,9 @@ type PermissionMode int
 const (
 	// PermissionModeNormal prompts for all non-safe commands.
 	PermissionModeNormal PermissionMode = iota
+	// PermissionModeAuto has a safety classifier decide each command the
+	// cheaper rules leave open, escalating to a prompt when it is unsure.
+	PermissionModeAuto
 	// PermissionModeYolo never prompts and refuses dangerous commands.
 	PermissionModeYolo
 	// PermissionModeSysadmin never prompts and refuses nothing.
@@ -52,9 +55,15 @@ func (m PermissionMode) SkipsPrompts() bool {
 	return m == PermissionModeYolo || m == PermissionModeSysadmin
 }
 
+// AutoClassifies reports whether a safety classifier, rather than a human
+// or a blanket rule, decides what happens to a request.
+func (m PermissionMode) AutoClassifies() bool {
+	return m == PermissionModeAuto
+}
+
 // RefusesDangerous reports whether a dangerous command is refused instead of asked about.
 func (m PermissionMode) RefusesDangerous() bool {
-	return m == PermissionModeYolo
+	return m == PermissionModeYolo || m == PermissionModeAuto
 }
 
 type CreatePermissionRequest struct {
@@ -80,6 +89,10 @@ type PermissionNotification struct {
 	// Cancelled is set when the request was abandoned before a decision
 	// (the turn was cancelled while the prompt was open).
 	Cancelled bool `json:"cancelled"`
+	// Reason optionally explains a denial, e.g. a classifier verdict. It is
+	// empty when the denial came from the user or from an automatic path
+	// that has nothing to say.
+	Reason string `json:"reason,omitempty"`
 }
 
 // Outcome is how a permission prompt the user saw was resolved.
@@ -158,6 +171,19 @@ type Service interface {
 	InheritAutoApproval(parentSessionID, childSessionID string)
 	SetPermissionMode(mode PermissionMode)
 	PermissionMode() PermissionMode
+	// SetPermissionHooks installs optional external policy hooks, replacing
+	// any previous implementation. It is meant to be called once at
+	// startup; the native auto mode installs here and decides the requests
+	// that PermissionModeAuto leaves open.
+	SetPermissionHooks(hooks PermissionHooks)
+	// DenialReason returns and clears the reason recorded for a denied tool
+	// call, so a tool can tell the model why the classifier or a hook
+	// refused it. It is empty when the denial carried no reason.
+	DenialReason(toolCallID string) string
+	// EscalationNote returns and clears the note recorded when the user
+	// approved a request that auto mode escalated, so a tool can tell the
+	// model the call needed human approval.
+	EscalationNote(toolCallID string) string
 	SubscribeNotifications(ctx context.Context) <-chan pubsub.Event[PermissionNotification]
 	SubscribeModeChanges(ctx context.Context) <-chan pubsub.Event[ModeChangedEvent]
 }
@@ -200,6 +226,13 @@ type permissionService struct {
 	autoApproveSessionsMu sync.RWMutex
 	allowedTools          []string
 	observer              PromptObserver
+	hooksMu               sync.RWMutex
+	hooks                 PermissionHooks
+	hooksWG               sync.WaitGroup
+	denialReasons         *csync.Map[string, string]
+	escalatedCalls        *csync.Map[string, bool]
+	escalationNotes       *csync.Map[string, string]
+	reevalWG              sync.WaitGroup
 	mode                  PermissionMode
 	modeMu                sync.RWMutex
 
@@ -258,6 +291,19 @@ func (s *permissionService) resolve(permission PermissionRequest, granted, denie
 		Granted:    granted,
 		Denied:     denied,
 	})
+	if _, escalated := s.escalatedCalls.Take(req.ToolCallID); escalated && granted {
+		s.escalationNotes.Set(req.ToolCallID,
+			"This action was blocked by auto mode and required manual approval by the user.")
+	}
+	if denied {
+		s.dispatchPermissionDenied(req)
+	} else if h := s.currentHooks(); h != nil {
+		// A human said yes, so any classifier tally that was counting
+		// toward pausing starts over.
+		if obs, ok := h.(GrantObserver); ok {
+			obs.OnAutoModeGrant(req.SessionID)
+		}
+	}
 
 	// respCh is buffered (cap 1) and only ever has at most one sender
 	// per request because Take removes the entry under the map lock,
@@ -380,6 +426,40 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		return true, nil
 	}
 
+	// Policy hooks decide only when a prompt would actually happen: the
+	// allowlists, hook approvals, session auto-approvals and previous
+	// grants have all been exhausted at this point. The native auto mode
+	// installs here. They run while holding the scope lock, so a slow hook
+	// delays the prompts behind it; hooks that classify should keep a short
+	// timeout.
+	if h := s.currentHooks(); h != nil {
+		switch res := h.PrePermission(ctx, permission, mode); res.Decision {
+		case HookDecisionAllow:
+			s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+				SessionID:  opts.SessionID,
+				ToolCallID: opts.ToolCallID,
+				Granted:    true,
+			})
+			return true, nil
+		case HookDecisionDeny:
+			s.recordDenial(opts.ToolCallID, res.Reason)
+			s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+				SessionID:  opts.SessionID,
+				ToolCallID: opts.ToolCallID,
+				Denied:     true,
+				Reason:     res.Reason,
+			})
+			return false, nil
+		}
+	}
+
+	if mode.AutoClassifies() {
+		// A human is about to be asked even though a classifier was
+		// installed. Remember it: approval is worth reporting back to the
+		// model, denial is already explained by the refusal itself.
+		s.noteEscalation(permission.ToolCallID)
+	}
+
 	respCh := make(chan bool, 1)
 	s.pendingRequests.Set(permission.ID, pendingRequest{req: permission, respCh: respCh})
 	s.activeRequests.Set(permission.ID, permission)
@@ -394,6 +474,7 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 	case <-ctx.Done():
 		// The prompt is abandoned without a decision; tell subscribers
 		// so the request they saw is not left open.
+		s.clearEscalation(permission.ToolCallID)
 		if _, ok := s.pendingRequests.Take(permission.ID); ok {
 			s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
 				SessionID:  opts.SessionID,
@@ -509,9 +590,17 @@ func (s *permissionService) SubscribeNotifications(ctx context.Context) <-chan p
 
 func (s *permissionService) SetPermissionMode(mode PermissionMode) {
 	s.modeMu.Lock()
+	changed := s.mode != mode
 	s.mode = mode
 	s.modeMu.Unlock()
+	if !changed {
+		return
+	}
 	s.modeBroker.Publish(pubsub.UpdatedEvent, ModeChangedEvent{Mode: mode})
+	// Switching to or from auto mode changes what should happen to the
+	// prompts already open: entering auto mode lets the classifier answer
+	// them, leaving it hands them back to the human.
+	s.reevaluateOpenRequests()
 }
 
 func (s *permissionService) SubscribeModeChanges(ctx context.Context) <-chan pubsub.Event[ModeChangedEvent] {
@@ -538,5 +627,8 @@ func NewPermissionService(workingDir string, allowedTools []string, observer Pro
 		observer:            observer,
 		requestLocks:        make(map[string]*requestLock),
 		activeRequests:      csync.NewMap[string, PermissionRequest](),
+		denialReasons:       csync.NewMap[string, string](),
+		escalatedCalls:      csync.NewMap[string, bool](),
+		escalationNotes:     csync.NewMap[string, string](),
 	}
 }

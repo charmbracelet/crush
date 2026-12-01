@@ -107,6 +107,7 @@ func (ImageURLContent) isPart() {}
 
 type BinaryContent struct {
 	Path     string
+	Name     string `json:"name,omitempty"` // Display label, independent of any filesystem path.
 	MIMEType string
 	Data     []byte
 }
@@ -684,17 +685,18 @@ func PromptWithTextAttachments(prompt string, attachments []Attachment) string {
 			continue
 		}
 		if !addedAttachments {
-			sb.WriteString("\n<system_info>The files below have been attached by the user, consider them in your response</system_info>\n")
+			sb.WriteString("\n<system_info>Consider the content attached by the user below in your response.</system_info>\n")
 			addedAttachments = true
 		}
-		if content.FilePath != "" {
-			fmt.Fprintf(&sb, "<file path='%s'>\n", content.FilePath)
+		suffix := "\n</attached_text>\n"
+		if content.FilePath == "" {
+			sb.WriteString("<attached_text>\n\n")
 		} else {
-			sb.WriteString("<file>\n")
+			fmt.Fprintf(&sb, "<file path='%s'>\n\n", content.FilePath)
+			suffix = "\n</file>\n"
 		}
-		sb.WriteString("\n")
 		sb.Write(content.Content)
-		sb.WriteString("\n</file>\n")
+		sb.WriteString(suffix)
 	}
 	return sb.String()
 }

@@ -6620,19 +6620,15 @@ func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
 	}
 
 	if hasPasteExceededThreshold(msg) {
+		if int64(len(msg.Content)) > common.MaxAttachmentSize {
+			return util.ReportWarn("Paste is too big (>5mb)")
+		}
+		name := fmt.Sprintf("paste_%d.txt", m.pasteIdx())
 		return func() tea.Msg {
-			content := []byte(msg.Content)
-			if int64(len(content)) > common.MaxAttachmentSize {
-				return util.ReportWarn("Paste is too big (>5mb)")
-			}
-			name := fmt.Sprintf("paste_%d.txt", m.pasteIdx())
-			mimeBufferSize := min(512, len(content))
-			mimeType := http.DetectContentType(content[:mimeBufferSize])
 			return message.Attachment{
 				FileName: name,
-				FilePath: name,
-				MimeType: mimeType,
-				Content:  content,
+				MimeType: "text/plain",
+				Content:  []byte(msg.Content),
 			}
 		}
 	}

@@ -494,7 +494,7 @@ func messageToProto(m message.Message) proto.Message {
 		case message.ImageURLContent:
 			msg.Parts = append(msg.Parts, proto.ImageURLContent{URL: v.URL, Detail: v.Detail})
 		case message.BinaryContent:
-			msg.Parts = append(msg.Parts, proto.BinaryContent{Path: v.Path, MIMEType: v.MIMEType, Data: v.Data})
+			msg.Parts = append(msg.Parts, proto.BinaryContent{Path: v.Path, Name: v.Name, MIMEType: v.MIMEType, Data: v.Data})
 		case message.ShellCommand:
 			msg.Parts = append(msg.Parts, proto.ShellCommand{
 				Command:  v.Command,

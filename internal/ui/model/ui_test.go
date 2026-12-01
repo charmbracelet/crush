@@ -749,6 +749,60 @@ func TestPlanHandoffRequestChangesAllowsChatTextSelection(t *testing.T) {
 		"request changes must not suppress chat selection dragging")
 }
 
+func TestHandlePasteMsg_LongTextAttachments(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, input, want string
+	}{
+		{
+			name:  "multiline",
+			input: strings.Repeat("hello\r\n", pasteLinesThreshold),
+			want:  strings.Repeat("hello\n", pasteLinesThreshold),
+		},
+		{
+			name:  "wide with PDF magic",
+			input: "%PDF-1.7 " + strings.Repeat("x", pasteColsThreshold),
+			want:  "%PDF-1.7 " + strings.Repeat("x", pasteColsThreshold),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			u := newTestUI()
+			u.dialog = dialog.NewOverlay()
+			u.attachments = attachments.New(attachments.NewRenderer(u.com.Styles.Attachments), attachments.Keymap{})
+
+			cmd := u.handlePasteMsg(tea.PasteMsg{Content: tc.input})
+			require.NotNil(t, cmd)
+			at, ok := cmd().(message.Attachment)
+			require.True(t, ok)
+			require.True(t, at.IsText(), "paste must be sent even to a text-only model")
+			require.Empty(t, at.FilePath)
+			require.Equal(t, tc.want, string(at.Content))
+			require.Empty(t, u.textarea.Value())
+
+			pending := chat.NewPendingUserItem(u.com.Styles, "", []message.Attachment{at})
+			require.Contains(t, ansi.Strip(pending.RawRender(80)), "paste_1.txt")
+		})
+	}
+}
+
+func TestHandlePasteMsg_ShortAndOversizedText(t *testing.T) {
+	t.Parallel()
+	u := newTestUI()
+	u.dialog = dialog.NewOverlay()
+
+	u.handlePasteMsg(tea.PasteMsg{Content: "short paste"})
+	require.Equal(t, "short paste", u.textarea.Value())
+
+	cmd := u.handlePasteMsg(tea.PasteMsg{Content: strings.Repeat("x", int(common.MaxAttachmentSize)+1)})
+	require.NotNil(t, cmd)
+	info, ok := cmd().(util.InfoMsg)
+	require.True(t, ok)
+	require.Equal(t, util.InfoTypeWarn, info.Type)
+	require.Equal(t, "short paste", u.textarea.Value())
+}
+
 func TestPlanHandoffRequestChangesRoutesEditorTextSelection(t *testing.T) {
 	t.Parallel()
 

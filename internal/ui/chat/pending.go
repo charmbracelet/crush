@@ -26,6 +26,7 @@ func NewPendingUserItem(sty *styles.Styles, content string, atts []message.Attac
 	for _, at := range atts {
 		parts = append(parts, message.BinaryContent{
 			Path:     at.FilePath,
+			Name:     at.FileName,
 			MIMEType: at.MimeType,
 			Data:     at.Content,
 		})

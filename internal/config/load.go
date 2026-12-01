@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -290,6 +291,9 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	// hooks also get their matcher regexes compiled.
 	if err := cfg.ValidateHooks(); err != nil {
 		return nil, fmt.Errorf("invalid hook configuration: %w", err)
+	}
+	if err := cfg.ValidateCustomTools(); err != nil {
+		return nil, fmt.Errorf("invalid tool configuration: %w", err)
 	}
 
 	if err := cfg.ValidatePrompts(); err != nil {
@@ -1269,7 +1273,8 @@ func lookupConfigs(cwd string) []string {
 
 	// Plugins come before the project configs so a project's own crushrc can
 	// still override anything a plugin declares, while a plugin can still
-	// override the user's global config.
+	// override the user's global config. Custom tools are the exception; see
+	// loadFromConfigPaths.
 	return append(append(configPaths, lookupPlugins(cwd)...), foundConfigs...)
 }
 
@@ -1303,6 +1308,13 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 	var configs [][]byte
 	var loaded []string
 
+	// The user's global tool settings are applied again after the plugins,
+	// so turning off a plugin's tool or its prompt skipping in the global
+	// crushrc holds, as it does in a project's.
+	globalUser := []string{GlobalConfig(), shellConfigSibling(GlobalConfig())}
+	var globalTools [][]byte
+	afterPlugins := -1
+
 	// Track directories that have both crush.json and crushrc to warn
 	// about potential confusion, along with the top-level keys each
 	// defines so we can report conflicts.
@@ -1325,6 +1337,7 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 		}
 
 		dir := filepath.Dir(path)
+		before := len(configs)
 		if isShellConfig(path) {
 			jsonBytes, err := shellconfig.LoadShellConfig(ctx, path, data)
 			if err != nil {
@@ -1338,6 +1351,9 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 				addTopLevelKeys(shDirKeys, dir, jsonBytes)
 				configs = append(configs, jsonBytes)
 				loaded = append(loaded, path)
+				if strings.HasSuffix(path, ".sh") {
+					afterPlugins = len(configs)
+				}
 			}
 		} else {
 			if !json.Valid(data) {
@@ -1349,6 +1365,14 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 			configs = append(configs, data)
 			loaded = append(loaded, path)
 		}
+		if len(configs) > before && slices.Contains(globalUser, path) {
+			if tools := gjson.GetBytes(configs[len(configs)-1], "custom_tools"); tools.Exists() {
+				globalTools = append(globalTools, []byte(`{"custom_tools":`+tools.Raw+`}`))
+			}
+		}
+	}
+	if afterPlugins >= 0 {
+		configs = slices.Insert(configs, afterPlugins, globalTools...)
 	}
 
 	// Warn if both a JSON config and a crushrc exist in the same directory
@@ -1813,6 +1837,169 @@ func ValidatePromptNames(prompts PromptPaths) error {
 	for _, name := range slices.Sorted(maps.Keys(prompts)) {
 		if !slices.Contains(PromptNames, name) {
 			return fmt.Errorf("unknown prompt %q, expected one of %s", name, strings.Join(PromptNames, ", "))
+		}
+	}
+	return nil
+}
+
+// customToolName is what a tool name may look like on the wire: Anthropic
+// caps the length and characters, Gemini wants a leading letter or
+// underscore, and either rejects a whole request over one bad name.
+var customToolName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$`)
+
+// customToolProperty is what a schema property name may look like on the
+// wire, per Anthropic's rule for input schema keys.
+var customToolProperty = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,64}$`)
+
+// schemaTypes are the JSON Schema type names.
+var schemaTypes = []string{"string", "number", "integer", "boolean", "object", "array", "null"}
+
+// customToolParam is what a parameter name may look like: it becomes a shell
+// variable in the command, so it has to be a lowercase identifier.
+//
+// ponytail: lowercase keeps clear of the uppercase environment on Unix, but
+// Windows env names are case-insensitive, so "path" there would shadow PATH.
+// Add a reserved-name list if Windows plugins hit it.
+var customToolParam = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
+
+// ValidateCustomTools checks every declared custom tool so a broken plugin
+// fails the load naming the tool, rather than failing the first request.
+// A tool that only carries overrides, such as a crushrc turning off a tool
+// whose plugin is gone, is dropped with a warning instead.
+func (c *Config) ValidateCustomTools() error {
+	builtin := allToolNames()
+	for name, t := range c.CustomTools {
+		if overridesOnly(t) {
+			slog.Warn("Ignoring settings for a tool nothing declares", "tool", name)
+			delete(c.CustomTools, name)
+			continue
+		}
+		switch {
+		case !customToolName.MatchString(name):
+			return fmt.Errorf("tool %q: name must match %s", name, customToolName)
+		case slices.Contains(builtin, name):
+			return fmt.Errorf("tool %q: name is taken by a built-in tool", name)
+		case strings.HasPrefix(name, "mcp_"):
+			return fmt.Errorf("tool %q: the mcp_ prefix is reserved for MCP tools", name)
+		case t.Description == "":
+			return fmt.Errorf("tool %q: description is required", name)
+		case t.Schema != nil && len(t.Params) > 0:
+			return fmt.Errorf("tool %q: use either a schema or params, not both", name)
+		case t.Schema != nil && len(t.Actions) > 0:
+			return fmt.Errorf("tool %q: use either a schema or actions, not both", name)
+		case t.Command == "" && len(t.Actions) == 0:
+			return fmt.Errorf("tool %q: command is required", name)
+		}
+		if t.Schema != nil {
+			props, ok := t.Schema["properties"].(map[string]any)
+			if !ok {
+				return fmt.Errorf("tool %q: schema must have a properties object", name)
+			}
+			for p, v := range props {
+				def, ok := v.(map[string]any)
+				switch {
+				case !customToolProperty.MatchString(p):
+					return fmt.Errorf("tool %q: schema property %q must match %s", name, p, customToolProperty)
+				case !ok:
+					return fmt.Errorf("tool %q: schema property %q must be an object", name, p)
+				case !validSchemaType(def["type"]):
+					return fmt.Errorf("tool %q: schema property %q has an invalid type %v", name, p, def["type"])
+				}
+			}
+			for _, r := range t.Required {
+				if _, ok := props[r]; !ok {
+					return fmt.Errorf("tool %q: required parameter %q is not declared", name, r)
+				}
+			}
+		} else if err := validateToolParams(t.Params, t.Required, nil); err != nil {
+			return fmt.Errorf("tool %q: %w", name, err)
+		}
+		if _, ok := t.Params["action"]; ok && len(t.Actions) > 0 {
+			return fmt.Errorf("tool %q: \"action\" is reserved for picking an action", name)
+		}
+		if err := validateToolTemplates(t.Title, t.Summary); err != nil {
+			return fmt.Errorf("tool %q: %w", name, err)
+		}
+		for action, a := range t.Actions {
+			switch {
+			case !customToolParam.MatchString(action):
+				return fmt.Errorf("tool %q action %q: name must match %s", name, action, customToolParam)
+			case a.Description == "":
+				return fmt.Errorf("tool %q action %q: description is required", name, action)
+			case a.Command == "" && t.Command == "":
+				return fmt.Errorf("tool %q action %q: command is required", name, action)
+			}
+			if _, ok := a.Params["action"]; ok {
+				return fmt.Errorf("tool %q action %q: \"action\" is reserved for picking an action", name, action)
+			}
+			if err := validateToolParams(a.Params, a.Required, t.Params); err != nil {
+				return fmt.Errorf("tool %q action %q: %w", name, action, err)
+			}
+			if err := validateToolTemplates(a.Title, a.Summary); err != nil {
+				return fmt.Errorf("tool %q action %q: %w", name, action, err)
+			}
+		}
+	}
+	return nil
+}
+
+// overridesOnly reports whether a tool has no description or command of its
+// own or in any action, so it only adjusts a tool declared elsewhere.
+func overridesOnly(t CustomToolConfig) bool {
+	if t.Description != "" || t.Command != "" {
+		return false
+	}
+	for _, a := range t.Actions {
+		if a.Description != "" || a.Command != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// validSchemaType reports whether a property's "type" is absent, a JSON
+// Schema type name, or a non-empty list of them.
+func validSchemaType(v any) bool {
+	switch v := v.(type) {
+	case nil:
+		return true
+	case string:
+		return slices.Contains(schemaTypes, v)
+	case []any:
+		for _, t := range v {
+			if s, ok := t.(string); !ok || !slices.Contains(schemaTypes, s) {
+				return false
+			}
+		}
+		return len(v) > 0
+	}
+	return false
+}
+
+// validateToolTemplates parses the display templates so a typo fails the
+// load instead of quietly falling back to the plain rendering.
+func validateToolTemplates(title, summary string) error {
+	for field, text := range map[string]string{"title": title, "summary": summary} {
+		if _, err := CustomToolTemplate(text); err != nil {
+			return fmt.Errorf("invalid %s template: %w", field, err)
+		}
+	}
+	return nil
+}
+
+// validateToolParams checks parameter names and that every required one is
+// declared, either here or in shared.
+func validateToolParams(params map[string]string, required []string, shared map[string]string) error {
+	for p := range params {
+		if !customToolParam.MatchString(p) {
+			return fmt.Errorf("parameter %q must match %s", p, customToolParam)
+		}
+	}
+	for _, r := range required {
+		_, own := params[r]
+		_, common := shared[r]
+		if !own && !common {
+			return fmt.Errorf("required parameter %q is not declared", r)
 		}
 	}
 	return nil

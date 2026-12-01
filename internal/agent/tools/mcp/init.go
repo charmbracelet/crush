@@ -957,16 +957,27 @@ func getOrRenewClient(ctx context.Context, cfg *config.ConfigStore, name string)
 }
 
 // pingSession pings a session with the server's configured timeout.
+// pingSession checks a session is alive with the server's configured timeout.
+// Sessions on protocol 2026-07-28 or later have no ping (the SDK answers
+// MethodNotFound locally), so those fall back to server/discover, which the
+// SDK in turn answers locally with MethodNotFound on older sessions.
 func pingSession(ctx context.Context, s *ClientSession, timeout time.Duration) error {
 	pingCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	err := s.Ping(pingCtx, nil)
+	if isMethodNotFound(err) {
+		_, err = s.Discover(pingCtx, nil)
+	}
 	// MethodNotFound means the server answered; it just doesn't implement ping.
-	var wireErr *jsonrpc.Error
-	if errors.As(err, &wireErr) && wireErr.Code == jsonrpc.CodeMethodNotFound {
+	if isMethodNotFound(err) {
 		return nil
 	}
 	return err
+}
+
+func isMethodNotFound(err error) bool {
+	var wireErr *jsonrpc.Error
+	return errors.As(err, &wireErr) && wireErr.Code == jsonrpc.CodeMethodNotFound
 }
 
 // closeSession closes an MCP session, logging only unexpected errors. EOF,

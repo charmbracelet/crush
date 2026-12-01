@@ -10,35 +10,35 @@ import (
 
 func TestQuestionParamsUnmarshalJSON_NativeArray(t *testing.T) {
 	t.Parallel()
-	input := `{"questions": [{"type": "yes_no", "question": "OK?", "description": "test"}]}`
+	input := `{"questions": [{"question": "Pick", "header": "Pick", "options": [{"label": "A", "description": "a"}]}]}`
 	var p QuestionParams
 	require.NoError(t, json.Unmarshal([]byte(input), &p))
 	require.Len(t, p.Questions, 1)
-	require.Equal(t, "OK?", p.Questions[0].Question)
+	require.Equal(t, "Pick", p.Questions[0].Question)
+	require.Equal(t, "Pick", p.Questions[0].Header)
 }
 
 func TestQuestionParamsUnmarshalJSON_StringEncodedArray(t *testing.T) {
 	t.Parallel()
 	// Simulates a model that double-serializes the questions field.
-	inner := `[{"type":"yes_no","question":"OK?","description":"test"}]`
+	inner := `[{"question":"Pick","header":"Pick","options":[{"label":"A","description":"a"}]}]`
 	encoded, _ := json.Marshal(inner)
 	input := `{"questions": ` + string(encoded) + `}`
 	var p QuestionParams
 	require.NoError(t, json.Unmarshal([]byte(input), &p))
 	require.Len(t, p.Questions, 1)
-	require.Equal(t, "OK?", p.Questions[0].Question)
+	require.Equal(t, "Pick", p.Questions[0].Question)
 }
 
 func TestQuestionParamsUnmarshalJSON_StringEncodedWithWhitespace(t *testing.T) {
 	t.Parallel()
-	inner := `  [{"type":"single_choice","question":"Pick","description":"d","options":[{"id":"a","label":"A"}]}]  `
+	inner := `  [{"question":"Pick","header":"Pick","options":[{"label":"A","description":"a"}]}]  `
 	encoded, _ := json.Marshal(inner)
-	input := `{"questions": ` + string(encoded) + `, "confirm_title": "Go?"}`
+	input := `{"questions": ` + string(encoded) + `}`
 	var p QuestionParams
 	require.NoError(t, json.Unmarshal([]byte(input), &p))
 	require.Len(t, p.Questions, 1)
 	require.Equal(t, "Pick", p.Questions[0].Question)
-	require.Equal(t, "Go?", p.ConfirmTitle)
 }
 
 func TestQuestionParamsUnmarshalJSON_InvalidString(t *testing.T) {
@@ -49,40 +49,119 @@ func TestQuestionParamsUnmarshalJSON_InvalidString(t *testing.T) {
 	require.Error(t, json.Unmarshal([]byte(input), &p))
 }
 
-func TestFormatAnswer_MultiChoiceWithFillIn(t *testing.T) {
-	answer := question.Answer{
-		SelectedIDs: []string{"speed", "readability"},
-		FillInText:  "maintainability",
-	}
-	resp, err := formatAnswer(&answer, question.TypeMultiChoice)
-	require.NoError(t, err)
-	require.Contains(t, resp.Content, `User selected: ["speed","readability"]`)
-	require.Contains(t, resp.Content, "User provided: maintainability")
-}
-
-func TestFormatAnswer_SelectionsOnly(t *testing.T) {
-	answer := question.Answer{SelectedIDs: []string{"gardening"}}
-	resp, err := formatAnswer(&answer, question.TypeSingleChoice)
-	require.NoError(t, err)
-	require.Contains(t, resp.Content, `User selected: ["gardening"]`)
-	require.NotContains(t, resp.Content, "User provided")
-}
-
-func TestFormatAnswer_Skipped(t *testing.T) {
-	answer := question.Answer{}
-	resp, err := formatAnswer(&answer, question.TypeFreeText)
-	require.NoError(t, err)
-	require.Equal(t, "User skipped this question", resp.Content)
-}
-
-func TestFormatAnswers_AttachesMetadata(t *testing.T) {
+func TestQuestionItemToQuestion(t *testing.T) {
 	t.Parallel()
-	questions := []question.Question{{Text: "Pick", Type: question.TypeFreeText}}
-	answers := []question.Answer{{FillInText: "line one\nline two"}}
+
+	tests := []struct {
+		name     string
+		item     QuestionItem
+		wantType question.Type
+		wantIDs  []string
+	}{
+		{
+			name: "single choice",
+			item: QuestionItem{
+				Question: "Which?",
+				Header:   "Pick",
+				Options: []QuestionChoice{
+					{Label: "A", Description: "a"},
+					{Label: "B", Description: "b"},
+				},
+			},
+			wantType: question.TypeSingleChoice,
+			wantIDs:  []string{"A", "B"},
+		},
+		{
+			name: "multiple becomes multi choice",
+			item: QuestionItem{
+				Question: "Which?",
+				Header:   "Pick",
+				Options:  []QuestionChoice{{Label: "A"}, {Label: "B"}},
+				Multiple: true,
+			},
+			wantType: question.TypeMultiChoice,
+			wantIDs:  []string{"A", "B"},
+		},
+		{
+			name: "no options becomes free text",
+			item: QuestionItem{
+				Question: "Anything else?",
+				Header:   "Notes",
+			},
+			wantType: question.TypeFreeText,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			q, err := tc.item.toQuestion()
+			require.NoError(t, err)
+			require.Equal(t, tc.wantType, q.Type)
+			require.Equal(t, tc.item.Question, q.Text)
+			require.Equal(t, tc.item.Header, q.Label)
+			var ids []string
+			for _, c := range q.Choices {
+				ids = append(ids, c.ID)
+			}
+			require.Equal(t, tc.wantIDs, ids)
+		})
+	}
+}
+
+func TestQuestionItemToQuestionRejectsBadOptions(t *testing.T) {
+	t.Parallel()
+
+	_, err := (QuestionItem{Question: "Q", Header: "H", Options: []QuestionChoice{{Label: "A"}, {Label: "A"}}}).toQuestion()
+	require.ErrorContains(t, err, "duplicate option label")
+
+	_, err = (QuestionItem{Question: "Q", Header: "H", Options: []QuestionChoice{{Description: "no label"}}}).toQuestion()
+	require.ErrorContains(t, err, "must have a label")
+}
+
+func TestAnswerText(t *testing.T) {
+	t.Parallel()
+
+	yes := true
+	no := false
+	tests := []struct {
+		name    string
+		answers []question.Answer
+		index   int
+		want    string
+	}{
+		{name: "missing", answers: nil, index: 0, want: "Unanswered"},
+		{name: "empty", answers: []question.Answer{{}}, index: 0, want: "Unanswered"},
+		{name: "selected", answers: []question.Answer{{SelectedIDs: []string{"A", "B"}}}, index: 0, want: "A, B"},
+		{name: "fill in", answers: []question.Answer{{FillInText: "custom"}}, index: 0, want: "custom"},
+		{name: "yes", answers: []question.Answer{{Yes: &yes}}, index: 0, want: "Yes"},
+		{name: "no", answers: []question.Answer{{Yes: &no}}, index: 0, want: "No"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.want, answerText(tc.answers, tc.index))
+		})
+	}
+}
+
+func TestFormatAnswers_OpenCodeShape(t *testing.T) {
+	t.Parallel()
+	questions := []question.Question{
+		{Text: "Pick one", Type: question.TypeSingleChoice},
+		{Text: "Anything else?", Type: question.TypeFreeText},
+	}
+	answers := []question.Answer{
+		{SelectedIDs: []string{"A"}},
+		{FillInText: "looks good"},
+	}
 
 	resp, err := formatAnswers(answers, questions)
 	require.NoError(t, err)
-	require.Equal(t, "Q1: Pick\nUser provided: line one\nline two", resp.Content)
+	require.Equal(t,
+		`User has answered your questions: "Pick one"="A", "Anything else?"="looks good". You can now continue with the user's answers in mind.`,
+		resp.Content)
 
 	var meta QuestionResponseMetadata
 	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))

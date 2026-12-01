@@ -72,7 +72,7 @@ func TestMigratedToolSchemas(t *testing.T) {
 		{
 			name:         "question",
 			tool:         NewQuestionTool(nil),
-			wantParams:   []string{"confirm_description", "confirm_title", "questions"},
+			wantParams:   []string{"questions"},
 			wantRequired: []string{"questions"},
 		},
 	} {
@@ -98,22 +98,51 @@ func TestMigratedToolSchemas(t *testing.T) {
 	}
 }
 
-// TestQuestionItemOptionsWireName pins the question item schema: the model
-// sends "options", never the deprecated "choices" wire name.
-func TestQuestionItemOptionsWireName(t *testing.T) {
+// TestQuestionItemSchema pins the question item schema to OpenCode's exact
+// shape: question, header, options (label + description), and multiple.
+func TestQuestionItemSchema(t *testing.T) {
 	t.Parallel()
 
-	var item QuestionItem
-	require.NoError(t, json.Unmarshal([]byte(`{"type":"single_choice","question":"Pick",
-		"description":"d","options":[{"id":"a","label":"A"}]}`), &item))
+	var params QuestionParams
+	require.NoError(t, json.Unmarshal([]byte(`{"questions":[{"question":"Pick one",
+		"header":"Pick","options":[{"label":"A","description":"a"},{"label":"B","description":"b"}],
+		"multiple":true}]}`), &params))
+	require.Len(t, params.Questions, 1)
+	item := params.Questions[0]
+	require.Equal(t, "Pick one", item.Question)
+	require.Equal(t, "Pick", item.Header)
+	require.True(t, item.Multiple)
+	require.Len(t, item.Options, 2)
+	require.Equal(t, "A", item.Options[0].Label)
+	require.Equal(t, "a", item.Options[0].Description)
 
-	require.Len(t, item.Options, 1)
-	require.Equal(t, "a", item.Options[0].ID)
-	require.Empty(t, item.Choices, "\"choices\" must no longer be populated")
-	require.Len(t, item.GetChoices(), 1)
+	info := NewQuestionTool(nil).Info()
+	top := make([]string, 0, len(info.Parameters))
+	for name := range info.Parameters {
+		top = append(top, name)
+	}
+	sort.Strings(top)
+	require.Equal(t, []string{"questions"}, top)
 
-	// The deprecated Go field still feeds GetChoices when no options were sent.
-	item.Options = nil
-	item.Choices = []QuestionChoice{{ID: "b", Label: "B"}}
-	require.Equal(t, "b", item.GetChoices()[0].ID)
+	items, ok := info.Parameters["questions"].(map[string]any)["items"].(map[string]any)
+	require.True(t, ok, "questions must be an array of objects")
+	props, ok := items["properties"].(map[string]any)
+	require.True(t, ok)
+	names := make([]string, 0, len(props))
+	for name := range props {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	require.Equal(t, []string{"header", "multiple", "options", "question"}, names)
+
+	optionItems, ok := props["options"].(map[string]any)["items"].(map[string]any)
+	require.True(t, ok)
+	optionProps, ok := optionItems["properties"].(map[string]any)
+	require.True(t, ok)
+	optionNames := make([]string, 0, len(optionProps))
+	for name := range optionProps {
+		optionNames = append(optionNames, name)
+	}
+	sort.Strings(optionNames)
+	require.Equal(t, []string{"description", "label"}, optionNames)
 }

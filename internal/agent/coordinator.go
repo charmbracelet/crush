@@ -1202,7 +1202,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		tools.NewTodosTool(c.sessions),
 		tools.NewWriteTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
 	)
-	allTools = append(allTools, c.readTools(c.cfg.WorkingDir(), true)...)
+	allTools = append(allTools, c.readTools(c.cfg.WorkingDir(), true, isSubAgent)...)
 
 	// Interactive-only, and never given to subagents; effectiveToolNames
 	// is what decides both.
@@ -1278,14 +1278,18 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 
 // readTools returns the glob, grep and view tools rooted at workingDir.
 // withSkills lets view read the configured skills too.
-func (c *coordinator) readTools(workingDir string, withSkills bool) []fantasy.AgentTool {
+func (c *coordinator) readTools(workingDir string, withSkills, isSubAgent bool) []fantasy.AgentTool {
 	tracker, skillsPaths := (*skills.Tracker)(nil), []string(nil)
 	if withSkills {
 		tracker, skillsPaths = c.skillTracker, c.skillsMgr.ResolvedPaths()
 	}
+	newGrepTool := tools.NewGrepTool
+	if isSubAgent {
+		newGrepTool = tools.NewDelegatedGrepTool
+	}
 	return []fantasy.AgentTool{
 		tools.NewGlobTool(c.permissions, workingDir, c.cfg.Config().Tools.Glob),
-		tools.NewGrepTool(c.permissions, workingDir, c.cfg.Config().Tools.Grep),
+		newGrepTool(c.permissions, workingDir, c.cfg.Config().Tools.Grep),
 		tools.NewViewTool(c.lspManager, c.permissions, c.filetracker, tracker, workingDir, skillsPaths...),
 	}
 }

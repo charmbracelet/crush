@@ -55,9 +55,11 @@ type Message struct {
 }
 
 type ReadFile struct {
-	SessionID string `json:"session_id"`
-	Path      string `json:"path"`
-	ReadAt    int64  `json:"read_at"`
+	SessionID string        `json:"session_id"`
+	Path      string        `json:"path"`
+	ReadAt    int64         `json:"read_at"`
+	MtimeNs   sql.NullInt64 `json:"mtime_ns"`
+	SizeBytes sql.NullInt64 `json:"size_bytes"`
 }
 
 type Session struct {

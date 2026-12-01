@@ -2,6 +2,7 @@ package filetracker
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 	"testing/synctest"
@@ -56,6 +57,60 @@ func TestService_RecordRead(t *testing.T) {
 	lastRead := env.svc.LastReadTime(env.ctx, sessionID, path)
 	require.False(t, lastRead.IsZero(), "expected non-zero time after recording read")
 	require.WithinDuration(t, time.Now(), lastRead, 2*time.Second)
+}
+
+func TestReadStatusUsesObservedFileVersion(t *testing.T) {
+	env := setupTest(t)
+	env.createSession(t, "reader")
+	path := filepath.Join(env.workingDir, "handoff.md")
+	stamp := time.Now().Add(2 * time.Hour).Truncate(time.Second)
+	require.NoError(t, os.WriteFile(path, []byte("draft"), 0o600))
+	require.NoError(t, os.Chtimes(path, stamp, stamp))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	_, ok := env.svc.ReadStatus(env.ctx, "reader", path, info)
+	require.False(t, ok)
+	env.svc.RecordReadVersion(env.ctx, "reader", path, info)
+	_, ok = env.svc.ReadStatus(env.ctx, "reader", path, info)
+	require.True(t, ok)
+
+	for _, changed := range []time.Time{stamp.Add(time.Millisecond), stamp.Add(-time.Hour)} {
+		require.NoError(t, os.Chtimes(path, changed, changed))
+		current, err := os.Stat(path)
+		require.NoError(t, err)
+		_, ok := env.svc.ReadStatus(env.ctx, "reader", path, current)
+		require.False(t, ok)
+	}
+
+	require.NoError(t, os.WriteFile(path, []byte("draft with review"), 0o600))
+	require.NoError(t, os.Chtimes(path, stamp, stamp))
+	current, err := os.Stat(path)
+	require.NoError(t, err)
+	_, ok = env.svc.ReadStatus(env.ctx, "reader", path, current)
+	require.False(t, ok)
+	env.svc.RecordRead(env.ctx, "reader", path)
+	_, ok = env.svc.ReadStatus(env.ctx, "reader", path, current)
+	require.True(t, ok)
+}
+
+func TestReadStatusForReadsBeforeVersionTracking(t *testing.T) {
+	env := setupTest(t)
+	env.createSession(t, "reader")
+	path := filepath.Join(env.workingDir, "guide.md")
+	require.NoError(t, os.WriteFile(path, []byte("guide"), 0o600))
+	require.NoError(t, env.q.RecordFileRead(env.ctx, db.RecordFileReadParams{
+		SessionID: "reader", Path: "guide.md",
+	}))
+	at := env.svc.LastReadTime(env.ctx, "reader", path)
+	require.False(t, at.IsZero())
+	for _, delta := range []time.Duration{-time.Hour, time.Hour} {
+		stamp := at.Add(delta)
+		require.NoError(t, os.Chtimes(path, stamp, stamp))
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		_, unchanged := env.svc.ReadStatus(env.ctx, "reader", path, info)
+		require.Equal(t, delta < 0, unchanged)
+	}
 }
 
 func TestService_LastReadTime_NotFound(t *testing.T) {

@@ -31,11 +31,9 @@ Common shell builtins and core utils available on Windows.
 - Set background=true to run commands in a separate background shell
 - Returns a shell ID for managing the background process
 - Backgrounding buys you the time the command takes, so spend it: start the job, then keep working
-- Do NOT call job_output right after starting a job. It returns the output so far, and a job that just started has printed nothing
-- Call job_output once the job's result is the next thing you need, or once you have run out of other work
-- job_output with wait=true blocks until the job finishes or 2 minutes pass, giving back the time you just bought; only wait when waiting is the useful thing to do
+- A background command's output is not streamed back to you. Its full output lands in the file named in the tool response, so read that file once the result is the next thing you need
 - A command that auto-backgrounds on the timeout behaves the same way: it is still running, so keep working unless you need its result now
-- Use job_kill tool to terminate a background shell
+- To avoid a long wait, raise the timeout parameter rather than backgrounding a command you need the result of
 - IMPORTANT: NEVER use `&` at the end of commands to run in background - use the background parameter instead
 - Commands that should run in background:
   * Long-running servers (e.g., `npm start`, `python -m http.server`, `node server.js`)

@@ -1139,8 +1139,6 @@ func allToolNames() []string {
 		"agent_status",
 		"agent_stop",
 		"shell",
-		"job_output",
-		"job_kill",
 		"edit",
 		"lsp_diagnostics",
 		"lsp_references",

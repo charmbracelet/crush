@@ -28,7 +28,7 @@ type ShellParams struct {
 	Description         string `json:"description" description:"A brief description of what the command does, try to keep it under 30 characters or so"`
 	Command             string `json:"command" description:"The command to execute"`
 	WorkingDir          string `json:"workdir,omitempty" description:"The working directory to execute the command in (defaults to current directory)"`
-	RunInBackground     bool   `json:"background,omitempty" description:"Set to true (boolean) to run this command in the background. Use job_output to read the output later."`
+	RunInBackground     bool   `json:"background,omitempty" description:"Set to true (boolean) to run this command in the background. The response names the file holding its full output."`
 	AutoBackgroundAfter int    `json:"timeout,omitempty" description:"Seconds to wait before automatically moving the command to a background job (default: 60)"`
 }
 
@@ -393,7 +393,7 @@ func executeShellCommand(ctx context.Context, params ShellParams, execWorkingDir
 			Background:       true,
 			ShellID:          bgShell.ID,
 		}
-		response := fmt.Sprintf("Background shell started with ID: %s\n\nUse job_output tool to view output or job_kill to terminate.", bgShell.ID)
+		response := fmt.Sprintf("Background shell started with ID: %s\n\nRead the shell's full output from the file named in the response below; truncate markers always name it. The command keeps running in the background.", bgShell.ID)
 		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil
 	}
 
@@ -465,7 +465,7 @@ wait:
 		Background:       true,
 		ShellID:          bgShell.ID,
 	}
-	response := fmt.Sprintf("Command is taking longer than expected and has been moved to background.\n\nBackground shell ID: %s\n\nUse job_output tool to view output or job_kill to terminate.", bgShell.ID)
+	response := fmt.Sprintf("Command is taking longer than expected and has been moved to background.\n\nBackground shell ID: %s\n\nThe command keeps running. Its full output is in the file named in the response below.", bgShell.ID)
 	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil
 }
 

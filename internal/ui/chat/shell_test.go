@@ -217,20 +217,6 @@ func TestCwdHint(t *testing.T) {
 	require.Equal(t, "../elsewhere", cwdHint(workspace, filepath.Join(filepath.Dir(workspace), "elsewhere"), "ls"))
 }
 
-// TestJobOutputToolMessageItem_CwdHint verifies that job output carries the
-// cwd hint of the background shell it read from.
-func TestJobOutputToolMessageItem_CwdHint(t *testing.T) {
-	t.Parallel()
-
-	workspace := t.TempDir()
-	ctx := &JobOutputToolRenderContext{workingDir: workspace}
-	out := renderTool(t, ctx, "job_output",
-		map[string]any{"shell_id": "sh-1"},
-		map[string]any{"shell_id": "sh-1", "description": "serve", "working_directory": filepath.Join(workspace, "sub")},
-		false, false)
-	require.Contains(t, out, "serve (cwd=sub)")
-}
-
 // TestShellToolMessageItem_DescriptionHeader verifies that the model's
 // description leads the header, with the command a blank line below it,
 // in the column the tool name and output start in.

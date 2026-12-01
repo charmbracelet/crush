@@ -263,10 +263,6 @@ func NewToolMessageItem(
 	switch toolCall.Name {
 	case tools.ShellToolName:
 		item = NewShellToolMessageItem(sty, toolCall, result, canceled, workingDir)
-	case tools.JobOutputToolName:
-		item = NewJobOutputToolMessageItem(sty, toolCall, result, canceled, workingDir)
-	case tools.JobKillToolName:
-		item = NewJobKillToolMessageItem(sty, toolCall, result, canceled)
 	case tools.ReadToolName:
 		item = NewReadToolMessageItem(sty, toolCall, result, canceled)
 	case tools.WriteToolName:
@@ -1851,10 +1847,6 @@ func prettifyToolName(name string) string {
 		return "Stop Subagent"
 	case tools.ShellToolName:
 		return "Shell"
-	case tools.JobOutputToolName:
-		return "Job: Output"
-	case tools.JobKillToolName:
-		return "Job: Kill"
 	case tools.EditToolName:
 		return "Edit"
 	case tools.FetchToolName:

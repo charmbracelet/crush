@@ -1691,9 +1691,12 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	// Plan against what the model actually sees. Pruning has already trimmed
 	// stale tool output from every request, so sizing a tail from the unpruned
 	// transcript would budget for a session nobody receives. Indices are
-	// unaffected: pruning rewrites messages, it never removes them.
+	// unaffected: pruning rewrites messages, it never removes them. The whole
+	// session is pruned, checkpoint included, as a turn prunes it, so both
+	// agree on whether the window is full enough to prune at all.
 	contextWindow := int64(largeModel.CatwalkCfg.ContextWindow)
-	view, _ := compaction.Prune(body, a.prunePolicy(contextWindow))
+	sessionView, _ := compaction.Prune(msgs, a.prunePolicy(contextWindow))
+	view := sessionView[len(msgs)-len(body):]
 
 	// The system prompt and tool definitions occupy the window without
 	// appearing in any message, so a tail sized against the raw window is
@@ -1723,6 +1726,9 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	if len(region) == 0 {
 		return compaction.Preview{}, nil
 	}
+	// The transcript keeps every word the region had, whatever the model is
+	// shown below: the checkpoint sends the model there for what pruning hid.
+	fullRegion := region
 	// A checkpoint wants the full text, because this is the last moment it is
 	// in hand. But a region larger than the request can carry is truncated by
 	// some servers rather than rejected, which would write a checkpoint that
@@ -1782,7 +1788,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	// checkpoint simply carries no pointer.
 	transcriptPath := ""
 	if path, err := compaction.WriteTranscript(
-		a.compactionTranscriptDir(), sessionID, summaryMessage.ID, region,
+		a.compactionTranscriptDir(), sessionID, summaryMessage.ID, fullRegion,
 	); err != nil {
 		slog.Warn("Failed to preserve the pre-checkpoint transcript",
 			"session_id", sessionID, "error", err)

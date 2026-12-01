@@ -3,12 +3,16 @@ package agent
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/compaction"
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/stretchr/testify/require"
@@ -282,4 +286,52 @@ func TestBuildSummaryPromptOrdersItsSections(t *testing.T) {
 	require.NotContains(t, bare, "<previous_checkpoint>")
 	require.NotContains(t, bare, "Current Todo List")
 	require.Equal(t, "Write the checkpoint for the conversation above.", bare)
+}
+
+// A region too large for the request is summarized from its pruned view, but
+// the transcript the checkpoint points to keeps the output pruning hid: that
+// is where the checkpoint sends the model to look it up.
+func TestSummarizeKeepsPrunedOutputInTheTranscript(t *testing.T) {
+	env := testEnv(t)
+	model := &recordingModel{text: "the checkpoint"}
+	dataDir := t.TempDir()
+	small := Model{Model: model, CatwalkCfg: catwalk.Model{ContextWindow: 40_000, DefaultMaxTokens: 4_000}}
+	sa := NewSessionAgent(SessionAgentOptions{
+		Models:   fixedModels(small, small),
+		Sessions: env.sessions,
+		Messages: env.messages,
+		Cfg: config.NewTestStore(&config.Config{
+			Options:   &config.Options{DataDirectory: dataDir},
+			Providers: csync.NewMap[string, config.ProviderConfig](),
+		}),
+	}).(*sessionAgent)
+	ctx := t.Context()
+
+	sess, err := env.sessions.Create(ctx, "test")
+	require.NoError(t, err)
+	for i := range 12 {
+		id := fmt.Sprintf("call-%d", i)
+		for _, params := range []message.CreateMessageParams{
+			{Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: fmt.Sprintf("read file %d", i)}}},
+			{Role: message.Assistant, Parts: []message.ContentPart{message.ToolCall{ID: id, Name: "view", Finished: true}}},
+			{Role: message.Tool, Parts: []message.ContentPart{message.ToolResult{
+				ToolCallID: id, Name: "view",
+				Content: fmt.Sprintf("output-marker-%d %s", i, strings.Repeat("o", 4_000*4)),
+			}}},
+		} {
+			_, err := env.messages.Create(ctx, sess.ID, params)
+			require.NoError(t, err)
+		}
+	}
+
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
+	require.Len(t, model.calls, 1)
+	require.NotContains(t, model.calls[0], "output-marker-0", "the request carries the pruned view")
+
+	files, err := filepath.Glob(filepath.Join(compaction.TranscriptDir(dataDir), "*", "*.txt"))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	transcript, err := os.ReadFile(files[0])
+	require.NoError(t, err)
+	require.Contains(t, string(transcript), "output-marker-0", "the transcript keeps what pruning hid")
 }

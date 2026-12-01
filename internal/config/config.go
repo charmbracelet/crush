@@ -362,7 +362,7 @@ type CompactionOptions struct {
 	// and how much was dropped. The tool call itself stays, so the model
 	// knows what it already tried and can run it again. Stored transcripts
 	// are never modified.
-	PruneToolResults *bool `json:"prune_tool_results,omitempty" jsonschema:"description=Replace the output of stale tool calls with a one-line skeleton naming what ran; stored history is never modified,default=true"`
+	PruneToolResults *bool `json:"prune_tool_results,omitempty" jsonschema:"description=Once the context window is 60% full replace the output of stale tool calls with a one-line skeleton naming what ran; stored history is never modified,default=true"`
 	// TailTokens is how much of the most recent conversation a compaction
 	// keeps verbatim instead of folding into its checkpoint.
 	TailTokens int `json:"tail_tokens,omitempty" jsonschema:"description=Tokens of recent conversation a compaction keeps verbatim. When unset this is 15% of the model's context window; a set value is capped at 25% of the window,example=8000,example=40000"`

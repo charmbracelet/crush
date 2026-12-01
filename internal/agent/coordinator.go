@@ -1959,13 +1959,20 @@ func (c *coordinator) Summarize(ctx context.Context, sessionID, instructions str
 	return agent.Summarize(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
 }
 
-// SummarizePreview writes a checkpoint for a session without adopting it.
+// SummarizePreview writes a checkpoint for a session without adopting it,
+// with the model Summarize would use, so the preview is the compaction.
 func (c *coordinator) SummarizePreview(ctx context.Context, sessionID, instructions string) (compaction.Preview, error) {
 	agent := c.currentAgent()
-	model := agent.Model()
+	model, err := c.modelForSession(ctx, sessionID)
+	if err != nil {
+		return compaction.Preview{}, err
+	}
 	providerCfg, ok := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 	if !ok {
 		return compaction.Preview{}, errModelProviderNotConfigured
+	}
+	if err := c.refreshTokenIfExpired(ctx, providerCfg); err != nil {
+		slog.Error("Failed to refresh OAuth2 token before summarize preview. Proceeding with existing token.", "error", err)
 	}
 	opts := getProviderOptions(model, providerCfg)
 	injectOpenrouterSessionID(opts, sessionID)

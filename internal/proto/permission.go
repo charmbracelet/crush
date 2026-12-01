@@ -120,12 +120,6 @@ func unmarshalToolParams(toolName string, raw json.RawMessage) (any, error) {
 			return nil, err
 		}
 		return params, nil
-	case DownloadToolName:
-		var params DownloadPermissionsParams
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, err
-		}
-		return params, nil
 	case EditToolName:
 		var params EditPermissionsParams
 		if err := json.Unmarshal(raw, &params); err != nil {
@@ -134,12 +128,6 @@ func unmarshalToolParams(toolName string, raw json.RawMessage) (any, error) {
 		return params, nil
 	case WriteToolName:
 		var params WritePermissionsParams
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, err
-		}
-		return params, nil
-	case MultiEditToolName:
-		var params MultiEditPermissionsParams
 		if err := json.Unmarshal(raw, &params); err != nil {
 			return nil, err
 		}
@@ -158,12 +146,6 @@ func unmarshalToolParams(toolName string, raw json.RawMessage) (any, error) {
 		return params, nil
 	case ReadToolName:
 		var params ReadPermissionsParams
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, err
-		}
-		return params, nil
-	case LSToolName:
-		var params LSPermissionsParams
 		if err := json.Unmarshal(raw, &params); err != nil {
 			return nil, err
 		}

@@ -168,10 +168,6 @@ func (p *Permissions) renderHeader(contentWidth int) string {
 
 	// Show generic Path only for tools that don't render their own file/path line.
 	switch p.permission.ToolName {
-	case tools.EditToolName, tools.WriteToolName, tools.MultiEditToolName,
-		tools.ReadToolName, tools.ReplaceSymbolToolName,
-		tools.DownloadToolName, tools.LSToolName:
-		// These tools show their own File/Directory line below.
 	default:
 		lines = append(lines, p.renderKeyValue("Path", fsext.PrettyPath(p.permission.Path), contentWidth))
 	}
@@ -181,32 +177,6 @@ func (p *Permissions) renderHeader(contentWidth int) string {
 	case tools.ShellToolName:
 		if params, ok := p.permission.Params.(tools.ShellPermissionsParams); ok {
 			lines = append(lines, p.renderKeyValue("Desc", params.Description, contentWidth))
-		}
-	case tools.DownloadToolName:
-		if params, ok := p.permission.Params.(tools.DownloadPermissionsParams); ok {
-			lines = append(lines, p.renderKeyValue("URL", params.URL, contentWidth))
-			lines = append(lines, p.renderKeyValue("File", fsext.PrettyPath(params.FilePath), contentWidth))
-		}
-	case tools.EditToolName, tools.WriteToolName, tools.MultiEditToolName, tools.ReadToolName, tools.ReplaceSymbolToolName:
-		var filePath string
-		switch params := p.permission.Params.(type) {
-		case tools.EditPermissionsParams:
-			filePath = params.FilePath
-		case tools.WritePermissionsParams:
-			filePath = params.FilePath
-		case tools.MultiEditPermissionsParams:
-			filePath = params.FilePath
-		case tools.ReadPermissionsParams:
-			filePath = params.FilePath
-		case tools.ReplaceSymbolPermissionsParams:
-			filePath = params.FilePath
-		}
-		if filePath != "" {
-			lines = append(lines, p.renderKeyValue("File", fsext.PrettyPath(filePath), contentWidth))
-		}
-	case tools.LSToolName:
-		if params, ok := p.permission.Params.(tools.LSPermissionsParams); ok {
-			lines = append(lines, p.renderKeyValue("Directory", fsext.PrettyPath(params.Path), contentWidth))
 		}
 	}
 

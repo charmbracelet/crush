@@ -506,7 +506,7 @@ type Options struct {
 	// session switches into a worktree. It is managed by the worktree command
 	// and should not normally be edited by hand.
 	WorkingDir                string       `json:"working_dir,omitempty" jsonschema:"description=Directory tools operate in when a session is switched into a worktree"`
-	DisabledTools             []string     `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=bash,example=sourcegraph"`
+	DisabledTools             []string     `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=shell,example=fetch"`
 	DisableProviderAutoUpdate bool         `json:"disable_provider_auto_update,omitempty" jsonschema:"description=Disable providers auto-update,default=false"`
 	DisableSubagents          bool         `json:"disable_subagents,omitempty" jsonschema:"description=Prevent agents from starting subagents. Removes the agent\\, agent_dispatch\\, agent_send\\, agent_status\\, agent_stop\\, and agentic_fetch tools,default=false"`
 	DisableDefaultProviders   bool         `json:"disable_default_providers,omitempty" jsonschema:"description=Ignore all default/embedded providers. When enabled\\, providers must be fully specified in the config file with base_url\\, models\\, and api_key - no merging with defaults occurs,default=false"`
@@ -888,19 +888,8 @@ type Agent struct {
 }
 
 type Tools struct {
-	Ls   ToolLs   `json:"ls,omitzero"`
 	Grep ToolGrep `json:"grep,omitzero"`
 	Glob ToolGlob `json:"glob,omitzero"`
-}
-
-type ToolLs struct {
-	MaxDepth *int `json:"max_depth,omitempty" jsonschema:"description=Maximum depth for the ls tool,default=0,example=10"`
-	MaxItems *int `json:"max_items,omitempty" jsonschema:"description=Maximum number of items to return for the ls tool,default=1000,example=100"`
-}
-
-// Limits returns the user-defined max-depth and max-items, or their defaults.
-func (t ToolLs) Limits() (depth, items int) {
-	return ptrValOr(t.MaxDepth, 0), ptrValOr(t.MaxItems, 0)
 }
 
 type ToolGrep struct {
@@ -1150,13 +1139,9 @@ func allToolNames() []string {
 		"agent_status",
 		"agent_stop",
 		"shell",
-		"crush_info",
-		"crush_logs",
 		"job_output",
 		"job_kill",
-		"download",
 		"edit",
-		"multiedit",
 		"lsp_diagnostics",
 		"lsp_references",
 		"lsp_restart",
@@ -1169,9 +1154,7 @@ func allToolNames() []string {
 		"agentic_fetch",
 		"glob",
 		"grep",
-		"ls",
 		"question",
-		"sourcegraph",
 		"todos",
 		"read",
 		"write",
@@ -1270,7 +1253,7 @@ func resolveAllowedTools(allTools []string, disabledTools []string) []string {
 }
 
 func resolveReadOnlyTools(tools []string) []string {
-	readOnlyTools := []string{"glob", "grep", "ls", "lsp_call_hierarchy", "lsp_definition", "lsp_symbols", "sourcegraph", "read"}
+	readOnlyTools := []string{"glob", "grep", "lsp_call_hierarchy", "lsp_definition", "lsp_symbols", "read"}
 	// filter to only include tools that are in allowedtools (include mode)
 	return filterSlice(tools, readOnlyTools, true)
 }
@@ -1288,12 +1271,10 @@ func resolvePlanTools(tools []string) []string {
 		"agent_stop",
 		"glob",
 		"grep",
-		"ls",
 		"lsp_call_hierarchy",
 		"lsp_definition",
 		"lsp_symbols",
 		"question",
-		"sourcegraph",
 		"read",
 	}
 	return filterSlice(tools, planTools, true)

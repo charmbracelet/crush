@@ -32,7 +32,7 @@ func TestRunNonInteractiveApprovesSubAgentTools(t *testing.T) {
 
 	agentArgs, err := json.Marshal(agent.AgentParams{Prompt: "List the files in " + outside})
 	require.NoError(t, err)
-	lsArgs, err := json.Marshal(tools.LSParams{Path: outside})
+	globArgs, err := json.Marshal(tools.GlobParams{Pattern: "*", Path: outside})
 	require.NoError(t, err)
 
 	// The provider scripts the run from each request: the coder hands the
@@ -59,8 +59,8 @@ func TestRunNonInteractiveApprovesSubAgentTools(t *testing.T) {
 			}
 		case req.offers(agent.AgentToolName):
 			reply, finishReason = toolCallReply(agent.AgentToolName, agentArgs), "tool_calls"
-		case req.offers(tools.LSToolName):
-			reply, finishReason = toolCallReply(tools.LSToolName, lsArgs), "tool_calls"
+		case req.offers(tools.GlobToolName):
+			reply, finishReason = toolCallReply(tools.GlobToolName, globArgs), "tool_calls"
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		if err := streamReply(w, reply, finishReason); err != nil {

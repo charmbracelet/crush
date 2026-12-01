@@ -472,11 +472,22 @@ func (m *Models) setProviderItems() error {
 
 			addedProviders[id] = true
 
-			// A nameless model is a config override (a reasoning effort,
-			// say) for one the catalog has not listed yet: nothing to show.
-			models := slices.DeleteFunc(slices.Clone(p.Models), func(model catwalk.Model) bool {
-				return model.Name == ""
-			})
+			// Hide nameless config overrides only while an OAuth catalog is
+			// waiting to load; otherwise fall back to the model ID so custom
+			// providers whose models omit a display name still appear.
+			var models []catwalk.Model
+			for _, model := range p.Models {
+				if model.ID == "" {
+					continue
+				}
+				if model.Name == "" {
+					if p.Catalog != nil && p.NeedsSignIn() {
+						continue
+					}
+					model.Name = model.ID
+				}
+				models = append(models, model)
+			}
 
 			group := NewModelGroup(t, name, !p.NeedsSignIn())
 			if len(models) == 0 && p.UsesOAuth() {

@@ -1014,3 +1014,40 @@ func TestStartFlowDeniedConsentIsAnError(t *testing.T) {
 	_, err = flow.Wait(context.Background())
 	require.ErrorContains(t, err, "access_denied")
 }
+
+func TestRequestTokenWithoutExpiresIn(t *testing.T) {
+	t.Parallel()
+
+	futureExp := time.Now().Add(time.Hour).Unix()
+	jwtPayload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, futureExp)))
+	jwtToken := "eyJhbGciOiJub25lIn0." + jwtPayload + ".sig"
+
+	for _, tc := range []struct {
+		name      string
+		token     string
+		wantNoExp bool
+		wantExpAt int64
+	}{
+		{"jwt exp fallback", jwtToken, false, futureExp},
+		{"opaque token without expiry", "opaque-token", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"access_token":%q}`, tc.token)
+			}))
+			defer server.Close()
+
+			tok, err := ExchangeCode(context.Background(), &oauth.AuthSpec{
+				ClientID: "crush",
+				TokenURL: server.URL,
+			}, server.URL, "code", "http://127.0.0.1/cb", "ver", "st")
+			require.NoError(t, err)
+			require.Equal(t, tc.wantNoExp, tok.NoExpiry)
+			require.Equal(t, tc.wantExpAt, tok.ExpiresAt)
+			require.False(t, tok.IsExpired())
+			require.False(t, tok.ShouldRefreshAhead())
+		})
+	}
+}

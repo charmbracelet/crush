@@ -265,6 +265,13 @@ func requestToken(ctx context.Context, spec *oauth.AuthSpec, tokenURL string, va
 		// providers carry in the ID token.
 		AccountID: oauth.EmailFromIDToken(tr.IDToken),
 	}
+	if token.ExpiresIn <= 0 {
+		if exp := oauth.ExpiryFromJWT(tr.AccessToken); exp > 0 {
+			token.ExpiresAt = exp
+		} else {
+			token.NoExpiry = true
+		}
+	}
 	token.SetExpiresAt()
 	return token, nil
 }

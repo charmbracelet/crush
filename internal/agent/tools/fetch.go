@@ -133,7 +133,7 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 			if !validUTF8 {
 				return fantasy.NewTextErrorResponse("Response content is not valid UTF-8"), nil
 			}
-			content = truncateUTF8(content, MaxFetchSize)
+			content = TruncateUTF8(content, MaxFetchSize)
 			contentType := resp.Header.Get("Content-Type")
 
 			switch format {
@@ -176,7 +176,7 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 			}
 			// Truncate formatted content without splitting a UTF-8 character.
 			if len(content) > MaxFetchSize {
-				content = truncateUTF8(content, MaxFetchSize)
+				content = TruncateUTF8(content, MaxFetchSize)
 				truncated = true
 			}
 			if truncated {

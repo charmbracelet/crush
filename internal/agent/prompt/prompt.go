@@ -1,15 +1,18 @@
 package prompt
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"text/template"
 	"time"
 
@@ -17,7 +20,6 @@ import (
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/gitutil"
 	"github.com/charmbracelet/crush/internal/home"
-	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/skills"
 )
 
@@ -35,6 +37,17 @@ type Prompt struct {
 	// Build time: which skills the repository disabled and which it
 	// re-enabled over the config. Nil means no overrides.
 	skillOverrides func(ctx context.Context) (disabled, enabled []string)
+
+	// skills, when non-nil, is the already-discovered skill set (builtin
+	// plus user, deduplicated but not filtered), so Build does not walk the
+	// filesystem again.
+	skills []*skills.Skill
+
+	// The booleans below are set from the template text at construction, so
+	// a prompt that never renders a field skips the work that produces it.
+	needsContextFiles bool
+	needsSkills       bool
+	needsGitStatus    bool
 }
 
 type PromptDat struct {
@@ -113,6 +126,15 @@ func WithSkillOverrides(disabled, enabled func(ctx context.Context) []string) Op
 	}
 }
 
+// WithSkills supplies pre-discovered skills (builtin plus user,
+// deduplicated but not filtered) so Build does not re-scan the filesystem.
+// The prompt still applies the config and repository toggle filters on top.
+func WithSkills(all []*skills.Skill) Option {
+	return func(p *Prompt) {
+		p.skills = all
+	}
+}
+
 // NewPrompt parses promptTemplate up front, so a malformed template fails
 // here instead of on every turn that builds it.
 func NewPrompt(name, promptTemplate string, opts ...Option) (*Prompt, error) {
@@ -125,6 +147,13 @@ func NewPrompt(name, promptTemplate string, opts ...Option) (*Prompt, error) {
 		template: t,
 		now:      time.Now,
 	}
+	// Only pay for context files, skill discovery, and git commands when the
+	// template actually renders them. The task and plan prompts do not, so
+	// this keeps per-dispatch subagent builds cheap.
+	p.needsContextFiles = strings.Contains(promptTemplate, ".ContextFiles") ||
+		strings.Contains(promptTemplate, ".GlobalContextFiles")
+	p.needsSkills = strings.Contains(promptTemplate, ".AvailSkillXML")
+	p.needsGitStatus = strings.Contains(promptTemplate, ".GitStatus")
 	for _, opt := range opts {
 		opt(p)
 	}
@@ -215,35 +244,81 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 	platform := cmp.Or(p.platform, runtime.GOOS)
 
 	cfg := store.Config()
-	contextFiles := loadContextFiles(cfg.Options.ContextPaths, store)
-	globalContextFiles := loadContextFiles(cfg.Options.GlobalContextPaths, store)
 
-	// Discover and load skills metadata.
+	var contextFiles, globalContextFiles map[string][]ContextFile
+	if p.needsContextFiles {
+		contextFiles = loadContextFiles(cfg.Options.ContextPaths, store)
+		globalContextFiles = loadContextFiles(cfg.Options.GlobalContextPaths, store)
+	}
+
 	var availSkillXML string
-
-	// Start with builtin skills.
-	allSkills := skills.DiscoverBuiltin()
-	builtinNames := make(map[string]bool, len(allSkills))
-	for _, s := range allSkills {
-		builtinNames[s.Name] = true
+	if p.needsSkills {
+		if all := p.availableSkills(ctx, cfg, store); len(all) > 0 {
+			availSkillXML = skills.ToPromptXML(all)
+		}
 	}
 
-	// Discover user skills from configured paths.
-	if len(cfg.Options.SkillsPaths) > 0 {
-		expandedPaths := make([]string, 0, len(cfg.Options.SkillsPaths))
-		for _, pth := range cfg.Options.SkillsPaths {
-			expandedPaths = append(expandedPaths, ExpandPath(pth, store))
+	isGit := isGitRepo(store.WorkingDir())
+	data := PromptDat{
+		Provider:      provider,
+		Model:         model,
+		Config:        *cfg,
+		WorkingDir:    filepath.ToSlash(workingDir),
+		IsGitRepo:     isGit,
+		Platform:      platform,
+		Date:          p.now().Format("1/2/2006"),
+		AvailSkillXML: availSkillXML,
+		CanWrite:      p.canWrite,
+		ToolNames:     p.toolNames,
+	}
+	if isGit && p.needsGitStatus {
+		var err error
+		data.GitStatus, err = getGitStatus(ctx, store.WorkingDir())
+		if err != nil {
+			return PromptDat{}, err
 		}
-		for _, userSkill := range skills.Discover(expandedPaths) {
-			if builtinNames[userSkill.Name] {
-				slog.Warn("User skill overrides builtin skill", "name", userSkill.Name)
+	}
+
+	for _, files := range contextFiles {
+		data.ContextFiles = append(data.ContextFiles, files...)
+	}
+	for _, files := range globalContextFiles {
+		data.GlobalContextFiles = append(data.GlobalContextFiles, files...)
+	}
+	return data, nil
+}
+
+// availableSkills returns the skills the prompt may advertise. It reuses the
+// caller's discovery snapshot when one was supplied, otherwise it scans the
+// filesystem. Either way the config's disabled list and the
+// repository-scoped toggles are applied on top.
+func (p *Prompt) availableSkills(ctx context.Context, cfg *config.Config, store *config.ConfigStore) []*skills.Skill {
+	allSkills := p.skills
+	if allSkills == nil {
+		// Start with builtin skills.
+		allSkills = skills.DiscoverBuiltin()
+		builtinNames := make(map[string]bool, len(allSkills))
+		for _, s := range allSkills {
+			builtinNames[s.Name] = true
+		}
+
+		// Discover user skills from configured paths.
+		if len(cfg.Options.SkillsPaths) > 0 {
+			expandedPaths := make([]string, 0, len(cfg.Options.SkillsPaths))
+			for _, pth := range cfg.Options.SkillsPaths {
+				expandedPaths = append(expandedPaths, ExpandPath(pth, store))
 			}
-			allSkills = append(allSkills, userSkill)
+			for _, userSkill := range skills.Discover(expandedPaths) {
+				if builtinNames[userSkill.Name] {
+					slog.Warn("User skill overrides builtin skill", "name", userSkill.Name)
+				}
+				allSkills = append(allSkills, userSkill)
+			}
 		}
-	}
 
-	// Deduplicate: user skills override builtins with the same name.
-	allSkills = skills.Deduplicate(allSkills)
+		// Deduplicate: user skills override builtins with the same name.
+		allSkills = skills.Deduplicate(allSkills)
+	}
 
 	// Filter out disabled skills.
 	allSkills = skills.Filter(allSkills, cfg.Options.DisabledSkills)
@@ -270,38 +345,7 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 		}
 	}
 
-	if len(allSkills) > 0 {
-		availSkillXML = skills.ToPromptXML(allSkills)
-	}
-
-	isGit := isGitRepo(store.WorkingDir())
-	data := PromptDat{
-		Provider:      provider,
-		Model:         model,
-		Config:        *cfg,
-		WorkingDir:    filepath.ToSlash(workingDir),
-		IsGitRepo:     isGit,
-		Platform:      platform,
-		Date:          p.now().Format("1/2/2006"),
-		AvailSkillXML: availSkillXML,
-		CanWrite:      p.canWrite,
-		ToolNames:     p.toolNames,
-	}
-	if isGit {
-		var err error
-		data.GitStatus, err = getGitStatus(ctx, store.WorkingDir())
-		if err != nil {
-			return PromptDat{}, err
-		}
-	}
-
-	for _, files := range contextFiles {
-		data.ContextFiles = append(data.ContextFiles, files...)
-	}
-	for _, files := range globalContextFiles {
-		data.GlobalContextFiles = append(data.GlobalContextFiles, files...)
-	}
-	return data, nil
+	return allSkills
 }
 
 func isGitRepo(dir string) bool {
@@ -310,17 +354,29 @@ func isGitRepo(dir string) bool {
 }
 
 func getGitStatus(ctx context.Context, dir string) (string, error) {
-	sh := shell.NewShell(&shell.Options{
-		WorkingDir: dir,
-	})
 	branch := getGitBranch(dir)
-	status, err := getGitStatusSummary(ctx, sh)
-	if err != nil {
-		return "", err
+
+	var (
+		status, commits       string
+		statusErr, commitsErr error
+		wg                    sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		status, statusErr = getGitStatusSummary(ctx, dir)
+	}()
+	go func() {
+		defer wg.Done()
+		commits, commitsErr = getGitRecentCommits(ctx, dir)
+	}()
+	wg.Wait()
+
+	if statusErr != nil {
+		return "", statusErr
 	}
-	commits, err := getGitRecentCommits(ctx, sh)
-	if err != nil {
-		return "", err
+	if commitsErr != nil {
+		return "", commitsErr
 	}
 	return branch + status + commits, nil
 }
@@ -337,8 +393,8 @@ func getGitBranch(dir string) string {
 	return fmt.Sprintf("Current branch: %s\n", branch)
 }
 
-func getGitStatusSummary(ctx context.Context, sh *shell.Shell) (string, error) {
-	out, _, err := sh.Exec(ctx, "git status --short 2>/dev/null | head -20")
+func getGitStatusSummary(ctx context.Context, dir string) (string, error) {
+	out, err := gitOutput(ctx, dir, "status", "--short")
 	if err != nil {
 		return "", nil
 	}
@@ -346,16 +402,34 @@ func getGitStatusSummary(ctx context.Context, sh *shell.Shell) (string, error) {
 	if out == "" {
 		return "Status: clean\n", nil
 	}
-	return fmt.Sprintf("Status:\n%s\n", out), nil
+	lines := strings.Split(out, "\n")
+	if len(lines) > 20 {
+		lines = lines[:20]
+	}
+	return fmt.Sprintf("Status:\n%s\n", strings.Join(lines, "\n")), nil
 }
 
-func getGitRecentCommits(ctx context.Context, sh *shell.Shell) (string, error) {
-	out, _, err := sh.Exec(ctx, "git log --oneline -n 3 2>/dev/null")
+func getGitRecentCommits(ctx context.Context, dir string) (string, error) {
+	out, err := gitOutput(ctx, dir, "log", "--oneline", "-n", "3")
 	if err != nil || out == "" {
 		return "", nil
 	}
 	out = strings.TrimSpace(out)
 	return fmt.Sprintf("Recent commits:\n%s\n", out), nil
+}
+
+// gitOutput runs git directly. The prompt only needs its stdout; errors and
+// stderr are swallowed by the callers, same as the old shell pipeline's
+// "2>/dev/null".
+func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return "", err
+	}
+	return out.String(), nil
 }
 
 func (p *Prompt) Name() string {

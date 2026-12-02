@@ -105,6 +105,7 @@ func promptOrBuiltin(texts map[string]string, name string) string {
 
 // newPrompt builds a templated prompt from the text read at startup.
 func (c *coordinator) newPrompt(name string, opts ...prompt.Option) (*prompt.Prompt, error) {
+	opts = append([]prompt.Option{prompt.WithSkills(c.allSkills)}, opts...)
 	return prompt.NewPrompt(name, promptOrBuiltin(c.promptTexts, name), opts...)
 }
 

@@ -49,7 +49,7 @@
       "properties": {
         "max_depth": {
           "type": "integer",
-          "description": "Maximum depth for the ls tool",
+          "description": "Maximum directory depth for file completion",
           "default": 0,
           "examples": [
             10
@@ -57,7 +57,7 @@
         },
         "max_items": {
           "type": "integer",
-          "description": "Maximum number of items to return for the ls tool",
+          "description": "Maximum number of file completion items to return",
           "default": 1000,
           "examples": [
             100
@@ -638,7 +638,7 @@
             "type": "string",
             "examples": [
               "shell",
-              "sourcegraph"
+              "fetch"
             ]
           },
           "type": "array",
@@ -651,7 +651,7 @@
         },
         "disable_subagents": {
           "type": "boolean",
-          "description": "Prevent agents from starting subagents. Removes the agent, agent_dispatch, agent_send, agent_status, agent_stop, and agentic_fetch tools",
+          "description": "Prevent agents from starting subagents. Removes the subagent tool",
           "default": false
         },
         "disable_default_providers": {
@@ -772,8 +772,8 @@
           "items": {
             "type": "string",
             "examples": [
-              "shell",
-              "read"
+              "bash",
+              "view"
             ]
           },
           "type": "array",
@@ -1133,7 +1133,9 @@
           "default": "default"
         },
         "reduce_motion": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Disable TUI animations, including spinners and transitions",
+          "default": false
         }
       },
       "additionalProperties": false,
@@ -1191,33 +1193,8 @@
       "additionalProperties": false,
       "type": "object"
     },
-    "ToolLs": {
-      "properties": {
-        "max_depth": {
-          "type": "integer",
-          "description": "Maximum depth for the ls tool",
-          "default": 0,
-          "examples": [
-            10
-          ]
-        },
-        "max_items": {
-          "type": "integer",
-          "description": "Maximum number of items to return for the ls tool",
-          "default": 1000,
-          "examples": [
-            100
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "type": "object"
-    },
     "Tools": {
       "properties": {
-        "ls": {
-          "$ref": "#/$defs/ToolLs"
-        },
         "grep": {
           "$ref": "#/$defs/ToolGrep"
         },

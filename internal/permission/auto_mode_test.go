@@ -273,3 +273,60 @@ func TestHumanGrantResetsClassifierTally(t *testing.T) {
 	require.True(t, service.Grant(event.Payload))
 	assert.Equal(t, "s1", <-hooks.grants)
 }
+
+func TestClassifyingBracketsPolicyHooks(t *testing.T) {
+	t.Parallel()
+
+	// classifyOrder runs one request and returns the notifications for it in
+	// the order they were published, so the bracketing is checked rather than
+	// merely hoped for.
+	classifyOrder := func(t *testing.T, mode PermissionMode) []PermissionNotification {
+		t.Helper()
+		service := NewPermissionService("/tmp", nil, nil)
+		service.SetPermissionHooks(&stubHooks{pre: allowAll})
+		service.SetPermissionMode(mode)
+
+		notifications := service.SubscribeNotifications(t.Context())
+		var (
+			wg      sync.WaitGroup
+			granted bool
+		)
+		wg.Go(func() {
+			granted, _ = service.Request(t.Context(), CreatePermissionRequest{
+				SessionID:  "s1",
+				ToolCallID: "call-8",
+				ToolName:   "bash",
+				Action:     "execute",
+				Path:       "/tmp",
+			})
+		})
+
+		var seen []PermissionNotification
+		for !granted {
+			event := <-notifications
+			if event.Payload.ToolCallID != "call-8" {
+				continue
+			}
+			seen = append(seen, event.Payload)
+			granted = event.Payload.Granted
+		}
+		wg.Wait()
+		return seen
+	}
+
+	t.Run("auto mode brackets the classifier", func(t *testing.T) {
+		t.Parallel()
+		seen := classifyOrder(t, PermissionModeAuto)
+		require.Len(t, seen, 3)
+		assert.True(t, seen[0].Classifying, "the first notification says work has started")
+		assert.False(t, seen[1].Classifying, "the second says the classifier is done")
+		assert.True(t, seen[2].Granted, "and only then does the decision arrive")
+	})
+
+	t.Run("normal mode stays quiet", func(t *testing.T) {
+		t.Parallel()
+		for _, n := range classifyOrder(t, PermissionModeNormal) {
+			assert.False(t, n.Classifying, "no classifier runs outside auto mode")
+		}
+	})
+}

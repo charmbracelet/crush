@@ -260,9 +260,9 @@ with `--data-dir`, `--host`, `--session`, or `--continue`.
 ## How a crushrc runs
 
 A `crushrc` runs top to bottom, like any shell script. Each builtin
-(`provider`, `model`, `mcp`, `lsp`, `hook`, `permissions`, `option`) records a
-piece of config as it runs, so later lines win, and `remove`, `rm`, and
-`option reset` act on whatever was set before them.
+(`provider`, `model`, `mcp`, `lsp`, `hook`, `permissions`, `auto_mode`,
+`option`) records a piece of config as it runs, so later lines win, and
+`remove`, `rm`, and `option reset` act on whatever was set before them.
 
 - The script runs in the directory that holds it, so relative paths in
   `source` and `$(...)` resolve against the config file, not against where you

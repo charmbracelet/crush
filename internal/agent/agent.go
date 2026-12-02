@@ -358,7 +358,7 @@ type SessionAgentOptions struct {
 	Cfg *config.ConfigStore
 	// Prompts is every prompt's text, read once at startup. Nil uses the
 	// built-ins.
-	Prompts map[string]string
+	Prompts     map[string]string
 	Tools       []fantasy.AgentTool
 	Notify      pubsub.Publisher[notify.Notification]
 	RunComplete pubsub.Publisher[notify.RunComplete]

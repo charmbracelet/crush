@@ -3,8 +3,12 @@ package model
 import (
 	"context"
 	"image"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
+	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/v3/pkg/catwalk"
@@ -13,7 +17,9 @@ import (
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/ui/attachments"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -327,6 +333,10 @@ func (w *testWorkspace) SetCompactMode(scope config.Scope, compact bool) error {
 	return nil
 }
 
+func (w *testWorkspace) SetSessionModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
+
 func (w *testWorkspace) UpdatePreferredModel(_ config.Scope, modelType config.SelectedModelType, model config.SelectedModel) error {
 	w.cfg.Models[modelType] = model
 	return nil
@@ -508,6 +518,27 @@ func TestToggleSidebarKeyBinding(t *testing.T) {
 		}
 	}
 	require.Contains(t, fullHelp, "toggle sidebar")
+}
+
+func TestInitializeHelpListsQuitOnce(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.keyMap = DefaultKeyMap()
+	u.attachments = attachments.New(nil, attachments.Keymap{})
+	u.state = uiInitialize
+
+	quits := func(binds []key.Binding) int {
+		n := 0
+		for _, b := range binds {
+			if b.Help().Desc == "quit" {
+				n++
+			}
+		}
+		return n
+	}
+	require.Equal(t, 1, quits(u.ShortHelp()))
+	require.Equal(t, 1, quits(slices.Concat(u.FullHelp()...)))
 }
 
 func TestHandlePlanHandoff_NoMarkerNoInline(t *testing.T) {
@@ -902,6 +933,100 @@ func TestResetPlanModeState_NoopInCodeMode(t *testing.T) {
 	require.Empty(t, ws.setMainCalledWith)
 }
 
+// TestResetPlanModeState_DefaultPlan pins options.default_mode plan: a new
+// or switched session falls back to plan mode rather than code.
+func TestResetPlanModeState_DefaultPlan(t *testing.T) {
+	t.Parallel()
+	u, ws := newPlanUI(t, "sess-1")
+	ws.cfg.Options = &config.Options{DefaultMode: config.DefaultModePlan}
+
+	require.Nil(t, u.resetPlanModeState(), "already in the default mode")
+	require.Empty(t, ws.setMainCalledWith)
+
+	u.mode = uiInputModeCode
+	cmd := u.resetPlanModeState()
+	require.NotNil(t, cmd)
+	applyModeSwitchMsg(u, cmd)
+	require.Equal(t, uiInputModePlan, u.mode)
+	require.Equal(t, config.AgentPlan, ws.setMainCalledWith)
+}
+
+// probeMainAgent applies a busy probe result reporting agent as the
+// workspace's main agent, which is how another client's switch arrives.
+func probeMainAgent(u *UI, agent string) []tea.Cmd {
+	return u.applyBusyState(busyStateMsg{
+		gen:   u.busyFetchGen,
+		ready: true,
+		model: workspace.AgentModel{Agent: agent},
+	})
+}
+
+// Every client of a server workspace shares its main agent, so a switch to
+// or from plan mode in one client must show in the others, or they would
+// run the plan agent while claiming code mode (and the other way round).
+func TestBusyProbeFollowsMainAgent(t *testing.T) {
+	t.Parallel()
+	u, ws := newPlanUI(t, "sess-1")
+	u.mode = uiInputModeCode
+	u.textarea.SetWidth(40)
+	u.textarea.Focus()
+
+	require.Empty(t, probeMainAgent(u, config.AgentPlan), "following must not switch the agent")
+	require.Equal(t, uiInputModePlan, u.mode)
+	require.Contains(t, u.textarea.View(), "⏸")
+	require.Nil(t, u.activeInline, "following must not open the plan handoff")
+
+	require.Empty(t, probeMainAgent(u, config.AgentCoder), "following must not switch the agent")
+	require.Equal(t, uiInputModeCode, u.mode)
+	require.NotContains(t, u.textarea.View(), "⏸")
+
+	// A server too old to report the agent leaves the mode alone.
+	u.mode = uiInputModePlan
+	probeMainAgent(u, "")
+	require.Equal(t, uiInputModePlan, u.mode)
+	require.Empty(t, ws.setMainCalledWith)
+}
+
+// This client's own switch owns the mode until it lands, and a probe that
+// read the agent before it landed must not switch the mode back.
+func TestBusyProbeDoesNotOverrideLocalModeSwitch(t *testing.T) {
+	t.Parallel()
+	u, ws := newPlanUI(t, "sess-1")
+	u.mode = uiInputModeCode
+	stale := busyStateMsg{
+		gen:   u.busyFetchGen,
+		ready: true,
+		model: workspace.AgentModel{Agent: config.AgentCoder},
+	}
+
+	cmd := u.setInputMode(uiInputModePlan)
+	probeMainAgent(u, config.AgentPlan)
+	require.Equal(t, uiInputModeCode, u.mode, "the switch in flight owns the mode")
+
+	applyModeSwitchMsg(u, cmd)
+	require.Equal(t, uiInputModePlan, u.mode)
+	require.Equal(t, config.AgentPlan, ws.setMainCalledWith)
+
+	u.applyBusyState(stale)
+	require.Equal(t, uiInputModePlan, u.mode, "a probe from before the switch must not undo it")
+}
+
+// Leaving a session ends plan mode this client turned on, but not plan mode
+// it only follows: the agent is shared, so switching it back would end
+// planning in the client that turned it on.
+func TestResetPlanModeState_KeepsFollowedPlanMode(t *testing.T) {
+	t.Parallel()
+	u, ws := newPlanUI(t, "sess-1")
+	u.mode = uiInputModeCode
+	probeMainAgent(u, config.AgentPlan)
+	u.setPlanReadyPending("sess-1")
+
+	require.Nil(t, u.resetPlanModeState())
+	require.Equal(t, uiInputModePlan, u.mode)
+	require.Empty(t, ws.setMainCalledWith)
+	require.Empty(t, u.planReadySessionID, "the session's pending plan is still dropped")
+}
+
 func TestPlanHandoffExplicitPermissionMode(t *testing.T) {
 	t.Parallel()
 	for _, yolo := range []bool{false, true} {
@@ -1010,5 +1135,119 @@ func TestStatusModeBadge(t *testing.T) {
 	} {
 		s.SetMode(tc.mode, tc.perm)
 		require.Contains(t, ansi.Strip(s.modeBadge()), tc.badge, tc.name)
+	}
+}
+
+// A tall inline editor on a short terminal must leave the chat a few rows
+// unless it fits whole, and never push the chat pane past the editor.
+func TestGenerateLayout_InlineEditorLeavesChatRows(t *testing.T) {
+	t.Parallel()
+
+	for _, size := range []struct{ w, h int }{{120, 20}, {60, 12}, {80, 12}, {40, 6}} {
+		u := newTestUI()
+		u.attachments = attachments.New(nil, attachments.Keymap{})
+		u.width, u.height = size.w, size.h
+		form := dialog.NewQuestionForm(u.com.Styles, question.Request{ID: "b", Questions: []question.Question{
+			{ID: "q1", Type: question.TypeFreeText, Text: "First?"},
+			{ID: "q2", Type: question.TypeFreeText, Text: "Second?"},
+			{ID: "q3", Type: question.TypeYesNo, Text: "Third?"},
+			{ID: "q4", Type: question.TypeYesNo, Text: "Fourth?"},
+		}})
+		form.SetFocused(true)
+		u.activeInline = form
+		u.updateLayoutAndSize()
+
+		l := u.layout
+		require.LessOrEqualf(t, l.main.Min.Y, l.main.Max.Y, "%dx%d: chat pane inverted: %v", size.w, size.h, l.main)
+		require.LessOrEqualf(t, l.main.Max.Y, l.editor.Min.Y, "%dx%d: chat overlaps editor", size.w, size.h)
+		require.LessOrEqualf(t, l.editor.Max.Y, l.status.Min.Y+1, "%dx%d: editor runs into help", size.w, size.h)
+		if size.h >= 12 && l.editor.Dy() < form.Height(u.editorContentWidth()) {
+			require.GreaterOrEqualf(t, l.main.Dy(), 2, "%dx%d: chat lost its rows", size.w, size.h)
+		}
+	}
+}
+
+// An inline editor that fits keeps its full height; the chat only gets
+// rows back from an editor that has to scroll anyway.
+func TestGenerateLayout_InlineEditorThatFitsKeepsItsHeight(t *testing.T) {
+	t.Parallel()
+
+	choices := make([]question.Choice, 0, 4)
+	for i := range 4 {
+		id := strconv.Itoa(i)
+		choices = append(choices, question.Choice{ID: "c" + id, Label: "Option " + id, Description: "About option " + id})
+	}
+	for _, size := range []struct{ w, h int }{{120, 40}, {100, 30}, {80, 24}} {
+		u := newTestUI()
+		u.attachments = attachments.New(nil, attachments.Keymap{})
+		u.width, u.height = size.w, size.h
+		u.isCompact = size.w < compactModeWidthBreakpoint || size.h < compactModeHeightBreakpoint
+		form := dialog.NewQuestionForm(u.com.Styles, question.Request{ID: "b", Questions: []question.Question{
+			{ID: "q1", Type: question.TypeSingleChoice, Text: "Which one?", Description: "Pick one.", Choices: choices},
+		}})
+		form.SetFocused(true)
+		u.activeInline = form
+		u.updateLayoutAndSize()
+
+		want := form.Height(u.editorContentWidth())
+		require.Equalf(t, want, u.layout.editor.Dy(), "%dx%d: editor lost rows it fits in", size.w, size.h)
+		require.LessOrEqualf(t, u.layout.main.Min.Y, u.layout.main.Max.Y, "%dx%d: chat pane inverted", size.w, size.h)
+	}
+}
+
+// The inline editor's cursor is hidden rather than placed outside the
+// editor area, such as on the help line.
+func TestInlineEditorCursorStaysInEditor(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.layout.editor = image.Rect(0, 10, 80, 13)
+	u.inlineCursor = tea.NewCursor(4, 2)
+	cur := u.inlineEditorCursor()
+	require.NotNil(t, cur)
+	require.Equal(t, 5, cur.X)
+	require.Equal(t, 12, cur.Y)
+
+	u.inlineCursor = tea.NewCursor(4, 3)
+	require.Nil(t, u.inlineEditorCursor(), "cursor below the editor must be hidden")
+	u.layout.editor = image.Rect(0, 10, 80, 10)
+	u.inlineCursor = tea.NewCursor(0, 0)
+	require.Nil(t, u.inlineEditorCursor(), "an empty editor shows no cursor")
+}
+
+// The compact details panel keeps the last row of its area free at
+// normal heights rather than drawing its bottom border onto the row
+// where the editor starts.
+func TestDrawSessionDetails_StopsAboveEditor(t *testing.T) {
+	t.Parallel()
+
+	for _, size := range []struct{ w, h int }{{100, 30}, {80, 24}} {
+		u := newTestUI()
+		u.com.Workspace = &testWorkspace{cfg: &config.Config{
+			Options:   &config.Options{},
+			Providers: csync.NewMap[string, config.ProviderConfig](),
+		}}
+		u.attachments = attachments.New(nil, attachments.Keymap{})
+		u.session = &session.Session{ID: "s1", Title: "Fix the layout"}
+		for i := range 12 {
+			u.skillStates = append(u.skillStates, &skills.SkillState{Name: "skill-" + strconv.Itoa(i), Path: "/s/" + strconv.Itoa(i) + "/SKILL.md"})
+		}
+		u.width, u.height = size.w, size.h
+		u.isCompact = true
+		u.detailsOpen = true
+		u.updateLayoutAndSize()
+
+		scr := uv.NewScreenBuffer(size.w, size.h)
+		u.drawSessionDetails(scr, u.layout.sessionDetails)
+		bottom := -1
+		for y, line := range strings.Split(ansi.Strip(scr.Render()), "\n") {
+			if strings.Contains(line, "╰") {
+				bottom = y
+			}
+		}
+		require.GreaterOrEqualf(t, bottom, 0, "%dx%d: panel has no bottom border", size.w, size.h)
+		// The details area reaches the editor's first row; the panel keeps
+		// that row free.
+		require.Lessf(t, bottom, u.layout.sessionDetails.Max.Y-1, "%dx%d: panel border runs to the editor row", size.w, size.h)
 	}
 }

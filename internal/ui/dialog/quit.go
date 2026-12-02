@@ -160,51 +160,75 @@ func (q *Quit) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	buttons := strings.Join(buttonViews, " ")
 	buttonsWidth := lipgloss.Width(buttons)
 
-	// Quitting cuts off any subagent mid-turn.
-	var warning string
+	// Quitting cuts off any subagent mid-turn, so say how many are running.
+	var warningText string
 	if q.runningSubAgents > 0 {
 		noun := "subagents are"
 		if q.runningSubAgents == 1 {
 			noun = "subagent is"
 		}
-		warning = warningStyle.Render(fmt.Sprintf(
-			"%d %s still running and will be cut off.",
-			q.runningSubAgents, noun,
-		))
+		warningText = fmt.Sprintf("%d %s still running and will be cut off.", q.runningSubAgents, noun)
 	}
 
-	// buttonLine is the index of the content line reserved for the buttons,
-	// which are drawn as layers on top of the frame. The warning, when
-	// present, pushes that row down by its own height plus a blank line.
-	buttonLine := 2
-	if warning != "" {
-		buttonLine += lipgloss.Height(warning) + 1
-	}
-
-	// renderContent builds the dialog body around the given button row. A
-	// blank row of the same width reserves space for the buttons, which are
-	// painted as layers so their bounds double as mouse hit regions.
-	renderContent := func(buttonRow string) string {
-		lines := []string{quitQuestion}
-		if warning != "" {
-			lines = append(lines, "", warning)
+	// render builds the dialog body with its text wrapped to textWidth
+	// around the given button row, and returns the index of the content
+	// line holding the buttons. Wrapping keeps the lines off the border on
+	// a small terminal instead of pushing the dialog and its buttons
+	// off-screen, and each wrapped line is centered like the rest of the
+	// dialog rather than hanging off the left. The button row is blank
+	// while measuring: the buttons are painted as layers on top of it so
+	// their bounds double as mouse hit regions. shed drops parts for a
+	// short terminal: 1 drops the hints, 2 also the blank rows.
+	render := func(textWidth int, buttonRow string, shed int) (string, int) {
+		wrap := func(s string) string {
+			wrapped := balancedWrap(s, textWidth)
+			return lipgloss.NewStyle().Width(lipgloss.Width(wrapped)).Align(lipgloss.Center).Render(wrapped)
 		}
-		lines = append(lines,
-			"",
-			buttonRow,
-			"",
-			hintStyle.Render(quitHintLineOne),
-			hintStyle.Render(quitHintLineTwo),
-		)
-		return baseStyle.Render(lipgloss.JoinVertical(lipgloss.Center, lines...))
+		var blank []string
+		if shed < 2 {
+			blank = []string{""}
+		}
+		lines := []string{wrap(quitQuestion)}
+		if warningText != "" {
+			lines = append(append(lines, blank...), warningStyle.Render(wrap(warningText)))
+		}
+		lines = append(lines, blank...)
+		buttonLine := blockHeight(strings.Join(lines, "\n"))
+		lines = append(lines, buttonRow)
+		if shed < 1 {
+			lines = append(lines,
+				"",
+				hintStyle.Render(wrap(quitHintLineOne)),
+				hintStyle.Render(wrap(quitHintLineTwo)),
+			)
+		}
+		return baseStyle.Render(lipgloss.JoinVertical(lipgloss.Center, lines...)), buttonLine
 	}
 
-	content := renderContent(strings.Repeat(" ", buttonsWidth))
-
+	// Wrap inside the frame's padding first. That costs lines; when it
+	// makes the dialog taller than the screen, wrap to the border instead.
 	frameStyle := q.com.Styles.Dialog.Quit.Frame
-	maxWidth := area.Dx() - frameStyle.GetHorizontalBorderSize()
-	if maxWidth < lipgloss.Width(content) {
-		frameStyle = frameStyle.Padding(1, 0)
+	blankRow := strings.Repeat(" ", buttonsWidth)
+	textWidth := max(buttonsWidth, area.Dx()-frameStyle.GetHorizontalFrameSize()-baseStyle.GetHorizontalFrameSize())
+	content, buttonLine := render(textWidth, blankRow, 0)
+	if lipgloss.Height(content)+frameStyle.GetVerticalFrameSize() > area.Dy() {
+		textWidth = max(buttonsWidth, area.Dx()-frameStyle.GetHorizontalBorderSize()-baseStyle.GetHorizontalFrameSize())
+		content, buttonLine = render(textWidth, blankRow, 0)
+	}
+	// Still too tall without the padding: drop the hints, then the blank
+	// rows, before the border is clipped.
+	shed := 0
+	for shed < 2 && lipgloss.Height(content)+frameStyle.GetVerticalBorderSize() > area.Dy() {
+		shed++
+		content, buttonLine = render(textWidth, blankRow, shed)
+	}
+
+	// Drop whichever padding the measured content leaves no room for.
+	if area.Dx()-frameStyle.GetHorizontalBorderSize() < lipgloss.Width(content)+frameStyle.GetHorizontalPadding() {
+		frameStyle = frameStyle.PaddingLeft(0).PaddingRight(0)
+	}
+	if area.Dy()-frameStyle.GetVerticalBorderSize() < lipgloss.Height(content)+frameStyle.GetVerticalPadding() {
+		frameStyle = frameStyle.PaddingTop(0).PaddingBottom(0)
 	}
 	view := frameStyle.Render(content)
 
@@ -235,7 +259,8 @@ func (q *Quit) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	} else {
 		// The buttons don't fit on screen as layers, so render them inline
 		// as part of the content instead: the user always sees them.
-		DrawCenter(scr, area, frameStyle.Render(renderContent(buttons)))
+		inline, _ := render(textWidth, buttons, shed)
+		DrawCenter(scr, area, frameStyle.Render(inline))
 	}
 	return nil
 }

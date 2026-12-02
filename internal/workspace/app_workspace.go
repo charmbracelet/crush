@@ -138,6 +138,7 @@ func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, comm
 		Command:   command,
 		Cwd:       w.store.WorkingDir(),
 		TermWidth: termWidth,
+		Coreutils: w.store.Config().Options.GetCoreutils(),
 	}
 
 	var result shell.CaptureResult
@@ -198,6 +199,7 @@ func (w *AppWorkspace) AgentModel() AgentModel {
 	}
 	m := w.app.Agent().Model()
 	return AgentModel{
+		Agent:      w.app.Agent().MainAgent(),
 		CatwalkCfg: m.CatwalkCfg,
 		ModelCfg:   m.ModelCfg,
 	}
@@ -219,6 +221,10 @@ func (w *AppWorkspace) AgentQueuedPrompts(sessionID string) int {
 		return 0
 	}
 	return w.app.Agent().QueuedPrompts(sessionID)
+}
+
+func (w *AppWorkspace) AgentRunningBackgroundJobs(sessionID string) int {
+	return w.app.RunningBackgroundJobs(context.Background(), sessionID)
 }
 
 func (w *AppWorkspace) AgentQueuedPromptsList(sessionID string) []string {
@@ -250,6 +256,23 @@ func (w *AppWorkspace) AgentSummarize(ctx context.Context, sessionID string) err
 
 func (w *AppWorkspace) UpdateAgentModel(ctx context.Context) error {
 	return w.app.UpdateAgentModel(ctx)
+}
+
+func (w *AppWorkspace) SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error {
+	coord := w.app.Agent()
+	if coord == nil {
+		return errors.New("agent coordinator not initialized")
+	}
+	return coord.SetSessionModel(ctx, sessionID, model)
+}
+
+func (w *AppWorkspace) AgentSessionStatus(sessionID string) (busy bool, model AgentModel) {
+	coord := w.app.Agent()
+	if coord == nil {
+		return false, AgentModel{}
+	}
+	m, _ := coord.SessionModel(context.Background(), sessionID)
+	return coord.IsSessionBusy(sessionID), AgentModel{CatwalkCfg: m.CatwalkCfg, ModelCfg: m.ModelCfg}
 }
 
 func (w *AppWorkspace) InitCoderAgent(ctx context.Context) error {
@@ -382,6 +405,10 @@ func (w *AppWorkspace) LSPGetDiagnosticCounts(name string) lsp.DiagnosticCounts 
 
 func (w *AppWorkspace) Config() *config.Config {
 	return w.store.Config()
+}
+
+func (w *AppWorkspace) ShouldOnboard() bool {
+	return w.store.ShouldOnboard()
 }
 
 func (w *AppWorkspace) WorkingDir() string {

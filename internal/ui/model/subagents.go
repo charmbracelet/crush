@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/anim"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // subAgentSpinnerFrames animates the running marker. The sidebar is rebuilt
@@ -16,12 +17,17 @@ import (
 // frame from the clock is enough to make it move without its own ticker.
 var subAgentSpinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
-// subAgentSpinner returns the frame for the given moment. The glyph period
-// is a whole number of animation frames so every glyph holds equally long.
+// subAgentSpinner returns the frame for the given moment.
 func subAgentSpinner(now time.Time) string {
+	return subAgentSpinnerFrames[spinnerFrameIndex(now)]
+}
+
+// spinnerFrameIndex returns the index into subAgentSpinnerFrames for the
+// given moment. The glyph period is a whole number of animation frames so
+// every glyph holds equally long.
+func spinnerFrameIndex(now time.Time) int {
 	frameEvery := 2 * anim.FrameInterval()
-	i := (now.UnixNano() / int64(frameEvery)) % int64(len(subAgentSpinnerFrames))
-	return subAgentSpinnerFrames[i]
+	return int((now.UnixNano() / int64(frameEvery)) % int64(len(subAgentSpinnerFrames)))
 }
 
 // subAgentIdleRetention is how long a finished subagent stays in the
@@ -112,7 +118,7 @@ func (m *UI) subAgentsInfo(statuses []chat.DispatchStatus, width, maxItems int, 
 	}
 
 	t := m.com.Styles
-	title := t.Resource.Heading.Render("Subagents")
+	title := t.Resource.Heading.Render(ansi.Truncate("Subagents", width, "…"))
 	if isSection {
 		title = common.Section(t, title, width)
 	}
@@ -121,7 +127,7 @@ func (m *UI) subAgentsInfo(statuses []chat.DispatchStatus, width, maxItems int, 
 	for _, status := range statuses {
 		rows = append(rows, m.subAgentRow(status, width))
 	}
-	rows = truncateRows(rows, maxItems, t.Resource.AdditionalText)
+	rows = truncateRows(rows, maxItems, width, t.Resource.AdditionalText)
 
 	return lipgloss.NewStyle().Width(width).Render(fmt.Sprintf(
 		"%s\n\n%s", title, lipgloss.JoinVertical(lipgloss.Left, rows...),

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/shell"
 )
 
@@ -42,8 +43,24 @@ type Runner struct {
 	cwd        string
 	projectDir string
 
+	// coreutils returns the mode hook commands run with, so a workspace's
+	// configuration (and its reloads) apply without extra wiring. nil
+	// falls back to the shell default.
+	coreutils func() shell.CoreutilsMode
+
 	matchersMu sync.Mutex
 	matchers   map[string]*regexp.Regexp // nil value: pattern did not compile
+}
+
+// RunnerOption configures a Runner created by [NewRunner].
+type RunnerOption func(*Runner)
+
+// WithCoreutils returns a RunnerOption that resolves the coreutils mode
+// through src on every hook run.
+func WithCoreutils(src func() shell.CoreutilsMode) RunnerOption {
+	return func(r *Runner) {
+		r.coreutils = src
+	}
 }
 
 // NewRunner creates a Runner that reads hook configs from source.
@@ -51,13 +68,17 @@ type Runner struct {
 // compile is skipped with a warning rather than treated as
 // match-everything. ValidateHooks is expected to have caught syntax
 // errors earlier, so this is defense in depth.
-func NewRunner(source Source, cwd, projectDir string) *Runner {
-	return &Runner{
+func NewRunner(source Source, cwd, projectDir string, opts ...RunnerOption) *Runner {
+	r := &Runner{
 		source:     source,
 		cwd:        cwd,
 		projectDir: projectDir,
 		matchers:   make(map[string]*regexp.Regexp),
 	}
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r
 }
 
 // Run executes every configured hook for the event in parallel and
@@ -125,7 +146,7 @@ func (r *Runner) matchingHooks(ev Event) []HookConfig {
 		}
 		if h.Matcher != "" && ev.Tool != nil {
 			re := r.matcher(h)
-			if re == nil || !re.MatchString(ev.Tool.Name) {
+			if re == nil || !matchesTool(re, ev.Tool.Name) {
 				continue
 			}
 		}
@@ -133,6 +154,15 @@ func (r *Runner) matchingHooks(ev Event) []HookConfig {
 		matched = append(matched, h)
 	}
 	return matched
+}
+
+// matchesTool matches the tool name or, for MCP tools, its pre-rename name.
+func matchesTool(re *regexp.Regexp, name string) bool {
+	if re.MatchString(name) {
+		return true
+	}
+	legacy, ok := mcpname.LegacyOf(name)
+	return ok && re.MatchString(legacy)
 }
 
 // matcher returns the compiled regex for the hook's matcher, or nil when
@@ -178,16 +208,22 @@ func (r *Runner) runOne(parentCtx context.Context, hook HookConfig, envVars []st
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 
+	coreutils := shell.CoreutilsTurtle
+	if r.coreutils != nil {
+		coreutils = r.coreutils()
+	}
+
 	var stdout, stderr bytes.Buffer
 	done := make(chan error, 1)
 	go func() {
 		done <- runShell(ctx, shell.RunOptions{
-			Command: hook.Command,
-			Cwd:     r.cwd,
-			Env:     envVars,
-			Stdin:   bytes.NewReader(payload),
-			Stdout:  &stdout,
-			Stderr:  &stderr,
+			Command:   hook.Command,
+			Cwd:       r.cwd,
+			Env:       envVars,
+			Stdin:     bytes.NewReader(payload),
+			Stdout:    &stdout,
+			Stderr:    &stderr,
+			Coreutils: coreutils,
 		})
 	}()
 

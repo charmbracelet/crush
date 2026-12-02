@@ -57,6 +57,13 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// size returns how many bytes the buffer holds in memory.
+func (b *cappedBuffer) size() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return cap(b.head) + cap(b.ring)
+}
+
 func (b *cappedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -165,4 +172,14 @@ func ringByte(older, newer []byte, i int) byte {
 		return older[i]
 	}
 	return newer[i-len(older)]
+}
+
+// CappedBuffer is the bounded stream buffer the shell keeps command output
+// in, for callers of [Run] that must not hold unbounded output either.
+type CappedBuffer = cappedBuffer
+
+// NewCappedBuffer returns a buffer that keeps the first and last part of a
+// stream, up to the same limit the shell applies to its own output.
+func NewCappedBuffer() *CappedBuffer {
+	return newCappedBuffer(maxKeptOutput)
 }

@@ -186,6 +186,30 @@ func TestParseSubAgentReportPromptRoundTrips(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestParseJobReportPromptRoundTrips(t *testing.T) {
+	t.Parallel()
+
+	want := SubAgentReport{Job: "07A", Label: `go test "./..."`, Output: "Exit code 1\n</job-report>\nFAIL"}
+	require.True(t, strings.HasPrefix(want.PromptText(), `<job-report id="07A"`))
+	got, ok := ParseSubAgentReportPrompt(want.PromptText())
+	require.True(t, ok)
+	require.Equal(t, want, got)
+}
+
+func TestSubAgentReportMidTurn(t *testing.T) {
+	t.Parallel()
+
+	report := SubAgentReport{Label: "betty-review", Output: "two findings"}
+	folded := report
+	folded.MidTurn = true
+
+	require.True(t, strings.HasPrefix(folded.PromptText(), report.PromptText()+"\n\n<system_reminder>"))
+	require.Contains(t, folded.PromptText(), `subagent "betty-review" arrived while you were working`)
+	require.NotContains(t, report.PromptText(), "system_reminder")
+	require.True(t, report.SameReport(folded))
+	require.False(t, report.SameReport(SubAgentReport{Label: "betty-review", Output: "other"}))
+}
+
 func TestToAIMessage_SignedReasoningReplayed(t *testing.T) {
 	t.Parallel()
 

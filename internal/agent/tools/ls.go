@@ -72,6 +72,7 @@ func lsDescription() string {
 }
 
 func NewLsTool(permissions permission.Service, workingDir string, lsConfig config.ToolLs) fantasy.AgentTool {
+	root := fsext.NewRoot(workingDir)
 	return fantasy.NewAgentTool(
 		LSToolName,
 		lsDescription(),
@@ -83,37 +84,22 @@ func NewLsTool(permissions permission.Service, workingDir string, lsConfig confi
 
 			searchPath = filepathext.SmartJoin(workingDir, searchPath)
 
-			// Check if directory is outside working directory and request permission if needed
-			absWorkingDir, err := filepath.Abs(workingDir)
-			if err != nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("error resolving working directory: %v", err)), nil
-			}
-
-			absSearchPath, err := filepath.Abs(searchPath)
-			if err != nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("error resolving search path: %v", err)), nil
-			}
-
-			relPath, err := filepath.Rel(absWorkingDir, absSearchPath)
-			if err != nil || strings.HasPrefix(relPath, "..") {
-				// Directory is outside working directory, request permission
-				sessionID := GetSessionFromContext(ctx)
-				if sessionID == "" {
-					return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for accessing directories outside working directory")
-				}
-
-				granted, err := permissions.Request(
-					ctx,
-					permission.CreatePermissionRequest{
-						SessionID:   sessionID,
-						Path:        absSearchPath,
-						ToolCallID:  call.ID,
-						ToolName:    LSToolName,
-						Action:      "list",
-						Description: fmt.Sprintf("List directory outside working directory: %s", absSearchPath),
-						Params:      LSPermissionsParams(params),
+			// Symlinks are resolved, so a link inside the working directory that points outside still asks.
+			realPath, inside := root.Resolve(searchPath)
+			if !inside {
+				granted, err := askOutside(ctx, permissions, permission.CreatePermissionRequest{
+					Path:        realPath,
+					ToolCallID:  call.ID,
+					ToolName:    LSToolName,
+					Action:      "list",
+					Description: "List directory outside working directory: " + realPath,
+					// The dialog shows Path, so name the directory actually listed, not a link to it.
+					Params: LSPermissionsParams{
+						Path:   realPath,
+						Ignore: params.Ignore,
+						Depth:  params.Depth,
 					},
-				)
+				})
 				if err != nil {
 					return fantasy.ToolResponse{}, err
 				}
@@ -122,7 +108,7 @@ func NewLsTool(permissions permission.Service, workingDir string, lsConfig confi
 				}
 			}
 
-			output, metadata, err := ListDirectoryTree(searchPath, params, lsConfig)
+			output, metadata, err := ListDirectoryTree(realPath, searchPath, params, lsConfig)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(err.Error()), nil
 			}
@@ -135,15 +121,16 @@ func NewLsTool(permissions permission.Service, workingDir string, lsConfig confi
 	)
 }
 
-func ListDirectoryTree(searchPath string, params LSParams, lsConfig config.ToolLs) (string, LSResponseMetadata, error) {
-	if _, err := os.Stat(searchPath); os.IsNotExist(err) {
-		return "", LSResponseMetadata{}, fmt.Errorf("path does not exist: %s", searchPath)
+// ListDirectoryTree lists realPath and labels the tree with shownPath, the path that was asked for.
+func ListDirectoryTree(realPath, shownPath string, params LSParams, lsConfig config.ToolLs) (string, LSResponseMetadata, error) {
+	if _, err := os.Stat(realPath); os.IsNotExist(err) {
+		return "", LSResponseMetadata{}, fmt.Errorf("path does not exist: %s", shownPath)
 	}
 
 	depth, limit := lsConfig.Limits()
 	maxFiles := cmp.Or(limit, maxLSFiles)
 	files, truncated, err := fsext.ListDirectory(
-		searchPath,
+		realPath,
 		params.Ignore,
 		cmp.Or(params.Depth, depth),
 		maxFiles,
@@ -156,7 +143,7 @@ func ListDirectoryTree(searchPath string, params LSParams, lsConfig config.ToolL
 		NumberOfFiles: len(files),
 		Truncated:     truncated,
 	}
-	tree := createFileTree(files, searchPath)
+	tree := createFileTree(files, realPath)
 
 	var output string
 	if truncated {
@@ -165,7 +152,7 @@ func ListDirectoryTree(searchPath string, params LSParams, lsConfig config.ToolL
 	if depth > 0 {
 		output = fmt.Sprintf("The directory tree is shown up to a depth of %d. Use a higher depth and a specific path to see more levels.\n", cmp.Or(params.Depth, depth))
 	}
-	return output + "\n" + printTree(tree, searchPath), metadata, nil
+	return output + "\n" + printTree(tree, shownPath), metadata, nil
 }
 
 func createFileTree(sortedPaths []string, rootPath string) []*TreeNode {

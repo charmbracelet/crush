@@ -30,13 +30,13 @@ func TestInitAgent_JoiningClientsShareCoordinator(t *testing.T) {
 			ws, _, err := b.CreateWorkspace(protoWS(cwd, filepath.Join(cwd, ".crush"), uuid.NewString()))
 			require.NoError(t, err)
 
-			first := ws.Coordinator()
+			// A new workspace has no coordinator, so the first client
+			// decides whether it is interactive.
+			require.Nil(t, ws.Coordinator())
 			if existing {
-				require.NotNil(t, first)
-			} else {
-				// A workspace created before its provider was set up.
-				ws.AgentCoordinator = nil
+				require.NoError(t, b.InitAgent(t.Context(), ws.ID, true))
 			}
+			first := ws.Coordinator()
 
 			stop := make(chan struct{})
 			var readers sync.WaitGroup

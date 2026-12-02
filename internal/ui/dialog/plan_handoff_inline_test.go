@@ -464,3 +464,27 @@ func TestPlanHandoffChoiceWrapAndBottomGap(t *testing.T) {
 		require.Empty(t, strings.TrimSpace(lines[len(lines)-1]))
 	}
 }
+
+// A short handoff keeps its buttons and its feedback cursor inside the
+// area, scrolling the feedback instead of drawing past the bottom.
+func TestPlanHandoffShortHeightFits(t *testing.T) {
+	t.Parallel()
+	for _, w := range []int{80, 40} {
+		for h := 1; h <= 8; h++ {
+			p := newTestPlanHandoff()
+			p.SetFocused(true)
+			p.SetWidth(w)
+			scr := uv.NewScreenBuffer(w, h)
+			p.Draw(scr, image.Rect(0, 0, w, h))
+			require.Containsf(t, scr.String(), "Start coding", "%dx%d: buttons clipped:\n%s", w, h, scr.String())
+
+			p.HandleKey(tea.KeyPressMsg{Code: 'n', Text: "n"})
+			p.HandlePaste(tea.PasteMsg{Content: "one\ntwo\nthree\nfour"})
+			scr = uv.NewScreenBuffer(w, h)
+			cur := p.Draw(scr, image.Rect(0, 0, w, h))
+			require.NotNilf(t, cur, "%dx%d: cursor lost", w, h)
+			require.Lessf(t, cur.Y, h, "%dx%d: cursor below area", w, h)
+			require.Containsf(t, strings.Split(ansi.Strip(scr.String()), "\n")[cur.Y], "four", "%dx%d: cursor not on its line:\n%s", w, h, scr.String())
+		}
+	}
+}

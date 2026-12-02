@@ -6,6 +6,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 )
 
 type Querier interface {
@@ -28,6 +29,7 @@ type Querier interface {
 	GetHourDayHeatmap(ctx context.Context) ([]GetHourDayHeatmapRow, error)
 	GetLastAssistantMessageBySession(ctx context.Context, sessionID string) (Message, error)
 	GetLastSession(ctx context.Context) (Session, error)
+	GetLatestFileVersionByPath(ctx context.Context, path string) (int64, error)
 	GetMessage(ctx context.Context, id string) (Message, error)
 	GetRecentActivity(ctx context.Context) ([]GetRecentActivityRow, error)
 	GetSessionByID(ctx context.Context, id string) (Session, error)
@@ -47,7 +49,9 @@ type Querier interface {
 	// message too, but the user never typed it, so it has no place in the
 	// prompt history.
 	ListAllUserMessages(ctx context.Context) ([]Message, error)
-	ListFilesByPath(ctx context.Context, path string) ([]File, error)
+	// Returns the IDs of every session below the given one (sub-agent and
+	// title sessions, and their own children), excluding the session itself.
+	ListDescendantSessionIDs(ctx context.Context, parentSessionID sql.NullString) ([]string, error)
 	ListFilesBySession(ctx context.Context, sessionID string) ([]File, error)
 	ListLatestSessionFiles(ctx context.Context, sessionID string) ([]File, error)
 	ListMCPDisabledServers(ctx context.Context) ([]string, error)

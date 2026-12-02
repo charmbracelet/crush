@@ -10,6 +10,7 @@ import (
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -51,12 +52,6 @@ func (b *Backend) SubscribeEventsWithOverflow(ctx context.Context, workspaceID s
 	return events, overflow, nil
 }
 
-// maxSessionAncestryDepth bounds how far [Backend.RootSessionID] walks
-// the parent chain when resolving a session to its top-level session.
-// Subagents cannot spawn subagents today, so one hop suffices in
-// practice; the extra slack guards against cycles and future nesting.
-const maxSessionAncestryDepth = 4
-
 // RootSessionID resolves sessionID to its top-level session by walking
 // the parent chain. Subagent sessions (created by the agent tool or
 // agentic fetch) carry derived IDs; their interactive prompts are
@@ -80,25 +75,10 @@ func (b *Backend) RootSessionID(ctx context.Context, workspaceID, sessionID stri
 // [Backend.RootSessionID]. Workspaces without an app (synthetic test
 // workspaces) treat every session as top-level.
 func rootSessionID(ctx context.Context, ws *Workspace, sessionID string) (string, error) {
-	if sessionID == "" || ws.App == nil || ws.Sessions == nil {
+	if sessionID == "" || ws.App == nil {
 		return sessionID, nil
 	}
-	if root, ok := ws.rootCache.Load(sessionID); ok {
-		return root.(string), nil
-	}
-	id := sessionID
-	for range maxSessionAncestryDepth {
-		sess, err := ws.Sessions.Get(ctx, id)
-		if err != nil {
-			return sessionID, err
-		}
-		if sess.ParentSessionID == "" || sess.ParentSessionID == id {
-			break
-		}
-		id = sess.ParentSessionID
-	}
-	ws.rootCache.Store(sessionID, id)
-	return id, nil
+	return ws.roots.Resolve(ctx, ws.Sessions, sessionID)
 }
 
 // scopePermissionPrompts makes the workspace's permission requests wait
@@ -203,6 +183,30 @@ func (b *Backend) GetLSPDiagnostics(workspaceID, lspName string) (any, error) {
 	}
 
 	return nil, ErrLSPClientNotFound
+}
+
+// GetLSPDiagnosticCounts returns the number of diagnostics a specific LSP
+// client in the workspace reports, by severity. It answers from the
+// client's cached counts, so callers that only show totals need not copy
+// and transfer every diagnostic. Names are resolved like
+// GetLSPDiagnostics.
+func (b *Backend) GetLSPDiagnosticCounts(workspaceID, lspName string) (lsp.DiagnosticCounts, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return lsp.DiagnosticCounts{}, err
+	}
+
+	for name, client := range ws.LSPManager.Clients().Seq2() {
+		if name == lspName {
+			return client.GetDiagnosticCounts(), nil
+		}
+	}
+
+	if _, ok := app.GetLSPState(lspName); ok {
+		return lsp.DiagnosticCounts{}, nil
+	}
+
+	return lsp.DiagnosticCounts{}, ErrLSPClientNotFound
 }
 
 // GetWorkspaceConfig returns the workspace-level configuration.

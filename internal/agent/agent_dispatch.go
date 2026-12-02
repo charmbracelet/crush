@@ -378,7 +378,7 @@ func dispatchKey(parentSessionID, label string) string {
 // agentDispatchTool launches a subagent that runs detached from this tool
 // call. The tool returns as soon as the subagent starts; the result is
 // delivered later as a message into the parent session.
-func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID string, parentModel func() Model) (fantasy.AgentTool, error) {
+func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID string) (fantasy.AgentTool, error) {
 	readOnly := readOnlyParent(parentAgentID)
 	agents, err := c.taskAgents(ctx, readOnly)
 	if err != nil {
@@ -387,7 +387,7 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 
 	return fantasy.NewParallelAgentTool(
 		AgentDispatchToolName,
-		strings.TrimSpace(agentDispatchToolDescription)+dispatchModelCatalog(c.cfg.Config(), parentModel()),
+		strings.TrimSpace(agentDispatchToolDescription)+dispatchModelCatalog(c.cfg.Config()),
 		func(ctx context.Context, params AgentDispatchParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.Prompt == "" {
 				return fantasy.NewTextErrorResponse("prompt is required"), nil
@@ -405,22 +405,21 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 				return fantasy.ToolResponse{}, errors.New("agent message id missing from context")
 			}
 
-			// A model override swaps the shared subagent for a dedicated
-			// one running on the requested model. It is resolved before the
-			// label is taken, so a refused override leaves the label free
-			// and the call can be retried immediately.
+			parentSessionID := tools.GetSessionFromContext(ctx)
+			if parentSessionID == "" {
+				return fantasy.ToolResponse{}, errors.New("session id missing from context")
+			}
+
+			// A subagent off the shared one's model gets a dedicated agent.
+			// It is resolved before the label is taken, so a refused
+			// override leaves the label free for an immediate retry.
 			access := accessOrRead(params.Access)
-			overrideAgent, sel, hasOverride, refusal := c.overrideDispatchAgent(ctx, access, params, parentModel())
+			overrideAgent, sel, hasOverride, refusal := c.overrideDispatchAgent(ctx, access, params, parentSessionID)
 			if refusal != "" {
 				return fantasy.NewTextErrorResponse(refusal), nil
 			}
 			if overrideAgent != nil {
 				agent = overrideAgent
-			}
-
-			parentSessionID := tools.GetSessionFromContext(ctx)
-			if parentSessionID == "" {
-				return fantasy.ToolResponse{}, errors.New("session id missing from context")
 			}
 
 			// The sub-session ID derives from the bare tool call ID so the
@@ -504,7 +503,7 @@ func (c *coordinator) runDispatched(ctx context.Context, entry *dispatchedAgent,
 			// A stopped subagent has nothing to report and its parent
 			// already knows it was stopped, so record the outcome
 			// without starting a turn over it.
-			c.recordDispatchReport(entry.ParentSessionID, message.SubAgentReport{
+			c.recordReport(entry.ParentSessionID, message.SubAgentReport{
 				Label:  entry.Label,
 				Output: "Stopped: " + stopReason + ".",
 				Failed: true,
@@ -624,16 +623,24 @@ func (c *coordinator) reportDispatchResult(entry *dispatchedAgent, resp fantasy.
 		Failed: failed,
 		Model:  modelDisplayName(entry.runner().Model()),
 	}
+	c.deliverReport(entry.ParentSessionID, report)
+}
+
+// deliverReport folds report into sessionID's turn in progress or starts
+// one. If waking the session fails, the report is recorded anyway so it is
+// never lost.
+func (c *coordinator) deliverReport(sessionID string, report message.SubAgentReport) {
 	ctx := context.Background()
-	if _, err := c.runReport(ctx, entry.ParentSessionID, report); err != nil {
+	if _, err := c.runReport(ctx, sessionID, report); err != nil {
 		slog.Error(
-			"Failed to wake the parent with a subagent report",
-			"label", entry.Label,
-			"parent_session", entry.ParentSessionID,
+			"Failed to wake the session with a report",
+			"label", report.Label,
+			"job", report.Job,
+			"session", sessionID,
 			"error", err,
 		)
-		if !c.reportRecorded(ctx, entry.ParentSessionID, report) {
-			c.recordDispatchReport(entry.ParentSessionID, report)
+		if !c.reportRecorded(ctx, sessionID, report) {
+			c.recordReport(sessionID, report)
 		}
 	}
 }
@@ -646,24 +653,24 @@ func (c *coordinator) reportRecorded(ctx context.Context, parentSessionID string
 		return false
 	}
 	for _, msg := range slices.Backward(msgs) {
-		if slices.Contains(msg.SubAgentReports(), report) {
+		if slices.ContainsFunc(msg.SubAgentReports(), report.SameReport) {
 			return true
 		}
 	}
 	return false
 }
 
-// recordDispatchReport stores a report in the parent session without starting
+// recordReport stores a report in the parent session without starting
 // a turn. The model reads it with the rest of the history on its next turn,
 // and the UI settles the subagent's item when it lands.
-func (c *coordinator) recordDispatchReport(parentSessionID string, report message.SubAgentReport) (message.Message, bool) {
+func (c *coordinator) recordReport(parentSessionID string, report message.SubAgentReport) (message.Message, bool) {
 	msg, err := c.messages.Create(context.Background(), parentSessionID, message.CreateMessageParams{
 		Role:  message.User,
 		Parts: []message.ContentPart{report},
 	})
 	if err != nil {
 		slog.Error(
-			"Failed to record subagent report",
+			"Failed to record report",
 			"label", report.Label,
 			"parent_session", parentSessionID,
 			"error", err,
@@ -676,7 +683,7 @@ func (c *coordinator) recordDispatchReport(parentSessionID string, report messag
 // agentSendTool delivers a message to a running detached subagent. The
 // message is queued on the subagent's session, where sessionAgent folds it
 // into the subagent's turn at its next step.
-func (c *coordinator) agentSendTool(parentModel func() Model) fantasy.AgentTool {
+func (c *coordinator) agentSendTool() fantasy.AgentTool {
 	return fantasy.NewParallelAgentTool(
 		AgentSendToolName,
 		agentSendToolDescription,
@@ -711,7 +718,7 @@ func (c *coordinator) agentSendTool(parentModel func() Model) fantasy.AgentTool 
 			}
 
 			if params.switchesModel() {
-				return c.sendOnNewModel(ctx, entry, params, parentModel()), nil
+				return c.sendOnNewModel(ctx, entry, params, parentSessionID), nil
 			}
 
 			// Each pass either folds the message into a running turn or
@@ -892,25 +899,21 @@ func (c *coordinator) rehydrateDispatch(ctx context.Context, parentSessionID, la
 
 	// An override resumes as it was asked for, re-resolved against the live
 	// config; if it no longer serves, the subagent is not quietly moved to
-	// the session default.
-	if record.Model != "" || record.Reasoning != "" {
-		params := AgentDispatchParams{Model: record.Model, Provider: record.Provider, Reasoning: record.Reasoning}
-		parent := Model{}
-		if params.Model != "" && params.Provider == "" {
-			// The result never landed: use the provider it ran on, else the session's.
-			provider, err := c.dispatchRunProvider(ctx, c.sessions.CreateAgentToolSessionID(record.MessageID, record.CallID))
-			if err != nil {
-				return nil, fmt.Errorf("subagent %q cannot be resumed: reading its transcript failed: %w", label, err)
-			}
-			params.Provider = provider
-			if provider == "" {
-				parent = c.mainModel()
-			}
+	// the session default. One without an override follows its session.
+	params := AgentDispatchParams{Model: record.Model, Provider: record.Provider, Reasoning: record.Reasoning}
+	if params.Model != "" && params.Provider == "" {
+		// The result never landed: use the provider it ran on, else the session's.
+		provider, err := c.dispatchRunProvider(ctx, c.sessions.CreateAgentToolSessionID(record.MessageID, record.CallID))
+		if err != nil {
+			return nil, fmt.Errorf("subagent %q cannot be resumed: reading its transcript failed: %w", label, err)
 		}
-		overrideAgent, _, _, refusal := c.overrideDispatchAgent(ctx, record.Access, params, parent)
-		if refusal != "" {
-			return nil, fmt.Errorf("subagent %q cannot be resumed on its model override: %s", label, refusal)
-		}
+		params.Provider = provider
+	}
+	overrideAgent, _, _, refusal := c.overrideDispatchAgent(ctx, record.Access, params, parentSessionID)
+	if refusal != "" {
+		return nil, fmt.Errorf("subagent %q cannot be resumed on its model override: %s", label, refusal)
+	}
+	if overrideAgent != nil {
 		agent = overrideAgent
 	}
 

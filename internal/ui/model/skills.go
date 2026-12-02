@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/ui/util"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type skillStatusItem struct {
@@ -44,7 +45,7 @@ func cachedBuiltinSkills() []*skills.Skill {
 func (m *UI) skillsInfo(width, maxItems int, isSection bool) string {
 	t := m.com.Styles
 
-	title := t.Resource.Heading.Render("Skills")
+	title := t.Resource.Heading.Render(ansi.Truncate("Skills", width, "…"))
 	if isSection {
 		title = common.Section(t, title, width)
 	}
@@ -59,7 +60,23 @@ func (m *UI) skillsInfo(width, maxItems int, isSection bool) string {
 	return lipgloss.NewStyle().Width(width).Render(fmt.Sprintf("%s\n\n%s", title, list))
 }
 
+// skillStatusItems returns the sidebar's skill list, rebuilt only after
+// invalidateSkillItems or a config change. Callers must not modify it.
 func (m *UI) skillStatusItems() []skillStatusItem {
+	var cfg *config.Config
+	if m.com.Workspace != nil {
+		cfg = m.com.Config()
+	}
+	if m.skillItems == nil || m.skillItemsCfg != cfg {
+		m.skillItems, m.skillItemsCfg = m.buildSkillStatusItems(), cfg
+	}
+	return m.skillItems
+}
+
+// invalidateSkillItems marks the skill list stale after its inputs change.
+func (m *UI) invalidateSkillItems() { m.skillItems = nil }
+
+func (m *UI) buildSkillStatusItems() []skillStatusItem {
 	t := m.com.Styles
 	var items []skillStatusItem
 	stateNames := make(map[string]struct{}, len(m.skillStates))
@@ -145,7 +162,7 @@ func skillsList(t *styles.Styles, items []skillStatusItem, width, maxItems int) 
 			Description: item.description,
 		}, width))
 	}
-	return lipgloss.JoinVertical(lipgloss.Left, truncateRows(renderedItems, maxItems, t.Resource.AdditionalText)...)
+	return lipgloss.JoinVertical(lipgloss.Left, truncateRows(renderedItems, maxItems, width, t.Resource.AdditionalText)...)
 }
 
 // skillsTogglesList builds the toggle-skills dialog items from the

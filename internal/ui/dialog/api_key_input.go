@@ -2,10 +2,8 @@ package dialog
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textinput"
@@ -18,6 +16,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type APIKeyInputState int
@@ -34,23 +33,19 @@ const APIKeyInputID = "api_key_input"
 
 // APIKeyInput represents a model selection dialog.
 type APIKeyInput struct {
-	com          *common.Common
+	authBase
 	isOnboarding bool
 
 	provider  catwalk.Provider
 	model     config.SelectedModel
 	modelType config.SelectedModelType
 
-	width int
 	state APIKeyInputState
 
 	keyMap struct {
 		Submit key.Binding
-		Close  key.Binding
 	}
-	input   textinput.Model
-	spinner spinner.Model
-	help    help.Model
+	input textinput.Model
 }
 
 var _ Dialog = (*APIKeyInput)(nil)
@@ -65,33 +60,22 @@ func NewAPIKeyInput(
 ) (*APIKeyInput, tea.Cmd) {
 	t := com.Styles
 
-	m := APIKeyInput{}
-	m.com = com
+	m := APIKeyInput{authBase: newAuthBase(com, t.Dialog.APIKey.Spinner)}
 	m.isOnboarding = isOnboarding
 	m.provider = provider
 	m.model = model
 	m.modelType = modelType
-	m.width = 0 // Set dynamically in Draw().
 
 	m.input = textinput.New()
 	m.input.SetVirtualCursor(false)
-	m.input.Placeholder = "Enter your API key..."
+	m.input.Placeholder = "Paste your key..."
 	m.input.SetStyles(com.Styles.TextInput)
 	m.input.Focus()
-
-	m.spinner = spinner.New(
-		spinner.WithSpinner(spinner.Dot),
-		spinner.WithStyle(t.Dialog.APIKey.Spinner),
-	)
-
-	m.help = help.New()
-	m.help.Styles = t.DialogHelpStyles()
 
 	m.keyMap.Submit = key.NewBinding(
 		key.WithKeys("enter", "ctrl+y"),
 		key.WithHelp("enter", "submit"),
 	)
-	m.keyMap.Close = CloseKey
 
 	return &m, nil
 }
@@ -114,17 +98,13 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 	case spinner.TickMsg:
 		switch m.state {
 		case APIKeyInputStateVerifying:
-			var cmd tea.Cmd
-			m.spinner, cmd = m.spinner.Update(msg)
-			if cmd != nil {
-				return ActionCmd{cmd}
-			}
+			return m.tickSpinner(msg)
 		}
 	case tea.KeyPressMsg:
 		switch {
 		case m.state == APIKeyInputStateVerifying:
 			// do nothing
-		case key.Matches(msg, m.keyMap.Close):
+		case key.Matches(msg, CloseKey):
 			switch m.state {
 			case APIKeyInputStateVerified:
 				return m.saveKeyAndContinue()
@@ -158,52 +138,28 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 // Draw implements [Dialog].
 func (m *APIKeyInput) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := m.com.Styles
-
-	m.width = max(0, min(60, area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
-	innerWidth := m.width - t.Dialog.View.GetHorizontalFrameSize() - 2
-	m.input.SetWidth(max(0, innerWidth-t.Dialog.InputPrompt.GetHorizontalFrameSize()-1)) // (1) cursor padding
+	width, contentWidth := authWidths(t, area, authDialogMaxWidth)
+	// The prompt icon differs per state (the error icon is wider), so
+	// set it before sizing the text area around it.
+	m.applyInputState()
+	sizeDialogInput(t, &m.input, contentWidth)
 
 	textStyle := t.Dialog.SecondaryText
-	dialogStyle := t.Dialog.View.Width(m.width)
-	inputStyle := t.Dialog.InputPrompt
-	helpView := renderDialogHelp(t, &m.help, m, m.width-dialogStyle.GetHorizontalFrameSize())
-
-	m.input.Prompt = m.spinner.View()
-
-	content := strings.Join([]string{
-		m.headerView(),
-		inputStyle.Render(m.inputView()),
-		textStyle.Render("This will be written in your global configuration:"),
-		textStyle.Render(config.GlobalConfigData()),
-		"",
-		helpView,
-	}, "\n")
-
-	cur := m.Cursor()
-
-	if m.isOnboarding {
-		view := content
-		cur = adjustOnboardingInputCursor(t, cur)
-		DrawOnboardingCursor(scr, area, view, cur)
-	} else {
-		view := dialogStyle.Render(content)
-		DrawCenterCursor(scr, area, view, cur)
-	}
-	return cur
-}
-
-func (m *APIKeyInput) headerView() string {
-	var (
-		t           = m.com.Styles
-		titleStyle  = t.Dialog.Title
-		textStyle   = t.Dialog.PrimaryText
-		dialogStyle = t.Dialog.View.Width(m.width)
+	// The input is the first thing in the body; the note about where
+	// the key is saved gives way first on a short screen.
+	parts := authInputParts(t, m.input.View(), m.input.Cursor())
+	parts = append(parts,
+		authClipPart(textStyle.Width(contentWidth).Render("This will be written in your global configuration:")),
+		// Break the path at any character: it has no spaces to wrap at,
+		// and continuation lines must keep the padding.
+		authClipPart(textStyle.Width(contentWidth).Render(ansi.Hardwrap(config.GlobalConfigData(),
+			max(1, contentWidth-textStyle.GetHorizontalFrameSize()), true))),
+		authGapPart(),
 	)
-	if m.isOnboarding {
-		return textStyle.Render(m.dialogTitle())
-	}
-	headerOffset := titleStyle.GetHorizontalFrameSize() + dialogStyle.GetHorizontalFrameSize()
-	return common.DialogTitle(t, titleStyle.Render(m.dialogTitle()), m.width-headerOffset, m.com.Styles.Dialog.TitleGradFromColor, m.com.Styles.Dialog.TitleGradToColor)
+	help := renderDialogHelp(t, &m.help, m, contentWidth)
+	view, cur := authFrame(t, width, area.Dy(), m.dialogTitle(), parts, help, m.isOnboarding)
+	authDraw(scr, area, view, cur, m.isOnboarding)
+	return cur
 }
 
 func (m *APIKeyInput) dialogTitle() string {
@@ -226,7 +182,9 @@ func (m *APIKeyInput) dialogTitle() string {
 	return ""
 }
 
-func (m *APIKeyInput) inputView() string {
+// applyInputState sets the input's prompt, styles and focus for the
+// current state.
+func (m *APIKeyInput) applyInputState() {
 	t := m.com.Styles
 
 	switch m.state {
@@ -256,29 +214,24 @@ func (m *APIKeyInput) inputView() string {
 		m.input.SetStyles(ts)
 		m.input.Focus()
 	}
-	return m.input.View()
-}
-
-// Cursor returns the cursor position relative to the dialog.
-func (m *APIKeyInput) Cursor() *tea.Cursor {
-	return InputCursor(m.com.Styles, m.input.Cursor())
 }
 
 // FullHelp returns the full help view.
 func (m *APIKeyInput) FullHelp() [][]key.Binding {
-	return [][]key.Binding{
-		{
-			m.keyMap.Submit,
-			m.keyMap.Close,
-		},
-	}
+	return [][]key.Binding{m.ShortHelp()}
 }
 
-// ShortHelp returns the full help view.
+// ShortHelp returns the short help view for the current state.
 func (m *APIKeyInput) ShortHelp() []key.Binding {
-	return []key.Binding{
-		m.keyMap.Submit,
-		m.keyMap.Close,
+	switch m.state {
+	case APIKeyInputStateVerifying:
+		// Keys are ignored until verification finishes.
+		return nil
+	case APIKeyInputStateVerified:
+		return []key.Binding{finishKey("save & continue")}
+	default:
+		// No sign-in is running yet, so esc has nothing to cancel.
+		return []key.Binding{m.keyMap.Submit, authEscKey(true)}
 	}
 }
 

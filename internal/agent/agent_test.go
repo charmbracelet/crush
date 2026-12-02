@@ -31,7 +31,7 @@ func TestMain(m *testing.M) {
 }
 
 var modelPairs = []modelPair{
-	{"deepseek-v4", hyperBuilder("deepseek-v4-pro-0813"), hyperBuilder("deepseek-v4-flash-0731")},
+	{"prism-flash", hyperBuilder("prism-flash"), hyperBuilder("prism-flash")},
 }
 
 func getModels(t *testing.T, r *vcr.Recorder, pair modelPair) (fantasy.LanguageModel, fantasy.LanguageModel) {
@@ -1438,4 +1438,24 @@ func TestProviderRetryLogFields(t *testing.T) {
 			"status_code", 503,
 		}, fields)
 	})
+}
+
+func TestMarkLastToolForCacheLeavesSharedToolsUntouched(t *testing.T) {
+	t.Parallel()
+
+	first, second := &sleepTool{}, &sleepTool{}
+	shared := []fantasy.AgentTool{first, second}
+	opts := fantasy.ProviderOptions{"anthropic": nil}
+
+	marked := markLastToolForCache(shared, opts)
+	require.Equal(t, opts, marked[1].ProviderOptions())
+	require.Nil(t, marked[0].ProviderOptions())
+	require.Same(t, second, shared[1])
+	require.Nil(t, second.ProviderOptions())
+
+	// After the last tool drops out, only the new last tool carries a marker.
+	marked = markLastToolForCache(shared[:1], opts)
+	require.Equal(t, opts, marked[0].ProviderOptions())
+	require.Nil(t, first.ProviderOptions())
+	require.Nil(t, second.ProviderOptions())
 }

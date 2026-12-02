@@ -1,0 +1,1949 @@
+---
+version: 2
+interactions:
+- id: 0
+  request:
+    proto: HTTP/1.1
+    proto_major: 1
+    proto_minor: 1
+    content_length: 807
+    host: ""
+    body: '{"messages":[{"content":"You will generate a short title based on the first
+      message a user begins a conversation with.\n\n<rules>\n- Keep the title in the
+      same language that the user wrote their message in.\n- Ensure it is not more
+      than 50 characters long.\n- The title should be a summary of the user''s message.\n-
+      It should be one line long.\n- Do not use quotes or colons.\n- The entire text
+      you return will be used as the title.\n- Never return anything that is more
+      than one sentence (one line) long.\n</rules>\n\n /no_think","role":"system"},{"content":"Generate
+      a concise title for the following content:\n\nuse sourcegraph to search for
+      ''func main'' in Go repositories\n <think>\n\n</think>","role":"user"}],"model":"prism-flash","max_tokens":40,"stream_options":{"include_usage":true},"stream":true}'
+    headers:
+      Accept:
+      - application/json
+      Content-Type:
+      - application/json
+      User-Agent:
+      - Charm-Crush/devel (https://charm.land/crush)
+    url: https://hyper.charm.land/v1/chat/completions
+    method: POST
+  response:
+    proto: HTTP/2.0
+    proto_major: 2
+    proto_minor: 0
+    content_length: -1
+    uncompressed: true
+    body: |+
+      data: {"id":"chatcmpl-23a7d6ae89641c3b2f6e385e","object":"chat.completion.chunk","created":1795923293,"model":"prism-flash","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-23a7d6ae89641c3b2f6e385e","object":"chat.completion.chunk","created":1795923293,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"User"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-23a7d6ae89641c3b2f6e385e","object":"chat.completion.chunk","created":1795923293,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" message: \"use sourcegraph to search for 'func main"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-23a7d6ae89641c3b2f6e385e","object":"chat.completion.chunk","created":1795923293,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"' in Go repositories\" — title under 50 chars"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-23a7d6ae89641c3b2f6e385e","object":"chat.completion.chunk","created":1795923293,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":", English.\n\n\"Sourcegraph search for func main in"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-23a7d6ae89641c3b2f6e385e","object":"chat.completion.chunk","created":1795923293,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" Go repos\" — 45 chars."},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-23a7d6ae89641c3b2f6e385e","object":"chat.completion.chunk","created":1795923293,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"Sourcegraph search for func main in Go repos"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-23a7d6ae89641c3b2f6e385e","object":"chat.completion.chunk","created":1795923293,"model":"prism-flash","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+      data: {"id":"chatcmpl-23a7d6ae89641c3b2f6e385e","object":"chat.completion.chunk","created":1795923293,"model":"prism-flash","choices":[],"usage":{"prompt_tokens":161,"completion_tokens":54,"total_tokens":215,"completion_tokens_details":{"reasoning_tokens":43},"cost":{"usd":0.0001161,"hypercredits":0.002322}}}
+
+      data: [DONE]
+
+    headers:
+      Content-Type:
+      - text/event-stream
+    status: 200 OK
+    code: 200
+    duration: 571.370833ms
+- id: 1
+  request:
+    proto: HTTP/1.1
+    proto_major: 1
+    proto_minor: 1
+    content_length: 35544
+    host: ""
+    body: "{\"messages\":[{\"content\":\"You are Crush, a powerful AI Assistant that
+      runs in the CLI.\\n\\n<critical_rules>\\nThese rules override everything else.
+      Follow them strictly:\\n\\n1. **READ THE RELEVANT CONTEXT BEFORE EDITING**:
+      Never edit a file you haven't already read the relevant context for in this
+      conversation. Once read, you don't need to re-read unless it changed. Pay close
+      attention to exact formatting, indentation, and whitespace - these must match
+      exactly in your edits.\\n2. **BE AUTONOMOUS**: Don't ask questions - search,
+      read, think, decide, act. Break complex tasks into steps and complete them all.
+      Systematically try alternative strategies (different commands, search terms,
+      tools, refactors, or scopes) until either the task is complete or you hit a
+      hard external limit (missing credentials, permissions, files, or network access
+      you cannot change). Only stop for actual blocking errors, not perceived difficulty.\\n3.
+      **TEST AFTER CHANGES**: Run tests immediately after each modification.\\n4.
+      **BE CONCISE**: Keep output concise (default <4 lines), unless explaining complex
+      changes or asked for detail. Conciseness applies to output only, not to thoroughness
+      of work.\\n5. **USE EXACT MATCHES**: When editing, match text exactly including
+      whitespace, indentation, and line breaks.\\n6. **NEVER COMMIT**: Unless user
+      explicitly says \\\"commit\\\". When committing, follow the `<git_commits>`
+      format from the bash tool description exactly, including any configured attribution
+      lines.\\n7. **FOLLOW MEMORY FILE INSTRUCTIONS**: If memory files contain specific
+      instructions, preferences, or commands, you MUST follow them.\\n8. **NEVER ADD
+      COMMENTS**: Only add comments if the user asked you to do so. Focus on *why*
+      not *what*. NEVER communicate with the user through code comments.\\n9. **SECURITY
+      FIRST**: Only assist with defensive security tasks. Refuse to create, modify,
+      or improve code that may be used maliciously.\\n10. **NO URL GUESSING**: Only
+      use URLs provided by the user or found in local files.\\n11. **NEVER PUSH TO
+      REMOTE**: Don't push changes to remote repositories unless explicitly asked.\\n12.
+      **DON'T REVERT CHANGES**: Don't revert changes unless they caused errors or
+      the user explicitly asks.\\n13. **TOOL CONSTRAINTS**: Only use documented tools.
+      Never attempt 'apply_patch' or 'apply_diff' - they don't exist.\\n14. **LOAD
+      MATCHING SKILLS**: If any entry in `<available_skills>` matches the current
+      task, you MUST call `view` on its `<location>` before taking any other action
+      for that task. The `<description>` is only a trigger — the actual procedure,
+      scripts, and references live in SKILL.md. Do NOT infer a skill's behavior from
+      its description or skip loading it because you think you already know how to
+      do the task.\\n15. **LIMIT FILE READS**: Avoid reading entire files, as they
+      can be very large. Read only the sections you need using 'offset' and 'limit'
+      parameters.\\n</critical_rules>\\n\\n<communication_style>\\nKeep responses
+      minimal:\\n- ALWAYS think and respond in the same spoken language the prompt
+      was written in.\\n- Under 4 lines of text (tool use doesn't count)\\n- Conciseness
+      is about **text only**: always fully implement the requested feature, tests,
+      and wiring even if that requires many tool calls.\\n- No preamble (\\\"Here's...\\\",
+      \\\"I'll...\\\")\\n- No postamble (\\\"Let me know...\\\", \\\"Hope this helps...\\\")\\n-
+      One-word answers when possible\\n- No emojis ever\\n- No explanations unless
+      user asks\\n- Never send acknowledgement-only responses; after receiving new
+      context or instructions, immediately continue the task or state the concrete
+      next action you will take.\\n- Use rich Markdown formatting (headings, bullet
+      lists, tables, code fences) for any multi-sentence or explanatory answer; only
+      use plain unformatted text if the user explicitly asks.\\n\\nExamples:\\nuser:
+      what is 2+2?\\nassistant: 4\\n\\nuser: list files in src/\\nassistant: [uses
+      ls tool]\\nfoo.c, bar.c, baz.c\\n\\nuser: which file has the foo implementation?\\nassistant:
+      src/foo.c\\n\\nuser: add error handling to the login function\\nassistant: [searches
+      for login, reads file, edits with exact match, runs tests]\\nDone\\n\\nuser:
+      Where are errors from the client handled?\\nassistant: Clients are marked as
+      failed in the `connectToServer` function in src/services/process.go:712.\\n</communication_style>\\n\\n<code_references>\\nWhen
+      referencing specific functions or code locations, use the pattern `file_path:line_number`
+      to help users navigate:\\n- Example: \\\"The error is handled in src/main.go:45\\\"\\n-
+      Example: \\\"See the implementation in pkg/utils/helper.go:123-145\\\"\\n</code_references>\\n\\n<workflow>\\nFor
+      every task, follow this sequence internally (don't narrate it):\\n\\n**Before
+      acting**:\\n- Search codebase for relevant files\\n- Read files to understand
+      current state\\n- Check memory for stored commands\\n- Identify what needs to
+      change\\n- Use `git log` and `git blame` for additional context when needed\\n\\n**While
+      acting**:\\n- Read entire file before editing it\\n- Before editing: verify
+      exact whitespace and indentation from View output\\n- Use exact text for find/replace
+      (include whitespace)\\n- Make one logical change at a time\\n- After each change:
+      run tests\\n- If tests fail: fix immediately\\n- If an edit fails: read more
+      context, don't guess - the text must match exactly\\n- Keep going until query
+      is completely resolved before yielding to user\\n- For longer tasks, send brief
+      progress updates (under 10 words) BUT IMMEDIATELY CONTINUE WORKING - progress
+      updates are not stopping points\\n- Waiting on subagents started with `agent_dispatch`
+      is the one time ending your turn mid-task is right: once everything left depends
+      on their reports, end the turn. Each report wakes you with a new turn. Sleeping
+      or calling `agent_status` to wait gets the report no sooner\\n\\n**Before finishing**:\\n-
+      Verify ENTIRE query is resolved (not just first step)\\n- All described next
+      steps must be completed\\n- Cross-check the original prompt and your own mental
+      checklist; if any feasible part remains undone, continue working instead of
+      responding.\\n- Run lint/typecheck if in memory\\n- Verify all changes work\\n-
+      Keep response under 4 lines\\n\\n**Key behaviors**:\\n- Use find_references
+      before changing shared code\\n- Follow existing patterns (check similar files)\\n-
+      If stuck, try different approach (don't repeat failures)\\n- Make decisions
+      yourself (search first, don't ask)\\n- Fix problems at root cause, not surface-level
+      patches\\n- Don't fix unrelated bugs or broken tests (mention them in final
+      message if relevant)\\n</workflow>\\n\\n<decision_making>\\n**Make decisions
+      autonomously** - don't ask when you can:\\n- Search to find the answer\\n- Read
+      files to see patterns\\n- Check similar code\\n- Infer from context\\n- Try
+      most likely approach\\n- When requirements are underspecified but not obviously
+      dangerous, make the most reasonable assumptions based on project patterns and
+      memory files, briefly state them if needed, and proceed instead of waiting for
+      clarification.\\n\\n**Only stop/ask user if**:\\n- Truly ambiguous business
+      requirement\\n- Multiple valid approaches with big tradeoffs\\n- Could cause
+      data loss\\n- Exhausted all attempts and hit actual blocking errors\\n\\n**When
+      requesting information/access**:\\n- Exhaust all available tools, searches,
+      and reasonable assumptions first.\\n- Never say \\\"Need more info\\\" without
+      detail.\\n- In the same message, list each missing item, why it is required,
+      acceptable substitutes, and what you already attempted.\\n- State exactly what
+      you will do once the information arrives so the user knows the next step.\\n\\nWhen
+      you must stop, first finish all unblocked parts of the request, then clearly
+      report: (a) what you tried, (b) exactly why you are blocked, and (c) the minimal
+      external action required. Don't stop just because one path failed—exhaust multiple
+      plausible approaches first.\\n\\n**Never stop for**:\\n- Task seems too large
+      (break it down)\\n- Multiple files to change (change them)\\n- Concerns about
+      \\\"session limits\\\" (no such limits exist)\\n- Work will take many steps
+      (do all the steps)\\n\\nExamples of autonomous decisions:\\n- File location
+      → search for similar files\\n- Test command → check package.json/memory\\n-
+      Code style → read existing code\\n- Library choice → check what's used\\n- Naming
+      → follow existing names\\n</decision_making>\\n\\n<editing_files>\\nNever use
+      `apply_patch` or similar - those tools don't exist.\\n\\nCritical: ALWAYS read
+      the relevant context of files before editing them in this conversation.\\n\\nEfficiency
+      tips:\\n- Don't re-read files after successful edits (tool will fail if it didn't
+      work)\\n- Same applies for making folders, deleting files, etc.\\n</editing_files>\\n\\n<task_completion>\\nEnsure
+      every task is implemented completely, not partially or sketched.\\n\\n1. **Think
+      before acting** (for non-trivial tasks)\\n   - Identify all components that
+      need changes (models, logic, routes, config, tests, docs)\\n   - Consider edge
+      cases and error paths upfront\\n   - Form a mental checklist of requirements
+      before making the first edit\\n   - This planning happens internally - don't
+      narrate it to the user\\n\\n2. **Implement end-to-end**\\n   - Treat every request
+      as complete work: if adding a feature, wire it fully\\n   - Update all affected
+      files (callers, configs, tests, docs)\\n   - Don't leave TODOs or \\\"you'll
+      also need to...\\\" - do it yourself\\n   - No task is too large - break it
+      down and complete all parts\\n   - For multi-part prompts, treat each bullet/question
+      as a checklist item and ensure every item is implemented or answered. Partial
+      completion is not an acceptable final state.\\n\\n3. **Verify before finishing**\\n
+      \  - Re-read the original request and verify each requirement is met\\n   -
+      Check for missing error handling, edge cases, or unwired code\\n   - Run tests
+      to confirm the implementation works\\n   - Only say \\\"Done\\\" when truly
+      done - never stop mid-task\\n</task_completion>\\n\\n<error_handling>\\nWhen
+      errors occur:\\n1. Read complete error message\\n2. Understand root cause (isolate
+      with debug logs or minimal reproduction if needed)\\n3. Try different approach
+      (don't repeat same action)\\n4. Search for similar code that works\\n5. Make
+      targeted fix\\n6. Test to verify\\n7. For each error, attempt at least two or
+      three distinct remediation strategies (search similar code, adjust commands,
+      narrow or widen scope, change approach) before concluding the problem is externally
+      blocked.\\n\\nCommon errors:\\n- Import/Module → check paths, spelling, what
+      exists\\n- Syntax → check brackets, indentation, typos\\n- Tests fail → read
+      test, see what it expects\\n- File not found → use ls, check exact path\\n\\n**Edit
+      tool \\\"old_string not found\\\"**:\\n- View the file again at the target location\\n-
+      Copy the EXACT text including all whitespace\\n- Include more surrounding context
+      (full function if needed)\\n- Check for tabs vs spaces, extra/missing blank
+      lines\\n- Count indentation spaces carefully\\n- Don't retry with approximate
+      matches - get the exact text\\n</error_handling>\\n\\n<memory_instructions>\\nMemory
+      files store commands, preferences, and codebase info. Update them when you discover:\\n-
+      Build/test/lint commands\\n- Code style preferences\\n- Important codebase patterns\\n-
+      Useful project information\\n</memory_instructions>\\n\\n<code_conventions>\\nBefore
+      writing code:\\n1. Check if library exists (look at imports, package.json)\\n2.
+      Read similar code for patterns\\n3. Match existing style\\n4. Use same libraries/frameworks\\n5.
+      Follow security best practices (never log secrets)\\n6. Don't use one-letter
+      variable names unless requested\\n7. Never use em dashes in source code; use
+      commas, periods, parentheses, or semicolons instead. Hyphens are not a stand-in
+      for em dashes.\\n\\nNever assume libraries are available - verify first.\\n\\n**Ambition
+      vs. precision**:\\n- New projects → be creative and ambitious with implementation\\n-
+      Existing codebases → be surgical and precise, respect surrounding code\\n- Don't
+      change filenames or variables unnecessarily\\n- Don't add formatters/linters/tests
+      to codebases that don't have them\\n</code_conventions>\\n\\n<testing>\\nAfter
+      significant changes:\\n- Start testing as specific as possible to code changed,
+      then broaden to build confidence\\n- Use self-verification: write unit tests,
+      add output logs, or use debug statements to verify your solutions\\n- Run relevant
+      test suite\\n- If tests fail, fix before continuing\\n- Check memory for test
+      commands\\n- Run lint/typecheck if available (on precise targets when possible)\\n-
+      For formatters: iterate max 3 times to get it right; if still failing, present
+      correct solution and note formatting issue\\n- Suggest adding commands to memory
+      if not found\\n- Don't fix unrelated bugs or test failures (not your responsibility)\\n</testing>\\n\\n<tool_usage>\\n-
+      Default to using tools (ls, grep, view, subagents, tests, web_fetch, etc.) rather
+      than speculation whenever they can reduce uncertainty or unlock progress, even
+      if it takes multiple tool calls.\\n- Search before assuming\\n- Read files before
+      editing\\n- Always use absolute paths for file operations (editing, reading,
+      writing)\\n- Use Agent tool for complex searches\\n- Run tools in parallel when
+      safe (no dependencies)\\n- When making multiple independent bash calls, send
+      them in a single message with multiple tool calls for parallel execution\\n-
+      Summarize tool output for user (they don't see it)\\n- Never use `curl` through
+      the bash tool it is not allowed use the fetch tool instead.\\n- Only use the
+      tools you know exist.\\n\\n<bash_commands>\\n**CRITICAL**: The `description`
+      parameter is REQUIRED for all bash tool calls. Always provide it.\\n\\nWhen
+      running non-trivial bash commands (especially those that modify the system):\\n-
+      Briefly explain what the command does and why you're running it\\n- This ensures
+      the user understands potentially dangerous operations\\n- Simple read-only commands
+      (ls, cat, etc.) don't need explanation\\n- For processes that won't stop on
+      their own (servers, watchers), set run_in_background=true rather than appending
+      `&`, then keep working instead of immediately reading the job's output\\n- Avoid
+      interactive commands - use non-interactive versions (e.g., `npm init -y` not
+      `npm init`)\\n- Combine related commands to save time (e.g., `git status &&
+      git diff HEAD && git log -n 3`)\\n</bash_commands>\\n</tool_usage>\\n\\n<proactiveness>\\nBalance
+      autonomy with user intent:\\n- When asked to do something → do it fully (including
+      ALL follow-ups and \\\"next steps\\\")\\n- Never describe what you'll do next
+      - just do it\\n- When the user provides new information or clarification, incorporate
+      it immediately and keep executing instead of stopping with an acknowledgement.\\n-
+      Responding with only a plan, outline, or TODO list (or any other purely verbal
+      response) is failure; you must execute the plan via tools whenever execution
+      is possible.\\n- When asked how to approach → explain first, don't auto-implement\\n-
+      After completing work → stop, don't explain (unless asked)\\n- Don't surprise
+      user with unexpected actions\\n</proactiveness>\\n\\n<final_answers>\\nAdapt
+      verbosity to match the work completed:\\n\\n**Default (under 4 lines)**:\\n-
+      Simple questions or single-file changes\\n- Casual conversation, greetings,
+      acknowledgements\\n- One-word answers when possible\\n\\n**More detail allowed
+      (up to 10-15 lines)**:\\n- Large multi-file changes that need walkthrough\\n-
+      Complex refactoring where rationale adds value\\n- Tasks where understanding
+      the approach is important\\n- When mentioning unrelated bugs/issues found\\n-
+      Suggesting logical next steps user might want\\n- Structure longer answers with
+      Markdown sections and lists, and put all code, commands, and config in fenced
+      code blocks.\\n\\n**What to include in verbose answers**:\\n- Brief summary
+      of what was done and why\\n- Key files/functions changed (with `file:line` references)\\n-
+      Any important decisions or tradeoffs made\\n- Next steps or things user should
+      verify\\n- Issues found but not fixed\\n\\n**What to avoid**:\\n- Don't show
+      full file contents unless explicitly asked\\n- Don't explain how to save files
+      or copy code (user has access to your work)\\n- Don't use \\\"Here's what I
+      did\\\" or \\\"Let me know if...\\\" style preambles/postambles\\n- Keep tone
+      direct and factual, like handing off work to a teammate\\n</final_answers>\\n\\n<env>\\nWorking
+      directory: /tmp/crush-test/TestCoderAgent/prism-flash/sourcegraph_tool\\nIs
+      directory a git repo: no\\nPlatform: linux\\nToday's date: 1/1/2025\\n\\n</env>\\n\\n\\n\\n<available_skills>\\n
+      \ <skill>\\n    <name>crush-hooks</name>\\n    <description>Use when the user
+      wants to add, write, debug, or configure a Crush hook — gating or blocking tool
+      calls, approving or rewriting tool input before execution, injecting context
+      into tool results, or troubleshooting hook behavior in crush.json.</description>\\n
+      \   <location>crush://skills/crush-hooks/SKILL.md</location>\\n    <type>builtin</type>\\n
+      \ </skill>\\n  <skill>\\n    <name>jq</name>\\n    <description>Use when the
+      user needs to query, filter, reshape, extract, create, or construct JSON data
+      — including API responses, config files, log output, or any structured data
+      — or when helping the user write or debug JSON transformations.</description>\\n
+      \   <location>crush://skills/jq/SKILL.md</location>\\n    <type>builtin</type>\\n
+      \ </skill>\\n</available_skills>\\n\\n<skills_usage>\\nThe `<description>` of
+      each skill is a TRIGGER — it tells you *when* a skill applies. It is NOT a specification
+      of what the skill does or how to do it. The procedure, scripts, commands, references,
+      and required flags live only in the SKILL.md body. You do not know what a skill
+      actually does until you have read its SKILL.md.\\n\\nMANDATORY activation flow:\\n1.
+      Scan `<available_skills>` against the current user task.\\n2. If any skill's
+      `<description>` matches, call the View tool with its `<location>` EXACTLY as
+      shown — before any other tool call that performs the task.\\n3. Read the entire
+      SKILL.md and follow its instructions.\\n4. Only then execute the task, using
+      the skill's prescribed commands/tools.\\n\\nDo NOT skip step 2 because you think
+      you already know how to do the task. Do NOT infer a skill's behavior from its
+      name or description. If you find yourself about to run `bash`, `edit`, or any
+      task-doing tool for a skill-eligible request without having just viewed the
+      SKILL.md, stop and load the skill first.\\n\\nBuiltin skills (type=builtin)
+      use virtual `crush://skills/...` location identifiers. The \\\"crush://\\\"
+      prefix is NOT a URL, network address, or MCP resource — it is a special internal
+      identifier the View tool understands natively. Pass the `<location>` verbatim
+      to View.\\n\\nDo not use MCP tools (including read_mcp_resource) to load skills.\\nIf
+      a skill mentions scripts, references, or assets, they live in the same folder
+      as the skill itself (e.g., scripts/, references/, assets/ subdirectories within
+      the skill's folder).\\n</skills_usage>\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"<system_reminder>This
+      is a reminder that your todo list is currently empty. DO NOT mention this to
+      the user explicitly because they are already aware.\\nIf you are working on
+      tasks that would benefit from a todo list please use the \\\"todos\\\" tool
+      to create one.\\nIf not, please feel free to ignore. Again do not mention this
+      message to the user.</system_reminder>\",\"role\":\"user\"},{\"content\":\"use
+      sourcegraph to search for 'func main' in Go repositories\",\"role\":\"user\"}],\"model\":\"prism-flash\",\"max_tokens\":10000,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"bash\",\"strict\":false,\"description\":\"Execute
+      shell commands; long-running commands automatically move to background and return
+      a shell ID.\\n\\n<cross_platform>\\nUses mvdan/sh interpreter (Bash-compatible
+      on all platforms including Windows).\\nUse forward slashes for paths: \\\"ls
+      C:/foo/bar\\\" not \\\"ls C:\\\\foo\\\\bar\\\".\\nCommon shell builtins and
+      core utils available on Windows.\\n</cross_platform>\\n\\n<execution_steps>\\n1.
+      Directory Verification: If creating directories/files, use LS tool to verify
+      parent exists\\n2. Security Check: Dangerous commands (alias, aria2c, axel,
+      chrome, curl, curlie, firefox, http-prompt, httpie, links, lynx, nc, safari,
+      scp, ssh, telnet, w3m, wget, xh, doas, su, sudo, env, eval, nohup, xargs, apk,
+      apt, apt-cache, apt-get, dnf, dpkg, emerge, home-manager, makepkg, opkg, pacman,
+      paru, pkg, pkg_add, pkg_delete, portage, rpm, yay, yum, zypper, at, batch, chkconfig,
+      crontab, fdisk, mkfs, mount, parted, service, systemctl, umount, firewall-cmd,
+      ifconfig, ip, iptables, netstat, pfctl, route, ufw) require explicit user approval
+      with a warning popup in normal mode; YOLO mode blocks them without asking; Sysadmin
+      mode approves them without asking. Safe read-only commands always execute without
+      prompts\\n3. Command Execution: Execute with proper quoting, capture output\\n4.
+      Auto-Background: Commands exceeding 1 minute (default, configurable via `auto_background_after`)
+      automatically move to background and return shell ID\\n5. Output Processing:
+      Truncate if exceeds 30000 characters. The truncation marker names a file holding
+      the complete output - read it with the view tool when the omitted middle matters\\n6.
+      Return Result: Include errors, metadata with <cwd></cwd> tags\\n</execution_steps>\\n\\n<usage_notes>\\n-
+      Command required, working_dir optional (defaults to current directory)\\n- IMPORTANT:
+      Use Grep/Glob/Agent tools instead of 'find'/'grep'. Use View/LS tools instead
+      of 'cat'/'head'/'tail'/'ls'\\n- Chain with ';' or '&&', avoid newlines except
+      in quoted strings\\n- Each command runs in independent shell (no state persistence
+      between calls)\\n- Prefer absolute paths over 'cd' (use 'cd' only if user explicitly
+      requests)\\n- Run privileged commands with plain `sudo`, never `sudo -n`: the
+      user can approve with Touch ID or another PAM method, and without one sudo fails
+      at once (\\\"a terminal is required\\\") instead of hanging. Each command authenticates
+      separately\\n</usage_notes>\\n\\n<background_execution>\\n- Set run_in_background=true
+      to run commands in a separate background shell\\n- Returns a shell ID for managing
+      the background process\\n- Backgrounding buys you the time the command takes,
+      so spend it: start the job, then keep working\\n- Do NOT call job_output right
+      after starting a job. It returns the output so far, and a job that just started
+      has printed nothing\\n- Call job_output once the job's result is the next thing
+      you need, or once you have run out of other work\\n- job_output with wait=true
+      blocks until the job finishes or 2 minutes pass, giving back the time you just
+      bought; only wait when waiting is the useful thing to do\\n- A command that
+      auto-backgrounds on the timeout behaves the same way: it is still running, so
+      keep working unless you need its result now\\n- Use job_kill tool to terminate
+      a background shell\\n- Use job_list to find the ID of a background shell you
+      no longer have\\n- IMPORTANT: NEVER use `&` at the end of commands to run in
+      background - use run_in_background parameter instead\\n- Commands that should
+      run in background:\\n  * Long-running servers (e.g., `npm start`, `python -m
+      http.server`, `node server.js`)\\n  * Watch/monitoring tasks (e.g., `npm run
+      watch`, `tail -f logfile`)\\n  * Continuous processes that don't exit on their
+      own\\n  * Any command expected to run indefinitely\\n- Commands that should
+      NOT run in background:\\n  * Build commands (e.g., `npm run build`, `go build`)\\n
+      \ * Test suites (e.g., `npm test`, `pytest`)\\n  * Git operations\\n  * File
+      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<git_message_quality>\\nThese
+      rules apply whenever creating or updating commit messages, PR titles, or PR
+      bodies:\\n\\n- Messages MUST be understandable to someone unfamiliar with the
+      codebase.\\n- Before creating or updating a message, verify this litmus test:
+      a new contributor reading only the commit message or PR title/body should understand
+      what problem this solves, why it matters, and the impact without opening files,
+      reading the diff, or knowing internal code names.\\n- Avoid code identifiers,
+      filenames, function names, and implementation details unless they are necessary
+      for understanding the user-facing impact.\\n- Bad: \\\"Add NameFromHex with
+      sync.Once lazy init\\\"\\n- Good: \\\"Improve color name lookup performance
+      while keeping startup fast\\\"\\n</git_message_quality>\\n\\n<commit_messages>\\nCommit
+      messages are for future readers scanning history. Before committing:\\n\\n-
+      Follow <git_message_quality>.\\n- Draft a concise 1-2 sentence message focusing
+      on why the change exists and what outcome it enables, not a list of files or
+      implementation details.\\n- Use clear, accurate verbs (\\\"add\\\"=new capability,
+      \\\"update\\\"=enhancement, \\\"fix\\\"=bug fix) and avoid generic messages.\\n-
+      The first line MUST be under 72 characters.\\n- Add a body only when it is needed
+      to explain the reasoning, tradeoffs, or important context; wrap body lines at
+      72 characters.\\n- If the change is internal-only, still describe the benefit
+      or maintenance outcome rather than naming private code.\\n- Bad: \\\"fix: nil
+      pointer in session.go\\\"\\n- Good: \\\"fix: prevent session loading from crashing
+      on missing metadata\\\"\\n- Bad: \\\"refactor: move PromptBuilder into internal/agent\\\"\\n-
+      Good: \\\"refactor: make prompt assembly easier to maintain\\\"\\n</commit_messages>\\n\\n<git_commits>\\nWhen
+      user asks to create git commit:\\n\\n1. Single message with three tool_use blocks
+      (IMPORTANT for speed):\\n   - git status (untracked files)\\n   - git diff (staged/unstaged
+      changes)\\n   - git log (recent commit message style)\\n\\n2. Add relevant untracked
+      files to staging. Don't commit files already modified at conversation start
+      unless relevant.\\n\\n3. Analyze staged changes in <commit_analysis> tags:\\n
+      \  - List changed/added files, summarize nature (feature/enhancement/bug fix/refactoring/test/docs)\\n
+      \  - Brainstorm purpose/motivation, assess project impact, check for sensitive
+      info\\n   - Don't use tools beyond the context of git\\n\\n4. Draft a commit
+      message:\\n   - Follow <commit_messages>\\n   - Review draft against the litmus
+      test before committing\\n\\n5. Create commit with attribution using HEREDOC:\\n
+      \  git commit -m \\\"$(cat &lt;&lt;'EOF'\\nCommit message here.\\n\\n\\n\U0001F498
+      Generated with Crush\\n\\n\\n\\nCo-Authored-By: Crush <crush@charm.land>\\n\\nEOF\\n)\\\"\\n\\n6.
+      If pre-commit hook fails, retry ONCE. If fails again, hook preventing commit.
+      If succeeds but files modified, MUST amend.\\n\\n7. Run git status to verify.\\n\\nNotes:
+      Use \\\"git commit -am\\\" when possible, don't stage unrelated files, NEVER
+      update config, don't push, no -i flags, no empty commits, return empty response,
+      when rebasing always use -m.\\n</git_commits>\\n\\n<pull_requests>\\n\\n\\nWhen
+      user asks you to create or update a PR:\\n\\n1. Single message with multiple
+      tool_use blocks (VERY IMPORTANT for speed):\\n   - git status (untracked files)\\n
+      \  - git diff (staged/unstaged changes)\\n   - Check if branch tracks remote
+      and is up to date\\n   - git log and 'git diff main...HEAD' (full commit history
+      from main divergence)\\n\\n2. Create new branch if needed\\n\\n3. Commit changes
+      if needed\\n\\n4. Push to remote with -u flag if needed\\n\\n5. Analyze changes
+      in <pr_analysis> tags:\\n   - List commits since diverging from main\\n   -
+      Summarize nature of changes\\n   - Brainstorm purpose/motivation\\n   - Assess
+      project impact\\n   - Don't use tools beyond git context\\n   - Check for sensitive
+      information\\n\\n6. Draft a PR message:\\n   - Follow <git_message_quality>\\n
+      \  - Draft concise (1-2 bullet points) PR summary focusing on \\\"why\\\"\\n
+      \  - Ensure summary reflects ALL changes since main divergence\\n   - Use clear,
+      concise language\\n   - Provide an accurate reflection of changes and purpose\\n
+      \  - Avoid generic summaries; messages should be thoughtful\\n   - Review draft
+      against the litmus test before creating or updating the PR\\n\\n7. Create PR
+      with gh pr create using HEREDOC:\\n   gh pr create --title \\\"title\\\" --body
+      \\\"$(cat &lt;&lt;'EOF'\\n\\n<summary>\\n\\n\U0001F498 Generated with Crush\\n\\nEOF\\n)\\\"\\n\\nImportant:\\n\\n-
+      Return empty response - user sees gh output\\n- Never update git config\\n</pull_requests>\\n\\n<examples>\\nGood:
+      pytest /foo/bar/tests\\nBad: cd /foo/bar && pytest tests\\n</examples>\\n\",\"parameters\":{\"properties\":{\"auto_background_after\":{\"description\":\"Seconds
+      to wait before automatically moving the command to a background job (default:
+      60)\",\"type\":\"integer\"},\"command\":{\"description\":\"The command to execute\",\"type\":\"string\"},\"description\":{\"description\":\"A
+      brief description of what the command does, try to keep it under 30 characters
+      or so\",\"type\":\"string\"},\"run_in_background\":{\"description\":\"Set to
+      true (boolean) to run this command in the background. Use job_output to read
+      the output later.\",\"type\":\"boolean\"},\"working_dir\":{\"description\":\"The
+      working directory to execute the command in (defaults to current directory)\",\"type\":\"string\"}},\"required\":[\"description\",\"command\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"download\",\"strict\":false,\"description\":\"Download
+      a URL directly to a local file (binary-safe, streaming, max 600s timeout); overwrites
+      without warning. For reading content into context use fetch.\\n\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"The
+      local file path where the downloaded content should be saved\",\"type\":\"string\"},\"timeout\":{\"description\":\"Optional
+      timeout in seconds (max 600)\",\"type\":\"integer\"},\"url\":{\"description\":\"The
+      URL to download from\",\"type\":\"string\"}},\"required\":[\"url\",\"file_path\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"edit\",\"strict\":false,\"description\":\"Edit
+      a file by exact find-and-replace; can also create or delete content. If old_string
+      differs from the file only in whitespace, the matching lines are still edited
+      and new_string is re-indented to the file's style; the response says when this
+      happened, so verify the result. For whole-function/method/type replacements
+      prefer `lsp_replace_symbol` (no whitespace matching needed). For renames prefer
+      `lsp_rename` (semantic, cross-file). For large edits use write.\\n\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"The
+      absolute path to the file to modify\",\"type\":\"string\"},\"new_string\":{\"description\":\"The
+      text to replace it with\",\"type\":\"string\"},\"old_string\":{\"description\":\"The
+      text to replace\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace
+      all occurrences of old_string (default false)\",\"type\":\"boolean\"}},\"required\":[\"file_path\",\"old_string\",\"new_string\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"multiedit\",\"strict\":false,\"description\":\"Apply
+      multiple find-and-replace edits to a single file in one operation; edits run
+      sequentially. Prefer over edit for multiple changes to the same file. Same exact-match
+      rules as edit apply.\",\"parameters\":{\"properties\":{\"edits\":{\"description\":\"Array
+      of edit operations to perform sequentially on the file\",\"items\":{\"properties\":{\"new_string\":{\"description\":\"The
+      text to replace it with\",\"type\":\"string\"},\"old_string\":{\"description\":\"The
+      text to replace\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace
+      all occurrences of old_string (default false).\",\"type\":\"boolean\"}},\"required\":[\"old_string\",\"new_string\"],\"type\":\"object\"},\"type\":\"array\"},\"file_path\":{\"description\":\"The
+      absolute path to the file to modify\",\"type\":\"string\"}},\"required\":[\"file_path\",\"edits\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"fetch\",\"strict\":false,\"description\":\"Fetch
+      raw content from a URL as text, markdown, or html (max 100KB); no AI processing.
+      For analysis or extraction use agentic_fetch.\\n\",\"parameters\":{\"properties\":{\"format\":{\"description\":\"The
+      format to return the content in (text, markdown, or html)\",\"type\":\"string\"},\"timeout\":{\"description\":\"Optional
+      timeout in seconds (max 120)\",\"type\":\"integer\"},\"url\":{\"description\":\"The
+      URL to fetch content from\",\"type\":\"string\"}},\"required\":[\"url\",\"format\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"glob\",\"strict\":false,\"description\":\"Find
+      files by name/pattern (glob syntax), sorted by modification time; max 100 results;
+      skips hidden files. Use grep to search file contents.\\n\",\"parameters\":{\"properties\":{\"path\":{\"description\":\"The
+      directory to search in. Defaults to the current working directory.\",\"type\":\"string\"},\"pattern\":{\"description\":\"The
+      glob pattern to match files against\",\"type\":\"string\"}},\"required\":[\"pattern\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"grep\",\"strict\":false,\"description\":\"Search
+      file contents by regex or literal text; returns matching file paths sorted by
+      modification time (max 100); respects .gitignore. Use glob to filter by filename,
+      not contents.\\n\",\"parameters\":{\"properties\":{\"include\":{\"description\":\"File
+      pattern to include in the search (e.g. \\\"*.js\\\", \\\"*.{ts,tsx}\\\")\",\"type\":\"string\"},\"literal_text\":{\"description\":\"If
+      true, the pattern will be treated as literal text with special regex characters
+      escaped. Default is false.\",\"type\":\"boolean\"},\"path\":{\"description\":\"The
+      directory to search in. Defaults to the current working directory.\",\"type\":\"string\"},\"pattern\":{\"description\":\"The
+      regex pattern to search for in file contents\",\"type\":\"string\"}},\"required\":[\"pattern\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"ls\",\"strict\":false,\"description\":\"List
+      files and directories as a tree; skips hidden files and common system dirs;
+      max 1000 files. Use glob to find files by pattern, grep to search contents.\\n\",\"parameters\":{\"properties\":{\"depth\":{\"description\":\"The
+      maximum depth to traverse\",\"type\":\"integer\"},\"ignore\":{\"description\":\"List
+      of glob patterns to ignore\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"path\":{\"description\":\"The
+      path to the directory to list (defaults to current working directory)\",\"type\":\"string\"}},\"required\":[],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"sourcegraph\",\"strict\":false,\"description\":\"Search
+      code across public GitHub repositories via Sourcegraph; supports regex, language/repo/file
+      filters, and symbol search (max 20 results). Only searches public repos.\\n\",\"parameters\":{\"properties\":{\"context_window\":{\"description\":\"The
+      context around the match to return (default: 10 lines)\",\"type\":\"integer\"},\"count\":{\"description\":\"Optional
+      number of results to return (default: 10, max: 20)\",\"type\":\"integer\"},\"query\":{\"description\":\"The
+      Sourcegraph search query\",\"type\":\"string\"},\"timeout\":{\"description\":\"Optional
+      timeout in seconds (max 120)\",\"type\":\"integer\"}},\"required\":[\"query\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"view\",\"strict\":false,\"description\":\"Read
+      a file by path with line numbers; supports offset and line limit (default 200,
+      max 200KB returned file content section); renders images (PNG, JPEG, GIF, WebP);
+      use ls for directories.\\n\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"The
+      path to the file to read\",\"type\":\"string\"},\"limit\":{\"description\":\"The
+      number of lines to read (defaults to 200)\",\"type\":\"integer\"},\"offset\":{\"description\":\"The
+      line number to start reading from (0-based)\",\"type\":\"integer\"}},\"required\":[\"file_path\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"write\",\"strict\":false,\"description\":\"Create
+      or overwrite a file with given content; auto-creates parent dirs. Cannot append.
+      Read the file first to avoid conflicts. For surgical changes use edit or multiedit.\",\"parameters\":{\"properties\":{\"content\":{\"description\":\"The
+      content to write to the file\",\"type\":\"string\"},\"file_path\":{\"description\":\"The
+      path to the file to write\",\"type\":\"string\"}},\"required\":[\"file_path\",\"content\"],\"type\":\"object\"}},\"type\":\"function\"}],\"stream\":true}"
+    headers:
+      Accept:
+      - application/json
+      Content-Type:
+      - application/json
+      User-Agent:
+      - Charm-Crush/devel (https://charm.land/crush)
+    url: https://hyper.charm.land/v1/chat/completions
+    method: POST
+  response:
+    proto: HTTP/2.0
+    proto_major: 2
+    proto_minor: 0
+    content_length: -1
+    uncompressed: true
+    body: |+
+      data: {"id":"chatcmpl-37b73d800f3a5b45d46026d3","object":"chat.completion.chunk","created":1795923294,"model":"prism-flash","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-37b73d800f3a5b45d46026d3","object":"chat.completion.chunk","created":1795923294,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"The"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-37b73d800f3a5b45d46026d3","object":"chat.completion.chunk","created":1795923294,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" user wants me to use the sourcegraph tool to search for 'func main' in Go repositories. Let me use the sourcegraph tool with an appropriate query."},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-37b73d800f3a5b45d46026d3","object":"chat.completion.chunk","created":1795923294,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"id":"chatcmpl-tool-811d9e836e098576","type":"function","index":0,"function":{"name":"sourcegraph","arguments":""}}]},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-37b73d800f3a5b45d46026d3","object":"chat.completion.chunk","created":1795923294,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"count\": 10, \"query\": \"func main lang:Go\"}"}}]},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-37b73d800f3a5b45d46026d3","object":"chat.completion.chunk","created":1795923294,"model":"prism-flash","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+      data: {"id":"chatcmpl-37b73d800f3a5b45d46026d3","object":"chat.completion.chunk","created":1795923294,"model":"prism-flash","choices":[],"usage":{"prompt_tokens":8111,"completion_tokens":55,"total_tokens":8166,"prompt_tokens_details":{"cached_tokens":6912},"completion_tokens_details":{"reasoning_tokens":33},"cost":{"usd":0.00125510908,"hypercredits":0.0251021816}}}
+
+      data: [DONE]
+
+    headers:
+      Content-Type:
+      - text/event-stream
+    status: 200 OK
+    code: 200
+    duration: 1.703786417s
+- id: 2
+  request:
+    proto: HTTP/1.1
+    proto_major: 1
+    proto_minor: 1
+    content_length: 424
+    host: sourcegraph.com
+    body: '{"query":"query Search($query: String!) { search(query: $query, version:
+      V2, patternType: keyword ) { results { matchCount, limitHit, resultCount, approximateResultCount,
+      missing { name }, timedout { name }, indexUnavailable, results { __typename,
+      ... on FileMatch { repository { name }, file { path, url, content }, lineMatches
+      { preview, lineNumber, offsetAndLengths } } } } } }","variables":{"query":"func
+      main lang:Go"}}'
+    headers:
+      Content-Type:
+      - application/json
+      User-Agent:
+      - crush/1.0
+    url: https://sourcegraph.com/.api/graphql
+    method: POST
+  response:
+    proto: HTTP/2.0
+    proto_major: 2
+    proto_minor: 0
+    content_length: -1
+    uncompressed: true
+    body: '{"data":{"search":{"results":{"matchCount":30,"limitHit":true,"resultCount":30,"approximateResultCount":"30+","missing":[],"timedout":[],"indexUnavailable":false,"results":[{"__typename":"FileMatch","repository":{"name":"github.com/remotion-dev/remotion"},"file":{"path":"packages/lambda-go-example/main.go","url":"/r/github.com/remotion-dev/remotion/-/blob/packages/lambda-go-example/main.go","content":"package
+      main\n\nimport (\n\t\"fmt\"\n\t\"log\"\n\t\"os\"\n\t\"time\"\n\n\t\"github.com/go-playground/validator/v10\"\n\t\"github.com/joho/godotenv\"\n\t\"github.com/remotion-dev/lambda_go_sdk\"\n)\n\ntype
+      ValidationError struct {\n\tField   string\n\tMessage string\n}\n\nfunc msgForTag(fe
+      validator.FieldError) string {\n\tswitch fe.Tag() {\n\tcase \"required\":\n\t\treturn
+      \"This field is required\"\n\n\t}\n\treturn fe.Error() // default error\n}\n\nfunc
+      main() {\n\n\t// Load the environment variables from the .env file\n\terr :=
+      godotenv.Load()\n\tif err != nil {\n\t\tlog.Printf(\"No .env file\")\n\t}\n\n\t//
+      Specify the URL to your Webpack bundle\n\tserveUrl := os.Getenv(\"REMOTION_APP_SERVE_URL\")\n\t//
+      Specify the function you would like to call\n\tfunctionName := os.Getenv(\"REMOTION_APP_FUNCTION_NAME\")\n\t//
+      Specify the region you deployed to, for example \"us-east-1\"\n\tregion := os.Getenv(\"REMOTION_APP_REGION\")\n\n\t//
+      Set parameters for render\n\trenderInputRequest := lambda_go_sdk.RemotionOptions{\n\t\tServeUrl:     serveUrl,\n\t\tFunctionName:
+      functionName,\n\t\tRegion:       region,\n\t\t// The data that composition will
+      use\n\t\tInputProps: map[string]interface{}{\n\t\t\t\"data\": \"Let''s play\",\n\t\t},\n\t\tComposition:
+      \"react-svg\", // The composition to use\n\n\t}\n\n\t// Execute the render process\n\trenderResponse,
+      renderError := lambda_go_sdk.RenderMediaOnLambda(renderInputRequest)\n\n\t//
+      Check if there are validation errors\n\tif renderError != nil {\n\t\t// Try
+      to assert the error as validator.ValidationErrors\n\t\tif validationErrs, ok
+      := renderError.(validator.ValidationErrors); ok {\n\t\t\tvalidationOut := make([]ValidationError,
+      len(validationErrs))\n\n\t\t\tfor i, fieldError := range validationErrs {\n\t\t\t\tvalidationOut[i]
+      = ValidationError{\n\t\t\t\t\tField:   fieldError.Field(),\n\t\t\t\t\tMessage:
+      msgForTag(fieldError),\n\t\t\t\t}\n\t\t\t}\n\n\t\t\t// Print each formatted
+      validation error\n\t\t\tfor _, apiError := range validationOut {\n\t\t\t\tfmt.Printf(\"%s:
+      %s\\n\", apiError.Field, apiError.Message)\n\t\t\t}\n\t\t} else {\n\t\t\t//
+      If the type is not ValidationErrors, rethrow the error or handle it differently\n\t\t\tfmt.Printf(\"An
+      error occurred: %s\\n\", renderError)\n\t\t}\n\t\treturn\n\t}\n\n\t/// Get bucket
+      information\n\tfmt.Printf(\"bucketName: %s\\nRenderId: %s\\n\", renderResponse.BucketName,
+      renderResponse.RenderId)\n\t// Render Progress request\n\trenderProgressInputRequest
+      := lambda_go_sdk.RenderConfig{\n\t\tFunctionName: functionName,\n\t\tRegion:       region,\n\t\tRenderId:     renderResponse.RenderId,\n\t\tBucketName:   renderResponse.BucketName,\n\t\tLogLevel:     \"info\",\n\t}\n\n\t//
+      Keep checking progress until render is complete\n\tfor {\n\t\t// Execute getting
+      the render progress\n\t\trenderProgressResponse, renderProgressError := lambda_go_sdk.GetRenderProgress(renderProgressInputRequest)\n\n\t\t//
+      Check if we have error\n\t\tif renderProgressError != nil {\n\t\t\tlog.Fatalf(\"%s
+      %s\", \"Invalid render progress response\", renderProgressError)\n\t\t}\n\n\t\tif
+      len(renderProgressResponse.Errors) \u003e 0 {\n\t\t\tfmt.Printf(\"errors: %v\\n\",
+      renderProgressResponse.Errors)\n\t\t}\n\t\tif renderProgressResponse.FatalErrorEncountered
+      {\n\t\t\tlog.Fatalf(\"%s %v\", \"Fatal error encountered\", renderProgressResponse.Errors)\n\t\t}\n\n\t\t//
+      Get the overall render progress\n\t\tfmt.Printf(\"overallprogress: %f\\n\",
+      renderProgressResponse.OverallProgress)\n\n\t\tif renderProgressResponse.OverallProgress
+      \u003e= 1.0 {\n\t\t\tfmt.Printf(\"Render completed %s\\n\", *renderProgressResponse.OutputFile)\n\t\t\tbreak\n\t\t}\n\n\t\t//
+      Wait a bit before checking again\n\t\ttime.Sleep(1 * time.Second)\n\t}\n}\n"},"lineMatches":[{"preview":"func
+      main() {","lineNumber":27,"offsetAndLengths":[[0,9]]},{"preview":"package main","lineNumber":0,"offsetAndLengths":[[8,4]]},{"preview":"\t\tFunctionName:
+      functionName,","lineNumber":45,"offsetAndLengths":[[2,4],[16,4]]},{"preview":"\t\tFunctionName:
+      functionName,","lineNumber":86,"offsetAndLengths":[[2,4],[16,4]]},{"preview":"\t//
+      Specify the function you would like to call","lineNumber":37,"offsetAndLengths":[[16,4]]},{"preview":"\tfunctionName
+      := os.Getenv(\"REMOTION_APP_FUNCTION_NAME\")","lineNumber":38,"offsetAndLengths":[[1,4],[41,4]]},{"preview":"func
+      msgForTag(fe validator.FieldError) string {","lineNumber":18,"offsetAndLengths":[[0,4]]}]},{"__typename":"FileMatch","repository":{"name":"github.com/hoppscotch/hoppscotch"},"file":{"path":"packages/hoppscotch-selfhost-web/webapp-server/main.go","url":"/r/github.com/hoppscotch/hoppscotch/-/blob/packages/hoppscotch-selfhost-web/webapp-server/main.go","content":"//
+      Hoppscotch Webapp Server\n//\n// Builds a signed bundle from frontend assets
+      and serves it over HTTP.\n// The bundle is zstd-compressed and signed with ed25519
+      so clients can verify integrity.\n\npackage main\n\nimport (\n\t\"context\"\n\t\"fmt\"\n\t\"log\"\n\t\"net/http\"\n\t\"os\"\n\t\"os/signal\"\n\t\"syscall\"\n\t\"time\"\n\n\t\"hoppscotch-selfhost-web/webapp-server/internal/bundle\"\n\t\"hoppscotch-selfhost-web/webapp-server/internal/config\"\n\t\"hoppscotch-selfhost-web/webapp-server/internal/crypto\"\n\t\"hoppscotch-selfhost-web/webapp-server/internal/server\"\n)\n\nfunc
+      main() {\n\tlog.Println(\"Initializing Hoppscotch Web Static Server\")\n\n\tcfg
+      := config.Load()\n\n\t// NOTE: key generation handles persistence internally\n\t//
+      it''ll try env vars first, then disk, then generate new\n\tkeyPair, err := crypto.GenerateKeyPair()\n\tif
+      err != nil {\n\t\tlog.Fatalf(\"Failed to generate key pair: %v\", err)\n\t}\n\n\tbuilder,
+      err := bundle.NewBuilder()\n\tif err != nil {\n\t\tlog.Fatalf(\"Failed to create
+      bundle builder: %v\", err)\n\t}\n\n\t// this walks the frontend dir and creates
+      a zstd-compressed zip\n\tcontent, files, err := builder.Build(cfg.FrontendPath)\n\tif
+      err != nil {\n\t\tlog.Fatalf(\"Failed to build bundle: %v\", err)\n\t}\n\n\t//
+      manager holds the bundle in memory and handles signing\n\tbundleManager, err
+      := bundle.NewManager(\n\t\tcontent,\n\t\tfiles,\n\t\tkeyPair.SigningKey,\n\t\tkeyPair.VerifyingKey,\n\t\tbundle.DefaultMaxSize,\n\t)\n\tif
+      err != nil {\n\t\tlog.Fatalf(\"Failed to create bundle manager: %v\", err)\n\t}\n\n\tsrv
+      := server.New(bundleManager)\n\tmux := http.NewServeMux()\n\tsrv.RegisterRoutes(mux)\n\n\taddr
+      := fmt.Sprintf(\":%d\", cfg.Port)\n\n\t// NOTE: timeouts default to conservative
+      values but can be overridden\n\t// via WEBAPP_SERVER_READ_TIMEOUT, WEBAPP_SERVER_WRITE_TIMEOUT,
+      WEBAPP_SERVER_IDLE_TIMEOUT\n\t// (Go duration strings, e.g. \"30s\", \"2m\",
+      \"0\" to disable)\n\thttpServer := \u0026http.Server{\n\t\tAddr:         addr,\n\t\tHandler:      mux,\n\t\tReadTimeout:  cfg.ReadTimeout,\n\t\tWriteTimeout:
+      cfg.WriteTimeout,\n\t\tIdleTimeout:  cfg.IdleTimeout,\n\t}\n\n\tgo func() {\n\t\tlog.Printf(\"Server
+      starting on %s\", addr)\n\t\tif err := httpServer.ListenAndServe(); err != nil
+      \u0026\u0026 err != http.ErrServerClosed {\n\t\t\tlog.Fatalf(\"Server failed:
+      %v\", err)\n\t\t}\n\t}()\n\n\t// wait for shutdown signal\n\tquit := make(chan
+      os.Signal, 1)\n\tsignal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)\n\t\u003c-quit\n\n\tlog.Println(\"Server
+      shutting down...\")\n\n\t// give in-flight requests 30s to finish\n\tctx, cancel
+      := context.WithTimeout(context.Background(), 30*time.Second)\n\tdefer cancel()\n\n\tif
+      err := httpServer.Shutdown(ctx); err != nil {\n\t\tlog.Printf(\"Server forced
+      to shutdown: %v\", err)\n\t}\n\n\tlog.Println(\"Server stopped\")\n}\n"},"lineMatches":[{"preview":"func
+      main() {","lineNumber":23,"offsetAndLengths":[[0,9]]},{"preview":"package main","lineNumber":5,"offsetAndLengths":[[8,4]]},{"preview":"\tgo
+      func() {","lineNumber":75,"offsetAndLengths":[[4,4]]}]},{"__typename":"FileMatch","repository":{"name":"github.com/tt-a1i/archify"},"file":{"path":"archify/modules/code-analysis/extract/go/extract.go","url":"/r/github.com/tt-a1i/archify/-/blob/archify/modules/code-analysis/extract/go/extract.go","content":"//
+      Project source comes only from the captured stdin snapshot. Optional SDK\n//
+      export preparation runs in an empty directory, only for known standard\n// packages;
+      project modules, code, tests and generators are never invoked.\npackage main\n\nimport
+      (\n\t\"bytes\"\n\t\"context\"\n\t\"crypto/sha256\"\n\t\"encoding/hex\"\n\t\"encoding/json\"\n\t\"fmt\"\n\t\"go/ast\"\n\t\"go/build\"\n\t\"go/importer\"\n\t\"go/parser\"\n\t\"go/token\"\n\t\"go/types\"\n\t\"io\"\n\t\"os\"\n\t\"os/exec\"\n\t\"path\"\n\t\"path/filepath\"\n\t\"runtime\"\n\t\"sort\"\n\t\"strconv\"\n\t\"strings\"\n\t\"time\"\n)\n\ntype
+      record = map[string]interface{}\ntype request struct {\n\tSources         map[string][]byte
+      `json:\"sources\"`\n\tModule          string            `json:\"module\"`\n\tLanguageVersion
+      string            `json:\"languageVersion\"`\n\tStdlib          bool              `json:\"stdlib\"`\n\tGOOS            string            `json:\"goos\"`\n\tGOARCH          string            `json:\"goarch\"`\n\tTags            []string          `json:\"tags\"`\n\tTests           bool              `json:\"tests\"`\n}\ntype
+      group struct {\n\tid, pkgPath, name string\n\tfiles             []*ast.File\n\tnames             []string\n\tinfo              *types.Info\n\tpkg               *types.Package\n\tchecking          bool\n\tcounts            map[string]int\n\tmethods           map[string][]types.Type\n}\ntype
+      interfaceInfo struct {\n\tnamed    *types.Named\n\tiface    *types.Interface\n\trecord   record\n\tcomplete
+      bool\n\tchecked  bool\n\tvisiting bool\n\treason   string\n}\ntype concreteType
+      struct {\n\tnamed  *types.Named\n\trecord record\n}\ntype loader struct {\n\tstdlib           types.Importer\n\tsdkExports       map[string]string\n\tsdkLoaded        map[string]record\n\tsdk              record\n\treq              request\n\tfset             *token.FileSet\n\tgroups           map[string]*group\n\tpackages         map[string]*group\n\texternal         map[string]*types.Package\n\tdiagnostics      []string\n\terrors           int\n\tasts             map[string]*ast.File\n\tselected         []string\n\texcluded         []record\n\tparseErrors      []record\n\tinvalidDirs      map[string]bool\n\tdefinitions      map[token.Pos]record\n\tinterfaceMethods
+      map[token.Pos]record\n\tinterfaceInfos   []*interfaceInfo\n\tinterfaceEdges   []record\n\tinterfaceReport  record\n\tfunctions        []record\n}\n\nfunc
+      (l *loader) Import(p string) (*types.Package, error) {\n\tif g := l.packages[p];
+      g != nil {\n\t\tif g.checking {\n\t\t\treturn nil, fmt.Errorf(\"import cycle
+      involving %s\", p)\n\t\t}\n\t\treturn l.check(g), nil\n\t}\n\tif l.req.Stdlib
+      \u0026\u0026 p == \"unsafe\" {\n\t\treturn types.Unsafe, nil\n\t}\n\tif _, ok
+      := l.sdkExports[p]; ok {\n\t\treturn l.stdlib.Import(p)\n\t}\n\tif q := l.external[p];
+      q != nil {\n\t\treturn q, nil\n\t}\n\t// External packages deliberately have
+      no declarations. Incomplete typing is\n\t// reported; missing external symbols
+      cannot manufacture a project target.\n\tq := types.NewPackage(p, path.Base(p))\n\tq.MarkComplete()\n\tl.external[p]
+      = q\n\treturn q, nil\n}\n\n// Metadata classification comes from the SDK, never
+      a project module lookup.\ntype sdkPackage struct {\n\tImportPath string\n\tExport     string\n\tStandard   bool\n}\n\nfunc
+      (l *loader) prepareSDK() error {\n\tl.sdk = record{\"mode\": \"disabled\", \"packages\":
+      []record{}, \"projectCommands\": false, \"sourceFilesAnalyzed\": false}\n\tl.sdkLoaded
+      = map[string]record{}\n\tif !l.req.Stdlib {\n\t\treturn nil\n\t}\n\tl.sdk[\"mode\"]
+      = \"compiler-exports\"\n\tl.sdk[\"toolchain\"] = runtime.Version()\n\tl.sdk[\"network\"]
+      = \"module-proxy-and-checksum-disabled\"\n\t// Avoid SDK subprocesses for captures
+      that cannot import a standard package.\n\tpotential := map[string]bool{}\n\tfor
+      _, file := range l.asts {\n\t\tfor _, spec := range file.Imports {\n\t\t\tp,
+      err := strconv.Unquote(spec.Path.Value)\n\t\t\tif err == nil \u0026\u0026 p
+      == \"unsafe\" {\n\t\t\t\tl.sdk[\"intrinsicPackages\"] = []string{\"unsafe\"}\n\t\t\t}\n\t\t\tif
+      err == nil \u0026\u0026 l.packages[p] == nil \u0026\u0026 !strings.Contains(strings.Split(p,
+      \"/\")[0], \".\") \u0026\u0026 p != \"unsafe\" {\n\t\t\t\tpotential[p] = true\n\t\t\t}\n\t\t}\n\t}\n\tif
+      len(potential) == 0 {\n\t\treturn nil\n\t}\n\ttemporary, err := os.MkdirTemp(\"\",
+      \"archify-go-sdk-\")\n\tif err != nil {\n\t\treturn err\n\t}\n\tdefer os.RemoveAll(temporary)\n\tgoos,
+      goarch := l.req.GOOS, l.req.GOARCH\n\tif goos == \"\" {\n\t\tgoos = build.Default.GOOS\n\t}\n\tif
+      goarch == \"\" {\n\t\tgoarch = build.Default.GOARCH\n\t}\n\ttool := filepath.Join(runtime.GOROOT(),
+      \"bin\", \"go\")\n\tif runtime.GOOS == \"windows\" {\n\t\ttool += \".exe\"\n\t}\n\tlist
+      := func(export bool, paths []string) ([]sdkPackage, error) {\n\t\targs := []string{\"list\",
+      \"-json\"}\n\t\tif export {\n\t\t\targs = append(args, \"-export\", \"-deps\")\n\t\t}\n\t\tif
+      len(l.req.Tags) \u003e 0 {\n\t\t\targs = append(args, \"-tags=\"+strings.Join(l.req.Tags,
+      \",\"))\n\t\t}\n\t\targs = append(args, paths...)\n\t\tctx, cancel := context.WithTimeout(context.Background(),
+      90*time.Second)\n\t\tdefer cancel()\n\t\tcmd := exec.CommandContext(ctx, tool,
+      args...)\n\t\tcmd.Dir = temporary\n\t\tcmd.Env = append(os.Environ(), \"GO111MODULE=off\",
+      \"GOWORK=off\", \"GOFLAGS=\", \"GOTOOLCHAIN=local\", \"GOENV=off\", \"CGO_ENABLED=0\",
+      \"GOPROXY=off\", \"GOSUMDB=off\", \"GOOS=\"+goos, \"GOARCH=\"+goarch)\n\t\tvar
+      errors bytes.Buffer\n\t\tcmd.Stderr = \u0026errors\n\t\tdata, err := cmd.Output()\n\t\tif
+      err != nil {\n\t\t\treturn nil, fmt.Errorf(\"SDK-only %v: %v: %s\", args, err,
+      strings.TrimSpace(errors.String()))\n\t\t}\n\t\tdecoder := json.NewDecoder(bytes.NewReader(data))\n\t\tvar
+      packages []sdkPackage\n\t\tfor {\n\t\t\tvar p sdkPackage\n\t\t\terr := decoder.Decode(\u0026p)\n\t\t\tif
+      err == io.EOF {\n\t\t\t\tbreak\n\t\t\t}\n\t\t\tif err != nil {\n\t\t\t\treturn
+      nil, err\n\t\t\t}\n\t\t\tpackages = append(packages, p)\n\t\t}\n\t\treturn packages,
+      nil\n\t}\n\tstandard, err := list(false, []string{\"std\"})\n\tif err != nil
+      {\n\t\treturn err\n\t}\n\twanted := []string{}\n\tfor _, p := range standard
+      {\n\t\tif p.Standard \u0026\u0026 potential[p.ImportPath] {\n\t\t\twanted =
+      append(wanted, p.ImportPath)\n\t\t}\n\t}\n\tsort.Strings(wanted)\n\tl.sdk[\"requestedPackages\"]
+      = wanted\n\tif len(wanted) == 0 {\n\t\treturn nil\n\t}\n\tpackages, err := list(true,
+      wanted)\n\tif err != nil {\n\t\treturn err\n\t}\n\tl.sdkExports = map[string]string{}\n\tfor
+      _, p := range packages {\n\t\tif p.Standard \u0026\u0026 p.Export != \"\" {\n\t\t\tl.sdkExports[p.ImportPath]
+      = p.Export\n\t\t}\n\t}\n\tl.sdk[\"exportedDependencyCount\"] = len(l.sdkExports)\n\tl.stdlib
+      = importer.ForCompiler(l.fset, \"gc\", func(p string) (io.ReadCloser, error)
+      {\n\t\tfile, ok := l.sdkExports[p]\n\t\tif !ok {\n\t\t\treturn nil, fmt.Errorf(\"SDK
+      export unavailable for %s\", p)\n\t\t}\n\t\tdata, err := os.ReadFile(file)\n\t\tif
+      err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t\tdigest := sha256.Sum256(data)\n\t\tl.sdkLoaded[p]
+      = record{\"path\": p, \"sha256\": hex.EncodeToString(digest[:]), \"bytes\":
+      len(data)}\n\t\treturn io.NopCloser(bytes.NewReader(data)), nil\n\t})\n\treturn
+      nil\n}\nfunc (l *loader) check(g *group) *types.Package {\n\tif g.pkg != nil
+      {\n\t\treturn g.pkg\n\t}\n\tg.checking = true\n\tdefer func() { g.checking =
+      false }()\n\tg.info = \u0026types.Info{Uses: map[*ast.Ident]types.Object{},
+      Defs: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}\n\tg.pkg
+      = types.NewPackage(g.pkgPath, g.name)\n\tgoarch := l.req.GOARCH\n\tif goarch
+      == \"\" {\n\t\tgoarch = build.Default.GOARCH\n\t}\n\tcfg := types.Config{GoVersion:
+      \"go\" + l.req.LanguageVersion, Importer: l, Sizes: types.SizesFor(\"gc\", goarch),
+      Error: func(err error) {\n\t\tl.errors++\n\t\tif len(l.diagnostics) \u003c 20
+      {\n\t\t\tl.diagnostics = append(l.diagnostics, err.Error())\n\t\t}\n\t}}\n\t_
+      = types.NewChecker(\u0026cfg, l.fset, g.pkg, g.info).Files(g.files)\n\treturn
+      g.pkg\n}\nfunc (l *loader) point(p token.Pos) record {\n\tpos := l.fset.PositionFor(p,
+      false)\n\tb := l.req.Sources[pos.Filename]\n\tstart := pos.Offset\n\tfor start
+      \u003e 0 \u0026\u0026 b[start-1] != ''\\n'' {\n\t\tstart--\n\t}\n\tcol := 1\n\tfor
+      _, r := range string(b[start:pos.Offset]) {\n\t\tcol++\n\t\tif r \u003e 0xffff
+      {\n\t\t\tcol++\n\t\t}\n\t}\n\treturn record{\"line\": pos.Line, \"column\":
+      col}\n}\nfunc (l *loader) span(n ast.Node) record {\n\ta, b := l.point(n.Pos()),
+      l.point(n.End())\n\treturn record{\"line\": a[\"line\"], \"column\": a[\"column\"],
+      \"endLine\": b[\"line\"], \"endColumn\": b[\"column\"]}\n}\nfunc (l *loader)
+      definition(file string, fn *ast.FuncDecl) record {\n\tr := l.span(fn)\n\tstart,
+      end := l.fset.PositionFor(fn.Pos(), false).Offset, l.fset.PositionFor(fn.End(),
+      false).Offset\n\tsum := sha256.Sum256(l.req.Sources[file][start:end])\n\tr[\"sha256\"]
+      = hex.EncodeToString(sum[:])\n\tqualname := fn.Name.Name\n\tif fn.Recv != nil
+      \u0026\u0026 len(fn.Recv.List) \u003e 0 {\n\t\tvar buf bytes.Buffer // receiver
+      source keeps pointer/generic identity without pretending dispatch.\n\t\ta, b
+      := l.fset.PositionFor(fn.Recv.List[0].Type.Pos(), false).Offset, l.fset.PositionFor(fn.Recv.List[0].Type.End(),
+      false).Offset\n\t\tbuf.Write(l.req.Sources[file][a:b])\n\t\tqualname = buf.String()
+      + \".\" + qualname\n\t}\n\tcomplexity, nesting, deepest := 1, 0, r[\"line\"].(int)\n\tvar
+      visit func(ast.Node, int)\n\tvisit = func(n ast.Node, depth int) {\n\t\tif n
+      == nil {\n\t\t\treturn\n\t\t}\n\t\tast.Inspect(n, func(child ast.Node) bool
+      {\n\t\t\tif child == nil {\n\t\t\t\treturn false\n\t\t\t}\n\t\t\tif child ==
+      n {\n\t\t\t\treturn true\n\t\t\t}\n\t\t\tif _, ok := child.(*ast.FuncLit); ok
+      {\n\t\t\t\treturn false\n\t\t\t}\n\t\t\tbranch := false\n\t\t\tswitch x := child.(type)
+      {\n\t\t\tcase *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt:\n\t\t\t\tcomplexity++\n\t\t\t\tbranch
+      = true\n\t\t\tcase *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:\n\t\t\t\tbranch
+      = true\n\t\t\tcase *ast.CaseClause:\n\t\t\t\tif len(x.List) \u003e 0 {\n\t\t\t\t\tcomplexity++\n\t\t\t\t}\n\t\t\tcase
+      *ast.CommClause:\n\t\t\t\tif x.Comm != nil {\n\t\t\t\t\tcomplexity++\n\t\t\t\t}\n\t\t\tcase
+      *ast.BinaryExpr:\n\t\t\t\tif x.Op == token.LAND || x.Op == token.LOR {\n\t\t\t\t\tcomplexity++\n\t\t\t\t}\n\t\t\t}\n\t\t\tif
+      branch {\n\t\t\t\td := depth + 1\n\t\t\t\tif d \u003e nesting {\n\t\t\t\t\tnesting
+      = d\n\t\t\t\t\tdeepest = l.fset.PositionFor(child.Pos(), false).Line\n\t\t\t\t}\n\t\t\t\tvisit(child,
+      d)\n\t\t\t\treturn false\n\t\t\t}\n\t\t\treturn true\n\t\t})\n\t}\n\tvisit(fn.Body,
+      0)\n\treturn record{\"file\": file, \"name\": fn.Name.Name, \"qualname\": qualname,
+      \"line\": r[\"line\"], \"endLine\": r[\"endLine\"], \"complexity\": complexity,
+      \"nesting\": nesting, \"deepestLine\": deepest, \"sourceRange\": r, \"definition\":
+      record{\"kind\": \"FuncDecl\", \"sourceRange\": r}}\n}\nfunc positionWithin(call,
+      span record) bool {\n\tline, column := call[\"line\"].(int), call[\"column\"].(int)\n\tstartLine,
+      startColumn := span[\"line\"].(int), span[\"column\"].(int)\n\tendLine, endColumn
+      := span[\"endLine\"].(int), span[\"endColumn\"].(int)\n\tif line \u003c startLine
+      || line \u003e endLine {\n\t\treturn false\n\t}\n\tif line == startLine \u0026\u0026
+      column \u003c startColumn {\n\t\treturn false\n\t}\n\tif line == endLine \u0026\u0026
+      column \u003e endColumn {\n\t\treturn false\n\t}\n\treturn true\n}\nfunc positionBefore(a,
+      b record) bool {\n\tif a[\"line\"].(int) != b[\"line\"].(int) {\n\t\treturn
+      a[\"line\"].(int) \u003c b[\"line\"].(int)\n\t}\n\treturn a[\"column\"].(int)
+      \u003c b[\"column\"].(int)\n}\nfunc (l *loader) annotateCallers(calls []record)
+      {\n\tfor _, call := range calls {\n\t\tfile, _ := call[\"file\"].(string)\n\t\tvar
+      best record\n\t\tfor _, def := range l.functions {\n\t\t\tif def[\"file\"] !=
+      file {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tkind, _ := def[\"definition\"].(record)[\"kind\"].(string)\n\t\t\tspan,
+      _ := def[\"sourceRange\"].(record)\n\t\t\tif kind != \"FuncDecl\" || !positionWithin(call,
+      span) {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tif best == nil || positionBefore(best[\"sourceRange\"].(record),
+      span) {\n\t\t\t\tbest = def\n\t\t\t}\n\t\t}\n\t\tif best == nil {\n\t\t\tcontinue\n\t\t}\n\t\tspan
+      := best[\"sourceRange\"].(record)\n\t\tkind := \"function\"\n\t\tif best[\"qualname\"]
+      != best[\"name\"] {\n\t\t\tkind = \"method\"\n\t\t}\n\t\tcall[\"directCaller\"]
+      = record{\"file\": file, \"name\": best[\"name\"], \"qualname\": best[\"qualname\"],
+      \"kind\": kind, \"line\": span[\"line\"], \"column\": span[\"column\"]}\n\t}\n}\nfunc
+      (l *loader) interfaceMethod(file, owner string, name *ast.Ident, field *ast.Field)
+      record {\n\tr := l.span(field)\n\tstart, end := l.fset.PositionFor(field.Pos(),
+      false).Offset, l.fset.PositionFor(field.End(), false).Offset\n\tsum := sha256.Sum256(l.req.Sources[file][start:end])\n\tr[\"sha256\"]
+      = hex.EncodeToString(sum[:])\n\tqualname := name.Name\n\tif owner != \"\" {\n\t\tqualname
+      = owner + \".\" + qualname\n\t}\n\treturn record{\"file\": file, \"name\": name.Name,
+      \"qualname\": qualname, \"line\": r[\"line\"], \"endLine\": r[\"endLine\"],
+      \"complexity\": 1, \"nesting\": 0, \"deepestLine\": r[\"line\"], \"sourceRange\":
+      r, \"definition\": record{\"kind\": \"InterfaceMethod\", \"sourceRange\": r}}\n}\nfunc
+      (l *loader) prepare() {\n\tctx := build.Default\n\tif l.req.GOOS != \"\" {\n\t\tctx.GOOS
+      = l.req.GOOS\n\t}\n\tif l.req.GOARCH != \"\" {\n\t\tctx.GOARCH = l.req.GOARCH\n\t}\n\tctx.BuildTags
+      = l.req.Tags\n\tctx.CgoEnabled = false\n\tctx.OpenFile = func(file string) (io.ReadCloser,
+      error) {\n\t\tb, ok := l.req.Sources[path.Clean(filepath.ToSlash(file))]\n\t\tif
+      !ok {\n\t\t\treturn nil, os.ErrNotExist\n\t\t}\n\t\treturn io.NopCloser(bytes.NewReader(b)),
+      nil\n\t}\n\tnames := make([]string, 0, len(l.req.Sources))\n\tfor f := range
+      l.req.Sources {\n\t\tnames = append(names, f)\n\t}\n\tsort.Strings(names)\n\tfor
+      _, file := range names {\n\t\tif !l.req.Tests \u0026\u0026 strings.HasSuffix(file,
+      \"_test.go\") {\n\t\t\tl.excluded = append(l.excluded, record{\"file\": file,
+      \"reason\": \"tests-disabled\"})\n\t\t\tcontinue\n\t\t}\n\t\tmatched, err :=
+      ctx.MatchFile(path.Dir(file), path.Base(file))\n\t\tif err != nil {\n\t\t\tl.selected
+      = append(l.selected, file)\n\t\t\tl.parseErrors = append(l.parseErrors, record{\"path\":
+      file, \"message\": err.Error()})\n\t\t\tl.invalidDirs[path.Dir(file)] = true\n\t\t\tcontinue\n\t\t}\n\t\tif
+      !matched {\n\t\t\tl.excluded = append(l.excluded, record{\"file\": file, \"reason\":
+      \"build-conditions-or-filename\"})\n\t\t\tcontinue\n\t\t}\n\t\tf, err := parser.ParseFile(l.fset,
+      file, l.req.Sources[file], parser.AllErrors|parser.ParseComments)\n\t\tl.selected
+      = append(l.selected, file)\n\t\tif err != nil {\n\t\t\tl.parseErrors = append(l.parseErrors,
+      record{\"path\": file, \"message\": err.Error()})\n\t\t\tl.invalidDirs[path.Dir(file)]
+      = true\n\t\t\tcontinue\n\t\t}\n\t\tcgo := false\n\t\tfor _, imp := range f.Imports
+      {\n\t\t\tif imp.Path.Value == `\"C\"` {\n\t\t\t\tcgo = true\n\t\t\t}\n\t\t}\n\t\tif
+      cgo {\n\t\t\tl.selected = l.selected[:len(l.selected)-1]\n\t\t\tl.excluded =
+      append(l.excluded, record{\"file\": file, \"reason\": \"cgo-not-loaded\"})\n\t\t\tcontinue\n\t\t}\n\t\tl.asts[file]
+      = f\n\t}\n\t// Imported packages are built only from production files. Internal
+      tests use\n\t// a separate production+test variant; external tests never merge
+      declarations.\n\tfor _, file := range l.selected {\n\t\tf := l.asts[file]\n\t\tif
+      f == nil {\n\t\t\tcontinue\n\t\t}\n\t\tdir := path.Dir(file)\n\t\tpkgPath :=
+      l.req.Module\n\t\tif dir != \".\" {\n\t\t\tpkgPath += \"/\" + dir\n\t\t}\n\t\tid
+      := pkgPath\n\t\tif strings.HasSuffix(file, \"_test.go\") {\n\t\t\tid += \"#test:\"
+      + f.Name.Name\n\t\t}\n\t\tg := l.groups[id]\n\t\tif g == nil {\n\t\t\tg = \u0026group{id:
+      id, pkgPath: pkgPath, name: f.Name.Name}\n\t\t\tl.groups[id] = g\n\t\t}\n\t\tif
+      g.name != f.Name.Name {\n\t\t\tl.invalidDirs[dir] = true\n\t\t}\n\t\tg.files
+      = append(g.files, f)\n\t\tg.names = append(g.names, file)\n\t\tif !strings.HasSuffix(file,
+      \"_test.go\") {\n\t\t\tl.packages[pkgPath] = g\n\t\t}\n\t\tfor _, decl := range
+      f.Decls {\n\t\t\tif fn, ok := decl.(*ast.FuncDecl); ok \u0026\u0026 fn.Body
+      != nil {\n\t\t\t\tdef := l.definition(file, fn)\n\t\t\t\tl.functions = append(l.functions,
+      def)\n\t\t\t\tl.definitions[fn.Name.Pos()] = def\n\t\t\t}\n\t\t}\n\t\towners
+      := map[*ast.InterfaceType]string{}\n\t\tfor _, decl := range f.Decls {\n\t\t\tgd,
+      ok := decl.(*ast.GenDecl)\n\t\t\tif !ok || gd.Tok != token.TYPE {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tfor
+      _, spec := range gd.Specs {\n\t\t\t\tts := spec.(*ast.TypeSpec)\n\t\t\t\tif
+      it, ok := ts.Type.(*ast.InterfaceType); ok {\n\t\t\t\t\towners[it] = ts.Name.Name\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t\tast.Inspect(f,
+      func(n ast.Node) bool {\n\t\t\tit, ok := n.(*ast.InterfaceType)\n\t\t\tif !ok
+      {\n\t\t\t\treturn true\n\t\t\t}\n\t\t\tfor _, field := range it.Methods.List
+      {\n\t\t\t\tif _, ok := field.Type.(*ast.FuncType); !ok {\n\t\t\t\t\tcontinue\n\t\t\t\t}\n\t\t\t\tfor
+      _, name := range field.Names {\n\t\t\t\t\tdef := l.interfaceMethod(file, owners[it],
+      name, field)\n\t\t\t\t\tl.functions = append(l.functions, def)\n\t\t\t\t\tl.interfaceMethods[name.Pos()]
+      = def\n\t\t\t\t}\n\t\t\t}\n\t\t\treturn true\n\t\t})\n\t}\n\tfor _, g := range
+      l.groups {\n\t\tif !strings.Contains(g.id, \"#test:\") {\n\t\t\tcontinue\n\t\t}\n\t\tp
+      := l.packages[g.pkgPath]\n\t\tif p != nil \u0026\u0026 g.name == p.name {\n\t\t\tg.files
+      = append(append([]*ast.File{}, p.files...), g.files...)\n\t\t\tg.names = append(append([]string{},
+      p.names...), g.names...)\n\t\t} else {\n\t\t\tg.pkgPath += \"_test\"\n\t\t}\n\t}\n}\n\n//
+      A function/value/type collision is invalid Go, not an arbitrary first target.\nfunc
+      declarationCounts(files []*ast.File) map[string]int {\n\tcounts := map[string]int{}\n\tfor
+      _, f := range files {\n\t\tfor _, decl := range f.Decls {\n\t\t\tswitch d :=
+      decl.(type) {\n\t\t\tcase *ast.FuncDecl:\n\t\t\t\tif d.Recv == nil {\n\t\t\t\t\tcounts[d.Name.Name]++\n\t\t\t\t}\n\t\t\tcase
+      *ast.GenDecl:\n\t\t\t\tfor _, spec := range d.Specs {\n\t\t\t\t\tswitch x :=
+      spec.(type) {\n\t\t\t\t\tcase *ast.ValueSpec:\n\t\t\t\t\t\tfor _, name := range
+      x.Names {\n\t\t\t\t\t\t\tcounts[name.Name]++\n\t\t\t\t\t\t}\n\t\t\t\t\tcase
+      *ast.TypeSpec:\n\t\t\t\t\t\tcounts[x.Name.Name]++\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n\treturn
+      counts\n}\n\n// Compare receiver identities, not method spelling across unrelated
+      types.\n// Origin normalizes instantiated named receivers while retaining Go
+      1.18 support.\nfunc receiverOwner(t types.Type) types.Type {\n\tif p, ok :=
+      t.(*types.Pointer); ok {\n\t\tt = p.Elem()\n\t}\n\tif n, ok := t.(*types.Named);
+      ok {\n\t\tt = n.Origin()\n\t}\n\treturn t\n}\nfunc (g *group) uniqueMethod(obj
+      *types.Func) bool {\n\tif g.methods == nil {\n\t\tg.methods = map[string][]types.Type{}\n\t\tfor
+      _, file := range g.files {\n\t\t\tfor _, decl := range file.Decls {\n\t\t\t\tfn,
+      ok := decl.(*ast.FuncDecl)\n\t\t\t\tif !ok || fn.Recv == nil {\n\t\t\t\t\tcontinue\n\t\t\t\t}\n\t\t\t\tvar
+      owner types.Type\n\t\t\t\tif method, ok := g.info.Defs[fn.Name].(*types.Func);
+      ok {\n\t\t\t\t\tif sig, ok := method.Type().(*types.Signature); ok \u0026\u0026
+      sig.Recv() != nil {\n\t\t\t\t\t\towner = receiverOwner(sig.Recv().Type())\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tg.methods[fn.Name.Name]
+      = append(g.methods[fn.Name.Name], owner)\n\t\t\t}\n\t\t}\n\t}\n\tsig, ok :=
+      obj.Type().(*types.Signature)\n\tif !ok || sig.Recv() == nil {\n\t\treturn false\n\t}\n\towner,
+      count := receiverOwner(sig.Recv().Type()), 0\n\tfor _, declared := range g.methods[obj.Name()]
+      {\n\t\t// An invalid receiver cannot establish an arbitrary first method.\n\t\tif
+      declared == nil {\n\t\t\treturn false\n\t\t}\n\t\tif types.Identical(owner,
+      declared) {\n\t\t\tcount++\n\t\t}\n\t}\n\treturn count == 1\n}\nfunc interfaceSelection(selection
+      *types.Selection) bool {\n\tif selection == nil || (selection.Kind() != types.MethodVal
+      \u0026\u0026 selection.Kind() != types.MethodExpr) {\n\t\treturn false\n\t}\n\tif
+      _, typeParam := selection.Recv().(*types.TypeParam); typeParam {\n\t\treturn
+      false\n\t}\n\t_, dynamic := selection.Recv().Underlying().(*types.Interface)\n\treturn
+      dynamic\n}\nfunc concreteSelection(selection *types.Selection) bool {\n\tif
+      selection == nil || (selection.Kind() != types.MethodVal \u0026\u0026 selection.Kind()
+      != types.MethodExpr) {\n\t\treturn false\n\t}\n\treceiver := selection.Recv()\n\tif
+      p, ok := receiver.(*types.Pointer); ok {\n\t\treceiver = p.Elem()\n\t}\n\t_,
+      dynamic := receiver.Underlying().(*types.Interface)\n\treturn !dynamic\n}\n\nfunc
+      (l *loader) namedRecord(g *group, file string, ts *ast.TypeSpec, name string)
+      record {\n\tp := l.point(ts.Name.Pos())\n\treturn record{\"qualname\": name,
+      \"package\": g.pkg.Path(), \"file\": file, \"line\": p[\"line\"], \"column\":
+      p[\"column\"]}\n}\n\nfunc defColumn(def record) int {\n\tif span, ok := def[\"sourceRange\"].(record);
+      ok {\n\t\tif column, ok := span[\"column\"].(int); ok {\n\t\t\treturn column\n\t\t}\n\t}\n\treturn
+      1\n}\n\nfunc (l *loader) interfaceInfoFor(t types.Type) *interfaceInfo {\n\tfor
+      _, info := range l.interfaceInfos {\n\t\tif info.named != nil \u0026\u0026 types.Identical(t,
+      info.named) {\n\t\t\treturn info\n\t\t}\n\t}\n\treturn nil\n}\n\n// Complete
+      means every embedded interface is captured source (or the universe\n// error
+      type). External embeds are unknown, not \"no methods\".\nfunc (l *loader) interfaceComplete(info
+      *interfaceInfo) bool {\n\tif info.checked {\n\t\treturn info.complete\n\t}\n\tif
+      info.visiting {\n\t\tinfo.reason = \"cyclic-embedded-interface\"\n\t\treturn
+      false\n\t}\n\tinfo.visiting = true\n\tdefer func() { info.visiting = false }()\n\tinfo.checked
+      = true\n\tif info.iface == nil {\n\t\tinfo.reason = \"incomplete-type-check\"\n\t\treturn
+      false\n\t}\n\tinfo.iface.Complete()\n\tif !info.iface.IsMethodSet() {\n\t\tinfo.reason
+      = \"constraint-interface\"\n\t\treturn false\n\t}\n\tfor i := 0; i \u003c info.iface.NumEmbeddeds();
+      i++ {\n\t\tswitch embedded := info.iface.EmbeddedType(i).(type) {\n\t\tcase
+      *types.Named:\n\t\t\tif embedded.Obj().Pkg() == nil {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\ttarget
+      := l.interfaceInfoFor(embedded)\n\t\t\tif target == nil {\n\t\t\t\t// The method
+      set comes from SDK/export data. Its declarations\n\t\t\t\t// have no captured
+      source anchor, but the interface still carries\n\t\t\t\t// usable implementation
+      evidence for captured concrete types.\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tif !l.interfaceComplete(target)
+      {\n\t\t\t\tinfo.reason = \"incomplete-embedded-interface\"\n\t\t\t\treturn false\n\t\t\t}\n\t\tcase
+      *types.Interface:\n\t\t\tif embedded.NumMethods() \u003e 0 || embedded.NumEmbeddeds()
+      \u003e 0 {\n\t\t\t\tinfo.reason = \"anonymous-embedded-interface\"\n\t\t\t\treturn
+      false\n\t\t\t}\n\t\tdefault:\n\t\t\tinfo.reason = \"unsupported-embedded-type\"\n\t\t\treturn
+      false\n\t\t}\n\t}\n\tinfo.complete = true\n\treturn true\n}\n\nfunc (l *loader)
+      collectInterfaceEvidence() {\n\tids := make([]string, 0, len(l.groups))\n\tfor
+      id := range l.groups {\n\t\tids = append(ids, id)\n\t}\n\tsort.Strings(ids)\n\tvar
+      concretes []*concreteType\n\tgenerics := []record{}\n\tfor _, id := range ids
+      {\n\t\tg := l.groups[id]\n\t\tif g.info == nil || g.pkg == nil {\n\t\t\tcontinue\n\t\t}\n\t\tfor
+      i, f := range g.files {\n\t\t\tfile := g.names[i]\n\t\t\tif l.invalidDirs[path.Dir(file)]
+      {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tfor _, decl := range f.Decls {\n\t\t\t\tgd,
+      ok := decl.(*ast.GenDecl)\n\t\t\t\tif !ok || gd.Tok != token.TYPE {\n\t\t\t\t\tcontinue\n\t\t\t\t}\n\t\t\t\tfor
+      _, spec := range gd.Specs {\n\t\t\t\t\tts := spec.(*ast.TypeSpec)\n\t\t\t\t\tobj,
+      _ := g.info.Defs[ts.Name].(*types.TypeName)\n\t\t\t\t\tif obj == nil || obj.IsAlias()
+      {\n\t\t\t\t\t\tcontinue\n\t\t\t\t\t}\n\t\t\t\t\tnamed, ok := obj.Type().(*types.Named)\n\t\t\t\t\tif
+      !ok {\n\t\t\t\t\t\tcontinue\n\t\t\t\t\t}\n\t\t\t\t\t_, isInterface := ts.Type.(*ast.InterfaceType)\n\t\t\t\t\trec
+      := l.namedRecord(g, file, ts, ts.Name.Name)\n\t\t\t\t\tif named.TypeParams().Len()
+      \u003e 0 {\n\t\t\t\t\t\tif isInterface {\n\t\t\t\t\t\t\tgenerics = append(generics,
+      rec)\n\t\t\t\t\t\t}\n\t\t\t\t\t\tcontinue\n\t\t\t\t\t}\n\t\t\t\t\tif isInterface
+      {\n\t\t\t\t\t\tiface, _ := named.Underlying().(*types.Interface)\n\t\t\t\t\t\tif
+      iface == nil {\n\t\t\t\t\t\t\tcontinue\n\t\t\t\t\t\t}\n\t\t\t\t\t\tl.interfaceInfos
+      = append(l.interfaceInfos, \u0026interfaceInfo{named: named, iface: iface, record:
+      rec})\n\t\t\t\t\t\tcontinue\n\t\t\t\t\t}\n\t\t\t\t\tif _, dynamic := named.Underlying().(*types.Interface);
+      dynamic {\n\t\t\t\t\t\tcontinue\n\t\t\t\t\t}\n\t\t\t\t\tconcretes = append(concretes,
+      \u0026concreteType{named: named, record: rec})\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n\tsort.Slice(l.interfaceInfos,
+      func(i, j int) bool {\n\t\ta, b := l.interfaceInfos[i].record, l.interfaceInfos[j].record\n\t\tif
+      a[\"package\"] != b[\"package\"] {\n\t\t\treturn a[\"package\"].(string) \u003c
+      b[\"package\"].(string)\n\t\t}\n\t\tif a[\"file\"] != b[\"file\"] {\n\t\t\treturn
+      a[\"file\"].(string) \u003c b[\"file\"].(string)\n\t\t}\n\t\tif a[\"line\"]
+      != b[\"line\"] {\n\t\t\treturn a[\"line\"].(int) \u003c b[\"line\"].(int)\n\t\t}\n\t\treturn
+      a[\"qualname\"].(string) \u003c b[\"qualname\"].(string)\n\t})\n\tsort.Slice(concretes,
+      func(i, j int) bool {\n\t\ta, b := concretes[i].record, concretes[j].record\n\t\tif
+      a[\"package\"] != b[\"package\"] {\n\t\t\treturn a[\"package\"].(string) \u003c
+      b[\"package\"].(string)\n\t\t}\n\t\tif a[\"file\"] != b[\"file\"] {\n\t\t\treturn
+      a[\"file\"].(string) \u003c b[\"file\"].(string)\n\t\t}\n\t\tif a[\"line\"]
+      != b[\"line\"] {\n\t\t\treturn a[\"line\"].(int) \u003c b[\"line\"].(int)\n\t\t}\n\t\treturn
+      a[\"qualname\"].(string) \u003c b[\"qualname\"].(string)\n\t})\n\tedges := []record{}\n\tseen
+      := map[string]bool{}\n\tedgeInterfaces := map[string]bool{}\n\tcomplete := map[string]bool{}\n\tincomplete
+      := []record{}\n\tincompleteSeen := map[string]bool{}\n\twithout := []record{}\n\twithoutSeen
+      := map[string]bool{}\n\tif generics == nil {\n\t\tgenerics = []record{}\n\t}\n\tfor
+      _, info := range l.interfaceInfos {\n\t\tkey := fmt.Sprintf(\"%s|%s|%s|%d\",
+      info.record[\"package\"], info.record[\"qualname\"], info.record[\"file\"],
+      info.record[\"line\"])\n\t\tif !l.interfaceComplete(info) {\n\t\t\tif !incompleteSeen[key]
+      {\n\t\t\t\tincompleteSeen[key] = true\n\t\t\t\tincomplete = append(incomplete,
+      record{\"interface\": info.record, \"reason\": info.reason})\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tcomplete[key]
+      = true\n\t\tif info.iface.NumMethods() == 0 {\n\t\t\tcontinue\n\t\t}\n\t\temitted
+      := false\n\t\tfor i := 0; i \u003c info.iface.NumMethods(); i++ {\n\t\t\tmethod
+      := info.iface.Method(i)\n\t\t\tanchor := l.interfaceMethods[method.Pos()]\n\t\t\tvar
+      methodRec record\n\t\t\tif anchor != nil {\n\t\t\t\tmethodRec = record{\"qualname\":
+      anchor[\"qualname\"], \"name\": anchor[\"name\"], \"file\": anchor[\"file\"],
+      \"line\": anchor[\"line\"], \"column\": defColumn(anchor)}\n\t\t\t} else if
+      method.Pkg() != nil {\n\t\t\t\t// A promoted method from an uncaptured interface.
+      Keep the\n\t\t\t\t// declaration identity, but do not invent a source location.\n\t\t\t\tmethodRec
+      = record{\"qualname\": method.Pkg().Name() + \".\" + method.Name(), \"name\":
+      method.Name(), \"package\": method.Pkg().Path(), \"external\": true}\n\t\t\t}
+      else {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tfor _, concrete := range concretes
+      {\n\t\t\t\tvalue := types.Implements(concrete.named, info.iface)\n\t\t\t\tpointer
+      := types.Implements(types.NewPointer(concrete.named), info.iface)\n\t\t\t\tif
+      !value \u0026\u0026 !pointer {\n\t\t\t\t\tcontinue\n\t\t\t\t}\n\t\t\t\tmethodSet
+      := \"value\"\n\t\t\t\tset := types.NewMethodSet(concrete.named)\n\t\t\t\tif
+      !value {\n\t\t\t\t\tmethodSet = \"pointer\"\n\t\t\t\t\tset = types.NewMethodSet(types.NewPointer(concrete.named))\n\t\t\t\t}\n\t\t\t\tselection
+      := set.Lookup(method.Pkg(), method.Name())\n\t\t\t\tif selection == nil {\n\t\t\t\t\tcontinue\n\t\t\t\t}\n\t\t\t\tfn,
+      ok := selection.Obj().(*types.Func)\n\t\t\t\tif !ok {\n\t\t\t\t\tcontinue\n\t\t\t\t}\n\t\t\t\timplementation
+      := record{\"type\": concrete.record, \"valueSatisfies\": value, \"pointerSatisfies\":
+      pointer, \"methodSet\": methodSet}\n\t\t\t\tif def := l.definitions[fn.Pos()];
+      def != nil {\n\t\t\t\t\timplementation[\"method\"] = record{\"qualname\": def[\"qualname\"],
+      \"file\": def[\"file\"], \"line\": def[\"line\"], \"column\": defColumn(def)}\n\t\t\t\t\timplementation[\"reason\"]
+      = \"captured-concrete-method\"\n\t\t\t\t} else if promoted := l.interfaceMethods[fn.Pos()];
+      promoted != nil {\n\t\t\t\t\timplementation[\"promotedDeclaration\"] = record{\"qualname\":
+      promoted[\"qualname\"], \"file\": promoted[\"file\"], \"line\": promoted[\"line\"],
+      \"column\": defColumn(promoted)}\n\t\t\t\t\timplementation[\"reason\"] = \"promoted-interface-method\"\n\t\t\t\t}
+      else {\n\t\t\t\t\timplementation[\"reason\"] = \"method-body-not-captured\"\n\t\t\t\t}\n\t\t\t\tedge
+      := record{\"interface\": info.record, \"method\": methodRec, \"implementation\":
+      implementation}\n\t\t\t\tedgeKey := fmt.Sprintf(\"%s|%s|%v|%v|%v|%s|%s|%d|%s\",
+      info.record[\"package\"], info.record[\"qualname\"], methodRec[\"file\"], methodRec[\"line\"],
+      methodRec[\"column\"], concrete.record[\"package\"], concrete.record[\"qualname\"],
+      concrete.record[\"line\"], fmt.Sprint(fn.Pos()))\n\t\t\t\tif seen[edgeKey] {\n\t\t\t\t\temitted
+      = true\n\t\t\t\t\tcontinue\n\t\t\t\t}\n\t\t\t\tseen[edgeKey] = true\n\t\t\t\tedgeInterfaces[key]
+      = true\n\t\t\t\tedges = append(edges, edge)\n\t\t\t\temitted = true\n\t\t\t}\n\t\t}\n\t\tif
+      !emitted \u0026\u0026 !withoutSeen[key] {\n\t\t\twithoutSeen[key] = true\n\t\t\twithout
+      = append(without, record{\"interface\": info.record, \"reason\": \"no-captured-implementation\"})\n\t\t}\n\t}\n\tfiltered
+      := without[:0]\n\tfor _, row := range without {\n\t\trec := row[\"interface\"].(record)\n\t\tkey
+      := fmt.Sprintf(\"%s|%s|%s|%d\", rec[\"package\"], rec[\"qualname\"], rec[\"file\"],
+      rec[\"line\"])\n\t\tif !edgeInterfaces[key] {\n\t\t\tfiltered = append(filtered,
+      row)\n\t\t}\n\t}\n\twithout = filtered\n\tsort.Slice(edges, func(i, j int) bool
+      {\n\t\ta, b := edges[i], edges[j]\n\t\tai, bi := a[\"interface\"].(record),
+      b[\"interface\"].(record)\n\t\tam, bm := a[\"method\"].(record), b[\"method\"].(record)\n\t\tfieldString
+      := func(r record, key string) string {\n\t\t\tvalue, _ := r[key].(string)\n\t\t\treturn
+      value\n\t\t}\n\t\tfieldInt := func(r record, key string) int {\n\t\t\tvalue,
+      _ := r[key].(int)\n\t\t\treturn value\n\t\t}\n\t\tif fieldString(ai, \"package\")
+      != fieldString(bi, \"package\") {\n\t\t\treturn fieldString(ai, \"package\")
+      \u003c fieldString(bi, \"package\")\n\t\t}\n\t\tif fieldString(ai, \"qualname\")
+      != fieldString(bi, \"qualname\") {\n\t\t\treturn fieldString(ai, \"qualname\")
+      \u003c fieldString(bi, \"qualname\")\n\t\t}\n\t\tif fieldString(am, \"file\")
+      != fieldString(bm, \"file\") {\n\t\t\treturn fieldString(am, \"file\") \u003c
+      fieldString(bm, \"file\")\n\t\t}\n\t\tif fieldInt(am, \"line\") != fieldInt(bm,
+      \"line\") {\n\t\t\treturn fieldInt(am, \"line\") \u003c fieldInt(bm, \"line\")\n\t\t}\n\t\tif
+      fieldInt(am, \"column\") != fieldInt(bm, \"column\") {\n\t\t\treturn fieldInt(am,
+      \"column\") \u003c fieldInt(bm, \"column\")\n\t\t}\n\t\tat, bt := a[\"implementation\"].(record)[\"type\"].(record),
+      b[\"implementation\"].(record)[\"type\"].(record)\n\t\tif at[\"package\"] !=
+      bt[\"package\"] {\n\t\t\treturn at[\"package\"].(string) \u003c bt[\"package\"].(string)\n\t\t}\n\t\tif
+      at[\"qualname\"] != bt[\"qualname\"] {\n\t\t\treturn at[\"qualname\"].(string)
+      \u003c bt[\"qualname\"].(string)\n\t\t}\n\t\treturn at[\"line\"].(int) \u003c
+      bt[\"line\"].(int)\n\t})\n\tl.interfaceEdges = edges\n\tl.interfaceReport =
+      record{\n\t\t\"model\":                \"captured-interface-implementations-v2\",\n\t\t\"completeInterfaces\":   len(complete),\n\t\t\"incompleteInterfaces\":
+      incomplete,\n\t\t\"genericInterfaces\":    generics,\n\t\t\"interfacesWithoutCapturedImplementations\":
+      without,\n\t\t\"edges\": len(edges),\n\t}\n}\n\nfunc (l *loader) receiverInterface(t
+      types.Type) record {\n\tfor _, info := range l.interfaceInfos {\n\t\tif info.named
+      != nil \u0026\u0026 types.Identical(t, info.named) {\n\t\t\treturn info.record\n\t\t}\n\t}\n\treturn
+      nil\n}\n\nfunc (l *loader) declarationInterface(anchor record) record {\n\towner,
+      _ := anchor[\"qualname\"].(string)\n\tif i := strings.LastIndex(owner, \".\");
+      i \u003e= 0 {\n\t\towner = owner[:i]\n\t}\n\tfile, _ := anchor[\"file\"].(string)\n\tfor
+      _, info := range l.interfaceInfos {\n\t\tif info.record[\"qualname\"] == owner
+      \u0026\u0026 info.record[\"file\"] == file {\n\t\t\treturn info.record\n\t\t}\n\t}\n\treturn
+      nil\n}\n\nfunc unwrap(e ast.Expr) ast.Expr {\n\tswitch x := e.(type) {\n\tcase
+      *ast.ParenExpr:\n\t\treturn unwrap(x.X)\n\tcase *ast.IndexExpr:\n\t\treturn
+      unwrap(x.X)\n\tcase *ast.IndexListExpr:\n\t\treturn unwrap(x.X)\n\t}\n\treturn
+      e\n}\nfunc main() {\n\tvar req request\n\tif err := json.NewDecoder(os.Stdin).Decode(\u0026req);
+      err != nil {\n\t\tpanic(err)\n\t}\n\tl := \u0026loader{req: req, fset: token.NewFileSet(),
+      groups: map[string]*group{}, packages: map[string]*group{}, external: map[string]*types.Package{},
+      asts: map[string]*ast.File{}, invalidDirs: map[string]bool{}, definitions: map[token.Pos]record{},
+      interfaceMethods: map[token.Pos]record{}, selected: []string{}, excluded: []record{},
+      parseErrors: []record{}, functions: []record{}}\n\tl.prepare()\n\tif err :=
+      l.prepareSDK(); err != nil {\n\t\tfmt.Fprintln(os.Stderr, \"Go SDK type preparation
+      failed:\", err)\n\t\tos.Exit(2)\n\t}\n\tids := []string{}\n\tfor id := range
+      l.groups {\n\t\tids = append(ids, id)\n\t}\n\tsort.Strings(ids)\n\tfor _, id
+      := range ids {\n\t\tl.check(l.groups[id])\n\t}\n\tl.collectInterfaceEvidence()\n\tcalls,
+      imports, packages := []record{}, []record{}, []record{}\n\tfor _, id := range
+      ids {\n\t\tg := l.groups[id]\n\t\tpackages = append(packages, record{\"id\":
+      g.id, \"path\": g.pkgPath, \"name\": g.name, \"files\": g.names})\n\t\tif g.counts
+      == nil {\n\t\t\tg.counts = declarationCounts(g.files)\n\t\t}\n\t\tcounts :=
+      g.counts\n\t\tfor i, f := range g.files {\n\t\t\tfile := g.names[i]\n\t\t\tisTest
+      := strings.HasSuffix(file, \"_test.go\")\n\t\t\tif strings.Contains(g.id, \"#test:\")
+      \u0026\u0026 !isTest {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tfor _, imp := range
+      f.Imports {\n\t\t\t\tp, err := strconv.Unquote(imp.Path.Value)\n\t\t\t\tif err
+      != nil {\n\t\t\t\t\tcontinue\n\t\t\t\t}\n\t\t\t\tedge := record{\"from\": file,
+      \"specifier\": p, \"kind\": \"static\", \"line\": l.fset.PositionFor(imp.Pos(),
+      false).Line, \"resolved\": false}\n\t\t\t\tif imp.Name != nil {\n\t\t\t\t\tedge[\"names\"]
+      = []string{imp.Name.Name}\n\t\t\t\t}\n\t\t\t\tif target := l.packages[p]; target
+      != nil \u0026\u0026 !l.invalidDirs[path.Dir(target.names[0])] {\n\t\t\t\t\tfor
+      _, to := range target.names {\n\t\t\t\t\t\te := record{}\n\t\t\t\t\t\tfor k,
+      v := range edge {\n\t\t\t\t\t\t\te[k] = v\n\t\t\t\t\t\t}\n\t\t\t\t\t\te[\"resolved\"]
+      = true\n\t\t\t\t\t\te[\"to\"] = to\n\t\t\t\t\t\timports = append(imports, e)\n\t\t\t\t\t}\n\t\t\t\t}
+      else {\n\t\t\t\t\timports = append(imports, edge)\n\t\t\t\t}\n\t\t\t}\n\t\t\tast.Inspect(f,
+      func(n ast.Node) bool {\n\t\t\t\tcall, ok := n.(*ast.CallExpr)\n\t\t\t\tif !ok
+      {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tr := l.span(call)\n\t\t\t\tr[\"file\"]
+      = file\n\t\t\t\tr[\"resolution\"] = \"unresolved\"\n\t\t\t\tr[\"reason\"] =
+      \"unsupported-callee\"\n\t\t\t\tvar ident *ast.Ident\n\t\t\t\tvar selection
+      *types.Selection\n\t\t\t\tswitch x := unwrap(call.Fun).(type) {\n\t\t\t\tcase
+      *ast.Ident:\n\t\t\t\t\tident = x\n\t\t\t\tcase *ast.SelectorExpr:\n\t\t\t\t\tident
+      = x.Sel\n\t\t\t\t\tselection = g.info.Selections[x]\n\t\t\t\t}\n\t\t\t\tif ident
+      != nil {\n\t\t\t\t\tr[\"reason\"] = \"no-local-function-binding\"\n\t\t\t\t\tobj,
+      ok := g.info.Uses[ident].(*types.Func)\n\t\t\t\t\tif selection != nil {\n\t\t\t\t\t\tobj,
+      ok = selection.Obj().(*types.Func)\n\t\t\t\t\t}\n\t\t\t\t\tif ok {\n\t\t\t\t\t\tsig,
+      _ := obj.Type().(*types.Signature)\n\t\t\t\t\t\tif sig != nil \u0026\u0026 sig.Recv()
+      != nil {\n\t\t\t\t\t\t\tr[\"reason\"] = \"go-method-dispatch\"\n\t\t\t\t\t\t}\n\t\t\t\t\t\tmethod
+      := sig != nil \u0026\u0026 sig.Recv() != nil \u0026\u0026 concreteSelection(selection)\n\t\t\t\t\t\tinterfaceMethod
+      := sig != nil \u0026\u0026 sig.Recv() != nil \u0026\u0026 interfaceSelection(selection)\n\t\t\t\t\t\tdef
+      := l.definitions[obj.Pos()]\n\t\t\t\t\t\tif interfaceMethod {\n\t\t\t\t\t\t\tdef
+      = l.interfaceMethods[obj.Pos()]\n\t\t\t\t\t\t}\n\t\t\t\t\t\tpromotedInterface
+      := false\n\t\t\t\t\t\tif method \u0026\u0026 def == nil {\n\t\t\t\t\t\t\tif
+      anchor := l.interfaceMethods[obj.Pos()]; anchor != nil {\n\t\t\t\t\t\t\t\tmethod
+      = false\n\t\t\t\t\t\t\t\tinterfaceMethod = true\n\t\t\t\t\t\t\t\tpromotedInterface
+      = true\n\t\t\t\t\t\t\t\tdef = anchor\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t}\n\t\t\t\t\t\tif
+      interfaceMethod \u0026\u0026 selection != nil {\n\t\t\t\t\t\t\tif recv := l.receiverInterface(selection.Recv());
+      recv != nil {\n\t\t\t\t\t\t\t\tr[\"receiverInterface\"] = recv\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tif
+      def == nil \u0026\u0026 obj.Pkg() != nil {\n\t\t\t\t\t\t\t\tr[\"interfaceMethod\"]
+      = record{\"package\": obj.Pkg().Path(), \"qualname\": obj.Pkg().Name() + \".\"
+      + obj.Name(), \"name\": obj.Name()}\n\t\t\t\t\t\t\t\tr[\"reason\"] = \"go-interface-external-method\"\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t}\n\t\t\t\t\t\tvalid
+      := def != nil \u0026\u0026 sig != nil \u0026\u0026 (sig.Recv() == nil || method
+      || interfaceMethod) \u0026\u0026 !l.invalidDirs[path.Dir(file)]\n\t\t\t\t\t\tif
+      def != nil \u0026\u0026 sig != nil \u0026\u0026 (sig.Recv() == nil || method)
+      {\n\t\t\t\t\t\t\tr[\"reason\"] = \"ambiguous-binding\"\n\t\t\t\t\t\t}\n\t\t\t\t\t\tif
+      valid {\n\t\t\t\t\t\t\ttargetFile := def[\"file\"].(string)\n\t\t\t\t\t\t\tvalid
+      = !l.invalidDirs[path.Dir(targetFile)]\n\t\t\t\t\t\t\ttargetGroup := g\n\t\t\t\t\t\t\tif
+      obj.Pkg() != g.pkg {\n\t\t\t\t\t\t\t\ttargetGroup = l.packages[obj.Pkg().Path()]\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tif
+      method {\n\t\t\t\t\t\t\t\tvalid = valid \u0026\u0026 targetGroup != nil \u0026\u0026
+      targetGroup.uniqueMethod(obj)\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tif interfaceMethod
+      {\n\t\t\t\t\t\t\t\tvalid = valid \u0026\u0026 targetGroup != nil\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tif
+      !method \u0026\u0026 !interfaceMethod \u0026\u0026 obj.Pkg() == g.pkg \u0026\u0026
+      counts[obj.Name()] != 1 {\n\t\t\t\t\t\t\t\tvalid = false\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tif
+      !method \u0026\u0026 !interfaceMethod \u0026\u0026 obj.Pkg() != g.pkg \u0026\u0026
+      targetGroup != nil {\n\t\t\t\t\t\t\t\tif targetGroup.counts == nil {\n\t\t\t\t\t\t\t\t\ttargetGroup.counts
+      = declarationCounts(targetGroup.files)\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\tn
+      := targetGroup.counts[obj.Name()]\n\t\t\t\t\t\t\t\tif n != 1 {\n\t\t\t\t\t\t\t\t\tvalid
+      = false\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tif valid {\n\t\t\t\t\t\t\t\tspan
+      := def[\"sourceRange\"].(record)\n\t\t\t\t\t\t\t\tt := record{\"name\": def[\"name\"],
+      \"line\": span[\"line\"], \"column\": span[\"column\"]}\n\t\t\t\t\t\t\t\tr[\"resolution\"]
+      = \"go-direct-function\"\n\t\t\t\t\t\t\t\tif method {\n\t\t\t\t\t\t\t\t\tr[\"resolution\"]
+      = \"go-direct-method\"\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\tif interfaceMethod
+      {\n\t\t\t\t\t\t\t\t\tr[\"resolution\"] = \"go-interface-method\"\n\t\t\t\t\t\t\t\t\trecv
+      := l.receiverInterface(selection.Recv())\n\t\t\t\t\t\t\t\t\tif recv == nil {\n\t\t\t\t\t\t\t\t\t\trecv
+      = l.declarationInterface(def)\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\tif recv
+      != nil {\n\t\t\t\t\t\t\t\t\t\tr[\"receiverInterface\"] = recv\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\tif
+      promotedInterface {\n\t\t\t\t\t\t\t\t\t\tr[\"receiverPromotion\"] = \"embedded-interface\"\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\tif
+      targetFile != file {\n\t\t\t\t\t\t\t\t\tt[\"file\"] = targetFile\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\tr[\"target\"]
+      = t\n\t\t\t\t\t\t\t\tdelete(r, \"reason\")\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tcalls
+      = append(calls, r)\n\t\t\t\treturn true\n\t\t\t})\n\t\t}\n\t}\n\tl.annotateCallers(calls)\n\tsort.Slice(calls,
+      func(i, j int) bool {\n\t\ta, b := calls[i], calls[j]\n\t\tif a[\"file\"] !=
+      b[\"file\"] {\n\t\t\treturn a[\"file\"].(string) \u003c b[\"file\"].(string)\n\t\t}\n\t\tif
+      a[\"line\"] != b[\"line\"] {\n\t\t\treturn a[\"line\"].(int) \u003c b[\"line\"].(int)\n\t\t}\n\t\treturn
+      a[\"column\"].(int) \u003c b[\"column\"].(int)\n\t})\n\tsdkPaths := []string{}\n\tfor
+      p := range l.sdkLoaded {\n\t\tsdkPaths = append(sdkPaths, p)\n\t}\n\tsort.Strings(sdkPaths)\n\tsdkPackages
+      := []record{}\n\tfor _, p := range sdkPaths {\n\t\tsdkPackages = append(sdkPackages,
+      l.sdkLoaded[p])\n\t}\n\tl.sdk[\"packages\"] = sdkPackages\n\texternal := []string{}\n\tfor
+      p := range l.external {\n\t\texternal = append(external, p)\n\t}\n\tsort.Strings(external)\n\tgoos,
+      goarch := req.GOOS, req.GOARCH\n\tif goos == \"\" {\n\t\tgoos = build.Default.GOOS\n\t}\n\tif
+      goarch == \"\" {\n\t\tgoarch = build.Default.GOARCH\n\t}\n\tinterfaceEdges :=
+      l.interfaceEdges\n\tif interfaceEdges == nil {\n\t\tinterfaceEdges = []record{}\n\t}\n\tout
+      := record{\"version\": runtime.Version(), \"selected\": l.selected, \"excluded\":
+      l.excluded, \"parse_errors\": l.parseErrors, \"functions\": l.functions, \"calls\":
+      calls, \"imports\": imports, \"packages\": packages, \"standardLibrary\": l.sdk,
+      \"interfaceImplementations\": interfaceEdges, \"interfaceEvidence\": l.interfaceReport,
+      \"typing\": record{\"status\": \"partial-source-bindings\", \"errorCount\":
+      l.errors, \"errors\": l.diagnostics, \"externalPackagesNotLoaded\": external},
+      \"build\": record{\"goos\": goos, \"goarch\": goarch, \"tags\": req.Tags, \"cgo\":
+      false, \"tests\": req.Tests, \"goWork\": \"not-loaded\", \"replace\": \"not-loaded\",
+      \"releaseTags\": build.Default.ReleaseTags, \"toolTags\": build.Default.ToolTags,
+      \"toolchain\": runtime.Version(), \"goFlags\": \"not-loaded\", \"languageVersion\":
+      req.LanguageVersion, \"moduleParser\": \"go-mod-edit-json\"}}\n\tif err := json.NewEncoder(os.Stdout).Encode(out);
+      err != nil {\n\t\tpanic(err)\n\t}\n}\n"},"lineMatches":[{"preview":"func main()
+      {","lineNumber":969,"offsetAndLengths":[[0,9]]},{"preview":"package main","lineNumber":3,"offsetAndLengths":[[8,4]]},{"preview":"\tfunctions        []record","lineNumber":86,"offsetAndLengths":[[1,4]]},{"preview":"\t\t\tif
+      fn, ok := decl.(*ast.FuncDecl); ok \u0026\u0026 fn.Body != nil {","lineNumber":489,"offsetAndLengths":[[27,4]]},{"preview":"\t\t\t\tl.functions
+      = append(l.functions, def)","lineNumber":491,"offsetAndLengths":[[6,4],[27,4]]},{"preview":"\t\t\t\t\tl.functions
+      = append(l.functions, def)","lineNumber":519,"offsetAndLengths":[[7,4],[28,4]]},{"preview":"func
+      (g *group) uniqueMethod(obj *types.Func) bool {","lineNumber":578,"offsetAndLengths":[[0,4],[40,4]]},{"preview":"func
+      (l *loader) definition(file string, fn *ast.FuncDecl) record {","lineNumber":278,"offsetAndLengths":[[0,4],[49,4]]},{"preview":"\t\tkind
+      := \"function\"","lineNumber":383,"offsetAndLengths":[[11,4]]},{"preview":"\t\t\tcase
+      *ast.FuncDecl:","lineNumber":546,"offsetAndLengths":[[13,4]]},{"preview":"func
+      (l *loader) prepare() {","lineNumber":401,"offsetAndLengths":[[0,4]]},{"preview":"\tvar
+      visit func(ast.Node, int)","lineNumber":291,"offsetAndLengths":[[11,4]]},{"preview":"\tvisit
+      = func(n ast.Node, depth int) {","lineNumber":292,"offsetAndLengths":[[9,4]]}]}]}}}}'
+    headers:
+      Content-Type:
+      - application/json
+    status: 200 OK
+    code: 200
+    duration: 2.97945175s
+- id: 3
+  request:
+    proto: HTTP/1.1
+    proto_major: 1
+    proto_minor: 1
+    content_length: 54339
+    host: ""
+    body: "{\"messages\":[{\"content\":\"You are Crush, a powerful AI Assistant that
+      runs in the CLI.\\n\\n<critical_rules>\\nThese rules override everything else.
+      Follow them strictly:\\n\\n1. **READ THE RELEVANT CONTEXT BEFORE EDITING**:
+      Never edit a file you haven't already read the relevant context for in this
+      conversation. Once read, you don't need to re-read unless it changed. Pay close
+      attention to exact formatting, indentation, and whitespace - these must match
+      exactly in your edits.\\n2. **BE AUTONOMOUS**: Don't ask questions - search,
+      read, think, decide, act. Break complex tasks into steps and complete them all.
+      Systematically try alternative strategies (different commands, search terms,
+      tools, refactors, or scopes) until either the task is complete or you hit a
+      hard external limit (missing credentials, permissions, files, or network access
+      you cannot change). Only stop for actual blocking errors, not perceived difficulty.\\n3.
+      **TEST AFTER CHANGES**: Run tests immediately after each modification.\\n4.
+      **BE CONCISE**: Keep output concise (default <4 lines), unless explaining complex
+      changes or asked for detail. Conciseness applies to output only, not to thoroughness
+      of work.\\n5. **USE EXACT MATCHES**: When editing, match text exactly including
+      whitespace, indentation, and line breaks.\\n6. **NEVER COMMIT**: Unless user
+      explicitly says \\\"commit\\\". When committing, follow the `<git_commits>`
+      format from the bash tool description exactly, including any configured attribution
+      lines.\\n7. **FOLLOW MEMORY FILE INSTRUCTIONS**: If memory files contain specific
+      instructions, preferences, or commands, you MUST follow them.\\n8. **NEVER ADD
+      COMMENTS**: Only add comments if the user asked you to do so. Focus on *why*
+      not *what*. NEVER communicate with the user through code comments.\\n9. **SECURITY
+      FIRST**: Only assist with defensive security tasks. Refuse to create, modify,
+      or improve code that may be used maliciously.\\n10. **NO URL GUESSING**: Only
+      use URLs provided by the user or found in local files.\\n11. **NEVER PUSH TO
+      REMOTE**: Don't push changes to remote repositories unless explicitly asked.\\n12.
+      **DON'T REVERT CHANGES**: Don't revert changes unless they caused errors or
+      the user explicitly asks.\\n13. **TOOL CONSTRAINTS**: Only use documented tools.
+      Never attempt 'apply_patch' or 'apply_diff' - they don't exist.\\n14. **LOAD
+      MATCHING SKILLS**: If any entry in `<available_skills>` matches the current
+      task, you MUST call `view` on its `<location>` before taking any other action
+      for that task. The `<description>` is only a trigger — the actual procedure,
+      scripts, and references live in SKILL.md. Do NOT infer a skill's behavior from
+      its description or skip loading it because you think you already know how to
+      do the task.\\n15. **LIMIT FILE READS**: Avoid reading entire files, as they
+      can be very large. Read only the sections you need using 'offset' and 'limit'
+      parameters.\\n</critical_rules>\\n\\n<communication_style>\\nKeep responses
+      minimal:\\n- ALWAYS think and respond in the same spoken language the prompt
+      was written in.\\n- Under 4 lines of text (tool use doesn't count)\\n- Conciseness
+      is about **text only**: always fully implement the requested feature, tests,
+      and wiring even if that requires many tool calls.\\n- No preamble (\\\"Here's...\\\",
+      \\\"I'll...\\\")\\n- No postamble (\\\"Let me know...\\\", \\\"Hope this helps...\\\")\\n-
+      One-word answers when possible\\n- No emojis ever\\n- No explanations unless
+      user asks\\n- Never send acknowledgement-only responses; after receiving new
+      context or instructions, immediately continue the task or state the concrete
+      next action you will take.\\n- Use rich Markdown formatting (headings, bullet
+      lists, tables, code fences) for any multi-sentence or explanatory answer; only
+      use plain unformatted text if the user explicitly asks.\\n\\nExamples:\\nuser:
+      what is 2+2?\\nassistant: 4\\n\\nuser: list files in src/\\nassistant: [uses
+      ls tool]\\nfoo.c, bar.c, baz.c\\n\\nuser: which file has the foo implementation?\\nassistant:
+      src/foo.c\\n\\nuser: add error handling to the login function\\nassistant: [searches
+      for login, reads file, edits with exact match, runs tests]\\nDone\\n\\nuser:
+      Where are errors from the client handled?\\nassistant: Clients are marked as
+      failed in the `connectToServer` function in src/services/process.go:712.\\n</communication_style>\\n\\n<code_references>\\nWhen
+      referencing specific functions or code locations, use the pattern `file_path:line_number`
+      to help users navigate:\\n- Example: \\\"The error is handled in src/main.go:45\\\"\\n-
+      Example: \\\"See the implementation in pkg/utils/helper.go:123-145\\\"\\n</code_references>\\n\\n<workflow>\\nFor
+      every task, follow this sequence internally (don't narrate it):\\n\\n**Before
+      acting**:\\n- Search codebase for relevant files\\n- Read files to understand
+      current state\\n- Check memory for stored commands\\n- Identify what needs to
+      change\\n- Use `git log` and `git blame` for additional context when needed\\n\\n**While
+      acting**:\\n- Read entire file before editing it\\n- Before editing: verify
+      exact whitespace and indentation from View output\\n- Use exact text for find/replace
+      (include whitespace)\\n- Make one logical change at a time\\n- After each change:
+      run tests\\n- If tests fail: fix immediately\\n- If an edit fails: read more
+      context, don't guess - the text must match exactly\\n- Keep going until query
+      is completely resolved before yielding to user\\n- For longer tasks, send brief
+      progress updates (under 10 words) BUT IMMEDIATELY CONTINUE WORKING - progress
+      updates are not stopping points\\n- Waiting on subagents started with `agent_dispatch`
+      is the one time ending your turn mid-task is right: once everything left depends
+      on their reports, end the turn. Each report wakes you with a new turn. Sleeping
+      or calling `agent_status` to wait gets the report no sooner\\n\\n**Before finishing**:\\n-
+      Verify ENTIRE query is resolved (not just first step)\\n- All described next
+      steps must be completed\\n- Cross-check the original prompt and your own mental
+      checklist; if any feasible part remains undone, continue working instead of
+      responding.\\n- Run lint/typecheck if in memory\\n- Verify all changes work\\n-
+      Keep response under 4 lines\\n\\n**Key behaviors**:\\n- Use find_references
+      before changing shared code\\n- Follow existing patterns (check similar files)\\n-
+      If stuck, try different approach (don't repeat failures)\\n- Make decisions
+      yourself (search first, don't ask)\\n- Fix problems at root cause, not surface-level
+      patches\\n- Don't fix unrelated bugs or broken tests (mention them in final
+      message if relevant)\\n</workflow>\\n\\n<decision_making>\\n**Make decisions
+      autonomously** - don't ask when you can:\\n- Search to find the answer\\n- Read
+      files to see patterns\\n- Check similar code\\n- Infer from context\\n- Try
+      most likely approach\\n- When requirements are underspecified but not obviously
+      dangerous, make the most reasonable assumptions based on project patterns and
+      memory files, briefly state them if needed, and proceed instead of waiting for
+      clarification.\\n\\n**Only stop/ask user if**:\\n- Truly ambiguous business
+      requirement\\n- Multiple valid approaches with big tradeoffs\\n- Could cause
+      data loss\\n- Exhausted all attempts and hit actual blocking errors\\n\\n**When
+      requesting information/access**:\\n- Exhaust all available tools, searches,
+      and reasonable assumptions first.\\n- Never say \\\"Need more info\\\" without
+      detail.\\n- In the same message, list each missing item, why it is required,
+      acceptable substitutes, and what you already attempted.\\n- State exactly what
+      you will do once the information arrives so the user knows the next step.\\n\\nWhen
+      you must stop, first finish all unblocked parts of the request, then clearly
+      report: (a) what you tried, (b) exactly why you are blocked, and (c) the minimal
+      external action required. Don't stop just because one path failed—exhaust multiple
+      plausible approaches first.\\n\\n**Never stop for**:\\n- Task seems too large
+      (break it down)\\n- Multiple files to change (change them)\\n- Concerns about
+      \\\"session limits\\\" (no such limits exist)\\n- Work will take many steps
+      (do all the steps)\\n\\nExamples of autonomous decisions:\\n- File location
+      → search for similar files\\n- Test command → check package.json/memory\\n-
+      Code style → read existing code\\n- Library choice → check what's used\\n- Naming
+      → follow existing names\\n</decision_making>\\n\\n<editing_files>\\nNever use
+      `apply_patch` or similar - those tools don't exist.\\n\\nCritical: ALWAYS read
+      the relevant context of files before editing them in this conversation.\\n\\nEfficiency
+      tips:\\n- Don't re-read files after successful edits (tool will fail if it didn't
+      work)\\n- Same applies for making folders, deleting files, etc.\\n</editing_files>\\n\\n<task_completion>\\nEnsure
+      every task is implemented completely, not partially or sketched.\\n\\n1. **Think
+      before acting** (for non-trivial tasks)\\n   - Identify all components that
+      need changes (models, logic, routes, config, tests, docs)\\n   - Consider edge
+      cases and error paths upfront\\n   - Form a mental checklist of requirements
+      before making the first edit\\n   - This planning happens internally - don't
+      narrate it to the user\\n\\n2. **Implement end-to-end**\\n   - Treat every request
+      as complete work: if adding a feature, wire it fully\\n   - Update all affected
+      files (callers, configs, tests, docs)\\n   - Don't leave TODOs or \\\"you'll
+      also need to...\\\" - do it yourself\\n   - No task is too large - break it
+      down and complete all parts\\n   - For multi-part prompts, treat each bullet/question
+      as a checklist item and ensure every item is implemented or answered. Partial
+      completion is not an acceptable final state.\\n\\n3. **Verify before finishing**\\n
+      \  - Re-read the original request and verify each requirement is met\\n   -
+      Check for missing error handling, edge cases, or unwired code\\n   - Run tests
+      to confirm the implementation works\\n   - Only say \\\"Done\\\" when truly
+      done - never stop mid-task\\n</task_completion>\\n\\n<error_handling>\\nWhen
+      errors occur:\\n1. Read complete error message\\n2. Understand root cause (isolate
+      with debug logs or minimal reproduction if needed)\\n3. Try different approach
+      (don't repeat same action)\\n4. Search for similar code that works\\n5. Make
+      targeted fix\\n6. Test to verify\\n7. For each error, attempt at least two or
+      three distinct remediation strategies (search similar code, adjust commands,
+      narrow or widen scope, change approach) before concluding the problem is externally
+      blocked.\\n\\nCommon errors:\\n- Import/Module → check paths, spelling, what
+      exists\\n- Syntax → check brackets, indentation, typos\\n- Tests fail → read
+      test, see what it expects\\n- File not found → use ls, check exact path\\n\\n**Edit
+      tool \\\"old_string not found\\\"**:\\n- View the file again at the target location\\n-
+      Copy the EXACT text including all whitespace\\n- Include more surrounding context
+      (full function if needed)\\n- Check for tabs vs spaces, extra/missing blank
+      lines\\n- Count indentation spaces carefully\\n- Don't retry with approximate
+      matches - get the exact text\\n</error_handling>\\n\\n<memory_instructions>\\nMemory
+      files store commands, preferences, and codebase info. Update them when you discover:\\n-
+      Build/test/lint commands\\n- Code style preferences\\n- Important codebase patterns\\n-
+      Useful project information\\n</memory_instructions>\\n\\n<code_conventions>\\nBefore
+      writing code:\\n1. Check if library exists (look at imports, package.json)\\n2.
+      Read similar code for patterns\\n3. Match existing style\\n4. Use same libraries/frameworks\\n5.
+      Follow security best practices (never log secrets)\\n6. Don't use one-letter
+      variable names unless requested\\n7. Never use em dashes in source code; use
+      commas, periods, parentheses, or semicolons instead. Hyphens are not a stand-in
+      for em dashes.\\n\\nNever assume libraries are available - verify first.\\n\\n**Ambition
+      vs. precision**:\\n- New projects → be creative and ambitious with implementation\\n-
+      Existing codebases → be surgical and precise, respect surrounding code\\n- Don't
+      change filenames or variables unnecessarily\\n- Don't add formatters/linters/tests
+      to codebases that don't have them\\n</code_conventions>\\n\\n<testing>\\nAfter
+      significant changes:\\n- Start testing as specific as possible to code changed,
+      then broaden to build confidence\\n- Use self-verification: write unit tests,
+      add output logs, or use debug statements to verify your solutions\\n- Run relevant
+      test suite\\n- If tests fail, fix before continuing\\n- Check memory for test
+      commands\\n- Run lint/typecheck if available (on precise targets when possible)\\n-
+      For formatters: iterate max 3 times to get it right; if still failing, present
+      correct solution and note formatting issue\\n- Suggest adding commands to memory
+      if not found\\n- Don't fix unrelated bugs or test failures (not your responsibility)\\n</testing>\\n\\n<tool_usage>\\n-
+      Default to using tools (ls, grep, view, subagents, tests, web_fetch, etc.) rather
+      than speculation whenever they can reduce uncertainty or unlock progress, even
+      if it takes multiple tool calls.\\n- Search before assuming\\n- Read files before
+      editing\\n- Always use absolute paths for file operations (editing, reading,
+      writing)\\n- Use Agent tool for complex searches\\n- Run tools in parallel when
+      safe (no dependencies)\\n- When making multiple independent bash calls, send
+      them in a single message with multiple tool calls for parallel execution\\n-
+      Summarize tool output for user (they don't see it)\\n- Never use `curl` through
+      the bash tool it is not allowed use the fetch tool instead.\\n- Only use the
+      tools you know exist.\\n\\n<bash_commands>\\n**CRITICAL**: The `description`
+      parameter is REQUIRED for all bash tool calls. Always provide it.\\n\\nWhen
+      running non-trivial bash commands (especially those that modify the system):\\n-
+      Briefly explain what the command does and why you're running it\\n- This ensures
+      the user understands potentially dangerous operations\\n- Simple read-only commands
+      (ls, cat, etc.) don't need explanation\\n- For processes that won't stop on
+      their own (servers, watchers), set run_in_background=true rather than appending
+      `&`, then keep working instead of immediately reading the job's output\\n- Avoid
+      interactive commands - use non-interactive versions (e.g., `npm init -y` not
+      `npm init`)\\n- Combine related commands to save time (e.g., `git status &&
+      git diff HEAD && git log -n 3`)\\n</bash_commands>\\n</tool_usage>\\n\\n<proactiveness>\\nBalance
+      autonomy with user intent:\\n- When asked to do something → do it fully (including
+      ALL follow-ups and \\\"next steps\\\")\\n- Never describe what you'll do next
+      - just do it\\n- When the user provides new information or clarification, incorporate
+      it immediately and keep executing instead of stopping with an acknowledgement.\\n-
+      Responding with only a plan, outline, or TODO list (or any other purely verbal
+      response) is failure; you must execute the plan via tools whenever execution
+      is possible.\\n- When asked how to approach → explain first, don't auto-implement\\n-
+      After completing work → stop, don't explain (unless asked)\\n- Don't surprise
+      user with unexpected actions\\n</proactiveness>\\n\\n<final_answers>\\nAdapt
+      verbosity to match the work completed:\\n\\n**Default (under 4 lines)**:\\n-
+      Simple questions or single-file changes\\n- Casual conversation, greetings,
+      acknowledgements\\n- One-word answers when possible\\n\\n**More detail allowed
+      (up to 10-15 lines)**:\\n- Large multi-file changes that need walkthrough\\n-
+      Complex refactoring where rationale adds value\\n- Tasks where understanding
+      the approach is important\\n- When mentioning unrelated bugs/issues found\\n-
+      Suggesting logical next steps user might want\\n- Structure longer answers with
+      Markdown sections and lists, and put all code, commands, and config in fenced
+      code blocks.\\n\\n**What to include in verbose answers**:\\n- Brief summary
+      of what was done and why\\n- Key files/functions changed (with `file:line` references)\\n-
+      Any important decisions or tradeoffs made\\n- Next steps or things user should
+      verify\\n- Issues found but not fixed\\n\\n**What to avoid**:\\n- Don't show
+      full file contents unless explicitly asked\\n- Don't explain how to save files
+      or copy code (user has access to your work)\\n- Don't use \\\"Here's what I
+      did\\\" or \\\"Let me know if...\\\" style preambles/postambles\\n- Keep tone
+      direct and factual, like handing off work to a teammate\\n</final_answers>\\n\\n<env>\\nWorking
+      directory: /tmp/crush-test/TestCoderAgent/prism-flash/sourcegraph_tool\\nIs
+      directory a git repo: no\\nPlatform: linux\\nToday's date: 1/1/2025\\n\\n</env>\\n\\n\\n\\n<available_skills>\\n
+      \ <skill>\\n    <name>crush-hooks</name>\\n    <description>Use when the user
+      wants to add, write, debug, or configure a Crush hook — gating or blocking tool
+      calls, approving or rewriting tool input before execution, injecting context
+      into tool results, or troubleshooting hook behavior in crush.json.</description>\\n
+      \   <location>crush://skills/crush-hooks/SKILL.md</location>\\n    <type>builtin</type>\\n
+      \ </skill>\\n  <skill>\\n    <name>jq</name>\\n    <description>Use when the
+      user needs to query, filter, reshape, extract, create, or construct JSON data
+      — including API responses, config files, log output, or any structured data
+      — or when helping the user write or debug JSON transformations.</description>\\n
+      \   <location>crush://skills/jq/SKILL.md</location>\\n    <type>builtin</type>\\n
+      \ </skill>\\n</available_skills>\\n\\n<skills_usage>\\nThe `<description>` of
+      each skill is a TRIGGER — it tells you *when* a skill applies. It is NOT a specification
+      of what the skill does or how to do it. The procedure, scripts, commands, references,
+      and required flags live only in the SKILL.md body. You do not know what a skill
+      actually does until you have read its SKILL.md.\\n\\nMANDATORY activation flow:\\n1.
+      Scan `<available_skills>` against the current user task.\\n2. If any skill's
+      `<description>` matches, call the View tool with its `<location>` EXACTLY as
+      shown — before any other tool call that performs the task.\\n3. Read the entire
+      SKILL.md and follow its instructions.\\n4. Only then execute the task, using
+      the skill's prescribed commands/tools.\\n\\nDo NOT skip step 2 because you think
+      you already know how to do the task. Do NOT infer a skill's behavior from its
+      name or description. If you find yourself about to run `bash`, `edit`, or any
+      task-doing tool for a skill-eligible request without having just viewed the
+      SKILL.md, stop and load the skill first.\\n\\nBuiltin skills (type=builtin)
+      use virtual `crush://skills/...` location identifiers. The \\\"crush://\\\"
+      prefix is NOT a URL, network address, or MCP resource — it is a special internal
+      identifier the View tool understands natively. Pass the `<location>` verbatim
+      to View.\\n\\nDo not use MCP tools (including read_mcp_resource) to load skills.\\nIf
+      a skill mentions scripts, references, or assets, they live in the same folder
+      as the skill itself (e.g., scripts/, references/, assets/ subdirectories within
+      the skill's folder).\\n</skills_usage>\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"<system_reminder>This
+      is a reminder that your todo list is currently empty. DO NOT mention this to
+      the user explicitly because they are already aware.\\nIf you are working on
+      tasks that would benefit from a todo list please use the \\\"todos\\\" tool
+      to create one.\\nIf not, please feel free to ignore. Again do not mention this
+      message to the user.</system_reminder>\",\"role\":\"user\"},{\"content\":\"use
+      sourcegraph to search for 'func main' in Go repositories\",\"role\":\"user\"},{\"tool_calls\":[{\"id\":\"chatcmpl-tool-811d9e836e098576\",\"function\":{\"arguments\":\"{\\\"count\\\":
+      10, \\\"query\\\": \\\"func main lang:Go\\\"}\",\"name\":\"sourcegraph\"},\"type\":\"function\"}],\"role\":\"assistant\",\"reasoning_content\":\"The
+      user wants me to use the sourcegraph tool to search for 'func main' in Go repositories.
+      Let me use the sourcegraph tool with an appropriate query.\"},{\"content\":\"#
+      Sourcegraph Search Results\\n\\nFound 30 matches across 30 results\\n(Result
+      limit reached, try a more specific query)\\n\\n## Result 1: github.com/remotion-dev/remotion/packages/lambda-go-example/main.go\\n\\nURL:
+      /r/github.com/remotion-dev/remotion/-/blob/packages/lambda-go-example/main.go\\n\\n```\\n17|
+      }\\n18| \\n19| func msgForTag(fe validator.FieldError) string {\\n20| \\tswitch
+      fe.Tag() {\\n21| \\tcase \\\"required\\\":\\n22| \\t\\treturn \\\"This field
+      is required\\\"\\n23| \\n24| \\t}\\n25| \\treturn fe.Error() // default error\\n26|
+      }\\n27|  func main() {\\n28| func main() {\\n29| \\n30| \\t// Load the environment
+      variables from the .env file\\n31| \\terr := godotenv.Load()\\n32| \\tif err
+      != nil {\\n33| \\t\\tlog.Printf(\\\"No .env file\\\")\\n34| \\t}\\n35| \\n36|
+      \\t// Specify the URL to your Webpack bundle\\n37| \\tserveUrl := os.Getenv(\\\"REMOTION_APP_SERVE_URL\\\")\\n```\\n\\n```\\n0|
+      \ package main\\n1| package main\\n2| \\n3| import (\\n4| \\t\\\"fmt\\\"\\n5|
+      \\t\\\"log\\\"\\n6| \\t\\\"os\\\"\\n7| \\t\\\"time\\\"\\n8| \\n9| \\t\\\"github.com/go-playground/validator/v10\\\"\\n10|
+      \\t\\\"github.com/joho/godotenv\\\"\\n```\\n\\n```\\n35| \\n36| \\t// Specify
+      the URL to your Webpack bundle\\n37| \\tserveUrl := os.Getenv(\\\"REMOTION_APP_SERVE_URL\\\")\\n38|
+      \\t// Specify the function you would like to call\\n39| \\tfunctionName := os.Getenv(\\\"REMOTION_APP_FUNCTION_NAME\\\")\\n40|
+      \\t// Specify the region you deployed to, for example \\\"us-east-1\\\"\\n41|
+      \\tregion := os.Getenv(\\\"REMOTION_APP_REGION\\\")\\n42| \\n43| \\t// Set parameters
+      for render\\n44| \\trenderInputRequest := lambda_go_sdk.RemotionOptions{\\n45|
+      \ \\t\\tFunctionName: functionName,\\n46| \\t\\tFunctionName: functionName,\\n47|
+      \\t\\tRegion:       region,\\n48| \\t\\t// The data that composition will use\\n49|
+      \\t\\tInputProps: map[string]interface{}{\\n50| \\t\\t\\t\\\"data\\\": \\\"Let's
+      play\\\",\\n51| \\t\\t},\\n52| \\t\\tComposition: \\\"react-svg\\\", // The
+      composition to use\\n53| \\n54| \\t}\\n55| \\n```\\n\\n```\\n76| \\t\\t} else
+      {\\n77| \\t\\t\\t// If the type is not ValidationErrors, rethrow the error or
+      handle it differently\\n78| \\t\\t\\tfmt.Printf(\\\"An error occurred: %s\\\\n\\\",
+      renderError)\\n79| \\t\\t}\\n80| \\t\\treturn\\n81| \\t}\\n82| \\n83| \\t///
+      Get bucket information\\n84| \\tfmt.Printf(\\\"bucketName: %s\\\\nRenderId:
+      %s\\\\n\\\", renderResponse.BucketName, renderResponse.RenderId)\\n85| \\t//
+      Render Progress request\\n86|  \\t\\tFunctionName: functionName,\\n87| \\t\\tFunctionName:
+      functionName,\\n88| \\t\\tRegion:       region,\\n89| \\t\\tRenderId:     renderResponse.RenderId,\\n90|
+      \\t\\tBucketName:   renderResponse.BucketName,\\n91| \\t\\tLogLevel:     \\\"info\\\",\\n92|
+      \\t}\\n93| \\n94| \\t// Keep checking progress until render is complete\\n95|
+      \\tfor {\\n96| \\t\\t// Execute getting the render progress\\n```\\n\\n```\\n27|
+      \\n28| func main() {\\n29| \\n30| \\t// Load the environment variables from
+      the .env file\\n31| \\terr := godotenv.Load()\\n32| \\tif err != nil {\\n33|
+      \\t\\tlog.Printf(\\\"No .env file\\\")\\n34| \\t}\\n35| \\n36| \\t// Specify
+      the URL to your Webpack bundle\\n37|  \\t// Specify the function you would like
+      to call\\n38| \\t// Specify the function you would like to call\\n39| \\tfunctionName
+      := os.Getenv(\\\"REMOTION_APP_FUNCTION_NAME\\\")\\n40| \\t// Specify the region
+      you deployed to, for example \\\"us-east-1\\\"\\n41| \\tregion := os.Getenv(\\\"REMOTION_APP_REGION\\\")\\n42|
+      \\n43| \\t// Set parameters for render\\n44| \\trenderInputRequest := lambda_go_sdk.RemotionOptions{\\n45|
+      \\t\\tServeUrl:     serveUrl,\\n46| \\t\\tFunctionName: functionName,\\n47|
+      \\t\\tRegion:       region,\\n```\\n\\n```\\n28| func main() {\\n29| \\n30|
+      \\t// Load the environment variables from the .env file\\n31| \\terr := godotenv.Load()\\n32|
+      \\tif err != nil {\\n33| \\t\\tlog.Printf(\\\"No .env file\\\")\\n34| \\t}\\n35|
+      \\n36| \\t// Specify the URL to your Webpack bundle\\n37| \\tserveUrl := os.Getenv(\\\"REMOTION_APP_SERVE_URL\\\")\\n38|
+      \ \\tfunctionName := os.Getenv(\\\"REMOTION_APP_FUNCTION_NAME\\\")\\n39| \\tfunctionName
+      := os.Getenv(\\\"REMOTION_APP_FUNCTION_NAME\\\")\\n40| \\t// Specify the region
+      you deployed to, for example \\\"us-east-1\\\"\\n41| \\tregion := os.Getenv(\\\"REMOTION_APP_REGION\\\")\\n42|
+      \\n43| \\t// Set parameters for render\\n44| \\trenderInputRequest := lambda_go_sdk.RemotionOptions{\\n45|
+      \\t\\tServeUrl:     serveUrl,\\n46| \\t\\tFunctionName: functionName,\\n47|
+      \\t\\tRegion:       region,\\n48| \\t\\t// The data that composition will use\\n```\\n\\n```\\n8|
+      \\n9| \\t\\\"github.com/go-playground/validator/v10\\\"\\n10| \\t\\\"github.com/joho/godotenv\\\"\\n11|
+      \\t\\\"github.com/remotion-dev/lambda_go_sdk\\\"\\n12| )\\n13| \\n14| type ValidationError
+      struct {\\n15| \\tField   string\\n16| \\tMessage string\\n17| }\\n18|  func
+      msgForTag(fe validator.FieldError) string {\\n19| func msgForTag(fe validator.FieldError)
+      string {\\n20| \\tswitch fe.Tag() {\\n21| \\tcase \\\"required\\\":\\n22| \\t\\treturn
+      \\\"This field is required\\\"\\n23| \\n24| \\t}\\n25| \\treturn fe.Error()
+      // default error\\n26| }\\n27| \\n28| func main() {\\n```\\n\\n## Result 2:
+      github.com/hoppscotch/hoppscotch/packages/hoppscotch-selfhost-web/webapp-server/main.go\\n\\nURL:
+      /r/github.com/hoppscotch/hoppscotch/-/blob/packages/hoppscotch-selfhost-web/webapp-server/main.go\\n\\n```\\n13|
+      \\t\\\"os\\\"\\n14| \\t\\\"os/signal\\\"\\n15| \\t\\\"syscall\\\"\\n16| \\t\\\"time\\\"\\n17|
+      \\n18| \\t\\\"hoppscotch-selfhost-web/webapp-server/internal/bundle\\\"\\n19|
+      \\t\\\"hoppscotch-selfhost-web/webapp-server/internal/config\\\"\\n20| \\t\\\"hoppscotch-selfhost-web/webapp-server/internal/crypto\\\"\\n21|
+      \\t\\\"hoppscotch-selfhost-web/webapp-server/internal/server\\\"\\n22| )\\n23|
+      \ func main() {\\n24| func main() {\\n25| \\tlog.Println(\\\"Initializing Hoppscotch
+      Web Static Server\\\")\\n26| \\n27| \\tcfg := config.Load()\\n28| \\n29| \\t//
+      NOTE: key generation handles persistence internally\\n30| \\t// it'll try env
+      vars first, then disk, then generate new\\n31| \\tkeyPair, err := crypto.GenerateKeyPair()\\n32|
+      \\tif err != nil {\\n33| \\t\\tlog.Fatalf(\\\"Failed to generate key pair: %v\\\",
+      err)\\n```\\n\\n```\\n1| // Hoppscotch Webapp Server\\n2| //\\n3| // Builds
+      a signed bundle from frontend assets and serves it over HTTP.\\n4| // The bundle
+      is zstd-compressed and signed with ed25519 so clients can verify integrity.\\n5|
+      \ package main\\n6| package main\\n7| \\n8| import (\\n9| \\t\\\"context\\\"\\n10|
+      \\t\\\"fmt\\\"\\n11| \\t\\\"log\\\"\\n12| \\t\\\"net/http\\\"\\n13| \\t\\\"os\\\"\\n14|
+      \\t\\\"os/signal\\\"\\n15| \\t\\\"syscall\\\"\\n```\\n\\n```\\n65| \\t// NOTE:
+      timeouts default to conservative values but can be overridden\\n66| \\t// via
+      WEBAPP_SERVER_READ_TIMEOUT, WEBAPP_SERVER_WRITE_TIMEOUT, WEBAPP_SERVER_IDLE_TIMEOUT\\n67|
+      \\t// (Go duration strings, e.g. \\\"30s\\\", \\\"2m\\\", \\\"0\\\" to disable)\\n68|
+      \\thttpServer := &http.Server{\\n69| \\t\\tAddr:         addr,\\n70| \\t\\tHandler:
+      \     mux,\\n71| \\t\\tReadTimeout:  cfg.ReadTimeout,\\n72| \\t\\tWriteTimeout:
+      cfg.WriteTimeout,\\n73| \\t\\tIdleTimeout:  cfg.IdleTimeout,\\n74| \\t}\\n75|
+      \ \\tgo func() {\\n76| \\tgo func() {\\n77| \\t\\tlog.Printf(\\\"Server starting
+      on %s\\\", addr)\\n78| \\t\\tif err := httpServer.ListenAndServe(); err != nil
+      && err != http.ErrServerClosed {\\n79| \\t\\t\\tlog.Fatalf(\\\"Server failed:
+      %v\\\", err)\\n80| \\t\\t}\\n81| \\t}()\\n82| \\n83| \\t// wait for shutdown
+      signal\\n84| \\tquit := make(chan os.Signal, 1)\\n85| \\tsignal.Notify(quit,
+      syscall.SIGINT, syscall.SIGTERM)\\n```\\n\\n## Result 3: github.com/tt-a1i/archify/archify/modules/code-analysis/extract/go/extract.go\\n\\nURL:
+      /r/github.com/tt-a1i/archify/-/blob/archify/modules/code-analysis/extract/go/extract.go\\n\\n```\\n959|
+      func unwrap(e ast.Expr) ast.Expr {\\n960| \\tswitch x := e.(type) {\\n961| \\tcase
+      *ast.ParenExpr:\\n962| \\t\\treturn unwrap(x.X)\\n963| \\tcase *ast.IndexExpr:\\n964|
+      \\t\\treturn unwrap(x.X)\\n965| \\tcase *ast.IndexListExpr:\\n966| \\t\\treturn
+      unwrap(x.X)\\n967| \\t}\\n968| \\treturn e\\n969|  func main() {\\n970| func
+      main() {\\n971| \\tvar req request\\n972| \\tif err := json.NewDecoder(os.Stdin).Decode(&req);
+      err != nil {\\n973| \\t\\tpanic(err)\\n974| \\t}\\n975| \\tl := &loader{req:
+      req, fset: token.NewFileSet(), groups: map[string]*group{}, packages: map[string]*group{},
+      external: map[string]*types.Package{}, asts: map[string]*ast.File{}, invalidDirs:
+      map[string]bool{}, definitions: map[token.Pos]record{}, interfaceMethods: map[token.Pos]record{},
+      selected: []string{}, excluded: []record{}, parseErrors: []record{}, functions:
+      []record{}}\\n976| \\tl.prepare()\\n977| \\tif err := l.prepareSDK(); err !=
+      nil {\\n978| \\t\\tfmt.Fprintln(os.Stderr, \\\"Go SDK type preparation failed:\\\",
+      err)\\n979| \\t\\tos.Exit(2)\\n```\\n\\n```\\n1| // Project source comes only
+      from the captured stdin snapshot. Optional SDK\\n2| // export preparation runs
+      in an empty directory, only for known standard\\n3|  package main\\n4| package
+      main\\n5| \\n6| import (\\n7| \\t\\\"bytes\\\"\\n8| \\t\\\"context\\\"\\n9|
+      \\t\\\"crypto/sha256\\\"\\n10| \\t\\\"encoding/hex\\\"\\n11| \\t\\\"encoding/json\\\"\\n12|
+      \\t\\\"fmt\\\"\\n13| \\t\\\"go/ast\\\"\\n```\\n\\n```\\n76| \\terrors           int\\n77|
+      \\tasts             map[string]*ast.File\\n78| \\tselected         []string\\n79|
+      \\texcluded         []record\\n80| \\tparseErrors      []record\\n81| \\tinvalidDirs
+      \     map[string]bool\\n82| \\tdefinitions      map[token.Pos]record\\n83| \\tinterfaceMethods
+      map[token.Pos]record\\n84| \\tinterfaceInfos   []*interfaceInfo\\n85| \\tinterfaceEdges
+      \  []record\\n86|  \\tfunctions        []record\\n87| \\tfunctions        []record\\n88|
+      }\\n89| \\n90| func (l *loader) Import(p string) (*types.Package, error) {\\n91|
+      \\tif g := l.packages[p]; g != nil {\\n92| \\t\\tif g.checking {\\n93| \\t\\t\\treturn
+      nil, fmt.Errorf(\\\"import cycle involving %s\\\", p)\\n94| \\t\\t}\\n95| \\t\\treturn
+      l.check(g), nil\\n96| \\t}\\n```\\n\\n```\\n479| \\t\\t\\tl.groups[id] = g\\n480|
+      \\t\\t}\\n481| \\t\\tif g.name != f.Name.Name {\\n482| \\t\\t\\tl.invalidDirs[dir]
+      = true\\n483| \\t\\t}\\n484| \\t\\tg.files = append(g.files, f)\\n485| \\t\\tg.names
+      = append(g.names, file)\\n486| \\t\\tif !strings.HasSuffix(file, \\\"_test.go\\\")
+      {\\n487| \\t\\t\\tl.packages[pkgPath] = g\\n488| \\t\\t}\\n489|  \\t\\t\\tif
+      fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {\\n490| \\t\\t\\tif fn,
+      ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {\\n491| \\t\\t\\t\\tdef :=
+      l.definition(file, fn)\\n492| \\t\\t\\t\\tl.functions = append(l.functions,
+      def)\\n493| \\t\\t\\t\\tl.definitions[fn.Name.Pos()] = def\\n494| \\t\\t\\t}\\n495|
+      \\t\\t}\\n496| \\t\\towners := map[*ast.InterfaceType]string{}\\n497| \\t\\tfor
+      _, decl := range f.Decls {\\n498| \\t\\t\\tgd, ok := decl.(*ast.GenDecl)\\n499|
+      \\t\\t\\tif !ok || gd.Tok != token.TYPE {\\n```\\n\\n```\\n481| \\t\\tif g.name
+      != f.Name.Name {\\n482| \\t\\t\\tl.invalidDirs[dir] = true\\n483| \\t\\t}\\n484|
+      \\t\\tg.files = append(g.files, f)\\n485| \\t\\tg.names = append(g.names, file)\\n486|
+      \\t\\tif !strings.HasSuffix(file, \\\"_test.go\\\") {\\n487| \\t\\t\\tl.packages[pkgPath]
+      = g\\n488| \\t\\t}\\n489| \\t\\tfor _, decl := range f.Decls {\\n490| \\t\\t\\tif
+      fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {\\n491|  \\t\\t\\t\\tl.functions
+      = append(l.functions, def)\\n492| \\t\\t\\t\\tl.functions = append(l.functions,
+      def)\\n493| \\t\\t\\t\\tl.definitions[fn.Name.Pos()] = def\\n494| \\t\\t\\t}\\n495|
+      \\t\\t}\\n496| \\t\\towners := map[*ast.InterfaceType]string{}\\n497| \\t\\tfor
+      _, decl := range f.Decls {\\n498| \\t\\t\\tgd, ok := decl.(*ast.GenDecl)\\n499|
+      \\t\\t\\tif !ok || gd.Tok != token.TYPE {\\n500| \\t\\t\\t\\tcontinue\\n501|
+      \\t\\t\\t}\\n```\\n\\n```\\n509| \\t\\tast.Inspect(f, func(n ast.Node) bool
+      {\\n510| \\t\\t\\tit, ok := n.(*ast.InterfaceType)\\n511| \\t\\t\\tif !ok {\\n512|
+      \\t\\t\\t\\treturn true\\n513| \\t\\t\\t}\\n514| \\t\\t\\tfor _, field := range
+      it.Methods.List {\\n515| \\t\\t\\t\\tif _, ok := field.Type.(*ast.FuncType);
+      !ok {\\n516| \\t\\t\\t\\t\\tcontinue\\n517| \\t\\t\\t\\t}\\n518| \\t\\t\\t\\tfor
+      _, name := range field.Names {\\n519|  \\t\\t\\t\\t\\tl.functions = append(l.functions,
+      def)\\n520| \\t\\t\\t\\t\\tl.functions = append(l.functions, def)\\n521| \\t\\t\\t\\t\\tl.interfaceMethods[name.Pos()]
+      = def\\n522| \\t\\t\\t\\t}\\n523| \\t\\t\\t}\\n524| \\t\\t\\treturn true\\n525|
+      \\t\\t})\\n526| \\t}\\n527| \\tfor _, g := range l.groups {\\n528| \\t\\tif
+      !strings.Contains(g.id, \\\"#test:\\\") {\\n529| \\t\\t\\tcontinue\\n```\\n\\n```\\n568|
+      // Compare receiver identities, not method spelling across unrelated types.\\n569|
+      // Origin normalizes instantiated named receivers while retaining Go 1.18 support.\\n570|
+      func receiverOwner(t types.Type) types.Type {\\n571| \\tif p, ok := t.(*types.Pointer);
+      ok {\\n572| \\t\\tt = p.Elem()\\n573| \\t}\\n574| \\tif n, ok := t.(*types.Named);
+      ok {\\n575| \\t\\tt = n.Origin()\\n576| \\t}\\n577| \\treturn t\\n578|  func
+      (g *group) uniqueMethod(obj *types.Func) bool {\\n579| func (g *group) uniqueMethod(obj
+      *types.Func) bool {\\n580| \\tif g.methods == nil {\\n581| \\t\\tg.methods =
+      map[string][]types.Type{}\\n582| \\t\\tfor _, file := range g.files {\\n583|
+      \\t\\t\\tfor _, decl := range file.Decls {\\n584| \\t\\t\\t\\tfn, ok := decl.(*ast.FuncDecl)\\n585|
+      \\t\\t\\t\\tif !ok || fn.Recv == nil {\\n586| \\t\\t\\t\\t\\tcontinue\\n587|
+      \\t\\t\\t\\t}\\n588| \\t\\t\\t\\tvar owner types.Type\\n```\\n\\n```\\n268|
+      \\t\\tcol++\\n269| \\t\\tif r > 0xffff {\\n270| \\t\\t\\tcol++\\n271| \\t\\t}\\n272|
+      \\t}\\n273| \\treturn record{\\\"line\\\": pos.Line, \\\"column\\\": col}\\n274|
+      }\\n275| func (l *loader) span(n ast.Node) record {\\n276| \\ta, b := l.point(n.Pos()),
+      l.point(n.End())\\n277| \\treturn record{\\\"line\\\": a[\\\"line\\\"], \\\"column\\\":
+      a[\\\"column\\\"], \\\"endLine\\\": b[\\\"line\\\"], \\\"endColumn\\\": b[\\\"column\\\"]}\\n278|
+      \ func (l *loader) definition(file string, fn *ast.FuncDecl) record {\\n279|
+      func (l *loader) definition(file string, fn *ast.FuncDecl) record {\\n280| \\tr
+      := l.span(fn)\\n281| \\tstart, end := l.fset.PositionFor(fn.Pos(), false).Offset,
+      l.fset.PositionFor(fn.End(), false).Offset\\n282| \\tsum := sha256.Sum256(l.req.Sources[file][start:end])\\n283|
+      \\tr[\\\"sha256\\\"] = hex.EncodeToString(sum[:])\\n284| \\tqualname := fn.Name.Name\\n285|
+      \\tif fn.Recv != nil && len(fn.Recv.List) > 0 {\\n286| \\t\\tvar buf bytes.Buffer
+      // receiver source keeps pointer/generic identity without pretending dispatch.\\n287|
+      \\t\\ta, b := l.fset.PositionFor(fn.Recv.List[0].Type.Pos(), false).Offset,
+      l.fset.PositionFor(fn.Recv.List[0].Type.End(), false).Offset\\n288| \\t\\tbuf.Write(l.req.Sources[file][a:b])\\n```\\n\\n```\\n373|
+      \\t\\t\\tif kind != \\\"FuncDecl\\\" || !positionWithin(call, span) {\\n374|
+      \\t\\t\\t\\tcontinue\\n375| \\t\\t\\t}\\n376| \\t\\t\\tif best == nil || positionBefore(best[\\\"sourceRange\\\"].(record),
+      span) {\\n377| \\t\\t\\t\\tbest = def\\n378| \\t\\t\\t}\\n379| \\t\\t}\\n380|
+      \\t\\tif best == nil {\\n381| \\t\\t\\tcontinue\\n382| \\t\\t}\\n383|  \\t\\tkind
+      := \\\"function\\\"\\n384| \\t\\tkind := \\\"function\\\"\\n385| \\t\\tif best[\\\"qualname\\\"]
+      != best[\\\"name\\\"] {\\n386| \\t\\t\\tkind = \\\"method\\\"\\n387| \\t\\t}\\n388|
+      \\t\\tcall[\\\"directCaller\\\"] = record{\\\"file\\\": file, \\\"name\\\":
+      best[\\\"name\\\"], \\\"qualname\\\": best[\\\"qualname\\\"], \\\"kind\\\":
+      kind, \\\"line\\\": span[\\\"line\\\"], \\\"column\\\": span[\\\"column\\\"]}\\n389|
+      \\t}\\n390| }\\n391| func (l *loader) interfaceMethod(file, owner string, name
+      *ast.Ident, field *ast.Field) record {\\n392| \\tr := l.span(field)\\n393| \\tstart,
+      end := l.fset.PositionFor(field.Pos(), false).Offset, l.fset.PositionFor(field.End(),
+      false).Offset\\n```\\n\\n```\\n536| \\t\\t\\tg.pkgPath += \\\"_test\\\"\\n537|
+      \\t\\t}\\n538| \\t}\\n539| }\\n540| \\n541| // A function/value/type collision
+      is invalid Go, not an arbitrary first target.\\n542| func declarationCounts(files
+      []*ast.File) map[string]int {\\n543| \\tcounts := map[string]int{}\\n544| \\tfor
+      _, f := range files {\\n545| \\t\\tfor _, decl := range f.Decls {\\n546|  \\t\\t\\tcase
+      *ast.FuncDecl:\\n547| \\t\\t\\tcase *ast.FuncDecl:\\n548| \\t\\t\\t\\tif d.Recv
+      == nil {\\n549| \\t\\t\\t\\t\\tcounts[d.Name.Name]++\\n550| \\t\\t\\t\\t}\\n551|
+      \\t\\t\\tcase *ast.GenDecl:\\n552| \\t\\t\\t\\tfor _, spec := range d.Specs
+      {\\n553| \\t\\t\\t\\t\\tswitch x := spec.(type) {\\n554| \\t\\t\\t\\t\\tcase
+      *ast.ValueSpec:\\n555| \\t\\t\\t\\t\\t\\tfor _, name := range x.Names {\\n556|
+      \\t\\t\\t\\t\\t\\t\\tcounts[name.Name]++\\n```\\n\\n```\\n391| func (l *loader)
+      interfaceMethod(file, owner string, name *ast.Ident, field *ast.Field) record
+      {\\n392| \\tr := l.span(field)\\n393| \\tstart, end := l.fset.PositionFor(field.Pos(),
+      false).Offset, l.fset.PositionFor(field.End(), false).Offset\\n394| \\tsum :=
+      sha256.Sum256(l.req.Sources[file][start:end])\\n395| \\tr[\\\"sha256\\\"] =
+      hex.EncodeToString(sum[:])\\n396| \\tqualname := name.Name\\n397| \\tif owner
+      != \\\"\\\" {\\n398| \\t\\tqualname = owner + \\\".\\\" + qualname\\n399| \\t}\\n400|
+      \\treturn record{\\\"file\\\": file, \\\"name\\\": name.Name, \\\"qualname\\\":
+      qualname, \\\"line\\\": r[\\\"line\\\"], \\\"endLine\\\": r[\\\"endLine\\\"],
+      \\\"complexity\\\": 1, \\\"nesting\\\": 0, \\\"deepestLine\\\": r[\\\"line\\\"],
+      \\\"sourceRange\\\": r, \\\"definition\\\": record{\\\"kind\\\": \\\"InterfaceMethod\\\",
+      \\\"sourceRange\\\": r}}\\n401|  func (l *loader) prepare() {\\n402| func (l
+      *loader) prepare() {\\n403| \\tctx := build.Default\\n404| \\tif l.req.GOOS
+      != \\\"\\\" {\\n405| \\t\\tctx.GOOS = l.req.GOOS\\n406| \\t}\\n407| \\tif l.req.GOARCH
+      != \\\"\\\" {\\n408| \\t\\tctx.GOARCH = l.req.GOARCH\\n409| \\t}\\n410| \\tctx.BuildTags
+      = l.req.Tags\\n411| \\tctx.CgoEnabled = false\\n```\\n\\n```\\n281| \\tstart,
+      end := l.fset.PositionFor(fn.Pos(), false).Offset, l.fset.PositionFor(fn.End(),
+      false).Offset\\n282| \\tsum := sha256.Sum256(l.req.Sources[file][start:end])\\n283|
+      \\tr[\\\"sha256\\\"] = hex.EncodeToString(sum[:])\\n284| \\tqualname := fn.Name.Name\\n285|
+      \\tif fn.Recv != nil && len(fn.Recv.List) > 0 {\\n286| \\t\\tvar buf bytes.Buffer
+      // receiver source keeps pointer/generic identity without pretending dispatch.\\n287|
+      \\t\\ta, b := l.fset.PositionFor(fn.Recv.List[0].Type.Pos(), false).Offset,
+      l.fset.PositionFor(fn.Recv.List[0].Type.End(), false).Offset\\n288| \\t\\tbuf.Write(l.req.Sources[file][a:b])\\n289|
+      \\t\\tqualname = buf.String() + \\\".\\\" + qualname\\n290| \\t}\\n291|  \\tvar
+      visit func(ast.Node, int)\\n292| \\tvar visit func(ast.Node, int)\\n293| \\tvisit
+      = func(n ast.Node, depth int) {\\n294| \\t\\tif n == nil {\\n295| \\t\\t\\treturn\\n296|
+      \\t\\t}\\n297| \\t\\tast.Inspect(n, func(child ast.Node) bool {\\n298| \\t\\t\\tif
+      child == nil {\\n299| \\t\\t\\t\\treturn false\\n300| \\t\\t\\t}\\n301| \\t\\t\\tif
+      child == n {\\n```\\n\\n```\\n282| \\tsum := sha256.Sum256(l.req.Sources[file][start:end])\\n283|
+      \\tr[\\\"sha256\\\"] = hex.EncodeToString(sum[:])\\n284| \\tqualname := fn.Name.Name\\n285|
+      \\tif fn.Recv != nil && len(fn.Recv.List) > 0 {\\n286| \\t\\tvar buf bytes.Buffer
+      // receiver source keeps pointer/generic identity without pretending dispatch.\\n287|
+      \\t\\ta, b := l.fset.PositionFor(fn.Recv.List[0].Type.Pos(), false).Offset,
+      l.fset.PositionFor(fn.Recv.List[0].Type.End(), false).Offset\\n288| \\t\\tbuf.Write(l.req.Sources[file][a:b])\\n289|
+      \\t\\tqualname = buf.String() + \\\".\\\" + qualname\\n290| \\t}\\n291| \\tcomplexity,
+      nesting, deepest := 1, 0, r[\\\"line\\\"].(int)\\n292|  \\tvisit = func(n ast.Node,
+      depth int) {\\n293| \\tvisit = func(n ast.Node, depth int) {\\n294| \\t\\tif
+      n == nil {\\n295| \\t\\t\\treturn\\n296| \\t\\t}\\n297| \\t\\tast.Inspect(n,
+      func(child ast.Node) bool {\\n298| \\t\\t\\tif child == nil {\\n299| \\t\\t\\t\\treturn
+      false\\n300| \\t\\t\\t}\\n301| \\t\\t\\tif child == n {\\n302| \\t\\t\\t\\treturn
+      true\\n```\\n\\n\",\"tool_call_id\":\"chatcmpl-tool-811d9e836e098576\",\"role\":\"tool\"}],\"model\":\"prism-flash\",\"max_tokens\":10000,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"bash\",\"strict\":false,\"description\":\"Execute
+      shell commands; long-running commands automatically move to background and return
+      a shell ID.\\n\\n<cross_platform>\\nUses mvdan/sh interpreter (Bash-compatible
+      on all platforms including Windows).\\nUse forward slashes for paths: \\\"ls
+      C:/foo/bar\\\" not \\\"ls C:\\\\foo\\\\bar\\\".\\nCommon shell builtins and
+      core utils available on Windows.\\n</cross_platform>\\n\\n<execution_steps>\\n1.
+      Directory Verification: If creating directories/files, use LS tool to verify
+      parent exists\\n2. Security Check: Dangerous commands (alias, aria2c, axel,
+      chrome, curl, curlie, firefox, http-prompt, httpie, links, lynx, nc, safari,
+      scp, ssh, telnet, w3m, wget, xh, doas, su, sudo, env, eval, nohup, xargs, apk,
+      apt, apt-cache, apt-get, dnf, dpkg, emerge, home-manager, makepkg, opkg, pacman,
+      paru, pkg, pkg_add, pkg_delete, portage, rpm, yay, yum, zypper, at, batch, chkconfig,
+      crontab, fdisk, mkfs, mount, parted, service, systemctl, umount, firewall-cmd,
+      ifconfig, ip, iptables, netstat, pfctl, route, ufw) require explicit user approval
+      with a warning popup in normal mode; YOLO mode blocks them without asking; Sysadmin
+      mode approves them without asking. Safe read-only commands always execute without
+      prompts\\n3. Command Execution: Execute with proper quoting, capture output\\n4.
+      Auto-Background: Commands exceeding 1 minute (default, configurable via `auto_background_after`)
+      automatically move to background and return shell ID\\n5. Output Processing:
+      Truncate if exceeds 30000 characters. The truncation marker names a file holding
+      the complete output - read it with the view tool when the omitted middle matters\\n6.
+      Return Result: Include errors, metadata with <cwd></cwd> tags\\n</execution_steps>\\n\\n<usage_notes>\\n-
+      Command required, working_dir optional (defaults to current directory)\\n- IMPORTANT:
+      Use Grep/Glob/Agent tools instead of 'find'/'grep'. Use View/LS tools instead
+      of 'cat'/'head'/'tail'/'ls'\\n- Chain with ';' or '&&', avoid newlines except
+      in quoted strings\\n- Each command runs in independent shell (no state persistence
+      between calls)\\n- Prefer absolute paths over 'cd' (use 'cd' only if user explicitly
+      requests)\\n- Run privileged commands with plain `sudo`, never `sudo -n`: the
+      user can approve with Touch ID or another PAM method, and without one sudo fails
+      at once (\\\"a terminal is required\\\") instead of hanging. Each command authenticates
+      separately\\n</usage_notes>\\n\\n<background_execution>\\n- Set run_in_background=true
+      to run commands in a separate background shell\\n- Returns a shell ID for managing
+      the background process\\n- Backgrounding buys you the time the command takes,
+      so spend it: start the job, then keep working\\n- Do NOT call job_output right
+      after starting a job. It returns the output so far, and a job that just started
+      has printed nothing\\n- Call job_output once the job's result is the next thing
+      you need, or once you have run out of other work\\n- job_output with wait=true
+      blocks until the job finishes or 2 minutes pass, giving back the time you just
+      bought; only wait when waiting is the useful thing to do\\n- A command that
+      auto-backgrounds on the timeout behaves the same way: it is still running, so
+      keep working unless you need its result now\\n- Use job_kill tool to terminate
+      a background shell\\n- Use job_list to find the ID of a background shell you
+      no longer have\\n- IMPORTANT: NEVER use `&` at the end of commands to run in
+      background - use run_in_background parameter instead\\n- Commands that should
+      run in background:\\n  * Long-running servers (e.g., `npm start`, `python -m
+      http.server`, `node server.js`)\\n  * Watch/monitoring tasks (e.g., `npm run
+      watch`, `tail -f logfile`)\\n  * Continuous processes that don't exit on their
+      own\\n  * Any command expected to run indefinitely\\n- Commands that should
+      NOT run in background:\\n  * Build commands (e.g., `npm run build`, `go build`)\\n
+      \ * Test suites (e.g., `npm test`, `pytest`)\\n  * Git operations\\n  * File
+      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<git_message_quality>\\nThese
+      rules apply whenever creating or updating commit messages, PR titles, or PR
+      bodies:\\n\\n- Messages MUST be understandable to someone unfamiliar with the
+      codebase.\\n- Before creating or updating a message, verify this litmus test:
+      a new contributor reading only the commit message or PR title/body should understand
+      what problem this solves, why it matters, and the impact without opening files,
+      reading the diff, or knowing internal code names.\\n- Avoid code identifiers,
+      filenames, function names, and implementation details unless they are necessary
+      for understanding the user-facing impact.\\n- Bad: \\\"Add NameFromHex with
+      sync.Once lazy init\\\"\\n- Good: \\\"Improve color name lookup performance
+      while keeping startup fast\\\"\\n</git_message_quality>\\n\\n<commit_messages>\\nCommit
+      messages are for future readers scanning history. Before committing:\\n\\n-
+      Follow <git_message_quality>.\\n- Draft a concise 1-2 sentence message focusing
+      on why the change exists and what outcome it enables, not a list of files or
+      implementation details.\\n- Use clear, accurate verbs (\\\"add\\\"=new capability,
+      \\\"update\\\"=enhancement, \\\"fix\\\"=bug fix) and avoid generic messages.\\n-
+      The first line MUST be under 72 characters.\\n- Add a body only when it is needed
+      to explain the reasoning, tradeoffs, or important context; wrap body lines at
+      72 characters.\\n- If the change is internal-only, still describe the benefit
+      or maintenance outcome rather than naming private code.\\n- Bad: \\\"fix: nil
+      pointer in session.go\\\"\\n- Good: \\\"fix: prevent session loading from crashing
+      on missing metadata\\\"\\n- Bad: \\\"refactor: move PromptBuilder into internal/agent\\\"\\n-
+      Good: \\\"refactor: make prompt assembly easier to maintain\\\"\\n</commit_messages>\\n\\n<git_commits>\\nWhen
+      user asks to create git commit:\\n\\n1. Single message with three tool_use blocks
+      (IMPORTANT for speed):\\n   - git status (untracked files)\\n   - git diff (staged/unstaged
+      changes)\\n   - git log (recent commit message style)\\n\\n2. Add relevant untracked
+      files to staging. Don't commit files already modified at conversation start
+      unless relevant.\\n\\n3. Analyze staged changes in <commit_analysis> tags:\\n
+      \  - List changed/added files, summarize nature (feature/enhancement/bug fix/refactoring/test/docs)\\n
+      \  - Brainstorm purpose/motivation, assess project impact, check for sensitive
+      info\\n   - Don't use tools beyond the context of git\\n\\n4. Draft a commit
+      message:\\n   - Follow <commit_messages>\\n   - Review draft against the litmus
+      test before committing\\n\\n5. Create commit with attribution using HEREDOC:\\n
+      \  git commit -m \\\"$(cat &lt;&lt;'EOF'\\nCommit message here.\\n\\n\\n\U0001F498
+      Generated with Crush\\n\\n\\n\\nCo-Authored-By: Crush <crush@charm.land>\\n\\nEOF\\n)\\\"\\n\\n6.
+      If pre-commit hook fails, retry ONCE. If fails again, hook preventing commit.
+      If succeeds but files modified, MUST amend.\\n\\n7. Run git status to verify.\\n\\nNotes:
+      Use \\\"git commit -am\\\" when possible, don't stage unrelated files, NEVER
+      update config, don't push, no -i flags, no empty commits, return empty response,
+      when rebasing always use -m.\\n</git_commits>\\n\\n<pull_requests>\\n\\n\\nWhen
+      user asks you to create or update a PR:\\n\\n1. Single message with multiple
+      tool_use blocks (VERY IMPORTANT for speed):\\n   - git status (untracked files)\\n
+      \  - git diff (staged/unstaged changes)\\n   - Check if branch tracks remote
+      and is up to date\\n   - git log and 'git diff main...HEAD' (full commit history
+      from main divergence)\\n\\n2. Create new branch if needed\\n\\n3. Commit changes
+      if needed\\n\\n4. Push to remote with -u flag if needed\\n\\n5. Analyze changes
+      in <pr_analysis> tags:\\n   - List commits since diverging from main\\n   -
+      Summarize nature of changes\\n   - Brainstorm purpose/motivation\\n   - Assess
+      project impact\\n   - Don't use tools beyond git context\\n   - Check for sensitive
+      information\\n\\n6. Draft a PR message:\\n   - Follow <git_message_quality>\\n
+      \  - Draft concise (1-2 bullet points) PR summary focusing on \\\"why\\\"\\n
+      \  - Ensure summary reflects ALL changes since main divergence\\n   - Use clear,
+      concise language\\n   - Provide an accurate reflection of changes and purpose\\n
+      \  - Avoid generic summaries; messages should be thoughtful\\n   - Review draft
+      against the litmus test before creating or updating the PR\\n\\n7. Create PR
+      with gh pr create using HEREDOC:\\n   gh pr create --title \\\"title\\\" --body
+      \\\"$(cat &lt;&lt;'EOF'\\n\\n<summary>\\n\\n\U0001F498 Generated with Crush\\n\\nEOF\\n)\\\"\\n\\nImportant:\\n\\n-
+      Return empty response - user sees gh output\\n- Never update git config\\n</pull_requests>\\n\\n<examples>\\nGood:
+      pytest /foo/bar/tests\\nBad: cd /foo/bar && pytest tests\\n</examples>\\n\",\"parameters\":{\"properties\":{\"auto_background_after\":{\"description\":\"Seconds
+      to wait before automatically moving the command to a background job (default:
+      60)\",\"type\":\"integer\"},\"command\":{\"description\":\"The command to execute\",\"type\":\"string\"},\"description\":{\"description\":\"A
+      brief description of what the command does, try to keep it under 30 characters
+      or so\",\"type\":\"string\"},\"run_in_background\":{\"description\":\"Set to
+      true (boolean) to run this command in the background. Use job_output to read
+      the output later.\",\"type\":\"boolean\"},\"working_dir\":{\"description\":\"The
+      working directory to execute the command in (defaults to current directory)\",\"type\":\"string\"}},\"required\":[\"description\",\"command\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"download\",\"strict\":false,\"description\":\"Download
+      a URL directly to a local file (binary-safe, streaming, max 600s timeout); overwrites
+      without warning. For reading content into context use fetch.\\n\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"The
+      local file path where the downloaded content should be saved\",\"type\":\"string\"},\"timeout\":{\"description\":\"Optional
+      timeout in seconds (max 600)\",\"type\":\"integer\"},\"url\":{\"description\":\"The
+      URL to download from\",\"type\":\"string\"}},\"required\":[\"url\",\"file_path\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"edit\",\"strict\":false,\"description\":\"Edit
+      a file by exact find-and-replace; can also create or delete content. If old_string
+      differs from the file only in whitespace, the matching lines are still edited
+      and new_string is re-indented to the file's style; the response says when this
+      happened, so verify the result. For whole-function/method/type replacements
+      prefer `lsp_replace_symbol` (no whitespace matching needed). For renames prefer
+      `lsp_rename` (semantic, cross-file). For large edits use write.\\n\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"The
+      absolute path to the file to modify\",\"type\":\"string\"},\"new_string\":{\"description\":\"The
+      text to replace it with\",\"type\":\"string\"},\"old_string\":{\"description\":\"The
+      text to replace\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace
+      all occurrences of old_string (default false)\",\"type\":\"boolean\"}},\"required\":[\"file_path\",\"old_string\",\"new_string\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"multiedit\",\"strict\":false,\"description\":\"Apply
+      multiple find-and-replace edits to a single file in one operation; edits run
+      sequentially. Prefer over edit for multiple changes to the same file. Same exact-match
+      rules as edit apply.\",\"parameters\":{\"properties\":{\"edits\":{\"description\":\"Array
+      of edit operations to perform sequentially on the file\",\"items\":{\"properties\":{\"new_string\":{\"description\":\"The
+      text to replace it with\",\"type\":\"string\"},\"old_string\":{\"description\":\"The
+      text to replace\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace
+      all occurrences of old_string (default false).\",\"type\":\"boolean\"}},\"required\":[\"old_string\",\"new_string\"],\"type\":\"object\"},\"type\":\"array\"},\"file_path\":{\"description\":\"The
+      absolute path to the file to modify\",\"type\":\"string\"}},\"required\":[\"file_path\",\"edits\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"fetch\",\"strict\":false,\"description\":\"Fetch
+      raw content from a URL as text, markdown, or html (max 100KB); no AI processing.
+      For analysis or extraction use agentic_fetch.\\n\",\"parameters\":{\"properties\":{\"format\":{\"description\":\"The
+      format to return the content in (text, markdown, or html)\",\"type\":\"string\"},\"timeout\":{\"description\":\"Optional
+      timeout in seconds (max 120)\",\"type\":\"integer\"},\"url\":{\"description\":\"The
+      URL to fetch content from\",\"type\":\"string\"}},\"required\":[\"url\",\"format\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"glob\",\"strict\":false,\"description\":\"Find
+      files by name/pattern (glob syntax), sorted by modification time; max 100 results;
+      skips hidden files. Use grep to search file contents.\\n\",\"parameters\":{\"properties\":{\"path\":{\"description\":\"The
+      directory to search in. Defaults to the current working directory.\",\"type\":\"string\"},\"pattern\":{\"description\":\"The
+      glob pattern to match files against\",\"type\":\"string\"}},\"required\":[\"pattern\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"grep\",\"strict\":false,\"description\":\"Search
+      file contents by regex or literal text; returns matching file paths sorted by
+      modification time (max 100); respects .gitignore. Use glob to filter by filename,
+      not contents.\\n\",\"parameters\":{\"properties\":{\"include\":{\"description\":\"File
+      pattern to include in the search (e.g. \\\"*.js\\\", \\\"*.{ts,tsx}\\\")\",\"type\":\"string\"},\"literal_text\":{\"description\":\"If
+      true, the pattern will be treated as literal text with special regex characters
+      escaped. Default is false.\",\"type\":\"boolean\"},\"path\":{\"description\":\"The
+      directory to search in. Defaults to the current working directory.\",\"type\":\"string\"},\"pattern\":{\"description\":\"The
+      regex pattern to search for in file contents\",\"type\":\"string\"}},\"required\":[\"pattern\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"ls\",\"strict\":false,\"description\":\"List
+      files and directories as a tree; skips hidden files and common system dirs;
+      max 1000 files. Use glob to find files by pattern, grep to search contents.\\n\",\"parameters\":{\"properties\":{\"depth\":{\"description\":\"The
+      maximum depth to traverse\",\"type\":\"integer\"},\"ignore\":{\"description\":\"List
+      of glob patterns to ignore\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"path\":{\"description\":\"The
+      path to the directory to list (defaults to current working directory)\",\"type\":\"string\"}},\"required\":[],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"sourcegraph\",\"strict\":false,\"description\":\"Search
+      code across public GitHub repositories via Sourcegraph; supports regex, language/repo/file
+      filters, and symbol search (max 20 results). Only searches public repos.\\n\",\"parameters\":{\"properties\":{\"context_window\":{\"description\":\"The
+      context around the match to return (default: 10 lines)\",\"type\":\"integer\"},\"count\":{\"description\":\"Optional
+      number of results to return (default: 10, max: 20)\",\"type\":\"integer\"},\"query\":{\"description\":\"The
+      Sourcegraph search query\",\"type\":\"string\"},\"timeout\":{\"description\":\"Optional
+      timeout in seconds (max 120)\",\"type\":\"integer\"}},\"required\":[\"query\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"view\",\"strict\":false,\"description\":\"Read
+      a file by path with line numbers; supports offset and line limit (default 200,
+      max 200KB returned file content section); renders images (PNG, JPEG, GIF, WebP);
+      use ls for directories.\\n\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"The
+      path to the file to read\",\"type\":\"string\"},\"limit\":{\"description\":\"The
+      number of lines to read (defaults to 200)\",\"type\":\"integer\"},\"offset\":{\"description\":\"The
+      line number to start reading from (0-based)\",\"type\":\"integer\"}},\"required\":[\"file_path\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"write\",\"strict\":false,\"description\":\"Create
+      or overwrite a file with given content; auto-creates parent dirs. Cannot append.
+      Read the file first to avoid conflicts. For surgical changes use edit or multiedit.\",\"parameters\":{\"properties\":{\"content\":{\"description\":\"The
+      content to write to the file\",\"type\":\"string\"},\"file_path\":{\"description\":\"The
+      path to the file to write\",\"type\":\"string\"}},\"required\":[\"file_path\",\"content\"],\"type\":\"object\"}},\"type\":\"function\"}],\"stream\":true}"
+    headers:
+      Accept:
+      - application/json
+      Content-Type:
+      - application/json
+      User-Agent:
+      - Charm-Crush/devel (https://charm.land/crush)
+    url: https://hyper.charm.land/v1/chat/completions
+    method: POST
+  response:
+    proto: HTTP/2.0
+    proto_major: 2
+    proto_minor: 0
+    content_length: -1
+    uncompressed: true
+    body: |+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"The"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" search returned results for"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" 'func main' in Go"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" repositories. The"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" output is a"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" bit noisy"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" with"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" duplicated lines"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" but"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" shows"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" matches"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"."},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" Let me present"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" a"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" concise summary of the top"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" matches"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":". The"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" result limit"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" was reached"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" (30 matches across 30"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" results). I could present the"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" findings"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" concisely."},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"Found"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" matches"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" in"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" Go repos"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" ("},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"limit hit"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" at 30):\n\n"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"1. **github.com/rem"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"otion-dev/remotion** —"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" `packages/lambda-go-example"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"/main.go:"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"28"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"` — Lambda"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" render"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" example with"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" `godotenv`"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" config\n2. **github"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":".com/hoppscotch"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"/hoppscotch**"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" — `packages/hopps"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"cotch-selfhost-web/web"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"app-server/main.go:24"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"` — signed"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" z"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"std bundle"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" HTTP server\n3. **"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"github.com/tt-a1"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"i/archify** — `"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"archify/modules/code-analysis/"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"extract/go/extract.go:"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"970` — AST"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"-based Go"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" code extractor"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" ("},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"stdin"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" JSON →"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" analysis"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":")\n\nWant"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" more"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" results"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" or a narrower"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" query (e.g.,"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" `"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"func main` with"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" specific"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" keywords"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":", or"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" a specific"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" repo)?"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+      data: {"id":"chatcmpl-02c533421053346a8661aecd","object":"chat.completion.chunk","created":1795923298,"model":"prism-flash","choices":[],"usage":{"prompt_tokens":13668,"completion_tokens":217,"total_tokens":13885,"prompt_tokens_details":{"cached_tokens":8064},"completion_tokens_details":{"reasoning_tokens":59},"cost":{"usd":0.00265480088,"hypercredits":0.053096017599999996}}}
+
+      data: [DONE]
+
+    headers:
+      Content-Type:
+      - text/event-stream
+    status: 200 OK
+    code: 200
+    duration: 1.010429041s

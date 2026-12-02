@@ -5,12 +5,12 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/notification"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/sahilm/fuzzy"
 )
 
 const (
@@ -54,13 +54,10 @@ type Notifications struct {
 
 // NotificationItem represents a notification style list item.
 type NotificationItem struct {
-	*list.Versioned
+	pickerRow
 	style     NotificationStyle
 	isCurrent bool
 	t         *styles.Styles
-	m         fuzzy.Match
-	cache     map[int]string
-	focused   bool
 }
 
 var (
@@ -97,10 +94,7 @@ func NewNotifications(com *common.Common) *Notifications {
 		key.WithKeys("up", "ctrl+p"),
 		key.WithHelp("↑", "previous item"),
 	)
-	n.keyMap.UpDown = key.NewBinding(
-		key.WithKeys("up", "down"),
-		key.WithHelp("↑/↓", "choose"),
-	)
+	n.keyMap.UpDown = upDownKey("choose")
 	n.keyMap.Close = CloseKey
 
 	n.setItems()
@@ -172,21 +166,30 @@ func (n *Notifications) Cursor() *tea.Cursor {
 // Draw implements [Dialog].
 func (n *Notifications) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := n.com.Styles
-	width := max(0, min(notificationsDialogMaxWidth, area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
-	height := max(0, min(notificationsDialogMaxHeight, area.Dy()-t.Dialog.View.GetVerticalBorderSize()))
-	innerWidth := width - t.Dialog.View.GetHorizontalFrameSize()
-	heightOffset := t.Dialog.Title.GetVerticalFrameSize() + titleContentHeight +
-		t.Dialog.InputPrompt.GetVerticalFrameSize() + inputContentHeight +
-		t.Dialog.HelpView.GetVerticalFrameSize() +
-		t.Dialog.View.GetVerticalFrameSize()
+	f := newPickerFrame(t, area, notificationsDialogMaxWidth, notificationsDialogMaxHeight, &n.input, &n.help, n)
+	// Reserve the tallest description so moving between options doesn't resize the dialog.
+	descHeight := n.descriptionHeight(f.innerWidth)
+	f.fitHeight(area, notificationsDialogMaxHeight+descHeight)
+	f.Title = "Notification Style"
+	f.addInput()
 
-	n.input.SetWidth(dialogInputTextWidth(t, n.input, innerWidth))
-	n.list.SetSize(innerWidth, max(0, height-heightOffset))
-
-	rc := NewRenderContext(t, width)
-	rc.Title = "Notification Style"
-	inputView := t.Dialog.InputPrompt.Render(n.input.View())
-	rc.AddPart(inputView)
+	var descView string
+	bodyHeight := f.height - f.ChromeHeight() - t.Dialog.List.GetVerticalFrameSize()
+	if descHeight > 0 {
+		// The list keeps at least one row: on a short screen the
+		// description is cut to the rows left, ending in an ellipsis,
+		// and left out once not even one line fits.
+		const descMargin = 1
+		lines := min(descHeight, bodyHeight-1-descMargin)
+		if lines >= 1 {
+			st := n.descriptionStyle(f.innerWidth)
+			desc := clampDialogLines(st.Render(n.selectedDescription()), lines)
+			descView = lipgloss.NewStyle().Height(lines).MarginBottom(descMargin).Render(desc)
+			bodyHeight -= lipgloss.Height(descView)
+		}
+	}
+	// Size the list to its options so no blank rows pile up before the help line.
+	n.list.SetSize(f.innerWidth, min(max(0, bodyHeight), len(n.list.Items())))
 
 	visibleCount := len(n.list.FilteredItems())
 	if n.list.Height() >= visibleCount {
@@ -194,25 +197,46 @@ func (n *Notifications) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	} else {
 		n.list.ScrollToSelected()
 	}
-
-	listView := t.Dialog.List.Height(n.list.Height()).Render(n.list.Render())
-	rc.AddPart(listView)
-	rc.Help = renderDialogHelp(t, &n.help, n, innerWidth)
-
-	view := rc.Render()
+	if n.list.Height() > 0 {
+		f.AddPart(t.Dialog.List.Height(n.list.Height()).Render(n.list.Render()))
+	}
+	f.AddPart(descView)
+	view := f.Render()
 
 	cur := n.Cursor()
 	DrawCenterCursor(scr, area, view, cur)
 	return cur
 }
 
+// descriptionStyle is the subtle, wrapped style of the highlighted
+// option's description, inset to line up with the list items.
+func (n *Notifications) descriptionStyle(width int) lipgloss.Style {
+	return n.com.Styles.Dialog.ListItem.InfoBlurred.Padding(0, 1).Width(max(0, width))
+}
+
+// descriptionHeight returns the rows of the tallest option
+// description wrapped at width.
+func (n *Notifications) descriptionHeight(width int) int {
+	st := n.descriptionStyle(width)
+	h := 0
+	for _, style := range AllNotificationStyles {
+		h = max(h, lipgloss.Height(st.Render(style.Description)))
+	}
+	return h
+}
+
+// selectedDescription returns the description of the highlighted
+// option, or "" when nothing matches the filter.
+func (n *Notifications) selectedDescription() string {
+	if item, ok := n.list.SelectedItem().(*NotificationItem); ok {
+		return item.style.Description
+	}
+	return ""
+}
+
 // ShortHelp implements [help.KeyMap].
 func (n *Notifications) ShortHelp() []key.Binding {
-	return []key.Binding{
-		n.keyMap.UpDown,
-		n.keyMap.Select,
-		n.keyMap.Close,
-	}
+	return dialogHelp(n.keyMap.Select, n.keyMap.Close, n.keyMap.UpDown)
 }
 
 // FullHelp implements [help.KeyMap].
@@ -247,7 +271,7 @@ func (n *Notifications) setItems() {
 			continue
 		}
 		item := &NotificationItem{
-			Versioned: list.NewVersioned(),
+			pickerRow: newPickerRow(),
 			style:     style,
 			isCurrent: style.ID == currentStyle,
 			t:         n.com.Styles,
@@ -273,41 +297,11 @@ func (n *NotificationItem) ID() string {
 	return n.style.ID
 }
 
-// SetFocused sets the focus state of the notification item.
-func (n *NotificationItem) SetFocused(focused bool) {
-	if n.focused == focused {
-		return
-	}
-	n.cache = nil
-	n.focused = focused
-	if n.Versioned != nil {
-		n.Bump()
-	}
-}
-
-// SetMatch sets the fuzzy match for the notification item.
-func (n *NotificationItem) SetMatch(m fuzzy.Match) {
-	if sameFuzzyMatch(n.m, m) {
-		return
-	}
-	n.cache = nil
-	n.m = m
-	if n.Versioned != nil {
-		n.Bump()
-	}
-}
-
 // Render returns the string representation of the notification item.
 func (n *NotificationItem) Render(width int) string {
 	info := ""
 	if n.isCurrent {
 		info = "current"
 	}
-	st := ListItemStyles{
-		ItemBlurred:     n.t.Dialog.NormalItem,
-		ItemFocused:     n.t.Dialog.SelectedItem,
-		InfoTextBlurred: n.t.Dialog.ListItem.InfoBlurred,
-		InfoTextFocused: n.t.Dialog.ListItem.InfoFocused,
-	}
-	return renderItem(st, n.style.Title, info, n.focused, width, n.cache, &n.m)
+	return n.render(defaultListItemStyles(n.t), n.style.Title, info, width)
 }

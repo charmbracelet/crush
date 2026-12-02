@@ -139,6 +139,7 @@ Available Commands:
   hook          Manage hooks
   tool          Manage custom agent tools
   permissions   Configure tool permissions
+  auto_mode     Configure the auto permission mode's classifier
   option        Configure general Crush behavior
 ```
 
@@ -812,6 +813,48 @@ Usage:
 ```bash
 permissions allow view ls grep edit
 permissions deny bash
+```
+
+### auto_mode
+
+Configure the classifier behind the `auto` permission mode: the one that
+decides each command the cheaper rules leave open and asks you only when it is
+unsure. There is no enable flag, because the permission mode is already the
+switch — `auto_mode on` sets the start mode to `auto`, and `auto_mode off`
+clears it back to asking. The rest tunes how it decides, and none of it
+matters until a session actually runs in auto mode.
+
+```text
+Usage:
+  auto_mode on|off
+  auto_mode model <provider>/<id>
+  auto_mode max-tokens <n>
+  auto_mode timeout <seconds>
+  auto_mode fail-open [true|false]
+  auto_mode environment "<prose>"
+  auto_mode prompt stage1|stage2 <file>
+  auto_mode transcript-max-chars <n>
+  auto_mode max-consecutive-denials <n>
+  auto_mode max-total-denials <n>
+```
+
+- `model` names the grading model as `provider/id`, and should be a cheap
+  model: it runs before every command that needs deciding. Without any
+  selection auto mode runs rules-only, so obvious cases are settled and
+  anything ambiguous is asked about.
+- `environment` appends one line describing what you trust (repos, domains,
+  buckets). Repeat it once per system; the lines are given to the classifier
+  as context.
+- `fail-open` allows when the classifier errors instead of asking. It defaults
+  to false, since allowing on a crash is the direction that surprises people.
+- `max-consecutive-denials` and `max-total-denials` pause the classifier once
+  exceeded, so a stuck agent falls back to asking rather than grinding.
+
+```bash
+auto_mode on
+auto_mode model local-llama/gemma4-e4b
+auto_mode timeout 30
+auto_mode environment "prod deploys go through the release repo only"
 ```
 
 ### tool

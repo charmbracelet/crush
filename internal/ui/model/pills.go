@@ -8,32 +8,40 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/chat"
+	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
 
 const (
-	// pillHeightWithBorder is the height of a pill including its border.
-	pillHeightWithBorder = 3
+	// pillHeightWithBorder is the height of the queue dock row, which draws
+	// a heavy left border but no top or bottom edge.
+	pillHeightWithBorder = 1
 	// maxQueueDisplayLength is the maximum length of a queue item in the list.
 	maxQueueDisplayLength = 60
 )
 
-// queuePill renders the queue count pill with gradient triangles. Pills always
-// render with a border; focus within the expanded panel is conveyed by the list
-// shown below the pills, not by hiding a pill's border.
-func queuePill(queue int, t *styles.Styles) string {
-	if queue <= 0 {
+// queueDock renders the queued-prompt dock that sits above the composer.
+// The first prompt is collapsed onto the single dock row and the count
+// leads. The cancel affordance and help hint are appended by renderPills.
+func queueDock(queue int, first string, hover bool, width int, t *styles.Styles) string {
+	if queue <= 0 || width <= 0 {
 		return ""
 	}
-	triangles := styles.ForegroundGrad(t.Pills.QueueIconBase, "▶▶▶▶▶▶▶▶▶", false, t.Pills.QueueGradFromColor, t.Pills.QueueGradToColor)
-	if queue < len(triangles) {
-		triangles = triangles[:queue]
+	style := t.Pills.Dock
+	if hover {
+		style = t.Pills.DockHover
 	}
-
-	text := t.Pills.QueueLabel.Render(fmt.Sprintf("%d Queued", queue))
-	content := fmt.Sprintf("%s %s", strings.Join(triangles, ""), text)
-	return t.Pills.Focused.Render(content)
+	count := t.Pills.DockCount.Render(fmt.Sprintf("%d queued", queue))
+	dot := t.Pills.DockDot.Render(" · ")
+	// Reserve the dock's left border and padding so the prompt truncates
+	// instead of overflowing the row.
+	promptWidth := max(0, width-3-lipgloss.Width(count)-lipgloss.Width(dot))
+	content := count
+	if first != "" && promptWidth > 0 {
+		content += dot + t.Pills.DockPrompt.Render(ansi.Truncate(singleLine(first), promptWidth, "…"))
+	}
+	return style.Render(content)
 }
 
 // queueList renders the expanded queue items list.
@@ -133,15 +141,55 @@ func (m *UI) hasAttachments() bool {
 	return m.attachments != nil && len(m.attachments.List()) > 0
 }
 
-// changeAttachments runs change and relays out if it moved the pills gap.
-func (m *UI) changeAttachments(change func() bool) bool {
+// changeAttachments runs change and relays out if it moved the pills gap or
+// the preview strip. The returned command kicks off thumbnail decoding for
+// any new images.
+func (m *UI) changeAttachments(change func() bool) (bool, tea.Cmd) {
 	hadGap := m.pillsAttachmentGap()
-	changed := change()
-	if m.pillsAttachmentGap() != hadGap {
-		m.updateLayoutAndSize()
-		m.invalidateFrames()
+	var hadPreview int
+	if m.attachments != nil {
+		hadPreview = m.attachments.PreviewHeight()
 	}
-	return changed
+	changed := change()
+	if !changed {
+		return false, nil
+	}
+	if m.pillsAttachmentGap() != hadGap || (m.attachments != nil && m.attachments.PreviewHeight() != hadPreview) {
+		m.updateLayoutAndSize()
+	}
+	m.invalidateFrames()
+	return true, m.attachmentPreviewCmd()
+}
+
+// cancelQueuedPrompts clears the server queue and returns its prompts to
+// the composer, so the cancel can be undone by editing and sending them
+// again.
+func (m *UI) cancelQueuedPrompts() tea.Cmd {
+	items := m.promptQueue.Items()
+	if len(items) == 0 {
+		return nil
+	}
+	if m.hasSession() {
+		m.com.Workspace.AgentClearQueue(m.session.ID)
+	}
+	m.promptQueue.Reset()
+	m.invalidatePromptQueue()
+	m.pillsExpanded = false
+	m.pillsAutoExpanded = false
+
+	value := strings.Join(items, "\n")
+	if existing := strings.TrimSpace(m.textarea.Value()); existing != "" {
+		value = existing + "\n" + value
+	}
+	prevHeight := m.textarea.Height()
+	m.textarea.SetValue(value)
+	m.textarea.CursorEnd()
+	m.updateLayoutAndSize()
+	m.renderPills()
+	if m.chat.Follow() {
+		m.chat.ScrollToBottom()
+	}
+	return tea.Batch(m.handleTextareaHeightChange(prevHeight), m.dispatchPromptQueueRefresh())
 }
 
 // pillsAreaHeight calculates the total height needed for the pills area.
@@ -152,6 +200,10 @@ func (m *UI) pillsAreaHeight() int {
 	// Suppress pills when an inline editor (e.g. question form) is active
 	// to avoid competing for screen space.
 	if m.activeInline != nil {
+		return 0
+	}
+	// A permission prompt replaces the composer, so the dock steps aside.
+	if m.dialog != nil && m.dialog.ContainsDialog(dialog.PermissionsID) {
 		return 0
 	}
 	if m.promptQueue.Shown() == 0 {
@@ -168,14 +220,19 @@ func (m *UI) pillsAreaHeight() int {
 	return pillsAreaHeight
 }
 
-// renderPills renders the pills panel and stores it in m.pillsView.
+// renderPills renders the queued-prompt dock and stores it in m.pillsView.
 func (m *UI) renderPills() {
 	m.pillsView = ""
+	m.pillsCancelStart, m.pillsCancelEnd = 0, 0
 	if !m.hasSession() {
 		return
 	}
 	// Suppress pills when an inline editor (e.g. question form) is active.
 	if m.activeInline != nil {
+		return
+	}
+	// A permission prompt replaces the composer, so the dock steps aside.
+	if m.dialog != nil && m.dialog.ContainsDialog(dialog.PermissionsID) {
 		return
 	}
 
@@ -193,24 +250,14 @@ func (m *UI) renderPills() {
 
 	t := m.com.Styles
 
-	var pills []string
-	pills = append(pills, queuePill(queue, t))
-
-	var expandedList string
-	if m.pillsExpanded {
-		// Render from the memoized queue (fetched off-thread, see
-		// workspace_cache.go): renderPills runs on the Update/View
-		// path and must never block on a workspace round-trip.
-		if items := m.promptQueue.Items(); len(items) > 0 {
-			expandedList = queueList(items, t)
-		}
+	// Render from the memoized queue (fetched off-thread, see
+	// workspace_cache.go): renderPills runs on the Update/View path and
+	// must never block on a workspace round-trip.
+	items := m.promptQueue.Items()
+	first := ""
+	if len(items) > 0 {
+		first = items[0]
 	}
-
-	if len(pills) == 0 {
-		return
-	}
-
-	pillsRow := lipgloss.JoinHorizontal(lipgloss.Top, pills...)
 
 	helpDesc := "open"
 	if m.pillsExpanded {
@@ -219,7 +266,22 @@ func (m *UI) renderPills() {
 	helpKey := t.Pills.HelpKey.Render("ctrl+t")
 	helpText := t.Pills.HelpText.Render(helpDesc)
 	helpHint := lipgloss.JoinHorizontal(lipgloss.Center, helpKey, " ", helpText)
-	pillsRow = lipgloss.JoinHorizontal(lipgloss.Center, pillsRow, " ", helpHint)
+	cancel := t.Pills.DockCancel.Render("cancel")
+
+	inner := max(0, width-paddingLeft-lipgloss.Width(helpHint)-lipgloss.Width(cancel)-2)
+	dock := queueDock(queue, first, m.pillsHover, inner, t)
+	if dock == "" {
+		return
+	}
+
+	m.pillsCancelStart = m.layout.pills.Min.X + paddingLeft + lipgloss.Width(dock) + 1
+	m.pillsCancelEnd = m.pillsCancelStart + lipgloss.Width(cancel)
+	pillsRow := lipgloss.JoinHorizontal(lipgloss.Center, dock, " ", cancel, " ", helpHint)
+
+	var expandedList string
+	if m.pillsExpanded && len(items) > 0 {
+		expandedList = queueList(items, t)
+	}
 
 	pillsArea := pillsRow
 	if expandedList != "" {

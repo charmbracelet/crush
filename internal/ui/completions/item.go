@@ -23,6 +23,20 @@ type ResourceCompletionValue struct {
 	MIMEType string
 }
 
+// AgentCompletionValue represents an agent completion value.
+type AgentCompletionValue struct {
+	ID          string
+	Name        string
+	Description string
+}
+
+// SkillCompletionValue represents a skill completion value.
+type SkillCompletionValue struct {
+	ID          string
+	Name        string
+	Description string
+}
+
 // CompletionItem represents an item in the completions list.
 type CompletionItem struct {
 	*list.Versioned

@@ -67,6 +67,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/ultraviolet/layout"
 	"github.com/charmbracelet/ultraviolet/screen"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/editor"
 	xstrings "github.com/charmbracelet/x/exp/strings"
 )
@@ -384,8 +385,22 @@ type UI struct {
 	// Attachment list
 	attachments *attachments.Attachments
 
+	// Mention registry backs @file, @skill, and @agent tokens so deleting
+	// a token can detach the part it added.
+	mentions    []mention
+	mentionText string
+
+	// Image preview capabilities for attachment thumbnails.
+	imgEnc              fimage.Encoding
+	imgCellSize         fimage.CellSize
+	isTmux              bool
+	imgPreviewSupported bool
+	imgCapsInit         bool
+
 	readyPlaceholder   string
 	workingPlaceholder string
+	askExample         string
+	shellExample       string
 
 	// Completions state
 	completions              *completions.Completions
@@ -479,6 +494,11 @@ type UI struct {
 	// pills state
 	pillsExpanded     bool
 	pillsAutoExpanded bool
+	pillsHover        bool
+	// pillsCancelStart and pillsCancelEnd bound the dock's cancel
+	// affordance for hit-testing.
+	pillsCancelStart int
+	pillsCancelEnd   int
 	// promptQueue is what the queue pill shows. Its server side is
 	// event-driven with a TTL backstop, fetched off-thread by
 	// dispatchPromptQueueRefresh (see workspace_cache.go).
@@ -674,6 +694,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	ui.mode = uiInputModeCode
 	ui.setEditorPrompt(permMode)
 	ui.randomizePlaceholders()
+	ui.syncImageCapabilities()
 	ui.textarea.Placeholder = ui.readyPlaceholder
 	ui.status = status
 
@@ -931,6 +952,11 @@ func (m *UI) applyTextareaStyles() {
 		for _, state := range []*textarea.StyleState{&sty.Focused, &sty.Blurred} {
 			state.Placeholder = m.com.Styles.FirstScreen.Voice
 		}
+	} else if bg := m.com.Styles.Editor.ComposerBody.GetBackground(); bg != nil {
+		// The chat composer is a raised surface; the textarea paints its
+		// own lines, so it has to carry the same background.
+		sty.Focused.Base = sty.Focused.Base.Background(bg)
+		sty.Blurred.Base = sty.Blurred.Base.Background(bg)
 	}
 	m.textarea.SetStyles(sty)
 }
@@ -940,12 +966,6 @@ func (m *UI) setState(state uiState, focus uiFocusState) {
 	if state == uiLanding {
 		// Always turn off compact mode when going to landing
 		m.isCompact = false
-	}
-	if state == uiChat && m.isHome() {
-		// Leaving the home screen for the first time: capture the home
-		// prompt position so the dock can step the surface down to the
-		// chat chrome. Skipped under reduced motion (a hard cut instead).
-		m.startHomeDock()
 	}
 	m.state = state
 	m.focus = focus
@@ -1005,10 +1025,24 @@ func (m *UI) loadMCPrompts() tea.Msg {
 func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 	m.beginFrameUpdate()
+	m.syncMentions()
 	// Update terminal capabilities
 	m.caps.Update(msg)
+	if m.syncImageCapabilities() {
+		cmds = append(cmds, m.attachmentPreviewCmd())
+	}
 	m.trackTurnOutcome(msg)
 	switch msg := msg.(type) {
+	case previewDecodedMsg:
+		if cmd := m.handlePreviewDecoded(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case previewTransmittedMsg:
+		m.handlePreviewTransmitted(msg)
+	case previewResetMsg:
+		if cmd := m.handlePreviewReset(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case tea.EnvMsg:
 		// Is this Windows Terminal?
 		if !m.sendProgressBar {
@@ -1425,14 +1459,31 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Check if the click landed on an attachment's remove button.
 		// The attachment chips are rendered on the first row of the
 		// editor layout area, above the textarea.
-		if m.activeInline == nil && msg.Button == uv.MouseLeft && len(m.attachments.List()) > 0 && msg.Y == m.layout.editor.Min.Y {
+		if m.activeInline == nil && msg.Button == uv.MouseLeft && len(m.attachments.List()) > 0 && msg.Y == m.layout.editor.Min.Y+1+m.composerPreviewRows()+m.composerPreviewGap() {
 			relX := msg.X - m.layout.editor.Min.X
 			if m.state == uiChat && m.homeDock == nil {
-				relX -= composerFrameWidth
+				relX -= composerFrameWidth + m.composerBodyPadding()
 			}
-			if m.changeAttachments(func() bool { return m.attachments.HandleClick(relX) }) {
-				return m, tea.Batch(cmds...)
+			if changed, cmd := m.changeAttachments(func() bool { return m.attachments.HandleClick(relX) }); changed {
+				cmds = append(cmds, cmd)
+				if len(cmds) > 0 {
+					return m, tea.Batch(cmds...)
+				}
+				return m, nil
 			}
+		}
+
+		// The queued-prompt dock opens its list on click and offers a
+		// cancel affordance on the dock row.
+		if m.activeInline == nil && m.state == uiChat && m.promptQueue.Shown() > 0 &&
+			image.Pt(msg.X, msg.Y).In(m.layout.pills) {
+			if msg.Y == m.layout.pills.Min.Y &&
+				msg.X >= m.pillsCancelStart && msg.X < m.pillsCancelEnd {
+				cmds = append(cmds, m.cancelQueuedPrompts())
+			} else if cmd := m.togglePillsExpanded(); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			return m, tea.Batch(cmds...)
 		}
 
 		// Forward clicks within the textarea region to the textarea so it
@@ -1465,6 +1516,15 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.dialog.HasDialogs() {
 			m.dialog.Update(msg)
 			return m, tea.Batch(cmds...)
+		}
+
+		// Highlight the queued-prompt dock while the pointer is over it.
+		if m.state == uiChat && m.promptQueue.Shown() > 0 {
+			hover := image.Pt(msg.X, msg.Y).In(m.layout.pills)
+			if hover != m.pillsHover {
+				m.pillsHover = hover
+				m.renderPills()
+			}
 		}
 
 		// Track hover position for inline editors.
@@ -1656,6 +1716,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case openEditorMsg:
 		prevHeight := m.textarea.Height()
 		m.textarea.SetValue(msg.Text)
+		m.resetMentions()
 		m.textarea.MoveToEnd()
 		m.pastes.reset()
 		m.syncBangModeFromTextarea()
@@ -1770,7 +1831,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.status.ClearInfoMsg(msg.Seq)
 	case completions.CompletionItemsLoadedMsg:
 		if m.completionsOpen {
-			m.completions.SetItems(msg.Files, msg.Resources)
+			m.completions.SetItemsWithMentions(msg.Files, msg.Resources, msg.Agents, msg.Skills)
 		}
 	case uv.KittyGraphicsEvent:
 		if !bytes.HasPrefix(msg.Payload, []byte("OK")) {
@@ -1807,28 +1868,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// keep it free of the rotating chat placeholders.
 		m.textarea.Placeholder = "What shall we build?"
 	} else {
-		switch m.focus {
-		case uiFocusMain:
-		case uiFocusEditor:
-			// Textarea placeholder logic
-			if m.bangMode {
-				m.textarea.Placeholder = "Run a shell command"
-			} else if m.isAgentBusy() {
-				m.textarea.Placeholder = m.workingPlaceholder
-			} else if m.mode == uiInputModePlan {
-				m.textarea.Placeholder = "Let's plan"
-			} else {
-				m.textarea.Placeholder = m.readyPlaceholder
-			}
-			if !m.bangMode && m.mode != uiInputModePlan {
-				switch m.permModeCached() {
-				case permission.PermissionModeYolo:
-					m.textarea.Placeholder = "Go crazy"
-				case permission.PermissionModeSysadmin:
-					m.textarea.Placeholder = "Sysadmin mode!"
-				}
-			}
-		}
+		// OpenCode's session prompt has no placeholder. Only the home/new
+		// prompt invites the user; once in a session the metadata row and
+		// footer carry the state instead.
+		m.textarea.Placeholder = ""
 	}
 	if m.textarea.Placeholder != prevPlaceholder {
 		m.invalidateFrames()
@@ -1844,8 +1887,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if _, isAttachment := msg.(message.Attachment); isAttachment && m.attachmentsLimitReached() {
 		max := m.currentModelMaxAttachments()
 		cmds = append(cmds, util.ReportWarn(fmt.Sprintf("Maximum attachment reached for this session (%d)", max)))
-	} else if m.changeAttachments(func() bool { return m.attachments.Update(msg) }) {
-		m.invalidateFrames()
+	} else if changed, cmd := m.changeAttachments(func() bool { return m.attachments.Update(msg) }); changed {
+		if att, ok := msg.(message.Attachment); ok {
+			m.linkMentionAttachment(att)
+		}
+		cmds = append(cmds, cmd)
 	}
 	// Any update may have put a spinner on screen (new message, tool update,
 	// scroll, session load); make sure the clock is running. This is the
@@ -2455,7 +2501,10 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 	// Generic dialog messages
 	case dialog.ActionClose:
 		if m.dialog.ContainsDialog(dialog.FilePickerID) {
-			defer fimage.ResetCache()
+			cmds = append(cmds, func() tea.Msg {
+				fimage.ResetCache()
+				return previewResetMsg{}
+			})
 		}
 
 		m.dialog.CloseFrontDialog()
@@ -2899,7 +2948,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 			},
 			func() tea.Msg {
 				fimage.ResetCache()
-				return nil
+				return previewResetMsg{}
 			},
 		))
 
@@ -3572,6 +3621,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			value = m.expandPastedText(value)
 			prevHeight := m.textarea.Height()
 			m.textarea.Reset()
+			m.resetMentions()
 			m.pastes.reset()
 			if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
 				cmds = append(cmds, cmd)
@@ -3608,6 +3658,16 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 						if !msg.KeepOpen {
 							m.closeCompletions()
 						}
+					case completions.SelectionMsg[completions.SkillCompletionValue]:
+						cmds = append(cmds, m.insertSkillCompletion(msg.Value))
+						if !msg.KeepOpen {
+							m.closeCompletions()
+						}
+					case completions.SelectionMsg[completions.AgentCompletionValue]:
+						cmds = append(cmds, m.insertAgentCompletion(msg.Value))
+						if !msg.KeepOpen {
+							m.closeCompletions()
+						}
 					case completions.ClosedMsg:
 						m.completionsOpen = false
 					}
@@ -3615,8 +3675,8 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				}
 			}
 
-			if m.changeAttachments(func() bool { return m.attachments.Update(msg) }) {
-				return tea.Batch(cmds...)
+			if changed, cmd := m.changeAttachments(func() bool { return m.attachments.Update(msg) }); changed {
+				return tea.Batch(append(cmds, cmd)...)
 			}
 
 			switch {
@@ -3658,6 +3718,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 
 				// Otherwise, send the message
 				m.textarea.Reset()
+				m.resetMentions()
 				if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
 					cmds = append(cmds, cmd)
 				}
@@ -3796,7 +3857,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 						m.completionsStartIndex = curIdx
 						m.completionsPositionStart = m.completionsPosition()
 						depth, limit := m.com.Config().Options.TUI.Completions.Limits()
-						cmds = append(cmds, m.completions.Open(depth, limit, hostOpenFiles(m.com.Workspace)))
+						cmds = append(cmds, m.completions.Open(depth, limit, hostOpenFiles(m.com.Workspace), m.loadMentionCompletions))
 					}
 				}
 
@@ -4100,8 +4161,9 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	m.status.SetMode(m.mode, m.permModeCached())
 	m.status.Draw(scr, layout.status)
 
-	// Draw completions popup if open
-	if !isHome && m.completionsOpen && m.completions.HasItems() {
+	// Draw completions popup if open. OpenCode only shows the popup when
+	// the prompt has enough vertical room to keep it from covering the box.
+	if m.composerAutocompleteVisible() {
 		w, h := m.completions.Size()
 		x := m.completionsPositionStart.X
 		y := m.completionsPositionStart.Y - h
@@ -4111,7 +4173,7 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			x = screenW - w
 		}
 		x = max(0, x)
-		y = max(0, y+1) // Offset for attachments row
+		y = max(0, y)
 
 		completionsView := uv.NewStyledString(m.completions.Render())
 		completionsView.Draw(scr, image.Rectangle{
@@ -4172,9 +4234,9 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			cur := m.textarea.Cursor()
 			cur.X++ // Adjust for app margins
 			if m.state == uiChat && m.homeDock == nil {
-				cur.X += composerFrameWidth // Adjust for the composer frame
+				cur.X += composerFrameWidth + m.composerBodyPadding() // Adjust for the composer frame and body padding
 			}
-			cur.Y += m.layout.editor.Min.Y + 1 // Offset for attachments row
+			cur.Y += m.layout.editor.Min.Y + 1 + m.composerRowsAboveTextarea() // Offset for previews and attachment chips
 			return cur
 		}
 	}
@@ -4703,20 +4765,21 @@ func (m *UI) updateTextarea(msg tea.Msg) tea.Cmd {
 func (m *UI) forwardMouseToTextarea(msg tea.MouseMsg) (bool, tea.Cmd) {
 	mouse := msg.Mouse()
 
-	// The textarea is rendered inside layout.editor below the attachments
-	// row. renderEditorView always reserves the first row for attachments
-	// (an empty line when there are none), so the textarea always starts
-	// one row below the editor top. In chat the composer frame insets it by
-	// one column.
-	const attachmentsRow = 1
+	// The textarea is rendered inside layout.editor below the composer's
+	// top padding, previews, and attachment chips. In chat the composer
+	// frame and body padding inset it horizontally.
+	above := 1 + m.composerRowsAboveTextarea()
 	frame := 0
+	pad := 0
 	if m.state == uiChat && m.homeDock == nil {
 		frame = composerFrameWidth
+		pad = m.composerBodyPadding()
 	}
-	origin := image.Pt(m.layout.editor.Min.X+frame, m.layout.editor.Min.Y+attachmentsRow)
+	origin := image.Pt(m.layout.editor.Min.X+frame+pad, m.layout.editor.Min.Y+above)
 
 	// The textarea occupies its own height starting at the origin.
-	area := image.Rectangle{Min: origin, Max: origin.Add(image.Pt(max(0, m.layout.editor.Dx()-frame), m.textarea.Height()))}
+	width := max(0, m.layout.editor.Dx()-frame-2*pad)
+	area := image.Rectangle{Min: origin, Max: origin.Add(image.Pt(width, m.textarea.Height()))}
 	if !image.Pt(mouse.X, mouse.Y).In(area) {
 		return false, nil
 	}
@@ -4779,7 +4842,7 @@ func (m *UI) updateSize() {
 	case m.homePrompt:
 		editorWidth = firstScreenInputWidth(editorWidth)
 	case m.state == uiChat && m.activeInline == nil && m.homeDock == nil:
-		editorWidth = max(0, editorWidth-composerFrameWidth)
+		editorWidth = max(0, editorWidth-composerFrameWidth-2*m.composerBodyPadding())
 	}
 	m.textarea.SetWidth(editorWidth)
 	if resizable, ok := m.activeInline.(dialog.ResizableInlineEditor); ok {
@@ -4818,6 +4881,9 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 		} else {
 			editorHeight = m.activeInline.Height(editorWidth)
 		}
+	}
+	if m.composerChromeRows() {
+		editorHeight = m.textarea.Height() + composerChromeHeight + m.composerRowsAboveTextarea()
 	}
 	// The sidebar width
 	sidebarWidth := 32
@@ -5418,21 +5484,30 @@ func (m *UI) insertCompletionText(text string) bool {
 
 	word := m.textareaWord()
 	endIdx := min(m.completionsStartIndex+len(word), len(value))
+	addSpace := endIdx >= len(value) || !isWhitespace(value[endIdx])
 	newValue := value[:m.completionsStartIndex] + text + value[endIdx:]
 	m.textarea.SetValue(newValue)
 	m.textarea.MoveToEnd()
-	m.textarea.InsertRune(' ')
+	if addSpace {
+		m.textarea.InsertRune(' ')
+	}
 	return true
 }
 
-// insertFileCompletion inserts the selected file path into the textarea,
-// replacing the @query, and adds the file as an attachment.
+// insertFileCompletion inserts the selected file path into the textarea as
+// an @mention, replacing the @query, and adds the file as an attachment.
 func (m *UI) insertFileCompletion(path string) tea.Cmd {
+	text := "@" + path
 	prevHeight := m.textarea.Height()
-	if !m.insertCompletionText(path) {
+	if !m.insertCompletionText(text) {
 		return nil
 	}
 	heightCmd := m.handleTextareaHeightChange(prevHeight)
+	duplicate := m.hasMentionID(mentionFile, path)
+	m.registerMention(mentionFile, path, filepath.Base(path), text)
+	if duplicate {
+		return heightCmd
+	}
 
 	fileCmd := func() tea.Msg {
 		if !m.currentModelSupportsImages() && common.IsImagePath(path) {
@@ -5539,19 +5614,23 @@ func (m *UI) insertMCPResourceCompletion(item completions.ResourceCompletionValu
 // completionsPosition returns the X and Y position for the completions popup.
 func (m *UI) completionsPosition() image.Point {
 	frame := 0
+	pad := 0
+	above := 1
 	if m.state == uiChat && m.homeDock == nil {
 		frame = composerFrameWidth
+		pad = m.composerBodyPadding()
+		above = 1 + m.composerRowsAboveTextarea()
 	}
 	cur := m.textarea.Cursor()
 	if cur == nil {
 		return image.Point{
-			X: m.layout.editor.Min.X + frame,
-			Y: m.layout.editor.Min.Y,
+			X: m.layout.editor.Min.X + frame + pad,
+			Y: m.layout.editor.Min.Y + above,
 		}
 	}
 	return image.Point{
-		X: cur.X + m.layout.editor.Min.X + frame,
-		Y: m.layout.editor.Min.Y + cur.Y,
+		X: cur.X + m.layout.editor.Min.X + frame + pad,
+		Y: m.layout.editor.Min.Y + above + cur.Y,
 	}
 }
 
@@ -5614,24 +5693,68 @@ var workingPlaceholders = [...]string{
 	"Processing",
 }
 
+var askExamples = [...]string{
+	"add dark mode to the settings page",
+	"explain how the auth flow works",
+	"write tests for the parser",
+}
+
+var shellExamples = [...]string{
+	"go test ./...",
+	"git status",
+	"rg TODO internal",
+}
+
 // randomizePlaceholders selects random placeholder text for the textarea's
-// ready and working states.
+// ready and working states, plus the example that follows "Ask anything".
 func (m *UI) randomizePlaceholders() {
 	m.workingPlaceholder = workingPlaceholders[rand.Intn(len(workingPlaceholders))]
 	m.readyPlaceholder = readyPlaceholders[rand.Intn(len(readyPlaceholders))]
+	m.askExample = askExamples[rand.Intn(len(askExamples))]
+	m.shellExample = shellExamples[rand.Intn(len(shellExamples))]
+}
+
+// clipPlaceholder trims a placeholder to the textarea width so it never
+// overflows the composer at narrow sizes.
+func (m *UI) clipPlaceholder(text string) string {
+	width := m.textarea.Width()
+	if width <= 0 {
+		return text
+	}
+	return ansi.Truncate(text, width, "…")
 }
 
 // renderEditorView renders the editor view with attachments if any.
 func (m *UI) renderEditorView(width int) string {
-	inner := max(0, width-composerFrameWidth)
-	var attachmentsView string
-	if len(m.attachments.List()) > 0 {
-		attachmentsView = m.attachments.Render(inner)
+	pad := m.composerBodyPadding()
+	bodyWidth := max(0, width-composerFrameWidth)
+	contentWidth := max(0, bodyWidth-2*pad)
+
+	rows := make([]string, 0, 7)
+	if preview := m.attachments.RenderPreview(m.previewOptions(), contentWidth); preview != "" {
+		rows = append(rows, preview)
 	}
-	// The frame's bottom edge occupies the row that used to be a blank
-	// margin, so the body is just the attachments row and the textarea.
-	body := strings.Join([]string{attachmentsView, m.textarea.View()}, "\n")
-	return m.frameComposer(width, body)
+	if m.composerPreviewGap() > 0 {
+		rows = append(rows, m.com.Styles.Editor.ComposerBody.Width(contentWidth).Render(""))
+	}
+	if len(m.attachments.List()) > 0 {
+		rows = append(rows, m.attachments.Render(contentWidth))
+	}
+	rows = append(rows, m.textarea.View())
+	if m.composerChromeRows() {
+		meta := m.composerMetadataRow(contentWidth)
+		metaBox := m.com.Styles.Editor.ComposerBody.
+			Width(contentWidth).
+			PaddingTop(1).
+			Render(meta)
+		rows = append(rows, metaBox)
+	}
+	body := strings.Join(rows, "\n")
+	frame := m.frameComposer(width, m.composerBodyStyle(width).Render(body))
+	if !m.composerChromeRows() {
+		return frame
+	}
+	return frame + "\n" + m.composerFooterRow(width)
 }
 
 // cacheSidebarLogo renders and caches the sidebar logo at the specified width.
@@ -5783,6 +5906,13 @@ func (m *UI) ensureSession() (tea.Cmd, error) {
 	if newSession.ID != "" {
 		m.session = &newSession
 		cmd = m.loadSession(newSession.ID)
+	}
+	// The first send leaves the home screen: capture the home prompt
+	// position so the dock can step the surface down to the chat chrome.
+	// Skipped under reduced motion (a hard cut instead). Loading a saved
+	// session does not go through here and so never plays the dock.
+	if m.isHome() {
+		m.startHomeDock()
 	}
 	m.setState(uiChat, m.focus)
 	return cmd, nil
@@ -5945,6 +6075,11 @@ func (m *UI) runShellCommandInternal(command string, isFirstMessage bool) tea.Cm
 		if newSession.ID != "" {
 			m.session = &newSession
 			cmds = append(cmds, m.loadSession(newSession.ID))
+		}
+		// A bang command sent from the home screen is a first send too,
+		// so let the prompt dock into the chat chrome.
+		if m.isHome() {
+			m.startHomeDock()
 		}
 		m.setState(uiChat, m.focus)
 		// Defer shell execution until loadSessionMsg fires so the chat

@@ -43,6 +43,8 @@ type ClosedMsg struct{}
 type CompletionItemsLoadedMsg struct {
 	Files     []FileCompletionValue
 	Resources []ResourceCompletionValue
+	Agents    []AgentCompletionValue
+	Skills    []SkillCompletionValue
 }
 
 // Completions represents the completions popup component.
@@ -150,7 +152,7 @@ func (c *Completions) KeyMap() KeyMap {
 // Open opens the completions with file items from the filesystem. Files that
 // hostFiles names, the host application's open files, are listed first. It
 // is called off the UI goroutine.
-func (c *Completions) Open(depth, limit int, hostFiles func() []string) tea.Cmd {
+func (c *Completions) Open(depth, limit int, hostFiles func() []string, loadMentions func() ([]AgentCompletionValue, []SkillCompletionValue)) tea.Cmd {
 	return func() tea.Msg {
 		var msg CompletionItemsLoadedMsg
 		var wg sync.WaitGroup
@@ -160,6 +162,11 @@ func (c *Completions) Open(depth, limit int, hostFiles func() []string) tea.Cmd 
 		wg.Go(func() {
 			msg.Resources = loadMCPResources()
 		})
+		if loadMentions != nil {
+			wg.Go(func() {
+				msg.Agents, msg.Skills = loadMentions()
+			})
+		}
 		wg.Wait()
 		return msg
 	}
@@ -167,7 +174,13 @@ func (c *Completions) Open(depth, limit int, hostFiles func() []string) tea.Cmd 
 
 // SetItems sets the files and MCP resources and rebuilds the merged list.
 func (c *Completions) SetItems(files []FileCompletionValue, resources []ResourceCompletionValue) {
-	items := make([]list.FilterableItem, 0, len(files)+len(resources))
+	c.SetItemsWithMentions(files, resources, nil, nil)
+}
+
+// SetItemsWithMentions sets files, MCP resources, agents, and skills and
+// rebuilds the merged list.
+func (c *Completions) SetItemsWithMentions(files []FileCompletionValue, resources []ResourceCompletionValue, agents []AgentCompletionValue, skills []SkillCompletionValue) {
+	items := make([]list.FilterableItem, 0, len(files)+len(resources)+len(agents)+len(skills))
 
 	// Add files first.
 	for _, file := range files {
@@ -186,6 +199,28 @@ func (c *Completions) SetItems(files []FileCompletionValue, resources []Resource
 		item := NewCompletionItem(
 			resource.MCPName+"/"+cmp.Or(resource.Title, resource.URI),
 			resource,
+			c.normalStyle,
+			c.focusedStyle,
+			c.matchStyle,
+		)
+		items = append(items, item)
+	}
+
+	// Add agents and skills as @mentions.
+	for _, agent := range agents {
+		item := NewCompletionItem(
+			"@"+agent.Name,
+			agent,
+			c.normalStyle,
+			c.focusedStyle,
+			c.matchStyle,
+		)
+		items = append(items, item)
+	}
+	for _, skill := range skills {
+		item := NewCompletionItem(
+			"@"+skill.Name,
+			skill,
 			c.normalStyle,
 			c.focusedStyle,
 			c.matchStyle,
@@ -391,6 +426,16 @@ func (c *Completions) selectCurrent(keepOpen bool) tea.Msg {
 		}
 	case FileCompletionValue:
 		return SelectionMsg[FileCompletionValue]{
+			Value:    item,
+			KeepOpen: keepOpen,
+		}
+	case AgentCompletionValue:
+		return SelectionMsg[AgentCompletionValue]{
+			Value:    item,
+			KeepOpen: keepOpen,
+		}
+	case SkillCompletionValue:
+		return SelectionMsg[SkillCompletionValue]{
 			Value:    item,
 			KeepOpen: keepOpen,
 		}

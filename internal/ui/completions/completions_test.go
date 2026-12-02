@@ -92,6 +92,34 @@ func TestNamePriorityTier(t *testing.T) {
 	}
 }
 
+func TestSetItemsWithMentionsSelectsAgent(t *testing.T) {
+	t.Parallel()
+
+	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c.SetItemsWithMentions(nil, nil, []AgentCompletionValue{
+		{ID: "coder", Name: "coder"},
+	}, nil)
+
+	msg := c.selectCurrent(false)
+	sel, ok := msg.(SelectionMsg[AgentCompletionValue])
+	require.True(t, ok)
+	require.Equal(t, "coder", sel.Value.ID)
+}
+
+func TestSetItemsWithMentionsSelectsSkill(t *testing.T) {
+	t.Parallel()
+
+	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c.SetItemsWithMentions(nil, nil, nil, []SkillCompletionValue{
+		{ID: "skill-id", Name: "review"},
+	})
+
+	msg := c.selectCurrent(false)
+	sel, ok := msg.(SelectionMsg[SkillCompletionValue])
+	require.True(t, ok)
+	require.Equal(t, "skill-id", sel.Value.ID)
+}
+
 func TestFilterPrefersPathSegmentExact(t *testing.T) {
 	t.Parallel()
 

@@ -31,6 +31,7 @@ func New(renderer *Renderer, keyMap Keymap) *Attachments {
 	return &Attachments{
 		keyMap:   keyMap,
 		renderer: renderer,
+		preview:  NewPreview(),
 	}
 }
 
@@ -39,15 +40,66 @@ type Attachments struct {
 	keyMap   Keymap
 	list     []message.Attachment
 	deleting bool
+	preview  *Preview
 }
 
 func (m *Attachments) List() []message.Attachment { return m.list }
-func (m *Attachments) Reset()                     { m.list = nil }
+func (m *Attachments) Reset() {
+	m.list = nil
+	m.preview.Reset()
+}
+
+// RemoveMatching removes the first attachment matching match, returning
+// whether one was removed.
+func (m *Attachments) RemoveMatching(match func(message.Attachment) bool) bool {
+	for i, att := range m.list {
+		if match(att) {
+			m.list = slices.Delete(m.list, i, i+1)
+			m.preview.Prune(m.list)
+			return true
+		}
+	}
+	return false
+}
+
+// HasMatching reports whether any attachment matches match.
+func (m *Attachments) HasMatching(match func(message.Attachment) bool) bool {
+	for _, att := range m.list {
+		if match(att) {
+			return true
+		}
+	}
+	return false
+}
+
+// PreviewImages returns the image attachments eligible for thumbnails.
+func (m *Attachments) PreviewImages() []PreviewImage { return m.preview.Images(m.list) }
+
+// PreviewHeight returns the rows the composer thumbnails occupy.
+func (m *Attachments) PreviewHeight() int { return m.preview.Height(m.list) }
+
+// PreviewStatus reports a thumbnail's decode/transmit state.
+func (m *Attachments) PreviewStatus(id string) PreviewStatus { return m.preview.Status(id) }
+
+// SetPreviewStatus records a thumbnail's decode/transmit state.
+func (m *Attachments) SetPreviewStatus(id string, status PreviewStatus) {
+	m.preview.SetStatus(id, status)
+}
+
+// ResetPreview clears thumbnail state while keeping attachments.
+func (m *Attachments) ResetPreview() { m.preview.Reset() }
+
+// RenderPreview renders the composer thumbnail strip.
+func (m *Attachments) RenderPreview(opts PreviewOptions, width int) string {
+	images := m.preview.Images(m.list)
+	return m.renderer.RenderPreview(images, m.preview.Total(m.list), m.preview.Status, opts, width)
+}
 
 func (m *Attachments) Update(msg tea.Msg) bool {
 	switch msg := msg.(type) {
 	case message.Attachment:
 		m.list = append(m.list, msg)
+		m.preview.Prune(m.list)
 		return true
 	case tea.KeyPressMsg:
 		switch {
@@ -62,6 +114,7 @@ func (m *Attachments) Update(msg tea.Msg) bool {
 		case m.deleting && key.Matches(msg, m.keyMap.DeleteAll):
 			m.deleting = false
 			m.list = nil
+			m.preview.Reset()
 			return true
 		case m.deleting:
 			// Handle digit keys for individual attachment deletion.
@@ -70,6 +123,7 @@ func (m *Attachments) Update(msg tea.Msg) bool {
 				num := int(r - '0')
 				if num < len(m.list) {
 					m.list = slices.Delete(m.list, num, num+1)
+					m.preview.Prune(m.list)
 				}
 				m.deleting = false
 			}
@@ -90,6 +144,7 @@ func (m *Attachments) HandleClick(x int) bool {
 	idx := m.renderer.HitTestRemove(m.list, x)
 	if idx >= 0 && idx < len(m.list) {
 		m.list = slices.Delete(m.list, idx, idx+1)
+		m.preview.Prune(m.list)
 		return true
 	}
 	return false

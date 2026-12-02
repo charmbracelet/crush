@@ -172,6 +172,15 @@ func TestHomeDockStepsThePromptDown(t *testing.T) {
 
 	ui := newHomeEditorUI()
 	ui.updateLayoutAndSize()
+	// Loading a saved session only changes state; it must not arm the dock,
+	// or an idle (frozen) clock would leave the prompt stuck mid-screen.
+	ui.setState(uiChat, uiFocusEditor)
+	require.Nil(t, ui.homeDock, "a bare state change must not arm the dock")
+
+	// The first send captures the home prompt before leaving the screen.
+	ui.setState(uiLanding, uiFocusEditor)
+	ui.updateLayoutAndSize()
+	ui.startHomeDock()
 	ui.setState(uiChat, uiFocusEditor)
 	require.NotNil(t, ui.homeDock, "the first send must arm the dock")
 
@@ -206,8 +215,10 @@ func TestReduceMotionFreezesClockAndDock(t *testing.T) {
 	require.Nil(t, ui.animClock.ensure(func() bool { return true }))
 	require.False(t, ui.animClock.running)
 
-	ui.setState(uiChat, uiFocusEditor)
+	ui.startHomeDock()
 	require.Nil(t, ui.homeDock, "reduced motion cuts instead of stepping")
+	ui.setState(uiChat, uiFocusEditor)
+	require.Nil(t, ui.homeDock)
 }
 
 func TestHomeCursorUsesTheCenteredColumn(t *testing.T) {

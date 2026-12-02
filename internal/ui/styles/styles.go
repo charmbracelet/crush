@@ -205,6 +205,19 @@ type Styles struct {
 		FrameShell        lipgloss.Style
 		FrameShellBlurred lipgloss.Style
 
+		// ComposerBody is the raised surface the prompt text sits on.
+		ComposerBody lipgloss.Style
+
+		// Composer chrome rows: the agent/model line above the footer and
+		// the run state or working directory line below the frame.
+		MetadataAgent      lipgloss.Style
+		MetadataAgentShell lipgloss.Style
+		MetadataModel      lipgloss.Style
+		MetadataDot        lipgloss.Style
+		MetadataLimit      lipgloss.Style
+		Footer             lipgloss.Style
+		FooterWarn         lipgloss.Style
+
 		// Normal mode prompt ("> " icon on the first line, "::: " after).
 		PromptNormalIconFocused lipgloss.Style
 		PromptNormalIconBlurred lipgloss.Style
@@ -380,17 +393,17 @@ type Styles struct {
 
 		// Raised user-message block. The left rule is tinted by state:
 		// focus, normal, and pending (queued) variants.
-		BlockBlurred lipgloss.Style
-		BlockFocused lipgloss.Style
-		BlockPending lipgloss.Style
-		NoContent        lipgloss.Style
-		Thinking         lipgloss.Style
-		ErrorTag         lipgloss.Style
-		ErrorTitle       lipgloss.Style
-		ErrorDetails     lipgloss.Style
-		ToolCallFocused  lipgloss.Style
-		ToolCallCompact  lipgloss.Style
-		ToolCallBlurred  lipgloss.Style
+		BlockBlurred    lipgloss.Style
+		BlockFocused    lipgloss.Style
+		BlockPending    lipgloss.Style
+		NoContent       lipgloss.Style
+		Thinking        lipgloss.Style
+		ErrorTag        lipgloss.Style
+		ErrorTitle      lipgloss.Style
+		ErrorDetails    lipgloss.Style
+		ToolCallFocused lipgloss.Style
+		ToolCallCompact lipgloss.Style
+		ToolCallBlurred lipgloss.Style
 
 		// Shell (bang mode) item styles.
 		ShellBarFocused    lipgloss.Style // Left vertical bar when focused.
@@ -765,6 +778,12 @@ type Styles struct {
 		HelpKey            lipgloss.Style // Keystroke hint style
 		HelpText           lipgloss.Style // Help action text style
 		Area               lipgloss.Style // Pills area container
+		Dock               lipgloss.Style // Raised queued-prompt dock above the composer
+		DockHover          lipgloss.Style // Dock with the hover highlight
+		DockCount          lipgloss.Style // "N queued" label
+		DockPrompt         lipgloss.Style // First queued prompt preview
+		DockDot            lipgloss.Style // Separator between dock segments
+		DockCancel         lipgloss.Style // Cancel affordance on the dock
 	}
 }
 
@@ -819,13 +838,15 @@ func ChromaEntries(c *ansi.Chroma) chroma.StyleEntries {
 // passed to the attachments renderer as a unit so adding a style does not
 // mean touching every construction site.
 type AttachmentStyles struct {
-	Normal   lipgloss.Style
-	Image    lipgloss.Style
-	Text     lipgloss.Style
-	Skill    lipgloss.Style
-	Remove   lipgloss.Style
-	Deleting lipgloss.Style
-	More     lipgloss.Style // "N more…" hint for chips that didn't fit
+	Normal    lipgloss.Style
+	Image     lipgloss.Style
+	Text      lipgloss.Style
+	Skill     lipgloss.Style
+	Remove    lipgloss.Style
+	Deleting  lipgloss.Style
+	More      lipgloss.Style // "N more…" hint for chips that didn't fit
+	Thumbnail lipgloss.Style // Box around a composer image thumbnail
+	NoPreview lipgloss.Style // "No preview" placeholder inside a thumbnail
 }
 
 // DialogHelpStyles returns the styles for dialog help.

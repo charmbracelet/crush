@@ -275,6 +275,7 @@ type testWorkspace struct {
 	permMode          permission.PermissionMode
 	runHidden         []bool
 	compactCalls      []bool
+	clearedQueue      string
 }
 
 func (w *testWorkspace) Config() *config.Config {
@@ -288,6 +289,10 @@ func (w *testWorkspace) WorkingDir() string {
 func (w *testWorkspace) AgentSetMain(agentID string) error {
 	w.setMainCalledWith = agentID
 	return nil
+}
+
+func (w *testWorkspace) AgentClearQueue(sessionID string) {
+	w.clearedQueue = sessionID
 }
 
 func (w *testWorkspace) UpdateAgentModel(context.Context) error {

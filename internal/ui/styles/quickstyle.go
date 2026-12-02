@@ -972,10 +972,18 @@ func quickStyle(o quickStyleOpts) Styles {
 		BorderForeground(o.fgMoreSubtle)
 	s.Editor.FrameShell = lipgloss.NewStyle().
 		Border(composerBorder, false, false, true, true).
-		BorderForeground(o.success)
+		BorderForeground(o.secondary)
 	s.Editor.FrameShellBlurred = lipgloss.NewStyle().
 		Border(composerBorder, false, false, true, true).
-		BorderForeground(o.successMoreSubtle)
+		BorderForeground(o.fgMoreSubtle)
+	s.Editor.ComposerBody = lipgloss.NewStyle().Background(o.bgLeastVisible)
+	s.Editor.MetadataAgent = lipgloss.NewStyle().Foreground(o.primary).Bold(true)
+	s.Editor.MetadataAgentShell = lipgloss.NewStyle().Foreground(o.secondary).Bold(true)
+	s.Editor.MetadataModel = lipgloss.NewStyle().Foreground(o.fgBase)
+	s.Editor.MetadataDot = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
+	s.Editor.MetadataLimit = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+	s.Editor.Footer = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
+	s.Editor.FooterWarn = lipgloss.NewStyle().Foreground(o.warning)
 	s.Editor.PromptNormalIconFocused = lipgloss.NewStyle().Foreground(o.success).Bold(true).SetString("  > ")
 	s.Editor.PromptNormalIconBlurred = s.Editor.PromptNormalIconFocused.Foreground(o.fgMoreSubtle).Bold(false)
 	s.Editor.PromptNormalFocused = lipgloss.NewStyle().Foreground(o.successMostSubtle).SetString("::: ")
@@ -1372,6 +1380,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Attachments.Remove = base.Padding(0, 1).MarginRight(1).Background(o.bgLessVisible).Foreground(o.fgSubtle).SetString(RemoveIcon)
 	s.Attachments.Deleting = base.Padding(0, 1).MarginRight(1).Bold(true).Background(o.destructive).Foreground(o.fgBase)
 	s.Attachments.More = base.Foreground(o.fgSubtle)
+	s.Attachments.Thumbnail = base.Padding(0, 1).Foreground(o.fgBase)
+	s.Attachments.NoPreview = base.Foreground(o.fgMostSubtle)
 
 	// Pills styles
 	s.Pills.Base = base.Padding(0, 1)
@@ -1389,6 +1399,18 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Pills.HelpKey = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Pills.HelpText = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Pills.Area = base
+	s.Pills.Dock = base.
+		Border(lipgloss.ThickBorder(), false, false, false, true).
+		BorderForeground(o.primary).
+		Background(o.bgLessVisible).
+		Padding(0, 1)
+	s.Pills.DockHover = s.Pills.Dock.
+		BorderForeground(o.secondary).
+		Background(o.bgMostVisible)
+	s.Pills.DockCount = lipgloss.NewStyle().Bold(true).Foreground(o.fgBase)
+	s.Pills.DockPrompt = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+	s.Pills.DockDot = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
+	s.Pills.DockCancel = lipgloss.NewStyle().Foreground(o.warning)
 
 	return s
 }

@@ -1,0 +1,8 @@
+┃                                     
+┃   > Explain this codebase           
+┃ :::                                 
+┃ :::                                 
+┃                                     
+┃ Claude Sonnet 4  200K context       
+╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+/tmp/crush-test:main

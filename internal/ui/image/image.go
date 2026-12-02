@@ -6,8 +6,12 @@ import (
 	"hash/fnv"
 	"image"
 	"image/color"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 
@@ -23,6 +27,24 @@ import (
 // the terminal.
 type TransmittedMsg struct {
 	ID string
+}
+
+// DecodeBytes decodes image data in a format registered with the standard
+// library image package (PNG, JPEG, GIF).
+func DecodeBytes(data []byte) (image.Image, error) {
+	img, _, err := image.Decode(bytes.NewReader(data))
+	return img, err
+}
+
+// DecodeFile decodes an image from disk.
+func DecodeFile(path string) (image.Image, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close() //nolint:errcheck
+	img, _, err := image.Decode(f)
+	return img, err
 }
 
 // Encoding represents the encoding format of the image.

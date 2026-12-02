@@ -34,14 +34,14 @@ func writeVisualArtifact(t *testing.T, name, content string) {
 // non-deterministic parts of a render: elapsed-time counters and the random
 // exit greeting. This keeps captured artifacts stable across runs.
 var (
-	visualAuditTimers   = regexp.MustCompile(`\((\d+)s total\)`)
-	visualAuditPermTime = regexp.MustCompile(`Requesting permission\.\.\. \d+s`)
+	visualAuditWaiting  = regexp.MustCompile(`Waiting for tool response( \(\d+s total\))?`)
+	visualAuditPerm     = regexp.MustCompile(`Requesting permission\.\.\.( \d+s)?`)
 	visualAuditGreeting = regexp.MustCompile(`(Thanks for using Crush!).*`)
 )
 
 func normalizeVisualArtifact(s string) string {
-	s = visualAuditTimers.ReplaceAllString(s, "(0s total)")
-	s = visualAuditPermTime.ReplaceAllString(s, "Requesting permission...")
+	s = visualAuditWaiting.ReplaceAllString(s, "Waiting for tool response")
+	s = visualAuditPerm.ReplaceAllString(s, "Requesting permission...")
 	s = visualAuditGreeting.ReplaceAllString(s, "$1")
 	return s
 }

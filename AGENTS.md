@@ -17,7 +17,7 @@ The module path is `github.com/charmbracelet/crush`.
 main.go                            CLI entry point (cobra via internal/cmd)
 internal/
   app/app.go                       Top-level wiring: DB, config, agents, LSP, MCP, events
-  cmd/                             CLI commands (root, run, login, models, stats, sessions)
+  cmd/                             CLI commands (root, run, login, logout, models, sessions, logs, projects, server, schema, stats)
   config/
     config.go                      Config struct, context file paths, agent definitions
     load.go                        crushrc and crush.json loading and validation
@@ -25,11 +25,11 @@ internal/
   shellconfig/                      Bash-powered config format (crushrc builtins)
   agent/
     agent.go                       SessionAgent: runs LLM conversations per session
-    coordinator.go                 Coordinator: manages named agents ("coder", "task")
+    coordinator.go                 Coordinator: manages named agents ("coder", "task", "plan")
     hooked_tool.go                 Decorator that runs PreToolUse hooks before tool execution
     prompts.go                     Loads Go-template system prompts
     templates/                     System prompt templates (coder.md.tpl, task.md.tpl, etc.)
-    tools/                         All built-in tools (bash, edit, view, grep, glob, etc.)
+    tools/                         All built-in tools (shell, edit, read, grep, glob, etc.)
       mcp/                         MCP client integration
   hooks/                           Hook engine: runs user shell commands on hook events
     hooks.go                       Decision types, aggregation logic, event constants
@@ -70,12 +70,14 @@ internal/
 
 - **Config is a Service**: accessed via `config.Service`, not global state.
 - **Tools are self-documenting**: each tool has a `.go` implementation and a
-  `.md` description file in `internal/agent/tools/`.
+  `.md` or `.md.tpl` description file in `internal/agent/tools/`.
 - **System prompts are Go templates**: `internal/agent/templates/*.md.tpl`
   with runtime data injected.
 - **Context files**: Crush reads AGENTS.md, CRUSH.md, CLAUDE.md, GEMINI.md
-  (and `.local` variants) from the working directory for project-specific
-  instructions.
+  (including `.local` variants), plus `.cursorrules`, `.cursor/rules/`, and
+  `.github/copilot-instructions.md` from the working directory for
+  project-specific instructions. The exact list is `defaultContextPaths` in
+  `internal/config/config.go`.
 - **Bash config format**: Crush's primary config format is `crushrc` — a
   Bash script using builtins (`provider`, `model`, `mcp`, `lsp`,
   `permissions`, `hook`, `options`) to define config. `crush.json` is still
@@ -102,13 +104,8 @@ internal/
 ## Build/Test/Lint Commands
 
 - **Build**: `go build .` or `go run .`
-- **Test**: `task test` or `go test ./...` (run single test:
-  `go test ./internal/llm/prompt -run TestGetContextFromPaths`)
-- **Update Golden Files**: `go test ./... -update` (regenerates `.golden`
-  files when test output changes)
-  - Update specific package:
-    `go test ./internal/tui/components/core -update` (in this case,
-    we're updating "core")
+- **Test**: `task test` or `go test ./...` (run a single test:
+  `go test ./internal/agent/tools -run TestNewAliasResolverFiltersAliases`)
 - **Lint**: `task lint:fix`
 - **Format**: `task fmt` (`gofumpt -w .`)
 - **Modernize**: `task modernize` (runs `modernize` which makes code

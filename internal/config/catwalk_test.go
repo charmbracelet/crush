@@ -58,10 +58,14 @@ func TestCatwalkSync_CachedETagMatchesServer(t *testing.T) {
 	first.Init(newCatwalkClient(server.URL).GetProviders, path, true)
 	providers, err := first.Get(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, "Fresh", providers[0].Name)
+	require.NotEmpty(t, providers)
+	require.EqualValues(t, 0, full.Load(), "a cold start does not wait on the network")
 	changed, err := first.Revalidate(t.Context())
 	require.NoError(t, err)
 	require.True(t, changed, "a cold start's fetch is reported as a change")
+	providers, err = first.Get(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "Fresh", providers[0].Name)
 
 	second := newCatwalkSync()
 	second.Init(newCatwalkClient(server.URL).GetProviders, path, true)
@@ -134,7 +138,7 @@ func TestCatwalkSync_GetWithAutoUpdateDisabledUsesCache(t *testing.T) {
 	require.Equal(t, 0, client.callCount, "Client should not be called when autoupdate is disabled")
 }
 
-func TestCatwalkSync_GetFreshProviders(t *testing.T) {
+func TestCatwalkSync_GetServesEmbeddedThenRevalidates(t *testing.T) {
 	t.Parallel()
 
 	syncer := newCatwalkSync()
@@ -147,11 +151,21 @@ func TestCatwalkSync_GetFreshProviders(t *testing.T) {
 
 	syncer.Init(client.GetProviders, path, true)
 
+	// A cold cache is answered from the embedded catalog without a request.
 	providers, err := syncer.Get(t.Context())
+	require.NoError(t, err)
+	require.NotEmpty(t, providers)
+	require.Equal(t, 0, client.callCount, "Get never blocks on the network")
+
+	// Revalidate fetches the fresh catalog in the background and caches it.
+	changed, err := syncer.Revalidate(t.Context())
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, 1, client.callCount)
+	providers, err = syncer.Get(t.Context())
 	require.NoError(t, err)
 	require.Len(t, providers, 1)
 	require.Equal(t, "Fresh Provider", providers[0].Name)
-	require.Equal(t, 1, client.callCount)
 
 	// Verify cache was written.
 	fileInfo, err := os.Stat(path)
@@ -315,16 +329,23 @@ func TestCatwalkSync_GetCalledMultipleTimesUsesOnce(t *testing.T) {
 
 	syncer.Init(client.GetProviders, path, true)
 
-	// Call Get multiple times.
+	// Get never fetches; it serves the embedded catalog every time.
 	providers1, err1 := syncer.Get(t.Context())
 	require.NoError(t, err1)
-	require.Len(t, providers1, 1)
+	require.NotEmpty(t, providers1)
 
 	providers2, err2 := syncer.Get(t.Context())
 	require.NoError(t, err2)
-	require.Len(t, providers2, 1)
+	require.Equal(t, providers1, providers2)
+	require.Equal(t, 0, client.callCount, "Get never blocks on the network")
 
-	// Client should only be called once due to sync.Once.
+	// Revalidate fetches once and the result is served thereafter.
+	_, err := syncer.Revalidate(t.Context())
+	require.NoError(t, err)
+	providers3, err := syncer.Get(t.Context())
+	require.NoError(t, err)
+	require.Len(t, providers3, 1)
+	require.Equal(t, "Provider", providers3[0].Name)
 	require.Equal(t, 1, client.callCount)
 }
 

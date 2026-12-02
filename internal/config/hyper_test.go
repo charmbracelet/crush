@@ -57,8 +57,16 @@ func TestHyperSync_GetFreshProvider(t *testing.T) {
 
 	provider, err := syncer.Get(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, "Hyper", provider.Name)
+	require.NotEmpty(t, provider.ID)
+	require.Equal(t, 0, client.callCount, "Get never blocks on the network")
+
+	changed, err := syncer.Revalidate(t.Context())
+	require.NoError(t, err)
+	require.True(t, changed)
 	require.Equal(t, 1, client.callCount)
+	provider, err = syncer.Get(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "Hyper", provider.Name)
 
 	// Verify cache was written.
 	fileInfo, err := os.Stat(path)
@@ -142,6 +150,13 @@ func TestHyperSync_GetEmptyCache(t *testing.T) {
 
 	provider, err := syncer.Get(t.Context())
 	require.NoError(t, err)
+	require.NotEmpty(t, provider.ID, "a cold cache falls back to the embedded provider")
+
+	changed, err := syncer.Revalidate(t.Context())
+	require.NoError(t, err)
+	require.True(t, changed)
+	provider, err = syncer.Get(t.Context())
+	require.NoError(t, err)
 	require.Equal(t, "Fresh Hyper", provider.Name)
 }
 
@@ -162,16 +177,22 @@ func TestHyperSync_GetCalledMultipleTimesUsesOnce(t *testing.T) {
 
 	syncer.Init(client.Get, path, true)
 
-	// Call Get multiple times.
+	// Get is answered from the embedded catalog and never fetches.
 	provider1, err1 := syncer.Get(t.Context())
 	require.NoError(t, err1)
-	require.Equal(t, "Hyper", provider1.Name)
+	require.NotEmpty(t, provider1.ID)
 
 	provider2, err2 := syncer.Get(t.Context())
 	require.NoError(t, err2)
-	require.Equal(t, "Hyper", provider2.Name)
+	require.Equal(t, provider1.Name, provider2.Name)
+	require.Equal(t, 0, client.callCount, "Get never blocks on the network")
 
-	// Client should only be called once due to sync.Once.
+	// Revalidate fetches once and the result is served thereafter.
+	_, err := syncer.Revalidate(t.Context())
+	require.NoError(t, err)
+	provider3, err := syncer.Get(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "Hyper", provider3.Name)
 	require.Equal(t, 1, client.callCount)
 }
 
@@ -199,7 +220,17 @@ func TestHyperSync_GetCacheStoreError(t *testing.T) {
 
 	syncer.Init(client.Get, path, true)
 
+	// Get serves the embedded provider without writing the cache.
 	provider, err := syncer.Get(t.Context())
+	require.NoError(t, err)
+	require.NotEmpty(t, provider.ID)
+
+	// Revalidate fetches and tries to cache; the store error surfaces on the
+	// next Get while the fetched provider is still served.
+	changed, err := syncer.Revalidate(t.Context())
+	require.NoError(t, err)
+	require.True(t, changed)
+	provider, err = syncer.Get(t.Context())
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "failed to create directory for provider cache")
 	require.Equal(t, "Hyper", provider.Name) // Provider is still returned.

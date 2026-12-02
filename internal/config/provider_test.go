@@ -83,12 +83,25 @@ func TestProviders_Integration_WithMockClients(t *testing.T) {
 	testCatwalkSyncer.Init(mockCatwalkClient.GetProviders, catwalkPath, true)
 	testHyperSyncer.Init(mockHyperClient.Get, hyperPath, true)
 
-	// Get providers from each syncer.
+	// Get serves the embedded catalogs without touching the network.
 	catwalkProviders, err := testCatwalkSyncer.Get(t.Context())
+	require.NoError(t, err)
+	require.NotEmpty(t, catwalkProviders)
+
+	hyperProvider, err := testHyperSyncer.Get(t.Context())
+	require.NoError(t, err)
+	require.NotEmpty(t, hyperProvider.ID)
+
+	// Revalidate performs the fetch and serves the mock catalogs.
+	_, err = testCatwalkSyncer.Revalidate(t.Context())
+	require.NoError(t, err)
+	catwalkProviders, err = testCatwalkSyncer.Get(t.Context())
 	require.NoError(t, err)
 	require.Len(t, catwalkProviders, 2)
 
-	hyperProvider, err := testHyperSyncer.Get(t.Context())
+	_, err = testHyperSyncer.Revalidate(t.Context())
+	require.NoError(t, err)
+	hyperProvider, err = testHyperSyncer.Get(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, "Hyper", hyperProvider.Name)
 
@@ -182,8 +195,16 @@ func TestProviders_Integration_CatwalkFailsHyperSucceeds(t *testing.T) {
 	catwalkResult, err := testCatwalkSyncer.Get(t.Context())
 	require.NoError(t, err)
 	require.NotEmpty(t, catwalkResult) // Should have embedded.
+	_, err = testCatwalkSyncer.Revalidate(t.Context())
+	require.NoError(t, err)
 
 	hyperResult, err := testHyperSyncer.Get(t.Context())
+	require.NoError(t, err)
+	require.NotEmpty(t, hyperResult.ID) // Should have embedded.
+	changed, err := testHyperSyncer.Revalidate(t.Context())
+	require.NoError(t, err)
+	require.True(t, changed)
+	hyperResult, err = testHyperSyncer.Get(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, "Hyper", hyperResult.Name)
 }
@@ -212,9 +233,16 @@ func TestProviders_Integration_BothFail(t *testing.T) {
 	catwalkResult, err := testCatwalkSyncer.Get(t.Context())
 	require.NoError(t, err)
 	require.NotEmpty(t, catwalkResult) // Should fall back to embedded.
+	_, err = testCatwalkSyncer.Revalidate(t.Context())
+	require.NoError(t, err)
 
 	hyperResult, err := testHyperSyncer.Get(t.Context())
+	require.NoError(t, err)
+	require.NotEmpty(t, hyperResult.ID) // Should have embedded.
+	_, err = testHyperSyncer.Revalidate(t.Context())
 	require.Error(t, err, "an unusable response is reported")
+	hyperResult, err = testHyperSyncer.Get(t.Context())
+	require.NoError(t, err)
 	require.Equal(t, "Charm Hyper", hyperResult.Name) // Falls back to embedded when no models.
 }
 
@@ -348,10 +376,20 @@ func TestProviders_KeepsCatalogWhenCachingFails(t *testing.T) {
 	}).Get, unwritable, true)
 
 	catwalkProviders, catwalkErr := catwalkSyncer.Get(t.Context())
+	require.NoError(t, catwalkErr)
+	require.NotEmpty(t, catwalkProviders)
+	_, catwalkErr = catwalkSyncer.Revalidate(t.Context())
+	require.NoError(t, catwalkErr, "the fetch itself succeeds")
+	catwalkProviders, catwalkErr = catwalkSyncer.Get(t.Context())
 	require.Error(t, catwalkErr, "cache write should fail")
 	require.NotEmpty(t, catwalkProviders, "syncer still returns a usable catalog")
 
 	hyperProvider, hyperErr := hyperSyncer.Get(t.Context())
+	require.NoError(t, hyperErr)
+	require.NotEmpty(t, hyperProvider.ID)
+	_, hyperErr = hyperSyncer.Revalidate(t.Context())
+	require.NoError(t, hyperErr, "the fetch itself succeeds")
+	hyperProvider, hyperErr = hyperSyncer.Get(t.Context())
 	require.Error(t, hyperErr, "cache write should fail")
 	require.Equal(t, "Hyper", hyperProvider.Name)
 
@@ -382,7 +420,9 @@ func TestProviders_FallsBackToEmbeddedHyper(t *testing.T) {
 	}).Get, filepath.Join(tmpDir, "hyper.json"), true)
 
 	_, _ = catwalkSyncer.Get(t.Context())
+	_, _ = catwalkSyncer.Revalidate(t.Context())
 	_, _ = hyperSyncer.Get(t.Context())
+	_, _ = hyperSyncer.Revalidate(t.Context())
 
 	providers, err := Providers(&Config{Options: &Options{}})
 	require.NoError(t, err)

@@ -18,8 +18,10 @@ import (
 // decoded from, or catwalk.ErrNotModified while etag still matches.
 type fetchFunc[T any] func(ctx context.Context, etag string) (T, []byte, error)
 
-// syncer serves a remote document from cache, refreshed by Revalidate. Only
-// Get's cold start, with nothing else to show, holds the lock across a fetch.
+// syncer serves a remote document from cache or the embedded copy, and is
+// refreshed by Revalidate. Get never blocks on the network: a cold cache is
+// answered from the embedded document and left stale for Revalidate, so
+// startup is never held behind a catalog fetch.
 type syncer[T any] struct {
 	name     string
 	valid    func(T) bool
@@ -82,8 +84,10 @@ func (s *syncer[T]) generation() int {
 	return s.gen
 }
 
-// Get returns the document. The first call loads it: from the cache when
-// usable, otherwise embedded when auto-update is off, otherwise fetched.
+// Get returns the document without touching the network. It serves the cache
+// when usable, otherwise the embedded copy. Either way, when auto-update is
+// on it marks the value stale so Revalidate can fetch a newer catalog in the
+// background; startup never waits for that fetch.
 func (s *syncer[T]) Get(ctx context.Context) (T, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -94,17 +98,8 @@ func (s *syncer[T]) Get(ctx context.Context) (T, error) {
 		return s.value, s.err
 	}
 	s.loaded = true
-	if s.loadLocal() || !s.autoupdate {
-		s.stale = s.autoupdate
-		return s.value, s.err
-	}
-	v, raw, err := s.fetchFrom(ctx, s.fetch, s.embedded(), "")
-	s.err = err
-	if raw != nil {
-		s.apply(v, raw, true)
-	} else {
-		s.value = v
-	}
+	s.loadLocal()
+	s.stale = s.autoupdate
 	return s.value, s.err
 }
 

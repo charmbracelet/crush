@@ -15,8 +15,9 @@ func (m *emptyProviderClient) GetProviders(context.Context, string) ([]catwalk.P
 	return []catwalk.Provider{}, []byte("[]"), nil
 }
 
-// TestCatwalkSync_GetEmptyResultFromClient tests that when the client returns
-// an empty list, we fall back to cached providers and return an error.
+// TestCatwalkSync_GetEmptyResultFromClient tests that an empty client result
+// is rejected during revalidation, falling back to the embedded providers
+// and reporting an error, without caching the empty list.
 func TestCatwalkSync_GetEmptyResultFromClient(t *testing.T) {
 	t.Parallel()
 
@@ -28,10 +29,17 @@ func TestCatwalkSync_GetEmptyResultFromClient(t *testing.T) {
 
 	syncer.Init(client.GetProviders, path, true)
 
+	// Get serves the embedded catalog without contacting the client.
 	providers, err := syncer.Get(t.Context())
+	require.NoError(t, err)
+	require.NotEmpty(t, providers)
+
+	// Revalidation is where the empty result is rejected.
+	changed, err := syncer.Revalidate(t.Context())
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "empty Catwalk providers")
-	require.NotEmpty(t, providers) // Should have embedded providers as fallback.
+	require.False(t, changed)
+	require.NotEmpty(t, providers) // Embedded providers remain the fallback.
 
 	// Check that no cache file was created for empty results.
 	_, statErr := os.Stat(path)

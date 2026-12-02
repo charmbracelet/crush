@@ -31,7 +31,11 @@ func TestRefreshCatalogsReachesEveryWorkspace(t *testing.T) {
 
 	newCatwalkStub(t, http.StatusOK, catalogWith("old"))
 	resetProviderState()
-	_, err := Load(t.Context(), workDir, dataDir, false)
+	primed, err := Load(t.Context(), workDir, dataDir, false)
+	require.NoError(t, err)
+	// Get serves the embedded catalog without a fetch, so prime the disk
+	// cache explicitly before the next process starts from it.
+	_, err = primed.RefreshCatalogs(t.Context())
 	require.NoError(t, err)
 
 	// A new process starting from that cache, with a newer catalog upstream.

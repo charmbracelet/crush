@@ -274,7 +274,7 @@ provider add ollama --type ollama --base-url "http://localhost:11434/v1"
 model add ollama/llama3.3 --name "Llama 3.3" --context-window 128000
 
 # Auto-approve some tools.
-permissions allow view edit
+permissions allow read edit
 
 # Include some other file on a specific machine.
 if [[ $HOSTNAME == "babysquid" ]]; then
@@ -593,10 +593,10 @@ you'd like, you can allow tools to be executed without prompting you for
 permissions. Use this with care.
 
 ```bash
-permissions allow view ls grep edit mcp_context7_get-library-doc
+permissions allow read glob grep edit mcp_context7_get-library-doc
 ```
 
-The `bash` tool additionally runs a small set of read-only commands (`ls`,
+The `shell` tool additionally runs a small set of read-only commands (`ls`,
 `pwd`, `git status`, `git log`, …) without prompting. Crush parses the command
 to decide, so it applies only when the whole command is provably inert: a
 redirection, a variable assignment, a command substitution, a pipeline, or an
@@ -608,7 +608,7 @@ back to the normal permission prompt.
 You can also deny tools, hiding then from the agent entirely:
 
 ```bash
-permissions deny bash sourcegraph
+permissions deny shell
 ```
 
 To disable tools from MCP servers, see the [MCP config section](#mcps).

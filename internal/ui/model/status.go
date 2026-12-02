@@ -53,6 +53,76 @@ type Status struct {
 	// badgeArea is where the last Draw put a mode badge that opens the
 	// mode menu, or empty when it drew none or a message covered it.
 	badgeArea image.Rectangle
+
+	// classifying is set while the auto-mode classifier is deciding, and
+	// spinFrame walks the spinner while it is.
+	classifying bool
+	spinFrame   int
+}
+
+// ClassifierTick advances the classifier spinner one frame. The UI model
+// forwards it to [Status.Tick] for as long as the animation is up.
+type ClassifierTick struct{}
+
+// classifierSpin frames are braille dots so a single cell still reads as
+// activity.
+var classifierSpin = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+// classifierSpinInterval is deliberately unhurried: one cell needs little to
+// look alive, and every frame is a redraw of the whole UI.
+const classifierSpinInterval = 120 * time.Millisecond
+
+// classifyingKey is the keyed-status slot the classifier occupies, so the
+// animation is replaced by, rather than stacked under, whatever the
+// classifier decides to say about the result.
+const classifyingKey = "auto-mode-classifying"
+
+// ShowClassifying reports that the auto-mode classifier is working: it puts
+// an animated status on screen until [Status.StopClassifying]. Repeat calls
+// while it is already up do nothing, so a burst of notifications cannot
+// restart the animation or leak ticks.
+func (s *Status) ShowClassifying() tea.Cmd {
+	if s.classifying {
+		return nil
+	}
+	s.classifying = true
+	s.spinFrame = 0
+	s.ShowKeyed(classifyingKey, util.InfoMsg{
+		Type: util.InfoTypeInfo,
+		Msg:  classifierMessage(s.spinFrame),
+	})
+	// The keyed message has an hour backstop; the classifier finishing is
+	// what normally clears it.
+	return tea.Tick(classifierSpinInterval, func(time.Time) tea.Msg { return ClassifierTick{} })
+}
+
+// classifierMessage is the status line for a given spinner frame.
+func classifierMessage(frame int) string {
+	return classifierSpin[frame%len(classifierSpin)] + " Asking the classifier…"
+}
+
+// Tick advances the spinner one frame and schedules the next, returning nil
+// once the animation is no longer wanted so the tick chain ends.
+func (s *Status) Tick() tea.Cmd {
+	if !s.classifying {
+		return nil
+	}
+	s.spinFrame = (s.spinFrame + 1) % len(classifierSpin)
+	s.msg.Msg = classifierMessage(s.spinFrame)
+	return tea.Tick(classifierSpinInterval, func(time.Time) tea.Msg { return ClassifierTick{} })
+}
+
+// Classifying reports whether the classifier status is on screen.
+func (s *Status) Classifying() bool { return s.classifying }
+
+// StopClassifying takes the classifier status off screen. It is a no-op when
+// nothing is showing, including when another message has already replaced it.
+func (s *Status) StopClassifying() {
+	if !s.classifying {
+		return
+	}
+	s.classifying = false
+	s.Dismiss(classifyingKey)
 }
 
 // NewStatus creates a new status bar and help model.

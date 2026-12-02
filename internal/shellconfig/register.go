@@ -1,11 +1,11 @@
 // Package shellconfig implements the Bash-powered config format for Crush.
 //
-// It provides shell builtins (provider, model, mcp, lsp, permissions, hook,
-// option, tool, router, widget, schedule, palette) that populate config by
-// mutating a ConfigBuilder stored on the shell context. The builtins are
-// registered at init time via shell.RegisterBuiltin and are gated by the
-// ConfigBuilder on the context — they are no-ops during normal bash tool
-// execution.
+// It provides shell builtins (provider, model, mcp, lsp, permissions,
+// auto_mode, hook, option, tool, router, widget, schedule, palette) that
+// populate config by mutating a ConfigBuilder stored on the shell context.
+// The builtins are registered at init time via shell.RegisterBuiltin and are
+// gated by the ConfigBuilder on the context — they are no-ops during normal
+// bash tool execution.
 //
 // This package sits between shell and config: it imports shell (for
 // RegisterBuiltin and Run), and config imports shellconfig to run crushrc
@@ -25,6 +25,7 @@ func init() {
 	shell.RegisterBuiltin("mcp", handleMCP)
 	shell.RegisterBuiltin("lsp", handleLSP)
 	shell.RegisterBuiltin("permissions", handlePermissions)
+	shell.RegisterBuiltin("auto_mode", handleAutoMode)
 	shell.RegisterBuiltin("hook", handleHook)
 	shell.RegisterBuiltin("option", handleOption)
 	shell.RegisterBuiltin("tool", handleTool)

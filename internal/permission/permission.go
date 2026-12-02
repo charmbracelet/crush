@@ -93,6 +93,11 @@ type PermissionNotification struct {
 	// empty when the denial came from the user or from an automatic path
 	// that has nothing to say.
 	Reason string `json:"reason,omitempty"`
+	// Classifying marks the pair of notifications that bracket a policy
+	// hook's work: true while the auto-mode classifier is deciding, false
+	// when it has finished. Nothing else about the request has changed at
+	// either end, so hosts should show a status and not a prompt.
+	Classifying bool `json:"classifying,omitempty"`
 }
 
 // Outcome is how a permission prompt the user saw was resolved.
@@ -372,12 +377,6 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 	unlock := s.lockScope(ctx, opts.SessionID)
 	defer unlock()
 
-	// tell the UI that a permission was requested
-	s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
-		SessionID:  opts.SessionID,
-		ToolCallID: opts.ToolCallID,
-	})
-
 	s.autoApproveSessionsMu.RLock()
 	autoApprove := s.autoApproveSessions[opts.SessionID]
 	s.autoApproveSessionsMu.RUnlock()
@@ -433,7 +432,26 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 	// delays the prompts behind it; hooks that classify should keep a short
 	// timeout.
 	if h := s.currentHooks(); h != nil {
-		switch res := h.PrePermission(ctx, permission, mode); res.Decision {
+		// Tell hosts the decision is being worked out: a classifier can take
+		// a second or two, and a prompt that appears out of nowhere after
+		// that silence reads as a hang.
+		classifying := mode.AutoClassifies()
+		if classifying {
+			s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+				SessionID:   opts.SessionID,
+				ToolCallID:  opts.ToolCallID,
+				Classifying: true,
+			})
+		}
+		res := h.PrePermission(ctx, permission, mode)
+		if classifying {
+			s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+				SessionID:   opts.SessionID,
+				ToolCallID:  opts.ToolCallID,
+				Classifying: false,
+			})
+		}
+		switch res.Decision {
 		case HookDecisionAllow:
 			s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
 				SessionID:  opts.SessionID,
@@ -452,6 +470,13 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 			return false, nil
 		}
 	}
+
+	// Only now tell the UI a decision is owed: everything automatic that
+	// could answer has, so this is the point where a human really is needed.
+	s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+		SessionID:  opts.SessionID,
+		ToolCallID: opts.ToolCallID,
+	})
 
 	if mode.AutoClassifies() {
 		// A human is about to be asked even though a classifier was

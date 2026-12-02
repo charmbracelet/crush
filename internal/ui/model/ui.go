@@ -1522,7 +1522,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 	case pubsub.Event[permission.PermissionNotification]:
-		m.handlePermissionNotification(msg.Payload)
+		if cmd := m.handlePermissionNotification(msg.Payload); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case pubsub.Event[pinentry.Event]:
 		cmds = append(cmds, m.handlePinentryEvent(msg.Payload))
 	case pubsub.Event[pinentry.PromptRequest]:
@@ -2117,6 +2119,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, util.ReportInfo("Transparent background "+status))
 	case util.ClearStatusMsg:
 		m.status.ClearInfoMsg(msg.Seq)
+	case ClassifierTick:
+		if cmd := m.status.Tick(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case completions.CompletionItemsLoadedMsg:
 		if m.completionsOpen {
 			m.completions.SetItems(msg.Files, msg.Resources)
@@ -7632,8 +7638,19 @@ func (m *UI) collapsedInlineEditor() (dialog.CollapsibleInlineEditor, bool) {
 	return collapsible, true
 }
 
-// handlePermissionNotification updates tool items when permission state changes.
-func (m *UI) handlePermissionNotification(notification permission.PermissionNotification) {
+// handlePermissionNotification updates tool items when permission state
+// changes, and shows the classifier working while it is deciding. Only the
+// session the user is looking in gets the status: a background session being
+// classified should not paint over this one.
+func (m *UI) handlePermissionNotification(notification permission.PermissionNotification) tea.Cmd {
+	if m.session != nil && notification.SessionID != m.session.ID {
+		return nil
+	}
+	if notification.Classifying {
+		return m.status.ShowClassifying()
+	}
+	m.status.StopClassifying()
+
 	if toolItem := m.chat.MessageItem(notification.ToolCallID); toolItem != nil {
 		if permItem, ok := toolItem.(chat.ToolMessageItem); ok {
 			if notification.Granted {
@@ -7648,13 +7665,14 @@ func (m *UI) handlePermissionNotification(notification permission.PermissionNoti
 	// dismiss any open permissions dialog whose tool call ID matches. This
 	// covers the case where another client resolved the request remotely.
 	if !notification.Granted && !notification.Denied && !notification.Cancelled {
-		return
+		return nil
 	}
 	if d := m.dialog.Dialog(dialog.PermissionsID); d != nil {
 		if perm, ok := d.(*dialog.Permissions); ok && perm.ToolCallID() == notification.ToolCallID {
 			m.dialog.CloseDialog(dialog.PermissionsID)
 		}
 	}
+	return nil
 }
 
 // handlePlanHandoff checks whether a completed run in plan mode contained the

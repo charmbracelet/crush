@@ -38,7 +38,7 @@ func openInLSPs(
 
 // waitForLSPDiagnostics waits briefly for diagnostics publication after a file
 // has been opened. Intended for read-only situations where viewing up-to-date
-// files matters but latency should remain low (i.e. when using the view tool).
+// files matters but latency should remain low (i.e. when using the read tool).
 func waitForLSPDiagnostics(
 	ctx context.Context,
 	manager *lsp.Manager,
@@ -62,7 +62,7 @@ func waitForLSPDiagnostics(
 }
 
 // notifyLSPs notifies LSP servers that a file has changed and waits for
-// updated diagnostics. Use this after edit/multiedit operations.
+// updated diagnostics. Use this after edit operations.
 // When filepath is empty, refreshes all open files across all LSP clients
 // and sends a workspace-level change notification for full re-analysis.
 func notifyLSPs(

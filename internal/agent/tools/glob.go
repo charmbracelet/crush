@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"html/template"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
@@ -128,7 +130,7 @@ func runRipgrep(cmd *exec.Cmd, searchRoot string, limit int) ([]string, error) {
 	// gigabytes. We read incrementally and stop once we have a bounded
 	// pool of candidates.
 	//
-	// We collect more than `limit` so the shortest-path preference below
+	// We collect more than `limit` so the newest-first preference below
 	// still has something to choose from, but the pool is capped so memory
 	// stays small (a few thousand paths) no matter how large the tree is.
 	candidatePool := max(limit*20, 1000)
@@ -178,14 +180,35 @@ func runRipgrep(cmd *exec.Cmd, searchRoot string, limit int) ([]string, error) {
 		return nil, fmt.Errorf("ripgrep: %w\n%s", waitErr, stderr.String())
 	}
 
-	sort.SliceStable(matches, func(i, j int) bool {
-		return len(matches[i]) < len(matches[j])
-	})
+	sortByModTime(matches)
 
 	if limit > 0 && len(matches) > limit {
 		matches = matches[:limit]
 	}
 	return matches, nil
+}
+
+// sortByModTime orders paths newest-first, matching the documented glob
+// contract and the doublestar fallback. Paths that cannot be stat'd sort
+// as the zero time, so they land after every existing path.
+func sortByModTime(paths []string) {
+	type candidate struct {
+		path    string
+		modTime time.Time
+	}
+	ordered := make([]candidate, len(paths))
+	for i, p := range paths {
+		ordered[i] = candidate{path: p}
+		if info, err := os.Stat(p); err == nil {
+			ordered[i].modTime = info.ModTime()
+		}
+	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return ordered[i].modTime.After(ordered[j].modTime)
+	})
+	for i := range ordered {
+		paths[i] = ordered[i].path
+	}
 }
 
 func normalizeFilePaths(paths []string) {

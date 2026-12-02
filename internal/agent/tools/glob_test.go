@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -51,6 +52,29 @@ func TestGlobFilesDoesNotFollowSymlinkEscape(t *testing.T) {
 	for _, p := range got {
 		require.NotContains(t, p, "secret.go", "glob followed a symlink out of the search root")
 	}
+}
+
+func TestSortByModTimeNewestFirst(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	base := time.Now().Add(-3 * time.Hour)
+	names := []string{"oldest.go", "middle.go", "newest.go"}
+	paths := make([]string, len(names))
+	for i, name := range names {
+		paths[i] = filepath.Join(root, name)
+		require.NoError(t, os.WriteFile(paths[i], []byte("x"), 0o644))
+		modTime := base.Add(time.Duration(i) * time.Hour)
+		require.NoError(t, os.Chtimes(paths[i], modTime, modTime))
+	}
+
+	sortByModTime(paths)
+
+	require.Equal(t, []string{
+		filepath.Join(root, "newest.go"),
+		filepath.Join(root, "middle.go"),
+		filepath.Join(root, "oldest.go"),
+	}, paths, "glob results must be ordered by modification time, newest first")
 }
 
 func TestGlobFilesCapsResultsOnLargeTree(t *testing.T) {

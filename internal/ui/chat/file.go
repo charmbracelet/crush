@@ -15,7 +15,7 @@ import (
 // Read Tool
 // -----------------------------------------------------------------------------
 
-// ReadToolMessageItem is a message item that represents a view tool call.
+// ReadToolMessageItem is a message item that represents a read tool call.
 type ReadToolMessageItem struct {
 	*baseToolMessageItem
 }
@@ -32,7 +32,7 @@ func NewReadToolMessageItem(
 	return newBaseToolMessageItem(sty, toolCall, result, &ReadToolRenderContext{}, canceled)
 }
 
-// ReadToolRenderContext renders view tool messages.
+// ReadToolRenderContext renders read tool messages.
 type ReadToolRenderContext struct{}
 
 // RenderTool implements the [ToolRenderer] interface.

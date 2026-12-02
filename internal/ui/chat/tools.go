@@ -1492,7 +1492,7 @@ func (t *baseToolMessageItem) formatShellResultForCopy() string {
 	return fmt.Sprintf("```bash\n%s\n```", output)
 }
 
-// formatViewResultForCopy formats view tool results for clipboard.
+// formatViewResultForCopy formats read tool results for clipboard.
 func (t *baseToolMessageItem) formatViewResultForCopy() string {
 	if t.result == nil {
 		return ""
@@ -1689,7 +1689,7 @@ func prettifyToolName(name string) string {
 	case tools.GrepToolName:
 		return "Grep"
 	case tools.ReadToolName:
-		return "View"
+		return "Read"
 	case tools.WriteToolName:
 		return "Write"
 	default:

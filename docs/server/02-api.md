@@ -200,30 +200,30 @@ returns. A `session` event, for example, carries the same object as
 
 ### Event types
 
-| Type                           | What it's about                                                                                          |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------- |
-| `session`                      | A session was created, changed, or deleted.                                                              |
-| `message`                      | A message was created, changed, or deleted.                                                              |
-| `run_complete`                 | The agent finished a turn. See [Sending a prompt](#sending-a-prompt).                                    |
-| `agent_event`                  | Notices from the agent, like errors, finished turns, and login requests.                                 |
-| `permission_request`           | A tool call needs permission. See [Permissions](#permissions).                                           |
-| `permission_notification`      | A permission request was granted, denied, or cancelled.                                                  |
-| `permission_mode_changed`      | Someone switched the workspace's permission mode.                                                        |
-| `question_batch_request`       | The agent has questions for the user. See [Questions](#questions).                                       |
-| `question_batch_notification`  | A batch of questions was answered or cancelled.                                                          |
-| `pinentry_prompt_request`      | A command the agent ran needs a GPG passphrase or a security key PIN.                                    |
-| `pinentry_prompt_notification` | That prompt was answered or cancelled.                                                                   |
-| `ssh_prompt_request`           | A command the agent ran needs an SSH password or passphrase, or a yes or no.                             |
-| `ssh_prompt_notification`      | That prompt was answered or cancelled.                                                                   |
-| `file`                         | A file the agent changed has a new version in the session's file history.                                |
-| `tool_progress`                | Live output from a running tool call, like a shell command. Display only: the tool's result replaces it. |
-| `lsp_event`                    | An LSP server changed state, or its diagnostics changed.                                                 |
-| `mcp_event`                    | An MCP server changed state, or its tools, prompts, or resources changed.                                |
-| `skills_event`                 | The set of available skills changed.                                                                     |
-| `config_changed`               | The workspace config changed. Fetch the workspace again to see the new config.                           |
-| `client_session`               | A client switched to another session.                                                                    |
-| `host_theme`                   | A host application set or cleared the theme. See [Theme](#theme).                                        |
-| `update_available`             | A newer version of Crush is out.                                                                         |
+| Type                           | What it's about                                                                                                                                                                                                                                             |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `session`                      | A session was created, changed, or deleted.                                                                                                                                                                                                                 |
+| `message`                      | A message was created, changed, or deleted.                                                                                                                                                                                                                 |
+| `run_complete`                 | The agent finished a turn. See [Sending a prompt](#sending-a-prompt).                                                                                                                                                                                       |
+| `agent_event`                  | Notices from the agent, like errors, finished turns, and login requests.                                                                                                                                                                                    |
+| `permission_request`           | A tool call needs permission. See [Permissions](#permissions).                                                                                                                                                                                              |
+| `permission_notification`      | A permission request was granted, denied, or cancelled. `reason` explains a denial, and `classifying` brackets the auto-mode classifier instead of a decision: `true` while it decides, `false` when it stops, with nothing else about the request changed. |
+| `permission_mode_changed`      | Someone switched the workspace's permission mode.                                                                                                                                                                                                           |
+| `question_batch_request`       | The agent has questions for the user. See [Questions](#questions).                                                                                                                                                                                          |
+| `question_batch_notification`  | A batch of questions was answered or cancelled.                                                                                                                                                                                                             |
+| `pinentry_prompt_request`      | A command the agent ran needs a GPG passphrase or a security key PIN.                                                                                                                                                                                       |
+| `pinentry_prompt_notification` | That prompt was answered or cancelled.                                                                                                                                                                                                                      |
+| `ssh_prompt_request`           | A command the agent ran needs an SSH password or passphrase, or a yes or no.                                                                                                                                                                                |
+| `ssh_prompt_notification`      | That prompt was answered or cancelled.                                                                                                                                                                                                                      |
+| `file`                         | A file the agent changed has a new version in the session's file history.                                                                                                                                                                                   |
+| `tool_progress`                | Live output from a running tool call, like a shell command. Display only: the tool's result replaces it.                                                                                                                                                    |
+| `lsp_event`                    | An LSP server changed state, or its diagnostics changed.                                                                                                                                                                                                    |
+| `mcp_event`                    | An MCP server changed state, or its tools, prompts, or resources changed.                                                                                                                                                                                   |
+| `skills_event`                 | The set of available skills changed.                                                                                                                                                                                                                        |
+| `config_changed`               | The workspace config changed. Fetch the workspace again to see the new config.                                                                                                                                                                              |
+| `client_session`               | A client switched to another session.                                                                                                                                                                                                                       |
+| `host_theme`                   | A host application set or cleared the theme. See [Theme](#theme).                                                                                                                                                                                           |
+| `update_available`             | A newer version of Crush is out.                                                                                                                                                                                                                            |
 
 A `message` event always carries the whole message, not just what changed. While
 the agent is writing, you'll get one `created` event and then a stream of

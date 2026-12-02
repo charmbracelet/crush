@@ -29,6 +29,10 @@ RETURNING *;
 UPDATE messages
 SET
     parts = ?,
+    prism_model_id = ?,
+    prism_model_name = ?,
+    prism_hypercredit_savings = ?,
+    prism_dollar_savings = ?,
     finished_at = ?,
     updated_at = strftime('%s', 'now')
 WHERE id = ?;
@@ -53,3 +57,10 @@ SELECT *
 FROM messages
 WHERE role = 'user'
 ORDER BY created_at DESC;
+
+-- name: GetLastAssistantMessageBySession :one
+SELECT *
+FROM messages
+WHERE session_id = ? AND role = 'assistant' AND is_summary_message = 0
+ORDER BY created_at DESC
+LIMIT 1;

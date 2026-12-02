@@ -368,6 +368,14 @@ func TestDefaultKeyMapHasShiftTab(t *testing.T) {
 	require.Equal(t, []string{"shift+tab"}, km.ShiftTab.Keys())
 }
 
+func TestDefaultKeyMapOverridesCommands(t *testing.T) {
+	t.Parallel()
+
+	km := DefaultKeyMapWithOverrides(map[string]string{"commands": "ctrl+shift+p"})
+	require.Equal(t, []string{"ctrl+shift+p"}, km.Commands.Keys())
+	require.Equal(t, []string{"ctrl+shift+p"}, km.Editor.Commands.Keys())
+}
+
 func TestToggleInputMode(t *testing.T) {
 	t.Parallel()
 	ui, ws := newPlanUI(t, "sess-1")

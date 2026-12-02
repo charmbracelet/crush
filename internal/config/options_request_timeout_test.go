@@ -10,6 +10,14 @@ import (
 
 func ptr[T any](v T) *T { return &v }
 
+func TestTUIKeybindingsFromJSON(t *testing.T) {
+	t.Parallel()
+
+	var cfg Config
+	require.NoError(t, json.Unmarshal([]byte(`{"options":{"tui":{"keybindings":{"commands":"cmd+shift+p"}}}}`), &cfg))
+	require.Equal(t, "cmd+shift+p", cfg.Options.TUI.Keybindings["commands"])
+}
+
 func TestOptionsGetRequestTimeout(t *testing.T) {
 	t.Parallel()
 

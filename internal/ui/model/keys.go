@@ -89,6 +89,10 @@ type KeyMap struct {
 }
 
 func DefaultKeyMap() KeyMap {
+	return DefaultKeyMapWithOverrides(nil)
+}
+
+func DefaultKeyMapWithOverrides(keybindingOverrides map[string]string) KeyMap {
 	km := KeyMap{
 		Quit: key.NewBinding(
 			key.WithKeys("ctrl+c"),
@@ -327,5 +331,24 @@ func DefaultKeyMap() KeyMap {
 		key.WithHelp("enter", "select"),
 	)
 
+	applyKeyOverride(&km.Quit, keybindingOverrides, "quit")
+	applyKeyOverride(&km.Help, keybindingOverrides, "help")
+	applyKeyOverride(&km.Commands, keybindingOverrides, "commands")
+	applyKeyOverride(&km.Editor.Commands, keybindingOverrides, "commands")
+	applyKeyOverride(&km.Models, keybindingOverrides, "models")
+	applyKeyOverride(&km.Suspend, keybindingOverrides, "suspend")
+	applyKeyOverride(&km.Sessions, keybindingOverrides, "sessions")
+	applyKeyOverride(&km.Tab, keybindingOverrides, "tab")
+	applyKeyOverride(&km.ToggleYolo, keybindingOverrides, "toggle_yolo")
+	applyKeyOverride(&km.ShiftTab, keybindingOverrides, "shift_tab")
 	return km
+}
+
+func applyKeyOverride(binding *key.Binding, overrides map[string]string, action string) {
+	keys, ok := overrides[action]
+	if !ok || keys == "" {
+		return
+	}
+	desc := binding.Help().Desc
+	*binding = key.NewBinding(key.WithKeys(keys), key.WithHelp(keys, desc))
 }

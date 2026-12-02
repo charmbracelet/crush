@@ -1215,6 +1215,42 @@ template Crush cannot parse all fail at startup rather than mid-conversation.
 
 Configure terminal UI presentation and completion-list limits.
 
+Global TUI shortcuts can be overridden in `crush.json` under
+`options.tui.keybindings`. Values use Bubble Tea's key format, such as
+`ctrl+shift+p`. Only the global shortcuts listed below are configurable here;
+command-palette actions such as switching themes are not individual keybindings.
+Unspecified actions keep their defaults. Unknown action names and empty values
+are ignored.
+
+| Action | Default |
+| --- | --- |
+| `quit` | `ctrl+c` |
+| `help` | `ctrl+g` |
+| `commands` | `ctrl+p` |
+| `models` | `ctrl+m`, `ctrl+l` |
+| `suspend` | `ctrl+z` |
+| `sessions` | `ctrl+s` |
+| `tab` | `tab` |
+| `toggle_yolo` | `ctrl+y` |
+| `shift_tab` | `shift+tab` |
+
+For example, move the commands palette off Zellij's `ctrl+p` shortcut, and
+change the shortcuts for sessions and YOLO mode:
+
+```json
+{
+  "options": {
+    "tui": {
+      "keybindings": {
+        "commands": "ctrl+shift+p",
+        "sessions": "ctrl+alt+s",
+        "toggle_yolo": "ctrl+alt+y"
+      }
+    }
+  }
+}
+```
+
 ```text
 Usage:
   option ui <key> <value>

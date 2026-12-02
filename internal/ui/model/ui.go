@@ -641,7 +641,11 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 
 	ch := NewChat(com, com.Config().Options.TUI.Scrollbar)
 
-	keyMap := DefaultKeyMap()
+	var keyOverrides map[string]string
+	if cfg := com.Config(); cfg != nil && cfg.Options != nil && cfg.Options.TUI != nil {
+		keyOverrides = cfg.Options.TUI.Keybindings
+	}
+	keyMap := DefaultKeyMapWithOverrides(keyOverrides)
 
 	// Completions component
 	comp := completions.New(
@@ -4247,7 +4251,7 @@ func (m *UI) ShortHelp() []key.Binding {
 	tab := k.Tab
 	commands := k.Commands
 	if m.focus == uiFocusEditor && m.textarea.Value() == "" {
-		commands.SetHelp("/ or ctrl+p", "commands")
+		commands.SetHelp("/ or "+commands.Help().Key, "commands")
 	}
 
 	switch m.state {
@@ -4362,7 +4366,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 	hasSession := m.hasSession()
 	commands := k.Commands
 	if m.focus == uiFocusEditor && m.textarea.Value() == "" {
-		commands.SetHelp("/ or ctrl+p", "commands")
+		commands.SetHelp("/ or "+commands.Help().Key, "commands")
 	}
 
 	switch m.state {

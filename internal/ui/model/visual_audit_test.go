@@ -33,15 +33,23 @@ func writeVisualArtifact(t *testing.T, name, content string) {
 // visualAuditTimers and visualAuditGreeting normalize the only
 // non-deterministic parts of a render: elapsed-time counters and the random
 // exit greeting. This keeps captured artifacts stable across runs.
+// visualAuditDuration matches the human-friendly durations rendered by
+// common.FormatDuration (e.g. "5s", "1m 2s", "1h 3m"). A turn timer started
+// by another test can leak into these renders, so strip any duration the
+// live UI may append.
+const visualAuditDuration = `(?:\d+h \d+m|\d+m \d+s|\d+s)`
+
 var (
-	visualAuditWaiting  = regexp.MustCompile(`Waiting for tool response( \(\d+s total\))?`)
-	visualAuditPerm     = regexp.MustCompile(`Requesting permission\.\.\.( \d+s)?`)
+	visualAuditWaiting  = regexp.MustCompile(`Waiting for tool response(?: for ` + visualAuditDuration + `)?(?: \(` + visualAuditDuration + ` total\))?`)
+	visualAuditPerm     = regexp.MustCompile(`Requesting permission\.\.\.(?: ` + visualAuditDuration + `)?`)
+	visualAuditRunning  = regexp.MustCompile(visualAuditDuration + ` (Reading file…)`)
 	visualAuditGreeting = regexp.MustCompile(`(Thanks for using Crush!).*`)
 )
 
 func normalizeVisualArtifact(s string) string {
 	s = visualAuditWaiting.ReplaceAllString(s, "Waiting for tool response")
 	s = visualAuditPerm.ReplaceAllString(s, "Requesting permission...")
+	s = visualAuditRunning.ReplaceAllString(s, "$1")
 	s = visualAuditGreeting.ReplaceAllString(s, "$1")
 	return s
 }

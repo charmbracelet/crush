@@ -4,21 +4,21 @@
                                                                                 
   It calls the tool, waits for the result, then continues.                      
                                                                                 
-  ● Read internal/agent/agent.go                                                
+  ............... Reading file…                                              
                                                                                 
-  Waiting for tool response...                                                  
-                                                                                
-  ✓ Shell run tools tests                                                       
+  ✓ $ Shell run tools tests                                                     
                                                                                 
     go test ./internal/agent/tools/                                             
                                                                                 
      ok github.com/charmbracelet/crush/internal/agent/tools                     
                                                                                 
-  × Edit internal/agent/tools/edit.go                                           
+  × ← Edit internal/agent/tools/edit.go                                         
                                                                                 
      oldString not found in file                                                
                                                                                 
-  ● Grep ToolStatus (path=internal/ui/chat)                                     
+  ● ✱ Grep "ToolStatus" (path=internal/ui/chat)                                 
                                                                                 
-  Requesting permission...                                                      
+  Requesting permission...                                                   
+                                                                                
+                                                                                
                                                                                 

@@ -1,15 +1,15 @@
-  Waiting for tool response...          
+  ............... Reading file…      
                                         
-  ✓ Shell run tools tests               
+  ✓ $ Shell run tools tests             
                                         
     go test ./internal/agent/tools/     
                                         
      ok github.com/charmbracelet/cru…   
                                         
-  × Edit internal/agent/tools/edit.go   
+  × ← Edit internal/agent/tools/edit.go 
                                         
      oldString not found in file        
                                         
-  ● Grep ToolStatus                     
+  ● ✱ Grep "ToolStatus"                 
                                         
-  Requesting permission...              
+  Requesting permission...           

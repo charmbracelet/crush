@@ -1,0 +1,24 @@
+┃                                                                               
+┃  Explain how the agent loop runs a tool.                                      
+┃                                                                               
+                                                                                
+  It calls the tool, waits for the result, then continues.                      
+                                                                                
+  ● Read internal/agent/agent.go                                                
+                                                                                
+  Waiting for tool response (0s total)...                                       
+                                                                                
+  ✓ Shell run tools tests                                                       
+                                                                                
+    go test ./internal/agent/tools/                                             
+                                                                                
+     ok github.com/charmbracelet/crush/internal/agent/tools                     
+                                                                                
+  × Edit internal/agent/tools/edit.go                                           
+                                                                                
+     oldString not found in file                                                
+                                                                                
+  ● Grep ToolStatus (path=internal/ui/chat)                                     
+                                                                                
+  Requesting permission... 0s                                                   
+                                                                                

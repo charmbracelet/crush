@@ -1,0 +1,24 @@
+                                                                                
+                                                                                
+    crush                                                                       
+                                                                                
+                                                                                
+  ▎   1 What shall we build?                                                    
+  ▎                                                                             
+  ▎                                                                             
+  ▎                                                                             
+  ▎                                                                             
+  ▎                                                                             
+                                                                                
+    ○  no model yet                                              ctrl+l set up  
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+    ctrl+p commands  ·  ctrl+c quit                                             
+                                                                                

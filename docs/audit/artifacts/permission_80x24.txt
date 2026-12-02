@@ -1,0 +1,24 @@
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                ╭──────────────────────────────────────────────╮                
+                │ Permission Required ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ │                
+                │                                              │                
+                │ Tool shell                                   │                
+                │ Path                                         │                
+                │                                              │                
+                │                                              │                
+                │                                              │                
+                │                                              │                
+                │                                              │                
+                │     Allow      Allow for Session      Deny   │                
+                │                                              │                
+                │ ←/→ choose   enter confirm   esc deny        │                
+                ╰──────────────────────────────────────────────╯                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                

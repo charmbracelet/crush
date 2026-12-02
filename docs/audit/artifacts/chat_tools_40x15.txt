@@ -1,0 +1,15 @@
+  Waiting for tool response (0s total)..
+                                        
+  ✓ Shell run tools tests               
+                                        
+    go test ./internal/agent/tools/     
+                                        
+     ok github.com/charmbracelet/cru…   
+                                        
+  × Edit internal/agent/tools/edit.go   
+                                        
+     oldString not found in file        
+                                        
+  ● Grep ToolStatus                     
+                                        
+  Requesting permission... 0s           

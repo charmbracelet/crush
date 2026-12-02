@@ -1,0 +1,9 @@
+                                                                                
+   ▄▀▀▀▀ █▀▀▀▄ █   █ ▄▀▀▀▀ █   █                                                
+   █     █▀▀▀▄ █   █ ▀▀▀▀█ █▀▀▀█                                                
+    ▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀  ▀   ▀                                                
+   Thanks for using Crush! You look great.                                      
+                                                                                
+   Session  Audit the TUI                                                       
+   Continue crush -s b9b8265                                                    
+                                                                                

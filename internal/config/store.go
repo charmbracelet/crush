@@ -266,19 +266,41 @@ func (s *ConfigStore) ShouldOnboard() bool {
 	return true
 }
 
+// hyperClient fetches the Hyper catalog with the store's live credential.
+func (s *ConfigStore) hyperClient() realHyperClient {
+	return realHyperClient{
+		baseURL:    hyperp.BaseURL(),
+		resolveKey: func(context.Context) string { return ResolveHyperAPIKey(s.Config()) },
+		refreshToken: func(ctx context.Context) error {
+			return s.RefreshOAuthToken(ctx, ScopeGlobal, hyperp.Name)
+		},
+	}
+}
+
+// freshOAuthToken renews an expired login and returns its token, or the old
+// one when renewal fails so the caller can still try it.
+func (s *ConfigStore) freshOAuthToken(ctx context.Context, scope Scope, providerID string) *oauth.Token {
+	pc, ok := s.Config().Providers.Get(providerID)
+	if !ok || pc.OAuthToken == nil || !pc.OAuthToken.IsExpired() {
+		return pc.OAuthToken
+	}
+	if err := s.RefreshOAuthToken(ctx, scope, providerID); err != nil {
+		slog.Warn("Failed to refresh an expired OAuth token", "provider", providerID, "error", err)
+	}
+	if refreshed, ok := s.Config().Providers.Get(providerID); ok && refreshed.OAuthToken != nil {
+		return refreshed.OAuthToken
+	}
+	return pc.OAuthToken
+}
+
 // RefetchHyperProvider re-fetches the Hyper provider catalog from the
 // remote API and updates the in-memory known providers list and config.
 // This is called after OAuth authentication completes so the latest
 // models are available without restarting.
 func (s *ConfigStore) RefetchHyperProvider(ctx context.Context) error {
-	// Build a fresh client that reads the API key from the live config,
-	// not the stale snapshot captured at startup. The syncer's original
-	// client closes over the startup config and would send an expired
-	// token after OAuth re-authentication.
-	hyperSyncer.SetFetch(realHyperClient{
-		baseURL:    hyperp.BaseURL(),
-		resolveKey: func() string { return ResolveHyperAPIKey(s.Config()) },
-	}.Get)
+	// The syncer may still hold the client of another store in this
+	// process, which would present that store's credential.
+	hyperSyncer.SetFetch(s.hyperClient().Get)
 
 	hyperProvider, err := hyperSyncer.Refetch(ctx)
 	if err != nil {
@@ -843,23 +865,12 @@ var fetchOpenAIModels = openai.Models
 // leaves the existing catalog in place and the login still succeeds.
 func (s *ConfigStore) refetchOpenAIModels(ctx context.Context, scope Scope) {
 	const providerID = string(catwalk.InferenceProviderOpenAI)
-	pc, ok := s.Config().Providers.Get(providerID)
-	if !ok || pc.OAuthToken == nil {
+	// The models endpoint rejects a stale token with a 401.
+	token := s.freshOAuthToken(ctx, scope, providerID)
+	if token == nil {
 		return
 	}
-	// The access token may have expired since login, so renew it before
-	// asking for the catalog: the models endpoint rejects stale tokens
-	// with a 401. A failed refresh falls through and lets the fetch run
-	// on the old token, which keeps the existing catalog in place.
-	if pc.OAuthToken.IsExpired() {
-		if err := s.RefreshOAuthToken(ctx, scope, providerID); err != nil {
-			slog.Warn("Failed to refresh the ChatGPT token before fetching the model catalog", "error", err)
-		}
-		if refreshed, ok := s.Config().Providers.Get(providerID); ok && refreshed.OAuthToken != nil {
-			pc = refreshed
-		}
-	}
-	models, err := fetchOpenAIModels(ctx, pc.OAuthToken)
+	models, err := fetchOpenAIModels(ctx, token)
 	if err != nil {
 		slog.Warn("Failed to fetch ChatGPT model catalog after auth", "error", err)
 		return
@@ -904,23 +915,12 @@ var fetchGrokModels = grok.Models
 // existing catalog in place and the login still succeeds.
 func (s *ConfigStore) refetchGrokModels(ctx context.Context, scope Scope) {
 	const providerID = string(catwalk.InferenceProviderXAI)
-	pc, ok := s.Config().Providers.Get(providerID)
-	if !ok || pc.OAuthToken == nil {
+	// The models endpoint rejects a stale token with a 401.
+	token := s.freshOAuthToken(ctx, scope, providerID)
+	if token == nil {
 		return
 	}
-	// The access token may have expired since login, so renew it before
-	// asking for the catalog: the models endpoint rejects stale tokens
-	// with a 401. A failed refresh falls through and lets the fetch run
-	// on the old token, which keeps the existing catalog in place.
-	if pc.OAuthToken.IsExpired() {
-		if err := s.RefreshOAuthToken(ctx, scope, providerID); err != nil {
-			slog.Warn("Failed to refresh the Grok token before fetching the model catalog", "error", err)
-		}
-		if refreshed, ok := s.Config().Providers.Get(providerID); ok && refreshed.OAuthToken != nil {
-			pc = refreshed
-		}
-	}
-	models, err := fetchGrokModels(ctx, pc.OAuthToken)
+	models, err := fetchGrokModels(ctx, token)
 	if err != nil {
 		slog.Warn("Failed to fetch Grok model catalog after auth", "error", err)
 		return

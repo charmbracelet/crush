@@ -325,9 +325,9 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 
 	// Only an empty list is fatal: stale providers beat none.
 	gens := currentProviderGens()
-	providers, err := LoadProviders(ctx, cfg, func(ctx context.Context) error {
-		return store.RefreshOAuthToken(ctx, ScopeGlobal, "hyper")
-	})
+	initSyncers(cfg)
+	hyperSyncer.SetFetch(store.hyperClient().Get)
+	providers, err := loadProviders(ctx, cfg)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}

@@ -84,11 +84,6 @@ func ResolveHyperAPIKey(cfg *Config) string {
 	return pc.APIKey
 }
 
-// HyperTokenRefresher is a function that refreshes the Hyper OAuth
-// token. It is passed to Providers so the catalog fetch can retry on
-// 401 without relying on package-global state.
-type HyperTokenRefresher func(context.Context) error
-
 // UpdateHyper updates the Hyper provider information from a specified URL.
 func UpdateHyper(pathOrURL string) error {
 	var data []byte
@@ -103,7 +98,7 @@ func UpdateHyper(pathOrURL string) error {
 	case strings.HasPrefix(pathOrURL, "http://") || strings.HasPrefix(pathOrURL, "https://"):
 		client := realHyperClient{
 			baseURL:    pathOrURL,
-			resolveKey: func() string { return ResolveHyperAPIKey(nil) },
+			resolveKey: func(context.Context) string { return ResolveHyperAPIKey(nil) },
 		}
 		var err error
 		if _, data, err = client.Get(context.Background(), ""); err != nil {
@@ -136,12 +131,12 @@ var (
 // Providers returns Hyper's then Catwalk's providers, cached or embedded. An
 // error is advisory: the list is always usable.
 func Providers(cfg *Config) ([]catwalk.Provider, error) {
-	return LoadProviders(context.Background(), cfg, nil)
+	return loadProviders(context.Background(), cfg)
 }
 
-// LoadProviders is Providers with a cold-start deadline and a Hyper token
-// refresher; the first call configures the syncers for the process.
-func LoadProviders(ctx context.Context, cfg *Config, refreshHyper HyperTokenRefresher) ([]catwalk.Provider, error) {
+// initSyncers configures the catalog syncers once per process. Hyper starts
+// on cfg's key; Load swaps in its store's live credential.
+func initSyncers(cfg *Config) {
 	providerOnce.Do(func() {
 		if cfg.Options.DisableDefaultProviders {
 			return
@@ -149,11 +144,15 @@ func LoadProviders(ctx context.Context, cfg *Config, refreshHyper HyperTokenRefr
 		autoupdate := !cfg.Options.DisableProviderAutoUpdate
 		catwalkSyncer.Init(newCatwalkClient(catwalkURL()).GetProviders, cachePathFor("providers"), autoupdate)
 		hyperSyncer.Init(realHyperClient{
-			baseURL:      hyper.BaseURL(),
-			resolveKey:   func() string { return ResolveHyperAPIKey(cfg) },
-			refreshToken: refreshHyper,
+			baseURL:    hyper.BaseURL(),
+			resolveKey: func(context.Context) string { return ResolveHyperAPIKey(cfg) },
 		}.Get, cachePathFor("hyper"), autoupdate)
 	})
+}
+
+// loadProviders is Providers with a cold-start deadline.
+func loadProviders(ctx context.Context, cfg *Config) ([]catwalk.Provider, error) {
+	initSyncers(cfg)
 
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()

@@ -14,7 +14,7 @@ import (
 
 type realHyperClient struct {
 	baseURL      string
-	resolveKey   func() string
+	resolveKey   func(context.Context) string
 	refreshToken func(context.Context) error
 }
 
@@ -38,7 +38,7 @@ func (r realHyperClient) doGet(ctx context.Context, etag string) (catwalk.Provid
 	if err != nil {
 		return catwalk.Provider{}, nil, fmt.Errorf("could not create request: %w", err)
 	}
-	if apiKey := r.resolveKey(); apiKey != "" {
+	if apiKey := r.resolveKey(ctx); apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	return getWithETag[catwalk.Provider](&http.Client{Timeout: 30 * time.Second}, req, etag)

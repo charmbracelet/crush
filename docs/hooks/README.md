@@ -192,7 +192,7 @@ event name is a config error.
 the events that carry a tool name; configuring one elsewhere is a config error.
 
 **Scope**: tool and turn events only fire for the **top-level agent**.
-Subagents (the task tool, `agentic_fetch`, and friends) fire none of them,
+Subagents (the task agent run by the `subagent` tool) fire none of them,
 so a notification hook on `TurnEnd` speaks once per prompt rather than once
 per delegated turn. The outer subagent tool call itself _is_ hooked.
 
@@ -365,7 +365,7 @@ The available environment variables are:
 
 The `CRUSH_TOOL_*` variables are only set on events that carry a tool call.
 
-The `CRUSH`, `AGENT`, and `AI_AGENT` markers are also set by the `bash`
+The `CRUSH`, `AGENT`, and `AI_AGENT` markers are also set by the `shell`
 tool, so a script can detect "am I running under Crush?" the same way in
 either context.
 
@@ -471,7 +471,7 @@ for the call.
 
 `updated_input` is a shallow-merge patch. Keys you include overwrite matching
 keys in `tool_input`; keys you don't include are preserved. If the model called
-`bash` with `{"command": "npm test", "timeout": 60000}` and your hook returns
+`shell` with `{"command": "npm test", "timeout": 60000}` and your hook returns
 `{"updated_input": {"command": "bun test"}}`, the tool runs with
 `{"command": "bun test", "timeout": 60000}` — the timeout isn't dropped. The
 merge is shallow: nested objects are replaced wholesale, not deep-merged.
@@ -548,7 +548,7 @@ hook add PreToolUse \
 
 ```bash
 #!/usr/bin/env bash
-# Block rm -rf commands in the bash tool. Otherwise stay silent so the
+# Block rm -rf commands in the shell tool. Otherwise stay silent so the
 # normal permission flow runs.
 
 if echo "$CRUSH_TOOL_INPUT_COMMAND" | grep -qE 'rm\s+-(rf|fr)\s+/'; then
@@ -566,11 +566,11 @@ returns `decision: "allow"`, which tells Crush to pre-approve the call:
 
 ```bash
 hook add PreToolUse \
-  --matcher '^(view|ls|grep|glob)$' \
+  --matcher '^(read|glob|grep)$' \
   --command "echo '{\"decision\":\"allow\"}'"
 ```
 
-No script file needed — the command is inline. Every `view`/`ls`/`grep`/`glob`
+No script file needed — the command is inline. Every `read`/`glob`/`grep`
 call now runs without prompting. Add the `shell` tool to this list at your own
 risk; consider a more targeted allowlist instead:
 
@@ -595,7 +595,7 @@ Add a reminder to the model whenever it writes a Go file:
 
 ```bash
 hook add PreToolUse \
-  --matcher '^(edit|write|multiedit)$' \
+  --matcher '^(edit|write)$' \
   --command "./hooks/go-context.sh"
 ```
 

@@ -29,17 +29,17 @@ So you could say "Crush, switch to the small model for a bit" and it just
 runs `model small …`, live, no restart.
 
 > [!IMPORTANT]
-> **Persistence is a non-goal.** The bash tool never writes config files.
+> **Persistence is a non-goal.** The shell tool never writes config files.
 > This is deliberate: a script can't be round-tripped. You don't regenerate
 > your `.bashrc` from the live shell's state, and we won't regenerate
 > `crushrc` from live config state. Want it permanent? Edit `crushrc`.
 
 ### Why it's mostly wiring
 
-The commands already exist and the bash tool already reaches them — they're
+The commands already exist and the shell tool already reaches them — they're
 just switched off there on purpose. Config builtins check for a config sink on
 the context and no-op when there isn't one, which is why typing `provider add`
-in a normal bash tool call today does nothing. Real-time config is largely a
+in a normal shell tool call today does nothing. Real-time config is largely a
 matter of attaching a **live, ephemeral** sink instead of that no-op.
 
 The runtime mutation layer also already exists and is used today by the
@@ -54,7 +54,7 @@ model-switch dialog and API-key entry:
 No new commands — the same builtins, now live:
 
 ```bash
-# Inside a session, via the bash tool:
+# Inside a session, via the shell tool:
 model small anthropic/claude-haiku-4-20250514   # switch models for this turn
 option progress false                            # quiet the UI
 permissions allow grep                           # stop asking about grep
@@ -64,7 +64,7 @@ Each applies immediately to the session and is forgotten on exit.
 
 ### Steps
 
-1. **Attach a live applier to the bash tool's context** — analogous to the
+1. **Attach a live applier to the shell tool's context** — analogous to the
    load-time builder, but pointed at the ephemeral runtime overrides. When
    present, config builtins apply to the session instead of no-oping.
 2. **Route builtin output to ephemeral mutation** — never to the on-disk
@@ -102,7 +102,7 @@ larger, later increment.
 
 - Should a live change be echoed back to the user somehow ("switched large
   model to …"), so it's not silent?
-- Do we want a way to *see* the effective live config from the bash tool
+- Do we want a way to *see* the effective live config from the shell tool
   (a read-only `option get` / `model large` print)? `model large` already
   prints its selection; a broader introspection surface could follow.
 - Should subagents be allowed to reconfigure the session, or only the
@@ -252,7 +252,7 @@ func (s *ConfigStore) SetCompactMode(scope Scope, enabled bool) error {
 }
 ```
 
-Real-time commands run through the Bash tool remain session-only and do not
+Real-time commands run through the shell tool remain session-only and do not
 write state, preserving the shell/`.bashrc` mental model.
 
 ### Typed crushrc builder

@@ -52,7 +52,7 @@ Crush appends a short note to the turn's context along the lines of:
 - docs/ARCHITECTURE.md
 ```
 
-No file contents are inlined. The agent opens them with `view` if it decides
+No file contents are inlined. The agent opens them with `read` if it decides
 they're relevant. This keeps cost proportional to need.
 
 ### Aggregation
@@ -98,7 +98,7 @@ the coder's side. The subagent's inner loop is the part that's exempt.
 - Redaction hooks that want to apply uniformly regardless of who called the
   tool.
 - Policy that cares about the _tool_ not the _caller_: "never fetch from this
-  domain, even in `agentic_fetch`."
+  domain, even in `subagent`."
 
 Until someone actually asks, don't ship this. YAGNI.
 

@@ -11,7 +11,7 @@ developers; user-facing documentation lives in
 ## TL;DR
 
 - A `crushrc` is a **Bash script** executed by Crush's embedded `mvdan/sh`
-  interpreter (the same one used by the bash tool and hooks), not by an
+  interpreter (the same one used by the shell tool and hooks), not by an
   external `/bin/bash`.
 - Builtins (`provider`, `model`, `mcp`, `lsp`, `permissions`, `hook`, `option`)
   mutate a `ConfigBuilder` stored on the shell context. The builder is
@@ -30,7 +30,7 @@ developers; user-facing documentation lives in
 # Example crushrc (from README.md)
 provider add ollama --type ollama --base-url "http://localhost:11434/v1"
 model add ollama/llama3.3 --name "Llama 3.3" --context-window 128000
-permissions allow view edit
+permissions allow read edit
 if [[ $HOSTNAME == "babysquid" ]]; then
     source ~/my-stuff/babysquid.sh
 fi
@@ -166,7 +166,7 @@ if b == nil {
 ```
 
 This is why typing `provider add ...` in chat does nothing — live
-reconfiguration via the bash tool is described in `docs/config/FUTURE.md` but
+reconfiguration via the shell tool is described in `docs/config/FUTURE.md` but
 is **not implemented**.
 
 ## Builtin reference

@@ -1024,6 +1024,10 @@ func (w *ClientWorkspace) SkillSetConfigDisabled(ctx context.Context, name strin
 	return err
 }
 
+func (w *ClientWorkspace) MCPSetLazy(ctx context.Context, name string, lazy bool) error {
+	return w.client.SetMCPLazy(ctx, w.workspaceID(), name, lazy)
+}
+
 func (w *ClientWorkspace) MCPStartServer(ctx context.Context, name string) error {
 	return w.client.StartMCPServer(ctx, w.workspaceID(), name)
 }

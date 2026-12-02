@@ -241,6 +241,7 @@ var optionSpecs = map[string]optionSpec{
 	"auto-lsp":            {jsonKey: "auto_lsp", kind: optBool},
 	"progress":            {jsonKey: "progress", kind: optBool},
 	"pinentry-integrated": {jsonKey: "pinentry_integrated", kind: optBool},
+	"lazy-mcp":            {jsonKey: "lazy_mcp", kind: optBool},
 
 	"cache-warming": {jsonKey: "cache_warming", kind: optBool},
 

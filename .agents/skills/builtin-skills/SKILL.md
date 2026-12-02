@@ -18,7 +18,7 @@ These are always available without user configuration.
   `internal/skills/embed.go`.
 - `DiscoverBuiltin()` walks the embedded FS, parses each `SKILL.md`, and sets
   paths with the `crush://skills/` prefix (e.g., `crush://skills/jq/SKILL.md`).
-- The View tool resolves `crush://` paths from the embedded FS, not disk.
+- The read tool resolves `crush://` paths from the embedded FS, not disk.
 - User skills with the same name override builtins (last occurrence wins in
   `Deduplicate()`).
 

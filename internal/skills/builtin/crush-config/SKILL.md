@@ -31,7 +31,7 @@ on conflicts) and Crush logs a warning.
 ## crushrc at a glance
 
 A `crushrc` is a plain Bash script executed at load time with the same embedded
-shell the `bash` tool uses. It builds config by calling builtins (`provider`,
+shell the `shell` tool uses. It builds config by calling builtins (`provider`,
 `model`, `mcp`, `lsp`, `hook`, `permissions`, `option`). Statements run top to
 bottom; later statements win, and `remove`/`reset` operate on anything defined
 earlier or pulled in via `source`.
@@ -47,7 +47,7 @@ model large anthropic/claude-sonnet-4-20250514 --max-tokens 16384
 model small anthropic/claude-haiku-4-20250514
 
 option skill-path ./skills
-permissions allow view ls grep edit
+permissions allow read glob grep edit
 ```
 
 Values are ordinary Bash — quote and expand normally (`"$VAR"`, `$(cmd)`,
@@ -390,8 +390,8 @@ The `$schema` property enables IDE autocomplete but is optional.
 | `mcp add gh --type http --url U`     | `mcp.gh = {"type":"http","url":"U"}`                   |
 | `lsp add go --command gopls`         | `lsp.go = {"command":"gopls"}`                         |
 | `hook add PreToolUse --command C`    | append to `hooks.PreToolUse[]`                         |
-| `permissions allow view ls`          | `permissions.allowed_tools = ["view","ls"]`            |
-| `permissions deny bash`              | `options.disabled_tools = ["bash"]`                    |
+| `permissions allow read glob`        | `permissions.allowed_tools = ["read","glob"]`          |
+| `permissions deny shell`             | `options.disabled_tools = ["shell"]`                   |
 | `option skill-path ./skills`         | `options.skills_paths = ["./skills"]`                  |
 | `option metrics false`               | `options.disable_metrics = true`                       |
 | `option request-timeout 300`          | `options.request_timeout = 300`                        |

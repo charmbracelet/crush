@@ -16,7 +16,7 @@ Builtins live in `builtinHandler()` in `internal/shell/run.go`. This is an
 **before** the block handler, so builtins run even for commands that would
 otherwise be blocked. The same handler chain is shared by the stateful
 `Shell` type and the stateless `Run` entrypoint used by the hook runner,
-so builtins are available identically in the `bash` tool and in hooks.
+so builtins are available identically in the `shell` tool and in hooks.
 
 The handler is a switch on `args[0]`. Each case either handles the command
 inline or delegates to a helper function.

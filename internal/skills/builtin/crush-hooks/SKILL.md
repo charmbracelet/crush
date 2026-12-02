@@ -8,8 +8,8 @@ description: Use when the user wants to add, write, debug, or configure a Crush 
 Hooks are user-defined commands in `crush.json` that fire at specific points
 during execution, giving deterministic control over tool behavior. They run
 **before** permission checks and **only on the top-level agent's** tool calls —
-subagent calls (task tool, agentic_fetch, etc.) are not intercepted, though
-the subagent tool call itself is.
+subagent calls (the task agent run by `subagent`) are not intercepted, though
+the `subagent` tool call itself is.
 
 For the full reference, see `docs/hooks/README.md`. This skill covers what you
 need to author correct hooks.
@@ -75,12 +75,12 @@ the input/output contract is identical regardless of language.
 | Variable                     | Description                              |
 | ---------------------------- | ---------------------------------------- |
 | `CRUSH_EVENT`                | Event name (e.g. `PreToolUse`)           |
-| `CRUSH_TOOL_NAME`            | Tool being called (e.g. `bash`)          |
+| `CRUSH_TOOL_NAME`            | Tool being called (e.g. `shell`)         |
 | `CRUSH_SESSION_ID`           | Current session ID                       |
 | `CRUSH_CWD`                  | Working directory                        |
 | `CRUSH_PROJECT_DIR`          | Project root directory                   |
 | `CLAUDE_PROJECT_DIR`         | Same value, for Claude Code scripts      |
-| `CRUSH_TOOL_INPUT_COMMAND`   | For `bash` calls: the shell command      |
+| `CRUSH_TOOL_INPUT_COMMAND`   | For `shell` calls: the shell command     |
 | `CRUSH_TOOL_INPUT_FILE_PATH` | For file tools: the target file path     |
 
 The `CRUSH_TOOL_*` variables are only set on events that carry a tool call.
@@ -169,15 +169,15 @@ if echo "$CRUSH_TOOL_INPUT_COMMAND" | grep -qE 'rm\s+-(rf|fr)\s+/'; then
 fi
 ```
 
-Config: `{"matcher": "^bash$", "command": "./hooks/no-rm-rf.sh"}`
+Config: `{"matcher": "^shell$", "command": "./hooks/no-rm-rf.sh"}`
 
 ### Auto-approve read-only tools (inline, no script)
 
 ```jsonc
-{"matcher": "^(view|ls|grep|glob)$", "command": "echo '{\"decision\":\"allow\"}'"}
+{"matcher": "^(read|glob|grep)$", "command": "echo '{\"decision\":\"allow\"}'"}
 ```
 
-Every `view`/`ls`/`grep`/`glob` call now runs without prompting.
+Every `read`/`glob`/`grep` call now runs without prompting.
 
 ### Inject context without auto-approving
 
@@ -194,7 +194,7 @@ else
 fi
 ```
 
-Config: `{"matcher": "^(edit|write|multiedit)$", "command": "./hooks/go-context.sh"}`
+Config: `{"matcher": "^(edit|write)$", "command": "./hooks/go-context.sh"}`
 
 ### Rewrite tool input (shallow merge)
 
@@ -234,8 +234,8 @@ preserved.
 - Timeouts kill the hook silently and the tool call proceeds. Bump `timeout` if needed.
 - Non-zero exit codes other than 2/49 are logged but don't block — check Crush logs.
 - Use `echo "debug info" >&2` for logging without corrupting stdout JSON.
-- `matcher` is a regex against the tool name. Use `^bash$` (not `bash`) if you
-  don't also want to match `mcp_something_bash`.
+- `matcher` is a regex against the tool name. Use `^shell$` (not `shell`) if you
+  don't also want to match `mcp_something_shell`.
 
 ## Claude Code Compatibility
 

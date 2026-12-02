@@ -655,6 +655,18 @@ func (l *List) AppendItems(items ...Item) {
 	l.totalHeightValid = false
 }
 
+// ReplaceItem swaps the item at idx without disturbing selection or offset.
+func (l *List) ReplaceItem(idx int, item Item) {
+	if idx < 0 || idx >= len(l.items) {
+		return
+	}
+	old := l.items[idx]
+	l.items[idx] = item
+	delete(l.cache, old)
+	delete(l.dragItems, old)
+	l.totalHeightValid = false
+}
+
 // RemoveItem removes the item at the given index from the list.
 func (l *List) RemoveItem(idx int) {
 	if idx < 0 || idx >= len(l.items) {

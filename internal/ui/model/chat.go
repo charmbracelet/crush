@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/clipperhouse/displaywidth"
@@ -438,6 +439,110 @@ func (m *Chat) AppendMessages(msgs ...chat.MessageItem) {
 	m.list.AppendItems(items...)
 }
 
+// AppendGroupedMessages appends messages like [Chat.AppendMessages], but
+// collapses consecutive exploration tool calls into an [ExplorationGroupItem].
+// The pending-assistant placeholder is still carried to the end of the list.
+func (m *Chat) AppendGroupedMessages(sty *styles.Styles, msgs ...chat.MessageItem) {
+	var pending chat.MessageItem
+	if p := m.MessageItem(chat.PendingAssistantID); p != nil && !containsMessage(msgs, chat.PendingAssistantID) {
+		pending = p
+		m.RemoveMessage(chat.PendingAssistantID)
+	}
+
+	for _, msg := range msgs {
+		m.appendGroupedMessage(sty, msg)
+	}
+
+	if pending != nil {
+		m.appendTopItem(pending)
+	}
+}
+
+// appendGroupedMessage appends one item, folding it into a trailing
+// exploration group when possible.
+func (m *Chat) appendGroupedMessage(sty *styles.Styles, msg chat.MessageItem) {
+	tool, isTool := msg.(chat.ToolMessageItem)
+	if !isTool || !chat.IsExplorationTool(tool.ToolCall().Name) {
+		m.appendTopItem(msg)
+		return
+	}
+
+	lastIdx := m.list.Len() - 1
+	if lastIdx >= 0 {
+		if group, ok := m.list.ItemAt(lastIdx).(*chat.ExplorationGroupItem); ok {
+			group.AddNestedTool(tool)
+			m.idInxMap[tool.ID()] = lastIdx
+			return
+		}
+		if prev, ok := m.list.ItemAt(lastIdx).(chat.ToolMessageItem); ok &&
+			chat.IsExplorationTool(prev.ToolCall().Name) {
+			group := chat.NewExplorationGroupItem(sty, prev)
+			group.AddNestedTool(tool)
+			m.list.ReplaceItem(lastIdx, group)
+			delete(m.idInxMap, prev.ID())
+			m.idInxMap[group.ID()] = lastIdx
+			m.idInxMap[prev.ID()] = lastIdx
+			m.idInxMap[tool.ID()] = lastIdx
+			return
+		}
+	}
+
+	m.appendTopItem(msg)
+}
+
+// appendTopItem appends an item to the list and registers its ID and any
+// nested tool IDs in the index map.
+func (m *Chat) appendTopItem(msg chat.MessageItem) int {
+	idx := m.list.Len()
+	m.list.AppendItems(msg)
+	m.idInxMap[msg.ID()] = idx
+	if container, ok := msg.(chat.NestedToolContainer); ok {
+		for _, nested := range container.NestedTools() {
+			m.idInxMap[nested.ID()] = idx
+		}
+	}
+	return idx
+}
+
+// ToolItem resolves a tool-call ID to its tool item. Unlike MessageItem, it
+// descends into nested containers (agent tools and exploration groups) so a
+// grouped child can still receive results, status changes, and live output.
+func (m *Chat) ToolItem(id string) chat.ToolMessageItem {
+	idx, ok := m.idInxMap[id]
+	if !ok {
+		return nil
+	}
+	item, ok := m.list.ItemAt(idx).(chat.MessageItem)
+	if !ok {
+		return nil
+	}
+	if tool, ok := item.(chat.ToolMessageItem); ok && tool.ToolCall().ID == id {
+		return tool
+	}
+	if container, ok := item.(chat.NestedToolContainer); ok {
+		for _, nested := range container.NestedTools() {
+			if nested.ToolCall().ID == id {
+				return nested
+			}
+		}
+	}
+	return nil
+}
+
+// TouchToolItem drops the cached render of the item that owns a tool call
+// after the child itself was mutated. A grouped or nested child is embedded
+// in its parent's output, so the parent has to re-render even though only the
+// child's version changed.
+func (m *Chat) TouchToolItem(id string) {
+	idx, ok := m.idInxMap[id]
+	if !ok {
+		return
+	}
+	if item, ok := m.list.ItemAt(idx).(chat.MessageItem); ok {
+		chat.ClearItemCache(item)
+	}
+}
+
 // LastPromptID returns the id of the last stored prompt in view, or "".
 func (m *Chat) LastPromptID() string {
 	for i := m.list.Len() - 1; i >= 0; i-- {
@@ -839,10 +944,16 @@ func (m *Chat) RemoveMessage(id string) {
 	// Remove from index map
 	delete(m.idInxMap, id)
 
-	// Rebuild index map for all items after the removed one
+	// Rebuild index map for all items after the removed one, including
+	// nested tool IDs so grouped children keep resolving to their parent.
 	for i := idx; i < m.list.Len(); i++ {
 		if item, ok := m.list.ItemAt(i).(chat.MessageItem); ok {
 			m.idInxMap[item.ID()] = i
+			if container, ok := item.(chat.NestedToolContainer); ok {
+				for _, nested := range container.NestedTools() {
+					m.idInxMap[nested.ID()] = i
+				}
+			}
 		}
 	}
 }
@@ -851,17 +962,30 @@ func (m *Chat) RemoveMessage(id string) {
 // calls are not in keep, as a retried response drops what its failed attempt
 // streamed. Only the live message is retried, so only the tail is scanned.
 func (m *Chat) RemoveStaleToolCalls(messageID string, keep []message.ToolCall) {
+	isKept := func(id string) bool {
+		return slices.ContainsFunc(keep, func(tc message.ToolCall) bool { return tc.ID == id })
+	}
 	var stale []string
 	for i := m.list.Len() - 1; i >= 0; i-- {
 		item, ok := m.list.ItemAt(i).(chat.MessageItem)
 		if !ok {
 			break
 		}
+		// A group may hold calls from this message, so scan its children
+		// and keep walking the tail instead of stopping at the group.
+		if group, isGroup := item.(*chat.ExplorationGroupItem); isGroup {
+			for _, child := range group.Children() {
+				if child.MessageID() == messageID && !isKept(child.ToolCall().ID) {
+					stale = append(stale, child.ToolCall().ID)
+				}
+			}
+			continue
+		}
 		tool, isTool := item.(chat.ToolMessageItem)
 		switch {
 		case isTool && tool.MessageID() == messageID:
 			id := tool.ToolCall().ID
-			if !slices.ContainsFunc(keep, func(tc message.ToolCall) bool { return tc.ID == id }) {
+			if !isKept(id) {
 				stale = append(stale, id)
 			}
 		case item.ID() == messageID || item.ID() == chat.AssistantInfoID(messageID):
@@ -870,7 +994,29 @@ func (m *Chat) RemoveStaleToolCalls(messageID string, keep []message.ToolCall) {
 		}
 	}
 	for _, id := range stale {
+		m.removeToolItem(id)
+	}
+}
+
+// removeToolItem removes a tool call by ID, whether it is a top-level item or
+// a child of an exploration group. An emptied group is removed too.
+func (m *Chat) removeToolItem(id string) {
+	idx, ok := m.idInxMap[id]
+	if !ok {
+		return
+	}
+	item := m.list.ItemAt(idx)
+	if tool, ok := item.(chat.ToolMessageItem); ok && tool.ToolCall().ID == id {
 		m.RemoveMessage(id)
+		return
+	}
+	group, ok := item.(*chat.ExplorationGroupItem)
+	if !ok || !group.RemoveTool(id) {
+		return
+	}
+	delete(m.idInxMap, id)
+	if group.Len() == 0 {
+		m.RemoveMessage(group.ID())
 	}
 }
 

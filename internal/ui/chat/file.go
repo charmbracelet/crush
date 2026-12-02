@@ -38,8 +38,8 @@ type ReadToolRenderContext struct{}
 // RenderTool implements the [ToolRenderer] interface.
 func (v *ReadToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	cappedWidth := cappedMessageWidth(width)
-	if opts.IsStreamingInput() {
-		return pendingTool(sty, "Read", opts.Anim, opts.Compact)
+	if opts.IsStreamingInput() || (opts.Result == nil && opts.Status == ToolStatusRunning) {
+		return pendingInlineTool(sty, "Reading file…", opts.Anim)
 	}
 
 	var params tools.ReadParams
@@ -124,8 +124,8 @@ type WriteToolRenderContext struct{}
 // RenderTool implements the [ToolRenderer] interface.
 func (w *WriteToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	cappedWidth := cappedMessageWidth(width)
-	if opts.IsStreamingInput() {
-		return pendingTool(sty, "Write", opts.Anim, opts.Compact)
+	if opts.IsStreamingInput() || (opts.Result == nil && opts.Status == ToolStatusRunning) {
+		return pendingInlineTool(sty, "Preparing write…", opts.Anim)
 	}
 
 	var params tools.WriteParams
@@ -193,8 +193,8 @@ type EditToolRenderContext struct{}
 // RenderTool implements the [ToolRenderer] interface.
 func (e *EditToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	// Edit tool uses full width for diffs.
-	if opts.IsStreamingInput() {
-		return pendingTool(sty, "Edit", opts.Anim, opts.Compact)
+	if opts.IsStreamingInput() || (opts.Result == nil && opts.Status == ToolStatusRunning) {
+		return pendingInlineTool(sty, "Preparing edit…", opts.Anim)
 	}
 
 	var params tools.EditParams

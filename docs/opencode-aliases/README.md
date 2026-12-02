@@ -66,7 +66,7 @@ Aliases change names only. They cannot:
 - add parameters a Crush tool does not accept (`hidden`, `limit`,
   `caseSensitive`, `timeout`, `sessionID`, etc.);
 - change which parameters are required;
-- provide a `webfetch`, `websearch`, `skill` or `execute` tool (these need
-  real implementations).
+- provide a `webfetch` or `websearch` tool (these need real
+  implementations; `skill` and `execute` are now implemented natively).
 
 Such gaps need a real tool implementation, not configuration.

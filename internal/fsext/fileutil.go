@@ -88,21 +88,27 @@ func (w *FastGlobWalker) ShouldSkipDir(path string) bool {
 //
 // Does not respect gitignore.
 func Glob(pattern string, cwd string, limit int) ([]string, bool, error) {
-	return globWithDoubleStar(context.Background(), pattern, cwd, limit, false)
+	return globWithDoubleStar(context.Background(), pattern, cwd, limit, false, true)
 }
 
 // GlobGitignoreAware globs files respecting gitignore.
 func GlobGitignoreAware(pattern string, cwd string, limit int) ([]string, bool, error) {
-	return globWithDoubleStar(context.Background(), pattern, cwd, limit, true)
+	return globWithDoubleStar(context.Background(), pattern, cwd, limit, true, true)
 }
 
 // GlobGitignoreAwareCtx is like [GlobGitignoreAware] but stops early when ctx
 // is cancelled (e.g. on timeout), returning whatever was found so far.
 func GlobGitignoreAwareCtx(ctx context.Context, pattern, cwd string, limit int) ([]string, bool, error) {
-	return globWithDoubleStar(ctx, pattern, cwd, limit, true)
+	return globWithDoubleStar(ctx, pattern, cwd, limit, true, true)
 }
 
-func globWithDoubleStar(ctx context.Context, pattern, searchPath string, limit int, gitignore bool) ([]string, bool, error) {
+// GlobGitignoreAwareCtxWithHidden is like [GlobGitignoreAwareCtx] but lets the
+// caller decide whether hidden files and common build directories are included.
+func GlobGitignoreAwareCtxWithHidden(ctx context.Context, pattern, cwd string, limit int, includeHidden bool) ([]string, bool, error) {
+	return globWithDoubleStar(ctx, pattern, cwd, limit, true, includeHidden)
+}
+
+func globWithDoubleStar(ctx context.Context, pattern, searchPath string, limit int, gitignore, includeHidden bool) ([]string, bool, error) {
 	// Normalize pattern to forward slashes on Windows so their config can use
 	// backslashes
 	pattern = filepath.ToSlash(pattern)
@@ -126,6 +132,23 @@ func globWithDoubleStar(ctx context.Context, pattern, searchPath string, limit i
 			return nil // Skip files we can't access
 		}
 
+		relPath, err := filepath.Rel(searchPath, path)
+		if err != nil {
+			relPath = path
+		}
+
+		// Normalize separators to forward slashes
+		relPath = filepath.ToSlash(relPath)
+
+		// Skip hidden entries relative to the search root, so an explicitly
+		// hidden root (e.g. ~/.config) can still be searched.
+		if !includeHidden && SkipHidden(relPath) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
 		isDir := d.IsDir()
 		if isDir {
 			if gitignore && walker.ShouldSkipDir(path) {
@@ -136,14 +159,6 @@ func globWithDoubleStar(ctx context.Context, pattern, searchPath string, limit i
 				return nil
 			}
 		}
-
-		relPath, err := filepath.Rel(searchPath, path)
-		if err != nil {
-			relPath = path
-		}
-
-		// Normalize separators to forward slashes
-		relPath = filepath.ToSlash(relPath)
 
 		// Check if path matches the pattern
 		matched, err := doublestar.Match(pattern, relPath)

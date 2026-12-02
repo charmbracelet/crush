@@ -731,19 +731,60 @@ func toolErrorContent(sty *styles.Styles, result *message.ToolResult, width int)
 	return fmt.Sprintf("%s %s", errTag, sty.Tool.ErrorMessage.Render(errContent))
 }
 
-// toolIcon returns the status icon for a tool call.
-// toolIcon returns the status icon for a tool call based on its status.
-func toolIcon(sty *styles.Styles, status ToolStatus) string {
+// toolGlyph returns the per-tool inline glyph, mirroring OpenCode's tool
+// rows. It accepts both raw tool names and the humanized names the renderers
+// pass to [toolHeader]. Unknown tools (e.g. subagents) return "".
+func toolGlyph(name string) string {
+	switch name {
+	case tools.ReadToolName, "Read":
+		return styles.ToolReadIcon
+	case tools.GlobToolName, tools.GrepToolName, "Glob", "Grep":
+		return styles.ToolSearchIcon
+	case tools.WriteToolName, "Write":
+		return styles.ToolWriteIcon
+	case tools.EditToolName, "Edit":
+		return styles.ToolEditIcon
+	case tools.ShellToolName, "Shell":
+		return styles.ToolShellIcon
+	case tools.QuestionToolName, "Question":
+		return styles.ToolQuestionIcon
+	default:
+		return ""
+	}
+}
+
+// toolIconStyle returns the style used for a tool's status icon.
+func toolIconStyle(sty *styles.Styles, status ToolStatus) lipgloss.Style {
 	switch status {
 	case ToolStatusSuccess:
-		return sty.Tool.IconSuccess.String()
+		return sty.Tool.IconSuccess
 	case ToolStatusError:
-		return sty.Tool.IconError.String()
+		return sty.Tool.IconError
 	case ToolStatusCanceled:
-		return sty.Tool.IconCancelled.String()
+		return sty.Tool.IconCancelled
 	default:
-		return sty.Tool.IconPending.String()
+		return sty.Tool.IconPending
 	}
+}
+
+// toolIcon returns the status icon for a tool call based on its status.
+func toolIcon(sty *styles.Styles, status ToolStatus) string {
+	return toolIconStyle(sty, status).String()
+}
+
+// pendingInlineTool renders the quiet running row used by tools that adopt
+// OpenCode's inline label (e.g. "Reading file…"): the spinner, when there is
+// one, followed by the pending text.
+func pendingInlineTool(sty *styles.Styles, pending string, a *anim.Anim) string {
+	text := sty.Tool.StateWaiting.Render(pending)
+	if a == nil {
+		return text
+	}
+	animView := a.Render()
+	if animView == "" {
+		return text
+	}
+	return animView + " " + text
 }
 
 // toolParamList formats tool parameters as "main (key=value, ...)" with truncation.
@@ -834,13 +875,19 @@ func toolHeader(sty *styles.Styles, status ToolStatus, name string, width int, o
 	return prefix + paramsStr
 }
 
-// toolHeaderPrefix returns the styled "● ToolName " that leads a tool header.
+// toolHeaderPrefix returns the styled glyph and name that lead a tool header.
+// Tools with a dedicated inline glyph use it, styled by status; the rest fall
+// back to the status icon.
 func toolHeaderPrefix(sty *styles.Styles, status ToolStatus, name string, opts *ToolRenderOpts) string {
 	nameStyle := sty.Tool.NameNormal
 	if opts != nil && opts.Compact {
 		nameStyle = sty.Tool.NameNested
 	}
-	return fmt.Sprintf("%s %s ", toolIcon(sty, status), nameStyle.Render(name))
+	icon := toolIcon(sty, status)
+	if glyph := toolGlyph(name); glyph != "" {
+		icon = toolIconStyle(sty, status).Render(glyph)
+	}
+	return fmt.Sprintf("%s %s ", icon, nameStyle.Render(name))
 }
 
 // indentLines indents every line of s by n spaces.

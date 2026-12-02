@@ -55,6 +55,14 @@ const (
 	ToolSuccess string = "✓"
 	ToolError   string = "×"
 
+	// Per-tool inline glyphs, mirroring OpenCode's tool rows.
+	ToolReadIcon     string = "→"
+	ToolSearchIcon   string = "✱"
+	ToolWriteIcon    string = "←"
+	ToolEditIcon     string = "←"
+	ToolShellIcon    string = "$"
+	ToolQuestionIcon string = "→"
+
 	RadioOn  string = "◉"
 	RadioOff string = "○"
 

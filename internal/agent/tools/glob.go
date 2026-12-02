@@ -22,7 +22,12 @@ import (
 	"github.com/charmbracelet/crush/internal/fsext"
 )
 
-const GlobToolName = "glob"
+const (
+	GlobToolName = "glob"
+
+	// defaultSearchLimit mirrors OpenCode's DEFAULT_SEARCH_LIMIT.
+	defaultSearchLimit = 100
+)
 
 //go:embed glob.md.tpl
 var globDescriptionTmpl []byte
@@ -38,13 +43,15 @@ type globDescriptionData struct {
 
 func globDescription() string {
 	return renderTemplate(globDescriptionTpl, globDescriptionData{
-		MaxResults: 100,
+		MaxResults: defaultSearchLimit,
 	})
 }
 
 type GlobParams struct {
-	Pattern string `json:"pattern" description:"The glob pattern to match files against"`
-	Path    string `json:"path,omitempty" description:"The directory to search in. Defaults to the current working directory."`
+	Pattern string `json:"pattern" description:"Glob pattern to match files against"`
+	Path    string `json:"path,omitempty" description:"Directory to search. Defaults to the current working directory."`
+	Hidden  bool   `json:"hidden,omitempty" description:"Include hidden files and directories (default: false)."`
+	Limit   int    `json:"limit,omitempty" description:"Maximum number of matching files to return (default: 100)"`
 }
 
 type GlobResponseMetadata struct {
@@ -63,13 +70,18 @@ func NewGlobTool(workingDir string, cfg config.ToolGlob) fantasy.AgentTool {
 
 			searchPath := cmp.Or(params.Path, workingDir)
 
+			limit := params.Limit
+			if limit <= 0 {
+				limit = defaultSearchLimit
+			}
+
 			// Bound the search so a huge or symlink-heavy root (e.g. $HOME
 			// or a module cache) fails cleanly instead of pinning the CPU
 			// and hanging the agent.
 			searchCtx, cancel := context.WithTimeout(ctx, cfg.GetTimeout())
 			defer cancel()
 
-			files, truncated, err := globFiles(searchCtx, params.Pattern, searchPath, 100)
+			files, truncated, err := globFiles(searchCtx, params.Pattern, searchPath, limit, params.Hidden)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("error finding files: %v", err)), nil
 			}
@@ -96,7 +108,7 @@ func NewGlobTool(workingDir string, cfg config.ToolGlob) fantasy.AgentTool {
 	)
 }
 
-func globFiles(ctx context.Context, pattern, searchPath string, limit int) ([]string, bool, error) {
+func globFiles(ctx context.Context, pattern, searchPath string, limit int, includeHidden bool) ([]string, bool, error) {
 	// Scope the walk to the pattern's literal directory prefix. A pattern
 	// like "internal/agent/*.go" only needs to walk "internal/agent", so we
 	// start there instead of enumerating the entire tree and filtering.
@@ -113,17 +125,17 @@ func globFiles(ctx context.Context, pattern, searchPath string, limit int) ([]st
 	cmdRg := getRgCmd(ctx, walkPattern)
 	if cmdRg != nil {
 		cmdRg.Dir = walkRoot
-		matches, err := runRipgrep(cmdRg, walkRoot, limit)
+		matches, err := runRipgrep(cmdRg, walkRoot, limit, includeHidden)
 		if err == nil {
 			return matches, len(matches) >= limit && limit > 0, nil
 		}
 		slog.Warn("Ripgrep execution failed, falling back to doublestar", "error", err)
 	}
 
-	return fsext.GlobGitignoreAwareCtx(ctx, walkPattern, walkRoot, limit)
+	return fsext.GlobGitignoreAwareCtxWithHidden(ctx, walkPattern, walkRoot, limit, includeHidden)
 }
 
-func runRipgrep(cmd *exec.Cmd, searchRoot string, limit int) ([]string, error) {
+func runRipgrep(cmd *exec.Cmd, searchRoot string, limit int, includeHidden bool) ([]string, error) {
 	// Stream ripgrep's stdout instead of buffering the whole file list.
 	// Over a huge root (e.g. $HOME) the full --files listing can be
 	// hundreds of MB; reading it all at once and then sorting allocated
@@ -154,7 +166,9 @@ func runRipgrep(cmd *exec.Cmd, searchRoot string, limit int) ([]string, error) {
 			path = strings.TrimRight(path, "\x00")
 			if path != "" {
 				absPath := filepathext.SmartJoin(searchRoot, path)
-				if !fsext.SkipHidden(absPath) {
+				// path is already relative to searchRoot, so check hidden
+				// entries on it to keep an explicitly hidden root searchable.
+				if includeHidden || !fsext.SkipHidden(path) {
 					matches = append(matches, absPath)
 				}
 			}

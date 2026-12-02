@@ -1,1 +1,1 @@
-Search file contents by regex or literal text; returns matching file paths sorted by modification time (max {{ .MaxResults }}); respects .gitignore. Use glob to filter by filename, not contents.
+Search file contents by regex or literal text; returns matching file paths sorted by modification time (at most `limit` matches, default {{ .MaxResults }}); respects .gitignore. Matching is case-sensitive by default; set `caseSensitive: false` to ignore case. Use glob to filter by filename, not contents.

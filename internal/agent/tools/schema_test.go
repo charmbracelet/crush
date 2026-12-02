@@ -8,6 +8,7 @@ import (
 	"charm.land/fantasy"
 	"github.com/stretchr/testify/require"
 
+	"github.com/charmbracelet/crush/internal/codemode"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/permission/testutil"
@@ -60,13 +61,13 @@ func TestMigratedToolSchemas(t *testing.T) {
 		{
 			name:         "glob",
 			tool:         NewGlobTool(wd, config.ToolGlob{}),
-			wantParams:   []string{"path", "pattern"},
+			wantParams:   []string{"hidden", "limit", "path", "pattern"},
 			wantRequired: []string{"pattern"},
 		},
 		{
 			name:         "grep",
 			tool:         NewGrepTool(wd, config.ToolGrep{}),
-			wantParams:   []string{"include", "literal", "path", "pattern"},
+			wantParams:   []string{"caseSensitive", "include", "limit", "literal", "path", "pattern"},
 			wantRequired: []string{"pattern"},
 		},
 		{
@@ -74,6 +75,18 @@ func TestMigratedToolSchemas(t *testing.T) {
 			tool:         NewQuestionTool(nil),
 			wantParams:   []string{"questions"},
 			wantRequired: []string{"questions"},
+		},
+		{
+			name:         "skill",
+			tool:         NewSkillTool(nil, nil),
+			wantParams:   []string{"id"},
+			wantRequired: []string{"id"},
+		},
+		{
+			name:         "execute",
+			tool:         NewExecuteTool(func() codemode.Catalog { return codemode.Catalog{} }, codemode.Options{}),
+			wantParams:   []string{"code"},
+			wantRequired: []string{"code"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

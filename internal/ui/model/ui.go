@@ -1785,6 +1785,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Msg:  text,
 			TTL:  10 * time.Second,
 		}))
+	case app.CatalogsRefreshedMsg:
+		if models, ok := m.dialog.Dialog(dialog.ModelsID).(*dialog.Models); ok {
+			if err := models.ReloadProviders(); err != nil {
+				slog.Warn("Failed to show the refreshed models", "error", err)
+			}
+		}
 	case workspace.ConnectionEvent:
 		cmds = append(cmds, m.handleConnectionEvent(msg)...)
 	case workspace.HostThemeEvent:

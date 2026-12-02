@@ -38,6 +38,11 @@ var modeOptions = [...]struct{ name, desc string }{
 	ModeSysadmin: {"Sysadmin", "Never asks, blocks nothing"},
 }
 
+// String returns the mode's name as the menu shows it.
+func (m Mode) String() string {
+	return modeOptions[m].name
+}
+
 const (
 	modeMenuTitle = "Mode"
 	// modeMenuGutter is the focus bar and the space after it.
@@ -54,10 +59,12 @@ const (
 // ModeMenu is the popover the mode badge in the status bar opens. It lists
 // the modes and what each does. A mode is picked with a click, its number
 // key, or the arrows and enter; the menu shows the mode under the pointer in
-// the color of its badge.
+// the color of its badge. Picking with shift held makes the mode the one
+// Crush starts in instead, which the menu tags as the default.
 type ModeMenu struct {
 	com      *common.Common
 	current  Mode
+	def      Mode
 	selected Mode
 	// anchor is the top-left cell of the badge the menu opens up from.
 	anchor image.Point
@@ -71,7 +78,7 @@ type ModeMenu struct {
 	rows  [len(modeOptions)]image.Rectangle
 
 	keyMap struct {
-		Prev, Next, Select, Pick, Close key.Binding
+		Prev, Next, Select, SetDefault, Pick, Close key.Binding
 	}
 }
 
@@ -81,12 +88,13 @@ var (
 )
 
 // NewModeMenu returns a mode menu that opens up from the badge at anchor,
-// with current checked and focused. pressed reports whether the mouse button
-// that opened it is still down.
-func NewModeMenu(com *common.Common, current Mode, anchor image.Point, pressed bool) *ModeMenu {
+// with current checked and focused and def tagged as the default. pressed
+// reports whether the mouse button that opened it is still down.
+func NewModeMenu(com *common.Common, current, def Mode, anchor image.Point, pressed bool) *ModeMenu {
 	d := &ModeMenu{
 		com:      com,
 		current:  current,
+		def:      def,
 		selected: current,
 		anchor:   anchor,
 		pressed:  pressed,
@@ -96,6 +104,10 @@ func NewModeMenu(com *common.Common, current Mode, anchor image.Point, pressed b
 	d.keyMap.Select = key.NewBinding(
 		key.WithKeys("enter", "space", " "),
 		key.WithHelp("enter", "switch"),
+	)
+	d.keyMap.SetDefault = key.NewBinding(
+		key.WithKeys("shift+enter"),
+		key.WithHelp("shift+enter", "set default"),
 	)
 	d.keyMap.Pick = key.NewBinding(
 		key.WithKeys("1", "2", "3", "4"),
@@ -116,6 +128,11 @@ func (*ModeMenu) HandlesHover() bool {
 	return true
 }
 
+// SetDefaultMode tags m as the mode Crush starts in.
+func (d *ModeMenu) SetDefaultMode(m Mode) {
+	d.def = m
+}
+
 // SetAnchor moves the menu to open from the badge at p, as after a resize.
 func (d *ModeMenu) SetAnchor(p image.Point) {
 	d.anchor = p
@@ -124,7 +141,7 @@ func (d *ModeMenu) SetAnchor(p image.Point) {
 // ShortHelp returns the menu's key hints, which the status bar shows while
 // the menu is open.
 func (d *ModeMenu) ShortHelp() []key.Binding {
-	return dialogHelp(d.keyMap.Select, d.keyMap.Close, upDownKey("choose"), d.keyMap.Pick)
+	return dialogHelp(d.keyMap.Select, d.keyMap.SetDefault, d.keyMap.Close, upDownKey("choose"), d.keyMap.Pick)
 }
 
 // FullHelp returns the menu's key hints as a single column.
@@ -147,13 +164,49 @@ func (d *ModeMenu) HandleMsg(msg tea.Msg) Action {
 		pressed := d.pressed
 		d.pressed = false
 		if m, ok := d.modeAt(msg.X, msg.Y); ok && pressed {
-			return ActionSelectMode{Mode: m}
+			return pick(m, msg.Mod.Contains(tea.ModShift))
 		}
 	}
 	return nil
 }
 
+// pick switches to m, or makes it the default when shift is held.
+func pick(m Mode, shift bool) Action {
+	if shift {
+		return ActionSetDefaultMode{Mode: m}
+	}
+	return ActionSelectMode{Mode: m}
+}
+
+// shiftedNumber returns the mode whose number key was pressed with shift.
+// Terminals that report modifiers send the digit with shift; the rest send
+// the symbol above it, which is read on a US layout.
+func shiftedNumber(msg tea.KeyPressMsg) (Mode, bool) {
+	last := '0' + rune(len(modeOptions))
+	if msg.Mod.Contains(tea.ModShift) {
+		for _, c := range []rune{msg.Code, msg.BaseCode} {
+			if c >= '1' && c <= last {
+				return Mode(c - '1'), true
+			}
+		}
+	}
+	if len(msg.Text) == 1 {
+		if i := strings.Index("!@#$"[:len(modeOptions)], msg.Text); i >= 0 {
+			return Mode(i), true
+		}
+	}
+	return 0, false
+}
+
 func (d *ModeMenu) handleKey(msg tea.KeyPressMsg) Action {
+	// Shift comes first: some terminals send a shifted key with the text of
+	// the plain one, which would otherwise match the plain binding.
+	if m, ok := shiftedNumber(msg); ok {
+		return ActionSetDefaultMode{Mode: m}
+	}
+	if key.Matches(msg, d.keyMap.SetDefault) || (msg.Code == tea.KeyEnter && msg.Mod.Contains(tea.ModShift)) {
+		return ActionSetDefaultMode{Mode: d.selected}
+	}
 	n := Mode(len(modeOptions))
 	switch {
 	case key.Matches(msg, d.keyMap.Close):
@@ -172,7 +225,8 @@ func (d *ModeMenu) handleKey(msg tea.KeyPressMsg) Action {
 	return nil
 }
 
-// handleClick picks the mode clicked. A press elsewhere inside the menu
+// handleClick picks the mode clicked, or makes it the default when shift is
+// held. A press elsewhere inside the menu
 // waits for a drag onto a mode, and any click outside it closes the menu,
 // including one on the badge that opened it.
 func (d *ModeMenu) handleClick(msg tea.MouseClickMsg) Action {
@@ -183,7 +237,7 @@ func (d *ModeMenu) handleClick(msg tea.MouseClickMsg) Action {
 		return nil
 	}
 	if m, ok := d.modeAt(msg.X, msg.Y); ok {
-		return ActionSelectMode{Mode: m}
+		return pick(m, msg.Mod.Contains(tea.ModShift))
 	}
 	d.pressed = true
 	return nil
@@ -219,10 +273,13 @@ func (d *ModeMenu) accent(m Mode) color.Color {
 // edge over the badge's, and only moves left or over the badge when the
 // screen has no room for it there.
 func (d *ModeMenu) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+	// Leave room for the default tag on every mode, so the menu keeps its
+	// width when the default moves.
+	tag := d.tagWidth()
 	natural := 0
 	for _, o := range modeOptions {
 		natural = max(natural,
-			lipgloss.Width(o.name)+1+modeMenuKeyWidth,
+			lipgloss.Width(o.name)+1+tag+modeMenuKeyWidth,
 			lipgloss.Width(o.desc)+1)
 	}
 	w := max(modeMenuGutter+modeMenuKeyWidth+1, min(modeMenuGutter+natural, area.Dx()-modeMenuChrome))
@@ -290,11 +347,17 @@ func (d *ModeMenu) optionLines(m Mode, w int, withDesc bool) []string {
 	if m == d.current {
 		check = styles.CheckIcon
 	}
+	// The tag goes on the default mode, but only where it leaves the name
+	// a cell.
+	tag, tagW := "", 0
+	if m == d.def && w-modeMenuGutter-modeMenuKeyWidth-d.tagWidth() > 1 {
+		tag, tagW = t.DefaultTag.String()+space(1), d.tagWidth()
+	}
 
-	label := ansi.Truncate(o.name, max(0, w-modeMenuGutter-modeMenuKeyWidth-1), "…")
+	label := ansi.Truncate(o.name, max(0, w-modeMenuGutter-modeMenuKeyWidth-tagW-1), "…")
 	lines := []string{gutter + name.Render(label) +
-		space(w-modeMenuGutter-lipgloss.Width(label)-modeMenuKeyWidth) +
-		accent.Render(check) + space(1) + num.Render(strconv.Itoa(int(m)+1)) + space(1)}
+		space(w-modeMenuGutter-lipgloss.Width(label)-tagW-modeMenuKeyWidth) +
+		tag + accent.Render(check) + space(1) + num.Render(strconv.Itoa(int(m)+1)) + space(1)}
 	if !withDesc {
 		return lines
 	}
@@ -302,6 +365,11 @@ func (d *ModeMenu) optionLines(m Mode, w int, withDesc bool) []string {
 		lines = append(lines, gutter+desc.Render(l)+space(w-modeMenuGutter-lipgloss.Width(l)))
 	}
 	return lines
+}
+
+// tagWidth is the width of the default tag and the space after it.
+func (d *ModeMenu) tagWidth() int {
+	return lipgloss.Width(d.com.Styles.Dialog.ModeMenu.DefaultTag.String()) + 1
 }
 
 // frameLines wraps rows w cells wide in a rounded frame with the title set

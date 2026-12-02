@@ -340,6 +340,8 @@ func (s *Status) Draw(scr uv.Screen, area uv.Rectangle) {
 		indStyle, msgStyle, modeBanner = t.Status.ModeBannerYoloBadge, t.Status.ModeBannerYolo, true
 	case util.InfoTypeSysadmin:
 		indStyle, msgStyle, modeBanner = t.Status.ModeBannerSysadminBadge, t.Status.ModeBannerSysadmin, true
+	case util.InfoTypeAuto:
+		indStyle, msgStyle, modeBanner = t.Status.ModeBannerAutoBadge, t.Status.ModeBannerAuto, true
 	case util.InfoTypeCode:
 		indStyle, msgStyle, modeBanner = t.Status.ModeBannerCodeBadge, t.Status.ModeBannerCode, true
 	case util.InfoTypeError:

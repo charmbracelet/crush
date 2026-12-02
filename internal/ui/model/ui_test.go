@@ -445,15 +445,15 @@ func TestToggleInputMode(t *testing.T) {
 	t.Parallel()
 	ui, ws := newPlanUI(t, "sess-1")
 	ui.mode = uiInputModeCode
-	// The Shift+Tab cycle: code -> plan -> YOLO -> code. Only the input-mode
-	// changes switch agents, which is what the update count tracks.
+	// The Shift+Tab cycle is code -> plan -> code. Only the input-mode changes
+	// switch agents, which is what the update count tracks, and the permission
+	// axis stays where the user left it.
 	for _, want := range []struct {
 		mode    uiInputMode
 		perm    permission.PermissionMode
 		updates int
 	}{
 		{uiInputModePlan, permission.PermissionModeNormal, 1},
-		{uiInputModeCode, permission.PermissionModeYolo, 2},
 		{uiInputModeCode, permission.PermissionModeNormal, 2},
 		{uiInputModePlan, permission.PermissionModeNormal, 3},
 	} {
@@ -1142,53 +1142,62 @@ func TestGeneratedPlanContinuationIsHidden(t *testing.T) {
 	require.Equal(t, []string{"Implement the plan.", "Implement the plan."}, ws.runPrompts)
 }
 
-// A permissive mode picked outside the cycle (Ctrl+Y, or sysadmin from the
-// palette) closes the ring back to code; sysadmin is never a stop.
-func TestToggleInputModeCycleCompletesFromExplicitMode(t *testing.T) {
+// The two axes stay independent: Shift+Tab switches which agent serves the
+// turn and never touches how commands are approved, whatever rung the session
+// happens to sit on.
+func TestToggleInputModeLeavesPermissionAxisAlone(t *testing.T) {
 	t.Parallel()
-	for _, start := range []permission.PermissionMode{permission.PermissionModeYolo, permission.PermissionModeSysadmin} {
+	for _, start := range []permission.PermissionMode{
+		permission.PermissionModeNormal,
+		permission.PermissionModeAuto,
+		permission.PermissionModeYolo,
+		permission.PermissionModeSysadmin,
+	} {
 		u, ws := newPlanUI(t, "sess-1")
 		u.mode = uiInputModeCode
 		u.setPermissionMode(start)
 
-		for _, want := range []struct {
-			mode uiInputMode
-			perm permission.PermissionMode
-		}{
-			{uiInputModeCode, permission.PermissionModeNormal},
-			{uiInputModePlan, permission.PermissionModeNormal},
-			{uiInputModeCode, permission.PermissionModeYolo},
-		} {
-			applyModeSwitchMsg(u, u.toggleInputMode())
-			require.Equal(t, want.mode, u.mode)
-			require.Equal(t, want.perm, ws.permMode)
-		}
+		applyModeSwitchMsg(u, u.toggleInputMode())
+		require.Equal(t, uiInputModePlan, u.mode, "first step plans")
+		require.Equal(t, start, ws.permMode, "planning must not knock the session off its rung")
+
+		applyModeSwitchMsg(u, u.toggleInputMode())
+		require.Equal(t, uiInputModeCode, u.mode, "second step returns to coding")
+		require.Equal(t, start, ws.permMode)
 	}
 }
 
-// Leaving plan mode pulls the user into YOLO coding, but a session already
-// on the sysadmin rung keeps it rather than being knocked down to YOLO.
-func TestToggleInputModeKeepsSysadminLeavingPlan(t *testing.T) {
+// Ctrl+Y walks the permission axis in order and never changes which agent is
+// serving the turn, so a planning session can be classified without being
+// diverted into coding.
+func TestCyclePermissionModeWalksEveryRung(t *testing.T) {
+	t.Parallel()
+	u, ws := newPlanUI(t, "sess-1")
+
+	for _, want := range []permission.PermissionMode{
+		permission.PermissionModeAuto,
+		permission.PermissionModeYolo,
+		permission.PermissionModeSysadmin,
+		permission.PermissionModeNormal,
+	} {
+		require.Equal(t, want, u.cyclePermissionMode())
+		require.Equal(t, want, ws.permMode, "the cycle writes through to the workspace")
+	}
+
+	// The purpose axis is untouched by the whole walk.
+	require.Equal(t, uiInputModePlan, u.mode)
+	require.NotEqual(t, config.AgentCoder, ws.setMainCalledWith)
+}
+
+// Cycling from an unrecognized mode lands on the first rung rather than
+// skipping one, which matters when the mode arrived from another client.
+func TestCyclePermissionModeFromUnknownStart(t *testing.T) {
 	t.Parallel()
 	u, ws := newPlanUI(t, "sess-1")
 	u.setPermissionMode(permission.PermissionModeSysadmin)
 
-	applyModeSwitchMsg(u, u.toggleInputMode())
-	require.Equal(t, uiInputModeCode, u.mode)
-	require.Equal(t, permission.PermissionModeSysadmin, ws.permMode)
-}
-
-func TestSwitchPlanToYolo(t *testing.T) {
-	t.Parallel()
-	for _, carriedYolo := range []bool{false, true} {
-		u, ws := newPlanUI(t, "sess-1")
-		seedYolo(u, ws, carriedYolo)
-
-		applyModeSwitchMsg(u, u.switchPlanToYolo())
-		require.Equal(t, uiInputModeCode, u.mode, "activating YOLO leaves plan mode")
-		require.Equal(t, permission.PermissionModeYolo, ws.permMode, "YOLO ends up enabled regardless of the carried state")
-		require.Equal(t, config.AgentCoder, ws.setMainCalledWith)
-	}
+	require.Equal(t, permission.PermissionModeNormal, u.cyclePermissionMode())
+	require.Equal(t, permission.PermissionModeNormal, ws.permMode)
 }
 
 func TestStatusModeBadge(t *testing.T) {

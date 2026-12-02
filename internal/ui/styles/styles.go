@@ -704,7 +704,9 @@ type Styles struct {
 		ModeBannerYolo          lipgloss.Style
 		ModeBannerYoloBadge     lipgloss.Style
 		ModeBannerSysadmin      lipgloss.Style
+		ModeBannerAuto          lipgloss.Style
 		ModeBannerSysadminBadge lipgloss.Style
+		ModeBannerAutoBadge     lipgloss.Style
 		ModeBannerCode          lipgloss.Style
 		ModeBannerCodeBadge     lipgloss.Style
 

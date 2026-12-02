@@ -43,9 +43,9 @@ tasks:
   build:
     desc: Run build
     vars:
-      LDFLAGS: '{{if .VERSION}}-ldflags="-X github.com/charmbracelet/crush/internal/version.Version={{.VERSION}}"{{end}}'
+      LDFLAGS: '-s -w {{if .VERSION}}-X github.com/charmbracelet/crush/internal/version.Version={{.VERSION}}{{end}}'
     cmds:
-      - "go build -v {{if .RACE}}-race{{end}} {{.LDFLAGS}} ."
+      - "go build -v -trimpath {{if .RACE}}-race{{end}} -ldflags=\"{{.LDFLAGS}}\" ."
     sources:
       - ./**/*.go
       - go.mod
@@ -117,10 +117,10 @@ tasks:
   install:
     desc: Install the application
     vars:
-      LDFLAGS: '{{if .VERSION}}-ldflags="-X github.com/charmbracelet/crush/internal/version.Version={{.VERSION}}"{{end}}'
+      LDFLAGS: '-s -w {{if .VERSION}}-X github.com/charmbracelet/crush/internal/version.Version={{.VERSION}}{{end}}'
     cmds:
       - task: fetch-tags
-      - go install {{.LDFLAGS}} -v .
+      - go install -trimpath -ldflags="{{.LDFLAGS}}" -v .
     sources:
       - ./**/*.go
       - go.mod

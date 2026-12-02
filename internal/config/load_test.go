@@ -900,7 +900,7 @@ func TestConfig_setupAgentsWithNoDisabledTools(t *testing.T) {
 
 	planAgent, ok := cfg.Agents[AgentPlan]
 	require.True(t, ok)
-	assert.Equal(t, []string{"glob", "grep", "question", "read"}, planAgent.AllowedTools)
+	assert.Equal(t, []string{"subagent", "glob", "grep", "question", "read"}, planAgent.AllowedTools)
 }
 
 func TestConfig_setupAgentsWithDisabledTools(t *testing.T) {
@@ -926,7 +926,7 @@ func TestConfig_setupAgentsWithDisabledTools(t *testing.T) {
 
 	planAgent, ok := cfg.Agents[AgentPlan]
 	require.True(t, ok)
-	assert.Equal(t, []string{"question", "read"}, planAgent.AllowedTools)
+	assert.Equal(t, []string{"subagent", "question", "read"}, planAgent.AllowedTools)
 }
 
 func TestConfig_setupAgentsWithSubagentsDisabled(t *testing.T) {
@@ -972,7 +972,7 @@ func TestConfig_setupAgentsWithEveryReadOnlyToolDisabled(t *testing.T) {
 
 	planAgent, ok := cfg.Agents[AgentPlan]
 	require.True(t, ok)
-	assert.Equal(t, []string{"question"}, planAgent.AllowedTools)
+	assert.Equal(t, []string{"subagent", "question"}, planAgent.AllowedTools)
 }
 
 func TestConfig_configureProvidersWithDisabledProvider(t *testing.T) {

@@ -3,7 +3,8 @@
 Scope: `internal/config`, `internal/cmd` (provider/login/model/schema flow),
 `docs/config`, `docs/crushrc`, and `schema.json`.
 
-Baseline: `env -u LD_PRELOAD go build ./...` is clean. `go vet` is not.
+Baseline: `env -u LD_PRELOAD go build ./...` is clean. `go vet` was not
+before B1.
 
 | ID | Severity | Location | Issue | Evidence | Fix | Status |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -12,3 +13,4 @@ Baseline: `env -u LD_PRELOAD go build ./...` is clean. `go vet` is not.
 | B3 | low | `schema.json` | Generated schema drifts from struct tags after B1/B2. | `task schema` output differs from the committed file. | Regenerate. | fixed |
 | B4 | low | `docs/config/README.md` | Permission examples use removed tools (`view`, `ls`, `bash`). | Same tool inventory as the docs audit. | Update to `read`, `glob`, `shell`. | fixed |
 | B5 | low | provider add flow | Documented flags (`--tool-alias`, `--tool-param-alias`) are covered by tests; no change needed. | `internal/shellconfig/provider_test.go` and alias tests exercise the flags. | None. | verified |
+| B6 | high | `internal/config/config.go:resolvePlanTools` | Plan mode dropped the `subagent` tool even though the plan prompt, `readOnlyParent(AgentPlan)`, and `TestResolveSubAgentAccess` all state plan mode may delegate read-only work. | `resolvePlanTools` listed only glob/grep/question/read; `internal/agent/delegation_mode_test.go` expects plan to delegate reads. Its comment also claimed LSP and both delegation styles were present. | Add `subagent`, fix the comment, and update plan tool expectations in `internal/config/load_test.go` and `internal/agent/plan_prompt_test.go`. | fixed |

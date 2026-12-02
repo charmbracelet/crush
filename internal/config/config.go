@@ -1242,11 +1242,11 @@ func resolveReadOnlyTools(tools []string) []string {
 }
 
 func resolvePlanTools(tools []string) []string {
-	// The read-only LSP lookups mirror the task agent's tool set: planning
-	// needs symbol navigation just as much as research does. Both
-	// delegation styles are listed; the coordinator keeps whichever one
-	// suits the run mode.
+	// Planning explores the same read-only surface as the task agent and
+	// may delegate read-only work to subagents; the coordinator keeps only
+	// the delegation style that suits the run mode.
 	planTools := []string{
+		"subagent",
 		"glob",
 		"grep",
 		"question",

@@ -54,11 +54,11 @@ func TestPlanPromptListsConfiguredTools(t *testing.T) {
 
 	// Interactive: the plan agent may ask the user a question.
 	require.Contains(t, buildPrompt(t, true),
-		"Your available tools are: glob, grep, question, read.")
+		"Your available tools are: subagent, glob, grep, question, read.")
 
 	// Headless: nobody can answer, so the question tool is withheld.
 	require.Contains(t, buildPrompt(t, false),
-		"Your available tools are: glob, grep, read.")
+		"Your available tools are: subagent, glob, grep, read.")
 
 	// A tool the user disabled disappears from the advertised list.
 	// (The word "question" still appears elsewhere in the prompt's rules,
@@ -67,6 +67,6 @@ func TestPlanPromptListsConfiguredTools(t *testing.T) {
 	cfg.SetupAgents()
 	systemPrompt := buildPrompt(t, true)
 	require.Contains(t, systemPrompt,
-		"Your available tools are: glob, grep, read.")
-	require.NotContains(t, systemPrompt, "Your available tools are: glob, grep, question")
+		"Your available tools are: subagent, glob, grep, read.")
+	require.NotContains(t, systemPrompt, "Your available tools are: subagent, glob, grep, question")
 }

@@ -38,7 +38,7 @@ no configuration is required:
 | `grep` with `literal` | built in (was `literal_text`) |
 | `webfetch` | *(none — no fetch tool)* |
 | `websearch` | *(none — no search tool)* |
-| `subagent` | delegation tools (Phase 3) |
+| `subagent` | built in (was `agent_dispatch`) |
 | `question` with `options` | built in (was `choices`) |
 
 Old configs that alias these names (`--tool-alias read view`) now resolve to a

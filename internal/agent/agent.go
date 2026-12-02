@@ -314,14 +314,14 @@ type SessionAgentOptions struct {
 	DisableAutoSummarize bool
 	Sessions             session.Service
 	Messages             message.Service
-	Permissions permission.Service
+	Permissions          permission.Service
 	// Cfg resolves the lazy-MCP policy and backs channel reply routing.
 	// It is required for MCP tool exposure and nil only for agents that
 	// can never have MCP tools.
 	Cfg *config.ConfigStore
 	// Prompts is every prompt's text, read once at startup. Nil uses the
 	// built-ins.
-	Prompts map[string]string
+	Prompts     map[string]string
 	Tools       []fantasy.AgentTool
 	Notify      pubsub.Publisher[notify.Notification]
 	RunComplete pubsub.Publisher[notify.RunComplete]

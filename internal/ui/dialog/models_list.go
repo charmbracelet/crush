@@ -50,20 +50,11 @@ func (f *ModelsList) VisibleCount() int {
 	return f.Len()
 }
 
-// SetGroups sets the model groups and updates the list items.
+// SetGroups sets the model groups and updates the list items, keeping the
+// current filter.
 func (f *ModelsList) SetGroups(groups ...ModelGroup) {
 	f.setGroups(groups)
-	items := []list.Item{}
-	for gi := range f.groups {
-		g := &f.groups[gi]
-		items = append(items, g)
-		for _, item := range g.Items {
-			items = append(items, item)
-		}
-		// Add a space separator after each provider section
-		items = append(items, f.spacers[gi])
-	}
-	f.SetItems(items...)
+	f.SetItems(f.VisibleItems()...)
 }
 
 // setGroups stores the groups along with one spacer per group. Headers are

@@ -32,7 +32,7 @@ returns. A `session` event, for example, carries the same object as
 | `run_complete`                 | The agent finished a turn. See [Sending a prompt](/server/api/prompts).             |
 | `agent_event`                  | Notices from the agent, like errors, finished turns, and login requests.                              |
 | `permission_request`           | A tool call needs permission. See [Permissions](/server/api/prompts#permissions).                    |
-| `permission_notification`      | A permission request was granted, denied, or cancelled.                                               |
+| `permission_notification`      | A permission request was granted, denied, or cancelled. `reason` explains a denial, and `classifying` brackets the auto-mode classifier instead of a decision: `true` while it decides, `false` when it stops, with nothing else about the request changed. |
 | `permission_mode_changed`      | Someone switched the workspace's permission mode.                                                     |
 | `question_batch_request`       | The agent has questions for the user. See [Questions](/server/api/prompts#questions).                |
 | `question_batch_notification`  | A batch of questions was answered or cancelled.                                                       |

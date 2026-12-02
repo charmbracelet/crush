@@ -93,29 +93,19 @@ type GrepResponseMetadata struct {
 	Truncated       bool `json:"truncated"`
 }
 
-const LSToolName = "ls"
-
-// TreeNode represents a node in a directory tree.
-type TreeNode struct {
-	Name     string      `json:"name"`
-	Path     string      `json:"path"`
-	Type     string      `json:"type"`
-	Children []*TreeNode `json:"children,omitempty"`
-}
-
 const ReadToolName = "read"
 
-// ReadParams represents the parameters for the view tool.
+// ReadParams represents the parameters for the read tool.
 type ReadParams struct {
 	FilePath string `json:"path"`
 	Offset   int    `json:"offset"`
 	Limit    int    `json:"limit"`
 }
 
-// ReadPermissionsParams represents the permission parameters for the view tool.
+// ReadPermissionsParams represents the permission parameters for the read tool.
 type ReadPermissionsParams = tools.ReadPermissionsParams
 
-// ReadResponseMetadata represents the metadata for a view tool response.
+// ReadResponseMetadata represents the metadata for a read tool response.
 type ReadResponseMetadata struct {
 	FilePath string `json:"path"`
 	Content  string `json:"content"`

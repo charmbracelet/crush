@@ -772,6 +772,20 @@ func toolIcon(sty *styles.Styles, status ToolStatus) string {
 	return toolIconStyle(sty, status).String()
 }
 
+// inlineStreamingLabel returns the label shown while the model is still
+// writing a tool call's arguments, or "" for tools that show their own name.
+func inlineStreamingLabel(name string) string {
+	switch name {
+	case tools.SkillToolName:
+		return "Loading skill…"
+	case explorationFetchToolName, explorationWebFetchToolName:
+		return "Fetching from the web…"
+	case explorationWebSearchToolName:
+		return "Searching web…"
+	}
+	return ""
+}
+
 // pendingInlineTool renders the quiet running row used by tools that adopt
 // OpenCode's inline label (e.g. "Reading file…"): the spinner, when there is
 // one, followed by the pending text.

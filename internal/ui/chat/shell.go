@@ -49,7 +49,7 @@ type ShellToolRenderContext struct {
 func (b *ShellToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	cappedWidth := cappedMessageWidth(width)
 	if opts.IsStreamingInput() {
-		return pendingTool(sty, "Shell", opts.Anim, opts.Compact)
+		return pendingInlineTool(sty, "Writing command…", opts.Anim)
 	}
 
 	var params tools.ShellParams

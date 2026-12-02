@@ -34,6 +34,9 @@ func (g *GenericToolRenderContext) RenderTool(sty *styles.Styles, width int, opt
 	name := humanizedToolName(opts.ToolCall.Name)
 
 	if opts.IsStreamingInput() {
+		if label := inlineStreamingLabel(opts.ToolCall.Name); label != "" {
+			return pendingInlineTool(sty, label, opts.Anim)
+		}
 		return pendingTool(sty, name, opts.Anim, opts.Compact)
 	}
 

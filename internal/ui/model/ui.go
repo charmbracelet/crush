@@ -350,8 +350,6 @@ type UI struct {
 	// client ran in the session, is shown.
 	liveBangRuns map[bangRun]int
 
-	header *header
-
 	// sendProgressBar instructs the TUI to send progress bar updates to the
 	// terminal.
 	sendProgressBar    bool
@@ -648,15 +646,12 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 		},
 	)
 
-	header := newHeader(com)
-
 	ui := &UI{
 		com:                 com,
 		dialog:              dialog.NewOverlay(),
 		keyMap:              keyMap,
 		textarea:            ta,
 		chat:                ch,
-		header:              header,
 		completions:         comp,
 		attachments:         attachments,
 		frames:              newFrameCache(frameCacheTTL, frameCacheMaxEntries),
@@ -4044,22 +4039,6 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	return tea.Sequence(cmds...)
 }
 
-// drawHeader draws the header section of the UI.
-func (m *UI) drawHeader(scr uv.Screen, area uv.Rectangle) {
-	m.header.drawHeader(
-		scr,
-		area,
-		m.session,
-		m.isCompact,
-		m.detailsOpen,
-		area.Dx(),
-		m.lspErrorCount(),
-		m.hyperCredits,
-		m.gitBranchLabel(),
-		m.subAgentsRunning,
-	)
-}
-
 // Draw implements [uv.Drawable] and draws the UI model.
 func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	layout := m.generateLayout(area.Dx(), area.Dy())
@@ -4103,15 +4082,11 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 
 	case uiInitialize:
-		m.drawHeader(scr, layout.header)
-
 		main := uv.NewStyledString(m.initializeView())
 		main.Draw(scr, layout.main)
 
 	case uiChat:
-		if m.isCompact {
-			m.drawHeader(scr, layout.header)
-		} else {
+		if !m.isCompact {
 			m.drawSidebar(scr, layout.sidebar)
 		}
 
@@ -4887,8 +4862,6 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 	}
 	// The sidebar width
 	sidebarWidth := 32
-	// The header height
-	const landingHeaderHeight = 4
 
 	var helpKeyMap help.KeyMap = m
 	if m.status != nil && m.status.ShowingAll() {
@@ -4925,19 +4898,10 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 	case uiInitialize:
 		// Layout
 		//
-		// header
-		// ------
 		// main
 		// ------
 		// help
-
-		var headerRect, mainRect image.Rectangle
-		layout.Vertical(
-			layout.Len(landingHeaderHeight),
-			layout.Fill(1),
-		).Split(appRect).Assign(&headerRect, &mainRect)
-		uiLayout.header = headerRect
-		uiLayout.main = mainRect
+		uiLayout.main = appRect
 
 	case uiOnboarding, uiLanding:
 		// Both home states share one component. The static column sits
@@ -4956,36 +4920,25 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 		if m.isCompact {
 			// Layout
 			//
-			// compact-header
-			// ------
 			// main
 			// ------
 			// editor
 			// ------
 			// help
-			const compactHeaderHeight = 1
-			var headerRect, mainRect image.Rectangle
-			layout.Vertical(
-				layout.Len(compactHeaderHeight),
-				layout.Fill(1),
-			).Split(appRect).Assign(&headerRect, &mainRect)
-			detailsHeight := min(sessionDetailsMaxHeight, area.Dy()-1) // One row for the header
+			mainRect := appRect
+			detailsHeight := min(sessionDetailsMaxHeight, area.Dy())
 			var sessionDetailsArea image.Rectangle
 			layout.Vertical(
 				layout.Len(detailsHeight),
 				layout.Fill(1),
 			).Split(appRect).Assign(&sessionDetailsArea, new(image.Rectangle))
 			uiLayout.sessionDetails = sessionDetailsArea
-			uiLayout.sessionDetails.Min.Y += compactHeaderHeight // adjust for header
-			// Add one line gap between header and main content
-			mainRect.Min.Y += 1
 			var editorRect image.Rectangle
 			layout.Vertical(
 				layout.Len(mainRect.Dy()-editorHeight),
 				layout.Fill(1),
 			).Split(mainRect).Assign(&mainRect, &editorRect)
 			mainRect.Max.X -= 1 // Add padding right
-			uiLayout.header = headerRect
 			pillsHeight := m.pillsAreaHeight()
 			if pillsHeight > 0 {
 				pillsHeight = min(pillsHeight, mainRect.Dy())
@@ -5058,12 +5011,6 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 type uiLayout struct {
 	// area is the overall available area.
 	area uv.Rectangle
-
-	// header is the header shown in special cases
-	// e.x when the sidebar is collapsed
-	// or when in the landing page
-	// or in init/config
-	header uv.Rectangle
 
 	// main is the area for the main pane. (e.x chat, configure, landing)
 	main uv.Rectangle
@@ -5817,7 +5764,6 @@ func (m *UI) previewTheme(s styles.Styles) {
 func (m *UI) refreshStyles() {
 	t := m.com.Styles
 	m.invalidateSkillItems()
-	m.header.refresh()
 	if m.layout.sidebar.Dx() > 0 {
 		m.cacheSidebarLogo(m.layout.sidebar.Dx())
 	}

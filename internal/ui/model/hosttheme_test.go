@@ -38,7 +38,6 @@ func newHostThemeTestUI(t testing.TB, cfg *config.Config) *UI {
 		com:      com,
 		keyMap:   keyMap,
 		dialog:   dialog.NewOverlay(),
-		header:   newHeader(com),
 		chat:     NewChat(com, config.ScrollbarDefault),
 		textarea: textarea.New(),
 		completions: completions.New(

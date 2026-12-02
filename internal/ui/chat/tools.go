@@ -366,7 +366,7 @@ func (t *baseToolMessageItem) renderTool(width int) string {
 		width = cappedMessageWidth(width)
 		header := toolHeader(t.sty, t.computeStatus(), prettifyToolName(t.toolCall.Name), width, nil)
 		if t.isCompact {
-			return header
+			return compactToolContent(t.sty, header, &ToolRenderOpts{Result: t.result}, width)
 		}
 		return joinToolParts(header, toolErrorContent(t.sty, t.result, width))
 	}
@@ -729,6 +729,16 @@ func toolErrorContent(sty *styles.Styles, result *message.ToolResult, width int)
 	tagWidth := lipgloss.Width(errTag)
 	errContent = ansi.Truncate(errContent, width-tagWidth-3, "…")
 	return fmt.Sprintf("%s %s", errTag, sty.Tool.ErrorMessage.Render(errContent))
+}
+
+// compactToolContent renders a compact child tool on one line. A successful
+// call shows only its header; a failed call may add its error, but never its
+// result body (file contents, search hits, and so on).
+func compactToolContent(sty *styles.Styles, header string, opts *ToolRenderOpts, width int) string {
+	if opts != nil && opts.Result != nil && opts.Result.IsError {
+		return joinToolParts(header, toolErrorContent(sty, opts.Result, width))
+	}
+	return header
 }
 
 // toolGlyph returns the per-tool inline glyph, mirroring OpenCode's tool

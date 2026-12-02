@@ -71,23 +71,72 @@ func TestExplorationGroupItemCountsArePluralized(t *testing.T) {
 	require.NotContains(t, out, "1 search")
 }
 
-func TestExplorationGroupItemExpandedShowsChildContent(t *testing.T) {
+func TestExplorationGroupItemExpandedShowsCompactChildren(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
 
+	read := explorationRead(&sty, "m1", "r1", &message.ToolResult{
+		ToolCallID: "r1",
+		Name:       tools.ReadToolName,
+		Content:    "unique-read-body.go",
+	})
 	glob := explorationGlob(&sty, "m1", "g1", &message.ToolResult{
 		ToolCallID: "g1",
 		Name:       tools.GlobToolName,
-		Content:    "unique-child-content.go",
+		Content:    "unique-glob-body.go",
 	})
-	group := NewExplorationGroupItem(&sty, glob)
+	group := NewExplorationGroupItem(&sty, read)
+	group.AddNestedTool(glob)
 
 	collapsed := ansi.Strip(group.RawRender(120))
-	require.NotContains(t, collapsed, "unique-child-content.go")
+	require.NotContains(t, collapsed, "unique-read-body.go")
+	require.NotContains(t, collapsed, "unique-glob-body.go")
 
 	group.ToggleExpanded()
 	expanded := ansi.Strip(group.RawRender(120))
-	require.Contains(t, expanded, "unique-child-content.go")
+	require.Contains(t, expanded, "Read")
+	require.Contains(t, expanded, "Glob")
+	require.Contains(t, expanded, `"*.go"`)
+	require.NotContains(t, expanded, "unique-read-body.go")
+	require.NotContains(t, expanded, "unique-glob-body.go")
+}
+
+func TestExplorationGroupItemExpandedFailedChildShowsOnlyError(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+
+	read := explorationRead(&sty, "m1", "r1", &message.ToolResult{
+		ToolCallID: "r1",
+		Name:       tools.ReadToolName,
+		Content:    "permission denied: unique-error",
+		IsError:    true,
+	})
+	group := NewExplorationGroupItem(&sty, read)
+	group.ToggleExpanded()
+
+	expanded := ansi.Strip(group.RawRender(120))
+	require.Contains(t, expanded, "unique-error")
+	require.Contains(t, expanded, "Read")
+}
+
+func TestExplorationGroupItemExpandedCountsReadsAndSearches(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+
+	ok := func(id, name string) *message.ToolResult {
+		return &message.ToolResult{ToolCallID: id, Name: name, Content: "done"}
+	}
+	group := NewExplorationGroupItem(&sty, explorationRead(&sty, "m1", "r1", ok("r1", tools.ReadToolName)))
+	group.AddNestedTool(explorationRead(&sty, "m1", "r2", ok("r2", tools.ReadToolName)))
+	group.AddNestedTool(NewToolMessageItem(&sty, "m1", message.ToolCall{
+		ID:       "s1",
+		Name:     tools.GrepToolName,
+		Input:    `{"pattern":"foo"}`,
+		Finished: true,
+	}, ok("s1", tools.GrepToolName), false, ""))
+
+	out := ansi.Strip(group.RawRender(120))
+	require.Contains(t, out, "Explored: 2 reads, 1 search")
 }
 
 func TestGroupMessageItemsLeavesLoneExplorationCallAlone(t *testing.T) {

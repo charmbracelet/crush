@@ -59,7 +59,9 @@ func TestGroupedToolResultReachesChild(t *testing.T) {
 	child := u.chat.ToolItem("b")
 	require.NotNil(t, child)
 	require.False(t, child.(chat.Animatable).Spinning(), "the result stops the child spinner")
-	require.Contains(t, ansi.Strip(child.Render(120)), "unique-result-content")
+	rendered := ansi.Strip(child.Render(120))
+	require.Contains(t, rendered, "Read")
+	require.NotContains(t, rendered, "unique-result-content", "compact children never show their result body")
 }
 
 func TestRemoveStaleToolCallsRemovesGroupedChild(t *testing.T) {

@@ -53,7 +53,7 @@ func (g *GenericToolRenderContext) RenderTool(sty *styles.Styles, width int, opt
 
 	header := toolHeader(sty, opts.Status, name, cappedWidth, opts, toolParams...)
 	if opts.Compact {
-		return header
+		return compactToolContent(sty, header, opts, cappedWidth)
 	}
 
 	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {

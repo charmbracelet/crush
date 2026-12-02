@@ -58,6 +58,7 @@ var (
 // NewExplorationGroupItem creates a group around the first exploration tool.
 func NewExplorationGroupItem(sty *styles.Styles, first ToolMessageItem) *ExplorationGroupItem {
 	v := list.NewVersioned()
+	setToolCompact(first, true)
 	return &ExplorationGroupItem{
 		Versioned:                v,
 		highlightableMessageItem: defaultHighlighter(sty, v),
@@ -66,6 +67,13 @@ func NewExplorationGroupItem(sty *styles.Styles, first ToolMessageItem) *Explora
 		id:                       "explore-group-" + first.ID(),
 		children:                 []ToolMessageItem{first},
 		sty:                      sty,
+	}
+}
+
+// setToolCompact toggles a child's compact one-line rendering.
+func setToolCompact(tool ToolMessageItem, compact bool) {
+	if c, ok := tool.(Compactable); ok {
+		c.SetCompact(compact)
 	}
 }
 
@@ -99,6 +107,12 @@ func (g *ExplorationGroupItem) NestedTools() []ToolMessageItem {
 
 // SetNestedTools implements NestedToolContainer.
 func (g *ExplorationGroupItem) SetNestedTools(items []ToolMessageItem) {
+	for _, child := range g.children {
+		setToolCompact(child, false)
+	}
+	for _, child := range items {
+		setToolCompact(child, true)
+	}
 	g.children = items
 	g.clearCache()
 	g.Bump()
@@ -106,18 +120,21 @@ func (g *ExplorationGroupItem) SetNestedTools(items []ToolMessageItem) {
 
 // AddNestedTool implements NestedToolContainer.
 func (g *ExplorationGroupItem) AddNestedTool(tool ToolMessageItem) {
+	setToolCompact(tool, true)
 	g.children = append(g.children, tool)
 	g.clearCache()
 	g.Bump()
 }
 
 // RemoveTool removes the child with the given tool-call ID. It reports whether
-// a child was removed.
+// a child was removed. The removed tool returns to its full rendering so it
+// can stand on its own if it is reinserted elsewhere.
 func (g *ExplorationGroupItem) RemoveTool(id string) bool {
 	for i, child := range g.children {
 		if child.ToolCall().ID != id {
 			continue
 		}
+		setToolCompact(child, false)
 		g.children = append(g.children[:i], g.children[i+1:]...)
 		g.clearCache()
 		g.Bump()

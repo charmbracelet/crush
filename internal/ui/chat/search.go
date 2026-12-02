@@ -93,7 +93,7 @@ func (g *GlobToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 
 	header := toolHeader(sty, opts.Status, "Glob", cappedWidth, opts, toolParams...)
 	if opts.Compact {
-		return header
+		return compactToolContent(sty, header, opts, cappedWidth)
 	}
 
 	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
@@ -162,7 +162,7 @@ func (g *GrepToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 
 	header := toolHeader(sty, opts.Status, "Grep", cappedWidth, opts, toolParams...)
 	if opts.Compact {
-		return header
+		return compactToolContent(sty, header, opts, cappedWidth)
 	}
 
 	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {

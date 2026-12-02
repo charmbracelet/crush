@@ -58,7 +58,7 @@ func (v *ReadToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 
 	header := toolHeader(sty, opts.Status, "Read", cappedWidth, opts, toolParams...)
 	if opts.Compact {
-		return header
+		return compactToolContent(sty, header, opts, cappedWidth)
 	}
 
 	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
@@ -136,7 +136,7 @@ func (w *WriteToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 	file := fsext.PrettyPath(params.FilePath)
 	header := toolHeader(sty, opts.Status, "Write", cappedWidth, opts, file)
 	if opts.Compact {
-		return header
+		return compactToolContent(sty, header, opts, cappedWidth)
 	}
 
 	if !opts.HasResult() {
@@ -205,7 +205,7 @@ func (e *EditToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 	file := fsext.PrettyPath(params.FilePath)
 	header := toolHeader(sty, opts.Status, "Edit", width, opts, file)
 	if opts.Compact {
-		return header
+		return compactToolContent(sty, header, opts, width)
 	}
 
 	if !opts.HasResult() {

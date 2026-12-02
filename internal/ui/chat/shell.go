@@ -21,7 +21,7 @@ import (
 // Shell Tool
 // -----------------------------------------------------------------------------
 
-// ShellToolMessageItem is a message item that represents a bash tool call.
+// ShellToolMessageItem is a message item that represents a shell tool call.
 type ShellToolMessageItem struct {
 	*baseToolMessageItem
 }
@@ -40,7 +40,7 @@ func NewShellToolMessageItem(
 	return &ShellToolMessageItem{baseToolMessageItem: base}
 }
 
-// ShellToolRenderContext renders bash tool messages.
+// ShellToolRenderContext renders shell tool messages.
 type ShellToolRenderContext struct {
 	workingDir string
 }

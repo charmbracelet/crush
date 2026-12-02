@@ -25,7 +25,7 @@ const loadTimeout = 30 * time.Second
 // marshaled to JSON, which the config loader merges with any other config
 // files.
 //
-// The script runs with the same shell interpreter used by the bash tool and
+// The script runs with the same shell interpreter used by the shell tool and
 // hooks, so source, $VAR, $(cmd), and other shell constructs all work.
 //
 // Execution is bounded by loadTimeout on top of any deadline already present

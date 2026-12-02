@@ -26,9 +26,8 @@ type dispatchRecord struct {
 	Task      string
 	MessageID string
 	CallID    string
-	// Tool is the tool call that started this run: agent_dispatch, or the
-	// agent or agentic_fetch tool when a blocking call was moved to the
-	// background. It picks which agent a follow-up reopens into.
+	// Tool is the tool call that started this run. It picks which agent a
+	// follow-up reopens into.
 	Tool string
 	// The model override as asked for; the result fills in the provider.
 	Model     string

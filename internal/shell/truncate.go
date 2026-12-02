@@ -135,7 +135,7 @@ func headAndTail(output string) (head, tail string) {
 // a file the agent can read back, and returns that file's path.
 //
 // Files land in a subdirectory of dir, which callers set to the project data
-// directory so the agent's view tool can read them without a
+// directory so the agent's read tool can read them without a
 // outside-the-working-directory permission prompt. An empty dir falls back to
 // the system temp directory.
 //

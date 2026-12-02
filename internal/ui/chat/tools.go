@@ -1469,7 +1469,7 @@ func (t *baseToolMessageItem) formatResultForCopy() string {
 	}
 }
 
-// formatShellResultForCopy formats bash tool results for clipboard.
+// formatShellResultForCopy formats shell tool results for clipboard.
 func (t *baseToolMessageItem) formatShellResultForCopy() string {
 	if t.result == nil {
 		return ""
@@ -1591,8 +1591,6 @@ func (t *baseToolMessageItem) formatEditResultForCopy() string {
 	return result.String()
 }
 
-// formatMultiEditResultForCopy formats multi-edit tool results for clipboard.
-
 // formatWriteResultForCopy formats write tool results for clipboard.
 func (t *baseToolMessageItem) formatWriteResultForCopy() string {
 	if t.result == nil {
@@ -1650,27 +1648,6 @@ func (t *baseToolMessageItem) formatWriteResultForCopy() string {
 	}
 	result.WriteString(params.Content)
 	result.WriteString("\n```")
-
-	return result.String()
-}
-
-// formatFetchResultForCopy formats fetch tool results for clipboard.
-
-// formatAgenticFetchResultForCopy formats agentic fetch tool results for clipboard.
-
-// formatWebFetchResultForCopy formats web fetch tool results for clipboard.
-
-// formatAgentResultForCopy formats agent tool results for clipboard.
-func (t *baseToolMessageItem) formatAgentResultForCopy() string {
-	if t.result == nil {
-		return ""
-	}
-
-	var result strings.Builder
-
-	if t.result.Content != "" {
-		fmt.Fprintf(&result, "```markdown\n%s\n```", t.result.Content)
-	}
 
 	return result.String()
 }

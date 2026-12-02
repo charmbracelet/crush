@@ -260,7 +260,7 @@ func blockFuncs(blocked []string) []shell.BlockFunc {
 	}
 }
 
-// NewShellTool returns the bash tool. Every shell it starts is tagged with
+// NewShellTool returns the shell tool. Every shell it starts is tagged with
 // shellOwner, so the owner can stop them with
 // [shell.BackgroundShellManager.KillOwned].
 func NewShellTool(permissions permission.Service, workingDir, spillDir string, attribution *config.Attribution, modelID string, maxBackgroundJobs int, coreutils shell.CoreutilsMode, perms *config.Permissions, shellOwner any, progress pubsub.Publisher[ToolProgress]) fantasy.AgentTool {

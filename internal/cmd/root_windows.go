@@ -14,7 +14,7 @@ import (
 
 // detachProcess starts the server in a new process group with a console of
 // its own that has no window. The console programs the server runs (git,
-// LSP and MCP servers, bash tool commands) inherit that hidden console.
+// LSP and MCP servers, shell tool commands) inherit that hidden console.
 // DETACHED_PROCESS would leave the server without a console, and Windows
 // gives every console program started by such a process a new, visible
 // console window. It also makes Windows ignore CREATE_NO_WINDOW.

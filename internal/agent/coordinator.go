@@ -185,7 +185,7 @@ type coordinator struct {
 	// names hands each new subagent its first name.
 	names subagentNamer
 	// backgroundAfter is how long a blocking subagent runs before it is
-	// moved to the background. It mirrors the bash tool's threshold and is
+	// moved to the background. It mirrors the shell tool's threshold and is
 	// a field only so tests can shorten it.
 	backgroundAfter time.Duration
 	// reconciled records parent sessions already checked for subagents a
@@ -241,7 +241,7 @@ type CoordinatorOptions struct {
 	Skills       *skills.Manager
 	HookRunner   *hooks.Runner
 	Interactive  bool
-	// ShellOwner tags the background shells the bash tool starts, so the
+	// ShellOwner tags the background shells the shell tool starts, so the
 	// owner can stop its own shells without touching anyone else's.
 	ShellOwner any
 }

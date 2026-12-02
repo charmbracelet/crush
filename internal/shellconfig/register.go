@@ -4,7 +4,7 @@
 // option) that populate config by mutating a ConfigBuilder
 // stored on the shell context. The builtins are registered at init time via
 // shell.RegisterBuiltin and are gated by the ConfigBuilder on the context —
-// they are no-ops during normal bash tool execution.
+// they are no-ops during normal shell tool execution.
 //
 // This package sits between shell and config: it imports shell (for
 // RegisterBuiltin and Run), and config imports shellconfig to run crushrc

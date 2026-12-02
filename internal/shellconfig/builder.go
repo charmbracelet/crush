@@ -10,7 +10,7 @@ import (
 // crushrc load. Builtins mutate the nested map directly, in execution order,
 // so imperative operations (append, set, remove, reset) resolve exactly as the
 // script intends. The builder is stored on the shell context so builtins can
-// reach it; it is absent during normal bash tool execution, which makes the
+// reach it; it is absent during normal shell tool execution, which makes the
 // config builtins no-ops there.
 //
 // At the end of a script the builder marshals to a single JSON object, which
@@ -73,7 +73,7 @@ func childMap(parent map[string]any, key string) map[string]any {
 type configBuilderCtxKey struct{}
 
 // configBuilderFromCtx returns the ConfigBuilder on the context, or nil if
-// none is present (normal bash tool execution).
+// none is present (normal shell tool execution).
 func configBuilderFromCtx(ctx context.Context) *ConfigBuilder {
 	v, _ := ctx.Value(configBuilderCtxKey{}).(*ConfigBuilder)
 	return v

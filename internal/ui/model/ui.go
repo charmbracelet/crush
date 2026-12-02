@@ -2567,6 +2567,9 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		if cmd := m.selectMode(msg.Mode); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case dialog.ActionSetDefaultMode:
+		// The menu stays open so the default tag can be seen moving.
+		cmds = append(cmds, m.setDefaultMode(msg.Mode))
 	case dialog.ActionSelectNotificationStyle:
 		cfg := m.com.Config()
 		if cfg != nil && cfg.Options != nil {

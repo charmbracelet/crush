@@ -599,6 +599,7 @@ type Styles struct {
 			DescFocused lipgloss.Style // What the mode under the cursor does
 			Key         lipgloss.Style // Number that picks the mode
 			KeyFocused  lipgloss.Style // Number of the mode under the cursor
+			DefaultTag  lipgloss.Style // Tag on the mode Crush starts in
 			FocusedBg   color.Color    // Background of the mode under the cursor
 
 			// Accents tint the frame, the focus bar and the check mark with

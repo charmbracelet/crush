@@ -5,6 +5,7 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/util"
@@ -41,7 +42,45 @@ func (m *UI) openModeMenu(pressed bool) {
 		m.dialog.BringToFront(dialog.ModeMenuID)
 		return
 	}
-	m.dialog.OpenDialog(dialog.NewModeMenu(m.com, m.currentMode(), m.modeMenuAnchor(), pressed))
+	m.dialog.OpenDialog(dialog.NewModeMenu(m.com, m.currentMode(), m.defaultMode(), m.modeMenuAnchor(), pressed))
+}
+
+// defaultModes pairs each mode with the default_mode option that starts
+// Crush in it.
+var defaultModes = map[dialog.Mode]config.DefaultMode{
+	dialog.ModeCode:     config.DefaultModeNormal,
+	dialog.ModePlan:     config.DefaultModePlan,
+	dialog.ModeYolo:     config.DefaultModeYolo,
+	dialog.ModeSysadmin: config.DefaultModeSysadmin,
+}
+
+// defaultMode is the mode Crush starts in, which the mode menu tags.
+func (m *UI) defaultMode() dialog.Mode {
+	if cfg := m.com.Config(); cfg != nil && cfg.Options != nil {
+		for mode, opt := range defaultModes {
+			if opt == cfg.Options.DefaultMode {
+				return mode
+			}
+		}
+	}
+	return dialog.ModeCode
+}
+
+// setDefaultMode makes mode the one Crush starts in, saved to the global
+// config. A project config that sets its own default still wins there, so
+// the menu tags whichever mode the config ends up with.
+func (m *UI) setDefaultMode(mode dialog.Mode) tea.Cmd {
+	if err := m.com.Workspace.SetConfigField(config.ScopeGlobal, "options.default_mode", string(defaultModes[mode])); err != nil {
+		return util.ReportError(err)
+	}
+	effective := m.defaultMode()
+	if menu, ok := m.dialog.Dialog(dialog.ModeMenuID).(*dialog.ModeMenu); ok {
+		menu.SetDefaultMode(effective)
+	}
+	if effective != mode {
+		return util.ReportWarn("Saved, but this project's config starts Crush in " + effective.String() + " mode")
+	}
+	return util.ReportInfo("Crush now starts in " + mode.String() + " mode")
 }
 
 // handleModeMenuKey handles the keys the mode menu leaves to the UI while it

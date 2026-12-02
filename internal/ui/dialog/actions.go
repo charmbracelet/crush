@@ -108,6 +108,11 @@ type (
 	ActionSelectMode struct {
 		Mode Mode
 	}
+	// ActionSetDefaultMode makes the mode picked with shift in the mode
+	// menu the one Crush starts in.
+	ActionSetDefaultMode struct {
+		Mode Mode
+	}
 	// ActionPermissionResponse carries the user's decision on a
 	// permission request.
 	ActionPermissionResponse struct {

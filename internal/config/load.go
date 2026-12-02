@@ -951,8 +951,16 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 	// Apply defaults to LSP configurations
 	c.applyLSPDefaults()
 
+	// A clean start reads none of the project's files on its own.
+	clean := IsClean()
+	if clean && c.Options.AutoLSP == nil {
+		c.Options.AutoLSP = new(false)
+	}
+
 	// Add the default context paths if they are not already present
-	c.Options.ContextPaths = append(slices.Clone(defaultContextPaths), c.Options.ContextPaths...)
+	if !clean {
+		c.Options.ContextPaths = append(slices.Clone(defaultContextPaths), c.Options.ContextPaths...)
+	}
 
 	slices.Sort(c.Options.ContextPaths)
 	c.Options.ContextPaths = slices.Compact(c.Options.ContextPaths)
@@ -965,7 +973,9 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 	}
 
 	// Project specific skills dirs.
-	c.Options.SkillsPaths = append(c.Options.SkillsPaths, ProjectSkillsDir(workingDir)...)
+	if !clean {
+		c.Options.SkillsPaths = append(c.Options.SkillsPaths, ProjectSkillsDir(workingDir)...)
+	}
 
 	if str, ok := os.LookupEnv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE"); ok {
 		c.Options.DisableProviderAutoUpdate, _ = strconv.ParseBool(str)
@@ -1240,6 +1250,12 @@ func applySelection(cfg *Config, def, sel SelectedModel) (SelectedModel, bool) {
 // up. Global user-level config locations are always included
 // regardless of the boundary.
 func lookupConfigs(cwd string) []string {
+	// A clean start reads only the global configs, which live in its
+	// scratch directory: what onboarding writes there still applies.
+	if IsClean() {
+		return []string{GlobalConfig(), shellConfigSibling(GlobalConfig()), GlobalConfigData()}
+	}
+
 	// Prepend global user config and machine-owned data JSON. Only the user
 	// config directory contributes a crushrc; the data directory is writable
 	// machine state and must never be executed as Bash. Missing files are
@@ -1581,6 +1597,14 @@ func migrateDisableNotifications() {
 			slog.Warn("Failed to write migrated config", "path", path, "error", err)
 		}
 	}
+}
+
+// IsClean reports whether Crush was started with --clean, which keeps its
+// config and data in a scratch directory and reads no system or project
+// config, plugins, skills, context files, or custom commands.
+func IsClean() bool {
+	clean, _ := strconv.ParseBool(os.Getenv("CRUSH_CLEAN"))
+	return clean
 }
 
 // GlobalConfig returns the global configuration file path for the application.

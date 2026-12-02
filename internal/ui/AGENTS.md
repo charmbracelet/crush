@@ -132,8 +132,12 @@ tool names to specific types:
 
 | File                  | Tools rendered                                 |
 | --------------------- | ---------------------------------------------- |
-| `chat/agent.go`       | Agent, AgenticFetch                            |
-| `chat/mcp.go`         | MCP tools (`mcp_` prefix)                      |
+| `chat/file.go`        | read, write, edit                              |
+| `chat/search.go`      | glob, grep                                     |
+| `chat/shell.go`       | shell                                          |
+| `chat/agent.go`       | subagent                                       |
+| `chat/question.go`    | question                                       |
+| `chat/mcp.go`         | MCP tools (`mcp_` prefix) and Docker MCP       |
 | `chat/generic.go`     | Fallback for unrecognized tools                |
 | `chat/assistant.go`   | Assistant messages (thinking, content, errors) |
 | `chat/user.go`        | User messages (input + attachments)            |
@@ -212,9 +216,10 @@ through all components that need access to app state or styles.
 - Use `tea.Batch()` when returning multiple commands.
 - Pass `*common.Common` to components that need styles or app access.
 - When writing tea.Cmd's prefer creating methods in the model instead of writing inline functions.
-- The `list.List` only renders visible items (lazy). No render cache exists
-  at the list level — items should cache internally if rendering is
-  expensive.
+- The `list.List` only renders visible items (lazy) and caches each item's
+  render keyed by `(pointer, width, version)`. Items must bump their version
+  on every mutation that changes output; they may still cache internally for
+  expensive sub-renders.
 - Rendering is the chat's hot path; a few invariants keep resize/scroll fast
   on large conversations:
   - Syntax highlighting and diff formatting build the chroma style from the

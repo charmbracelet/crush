@@ -1,6 +1,9 @@
 package model
 
 import (
+	"cmp"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -214,4 +217,114 @@ func TestModeMenuOnlyWithAnEditor(t *testing.T) {
 	u.state = uiInitialize
 	u.openModeMenu(false)
 	require.False(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
+}
+
+// defaultModeWorkspace applies writes to default_mode the way a reload of
+// the config does, where a project's own default wins over the global one.
+type defaultModeWorkspace struct {
+	*testWorkspace
+	project config.DefaultMode
+	err     error
+	writes  []string
+}
+
+func (w *defaultModeWorkspace) SetConfigField(scope config.Scope, key string, value any) error {
+	if w.err != nil {
+		return w.err
+	}
+	w.writes = append(w.writes, fmt.Sprintf("%v %s=%v", scope, key, value))
+	w.cfg.Options.DefaultMode = cmp.Or(w.project, config.DefaultMode(value.(string)))
+	return nil
+}
+
+func newDefaultModeTestUI(t *testing.T, def config.DefaultMode) (*UI, *defaultModeWorkspace) {
+	t.Helper()
+	u, ws := newModeMenuTestUI(t)
+	ws.cfg.Options = &config.Options{DefaultMode: def}
+	dws := &defaultModeWorkspace{testWorkspace: ws}
+	u.com.Workspace = dws
+	return u, dws
+}
+
+func TestModeMenuTagsTheConfiguredDefault(t *testing.T) {
+	t.Parallel()
+	u, _ := newDefaultModeTestUI(t, config.DefaultModeSysadmin)
+	u.Update(tea.KeyPressMsg{Code: 'm', Mod: tea.ModAlt})
+	_, y := screenPos(t, u.View(), "DEFAULT")
+	_, sysadminY := screenPos(t, u.View(), "Sysadmin")
+	require.Equal(t, sysadminY, y)
+}
+
+// Shift with a number makes that mode the default: it is saved to the
+// global config, the menu stays open with the tag moved, and the mode in
+// use does not change.
+func TestSetDefaultModeThroughUpdate(t *testing.T) {
+	t.Parallel()
+	u, ws := newDefaultModeTestUI(t, "")
+	u.Update(tea.KeyPressMsg{Code: 'm', Mod: tea.ModAlt})
+
+	_, cmd := u.Update(tea.KeyPressMsg{Code: '3', Text: "#", Mod: tea.ModShift})
+	require.Equal(t, []string{fmt.Sprintf("%v options.default_mode=yolo", config.ScopeGlobal)}, ws.writes)
+	require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID), "the menu stays open")
+	require.Equal(t, dialog.ModeCode, u.currentMode(), "setting the default does not switch modes")
+	_, y := screenPos(t, u.View(), "DEFAULT")
+	_, yoloY := screenPos(t, u.View(), "YOLO")
+	require.Equal(t, yoloY, y, "the tag moves to the new default")
+	require.Contains(t, findInfo(t, cmd).Msg, "starts in YOLO mode")
+}
+
+func TestSetDefaultModeOverriddenByProject(t *testing.T) {
+	t.Parallel()
+	u, ws := newDefaultModeTestUI(t, config.DefaultModePlan)
+	ws.project = config.DefaultModePlan
+
+	info := u.setDefaultMode(dialog.ModeYolo)().(util.InfoMsg)
+	require.Equal(t, util.InfoTypeWarn, info.Type)
+	require.Contains(t, info.Msg, "Plan mode")
+	require.Equal(t, dialog.ModePlan, u.defaultMode())
+}
+
+func TestSetDefaultModeWriteFails(t *testing.T) {
+	t.Parallel()
+	u, ws := newDefaultModeTestUI(t, "")
+	ws.err = errors.New("read-only config")
+
+	info := u.setDefaultMode(dialog.ModeSysadmin)().(util.InfoMsg)
+	require.Equal(t, util.InfoTypeError, info.Type)
+	require.Equal(t, dialog.ModeCode, u.defaultMode())
+}
+
+// findInfo runs cmd and returns the status message it reports.
+func findInfo(t *testing.T, cmd tea.Cmd) util.InfoMsg {
+	t.Helper()
+	require.NotNil(t, cmd)
+	var found []util.InfoMsg
+	var walk func(tea.Msg)
+	walk = func(msg tea.Msg) {
+		switch msg := msg.(type) {
+		case util.InfoMsg:
+			found = append(found, msg)
+		case tea.BatchMsg:
+			for _, c := range msg {
+				if c != nil {
+					walk(c())
+				}
+			}
+		}
+	}
+	walk(cmd())
+	require.Len(t, found, 1)
+	return found[0]
+}
+
+func TestSetDefaultModeByShiftClick(t *testing.T) {
+	t.Parallel()
+	u, ws := newDefaultModeTestUI(t, "")
+	u.Update(tea.KeyPressMsg{Code: 'm', Mod: tea.ModAlt})
+	x, y := screenPos(t, u.View(), "Sysadmin")
+
+	u.Update(tea.MouseClickMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseLeft, Mod: tea.ModShift}))
+	require.Equal(t, config.DefaultModeSysadmin, ws.cfg.Options.DefaultMode)
+	require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
+	require.Equal(t, dialog.ModeCode, u.currentMode())
 }

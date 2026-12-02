@@ -17,7 +17,7 @@ import (
 func newTestModeMenu(t *testing.T, current Mode, w, h int, pressed bool) (*ModeMenu, uv.ScreenBuffer) {
 	t.Helper()
 	sty := styles.CharmtonePantera()
-	d := NewModeMenu(&common.Common{Styles: &sty}, current, image.Pt(1, h-2), pressed)
+	d := NewModeMenu(&common.Common{Styles: &sty}, current, ModeCode, image.Pt(1, h-2), pressed)
 	return d, drawModeMenu(d, w, h)
 }
 
@@ -83,7 +83,7 @@ func TestModeMenuFitsTheScreen(t *testing.T) {
 
 	for _, size := range []struct{ w, h int }{{120, 40}, {60, 20}, {30, 12}, {20, 8}} {
 		sty := styles.CharmtonePantera()
-		d := NewModeMenu(&common.Common{Styles: &sty}, ModeCode, image.Pt(1, size.h-2), false)
+		d := NewModeMenu(&common.Common{Styles: &sty}, ModeCode, ModeCode, image.Pt(1, size.h-2), false)
 		lines := drawFits(t, d, size.w, size.h)
 		text := strings.Join(lines, "\n")
 		for _, o := range modeOptions {
@@ -172,4 +172,69 @@ func TestModeMenuFollowsItsAnchor(t *testing.T) {
 	d.SetAnchor(image.Pt(1, 28))
 	drawModeMenu(d, 100, 40)
 	require.Equal(t, 28, d.frame.Max.Y, "a resize moves the menu with its badge")
+}
+
+// The default mode carries a tag before its check mark and number, and the
+// menu keeps its size when the default moves.
+func TestModeMenuTagsTheDefault(t *testing.T) {
+	t.Parallel()
+
+	d, scr := newTestModeMenu(t, ModeCode, 100, 40, false)
+	frame := d.frame
+	lines := strings.Split(screenText(scr), "\n")
+	require.Equal(t, "Code DEFAULT ✓ 1", rowWords(lines[d.rows[ModeCode].Min.Y]))
+	for _, m := range []Mode{ModePlan, ModeYolo, ModeSysadmin} {
+		require.NotContains(t, lines[d.rows[m].Min.Y], "DEFAULT")
+	}
+
+	d.SetDefaultMode(ModeYolo)
+	lines = strings.Split(screenText(drawModeMenu(d, 100, 40)), "\n")
+	require.Equal(t, "YOLO DEFAULT 3", rowWords(lines[d.rows[ModeYolo].Min.Y]))
+	require.NotContains(t, lines[d.rows[ModeCode].Min.Y], "DEFAULT")
+	require.Equal(t, frame, d.frame, "moving the default does not resize the menu")
+}
+
+// Shift turns every way of picking a mode into making it the default.
+func TestModeMenuShiftSetsTheDefault(t *testing.T) {
+	t.Parallel()
+
+	d, _ := newTestModeMenu(t, ModeCode, 100, 40, false)
+	d.HandleMsg(modeKey("down"))
+	require.Equal(t, ActionSetDefaultMode{Mode: ModePlan},
+		d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModShift}))
+
+	// Terminals that report modifiers send the digit with shift, even
+	// where the layout puts another symbol above it.
+	require.Equal(t, ActionSetDefaultMode{Mode: ModeYolo},
+		d.HandleMsg(tea.KeyPressMsg{Code: '3', Text: "#", Mod: tea.ModShift}))
+	require.Equal(t, ActionSetDefaultMode{Mode: ModePlan},
+		d.HandleMsg(tea.KeyPressMsg{Code: '"', BaseCode: '2', Text: "\"", Mod: tea.ModShift}))
+	// Some send the digit's own text along with shift.
+	require.Equal(t, ActionSetDefaultMode{Mode: ModeYolo},
+		d.HandleMsg(tea.KeyPressMsg{Code: '3', Text: "3", Mod: tea.ModShift}))
+	require.Equal(t, ActionSetDefaultMode{Mode: ModePlan},
+		d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter, Text: "\r", Mod: tea.ModShift}))
+	// The rest send the symbol, read on a US layout.
+	for i, sym := range []string{"!", "@", "#", "$"} {
+		require.Equal(t, ActionSetDefaultMode{Mode: Mode(i)},
+			d.HandleMsg(tea.KeyPressMsg{Code: rune(sym[0]), Text: sym}), sym)
+	}
+	require.Nil(t, d.HandleMsg(tea.KeyPressMsg{Code: '5', Text: "%", Mod: tea.ModShift}))
+	require.Equal(t, ActionSelectMode{Mode: ModeYolo}, d.HandleMsg(modeKey("3")), "a plain number still switches")
+
+	x, y := modePoint(d, ModeSysadmin)
+	require.Equal(t, ActionSetDefaultMode{Mode: ModeSysadmin},
+		d.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseLeft, Mod: tea.ModShift})))
+
+	d, _ = newTestModeMenu(t, ModeCode, 100, 40, true)
+	x, y = modePoint(d, ModeYolo)
+	require.Equal(t, ActionSetDefaultMode{Mode: ModeYolo},
+		d.HandleMsg(tea.MouseReleaseMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseLeft, Mod: tea.ModShift})),
+		"letting go of a drag with shift held sets the default")
+}
+
+// rowWords returns the words inside the menu's frame on a row.
+func rowWords(line string) string {
+	f := strings.Fields(strings.ReplaceAll(line, "▌", ""))
+	return strings.Join(f[1:len(f)-1], " ")
 }

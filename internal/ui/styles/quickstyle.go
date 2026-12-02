@@ -226,6 +226,13 @@ func wcagLuminance(c color.Color) float64 {
 func quickStyle(o quickStyleOpts) Styles {
 	o.deriveDiffColors()
 
+	// destructive_subtle is optional: only Charmtone names a softer hue, and
+	// a theme that leaves it unset should still get a banner body instead of
+	// a nil fill that renders as an empty line.
+	if o.destructiveSubtle == nil {
+		o.destructiveSubtle = o.destructive
+	}
+
 	var (
 		base   = lipgloss.NewStyle().Foreground(o.fgBase)
 		muted  = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
@@ -1133,6 +1140,12 @@ func quickStyle(o quickStyleOpts) Styles {
 		BorderForeground(o.plan).
 		Padding(1, 2)
 
+	// Channel message metadata styles.
+	s.Messages.ChannelInfoIcon = subtle
+	s.Messages.ChannelInfoSender = muted
+	s.Messages.ChannelInfoProvider = subtle
+	s.Messages.ChannelInfoTimestamp = subtle
+
 	// Thinking section styles
 	s.Messages.ThinkingBox = subtle.Background(o.bgLeastVisible)
 	s.Messages.ThinkingTruncationHint = muted
@@ -1169,7 +1182,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Quit.Content = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Dialog.Quit.Hint = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Dialog.Quit.Warning = lipgloss.NewStyle().Foreground(o.destructive)
-	s.Dialog.Quit.Frame = lipgloss.NewStyle().BorderForeground(o.primary).Border(lipgloss.RoundedBorder()).Padding(1, 2)
+	s.Dialog.Quit.Frame = lipgloss.NewStyle().BorderForeground(o.primary).Border(lipgloss.RoundedBorder()).Padding(1, 1)
 	s.Dialog.View = base.Border(lipgloss.RoundedBorder()).BorderForeground(o.primary)
 	s.Dialog.PrimaryText = base.Padding(0, 1).Foreground(o.primary)
 	s.Dialog.SecondaryText = base.Padding(0, 1).Foreground(o.fgMostSubtle)
@@ -1188,6 +1201,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.PromptKey = base.Foreground(o.fgSubtle).Padding(0, 1)
 	s.Dialog.SSHMessage = base.Foreground(o.fgSubtle).Padding(0, 1)
 	s.Dialog.SSHKey = base.Foreground(o.fgSubtle).Padding(0, 1)
+	s.Dialog.SSHKeyValue = base.Foreground(o.fgMoreSubtle)
 
 	s.Dialog.List = base.Margin(0, 0, 1, 0)
 	s.Dialog.ContentPanel = base.Background(o.bgLessVisible).Foreground(o.fgBase).Padding(1, 2)
@@ -1219,7 +1233,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.OAuth.UserCodeBg = o.bgLeastVisible
 
 	s.Dialog.Arguments.Content = base.Padding(1)
-	s.Dialog.Arguments.Description = base.MarginBottom(1).MaxHeight(3)
+	s.Dialog.Arguments.Description = base.MarginBottom(1)
 	s.Dialog.Arguments.InputLabelBlurred = base.Foreground(o.fgMoreSubtle)
 	s.Dialog.Arguments.InputLabelFocused = base.Bold(true)
 	s.Dialog.Arguments.InputRequiredMarkBlurred = base.Foreground(o.fgMoreSubtle).SetString("*")
@@ -1254,6 +1268,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Status.ModeBannerYolo = lipgloss.NewStyle().Foreground(badgeInk(o.yolo, o.bgBase, o.fgBase)).Background(o.yolo).Padding(0, 1)
 	s.Status.ModeBannerSysadminBadge = s.Status.ModeBadgeSysadmin
 	s.Status.ModeBannerSysadmin = lipgloss.NewStyle().Foreground(badgeInk(o.destructiveSubtle, o.bgBase, o.fgBase)).Background(o.destructiveSubtle).Padding(0, 1)
+	s.Status.ModeBannerCodeBadge = lipgloss.NewStyle().Foreground(o.bgBase).Background(o.fgBase).Padding(0, 1).Bold(true).SetString("OKAY!")
+	s.Status.ModeBannerCode = lipgloss.NewStyle().Foreground(badgeInk(o.bgMostVisible, o.fgBase, o.bgBase)).Background(o.bgMostVisible).Padding(0, 1)
 	// The badges and toasts write a background role on a status fill;
 	// badgeInk swaps it for fgBase where that reads better (light themes).
 	s.Status.SuccessIndicator = base.Foreground(badgeInk(o.success, o.bgLessVisible, o.fgBase)).Background(o.success).Padding(0, 1).Bold(true).SetString("OKAY!")

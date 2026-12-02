@@ -3,13 +3,10 @@ package dialog
 import (
 	"context"
 	"fmt"
-	"strings"
 
-	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -31,8 +28,7 @@ const (
 
 // MCPAuth handles the MCP OAuth authentication dialog.
 type MCPAuth struct {
-	com   *common.Common
-	width int
+	authBase
 
 	pending   []mcptools.PendingAuthServer
 	current   int
@@ -42,13 +38,10 @@ type MCPAuth struct {
 
 	cancelAuth context.CancelFunc
 
-	spinner spinner.Model
-	help    help.Model
-	keyMap  struct {
+	keyMap struct {
 		Submit key.Binding
 		Copy   key.Binding
 		Skip   key.Binding
-		Close  key.Binding
 	}
 }
 
@@ -58,20 +51,11 @@ var _ Dialog = (*MCPAuth)(nil)
 func NewMCPAuth(com *common.Common, pending []mcptools.PendingAuthServer, authURLFn func(string) string) (*MCPAuth, tea.Cmd) {
 	t := com.Styles
 	m := &MCPAuth{
-		com:       com,
-		width:     0, // Set dynamically in Draw().
+		authBase:  newAuthBase(com, t.Dialog.OAuth.Spinner),
 		pending:   pending,
 		state:     MCPAuthStatePrompt,
 		authURLFn: authURLFn,
 	}
-
-	m.spinner = spinner.New(
-		spinner.WithSpinner(spinner.Dot),
-		spinner.WithStyle(t.Dialog.OAuth.Spinner),
-	)
-
-	m.help = help.New()
-	m.help.Styles = t.DialogHelpStyles()
 
 	m.keyMap.Submit = key.NewBinding(
 		key.WithKeys("enter", "ctrl+y"),
@@ -85,9 +69,10 @@ func NewMCPAuth(com *common.Common, pending []mcptools.PendingAuthServer, authUR
 		key.WithKeys("s"),
 		key.WithHelp("s", "skip"),
 	)
-	m.keyMap.Close = CloseKey
 
-	return m, m.spinner.Tick
+	// The prompt draws no spinner, so it does not tick until startAuth
+	// begins authenticating.
+	return m, nil
 }
 
 // ID implements Dialog.
@@ -108,16 +93,10 @@ func (m *MCPAuth) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
 	case spinner.TickMsg:
 		switch m.state {
-		case MCPAuthStatePrompt, MCPAuthStateAuthenticating:
-			var cmd tea.Cmd
-			m.spinner, cmd = m.spinner.Update(msg)
-			cmds := []tea.Cmd{}
-			if cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-			if len(cmds) > 0 {
-				return ActionCmd{tea.Batch(cmds...)}
-			}
+		case MCPAuthStateAuthenticating:
+			// Only this state draws the spinner; ticking elsewhere would
+			// redraw the screen for nothing.
+			return m.tickSpinner(msg)
 		}
 
 	case tea.KeyPressMsg:
@@ -143,10 +122,12 @@ func (m *MCPAuth) HandleMsg(msg tea.Msg) Action {
 				return ActionCmd{common.CopyToClipboard(u, "URL copied to clipboard")}
 			}
 		case key.Matches(msg, m.keyMap.Skip):
-			if m.state == MCPAuthStatePrompt {
+			switch {
+			case m.state == MCPAuthStatePrompt,
+				m.state == MCPAuthStateError && m.hasNext():
 				return m.advance()
 			}
-		case key.Matches(msg, m.keyMap.Close):
+		case key.Matches(msg, CloseKey):
 			m.CancelAuth()
 			return ActionClose{}
 		}
@@ -213,6 +194,11 @@ func (m *MCPAuth) authURL() string {
 	return m.authURLFn(m.currentServer().Name)
 }
 
+// hasNext reports whether more servers are queued after the current one.
+func (m *MCPAuth) hasNext() bool {
+	return m.current+1 < len(m.pending)
+}
+
 func (m *MCPAuth) currentServer() mcptools.PendingAuthServer {
 	if m.current < len(m.pending) {
 		return m.pending[m.current]
@@ -224,116 +210,55 @@ func (m *MCPAuth) currentServer() mcptools.PendingAuthServer {
 // overflows a narrow terminal.
 func (m *MCPAuth) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := m.com.Styles
-	m.width = max(0, min(60, area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
-	dialogStyle := t.Dialog.View.Width(m.width)
-	view := dialogStyle.Render(m.dialogContent())
+	width, innerWidth := authWidths(t, area, authDialogMaxWidth)
+	help := renderDialogHelp(t, &m.help, m, innerWidth)
+	view, _ := authFrame(t, width, area.Dy(), m.title(), m.body(innerWidth), help, false)
 	DrawCenter(scr, area, view)
 	return nil
 }
 
-func (m *MCPAuth) dialogContent() string {
-	t := m.com.Styles
-	innerWidth := m.width - t.Dialog.View.GetHorizontalFrameSize()
-	elements := []string{
-		m.headerContent(),
-		m.innerContent(),
-		renderDialogHelp(t, &m.help, m, innerWidth),
-	}
-	return strings.Join(elements, "\n")
-}
-
-func (m *MCPAuth) headerContent() string {
-	t := m.com.Styles
-	titleStyle := t.Dialog.Title
-	dialogStyle := t.Dialog.View.Width(m.width)
-	headerOffset := titleStyle.GetHorizontalFrameSize() + dialogStyle.GetHorizontalFrameSize()
-
+// title names the server being signed in to and, with more than one
+// queued, how far through the queue it is.
+func (m *MCPAuth) title() string {
 	title := fmt.Sprintf("Authenticate with %s", m.currentServer().Name)
-	return common.DialogTitle(t, titleStyle.Render(title), m.width-headerOffset, t.Dialog.TitleGradFromColor, t.Dialog.TitleGradToColor)
+	if len(m.pending) > 1 {
+		title += fmt.Sprintf(" (%d/%d)", m.current+1, len(m.pending))
+	}
+	return title
 }
 
-func (m *MCPAuth) innerContent() string {
+// body renders the dialog's content for the current state, innerWidth
+// cells wide.
+func (m *MCPAuth) body(innerWidth int) []authPart {
 	t := m.com.Styles
-	instructionStyle := t.Dialog.OAuth.Instructions
-	enterStyle := t.Dialog.OAuth.Enter
-	successStyle := t.Dialog.OAuth.Success
-	linkStyle := t.Dialog.OAuth.Link
-	errorStyle := t.Dialog.OAuth.ErrorText
-	statusStyle := t.Dialog.OAuth.StatusText
-
-	// innerWidth is the dialog's content area: total width minus the
-	// View frame (border). Every block sizes to this so nothing gets
-	// re-wrapped when the dialog frame renders it.
-	innerWidth := m.width - t.Dialog.View.GetHorizontalFrameSize()
 	server := m.currentServer()
+	gap := authGapPart()
 
-	block := func(s string) string {
-		return lipgloss.NewStyle().Width(innerWidth).Padding(0, 1).Render(s)
-	}
-
-	progress := ""
-	if len(m.pending) > 1 {
-		progress = fmt.Sprintf(" (%d/%d)", m.current+1, len(m.pending))
-	}
-
-	// urlText renders the URL as a green hyperlink, matching the Hyper
-	// OAuth dialog's link style. No label, no box — just the URL.
-	urlText := func(u string) string {
-		if u == "" {
-			return ""
-		}
-		link := linkStyle.Hyperlink(u, "id=mcp-oauth").Render(u)
-		return lipgloss.NewStyle().
-			Width(innerWidth).
-			Padding(0, 1).
-			Render(link)
+	// The URL alone, with no label: the title already says what it is.
+	urlText := func(u string) authPart {
+		return authClipPart(authLinkBlock(t, innerWidth, u, "mcp-oauth", ""))
 	}
 
 	switch m.state {
 	case MCPAuthStatePrompt:
-		instructions := instructionStyle.Render("Press ") +
-			enterStyle.Render("enter") +
-			instructionStyle.Render(" to open your browser.") +
-			statusStyle.Render(progress)
-		return lipgloss.JoinVertical(
-			lipgloss.Left,
-			"",
-			block(instructions),
-			"",
-			urlText(server.URL),
-			"",
-		)
+		return []authPart{gap, urlText(server.URL), gap}
 
 	case MCPAuthStateAuthenticating:
-		waiting := successStyle.Render(m.spinner.View()) +
-			statusStyle.Render(" Waiting for authorization...")
-		return lipgloss.JoinVertical(
-			lipgloss.Left,
-			"",
-			block(waiting),
-			"",
-			urlText(m.authURL()),
-			"",
-		)
+		waiting := authSpinnerLine(t, m.spinner, innerWidth, "Waiting for authorization...")
+		parts := []authPart{gap, authTextPart(waiting), gap}
+		if u := m.authURL(); u != "" {
+			parts = append(parts, urlText(u), gap)
+		}
+		return parts
 
 	case MCPAuthStateSuccess:
-		return successStyle.
-			Width(innerWidth).
-			Padding(1).
-			Render("Authentication successful!")
+		return authSuccessParts(t, innerWidth)
 
 	case MCPAuthStateError:
-		errMsg := "Authentication failed."
-		if m.err != nil {
-			errMsg = m.err.Error()
-		}
-		return errorStyle.
-			Width(innerWidth).
-			Padding(1).
-			Render(errMsg)
+		return authErrorParts(t, innerWidth, errText(m.err))
 
 	default:
-		return ""
+		return nil
 	}
 }
 
@@ -346,28 +271,36 @@ func (m *MCPAuth) FullHelp() [][]key.Binding {
 func (m *MCPAuth) ShortHelp() []key.Binding {
 	switch m.state {
 	case MCPAuthStatePrompt:
-		bindings := []key.Binding{m.keyMap.Submit, m.keyMap.Copy}
+		// The main action and esc come first so a narrow help bar
+		// truncates the optional hints rather than the way out.
+		bindings := []key.Binding{m.keyMap.Submit, authEscKey(false)}
 		if len(m.pending) > 1 {
 			bindings = append(bindings, m.keyMap.Skip)
 		}
-		return append(bindings, m.keyMap.Close)
+		return append(bindings, m.keyMap.Copy)
 	case MCPAuthStateAuthenticating:
-		return []key.Binding{m.keyMap.Submit, m.keyMap.Copy, m.keyMap.Close}
+		return []key.Binding{m.keyMap.Submit, authEscKey(false), m.keyMap.Copy}
 	case MCPAuthStateSuccess:
-		label := "finish"
-		if m.current+1 < len(m.pending) {
-			label = "next"
+		if !m.hasNext() {
+			return []key.Binding{finishKey("finish")}
 		}
+		// Esc leaves the rest of the queue, so it is not the same as
+		// moving on to the next server.
 		return []key.Binding{
 			key.NewBinding(
 				key.WithKeys("enter", "ctrl+y"),
-				key.WithHelp("enter", label),
+				key.WithHelp("enter", "next"),
 			),
-			m.keyMap.Close,
+			authEscKey(true),
 		}
 	case MCPAuthStateError:
-		return []key.Binding{m.keyMap.Close}
+		if m.hasNext() {
+			// Move on to the remaining servers instead of abandoning
+			// the whole queue.
+			return []key.Binding{m.keyMap.Skip, authEscKey(true)}
+		}
+		return []key.Binding{authEscKey(true)}
 	default:
-		return []key.Binding{m.keyMap.Close}
+		return []key.Binding{authEscKey(false)}
 	}
 }

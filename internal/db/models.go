@@ -50,6 +50,8 @@ type Message struct {
 	PrismHypercreditSavings sql.NullFloat64 `json:"prism_hypercredit_savings"`
 	PrismDollarSavings      sql.NullFloat64 `json:"prism_dollar_savings"`
 	ModelName               sql.NullString  `json:"model_name"`
+	PrismModelEffortID      sql.NullString  `json:"prism_model_effort_id"`
+	PrismModelEffortName    sql.NullString  `json:"prism_model_effort_name"`
 }
 
 type ReadFile struct {

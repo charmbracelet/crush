@@ -126,8 +126,10 @@ func TestQuitMouseButtonsRenderInlineWhenTheyDontFit(t *testing.T) {
 	t.Parallel()
 
 	q := newTestQuit()
-	scr := uv.NewScreenBuffer(24, 20)
-	q.Draw(scr, image.Rect(0, 0, 24, 20))
+	// The text wraps to the area, but the button row plus the border needs
+	// 23 columns, so at 20 the dialog cannot fit.
+	scr := uv.NewScreenBuffer(20, 20)
+	q.Draw(scr, image.Rect(0, 0, 20, 20))
 
 	// The dialog does not fit, so the buttons fall back to inline
 	// rendering: they stay visible, but are not clickable.
@@ -215,18 +217,4 @@ func TestQuitMarksOverlayAsHoverable(t *testing.T) {
 
 	overlay.OpenDialog(newTestQuit())
 	require.True(t, overlay.HandlesHover(), "quit dialog needs all-motion mouse reporting")
-}
-
-func TestQuitKeyboardUnchanged(t *testing.T) {
-	t.Parallel()
-
-	q := newTestQuit()
-
-	// Space confirms the default selection: Nope closes the dialog.
-	require.IsType(t, ActionClose{}, q.HandleMsg(tea.KeyPressMsg{Code: ' ', Text: " "}))
-
-	// Left/right switches the selection; enter confirms it.
-	require.Nil(t, q.HandleMsg(tea.KeyPressMsg{Code: tea.KeyRight}))
-	require.False(t, q.selectedNo)
-	require.IsType(t, ActionQuit{}, q.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}))
 }

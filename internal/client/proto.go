@@ -171,6 +171,12 @@ func (c *Client) SubscribeEvents(ctx context.Context, id string) (<-chan any, er
 				if !sendEvent(ctx, events, e) {
 					return
 				}
+			case pubsub.PayloadTypeToolProgress:
+				var e pubsub.Event[proto.ToolProgress]
+				_ = json.Unmarshal(p.Payload, &e)
+				if !sendEvent(ctx, events, e) {
+					return
+				}
 			case pubsub.PayloadTypeMCPEvent:
 				var e pubsub.Event[proto.MCPEvent]
 				_ = json.Unmarshal(p.Payload, &e)
@@ -330,6 +336,26 @@ func (c *Client) GetLSPDiagnostics(ctx context.Context, id string, lspName strin
 	return diagnostics, nil
 }
 
+// GetLSPDiagnosticCounts retrieves the number of diagnostics a specific
+// LSP client reports, by severity. A server answers 404, reported as
+// [ErrNotFound], when it does not know the workspace or the LSP client,
+// or when it predates the endpoint.
+func (c *Client) GetLSPDiagnosticCounts(ctx context.Context, id string, lspName string) (proto.LSPDiagnosticCounts, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/lsps/%s/diagnostic-counts", id, lspName), nil, nil)
+	if err != nil {
+		return proto.LSPDiagnosticCounts{}, fmt.Errorf("failed to get LSP diagnostic counts: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return proto.LSPDiagnosticCounts{}, fmt.Errorf("failed to get LSP diagnostic counts: %w", err)
+	}
+	var counts proto.LSPDiagnosticCounts
+	if err := json.NewDecoder(rsp.Body).Decode(&counts); err != nil {
+		return proto.LSPDiagnosticCounts{}, fmt.Errorf("failed to decode LSP diagnostic counts: %w", err)
+	}
+	return counts, nil
+}
+
 // GetLSPs retrieves the LSP client states for a workspace.
 func (c *Client) GetLSPs(ctx context.Context, id string) (map[string]proto.LSPClientInfo, error) {
 	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/lsps", id), nil, nil)
@@ -476,6 +502,24 @@ func (c *Client) GetAgentSessionQueuedPrompts(ctx context.Context, id string, se
 	return count, nil
 }
 
+// GetAgentSessionRunningJobs retrieves the number of background shells the
+// agent has running for a session's tree.
+func (c *Client) GetAgentSessionRunningJobs(ctx context.Context, id string, sessionID string) (int, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/jobs/running", id, sessionID), nil, nil)
+	if err != nil {
+		return 0, fmt.Errorf("failed to get session running jobs: %w", err)
+	}
+	defer rsp.Body.Close()
+	if rsp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("failed to get session running jobs: status code %d", rsp.StatusCode)
+	}
+	var count int
+	if err := json.NewDecoder(rsp.Body).Decode(&count); err != nil {
+		return 0, fmt.Errorf("failed to decode session running jobs: %w", err)
+	}
+	return count, nil
+}
+
 // ClearAgentSessionQueuedPrompts clears the queued prompts for a session.
 func (c *Client) ClearAgentSessionQueuedPrompts(ctx context.Context, id string, sessionID string) error {
 	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/prompts/clear", id, sessionID), nil, nil, nil)
@@ -519,6 +563,21 @@ func (c *Client) UpdateAgent(ctx context.Context, id string) error {
 	return nil
 }
 
+// SetSessionModel pins a session to a model selection on the server,
+// applying from its next turn.
+func (c *Client) SetSessionModel(ctx context.Context, id, sessionID string, model config.SelectedModel) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/model", id, sessionID), nil,
+		jsonBody(proto.AgentSetSessionModelRequest{Model: model}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to set session model: %w", err)
+	}
+	defer rsp.Body.Close()
+	if rsp.StatusCode != http.StatusOK {
+		return fmt.Errorf("failed to set session model: status code %d", rsp.StatusCode)
+	}
+	return nil
+}
+
 // SetMainAgent switches the workspace's active agent (e.g. "coder" or
 // "plan") on the server.
 func (c *Client) SetMainAgent(ctx context.Context, id, agentID string) error {
@@ -540,12 +599,15 @@ func (c *Client) SetMainAgent(ctx context.Context, id, agentID string) error {
 // for completion detection. Pass "" when the caller does not need
 // to distinguish its own turn's terminal event from any concurrent
 // turn on the same session (e.g. interactive TUI usage).
-func (c *Client) SendMessage(ctx context.Context, id string, sessionID, runID, channel, prompt string, attachments ...message.Attachment) error {
+//
+// There is no channel parameter on purpose: the channel binding of a
+// run is set server-side by the channel injection path, never sent
+// from a client.
+func (c *Client) SendMessage(ctx context.Context, id string, sessionID, runID, prompt string, attachments ...message.Attachment) error {
 	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent", id), nil, jsonBody(proto.AgentMessage{
 		HiddenUserMessage: message.HiddenUserMessage(ctx),
 		SessionID:         sessionID,
 		RunID:             runID,
-		Channel:           channel,
 		Prompt:            prompt,
 		Attachments:       proto.AttachmentsFromMessage(attachments),
 	}), http.Header{"Content-Type": []string{"application/json"}})
@@ -576,10 +638,13 @@ func decodeErrorMessage(body io.Reader) string {
 }
 
 // RunShellCommand runs a shell command in the workspace without triggering the agent.
-func (c *Client) RunShellCommand(ctx context.Context, id, sessionID, command string, termWidth int) (proto.ShellCommandResponse, error) {
+// isFirstMessage marks the command that started the session, so the
+// session is titled after it.
+func (c *Client) RunShellCommand(ctx context.Context, id, sessionID, command string, termWidth int, isFirstMessage bool) (proto.ShellCommandResponse, error) {
 	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/shell", id, sessionID), nil, jsonBody(proto.ShellCommandRequest{
-		Command:   command,
-		TermWidth: termWidth,
+		Command:        command,
+		TermWidth:      termWidth,
+		IsFirstMessage: isFirstMessage,
 	}), http.Header{"Content-Type": []string{"application/json"}})
 	if err != nil {
 		return proto.ShellCommandResponse{}, fmt.Errorf("failed to run shell command: %w", err)
@@ -745,6 +810,21 @@ func (c *Client) GrantPermission(ctx context.Context, id string, req proto.Permi
 	return resp.Resolved, nil
 }
 
+// AutoApproveSession asks the server to grant every permission request
+// the session raises without prompting. An error matching [ErrNotFound]
+// means the server does not know the workspace or predates the endpoint.
+func (c *Client) AutoApproveSession(ctx context.Context, id string, sessionID string) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/auto-approve", id, sessionID), nil, nil, nil)
+	if err != nil {
+		return fmt.Errorf("failed to auto-approve session: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to auto-approve session: %w", err)
+	}
+	return nil
+}
+
 // AnswerQuestionBatch submits answers for a batch question on a
 // workspace. Returns true if this call resolved the pending
 // request, false if already resolved by another caller.
@@ -764,11 +844,11 @@ func (c *Client) AnswerQuestionBatch(ctx context.Context, id string, req proto.Q
 	return resp.Resolved, nil
 }
 
-// CancelQuestionBatch cancels the pending question batch on a
-// workspace. Returns true if a question was cancelled, false if
-// none was pending.
-func (c *Client) CancelQuestionBatch(ctx context.Context, id string) (bool, error) {
-	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/questions/cancel", id), nil, nil, http.Header{})
+// CancelQuestionBatch cancels the pending question batch with the
+// given ID on a workspace. Returns true if a question was cancelled,
+// false if none was pending.
+func (c *Client) CancelQuestionBatch(ctx context.Context, id, batchID string) (bool, error) {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/questions/cancel", id), nil, jsonBody(proto.QuestionCancel{BatchRequestID: batchID}), http.Header{"Content-Type": []string{"application/json"}})
 	if err != nil {
 		return false, fmt.Errorf("failed to cancel question batch: %w", err)
 	}

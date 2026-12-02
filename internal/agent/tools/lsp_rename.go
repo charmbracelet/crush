@@ -1,20 +1,19 @@
 package tools
 
 import (
-	"cmp"
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 
 	"charm.land/fantasy"
 
 	"github.com/charmbracelet/crush/internal/filetracker"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/lsp"
-	lsputil "github.com/charmbracelet/crush/internal/lsp/util"
 	"github.com/charmbracelet/crush/internal/permission"
 )
 
@@ -34,7 +33,9 @@ func NewRenameTool(
 	permissions permission.Service,
 	files history.Service,
 	filetracker filetracker.Service,
+	workingDir string,
 ) fantasy.AgentTool {
+	root := fsext.NewRoot(workingDir)
 	return fantasy.NewAgentTool(
 		RenameToolName,
 		renameDescription,
@@ -45,8 +46,14 @@ func NewRenameTool(
 			if params.NewName == "" {
 				return fantasy.NewTextErrorResponse("new_name is required"), nil
 			}
-			workingDir := cmp.Or(params.Path, ".")
-			resolved, err := resolveSymbol(ctx, lspManager, params.Symbol, workingDir)
+			sessionID := GetSessionFromContext(ctx)
+			if sessionID == "" {
+				return fantasy.ToolResponse{}, errors.New("session ID is required for renaming symbols")
+			}
+			if permissions == nil {
+				return fantasy.ToolResponse{}, errors.New("permission service is required for renaming symbols")
+			}
+			resolved, err := resolveSymbol(ctx, lspManager, root, params.Symbol, params.Path)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("Symbol '%s' not found", params.Symbol)), nil
 			}
@@ -60,61 +67,92 @@ func NewRenameTool(
 				return fantasy.NewTextResponse(fmt.Sprintf("No rename edits generated for symbol '%s'", params.Symbol)), nil
 			}
 
-			sessionID := GetSessionFromContext(ctx)
-			if sessionID != "" && permissions != nil {
-				granted, err := permissions.Request(ctx, permission.CreatePermissionRequest{
-					SessionID:   sessionID,
-					ToolName:    RenameToolName,
-					Description: fmt.Sprintf("Rename '%s' to '%s'", params.Symbol, params.NewName),
-				})
-				if err != nil {
-					return fantasy.ToolResponse{}, fmt.Errorf("permission request failed: %w", err)
-				}
-				if !granted {
-					return NewPermissionDeniedResponse(), nil
-				}
+			// Refuse deletes and outside paths before prompting; the plan's root confines every write.
+			plan, err := resolved.client.PlanEdit(*edit)
+			if err != nil {
+				slog.Warn("Refused rename edit from LSP server", "error", err, "symbol", params.Symbol)
+				return fantasy.NewTextErrorResponse(fmt.Sprintf("refusing rename edits: %s", err)), nil
+			}
+			defer plan.Close()
+			// Compute every file's new content once, before permission, so
+			// Apply writes exactly what was approved and a bad edit is
+			// refused without prompting.
+			if err := plan.Prepare(); err != nil {
+				return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to compute rename edits: %s", err)), nil
 			}
 
-			affectedFiles := collectAffectedFiles(edit)
+			names := plan.Files()
+			granted, err := permissions.Request(ctx, permission.CreatePermissionRequest{
+				SessionID:  sessionID,
+				ToolCallID: call.ID,
+				ToolName:   RenameToolName,
+				Action:     "write",
+				// A rename can touch files anywhere in the project, and the
+				// plan refuses any outside it, so the grant covers the
+				// project. Before this was keyed on no path at all.
+				Path:        plan.Path("."),
+				Description: renameDescriptionFor(params, names),
+			})
+			if err != nil {
+				return fantasy.ToolResponse{}, fmt.Errorf("permission request failed: %w", err)
+			}
+			if !granted {
+				return NewPermissionDeniedResponse(), nil
+			}
 
-			if files != nil && sessionID != "" {
-				for _, path := range affectedFiles {
-					content, err := os.ReadFile(path)
+			if files != nil {
+				for _, name := range names {
+					content, err := plan.Read(name)
 					if err != nil {
-						slog.Warn("Failed to read file for version tracking", "path", path, "error", err)
+						slog.Warn("Failed to read file for version tracking", "path", name, "error", err)
 						continue
 					}
-					if _, err := files.CreateVersion(ctx, sessionID, path, string(content)); err != nil {
-						slog.Warn("Failed to create file version", "path", path, "error", err)
+					if _, err := files.CreateVersion(ctx, sessionID, plan.Path(name), string(content)); err != nil {
+						slog.Warn("Failed to create file version", "path", name, "error", err)
 					}
 				}
 			}
 
-			encoding := resolved.client.GetOffsetEncoding()
-			if err := lsputil.ApplyWorkspaceEdit(*edit, encoding); err != nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to apply rename edits: %s", err)), nil
+			if err := plan.Apply(); err != nil {
+				if errors.Is(err, lsp.ErrFileChanged) {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("A file no longer matches what was approved (%s), so the rename was not applied. Nothing was written. Run %s again to recompute the rename against the current files.", err, RenameToolName)), nil
+				}
+				// A write can fail after others landed, so servers must still hear about them.
+				notifyLSPs(ctx, lspManager, "")
+				return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to apply rename edits, some may already be applied to %s: %s", strings.Join(names, ", "), err)), nil
 			}
 
-			if filetracker != nil && sessionID != "" {
-				for _, path := range affectedFiles {
-					filetracker.RecordRead(ctx, sessionID, path)
+			if filetracker != nil {
+				for _, name := range names {
+					filetracker.RecordRead(ctx, sessionID, plan.Path(name))
 				}
 			}
 
 			notifyLSPs(ctx, lspManager, "")
 
 			var b strings.Builder
-			fmt.Fprintf(&b, "Renamed '%s' to '%s' in %d file(s):\n\n", params.Symbol, params.NewName, len(affectedFiles))
-			for _, f := range affectedFiles {
-				fmt.Fprintf(&b, "  %s\n", f)
+			fmt.Fprintf(&b, "Renamed '%s' to '%s' in %d file(s):\n\n", params.Symbol, params.NewName, len(names))
+			for _, name := range names {
+				fmt.Fprintf(&b, "  %s\n", plan.Path(name))
 			}
 
 			text := b.String()
-			if len(affectedFiles) > 0 {
-				text += "\n" + getDiagnostics(affectedFiles[0], lspManager)
+			if len(names) > 0 {
+				text += "\n" + getDiagnostics(plan.Path(names[0]), lspManager)
 			}
 
 			return fantasy.NewTextResponse(text), nil
 		},
 	)
+}
+
+// renameDescriptionFor describes a rename and lists the files it touches,
+// given relative to the working directory.
+func renameDescriptionFor(params RenameParams, names []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Rename '%s' to '%s' in %d file(s):", params.Symbol, params.NewName, len(names))
+	for _, name := range names {
+		fmt.Fprintf(&b, "\n  %s", name)
+	}
+	return b.String()
 }

@@ -63,7 +63,9 @@ func queuePill(queue int, t *styles.Styles) string {
 }
 
 // todoPill renders the todo progress pill with optional spinner and task name.
-func todoPill(todos []session.Todo, spinnerView string, panelFocused bool, t *styles.Styles) string {
+// maxWidth bounds the whole pill, frame included, so the task text shrinks
+// (or drops) before it pushes the ctrl+t hint off the row.
+func todoPill(todos []session.Todo, spinnerView string, panelFocused bool, t *styles.Styles, maxWidth int) string {
 	if !hasIncompleteTodos(todos) {
 		return ""
 	}
@@ -94,11 +96,14 @@ func todoPill(todos []session.Todo, spinnerView string, panelFocused bool, t *st
 		if currentTodo.ActiveForm != "" {
 			taskText = currentTodo.ActiveForm
 		}
-		if ansi.StringWidth(taskText) > maxTaskDisplayLength {
-			taskText = ansi.Truncate(taskText, maxTaskDisplayLength-1, "…")
+		content = fmt.Sprintf("%s %s %s", spinnerView, label, progress)
+		taskWidth := min(maxTaskDisplayLength, maxWidth-t.Pills.Focused.GetHorizontalFrameSize()-lipgloss.Width(content)-2)
+		if taskWidth >= 4 {
+			if ansi.StringWidth(taskText) > taskWidth {
+				taskText = ansi.Truncate(taskText, taskWidth-1, "…")
+			}
+			content += "  " + t.Pills.TodoCurrentTask.Render(taskText)
 		}
-		task := t.Pills.TodoCurrentTask.Render(taskText)
-		content = fmt.Sprintf("%s %s %s  %s", spinnerView, label, progress, task)
 	} else {
 		content = fmt.Sprintf("%s %s", label, progress)
 	}
@@ -112,7 +117,7 @@ func todoList(sessionTodos []session.Todo, spinnerView string, t *styles.Styles,
 }
 
 // queueList renders the expanded queue items list.
-func queueList(queueItems []string, t *styles.Styles) string {
+func queueList(queueItems []string, t *styles.Styles, width int) string {
 	if len(queueItems) == 0 {
 		return ""
 	}
@@ -120,7 +125,7 @@ func queueList(queueItems []string, t *styles.Styles) string {
 	prefix := t.Pills.QueueItemPrefix.Render() + " "
 	lines := make([]string, 0, len(queueItems))
 	for _, item := range queueItems {
-		lines = append(lines, prefix+ansi.Truncate(queueItem(item, t), maxQueueDisplayLength, "…"))
+		lines = append(lines, prefix+ansi.Truncate(queueItem(item, t), max(0, min(maxQueueDisplayLength, width-lipgloss.Width(prefix))), "…"))
 	}
 
 	return strings.Join(lines, "\n")
@@ -133,7 +138,7 @@ func queueItem(item string, t *styles.Styles) string {
 	if !ok {
 		return t.Pills.QueueItemText.Render(singleLine(item))
 	}
-	return chat.SubagentReportTitle(t, report.Label)
+	return chat.ReportTitle(t, report)
 }
 
 // singleLine collapses runs of whitespace, newlines included, so a queued
@@ -158,7 +163,7 @@ func (m *UI) autoExpandPillsIfReasonable() tea.Cmd {
 	if m.height < pillsHeightReasonableTerminalHeight {
 		return nil
 	}
-	hasPills := hasIncompleteTodos(m.session.Todos) || m.promptQueue > 0
+	hasPills := hasIncompleteTodos(m.session.Todos) || m.promptQueue.Shown() > 0
 	if !hasPills {
 		return nil
 	}
@@ -187,7 +192,7 @@ func (m *UI) togglePillsExpanded() tea.Cmd {
 	if !m.hasSession() {
 		return nil
 	}
-	hasPills := hasIncompleteTodos(m.session.Todos) || m.promptQueue > 0
+	hasPills := hasIncompleteTodos(m.session.Todos) || m.promptQueue.Shown() > 0
 	if !hasPills {
 		return nil
 	}
@@ -217,7 +222,7 @@ func (m *UI) switchPillSection(dir int) tea.Cmd {
 		return nil
 	}
 	hasIncompleteTodos := hasIncompleteTodos(m.session.Todos)
-	hasQueue := m.promptQueue > 0
+	hasQueue := m.promptQueue.Shown() > 0
 
 	if dir < 0 && m.focusedPillSection == pillSectionQueue && hasIncompleteTodos {
 		m.focusedPillSection = pillSectionTodos
@@ -239,7 +244,7 @@ func (m *UI) switchPillSection(dir int) tea.Cmd {
 // to whichever section still has content so the expanded list stays populated.
 func (m *UI) effectiveFocusedSection() pillSection {
 	hasIncomplete := hasIncompleteTodos(m.session.Todos)
-	hasQueue := m.promptQueue > 0
+	hasQueue := m.promptQueue.Shown() > 0
 	switch m.focusedPillSection {
 	case pillSectionQueue:
 		if hasQueue {
@@ -292,7 +297,7 @@ func (m *UI) pillsAreaHeight() int {
 		return 0
 	}
 	hasIncomplete := hasIncompleteTodos(m.session.Todos)
-	hasQueue := m.promptQueue > 0
+	hasQueue := m.promptQueue.Shown() > 0
 	hasPills := hasIncomplete || hasQueue
 	if !hasPills {
 		return 0
@@ -307,7 +312,7 @@ func (m *UI) pillsAreaHeight() int {
 			}
 		case pillSectionQueue:
 			if hasQueue {
-				pillsAreaHeight += m.promptQueue
+				pillsAreaHeight += m.promptQueue.Shown()
 			}
 		}
 		if m.pillsAttachmentGap() {
@@ -315,6 +320,19 @@ func (m *UI) pillsAreaHeight() int {
 		}
 	}
 	return pillsAreaHeight
+}
+
+// todoSpinnerVisible reports whether the pills show a spinning in-progress
+// todo, so the animation clock must keep ticking for it. Like the subagent
+// spinner its frame is derived from the time (see spinnerFrameIndex). The
+// pills stay visible behind dialogs, so an open dialog does not stop it.
+func (m *UI) todoSpinnerVisible() bool {
+	return m.todoIsSpinning &&
+		m.state == uiChat &&
+		m.hasSession() &&
+		hasInProgressTodo(m.session.Todos) &&
+		m.activeInline == nil &&
+		m.layout.pills.Dx() > 0
 }
 
 // renderPills renders the pills panel and stores it in m.pillsView.
@@ -337,7 +355,7 @@ func (m *UI) renderPills() {
 	contentWidth := max(width-paddingLeft, 0)
 
 	hasIncomplete := hasIncompleteTodos(m.session.Todos)
-	hasQueue := m.promptQueue > 0
+	hasQueue := m.promptQueue.Shown() > 0
 
 	if !hasIncomplete && !hasQueue {
 		return
@@ -350,15 +368,30 @@ func (m *UI) renderPills() {
 
 	inProgressIcon := t.Tool.TodoInProgressIcon.Render(styles.SpinnerIcon)
 	if m.todoIsSpinning {
-		inProgressIcon = m.todoSpinner.View()
+		m.lastTodoSpinnerFrame = spinnerFrameIndex(m.animClock.clock())
+		inProgressIcon = t.Pills.TodoSpinner.Render(subAgentSpinnerFrames[m.lastTodoSpinnerFrame])
+	}
+
+	helpDesc := "open"
+	if m.pillsExpanded {
+		helpDesc = "close"
+	}
+	helpKey := t.Pills.HelpKey.Render("ctrl+t")
+	helpText := t.Pills.HelpText.Render(helpDesc)
+	helpHint := lipgloss.JoinHorizontal(lipgloss.Center, helpKey, " ", helpText)
+
+	var queue string
+	if hasQueue {
+		queue = queuePill(m.promptQueue.Shown(), t)
 	}
 
 	var pills []string
 	if hasIncomplete {
-		pills = append(pills, todoPill(m.session.Todos, inProgressIcon, m.pillsExpanded, t))
+		todoWidth := contentWidth - lipgloss.Width(queue) - lipgloss.Width(helpHint) - 1
+		pills = append(pills, todoPill(m.session.Todos, inProgressIcon, m.pillsExpanded, t, todoWidth))
 	}
 	if hasQueue {
-		pills = append(pills, queuePill(m.promptQueue, t))
+		pills = append(pills, queue)
 	}
 
 	var expandedList string
@@ -369,8 +402,8 @@ func (m *UI) renderPills() {
 			// Render from the memoized queue (fetched off-thread, see
 			// workspace_cache.go): renderPills runs on the Update/View
 			// path and must never block on a workspace round-trip.
-			if len(m.promptQueueItems) > 0 {
-				expandedList = queueList(m.promptQueueItems, t)
+			if items := m.promptQueue.Items(); len(items) > 0 {
+				expandedList = queueList(items, t, contentWidth)
 			}
 		}
 	}
@@ -380,14 +413,6 @@ func (m *UI) renderPills() {
 	}
 
 	pillsRow := lipgloss.JoinHorizontal(lipgloss.Top, pills...)
-
-	helpDesc := "open"
-	if m.pillsExpanded {
-		helpDesc = "close"
-	}
-	helpKey := t.Pills.HelpKey.Render("ctrl+t")
-	helpText := t.Pills.HelpText.Render(helpDesc)
-	helpHint := lipgloss.JoinHorizontal(lipgloss.Center, helpKey, " ", helpText)
 	pillsRow = lipgloss.JoinHorizontal(lipgloss.Center, pillsRow, " ", helpHint)
 
 	pillsArea := pillsRow

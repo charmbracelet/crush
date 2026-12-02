@@ -2,11 +2,11 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
-	"os/signal"
 	"strings"
 	"time"
 
@@ -76,9 +76,9 @@ crush run --continue "Follow up on your last response"
 			useLast, _         = cmd.Flags().GetBool("continue")
 		)
 
-		// Cancel on SIGINT or SIGTERM.
-		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, os.Kill)
-		defer cancel()
+		// Stop on Ctrl+C, SIGTERM and SIGHUP: Execute cancels the command's
+		// context on each of them (see terminationSignals).
+		ctx := cmd.Context()
 
 		prompt := strings.Join(args, " ")
 
@@ -101,14 +101,23 @@ crush run --continue "Follow up on your last response"
 			event.SetContinueLastSession(true)
 		}
 
+		clientServer, store, err := clientServerMode(cmd)
+		if err != nil {
+			return err
+		}
+
 		// Only attach to a server that is already running; a one-shot
 		// run should not leave a detached server behind.
-		if useClientServer() && serverRunning(ctx) {
+		if clientServer && serverRunning(ctx) {
 			c, ws, cleanup, err := connectToServer(cmd)
 			if err != nil {
 				return err
 			}
 			defer cleanup()
+
+			if warn := workspace.ServerVersionWarning(ws.Version); warn != "" {
+				fmt.Fprintf(os.Stderr, "warn: %s\n", warn)
+			}
 
 			event.AppInitialized()
 
@@ -120,6 +129,11 @@ crush run --continue "Follow up on your last response"
 			if err := clientWs.InitCoderAgentNonInteractive(ctx); err != nil {
 				return fmt.Errorf("failed to initialize agent: %w", err)
 			}
+			restore, err := useCoderAgent(ctx, c, ws.ID)
+			if err != nil {
+				return err
+			}
+			defer restore()
 
 			if sessionID != "" {
 				sess, err := resolveSessionByID(ctx, c, ws.ID, sessionID)
@@ -136,7 +150,7 @@ crush run --continue "Follow up on your last response"
 			return runNonInteractive(ctx, c, ws, prompt, largeModel, smallModel, reasoningEffort, quiet || verbose, sessionID, useLast)
 		}
 
-		ws, cleanup, err := setupLocalWorkspace(cmd)
+		ws, cleanup, err := setupLocalWorkspace(cmd, store)
 		if err != nil {
 			return err
 		}
@@ -155,7 +169,7 @@ crush run --continue "Follow up on your last response"
 		appWs := ws.(*workspace.AppWorkspace)
 
 		if sessionID != "" {
-			sess, err := resolveSessionID(ctx, appWs.App().Sessions, sessionID)
+			sess, err := resolveSessionID(ctx, appWs, sessionID)
 			if err != nil {
 				return err
 			}
@@ -177,6 +191,28 @@ func init() {
 	runCmd.MarkFlagsMutuallyExclusive("session", "continue")
 }
 
+// useCoderAgent makes sure a headless run codes. The server shares one agent
+// between every client of a project, and an interactive client may have it
+// in plan mode (options.default_mode, or a toggle), which would make the run
+// plan with nobody there to hand the plan over. The returned func puts plan
+// mode back for that client once the run is over.
+func useCoderAgent(ctx context.Context, c *client.Client, workspaceID string) (func(), error) {
+	info, err := c.GetAgentInfo(ctx, workspaceID)
+	if err != nil || info.MainAgent != config.AgentPlan {
+		return func() {}, nil
+	}
+	if err := c.SetMainAgent(ctx, workspaceID, config.AgentCoder); err != nil {
+		return nil, fmt.Errorf("the project is in plan mode on the server and could not switch to code mode: %w", err)
+	}
+	return func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := c.SetMainAgent(ctx, workspaceID, config.AgentPlan); err != nil {
+			slog.Warn("Failed to switch the project back to plan mode", "error", err)
+		}
+	}, nil
+}
+
 // runNonInteractive executes the agent via the server and streams output
 // to stdout.
 func runNonInteractive(
@@ -196,17 +232,6 @@ func runNonInteractive(
 	if largeModel != "" || smallModel != "" {
 		if err := overrideModels(ctx, c, ws, largeModel, smallModel); err != nil {
 			return fmt.Errorf("failed to override models: %w", err)
-		}
-	}
-
-	// The reasoning effort applies to the model that will actually run.
-	// On a continued session without an explicit model override, the
-	// model is resolved later from the session's last assistant message,
-	// so the override is applied after that restore instead.
-	deferredEffort := (continueSessionID != "" || useLast) && largeModel == "" && smallModel == ""
-	if reasoningEffort != "" && !deferredEffort {
-		if err := overrideReasoningEffort(ctx, c, ws.ID, reasoningEffort); err != nil {
-			return err
 		}
 	}
 
@@ -258,22 +283,34 @@ func runNonInteractive(
 	}
 	if continueSessionID != "" || useLast {
 		slog.Info("Continuing session for non-interactive run", "session_id", sess.ID)
-		// If no explicit model override was requested, restore the
-		// model/provider from the last assistant message in the
-		// session, provided it is still available.
-		if largeModel == "" && smallModel == "" {
-			if err := restoreModelFromSession(ctx, c, ws, sess.ID); err != nil {
-				slog.Warn("Failed to restore model from session", "error", err)
-			}
-		}
 	} else {
 		slog.Info("Created session for non-interactive run", "session_id", sess.ID)
 	}
 
-	if reasoningEffort != "" && deferredEffort {
-		if err := overrideReasoningEffort(ctx, c, ws.ID, reasoningEffort); err != nil {
+	// An explicit --model outranks the model a continued session last
+	// replied with.
+	if largeModel != "" {
+		if err := pinSessionToDefault(ctx, c, ws.ID, sess.ID); err != nil {
 			return err
 		}
+	}
+	if reasoningEffort != "" {
+		if err := overrideReasoningEffort(ctx, c, ws.ID, sess.ID, reasoningEffort); err != nil {
+			return err
+		}
+	}
+
+	// Automatically approve all permission requests for this
+	// non-interactive session, as local mode does: nothing here answers a
+	// prompt, so the run would wait on the first one forever. A server
+	// that predates the endpoint answers 404; carry on regardless, since
+	// runs that need no permission still work there.
+	if err := c.AutoApproveSession(ctx, ws.ID, sess.ID); err != nil {
+		if !errors.Is(err, client.ErrNotFound) {
+			return err
+		}
+		slog.Warn("Server cannot auto-approve permissions; tool calls that need permission will wait for approval",
+			"session_id", sess.ID, "error", err)
 	}
 
 	events, err := c.SubscribeEvents(ctx, ws.ID)
@@ -288,13 +325,28 @@ func runNonInteractive(
 		slog.Warn("Failed to report current session", "session_id", sess.ID, "error", err)
 	}
 
+	// The server runs the prompt for the workspace, not for this request,
+	// so returning on an interrupt would leave the run going for as long
+	// as another client holds the workspace. Cancel it on the way out,
+	// also when the interrupt lands while the prompt is still in flight.
+	defer func() {
+		if ctx.Err() == nil {
+			return
+		}
+		cancelCtx, cancelDone := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancelDone()
+		if err := c.CancelAgentSession(cancelCtx, ws.ID, sess.ID); err != nil {
+			slog.Warn("Failed to cancel the interrupted run", "session_id", sess.ID, "error", err)
+		}
+	}()
+
 	// Mint a per-call RunID so we can correlate the terminal
 	// RunComplete with *this* SendMessage even if the session was
 	// busy and another turn finished first. Without it the stream
 	// loop would exit on whichever RunComplete arrived first for
 	// the same session and drop the queued prompt's output.
 	runID := uuid.New().String()
-	if err := c.SendMessage(ctx, ws.ID, sess.ID, runID, "", prompt); err != nil {
+	if err := c.SendMessage(ctx, ws.ID, sess.ID, runID, prompt); err != nil {
 		return fmt.Errorf("failed to send message: %w", err)
 	}
 
@@ -302,7 +354,7 @@ func runNonInteractive(
 		sessionID: sess.ID,
 		runID:     runID,
 		out:       os.Stdout,
-		read:      make(map[string]int),
+		seen:      make(map[string]string),
 	}
 
 	// Start herdr integration when running inside a herdr pane.
@@ -326,7 +378,14 @@ func runNonInteractive(
 		case ev, ok := <-events:
 			if !ok {
 				stopSpinner()
-				return nil
+				// The stream also ends when ctx is canceled, which is
+				// the caller giving up rather than the server going away.
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				// Otherwise the server died or ended the stream before
+				// our RunComplete, so the run cannot pass as finished.
+				return fmt.Errorf("lost connection to the crush server before the run completed")
 			}
 
 			// Forward events to herdr if running inside a herdr pane.
@@ -334,11 +393,20 @@ func runNonInteractive(
 				hc.HandleEvent(hev)
 			}
 
+			cancelOwnQuestion(ctx, c, ws.ID, sess.ID, ev)
+
 			done, err := stream.handle(ev, stopSpinner)
 			if err != nil {
 				return err
 			}
 			if done {
+				// With ctx still live the cancel did not come from us
+				// but from the server shutting down, the workspace
+				// being torn down or another client, and the output is
+				// cut short.
+				if stream.cancelled && ctx.Err() == nil {
+					return fmt.Errorf("agent run was cancelled on the server before it completed")
+				}
 				return nil
 			}
 
@@ -346,6 +414,22 @@ func runNonInteractive(
 			stopSpinner()
 			return ctx.Err()
 		}
+	}
+}
+
+// cancelOwnQuestion cancels ev when it is a question batch the agent raised
+// in this run's session. The workspace's agent is shared with interactive
+// clients, so it can offer this run the question tool too, but nobody is
+// here to answer: a pending question would stall the run forever.
+// Cancelling it ends the agent's turn.
+func cancelOwnQuestion(ctx context.Context, c *client.Client, wsID, sessionID string, ev any) {
+	q, ok := ev.(pubsub.Event[proto.QuestionRequest])
+	if !ok || q.Payload.SessionID != sessionID {
+		return
+	}
+	slog.Warn("Cancelling a question from the agent: a non-interactive run cannot answer it", "session_id", sessionID)
+	if _, err := c.CancelQuestionBatch(ctx, wsID, q.Payload.ID); err != nil {
+		slog.Error("Failed to cancel the agent's question", "error", err)
 	}
 }
 
@@ -368,8 +452,9 @@ type runStream struct {
 	sessionID string
 	runID     string
 	out       io.Writer
-	read      map[string]int
+	seen      map[string]string // text of each message as last seen, by ID
 	printed   bool
+	cancelled bool // the terminal RunComplete reported a cancelled run
 }
 
 // handle processes one SSE event. Returns done=true when the run
@@ -378,6 +463,10 @@ type runStream struct {
 // handled by the caller's select). stopSpinner is called on the
 // first observable assistant output and on completion; passing nil
 // is safe for tests.
+//
+// A cancelled run is not an error here either: it sets s.cancelled
+// and the caller, which knows whether it asked for the cancel,
+// decides.
 func (s *runStream) handle(ev any, stopSpinner func()) (done bool, err error) {
 	stop := func() {
 		if stopSpinner != nil {
@@ -390,28 +479,15 @@ func (s *runStream) handle(ev any, stopSpinner func()) (done bool, err error) {
 		if msg.SessionID != s.sessionID || msg.Role != proto.Assistant || len(msg.Parts) == 0 {
 			return false, nil
 		}
+		// A compaction summary is not part of the answer.
+		if msg.IsSummaryMessage {
+			return false, nil
+		}
 		if s.runID != "" {
 			return false, nil
 		}
 		stop()
-
-		content := msg.Content().String()
-		readBytes := s.read[msg.ID]
-		if len(content) < readBytes {
-			slog.Error("Non-interactive: message content shorter than read bytes",
-				"message_length", len(content), "read_bytes", readBytes)
-			return false, fmt.Errorf("message content is shorter than read bytes: %d < %d", len(content), readBytes)
-		}
-
-		part := content[readBytes:]
-		if readBytes == 0 {
-			part = strings.TrimLeft(part, " \t")
-		}
-		if s.printed || strings.TrimSpace(part) != "" {
-			s.printed = true
-			fmt.Fprint(s.out, part)
-		}
-		s.read[msg.ID] = len(content)
+		s.write(msg.ID, msg.Content().String())
 		return false, nil
 
 	case pubsub.Event[proto.RunComplete]:
@@ -439,6 +515,7 @@ func (s *runStream) handle(ev any, stopSpinner func()) (done bool, err error) {
 		if e.Payload.Error != "" && !e.Payload.Cancelled {
 			return true, fmt.Errorf("agent run failed: %s", e.Payload.Error)
 		}
+		s.cancelled = e.Payload.Cancelled
 		// Reconcile stdout against the authoritative final
 		// assistant text carried in the event. The pubsub fan-in
 		// does not serialize publishes across upstream brokers, so
@@ -446,18 +523,7 @@ func (s *runStream) handle(ev any, stopSpinner func()) (done bool, err error) {
 		// yet; the embedded Text field is the backstop that
 		// guarantees the full final text always appears on stdout.
 		if e.Payload.MessageID != "" {
-			full := e.Payload.Text
-			readBytes := s.read[e.Payload.MessageID]
-			if readBytes < len(full) {
-				tail := full[readBytes:]
-				if readBytes == 0 {
-					tail = strings.TrimLeft(tail, " \t")
-				}
-				if s.printed || strings.TrimSpace(tail) != "" {
-					s.printed = true
-					fmt.Fprint(s.out, tail)
-				}
-			}
+			s.write(e.Payload.MessageID, e.Payload.Text)
 		}
 		return true, nil
 
@@ -485,6 +551,49 @@ func (s *runStream) handle(ev any, stopSpinner func()) (done bool, err error) {
 		return true, fmt.Errorf("agent error: %w", e.Payload.Error)
 	}
 	return false, nil
+}
+
+// write prints the text that content adds to what has been seen of the
+// message with the given ID. A message's text normally only grows. Text
+// that is a prefix of what was seen is an out-of-date update and adds
+// nothing. Text that no longer starts with what was seen has been
+// replaced, which happens when a provider request is retried after part
+// of the reply has streamed. The new text is then printed in full, on a
+// new line if the old text was not blank.
+func (s *runStream) write(id, content string) {
+	if s.seen == nil {
+		s.seen = make(map[string]string)
+	}
+	old := s.seen[id]
+	part, ok := strings.CutPrefix(content, old)
+	switch {
+	case ok:
+		// The text grew or is unchanged, and part is what is new.
+	case strings.HasPrefix(old, content):
+		return
+	default:
+		// Non-blank old text was printed, so start a new line.
+		if strings.TrimSpace(old) != "" {
+			fmt.Fprintln(s.out)
+		}
+		part, old = content, ""
+	}
+
+	// Trim leading whitespace. Sometimes the LLM includes leading
+	// formatting and indentation, which we don't want here. Until
+	// something has been printed, leading newlines are trimmed too.
+	switch {
+	case !s.printed:
+		part = strings.TrimLeft(part, " \t\r\n")
+	case strings.TrimLeft(old, " \t") == "":
+		part = strings.TrimLeft(part, " \t")
+	}
+	// Ignore initial whitespace-only messages.
+	if s.printed || strings.TrimSpace(part) != "" {
+		s.printed = true
+		fmt.Fprint(s.out, part)
+	}
+	s.seen[id] = content
 }
 
 // waitForAgent polls GetAgentInfo until the agent is ready, with a
@@ -571,75 +680,31 @@ func overrideModels(
 	return c.UpdateAgent(ctx, ws.ID)
 }
 
-// restoreModelFromSession reads the last assistant message in the
-// session and, if it used a different provider/model than the current
-// config, updates the preferred model on the server provided the
-// provider/model is still available. This ensures that continuing a
-// session uses the same model that produced the last response.
-func restoreModelFromSession(ctx context.Context, c *client.Client, ws *proto.Workspace, sessionID string) error {
-	msgs, err := c.ListMessages(ctx, ws.ID, sessionID)
-	if err != nil {
-		return fmt.Errorf("failed to list messages: %w", err)
-	}
-
-	var lastAssistant *proto.Message
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == proto.Assistant && !msgs[i].IsSummaryMessage {
-			lastAssistant = &msgs[i]
-			break
-		}
-	}
-	if lastAssistant == nil || lastAssistant.Provider == "" || lastAssistant.Model == "" {
-		return nil
-	}
-
-	cfg := ws.Config
-	currentLarge := cfg.Models[config.SelectedModelTypeLarge]
-	if currentLarge.Provider == lastAssistant.Provider && currentLarge.Model == lastAssistant.Model {
-		return nil
-	}
-
-	if !cfg.IsModelAvailable(lastAssistant.Provider, lastAssistant.Model) {
-		slog.Debug("Skipping model restoration: provider/model not available",
-			"provider", lastAssistant.Provider,
-			"model", lastAssistant.Model)
-		return nil
-	}
-
-	selectedModel := config.SelectedModel{
-		Provider: lastAssistant.Provider,
-		Model:    lastAssistant.Model,
-	}
-	if err := c.UpdatePreferredModel(ctx, ws.ID, config.ScopeWorkspace, config.SelectedModelTypeLarge, selectedModel); err != nil {
-		return fmt.Errorf("failed to set large model: %w", err)
-	}
-
-	if _, ok := cfg.Models[config.SelectedModelTypeSmall]; !ok {
-		sm, err := c.GetDefaultSmallModel(ctx, ws.ID, lastAssistant.Provider)
-		if err != nil {
-			slog.Warn("Failed to get default small model", "error", err)
-		} else if sm != nil {
-			if err := c.UpdatePreferredModel(ctx, ws.ID, config.ScopeWorkspace, config.SelectedModelTypeSmall, *sm); err != nil {
-				slog.Warn("Failed to set small model during session restore", "error", err)
-			}
-		}
-	}
-
-	return c.UpdateAgent(ctx, ws.ID)
-}
-
-// overrideReasoningEffort validates the requested reasoning effort against
-// the large model in effect for this run (which may have been overridden by
-// --model or restored from a continued session) and applies it on the
-// server.
-func overrideReasoningEffort(ctx context.Context, c *client.Client, wsID, reasoningEffort string) error {
+// pinSessionToDefault pins a session to the server's default large model.
+func pinSessionToDefault(ctx context.Context, c *client.Client, wsID, sessionID string) error {
 	cfg, err := c.GetConfig(ctx, wsID)
 	if err != nil {
 		return fmt.Errorf("failed to get config: %w", err)
 	}
+	if err := c.SetSessionModel(ctx, wsID, sessionID, cfg.Models[config.SelectedModelTypeLarge]); err != nil {
+		return fmt.Errorf("failed to set session model: %w", err)
+	}
+	return nil
+}
 
-	selected, ok := cfg.Models[config.SelectedModelTypeLarge]
-	if !ok {
+// overrideReasoningEffort validates the requested reasoning effort against
+// the model the session runs on and applies it to that session.
+func overrideReasoningEffort(ctx context.Context, c *client.Client, wsID, sessionID, reasoningEffort string) error {
+	cfg, err := c.GetConfig(ctx, wsID)
+	if err != nil {
+		return fmt.Errorf("failed to get config: %w", err)
+	}
+	info, err := c.GetAgentSessionInfo(ctx, wsID, sessionID)
+	if err != nil {
+		return fmt.Errorf("failed to get the session's model: %w", err)
+	}
+	selected := info.ModelCfg
+	if selected.Model == "" {
 		return fmt.Errorf("no large model selected; set one with the --model flag or 'model large'")
 	}
 	if err := cfg.ValidateReasoningEffort(selected.Provider, selected.Model, reasoningEffort); err != nil {
@@ -650,10 +715,7 @@ func overrideReasoningEffort(ctx context.Context, c *client.Client, wsID, reason
 		"provider", selected.Provider,
 		"model", selected.Model,
 		"reasoning_effort", reasoningEffort)
-	if err := c.UpdatePreferredModel(ctx, wsID, config.ScopeWorkspace, config.SelectedModelTypeLarge, selected); err != nil {
-		return fmt.Errorf("failed to set reasoning effort: %w", err)
-	}
-	return c.UpdateAgent(ctx, wsID)
+	return c.SetSessionModel(ctx, wsID, sessionID, selected)
 }
 
 type modelMatch struct {

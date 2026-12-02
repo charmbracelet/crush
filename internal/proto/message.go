@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -32,6 +33,8 @@ type Message struct {
 	Provider                string        `json:"provider"`
 	PrismModelID            string        `json:"prism_model_id,omitempty"`
 	PrismModelName          string        `json:"prism_model_name,omitempty"`
+	PrismModelEffortID      string        `json:"prism_model_effort_id,omitempty"`
+	PrismModelEffortName    string        `json:"prism_model_effort_name,omitempty"`
 	PrismHypercreditSavings *float64      `json:"prism_hypercredit_savings,omitempty"`
 	PrismDollarSavings      *float64      `json:"prism_dollar_savings,omitempty"`
 	CreatedAt               int64         `json:"created_at"`
@@ -202,6 +205,8 @@ type SubAgentReport struct {
 	Failed bool   `json:"failed,omitempty"`
 	// Model is provider/model, for display.
 	Model string `json:"model,omitempty"`
+	// Job is the background shell ID when a finished job sent the report.
+	Job string `json:"job,omitempty"`
 }
 
 func (SubAgentReport) isPart() {}
@@ -565,7 +570,9 @@ func MarshalParts(parts []ContentPart) ([]byte, error) {
 	return json.Marshal(wrappedParts)
 }
 
-// UnmarshalParts unmarshals content parts from JSON.
+// UnmarshalParts unmarshals content parts from JSON. A part of a type this
+// build does not know, such as one added by a newer server, is skipped so
+// that the rest of the message still decodes.
 func UnmarshalParts(data []byte) ([]ContentPart, error) {
 	temp := []json.RawMessage{}
 
@@ -641,7 +648,7 @@ func UnmarshalParts(data []byte) ([]ContentPart, error) {
 			}
 			parts = append(parts, part)
 		default:
-			return nil, fmt.Errorf("unknown part type: %s", wrapper.Type)
+			slog.Debug("Skipping unknown message part type", "type", wrapper.Type)
 		}
 	}
 

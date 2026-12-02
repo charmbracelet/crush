@@ -8,13 +8,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/crush/internal/oauth"
+	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
@@ -315,6 +318,27 @@ func TestCreateTransport_StdioResolution(t *testing.T) {
 		require.Equal(t, []string{"forgejo-mcp", "--token", "$MCP_MISSING"}, ct.Command.Args)
 		require.Contains(t, ct.Command.Env, "TOKEN=$(vault read -f token)")
 	})
+}
+
+// TestCreateTransport_StdioStartsInWorkingDir guards that a stdio MCP
+// server starts in the workspace directory, not the server process's cwd.
+func TestCreateTransport_StdioStartsInWorkingDir(t *testing.T) {
+	isolated := t.TempDir()
+	t.Setenv("HOME", isolated)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(isolated, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(isolated, ".local", "share"))
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+
+	workingDir := t.TempDir()
+	cfg, err := config.Init(t.Context(), workingDir, t.TempDir(), false)
+	require.NoError(t, err)
+
+	m := config.MCPConfig{Type: config.MCPStdio, Command: "sh", Args: []string{"server.sh"}}
+	tr, _, err := createTransport(t.Context(), cfg, "test", m, shellResolverWithPath(t, nil))
+	require.NoError(t, err)
+	ct, ok := tr.(*mcp.CommandTransport)
+	require.True(t, ok, "expected CommandTransport, got %T", tr)
+	require.Equal(t, workingDir, ct.Command.Dir)
 }
 
 // TestCreateTransport_HeadersResolution pins that a single failing
@@ -919,5 +943,103 @@ func TestCreateSession_Sessionless(t *testing.T) {
 		_, err = sess.ListTools(t.Context(), &mcp.ListToolsParams{})
 		require.NoError(t, err, "a 404 on the listen stream must not break later RPCs")
 		require.GreaterOrEqual(t, listenTotal.Load(), int64(1), "expected the listen stream attempt")
+	})
+}
+
+// TestClose_LastReferenceClosesSessions guards that one workspace's
+// teardown leaves MCP sessions open while another still holds a reference,
+// and that Close never shuts the event broker down.
+func TestClose_LastReferenceClosesSessions(t *testing.T) {
+	const name = "close-refcount"
+	t.Cleanup(func() { sessions.Del(name) })
+
+	sess, sessCtx := liveSession(t, "do_thing")
+	sessions.Set(name, sess)
+	events := SubscribeEvents(t.Context())
+
+	Acquire()
+	Acquire()
+
+	require.NoError(t, Close(t.Context()))
+	require.NoError(t, sessCtx.Err(), "Close must leave the sessions open while another reference is held")
+
+	require.NoError(t, Close(t.Context()))
+	require.ErrorIs(t, sessCtx.Err(), context.Canceled, "the last Close must close the sessions")
+
+	broker.Publish(pubsub.UpdatedEvent, Event{Type: EventStateChanged, Name: name})
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case ev, ok := <-events:
+			require.True(t, ok, "Close must not shut the event broker down")
+			if ev.Payload.Name == name {
+				return
+			}
+		case <-timeout:
+			t.Fatal("timed out waiting for an event published after Close")
+		}
+	}
+}
+
+// stdioServerEnv makes the test binary serve MCP over stdio instead of
+// running tests, so tests can start a real stdio server child.
+const stdioServerEnv = "CRUSH_TEST_MCP_STDIO_SERVER"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(stdioServerEnv) == "1" {
+		server := mcp.NewServer(&mcp.Implementation{Name: "stdio-test"}, nil)
+		if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// TestCreateSession_StdioLifetime guards that a stdio server outlives the
+// context it was started under. Callers pass short-lived contexts (an HTTP
+// request in client/server mode, the tool call that renews a dead session),
+// so binding the child to them killed it as soon as the call returned while
+// the server was still reported as connected.
+func TestCreateSession_StdioLifetime(t *testing.T) {
+	t.Parallel()
+
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	m := config.MCPConfig{
+		Type:    config.MCPStdio,
+		Command: exe,
+		Env:     map[string]string{stdioServerEnv: "1"},
+	}
+	resolver := shellResolverWithPath(t, nil)
+
+	t.Run("outlives the context that started it", func(t *testing.T) {
+		t.Parallel()
+		const name = "stdio-outlives-ctx"
+		t.Cleanup(func() { states.Del(name) })
+
+		ctx, cancel := context.WithCancel(t.Context())
+		sess, err := createSession(ctx, nil, name, m, resolver, false)
+		require.NoError(t, err)
+		t.Cleanup(func() { closeSession(name, sess) })
+
+		cancel()
+		// The child used to be killed right after ctx ended; give that time
+		// to happen.
+		time.Sleep(200 * time.Millisecond)
+		require.NoError(t, pingSession(t.Context(), sess, 5*time.Second),
+			"the server must keep running after the context that started it ends")
+	})
+
+	t.Run("a cancelled context aborts the connect", func(t *testing.T) {
+		t.Parallel()
+		const name = "stdio-cancelled-connect"
+		t.Cleanup(func() { states.Del(name) })
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		sess, err := createSession(ctx, nil, name, m, resolver, false)
+		require.Error(t, err)
+		require.Nil(t, sess)
 	})
 }

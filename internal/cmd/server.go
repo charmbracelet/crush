@@ -43,6 +43,12 @@ Usage:
 While the server is running, browse the HTTP API docs at /v1/docs/
 (e.g. http://127.0.0.1:8080/v1/docs/). The OpenAPI 3.1 spec is served
 at /v1/docs/openapi.json.
+
+The server keeps running until it is stopped (Ctrl+C, SIGTERM, or a
+shutdown request), and its workspaces remain hosted after their clients
+detach or exit. That supports headless workflows; delete a workspace
+explicitly to close it. Unlike a server a client spawns on demand, one
+started this way does not reap itself or its workspaces when idle.
 `,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		dataDir, err := cmd.Flags().GetString("data-dir")
@@ -58,6 +64,7 @@ at /v1/docs/openapi.json.
 		if err != nil {
 			return fmt.Errorf("failed to load configuration: %v", err)
 		}
+		cfg.Config().Options.Experimental.ExportEnv()
 
 		hostURL, err := server.ParseHostURL(serverHost)
 		if err != nil {
@@ -74,6 +81,12 @@ at /v1/docs/openapi.json.
 
 		srv := server.NewServer(cfg, hostURL.Scheme, hostURL.Host)
 		srv.SetLogger(slog.Default())
+		if os.Getenv(spawnedServerEnv) == "" {
+			// Started explicitly: keep running when idle and keep hosted
+			// workspaces open for headless work whose caller exits.
+			srv.DisableIdleShutdown()
+			srv.DisableWorkspaceAutoClose()
+		}
 		slog.Info("Starting Crush server...", "addr", serverHost)
 
 		errch := make(chan error, 1)
@@ -112,7 +125,7 @@ at /v1/docs/openapi.json.
 // awaitStop blocks until the root context is cancelled by a termination
 // signal, returning nil, or the server stops on its own, returning its
 // error. A server has no terminal to lose, so SIGHUP reloads config here
-// instead of stopping it.
+// instead of stopping it, and is ignored once a stop has begun.
 func awaitStop(ctx context.Context, srv *server.Server, errch <-chan error) error {
 	signal.Reset(syscall.SIGHUP)
 	hupch := make(chan os.Signal, 1)
@@ -129,6 +142,10 @@ func awaitStop(ctx context.Context, srv *server.Server, errch <-chan error) erro
 			}
 			cancel()
 		case <-ctx.Done():
+			// On its own, the deferred Stop would give SIGHUP back its
+			// default action, and a late one (the terminal closing after
+			// Ctrl+C, say) would kill the process mid-shutdown.
+			signal.Ignore(syscall.SIGHUP)
 			slog.Info("Received termination signal...")
 			return nil
 		case err := <-errch:

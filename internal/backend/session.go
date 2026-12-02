@@ -3,8 +3,10 @@ package backend
 import (
 	"context"
 
+	"github.com/charmbracelet/crush/internal/agent"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/session"
@@ -53,9 +55,15 @@ func (b *Backend) GetAgentSession(ctx context.Context, workspaceID, sessionID st
 		return proto.AgentSession{}, err
 	}
 
-	var isSessionBusy bool
-	if ws.AgentCoordinator != nil {
-		isSessionBusy = ws.AgentCoordinator.IsSessionBusy(sessionID)
+	var (
+		isSessionBusy bool
+		model         agent.Model
+	)
+	if coord := ws.Coordinator(); coord != nil {
+		isSessionBusy = coord.IsSessionBusy(sessionID)
+		// A model that fails to build is reported as unknown, not as an
+		// error, so the busy state still reads.
+		model, _ = coord.SessionModel(ctx, sessionID)
 	}
 
 	return proto.AgentSession{
@@ -63,7 +71,9 @@ func (b *Backend) GetAgentSession(ctx context.Context, workspaceID, sessionID st
 			ID:    se.ID,
 			Title: se.Title,
 		},
-		IsBusy: isSessionBusy,
+		IsBusy:   isSessionBusy,
+		Model:    model.CatwalkCfg,
+		ModelCfg: model.ModelCfg,
 	}, nil
 }
 
@@ -76,8 +86,8 @@ func (b *Backend) ListSessionMessages(ctx context.Context, workspaceID, sessionI
 
 	// Every remote client reads through here, so this is where interrupted
 	// calls get settled for them.
-	if ws.AgentCoordinator != nil {
-		return ws.AgentCoordinator.ListSettledMessages(ctx, sessionID)
+	if coord := ws.Coordinator(); coord != nil {
+		return coord.ListSettledMessages(ctx, sessionID)
 	}
 	// Drain debounced updates so clients observe the latest in-memory state.
 	if err := ws.Messages.FlushAll(ctx); err != nil {
@@ -87,7 +97,7 @@ func (b *Backend) ListSessionMessages(ctx context.Context, workspaceID, sessionI
 }
 
 // ListSessionHistory returns the history items for a session.
-func (b *Backend) ListSessionHistory(ctx context.Context, workspaceID, sessionID string) (any, error) {
+func (b *Backend) ListSessionHistory(ctx context.Context, workspaceID, sessionID string) ([]history.File, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return nil, err
@@ -154,7 +164,11 @@ func (b *Backend) SetMCPServerConfigDisabled(ctx context.Context, workspaceID, n
 	if err != nil {
 		return err
 	}
-	return mcptools.SetConfigDisabled(ctx, ws.Cfg, config.ScopeGlobal, name, disabled, override)
+	if err := mcptools.SetConfigDisabled(ctx, ws.Cfg, config.ScopeGlobal, name, disabled, override); err != nil {
+		return err
+	}
+	announceConfigChanged(ws)
+	return nil
 }
 
 // SkillsDisabled returns the skills disabled for the given workspace's
@@ -198,7 +212,11 @@ func (b *Backend) SetSkillConfigDisabled(ctx context.Context, workspaceID, name 
 		return err
 	}
 
-	return ws.Cfg.SetSkillDisabledConfig(config.ScopeGlobal, name, disabled)
+	if err := ws.Cfg.SetSkillDisabledConfig(config.ScopeGlobal, name, disabled); err != nil {
+		return err
+	}
+	announceConfigChanged(ws)
+	return nil
 }
 
 // StartMCPServer starts the named MCP server for the given workspace even

@@ -1,7 +1,6 @@
 package chat
 
 import (
-	"strings"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/message"
@@ -88,9 +87,6 @@ func (p *PendingAssistantItem) ID() string { return PendingAssistantID }
 // FilterValue implements list.Item.
 func (p *PendingAssistantItem) FilterValue() string { return "" }
 
-// Finished implements list.Item. Never finished; it is removed instead.
-func (p *PendingAssistantItem) Finished() bool { return false }
-
 // Spinning implements [Animatable].
 func (p *PendingAssistantItem) Spinning() bool { return true }
 
@@ -121,9 +117,5 @@ func (p *PendingAssistantItem) RawRender(int) string { return p.anim.Render() }
 // Render implements list.Item.
 func (p *PendingAssistantItem) Render(width int) string {
 	prefix := p.sty.Messages.AssistantBlurred.Render()
-	lines := strings.Split(p.RawRender(width), "\n")
-	for i, line := range lines {
-		lines[i] = prefix + line
-	}
-	return strings.Join(lines, "\n")
+	return prefixLines(p.RawRender(width), prefix)
 }

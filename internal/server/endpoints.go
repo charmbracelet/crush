@@ -12,7 +12,9 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 	return []apigen.Endpoint{
 		apigen.Get("/v1/health").
 			Summary("Health check").
+			Description("Answers 503 once the server has committed to shutting down.").
 			Tags("system").
+			Fails(503).
 			Handle(c.handleGetHealth),
 
 		apigen.Get("/v1/version").
@@ -159,7 +161,10 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 				"question prompts are scoped to the session the client currently "+
 				"views (see POST current-session): they are only delivered to clients "+
 				"viewing the session that raised them, and clients viewing no session "+
-				"receive none. All other events are workspace-wide.").
+				"receive none. All other events are workspace-wide. A client that "+
+				"falls so far behind that events are dropped for it has its stream "+
+				"closed; it should reconnect, re-report its current session, which "+
+				"re-delivers pending prompts, and re-read the state it shows.").
 			Tags("workspaces").
 			PathParam("id", "Workspace ID").
 			RequiredQueryParam("client_id", "Client ID (UUID)").
@@ -287,6 +292,15 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(404, 500).
 			Handle(c.handleGetWorkspaceLSPDiagnostics),
 
+		apigen.Get("/v1/workspaces/{id}/lsps/{lsp}/diagnostic-counts").
+			Summary("Get LSP diagnostic counts by severity").
+			Tags("lsp").
+			PathParam("id", "Workspace ID").
+			PathParam("lsp", "LSP client name").
+			Responds(proto.LSPDiagnosticCounts{}).
+			Fails(404, 500).
+			Handle(c.handleGetWorkspaceLSPDiagnosticCounts),
+
 		apigen.Post("/v1/workspaces/{id}/lsps/start").
 			Summary("Start LSP server").
 			Tags("lsp").
@@ -319,6 +333,18 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(400, 404, 500).
 			Handle(c.handlePostWorkspacePermissionsGrant),
 
+		apigen.Post("/v1/workspaces/{id}/sessions/{sid}/auto-approve").
+			Summary("Auto-approve a session's permissions").
+			Description("Grants every permission request the session raises from "+
+				"now on without prompting, as `crush run` does for its own session. "+
+				"Other sessions keep prompting. The approval lasts while the "+
+				"workspace is hosted.").
+			Tags("permissions").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			Fails(404, 500).
+			Handle(c.handlePostWorkspaceSessionAutoApprove),
+
 		apigen.Post("/v1/workspaces/{id}/questions/answer").
 			Summary("Answer question batch").
 			Tags("questions").
@@ -330,8 +356,12 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 
 		apigen.Post("/v1/workspaces/{id}/questions/cancel").
 			Summary("Cancel question batch").
+			Description("Cancels the batch the body names. Without a body "+
+				"it cancels the only pending batch, and nothing when "+
+				"several are pending.").
 			Tags("questions").
 			PathParam("id", "Workspace ID").
+			Accepts(proto.QuestionCancel{}).
 			Responds(proto.QuestionAnswerResponse{}).
 			Fails(400, 404, 500).
 			Handle(c.handlePostWorkspaceQuestionsCancel),
@@ -416,6 +446,16 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceAgentMain),
 
+		apigen.Post("/v1/workspaces/{id}/agent/sessions/{sid}/model").
+			Summary("Set session model").
+			Description("Pins a session to a model selection, applying from its next turn without changing the default for other sessions.").
+			Tags("agent").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			Accepts(proto.AgentSetSessionModelRequest{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePostWorkspaceSessionModel),
+
 		apigen.Get("/v1/workspaces/{id}/agent/sessions/{sid}").
 			Summary("Get agent session").
 			Tags("agent").
@@ -442,6 +482,16 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Responds(0).
 			Fails(404, 500).
 			Handle(c.handleGetWorkspaceAgentSessionPromptQueued),
+
+		apigen.Get("/v1/workspaces/{id}/agent/sessions/{sid}/jobs/running").
+			Summary("Get running background jobs").
+			Description("Returns the number of background shells the agent has running for the session's tree.").
+			Tags("agent").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			Responds(0).
+			Fails(404, 500).
+			Handle(c.handleGetWorkspaceAgentSessionRunningJobs),
 
 		apigen.Get("/v1/workspaces/{id}/agent/sessions/{sid}/prompts/list").
 			Summary("List queued prompts").

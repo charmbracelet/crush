@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/client"
@@ -28,9 +30,11 @@ import (
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/server"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/sshaskpass"
+	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 	"github.com/pkg/browser"
@@ -47,10 +51,20 @@ type ClientWorkspace struct {
 	ws     proto.Workspace
 	skills *skills.Manager
 	// lastSession is the most recent session ID reported via
-	// SetCurrentSession. The subscription loop re-asserts it after a
-	// reconnect, because the server's per-client presence entry (or the
-	// whole workspace) may have been re-created in the meantime.
+	// SetCurrentSession, "" for the landing screen. The subscription loop
+	// reports it every time the event stream attaches: the server only
+	// accepts a report from an attached client, and its presence entry (or
+	// the whole workspace) may have been re-created in the meantime.
 	lastSession string
+	// presenceMu serializes session reports, so a report the subscription
+	// loop read before a newer SetCurrentSession can never reach the
+	// server after it.
+	presenceMu sync.Mutex
+	// mainAgent is the agent this client last made the main agent (empty
+	// until it switches). Recovery restores it: a re-created workspace
+	// runs the coder agent, so plan mode would otherwise get write tools
+	// while the UI still says plan.
+	mainAgent string
 
 	// subCtx bounds the lifetime of the event subscription (and its
 	// reconnect loop). Shutdown cancels it so Subscribe stops
@@ -68,6 +82,26 @@ type ClientWorkspace struct {
 	// herdrClient reports agent state to herdr when running inside
 	// a herdr-managed pane. Nil when not in a herdr environment.
 	herdrClient *herdr.Client
+
+	// respawnServer brings a server back on the client's address after the
+	// previous one died. Nil leaves the loop retrying the address.
+	respawnServer func(context.Context) error
+}
+
+// ClientWorkspaceOption configures a ClientWorkspace at construction time.
+type ClientWorkspaceOption func(*ClientWorkspace)
+
+// WithServerRespawn sets the hook the subscription loop calls when the
+// server is gone, that is, nothing listens on its address any more. The
+// hook should start a server there; the loop then finds that the new server
+// does not know this workspace and re-registers it. The hook runs on the
+// subscription goroutine with the subscription context, which Shutdown
+// cancels, and the loop stops calling it once that happens. Its failures
+// count toward the loop's escalation to a stuck connection.
+func WithServerRespawn(respawn func(ctx context.Context) error) ClientWorkspaceOption {
+	return func(w *ClientWorkspace) {
+		w.respawnServer = respawn
+	}
 }
 
 // SSE reconnect backoff bounds for the workspace event stream. Declared
@@ -85,7 +119,7 @@ var (
 // manager is constructed with WithGlobalMirror because the client
 // process represents exactly one workspace and the TUI reads
 // skills.GetLatestStates directly at construction time.
-func NewClientWorkspace(c *client.Client, ws proto.Workspace) *ClientWorkspace {
+func NewClientWorkspace(c *client.Client, ws proto.Workspace, opts ...ClientWorkspaceOption) *ClientWorkspace {
 	if ws.Config != nil {
 		ws.Config.SetupAgents()
 		ws.Config.NormalizeOptions()
@@ -93,7 +127,7 @@ func NewClientWorkspace(c *client.Client, ws proto.Workspace) *ClientWorkspace {
 	states := protoToSkillStates(ws.Skills)
 	mgr := skills.NewManager(nil, nil, states, skills.WithGlobalMirror())
 	subCtx, subCancel := context.WithCancel(context.Background())
-	return &ClientWorkspace{
+	w := &ClientWorkspace{
 		client:      c,
 		ws:          ws,
 		skills:      mgr,
@@ -102,6 +136,10 @@ func NewClientWorkspace(c *client.Client, ws proto.Workspace) *ClientWorkspace {
 		subDone:     make(chan struct{}),
 		herdrClient: herdr.Init(),
 	}
+	for _, opt := range opts {
+		opt(w)
+	}
+	return w
 }
 
 // refreshWorkspace re-fetches the workspace from the server, updating
@@ -196,10 +234,40 @@ func (w *ClientWorkspace) ParseAgentToolSessionID(sessionID string) (string, str
 // state.
 func (w *ClientWorkspace) SetCurrentSession(ctx context.Context, sessionID string) error {
 	w.herdrClient.SetSessionID(sessionID)
+	w.presenceMu.Lock()
+	defer w.presenceMu.Unlock()
 	w.mu.Lock()
 	w.lastSession = sessionID
 	w.mu.Unlock()
+	return w.sendCurrentSession(ctx, sessionID)
+}
+
+// presenceReportTimeout bounds a session report, so a wedged server cannot
+// hold up the reports that follow it.
+const presenceReportTimeout = 5 * time.Second
+
+// sendCurrentSession sends a session report. Callers hold presenceMu.
+func (w *ClientWorkspace) sendCurrentSession(ctx context.Context, sessionID string) error {
+	ctx, cancel := context.WithTimeout(ctx, presenceReportTimeout)
+	defer cancel()
 	return w.client.SetCurrentSession(ctx, w.workspaceID(), sessionID)
+}
+
+// reportCurrentSession tells the server which session this client views
+// once its event stream has attached. The server sends a client that never
+// reported every session's permission and question prompts, and rejects a
+// report made before the stream attached, so without this a window on the
+// landing screen, or one whose first report lost that race, would pop up
+// prompts for sessions it does not show.
+func (w *ClientWorkspace) reportCurrentSession() {
+	w.presenceMu.Lock()
+	defer w.presenceMu.Unlock()
+	w.mu.RLock()
+	sid := w.lastSession
+	w.mu.RUnlock()
+	if err := w.sendCurrentSession(w.subCtx, sid); err != nil && w.subCtx.Err() == nil {
+		slog.Warn("Failed to report the current session", "error", err)
+	}
 }
 
 // RoutesChannelEvents reports true: the server backend injects each
@@ -241,15 +309,21 @@ func (w *ClientWorkspace) AgentRun(ctx context.Context, sessionID, prompt string
 	// The interactive TUI matches notify.RunComplete by session, not
 	// RunID, so passing an empty RunID is correct here: it skips the
 	// correlator stamping path without functional consequences.
-	return w.client.SendMessage(ctx, w.workspaceID(), sessionID, "", "", prompt, attachments...)
+	return w.client.SendMessage(ctx, w.workspaceID(), sessionID, "", prompt, attachments...)
 }
 
+// AgentRunChannel is unreachable in client/server mode: the TUI skips
+// local injection when the workspace routes channel events itself, so
+// the server's injection path owns every channel-originated turn.
+// Returning an error rather than sending the channel over the wire
+// keeps the channel binding of a run server-side only — a client must
+// not be able to mark its own turn as channel-originated.
 func (w *ClientWorkspace) AgentRunChannel(ctx context.Context, channel, sessionID, prompt string, attachments ...message.Attachment) error {
-	return w.client.SendMessage(ctx, w.workspaceID(), sessionID, "", channel, prompt, attachments...)
+	return errors.New("channel-originated runs are injected server-side in client/server mode")
 }
 
-func (w *ClientWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, _ func(string), _ bool) (proto.ShellCommandResponse, error) {
-	return w.client.RunShellCommand(ctx, w.workspaceID(), sessionID, command, termWidth)
+func (w *ClientWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, _ func(string), isFirstMessage bool) (proto.ShellCommandResponse, error) {
+	return w.client.RunShellCommand(ctx, w.workspaceID(), sessionID, command, termWidth, isFirstMessage)
 }
 
 func (w *ClientWorkspace) AgentCancel(sessionID string) {
@@ -277,10 +351,7 @@ func (w *ClientWorkspace) AgentModel() AgentModel {
 	if err != nil {
 		return AgentModel{}
 	}
-	return AgentModel{
-		CatwalkCfg: info.Model,
-		ModelCfg:   info.ModelCfg,
-	}
+	return agentInfoModel(info)
 }
 
 func (w *ClientWorkspace) AgentIsReady() bool {
@@ -289,6 +360,23 @@ func (w *ClientWorkspace) AgentIsReady() bool {
 
 func (w *ClientWorkspace) AgentReadyErr() error {
 	info, err := w.client.GetAgentInfo(context.Background(), w.workspaceID())
+	return agentInfoReadyErr(info, err)
+}
+
+// AgentStatus answers AgentReadyErr, AgentIsBusy and AgentModel from a
+// single agent info request, so a caller that needs all three makes one
+// round trip instead of three.
+func (w *ClientWorkspace) AgentStatus() AgentStatus {
+	info, err := w.client.GetAgentInfo(context.Background(), w.workspaceID())
+	if err := agentInfoReadyErr(info, err); err != nil {
+		return AgentStatus{ReadyErr: err}
+	}
+	return AgentStatus{Busy: info.IsBusy, Model: agentInfoModel(info)}
+}
+
+// agentInfoReadyErr maps the result of an agent info request to the error
+// AgentReadyErr reports.
+func agentInfoReadyErr(info *proto.AgentInfo, err error) error {
 	if err != nil {
 		if errors.Is(err, client.ErrNotFound) {
 			// The server answered, it just does not know this workspace
@@ -307,8 +395,24 @@ func (w *ClientWorkspace) AgentReadyErr() error {
 	return nil
 }
 
+func agentInfoModel(info *proto.AgentInfo) AgentModel {
+	return AgentModel{
+		Agent:      info.MainAgent,
+		CatwalkCfg: info.Model,
+		ModelCfg:   info.ModelCfg,
+	}
+}
+
 func (w *ClientWorkspace) AgentQueuedPrompts(sessionID string) int {
 	count, err := w.client.GetAgentSessionQueuedPrompts(context.Background(), w.workspaceID(), sessionID)
+	if err != nil {
+		return 0
+	}
+	return count
+}
+
+func (w *ClientWorkspace) AgentRunningBackgroundJobs(sessionID string) int {
+	count, err := w.client.GetAgentSessionRunningJobs(context.Background(), w.workspaceID(), sessionID)
 	if err != nil {
 		return 0
 	}
@@ -328,7 +432,13 @@ func (w *ClientWorkspace) AgentClearQueue(sessionID string) {
 }
 
 func (w *ClientWorkspace) AgentSetMain(agentID string) error {
-	return w.client.SetMainAgent(context.Background(), w.workspaceID(), agentID)
+	if err := w.client.SetMainAgent(context.Background(), w.workspaceID(), agentID); err != nil {
+		return err
+	}
+	w.mu.Lock()
+	w.mainAgent = agentID
+	w.mu.Unlock()
+	return nil
 }
 
 func (w *ClientWorkspace) AgentSummarize(ctx context.Context, sessionID string) error {
@@ -337,6 +447,21 @@ func (w *ClientWorkspace) AgentSummarize(ctx context.Context, sessionID string) 
 
 func (w *ClientWorkspace) UpdateAgentModel(ctx context.Context) error {
 	return w.client.UpdateAgent(ctx, w.workspaceID())
+}
+
+// SetSessionModel pins a session to a model selection on the server,
+// applying from its next turn.
+func (w *ClientWorkspace) SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error {
+	return w.client.SetSessionModel(ctx, w.workspaceID(), sessionID, model)
+}
+
+// AgentSessionStatus answers from a single request.
+func (w *ClientWorkspace) AgentSessionStatus(sessionID string) (busy bool, model AgentModel) {
+	info, err := w.client.GetAgentSessionInfo(context.Background(), w.workspaceID(), sessionID)
+	if err != nil {
+		return false, AgentModel{}
+	}
+	return info.IsBusy, AgentModel{CatwalkCfg: info.Model, ModelCfg: info.ModelCfg}
 }
 
 func (w *ClientWorkspace) InitCoderAgent(ctx context.Context) error {
@@ -357,6 +482,11 @@ func (w *ClientWorkspace) GetDefaultSmallModel(providerID string) config.Selecte
 
 // -- Permissions --
 
+// PermissionGrant grants a permission request once. Like the other
+// answers, it leaves the params out of the request it sends back: the
+// server resolves a request by its ID and never reads them, and older
+// servers reject an MCP tool's params, which are a JSON string, so
+// sending them would lose the answer.
 func (w *ClientWorkspace) PermissionGrant(perm permission.PermissionRequest) bool {
 	resolved, _ := w.client.GrantPermission(context.Background(), w.workspaceID(), proto.PermissionGrant{
 		Permission: proto.PermissionRequest{
@@ -367,7 +497,6 @@ func (w *ClientWorkspace) PermissionGrant(perm permission.PermissionRequest) boo
 			Description: perm.Description,
 			Action:      perm.Action,
 			Path:        perm.Path,
-			Params:      perm.Params,
 		},
 		Action: proto.PermissionAllow,
 	})
@@ -384,7 +513,6 @@ func (w *ClientWorkspace) PermissionGrantPersistent(perm permission.PermissionRe
 			Description: perm.Description,
 			Action:      perm.Action,
 			Path:        perm.Path,
-			Params:      perm.Params,
 		},
 		Action: proto.PermissionAllowForSession,
 	})
@@ -401,7 +529,6 @@ func (w *ClientWorkspace) PermissionDeny(perm permission.PermissionRequest) bool
 			Description: perm.Description,
 			Action:      perm.Action,
 			Path:        perm.Path,
-			Params:      perm.Params,
 		},
 		Action: proto.PermissionDeny,
 	})
@@ -425,9 +552,10 @@ func (w *ClientWorkspace) HostContext(ctx context.Context) (proto.HostContext, e
 // -- Questions --
 
 // QuestionAnswer submits answers for a question via the client SDK.
-func (w *ClientWorkspace) QuestionAnswer(responses []question.Answer) bool {
+func (w *ClientWorkspace) QuestionAnswer(batchID string, responses []question.Answer) bool {
 	protoResp := proto.QuestionAnswer{
-		Responses: make([]proto.QuestionResponse, len(responses)),
+		BatchRequestID: batchID,
+		Responses:      make([]proto.QuestionResponse, len(responses)),
 	}
 	for i, r := range responses {
 		protoResp.Responses[i] = proto.QuestionResponse{
@@ -447,8 +575,8 @@ func (w *ClientWorkspace) QuestionAnswer(responses []question.Answer) bool {
 }
 
 // QuestionCancel cancels the pending question via the client SDK.
-func (w *ClientWorkspace) QuestionCancel() bool {
-	cancelled, err := w.client.CancelQuestionBatch(context.Background(), w.workspaceID())
+func (w *ClientWorkspace) QuestionCancel(batchID string) bool {
+	cancelled, err := w.client.CancelQuestionBatch(context.Background(), w.workspaceID(), batchID)
 	if err != nil {
 		slog.Error("Failed to cancel question", "error", err)
 		return false
@@ -570,7 +698,23 @@ func (w *ClientWorkspace) LSPGetStates() map[string]LSPClientInfo {
 	return result
 }
 
+// LSPGetDiagnosticCounts asks the server for the counts it keeps cached,
+// rather than fetching every diagnostic only to count them here.
 func (w *ClientWorkspace) LSPGetDiagnosticCounts(name string) lsp.DiagnosticCounts {
+	c, err := w.client.GetLSPDiagnosticCounts(context.Background(), w.workspaceID(), name)
+	if err == nil {
+		return lsp.DiagnosticCounts{
+			Error:       c.Error,
+			Warning:     c.Warning,
+			Information: c.Information,
+			Hint:        c.Hint,
+		}
+	}
+	if !errors.Is(err, client.ErrNotFound) {
+		return lsp.DiagnosticCounts{}
+	}
+	// A server predating the counts endpoint answers 404; count its full
+	// diagnostics instead.
 	diags, err := w.client.GetLSPDiagnostics(context.Background(), w.workspaceID(), name)
 	if err != nil {
 		return lsp.DiagnosticCounts{}
@@ -597,6 +741,10 @@ func (w *ClientWorkspace) LSPGetDiagnosticCounts(name string) lsp.DiagnosticCoun
 
 func (w *ClientWorkspace) Config() *config.Config {
 	return w.cached().Config
+}
+
+func (w *ClientWorkspace) ShouldOnboard() bool {
+	return w.cached().ShouldOnboard
 }
 
 func (w *ClientWorkspace) WorkingDir() string {
@@ -758,8 +906,10 @@ func (w *ClientWorkspace) MCPGetStates() map[string]mcp.ClientInfo {
 				Prompts:   v.PromptCount,
 				Resources: v.ResourceCount,
 			},
-			ConnectedAt: v.ConnectedAt,
-			Channel:     v.Channel,
+			ConnectedAt:    v.ConnectedAt,
+			Channel:        v.Channel,
+			ChannelOptIn:   v.ChannelOptIn,
+			ChannelCapable: v.ChannelCapable,
 		}
 	}
 	return result
@@ -847,7 +997,11 @@ func (w *ClientWorkspace) MCPSetServerDisabled(ctx context.Context, name string,
 }
 
 func (w *ClientWorkspace) MCPSetServerConfigDisabled(ctx context.Context, name string, disabled bool) error {
-	return w.client.SetMCPServerConfigDisabled(ctx, w.workspaceID(), name, disabled)
+	err := w.client.SetMCPServerConfigDisabled(ctx, w.workspaceID(), name, disabled)
+	if err == nil {
+		w.refreshWorkspace()
+	}
+	return err
 }
 
 func (w *ClientWorkspace) SkillsDisabled(ctx context.Context) ([]string, error) {
@@ -863,7 +1017,11 @@ func (w *ClientWorkspace) SkillsEnabled(ctx context.Context) ([]string, error) {
 }
 
 func (w *ClientWorkspace) SkillSetConfigDisabled(ctx context.Context, name string, disabled bool) error {
-	return w.client.SetSkillConfigDisabled(ctx, w.workspaceID(), name, disabled)
+	err := w.client.SetSkillConfigDisabled(ctx, w.workspaceID(), name, disabled)
+	if err == nil {
+		w.refreshWorkspace()
+	}
+	return err
 }
 
 func (w *ClientWorkspace) MCPStartServer(ctx context.Context, name string) error {
@@ -942,11 +1100,11 @@ func (w *ClientWorkspace) Subscribe(program *tea.Program) {
 	w.runSubscription(program.Send)
 }
 
-// maxRecoveryEscalate is the number of consecutive failed workspace
-// recovery attempts after which the loop tells the UI the connection
-// looks unrecoverable. It keeps retrying regardless: a hard stop would
-// strand a user whose server comes back a minute later, and Shutdown can
-// always cancel it.
+// maxRecoveryEscalate is the number of consecutive failed recovery
+// attempts (re-registering the workspace or restarting the server) after
+// which the loop tells the UI the connection looks unrecoverable. It keeps
+// retrying regardless: a hard stop would strand a user whose server comes
+// back a minute later, and Shutdown can always cancel it.
 const maxRecoveryEscalate = 20
 
 // recoveryCreateTimeout bounds a single re-registration attempt. It is
@@ -962,12 +1120,15 @@ var recoveryCreateTimeout = 30 * time.Second
 // subscription context is cancelled (via Shutdown). Split out from
 // Subscribe so it can be tested without a real *tea.Program.
 //
-// Two failures need more than a retry. A 404 means the server no longer
+// Some failures need more than a retry. A 404 means the server no longer
 // knows this workspace, so resubscribing with the same ID can never
-// succeed and the loop re-registers instead. And any stream that closes
-// loses whatever was published while the client was away, so every
-// re-established stream — even one that reconnects on the first try —
-// re-asserts the client's session and asks the UI to resync.
+// succeed and the loop re-registers instead. When nothing listens on the
+// server's address at all, the server died and no retry can reach it, so
+// the loop has the respawn hook start a new one, which then answers with
+// that 404. Every stream that attaches, the first one included, reports
+// the session the client views. And any stream that closes loses whatever
+// was published while the client was away, so every re-established stream
+// — even one that reconnects on the first try — asks the UI to resync.
 func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 	w.subStarted.Store(true)
 	defer close(w.subDone)
@@ -975,12 +1136,21 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 	backoff := sseReconnectInitialBackoff
 	degraded := false
 	recoveryFailures := 0
+	// versionWarning is the server version warning last shown, so a
+	// server is not reported again on every reconnect.
+	versionWarning := ""
 	markDegraded := func(err error, stuck bool) {
 		if degraded && !stuck {
 			return
 		}
 		degraded = true
 		send(ConnectionEvent{State: ConnectionDegraded, Err: err, Stuck: stuck})
+	}
+	recoveryFailed := func(err error) {
+		recoveryFailures++
+		if recoveryFailures == maxRecoveryEscalate {
+			markDegraded(err, true)
+		}
 	}
 
 	for {
@@ -997,16 +1167,20 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 			if !errors.Is(err, client.ErrNotFound) {
 				slog.Error("Failed to subscribe to workspace events; retrying",
 					"error", err, "retry_in", backoff)
+				if w.respawnServer != nil && server.IsStaleSocketErr(err) {
+					// The server died: bring up the one the retry will reach.
+					if err := w.respawnServer(w.subCtx); err != nil && w.subCtx.Err() == nil {
+						slog.Error("Failed to restart the crush server", "error", err)
+						recoveryFailed(fmt.Errorf("%w: %v", ErrServerUnreachable, err))
+					}
+				}
 			} else if w.recoverWorkspace() == nil {
 				// Re-registered: resubscribe immediately under the fresh
 				// workspace ID.
 				backoff = sseReconnectInitialBackoff
 				continue
 			} else if w.subCtx.Err() == nil {
-				recoveryFailures++
-				if recoveryFailures == maxRecoveryEscalate {
-					markDegraded(ErrWorkspaceGone, true)
-				}
+				recoveryFailed(ErrWorkspaceGone)
 			}
 			if !w.sleepOrDone(backoff) {
 				return
@@ -1015,10 +1189,20 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 			continue
 		}
 
+		w.reportCurrentSession()
 		if degraded {
 			degraded = false
 			recoveryFailures = 0
 			w.afterReconnect(send)
+		}
+		// Recovery may have re-created the workspace on another server,
+		// so check the version on every attach. It goes after the
+		// reconnect notice so that notice does not replace it.
+		if msg := ServerVersionWarning(w.cached().Version); msg != versionWarning {
+			versionWarning = msg
+			if msg != "" {
+				send(util.InfoMsg{Type: util.InfoTypeWarn, Msg: msg, TTL: 10 * time.Second})
+			}
 		}
 		backoff = sseReconnectInitialBackoff
 		w.consumeEvents(evc, send)
@@ -1043,7 +1227,8 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 // recoverWorkspace re-registers the workspace after the server reported it
 // gone: it re-creates it from the cached snapshot (the server's own view of
 // path, data dir, flags and env), adopts the new ID, and re-initializes the
-// coder agent when the config is ready, mirroring the startup handshake. The
+// coder agent when the config is ready, mirroring the startup handshake,
+// before switching it back to the main agent this client chose. The
 // server's path dedupe means this either rejoins a live sibling workspace or
 // mints a fresh one. It must only be called from the subscription goroutine,
 // the only writer of the cached ID.
@@ -1081,9 +1266,28 @@ func (w *ClientWorkspace) recoverWorkspace() error {
 			// Matches the startup handshake: agent init failure is
 			// logged, not fatal, since the user can still pick a model.
 			slog.Error("Failed to initialize coder agent after workspace recovery", "error", err)
+		} else {
+			w.restoreMainAgent()
 		}
 	}
 	return nil
+}
+
+// restoreMainAgent switches a freshly initialized agent back to the main
+// agent this client chose. The new coordinator starts in the configured
+// default mode, so a client that switched away from it would otherwise run
+// the wrong agent while its UI shows the mode it chose. A client that never
+// switched needs nothing.
+func (w *ClientWorkspace) restoreMainAgent() {
+	w.mu.RLock()
+	agentID := w.mainAgent
+	w.mu.RUnlock()
+	if agentID == "" {
+		return
+	}
+	if err := w.client.SetMainAgent(w.subCtx, w.workspaceID(), agentID); err != nil {
+		slog.Error("Failed to restore main agent after workspace recovery", "agent", agentID, "error", err)
+	}
 }
 
 // recreateArgs derives the CreateWorkspace request used for recovery from
@@ -1098,27 +1302,30 @@ func (w *ClientWorkspace) recreateArgs() proto.Workspace {
 		Debug:          ws.Debug,
 		PermissionMode: ws.PermissionMode,
 		Channels:       ws.Channels,
-		Env:            ws.Env,
+		Prompts:        ws.Prompts,
+		Env:            os.Environ(),
 		Version:        version.Version,
 	}
 }
 
-// afterReconnect runs once a degraded subscription is re-established. It
-// re-asserts the client's current-session selection, since the server's
-// presence entry (or the whole workspace) may have been re-created while we
-// were away, re-reads the host theme, and tells the UI to resync state
-// published while detached. The SSE handler attaches the client before
-// writing its 200, so the presence call cannot be rejected as not-attached
-// here.
-func (w *ClientWorkspace) afterReconnect(send func(tea.Msg)) {
-	w.mu.RLock()
-	sid := w.lastSession
-	w.mu.RUnlock()
-	if sid != "" {
-		if err := w.SetCurrentSession(w.subCtx, sid); err != nil {
-			slog.Warn("Failed to re-assert current session after reconnect", "error", err)
-		}
+// ServerVersionWarning returns the warning to show the user when the
+// server, which reports its version in every workspace it returns, runs a
+// different Crush version than this client. It returns "" when the
+// versions match or the server is too old to report its version.
+func ServerVersionWarning(serverVersion string) string {
+	if serverVersion == "" || serverVersion == version.Version {
+		return ""
 	}
+	return fmt.Sprintf(
+		"Server version %q differs from client version %q. Consider restarting the server.",
+		serverVersion, version.Version,
+	)
+}
+
+// afterReconnect runs once a degraded subscription is re-established. It
+// re-reads the host theme and tells the UI to resync state published while
+// detached.
+func (w *ClientWorkspace) afterReconnect(send func(tea.Msg)) {
 	w.resyncHostTheme(send)
 	send(ConnectionEvent{State: ConnectionRecovered})
 }
@@ -1251,6 +1458,11 @@ func (w *ClientWorkspace) awaitSubscription() {
 // skills.GetLatestStates see fresh data.
 func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 	switch e := ev.(type) {
+	case pubsub.Event[proto.ToolProgress]:
+		return pubsub.Event[tools.ToolProgress]{
+			Type:    e.Type,
+			Payload: tools.ToolProgress(e.Payload),
+		}
 	case pubsub.Event[proto.LSPEvent]:
 		return pubsub.Event[LSPEvent]{
 			Type: e.Type,
@@ -1441,6 +1653,10 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 		w.ws.PermissionMode = e.Payload.Mode
 		w.mu.Unlock()
 		return nil
+	case pubsub.Event[proto.ClientSession]:
+		// Which session each client views is for host applications; the
+		// TUI does not show it.
+		return nil
 	default:
 		slog.Warn("Unknown event type in translateEvent", "type", fmt.Sprintf("%T", ev))
 		return nil
@@ -1480,6 +1696,7 @@ func protoToSession(s proto.Session) session.Session {
 		MessageCount:     s.MessageCount,
 		PromptTokens:     s.PromptTokens,
 		CompletionTokens: s.CompletionTokens,
+		EstimatedUsage:   s.EstimatedUsage,
 		Cost:             s.Cost,
 		Todos:            protoToTodos(s.Todos),
 		Channel:          s.Channel,
@@ -1525,6 +1742,8 @@ func protoToMessage(m proto.Message) message.Message {
 		Provider:                m.Provider,
 		PrismModelID:            m.PrismModelID,
 		PrismModelName:          m.PrismModelName,
+		PrismModelEffortID:      m.PrismModelEffortID,
+		PrismModelEffortName:    m.PrismModelEffortName,
 		PrismHypercreditSavings: m.PrismHypercreditSavings,
 		PrismDollarSavings:      m.PrismDollarSavings,
 		CreatedAt:               m.CreatedAt,
@@ -1585,6 +1804,7 @@ func protoToMessage(m proto.Message) message.Message {
 				Output: v.Output,
 				Failed: v.Failed,
 				Model:  v.Model,
+				Job:    v.Job,
 			})
 		}
 	}
@@ -1617,6 +1837,7 @@ func sessionToProto(s session.Session) proto.Session {
 		MessageCount:     s.MessageCount,
 		PromptTokens:     s.PromptTokens,
 		CompletionTokens: s.CompletionTokens,
+		EstimatedUsage:   s.EstimatedUsage,
 		Cost:             s.Cost,
 		Todos:            todosToProto(s.Todos),
 		Channel:          s.Channel,

@@ -47,7 +47,7 @@ func (m *mockSessionAgent) QueuedPrompts(sessionID string) int          { return
 func (m *mockSessionAgent) QueuedPromptsList(sessionID string) []string { return nil }
 func (m *mockSessionAgent) ClearQueue(sessionID string)                 {}
 func (m *mockSessionAgent) AddNote(sessionID, text string)              {}
-func (m *mockSessionAgent) Summarize(context.Context, string, fantasy.ProviderOptions, func(context.Context, *fantasy.ProviderError) error) error {
+func (m *mockSessionAgent) Summarize(context.Context, string, Model, fantasy.ProviderOptions, func(context.Context, *fantasy.ProviderError) error) error {
 	return nil
 }
 func (m *mockSessionAgent) GenerateTitle(context.Context, string, string) {}
@@ -344,33 +344,6 @@ func TestRunSubAgent(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, resp.IsError)
 		assert.Equal(t, "Failed to generate response: provider request failed", resp.Content)
-	})
-
-	t.Run("session setup callback is invoked", func(t *testing.T) {
-		env := testEnv(t)
-		coord := newTestCoordinator(t, env, providerID, providerCfg)
-
-		parentSession, err := env.sessions.Create(t.Context(), "Parent")
-		require.NoError(t, err)
-
-		var setupCalledWith string
-		agent := newMockAgent(providerID, 4096, func(_ context.Context, _ SessionAgentCall) (*fantasy.AgentResult, error) {
-			return agentResultWithText("ok"), nil
-		})
-
-		_, err = coord.runSubAgent(t.Context(), subAgentParams{
-			Agent:          agent,
-			SessionID:      parentSession.ID,
-			AgentMessageID: "msg-1",
-			ToolCallID:     "call-1",
-			Prompt:         "test",
-			SessionTitle:   "Test",
-			SessionSetup: func(sessionID string) {
-				setupCalledWith = sessionID
-			},
-		})
-		require.NoError(t, err)
-		assert.NotEmpty(t, setupCalledWith, "SessionSetup should have been called")
 	})
 
 	t.Run("cost propagation to parent session", func(t *testing.T) {
@@ -829,9 +802,10 @@ func TestCoordinatorSetMainAgent(t *testing.T) {
 			},
 		}
 
+		assert.Equal(t, config.AgentCoder, coord.MainAgent())
 		err := coord.SetMainAgent(config.AgentPlan)
 		require.NoError(t, err)
-		assert.Equal(t, config.AgentPlan, coord.mainAgentName)
+		assert.Equal(t, config.AgentPlan, coord.MainAgent())
 		assert.Same(t, plan, coord.mainAgent)
 	})
 

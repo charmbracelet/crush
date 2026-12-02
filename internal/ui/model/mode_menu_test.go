@@ -198,17 +198,17 @@ func TestModeMenuKeysThroughUpdate(t *testing.T) {
 	u.Update(altM)
 	u.Update(tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl})
 	require.False(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
-	require.Equal(t, permission.PermissionModeYolo, ws.permMode, "ctrl+y still toggles YOLO")
-
-	u.Update(altM)
-	u.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
-	require.False(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
-	require.Equal(t, permission.PermissionModeNormal, ws.permMode, "shift+tab still cycles YOLO back to code")
+	require.Equal(t, permission.PermissionModeAuto, ws.permMode, "ctrl+y steps the permission axis up to auto")
 
 	u.Update(altM)
 	u.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
 	require.False(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
 	require.True(t, u.modeSwitching, "picking plan switches agents")
+
+	u.Update(altM)
+	u.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	require.False(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
+	require.Equal(t, permission.PermissionModeAuto, ws.permMode, "shift+tab switches agents but leaves the permission rung alone")
 }
 
 func TestModeMenuOnlyWithAnEditor(t *testing.T) {

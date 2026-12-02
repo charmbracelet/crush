@@ -2,7 +2,7 @@
    ▄▀▀▀▀ █▀▀▀▄ █   █ ▄▀▀▀▀ █   █                                                
    █     █▀▀▀▄ █   █ ▀▀▀▀█ █▀▀▀█                                                
     ▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀  ▀   ▀                                                
-   Thanks for using Crush! You look great.                                      
+   Thanks for using Crush!
                                                                                 
    Session  Audit the TUI                                                       
    Continue crush -s b9b8265                                                    

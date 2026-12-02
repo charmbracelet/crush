@@ -3,6 +3,7 @@ package model
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
@@ -27,6 +28,22 @@ func writeVisualArtifact(t *testing.T, name, content string) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(visualAuditDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(visualAuditDir, name), []byte(content+"\n"), 0o644))
+}
+
+// visualAuditTimers and visualAuditGreeting normalize the only
+// non-deterministic parts of a render: elapsed-time counters and the random
+// exit greeting. This keeps captured artifacts stable across runs.
+var (
+	visualAuditTimers   = regexp.MustCompile(`\((\d+)s total\)`)
+	visualAuditPermTime = regexp.MustCompile(`Requesting permission\.\.\. \d+s`)
+	visualAuditGreeting = regexp.MustCompile(`(Thanks for using Crush!).*`)
+)
+
+func normalizeVisualArtifact(s string) string {
+	s = visualAuditTimers.ReplaceAllString(s, "(0s total)")
+	s = visualAuditPermTime.ReplaceAllString(s, "Requesting permission...")
+	s = visualAuditGreeting.ReplaceAllString(s, "$1")
+	return s
 }
 
 // assertNoStaleToolLabels rejects labels for tools that were removed or
@@ -163,7 +180,7 @@ func TestVisualAuditPromptAndToolStates(t *testing.T) {
 				require.Contains(t, out, "Read")
 			}
 			assertNoStaleToolLabels(t, out)
-			writeVisualArtifact(t, "chat_tools_"+sz.name+".txt", out)
+			writeVisualArtifact(t, "chat_tools_"+sz.name+".txt", normalizeVisualArtifact(out))
 		})
 	}
 }
@@ -211,7 +228,7 @@ func TestVisualAuditPermissionDialog(t *testing.T) {
 
 	require.Contains(t, out, "Allow")
 	require.Contains(t, out, "Deny")
-	writeVisualArtifact(t, "permission_80x24.txt", out)
+	writeVisualArtifact(t, "permission_80x24.txt", normalizeVisualArtifact(out))
 }
 
 // TestVisualAuditExitBanner captures the post-quit banner styles.
@@ -219,7 +236,7 @@ func TestVisualAuditExitBanner(t *testing.T) {
 	sty := styles.CharmtonePantera()
 	sess := &session.Session{ID: "sess_visualaudit", Title: "Audit the TUI"}
 
-	full := ansi.Strip(exitbanner.Render(&sty, config.ExitBannerDefault, sess, 80))
+	full := normalizeVisualArtifact(ansi.Strip(exitbanner.Render(&sty, config.ExitBannerDefault, sess, 80)))
 	require.Contains(t, full, "Thanks for using Crush!")
 	require.Contains(t, full, "crush -s")
 	writeVisualArtifact(t, "exit_banner_full.txt", full)

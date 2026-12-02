@@ -1,4 +1,4 @@
-  Waiting for tool response (0s total)..
+  Waiting for tool response...          
                                         
   ✓ Shell run tools tests               
                                         
@@ -12,4 +12,4 @@
                                         
   ● Grep ToolStatus                     
                                         
-  Requesting permission... 0s           
+  Requesting permission...              

@@ -6,7 +6,7 @@
                                                                                 
   ● Read internal/agent/agent.go                                                
                                                                                 
-  Waiting for tool response (0s total)...                                       
+  Waiting for tool response...                                                  
                                                                                 
   ✓ Shell run tools tests                                                       
                                                                                 
@@ -20,5 +20,5 @@
                                                                                 
   ● Grep ToolStatus (path=internal/ui/chat)                                     
                                                                                 
-  Requesting permission... 0s                                                   
+  Requesting permission...                                                      
                                                                                 

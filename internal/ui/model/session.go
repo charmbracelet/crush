@@ -28,6 +28,12 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+// sessionLoadFailedMsg reports that the session load seq failed.
+type sessionLoadFailedMsg struct {
+	seq uint64
+	err error
+}
+
 // loadSessionMsg is a message indicating that a session and its files have
 // been loaded.
 type loadSessionMsg struct {
@@ -42,8 +48,6 @@ type loadSessionMsg struct {
 	// subagent of each open latest dispatch is still working. A dispatch
 	// missing here is treated as finished.
 	dispatchBusy map[string]bool
-	// err is why the load failed. The other fields are empty then.
-	err error
 }
 
 // nestedTranscriptsMsg carries the transcripts of the agent sessions started
@@ -198,7 +202,7 @@ func (m *UI) sessionLoadCmd(ctx context.Context, seq uint64, sessionID string) t
 				// A newer load superseded this one.
 				return nil
 			}
-			return loadSessionMsg{seq: seq, err: err}
+			return sessionLoadFailedMsg{seq: seq, err: err}
 		}
 
 		return loadSessionMsg{

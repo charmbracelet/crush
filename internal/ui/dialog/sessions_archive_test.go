@@ -169,3 +169,21 @@ func TestSessionArchivedOnlyView(t *testing.T) {
 	require.Contains(t, view, "alt+a restore")
 	require.NotContains(t, view, "tab switch", "full help offers no tab to switch to")
 }
+
+// A tab opened while the first list loads wins over that list arriving late.
+func TestSessionTabLoadWinsOverFirstList(t *testing.T) {
+	t.Parallel()
+	browser := newSessionMouseDialog(t, []session.Session{
+		{ID: "current", Title: "Current conversation"},
+		{ID: "old", Title: "Old conversation", Archived: true},
+	}, "current")
+	browser = NewSessionsLoading(browser.com, "current", false)
+	runSessionAction(t, browser, browser.HandleMsg(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab})))
+	browser.Load([]session.Session{{ID: "current", Title: "Current conversation"}}, "current")
+
+	screen := uv.NewScreenBuffer(100, 28)
+	browser.Draw(screen, screen.Bounds())
+	view := ansi.Strip(screen.Render())
+	require.Contains(t, view, "Old conversation")
+	require.NotContains(t, view, "Current conversation")
+}

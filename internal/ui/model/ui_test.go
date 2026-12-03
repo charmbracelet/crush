@@ -2,11 +2,13 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"charm.land/bubbles/v2/key"
@@ -16,6 +18,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/question"
@@ -1509,4 +1512,68 @@ func TestSelectionEdgeScrollsFromConversationRows(t *testing.T) {
 	require.Zero(t, drag(main.Max.Y-2), "the row above the last does not edge-scroll")
 	require.Equal(t, 1, drag(main.Max.Y-1), "the last row edge-scrolls down")
 	require.Zero(t, drag(main.Min.Y), "the first row edge-scrolls up")
+}
+
+// sessionLoadWorkspace counts session loads and fails them, so a test sees
+// whether choosing a session starts a load without stubbing the rest.
+type sessionLoadWorkspace struct {
+	workspace.Workspace
+	getSessionCalls atomic.Int32
+}
+
+func (w *sessionLoadWorkspace) GetSession(context.Context, string) (session.Session, error) {
+	w.getSessionCalls.Add(1)
+	return session.Session{}, errors.New("not loaded in this test")
+}
+
+func (w *sessionLoadWorkspace) ListMessages(context.Context, string) ([]message.Message, error) {
+	return nil, nil
+}
+
+func (w *sessionLoadWorkspace) ListSessionHistory(context.Context, string) ([]history.File, error) {
+	return nil, nil
+}
+
+func (w *sessionLoadWorkspace) FileTrackerListReadFiles(context.Context, string) ([]string, error) {
+	return nil, nil
+}
+
+func (w *sessionLoadWorkspace) SkillsDisabled(context.Context) ([]string, error) { return nil, nil }
+func (w *sessionLoadWorkspace) SkillsEnabled(context.Context) ([]string, error)  { return nil, nil }
+func (w *sessionLoadWorkspace) SetCurrentSession(context.Context, string) error  { return nil }
+
+func TestChoosingTheOpenSessionDoesNotReloadIt(t *testing.T) {
+	t.Parallel()
+
+	ws := &sessionLoadWorkspace{}
+	m := newTestUI()
+	m.com.Workspace = ws
+	m.dialog = dialog.NewOverlay()
+	m.session = &session.Session{ID: "open"}
+
+	runDialogAction(m, dialog.ActionSelectSession{Session: session.Session{ID: "open"}})
+	require.Zero(t, ws.getSessionCalls.Load(), "choosing the open session must not reload it")
+
+	runDialogAction(m, dialog.ActionSelectSession{Session: session.Session{ID: "other"}})
+	require.EqualValues(t, 1, ws.getSessionCalls.Load(), "choosing another session must load it")
+
+	// The other session has not replaced the open one yet, so choosing the
+	// open one again must load it, or the other would land over it.
+	msgs := runDialogAction(m, dialog.ActionSelectSession{Session: session.Session{ID: "open"}})
+	require.EqualValues(t, 2, ws.getSessionCalls.Load(), "choosing the open session while another loads must load it")
+
+	// Once that load fails, nothing is loading, so the open session needs
+	// no reload.
+	for _, msg := range msgs {
+		m.Update(msg)
+	}
+	runDialogAction(m, dialog.ActionSelectSession{Session: session.Session{ID: "open"}})
+	require.EqualValues(t, 2, ws.getSessionCalls.Load(), "a failed load must not leave the open session reloading")
+
+	// Nor does reading the open session's nested transcripts count as
+	// another load.
+	m.beginSessionLoad()
+	m.sessionLoad.nestedPending = true
+	runDialogAction(m, dialog.ActionSelectSession{Session: session.Session{ID: "open"}})
+	require.EqualValues(t, 2, ws.getSessionCalls.Load(), "nested transcripts loading must not reload the open session")
 }

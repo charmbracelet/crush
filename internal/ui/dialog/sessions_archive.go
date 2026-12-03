@@ -67,6 +67,7 @@ func (s *Session) applySessionsLoaded(msg sessionsLoadedMsg) Action {
 	if msg.err != nil {
 		return ActionCmd{util.ReportError(msg.err)}
 	}
+	s.loading = false
 	s.archived = msg.archived
 	s.sessions = msg.sessions
 	s.input.SetValue("")

@@ -1104,6 +1104,30 @@ func TestSessionSidebarArchivedView(t *testing.T) {
 	require.Contains(t, ansi.Strip(m.View().Content), "Long archived")
 }
 
+// Asking for archived sessions while the current list still loads opens the
+// archived picker, and the current list failing late leaves it open.
+func TestSessionBrowserOpensTheLatestRequest(t *testing.T) {
+	t.Parallel()
+	m := newSessionSidebarTestUI(t)
+	ws, ok := m.com.Workspace.(*sidebarTestWorkspace)
+	require.True(t, ok)
+	ws.sessions = append(ws.sessions, session.Session{ID: "old", Title: "Long archived", Archived: true})
+
+	current := m.openSessionBrowser(false)
+	archived := m.openSessionBrowser(true)
+	require.NotNil(t, archived, "the archived request must not wait for the current list")
+	stale, ok := current().(sessionsOpenedMsg)
+	require.True(t, ok)
+	stale.err = errors.New("database is locked")
+	m.Update(stale)
+	require.True(t, m.dialog.ContainsDialog(dialog.SessionsID), "a stale failure must not close the archived picker")
+	m.Update(archived())
+
+	screen := uv.NewScreenBuffer(m.width, m.height)
+	m.dialog.Draw(screen, screen.Bounds())
+	require.Contains(t, ansi.Strip(screen.Render()), "Long archived")
+}
+
 func TestSessionActivityPollsOnlyWhileAListShows(t *testing.T) {
 	t.Parallel()
 	m := newSessionSidebarTestUI(t)

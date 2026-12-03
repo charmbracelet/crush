@@ -854,7 +854,7 @@ func TestSessionSidebarUnread(t *testing.T) {
 	m.Update(tea.BlurMsg{})
 	complete("second")
 	require.Contains(t, ansi.Strip(m.View().Content), "● 2m")
-	picker := dialog.NewSessionsFromList(m.com, m.sessions.sessions, "second", false)
+	picker := loadedSessionsPicker(m.com, m.sessions.sessions, "second")
 	picker.SetSessionStatus(m.sessions.activity.snapshot, m.sessions.unread)
 	m.dialog.OpenDialog(picker)
 	m.Update(tea.FocusMsg{})
@@ -1104,6 +1104,30 @@ func TestSessionSidebarArchivedView(t *testing.T) {
 	require.Contains(t, ansi.Strip(m.View().Content), "Long archived")
 }
 
+// Asking for archived sessions while the current list still loads opens the
+// archived picker, and the current list failing late leaves it open.
+func TestSessionBrowserOpensTheLatestRequest(t *testing.T) {
+	t.Parallel()
+	m := newSessionSidebarTestUI(t)
+	ws, ok := m.com.Workspace.(*sidebarTestWorkspace)
+	require.True(t, ok)
+	ws.sessions = append(ws.sessions, session.Session{ID: "old", Title: "Long archived", Archived: true})
+
+	current := m.openSessionBrowser(false)
+	archived := m.openSessionBrowser(true)
+	require.NotNil(t, archived, "the archived request must not wait for the current list")
+	stale, ok := current().(sessionsOpenedMsg)
+	require.True(t, ok)
+	stale.err = errors.New("database is locked")
+	m.Update(stale)
+	require.True(t, m.dialog.ContainsDialog(dialog.SessionsID), "a stale failure must not close the archived picker")
+	m.Update(archived())
+
+	screen := uv.NewScreenBuffer(m.width, m.height)
+	m.dialog.Draw(screen, screen.Bounds())
+	require.Contains(t, ansi.Strip(screen.Render()), "Long archived")
+}
+
 func TestSessionActivityPollsOnlyWhileAListShows(t *testing.T) {
 	t.Parallel()
 	m := newSessionSidebarTestUI(t)
@@ -1121,7 +1145,7 @@ func TestSessionActivityPollsOnlyWhileAListShows(t *testing.T) {
 	m.Update(pubsub.Event[notify.Notification]{})
 	require.Equal(t, calls, ws.activityCalls, "hidden lists poll nothing")
 
-	m.dialog.OpenDialog(dialog.NewSessionsFromList(m.com, ws.sessions, "first", false))
+	m.dialog.OpenDialog(loadedSessionsPicker(m.com, ws.sessions, "first"))
 	_, cmd = m.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
 	for _, msg := range runCmd(cmd) {
 		if _, ok := msg.(sessionActivityLoadedMsg); ok {
@@ -1139,7 +1163,7 @@ func TestSessionPickerShowsStatusDots(t *testing.T) {
 	ws.activity["second"] = session.Activity{State: session.ActivityBlocked}
 	m.sessions.unread = map[string]bool{"third": true}
 	m.Update(m.fetchSessionActivity()())
-	picker := dialog.NewSessionsFromList(m.com, ws.sessions, "first", false)
+	picker := loadedSessionsPicker(m.com, ws.sessions, "first")
 	m.dialog.OpenDialog(picker)
 	m.applySidebarActivity()
 
@@ -1175,7 +1199,7 @@ func TestSessionPickerShimmersWorkingSessions(t *testing.T) {
 	m.toggleSessionSidebar()
 	start := time.Now()
 	ws.activity["second"] = session.Activity{State: session.ActivityWorking, StartedAt: start}
-	picker := dialog.NewSessionsFromList(m.com, ws.sessions, "first", false)
+	picker := loadedSessionsPicker(m.com, ws.sessions, "first")
 	m.dialog.OpenDialog(picker)
 	for _, r := range "reflow" {
 		m.handleDialogMsg(tea.KeyPressMsg{Code: r, Text: string(r)})

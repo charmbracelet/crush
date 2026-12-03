@@ -66,7 +66,9 @@ func newSessionMouseDialog(t *testing.T, sessions []session.Session, selectedSes
 	ws := &sessionMouseWorkspace{sessions: sessions}
 	current, err := ws.ListSessions(t.Context())
 	require.NoError(t, err)
-	return NewSessionsFromList(&common.Common{Workspace: ws, Styles: &sty}, current, selectedSessionID, false)
+	d := NewSessionsLoading(&common.Common{Workspace: ws, Styles: &sty}, selectedSessionID, false)
+	d.Load(current, selectedSessionID)
+	return d
 }
 
 func TestSessionMouseWheelScrollsListUnderPointer(t *testing.T) {

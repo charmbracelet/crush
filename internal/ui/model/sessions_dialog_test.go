@@ -9,18 +9,27 @@ import (
 
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 )
 
+// loadedSessionsPicker returns a picker on the Current tab whose list has
+// loaded.
+func loadedSessionsPicker(com *common.Common, sessions []session.Session, selected string) *dialog.Session {
+	p := dialog.NewSessionsLoading(com, selected, false)
+	p.Load(sessions, selected)
+	return p
+}
+
 func TestSessionPickerNewSessionClosesPicker(t *testing.T) {
 	t.Parallel()
 
 	m := newTestUI()
 	m.dialog = dialog.NewOverlay()
-	m.dialog.OpenDialog(dialog.NewSessionsFromList(m.com, []session.Session{{ID: "a", Title: "Alpha"}}, "", false))
+	m.dialog.OpenDialog(loadedSessionsPicker(m.com, []session.Session{{ID: "a", Title: "Alpha"}}, ""))
 
 	m.handleDialogMsg(tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl})
 	require.False(t, m.dialog.ContainsDialog(dialog.SessionsID), "ctrl+n starts a new session and leaves the picker")
@@ -43,7 +52,7 @@ func TestSessionPickerShowsSessionsCreatedWhileOpen(t *testing.T) {
 
 			m := newTestUI()
 			m.dialog = dialog.NewOverlay()
-			m.dialog.OpenDialog(dialog.NewSessionsFromList(m.com, test.initial, "", false))
+			m.dialog.OpenDialog(loadedSessionsPicker(m.com, test.initial, ""))
 			screen := uv.NewScreenBuffer(100, 30)
 			m.dialog.Draw(screen, screen.Bounds())
 			if test.delete != "" {
@@ -87,7 +96,7 @@ func newSessionStoreUI(ws *sessionStoreWorkspace, opened []session.Session) *UI 
 	m := newTestUI()
 	m.com.Workspace = ws
 	m.dialog = dialog.NewOverlay()
-	m.dialog.OpenDialog(dialog.NewSessionsFromList(m.com, opened, "", false))
+	m.dialog.OpenDialog(loadedSessionsPicker(m.com, opened, ""))
 	return m
 }
 

@@ -17,7 +17,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var ctrlR = tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl}
+var (
+	ctrlR = tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl}
+	ctrlX = tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl}
+)
 
 // TestSessionItemCachesRender verifies a session row keeps its rendered
 // line so repeated renders at the same width are reused.
@@ -63,8 +66,9 @@ func TestSessionsHelpKeepsEsc(t *testing.T) {
 }
 
 // TestRenameIgnoredWithoutSelection verifies ctrl+r does nothing when the
-// filter matches nothing, instead of asking to rename no session or making
-// the dialog vanish.
+// filter matches nothing or the list is loading, instead of asking to rename
+// no session or making the dialog vanish. The sessions dialog ignores ctrl+x
+// too.
 func TestRenameIgnoredWithoutSelection(t *testing.T) {
 	t.Parallel()
 
@@ -75,7 +79,15 @@ func TestRenameIgnoredWithoutSelection(t *testing.T) {
 			d.HandleMsg(keyMsg(r))
 		}
 		require.Nil(t, d.HandleMsg(ctrlR))
+		require.Nil(t, d.HandleMsg(ctrlX))
 		drawFits(t, d, 100, 30)
+	})
+
+	t.Run("sessions loading", func(t *testing.T) {
+		t.Parallel()
+		d := NewSessionsLoading(newPickerTestCommon(), "a", false)
+		require.Nil(t, d.HandleMsg(ctrlR))
+		require.Nil(t, d.HandleMsg(ctrlX))
 	})
 
 	t.Run("themes", func(t *testing.T) {

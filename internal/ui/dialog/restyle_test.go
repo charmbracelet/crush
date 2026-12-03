@@ -128,7 +128,9 @@ func TestRefreshStyles_Sessions(t *testing.T) {
 	}}
 	requireRestyled(t, func(com *common.Common) Dialog {
 		com.Workspace = ws
-		return NewSessionsFromList(com, ws.sessions, "s1", false)
+		d := NewSessionsLoading(com, "s1", false)
+		d.Load(ws.sessions, "s1")
+		return d
 	})
 }
 

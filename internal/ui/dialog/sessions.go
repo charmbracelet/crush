@@ -37,6 +37,7 @@ type Session struct {
 	// current sessions beside the chat.
 	archivedOnly bool
 	pending      bool
+	loading      bool
 	// activity and unread colour each session's status dot.
 	activity map[string]session.Activity
 	unread   map[string]bool
@@ -65,26 +66,17 @@ type Session struct {
 
 var _ Dialog = (*Session)(nil)
 
-// NewSessionsFromList creates a picker from an already loaded session list,
-// such as one fetched off-thread, open on the Current or Archived tab.
-func NewSessionsFromList(com *common.Common, sessions []session.Session, selectedSessionID string, archived bool) *Session {
-	s := &Session{com: com, currentSessionID: selectedSessionID, archived: archived}
-	s.sessions = sessions
-	var selectedInx int
-	for i, sess := range sessions {
-		if sess.ID == selectedSessionID {
-			selectedInx = i
-			break
-		}
-	}
+// NewSessionsLoading creates a picker, open on the Current or Archived tab,
+// that shows it is loading until [Session.Load] fills it.
+func NewSessionsLoading(com *common.Common, selectedSessionID string, archived bool) *Session {
+	s := &Session{com: com, currentSessionID: selectedSessionID, archived: archived, loading: true}
 
 	help := help.New()
 	help.Styles = com.Styles.DialogHelpStyles()
 
 	s.help = help
-	s.list = list.NewFilterableList(s.sessionItems()...)
+	s.list = list.NewFilterableList()
 	s.list.Focus()
-	s.list.SetSelected(selectedInx)
 
 	s.input = textinput.New()
 	s.input.SetVirtualCursor(false)
@@ -124,6 +116,40 @@ func NewSessionsFromList(com *common.Common, sessions []session.Session, selecte
 	s.keyMap.Archive = key.NewBinding(key.WithKeys("alt+a"), key.WithHelp("alt+a", "archive"))
 
 	return s
+}
+
+// Load fills a picker opened with [NewSessionsLoading], with the cursor on
+// the selected session, and keeps any filter typed while it loaded. A tab
+// load that landed meanwhile already filled it, so Load then does nothing.
+func (s *Session) Load(sessions []session.Session, selectedSessionID string) {
+	if !s.loading {
+		return
+	}
+	s.loading = false
+	s.currentSessionID = selectedSessionID
+	s.sessions = sessions
+	s.list.SetItems(s.sessionItems()...)
+	// Draw scrolls the selected session into view from the top.
+	s.list.ScrollToTop()
+	s.scrolledToSelection = false
+	if query := s.input.Value(); query != "" {
+		s.list.SetFilter(query)
+		s.list.SetSelected(0)
+		return
+	}
+	selected := 0
+	for i, sess := range sessions {
+		if sess.ID == selectedSessionID {
+			selected = i
+			break
+		}
+	}
+	s.list.SetSelected(selected)
+}
+
+// Loading reports whether the picker still waits for its first list.
+func (s *Session) Loading() bool {
+	return s.loading
 }
 
 // ID implements Dialog.
@@ -353,7 +379,10 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	f.addInput()
 	cur := s.Cursor()
 	msg := emptyNoMatches
-	if len(s.sessions) == 0 {
+	switch {
+	case s.loading:
+		msg = "Loading sessions…"
+	case len(s.sessions) == 0:
 		msg = "No sessions yet."
 	}
 	f.scrollbar = &s.scrollbar

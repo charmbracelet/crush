@@ -28,6 +28,12 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+// sessionLoadFailedMsg reports that the session load seq failed.
+type sessionLoadFailedMsg struct {
+	seq uint64
+	err error
+}
+
 // loadSessionMsg is a message indicating that a session and its files have
 // been loaded.
 type loadSessionMsg struct {
@@ -42,8 +48,6 @@ type loadSessionMsg struct {
 	// subagent of each open latest dispatch is still working. A dispatch
 	// missing here is treated as finished.
 	dispatchBusy map[string]bool
-	// err is why the load failed. The other fields are empty then.
-	err error
 }
 
 // nestedTranscriptsMsg carries the transcripts of the agent sessions started
@@ -75,6 +79,10 @@ type sessionLoad struct {
 	// so these are replayed on top of them once they land; otherwise an
 	// event between the read and the apply would be lost.
 	childEvents []pubsub.Event[message.Message]
+	// applied is set once the latest load puts its session on screen. A
+	// failed load leaves it unset: starting that load hid the open session's
+	// terminal and cancelled its nested reads, which only a reload restores.
+	applied bool
 }
 
 // nestedLoadConcurrency bounds the nested transcript reads of a session
@@ -160,12 +168,17 @@ func (m *UI) abandonSessionLoad() {
 }
 
 // finishSessionLoad releases the context of the latest load once nothing
-// more is read for it. Its sequence number stays current.
+// more is read for it. Its sequence number and applied flag stay current.
 func (m *UI) finishSessionLoad() {
 	if m.sessionLoad.cancel != nil {
 		m.sessionLoad.cancel()
 	}
-	m.sessionLoad = sessionLoad{seq: m.sessionLoad.seq}
+	m.sessionLoad = sessionLoad{seq: m.sessionLoad.seq, applied: m.sessionLoad.applied}
+}
+
+// showsSession reports whether the latest session load put id on screen.
+func (m *UI) showsSession(id string) bool {
+	return m.sessionLoad.applied && m.currentSessionID() == id
 }
 
 // sessionLoadCmd returns the commands of the session load seq, which read
@@ -208,7 +221,7 @@ func (m *UI) sessionLoadCmd(ctx context.Context, seq uint64, sessionID string) t
 				// A newer load superseded this one.
 				return nil
 			}
-			return loadSessionMsg{seq: seq, err: err}
+			return sessionLoadFailedMsg{seq: seq, err: err}
 		}
 
 		return loadSessionMsg{

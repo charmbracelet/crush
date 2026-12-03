@@ -365,12 +365,7 @@ func (m *UI) activateSidebarSession() tea.Cmd {
 	if id == "" {
 		return nil
 	}
-	if id == m.currentSessionID() {
-		// Cancel any pending load for another conversation so it cannot land
-		// over the open one, while keeping nested transcript reads running.
-		if m.sessionLoad.ctx != nil && !m.sessionLoad.nestedPending {
-			m.abandonSessionLoad()
-		}
+	if m.showsSession(id) {
 		return m.leaveSessionSidebar()
 	}
 	cmd := m.loadSession(id)

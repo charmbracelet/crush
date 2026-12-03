@@ -1326,16 +1326,18 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case sessionListLoadedMsg:
 		cmds = append(cmds, m.applySessionList(msg))
+	case sessionLoadFailedMsg:
+		if msg.seq != m.sessionLoad.seq {
+			// A newer load (or leaving the session) superseded this one.
+			break
+		}
+		m.finishSessionLoad()
+		m.sessionLoadFocusEditor = false
+		cmds = append(cmds, util.ReportError(msg.err))
 	case loadSessionMsg:
 		if msg.seq != m.sessionLoad.seq {
 			// A newer load (or leaving the session) superseded this one;
 			// applying it would show a session the user has moved away from.
-			break
-		}
-		if msg.err != nil {
-			m.finishSessionLoad()
-			m.sessionLoadFocusEditor = false
-			cmds = append(cmds, util.ReportError(msg.err))
 			break
 		}
 		if m.forceCompactMode {
@@ -1353,6 +1355,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.setState(uiChat, m.focus)
 		m.session = msg.session
+		m.sessionLoad.applied = true
 		delete(m.sessions.unread, msg.session.ID)
 		m.selectSidebarSession(msg.session.ID)
 		if m.sessionLoadFocusEditor {
@@ -1496,13 +1499,17 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.dialog.CloseFrontDialog()
 
 	case sessionsOpenedMsg:
-		m.dialog.CloseDialog(dialog.SessionsID)
-		picker := dialog.NewSessionsFromList(m.com, msg.sessions, msg.selected, msg.archived)
-		if m.sessionSidebarFits(m.width, m.height) {
-			picker.ShowOnlyArchived()
+		if open, ok := m.dialog.Dialog(dialog.SessionsID).(*dialog.Session); !ok || open != msg.picker || !open.Loading() {
+			// The picker closed, was replaced or switched tabs while its
+			// list loaded.
+			break
 		}
-		picker.SetSessionStatus(m.sessions.activity.snapshot, m.sessions.unread)
-		m.dialog.OpenDialog(picker)
+		if msg.err != nil {
+			m.dialog.CloseDialog(dialog.SessionsID)
+			cmds = append(cmds, util.ReportError(msg.err))
+			break
+		}
+		msg.picker.Load(msg.sessions, m.currentSessionID())
 	case pubsub.Event[session.Session]:
 		if picker, ok := m.dialog.Dialog(dialog.SessionsID).(*dialog.Session); ok {
 			picker.ApplySessionEvent(msg)
@@ -3204,14 +3211,20 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	// Session dialog messages.
 	case dialog.ActionSelectSession:
 		m.dialog.CloseDialog(dialog.SessionsID)
-		if m.session == nil || m.session.ID != msg.Session.ID {
+		if msg.Session.ID != m.currentSessionID() {
 			if cmd := m.abandonPendingPreview(); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
 		}
-		cmds = append(cmds, m.loadSession(msg.Session.ID))
-		if m.focus == uiFocusSessions {
-			m.sessionLoadFocusEditor = true
+		if !m.showsSession(msg.Session.ID) {
+			cmds = append(cmds, m.loadSession(msg.Session.ID))
+			if m.focus == uiFocusSessions {
+				m.sessionLoadFocusEditor = true
+			}
+		} else if m.focus == uiFocusSessions {
+			if cmd := m.leaveSessionSidebar(); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
 		}
 	case dialog.ActionConfirmSessionDelete:
 		m.dialog.OpenDialog(dialog.NewSessionDelete(m.com, msg.Session))
@@ -7320,8 +7333,8 @@ func (m *UI) openChannelsDialog() {
 }
 
 // openSessionsDialog opens the sessions dialog. If the dialog is already open,
-// it brings it to the front. Otherwise, it will list all the sessions and open
-// the dialog.
+// it brings it to the front. Otherwise, it opens the dialog and lists the
+// sessions in a command, because client/server mode lists them over HTTP.
 func (m *UI) openSessionsDialog() tea.Cmd {
 	if m.sessionSidebarFits(m.width, m.height) && !m.dialog.HasDialogs() {
 		return m.toggleSessionSidebar()
@@ -7331,7 +7344,6 @@ func (m *UI) openSessionsDialog() tea.Cmd {
 		m.dialog.BringToFront(dialog.SessionsID)
 		return nil
 	}
-
 	return m.openSessionBrowser(false)
 }
 

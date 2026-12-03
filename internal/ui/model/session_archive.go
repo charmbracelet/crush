@@ -12,14 +12,27 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/util"
 )
 
+// sessionsOpenedMsg carries the session list that openSessionBrowser loads
+// off the event loop for the picker it opened.
 type sessionsOpenedMsg struct {
+	picker   *dialog.Session
 	sessions []session.Session
-	selected string
-	archived bool
+	err      error
 }
 
+// openSessionBrowser opens the sessions picker on its Current or Archived
+// tab at once, in place of any picker already open, and lists the sessions
+// in a command, because in client/server mode the list is an HTTP round
+// trip that would freeze the UI.
 func (m *UI) openSessionBrowser(archived bool) tea.Cmd {
-	selected := m.currentSessionID()
+	m.dialog.CloseDialog(dialog.SessionsID)
+	picker := dialog.NewSessionsLoading(m.com, m.currentSessionID(), archived)
+	if m.sessionSidebarFits(m.width, m.height) {
+		picker.ShowOnlyArchived()
+	}
+	picker.SetSessionStatus(m.sessions.activity.snapshot, m.sessions.unread)
+	m.dialog.OpenDialog(picker)
+
 	workspace := m.com.Workspace
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -29,10 +42,7 @@ func (m *UI) openSessionBrowser(archived bool) tea.Cmd {
 			load = workspace.ListArchivedSessions
 		}
 		sessions, err := load(ctx)
-		if err != nil {
-			return util.NewErrorMsg(err)
-		}
-		return sessionsOpenedMsg{sessions: sessions, selected: selected, archived: archived}
+		return sessionsOpenedMsg{picker: picker, sessions: sessions, err: err}
 	}
 }
 

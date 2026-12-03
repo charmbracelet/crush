@@ -225,6 +225,12 @@ type ShellCommandResponse struct {
 	ExitCode int    `json:"exit_code"`
 }
 
+// AgentBackgroundShellResponse reports whether a foreground shell tool call
+// was moved to the background.
+type AgentBackgroundShellResponse struct {
+	Moved bool `json:"moved"`
+}
+
 // AgentSession represents a session with its busy status.
 type AgentSession struct {
 	Session

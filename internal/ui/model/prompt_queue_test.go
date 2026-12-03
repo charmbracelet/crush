@@ -3,13 +3,12 @@ package model
 import (
 	"context"
 	"errors"
-	"slices"
 	"testing"
 
-	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -172,29 +171,25 @@ func TestQueuedPrompt_EscWithOnlyPendingCancels(t *testing.T) {
 }
 
 // The esc hint must match what esc does: it always interrupts, regardless
-// of queued prompts, and never claims to clear the queue.
+// of queued prompts, and never claims to clear the queue. The composer
+// footer owns the hint so the status bar does not repeat it.
 func TestQueuedPrompt_EscHelpMatchesQueue(t *testing.T) {
 	m, ws := newQueueUI(t)
 	m.state = uiChat
-	escHelp := func(binds []key.Binding) string {
-		for _, b := range binds {
-			if b.Help().Key == "esc" {
-				return b.Help().Desc
-			}
-		}
-		return ""
-	}
-	escHelps := func() []string {
-		return []string{escHelp(m.ShortHelp()), escHelp(slices.Concat(m.FullHelp()...))}
+
+	footer := func() string {
+		return ansi.Strip(m.composerFooterRow(120))
 	}
 
 	submit(t, m, "next")
 	ws.queued = nil
-	require.Equal(t, []string{"interrupt", "interrupt"}, escHelps())
+	require.Contains(t, footer(), "interrupt")
+	require.NotContains(t, footer(), "clear")
 
 	ws.queued = []string{"next"}
 	fetch(m, ws)
-	require.Equal(t, []string{"interrupt", "interrupt"}, escHelps())
+	require.Contains(t, footer(), "interrupt")
+	require.NotContains(t, footer(), "clear")
 }
 
 func TestQueuedPrompt_HiddenNeverShows(t *testing.T) {

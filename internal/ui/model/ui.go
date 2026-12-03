@@ -1924,7 +1924,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // prompt down: those spinners live in the chrome.
 func (m *UI) ensureAnimating() tea.Cmd {
 	return m.animClock.ensure(func() bool {
-		return m.homeDock != nil || m.subAgentsRunning > 0 || m.chat.hasVisibleAnimation()
+		return m.homeDock != nil || m.subAgentsRunning > 0 || m.chat.hasVisibleAnimation() || m.chat.HasRunningForegroundShell()
 	})
 }
 
@@ -1996,15 +1996,15 @@ func (m *UI) setSessionMessages(msgs []message.Message) tea.Cmd {
 		switch msg.Role {
 		case message.User:
 			m.lastUserMessageTime = msg.CreatedAt
-			items = append(items, chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap, m.com.Workspace.WorkingDir(), chat.WithHideThinking(m.com.HideThinking()))...)
+			items = append(items, chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap, m.com.Workspace.WorkingDir(), chat.WithHideThinking(m.com.HideThinking()), chat.WithToolAliasesForProvider(m.com.Config(), msg.Provider))...)
 		case message.Assistant:
-			items = append(items, chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap, m.com.Workspace.WorkingDir(), chat.WithHideThinking(m.com.HideThinking()))...)
+			items = append(items, chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap, m.com.Workspace.WorkingDir(), chat.WithHideThinking(m.com.HideThinking()), chat.WithToolAliasesForProvider(m.com.Config(), msg.Provider))...)
 			if chat.ShouldShowAssistantInfo(msg) {
 				infoItem := chat.NewAssistantInfoItem(m.com.Styles, msg, m.com.Config(), time.Unix(m.lastUserMessageTime, 0))
 				items = append(items, infoItem)
 			}
 		default:
-			items = append(items, chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap, m.com.Workspace.WorkingDir(), chat.WithHideThinking(m.com.HideThinking()))...)
+			items = append(items, chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap, m.com.Workspace.WorkingDir(), chat.WithHideThinking(m.com.HideThinking()), chat.WithToolAliasesForProvider(m.com.Config(), msg.Provider))...)
 		}
 	}
 
@@ -2162,7 +2162,7 @@ func (m *UI) loadNestedToolCalls(items []chat.MessageItem) {
 		// Extract nested tool items.
 		var nestedTools []chat.ToolMessageItem
 		for _, nestedMsg := range nestedMsgPtrs {
-			nestedItems := chat.ExtractMessageItems(m.com.Styles, nestedMsg, nestedToolResultMap, m.com.Workspace.WorkingDir(), chat.WithHideThinking(m.com.HideThinking()))
+			nestedItems := chat.ExtractMessageItems(m.com.Styles, nestedMsg, nestedToolResultMap, m.com.Workspace.WorkingDir(), chat.WithHideThinking(m.com.HideThinking()), chat.WithToolAliasesForProvider(m.com.Config(), nestedMsg.Provider))
 			for _, nestedItem := range nestedItems {
 				if nestedToolItem, ok := nestedItem.(chat.ToolMessageItem); ok {
 					// Mark nested tools as simple (compact) rendering.
@@ -2234,14 +2234,14 @@ func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 		} else {
 			m.lastUserMessageTime = msg.CreatedAt
 		}
-		items := chat.ExtractMessageItems(m.com.Styles, &msg, nil, m.com.Workspace.WorkingDir(), chat.WithHideThinking(m.com.HideThinking()))
+		items := chat.ExtractMessageItems(m.com.Styles, &msg, nil, m.com.Workspace.WorkingDir(), chat.WithHideThinking(m.com.HideThinking()), chat.WithToolAliasesForProvider(m.com.Config(), msg.Provider))
 		m.chat.AppendMessages(items...)
 		// A subagent report leaves a scrolled-up reader where they are.
 		if !msg.HasSubAgentReport() || m.chat.Follow() {
 			m.chat.ScrollToBottom()
 		}
 	case message.Assistant:
-		items := chat.ExtractMessageItems(m.com.Styles, &msg, nil, m.com.Workspace.WorkingDir(), chat.WithHideThinking(m.com.HideThinking()))
+		items := chat.ExtractMessageItems(m.com.Styles, &msg, nil, m.com.Workspace.WorkingDir(), chat.WithHideThinking(m.com.HideThinking()), chat.WithToolAliasesForProvider(m.com.Config(), msg.Provider))
 		m.setMessagePlanFlags(items)
 		m.chat.AppendGroupedMessages(m.com.Styles, items...)
 		if m.chat.Follow() {
@@ -3576,6 +3576,20 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 		return tea.Batch(cmds...)
 	}
 
+	// Move a long-running foreground shell to the background without
+	// interrupting the agent run.
+	if key.Matches(msg, m.keyMap.Chat.Background) &&
+		m.isAgentBusy() &&
+		m.focus == uiFocusEditor &&
+		!m.completionsOpen &&
+		!m.bangMode {
+		if id, ok := m.chat.BackgroundableShell(); ok {
+			m.isCanceling = false
+			m.com.Workspace.AgentBackgroundShell(m.session.ID, id)
+			return tea.Batch(cmds...)
+		}
+	}
+
 	switch m.state {
 	case uiOnboarding:
 		if m.firstScreenNotice != "" {
@@ -3747,7 +3761,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				m.randomizePlaceholders()
 				m.historyReset()
 
-				return tea.Batch(m.sendMessage(value, attachments...), m.loadPromptHistory())
+				return m.sendMessage(value, attachments...)
 			case key.Matches(msg, m.keyMap.Chat.NewSession):
 				if !m.hasSession() {
 					break
@@ -4318,16 +4332,8 @@ func (m *UI) ShortHelp() []key.Binding {
 	switch m.state {
 	case uiInitialize:
 	case uiChat:
-		// Show cancel binding if agent is busy.
-		if m.isAgentBusy() {
-			cancelBinding := k.Chat.Cancel
-			if m.isCanceling {
-				cancelBinding.SetHelp("esc", "again to interrupt")
-			} else {
-				cancelBinding.SetHelp("esc", "interrupt")
-			}
-			binds = append(binds, cancelBinding)
-		}
+		// The composer footer owns the esc interrupt hint, so the status
+		// bar does not repeat it here.
 
 		switch m.focus {
 		case uiFocusEditor:
@@ -4431,16 +4437,8 @@ func (m *UI) FullHelp() [][]key.Binding {
 	switch m.state {
 	case uiInitialize:
 	case uiChat:
-		// Show cancel binding if agent is busy.
-		if m.isAgentBusy() {
-			cancelBinding := k.Chat.Cancel
-			if m.isCanceling {
-				cancelBinding.SetHelp("esc", "again to interrupt")
-			} else {
-				cancelBinding.SetHelp("esc", "interrupt")
-			}
-			binds = append(binds, []key.Binding{cancelBinding})
-		}
+		// The composer footer owns the esc interrupt hint, so the status
+		// bar does not repeat it here.
 
 		mainBinds := []key.Binding{}
 		tab := k.Tab
@@ -5888,6 +5886,12 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 	}
 	if loadCmd != nil {
 		cmds = append(cmds, loadCmd)
+	}
+
+	// Recall the prompt we are about to send immediately, rather than
+	// waiting on the database write that happens as the turn starts.
+	if !hidden {
+		m.rememberPrompt(content)
 	}
 
 	// A queued prompt belongs in the queue pill and keeps the running

@@ -543,6 +543,37 @@ func (m *Chat) TouchToolItem(id string) {
 	}
 }
 
+// BackgroundableShell returns the tool-call ID of a running foreground shell
+// that has run long enough for the user to move it to the background.
+func (m *Chat) BackgroundableShell() (string, bool) {
+	for i := m.list.Len() - 1; i >= 0; i-- {
+		item, ok := m.list.ItemAt(i).(chat.ToolMessageItem)
+		if !ok {
+			continue
+		}
+		if shell, ok := item.(*chat.ShellToolMessageItem); ok && shell.Backgroundable() {
+			return shell.ID(), true
+		}
+	}
+	return "", false
+}
+
+// HasRunningForegroundShell reports whether any foreground shell tool is
+// still running, so the footer can keep its background hint up to date even
+// when the shell is scrolled out of view.
+func (m *Chat) HasRunningForegroundShell() bool {
+	for i := m.list.Len() - 1; i >= 0; i-- {
+		item, ok := m.list.ItemAt(i).(chat.ToolMessageItem)
+		if !ok {
+			continue
+		}
+		if shell, ok := item.(*chat.ShellToolMessageItem); ok && shell.RunningForeground() {
+			return true
+		}
+	}
+	return false
+}
+
 // LastPromptID returns the id of the last stored prompt in view, or "".
 func (m *Chat) LastPromptID() string {
 	for i := m.list.Len() - 1; i >= 0; i-- {

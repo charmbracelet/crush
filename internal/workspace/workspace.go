@@ -164,6 +164,10 @@ type Workspace interface {
 	AgentRunChannel(ctx context.Context, channel, sessionID, prompt string, attachments ...message.Attachment) error
 	AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(string), isFirstMessage bool) (proto.ShellCommandResponse, error)
 	AgentCancel(sessionID string)
+	// AgentBackgroundShell asks a running foreground shell tool call to keep
+	// running as a background job. It reports whether a waiting call was
+	// found.
+	AgentBackgroundShell(sessionID, toolCallID string) bool
 	AgentIsBusy() bool
 	AgentIsSessionBusy(sessionID string) bool
 	AgentModel() AgentModel

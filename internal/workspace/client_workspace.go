@@ -330,6 +330,16 @@ func (w *ClientWorkspace) AgentCancel(sessionID string) {
 	_ = w.client.CancelAgentSession(context.Background(), w.workspaceID(), sessionID)
 }
 
+// AgentBackgroundShell asks a running foreground shell tool call to keep
+// running as a background job via the client SDK.
+func (w *ClientWorkspace) AgentBackgroundShell(sessionID, toolCallID string) bool {
+	moved, err := w.client.BackgroundAgentShell(context.Background(), w.workspaceID(), sessionID, toolCallID)
+	if err != nil {
+		return false
+	}
+	return moved
+}
+
 func (w *ClientWorkspace) AgentIsBusy() bool {
 	info, err := w.client.GetAgentInfo(context.Background(), w.workspaceID())
 	if err != nil {

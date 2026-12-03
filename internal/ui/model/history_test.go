@@ -21,6 +21,33 @@ func (historyWorkspace) PermissionMode() permission.PermissionMode {
 	return permission.PermissionModeNormal
 }
 
+func TestRememberPromptRecallsJustSentPrompt(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.com.Workspace = historyWorkspace{}
+	u.promptHistory.messages = []string{"A"}
+	u.promptHistory.index = -1
+
+	u.rememberPrompt("B")
+
+	require.True(t, u.historyPrev())
+	require.Equal(t, "B", u.textarea.Value(), "the prompt just sent is recalled first")
+	require.True(t, u.historyPrev())
+	require.Equal(t, "A", u.textarea.Value())
+}
+
+func TestRememberPromptIgnoresEmpty(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.promptHistory.messages = []string{"A"}
+
+	u.rememberPrompt("")
+
+	require.Equal(t, []string{"A"}, u.promptHistory.messages)
+}
+
 func TestHistoryBangCommandStripsPrefixWhileAlreadyInBangMode(t *testing.T) {
 	t.Parallel()
 

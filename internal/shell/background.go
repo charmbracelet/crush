@@ -42,6 +42,9 @@ type BackgroundShell struct {
 type BackgroundShellManager struct {
 	mu     sync.Mutex
 	shells map[string]*BackgroundShell
+	// detach holds a channel per foreground tool call that can be moved to
+	// the background on request, keyed by tool call ID.
+	detach map[string]chan struct{}
 }
 
 var (
@@ -52,7 +55,10 @@ var (
 
 // newBackgroundShellManager creates a new BackgroundShellManager instance.
 func newBackgroundShellManager() *BackgroundShellManager {
-	return &BackgroundShellManager{shells: map[string]*BackgroundShell{}}
+	return &BackgroundShellManager{
+		shells: map[string]*BackgroundShell{},
+		detach: map[string]chan struct{}{},
+	}
 }
 
 // GetBackgroundShellManager returns the singleton background shell manager.
@@ -166,6 +172,37 @@ func (m *BackgroundShellManager) Get(id string) (*BackgroundShell, bool) {
 func (m *BackgroundShellManager) Remove(id string) error {
 	_, err := m.take(id)
 	return err
+}
+
+// RegisterDetach marks a foreground tool call as one the user may move to
+// the background. The returned channel is closed when a detach is
+// requested, and the caller must unregister it once it stops waiting.
+func (m *BackgroundShellManager) RegisterDetach(toolCallID string) <-chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ch := make(chan struct{})
+	m.detach[toolCallID] = ch
+	return ch
+}
+
+// UnregisterDetach stops accepting background requests for the tool call.
+func (m *BackgroundShellManager) UnregisterDetach(toolCallID string) {
+	m.mu.Lock()
+	delete(m.detach, toolCallID)
+	m.mu.Unlock()
+}
+
+// RequestDetach asks a foreground tool call to move its shell to the
+// background. It reports whether a running call was waiting.
+func (m *BackgroundShellManager) RequestDetach(toolCallID string) bool {
+	m.mu.Lock()
+	ch, ok := m.detach[toolCallID]
+	delete(m.detach, toolCallID)
+	m.mu.Unlock()
+	if ok {
+		close(ch)
+	}
+	return ok
 }
 
 // killWaitTimeout bounds how long Kill waits for a cancelled shell to

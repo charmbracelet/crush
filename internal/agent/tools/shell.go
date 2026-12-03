@@ -338,7 +338,7 @@ func NewShellTool(permissions permission.Service, workingDir, spillDir string, a
 				blocksToUse = blockFuncs(blocked)
 			}
 			reporter := newProgressReporter(progress, sessionID, call.ID)
-			return executeShellCommand(ctx, params, execWorkingDir, spillDir, blocksToUse, maxBackgroundJobs, coreutils, shellOwner, reporter)
+			return executeShellCommand(ctx, params, execWorkingDir, spillDir, blocksToUse, maxBackgroundJobs, coreutils, shellOwner, reporter, call.ID)
 		},
 	)
 }
@@ -348,7 +348,7 @@ func yoloBlockedMessage(command string) string {
 	return fmt.Sprintf("blocked: %s is a dangerous command, and yolo mode blocks dangerous commands without asking. Tell the user: they can switch to normal mode to be asked about it, use sysadmin mode to allow it, or mark it safe with `permissions safe`.", command)
 }
 
-func executeShellCommand(ctx context.Context, params ShellParams, execWorkingDir, spillDir string, blockFuncsToUse []shell.BlockFunc, maxBackgroundJobs int, coreutils shell.CoreutilsMode, shellOwner any, progress *progressReporter) (fantasy.ToolResponse, error) {
+func executeShellCommand(ctx context.Context, params ShellParams, execWorkingDir, spillDir string, blockFuncsToUse []shell.BlockFunc, maxBackgroundJobs int, coreutils shell.CoreutilsMode, shellOwner any, progress *progressReporter, toolCallID string) (fantasy.ToolResponse, error) {
 	// If explicitly requested as background, start immediately with detached context
 	if params.RunInBackground {
 		startTime := time.Now()
@@ -407,7 +407,8 @@ func executeShellCommand(ctx context.Context, params ShellParams, execWorkingDir
 		return fantasy.NewTextErrorResponse("Failed to start shell: " + err.Error()), nil
 	}
 
-	// Wait for either completion, auto-background threshold, or context cancellation
+	// Wait for either completion, auto-background threshold, a user
+	// request to detach, or context cancellation.
 	autoBackgroundAfter := cmp.Or(params.AutoBackgroundAfter, DefaultAutoBackgroundAfter)
 	autoBackgroundThreshold := time.Duration(autoBackgroundAfter) * time.Second
 	timer := time.NewTimer(autoBackgroundThreshold)
@@ -415,12 +416,22 @@ func executeShellCommand(ctx context.Context, params ShellParams, execWorkingDir
 	progressTicker := time.NewTicker(progressPollInterval)
 	defer progressTicker.Stop()
 
+	var detach <-chan struct{}
+	if toolCallID != "" {
+		detach = bgManager.RegisterDetach(toolCallID)
+		defer bgManager.UnregisterDetach(toolCallID)
+	}
+
+	detached := false
 wait:
 	for {
 		select {
 		case <-bgShell.Done():
 			break wait
 		case <-timer.C:
+			break wait
+		case <-detach:
+			detached = true
 			break wait
 		case <-progressTicker.C:
 			progress.report(bgShell)
@@ -465,7 +476,11 @@ wait:
 		Background:       true,
 		ShellID:          bgShell.ID,
 	}
-	response := fmt.Sprintf("Command is taking longer than expected and has been moved to background.\n\nBackground shell ID: %s\n\nThe command keeps running. Its full output is in the file named in the response below.", bgShell.ID)
+	reason := "Command is taking longer than expected and has been moved to background."
+	if detached {
+		reason = "Command was moved to the background at your request."
+	}
+	response := fmt.Sprintf("%s\n\nBackground shell ID: %s\n\nThe command keeps running. Its full output is in the file named in the response below.", reason, bgShell.ID)
 	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil
 }
 

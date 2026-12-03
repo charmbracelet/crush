@@ -45,6 +45,7 @@ import (
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/skills"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
@@ -124,6 +125,9 @@ type Coordinator interface {
 	BeginAccepted(sessionID string) *AcceptedRun
 	Cancel(sessionID string)
 	CancelAll()
+	// BackgroundShell moves a running foreground shell tool call to a
+	// background job. It reports whether a waiting call was found.
+	BackgroundShell(toolCallID string) bool
 	IsSessionBusy(sessionID string) bool
 	IsBusy() bool
 	// ListSettledMessages reads a session's transcript, first settling any
@@ -1704,6 +1708,11 @@ func (c *coordinator) Cancel(sessionID string) {
 		}
 	}
 	c.currentAgent().Cancel(sessionID)
+}
+
+// BackgroundShell moves a foreground shell tool call to a background job.
+func (c *coordinator) BackgroundShell(toolCallID string) bool {
+	return shell.GetBackgroundShellManager().RequestDetach(toolCallID)
 }
 
 // CancelAll stops everything, detached subagents included. It is the

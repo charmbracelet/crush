@@ -32,6 +32,7 @@ func (c *initFakeCoordinator) RunAccepted(context.Context, *agent.AcceptedRun, s
 func (c *initFakeCoordinator) BeginAccepted(string) *agent.AcceptedRun { return nil }
 func (c *initFakeCoordinator) Cancel(string)                           {}
 func (c *initFakeCoordinator) CancelAll()                              { c.cancelCalls++ }
+func (c *initFakeCoordinator) BackgroundShell(string) bool             { return false }
 func (c *initFakeCoordinator) IsSessionBusy(string) bool               { return false }
 func (c *initFakeCoordinator) IsBusy() bool                            { return c.busy }
 func (c *initFakeCoordinator) QueuedPrompts(string) int                { return 0 }

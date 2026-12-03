@@ -1056,6 +1056,30 @@ func (c *Client) CancelAgentSession(ctx context.Context, id string, sessionID st
 	return nil
 }
 
+// BackgroundAgentShell asks a running foreground shell tool call to keep
+// running as a background job.
+func (c *Client) BackgroundAgentShell(ctx context.Context, id, sessionID, toolCallID string) (bool, error) {
+	rsp, err := c.post(
+		ctx,
+		fmt.Sprintf("/workspaces/%s/agent/sessions/%s/background", id, sessionID),
+		nil,
+		jsonBody(proto.AgentBackgroundShellRequest{ToolCallID: toolCallID}),
+		http.Header{"Content-Type": []string{"application/json"}},
+	)
+	if err != nil {
+		return false, fmt.Errorf("failed to background agent shell: %w", err)
+	}
+	defer rsp.Body.Close()
+	if rsp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("failed to background agent shell: status code %d", rsp.StatusCode)
+	}
+	var resp proto.AgentBackgroundShellResponse
+	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
+		return false, fmt.Errorf("failed to decode background agent shell response: %w", err)
+	}
+	return resp.Moved, nil
+}
+
 // GetAgentSessionQueuedPromptsList retrieves the list of queued prompt
 // strings for a session.
 func (c *Client) GetAgentSessionQueuedPromptsList(ctx context.Context, id string, sessionID string) ([]string, error) {

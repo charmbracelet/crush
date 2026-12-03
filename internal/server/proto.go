@@ -656,6 +656,24 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionCancel(w http.ResponseWrit
 	w.WriteHeader(http.StatusOK)
 }
 
+// handlePostWorkspaceAgentSessionBackground moves a running foreground shell
+// tool call to a background job.
+func (c *controllerV1) handlePostWorkspaceAgentSessionBackground(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sid := r.PathValue("sid")
+	var req proto.AgentBackgroundShellRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ToolCallID == "" {
+		jsonError(w, http.StatusBadRequest, "failed to decode request")
+		return
+	}
+	moved, err := c.backend.BackgroundShell(id, sid, req.ToolCallID)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, proto.AgentBackgroundShellResponse{Moved: moved})
+}
+
 // handleGetWorkspaceAgentSessionPromptQueued returns whether a queued prompt exists.
 func (c *controllerV1) handleGetWorkspaceAgentSessionPromptQueued(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

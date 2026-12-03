@@ -120,6 +120,12 @@ type AgentSetMainRequest struct {
 	AgentID string `json:"agent_id"`
 }
 
+// AgentBackgroundShellRequest asks a running foreground shell tool call to
+// keep running as a background job.
+type AgentBackgroundShellRequest struct {
+	ToolCallID string `json:"tool_call_id"`
+}
+
 // LSPStartRequest represents a request to start an LSP for a path.
 type LSPStartRequest struct {
 	Path string `json:"path"`

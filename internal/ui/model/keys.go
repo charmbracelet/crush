@@ -41,6 +41,7 @@ type KeyMap struct {
 		NewSession     key.Binding
 		AddAttachment  key.Binding
 		Cancel         key.Binding
+		Background     key.Binding
 		Tab            key.Binding
 		Details        key.Binding
 		TogglePills    key.Binding
@@ -205,6 +206,10 @@ func DefaultKeyMap() KeyMap {
 	km.Chat.Cancel = key.NewBinding(
 		key.WithKeys("esc", "alt+esc"),
 		key.WithHelp("esc", "cancel"),
+	)
+	km.Chat.Background = key.NewBinding(
+		key.WithKeys("ctrl+shift+b"),
+		key.WithHelp("ctrl+shift+b", "background shell"),
 	)
 	km.Chat.Tab = key.NewBinding(
 		key.WithKeys("tab"),

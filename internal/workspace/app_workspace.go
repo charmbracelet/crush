@@ -179,6 +179,13 @@ func (w *AppWorkspace) AgentCancel(sessionID string) {
 	}
 }
 
+func (w *AppWorkspace) AgentBackgroundShell(_ string, toolCallID string) bool {
+	if w.app.Agent() == nil {
+		return false
+	}
+	return w.app.Agent().BackgroundShell(toolCallID)
+}
+
 func (w *AppWorkspace) AgentIsBusy() bool {
 	if w.app.Agent() == nil {
 		return false

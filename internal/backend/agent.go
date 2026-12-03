@@ -276,6 +276,20 @@ func (b *Backend) CancelSession(workspaceID, sessionID string) error {
 	return nil
 }
 
+// BackgroundShell moves a running foreground shell tool call to a
+// background job. It reports whether a waiting call was found.
+func (b *Backend) BackgroundShell(workspaceID, _, toolCallID string) (bool, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return false, err
+	}
+	coord := ws.Coordinator()
+	if coord == nil {
+		return false, ErrAgentNotInitialized
+	}
+	return coord.BackgroundShell(toolCallID), nil
+}
+
 // SummarizeSession triggers a session summarization.
 func (b *Backend) SummarizeSession(ctx context.Context, workspaceID, sessionID string) error {
 	ws, err := b.GetWorkspace(workspaceID)

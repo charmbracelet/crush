@@ -177,6 +177,16 @@ func (m *UI) historyNext() bool {
 	return true
 }
 
+// rememberPrompt records a prompt the user just sent at the front of the
+// in-memory history. Up recalls it immediately instead of racing the
+// database write that happens while the turn starts.
+func (m *UI) rememberPrompt(text string) {
+	if text == "" {
+		return
+	}
+	m.promptHistory.messages = append([]string{text}, m.promptHistory.messages...)
+}
+
 // historyReset resets the history, but does not clear the message
 // it just sets the current draft to empty and the position in the history.
 func (m *UI) historyReset() {

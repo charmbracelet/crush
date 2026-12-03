@@ -40,6 +40,29 @@ func NewShellToolMessageItem(
 	return &ShellToolMessageItem{baseToolMessageItem: base}
 }
 
+// BackgroundHintDelay is how long a foreground shell must run before the UI
+// offers to move it to the background.
+const BackgroundHintDelay = 3 * time.Second
+
+// Backgroundable reports whether this is a running foreground shell that
+// the user can move to a background job.
+func (t *ShellToolMessageItem) Backgroundable() bool {
+	return t.RunningForeground() && t.RunningFor() >= BackgroundHintDelay
+}
+
+// RunningForeground reports whether this is a foreground shell still
+// running.
+func (t *ShellToolMessageItem) RunningForeground() bool {
+	if t.result != nil || t.status != ToolStatusRunning || !t.toolCall.Finished {
+		return false
+	}
+	var params tools.ShellParams
+	if err := json.Unmarshal([]byte(t.toolCall.Input), &params); err != nil {
+		return false
+	}
+	return !params.RunInBackground
+}
+
 // ShellToolRenderContext renders shell tool messages.
 type ShellToolRenderContext struct {
 	workingDir string

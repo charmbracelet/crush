@@ -174,6 +174,9 @@ type baseToolMessageItem struct {
 	// liveOutput is output streamed while the tool runs. It is display
 	// only and is cleared once the result arrives.
 	liveOutput string
+	// runningAt is when the call actually started executing, after its
+	// arguments finished streaming. Zero while it is not running.
+	runningAt time.Time
 
 	sty             *styles.Styles
 	anim            *anim.Anim
@@ -243,6 +246,10 @@ func newBaseToolMessageItem(
 		Suffix:      t.spinnerTimer,
 		SuffixColor: sty.WorkingTimerColor,
 	})
+
+	if result == nil && status == ToolStatusRunning && toolCall.Finished {
+		t.runningAt = time.Now()
+	}
 
 	return t
 }
@@ -430,8 +437,20 @@ func (t *baseToolMessageItem) ToolCall() message.ToolCall {
 // SetToolCall sets the tool call associated with this message item.
 func (t *baseToolMessageItem) SetToolCall(tc message.ToolCall) {
 	t.toolCall = tc
+	if t.result == nil && t.status == ToolStatusRunning && tc.Finished && t.runningAt.IsZero() {
+		t.runningAt = time.Now()
+	}
 	t.clearCache()
 	t.Bump()
+}
+
+// RunningFor reports how long the tool has been executing, or zero when it
+// is not running or the start is unknown.
+func (t *baseToolMessageItem) RunningFor() time.Duration {
+	if t.result != nil || t.status != ToolStatusRunning || t.runningAt.IsZero() {
+		return 0
+	}
+	return time.Since(t.runningAt)
 }
 
 // elapsed returns how long the call has run, from its recorded start to its
@@ -475,6 +494,7 @@ func (t *baseToolMessageItem) SetResult(res *message.ToolResult) {
 	t.result = res
 	if res != nil {
 		t.liveOutput = ""
+		t.runningAt = time.Time{}
 	}
 	t.clearCache()
 	t.Bump()
@@ -498,8 +518,16 @@ func (t *baseToolMessageItem) SetStatus(status ToolStatus) {
 		return
 	}
 	t.status = status
-	if status == ToolStatusCanceled {
+	switch {
+	case status == ToolStatusCanceled:
 		t.liveOutput = ""
+		t.runningAt = time.Time{}
+	case status == ToolStatusRunning && t.result == nil && t.toolCall.Finished:
+		if t.runningAt.IsZero() {
+			t.runningAt = time.Now()
+		}
+	case status != ToolStatusRunning:
+		t.runningAt = time.Time{}
 	}
 	t.clearCache()
 	t.Bump()

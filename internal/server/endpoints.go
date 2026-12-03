@@ -454,6 +454,16 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(404, 500).
 			Handle(c.handlePostWorkspaceAgentSessionCancel),
 
+		apigen.Post("/v1/workspaces/{id}/agent/sessions/{sid}/background").
+			Summary("Background a running shell").
+			Description("Moves a running foreground shell tool call to a background job without interrupting it.").
+			Tags("agent").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			Responds(proto.AgentBackgroundShellResponse{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePostWorkspaceAgentSessionBackground),
+
 		apigen.Get("/v1/workspaces/{id}/agent/sessions/{sid}/prompts/queued").
 			Summary("Get queued prompt status").
 			Description("Returns the number of queued prompts for the session.").

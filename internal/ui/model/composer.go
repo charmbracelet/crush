@@ -292,7 +292,13 @@ func (m *UI) composerFooterRow(width int) string {
 			key = t.Editor.FooterWarn.Render("esc ")
 			label = t.Editor.FooterWarn.Render("again to interrupt")
 		}
-		return ansi.Truncate(spinner+" "+key+label, width, "…")
+		var hint string
+		if _, ok := m.chat.BackgroundableShell(); ok {
+			hint = "  " + t.Editor.Footer.Render("Press ") +
+				t.Editor.MetadataModel.Render(m.backgroundKeyLabel()) +
+				t.Editor.Footer.Render(" to run this in the background")
+		}
+		return ansi.Truncate(spinner+" "+key+label+hint, width, "…")
 	}
 
 	label := home.Short(m.com.Workspace.WorkingDir())
@@ -300,6 +306,15 @@ func (m *UI) composerFooterRow(width int) string {
 		label += ":" + branch
 	}
 	return t.Editor.Footer.Render(ansi.Truncate(label, width, "…"))
+}
+
+// backgroundKeyLabel returns the configured key that moves a running shell
+// to the background.
+func (m *UI) backgroundKeyLabel() string {
+	if help := m.keyMap.Chat.Background.Help(); help.Key != "" {
+		return help.Key
+	}
+	return strings.Join(m.keyMap.Chat.Background.Keys(), "/")
 }
 
 // providerDisplayName returns the configured provider name, falling back to

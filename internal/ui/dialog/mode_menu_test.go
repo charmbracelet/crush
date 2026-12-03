@@ -286,6 +286,10 @@ func TestModeMenuDefaultKey(t *testing.T) {
 	require.Equal(t, "1-4/enter", d.ShortHelp()[0].Help().Key)
 	require.Equal(t, ActionSetDefaultMode{Mode: ModeYolo}, d.HandleMsg(modeKey("3")))
 	require.Equal(t, ActionSelectMode{Mode: ModeYolo}, d.HandleMsg(modeKey("3")), "it is used up by one pick")
+	require.Equal(t, "shift+enter", d.ShortHelp()[1].Help().Key, "where shift works, the hint is shift")
+	d.SetKeyPositions(false)
+	require.Equal(t, "d", d.ShortHelp()[1].Help().Key, "where it doesn't, as in tmux, the hint is d")
+	d.SetKeyPositions(true)
 
 	d.HandleMsg(modeKey("down"))
 	d.HandleMsg(dKey)

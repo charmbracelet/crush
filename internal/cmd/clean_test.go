@@ -34,7 +34,7 @@ func TestStartClean(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, filepath.IsLocal(rel), "%s is in the scratch directory", path)
 	}
-	require.Equal(t, []string{filepath.Join(cleanDir, "skills")}, config.GlobalSkillsDirs())
+	require.Equal(t, []string{filepath.Join(cleanDir, "skills")}, config.GlobalSkillsDirs(nil))
 }
 
 func TestCleanConflicts(t *testing.T) {

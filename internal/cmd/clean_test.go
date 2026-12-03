@@ -13,7 +13,7 @@ func TestStartClean(t *testing.T) {
 	// Register every key so the test restores the environment.
 	for _, key := range []string{
 		"CRUSH_CLEAN", "CRUSH_GLOBAL_CONFIG", "CRUSH_GLOBAL_DATA", "CRUSH_CACHE_DIR",
-		"CRUSH_SKILLS_DIR", "CRUSH_DATA_DIR", "CRUSH_CLIENT_SERVER",
+		"CRUSH_SKILLS_DIR", "CRUSH_DATA_DIR", "CRUSH_CLIENT_SERVER", "CRUSH_CLEAN_LOGINS",
 	} {
 		t.Setenv(key, "/real/user/dir")
 	}
@@ -34,7 +34,7 @@ func TestStartClean(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, filepath.IsLocal(rel), "%s is in the scratch directory", path)
 	}
-	require.Equal(t, []string{filepath.Join(cleanDir, "skills")}, config.GlobalSkillsDirs())
+	require.Equal(t, []string{filepath.Join(cleanDir, "skills")}, config.GlobalSkillsDirs(nil))
 }
 
 func TestCleanConflicts(t *testing.T) {

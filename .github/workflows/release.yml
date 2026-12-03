@@ -104,6 +104,16 @@ jobs:
           path: |
             dist
 
+  # Rebuild crush.charm.land from the docs of this release.
+  docs:
+    needs: release
+    permissions: {}
+    uses: ./.github/workflows/docs.yml
+    with:
+      ref: ${{ github.ref_name }}
+    secrets:
+      PERSONAL_ACCESS_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+
   # Optional metadata for the archives GoReleaser has already published.
   # Keep signing away from release-write access and the publishing secrets.
   packslip:

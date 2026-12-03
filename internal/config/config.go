@@ -358,6 +358,14 @@ type TUIOptions struct {
 	NerdFonts    *bool       `json:"nerd_fonts,omitempty" jsonschema:"description=Override Nerd Font glyph detection for the TUI: true forces glyphs on\\, false forces them off\\, and unset keeps automatic detection"`
 	ExitBanner   ExitBanner  `json:"exit_banner,omitempty" jsonschema:"description=Exit banner style after quitting Crush,enum=default,enum=compact,enum=none,default=default"`
 	ReduceMotion *bool       `json:"reduce_motion,omitempty" jsonschema:"description=Disable TUI animations\\, including spinners and transitions,default=false"`
+	HideThinking *bool       `json:"hide_thinking,omitempty" jsonschema:"description=Collapse assistant reasoning to a one-line header by default. Expand it with space or a click,default=true"`
+}
+
+// IsThinkingHidden reports whether assistant reasoning should start collapsed
+// to a one-line header. An unset value defaults to hidden so reasoning follows
+// the compact OpenCode-style presentation.
+func (t *TUIOptions) IsThinkingHidden() bool {
+	return t == nil || t.HideThinking == nil || *t.HideThinking
 }
 
 // IsReduceMotion reports whether TUI animations should be suppressed. A nil

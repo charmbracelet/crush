@@ -195,7 +195,8 @@ type AssistantMessageItem struct {
 	sty               *styles.Styles
 	anim              *anim.Anim
 	thinkingViewMode  thinkingViewMode
-	thinkingBoxHeight int // Tracks the rendered thinking box height for click detection.
+	thinkingBoxHeight int  // Tracks the rendered thinking box height for click detection.
+	hideThinking      bool // Collapse reasoning to a one-line header until toggled.
 
 	// planAgent marks this item as plan-agent output. While the plan
 	// streams (the message is not finished) and the plan-start marker
@@ -245,8 +246,27 @@ type AssistantMessageItem struct {
 
 var _ Expandable = (*AssistantMessageItem)(nil)
 
+// AssistantMessageOption customizes how an assistant message renders.
+type AssistantMessageOption func(*assistantMessageOptions)
+
+type assistantMessageOptions struct {
+	hideThinking bool
+}
+
+// WithHideThinking collapses reasoning to a one-line header until the user
+// expands it. When false (the zero value) reasoning renders inline as before.
+func WithHideThinking(hide bool) AssistantMessageOption {
+	return func(o *assistantMessageOptions) {
+		o.hideThinking = hide
+	}
+}
+
 // NewAssistantMessageItem creates a new AssistantMessageItem.
-func NewAssistantMessageItem(sty *styles.Styles, message *message.Message) MessageItem {
+func NewAssistantMessageItem(sty *styles.Styles, message *message.Message, opts ...AssistantMessageOption) MessageItem {
+	var options assistantMessageOptions
+	for _, opt := range opts {
+		opt(&options)
+	}
 	v := list.NewVersioned()
 	a := &AssistantMessageItem{
 		Versioned:                v,
@@ -255,6 +275,7 @@ func NewAssistantMessageItem(sty *styles.Styles, message *message.Message) Messa
 		focusableMessageItem:     newFocusableMessageItem(v),
 		message:                  message,
 		sty:                      sty,
+		hideThinking:             options.hideThinking,
 	}
 
 	// Summary messages are generated outside a regular turn, so the turn
@@ -318,7 +339,11 @@ func (a *AssistantMessageItem) RawRender(width int) string {
 	cappedWidth := cappedMessageWidth(width)
 
 	var spinner string
-	if a.isSpinning() {
+	// In collapsible mode the one-line reasoning header already says
+	// "Thinking", so the standalone spinner would duplicate it.
+	hasCollapsibleThinking := a.hideThinking &&
+		strings.TrimSpace(a.message.ReasoningContent().Thinking) != ""
+	if a.isSpinning() && !hasCollapsibleThinking {
 		spinner = a.renderSpinning()
 	}
 
@@ -511,8 +536,13 @@ func (a *AssistantMessageItem) thinkingKey() (uint64, uint64) {
 	// Length-prefixed framing avoids any delimiter collision between
 	// the flag bytes and the duration string. The view mode is folded
 	// in so that toggling collapsed ↔ tail-window ↔ full invalidates
-	// only the thinking section, not content/error.
-	extra := fnvFields([]byte{byte(a.thinkingViewMode), footer}, []byte(durationStr))
+	// only the thinking section, not content/error. The hide flag is
+	// folded in too so a live config change re-renders the section.
+	var hide byte
+	if a.hideThinking {
+		hide = 1
+	}
+	extra := fnvFields([]byte{byte(a.thinkingViewMode), footer, hide}, []byte(durationStr))
 	return srcHash, extra
 }
 
@@ -814,6 +844,9 @@ func (a *AssistantMessageItem) cachedError(width int) string {
 // ThinkingBox style is applied on top of the (already-windowed)
 // lines so the visual box matches what the user sees today.
 func (a *AssistantMessageItem) renderThinking(thinking string, width int) string {
+	if a.hideThinking {
+		return a.renderThinkingCollapsible(thinking, width)
+	}
 	renderer := common.QuietMarkdownRenderer(a.sty, width)
 	rendered := a.streamingThinking.Render(thinking, width, renderer)
 	rendered = strings.TrimSpace(rendered)
@@ -875,6 +908,106 @@ func (a *AssistantMessageItem) renderThinking(thinking string, width int) string
 	}
 
 	return result
+}
+
+// renderThinkingCollapsible renders reasoning in the OpenCode style: a
+// one-line header (`+ Thinking: <summary>` while streaming or
+// `+ Thought: <summary> · <duration>` once done) and, only while expanded, a
+// left-ruled body. The body is omitted entirely when collapsed so a finished
+// turn stays compact.
+func (a *AssistantMessageItem) renderThinkingCollapsible(thinking string, width int) string {
+	open := a.thinkingViewMode != thinkingCollapsed
+	done := !a.message.IsThinking() || len(a.message.ToolCalls()) > 0
+
+	headerStyle := a.sty.Messages.ThinkingHeader
+	switch {
+	case open:
+		headerStyle = a.sty.Messages.ThinkingHeaderOpen
+	case !done:
+		headerStyle = a.sty.Messages.ThinkingHeaderRunning
+	}
+	headerStyle, headerWidth := planBoxLayout(headerStyle, width)
+	header := headerStyle.Width(max(1, width)).Render(
+		ansi.Truncate(a.thinkingHeaderText(thinking, open, done), headerWidth, "…"),
+	)
+
+	if !open {
+		a.thinkingBoxHeight = lipgloss.Height(header)
+		return header
+	}
+
+	bodyStyle, innerWidth := planBoxLayout(a.sty.Messages.ThinkingBodyOpen, width)
+	renderer := common.QuietMarkdownRenderer(a.sty, innerWidth)
+	rendered := a.streamingThinking.Render(thinking, innerWidth, renderer)
+	body := bodyStyle.Width(max(1, width)).Render(strings.TrimSpace(rendered))
+
+	result := header + "\n" + body
+	a.thinkingBoxHeight = lipgloss.Height(result)
+	return result
+}
+
+// thinkingHeaderText builds the collapsed/expanded reasoning label. The leading
+// marker mirrors OpenCode's `+`/`-` affordance.
+func (a *AssistantMessageItem) thinkingHeaderText(thinking string, open, done bool) string {
+	marker := "+"
+	if open {
+		marker = "-"
+	}
+
+	var label string
+	if done {
+		label = "Thought"
+		duration := ""
+		if durationStr := a.message.ThinkingDuration().String(); durationStr != "0s" {
+			duration = durationStr
+		}
+		summary, hasSummary := thinkingSummary(thinking)
+		if hasSummary || duration != "" {
+			label += ": "
+		}
+		label += summary
+		if duration != "" {
+			if hasSummary {
+				label += " · "
+			}
+			label += duration
+		}
+	} else {
+		label = "Thinking"
+		if summary, ok := thinkingSummary(thinking); ok {
+			label += ": " + summary
+		}
+	}
+
+	return marker + " " + label
+}
+
+// thinkingSummary extracts the leading `**bold**` line OpenCode uses as a
+// one-line reasoning summary. It requires the emphasis to close and be
+// followed by a paragraph break (or end of text), so a stray `**` inside the
+// body never masquerades as a summary.
+func thinkingSummary(content string) (string, bool) {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(content), "**")
+	if !ok {
+		return "", false
+	}
+	end := strings.IndexAny(rest, "*\n")
+	if end <= 0 {
+		return "", false
+	}
+	after, ok := strings.CutPrefix(rest[end:], "**")
+	if !ok {
+		return "", false
+	}
+	closed := after == "" ||
+		strings.HasPrefix(after, "\n\n") ||
+		strings.HasPrefix(after, "\r\n\r\n") ||
+		strings.HasPrefix(after, "\n\r\n") ||
+		strings.HasPrefix(after, "\r\n\n")
+	if !closed {
+		return "", false
+	}
+	return strings.TrimSpace(rest[:end]), true
 }
 
 // renderMarkdown renders content as markdown. F8 routes the call
@@ -980,9 +1113,11 @@ func (a *AssistantMessageItem) clearCache() {
 // The cycle is collapsed → tail-window → full → collapsed, with the
 // tail-window step skipped when the rendered thinking fits within
 // maxExpandedThinkingTailLines so short blocks remain a two-click
-// toggle. Both the thinking section cache and the F3 prefix cache
-// fold thinkingViewMode into their keys, so no explicit invalidation
-// is required here.
+// toggle. When reasoning starts hidden (collapsible mode) the first
+// toggle jumps straight to full expansion, matching OpenCode's two-state
+// toggle. Both the thinking section cache and the F3 prefix cache fold
+// thinkingViewMode into their keys, so no explicit invalidation is
+// required here.
 //
 // When the message carries no thinking text the toggle is a no-op:
 // there is nothing to expand, and mutating the view mode would
@@ -993,7 +1128,7 @@ func (a *AssistantMessageItem) ToggleExpanded() bool {
 	}
 	switch a.thinkingViewMode {
 	case thinkingCollapsed:
-		if a.tailWindowWouldTruncate() {
+		if !a.hideThinking && a.tailWindowWouldTruncate() {
 			a.thinkingViewMode = thinkingTailWindow
 		} else {
 			a.thinkingViewMode = thinkingFullExpanded

@@ -425,6 +425,10 @@ type Styles struct {
 		ThinkingTruncationHint lipgloss.Style // "… (N lines hidden)" hint
 		ThinkingFooterTitle    lipgloss.Style // "Thought for" text
 		ThinkingFooterDuration lipgloss.Style // Duration value
+		ThinkingHeader         lipgloss.Style // Collapsed one-line reasoning header
+		ThinkingHeaderRunning  lipgloss.Style // Header while reasoning streams
+		ThinkingHeaderOpen     lipgloss.Style // Header with the expanded left rule
+		ThinkingBodyOpen       lipgloss.Style // Expanded reasoning body
 		AssistantInfoIcon      lipgloss.Style
 		AssistantInfoModel     lipgloss.Style
 		AssistantInfoProvider  lipgloss.Style

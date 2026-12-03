@@ -152,6 +152,19 @@ func (c *Common) Config() *config.Config {
 	return c.Workspace.Config()
 }
 
+// HideThinking reports whether assistant reasoning should start collapsed to a
+// one-line header. A missing workspace or config keeps the compact default.
+func (c *Common) HideThinking() bool {
+	if c == nil || c.Workspace == nil {
+		return true
+	}
+	cfg := c.Config()
+	if cfg == nil || cfg.Options == nil {
+		return true
+	}
+	return cfg.Options.TUI.IsThinkingHidden()
+}
+
 // DefaultCommon returns the default common UI configurations using the
 // theme from config (or the default Charmtone theme if unset).
 func DefaultCommon(ws workspace.Workspace) *Common {

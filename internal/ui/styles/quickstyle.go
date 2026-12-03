@@ -1217,6 +1217,16 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Messages.ThinkingTruncationHint = muted.Background(o.bgLeastVisible)
 	s.Messages.ThinkingFooterTitle = subtle
 	s.Messages.ThinkingFooterDuration = subtle
+	s.Messages.ThinkingHeader = subtle
+	s.Messages.ThinkingHeaderRunning = lipgloss.NewStyle().Foreground(o.fgBase)
+	thinkingRule := lipgloss.NewStyle().
+		Background(o.bgLeastVisible).
+		BorderLeft(true).
+		BorderStyle(lipgloss.ThickBorder()).
+		BorderForeground(o.bgMostVisible).
+		PaddingLeft(2)
+	s.Messages.ThinkingHeaderOpen = thinkingRule.Foreground(o.warning)
+	s.Messages.ThinkingBodyOpen = thinkingRule.Foreground(o.fgSubtle)
 
 	// Text selection.
 	s.TextSelection = lipgloss.NewStyle().Foreground(o.onPrimary).Background(o.primary)

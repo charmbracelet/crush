@@ -616,7 +616,7 @@ func formatHypercreditSavings(v float64) string {
 //
 // For assistant messages with tool calls, pass a toolResults map to link results.
 // Use BuildToolResultMap to create this map from all messages in a session.
-func ExtractMessageItems(sty *styles.Styles, msg *message.Message, toolResults map[string]message.ToolResult, workingDir string) []MessageItem {
+func ExtractMessageItems(sty *styles.Styles, msg *message.Message, toolResults map[string]message.ToolResult, workingDir string, opts ...AssistantMessageOption) []MessageItem {
 	switch msg.Role {
 	case message.User:
 		if msg.Content().Hidden {
@@ -649,7 +649,7 @@ func ExtractMessageItems(sty *styles.Styles, msg *message.Message, toolResults m
 	case message.Assistant:
 		var items []MessageItem
 		if ShouldRenderAssistantMessage(msg) {
-			items = append(items, NewAssistantMessageItem(sty, msg))
+			items = append(items, NewAssistantMessageItem(sty, msg, opts...))
 		}
 		for _, tc := range msg.ToolCalls() {
 			var result *message.ToolResult

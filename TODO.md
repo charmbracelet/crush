@@ -244,7 +244,7 @@ the panel primitive from item 1 where the shapes overlap.
 - **Acceptance:** token math matches OpenCode; table expands/collapses by
   click and keyboard; cache-bust warning uses the same threshold.
 
-### [ ] 18. Reasoning box parity
+### [x] 18. Reasoning box parity
 - **Target:** `internal/ui/chat/assistant.go` (`renderThinking`,
   `ToggleExpanded`).
 - **Approach:** align with `messages/reasoning.rs`:

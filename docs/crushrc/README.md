@@ -265,7 +265,8 @@ non-tool event, invalid regex).
   `disable-skill` (one append per call). `option reset <list-key>` sets it to
   `[]` (earlier values dropped, later re-adds kept); only list keys are legal.
 - `option ui <key> <value>` → `options.tui`: bool keys `compact` →
-  `compact_mode`, `transparent`, `mouse`, `nerd-fonts`, `reduce-motion`; enums `diff` →
+  `compact_mode`, `transparent`, `mouse`, `nerd-fonts`, `reduce-motion`,
+  `hide-thinking` → `hide_thinking`; enums `diff` →
   `diff_mode` (`unified|split`), `scrollbar` (`default|always|never`),
   `exit-banner` (`default|compact|none`), `completions-max-depth`,
   `completions-max-items`.

@@ -323,7 +323,11 @@ func TestSetDefaultModeByShiftClick(t *testing.T) {
 	u.Update(tea.KeyPressMsg{Code: 'm', Mod: tea.ModAlt})
 	x, y := screenPos(t, u.View(), "Sysadmin")
 
-	u.Update(tea.MouseClickMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseLeft, Mod: tea.ModShift}))
+	click := tea.MouseClickMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseLeft, Mod: tea.ModShift})
+	u.Update(click)
+	require.Empty(t, ws.writes, "Sysadmin waits for a second request")
+	require.Contains(t, ansi.Strip(u.View().Content), "(again to confirm)")
+	u.Update(click)
 	require.Equal(t, config.DefaultModeSysadmin, ws.cfg.Options.DefaultMode)
 	require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
 	require.Equal(t, dialog.ModeCode, u.currentMode())
@@ -341,4 +345,18 @@ func TestSetDefaultModeByRightClick(t *testing.T) {
 	require.Equal(t, config.DefaultModePlan, ws.cfg.Options.DefaultMode)
 	require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
 	require.Equal(t, dialog.ModeCode, u.currentMode())
+}
+
+// While the menu is open it asks the terminal to report every key by where
+// it sits, which makes its number keys work on any layout, and stops when it
+// closes.
+func TestModeMenuAsksForKeyPositions(t *testing.T) {
+	t.Parallel()
+	u, _ := newModeMenuTestUI(t)
+	require.Equal(t, tea.KeyboardEnhancements{}, u.View().KeyboardEnhancements)
+	u.Update(tea.KeyPressMsg{Code: 'm', Mod: tea.ModAlt})
+	ke := u.View().KeyboardEnhancements
+	require.True(t, ke.ReportAlternateKeys && ke.ReportAllKeysAsEscapeCodes && ke.ReportAssociatedText)
+	u.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	require.Equal(t, tea.KeyboardEnhancements{}, u.View().KeyboardEnhancements)
 }

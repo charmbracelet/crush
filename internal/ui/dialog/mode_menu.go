@@ -11,6 +11,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -73,6 +74,9 @@ type ModeMenu struct {
 	// menu is held, so releasing it over a mode picks that mode, as in a
 	// native menu.
 	pressed bool
+	// confirmSysadmin is set after a first request to make Sysadmin the
+	// default, which only goes through when the next request repeats it.
+	confirmSysadmin bool
 
 	// Where the last Draw put the menu and each mode, for hit testing.
 	frame image.Rectangle
@@ -154,21 +158,40 @@ func (d *ModeMenu) FullHelp() [][]key.Binding {
 func (d *ModeMenu) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
-		return d.handleKey(msg)
+		// A modifier pressed on its own is the start of a shortcut, not a
+		// choice, so it leaves a pending confirmation alone.
+		if msg.Code >= tea.KeyLeftShift && msg.Code <= tea.KeyIsoLevel5Shift {
+			return nil
+		}
+		return d.confirm(d.handleKey(msg))
 	case tea.MouseMotionMsg:
 		if m, ok := d.modeAt(msg.X, msg.Y); ok {
 			d.selected = m
 		}
 	case tea.MouseClickMsg:
-		return d.handleClick(msg)
+		return d.confirm(d.handleClick(msg))
 	case tea.MouseReleaseMsg:
 		pressed := d.pressed
 		d.pressed = false
 		if m, ok := d.modeAt(msg.X, msg.Y); ok && pressed {
-			return pick(m, msg.Mod.Contains(tea.ModShift))
+			return d.confirm(pick(m, msg.Mod.Contains(tea.ModShift)))
 		}
 	}
 	return nil
+}
+
+// confirm holds back making Sysadmin the default, which starts every
+// session with nothing blocked, until it is asked for twice in a row. Any
+// other choice in between cancels it.
+func (d *ModeMenu) confirm(a Action) Action {
+	armed := d.confirmSysadmin
+	d.confirmSysadmin = false
+	set, ok := a.(ActionSetDefaultMode)
+	if !ok || set.Mode != ModeSysadmin || d.def == ModeSysadmin || armed {
+		return a
+	}
+	d.confirmSysadmin = true
+	return ActionCmd{Cmd: util.ReportWarn("Sysadmin never asks and blocks nothing. Do that again to start every session in it.")}
 }
 
 // pick switches to m, or makes it the default when shift is held.
@@ -179,31 +202,36 @@ func pick(m Mode, shift bool) Action {
 	return ActionSelectMode{Mode: m}
 }
 
-// shiftedNumber returns the mode whose number key was pressed with shift.
-// Terminals that report modifiers send the digit with shift; the rest send
-// the symbol above it, which is read on a US layout.
-func shiftedNumber(msg tea.KeyPressMsg) (Mode, bool) {
-	last := '0' + rune(len(modeOptions))
-	if msg.Mod.Contains(tea.ModShift) {
-		for _, c := range []rune{msg.Code, msg.BaseCode} {
-			if c >= '1' && c <= last {
-				return Mode(c - '1'), true
-			}
-		}
+// numberKey returns the mode a number key picks, and whether it makes that
+// mode the default instead. Keys are read by where they sit, as on a US
+// keyboard, when the terminal says so: the menu asks for that while it is
+// open. So shift and the key in the "1" position sets the first mode as the
+// default on any layout, including those where that key types a symbol.
+// Typing the digit itself always switches, however a layout reaches it.
+func numberKey(msg tea.KeyPressMsg) (mode Mode, setDefault, ok bool) {
+	if msg.Mod&^(tea.ModShift|tea.ModCapsLock|tea.ModNumLock) != 0 {
+		return 0, false, false
 	}
-	if len(msg.Text) == 1 {
-		if i := strings.Index("!@#$"[:len(modeOptions)], msg.Text); i >= 0 {
-			return Mode(i), true
-		}
+	inRange := func(r rune) bool { return r >= '1' && r < '1'+rune(len(modeOptions)) }
+	position := msg.BaseCode
+	if position == 0 {
+		position = msg.Code
 	}
-	return 0, false
+	shift := msg.Mod.Contains(tea.ModShift)
+	switch {
+	case inRange(position) && shift:
+		return Mode(position - '1'), true, true
+	case inRange(position):
+		return Mode(position - '1'), false, true
+	case len(msg.Text) == 1 && inRange(rune(msg.Text[0])):
+		return Mode(msg.Text[0] - '1'), false, true
+	}
+	return 0, false, false
 }
 
 func (d *ModeMenu) handleKey(msg tea.KeyPressMsg) Action {
-	// Shift comes first: some terminals send a shifted key with the text of
-	// the plain one, which would otherwise match the plain binding.
-	if m, ok := shiftedNumber(msg); ok {
-		return ActionSetDefaultMode{Mode: m}
+	if m, setDefault, ok := numberKey(msg); ok {
+		return pick(m, setDefault)
 	}
 	if key.Matches(msg, d.keyMap.SetDefault) || (msg.Code == tea.KeyEnter && msg.Mod.Contains(tea.ModShift)) {
 		return ActionSetDefaultMode{Mode: d.selected}
@@ -218,10 +246,6 @@ func (d *ModeMenu) handleKey(msg tea.KeyPressMsg) Action {
 		d.selected = (d.selected + 1) % n
 	case key.Matches(msg, d.keyMap.Select):
 		return ActionSelectMode{Mode: d.selected}
-	case key.Matches(msg, d.keyMap.Pick):
-		if i, err := strconv.Atoi(msg.String()); err == nil && i >= 1 && i <= int(n) {
-			return ActionSelectMode{Mode: Mode(i - 1)}
-		}
 	}
 	return nil
 }
@@ -363,13 +387,20 @@ func (d *ModeMenu) optionLines(m Mode, w int, withDesc bool) []string {
 	}
 	// A quiet note follows the default mode's name, but only where the
 	// whole name still fits beside it.
+	// While making Sysadmin the default waits to be confirmed, its row
+	// says so in its accent instead.
+	note := t.DefaultTag
+	show := m == d.def
+	if m == ModeSysadmin && d.confirmSysadmin {
+		note = note.UnsetString().Foreground(d.accent(m)).SetString("(again to confirm)")
+		show = true
+	}
+	if focused {
+		note = note.Background(t.FocusedBg)
+	}
 	tag, tagW := "", 0
-	if m == d.def && w-modeMenuGutter-modeMenuKeyWidth-d.tagWidth() > lipgloss.Width(o.name) {
-		note := t.DefaultTag
-		if focused {
-			note = note.Background(t.FocusedBg)
-		}
-		tag, tagW = space(1)+note.String(), d.tagWidth()
+	if noteW := lipgloss.Width(note.String()) + 1; show && w-modeMenuGutter-modeMenuKeyWidth-noteW > lipgloss.Width(o.name) {
+		tag, tagW = space(1)+note.String(), noteW
 	}
 
 	label := ansi.Truncate(o.name, max(0, w-modeMenuGutter-modeMenuKeyWidth-tagW-1), "…")

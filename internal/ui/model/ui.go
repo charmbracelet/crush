@@ -5697,7 +5697,9 @@ func (m *UI) renderEditorView(width int) string {
 		rows = append(rows, metaBox)
 	}
 	body := strings.Join(rows, "\n")
-	frame := m.frameComposer(width, m.composerBodyStyle(width).Render(body))
+	surface := m.composerBodyStyle(width).Render(body)
+	surface = common.PaintBackground(surface, m.com.Styles.Editor.ComposerBody.GetBackground())
+	frame := m.frameComposer(width, surface)
 	if !m.composerChromeRows() {
 		return frame
 	}

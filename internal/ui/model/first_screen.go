@@ -11,6 +11,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/home"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/charmbracelet/x/ansi"
@@ -329,14 +330,18 @@ func (m *UI) firstScreenEditorView(width int) string {
 			lines = append(lines, pad+rule)
 		}
 	} else {
+		surfaceBg := s.Surface.GetBackground()
+		surfaceLine := func(line string) string {
+			return common.PaintBackground(surface.Render(line), surfaceBg)
+		}
 		if !narrow {
-			lines = append(lines, pad+surface.Render(""))
+			lines = append(lines, pad+surfaceLine(""))
 		}
 		for _, line := range strings.Split(m.textarea.View(), "\n") {
-			lines = append(lines, pad+surface.Render(line))
+			lines = append(lines, pad+surfaceLine(line))
 		}
 		if !narrow {
-			lines = append(lines, pad+surface.Render(""))
+			lines = append(lines, pad+surfaceLine(""))
 		}
 	}
 	lines = append(lines, textPad+m.firstScreenChip(column))

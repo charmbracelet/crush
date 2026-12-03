@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
@@ -34,6 +35,33 @@ func TestPanelRendersChromeAndRows(t *testing.T) {
 		require.Equal(t, width, ansi.StringWidth(line), "every panel line must fill the total width")
 	}
 	require.True(t, strings.HasPrefix(ansi.Strip(lines[0]), "┃"), "panel must start with the heavy left rule")
+}
+
+func TestPanelFillsSurfaceBackground(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	p := panel{
+		header:    panelHeader{kind: panelHeaderTitle, title: "Running"},
+		spinner:   "⠋",
+		body:      "hello",
+		errorText: "boom",
+	}
+
+	const width = 30
+	out := p.Render(&sty, width)
+	lines := strings.Split(out, "\n")
+
+	buf := uv.NewScreenBuffer(width, len(lines))
+	uv.NewStyledString(out).Draw(&buf, buf.Bounds())
+
+	for y := range lines {
+		for x := range width {
+			cell := buf.CellAt(x, y)
+			require.NotNil(t, cell, "cell %d,%d", x, y)
+			require.NotNil(t, cell.Style.Bg, "cell %d,%d punched through the panel surface", x, y)
+		}
+	}
 }
 
 func TestPanelPathTruncatesPreservingTail(t *testing.T) {

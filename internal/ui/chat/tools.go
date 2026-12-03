@@ -968,7 +968,8 @@ func renderPlainToolOutput(sty *styles.Styles, content string, width int, expand
 			Render(fmt.Sprintf(assistantMessageTruncateFormat, hidden)))
 	}
 
-	return strings.Join(out, "\n")
+	rendered := strings.Join(out, "\n")
+	return common.PaintBackground(rendered, sty.Tool.ContentLine.GetBackground())
 }
 
 // toolOutputCodeContent renders code with syntax highlighting and line numbers.

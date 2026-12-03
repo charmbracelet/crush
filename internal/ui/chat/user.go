@@ -117,6 +117,7 @@ func (m *UserMessageItem) RawRender(width int) string {
 	block := m.blockStyle()
 	innerWidth := max(0, cappedWidth-block.GetHorizontalFrameSize())
 	content = block.Width(cappedWidth).Render(m.renderBody(innerWidth))
+	content = common.PaintBackground(content, block.GetBackground())
 	height = lipgloss.Height(content)
 	m.setCachedRender(content, cappedWidth, height)
 	return m.renderHighlighted(content, cappedWidth, height)

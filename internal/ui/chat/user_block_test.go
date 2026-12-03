@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
@@ -26,6 +27,27 @@ func TestUserMessageRendersRaisedBlock(t *testing.T) {
 	}
 	require.True(t, strings.HasPrefix(ansi.Strip(lines[0]), "┃"),
 		"user message must start with the heavy left rule")
+}
+
+func TestUserMessageFillsSurfaceBackground(t *testing.T) {
+	t.Parallel()
+
+	const width = 40
+	item := newTestUserItem(t, "hello")
+	out := item.RawRender(width)
+	wantWidth := cappedMessageWidth(width)
+	lines := strings.Split(out, "\n")
+
+	buf := uv.NewScreenBuffer(wantWidth, len(lines))
+	uv.NewStyledString(out).Draw(&buf, buf.Bounds())
+
+	for y := range lines {
+		for x := range wantWidth {
+			cell := buf.CellAt(x, y)
+			require.NotNil(t, cell, "cell %d,%d", x, y)
+			require.NotNil(t, cell.Style.Bg, "cell %d,%d punched through the block surface", x, y)
+		}
+	}
 }
 
 func TestUserMessageBlockTracksFocusAndPending(t *testing.T) {

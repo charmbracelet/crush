@@ -2,9 +2,11 @@ package model
 
 import (
 	"image"
+	"strings"
 	"testing"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 
@@ -161,6 +163,46 @@ func TestComposerMetadataRowShowsModelAndLimit(t *testing.T) {
 	require.Contains(t, row, "anthropic")
 	require.Contains(t, row, "200K context")
 	require.NotContains(t, row, "auto")
+}
+
+func TestComposerSurfaceFillsMetadataBackground(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.com.Workspace = &testWorkspace{}
+	u.attachments = attachments.New(nil, attachments.Keymap{})
+	u.agentReady = true
+	u.agentModel = workspace.AgentModel{
+		Agent: config.AgentCoder,
+		CatwalkCfg: catwalk.Model{
+			Name:          "Claude Sonnet",
+			ContextWindow: 200_000,
+		},
+		ModelCfg: config.SelectedModel{Provider: "anthropic"},
+	}
+
+	const width = 80
+	out := u.renderEditorView(width)
+	lines := strings.Split(out, "\n")
+
+	buf := uv.NewScreenBuffer(width, len(lines))
+	uv.NewStyledString(out).Draw(&buf, buf.Bounds())
+
+	metaRow := -1
+	for y, line := range lines {
+		if strings.Contains(ansi.Strip(line), "Coder") {
+			metaRow = y
+			break
+		}
+	}
+	require.NotEqual(t, -1, metaRow, "metadata row must render")
+
+	// Column zero is the composer frame, which is not part of the surface.
+	for x := 1; x < width; x++ {
+		cell := buf.CellAt(x, metaRow)
+		require.NotNil(t, cell, "cell %d,%d", x, metaRow)
+		require.NotNil(t, cell.Style.Bg, "metadata cell %d punched through the composer surface", x)
+	}
 }
 
 func TestComposerMetadataRowEmptyWithoutModel(t *testing.T) {

@@ -1210,7 +1210,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.ModeMenu.DescFocused = lipgloss.NewStyle().Foreground(o.fgSubtle)
 	s.Dialog.ModeMenu.Key = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Dialog.ModeMenu.KeyFocused = lipgloss.NewStyle().Foreground(o.fgSubtle)
-	s.Dialog.ModeMenu.DefaultTag = lipgloss.NewStyle().Foreground(badgeInk(o.bgMostVisible, o.fgBase, o.bgBase)).Background(o.bgMostVisible).Padding(0, 1).SetString("DEFAULT")
+	s.Dialog.ModeMenu.DefaultTag = lipgloss.NewStyle().Foreground(o.fgMoreSubtle).SetString("(default)")
+	s.Dialog.ModeMenu.CheckInk = o.bgBase
 	s.Dialog.ModeMenu.FocusedBg = o.bgLessVisible
 	s.Dialog.ModeMenu.CodeAccent = o.success
 	s.Dialog.ModeMenu.PlanAccent = o.primary

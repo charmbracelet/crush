@@ -360,3 +360,18 @@ func TestModeMenuAsksForKeyPositions(t *testing.T) {
 	u.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	require.Equal(t, tea.KeyboardEnhancements{}, u.View().KeyboardEnhancements)
 }
+
+// Shift and a number reaches Crush as a plain symbol where the terminal does
+// not speak the kitty keyboard protocol, as in tmux, so only there is that
+// symbol read as on a US keyboard.
+func TestModeMenuShiftNumberWithoutKeyPositions(t *testing.T) {
+	t.Parallel()
+	u, ws := newDefaultModeTestUI(t, "")
+	u.Update(tea.KeyPressMsg{Code: 'm', Mod: tea.ModAlt})
+	u.Update(tea.KeyPressMsg{Code: '@', Text: "@"})
+	require.Equal(t, config.DefaultModePlan, ws.cfg.Options.DefaultMode)
+
+	u.Update(tea.KeyboardEnhancementsMsg{Flags: 1})
+	u.Update(tea.KeyPressMsg{Code: '#', Text: "#"})
+	require.Equal(t, config.DefaultModePlan, ws.cfg.Options.DefaultMode, "a terminal that reports positions types # with AltGr on some layouts")
+}

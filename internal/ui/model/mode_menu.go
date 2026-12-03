@@ -42,7 +42,9 @@ func (m *UI) openModeMenu(pressed bool) {
 		m.dialog.BringToFront(dialog.ModeMenuID)
 		return
 	}
-	m.dialog.OpenDialog(dialog.NewModeMenu(m.com, m.currentMode(), m.defaultMode(), m.modeMenuAnchor(), pressed))
+	menu := dialog.NewModeMenu(m.com, m.currentMode(), m.defaultMode(), m.modeMenuAnchor(), pressed)
+	menu.SetKeyPositions(m.keyenh.SupportsKeyDisambiguation())
+	m.dialog.OpenDialog(menu)
 }
 
 // defaultModes pairs each mode with the default_mode option that starts

@@ -174,7 +174,13 @@ func (d *ModeMenu) ShortHelp() []key.Binding {
 			key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel")),
 		)
 	}
-	return dialogHelp(d.keyMap.Select, d.keyMap.DefaultKey, d.keyMap.Close, upDownKey("choose"), d.keyMap.Pick)
+	// Where the terminal reports shift with every key, shift and a number
+	// sets the default, so the default key only shows where it cannot.
+	setDefault := d.keyMap.SetDefault
+	if d.noKeyPositions {
+		setDefault = d.keyMap.DefaultKey
+	}
+	return dialogHelp(d.keyMap.Select, setDefault, d.keyMap.Close, upDownKey("choose"), d.keyMap.Pick)
 }
 
 // FullHelp returns the menu's key hints as a single column.

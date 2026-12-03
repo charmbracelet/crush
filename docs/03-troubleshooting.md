@@ -39,6 +39,8 @@ option ui mouse false
 
 Start Crush with `--clean` to rule it out. It ignores all of your config,
 plugins, skills, and context files for that run, and keeps nothing afterward.
+It keeps you signed in, which may run your global plugins once at startup if
+you're signed in to a provider one of them adds.
 See [Starting clean](/configuration/index#starting-clean).
 
 ```bash

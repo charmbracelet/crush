@@ -1266,9 +1266,19 @@ func (s *ConfigStore) retryPendingPersist(ctx context.Context, providerID string
 	return s.retryPendingPersistLocked(providerID)
 }
 
-// writeTokenFields persists token as the provider's credential.
+// writeTokenFields persists token as the provider's credential. A --clean
+// start saves it back to the file its login came from as well, since the
+// refresh token that file holds has just been spent.
 func (s *ConfigStore) writeTokenFields(scope Scope, providerID string, token *oauth.Token) error {
 	fields := tokenFields(providerID, token)
+	if path := cleanLoginsPath(); path != "" && scope == ScopeGlobal {
+		// The token is still saved for this session below; failing here only
+		// means other sessions must sign in again, so it does not fail the
+		// refresh.
+		if err := saveLoginBack(path, providerID, fields); err != nil {
+			slog.Warn("Failed to save a refreshed login back for other sessions", "provider", providerID, "path", path, "error", err)
+		}
+	}
 	if s.persistTokenFields != nil {
 		return s.persistTokenFields(scope, fields)
 	}
@@ -1612,7 +1622,8 @@ func (s *ConfigStore) withRefreshLock(providerID string, fn func() error) error 
 // on demand by lock.File and is never removed (flock keys on inode, not
 // path).
 func (s *ConfigStore) refreshLockPath(providerID string) string {
-	dir := filepath.Join(filepath.Dir(s.globalDataPath), "locks")
+	// A --clean start shares the lock of the sessions its logins came from.
+	dir := filepath.Join(filepath.Dir(cmp.Or(cleanLoginsPath(), s.globalDataPath)), "locks")
 	_ = os.MkdirAll(dir, 0o755)
 	return filepath.Join(dir, fmt.Sprintf("%s.refresh.lock", providerID))
 }
@@ -1689,6 +1700,11 @@ func (s *ConfigStore) loadTokenFromDisk(scope Scope, providerID string) (*oauth.
 	path, err := s.configPath(scope)
 	if err != nil {
 		return nil, err
+	}
+	// A --clean start watches the file its logins came from, where other
+	// sessions save the tokens they refresh.
+	if clean := cleanLoginsPath(); clean != "" && scope == ScopeGlobal {
+		path = clean
 	}
 
 	data, err := fsext.ReadFile(path)

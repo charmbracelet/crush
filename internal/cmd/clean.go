@@ -1,9 +1,12 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/charmbracelet/crush/internal/config"
 )
 
 // cleanDir is the scratch directory a --clean start keeps its config and
@@ -13,16 +16,21 @@ var cleanDir string
 // startClean points every place Crush keeps its own config and data at a
 // fresh scratch directory and turns on clean mode, so nothing the user has
 // set up is read: no config, plugins, skills, context files, custom
-// commands, or saved sessions. The settings live in the environment so a
-// Crush the agent runs starts clean too. Keys and credentials the
-// environment already holds still work, so a provider can be used without
-// onboarding.
+// commands, or saved sessions. Provider logins are the exception, so a clean
+// start stays signed in. The settings live in the environment so a Crush the
+// agent runs starts clean too.
 func startClean() error {
 	dir, err := os.MkdirTemp("", "crush-clean-*")
 	if err != nil {
 		return fmt.Errorf("failed to create a scratch directory for --clean: %w", err)
 	}
 	cleanDir = dir
+	// Stay signed in: copy just the saved provider logins over, with the
+	// definitions of providers a plugin adds, before the global paths move
+	// to the scratch directory.
+	if err := config.CopyLogins(context.Background(), config.GlobalConfigData(), filepath.Join(dir, "data", "crush.json")); err != nil {
+		return fmt.Errorf("failed to carry provider logins into --clean: %w", err)
+	}
 	for key, value := range map[string]string{
 		"CRUSH_CLEAN":         "true",
 		"CRUSH_GLOBAL_CONFIG": filepath.Join(dir, "config"),

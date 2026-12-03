@@ -77,6 +77,9 @@ type ModeMenu struct {
 	// confirmSysadmin is set after a first request to make Sysadmin the
 	// default, which only goes through when the next request repeats it.
 	confirmSysadmin bool
+	// noKeyPositions is set where the terminal cannot say where a key sits,
+	// as in tmux, which sends shift and a digit as the symbol it types.
+	noKeyPositions bool
 
 	// Where the last Draw put the menu and each mode, for hit testing.
 	frame image.Rectangle
@@ -134,6 +137,13 @@ func (*ModeMenu) HandlesHover() bool {
 }
 
 // SetDefaultMode tags m as the mode Crush starts in.
+// SetKeyPositions sets whether the terminal can say where a key sits on
+// the keyboard. Without that, shift and a number arrives as the symbol it
+// types, which the menu can only read on a US layout.
+func (d *ModeMenu) SetKeyPositions(ok bool) {
+	d.noKeyPositions = !ok
+}
+
 func (d *ModeMenu) SetDefaultMode(m Mode) {
 	d.def = m
 }
@@ -208,7 +218,9 @@ func pick(m Mode, shift bool) Action {
 // open. So shift and the key in the "1" position sets the first mode as the
 // default on any layout, including those where that key types a symbol.
 // Typing the digit itself always switches, however a layout reaches it.
-func numberKey(msg tea.KeyPressMsg) (mode Mode, setDefault, ok bool) {
+// Where the terminal cannot tell where a key sits, shift and a number only
+// arrives as the symbol it types, read as on a US keyboard.
+func numberKey(msg tea.KeyPressMsg, noPositions bool) (mode Mode, setDefault, ok bool) {
 	if msg.Mod&^(tea.ModShift|tea.ModCapsLock|tea.ModNumLock) != 0 {
 		return 0, false, false
 	}
@@ -225,12 +237,16 @@ func numberKey(msg tea.KeyPressMsg) (mode Mode, setDefault, ok bool) {
 		return Mode(position - '1'), false, true
 	case len(msg.Text) == 1 && inRange(rune(msg.Text[0])):
 		return Mode(msg.Text[0] - '1'), false, true
+	case noPositions && len(msg.Text) == 1:
+		if i := strings.Index("!@#$"[:len(modeOptions)], msg.Text); i >= 0 {
+			return Mode(i), true, true
+		}
 	}
 	return 0, false, false
 }
 
 func (d *ModeMenu) handleKey(msg tea.KeyPressMsg) Action {
-	if m, setDefault, ok := numberKey(msg); ok {
+	if m, setDefault, ok := numberKey(msg, d.noKeyPositions); ok {
 		return pick(m, setDefault)
 	}
 	if key.Matches(msg, d.keyMap.SetDefault) || (msg.Code == tea.KeyEnter && msg.Mod.Contains(tea.ModShift)) {

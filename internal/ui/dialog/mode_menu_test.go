@@ -249,6 +249,25 @@ func TestModeMenuNumberKeysOnAnyLayout(t *testing.T) {
 	}
 }
 
+// Where the terminal cannot say where a key sits, as in tmux, shift and a
+// number arrives as the symbol it types, which is read as on a US keyboard.
+func TestModeMenuNumberKeysWithoutKeyPositions(t *testing.T) {
+	t.Parallel()
+
+	d, _ := newTestModeMenu(t, ModeCode, 100, 40, false)
+	at := tea.KeyPressMsg{Code: '@', Text: "@"}
+	require.Nil(t, d.HandleMsg(at), "a terminal that reports positions sends the digit instead")
+
+	d.SetKeyPositions(false)
+	for i, sym := range []string{"!", "@", "#"} {
+		require.Equal(t, ActionSetDefaultMode{Mode: Mode(i)},
+			d.HandleMsg(tea.KeyPressMsg{Code: rune(sym[0]), Text: sym}), sym)
+	}
+	require.IsType(t, ActionCmd{}, d.HandleMsg(tea.KeyPressMsg{Code: '$', Text: "$"}), "Sysadmin still asks twice")
+	require.Equal(t, ActionSelectMode{Mode: ModePlan}, d.HandleMsg(modeKey("2")), "a plain number still switches")
+	require.Nil(t, d.HandleMsg(tea.KeyPressMsg{Code: '%', Text: "%"}))
+}
+
 // Making Sysadmin the default starts every session with nothing blocked, so
 // it only goes through when asked for twice in a row.
 func TestModeMenuConfirmsSysadminDefault(t *testing.T) {

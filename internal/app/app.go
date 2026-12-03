@@ -58,6 +58,10 @@ type UpdateAvailableMsg struct {
 	IsDevelopment  bool
 }
 
+// CatalogsRefreshedMsg is sent when a provider catalog fetched after
+// startup changed the known models.
+type CatalogsRefreshedMsg struct{}
+
 type App struct {
 	Sessions    session.Service
 	Messages    message.Service
@@ -301,6 +305,7 @@ func (app *App) refreshCatalogs(ctx context.Context, coordinator agent.Coordinat
 	if err := coordinator.UpdateModels(ctx); err != nil {
 		slog.Warn("Failed to update agent models after discovery", "error", err)
 	}
+	app.SendEvent(CatalogsRefreshedMsg{})
 }
 
 // Config returns the pure-data configuration.

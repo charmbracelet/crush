@@ -19,12 +19,7 @@ import (
 func TestPluginCatalogDiscoversModels(t *testing.T) {
 	// Isolated from the developer's real config, and not parallel: the load
 	// path reads env vars.
-	isolated := t.TempDir()
-	t.Setenv("HOME", isolated)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(isolated, ".config"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(isolated, ".local", "share"))
-	t.Setenv("CRUSH_GLOBAL_CONFIG", filepath.Join(isolated, ".config", "crush"))
-	t.Setenv("CRUSH_GLOBAL_DATA", filepath.Join(isolated, ".local", "share", "crush"))
+	isolateConfig(t)
 
 	var sawPath, sawVersion, sawAuth string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -76,12 +71,7 @@ model add catalog-sub/big --reasoning-effort high`, server.URL))
 // signed in yet cannot list its models. It has to survive the load: dropping it
 // would drop the very sign-in that would fix it.
 func TestPluginCatalogStaysReachableBeforeSignIn(t *testing.T) {
-	isolated := t.TempDir()
-	t.Setenv("HOME", isolated)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(isolated, ".config"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(isolated, ".local", "share"))
-	t.Setenv("CRUSH_GLOBAL_CONFIG", filepath.Join(isolated, ".config", "crush"))
-	t.Setenv("CRUSH_GLOBAL_DATA", filepath.Join(isolated, ".local", "share", "crush"))
+	isolateConfig(t)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -101,12 +91,7 @@ func TestPluginCatalogStaysReachableBeforeSignIn(t *testing.T) {
 // A catalog whose program does not compile is a mistake in the plugin, so it
 // fails the load naming the provider instead of leaving one without models.
 func TestPluginCatalogWithBadProgramFailsLoad(t *testing.T) {
-	isolated := t.TempDir()
-	t.Setenv("HOME", isolated)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(isolated, ".config"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(isolated, ".local", "share"))
-	t.Setenv("CRUSH_GLOBAL_CONFIG", filepath.Join(isolated, ".config", "crush"))
-	t.Setenv("CRUSH_GLOBAL_DATA", filepath.Join(isolated, ".local", "share", "crush"))
+	isolateConfig(t)
 
 	workDir := t.TempDir()
 	writePluginScript(t, workDir, "broken.sh", `provider add broken-sub   --name "Broken"   --type anthropic   --base-url "https://api.example.com"   --catalog-url "https://api.example.com/v1/models"   --catalog-program 'if'`)
@@ -118,12 +103,7 @@ func TestPluginCatalogWithBadProgramFailsLoad(t *testing.T) {
 // A signed-in plugin provider whose catalog cannot be reached at startup (for
 // example because its token expired) must not prevent Crush from starting.
 func TestPluginCatalogFailureWhileSignedInAllowsStart(t *testing.T) {
-	isolated := t.TempDir()
-	t.Setenv("HOME", isolated)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(isolated, ".config"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(isolated, ".local", "share"))
-	t.Setenv("CRUSH_GLOBAL_CONFIG", filepath.Join(isolated, ".config", "crush"))
-	t.Setenv("CRUSH_GLOBAL_DATA", filepath.Join(isolated, ".local", "share", "crush"))
+	isolated := isolateConfig(t)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)

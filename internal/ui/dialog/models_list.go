@@ -50,20 +50,11 @@ func (f *ModelsList) VisibleCount() int {
 	return f.Len()
 }
 
-// SetGroups sets the model groups and updates the list items.
+// SetGroups sets the model groups and updates the list items, keeping the
+// current filter.
 func (f *ModelsList) SetGroups(groups ...ModelGroup) {
 	f.setGroups(groups)
-	items := []list.Item{}
-	for gi := range f.groups {
-		g := &f.groups[gi]
-		items = append(items, g)
-		for _, item := range g.Items {
-			items = append(items, item)
-		}
-		// Add a space separator after each provider section
-		items = append(items, f.spacers[gi])
-	}
-	f.SetItems(items...)
+	f.SetItems(f.VisibleItems()...)
 }
 
 // setGroups stores the groups along with one spacer per group. Headers are
@@ -105,20 +96,24 @@ func (f *ModelsList) SetSelected(index int) {
 	}
 }
 
-// SetSelectedItem sets the selected item in the list by item ID.
-func (f *ModelsList) SetSelectedItem(itemID string) {
+// SetSelectedItem selects the model item with the given ID, reporting
+// whether it is listed. A miss leaves the selection where it was.
+func (f *ModelsList) SetSelectedItem(itemID string) bool {
 	if itemID == "" {
-		return
+		return false
 	}
+	orig := f.Selected()
 
 	// Walk the selectable model items using the same helpers that
 	// keyboard navigation uses, so we stay in sync with the flat
 	// list layout.
 	for ok := f.SelectFirst(); ok; ok = f.SelectNext() {
 		if mi, is := f.SelectedItem().(*ModelItem); is && mi.ID() == itemID {
-			return
+			return true
 		}
 	}
+	f.List.SetSelected(orig)
+	return false
 }
 
 // SelectNext selects the next model item, skipping any non-focusable items

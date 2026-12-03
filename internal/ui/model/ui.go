@@ -1012,6 +1012,25 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// Update terminal capabilities
 	m.caps.Update(msg)
 	m.trackTurnOutcome(msg)
+	if paste, ok := msg.(tea.PasteMsg); ok {
+		// A text input's sanitizer turns \r and \n into separate line
+		// breaks, so every input gets the paste with LF line endings.
+		paste.Content = strings.ReplaceAll(paste.Content, "\r\n", "\n")
+		msg = paste
+	}
+	// An open dialog is modal: it takes pointer input and pastes, and
+	// nothing it covers sees them.
+	if m.dialog.HasDialogs() {
+		switch msg := msg.(type) {
+		case tea.MouseClickMsg:
+			return m, m.handleDialogMsg(msg)
+		case tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
+			m.dialog.Update(msg)
+			return m, nil
+		case tea.PasteMsg:
+			return m, m.handleDialogMsg(msg)
+		}
+	}
 	switch msg := msg.(type) {
 	case tea.EnvMsg:
 		// Is this Windows Terminal?
@@ -1426,14 +1445,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Handle delayed single-click action (e.g., expansion).
 		m.chat.HandleDelayedClick(msg)
 	case tea.MouseClickMsg:
-		// Pass mouse events to dialogs first if any are open.
-		if m.dialog.HasDialogs() {
-			if cmd := m.handleDialogMsg(msg); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-			return m, tea.Batch(cmds...)
-		}
-
 		// Route clicks to inline editors that support mouse interaction.
 		if m.activeInline != nil {
 			if selectable, ok := m.activeInline.(dialog.MouseSelectableEditor); ok &&
@@ -1498,12 +1509,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseMotionMsg:
-		// Pass mouse events to dialogs first if any are open.
-		if m.dialog.HasDialogs() {
-			m.dialog.Update(msg)
-			return m, tea.Batch(cmds...)
-		}
-
 		// Track hover position for inline editors.
 		if m.activeInline != nil {
 			if selectable, ok := m.activeInline.(dialog.MouseSelectableEditor); ok &&
@@ -1557,12 +1562,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseReleaseMsg:
-		// Pass mouse events to dialogs first if any are open.
-		if m.dialog.HasDialogs() {
-			m.dialog.Update(msg)
-			return m, tea.Batch(cmds...)
-		}
-
 		if m.activeInline != nil {
 			if selectable, ok := m.activeInline.(dialog.MouseSelectableEditor); ok {
 				if handled, cmd := selectable.HandleMouseRelease(msg.X, msg.Y); handled {
@@ -1607,12 +1606,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				we.HandleWheel(msg.DeltaX, msg.DeltaY)
 				return m, tea.Batch(cmds...)
 			}
-		}
-
-		// Pass mouse events to dialogs first if any are open.
-		if m.dialog.HasDialogs() {
-			m.dialog.Update(msg)
-			return m, tea.Batch(cmds...)
 		}
 
 		// Otherwise handle mouse wheel for chat. The coalesced delta is
@@ -6614,13 +6607,6 @@ func (m *UI) checkBangModeAfterPaste() {
 
 // handlePasteMsg handles a paste message.
 func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
-	// Normalize \r\n before the textarea sanitizer sees it.
-	msg.Content = strings.ReplaceAll(msg.Content, "\r\n", "\n")
-
-	if m.dialog.HasDialogs() {
-		return m.handleDialogMsg(msg)
-	}
-
 	if m.focus != uiFocusEditor {
 		return nil
 	}

@@ -173,3 +173,29 @@ func TestApplyToolAliases(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{"read", "grep", "peek", "lookup"}, names)
 }
+
+// A tool call recorded in the transcript uses the canonical name and
+// parameters, so the UI renders the real tool view instead of a generic
+// alias-and-raw-JSON row.
+func TestCanonicalToolCallMapsAliasAndParams(t *testing.T) {
+	t.Parallel()
+
+	inner := &recordingTool{name: "read", parameters: map[string]any{
+		"properties": map[string]any{"path": map[string]any{}},
+	}}
+	aliased := newAliasedTool(inner, "peek", "read", map[string]string{"file_path": "path"})
+
+	agent := NewSessionAgent(SessionAgentOptions{}).(*sessionAgent)
+	agent.SetTools([]fantasy.AgentTool{inner, aliased})
+
+	name, input := agent.canonicalToolCall("peek", `{"file_path":"main.go"}`)
+	require.Equal(t, "read", name)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal([]byte(input), &got))
+	require.Equal(t, "main.go", got["path"])
+	require.NotContains(t, got, "file_path")
+
+	name, input = agent.canonicalToolCall("read", `{"path":"other.go"}`)
+	require.Equal(t, "read", name, "a canonical call is left alone")
+	require.Equal(t, `{"path":"other.go"}`, input)
+}

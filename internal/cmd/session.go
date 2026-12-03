@@ -557,7 +557,7 @@ func outputSessionHuman(ctx context.Context, cfg *config.Config, sess session.Se
 
 	first := true
 	for _, msg := range msgs {
-		items := chat.ExtractMessageItems(&styles, msg, toolResults, "")
+		items := chat.ExtractMessageItems(&styles, msg, toolResults, "", chat.WithToolAliasesForProvider(cfg, msg.Provider))
 		for _, item := range items {
 			if !first {
 				fmt.Fprintln(&buf)

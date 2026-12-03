@@ -251,6 +251,7 @@ type AssistantMessageOption func(*assistantMessageOptions)
 
 type assistantMessageOptions struct {
 	hideThinking bool
+	toolAliases  map[string]string
 }
 
 // WithHideThinking collapses reasoning to a one-line header until the user
@@ -258,6 +259,14 @@ type assistantMessageOptions struct {
 func WithHideThinking(hide bool) AssistantMessageOption {
 	return func(o *assistantMessageOptions) {
 		o.hideThinking = hide
+	}
+}
+
+// WithToolAliases maps model-facing tool names back to canonical names when
+// rendering historical messages recorded before aliases were canonicalized.
+func WithToolAliases(aliases map[string]string) AssistantMessageOption {
+	return func(o *assistantMessageOptions) {
+		o.toolAliases = aliases
 	}
 }
 

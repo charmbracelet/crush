@@ -1146,9 +1146,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			return a.messages.Update(genCtx, *currentAssistant)
 		},
 		OnToolInputStart: func(id string, toolName string) error {
+			name, _ := a.canonicalToolCall(toolName, "")
 			toolCall := message.ToolCall{
 				ID:               id,
-				Name:             toolName,
+				Name:             name,
 				ProviderExecuted: false,
 				Finished:         false,
 			}
@@ -1180,9 +1181,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			if wasSanitized {
 				sanitizedToolCalls.Set(tc.ToolCallID, true)
 			}
+			name, input := a.canonicalToolCall(tc.ToolName, input)
 			toolCall := message.ToolCall{
 				ID:               tc.ToolCallID,
-				Name:             tc.ToolName,
+				Name:             name,
 				Input:            input,
 				ProviderExecuted: false,
 				Finished:         true,
@@ -2446,6 +2448,24 @@ func (a *sessionAgent) QueuedPromptsList(sessionID string) []string {
 
 func (a *sessionAgent) SetTools(tools []fantasy.AgentTool) {
 	a.tools.SetSlice(tools)
+}
+
+// canonicalToolCall maps a model-facing tool alias back to the tool it
+// wraps, remapping parameter names too. The transcript stores canonical
+// calls so the UI renders them with the real tool's view instead of the
+// generic alias-and-raw-JSON fallback.
+func (a *sessionAgent) canonicalToolCall(name, input string) (string, string) {
+	for _, tool := range a.tools.Copy() {
+		aliased, ok := tool.(*aliasedTool)
+		if !ok || aliased.alias != name {
+			continue
+		}
+		if input != "" && len(aliased.params) > 0 {
+			input = remapJSONKeys(input, aliased.params)
+		}
+		return aliased.tool, input
+	}
+	return name, input
 }
 
 func (a *sessionAgent) SetSystemPrompt(systemPrompt string) {

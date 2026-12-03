@@ -283,7 +283,7 @@ func TestDescribeDispatchReportsLiveAndInterruptedSubAgents(t *testing.T) {
 	detail, _ := c.describeDispatch(ctx, parent.ID, records.byLabel["live"], true)
 	require.Contains(t, detail, "Task:\ndo live")
 	require.Contains(t, detail, "Latest output:\nlooking around")
-	require.Contains(t, detail, "\n- bash [error]\n")
+	require.Contains(t, detail, "\n- shell [error]\n")
 }
 
 // Finished subagents past the cap are forgotten, newest kept; running ones

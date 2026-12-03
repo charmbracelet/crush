@@ -1,7 +1,7 @@
 ---
 title: CLI Reference
 summary: The crush command offers non-interactive and day-to-day operations beyond the TUI.
-description: Reference for the crush command and its subcommands, including serve, logs, models, and update-providers.
+description: Reference for the crush command and its subcommands, including server, logs, models, and update-providers.
 tags: cli, reference, commands, flags
 ---
 
@@ -15,9 +15,11 @@ Run Crush in the current directory. Useful flags:
 | `--debug` | Enable debug logging |
 | `--cwd <path>` | Set the working directory (also keys the shared [workspace](/advanced/sessions)) |
 
-## `crush serve`
+## `crush server`
 
 Run Crush as a shared backend that multiple clients can attach to. See
+[Client/Server Mode](/server/index) for how to start, stop, and address it,
+[Server API](/server/api) for its HTTP API, and
 [Sessions & Workspaces](/advanced/sessions) for how clients group
 into workspaces.
 

@@ -49,11 +49,22 @@ variables:
 | `CRUSH_GLOBAL_CONFIG` | Override the global config location |
 | `CRUSH_GLOBAL_DATA` | Override the global data location |
 | `CRUSH_DATA_DIR` | Override the per-project `.crush` directory |
-| `CRUSH_SKILLS_DIR` | Additional skills directory |
+| `CRUSH_CACHE_DIR` | Override the cache directory |
+| `CRUSH_SKILLS_DIR` | Use this directory instead of the default global [skills](/integrations/skills) directories |
 | `CRUSH_DISABLE_METRICS` | Set to `1` to opt out of [metrics](/advanced/metrics) |
 | `DO_NOT_TRACK` | Set to `1` to opt out of metrics (convention) |
 | `CRUSH_DISABLE_PROVIDER_AUTO_UPDATE` | Set to `1` to disable [provider auto-updates](/advanced/provider-updates) |
 | `CATWALK_URL` | Override the [Catwalk](/advanced/provider-updates) provider catalog URL |
+| `NERDFONT` | Force Nerd Font glyphs on or off, overriding [`option ui nerd-fonts`](/configuration/options#option-ui) |
+
+## In crushrc
+
+Crush exports `CRUSH_VERSION` into a `crushrc` while it runs, so the script can
+[check which Crush is loading it](/configuration/index#config-versioning). It
+holds the running version, or `devel` for local builds.
+
+Variables a `crushrc` exports are set in Crush's own environment. See
+[Environment variables](/configuration/index#environment-variables).
 
 ## Hooks
 

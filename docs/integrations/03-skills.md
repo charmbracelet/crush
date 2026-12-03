@@ -11,7 +11,6 @@ Skills are folders containing a `SKILL.md` file with instructions that Crush can
 
 The global paths Crush looks for skills in are:
 
-- `$CRUSH_SKILLS_DIR`
 - `$XDG_CONFIG_HOME/agents/skills` or `~/.config/agents/skills/`
 - `$XDG_CONFIG_HOME/crush/skills` or `~/.config/crush/skills/`
 - `~/.agents/skills/`
@@ -19,7 +18,13 @@ The global paths Crush looks for skills in are:
 - On Windows, we _also_ look at
     - `%LOCALAPPDATA%\agents\skills\` or `%USERPROFILE%\AppData\Local\agents\skills\`
     - `%LOCALAPPDATA%\crush\skills\` or `%USERPROFILE%\AppData\Local\crush\skills\`
-- Additional paths configured via `options.skills_paths`
+- Additional paths configured with `option skill-path`
+
+To use your own set of global directories instead of the defaults above, list
+them with `option global-skill-path`, once per directory.
+`option reset global-skill-path` restores the defaults. Setting
+`$CRUSH_SKILLS_DIR` replaces the global directories too, with that single
+directory, and wins over the option.
 
 On top of that, we _also_ load skills in your project from the following
 relative paths:
@@ -29,11 +34,25 @@ relative paths:
 - `.claude/skills`
 - `.cursor/skills`
 
-Or load directories of skills specifically in your config:
+Or load directories of skills specifically in your config. `option
+skill-path` takes one directory per call, so repeat it to add more:
 
-```bash
-option skill-path "$HOME/squid-skills" "./other-skills"
+<code-group>
+
+```bash title="crushrc"
+option skill-path "$HOME/squid-skills"
+option skill-path ./other-skills
 ```
+
+```json title="crush.json"
+{
+  "options": {
+    "skills_paths": ["$HOME/squid-skills", "./other-skills"]
+  }
+}
+```
+
+</code-group>
 
 You can get started with example skills from [anthropics/skills](https://github.com/anthropics/skills):
 
@@ -93,6 +112,16 @@ You can prevent Crush from using certain skills entirely. Disabled skills are
 hidden from the agent, including builtin skills and skills discovered from
 disk.
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 option disable-skill crush-config
 ```
+
+```json title="crush.json"
+{
+  "options": { "disabled_skills": ["crush-config"] }
+}
+```
+
+</code-group>

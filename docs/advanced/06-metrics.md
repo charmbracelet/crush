@@ -1,7 +1,7 @@
 ---
 title: Metrics
 summary: Crush collects pseudonymous usage metrics that maintainers use to guide development, and you can opt out.
-description: See what pseudonymous usage metrics Crush collects, why, and how to opt out with CRUSH_DISABLE_METRICS or DO_NOT_TRACK.
+description: See what pseudonymous usage metrics Crush collects, why, and how to opt out with option metrics, CRUSH_DISABLE_METRICS, or DO_NOT_TRACK.
 tags: metrics, privacy, telemetry, opt-out
 ---
 
@@ -27,3 +27,19 @@ export CRUSH_DISABLE_METRICS=1
 
 Crush also respects the [`DO_NOT_TRACK`](https://donottrack.sh/) convention
 which can be enabled via `export DO_NOT_TRACK=1`.
+
+Or turn metrics off in your config:
+
+<code-group>
+
+```bash title="crushrc"
+option metrics false
+```
+
+```json title="crush.json"
+{
+  "options": { "disable_metrics": true }
+}
+```
+
+</code-group>

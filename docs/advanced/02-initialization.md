@@ -7,10 +7,19 @@ tags: initialization, agents-md, context, project-setup
 
 By default, Crush writes this context file to `AGENTS.md`, but you can customize the name and location with the `initialize-as` option:
 
-```bash
-# crushrc
+<code-group>
+
+```bash title="crushrc"
 option initialize-as AGENTS.md
 ```
+
+```json title="crush.json"
+{
+  "options": { "initialize_as": "AGENTS.md" }
+}
+```
+
+</code-group>
 
 This is useful if you prefer a different naming convention or want to place the
 file in a specific directory (e.g. `CRUSH.md` or `docs/LLMs.md`). Crush will

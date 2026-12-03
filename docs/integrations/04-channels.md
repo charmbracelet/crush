@@ -1,9 +1,18 @@
-# Channels (experimental)
+---
+title: Channels
+summary: Channels let MCP servers push events into your Crush session, so it can react to things happening outside the terminal.
+description: Turn MCP servers into experimental Crush channels that push webhooks, CI failures, and chat messages into a session, with optional reply routing.
+tags: channels, mcps, integrations, webhooks, experimental
+---
 
-Most MCP servers just expose tools that Crush calls. A channel goes the other
-way: the server _pushes_ events into your session, so Crush can react to things
-happening outside the terminal, like a webhook firing, a CI run failing, or
-someone sending you a chat message. The protocol itself is described in the
+<callout type="warn">
+Channels are experimental.
+</callout>
+
+Most [MCP servers](/integrations/mcps) just expose tools that Crush calls. A
+channel goes the other way: the server _pushes_ events into your session, so
+Crush can react to things happening outside the terminal, like a webhook firing,
+a CI run failing, or someone sending you a chat message. The protocol itself is described in the
 [channels reference](https://code.claude.com/docs/en/channels-reference).
 
 ## How it works
@@ -33,9 +42,18 @@ crush --channels server:webhook --channels server:messaging
 ```
 
 If you don't want to pass the flag every time, set `channel_enabled` on the
-server's `mcp` entry instead:
+server's `mcp` entry instead. In `crushrc` it's `--channel true`:
 
-```json
+<code-group>
+
+```bash title="crushrc"
+mcp add webhook --type http --url "https://example.com/mcp" --channel true
+mcp add messaging --type stdio --command /path/to/your-messaging-mcp \
+  --args --channel \
+  --channel true
+```
+
+```json title="crush.json"
 {
   "mcp": {
     "webhook": {
@@ -53,11 +71,7 @@ server's `mcp` entry instead:
 }
 ```
 
-In `crushrc` it's `--channel true`:
-
-```bash
-mcp add webhook --type http --url "https://example.com/mcp" --channel true
-```
+</code-group>
 
 Once a server is enabled, you'll see a Channels section on the landing page and
 in the sidebar showing its state. The Channels command lists every enabled
@@ -77,12 +91,12 @@ capability, can't inject anything at all.
 ## Delivery
 
 Channels work both in the regular in-process `crush` and against a shared
-`crush serve` backend.
+`crush server` backend (see [Client/Server Mode](/server/index)).
 
 In-process, an event goes into whatever session you have open. If nothing is
 open, Crush starts a new session, so events are never lost.
 
-With `crush serve`, the server delivers each event exactly once. If a client is
+With `crush server`, the server delivers each event exactly once. If a client is
 attached, it goes into the session that client is looking at (or the most
 recently updated one, if clients are looking at different sessions). If no one
 is attached, it goes into the workspace's most recent session, and a new one is
@@ -123,13 +137,29 @@ came from that channel ends and the model _didn't_ reply through the channel,
 Crush sends the final response back through the tool you configured: to the
 sender for direct messages, or to the group for group messages.
 
-```json
+In `crushrc`, pass the same object to `--channel-reply`:
+
+<code-group>
+
+```bash title="crushrc"
+mcp add messaging --type stdio --command /path/to/your-messaging-mcp \
+  --args --channel \
+  --channel true \
+  --channel-reply '{
+    "user": {"tool": "send_message_to_user", "target_param": "user_id"},
+    "group": {"tool": "send_message_to_group", "target_param": "group_id"},
+    "suppress_tools": ["send"]
+  }'
+```
+
+```json title="crush.json"
 {
   "mcp": {
     "messaging": {
       "type": "stdio",
       "command": "/path/to/your-messaging-mcp",
       "args": ["--channel"],
+      "channel_enabled": true,
       "channel_reply": {
         "user": { "tool": "send_message_to_user", "target_param": "user_id" },
         "group": {
@@ -143,18 +173,7 @@ sender for direct messages, or to the group for group messages.
 }
 ```
 
-In `crushrc`, pass the same object to `--channel-reply`:
-
-```bash
-mcp add messaging --command /path/to/your-messaging-mcp \
-  --args --channel \
-  --channel true \
-  --channel-reply '{
-    "user": {"tool": "send_message_to_user", "target_param": "user_id"},
-    "group": {"tool": "send_message_to_group", "target_param": "group_id"},
-    "suppress_tools": ["send"]
-  }'
-```
+</code-group>
 
 A few details on how routing works:
 

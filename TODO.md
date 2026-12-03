@@ -185,42 +185,35 @@ the panel primitive from item 1 where the shapes overlap.
 - **Acceptance:** a `block` struct renders like OpenCode's user block at any
   width; agent tint and pending-dim behave; unit + golden capture added.
 
-### [ ] 14. Bordered composer frame + bottom bar
-- **Target:** `internal/ui/model/ui.go` (`renderEditorView`,
-  `setEditorPrompt`); new `internal/ui/model/composer.go`; styles in
-  `internal/ui/styles/styles.go` (`Editor.Frame*`).
-- **Approach:** wrap the textarea in OpenCode's `prompt/editor.rs` chrome:
-  - heavy-ish frame (`┃`/`╹`/`▀`) tinted by the agent color (shell mode takes
-    the categorical shell color), body padded 2,
-  - separate bottom border row, then metadata row and footer row (items 23,
-    24),
-  - keep the existing mode glyphs and attachments as inner children so the
-    frame composes rather than replaces them.
-- **Acceptance:** frame tint tracks agent/mode and narrow widths drop the
-  body padding below 44 cols; textarea input, focus cursor, and attachment
-  chips render inside the frame; existing editor tests updated.
-
-### [ ] 15. Collapse large pastes to atomic labels
-- **Target:** `internal/ui/model/ui.go` (`handlePasteMsg`); new
-  `internal/ui/model/paste.go`; message model for the stored text.
-- **Approach:** port `prompt/paste.rs`:
-  - paste with ≥3 lines or >150 UTF-16 units (config `paste: full` bypasses)
-    inserts an atomic `[Pasted ~N lines]` label backed by the stored text,
-    instead of writing `paste_%d.txt` and attaching it,
-  - repeating the same paste right after its label expands it,
-  - copy/expand and external-editor export replace labels with their full
-    text in paste order, shifting any mention offsets,
-  - transcript rendering shows the label, not a file chip.
-- **Acceptance:** large pastes stay one chip-wide label in the composer;
-  copy yields the full text; re-paste/undo behaves like OpenCode; the
-  existing `pasteLinesThreshold`/`pasteColsThreshold`/5 MB paths are removed
-  or reduced to a size guard.
+### [ ] 14. Composer + footer parity vs OpenCode v2
+- **Target:** `internal/ui/model/composer.go`, `ui.go` (`renderEditorView`,
+  `composerFooterRow`), `pills.go`, `mentions.go`, `paste.go`; styles in
+  `internal/ui/styles/styles.go` (`Editor.*`).
+- **Approach:** compare the whole input surface against OpenCode v2's
+  `prompt/editor.rs`, `prompt/metadata.rs`, and the prompt footer, then close
+  the gaps in one pass:
+  - the frame, paste labels, attachment thumbnails, mention tracking,
+    metadata row, queued dock, and cwd:branch footer are implemented; verify
+    them together at wide and narrow widths,
+  - add footer hover brightening and the editor-context file label,
+  - resolve the placeholder: either match OpenCode's `Ask anything
+    "<example>"` / `Run a command "<example>"` or drop the unused
+    `askExample` / `shellExample` / `clipPlaceholder` fields,
+  - restore mention attachments on undo/redo, or document that the textarea
+    has no undo,
+  - **generation indicator:** while any subagent is running, the footer must
+    keep showing the session is working (for example `N subagents working`
+    with the spinner) even after the main agent finishes, instead of falling
+    back to `cwd:branch`.
+- **Acceptance:** the composer, metadata row, footer, and queued dock match
+  OpenCode v2 at wide/narrow widths; the footer reflects main-agent and
+  subagent activity; no dead placeholder or mention fields remain.
 
 ---
 
 ## P1 — Message views
 
-### [ ] 16. Assistant footer line
+### [ ] 15. Assistant footer line
 - **Target:** `internal/ui/chat/messages.go` (`AssistantInfoItem`).
 - **Approach:** port `messages/footer.rs` `Footer`:
   - one line `Agent · model · duration · tok/s · interrupted`,
@@ -231,7 +224,7 @@ the panel primitive from item 1 where the shapes overlap.
 - **Acceptance:** footer matches OpenCode at narrow/wide widths; prints
   `interrupted` only for interrupted steps; no double "Canceled" banner.
 
-### [ ] 17. Per-step token usage table
+### [ ] 16. Per-step token usage table
 - **Target:** `internal/ui/chat/messages.go`; port helpers into
   `internal/ui/chat/usage.go`.
 - **Approach:** port `messages/footer.rs` `UsageInner`:
@@ -244,7 +237,7 @@ the panel primitive from item 1 where the shapes overlap.
 - **Acceptance:** token math matches OpenCode; table expands/collapses by
   click and keyboard; cache-bust warning uses the same threshold.
 
-### [x] 18. Reasoning box parity
+### [x] 17. Reasoning box parity
 - **Target:** `internal/ui/chat/assistant.go` (`renderThinking`,
   `ToggleExpanded`).
 - **Approach:** align with `messages/reasoning.rs`:
@@ -257,7 +250,7 @@ the panel primitive from item 1 where the shapes overlap.
 - **Acceptance:** collapsed/hidden/open states match OpenCode; summary and
   duration appear; hover recolors without rebuilding.
 
-### [ ] 19. User message chips + inline image previews
+### [ ] 18. User message chips + inline image previews
 - **Target:** `internal/ui/chat/user.go`; `internal/ui/attachments`;
   `internal/ui/chat/images.go`.
 - **Approach:** port `messages/user.rs` + `messages/images.rs`:
@@ -269,17 +262,7 @@ the panel primitive from item 1 where the shapes overlap.
 - **Acceptance:** user turns show the raised block, chip rows, and image
   previews; keyboard copy (`c`/`y`) still copies the raw text.
 
-### [ ] 20. Queued-prompt dock
-- **Target:** `internal/ui/model/pills.go`, `internal/ui/model/ui.go`.
-- **Approach:** port `routes/session/queued.rs`:
-  - heavy-left-border raised dock above the composer: `N queued · <first
-    prompt>` (truncated to one line), hover + click opens a queued dialog,
-  - steer / queue / cancel actions with undo (cancel → back into composer),
-  - hide the dock while a permission or form replaces the composer.
-- **Acceptance:** queueing while busy shows the dock instead of the triangle
-  pills; actions succeed and undo restores the prompt; tests updated.
-
-### [ ] 21. Compaction transcript rows
+### [ ] 19. Compaction transcript rows
 - **Target:** `internal/ui/chat/assistant.go` (summary message path) or new
   `internal/ui/chat/compaction.go`.
 - **Approach:** port `messages/compaction.rs`: a rule line with a status
@@ -288,64 +271,13 @@ the panel primitive from item 1 where the shapes overlap.
 - **Acceptance:** compaction renders as a distinct rule row, expands to the
   summary, and reflects status.
 
-### [ ] 22. Background-work hint
+### [ ] 20. Background-work hint
 - **Target:** `internal/ui/model/ui.go` (turn/status area); shell tool result.
 - **Approach:** port `messages/background.rs`: after 3 s of a running shell,
   show `Press <key> to run this in the background`, using the bound
   `session.background` key; clear once it stops or backgrounds.
 - **Acceptance:** hint appears only after the delay for a foreground shell,
   names the real keybinding, and disappears on completion.
-
----
-
-## P2 — Composer & pasted-context polish
-
-### [ ] 23. Composer metadata row
-- **Target:** `internal/ui/model/composer.go`; port into
-  `internal/ui/model/metadata.go`.
-- **Approach:** port `prompt/metadata.rs` `Row`:
-  `Agent · model provider · variant · speed · limit`, agent colored, dots
-  muted; width-degrade by dropping `auto` → provider → provider short →
-  truncating the model, and keep the limit last.
-- **Acceptance:** labels match the active agent/model; layout drops fields in
-  OpenCode's order and never overflows.
-
-### [ ] 24. Composer footer hints
-- **Target:** `internal/ui/model/composer.go`.
-- **Approach:** port `prompt/editor.rs` footer:
-  - running: `esc interrupt` / `esc again to interrupt` (warning color when
-    armed),
-  - idle: `<cwd>:<branch>` (home-abbreviated, middle-truncated, hover
-    brightens),
-  - editor-context file label (pending accent / sent muted).
-- **Acceptance:** footer switches with run state; the armed interrupt uses
-  the warning color; cwd/branch truncates at narrow widths.
-
-### [ ] 25. Placeholder parity
-- **Target:** `internal/ui/model/ui.go` (`Placeholder` assignment).
-- **Approach:** port `prompt/editor.rs` `placeholder_text`: `Ask anything
-  "<example>"` in normal mode and `Run a command "<example>"` in shell mode,
-  width-clipped, examples cycled; keep the home "What shall we build?".
-- **Acceptance:** placeholders match the mode and clip cleanly at any width.
-
-### [ ] 26. Mention extmarks (`@file` / `@agent` / `@skill`)
-- **Target:** `internal/ui/model` completions/insert path; message model.
-- **Approach:** port `prompt/autocomplete/parts.rs`:
-  - mentions are atomic ranges that carry their part; editing the text drops
-    the part, undo/redo restores it (`syncExtmarksWithPromptParts`,
-    `rebindChip`),
-  - insert `@mention ` with a trailing space unless one follows; dedupe files
-    by URI and skills by id.
-- **Acceptance:** deleting a mention detaches it; undo restores both the text
-  and the attachment; submit sends the same files/agents/skills as today.
-
-### [ ] 27. Attachment previews above the composer
-- **Target:** `internal/ui/attachments`; `internal/ui/model/composer.go`.
-- **Approach:** port `prompt/attach.rs` `Previews`: a row of image thumbnails
-  above the textarea (up to 3, `+N more`), plus the existing file chips; show
-  `No preview` when an image cannot load.
-- **Acceptance:** pasted/attached images show thumbnails before sending; the
-  `+N more` counter is accurate; removing a chip still works.
 
 ---
 

@@ -156,7 +156,7 @@ func TestModeBadgeOpensModeMenu(t *testing.T) {
 	require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
 	v := u.View()
 	require.Equal(t, tea.MouseModeAllMotion, v.MouseMode, "the menu follows the pointer")
-	require.Contains(t, ansi.Strip(v.Content), "CODE MODE ▾", "the badge shows its menu is open")
+	require.Contains(t, ansi.Strip(v.Content), "CODE MODE ▼", "the badge shows its menu is open")
 	require.Contains(t, ansi.Strip(v.Content), "1-4 pick", "the status bar shows the menu's keys")
 
 	u.Update(tea.MouseReleaseMsg(tea.Mouse{X: badge.Min.X, Y: badge.Min.Y, Button: tea.MouseLeft}))
@@ -164,7 +164,7 @@ func TestModeBadgeOpensModeMenu(t *testing.T) {
 
 	u.Update(tea.MouseClickMsg(tea.Mouse{X: badge.Min.X, Y: badge.Min.Y, Button: tea.MouseLeft}))
 	require.False(t, u.dialog.ContainsDialog(dialog.ModeMenuID), "clicking the badge again closes the menu")
-	require.Contains(t, ansi.Strip(u.View().Content), "CODE MODE ▴")
+	require.Contains(t, ansi.Strip(u.View().Content), "CODE MODE ▲")
 }
 
 // Pressing the badge, dragging onto a mode and letting go picks the mode,
@@ -250,7 +250,7 @@ func TestModeMenuTagsTheConfiguredDefault(t *testing.T) {
 	t.Parallel()
 	u, _ := newDefaultModeTestUI(t, config.DefaultModeSysadmin)
 	u.Update(tea.KeyPressMsg{Code: 'm', Mod: tea.ModAlt})
-	_, y := screenPos(t, u.View(), "DEFAULT")
+	_, y := screenPos(t, u.View(), "(default)")
 	_, sysadminY := screenPos(t, u.View(), "Sysadmin")
 	require.Equal(t, sysadminY, y)
 }
@@ -267,7 +267,7 @@ func TestSetDefaultModeThroughUpdate(t *testing.T) {
 	require.Equal(t, []string{fmt.Sprintf("%v options.default_mode=yolo", config.ScopeGlobal)}, ws.writes)
 	require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID), "the menu stays open")
 	require.Equal(t, dialog.ModeCode, u.currentMode(), "setting the default does not switch modes")
-	_, y := screenPos(t, u.View(), "DEFAULT")
+	_, y := screenPos(t, u.View(), "(default)")
 	_, yoloY := screenPos(t, u.View(), "YOLO")
 	require.Equal(t, yoloY, y, "the tag moves to the new default")
 	require.Contains(t, findInfo(t, cmd).Msg, "starts in YOLO mode")
@@ -325,6 +325,20 @@ func TestSetDefaultModeByShiftClick(t *testing.T) {
 
 	u.Update(tea.MouseClickMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseLeft, Mod: tea.ModShift}))
 	require.Equal(t, config.DefaultModeSysadmin, ws.cfg.Options.DefaultMode)
+	require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
+	require.Equal(t, dialog.ModeCode, u.currentMode())
+}
+
+// Terminals keep shift+click for their own selection, so a right-click is
+// the mouse way to set the default that reliably reaches Crush.
+func TestSetDefaultModeByRightClick(t *testing.T) {
+	t.Parallel()
+	u, ws := newDefaultModeTestUI(t, "")
+	u.Update(tea.KeyPressMsg{Code: 'm', Mod: tea.ModAlt})
+	x, y := screenPos(t, u.View(), "Plan")
+
+	u.Update(tea.MouseClickMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseRight}))
+	require.Equal(t, config.DefaultModePlan, ws.cfg.Options.DefaultMode)
 	require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
 	require.Equal(t, dialog.ModeCode, u.currentMode())
 }

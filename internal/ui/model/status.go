@@ -155,9 +155,9 @@ func (s *Status) renderBadge(badge lipgloss.Style) string {
 	case !s.modeMenu:
 		return badge.String()
 	case s.modeMenuOpen:
-		return badge.Render("▾")
+		return badge.Render("▼")
 	default:
-		return badge.Render("▴")
+		return badge.Render("▲")
 	}
 }
 

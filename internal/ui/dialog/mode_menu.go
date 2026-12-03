@@ -47,9 +47,9 @@ const (
 	modeMenuTitle = "Mode"
 	// modeMenuGutter is the focus bar and the space after it.
 	modeMenuGutter = 2
-	// modeMenuKeyWidth is the check mark, the number key and the spaces
-	// after each at the end of a mode's name row.
-	modeMenuKeyWidth = 4
+	// modeMenuKeyWidth is the number key and the space after it at the end
+	// of a mode's name row.
+	modeMenuKeyWidth = 2
 	// modeMenuChrome is the border and padding on both sides.
 	modeMenuChrome = 4
 	// modeMenuPadY is the blank rows between the frame and the modes.
@@ -59,8 +59,9 @@ const (
 // ModeMenu is the popover the mode badge in the status bar opens. It lists
 // the modes and what each does. A mode is picked with a click, its number
 // key, or the arrows and enter; the menu shows the mode under the pointer in
-// the color of its badge. Picking with shift held makes the mode the one
-// Crush starts in instead, which the menu tags as the default.
+// the color of its badge. A right-click, or picking with shift held, makes
+// the mode the one Crush starts in instead, which the menu tags as the
+// default.
 type ModeMenu struct {
 	com      *common.Common
 	current  Mode
@@ -225,18 +226,28 @@ func (d *ModeMenu) handleKey(msg tea.KeyPressMsg) Action {
 	return nil
 }
 
-// handleClick picks the mode clicked, or makes it the default when shift is
-// held. A press elsewhere inside the menu
+// handleClick picks the mode clicked, or makes it the default on a
+// right-click or with shift held. Most terminals keep shift+click for their
+// own text selection, so the right-click is the one that reliably arrives.
+// A left press elsewhere inside the menu
 // waits for a drag onto a mode, and any click outside it closes the menu,
 // including one on the badge that opened it.
 func (d *ModeMenu) handleClick(msg tea.MouseClickMsg) Action {
 	if !image.Pt(msg.X, msg.Y).In(d.frame) {
 		return ActionClose{}
 	}
-	if msg.Button != tea.MouseLeft {
+	m, onMode := d.modeAt(msg.X, msg.Y)
+	switch msg.Button {
+	case tea.MouseRight:
+		if onMode {
+			return ActionSetDefaultMode{Mode: m}
+		}
+		return nil
+	case tea.MouseLeft:
+	default:
 		return nil
 	}
-	if m, ok := d.modeAt(msg.X, msg.Y); ok {
+	if onMode {
 		return pick(m, msg.Mod.Contains(tea.ModShift))
 	}
 	d.pressed = true
@@ -339,25 +350,32 @@ func (d *ModeMenu) optionLines(m Mode, w int, withDesc bool) []string {
 	}
 	space := func(n int) string { return fill.Render(strings.Repeat(" ", max(0, n))) }
 
+	// The mode in use is marked by a check in a block of its accent, with
+	// the bar running down from it; the focused mode has the bar alone.
+	current := m == d.current
 	gutter := space(modeMenuGutter)
-	if focused {
+	if focused || current {
 		gutter = accent.Render("▌") + space(1)
 	}
-	check := " "
-	if m == d.current {
-		check = styles.CheckIcon
+	nameGutter := gutter
+	if current {
+		nameGutter = lipgloss.NewStyle().Foreground(t.CheckInk).Background(d.accent(m)).Render(styles.CheckIcon) + space(1)
 	}
-	// The tag goes on the default mode, but only where it leaves the name
-	// a cell.
+	// A quiet note follows the default mode's name, but only where the
+	// whole name still fits beside it.
 	tag, tagW := "", 0
-	if m == d.def && w-modeMenuGutter-modeMenuKeyWidth-d.tagWidth() > 1 {
-		tag, tagW = t.DefaultTag.String()+space(1), d.tagWidth()
+	if m == d.def && w-modeMenuGutter-modeMenuKeyWidth-d.tagWidth() > lipgloss.Width(o.name) {
+		note := t.DefaultTag
+		if focused {
+			note = note.Background(t.FocusedBg)
+		}
+		tag, tagW = space(1)+note.String(), d.tagWidth()
 	}
 
 	label := ansi.Truncate(o.name, max(0, w-modeMenuGutter-modeMenuKeyWidth-tagW-1), "…")
-	lines := []string{gutter + name.Render(label) +
+	lines := []string{nameGutter + name.Render(label) + tag +
 		space(w-modeMenuGutter-lipgloss.Width(label)-tagW-modeMenuKeyWidth) +
-		tag + accent.Render(check) + space(1) + num.Render(strconv.Itoa(int(m)+1)) + space(1)}
+		num.Render(strconv.Itoa(int(m)+1)) + space(1)}
 	if !withDesc {
 		return lines
 	}
@@ -367,7 +385,7 @@ func (d *ModeMenu) optionLines(m Mode, w int, withDesc bool) []string {
 	return lines
 }
 
-// tagWidth is the width of the default tag and the space after it.
+// tagWidth is the width of the default note and the space before it.
 func (d *ModeMenu) tagWidth() int {
 	return lipgloss.Width(d.com.Styles.Dialog.ModeMenu.DefaultTag.String()) + 1
 }

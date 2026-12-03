@@ -46,6 +46,9 @@ func (m Mode) String() string {
 
 const (
 	modeMenuTitle = "Mode"
+	// modeMenuDefaultTitle replaces the title after the default key, while
+	// the next pick sets the default instead.
+	modeMenuDefaultTitle = "Set default"
 	// modeMenuGutter is the focus bar and the space after it.
 	modeMenuGutter = 2
 	// modeMenuKeyWidth is the number key and the space after it at the end
@@ -80,13 +83,18 @@ type ModeMenu struct {
 	// noKeyPositions is set where the terminal cannot say where a key sits,
 	// as in tmux, which sends shift and a digit as the symbol it types.
 	noKeyPositions bool
+	// settingDefault is set by the default key: the next pick, by number,
+	// enter or click, makes the mode the default instead of switching. It
+	// works where shift cannot, as in tmux on layouts that need shift for
+	// digits.
+	settingDefault bool
 
 	// Where the last Draw put the menu and each mode, for hit testing.
 	frame image.Rectangle
 	rows  [len(modeOptions)]image.Rectangle
 
 	keyMap struct {
-		Prev, Next, Select, SetDefault, Pick, Close key.Binding
+		Prev, Next, Select, SetDefault, DefaultKey, Pick, Close key.Binding
 	}
 }
 
@@ -116,6 +124,10 @@ func NewModeMenu(com *common.Common, current, def Mode, anchor image.Point, pres
 	d.keyMap.SetDefault = key.NewBinding(
 		key.WithKeys("shift+enter"),
 		key.WithHelp("shift+enter", "set default"),
+	)
+	d.keyMap.DefaultKey = key.NewBinding(
+		key.WithKeys("d"),
+		key.WithHelp("d", "set default"),
 	)
 	d.keyMap.Pick = key.NewBinding(
 		key.WithKeys("1", "2", "3", "4"),
@@ -156,7 +168,13 @@ func (d *ModeMenu) SetAnchor(p image.Point) {
 // ShortHelp returns the menu's key hints, which the status bar shows while
 // the menu is open.
 func (d *ModeMenu) ShortHelp() []key.Binding {
-	return dialogHelp(d.keyMap.Select, d.keyMap.SetDefault, d.keyMap.Close, upDownKey("choose"), d.keyMap.Pick)
+	if d.settingDefault {
+		return dialogHelp(
+			key.NewBinding(key.WithKeys("1"), key.WithHelp("1-4/enter", "set default")),
+			key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel")),
+		)
+	}
+	return dialogHelp(d.keyMap.Select, d.keyMap.DefaultKey, d.keyMap.Close, upDownKey("choose"), d.keyMap.Pick)
 }
 
 // FullHelp returns the menu's key hints as a single column.
@@ -173,13 +191,36 @@ func (d *ModeMenu) HandleMsg(msg tea.Msg) Action {
 		if msg.Code >= tea.KeyLeftShift && msg.Code <= tea.KeyIsoLevel5Shift {
 			return nil
 		}
-		return d.confirm(d.handleKey(msg))
+		// The default key leads into a choice, so it leaves a pending
+		// confirmation alone too.
+		if !d.settingDefault && msg.Mod == 0 && key.Matches(msg, d.keyMap.DefaultKey) {
+			d.settingDefault = true
+			return nil
+		}
+		setting := d.settingDefault
+		d.settingDefault = false
+		if setting && key.Matches(msg, d.keyMap.Close) {
+			return nil
+		}
+		a := d.handleKey(msg)
+		if setting {
+			if sel, ok := a.(ActionSelectMode); ok {
+				a = ActionSetDefaultMode(sel)
+			}
+		}
+		return d.confirm(a)
 	case tea.MouseMotionMsg:
 		if m, ok := d.modeAt(msg.X, msg.Y); ok {
 			d.selected = m
 		}
 	case tea.MouseClickMsg:
-		return d.confirm(d.handleClick(msg))
+		setting := d.settingDefault
+		d.settingDefault = false
+		a := d.handleClick(msg)
+		if sel, ok := a.(ActionSelectMode); ok && setting {
+			a = ActionSetDefaultMode(sel)
+		}
+		return d.confirm(a)
 	case tea.MouseReleaseMsg:
 		pressed := d.pressed
 		d.pressed = false
@@ -225,11 +266,20 @@ func numberKey(msg tea.KeyPressMsg, noPositions bool) (mode Mode, setDefault, ok
 		return 0, false, false
 	}
 	inRange := func(r rune) bool { return r >= '1' && r < '1'+rune(len(modeOptions)) }
+	shift := msg.Mod.Contains(tea.ModShift)
 	position := msg.BaseCode
-	if position == 0 {
+	switch {
+	case position != 0:
+	case shift && len(msg.Text) == 1 && inRange(rune(msg.Text[0])) && msg.Code != rune(msg.Text[0]):
+		// Shift typed a digit on a key whose own character is something
+		// else. Ghostty leaves out the key's position exactly when it is
+		// the typed text, so the key sits where that digit does on a US
+		// keyboard, as on Programmer Dvorak layouts that shift the key in
+		// the "1" spot to type 1.
+		position = rune(msg.Text[0])
+	default:
 		position = msg.Code
 	}
-	shift := msg.Mod.Contains(tea.ModShift)
 	switch {
 	case inRange(position) && shift:
 		return Mode(position - '1'), true, true
@@ -444,6 +494,9 @@ func (d *ModeMenu) frameLines(rows []string, w int) []string {
 	b := lipgloss.RoundedBorder()
 	border := lipgloss.NewStyle().Foreground(d.accent(d.selected))
 	title := " " + modeMenuTitle + " "
+	if d.settingDefault {
+		title = " " + modeMenuDefaultTitle + " "
+	}
 
 	top := border.Render(b.TopLeft + strings.Repeat(b.Top, w+2) + b.TopRight)
 	if fill := w + 1 - lipgloss.Width(title); fill >= 0 {

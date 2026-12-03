@@ -240,6 +240,10 @@ func TestModeMenuNumberKeysOnAnyLayout(t *testing.T) {
 		{"Programmer Dvorak shift and the 3 key", tea.KeyPressMsg{Code: '{', ShiftedCode: '5', BaseCode: '3', Text: "5", Mod: tea.ModShift}, ActionSetDefaultMode{Mode: ModeYolo}},
 		{"Programmer Dvorak types the digit 1", tea.KeyPressMsg{Code: '(', ShiftedCode: '1', BaseCode: '5', Text: "1", Mod: tea.ModShift}, ActionSelectMode{Mode: ModeCode}},
 		{"a terminal without alternate keys sends the digit", tea.KeyPressMsg{Code: '4', Text: "4"}, ActionSelectMode{Mode: ModeSysadmin}},
+		// Ghostty leaves the key's position out when the typed text is it.
+		{"Ghostty: shift and the & key in the 1 spot types 1", tea.KeyPressMsg{Code: '&', ShiftedCode: '1', Text: "1", Mod: tea.ModShift}, ActionSetDefaultMode{Mode: ModeCode}},
+		{"Ghostty: shift and the ( key in the 5 spot types 1", tea.KeyPressMsg{Code: '(', ShiftedCode: '1', BaseCode: '5', Text: "1", Mod: tea.ModShift}, ActionSelectMode{Mode: ModeCode}},
+		{"Ghostty: US shift+1", tea.KeyPressMsg{Code: '1', ShiftedCode: '!', Text: "!", Mod: tea.ModShift}, ActionSetDefaultMode{Mode: ModeCode}},
 		{"German AltGr+Q types @", tea.KeyPressMsg{Code: '@', BaseCode: 'q', Text: "@"}, nil},
 		{"legacy shift+2 is just a symbol", tea.KeyPressMsg{Code: '@', Text: "@"}, nil},
 		{"ctrl+1 is not a pick", tea.KeyPressMsg{Code: '1', Mod: tea.ModCtrl}, nil},
@@ -266,6 +270,41 @@ func TestModeMenuNumberKeysWithoutKeyPositions(t *testing.T) {
 	require.IsType(t, ActionCmd{}, d.HandleMsg(tea.KeyPressMsg{Code: '$', Text: "$"}), "Sysadmin still asks twice")
 	require.Equal(t, ActionSelectMode{Mode: ModePlan}, d.HandleMsg(modeKey("2")), "a plain number still switches")
 	require.Nil(t, d.HandleMsg(tea.KeyPressMsg{Code: '%', Text: "%"}))
+}
+
+// The default key turns the next pick into setting the default, which works
+// on any layout and in tmux, where shift and a number can't be told apart
+// from the number.
+func TestModeMenuDefaultKey(t *testing.T) {
+	t.Parallel()
+
+	d, _ := newTestModeMenu(t, ModeCode, 100, 40, false)
+	dKey := tea.KeyPressMsg{Code: 'd', Text: "d"}
+	require.Nil(t, d.HandleMsg(dKey))
+	lines := strings.Split(screenText(drawModeMenu(d, 100, 40)), "\n")
+	require.Contains(t, lines[d.frame.Min.Y], "Set default", "the title says what the next pick does")
+	require.Equal(t, "1-4/enter", d.ShortHelp()[0].Help().Key)
+	require.Equal(t, ActionSetDefaultMode{Mode: ModeYolo}, d.HandleMsg(modeKey("3")))
+	require.Equal(t, ActionSelectMode{Mode: ModeYolo}, d.HandleMsg(modeKey("3")), "it is used up by one pick")
+
+	d.HandleMsg(modeKey("down"))
+	d.HandleMsg(dKey)
+	require.Equal(t, ActionSetDefaultMode{Mode: ModePlan}, d.HandleMsg(modeKey("enter")))
+
+	d.HandleMsg(dKey)
+	require.Nil(t, d.HandleMsg(modeKey("esc")), "esc cancels it without closing the menu")
+	require.Equal(t, ActionSelectMode{Mode: ModeCode}, d.HandleMsg(modeKey("1")))
+
+	d.HandleMsg(dKey)
+	x, y := modePoint(d, ModePlan)
+	require.Equal(t, ActionSetDefaultMode{Mode: ModePlan}, d.HandleMsg(click(x, y, tea.MouseLeft)), "a click counts as the pick")
+
+	// Sysadmin still needs asking twice, and the default key in between
+	// keeps the first request.
+	d.HandleMsg(dKey)
+	require.IsType(t, ActionCmd{}, d.HandleMsg(modeKey("4")))
+	d.HandleMsg(dKey)
+	require.Equal(t, ActionSetDefaultMode{Mode: ModeSysadmin}, d.HandleMsg(modeKey("4")))
 }
 
 // Making Sysadmin the default starts every session with nothing blocked, so

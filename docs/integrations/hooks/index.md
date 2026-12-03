@@ -1,16 +1,23 @@
 ---
 title: Hooks
-summary: Hooks are user-defined shell scripts that run when events happen during the agent lifecycle.
-description: Run shell scripts on agent lifecycle events to block commands, rewrite tool input, inject context, and auto-approve tools in Crush.
-tags: hooks, integrations, automation, shell-scripts, pretooluse
+summary: Automate Crush lifecycle events with small, composable shell scripts.
+description: Learn what hooks can do, create your first PreToolUse hook, understand Claude Code compatibility basics, and move into execution, payload, examples, and reference material.
+tags: Hooks, General Info, Hot Hook Facts, Baby's First Hook
 ---
 
-Hooks let you build on top of Crush, customize its behavior, and exert deterministic control over an agent's wily behavior.
+Crush has preliminary support for hooks. For details, see
+[the hook guide](/integrations/hooks).
+
+## General Info
+
+Hooks are user-defined shell scripts that run when various events happen during
+the agent lifecycle, allowing you to both build on top of Crush, customize
+its behavior, and exert deterministic control over an agent's wily behavior.
 
 Hooks are just shell commands, and were designed to be both simple and future
 forward.
 
-## Hot Hook Facts
+### Hot Hook Facts
 
 - Hooks are just shell commands
 - Hooks can be written in any language because they're just executables: Bash, Python, Node, Rust, Haskell, whatever
@@ -23,7 +30,7 @@ forward.
 - Hooks run in parallel for speed, but their results compose in config order
   for determinism
 
-## Some things you can do with hooks
+### Some things you can do with hooks
 
 - Block "dangerous" commands: no more `git push -f` or `cabal init`
 - Rewrite tool input: turn `node` calls into `deno`, scrub secrets from
@@ -45,14 +52,11 @@ disallow the use of Haskell (but we love you, Simon Peyton Jones).
 ### Config
 
 The first thing we need to do is set up our hook. Let's add the following to
-our **project-level** `crushrc` (or `crush.json`). Relative paths like
-`./no-haskell.sh` work here because the project root is your working directory.
-If you're configuring a global hook (`~/.config/crush/crushrc`), use an
-absolute path instead.
+our **project-level** `crushrc`. Relative paths like `./no-haskell.sh` work
+here because the project root is your working directory. If you're configuring
+a global hook (`~/.config/crush/crushrc`), use an absolute path instead.
 
-<code-group>
-
-```bash title="crushrc"
+```bash
 # PreToolUse is a hook that fires before a tool is used
 # Matcher sets the tool we want to hook into
 # Command holds the path to the actual hook script
@@ -64,23 +68,6 @@ hook add PreToolUse \
   --name "no-haskell" \
   --timeout 30
 ```
-
-```json title="crush.json"
-{
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "^bash$",
-        "command": "./no-haskell.sh",
-        "name": "no-haskell",
-        "timeout": 30
-      }
-    ]
-  }
-}
-```
-
-</code-group>
 
 Now, let's make our `no-haskell.sh` hook script.
 
@@ -101,7 +88,6 @@ if echo "$CRUSH_TOOL_INPUT_COMMAND" | grep -qE '(^| )((ghc|cabal|stack)(\.exe)?)
 fi
 ```
 
-That's basically it. For the full guide on how hooks work, however, read on:
-[how hooks run](/integrations/hooks/execution),
-[input & output](/integrations/hooks/input-output), and
-[examples](/integrations/hooks/examples).
+That's basically it. For the full guide on how hooks work, however, continue with the [Execution model](/integrations/hooks/execution), [Input & Output](/integrations/hooks/input-output), [Examples](/integrations/hooks/examples), and [Reference](/integrations/hooks/reference).
+
+---

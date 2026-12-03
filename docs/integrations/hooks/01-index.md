@@ -45,11 +45,14 @@ disallow the use of Haskell (but we love you, Simon Peyton Jones).
 ### Config
 
 The first thing we need to do is set up our hook. Let's add the following to
-our **project-level** `crushrc`. Relative paths like `./no-haskell.sh` work
-here because the project root is your working directory. If you're configuring
-a global hook (`~/.config/crush/crushrc`), use an absolute path instead.
+our **project-level** `crushrc` (or `crush.json`). Relative paths like
+`./no-haskell.sh` work here because the project root is your working directory.
+If you're configuring a global hook (`~/.config/crush/crushrc`), use an
+absolute path instead.
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 # PreToolUse is a hook that fires before a tool is used
 # Matcher sets the tool we want to hook into
 # Command holds the path to the actual hook script
@@ -61,6 +64,23 @@ hook add PreToolUse \
   --name "no-haskell" \
   --timeout 30
 ```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^bash$",
+        "command": "./no-haskell.sh",
+        "name": "no-haskell",
+        "timeout": 30
+      }
+    ]
+  }
+}
+```
+
+</code-group>
 
 Now, let's make our `no-haskell.sh` hook script.
 

@@ -7,7 +7,8 @@ tags: hooks, execution, shell, timeouts, configuration
 
 ## Execution model
 
-Inline commands and shebang-less scripts
+Hooks run through Crush's embedded POSIX shell (`mvdan.cc/sh`) — the same
+interpreter the `bash` tool uses. Inline commands and shebang-less scripts
 execute in-process; scripts with a `#!` shebang dispatch to the named
 interpreter via `os/exec`. This contract is identical on macOS, Linux, and
 Windows.
@@ -47,9 +48,12 @@ What this means in practice:
 
 Hooks can be added to your `crushrc` (or `.crushrc`) at both the global and
 project level, with project level hooks taking precedence. Each hook is one
-`hook add` line:
+`hook add` line. In `crush.json`, hooks are keyed by event name and only
+`command` is required:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 # name: friendly name shown in the TUI; matcher: regex tested against the
 # tool name; timeout: seconds, default 30.
 hook add PreToolUse \
@@ -57,10 +61,34 @@ hook add PreToolUse \
   --matcher '^bash$' \
   --command "./hooks/my-hot-hook.sh" \
   --timeout 10
+hook add PostToolUse --matcher '^bash$' --command "./hooks/redact.sh"
 hook add TurnEnd \
   --name "ding" \
   --command 'afplay /System/Library/Sounds/Glass.aiff'
+hook add PreCompact --command "./hooks/maybe-skip-compact.sh"
 ```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "name": "no-rm-rf",
+        "matcher": "^bash$",
+        "command": "./hooks/my-hot-hook.sh",
+        "timeout": 10
+      }
+    ],
+    "PostToolUse": [{ "matcher": "^bash$", "command": "./hooks/redact.sh" }],
+    "TurnEnd": [
+      { "name": "ding", "command": "afplay /System/Library/Sounds/Glass.aiff" }
+    ],
+    "PreCompact": [{ "command": "./hooks/maybe-skip-compact.sh" }]
+  }
+}
+```
+
+</code-group>
 
 <callout type="warn">
 The `command` is resolved relative to your **current working directory** —
@@ -69,7 +97,9 @@ work fine in project-level `.crushrc` because the project root is also
 your working directory. For **global** config (`~/.config/crush/`),
 however, you must use either an absolute path or an inline command:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 # Global ~/.config/crush/crushrc with absolute path
 hook add PreToolUse \
   --command "/home/you/.config/crush/hooks/no-haskell.sh"
@@ -78,6 +108,18 @@ hook add PreToolUse \
 # hook add PreToolUse \
 #   --command "echo '{\"decision\":\"allow\"}'"
 ```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      { "command": "/home/you/.config/crush/hooks/no-haskell.sh" }
+    ]
+  }
+}
+```
+
+</code-group>
 </callout>
 
 Remember, hooks will run in parallel but resolve in config order. Last hook
@@ -93,7 +135,7 @@ event name is a config error.
 | -------------------- | ---------------------------------------------- | ---------------------------------------- | --------- | --------------------------- |
 | `PreToolUse`         | Before a tool runs                             | allow/deny, halt, rewrite input, context | tool name | same                        |
 | `PostToolUse`        | After a tool succeeds                          | halt, replace output, context, feedback  | tool name | same                        |
-| `PostToolUseFailure` | After a tool fails                             | halt, context                            | tool name | same                        |
+| `PostToolUseFailure` | After a tool fails                             | halt, context, feedback                  | tool name | same                        |
 | `PermissionRequest`  | Permission prompt shown                        | observe                                  | tool name | same (observe only here)    |
 | `PermissionResult`   | Prompt granted, denied, or cancelled           | observe                                  | tool name | none                        |
 | `SessionStart`       | Session created, or resumed with `--continue`  | observe                                  | —         | same                        |
@@ -108,6 +150,14 @@ event name is a config error.
 **Matcher** is a regex tested against the tool name (e.g. `^bash$`,
 `^(edit|write)$`, `^mcp_`). Omit it to match every tool. It is only accepted on
 the events that carry a tool name; configuring one elsewhere is a config error.
+
+**MCP tool names.** MCP tools are named `mcp__<server>__<tool>`. Characters
+outside `[a-zA-Z0-9_-]` become `_`, and a name that had to be cleaned or
+shortened to 64 characters ends in `__` and a short hash (`docker.io`'s `list`
+becomes something like `mcp__docker_io__list__1a2b3c`). Earlier releases used
+`mcp_<server>_<tool>`. Matchers written against that old spelling keep matching
+tools whose names didn't need cleaning. `tool_name` and `CRUSH_TOOL_NAME` carry
+only the new name.
 
 **Scope**: tool and turn events only fire for the **top-level agent**.
 Subagents (the task tool, `agentic_fetch`, and friends) fire none of them,
@@ -137,9 +187,10 @@ or notifying; do the heavy work elsewhere.
   tool's output.
 - **`context`** — string or array appended to what the model sees. Works on
   the tool events.
-- **`reason`** with `decision: "deny"` on `PostToolUse` — the tool already
-  ran, so instead of blocking anything the reason is handed to the model as
-  feedback ("run the tests first"). This is Claude Code's `decision: "block"`
+- **`reason`** with `decision: "deny"` (or exit 2) on `PostToolUse` and
+  `PostToolUseFailure` — the tool already ran, so instead of blocking
+  anything the reason is handed to the model as feedback ("run the tests
+  first"). This is Claude Code's `decision: "block"`
   and it works the same way here.
 
 Events marked "observe" ignore all control fields. They exist for logging,
@@ -218,21 +269,6 @@ fi
 # Speak the assistant's final message. Background it so the next prompt
 # is not held up behind the speech.
 jq -r '.last_assistant_message' | say &
-```
-
-### JSON configuration
-
-Hooks are keyed by event name. Only `command` is required:
-
-```jsonc
-{
-  "hooks": {
-    "PreToolUse": [{ "matcher": "^bash$", "command": "./hooks/check.sh" }],
-    "PostToolUse": [{ "matcher": "^bash$", "command": "./hooks/redact.sh" }],
-    "TurnEnd": [{ "command": "./hooks/notify-idle.sh" }],
-    "PreCompact": [{ "command": "./hooks/maybe-skip-compact.sh" }],
-  },
-}
 ```
 
 ## Building Hooks
@@ -314,10 +350,28 @@ Flags:
       --timeout int              timeout in seconds (default 30)
 ```
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 hook add PreToolUse --matcher "^bash$" \
   --command "./hooks/no-haskell.sh" --name no-haskell
 ```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^bash$",
+        "command": "./hooks/no-haskell.sh",
+        "name": "no-haskell"
+      }
+    ]
+  }
+}
+```
+
+</code-group>
 
 ### `hook remove`
 

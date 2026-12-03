@@ -19,11 +19,21 @@ For those with restricted internet access, or those who prefer to work in
 air-gapped environments, this might not be what you want, and this feature can
 be disabled.
 
-To disable automatic provider updates in your `crushrc`:
+To disable automatic provider updates in your config:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 option provider-auto-update false
 ```
+
+```json title="crush.json"
+{
+  "options": { "disable_provider_auto_update": true }
+}
+```
+
+</code-group>
 
 Or set the `CRUSH_DISABLE_PROVIDER_AUTO_UPDATE` environment variable:
 

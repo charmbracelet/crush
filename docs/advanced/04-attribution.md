@@ -7,10 +7,25 @@ tags: attribution, git, commits, pull-requests
 
 You can customize this behavior with `option` commands:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 option attribution-trailer-style co-authored-by
 option attribution-generated-with true
 ```
+
+```json title="crush.json"
+{
+  "options": {
+    "attribution": {
+      "trailer_style": "co-authored-by",
+      "generated_with": true
+    }
+  }
+}
+```
+
+</code-group>
 
 - `trailer_style`: Controls the attribution trailer added to commit messages
   (default: `assisted-by`)

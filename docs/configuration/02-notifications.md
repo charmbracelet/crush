@@ -20,10 +20,19 @@ you're watching, Crush stays quiet.
 
 ## Choosing a style
 
-```bash
-# crushrc
+<code-group>
+
+```bash title="crushrc"
 option notifications auto
 ```
+
+```json title="crush.json"
+{
+  "options": { "notifications": "auto" }
+}
+```
+
+</code-group>
 
 Pick the one that suits you:
 

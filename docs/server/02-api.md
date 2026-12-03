@@ -1,6 +1,11 @@
-# Server API
+---
+title: Server API
+summary: The Crush server has an HTTP API that the TUI, editor plugins, and scripts use to drive the agent.
+description: Reference for the Crush server's HTTP API, covering connecting, client IDs, workspaces, the event stream, prompts, permissions, host integration, and every endpoint.
+tags: server, api, http, sse, endpoints, integrations
+---
 
-The Crush server has an HTTP API. In [client/server mode](./README.md), the TUI
+The Crush server has an HTTP API. In [client/server mode](/server/index), the TUI
 talks to the server through it, and other programs can do the same: an editor
 plugin that runs Crush in a side panel, a script that hands the agent a task, or
 a status bar item that lights up while the agent is working.
@@ -11,7 +16,7 @@ the server has its own reference at `/v1/docs/` (see [Connecting](#connecting)).
 ## Connecting
 
 The server speaks HTTP/1.1, and HTTP/2 without TLS. By default it listens on a
-Unix socket, and [Addresses](README.md#addresses) explains where. To reach it
+Unix socket, and [Addresses](/server/index#addresses) explains where. To reach it
 with curl, use `--unix-socket`:
 
 ```bash
@@ -63,14 +68,14 @@ mode. It lives in `internal/cmd/run.go`. The TUI's side is in
 
 These are the status codes you'll see:
 
-| Status | Meaning                                                                                                                                                                    |
-| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `400`  | Something is wrong with the request: bad JSON, a missing or malformed `client_id`, or an agent that isn't set up yet.                                                      |
-| `404`  | No such workspace. If it's one you opened, it has closed since then, or the server was replaced. Open it again instead of retrying. An unknown LSP name also gets a `404`. |
-| `409`  | The request clashes with the current state: the agent is busy, the workspace is closing, you haven't opened your event stream yet, or your client ID was retired.          |
-| `413`  | The body is too big. Only the theme endpoint has a limit, which is 64 KiB.                                                                                                 |
-| `503`  | The server is shutting down. Start a new one and try again.                                                                                                                |
-| `500`  | Anything else. Some bad requests end up here too, like a prompt with no text or a session ID that doesn't exist.                                                           |
+| Status | Meaning                                                                                                                                                                                                           |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400`  | Something is wrong with the request: bad JSON, a missing or malformed `client_id`, or an agent that isn't set up yet.                                                                                             |
+| `404`  | No such workspace. If it's one you opened, it has closed since then, or the server was replaced. Open it again instead of retrying. An unknown LSP name also gets a `404`.                                        |
+| `409`  | The request clashes with the current state: the agent is busy, the workspace is closing, you haven't opened your event stream yet, your client ID was retired, or the workspace is open with different `prompts`. |
+| `413`  | The body is too big. Only the theme endpoint has a limit, which is 64 KiB.                                                                                                                                        |
+| `503`  | The server is shutting down. Start a new one and try again.                                                                                                                                                       |
+| `500`  | Anything else. Some bad requests end up here too, like a prompt with no text or a session ID that doesn't exist.                                                                                                  |
 
 ## Client IDs
 
@@ -114,17 +119,18 @@ Hold on to the `id`, since every other workspace call needs it. The examples
 below assume it's in `$ws`.
 
 If the directory is already open, you get that workspace back as it is, and the
-fields below are ignored, except for `channels`. If it isn't, these fields set
+fields below are ignored, except for `channels` and `prompts`. If it isn't, these fields set
 up the new workspace:
 
-| Field             | What it does                                                                                                                     |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `permission_mode` | `normal` asks before anything risky. `yolo` never asks, but blocks dangerous commands. `sysadmin` never asks and blocks nothing. |
-| `data_dir`        | Where the project's data goes. Defaults to the `data-directory` config option, or `.crush` in the project.                       |
-| `debug`           | Turns on the workspace's `debug` option.                                                                                         |
-| `env`             | A list of `KEY=value` strings for commands run through the `shell` endpoint.                                                     |
-| `version`         | Your Crush version. The server logs a warning if it doesn't match its own.                                                       |
-| `channels`        | MCP servers to use as channels. If the directory is already open, this must match its list, or the request fails with a `500`.   |
+| Field             | What it does                                                                                                                                                         |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `permission_mode` | `normal` asks before anything risky. `yolo` never asks, but blocks dangerous commands. `sysadmin` never asks and blocks nothing.                                     |
+| `data_dir`        | Where the project's data goes. Defaults to the `data-directory` config option, or `.crush` in the project.                                                           |
+| `debug`           | Turns on the workspace's `debug` option.                                                                                                                             |
+| `env`             | A list of `KEY=value` strings for commands run through the `shell` endpoint.                                                                                         |
+| `version`         | Your Crush version. The server logs a warning if it doesn't match its own.                                                                                           |
+| `channels`        | MCP servers to use as channels. If the directory is already open, this must match its list, or the request fails with a `500`.                                       |
+| `prompts`         | Files that replace built-in prompts, keyed by prompt name, like `--prompt`. If the directory is already open with different prompts, the request fails with a `409`. |
 
 ### Staying connected
 
@@ -142,9 +148,15 @@ Besides carrying events, the stream tells the server you're still around:
 - As long as your stream is open, the workspace stays open.
 - If your stream drops, you have 10 seconds to reconnect before the server stops
   counting you. `CRUSH_SERVER_DETACH_GRACE` changes this (see
-  [Options](./README.md#options)).
+  [Options](/server/index#options)).
 - Once nobody is left, the workspace closes, and that cancels whatever the agent
   is doing in it.
+
+A server you started yourself with `crush server` doesn't close workspaces on its
+own: they stay open after streams drop or never connect, so headless work keeps
+going. There, a workspace closes only when the last client holding it calls
+`DELETE /v1/workspaces/{id}`, or when the server stops. See
+[Running the server yourself](/server/index#running-the-server-yourself).
 
 If a call returns `404` for your workspace, it's gone. Maybe the server
 restarted. Send the same `POST /v1/workspaces` again and switch to the ID you
@@ -162,7 +174,9 @@ curl --unix-socket "$sock" -X DELETE "http://crush/v1/clients/$client_id"
 To let go of a single workspace instead, close its event stream and call
 `DELETE /v1/workspaces/{id}?client_id=...`. Either way, you only give up your
 own claim, so a workspace that other clients are using stays open. Both calls
-are safe to repeat.
+are safe to repeat. On a server you started yourself, retiring a client doesn't
+release its workspaces, so use `DELETE /v1/workspaces/{id}` for each one you
+want closed.
 
 ## Events
 
@@ -186,29 +200,30 @@ returns. A `session` event, for example, carries the same object as
 
 ### Event types
 
-| Type                           | What it's about                                                                |
-| ------------------------------ | ------------------------------------------------------------------------------ |
-| `session`                      | A session was created, changed, or deleted.                                    |
-| `message`                      | A message was created, changed, or deleted.                                    |
-| `run_complete`                 | The agent finished a turn. See [Sending a prompt](#sending-a-prompt).          |
-| `agent_event`                  | Notices from the agent, like errors, finished turns, and login requests.       |
-| `permission_request`           | A tool call needs permission. See [Permissions](#permissions).                 |
-| `permission_notification`      | A permission request was granted, denied, or cancelled.                        |
-| `permission_mode_changed`      | Someone switched the workspace's permission mode.                              |
-| `question_batch_request`       | The agent has questions for the user. See [Questions](#questions).             |
-| `question_batch_notification`  | A batch of questions was answered or cancelled.                                |
-| `pinentry_prompt_request`      | A command the agent ran needs a GPG passphrase or a security key PIN.          |
-| `pinentry_prompt_notification` | That prompt was answered or cancelled.                                         |
-| `ssh_prompt_request`           | A command the agent ran needs an SSH password or passphrase, or a yes or no.   |
-| `ssh_prompt_notification`      | That prompt was answered or cancelled.                                         |
-| `file`                         | A file the agent changed has a new version in the session's file history.      |
-| `lsp_event`                    | An LSP server changed state, or its diagnostics changed.                       |
-| `mcp_event`                    | An MCP server changed state, or its tools, prompts, or resources changed.      |
-| `skills_event`                 | The set of available skills changed.                                           |
-| `config_changed`               | The workspace config changed. Fetch the workspace again to see the new config. |
-| `client_session`               | A client switched to another session.                                          |
-| `host_theme`                   | A host application set or cleared the theme. See [Theme](#theme).              |
-| `update_available`             | A newer version of Crush is out.                                               |
+| Type                           | What it's about                                                                                          |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `session`                      | A session was created, changed, or deleted.                                                              |
+| `message`                      | A message was created, changed, or deleted.                                                              |
+| `run_complete`                 | The agent finished a turn. See [Sending a prompt](#sending-a-prompt).                                    |
+| `agent_event`                  | Notices from the agent, like errors, finished turns, and login requests.                                 |
+| `permission_request`           | A tool call needs permission. See [Permissions](#permissions).                                           |
+| `permission_notification`      | A permission request was granted, denied, or cancelled.                                                  |
+| `permission_mode_changed`      | Someone switched the workspace's permission mode.                                                        |
+| `question_batch_request`       | The agent has questions for the user. See [Questions](#questions).                                       |
+| `question_batch_notification`  | A batch of questions was answered or cancelled.                                                          |
+| `pinentry_prompt_request`      | A command the agent ran needs a GPG passphrase or a security key PIN.                                    |
+| `pinentry_prompt_notification` | That prompt was answered or cancelled.                                                                   |
+| `ssh_prompt_request`           | A command the agent ran needs an SSH password or passphrase, or a yes or no.                             |
+| `ssh_prompt_notification`      | That prompt was answered or cancelled.                                                                   |
+| `file`                         | A file the agent changed has a new version in the session's file history.                                |
+| `tool_progress`                | Live output from a running tool call, like a shell command. Display only: the tool's result replaces it. |
+| `lsp_event`                    | An LSP server changed state, or its diagnostics changed.                                                 |
+| `mcp_event`                    | An MCP server changed state, or its tools, prompts, or resources changed.                                |
+| `skills_event`                 | The set of available skills changed.                                                                     |
+| `config_changed`               | The workspace config changed. Fetch the workspace again to see the new config.                           |
+| `client_session`               | A client switched to another session.                                                                    |
+| `host_theme`                   | A host application set or cleared the theme. See [Theme](#theme).                                        |
+| `update_available`             | A newer version of Crush is out.                                                                         |
 
 A `message` event always carries the whole message, not just what changed. While
 the agent is writing, you'll get one `created` event and then a stream of
@@ -229,7 +244,8 @@ the messages in the open session.
 
 Permission requests and questions, and the events that say how they ended, only
 go to clients looking at the session that raised them. Prompts from a subagent
-count as coming from the session that started the subagent. Password and
+count as coming from the session that started the subagent. Live
+`tool_progress` output follows the same rule. Password and
 passphrase prompts are different: they go to every client in the workspace.
 
 To tell the server which session you're looking at:
@@ -441,7 +457,7 @@ curl --unix-socket "$sock" "http://crush/v1/workspaces/$ws/theme" -d '{
 - `base` is a built-in or user theme that supplies every color you leave out. It
   defaults to `charmtone-panther`.
 - `palette` uses the same keys as a
-  [theme file](../../README.md#editing-themes), like `primary` and `bg_base`.
+  [theme file](/configuration/themes#editing-themes), like `primary` and `bg_base`.
 - `syntax` maps code highlighting tokens, like `keyword` and `literal_string`,
   to colors.
 - `transparent`, if you set it, overrides the user's transparent background
@@ -500,7 +516,7 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 
 | Method   | Path                      | What it does                                                                                                                                                                     |
 | -------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET`    | `/v1/health`              | Answers `200` when the server is up.                                                                                                                                             |
+| `GET`    | `/v1/health`              | Answers `200` when the server is up, and `503` once it's shutting down.                                                                                                          |
 | `GET`    | `/v1/version`             | Version, commit, build ID, Go version, and platform.                                                                                                                             |
 | `POST`   | `/v1/control`             | `{"command": "shutdown_if_idle"}` shuts the server down if no workspaces are open, and returns `409` if any are open or opening. `shutdown` is an older name for the same thing. |
 | `GET`    | `/v1/config`              | The server's own config.                                                                                                                                                         |
@@ -541,35 +557,38 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 
 ### Agent
 
-| Method | Path                                       | What it does                                                                                    |
-| ------ | ------------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| `GET`  | `{id}/agent`                               | Whether the agent is ready or busy, and which model it uses.                                    |
-| `POST` | `{id}/agent`                               | Sends a prompt. Answers `202`.                                                                  |
-| `POST` | `{id}/agent/init`                          | Sets the agent up.                                                                              |
-| `POST` | `{id}/agent/update`                        | Reloads the agent's model settings.                                                             |
-| `POST` | `{id}/agent/main`                          | Switches between the `coder` and `plan` agents. Returns `409` while the agent is busy.          |
-| `GET`  | `{id}/agent/default-small-model`           | The default small model for a provider. Takes `provider_id`.                                    |
-| `GET`  | `{id}/agent/sessions/{sid}`                | The session, plus whether the agent is busy in it.                                              |
-| `POST` | `{id}/agent/sessions/{sid}/cancel`         | Cancels what the agent is doing in the session.                                                 |
-| `GET`  | `{id}/agent/sessions/{sid}/prompts/queued` | How many prompts are waiting.                                                                   |
-| `GET`  | `{id}/agent/sessions/{sid}/prompts/list`   | The waiting prompts.                                                                            |
-| `POST` | `{id}/agent/sessions/{sid}/prompts/clear`  | Throws the waiting prompts away.                                                                |
-| `POST` | `{id}/agent/sessions/{sid}/notes`          | Leaves a note for the next prompt.                                                              |
-| `POST` | `{id}/agent/sessions/{sid}/summarize`      | Summarizes the session so it takes up less context.                                             |
-| `POST` | `{id}/agent/sessions/{sid}/shell`          | Runs a shell command in the project, like `!` in the TUI, and returns its output and exit code. |
+| Method | Path                                       | What it does                                                                                     |
+| ------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `GET`  | `{id}/agent`                               | Whether the agent is ready or busy, and which model it uses.                                     |
+| `POST` | `{id}/agent`                               | Sends a prompt. Answers `202`.                                                                   |
+| `POST` | `{id}/agent/init`                          | Sets the agent up.                                                                               |
+| `POST` | `{id}/agent/update`                        | Reloads the agent's model settings.                                                              |
+| `POST` | `{id}/agent/main`                          | Switches between the `coder` and `plan` agents. Returns `409` while the agent is busy.           |
+| `GET`  | `{id}/agent/default-small-model`           | The default small model for a provider. Takes `provider_id`.                                     |
+| `GET`  | `{id}/agent/sessions/{sid}`                | The session, plus whether the agent is busy in it.                                               |
+| `POST` | `{id}/agent/sessions/{sid}/cancel`         | Cancels what the agent is doing in the session.                                                  |
+| `POST` | `{id}/agent/sessions/{sid}/model`          | Pins the session to a model from its next turn, without changing the default for other sessions. |
+| `GET`  | `{id}/agent/sessions/{sid}/prompts/queued` | How many prompts are waiting.                                                                    |
+| `GET`  | `{id}/agent/sessions/{sid}/jobs/running`   | How many background shells the agent has running for the session.                                |
+| `GET`  | `{id}/agent/sessions/{sid}/prompts/list`   | The waiting prompts.                                                                             |
+| `POST` | `{id}/agent/sessions/{sid}/prompts/clear`  | Throws the waiting prompts away.                                                                 |
+| `POST` | `{id}/agent/sessions/{sid}/notes`          | Leaves a note for the next prompt.                                                               |
+| `POST` | `{id}/agent/sessions/{sid}/summarize`      | Summarizes the session so it takes up less context.                                              |
+| `POST` | `{id}/agent/sessions/{sid}/shell`          | Runs a shell command in the project, like `!` in the TUI, and returns its output and exit code.  |
 
 ### Permissions and prompts
 
-| Method | Path                     | What it does                                                                                   |
-| ------ | ------------------------ | ---------------------------------------------------------------------------------------------- |
-| `POST` | `{id}/permissions/grant` | Answers a permission request.                                                                  |
-| `POST` | `{id}/permissions/mode`  | Sets the permission mode to `normal`, `yolo`, or `sysadmin`. Anything else counts as `normal`. |
-| `POST` | `{id}/questions/answer`  | Answers a batch of questions.                                                                  |
-| `POST` | `{id}/questions/cancel`  | Dismisses a batch of questions.                                                                |
-| `POST` | `{id}/pinentry/answer`   | Answers a GPG prompt.                                                                          |
-| `POST` | `{id}/pinentry/cancel`   | Declines a GPG prompt.                                                                         |
-| `POST` | `{id}/ssh/answer`        | Answers an SSH prompt.                                                                         |
-| `POST` | `{id}/ssh/cancel`        | Declines an SSH prompt.                                                                        |
+| Method | Path                               | What it does                                                                                             |
+| ------ | ---------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `POST` | `{id}/permissions/grant`           | Answers a permission request.                                                                            |
+| `POST` | `{id}/permissions/mode`            | Sets the permission mode to `normal`, `yolo`, or `sysadmin`. Anything else counts as `normal`.           |
+| `POST` | `{id}/sessions/{sid}/auto-approve` | Grants every permission request the session raises from now on, as `crush run` does for its own session. |
+| `POST` | `{id}/questions/answer`            | Answers a batch of questions.                                                                            |
+| `POST` | `{id}/questions/cancel`            | Dismisses a batch of questions.                                                                          |
+| `POST` | `{id}/pinentry/answer`             | Answers a GPG prompt.                                                                                    |
+| `POST` | `{id}/pinentry/cancel`             | Declines a GPG prompt.                                                                                   |
+| `POST` | `{id}/ssh/answer`                  | Answers an SSH prompt.                                                                                   |
+| `POST` | `{id}/ssh/cancel`                  | Declines an SSH prompt.                                                                                  |
 
 ### Host
 

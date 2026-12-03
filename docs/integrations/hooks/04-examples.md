@@ -11,11 +11,23 @@ Remember: hooks are just executables, so any language works.
 
 Prevent the agent from running `rm -rf` in bash:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 hook add PreToolUse \
   --matcher '^bash$' \
   --command "./hooks/no-rm-rf.sh"
 ```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [{ "matcher": "^bash$", "command": "./hooks/no-rm-rf.sh" }]
+  }
+}
+```
+
+</code-group>
 
 `hooks/no-rm-rf.sh`:
 
@@ -37,11 +49,28 @@ exit 0
 Skip the permission prompt for tools that can't change anything. The hook
 returns `decision: "allow"`, which tells Crush to pre-approve the call:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 hook add PreToolUse \
   --matcher '^(view|ls|grep|glob)$' \
   --command "echo '{\"decision\":\"allow\"}'"
 ```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(view|ls|grep|glob)$",
+        "command": "echo '{\"decision\":\"allow\"}'"
+      }
+    ]
+  }
+}
+```
+
+</code-group>
 
 No script file needed — the command is inline. Every `view`/`ls`/`grep`/`glob`
 call now runs without prompting. Add the `bash` tool to this list at your own
@@ -66,11 +95,28 @@ esac
 
 Add a reminder to the model whenever it writes a Go file:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 hook add PreToolUse \
   --matcher '^(edit|write|multiedit)$' \
   --command "./hooks/go-context.sh"
 ```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(edit|write|multiedit)$",
+        "command": "./hooks/go-context.sh"
+      }
+    ]
+  }
+}
+```
+
+</code-group>
 
 `hooks/go-context.sh`:
 
@@ -92,28 +138,61 @@ fi
 The `command` can be inline. This one-liner matches all MCP tools and blocks
 them:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 hook add PreToolUse \
   --matcher '^mcp_' \
   --command "echo 'MCP tools are disabled' >&2; exit 2"
 ```
 
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^mcp_",
+        "command": "echo 'MCP tools are disabled' >&2; exit 2"
+      }
+    ]
+  }
+}
+```
+
+</code-group>
+
 ## Log every tool call
 
 With no `matcher` this fires for every tool. It exits 0 with no stdout so the
-tool call always proceeds.
+tool call always proceeds. In `crushrc`, keep the command in single quotes so
+`$(date ...)` and `$CRUSH_TOOL_NAME` expand when the hook runs, not when the
+config loads.
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 hook add PreToolUse \
-  --command "echo \"$(date -Iseconds) $CRUSH_TOOL_NAME\" >> ./tools.log"
+  --command 'echo "$(date -Iseconds) $CRUSH_TOOL_NAME" >> ./tools.log'
 ```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "command": "echo \"$(date -Iseconds) $CRUSH_TOOL_NAME\" >> ./tools.log"
+      }
+    ]
+  }
+}
+```
+
+</code-group>
 
 ## A real-world example
 
-For a more practical example, see
-[`rtk-rewrite.sh`](https://github.com/charmbracelet/crush/blob/main/docs/hooks/examples/rtk-rewrite.sh),
-which demonstrates how to rewrite tool input using
-[RTK](https://github.com/rtk-ai/rtk) to save tokens:
+For a more practical example, here's `rtk-rewrite.sh`, which demonstrates how
+to rewrite tool input using [RTK](https://github.com/rtk-ai/rtk) to save tokens:
 
 ```bash
 #!/usr/bin/env bash
@@ -185,11 +264,25 @@ Hooks aren't limited to shell scripts: any executable works. Here's the same
 
 ### Lua
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 hook add PreToolUse \
   --matcher '^bash$' \
   --command "lua ./hooks/no-rm-rf.lua"
 ```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "^bash$", "command": "lua ./hooks/no-rm-rf.lua" }
+    ]
+  }
+}
+```
+
+</code-group>
 
 ```lua
 local input = io.read("*a")
@@ -203,11 +296,25 @@ end
 
 ### JavaScript
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 hook add PreToolUse \
   --matcher '^bash$' \
   --command "node ./hooks/no-rm-rf.js"
 ```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "^bash$", "command": "node ./hooks/no-rm-rf.js" }
+    ]
+  }
+}
+```
+
+</code-group>
 
 ```js
 let input = "";
@@ -271,24 +378,42 @@ event doesn't understand a field, it's ignored.
 
 ### Hook config
 
-Each entry under a `hooks.<EventName>` array:
+Each `hook add` line in `crushrc`, or each entry under a `hooks.<EventName>`
+array in `crush.json`:
 
-```jsonc
+<code-group>
+
+```bash title="crushrc"
+# --name: string. Optional. Friendly display name shown in the TUI. Falls
+#   back to the command when omitted. Also used by `hook remove --name`.
+# --matcher: string. Optional. Regex tested against the tool name. Omit to
+#   match all.
+# --command: string. Required. Shell command to run.
+# --timeout: number. Optional. Seconds before the hook is killed. Defaults
+#   to 30.
+hook add PreToolUse \
+  --name "no-rm-rf" \
+  --matcher '^bash$' \
+  --command "./hooks/my-hook.sh" \
+  --timeout 10
+```
+
+```json title="crush.json"
 {
-  // string. Optional. Friendly display name shown in the TUI. Falls back to
-  // command when omitted.
-  "name": "no-rm-rf",
-
-  // string. Optional. Regex tested against the tool name. Omit to match all.
-  "matcher": "^bash$",
-
-  // string. Required. Shell command to run.
-  "command": "./hooks/my-hook.sh",
-
-  // number. Optional. Seconds before the hook is killed. Defaults to 30.
-  "timeout": 10,
+  "hooks": {
+    "PreToolUse": [
+      {
+        "name": "no-rm-rf",
+        "matcher": "^bash$",
+        "command": "./hooks/my-hook.sh",
+        "timeout": 10
+      }
+    ]
+  }
 }
 ```
+
+</code-group>
 
 ### Stdin payload (common)
 
@@ -444,7 +569,9 @@ what the model sees as the tool's response. The tool has already
 run, so `decision: "deny"` cannot block it; its `reason` is appended to the
 output as feedback for the model instead.
 
-`PostToolUseFailure` accepts `halt` and `context` only.
+`PostToolUseFailure` accepts `halt` and `context`. As on `PostToolUse`,
+`decision: "deny"` (or exit 2) cannot undo the failed call; its `reason` is
+handed to the model as feedback.
 
 ### Output envelope — PreCompact
 
@@ -458,12 +585,12 @@ blocks compaction and leaves the conversation as it was. Claude Code's
 | ----- | ----------------------------------------------------------------------------------------------------- |
 | `0`   | Success. Stdout is parsed as the output envelope.                                                     |
 | `2`   | Block. Stderr becomes the reason, falling back to the envelope's `reason`.                            |
-| `49`  | Halt the whole turn. Stderr becomes the halt reason.                                                  |
+| `49`  | Halt the whole turn. Stderr becomes the halt reason, falling back to the envelope's `reason`.         |
 | other | Non-blocking error, logged and ignored. If stdout holds a JSON object it is applied all the same.     |
 
 Exit `2` only blocks on events that can block something (`PreToolUse`,
-`PreCompact`). On `PostToolUse` it becomes feedback for the model; on
-observe-only events it is logged.
+`PreCompact`). On `PostToolUse` and `PostToolUseFailure` it becomes feedback
+for the model; on observe-only events it is logged.
 
 ### Aggregation
 

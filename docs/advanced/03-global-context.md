@@ -19,13 +19,54 @@ these are personal additions to the system prompt.
 You can customize these paths with `option global-context-path`. Repeat the
 command to add multiple paths:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 # Load a single markdown file.
 option global-context-path "~/path/to/custom/context/file.md"
 
 # Recursively load all Markdown files in the folder.
 option global-context-path "/full/path/to/folder/of/files/"
 ```
+
+```json title="crush.json"
+{
+  "options": {
+    "global_context_paths": [
+      "~/path/to/custom/context/file.md",
+      "/full/path/to/folder/of/files/"
+    ]
+  }
+}
+```
+
+</code-group>
+
+Setting any global context path replaces the two defaults above, so add them
+back too if you still want them. `option reset global-context-path` clears
+paths added earlier, for example by a sourced base config.
+
+## Project Context Files
+
+In each project, Crush also reads well-known context files from the working
+directory, including `AGENTS.md`, `CRUSH.md`, `CLAUDE.md`, `GEMINI.md`,
+`.cursorrules`, `.github/copilot-instructions.md`, `CLAUDE.local.md`, and
+`CRUSH.local.md`. To have it read more, add paths with
+`option context-path`. These add to the defaults rather than replacing them:
+
+<code-group>
+
+```bash title="crushrc"
+option context-path docs/CONVENTIONS.md
+```
+
+```json title="crush.json"
+{
+  "options": { "context_paths": ["docs/CONVENTIONS.md"] }
+}
+```
+
+</code-group>
 
 ## Ignoring Files
 

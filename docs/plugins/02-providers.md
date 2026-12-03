@@ -1,12 +1,17 @@
-# Provider plugins
+---
+title: Provider Plugins
+summary: A provider plugin teaches Crush about a model provider it doesn't ship with.
+description: Write a Crush provider plugin in Bash to add a model provider, sign in with OAuth, show remaining quota, read the provider's model catalog, and set pricing.
+tags: plugins, providers, oauth, models, quota
+---
 
-A provider plugin teaches Crush about a model provider it doesn't ship with.
-It's a Bash script that uses the same `provider add` and `model add` commands
-you'd put in a `crushrc`. If you've written a `crushrc` before, you already
-know most of this.
+A provider plugin is a Bash script that uses the same `provider add` and
+`model add` commands you'd put in a `crushrc`. If you've written a `crushrc`
+before, you already know most of this.
 
 This page walks through the common cases. For every flag in detail, see the
-[`provider` reference](../config/README.md#provider).
+[Provider Plugin Reference](/plugins/provider-reference) and [Provider & Model
+Commands](/providers/reference).
 
 ## The simplest one
 
@@ -38,6 +43,7 @@ Some providers want you to sign in instead of pasting a key. Tell Crush where
 the authorization server is and which client to use:
 
 ```bash
+# ~/.config/crush/plugins/example.sh
 provider add example \
   --type completions \
   --base-url "https://api.example.com/v1" \
@@ -68,12 +74,14 @@ only accepts one fixed redirect URL, spell them out with `--oauth-auth-url`,
 `--oauth-token-url`, `--oauth-device-url`, and `--oauth-redirect-uri`. Extra
 parameters like `audience` go in `--oauth-param`. Some token endpoints
 want extra headers or a JSON body; `--oauth-token-header` and
-`--oauth-token-encoding json` cover that.
+`--oauth-token-encoding json` cover that. The [OAuth
+reference](/plugins/provider-reference#oauth-providers) has the details.
 
 Keep client secrets out of the script itself. Read them from an environment
 variable instead:
 
 ```bash
+# ~/.config/crush/plugins/example.sh
 provider add example \
   --oauth-client-id "$EXAMPLE_CLIENT_ID" \
   --oauth-client-secret "$EXAMPLE_CLIENT_SECRET"
@@ -85,6 +93,7 @@ Subscription plans usually have limits, like "this much every five hours".
 If the provider has an endpoint that reports what's left, point Crush at it:
 
 ```bash
+# ~/.config/crush/plugins/example.sh
 provider add example \
   --usage-url "https://api.example.com/v1/remaining-quota" \
   --usage-groups groups
@@ -104,13 +113,14 @@ The same numbers show up in the header and sidebar while you work.
 Every response looks different, so the `--usage-*` flags tell Crush which
 fields to read. They default to a common shape (groups of `buckets`, each
 with a `displayName`, `remainingFraction`, and `resetTime`). If your
-provider's JSON matches, you're done. If not, the
-[reference](../config/README.md#remaining-quota) explains each flag.
+provider's JSON matches, you're done. If not, the [quota
+reference](/plugins/provider-reference#remaining-quota) explains each flag.
 
 If the plan has separate limits per model family, map model IDs to groups so
 Crush only shows the limits that apply to the model you're using:
 
 ```bash
+# ~/.config/crush/plugins/example.sh
 provider add example \
   --usage-model-group fast "Fast models" \
   --usage-model-group pro "Pro models"
@@ -124,6 +134,7 @@ To use all of that, give Crush the URL and a small
 [jq](https://jqlang.org) program that turns the response into models:
 
 ```bash
+# ~/.config/crush/plugins/example.sh
 provider add example --type messages --base-url "https://api.example.com" \
   --catalog-url "/v1/models" \
   --catalog-program '
@@ -135,10 +146,12 @@ provider add example --type messages --base-url "https://api.example.com" \
 ```
 
 A URL that starts with `/` is added onto `--base-url`. Your login token or API
-key is sent along automatically.
+key is sent along automatically. The [model catalog
+reference](/plugins/provider-reference#model-catalog) lists every field the
+program can return.
 
-Anything you declare with `model add` still wins over what the list says, so
-you can pin one setting on a model without losing the rest:
+Anything you declare with `model add` in the same plugin still wins over what
+the list says, so you can pin one setting on a model without losing the rest:
 
 ```bash
 model add example/big-model --reasoning-effort medium
@@ -151,9 +164,9 @@ If the request fails, Crush keeps going with whatever models you declared.
 Sometimes a provider is *almost* a standard API but wraps requests in its own
 envelope, or names things differently. Instead of waiting for Crush to
 support it, you can rewrite the traffic with jq using `--gateway-request` and
-`--gateway-response`. This is an advanced feature; the
-[gateway adapter reference](../config/README.md#gateway-adapters) has the
-details and an example.
+`--gateway-response`. This is an advanced feature; the [gateway adapter
+reference](/plugins/provider-reference#gateway-adapters) has the details and
+an example.
 
 ## Pricing
 
@@ -164,9 +177,13 @@ still want numbers, add them with `model add --price-input` and friends.
 Since a plugin is just Bash, you can even fetch them:
 
 ```bash
+# ~/.config/crush/plugins/example.sh
 price=$(curl -fsSL "https://example.com/prices.json" | jq -r '.["code-1"].input')
 model add example/code-1 --price-input "$price"
 ```
+
+See the [pricing reference](/plugins/provider-reference#pricing) for every
+price flag.
 
 ## Tips
 
@@ -174,7 +191,22 @@ model add example/code-1 --price-input "$price"
   calls if you can.
 - Errors stop Crush from starting and tell you which plugin failed. Run
   `crush` from a terminal to see the message.
-- You can override anything a plugin sets from your own `crushrc`. To turn a
-  provider off without deleting the plugin: `provider add example --disable true`.
 - Publishing your plugin? Put the `.sh` files at the root of a GitHub repo
-  and people can install it with `crush plugin install you/your-repo`.
+  and people can install it with `crush plugin install you/your-repo`. See
+  [Installing plugins from GitHub](/plugins/index#installing-plugins-from-github).
+
+You can override anything a plugin sets from your project's config, which
+loads after plugins (your global config loads before them, so a plugin wins
+there). For example, to turn a provider off without deleting the plugin:
+
+<code-group>
+
+```bash title="crushrc"
+provider add example --disable true
+```
+
+```json title="crush.json"
+{ "providers": { "example": { "disable": true } } }
+```
+
+</code-group>

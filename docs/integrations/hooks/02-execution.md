@@ -61,6 +61,13 @@ hook add PreToolUse \
   --matcher '^bash$' \
   --command "./hooks/my-hot-hook.sh" \
   --timeout 10
+# include_sub_agents: also fire for subagent tool calls (default false);
+# on_error: deny makes a failing hook block instead of being ignored.
+hook add PreToolUse \
+  --name "audit-everything" \
+  --command "./hooks/audit.sh" \
+  --include-sub-agents true \
+  --on-error deny
 hook add PostToolUse --matcher '^bash$' --command "./hooks/redact.sh"
 hook add TurnEnd \
   --name "ding" \
@@ -159,10 +166,14 @@ becomes something like `mcp__docker_io__list__1a2b3c`). Earlier releases used
 tools whose names didn't need cleaning. `tool_name` and `CRUSH_TOOL_NAME` carry
 only the new name.
 
-**Scope**: tool and turn events only fire for the **top-level agent**.
-Subagents (the task tool, `agentic_fetch`, and friends) fire none of them,
-so a notification hook on `TurnEnd` speaks once per prompt rather than once
-per delegated turn. The outer subagent tool call itself _is_ hooked.
+**Scope**: tool and turn events fire for the **top-level agent**. Subagents
+(the task tool, `agentic_fetch`, and friends) only see hooks configured with
+`include_sub_agents: true`, so a notification hook on `TurnEnd` speaks once
+per prompt rather than once per delegated turn. The outer subagent tool call
+itself _is_ hooked. Opt-in hooks also fire for subagent lifecycle events, so
+an audit hook sees the full tree; mind the multiplier before opting in.
+Subagent payloads carry `"is_sub_agent": true` (and `CRUSH_SUB_AGENT=true` in
+the environment) so one script can branch on caller type.
 
 **Permission events** fire only when a prompt is actually shown. Calls that a
 `PreToolUse` hook allowed, that are on the allow-list, or that run in YOLO

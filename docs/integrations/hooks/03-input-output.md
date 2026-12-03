@@ -23,6 +23,7 @@ The available environment variables are:
 | `CRUSH_EVENT`                | The hook event name (e.g. `PreToolUse`).                          |
 | `CRUSH_TOOL_NAME`            | The tool being called (e.g. `bash`).                              |
 | `CRUSH_SESSION_ID`           | Current session ID.                                               |
+| `CRUSH_SUB_AGENT`            | `true` when the call comes from a subagent; hooks only see those when they set `include_sub_agents`. |
 | `CRUSH_CWD`                  | Working directory.                                                |
 | `CRUSH_PROJECT_DIR`          | Project root directory.                                           |
 | `CLAUDE_PROJECT_DIR`         | Same as `CRUSH_PROJECT_DIR`, for scripts written for Claude Code. |
@@ -48,6 +49,7 @@ Standard input provides the full context as JSON:
   "tool_name": "bash", // The tool being called
   "tool_input": { "command": "rm -rf /" }, // The tool's input
   "tool_use_id": "call_01", // The tool call ID
+  "is_sub_agent": false, // True when the call comes from a subagent
 }
 ```
 
@@ -97,7 +99,7 @@ fi
 | 0         | Success. Stdout is parsed as JSON (see fields below).                                                           |
 | 2         | **Block the tool.** Stderr is the deny reason (falling back to the JSON `reason`, if you printed one).          |
 | 49        | **Halt the turn.** Stderr is the halt reason (falling back to the JSON `reason`, if you printed one).           |
-| Other     | Non-blocking error, logged and ignored. As in Claude Code, a JSON object on stdout still counts and is applied. |
+| Other     | Non-blocking error, logged and ignored. As in Claude Code, a JSON object on stdout still counts and is applied. Hooks with `on_error: "deny"` block instead. |
 
 The difference between exit 2 and exit 49:
 

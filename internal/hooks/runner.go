@@ -3,6 +3,7 @@ package hooks
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -136,12 +137,16 @@ func (r *Runner) Run(ctx context.Context, ev Event) AggregateResult {
 
 // matchingHooks returns the hooks configured for the event, deduplicated
 // by command, keeping only those whose matcher accepts the tool name. A
-// matcher on an event without a tool name is ignored.
+// matcher on an event without a tool name is ignored. Events raised
+// inside a subagent only see hooks configured with include_sub_agents.
 func (r *Runner) matchingHooks(ev Event) []HookConfig {
 	seen := make(map[string]bool)
 	var matched []HookConfig
 	for _, h := range r.source()[ev.Name] {
 		if seen[h.Command] {
+			continue
+		}
+		if ev.IsSubAgent && !h.IncludeSubAgents {
 			continue
 		}
 		if h.Matcher != "" && ev.Tool != nil {
@@ -248,11 +253,16 @@ func (r *Runner) runOne(parentCtx context.Context, hook HookConfig, envVars []st
 	}
 
 	if shell.IsInterrupt(err) {
-		// Distinguish timeout from parent cancellation.
+		// Distinguish timeout from parent cancellation. Parent cancellation
+		// is the user stopping the turn, not a hook failure, so it stays
+		// "no opinion" regardless of on_error.
 		if parentCtx.Err() != nil {
 			slog.Debug("Hook cancelled by parent context", "command", hook.Command)
-		} else {
-			slog.Warn("Hook timed out", "command", hook.Command, "timeout", timeout)
+			return HookResult{Decision: DecisionNone}
+		}
+		slog.Warn("Hook timed out", "command", hook.Command, "timeout", timeout)
+		if hook.OnError == "deny" {
+			return HookResult{Decision: DecisionDeny, Reason: fmt.Sprintf("hook timed out after %s", timeout)}
 		}
 		return HookResult{Decision: DecisionNone}
 	}
@@ -295,5 +305,11 @@ func (r *Runner) runOne(parentCtx context.Context, hook HookConfig, envVars []st
 		"stderr", strings.TrimSpace(stderr.String()),
 		"error", err,
 	)
+	if hook.OnError == "deny" {
+		if reason == "" {
+			reason = "hook failed"
+		}
+		return HookResult{Decision: DecisionDeny, Reason: reason}
+	}
 	return HookResult{Decision: DecisionNone}
 }

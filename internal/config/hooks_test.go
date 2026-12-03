@@ -21,6 +21,29 @@ func TestValidateHooksInvalidRegex(t *testing.T) {
 	require.Contains(t, err.Error(), "invalid matcher regex")
 }
 
+func TestValidateHooksInvalidOnError(t *testing.T) {
+	t.Parallel()
+	cfg := &Config{
+		Hooks: map[string][]HookConfig{
+			hooks.EventPreToolUse: {
+				{Command: "true", OnError: "explode"},
+			},
+		},
+	}
+	err := cfg.ValidateHooks()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), `on_error must be empty or "deny"`)
+
+	cfg = &Config{
+		Hooks: map[string][]HookConfig{
+			hooks.EventPreToolUse: {
+				{Command: "true", OnError: "deny"},
+			},
+		},
+	}
+	require.NoError(t, cfg.ValidateHooks())
+}
+
 func TestValidateHooksEmptyCommand(t *testing.T) {
 	t.Parallel()
 	cfg := &Config{

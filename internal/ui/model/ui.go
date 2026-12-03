@@ -4688,6 +4688,17 @@ func (m *UI) View() tea.View {
 	v.MouseMode = mouseMode(m.mouseEnabled, m.activeInline != nil || m.dialog.HandlesHover())
 	v.ReportFocus = m.caps.ReportFocusEvents
 	v.WindowTitle = "crush " + home.Short(m.com.Workspace.WorkingDir())
+	// The mode menu reads its number keys by where they sit, so it works on
+	// any keyboard layout. Terminals that support it report that only while
+	// asked, and only for keys sent as escape codes, so the menu asks for
+	// every key that way while it is open.
+	if m.frontModeMenu() != nil {
+		v.KeyboardEnhancements = tea.KeyboardEnhancements{
+			ReportAlternateKeys:        true,
+			ReportAllKeysAsEscapeCodes: true,
+			ReportAssociatedText:       true,
+		}
+	}
 
 	key, cacheable := m.currentFrameKey()
 	if cacheable {

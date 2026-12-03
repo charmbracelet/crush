@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 
@@ -79,6 +80,9 @@ type Service interface {
 	MCPDisabledServers(ctx context.Context) ([]string, error)
 	SetMCPServerDisabled(ctx context.Context, name string, disabled bool) error
 	MCPServersEnabled(ctx context.Context) ([]string, error)
+	SkillsDisabled(ctx context.Context) ([]string, error)
+	SetSkillDisabled(ctx context.Context, name string, disabled, configDisabled bool) error
+	SkillsEnabled(ctx context.Context) ([]string, error)
 
 	// Agent tool session management
 	CreateAgentToolSessionID(messageID, toolCallID string) string
@@ -153,21 +157,44 @@ func (s *service) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if err = qtx.DeleteSessionMessages(ctx, dbSession.ID); err != nil {
-		return fmt.Errorf("deleting session messages: %w", err)
+
+	// Sub-agent sessions point at their parent without a foreign key, so
+	// they have to be removed explicitly or they (and their messages and
+	// file history) would stay in the database with nothing referencing
+	// them.
+	descendants, err := qtx.ListDescendantSessionIDs(ctx, sql.NullString{String: dbSession.ID, Valid: true})
+	if err != nil {
+		return fmt.Errorf("listing child sessions: %w", err)
 	}
-	if err = qtx.DeleteSessionFiles(ctx, dbSession.ID); err != nil {
-		return fmt.Errorf("deleting session files: %w", err)
+	ids := make([]string, 0, len(descendants)+1)
+	ids = append(ids, dbSession.ID)
+	for _, childID := range descendants {
+		if childID != dbSession.ID {
+			ids = append(ids, childID)
+		}
 	}
-	if err = qtx.DeleteSession(ctx, dbSession.ID); err != nil {
-		return fmt.Errorf("deleting session: %w", err)
+
+	for _, sessionID := range ids {
+		if err = qtx.DeleteSessionMessages(ctx, sessionID); err != nil {
+			return fmt.Errorf("deleting session messages: %w", err)
+		}
+		if err = qtx.DeleteSessionFiles(ctx, sessionID); err != nil {
+			return fmt.Errorf("deleting session files: %w", err)
+		}
+		if err = qtx.DeleteSession(ctx, sessionID); err != nil {
+			return fmt.Errorf("deleting session: %w", err)
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return fmt.Errorf("committing transaction: %w", err)
 	}
 
 	session := s.fromDBItem(dbSession)
-	s.clearEstimatedUsageState(dbSession.ID)
+	for _, sessionID := range ids {
+		s.clearEstimatedUsageState(sessionID)
+	}
+	// Only the requested session is announced, as before; its child
+	// sessions are only ever reached through it.
 	s.Publish(pubsub.DeletedEvent, session)
 	event.SessionDeleted()
 	return nil
@@ -212,10 +239,6 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 		Todos: sql.NullString{
 			String: todosJSON,
 			Valid:  todosJSON != "",
-		},
-		Channel: sql.NullString{
-			String: session.Channel,
-			Valid:  session.Channel != "",
 		},
 	})
 	if err != nil {
@@ -366,7 +389,7 @@ func unmarshalTodos(data string) ([]Todo, error) {
 
 // MCPDisabledServers returns the MCP servers disabled for this
 // repository. The database is scoped to the project, so the override set
-// is shared by every session in the repository, including sub-agent
+// is shared by every session in the repository, including subagent
 // sessions. New repositories start empty and follow the config.
 func (s *service) MCPDisabledServers(ctx context.Context) ([]string, error) {
 	return s.q.ListMCPDisabledServers(ctx)
@@ -397,6 +420,53 @@ func (s *service) SetMCPServerDisabled(ctx context.Context, name string, disable
 // repository. Startup force-starts them so the override survives restarts.
 func (s *service) MCPServersEnabled(ctx context.Context) ([]string, error) {
 	return s.q.ListMCPEnabledServers(ctx)
+}
+
+// HasMCPOverride reports whether the named MCP server has a
+// repository-scoped override, which takes precedence over the config.
+func HasMCPOverride(ctx context.Context, s Service, name string) (bool, error) {
+	disabled, err := s.MCPDisabledServers(ctx)
+	if err != nil {
+		return false, err
+	}
+	enabled, err := s.MCPServersEnabled(ctx)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(disabled, name) || slices.Contains(enabled, name), nil
+}
+
+// SkillsDisabled returns the skills disabled for this repository.
+// Same semantics as MCPDisabledServers: project-scoped, shared by every
+// session in the repository.
+func (s *service) SkillsDisabled(ctx context.Context) ([]string, error) {
+	return s.q.ListSkillsDisabled(ctx)
+}
+
+// SetSkillDisabled adds or removes a repository-scoped skill override.
+// Enabling a config-disabled skill records an enabled override so it
+// stays enabled across restarts. Enabling a skill the config does not
+// disable records none, so a later config disable still applies here.
+func (s *service) SetSkillDisabled(ctx context.Context, name string, disabled, configDisabled bool) error {
+	var err error
+	if disabled {
+		err = s.q.InsertSkillsDisabled(ctx, name)
+	} else {
+		err = s.q.DeleteSkillsDisabled(ctx, name)
+	}
+	if err != nil {
+		return err
+	}
+	if !disabled && configDisabled {
+		return s.q.InsertSkillsEnabled(ctx, name)
+	}
+	return s.q.DeleteSkillsEnabled(ctx, name)
+}
+
+// SkillsEnabled returns the skills with a repository-scoped enabled
+// override: config-disabled skills the user enabled for this repository.
+func (s *service) SkillsEnabled(ctx context.Context) ([]string, error) {
+	return s.q.ListSkillsEnabled(ctx)
 }
 
 func NewService(q *db.Queries, conn *sql.DB) Service {

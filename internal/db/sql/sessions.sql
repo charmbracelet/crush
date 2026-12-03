@@ -41,6 +41,9 @@ WHERE parent_session_id is NULL
 ORDER BY updated_at DESC;
 
 -- name: UpdateSession :one
+-- channel is deliberately not written here: SetSessionChannel owns the
+-- binding, so a load-modify-Save cycle with a stale session cannot
+-- clobber the channel the coordinator just set.
 UPDATE sessions
 SET
     title = ?,
@@ -48,8 +51,7 @@ SET
     completion_tokens = ?,
     summary_message_id = ?,
     cost = ?,
-    todos = ?,
-    channel = ?
+    todos = ?
 WHERE id = ?
 RETURNING *;
 
@@ -79,3 +81,17 @@ WHERE id = ?;
 -- name: DeleteSession :exec
 DELETE FROM sessions
 WHERE id = ?;
+
+-- name: ListDescendantSessionIDs :many
+-- Returns the IDs of every session below the given one (sub-agent and
+-- title sessions, and their own children), excluding the session itself.
+WITH RECURSIVE descendants(id) AS (
+    SELECT s.id
+    FROM sessions s
+    WHERE s.parent_session_id = ?
+    UNION
+    SELECT c.id
+    FROM sessions c
+    INNER JOIN descendants d ON c.parent_session_id = d.id
+)
+SELECT id FROM descendants;

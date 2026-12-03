@@ -49,15 +49,7 @@ func sourcegraphDescription() string {
 
 func NewSourcegraphTool(client *http.Client) fantasy.AgentTool {
 	if client == nil {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.MaxIdleConns = 100
-		transport.MaxIdleConnsPerHost = 10
-		transport.IdleConnTimeout = 90 * time.Second
-
-		client = &http.Client{
-			Timeout:   30 * time.Second,
-			Transport: transport,
-		}
+		client = DefaultHTTPClient(30 * time.Second)
 	}
 	return fantasy.NewParallelAgentTool(
 		SourcegraphToolName,
@@ -114,7 +106,7 @@ func NewSourcegraphTool(client *http.Client) fantasy.AgentTool {
 				bytes.NewBuffer([]byte(graphqlQuery)),
 			)
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to create request: %w", err)
+				return fantasy.NewTextErrorResponse("Failed to create request: " + err.Error()), nil
 			}
 
 			req.Header.Set("Content-Type", "application/json")
@@ -122,7 +114,7 @@ func NewSourcegraphTool(client *http.Client) fantasy.AgentTool {
 
 			resp, err := client.Do(req)
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to fetch URL: %w", err)
+				return fantasy.NewTextErrorResponse("Failed to fetch URL: " + err.Error()), nil
 			}
 			defer resp.Body.Close()
 
@@ -136,12 +128,12 @@ func NewSourcegraphTool(client *http.Client) fantasy.AgentTool {
 			}
 			body, err := io.ReadAll(resp.Body)
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to read response body: %w", err)
+				return fantasy.NewTextErrorResponse("Failed to read response body: " + err.Error()), nil
 			}
 
 			var result map[string]any
 			if err = json.Unmarshal(body, &result); err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to unmarshal response: %w", err)
+				return fantasy.NewTextErrorResponse("Failed to parse Sourcegraph response: " + err.Error()), nil
 			}
 
 			formattedResults, err := formatSourcegraphResults(result, params.ContextWindow, params.Count)
@@ -272,28 +264,35 @@ func formatSourcegraphResult(buffer *strings.Builder, index int, res any, contex
 }
 
 func formatSourcegraphLineMatches(buffer *strings.Builder, lineMatches []any, fileContent string, contextWindow int) {
+	// Split the file once rather than once per line match.
+	var lines []string
+	if fileContent != "" && len(lineMatches) > 0 {
+		lines = strings.Split(fileContent, "\n")
+	}
 	for _, lm := range lineMatches {
 		lineMatch, ok := lm.(map[string]any)
 		if !ok {
 			continue
 		}
-		formatSourcegraphLineMatch(buffer, lineMatch, fileContent, contextWindow)
+		formatSourcegraphLineMatch(buffer, lineMatch, lines, contextWindow)
 	}
 }
 
-func formatSourcegraphLineMatch(buffer *strings.Builder, lineMatch map[string]any, fileContent string, contextWindow int) {
+// formatSourcegraphLineMatch writes one line match with contextWindow lines
+// of context around it. lines is the split file content, or nil when the
+// content is unavailable, in which case only the match preview is written.
+func formatSourcegraphLineMatch(buffer *strings.Builder, lineMatch map[string]any, lines []string, contextWindow int) {
 	lineNumber, _ := lineMatch["lineNumber"].(float64)
 	preview, _ := lineMatch["preview"].(string)
 	line := int(lineNumber)
 
 	buffer.WriteString("```\n")
-	if fileContent == "" {
+	if lines == nil {
 		fmt.Fprintf(buffer, "%d| %s\n", line, preview)
 		buffer.WriteString("```\n\n")
 		return
 	}
 
-	lines := strings.Split(fileContent, "\n")
 	startLine := max(1, line-contextWindow)
 	for j := startLine - 1; j < line-1 && j < len(lines); j++ {
 		if j >= 0 {

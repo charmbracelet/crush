@@ -2,14 +2,30 @@ package backend
 
 import (
 	"context"
+	"log/slog"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/lsp"
+	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/question"
 )
+
+// SubscribeClientSessions returns a per-caller channel of the session
+// changes of the clients of a workspace.
+func (b *Backend) SubscribeClientSessions(ctx context.Context, workspaceID string) (<-chan pubsub.Event[proto.ClientSession], error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return ws.clientSessionBroker().Subscribe(ctx), nil
+}
 
 // SubscribeEvents returns a per-caller event channel for a workspace.
 // Each caller receives all events; multiple callers do not compete.
@@ -20,6 +36,118 @@ func (b *Backend) SubscribeEvents(ctx context.Context, workspaceID string) (<-ch
 	}
 
 	return ws.Events(ctx), nil
+}
+
+// SubscribeEventsWithOverflow is like [Backend.SubscribeEvents], but also
+// returns a channel that is closed the first time an event is dropped for
+// this caller because it fell behind. Client event streams use it to end
+// the stream rather than leave a gap.
+func (b *Backend) SubscribeEventsWithOverflow(ctx context.Context, workspaceID string) (<-chan pubsub.Event[tea.Msg], <-chan struct{}, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	events, overflow := ws.EventsWithOverflow(ctx)
+	return events, overflow, nil
+}
+
+// RootSessionID resolves sessionID to its top-level session by walking
+// the parent chain. Subagent sessions (created by the agent tool or
+// agentic fetch) carry derived IDs; their interactive prompts are
+// scoped to the top-level session a user can actually view. A session
+// with no parent resolves to itself. The sessionID is returned
+// unchanged alongside any error, so callers can fall back to the
+// unresolved ID. Successful resolutions are memoized on the workspace:
+// parentage is fixed at creation, so cached entries never go stale.
+func (b *Backend) RootSessionID(ctx context.Context, workspaceID, sessionID string) (string, error) {
+	if sessionID == "" {
+		return sessionID, nil
+	}
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return sessionID, err
+	}
+	return rootSessionID(ctx, ws, sessionID)
+}
+
+// rootSessionID is the workspace-resolved variant of
+// [Backend.RootSessionID]. Workspaces without an app (synthetic test
+// workspaces) treat every session as top-level.
+func rootSessionID(ctx context.Context, ws *Workspace, sessionID string) (string, error) {
+	if sessionID == "" || ws.App == nil {
+		return sessionID, nil
+	}
+	return ws.roots.Resolve(ctx, ws.Sessions, sessionID)
+}
+
+// scopePermissionPrompts makes the workspace's permission requests wait
+// only for earlier requests of the same top-level session, instead of
+// every earlier request in the workspace. A prompt only reaches the
+// clients viewing its top-level session, so one that nobody answers
+// would otherwise hold back every other session's prompts, unseen by
+// the clients waiting on them. Sub-agent prompts still wait for their
+// top-level session's, since the same viewers answer them one at a
+// time.
+func scopePermissionPrompts(ws *Workspace) {
+	if ws.App == nil || ws.Permissions == nil {
+		return
+	}
+	ws.Permissions.SetSessionScope(func(ctx context.Context, sessionID string) string {
+		root, _ := rootSessionID(ctx, ws, sessionID)
+		return root
+	})
+}
+
+// republishPendingPrompts re-publishes the workspace's pending
+// permission requests and question batches when their session matches
+// the one a client just switched to. Without this, a prompt raised while
+// nobody viewed the session would remain invisible — and therefore
+// unanswerable — until the run was cancelled. Delivery is still scoped
+// by the per-client SSE filter, so only the session's viewers (re)see
+// the prompt.
+func (b *Backend) republishPendingPrompts(ctx context.Context, ws *Workspace, sessionID string) {
+	if ws.App == nil {
+		return
+	}
+	// The individual services are nil on workspaces with a stubbed app
+	// (tests); treat those as having no pending prompts.
+	if ws.Permissions != nil {
+		for _, req := range ws.Permissions.ActiveRequests() {
+			if b.sessionMatches(ctx, ws, req.SessionID, sessionID) {
+				ws.SendEvent(pubsub.Event[permission.PermissionRequest]{
+					Type:    pubsub.CreatedEvent,
+					Payload: req,
+				})
+			}
+		}
+	}
+	if ws.Questions != nil {
+		for _, req := range ws.Questions.Pending() {
+			if b.sessionMatches(ctx, ws, req.SessionID, sessionID) {
+				ws.SendEvent(pubsub.Event[question.Request]{
+					Type:    pubsub.CreatedEvent,
+					Payload: req,
+				})
+			}
+		}
+	}
+}
+
+// sessionMatches reports whether an event scoped to eventSessionID
+// belongs to the given (top-level) session, either directly or through
+// the event session's ancestry. Resolution failures fail closed here:
+// the caller simply refrains from re-publishing.
+func (b *Backend) sessionMatches(ctx context.Context, ws *Workspace, eventSessionID, sessionID string) bool {
+	if eventSessionID == sessionID {
+		return true
+	}
+	root, err := rootSessionID(ctx, ws, eventSessionID)
+	if err != nil {
+		slog.Debug("Failed to resolve root session", "session_id", eventSessionID, "error", err)
+		return false
+	}
+	return root == sessionID
 }
 
 // GetLSPStates returns the state of all LSP clients.
@@ -46,7 +174,39 @@ func (b *Backend) GetLSPDiagnostics(workspaceID, lspName string) (any, error) {
 		}
 	}
 
+	// GetLSPStates also lists servers that are no longer running (failed
+	// init, stopped, or started by another workspace), so callers iterate
+	// over names this manager does not hold. Report those as having no
+	// diagnostics, like the local workspace does, instead of a 404.
+	if _, ok := app.GetLSPState(lspName); ok {
+		return map[protocol.DocumentURI][]protocol.Diagnostic{}, nil
+	}
+
 	return nil, ErrLSPClientNotFound
+}
+
+// GetLSPDiagnosticCounts returns the number of diagnostics a specific LSP
+// client in the workspace reports, by severity. It answers from the
+// client's cached counts, so callers that only show totals need not copy
+// and transfer every diagnostic. Names are resolved like
+// GetLSPDiagnostics.
+func (b *Backend) GetLSPDiagnosticCounts(workspaceID, lspName string) (lsp.DiagnosticCounts, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return lsp.DiagnosticCounts{}, err
+	}
+
+	for name, client := range ws.LSPManager.Clients().Seq2() {
+		if name == lspName {
+			return client.GetDiagnosticCounts(), nil
+		}
+	}
+
+	if _, ok := app.GetLSPState(lspName); ok {
+		return lsp.DiagnosticCounts{}, nil
+	}
+
+	return lsp.DiagnosticCounts{}, ErrLSPClientNotFound
 }
 
 // GetWorkspaceConfig returns the workspace-level configuration.

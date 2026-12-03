@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/stretchr/testify/require"
@@ -214,19 +214,18 @@ func stubGrokModels(t *testing.T, models []catwalk.Model) *bool {
 	return &called
 }
 
-// TestLoadRefreshesGrokModelsWhenCatwalkUpdates covers the startup
-// wiring: when Catwalk delivers a fresh catalog, the Grok model catalog
-// is refreshed in the same run, and the config Load publishes afterwards
-// still carries the resolved default models (the refresh swaps the
-// config out from under Load, which must re-read it).
-func TestLoadRefreshesGrokModelsWhenCatwalkUpdates(t *testing.T) {
+// TestRefreshCatalogsRefreshesGrokModelsWhenCatwalkUpdates covers the
+// background wiring: startup does not wait on the Grok catalog, and when
+// Catwalk delivers a fresh catalog the refresh renews it and reloads,
+// keeping the resolved default models.
+func TestRefreshCatalogsRefreshesGrokModelsWhenCatwalkUpdates(t *testing.T) {
 	// Not parallel: swaps package-level provider state and the fetch
 	// stub, and sets environment variables.
 	workDir, dataDir := isolateLoadEnv(t)
 	newCatwalkStub(t, http.StatusOK, []catwalk.Provider{{
 		Name:                "xAI",
 		ID:                  catwalk.InferenceProviderXAI,
-		Type:                catwalk.TypeOpenAICompat,
+		Type:                catwalk.TypeCompletions,
 		DefaultLargeModelID: "grok-4.5",
 		DefaultSmallModelID: "grok-4.5",
 		Models: []catwalk.Model{
@@ -244,10 +243,13 @@ func TestLoadRefreshesGrokModelsWhenCatwalkUpdates(t *testing.T) {
 
 	fetched := stubGrokModels(t, []catwalk.Model{{ID: "grok-fresh", Name: "Grok Fresh"}})
 
-	store, err := Load(workDir, dataDir, false)
+	store, err := Load(t.Context(), workDir, dataDir, false)
 	require.NoError(t, err)
+	require.False(t, *fetched, "startup leaves the Grok catalog to the background refresh")
 
-	require.True(t, CatwalkUpdated(), "the stub served a fresh catalog")
+	reloaded, err := store.RefreshCatalogs(t.Context())
+	require.NoError(t, err)
+	require.True(t, reloaded)
 	require.True(t, *fetched, "the Grok catalog refresh rides the Catwalk update")
 
 	pc, ok := store.Config().Providers.Get("xai")
@@ -278,10 +280,9 @@ func TestLoadKeepsGrokModelsWhenCatwalkNotModified(t *testing.T) {
 
 	fetched := stubGrokModels(t, []catwalk.Model{{ID: "grok-fresh", Name: "Grok Fresh"}})
 
-	store, err := Load(workDir, dataDir, false)
+	store, err := Load(t.Context(), workDir, dataDir, false)
 	require.NoError(t, err)
 
-	require.False(t, CatwalkUpdated(), "the stub reported the catalog unchanged")
 	require.False(t, *fetched, "an unchanged Catwalk catalog does not trigger a refresh")
 
 	pc, ok := store.Config().Providers.Get("xai")

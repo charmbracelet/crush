@@ -34,7 +34,7 @@ func (failingSessionLookups) Get(ctx context.Context, id string) (session.Sessio
 func newCronTestCoordinator(t *testing.T, env fakeEnv) (*coordinator, config.Agent) {
 	t.Helper()
 
-	cfg, err := config.Init(env.workingDir, "", false)
+	cfg, err := config.Init(context.Background(), env.workingDir, "", false)
 	require.NoError(t, err)
 	cfg.SetupAgents()
 
@@ -126,7 +126,7 @@ func TestCronToolsEndToEnd(t *testing.T) {
 func TestFireScheduledTask(t *testing.T) {
 	env := testEnv(t)
 
-	cfg, err := config.Init(env.workingDir, "", false)
+	cfg, err := config.Init(context.Background(), env.workingDir, "", false)
 	require.NoError(t, err)
 
 	c := &coordinator{
@@ -163,7 +163,7 @@ func TestFireScheduledTask(t *testing.T) {
 func TestFireScheduledTaskDropsDurableTaskForDeletedSession(t *testing.T) {
 	env := testEnv(t)
 
-	cfg, err := config.Init(env.workingDir, "", false)
+	cfg, err := config.Init(context.Background(), env.workingDir, "", false)
 	require.NoError(t, err)
 
 	path := filepath.Join(t.TempDir(), "scheduled_tasks.json")
@@ -196,7 +196,7 @@ func TestFireScheduledTaskDropsDurableTaskForDeletedSession(t *testing.T) {
 func TestFireScheduledTaskTransientLookupErrorKeepsTasks(t *testing.T) {
 	env := testEnv(t)
 
-	cfg, err := config.Init(env.workingDir, "", false)
+	cfg, err := config.Init(context.Background(), env.workingDir, "", false)
 	require.NoError(t, err)
 
 	path := filepath.Join(t.TempDir(), "scheduled_tasks.json")
@@ -245,7 +245,7 @@ func TestScheduledTaskPrompt(t *testing.T) {
 func TestFireScheduledTaskDefersUnservedSession(t *testing.T) {
 	env := testEnv(t)
 
-	cfg, err := config.Init(env.workingDir, "", false)
+	cfg, err := config.Init(context.Background(), env.workingDir, "", false)
 	require.NoError(t, err)
 
 	c := &coordinator{
@@ -276,7 +276,7 @@ func TestFireScheduledTaskDefersUnservedSession(t *testing.T) {
 func TestFireScheduledTaskRunFailureRecorded(t *testing.T) {
 	env := testEnv(t)
 
-	cfg, err := config.Init(env.workingDir, "", false)
+	cfg, err := config.Init(context.Background(), env.workingDir, "", false)
 	require.NoError(t, err)
 
 	c := &coordinator{
@@ -312,7 +312,7 @@ func TestFireScheduledTaskRunFailureRecorded(t *testing.T) {
 func TestListCronTasksWithoutSchedulerStore(t *testing.T) {
 	env := testEnv(t)
 
-	cfg, err := config.Init(env.workingDir, "", false)
+	cfg, err := config.Init(context.Background(), env.workingDir, "", false)
 	require.NoError(t, err)
 
 	c := &coordinator{

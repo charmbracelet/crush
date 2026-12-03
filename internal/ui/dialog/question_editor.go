@@ -17,9 +17,7 @@ import (
 // only placeholder and char limit vary.
 func newQuestionTextarea(sty *styles.Styles, placeholder string, charLimit int) textarea.Model {
 	ta := textarea.New()
-	taStyles := sty.Editor.Textarea
-	taStyles.Cursor.Color = sty.Editor.QuestionCursorBar.GetForeground()
-	ta.SetStyles(taStyles)
+	ta.SetStyles(questionTextareaStyles(sty))
 	ta.Placeholder = placeholder
 	ta.ShowLineNumbers = false
 	ta.CharLimit = charLimit
@@ -33,6 +31,13 @@ func newQuestionTextarea(sty *styles.Styles, placeholder string, charLimit int) 
 	ta.KeyMap.InsertNewline = key.NewBinding(key.WithDisabled())
 	ta.Blur()
 	return ta
+}
+
+// questionTextareaStyles returns the styles of a question textarea.
+func questionTextareaStyles(sty *styles.Styles) textarea.Styles {
+	taStyles := sty.Editor.Textarea
+	taStyles.Cursor.Color = sty.Editor.QuestionCursorBar.GetForeground()
+	return taStyles
 }
 
 // questionEditor owns the fill-in textarea, note editor, and notes
@@ -135,30 +140,32 @@ func (e *questionEditor) handlePaste(msg tea.PasteMsg) tea.Cmd {
 // styleFilled controls whether non-empty fill-in text gets the
 // selected (pink) style. Pass true for single-choice where the
 // fill-in IS the answer; false for multi-choice where it's supplementary.
-func (e *questionEditor) drawFillIn(lines *[]contentLine, innerWidth int, bar, barInactive, fillPrefix string, isActive bool, styleFilled bool) {
+func (e *questionEditor) drawFillIn(lines *[]contentLine, innerWidth int, bar, fillPrefix string, isActive bool, styleFilled bool) {
 	bodyStyle := e.Styles.Editor.QuestionBody
 	prefixWidth := lipgloss.Width(fillPrefix)
 
 	if isActive && e.fillIn.Focused() {
 		e.fillIn.SetWidth(innerWidth - 2 - prefixWidth)
-		indent := strings.Repeat(" ", prefixWidth)
-		for j, tl := range strings.Split(e.fillIn.View(), "\n") {
-			text := bar + fillPrefix + tl
-			if j > 0 {
-				text = barInactive + indent + tl
-			}
-			*lines = append(*lines, contentLine{text: text, fillInRow: j == 0, cursorItem: true, choiceIdx: -1})
+		for j, tl := range hangIndent(fillPrefix, strings.Split(e.fillIn.View(), "\n")) {
+			// The prompt leads only the first row, but the bar runs the
+			// whole height: a typed answer that spans lines is one item,
+			// and a gutter that stops partway reads as several.
+			*lines = append(*lines, contentLine{text: bar + tl, fillInRow: j == 0, cursorItem: true, choiceIdx: -1})
 		}
 		return
 	}
 
 	val := strings.TrimSpace(e.fillIn.Value())
 	if val != "" {
-		rendered := e.Styles.Editor.QuestionUnselected.Render(val)
+		style := e.Styles.Editor.QuestionUnselected
 		if styleFilled {
-			rendered = e.Styles.Editor.QuestionSelected.Render(val)
+			style = e.Styles.Editor.QuestionSelected
 		}
-		*lines = append(*lines, contentLine{text: bar + fillPrefix + rendered, cursorItem: isActive, choiceIdx: -1})
+		// Wrap the saved answer under its prompt so a long one stays
+		// readable instead of being clipped at the edge.
+		for _, ln := range wrapHanging(val, innerWidth-lipgloss.Width(bar), fillPrefix, style) {
+			*lines = append(*lines, contentLine{text: bar + ln, cursorItem: isActive, choiceIdx: -1})
+		}
 		return
 	}
 	*lines = append(*lines, contentLine{text: bar + fillPrefix + bodyStyle.Render("Something else?"), cursorItem: isActive, choiceIdx: -1})
@@ -167,7 +174,7 @@ func (e *questionEditor) drawFillIn(lines *[]contentLine, innerWidth int, bar, b
 // drawNote appends note rows to lines for the given key. When the
 // note editor is active, renders the live textarea; otherwise shows
 // saved note text or nothing.
-func (e *questionEditor) drawNote(lines *[]contentLine, innerWidth int, bar, barInactive, noteKey string, isActive bool) {
+func (e *questionEditor) drawNote(lines *[]contentLine, innerWidth int, bar, noteKey string, isActive bool) {
 	noteStyle := e.Styles.Editor.QuestionNote
 	isEditing := e.activeNoteKey == noteKey && e.noteEditor.Focused()
 	const notePrefix = "> "
@@ -175,23 +182,30 @@ func (e *questionEditor) drawNote(lines *[]contentLine, innerWidth int, bar, bar
 	if isEditing && e.noteEditor.Focused() {
 		prefixWidth := lipgloss.Width(notePrefix)
 		e.noteEditor.SetWidth(innerWidth - 2 - prefixWidth)
-		indent := strings.Repeat(" ", prefixWidth)
-		for j, tl := range strings.Split(e.noteEditor.View(), "\n") {
-			text := bar + notePrefix + tl
-			if j > 0 {
-				text = barInactive + indent + tl
-			}
-			*lines = append(*lines, contentLine{text: text, noteRow: j == 0, cursorItem: true, choiceIdx: -1})
+		for j, tl := range hangIndent(notePrefix, strings.Split(e.noteEditor.View(), "\n")) {
+			// As with the fill-in: prompt on the first row, bar on all
+			// of them.
+			*lines = append(*lines, contentLine{text: bar + tl, noteRow: j == 0, cursorItem: true, choiceIdx: -1})
 		}
 		return
 	}
 
 	if saved, ok := e.notes[noteKey]; ok && saved != "" {
-		dimmed := noteStyle.Render(saved)
-		for _, ln := range strings.Split(dimmed, "\n") {
-			*lines = append(*lines, contentLine{text: bar + notePrefix + ln, cursorItem: isActive, choiceIdx: -1})
+		for _, ln := range wrapHanging(saved, innerWidth-lipgloss.Width(bar), notePrefix, noteStyle) {
+			*lines = append(*lines, contentLine{text: bar + ln, cursorItem: isActive, choiceIdx: -1})
 		}
 	}
+}
+
+// savedNoteHeight returns the rows a saved note occupies when drawn
+// as a standalone note at width.
+func (e *questionEditor) savedNoteHeight(noteKey string, width int) int {
+	saved, ok := e.notes[noteKey]
+	if !ok || saved == "" {
+		return 0
+	}
+	const notePrefix = "> "
+	return len(wrapLines(saved, width-lipgloss.Width(notePrefix)))
 }
 
 // fillInCursor returns the hardware cursor position for the fill-in
@@ -225,6 +239,27 @@ func (e *questionEditor) noteCursor(screenRow, areaMinX, prefixWidth int) *tea.C
 	return tc
 }
 
+// standaloneNoteLines renders the note editor or saved note for
+// noteKey as rows at width, without the blank row that separates it
+// from the content above. cur is the editor cursor relative to the
+// first row, or nil when no editor is focused.
+func (e *questionEditor) standaloneNoteLines(width int, noteKey string) (lines []string, cur *tea.Cursor) {
+	const notePrefix = "> "
+	if e.activeNoteKey != "" && e.noteEditor.Focused() {
+		prefixWidth := lipgloss.Width(notePrefix)
+		e.noteEditor.SetWidth(width - 2 - prefixWidth)
+		if tc := e.noteEditor.Cursor(); tc != nil {
+			tc.X += prefixWidth
+			cur = tc
+		}
+		return hangIndent(notePrefix, strings.Split(e.noteEditor.View(), "\n")), cur
+	}
+	if saved, ok := e.notes[noteKey]; ok && saved != "" {
+		return wrapHanging(saved, width, notePrefix, e.Styles.Editor.QuestionNote), nil
+	}
+	return nil, nil
+}
+
 // drawStandaloneNote draws a note editor or saved note directly
 // onto the screen (not via line list). Used by YesNo which doesn't
 // use the line-list model. Returns the cursor or nil.
@@ -237,11 +272,7 @@ func (e *questionEditor) drawStandaloneNote(scr uv.Screen, area uv.Rectangle, y 
 		e.noteEditor.SetWidth(area.Dx() - 2 - prefixWidth)
 		noteView := e.noteEditor.View()
 		var cur *tea.Cursor
-		for j, ln := range strings.Split(noteView, "\n") {
-			text := notePrefix + ln
-			if j > 0 {
-				text = strings.Repeat(" ", prefixWidth) + ln
-			}
+		for j, text := range hangIndent(notePrefix, strings.Split(noteView, "\n")) {
 			lines := drawStyledText(scr, image.Rect(area.Min.X, y, area.Max.X, y+1), text)
 			if j == 0 {
 				if tc := e.noteEditor.Cursor(); tc != nil {
@@ -258,8 +289,10 @@ func (e *questionEditor) drawStandaloneNote(scr uv.Screen, area uv.Rectangle, y 
 	if saved, ok := e.notes[noteKey]; ok && saved != "" {
 		y++
 		noteStyle := e.Styles.Editor.QuestionNote
-		drawStyledText(scr, image.Rect(area.Min.X, y, area.Max.X, y+1), notePrefix+noteStyle.Render(saved))
-		y++
+		for _, ln := range wrapHanging(saved, area.Dx(), notePrefix, noteStyle) {
+			drawStyledText(scr, image.Rect(area.Min.X, y, area.Max.X, y+1), ln)
+			y++
+		}
 	}
 
 	return nil, y

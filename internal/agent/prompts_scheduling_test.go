@@ -14,7 +14,7 @@ import (
 // hermetic and fast.
 func renderCoderTemplate(t *testing.T, dat prompt.PromptDat) string {
 	t.Helper()
-	tpl, err := template.New("coder").Parse(string(coderPromptTmpl))
+	tpl, err := template.New("coder").Funcs(template.FuncMap{"join": strings.Join}).Parse(string(coderPromptTmpl))
 	require.NoError(t, err)
 	var b strings.Builder
 	require.NoError(t, tpl.Execute(&b, dat))

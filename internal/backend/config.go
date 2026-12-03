@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
 
 	"github.com/charmbracelet/crush/internal/agent"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
@@ -32,10 +34,54 @@ func publishConfigChanged(ws *Workspace) {
 	// workspace ctx so teardown cancels any in-flight init.
 	go mcptools.Reinitialize(ws.ctx, ws.Cfg)
 
+	announceConfigChanged(ws)
+}
+
+// announceConfigChanged publishes only the ConfigChanged event, for
+// writes that must leave MCP servers alone. A reconcile ignores the
+// repository-scoped toggles, so it would stop a config-disabled server
+// enabled for this repository and start one disabled here.
+func announceConfigChanged(ws *Workspace) {
 	ws.SendEvent(pubsub.Event[proto.ConfigChanged]{
 		Type:    pubsub.UpdatedEvent,
 		Payload: proto.ConfigChanged{WorkspaceID: ws.ID},
 	})
+}
+
+// ReloadConfig re-reads the server's and every hosted workspace's config
+// from disk, so edits take effect without a restart. A config that fails
+// to load keeps its previous state and does not hold back the others.
+func (b *Backend) ReloadConfig(ctx context.Context) error {
+	workspaces := slices.Collect(b.workspaces.Seq())
+
+	errs := make([]error, len(workspaces)+1)
+	if b.cfg != nil {
+		errs[0] = b.cfg.ReloadFromDisk(ctx)
+	}
+	var wg sync.WaitGroup
+	for i, ws := range workspaces {
+		wg.Go(func() {
+			if err := ws.reloadConfig(ctx); err != nil {
+				errs[i+1] = fmt.Errorf("workspace %s: %w", ws.ID, err)
+			}
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// reloadConfig re-reads the workspace config and rebuilds the agent from it.
+func (w *Workspace) reloadConfig(ctx context.Context) error {
+	if err := w.Cfg.ReloadFromDisk(ctx); err != nil {
+		return err
+	}
+	if coord := w.Coordinator(); coord != nil {
+		if err := coord.UpdateModels(ctx); err != nil {
+			return err
+		}
+	}
+	publishConfigChanged(w)
+	return nil
 }
 
 // MCPResourceContents holds the contents of an MCP resource returned
@@ -111,6 +157,7 @@ func (b *Backend) SetProviderAPIKey(workspaceID string, scope config.Scope, prov
 	if err := ws.Cfg.SetProviderAPIKey(scope, providerID, apiKey); err != nil {
 		return err
 	}
+	ws.Cfg.SignalAuthComplete(providerID)
 	publishConfigChanged(ws)
 	return nil
 }

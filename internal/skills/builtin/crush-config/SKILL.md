@@ -72,18 +72,76 @@ provider add <id> [flags]    # define/update; repeated calls merge
 provider remove <id>         # alias: rm — removes the provider and its models
 ```
 
-Flags: `--name`, `--type` (`openai`, `openai-compat`, `anthropic`, or a local
-type like `ollama`, `lmstudio`, `llamacpp`), `--api-key`, `--base-url`,
+Flags: `--name`, `--type` (`completions`, `responses`, `messages`, or a local
+type like `ollama`, `lmstudio`, `llamacpp`; legacy values `openai`, `openai-compat`,
+`anthropic` are migrated automatically), `--api-key`, `--base-url`,
 `--disable BOOL`, `--flat-rate BOOL`, `--discover-models BOOL`,
 `--system-prompt-prefix TEXT`, `--extra-header KEY VALUE` (repeatable),
-`--extra-body JSON`, `--provider-options JSON`.
+`--extra-body JSON`, `--provider-options JSON`, `--aws-auth-refresh CMD`
+(Bedrock only: command run when AWS credentials expire).
+
+OAuth sign-in flags — any of them marks the provider as one `crush login
+<id>` can authenticate. `--oauth-issuer` plus `--oauth-client-id` are enough
+for a server that publishes RFC 8414 metadata; the rest tune the flow:
+`--oauth-flow auto|browser|device`, `--oauth-scope S` (repeatable),
+`--oauth-refresh-scope S` (repeatable; the scopes a refresh names when
+they differ from what sign-in requests),
+`--oauth-client-secret`, `--oauth-auth-url`, `--oauth-token-url`,
+`--oauth-device-url`, `--oauth-redirect-uri`, `--oauth-callback-port N`,
+`--oauth-param KEY VALUE` (repeatable), `--oauth-secret-basic BOOL`,
+`--oauth-kind oauth|api_key`, `--oauth-token-header KEY VALUE` (repeatable,
+headers the token endpoint needs), `--oauth-token-encoding
+form|json` (json also sends the flow's state in the code exchange).
+
+Gateway flags — `--gateway-request JQ` and `--gateway-response JQ` rewrite a
+provider's traffic in process, for a plan served by a gateway whose envelope,
+model naming, or stream framing differs from its SDK's. The request program
+gets `{method, url, headers, body, request_id, token}` and returns any of
+`{url, headers, drop_headers, body}`; the response program gets the reply (or
+`{event: true, data, final, …}` per stream event) and returns the replacement
+body, or an array of events for a stream. Both compile at load time.
+
+Quota flags — `--usage-url URL` declares the endpoint reporting the
+allowance left, which `crush usage` reads. Optional: `--usage-method`,
+`--usage-body`, `--usage-groups PATH`, `--usage-group-label`, `--usage-meters
+PATH` (default `buckets`; use `.` for one flat value), `--usage-label`,
+`--usage-remaining` (default `remainingFraction`), `--usage-reset`,
+`--usage-title`, `--usage-window`, and `--usage-model-group PREFIX GROUP`
+(repeatable, so a display shows the limits the current model draws from).
+Values up to 1 read as a share of the limit, larger as an amount. The header
+and sidebar show the current model's meters; `crush usage` lists them all.
+`--flat-rate true` stops per-token cost accumulation, which is the honest
+setting for a subscription.
 
 ```bash
 provider add deepseek \
-  --type openai-compat \
+  --type completions \
   --base-url "https://api.deepseek.com/v1" \
   --api-key "${DEEPSEEK_API_KEY:?set DEEPSEEK_API_KEY}"
 ```
+
+```bash
+provider add example \
+  --type openai-compat \
+  --base-url "https://api.example.com/v1" \
+  --oauth-issuer "https://auth.example.com" \
+  --oauth-client-id crush \
+  --oauth-scope openid
+```
+
+### plugins
+
+A plugin is a Bash script in `$XDG_CONFIG_HOME/crush/plugins/` or
+`.crush/plugins/` that uses the same builtins and runs at config load; it is
+how a provider is added without a Crush release. Non-hidden `*.sh` files run
+in name order, along with those one directory down, and project plugins
+override global ones, with the crushrc overriding both.
+
+`crush plugin install <author>/<repo>[@ref]` fetches the `*.sh` files at a
+GitHub repository's root and records the commit they came from, so
+`crush plugin update` can report the commit it moved to; `crush plugin list`
+shows what is installed and which files no longer match. Read a plugin before
+treating it as configured: it is Bash with the user's shell privileges.
 
 ### models
 
@@ -97,9 +155,11 @@ model small [<provider>/<id>] [flags]  # set the small slot; no arg prints it
 - `<provider>/<id>` is the same form `crush models` prints. A missing slash is
   an error. `model add` requires the provider to already exist.
 - `model add` flags: `--name`, `--context-window N`, `--default-max-tokens N`,
-  `--can-reason BOOL`, `--supports-images BOOL`, `--price-input F`,
-  `--price-output F`, `--price-cache-create F`, `--price-cache-hit F`,
-  `--reasoning-effort low|medium|high`.
+  `--thinking always|never|toggleable`, `--supports-images BOOL`,
+  `--price-input F`, `--price-output F`, `--price-cache-create F`,
+  `--price-cache-hit F`, `--reasoning-effort low|medium|high`,
+  `--reasoning-level L` (repeatable, the tiers a family sells behind one
+  entry), `--max-attachments N`.
 - `model large`/`model small` flags: `--think`, `--reasoning-effort`,
   `--max-tokens N`, `--temperature F`, `--top-p F`, `--top-k N`,
   `--frequency-penalty F`, `--presence-penalty F`, `--provider-options JSON`.
@@ -119,7 +179,9 @@ Flags: `--command CMD`, `--args ARG` (repeatable), `--env KEY VALUE`
 (repeatable), `--url URL`, `--header KEY VALUE` (repeatable), `--timeout N`,
 `--disabled BOOL`, `--disabled-tools TOOL` (repeatable), `--enabled-tools TOOL`
 (repeatable), `--oauth BOOL`, `--oauth-client-id ID`, `--oauth-client-secret SECRET`,
-`--oauth-callback-port PORT`.
+`--oauth-callback-port PORT`, `--channel BOOL` (opt the server in as a
+channel, like `--channels` on the CLI), `--channel-reply JSON` (the
+`channel_reply` routing object).
 
 ```bash
 mcp add github --type http \
@@ -181,8 +243,9 @@ option reset <list-key>    # clear a list option back to empty
   `auto-lsp`, `progress`.
 - **Boolean keys phrased positively** (stored as the negated field): `metrics`,
   `auto-summarize`, `provider-auto-update`,
-  `default-providers`. Example: `option metrics false` disables metrics.
-- **String keys**: `data-directory`, `initialize-as`, `notifications`.
+  `default-providers`, `subagents`. Example: `option metrics false` disables
+  metrics; `option subagents false` stops agents from starting subagents.
+- **String keys**: `data-directory`, `initialize-as`, `notifications`, `default-mode` (`normal`, `yolo`, `sysadmin`, or `plan`: the mode Crush starts in).
 - **Attribution keys**: `attribution-trailer-style` (`none`, `co-authored-by`,
   `assisted-by`) and `attribution-generated-with` (boolean).
 - **UI settings**: `option ui compact BOOL`, `option ui diff unified|split`,
@@ -191,8 +254,28 @@ option reset <list-key>    # clear a list option back to empty
   scrolling), `option ui scrollbar default|always|never`,
   `option ui exit-banner default|compact|none`,
   `option ui completions-max-depth N`, `option ui completions-max-items N`.
+- **Environment**: `export FOO=bar` in a `crushrc` sets `FOO` in Crush's
+  environment on startup (the top-level `env` object in JSON). Only vars
+  the script exports or changes count.
+- **Prompt overrides**: `option prompt <name> <path>` replaces a built-in
+  prompt (`coder`, `task`, `plan`, `summary`, `title`, `initialize`) with a
+  file. Relative paths resolve against the directory of the config file
+  that sets them. The file replaces the built-in whole, so a `coder`
+  replacement must include `{{.AvailSkillXML}}` and a
+  `{{range .ContextFiles}}<file path="{{.Path}}">{{.Content}}</file>{{end}}`
+  loop (copy the blocks from the built-in `coder.md.tpl`) to keep them. For
+  one run, use `crush --prompt coder=./file.md.tpl` instead.
+- **Experimental** (unfinished, may change or disappear in any release):
+  `option experimental client-server BOOL` runs the agent in a background
+  server the TUI attaches to; `option experimental server-ready-timeout N`,
+  `server-idle-timeout N` (default 60), and `server-detach-grace N` (default
+  10) are in seconds. The env vars `CRUSH_CLIENT_SERVER`,
+  `CRUSH_SERVER_READY_TIMEOUT`, `CRUSH_SERVER_IDLE_TIMEOUT`, and
+  `CRUSH_SERVER_DETACH_GRACE` take priority when set.
 - **List keys** (singular, one value per call, repeatable): `context-path`,
-  `global-context-path`, `skill-path`, `disable-skill`. Use `option reset <key>`
+  `global-context-path`, `skill-path`, `global-skill-path`, `disable-skill`.
+  `global-skill-path` replaces the default global skill dirs (e.g. to skip
+  `~/.claude/skills`). Use `option reset <key>`
   to wipe inherited values (e.g. after `source`).
 
 ```bash
@@ -212,9 +295,12 @@ option ui exit-banner compact
 
 ## Hooks runtime
 
-Hooks are user-defined shell commands that fire on agent events. Currently only
-`PreToolUse` is supported, which runs before a tool executes. This behavior is
-the same however the hook is defined (`hook add` or JSON).
+Hooks are user-defined shell commands that fire on agent events. Crush supports
+13 events: `PreToolUse`, `PostToolUse`, `PostToolUseFailure`,
+`PermissionRequest`, `PermissionResult`, `SessionStart`, `SessionEnd`,
+`TurnStart`, `TurnEnd`, `StopFailure`, `Interrupt`, `PreCompact`, and
+`PostCompact`. `--matcher` is only accepted on the first five. This behavior
+is the same however the hook is defined (`hook add` or JSON).
 
 ### How hooks work
 
@@ -232,12 +318,20 @@ Event names are case-insensitive and accept snake_case: `PreToolUse`,
 ```json
 {
   "event": "PreToolUse",
+  "hook_event_name": "PreToolUse",
   "session_id": "abc-123",
   "cwd": "/path/to/project",
   "tool_name": "bash",
-  "tool_input": { "command": "ls -la" }
+  "tool_input": { "command": "ls -la" },
+  "tool_use_id": "call_01"
 }
 ```
+
+Events without a tool call omit the `tool_*` fields. Some add one of their
+own: `tool_response` (PostToolUse), `error` (PostToolUseFailure,
+StopFailure), `last_assistant_message` (TurnEnd), `decision`
+(PermissionResult), `source` (SessionStart), `reason` (SessionEnd), and
+`trigger` (PreCompact, PostCompact).
 
 ### Hook environment variables
 
@@ -248,6 +342,7 @@ Event names are case-insensitive and accept snake_case: `PreToolUse`,
 | `CRUSH_SESSION_ID`           | Current session ID                                |
 | `CRUSH_CWD`                  | Current working directory                         |
 | `CRUSH_PROJECT_DIR`          | Project root directory                            |
+| `CLAUDE_PROJECT_DIR`         | Same value, for scripts written for Claude Code   |
 | `CRUSH_TOOL_INPUT_COMMAND`   | Value of `command` from tool input (if present)   |
 | `CRUSH_TOOL_INPUT_FILE_PATH` | Value of `file_path` from tool input (if present) |
 
@@ -262,23 +357,31 @@ Event names are case-insensitive and accept snake_case: `PreToolUse`,
 - `decision`: `allow` to explicitly allow, `deny` to block, `none` (or omit).
 - `reason`: explanation (used when denying).
 - `context`: extra context appended to the tool result.
-- `updated_input`: replacement JSON for the tool input; last non-empty wins.
+- `updated_input`: on PreToolUse, a shallow-merge patch against the tool
+  input.
+- `updated_output`: on PostToolUse, a string that replaces the tool output.
+- `halt`: `true` ends the turn (blocks compaction on PreCompact).
 
 **Exit code 2** — the tool call is blocked; stderr is the deny reason.
 
-**Any other exit code** — non-blocking error; the tool call proceeds.
+**Exit code 49** — the whole turn is halted; stderr is the reason.
+
+**Any other exit code** — non-blocking error; the tool call proceeds, unless
+stdout holds a JSON object, which is applied anyway.
 
 ### Decision aggregation
 
 - **Deny wins over allow** — any deny blocks the call.
 - **Allow wins over none** — a lone allow lets it proceed.
 - Deny reasons and context strings are concatenated (newline-separated).
-- For `updated_input`, the last non-empty value wins.
+- `updated_input` patches shallow-merge in config order on PreToolUse;
+  `updated_output` on PostToolUse is last-one-wins.
 
 ### Claude Code compatibility
 
-Crush also accepts the Claude Code hook output format, so existing hooks work
-unchanged:
+Crush also accepts the Claude Code hook output formats (`hookSpecificOutput`,
+top-level `decision: "block"` with `reason`, `continue: false`), so existing
+hooks work unchanged:
 
 ```json
 {
@@ -351,6 +454,11 @@ The `$schema` property enables IDE autocomplete but is optional.
 | `option skill-path ./skills`         | `options.skills_paths = ["./skills"]`                  |
 | `option metrics false`               | `options.disable_metrics = true`                       |
 | `option request-timeout 300`          | `options.request_timeout = 300`                        |
+| `option max-background-jobs 200`     | `options.max_background_jobs = 200`                    |
+| `export AWS_PROFILE=work`            | `env.AWS_PROFILE = "work"`                             |
+| `option prompt coder ./coder.md.tpl` | `options.prompts.coder = "./coder.md.tpl"`             |
+| `option cache-warming`                | `options.cache_warming = true`                         |
+| `option cache-warming-interval 240`   | `options.cache_warming_interval = 240`                 |
 | `option attribution-trailer-style none` | `options.attribution.trailer_style = "none"`        |
 | `option attribution-generated-with false` | `options.attribution.generated_with = false`       |
 

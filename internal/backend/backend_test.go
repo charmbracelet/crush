@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -27,11 +29,13 @@ func newTestBackend(t *testing.T) (*Backend, *atomic.Int32) {
 	t.Helper()
 	var shutdownCount atomic.Int32
 	b := &Backend{
-		workspaces:  csync.NewMap[string, *Workspace](),
-		pathIndex:   make(map[string]string),
-		ctx:         context.Background(),
-		createGrace: 50 * time.Millisecond,
-		shutdownFn:  func() { shutdownCount.Add(1) },
+		workspaces:   csync.NewMap[string, *Workspace](),
+		pathIndex:    make(map[string]string),
+		ctx:          context.Background(),
+		createGrace:  50 * time.Millisecond,
+		idleShutdown: true,
+		autoClose:    true,
+		shutdownFn:   func() { shutdownCount.Add(1) },
 	}
 	return b, &shutdownCount
 }
@@ -446,7 +450,7 @@ func TestPathDedupe_DifferentPaths_DifferentWorkspaces(t *testing.T) {
 
 // TestPathDedupe_FirstWinsKeepsOriginalEnv verifies that the second
 // create at the same path returns the *originating* client's Env in
-// its proto and does not mutate the existing workspace's YOLO/Debug
+// its proto and does not mutate the existing workspace's PermissionMode/Debug
 // flags.
 func TestPathDedupe_FirstWinsKeepsOriginalEnv(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
@@ -463,23 +467,62 @@ func TestPathDedupe_FirstWinsKeepsOriginalEnv(t *testing.T) {
 
 	originalEnv := []string{"FOO=bar"}
 	argsA := protoWS(cwd, dataDir, uuid.New().String())
-	argsA.YOLO = true
+	argsA.PermissionMode = proto.WorkspacePermissionModeYolo
 	argsA.Env = originalEnv
 	wsA, protoA, err := b.CreateWorkspace(argsA)
 	require.NoError(t, err)
-	require.True(t, protoA.YOLO)
-	require.Equal(t, originalEnv, protoA.Env)
+	require.Equal(t, proto.WorkspacePermissionModeYolo, protoA.PermissionMode)
+	require.Equal(t, originalEnv, wsA.Env)
+	require.Empty(t, protoA.Env, "proto responses must not leak workspace Env")
 
 	argsB := protoWS(cwd, dataDir, uuid.New().String())
-	argsB.YOLO = false
+	argsB.PermissionMode = proto.WorkspacePermissionModeNormal
 	argsB.Debug = true
 	argsB.Env = []string{"BAZ=qux"}
-	_, protoB, err := b.CreateWorkspace(argsB)
+	wsB, protoB, err := b.CreateWorkspace(argsB)
 	require.NoError(t, err)
 	require.Equal(t, protoA.ID, protoB.ID)
-	require.True(t, protoB.YOLO, "first wins: YOLO must remain true")
-	require.Equal(t, originalEnv, protoB.Env, "proto must carry the originating client's Env")
-	require.Equal(t, wsA.Cfg.Overrides().SkipPermissionRequests, true)
+	require.Equal(t, proto.WorkspacePermissionModeYolo, protoB.PermissionMode, "first wins: PermissionMode must remain yolo")
+	require.Equal(t, originalEnv, wsB.Env, "workspace must keep the originating client's Env")
+	require.Empty(t, protoB.Env, "proto responses must not leak workspace Env")
+	require.Equal(t, permission.PermissionModeYolo, wsA.Cfg.Overrides().PermissionMode)
+
+	for _, listed := range b.ListWorkspaces() {
+		require.Empty(t, listed.Env, "ListWorkspaces must not leak workspace Env")
+	}
+	got, err := b.GetWorkspaceProto(wsA.ID)
+	require.NoError(t, err)
+	require.Empty(t, got.Env, "GetWorkspaceProto must not leak workspace Env")
+}
+
+// TestCreateWorkspace_DefaultMode verifies a client that asks for no
+// permission mode gets the one options.default_mode names, while an explicit
+// request still wins over it.
+func TestCreateWorkspace_DefaultMode(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+
+	b := New(context.Background(), nil, func() {})
+	b.SetCreateGrace(2 * time.Second)
+	t.Cleanup(func() { drainBackend(t, b) })
+
+	for _, tt := range []struct {
+		requested, want proto.WorkspacePermissionMode
+	}{
+		{"", proto.WorkspacePermissionModeSysadmin},
+		{proto.WorkspacePermissionModeNormal, proto.WorkspacePermissionModeNormal},
+		{proto.WorkspacePermissionModeYolo, proto.WorkspacePermissionModeYolo},
+	} {
+		cwd := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(cwd, "crush.json"), []byte(`{"options":{"default_mode":"sysadmin"}}`), 0o644))
+		args := protoWS(cwd, t.TempDir(), uuid.New().String())
+		args.PermissionMode = tt.requested
+		_, got, err := b.CreateWorkspace(args)
+		require.NoError(t, err)
+		require.Equal(t, tt.want, got.PermissionMode, "requested %q", tt.requested)
+	}
 }
 
 // TestPathDedupe_Symlink confirms two paths that resolve to the same
@@ -607,6 +650,28 @@ func TestPathDedupe_ParallelCreates(t *testing.T) {
 	require.Contains(t, ws.clients, cidB)
 }
 
+// TestPathDedupe_CaseVariant guards against one directory opened under
+// two spellings that differ only in case becoming two workspaces, the
+// second failing on the data-directory lock the first holds.
+func TestPathDedupe_CaseVariant(t *testing.T) {
+	xdgIsolated(t)
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	root := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(root, "Proj"), 0o755))
+	if _, err := os.Stat(filepath.Join(root, "proj")); err != nil {
+		t.Skip("case-sensitive filesystem")
+	}
+	b := New(context.Background(), nil, func() {})
+	b.SetCreateGrace(2 * time.Second)
+	t.Cleanup(func() { drainBackend(t, b) })
+
+	wsA, _, err := b.CreateWorkspace(protoWS(filepath.Join(root, "Proj"), "", uuid.NewString()))
+	require.NoError(t, err)
+	wsB, _, err := b.CreateWorkspace(protoWS(filepath.Join(root, "proj"), "", uuid.NewString()))
+	require.NoError(t, err)
+	require.Equal(t, wsA.ID, wsB.ID)
+}
+
 // TestCreateWorkspace_RejectsBadClientID covers the 400 path from the
 // backend side.
 func TestCreateWorkspace_RejectsBadClientID(t *testing.T) {
@@ -686,7 +751,7 @@ func xdgIsolated(t *testing.T) {
 }
 
 // TestFirstWinsMismatch_LogsOnFlagDifferences verifies that the
-// debug mismatch line is emitted when any of YOLO, Debug, DataDir,
+// debug mismatch line is emitted when any of PermissionMode, Debug, DataDir,
 // or Env differs between the first and second CreateWorkspace at
 // the same path, and that the existing workspace's Debug flag is
 // not overwritten.
@@ -697,7 +762,7 @@ func TestFirstWinsMismatch_LogsOnFlagDifferences(t *testing.T) {
 	}{
 		{
 			name:   "yolo",
-			mutate: func(p *proto.Workspace) { p.YOLO = true },
+			mutate: func(p *proto.Workspace) { p.PermissionMode = proto.WorkspacePermissionModeYolo },
 		},
 		{
 			name:   "debug",
@@ -725,14 +790,14 @@ func TestFirstWinsMismatch_LogsOnFlagDifferences(t *testing.T) {
 			t.Cleanup(func() { drainBackend(t, b) })
 
 			argsA := protoWS(cwd, dataDir, uuid.New().String())
-			argsA.Env = []string{"FOO=bar"}
+			argsA.Env = []string{"FOO=bar", "SECRET_A=hunter2"}
 			wsA, _, err := b.CreateWorkspace(argsA)
 			require.NoError(t, err)
 			originalDebug := wsA.Cfg.Config().Options.Debug
-			originalYOLO := wsA.Cfg.Overrides().SkipPermissionRequests
+			originalMode := wsA.Cfg.Overrides().PermissionMode
 
 			argsB := protoWS(cwd, dataDir, uuid.New().String())
-			argsB.Env = []string{"FOO=bar"} // identical by default
+			argsB.Env = []string{"FOO=bar", "SECRET_A=hunter2"} // identical by default
 			tc.mutate(&argsB)
 			_, _, err = b.CreateWorkspace(argsB)
 			require.NoError(t, err)
@@ -742,8 +807,10 @@ func TestFirstWinsMismatch_LogsOnFlagDifferences(t *testing.T) {
 				"Workspace flag mismatch on duplicate create",
 				"expected debug log for mismatching %s", tc.name,
 			)
-			// Existing workspace's YOLO and Debug must not change.
-			require.Equal(t, originalYOLO, wsA.Cfg.Overrides().SkipPermissionRequests, "YOLO must be immutable on first-wins")
+			require.NotContains(t, buf.String(), "hunter2", "env values must not be logged")
+			require.NotContains(t, buf.String(), "NEW=val", "env values must not be logged")
+			// Existing workspace's PermissionMode and Debug must not change.
+			require.Equal(t, originalMode, wsA.Cfg.Overrides().PermissionMode, "PermissionMode must be immutable on first-wins")
 			require.Equal(t, originalDebug, wsA.Cfg.Config().Options.Debug, "Debug must be immutable on first-wins")
 		})
 	}
@@ -1064,26 +1131,26 @@ func TestSetCurrentSession_BasicAttachAndSwitch(t *testing.T) {
 	require.NoError(t, b.AttachClient(ws.ID, cidA))
 	require.NoError(t, b.AttachClient(ws.ID, cidB))
 
-	require.NoError(t, b.SetCurrentSession(ws.ID, cidA, "S1"))
+	require.NoError(t, b.SetCurrentSession(context.Background(), ws.ID, cidA, "S1"))
 	ws.clientsMu.Lock()
 	require.Equal(t, "S1", ws.clients[cidA].currentSessionID)
 	ws.clientsMu.Unlock()
 
-	require.NoError(t, b.SetCurrentSession(ws.ID, cidB, "S1"))
+	require.NoError(t, b.SetCurrentSession(context.Background(), ws.ID, cidB, "S1"))
 	ws.clientsMu.Lock()
 	require.Equal(t, "S1", ws.clients[cidA].currentSessionID)
 	require.Equal(t, "S1", ws.clients[cidB].currentSessionID)
 	ws.clientsMu.Unlock()
 
 	// B switches to S2; counts redistribute.
-	require.NoError(t, b.SetCurrentSession(ws.ID, cidB, "S2"))
+	require.NoError(t, b.SetCurrentSession(context.Background(), ws.ID, cidB, "S2"))
 	ws.clientsMu.Lock()
 	require.Equal(t, "S1", ws.clients[cidA].currentSessionID)
 	require.Equal(t, "S2", ws.clients[cidB].currentSessionID)
 	ws.clientsMu.Unlock()
 
 	// A clears its selection.
-	require.NoError(t, b.SetCurrentSession(ws.ID, cidA, ""))
+	require.NoError(t, b.SetCurrentSession(context.Background(), ws.ID, cidA, ""))
 	ws.clientsMu.Lock()
 	require.Empty(t, ws.clients[cidA].currentSessionID)
 	require.Equal(t, "S2", ws.clients[cidB].currentSessionID)
@@ -1110,7 +1177,7 @@ func TestSetCurrentSession_DetachClearsEntry(t *testing.T) {
 
 	cid := newClientID(t)
 	require.NoError(t, b.AttachClient(ws.ID, cid))
-	require.NoError(t, b.SetCurrentSession(ws.ID, cid, "S2"))
+	require.NoError(t, b.SetCurrentSession(context.Background(), ws.ID, cid, "S2"))
 
 	b.DetachClient(ws.ID, cid)
 
@@ -1121,7 +1188,7 @@ func TestSetCurrentSession_DetachClearsEntry(t *testing.T) {
 
 	// A follow-up SetCurrentSession on the gone client must be
 	// rejected with ErrClientNotAttached.
-	require.ErrorIs(t, b.SetCurrentSession(ws.ID, cid, "S3"), ErrClientNotAttached)
+	require.ErrorIs(t, b.SetCurrentSession(context.Background(), ws.ID, cid, "S3"), ErrClientNotAttached)
 
 	b.DetachClient(ws.ID, anchor)
 }
@@ -1141,7 +1208,7 @@ func TestSetCurrentSession_RejectsHoldOnly(t *testing.T) {
 	cid := newClientID(t)
 	b.registerClient(ws, cid)
 
-	require.ErrorIs(t, b.SetCurrentSession(ws.ID, cid, "S1"), ErrClientNotAttached)
+	require.ErrorIs(t, b.SetCurrentSession(context.Background(), ws.ID, cid, "S1"), ErrClientNotAttached)
 
 	ws.clientsMu.Lock()
 	require.Empty(t, ws.clients[cid].currentSessionID, "hold-only client must not write a session id")
@@ -1159,7 +1226,7 @@ func TestSetCurrentSession_UnknownClient(t *testing.T) {
 	b, _ := newTestBackend(t)
 	ws, _ := insertTestWorkspace(t, b, "/tmp/current-session-unknown")
 
-	require.ErrorIs(t, b.SetCurrentSession(ws.ID, newClientID(t), "S1"), ErrClientNotAttached)
+	require.ErrorIs(t, b.SetCurrentSession(context.Background(), ws.ID, newClientID(t), "S1"), ErrClientNotAttached)
 }
 
 // TestSetCurrentSession_RejectsBadInputs covers the validation
@@ -1170,12 +1237,12 @@ func TestSetCurrentSession_RejectsBadInputs(t *testing.T) {
 	b, _ := newTestBackend(t)
 	ws, _ := insertTestWorkspace(t, b, "/tmp/current-session-bad")
 
-	require.ErrorIs(t, b.SetCurrentSession(ws.ID, "", "S1"), ErrInvalidClientID)
-	require.ErrorIs(t, b.SetCurrentSession(ws.ID, "not-a-uuid", "S1"), ErrInvalidClientID)
+	require.ErrorIs(t, b.SetCurrentSession(context.Background(), ws.ID, "", "S1"), ErrInvalidClientID)
+	require.ErrorIs(t, b.SetCurrentSession(context.Background(), ws.ID, "not-a-uuid", "S1"), ErrInvalidClientID)
 
 	require.ErrorIs(
 		t,
-		b.SetCurrentSession("00000000-0000-0000-0000-000000000000", newClientID(t), "S1"),
+		b.SetCurrentSession(context.Background(), "00000000-0000-0000-0000-000000000000", newClientID(t), "S1"),
 		ErrWorkspaceNotFound,
 	)
 }
@@ -1205,14 +1272,14 @@ func TestSetCurrentSession_RaceWithDetach(t *testing.T) {
 			// Errors are tolerated: once cidA detaches,
 			// further updates against cidA must return
 			// ErrClientNotAttached but never panic.
-			_ = b.SetCurrentSession(ws.ID, cidA, "SA")
+			_ = b.SetCurrentSession(context.Background(), ws.ID, cidA, "SA")
 			_ = i
 		}
 	}()
 	go func() {
 		defer wg.Done()
 		for i := range updates {
-			_ = b.SetCurrentSession(ws.ID, cidB, "SB")
+			_ = b.SetCurrentSession(context.Background(), ws.ID, cidB, "SB")
 			_ = i
 		}
 	}()
@@ -1249,7 +1316,7 @@ func TestAttachedClients_BasicLifecycle(t *testing.T) {
 	// Attach A, set to S1. Count for S1 is 1; count for S2 is 0.
 	cidA := newClientID(t)
 	require.NoError(t, b.AttachClient(ws.ID, cidA))
-	require.NoError(t, b.SetCurrentSession(ws.ID, cidA, "S1"))
+	require.NoError(t, b.SetCurrentSession(context.Background(), ws.ID, cidA, "S1"))
 
 	n, err = b.AttachedClients(ws.ID, "S1")
 	require.NoError(t, err)
@@ -1261,13 +1328,13 @@ func TestAttachedClients_BasicLifecycle(t *testing.T) {
 	// Attach B, set to S1. Count for S1 is 2.
 	cidB := newClientID(t)
 	require.NoError(t, b.AttachClient(ws.ID, cidB))
-	require.NoError(t, b.SetCurrentSession(ws.ID, cidB, "S1"))
+	require.NoError(t, b.SetCurrentSession(context.Background(), ws.ID, cidB, "S1"))
 
 	n, _ = b.AttachedClients(ws.ID, "S1")
 	require.Equal(t, 2, n)
 
 	// B switches to S2; counts redistribute.
-	require.NoError(t, b.SetCurrentSession(ws.ID, cidB, "S2"))
+	require.NoError(t, b.SetCurrentSession(context.Background(), ws.ID, cidB, "S2"))
 	n, _ = b.AttachedClients(ws.ID, "S1")
 	require.Equal(t, 1, n)
 	n, _ = b.AttachedClients(ws.ID, "S2")
@@ -1483,6 +1550,81 @@ func TestServer_ShutsDownAfterLingerWhenIdle(t *testing.T) {
 	require.Eventually(t, func() bool { return shutdownCount.Load() == 1 },
 		2*time.Second, 10*time.Millisecond,
 		"idle server must shut down after the linger window")
+}
+
+// TestServer_DisabledIdleShutdownKeepsServerUp covers a server the user
+// started explicitly with `crush server`: neither the idle timer armed at
+// startup nor the last client leaving may shut it down. It runs until it
+// is stopped.
+func TestServer_DisabledIdleShutdownKeepsServerUp(t *testing.T) {
+	t.Parallel()
+
+	b, shutdownCount := newTestBackend(t)
+	b.SetIdleShutdownDelay(100 * time.Millisecond)
+	b.DisableIdleShutdown()
+
+	b.ArmIdleShutdown()
+	require.Zero(t, shutdownCount.Load(),
+		"the startup idle timer must not shut down a server with idle shutdown disabled")
+
+	wsA, _ := insertTestWorkspace(t, b, "/tmp/no-linger")
+	cidA := newClientID(t)
+	require.NoError(t, b.AttachClient(wsA.ID, cidA))
+	b.DetachClient(wsA.ID, cidA)
+
+	require.Never(t, func() bool { return shutdownCount.Load() > 0 },
+		500*time.Millisecond, 10*time.Millisecond,
+		"a server with idle shutdown disabled must stay up when idle")
+}
+
+// TestDisableWorkspaceAutoClose_KeepsHeadlessWork covers a server started
+// explicitly with `crush server`: neither an expired creation hold, a
+// detached stream, nor a retired client may close the workspace. Departed
+// clients must still be forgotten, so they do not linger as viewers or keep
+// another client's explicit delete from closing the workspace.
+func TestDisableWorkspaceAutoClose_KeepsHeadlessWork(t *testing.T) {
+	t.Parallel()
+
+	b, serverShutdowns := newTestBackend(t)
+	b.DisableIdleShutdown()
+	b.DisableWorkspaceAutoClose()
+	b.createGrace = time.Millisecond
+	b.SetDetachGrace(time.Millisecond)
+
+	ws, wsShutdowns := insertTestWorkspace(t, b, "/tmp/headless-work")
+
+	neverAttached := newClientID(t)
+	b.registerClient(ws, neverAttached)
+
+	disconnected := newClientID(t)
+	b.registerClient(ws, disconnected)
+	require.NoError(t, b.AttachClient(ws.ID, disconnected))
+	b.DetachClient(ws.ID, disconnected)
+
+	retired := newClientID(t)
+	b.registerClient(ws, retired)
+	require.NoError(t, b.AttachClient(ws.ID, retired))
+	require.NoError(t, b.RetireClient(retired))
+
+	require.Eventually(t, func() bool {
+		ws.clientsMu.Lock()
+		defer ws.clientsMu.Unlock()
+		return len(ws.clients) == 0
+	}, time.Second, 10*time.Millisecond, "departed clients must be forgotten")
+	_, err := b.GetWorkspace(ws.ID)
+	require.NoError(t, err, "the workspace must remain open for headless work")
+	require.Zero(t, wsShutdowns.Load(), "the workspace must not be torn down")
+	require.Zero(t, serverShutdowns.Load(), "the server must remain open")
+
+	require.NoError(t, b.DeleteWorkspace(ws.ID, newClientID(t)))
+	require.Eventually(t, func() bool {
+		_, err := b.GetWorkspace(ws.ID)
+		return errors.Is(err, ErrWorkspaceNotFound)
+	}, time.Second, 10*time.Millisecond,
+		"an explicit delete must still close a workspace no client holds")
+	require.Equal(t, int32(1), wsShutdowns.Load())
+	require.Zero(t, serverShutdowns.Load(),
+		"deleting the last workspace must not shut down an explicitly started server")
 }
 
 // -- Detach grace --
@@ -1762,6 +1904,20 @@ func TestShutdownIfIdle_GrantedAndFinal(t *testing.T) {
 	require.ErrorIs(t, err, ErrServerShuttingDown)
 }
 
+// TestShutdownIfIdle_RefusedByExplicitServer keeps a client of another
+// build from replacing a server the user started with `crush server`: the
+// replacement it spawns would shut itself down once idle.
+func TestShutdownIfIdle_RefusedByExplicitServer(t *testing.T) {
+	t.Parallel()
+
+	b, shutdowns := newTestBackend(t)
+	b.DisableIdleShutdown()
+
+	require.False(t, b.ShutdownIfIdle(), "an explicitly started server must refuse")
+	require.Equal(t, int32(0), shutdowns.Load())
+	require.False(t, b.Closing())
+}
+
 // TestIdleShutdown_RefusesLaterCreates covers the same finality for the
 // unprompted path: a server that decided to exit because it went idle
 // must not accept the create of a client that arrives a moment later.
@@ -1781,4 +1937,101 @@ func TestIdleShutdown_RefusesLaterCreates(t *testing.T) {
 	_, _, err := b.CreateWorkspace(protoWS(t.TempDir(), t.TempDir(), cid))
 	require.ErrorIs(t, err, ErrServerShuttingDown,
 		"the client must be told to retry against a replacement server")
+}
+
+// TestShutdownWorkspaces_TearsDownEachOnceInParallel covers a server told
+// to stop while hosting live workspaces: each is torn down exactly once,
+// concurrently, and the backend refuses creates and server re-shutdowns.
+func TestShutdownWorkspaces_TearsDownEachOnceInParallel(t *testing.T) {
+	t.Parallel()
+
+	b, serverShutdowns := newTestBackend(t)
+	const n = 3
+	var started sync.WaitGroup
+	started.Add(n)
+	release := make(chan struct{})
+	counts := make([]*atomic.Int32, n)
+	workspaces := make([]*Workspace, n)
+	for i := range n {
+		ws, count := insertTestWorkspace(t, b, fmt.Sprintf("/tmp/live-%d", i))
+		ws.shutdownFn = func() {
+			count.Add(1)
+			started.Done()
+			<-release
+		}
+		counts[i], workspaces[i] = count, ws
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- b.ShutdownWorkspaces(t.Context()) }()
+	// Every teardown must be in flight at once; serial teardown would
+	// block here on the first workspace forever.
+	started.Wait()
+	close(release)
+	require.NoError(t, <-done)
+
+	for _, count := range counts {
+		require.Equal(t, int32(1), count.Load())
+	}
+	require.Zero(t, b.workspaces.Len())
+	require.Empty(t, b.pathIndex)
+
+	// A detach racing the shutdown must not tear a workspace down again,
+	// nor trigger the idle server shutdown.
+	b.teardown(workspaces[0])
+	require.Equal(t, int32(1), counts[0].Load())
+	require.Zero(t, serverShutdowns.Load())
+
+	_, _, err := b.CreateWorkspace(protoWS(t.TempDir(), t.TempDir(), newClientID(t)))
+	require.ErrorIs(t, err, ErrServerShuttingDown)
+}
+
+// TestShutdownWorkspaces_GivesUpAtDeadline covers a workspace whose
+// teardown hangs: the caller's deadline wins, not the slowest workspace.
+func TestShutdownWorkspaces_GivesUpAtDeadline(t *testing.T) {
+	t.Parallel()
+
+	b, _ := newTestBackend(t)
+	ws, _ := insertTestWorkspace(t, b, "/tmp/stuck")
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	ws.shutdownFn = func() { <-release }
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, b.ShutdownWorkspaces(ctx), context.DeadlineExceeded)
+	require.Zero(t, b.workspaces.Len())
+}
+
+// TestShutdownWorkspaces_WaitsForTeardownInFlight guards against a stop
+// returning while a workspace that already left the index is still being
+// torn down by its expired detach grace.
+func TestShutdownWorkspaces_WaitsForTeardownInFlight(t *testing.T) {
+	t.Parallel()
+	b, _ := newTestBackend(t)
+	b.SetDetachGrace(10 * time.Millisecond)
+	b.SetIdleShutdownDelay(time.Hour)
+	ws, _ := insertTestWorkspace(t, b, "/tmp/tearing-down")
+	started, release := make(chan struct{}), make(chan struct{})
+	open := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(open)
+	var finished atomic.Bool
+	ws.shutdownFn = func() {
+		close(started)
+		<-release
+		finished.Store(true)
+	}
+
+	cid := newClientID(t)
+	b.registerClient(ws, cid)
+	require.NoError(t, b.AttachClient(ws.ID, cid))
+	b.DetachClient(ws.ID, cid)
+	<-started
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, b.ShutdownWorkspaces(ctx), context.DeadlineExceeded)
+	open()
+	require.NoError(t, b.ShutdownWorkspaces(t.Context()))
+	require.True(t, finished.Load(), "the stop returned before the teardown finished")
 }

@@ -3,16 +3,24 @@ package model
 import (
 	"context"
 	"image"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
+	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/ui/attachments"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -21,6 +29,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/charmbracelet/crush/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -65,7 +74,7 @@ func TestCurrentModelSupportsImages(t *testing.T) {
 		providers.Set("test-provider", config.ProviderConfig{
 			ID: "test-provider",
 			Models: []catwalk.Model{
-				{ID: "test-model", SupportsImages: true},
+				{ID: "test-model", Capabilities: catwalk.Capabilities{Vision: true}},
 			},
 		})
 
@@ -84,6 +93,145 @@ func TestCurrentModelSupportsImages(t *testing.T) {
 
 		ui := newTestUIWithConfig(t, cfg)
 		require.True(t, ui.currentModelSupportsImages())
+	})
+}
+
+func TestCurrentModelSupportsAudio(t *testing.T) {
+	t.Parallel()
+
+	t.Run("returns false when config is nil", func(t *testing.T) {
+		t.Parallel()
+
+		ui := newTestUIWithConfig(t, nil)
+		require.False(t, ui.currentModelSupportsAudio())
+	})
+
+	t.Run("returns false when coder agent is missing", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &config.Config{
+			Providers: csync.NewMap[string, config.ProviderConfig](),
+			Agents:    map[string]config.Agent{},
+		}
+		ui := newTestUIWithConfig(t, cfg)
+		require.False(t, ui.currentModelSupportsAudio())
+	})
+
+	t.Run("returns false when model is not found", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &config.Config{
+			Providers: csync.NewMap[string, config.ProviderConfig](),
+			Agents: map[string]config.Agent{
+				config.AgentCoder: {Model: config.SelectedModelTypeLarge},
+			},
+		}
+		ui := newTestUIWithConfig(t, cfg)
+		require.False(t, ui.currentModelSupportsAudio())
+	})
+
+	t.Run("returns true when current model supports audio", func(t *testing.T) {
+		t.Parallel()
+
+		providers := csync.NewMap[string, config.ProviderConfig]()
+		providers.Set("test-provider", config.ProviderConfig{
+			ID: "test-provider",
+			Models: []catwalk.Model{
+				{ID: "test-model", Capabilities: catwalk.Capabilities{Audio: true}},
+			},
+		})
+
+		cfg := &config.Config{
+			Models: map[config.SelectedModelType]config.SelectedModel{
+				config.SelectedModelTypeLarge: {
+					Provider: "test-provider",
+					Model:    "test-model",
+				},
+			},
+			Providers: providers,
+			Agents: map[string]config.Agent{
+				config.AgentCoder: {Model: config.SelectedModelTypeLarge},
+			},
+		}
+
+		ui := newTestUIWithConfig(t, cfg)
+		require.True(t, ui.currentModelSupportsAudio())
+	})
+
+	t.Run("returns false when audio capability is unset", func(t *testing.T) {
+		t.Parallel()
+
+		providers := csync.NewMap[string, config.ProviderConfig]()
+		providers.Set("test-provider", config.ProviderConfig{
+			ID: "test-provider",
+			Models: []catwalk.Model{
+				{ID: "test-model", Capabilities: catwalk.Capabilities{Vision: true}},
+			},
+		})
+
+		cfg := &config.Config{
+			Models: map[config.SelectedModelType]config.SelectedModel{
+				config.SelectedModelTypeLarge: {
+					Provider: "test-provider",
+					Model:    "test-model",
+				},
+			},
+			Providers: providers,
+			Agents: map[string]config.Agent{
+				config.AgentCoder: {Model: config.SelectedModelTypeLarge},
+			},
+		}
+
+		ui := newTestUIWithConfig(t, cfg)
+		require.False(t, ui.currentModelSupportsAudio())
+	})
+}
+
+func TestAttachmentsLimit(t *testing.T) {
+	t.Parallel()
+
+	newCfg := func(maxAttachments int) *config.Config {
+		providers := csync.NewMap[string, config.ProviderConfig]()
+		providers.Set("test-provider", config.ProviderConfig{
+			ID: "test-provider",
+			Models: []catwalk.Model{
+				{ID: "test-model", MaxAttachments: maxAttachments},
+			},
+		})
+		return &config.Config{
+			Models: map[config.SelectedModelType]config.SelectedModel{
+				config.SelectedModelTypeLarge: {
+					Provider: "test-provider",
+					Model:    "test-model",
+				},
+			},
+			Providers: providers,
+			Agents: map[string]config.Agent{
+				config.AgentCoder: {Model: config.SelectedModelTypeLarge},
+			},
+		}
+	}
+
+	t.Run("no limit when the model does not set max_attachments", func(t *testing.T) {
+		t.Parallel()
+
+		ui := newTestUIWithConfig(t, newCfg(0))
+		require.Zero(t, ui.currentModelMaxAttachments())
+		require.False(t, ui.attachmentsLimitReached())
+	})
+
+	t.Run("limit reached when pending attachments hit max_attachments", func(t *testing.T) {
+		t.Parallel()
+
+		ui := newTestUIWithConfig(t, newCfg(2))
+		ui.attachments = attachments.New(nil, attachments.Keymap{})
+		require.False(t, ui.attachmentsLimitReached())
+
+		ui.attachments.Update(message.Attachment{FileName: "a.png"})
+		require.False(t, ui.attachmentsLimitReached())
+
+		ui.attachments.Update(message.Attachment{FileName: "b.png"})
+		require.True(t, ui.attachmentsLimitReached())
 	})
 }
 
@@ -129,7 +277,7 @@ type testWorkspace struct {
 	agentReady        bool
 	agentBusy         bool
 	runPrompts        []string
-	yolo              bool
+	permMode          permission.PermissionMode
 	runHidden         []bool
 	compactCalls      []bool
 }
@@ -152,9 +300,13 @@ func (w *testWorkspace) UpdateAgentModel(context.Context) error {
 	return nil
 }
 
-func (w *testWorkspace) PermissionSkipRequests() bool { return w.yolo }
+func (w *testWorkspace) PermissionMode() permission.PermissionMode {
+	return w.permMode
+}
 
-func (w *testWorkspace) PermissionSetSkipRequests(skip bool) { w.yolo = skip }
+func (w *testWorkspace) PermissionSetMode(mode permission.PermissionMode) {
+	w.permMode = mode
+}
 
 func (w *testWorkspace) AgentIsReady() bool {
 	return w.agentReady
@@ -182,6 +334,34 @@ func (w *testWorkspace) SetCompactMode(scope config.Scope, compact bool) error {
 	return nil
 }
 
+func (w *testWorkspace) SetSessionModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
+
+func (w *testWorkspace) UpdatePreferredModel(_ config.Scope, modelType config.SelectedModelType, model config.SelectedModel) error {
+	w.cfg.Models[modelType] = model
+	return nil
+}
+
+func TestModelSettingsChangeWhileAgentBusy(t *testing.T) {
+	t.Parallel()
+	u, ws := newPlanUI(t, "sess-1")
+	ws.cfg.Agents = map[string]config.Agent{config.AgentCoder: {Model: config.SelectedModelTypeLarge}}
+	ws.cfg.Models = map[config.SelectedModelType]config.SelectedModel{
+		config.SelectedModelTypeLarge: {Provider: "openai", Model: "gpt", ReasoningEffort: "low"},
+	}
+	ws.agentBusy = true
+	u.agentBusyCache.set(true)
+
+	require.NotNil(t, u.updateCoderModel(func(model *config.SelectedModel) string {
+		model.ReasoningEffort = "high"
+		return "Reasoning effort set to high"
+	}))
+	require.Equal(t, "high", ws.cfg.Models[config.SelectedModelTypeLarge].ReasoningEffort,
+		"the effort is saved for the next message instead of being refused")
+	require.Equal(t, " (applies to your next message)", u.nextMessageNote())
+}
+
 func TestDefaultKeyMapHasShiftTab(t *testing.T) {
 	t.Parallel()
 
@@ -193,18 +373,21 @@ func TestToggleInputMode(t *testing.T) {
 	t.Parallel()
 	ui, ws := newPlanUI(t, "sess-1")
 	ui.mode = uiInputModeCode
+	// The Shift+Tab cycle: code -> plan -> YOLO -> code. Only the input-mode
+	// changes switch agents, which is what the update count tracks.
 	for _, want := range []struct {
 		mode    uiInputMode
-		yolo    bool
+		perm    permission.PermissionMode
 		updates int
 	}{
-		{uiInputModePlan, false, 1},
-		{uiInputModeCode, true, 2},
-		{uiInputModeCode, false, 2},
+		{uiInputModePlan, permission.PermissionModeNormal, 1},
+		{uiInputModeCode, permission.PermissionModeYolo, 2},
+		{uiInputModeCode, permission.PermissionModeNormal, 2},
+		{uiInputModePlan, permission.PermissionModeNormal, 3},
 	} {
 		applyModeSwitchMsg(ui, ui.toggleInputMode())
 		require.Equal(t, want.mode, ui.mode)
-		require.Equal(t, want.yolo, ws.yolo)
+		require.Equal(t, want.perm, ws.permMode)
 		require.Equal(t, want.updates, ws.updateCalls)
 	}
 }
@@ -233,7 +416,20 @@ func newPlanUI(t *testing.T, sessionID string) (*UI, *testWorkspace) {
 		session:  sess,
 		chat:     NewChat(com, config.ScrollbarDefault),
 	}
+	u.status = NewStatus(com, u)
 	return u, ws
+}
+
+// seedYolo puts the workspace and the UI's memoized permission mode in the
+// same state the running UI keeps them in: every write goes through
+// setPermissionMode, so the cache never trails the workspace.
+func seedYolo(u *UI, ws *testWorkspace, on bool) {
+	mode := permission.PermissionModeNormal
+	if on {
+		mode = permission.PermissionModeYolo
+	}
+	ws.PermissionSetMode(mode)
+	u.permModeCache.set(mode)
 }
 
 // applyModeSwitchMsg runs a setInputMode command to completion the way the
@@ -323,6 +519,27 @@ func TestToggleSidebarKeyBinding(t *testing.T) {
 		}
 	}
 	require.Contains(t, fullHelp, "toggle sidebar")
+}
+
+func TestInitializeHelpListsQuitOnce(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.keyMap = DefaultKeyMap()
+	u.attachments = attachments.New(nil, attachments.Keymap{})
+	u.state = uiInitialize
+
+	quits := func(binds []key.Binding) int {
+		n := 0
+		for _, b := range binds {
+			if b.Help().Desc == "quit" {
+				n++
+			}
+		}
+		return n
+	}
+	require.Equal(t, 1, quits(u.ShortHelp()))
+	require.Equal(t, 1, quits(slices.Concat(u.FullHelp()...)))
 }
 
 func TestHandlePlanHandoff_NoMarkerNoInline(t *testing.T) {
@@ -611,7 +828,7 @@ func TestSetInputMode_TracksModeSwitching(t *testing.T) {
 	require.True(t, ok)
 	require.NoError(t, msg.err)
 	require.Equal(t, uiInputModeCode, msg.mode)
-	require.False(t, msg.yolo)
+	require.Equal(t, permission.PermissionModeNormal, msg.perm)
 }
 
 func TestHandlePlanHandoff_SetsPendingPlan(t *testing.T) {
@@ -717,15 +934,109 @@ func TestResetPlanModeState_NoopInCodeMode(t *testing.T) {
 	require.Empty(t, ws.setMainCalledWith)
 }
 
+// TestResetPlanModeState_DefaultPlan pins options.default_mode plan: a new
+// or switched session falls back to plan mode rather than code.
+func TestResetPlanModeState_DefaultPlan(t *testing.T) {
+	t.Parallel()
+	u, ws := newPlanUI(t, "sess-1")
+	ws.cfg.Options = &config.Options{DefaultMode: config.DefaultModePlan}
+
+	require.Nil(t, u.resetPlanModeState(), "already in the default mode")
+	require.Empty(t, ws.setMainCalledWith)
+
+	u.mode = uiInputModeCode
+	cmd := u.resetPlanModeState()
+	require.NotNil(t, cmd)
+	applyModeSwitchMsg(u, cmd)
+	require.Equal(t, uiInputModePlan, u.mode)
+	require.Equal(t, config.AgentPlan, ws.setMainCalledWith)
+}
+
+// probeMainAgent applies a busy probe result reporting agent as the
+// workspace's main agent, which is how another client's switch arrives.
+func probeMainAgent(u *UI, agent string) []tea.Cmd {
+	return u.applyBusyState(busyStateMsg{
+		gen:   u.busyFetchGen,
+		ready: true,
+		model: workspace.AgentModel{Agent: agent},
+	})
+}
+
+// Every client of a server workspace shares its main agent, so a switch to
+// or from plan mode in one client must show in the others, or they would
+// run the plan agent while claiming code mode (and the other way round).
+func TestBusyProbeFollowsMainAgent(t *testing.T) {
+	t.Parallel()
+	u, ws := newPlanUI(t, "sess-1")
+	u.mode = uiInputModeCode
+	u.textarea.SetWidth(40)
+	u.textarea.Focus()
+
+	require.Empty(t, probeMainAgent(u, config.AgentPlan), "following must not switch the agent")
+	require.Equal(t, uiInputModePlan, u.mode)
+	require.Contains(t, u.textarea.View(), "⏸")
+	require.Nil(t, u.activeInline, "following must not open the plan handoff")
+
+	require.Empty(t, probeMainAgent(u, config.AgentCoder), "following must not switch the agent")
+	require.Equal(t, uiInputModeCode, u.mode)
+	require.NotContains(t, u.textarea.View(), "⏸")
+
+	// A server too old to report the agent leaves the mode alone.
+	u.mode = uiInputModePlan
+	probeMainAgent(u, "")
+	require.Equal(t, uiInputModePlan, u.mode)
+	require.Empty(t, ws.setMainCalledWith)
+}
+
+// This client's own switch owns the mode until it lands, and a probe that
+// read the agent before it landed must not switch the mode back.
+func TestBusyProbeDoesNotOverrideLocalModeSwitch(t *testing.T) {
+	t.Parallel()
+	u, ws := newPlanUI(t, "sess-1")
+	u.mode = uiInputModeCode
+	stale := busyStateMsg{
+		gen:   u.busyFetchGen,
+		ready: true,
+		model: workspace.AgentModel{Agent: config.AgentCoder},
+	}
+
+	cmd := u.setInputMode(uiInputModePlan)
+	probeMainAgent(u, config.AgentPlan)
+	require.Equal(t, uiInputModeCode, u.mode, "the switch in flight owns the mode")
+
+	applyModeSwitchMsg(u, cmd)
+	require.Equal(t, uiInputModePlan, u.mode)
+	require.Equal(t, config.AgentPlan, ws.setMainCalledWith)
+
+	u.applyBusyState(stale)
+	require.Equal(t, uiInputModePlan, u.mode, "a probe from before the switch must not undo it")
+}
+
+// Leaving a session ends plan mode this client turned on, but not plan mode
+// it only follows: the agent is shared, so switching it back would end
+// planning in the client that turned it on.
+func TestResetPlanModeState_KeepsFollowedPlanMode(t *testing.T) {
+	t.Parallel()
+	u, ws := newPlanUI(t, "sess-1")
+	u.mode = uiInputModeCode
+	probeMainAgent(u, config.AgentPlan)
+	u.setPlanReadyPending("sess-1")
+
+	require.Nil(t, u.resetPlanModeState())
+	require.Equal(t, uiInputModePlan, u.mode)
+	require.Empty(t, ws.setMainCalledWith)
+	require.Empty(t, u.planReadySessionID, "the session's pending plan is still dropped")
+}
+
 func TestPlanHandoffExplicitPermissionMode(t *testing.T) {
 	t.Parallel()
 	for _, yolo := range []bool{false, true} {
 		u, ws := newPlanUI(t, "sess-1")
-		ws.yolo = !yolo
+		seedYolo(u, ws, !yolo)
 		u.openPlanHandoff()
 		inline := u.activeInline.(*dialog.PlanHandoffInline)
 		cmd := inline.OnConfirm(yolo)
-		require.Equal(t, yolo, ws.yolo)
+		require.Equal(t, yolo, ws.permMode != permission.PermissionModeNormal)
 		require.Empty(t, ws.runPrompts, "wait for the coder model to finish switching")
 		switched := cmd().(modeSwitchedMsg)
 		require.NoError(t, switched.err)
@@ -738,7 +1049,7 @@ func TestPlanPromptIgnoresYOLO(t *testing.T) {
 	u, _ := newPlanUI(t, "sess-1")
 	u.textarea.SetWidth(40)
 	u.textarea.Focus()
-	u.setEditorPrompt(true)
+	u.setEditorPrompt(permission.PermissionModeYolo)
 	require.Contains(t, u.textarea.View(), "⏸")
 	require.NotContains(t, u.textarea.View(), " ! ")
 }
@@ -759,27 +1070,187 @@ func TestGeneratedPlanContinuationIsHidden(t *testing.T) {
 	require.Equal(t, []string{"Implement the plan.", "Implement the plan."}, ws.runPrompts)
 }
 
-func TestToggleInputModePreservesExistingYOLOOnEntry(t *testing.T) {
+// A permissive mode picked outside the cycle (Ctrl+Y, or sysadmin from the
+// palette) closes the ring back to code; sysadmin is never a stop.
+func TestToggleInputModeCycleCompletesFromExplicitMode(t *testing.T) {
+	t.Parallel()
+	for _, start := range []permission.PermissionMode{permission.PermissionModeYolo, permission.PermissionModeSysadmin} {
+		u, ws := newPlanUI(t, "sess-1")
+		u.mode = uiInputModeCode
+		u.setPermissionMode(start)
+
+		for _, want := range []struct {
+			mode uiInputMode
+			perm permission.PermissionMode
+		}{
+			{uiInputModeCode, permission.PermissionModeNormal},
+			{uiInputModePlan, permission.PermissionModeNormal},
+			{uiInputModeCode, permission.PermissionModeYolo},
+		} {
+			applyModeSwitchMsg(u, u.toggleInputMode())
+			require.Equal(t, want.mode, u.mode)
+			require.Equal(t, want.perm, ws.permMode)
+		}
+	}
+}
+
+// Leaving plan mode pulls the user into YOLO coding, but a session already
+// on the sysadmin rung keeps it rather than being knocked down to YOLO.
+func TestToggleInputModeKeepsSysadminLeavingPlan(t *testing.T) {
 	t.Parallel()
 	u, ws := newPlanUI(t, "sess-1")
-	u.mode = uiInputModeCode
-	ws.yolo = true
+	u.setPermissionMode(permission.PermissionModeSysadmin)
+
 	applyModeSwitchMsg(u, u.toggleInputMode())
-	require.Equal(t, uiInputModePlan, u.mode)
-	require.True(t, ws.yolo)
+	require.Equal(t, uiInputModeCode, u.mode)
+	require.Equal(t, permission.PermissionModeSysadmin, ws.permMode)
 }
 
 func TestSwitchPlanToYolo(t *testing.T) {
 	t.Parallel()
 	for _, carriedYolo := range []bool{false, true} {
 		u, ws := newPlanUI(t, "sess-1")
-		ws.yolo = carriedYolo
-		u.cycleYolo = carriedYolo
+		seedYolo(u, ws, carriedYolo)
 
 		applyModeSwitchMsg(u, u.switchPlanToYolo())
 		require.Equal(t, uiInputModeCode, u.mode, "activating YOLO leaves plan mode")
-		require.True(t, ws.yolo, "YOLO ends up enabled regardless of the carried state")
-		require.False(t, u.cycleYolo, "explicit activation must not be undone by the Shift+Tab cycle")
+		require.Equal(t, permission.PermissionModeYolo, ws.permMode, "YOLO ends up enabled regardless of the carried state")
 		require.Equal(t, config.AgentCoder, ws.setMainCalledWith)
 	}
 }
+
+func TestStatusModeBadge(t *testing.T) {
+	t.Parallel()
+	u, _ := newPlanUI(t, "sess-1")
+	s := &Status{com: u.com}
+	for _, tc := range []struct {
+		name  string
+		mode  uiInputMode
+		perm  permission.PermissionMode
+		badge string
+	}{
+		{"code", uiInputModeCode, permission.PermissionModeNormal, ""},
+		{"yolo", uiInputModeCode, permission.PermissionModeYolo, "YOLO MODE"},
+		{"sysadmin", uiInputModeCode, permission.PermissionModeSysadmin, "SYSADMIN MODE"},
+		{"plan wins", uiInputModePlan, permission.PermissionModeSysadmin, "PLAN MODE"},
+	} {
+		s.SetMode(tc.mode, tc.perm)
+		require.Contains(t, ansi.Strip(s.modeBadge()), tc.badge, tc.name)
+	}
+}
+
+// A tall inline editor on a short terminal must leave the chat a few rows
+// unless it fits whole, and never push the chat pane past the editor.
+func TestGenerateLayout_InlineEditorLeavesChatRows(t *testing.T) {
+	t.Parallel()
+
+	for _, size := range []struct{ w, h int }{{120, 20}, {60, 12}, {80, 12}, {40, 6}} {
+		u := newTestUI()
+		u.attachments = attachments.New(nil, attachments.Keymap{})
+		u.width, u.height = size.w, size.h
+		form := dialog.NewQuestionForm(u.com.Styles, question.Request{ID: "b", Questions: []question.Question{
+			{ID: "q1", Type: question.TypeFreeText, Text: "First?"},
+			{ID: "q2", Type: question.TypeFreeText, Text: "Second?"},
+			{ID: "q3", Type: question.TypeYesNo, Text: "Third?"},
+			{ID: "q4", Type: question.TypeYesNo, Text: "Fourth?"},
+		}})
+		form.SetFocused(true)
+		u.activeInline = form
+		u.updateLayoutAndSize()
+
+		l := u.layout
+		require.LessOrEqualf(t, l.main.Min.Y, l.main.Max.Y, "%dx%d: chat pane inverted: %v", size.w, size.h, l.main)
+		require.LessOrEqualf(t, l.main.Max.Y, l.editor.Min.Y, "%dx%d: chat overlaps editor", size.w, size.h)
+		require.LessOrEqualf(t, l.editor.Max.Y, l.status.Min.Y+1, "%dx%d: editor runs into help", size.w, size.h)
+		if size.h >= 12 && l.editor.Dy() < form.Height(u.editorContentWidth()) {
+			require.GreaterOrEqualf(t, l.main.Dy(), 2, "%dx%d: chat lost its rows", size.w, size.h)
+		}
+	}
+}
+
+// An inline editor that fits keeps its full height; the chat only gets
+// rows back from an editor that has to scroll anyway.
+func TestGenerateLayout_InlineEditorThatFitsKeepsItsHeight(t *testing.T) {
+	t.Parallel()
+
+	choices := make([]question.Choice, 0, 4)
+	for i := range 4 {
+		id := strconv.Itoa(i)
+		choices = append(choices, question.Choice{ID: "c" + id, Label: "Option " + id, Description: "About option " + id})
+	}
+	for _, size := range []struct{ w, h int }{{120, 40}, {100, 30}, {80, 24}} {
+		u := newTestUI()
+		u.attachments = attachments.New(nil, attachments.Keymap{})
+		u.width, u.height = size.w, size.h
+		u.isCompact = size.w < compactModeWidthBreakpoint || size.h < compactModeHeightBreakpoint
+		form := dialog.NewQuestionForm(u.com.Styles, question.Request{ID: "b", Questions: []question.Question{
+			{ID: "q1", Type: question.TypeSingleChoice, Text: "Which one?", Description: "Pick one.", Choices: choices},
+		}})
+		form.SetFocused(true)
+		u.activeInline = form
+		u.updateLayoutAndSize()
+
+		want := form.Height(u.editorContentWidth())
+		require.Equalf(t, want, u.layout.editor.Dy(), "%dx%d: editor lost rows it fits in", size.w, size.h)
+		require.LessOrEqualf(t, u.layout.main.Min.Y, u.layout.main.Max.Y, "%dx%d: chat pane inverted", size.w, size.h)
+	}
+}
+
+// The inline editor's cursor is hidden rather than placed outside the
+// editor area, such as on the help line.
+func TestInlineEditorCursorStaysInEditor(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.layout.editor = image.Rect(0, 10, 80, 13)
+	u.inlineCursor = tea.NewCursor(4, 2)
+	cur := u.inlineEditorCursor()
+	require.NotNil(t, cur)
+	require.Equal(t, 5, cur.X)
+	require.Equal(t, 12, cur.Y)
+
+	u.inlineCursor = tea.NewCursor(4, 3)
+	require.Nil(t, u.inlineEditorCursor(), "cursor below the editor must be hidden")
+	u.layout.editor = image.Rect(0, 10, 80, 10)
+	u.inlineCursor = tea.NewCursor(0, 0)
+	require.Nil(t, u.inlineEditorCursor(), "an empty editor shows no cursor")
+}
+
+// The compact details panel keeps the last row of its area free at
+// normal heights rather than drawing its bottom border onto the row
+// where the editor starts.
+func TestDrawSessionDetails_StopsAboveEditor(t *testing.T) {
+	t.Parallel()
+
+	for _, size := range []struct{ w, h int }{{100, 30}, {80, 24}} {
+		u := newTestUI()
+		u.com.Workspace = &testWorkspace{cfg: &config.Config{
+			Options:   &config.Options{},
+			Providers: csync.NewMap[string, config.ProviderConfig](),
+		}}
+		u.attachments = attachments.New(nil, attachments.Keymap{})
+		u.session = &session.Session{ID: "s1", Title: "Fix the layout"}
+		for i := range 12 {
+			u.skillStates = append(u.skillStates, &skills.SkillState{Name: "skill-" + strconv.Itoa(i), Path: "/s/" + strconv.Itoa(i) + "/SKILL.md"})
+		}
+		u.width, u.height = size.w, size.h
+		u.isCompact = true
+		u.detailsOpen = true
+		u.updateLayoutAndSize()
+
+		scr := uv.NewScreenBuffer(size.w, size.h)
+		u.drawSessionDetails(scr, u.layout.sessionDetails)
+		bottom := -1
+		for y, line := range strings.Split(ansi.Strip(scr.Render()), "\n") {
+			if strings.Contains(line, "╰") {
+				bottom = y
+			}
+		}
+		require.GreaterOrEqualf(t, bottom, 0, "%dx%d: panel has no bottom border", size.w, size.h)
+		// The details area reaches the editor's first row; the panel keeps
+		// that row free.
+		require.Lessf(t, bottom, u.layout.sessionDetails.Max.Y-1, "%dx%d: panel border runs to the editor row", size.w, size.h)
+	}
+}
+
+func (w *testWorkspace) AgentListCronTasks(string) []scheduler.Task { return nil }

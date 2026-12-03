@@ -57,7 +57,7 @@ func TestQueuePillAlwaysHasBorder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			u := newTestUI()
 			u.session = &session.Session{ID: "s1", Todos: tc.todos}
-			u.promptQueue = tc.queue
+			u.promptQueue.SetFetched(make([]string, tc.queue))
 			u.pillsExpanded = tc.expanded
 			u.focusedPillSection = tc.focusedSection
 			u.updateLayoutAndSize()
@@ -96,7 +96,7 @@ func TestEffectiveFocusedSectionFallsThrough(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			u := newTestUI()
 			u.session = &session.Session{ID: "s1", Todos: tc.todos}
-			u.promptQueue = tc.queue
+			u.promptQueue.SetFetched(make([]string, tc.queue))
 			u.cronTasks = tc.cron
 			u.focusedPillSection = tc.stored
 			if got := u.effectiveFocusedSection(); got != tc.expected {
@@ -114,7 +114,7 @@ func TestSwitchPillSectionCyclesThroughSections(t *testing.T) {
 	u.session = &session.Session{ID: "s1", Todos: []session.Todo{
 		{Content: "a", Status: session.TodoStatusPending},
 	}}
-	u.promptQueue = 1
+	u.promptQueue.SetFetched(make([]string, 1))
 	u.cronTasks = []scheduler.Task{{ID: "t1", NextRunAt: time.Now()}}
 	u.pillsExpanded = true
 	u.focusedPillSection = pillSectionTodos
@@ -144,8 +144,7 @@ func TestExpandedPillsShowFocusedSection(t *testing.T) {
 	u.session = &session.Session{ID: "s1", Todos: []session.Todo{
 		{Content: "write the todo", Status: session.TodoStatusPending},
 	}}
-	u.promptQueue = 1
-	u.promptQueueItems = []string{"queued prompt"}
+	u.promptQueue.SetFetched([]string{"queued prompt"})
 	u.cronTasks = []scheduler.Task{{
 		ID:        "abc12345",
 		Prompt:    "scheduled prompt",
@@ -184,7 +183,7 @@ func TestPillsAreaHeightCoversFocusedSection(t *testing.T) {
 		{Content: "a", Status: session.TodoStatusPending},
 		{Content: "b", Status: session.TodoStatusPending},
 	}}
-	u.promptQueue = 3
+	u.promptQueue.SetFetched(make([]string, 3))
 	u.cronTasks = []scheduler.Task{
 		{ID: "t1", NextRunAt: time.Now()},
 		{ID: "t2", NextRunAt: time.Now()},

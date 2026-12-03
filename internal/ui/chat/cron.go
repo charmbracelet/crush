@@ -98,7 +98,7 @@ func cronToolLabel(tool string) string {
 func (c *CronToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	cappedWidth := cappedMessageWidth(width)
 	label := cronToolLabel(c.tool)
-	if opts.IsPending() {
+	if opts.IsStreamingInput() {
 		return pendingTool(sty, label, opts.Anim, opts.Compact)
 	}
 

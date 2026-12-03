@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/stretchr/testify/require"
@@ -314,7 +314,7 @@ func chatGPTLoginToken() *oauth.Token {
 	}
 }
 
-// newCatwalkStub serves the given response for /v2/providers so Load's
+// newCatwalkStub serves the given response for /v3/providers so Load's
 // catalog fetch can be driven without the network. CATWALK_URL and
 // HYPER_URL are pointed at the stub: Hyper fails fast against it instead
 // of reaching the real service.
@@ -325,7 +325,7 @@ func newCatwalkStub(t *testing.T, status int, catalog []catwalk.Provider) {
 	require.NoError(t, err)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v2/providers" && status == http.StatusOK {
+		if r.URL.Path == "/v3/providers" && status == http.StatusOK {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(catalogJSON)
 			return
@@ -366,19 +366,18 @@ func stubChatGPTModels(t *testing.T, models []catwalk.Model) *bool {
 	return &called
 }
 
-// TestLoadRefreshesChatGPTModelsWhenCatwalkUpdates covers the startup
-// wiring: when Catwalk delivers a fresh catalog, the ChatGPT model catalog
-// is refreshed in the same run, and the config Load publishes afterwards
-// still carries the resolved default models (the refresh swaps the config
-// out from under Load, which must re-read it).
-func TestLoadRefreshesChatGPTModelsWhenCatwalkUpdates(t *testing.T) {
+// TestRefreshCatalogsRefreshesChatGPTModelsWhenCatwalkUpdates covers the
+// background wiring: startup does not wait on the ChatGPT catalog, and when
+// Catwalk delivers a fresh catalog the refresh renews it and reloads,
+// keeping the resolved default models.
+func TestRefreshCatalogsRefreshesChatGPTModelsWhenCatwalkUpdates(t *testing.T) {
 	// Not parallel: swaps package-level provider state and the fetch
 	// stub, and sets environment variables.
 	workDir, dataDir := isolateLoadEnv(t)
 	newCatwalkStub(t, http.StatusOK, []catwalk.Provider{{
 		Name:                "OpenAI",
 		ID:                  catwalk.InferenceProviderOpenAI,
-		Type:                catwalk.TypeOpenAI,
+		Type:                catwalk.TypeResponses,
 		DefaultLargeModelID: "gpt-5.1",
 		DefaultSmallModelID: "gpt-5.1-mini",
 		Models: []catwalk.Model{
@@ -397,11 +396,22 @@ func TestLoadRefreshesChatGPTModelsWhenCatwalkUpdates(t *testing.T) {
 
 	fetched := stubChatGPTModels(t, []catwalk.Model{{ID: "gpt-fresh", Name: "GPT Fresh"}})
 
-	store, err := Load(workDir, dataDir, false)
+	store, err := Load(t.Context(), workDir, dataDir, false)
 	require.NoError(t, err)
+	require.False(t, *fetched, "startup leaves the ChatGPT catalog to the background refresh")
 
-	require.True(t, CatwalkUpdated(), "the stub served a fresh catalog")
+	reloaded, err := store.RefreshCatalogs(t.Context())
+	require.NoError(t, err)
+	require.True(t, reloaded)
 	require.True(t, *fetched, "the ChatGPT catalog refresh rides the Catwalk update")
+
+	*fetched = false
+	again, err := Load(t.Context(), workDir, dataDir, false)
+	require.NoError(t, err)
+	reloaded, err = again.RefreshCatalogs(t.Context())
+	require.NoError(t, err)
+	require.False(t, reloaded, "another workspace in the same server does not reload")
+	require.False(t, *fetched, "one Catwalk update refetches the ChatGPT catalog once")
 
 	pc, ok := store.Config().Providers.Get("openai")
 	require.True(t, ok)
@@ -431,10 +441,9 @@ func TestLoadKeepsChatGPTModelsWhenCatwalkNotModified(t *testing.T) {
 
 	fetched := stubChatGPTModels(t, []catwalk.Model{{ID: "gpt-fresh", Name: "GPT Fresh"}})
 
-	store, err := Load(workDir, dataDir, false)
+	store, err := Load(t.Context(), workDir, dataDir, false)
 	require.NoError(t, err)
 
-	require.False(t, CatwalkUpdated(), "the stub reported the catalog unchanged")
 	require.False(t, *fetched, "an unchanged Catwalk catalog does not trigger a refresh")
 
 	pc, ok := store.Config().Providers.Get("openai")

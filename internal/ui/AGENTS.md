@@ -183,8 +183,8 @@ box width — border and padding live *inside* it.
 - Use the shared helpers instead of re-deriving widths:
   - keybind hints → `renderDialogHelp(t, &m.help, m, innerWidth)` (sizes,
     pads, truncates — never `helpStyle.Render(m.help.View(m))` raw);
-  - text inputs → `dialogInputTextWidth(t, input, innerWidth)` (accounts
-    for the `"> "` prompt);
+  - text inputs → `sizeDialogInput(t, &input, innerWidth)` (accounts
+    for the `"> "` prompt, re-scrolls, returns the text width);
   - titles → `common.DialogTitle` (truncates instead of wrapping);
   - list + scrollbar → `joinScrollbar`;
   - hiding a crowded info column → `applyInfoColumnVisibility`.
@@ -235,6 +235,9 @@ through all components that need access to app state or styles.
     call `TotalHeight` per frame during a resize — the chat suppresses the
     scrollbar mid-drag and warms the cache incrementally (`list.Prewarm`)
     on settle instead.
+  - Theme changes go through `list.Restyle`: cached heights stay valid, so
+    only items that are drawn re-render. The chat always reserves the
+    scrollbar column so overflow never changes the list width.
 - Dialog messages are intercepted first in `Update` before other routing.
 - Focus state determines key event routing: `uiFocusEditor` sends keys to
   the textarea, `uiFocusMain` sends them to the chat list.

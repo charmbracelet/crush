@@ -7,16 +7,16 @@ import (
 	"github.com/charmbracelet/crush/internal/event"
 )
 
-func (a *sessionAgent) eventPromptSent(sessionID string) {
+func (a *sessionAgent) eventPromptSent(sessionID string, model Model) {
 	event.PromptSent(
-		a.eventCommon(sessionID, a.largeModel.Get())...,
+		a.eventCommon(sessionID, model)...,
 	)
 }
 
-func (a *sessionAgent) eventPromptResponded(sessionID string, duration time.Duration) {
+func (a *sessionAgent) eventPromptResponded(sessionID string, model Model, duration time.Duration) {
 	event.PromptResponded(
 		append(
-			a.eventCommon(sessionID, a.largeModel.Get()),
+			a.eventCommon(sessionID, model),
 			"prompt duration pretty", duration.String(),
 			"prompt duration in seconds", int64(duration.Seconds()),
 		)...,
@@ -46,6 +46,5 @@ func (a *sessionAgent) eventCommon(sessionID string, model Model) []any {
 		"model", m.Model,
 		"reasoning effort", m.ReasoningEffort,
 		"thinking mode", m.Think,
-		"yolo mode", a.isYolo,
 	}
 }

@@ -10,7 +10,7 @@ package model
 // yolo and ready/model caches synchronously so the first frame has values to
 // render; Init then refreshes them off-thread.)
 //
-//   - Reads (isAgentBusy, yoloModeCached, promptQueue, selectedLargeModel,
+//   - Reads (isAgentBusy, permModeCached, promptQueue, selectedLargeModel,
 //     lspInfo) always return the memoized value, stale or not.
 //   - State edges (message created, agent finished/errored, prompt
 //     submitted, cancel, session switch, yolo toggle, model change, LSP
@@ -28,8 +28,11 @@ import (
 	"slices"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/message"
+
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/workspace"
 )
 
@@ -64,6 +67,29 @@ func (c *ttlCache) invalidate() {
 	c.at = time.Time{}
 }
 
+// modeTTLCache memoizes one permission-mode workspace probe result.
+type modeTTLCache struct {
+	val permission.PermissionMode
+	at  time.Time
+}
+
+// fresh reports whether the cached value is within its TTL.
+func (c *modeTTLCache) fresh(ttl time.Duration) bool {
+	return !c.at.IsZero() && time.Since(c.at) < ttl
+}
+
+// set writes a known-good value through the cache.
+func (c *modeTTLCache) set(val permission.PermissionMode) {
+	c.val = val
+	c.at = time.Now()
+}
+
+// invalidate marks the value stale so the next Update-tail backstop
+// re-probes; the last value keeps being served in the meantime.
+func (c *modeTTLCache) invalidate() {
+	c.at = time.Time{}
+}
+
 // busyStateMsg delivers the result of an off-thread busy/permission probe.
 type busyStateMsg struct {
 	// gen is the busy generation captured when the probe was dispatched.
@@ -74,10 +100,19 @@ type busyStateMsg struct {
 	gen       uint64
 	ready     bool
 	agentBusy bool
-	yolo      bool
-	// model is the coordinator's selected model, fetched by the same probe
-	// so the sidebar/landing model info renders from memoized state. Zero
-	// (and ignored) when ready is false.
+	permMode  permission.PermissionMode
+	// forSession is the session sessionBusy was probed for.
+	forSession string
+	// sessionBusy reports whether forSession itself has a run in flight,
+	// unlike agentBusy, which any session or shell command sets.
+	sessionBusy bool
+	// backgroundJobs is how many background shells the agent has running
+	// for forSession's tree.
+	backgroundJobs int
+	// model is the coordinator's active agent and selected model, fetched by
+	// the same probe so the sidebar/landing model info renders from
+	// memoized state and the input mode follows the shared agent. Zero (and
+	// ignored) when ready is false.
 	model workspace.AgentModel
 }
 
@@ -93,10 +128,14 @@ type promptQueueMsg struct {
 	prompts []string
 }
 
-// agentRunSubmittedMsg reports that AgentRun accepted a prompt (it either
-// started a run or was enqueued behind one), so busy and queue state should
-// be re-fetched.
-type agentRunSubmittedMsg struct{}
+// agentRunSubmittedMsg reports whether AgentRun accepted a prompt. A
+// rejected prompt gets no RunComplete, so err must end its turn.
+type agentRunSubmittedMsg struct {
+	sessionID string
+	// pendingID is the optimistic queue entry for the prompt, or zero.
+	pendingID uint64
+	err       error
+}
 
 // agentModelChangedMsg reports that the coordinator's model was updated
 // (model selection, thinking toggle, reasoning effort), so the memoized
@@ -123,7 +162,7 @@ func (m *UI) currentSessionID() string {
 // state.
 func (m *UI) invalidateBusyCaches() {
 	m.agentBusyCache.invalidate()
-	m.yoloCache.invalidate()
+	m.permModeCache.invalidate()
 	m.busyFetchGen++
 }
 
@@ -146,16 +185,46 @@ func (m *UI) dispatchBusyRefresh() tea.Cmd {
 	m.busyFetchInFlight = true
 	ws := m.com.Workspace
 	gen := m.busyFetchGen
+	sessionID := m.currentSessionID()
 	return func() tea.Msg {
-		st := busyStateMsg{gen: gen}
-		if ws.AgentIsReady() {
-			st.ready = true
-			st.agentBusy = ws.AgentIsBusy()
-			st.model = ws.AgentModel()
+		st := busyStateMsg{gen: gen, forSession: sessionID}
+		st.ready, st.agentBusy, st.model = probeAgent(ws)
+		if st.ready && sessionID != "" {
+			var model workspace.AgentModel
+			st.sessionBusy, model = ws.AgentSessionStatus(sessionID)
+			// The session's model, when known, stands in for the default;
+			// the agent is the workspace's either way.
+			if model.ModelCfg.Model != "" {
+				model.Agent = st.model.Agent
+				st.model = model
+			}
+			st.backgroundJobs = ws.AgentRunningBackgroundJobs(sessionID)
 		}
-		st.yolo = ws.PermissionSkipRequests()
+		st.permMode = ws.PermissionMode()
 		return st
 	}
+}
+
+// agentStatusProber is implemented by workspaces that can report the
+// agent's readiness, busy state and model in one round trip.
+type agentStatusProber interface {
+	AgentStatus() workspace.AgentStatus
+}
+
+// probeAgent reports whether the agent is ready and, when it is, whether
+// it is busy and which model it runs. It runs off the Update goroutine.
+func probeAgent(ws workspace.Workspace) (ready, busy bool, model workspace.AgentModel) {
+	if p, ok := ws.(agentStatusProber); ok {
+		s := p.AgentStatus()
+		if s.ReadyErr != nil {
+			return false, false, workspace.AgentModel{}
+		}
+		return true, s.Busy, s.Model
+	}
+	if !ws.AgentIsReady() {
+		return false, false, workspace.AgentModel{}
+	}
+	return true, ws.AgentIsBusy(), ws.AgentModel()
 }
 
 // updateAgentModelCmd sequences a coordinator model rebuild
@@ -183,17 +252,22 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 		return nil
 	}
 	prevBusy := m.isAgentBusy()
-	prevYolo := m.yoloModeCached()
+	prevMode := m.permModeCached()
 	m.agentBusyCache.set(msg.agentBusy)
-	m.yoloCache.set(msg.yolo)
+	m.permModeCache.set(msg.permMode)
 	m.agentReady = msg.ready
+	// Follow the provider of the model in view, as on a session switch.
+	if prev, next := m.agentModel.ModelCfg.Provider, msg.model.ModelCfg.Provider; prev != "" && next != "" && next != prev {
+		m.applyThemeForProvider(next)
+	}
 	m.agentModel = msg.model
-	if prevYolo != msg.yolo {
-		// A remote/async toggle changed yolo mode: update the editor
-		// prompt function so the prompt icon/style tracks the new mode.
-		// The cache is written above and the placeholder is refreshed by
-		// the Update tail.
-		m.setEditorPrompt(msg.yolo)
+	modeChanged := m.followMainAgent(msg.model.Agent)
+	if prevMode != msg.permMode || modeChanged {
+		// A remote/async toggle changed the permission or input mode:
+		// update the editor prompt function so the prompt icon/style tracks
+		// the new mode. The cache is written above and the placeholder is
+		// refreshed by the Update tail.
+		m.setEditorPrompt(msg.permMode)
 	}
 
 	var cmds []tea.Cmd
@@ -204,15 +278,17 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 		// the agent is working. The authoritative probe re-enables it so
 		// freshly rendered spinners tick. When the probe reports idle the
 		// reload gate stands, keeping ghost spinners still.
-		m.chat.SetAnimationsAllowed(true)
+		m.animClock.frozen = false
 	}
 	if m.hasSession() && hasInProgressTodo(m.session.Todos) && busy && !m.todoIsSpinning {
 		m.todoIsSpinning = true
-		cmds = append(cmds, m.todoSpinner.Tick)
 	}
 	if m.todoIsSpinning && !busy {
 		m.todoIsSpinning = false
 	}
+	m.probedSession = msg.forSession
+	m.probedSessionBusy = msg.sessionBusy
+	m.backgroundJobs = msg.backgroundJobs
 	if prevBusy != busy {
 		m.renderPills()
 	}
@@ -228,14 +304,14 @@ func (m *UI) dispatchPromptQueueRefresh() tea.Cmd {
 		return nil
 	}
 	if !m.hasSession() {
-		m.promptQueueItems = nil
 		m.promptQueueCheckedAt = time.Now()
 		// Bump the generation so any in-flight fetch scoped to the
 		// now-departed session is discarded rather than repopulating the
 		// queue.
 		m.invalidatePromptQueue()
-		if m.promptQueue != 0 {
-			m.promptQueue = 0
+		prev := m.promptQueue.Shown()
+		m.promptQueue.Reset()
+		if prev != 0 {
 			m.updateLayoutAndSize()
 		}
 		return nil
@@ -268,10 +344,17 @@ func (m *UI) applyPromptQueue(msg promptQueueMsg) []tea.Cmd {
 		return nil
 	}
 	m.promptQueueCheckedAt = time.Now()
-	itemsChanged := !slices.Equal(m.promptQueueItems, msg.prompts)
-	countChanged := len(msg.prompts) != m.promptQueue
-	m.promptQueueItems = msg.prompts
-	m.promptQueue = len(msg.prompts)
+	prevItems := m.promptQueue.Items()
+	m.promptQueue.SetFetched(msg.prompts)
+	itemsChanged := !slices.Equal(prevItems, m.promptQueue.Items())
+	countChanged := len(prevItems) != m.promptQueue.Shown()
+	// A report waits in the queue until the model reads it, but its
+	// subagent is already done.
+	for _, prompt := range msg.prompts {
+		if report, ok := message.ParseSubAgentReportPrompt(prompt); ok && !report.IsJob() {
+			m.markDispatchReported(report.Label)
+		}
+	}
 	if countChanged {
 		m.updateLayoutAndSize()
 	} else if itemsChanged {
@@ -289,7 +372,7 @@ func (m *UI) staleWorkspaceRefreshCmds() []tea.Cmd {
 		return nil
 	}
 	var cmds []tea.Cmd
-	if !m.agentBusyCache.fresh(busyCacheTTL) || !m.yoloCache.fresh(busyCacheTTL) {
+	if !m.agentBusyCache.fresh(busyCacheTTL) || !m.permModeCache.fresh(busyCacheTTL) {
 		if cmd := m.dispatchBusyRefresh(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
@@ -312,30 +395,16 @@ func (m *UI) staleWorkspaceRefreshCmds() []tea.Cmd {
 	return cmds
 }
 
-// toggleYoloMode flips permission auto-approval and writes the new value
-// through the yolo cache (no re-probe needed) and the editor prompt. Shared
-// by the direct keybinding and the commands-dialog action so both stay
-// write-through. Returns the new mode.
-func (m *UI) toggleYoloMode() bool {
-	yolo := !m.com.Workspace.PermissionSkipRequests()
-	m.com.Workspace.PermissionSetSkipRequests(yolo)
-	m.yoloCache.set(yolo)
-	// Supersede any in-flight busy/yolo probe: its result carries the old
-	// generation and would otherwise overwrite the value we just wrote.
-	// Bump the generation (rather than invalidateBusyCaches, which would
-	// clear the fresh value) so applyBusyState's guard discards and
-	// re-dispatches the stale probe.
-	m.busyFetchGen++
-	m.setEditorPrompt(yolo)
-	// Any explicit toggle hands YOLO ownership back to the user; the
-	// Shift+Tab cycle re-claims it right after its own call.
-	m.cycleYolo = false
-	return yolo
+// permModeCached reports the memoized permission mode. Toggles write
+// through the cache; the Update-tail backstop keeps it bounded-stale
+// otherwise.
+func (m *UI) permModeCached() permission.PermissionMode {
+	return m.permModeCache.val
 }
 
-// yoloModeCached reports the memoized permission-skip ("yolo") mode. Toggles
-// write through the cache; the Update-tail backstop keeps it bounded-stale
-// otherwise.
-func (m *UI) yoloModeCached() bool {
-	return m.yoloCache.val
+// yoloActive reports whether the memoized permission mode skips permission
+// prompts. Sysadmin skips them too, differing from yolo only in dropping the
+// exec-time block list, which the input-mode cycle has no stake in.
+func (m *UI) yoloActive() bool {
+	return m.permModeCached() != permission.PermissionModeNormal
 }

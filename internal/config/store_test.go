@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/oauth"
+	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -111,31 +113,120 @@ func TestConfigStore_HasConfigField_WorkspaceScopeGuard(t *testing.T) {
 	require.False(t, has)
 }
 
+func TestConfigStore_ShouldOnboard(t *testing.T) {
+	t.Parallel()
+
+	t.Run("fresh install with environment credentials", func(t *testing.T) {
+		t.Parallel()
+
+		providers := csync.NewMap[string, ProviderConfig]()
+		providers.Set("openai", ProviderConfig{APIKey: "env-key"})
+		store := &ConfigStore{
+			config: &Config{Providers: providers},
+		}
+
+		require.True(t, store.ShouldOnboard())
+	})
+
+	t.Run("configured from a global user config", func(t *testing.T) {
+		t.Parallel()
+
+		providers := csync.NewMap[string, ProviderConfig]()
+		providers.Set("openai", ProviderConfig{APIKey: "key"})
+		store := &ConfigStore{
+			config:      &Config{Providers: providers},
+			loadedPaths: []string{GlobalConfigData()},
+		}
+
+		require.False(t, store.ShouldOnboard())
+	})
+
+	t.Run("project config alone does not mark the install onboarded", func(t *testing.T) {
+		t.Parallel()
+
+		providers := csync.NewMap[string, ProviderConfig]()
+		providers.Set("openai", ProviderConfig{APIKey: "env-key"})
+		store := &ConfigStore{
+			config:      &Config{Providers: providers},
+			loadedPaths: []string{"/project/crush.json"},
+		}
+
+		require.True(t, store.ShouldOnboard())
+	})
+
+	t.Run("config file without usable providers", func(t *testing.T) {
+		t.Parallel()
+
+		store := &ConfigStore{
+			config:      &Config{Providers: csync.NewMap[string, ProviderConfig]()},
+			loadedPaths: []string{GlobalConfigData()},
+		}
+
+		require.True(t, store.ShouldOnboard())
+	})
+}
+
 func TestConfigStore_RuntimeOverrides_Independent(t *testing.T) {
 	t.Parallel()
 
 	store1 := &ConfigStore{config: &Config{}}
 	store2 := &ConfigStore{config: &Config{}}
 
-	require.False(t, store1.Overrides().SkipPermissionRequests)
-	require.False(t, store2.Overrides().SkipPermissionRequests)
+	require.Equal(t, permission.PermissionModeNormal, store1.Overrides().PermissionMode)
+	require.Equal(t, permission.PermissionModeNormal, store2.Overrides().PermissionMode)
 
-	store1.Overrides().SkipPermissionRequests = true
+	store1.UpdateOverrides(func(o *RuntimeOverrides) {
+		o.PermissionMode = permission.PermissionModeYolo
+	})
 
-	require.True(t, store1.Overrides().SkipPermissionRequests)
-	require.False(t, store2.Overrides().SkipPermissionRequests)
+	require.Equal(t, permission.PermissionModeYolo, store1.Overrides().PermissionMode)
+	require.Equal(t, permission.PermissionModeNormal, store2.Overrides().PermissionMode)
 }
 
-func TestConfigStore_RuntimeOverrides_MutableViaPointer(t *testing.T) {
+func TestConfigStore_RuntimeOverrides_ReturnsCopy(t *testing.T) {
 	t.Parallel()
 
 	store := &ConfigStore{config: &Config{}}
+	store.UpdateOverrides(func(o *RuntimeOverrides) {
+		o.EnabledChannels = []string{"a"}
+		o.Prompts = PromptPaths{"coder": "/a.md"}
+		o.Models = map[SelectedModelType]SelectedModel{SelectedModelTypeLarge: {Model: "a"}}
+	})
+
 	overrides := store.Overrides()
+	overrides.PermissionMode = permission.PermissionModeYolo
+	overrides.EnabledChannels[0] = "b"
+	overrides.Prompts["coder"] = "/b.md"
+	overrides.Models[SelectedModelTypeLarge] = SelectedModel{Model: "b"}
 
-	require.False(t, overrides.SkipPermissionRequests)
+	got := store.Overrides()
+	require.Equal(t, permission.PermissionModeNormal, got.PermissionMode)
+	require.Equal(t, []string{"a"}, got.EnabledChannels)
+	require.Equal(t, "/a.md", got.Prompts["coder"])
+	require.Equal(t, "a", got.Models[SelectedModelTypeLarge].Model)
+}
 
-	overrides.SkipPermissionRequests = true
-	require.True(t, store.Overrides().SkipPermissionRequests)
+// Reading overrides while a reload replaces them must not race.
+func TestConfigStore_RuntimeOverrides_ConcurrentReadAndReplace(t *testing.T) {
+	t.Parallel()
+
+	store := &ConfigStore{config: &Config{}}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 1000 {
+			store.writeMu.Lock()
+			overrides := store.overrides
+			overrides.EnabledChannels = []string{"server:x"}
+			store.overrides = overrides
+			store.writeMu.Unlock()
+		}
+	})
+	wg.Go(func() {
+		for range 1000 {
+			_ = len(store.Overrides().EnabledChannels)
+		}
+	})
+	wg.Wait()
 }
 
 func TestGlobalWorkspaceDir(t *testing.T) {
@@ -345,7 +436,7 @@ func TestReloadFromDisk_UsesNewConfigValues(t *testing.T) {
 	require.NoError(t, os.WriteFile(configPath, []byte(initialConfig), 0o600))
 
 	// Load initial config properly
-	store, err := Load(dir, dir, false)
+	store, err := Load(t.Context(), dir, dir, false)
 	require.NoError(t, err)
 
 	// Set globalDataPath for the test (Load doesn't set this directly)
@@ -398,7 +489,7 @@ func TestSetConfigField_AutoReloads(t *testing.T) {
 	require.NoError(t, os.WriteFile(configPath, []byte(initialConfig), 0o600))
 
 	// Load initial config
-	store, err := Load(dir, dir, false)
+	store, err := Load(t.Context(), dir, dir, false)
 	require.NoError(t, err)
 
 	// Verify initial state
@@ -433,7 +524,7 @@ func TestRemoveConfigField_AutoReloads(t *testing.T) {
 	require.NoError(t, os.WriteFile(configPath, []byte(initialConfig), 0o600))
 
 	// Load initial config
-	store, err := Load(dir, dir, false)
+	store, err := Load(t.Context(), dir, dir, false)
 	require.NoError(t, err)
 
 	// Set globalDataPath and capture snapshot
@@ -480,7 +571,9 @@ func TestSetConfigField_AutoReloadSkipsWhenNoWorkingDir(t *testing.T) {
 // TestAutoReloadDisabledDuringReload verifies that auto-reload is suppressed
 // during ReloadFromDisk to prevent re-entrant/nested reload calls.
 func TestAutoReloadDisabledDuringReload(t *testing.T) {
-	t.Parallel()
+	// Load rewrites the global config; keep it off the one other tests share.
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
 
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "crush.json")
@@ -499,7 +592,7 @@ func TestAutoReloadDisabledDuringReload(t *testing.T) {
 
 	// Load will trigger configureProviders which removes anthropic OAuth config.
 	// This should NOT cause infinite recursion — writeMu prevents re-entrant reloads.
-	store, err := Load(dir, dir, false)
+	store, err := Load(t.Context(), dir, dir, false)
 	require.NoError(t, err)
 
 	// Capture snapshot and verify reload also works without recursion
@@ -528,7 +621,7 @@ func TestSetConfigFields_AutoReloadsAtomically(t *testing.T) {
 	require.NoError(t, os.WriteFile(configPath, []byte(initialConfig), 0o600))
 
 	// Load initial config.
-	store, err := Load(dir, dir, false)
+	store, err := Load(t.Context(), dir, dir, false)
 	require.NoError(t, err)
 
 	// Set globalDataPath and capture snapshot.

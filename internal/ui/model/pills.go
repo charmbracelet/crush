@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/chat"
@@ -67,8 +68,10 @@ func queuePill(queue int, t *styles.Styles) string {
 
 // todoPill renders the todo progress pill with optional spinner and task name.
 // When the panel is expanded the current task is omitted from the pill, since
-// the list below already shows it.
-func todoPill(todos []session.Todo, spinnerView string, expanded bool, t *styles.Styles) string {
+// the list below already shows it. maxWidth bounds the whole pill, frame
+// included, so the task text shrinks (or drops) before it pushes the ctrl+t
+// hint off the row.
+func todoPill(todos []session.Todo, spinnerView string, expanded bool, t *styles.Styles, maxWidth int) string {
 	if !hasIncompleteTodos(todos) {
 		return ""
 	}
@@ -99,11 +102,14 @@ func todoPill(todos []session.Todo, spinnerView string, expanded bool, t *styles
 		if currentTodo.ActiveForm != "" {
 			taskText = currentTodo.ActiveForm
 		}
-		if ansi.StringWidth(taskText) > maxTaskDisplayLength {
-			taskText = ansi.Truncate(taskText, maxTaskDisplayLength-1, "…")
+		content = fmt.Sprintf("%s %s %s", spinnerView, label, progress)
+		taskWidth := min(maxTaskDisplayLength, maxWidth-t.Pills.Focused.GetHorizontalFrameSize()-lipgloss.Width(content)-2)
+		if taskWidth >= 4 {
+			if ansi.StringWidth(taskText) > taskWidth {
+				taskText = ansi.Truncate(taskText, taskWidth-1, "…")
+			}
+			content += "  " + t.Pills.TodoCurrentTask.Render(taskText)
 		}
-		task := t.Pills.TodoCurrentTask.Render(taskText)
-		content = fmt.Sprintf("%s %s %s  %s", spinnerView, label, progress, task)
 	} else {
 		content = fmt.Sprintf("%s %s", label, progress)
 	}
@@ -117,19 +123,15 @@ func todoList(sessionTodos []session.Todo, spinnerView string, t *styles.Styles,
 }
 
 // queueList renders the expanded queue items list.
-func queueList(queueItems []string, t *styles.Styles) string {
+func queueList(queueItems []string, t *styles.Styles, width int) string {
 	if len(queueItems) == 0 {
 		return ""
 	}
 
-	var lines []string
+	prefix := t.Pills.QueueItemPrefix.Render() + " "
+	lines := make([]string, 0, len(queueItems))
 	for _, item := range queueItems {
-		text := item
-		if ansi.StringWidth(text) > maxQueueDisplayLength {
-			text = ansi.Truncate(text, maxQueueDisplayLength-1, "…")
-		}
-		prefix := t.Pills.QueueItemPrefix.Render() + " "
-		lines = append(lines, prefix+t.Pills.QueueItemText.Render(text))
+		lines = append(lines, prefix+ansi.Truncate(queueItem(item, t), max(0, min(maxQueueDisplayLength, width-lipgloss.Width(prefix))), "…"))
 	}
 
 	return strings.Join(lines, "\n")
@@ -194,6 +196,22 @@ func cronItemPrefix(task scheduler.Task, t *styles.Styles) string {
 	return t.Pills.CronItemPrefix.Render()
 }
 
+// queueItem renders one queued prompt on a single line. A subagent report
+// reads like its transcript header, not the raw markup the model gets.
+func queueItem(item string, t *styles.Styles) string {
+	report, ok := message.ParseSubAgentReportPrompt(item)
+	if !ok {
+		return t.Pills.QueueItemText.Render(singleLine(item))
+	}
+	return chat.ReportTitle(t, report)
+}
+
+// singleLine collapses runs of whitespace, newlines included, so a queued
+// item takes exactly the one row the pills area reserves for it.
+func singleLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
 // pillsHeightReasonableTerminalHeight is the minimum terminal height at which
 // we auto-expand pills when there are incomplete todos.
 const pillsHeightReasonableTerminalHeight = 40
@@ -210,7 +228,7 @@ func (m *UI) autoExpandPillsIfReasonable() tea.Cmd {
 	if m.height < pillsHeightReasonableTerminalHeight {
 		return nil
 	}
-	hasPills := hasIncompleteTodos(m.session.Todos) || m.promptQueue > 0 || len(m.cronTasks) > 0
+	hasPills := hasIncompleteTodos(m.session.Todos) || m.promptQueue.Shown() > 0 || len(m.cronTasks) > 0
 	if !hasPills {
 		return nil
 	}
@@ -235,7 +253,7 @@ func (m *UI) togglePillsExpanded() tea.Cmd {
 	if !m.hasSession() {
 		return nil
 	}
-	hasPills := hasIncompleteTodos(m.session.Todos) || m.promptQueue > 0 || len(m.cronTasks) > 0
+	hasPills := hasIncompleteTodos(m.session.Todos) || m.promptQueue.Shown() > 0 || len(m.cronTasks) > 0
 	if !hasPills {
 		return nil
 	}
@@ -271,7 +289,7 @@ func (m *UI) pillSectionsWithContent() []pillSection {
 	if hasIncompleteTodos(m.session.Todos) {
 		sections = append(sections, pillSectionTodos)
 	}
-	if m.promptQueue > 0 {
+	if m.promptQueue.Shown() > 0 {
 		sections = append(sections, pillSectionQueue)
 	}
 	if len(m.cronTasks) > 0 {
@@ -317,6 +335,28 @@ func (m *UI) effectiveFocusedSection() pillSection {
 	return sections[0]
 }
 
+// pillsAttachmentGap reports whether the open list needs a blank row above
+// the attachments, which otherwise sit flush against it.
+func (m *UI) pillsAttachmentGap() bool {
+	return m.pillsExpanded && m.hasAttachments()
+}
+
+// hasAttachments reports whether the editor holds any attachments.
+func (m *UI) hasAttachments() bool {
+	return m.attachments != nil && len(m.attachments.List()) > 0
+}
+
+// changeAttachments runs change and relays out if it moved the pills gap.
+func (m *UI) changeAttachments(change func() bool) bool {
+	hadGap := m.pillsAttachmentGap()
+	changed := change()
+	if m.pillsAttachmentGap() != hadGap {
+		m.updateLayoutAndSize()
+		m.invalidateFrames()
+	}
+	return changed
+}
+
 // pillsAreaHeight calculates the total height needed for the pills area.
 func (m *UI) pillsAreaHeight() int {
 	if !m.hasSession() {
@@ -328,7 +368,7 @@ func (m *UI) pillsAreaHeight() int {
 		return 0
 	}
 	hasIncomplete := hasIncompleteTodos(m.session.Todos)
-	hasQueue := m.promptQueue > 0
+	hasQueue := m.promptQueue.Shown() > 0
 	hasCron := len(m.cronTasks) > 0
 	hasPills := hasIncomplete || hasQueue || hasCron
 	if !hasPills {
@@ -344,15 +384,31 @@ func (m *UI) pillsAreaHeight() int {
 			}
 		case pillSectionQueue:
 			if hasQueue {
-				pillsAreaHeight += m.promptQueue
+				pillsAreaHeight += m.promptQueue.Shown()
 			}
 		case pillSectionCron:
 			if hasCron {
 				pillsAreaHeight += len(m.cronTasks)
 			}
 		}
+		if m.pillsAttachmentGap() {
+			pillsAreaHeight++
+		}
 	}
 	return pillsAreaHeight
+}
+
+// todoSpinnerVisible reports whether the pills show a spinning in-progress
+// todo, so the animation clock must keep ticking for it. Like the subagent
+// spinner its frame is derived from the time (see spinnerFrameIndex). The
+// pills stay visible behind dialogs, so an open dialog does not stop it.
+func (m *UI) todoSpinnerVisible() bool {
+	return m.todoIsSpinning &&
+		m.state == uiChat &&
+		m.hasSession() &&
+		hasInProgressTodo(m.session.Todos) &&
+		m.activeInline == nil &&
+		m.layout.pills.Dx() > 0
 }
 
 // renderPills renders the pills panel and stores it in m.pillsView.
@@ -375,7 +431,7 @@ func (m *UI) renderPills() {
 	contentWidth := max(width-paddingLeft, 0)
 
 	hasIncomplete := hasIncompleteTodos(m.session.Todos)
-	hasQueue := m.promptQueue > 0
+	hasQueue := m.promptQueue.Shown() > 0
 	hasCron := len(m.cronTasks) > 0
 
 	if !hasIncomplete && !hasQueue && !hasCron {
@@ -390,15 +446,30 @@ func (m *UI) renderPills() {
 
 	inProgressIcon := t.Tool.TodoInProgressIcon.Render(styles.SpinnerIcon)
 	if m.todoIsSpinning {
-		inProgressIcon = m.todoSpinner.View()
+		m.lastTodoSpinnerFrame = spinnerFrameIndex(m.animClock.clock())
+		inProgressIcon = t.Pills.TodoSpinner.Render(subAgentSpinnerFrames[m.lastTodoSpinnerFrame])
+	}
+
+	helpDesc := "open"
+	if m.pillsExpanded {
+		helpDesc = "close"
+	}
+	helpKey := t.Pills.HelpKey.Render("ctrl+t")
+	helpText := t.Pills.HelpText.Render(helpDesc)
+	helpHint := lipgloss.JoinHorizontal(lipgloss.Center, helpKey, " ", helpText)
+
+	var queue string
+	if hasQueue {
+		queue = queuePill(m.promptQueue.Shown(), t)
 	}
 
 	var pills []string
 	if hasIncomplete {
-		pills = append(pills, todoPill(m.session.Todos, inProgressIcon, m.pillsExpanded, t))
+		todoWidth := contentWidth - lipgloss.Width(queue) - lipgloss.Width(helpHint) - 1
+		pills = append(pills, todoPill(m.session.Todos, inProgressIcon, m.pillsExpanded, t, todoWidth))
 	}
 	if hasQueue {
-		pills = append(pills, queuePill(m.promptQueue, t))
+		pills = append(pills, queue)
 	}
 	if hasCron {
 		pills = append(pills, cronPill(m.cronTasks, t))
@@ -414,8 +485,8 @@ func (m *UI) renderPills() {
 			// Render from the memoized queue (fetched off-thread, see
 			// workspace_cache.go): renderPills runs on the Update/View
 			// path and must never block on a workspace round-trip.
-			if len(m.promptQueueItems) > 0 {
-				expandedList = queueList(m.promptQueueItems, t)
+			if items := m.promptQueue.Items(); len(items) > 0 {
+				expandedList = queueList(items, t, contentWidth)
 			}
 		} else if cronFocused && hasCron {
 			expandedList = cronList(m.cronTasks, t)
@@ -427,19 +498,14 @@ func (m *UI) renderPills() {
 	}
 
 	pillsRow := lipgloss.JoinHorizontal(lipgloss.Top, pills...)
-
-	helpDesc := "open"
-	if m.pillsExpanded {
-		helpDesc = "close"
-	}
-	helpKey := t.Pills.HelpKey.Render("ctrl+t")
-	helpText := t.Pills.HelpText.Render(helpDesc)
-	helpHint := lipgloss.JoinHorizontal(lipgloss.Center, helpKey, " ", helpText)
 	pillsRow = lipgloss.JoinHorizontal(lipgloss.Center, pillsRow, " ", helpHint)
 
 	pillsArea := pillsRow
 	if expandedList != "" {
 		pillsArea = lipgloss.JoinVertical(lipgloss.Left, pillsRow, expandedList)
+	}
+	if m.pillsAttachmentGap() {
+		pillsArea += "\n"
 	}
 
 	m.pillsView = t.Pills.Area.MaxWidth(width).PaddingLeft(paddingLeft).Render(pillsArea)

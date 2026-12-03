@@ -1,16 +1,11 @@
 package dialog
 
 import (
-	"strings"
-
-	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/pkg/browser"
 )
 
@@ -33,19 +28,16 @@ const (
 // appears, and the final success or error. The only local action it performs
 // is opening the URL in the user's browser.
 type AWSSSO struct {
-	com *common.Common
+	authBase
 
 	state   awsSSOState
 	command string
 
-	spinner spinner.Model
-	help    help.Model
-	keyMap  struct {
-		Open  key.Binding
-		Close key.Binding
+	keyMap struct {
+		Open    key.Binding
+		CopyURL key.Binding
 	}
 
-	width  int
 	url    string
 	errMsg string
 }
@@ -59,25 +51,20 @@ func NewAWSSSO(com *common.Common, command string) (*AWSSSO, tea.Cmd) {
 	t := com.Styles
 
 	m := &AWSSSO{
-		com:     com,
-		command: command,
-		width:   0, // Set dynamically in Draw().
-		state:   awsSSOStateWaiting,
+		authBase: newAuthBase(com, t.Dialog.OAuth.Spinner),
+		command:  command,
+		state:    awsSSOStateWaiting,
 	}
-
-	m.spinner = spinner.New(
-		spinner.WithSpinner(spinner.Dot),
-		spinner.WithStyle(t.Dialog.OAuth.Spinner),
-	)
-
-	m.help = help.New()
-	m.help.Styles = t.DialogHelpStyles()
 
 	m.keyMap.Open = key.NewBinding(
 		key.WithKeys("enter", "ctrl+y"),
 		key.WithHelp("enter", "open in browser"),
 	)
-	m.keyMap.Close = CloseKey
+	// Same keys as the MCP dialog, which also has no code to copy.
+	m.keyMap.CopyURL = key.NewBinding(
+		key.WithKeys("c", "u"),
+		key.WithHelp("c", "copy url"),
+	)
 
 	return m, m.spinner.Tick
 }
@@ -111,11 +98,7 @@ func (m *AWSSSO) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
 	case spinner.TickMsg:
 		if m.state == awsSSOStateWaiting {
-			var cmd tea.Cmd
-			m.spinner, cmd = m.spinner.Update(msg)
-			if cmd != nil {
-				return ActionCmd{cmd}
-			}
+			return m.tickSpinner(msg)
 		}
 
 	case tea.KeyPressMsg:
@@ -128,7 +111,12 @@ func (m *AWSSSO) HandleMsg(msg tea.Msg) Action {
 				return ActionClose{}
 			}
 
-		case key.Matches(msg, m.keyMap.Close):
+		case key.Matches(msg, m.keyMap.CopyURL):
+			if m.state == awsSSOStateWaiting && m.url != "" {
+				return ActionCmd{common.CopyToClipboard(m.url, "URL copied to clipboard")}
+			}
+
+		case key.Matches(msg, CloseKey):
 			return ActionClose{}
 		}
 	}
@@ -138,135 +126,43 @@ func (m *AWSSSO) HandleMsg(msg tea.Msg) Action {
 
 // Draw renders the AWS SSO auth dialog.
 func (m *AWSSSO) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	var (
-		t           = m.com.Styles
-		dialogWidth = max(0, min(60, area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
-		dialogStyle = t.Dialog.View.Width(dialogWidth)
-	)
-	m.width = dialogWidth
-	view := dialogStyle.Render(m.dialogContent())
+	t := m.com.Styles
+	width, innerWidth := authWidths(t, area, authDialogMaxWidth)
+	help := renderDialogHelp(t, &m.help, m, innerWidth)
+	view, _ := authFrame(t, width, area.Dy(), "AWS SSO Authentication", m.body(innerWidth), help, false)
 	DrawCenter(scr, area, view)
 	return nil
 }
 
-func (m *AWSSSO) dialogContent() string {
+// body renders the dialog's content for the current state, innerWidth
+// cells wide.
+func (m *AWSSSO) body(innerWidth int) []authPart {
 	t := m.com.Styles
-	innerWidth := m.width - t.Dialog.View.GetHorizontalFrameSize()
-
-	elements := []string{
-		m.headerContent(),
-		m.innerDialogContent(),
-		renderDialogHelp(t, &m.help, m, innerWidth),
-	}
-	return strings.Join(elements, "\n")
-}
-
-func (m *AWSSSO) headerContent() string {
-	var (
-		t            = m.com.Styles
-		titleStyle   = t.Dialog.Title
-		dialogStyle  = t.Dialog.View.Width(m.width)
-		headerOffset = titleStyle.GetHorizontalFrameSize() + dialogStyle.GetHorizontalFrameSize()
-		dialogTitle  = "AWS SSO Authentication"
-	)
-	return common.DialogTitle(t, titleStyle.Render(dialogTitle), m.width-headerOffset, t.Dialog.TitleGradFromColor, t.Dialog.TitleGradToColor)
-}
-
-func (m *AWSSSO) innerDialogContent() string {
-	var (
-		t                = m.com.Styles
-		instructionStyle = t.Dialog.OAuth.Instructions
-		enterKeyStyle    = t.Dialog.OAuth.Enter
-		successStyle     = t.Dialog.OAuth.Success
-		linkStyle        = t.Dialog.OAuth.Link
-		errorStyle       = t.Dialog.OAuth.ErrorText
-		statusTextStyle  = t.Dialog.OAuth.StatusText
-	)
-
-	// innerWidth is the dialog's content area (total minus the View
-	// border). Every block sizes to this and uses padding for the inset, so
-	// nothing is re-wrapped when the dialog frame renders it.
-	innerWidth := m.width - t.Dialog.View.GetHorizontalFrameSize()
+	gap := authGapPart()
 
 	switch m.state {
 	case awsSSOStateWaiting:
 		if m.url != "" {
-			// URL found; show it and wait for auth to complete. Render each
-			// text segment with its own style: wrapping the whole string in
-			// one style would drop the text color after enterKeyStyle's
-			// reset code.
-			instructionText := instructionStyle.Render("Press ") +
-				enterKeyStyle.Render("enter") +
-				instructionStyle.Render(" to open the authorization page.")
-			instructions := lipgloss.NewStyle().
-				Width(innerWidth).
-				Padding(0, 1).
-				Render(instructionText)
-
-			displayURL := ansi.Truncate(m.url, max(0, innerWidth-2), "…") // -2 for padding
-			link := linkStyle.Hyperlink(m.url, "id=aws-sso-verify").Render(displayURL)
-			urlBox := lipgloss.NewStyle().
-				Width(innerWidth).
-				Padding(0, 1).
-				Align(lipgloss.Center).
-				Render(link)
-
-			waiting := statusTextStyle.
-				Width(innerWidth).
-				Padding(0, 1).
-				Render(
-					successStyle.Render(m.spinner.View()) +
-						statusTextStyle.Render("Waiting for authentication..."),
-				)
-
-			return lipgloss.JoinVertical(
-				lipgloss.Left,
-				"",
-				instructions,
-				"",
-				urlBox,
-				"",
-				waiting,
-				"",
-			)
+			// URL found; show it and wait for auth to complete.
+			// Show the whole URL, broken at fixed widths: the user code
+			// sits at its end. Each piece keeps the hyperlink.
+			urlBox := authLinkBlock(t, innerWidth, m.url, "aws-sso-verify", "")
+			waiting := authSpinnerLine(t, m.spinner, innerWidth, "Waiting for authentication...")
+			return []authPart{gap, authClipPart(urlBox), gap, authTextPart(waiting), gap}
 		}
 
 		// No URL yet; still waiting for command output.
-		spinnerLine := statusTextStyle.
-			Width(innerWidth).
-			Padding(0, 1).
-			Render(
-				successStyle.Render(m.spinner.View()) +
-					statusTextStyle.Render("Starting "+m.command+"..."),
-			)
-		return lipgloss.JoinVertical(lipgloss.Left, "", spinnerLine, "")
+		spinnerLine := authSpinnerLine(t, m.spinner, innerWidth, "Starting "+m.command+"...")
+		return []authPart{gap, authTextPart(spinnerLine), gap}
 
 	case awsSSOStateSuccess:
-		return successStyle.
-			Width(innerWidth).
-			Align(lipgloss.Center).
-			Render("✓ Authentication successful!")
+		return authSuccessParts(t, innerWidth)
 
 	case awsSSOStateError:
-		header := errorStyle.
-			Width(innerWidth).
-			Padding(0, 1).
-			Render("Authentication failed.")
-
-		if m.errMsg == "" {
-			return header
-		}
-
-		flattened := strings.Join(strings.Fields(strings.TrimSpace(m.errMsg)), " ")
-		detail := statusTextStyle.
-			Width(innerWidth).
-			Padding(0, 1).
-			Render(flattened)
-
-		return lipgloss.JoinVertical(lipgloss.Left, "", header, "", detail, "")
+		return authErrorParts(t, innerWidth, m.errMsg)
 
 	default:
-		return ""
+		return nil
 	}
 }
 
@@ -279,19 +175,14 @@ func (m *AWSSSO) FullHelp() [][]key.Binding {
 func (m *AWSSSO) ShortHelp() []key.Binding {
 	switch m.state {
 	case awsSSOStateError:
-		return []key.Binding{m.keyMap.Close}
+		return []key.Binding{authEscKey(true)}
 	case awsSSOStateSuccess:
-		return []key.Binding{
-			key.NewBinding(
-				key.WithKeys("enter", "ctrl+y", "esc"),
-				key.WithHelp("enter", "close"),
-			),
-		}
+		return []key.Binding{finishKey("close")}
 	default:
 		if m.url != "" {
-			return []key.Binding{m.keyMap.Open, m.keyMap.Close}
+			return []key.Binding{m.keyMap.Open, authEscKey(false), m.keyMap.CopyURL}
 		}
-		return []key.Binding{m.keyMap.Close}
+		return []key.Binding{authEscKey(false)}
 	}
 }
 

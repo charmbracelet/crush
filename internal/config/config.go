@@ -10,13 +10,18 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"text/template"
 	"time"
 
-	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/hooks"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/oauth/copilot"
+	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/invopop/jsonschema"
 )
 
@@ -104,6 +109,24 @@ type ProviderConfig struct {
 	APIKeyTemplate string `json:"-"`
 	// OAuthToken for providers that use OAuth2 authentication.
 	OAuthToken *oauth.Token `json:"oauth,omitempty" jsonschema:"description=OAuth2 token for authentication with the provider"`
+	// Auth describes an OAuth flow for a provider that Crush does not
+	// ship, so signing in needs no code: declare the issuer and client,
+	// then run crush login. Absent means the provider authenticates with
+	// APIKey alone, which is how every custom provider always has.
+	Auth *oauth.AuthSpec `json:"auth,omitempty" jsonschema:"description=OAuth configuration that lets crush login authenticate this provider"`
+	// Usage declares an endpoint that reports the quota left on a
+	// subscription plan, so a plugin can surface remaining allowance with no
+	// Crush code. See [oauth.UsageSpec].
+	Usage *oauth.UsageSpec `json:"usage,omitempty" jsonschema:"description=Endpoint that reports the quota remaining on this provider's plan"`
+	// Gateway rewrites the provider's traffic through jq programs a plugin
+	// declares, which is how a provider whose wire format differs from what
+	// its SDK speaks is added from configuration. See [oauth.GatewaySpec].
+	Gateway *oauth.GatewaySpec `json:"gateway,omitempty" jsonschema:"description=jq programs rewriting requests and responses to the provider's wire format"`
+	// Catalog reads the provider's own model listing at load time through a
+	// jq program a plugin declares, which is how a provider whose catalog
+	// names fields Crush has never seen still reports context windows and
+	// capability lists. See [oauth.CatalogSpec].
+	Catalog *oauth.CatalogSpec `json:"catalog,omitempty" jsonschema:"description=Endpoint and jq program that read the provider's model catalog"`
 	// Marks the provider as disabled.
 	Disable bool `json:"disable,omitempty" jsonschema:"description=Whether this provider is disabled,default=false"`
 
@@ -163,32 +186,11 @@ type ProviderConfig struct {
 
 // ToProvider converts the [ProviderConfig] to a [catwalk.Provider].
 func (c *ProviderConfig) ToProvider() catwalk.Provider {
-	// Convert config provider to provider.Provider format
-	provider := catwalk.Provider{
+	return catwalk.Provider{
 		Name:   c.Name,
 		ID:     catwalk.InferenceProvider(c.ID),
-		Models: make([]catwalk.Model, len(c.Models)),
+		Models: c.Models,
 	}
-
-	// Convert models
-	for i, model := range c.Models {
-		provider.Models[i] = catwalk.Model{
-			ID:                     model.ID,
-			Name:                   model.Name,
-			CostPer1MIn:            model.CostPer1MIn,
-			CostPer1MOut:           model.CostPer1MOut,
-			CostPer1MInCached:      model.CostPer1MInCached,
-			CostPer1MOutCached:     model.CostPer1MOutCached,
-			ContextWindow:          model.ContextWindow,
-			DefaultMaxTokens:       model.DefaultMaxTokens,
-			CanReason:              model.CanReason,
-			ReasoningLevels:        model.ReasoningLevels,
-			DefaultReasoningEffort: model.DefaultReasoningEffort,
-			SupportsImages:         model.SupportsImages,
-		}
-	}
-
-	return provider
 }
 
 func (c *ProviderConfig) SetupGitHubCopilot() {
@@ -204,6 +206,12 @@ func (c *ProviderConfig) HasAPIKey(resolver VariableResolver) bool {
 	}
 	v, err := resolver.ResolveValue(c.APIKey)
 	return err == nil && v != ""
+}
+
+// UsesOAuth reports whether the provider signs in through an OAuth flow
+// declared in its config rather than a static API key.
+func (c *ProviderConfig) UsesOAuth() bool {
+	return c != nil && c.Auth.IsOAuth()
 }
 
 type MCPType string
@@ -309,7 +317,7 @@ type MCPChannelReply struct {
 // MCPChannelReplyRoute maps one kind of inbound channel push onto the MCP
 // tool call that delivers a reply to it.
 type MCPChannelReplyRoute struct {
-	// Tool is the MCP tool (bare name, without the mcp_<server>_ prefix)
+	// Tool is the MCP tool (bare name, without the mcp__<server>__ prefix)
 	// invoked to deliver the reply.
 	Tool string `json:"tool" jsonschema:"required,description=MCP tool name that sends the reply,example=send_message_to_user"`
 	// TargetParam is the tool argument that receives the reply target
@@ -342,11 +350,13 @@ type LSPConfig struct {
 type TUIOptions struct {
 	CompactMode bool        `json:"compact_mode,omitempty" jsonschema:"description=Enable compact mode for the TUI interface,default=false"`
 	DiffMode    string      `json:"diff_mode,omitempty" jsonschema:"description=Diff mode for the TUI interface,enum=unified,enum=split"`
-	ActiveTheme string      `json:"active_theme,omitempty" jsonschema:"description=Name of the currently active theme,default=charmtone-panther,example=charmtone-panther,example=gruvbox-dark"`
+	ActiveTheme string      `json:"active_theme,omitempty" jsonschema:"description=Name of the currently active theme,default=charmtone-panther,example=charmtone-panther,example=gruvbox-dark,example=rose-pine,example=keanu,example=kitt"`
 	Completions Completions `json:"completions,omitzero" jsonschema:"description=Completions UI options"`
 	Transparent *bool       `json:"transparent,omitempty" jsonschema:"description=Enable transparent background for the TUI interface,default=false"`
 	Scrollbar   string      `json:"scrollbar,omitempty" jsonschema:"description=Chat scrollbar visibility,enum=default,enum=always,enum=never,default=default"`
+	ScrollSpeed *float64    `json:"scroll_speed,omitempty" jsonschema:"description=Multiplier applied to mouse wheel scroll distance in the chat (1 is the default speed\\, lower values scroll slower\\, higher values scroll faster),default=1,example=2,example=3"`
 	Mouse       *bool       `json:"mouse,omitempty" jsonschema:"description=Enable terminal mouse capture for selection\\, clicks\\, and scrolling in the TUI. Disable to let the terminal emulator or tmux handle text selection and copy/paste,default=true"`
+	NerdFonts   *bool       `json:"nerd_fonts,omitempty" jsonschema:"description=Override Nerd Font glyph detection for the TUI: true forces glyphs on\\, false forces them off\\, and unset keeps automatic detection"`
 	ExitBanner  ExitBanner  `json:"exit_banner,omitempty" jsonschema:"description=Exit banner style after quitting Crush,enum=default,enum=compact,enum=none,default=default"`
 }
 
@@ -355,6 +365,20 @@ type TUIOptions struct {
 // without unwrapping either.
 func (t *TUIOptions) IsTransparent() bool {
 	return t != nil && t.Transparent != nil && *t.Transparent
+}
+
+// DefaultScrollSpeed is the wheel-to-lines multiplier used when the user has
+// not configured one.
+const DefaultScrollSpeed = 1.0
+
+// ScrollSpeedValue returns the configured scroll speed multiplier. The nil
+// receiver and the unset pointer both mean the default. Values are clamped to
+// a small positive minimum so scrolling never inverts or stalls.
+func (t *TUIOptions) ScrollSpeedValue() float64 {
+	if t == nil || t.ScrollSpeed == nil {
+		return DefaultScrollSpeed
+	}
+	return max(*t.ScrollSpeed, 0.1)
 }
 
 // UnmarshalJSON tolerates the legacy string form of the "theme" field.
@@ -430,6 +454,24 @@ const (
 
 type Permissions struct {
 	AllowedTools []string `json:"allowed_tools,omitempty" jsonschema:"description=List of tools that don't require permission prompts,example=bash,example=view"`
+	// BlockedCommands adds to the built-in list of commands treated as
+	// dangerous. Dangerous commands are prompted for in normal mode, and
+	// blocked at exec time when they turn up indirectly.
+	BlockedCommands []string `json:"blocked_commands,omitempty" jsonschema:"description=Extra shell commands to treat as dangerous (prompted for in normal mode),example=kubectl,example=terraform"`
+	// AllowedCommands removes entries from the effective dangerous list,
+	// including the built-in defaults.
+	AllowedCommands []string `json:"allowed_commands,omitempty" jsonschema:"description=Shell commands to drop from the dangerous list so they stop prompting,example=curl,example=ssh"`
+	// SafeCommands are exact command lines that skip the permission prompt
+	// entirely, e.g. "go build" or "cargo check". An entry matches only when
+	// the command is written exactly as given, with no extra arguments and
+	// no flags, so "go build" never covers "go build -o /usr/local/bin/x".
+	//
+	// This is the narrow form on purpose. The built-in list carries a flag
+	// policy per command, which is what lets `git log` through while holding
+	// back `git push` and `git diff --output=FILE`. Expressing that in
+	// configuration would be a small security language, and the thing people
+	// actually want to say is "the exact command I run fifty times a day".
+	SafeCommands []string `json:"safe_commands,omitempty" jsonschema:"description=Exact command lines that skip the permission prompt. Matched literally with no extra arguments,example=go build,example=cargo check"`
 }
 
 type TrailerStyle string
@@ -459,6 +501,7 @@ type Options struct {
 	ContextPaths         []string    `json:"context_paths,omitempty" jsonschema:"description=Paths to files containing context information for the AI,example=.cursorrules,example=CRUSH.md"`
 	GlobalContextPaths   []string    `json:"global_context_paths,omitempty" jsonschema:"description=Paths to files containing global context information for the AI,default=~/.config/crush/CRUSH.md,default=~/.config/AGENTS.md"`
 	SkillsPaths          []string    `json:"skills_paths,omitempty" jsonschema:"description=Paths to directories containing Agent Skills (folders with SKILL.md files),example=~/.config/crush/skills,example=./skills"`
+	GlobalSkillsPaths    []string    `json:"global_skills_paths,omitempty" jsonschema:"description=Global Agent Skills directories. When set\\, these replace the default global directories (~/.config/crush/skills\\, ~/.config/agents/skills\\, ~/.agents/skills\\, ~/.claude/skills),example=~/.config/crush/skills"`
 	TUI                  *TUIOptions `json:"tui,omitempty" jsonschema:"description=Terminal user interface options"`
 	Debug                bool        `json:"debug,omitempty" jsonschema:"description=Enable debug logging,default=false"`
 	DebugLSP             bool        `json:"debug_lsp,omitempty" jsonschema:"description=Enable debug logging for LSP servers,default=false"`
@@ -470,6 +513,7 @@ type Options struct {
 	DataDirectory             string       `json:"data_directory,omitempty" jsonschema:"description=Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.,default=.crush,example=.crush"`
 	DisabledTools             []string     `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=bash,example=sourcegraph"`
 	DisableProviderAutoUpdate bool         `json:"disable_provider_auto_update,omitempty" jsonschema:"description=Disable providers auto-update,default=false"`
+	DisableSubagents          bool         `json:"disable_subagents,omitempty" jsonschema:"description=Prevent agents from starting subagents. Removes the agent\\, agent_dispatch\\, agent_send\\, agent_status\\, agent_stop\\, and agentic_fetch tools,default=false"`
 	DisableDefaultProviders   bool         `json:"disable_default_providers,omitempty" jsonschema:"description=Ignore all default/embedded providers. When enabled\\, providers must be fully specified in the config file with base_url\\, models\\, and api_key - no merging with defaults occurs,default=false"`
 	Attribution               *Attribution `json:"attribution,omitempty" jsonschema:"description=Attribution settings for generated content"`
 	DisableMetrics            bool         `json:"disable_metrics,omitempty" jsonschema:"description=Disable sending metrics,default=false"`
@@ -478,21 +522,119 @@ type Options struct {
 	Progress                  *bool        `json:"progress,omitempty" jsonschema:"description=Show indeterminate progress updates during long operations,default=true"`
 	Notifications             string       `json:"notifications,omitempty" jsonschema:"description=Notification style to use. Options: auto (default)\\, native\\, osc\\, bell\\, disabled. Auto selects based on environment: native for local sessions\\, osc for SSH (with automatic OSC 99/777 detection).,enum=auto,enum=native,enum=osc,enum=bell,enum=disabled,default=auto"`
 	DisabledSkills            []string     `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=crush-config"`
-	RequestTimeout            *int         `json:"request_timeout,omitempty" jsonschema:"description=Timeout in seconds for each LLM API request. Streaming responses are aborted only after this much inactivity\\, so slow but active streams are never killed. 0 disables it\\, negative values are invalid.,default=60,example=120,example=300,example=0"`
+	RequestTimeout            *int         `json:"request_timeout,omitempty" jsonschema:"description=Timeout in seconds for each LLM API request. Streaming responses are aborted only after this much inactivity between tokens\\, so slow but active streams are never killed; the wait for the first token gets at least five minutes for prompt prefill. 0 disables it\\, negative values are invalid.,default=60,example=120,example=300,example=0"`
+	MaxBackgroundJobs         *int         `json:"max_background_jobs,omitempty" jsonschema:"description=How many background shell jobs may run at once in each session. Jobs that have finished never count against it. Across all sessions at most 500 run at once\\, or this many if it is higher. 0 or negative restores the default.,default=50,example=10,example=200"`
+	// PinentryIntegrated renders GPG passphrase/PIN prompts as a native
+	// Crush dialog (loopback pinentry) instead of handing the terminal
+	// over to an external pinentry program. No GPG or git configuration
+	// is modified: the redirect only applies to processes Crush spawns.
+	PinentryIntegrated   *bool                `json:"pinentry_integrated,omitempty" jsonschema:"description=Render GPG passphrase prompts as a native Crush dialog instead of an external pinentry program. Works with file-based keys and security keys and never modifies GPG or git configuration.,default=true"`
+	PinentryCacheTimeout *int                 `json:"pinentry_cache_timeout,omitempty" jsonschema:"description=Seconds Crush keeps an entered GPG passphrase in memory so repeated signing operations do not re-prompt. 0 (the default) disables it; gpg-agent's own cache applies regardless.,default=0,example=300"`
+	Prompts              PromptPaths          `json:"prompts,omitempty" jsonschema:"description=Files that replace Crush's built-in prompts\\, keyed by prompt name. A replacement is used verbatim\\, so anything the built-in template injected (skills\\, context files\\, LSP status) is lost unless the replacement asks for it too."`
+	Experimental         *ExperimentalOptions `json:"experimental,omitempty" jsonschema:"description=Experimental features. They are unfinished and may change or be removed in any release."`
+	Coreutils            CoreutilsMode        `json:"coreutils,omitempty" jsonschema:"description=How core utilities run in Crush shells.,enum=turtle,enum=system,enum=auto,enum=off,default=auto"`
+	CacheWarming         bool                 `json:"cache_warming,omitempty" jsonschema:"description=Keep the provider prompt cache warm while a tool runs for a long time by sending small background requests,default=false"`
+	CacheWarmingInterval *int                 `json:"cache_warming_interval,omitempty" jsonschema:"description=Seconds a tool must run before each cache warming request. Keep it below the provider's cache lifetime.,default=240,example=240,example=3000"`
+	DefaultMode          DefaultMode          `json:"default_mode,omitempty" jsonschema:"description=Mode Crush starts in. yolo and sysadmin skip permission prompts (sysadmin also allows dangerous commands)\\, plan starts the planning agent. The -y and -yy flags and --normal take precedence over yolo and sysadmin. crush run ignores this setting.,enum=normal,enum=yolo,enum=sysadmin,enum=plan,default=normal"`
 }
+
+// DefaultMode is the mode Crush starts in.
+type DefaultMode string
+
+// Default mode values.
+const (
+	DefaultModeNormal   DefaultMode = "normal"
+	DefaultModeYolo     DefaultMode = "yolo"
+	DefaultModeSysadmin DefaultMode = "sysadmin"
+	DefaultModePlan     DefaultMode = "plan"
+)
+
+// DefaultPermissionMode returns the permission mode the configured default
+// mode starts in. Plan and normal both start with normal permissions.
+func (o *Options) DefaultPermissionMode() permission.PermissionMode {
+	if o == nil {
+		return permission.PermissionModeNormal
+	}
+	switch o.DefaultMode {
+	case DefaultModeYolo:
+		return permission.PermissionModeYolo
+	case DefaultModeSysadmin:
+		return permission.PermissionModeSysadmin
+	default:
+		return permission.PermissionModeNormal
+	}
+}
+
+// StartsInPlanMode reports whether Crush starts with the plan agent.
+func (o *Options) StartsInPlanMode() bool {
+	return o != nil && o.DefaultMode == DefaultModePlan
+}
+
+// CoreutilsMode is the shell package's coreutils mode, aliased so configs
+// can hold it directly.
+type CoreutilsMode = shell.CoreutilsMode
+
+// Coreutils mode values.
+const (
+	CoreutilsTurtle = shell.CoreutilsTurtle
+	CoreutilsSystem = shell.CoreutilsSystem
+	CoreutilsAuto   = shell.CoreutilsAuto
+	CoreutilsOff    = shell.CoreutilsOff
+)
+
+// DefaultCoreutils is the coreutils mode used when the configuration does
+// not specify one.
+const DefaultCoreutils = CoreutilsAuto
+
+// GetCoreutils returns the configured coreutils mode, or DefaultCoreutils
+// when it is not set. Callers pass the result to the shell surfaces.
+func (o *Options) GetCoreutils() CoreutilsMode {
+	if o == nil || o.Coreutils == "" {
+		return DefaultCoreutils
+	}
+	return o.Coreutils
+}
+
+// ExperimentalOptions holds unfinished features. Each mirrors an environment
+// variable, which wins over the config value when set.
+type ExperimentalOptions struct {
+	ClientServer       *bool `json:"client_server,omitempty" jsonschema:"description=Run the agent in a background server that the TUI attaches to. Overridden by CRUSH_CLIENT_SERVER.,default=false"`
+	ServerReadyTimeout *int  `json:"server_ready_timeout,omitempty" jsonschema:"description=Seconds a client waits for the server to become ready. Overridden by CRUSH_SERVER_READY_TIMEOUT.,example=30"`
+	ServerIdleTimeout  *int  `json:"server_idle_timeout,omitempty" jsonschema:"description=Seconds the server stays alive after its last workspace closes. 0 shuts it down at once. Overridden by CRUSH_SERVER_IDLE_TIMEOUT.,default=60"`
+	ServerDetachGrace  *int  `json:"server_detach_grace,omitempty" jsonschema:"description=Seconds a workspace survives after a client's connection drops. 0 tears it down at once. Overridden by CRUSH_SERVER_DETACH_GRACE.,default=10"`
+}
+
+// DefaultMaxBackgroundJobs is how many background shell jobs may run at once
+// in each session when the user has not set max_background_jobs.
+const DefaultMaxBackgroundJobs = 50
+
+// GetMaxBackgroundJobs returns the running-job ceiling, always positive.
+func (o *Options) GetMaxBackgroundJobs() int {
+	if o == nil || o.MaxBackgroundJobs == nil || *o.MaxBackgroundJobs <= 0 {
+		return DefaultMaxBackgroundJobs
+	}
+	return *o.MaxBackgroundJobs
+}
+
+// PromptPaths maps a built-in prompt name to a file that replaces it.
+type PromptPaths map[string]string
+
+// PromptNames are the built-in prompts that options.prompts can replace. The
+// agent package owns the templates themselves and asserts it covers this list.
+var PromptNames = []string{"coder", "task", "plan", "summary", "title", "initialize"}
 
 // DefaultRequestTimeout bounds each LLM API request when the user has not
 // configured a timeout. Slow or unreachable providers fail after it instead
 // of blocking a session forever; streamed responses are only aborted after
-// this much inactivity, and users running slow local models can raise or
-// disable it via options.request_timeout.
+// this much inactivity between tokens, and users running slow local models
+// can raise or disable it via options.request_timeout.
 const DefaultRequestTimeout = 2 * time.Minute
 
 // GetRequestTimeout returns the per-request timeout for LLM API calls (a
 // hard deadline for non-streaming requests and an idle timeout for
-// streams), or zero when disabled. The nil receiver and the unset field
-// both mean DefaultRequestTimeout, so callers can ask without unwrapping
-// either.
+// streams, with a more generous budget for the first streamed token), or
+// zero when disabled. The nil receiver and the unset field both mean
+// DefaultRequestTimeout, so callers can ask without unwrapping either.
 func (o *Options) GetRequestTimeout() time.Duration {
 	if o == nil || o.RequestTimeout == nil {
 		return DefaultRequestTimeout
@@ -501,6 +643,44 @@ func (o *Options) GetRequestTimeout() time.Duration {
 		return 0
 	}
 	return time.Duration(*o.RequestTimeout) * time.Second
+}
+
+// GetPinentryIntegrated reports whether the integrated pinentry is
+// enabled. Enabled by default; callers use it to decide whether to
+// prompt in-app or let the external pinentry handle credentials.
+func (o *Options) GetPinentryIntegrated() bool {
+	if o == nil || o.PinentryIntegrated == nil {
+		return true
+	}
+	return *o.PinentryIntegrated
+}
+
+// GetPinentryCacheTimeout returns how long an entered GPG passphrase may
+// stay in Crush's memory, or 0 when caching is disabled.
+func (o *Options) GetPinentryCacheTimeout() time.Duration {
+	if o == nil || o.PinentryCacheTimeout == nil {
+		return 0
+	}
+	if *o.PinentryCacheTimeout <= 0 {
+		return 0
+	}
+	return time.Duration(*o.PinentryCacheTimeout) * time.Second
+}
+
+// DefaultCacheWarmingInterval stays under Anthropic's five-minute prompt
+// cache lifetime.
+const DefaultCacheWarmingInterval = 4 * time.Minute
+
+// GetCacheWarmingInterval returns how long a tool runs before each cache
+// warming request, or zero when cache warming is off.
+func (o *Options) GetCacheWarmingInterval() time.Duration {
+	if o == nil || !o.CacheWarming {
+		return 0
+	}
+	if o.CacheWarmingInterval == nil || *o.CacheWarmingInterval <= 0 {
+		return DefaultCacheWarmingInterval
+	}
+	return time.Duration(*o.CacheWarmingInterval) * time.Second
 }
 
 type MCPs map[string]MCPConfig
@@ -797,37 +977,116 @@ func (t ToolGlob) GetTimeout() time.Duration {
 	return ptrValOr(t.Timeout, 30*time.Second)
 }
 
-// HookConfig defines a user-configured shell command that fires on a hook
-// event (e.g. PreToolUse). This is a pure-data struct: matcher compilation
-// is owned by hooks.Runner so a JSON round-trip, merge, or reload can't
-// silently drop compiled state.
-type HookConfig struct {
-	// Friendly display name shown in the TUI. Falls back to Command when empty.
-	Name string `json:"name,omitempty" jsonschema:"description=Friendly display name shown in the TUI for this hook"`
-	// Regex pattern tested against the tool name. Empty means match all.
-	Matcher string `json:"matcher,omitempty" jsonschema:"description=Regex pattern tested against the tool name. Empty means match all tools."`
-	// Shell command to execute.
-	Command string `json:"command" jsonschema:"required,description=Shell command to execute when the hook fires"`
-	// Timeout in seconds. Default 30.
-	Timeout int `json:"timeout,omitempty" jsonschema:"description=Timeout in seconds for the hook command,default=30"`
+// HookConfig is a user-configured hook command. The hooks package owns
+// the type because it owns the event list it is validated against.
+type HookConfig = hooks.HookConfig
+
+// CustomToolConfig declares an agent tool whose implementation is a shell
+// command, which is how a plugin adds a tool without a Crush release. The
+// command runs in the embedded shell with the call's JSON input on stdin.
+type CustomToolConfig struct {
+	// Description tells the model what the tool does and when to use it.
+	Description string `json:"description" jsonschema:"required,description=What the tool does, shown to the model"`
+	// Command is the shell source run on every call, unless the chosen
+	// action has its own.
+	Command string `json:"command,omitempty" jsonschema:"description=Shell command run when the agent calls the tool; declared parameters arrive as shell variables and the JSON input on stdin"`
+	// Schema is a full JSON Schema object for the input. Mutually exclusive
+	// with Params.
+	Schema map[string]any `json:"schema,omitempty" jsonschema:"description=JSON Schema object describing the tool input"`
+	// Params is shorthand for string parameters: name to description.
+	Params map[string]string `json:"params,omitempty" jsonschema:"description=String parameters by name, mapped to their descriptions"`
+	// Required lists the parameters the model must supply.
+	Required []string `json:"required,omitempty" jsonschema:"description=Names of required parameters"`
+	// Timeout in seconds. Default 60.
+	Timeout int `json:"timeout,omitempty" jsonschema:"description=Timeout in seconds for one call,default=60"`
+	// Env is extra environment for the command.
+	Env map[string]string `json:"env,omitempty" jsonschema:"description=Extra environment variables for the command"`
+	// Disabled hides the tool from every agent.
+	Disabled bool `json:"disabled,omitempty" jsonschema:"description=Hide the tool from agents"`
+	// SkipPermission runs calls without asking. Plugins are trusted code
+	// already, so this grants nothing a plugin could not do at load.
+	SkipPermission bool `json:"skip_permission,omitempty" jsonschema:"description=Run calls without a permission prompt"`
+	// Title and Summary are templates for how a call is shown in the chat,
+	// filled from its parameters. See CustomToolTemplate.
+	Title   string `json:"title,omitempty" jsonschema:"description=Template for the name a call is shown with"`
+	Summary string `json:"summary,omitempty" jsonschema:"description=Template for the one-line description a call is shown with"`
+	// Actions splits one tool into named operations the model picks with
+	// an "action" parameter. Params and Required on the tool are shared by
+	// every action.
+	Actions map[string]CustomToolAction `json:"actions,omitempty" jsonschema:"description=Named operations of the tool, chosen with the action parameter"`
+	// Source is the script that declared the command, recorded at load.
+	Source string `json:"source,omitempty" jsonschema:"-"`
 }
 
-// DisplayName returns the hook name for display purposes. It returns Name
-// when set, otherwise falls back to Command.
-func (h *HookConfig) DisplayName() string {
-	if h.Name != "" {
-		return h.Name
-	}
-	return h.Command
+// CustomToolAction is one operation of a custom tool with actions.
+type CustomToolAction struct {
+	// Description tells the model what the action does.
+	Description string `json:"description" jsonschema:"required,description=What the action does, shown to the model"`
+	// Command overrides the tool's command for this action.
+	Command string `json:"command,omitempty" jsonschema:"description=Shell command for this action; defaults to the tool's command"`
+	// Params are string parameters only this action uses.
+	Params map[string]string `json:"params,omitempty" jsonschema:"description=String parameters of this action, mapped to their descriptions"`
+	// Required lists the parameters this action needs.
+	Required []string `json:"required,omitempty" jsonschema:"description=Parameters this action requires"`
+	// SkipPermission runs this action without asking.
+	SkipPermission bool `json:"skip_permission,omitempty" jsonschema:"description=Run this action without a permission prompt"`
+	// Title and Summary override the tool's display templates.
+	Title   string `json:"title,omitempty" jsonschema:"description=Template for the name a call is shown with"`
+	Summary string `json:"summary,omitempty" jsonschema:"description=Template for the one-line description a call is shown with"`
 }
 
-// TimeoutDuration returns the hook timeout as a time.Duration, defaulting
-// to 30s.
-func (h *HookConfig) TimeoutDuration() time.Duration {
-	if h.Timeout <= 0 {
-		return 30 * time.Second
+// customToolTemplateFuncs are the helpers display templates may use on top
+// of text/template's builtins (or, eq, if, ...).
+var customToolTemplateFuncs = template.FuncMap{
+	// plural renders "1 pull request" or "5 pull requests"; a count that is
+	// not a number falls back to the given default.
+	"plural": func(count any, fallback int, word string) string {
+		n, err := strconv.Atoi(fmt.Sprint(count))
+		if err != nil {
+			n = fallback
+		}
+		if n == 1 {
+			return "1 " + word
+		}
+		return fmt.Sprintf("%d %ss", n, word)
+	},
+	// truncate shortens text to n characters on one line, ending in an
+	// ellipsis when it cut something, for previews like a comment body.
+	"truncate": func(n int, text string) string {
+		runes := []rune(strings.Join(strings.Fields(text), " "))
+		if len(runes) <= n {
+			return string(runes)
+		}
+		return strings.TrimSpace(string(runes[:max(n-1, 0)])) + "…"
+	},
+}
+
+// CustomToolTemplate parses a Title or Summary. The template sees every
+// declared parameter as a string, empty when the call left it out, e.g.
+// `Last {{plural .limit 20 "pull request"}} ({{or .state "open"}})`.
+func CustomToolTemplate(text string) (*template.Template, error) {
+	return template.New("display").Funcs(customToolTemplateFuncs).Parse(text)
+}
+
+// TimeoutDuration returns the tool timeout, defaulting to 60s.
+func (t CustomToolConfig) TimeoutDuration() time.Duration {
+	if t.Timeout <= 0 {
+		return 60 * time.Second
 	}
-	return time.Duration(h.Timeout) * time.Second
+	return time.Duration(t.Timeout) * time.Second
+}
+
+// enabledCustomToolNames returns the names of the custom tools not disabled,
+// sorted so agent tool lists are stable.
+func (c *Config) enabledCustomToolNames() []string {
+	var names []string
+	for name, t := range c.CustomTools {
+		if !t.Disabled {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 // Config holds the configuration for crush.
@@ -854,6 +1113,8 @@ type Config struct {
 	Tools Tools `json:"tools,omitzero" jsonschema:"description=Tool configurations"`
 
 	Hooks map[string][]HookConfig `json:"hooks,omitempty" jsonschema:"description=User-defined shell commands that fire on hook events (e.g. PreToolUse)"`
+
+	CustomTools map[string]CustomToolConfig `json:"custom_tools,omitempty" jsonschema:"description=Agent tools backed by shell commands, usually declared by plugins"`
 
 	// Env is a map of environment variables set on startup.
 	Env map[string]string `json:"env,omitempty" jsonschema:"description=Environment variables to set on startup"`
@@ -900,6 +1161,9 @@ func (c *Config) ensureTUI() *TUIOptions {
 	return c.Options.TUI
 }
 
+// EnabledProviders returns the providers declared and not disabled. A
+// provider that declares an OAuth flow but has not signed in yet still
+// counts: its models belong in the picker, behind a sign-in prompt.
 func (c *Config) EnabledProviders() []ProviderConfig {
 	var enabled []ProviderConfig
 	for p := range c.Providers.Seq() {
@@ -908,6 +1172,41 @@ func (c *Config) EnabledProviders() []ProviderConfig {
 		}
 	}
 	return enabled
+}
+
+// UsableProviders returns the providers that can serve a request right now:
+// enabled and holding a credential. A provider waiting on a sign-in is
+// excluded, because there is nothing to authenticate with and some SDKs
+// refuse to even construct a client for it, which would make every startup
+// fail before the sign-in could run.
+func (c *Config) UsableProviders() []ProviderConfig {
+	var usable []ProviderConfig
+	for p := range c.Providers.Seq() {
+		if p.Disable || p.NeedsSignIn() {
+			continue
+		}
+		usable = append(usable, p)
+	}
+	return usable
+}
+
+// NeedsSignIn reports whether the provider declares an OAuth flow and holds
+// neither a token nor a key: it is configured, but signing in is the only
+// path to serving a request.
+func (c *ProviderConfig) NeedsSignIn() bool {
+	return c != nil && c.UsesOAuth() && c.OAuthToken == nil && c.APIKey == ""
+}
+
+// HasUsableSelection reports whether the large model selection points at a
+// provider that can serve a request. It is false while the selected
+// provider waits on a sign-in, or when nothing is selected yet.
+func (c *Config) HasUsableSelection() bool {
+	large, ok := c.Models[SelectedModelTypeLarge]
+	if !ok || large.Provider == "" {
+		return false
+	}
+	pc, ok := c.Providers.Get(large.Provider)
+	return ok && !pc.NeedsSignIn()
 }
 
 // IsConfigured  return true if at least one provider is configured
@@ -944,15 +1243,16 @@ func (c *Config) ValidateReasoningEffort(provider, modelID, effort string) error
 	if model == nil {
 		return fmt.Errorf("model %q not found for provider %q", modelID, provider)
 	}
-	if len(model.ReasoningLevels) == 0 {
+	levels := model.ReasoningEffortLevels()
+	if len(levels) == 0 {
 		return fmt.Errorf("model %q does not support reasoning effort", modelID)
 	}
-	if slices.Contains(model.ReasoningLevels, effort) {
+	if slices.Contains(levels, effort) {
 		return nil
 	}
 	return fmt.Errorf(
 		"model %q does not support reasoning effort %q, accepted values: %s",
-		modelID, effort, strings.Join(model.ReasoningLevels, ", "),
+		modelID, effort, strings.Join(levels, ", "),
 	)
 }
 
@@ -983,6 +1283,30 @@ func (c *Config) IsModelAvailable(provider, model string) bool {
 		}
 	}
 	return false
+}
+
+// UsableModels returns the models the current credential can serve: a
+// ChatGPT or Grok login only reaches its subscription's models.
+func (p ProviderConfig) UsableModels() []catwalk.Model {
+	if models, ok := p.SubscriptionModels(); ok {
+		return models
+	}
+	return p.Models
+}
+
+// SubscriptionModels returns the models a ChatGPT or Grok login grants, and
+// whether the provider is signed in with one at all.
+func (p ProviderConfig) SubscriptionModels() ([]catwalk.Model, bool) {
+	if p.OAuthToken == nil {
+		return nil, false
+	}
+	switch catwalk.InferenceProvider(p.ID) {
+	case catwalk.InferenceProviderOpenAI:
+		return p.ChatGPTModels, true
+	case catwalk.InferenceProviderXAI:
+		return p.GrokModels, true
+	}
+	return nil, false
 }
 
 func (c *Config) GetProviderForModel(modelType SelectedModelType) *ProviderConfig {
@@ -1025,6 +1349,10 @@ const maxRecentModelsPerType = 5
 func allToolNames() []string {
 	return []string{
 		"agent",
+		"agent_dispatch",
+		"agent_send",
+		"agent_status",
+		"agent_stop",
 		"bash",
 		"cron_create",
 		"cron_delete",
@@ -1033,6 +1361,7 @@ func allToolNames() []string {
 		"crush_logs",
 		"job_output",
 		"job_kill",
+		"job_list",
 		"download",
 		"edit",
 		"multiedit",
@@ -1059,6 +1388,9 @@ func allToolNames() []string {
 	}
 }
 
+// subagentToolNames are the tools that start or manage subagents.
+var subagentToolNames = []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "agentic_fetch"}
+
 func resolveAllowedTools(allTools []string, disabledTools []string) []string {
 	if disabledTools == nil {
 		return allTools
@@ -1075,9 +1407,15 @@ func resolveReadOnlyTools(tools []string) []string {
 
 func resolvePlanTools(tools []string) []string {
 	// The read-only LSP lookups mirror the task agent's tool set: planning
-	// needs symbol navigation just as much as research does.
+	// needs symbol navigation just as much as research does. Both
+	// delegation styles are listed; the coordinator keeps whichever one
+	// suits the run mode.
 	planTools := []string{
 		"agent",
+		"agent_dispatch",
+		"agent_send",
+		"agent_status",
+		"agent_stop",
 		"glob",
 		"grep",
 		"ls",
@@ -1089,6 +1427,13 @@ func resolvePlanTools(tools []string) []string {
 		"view",
 	}
 	return filterSlice(tools, planTools, true)
+}
+
+// resolveTaskTools returns the tools available to the task subagent: the
+// read-only set plus bash, so it can run git diff, tests, and rg while
+// reviewing. It still cannot edit or write files.
+func resolveTaskTools(tools []string) []string {
+	return filterSlice(tools, append(resolveReadOnlyTools(tools), "bash"), true)
 }
 
 func filterSlice(data []string, mask []string, include bool) []string {
@@ -1104,7 +1449,13 @@ func filterSlice(data []string, mask []string, include bool) []string {
 }
 
 func (c *Config) SetupAgents() {
-	allowedTools := resolveAllowedTools(allToolNames(), c.Options.DisabledTools)
+	disabled := c.Options.DisabledTools
+	if c.Options.DisableSubagents {
+		disabled = append(slices.Clone(disabled), subagentToolNames...)
+	}
+	// Custom tools join the coder's list only: the task and plan agents
+	// filter to fixed read-only sets, so they never see them.
+	allowedTools := resolveAllowedTools(append(allToolNames(), c.enabledCustomToolNames()...), disabled)
 
 	agents := map[string]Agent{
 		AgentCoder: {
@@ -1122,7 +1473,7 @@ func (c *Config) SetupAgents() {
 			Description:  "An agent that helps with searching for context and finding implementation details.",
 			Model:        SelectedModelTypeLarge,
 			ContextPaths: c.Options.ContextPaths,
-			AllowedTools: resolveReadOnlyTools(allowedTools),
+			AllowedTools: resolveTaskTools(allowedTools),
 			// NO MCPs or LSPs by default
 			AllowedMCP: map[string][]string{},
 		},
@@ -1160,41 +1511,7 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 			return fmt.Errorf("invalid API key format for provider %s", c.ID)
 		}
 		return nil
-	}
-
-	switch c.Type {
-	case catwalk.TypeOpenAI, catwalk.TypeOpenAICompat, catwalk.TypeOpenRouter:
-		baseURL, _ := resolver.ResolveValue(c.BaseURL)
-		baseURL = cmp.Or(baseURL, "https://api.openai.com/v1")
-
-		switch providerID {
-		case catwalk.InferenceProviderOpenRouter:
-			testURL = baseURL + "/credits"
-		case catwalk.InferenceProviderOpenCodeGo:
-			testURL = strings.Replace(baseURL, "/go", "", 1) + "/models"
-		default:
-			testURL = baseURL + "/models"
-		}
-
-		headers["Authorization"] = "Bearer " + apiKey
-	case catwalk.TypeAnthropic:
-		baseURL, _ := resolver.ResolveValue(c.BaseURL)
-		baseURL = cmp.Or(baseURL, "https://api.anthropic.com/v1")
-
-		switch providerID {
-		case catwalk.InferenceKimiCoding:
-			testURL = baseURL + "/v1/models"
-		default:
-			testURL = baseURL + "/models"
-		}
-
-		headers["x-api-key"] = apiKey
-		headers["anthropic-version"] = "2023-06-01"
-	case catwalk.TypeGoogle:
-		baseURL, _ := resolver.ResolveValue(c.BaseURL)
-		baseURL = cmp.Or(baseURL, "https://generativelanguage.googleapis.com")
-		testURL = baseURL + "/v1beta/models?key=" + url.QueryEscape(apiKey)
-	case catwalk.TypeBedrock:
+	case catwalk.InferenceProviderBedrock, catwalk.InferenceProviderBedrockEurope:
 		// NOTE: Bedrock has a `/foundation-models` endpoint that we could in
 		// theory use, but apparently the authorization is region-specific,
 		// so it's not so trivial.
@@ -1202,12 +1519,44 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 			return nil
 		}
 		return errors.New("not a valid bedrock api key")
-	case catwalk.TypeVercel:
+	case catwalk.InferenceProviderVercel:
 		// NOTE: Vercel does not validate API keys on the `/models` endpoint.
 		if strings.HasPrefix(apiKey, "vck_") { // Vercel API keys
 			return nil
 		}
 		return errors.New("not a valid vercel api key")
+	case catwalk.InferenceProviderGemini:
+		baseURL, _ := resolver.ResolveValue(c.BaseURL)
+		baseURL = cmp.Or(baseURL, "https://generativelanguage.googleapis.com")
+		testURL = baseURL + "/v1beta/models?key=" + url.QueryEscape(apiKey)
+	}
+
+	if testURL == "" {
+		// The models API endpoint is determined by the provider type, which
+		// describes the API format the provider speaks.
+		switch c.Type {
+		case catwalk.TypeMessages:
+			baseURL, _ := resolver.ResolveValue(c.BaseURL)
+			baseURL = cmp.Or(baseURL, "https://api.anthropic.com")
+
+			testURL = baseURL + "/v1/models"
+
+			headers["x-api-key"] = apiKey
+			headers["anthropic-version"] = "2023-06-01"
+		default:
+			// Completions, responses, and custom provider types all expose
+			// an OpenAI-style /models endpoint.
+			baseURL, _ := resolver.ResolveValue(c.BaseURL)
+			baseURL = cmp.Or(baseURL, "https://api.openai.com/v1")
+
+			if providerID == catwalk.InferenceProviderOpenRouter {
+				testURL = baseURL + "/credits"
+			} else {
+				testURL = baseURL + "/models"
+			}
+
+			headers["Authorization"] = "Bearer " + apiKey
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

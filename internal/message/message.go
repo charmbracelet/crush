@@ -24,6 +24,7 @@ type CreateMessageParams struct {
 	Role             MessageRole
 	Parts            []ContentPart
 	Model            string
+	ModelName        string
 	Provider         string
 	IsSummaryMessage bool
 }
@@ -106,10 +107,11 @@ type pendingState struct {
 }
 
 // flushBaseline is the compact projection of a flushed [Message] that
-// [shouldFlushNow] compares against. Pending state lives for as long
-// as the process does, so it retains this instead of the whole
-// Message: a finished stream would otherwise pin its parts — reasoning
-// text, tool inputs, tool results — on the heap forever.
+// [shouldFlushNow] compares against. Pending state is only dropped
+// once its message finishes, so an abandoned stream keeps it for as
+// long as the process lives. It retains this instead of the whole
+// Message so such a stream does not pin its parts — reasoning text,
+// tool inputs, tool results — on the heap forever.
 type flushBaseline struct {
 	toolCallsFinished   []bool
 	reasoningFinishedAt int64
@@ -150,9 +152,18 @@ func WithDebounce(d time.Duration) ServiceOption {
 	}
 }
 
+// CoalesceKey lets a newer UpdatedEvent snapshot replace an undelivered
+// older one for the same message, bounding what a slow subscriber holds.
+func CoalesceKey(ev pubsub.Event[Message]) string {
+	if ev.Type != pubsub.UpdatedEvent {
+		return ""
+	}
+	return ev.Payload.ID
+}
+
 func NewService(q db.Querier, opts ...ServiceOption) Service {
 	s := &service{
-		Broker:   pubsub.NewBroker[Message](),
+		Broker:   pubsub.NewCoalescingBroker(CoalesceKey),
 		q:        q,
 		debounce: defaultUpdateDebounce,
 		pending:  make(map[string]*pendingState),
@@ -208,6 +219,7 @@ func (s *service) Create(ctx context.Context, sessionID string, params CreateMes
 		Role:             string(params.Role),
 		Parts:            string(partsJSON),
 		Model:            sql.NullString{String: string(params.Model), Valid: true},
+		ModelName:        sql.NullString{String: params.ModelName, Valid: params.ModelName != ""},
 		Provider:         sql.NullString{String: params.Provider, Valid: params.Provider != ""},
 		IsSummaryMessage: isSummary,
 	})
@@ -397,11 +409,21 @@ func (s *service) flushOne(ctx context.Context, id string, syncCaller bool) erro
 		// caller, the user expects that delta to land too.
 		wasDirty := p.dirty
 		if !wasDirty {
-			// Nothing left to write, so drop the snapshot. Pending
-			// entries outlive the streams that created them; holding
-			// latest here would pin every finished message's parts
-			// for the life of the process.
+			// Nothing left to write, so drop the snapshot. An entry
+			// for an unfinished message can outlive its stream;
+			// holding latest here would pin that message's parts
+			// until the entry is removed.
 			p.latest = Message{}
+
+			// A finished message needs no baseline: any later update
+			// for it is terminal and flushes synchronously against a
+			// fresh entry. Drop the entry so the map does not grow
+			// with every message ever streamed. The identity check
+			// guards against an entry that Delete removed and Update
+			// recreated while this write was running.
+			if err == nil && p.timer == nil && snap.IsFinished() && s.pending[id] == p {
+				delete(s.pending, id)
+			}
 		}
 		s.mu.Unlock()
 
@@ -440,8 +462,11 @@ func (s *service) write(ctx context.Context, msg Message) error {
 	if err := s.q.UpdateMessage(ctx, db.UpdateMessageParams{
 		ID:                      msg.ID,
 		Parts:                   string(parts),
+		ModelName:               sql.NullString{String: msg.ModelName, Valid: msg.ModelName != ""},
 		PrismModelID:            sql.NullString{String: msg.PrismModelID, Valid: msg.PrismModelID != ""},
 		PrismModelName:          sql.NullString{String: msg.PrismModelName, Valid: msg.PrismModelName != ""},
+		PrismModelEffortID:      sql.NullString{String: msg.PrismModelEffortID, Valid: msg.PrismModelEffortID != ""},
+		PrismModelEffortName:    sql.NullString{String: msg.PrismModelEffortName, Valid: msg.PrismModelEffortName != ""},
 		PrismHypercreditSavings: nullableFloat(msg.PrismHypercreditSavings),
 		PrismDollarSavings:      nullableFloat(msg.PrismDollarSavings),
 		FinishedAt:              finishedAt,
@@ -599,12 +624,15 @@ func (s *service) fromDBItem(item db.Message) (Message, error) {
 		Role:                    MessageRole(item.Role),
 		Parts:                   parts,
 		Model:                   item.Model.String,
+		ModelName:               item.ModelName.String,
 		Provider:                item.Provider.String,
 		CreatedAt:               item.CreatedAt,
 		UpdatedAt:               item.UpdatedAt,
 		IsSummaryMessage:        item.IsSummaryMessage != 0,
 		PrismModelID:            item.PrismModelID.String,
 		PrismModelName:          item.PrismModelName.String,
+		PrismModelEffortID:      item.PrismModelEffortID.String,
+		PrismModelEffortName:    item.PrismModelEffortName.String,
 		PrismHypercreditSavings: floatPtr(item.PrismHypercreditSavings),
 		PrismDollarSavings:      floatPtr(item.PrismDollarSavings),
 	}, nil
@@ -613,14 +641,15 @@ func (s *service) fromDBItem(item db.Message) (Message, error) {
 type partType string
 
 const (
-	reasoningType    partType = "reasoning"
-	textType         partType = "text"
-	imageURLType     partType = "image_url"
-	binaryType       partType = "binary"
-	toolCallType     partType = "tool_call"
-	toolResultType   partType = "tool_result"
-	finishType       partType = "finish"
-	shellCommandType partType = "shell_command"
+	reasoningType      partType = "reasoning"
+	textType           partType = "text"
+	imageURLType       partType = "image_url"
+	binaryType         partType = "binary"
+	toolCallType       partType = "tool_call"
+	toolResultType     partType = "tool_result"
+	finishType         partType = "finish"
+	shellCommandType   partType = "shell_command"
+	subAgentReportType partType = "sub_agent_report"
 )
 
 type partWrapper struct {
@@ -651,6 +680,8 @@ func marshalParts(parts []ContentPart) ([]byte, error) {
 			typ = finishType
 		case ShellCommand:
 			typ = shellCommandType
+		case SubAgentReport:
+			typ = subAgentReportType
 		default:
 			return nil, fmt.Errorf("unknown part type: %T", part)
 		}
@@ -709,6 +740,8 @@ func unmarshalPart(typ partType, data json.RawMessage) (ContentPart, error) {
 		return decodePart[Finish](data)
 	case shellCommandType:
 		return decodePart[ShellCommand](data)
+	case subAgentReportType:
+		return decodePart[SubAgentReport](data)
 	default:
 		return nil, fmt.Errorf("unknown part type: %s", typ)
 	}

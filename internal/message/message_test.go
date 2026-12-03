@@ -86,6 +86,17 @@ func (c *eventCollector) snapshot() []pubsub.Event[Message] {
 	return out
 }
 
+// dropCreated waits for the CreatedEvent that Create publishes, then clears
+// it, so it cannot land after the reset and be mistaken for a later event.
+func (c *eventCollector) dropCreated(t *testing.T) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return len(c.snapshot()) >= 1
+	}, time.Second, time.Millisecond)
+	require.Equal(t, pubsub.CreatedEvent, c.snapshot()[0].Type)
+	c.reset()
+}
+
 func (c *eventCollector) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -118,9 +129,7 @@ func TestUpdate_DebouncesTextDeltas(t *testing.T) {
 		Role: Assistant,
 	})
 	require.NoError(t, err)
-	// Drop the CreatedEvent emitted by Create.
-	collector.waitFor(t, 1)
-	collector.reset()
+	collector.dropCreated(t)
 
 	// Push 5 deltas inside a single debounce window.
 	for i := 0; i < 5; i++ {
@@ -159,9 +168,7 @@ func TestUpdate_TerminalUpdatesFlushSynchronously(t *testing.T) {
 
 	msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{Role: Assistant})
 	require.NoError(t, err)
-	// Drop the CreatedEvent emitted by Create.
-	collector.waitFor(t, 1)
-	collector.reset()
+	collector.dropCreated(t)
 
 	// AddFinish makes the message terminal; Update must flush
 	// synchronously even with a 1-hour debounce.
@@ -378,8 +385,13 @@ func TestBroker_PublishMustDeliverHonorsTimeout(t *testing.T) {
 	sub := b.Subscribe(subCtx)
 	require.NotNil(t, sub)
 
-	// Saturate: one event sits in the buffer, the second must wait.
-	b.Publish(pubsub.UpdatedEvent, 1)
+	// Saturate: the subscriber's pump holds one event and its queue
+	// (capacity 1) the next. Keep publishing across several ticks so
+	// the pump has parked before we stop.
+	require.Eventually(t, func() bool {
+		b.Publish(pubsub.UpdatedEvent, 1)
+		return b.DropCount() >= 3
+	}, time.Second, 5*time.Millisecond)
 
 	// PublishMustDeliver should block up to 20ms then drop.
 	start := time.Now()
@@ -680,11 +692,16 @@ func TestUpdate_StructuralFlushUsesMustDeliver(t *testing.T) {
 			msg, err := svc.Create(t.Context(), sess.ID, CreateMessageParams{Role: Assistant})
 			require.NoError(t, err)
 
-			// Saturate the subscriber's buffer (capacity 1). The
-			// CreatedEvent from Create above already left one event
-			// in the buffer; we never read sub, so the next publish
-			// has nowhere to go.
+			// Saturate the subscriber, which we never read: its pump
+			// holds one event and its queue (capacity 1) the next.
+			// Keep publishing fillers across several ticks so the pump
+			// has parked before we stop.
 			_ = sub // intentionally not drained.
+			require.Eventually(t, func() bool {
+				impl.Publish(pubsub.CreatedEvent, Message{})
+				return impl.DropCount() >= 3
+			}, time.Second, 5*time.Millisecond)
+			drops := impl.DropCount()
 
 			// Drive the structural change. With debounce=1h, Update
 			// flushes synchronously and routes through whichever
@@ -701,7 +718,7 @@ func TestUpdate_StructuralFlushUsesMustDeliver(t *testing.T) {
 				return impl.MustDeliverDropCount() >= 1
 			}, time.Second, 5*time.Millisecond,
 				"structural terminal event should publish via must-deliver, not lossy Publish")
-			require.Zero(t, impl.DropCount(),
+			require.Equal(t, drops, impl.DropCount(),
 				"structural terminal event must not be silently dropped via lossy Publish")
 		})
 	}
@@ -723,9 +740,10 @@ func TestPendingStateDoesNotRetainPayload(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	// The message is left unfinished so its pending entry is kept, as it
+	// is for a stream that is still running.
 	msg.AppendReasoningContent(strings.Repeat("x", 64*1024))
 	msg.AddToolCall(ToolCall{ID: "tc-1", Name: "bash", Finished: true})
-	msg.AddFinish(FinishReasonEndTurn, "", "")
 	require.NoError(t, svc.Update(t.Context(), msg))
 	require.NoError(t, svc.Flush(t.Context(), msg.ID))
 
@@ -737,6 +755,53 @@ func TestPendingStateDoesNotRetainPayload(t *testing.T) {
 	require.Empty(t, p.latest.Parts, "flushed pending state still pins the message parts")
 	require.True(t, p.hasFlushed)
 	require.Equal(t, []bool{true}, p.baseline.toolCallsFinished)
+}
+
+func TestFinishedMessageDropsPendingState(t *testing.T) {
+	t.Parallel()
+
+	for _, debounce := range []time.Duration{0, time.Hour} {
+		t.Run(debounce.String(), func(t *testing.T) {
+			t.Parallel()
+
+			svc, sessionID := newTestService(t, WithDebounce(debounce))
+			s := svc.(*service)
+			sub := svc.Subscribe(t.Context())
+
+			msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{Role: Assistant})
+			require.NoError(t, err)
+
+			msg.AppendContent("streaming")
+			require.NoError(t, svc.Update(t.Context(), msg))
+			msg.AddFinish(FinishReasonEndTurn, "", "")
+			require.NoError(t, svc.Update(t.Context(), msg))
+
+			s.mu.Lock()
+			require.Empty(t, s.pending, "finished message must not keep pending state")
+			s.mu.Unlock()
+
+			// A later update for the same ID still lands and is
+			// published, and is dropped again once flushed.
+			drainEvents(sub)
+			msg.AppendContent(" more")
+			require.NoError(t, svc.Update(t.Context(), msg))
+
+			got, err := svc.Get(t.Context(), msg.ID)
+			require.NoError(t, err)
+			require.Equal(t, "streaming more", got.Content().Text)
+			require.True(t, got.IsFinished())
+
+			events := drainEvents(sub)
+			require.NotEmpty(t, events)
+			last := events[len(events)-1]
+			require.Equal(t, pubsub.UpdatedEvent, last.Type)
+			require.Equal(t, "streaming more", last.Payload.Content().Text)
+
+			s.mu.Lock()
+			require.Empty(t, s.pending)
+			s.mu.Unlock()
+		})
+	}
 }
 
 // TestShouldFlushNow_AgainstCompactBaseline pins terminal detection to the
@@ -819,4 +884,50 @@ func TestShouldFlushNow_AgainstCompactBaseline(t *testing.T) {
 		require.NoError(t, err)
 		require.NotZero(t, got.ReasoningContent().FinishedAt)
 	})
+}
+
+// drainEvents reads until no event arrives for a short while.
+func drainEvents(sub <-chan pubsub.Event[Message]) []pubsub.Event[Message] {
+	var got []pubsub.Event[Message]
+	for {
+		select {
+		case ev := <-sub:
+			got = append(got, ev)
+		case <-time.After(100 * time.Millisecond):
+			return got
+		}
+	}
+}
+
+// TestStalledSubscriberHoldsOnlyNewestUpdate guards against a slow
+// subscriber retaining one full snapshot per streamed update.
+func TestStalledSubscriberHoldsOnlyNewestUpdate(t *testing.T) {
+	t.Parallel()
+
+	svc, sessionID := newTestService(t, WithDebounce(0))
+	sub := svc.Subscribe(t.Context())
+
+	msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+	chunk := strings.Repeat("x", 1024)
+	const n = 100
+	for range n {
+		msg.AppendContent(chunk)
+		require.NoError(t, svc.Update(t.Context(), msg))
+	}
+
+	got := drainEvents(sub)
+	require.Len(t, got, 2)
+	require.Equal(t, pubsub.CreatedEvent, got[0].Type)
+	require.Equal(t, pubsub.UpdatedEvent, got[1].Type)
+	require.Len(t, got[1].Payload.Content().Text, n*len(chunk))
+
+	// Terminal updates are must-deliver and still arrive.
+	msg.AddFinish(FinishReasonEndTurn, "", "")
+	require.NoError(t, svc.Update(t.Context(), msg))
+	got = drainEvents(sub)
+	require.Len(t, got, 1)
+	require.True(t, got[0].MustDeliver)
+	require.True(t, got[0].Payload.IsFinished())
+	require.Zero(t, svc.(*service).DropCount())
 }

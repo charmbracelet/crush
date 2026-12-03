@@ -120,6 +120,13 @@ type AgentSetMainRequest struct {
 	AgentID string `json:"agent_id"`
 }
 
+// AgentSetSessionModelRequest pins a session to a model selection. The pin
+// applies to the session's next turn without changing the default model
+// other or new sessions run on.
+type AgentSetSessionModelRequest struct {
+	Model config.SelectedModel `json:"model"`
+}
+
 // LSPStartRequest represents a request to start an LSP for a path.
 type LSPStartRequest struct {
 	Path string `json:"path"`
@@ -139,6 +146,13 @@ type MCPNameRequest struct {
 // MCPSetServerDisabledRequest toggles a repository-scoped MCP server
 // override for the workspace's Toggle MCPs dialog.
 type MCPSetServerDisabledRequest struct {
+	Name     string `json:"name"`
+	Disabled bool   `json:"disabled"`
+}
+
+// SkillSetDisabledRequest toggles a skill override: a repository-scoped
+// disable, or the config's options.disabled_skills flag.
+type SkillSetDisabledRequest struct {
 	Name     string `json:"name"`
 	Disabled bool   `json:"disabled"`
 }

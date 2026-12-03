@@ -1,11 +1,13 @@
 ---
-title: Providers
-summary: Crush works with many providers such as Anthropic, OpenAI, Gemini, OpenRouter and so on.
-description: Connect Crush to Anthropic, OpenAI, Gemini, OpenRouter, local models, and other providers, or set an API key environment variable.
-tags: providers, models, api-keys, configuration
+title: API Keys
+summary: Connect your preferred cloud provider with a model picker or environment variable.
+description: Find supported provider credential variables for Hyper, Anthropic, OpenAI, Gemini, OpenRouter, Bedrock, Vertex AI, Azure, and many more, plus Catwalk model catalog contribution details.
+tags: API Keys, Environment Variable, Provider, By the Way
 ---
 
-Press <kbd>ctrl+l</kbd> to open the model picker, choose the provider of your choice, and paste your API key.
+You can use Crush with many other providers such as Anthopic, OpenAI,
+Gemini, OpenRouter and so on. Press <kbd>ctrl+l</kbd> to open the model picker,
+choose the provider of your choice, and paste your API key.
 
 That said, you can also set environment variables for preferred providers:
 
@@ -47,10 +49,10 @@ Also note that Crush can support nearly any provider, including
 [Local Models](/providers/local). For more info see
 [Custom Providers](/providers/custom).
 
-## By the Way
+### By the Way
 
-Is there a provider you'd like to see in Crush? Is there an existing model that needs an update?
+Is there a provider you’d like to see in Crush? Is there an existing model that needs an update?
 
-Crush's default model listing is managed in [Catwalk](https://github.com/charmbracelet/catwalk), a community-supported, open source repository of Crush-compatible models, and you're welcome to contribute.
+Crush’s default model listing is managed in [Catwalk](https://github.com/charmbracelet/catwalk), a community-supported, open source repository of Crush-compatible models, and you’re welcome to contribute.
 
 [![Catwalk Badge](https://github.com/user-attachments/assets/95b49515-fe82-4409-b10d-5beb0873787d)](https://github.com/charmbracelet/catwalk)

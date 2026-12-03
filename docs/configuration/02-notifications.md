@@ -1,45 +1,19 @@
 ---
-title: Notifications
-summary: Crush pings your desktop when it needs you, so you can go do something else while it works.
-description: Choose how Crush notifies you when a tool needs permission or the agent finishes, with native, OSC, bell, and disabled styles.
-tags: configuration, notifications, desktop, terminal
+title: Desktop notifications
+summary: Get notified about permission requests and completed turns, even away from the terminal.
+description: Choose native, OSC, bell, automatic, or disabled Crush notifications, including focus-state requirements and automatic OSC delivery over SSH.
+tags: Desktop notifications, native, osc, bell, disabled
 ---
 
-It'll tell you when:
+Crush sends desktop notifications when a tool call requires permission and when
+the agent finishes its turn. They're only sent when the terminal window isn't
+focused _and_ your terminal supports reporting the focus state.
 
-- a tool call is asking for permission, and
-- the agent finishes its turn.
-
-No more staring at the terminal willing it to finish. Go make coffee.
-
-## When they fire
-
-Only when you're actually away: notifications are sent when the terminal
-window isn't focused _and_ your terminal supports reporting focus state. If
-you're watching, Crush stays quiet.
-
-## Choosing a style
-
-<code-group>
-
-```bash title="crushrc"
-option notifications auto
+```bash
+# Choose auto, native, osc, bell, or disabled.
+option notifications disabled
 ```
 
-```json title="crush.json"
-{
-  "options": { "notifications": "auto" }
-}
-```
+`auto` uses native notifications locally and OSC notifications over SSH when
+supported.
 
-</code-group>
-
-Pick the one that suits you:
-
-| Style | Behavior |
-|-------|----------|
-| `auto` | Native notifications locally, OSC over SSH when supported |
-| `native` | Your OS's desktop notifications |
-| `osc` | Terminal escape-sequence notifications — works over SSH |
-| `bell` | The terminal bell. Old school. Still gets you. |
-| `disabled` | Silence. You'll check on Crush when you're good and ready. |

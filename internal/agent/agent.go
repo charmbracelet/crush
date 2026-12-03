@@ -86,6 +86,7 @@ type SessionAgentCall struct {
 	// session that may be busy) MUST set it; SessionID alone is
 	// ambiguous when concurrent turns share the same session.
 	RunID             string
+	AgentName         string
 	Channel           string
 	HiddenUserMessage bool
 	// QueueOnly delivers the call only into an active turn; on an idle
@@ -653,6 +654,9 @@ func (a *sessionAgent) persistCanceledTurn(ctx context.Context, call SessionAgen
 		return err
 	}
 	assistant.AddFinish(message.FinishReasonCanceled, "User canceled request", "")
+	assistant.UpdateFinish(func(f *message.Finish) {
+		f.Agent = call.AgentName
+	})
 	return a.messages.Update(writeCtx, assistant)
 }
 
@@ -992,6 +996,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	a.fireTurnHook(genCtx, call, hooks.Event{Name: hooks.EventTurnStart})
 
 	var stepMessages []fantasy.Message
+	var stepStartedAt time.Time
 	var foldedPromptInsertions []foldedPromptInsertion
 	var shouldSummarize bool
 	// Written from OnToolCall and read from OnToolResult, which fantasy
@@ -1023,6 +1028,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		TopK:             call.TopK,
 		FrequencyPenalty: call.FrequencyPenalty,
 		PrepareStep: func(callContext context.Context, options fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
+			stepStartedAt = time.Now()
 			// Use latest tools (updated by SetTools when MCP tools
 			// change), filtered for the session's channel and minus MCP
 			// servers disabled for this repository.
@@ -1248,6 +1254,19 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				return getSessionErr
 			}
 			usage, estimated := fallbackStepUsage(stepMessages, stepResult)
+			stepDuration := time.Duration(0)
+			if !stepStartedAt.IsZero() {
+				stepDuration = time.Since(stepStartedAt)
+			}
+			currentAssistant.UpdateFinish(func(f *message.Finish) {
+				f.Agent = call.AgentName
+				f.DurationMs = stepDuration.Milliseconds()
+				f.InputTokens = usage.InputTokens
+				f.CachedTokens = usage.CacheReadTokens + usage.CacheCreationTokens
+				f.OutputTokens = usage.OutputTokens
+				f.TotalTokens = usage.TotalTokens
+				f.EstimatedUsage = estimated
+			})
 			pricingModel := a.modelForStepCost(largeModel, stepResult.ProviderMetadata)
 			a.updateSessionUsage(pricingModel, &updatedSession, usage, a.openrouterCost(stepResult.ProviderMetadata), estimated)
 			_, sessionErr := a.sessions.Save(ctx, updatedSession)

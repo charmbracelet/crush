@@ -493,6 +493,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 		return agent.Run(ctx, SessionAgentCall{
 			SessionID:         sessionID,
 			RunID:             runID,
+			AgentName:         agentName,
 			Channel:           channel,
 			Prompt:            prompt,
 			HostContext:       c.hostContext.Get(),

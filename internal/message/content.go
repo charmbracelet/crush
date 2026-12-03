@@ -151,9 +151,32 @@ type Finish struct {
 	Time    int64        `json:"time"`
 	Message string       `json:"message,omitempty"`
 	Details string       `json:"details,omitempty"`
+
+	// Render-only metadata for the assistant footer. Zero values are
+	// omitted so older turns and non-assistant finishes stay compact.
+	Agent          string `json:"agent,omitempty"`
+	DurationMs     int64  `json:"duration_ms,omitempty"`
+	InputTokens    int64  `json:"input_tokens,omitempty"`
+	CachedTokens   int64  `json:"cached_tokens,omitempty"`
+	OutputTokens   int64  `json:"output_tokens,omitempty"`
+	TotalTokens    int64  `json:"total_tokens,omitempty"`
+	EstimatedUsage bool   `json:"estimated_usage,omitempty"`
 }
 
 func (Finish) isPart() {}
+
+// UpdateFinish mutates the message's finish part in place. It reports
+// whether a finish part was present.
+func (m *Message) UpdateFinish(fn func(*Finish)) bool {
+	for i, part := range m.Parts {
+		if f, ok := part.(Finish); ok {
+			fn(&f)
+			m.Parts[i] = f
+			return true
+		}
+	}
+	return false
+}
 
 // ShellCommand stores a bang-mode shell command and its output as a
 // distinct content part so it can be reconstructed on session restore.

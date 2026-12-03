@@ -488,14 +488,9 @@ func (a *AssistantMessageItem) renderMessageContent(width int) (string, int) {
 		var banner string
 		switch {
 		case a.message.FinishReason() == message.FinishReasonCanceled:
-			// Tool calls render below this item, and cancelling a turn
-			// closes each unfinished one out with its own interrupted
-			// result. Saying it here too would put "Canceled" above the
-			// tools it is describing.
-			if len(a.message.ToolCalls()) > 0 {
-				break
-			}
-			banner = a.sty.Messages.AssistantCanceled.Render("Canceled")
+			// The assistant footer reports "interrupted" for canceled
+			// steps, so a banner here would repeat it. Tool rows already
+			// carry their own interrupted result below this item.
 		case a.message.IsErrorLike(), a.message.IsTruncated():
 			// ERROR, REFUSED and TRUNCATED all render through the same
 			// banner section: a tag, a one-line title, and the details

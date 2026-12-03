@@ -304,6 +304,7 @@ func ShouldShowAssistantInfo(msg *message.Message) bool {
 	}
 	return finishData.Reason == message.FinishReasonEndTurn ||
 		finishData.Reason == message.FinishReasonMaxTokens ||
+		finishData.Reason == message.FinishReasonCanceled ||
 		msg.PrismModelName != ""
 }
 
@@ -399,7 +400,8 @@ func (a *AssistantInfoItem) renderContent(width int) string {
 	// loop that is still running, and the TRUNCATED banner is the only
 	// hint the turn is over.
 	isFinalTurn := finishData.Reason == message.FinishReasonEndTurn ||
-		finishData.Reason == message.FinishReasonMaxTokens
+		finishData.Reason == message.FinishReasonMaxTokens ||
+		finishData.Reason == message.FinishReasonCanceled
 
 	icon := a.sty.Messages.AssistantInfoIcon.Render(styles.ModelIcon)
 	mainModelName := a.modelDisplayName()
@@ -418,18 +420,80 @@ func (a *AssistantInfoItem) renderContent(width int) string {
 		}
 		return fmt.Sprintf("%s %s", icon, modelFormatted)
 	}
-	providerName := a.message.Provider
-	if providerConfig, ok := a.cfg.Providers.Get(a.message.Provider); ok {
-		providerName = providerConfig.Name
+
+	sep := a.sty.Messages.AssistantInfoProvider.Render(" · ")
+	var parts []string
+	if agent := strings.TrimSpace(finishData.Agent); agent != "" {
+		agentStyle := a.sty.Tool.AgentName
+		if a.message.IsErrorLike() || finishData.Reason == message.FinishReasonCanceled {
+			agentStyle = a.sty.Messages.AssistantInfoProvider
+		}
+		parts = append(parts, agentStyle.Render(agent))
 	}
-	provider := a.sty.Messages.AssistantInfoProvider.Render(fmt.Sprintf("via %s", providerName))
+	// Below this width the model name costs more than it explains.
+	if width >= assistantInfoModelWidth {
+		parts = append(parts, fmt.Sprintf("%s %s", icon, modelFormatted))
+	}
 	duration := time.Unix(finishData.Time, 0).Sub(a.lastUserMessageTime)
-	infoMsg := a.sty.Messages.AssistantInfoDuration.Render(fmt.Sprintf("in %s", duration))
-	assistant := fmt.Sprintf("%s %s %s %s", icon, modelFormatted, provider, infoMsg)
-	if savings != "" {
-		assistant = fmt.Sprintf("%s %s", assistant, savings)
+	// Medium widths keep the model but drop the duration to fit.
+	if width >= assistantInfoDurationWidth {
+		parts = append(parts, a.sty.Messages.AssistantInfoDuration.Render(fmt.Sprintf("in %s", duration)))
 	}
-	return common.Section(a.sty, assistant, width)
+	if rate, ok := assistantInfoTokenRate(finishData, duration); ok {
+		parts = append(parts, a.sty.Messages.AssistantInfoDuration.Render(rate))
+	}
+	if assistantInfoInterrupted(finishData) {
+		parts = append(parts, a.sty.Messages.AssistantCanceled.Render("interrupted"))
+	}
+	if savings != "" {
+		parts = append(parts, savings)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return common.Section(a.sty, strings.Join(parts, sep), width)
+}
+
+const (
+	assistantInfoModelWidth    = 28
+	assistantInfoDurationWidth = 36
+)
+
+// assistantInfoInterrupted reports whether the step was cut short rather
+// than completing on its own. The footer owns the notice so the message
+// body does not also print a Canceled banner.
+func assistantInfoInterrupted(f *message.Finish) bool {
+	if f.Reason == message.FinishReasonCanceled {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(f.Message)) {
+	case "interrupted", "step interrupted":
+		return true
+	}
+	return false
+}
+
+// assistantInfoTokenRate formats the step's output rate, falling back to
+// the turn duration when the step carried no timing.
+func assistantInfoTokenRate(f *message.Finish, turnDuration time.Duration) (string, bool) {
+	if f.OutputTokens <= 0 {
+		return "", false
+	}
+	duration := time.Duration(f.DurationMs) * time.Millisecond
+	if duration <= 0 {
+		duration = turnDuration
+	}
+	if duration <= 0 {
+		return "", false
+	}
+	rate := float64(f.OutputTokens) / duration.Seconds()
+	if rate <= 0 {
+		return "", false
+	}
+	if rate >= 10 {
+		return fmt.Sprintf("%.0f tok/s", rate), true
+	}
+	return fmt.Sprintf("%.1f tok/s", rate), true
 }
 
 // ChannelInfoID returns a stable ID for channel-info items.

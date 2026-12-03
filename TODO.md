@@ -213,7 +213,7 @@ the panel primitive from item 1 where the shapes overlap.
 
 ## P1 — Message views
 
-### [ ] 15. Assistant footer line
+### [x] 15. Assistant footer line
 - **Target:** `internal/ui/chat/messages.go` (`AssistantInfoItem`).
 - **Approach:** port `messages/footer.rs` `Footer`:
   - one line `Agent · model · duration · tok/s · interrupted`,

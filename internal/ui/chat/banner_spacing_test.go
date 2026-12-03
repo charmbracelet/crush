@@ -3,7 +3,10 @@ package chat
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/stretchr/testify/require"
@@ -27,10 +30,6 @@ func TestFinishBannerIsSetOffFromContent(t *testing.T) {
 		{"refusal", assistantWith(
 			message.TextContent{Text: "Now the real test, replay:"},
 			message.Finish{Reason: message.FinishReasonContentFilter, Time: 1},
-		)},
-		{"cancelled", assistantWith(
-			message.TextContent{Text: "Now the real test, replay:"},
-			message.Finish{Reason: message.FinishReasonCanceled, Time: 1},
 		)},
 		{"truncated", assistantWith(
 			message.TextContent{Text: "Now the real test, replay:"},
@@ -93,7 +92,8 @@ func TestCanceledBannerYieldsToToolCalls(t *testing.T) {
 	require.NotContains(t, stripStyle(out), "Canceled",
 		"the tool rows carry the outcome; this would sit above them")
 
-	// With no tool calls there is nothing else to say it, so it stays.
+	// The footer reports cancellation for bare turns, so the body must
+	// not print a second notice.
 	bare := assistantWith(
 		message.TextContent{Text: "Now the discriminating test:"},
 		message.Finish{Reason: message.FinishReasonCanceled, Time: 1},
@@ -101,5 +101,9 @@ func TestCanceledBannerYieldsToToolCalls(t *testing.T) {
 	item, ok = NewAssistantMessageItem(&sty, bare).(*AssistantMessageItem)
 	require.True(t, ok)
 	out, _ = item.renderMessageContent(80)
-	require.Contains(t, stripStyle(out), "Canceled")
+	require.NotContains(t, stripStyle(out), "Canceled")
+
+	cfg := &config.Config{Providers: csync.NewMap[string, config.ProviderConfig]()}
+	info := NewAssistantInfoItem(&sty, bare, cfg, time.Unix(1, 0)).(*AssistantInfoItem)
+	require.Contains(t, stripStyle(info.renderContent(80)), "interrupted")
 }

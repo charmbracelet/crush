@@ -262,7 +262,7 @@ the panel primitive from item 1 where the shapes overlap.
 - **Acceptance:** user turns show the raised block, chip rows, and image
   previews; keyboard copy (`c`/`y`) still copies the raw text.
 
-### [ ] 19. Compaction transcript rows
+### [x] 19. Compaction transcript rows
 - **Target:** `internal/ui/chat/assistant.go` (summary message path) or new
   `internal/ui/chat/compaction.go`.
 - **Approach:** port `messages/compaction.rs`: a rule line with a status

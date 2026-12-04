@@ -298,6 +298,11 @@ func AssistantInfoID(messageID string) string {
 // limit), and without the footer it would render with the compact
 // intermediate-step header, reading as a step of a loop still running.
 func ShouldShowAssistantInfo(msg *message.Message) bool {
+	if msg.IsSummaryMessage {
+		// Compaction summaries render their own row, including status
+		// and usage, so they do not also get an assistant footer.
+		return false
+	}
 	finishData := msg.FinishPart()
 	if finishData == nil {
 		return false
@@ -715,6 +720,9 @@ func ExtractMessageItems(sty *styles.Styles, msg *message.Message, toolResults m
 		}
 		return items
 	case message.Assistant:
+		if msg.IsSummaryMessage {
+			return []MessageItem{NewCompactionMessageItem(sty, msg)}
+		}
 		var items []MessageItem
 		if ShouldRenderAssistantMessage(msg) {
 			items = append(items, NewAssistantMessageItem(sty, msg, opts...))

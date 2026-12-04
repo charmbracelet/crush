@@ -1694,6 +1694,17 @@ func (a *sessionAgent) summarize(ctx context.Context, largeModel Model, sessionI
 		finishReason = message.FinishReasonEndTurn
 	}
 	summaryMessage.AddFinish(finishReason, finishMessage, finishDetails)
+	summaryUsage := resp.TotalUsage
+	if usageIsZero(summaryUsage) {
+		summaryUsage = resp.Response.Usage
+	}
+	summaryMessage.UpdateFinish(func(f *message.Finish) {
+		f.InputTokens = summaryUsage.InputTokens
+		f.CachedTokens = summaryUsage.CacheReadTokens + summaryUsage.CacheCreationTokens
+		f.OutputTokens = summaryUsage.OutputTokens
+		f.TotalTokens = summaryUsage.TotalTokens
+		f.EstimatedUsage = usageIsZero(summaryUsage)
+	})
 	err = a.messages.Update(genCtx, summaryMessage)
 	if err != nil {
 		return err

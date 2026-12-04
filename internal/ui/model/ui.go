@@ -2357,8 +2357,10 @@ func (m *UI) updateSessionMessage(msg message.Message) tea.Cmd {
 	existingItem := m.chat.MessageItem(msg.ID)
 
 	if existingItem != nil {
+		if setter, ok := existingItem.(interface{ SetMessage(*message.Message) }); ok {
+			setter.SetMessage(&msg)
+		}
 		if assistantItem, ok := existingItem.(*chat.AssistantMessageItem); ok {
-			assistantItem.SetMessage(&msg)
 			assistantItem.SetPlanAgent(m.mode == uiInputModePlan)
 		}
 	}

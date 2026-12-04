@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -394,9 +395,12 @@ func standardHandlers(base interp.ExecHandlerFunc, blockFuncs []BlockFunc, coreu
 }
 
 // builtinHandler returns middleware that dispatches recognized Crush
-// builtins to their in-process Go implementations. All builtins (jq plus the
-// config builtins registered by shellconfig) live in the builtins map; config
-// builtins are no-ops without a ConfigBuilder on the context.
+// builtins to their in-process Go implementations. All builtins live in the
+// builtins map: jq, the config builtins registered by shellconfig (no-ops
+// without a ConfigBuilder on the context), and the crush builtin plugin jobs
+// call back with (registered by pluginhost). A builtin that returns
+// [ErrPassThrough] hands the command on to the next handler, which is how
+// crush reaches the real binary outside a plugin job.
 func builtinHandler() execMiddleware {
 	return func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 		return func(ctx context.Context, args []string) error {
@@ -405,7 +409,9 @@ func builtinHandler() execMiddleware {
 			}
 			if h, ok := builtins[args[0]]; ok {
 				hc := interp.HandlerCtx(ctx)
-				return h(ctx, args, hc.Stdin, hc.Stdout, hc.Stderr)
+				if err := h(ctx, args, hc.Stdin, hc.Stdout, hc.Stderr); !errors.Is(err, ErrPassThrough) {
+					return err
+				}
 			}
 			return next(ctx, args)
 		}

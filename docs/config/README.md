@@ -139,6 +139,9 @@ Available Commands:
   hook          Manage hooks
   tool          Manage custom agent tools
   router        Route prompts to models with a classifier
+  widget        Manage text drawn in the TUI
+  schedule      Manage jobs run on a timer
+  palette       Manage command palette entries
   permissions   Configure tool permissions
   option        Configure general Crush behavior
 ```
@@ -507,9 +510,10 @@ model add example/code-1 --name "Code 1" --price-input "$price"
 ### plugins
 
 The builtins above are the plugin format. A plugin is a Bash script that
-runs at config load through the same embedded interpreter, so a provider
-or an agent tool (see [tool](#tool)) can be added without a Crush release.
-Two directories are scanned:
+runs at config load through the same embedded interpreter, so a provider, an
+agent tool (see [tool](#tool)), or a widget, scheduled job, or command palette
+entry (see [widget](#widget), [schedule](#schedule), and [palette](#palette))
+can be added without a Crush release. Two directories are scanned:
 
 - `$XDG_CONFIG_HOME/crush/plugins/` — user-wide
 - `.crush/plugins/` — the working directory's project folder
@@ -517,12 +521,14 @@ Two directories are scanned:
 Every non-hidden `*.sh` file runs in name order, along with the files one
 directory down, which is where an installed repository lives. A project plugin
 overrides a global one, and your own crushrc overrides both, so a plugin never
-traps a project. A failing plugin fails the load, exactly like a failing
-crushrc — and like a crushrc, a plugin is trusted code with your shell
-privileges: review it before you install it.
+traps a project. Your global config loads before the plugins, so a plugin can
+override it, except for tools, widgets, schedules, and palette commands: their
+global settings apply after the plugins. A failing plugin fails the load,
+exactly like a failing crushrc — and like a crushrc, a plugin is trusted code
+with your shell privileges: review it before you install it.
 
 For a gentler walkthrough of writing and installing plugins, see
-[docs/plugins](../plugins/README.md).
+[docs/plugins](../plugins/01-index.md).
 
 `crush plugin` installs them from GitHub instead of by hand:
 
@@ -1056,6 +1062,289 @@ Usage:
   tool remove <name>
   tool rm <name>
 ```
+
+### widget
+
+Manage widgets: text a plugin draws in the TUI, still, animated by frames, or
+refreshed from a command. See [Widgets](../plugins/06-widgets.md) for a
+walkthrough.
+
+```text
+Usage:
+  widget [command]
+
+Available Commands:
+  add       Add or update a widget
+  frame     Add a frame to a widget
+  remove    Remove a widget
+  rm        Alias for remove
+```
+
+#### `widget add`
+
+```text
+Usage:
+  widget add <name> [flags]
+
+Flags:
+      --slot string              where the widget is drawn (default above-prompt)
+      --align string             left, center, or right (default left)
+      --color string             a hex code, an ANSI index (0-255), or a
+                                 Charmtone name
+      --command string           shell command whose output becomes the text
+      --every duration           run the command again this often, at least 1s
+                                 (default: run it once)
+      --timeout int              timeout in seconds for one run (default 10)
+      --env KEY VALUE            extra environment for the command (repeatable)
+      --disabled bool            hide the widget
+```
+
+```bash
+widget add clock --align right --color Squid \
+  --command 'date +%H:%M' --every 30s
+```
+
+- `above-prompt`, the strip between the chat and the prompt editor, is the
+  only slot for now. Widgets show there on the landing screen and in a chat,
+  stacked in name order, each as tall as its tallest frame so an animation
+  never shifts the layout. One that would leave the pane above it fewer than 5
+  rows is left out, and all of them hide while an inline editor, like the
+  agent's questions or the plan handoff, holds the prompt area.
+- `--align` moves the widget as one block, so ASCII art keeps its shape.
+  Lines wider than the slot are cut, not wrapped. A color that isn't
+  recognized is ignored.
+- The command runs as soon as the landing screen or a chat shows, then every
+  `--every`. Its output, cut to 20 lines, replaces the frames, and empty
+  output hides the widget. A run that fails or times out keeps the last text
+  and logs a warning.
+
+#### `widget frame`
+
+Add a frame to a widget, creating the widget if needed. Frames show in turn,
+each for its duration, and loop, so several make an animation. Animations
+pause while the terminal reports that its window isn't focused.
+
+```text
+Usage:
+  widget frame <name> [flags]
+
+Flags:
+      --text string              the frame's text (default: read from stdin)
+      --duration duration        how long the frame shows (default 1s)
+      --color string             text color of this frame (default: the
+                                 widget's)
+```
+
+```bash
+widget frame face --duration 2s <<'EOF'
+(o o)
+ ---
+EOF
+widget frame face --duration 150ms --text $'(- -)\n ---'
+```
+
+Without `--text`, the frame is stdin, so a quoted here-document passes ASCII
+art untouched; the newline that ends it is dropped. Frames from different
+config files add up rather than replace each other.
+
+#### `widget remove`
+
+Remove a widget declared earlier in the same file. To turn off a widget
+another file declares, use `widget add <name> --disabled true`.
+
+```text
+Usage:
+  widget remove <name>
+  widget rm <name>
+```
+
+### schedule
+
+Manage jobs the TUI runs while it's open, on an interval or a cron schedule.
+See [Schedules](../plugins/07-schedules.md) for a walkthrough.
+
+```text
+Usage:
+  schedule [command]
+
+Available Commands:
+  add       Add or update a scheduled job
+  remove    Remove a scheduled job
+  rm        Alias for remove
+```
+
+#### `schedule add`
+
+```text
+Usage:
+  schedule add <name> [flags]
+
+Flags:
+      --every duration           run at this interval, at least 1m
+      --cron string              run whenever this cron expression matches
+      --command string           shell command to run
+      --prompt string            prompt sent to the agent, expanded when the
+                                 job runs
+      --timeout int              timeout in seconds for one run (default 60)
+      --env KEY VALUE            extra environment for the command (repeatable)
+      --disabled bool            stop the job from running
+```
+
+```bash
+schedule add standup --cron "0 9 * * mon-fri" \
+  --command 'git fetch --quiet' \
+  --prompt 'Summarize the commits on origin/main since yesterday:
+
+$(git log --oneline --since=yesterday origin/main)'
+```
+
+- A job needs exactly one of `--every` and `--cron`, and a `--command`, a
+  `--prompt`, or both. With both, the prompt is only sent if the command
+  succeeds.
+- `--cron` takes five fields, `minute hour day-of-month month day-of-week`,
+  matched in local time. Each is a comma-separated list of `*`, a value, or a
+  range, each with an optional step (`*/15`, `9-17/2`). Months and weekdays
+  take names (`jan`, `mon-fri`), Sunday is `0` or `7`, and when both day
+  fields are restricted, either may match. `@hourly`, `@daily`, `@midnight`,
+  `@weekly`, `@monthly`, `@yearly`, and `@annually` stand in for whole
+  expressions. A cron expression that never matches fails the load.
+- The first run comes after the first interval or at the next cron match,
+  never at startup. A run still going when the next one is due makes that one
+  skip, and runs missed while Crush was closed aren't made up. A job that came
+  due while the computer slept runs once, within about a minute of waking. A
+  run that fails or times out shows in the status bar.
+- Every prompt is a real agent turn and costs tokens like one you type.
+
+#### `schedule remove`
+
+Remove a job declared earlier in the same file. To turn off a job another
+file declares, use `schedule add <name> --disabled true`.
+
+```text
+Usage:
+  schedule remove <name>
+  schedule rm <name>
+```
+
+### palette
+
+Manage command palette entries that run a shell command, send the agent a
+prompt, or both, after asking for their parameters. See [Palette
+Commands](../plugins/08-palette-commands.md) for a walkthrough.
+
+```text
+Usage:
+  palette [command]
+
+Available Commands:
+  add       Add or update a palette command
+  remove    Remove a palette command
+  rm        Alias for remove
+```
+
+#### `palette add`
+
+```text
+Usage:
+  palette add <name> [flags]
+
+Flags:
+      --title string             name shown in the palette (default: <name>)
+      --description string       shown beside the name
+      --command string           shell command to run
+      --prompt string            prompt sent to the agent, expanded once the
+                                 command succeeds
+      --param NAME DESC          a parameter asked for before it runs
+                                 (repeatable)
+      --required string          a parameter that can't be left empty
+                                 (repeatable)
+      --timeout int              timeout in seconds for one run (default 60)
+      --env KEY VALUE            extra environment for the command (repeatable)
+      --disabled bool            hide the command from the palette
+```
+
+```bash
+palette add review-pr --title "Review a pull request" \
+  --param number "Pull request number" --required number \
+  --param focus "Anything to focus on" \
+  --command 'gh pr view "$number" > /dev/null' \
+  --prompt 'Review pull request #$number${focus:+, focusing on $focus}:
+
+$(gh pr diff "$number")'
+```
+
+- The entry is in the command palette's User list (`ctrl+p`, then `tab`),
+  under its title. Picking it opens a dialog for its parameters, the required
+  ones first; without parameters, it runs right away.
+- Every parameter is a shell variable of the same name for the command and
+  the prompt, empty when left blank. Values are quoted, so input is never run
+  as code. Parameter names must be lowercase shell identifiers, and every
+  `--required` one must be declared.
+- An entry still running isn't started again. A run that fails or times out
+  shows in the status bar.
+
+#### `palette remove`
+
+Remove an entry declared earlier in the same file. To hide an entry another
+file declares, use `palette add <name> --disabled true`.
+
+```text
+Usage:
+  palette remove <name>
+  palette rm <name>
+```
+
+### plugin jobs
+
+Widget commands, schedules, and palette commands run as jobs in the TUI. See
+[Plugin Jobs](../plugins/09-jobs.md) for a walkthrough.
+
+- A job runs in the embedded shell, in the project directory, as trusted code
+  without a permission prompt. Stdin is empty. Only a widget's output is used.
+- The environment carries `CRUSH_TRIGGER` (`widget`, `schedule`, or
+  `palette`), `CRUSH_TRIGGER_NAME`, `CRUSH_SESSION_ID` (empty on the landing
+  screen), `CRUSH_PROJECT_DIR`, `CRUSH_VERSION`, the `--env` extras, and
+  `CRUSH_PLUGIN_FILE` and `CRUSH_PLUGIN_DIR`, the script that declared the
+  code being run: the command sees the one that set `--command`, and the
+  prompt's `$(...)` the one that set `--prompt`, falling back to the
+  command's.
+- `--prompt` is expanded like the body of an unquoted here-document once the
+  command succeeds, so single-quote it in a crushrc. Parameters, `$VARS`, and
+  `$(commands)` expand, `\$` is a literal dollar sign, and backticks stay
+  literal. A prompt that expands to nothing isn't sent. Prompts go to the
+  session on screen, or a new one from the landing screen, and queue behind a
+  busy agent.
+
+Inside a job, a `crush` builtin calls back into Crush. TEXT is the arguments
+or, without any, stdin, so `git diff | crush prompt` works:
+
+```text
+Usage:
+  crush prompt [TEXT...]
+  crush notify [--info|--success|--warn|--error] [--] [TEXT...]
+  crush widget NAME [TEXT...]
+  crush widget NAME --clear
+```
+
+`prompt` sends TEXT to the agent, except from a widget's command, where it's
+ignored and logged since a widget may refresh every second. `notify` shows
+TEXT in the status bar, and `widget` sets a declared widget's text until
+`--clear` hands it back to its frames; calls for a name no widget declares are
+ignored. Calls are applied in order when the job ends, followed by its
+`--prompt`; calls made by a background command after the job ends are lost.
+Empty prompts and notifications are ignored. Outside a job (the `bash` tool,
+hooks, custom tools) and for any other arguments, `crush` runs the real
+`crush` program.
+
+Widget, schedule, and palette command names must match
+`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`. A broken declaration fails the load,
+naming the entry. A later config can tweak a plugin's entry with only the
+flags it names (`schedule add standup --every 2h --cron ""`,
+`widget add heartbit --disabled true`), but frames and `--required` add up
+rather than replace. Such settings for an entry nothing declares, say after
+its plugin is removed, are ignored with a warning. In client/server mode, jobs
+run in the TUI but the config comes from the server, so both need a version
+with these builtins.
 
 ### option
 

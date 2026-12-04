@@ -2056,6 +2056,9 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	if err := cfg.ValidateRouters(); err != nil {
 		return fmt.Errorf("invalid router configuration on reload: %w", err)
 	}
+	if err := cfg.ValidateExtensions(); err != nil {
+		return fmt.Errorf("invalid plugin configuration on reload: %w", err)
+	}
 
 	// Preserve runtime overrides
 	overrides := s.overrides

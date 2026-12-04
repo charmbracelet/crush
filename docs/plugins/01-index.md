@@ -1,23 +1,34 @@
 ---
 title: Plugins
-summary: A plugin is a Bash script that adds providers or tools to Crush without a new release.
-description: Learn what Crush plugins are, where Crush looks for them, how to install and update them from GitHub, and why you should only run plugins you trust.
-tags: plugins, providers, tools, github, configuration
+summary: A plugin is a Bash script that adds providers, tools, widgets, schedules, or palette commands to Crush without a new release.
+description: Learn what Crush plugins are and what they can add, where Crush looks for them, how to install and update them from GitHub, and why you should only run plugins you trust.
+tags: plugins, providers, tools, widgets, schedules, github
 ---
 
-A plugin is a Bash script that adds providers or tools to Crush. You write it
-with the same commands you'd use in a `crushrc` (`provider add`, `tool add`,
-and so on), drop it in a plugins folder, and Crush picks it up the next time
-it starts. You don't need any Go code or a new Crush release.
+A plugin is a Bash script that extends Crush: it can add model providers and
+agent tools, draw text above the prompt, run jobs on a timer, and put entries
+in the command palette. You write it with the same commands you'd use in a
+`crushrc` (`provider add`, `tool add`, `widget add`, and so on), drop it in a
+plugins folder, and Crush picks it up the next time it starts. You don't need
+any Go code or a new Crush release.
 
 - [Provider plugins](/plugins/providers): add a model provider, including ones
   you sign in to with OAuth
 - [Tool plugins](/plugins/tools): give the agent new tools, backed by any shell
   command
+- [Widgets](/plugins/widgets): draw text, an animation, or a command's output
+  above the prompt
+- [Schedules](/plugins/schedules): run a command or send the agent a prompt
+  on an interval or a cron schedule
+- [Palette commands](/plugins/palette-commands): add your own entries to the
+  command palette
+- [Plugin jobs](/plugins/jobs): how widgets, schedules, and palette commands
+  run their commands, and how they call back into Crush
 
 When you need every flag, see the [Provider Plugin
-Reference](/plugins/provider-reference) and the [Tool
-Reference](/plugins/tool-reference).
+Reference](/plugins/provider-reference), the [Tool
+Reference](/plugins/tool-reference), and the [Widget, Schedule & Palette
+Reference](/plugins/widget-schedule-palette-reference).
 
 ## Where plugins live
 
@@ -38,10 +49,10 @@ plugin beats a global one, and your project's own config (`crushrc` or
 something a plugin added without editing the plugin.
 
 Plugins load after your global config, so a plugin can override what your
-global `crushrc` says about a provider. Tools are the exception: the tool
-settings in your global config are applied again after the plugins, so you can
-tweak or turn off a plugin's tool from either your global or your project
-config.
+global `crushrc` says about a provider. Tools, widgets, schedules, and palette
+commands are the exception: Crush applies their settings from your global
+config after the plugins, so you can tweak or turn off anything of that kind a
+plugin adds from either your global or your project config.
 
 If a plugin fails, Crush won't start, same as a broken `crushrc`. That's on
 purpose: you'd rather find out now than halfway through a session.
@@ -82,10 +93,11 @@ A few things worth knowing:
 ## Only install plugins you trust
 
 A plugin is ordinary Bash that runs with your permissions every time Crush
-starts. Crush doesn't sign, sandbox, or review plugins. Installing one is a
-lot like piping a script from the internet into your shell, so read it first.
-`crush plugin install` prints the commit it fetched, so you know exactly what
-to look at.
+starts, and its widgets, schedules, and palette commands keep running commands
+while Crush is open, without asking. Crush doesn't sign, sandbox, or review
+plugins. Installing one is a lot like piping a script from the internet into
+your shell, so read it first. `crush plugin install` prints the commit it
+fetched, so you know exactly what to look at.
 
 <callout type="warn">
 Nothing is prompted for and nothing is verified when a plugin is installed or

@@ -1143,6 +1143,12 @@ type Config struct {
 
 	CustomTools map[string]CustomToolConfig `json:"custom_tools,omitempty" jsonschema:"description=Agent tools backed by shell commands, usually declared by plugins"`
 
+	Widgets map[string]WidgetConfig `json:"widgets,omitempty" jsonschema:"description=Text drawn in the TUI by plugins\\, animated by frames or refreshed from a command"`
+
+	Schedules map[string]ScheduleConfig `json:"schedules,omitempty" jsonschema:"description=Jobs run on an interval or a cron schedule while Crush is open"`
+
+	PaletteCommands map[string]PaletteCommandConfig `json:"palette_commands,omitempty" jsonschema:"description=Command palette entries that run a shell command or send a prompt"`
+
 	// Env is a map of environment variables set on startup.
 	Env map[string]string `json:"env,omitempty" jsonschema:"description=Environment variables to set on startup"`
 

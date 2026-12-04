@@ -203,6 +203,9 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	if err := cfg.ValidateRouters(); err != nil {
 		return nil, fmt.Errorf("invalid router configuration: %w", err)
 	}
+	if err := cfg.ValidateExtensions(); err != nil {
+		return nil, fmt.Errorf("invalid plugin configuration: %w", err)
+	}
 
 	if err := cfg.ValidatePrompts(); err != nil {
 		return nil, fmt.Errorf("invalid prompt configuration: %w", err)
@@ -1211,8 +1214,8 @@ func lookupConfigs(cwd string) []string {
 
 	// Plugins come before the project configs so a project's own crushrc can
 	// still override anything a plugin declares, while a plugin can still
-	// override the user's global config. Custom tools are the exception; see
-	// loadFromConfigPaths.
+	// override the user's global config. What a plugin adds to Crush itself
+	// (see pluginSections) is the exception; see loadFromConfigPaths.
 	return append(append(configPaths, lookupPlugins(cwd)...), foundConfigs...)
 }
 
@@ -1242,15 +1245,19 @@ func isShellConfig(path string) bool {
 		strings.HasSuffix(base, ".sh")
 }
 
+// pluginSections are the config sections holding what plugins add to Crush
+// itself: tools, widgets, schedules, and palette commands.
+var pluginSections = []string{"custom_tools", "widgets", "schedules", "palette_commands"}
+
 func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []string, error) {
 	var configs [][]byte
 	var loaded []string
 
-	// The user's global tool settings are applied again after the plugins,
-	// so turning off a plugin's tool or its prompt skipping in the global
-	// crushrc holds, as it does in a project's.
+	// globalUser are the user's global config files and globalAt where they
+	// land in configs; afterPlugins is where the plugins end. Once a plugin
+	// loads, the files' pluginSections move there (see below).
 	globalUser := []string{GlobalConfig(), shellConfigSibling(GlobalConfig())}
-	var globalTools [][]byte
+	var globalAt []int
 	afterPlugins := -1
 
 	// Track directories that have both crush.json and crushrc to warn
@@ -1304,13 +1311,31 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 			loaded = append(loaded, path)
 		}
 		if len(configs) > before && slices.Contains(globalUser, path) {
-			if tools := gjson.GetBytes(configs[len(configs)-1], "custom_tools"); tools.Exists() {
-				globalTools = append(globalTools, []byte(`{"custom_tools":`+tools.Raw+`}`))
-			}
+			globalAt = append(globalAt, len(configs)-1)
 		}
 	}
+
+	// A plugin outranks the user's global config, but turning off a plugin's
+	// tool or widget, or retiming its schedule, in the global crushrc has to
+	// hold, as it does in a project's. So the global files' pluginSections
+	// move to right after the plugins: cut from where the files load and
+	// applied there once, so their lists, such as a widget's frames, are not
+	// merged twice.
 	if afterPlugins >= 0 {
-		configs = slices.Insert(configs, afterPlugins, globalTools...)
+		var moved [][]byte
+		for _, i := range globalAt {
+			for _, key := range pluginSections {
+				section := gjson.GetBytes(configs[i], key)
+				if !section.Exists() {
+					continue
+				}
+				moved = append(moved, []byte(`{"`+key+`":`+section.Raw+`}`))
+				if out, err := sjson.DeleteBytes(configs[i], key); err == nil {
+					configs[i] = out
+				}
+			}
+		}
+		configs = slices.Insert(configs, afterPlugins, moved...)
 	}
 
 	// Warn if both a JSON config and a crushrc exist in the same directory

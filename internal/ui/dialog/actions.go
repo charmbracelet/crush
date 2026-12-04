@@ -224,6 +224,15 @@ type (
 		ID   string
 		Name string
 	}
+	// ActionRunPluginCommand runs a palette command a plugin declared,
+	// once its arguments are filled in.
+	ActionRunPluginCommand struct {
+		Name        string
+		Title       string
+		Description string
+		Arguments   []commands.Argument
+		Args        map[string]string // Actual argument values
+	}
 	// ActionRunMCPPrompt is a message to run a custom command.
 	ActionRunMCPPrompt struct {
 		Title       string

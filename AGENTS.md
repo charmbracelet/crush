@@ -44,6 +44,9 @@ internal/
   ui/                              Bubble Tea v2 TUI (see internal/ui/AGENTS.md)
   permission/                      Tool permission checking and allow-lists
   plugins/                         GitHub plugin installs, commit pinning, updates
+  pluginhost/                      Runs plugin jobs (widget commands, schedules, palette commands)
+                                   and the `crush` builtin they call back into Crush with
+  cron/                            Five-field cron expressions for plugin schedules
   pinentry/                        GPG pinentry: terminal handover watcher, plus the integrated
                                    pinentry (native passphrase dialogs via loopback pinentry)
   sshaskpass/                      Integrated SSH askpass: OpenSSH credential prompts and security key
@@ -86,7 +89,7 @@ internal/
   `shell.RegisterBuiltin` and gated by a `ConfigBuilder` on the context —
   they are no-ops during normal bash tool execution. See
   `internal/shellconfig/`.
-- **Provider plugins**: `*.sh` files in `~/.config/crush/plugins/` or
+- **Plugins**: `*.sh` files in `~/.config/crush/plugins/` or
   `.crush/plugins/`, including the scripts one directory down, run at config
   load as crushrc and are trusted code with the user's shell privileges.
   `crush plugin install <author>/<repo>[@ref]` (`internal/plugins`,
@@ -95,7 +98,20 @@ internal/
   per-file digests in a hidden `.plugin.json` beside them. That lock is what
   `crush plugin update` compares against and what makes an install of a
   project's `.crush/plugins` committable. There is no prompt, signature check,
-  or load-time verification: trust is documented, not enforced.
+  or load-time verification: trust is documented, not enforced. Besides
+  providers and tools, plugins declare widgets, schedules, and palette
+  commands (`internal/config/extensions.go`), which the TUI runs as jobs
+  through `internal/pluginhost`; a job calls back with the `crush` builtin. A
+  new widget slot is a value in `config.WidgetSlots` (repeated in the `--slot`
+  list in `internal/shellconfig/widget.go` and the `Slot` field's schema
+  enum), a rectangle carved in `generateLayout`, and a draw call (see
+  `carvePromptWidgets`, `drawPluginWidgets`, and `animatedPluginWidgets` in
+  `internal/ui/model/plugin_widgets.go`). A new callback verb is an `Action`
+  type in `internal/pluginhost/pluginhost.go`, a verb in its `builtin.go`, and
+  a case in `handlePluginJobDone` (`internal/ui/model/plugin_jobs.go`). New
+  plugin config is a type and its validation in `extensions.go` plus a
+  `Config` field, a builtin registered in `internal/shellconfig/register.go`,
+  and its key in `pluginSections` in `internal/config/load.go`.
 - **Persistence**: SQLite + sqlc. All queries live in `internal/db/sql/`,
   generated code in `internal/db/`. Migrations in `internal/db/migrations/`.
 - **Pub/sub**: `internal/pubsub` for decoupled communication between agent,

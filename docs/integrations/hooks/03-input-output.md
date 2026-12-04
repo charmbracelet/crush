@@ -53,8 +53,8 @@ Standard input provides the full context as JSON:
 
 Note that `tool_input` field contains the raw JSON the model sent to the tool.
 Events without a tool call omit the `tool_*` fields, and some events add one
-of their own (`tool_response`, `last_assistant_message`, `error`, `decision`,
-`source`, `reason`, `trigger`); see the
+of their own (`tool_response`, `tool_metadata`, `last_assistant_message`,
+`error`, `decision`, `source`, `reason`, `trigger`); see the
 [reference](/integrations/hooks/examples#reference) for the full list.
 
 To parse the stdin JSON in your hook script, read from stdin and use a tool like

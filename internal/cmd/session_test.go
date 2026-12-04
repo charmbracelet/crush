@@ -12,7 +12,9 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -39,6 +41,49 @@ func TestSessionSetupFromSubdirectoryUsesProjectDataDir(t *testing.T) {
 
 	require.Equal(t, filepath.Join(root, ".crush"), svc.Config().Options.DataDirectory)
 	require.NoDirExists(t, filepath.Join(sub, ".crush"))
+}
+
+func TestSessionListWithoutProviders(t *testing.T) {
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	t.Setenv("CRUSH_DISABLE_METRICS", "1")
+	t.Setenv("CRUSH_CLIENT_SERVER", "0")
+
+	project := t.TempDir()
+	dataDir := filepath.Join(project, "saved-history")
+	require.NoError(t, os.WriteFile(filepath.Join(project, "crush.json"),
+		[]byte(`{"options":{"disable_default_providers":true,"data_directory":"saved-history"}}`), 0o600))
+
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
+	svc := session.NewService(db.New(conn), conn)
+	saved, err := svc.Create(t.Context(), "Saved offline session")
+	require.NoError(t, err)
+	require.NoError(t, db.Release(dataDir))
+
+	c := &cobra.Command{}
+	c.Flags().String("cwd", project, "")
+	c.Flags().String("data-dir", "", "")
+	c.Flags().Bool("debug", false, "")
+	c.SetContext(t.Context())
+	var out bytes.Buffer
+	c.SetOut(&out)
+	old := sessionListJSON
+	sessionListJSON = true
+	t.Cleanup(func() { sessionListJSON = old })
+	require.NoError(t, runSessionList(c, nil))
+
+	var sessions []sessionJSON
+	require.NoError(t, json.Unmarshal(out.Bytes(), &sessions))
+	require.Len(t, sessions, 1)
+	require.Equal(t, saved.ID, sessions[0].UUID)
+	require.Equal(t, saved.Title, sessions[0].Title)
+	require.NoDirExists(t, filepath.Join(project, ".crush"))
+
+	// Agent startup still uses full provider validation.
+	_, err = config.Load(t.Context(), project, "", false)
+	require.ErrorContains(t, err, "default providers are disabled")
 }
 
 // TestUseClientServer_HostFlag covers --host being ignored unless

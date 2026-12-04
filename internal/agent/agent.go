@@ -1006,7 +1006,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// mutex above for both the accepted and in-process paths.
 	ctx = context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
 
-	history, files := a.preparePrompt(msgs, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio, call.Attachments...)
+	history, files := a.preparePrompt(msgs, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio, replaysAnthropicReasoning(largeModel.latest().Provider()), call.Attachments...)
 
 	startTime := time.Now()
 	a.eventPromptSent(call.SessionID, call.Model)
@@ -1146,10 +1146,13 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			return a.messages.Update(genCtx, *currentAssistant)
 		},
 		OnReasoningEnd: func(id string, reasoning fantasy.ReasoningContent) error {
-			// handle anthropic signature
+			// Preserve completed Anthropic blocks separately from display text.
 			if anthropicData, ok := reasoning.ProviderMetadata[anthropic.Name]; ok {
-				if reasoning, ok := anthropicData.(*anthropic.ReasoningOptionMetadata); ok {
-					currentAssistant.AppendReasoningSignature(reasoning.Signature)
+				if md, ok := anthropicData.(*anthropic.ReasoningOptionMetadata); ok {
+					currentAssistant.AppendAnthropicReasoning(reasoning.Text, md)
+					if md.Signature != "" {
+						currentAssistant.AppendReasoningSignature(md.Signature)
+					}
 				}
 			}
 			if googleData, ok := reasoning.ProviderMetadata[google.Name]; ok {
@@ -1602,7 +1605,7 @@ func (a *sessionAgent) summarize(ctx context.Context, largeModel Model, sessionI
 		return fmt.Errorf("%w: %s", ErrCompactionBlocked, pre.Reason)
 	}
 
-	aiMsgs, _ := a.preparePrompt(msgs, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio)
+	aiMsgs, _ := a.preparePrompt(msgs, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio, replaysAnthropicReasoning(largeModel.latest().Provider()))
 
 	genCtx, cancel := context.WithCancel(ctx)
 	ac := &activeCancel{cancel: cancel}
@@ -1654,10 +1657,13 @@ func (a *sessionAgent) summarize(ctx context.Context, largeModel Model, sessionI
 			return a.messages.Update(genCtx, summaryMessage)
 		},
 		OnReasoningEnd: func(id string, reasoning fantasy.ReasoningContent) error {
-			// Handle anthropic signature.
-			if anthropicData, ok := reasoning.ProviderMetadata["anthropic"]; ok {
-				if signature, ok := anthropicData.(*anthropic.ReasoningOptionMetadata); ok && signature.Signature != "" {
-					summaryMessage.AppendReasoningSignature(signature.Signature)
+			// Preserve completed Anthropic blocks separately from display text.
+			if anthropicData, ok := reasoning.ProviderMetadata[anthropic.Name]; ok {
+				if md, ok := anthropicData.(*anthropic.ReasoningOptionMetadata); ok {
+					summaryMessage.AppendAnthropicReasoning(reasoning.Text, md)
+					if md.Signature != "" {
+						summaryMessage.AppendReasoningSignature(md.Signature)
+					}
 				}
 			}
 			summaryMessage.FinishThinking()
@@ -1824,7 +1830,11 @@ func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentC
 	return msg, nil
 }
 
-func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, supportsAudio bool, attachments ...message.Attachment) ([]fantasy.Message, []fantasy.FilePart) {
+func replaysAnthropicReasoning(provider string) bool {
+	return provider == anthropic.Name || provider == bedrock.Name
+}
+
+func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, supportsAudio, replayAnthropic bool, attachments ...message.Attachment) ([]fantasy.Message, []fantasy.FilePart) {
 	var history []fantasy.Message
 	if !a.isSubAgent {
 		history = append(history, fantasy.NewUserMessage(
@@ -1905,7 +1915,7 @@ If not, please feel free to ignore. Again do not mention this message to the use
 		if m.Role == message.Tool {
 			continue
 		}
-		aiMsgs := m.ToAIMessage()
+		aiMsgs := m.ToAIMessageWithAnthropicReasoning(replayAnthropic)
 		if !supportsImages {
 			for i := range aiMsgs {
 				if aiMsgs[i].Role == fantasy.MessageRoleUser {

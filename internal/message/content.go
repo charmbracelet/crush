@@ -56,12 +56,21 @@ type ContentPart interface {
 	isPart()
 }
 
+// AnthropicReasoningBlock is a completed wire block, distinct from the
+// accumulated thinking text used by the UI. A signature belongs to one block.
+type AnthropicReasoningBlock struct {
+	Thinking     string `json:"thinking,omitempty"`
+	Signature    string `json:"signature,omitempty"`
+	RedactedData string `json:"redacted_data,omitempty"`
+}
+
 type ReasoningContent struct {
 	Thinking         string                             `json:"thinking"`
 	Signature        string                             `json:"signature"`
 	ThoughtSignature string                             `json:"thought_signature"` // Used for google
 	ToolID           string                             `json:"tool_id"`           // Used for openrouter google models
 	ResponsesData    *openai.ResponsesReasoningMetadata `json:"responses_data"`
+	AnthropicBlocks  []AnthropicReasoningBlock          `json:"anthropic_blocks,omitempty"`
 	StartedAt        int64                              `json:"started_at,omitempty"`
 	FinishedAt       int64                              `json:"finished_at,omitempty"`
 }
@@ -467,10 +476,11 @@ func (m *Message) AppendReasoningContent(delta string) {
 	for i, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
 			m.Parts[i] = ReasoningContent{
-				Thinking:   c.Thinking + delta,
-				Signature:  c.Signature,
-				StartedAt:  c.StartedAt,
-				FinishedAt: c.FinishedAt,
+				Thinking:        c.Thinking + delta,
+				Signature:       c.Signature,
+				StartedAt:       c.StartedAt,
+				AnthropicBlocks: c.AnthropicBlocks,
+				FinishedAt:      c.FinishedAt,
 			}
 			found = true
 		}
@@ -492,6 +502,7 @@ func (m *Message) AppendThoughtSignature(signature string, toolCallID string) {
 				ToolID:           toolCallID,
 				Signature:        c.Signature,
 				StartedAt:        c.StartedAt,
+				AnthropicBlocks:  c.AnthropicBlocks,
 				FinishedAt:       c.FinishedAt,
 			}
 			return
@@ -504,10 +515,11 @@ func (m *Message) AppendReasoningSignature(signature string) {
 	for i, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
 			m.Parts[i] = ReasoningContent{
-				Thinking:   c.Thinking,
-				Signature:  c.Signature + signature,
-				StartedAt:  c.StartedAt,
-				FinishedAt: c.FinishedAt,
+				Thinking:        c.Thinking,
+				Signature:       c.Signature + signature,
+				StartedAt:       c.StartedAt,
+				AnthropicBlocks: c.AnthropicBlocks,
+				FinishedAt:      c.FinishedAt,
 			}
 			return
 		}
@@ -519,10 +531,11 @@ func (m *Message) SetReasoningResponsesData(data *openai.ResponsesReasoningMetad
 	for i, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
 			m.Parts[i] = ReasoningContent{
-				Thinking:      c.Thinking,
-				ResponsesData: data,
-				StartedAt:     c.StartedAt,
-				FinishedAt:    c.FinishedAt,
+				Thinking:        c.Thinking,
+				ResponsesData:   data,
+				StartedAt:       c.StartedAt,
+				AnthropicBlocks: c.AnthropicBlocks,
+				FinishedAt:      c.FinishedAt,
 			}
 			return
 		}
@@ -534,15 +547,34 @@ func (m *Message) FinishThinking() {
 		if c, ok := part.(ReasoningContent); ok {
 			if c.FinishedAt == 0 {
 				m.Parts[i] = ReasoningContent{
-					Thinking:   c.Thinking,
-					Signature:  c.Signature,
-					StartedAt:  c.StartedAt,
-					FinishedAt: time.Now().Unix(),
+					Thinking:        c.Thinking,
+					Signature:       c.Signature,
+					StartedAt:       c.StartedAt,
+					AnthropicBlocks: c.AnthropicBlocks,
+					FinishedAt:      time.Now().Unix(),
 				}
 			}
 			return
 		}
 	}
+}
+
+// AppendAnthropicReasoning records the original block without displaying
+// redacted data or collapsing it into a neighboring signed thinking block.
+func (m *Message) AppendAnthropicReasoning(thinking string, metadata *anthropic.ReasoningOptionMetadata) {
+	if metadata == nil || (metadata.Signature == "" && metadata.RedactedData == "") {
+		return
+	}
+	block := AnthropicReasoningBlock{Thinking: thinking, Signature: metadata.Signature, RedactedData: metadata.RedactedData}
+	for i, part := range m.Parts {
+		if c, ok := part.(ReasoningContent); ok {
+			// The message service may be holding a snapshot of this part.
+			c.AnthropicBlocks = append(slices.Clone(c.AnthropicBlocks), block)
+			m.Parts[i] = c
+			return
+		}
+	}
+	m.Parts = append(m.Parts, ReasoningContent{AnthropicBlocks: []AnthropicReasoningBlock{block}})
 }
 
 func (m *Message) ThinkingDuration() time.Duration {
@@ -700,6 +732,12 @@ func PromptWithTextAttachments(prompt string, attachments []Attachment) string {
 }
 
 func (m *Message) ToAIMessage() []fantasy.Message {
+	return m.ToAIMessageWithAnthropicReasoning(false)
+}
+
+// ToAIMessageWithAnthropicReasoning can replay opaque Anthropic blocks on
+// Anthropic-compatible transports without sending them to other providers.
+func (m *Message) ToAIMessageWithAnthropicReasoning(replay bool) []fantasy.Message {
 	var messages []fantasy.Message
 	switch m.Role {
 	case User:
@@ -759,7 +797,18 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 		var parts []fantasy.MessagePart
 		text := m.Content().Text
 		reasoning := m.ReasoningContent()
-		if reasoning.HasReplayData() {
+		if replay && len(reasoning.AnthropicBlocks) != 0 {
+			for _, block := range reasoning.AnthropicBlocks {
+				parts = append(parts, fantasy.ReasoningPart{
+					Text: block.Thinking,
+					ProviderOptions: fantasy.ProviderOptions{
+						anthropic.Name: &anthropic.ReasoningOptionMetadata{
+							Signature: block.Signature, RedactedData: block.RedactedData,
+						},
+					},
+				})
+			}
+		} else if reasoning.HasReplayData() {
 			reasoningPart := fantasy.ReasoningPart{Text: reasoning.Thinking, ProviderOptions: fantasy.ProviderOptions{}}
 			if reasoning.Signature != "" {
 				reasoningPart.ProviderOptions[anthropic.Name] = &anthropic.ReasoningOptionMetadata{

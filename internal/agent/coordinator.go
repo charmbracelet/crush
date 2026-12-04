@@ -1315,6 +1315,16 @@ func (c *coordinator) buildModelFromSelection(ctx context.Context, modelCfg conf
 		languageModel = newHyperCreditsModel(languageModel, c.hyperAPIKey)
 	}
 
+	// Own retries above every other wrapper so a request timeout or refusal
+	// consumes the same retry budget as a provider failure. fantasy's own
+	// retry is disabled at the call sites.
+	options := c.cfg.Config().Options
+	languageModel = newRetryModel(languageModel, newRetryPolicy(
+		options.GetRetryMaxAttempts(),
+		options.GetRetryInitialDelay(),
+		options.GetRetryMaxDelay(),
+	))
+
 	return Model{
 		Model:        languageModel,
 		CatwalkCfg:   *catwalkModel,

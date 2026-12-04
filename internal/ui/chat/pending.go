@@ -52,6 +52,9 @@ func newTurnAnim(sty *styles.Styles, id, sessionID string) *anim.Anim {
 		LabelColor:  sty.ThinkingLabelColor,
 		CycleColors: true,
 		Suffix: func() string {
+			if suffix, ok := common.RetrySuffix(sessionID); ok {
+				return suffix
+			}
 			return common.Elapsed(sessionID)
 		},
 		SuffixColor: sty.WorkingTimerColor,

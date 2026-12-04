@@ -292,3 +292,180 @@ the panel primitive from item 1 where the shapes overlap.
   `internal/ui/model/ui.go`, `pills.go`, `status.go`;
   `internal/ui/attachments/attachments.go`; styles in
   `internal/ui/styles/styles.go`.
+
+---
+
+# LLM Retry Logic — OpenCode v2 Parity
+
+Concrete changes derived from comparing Crush's provider retry behavior
+(fantasy v0.48.3, `charm.land/fantasy/retry.go`, driven from
+`internal/agent/agent.go`) against OpenCode v2 (`anomalyco/opencode`, branch
+`2.0`, `packages/opencode/src/session/retry.ts`, `processor.ts`,
+`provider/error.ts`, `session/status.ts`).
+
+Crush's deltas today: 4 attempts max (fantasy `DefaultRetryOptions`), 5s initial
+delay doubling with no cap, `Retry-After` values ≥60s discarded
+(`getRetryDelayInMs`), retryability limited to provider `IsRetryable`,
+`net.Error`, and HTTP/2 transport errors, and retries only logged
+(`agent.go:1167`) with no user-visible state.
+
+**Locked decisions:** unlimited attempts by default (OpenCode's `Effect.retry`
+never stops while the error is retryable); skip the OpenAI 404 workaround
+(`provider/error.ts:189`); route both the stream and generate paths through one
+decorator.
+
+**Feasibility note:** fantasy exposes only `MaxRetries` and `OnRetry` on
+`AgentStreamCall` — initial delay, backoff factor, delay cap, and the header
+rule are unreachable, and its backoff doubles without bound. Parity therefore
+requires Crush to own the loop; an upstream fantasy change
+(`RetryOptions` fields on `AgentStreamCall`) is the rejected alternative.
+fantasy's retried unit also covers `processStepStream`, so it re-executes tool
+calls on retry — a model-level decorator keeps that property.
+
+---
+
+## P0 — Foundational
+
+### [ ] 21. Own the retry loop with a model decorator
+- **Target:** new `internal/agent/retry.go` (`retryModel`), applied outermost in
+  the wrap chain at `internal/agent/coordinator.go:1306-1316` (above
+  `newRequestGuardModel` and `newRefusalRetryModel`, so timeouts and refusals
+  both consume the new budget).
+- **Approach:** port OpenCode's `SessionRetry.delay`:
+  - `retry-after-ms` → `retry-after` (seconds or HTTP-date; ignore invalid and
+    past values) → `min(2s * 2^(attempt-1), 30s)`,
+  - clamp header-driven waits at the int32 max (`2147483647`), matching
+    `RETRY_MAX_DELAY`,
+  - drop the 60s header rejection entirely,
+  - every wait selects on `ctx.Done()`; `context.Canceled` /
+    `context.DeadlineExceeded` are never retried.
+- **Acceptance:** a provider failing with `retry-after: 90` waits 90s where
+  today it waits the uncapped backoff; a headerless failure waits
+  2s/4s/8s/16s/30s/30s; cancelling mid-wait aborts at once. Unit tests as
+  tables.
+
+### [ ] 22. Disable fantasy's inner retry, keep its auth-refresh pass
+- **Target:** the three `fantasy.AgentStreamCall` sites —
+  `internal/agent/agent.go:1018` (turns), `agent.go:1620` (summarize),
+  `agent.go:2041` (title generation). Point `MaxRetries` at 0 from one shared
+  helper so all three share it; leave `OnRetry` and `OnAuthRefresh` wired
+  (`agent.go:1167`, `agent.go:1178`).
+- **Approach:** with `MaxRetries` at 0,
+  `RetryWithExponentialBackoffRespectingRetryHeaders` makes one attempt,
+  returns the raw error unwrapped, and still calls `OnAuthRefresh` on a 401
+  (`retry.go` invokes the hook around the inner pass), so the 401 refresh path
+  at `coordinator.go:1915` survives untouched. The decorator must treat 401 and
+  `ProviderError.AuthError` as non-retryable so it never double-handles them.
+- **Acceptance:** an expired OAuth token still refreshes and retries exactly
+  once with a fresh budget; a 401 never enters the decorator's backoff; the
+  title generator no longer gets 4 fantasy attempts.
+
+### [ ] 23. Config surface for the policy
+- **Target:** `Options` in `internal/config/config.go` (near
+  `RequestTimeout:528`), registry keys in `internal/shellconfig/options.go`,
+  `docs/config/README.md`, `docs/crushrc/README.md`.
+- **Approach:** three keys with OpenCode's defaults, getters following
+  `GetRequestTimeout` (`config.go:606`):
+  - `retry_max_attempts` — 0 means unlimited (default 0),
+  - `retry_initial_delay` — seconds, default 2,
+  - `retry_max_delay` — seconds, default 30 (the headerless ceiling only; header
+    waits are honored verbatim).
+- **Acceptance:** `crush schema` still reflects cleanly (`internal/cmd/
+  schema_test.go`); `option retry-max-attempts 5` parses via the `option`
+  builtin; unset config reproduces OpenCode's 2s/2x/30s/unlimited policy.
+
+### [ ] 24. Error surfacing after unlimited attempts
+- **Target:** `internal/agent/retry.go`, `internal/agent/agent.go` terminal
+  branches (`agent.go:1352-1400`).
+- **Approach:** with `MaxRetries: 0` errors arrive unwrapped, so add a
+  Crush-side aggregate error carrying every attempt for logs, while the
+  user-visible banner keeps OpenCode's "last error wins" wording. Keep
+  existing classifications intact (timeout at `agent.go:1363`, refused at
+  `agent.go:1362`, unauthorized at `agent.go:1367`).
+- **Acceptance:** `crush run` still exits non-zero with the final provider
+  error; no `*fantasy.RetryError` dependency remains in UI code.
+  Affected tests: `internal/app/run_output_test.go`,
+  `internal/agent/run_complete_test.go`.
+
+---
+
+## P1 — Behavior and surfaces
+
+### [ ] 25. Retryable classification heuristics
+- **Target:** `internal/agent/retry.go`.
+- **Approach:** keep `IsRetryable()` / `TransientError` / `net.Error` /
+  `IsTransportError` as the primary signal (so `ECONNRESET`, Zlib, and
+  timeouts stay retryable), then add OpenCode's classifier layer over the
+  provider's message, applied only when the primary signal is silent:
+  - plain text containing "rate limit", "too many requests", or "rate
+    increased too quickly",
+  - JSON bodies with `error.type == "too_many_requests"`,
+  - JSON `code` containing "exhausted" or "unavailable" → "Provider is
+    overloaded"; `error.code` containing "rate_limit" → "Rate Limited",
+  - **hard exclusion:** context-overflow errors (messages matching
+    `context_length_exceeded`, `prompt too long`, `maximum context length`, or
+    a 400/413 with an empty body) are never retried, so attempts are not burned
+    on errors that compaction has to handle.
+- **Acceptance:** classifier table tests cover every rule above plus negative
+  cases (unknown JSON, non-JSON, numeric codes); overflow errors return
+  immediately.
+
+### [ ] 26. Retry status in the TUI
+- **Target:** `internal/agent/notify`, `pubsub` publisher on the coordinator
+  (`coordinator.go:159-165`), `internal/ui/chat/pending.go:54` (turn spinner
+  suffix), `internal/ui/chat/assistant.go` (spinner takeover).
+- **Approach:** port OpenCode's session status
+  (`session/status.ts`, `processor.ts:565`): publish
+  `{attempt, message, next}` when a retry is scheduled and clear it on the
+  next attempt or on success; the turn spinner swaps its elapsed-time suffix
+  for `Retrying (2) · next in 4s`, reverting to elapsed when the attempt
+  starts.
+- **Acceptance:** the user can see the attempt count and countdown during a
+  rate-limit stall; no flicker when the suffix swaps; client/server mode
+  carries the status to attached clients.
+
+### [ ] 27. Retry notice in `crush run`
+- **Target:** `internal/app` answer/stream printer.
+- **Approach:** emit one line per scheduled retry (attempt number, reason,
+  wait) to stderr, mirroring the current `slog.Warn` at `agent.go:1168` but
+  user-visible in non-interactive mode.
+- **Acceptance:** stdout still contains only the model's answer; the retry
+  lines never interleave inside a partial reply.
+
+---
+
+## P2 — Validation
+
+### [ ] 28. Regression sweep and interaction review
+- **Target:** `internal/agent/request_guard_test.go:335` (asserts
+  `fantasy.DefaultRetryOptions().MaxRetries+1` attempts),
+  `internal/agent/refusal_retry_test.go:80`, plus `internal/config` option
+  tests modeled on `options_request_timeout_test.go`.
+- **Approach:** update attempt-count expectations to the new policy and add
+  ports of OpenCode's `retry.test.ts` cases: header precedence, invalid and
+  past-date fallback, 30s cap when headerless, header waits above 30s honored,
+  unlimited attempts by default, cap honored when configured, refusal budget
+  still 1 per turn, and zero retries after `ctx` cancel.
+- **Acceptance:** `go test ./...` green; new tests cover the table above.
+  Also review the request-timeout interaction: with unlimited attempts a dead
+  provider now retries indefinitely (~120s per attempt plus 30s wait), so
+  document `option retry-max-attempts` as the escape hatch in
+  `docs/config/README.md`.
+
+---
+
+## Reference — Retry logic
+
+- OpenCode: `packages/opencode/src/session/retry.ts` (`delay`, `retryable`,
+  `policy`), `processor.ts:544-573` (`Effect.retry` over the step stream),
+  `session/status.ts` (retry status), `provider/error.ts`
+  (`parseAPICallError`, `parseStreamError`), `session/message-v2.ts:951`
+  (`fromError`), `test/session/retry.test.ts`.
+- Crush today: `internal/agent/agent.go:1018` / `2041` (call shapes),
+  `agent.go:1167` (`OnRetry`), `agent.go:1179` (`ModelProvider`),
+  `coordinator.go:1306-1316` (model wrap chain), `coordinator.go:1843-1927`
+  (auth refresh), `request_guard.go` (timeouts), `refusal_retry.go`
+  (content-filter retries).
+- fantasy: `retry.go` (`RetryWithExponentialBackoffRespectingRetryHeaders`,
+  `DefaultRetryOptions`, `isRetryableError`, `getRetryDelayInMs`),
+  `agent.go:999-1030` (step retry scope).

@@ -357,6 +357,21 @@ func (app *App) ReportCurrentSession(sessionID string) {
 
 // RunNonInteractive runs the application in non-interactive mode with the
 // given prompt, printing to stdout.
+// formatRetryWait renders a retry delay for the non-interactive notice.
+func formatRetryWait(d time.Duration) string {
+	totalSeconds := int(d.Seconds())
+	minutes := int(d.Minutes())
+	hours := int(d.Hours())
+	switch {
+	case hours >= 1:
+		return fmt.Sprintf("%dh %dm", hours, minutes%60)
+	case minutes >= 1:
+		return fmt.Sprintf("%dm %ds", minutes, totalSeconds%60)
+	default:
+		return fmt.Sprintf("%ds", totalSeconds)
+	}
+}
+
 func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt, largeModel, smallModel, reasoningEffort string, hideSpinner bool, continueSessionID string, useLast bool) error {
 	slog.Info("Running in non-interactive mode")
 
@@ -486,6 +501,24 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 	subCtx, cancelSub := context.WithCancel(ctx)
 	defer cancelSub()
 	messageEvents := app.Messages.Subscribe(subCtx)
+
+	retryEvents := app.agentNotifications.Subscribe(subCtx)
+	go func() {
+		for event := range retryEvents {
+			notification := event.Payload
+			if notification.Type != notify.TypeAgentRetry ||
+				notification.SessionID != sess.ID ||
+				notification.RetryAttempt <= 0 {
+				continue
+			}
+			wait := max(0, time.Until(notification.RetryNext))
+			reason := ""
+			if notification.Message != "" {
+				reason = ": " + notification.Message
+			}
+			fmt.Fprintf(os.Stderr, "retrying (attempt %d) in %s%s\n", notification.RetryAttempt, formatRetryWait(wait), reason)
+		}
+	}()
 
 	done := make(chan error, 1)
 	coord := app.Agent()

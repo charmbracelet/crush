@@ -6714,6 +6714,7 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 	var cmds []tea.Cmd
 	switch n.Type {
 	case notify.TypeAgentFinished:
+		common.ClearRetryStatus(n.SessionID)
 		cmds = append(cmds, m.sendNotification(notification.Notification{
 			Title:   "Crush is waiting...",
 			Message: fmt.Sprintf("Agent's turn completed in \"%s\"", n.SessionTitle),
@@ -6728,7 +6729,15 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 	case notify.TypeAgentError:
 		// Terminal edge like TypeAgentFinished; fall through to the
 		// busy/queue refresh below.
+		common.ClearRetryStatus(n.SessionID)
 		m.endPendingTurn(n.SessionID)
+	case notify.TypeAgentRetry:
+		if n.RetryAttempt > 0 {
+			common.SetRetryStatus(n.SessionID, n.RetryAttempt, n.RetryNext)
+		} else {
+			common.ClearRetryStatus(n.SessionID)
+		}
+		return nil
 	case notify.TypeReAuthenticate:
 		return m.handleReAuthenticate(n.ProviderID)
 	case notify.TypeAWSSSOAuth:

@@ -242,6 +242,9 @@ var optionSpecs = map[string]optionSpec{
 
 	// Integer fields.
 	"request-timeout":        {jsonKey: "request_timeout", kind: optInt},
+	"retry-max-attempts":     {jsonKey: "retry_max_attempts", kind: optInt},
+	"retry-initial-delay":    {jsonKey: "retry_initial_delay", kind: optInt},
+	"retry-max-delay":        {jsonKey: "retry_max_delay", kind: optInt},
 	"max-background-jobs":    {jsonKey: "max_background_jobs", kind: optInt},
 	"pinentry-cache-timeout": {jsonKey: "pinentry_cache_timeout", kind: optInt},
 

@@ -301,7 +301,8 @@ func TestRequestTimeoutRunFinishMessage(t *testing.T) {
 
 func testRequestTimeoutRunFinishMessage(t *testing.T) {
 	env := testEnv(t)
-	model := &timeoutOnlyModel{}
+	inner := &timeoutOnlyModel{}
+	model := newRetryModel(inner, newRetryPolicy(4, 2*time.Second, 30*time.Second))
 	agent, err := coderAgent(vcr.NewRecorder(t), env, model, fastModel{})
 	require.NoError(t, err)
 
@@ -332,7 +333,7 @@ func testRequestTimeoutRunFinishMessage(t *testing.T) {
 	require.Equal(t, "Request timed out", finish.Message)
 	require.Contains(t, finish.Details, "stopped sending data for 1s")
 	require.Contains(t, finish.Details, "request-timeout")
-	require.EqualValues(t, fantasy.DefaultRetryOptions().MaxRetries+1, model.attempts.Load(), "a timeout must be retried")
+	require.EqualValues(t, 4, inner.attempts.Load(), "a timeout must be retried")
 }
 
 func TestRequestGuardModel_FirstPartWindowOutlivesIdle(t *testing.T) {

@@ -12,6 +12,7 @@ const (
 	AgentEventTypeError     AgentEventType = "error"
 	AgentEventTypeResponse  AgentEventType = "response"
 	AgentEventTypeSummarize AgentEventType = "summarize"
+	AgentEventTypeRetry     AgentEventType = "agent_retry"
 )
 
 // MarshalText implements the [encoding.TextMarshaler] interface.
@@ -46,6 +47,12 @@ type AgentEvent struct {
 	SessionTitle string `json:"session_title,omitempty"`
 	Progress     string `json:"progress,omitempty"`
 	Done         bool   `json:"done,omitempty"`
+
+	// Retry status for TypeAgentRetry. RetryAttempt is the attempt that
+	// failed; zero clears the status. RetryNext is the next attempt's
+	// start in Unix milliseconds.
+	RetryAttempt int   `json:"retry_attempt,omitempty"`
+	RetryNext    int64 `json:"retry_next,omitempty"`
 
 	// AWS SSO progress fields, carried for TypeAWSSSOAuth and
 	// TypeAWSSSOAuthResult so the refresh dialog works in client/server

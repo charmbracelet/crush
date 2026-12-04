@@ -1551,6 +1551,10 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 			ProviderID:   e.Payload.ProviderID,
 			AWSSOCommand: e.Payload.AWSSOCommand,
 			AWSSOURL:     e.Payload.AWSSOURL,
+			RetryAttempt: e.Payload.RetryAttempt,
+		}
+		if e.Payload.RetryNext != 0 {
+			n.RetryNext = time.UnixMilli(e.Payload.RetryNext)
 		}
 		if e.Payload.Error != nil {
 			n.Message = e.Payload.Error.Error()

@@ -529,6 +529,16 @@ Integer Keys:
                                    the wait for the first token gets at least
                                    five minutes; 0 waits forever
                                    (default 60)
+  retry-max-attempts int           total attempts for one LLM request,
+                                   including the first; 0 or negative keeps
+                                   retrying while the error is retryable, so
+                                   set a limit to give up on a dead provider
+                                   (default 0)
+  retry-initial-delay int          seconds before the first retry; each later
+                                   retry doubles the wait (default 2)
+  retry-max-delay int              ceiling in seconds for exponential retry
+                                   waits without a Retry-After header; header
+                                   waits are honored as given (default 30)
   max-background-jobs int          background shell jobs allowed to run at
                                    once; finished jobs never count against it
                                    (default 50)

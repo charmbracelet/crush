@@ -339,6 +339,7 @@ func runNonInteractive(
 		sessionID: sess.ID,
 		runID:     runID,
 		out:       os.Stdout,
+		errOut:    os.Stderr,
 		seen:      make(map[string]string),
 	}
 
@@ -437,6 +438,7 @@ type runStream struct {
 	sessionID string
 	runID     string
 	out       io.Writer
+	errOut    io.Writer
 	seen      map[string]string // text of each message as last seen, by ID
 	printed   bool
 	cancelled bool // the terminal RunComplete reported a cancelled run
@@ -513,6 +515,23 @@ func (s *runStream) handle(ev any, stopSpinner func()) (done bool, err error) {
 		return true, nil
 
 	case pubsub.Event[proto.AgentEvent]:
+		if e.Payload.Type == proto.AgentEventTypeRetry {
+			if e.Payload.SessionID != s.sessionID {
+				return false, nil
+			}
+			if s.runID != "" && e.Payload.RunID != "" && e.Payload.RunID != s.runID {
+				return false, nil
+			}
+			if e.Payload.RetryAttempt > 0 && s.errOut != nil {
+				wait := max(0, time.Until(time.UnixMilli(e.Payload.RetryNext)))
+				reason := ""
+				if e.Payload.Error != nil {
+					reason = ": " + e.Payload.Error.Error()
+				}
+				fmt.Fprintf(s.errOut, "retrying (attempt %d) in %s%s\n", e.Payload.RetryAttempt, common.FormatDuration(wait), reason)
+			}
+			return false, nil
+		}
 		if e.Payload.Error == nil {
 			return false, nil
 		}

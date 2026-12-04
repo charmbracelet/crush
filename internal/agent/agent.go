@@ -753,6 +753,30 @@ func turnFinish(largeModel Model, sessionID string, reason fantasy.FinishReason)
 	return message.FinishReasonUnknown, "", ""
 }
 
+// publishRetryStatus shows a scheduled retry on the turn's message and
+// notifies observers. A scheduled retry first drops the failed attempt's
+// partial stream so the next attempt renders cleanly; a zero attempt clears
+// the status once the next attempt starts.
+func (a *sessionAgent) publishRetryStatus(ctx context.Context, call SessionAgentCall, assistant **message.Message, status retryStatus) {
+	if status.Attempt > 0 && assistant != nil && *assistant != nil {
+		(*assistant).ResetStreamedContent()
+		if err := a.messages.Update(ctx, **assistant); err != nil {
+			slog.Error("Failed to reset message on retry", "error", err)
+		}
+	}
+	if a.notify == nil {
+		return
+	}
+	a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
+		SessionID:    call.SessionID,
+		RunID:        call.RunID,
+		Type:         notify.TypeAgentRetry,
+		Message:      status.Message,
+		RetryAttempt: status.Attempt,
+		RetryNext:    status.Next,
+	})
+}
+
 func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *fantasy.AgentResult, retErr error) {
 	if err := ValidateCall(call); err != nil {
 		return nil, err
@@ -1015,13 +1039,17 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	if call.MaxOutputTokens > 0 {
 		maxOutputTokens = &call.MaxOutputTokens
 	}
-	result, err = agent.Stream(genCtx, fantasy.AgentStreamCall{
+	retryCtx := withRetryObserver(genCtx, func(status retryStatus) {
+		a.publishRetryStatus(genCtx, call, &currentAssistant, status)
+	})
+	result, err = agent.Stream(retryCtx, fantasy.AgentStreamCall{
 		Prompt:           modelContext + message.PromptWithTextAttachments(call.Prompt, call.Attachments),
 		Files:            files,
 		Messages:         history,
 		Headers:          sessionHeaders(call.SessionID),
 		ProviderOptions:  call.ProviderOptions,
 		MaxOutputTokens:  maxOutputTokens,
+		MaxRetries:       &noInnerRetries,
 		TopP:             call.TopP,
 		Temperature:      call.Temperature,
 		PresencePenalty:  call.PresencePenalty,
@@ -1622,6 +1650,7 @@ func (a *sessionAgent) summarize(ctx context.Context, largeModel Model, sessionI
 		Messages:        aiMsgs,
 		Headers:         sessionHeaders(sessionID),
 		ProviderOptions: opts,
+		MaxRetries:      &noInnerRetries,
 		OnAuthRefresh:   onAuthRefresh,
 		ModelProvider: func() fantasy.LanguageModel {
 			return a.currentBuildOf(largeModel)
@@ -2039,8 +2068,9 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 	}
 
 	streamCall := fantasy.AgentStreamCall{
-		Prompt:  fmt.Sprintf("Generate a concise title for the following content:\n\n%s\n <think>\n\n</think>", userPrompt),
-		Headers: sessionHeaders(sessionID),
+		Prompt:     fmt.Sprintf("Generate a concise title for the following content:\n\n%s\n <think>\n\n</think>", userPrompt),
+		Headers:    sessionHeaders(sessionID),
+		MaxRetries: &noInnerRetries,
 		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
 			prepared.Messages = opts.Messages
 			if systemPromptPrefix != "" {

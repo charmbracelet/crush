@@ -3,12 +3,19 @@
 // events without importing UI packages.
 package notify
 
+import "time"
+
 // Type identifies the kind of agent notification.
 type Type string
 
 const (
 	// TypeAgentFinished indicates the agent has completed its turn.
 	TypeAgentFinished Type = "agent_finished"
+	// TypeAgentRetry indicates a failed request is waiting to be retried.
+	// RetryAttempt is the attempt that failed, RetryNext is when the next
+	// one starts, and Message carries the reason. A zero RetryAttempt
+	// clears the status.
+	TypeAgentRetry Type = "agent_retry"
 	// TypeReAuthenticate indicates the agent encountered an
 	// authentication error and the user needs to re-authenticate.
 	TypeReAuthenticate Type = "re_authenticate"
@@ -39,9 +46,14 @@ type Notification struct {
 	// specific request rather than to any in-flight run on the
 	// session. Empty when no caller set one.
 	RunID string
-	// Message carries the error text for TypeAgentError. Other
-	// notification types ignore it.
+	// Message carries the error text for TypeAgentError and the retry
+	// reason for TypeAgentRetry.
 	Message string
+	// RetryAttempt is the attempt that failed when TypeAgentRetry is
+	// published; zero clears any shown retry status.
+	RetryAttempt int
+	// RetryNext is when the next attempt starts for TypeAgentRetry.
+	RetryNext time.Time
 	// AWSSOCommand carries the shell command for TypeAWSSSOAuth.
 	AWSSOCommand string
 	// AWSSOURL carries the SSO verification URL for TypeAWSSSOAuth once it

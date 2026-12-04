@@ -183,6 +183,10 @@ func wrapEvent(ev any) *pubsub.Payload {
 			ProviderID:   e.Payload.ProviderID,
 			AWSSOCommand: e.Payload.AWSSOCommand,
 			AWSSOURL:     e.Payload.AWSSOURL,
+			RetryAttempt: e.Payload.RetryAttempt,
+		}
+		if !e.Payload.RetryNext.IsZero() {
+			payload.RetryNext = e.Payload.RetryNext.UnixMilli()
 		}
 		// Carry any human-readable message across the wire; the client
 		// maps Error back into Notification.Message.

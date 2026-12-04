@@ -259,7 +259,8 @@ non-tool event, invalid regex).
   `progress`, `pinentry-integrated`, `metrics`/`auto-summarize`/
   `provider-auto-update`/`default-providers`/`subagents` (**inverted** →
   `disable_*`), `notifications`, `data-directory`, `initialize-as`,
-  `request-timeout`, `max-background-jobs`, `pinentry-cache-timeout`,
+  `request-timeout`, `retry-max-attempts`, `retry-initial-delay`,
+  `retry-max-delay`, `max-background-jobs`, `pinentry-cache-timeout`,
   `attribution-trailer-style`, `attribution-generated-with`, `coreutils`.
 - **Lists**: `context-path`, `global-context-path`, `skill-path`,
   `disable-skill` (one append per call). `option reset <list-key>` sets it to

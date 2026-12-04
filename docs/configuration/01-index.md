@@ -279,7 +279,8 @@ Detailed references live on their own pages:
 | `option`      | [Options](/configuration/options)                           |
 
 Plugins use the same builtins, plus a few of their own for signing in to
-providers and adding agent tools. See [Plugins](/plugins/index).
+providers, adding agent tools, and adding widgets, scheduled jobs, and command
+palette entries. See [Plugins](/plugins/index).
 
 ## Composing configs
 

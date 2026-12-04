@@ -32,7 +32,8 @@ on conflicts) and Crush logs a warning.
 
 A `crushrc` is a plain Bash script executed at load time with the same embedded
 shell the `bash` tool uses. It builds config by calling builtins (`provider`,
-`model`, `mcp`, `lsp`, `hook`, `permissions`, `option`). Statements run top to
+`model`, `mcp`, `lsp`, `hook`, `permissions`, `option`, and, mostly in
+plugins, `tool`, `widget`, `schedule`, `palette`). Statements run top to
 bottom; later statements win, and `remove`/`reset` operate on anything defined
 earlier or pulled in via `source`.
 
@@ -133,9 +134,53 @@ provider add example \
 
 A plugin is a Bash script in `$XDG_CONFIG_HOME/crush/plugins/` or
 `.crush/plugins/` that uses the same builtins and runs at config load; it is
-how a provider is added without a Crush release. Non-hidden `*.sh` files run
-in name order, along with those one directory down, and project plugins
-override global ones, with the crushrc overriding both.
+how a provider, agent tool, widget, schedule, or palette command is added
+without a Crush release. Non-hidden `*.sh` files run in name order, along with
+those one directory down, and project plugins override global ones, with the
+crushrc overriding both.
+
+Widgets, schedules, and palette commands extend the TUI, which runs their
+commands as jobs while it is open (project dir, embedded shell, no permission
+prompt, empty stdin):
+
+```bash
+widget add <name> [--slot above-prompt] [--align left|center|right] [--color C] [--command CMD] [--every DUR] [--timeout N] [--env K V] [--disabled BOOL]
+widget frame <name> [--duration DUR] [--color C] [--text TEXT]   # stdin without --text
+schedule add <name> --every DUR|--cron EXPR [--command CMD] [--prompt TEXT] [--timeout N] [--env K V] [--disabled BOOL]
+palette add <name> [--title T] [--description D] [--command CMD] [--prompt TEXT] [--param NAME DESC] [--required NAME] [--timeout N] [--env K V] [--disabled BOOL]
+widget|schedule|palette remove <name>   # alias: rm; only what this file declared
+```
+
+- `widget`: text above the prompt. Frames loop (1s each by default) at the
+  height of the tallest one; a `--command`'s output (20 lines max) replaces
+  them and re-runs `--every` (at least 1s; timeout 10s). `--color` is hex,
+  ANSI 0-255, or a Charmtone name like `Dolly`.
+- `schedule`: `--every` (at least 1m) or a 5-field local-time `--cron` (names,
+  ranges, steps, `@daily`...), not both. The first run comes after the first
+  interval or cron match; a run due while the last is still going is skipped,
+  runs missed while Crush was closed aren't caught up, and one that came due
+  during sleep runs once on waking. Each prompt is a real agent turn that
+  costs tokens.
+- `palette`: an entry in the command palette's User list that asks for its
+  `--param`s; they become quoted shell variables (`$name`).
+- With both `--command` and `--prompt`, the prompt is sent only if the command
+  succeeds. `--prompt` expands at run time like a here-document (`$name`,
+  `$VAR`, `$(cmd)`; backticks stay literal), so single-quote it.
+- Jobs see `CRUSH_TRIGGER`, `CRUSH_TRIGGER_NAME`, `CRUSH_SESSION_ID`,
+  `CRUSH_PROJECT_DIR`, `CRUSH_VERSION`, `CRUSH_PLUGIN_FILE`, and
+  `CRUSH_PLUGIN_DIR` (the file that set `--command`; for the prompt, the one
+  that set `--prompt`), and call back with `crush prompt [TEXT]`,
+  `crush notify [--info|--success|--warn|--error] [TEXT]`, and
+  `crush widget NAME [TEXT|--clear]` (stdin when no TEXT; `crush prompt` is
+  ignored from widget commands, and so are undeclared widget names).
+- A later config overrides an entry naming only what changes
+  (`schedule add standup --every 2h --cron ""`,
+  `widget add w --disabled true`); frames and `--required` add up.
+  Global-config settings for tools, widgets, schedules, and palette commands
+  apply after the plugins. Names match `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`; a
+  bad entry fails the load. Start a plugin with
+  `widget remove NAME 2>/dev/null || exit 0` to skip it on Crush versions
+  without these builtins.
 
 `crush plugin install <author>/<repo>[@ref]` fetches the `*.sh` files at a
 GitHub repository's root and records the commit they came from, so
@@ -433,7 +478,11 @@ user-invocable: true
   "lsp": {},
   "hooks": {},
   "options": {},
-  "permissions": {}
+  "permissions": {},
+  "custom_tools": {},
+  "widgets": {},
+  "schedules": {},
+  "palette_commands": {}
 }
 ```
 
@@ -449,6 +498,10 @@ The `$schema` property enables IDE autocomplete but is optional.
 | `mcp add gh --type http --url U`     | `mcp.gh = {"type":"http","url":"U"}`                   |
 | `lsp add go --command gopls`         | `lsp.go = {"command":"gopls"}`                         |
 | `hook add PreToolUse --command C`    | append to `hooks.PreToolUse[]`                         |
+| `widget add w --command C --every 30s` | `widgets.w = {"command":"C","every":"30s"}`        |
+| `widget frame w --text T`            | append `{"text":"T"}` to `widgets.w.frames[]`          |
+| `schedule add s --cron "@daily" --prompt P` | `schedules.s = {"cron":"@daily","prompt":"P"}` |
+| `palette add p --param n D --required n --prompt P` | `palette_commands.p = {"params":{"n":"D"},"required":["n"],"prompt":"P"}` |
 | `permissions allow view ls`          | `permissions.allowed_tools = ["view","ls"]`            |
 | `permissions deny bash`              | `options.disabled_tools = ["bash"]`                    |
 | `option skill-path ./skills`         | `options.skills_paths = ["./skills"]`                  |

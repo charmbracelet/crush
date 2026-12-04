@@ -769,7 +769,7 @@ func tigraBlancaOpts() quickStyleOpts {
 		fgSubtle:     tone.Iron,
 		fgMostSubtle: tone.Steam,
 
-		onPrimary: tone.Iron,
+		onPrimary: tone.Salt,
 
 		bgBase:         tone.Soda,
 		bgLeastVisible: tone.Sash,
@@ -788,19 +788,19 @@ func tigraBlancaOpts() quickStyleOpts {
 		info:              tone.Sardine,
 		infoMoreSubtle:    tone.Anchovy,
 		infoMostSubtle:    tone.Malibu,
-		success:           tone.Bok,
-		successMoreSubtle: tone.Julep,
+		success:           tone.Turtle,
+		successMoreSubtle: tone.Guac,
 		successMostSubtle: tone.Zinc,
 		yolo:              tone.Yam,
 		plan:              tone.Charple,
 		planMoreSubtle:    tone.Hazy,
 
 		diffInsertFg:       tone.Gator,
-		diffInsertCodeBg:   tone.Bok,
-		diffInsertGutterBg: tone.Bok,
-		diffDeleteFg:       tone.Pom,
-		diffDeleteCodeBg:   tone.Salmon,
-		diffDeleteGutterBg: tone.Salmon,
+		diffInsertCodeBg:   tone.Dew,
+		diffInsertGutterBg: tone.Mojito,
+		diffDeleteFg:       tone.Steak,
+		diffDeleteCodeBg:   tone.Sakura,
+		diffDeleteGutterBg: tone.Guava,
 
 		button:         tone.Macaron,
 		buttonSubtle:   tone.Steep,
@@ -831,7 +831,10 @@ func tigraBlancaOpts() quickStyleOpts {
 // token model of [quickStyleOpts].
 func tigraBlancaOverrides(s Styles) Styles {
 	if chroma := s.Markdown.CodeBlock.Chroma; chroma != nil {
-		chroma.Comment.Color = hex(tone.Oyster)
+		chroma.Comment.Color = hex(tone.Iron)
+		chroma.Punctuation.Color = hex(tone.Oyster)
+		chroma.LiteralString.Color = hex(tone.Pom)
+		chroma.LiteralNumber.Color = hex(tone.Gator)
 	}
 
 	s.Editor.PromptNormalIconFocused = s.Editor.PromptNormalIconFocused.
@@ -847,6 +850,26 @@ func tigraBlancaOverrides(s Styles) Styles {
 
 	s.Status.ModeBannerSysadmin = s.Status.ModeBannerSysadmin.
 		Foreground(tone.Salt)
+
+	s.Dialog.ListItem.InfoFocused = s.Dialog.ListItem.InfoFocused.
+		Foreground(tone.Salt)
+	s.Dialog.Sessions.InfoFocused = s.Dialog.Sessions.InfoFocused.
+		Foreground(tone.Salt)
+	s.FilePicker.Selected = s.FilePicker.Selected.
+		Foreground(tone.Salt)
+	s.Editor.PromptQuestionIconFocused = s.Editor.PromptQuestionIconFocused.
+		Foreground(tone.Salt)
+
+	s.Button.Focused = s.Button.Focused.
+		Foreground(tone.Char)
+	s.Editor.Textarea.Focused.Selection = s.Editor.Textarea.Focused.Selection.
+		Foreground(tone.Char)
+	s.Editor.Textarea.Blurred.Selection = s.Editor.Textarea.Blurred.Selection.
+		Foreground(tone.Char)
+	s.Tool.NoteTag = s.Tool.NoteTag.
+		Foreground(tone.Char)
+	s.Tool.AgentTaskTag = s.Tool.AgentTaskTag.
+		Foreground(tone.Char)
 
 	return s
 }

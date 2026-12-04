@@ -90,7 +90,6 @@ var badgeInkExceptions = map[string]map[string]string{
 		"Status.ModeBadgeYolo":         "#3a3943",
 		"Status.ModeBannerYolo":        "#3a3943",
 		"Editor.PromptYoloIconFocused": "#3a3943",
-		"Button.Hovered":               "#3a3943",
 		"Attachments.Image":            "#3a3943",
 		"Attachments.Text":             "#3a3943",
 		"Attachments.Skill":            "#3a3943",

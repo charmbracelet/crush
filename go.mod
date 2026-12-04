@@ -11,7 +11,7 @@ require (
 	charm.land/glamour/v2 v2.0.1
 	charm.land/lipgloss/v2 v2.0.6
 	charm.land/log/v2 v2.0.1
-	charm.land/tone v0.1.0
+	charm.land/tone v0.2.0
 	charm.land/turtle/shcoreutils v0.2.2
 	charm.land/x/nerdfont v0.1.0
 	charm.land/x/vcr v0.1.1

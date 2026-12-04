@@ -699,6 +699,10 @@ type sessionShowPart struct {
 	URL    string `json:"url,omitempty"`
 	Detail string `json:"detail,omitempty"`
 
+	// Persisted transcript parts without a corresponding model tool call.
+	ShellCommand   *message.ShellCommand   `json:"shell_command,omitempty"`
+	SubAgentReport *message.SubAgentReport `json:"subagent_report,omitempty"`
+
 	// Finish
 	Reason string `json:"reason,omitempty"`
 	Time   int64  `json:"time,omitempty"`
@@ -783,6 +787,16 @@ func convertParts(parts []message.ContentPart) []sessionShowPart {
 				Type:   "image_url",
 				URL:    p.URL,
 				Detail: p.Detail,
+			})
+		case message.ShellCommand:
+			result = append(result, sessionShowPart{
+				Type:         "shell_command",
+				ShellCommand: &p,
+			})
+		case message.SubAgentReport:
+			result = append(result, sessionShowPart{
+				Type:           "subagent_report",
+				SubAgentReport: &p,
 			})
 		case message.Finish:
 			result = append(result, sessionShowPart{

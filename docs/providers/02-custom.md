@@ -67,6 +67,44 @@ model add deepseek/deepseek-chat \
 
 </code-group>
 
+## Local agents
+
+Agents that run on your own machine and speak an OpenAI-compatible Chat
+Completions API work the same way. AtomCode, for example, serves
+`/v1/chat/completions` from its local daemon:
+
+```bash title="crushrc"
+provider add atomcode --type completions \
+  --base-url "http://127.0.0.1:8080/v1" \
+  --api-key "unused"
+
+model add atomcode/smart-speed \
+  --name "AtomCode" \
+  --context-window 512000
+```
+
+```json title="crush.json"
+{
+  "providers": {
+    "atomcode": {
+      "type": "completions",
+      "base_url": "http://127.0.0.1:8080/v1",
+      "api_key": "unused",
+      "models": [
+        {
+          "id": "smart-speed",
+          "name": "AtomCode",
+          "context_window": 512000
+        }
+      ]
+    }
+  }
+}
+```
+
+Use `--type completions` rather than `openai`: the latter maps to the
+Responses API, which a plain Chat Completions endpoint does not serve.
+
 ## Anthropic-Compatible APIs
 
 Custom Anthropic-compatible providers follow this format:

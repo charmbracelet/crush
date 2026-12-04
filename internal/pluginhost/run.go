@@ -53,7 +53,9 @@ func Run(ctx context.Context, job Job) Result {
 		res.Output, res.Err = runScript(ctx, job, job.Command)
 	}
 	if res.Err == nil && job.Prompt != "" {
-		_, res.Err = runScript(ctx, job, promptScript(job.Prompt))
+		promptJob := job
+		promptJob.Source = cmp.Or(job.PromptSource, job.Source)
+		_, res.Err = runScript(ctx, promptJob, promptScript(job.Prompt))
 	}
 	res.Actions = rec.recorded()
 	return res

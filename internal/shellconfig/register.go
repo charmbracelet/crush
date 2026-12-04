@@ -45,11 +45,24 @@ func appendArr(m map[string]any, key, value string) []any {
 	return append(arr, value)
 }
 
-// sourced returns what a widget, schedule, or palette command runs later: its
-// command and prompt. Either may call files shipped next to the script that
-// set it, so a script becomes the entry's source only when it changes one.
-func sourced(entry map[string]any) [2]string {
+// applyFlagsWithSources is applyFlags for a widget, schedule, or palette
+// command. It then records this script as the source of the entry's command
+// when the flags changed it, and as the prompt's source when they changed
+// that. Both may call files shipped next to the script that wrote them, but
+// they keep separate sources: each script has its own builder and cannot see
+// which file set the other, so a crushrc that only rewords a plugin's prompt
+// must not move where the plugin's command finds its files.
+func (b *ConfigBuilder) applyFlagsWithSources(specs []flagSpec, args []string, start int, entry map[string]any, cmd string, stderr io.Writer) error {
 	command, _ := entry["command"].(string)
 	prompt, _ := entry["prompt"].(string)
-	return [2]string{command, prompt}
+	if err := applyFlags(specs, args, start, entry, cmd, stderr); err != nil {
+		return err
+	}
+	if after, _ := entry["command"].(string); after != command {
+		entry["source"] = b.source
+	}
+	if after, _ := entry["prompt"].(string); after != prompt {
+		entry["prompt_source"] = b.source
+	}
+	return nil
 }

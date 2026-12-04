@@ -457,3 +457,11 @@ func TestPluginWidgets_DrawNothingInADegenerateSlot(t *testing.T) {
 		}, "area %v", area)
 	}
 }
+
+// The monotonic clock stops while the machine sleeps; due times compared by
+// it would run late by as long as the machine slept.
+func TestPluginClockReadsTheWallClock(t *testing.T) {
+	t.Parallel()
+
+	require.NotContains(t, (&pluginState{}).clock().String(), "m=")
+}

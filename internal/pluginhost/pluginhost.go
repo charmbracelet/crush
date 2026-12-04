@@ -42,8 +42,12 @@ type Job struct {
 	// Env is extra environment on top of Crush's own and the CRUSH_*
 	// variables every job gets.
 	Env map[string]string
-	// Source is the plugin file that declared the job, if any.
+	// Source is the plugin file that declared Command, if any. Commands see
+	// it as CRUSH_PLUGIN_FILE, so they can find files shipped beside it.
 	Source string
+	// PromptSource is the plugin file that declared Prompt, if any, which
+	// the prompt sees as CRUSH_PLUGIN_FILE instead. Empty means Source.
+	PromptSource string
 	// Dir is the project directory, where commands run.
 	Dir string
 	// SessionID is the session the TUI is showing, empty on the landing

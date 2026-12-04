@@ -44,19 +44,20 @@ palette add review --title "Review a PR" --description "Ask for a review" --comm
 		Source:  source,
 	}, cfg.Widgets["heart"])
 	require.Equal(t, config.ScheduleConfig{
-		Cron:    "0 9 * * 1-5",
-		Prompt:  "Summarize $(git log --oneline -5)",
-		Timeout: 120,
-		Source:  source,
+		Cron:         "0 9 * * 1-5",
+		Prompt:       "Summarize $(git log --oneline -5)",
+		Timeout:      120,
+		PromptSource: source,
 	}, cfg.Schedules["standup"])
 	require.Equal(t, config.PaletteCommandConfig{
-		Title:       "Review a PR",
-		Description: "Ask for a review",
-		Command:     `gh pr diff "$number"`,
-		Prompt:      "Review PR $number",
-		Params:      map[string]string{"number": "PR number", "focus": "What to focus on"},
-		Required:    []string{"number"},
-		Source:      source,
+		Title:        "Review a PR",
+		Description:  "Ask for a review",
+		Command:      `gh pr diff "$number"`,
+		Prompt:       "Review PR $number",
+		Params:       map[string]string{"number": "PR number", "focus": "What to focus on"},
+		Required:     []string{"number"},
+		Source:       source,
+		PromptSource: source,
 	}, cfg.PaletteCommands["review"])
 }
 
@@ -161,7 +162,7 @@ palette add p --disabled true`), 0o644))
 	source := filepath.Join(workDir, ".crush", "plugins", "team.sh")
 	require.Equal(t, "2h", cfg.Schedules["standup"].Every)
 	require.Equal(t, "hi", cfg.Schedules["standup"].Prompt)
-	require.Equal(t, source, cfg.Schedules["standup"].Source)
+	require.Equal(t, source, cfg.Schedules["standup"].PromptSource)
 	require.Equal(t, "#ff0000", cfg.Widgets["w"].Color)
 	require.Equal(t, "date", cfg.Widgets["w"].Command)
 	require.Equal(t, source, cfg.Widgets["w"].Source)
@@ -175,6 +176,26 @@ palette add p --disabled true`), 0o644))
 	require.Empty(t, standup.Every)
 	require.Equal(t, "0 9 * * 1-5", standup.Cron)
 	require.Equal(t, "hi", standup.Prompt)
+}
+
+// TestCrushrcRewordingPluginPromptKeepsCommandSource keeps a plugin's command
+// finding its helper files when a project crushrc only rewords the job's
+// prompt: the prompt comes from the crushrc, the command still from the
+// plugin.
+func TestCrushrcRewordingPluginPromptKeepsCommandSource(t *testing.T) {
+	isolateConfig(t)
+	workDir := t.TempDir()
+	writePlugin(t, workDir, "standup.sh", `schedule add standup --every 1h --command '"$CRUSH_PLUGIN_DIR/fetch.sh"' --prompt 'Summarize $(git log --oneline -5)'`)
+	crushrc := filepath.Join(workDir, "crushrc")
+	require.NoError(t, os.WriteFile(crushrc, []byte(`schedule add standup --prompt 'Summarize in French: $(git log --oneline -5)'`), 0o644))
+
+	store, err := config.Load(t.Context(), workDir, t.TempDir(), false)
+	require.NoError(t, err)
+	standup := store.Config().Schedules["standup"]
+	require.Equal(t, `"$CRUSH_PLUGIN_DIR/fetch.sh"`, standup.Command)
+	require.Equal(t, "Summarize in French: $(git log --oneline -5)", standup.Prompt)
+	require.Equal(t, filepath.Join(workDir, ".crush", "plugins", "standup.sh"), standup.Source)
+	require.Equal(t, crushrc, standup.PromptSource)
 }
 
 // TestGlobalCrushrcListsMergeOnceWithPlugins keeps the global crushrc's lists

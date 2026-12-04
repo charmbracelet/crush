@@ -61,11 +61,14 @@ type pluginState struct {
 	tickAt time.Time
 }
 
+// clock returns the time without its monotonic reading, so due times
+// compare by the wall clock, which keeps moving while the machine sleeps:
+// a job due during a suspend runs once it wakes, not that long after.
 func (p *pluginState) clock() time.Time {
 	if p.now != nil {
 		return p.now()
 	}
-	return time.Now()
+	return time.Now().Round(0)
 }
 
 // pluginDue is when a timed job next runs.
@@ -138,13 +141,14 @@ func (m *UI) pluginTimers() map[string]pluginTimer {
 		timers[pluginJobKey(pluginhost.TriggerSchedule, name)] = pluginTimer{
 			spec: s.Every + "\x00" + s.Cron,
 			job: pluginhost.Job{
-				Trigger: pluginhost.TriggerSchedule,
-				Name:    name,
-				Command: s.Command,
-				Prompt:  s.Prompt,
-				Env:     s.Env,
-				Source:  s.Source,
-				Timeout: s.TimeoutDuration(),
+				Trigger:      pluginhost.TriggerSchedule,
+				Name:         name,
+				Command:      s.Command,
+				Prompt:       s.Prompt,
+				Env:          s.Env,
+				Source:       s.Source,
+				PromptSource: s.PromptSource,
+				Timeout:      s.TimeoutDuration(),
 			},
 			first: s.Next,
 			next:  s.Next,
@@ -300,14 +304,15 @@ func (m *UI) runPaletteCommand(name string, args map[string]string) tea.Cmd {
 		return util.ReportWarn(p.TitleOr(name) + " is still running")
 	}
 	return m.runPluginJob(key, m.pluginJob(pluginhost.Job{
-		Trigger: pluginhost.TriggerPalette,
-		Name:    name,
-		Command: p.Command,
-		Prompt:  p.Prompt,
-		Params:  args,
-		Env:     p.Env,
-		Source:  p.Source,
-		Timeout: p.TimeoutDuration(),
+		Trigger:      pluginhost.TriggerPalette,
+		Name:         name,
+		Command:      p.Command,
+		Prompt:       p.Prompt,
+		Params:       args,
+		Env:          p.Env,
+		Source:       p.Source,
+		PromptSource: p.PromptSource,
+		Timeout:      p.TimeoutDuration(),
 	}))
 }
 

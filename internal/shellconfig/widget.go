@@ -77,15 +77,12 @@ func widgetAdd(b *ConfigBuilder, args []string, stderr io.Writer) error {
 	name := args[2]
 	slog.Info("Widget defined in shell config", "widget", name)
 	w := childMap(b.section("widgets"), name)
-	before := sourced(w)
 
-	if err := applyFlags(widgetAddFlags, args, 3, w, "widget add", stderr); err != nil {
-		return err
-	}
 	// Frames or a command are required once every config is merged, not
 	// here, so a crushrc can restyle a plugin's widget without repeating it.
-	if sourced(w) != before {
-		w["source"] = b.source
+	// A widget has no prompt, so it only ever gets a source.
+	if err := b.applyFlagsWithSources(widgetAddFlags, args, 3, w, "widget add", stderr); err != nil {
+		return err
 	}
 
 	slog.Debug("Widget recorded", "widget", name)

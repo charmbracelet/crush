@@ -75,16 +75,12 @@ func scheduleAdd(b *ConfigBuilder, args []string, stderr io.Writer) error {
 	name := args[2]
 	slog.Info("Schedule defined in shell config", "schedule", name)
 	s := childMap(b.section("schedules"), name)
-	before := sourced(s)
 
-	if err := applyFlags(scheduleAddFlags, args, 3, s, "schedule add", stderr); err != nil {
-		return err
-	}
 	// When and what a job runs are required once every config is merged,
 	// not here, so a crushrc can retime a plugin's job without repeating
 	// what it runs.
-	if sourced(s) != before {
-		s["source"] = b.source
+	if err := b.applyFlagsWithSources(scheduleAddFlags, args, 3, s, "schedule add", stderr); err != nil {
+		return err
 	}
 
 	slog.Debug("Schedule recorded", "schedule", name)

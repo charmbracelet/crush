@@ -126,6 +126,11 @@ type ScheduleConfig struct {
 	Disabled bool              `json:"disabled,omitempty" jsonschema:"description=Stop the job from running"`
 	// Source is the script that declared the command, recorded at load.
 	Source string `json:"source,omitempty" jsonschema:"-"`
+	// PromptSource is the script that declared the prompt, recorded at
+	// load. It is kept apart from Source so a crushrc that rewords a
+	// plugin's prompt does not move where the plugin's command looks for
+	// its files.
+	PromptSource string `json:"prompt_source,omitempty" jsonschema:"-"`
 }
 
 // TimeoutDuration returns the timeout for one run.
@@ -164,6 +169,9 @@ type PaletteCommandConfig struct {
 	Disabled    bool              `json:"disabled,omitempty" jsonschema:"description=Hide the command from the palette"`
 	// Source is the script that declared the command, recorded at load.
 	Source string `json:"source,omitempty" jsonschema:"-"`
+	// PromptSource is the script that declared the prompt, recorded at
+	// load, as for a schedule.
+	PromptSource string `json:"prompt_source,omitempty" jsonschema:"-"`
 }
 
 // TitleOr returns the title shown in the palette, falling back to name.

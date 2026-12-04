@@ -33,23 +33,21 @@ func TestPaletteAdd(t *testing.T) {
 		"timeout":30,
 		"env":{"GH_REPO":"charmbracelet/crush"},
 		"disabled":false,
-		"source":`+quote(path)+`}}}`, string(data))
+		"source":`+quote(path)+`,
+		"prompt_source":`+quote(path)+`}}}`, string(data))
 }
 
-func TestPaletteAddClaimsSourceForWhatItRuns(t *testing.T) {
+func TestPaletteAddRecordsSourcesForWhatItSets(t *testing.T) {
 	t.Parallel()
 
-	for script, claims := range map[string]bool{
-		`palette add p --title T --description D --param a A --required a`: false,
-		`palette add p --prompt hi`:                                        true,
-		`palette add p --command date`:                                     true,
+	for script, want := range map[string][]string{
+		`palette add p --title T --description D --param a A --required a`: nil,
+		`palette add p --prompt hi`:                                        {"prompt_source"},
+		`palette add p --command date`:                                     {"source"},
+		`palette add p --command date --prompt hi`:                         {"source", "prompt_source"},
 	} {
 		p := loadScript(t, script)["palette_commands"].(map[string]any)["p"].(map[string]any)
-		if claims {
-			require.Contains(t, p, "source", script)
-		} else {
-			require.NotContains(t, p, "source", script)
-		}
+		require.Equal(t, want, sourceKeys(p), script)
 	}
 }
 

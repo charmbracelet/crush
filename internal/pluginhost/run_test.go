@@ -283,3 +283,24 @@ func TestCrushBuiltinPassesThroughOtherVerbs(t *testing.T) {
 	require.Equal(t, "real crush --version\nreal crush\nreal crush run hi", res.Output)
 	require.Equal(t, []Action{Prompt{Text: "hi"}}, res.Actions)
 }
+
+// A crushrc may reword a plugin's prompt: the prompt then finds files next to
+// the crushrc while the plugin's command still finds its own.
+func TestRunGivesCommandAndPromptTheirOwnPluginFile(t *testing.T) {
+	t.Parallel()
+
+	plugin := filepath.Join(t.TempDir(), "plugin.sh")
+	crushrc := filepath.Join(t.TempDir(), "crushrc")
+	res := runJob(t, Job{
+		Command:      `crush notify "$CRUSH_PLUGIN_FILE"`,
+		Prompt:       `from $CRUSH_PLUGIN_FILE`,
+		Source:       plugin,
+		PromptSource: crushrc,
+	})
+	require.NoError(t, res.Err)
+	require.Equal(t, []Action{Notify{Level: LevelInfo, Text: plugin}, Prompt{Text: "from " + crushrc}}, res.Actions)
+
+	res = runJob(t, Job{Prompt: `from $CRUSH_PLUGIN_FILE`, Source: plugin})
+	require.NoError(t, res.Err)
+	require.Equal(t, []Action{Prompt{Text: "from " + plugin}}, res.Actions, "without its own source the prompt shares the command's")
+}

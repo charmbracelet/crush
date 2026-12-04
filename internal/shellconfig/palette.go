@@ -62,15 +62,11 @@ func paletteAdd(b *ConfigBuilder, args []string, stderr io.Writer) error {
 	name := args[2]
 	slog.Info("Palette command defined in shell config", "command", name)
 	p := childMap(b.section("palette_commands"), name)
-	before := sourced(p)
 
-	if err := applyFlags(paletteAddFlags, args, 3, p, "palette add", stderr); err != nil {
-		return err
-	}
 	// What the entry runs is required once every config is merged, not
 	// here, so a crushrc can retitle a plugin's entry without repeating it.
-	if sourced(p) != before {
-		p["source"] = b.source
+	if err := b.applyFlagsWithSources(paletteAddFlags, args, 3, p, "palette add", stderr); err != nil {
+		return err
 	}
 
 	slog.Debug("Palette command recorded", "command", name)

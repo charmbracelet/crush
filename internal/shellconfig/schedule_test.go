@@ -26,7 +26,8 @@ func TestScheduleAdd(t *testing.T) {
 		"timeout":120,
 		"env":{"TEAM":"core"},
 		"disabled":false,
-		"source":`+quote(path)+`}}}`, string(data))
+		"source":`+quote(path)+`,
+		"prompt_source":`+quote(path)+`}}}`, string(data))
 }
 
 func TestScheduleAddEveryAndClear(t *testing.T) {
@@ -40,22 +41,31 @@ schedule add s --cron @daily --every ""`)
 	require.Equal(t, "hi", s["prompt"])
 }
 
-func TestScheduleAddClaimsSourceForWhatItRuns(t *testing.T) {
+func TestScheduleAddRecordsSourcesForWhatItSets(t *testing.T) {
 	t.Parallel()
 
-	for script, claims := range map[string]bool{
-		`schedule add s --every 2h --timeout 5 --disabled true`: false,
-		`schedule add s --cron @hourly --env A B`:               false,
-		`schedule add s --prompt hi`:                            true,
-		`schedule add s --command date`:                         true,
+	for script, want := range map[string][]string{
+		`schedule add s --every 2h --timeout 5 --disabled true`: nil,
+		`schedule add s --cron @hourly --env A B`:               nil,
+		`schedule add s --prompt hi`:                            {"prompt_source"},
+		`schedule add s --command date`:                         {"source"},
+		`schedule add s --command date --prompt hi`:             {"source", "prompt_source"},
 	} {
 		s := loadScript(t, script)["schedules"].(map[string]any)["s"].(map[string]any)
-		if claims {
-			require.Contains(t, s, "source", script)
-		} else {
-			require.NotContains(t, s, "source", script)
+		require.Equal(t, want, sourceKeys(s), script)
+	}
+}
+
+// sourceKeys lists which of an entry's command and prompt record the script
+// that set them.
+func sourceKeys(entry map[string]any) []string {
+	var keys []string
+	for _, key := range []string{"source", "prompt_source"} {
+		if _, ok := entry[key]; ok {
+			keys = append(keys, key)
 		}
 	}
+	return keys
 }
 
 func TestScheduleRejectsBadFlags(t *testing.T) {

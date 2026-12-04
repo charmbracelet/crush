@@ -96,7 +96,10 @@ permissions unblock curl
 ## You only live once
 
 You can also skip all permission prompts completely by running Crush with the
-`--yolo` flag. Be very, very careful with this feature.
+`--yolo` flag. Be very, very careful with this feature. The dangerous-command
+block list inspects the top-level command text, so commands wrapped in `sh -c`
+or `bash -c` can hide their inner command from it. It is a guardrail against
+accidents, not a sandbox.
 
 `-y` (`--yolo`) stops the prompts but still blocks dangerous commands. `-yy`
 allows those too. To start in one of these modes every time, set

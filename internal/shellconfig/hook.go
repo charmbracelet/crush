@@ -43,11 +43,13 @@ var hookAddFlags = []flagSpec{
 	{name: "--matcher", jsonKey: "matcher", kind: flagString, op: opSet},
 	{name: "--timeout", jsonKey: "timeout", kind: flagInt, op: opSet},
 	{name: "--name", jsonKey: "name", kind: flagString, op: opSet},
+	{name: "--include-sub-agents", jsonKey: "include_sub_agents", kind: flagBool, op: opSet},
+	{name: "--on-error", jsonKey: "on_error", kind: flagString, op: opSet},
 }
 
 func hookAdd(b *ConfigBuilder, args []string, stderr io.Writer) error {
 	if len(args) < 3 {
-		return usage(stderr, "usage: hook add <event> --command CMD [--name NAME] [--matcher REGEX] [--timeout N]")
+		return usage(stderr, "usage: hook add <event> --command CMD [--name NAME] [--matcher REGEX] [--timeout N] [--include-sub-agents true|false] [--on-error deny]")
 	}
 	event := args[2]
 	slog.Info("Hook defined in shell config", "event", event)

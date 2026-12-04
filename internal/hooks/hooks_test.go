@@ -356,6 +356,73 @@ func TestRunnerDeduplication(t *testing.T) {
 	require.Equal(t, DecisionAllow, result.Decision)
 }
 
+func TestRunnerOnErrorDeny(t *testing.T) {
+	t.Parallel()
+
+	t.Run("non-reserved exit denies when on_error is deny", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRunner(t, []HookConfig{{Command: `echo boom >&2; exit 1`, OnError: "deny"}})
+		result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+		require.Equal(t, DecisionDeny, result.Decision)
+		require.Equal(t, "boom", result.Reason)
+	})
+
+	t.Run("non-reserved exit stays none by default", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRunner(t, []HookConfig{{Command: `exit 1`}})
+		result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+		require.Equal(t, DecisionNone, result.Decision)
+	})
+
+	t.Run("valid JSON on stdout still wins over on_error deny", func(t *testing.T) {
+		t.Parallel()
+		// As documented: a JSON object on stdout counts and the exit code
+		// is ignored, even when on_error is deny.
+		r := newTestRunner(t, []HookConfig{{Command: `echo '{"decision":"allow"}'; exit 1`, OnError: "deny"}})
+		result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+		require.Equal(t, DecisionAllow, result.Decision)
+	})
+
+	t.Run("timeout denies when on_error is deny", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRunner(t, []HookConfig{{Command: `sleep 10`, Timeout: 1, OnError: "deny"}})
+		result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+		require.Equal(t, DecisionDeny, result.Decision)
+		require.Contains(t, result.Reason, "timed out")
+	})
+
+	t.Run("timeout stays none by default", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRunner(t, []HookConfig{{Command: `sleep 10`, Timeout: 1}})
+		result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+		require.Equal(t, DecisionNone, result.Decision)
+	})
+}
+
+func TestRunnerSubAgentOptIn(t *testing.T) {
+	t.Parallel()
+
+	t.Run("plain hook does not fire for subagent events", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRunner(t, []HookConfig{{Command: `exit 2`}})
+		ev := preToolEvent("bash", `{}`)
+		ev.IsSubAgent = true
+		result := r.Run(context.Background(), ev)
+		require.Equal(t, DecisionNone, result.Decision)
+		require.Zero(t, result.HookCount)
+	})
+
+	t.Run("opt-in hook fires for subagent events", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRunner(t, []HookConfig{{Command: `echo '{"decision":"deny"}'`, IncludeSubAgents: true}})
+		ev := preToolEvent("bash", `{}`)
+		ev.IsSubAgent = true
+		result := r.Run(context.Background(), ev)
+		require.Equal(t, DecisionDeny, result.Decision)
+		require.Equal(t, 1, result.HookCount)
+	})
+}
+
 func TestRunnerNoMatchingHooks(t *testing.T) {
 	t.Parallel()
 	// Hooks are empty.

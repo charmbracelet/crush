@@ -38,6 +38,12 @@ type Payload struct {
 	Source               string          `json:"source,omitempty"`
 	Reason               string          `json:"reason,omitempty"`
 	Trigger              string          `json:"trigger,omitempty"`
+	// IsSubAgent reports whether the tool call came from a subagent
+	// (the task tool, agentic_fetch, etc.). Only hooks configured with
+	// include_sub_agents see these events, but the flag lets an opt-in
+	// hook branch on caller type ("audit top-level and subagent calls
+	// differently").
+	IsSubAgent bool `json:"is_sub_agent,omitempty"`
 }
 
 // BuildPayload constructs the JSON stdin payload for an event.
@@ -54,6 +60,7 @@ func BuildPayload(ev Event, cwd string) []byte {
 		Source:               ev.Source,
 		Reason:               ev.Reason,
 		Trigger:              ev.Trigger,
+		IsSubAgent:           ev.IsSubAgent,
 	}
 	if ev.Tool != nil {
 		p.ToolName = ev.Tool.Name
@@ -89,6 +96,7 @@ func BuildEnv(ev Event, cwd, projectDir string) []string {
 		fmt.Sprintf("CRUSH_CWD=%s", cwd),
 		fmt.Sprintf("CRUSH_PROJECT_DIR=%s", projectDir),
 		fmt.Sprintf("CLAUDE_PROJECT_DIR=%s", projectDir),
+		fmt.Sprintf("CRUSH_SUB_AGENT=%t", ev.IsSubAgent),
 	)
 	if ev.Tool == nil {
 		return env

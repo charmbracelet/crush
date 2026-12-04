@@ -16,25 +16,27 @@ import (
 // hookedTool wraps a fantasy.AgentTool to run PreToolUse hooks before the
 // inner tool and PostToolUse or PostToolUseFailure hooks after it.
 type hookedTool struct {
-	inner  fantasy.AgentTool
-	runner *hooks.Runner
+	inner      fantasy.AgentTool
+	runner     *hooks.Runner
+	isSubAgent bool
 }
 
-func newHookedTool(inner fantasy.AgentTool, runner *hooks.Runner) *hookedTool {
-	return &hookedTool{inner: inner, runner: runner}
+func newHookedTool(inner fantasy.AgentTool, runner *hooks.Runner, isSubAgent bool) *hookedTool {
+	return &hookedTool{inner: inner, runner: runner, isSubAgent: isSubAgent}
 }
 
 // wrapToolsWithHooks returns a tool slice with each entry wrapped in a
-// hookedTool. Returns the original slice unchanged when runner is nil or
-// when isSubAgent is true — subagents never fire hooks, the top-level
-// invocation of the subagent tool itself is wrapped on the caller's side.
+// hookedTool. Returns the original slice unchanged when runner is nil.
+// Subagent tools are wrapped too: the runner only fires hooks that opted
+// in via include_sub_agents, so the default stays "hooks skip subagents"
+// while a guard hook can ask to see subagent calls.
 func wrapToolsWithHooks(tools []fantasy.AgentTool, runner *hooks.Runner, isSubAgent bool) []fantasy.AgentTool {
-	if runner == nil || isSubAgent {
+	if runner == nil {
 		return tools
 	}
 	out := make([]fantasy.AgentTool, len(tools))
 	for i, tool := range tools {
-		out[i] = newHookedTool(tool, runner)
+		out[i] = newHookedTool(tool, runner, isSubAgent)
 	}
 	return out
 }
@@ -53,9 +55,10 @@ func (h *hookedTool) SetProviderOptions(opts fantasy.ProviderOptions) {
 
 func (h *hookedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 	ev := hooks.Event{
-		Name:      hooks.EventPreToolUse,
-		SessionID: tools.GetSessionFromContext(ctx),
-		Tool:      &hooks.ToolCall{ID: call.ID, Name: call.Name, Input: call.Input},
+		Name:       hooks.EventPreToolUse,
+		SessionID:  tools.GetSessionFromContext(ctx),
+		IsSubAgent: h.isSubAgent,
+		Tool:       &hooks.ToolCall{ID: call.ID, Name: call.Name, Input: call.Input},
 	}
 
 	pre := h.runner.Run(ctx, ev)

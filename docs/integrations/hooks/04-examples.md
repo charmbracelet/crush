@@ -586,7 +586,7 @@ blocks compaction and leaves the conversation as it was. Claude Code's
 | `0`   | Success. Stdout is parsed as the output envelope.                                                     |
 | `2`   | Block. Stderr becomes the reason, falling back to the envelope's `reason`.                            |
 | `49`  | Halt the whole turn. Stderr becomes the halt reason, falling back to the envelope's `reason`.         |
-| other | Non-blocking error, logged and ignored. If stdout holds a JSON object it is applied all the same.     |
+| other | Non-blocking error, logged and ignored. If stdout holds a JSON object it is applied all the same. Hooks with `on_error: "deny"` block instead. |
 
 Exit `2` only blocks on events that can block something (`PreToolUse`,
 `PreCompact`). On `PostToolUse` and `PostToolUseFailure` it becomes feedback

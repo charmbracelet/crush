@@ -54,7 +54,7 @@ func TestHookedTool_AllowStampsHookApproval(t *testing.T) {
 
 	inner := &fakeTool{name: "view", resp: fantasy.NewTextResponse("ok")}
 	runner := newRunner(t, `echo '{"decision":"allow"}'`)
-	tool := newHookedTool(inner, runner)
+	tool := newHookedTool(inner, runner, false)
 
 	_, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "call-1", Name: "view"})
 	require.NoError(t, err)
@@ -78,7 +78,7 @@ func TestHookedTool_SilentDoesNotStampApproval(t *testing.T) {
 
 	inner := &fakeTool{name: "view", resp: fantasy.NewTextResponse("ok")}
 	runner := newRunner(t, `exit 0`) // no stdout, no decision
-	tool := newHookedTool(inner, runner)
+	tool := newHookedTool(inner, runner, false)
 
 	_, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "call-2", Name: "view"})
 	require.NoError(t, err)
@@ -107,7 +107,7 @@ func TestHookedTool_DenySkipsInnerTool(t *testing.T) {
 
 	inner := &fakeTool{name: "bash"}
 	runner := newRunner(t, `echo "blocked" >&2; exit 2`)
-	tool := newHookedTool(inner, runner)
+	tool := newHookedTool(inner, runner, false)
 
 	resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "call-3", Name: "bash"})
 	require.NoError(t, err)
@@ -132,13 +132,16 @@ func TestWrapToolsWithHooks(t *testing.T) {
 		}
 	})
 
-	t.Run("subagent skips the wrap", func(t *testing.T) {
+	t.Run("subagent wraps every tool", func(t *testing.T) {
 		t.Parallel()
+		// Subagent tools are wrapped so hooks with include_sub_agents can
+		// see them; the runner filters by that flag per event.
 		out := wrapToolsWithHooks(inputs, runner, true)
-		require.Equal(t, inputs, out, "subagent tools should be returned unwrapped")
-		for _, tool := range out {
-			_, isHooked := tool.(*hookedTool)
-			require.False(t, isHooked, "subagent tool should not be wrapped")
+		require.Len(t, out, len(inputs))
+		for i, tool := range out {
+			wrapped, ok := tool.(*hookedTool)
+			require.Truef(t, ok, "tool %d should be a *hookedTool", i)
+			require.True(t, wrapped.isSubAgent, "tool %d should carry the subagent flag", i)
 		}
 	})
 
@@ -147,6 +150,44 @@ func TestWrapToolsWithHooks(t *testing.T) {
 		require.Equal(t, inputs, wrapToolsWithHooks(inputs, nil, false))
 		require.Equal(t, inputs, wrapToolsWithHooks(inputs, nil, true))
 	})
+}
+
+func TestHookedTool_SubAgentOnlyRunsOptInHooks(t *testing.T) {
+	t.Parallel()
+
+	// A hook without include_sub_agents must not fire for a subagent call;
+	// one with the flag must fire. Same runner, two hooks, different tags.
+	inner := &fakeTool{name: "bash"}
+	runner := newRunnerFor(t, map[string][]config.HookConfig{
+		hooks.EventPreToolUse: {
+			{Command: `exit 2`}, // no opt-in: must not block the subagent call
+			{Command: `echo '{"context":"subagent seen"}'`, IncludeSubAgents: true},
+		},
+	})
+	tool := newHookedTool(inner, runner, true)
+
+	resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "c", Name: "bash"})
+	require.NoError(t, err)
+	require.True(t, inner.called, "non-opt-in hook must not block subagent calls")
+	require.Contains(t, resp.Content, "subagent seen", "opt-in hook should have fired")
+}
+
+func TestHookedTool_TopLevelUnaffectedByOptInFlag(t *testing.T) {
+	t.Parallel()
+
+	// include_sub_agents only widens the audience to subagents; the hook
+	// still fires on the top-level agent.
+	inner := &fakeTool{name: "bash"}
+	runner := newRunnerFor(t, map[string][]config.HookConfig{
+		hooks.EventPreToolUse: {
+			{Command: `echo '{"context":"top seen"}'`, IncludeSubAgents: true},
+		},
+	})
+	tool := newHookedTool(inner, runner, false)
+
+	resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "c", Name: "bash"})
+	require.NoError(t, err)
+	require.Contains(t, resp.Content, "top seen")
 }
 
 func TestHookedTool_PostToolUse(t *testing.T) {
@@ -159,7 +200,7 @@ func TestHookedTool_PostToolUse(t *testing.T) {
 			hooks.EventPreToolUse:  {{Command: `echo '{"context":"pre note"}'`}},
 			hooks.EventPostToolUse: {{Command: `jq -r .tool_response | grep -q sk-secret || exit 1; echo '{"updated_output":"token=[REDACTED]","context":"post note"}'`}},
 		})
-		tool := newHookedTool(inner, runner)
+		tool := newHookedTool(inner, runner, false)
 
 		resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "c", Name: "bash", Input: `{"command":"env"}`})
 		require.NoError(t, err)
@@ -174,7 +215,7 @@ func TestHookedTool_PostToolUse(t *testing.T) {
 		runner := newRunnerFor(t, map[string][]config.HookConfig{
 			hooks.EventPostToolUse: {{Command: `echo '{"decision":"block","reason":"run the tests first","halt":true}'`}},
 		})
-		tool := newHookedTool(inner, runner)
+		tool := newHookedTool(inner, runner, false)
 
 		resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "c", Name: "bash", Input: `{}`})
 		require.NoError(t, err)
@@ -190,7 +231,7 @@ func TestHookedTool_PostToolUse(t *testing.T) {
 			hooks.EventPostToolUse:        {{Command: `echo '{"updated_output":"should not apply"}'`}},
 			hooks.EventPostToolUseFailure: {{Command: `jq -r .error | grep -q boom || exit 1; echo '{"context":"seen failure"}'`}},
 		})
-		tool := newHookedTool(inner, runner)
+		tool := newHookedTool(inner, runner, false)
 
 		resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "c", Name: "bash", Input: `{}`})
 		require.NoError(t, err)

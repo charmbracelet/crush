@@ -89,6 +89,13 @@ func (t *ActivityTracker) begin(id string) {
 	if run.count == 0 {
 		run.start = time.Now()
 		run.finishedAt = 0
+		if t.persist != nil {
+			// Stamp activity on start too so another local process running
+			// idle-cutoff archiving does not treat an active turn as old.
+			if err := t.persist(id, run.start.Unix()); err != nil && !errors.Is(err, errSessionGone) {
+				slog.Error("Failed to persist session start activity", "session_id", id, "error", err)
+			}
+		}
 	}
 	run.count++
 	run.err = nil

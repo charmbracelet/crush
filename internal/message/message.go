@@ -46,6 +46,8 @@ type CreateMessageParams struct {
 // most recent in-memory state.
 type Service interface {
 	pubsub.Subscriber[Message]
+	// SubscribeWithBarrier is [pubsub.Broker.SubscribeWithBarrier].
+	SubscribeWithBarrier(ctx context.Context) (<-chan pubsub.Event[Message], func(context.Context))
 	Create(ctx context.Context, sessionID string, params CreateMessageParams) (Message, error)
 	Update(ctx context.Context, message Message) error
 	Get(ctx context.Context, id string) (Message, error)

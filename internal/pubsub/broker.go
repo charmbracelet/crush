@@ -142,7 +142,53 @@ func (b *Broker[T]) SubscribeWithOverflow(ctx context.Context) (<-chan Event[T],
 	return b.subscribe(ctx, sync.OnceFunc(func() { close(overflow) })), overflow
 }
 
+// SubscribeWithBarrier is like [Broker.Subscribe], but also returns a
+// barrier. Calling it blocks until the subscriber has received every event
+// published before the call, or until ctx ends, the subscription ends, or
+// the queue stays full for the must-deliver timeout.
+func (b *Broker[T]) SubscribeWithBarrier(ctx context.Context) (<-chan Event[T], func(context.Context)) {
+	var barrier func(context.Context)
+	ch := b.subscribeWith(ctx, nil, &barrier)
+	if barrier == nil {
+		// The broker is shut down and ch is closed.
+		return ch, func(context.Context) {}
+	}
+	return ch, barrier
+}
+
+// barrier queues a barrier marker behind the events already queued for sub
+// and waits for the pump to reach it.
+func (b *Broker[T]) barrier(ctx context.Context, sub *subscription[T]) {
+	it := &item[T]{barrier: make(chan struct{})}
+	b.mu.RLock()
+	if _, live := b.subs[sub]; !live {
+		b.mu.RUnlock()
+		return
+	}
+	timer := time.NewTimer(b.mustDeliverTimeout)
+	defer timer.Stop()
+	select {
+	case sub.queue <- it:
+		b.mu.RUnlock()
+	case <-timer.C:
+		b.mu.RUnlock()
+		return
+	case <-ctx.Done():
+		b.mu.RUnlock()
+		return
+	}
+	select {
+	case <-it.barrier:
+	case <-sub.finished:
+	case <-ctx.Done():
+	}
+}
+
 func (b *Broker[T]) subscribe(ctx context.Context, onDrop func()) <-chan Event[T] {
+	return b.subscribeWith(ctx, onDrop, nil)
+}
+
+func (b *Broker[T]) subscribeWith(ctx context.Context, onDrop func(), barrier *func(context.Context)) <-chan Event[T] {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -157,14 +203,18 @@ func (b *Broker[T]) subscribe(ctx context.Context, onDrop func()) <-chan Event[T
 	sub := &subscription[T]{
 		// Unbuffered so pending events stay in the queue where they can
 		// still be coalesced.
-		out:    make(chan Event[T]),
-		queue:  make(chan *item[T], b.channelBufferSize),
-		open:   make(map[string]*item[T]),
-		onDrop: onDrop,
+		out:      make(chan Event[T]),
+		queue:    make(chan *item[T], b.channelBufferSize),
+		finished: make(chan struct{}),
+		open:     make(map[string]*item[T]),
+		onDrop:   onDrop,
 	}
 	b.subs[sub] = struct{}{}
 	b.subCount++
 	go sub.pump(ctx, b.done)
+	if barrier != nil {
+		*barrier = func(ctx context.Context) { b.barrier(ctx, sub) }
+	}
 
 	go func() {
 		select {
@@ -293,6 +343,10 @@ func (b *Broker[T]) key(event Event[T]) string {
 type item[T any] struct {
 	event Event[T]
 	key   string
+
+	// barrier, when non-nil, marks a barrier instead of an event: the pump
+	// closes it once every earlier item has been handed to out.
+	barrier chan struct{}
 }
 
 // subscription is one subscriber: publishers fill a bounded queue and a
@@ -300,6 +354,9 @@ type item[T any] struct {
 type subscription[T any] struct {
 	out   chan Event[T]
 	queue chan *item[T]
+
+	// finished is closed when the pump exits.
+	finished chan struct{}
 
 	mu   sync.Mutex
 	open map[string]*item[T] // Pending replaceable items by key.
@@ -372,9 +429,14 @@ func (s *subscription[T]) publishMustDeliver(ctx context.Context, event Event[T]
 // pump hands queued items to out until the queue is closed or ctx ends.
 // After done closes it keeps going only while the reader keeps up.
 func (s *subscription[T]) pump(ctx context.Context, done <-chan struct{}) {
+	defer close(s.finished)
 	defer close(s.out)
 	var deadline <-chan time.Time
 	for it := range s.queue {
+		if it.barrier != nil {
+			close(it.barrier)
+			continue
+		}
 		s.mu.Lock()
 		event := it.event
 		it.event = Event[T]{}

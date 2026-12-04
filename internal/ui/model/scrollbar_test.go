@@ -99,6 +99,7 @@ func TestInlineScrollbarRouting(t *testing.T) {
 	u.dialog.Draw(qScr, image.Rect(0, 0, 80, 35))
 	nope := findPainted(t, ansi.Strip(qScr.Render()), "Nope")
 	u.Update(tea.MouseClickMsg(tea.Mouse{X: nope.X, Y: nope.Y, Button: tea.MouseLeft}))
+	u.Update(tea.MouseReleaseMsg(tea.Mouse{X: nope.X, Y: nope.Y, Button: tea.MouseLeft}))
 	require.False(t, u.dialog.HasDialogs())
 	u.Update(tea.MouseMotionMsg(tea.Mouse{X: 10, Y: 0, Button: tea.MouseLeft}))
 	require.Contains(t, ansi.Strip(draw()), "Choice 39", "a dialog opening and closing must end inline capture")

@@ -49,11 +49,11 @@ func TestOverlayGraceBlocksMouseApproval(t *testing.T) {
 		d := newTestPermissions(t)
 		o := NewOverlay()
 		o.OpenDialogWithGrace(d)
-		click := clickAt(paintedTextPoint(t, drawScreen(d, uv.Rect(0, 0, 100, 40)), "Allow"))
-		require.Nil(t, o.Update(click), "queued clicks must not approve a new request")
-		require.Nil(t, o.Update(tea.MouseMotionMsg{X: click.X, Y: click.Y}))
+		allow := paintedTextPoint(t, drawScreen(d, uv.Rect(0, 0, 100, 40)), "Allow")
+		require.Nil(t, clickOverlay(o, allow), "queued clicks must not approve a new request")
+		require.Nil(t, o.Update(motionAt(allow)))
 		time.Sleep(graceMaxDelay)
-		require.IsType(t, ActionPermissionResponse{}, o.Update(click))
+		require.IsType(t, ActionPermissionResponse{}, clickOverlay(o, allow))
 	})
 }
 
@@ -62,19 +62,19 @@ func TestOverlayRestoresExposedDialogMouseActions(t *testing.T) {
 	for _, bringToFront := range []bool{false, true} {
 		d := NewThemeNew(testCommon(), "base")
 		o := NewOverlay(d)
-		click := actionClick(t, d, "Cancel", 100, 40)
+		cancel := actionPoint(t, d, "Cancel", 100, 40)
 		o.OpenDialog(&stubDialog{id: "cover"})
 		screen := uv.NewScreenBuffer(100, 40)
 		o.Draw(screen, screen.Bounds())
-		require.Nil(t, d.HandleMsg(click), "covered draws cannot rearm actions")
+		require.Nil(t, clickDialog(d, cancel), "covered draws cannot rearm actions")
 		if bringToFront {
 			o.BringToFront(d.ID())
 		} else {
 			o.CloseFrontDialog()
 		}
-		require.Nil(t, o.Update(click), "focus does not rearm stale geometry")
+		require.Nil(t, clickOverlay(o, cancel), "focus does not rearm stale geometry")
 		o.Draw(screen, screen.Bounds())
-		require.IsType(t, ActionClose{}, o.Update(click))
+		require.IsType(t, ActionClose{}, clickOverlay(o, cancel))
 	}
 }
 

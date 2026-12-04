@@ -65,14 +65,15 @@ func TestOnlyLeftClicksAct(t *testing.T) {
 		name     string
 		open     target
 		leftActs bool
+		release  bool
 	}{
-		{"chat text", chatAt(image.Pt(5, 4)), true},
-		{"left of the chat", chatAt(image.Pt(2, 4)), false},
-		{"right of the chat", chatAt(image.Pt(43, 4)), false},
+		{"chat text", chatAt(image.Pt(5, 4)), true, false},
+		{"left of the chat", chatAt(image.Pt(2, 4)), false, false},
+		{"right of the chat", chatAt(image.Pt(43, 4)), false, false},
 		{"chat scrollbar", func(t *testing.T) (*UI, image.Point, func() bool) {
 			u := newScrollbarTestUI(t)
 			return u, image.Pt(42, 9), func() bool { return u.chat.Offset() != 0 }
-		}, true},
+		}, true, false},
 		{"inline answer", func(t *testing.T) (*UI, image.Point, func() bool) {
 			u := newFrameTestUI(t)
 			f := dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
@@ -83,23 +84,26 @@ func TestOnlyLeftClicksAct(t *testing.T) {
 			u.activeInline = f
 			u.updateLayoutAndSize()
 			return u, findPainted(t, u.View().Content, "Yes"), func() bool { return answered }
-		}, true},
+		}, true, true},
 		{"pill", func(t *testing.T) (*UI, image.Point, func() bool) {
 			u := newChromeTestUI(t)
 			return u, findPainted(t, u.View().Content, "Queued"), func() bool {
 				return strings.Contains(ansi.Strip(u.View().Content), "queued alpha")
 			}
-		}, true},
+		}, true, false},
 		{"initialize button", func(t *testing.T) (*UI, image.Point, func() bool) {
 			u := newInitializeTestUI(t)
 			return u, findPainted(t, u.View().Content, "Nope"), func() bool { return u.state == uiLanding }
-		}, true},
+		}, true, true},
 	} {
 		for _, button := range []tea.MouseButton{tea.MouseLeft, tea.MouseRight, tea.MouseMiddle} {
 			t.Run(tc.name+"/"+button.String(), func(t *testing.T) {
 				t.Parallel()
 				u, at, acted := tc.open(t)
 				u.Update(tea.MouseClickMsg{X: at.X, Y: at.Y, Button: button})
+				if tc.release {
+					u.Update(tea.MouseReleaseMsg{X: at.X, Y: at.Y, Button: button})
+				}
 				require.Equal(t, button == tea.MouseLeft && tc.leftActs, acted())
 			})
 		}

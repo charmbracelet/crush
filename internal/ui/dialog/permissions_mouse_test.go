@@ -36,15 +36,16 @@ func TestPermissionsMousePaintedButtons(t *testing.T) {
 					}
 					for _, button := range []tea.MouseButton{tea.MouseRight, tea.MouseMiddle} {
 						require.Nil(t, p.HandleMsg(tea.MouseClickMsg{X: point.X, Y: point.Y, Button: button}))
+						require.Nil(t, p.HandleMsg(tea.MouseReleaseMsg{X: point.X, Y: point.Y, Button: button}))
 					}
 					require.Nil(t, p.HandleMsg(tea.MouseReleaseMsg{X: point.X, Y: point.Y, Button: tea.MouseLeft}))
 					for _, x := range []int{left, right} {
-						response, ok := p.HandleMsg(clickAt(image.Pt(x, point.Y))).(ActionPermissionResponse)
+						response, ok := clickDialog(p, image.Pt(x, point.Y)).(ActionPermissionResponse)
 						require.True(t, ok, "edge x=%d of %q must hit", x, option.text)
 						require.Equal(t, option.action, response.Action)
 					}
-					require.Nil(t, p.HandleMsg(clickAt(image.Pt(left-1, point.Y))), "cell left of %q must miss", option.text)
-					require.Nil(t, p.HandleMsg(clickAt(image.Pt(right+1, point.Y))), "cell right of %q must miss", option.text)
+					require.Nil(t, clickDialog(p, image.Pt(left-1, point.Y)), "cell left of %q must miss", option.text)
+					require.Nil(t, clickDialog(p, image.Pt(right+1, point.Y)), "cell right of %q must miss", option.text)
 				}
 			})
 		}
@@ -64,12 +65,12 @@ func TestPermissionsMouseInvalidation(t *testing.T) {
 			msg = wheel
 		}
 		require.Nil(t, p.HandleMsg(msg))
-		require.Nil(t, p.HandleMsg(clickAt(allow)), "%T retires the buttons until the next draw", msg)
+		require.Nil(t, clickDialog(p, allow), "%T retires the buttons until the next draw", msg)
 	}
 	p := newTestPermissions(t)
 	drawScreen(p, image.Rect(0, 0, 40, 8))
 	for y := 8; y < 30; y++ {
-		require.Nil(t, p.HandleMsg(clickAt(image.Pt(10, y))), "buttons below the screen take no clicks")
+		require.Nil(t, clickDialog(p, image.Pt(10, y)), "buttons below the screen take no clicks")
 	}
 }
 
@@ -122,14 +123,14 @@ func TestPermissionsMouseBlurRequiresFocusedDraw(t *testing.T) {
 	t.Parallel()
 	p := newTestPermissions(t)
 	area := image.Rect(0, 0, 100, 40)
-	click := clickAt(paintedTextPoint(t, drawScreen(p, area), "Allow"))
+	allow := paintedTextPoint(t, drawScreen(p, area), "Allow")
 	p.HandleMsg(tea.BlurMsg{})
 	drawScreen(p, area)
-	require.Nil(t, p.HandleMsg(click), "covered draws must not rearm buttons")
+	require.Nil(t, clickDialog(p, allow), "covered draws must not rearm buttons")
 	p.HandleMsg(tea.FocusMsg{})
-	require.Nil(t, p.HandleMsg(click), "focus requires a fresh visible draw")
+	require.Nil(t, clickDialog(p, allow), "focus requires a fresh visible draw")
 	drawScreen(p, area)
-	response, ok := p.HandleMsg(click).(ActionPermissionResponse)
+	response, ok := clickDialog(p, allow).(ActionPermissionResponse)
 	require.True(t, ok)
 	require.Equal(t, PermissionAllow, response.Action)
 }

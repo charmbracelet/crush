@@ -894,8 +894,8 @@ func (f *QuestionForm) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 }
 
 // HandleMouseClick implements MouseClickableEditor. It checks if
-// the click landed on a tab and switches to it, or delegates to
-// the active component for content-area clicks.
+// the click landed on a tab and switches to it, starts a press on a
+// button, or delegates to the active component for content-area clicks.
 func (f *QuestionForm) HandleMouseClick(x, y int) (bool, bool) {
 	if !image.Pt(x, y).In(f.bounds) {
 		return false, false
@@ -908,32 +908,8 @@ func (f *QuestionForm) HandleMouseClick(x, y int) (bool, bool) {
 		f.switchTab(f.activeIdx + 1)
 		return false, true
 	}
-	if image.Pt(x, y).In(f.actionArea) {
-		switch f.pointer.buttonAt(x, y) {
-		case 0:
-			if !f.canAdvance() {
-				return false, true
-			}
-			resp := f.questions[f.activeIdx].Response()
-			f.answers[f.activeIdx] = &resp
-			f.syncConfirmAnswers()
-			if f.hasConfirm {
-				f.switchTab(f.activeIdx + 1)
-				return false, true
-			}
-			f.submit()
-			return true, true
-		case 1:
-			if editor, noteKey := f.noteEditor(); editor != nil {
-				if editor.activeNoteKey != "" {
-					editor.closeNote()
-					f.questions[f.activeIdx].SetFocused(f.focused)
-				} else {
-					editor.openNote(noteKey)
-				}
-				return false, true
-			}
-		}
+	if image.Pt(x, y).In(f.actionArea) && f.pointer.press(x, y) {
+		return false, true
 	}
 	// Check tabs first.
 	if f.showTabs && f.compositor != nil {
@@ -949,6 +925,9 @@ func (f *QuestionForm) HandleMouseClick(x, y int) (bool, bool) {
 		}
 	}
 
+	if buttons := f.activeButtons(); buttons != nil && buttons.pressButton(x, y) {
+		return false, true
+	}
 	// Delegate to active component.
 	if f.isConfirmTab() && f.confirmComp != nil {
 		return f.confirmComp.HandleMouseClick(x, y)
@@ -956,22 +935,95 @@ func (f *QuestionForm) HandleMouseClick(x, y int) (bool, bool) {
 	if f.activeIdx < len(f.questions) {
 		done, handled := f.questions[f.activeIdx].HandleMouseClick(x, y)
 		if handled {
-			resp := f.questions[f.activeIdx].Response()
-			f.answers[f.activeIdx] = &resp
-			f.syncConfirmAnswers()
-			if done {
-				if f.activeIdx < len(f.labels)-1 {
-					f.switchTab(f.activeIdx + 1)
-					return false, true
-				} else if !f.hasConfirm {
-					f.submit()
-					return true, true
-				}
+			return f.recordAnswer(done)
+		}
+	}
+	return false, false
+}
+
+// HandleButtonRelease implements MouseClickableEditor. It acts on the
+// button a press was released over: the form's own actions, or those of
+// the active component.
+func (f *QuestionForm) HandleButtonRelease(x, y int) (bool, bool) {
+	index := f.pointer.release(x, y)
+	if !image.Pt(x, y).In(f.actionArea) {
+		index = -1
+	}
+	switch index {
+	case 0:
+		if !f.canAdvance() {
+			return false, true
+		}
+		resp := f.questions[f.activeIdx].Response()
+		f.answers[f.activeIdx] = &resp
+		f.syncConfirmAnswers()
+		if f.hasConfirm {
+			f.switchTab(f.activeIdx + 1)
+			return false, true
+		}
+		f.submit()
+		return true, true
+	case 1:
+		if editor, noteKey := f.noteEditor(); editor != nil {
+			if editor.activeNoteKey != "" {
+				editor.closeNote()
+				f.questions[f.activeIdx].SetFocused(f.focused)
+			} else {
+				editor.openNote(noteKey)
 			}
 			return false, true
 		}
 	}
-	return false, false
+	buttons := f.activeButtons()
+	if buttons == nil {
+		return false, false
+	}
+	done, handled := buttons.releaseButton(x, y)
+	if !handled || f.isConfirmTab() {
+		return done, handled
+	}
+	return f.recordAnswer(done)
+}
+
+// buttonPresser is a part of the form with buttons, which act when a press
+// is released over the button it began on.
+type buttonPresser interface {
+	pressButton(x, y int) bool
+	releaseButton(x, y int) (done, handled bool)
+}
+
+// activeButtons returns the buttons of the active tab, if it has any.
+func (f *QuestionForm) activeButtons() buttonPresser {
+	if f.isConfirmTab() {
+		if f.confirmComp != nil {
+			return f.confirmComp
+		}
+		return nil
+	}
+	if f.activeIdx < len(f.questions) {
+		if buttons, ok := f.questions[f.activeIdx].(buttonPresser); ok {
+			return buttons
+		}
+	}
+	return nil
+}
+
+// recordAnswer keeps the active question's response after the pointer
+// changed it, and moves on when done reports it answered.
+func (f *QuestionForm) recordAnswer(done bool) (bool, bool) {
+	resp := f.questions[f.activeIdx].Response()
+	f.answers[f.activeIdx] = &resp
+	f.syncConfirmAnswers()
+	if done {
+		if f.activeIdx < len(f.labels)-1 {
+			f.switchTab(f.activeIdx + 1)
+			return false, true
+		} else if !f.hasConfirm {
+			f.submit()
+			return true, true
+		}
+	}
+	return false, true
 }
 
 func (f *QuestionForm) canAdvance() bool {

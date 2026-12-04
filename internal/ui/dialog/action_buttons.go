@@ -57,14 +57,14 @@ func (b *dialogActionButtons) handle(msg tea.Msg) (*tea.KeyPressMsg, bool) {
 		b.blurred = false
 		b.clear()
 		return nil, false
-	case tea.MouseClickMsg:
+	case tea.MouseReleaseMsg:
 		if index >= 0 && index < len(b.buttons) && image.Pt(msg.X, msg.Y).In(b.bounds) {
 			key := tea.KeyPressMsg{Code: b.buttons[index].code}
 			b.clear()
 			return &key, true
 		}
 		return nil, true
-	case tea.MouseMotionMsg, tea.MouseReleaseMsg:
+	case tea.MouseClickMsg, tea.MouseMotionMsg:
 		// Hover only paints. The input keeps Enter, so a pointer passing
 		// over Cancel cannot turn a submit into a cancel.
 		return nil, true

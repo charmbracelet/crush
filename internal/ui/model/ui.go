@@ -1035,6 +1035,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		msg = paste
 	}
 	if click, ok := msg.(tea.MouseClickMsg); ok {
+		// Each press starts over, so only its own release acts.
+		m.chromeMouse.pressed = chromeNone
 		// We only use the left button for now.
 		if click.Button != tea.MouseLeft {
 			return m, nil
@@ -1069,8 +1071,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case tea.MouseReleaseMsg:
 			m.releasePointerBeneathDialog()
-			m.dialog.Update(msg)
-			return m, nil
+			action := m.dialog.Update(msg)
+			if dialog.Activates(action) {
+				m.lastActivation = activatedBy(msg)
+			}
+			return m, m.handleDialogAction(action)
 		case common.CoalescedWheelMsg:
 			m.dialog.Update(msg)
 			return m, nil
@@ -1565,15 +1570,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						cmds = append(cmds, cmd)
 					}
 					if done {
-						prev := m.activeInline
-						m.activeInline = nil
-						m.textarea.Focus()
-						m.updateLayoutAndSize()
-						if cod, ok := prev.(dialog.CmdOnDone); ok {
-							if c := cod.PendingCmd(); c != nil {
-								cmds = append(cmds, c)
-							}
-						}
+						cmds = append(cmds, m.closeDoneInline())
 					}
 					return m, tea.Batch(cmds...)
 				}
@@ -1717,12 +1714,26 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.handleScrollbarMouse(msg) {
 			break
 		}
+		if handled, cmd := m.releaseChromeMouse(msg); handled {
+			m.lastActivation = activatedBy(msg)
+			return m, cmd
+		}
 
 		if m.activeInline != nil {
 			if selectable, ok := m.activeInline.(dialog.MouseSelectableEditor); ok {
 				if handled, cmd := selectable.HandleMouseRelease(msg.X, msg.Y); handled {
 					if cmd != nil {
 						cmds = append(cmds, cmd)
+					}
+					return m, tea.Batch(cmds...)
+				}
+			}
+			// The details overlay hides the buttons beneath it.
+			if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok && !m.detailsCover(msg.X, msg.Y) {
+				if done, handled := clickable.HandleButtonRelease(msg.X, msg.Y); handled {
+					m.lastActivation = activatedBy(msg)
+					if done {
+						cmds = append(cmds, m.closeDoneInline())
 					}
 					return m, tea.Batch(cmds...)
 				}
@@ -2495,15 +2506,30 @@ func (m *UI) handleClickFocus(msg tea.MouseClickMsg) (cmd tea.Cmd) {
 	return cmd
 }
 
-// clickActivation is where and when a left click activated a control.
+// clickActivation is where and when a left click, or its release,
+// activated a control.
 type clickActivation struct {
 	at   time.Time
 	cell image.Point
 }
 
 // activatedBy records that msg activated a control.
-func activatedBy(msg tea.MouseClickMsg) clickActivation {
-	return clickActivation{at: time.Now(), cell: image.Pt(msg.X, msg.Y)}
+func activatedBy(msg tea.MouseMsg) clickActivation {
+	mouse := msg.Mouse()
+	return clickActivation{at: time.Now(), cell: image.Pt(mouse.X, mouse.Y)}
+}
+
+// closeDoneInline closes the inline editor the pointer completed, returns
+// focus to the composer, and returns the command the editor left pending.
+func (m *UI) closeDoneInline() tea.Cmd {
+	prev := m.activeInline
+	m.activeInline = nil
+	m.textarea.Focus()
+	m.updateLayoutAndSize()
+	if cod, ok := prev.(dialog.CmdOnDone); ok {
+		return cod.PendingCmd()
+	}
+	return nil
 }
 
 // repeatedBy reports whether msg is the second press of a double click that

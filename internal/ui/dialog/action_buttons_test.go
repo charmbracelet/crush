@@ -19,19 +19,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// actionClick finds the visibly rendered label, not the private hit map.
-func actionClick(t *testing.T, d Dialog, label string, width, height int) tea.MouseClickMsg {
+// actionPoint finds the visibly rendered label, not the private hit map.
+func actionPoint(t *testing.T, d Dialog, label string, width, height int) image.Point {
 	t.Helper()
 	scr := uv.NewScreenBuffer(width, height)
 	d.Draw(scr, scr.Bounds())
 	lines := strings.Split(ansi.Strip(scr.Render()), "\n")
 	for y, line := range slices.Backward(lines) {
 		if before, _, ok := strings.Cut(line, label); ok {
-			return tea.MouseClickMsg{X: ansi.StringWidth(before), Y: y, Button: tea.MouseLeft}
+			return image.Pt(ansi.StringWidth(before), y)
 		}
 	}
 	t.Fatalf("button %q not visible:\n%s", label, scr.Render())
-	return tea.MouseClickMsg{}
+	return image.Point{}
+}
+
+// clickAction draws d and sends a left press and release on label.
+func clickAction(t *testing.T, d Dialog, label string, width, height int) Action {
+	t.Helper()
+	return clickDialog(d, actionPoint(t, d, label, width, height))
 }
 
 func TestCredentialActionButtons(t *testing.T) {
@@ -39,17 +45,17 @@ func TestCredentialActionButtons(t *testing.T) {
 	t.Run("theme validation and create", func(t *testing.T) {
 		t.Parallel()
 		d := NewThemeNew(testCommon(), "base")
-		require.Nil(t, d.HandleMsg(actionClick(t, d, "Create", 100, 40)), "an empty name cannot create")
+		require.Nil(t, clickAction(t, d, "Create", 100, 40), "an empty name cannot create")
 		d.input.SetValue("synthetic-theme")
-		require.Equal(t, ActionCreateTheme{Name: "synthetic-theme", Base: "base"}, d.HandleMsg(actionClick(t, d, "Create", 100, 40)))
-		require.IsType(t, ActionClose{}, d.HandleMsg(actionClick(t, d, "Cancel", 100, 40)))
+		require.Equal(t, ActionCreateTheme{Name: "synthetic-theme", Base: "base"}, clickAction(t, d, "Create", 100, 40))
+		require.IsType(t, ActionClose{}, clickAction(t, d, "Cancel", 100, 40))
 	})
 	t.Run("pinentry preserves request", func(t *testing.T) {
 		t.Parallel()
 		d := NewPinentry(testCommon(), pinentry.PromptRequest{ID: "synthetic-pin", Prompt: "Test prompt"})
 		d.input.SetValue("synthetic-input")
-		require.Equal(t, ActionPinentrySubmit{RequestID: "synthetic-pin", Secret: "synthetic-input"}, d.HandleMsg(actionClick(t, d, "Submit", 100, 40)))
-		require.Equal(t, ActionPinentryCancel{RequestID: "synthetic-pin"}, d.HandleMsg(actionClick(t, d, "Cancel", 100, 40)))
+		require.Equal(t, ActionPinentrySubmit{RequestID: "synthetic-pin", Secret: "synthetic-input"}, clickAction(t, d, "Submit", 100, 40))
+		require.Equal(t, ActionPinentryCancel{RequestID: "synthetic-pin"}, clickAction(t, d, "Cancel", 100, 40))
 		d.input.SetValue("")
 		require.NotContains(t, ansi.Strip(drawScreen(d, image.Rect(0, 0, 100, 40)).Render()), "Submit")
 	})
@@ -58,9 +64,9 @@ func TestCredentialActionButtons(t *testing.T) {
 		for _, accept := range []tea.KeyPressMsg{{Code: tea.KeyEnter}, {Code: 'y', Mod: tea.ModCtrl}} {
 			d := NewPinentry(testCommon(), pinentry.PromptRequest{ID: "synthetic-pin", Prompt: "Test prompt"})
 			d.input.SetValue("synthetic-input")
-			click := actionClick(t, d, "Cancel", 100, 40)
-			require.Nil(t, d.HandleMsg(tea.MouseMotionMsg{X: click.X, Y: click.Y}), "hover must not execute an action")
-			actionClick(t, d, "Cancel", 100, 40)
+			cancel := actionPoint(t, d, "Cancel", 100, 40)
+			require.Nil(t, d.HandleMsg(motionAt(cancel)), "hover must not execute an action")
+			actionPoint(t, d, "Cancel", 100, 40)
 			require.Equal(t, ActionPinentrySubmit{RequestID: "synthetic-pin", Secret: "synthetic-input"}, d.HandleMsg(accept), "a pointer over Cancel must not take Enter")
 		}
 	})
@@ -77,16 +83,16 @@ func TestCredentialActionButtons(t *testing.T) {
 			if !confirm {
 				d.input.SetValue(value)
 			}
-			require.Equal(t, ActionSSHSubmit{RequestID: req.ID, Secret: value}, d.HandleMsg(actionClick(t, d, label, 100, 40)))
-			require.Equal(t, ActionSSHCancel{RequestID: req.ID}, d.HandleMsg(actionClick(t, d, "Cancel", 100, 40)))
+			require.Equal(t, ActionSSHSubmit{RequestID: req.ID, Secret: value}, clickAction(t, d, label, 100, 40))
+			require.Equal(t, ActionSSHCancel{RequestID: req.ID}, clickAction(t, d, "Cancel", 100, 40))
 		}
 	})
 	t.Run("api key centered and onboarding", func(t *testing.T) {
 		t.Parallel()
 		for _, onboarding := range []bool{false, true} {
 			d, _ := NewAPIKeyInput(testCommon(), onboarding, catwalk.Provider{Name: "Synthetic"}, config.SelectedModel{}, "")
-			require.Equal(t, ActionChangeAPIKeyState{State: APIKeyInputStateVerifying}, d.HandleMsg(actionClick(t, d, "Submit", 100, 40)))
-			require.IsType(t, ActionClose{}, d.HandleMsg(actionClick(t, d, "Cancel", 100, 40)))
+			require.Equal(t, ActionChangeAPIKeyState{State: APIKeyInputStateVerifying}, clickAction(t, d, "Submit", 100, 40))
+			require.IsType(t, ActionClose{}, clickAction(t, d, "Cancel", 100, 40))
 			d.state = APIKeyInputStateVerifying
 			requireNoActionButtons(t, d)
 		}
@@ -109,19 +115,19 @@ func TestAuthActionButtons(t *testing.T) {
 		for _, onboarding := range []bool{false, true} {
 			d, _ := newOAuth(testCommon(), onboarding, catwalk.Provider{}, config.SelectedModel{}, "", actionOAuthProvider{})
 			d.State, d.verificationURL, d.userCode = OAuthStateDisplay, "https://example.invalid/auth", "SYNTHETIC"
-			open := actionClick(t, d, "Open browser", 100, 40)
-			require.Nil(t, d.HandleMsg(tea.MouseMotionMsg{X: open.X, Y: open.Y}), "hover must not act")
-			require.IsType(t, ActionCmd{}, d.HandleMsg(open))
-			require.IsType(t, ActionCmd{}, d.HandleMsg(actionClick(t, d, "Copy code", 100, 40)))
-			require.IsType(t, ActionCloseOAuth{}, d.HandleMsg(actionClick(t, d, "Cancel", 100, 40)))
+			open := actionPoint(t, d, "Open browser", 100, 40)
+			require.Nil(t, d.HandleMsg(motionAt(open)), "hover must not act")
+			require.IsType(t, ActionCmd{}, clickDialog(d, open))
+			require.IsType(t, ActionCmd{}, clickAction(t, d, "Copy code", 100, 40))
+			require.IsType(t, ActionCloseOAuth{}, clickAction(t, d, "Cancel", 100, 40))
 			d.State = OAuthStateInitializing
-			require.IsType(t, ActionCloseOAuth{}, d.HandleMsg(actionClick(t, d, "Cancel", 100, 40)))
+			require.IsType(t, ActionCloseOAuth{}, clickAction(t, d, "Cancel", 100, 40))
 			d.State = OAuthStateSaving
 			requireNoActionButtons(t, d)
 			d.State = OAuthStateSuccess
-			require.IsType(t, ActionSelectModel{}, d.HandleMsg(actionClick(t, d, "Continue", 100, 40)))
+			require.IsType(t, ActionSelectModel{}, clickAction(t, d, "Continue", 100, 40))
 			d.State = OAuthStateError
-			require.IsType(t, ActionCloseOAuth{}, d.HandleMsg(actionClick(t, d, "Cancel", 100, 40)))
+			require.IsType(t, ActionCloseOAuth{}, clickAction(t, d, "Cancel", 100, 40))
 		}
 	})
 	t.Run("oauth manual code keeps enter behavior", func(t *testing.T) {
@@ -130,33 +136,33 @@ func TestAuthActionButtons(t *testing.T) {
 		d.State, d.verificationURL = OAuthStateDisplay, "https://example.invalid/auth"
 		d.codeInput.Focus()
 		d.codeInput.SetValue("synthetic-code")
-		require.IsType(t, ActionCmd{}, d.HandleMsg(actionClick(t, d, "Continue", 100, 40)))
+		require.IsType(t, ActionCmd{}, clickAction(t, d, "Continue", 100, 40))
 	})
 	t.Run("mcp skip start and reopen", func(t *testing.T) {
 		t.Parallel()
 		d, _ := NewMCPAuth(testCommon(), []mcptools.PendingAuthServer{{Name: "Synthetic", URL: "https://example.invalid"}}, func(string) string { return "https://example.invalid/auth" })
-		require.IsType(t, ActionClose{}, d.HandleMsg(actionClick(t, d, "Skip", 100, 40)))
+		require.IsType(t, ActionClose{}, clickAction(t, d, "Skip", 100, 40))
 		d.current = 0
-		open := actionClick(t, d, "Open browser", 100, 40)
-		require.Nil(t, d.HandleMsg(tea.MouseMotionMsg{X: open.X, Y: open.Y}), "hover must not start authentication")
-		require.IsType(t, ActionCmd{}, d.HandleMsg(open))
+		open := actionPoint(t, d, "Open browser", 100, 40)
+		require.Nil(t, d.HandleMsg(motionAt(open)), "hover must not start authentication")
+		require.IsType(t, ActionCmd{}, clickDialog(d, open))
 		require.Contains(t, ansi.Strip(drawScreen(d, image.Rect(0, 0, 100, 40)).Render()), "Waiting for authorization")
 		// Reopen returns a command; never run the browser in this test.
-		require.IsType(t, ActionCmd{}, d.HandleMsg(actionClick(t, d, "Open browser", 100, 40)))
-		require.IsType(t, ActionClose{}, d.HandleMsg(actionClick(t, d, "Cancel", 100, 40)))
+		require.IsType(t, ActionCmd{}, clickAction(t, d, "Open browser", 100, 40))
+		require.IsType(t, ActionClose{}, clickAction(t, d, "Cancel", 100, 40))
 		d.HandleMsg(ActionMCPAuthErrored{Error: errors.New("synthetic error")})
-		require.IsType(t, ActionClose{}, d.HandleMsg(actionClick(t, d, "Cancel", 100, 40)))
+		require.IsType(t, ActionClose{}, clickAction(t, d, "Cancel", 100, 40))
 	})
 	t.Run("aws availability and finish", func(t *testing.T) {
 		t.Parallel()
 		d, _ := NewAWSSSO(testCommon(), "synthetic-login")
-		require.IsType(t, ActionClose{}, d.HandleMsg(actionClick(t, d, "Cancel", 100, 40)))
+		require.IsType(t, ActionClose{}, clickAction(t, d, "Cancel", 100, 40))
 		d.SetURL("https://example.invalid/auth")
-		require.IsType(t, ActionCmd{}, d.HandleMsg(actionClick(t, d, "Open browser", 100, 40)))
+		require.IsType(t, ActionCmd{}, clickAction(t, d, "Open browser", 100, 40))
 		d.Finish("")
-		require.IsType(t, ActionClose{}, d.HandleMsg(actionClick(t, d, "Continue", 100, 40)))
+		require.IsType(t, ActionClose{}, clickAction(t, d, "Continue", 100, 40))
 		d.Finish("synthetic error")
-		require.IsType(t, ActionClose{}, d.HandleMsg(actionClick(t, d, "Cancel", 100, 40)))
+		require.IsType(t, ActionClose{}, clickAction(t, d, "Cancel", 100, 40))
 	})
 }
 
@@ -184,16 +190,16 @@ func TestActionButtonBoundsAndInvalidation(t *testing.T) {
 	t.Parallel()
 	for _, msg := range []tea.Msg{tea.WindowSizeMsg{Width: 80, Height: 30}, tea.BlurMsg{}} {
 		d := NewThemeNew(testCommon(), "base")
-		click := actionClick(t, d, "Cancel", 100, 40)
+		cancel := actionPoint(t, d, "Cancel", 100, 40)
 		d.HandleMsg(msg)
-		require.Nil(t, d.HandleMsg(click), "old bounds are invalid")
+		require.Nil(t, clickDialog(d, cancel), "old bounds are invalid")
 	}
 	d := NewThemeNew(testCommon(), "base")
 	// A narrow dialog stacks buttons instead of wrapping their hit layers.
-	require.IsType(t, ActionClose{}, d.HandleMsg(actionClick(t, d, "Cancel", 17, 60)))
+	require.IsType(t, ActionClose{}, clickAction(t, d, "Cancel", 17, 60))
 	// Non-origin drawing areas must translate both axes.
 	cancel := paintedTextPoint(t, drawScreen(d, image.Rect(10, 5, 90, 35)), "Cancel")
-	require.IsType(t, ActionClose{}, d.HandleMsg(clickAt(cancel)))
+	require.IsType(t, ActionClose{}, clickDialog(d, cancel))
 }
 
 // requireNoActionButtons checks that d paints no action buttons.

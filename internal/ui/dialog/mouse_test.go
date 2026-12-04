@@ -42,3 +42,24 @@ func motionAt(point image.Point) tea.MouseMotionMsg {
 func clickAt(point image.Point) tea.MouseClickMsg {
 	return tea.MouseClickMsg{X: point.X, Y: point.Y, Button: tea.MouseLeft}
 }
+
+// releaseAt is a left release.
+func releaseAt(point image.Point) tea.MouseReleaseMsg {
+	return tea.MouseReleaseMsg{X: point.X, Y: point.Y, Button: tea.MouseLeft}
+}
+
+// clickDialog sends a left press and release at point to d.
+func clickDialog(d Dialog, point image.Point) Action {
+	if act := d.HandleMsg(clickAt(point)); act != nil {
+		return act
+	}
+	return d.HandleMsg(releaseAt(point))
+}
+
+// clickOverlay sends a left press and release at point to o.
+func clickOverlay(o *Overlay, point image.Point) tea.Msg {
+	if msg := o.Update(clickAt(point)); msg != nil {
+		return msg
+	}
+	return o.Update(releaseAt(point))
+}

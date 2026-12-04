@@ -29,9 +29,31 @@ func TestQuitMouseClickActivatesButton(t *testing.T) {
 			q.HandleMsg(key)
 		}
 		screen := drawScreen(q, quitArea)
-		require.IsType(t, ActionQuit{}, q.HandleMsg(clickAt(paintedTextPoint(t, screen, "Yep!"))))
-		require.IsType(t, ActionClose{}, q.HandleMsg(clickAt(paintedTextPoint(t, screen, "Nope"))))
+		require.IsType(t, ActionQuit{}, clickDialog(q, paintedTextPoint(t, screen, "Yep!")))
+		require.IsType(t, ActionClose{}, clickDialog(q, paintedTextPoint(t, screen, "Nope")))
 	}
+}
+
+// A button acts when the press that began on it is released over it, so
+// sliding off a pressed button, or typing or pasting while holding it,
+// cancels it.
+func TestButtonsActOnReleaseOverThePressedButton(t *testing.T) {
+	t.Parallel()
+
+	q := newTestQuit()
+	screen := drawScreen(q, quitArea)
+	yep, nope := paintedTextPoint(t, screen, "Yep!"), paintedTextPoint(t, screen, "Nope")
+
+	require.Nil(t, q.HandleMsg(clickAt(yep)), "a press alone must not act")
+	require.Nil(t, q.HandleMsg(releaseAt(nope)), "releasing over another button cancels")
+	require.Nil(t, q.HandleMsg(releaseAt(yep)), "a release without its press acts on nothing")
+
+	require.Nil(t, q.HandleMsg(clickAt(yep)))
+	require.Nil(t, q.HandleMsg(tea.PasteMsg{Content: "y"}))
+	require.Nil(t, q.HandleMsg(releaseAt(yep)), "a paste drops the held press")
+
+	require.Nil(t, q.HandleMsg(clickAt(yep)))
+	require.IsType(t, ActionQuit{}, q.HandleMsg(releaseAt(yep)))
 }
 
 func TestQuitMouseClickIgnoresNonButtonAndNonLeftClicks(t *testing.T) {
@@ -40,10 +62,11 @@ func TestQuitMouseClickIgnoresNonButtonAndNonLeftClicks(t *testing.T) {
 	q := newTestQuit()
 	yep := paintedTextPoint(t, drawScreen(q, quitArea), "Yep!")
 
-	require.Nil(t, q.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: 0, Y: 0, Button: tea.MouseLeft})))
+	require.Nil(t, clickDialog(q, image.Pt(0, 0)))
 	require.True(t, q.selectedNo)
 
 	require.Nil(t, q.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: yep.X, Y: yep.Y, Button: tea.MouseRight})))
+	require.Nil(t, q.HandleMsg(tea.MouseReleaseMsg(tea.Mouse{X: yep.X, Y: yep.Y, Button: tea.MouseRight})))
 	require.True(t, q.selectedNo)
 }
 
@@ -61,7 +84,7 @@ func TestQuitMouseButtonsRenderInlineWhenTheyDontFit(t *testing.T) {
 	// the earlier, larger draw take clicks.
 	require.Contains(t, ansi.Strip(small.Render()), "Nope")
 	for _, point := range []image.Point{paintedTextPoint(t, small, "Yep!"), fitted} {
-		require.Nil(t, q.HandleMsg(clickAt(point)))
+		require.Nil(t, clickDialog(q, point))
 	}
 	require.IsType(t, ActionClose{}, q.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}))
 }
@@ -102,17 +125,17 @@ func TestQuitMouseReturnsWhenExposed(t *testing.T) {
 	for _, bringToFront := range []bool{false, true} {
 		q := newTestQuit()
 		o := NewOverlay(q)
-		yep := clickAt(paintedTextPoint(t, drawScreen(q, quitArea), "Yep!"))
+		yep := paintedTextPoint(t, drawScreen(q, quitArea), "Yep!")
 		o.OpenDialog(&stubDialog{id: "cover"})
 		drawScreen(o, quitArea)
-		require.Nil(t, q.HandleMsg(yep), "a covered dialog takes no clicks")
+		require.Nil(t, clickDialog(q, yep), "a covered dialog takes no clicks")
 		if bringToFront {
 			o.BringToFront(q.ID())
 		} else {
 			o.CloseFrontDialog()
 		}
-		require.Nil(t, o.Update(yep), "exposing a dialog does not rearm stale buttons")
+		require.Nil(t, clickOverlay(o, yep), "exposing a dialog does not rearm stale buttons")
 		drawScreen(o, quitArea)
-		require.IsType(t, ActionQuit{}, o.Update(yep))
+		require.IsType(t, ActionQuit{}, clickOverlay(o, yep))
 	}
 }

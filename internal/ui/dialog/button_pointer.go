@@ -11,22 +11,64 @@ import (
 )
 
 // buttonPointer is the pointer state of a group of buttons under the
-// desktop hover model: hover paints the button under the pointer, a click
-// acts on the button it lands on, and only keys move the selection that
-// Enter acts on.
+// desktop hover model: hover paints the button under the pointer, a button
+// acts when a left click is released over the same button it was pressed
+// on, and only keys move the selection that Enter acts on. Sliding off a
+// button before letting go cancels it.
 type buttonPointer struct {
 	hoverPointer
 	// hits holds the buttons where they were last drawn.
 	hits *lipgloss.Compositor
+	// pressed is the button a held left press landed on, while pressing.
+	pressed  int
+	pressing bool
 }
 
-// handle follows the pointer and returns the button a left click landed
-// on, or -1.
-func (b *buttonPointer) handle(msg tea.Msg) int {
-	if !b.track(msg) {
+// track follows the pointer like [hoverPointer.track]. Keys, pastes, blur
+// and resize also drop a held press, so its release acts on nothing.
+func (b *buttonPointer) track(msg tea.Msg) (click bool) {
+	switch msg.(type) {
+	case tea.KeyPressMsg, tea.PasteMsg, tea.BlurMsg, tea.WindowSizeMsg:
+		b.pressing = false
+	}
+	return b.hoverPointer.track(msg)
+}
+
+// press starts a left press at x, y and reports whether it landed on a
+// button, which acts once [buttonPointer.release] ends the press over it.
+func (b *buttonPointer) press(x, y int) bool {
+	b.pressed = b.buttonAt(x, y)
+	b.pressing = b.pressed >= 0
+	return b.pressing
+}
+
+// release ends a press at x, y and returns the button it acts on: the one
+// pressed, when the release lands on it too, or -1.
+func (b *buttonPointer) release(x, y int) int {
+	if !b.pressing {
 		return -1
 	}
-	return b.buttonAt(b.at.X, b.at.Y)
+	b.pressing = false
+	if b.buttonAt(x, y) != b.pressed {
+		return -1
+	}
+	return b.pressed
+}
+
+// handle follows the pointer and returns the button a left release acts
+// on, or -1.
+func (b *buttonPointer) handle(msg tea.Msg) int {
+	click := b.track(msg)
+	switch msg := msg.(type) {
+	case tea.MouseClickMsg:
+		if click {
+			b.press(msg.X, msg.Y)
+		}
+	case tea.MouseReleaseMsg:
+		b.at = image.Pt(msg.X, msg.Y)
+		return b.release(msg.X, msg.Y)
+	}
+	return -1
 }
 
 // buttonAt returns the button drawn at x, y, or -1.

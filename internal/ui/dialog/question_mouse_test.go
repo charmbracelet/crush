@@ -21,6 +21,16 @@ func clickQuestionText(t *testing.T, f *QuestionForm, area image.Rectangle, text
 	return f.HandleMouseClick(point.X, point.Y)
 }
 
+// clickQuestionButton draws f, presses where text is painted, and releases there.
+func clickQuestionButton(t *testing.T, f *QuestionForm, area image.Rectangle, text string) (done, handled bool) {
+	t.Helper()
+	point := paintedTextPoint(t, drawScreen(f, area), text)
+	done, handled = f.HandleMouseClick(point.X, point.Y)
+	require.False(t, done)
+	require.True(t, handled)
+	return f.HandleButtonRelease(point.X, point.Y)
+}
+
 // A narrow viewport clips the buttons, so a click on their row just right
 // of the viewport misses instead of answering.
 func TestQuestionButtonsRejectClippedCells(t *testing.T) {
@@ -30,7 +40,8 @@ func TestQuestionButtonsRejectClippedCells(t *testing.T) {
 
 	d := NewYesNo(&sty, question.Question{ID: "yes", Text: "Continue?"})
 	yes := paintedTextPoint(t, drawScreen(d, narrow), "Yes")
-	done, handled := d.HandleMouseClick(narrow.Max.X, yes.Y)
+	require.False(t, d.pressButton(narrow.Max.X, yes.Y))
+	done, handled := d.releaseButton(narrow.Max.X, yes.Y)
 	require.False(t, done)
 	require.False(t, handled)
 
@@ -38,7 +49,8 @@ func TestQuestionButtonsRejectClippedCells(t *testing.T) {
 	submitted := false
 	c.OnConfirm = func() { submitted = true }
 	yup := paintedTextPoint(t, drawScreen(c, narrow), "Yup!")
-	done, handled = c.HandleMouseClick(narrow.Max.X, yup.Y)
+	require.False(t, c.pressButton(narrow.Max.X, yup.Y))
+	done, handled = c.releaseButton(narrow.Max.X, yup.Y)
 	require.False(t, done)
 	require.False(t, handled)
 	require.False(t, submitted)
@@ -97,7 +109,7 @@ func TestQuestionYesNoClickKeepsNote(t *testing.T) {
 	f.OnAnswer = func(value []question.Answer) { answers = value }
 	f.HandleKey(tea.KeyPressMsg{Code: 'n', Mod: tea.ModAlt})
 	f.HandlePaste(tea.PasteMsg{Content: "draft"})
-	done, handled := clickQuestionText(t, f, image.Rect(5, 3, 65, 18), "Yes")
+	done, handled := clickQuestionButton(t, f, image.Rect(5, 3, 65, 18), "Yes")
 	require.True(t, done && handled)
 	require.Len(t, answers, 1)
 	require.Equal(t, "draft", answers[0].Notes[question.QuestionNoteKey])
@@ -139,7 +151,7 @@ func TestQuestionMouseSubmit(t *testing.T) {
 			f.OnAnswer = func(value []question.Answer) { answers = value }
 			area := image.Rect(5, 3, 65, 18)
 			if kind == question.TypeFreeText {
-				done, handled := clickQuestionText(t, f, area, "Submit")
+				done, handled := clickQuestionButton(t, f, area, "Submit")
 				require.False(t, done, "an empty answer cannot submit")
 				require.True(t, handled)
 				f.HandlePaste(tea.PasteMsg{Content: "Written answer"})
@@ -149,7 +161,7 @@ func TestQuestionMouseSubmit(t *testing.T) {
 				require.True(t, handled)
 			}
 			require.Empty(t, answers)
-			done, handled := clickQuestionText(t, f, area, "Submit")
+			done, handled := clickQuestionButton(t, f, area, "Submit")
 			require.True(t, done)
 			require.True(t, handled)
 			require.Len(t, answers, 1)
@@ -187,7 +199,7 @@ func TestQuestionMouseSubmitSingleChoiceFillIn(t *testing.T) {
 			require.True(t, handled)
 			f.HandlePaste(tea.PasteMsg{Content: tc.text})
 			screen := ansi.Strip(drawScreen(f, area).Render())
-			done, handled = clickQuestionText(t, f, area, "Submit")
+			done, handled = clickQuestionButton(t, f, area, "Submit")
 			require.True(t, handled)
 			require.Equal(t, tc.canSubmit, done)
 			if tc.canSubmit {
@@ -202,9 +214,11 @@ func TestQuestionMouseSubmitSingleChoiceFillIn(t *testing.T) {
 			require.NotContains(t, screen, "Add note")
 			// Only drawn buttons take clicks: the hidden Add note beneath
 			// the hint must not open a note that takes the next paste.
-			clickQuestionText(t, f, area, "Answer required")
+			hint := paintedTextPoint(t, drawScreen(f, area), "Answer required")
+			f.HandleMouseClick(hint.X, hint.Y)
+			f.HandleButtonRelease(hint.X, hint.Y)
 			f.HandlePaste(tea.PasteMsg{Content: "Typed"})
-			done, _ = clickQuestionText(t, f, area, "Submit")
+			done, _ = clickQuestionButton(t, f, area, "Submit")
 			require.True(t, done)
 			require.Equal(t, "Typed", answers[0].FillInText)
 			require.Empty(t, answers[0].Notes)
@@ -286,7 +300,7 @@ func TestQuestionMouseNoteAndFillInEditing(t *testing.T) {
 		ID: "a", Type: question.TypeSingleChoice, Text: "Pick", Choices: []question.Choice{{ID: "alpha", Label: "Alpha"}},
 	}}})
 	area := image.Rect(5, 3, 65, 18)
-	_, handled := clickQuestionText(t, f, area, "Add note")
+	_, handled := clickQuestionButton(t, f, area, "Add note")
 	require.True(t, handled)
 	f.HandlePaste(tea.PasteMsg{Content: "Keep draft"})
 	position := paintedTextPoint(t, drawScreen(f, area), "Keep draft")
@@ -296,7 +310,7 @@ func TestQuestionMouseNoteAndFillInEditing(t *testing.T) {
 	require.True(t, handled)
 	f.HandlePaste(tea.PasteMsg{Content: "note"})
 	require.Equal(t, "Keep note", f.questions[0].Response().Notes["alpha"])
-	_, handled = clickQuestionText(t, f, area, "Save note")
+	_, handled = clickQuestionButton(t, f, area, "Save note")
 	require.True(t, handled)
 	position = paintedTextPoint(t, drawScreen(f, area), "Keep note")
 	require.True(t, f.HandleMouseDown(position.X, position.Y), "clicking a saved note reopens its editor")
@@ -311,7 +325,9 @@ func TestQuestionMouseNoteAndFillInEditing(t *testing.T) {
 	response := f.questions[0].Response()
 	require.Equal(t, "Custom answer", response.FillInText)
 	require.Equal(t, "Keep note!", response.Notes["alpha"])
-	clickQuestionText(t, f, area, "Add note")
+	addNote := paintedTextPoint(t, drawScreen(f, area), "Add note")
+	f.HandleMouseClick(addNote.X, addNote.Y)
+	f.HandleButtonRelease(addNote.X, addNote.Y)
 	f.SetFocused(true)
 	f.HandlePaste(tea.PasteMsg{Content: "Custom note"})
 	require.Contains(t, drawScreen(f, area).Render(), "Custom note", "the fill-in's question note is editable and visible")
@@ -325,7 +341,7 @@ func TestQuestionMouseNoteAndFillInEditing(t *testing.T) {
 	f2.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
 	f2.HandleKey(tea.KeyPressMsg{Code: 'n', Mod: tea.ModAlt})
 	f2.HandlePaste(tea.PasteMsg{Content: "Draft on empty fill-in"})
-	_, handled = clickQuestionText(t, f2, area, "Save note")
+	_, handled = clickQuestionButton(t, f2, area, "Save note")
 	require.True(t, handled)
 	require.Equal(t, "Draft on empty fill-in", f2.questions[0].Response().Notes[question.QuestionNoteKey])
 }
@@ -441,13 +457,13 @@ func TestQuestionMouseNextAndUnansweredConfirm(t *testing.T) {
 	f.OnAnswer = func(value []question.Answer) { answers = value }
 	area := image.Rect(5, 3, 65, 22)
 	for range 2 {
-		done, handled := clickQuestionText(t, f, area, "Next")
+		done, handled := clickQuestionButton(t, f, area, "Next")
 		require.False(t, done)
 		require.True(t, handled)
 		require.Empty(t, answers)
 	}
 	require.Contains(t, drawScreen(f, area).Render(), "unanswered")
-	done, handled := clickQuestionText(t, f, area, "Yup!")
+	done, handled := clickQuestionButton(t, f, area, "Yup!")
 	require.True(t, done)
 	require.True(t, handled)
 	require.Len(t, answers, 2)

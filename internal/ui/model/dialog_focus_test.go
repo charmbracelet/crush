@@ -1,6 +1,7 @@
 package model
 
 import (
+	"image"
 	"strings"
 	"testing"
 
@@ -24,19 +25,25 @@ func TestTerminalFocusReturnsToDialogs(t *testing.T) {
 		u.dialog.Draw(scr, area)
 		return ansi.Strip(scr.Render())
 	}
-	var yep tea.MouseClickMsg
+	var yep image.Point
 	painted := false
 	for y, line := range strings.Split(draw(), "\n") {
 		if before, _, ok := strings.Cut(line, "Yep!"); ok {
-			yep = tea.MouseClickMsg{X: ansi.StringWidth(before), Y: y, Button: tea.MouseLeft}
+			yep = image.Pt(ansi.StringWidth(before), y)
 			painted = true
 		}
 	}
 	require.True(t, painted, "the quit buttons are painted")
+	click := func() dialog.Action {
+		if act := q.HandleMsg(tea.MouseClickMsg{X: yep.X, Y: yep.Y, Button: tea.MouseLeft}); act != nil {
+			return act
+		}
+		return q.HandleMsg(tea.MouseReleaseMsg{X: yep.X, Y: yep.Y, Button: tea.MouseLeft})
+	}
 	u.Update(tea.BlurMsg{})
 	draw()
-	require.Nil(t, q.HandleMsg(yep), "buttons take no clicks while the terminal is unfocused")
+	require.Nil(t, click(), "buttons take no clicks while the terminal is unfocused")
 	u.Update(tea.FocusMsg{})
 	draw()
-	require.IsType(t, dialog.ActionQuit{}, q.HandleMsg(yep))
+	require.IsType(t, dialog.ActionQuit{}, click())
 }

@@ -348,14 +348,25 @@ func (c *ConfirmComponent) SetFocused(focused bool) { c.focused = focused }
 // SetHover updates the hover position for button highlighting.
 func (c *ConfirmComponent) SetHover(x, y int) { c.buttons.hover(x, y) }
 
-// HandleMouseClick checks if the click landed on a button and
-// triggers the corresponding action. Returns done=true for Yup!,
-// done=false for Not yet (goes back to editing).
-func (c *ConfirmComponent) HandleMouseClick(x, y int) (bool, bool) {
+// HandleMouseClick implements [questionResponder]. Its buttons act on
+// release; see [ConfirmComponent.pressButton].
+func (c *ConfirmComponent) HandleMouseClick(x, y int) (bool, bool) { return false, false }
+
+// pressButton starts a press on Yup! or Not yet and reports whether it
+// landed on one.
+func (c *ConfirmComponent) pressButton(x, y int) bool {
+	return image.Pt(x, y).In(c.buttonArea) && c.buttons.press(x, y)
+}
+
+// releaseButton acts on the button a press was released over. It returns
+// done=true for Yup!, and done=false for Not yet, which goes back to
+// editing.
+func (c *ConfirmComponent) releaseButton(x, y int) (bool, bool) {
+	index := c.buttons.release(x, y)
 	if !image.Pt(x, y).In(c.buttonArea) {
 		return false, false
 	}
-	switch c.buttons.buttonAt(x, y) {
+	switch index {
 	case 0: // Yup!
 		c.confirmYes = true
 		if c.OnConfirm != nil {

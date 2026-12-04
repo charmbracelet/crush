@@ -38,6 +38,14 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Tags("system").
 			Handle(c.handleGetConfig),
 
+		apigen.Delete("/v1/workspaces/{id}/agent/sessions/{sid}/summarize").
+			Summary("Undo a session compaction").
+			Tags("agent").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			Description("Restores the messages the session's latest checkpoint replaced and discards the checkpoint. A session with nothing to undo reports an error.").
+			Fails(400, 404, 500).
+			Handle(c.handleDeleteWorkspaceAgentSessionSummarize),
 		apigen.Delete("/v1/clients/{client_id}").
 			Summary("Retire a client").
 			Description("Releases every claim the client holds.").
@@ -526,8 +534,41 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Tags("agent").
 			PathParam("id", "Workspace ID").
 			PathParam("sid", "Session ID").
-			Fails(404, 500).
+			Description("The request body is optional, and so is its emphasis. A body left empty, or an instructions field left empty, keeps the default summarization.").
+			Accepts(proto.SessionSummarizeRequest{}).
+			Fails(400, 404, 500).
 			Handle(c.handlePostWorkspaceAgentSessionSummarize),
+
+		apigen.Post("/v1/workspaces/{id}/agent/sessions/{sid}/summarize/preview").
+			Summary("Preview a session compaction").
+			Tags("agent").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			Description("Writes a checkpoint without adopting it. The session keeps its full history until the preview is accepted. The request body and its instructions are optional.").
+			Accepts(proto.SessionSummarizeRequest{}).
+			Responds(proto.SummarizePreview{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePostWorkspaceAgentSessionSummarizePreview),
+
+		apigen.Post("/v1/workspaces/{id}/agent/sessions/{sid}/summarize/preview/accept").
+			Summary("Accept a previewed compaction").
+			Tags("agent").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			Description("Adopts a checkpoint written by a preview. The body is the preview exactly as the server returned it.").
+			Accepts(proto.SummarizePreview{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePostWorkspaceAgentSessionSummarizePreviewAccept),
+
+		apigen.Delete("/v1/workspaces/{id}/agent/sessions/{sid}/summarize/preview/{cid}").
+			Summary("Discard a previewed compaction").
+			Tags("agent").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			PathParam("cid", "Checkpoint ID").
+			Description("Throws away a checkpoint written by a preview and leaves the session unchanged.").
+			Fails(400, 404, 500).
+			Handle(c.handleDeleteWorkspaceAgentSessionSummarizePreview),
 
 		apigen.Post("/v1/workspaces/{id}/agent/sessions/{sid}/shell").
 			Summary("Run shell command").

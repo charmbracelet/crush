@@ -285,7 +285,6 @@ func TestPermissions_EscapeHelpSaysDeny(t *testing.T) {
 func TestPermissions_NarrowHelpKeepsEsc(t *testing.T) {
 	t.Parallel()
 	p := newTestPermissions(t)
-	require.Equal(t, "esc", p.ShortHelp()[1].Help().Key)
 	for _, w := range []int{40, 30} {
 		text := strings.Join(drawFits(t, p, w, 30), "\n")
 		require.Containsf(t, text, "esc deny", "esc missing from the help at %d columns:\n%s", w, text)
@@ -366,9 +365,10 @@ func TestPermissions_ShortContentFitsShortWindow(t *testing.T) {
 	}
 }
 
-// TestPermissions_ShortWindowFavorsContent verifies a short window drops
-// spacing and help before it hides any of the request being approved.
-func TestPermissions_ShortWindowFavorsContent(t *testing.T) {
+// TestPermissions_ShortWindowKeepsHelp verifies a short window keeps the
+// help line while the request still gets its minimum rows; the request
+// scrolls rather than the way out disappearing.
+func TestPermissions_ShortWindowKeepsHelp(t *testing.T) {
 	t.Parallel()
 	s := styles.CharmtonePantera()
 	com := &common.Common{Styles: &s, Workspace: permissionsTestWorkspace{}}
@@ -378,9 +378,8 @@ func TestPermissions_ShortWindowFavorsContent(t *testing.T) {
 		Params:   `{"title":"a","team":"b","priority":1}`,
 	})
 	out := strings.Join(drawFits(t, p, 60, 14), "\n")
-	for _, want := range []string{`"title"`, `"team"`, `"priority"`} {
-		require.Contains(t, out, want)
-	}
+	require.Contains(t, out, "esc deny")
+	require.Contains(t, out, `"priority"`)
 }
 
 // TestPermissions_ContentMemoizedPerWidth verifies non-diff content is
@@ -402,8 +401,10 @@ func TestPermissions_ContentMemoizedPerWidth(t *testing.T) {
 	p.Draw(uv.NewScreenBuffer(100, 30), image.Rect(0, 0, 100, 30))
 	require.NotEmpty(t, p.contentCache)
 	require.LessOrEqual(t, len(p.contentCache), maxContentCacheWidths)
+	// Compared without color: Chroma gives each regex match 250ms, so on a
+	// loaded runner a token can come out highlighted differently.
 	for w, out := range p.contentCache {
-		require.Equal(t, p.renderToolContent(w), out)
+		require.Equal(t, ansi.Strip(p.renderToolContent(w)), ansi.Strip(out))
 	}
 
 	// A marker in the cache shows later frames reuse it.
@@ -440,13 +441,13 @@ func TestFitChromeKeepsBoxGapsWhenContentScrolls(t *testing.T) {
 	t.Parallel()
 	c := permChrome{header: "title\n\ntool", buttons: "buttons", help: "help", gapAbove: true, gapBelow: true, helpGap: true}
 
-	// Content that cannot fit scrolls: the header's blank row and the help
-	// give way for more rows, but the box stays framed.
+	// Content that cannot fit scrolls, keeping the help, the box gaps and
+	// the header's spacing while the minimum still fits.
 	got := fitChrome(14, 40, 3, c, "")
 	require.True(t, got.gapAbove)
 	require.True(t, got.gapBelow)
-	require.Empty(t, got.help)
-	require.Equal(t, "title\ntool", got.header)
+	require.Equal(t, "help", got.help)
+	require.Equal(t, "title\n\ntool", got.header)
 
 	// Content that fits with everything shown keeps everything.
 	got = fitChrome(14, 6, 3, c, "")
@@ -457,8 +458,8 @@ func TestFitChromeKeepsBoxGapsWhenContentScrolls(t *testing.T) {
 }
 
 // TestFitChromeShedsSpacersOneRowAtATime verifies a short window gives up
-// one row at a time, in order: help gap, the header's blank row, help, then
-// the gaps around the content box, and leaves no row unused.
+// one row at a time, in order: help gap, the header's blank row, the gap
+// above the box, help, then the gap below, and leaves no row unused.
 func TestFitChromeShedsSpacersOneRowAtATime(t *testing.T) {
 	t.Parallel()
 	c := permChrome{header: "title\n\ntool", buttons: "buttons", help: "help", gapAbove: true, gapBelow: true, helpGap: true}
@@ -467,21 +468,19 @@ func TestFitChromeShedsSpacersOneRowAtATime(t *testing.T) {
 		require.Equalf(t, inner, got.height()+3, "rows used at inner height %d", inner)
 	}
 
-	// The header's blank row goes before the help line.
 	got := fitChrome(9, 3, 3, c, "")
 	require.Equal(t, "title\ntool", got.header)
+	require.True(t, got.gapAbove)
 	require.Equal(t, "help", got.help)
 
-	// Then the help, with both box gaps still in place.
 	got = fitChrome(8, 3, 3, c, "")
+	require.False(t, got.gapAbove)
+	require.Equal(t, "help", got.help)
+
+	got = fitChrome(7, 3, 3, c, "")
 	require.Empty(t, got.help)
-	require.True(t, got.gapAbove)
 	require.True(t, got.gapBelow)
 
-	// Only then the gap above the box, and last the gap below.
-	got = fitChrome(7, 3, 3, c, "")
-	require.False(t, got.gapAbove)
-	require.True(t, got.gapBelow)
 	got = fitChrome(6, 3, 3, c, "")
 	require.False(t, got.gapBelow)
 }

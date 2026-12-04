@@ -16,6 +16,7 @@ import (
 	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/providers/google"
 	"charm.land/fantasy/providers/openai"
+	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -201,6 +202,10 @@ type SubAgentReport struct {
 	Failed bool   `json:"failed,omitempty"`
 	// Model is provider/model, for display.
 	Model string `json:"model,omitempty"`
+	// MidTurn marks a report folded into a running turn alongside tool
+	// results, where it needs a note telling the model to act on it.
+	// It is stored so the replayed history matches what the model saw.
+	MidTurn bool `json:"mid_turn,omitempty"`
 	// Job is the ID of the background shell this reports on, set when the
 	// report comes from a finished background job rather than a subagent.
 	Job string `json:"job,omitempty"`
@@ -208,16 +213,35 @@ type SubAgentReport struct {
 
 func (SubAgentReport) isPart() {}
 
+// MidTurnUserNote leads a user prompt folded into a running turn. On
+// Anthropic it shares a user turn with the step's tool results, so without
+// it the prompt reads as more tool output and the model carries on with its
+// plan.
+const MidTurnUserNote = "<system_reminder>The user sent the following message while you were working. Read it before your next action, decide whether it changes your plan, and address it as you continue.</system_reminder>\n\n"
+
 // IsJob reports whether a finished background job sent the report, as
 // opposed to a subagent.
 func (r SubAgentReport) IsJob() bool { return r.Job != "" }
 
 // PromptText is the report as the model reads it.
 func (r SubAgentReport) PromptText() string {
+	text := fmt.Sprintf("<subagent-report label=%q>\n%s\n</subagent-report>", r.Label, r.Output)
+	from := fmt.Sprintf("subagent %q", r.Label)
 	if r.IsJob() {
-		return fmt.Sprintf("<job-report id=%q label=%q>\n%s\n</job-report>", r.Job, r.Label, r.Output)
+		text = fmt.Sprintf("<job-report id=%q label=%q>\n%s\n</job-report>", r.Job, r.Label, r.Output)
+		from = "background job " + r.Job
 	}
-	return fmt.Sprintf("<subagent-report label=%q>\n%s\n</subagent-report>", r.Label, r.Output)
+	if r.MidTurn {
+		text += fmt.Sprintf("\n\n<system_reminder>The report above from %s arrived while you were working. It is not a message from the user. Read it before your next action and decide whether it changes your plan.</system_reminder>", from)
+	}
+	return text
+}
+
+// SameReport reports whether two parts carry the same report, ignoring how
+// it was delivered.
+func (r SubAgentReport) SameReport(other SubAgentReport) bool {
+	r.MidTurn, other.MidTurn = false, false
+	return r == other
 }
 
 // ParseSubAgentReportPrompt recovers a report from its PromptText, for
@@ -306,6 +330,8 @@ type Message struct {
 	IsSummaryMessage        bool
 	PrismModelID            string
 	PrismModelName          string
+	PrismModelEffortID      string
+	PrismModelEffortName    string
 	PrismHypercreditSavings *float64
 	PrismDollarSavings      *float64
 }
@@ -754,10 +780,11 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 		if strings.TrimSpace(text) != "" {
 			parts = append(parts, fantasy.TextPart{Text: text})
 		}
+		// Saved names may predate tool-name cleaning.
 		for _, call := range m.ToolCalls() {
 			parts = append(parts, fantasy.ToolCallPart{
 				ToolCallID:       call.ID,
-				ToolName:         call.Name,
+				ToolName:         mcpname.WireSafe(call.Name),
 				Input:            toolCallInput(call.Input),
 				ProviderExecuted: call.ProviderExecuted,
 			})

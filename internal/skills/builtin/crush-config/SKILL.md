@@ -80,12 +80,68 @@ type like `ollama`, `lmstudio`, `llamacpp`; legacy values `openai`, `openai-comp
 `--extra-body JSON`, `--provider-options JSON`, `--aws-auth-refresh CMD`
 (Bedrock only: command run when AWS credentials expire).
 
+OAuth sign-in flags — any of them marks the provider as one `crush login
+<id>` can authenticate. `--oauth-issuer` plus `--oauth-client-id` are enough
+for a server that publishes RFC 8414 metadata; the rest tune the flow:
+`--oauth-flow auto|browser|device`, `--oauth-scope S` (repeatable),
+`--oauth-refresh-scope S` (repeatable; the scopes a refresh names when
+they differ from what sign-in requests),
+`--oauth-client-secret`, `--oauth-auth-url`, `--oauth-token-url`,
+`--oauth-device-url`, `--oauth-redirect-uri`, `--oauth-callback-port N`,
+`--oauth-param KEY VALUE` (repeatable), `--oauth-secret-basic BOOL`,
+`--oauth-kind oauth|api_key`, `--oauth-token-header KEY VALUE` (repeatable,
+headers the token endpoint needs), `--oauth-token-encoding
+form|json` (json also sends the flow's state in the code exchange).
+
+Gateway flags — `--gateway-request JQ` and `--gateway-response JQ` rewrite a
+provider's traffic in process, for a plan served by a gateway whose envelope,
+model naming, or stream framing differs from its SDK's. The request program
+gets `{method, url, headers, body, request_id, token}` and returns any of
+`{url, headers, drop_headers, body}`; the response program gets the reply (or
+`{event: true, data, final, …}` per stream event) and returns the replacement
+body, or an array of events for a stream. Both compile at load time.
+
+Quota flags — `--usage-url URL` declares the endpoint reporting the
+allowance left, which `crush usage` reads. Optional: `--usage-method`,
+`--usage-body`, `--usage-groups PATH`, `--usage-group-label`, `--usage-meters
+PATH` (default `buckets`; use `.` for one flat value), `--usage-label`,
+`--usage-remaining` (default `remainingFraction`), `--usage-reset`,
+`--usage-title`, `--usage-window`, and `--usage-model-group PREFIX GROUP`
+(repeatable, so a display shows the limits the current model draws from).
+Values up to 1 read as a share of the limit, larger as an amount. The header
+and sidebar show the current model's meters; `crush usage` lists them all.
+`--flat-rate true` stops per-token cost accumulation, which is the honest
+setting for a subscription.
+
 ```bash
 provider add deepseek \
   --type completions \
   --base-url "https://api.deepseek.com/v1" \
   --api-key "${DEEPSEEK_API_KEY:?set DEEPSEEK_API_KEY}"
 ```
+
+```bash
+provider add example \
+  --type openai-compat \
+  --base-url "https://api.example.com/v1" \
+  --oauth-issuer "https://auth.example.com" \
+  --oauth-client-id crush \
+  --oauth-scope openid
+```
+
+### plugins
+
+A plugin is a Bash script in `$XDG_CONFIG_HOME/crush/plugins/` or
+`.crush/plugins/` that uses the same builtins and runs at config load; it is
+how a provider is added without a Crush release. Non-hidden `*.sh` files run
+in name order, along with those one directory down, and project plugins
+override global ones, with the crushrc overriding both.
+
+`crush plugin install <author>/<repo>[@ref]` fetches the `*.sh` files at a
+GitHub repository's root and records the commit they came from, so
+`crush plugin update` can report the commit it moved to; `crush plugin list`
+shows what is installed and which files no longer match. Read a plugin before
+treating it as configured: it is Bash with the user's shell privileges.
 
 ### models
 
@@ -102,7 +158,8 @@ model small [<provider>/<id>] [flags]  # set the small slot; no arg prints it
   `--thinking always|never|toggleable`, `--supports-images BOOL`,
   `--price-input F`, `--price-output F`, `--price-cache-create F`,
   `--price-cache-hit F`, `--reasoning-effort low|medium|high`,
-  `--max-attachments N`.
+  `--reasoning-level L` (repeatable, the tiers a family sells behind one
+  entry), `--max-attachments N`.
 - `model large`/`model small` flags: `--think`, `--reasoning-effort`,
   `--max-tokens N`, `--temperature F`, `--top-p F`, `--top-k N`,
   `--frequency-penalty F`, `--presence-penalty F`, `--provider-options JSON`.
@@ -188,7 +245,7 @@ option reset <list-key>    # clear a list option back to empty
   `auto-summarize`, `provider-auto-update`,
   `default-providers`, `subagents`. Example: `option metrics false` disables
   metrics; `option subagents false` stops agents from starting subagents.
-- **String keys**: `data-directory`, `initialize-as`, `notifications`.
+- **String keys**: `data-directory`, `initialize-as`, `notifications`, `default-mode` (`normal`, `yolo`, `sysadmin`, or `plan`: the mode Crush starts in).
 - **Attribution keys**: `attribution-trailer-style` (`none`, `co-authored-by`,
   `assisted-by`) and `attribution-generated-with` (boolean).
 - **UI settings**: `option ui compact BOOL`, `option ui diff unified|split`,
@@ -216,7 +273,9 @@ option reset <list-key>    # clear a list option back to empty
   `CRUSH_SERVER_READY_TIMEOUT`, `CRUSH_SERVER_IDLE_TIMEOUT`, and
   `CRUSH_SERVER_DETACH_GRACE` take priority when set.
 - **List keys** (singular, one value per call, repeatable): `context-path`,
-  `global-context-path`, `skill-path`, `disable-skill`. Use `option reset <key>`
+  `global-context-path`, `skill-path`, `global-skill-path`, `disable-skill`.
+  `global-skill-path` replaces the default global skill dirs (e.g. to skip
+  `~/.claude/skills`). Use `option reset <key>`
   to wipe inherited values (e.g. after `source`).
 
 ```bash
@@ -398,6 +457,8 @@ The `$schema` property enables IDE autocomplete but is optional.
 | `option max-background-jobs 200`     | `options.max_background_jobs = 200`                    |
 | `export AWS_PROFILE=work`            | `env.AWS_PROFILE = "work"`                             |
 | `option prompt coder ./coder.md.tpl` | `options.prompts.coder = "./coder.md.tpl"`             |
+| `option cache-warming`                | `options.cache_warming = true`                         |
+| `option cache-warming-interval 240`   | `options.cache_warming_interval = 240`                 |
 | `option attribution-trailer-style none` | `options.attribution.trailer_style = "none"`        |
 | `option attribution-generated-with false` | `options.attribution.generated_with = false`       |
 

@@ -55,6 +55,9 @@ func TestWarnPermissionMode(t *testing.T) {
 		{"sysadmin asked of a normal project", sysadmin, normal, true, false},
 		{"yolo asked of a normal project", yolo, normal, true, false},
 		{"server too old to report the mode", sysadmin, "", false, true},
+		{"default mode left to the server", "", yolo, false, false},
+		{"default mode is sysadmin", "", sysadmin, false, true},
+		{"default mode on a server too old to report it", "", "", false, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

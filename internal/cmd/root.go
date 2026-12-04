@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	_ "embed"
 	"errors"
@@ -74,12 +75,21 @@ func init() {
 	rootCmd.PersistentFlags().StringVarP(&clientHost, "host", "H", server.DefaultHost(), "Connect to a specific crush server host (for advanced users)")
 	rootCmd.Flags().BoolP("help", "h", false, "Help")
 	rootCmd.PersistentFlags().CountP("yolo", "y", "Skip permission prompts: -y to stop being asked and block dangerous commands, -yy to allow them too")
+	rootCmd.PersistentFlags().Bool("normal", false, "Ask before running commands that need permission, overriding a yolo or sysadmin default_mode")
+	rootCmd.MarkFlagsMutuallyExclusive("yolo", "normal")
+	rootCmd.PersistentFlags().Bool("clean", false, "Start without reading any config, plugins, skills, context files, custom commands, or saved sessions")
 	rootCmd.PersistentFlags().StringSlice("channels", nil, "MCP servers to enable as channels (repeatable), e.g. --channels server:webhook")
 	_ = rootCmd.PersistentFlags().MarkHidden("channels")
 	addPromptFlag(rootCmd.PersistentFlags())
 	rootCmd.Flags().StringP("session", "s", "", "Continue a previous session by ID")
 	rootCmd.Flags().BoolP("continue", "C", false, "Continue the most recent session")
 	rootCmd.MarkFlagsMutuallyExclusive("session", "continue")
+	// A clean start has no data of its own to point elsewhere, no server to
+	// share, and no saved sessions to continue.
+	rootCmd.MarkFlagsMutuallyExclusive("clean", "data-dir")
+	rootCmd.MarkFlagsMutuallyExclusive("clean", "host")
+	rootCmd.MarkFlagsMutuallyExclusive("clean", "session")
+	rootCmd.MarkFlagsMutuallyExclusive("clean", "continue")
 
 	rootCmd.AddCommand(
 		runCmd,
@@ -100,6 +110,11 @@ var rootCmd = &cobra.Command{
 	Short: "A terminal-first AI assistant for software development",
 	Long:  "A glamorous, terminal-first AI assistant for software development and adjacent tasks",
 	PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+		if clean, _ := cmd.Flags().GetBool("clean"); clean {
+			if err := startClean(); err != nil {
+				return err
+			}
+		}
 		return resolveFlagPaths(cmd)
 	},
 	Example: `
@@ -121,8 +136,14 @@ crush -y
 # Run in sysadmin mode (skip prompts and allow dangerous commands too)
 crush -yy
 
+# Ask for permission again, even when default_mode is yolo or sysadmin
+crush --normal
+
 # Run with custom data directory
 crush --data-dir /path/to/custom/.crush
+
+# Start fresh, without reading any config, plugins, skills, or sessions
+crush --clean
 
 # Continue a previous session
 crush --session {session-id}
@@ -321,6 +342,9 @@ func Execute() {
 	)
 	code := signalExitCode(ctx)
 	stop()
+	if cleanDir != "" {
+		_ = os.RemoveAll(cleanDir)
+	}
 	switch {
 	case code != 0:
 		// A signal is not a failure worth printing; exit like a shell would.
@@ -455,11 +479,29 @@ func setupWorkspace(cmd *cobra.Command) (workspace.Workspace, func(), error) {
 // rather than being spelled out twice.
 const sysadminModeWarning = "Warning: sysadmin mode is active. Every command is auto-approved, and the block list that catches dangerous commands at run time is switched off."
 
+// requestedPermissionMode returns the permission mode the command line asks
+// for, or "" when it leaves the choice to options.default_mode. `crush run`
+// never takes yolo or sysadmin from default_mode, just as it never starts in
+// plan mode: default_mode only shapes interactive sessions, so a headless run
+// skips prompts and the dangerous command block list only when -y says so.
+func requestedPermissionMode(cmd *cobra.Command) proto.WorkspacePermissionMode {
+	yoloCount, _ := cmd.Flags().GetCount("yolo")
+	normal, _ := cmd.Flags().GetBool("normal")
+	switch {
+	case yoloCount > 1:
+		return proto.WorkspacePermissionModeSysadmin
+	case yoloCount == 1:
+		return proto.WorkspacePermissionModeYolo
+	case normal || cmd.Name() == "run":
+		return proto.WorkspacePermissionModeNormal
+	}
+	return ""
+}
+
 // setupLocalWorkspace creates an in-process app.App and wraps it in an
 // AppWorkspace. A nil store is loaded here.
 func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspace.Workspace, func(), error) {
 	debug, _ := cmd.Flags().GetBool("debug")
-	yoloCount, _ := cmd.Flags().GetCount("yolo")
 	channels, _ := cmd.Flags().GetStringSlice("channels")
 	ctx := cmd.Context()
 
@@ -479,14 +521,12 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 	store.UpdateOverrides(func(o *config.RuntimeOverrides) {
 		o.EnabledChannels = channels
 		o.Prompts = prompts
-		switch {
-		case yoloCount > 1:
-			o.PermissionMode = permission.PermissionModeSysadmin
-		case yoloCount == 1:
-			o.PermissionMode = permission.PermissionModeYolo
+		o.PermissionMode = cfg.Options.DefaultPermissionMode()
+		if mode := requestedPermissionMode(cmd); mode != "" {
+			o.PermissionMode = proto.ProtoModeToPermission(mode)
 		}
 	})
-	if yoloCount > 1 {
+	if store.Overrides().PermissionMode == permission.PermissionModeSysadmin {
 		fmt.Fprintln(os.Stderr, sysadminModeWarning)
 	}
 
@@ -517,14 +557,7 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 	// workspace per process, so WithGlobalMirror keeps the package
 	// globals (which the TUI reads via skills.GetLatestStates) in sync
 	// with the manager.
-	discoveryCfg := localSkillsDiscoveryConfig(store)
-	allSkills, activeSkills, skillStates := skills.DiscoverFromConfig(discoveryCfg)
-	skillsMgr := skills.NewManager(
-		allSkills, activeSkills, skillStates,
-		skills.WithGlobalMirror(),
-		skills.WithResolvedPaths(discoveryCfg.ResolvePaths()),
-		skills.WithWorkingDir(discoveryCfg.WorkingDir),
-	)
+	skillsMgr := skills.NewManagerFromConfig(localSkillsDiscoveryConfig(store), config.ProjectBoundary(store.WorkingDir()), skills.WithGlobalMirror())
 
 	appInstance := app.New(ctx, conn, store, skillsMgr)
 
@@ -609,7 +642,6 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 	}
 
 	debug, _ := cmd.Flags().GetBool("debug")
-	yoloCount, _ := cmd.Flags().GetCount("yolo")
 	channels, _ := cmd.Flags().GetStringSlice("channels")
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 
@@ -623,12 +655,9 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 		return nil, nil, nil, err
 	}
 
-	wsPermMode := proto.WorkspacePermissionModeNormal
-	if yoloCount > 1 {
-		wsPermMode = proto.WorkspacePermissionModeSysadmin
-	} else if yoloCount == 1 {
-		wsPermMode = proto.WorkspacePermissionModeYolo
-	}
+	// When the command line names no mode it is left unset, so the server
+	// starts the project in the default mode its configuration names.
+	wsPermMode := requestedPermissionMode(cmd)
 
 	wsReq := proto.Workspace{
 		Path:           cwd,
@@ -688,13 +717,14 @@ func sayGoodbye(c *client.Client, workspaceID string) {
 // warnPermissionMode tells the user which permission mode the project runs
 // in on the server. A project the server already has open keeps its mode,
 // whatever -y or -yy asked for, and an earlier client may have left it more
-// permissive than this one asked for.
+// permissive than this one asked for. An empty requested mode asks for the
+// configured default, so only the sysadmin warning applies to it.
 func warnPermissionMode(w io.Writer, requested, actual proto.WorkspacePermissionMode) {
 	if actual == "" {
 		// The server predates reporting the mode.
-		actual = requested
+		actual = cmp.Or(requested, proto.WorkspacePermissionModeNormal)
 	}
-	if actual != requested {
+	if requested != "" && actual != requested {
 		fmt.Fprintf(w, "Warning: this project is already open on the server in %s mode, and it stays in that mode.\n", actual)
 	}
 	if actual == proto.WorkspacePermissionModeSysadmin {
@@ -1537,8 +1567,8 @@ func createDotCrushDir(dir string) error {
 	gitIgnorePath := filepath.Join(dir, ".gitignore")
 	content, err := os.ReadFile(gitIgnorePath)
 
-	// create or update if old version
-	if os.IsNotExist(err) || string(content) == oldGitIgnore {
+	// create or update if an earlier generated version
+	if os.IsNotExist(err) || string(content) == oldGitIgnore || string(content) == prevGitIgnore {
 		if err := os.WriteFile(gitIgnorePath, []byte(defaultGitIgnore), 0o644); err != nil {
 			return fmt.Errorf("failed to create .gitignore file: %q %w", gitIgnorePath, err)
 		}
@@ -1549,6 +1579,8 @@ func createDotCrushDir(dir string) error {
 
 //go:embed gitignore/old
 var oldGitIgnore string
+
+const prevGitIgnore = "# This file is automatically generated by Crush.\n*\n!skills/\n!skills/**\n"
 
 //go:embed gitignore/default
 var defaultGitIgnore string

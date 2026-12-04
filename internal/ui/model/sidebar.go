@@ -24,9 +24,11 @@ func (m *UI) modelInfo(width int) string {
 	reasoningInfo := ""
 	providerName := ""
 
-	if model != nil {
+	// Layout measures the model info too, so it must not depend on a
+	// loaded config.
+	if cfg := m.com.Config(); model != nil && cfg != nil && cfg.Providers != nil {
 		// Get provider name first
-		providerConfig, ok := m.com.Config().Providers.Get(model.ModelCfg.Provider)
+		providerConfig, ok := cfg.Providers.Get(model.ModelCfg.Provider)
 		if ok {
 			providerName = providerConfig.Name
 
@@ -59,7 +61,7 @@ func (m *UI) modelInfo(width int) string {
 	if model != nil {
 		modelName = model.CatwalkCfg.Name
 	}
-	return common.ModelInfo(m.com.Styles, modelName, providerName, reasoningInfo, modelContext, width, m.hyperCredits)
+	return common.ModelInfo(m.com.Styles, modelName, providerName, reasoningInfo, modelContext, width, m.hyperCredits, m.usageForCurrentModel())
 }
 
 // sidebarFilesKey identifies the inputs of a rendered sidebar files section.

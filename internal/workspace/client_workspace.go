@@ -449,6 +449,21 @@ func (w *ClientWorkspace) UpdateAgentModel(ctx context.Context) error {
 	return w.client.UpdateAgent(ctx, w.workspaceID())
 }
 
+// SetSessionModel pins a session to a model selection on the server,
+// applying from its next turn.
+func (w *ClientWorkspace) SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error {
+	return w.client.SetSessionModel(ctx, w.workspaceID(), sessionID, model)
+}
+
+// AgentSessionStatus answers from a single request.
+func (w *ClientWorkspace) AgentSessionStatus(sessionID string) (busy bool, model AgentModel) {
+	info, err := w.client.GetAgentSessionInfo(context.Background(), w.workspaceID(), sessionID)
+	if err != nil {
+		return false, AgentModel{}
+	}
+	return info.IsBusy, AgentModel{CatwalkCfg: info.Model, ModelCfg: info.ModelCfg}
+}
+
 func (w *ClientWorkspace) InitCoderAgent(ctx context.Context) error {
 	return w.client.InitiateAgentProcessing(ctx, w.workspaceID(), true)
 }
@@ -1259,14 +1274,15 @@ func (w *ClientWorkspace) recoverWorkspace() error {
 }
 
 // restoreMainAgent switches a freshly initialized agent back to the main
-// agent this client chose. The new coordinator runs the coder agent, so a
-// client in plan mode would otherwise get write tools while its UI still
-// says plan mode; a client on the coder agent needs nothing.
+// agent this client chose. The new coordinator starts in the configured
+// default mode, so a client that switched away from it would otherwise run
+// the wrong agent while its UI shows the mode it chose. A client that never
+// switched needs nothing.
 func (w *ClientWorkspace) restoreMainAgent() {
 	w.mu.RLock()
 	agentID := w.mainAgent
 	w.mu.RUnlock()
-	if agentID == "" || agentID == config.AgentCoder {
+	if agentID == "" {
 		return
 	}
 	if err := w.client.SetMainAgent(w.subCtx, w.workspaceID(), agentID); err != nil {
@@ -1726,6 +1742,8 @@ func protoToMessage(m proto.Message) message.Message {
 		Provider:                m.Provider,
 		PrismModelID:            m.PrismModelID,
 		PrismModelName:          m.PrismModelName,
+		PrismModelEffortID:      m.PrismModelEffortID,
+		PrismModelEffortName:    m.PrismModelEffortName,
 		PrismHypercreditSavings: m.PrismHypercreditSavings,
 		PrismDollarSavings:      m.PrismDollarSavings,
 		CreatedAt:               m.CreatedAt,

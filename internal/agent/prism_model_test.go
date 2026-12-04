@@ -27,28 +27,48 @@ func TestExtractPrismModel(t *testing.T) {
 		return fantasy.ProviderMetadata{openai.Name: metadata}
 	}
 
-	t.Run("returns the routed model ID and name", func(t *testing.T) {
+	t.Run("returns the routed model ID, name, and effort", func(t *testing.T) {
 		t.Parallel()
 		header := http.Header{}
 		header.Set(hyper.PrismModelIDHeader, "prism-42")
 		header.Set(hyper.PrismModelNameHeader, "GPT-5.2 Codex Max")
-		modelID, modelName := extractPrismModel(prismMetadata(header))
-		require.Equal(t, "prism-42", modelID)
-		require.Equal(t, "GPT-5.2 Codex Max", modelName)
+		header.Set(hyper.PrismModelEffortIDHeader, "high")
+		header.Set(hyper.PrismModelEffortNameHeader, "High")
+		prism := extractPrismModel(prismMetadata(header))
+		require.Equal(t, "prism-42", prism.ID)
+		require.Equal(t, "GPT-5.2 Codex Max", prism.Name)
+		require.Equal(t, "high", prism.EffortID)
+		require.Equal(t, "High", prism.EffortName)
+	})
+
+	t.Run("returns no effort when the router did not report one", func(t *testing.T) {
+		t.Parallel()
+		header := http.Header{}
+		header.Set(hyper.PrismModelIDHeader, "prism-42")
+		header.Set(hyper.PrismModelNameHeader, "GPT-5.2 Codex Max")
+		prism := extractPrismModel(prismMetadata(header))
+		require.Equal(t, "prism-42", prism.ID)
+		require.Equal(t, "GPT-5.2 Codex Max", prism.Name)
+		require.Empty(t, prism.EffortID)
+		require.Empty(t, prism.EffortName)
 	})
 
 	t.Run("returns empty when not routed through Prism", func(t *testing.T) {
 		t.Parallel()
-		modelID, modelName := extractPrismModel(fantasy.ProviderMetadata{})
-		require.Empty(t, modelID)
-		require.Empty(t, modelName)
+		prism := extractPrismModel(fantasy.ProviderMetadata{})
+		require.Empty(t, prism.ID)
+		require.Empty(t, prism.Name)
+		require.Empty(t, prism.EffortID)
+		require.Empty(t, prism.EffortName)
 
 		metadata := &openai.ProviderMetadata{
 			ExtraFields: map[string]json.RawMessage{"remaining": json.RawMessage(`{"hypercredits": 10}`)},
 		}
-		modelID, modelName = extractPrismModel(fantasy.ProviderMetadata{openai.Name: metadata})
-		require.Empty(t, modelID)
-		require.Empty(t, modelName)
+		prism = extractPrismModel(fantasy.ProviderMetadata{openai.Name: metadata})
+		require.Empty(t, prism.ID)
+		require.Empty(t, prism.Name)
+		require.Empty(t, prism.EffortID)
+		require.Empty(t, prism.EffortName)
 	})
 
 	t.Run("persisted on the assistant message", func(t *testing.T) {
@@ -56,11 +76,15 @@ func TestExtractPrismModel(t *testing.T) {
 		header := http.Header{}
 		header.Set(hyper.PrismModelIDHeader, "prism-42")
 		header.Set(hyper.PrismModelNameHeader, "GPT-5.2 Codex Max")
+		header.Set(hyper.PrismModelEffortIDHeader, "high")
+		header.Set(hyper.PrismModelEffortNameHeader, "High")
 
 		msg := message.Message{}
-		msg.PrismModelID, msg.PrismModelName = extractPrismModel(prismMetadata(header))
+		setPrismModel(&msg, extractPrismModel(prismMetadata(header)))
 		require.Equal(t, "prism-42", msg.PrismModelID)
 		require.Equal(t, "GPT-5.2 Codex Max", msg.PrismModelName)
+		require.Equal(t, "high", msg.PrismModelEffortID)
+		require.Equal(t, "High", msg.PrismModelEffortName)
 	})
 }
 
@@ -205,6 +229,8 @@ func TestSummarizeCapturesPrismModel(t *testing.T) {
 	header := http.Header{}
 	header.Set(hyper.PrismModelIDHeader, "prism-42")
 	header.Set(hyper.PrismModelNameHeader, "GPT-5.2 Codex Max")
+	header.Set(hyper.PrismModelEffortIDHeader, "high")
+	header.Set(hyper.PrismModelEffortNameHeader, "High")
 	header.Set(hyper.PrismHypercreditSavingsHeader, "1.5")
 	metadata := &openai.ProviderMetadata{}
 	hyper.HeaderFunc(header, metadata)
@@ -236,6 +262,8 @@ func TestSummarizeCapturesPrismModel(t *testing.T) {
 	require.True(t, summary.IsSummaryMessage)
 	require.Equal(t, "prism-42", summary.PrismModelID)
 	require.Equal(t, "GPT-5.2 Codex Max", summary.PrismModelName)
+	require.Equal(t, "high", summary.PrismModelEffortID)
+	require.Equal(t, "High", summary.PrismModelEffortName)
 	require.NotNil(t, summary.PrismHypercreditSavings)
 	require.Equal(t, 1.5, *summary.PrismHypercreditSavings)
 	require.Nil(t, summary.PrismDollarSavings)

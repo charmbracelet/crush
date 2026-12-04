@@ -4,6 +4,8 @@ import (
 	"context"
 	"image"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"charm.land/bubbles/v2/key"
@@ -17,9 +19,11 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/ui/attachments"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/crush/internal/ui/completions"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/ui/util"
@@ -231,6 +235,73 @@ func TestAttachmentsLimit(t *testing.T) {
 	})
 }
 
+func TestCompletionPopupFollowsTheCursorWord(t *testing.T) {
+	t.Parallel()
+	open := func(t *testing.T, value string, start int) (*UI, image.Point) {
+		t.Helper()
+		u := newFrameTestUI(t)
+		// Typing @ reads the completion limits from the TUI options.
+		u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}}
+		u.focus = uiFocusEditor
+		u.completions = completions.New(u.com.Styles.Completions.Normal, u.com.Styles.Completions.Focused, u.com.Styles.Completions.Match)
+		u.completions.SetItems([]completions.FileCompletionValue{{Path: "candidate.go"}}, nil)
+		u.textarea.SetValue(value)
+		u.textarea.MoveToEnd()
+		u.completionsOpen, u.completionsStartIndex = true, start
+		u.completionsPositionStart = image.Pt(5, 15)
+		frame, area := ansi.Strip(u.View().Content), u.textareaArea()
+		for y, line := range strings.Split(frame, "\n") {
+			if before, _, ok := strings.Cut(line, value); ok && y >= area.Min.Y && y < area.Max.Y {
+				return u, image.Pt(ansi.StringWidth(before), y)
+			}
+		}
+		t.Fatalf("Prompt %q not painted", value)
+		return nil, image.Point{}
+	}
+	click := func(u *UI, x, y int) {
+		u.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+		u.Update(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft})
+	}
+
+	u, text := open(t, "a @cand", 2)
+	click(u, text.X+5, text.Y)
+	require.True(t, u.completionsOpen, "the cursor stays in the @word")
+	require.Equal(t, "cand", u.completionsQuery)
+	click(u, text.X, text.Y)
+	require.False(t, u.completionsOpen, "leaving the @word ends the completion")
+	require.Equal(t, "a @cand", u.textarea.Value())
+
+	u, _ = open(t, "a @cand", 2)
+	click(u, u.layout.main.Min.X+1, u.layout.main.Min.Y+1)
+	require.False(t, u.completionsOpen, "a click outside the editor ends the completion")
+
+	u, text = open(t, "see @ba and more", 4)
+	u.Update(tea.MouseClickMsg{X: text.X + 6, Y: text.Y, Button: tea.MouseLeft})
+	require.True(t, u.completionsOpen, "the press lands inside the @word")
+	u.Update(tea.MouseMotionMsg{X: text.X + 16, Y: text.Y, Button: tea.MouseLeft})
+	u.Update(tea.MouseReleaseMsg{X: text.X + 16, Y: text.Y, Button: tea.MouseLeft})
+	require.False(t, u.completionsOpen, "dragging out of the @word ends the completion")
+
+	for _, value := range []string{"see @ba and more", "first line\nsee @ba and more"} {
+		start := strings.Index(value, "@")
+		u, _ = open(t, "see @ba and more", 4)
+		u.textarea.SetValue(value)
+		u.completionsStartIndex = start
+		u.setTextareaCursorOffset(start + len("@b"))
+		require.True(t, u.insertCompletionText("candidate.go"))
+		want := strings.Replace(value, "@ba", "candidate.go", 1)
+		require.Equal(t, want, u.textarea.Value(), "accepting replaces only the @word")
+		require.Equal(t, start+len("candidate.go "), u.textareaCursorOffset(), "the cursor follows the inserted text")
+	}
+
+	u, _ = open(t, "a b", 0)
+	u.closeCompletions()
+	u.textarea.SetCursorColumn(2)
+	u.Update(tea.KeyPressMsg{Code: '@', Text: "@"})
+	require.True(t, u.completionsOpen, "an @ typed after a space mid-prompt opens completions")
+	require.Equal(t, 2, u.completionsStartIndex)
+}
+
 func TestMouseMode(t *testing.T) {
 	t.Parallel()
 
@@ -327,6 +398,10 @@ func (w *testWorkspace) AgentRun(ctx context.Context, _ string, prompt string, _
 
 func (w *testWorkspace) SetCompactMode(scope config.Scope, compact bool) error {
 	w.compactCalls = append(w.compactCalls, compact)
+	return nil
+}
+
+func (w *testWorkspace) SetSessionModel(context.Context, string, config.SelectedModel) error {
 	return nil
 }
 
@@ -756,7 +831,7 @@ func TestPlanHandoffRequestChangesRoutesEditorTextSelection(t *testing.T) {
 	scr := uv.NewScreenBuffer(80, u.layout.editor.Max.Y)
 	inline.Draw(scr, u.layout.editor)
 
-	u.Update(tea.MouseClickMsg{X: 4, Y: 12})
+	u.Update(tea.MouseClickMsg{X: 4, Y: 12, Button: tea.MouseLeft})
 	u.Update(tea.MouseMotionMsg{X: 8, Y: 12})
 	_, cmd := u.Update(tea.MouseReleaseMsg{X: 8, Y: 12})
 
@@ -924,6 +999,24 @@ func TestResetPlanModeState_NoopInCodeMode(t *testing.T) {
 	require.Nil(t, cmd)
 	require.Equal(t, uiInputModeCode, u.mode)
 	require.Empty(t, ws.setMainCalledWith)
+}
+
+// TestResetPlanModeState_DefaultPlan pins options.default_mode plan: a new
+// or switched session falls back to plan mode rather than code.
+func TestResetPlanModeState_DefaultPlan(t *testing.T) {
+	t.Parallel()
+	u, ws := newPlanUI(t, "sess-1")
+	ws.cfg.Options = &config.Options{DefaultMode: config.DefaultModePlan}
+
+	require.Nil(t, u.resetPlanModeState(), "already in the default mode")
+	require.Empty(t, ws.setMainCalledWith)
+
+	u.mode = uiInputModeCode
+	cmd := u.resetPlanModeState()
+	require.NotNil(t, cmd)
+	applyModeSwitchMsg(u, cmd)
+	require.Equal(t, uiInputModePlan, u.mode)
+	require.Equal(t, config.AgentPlan, ws.setMainCalledWith)
 }
 
 // probeMainAgent applies a busy probe result reporting agent as the
@@ -1114,7 +1207,7 @@ func TestStatusModeBadge(t *testing.T) {
 }
 
 // A tall inline editor on a short terminal must leave the chat a few rows
-// and never push the chat pane past the editor.
+// unless it fits whole, and never push the chat pane past the editor.
 func TestGenerateLayout_InlineEditorLeavesChatRows(t *testing.T) {
 	t.Parallel()
 
@@ -1136,9 +1229,37 @@ func TestGenerateLayout_InlineEditorLeavesChatRows(t *testing.T) {
 		require.LessOrEqualf(t, l.main.Min.Y, l.main.Max.Y, "%dx%d: chat pane inverted: %v", size.w, size.h, l.main)
 		require.LessOrEqualf(t, l.main.Max.Y, l.editor.Min.Y, "%dx%d: chat overlaps editor", size.w, size.h)
 		require.LessOrEqualf(t, l.editor.Max.Y, l.status.Min.Y+1, "%dx%d: editor runs into help", size.w, size.h)
-		if size.h >= 12 {
+		if size.h >= 12 && l.editor.Dy() < form.Height(u.editorContentWidth()) {
 			require.GreaterOrEqualf(t, l.main.Dy(), 2, "%dx%d: chat lost its rows", size.w, size.h)
 		}
+	}
+}
+
+// An inline editor that fits keeps its full height; the chat only gets
+// rows back from an editor that has to scroll anyway.
+func TestGenerateLayout_InlineEditorThatFitsKeepsItsHeight(t *testing.T) {
+	t.Parallel()
+
+	choices := make([]question.Choice, 0, 4)
+	for i := range 4 {
+		id := strconv.Itoa(i)
+		choices = append(choices, question.Choice{ID: "c" + id, Label: "Option " + id, Description: "About option " + id})
+	}
+	for _, size := range []struct{ w, h int }{{120, 40}, {100, 30}, {80, 24}} {
+		u := newTestUI()
+		u.attachments = attachments.New(nil, attachments.Keymap{})
+		u.width, u.height = size.w, size.h
+		u.isCompact = size.w < compactModeWidthBreakpoint || size.h < compactModeHeightBreakpoint
+		form := dialog.NewQuestionForm(u.com.Styles, question.Request{ID: "b", Questions: []question.Question{
+			{ID: "q1", Type: question.TypeSingleChoice, Text: "Which one?", Description: "Pick one.", Choices: choices},
+		}})
+		form.SetFocused(true)
+		u.activeInline = form
+		u.updateLayoutAndSize()
+
+		want := form.Height(u.editorContentWidth())
+		require.Equalf(t, want, u.layout.editor.Dy(), "%dx%d: editor lost rows it fits in", size.w, size.h)
+		require.LessOrEqualf(t, u.layout.main.Min.Y, u.layout.main.Max.Y, "%dx%d: chat pane inverted", size.w, size.h)
 	}
 }
 
@@ -1160,4 +1281,120 @@ func TestInlineEditorCursorStaysInEditor(t *testing.T) {
 	u.layout.editor = image.Rect(0, 10, 80, 10)
 	u.inlineCursor = tea.NewCursor(0, 0)
 	require.Nil(t, u.inlineEditorCursor(), "an empty editor shows no cursor")
+}
+
+// The compact details panel keeps the last row of its area free at
+// normal heights rather than drawing its bottom border onto the row
+// where the editor starts.
+func TestDrawSessionDetails_StopsAboveEditor(t *testing.T) {
+	t.Parallel()
+
+	for _, size := range []struct{ w, h int }{{100, 30}, {80, 24}} {
+		u := newTestUI()
+		u.com.Workspace = &testWorkspace{cfg: &config.Config{
+			Options:   &config.Options{},
+			Providers: csync.NewMap[string, config.ProviderConfig](),
+		}}
+		u.attachments = attachments.New(nil, attachments.Keymap{})
+		u.session = &session.Session{ID: "s1", Title: "Fix the layout"}
+		for i := range 12 {
+			u.skillStates = append(u.skillStates, &skills.SkillState{Name: "skill-" + strconv.Itoa(i), Path: "/s/" + strconv.Itoa(i) + "/SKILL.md"})
+		}
+		u.width, u.height = size.w, size.h
+		u.isCompact = true
+		u.detailsOpen = true
+		u.updateLayoutAndSize()
+
+		scr := uv.NewScreenBuffer(size.w, size.h)
+		u.drawSessionDetails(scr, u.layout.sessionDetails)
+		bottom := -1
+		for y, line := range strings.Split(ansi.Strip(scr.Render()), "\n") {
+			if strings.Contains(line, "╰") {
+				bottom = y
+			}
+		}
+		require.GreaterOrEqualf(t, bottom, 0, "%dx%d: panel has no bottom border", size.w, size.h)
+		// The details area reaches the editor's first row; the panel keeps
+		// that row free.
+		require.Lessf(t, bottom, u.layout.sessionDetails.Max.Y-1, "%dx%d: panel border runs to the editor row", size.w, size.h)
+	}
+}
+
+func TestInlinePasteNormalizesCRLF(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	f := dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+		ID: "answer", Type: question.TypeFreeText, Text: "Answer",
+	}}})
+	u.activeInline = f
+	u.focus = uiFocusEditor
+	u.layout.editor = image.Rect(3, 15, 73, 30)
+	u.Update(tea.PasteMsg{Content: "first line\r\nsecond line"})
+	scr := uv.NewScreenBuffer(80, 35)
+	f.Draw(scr, u.layout.editor)
+	lines := strings.Split(strings.ReplaceAll(ansi.Strip(scr.Render()), "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		if strings.Contains(line, "first line") {
+			require.Less(t, i+1, len(lines))
+			require.Contains(t, lines[i+1], "second line", "a CRLF paste is one line break")
+			return
+		}
+	}
+	t.Fatal("the paste reached the inline form")
+}
+
+func TestModalPastePrecedesInlineEditor(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	f := dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+		ID: "answer", Type: question.TypeFreeText, Text: "Answer",
+	}}})
+	u.activeInline = f
+	u.focus = uiFocusEditor
+	u.layout.editor = image.Rect(3, 15, 73, 30)
+	u.dialog.OpenDialog(dialog.NewPermissions(u.com, permission.PermissionRequest{ToolName: "custom"}))
+	draw := func() string {
+		scr := uv.NewScreenBuffer(80, 35)
+		f.Draw(scr, u.layout.editor)
+		return ansi.Strip(scr.Render())
+	}
+	paste := tea.PasteMsg{Content: "pasted answer"}
+	u.Update(paste)
+	require.NotContains(t, draw(), "pasted answer", "the covered inline editor takes no paste")
+	u.dialog.CloseFrontDialog()
+	u.Update(paste)
+	require.Contains(t, draw(), "pasted answer", "closing the modal restores inline paste")
+}
+
+func TestModalWheelPrecedesInlineEditor(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	offset := u.chat.Offset()
+	f := dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+		ID: "answer", Type: question.TypeFreeText, Text: "Answer",
+		Description: strings.Repeat("Question context.  \n", 40),
+	}}})
+	u.activeInline = f
+	u.layout.editor = image.Rect(3, 15, 73, 30)
+	p := dialog.NewPermissions(u.com, permission.PermissionRequest{
+		ToolName: "custom", Description: strings.Repeat("Permission context.\n", 100),
+	})
+	u.dialog.OpenDialog(p)
+	draw := func(d interface {
+		Draw(uv.Screen, uv.Rectangle) *tea.Cursor
+	},
+	) string {
+		scr := uv.NewScreenBuffer(80, 35)
+		d.Draw(scr, u.layout.editor)
+		return scr.Render()
+	}
+	inlineBefore, modalBefore := draw(f), draw(p)
+	wheel := common.CoalescedWheelMsg{Mouse: tea.Mouse{X: 10, Y: 20}, DeltaY: 6}
+	u.Update(wheel)
+	require.NotEqual(t, modalBefore, draw(p), "the front dialog receives wheel input")
+	require.Equal(t, inlineBefore, draw(f), "the covered inline editor stays still")
+	u.dialog.CloseFrontDialog()
+	u.Update(wheel)
+	require.NotEqual(t, inlineBefore, draw(f), "closing the modal restores inline wheel input")
+	require.Equal(t, offset, u.chat.Offset(), "neither editor scrolls the conversation")
 }

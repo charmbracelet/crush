@@ -40,8 +40,10 @@ type ConfirmComponent struct {
 	focused      bool
 	lastWidth    int
 	scrollOffset int
+	scrolled     bool // the user moved the summary scroll
 	scrollable   bool // last draw overflowed its area
 	compositor   *lipgloss.Compositor
+	buttonArea   image.Rectangle
 	hoverX       int
 	hoverY       int
 
@@ -81,12 +83,10 @@ func NewConfirmComponent(sty *styles.Styles, title, description string, labels [
 func (c *ConfirmComponent) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd) {
 	switch {
 	case key.Matches(msg, c.keyUp):
-		if c.scrollOffset > 0 {
-			c.scrollOffset--
-		}
+		c.scrollBy(-1)
 		return false, true, nil
 	case key.Matches(msg, c.keyDown):
-		c.scrollOffset++
+		c.scrollBy(1)
 		return false, true, nil
 	case key.Matches(msg, c.keyLeft), key.Matches(msg, c.keyRight):
 		c.confirmYes = !c.confirmYes
@@ -115,6 +115,12 @@ func (c *ConfirmComponent) HandleKey(msg tea.KeyPressMsg) (done, handled bool, c
 		return false, true, nil
 	}
 	return false, false, nil
+}
+
+// scrollBy moves the summary scroll by delta rows. Draw clamps it.
+func (c *ConfirmComponent) scrollBy(delta int) {
+	c.scrolled = true
+	c.scrollOffset = max(0, c.scrollOffset+delta)
 }
 
 // Response returns an empty response. The confirm tab doesn't
@@ -181,8 +187,9 @@ type confirmFit struct {
 }
 
 // fitConfirm shares height rows between the confirm tab's parts. The
-// buttons come first, then the title, the warning and a couple of
-// summary rows, then the blank spacers, then the rest of the summary.
+// buttons come first, then the title, the warning and the summary, and
+// the blank spacers only get what is left, so a short area spends its
+// rows on answers rather than on padding.
 func fitConfirm(height, titleRows, regionRows int, hasWarning bool) confirmFit {
 	budget := max(0, height)
 	take := func(n int) int {
@@ -196,7 +203,7 @@ func fitConfirm(height, titleRows, regionRows int, hasWarning bool) confirmFit {
 	if hasWarning {
 		f.warning = take(1) == 1
 	}
-	f.region = take(min(regionRows, 2))
+	f.region = take(regionRows)
 	if f.warning {
 		f.warnSpace = take(1) == 1
 	}
@@ -204,7 +211,6 @@ func fitConfirm(height, titleRows, regionRows int, hasWarning bool) confirmFit {
 		f.titleSpace = take(1) == 1
 	}
 	f.footerSpace = take(1) == 1
-	f.region += take(regionRows - f.region)
 	return f
 }
 
@@ -214,6 +220,7 @@ func fitConfirm(height, titleRows, regionRows int, hasWarning bool) confirmFit {
 func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	c.lastWidth = area.Dx()
 	c.compositor = nil
+	c.buttonArea = image.Rectangle{}
 	viewport := area.Dy()
 	if viewport <= 0 || area.Dx() <= 0 {
 		c.scrollable = false
@@ -235,6 +242,7 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		region = append(region, strings.Split(questionDescription(c.Styles, c.Description, regionWidth), "\n")...)
 		region = append(region, "") // blank
 	}
+	bulletsTop := len(region)
 	region = append(region, c.summaryLines(regionWidth)...)
 
 	var warn string
@@ -250,6 +258,13 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	fit := fitConfirm(viewport, len(title), len(region), warn != "")
 	regionScrolls := fit.region < len(region)
 	c.scrollable = regionScrolls
+	if regionScrolls && !c.scrolled {
+		// Until the user scrolls, a summary that does not fit opens on
+		// the answers, and rows the answers leave over go back to the
+		// spacers; the description is a scroll up away.
+		fit = fitConfirm(viewport, len(title), len(region)-bulletsTop, warn != "")
+		c.scrollOffset = bulletsTop
+	}
 	c.scrollOffset = min(max(0, c.scrollOffset), max(0, len(region)-fit.region))
 
 	y := area.Min.Y
@@ -292,6 +307,7 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 		// Build compositor for button hit detection.
 		c.compositor = common.ButtonHitCompositor(c.Styles, confirmButtonOpts, " ", area.Min.X, y)
+		c.buttonArea = image.Rect(area.Min.X, y, area.Max.X, y+1).Intersect(area)
 		hoveredBtn := common.HitButtonIndex(c.compositor, c.hoverX, c.hoverY)
 		confirmButtonOpts[0].Hovered = hoveredBtn == 0
 		confirmButtonOpts[1].Hovered = hoveredBtn == 1
@@ -314,6 +330,9 @@ func (c *ConfirmComponent) SetHover(x, y int) { c.hoverX = x; c.hoverY = y }
 // triggers the corresponding action. Returns done=true for Yup!,
 // done=false for Not yet (goes back to editing).
 func (c *ConfirmComponent) HandleMouseClick(x, y int) (bool, bool) {
+	if !image.Pt(x, y).In(c.buttonArea) {
+		return false, false
+	}
 	switch common.HitButtonIndex(c.compositor, x, y) {
 	case 0: // Yup!
 		c.confirmYes = true

@@ -1439,3 +1439,23 @@ func TestProviderRetryLogFields(t *testing.T) {
 		}, fields)
 	})
 }
+
+func TestMarkLastToolForCacheLeavesSharedToolsUntouched(t *testing.T) {
+	t.Parallel()
+
+	first, second := &sleepTool{}, &sleepTool{}
+	shared := []fantasy.AgentTool{first, second}
+	opts := fantasy.ProviderOptions{"anthropic": nil}
+
+	marked := markLastToolForCache(shared, opts)
+	require.Equal(t, opts, marked[1].ProviderOptions())
+	require.Nil(t, marked[0].ProviderOptions())
+	require.Same(t, second, shared[1])
+	require.Nil(t, second.ProviderOptions())
+
+	// After the last tool drops out, only the new last tool carries a marker.
+	marked = markLastToolForCache(shared[:1], opts)
+	require.Equal(t, opts, marked[0].ProviderOptions())
+	require.Nil(t, first.ProviderOptions())
+	require.Nil(t, second.ProviderOptions())
+}

@@ -223,6 +223,9 @@ func wrapEvent(ev any) *pubsub.Payload {
 				IsDevelopment:  e.IsDevelopment,
 			},
 		})
+	case app.CatalogsRefreshedMsg:
+		// TODO: remote clients keep their catalogs until the next config change.
+		return nil
 	case pubsub.Event[skills.Event]:
 		return envelope(pubsub.PayloadTypeSkillsEvent, pubsub.Event[proto.SkillsEvent]{
 			Type:    e.Type,
@@ -445,6 +448,8 @@ func messageToProto(m message.Message) proto.Message {
 		Provider:                m.Provider,
 		PrismModelID:            m.PrismModelID,
 		PrismModelName:          m.PrismModelName,
+		PrismModelEffortID:      m.PrismModelEffortID,
+		PrismModelEffortName:    m.PrismModelEffortName,
 		PrismHypercreditSavings: m.PrismHypercreditSavings,
 		PrismDollarSavings:      m.PrismDollarSavings,
 		CreatedAt:               m.CreatedAt,

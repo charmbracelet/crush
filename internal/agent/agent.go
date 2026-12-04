@@ -220,6 +220,10 @@ type Model struct {
 	OAuth bool
 	// ProviderName is the provider's display name, such as "GitHub Copilot".
 	ProviderName string
+	// SystemPromptPrefix is the provider's configured system prompt prefix.
+	SystemPromptPrefix string
+	// build is the shared build this model came from; nil for test doubles.
+	build *sharedBuild
 }
 
 // activeCancel wraps a context.CancelFunc with a unique pointer identity.
@@ -232,17 +236,17 @@ type activeCancel struct {
 }
 
 type sessionAgent struct {
-	models             func() ModelSet
-	systemPromptPrefix *csync.Value[string]
-	systemPrompt       *csync.Value[string]
-	tools              *csync.Slice[fantasy.AgentTool]
+	models       func() ModelSet
+	systemPrompt *csync.Value[string]
+	tools        *csync.Slice[fantasy.AgentTool]
 
 	isSubAgent bool
 	sessions   session.Service
 	messages   message.Service
 	// cfg backs channel reply routing (config lookup + MCP tool
-	// invocation). Nil in tests and subagents that never see channel
-	// turns; sendChannelReply treats nil as "routing disabled".
+	// invocation) and cache warming settings. Nil in tests and subagents
+	// that never see channel turns; sendChannelReply treats nil as
+	// "routing disabled".
 	cfg                  *config.ConfigStore
 	disableAutoSummarize bool
 	// prompts is every prompt's text as read at startup; summarize and
@@ -305,7 +309,6 @@ type SessionAgentOptions struct {
 	// Models hands out the agent's current models on every call, so a
 	// credential refresh reaches requests already in flight.
 	Models               func() ModelSet
-	SystemPromptPrefix   string
 	SystemPrompt         string
 	IsSubAgent           bool
 	DisableAutoSummarize bool
@@ -330,7 +333,6 @@ func NewSessionAgent(
 ) SessionAgent {
 	return &sessionAgent{
 		models:               opts.Models,
-		systemPromptPrefix:   csync.NewValue(opts.SystemPromptPrefix),
 		systemPrompt:         csync.NewValue(opts.SystemPrompt),
 		isSubAgent:           opts.IsSubAgent,
 		sessions:             opts.Sessions,
@@ -524,6 +526,23 @@ func (a *sessionAgent) drainQueueForStep(sessionID string) (fold, canceled []Ses
 		a.messageQueue.Set(sessionID, keep)
 	}
 	return fold, canceled
+}
+
+// midTurnCall marks a queued call folded into a running turn and returns
+// the model-only note to store ahead of its prompt. Folded calls share a
+// user turn with the step's tool results, so each is framed as new input to
+// act on. Hidden prompts are harness scaffolding and stay as they are.
+func midTurnCall(call SessionAgentCall) (SessionAgentCall, string) {
+	if call.Report != nil {
+		report := *call.Report
+		report.MidTurn = true
+		call.Report = &report
+		return call, ""
+	}
+	if call.HiddenUserMessage {
+		return call, ""
+	}
+	return call, message.MidTurnUserNote
 }
 
 type foldedPromptInsertion struct {
@@ -923,7 +942,11 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	agentTools := filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates())
 	largeModel := call.Model
 	systemPrompt := a.systemPrompt.Get()
-	promptPrefix := a.systemPromptPrefix.Get()
+	promptPrefix := largeModel.SystemPromptPrefix
+	var cacheWarmEvery time.Duration
+	if a.cfg != nil {
+		cacheWarmEvery = a.cfg.Config().Options.GetCacheWarmingInterval()
+	}
 	var instructions strings.Builder
 
 	for _, server := range mcp.GetStates() {
@@ -940,10 +963,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		systemPrompt += "\n\n<mcp-instructions>\n" + s + "\n</mcp-instructions>"
 	}
 
-	if len(agentTools) > 0 {
-		// Add Anthropic caching to the last tool.
-		agentTools[len(agentTools)-1].SetProviderOptions(a.getCacheControlOptions())
-	}
+	agentTools = markLastToolForCache(agentTools, a.getCacheControlOptions())
 
 	agent := fantasy.NewAgent(
 		largeModel.Model,
@@ -989,7 +1009,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	history, files := a.preparePrompt(msgs, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio, call.Attachments...)
 
 	startTime := time.Now()
-	a.eventPromptSent(call.SessionID)
+	a.eventPromptSent(call.SessionID, call.Model)
 	a.fireTurnHook(genCtx, call, hooks.Event{Name: hooks.EventTurnStart})
 
 	var stepMessages []fantasy.Message
@@ -1031,6 +1051,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				callContext,
 				filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates()),
 			)
+			prepared.Tools = markLastToolForCache(prepared.Tools, a.getCacheControlOptions())
 
 			// Drain queued follow-up prompts for this step. Calls covered
 			// by a cancel recorded while they sat in the queue are dropped:
@@ -1047,7 +1068,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			a.settleDroppedCalls(canceled)
 			var foldedMessages []fantasy.Message
 			for _, queued := range fold {
-				userMessage, createErr := a.createUserMessage(callContext, queued, "")
+				queued, note := midTurnCall(queued)
+				userMessage, createErr := a.createUserMessage(callContext, queued, note)
 				if createErr != nil {
 					return callContext, prepared, createErr
 				}
@@ -1088,6 +1110,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			if promptPrefix != "" {
 				prepared.Messages = append([]fantasy.Message{fantasy.NewSystemMessage(promptPrefix)}, prepared.Messages...)
 			}
+			prepared.Tools = wrapToolsWithCacheWarmer(
+				prepared.Tools,
+				newCacheWarmer(largeModel, prepared.Messages, prepared.Tools, call.ProviderOptions, sessionHeaders(call.SessionID), cacheWarmEvery),
+			)
 
 			sessionLock.Lock()
 			stepMessages = cloneFantasyMessages(prepared.Messages)
@@ -1174,7 +1200,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			slog.Info("ModelProvider called",
 				"provider", largeModel.ModelCfg.Provider,
 				"model", largeModel.ModelCfg.Model)
-			return a.currentBuildOf(largeModel)
+			return largeModel.latest()
 		},
 		OnToolCall: func(tc fantasy.ToolCallContent) error {
 			input, wasSanitized := sanitizeToolInput(tc.ToolName, tc.ToolCallID, tc.Input)
@@ -1237,7 +1263,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				}
 			}
 			currentAssistant.AddFinish(finishReason, finishMessage, finishDetails)
-			currentAssistant.PrismModelID, currentAssistant.PrismModelName = extractPrismModel(stepResult.ProviderMetadata)
+			setPrismModel(currentAssistant, extractPrismModel(stepResult.ProviderMetadata))
 			currentAssistant.PrismHypercreditSavings, currentAssistant.PrismDollarSavings = extractPrismSavings(stepResult.ProviderMetadata)
 			sessionLock.Lock()
 			defer sessionLock.Unlock()
@@ -1284,7 +1310,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		},
 	})
 
-	a.eventPromptResponded(call.SessionID, time.Since(startTime).Truncate(time.Second))
+	a.eventPromptResponded(call.SessionID, call.Model, time.Since(startTime).Truncate(time.Second))
 
 	// Final writes use a context detached from the run: workspace shutdown
 	// cancels ctx before agent goroutines finish, and the turn's ending
@@ -1557,7 +1583,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, model Mo
 // summarize compacts the session with largeModel, which must be the model
 // opts were built for.
 func (a *sessionAgent) summarize(ctx context.Context, largeModel Model, sessionID, trigger string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error) error {
-	systemPromptPrefix := a.systemPromptPrefix.Get()
+	systemPromptPrefix := largeModel.SystemPromptPrefix
 
 	currentSession, err := a.sessions.Get(ctx, sessionID)
 	if err != nil {
@@ -1614,7 +1640,7 @@ func (a *sessionAgent) summarize(ctx context.Context, largeModel Model, sessionI
 		ProviderOptions: opts,
 		OnAuthRefresh:   onAuthRefresh,
 		ModelProvider: func() fantasy.LanguageModel {
-			return a.currentBuildOf(largeModel)
+			return largeModel.latest()
 		},
 		PrepareStep: func(callContext context.Context, options fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
 			prepared.Messages = options.Messages
@@ -1660,7 +1686,7 @@ func (a *sessionAgent) summarize(ctx context.Context, largeModel Model, sessionI
 
 	var overrideCost *float64
 	for _, step := range resp.Steps {
-		summaryMessage.PrismModelID, summaryMessage.PrismModelName = extractPrismModel(step.ProviderMetadata)
+		setPrismModel(&summaryMessage, extractPrismModel(step.ProviderMetadata))
 		summaryMessage.PrismHypercreditSavings, summaryMessage.PrismDollarSavings = extractPrismSavings(step.ProviderMetadata)
 		stepCost := a.openrouterCost(step.ProviderMetadata)
 		if stepCost != nil {
@@ -1734,6 +1760,32 @@ func (a *sessionAgent) getCacheControlOptions() fantasy.ProviderOptions {
 			CacheControl: anthropic.CacheControl{Type: "ephemeral"},
 		},
 	}
+}
+
+// markLastToolForCache puts the cache marker on the last tool of a
+// request-local copy. The tool objects are shared across sessions and
+// steps, so setting it on them would leave stale markers behind once the
+// last tool changes, pushing requests past Anthropic's 4-marker limit.
+func markLastToolForCache(tools []fantasy.AgentTool, opts fantasy.ProviderOptions) []fantasy.AgentTool {
+	if len(tools) == 0 {
+		return tools
+	}
+	marked := slices.Clone(tools)
+	marked[len(marked)-1] = &cacheMarkedTool{AgentTool: tools[len(tools)-1], opts: opts}
+	return marked
+}
+
+type cacheMarkedTool struct {
+	fantasy.AgentTool
+	opts fantasy.ProviderOptions
+}
+
+func (t *cacheMarkedTool) ProviderOptions() fantasy.ProviderOptions {
+	return t.opts
+}
+
+func (t *cacheMarkedTool) SetProviderOptions(opts fantasy.ProviderOptions) {
+	t.opts = opts
 }
 
 // sessionHeaders returns the HTTP headers we use for cache affinity on
@@ -2006,7 +2058,8 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 
 	models := a.models()
 	smallModel, largeModel := models.Small, models.Large
-	systemPromptPrefix := a.systemPromptPrefix.Get()
+	// The prefix of whichever model is being tried.
+	var systemPromptPrefix string
 	titlePrompt := promptOrBuiltin(a.prompts, "title")
 
 	newAgent := func(m fantasy.LanguageModel, p string, tok int64) fantasy.Agent {
@@ -2050,6 +2103,7 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 		if attempt.model.CatwalkCfg.CanReason() {
 			tok = attempt.model.CatwalkCfg.DefaultMaxTokens
 		}
+		systemPromptPrefix = attempt.model.SystemPromptPrefix
 		agent := newAgent(attempt.model.Model, titlePrompt, tok)
 		resp, err = agent.Stream(ctx, streamCall)
 		if err == nil && resp.Response.FinishReason != fantasy.FinishReasonLength {
@@ -2144,21 +2198,45 @@ func (a *sessionAgent) openrouterCost(metadata fantasy.ProviderMetadata) *float6
 	return &opts.Usage.Cost
 }
 
-// extractPrismModel returns the ID and name of the model that actually
-// served the turn, as reported by the Hyper Prism model router headers,
-// or empty strings when the turn was not routed through a Prism model.
-func extractPrismModel(metadata fantasy.ProviderMetadata) (modelID, modelName string) {
+// prismModel describes the model that actually served a turn, as reported
+// by the Hyper Prism model router headers. The zero value means the turn
+// was not routed through a Prism model.
+type prismModel struct {
+	ID         string
+	Name       string
+	EffortID   string
+	EffortName string
+}
+
+// setPrismModel copies the routed model and reasoning effort reported by
+// the Prism headers onto the message.
+func setPrismModel(msg *message.Message, prism prismModel) {
+	msg.PrismModelID = prism.ID
+	msg.PrismModelName = prism.Name
+	msg.PrismModelEffortID = prism.EffortID
+	msg.PrismModelEffortName = prism.EffortName
+}
+
+// extractPrismModel returns the ID, name, and reasoning effort of the model
+// that actually served the turn, as reported by the Hyper Prism model
+// router headers, or zero values when the turn was not routed through a
+// Prism model. The effort fields are empty whenever the router did not
+// report them, even when the model ID and name are present.
+func extractPrismModel(metadata fantasy.ProviderMetadata) prismModel {
 	openaiMeta, ok := metadata[openai.Name]
 	if !ok {
-		return "", ""
+		return prismModel{}
 	}
 	pm, ok := openaiMeta.(*openai.ProviderMetadata)
 	if !ok {
-		return "", ""
+		return prismModel{}
 	}
-	_ = pm.ExtraField(hyper.PrismModelIDField, &modelID)
-	_ = pm.ExtraField(hyper.PrismModelNameField, &modelName)
-	return modelID, modelName
+	var prism prismModel
+	_ = pm.ExtraField(hyper.PrismModelIDField, &prism.ID)
+	_ = pm.ExtraField(hyper.PrismModelNameField, &prism.Name)
+	_ = pm.ExtraField(hyper.PrismModelEffortIDField, &prism.EffortID)
+	_ = pm.ExtraField(hyper.PrismModelEffortNameField, &prism.EffortName)
+	return prism
 }
 
 // modelDisplayName resolves the display name of a model from the
@@ -2181,7 +2259,7 @@ func (a *sessionAgent) modelForStepCost(model Model, metadata fantasy.ProviderMe
 	if model.ModelCfg.Provider != hyper.Name || a.cfg == nil {
 		return model
 	}
-	routedModelID, _ := extractPrismModel(metadata)
+	routedModelID := extractPrismModel(metadata).ID
 	if routedModelID == "" {
 		return model
 	}

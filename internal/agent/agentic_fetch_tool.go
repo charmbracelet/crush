@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"charm.land/fantasy"
@@ -50,7 +52,9 @@ func validateAgenticFetchParams(ctx context.Context, params tools.AgenticFetchPa
 //go:embed templates/agentic_fetch_prompt.md.tpl
 var agenticFetchPromptTmpl []byte
 
-func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (fantasy.AgentTool, error) {
+// agenticFetchTool builds the fetch subagent tool. allowed is the calling
+// agent's effective tool list; the subagent only gets the read tools in it.
+func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, allowed []string) (fantasy.AgentTool, error) {
 	if client == nil {
 		client = tools.DefaultHTTPClient(30 * time.Second)
 	}
@@ -97,6 +101,13 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (
 			}
 			defer os.RemoveAll(tmpDir)
 
+			readers := pageReaders(allowed)
+			fetchTools := c.fetchSubagentTools(tmpDir, client, allowed)
+			toolNames := make([]string, 0, len(fetchTools))
+			for _, tool := range fetchTools {
+				toolNames = append(toolNames, tool.Info().Name)
+			}
+
 			var fullPrompt string
 
 			if params.URL != "" {
@@ -106,9 +117,14 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to fetch URL: %s", err)), nil
 				}
 
-				hasLargeContent := len(content) > tools.LargeContentThreshold
-
-				if hasLargeContent {
+				switch {
+				case len(content) <= tools.LargeContentThreshold:
+					fullPrompt = fmt.Sprintf("%s\n\nWeb page URL: %s\n\n<webpage_content>\n%s\n</webpage_content>", params.Prompt, params.URL, content)
+				case len(readers) == 0:
+					// Nothing could read a saved copy, so inline what fits.
+					kept := tools.TruncateUTF8(content, tools.LargeContentThreshold)
+					fullPrompt = fmt.Sprintf("%s\n\nWeb page URL: %s\n\n<webpage_content>\n%s\n</webpage_content>\n\nThe page was truncated to its first %d of %d bytes.", params.Prompt, params.URL, kept, len(kept), len(content))
+				default:
 					tempFile, err := os.CreateTemp(tmpDir, "page-*.md")
 					if err != nil {
 						return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to create temporary file: %s", err)), nil
@@ -121,9 +137,11 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (
 					}
 					tempFile.Close()
 
-					fullPrompt = fmt.Sprintf("%s\n\nThe web page from %s has been saved to: %s\n\nUse the view and grep tools to analyze this file and extract the requested information.", params.Prompt, params.URL, tempFilePath)
-				} else {
-					fullPrompt = fmt.Sprintf("%s\n\nWeb page URL: %s\n\n<webpage_content>\n%s\n</webpage_content>", params.Prompt, params.URL, content)
+					noun := "tools"
+					if len(readers) == 1 {
+						noun = "tool"
+					}
+					fullPrompt = fmt.Sprintf("%s\n\nThe web page from %s has been saved to: %s\n\nUse the %s %s to analyze this file and extract the requested information.", params.Prompt, params.URL, tempFilePath, strings.Join(readers, " and "), noun)
 				}
 			} else {
 				// Search mode: let the subagent search and fetch as needed.
@@ -132,6 +150,7 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (
 
 			promptOpts := []prompt.Option{
 				prompt.WithWorkingDir(tmpDir),
+				prompt.WithToolNames(toolNames),
 			}
 
 			promptTemplate, err := prompt.NewPrompt("agentic_fetch", string(agenticFetchPromptTmpl), promptOpts...)
@@ -146,20 +165,8 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (
 				return fantasy.ToolResponse{}, fmt.Errorf("error building system prompt: %s", err)
 			}
 
-			smallProviderCfg, ok := c.cfg.Config().Providers.Get(small.ModelCfg.Provider)
-			if !ok {
+			if _, ok := c.cfg.Config().Providers.Get(small.ModelCfg.Provider); !ok {
 				return fantasy.ToolResponse{}, errors.New("small model provider not configured")
-			}
-
-			webFetchTool := tools.NewWebFetchTool(tmpDir, client)
-			webSearchTool := tools.NewWebSearchTool(client)
-			fetchTools := []fantasy.AgentTool{
-				webFetchTool,
-				webSearchTool,
-				tools.NewGlobTool(tmpDir, c.cfg.Config().Tools.Glob),
-				tools.NewGrepTool(tmpDir, c.cfg.Config().Tools.Grep),
-				tools.NewSourcegraphTool(client),
-				tools.NewViewTool(c.lspManager, c.permissions, c.filetracker, nil, tmpDir),
 			}
 
 			// Subagent tools run without hook interception. The top-level
@@ -169,7 +176,6 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (
 
 			agent := NewSessionAgent(SessionAgentOptions{
 				Models:               c.smallOnlyModels,
-				SystemPromptPrefix:   smallProviderCfg.SystemPromptPrefix,
 				SystemPrompt:         systemPrompt,
 				Cfg:                  c.cfg,
 				Prompts:              c.promptTexts,
@@ -187,10 +193,38 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (
 				ToolCallID:     call.ID,
 				Prompt:         fullPrompt,
 				SessionTitle:   "Fetch Analysis",
-				SessionSetup: func(sessionID string) {
-					c.permissions.AutoApproveSession(sessionID)
-				},
 			})
 		},
 	), nil
+}
+
+// onlyAllowedTools keeps the tools named in allowed, so delegating to the
+// fetch subagent cannot reach a tool the calling agent was not given.
+func onlyAllowedTools(all []fantasy.AgentTool, allowed []string) []fantasy.AgentTool {
+	return slices.DeleteFunc(all, func(t fantasy.AgentTool) bool {
+		return !slices.Contains(allowed, t.Info().Name)
+	})
+}
+
+// fetchSubagentTools returns the fetch subagent's tools: its own web tools
+// plus whichever read tools the calling agent was allowed. Its web_fetch is
+// told which of those can read a large page it saves.
+func (c *coordinator) fetchSubagentTools(tmpDir string, client *http.Client, allowed []string) []fantasy.AgentTool {
+	return append([]fantasy.AgentTool{
+		tools.NewWebFetchTool(tmpDir, client, pageReaders(allowed)),
+		tools.NewWebSearchTool(client),
+	}, onlyAllowedTools(append(c.readTools(tmpDir, false), tools.NewSourcegraphTool(client)), allowed)...)
+}
+
+// pageReaders returns the allowed tools that can read a large page saved to
+// a file. grep alone cannot read a whole page, so without view it is empty
+// and large pages are truncated inline instead.
+func pageReaders(allowed []string) []string {
+	if !slices.Contains(allowed, tools.ViewToolName) {
+		return nil
+	}
+	if slices.Contains(allowed, tools.GrepToolName) {
+		return []string{tools.ViewToolName, tools.GrepToolName}
+	}
+	return []string{tools.ViewToolName}
 }

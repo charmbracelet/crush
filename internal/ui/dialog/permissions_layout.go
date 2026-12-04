@@ -8,6 +8,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/fsext"
+	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -115,10 +116,11 @@ func isBlankLine(l string) bool {
 	return strings.TrimSpace(ansi.Strip(l)) == ""
 }
 
-// fitChrome frees rows for the content in this order: the help gap and
-// stacked buttons, the header's own blank rows, then the help line. Only
-// when even minContent does not fit do the gaps framing the content box
-// go (above, then below), and last the header lines.
+// fitChrome frees rows for the content. While the content can show in
+// full, only the help gap and stacked buttons give way. Below that the
+// content scrolls, and only when even minContent does not fit does more
+// go, one row at a time: the header's blank rows, the gap above the box,
+// the help line, the gap below the box, and last the header lines.
 func fitChrome(innerHeight, wantContent, minContent int, c permChrome, compact string) permChrome {
 	minContent = max(minContent, 1)
 	wantContent = max(wantContent, minContent)
@@ -130,13 +132,13 @@ func fitChrome(innerHeight, wantContent, minContent int, c permChrome, compact s
 	if short(c, wantContent) && stacked {
 		c.buttons = compact
 	}
-	for short(c, wantContent) && dropLastBlankLine(&c.header) {
-	}
-	if short(c, wantContent) {
-		c.help = ""
+	for short(c, minContent) && dropFirstBlankLine(&c.header) {
 	}
 	if short(c, minContent) {
 		c.gapAbove = false
+	}
+	if short(c, minContent) {
+		c.help = ""
 	}
 	if short(c, minContent) {
 		c.gapBelow = false
@@ -149,12 +151,13 @@ func fitChrome(innerHeight, wantContent, minContent int, c permChrome, compact s
 	return c
 }
 
-// dropLastBlankLine removes the last blank line from block and reports
-// whether there was one.
-func dropLastBlankLine(block *string) bool {
+// dropFirstBlankLine removes the first blank line from block and reports
+// whether there was one. The header's first blank sits under the title,
+// so later ones (around a danger warning) last longest.
+func dropFirstBlankLine(block *string) bool {
 	lines := strings.Split(*block, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		if isBlankLine(lines[i]) {
+	for i, l := range lines {
+		if isBlankLine(l) {
 			*block = strings.Join(slices.Delete(lines, i, i+1), "\n")
 			return true
 		}
@@ -253,14 +256,8 @@ func (p *Permissions) renderKeyValue(key, value string, width int) string {
 func (p *Permissions) renderToolName(width int) string {
 	toolName := p.permission.ToolName
 
-	// Check if this is an MCP tool (format: mcp_<mcpname>_<toolname>).
-	if strings.HasPrefix(toolName, "mcp_") {
-		parts := strings.SplitN(toolName, "_", 3)
-		if len(parts) == 3 {
-			mcpName := prettyName(parts[1])
-			toolPart := prettyName(parts[2])
-			toolName = fmt.Sprintf("%s %s %s", mcpName, styles.ArrowRightIcon, toolPart)
-		}
+	if parts, ok := mcpname.Parse(toolName); ok {
+		toolName = fmt.Sprintf("%s %s %s", prettyName(parts.Server), styles.ArrowRightIcon, prettyName(parts.Tool))
 	}
 
 	return p.renderKeyValue("Tool", toolName, width)

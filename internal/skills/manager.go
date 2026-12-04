@@ -27,9 +27,9 @@ type Manager struct {
 	activeSkills []*Skill
 	states       []*SkillState
 
-	// resolvedPaths are the expanded SkillsPaths used during discovery.
-	// Stored so Catalog/ReadContent can label skills without
-	// re-resolving.
+	// resolvedPaths are the trusted physical skills roots used during
+	// discovery. Stored so Catalog/ReadContent can label skills and the
+	// view tool can read them without re-resolving.
 	resolvedPaths []string
 	workingDir    string
 
@@ -50,9 +50,9 @@ func WithGlobalMirror() ManagerOption {
 	}
 }
 
-// WithResolvedPaths stores the expanded skills directory paths that
-// were used during discovery. Catalog and ReadContent use these for
-// source labelling.
+// WithResolvedPaths stores the physical skills roots that were used
+// during discovery. Catalog and ReadContent use these for source
+// labelling, and the view tool reads them without asking.
 func WithResolvedPaths(paths []string) ManagerOption {
 	return func(m *Manager) {
 		m.resolvedPaths = paths
@@ -86,24 +86,34 @@ func NewManager(allSkills, activeSkills []*Skill, states []*SkillState, opts ...
 	return m
 }
 
-// AllSkills returns the deduplicated list of all discovered skills.
+// AllSkills returns the deduplicated list of all discovered skills; a nil
+// manager has none.
 func (m *Manager) AllSkills() []*Skill {
+	if m == nil {
+		return nil
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.allSkills
 }
 
 // ActiveSkills returns the post-filter list of active skills (after
-// removing disabled entries).
+// removing disabled entries); a nil manager has none.
 func (m *Manager) ActiveSkills() []*Skill {
+	if m == nil {
+		return nil
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.activeSkills
 }
 
-// ResolvedPaths returns the expanded skills directory paths stored at
-// construction time.
+// ResolvedPaths returns the physical skills roots stored at construction
+// time; a nil manager has none.
 func (m *Manager) ResolvedPaths() []string {
+	if m == nil {
+		return nil
+	}
 	return m.resolvedPaths
 }
 
@@ -160,6 +170,16 @@ func (m *Manager) Shutdown() {
 	if m.broker != nil {
 		m.broker.Shutdown()
 	}
+}
+
+// NewManagerFromConfig trusts cfg's skills paths for projectDir (see
+// TrustedRoots), discovers skills in the trusted roots, and returns a
+// manager holding the results, the roots and cfg.WorkingDir.
+func NewManagerFromConfig(cfg DiscoveryConfig, projectDir string, opts ...ManagerOption) *Manager {
+	cfg.SkillsPaths = TrustedRoots(cfg.ResolvePaths(), projectDir)
+	allSkills, activeSkills, states := DiscoverFromConfig(cfg)
+	opts = append([]ManagerOption{WithResolvedPaths(cfg.SkillsPaths), WithWorkingDir(cfg.WorkingDir)}, opts...)
+	return NewManager(allSkills, activeSkills, states, opts...)
 }
 
 // DiscoverFromConfig walks the embedded builtin FS and every path in

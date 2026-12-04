@@ -108,6 +108,22 @@ not discover or execute a `crushrc` from those locations.
 > (`%LOCALAPPDATA%\crush` on Windows). This is application state, and should
 > not be edited by hand.
 
+### Starting clean
+
+`crush --clean` starts Crush without reading any of the above: no system,
+global, or project config, no plugins, skills, context files such as
+`AGENTS.md`, or custom commands, and no saved sessions. Crush keeps its config
+and data in a scratch directory for that run, so onboarding and anything else
+it saves are discarded when it exits, and it writes nothing into the project.
+You stay signed in: the API keys and logins you saved are carried over, and a
+login Crush renews is saved back so your other sessions keep working. A login
+to a provider that a plugin adds needs that plugin's provider, so when you have
+one Crush runs your global plugins once at startup to find it, and uses
+nothing else they set. API keys and credentials from the environment still
+work, and `.gitignore` and `.crushignore` files still hide what they hide.
+`--clean` can't be combined with `--data-dir`, `--host`, `--session`, or
+`--continue`.
+
 ## Command Reference
 
 The sections below read like CLI help. Entity commands use `add` to create or
@@ -121,6 +137,7 @@ Available Commands:
   mcp           Manage MCP servers
   lsp           Manage language servers
   hook          Manage hooks
+  tool          Manage custom agent tools
   permissions   Configure tool permissions
   option        Configure general Crush behavior
 ```
@@ -160,6 +177,43 @@ Flags:
       --extra-body JSON             merge a JSON object into request bodies
       --provider-options JSON       merge a provider-specific JSON object
       --aws-auth-refresh string     command run when AWS credentials expire (Bedrock only)
+      --oauth-kind string           oauth or api_key (default oauth)
+      --oauth-flow string           auto, browser, or device (default auto)
+      --oauth-issuer URL            authorization server to discover endpoints from
+      --oauth-client-id string      OAuth client ID
+      --oauth-client-secret string  OAuth client secret (confidential clients)
+      --oauth-scope string          request a scope (repeatable)
+      --oauth-refresh-scope string  scope a refresh names instead (repeatable)
+      --oauth-auth-url URL          authorization endpoint
+      --oauth-token-url URL         token endpoint
+      --oauth-device-url URL        device authorization endpoint (RFC 8628)
+      --oauth-redirect-uri URI      loopback redirect URI the server registered
+      --oauth-callback-port int     loopback port for the browser flow
+      --oauth-param key value       extra authorization parameter (repeatable)
+      --oauth-secret-basic bool     send the client secret with HTTP Basic auth
+      --oauth-token-header key value  header sent to the token endpoint (repeatable)
+      --oauth-token-encoding string  form or json (default form)
+      --usage-url URL               endpoint reporting the quota left
+      --usage-method string         HTTP method for the quota call (default GET)
+      --usage-body JSON             request body for the quota call (default {})
+      --usage-groups PATH           gjson path to the groups holding meters
+      --usage-group-label string    field naming each group (default displayName)
+      --usage-meters PATH           gjson path to the meters (default buckets)
+      --usage-label string          field naming each meter (default displayName)
+      --usage-remaining string      field with the fraction or amount left
+      --usage-spent-percent string  field with the percent already spent (0-100)
+      --usage-reset string          field with the RFC 3339 reset time
+      --usage-title string          label for a meter that carries none
+      --usage-window string         field with a short meter tag (default window)
+      --usage-model-group PREFIX GROUP  model id prefix to group (repeatable)
+      --gateway-request JQ          jq program rewriting each request
+      --gateway-response JQ         jq program rewriting each response
+      --gateway-http1 bool          speak HTTP/1.1 rather than negotiate HTTP/2
+      --catalog-url URL             endpoint listing the provider's models
+      --catalog-method string       HTTP method for the catalog call (default GET)
+      --catalog-body JSON           request body for the catalog call (default {})
+      --catalog-program JQ          jq program reading that listing into models
+      --catalog-header key value    header sent only with the catalog call (repeatable)
 ```
 
 ```bash
@@ -195,6 +249,303 @@ Usage:
   provider remove <id>
   provider rm <id>
 ```
+
+#### OAuth providers
+
+A provider authenticates with `--api-key` unless the `--oauth-*` flags
+declare a flow. Any `--oauth-*` flag marks the provider as one that signs
+in, which is what makes `crush login <id>` work for a provider Crush does
+not ship:
+
+```bash
+provider add example \
+  --type openai-compat \
+  --base-url "https://api.example.com/v1" \
+  --oauth-issuer "https://auth.example.com" \
+  --oauth-client-id crush \
+  --oauth-scope openid \
+  --oauth-scope offline_access
+```
+
+Endpoints left blank are discovered from the issuer's well-known documents
+(RFC 8414). The browser flow (authorization code with PKCE and a loopback
+redirect) is the default, falling back to the device flow (RFC 8628) when no
+callback can be served — or pin it with `--oauth-flow device`. Tokens are
+persisted and refreshed like the built-in subscription providers, and the
+models the credential unlocks are discovered once the sign-in lands.
+
+Servers that need a fixed redirect, nonstandard endpoints, or an extra
+parameter such as `audience` are covered by `--oauth-redirect-uri`,
+`--oauth-auth-url`/`--oauth-token-url`/`--oauth-device-url`, and
+`--oauth-param`. Confidential clients whose server expects HTTP Basic auth
+set `--oauth-secret-basic true`.
+
+Some token endpoints need extra headers on every call, such as a tenant or an
+API version. `--oauth-token-header KEY VALUE` (repeatable) declares them. A
+server that takes JSON bodies instead of the RFC 6749 form encoding
+sets `--oauth-token-encoding json`; with JSON, the authorization-code exchange
+also carries the flow's state, which those servers expect:
+
+```bash
+provider add example \
+  --type completions \
+  --base-url "https://api.example.com/v1" \
+  --oauth-token-header X-Tenant "example-tenant" \
+  --oauth-token-encoding json
+```
+
+The equivalent JSON lives under the provider's `auth` object:
+
+```json
+{
+  "providers": {
+    "example": {
+      "type": "openai-compat",
+      "base_url": "https://api.example.com/v1",
+      "auth": {
+        "issuer": "https://auth.example.com",
+        "client_id": "crush",
+        "scopes": ["openid", "offline_access"]
+      }
+    }
+  }
+}
+```
+
+#### Remaining quota
+
+A plan that reports how much allowance is left can be read without any Crush
+code: declare where the report lives, and `crush usage` prints it.
+
+```bash
+provider add example \
+  --usage-url "https://api.example.com/v1/remaining-quota" \
+  --usage-method POST \
+  --usage-groups groups
+```
+
+```text
+$ crush usage
+Example Plan
+  Standard Models · Weekly Limit Remaining: 1% used · resets in 6d 22h
+  Standard Models · Five Hour Limit Remaining: 1% used · resets in 3h 57m
+```
+
+The response is walked with [gjson](https://github.com/tidwall/gjson) paths.
+`--usage-groups` names the groups holding the meters (each contributing a
+label), `--usage-meters` names the meters inside them, and `--usage-label` /
+`--usage-remaining` / `--usage-reset` name the fields within each meter.
+Those three default to `displayName`, `remainingFraction`, and `resetTime`,
+and `--usage-meters` defaults to `buckets`, so the declaration above needs
+nothing else. For a response that is a single flat value, set
+`--usage-meters .` and name the field with `--usage-remaining`;
+`--usage-title` labels it. `--usage-window` names a field carrying a short
+tag for the meter (`5h`, `weekly`), which is what the header shows.
+
+A remaining value of 1 or less is read as a share of the allowance, and
+anything larger as an amount, such as a credit balance. A plan that instead
+reports the other side of the same allowance — what has been spent — names
+that field with `--usage-spent-percent`, as a whole percentage from 0 to 100,
+and the meter shows its complement. The unit is in the flag name because the
+number alone cannot carry it: a plan 1% spent and a plan fully spent are both
+written as `1`. The provider's credential (its login token or API key) and
+`--extra-header` values are sent with the request.
+
+The same figures appear in the UI while the model is in use: the header
+shows a compact `◆ 5h 99% · weekly 99%` for the current model, and the
+sidebar spells the limits out with their refill times. When a plan reports
+different limits per model family, `--usage-model-group PREFIX GROUP`
+(repeatable) maps a model id to the group its allowance comes from, so the
+display shows the two limits that apply rather than every limit on the plan:
+
+```bash
+provider add example \
+  --usage-url "https://api.example.com/quota" \
+  --usage-groups groups \
+  --usage-model-group fast "Fast models" \
+  --usage-model-group pro "Pro models"
+```
+
+A provider with one plan-wide allowance needs no mapping at all: every meter
+applies. With a mapping declared, a model id it does not cover shows nothing,
+because one family's limits beside another's model reads as a plan being spent
+when it is not.
+
+#### Gateway adapters
+
+Some plans are served by a gateway whose wire format differs from the API the
+SDK speaks: a different envelope, different model naming, a differently framed
+stream. `--gateway-request` and `--gateway-response` declare that translation
+as jq programs, so the provider stays configuration and Crush stays
+provider-blind.
+
+The request program receives
+
+```json
+{"method": "POST", "url": "…", "headers": {}, "body": {}, "request_id": "…", "token": "…"}
+```
+
+and returns any of `url` (the request is re-addressed, and the Host header with
+it), `headers` to set, `drop_headers` to remove, and `body` to replace:
+
+```bash
+provider add example \
+  --type google \
+  --base-url "https://api.example.com/" \
+  --gateway-request '
+      .url as $u | .body as $b | .token as $t | .request_id as $id
+      | {url: ("https://gateway.example.com/v1internal:" + ($u | capture(":(?<v>[a-zA-Z]+)").v)),
+         headers: {Authorization: ("Bearer " + $t), "Content-Type": "application/json"},
+         drop_headers: ["x-goog-api-key"],
+         body: {model: $b.model, requestId: $id, request: $b}}' \
+  --gateway-response 'if .event then [(.data.response // .data)] else (.body.response // .body) end'
+```
+
+The response program runs once per reply: for a plain body it receives
+`{status, headers, body, request_id, token}` and returns the replacement body;
+for a server-sent event stream it receives `{event: true, status, headers,
+data, final, request_id, token}` and returns an **array** of replacement
+events, which may be empty to drop one or longer to append synthesized ones.
+`final` marks the last event, which means a rewritten stream trails the
+upstream by one event; events whose data is not JSON pass through untouched.
+An event's own name, when the stream carries one, is framing rather than data
+and is carried over verbatim, because a reader dispatches on it.
+Both programs are compiled at load time, so a jq typo fails startup with the
+provider named rather than breaking a request later. Adapters are attached to
+`google`- and `anthropic`-type providers today; declaring one for another type
+warns at load instead of silently doing nothing.
+
+Beyond jq itself the programs have two functions: `sha256hex(s)` returns the
+lowercase hex SHA-256 of a string, and `uuid` returns a fresh random RFC 4122
+version 4 id. They exist because a program that signs a request, or stamps it
+with a per-request id, cannot do either in plain jq. Catalog programs speak the
+same dialect.
+
+`--gateway-http1 true` stops the transport negotiating HTTP/2, which Go does
+by default against servers that offer it. Use it for a gateway that only works
+over HTTP/1.1.
+
+#### Model catalog
+
+`--discover-models` reads the OpenAI-shaped `/models` listing, which reports
+only ids. A provider that publishes more than that — display names, context
+windows, which reasoning levels a model takes — can be read directly with
+`--catalog-url` and `--catalog-program`: the endpoint, and the jq program that
+turns its response into model objects. The field names belong to the provider,
+so they stay in the plugin instead of becoming a Go enricher per provider type.
+
+The program receives the parsed listing as its input and returns an array of
+objects in the same shape a config file uses for a model — `id`, `name`,
+`context_window`, `default_max_tokens`, `can_reason`, `reasoning_levels`,
+`default_reasoning_effort`, `supports_attachments`, and the price fields. An
+entry with no id is skipped.
+
+```bash
+provider add example --type messages --base-url "https://api.example.com" \
+  --catalog-url "/v1/models" \
+  --catalog-header X-Api-Version "2025-01-01" \
+  --catalog-program '
+    .data | map({
+      id,
+      name: (.display_name // .id),
+      context_window: (.max_input_tokens // 0),
+      default_max_tokens: (.max_tokens // 0),
+      can_reason: ((.capabilities.thinking // {})["supported"] == true),
+      reasoning_levels: ([.capabilities.effort // {} | to_entries[]
+                          | select(.value.supported == true) | .key])})'
+```
+
+A URL beginning with a slash is joined to the provider's `--base-url`; a full
+URL is fetched as given. `--catalog-method POST` sends `--catalog-body`, which
+defaults to `{}` — the envelope a gateway that serves its quota over POST
+typically serves its catalog over too. `--catalog-header` (repeatable) is sent
+with the catalog call only, which keeps a header one listing demands off the
+provider's other traffic. The provider's credential — its login token, or its
+API key when it has no login — is sent as a bearer automatically, and
+`--extra-header` values ride along as well.
+
+Models the config declares are not replaced. A declared entry keeps every
+field it sets and adopts the rest from the listing, so pinning one model's
+default effort costs you nothing else about it:
+
+```bash
+provider add example --catalog-url "/v1/models" --catalog-program '…'
+model add example/big-model --reasoning-effort medium
+```
+
+Booleans are the exception: a declaration can add a capability, not veto one,
+because `false` and "not stated" are the same value in config. Delete a model
+from the listing by not selecting it in the program.
+
+The catalog is fetched at load, under the same three-second budget as model
+discovery, and its program is compiled then too — a jq typo fails startup
+naming the provider rather than leaving it without models. If the fetch fails,
+the provider keeps whatever models it declared.
+
+#### Pricing
+
+Crush prices models from the catalog it ships (`catwalk`) and from the
+`--price-input`, `--price-output`, `--price-cache-create`, and
+`--price-cache-hit` flags on `model add`. There is no pricing endpoint to
+fetch from: providers that serve a subscription often publish none at all,
+and their model ids are specific to that plan.
+
+For a subscription, `--flat-rate true` is the accurate setting: Crush then
+skips per-token cost accumulation rather than reporting dollars that were
+never spent. If you still want nominal figures in the UI, declare them
+yourself — a plugin is Bash, so it can fetch a price list and pass the flags:
+
+```bash
+provider add example --flat-rate true --usage-url "https://api.example.com/quota"
+
+# Prices are just configuration: fetch them at load time if you have a source.
+price=$(curl -fsSL "https://example.com/prices/code-1.json" | jq -r .input)
+model add example/code-1 --name "Code 1" --price-input "$price"
+```
+
+### plugins
+
+The builtins above are the plugin format. A plugin is a Bash script that
+runs at config load through the same embedded interpreter, so a provider
+or an agent tool (see [tool](#tool)) can be added without a Crush release.
+Two directories are scanned:
+
+- `$XDG_CONFIG_HOME/crush/plugins/` — user-wide
+- `.crush/plugins/` — the working directory's project folder
+
+Every non-hidden `*.sh` file runs in name order, along with the files one
+directory down, which is where an installed repository lives. A project plugin
+overrides a global one, and your own crushrc overrides both, so a plugin never
+traps a project. A failing plugin fails the load, exactly like a failing
+crushrc — and like a crushrc, a plugin is trusted code with your shell
+privileges: review it before you install it.
+
+For a gentler walkthrough of writing and installing plugins, see
+[docs/plugins](../plugins/README.md).
+
+`crush plugin` installs them from GitHub instead of by hand:
+
+```bash
+crush plugin install <author>/<repo>[@ref]   # every *.sh at the repository root
+crush plugin update [<author>/<repo>[@ref]]  # one repository, or all of them
+crush plugin list [--json]                   # the ref and commit each one pins
+crush plugin trust <author>/<repo>           # accept edits made after installing
+crush plugin uninstall <author>/<repo>
+```
+
+An install writes the scripts into `<plugins>/<author>__<repo>/` and records
+the exact commit they came from in a hidden `.plugin.json` beside them, which
+is what makes an update able to say which commit it moved from and to, and to
+delete a plugin the repository dropped. `--project` installs into
+`.crush/plugins` so a team can commit one pinned version together. Nothing is
+prompted for and nothing is verified: the recorded commit URL is the thing to
+read before the next load runs it. `GITHUB_TOKEN` or `GH_TOKEN` is sent when
+set, which is how a private repository installs.
+
+A provider that declares an OAuth flow is a sign-in candidate until
+`crush login <id>` stores its token: it appears in the model picker but is
+not treated as a configured provider, so Crush asks you to authenticate
+rather than selecting it with no credential.
 
 ### model
 
@@ -232,6 +583,7 @@ Flags:
       --price-cache-create float    cache-creation price per 1M tokens
       --price-cache-hit float       cache-hit price per 1M tokens
       --reasoning-effort string     low, medium, or high
+      --reasoning-level string      a selectable reasoning tier (repeatable)
       --max-attachments int         maximum attachments per request
 ```
 
@@ -462,6 +814,160 @@ permissions allow view ls grep edit
 permissions deny bash
 ```
 
+### tool
+
+Manage custom agent tools: tools the model can call whose implementation is a
+shell command. This is how a plugin ships a tool, the same way it ships a
+provider.
+
+```text
+Usage:
+  tool [command]
+
+Available Commands:
+  add       Add or update a tool
+  remove    Remove a tool
+  rm        Alias for remove
+```
+
+#### `tool add`
+
+```text
+Usage:
+  tool add <name> --description <text> --command <command> [flags]
+
+Flags:
+      --description string       what the tool does, shown to the model (required)
+      --command string           shell command run on every call (required
+                                 unless every action has its own)
+      --param NAME DESC          a string parameter (repeatable)
+      --schema JSON              a full JSON Schema object instead of --param
+      --required string          a parameter the model must supply (repeatable)
+      --timeout int              timeout in seconds (default 60)
+      --env KEY VALUE            extra environment for the command (repeatable)
+      --skip-permission bool     run calls without asking
+      --title TEMPLATE           name a call is shown with in the chat
+      --summary TEMPLATE         one-line description a call is shown with
+      --disabled bool            hide the tool from agents
+```
+
+```bash
+tool add jira_search \
+  --description "Search Jira issues with a JQL query" \
+  --param jql "The JQL query" --required jql \
+  --command 'curl -fsS -G -H "Authorization: Bearer $JIRA_TOKEN" \
+    --data-urlencode "jql=$jql" https://jira.example.com/rest/api/2/search'
+```
+
+When the agent calls the tool:
+
+- The command runs in the embedded shell, in the project directory. Every
+  declared parameter is a shell variable of the same name (`$jql`), empty when
+  the model leaves it out. Values are quoted, so input is never run as code.
+  The raw JSON input is also on stdin.
+- The environment carries `CRUSH_TOOL_NAME`, `CRUSH_TOOL_ACTION` (with
+  actions), `CRUSH_TOOL_INPUT` (the JSON), `CRUSH_SESSION_ID`,
+  `CRUSH_PROJECT_DIR`, `CRUSH_VERSION`, and, when a plugin declared it,
+  `CRUSH_PLUGIN_FILE` and `CRUSH_PLUGIN_DIR`.
+- Stdout is the result. A non-zero exit is reported to the model as an error
+  with the exit code, stderr, and stdout. A call past its timeout is stopped.
+- Calls ask for permission, like an MCP tool, unless the tool or action says
+  `--skip-permission true`. `permissions allow <name>` pre-approves the whole
+  tool, `permissions allow <name>:<action>` one action, and
+  `permissions deny <name>` hides it. PreToolUse hooks run for it like any
+  other tool.
+- The permission prompt leads with the call's title and summary (see below)
+  and the action's description, then lists the parameters, full values
+  included, and the command that will run. "Allow for Session" approves that
+  one action for the rest of the session, not the whole tool.
+- Only the coder agent gets custom tools; the read-only task and plan agents
+  do not.
+
+Parameter names must be lowercase shell identifiers. Each `--schema` property
+must be an object named like `^[a-zA-Z0-9_.-]{1,64}$`, and its `type`, if set,
+a JSON Schema type. A tool name must match `^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$`,
+must not be a built-in tool's, and must not start with `mcp_`. A broken
+declaration fails the load, naming the tool. A later config can tweak a
+plugin's tool (`tool add jira_search --timeout 120`) or turn it off
+(`--disabled true`) without repeating it. Such settings for a tool nothing
+declares, say after its plugin is removed, are ignored with a warning.
+
+#### `tool action`
+
+Give a tool named operations. The model picks one with an `action`
+parameter, and Crush writes the list of actions and their parameters into the
+tool's description, so one tool can cover a whole CLI. Each action has its
+own command and its own permission: reads can skip the prompt while writes
+still ask.
+
+```text
+Usage:
+  tool action <tool> <action> --description <text> [flags]
+
+Flags:
+      --description string       what the action does (required)
+      --command string           shell command for this action (default: the
+                                 tool's command, with $action set)
+      --param NAME DESC          a parameter only this action uses (repeatable)
+      --required string          a parameter this action needs (repeatable)
+      --skip-permission bool     run this action without asking
+      --title TEMPLATE           overrides the tool's --title for this action
+      --summary TEMPLATE         overrides the tool's --summary for this action
+```
+
+```bash
+tool add GitHub --description "Work with GitHub through the gh CLI" \
+  --param repo "OWNER/REPO; defaults to the project's repository"
+
+tool action GitHub pr_view --description "Show a pull request" \
+  --param number "Pull request number" --required number \
+  --skip-permission true \
+  --command 'gh pr view "$number" ${repo:+-R "$repo"}'
+
+tool action GitHub pr_comment --description "Comment on a pull request" \
+  --param number "Pull request number" --required number \
+  --param body "The comment" --required body \
+  --command 'printf "%s" "$body" | gh pr comment "$number" ${repo:+-R "$repo"} -F -'
+```
+
+The tool's own `--param`s are shared by every action. A plugin is trusted
+code already, so skipping a prompt grants it nothing new; to overrule a
+plugin, re-declare the action in your crushrc with `--skip-permission false`.
+
+#### How calls look in the chat
+
+By default a call shows the tool's name and its raw JSON input. `--title` and
+`--summary` replace that with a name and a one-line description built from the
+call's parameters, using Go [text/template](https://pkg.go.dev/text/template)
+syntax. Every declared parameter is available as `.name`, as an empty string
+when the call left it out, and `plural COUNT DEFAULT WORD` renders "1 pull
+request" or "5 pull requests", using `DEFAULT` when the count is empty, and
+`truncate N TEXT` shortens text to one line of at most `N` characters for
+previews like a comment body:
+
+```bash
+tool action GitHub pr_list --description "List pull requests" \
+  --title 'List PRs' \
+  --summary 'Latest {{plural .limit 20 "pull request"}}{{with .repo}} in {{.}}{{end}}' \
+  ...
+```
+
+A call to `{"action":"pr_list","limit":"1","repo":"charmbracelet/crush"}` then
+shows as **List PRs** · Latest 1 pull request in charmbracelet/crush. A
+template that does not parse fails the load. While the input is still
+streaming, or when nothing is declared, the call renders the default way.
+
+#### `tool remove`
+
+Remove a tool declared earlier in the same file. To turn off a tool another
+file declares, use `tool add <name> --disabled true` or `permissions deny`.
+
+```text
+Usage:
+  tool remove <name>
+  tool rm <name>
+```
+
 ### option
 
 Configure general Crush behavior, paths, attribution, and the terminal UI.
@@ -485,6 +991,8 @@ Boolean Keys:
                                  Crush dialog instead of an external
                                  pinentry program; never modifies GPG or
                                  git configuration (default true)
+  cache-warming                  keep the prompt cache warm during long tool
+                                 runs (default false)
   metrics                        send anonymous usage metrics
   auto-summarize                 automatically summarize long conversations
   provider-auto-update           update the provider catalog automatically
@@ -500,6 +1008,8 @@ String Keys:
                                    or disabled
   coreutils string                 core utilities used by shell commands:
                                    turtle, system, auto, or off (default auto)
+  default-mode string              mode Crush starts in: normal, yolo,
+                                   sysadmin, or plan (default normal)
   attribution-trailer-style string attribution trailer: none, co-authored-by,
                                    or assisted-by
 
@@ -517,11 +1027,15 @@ Integer Keys:
                                    passphrase in memory so repeated signing
                                    does not re-prompt; 0 disables it
                                    (default 0)
+  cache-warming-interval int       seconds a tool runs before each cache
+                                   warming request (default 240)
 
 List Keys:
   context-path string             append a project context path
   global-context-path string      append a global context path
   skill-path string               append a skill directory
+  global-skill-path string        replace the default global skill
+                                  directories (repeatable)
   disable-skill string            hide a skill from the agent
 ```
 
@@ -553,6 +1067,29 @@ The setting applies to the agent's bash tool, `!` commands, and hooks. A
 `crushrc` itself always runs with Turtle while its own configuration is
 being read.
 
+#### `option default-mode`
+
+Select the mode Crush starts in.
+
+- `normal` (default): ask before running anything that needs permission.
+- `yolo`: skip permission prompts; dangerous commands stay blocked. Same as
+  `-y`.
+- `sysadmin`: skip permission prompts and allow dangerous commands too.
+  Same as `-yy`.
+- `plan`: start with the planning agent. New sessions start in plan mode
+  too.
+
+```bash
+option default-mode plan
+```
+
+The `-y` and `-yy` flags take precedence over the configured mode, and
+`--normal` brings back permission prompts for one launch when the configured
+mode is `yolo` or `sysadmin`. The configured mode only shapes interactive
+sessions: `crush run` always codes, and skips the dangerous command block
+list only when `-yy` is given. In client/server mode a project the server
+already has open keeps the mode it is running in.
+
 #### `option reset`
 
 Clear every value previously added to a list option. Values added after the
@@ -566,6 +1103,7 @@ Available Keys:
   context-path          clear project context paths
   global-context-path   clear global context paths
   skill-path            clear additional skill directories
+  global-skill-path     restore the default global skill directories
   disable-skill         clear disabled skill names
 ```
 

@@ -2,7 +2,6 @@ package dialog
 
 import (
 	"image"
-	"maps"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
@@ -22,6 +21,7 @@ type YesNo struct {
 	selectedNo bool
 	focused    bool
 	compositor *lipgloss.Compositor
+	buttonArea image.Rectangle
 	hoverX     int
 	hoverY     int
 
@@ -54,7 +54,7 @@ func NewYesNo(sty *styles.Styles, req question.Question) *YesNo {
 func (d *YesNo) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd) {
 	// Note editor takes priority when active.
 	if d.activeNoteKey != "" && d.noteEditor.Focused() {
-		cmd, handled := d.handleNoteKey(msg, d.keyClose, func() { d.closeNote(question.QuestionNoteKey) })
+		cmd, handled := d.handleNoteKey(msg, d.keyClose, d.closeNote)
 		if handled {
 			return false, true, cmd
 		}
@@ -105,10 +105,7 @@ func (d *YesNo) respond(yes bool) question.Answer {
 		QuestionID: d.Request.ID,
 		Yes:        &yes,
 	}
-	if len(d.notes) > 0 {
-		resp.Notes = make(map[string]string, len(d.notes))
-		maps.Copy(resp.Notes, d.notes)
-	}
+	resp.Notes = d.responseNotes()
 	return resp
 }
 
@@ -196,6 +193,7 @@ func fitYesNo(height, questionRows, descRows, noteRows int) yesNoFit {
 func (d *YesNo) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	d.lastWidth = area.Dx()
 	d.compositor = nil
+	d.buttonArea = image.Rectangle{}
 	if area.Dy() <= 0 || area.Dx() <= 0 {
 		return nil
 	}
@@ -231,6 +229,7 @@ func (d *YesNo) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		{Text: "No", Selected: d.selectedNo, Padding: 3, UnderlineIndex: 0},
 	}
 	d.compositor = common.ButtonHitCompositor(d.Styles, buttonOptsList, " ", area.Min.X, y)
+	d.buttonArea = image.Rect(area.Min.X, y, area.Max.X, y+1).Intersect(area)
 	hoveredBtn := common.HitButtonIndex(d.compositor, d.hoverX, d.hoverY)
 	buttonOptsList[0].Hovered = hoveredBtn == 0
 	buttonOptsList[1].Hovered = hoveredBtn == 1
@@ -267,12 +266,17 @@ func (d *YesNo) HandlePaste(msg tea.PasteMsg) tea.Cmd { return d.handlePaste(msg
 // HandleMouseClick checks if the click landed on a button and
 // triggers the corresponding answer.
 func (d *YesNo) HandleMouseClick(x, y int) (bool, bool) {
+	if !image.Pt(x, y).In(d.buttonArea) {
+		return false, false
+	}
 	switch common.HitButtonIndex(d.compositor, x, y) {
 	case 0: // Yes
+		d.closeNote()
 		d.selectedNo = false
 		d.answer(d.respond(true))
 		return true, true
 	case 1: // No
+		d.closeNote()
 		d.selectedNo = true
 		d.answer(d.respond(false))
 		return true, true

@@ -2,6 +2,9 @@ package dialog
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -169,4 +172,29 @@ func TestMCPAuthShrinksToShortScreen(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Enter hands the browser launch to a command, so a slow launcher can't
+// stall the UI.
+func TestMCPAuthOpensBrowserInCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake browser launcher is a shell script")
+	}
+	bin := t.TempDir()
+	opened := filepath.Join(bin, "opened")
+	launcher := "#!/bin/sh\nprintf '%s' \"$1\" > \"${0%/*}/opened\"\n"
+	for _, name := range []string{"xdg-open", "open"} {
+		require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte(launcher), 0o755))
+	}
+	t.Setenv("PATH", bin)
+	m := newTestMCPAuth("docs")
+	m.authURLFn = func(string) string { return "https://example.com/authorize" }
+	m.state = MCPAuthStateAuthenticating
+	action, ok := m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}).(ActionCmd)
+	require.True(t, ok)
+	require.NoFileExists(t, opened, "the update does not launch the browser")
+	action.Cmd()
+	url, err := os.ReadFile(opened)
+	require.NoError(t, err)
+	require.Equal(t, "https://example.com/authorize", string(url))
 }

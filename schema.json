@@ -29,6 +29,109 @@
       "additionalProperties": false,
       "type": "object"
     },
+    "AuthSpec": {
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "Authentication mode",
+          "default": "oauth"
+        },
+        "flow": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "browser",
+            "device"
+          ],
+          "description": "OAuth flow to run",
+          "default": "auto"
+        },
+        "issuer": {
+          "type": "string",
+          "format": "uri",
+          "description": "Authorization server issuer URL",
+          "examples": [
+            "https://auth.example.com"
+          ]
+        },
+        "client_id": {
+          "type": "string",
+          "description": "OAuth client ID"
+        },
+        "client_secret": {
+          "type": "string",
+          "description": "OAuth client secret"
+        },
+        "scopes": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "offline_access"
+            ]
+          },
+          "type": "array",
+          "description": "OAuth scopes to request"
+        },
+        "refresh_scopes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "OAuth scopes sent when refreshing a token instead of scopes"
+        },
+        "authorize_url": {
+          "type": "string",
+          "format": "uri",
+          "description": "Authorization endpoint URL"
+        },
+        "token_url": {
+          "type": "string",
+          "format": "uri",
+          "description": "Token endpoint URL"
+        },
+        "device_auth_url": {
+          "type": "string",
+          "format": "uri",
+          "description": "Device authorization endpoint URL (RFC 8628)"
+        },
+        "redirect_uri": {
+          "type": "string",
+          "description": "Loopback redirect URI for the browser flow",
+          "examples": [
+            "http://127.0.0.1:8979/callback"
+          ]
+        },
+        "callback_port": {
+          "type": "integer",
+          "description": "Loopback callback port for the browser flow"
+        },
+        "extra_params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Extra parameters added to the authorization request"
+        },
+        "token_headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "HTTP headers sent to the token endpoint"
+        },
+        "token_encoding": {
+          "type": "string",
+          "description": "How token requests are encoded",
+          "default": "form"
+        },
+        "client_secret_basic": {
+          "type": "boolean",
+          "description": "Send client credentials using HTTP Basic auth instead of in the request body"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
     "Capabilities": {
       "properties": {
         "vision": {
@@ -43,6 +146,44 @@
       "required": [
         "vision",
         "audio"
+      ]
+    },
+    "CatalogSpec": {
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "description": "Endpoint listing the provider's models",
+          "examples": [
+            "https://api.example.com/v1/models"
+          ]
+        },
+        "method": {
+          "type": "string",
+          "description": "HTTP method for the catalog request",
+          "default": "GET"
+        },
+        "body": {
+          "type": "string",
+          "description": "Request body for the catalog call"
+        },
+        "program": {
+          "type": "string",
+          "description": "jq program reading the listing into model objects"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Headers sent only with the catalog request"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "url",
+        "program"
       ]
     },
     "Completions": {
@@ -116,6 +257,13 @@
           "type": "object",
           "description": "User-defined shell commands that fire on hook events (e.g. PreToolUse)"
         },
+        "custom_tools": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CustomToolConfig"
+          },
+          "type": "object",
+          "description": "Agent tools backed by shell commands"
+        },
         "env": {
           "additionalProperties": {
             "type": "string"
@@ -126,6 +274,119 @@
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "CustomToolAction": {
+      "properties": {
+        "description": {
+          "type": "string",
+          "description": "What the action does"
+        },
+        "command": {
+          "type": "string",
+          "description": "Shell command for this action; defaults to the tool's command"
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "String parameters of this action"
+        },
+        "required": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Parameters this action requires"
+        },
+        "skip_permission": {
+          "type": "boolean",
+          "description": "Run this action without a permission prompt"
+        },
+        "title": {
+          "type": "string",
+          "description": "Template for the name a call is shown with"
+        },
+        "summary": {
+          "type": "string",
+          "description": "Template for the one-line description a call is shown with"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "description"
+      ]
+    },
+    "CustomToolConfig": {
+      "properties": {
+        "description": {
+          "type": "string",
+          "description": "What the tool does"
+        },
+        "command": {
+          "type": "string",
+          "description": "Shell command run when the agent calls the tool; declared parameters arrive as shell variables and the JSON input on stdin"
+        },
+        "schema": {
+          "type": "object",
+          "description": "JSON Schema object describing the tool input"
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "String parameters by name"
+        },
+        "required": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Names of required parameters"
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Timeout in seconds for one call",
+          "default": 60
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Extra environment variables for the command"
+        },
+        "disabled": {
+          "type": "boolean",
+          "description": "Hide the tool from agents"
+        },
+        "skip_permission": {
+          "type": "boolean",
+          "description": "Run calls without a permission prompt"
+        },
+        "title": {
+          "type": "string",
+          "description": "Template for the name a call is shown with"
+        },
+        "summary": {
+          "type": "string",
+          "description": "Template for the one-line description a call is shown with"
+        },
+        "actions": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CustomToolAction"
+          },
+          "type": "object",
+          "description": "Named operations of the tool"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "description"
+      ]
     },
     "EffortLevel": {
       "properties": {
@@ -170,6 +431,28 @@
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "GatewaySpec": {
+      "properties": {
+        "request": {
+          "type": "string",
+          "description": "jq program rewriting each request"
+        },
+        "response": {
+          "type": "string",
+          "description": "jq program rewriting each response or stream event"
+        },
+        "http1": {
+          "type": "boolean",
+          "description": "Force HTTP/1.1 instead of negotiating HTTP/2"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "request",
+        "response"
+      ]
     },
     "HookConfig": {
       "properties": {
@@ -588,6 +871,16 @@
           "type": "array",
           "description": "Paths to directories containing Agent Skills (folders with SKILL.md files)"
         },
+        "global_skills_paths": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "~/.config/crush/skills"
+            ]
+          },
+          "type": "array",
+          "description": "Global Agent Skills directories. When set, these replace the default global directories (~/.config/crush/skills, ~/.config/agents/skills, ~/.agents/skills, ~/.claude/skills)"
+        },
         "tui": {
           "$ref": "#/$defs/TUIOptions",
           "description": "Terminal user interface options"
@@ -743,6 +1036,31 @@
           ],
           "description": "How core utilities run in Crush shells.",
           "default": "auto"
+        },
+        "cache_warming": {
+          "type": "boolean",
+          "description": "Keep the provider prompt cache warm while a tool runs for a long time by sending small background requests",
+          "default": false
+        },
+        "cache_warming_interval": {
+          "type": "integer",
+          "description": "Seconds a tool must run before each cache warming request. Keep it below the provider's cache lifetime.",
+          "default": 240,
+          "examples": [
+            240,
+            3000
+          ]
+        },
+        "default_mode": {
+          "type": "string",
+          "enum": [
+            "normal",
+            "yolo",
+            "sysadmin",
+            "plan"
+          ],
+          "description": "Mode Crush starts in. yolo and sysadmin skip permission prompts (sysadmin also allows dangerous commands), plan starts the planning agent. The -y and -yy flags and --normal take precedence over yolo and sysadmin. crush run ignores this setting.",
+          "default": "normal"
         }
       },
       "additionalProperties": false,
@@ -876,6 +1194,22 @@
         "oauth": {
           "$ref": "#/$defs/Token",
           "description": "OAuth2 token for authentication with the provider"
+        },
+        "auth": {
+          "$ref": "#/$defs/AuthSpec",
+          "description": "OAuth configuration that lets crush login authenticate this provider"
+        },
+        "usage": {
+          "$ref": "#/$defs/UsageSpec",
+          "description": "Endpoint that reports the quota remaining on this provider's plan"
+        },
+        "gateway": {
+          "$ref": "#/$defs/GatewaySpec",
+          "description": "jq programs rewriting requests and responses to the provider's wire format"
+        },
+        "catalog": {
+          "$ref": "#/$defs/CatalogSpec",
+          "description": "Endpoint and jq program that read the provider's model catalog"
         },
         "disable": {
           "type": "boolean",
@@ -1071,6 +1405,15 @@
           "description": "Chat scrollbar visibility",
           "default": "default"
         },
+        "scroll_speed": {
+          "type": "number",
+          "description": "Multiplier applied to mouse wheel scroll distance in the chat (1 is the default speed, lower values scroll slower, higher values scroll faster)",
+          "default": 1,
+          "examples": [
+            2,
+            3
+          ]
+        },
         "mouse": {
           "type": "boolean",
           "description": "Enable terminal mouse capture for selection, clicks, and scrolling in the TUI. Disable to let the terminal emulator or tmux handle text selection and copy/paste",
@@ -1113,6 +1456,9 @@
         },
         "expires_at": {
           "type": "integer"
+        },
+        "no_expiry": {
+          "type": "boolean"
         },
         "client": {
           "$ref": "#/$defs/OAuthClient"
@@ -1182,6 +1528,96 @@
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "UsageSpec": {
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "description": "URL of the endpoint that reports remaining quota",
+          "examples": [
+            "https://api.example.com/v1/quota"
+          ]
+        },
+        "method": {
+          "type": "string",
+          "description": "HTTP method for the quota request",
+          "default": "GET"
+        },
+        "body": {
+          "type": "string",
+          "description": "Request body for the quota call"
+        },
+        "groups": {
+          "type": "string",
+          "description": "gjson path to the groups holding the meters",
+          "examples": [
+            "groups"
+          ]
+        },
+        "group_label": {
+          "type": "string",
+          "description": "Field naming each group",
+          "default": "displayName"
+        },
+        "meters": {
+          "type": "string",
+          "description": "gjson path to the meters",
+          "default": "buckets",
+          "examples": [
+            "buckets"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "description": "Label for meters that carry no label",
+          "default": "Remaining",
+          "examples": [
+            "Credits"
+          ]
+        },
+        "window": {
+          "type": "string",
+          "description": "Field carrying a short tag for the meter",
+          "default": "window"
+        },
+        "model_groups": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Model id prefix to group label mapping"
+        },
+        "label": {
+          "type": "string",
+          "description": "Field naming each meter",
+          "default": "displayName"
+        },
+        "remaining": {
+          "type": "string",
+          "description": "Field carrying the fraction or amount left",
+          "default": "remainingFraction"
+        },
+        "reset": {
+          "type": "string",
+          "description": "Field carrying the RFC 3339 reset time",
+          "examples": [
+            "resetTime"
+          ]
+        },
+        "spent_percent": {
+          "type": "string",
+          "description": "Field carrying the percentage of the allowance already used",
+          "examples": [
+            "percent"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "url"
+      ]
     }
   }
 }

@@ -427,6 +427,23 @@ func TestRunnerMatcherFiltering(t *testing.T) {
 		require.Equal(t, DecisionNone, result.Decision)
 	})
 
+	// Matchers written against pre-rename MCP names keep firing.
+	t.Run("matches legacy or current MCP name", func(t *testing.T) {
+		t.Parallel()
+		for _, matcher := range []string{"^mcp_github_", "^mcp__github__", "^mcp_github_get_me$"} {
+			r := newTestRunner(t, []HookConfig{
+				{Command: `echo '{"decision":"deny","reason":"blocked"}'`, Matcher: matcher},
+			})
+			result := r.Run(context.Background(), preToolEvent("mcp__github__get_me", `{}`))
+			require.Equal(t, DecisionDeny, result.Decision, "matcher %q", matcher)
+		}
+		r := newTestRunner(t, []HookConfig{
+			{Command: `echo '{"decision":"deny","reason":"blocked"}'`, Matcher: "^mcp_gitlab_"},
+		})
+		result := r.Run(context.Background(), preToolEvent("mcp__github__get_me", `{}`))
+		require.Equal(t, DecisionNone, result.Decision)
+	})
+
 	// Runner must compile matchers itself; it cannot rely on
 	// ValidateHooks having run first. This is the guarantee that prevents
 	// the reload-drops-matcher class of bug.
@@ -820,6 +837,15 @@ func TestRunnerLifecycleEvent(t *testing.T) {
 	// An event with no hooks configured runs nothing.
 	none := r.Run(context.Background(), Event{Name: EventTurnStart, SessionID: "s"})
 	require.Zero(t, none.HookCount)
+}
+
+func TestBuildEnvDropsInheritedToolVars(t *testing.T) {
+	t.Setenv("CRUSH_TOOL_NAME", "outer")
+	t.Setenv("CRUSH_TOOL_INPUT_COMMAND", "outer")
+	env := BuildEnv(Event{Name: EventTurnEnd}, t.TempDir(), t.TempDir())
+	for _, kv := range env {
+		require.False(t, strings.HasPrefix(kv, "CRUSH_TOOL_"), kv)
+	}
 }
 
 func TestRunnerPostToolUseReplacesOutput(t *testing.T) {

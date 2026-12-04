@@ -391,6 +391,75 @@ func TestProviders_FallsBackToEmbeddedHyper(t *testing.T) {
 	require.NotEmpty(t, providers[0].Models, "the embedded Hyper provider carries models")
 }
 
+// TestProviders_OverridesHyperFromCatwalk covers the duplicate Hyper entry
+// that appears now that Catwalk itself lists Hyper: the account-aware copy
+// fetched from the Hyper API replaces Catwalk's entry instead of adding a
+// second one to the list, and stays at the front.
+func TestProviders_OverridesHyperFromCatwalk(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", tmpDir)
+
+	resetProviderState()
+	defer resetProviderState()
+
+	catwalkSyncer.Init((&mockCatwalkClient{
+		providers: []catwalk.Provider{
+			{Name: "Anthropic", ID: "anthropic"},
+			{Name: "Hyper", ID: "hyper", Models: []catwalk.Model{{ID: "stale-model"}}},
+			{Name: "OpenAI", ID: "openai"},
+		},
+	}).GetProviders, filepath.Join(tmpDir, "providers.json"), true)
+	hyperSyncer.Init((&mockHyperClient{
+		provider: catwalk.Provider{
+			Name:   "Charm Hyper",
+			ID:     "hyper",
+			Models: []catwalk.Model{{ID: "fresh-model"}},
+		},
+	}).Get, filepath.Join(tmpDir, "hyper.json"), true)
+
+	_, _ = catwalkSyncer.Get(t.Context())
+	_, _ = hyperSyncer.Get(t.Context())
+
+	providers, err := Providers(&Config{Options: &Options{}})
+	require.NoError(t, err)
+	require.Len(t, providers, 3)
+	require.Equal(t, catwalk.InferenceProvider("hyper"), providers[0].ID, "Hyper stays first")
+	require.Equal(t, []catwalk.Model{{ID: "fresh-model"}}, providers[0].Models, "the Hyper catalog wins over Catwalk's")
+	require.Equal(t, catwalk.InferenceProvider("anthropic"), providers[1].ID)
+	require.Equal(t, catwalk.InferenceProvider("openai"), providers[2].ID)
+}
+
+// TestProviders_PrependsHyperWhenCatwalkLacksIt keeps the pre-Catwalk-Hyper
+// behavior: a catalog without a Hyper entry still gets the Hyper copy at the
+// front of the list.
+func TestProviders_PrependsHyperWhenCatwalkLacksIt(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", tmpDir)
+
+	resetProviderState()
+	defer resetProviderState()
+
+	catwalkSyncer.Init((&mockCatwalkClient{
+		providers: []catwalk.Provider{{Name: "Anthropic", ID: "anthropic"}},
+	}).GetProviders, filepath.Join(tmpDir, "providers.json"), true)
+	hyperSyncer.Init((&mockHyperClient{
+		provider: catwalk.Provider{
+			Name:   "Charm Hyper",
+			ID:     "hyper",
+			Models: []catwalk.Model{{ID: "fresh-model"}},
+		},
+	}).Get, filepath.Join(tmpDir, "hyper.json"), true)
+
+	_, _ = catwalkSyncer.Get(t.Context())
+	_, _ = hyperSyncer.Get(t.Context())
+
+	providers, err := Providers(&Config{Options: &Options{}})
+	require.NoError(t, err)
+	require.Len(t, providers, 2)
+	require.Equal(t, catwalk.InferenceProvider("hyper"), providers[0].ID)
+	require.Equal(t, catwalk.InferenceProvider("anthropic"), providers[1].ID)
+}
+
 // TestProviders_HonorsDisableDefaultProviders makes sure the embedded Hyper
 // fallback does not smuggle a default provider back in.
 func TestProviders_HonorsDisableDefaultProviders(t *testing.T) {

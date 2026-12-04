@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/stretchr/testify/require"
 )
@@ -75,4 +76,34 @@ func TestSessionActivityIgnoresDeletedActiveSession(t *testing.T) {
 	activities, err := a.SessionActivity(t.Context(), []session.Session{root})
 	require.NoError(t, err)
 	require.Equal(t, session.ActivityIdle, activities[root.ID].State)
+}
+
+func TestArchiveIdleSkipsSessionRunningInAnotherProcess(t *testing.T) {
+	dataDir := t.TempDir()
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Release(dataDir)) })
+
+	procA := NewForTest(t.Context())
+	t.Cleanup(procA.ShutdownForTest)
+	procA.Sessions = session.NewService(db.New(conn), conn)
+
+	procB := NewForTest(t.Context())
+	t.Cleanup(procB.ShutdownForTest)
+	procB.Sessions = session.NewService(db.New(conn), conn)
+
+	sess, err := procA.Sessions.Create(t.Context(), "active elsewhere")
+	require.NoError(t, err)
+	_, err = conn.ExecContext(t.Context(), "UPDATE sessions SET last_activity_at = 100 WHERE id = ?", sess.ID)
+	require.NoError(t, err)
+
+	finish := session.Activities(procA.Sessions).Begin(sess.ID)
+	defer finish(nil)
+
+	count, err := procB.ArchiveIdleSessions(t.Context(), 200)
+	require.NoError(t, err)
+	require.Zero(t, count)
+	saved, err := procB.Sessions.Get(t.Context(), sess.ID)
+	require.NoError(t, err)
+	require.False(t, saved.Archived)
 }

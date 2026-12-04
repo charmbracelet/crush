@@ -37,6 +37,7 @@ import (
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/hooks"
 	"github.com/charmbracelet/crush/internal/ledger"
+	"github.com/charmbracelet/crush/internal/httpx"
 	"github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
@@ -1419,6 +1420,7 @@ func (c *coordinator) hyperAPIKey() string {
 func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string, isSubAgent bool, token *oauth.Token, gw *oauth.GatewaySpec) (fantasy.Provider, error) {
 	var opts []anthropic.Option
 	var httpClient *http.Client
+	var stripAPIKey bool
 
 	switch {
 	case token != nil:
@@ -1436,6 +1438,14 @@ func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map
 		os.Setenv("ANTHROPIC_API_KEY", "")
 		headers["Authorization"] = "Bearer " + apiKey
 		httpClient = copilot.NewClient(isSubAgent, c.cfg.Config().Options.Debug)
+	case token != nil:
+		// A subscription login: the OAuth access token is the credential,
+		// carried as a bearer header, with no API key at all. Sending
+		// x-api-key too would make the API answer 401. Strip the header
+		// per client instead of mutating ANTHROPIC_API_KEY in the process
+		// environment, which would break the built-in Anthropic provider.
+		stripAPIKey = true
+		headers["Authorization"] = "Bearer " + token.AccessToken
 	case strings.HasPrefix(apiKey, "Bearer "):
 		// NOTE: Prevent the SDK from picking up the API key from env.
 		os.Setenv("ANTHROPIC_API_KEY", "")
@@ -1461,29 +1471,40 @@ func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map
 		httpClient = log.NewHTTPClient()
 	}
 	if gw != nil {
-		// The provider declares that its traffic needs rewriting, so the
-		// adapter sits under the client and sees the requests the SDK built.
 		gatewayToken := apiKey
 		if token != nil {
 			gatewayToken = token.AccessToken
 		}
-		var base http.RoundTripper
-		if httpClient != nil {
-			base = httpClient.Transport
-		}
-		adapter, err := gateway.New(gw, gatewayToken, base)
+		adapter, err := gatewayTransport(gw, gatewayToken, c.cfg.Config().Options.Debug)
 		if err != nil {
 			return nil, fmt.Errorf("gateway adapter for provider %s: %w", providerID, err)
 		}
+		httpClient = &http.Client{Transport: adapter}
+	}
+	if stripAPIKey {
 		if httpClient == nil {
 			httpClient = &http.Client{}
 		}
-		httpClient.Transport = adapter
+		httpClient.Transport = stripAPIKeyTransport{base: httpClient.Transport}
 	}
 	if httpClient != nil {
 		opts = append(opts, anthropic.WithHTTPClient(httpClient))
 	}
 	return anthropic.New(opts...)
+}
+
+type stripAPIKeyTransport struct {
+	base http.RoundTripper
+}
+
+func (t stripAPIKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.Header.Del("X-Api-Key")
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(clone)
 }
 
 func (c *coordinator) buildOpenaiProvider(baseURL, apiKey string, headers map[string]string, token *oauth.Token, wireType catwalk.Type) (fantasy.Provider, error) {
@@ -1683,24 +1704,15 @@ func (c *coordinator) buildGoogleProvider(baseURL, apiKey string, headers map[st
 		httpClient = log.NewHTTPClient()
 	}
 	if providerCfg.Gateway != nil {
-		// The provider declares that its traffic needs rewriting, so the
-		// adapter sits under the client and sees the requests the SDK built.
 		token := apiKey
 		if providerCfg.OAuthToken != nil {
 			token = providerCfg.OAuthToken.AccessToken
 		}
-		var base http.RoundTripper
-		if httpClient != nil {
-			base = httpClient.Transport
-		}
-		adapter, err := gateway.New(providerCfg.Gateway, token, base)
+		adapter, err := gatewayTransport(providerCfg.Gateway, token, c.cfg.Config().Options.Debug)
 		if err != nil {
 			return nil, fmt.Errorf("gateway adapter for provider %s: %w", providerCfg.ID, err)
 		}
-		if httpClient == nil {
-			httpClient = &http.Client{}
-		}
-		httpClient.Transport = adapter
+		httpClient = &http.Client{Transport: adapter}
 	}
 	if httpClient != nil {
 		opts = append(opts, google.WithHTTPClient(httpClient))
@@ -1739,6 +1751,19 @@ func (c *coordinator) notifiesOnRevokedToken(providerID string) bool {
 	}
 	pc, ok := c.cfg.Config().Providers.Get(providerID)
 	return ok && pc.UsesOAuth()
+}
+
+// gatewayTransport puts the adapter under the SDK client so it sees the
+// requests the SDK built, on an HTTP/1.1 base when the gateway pins it.
+func gatewayTransport(gw *oauth.GatewaySpec, token string, debug bool) (*gateway.Adapter, error) {
+	base := http.DefaultTransport
+	if gw.HTTP1 {
+		base = httpx.HTTP1Transport()
+	}
+	if debug {
+		base = &log.HTTPRoundTripLogger{Transport: base}
+	}
+	return gateway.New(gw, token, base)
 }
 
 func (c *coordinator) isAnthropicThinking(model config.SelectedModel) bool {

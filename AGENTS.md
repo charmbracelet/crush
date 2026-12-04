@@ -105,8 +105,8 @@ internal/
   independent of fantasy and agent — it takes inputs, runs commands,
   returns decisions. The `hookedTool` decorator in
   `internal/agent/hooked_tool.go` wraps tools at the coordinator level.
-  Hooks run before permission checks. See `docs/hooks/README.md` for the user-facing
-  protocol.
+  Hooks run before permission checks. See `docs/integrations/hooks/` for
+  the user-facing protocol.
 - **CGO disabled**: builds with `CGO_ENABLED=0` and
   `GOEXPERIMENT=greenteagc`.
 

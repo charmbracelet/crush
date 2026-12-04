@@ -72,6 +72,13 @@
           "type": "array",
           "description": "OAuth scopes to request"
         },
+        "refresh_scopes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "OAuth scopes sent when refreshing a token instead of scopes"
+        },
         "authorize_url": {
           "type": "string",
           "format": "uri",
@@ -899,6 +906,16 @@
           "type": "array",
           "description": "Paths to directories containing Agent Skills (folders with SKILL.md files)"
         },
+        "global_skills_paths": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "~/.config/crush/skills"
+            ]
+          },
+          "type": "array",
+          "description": "Global Agent Skills directories. When set, these replace the default global directories (~/.config/crush/skills, ~/.config/agents/skills, ~/.agents/skills, ~/.claude/skills)"
+        },
         "tui": {
           "$ref": "#/$defs/TUIOptions",
           "description": "Terminal user interface options"
@@ -1547,6 +1564,9 @@
         "expires_at": {
           "type": "integer"
         },
+        "no_expiry": {
+          "type": "boolean"
+        },
         "client": {
           "$ref": "#/$defs/OAuthClient"
         }
@@ -1623,7 +1643,7 @@
           "format": "uri",
           "description": "URL of the endpoint that reports remaining quota",
           "examples": [
-            "https://api.example.com/v1internal:retrieveUserQuotaSummary"
+            "https://api.example.com/v1/quota"
           ]
         },
         "method": {

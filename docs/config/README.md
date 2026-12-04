@@ -108,6 +108,22 @@ not discover or execute a `crushrc` from those locations.
 > (`%LOCALAPPDATA%\crush` on Windows). This is application state, and should
 > not be edited by hand.
 
+### Starting clean
+
+`crush --clean` starts Crush without reading any of the above: no system,
+global, or project config, no plugins, skills, context files such as
+`AGENTS.md`, or custom commands, and no saved sessions. Crush keeps its config
+and data in a scratch directory for that run, so onboarding and anything else
+it saves are discarded when it exits, and it writes nothing into the project.
+You stay signed in: the API keys and logins you saved are carried over, and a
+login Crush renews is saved back so your other sessions keep working. A login
+to a provider that a plugin adds needs that plugin's provider, so when you have
+one Crush runs your global plugins once at startup to find it, and uses
+nothing else they set. API keys and credentials from the environment still
+work, and `.gitignore` and `.crushignore` files still hide what they hide.
+`--clean` can't be combined with `--data-dir`, `--host`, `--session`, or
+`--continue`.
+
 ## Command Reference
 
 The sections below read like CLI help. Entity commands use `add` to create or
@@ -168,6 +184,7 @@ Flags:
       --oauth-client-id string      OAuth client ID
       --oauth-client-secret string  OAuth client secret (confidential clients)
       --oauth-scope string          request a scope (repeatable)
+      --oauth-refresh-scope string  scope a refresh names instead (repeatable)
       --oauth-auth-url URL          authorization endpoint
       --oauth-token-url URL         token endpoint
       --oauth-device-url URL        device authorization endpoint (RFC 8628)
@@ -264,19 +281,17 @@ parameter such as `audience` are covered by `--oauth-redirect-uri`,
 `--oauth-param`. Confidential clients whose server expects HTTP Basic auth
 set `--oauth-secret-basic true`.
 
-Some token endpoints only answer a request identifying the client they know,
-down to its User-Agent, and reject anything else with an opaque "invalid
-request format". `--oauth-token-header KEY VALUE` (repeatable) declares the
-headers those calls carry, so the plugin supplies the identity rather than
-Crush. A server that takes JSON bodies instead of the RFC 6749 form encoding
+Some token endpoints need extra headers on every call, such as a tenant or an
+API version. `--oauth-token-header KEY VALUE` (repeatable) declares them. A
+server that takes JSON bodies instead of the RFC 6749 form encoding
 sets `--oauth-token-encoding json`; with JSON, the authorization-code exchange
 also carries the flow's state, which those servers expect:
 
 ```bash
-provider add example-sub \
-  --type openai-compat \
+provider add example \
+  --type completions \
   --base-url "https://api.example.com/v1" \
-  --oauth-token-header User-Agent "example-cli/2.1.0" \
+  --oauth-token-header X-Tenant "example-tenant" \
   --oauth-token-encoding json
 ```
 
@@ -312,9 +327,9 @@ provider add example \
 
 ```text
 $ crush usage
-Google AI Subscription
-  Gemini Models · Weekly Limit Remaining: 99% left · resets in 6d 22h
-  Gemini Models · Five Hour Limit Remaining: 99% left · resets in 3h 57m
+Example Plan
+  Standard Models · Weekly Limit Remaining: 1% used · resets in 6d 22h
+  Standard Models · Five Hour Limit Remaining: 1% used · resets in 3h 57m
 ```
 
 The response is walked with [gjson](https://github.com/tidwall/gjson) paths.
@@ -335,8 +350,7 @@ that field with `--usage-spent-percent`, as a whole percentage from 0 to 100,
 and the meter shows its complement. The unit is in the flag name because the
 number alone cannot carry it: a plan 1% spent and a plan fully spent are both
 written as `1`. The provider's credential (its login token or API key) and
-`--extra-header` values are sent with the request, which matters for gateways
-that only answer a request identifying a supported client.
+`--extra-header` values are sent with the request.
 
 The same figures appear in the UI while the model is in use: the header
 shows a compact `◆ 5h 99% · weekly 99%` for the current model, and the
@@ -349,8 +363,8 @@ display shows the two limits that apply rather than every limit on the plan:
 provider add example \
   --usage-url "https://api.example.com/quota" \
   --usage-groups groups \
-  --usage-model-group gemini "Gemini" \
-  --usage-model-group cld "Claude"
+  --usage-model-group fast "Fast models" \
+  --usage-model-group pro "Pro models"
 ```
 
 A provider with one plan-wide allowance needs no mapping at all: every meter
@@ -376,12 +390,16 @@ and returns any of `url` (the request is re-addressed, and the Host header with
 it), `headers` to set, `drop_headers` to remove, and `body` to replace:
 
 ```bash
-provider add example   --type google   --base-url "https://api.example.com/"   --gateway-request '
+provider add example \
+  --type google \
+  --base-url "https://api.example.com/" \
+  --gateway-request '
       .url as $u | .body as $b | .token as $t | .request_id as $id
-      | {url: ("https://gateway.example.com/v1internal" + ($u | capture(":/(?<v>[a-zA-Z]+)$").v)),
+      | {url: ("https://gateway.example.com/v1internal:" + ($u | capture(":(?<v>[a-zA-Z]+)").v)),
          headers: {Authorization: ("Bearer " + $t), "Content-Type": "application/json"},
          drop_headers: ["x-goog-api-key"],
-         body: {model: $b.model, requestId: $id, request: $b}}'   --gateway-response '(.body.response // .body)'
+         body: {model: $b.model, requestId: $id, request: $b}}' \
+  --gateway-response 'if .event then [(.data.response // .data)] else (.body.response // .body) end'
 ```
 
 The response program runs once per reply: for a plain body it receives
@@ -405,9 +423,8 @@ with a per-request id, cannot do either in plain jq. Catalog programs speak the
 same dialect.
 
 `--gateway-http1 true` stops the transport negotiating HTTP/2, which Go does
-by default against servers that offer it. A provider being addressed as some
-other client's own is usually expected to sound like it, and the JS runtimes
-most of these clients ship on speak HTTP/1.1.
+by default against servers that offer it. Use it for a gateway that only works
+over HTTP/1.1.
 
 #### Model catalog
 
@@ -425,9 +442,9 @@ objects in the same shape a config file uses for a model — `id`, `name`,
 entry with no id is skipped.
 
 ```bash
-provider add example --type anthropic --base-url "https://api.anthropic.com" \
+provider add example --type messages --base-url "https://api.example.com" \
   --catalog-url "/v1/models" \
-  --catalog-header anthropic-version "2023-06-01" \
+  --catalog-header X-Api-Version "2025-01-01" \
   --catalog-program '
     .data | map({
       id,
@@ -454,7 +471,7 @@ default effort costs you nothing else about it:
 
 ```bash
 provider add example --catalog-url "/v1/models" --catalog-program '…'
-model add example/claude-opus-5-5 --reasoning-effort medium
+model add example/big-model --reasoning-effort medium
 ```
 
 Booleans are the exception: a declaration can add a capability, not veto one,
@@ -483,8 +500,8 @@ yourself — a plugin is Bash, so it can fetch a price list and pass the flags:
 provider add example --flat-rate true --usage-url "https://api.example.com/quota"
 
 # Prices are just configuration: fetch them at load time if you have a source.
-price=$(curl -fsSL "https://example.com/prices/gemini-3.8-flash.json" | jq -r .input)
-model add example/gemini-3.8-flash --name "Gemini 3.8 Flash" --price-input "$price"
+price=$(curl -fsSL "https://example.com/prices/code-1.json" | jq -r .input)
+model add example/code-1 --name "Code 1" --price-input "$price"
 ```
 
 ### plugins
@@ -503,6 +520,9 @@ overrides a global one, and your own crushrc overrides both, so a plugin never
 traps a project. A failing plugin fails the load, exactly like a failing
 crushrc — and like a crushrc, a plugin is trusted code with your shell
 privileges: review it before you install it.
+
+For a gentler walkthrough of writing and installing plugins, see
+[docs/plugins](../plugins/README.md).
 
 `crush plugin` installs them from GitHub instead of by hand:
 
@@ -527,11 +547,6 @@ A provider that declares an OAuth flow is a sign-in candidate until
 `crush login <id>` stores its token: it appears in the model picker but is
 not treated as a configured provider, so Crush asks you to authenticate
 rather than selecting it with no credential.
-
-One declared this way can carry any OAuth flow and quota report: for
-instance a Google AI subscription (Antigravity) provider, with Google's
-OAuth client, the gateway's models, and the client secret supplied through
-an environment variable the plugin expands.
 
 ### model
 
@@ -957,11 +972,14 @@ When the agent calls the tool:
 - Only the coder agent gets custom tools; the read-only task and plan agents
   do not.
 
-Parameter names must be lowercase shell identifiers. A tool name must match
-`^[a-zA-Z0-9_-]{1,64}$`, must not be a built-in tool's, and must not start with
-`mcp_`. A broken declaration fails the load, naming the tool. A later config
-can tweak a plugin's tool (`tool add jira_search --timeout 120`) or turn it off
-(`--disabled true`) without repeating it.
+Parameter names must be lowercase shell identifiers. Each `--schema` property
+must be an object named like `^[a-zA-Z0-9_.-]{1,64}$`, and its `type`, if set,
+a JSON Schema type. A tool name must match `^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$`,
+must not be a built-in tool's, and must not start with `mcp_`. A broken
+declaration fails the load, naming the tool. A later config can tweak a
+plugin's tool (`tool add jira_search --timeout 120`) or turn it off
+(`--disabled true`) without repeating it. Such settings for a tool nothing
+declares, say after its plugin is removed, are ignored with a warning.
 
 #### `tool action`
 
@@ -1105,6 +1123,8 @@ List Keys:
   context-path string             append a project context path
   global-context-path string      append a global context path
   skill-path string               append a skill directory
+  global-skill-path string        replace the default global skill
+                                  directories (repeatable)
   disable-skill string            hide a skill from the agent
 ```
 
@@ -1172,6 +1192,7 @@ Available Keys:
   context-path          clear project context paths
   global-context-path   clear global context paths
   skill-path            clear additional skill directories
+  global-skill-path     restore the default global skill directories
   disable-skill         clear disabled skill names
 ```
 

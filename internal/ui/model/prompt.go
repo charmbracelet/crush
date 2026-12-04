@@ -517,3 +517,9 @@ func loadJoyTheme(data []byte) (*joyeditor.Theme, error) {
 	}
 	return joyeditor.LoadTheme("crush", dir, true) //nolint:wrapcheck
 }
+
+// SetCursorPosition moves the cursor to a line and rune column.
+func (p *promptEditor) SetCursorPosition(line, col int) {
+	p.ensure()
+	_ = p.Editor.SetCursorPosition(line, col)
+}

@@ -401,8 +401,10 @@ func TestPermissions_ContentMemoizedPerWidth(t *testing.T) {
 	p.Draw(uv.NewScreenBuffer(100, 30), image.Rect(0, 0, 100, 30))
 	require.NotEmpty(t, p.contentCache)
 	require.LessOrEqual(t, len(p.contentCache), maxContentCacheWidths)
+	// Compared without color: Chroma gives each regex match 250ms, so on a
+	// loaded runner a token can come out highlighted differently.
 	for w, out := range p.contentCache {
-		require.Equal(t, p.renderToolContent(w), out)
+		require.Equal(t, ansi.Strip(p.renderToolContent(w)), ansi.Strip(out))
 	}
 
 	// A marker in the cache shows later frames reuse it.

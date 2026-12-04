@@ -184,3 +184,50 @@ func TestModelsListFilterMatchesPerGroup(t *testing.T) {
 	}
 	require.Greater(t, matched, 5, "most queries should match something")
 }
+
+// Switching between the large and small model rebuilds the groups; the
+// search typed so far must still apply to them.
+func TestModelsListSetGroupsKeepsFilter(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	p := catwalk.Provider{ID: "openai", Name: "OpenAI"}
+	group := func() ModelGroup {
+		g := NewModelGroup(&sty, p.Name, true)
+		g.AppendItems(
+			NewModelItem(&sty, p, catwalk.Model{ID: "gpt-5", Name: "GPT 5"}, ModelTypeLarge, false),
+			NewModelItem(&sty, p, catwalk.Model{ID: "mini", Name: "Mini"}, ModelTypeLarge, false),
+		)
+		return g
+	}
+
+	l := NewModelsList(&sty)
+	l.SetGroups(group())
+	l.SetFilter("mini")
+	filtered := l.Len()
+
+	l.SetGroups(group())
+	require.Equal(t, filtered, l.Len(), "the filter survives new groups")
+}
+
+// A search that hides the model being looked for keeps the selection, rather
+// than leaving it on the last match.
+func TestModelsListSetSelectedItemMissKeepsSelection(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	p := catwalk.Provider{ID: "openai", Name: "OpenAI"}
+	g := NewModelGroup(&sty, p.Name, true)
+	for _, id := range []string{"mini-a", "mini-b", "gpt-5"} {
+		g.AppendItems(NewModelItem(&sty, p, catwalk.Model{ID: id, Name: id}, ModelTypeLarge, false))
+	}
+
+	l := NewModelsList(&sty)
+	l.SetGroups(g)
+	l.SetFilter("mini")
+	l.SelectFirst()
+	first := l.SelectedItem().(*ModelItem).ID()
+
+	require.False(t, l.SetSelectedItem("openai:gpt-5"))
+	require.Equal(t, first, l.SelectedItem().(*ModelItem).ID())
+}

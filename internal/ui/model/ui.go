@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -334,10 +335,10 @@ type UI struct {
 	frameDirty       bool
 	frameSkipPut     bool
 	frameGCArmed     bool
-	// canvas is the screen buffer View draws into. It is reused across
-	// frames and only reallocated when the terminal size changes; Draw
-	// clears it before drawing anything.
-	canvas uv.ScreenBuffer
+	// dialogMotionOnly marks an update that only moved the pointer over
+	// the dialogs, so View redraws just them over the kept backdrop.
+	dialogMotionOnly bool
+	renderer         frameRenderer
 	// planReadySessionID holds the session whose plan run emitted the
 	// plan-ready marker but has not been confirmed for execution yet. It
 	// lets the user reopen the handoff prompt after dismissing it.
@@ -623,8 +624,11 @@ type UI struct {
 
 	// mouse highlighting related state
 	lastClickTime time.Time
-	hoverX        int
-	hoverY        int
+	// lastActivation is where and when a click last activated a control.
+	// See the tea.MouseClickMsg case in Update.
+	lastActivation clickActivation
+	hoverX         int
+	hoverY         int
 
 	// subAgentsRunning is how many subagents were still working as of the
 	// last update. Counting them walks the whole transcript, and the header
@@ -1068,6 +1072,60 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// Update terminal capabilities
 	m.caps.Update(msg)
 	m.trackTurnOutcome(msg)
+	if paste, ok := msg.(tea.PasteMsg); ok {
+		// A text input's sanitizer turns \r and \n into separate line
+		// breaks, so every input gets the paste with LF line endings.
+		paste.Content = strings.ReplaceAll(paste.Content, "\r\n", "\n")
+		msg = paste
+	}
+	if click, ok := msg.(tea.MouseClickMsg); ok {
+		// We only use the left button for now.
+		if click.Button != tea.MouseLeft {
+			return m, nil
+		}
+		// A habitual double-click sends its second click right after the
+		// first one opened, closed, or toggled something. Ignoring that
+		// second press on the same cell stops it from acting on whatever is
+		// now under the pointer, while a quick click elsewhere still acts.
+		if m.lastActivation.repeatedBy(click) {
+			return m, nil
+		}
+	}
+	// An open dialog is modal: it takes pointer input and pastes, and
+	// nothing it covers sees them. The docked terminal is the exception:
+	// input outside its panel reaches the view behind it.
+	if m.dialog.HasDialogs() && m.frontTerminal() == nil {
+		switch msg := msg.(type) {
+		case tea.MouseClickMsg:
+			m.releasePointerBeneathDialog()
+			action := m.dialog.Update(msg)
+			if dialog.Activates(action) {
+				m.lastActivation = activatedBy(msg)
+			}
+			return m, m.handleDialogAction(action)
+		case tea.MouseMotionMsg:
+			// Moving the pointer over the dialogs changes only the dialogs,
+			// unless it ends a gesture begun beneath them.
+			m.dialogMotionOnly = !m.chat.mouseDown && !m.textareaMouseSelecting
+			m.releasePointerBeneathDialog()
+			m.dialog.Update(msg)
+			return m, nil
+		case tea.MouseReleaseMsg:
+			m.releasePointerBeneathDialog()
+			// The mode menu acts on a release: one that ends a drag over a
+			// mode picks it.
+			if m.frontModeMenu() != nil {
+				return m, m.handleDialogMsg(msg)
+			}
+			m.dialog.Update(msg)
+			return m, nil
+		case common.CoalescedWheelMsg:
+			m.dialog.Update(msg)
+			return m, nil
+		case tea.PasteMsg:
+			return m, m.handleDialogMsg(msg)
+		}
+	}
 	switch msg := msg.(type) {
 	case tea.EnvMsg:
 		// Is this Windows Terminal?
@@ -1580,11 +1638,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Batch(cmds...)
 		}
-		if m.dialog.HasDialogs() && m.frontTerminal() == nil {
-			if cmd := m.handleDialogMsg(msg); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-			return m, tea.Batch(cmds...)
+		// Clicks in the textarea move the cursor, which re-checks its @word.
+		if m.completionsOpen && !image.Pt(msg.X, msg.Y).In(m.textareaArea()) {
+			m.closeCompletions()
 		}
 
 		// The mode badge opens the mode menu. The press is kept so that
@@ -1602,6 +1658,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
 				if done, handled := clickable.HandleMouseClick(msg.X, msg.Y); handled {
+					m.lastActivation = activatedBy(msg)
+					if cmd := m.handleClickFocus(msg); cmd != nil {
+						cmds = append(cmds, cmd)
+					}
 					if done {
 						prev := m.activeInline
 						m.activeInline = nil
@@ -1625,9 +1685,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Check if the click landed on an attachment's remove button.
 		// The attachment chips are rendered on the first row of the
 		// editor layout area, above the textarea.
-		if m.activeInline == nil && msg.Button == uv.MouseLeft && len(m.attachments.List()) > 0 && msg.Y == m.layout.editor.Min.Y {
+		if m.activeInline == nil && len(m.attachments.List()) > 0 && msg.Y == m.layout.editor.Min.Y {
 			relX := msg.X - m.layout.editor.Min.X
 			if m.changeAttachments(func() bool { return m.attachments.HandleClick(relX) }) {
+				m.lastActivation = activatedBy(msg)
 				return m, tea.Batch(cmds...)
 			}
 		}
@@ -1647,7 +1708,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Adjust for chat area position
 			x -= m.layout.main.Min.X
 			y -= m.layout.main.Min.Y
-			if !image.Pt(msg.X, msg.Y).In(m.layout.sidebar) {
+			if image.Pt(msg.X, msg.Y).In(m.layout.main) {
 				if handled, cmd := m.chat.HandleMouseDown(x, y); handled {
 					m.lastClickTime = time.Now()
 					if cmd != nil {
@@ -1662,10 +1723,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// panel; everything else goes to the view behind it. Other dialogs
 		// still own the whole screen.
 		if m.terminalTakesMouse(image.Pt(msg.X, msg.Y), false) {
-			m.dialog.Update(msg)
-			return m, tea.Batch(cmds...)
-		}
-		if m.dialog.HasDialogs() && m.frontTerminal() == nil {
 			m.dialog.Update(msg)
 			return m, tea.Batch(cmds...)
 		}
@@ -1730,18 +1787,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.dialog.Update(msg)
 			return m, tea.Batch(cmds...)
 		}
-		// Only the mode menu acts on a release: one that ends a drag over a
-		// mode picks it.
-		if m.frontModeMenu() != nil {
-			if cmd := m.handleDialogMsg(msg); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-			return m, tea.Batch(cmds...)
-		}
-		if m.dialog.HasDialogs() && m.frontTerminal() == nil {
-			m.dialog.Update(msg)
-			return m, tea.Batch(cmds...)
-		}
 
 		if m.activeInline != nil {
 			if selectable, ok := m.activeInline.(dialog.MouseSelectableEditor); ok {
@@ -1793,10 +1838,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// panel so full-screen programs scroll; elsewhere they scroll the
 		// chat behind it.
 		if m.terminalTakesMouse(image.Pt(msg.Mouse.X, msg.Mouse.Y), false) {
-			m.dialog.Update(msg)
-			return m, tea.Batch(cmds...)
-		}
-		if m.dialog.HasDialogs() && m.frontTerminal() == nil {
 			m.dialog.Update(msg)
 			return m, tea.Batch(cmds...)
 		}
@@ -1971,6 +2012,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Msg:  text,
 			TTL:  10 * time.Second,
 		}))
+	case app.CatalogsRefreshedMsg:
+		if models, ok := m.dialog.Dialog(dialog.ModelsID).(*dialog.Models); ok {
+			if err := models.ReloadProviders(); err != nil {
+				slog.Warn("Failed to show the refreshed models", "error", err)
+			}
+		}
 	case workspace.ConnectionEvent:
 		cmds = append(cmds, m.handleConnectionEvent(msg)...)
 	case workspace.HostThemeEvent:
@@ -2073,6 +2120,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// tea.Sequence.
 	m.subAgentsRunning = m.runningSubAgents()
 	if m.state == uiChat {
+		if m.dialog.HasDialogs() {
+			m.releasePointerBeneathDialog()
+		}
 		if cmd := m.ensureAnimating(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
@@ -2486,6 +2536,36 @@ func (m *UI) handleClickFocus(msg tea.MouseClickMsg) (cmd tea.Cmd) {
 	return cmd
 }
 
+// clickActivation is where and when a left click activated a control.
+type clickActivation struct {
+	at   time.Time
+	cell image.Point
+}
+
+// activatedBy records that msg activated a control.
+func activatedBy(msg tea.MouseClickMsg) clickActivation {
+	return clickActivation{at: time.Now(), cell: image.Pt(msg.X, msg.Y)}
+}
+
+// repeatedBy reports whether msg is the second press of a double click that
+// began with this activation: a click on the same cell, soon after.
+func (a clickActivation) repeatedBy(msg tea.MouseClickMsg) bool {
+	return image.Pt(msg.X, msg.Y) == a.cell && time.Since(a.at) < doubleClickThreshold
+}
+
+// releasePointerBeneathDialog ends gestures begun beneath a dialog, because
+// the dialog now receives their remaining motion and release.
+func (m *UI) releasePointerBeneathDialog() {
+	if m.chat.mouseDown {
+		m.chat.ClearMouse()
+	}
+	if m.textareaMouseSelecting {
+		m.textareaMouseSelecting = false
+		// Off-screen, so the release lands on none of joy's own controls.
+		_, _ = m.prompt.Update(tea.MouseReleaseMsg{X: -1, Y: -1, Button: tea.MouseLeft})
+	}
+}
+
 // focusActiveInline moves focus between an inline editor and the chat while
 // preserving the editor and reconciling any collapsed layout.
 func (m *UI) focusActiveInline(focus uiFocusState) {
@@ -2654,8 +2734,12 @@ func (m *UI) handleChildSessionMessage(event pubsub.Event[message.Message]) tea.
 }
 
 func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
+	return m.handleDialogAction(m.dialog.Update(msg))
+}
+
+// handleDialogAction applies an action the front dialog returned.
+func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	var cmds []tea.Cmd
-	action := m.dialog.Update(msg)
 	if action == nil {
 		return tea.Batch(cmds...)
 	}
@@ -4138,7 +4222,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 
 				// Check for @ trigger before passing to textarea.
 				curValue := m.prompt.Value()
-				curIdx := len(curValue)
+				curIdx := m.textareaCursorOffset()
 
 				// Trigger completions on @.
 				if msg.String() == "@" && !m.completionsOpen && m.prompt.Inserting() {
@@ -4204,25 +4288,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				// After updating textarea, check if we need to filter completions.
 				// Skip filtering on the initial @ keystroke since items are loading async.
 				if m.completionsOpen && msg.String() != "@" {
-					newValue := m.prompt.Value()
-					newIdx := len(newValue)
-
-					// Close completions if cursor moved before start.
-					if newIdx <= m.completionsStartIndex {
-						m.closeCompletions()
-					} else if msg.String() == "space" {
-						// Close on space.
-						m.closeCompletions()
-					} else {
-						// Extract current word and filter.
-						word := m.textareaWord()
-						if strings.HasPrefix(word, "@") {
-							m.completionsQuery = word[1:]
-							m.completions.Filter(m.completionsQuery)
-						} else if m.completionsOpen {
-							m.closeCompletions()
-						}
-					}
+					m.syncCompletionsToCursor()
 				}
 			}
 		case uiFocusMain:
@@ -4364,8 +4430,9 @@ func (m *UI) drawHeader(scr uv.Screen, area uv.Rectangle) {
 	)
 }
 
-// Draw implements [uv.Drawable] and draws the UI model.
-func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+// drawBackdrop draws everything beneath the dialogs and returns the cursor
+// to show when no dialog is open.
+func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	layout := m.generateLayout(area.Dx(), area.Dy())
 
 	if m.layout != layout {
@@ -4501,28 +4568,13 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		})
 	}
 
-	// This needs to come last to overlay on top of everything. We always pass
-	// the full screen bounds because the dialogs will position themselves
-	// accordingly. The interactive terminal is the exception: when it is
-	// docked it draws inside its slice of the chat column so the rest of the
-	// UI stays visible.
-	if m.dialog.HasDialogs() {
-		// Tell the terminal whether it owns the keyboard: it shows the
-		// real cursor when it does and paints a ghost caret otherwise.
-		if terminal := m.frontTerminal(); terminal != nil {
-			terminal.SetFocused(m.focus == uiFocusTerminal)
-		}
-		switch {
-		case m.activeTerminal != nil && m.layout.terminal.Dy() > 0:
-			cur := m.dialog.DrawDocked(scr, scr.Bounds(), m.layout.terminal, dialog.TerminalID)
-			// A docked terminal only owns the cursor while it holds focus.
-			// Tabbed away from, the focused view (usually the editor) shows
-			// its own; a different dialog on top owns it regardless.
-			if m.focus == uiFocusTerminal || m.frontTerminal() == nil {
-				return cur
-			}
-		default:
-			return m.dialog.Draw(scr, scr.Bounds())
+	// The interactive terminal is drawn here rather than with the other
+	// dialogs when it is docked in front: it then belongs to the view, and
+	// the editor behind it keeps the cursor while the terminal is unfocused.
+	if m.terminalInBackdrop() {
+		cur := m.drawDialogs(scr, scr.Bounds())
+		if m.focus == uiFocusTerminal {
+			return cur
 		}
 	}
 
@@ -4609,25 +4661,13 @@ func (m *UI) View() tea.View {
 		}
 	}
 
-	// Reuse the canvas between frames: a full-screen buffer is the largest
-	// allocation of a frame. This relies on Draw clearing the screen
-	// before it draws anything.
-	if m.canvas.RenderBuffer == nil || m.canvas.Width() != m.width || m.canvas.Height() != m.height {
-		m.canvas = uv.NewScreenBuffer(m.width, m.height)
+	var dialogs func(uv.Screen, uv.Rectangle) *tea.Cursor
+	if m.dialog.HasDialogs() && !m.terminalInBackdrop() {
+		dialogs = m.drawDialogs
 	}
-	canvas := m.canvas
-	v.Cursor = m.Draw(canvas, canvas.Bounds())
-
-	content := strings.ReplaceAll(canvas.Render(), "\r\n", "\n") // normalize newlines
-	contentLines := strings.Split(content, "\n")
-	for i, line := range contentLines {
-		// Trim trailing spaces for concise rendering
-		contentLines[i] = strings.TrimRight(line, " ")
-	}
-
-	content = strings.Join(contentLines, "\n")
-
-	v.Content = content
+	content, cursor := m.renderer.frame(m.width, m.height, m.dialogMotionOnly, m.drawBackdrop, dialogs)
+	m.dialogMotionOnly = false
+	v.Content, v.Cursor = content, cursor
 	if cacheable {
 		m.storeFrame(key, content, v.Cursor)
 	}
@@ -5100,21 +5140,22 @@ func (m *UI) updateTextarea(msg tea.Msg) tea.Cmd {
 	return m.updateTextareaWithPrevHeight(msg, m.prompt.Height())
 }
 
+// textareaArea is where the textarea is drawn inside layout.editor, below
+// the attachments row. renderEditorView always reserves that first row (an
+// empty line when there are none), so the textarea starts one row lower.
+func (m *UI) textareaArea() image.Rectangle {
+	const attachmentsRow = 1
+	origin := image.Pt(m.layout.editor.Min.X, m.layout.editor.Min.Y+attachmentsRow)
+	return image.Rectangle{Min: origin, Max: origin.Add(image.Pt(m.layout.editor.Dx(), m.prompt.Height()))}
+}
+
 // forwardMouseToTextarea forwards a mouse event to the textarea with
 // coordinates translated into the textarea's local space. It reports whether
 // the event landed within the textarea's rendered region and was forwarded.
 func (m *UI) forwardMouseToTextarea(msg tea.MouseMsg) (bool, tea.Cmd) {
 	mouse := msg.Mouse()
-
-	// The textarea is rendered inside layout.editor below the attachments
-	// row. renderEditorView always reserves the first row for attachments
-	// (an empty line when there are none), so the textarea always starts
-	// one row below the editor top.
-	const attachmentsRow = 1
-	origin := image.Pt(m.layout.editor.Min.X, m.layout.editor.Min.Y+attachmentsRow)
-
-	// The textarea occupies its own height starting at the origin.
-	area := image.Rectangle{Min: origin, Max: origin.Add(image.Pt(m.layout.editor.Dx(), m.prompt.Height()))}
+	area := m.textareaArea()
+	origin := area.Min
 	if !image.Pt(mouse.X, mouse.Y).In(area) {
 		return false, nil
 	}
@@ -5128,17 +5169,16 @@ func (m *UI) forwardMouseToTextarea(msg tea.MouseMsg) (bool, tea.Cmd) {
 
 	switch msg.(type) {
 	case tea.MouseClickMsg:
-		if rel.Button != uv.MouseLeft {
-			return false, nil
-		}
 		m.textareaMouseSelecting = true
 		_, cmd := m.prompt.Update(tea.MouseClickMsg(rel))
+		m.syncCompletionsToCursor()
 		return true, cmd
 	case tea.MouseMotionMsg:
 		if !m.textareaMouseSelecting {
 			return true, nil
 		}
 		_, cmd := m.prompt.Update(tea.MouseMotionMsg(rel))
+		m.syncCompletionsToCursor()
 		return true, cmd
 	case tea.MouseReleaseMsg:
 		m.textareaMouseSelecting = false
@@ -5893,20 +5933,21 @@ func (m *UI) closeCompletions() {
 	m.completions.Close()
 }
 
-// insertCompletionText replaces the @query in the textarea with the given text.
-// Returns false if the replacement cannot be performed.
+// insertCompletionText replaces the @word that opened the popup with text
+// and a space, and puts the cursor after that space. Returns false if the
+// @word is gone.
 func (m *UI) insertCompletionText(text string) bool {
-	value := m.prompt.Value()
-	if m.completionsStartIndex > len(value) {
+	start, end, ok := m.completionsSpan()
+	if !ok {
 		return false
 	}
-
-	word := m.textareaWord()
-	endIdx := min(m.completionsStartIndex+len(word), len(value))
-	newValue := value[:m.completionsStartIndex] + text + value[endIdx:]
-	m.prompt.SetValue(newValue)
-	m.prompt.MoveToEnd()
-	m.prompt.InsertRune(' ')
+	value := m.prompt.Value()
+	rest := value[end:]
+	if !strings.HasPrefix(rest, " ") {
+		rest = " " + rest
+	}
+	m.prompt.SetValue(value[:start] + text + rest)
+	m.setTextareaCursorOffset(start + len(text) + len(" "))
 	return true
 }
 
@@ -6036,9 +6077,64 @@ func (m *UI) completionsPosition() image.Point {
 	}
 }
 
-// textareaWord returns the current word at the cursor position.
-func (m *UI) textareaWord() string {
-	return m.prompt.Word()
+// textareaCursorOffset returns the cursor's byte offset in the textarea value.
+func (m *UI) textareaCursorOffset() int {
+	lines := strings.Split(m.prompt.Value(), "\n")
+	row := min(m.prompt.Line(), len(lines)-1)
+	offset := 0
+	for _, line := range lines[:row] {
+		offset += len(line) + 1
+	}
+	line := []rune(lines[row])
+	return offset + len(string(line[:min(m.prompt.Column(), len(line))]))
+}
+
+// setTextareaCursorOffset moves the cursor to a byte offset in the textarea
+// value, the inverse of textareaCursorOffset.
+func (m *UI) setTextareaCursorOffset(offset int) {
+	before := m.prompt.Value()[:offset]
+	row := strings.Count(before, "\n")
+	m.prompt.SetCursorPosition(row, utf8.RuneCountInString(before[strings.LastIndexByte(before, '\n')+1:]))
+}
+
+// syncCompletionsToCursor filters by the @word under the cursor, and closes
+// the popup once the cursor leaves the @word that opened it. Accepting a
+// completion replaces that word, so another @word must not reuse the popup.
+func (m *UI) syncCompletionsToCursor() {
+	if !m.completionsOpen {
+		return
+	}
+	start, end, ok := m.completionsSpan()
+	if !ok {
+		m.closeCompletions()
+		return
+	}
+	cursor := m.textareaCursorOffset()
+	if cursor <= start {
+		m.closeCompletions()
+		return
+	}
+	if cursor > end {
+		m.closeCompletions()
+		return
+	}
+	m.completionsQuery = m.prompt.Value()[start+len("@") : end]
+	m.completions.Filter(m.completionsQuery)
+}
+
+// completionsSpan returns the byte range of the @word that opened the
+// popup, from its @ up to the next whitespace. ok is false once an edit
+// has removed that @.
+func (m *UI) completionsSpan() (start, end int, ok bool) {
+	value, start := m.prompt.Value(), m.completionsStartIndex
+	if start >= len(value) || value[start] != '@' {
+		return 0, 0, false
+	}
+	end = len(value)
+	if i := strings.IndexFunc(value[start:], unicode.IsSpace); i >= 0 {
+		end = start + i
+	}
+	return start, end, true
 }
 
 // isWhitespace returns true if the byte is a whitespace character.
@@ -6873,6 +6969,27 @@ func (m *UI) openInteractiveShell(command string) tea.Cmd {
 
 		return terminalSessionMsg{Session: session, UserCommand: command}
 	}
+}
+
+// terminalInBackdrop reports whether the docked terminal is the front-most
+// dialog, in which case it is drawn with the view rather than over it.
+func (m *UI) terminalInBackdrop() bool {
+	return m.activeTerminal != nil && m.layout.terminal.Dy() > 0 && m.frontTerminal() != nil
+}
+
+// drawDialogs draws the open dialogs over the screen. Dialogs position
+// themselves within the full bounds, except a docked terminal, which draws
+// inside its slice of the chat column so the rest of the UI stays visible.
+func (m *UI) drawDialogs(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+	// Tell the terminal whether it owns the keyboard: it shows the real
+	// cursor when it does and paints a ghost caret otherwise.
+	if terminal := m.frontTerminal(); terminal != nil {
+		terminal.SetFocused(m.focus == uiFocusTerminal)
+	}
+	if m.activeTerminal != nil && m.layout.terminal.Dy() > 0 {
+		return m.dialog.DrawDocked(scr, area, m.layout.terminal, dialog.TerminalID)
+	}
+	return m.dialog.Draw(scr, area)
 }
 
 // frontTerminal returns the interactive terminal dialog when it is the
@@ -7738,12 +7855,9 @@ func (m *UI) checkBangModeAfterPaste() {
 
 // handlePasteMsg handles a paste message.
 func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
-	// Normalize \r\n before the textarea sanitizer sees it.
-	msg.Content = strings.ReplaceAll(msg.Content, "\r\n", "\n")
-
 	// The focused terminal takes the paste; a terminal the user tabbed away
 	// from does not, so the paste lands in the focused view instead.
-	if m.dialog.HasDialogs() && (m.focus == uiFocusTerminal || m.frontTerminal() == nil) {
+	if m.frontTerminal() != nil && m.focus == uiFocusTerminal {
 		return m.handleDialogMsg(msg)
 	}
 

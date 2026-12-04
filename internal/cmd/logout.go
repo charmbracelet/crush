@@ -131,7 +131,7 @@ crush logout grok
 		case "xai":
 			return logoutXAI(ws)
 		default:
-			return logoutConfiguredProvider(ws, cfg, provider)
+			return logoutConfiguredProvider(ws, provider)
 		}
 	},
 }
@@ -151,7 +151,7 @@ func logoutDisplayName(cfg *config.Config, provider string) string {
 // logoutConfiguredProvider clears the stored credentials of a provider that
 // declares its own OAuth flow. Both fields go: the token, and the API key
 // that mirrors its access token.
-func logoutConfiguredProvider(ws workspace.Workspace, cfg *config.Config, provider string) error {
+func logoutConfiguredProvider(ws workspace.Workspace, provider string) error {
 	if err := cmp.Or(
 		ws.RemoveConfigField(config.ScopeGlobal, fmt.Sprintf("providers.%s.oauth", provider)),
 		ws.RemoveConfigField(config.ScopeGlobal, fmt.Sprintf("providers.%s.api_key", provider)),
@@ -159,7 +159,7 @@ func logoutConfiguredProvider(ws workspace.Workspace, cfg *config.Config, provid
 		return err
 	}
 
-	fmt.Printf("Successfully logged out of %s.\n", logoutDisplayName(cfg, provider))
+	fmt.Printf("Successfully logged out of %s.\n", logoutDisplayName(ws.Config(), provider))
 	return nil
 }
 
@@ -229,6 +229,9 @@ func pickLoggedInProvider(cfg *config.Config) (string, bool, error) {
 	var loggedIn []platformChoice
 	for id, p := range cfg.Providers.Seq2() {
 		if p.OAuthToken == nil {
+			continue
+		}
+		if _, builtin := providerDisplayNames[id]; !builtin && !p.UsesOAuth() {
 			continue
 		}
 		loggedIn = append(loggedIn, platformChoice{

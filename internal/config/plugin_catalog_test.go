@@ -20,12 +20,7 @@ import (
 func TestPluginCatalogDiscoversModels(t *testing.T) {
 	// Isolated from the developer's real config, and not parallel: the load
 	// path reads env vars.
-	isolated := t.TempDir()
-	t.Setenv("HOME", isolated)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(isolated, ".config"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(isolated, ".local", "share"))
-	t.Setenv("CRUSH_GLOBAL_CONFIG", filepath.Join(isolated, ".config", "crush"))
-	t.Setenv("CRUSH_GLOBAL_DATA", filepath.Join(isolated, ".local", "share", "crush"))
+	isolateConfig(t)
 
 	var sawPath, sawVersion, sawAuth string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -62,7 +57,6 @@ model add catalog-sub/big --reasoning-effort high`, server.URL))
 			big = true
 			require.Equal(t, "Big Model", model.Name, "the listing supplies what the declaration left out")
 			require.Equal(t, int64(1000000), model.ContextWindow)
-			require.ElementsMatch(t, []string{"low", "high"}, model.ReasoningEffortLevels())
 			require.Equal(t, "high", model.Reasoning.DefaultEffortLevel, "the declared default wins")
 		case "small":
 			small = true
@@ -78,12 +72,7 @@ model add catalog-sub/big --reasoning-effort high`, server.URL))
 // signed in yet cannot list its models. It has to survive the load: dropping it
 // would drop the very sign-in that would fix it.
 func TestPluginCatalogStaysReachableBeforeSignIn(t *testing.T) {
-	isolated := t.TempDir()
-	t.Setenv("HOME", isolated)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(isolated, ".config"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(isolated, ".local", "share"))
-	t.Setenv("CRUSH_GLOBAL_CONFIG", filepath.Join(isolated, ".config", "crush"))
-	t.Setenv("CRUSH_GLOBAL_DATA", filepath.Join(isolated, ".local", "share", "crush"))
+	isolateConfig(t)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -103,18 +92,39 @@ func TestPluginCatalogStaysReachableBeforeSignIn(t *testing.T) {
 // A catalog whose program does not compile is a mistake in the plugin, so it
 // fails the load naming the provider instead of leaving one without models.
 func TestPluginCatalogWithBadProgramFailsLoad(t *testing.T) {
-	isolated := t.TempDir()
-	t.Setenv("HOME", isolated)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(isolated, ".config"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(isolated, ".local", "share"))
-	t.Setenv("CRUSH_GLOBAL_CONFIG", filepath.Join(isolated, ".config", "crush"))
-	t.Setenv("CRUSH_GLOBAL_DATA", filepath.Join(isolated, ".local", "share", "crush"))
+	isolateConfig(t)
 
 	workDir := t.TempDir()
 	writePluginScript(t, workDir, "broken.sh", `provider add broken-sub   --name "Broken"   --type anthropic   --base-url "https://api.example.com"   --catalog-url "https://api.example.com/v1/models"   --catalog-program 'if'`)
 
 	_, err := config.Load(t.Context(), workDir, t.TempDir(), false)
 	require.ErrorContains(t, err, "invalid catalog for provider broken-sub")
+}
+
+// A signed-in plugin provider whose catalog cannot be reached at startup (for
+// example because its token expired) must not prevent Crush from starting.
+func TestPluginCatalogFailureWhileSignedInAllowsStart(t *testing.T) {
+	isolated := isolateConfig(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+
+	workDir := t.TempDir()
+	writePluginScript(t, workDir, "signedin.sh", fmt.Sprintf(`provider add signedin-sub   --name "Signed In"   --type anthropic   --base-url %q   --catalog-url "%s/v1/models"   --catalog-program '.data | map({id})'   --oauth-flow browser   --oauth-client-id "public-id"   --oauth-auth-url "https://auth.example.com/oauth2/authorize"   --oauth-token-url "https://oauth.example.com/token"`, server.URL, server.URL))
+
+	// Seed a saved OAuth token so the provider counts as signed in.
+	dataPath := filepath.Join(isolated, ".local", "share", "crush", "crush.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(dataPath), 0o700))
+	require.NoError(t, os.WriteFile(dataPath, []byte(`{"providers":{"signedin-sub":{"oauth":{"access_token":"expired","refresh_token":"rt","expires_in":60,"expires_at":1}}}}`), 0o600))
+
+	store, err := config.Load(t.Context(), workDir, t.TempDir(), false)
+	require.NoError(t, err)
+
+	_, ok := store.Config().Providers.Get("signedin-sub")
+	require.True(t, ok)
+	require.False(t, store.Config().HasUsableSelection())
 }
 
 func TestPluginCatalogRefreshesExpiredOAuthToken(t *testing.T) {

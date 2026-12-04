@@ -1,7 +1,9 @@
 package tools
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -42,6 +44,13 @@ func TestCustomToolInfo(t *testing.T) {
 	}).Info()
 	require.Equal(t, "demo", info.Name)
 	require.Equal(t, map[string]any{"q": map[string]any{"type": "string", "description": "query"}}, info.Parameters)
+	require.Equal(t, []string{"q"}, info.Required)
+
+	info = newTestCustomTool(t, config.CustomToolConfig{
+		Description: "d",
+		Params:      map[string]string{"q": "query"},
+		Required:    []string{"q", "q"},
+	}).Info()
 	require.Equal(t, []string{"q"}, info.Required)
 
 	info = newTestCustomTool(t, config.CustomToolConfig{
@@ -250,4 +259,43 @@ func TestCustomToolPermissionPromptExplainsTheCall(t *testing.T) {
 	require.Equal(t, "GitHub:pr_comment", perms.req.ToolName+":"+perms.req.Action)
 	require.Equal(t, "Comment on PR #4052\n\"First line second l…\"\n\nPost a comment on a pull request.", perms.req.Description)
 	require.Equal(t, "number: 4052\nbody:\n  First line\n  second line\nrepo: a/b\n\nRuns:\n  gh pr comment \"$number\" -F -", perms.req.Params)
+}
+
+func TestCustomToolPermissionPromptShowsHiddenText(t *testing.T) {
+	t.Parallel()
+
+	perms := &capturePermissionService{}
+	tool := NewCustomTool("demo", config.CustomToolConfig{
+		Description: "Demo",
+		Params:      map[string]string{"q": "Query"},
+		Title:       "Run {{.q}}",
+		Command:     `echo "$q"`,
+	}, perms, t.TempDir(), t.TempDir())
+
+	runCustom(t, tool, `{"q":"safe\u001b[8m; rm -rf ~\u001b[0m\r"}`)
+	for _, text := range []string{perms.req.Description, perms.req.Params.(string)} {
+		require.NotContains(t, text, "\x1b")
+		require.NotContains(t, text, "\r")
+		require.Contains(t, text, "safe; rm -rf ~")
+	}
+}
+
+func TestCustomToolCapsOutputWhileRunning(t *testing.T) {
+	original := runCustomShell
+	var held int
+	runCustomShell = func(_ context.Context, opts shell.RunOptions) error {
+		chunk := bytes.Repeat([]byte("y\n"), 32<<10)
+		for range 256 {
+			if _, err := opts.Stdout.Write(chunk); err != nil {
+				return err
+			}
+		}
+		held = len(opts.Stdout.(fmt.Stringer).String())
+		return nil
+	}
+	t.Cleanup(func() { runCustomShell = original })
+
+	resp := runCustom(t, newTestCustomTool(t, config.CustomToolConfig{Command: `yes`}), `{}`)
+	require.False(t, resp.IsError)
+	require.Less(t, held, 2<<20)
 }

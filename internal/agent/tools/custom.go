@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -14,12 +13,14 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/version"
+	"github.com/charmbracelet/x/ansi"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -77,7 +78,9 @@ func (c *CustomTool) Info() fantasy.ToolInfo {
 	for name, desc := range c.cfg.Params {
 		parameters[name] = map[string]any{"type": "string", "description": desc}
 	}
-	required := slices.Clone(c.cfg.Required)
+	// Merged configs may each append the same name; JSON Schema forbids
+	// repeats.
+	required := slices.Compact(slices.Sorted(slices.Values(c.cfg.Required)))
 	if required == nil {
 		required = []string{}
 	}
@@ -220,8 +223,8 @@ func (c *CustomTool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.
 			Path:        c.workingDir,
 			ToolName:    c.name,
 			Action:      action,
-			Description: c.permissionSummary(action, params.Input),
-			Params:      c.permissionDetails(action, input, command),
+			Description: printable(c.permissionSummary(action, params.Input)),
+			Params:      printable(c.permissionDetails(action, input, command)),
 		})
 		if err != nil {
 			return fantasy.ToolResponse{}, err
@@ -235,7 +238,7 @@ func (c *CustomTool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	var stdout, stderr bytes.Buffer
+	stdout, stderr := shell.NewCappedBuffer(), shell.NewCappedBuffer()
 	run := runCustomShell
 	script := prelude(c.Info().Parameters, input) + command
 	env := c.env(sessionID, params.Input)
@@ -249,8 +252,8 @@ func (c *CustomTool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.
 			Cwd:     c.workingDir,
 			Env:     env,
 			Stdin:   strings.NewReader(params.Input),
-			Stdout:  &stdout,
-			Stderr:  &stderr,
+			Stdout:  stdout,
+			Stderr:  stderr,
 		})
 	}()
 
@@ -386,6 +389,18 @@ func (c *CustomTool) permissionSummary(action, inputJSON string) string {
 		headline = strings.TrimSpace(title + "\n" + summary)
 	}
 	return headline + "\n\n" + what
+}
+
+// printable keeps model-supplied text from styling or hiding parts of the
+// permission prompt: escape sequences are removed and any other control
+// character but newline and tab shows as a replacement character.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
+			return r
+		}
+		return unicode.ReplacementChar
+	}, ansi.Strip(s))
 }
 
 // permissionDetails lists the call's parameters, one per line with long or

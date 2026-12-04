@@ -14,7 +14,7 @@ require (
 	charm.land/powernap v0.0.0
 	charm.land/superjoy v0.0.0
 	charm.land/tone v0.2.0
-	charm.land/turtle/shcoreutils v0.1.0
+	charm.land/turtle/shcoreutils v0.2.2
 	charm.land/x/nerdfont v0.1.0
 	charm.land/x/vcr v0.1.1
 	github.com/JohannesKaufmann/html-to-markdown v1.6.0
@@ -82,13 +82,13 @@ require (
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.60.1
-	mvdan.cc/sh/v3 v3.14.1-0.20261125142311-f2395c263723
+	mvdan.cc/sh/v3 v3.15.0
 )
 
 require (
 	charm.land/hair v0.0.0 // indirect
 	charm.land/rope v0.0.0 // indirect
-	charm.land/turtle/coreutils v0.1.0 // indirect
+	charm.land/turtle/coreutils v0.2.1 // indirect
 	charm.land/turtle/fsx v0.1.0 // indirect
 	cloud.google.com/go v0.123.0 // indirect
 	cloud.google.com/go/auth v0.24.4 // indirect

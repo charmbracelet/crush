@@ -216,7 +216,7 @@ func Find(roots []ScopedRoot, src Source) ([]Installed, error) {
 // Roots returns the plugins directories for a scope selection. Both scopes are
 // included unless global and project say otherwise, and a caller that gets two
 // false values is asking for nothing, so it gets both.
-func Roots(globalRoot, cwd string, global, project bool) []ScopedRoot {
+func Roots(globalRoot, projectRoot string, global, project bool) []ScopedRoot {
 	if !global && !project {
 		global, project = true, true
 	}
@@ -227,7 +227,7 @@ func Roots(globalRoot, cwd string, global, project bool) []ScopedRoot {
 	if project {
 		roots = append(roots, ScopedRoot{
 			Scope: ScopeProject,
-			Path:  ProjectRoot(cwd),
+			Path:  projectRoot,
 		})
 	}
 	return roots

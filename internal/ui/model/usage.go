@@ -54,24 +54,25 @@ func (m *UI) usageProviderConfig() (config.ProviderConfig, bool) {
 // fetchUsage returns a command that reads the provider's remaining quota,
 // refreshing an expired login first so a long-running session keeps a live
 // figure. It is a no-op for models whose provider declares no report. The
-// current selection is read when the command runs, not when it is built, so
-// a fetch scheduled right after a model switch — or the sign-in that
-// precedes one — reports the new provider, whose config write has landed by
-// then.
+// active provider is resolved on the UI update loop so the background command
+// never reads cfg.Agents or cfg.Models concurrently with model switches.
 func (m *UI) fetchUsage() tea.Cmd {
+	pc, ok := m.usageProviderConfig()
+	if !ok {
+		return nil
+	}
+	providerID := pc.ID
 	return func() tea.Msg {
-		pc, ok := m.usageProviderConfig()
-		if !ok {
-			return nil
-		}
 		bearer := ""
 		if pc.OAuthToken != nil {
 			if pc.OAuthToken.IsExpired() {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				if err := m.com.Workspace.RefreshOAuthToken(ctx, config.ScopeGlobal, pc.ID); err != nil {
-					slog.Warn("Usage refresh: could not refresh the provider login", "provider", pc.ID, "error", err)
-				} else if fresh, still := m.usageProviderConfig(); still {
-					pc = fresh
+				if err := m.com.Workspace.RefreshOAuthToken(ctx, config.ScopeGlobal, providerID); err != nil {
+					slog.Warn("Usage refresh: could not refresh the provider login", "provider", providerID, "error", err)
+				} else if cfg := m.com.Config(); cfg != nil && cfg.Providers != nil {
+					if fresh, still := cfg.Providers.Get(providerID); still && !fresh.Disable && fresh.Usage != nil {
+						pc = fresh
+					}
 				}
 				cancel()
 			}
@@ -82,7 +83,7 @@ func (m *UI) fetchUsage() tea.Cmd {
 		if bearer == "" {
 			resolved, err := m.com.Workspace.Resolver().ResolveValue(pc.APIKey)
 			if err != nil {
-				slog.Warn("Usage refresh: could not resolve the provider credential", "provider", pc.ID)
+				slog.Warn("Usage refresh: could not resolve the provider credential", "provider", providerID)
 				return nil
 			}
 			bearer = resolved
@@ -94,10 +95,10 @@ func (m *UI) fetchUsage() tea.Cmd {
 		if err != nil {
 			// A stale figure beats no figure, and a flaky quota endpoint
 			// must never nag the chat.
-			slog.Debug("Usage refresh failed", "provider", pc.ID, "error", err)
+			slog.Debug("Usage refresh failed", "provider", providerID, "error", err)
 			return nil
 		}
-		return usageUpdatedMsg{provider: pc.ID, meters: meters}
+		return usageUpdatedMsg{provider: providerID, meters: meters}
 	}
 }
 

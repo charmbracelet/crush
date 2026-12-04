@@ -334,3 +334,33 @@ func TestPluginCommandsAreRegistered(t *testing.T) {
 	require.ElementsMatch(t, []string{"install", "update", "list", "uninstall", "trust"}, names)
 	require.Contains(t, rootCmd.Commands(), pluginCmd, "crush plugin must reach the user")
 }
+
+func TestDotCrushGitignoreAllowsPlugins(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		initial string
+		want    string
+	}{
+		{"fresh", "", defaultGitIgnore},
+		{"legacy star", oldGitIgnore, defaultGitIgnore},
+		{"skills-only default", prevGitIgnore, defaultGitIgnore},
+		{"user customized", "# custom\n*.db\n", "# custom\n*.db\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := filepath.Join(t.TempDir(), ".crush")
+			if tc.initial != "" {
+				require.NoError(t, os.MkdirAll(dir, 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(tc.initial), 0o644))
+			}
+			require.NoError(t, createDotCrushDir(dir))
+			got, err := os.ReadFile(filepath.Join(dir, ".gitignore"))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, string(got))
+		})
+	}
+	require.Contains(t, defaultGitIgnore, "!plugins/\n")
+	require.Contains(t, defaultGitIgnore, "!plugins/**\n")
+}

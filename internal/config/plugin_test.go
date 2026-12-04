@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -214,7 +215,8 @@ model add broken/m1 --name M1`),
 }
 
 // isolateConfig points every config and data location at a temporary home, so
-// a test cannot read a real user's plugins.
+// a test cannot read a real user's plugins. AWS settings are hidden too: any
+// of them makes Bedrock usable, and Bedrock then wins the default model.
 func isolateConfig(t *testing.T) string {
 	t.Helper()
 	isolated := t.TempDir()
@@ -223,6 +225,13 @@ func isolateConfig(t *testing.T) string {
 	t.Setenv("XDG_DATA_HOME", filepath.Join(isolated, ".local", "share"))
 	t.Setenv("CRUSH_GLOBAL_CONFIG", filepath.Join(isolated, ".config", "crush"))
 	t.Setenv("CRUSH_GLOBAL_DATA", filepath.Join(isolated, ".local", "share", "crush"))
+	for _, key := range []string{
+		"AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+		"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION",
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+	} {
+		t.Setenv(key, "")
+	}
 	require.NoError(t, os.MkdirAll(filepath.Join(isolated, ".config", "crush"), 0o755))
 	return isolated
 }
@@ -301,4 +310,42 @@ model add shared/m1 --name M1`
 	pc, ok := store.Config().Providers.Get("shared")
 	require.True(t, ok)
 	require.Equal(t, "https://last.example/v1", pc.BaseURL, "the last script in name order should win")
+}
+
+// Project plugins live at the git root's .crush/plugins and must still load
+// when Crush starts in a subdirectory.
+func TestProjectPluginsResolveFromSubdirectory(t *testing.T) {
+	isolateConfig(t)
+	repo := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), "git", "init", repo)
+	require.NoError(t, cmd.Run())
+	sub := filepath.Join(repo, "a", "b")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+
+	// Before .crush exists anywhere, ProjectPluginsDir still points at the repo root.
+	requireRepoPluginsDir(t, repo, config.ProjectPluginsDir(sub))
+
+	writePlugin(t, repo, "root.sh", `provider add rootprov --type openai-compat --base-url "https://root.example/v1" --api-key k --discover-models false
+model add rootprov/m1 --name M1`)
+
+	requireRepoPluginsDir(t, repo, config.ProjectPluginsDir(sub))
+
+	store, err := config.Load(t.Context(), sub, t.TempDir(), false)
+	require.NoError(t, err)
+	_, ok := store.Config().Providers.Get("rootprov")
+	require.True(t, ok, "project plugin at repo root should load from subdirectory")
+}
+
+// requireRepoPluginsDir checks that got is repo's .crush/plugins. The root
+// is compared as a directory, not a string, because macOS (/var vs
+// /private/var) and Windows (8.3 short names) spell one path several ways.
+func requireRepoPluginsDir(t *testing.T, repo, got string) {
+	t.Helper()
+	require.Equal(t, "plugins", filepath.Base(got))
+	require.Equal(t, ".crush", filepath.Base(filepath.Dir(got)))
+	want, err := os.Stat(repo)
+	require.NoError(t, err)
+	root, err := os.Stat(filepath.Dir(filepath.Dir(got)))
+	require.NoError(t, err)
+	require.True(t, os.SameFile(want, root), "%s is not under %s", got, repo)
 }

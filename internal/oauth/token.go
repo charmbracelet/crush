@@ -50,6 +50,7 @@ type Token struct {
 	AccountID string       `json:"account_id,omitempty"`
 	ExpiresIn int          `json:"expires_in"`
 	ExpiresAt int64        `json:"expires_at"`
+	NoExpiry  bool         `json:"no_expiry,omitempty"`
 	Client    *OAuthClient `json:"client,omitempty"`
 }
 
@@ -60,6 +61,9 @@ type Token struct {
 // IsExpired treats the token as immediately expired, forcing a refresh
 // rather than guessing a lifetime.
 func (t *Token) SetExpiresAt() {
+	if t.NoExpiry {
+		return
+	}
 	if t.ExpiresIn > 0 {
 		t.ExpiresAt = time.Now().Add(time.Duration(t.ExpiresIn) * time.Second).Unix()
 		return
@@ -82,6 +86,9 @@ func (t *Token) SetExpiresAt() {
 // uses a buffer of max(expires_in/10, minRefreshBuffer) seconds to
 // trigger proactive refresh before the token actually expires.
 func (t *Token) IsExpired() bool {
+	if t.NoExpiry {
+		return false
+	}
 	return time.Now().Unix() >= (t.ExpiresAt - t.refreshBuffer())
 }
 
@@ -90,7 +97,7 @@ func (t *Token) IsExpired() bool {
 // Callers renew in the background and carry on with the current token,
 // so a turn only ever waits on an exchange when this window was missed.
 func (t *Token) ShouldRefreshAhead() bool {
-	if t.IsExpired() {
+	if t.NoExpiry || t.IsExpired() {
 		return false
 	}
 	return time.Now().Unix() >= (t.ExpiresAt - t.refreshBuffer()*aheadRefreshMultiplier)

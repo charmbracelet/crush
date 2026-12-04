@@ -19,6 +19,7 @@ import (
 	hyperp "github.com/charmbracelet/crush/internal/agent/hyper"
 	"github.com/charmbracelet/crush/internal/discover"
 	"github.com/charmbracelet/crush/internal/env"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/lock"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/oauth/copilot"
@@ -268,19 +269,41 @@ func (s *ConfigStore) ShouldOnboard() bool {
 	return true
 }
 
+// hyperClient fetches the Hyper catalog with the store's live credential.
+func (s *ConfigStore) hyperClient() realHyperClient {
+	return realHyperClient{
+		baseURL:    hyperp.BaseURL(),
+		resolveKey: func(context.Context) string { return ResolveHyperAPIKey(s.Config()) },
+		refreshToken: func(ctx context.Context) error {
+			return s.RefreshOAuthToken(ctx, ScopeGlobal, hyperp.Name)
+		},
+	}
+}
+
+// freshOAuthToken renews an expired login and returns its token, or the old
+// one when renewal fails so the caller can still try it.
+func (s *ConfigStore) freshOAuthToken(ctx context.Context, scope Scope, providerID string) *oauth.Token {
+	pc, ok := s.Config().Providers.Get(providerID)
+	if !ok || pc.OAuthToken == nil || !pc.OAuthToken.IsExpired() {
+		return pc.OAuthToken
+	}
+	if err := s.RefreshOAuthToken(ctx, scope, providerID); err != nil {
+		slog.Warn("Failed to refresh an expired OAuth token", "provider", providerID, "error", err)
+	}
+	if refreshed, ok := s.Config().Providers.Get(providerID); ok && refreshed.OAuthToken != nil {
+		return refreshed.OAuthToken
+	}
+	return pc.OAuthToken
+}
+
 // RefetchHyperProvider re-fetches the Hyper provider catalog from the
 // remote API and updates the in-memory known providers list and config.
 // This is called after OAuth authentication completes so the latest
 // models are available without restarting.
 func (s *ConfigStore) RefetchHyperProvider(ctx context.Context) error {
-	// Build a fresh client that reads the API key from the live config,
-	// not the stale snapshot captured at startup. The syncer's original
-	// client closes over the startup config and would send an expired
-	// token after OAuth re-authentication.
-	hyperSyncer.SetFetch(realHyperClient{
-		baseURL:    hyperp.BaseURL(),
-		resolveKey: func() string { return ResolveHyperAPIKey(s.Config()) },
-	}.Get)
+	// The syncer may still hold the client of another store in this
+	// process, which would present that store's credential.
+	hyperSyncer.SetFetch(s.hyperClient().Get)
 
 	hyperProvider, err := hyperSyncer.Refetch(ctx)
 	if err != nil {
@@ -404,7 +427,7 @@ func (s *ConfigStore) atomicWrite(scope Scope, fn func(current []byte) ([]byte, 
 		return err
 	}
 
-	data, err := readFile(path)
+	data, err := fsext.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			data = []byte("{}")
@@ -441,7 +464,7 @@ func (s *ConfigStore) HasConfigField(scope Scope, key string) bool {
 	if err != nil {
 		return false
 	}
-	data, err := readFile(path)
+	data, err := fsext.ReadFile(path)
 	if err != nil {
 		return false
 	}
@@ -879,23 +902,12 @@ var fetchOpenAIModels = openai.Models
 // leaves the existing catalog in place and the login still succeeds.
 func (s *ConfigStore) refetchOpenAIModels(ctx context.Context, scope Scope) {
 	const providerID = string(catwalk.InferenceProviderOpenAI)
-	pc, ok := s.Config().Providers.Get(providerID)
-	if !ok || pc.OAuthToken == nil {
+	// The models endpoint rejects a stale token with a 401.
+	token := s.freshOAuthToken(ctx, scope, providerID)
+	if token == nil {
 		return
 	}
-	// The access token may have expired since login, so renew it before
-	// asking for the catalog: the models endpoint rejects stale tokens
-	// with a 401. A failed refresh falls through and lets the fetch run
-	// on the old token, which keeps the existing catalog in place.
-	if pc.OAuthToken.IsExpired() {
-		if err := s.RefreshOAuthToken(ctx, scope, providerID); err != nil {
-			slog.Warn("Failed to refresh the ChatGPT token before fetching the model catalog", "error", err)
-		}
-		if refreshed, ok := s.Config().Providers.Get(providerID); ok && refreshed.OAuthToken != nil {
-			pc = refreshed
-		}
-	}
-	models, err := fetchOpenAIModels(ctx, pc.OAuthToken)
+	models, err := fetchOpenAIModels(ctx, token)
 	if err != nil {
 		slog.Warn("Failed to fetch ChatGPT model catalog after auth", "error", err)
 		return
@@ -940,23 +952,12 @@ var fetchGrokModels = grok.Models
 // existing catalog in place and the login still succeeds.
 func (s *ConfigStore) refetchGrokModels(ctx context.Context, scope Scope) {
 	const providerID = string(catwalk.InferenceProviderXAI)
-	pc, ok := s.Config().Providers.Get(providerID)
-	if !ok || pc.OAuthToken == nil {
+	// The models endpoint rejects a stale token with a 401.
+	token := s.freshOAuthToken(ctx, scope, providerID)
+	if token == nil {
 		return
 	}
-	// The access token may have expired since login, so renew it before
-	// asking for the catalog: the models endpoint rejects stale tokens
-	// with a 401. A failed refresh falls through and lets the fetch run
-	// on the old token, which keeps the existing catalog in place.
-	if pc.OAuthToken.IsExpired() {
-		if err := s.RefreshOAuthToken(ctx, scope, providerID); err != nil {
-			slog.Warn("Failed to refresh the Grok token before fetching the model catalog", "error", err)
-		}
-		if refreshed, ok := s.Config().Providers.Get(providerID); ok && refreshed.OAuthToken != nil {
-			pc = refreshed
-		}
-	}
-	models, err := fetchGrokModels(ctx, pc.OAuthToken)
+	models, err := fetchGrokModels(ctx, token)
 	if err != nil {
 		slog.Warn("Failed to fetch Grok model catalog after auth", "error", err)
 		return
@@ -1302,9 +1303,19 @@ func (s *ConfigStore) retryPendingPersist(ctx context.Context, providerID string
 	return s.retryPendingPersistLocked(providerID)
 }
 
-// writeTokenFields persists token as the provider's credential.
+// writeTokenFields persists token as the provider's credential. A --clean
+// start saves it back to the file its login came from as well, since the
+// refresh token that file holds has just been spent.
 func (s *ConfigStore) writeTokenFields(scope Scope, providerID string, token *oauth.Token) error {
 	fields := tokenFields(providerID, token)
+	if path := cleanLoginsPath(); path != "" && scope == ScopeGlobal {
+		// The token is still saved for this session below; failing here only
+		// means other sessions must sign in again, so it does not fail the
+		// refresh.
+		if err := saveLoginBack(path, providerID, fields); err != nil {
+			slog.Warn("Failed to save a refreshed login back for other sessions", "provider", providerID, "path", path, "error", err)
+		}
+	}
 	if s.persistTokenFields != nil {
 		return s.persistTokenFields(scope, fields)
 	}
@@ -1648,7 +1659,8 @@ func (s *ConfigStore) withRefreshLock(providerID string, fn func() error) error 
 // on demand by lock.File and is never removed (flock keys on inode, not
 // path).
 func (s *ConfigStore) refreshLockPath(providerID string) string {
-	dir := filepath.Join(filepath.Dir(s.globalDataPath), "locks")
+	// A --clean start shares the lock of the sessions its logins came from.
+	dir := filepath.Join(filepath.Dir(cmp.Or(cleanLoginsPath(), s.globalDataPath)), "locks")
 	_ = os.MkdirAll(dir, 0o755)
 	return filepath.Join(dir, fmt.Sprintf("%s.refresh.lock", providerID))
 }
@@ -1726,8 +1738,13 @@ func (s *ConfigStore) loadTokenFromDisk(scope Scope, providerID string) (*oauth.
 	if err != nil {
 		return nil, err
 	}
+	// A --clean start watches the file its logins came from, where other
+	// sessions save the tokens they refresh.
+	if clean := cleanLoginsPath(); clean != "" && scope == ScopeGlobal {
+		path = clean
+	}
 
-	data, err := readFile(path)
+	data, err := fsext.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -2014,7 +2031,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 
 	// Merge workspace config if present
 	workspacePath := filepath.Join(cfg.Options.DataDirectory, fmt.Sprintf("%s.json", appName))
-	if wsData, err := readFile(workspacePath); err == nil && len(wsData) > 0 {
+	if wsData, err := fsext.ReadFile(workspacePath); err == nil && len(wsData) > 0 {
 		if !json.Valid(wsData) {
 			return fmt.Errorf("invalid JSON in config file %s", workspacePath)
 		}

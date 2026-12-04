@@ -7,10 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
+	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/stretchr/testify/require"
 )
 
@@ -205,6 +209,28 @@ func TestHyperSync_GetCacheStoreError(t *testing.T) {
 	require.Equal(t, "Hyper", provider.Name) // Provider is still returned.
 }
 
+// Hyper serves an expired token its public catalog instead of a 401, so the
+// catalog refresh renews the login before asking.
+func TestFreshOAuthTokenRenewsExpiredLogin(t *testing.T) {
+	t.Parallel()
+	providers := csync.NewMap[string, ProviderConfig]()
+	providers.Set("hyper", ProviderConfig{
+		ID:         "hyper",
+		APIKey:     "stale-at",
+		OAuthToken: &oauth.Token{AccessToken: "stale-at", RefreshToken: "rt", ExpiresAt: 1},
+	})
+	store := &ConfigStore{
+		config:         &Config{Providers: providers},
+		globalDataPath: filepath.Join(t.TempDir(), "crush.json"),
+		exchangeToken: func(context.Context, string, string) (*oauth.Token, error) {
+			return &oauth.Token{AccessToken: "fresh-at", RefreshToken: "rt2", ExpiresAt: time.Now().Add(time.Hour).Unix()}, nil
+		},
+	}
+
+	require.Equal(t, "fresh-at", store.freshOAuthToken(t.Context(), ScopeGlobal, "hyper").AccessToken)
+	require.Equal(t, "fresh-at", ResolveHyperAPIKey(store.Config()), "the catalog fetch presents the renewed key")
+}
+
 func TestRealHyperClient_RetryOn401(t *testing.T) {
 	t.Parallel()
 
@@ -231,7 +257,7 @@ func TestRealHyperClient_RetryOn401(t *testing.T) {
 	refreshCalled := false
 	client := realHyperClient{
 		baseURL:      server.URL,
-		resolveKey:   func() string { return "test-key" },
+		resolveKey:   func(context.Context) string { return "test-key" },
 		refreshToken: func(ctx context.Context) error { refreshCalled = true; return nil },
 	}
 
@@ -254,7 +280,7 @@ func TestRealHyperClient_NoRetryWithoutRefresher(t *testing.T) {
 
 	client := realHyperClient{
 		baseURL:    server.URL,
-		resolveKey: func() string { return "test-key" },
+		resolveKey: func(context.Context) string { return "test-key" },
 	}
 
 	_, _, err := client.Get(t.Context(), "")
@@ -274,7 +300,7 @@ func TestRealHyperClient_RefreshFailureReturnsOriginalError(t *testing.T) {
 
 	client := realHyperClient{
 		baseURL:      server.URL,
-		resolveKey:   func() string { return "test-key" },
+		resolveKey:   func(context.Context) string { return "test-key" },
 		refreshToken: func(ctx context.Context) error { return errors.New("refresh failed") },
 	}
 
@@ -303,7 +329,7 @@ func TestRealHyperClient_SuccessWithoutRetry(t *testing.T) {
 	refreshCalled := false
 	client := realHyperClient{
 		baseURL:      server.URL,
-		resolveKey:   func() string { return "test-key" },
+		resolveKey:   func(context.Context) string { return "test-key" },
 		refreshToken: func(ctx context.Context) error { refreshCalled = true; return nil },
 	}
 

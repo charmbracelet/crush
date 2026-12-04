@@ -15,20 +15,9 @@ import (
 // An empty result means the token carries no email claim, which is normal for
 // providers that are not OpenID Connect.
 func EmailFromIDToken(idToken string) string {
-	if idToken == "" {
+	payload, ok := decodeJWTPayload(idToken)
+	if !ok {
 		return ""
-	}
-	parts := strings.Split(idToken, ".")
-	if len(parts) < 2 {
-		return ""
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		payload, err = base64.URLEncoding.DecodeString(parts[1])
-		if err != nil {
-			slog.Debug("Could not decode ID token payload")
-			return ""
-		}
 	}
 	var claims struct {
 		Email string `json:"email"`
@@ -37,4 +26,39 @@ func EmailFromIDToken(idToken string) string {
 		return ""
 	}
 	return claims.Email
+}
+
+// ExpiryFromJWT reads the numeric exp claim (Unix seconds) from a JWT payload.
+// Returns 0 when the token is not a JWT or carries no positive exp claim.
+func ExpiryFromJWT(token string) int64 {
+	payload, ok := decodeJWTPayload(token)
+	if !ok {
+		return 0
+	}
+	var claims struct {
+		Exp int64 `json:"exp"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.Exp <= 0 {
+		return 0
+	}
+	return claims.Exp
+}
+
+func decodeJWTPayload(token string) ([]byte, bool) {
+	if token == "" {
+		return nil, false
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) < 2 {
+		return nil, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		payload, err = base64.URLEncoding.DecodeString(parts[1])
+		if err != nil {
+			slog.Debug("Could not decode JWT payload")
+			return nil, false
+		}
+	}
+	return payload, true
 }

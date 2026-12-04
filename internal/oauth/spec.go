@@ -43,6 +43,13 @@ type AuthSpec struct {
 	// tokens behind offline_access need it listed explicitly.
 	Scopes []string `json:"scopes,omitempty" jsonschema:"description=OAuth scopes to request,example=offline_access"`
 
+	// RefreshScopes are named on a refresh in place of Scopes. A refresh
+	// cannot widen what a token was granted, and some servers reject one
+	// that names a scope the authorization asked for but the account never
+	// received, so a provider whose consent screen grants a subset declares
+	// that subset here.
+	RefreshScopes []string `json:"refresh_scopes,omitempty" jsonschema:"description=OAuth scopes sent when refreshing a token instead of scopes"`
+
 	// Endpoint URLs. Any left empty are discovered from Issuer.
 	AuthorizeURL  string `json:"authorize_url,omitempty" jsonschema:"description=Authorization endpoint URL,format=uri"`
 	TokenURL      string `json:"token_url,omitempty" jsonschema:"description=Token endpoint URL,format=uri"`
@@ -78,13 +85,30 @@ type AuthSpec struct {
 	ClientSecretBasic bool `json:"client_secret_basic,omitempty" jsonschema:"description=Send client credentials using HTTP Basic auth instead of in the request body"`
 }
 
-// UsesOAuth reports whether the spec describes an OAuth flow. A nil spec or
-// an explicit api_key kind means the provider uses a static key.
-func (s *AuthSpec) UsesOAuth() bool {
+// IsOAuth reports whether the spec declares an OAuth flow. A nil spec or an
+// explicit api_key kind means the provider uses a static key.
+func (s *AuthSpec) IsOAuth() bool {
 	if s == nil {
 		return false
 	}
 	return s.Kind == "" || strings.EqualFold(s.Kind, AuthKindOAuth)
+}
+
+// RefreshScopeList returns the scopes a refresh names. Declared refresh
+// scopes are always sent. Otherwise the authorization scopes are repeated,
+// but only to a JSON token endpoint: RFC 6749 servers treat an omitted scope
+// as the original grant, while the JSON-shaped ones expect it named.
+func (s *AuthSpec) RefreshScopeList() []string {
+	if s == nil {
+		return nil
+	}
+	if len(s.RefreshScopes) > 0 {
+		return s.RefreshScopes
+	}
+	if s.UsesJSONToken() {
+		return s.Scopes
+	}
+	return nil
 }
 
 // UsesJSONToken reports whether the token endpoint takes JSON bodies.
@@ -127,7 +151,7 @@ func (s *AuthSpec) Usable() bool {
 // "resetTime".
 type UsageSpec struct {
 	// URL of the quota endpoint. Required.
-	URL string `json:"url" jsonschema:"required,description=URL of the endpoint that reports remaining quota,format=uri,example=https://api.example.com/v1internal:retrieveUserQuotaSummary"`
+	URL string `json:"url" jsonschema:"required,description=URL of the endpoint that reports remaining quota,format=uri,example=https://api.example.com/v1/quota"`
 
 	// Method defaults to GET. Providers taking a JSON body usually want POST
 	// with an empty Body.
@@ -161,7 +185,7 @@ type UsageSpec struct {
 	// from, so a display can show the limits that apply to the model in
 	// use rather than every plan limit. Values match a substring of the
 	// group label, case-insensitively.
-	ModelGroups map[string]string `json:"model_groups,omitempty" jsonschema:"description=Model id prefix to group label mapping,example=gemini=Gemini"`
+	ModelGroups map[string]string `json:"model_groups,omitempty" jsonschema:"description=Model id prefix to group label mapping,example=fast=Fast models"`
 
 	// Label, Remaining, and Reset name the fields inside each meter.
 	// Remaining is a fraction of the allowance left (1 untouched, 0 spent);

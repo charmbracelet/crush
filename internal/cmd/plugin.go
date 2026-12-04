@@ -126,6 +126,7 @@ way, and what it does is what it does.`,
 
 func init() {
 	pluginInstallCmd.Flags().BoolVar(&pluginInstallProject, "project", false, "install into .crush/plugins instead of the user-wide directory")
+	pluginInstallCmd.Flags().BoolVar(&pluginForce, "force", false, "overwrite local changes instead of leaving an install alone")
 	for _, c := range []*cobra.Command{pluginUpdateCmd, pluginListCmd, pluginUninstallCmd, pluginTrustCmd} {
 		c.Flags().BoolVar(&pluginGlobalScope, "global", false, "act on the user-wide plugins directory only")
 		c.Flags().BoolVar(&pluginProjectScope, "project", false, "act on .crush/plugins only")
@@ -157,6 +158,7 @@ func runPluginInstall(cmd *cobra.Command, args []string) error {
 		Root:   root,
 		Source: src,
 		Ref:    ref,
+		Force:  pluginForce,
 		GitHub: newGitHubClient(),
 	})
 	if err != nil {
@@ -166,11 +168,11 @@ func runPluginInstall(cmd *cobra.Command, args []string) error {
 	out := cmd.OutOrStdout()
 	switch {
 	case res.UpToDate:
-		fmt.Fprintf(out, "%s is already up to date at %s\n", src, res.Manifest.ShortCommit())
+		fmt.Fprintf(out, "%s is already up to date at %s\n", src, plugins.ShortSHA(res.Manifest.Commit))
 	case res.Previous != "":
-		fmt.Fprintf(out, "Updated %s: %s → %s\n", src, shortSHA(res.Previous), res.Manifest.ShortCommit())
+		fmt.Fprintf(out, "Updated %s: %s → %s\n", src, plugins.ShortSHA(res.Previous), plugins.ShortSHA(res.Manifest.Commit))
 	default:
-		fmt.Fprintf(out, "Installed %s at %s\n", src, res.Manifest.ShortCommit())
+		fmt.Fprintf(out, "Installed %s at %s\n", src, plugins.ShortSHA(res.Manifest.Commit))
 	}
 	if !res.UpToDate {
 		printFileChanges(out, res)
@@ -239,10 +241,10 @@ func runPluginUpdate(cmd *cobra.Command, args []string) error {
 			continue
 		}
 		if res.UpToDate {
-			fmt.Fprintf(out, "%s (%s) is up to date at %s\n", src, target.Scope, res.Manifest.ShortCommit())
+			fmt.Fprintf(out, "%s (%s) is up to date at %s\n", src, target.Scope, plugins.ShortSHA(res.Manifest.Commit))
 			continue
 		}
-		fmt.Fprintf(out, "%s (%s): %s → %s\n", src, target.Scope, shortSHA(res.Previous), res.Manifest.ShortCommit())
+		fmt.Fprintf(out, "%s (%s): %s → %s\n", src, target.Scope, plugins.ShortSHA(res.Previous), plugins.ShortSHA(res.Manifest.Commit))
 		printFileChanges(out, res)
 		reviewed = append(reviewed, res.Manifest.CommitURL)
 	}
@@ -299,7 +301,7 @@ func runPluginList(cmd *cobra.Command, args []string) error {
 		row := pluginRow{cells: [6]string{
 			install.Manifest.Source,
 			install.Manifest.Ref,
-			install.Manifest.ShortCommit(),
+			plugins.ShortSHA(install.Manifest.Commit),
 			humanTime(install.Manifest.UpdatedAt),
 			string(install.Scope),
 			"",
@@ -354,7 +356,7 @@ func runPluginUninstall(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		fmt.Fprintf(out, "Removed %s (%s) at %s from %s\n",
-			src, target.Scope, m.ShortCommit(), home.Short(target.Root))
+			src, target.Scope, plugins.ShortSHA(m.Commit), home.Short(target.Root))
 	}
 	return nil
 }
@@ -396,7 +398,7 @@ func pluginInstallRoot(cmd *cobra.Command) (string, error) {
 		return "", err
 	}
 	if pluginInstallProject {
-		return plugins.ProjectRoot(cwd), nil
+		return config.ProjectPluginsDir(cwd), nil
 	}
 	return plugins.GlobalRoot(config.GlobalConfig()), nil
 }
@@ -412,7 +414,7 @@ func pluginScope(cmd *cobra.Command) ([]plugins.ScopedRoot, error) {
 	if pluginGlobalScope && pluginProjectScope {
 		return nil, errors.New("choose only one of --global and --project")
 	}
-	return plugins.Roots(plugins.GlobalRoot(config.GlobalConfig()), cwd, pluginGlobalScope, pluginProjectScope), nil
+	return plugins.Roots(plugins.GlobalRoot(config.GlobalConfig()), config.ProjectPluginsDir(cwd), pluginGlobalScope, pluginProjectScope), nil
 }
 
 // pluginTargets finds every install of one source, which is how uninstall and
@@ -457,13 +459,6 @@ func printTrustNote(out io.Writer, commits []string) {
 		}
 		fmt.Fprintf(out, "  %s\n", commitStyle().Render(url))
 	}
-}
-
-func shortSHA(sha string) string {
-	if len(sha) <= 8 {
-		return sha
-	}
-	return sha[:8]
 }
 
 func errorText(err error) string {

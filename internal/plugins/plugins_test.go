@@ -52,15 +52,15 @@ func TestValidRef(t *testing.T) {
 
 func TestRootsScopeSelection(t *testing.T) {
 	global := filepath.Join("tmp", "config", "crush", "plugins")
-	cwd := filepath.Join("tmp", "project")
+	project := ProjectRoot(filepath.Join("tmp", "project"))
 
 	require.Equal(t, []ScopedRoot{
 		{Scope: ScopeGlobal, Path: global},
-		{Scope: ScopeProject, Path: filepath.Join(cwd, ".crush", "plugins")},
-	}, Roots(global, cwd, false, false), "no scope flag means both")
+		{Scope: ScopeProject, Path: project},
+	}, Roots(global, project, false, false), "no scope flag means both")
 
-	require.Equal(t, []ScopedRoot{{Scope: ScopeGlobal, Path: global}}, Roots(global, cwd, true, false))
-	require.Equal(t, []ScopedRoot{{Scope: ScopeProject, Path: filepath.Join(cwd, ".crush", "plugins")}}, Roots(global, cwd, false, true))
+	require.Equal(t, []ScopedRoot{{Scope: ScopeGlobal, Path: global}}, Roots(global, project, true, false))
+	require.Equal(t, []ScopedRoot{{Scope: ScopeProject, Path: project}}, Roots(global, project, false, true))
 }
 
 func TestManifestRoundTripAndValidation(t *testing.T) {
@@ -82,7 +82,7 @@ func TestManifestRoundTripAndValidation(t *testing.T) {
 	require.Equal(t, m.Source, got.Source)
 	require.Equal(t, m.Commit, got.Commit)
 	require.Equal(t, m.Files, got.Files)
-	require.Equal(t, 8, len(got.ShortCommit()))
+	require.Equal(t, 8, len(ShortSHA(got.Commit)))
 	require.Equal(t, filepath.Join(dir, ManifestName), ManifestPath(dir))
 
 	info, err := os.Stat(ManifestPath(dir))

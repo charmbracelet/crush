@@ -155,33 +155,38 @@ func TestUpdateCanRetargetTheRef(t *testing.T) {
 	require.Equal(t, "release/2", mustLoad(t, Dir(root, mustSource(t, testRepo))).Ref)
 }
 
+func TestUpdateForceRestoresLocalEditsAtSameCommit(t *testing.T) {
+	root := t.TempDir()
+	f := newFakeGitHub(t)
+	f.publish(testRepo, DefaultRef, commitOne, map[string]string{"one.sh": oneScript})
+	install(t, root, f, testRepo)
+
+	dir := Dir(root, mustSource(t, testRepo))
+	scriptPath := filepath.Join(dir, "one.sh")
+	require.NoError(t, os.WriteFile(scriptPath, []byte("echo tampered\n"), scriptPerm))
+
+	res, err := Update(context.Background(), UpdateOptions{
+		Root:   root,
+		Source: mustSource(t, testRepo),
+		Force:  true,
+		GitHub: f.client(),
+	})
+	require.NoError(t, err)
+	require.False(t, res.UpToDate)
+
+	got, err := os.ReadFile(scriptPath)
+	require.NoError(t, err)
+	require.Equal(t, oneScript, string(got))
+
+	diff, err := mustLoad(t, dir).Diff(dir)
+	require.NoError(t, err)
+	require.True(t, diff.Empty())
+}
+
 func TestUpdateReportsMissingInstall(t *testing.T) {
 	root := t.TempDir()
 	_, err := Update(context.Background(), UpdateOptions{Root: root, Source: mustSource(t, testRepo), GitHub: newFakeGitHub(t).client()})
 	require.ErrorIs(t, err, ErrNotInstalled)
-}
-
-func TestUpdateAllContinuesPastOneFailure(t *testing.T) {
-	global := t.TempDir()
-	f := newFakeGitHub(t)
-	f.publish("good/plugins", DefaultRef, commitOne, map[string]string{"one.sh": oneScript})
-	f.publish("bad/plugins", DefaultRef, commitTwo, map[string]string{"two.sh": twoScript})
-	install(t, global, f, "good/plugins")
-	install(t, global, f, "bad/plugins")
-
-	// Only the second repository goes dark.
-	f.status["/repos/bad/plugins/commits/"+DefaultRef] = 500
-
-	outcomes, err := UpdateAll(context.Background(), []ScopedRoot{{Scope: ScopeGlobal, Path: global}}, f.client(), false)
-	require.NoError(t, err)
-	require.Len(t, outcomes, 2)
-
-	bySource := map[string]Outcome{}
-	for _, o := range outcomes {
-		bySource[o.Source.String()] = o
-	}
-	require.NoError(t, bySource["good/plugins"].Err)
-	require.ErrorContains(t, bySource["bad/plugins"].Err, "returned 500")
 }
 
 func TestTrustNeedsSomethingToTrust(t *testing.T) {

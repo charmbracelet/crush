@@ -84,12 +84,13 @@ OAuth sign-in flags — any of them marks the provider as one `crush login
 <id>` can authenticate. `--oauth-issuer` plus `--oauth-client-id` are enough
 for a server that publishes RFC 8414 metadata; the rest tune the flow:
 `--oauth-flow auto|browser|device`, `--oauth-scope S` (repeatable),
+`--oauth-refresh-scope S` (repeatable; the scopes a refresh names when
+they differ from what sign-in requests),
 `--oauth-client-secret`, `--oauth-auth-url`, `--oauth-token-url`,
 `--oauth-device-url`, `--oauth-redirect-uri`, `--oauth-callback-port N`,
 `--oauth-param KEY VALUE` (repeatable), `--oauth-secret-basic BOOL`,
 `--oauth-kind oauth|api_key`, `--oauth-token-header KEY VALUE` (repeatable,
-headers the token endpoint demands — some servers reject an unrecognized
-User-Agent with "invalid request format"), `--oauth-token-encoding
+headers the token endpoint needs), `--oauth-token-encoding
 form|json` (json also sends the flow's state in the code exchange).
 
 Gateway flags — `--gateway-request JQ` and `--gateway-response JQ` rewrite a
@@ -294,7 +295,9 @@ option reset <list-key>    # clear a list option back to empty
   `CRUSH_SERVER_READY_TIMEOUT`, `CRUSH_SERVER_IDLE_TIMEOUT`, and
   `CRUSH_SERVER_DETACH_GRACE` take priority when set.
 - **List keys** (singular, one value per call, repeatable): `context-path`,
-  `global-context-path`, `skill-path`, `disable-skill`. Use `option reset <key>`
+  `global-context-path`, `skill-path`, `global-skill-path`, `disable-skill`.
+  `global-skill-path` replaces the default global skill dirs (e.g. to skip
+  `~/.claude/skills`). Use `option reset <key>`
   to wipe inherited values (e.g. after `source`).
 
 ```bash

@@ -24,6 +24,9 @@ const (
 type chromeMouse struct {
 	bounds  [chromeTargetCount]uv.Rectangle
 	hovered chromeTarget
+	// pressed is the Initialize button a held left press began on. Buttons
+	// act when released over the button they were pressed on.
+	pressed chromeTarget
 }
 
 // clearChromeMouseGeometry must run when layout changes, before the next draw.
@@ -88,10 +91,23 @@ func (m *UI) clickChromeMouse(msg tea.MouseClickMsg) (bool, tea.Cmd) {
 			m.updateLayoutAndSize()
 			return true, nil
 		}
-	case chromeInitializeYes:
-		return true, m.initializeProject()
-	case chromeInitializeNo:
-		return true, m.skipInitializeProject()
+	case chromeInitializeYes, chromeInitializeNo:
+		m.chromeMouse.pressed = target
+		return true, nil
 	}
 	return false, nil
+}
+
+// releaseChromeMouse acts on the Initialize button a press was released
+// over, when that is the button the press began on.
+func (m *UI) releaseChromeMouse(msg tea.MouseReleaseMsg) (bool, tea.Cmd) {
+	pressed := m.chromeMouse.pressed
+	m.chromeMouse.pressed = chromeNone
+	if pressed == chromeNone || m.chromeTargetAt(msg.X, msg.Y) != pressed {
+		return false, nil
+	}
+	if pressed == chromeInitializeYes {
+		return true, m.initializeProject()
+	}
+	return true, m.skipInitializeProject()
 }

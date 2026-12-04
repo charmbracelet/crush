@@ -65,14 +65,15 @@ func TestOnlyLeftClicksAct(t *testing.T) {
 		name     string
 		open     target
 		leftActs bool
+		release  bool
 	}{
-		{"chat text", chatAt(image.Pt(5, 4)), true},
-		{"left of the chat", chatAt(image.Pt(2, 4)), false},
-		{"right of the chat", chatAt(image.Pt(43, 4)), false},
+		{"chat text", chatAt(image.Pt(5, 4)), true, false},
+		{"left of the chat", chatAt(image.Pt(2, 4)), false, false},
+		{"right of the chat", chatAt(image.Pt(43, 4)), false, false},
 		{"chat scrollbar", func(t *testing.T) (*UI, image.Point, func() bool) {
 			u := newScrollbarTestUI(t)
 			return u, image.Pt(42, 9), func() bool { return u.chat.Offset() != 0 }
-		}, true},
+		}, true, false},
 		{"inline answer", func(t *testing.T) (*UI, image.Point, func() bool) {
 			u := newFrameTestUI(t)
 			f := dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
@@ -83,23 +84,26 @@ func TestOnlyLeftClicksAct(t *testing.T) {
 			u.activeInline = f
 			u.updateLayoutAndSize()
 			return u, findPainted(t, u.View().Content, "Yes"), func() bool { return answered }
-		}, true},
+		}, true, true},
 		{"pill", func(t *testing.T) (*UI, image.Point, func() bool) {
 			u := newChromeTestUI(t)
 			return u, findPainted(t, u.View().Content, "Queued"), func() bool {
 				return strings.Contains(ansi.Strip(u.View().Content), "queued alpha")
 			}
-		}, true},
+		}, true, false},
 		{"initialize button", func(t *testing.T) (*UI, image.Point, func() bool) {
 			u := newInitializeTestUI(t)
 			return u, findPainted(t, u.View().Content, "Nope"), func() bool { return u.state == uiLanding }
-		}, true},
+		}, true, true},
 	} {
 		for _, button := range []tea.MouseButton{tea.MouseLeft, tea.MouseRight, tea.MouseMiddle} {
 			t.Run(tc.name+"/"+button.String(), func(t *testing.T) {
 				t.Parallel()
 				u, at, acted := tc.open(t)
 				u.Update(tea.MouseClickMsg{X: at.X, Y: at.Y, Button: button})
+				if tc.release {
+					u.Update(tea.MouseReleaseMsg{X: at.X, Y: at.Y, Button: button})
+				}
 				require.Equal(t, button == tea.MouseLeft && tc.leftActs, acted())
 			})
 		}
@@ -349,6 +353,84 @@ func TestWindowBlurRequiresFocusedDraw(t *testing.T) {
 			require.True(t, acted(), "a frame later, clicks act again")
 		})
 	}
+}
+
+// The release of a press the UI drops acts on nothing, not even a button
+// that an earlier press armed and whose own release went astray, nor a
+// dialog.
+func TestDroppedPressReleasesNothing(t *testing.T) {
+	t.Parallel()
+	t.Run("second press of a double click", func(t *testing.T) {
+		t.Parallel()
+		u := newFrameTestUI(t)
+		confirmed := false
+		p := dialog.NewPlanHandoffInline(u.com)
+		p.OnConfirm = func(bool) tea.Cmd { confirmed = true; return nil }
+		u.activeInline = p
+		u.focusActiveInline(uiFocusEditor)
+		u.updateLayoutAndSize()
+		at := findPainted(t, screenOf(u).Render(), "Start coding")
+		press := tea.Mouse{X: at.X, Y: at.Y, Button: tea.MouseLeft}
+		u.Update(tea.MouseClickMsg(press))
+		u.Update(tea.MouseClickMsg(press))
+		u.Update(tea.MouseReleaseMsg(press))
+		require.False(t, confirmed, "the dropped press's release acts on nothing")
+	})
+	t.Run("click that focuses the window", func(t *testing.T) {
+		t.Parallel()
+		u, ws := newModeMenuTestUI(t)
+		u.Update(tea.MouseClickMsg{X: u.status.badgeArea.Min.X, Y: u.status.badgeArea.Min.Y, Button: tea.MouseLeft})
+		yolo := findPainted(t, screenOf(u).Render(), "YOLO MODE")
+		u.Update(tea.BlurMsg{})
+		u.Update(tea.FocusMsg{})
+		screenOf(u)
+		clickAt(u, yolo)
+		require.NotEqual(t, permission.PermissionModeYolo, ws.permMode, "the dropped press's release picks no mode")
+		require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
+	})
+}
+
+// A blur loses the release of whatever press is held, so it ends every
+// gesture, as a dialog opening over them does: a drag selects no more, and a
+// held button acts on no later release.
+func TestBlurEndsHeldGestures(t *testing.T) {
+	t.Parallel()
+	refocus := func(u *UI) {
+		u.Update(tea.BlurMsg{})
+		u.Update(tea.FocusMsg{})
+		u.Update(focusedDrawMsg{report: u.focusReports})
+	}
+	t.Run("chat selection", func(t *testing.T) {
+		t.Parallel()
+		u := newFrameTestUI(t)
+		u.chat.SetMessages(frameTestItems("message")[:12]...)
+		u.layout.main = image.Rect(3, 2, 43, 12)
+		u.chat.SetSize(40, 10)
+		u.chat.ScrollToTop()
+		u.Update(tea.MouseClickMsg{X: 10, Y: 4, Button: tea.MouseLeft})
+		u.Update(tea.MouseMotionMsg{X: 20, Y: 6, Button: tea.MouseLeft})
+		require.True(t, u.chat.HasHighlight())
+		refocus(u)
+		// A later press the chat never sees, such as one on a pill, drags
+		// with the button held.
+		u.Update(tea.MouseMotionMsg{X: 25, Y: 10, Button: tea.MouseLeft})
+		require.False(t, u.chat.HasHighlight(), "the blur ended the drag")
+	})
+	t.Run("inline button", func(t *testing.T) {
+		t.Parallel()
+		u := newFrameTestUI(t)
+		confirmed := false
+		p := dialog.NewPlanHandoffInline(u.com)
+		p.OnConfirm = func(bool) tea.Cmd { confirmed = true; return nil }
+		u.activeInline = p
+		u.focusActiveInline(uiFocusEditor)
+		u.updateLayoutAndSize()
+		at := findPainted(t, screenOf(u).Render(), "Start coding")
+		u.Update(tea.MouseClickMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
+		refocus(u)
+		u.Update(tea.MouseReleaseMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
+		require.False(t, confirmed, "a release after the blur acts on nothing")
+	})
 }
 
 // A focus report can go astray, as when it comes while another program has

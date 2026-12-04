@@ -285,13 +285,23 @@ func (d *YesNo) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 	return d.handlePaste(msg)
 }
 
-// HandleMouseClick checks if the click landed on a button and
-// triggers the corresponding answer.
-func (d *YesNo) HandleMouseClick(x, y int) (bool, bool) {
+// HandleMouseClick implements [questionResponder]. Its buttons act on
+// release; see [YesNo.pressButton].
+func (d *YesNo) HandleMouseClick(x, y int) (bool, bool) { return false, false }
+
+// pressButton starts a press on Yes or No and reports whether it landed on
+// one.
+func (d *YesNo) pressButton(x, y int) bool {
+	return image.Pt(x, y).In(d.buttonArea) && d.buttons.press(x, y)
+}
+
+// releaseButton answers with the button a press was released over.
+func (d *YesNo) releaseButton(x, y int) (bool, bool) {
+	index := d.buttons.release(x, y)
 	if !image.Pt(x, y).In(d.buttonArea) {
 		return false, false
 	}
-	switch d.buttons.buttonAt(x, y) {
+	switch index {
 	case 0: // Yes
 		d.closeNote()
 		d.selectedNo = false

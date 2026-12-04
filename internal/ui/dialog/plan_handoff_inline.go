@@ -454,16 +454,26 @@ func (p *PlanHandoffInline) ShortHelp() []key.Binding {
 // SetHover implements MouseClickableEditor.
 func (p *PlanHandoffInline) SetHover(x, y int) { p.buttons.hover(x, y) }
 
-// HandleMouseClick implements MouseClickableEditor. Clicking "Start coding"
-// stores the confirm cmd via PendingCmd; clicking "Revise plan" opens the
-// feedback editor.
+// HandleMouseClick implements MouseClickableEditor. A press on a button
+// acts once [PlanHandoffInline.HandleButtonRelease] releases it.
 func (p *PlanHandoffInline) HandleMouseClick(x, y int) (bool, bool) {
-	if p.editing {
+	if p.editing || p.hitButton(x, y) < 0 {
 		return false, false
 	}
-	switch idx := p.hitButton(x, y); idx {
+	return false, p.buttons.press(x, y)
+}
+
+// HandleButtonRelease implements [MouseClickableEditor]. Releasing "Start
+// coding" stores the confirm cmd via PendingCmd; releasing "Revise plan"
+// opens the feedback editor.
+func (p *PlanHandoffInline) HandleButtonRelease(x, y int) (bool, bool) {
+	index := p.buttons.release(x, y)
+	if p.editing || p.hitButton(x, y) < 0 {
+		return false, false
+	}
+	switch index {
 	case choiceStartCoding, choiceCodeYOLO:
-		p.selectedChoice = idx
+		p.selectedChoice = index
 		p.runConfirm()
 		return true, true
 	case choiceRevisePlan:

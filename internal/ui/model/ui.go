@@ -653,6 +653,9 @@ type UI struct {
 	// lastActivation is where and when a click last activated a control.
 	// See the tea.MouseClickMsg case in Update.
 	lastActivation clickActivation
+	// pressDropped is set while a left press the UI dropped is held, so its
+	// release acts on nothing.
+	pressDropped bool
 
 	// subAgentsRunning is how many subagents were still working as of the
 	// last update. Counting them walks the whole transcript, so it is
@@ -1130,22 +1133,28 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// astray, as while another program had the terminal.
 		m.windowFocus = windowFocused
 	}
-	if click, ok := msg.(tea.MouseClickMsg); ok {
+	switch msg := msg.(type) {
+	case tea.MouseClickMsg:
+		// Each press starts over, so only its own release acts.
+		m.chromeMouse.pressed = chromeNone
 		// We only use the left button for now, and the right one in the
 		// mode menu, where it sets the default mode.
-		if click.Button != tea.MouseLeft && (click.Button != tea.MouseRight || m.frontModeMenu() == nil) {
+		if msg.Button != tea.MouseLeft && (msg.Button != tea.MouseRight || m.frontModeMenu() == nil) {
 			return m, nil
 		}
 		// A habitual double-click sends its second click right after the
 		// first one opened, closed, or toggled something. Ignoring that
 		// second press on the same cell stops it from acting on whatever is
 		// now under the pointer, while a quick click elsewhere still acts.
-		if m.lastActivation.repeatedBy(click) {
-			return m, nil
-		}
 		// The click that focuses the window isn't meant for what it lands
 		// on, a dialog included.
-		if m.windowFocus != windowFocused {
+		m.pressDropped = m.lastActivation.repeatedBy(msg) || m.windowFocus != windowFocused
+		if m.pressDropped {
+			return m, nil
+		}
+	case tea.MouseReleaseMsg:
+		if m.pressDropped {
+			m.pressDropped = false
 			return m, nil
 		}
 	}
@@ -1171,13 +1180,13 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case tea.MouseReleaseMsg:
 			m.releasePointerBeneathDialog()
-			// Only the mode menu acts on a release: one that ends a drag
-			// over a mode picks it.
-			if m.frontModeMenu() != nil {
-				return m, m.handleDialogMsg(msg)
+			// Releases act, such as a button's, or one that ends a drag
+			// from the mode badge over a mode.
+			action := m.dialog.Update(msg)
+			if dialog.Activates(action) {
+				m.lastActivation = activatedBy(msg)
 			}
-			m.dialog.Update(msg)
-			return m, nil
+			return m, m.handleDialogAction(action)
 		case common.CoalescedWheelMsg:
 			m.dialog.Update(msg)
 			return m, nil
@@ -1242,8 +1251,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.attachments != nil {
 			m.attachments.ClearMouseGeometry()
 		}
-		m.chat.clearScrollbarInteraction()
-		m.clearSidebarScrollbarInteraction()
+		m.releasePointerBeneathDialog()
 		m.dialog.Update(msg)
 	case dialog.CollapseInlineMsg:
 		m.focusActiveInline(uiFocusMain)
@@ -1781,15 +1789,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						cmds = append(cmds, cmd)
 					}
 					if done {
-						prev := m.activeInline
-						m.activeInline = nil
-						m.textarea.Focus()
-						m.updateLayoutAndSize()
-						if cod, ok := prev.(dialog.CmdOnDone); ok {
-							if c := cod.PendingCmd(); c != nil {
-								cmds = append(cmds, c)
-							}
-						}
+						cmds = append(cmds, m.closeDoneInline())
 					}
 					return m, tea.Batch(cmds...)
 				}
@@ -1965,12 +1965,26 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.handleScrollbarMouse(msg) {
 			break
 		}
+		if handled, cmd := m.releaseChromeMouse(msg); handled {
+			m.lastActivation = activatedBy(msg)
+			return m, tea.Batch(append(cmds, cmd)...)
+		}
 
 		if m.activeInline != nil {
 			if selectable, ok := m.activeInline.(dialog.MouseSelectableEditor); ok {
 				if handled, cmd := selectable.HandleMouseRelease(msg.X, msg.Y); handled {
 					if cmd != nil {
 						cmds = append(cmds, cmd)
+					}
+					return m, tea.Batch(cmds...)
+				}
+			}
+			// The details overlay hides the buttons beneath it.
+			if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok && !m.detailsCover(msg.X, msg.Y) {
+				if done, handled := clickable.HandleButtonRelease(msg.X, msg.Y); handled {
+					m.lastActivation = activatedBy(msg)
+					if done {
+						cmds = append(cmds, m.closeDoneInline())
 					}
 					return m, tea.Batch(cmds...)
 				}
@@ -2746,15 +2760,30 @@ func (m *UI) handleClickFocus(msg tea.MouseClickMsg) (cmd tea.Cmd) {
 	return cmd
 }
 
-// clickActivation is where and when a left click activated a control.
+// clickActivation is where and when a left click, or its release,
+// activated a control.
 type clickActivation struct {
 	at   time.Time
 	cell image.Point
 }
 
 // activatedBy records that msg activated a control.
-func activatedBy(msg tea.MouseClickMsg) clickActivation {
-	return clickActivation{at: time.Now(), cell: image.Pt(msg.X, msg.Y)}
+func activatedBy(msg tea.MouseMsg) clickActivation {
+	mouse := msg.Mouse()
+	return clickActivation{at: time.Now(), cell: image.Pt(mouse.X, mouse.Y)}
+}
+
+// closeDoneInline closes the inline editor the pointer completed, returns
+// focus to the composer, and returns the command the editor left pending.
+func (m *UI) closeDoneInline() tea.Cmd {
+	prev := m.activeInline
+	m.activeInline = nil
+	m.textarea.Focus()
+	m.updateLayoutAndSize()
+	if cod, ok := prev.(dialog.CmdOnDone); ok {
+		return cod.PendingCmd()
+	}
+	return nil
 }
 
 // repeatedBy reports whether msg is the second press of a double click that
@@ -2787,9 +2816,14 @@ const focusedDrawDelay = 2 * time.Second / 60
 // number report.
 type focusedDrawMsg struct{ report int }
 
-// releasePointerBeneathDialog ends gestures begun beneath a dialog, because
-// the dialog now receives their remaining motion and release.
+// releasePointerBeneathDialog ends every gesture under way, because a dialog
+// that opens over them receives their remaining motion and release, and a
+// blur loses their release.
 func (m *UI) releasePointerBeneathDialog() {
+	// A release over no button ends a held press without acting.
+	if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
+		clickable.HandleButtonRelease(-1, -1)
+	}
 	m.chat.clearScrollbarInteraction()
 	m.clearSidebarScrollbarInteraction()
 	if editor, ok := m.activeInline.(dialog.ScrollbarEditor); ok {

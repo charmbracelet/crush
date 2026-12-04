@@ -225,16 +225,27 @@ func (c *CheckpointHandoffInline) PendingCmd() tea.Cmd { return c.pendingCmd }
 // SetHover implements MouseClickableEditor.
 func (c *CheckpointHandoffInline) SetHover(x, y int) { c.buttons.hover(x, y) }
 
-// HandleMouseClick implements MouseClickableEditor. Keep and discard answer
-// the prompt; redo opens the notes editor, as its key does.
+// HandleMouseClick implements MouseClickableEditor. A press on a button
+// acts once [CheckpointHandoffInline.HandleButtonRelease] releases it.
 func (c *CheckpointHandoffInline) HandleMouseClick(x, y int) (bool, bool) {
-	if c.editing {
+	if c.editing || c.hitButton(x, y) < 0 {
 		return false, false
 	}
-	switch idx := c.hitButton(x, y); idx {
+	return false, c.buttons.press(x, y)
+}
+
+// HandleButtonRelease implements [MouseClickableEditor]. Releasing keep or
+// discard answers the prompt; releasing redo opens the notes editor, as its
+// key does.
+func (c *CheckpointHandoffInline) HandleButtonRelease(x, y int) (bool, bool) {
+	index := c.buttons.release(x, y)
+	if c.editing || c.hitButton(x, y) < 0 {
+		return false, false
+	}
+	switch index {
 	case choiceKeep, choiceDiscard:
-		c.selectedChoice = idx
-		c.run(idx)
+		c.selectedChoice = index
+		c.run(index)
 		return true, true
 	case choiceRedo:
 		c.startEditing()

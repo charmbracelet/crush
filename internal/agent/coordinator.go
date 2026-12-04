@@ -36,8 +36,8 @@ import (
 	"github.com/charmbracelet/crush/internal/gateway"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/hooks"
-	"github.com/charmbracelet/crush/internal/ledger"
 	"github.com/charmbracelet/crush/internal/httpx"
+	"github.com/charmbracelet/crush/internal/ledger"
 	"github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
@@ -1423,13 +1423,6 @@ func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map
 	var stripAPIKey bool
 
 	switch {
-	case token != nil:
-		// A subscription login: the OAuth access token is the credential,
-		// carried as a bearer header, with no API key at all. Sending
-		// x-api-key too would make the API answer 401.
-		// NOTE: Prevent the SDK from picking up the API key from env.
-		os.Setenv("ANTHROPIC_API_KEY", "")
-		headers["Authorization"] = "Bearer " + token.AccessToken
 	case providerID == string(catwalk.InferenceProviderCopilot):
 		// Copilot's Messages endpoint authenticates with a bearer token and
 		// derives billing from the X-Initiator header, which the Copilot

@@ -31,7 +31,8 @@ func TestPrepareGateway(t *testing.T) {
 		{name: "bad jq fails the load", id: "local", spec: &oauth.GatewaySpec{Request: "if", Response: "."}, wantErr: "invalid gateway adapter for provider local"},
 		{name: "an anthropic-type provider takes it silently", id: "local", typ: catwalk.TypeMessages, spec: valid, kept: true},
 		{name: "gemini takes it silently", id: string(catwalk.InferenceProviderGemini), spec: valid, kept: true},
-		{name: "a completions provider warns", id: "openrouter", typ: catwalk.TypeCompletions, spec: valid, kept: true, warns: true},
+		{name: "a completions provider takes it silently", id: "openrouter", typ: catwalk.TypeCompletions, spec: valid, kept: true},
+		{name: "a responses provider warns", id: "openai", typ: catwalk.TypeResponses, spec: valid, kept: true, warns: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

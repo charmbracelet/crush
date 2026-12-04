@@ -244,8 +244,8 @@ func TestCompletionPopupFollowsTheCursorWord(t *testing.T) {
 		u.focus = uiFocusEditor
 		u.completions = completions.New(u.com.Styles.Completions.Normal, u.com.Styles.Completions.Focused, u.com.Styles.Completions.Match)
 		u.completions.SetItems([]completions.FileCompletionValue{{Path: "candidate.go"}}, nil)
-		u.textarea.SetValue(value)
-		u.textarea.MoveToEnd()
+		u.prompt.SetValue(value)
+		u.prompt.MoveToEnd()
 		u.completionsOpen, u.completionsStartIndex = true, start
 		u.completionsPositionStart = image.Pt(5, 15)
 		frame, area := ansi.Strip(u.View().Content), u.textareaArea()
@@ -268,7 +268,7 @@ func TestCompletionPopupFollowsTheCursorWord(t *testing.T) {
 	require.Equal(t, "cand", u.completionsQuery)
 	click(u, text.X, text.Y)
 	require.False(t, u.completionsOpen, "leaving the @word ends the completion")
-	require.Equal(t, "a @cand", u.textarea.Value())
+	require.Equal(t, "a @cand", u.prompt.Value())
 
 	u, _ = open(t, "a @cand", 2)
 	click(u, u.layout.main.Min.X+1, u.layout.main.Min.Y+1)
@@ -284,18 +284,18 @@ func TestCompletionPopupFollowsTheCursorWord(t *testing.T) {
 	for _, value := range []string{"see @ba and more", "first line\nsee @ba and more"} {
 		start := strings.Index(value, "@")
 		u, _ = open(t, "see @ba and more", 4)
-		u.textarea.SetValue(value)
+		u.prompt.SetValue(value)
 		u.completionsStartIndex = start
 		u.setTextareaCursorOffset(start + len("@b"))
 		require.True(t, u.insertCompletionText("candidate.go"))
 		want := strings.Replace(value, "@ba", "candidate.go", 1)
-		require.Equal(t, want, u.textarea.Value(), "accepting replaces only the @word")
+		require.Equal(t, want, u.prompt.Value(), "accepting replaces only the @word")
 		require.Equal(t, start+len("candidate.go "), u.textareaCursorOffset(), "the cursor follows the inserted text")
 	}
 
 	u, _ = open(t, "a b", 0)
 	u.closeCompletions()
-	u.textarea.SetCursorColumn(2)
+	u.prompt.SetCursorColumn(2)
 	u.Update(tea.KeyPressMsg{Code: '@', Text: "@"})
 	require.True(t, u.completionsOpen, "an @ typed after a space mid-prompt opens completions")
 	require.Equal(t, 2, u.completionsStartIndex)

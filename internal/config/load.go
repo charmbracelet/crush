@@ -1744,7 +1744,6 @@ func ProjectSkillsDir(workingDir string) []string {
 
 func isAppleTerminal() bool { return os.Getenv("TERM_PROGRAM") == "Apple_Terminal" }
 
-
 // RouterNamePattern is the allowed shape of router and route names. It
 // keeps names safe to use as JSON-path segments when persisting.
 var RouterNamePattern = regexp.MustCompile(`^[a-z0-9_-]+$`)

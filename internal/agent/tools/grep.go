@@ -121,6 +121,15 @@ func escapeRegexPattern(pattern string) string {
 }
 
 func NewGrepTool(permissions permission.Service, workingDir string, config config.ToolGrep) fantasy.AgentTool {
+	return newGrepTool(permissions, workingDir, config, false)
+}
+
+// NewDelegatedGrepTool prevents subagents from searching an entire filesystem.
+func NewDelegatedGrepTool(permissions permission.Service, workingDir string, config config.ToolGrep) fantasy.AgentTool {
+	return newGrepTool(permissions, workingDir, config, true)
+}
+
+func newGrepTool(permissions permission.Service, workingDir string, config config.ToolGrep, delegated bool) fantasy.AgentTool {
 	root := fsext.NewRoot(workingDir)
 	return fantasy.NewAgentTool(
 		GrepToolName,
@@ -139,6 +148,10 @@ func NewGrepTool(permissions permission.Service, workingDir string, config confi
 
 			// Symlinks are resolved, so a link inside the working directory that points outside still asks.
 			realPath, inside := root.Resolve(searchPath)
+			// Check the resolved path before a permission grant can start a whole-drive search.
+			if delegated && filepathext.SmartIsAbs(realPath) && filepath.Dir(realPath) == realPath {
+				return fantasy.NewTextErrorResponse(fmt.Sprintf("Cannot grep a filesystem root in a delegated task. Search a specific directory or file under %q instead.", workingDir)), nil
+			}
 			if !inside {
 				granted, err := askOutside(ctx, permissions, permission.CreatePermissionRequest{
 					Path:        realPath,

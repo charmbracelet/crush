@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -39,4 +40,32 @@ func TestLoadExperimental(t *testing.T) {
 	require.NotNil(t, exp)
 	require.True(t, *exp.ClientServer)
 	require.Equal(t, 5, *exp.ServerDetachGrace)
+}
+
+func TestDelegationTreeFlagDefaultAndRoundTrip(t *testing.T) {
+	var unset ExperimentalOptions
+	require.False(t, unset.GetDelegationTree())
+
+	var nilOpts *ExperimentalOptions
+	require.False(t, nilOpts.GetDelegationTree())
+
+	on := true
+	opts := ExperimentalOptions{DelegationTree: &on}
+	require.True(t, opts.GetDelegationTree())
+
+	data, err := json.Marshal(opts)
+	require.NoError(t, err)
+	var roundTripped ExperimentalOptions
+	require.NoError(t, json.Unmarshal(data, &roundTripped))
+	require.True(t, roundTripped.GetDelegationTree())
+
+	dir := t.TempDir()
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "crush.json"),
+		[]byte(`{"options":{"experimental":{"delegation_tree":true}}}`), 0o644))
+
+	exp, err := LoadExperimental(t.Context(), dir)
+	require.NoError(t, err)
+	require.True(t, exp.GetDelegationTree())
 }

@@ -24,6 +24,11 @@ func (e *ExperimentalOptions) GetClientServer() bool {
 	return e != nil && e.ClientServer != nil && *e.ClientServer
 }
 
+// GetDelegationTree reports whether the inline delegation tree is enabled.
+func (e *ExperimentalOptions) GetDelegationTree() bool {
+	return e != nil && e.DelegationTree != nil && *e.DelegationTree
+}
+
 // ExportEnv sets the environment variable behind each configured option,
 // leaving any variable that is already set alone so the environment keeps
 // priority over the config. Processes Crush spawns, such as the server,

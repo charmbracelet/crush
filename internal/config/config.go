@@ -573,6 +573,7 @@ type ExperimentalOptions struct {
 	ServerReadyTimeout *int  `json:"server_ready_timeout,omitempty" jsonschema:"description=Seconds a client waits for the server to become ready. Overridden by CRUSH_SERVER_READY_TIMEOUT.,example=30"`
 	ServerIdleTimeout  *int  `json:"server_idle_timeout,omitempty" jsonschema:"description=Seconds the server stays alive after its last workspace closes. 0 shuts it down at once. Overridden by CRUSH_SERVER_IDLE_TIMEOUT.,default=60"`
 	ServerDetachGrace  *int  `json:"server_detach_grace,omitempty" jsonschema:"description=Seconds a workspace survives after a client's connection drops. 0 tears it down at once. Overridden by CRUSH_SERVER_DETACH_GRACE.,default=10"`
+	DelegationTree     *bool `json:"delegation_tree,omitempty" jsonschema:"description=Render delegation as an inline subagent tree. Unfinished and may change.,default=false"`
 }
 
 // DefaultMaxBackgroundJobs is how many background shell jobs may run at once

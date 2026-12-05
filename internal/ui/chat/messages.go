@@ -596,8 +596,8 @@ func cappedMessageWidth(availableWidth int) int {
 func prismSavingsSuffix(sty *styles.Styles, msg *message.Message) string {
 	switch {
 	case msg.PrismHypercreditSavings != nil:
-		icon := sty.Messages.SubduedHypercreditIcon.Render(styles.HypercreditIcon)
-		rest := sty.Messages.AssistantInfoProvider.Render(fmt.Sprintf(" %s Saved", formatHypercreditSavings(*msg.PrismHypercreditSavings)))
+		icon := sty.Messages.SubduedHypercreditIcon.Render(styles.HypercreditIcon())
+		rest := sty.Messages.AssistantInfoProvider.Render(fmt.Sprintf("%s Saved", formatHypercreditSavings(*msg.PrismHypercreditSavings)))
 		return icon + rest
 	case msg.PrismDollarSavings != nil:
 		return sty.Messages.AssistantInfoProvider.Render(fmt.Sprintf("• $%.2f Saved", *msg.PrismDollarSavings))

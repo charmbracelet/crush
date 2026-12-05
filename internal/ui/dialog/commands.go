@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"cmp"
 	"os"
 	"strings"
 
@@ -587,9 +588,10 @@ func (c *Commands) systemCommandGroups() []commandGroup {
 
 			// OpenAI models: reasoning effort dialog.
 			if len(effortLevels) > 0 {
+				effort := cmp.Or(selectedModel.ReasoningEffort, model.Reasoning.DefaultEffortLevel)
 				agent.add(NewCommandItem(t, "select_reasoning_effort", "Reasoning effort", "", ActionOpenDialog{
 					DialogID: ReasoningID,
-				}).WithDrill())
+				}).WithAliases("efforts", "effort").WithValue(common.FormatReasoningEffort(effort), false).WithDrill())
 			}
 		}
 	}

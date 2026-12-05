@@ -473,10 +473,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	if err != nil {
 		return nil, err
 	}
-	maxTokens := model.CatwalkCfg.DefaultMaxTokens
-	if model.ModelCfg.MaxTokens != 0 {
-		maxTokens = model.ModelCfg.MaxTokens
-	}
+	maxTokens := model.maxOutputTokens()
 
 	providerCfg, ok := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 	if !ok {
@@ -2270,10 +2267,7 @@ func callTopK(providerCfg config.ProviderConfig, topK *int64) *int64 {
 // mid-flight message cannot start a turn with an unconfigured model.
 func (c *coordinator) subAgentCall(agent SessionAgent, sessionID, prompt string) (SessionAgentCall, error) {
 	model := agent.Model()
-	maxTokens := model.CatwalkCfg.DefaultMaxTokens
-	if model.ModelCfg.MaxTokens != 0 {
-		maxTokens = model.ModelCfg.MaxTokens
-	}
+	maxTokens := model.maxOutputTokens()
 
 	providerCfg, ok := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 	if !ok {

@@ -69,6 +69,8 @@ List Keys:
   context-path string             append a project context path
   global-context-path string      append a global context path
   skill-path string               append a skill directory
+  global-skill-path string        replace the default global skill
+                                   directories (repeatable)
   disable-skill string            hide a skill from the agent
 ```
 
@@ -77,6 +79,68 @@ option progress false
 option skill-path ./skills
 option attribution-trailer-style assisted-by
 ```
+
+List keys take one value per call. Repeat the line to add more.
+
+A few details worth knowing:
+
+- `subagents false` removes the tools agents use to start and manage other
+  agents (`agent`, `agent_dispatch`, `agent_send`, `agent_status`,
+  `agent_stop`, and `agentic_fetch`).
+- `default-providers false` ignores every built-in provider, so each provider
+  must be fully defined in your config, with its base URL, models, and API key.
+- `data-directory` is resolved against the working directory when it's
+  relative. By default Crush uses the closest existing `.crush` directory up to
+  the root of the Git repository, or creates one in the working directory.
+- `max-background-jobs` applies per session. Across all sessions, at most 500
+  jobs run at once, or this many if it is higher.
+- For `export`ed variables, see [Environment variables](#environment-variables).
+
+## In crush.json
+
+Option keys are kebab-case in `crushrc` and snake_case under `options` in
+`crush.json`. Keys phrased positively in `crushrc` are stored negated in JSON:
+`option metrics false` is `"disable_metrics": true`.
+
+| crushrc                              | crush.json                                  |
+| ------------------------------------ | ------------------------------------------- |
+| `option debug`                       | `options.debug`                             |
+| `option debug-lsp`                   | `options.debug_lsp`                         |
+| `option auto-lsp`                    | `options.auto_lsp`                          |
+| `option progress`                    | `options.progress`                          |
+| `option pinentry-integrated`         | `options.pinentry_integrated`               |
+| `option cache-warming`               | `options.cache_warming`                     |
+| `option metrics false`               | `options.disable_metrics: true`             |
+| `option auto-summarize false`        | `options.disable_auto_summarize: true`      |
+| `option provider-auto-update false`  | `options.disable_provider_auto_update: true` |
+| `option default-providers false`     | `options.disable_default_providers: true`   |
+| `option subagents false`             | `options.disable_subagents: true`           |
+| `option attribution-generated-with`  | `options.attribution.generated_with`        |
+| `option attribution-trailer-style`   | `options.attribution.trailer_style`         |
+| `option data-directory`              | `options.data_directory`                    |
+| `option initialize-as`               | `options.initialize_as`                     |
+| `option notifications`               | `options.notifications`                     |
+| `option coreutils`                   | `options.coreutils`                         |
+| `option default-mode`                | `options.default_mode`                      |
+| `option request-timeout`             | `options.request_timeout`                   |
+| `option max-background-jobs`         | `options.max_background_jobs`               |
+| `option pinentry-cache-timeout`      | `options.pinentry_cache_timeout`            |
+| `option cache-warming-interval`      | `options.cache_warming_interval`            |
+| `option context-path`                | `options.context_paths`                     |
+| `option global-context-path`         | `options.global_context_paths`              |
+| `option skill-path`                  | `options.skills_paths`                      |
+| `option global-skill-path`           | `options.global_skills_paths`               |
+| `option disable-skill`               | `options.disabled_skills`                   |
+| `option prompt <name> <path>`        | `options.prompts.<name>`                    |
+| `option ui compact`                  | `options.tui.compact_mode`                  |
+| `option ui diff`                     | `options.tui.diff_mode`                     |
+| `option ui transparent`              | `options.tui.transparent`                   |
+| `option ui mouse`                    | `options.tui.mouse`                         |
+| `option ui nerd-fonts`               | `options.tui.nerd_fonts`                    |
+| `option ui scrollbar`                | `options.tui.scrollbar`                     |
+| `option ui exit-banner`              | `options.tui.exit_banner`                   |
+| `option ui completions-max-depth`    | `options.tui.completions.max_depth`         |
+| `option ui completions-max-items`    | `options.tui.completions.max_items`         |
 
 #### `option coreutils`
 
@@ -121,7 +185,8 @@ The `-y` and `-yy` flags take precedence over the configured mode, and
 mode is `yolo` or `sysadmin`. The configured mode only shapes interactive
 sessions: `crush run` always codes, and skips the dangerous command block
 list only when `-yy` is given. In client/server mode a project the server
-already has open keeps the mode it is running in.
+already has open keeps the mode it is running in. To change which commands
+count as dangerous, see [Permissions](/configuration/permissions#shell-commands).
 
 #### `option reset`
 
@@ -136,15 +201,22 @@ Available Keys:
   context-path          clear project context paths
   global-context-path   clear global context paths
   skill-path            clear additional skill directories
+  global-skill-path     restore the default global skill directories
   disable-skill         clear disabled skill names
 ```
+
+`option reset` is most useful after a `source`, to drop values a shared base
+config added. See [Composing configs](/configuration#composing-configs).
 
 #### Environment variables
 
 Variables you `export` in a `crushrc` are set in Crush's environment when it
-starts, the same as the `env` object in `crush.json`. Only variables the
-script exports or changes count; the environment Crush inherited is left
-alone.
+starts, before providers are configured, the same as the `env` object in
+`crush.json`. This is useful for variables that affect provider
+authentication (e.g. the AWS SDK credential chain) without wrapping the
+`crush` command in a shell script or exporting them in your shell profile.
+Only variables the script exports or changes count; the environment Crush
+inherited is left alone.
 
 ```bash
 export AWS_PROFILE=work
@@ -186,6 +258,8 @@ Available Keys:
   completions-max-depth int     maximum directory depth shown by completions
   completions-max-items int     maximum items returned to completions
 ```
+
+Unlike other boolean options, `option ui` keys always take a value.
 
 ```bash
 option ui compact true

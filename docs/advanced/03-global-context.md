@@ -27,6 +27,22 @@ option global-context-path "~/path/to/custom/context/file.md"
 option global-context-path "/full/path/to/folder/of/files/"
 ```
 
+Setting any global context path replaces the two defaults above, so add them
+back too if you still want them. `option reset global-context-path` clears
+paths added earlier, for example by a sourced base config.
+
+## Project Context Files
+
+In each project, Crush also reads well-known context files from the working
+directory, including `AGENTS.md`, `CRUSH.md`, `CLAUDE.md`, `GEMINI.md`,
+`.cursorrules`, `.github/copilot-instructions.md`, `CLAUDE.local.md`, and
+`CRUSH.local.md`. To have it read more, add paths with
+`option context-path`. These add to the defaults rather than replacing them:
+
+```bash
+option context-path docs/CONVENTIONS.md
+```
+
 ### Ignoring Files
 
 Crush respects `.gitignore` files by default, but you can also create a

@@ -15,7 +15,9 @@ Joining is implicit: pointing a second client at the same working directory
 attaches it to the existing workspace. Each new invocation, however, starts
 in its own fresh session by default. To pick up the conversation another
 client already has open, use the session manager (the session picker) and
-select it. Sessions surface two signals there:
+select it. Press <kbd>ctrl+s</kbd> any time to open the session manager and
+pick up any conversation where you left off. Sessions surface two signals
+there:
 
 - `IsBusy` is set while an agent turn is in flight for that session.
 - `AttachedClients` reports how many clients are currently viewing it.
@@ -35,5 +37,9 @@ A workspace lives as long as at least one client has an SSE event stream
 open against it. When the last stream disconnects, the workspace is torn
 down. There is a short grace window right after `POST /v1/workspaces` so a
 client that has created the workspace but not yet opened its event stream
-does not get reaped before it can attach.
+does not get reaped before it can attach. A client whose stream drops has a
+few seconds to reconnect (`CRUSH_SERVER_DETACH_GRACE`). A server you start
+yourself keeps its workspaces open instead; see
+[When a workspace closes](/server/index#when-a-workspace-closes) for the
+full rules.
 

@@ -1,24 +1,15 @@
 ---
-title: Remember your first Crush?
-summary: Your terminal, your tools, and your favorite model, working together.
-description: Discover Crush, the open-source terminal coding agent with multi-model sessions, LSP context, MCP integrations, channels, and first-class support across macOS, Linux, Windows, and BSD.
-tags: Crush, Features, Multi-Model, LSP-Enhanced
+title: Remember Your first Crush?
+summary: Crush is a terminal-based coding agent that wires your tools, code, and workflows into your LLM of choice.
+description: Your new coding bestie, now available in your favourite terminal.
+tags: crush, terminal, coding-agent, llm, cli, tui
 ---
 
-<callout type="note">
-This document was designed for both humans and agents' [llms.txt](/llms.txt)/[llms-full.txt](/llms-full.txt).
-</callout>
-
-[![Latest Release](https://img.shields.io/github/release/charmbracelet/crush)](https://github.com/charmbracelet/crush/releases)
-[![Build Status](https://github.com/charmbracelet/crush/actions/workflows/build.yml/badge.svg)](https://github.com/charmbracelet/crush/actions)
-
-Your new coding bestie, now available in your favourite terminal.
-Your tools, your code, and your workflows, wired into your LLM of choice. This is artificial intelligence made glamourous.
-
-终端里的编程新搭档，
-无缝接入你的工具、代码与工作流，全面兼容主流 LLM 模型。
-
 ![Crush Demo](https://github.com/user-attachments/assets/58280caf-851b-470a-b6f7-d5c4ea8a1968)
+
+<callout type="note">
+This site was designed for both humans and agents' [llms.txt](/llms.txt)/[llms-full.txt](/llms-full.txt).
+</callout>
 
 ## Features
 
@@ -50,7 +41,3 @@ We'd love to hear your thoughts on this project. You can find us on:
 - [Discord](https://charm.land/discord)
 - [The Fediverse](https://mastodon.social/@charmcli)
 - [Bluesky](https://bsky.app/profile/charm.land)
-
-## License
-
-Crush is released under the [FSL-1.1-MIT](https://github.com/charmbracelet/crush/raw/main/LICENSE.md) license.

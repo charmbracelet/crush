@@ -30,7 +30,16 @@ crush
 ```
 
 `1` and `true` both work, but `yes` and `on` don't. Add the `export` to your
-shell profile to keep it on.
+shell profile to keep it on, or turn it on in your config instead:
+
+```bash
+# crushrc
+option experimental client-server true
+```
+
+When `CRUSH_CLIENT_SERVER` is set, it wins over the config, so
+`CRUSH_CLIENT_SERVER=0` runs a single Crush in local mode even when your config
+turns client/server mode on.
 
 The first time, there's no server yet, so Crush starts one in the background,
 waits for it to come up, and connects to it. After that, every `crush` you run

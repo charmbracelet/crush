@@ -99,7 +99,7 @@ func writeConfigStaleness(b *strings.Builder, cfg *config.ConfigStore) {
 
 func writeModels(b *strings.Builder, cfg *config.ConfigStore) {
 	c := cfg.Config()
-	if len(c.Models) == 0 {
+	if len(c.Models) == 0 && (c.AutoMode == nil || c.AutoMode.Classifier == nil) {
 		return
 	}
 	b.WriteString("[model]\n")
@@ -109,6 +109,12 @@ func writeModels(b *strings.Builder, cfg *config.ConfigStore) {
 			continue
 		}
 		fmt.Fprintf(b, "%s = %s (%s)\n", typ, m.Model, m.Provider)
+	}
+	// The classifier is a slot like the other two, but it is stored under
+	// auto_mode.classifier rather than the models map.
+	if c.AutoMode != nil && c.AutoMode.Classifier != nil && c.AutoMode.Classifier.Model != "" {
+		fmt.Fprintf(b, "%s = %s (%s)\n", config.SelectedModelTypeAutoMode,
+			c.AutoMode.Classifier.Model, c.AutoMode.Classifier.Provider)
 	}
 	b.WriteString("\n")
 }

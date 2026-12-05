@@ -3740,6 +3740,25 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 		}
 	}
 
+	// The auto-mode classifier grades permission requests rather than
+	// serving the turn, so the pick is stored under auto_mode.classifier,
+	// never pinned to a session, and never swaps the agent's model. It
+	// sits after the credential checks above so a provider that still
+	// needs a key or a sign-in asks for one before the choice is kept.
+	if msg.ModelType == config.SelectedModelTypeAutoMode {
+		m.dialog.CloseDialog(dialog.ModelsID)
+		selected := config.SelectedModel{
+			Provider: string(msg.Provider.ID),
+			Model:    msg.Model.Model,
+		}
+		if err := m.com.Workspace.UpdatePreferredModel(config.ScopeGlobal, config.SelectedModelTypeAutoMode, selected); err != nil {
+			return util.ReportError(err)
+		}
+		m.dialog.CloseDialog(dialog.APIKeyInputID)
+		m.dialog.CloseDialog(dialog.OAuthID)
+		return util.ReportInfo(fmt.Sprintf("Auto mode classifier set to %s/%s", selected.Provider, selected.Model))
+	}
+
 	routersDisabled := false
 	// A large pick also switches the session it was made in; other
 	// sessions keep their models.

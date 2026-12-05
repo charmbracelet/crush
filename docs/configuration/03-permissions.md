@@ -1,8 +1,8 @@
 ---
 title: Allowing Tools
 summary: Decide which tools run silently, which need approval, and which stay completely hidden.
-description: Configure Crush permissions with allow and deny commands, understand read-only Bash safeguards, disable built-in and MCP tools, and assess --yolo carefully.
-tags: Allowing Tools, permissions allow, permissions deny, --yolo
+description: Configure Crush permissions with allow, deny, safe, block, and unblock commands, understand read-only Bash safeguards, disable built-in and MCP tools, and assess --yolo carefully.
+tags: Allowing Tools, permissions allow, permissions deny, permissions safe, --yolo
 ---
 
 By default, Crush will ask you for permission before running tool calls. If
@@ -28,7 +28,34 @@ You can also deny tools, hiding then from the agent entirely:
 permissions deny bash sourcegraph
 ```
 
+A denied tool isn't merely prompted for: the agent never sees it. If a tool is
+both allowed and denied, deny wins.
+
 To disable tools from MCP servers, see the [MCP config section](/integrations/mcps).
+
+## Shell Commands
+
+Three more subcommands act on the commands the `bash` tool runs rather than on
+whole tools.
+
+`permissions safe` adds command lines that run without a prompt. Each entry is
+matched exactly: `"go build"` covers `go build` and nothing more, so
+`go build -o /usr/local/bin/thing` still asks. Quote a command line that has
+arguments so it stays one entry.
+
+Crush also keeps a built-in list of dangerous commands, such as `curl`, `ssh`,
+`sudo`, and package managers. A dangerous command always asks in normal mode,
+with a warning, and is refused outright in `yolo` mode. `permissions block`
+adds commands to that list, and `permissions unblock` removes them, built-in
+ones included.
+
+```bash
+permissions safe "go build" "cargo check"
+permissions block kubectl terraform
+permissions unblock curl
+```
+
+Adding the same value twice has no effect.
 
 ### You only live once
 

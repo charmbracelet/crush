@@ -839,9 +839,11 @@ Usage:
 ```
 
 - `model` names the grading model as `provider/id`, and should be a cheap
-  model: it runs before every command that needs deciding. Without any
-  selection auto mode runs rules-only, so obvious cases are settled and
-  anything ambiguous is asked about.
+  model: it runs before every command that needs deciding. The model picker
+  reaches the same setting: press Tab until the Auto Mode slot is selected and
+  choose a model there, which is the easier way when the provider's catalog is
+  already open. Without any selection auto mode runs rules-only, so obvious
+  cases are settled and anything ambiguous is asked about.
 - `environment` appends one line describing what you trust (repos, domains,
   buckets). Repeat it once per system; the lines are given to the classifier
   as context.

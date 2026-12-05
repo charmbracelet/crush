@@ -63,3 +63,11 @@ model add custom-anthropic/claude-sonnet-4-20250514 \
   --price-cache-hit 0.3
 ```
 
+
+## More Options
+
+Every flag `provider add` and `model add` accept, from extra request body
+fields to reasoning tiers, is listed in
+[Provider & Model Commands](/providers/reference). For providers that sign in
+with OAuth instead of taking an API key, see
+[Provider plugins](/plugins/providers).

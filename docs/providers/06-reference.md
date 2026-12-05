@@ -39,7 +39,10 @@ Available Commands:
 
 #### `provider add`
 
-Add a provider, or update an existing provider with the same ID.
+Add a provider, or update an existing provider with the same ID. Calling it
+again for the same ID merges the new flags into the existing entry, and that
+includes the providers Crush ships with: `provider add openai --extra-header
+...` tweaks the built-in OpenAI provider rather than replacing it.
 
 ```text
 Usage:
@@ -130,6 +133,7 @@ Usage:
   provider remove <id>
   provider rm <id>
 ```
+
 
 #### OAuth providers
 
@@ -267,7 +271,8 @@ The request program receives
 ```
 
 and returns any of `url` (the request is re-addressed, and the Host header with
-it), `headers` to set, `drop_headers` to remove, and `body` to replace:
+it), `headers` to set, `drop_headers` to remove, and `body` to replace. A
+gateway needs both programs; with only one, it is skipped with a warning:
 
 ```bash
 provider add example \
@@ -292,9 +297,9 @@ upstream by one event; events whose data is not JSON pass through untouched.
 An event's own name, when the stream carries one, is framing rather than data
 and is carried over verbatim, because a reader dispatches on it.
 Both programs are compiled at load time, so a jq typo fails startup with the
-provider named rather than breaking a request later. Adapters are attached to
-`google`- and `anthropic`-type providers today; declaring one for another type
-warns at load instead of silently doing nothing.
+provider named rather than breaking a request later. Adapters are applied to
+`messages`-type providers and to the built-in `gemini` provider; declaring one
+for another type warns at load instead of silently doing nothing.
 
 Beyond jq itself the programs have two functions: `sha256hex(s)` returns the
 lowercase hex SHA-256 of a string, and `uuid` returns a fresh random RFC 4122
@@ -447,7 +452,11 @@ Available Commands:
 
 #### `model add`
 
-Register a custom model on an existing provider.
+Register a custom model on an existing provider. The provider has to be
+declared first, with `provider add`, or it's an error. Adding a model ID that's
+already registered replaces it. Model IDs use the same `<provider>/<id>` form
+printed by `crush models`. Only the first slash separates the provider from the
+model, so model IDs that contain slashes work as-is.
 
 ```text
 Usage:
@@ -468,6 +477,14 @@ Flags:
       --max-attachments int         maximum attachments per request
 ```
 
+`--reasoning-level` lists the reasoning tiers a model offers, so several tiers
+of one model show up as a single entry in the model picker.
+
+In `crush.json`, `--supports-images` is `capabilities.vision`, the price flags
+live under `pricing` (`input`, `output`, `cache_create`, `cache_hit`), and
+`--thinking`, `--reasoning-effort`, and `--reasoning-level` live under
+`reasoning` (`thinking`, `default_effort_level`, `effort_levels`).
+
 #### `model remove`
 
 Remove a custom model from its provider.
@@ -480,8 +497,10 @@ Usage:
 
 #### `model large`, `model small`
 
-Set the large or small model slot. With no model argument, print the current
-selection.
+Set the large or small model slot. `large` is the main coding model; `small`
+handles lighter background work, such as naming sessions. With no model
+argument, print the current selection as `<provider>/<id>`, which you can use
+in `$(model large)`.
 
 ```text
 Usage:

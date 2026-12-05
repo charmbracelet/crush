@@ -5,15 +5,34 @@ description: Choose native, OSC, bell, automatic, or disabled Crush notification
 tags: Desktop notifications, native, osc, bell, disabled
 ---
 
-Crush sends desktop notifications when a tool call requires permission and when
-the agent finishes its turn. They're only sent when the terminal window isn't
-focused _and_ your terminal supports reporting the focus state.
+Crush pings your desktop when it needs you, so you can go do something else
+while it works. It'll tell you when:
+
+- a tool call is asking for permission, and
+- the agent finishes its turn.
+
+No more staring at the terminal willing it to finish. Go make coffee.
+
+## When they fire
+
+Only when you're actually away: notifications are sent when the terminal
+window isn't focused _and_ your terminal supports reporting focus state. If
+you're watching, Crush stays quiet.
+
+## Choosing a style
 
 ```bash
-# Choose auto, native, osc, bell, or disabled.
-option notifications disabled
+# crushrc
+option notifications auto
 ```
 
-`auto` uses native notifications locally and OSC notifications over SSH when
-supported.
+Pick the one that suits you:
+
+| Style | Behavior |
+|-------|----------|
+| `auto` | Native notifications locally, OSC over SSH when supported |
+| `native` | Your OS's desktop notifications |
+| `osc` | Terminal escape-sequence notifications — works over SSH |
+| `bell` | The terminal bell. Old school. Still gets you. |
+| `disabled` | Silence. You'll check on Crush when you're good and ready. |
 

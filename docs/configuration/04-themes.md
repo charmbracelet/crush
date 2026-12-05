@@ -13,6 +13,8 @@ Open the command palette with `ctrl+p`, select **Themes**, and browse the
 list. The UI previews each theme as you navigate, and pressing `enter`
 confirms the selection. Press `esc` to cancel and revert.
 
+![The command palette](/img/crush/themes-modal.png)
+
 #### Editing Themes
 
 Open **Themes**, highlight the theme to customize, and press `ctrl+e`.
@@ -46,6 +48,10 @@ For example, `~/.config/crush/themes/my-theme.json`:
 
 Select it by setting `active_theme` to `my-theme` or from the **Themes**
 dialog.
+
+And you can create a new theme directly from the **Themes** dialog too!
+
+![New theme](/img/crush/custom-theme-ui.png)
 
 #### Built-In Themes
 

@@ -112,7 +112,7 @@ func TestRefreshOAuthToken_UnknownProviderStillRefuses(t *testing.T) {
 
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "crush.json")
-	require.NoError(t, os.WriteFile(configPath, []byte(`{"providers":{"plain":{}}}`), 0o600))
+	require.NoError(t, os.WriteFile(configPath, []byte(`{"providers":{"plain":{"oauth":{"access_token":"old-access","refresh_token":"old-refresh"}}}}`), 0o600))
 
 	store := &ConfigStore{
 		config:         &Config{Providers: providers},

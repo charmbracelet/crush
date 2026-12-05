@@ -102,7 +102,7 @@ crush logout grok
 		default:
 			// A provider whose OAuth flow comes from config, which is how a
 			// plugin provider signs in, is logged out like any other.
-			if p, ok := cfg.Providers.Get(provider); !ok || !p.UsesOAuth() {
+			if p, ok := cfg.Providers.Get(provider); !ok || !p.DeclaresOAuth() {
 				return fmt.Errorf("unknown platform: %s", provider)
 			}
 		}
@@ -231,7 +231,7 @@ func pickLoggedInProvider(cfg *config.Config) (string, bool, error) {
 		if p.OAuthToken == nil {
 			continue
 		}
-		if _, builtin := providerDisplayNames[id]; !builtin && !p.UsesOAuth() {
+		if _, builtin := providerDisplayNames[id]; !builtin && !p.DeclaresOAuth() {
 			continue
 		}
 		loggedIn = append(loggedIn, platformChoice{

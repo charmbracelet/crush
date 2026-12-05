@@ -168,6 +168,11 @@ type Backend struct {
 	createGrace time.Duration
 	lingerDelay time.Duration
 	detachGrace time.Duration
+
+	// managed holds the provider credentials pushed through the
+	// credentials API. They are server-wide: every workspace's config
+	// store consults the same set.
+	managed *config.ManagedCredentials
 }
 
 // clientState tracks one client's claim on a workspace.
@@ -248,6 +253,10 @@ type Workspace struct {
 	// so it is only created while missing ([Workspace.initAgent]) and never
 	// replaced; readers take it through [Workspace.Coordinator].
 	agentMu sync.RWMutex
+	// agentRequested records that a client asked for the agent, and
+	// whether interactively, so a credential that arrives later can start
+	// it the way that client wanted. Guarded by agentMu.
+	agentRequested, agentInteractive bool
 
 	// clientsMu guards clients. It is held only briefly (no IO).
 	clientsMu sync.Mutex
@@ -339,11 +348,15 @@ func New(ctx context.Context, cfg *config.ConfigStore, shutdownFn ShutdownFunc) 
 		cfg:          cfg,
 		ctx:          ctx,
 		shutdownFn:   shutdownFn,
+		managed:      config.NewManagedCredentials(),
 		createGrace:  DefaultCreateGrace,
 		lingerDelay:  idleShutdownDelayFromEnv(),
 		detachGrace:  durationFromEnv("CRUSH_SERVER_DETACH_GRACE", DefaultDetachGrace),
 		idleShutdown: true,
 		autoClose:    true,
+	}
+	if cfg != nil {
+		cfg.AttachManagedCredentials(b.managed)
 	}
 	b.startChannelRouter()
 	return b
@@ -520,7 +533,9 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	}
 
 	id := uuid.New().String()
-	cfg, err := config.Init(context.Background(), args.Path, args.DataDir, args.Debug)
+	// Attached at load, so a provider configured only through a pushed
+	// credential takes part in provider and model resolution.
+	cfg, err := config.InitWithManaged(context.Background(), args.Path, args.DataDir, args.Debug, b.managed)
 	if err != nil {
 		return nil, proto.Workspace{}, fmt.Errorf("failed to initialize config: %w", err)
 	}
@@ -612,6 +627,15 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	// moment it appears in the index.
 	b.registerClient(ws, clientID)
 	b.mu.Unlock()
+
+	// A push or delete that landed after the store loaded but before the
+	// workspace was registered missed the fan-out; re-sync the full set,
+	// which also unmarks providers whose credential was deleted meanwhile.
+	// The coordinator is left to the first client's InitAgent, which
+	// decides whether it is interactive.
+	if cfg.SyncManagedCredentials() {
+		ws.reloadForManaged(b.ctx)
+	}
 
 	// Clients warn their users themselves, from the version every
 	// returned workspace carries.

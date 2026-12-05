@@ -12,6 +12,8 @@ func PermissionModeToProto(mode permission.PermissionMode) WorkspacePermissionMo
 	switch mode {
 	case permission.PermissionModeSysadmin:
 		return WorkspacePermissionModeSysadmin
+	case permission.PermissionModeAuto:
+		return WorkspacePermissionModeAuto
 	case permission.PermissionModeYolo:
 		return WorkspacePermissionModeYolo
 	default:
@@ -25,6 +27,8 @@ func ProtoModeToPermission(mode WorkspacePermissionMode) permission.PermissionMo
 	switch mode {
 	case WorkspacePermissionModeSysadmin:
 		return permission.PermissionModeSysadmin
+	case WorkspacePermissionModeAuto:
+		return permission.PermissionModeAuto
 	case WorkspacePermissionModeYolo:
 		return permission.PermissionModeYolo
 	default:
@@ -51,6 +55,11 @@ type PermissionNotification struct {
 	Granted    bool   `json:"granted"`
 	Denied     bool   `json:"denied"`
 	Cancelled  bool   `json:"cancelled"`
+	// Reason explains a denial, e.g. a classifier verdict.
+	Reason string `json:"reason,omitempty"`
+	// Classifying brackets the auto-mode classifier: true while it decides,
+	// false when it stops, with no change to the request itself.
+	Classifying bool `json:"classifying,omitempty"`
 }
 
 // PermissionRequest represents a pending permission request.

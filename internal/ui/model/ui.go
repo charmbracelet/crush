@@ -1414,7 +1414,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 	case pubsub.Event[permission.PermissionNotification]:
-		m.handlePermissionNotification(msg.Payload)
+		if cmd := m.handlePermissionNotification(msg.Payload); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case pubsub.Event[pinentry.Event]:
 		cmds = append(cmds, m.handlePinentryEvent(msg.Payload))
 	case pubsub.Event[pinentry.PromptRequest]:
@@ -1848,6 +1850,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, util.ReportInfo("Transparent background "+status))
 	case util.ClearStatusMsg:
 		m.status.ClearInfoMsg(msg.Seq)
+	case ClassifierTick:
+		if cmd := m.status.Tick(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case completions.CompletionItemsLoadedMsg:
 		if m.completionsOpen {
 			m.completions.SetItems(msg.Files, msg.Resources)
@@ -2613,15 +2619,12 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 
 	// Command dialog messages.
 	case dialog.ActionToggleYoloMode:
-		if m.mode == uiInputModePlan {
-			// Same as Ctrl+Y in plan mode: YOLO only exists as YOLO
-			// coding, so activating it leaves plan mode.
-			if cmd := m.switchPlanToYolo(); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-		} else {
-			cmds = append(cmds, m.toggleModeAndReport(permission.PermissionModeYolo))
-		}
+		// The permission axis stands on its own: enabling YOLO while
+		// planning changes how commands are approved, not who is planning.
+		cmds = append(cmds, m.toggleModeAndReport(permission.PermissionModeYolo))
+		m.dialog.CloseDialog(dialog.CommandsID)
+	case dialog.ActionToggleAutoMode:
+		cmds = append(cmds, m.toggleModeAndReport(permission.PermissionModeAuto))
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionToggleSysadminMode:
 		cmds = append(cmds, m.toggleModeAndReport(permission.PermissionModeSysadmin))
@@ -3308,6 +3311,25 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 		}
 	}
 
+	// The auto-mode classifier grades permission requests rather than
+	// serving the turn, so the pick is stored under auto_mode.classifier,
+	// never pinned to a session, and never swaps the agent's model. It
+	// sits after the credential checks above so a provider that still
+	// needs a key or a sign-in asks for one before the choice is kept.
+	if msg.ModelType == config.SelectedModelTypeAutoMode {
+		m.dialog.CloseDialog(dialog.ModelsID)
+		selected := config.SelectedModel{
+			Provider: string(msg.Provider.ID),
+			Model:    msg.Model.Model,
+		}
+		if err := m.com.Workspace.UpdatePreferredModel(config.ScopeGlobal, config.SelectedModelTypeAutoMode, selected); err != nil {
+			return util.ReportError(err)
+		}
+		m.dialog.CloseDialog(dialog.APIKeyInputID)
+		m.dialog.CloseDialog(dialog.OAuthID)
+		return util.ReportInfo(fmt.Sprintf("Auto mode classifier set to %s/%s", selected.Provider, selected.Model))
+	}
+
 	// A large pick also switches the session it was made in; other
 	// sessions keep their models.
 	sessionID := ""
@@ -3559,19 +3581,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			cmds = append(cmds, tea.Suspend)
 			return true
 		case key.Matches(msg, m.keyMap.ToggleYolo):
-			if m.mode == uiInputModePlan {
-				// YOLO has no meaning while planning; activating it
-				// switches straight to YOLO coding.
-				if cmd := m.switchPlanToYolo(); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-				return true
-			}
-			if m.toggleMode(permission.PermissionModeYolo) {
-				cmds = append(cmds, util.CmdHandler(util.InfoMsg{Type: util.InfoTypeYolo, Msg: yoloModeBannerMsg}))
-			} else {
-				cmds = append(cmds, util.ReportInfo("Yolo mode disabled"))
-			}
+			// Ctrl+Y walks the permission axis only. Which agent serves the
+			// turn is Shift+Tab's business, so cycling never diverts out of
+			// planning.
+			cmds = append(cmds, permissionModeBanner(m.cyclePermissionMode()))
 			return true
 		}
 		return false
@@ -5118,9 +5131,53 @@ func (m *UI) toggleMode(target permission.PermissionMode) (enabled bool) {
 	return enabled
 }
 
+// permissionModes is the permission axis in cycle order: ask about anything
+// unusual, let a classifier decide, refuse dangerous commands outright, then
+// refuse nothing.
+var permissionModes = []permission.PermissionMode{
+	permission.PermissionModeNormal,
+	permission.PermissionModeAuto,
+	permission.PermissionModeYolo,
+	permission.PermissionModeSysadmin,
+}
+
+// cyclePermissionMode advances the permission axis and reports the mode it
+// landed on. It knows nothing about which agent serves the turn, so the two
+// axes stay independent: planning under a classifier is a real state, and
+// walking the axis must not interrupt it.
+func (m *UI) cyclePermissionMode() permission.PermissionMode {
+	current := m.com.Workspace.PermissionMode()
+	next := permissionModes[0]
+	for i, mode := range permissionModes {
+		if mode == current {
+			next = permissionModes[(i+1)%len(permissionModes)]
+			break
+		}
+	}
+	m.setPermissionMode(next)
+	return next
+}
+
+// permissionModeBanner announces the rung the axis landed on. Normal needs no
+// badge, because nothing unusual is running.
+func permissionModeBanner(mode permission.PermissionMode) tea.Cmd {
+	switch mode {
+	case permission.PermissionModeAuto:
+		return util.CmdHandler(util.InfoMsg{Type: util.InfoTypeAuto, Msg: autoModeBannerMsg})
+	case permission.PermissionModeYolo:
+		return util.CmdHandler(util.InfoMsg{Type: util.InfoTypeYolo, Msg: yoloModeBannerMsg})
+	case permission.PermissionModeSysadmin:
+		return util.CmdHandler(util.InfoMsg{Type: util.InfoTypeSysadmin, Msg: sysadminModeBannerMsg})
+	default:
+		return util.ReportInfo("Permission mode: " + permissionModeName(mode))
+	}
+}
+
 // permissionModeName is the human-readable name for a permission mode.
 func permissionModeName(mode permission.PermissionMode) string {
 	switch mode {
+	case permission.PermissionModeAuto:
+		return "auto"
 	case permission.PermissionModeYolo:
 		return "yolo"
 	case permission.PermissionModeSysadmin:
@@ -5141,14 +5198,7 @@ func (m *UI) toggleModeAndReport(target permission.PermissionMode) tea.Cmd {
 	if !m.toggleMode(target) {
 		return util.ReportInfo("Permission mode: " + permissionModeName(permission.PermissionModeNormal))
 	}
-	switch target {
-	case permission.PermissionModeSysadmin:
-		return util.CmdHandler(util.InfoMsg{Type: util.InfoTypeSysadmin, Msg: sysadminModeBannerMsg})
-	case permission.PermissionModeYolo:
-		return util.CmdHandler(util.InfoMsg{Type: util.InfoTypeYolo, Msg: yoloModeBannerMsg})
-	default:
-		return util.ReportInfo("Permission mode: " + permissionModeName(target))
-	}
+	return permissionModeBanner(target)
 }
 
 // setEditorPrompt configures the textarea prompt function based on the current
@@ -5236,48 +5286,24 @@ func (m *UI) bangPromptFunc(info textarea.PromptInfo) string {
 	return t.Editor.PromptBangDotsBlurred.Render()
 }
 
-// toggleInputMode advances the Shift+Tab cycle (code -> plan -> YOLO -> code),
-// reading the position off the current state. Sysadmin is palette-only.
+// toggleInputMode advances the purpose axis (code -> plan -> code). Which
+// permission rung applies is a separate axis, so switching agents never
+// changes how commands get approved, and walking permissions never changes who
+// is doing the work.
 func (m *UI) toggleInputMode() tea.Cmd {
 	if m.isAgentBusy() || m.modeSwitching {
 		return util.ReportWarn("Agent is busy, please wait before switching input mode...")
 	}
 	if m.mode == uiInputModePlan {
-		// Second step: plan -> YOLO coding. A permissive mode carried into
-		// plan keeps its rung rather than being knocked down to plain YOLO.
-		if !m.yoloActive() {
-			m.setYolo(true)
-		}
 		return m.setInputMode(uiInputModeCode)
 	}
-	if m.yoloActive() {
-		// Third step: YOLO, or a palette-chosen sysadmin, back to code.
-		m.setYolo(false)
-		return util.CmdHandler(util.InfoMsg{Type: util.InfoTypeCode, Msg: codeModeBannerMsg})
-	}
 	return m.setInputMode(uiInputModePlan)
-}
-
-// switchPlanToYolo handles activating YOLO while in plan mode: YOLO is a
-// coding concern, so instead of a "plan + yolo" state the UI switches
-// straight to the coder with YOLO enabled. Activation is idempotent — YOLO
-// carried into plan mode stays on, and the user ends up in full YOLO mode
-// either way.
-func (m *UI) switchPlanToYolo() tea.Cmd {
-	if m.isAgentBusy() || m.modeSwitching {
-		return util.ReportWarn("Agent is busy, please wait before switching input mode...")
-	}
-	// Idempotent by design: a sysadmin session carried into plan mode keeps
-	// its mode rather than being knocked down to plain YOLO.
-	if !m.yoloActive() {
-		m.setYolo(true)
-	}
-	return m.setInputMode(uiInputModeCode)
 }
 
 // Mode banner copy shown in the status bar after switching modes.
 const (
 	planModeBannerMsg     = "Plan with Crush before generating any code."
+	autoModeBannerMsg     = "A classifier decides what runs. You are asked only when it is unsure."
 	yoloModeBannerMsg     = "System level commands stay blocked. The rest run unprompted."
 	sysadminModeBannerMsg = "All commands are unblocked. Use wisely."
 	codeModeBannerMsg     = "Back to coding. Tools that need permission ask first."
@@ -5338,6 +5364,8 @@ func (m *UI) applyModeSwitch(msg modeSwitchedMsg) []tea.Cmd {
 		cmds = append(cmds, util.CmdHandler(util.InfoMsg{Type: util.InfoTypePlan, Msg: planModeBannerMsg}))
 	case msg.perm == permission.PermissionModeSysadmin:
 		cmds = append(cmds, util.CmdHandler(util.InfoMsg{Type: util.InfoTypeSysadmin, Msg: sysadminModeBannerMsg}))
+	case msg.perm == permission.PermissionModeAuto:
+		cmds = append(cmds, util.CmdHandler(util.InfoMsg{Type: util.InfoTypeAuto, Msg: autoModeBannerMsg}))
 	case msg.perm == permission.PermissionModeYolo:
 		cmds = append(cmds, util.CmdHandler(util.InfoMsg{Type: util.InfoTypeYolo, Msg: yoloModeBannerMsg}))
 	default:
@@ -6429,8 +6457,19 @@ func (m *UI) collapsedInlineEditor() (dialog.CollapsibleInlineEditor, bool) {
 	return collapsible, true
 }
 
-// handlePermissionNotification updates tool items when permission state changes.
-func (m *UI) handlePermissionNotification(notification permission.PermissionNotification) {
+// handlePermissionNotification updates tool items when permission state
+// changes, and shows the classifier working while it is deciding. Only the
+// session the user is looking in gets the status: a background session being
+// classified should not paint over this one.
+func (m *UI) handlePermissionNotification(notification permission.PermissionNotification) tea.Cmd {
+	if m.session != nil && notification.SessionID != m.session.ID {
+		return nil
+	}
+	if notification.Classifying {
+		return m.status.ShowClassifying()
+	}
+	m.status.StopClassifying()
+
 	if toolItem := m.chat.MessageItem(notification.ToolCallID); toolItem != nil {
 		if permItem, ok := toolItem.(chat.ToolMessageItem); ok {
 			if notification.Granted {
@@ -6445,13 +6484,14 @@ func (m *UI) handlePermissionNotification(notification permission.PermissionNoti
 	// dismiss any open permissions dialog whose tool call ID matches. This
 	// covers the case where another client resolved the request remotely.
 	if !notification.Granted && !notification.Denied && !notification.Cancelled {
-		return
+		return nil
 	}
 	if d := m.dialog.Dialog(dialog.PermissionsID); d != nil {
 		if perm, ok := d.(*dialog.Permissions); ok && perm.ToolCallID() == notification.ToolCallID {
 			m.dialog.CloseDialog(dialog.PermissionsID)
 		}
 	}
+	return nil
 }
 
 // handlePlanHandoff checks whether a completed run in plan mode contained the

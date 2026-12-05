@@ -27,6 +27,10 @@ type ModelType int
 const (
 	ModelTypeLarge ModelType = iota
 	ModelTypeSmall
+	// ModelTypeAutoMode is the auto-mode classifier slot. It is a model
+	// choice like the other two, but it selects the model that grades a
+	// permission request rather than the model that serves the turn.
+	ModelTypeAutoMode
 )
 
 // String returns the string representation of the [ModelType].
@@ -36,6 +40,8 @@ func (mt ModelType) String() string {
 		return "Large Task"
 	case ModelTypeSmall:
 		return "Small Task"
+	case ModelTypeAutoMode:
+		return "Auto Mode"
 	default:
 		return "Unknown"
 	}
@@ -48,6 +54,8 @@ func (mt ModelType) Config() config.SelectedModelType {
 		return config.SelectedModelTypeLarge
 	case ModelTypeSmall:
 		return config.SelectedModelTypeSmall
+	case ModelTypeAutoMode:
+		return config.SelectedModelTypeAutoMode
 	default:
 		return ""
 	}
@@ -60,8 +68,24 @@ func (mt ModelType) Placeholder() string {
 		return largeModelInputPlaceholder
 	case ModelTypeSmall:
 		return smallModelInputPlaceholder
+	case ModelTypeAutoMode:
+		return autoModeModelInputPlaceholder
 	default:
 		return ""
+	}
+}
+
+// nextModelType returns the slot Tab moves to. It walks large, small, then
+// the classifier, so every slot is reachable and the walk comes back
+// around.
+func (m *Models) nextModelType() ModelType {
+	switch m.modelType {
+	case ModelTypeLarge:
+		return ModelTypeSmall
+	case ModelTypeSmall:
+		return ModelTypeAutoMode
+	default:
+		return ModelTypeLarge
 	}
 }
 
@@ -69,6 +93,7 @@ const (
 	onboardingModelInputPlaceholder = "Find your fave"
 	largeModelInputPlaceholder      = "Choose a model for large, complex tasks"
 	smallModelInputPlaceholder      = "Choose a model for small, simple tasks"
+	autoModeModelInputPlaceholder   = "Choose the classifier model for auto mode"
 )
 
 // ModelsID is the identifier for the model selection dialog.
@@ -240,11 +265,7 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 			if m.isOnboarding {
 				break
 			}
-			if m.modelType == ModelTypeLarge {
-				m.modelType = ModelTypeSmall
-			} else {
-				m.modelType = ModelTypeLarge
-			}
+			m.modelType = m.nextModelType()
 			if err := m.setProviderItems(); err != nil {
 				return util.ReportError(err)
 			}
@@ -325,33 +346,40 @@ func (m *Models) Cursor() *tea.Cursor {
 }
 
 // modelTypeRadioView returns the radio view for model type selection,
-// using the short "Large"/"Small" labels when the full ones would not fit
-// beside the title in width columns.
+// narrowing its labels as the title area gets too small for them: full
+// labels, then words, then single letters. Every tier keeps the radio
+// glyphs, which are the only thing marking the active slot.
 func (m *Models) modelTypeRadioView(width int) string {
-	full := m.renderModelTypeRadio(ModelTypeLarge.String(), ModelTypeSmall.String())
-	if lipgloss.Width(full) <= width {
-		return full
+	tiers := []struct{ large, small, auto string }{
+		{ModelTypeLarge.String(), ModelTypeSmall.String(), ModelTypeAutoMode.String()},
+		{"Large", "Small", "Auto"},
+		{"L", "S", "A"},
 	}
-	return m.renderModelTypeRadio("Large", "Small")
+	var rendered string
+	for _, tier := range tiers {
+		rendered = m.renderModelTypeRadio(tier.large, tier.small, tier.auto)
+		if lipgloss.Width(rendered) <= width {
+			break
+		}
+	}
+	return rendered
 }
 
-func (m *Models) renderModelTypeRadio(largeLabel, smallLabel string) string {
+func (m *Models) renderModelTypeRadio(largeLabel, smallLabel, autoLabel string) string {
 	t := m.com.Styles
 	textStyle := t.Radio.Label
-	largeRadioStyle := t.Radio.Off
-	smallRadioStyle := t.Radio.Off
-	if m.modelType == ModelTypeLarge {
-		largeRadioStyle = t.Radio.On
-	} else {
-		smallRadioStyle = t.Radio.On
+	radio := func(active ModelType) string {
+		style := t.Radio.Off
+		if m.modelType == active {
+			style = t.Radio.On
+		}
+		return style.Padding(0, 1).Render()
 	}
 
-	largeRadio := largeRadioStyle.Padding(0, 1).Render()
-	smallRadio := smallRadioStyle.Padding(0, 1).Render()
-
-	return fmt.Sprintf("%s%s  %s%s",
-		largeRadio, textStyle.Render(largeLabel),
-		smallRadio, textStyle.Render(smallLabel))
+	return fmt.Sprintf("%s%s  %s%s  %s%s",
+		radio(ModelTypeLarge), textStyle.Render(largeLabel),
+		radio(ModelTypeSmall), textStyle.Render(smallLabel),
+		radio(ModelTypeAutoMode), textStyle.Render(autoLabel))
 }
 
 // basePlaceholder returns the untruncated input placeholder.
@@ -431,13 +459,30 @@ func (m *Models) isSelectedConfigured() bool {
 }
 
 // setProviderItems sets the provider items in the list.
+// preferredModelFor returns the model to mark as current for a slot. The
+// classifier is not in the models map, so its mark comes from
+// auto_mode.classifier; its recents do come from RecentModels under the
+// same slot name.
+func preferredModelFor(cfg *config.Config, slot config.SelectedModelType) config.SelectedModel {
+	if slot == config.SelectedModelTypeAutoMode {
+		if am := cfg.AutoMode; am != nil && am.Classifier != nil {
+			return config.SelectedModel{
+				Provider: am.Classifier.Provider,
+				Model:    am.Classifier.Model,
+			}
+		}
+		return config.SelectedModel{}
+	}
+	return cfg.Models[slot]
+}
+
 func (m *Models) setProviderItems() error {
 	t := m.com.Styles
 	cfg := m.com.Config()
 
 	var selectedItemID string
 	selectedType := m.modelType.Config()
-	currentModel := cfg.Models[selectedType]
+	currentModel := preferredModelFor(cfg, selectedType)
 	recentItems := cfg.RecentModels[selectedType]
 
 	// Track providers already added to avoid duplicates

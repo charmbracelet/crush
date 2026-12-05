@@ -92,7 +92,7 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 				return fantasy.ToolResponse{}, err
 			}
 			if !p {
-				return tools.NewPermissionDeniedResponse(), nil
+				return tools.PermissionDeniedResponse(c.permissions, call.ID), nil
 			}
 
 			tmpDir, err := os.MkdirTemp(c.cfg.Config().Options.DataDirectory, "crush-fetch-*")

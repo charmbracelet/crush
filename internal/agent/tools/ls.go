@@ -104,7 +104,7 @@ func NewLsTool(permissions permission.Service, workingDir string, lsConfig confi
 					return fantasy.ToolResponse{}, err
 				}
 				if !granted {
-					return NewPermissionDeniedResponse(), nil
+					return PermissionDeniedResponse(permissions, call.ID), nil
 				}
 			}
 

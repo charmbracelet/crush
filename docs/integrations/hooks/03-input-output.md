@@ -94,7 +94,7 @@ fi
 | --------- | --------------------------------------------------------------------------------------------------------------- |
 | 0         | Success. Stdout is parsed as JSON (see fields below).                                                           |
 | 2         | **Block the tool.** Stderr is the deny reason (falling back to the JSON `reason`, if you printed one).           |
-| 49        | **Halt the turn.** Stderr is the halt reason.                                                                   |
+| 49        | **Halt the turn.** Stderr is the halt reason (falling back to the JSON `reason`, if you printed one).          |
 | Other     | Non-blocking error, logged and ignored. As in Claude Code, a JSON object on stdout still counts and is applied. |
 
 The difference between exit 2 and exit 49:
@@ -139,10 +139,12 @@ keys in `tool_input`; keys you don't include are preserved. If the model called
 `{"updated_input": {"command": "bun test"}}`, the tool runs with
 `{"command": "bun test", "timeout": 60000}` — the timeout isn't dropped. The
 merge is shallow: nested objects are replaced wholesale, not deep-merged.
+`updated_input` may also be a JSON-encoded string of that object (e.g.
+`"{\"command\":\"bun test\"}"`); Crush decodes it and treats it the same.
 
 `halt: true` stops the turn entirely. The agent doesn't get to respond further;
-the user takes over. The exit-code shorthand is `exit 49` with stderr as the
-reason.
+the user takes over. The exit-code shorthand is `exit 49` with stderr (or,
+failing that, the JSON `reason`) as the reason.
 
 `context` accepts either a string or an array of strings. Use the string form
 for a single observation; use the array form when a hook produces multiple

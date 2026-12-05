@@ -38,6 +38,9 @@ Flags:
       --disabled bool            disable without removing
       --disabled-tools string       deny a server tool (repeatable)
       --enabled-tools string        allow only these server tools (repeatable)
+      --sessionless bool            mark a server that never issues a session ID
+      --channel bool                enable the server as a channel
+      --channel-reply JSON          route channel replies through a server tool
       --oauth bool                  enable OAuth 2.1 flow (HTTP only)
       --oauth-client-id string      pre-registered OAuth client ID
       --oauth-client-secret string  pre-registered OAuth client secret
@@ -49,6 +52,9 @@ mcp add github --type http \
   --url "https://api.githubcopilot.com/mcp/" \
   --header Authorization "Bearer $GH_PAT"
 ```
+
+`--channel` and `--channel-reply` are covered in
+[Channels](/integrations/channels).
 
 As with providers, a header whose value resolves to the empty string is
 dropped from the outgoing request.
@@ -96,8 +102,12 @@ Flags:
       --options JSON             server settings
 ```
 
+`--init-options` is sent with the server's `initialize` request, and
+`--options` holds the server's own settings. Both take a JSON value.
+
 ```bash
-lsp add go --command gopls --env GOPATH "$HOME/go"
+lsp add go --command gopls --env GOPATH "$HOME/go" \
+  --options '{"gofumpt": true}'
 ```
 
 #### `lsp remove`
@@ -161,7 +171,8 @@ Flags:
 ### permissions
 
 Configure tool permissions. `allow` skips approval prompts; `deny` hides tools
-from the agent entirely.
+from the agent entirely. `safe`, `block`, and `unblock` tune how shell
+commands are treated.
 
 ```text
 Usage:
@@ -170,7 +181,12 @@ Usage:
 Available Commands:
   allow     Allow tools without prompting
   deny      Hide tools from the agent
+  safe      Run exact command lines without prompting
+  block     Treat commands as dangerous
+  unblock   Stop treating commands as dangerous
 ```
+
+Adding the same value twice has no effect.
 
 #### `permissions allow`
 
@@ -190,8 +206,40 @@ Usage:
   permissions deny <tool> [<tool> ...]
 ```
 
+#### `permissions safe`
+
+Run one or more exact command lines without prompting. Extra flags or
+arguments make the command ask again.
+
+```text
+Usage:
+  permissions safe <command line> [<command line> ...]
+```
+
+#### `permissions block`
+
+Add one or more commands to the dangerous-command list.
+
+```text
+Usage:
+  permissions block <command> [<command> ...]
+```
+
+#### `permissions unblock`
+
+Remove one or more commands from the dangerous-command list, including
+built-in entries.
+
+```text
+Usage:
+  permissions unblock <command> [<command> ...]
+```
+
 ```bash
 permissions allow view ls grep edit
 permissions deny bash
+permissions safe "go build" "cargo check"
+permissions block kubectl terraform
+permissions unblock curl
 ```
 

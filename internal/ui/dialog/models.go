@@ -629,6 +629,15 @@ func (m *Models) setProviderItems() error {
 			continue
 		}
 
+		// The regular picker only lists providers that are set up. A
+		// provider absent from the config has no credential (the loader
+		// drops credential-less known providers), so listing its catalog
+		// would only offer models that cannot run. Onboarding keeps the
+		// full catalog so a new user can choose a provider to sign in to.
+		if !providerConfigured && !m.isOnboarding {
+			continue
+		}
+
 		displayProvider := provider
 		if providerConfigured {
 			displayProvider.Name = cmp.Or(providerConfig.Name, displayProvider.Name)

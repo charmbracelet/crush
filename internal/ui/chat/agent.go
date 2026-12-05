@@ -10,6 +10,7 @@ import (
 	"charm.land/lipgloss/v2/tree"
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -23,6 +24,10 @@ type NestedToolContainer interface {
 	NestedTools() []ToolMessageItem
 	SetNestedTools(tools []ToolMessageItem)
 	AddNestedTool(tool ToolMessageItem)
+}
+
+type SessionNavigable interface {
+	ChildSessionID() (string, bool)
 }
 
 // AgentToolMessageItem is a message item that represents an agent tool call.
@@ -42,11 +47,14 @@ type AgentToolMessageItem struct {
 	// subagent that has been finished a while, so the section does not
 	// grow for the whole session.
 	dispatchReportedAt time.Time
+	report             *message.SubAgentReport
+	childSessionID     string
 }
 
 var (
 	_ ToolMessageItem     = (*AgentToolMessageItem)(nil)
 	_ NestedToolContainer = (*AgentToolMessageItem)(nil)
+	_ SessionNavigable    = (*AgentToolMessageItem)(nil)
 )
 
 // NewAgentToolMessageItem creates a new [AgentToolMessageItem].
@@ -96,9 +104,13 @@ func (a *AgentToolMessageItem) adoptDispatchName(result *message.ToolResult) {
 	var meta struct {
 		Label        string `json:"label"`
 		Backgrounded bool   `json:"backgrounded"`
+		SessionID    string `json:"session_id"`
 	}
 	if json.Unmarshal([]byte(result.Metadata), &meta) != nil || meta.Label == "" {
 		return
+	}
+	if meta.SessionID != "" {
+		a.childSessionID = meta.SessionID
 	}
 	if a.dispatchLabel == "" && meta.Backgrounded {
 		a.dispatchStarted = time.Now()
@@ -148,6 +160,38 @@ func (a *AgentToolMessageItem) MarkDispatchReported() {
 	a.dispatchReportedAt = time.Now()
 	a.clearCache()
 	a.Bump()
+}
+
+func (a *AgentToolMessageItem) SetReport(report message.SubAgentReport) {
+	a.report = &report
+	if report.SessionID != "" {
+		a.childSessionID = report.SessionID
+	}
+	a.MarkDispatchReported()
+	a.clearCache()
+	a.Bump()
+}
+
+func (a *AgentToolMessageItem) Report() *message.SubAgentReport {
+	return a.report
+}
+
+func (a *AgentToolMessageItem) HasReport() bool {
+	return a.report != nil
+}
+
+func (a *AgentToolMessageItem) ChildSessionID() (string, bool) {
+	if a.childSessionID != "" {
+		return a.childSessionID, true
+	}
+	if a.messageID == "" || a.toolCall.ID == "" {
+		return "", false
+	}
+	return session.AgentToolSessionID(a.messageID, a.toolCall.ID), true
+}
+
+func (a *AgentToolMessageItem) SetChildSessionID(id string) {
+	a.childSessionID = id
 }
 
 // dispatchSettled reports whether a dispatched subagent is done: it reported
@@ -276,7 +320,7 @@ type AgentToolRenderContext struct {
 // RenderTool implements the [ToolRenderer] interface.
 func (r *AgentToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	cappedWidth := cappedMessageWidth(width)
-	if !opts.ToolCall.Finished && !opts.IsCanceled() && len(r.agent.nestedTools) == 0 {
+	if !opts.ToolCall.Finished && !opts.IsCanceled() && len(r.agent.nestedTools) == 0 && r.agent.report == nil {
 		return pendingInlineTool(sty, "Delegating…", opts.Anim)
 	}
 
@@ -284,55 +328,57 @@ func (r *AgentToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 	_ = json.Unmarshal([]byte(opts.ToolCall.Input), &params)
 
 	prompt := params.Prompt
+	if prompt == "" {
+		prompt = backgroundedTask(opts)
+	}
 	if !opts.ExpandedContent {
 		prompt = strings.ReplaceAll(prompt, "\n", " ")
 	}
 
-	// A dispatch is named for the subagent it launched, so its header
-	// pairs with the report item that arrives later under the same label.
+	status := opts.Status
+	if report := r.agent.report; report != nil {
+		status = reportToolStatus(report)
+	}
+
 	var header string
 	if r.agent.dispatchLabel != "" {
-		header = subagentHeader(sty, opts.Status, prettifyToolName(opts.ToolCall.Name), r.agent.dispatchLabel, dispatchRunModel(opts), cappedWidth, opts)
+		header = subagentHeader(sty, status, "Subagent", r.agent.dispatchLabel, dispatchRunModel(opts), cappedWidth, opts)
 	} else {
-		header = toolHeader(sty, opts.Status, prettifyToolName(opts.ToolCall.Name), cappedWidth, opts)
+		header = toolHeader(sty, status, prettifyToolName(opts.ToolCall.Name), cappedWidth, opts)
 	}
-	if opts.Compact {
+	if opts.Compact || !opts.ExpandedContent {
 		return header
 	}
 
-	// Build the task tag and prompt.
 	taskTag := sty.Tool.AgentTaskTag.Render("Task")
 	taskTagWidth := lipgloss.Width(taskTag)
+	remainingWidth := min(cappedWidth-taskTagWidth-3, maxTextWidth-taskTagWidth-3)
 
-	// Calculate remaining width for prompt.
-	remainingWidth := min(cappedWidth-taskTagWidth-3, maxTextWidth-taskTagWidth-3) // -3 for spacing
-
-	promptText := sty.Tool.AgentPrompt.Width(remainingWidth).Render(prompt)
-
-	header = lipgloss.JoinVertical(
-		lipgloss.Left,
-		header,
-		"",
-		lipgloss.JoinHorizontal(
+	expandedHeader := header
+	if strings.TrimSpace(prompt) != "" {
+		promptText := sty.Tool.AgentPrompt.Width(remainingWidth).Render(prompt)
+		expandedHeader = lipgloss.JoinVertical(
 			lipgloss.Left,
-			taskTag,
-			" ",
-			promptText,
-		),
-	)
+			header,
+			"",
+			lipgloss.JoinHorizontal(
+				lipgloss.Left,
+				taskTag,
+				" ",
+				promptText,
+			),
+		)
+	}
 
-	// Build tree with nested tool calls.
-	childTools := tree.Root(header)
-
-	addNestedTools(sty, childTools, r.agent.nestedTools, remainingWidth, opts.ExpandedContent)
-
-	// Build parts.
 	var parts []string
-	parts = append(parts, roundedTree(childTools, taskTagWidth-5).String())
+	if len(r.agent.nestedTools) > 0 {
+		childTools := tree.Root(expandedHeader)
+		addNestedTools(sty, childTools, r.agent.nestedTools, remainingWidth, true)
+		parts = append(parts, roundedTree(childTools, taskTagWidth-5).String())
+	} else {
+		parts = append(parts, expandedHeader)
+	}
 
-	// Show animation if still running. A dispatch has its result the
-	// moment the subagent starts, so it animates until the report lands
-	// instead.
 	stillRunning := !opts.HasResult()
 	if r.agent.dispatchLabel != "" {
 		stillRunning = !r.agent.dispatchSettled()
@@ -343,14 +389,18 @@ func (r *AgentToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 
 	result := lipgloss.JoinVertical(lipgloss.Left, parts...)
 
-	// Add body content when completed. A dispatch result only says the
-	// subagent started, which is bookkeeping rather than output; its real
-	// output arrives later as its own report item.
+	if report := r.agent.report; report != nil {
+		if report.Output == "" {
+			return result
+		}
+		body := toolOutputMarkdownContent(sty, report.Output, cappedWidth-toolBodyLeftPaddingTotal, true)
+		return joinToolParts(result, body)
+	}
 	if r.agent.dispatchLabel != "" {
 		return result
 	}
 	if opts.HasResult() && opts.Result.Content != "" {
-		body := toolOutputMarkdownContent(sty, opts.Result.Content, cappedWidth-toolBodyLeftPaddingTotal, opts.ExpandedContent)
+		body := toolOutputMarkdownContent(sty, opts.Result.Content, cappedWidth-toolBodyLeftPaddingTotal, true)
 		return joinToolParts(result, body)
 	}
 
@@ -583,6 +633,32 @@ func backgroundedName(opts *ToolRenderOpts) string {
 		return ""
 	}
 	return meta.Label
+}
+
+func backgroundedTask(opts *ToolRenderOpts) string {
+	if !opts.HasResult() || opts.Result.Metadata == "" {
+		return ""
+	}
+	var meta agent.AgentBackgroundMetadata
+	if json.Unmarshal([]byte(opts.Result.Metadata), &meta) != nil || !meta.Backgrounded {
+		return ""
+	}
+	return meta.Task
+}
+
+func reportToolStatus(report *message.SubAgentReport) ToolStatus {
+	switch report.Status {
+	case string(agent.SubagentFinished):
+		return ToolStatusSuccess
+	case string(agent.SubagentStopped), string(agent.SubagentInterrupted):
+		return ToolStatusCanceled
+	case string(agent.SubagentFailed):
+		return ToolStatusError
+	}
+	if report.Failed {
+		return ToolStatusError
+	}
+	return ToolStatusSuccess
 }
 
 // dispatchRunModel reads the model a dispatch recorded once its subagent started.

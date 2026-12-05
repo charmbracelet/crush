@@ -396,6 +396,10 @@ func NewService(q *db.Queries, conn *sql.DB) Service {
 
 // CreateAgentToolSessionID creates a session ID for agent tool sessions using the format "messageID$$toolCallID"
 func (s *service) CreateAgentToolSessionID(messageID, toolCallID string) string {
+	return AgentToolSessionID(messageID, toolCallID)
+}
+
+func AgentToolSessionID(messageID, toolCallID string) string {
 	return fmt.Sprintf("%s$$%s", messageID, toolCallID)
 }
 

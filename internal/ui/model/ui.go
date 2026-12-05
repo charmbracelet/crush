@@ -1413,7 +1413,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.copyChatHighlight())
 	case DelayedClickMsg:
 		// Handle delayed single-click action (e.g., expansion).
-		m.chat.HandleDelayedClick(msg)
+		if _, sessionID := m.chat.HandleDelayedClick(msg); sessionID != "" {
+			cmds = append(cmds, m.loadSession(sessionID))
+		}
 	case tea.MouseClickMsg:
 		// Pass mouse events to dialogs first if any are open.
 		if m.dialog.HasDialogs() {
@@ -2010,6 +2012,7 @@ func (m *UI) setSessionMessages(msgs []message.Message) tea.Cmd {
 
 	// Load nested tool calls for subagent tools.
 	m.loadNestedToolCalls(items)
+	items = foldSubAgentReports(items, msgPtrs)
 	m.setMessagePlanFlags(items)
 	replayDispatchReports(items, msgPtrs, func(messageID, toolCallID string) bool {
 		return m.com.Workspace.AgentIsSessionBusy(m.com.Workspace.CreateAgentToolSessionID(messageID, toolCallID))
@@ -2068,6 +2071,56 @@ func replayDispatchReports(items []chat.MessageItem, msgs []*message.Message, bu
 		}
 		dispatch.MarkDispatchReported()
 	})
+}
+
+// foldSubAgentReports attaches each report to the dispatch item that launched
+// its subagent and drops the standalone report item, so a subagent appears
+// once, in place, rather than as a second card. Reports with no matching
+// dispatch keep their own item.
+func foldSubAgentReports(items []chat.MessageItem, msgs []*message.Message) []chat.MessageItem {
+	var reports []message.SubAgentReport
+	for _, msg := range msgs {
+		reports = append(reports, msg.SubAgentReports()...)
+	}
+	if len(reports) == 0 {
+		return items
+	}
+
+	var dispatches []*chat.AgentToolMessageItem
+	for _, item := range items {
+		if dispatch, ok := item.(*chat.AgentToolMessageItem); ok {
+			dispatches = append(dispatches, dispatch)
+		}
+	}
+
+	folded := make(map[string]bool)
+	for _, report := range reports {
+		for i := len(dispatches) - 1; i >= 0; i-- {
+			dispatch := dispatches[i]
+			matched := dispatch.DispatchLabel() == report.Label
+			if report.SessionID != "" {
+				id, ok := dispatch.ChildSessionID()
+				matched = ok && id == report.SessionID
+			}
+			if matched {
+				dispatch.SetReport(report)
+				folded[report.Label] = true
+				break
+			}
+		}
+	}
+	if len(folded) == 0 {
+		return items
+	}
+
+	kept := items[:0]
+	for _, item := range items {
+		if report, ok := item.(*chat.SubAgentReportItem); ok && folded[report.Label()] {
+			continue
+		}
+		kept = append(kept, item)
+	}
+	return kept
 }
 
 // forEachToolItem visits every tool item in items, including those nested
@@ -2227,14 +2280,28 @@ func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 		// the user speaking, so it does not move the last-user mark. It
 		// does end the dispatch item's spinner, since the report landing
 		// is the only signal that the subagent finished.
+		items := chat.ExtractMessageItems(m.com.Styles, &msg, nil, m.com.Workspace.WorkingDir(), chat.WithHideThinking(m.com.HideThinking()), chat.WithToolAliasesForProvider(m.com.Config(), msg.Provider))
 		if reports := msg.SubAgentReports(); len(reports) > 0 {
+			folded := make(map[string]bool)
 			for _, report := range reports {
+				if m.chat.SetAgentReport(report) {
+					folded[report.Label] = true
+				}
 				m.markDispatchReported(report.Label)
+			}
+			if len(folded) > 0 {
+				kept := items[:0]
+				for _, item := range items {
+					if report, ok := item.(*chat.SubAgentReportItem); ok && folded[report.Label()] {
+						continue
+					}
+					kept = append(kept, item)
+				}
+				items = kept
 			}
 		} else {
 			m.lastUserMessageTime = msg.CreatedAt
 		}
-		items := chat.ExtractMessageItems(m.com.Styles, &msg, nil, m.com.Workspace.WorkingDir(), chat.WithHideThinking(m.com.HideThinking()), chat.WithToolAliasesForProvider(m.com.Config(), msg.Provider))
 		m.chat.AppendMessages(items...)
 		// A subagent report leaves a scrolled-up reader where they are.
 		if !msg.HasSubAgentReport() || m.chat.Follow() {
@@ -3962,6 +4029,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				m.focus = uiFocusEditor
 				if cmd := m.newSession(); cmd != nil {
 					cmds = append(cmds, cmd)
+				}
+			case key.Matches(msg, m.keyMap.Chat.Open):
+				if sessionID, ok := m.chat.SelectedChildSessionID(); ok {
+					cmds = append(cmds, m.loadSession(sessionID))
 				}
 			case key.Matches(msg, m.keyMap.Chat.Expand):
 				m.chat.ToggleExpandedSelectedItem()

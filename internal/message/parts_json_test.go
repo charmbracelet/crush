@@ -21,7 +21,7 @@ func TestPartsRoundTrip(t *testing.T) {
 		ToolResult{ToolCallID: "c1", Name: "shell", Content: "out", MIMEType: "text/plain", IsError: true},
 		Finish{Reason: FinishReasonEndTurn, Time: 42, Message: "done"},
 		ShellCommand{Command: "ls -la", Output: "total 0", ExitCode: 0},
-		SubAgentReport{Label: "auth-review", Output: "two findings", Failed: true},
+		SubAgentReport{Label: "auth-review", Output: "two findings", Failed: true, Status: "failed", SessionID: "s$$c", DurationMs: 1200, InputTokens: 10, OutputTokens: 20, CachedTokens: 5, CostUSD: 0.02, Error: "boom"},
 	}
 
 	encoded, err := marshalParts(parts)

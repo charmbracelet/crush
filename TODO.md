@@ -70,7 +70,7 @@ bottom; items are ordered by user-visible impact and dependency.
 - **Acceptance:** no layout jump larger than the row→panel switch; content
   stays collapsed like today until expanded.
 
-### [ ] 6. Subagent → clickable navigation row
+### [x] 6. Subagent → clickable navigation row
 - **Target:** `internal/ui/chat/agent.go`.
 - **Approach:** collapse the subagent into one inline row:
   - `│ Delegating…` while running, `✓ <Agent> Subagent — <desc> · <model>`
@@ -82,6 +82,12 @@ bottom; items are ordered by user-visible impact and dependency.
 - **Acceptance:** parent timeline no longer grows with child tools by default;
   clicking opens the child session; dispatch label/model still shown; tests in
   `subagent_render_test.go`, `version_bump_test.go` updated.
+- **Status:** Done. Collapsed rows are one line; `enter` or click opens the
+  child session and `space` expands the prompt, nested tool trace, and folded
+  report. Reports attach to their dispatch item through `SetReport`; only
+  orphan reports keep a `SubAgentReportItem`. Deferred to a follow-up: agent
+  identity colors, sidebar row hit-testing, and permission attribution (see
+  `docs/design/DESIGN.md`).
 
 ### [ ] 7. Centralize one-line tool summaries
 - **Target:** new `internal/ui/chat/summary.go` (or `toolsummary.go`).
@@ -165,6 +171,9 @@ against OpenCode's Rust TUI (`anomalyco/opencode`, `dev`,
 
 Covers message display, the input/composer, and pasted context. Item 13 reuses
 the panel primitive from item 1 where the shapes overlap.
+
+The P0 plan for typed `/` commands and the foundational session-screen work
+lives in [`docs/plans/session-screen-p0-parity.md`](docs/plans/session-screen-p0-parity.md).
 
 ---
 

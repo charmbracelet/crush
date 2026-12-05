@@ -58,6 +58,7 @@ func NewSubAgentReportItem(sty *styles.Styles, label, model, output string, fail
 
 func (s *SubAgentReportItem) ID() string          { return s.id }
 func (s *SubAgentReportItem) FilterValue() string { return s.label + " " + s.output }
+func (s *SubAgentReportItem) Label() string       { return s.label }
 
 // ToggleExpanded toggles between the collapsed and full report.
 func (s *SubAgentReportItem) ToggleExpanded() bool {

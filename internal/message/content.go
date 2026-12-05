@@ -222,7 +222,15 @@ type SubAgentReport struct {
 	Output string `json:"output"`
 	Failed bool   `json:"failed,omitempty"`
 	// Model is provider/model, for display.
-	Model string `json:"model,omitempty"`
+	Model        string  `json:"model,omitempty"`
+	Status       string  `json:"status,omitempty"`
+	SessionID    string  `json:"session_id,omitempty"`
+	DurationMs   int64   `json:"duration_ms,omitempty"`
+	InputTokens  int64   `json:"input_tokens,omitempty"`
+	OutputTokens int64   `json:"output_tokens,omitempty"`
+	CachedTokens int64   `json:"cached_tokens,omitempty"`
+	CostUSD      float64 `json:"cost_usd,omitempty"`
+	Error        string  `json:"error,omitempty"`
 }
 
 func (SubAgentReport) isPart() {}

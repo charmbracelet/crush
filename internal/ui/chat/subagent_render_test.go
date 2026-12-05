@@ -47,7 +47,7 @@ func TestDispatchHeaderShowsRunModel(t *testing.T) {
 		Metadata:   `{"label":"sasha-audit","run_model":"hyper/glm-5"}`,
 	}, false, "/tmp")
 	lines := renderPlain(t, item)
-	require.Contains(t, lines[0], "Create Subagent → Sasha audit (model=hyper/glm-5)")
+	require.Contains(t, lines[0], "Subagent → Sasha audit (model=hyper/glm-5)")
 }
 
 // A long model name on a narrow pane is what hid the override's model: the
@@ -98,12 +98,12 @@ func TestDispatchAdoptsTheNameItWasGiven(t *testing.T) {
 		Metadata:   `{"label":"xochitl-audit"}`,
 	})
 	require.Equal(t, "xochitl-audit", dispatch.DispatchLabel())
-	require.Contains(t, renderPlain(t, dispatch)[0], "Create Subagent → Xóchitl audit")
+	require.Contains(t, renderPlain(t, dispatch)[0], "Subagent → Xóchitl audit")
 }
 
-// A busy subagent's item shows only its latest tool calls until expanded,
-// so it stays readable and cheap to redraw however much the subagent does.
-func TestDispatchCollapsesOlderToolCalls(t *testing.T) {
+// A subagent's item is a single header line until expanded, when its prompt
+// and the tool calls it made become visible.
+func TestDispatchCollapsesToHeaderUntilExpanded(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
 	item := NewToolMessageItem(&sty, "m", message.ToolCall{
@@ -116,14 +116,15 @@ func TestDispatchCollapsesOlderToolCalls(t *testing.T) {
 		}, &message.ToolResult{ToolCallID: id}, false, "/tmp"))
 	}
 
-	out := strings.Join(renderPlain(t, item), "\n")
-	require.Contains(t, out, "… 5 earlier tool calls")
-	require.NotContains(t, out, "f04.go")
-	require.Contains(t, out, "f05.go")
-	require.Contains(t, out, fmt.Sprintf("f%02d.go", collapsedNestedTools+4))
+	lines := renderPlain(t, item)
+	require.Len(t, lines, 1)
+	require.Contains(t, lines[0], "Subagent →")
+	require.NotContains(t, lines[0], "f00.go")
 
 	item.ToggleExpanded()
-	out = strings.Join(renderPlain(t, item), "\n")
-	require.NotContains(t, out, "earlier tool calls")
+	out := strings.Join(renderPlain(t, item), "\n")
+	require.Contains(t, out, "Task")
+	require.Contains(t, out, "look")
 	require.Contains(t, out, "f00.go")
+	require.Contains(t, out, fmt.Sprintf("f%02d.go", collapsedNestedTools+4))
 }

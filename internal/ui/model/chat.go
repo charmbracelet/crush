@@ -1084,6 +1084,32 @@ func (m *Chat) ToggleExpandedSelectedItem() {
 	}
 }
 
+func (m *Chat) SetAgentReport(report message.SubAgentReport) bool {
+	for i := m.list.Len() - 1; i >= 0; i-- {
+		item, ok := m.list.ItemAt(i).(*chat.AgentToolMessageItem)
+		if !ok {
+			continue
+		}
+		matched := item.DispatchLabel() == report.Label
+		if report.SessionID != "" {
+			id, ok := item.ChildSessionID()
+			matched = ok && id == report.SessionID
+		}
+		if matched {
+			item.SetReport(report)
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Chat) SelectedChildSessionID() (string, bool) {
+	if navigable, ok := m.list.SelectedItem().(chat.SessionNavigable); ok {
+		return navigable.ChildSessionID()
+	}
+	return "", false
+}
+
 // toggleExpanded expands or collapses an item in place. In follow mode Draw
 // re-pins the view to the bottom.
 func (m *Chat) toggleExpanded(expandable chat.Expandable) {
@@ -1190,19 +1216,24 @@ func (m *Chat) HandleMouseDown(x, y int) (bool, tea.Cmd) {
 // HandleDelayedClick handles a delayed single-click action (like expansion).
 // It only executes if the click ID matches (i.e., no double-click occurred)
 // and no text selection was made (drag to select).
-func (m *Chat) HandleDelayedClick(msg DelayedClickMsg) bool {
+func (m *Chat) HandleDelayedClick(msg DelayedClickMsg) (bool, string) {
 	// Ignore if this click was superseded by a newer click (double/triple).
 	if msg.ClickID != m.pendingClickID {
-		return false
+		return false, ""
 	}
 
 	// Don't expand if user dragged to select text.
 	if m.HasHighlight() {
-		return false
+		return false, ""
 	}
 
 	// Execute the click action (e.g., expansion).
 	selectedItem := m.list.SelectedItem()
+	if navigable, ok := selectedItem.(chat.SessionNavigable); ok {
+		if sessionID, ok := navigable.ChildSessionID(); ok {
+			return true, sessionID
+		}
+	}
 	if clickable, ok := selectedItem.(list.MouseClickable); ok {
 		handled := clickable.HandleMouseClick(ansi.MouseButton1, msg.X, msg.Y)
 		// Toggle expansion only when the item signalled it handled the
@@ -1214,10 +1245,10 @@ func (m *Chat) HandleDelayedClick(msg DelayedClickMsg) bool {
 				m.toggleExpanded(expandable)
 			}
 		}
-		return handled
+		return handled, ""
 	}
 
-	return false
+	return false, ""
 }
 
 // HandleMouseUp handles mouse up events for the chat component.

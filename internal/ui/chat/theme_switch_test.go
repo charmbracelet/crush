@@ -52,6 +52,7 @@ func TestClearItemCache_ReachesNestedTools(t *testing.T) {
 			case "agent":
 				p := NewAgentToolMessageItem(&sty, parentCall, parentResult, false)
 				p.SetNestedTools([]ToolMessageItem{child})
+				p.ToggleExpanded()
 				parent = p
 			default:
 				p := NewAgenticFetchToolMessageItem(&sty, parentCall, parentResult, false)

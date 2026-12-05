@@ -23,6 +23,7 @@ type AgentBackgroundMetadata struct {
 	Backgrounded bool   `json:"backgrounded"`
 	Access       string `json:"access,omitempty"`
 	Task         string `json:"task,omitempty"`
+	SessionID    string `json:"session_id,omitempty"`
 }
 
 // backgroundLabel labels an auto-backgrounded subagent after its tool call.
@@ -72,7 +73,7 @@ func (c *coordinator) runSubAgentMaybeBackground(
 			return c.runSubAgent(ctx, params)
 		})
 		_ = done
-		return backgroundNotice(label, access, params.Prompt, 0), nil
+		return backgroundNotice(label, access, params.Prompt, 0, childSessionID), nil
 	}
 
 	label := c.names.name(backgroundLabel(toolName, params.ToolCallID))
@@ -114,7 +115,7 @@ func (c *coordinator) runSubAgentMaybeBackground(
 		if !entry.detach(gen) {
 			return takeInline()
 		}
-		return backgroundNotice(label, access, params.Prompt, c.backgroundAfter), nil
+		return backgroundNotice(label, access, params.Prompt, c.backgroundAfter, childSessionID), nil
 	case <-ctx.Done():
 		// Cancelled before the handoff: stop it and surface the
 		// cancellation, as a blocking call would; no report is written.
@@ -127,7 +128,7 @@ func (c *coordinator) runSubAgentMaybeBackground(
 
 // backgroundNotice is what the model gets when a subagent is moved to the
 // background. It names the label so the model can follow up on it.
-func backgroundNotice(label, access, prompt string, after time.Duration) fantasy.ToolResponse {
+func backgroundNotice(label, access, prompt string, after time.Duration, sessionID string) fantasy.ToolResponse {
 	notice := fmt.Sprintf(
 		"Still working after %s, so this subagent moved to the background as %q. "+
 			"Its report arrives under that label when it finishes and wakes you, so carry on "+
@@ -142,6 +143,7 @@ func backgroundNotice(label, access, prompt string, after time.Duration) fantasy
 			Backgrounded: true,
 			Access:       access,
 			Task:         prompt,
+			SessionID:    sessionID,
 		},
 	)
 }

@@ -218,9 +218,12 @@ func (c *coordinator) reconcileDispatches(ctx context.Context, agent SessionAgen
 			continue
 		}
 		c.recordDispatchReport(sessionID, message.SubAgentReport{
-			Label:  label,
-			Output: "Interrupted: Crush exited while this subagent was running. Its session is kept; a subagent call with its sessionID resumes it with the work in context.",
-			Failed: true,
+			Label:     label,
+			Output:    "Interrupted: Crush exited while this subagent was running. Its session is kept; a subagent call with its sessionID resumes it with the work in context.",
+			Failed:    true,
+			Status:    string(SubagentInterrupted),
+			SessionID: c.sessions.CreateAgentToolSessionID(record.MessageID, record.CallID),
+			Error:     "Crush exited while this subagent was running.",
 		})
 	}
 }

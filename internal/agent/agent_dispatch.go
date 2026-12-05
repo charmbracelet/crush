@@ -382,11 +382,13 @@ func (c *coordinator) runDispatched(ctx context.Context, entry *dispatchedAgent,
 			// A stopped subagent has nothing to report and its parent
 			// already knows it was stopped, so record the outcome
 			// without starting a turn over it.
-			c.recordDispatchReport(entry.ParentSessionID, message.SubAgentReport{
+			c.recordDispatchReport(entry.ParentSessionID, c.enrichReport(context.Background(), entry, message.SubAgentReport{
 				Label:  entry.Label,
 				Output: "Stopped: " + stopReason + ".",
 				Failed: true,
-			})
+				Status: string(entry.snapshot().State.reported()),
+				Error:  stopReason,
+			}))
 		}
 	}()
 }
@@ -501,8 +503,13 @@ func (c *coordinator) reportDispatchResult(entry *dispatchedAgent, resp fantasy.
 		Output: body,
 		Failed: failed,
 		Model:  modelDisplayName(entry.runner().Model()),
+		Status: string(entry.snapshot().State.reported()),
+	}
+	if err != nil {
+		report.Error = err.Error()
 	}
 	ctx := context.Background()
+	report = c.enrichReport(ctx, entry, report)
 	if _, err := c.runReport(ctx, entry.ParentSessionID, report); err != nil {
 		slog.Error(
 			"Failed to wake the parent with a subagent report",
@@ -549,6 +556,34 @@ func (c *coordinator) recordDispatchReport(parentSessionID string, report messag
 		return message.Message{}, false
 	}
 	return msg, true
+}
+
+func (c *coordinator) enrichReport(ctx context.Context, entry *dispatchedAgent, report message.SubAgentReport) message.SubAgentReport {
+	report.SessionID = entry.SessionID
+	snap := entry.snapshot()
+	if !snap.Started.IsZero() && !snap.Ended.IsZero() {
+		report.DurationMs = snap.Ended.Sub(snap.Started).Milliseconds()
+	}
+	report.InputTokens, report.OutputTokens, report.CachedTokens, report.CostUSD = c.childUsage(ctx, entry.SessionID)
+	return report
+}
+
+func (c *coordinator) childUsage(ctx context.Context, sessionID string) (input, output, cached int64, cost float64) {
+	child, err := c.sessions.Get(ctx, sessionID)
+	if err != nil {
+		return 0, 0, 0, 0
+	}
+	input, output, cost = child.PromptTokens, child.CompletionTokens, child.Cost
+	msgs, err := c.messages.List(ctx, sessionID)
+	if err != nil {
+		return input, output, 0, cost
+	}
+	for _, msg := range msgs {
+		if finish := msg.FinishPart(); finish != nil {
+			cached += finish.CachedTokens
+		}
+	}
+	return input, output, cached, cost
 }
 
 // keptFinishedDispatches is how many finished subagents stay in the registry.

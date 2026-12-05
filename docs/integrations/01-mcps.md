@@ -26,6 +26,15 @@ mcp add streaming-service --type sse --url "https://example.com/mcp/sse" \
   --timeout 10 --header API-Key "$API_KEY"
 ```
 
+The type defaults to `stdio`, which runs `--command` with its `--args` and
+`--env`. `http` and `sse` servers connect to `--url` and send any `--header`s.
+A server gets 10 seconds to start unless you set `--timeout`.
+
+To limit which of a server's tools the agent sees, `--disabled-tools` hides the
+ones you name, and `--enabled-tools` hides everything except the ones you name.
+Both are repeatable. `--disabled true` keeps a server in your config without
+starting it.
+
 #### MCP OAuth
 
 HTTP and SSE MCP servers that require OAuth can use Crush's built-in

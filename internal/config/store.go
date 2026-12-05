@@ -2009,6 +2009,9 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	if err := cfg.ValidateCustomTools(); err != nil {
 		return fmt.Errorf("invalid tool configuration on reload: %w", err)
 	}
+	if err := cfg.ValidateExtensions(); err != nil {
+		return fmt.Errorf("invalid plugin configuration on reload: %w", err)
+	}
 
 	// Preserve runtime overrides
 	overrides := s.overrides

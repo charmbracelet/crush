@@ -567,6 +567,10 @@ type UI struct {
 	// animClock drives every spinner, in the transcript and the chrome.
 	animClock animClock
 
+	// plugins holds what the TUI keeps for plugins: widget frames and
+	// text, and the timer that runs their jobs.
+	plugins pluginState
+
 	// hyperCredits is the remaining Hyper credits as last fetched from
 	// the /v1/credits endpoint. It is nil when no fetch has reported a
 	// balance yet, or when the team has hypercredit display disabled, and
@@ -1227,7 +1231,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		commands, ok := dia.(*dialog.Commands)
 		if ok {
-			commands.SetCustomCommands(m.customCommands)
+			commands.SetCustomCommands(m.paletteCustomCommands())
 		}
 
 	case mcpStateChangedMsg:
@@ -1806,6 +1810,14 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.handleGitBranchPoll(msg); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case pluginTickMsg:
+		if cmd := m.handlePluginTick(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case pluginJobDoneMsg:
+		if cmd := m.handlePluginJobDone(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case util.InfoMsg:
 		if msg.Type == util.InfoTypeError {
 			slog.Error("Error reported", "error", msg.Msg)
@@ -1939,6 +1951,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.chat.EnsureScrollbarHide(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	}
+	// Plugin widgets animate and plugin jobs run on the landing screen as
+	// well as in chat, so their timer is armed outside the block above.
+	if cmd := m.ensurePluginTick(); cmd != nil {
+		cmds = append(cmds, cmd)
 	}
 	if cmd := m.endFrameUpdate(); cmd != nil {
 		cmds = append(cmds, cmd)
@@ -3021,6 +3038,14 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	case dialog.ActionAttachSkill:
 		m.dialog.CloseFrontDialog()
 		cmds = append(cmds, m.attachSkill(msg.ID, msg.Name))
+	case dialog.ActionRunPluginCommand:
+		if len(msg.Arguments) > 0 && msg.Args == nil {
+			m.dialog.CloseFrontDialog()
+			m.dialog.OpenDialog(dialog.NewArguments(m.com, msg.Title, msg.Description, msg.Arguments, msg))
+			break
+		}
+		cmds = append(cmds, m.runPaletteCommand(msg.Name, msg.Args))
+		m.dialog.CloseFrontDialog()
 	case dialog.ActionRunMCPPrompt:
 		if len(msg.Arguments) > 0 && msg.Args == nil {
 			m.dialog.CloseFrontDialog()
@@ -4070,6 +4095,7 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		m.drawHeader(scr, layout.header)
 		main := uv.NewStyledString(m.landingView())
 		main.Draw(scr, layout.main)
+		m.drawPluginWidgets(scr, layout.promptWidgets, config.WidgetSlotAbovePrompt)
 
 		if m.activeInline != nil {
 			m.activeInline.SetFocused(m.focus == uiFocusEditor)
@@ -4096,6 +4122,7 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		if layout.pills.Dy() > 0 && m.pillsView != "" {
 			uv.NewStyledString(m.pillsView).Draw(scr, layout.pills)
 		}
+		m.drawPluginWidgets(scr, layout.promptWidgets, config.WidgetSlotAbovePrompt)
 
 		if m.activeInline != nil {
 			m.activeInline.SetFocused(m.focus == uiFocusEditor)
@@ -4849,6 +4876,8 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 		// terminal gives up, before any landing content, and only when
 		// the full landing layout does not fit without it.
 		mainRows := appRect.Dy() - landingHeaderHeight - editorHeight
+		widgetRows := m.pluginSlotHeight(config.WidgetSlotAbovePrompt, mainRows)
+		mainRows -= widgetRows
 		modelRows := lipgloss.Height(m.modelInfo(appRect.Dx()))
 		if appRect.Min.Y > area.Min.Y && mainRows < landingFullHeight(modelRows) {
 			appRect.Min.Y--
@@ -4867,6 +4896,12 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 		// Remove extra padding from editor (but keep it for header and main)
 		editorRect.Min.X -= 1
 		editorRect.Max.X += 1
+		if widgetRows > 0 {
+			// Widgets line up with the editor rather than the padded main.
+			uiLayout.promptWidgets = carveBottom(&mainRect, widgetRows)
+			uiLayout.promptWidgets.Min.X = editorRect.Min.X
+			uiLayout.promptWidgets.Max.X = editorRect.Max.X
+		}
 		uiLayout.header = headerRect
 		uiLayout.main = mainRect
 		uiLayout.editor = editorRect
@@ -4904,6 +4939,7 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 				layout.Len(mainRect.Dy()-editorHeight),
 				layout.Fill(1),
 			).Split(mainRect).Assign(&mainRect, &editorRect)
+			uiLayout.promptWidgets = m.carvePromptWidgets(&mainRect)
 			mainRect.Max.X -= 1 // Add padding right
 			uiLayout.header = headerRect
 			pillsHeight := m.pillsAreaHeight()
@@ -4948,6 +4984,7 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 				layout.Len(mainRect.Dy()-editorHeight),
 				layout.Fill(1),
 			).Split(mainRect).Assign(&mainRect, &editorRect)
+			uiLayout.promptWidgets = m.carvePromptWidgets(&mainRect)
 			mainRect.Max.X -= 1 // Add padding right
 			uiLayout.sidebar = sideRect
 			pillsHeight := m.pillsAreaHeight()
@@ -5018,6 +5055,10 @@ type uiLayout struct {
 
 	// pills is the area for the pills panel.
 	pills uv.Rectangle
+
+	// promptWidgets is the area for plugin widgets, directly above the
+	// editor. It is empty unless a plugin declares a widget that fits.
+	promptWidgets uv.Rectangle
 
 	// editor is the area for the editor pane.
 	editor uv.Rectangle
@@ -6247,7 +6288,7 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 	hasTodos := hasSession && hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue.Shown() > 0
 
-	commands, err := dialog.NewCommands(m.com, sessionID, hasSession, hasTodos, hasQueue, m.isTransparent, m.customCommands, m.mcpPrompts)
+	commands, err := dialog.NewCommands(m.com, sessionID, hasSession, hasTodos, hasQueue, m.isTransparent, m.paletteCustomCommands(), m.mcpPrompts)
 	if err != nil {
 		return util.ReportError(err)
 	}

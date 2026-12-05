@@ -30,6 +30,7 @@ import (
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/server"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/skills"
@@ -438,6 +439,16 @@ func (w *ClientWorkspace) AgentSetMain(agentID string) error {
 	w.mu.Lock()
 	w.mainAgent = agentID
 	w.mu.Unlock()
+	return nil
+}
+
+// AgentListCronTasks returns nil in client/server mode.
+//
+// TODO: the cron store lives server-side, but there is no client API for
+// listing a session's scheduled tasks, so the scheduled-tasks pill never
+// appears in client/server mode. Add a workspace RPC that forwards to the
+// server-side coordinator so the pill works there too.
+func (w *ClientWorkspace) AgentListCronTasks(sessionID string) []scheduler.Task {
 	return nil
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/ui/attachments"
@@ -1319,6 +1320,8 @@ func TestDrawSessionDetails_StopsAboveEditor(t *testing.T) {
 		require.Lessf(t, bottom, u.layout.sessionDetails.Max.Y-1, "%dx%d: panel border runs to the editor row", size.w, size.h)
 	}
 }
+
+func (w *testWorkspace) AgentListCronTasks(string) []scheduler.Task { return nil }
 
 func TestInlinePasteNormalizesCRLF(t *testing.T) {
 	t.Parallel()

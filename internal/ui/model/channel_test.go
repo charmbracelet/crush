@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/workspace"
@@ -167,3 +168,5 @@ func TestHandleChannelMessageDropsWhenNotReadyOrEmpty(t *testing.T) {
 		}
 	})
 }
+
+func (w *channelWorkspace) AgentListCronTasks(string) []scheduler.Task { return nil }

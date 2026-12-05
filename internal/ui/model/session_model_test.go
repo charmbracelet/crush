@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/stretchr/testify/require"
 )
@@ -50,3 +51,5 @@ func TestSaveModelPickPinsSessionFirst(t *testing.T) {
 	require.Error(t, saveModelPick(ws, "s1", large, sel))
 	require.Equal(t, []string{"pin:s1"}, ws.calls, "a refused pin leaves the default alone")
 }
+
+func (w *saveModelWorkspace) AgentListCronTasks(string) []scheduler.Task { return nil }

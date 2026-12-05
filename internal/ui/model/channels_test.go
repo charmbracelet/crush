@@ -10,6 +10,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/workspace"
@@ -153,3 +154,5 @@ func TestMCPStateChangeRefreshesOpenChannelsDialog(t *testing.T) {
 	require.Contains(t, out, "webhook", "a server that appeared after opening should be listed")
 	require.Contains(t, out, "connected", "signal's refreshed state should be shown")
 }
+
+func (w *channelsTestWorkspace) AgentListCronTasks(string) []scheduler.Task { return nil }

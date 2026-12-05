@@ -5,7 +5,7 @@ description: Your new coding bestie, now available in your favourite terminal.
 tags: crush, terminal, coding-agent, llm, cli, tui
 ---
 
-![Crush Demo](https://github.com/user-attachments/assets/58280caf-851b-470a-b6f7-d5c4ea8a1968)
+![Crush Demo](/img/crush-demo.gif)
 
 <callout type="note">
 This site was designed for both humans and agents' [llms.txt](/llms.txt)/[llms-full.txt](/llms-full.txt).

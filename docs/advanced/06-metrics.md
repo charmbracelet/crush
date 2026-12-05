@@ -27,5 +27,12 @@ export CRUSH_DISABLE_METRICS=1
 Crush also respects the [`DO_NOT_TRACK`](https://donottrack.sh/) convention
 which can be enabled via `export DO_NOT_TRACK=1`.
 
+Or turn metrics off in your config:
+
+```bash
+# crushrc
+option metrics false
+```
+
 [hyper]: https://hyper.charm.land
 

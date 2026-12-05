@@ -32,7 +32,13 @@ The global paths we looks for skills are:
 - On Windows, we _also_ look at
   - `%LOCALAPPDATA%\agents\skills\` or `%USERPROFILE%\AppData\Local\agents\skills\`
   - `%LOCALAPPDATA%\crush\skills\` or `%USERPROFILE%\AppData\Local\crush\skills\`
-- Additional paths configured via `options.skills_paths`
+- Additional paths configured with `option skill-path`
+
+To use your own set of global directories instead of the defaults above, list
+them with `option global-skill-path`, once per directory.
+`option reset global-skill-path` restores the defaults. Setting
+`$CRUSH_SKILLS_DIR` replaces the global directories too, with that single
+directory, and wins over the option.
 
 On top of that, we _also_ load skills in your project from the following
 relative paths:
@@ -42,10 +48,12 @@ relative paths:
 - `.claude/skills`
 - `.cursor/skills`
 
-Or load directories of skills specifically in your config:
+Or load directories of skills specifically in your config. `option
+skill-path` takes one directory per call, so repeat it to add more:
 
 ```bash
-option skill-path "$HOME/squid-skills" "./other-skills"
+option skill-path "$HOME/squid-skills"
+option skill-path ./other-skills
 ```
 
 You can get started with example skills from [anthropics/skills](https://github.com/anthropics/skills):

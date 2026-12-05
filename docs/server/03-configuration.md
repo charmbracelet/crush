@@ -62,8 +62,19 @@ echo "$sock"
 
 ## Options
 
-Client/server mode has no `crushrc` options. You set it up with flags and
-environment variables.
+The mode itself and its three timeouts can also go in your config:
+
+```bash
+# crushrc
+option experimental client-server true
+option experimental server-ready-timeout 30
+option experimental server-idle-timeout 60
+option experimental server-detach-grace 10
+```
+
+Each option stands in for the matching environment variable below, and the
+variable wins when both are set. All three timeouts take a plain number of
+seconds in the config.
 
 ### Flags
 
@@ -87,7 +98,7 @@ workspace keeps the settings it was opened with. See
 | Variable                     | Default          | Read by | What it does                                                                               |
 | ---------------------------- | ---------------- | ------- | ------------------------------------------------------------------------------------------ |
 | `CRUSH_CLIENT_SERVER`        | off              | client  | Turns client/server mode on. Takes `1` or `true`.                                          |
-| `CRUSH_SERVER_READY_TIMEOUT` | `10s`            | client  | How long a client waits for a server it just started. Takes a duration like `30s` or `2m`. |
+| `CRUSH_SERVER_READY_TIMEOUT` | `2m`, or `10s`   | client  | How long a client waits for a server: `2m` for one it just started, `10s` for one already running. Takes a duration like `30s` or `2m`. |
 | `CRUSH_SERVER_IDLE_TIMEOUT`  | `60`             | server  | Seconds the server stays up after its last workspace closes. `0` means exit right away.    |
 | `CRUSH_SERVER_DETACH_GRACE`  | `10`             | server  | Seconds the server waits for a client that dropped off to come back. `0` means don't wait. |
 | `CRUSH_DATA_DIR`             | `.crush`         | server  | Where project data goes when the client doesn't pass `--data-dir`.                         |
@@ -114,7 +125,8 @@ named after the address, like `server-unix____tmp_crush-dev.sock`, and holds:
 
 | File                       | What it is                                                                  |
 | -------------------------- | --------------------------------------------------------------------------- |
-| `crush.log`                | The log. The server and its clients all write to it.                        |
+| `crush.log`                | The server's log.                                                           |
+| `client.log`               | What clients log while they connect. After that, they log to the project.   |
 | `stdout.log`, `stderr.log` | Output of a server that a client started. Check these if it fails to start. |
 | `start.lock`               | Keeps two clients from starting two servers at once.                        |
 

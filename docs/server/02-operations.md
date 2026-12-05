@@ -13,9 +13,10 @@ When a client can't reach a server, it starts one:
    crash, for example), the client deletes it.
 2. It runs `crush server` in the background, apart from your terminal, so
    closing the terminal doesn't close the server.
-3. It waits for the server to answer. By default it gives up after 10 seconds.
-   If your machine needs longer, set `CRUSH_SERVER_READY_TIMEOUT` to something
-   like `30s`.
+3. It waits for the server to answer. By default it gives up after 2 minutes,
+   since a new server loads its config before it answers, and that can take a
+   while on a slow network. A server that was already running gets 10 seconds.
+   To change both, set `CRUSH_SERVER_READY_TIMEOUT` to something like `30s`.
 
 If two terminals start Crush at the same moment, you still get one server. The
 first terminal takes a lock while it starts the server, and the second one waits
@@ -28,8 +29,8 @@ open Crush again before then, it reuses the running server. You can change the
 delay with `CRUSH_SERVER_IDLE_TIMEOUT`, in seconds. Set it to `0` to have the
 server exit as soon as its last workspace closes.
 
-This timer only starts once a workspace has closed. A server that no client has
-used yet keeps running until you stop it.
+This timer only starts once a workspace has closed. A server that no client
+ever uses shuts itself down the same way, counting from when it started.
 
 To stop the server yourself, send it `SIGTERM`:
 
@@ -93,8 +94,10 @@ Add `--debug` for more detail. A server that a client starts always logs at the
 normal level, so starting it yourself is how you get debug logs out of the
 server.
 
-A server you start by hand follows the same rules as any other: it exits 60
-seconds after its last workspace closes, and it waits as long as it takes for
-the first client. To keep it around longer between sessions, raise
-`CRUSH_SERVER_IDLE_TIMEOUT`.
+A server you start by hand doesn't shut itself down. It keeps running until you
+stop it, even with nothing open. Its workspaces stay open after their clients
+disconnect or quit, too, so headless work a script started keeps going. A
+workspace there closes only when the last client holding it releases it with
+`DELETE /v1/workspaces/{id}` (see [Leaving](/server/api/workspaces#leaving)), or
+when the server stops.
 

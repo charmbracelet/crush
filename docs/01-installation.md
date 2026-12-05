@@ -11,6 +11,17 @@ sniped when first using the application. If the symptoms persist, join the
 [Slack](https://charm.land/slack) or [Discord](https://charm.land/discord) and nerd snipe the rest of us.
 </callout>
 
+Pick your poison:
+
+| Platform | Jump to |
+|----------|---------|
+| Anywhere with Node | npm |
+| macOS | Homebrew |
+| Linux | Arch (btw), Nix, [Debian/Ubuntu](#debianubuntu), [Fedora/RHEL](#fedorarhel) |
+| Windows | Winget, Scoop |
+| FreeBSD | pkg |
+| Anywhere with Go | go install |
+
 Use a package manager:
 
 <code-group>

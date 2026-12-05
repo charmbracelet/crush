@@ -5,6 +5,10 @@ description: Discover Crush, the open-source terminal coding agent with multi-mo
 tags: Crush, Features, Multi-Model, LSP-Enhanced
 ---
 
+<callout type="note">
+This document was designed for both humans and agents' [llms.txt](/llms.txt)/[llms-full.txt](/llms-full.txt).
+</callout>
+
 [![Latest Release](https://img.shields.io/github/release/charmbracelet/crush)](https://github.com/charmbracelet/crush/releases)
 [![Build Status](https://github.com/charmbracelet/crush/actions/workflows/build.yml/badge.svg)](https://github.com/charmbracelet/crush/actions)
 
@@ -30,3 +34,23 @@ Your tools, your code, and your workflows, wired into your LLM of choice. This i
 <callout type="note" title="Want to bring your ideas in?">
 Cheack the [contributing guide](https://github.com/charmbracelet/crush?tab=contributing-ov-file#contributing).
 </callout>
+
+## Installation
+
+Crush ships as a single binary and installs just about everywhere. brew,
+npm, winget, Nix, FreeBSD, you name it. Pick your poison in
+[Installation](/installation), then run `crush` and pick your provider.
+
+## Whatcha think?
+
+We'd love to hear your thoughts on this project. Need help? We gotchu. You can find us on:
+
+- [Twitter](https://twitter.com/charmcli)
+- [Slack](https://charm.land/slack)
+- [Discord](https://charm.land/discord)
+- [The Fediverse](https://mastodon.social/@charmcli)
+- [Bluesky](https://bsky.app/profile/charm.land)
+
+## License
+
+Crush is released under the [FSL-1.1-MIT](https://github.com/charmbracelet/crush/raw/main/LICENSE.md) license.

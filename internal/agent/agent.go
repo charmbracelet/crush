@@ -984,7 +984,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}
 	// Generate title from the first real (non-shell) user prompt in the
 	// background; Run must not wait on it. CancelAll stops it.
-	if !hasUserTextMessage(msgs) {
+	if currentSession.ParentSessionID == "" && !hasUserTextMessage(msgs) {
 		titleCtx, endTitle := a.titles.begin(ctx)
 		go func() {
 			defer endTitle()

@@ -105,7 +105,7 @@ func writeModels(b *strings.Builder, cfg *config.ConfigStore, run config.Selecte
 		large, hasLarge = run, true
 	}
 	small, hasSmall := c.Models[config.SelectedModelTypeSmall]
-	if !hasLarge && !hasSmall {
+	if !hasLarge && !hasSmall && (c.AutoMode == nil || c.AutoMode.Classifier == nil) {
 		return
 	}
 	b.WriteString("[model]\n")
@@ -114,6 +114,12 @@ func writeModels(b *strings.Builder, cfg *config.ConfigStore, run config.Selecte
 	}
 	if hasSmall {
 		fmt.Fprintf(b, "%s = %s (%s)\n", config.SelectedModelTypeSmall, small.Model, small.Provider)
+	}
+	// The classifier is a slot like the other two, but it is stored under
+	// auto_mode.classifier rather than the models map.
+	if c.AutoMode != nil && c.AutoMode.Classifier != nil && c.AutoMode.Classifier.Model != "" {
+		fmt.Fprintf(b, "%s = %s (%s)\n", config.SelectedModelTypeAutoMode,
+			c.AutoMode.Classifier.Model, c.AutoMode.Classifier.Provider)
 	}
 	b.WriteString("\n")
 }

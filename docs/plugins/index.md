@@ -69,16 +69,24 @@ When you need every flag, see the
 Crush looks in two places:
 
 - `~/.config/crush/plugins/` for plugins you want everywhere (or
-  `$XDG_CONFIG_HOME/crush/plugins/` if you've set that)
+  `$XDG_CONFIG_HOME/crush/plugins/` if you've set that, or
+  `$CRUSH_GLOBAL_CONFIG/plugins/` if you've moved Crush's global config)
 - `.crush/plugins/` inside a project, for plugins that only belong there
 
-Every `*.sh` file that isn't hidden gets run, in alphabetical order. Crush
-also looks one folder down, which is where installed repositories end up.
+Every `*.sh` file that isn't hidden gets run, in alphabetical order, global
+plugins first. Crush also looks one folder down, which is where installed
+repositories end up.
 
 When two places declare the same thing, the more specific one wins: a project
 plugin beats a global one, and your own `crushrc` beats both. That means you
 can always change or switch off something a plugin added without editing the
 plugin.
+
+Plugins load after your global config, so a plugin can override what your
+global `crushrc` says about a provider. Tools are the exception: the tool
+settings in your global config are applied again after the plugins, so you can
+tweak or turn off a plugin's tool from either your global or your project
+config.
 
 If a plugin fails, Crush won't start, same as a broken `crushrc`. That's on
 purpose: you'd rather find out now than halfway through a session.
@@ -111,6 +119,9 @@ A few things worth knowing:
 - Crush records the exact commit it installed. `crush plugin update` tells you
   which commit it moved from and to, and deletes plugins the repository has
   removed.
+- `crush plugin list --json` outputs machine-readable JSON, and `--global` and
+  `--project` scope `update`, `list`, `uninstall`, and `trust` to one
+  directory.
 - If you edit an installed plugin, `update` leaves it alone so your changes
   don't get lost. Run `crush plugin trust example/crush-plugins` to keep your
   edits, or `crush plugin update --force` to throw them away.

@@ -11,7 +11,7 @@ anything you can script, the agent can use: your issue tracker, an internal
 API, a deploy script, a CLI you use every day.
 
 This page covers the common cases. Every flag is listed in the
-[`tool` reference](#tool).
+[`tool` reference](/plugins/tool-reference).
 
 ## A first tool
 

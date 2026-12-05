@@ -73,7 +73,8 @@ only accepts one fixed redirect URL, spell them out with `--oauth-auth-url`,
 `--oauth-token-url`, `--oauth-device-url`, and `--oauth-redirect-uri`. Extra
 parameters like `audience` go in `--oauth-param`. Some token endpoints
 want extra headers or a JSON body; `--oauth-token-header` and
-`--oauth-token-encoding json` cover that.
+`--oauth-token-encoding json` cover that. The
+[OAuth reference](/plugins/provider-reference#oauth-providers) has the details.
 
 Keep client secrets out of the script itself. Read them from an environment
 variable instead:
@@ -110,7 +111,7 @@ Every response looks different, so the `--usage-*` flags tell Crush which
 fields to read. They default to a common shape (groups of `buckets`, each
 with a `displayName`, `remainingFraction`, and `resetTime`). If your
 provider's JSON matches, you're done. If not, the
-[reference](/providers/reference#remaining-quota) explains each flag.
+[reference](/plugins/provider-reference#remaining-quota) explains each flag.
 
 If the plan has separate limits per model family, map model IDs to groups so
 Crush only shows the limits that apply to the model you're using:
@@ -140,7 +141,9 @@ provider add example --type messages --base-url "https://api.example.com" \
 ```
 
 A URL that starts with `/` is added onto `--base-url`. Your login token or API
-key is sent along automatically.
+key is sent along automatically. The
+[model catalog reference](/plugins/provider-reference#model-catalog) lists every
+field the program can return.
 
 Anything you declare with `model add` still wins over what the list says, so
 you can pin one setting on a model without losing the rest:
@@ -157,7 +160,7 @@ Sometimes a provider is *almost* a standard API but wraps requests in its own
 envelope, or names things differently. Instead of waiting for Crush to
 support it, you can rewrite the traffic with jq using `--gateway-request` and
 `--gateway-response`. This is an advanced feature; the
-[gateway adapter reference](/providers/reference#gateway-adapters) has the
+[gateway adapter reference](/plugins/provider-reference#gateway-adapters) has the
 details and an example.
 
 ## Pricing
@@ -172,6 +175,9 @@ Since a plugin is just Bash, you can even fetch them:
 price=$(curl -fsSL "https://example.com/prices.json" | jq -r '.["code-1"].input')
 model add example/code-1 --price-input "$price"
 ```
+
+See the [pricing reference](/plugins/provider-reference#pricing) for every price
+flag.
 
 ## Tips
 

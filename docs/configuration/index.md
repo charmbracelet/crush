@@ -250,6 +250,7 @@ Available Commands:
   mcp           Manage MCP servers
   lsp           Manage language servers
   hook          Manage hooks
+  tool          Manage custom agent tools
   permissions   Configure tool permissions
   option        Configure general Crush behavior
 ```
@@ -263,6 +264,7 @@ Detailed references live on their own pages:
 | `mcp`         | [Commands](/configuration/commands#mcp)         |
 | `lsp`         | [Commands](/configuration/commands#lsp)         |
 | `hook`        | [Commands](/configuration/commands#hook)        |
+| `tool`        | [Tool Reference](/plugins/tool-reference)       |
 | `permissions` | [Commands](/configuration/commands#permissions) |
 | `option`      | [Options](/configuration/options)               |
 

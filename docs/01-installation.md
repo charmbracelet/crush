@@ -1,51 +1,65 @@
 ---
 title: Installation
-summary: Crush ships as a single binary and installs on macOS, Linux, Windows, FreeBSD, and more.
-description: Install Crush with npm, Homebrew, Nix, apt, dnf, Winget, Scoop, pkg, or from source with Go.
-tags: installation, setup, npm, homebrew, nix, windows
+summary: Install Crush with your preferred package manager, binary release, or Go toolchain.
+description: Follow Crush installation for macOS, Linux, Windows, and BSD, including Homebrew, npm, Nix, Debian, Fedora, Winget, Scoop, FreeBSD pkg, binaries, and Go source installs.
+tags: Installation, Homebrew, NPM, Nix, Winget, Scoop
 ---
 
-Pick your poison:
+<callout type="warn">
+Productivity may increase when using Crush and you may find yourself nerd
+sniped when first using the application. If the symptoms persist, join the
+[Slack](https://charm.land/slack) or [Discord](https://charm.land/discord) and nerd snipe the rest of us.
+</callout>
 
-| Platform | Jump to |
-|----------|---------|
-| Anywhere with Node | [npm](#npm) |
-| macOS | [Homebrew](#macos) |
-| Linux | [Arch](#arch-linux-btw), [Nix](#nix), [Debian/Ubuntu](#debianubuntu), [Fedora/RHEL](#fedorarhel) |
-| Windows | [Winget](#windows), [Scoop](#windows) |
-| FreeBSD | [pkg](#freebsd) |
-| Anywhere with Go | [From source](#from-source) |
+Use a package manager:
 
-## npm
+<code-group>
 
-The easiest option, and it works anywhere and everywhere Node runs — macOS,
-Linux, Windows:
-
-```bash
-npm install -g @charmland/crush
-```
-
-## macOS
-
-```bash
+```bash title="Homebrew"
+# Homebrew
 brew install charmbracelet/tap/crush
 ```
 
-## Linux
+```bash title="NPM"
+# NPM (macOS, Linux, and Windows)
+npm install -g @charmland/crush
+```
 
-### Arch Linux (btw)
-
-```bash
+```bash title="Arch Linux (btw)"
+# Arch Linux (btw)
 yay -S crush
 ```
 
-### Nix
-
-```bash
+```bash title="Nix"
+# Nix
 nix run github:numtide/nix-ai-tools#crush
 ```
 
-#### Nix (NUR)
+```bash title="FreeBSD"
+# FreeBSD
+pkg install crush
+```
+
+</code-group>
+
+Windows users:
+
+<code-group>
+
+```bash title="Winget"
+# Winget
+winget install charmbracelet.crush
+```
+
+```bash title="Scoop"
+# Scoop
+scoop bucket add charm https://github.com/charmbracelet/scoop-bucket.git
+scoop install crush
+```
+
+</code-group>
+
+### Nix (NUR)
 
 Crush is available via the official Charm [NUR](https://github.com/nix-community/NUR) in `nur.repos.charmbracelet.crush`, which is the most up-to-date way to get Crush in Nix.
 
@@ -60,7 +74,7 @@ nix-channel --update
 nix-shell -p '(import <nur> { pkgs = import <nixpkgs> {}; }).repos.charmbracelet.crush'
 ```
 
-##### NixOS & Home Manager Module Usage via NUR
+### NixOS & Home Manager Module Usage via NUR
 
 Crush provides NixOS and Home Manager modules via NUR.
 You can use these modules directly in your flake by importing them from NUR. Since it auto detects whether it's a home manager or nixos context you can use the import the exact same way :)
@@ -136,24 +150,12 @@ gpgkey=https://repo.charm.sh/yum/gpg.key' | sudo tee /etc/yum.repos.d/charm.repo
 sudo yum install crush
 ```
 
-## Windows
+Or, download it:
 
-```bash
-# Winget
-winget install charmbracelet.crush
+- [Packages][releases] are available in Debian and RPM formats
+- [Binaries][releases] are available for Linux, macOS, Windows, FreeBSD, OpenBSD, and NetBSD
 
-# Scoop
-scoop bucket add charm https://github.com/charmbracelet/scoop-bucket.git
-scoop install crush
-```
-
-## FreeBSD
-
-```bash
-pkg install crush
-```
-
-## From source
+[releases]: https://github.com/charmbracelet/crush/releases
 
 Or just install it with Go:
 
@@ -169,12 +171,3 @@ the local database uses dot-file locking:
 ```
 go install -tags sqlite3_dotlk github.com/charmbracelet/crush@latest
 ```
-
-## Binaries
-
-Or, download it:
-
-- [Packages][releases] are available in Debian and RPM formats
-- [Binaries][releases] are available for Linux, macOS, Windows, FreeBSD, OpenBSD, and NetBSD
-
-[releases]: https://github.com/charmbracelet/crush/releases

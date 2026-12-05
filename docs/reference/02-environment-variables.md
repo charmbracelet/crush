@@ -1,9 +1,27 @@
 ---
 title: Environment Variables
-summary: Crush reads provider credentials and behavior settings from environment variables.
-description: Environment variables Crush reads for provider API keys, configuration and behavior settings, and hooks.
-tags: environment-variables, api-keys, configuration, reference
+summary: Set provider credentials and environment configuration before Crush starts.
+description: Reference the environment variables Crush reads for provider API keys, the top-level env config field, behavior settings, and hooks, with shell expansion and AWS profiles.
+tags: Environment Variables, env, AWS_PROFILE, CRUSH_DISABLE_METRICS
 ---
+
+The top-level `env` field sets environment variables at startup, before
+providers are configured. This is useful for variables that affect provider
+authentication (e.g. the AWS SDK credential chain) without wrapping the
+`crush` command in a shell script or exporting them in your shell profile:
+
+```json
+{
+  "$schema": "https://charm.land/crush.json",
+  "env": {
+    "AWS_PROFILE": "my-sso-profile"
+  }
+}
+```
+
+Values support the same `$VAR` and `$(command)` expansion as other config
+fields, so you can reference existing environment variables or shell out for
+a value.
 
 ## API Keys
 
@@ -60,13 +78,14 @@ variables:
 ## In crushrc
 
 Crush exports `CRUSH_VERSION` into a `crushrc` while it runs, so the script can
-[check which Crush is loading it](/configuration/index#config-versioning). It
+[check which Crush is loading it](/configuration#config-versioning). It
 holds the running version, or `devel` for local builds.
 
 Variables a `crushrc` exports are set in Crush's own environment. See
-[Environment variables](/configuration/index#environment-variables).
+[Environment variables](/configuration/options#environment-variables).
 
 ## Hooks
 
 Hooks receive a separate set of `CRUSH_*` variables — see
 [Input & Output](/integrations/hooks/input-output#environment-variables).
+

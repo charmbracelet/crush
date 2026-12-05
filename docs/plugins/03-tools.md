@@ -1,8 +1,8 @@
 ---
-title: Tool Plugins
-summary: A tool plugin gives the agent a new tool it can call, backed by any shell command.
-description: Write a Crush tool plugin in Bash to give the agent custom tools for your issue tracker, internal APIs, or CLIs, with permissions, actions, and readable chat output.
-tags: plugins, tools, agent, permissions, shell
+title: Tool plugins
+summary: Give the agent new shell-backed tools with your own parameters, permissions, actions, and readable call summaries.
+description: Build tool plugins with command parameters, environment injection, per-action permissions, template titles, timeouts, overrides, and full tool add/action/remove references.
+tags: Tool plugins, tool add, tool action, permissions, templates, JSON Schema
 ---
 
 A tool plugin gives the agent a new tool it can call, like `bash` or `grep`,
@@ -10,8 +10,8 @@ except what it does is up to you. Behind every tool is a shell command, so
 anything you can script, the agent can use: your issue tracker, an internal
 API, a deploy script, a CLI you use every day.
 
-This page covers the common cases. Every flag is listed in the [Tool
-Reference](/plugins/tool-reference).
+This page covers the common cases. Every flag is listed in the
+[`tool` reference](/plugins/tool-reference).
 
 ## A first tool
 
@@ -54,14 +54,12 @@ When the agent calls your tool:
 - Calls time out after 60 seconds. Change that with `--timeout`.
 
 A few environment variables are set too, which helps when the command is a
-longer script: `CRUSH_TOOL_NAME`, `CRUSH_TOOL_ACTION` (for tools with
-[actions](#one-tool-many-actions)), `CRUSH_TOOL_INPUT` (the JSON input),
+longer script: `CRUSH_TOOL_NAME`, `CRUSH_TOOL_INPUT` (the JSON input),
 `CRUSH_SESSION_ID`, `CRUSH_PROJECT_DIR`, and `CRUSH_VERSION`. When the tool
 comes from a plugin, `CRUSH_PLUGIN_FILE` and `CRUSH_PLUGIN_DIR` point at it,
 so you can ship a helper script next to the plugin and call it:
 
 ```bash
-# ~/.config/crush/plugins/deploy/deploy.sh
 tool add deploy \
   --description "Deploy the current branch to staging" \
   --command '"$CRUSH_PLUGIN_DIR/scripts/deploy.sh"'
@@ -79,27 +77,16 @@ parameters, values included, and the exact command, so you know what you're
 approving.
 
 If a tool only reads things and you don't want to be asked every time, add
-`--skip-permission true`. You can also decide from your own config:
+`--skip-permission true`. You can also decide from your own `crushrc`:
 
-<code-group>
-
-```bash title="crushrc"
+```bash
 permissions allow jira_search   # never ask for this tool
 permissions deny deploy         # hide it from the agent entirely
 ```
 
-```json title="crush.json"
-{
-  "permissions": { "allowed_tools": ["jira_search"] },
-  "options": { "disabled_tools": ["deploy"] }
-}
-```
-
-</code-group>
-
 See [Permissions](/configuration/permissions) for more.
-[Hooks](/integrations/hooks/index) run for custom tools the same as for
-built-in ones.
+[Hooks](/integrations/hooks) run for custom tools the same as for built-in
+ones.
 
 ## One tool, many actions
 
@@ -109,7 +96,6 @@ parameter, and Crush lists the actions and their parameters in the tool's
 description for you.
 
 ```bash
-# ~/.config/crush/plugins/github.sh
 tool add GitHub --description "Work with GitHub through the gh CLI" \
   --param repo "OWNER/REPO; defaults to the project's repository"
 
@@ -130,7 +116,7 @@ on an action only belong to that action.
 Each action has its own permission, which is the nice part: reading a pull
 request can skip the prompt while commenting still asks. In the permission
 prompt, "Allow for Session" only approves that one action. To pre-approve a
-single action from your config, use `permissions allow GitHub:pr_view`.
+single action from your `crushrc`, use `permissions allow GitHub:pr_view`.
 
 ## Making calls readable in the chat
 
@@ -140,7 +126,6 @@ input. That's fine for debugging but not great to read. `--title` and
 [templates](https://pkg.go.dev/text/template):
 
 ```bash
-# ~/.config/crush/plugins/github.sh
 tool action GitHub pr_list --description "List pull requests" \
   --param limit "How many to show" \
   --title 'List PRs' \
@@ -163,62 +148,19 @@ You can set these on the tool, or on an action to override the tool's.
 ## Rules and gotchas
 
 - Tool names start with a letter or `_`, then use letters, numbers, `_` and
-  `-`, up to 64 characters. They can't reuse a built-in tool's name or start
-  with `mcp_`.
+  `-`, up to 64 characters. They can't reuse a built-in tool's name or start with `mcp_`.
 - Parameter and action names have to be valid lowercase shell variable names,
   like `issue_id`.
 - `--param` covers string parameters. If you need numbers, arrays, or nested
   objects, pass a full JSON Schema with `--schema` instead. Its top-level
   properties still become shell variables; anything that isn't a string
-  arrives as JSON, ready for `jq`. A tool with `--schema` can't have actions.
+  arrives as JSON, ready for `jq`.
 - A mistake in a tool declaration stops Crush from starting and names the
   tool, so you find out right away rather than in the middle of a task.
+- You can tweak a plugin's tool from your own `crushrc`, global or project,
+  without copying it: `tool add jira_search --timeout 120`. To switch one
+  off, use `tool add jira_search --disabled true`.
+- If a plugin skips the permission prompt for an action and you'd rather it
+  didn't, declare that action again in your `crushrc` with
+  `--skip-permission false`.
 
-## Overriding a plugin's tool
-
-You can tweak a plugin's tool from your own config, global or project,
-without copying it. Only the settings you name change:
-
-<code-group>
-
-```bash title="crushrc"
-tool add jira_search --timeout 120
-```
-
-```json title="crush.json"
-{ "custom_tools": { "jira_search": { "timeout": 120 } } }
-```
-
-</code-group>
-
-To switch one off:
-
-<code-group>
-
-```bash title="crushrc"
-tool add jira_search --disabled true
-```
-
-```json title="crush.json"
-{ "custom_tools": { "jira_search": { "disabled": true } } }
-```
-
-</code-group>
-
-If a plugin skips the permission prompt for an action and you'd rather it
-didn't, declare that action again with `--skip-permission false`:
-
-<code-group>
-
-```bash title="crushrc"
-tool action GitHub pr_view --skip-permission false
-```
-
-```json title="crush.json"
-{ "custom_tools": { "GitHub": { "actions": { "pr_view": { "skip_permission": false } } } } }
-```
-
-</code-group>
-
-Settings for a tool nothing declares, say after you remove its plugin, are
-ignored with a warning.

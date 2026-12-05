@@ -44,9 +44,9 @@ func TestBaseToolMessageItemElapsedUnknownStart(t *testing.T) {
 	require.Zero(t, canceled.elapsed(), "a canceled call stops counting until its reply lands")
 }
 
+// This test starts the package-wide turn clock, which other tests read
+// through timer keys, so it runs before the parallel tests resume.
 func TestBaseToolMessageItemSpinnerTimer(t *testing.T) {
-	t.Parallel()
-
 	sty := styles.CharmtonePantera()
 	tc := message.ToolCall{ID: "toolu_1", Name: "view", StartedAtMs: time.Now().UnixMilli()}
 	item := newBaseToolMessageItem(&sty, tc, nil, &ViewToolRenderContext{}, false)

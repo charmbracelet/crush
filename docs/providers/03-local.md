@@ -50,5 +50,6 @@ model add ollama/qwen3:30b \
 ```
 
 The `--discover-models true` flag merges discovered models with the one above;
-your explicit model fields win on conflicts.
+your explicit model fields win on conflicts. `--discover-models false` turns
+discovery off.
 

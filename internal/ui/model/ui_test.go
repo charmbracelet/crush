@@ -33,6 +33,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestViewWindowTitleFollowsActiveSession(t *testing.T) {
+	t.Parallel()
+
+	ui := newFrameTestUI(t)
+	ui.com.Workspace.(*testWorkspace).cfg.Options = &config.Options{}
+	const base = "crush /tmp/crush-test"
+	require.Equal(t, base, ui.View().WindowTitle)
+
+	ui.session = &session.Session{ID: "first", Title: "New Session"}
+	require.Equal(t, base, ui.View().WindowTitle)
+
+	ui.session.Title = "Fix login"
+	require.Equal(t, base+" - Fix login", ui.View().WindowTitle)
+
+	ui.session.Title = "\x1b[31mReview\x1b[0m\t login\nflow"
+	require.Equal(t, base+" - Review login flow", ui.View().WindowTitle)
+
+	ui.session = &session.Session{ID: "second", Title: strings.Repeat("界", 40)}
+	require.Equal(t, base+" - "+strings.Repeat("界", 29)+"…", ui.View().WindowTitle)
+
+	ui.session = nil
+	require.Equal(t, base, ui.View().WindowTitle)
+}
+
 func TestCurrentModelSupportsImages(t *testing.T) {
 	t.Parallel()
 

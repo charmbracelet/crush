@@ -69,6 +69,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/ultraviolet/layout"
 	"github.com/charmbracelet/ultraviolet/screen"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/editor"
 	xstrings "github.com/charmbracelet/x/exp/strings"
 )
@@ -4219,6 +4220,28 @@ func mouseMode(enabled, wantsMotion bool) tea.MouseMode {
 	}
 }
 
+const newSessionTitle = "New Session"
+
+func (m *UI) windowTitle() string {
+	base := "crush " + home.Short(m.com.Workspace.WorkingDir())
+	if !m.hasSession() {
+		return base
+	}
+
+	title := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && !unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, ansi.Strip(m.session.Title))
+	title = strings.Join(strings.Fields(title), " ")
+	if title == "" || title == newSessionTitle {
+		return base
+	}
+
+	return base + " - " + ansi.Truncate(title, 60, "…")
+}
+
 // View renders the UI model's view.
 func (m *UI) View() tea.View {
 	var v tea.View
@@ -4228,7 +4251,7 @@ func (m *UI) View() tea.View {
 	}
 	v.MouseMode = mouseMode(m.mouseEnabled, m.activeInline != nil || m.dialog.HandlesHover())
 	v.ReportFocus = m.caps.ReportFocusEvents
-	v.WindowTitle = "crush " + home.Short(m.com.Workspace.WorkingDir())
+	v.WindowTitle = m.windowTitle()
 
 	key, cacheable := m.currentFrameKey()
 	if cacheable {
@@ -5836,7 +5859,7 @@ func (m *UI) ensureSession() (tea.Cmd, error) {
 	if m.hasSession() {
 		return nil, nil
 	}
-	newSession, err := m.com.Workspace.CreateSession(context.Background(), "New Session")
+	newSession, err := m.com.Workspace.CreateSession(context.Background(), newSessionTitle)
 	if err != nil {
 		return nil, err
 	}
@@ -5999,7 +6022,7 @@ func (m *UI) runShellCommand(command string) tea.Cmd {
 func (m *UI) runShellCommandInternal(command string, isFirstMessage bool) tea.Cmd {
 	var cmds []tea.Cmd
 	if !m.hasSession() {
-		newSession, err := m.com.Workspace.CreateSession(context.Background(), "New Session")
+		newSession, err := m.com.Workspace.CreateSession(context.Background(), newSessionTitle)
 		if err != nil {
 			return util.ReportError(err)
 		}

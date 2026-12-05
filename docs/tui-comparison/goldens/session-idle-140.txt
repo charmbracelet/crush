@@ -1,0 +1,23 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ┃                                                                                                                                         
+ ┃  ┃                                                                                                                                      
+ ┃  ┃                                                                                                                                      
+ ┃  ┃                                                                                                                                      
+ ┃                                                                                                                                         
+ ┃  Coder · Claude Sonnet 4 anthropic  200K context                                                                                        
+ ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+ /tmp/crush-test:main
+ tab focus chat • shift+tab mode • / or ctrl+p commands • ctrl+j newline • ctrl+c quit • ctrl+g more

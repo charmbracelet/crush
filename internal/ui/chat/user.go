@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"cmp"
 	"encoding/xml"
 	"strings"
 
@@ -224,7 +225,7 @@ func (m *UserMessageItem) renderAttachments(width int) string {
 	var attachments []message.Attachment
 	for _, at := range m.message.BinaryContent() {
 		attachments = append(attachments, message.Attachment{
-			FileName: at.Path,
+			FileName: cmp.Or(at.Path, at.Name),
 			MimeType: at.MIMEType,
 		})
 	}

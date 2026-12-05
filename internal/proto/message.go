@@ -136,6 +136,7 @@ func (ImageURLContent) isPart() {}
 // BinaryContent represents binary data in a message.
 type BinaryContent struct {
 	Path     string
+	Name     string `json:"name,omitempty"`
 	MIMEType string
 	Data     []byte
 }

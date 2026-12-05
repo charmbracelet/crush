@@ -158,10 +158,14 @@ Not breaking the config API is really important to us! That said, you can
 target specific Crush versions with `$CRUSH_VERSION`:
 
 ```bash
-if [[ $CRUSH_VERSION == "0.85.*" ]]; then
+if [[ ${CRUSH_VERSION#v} == 0.85.* ]]; then
     option debug true
 fi
 ```
+
+Leave the pattern unquoted: a quoted pattern is compared literally and never
+matches. Some builds report the version with a leading `v`, which
+`${CRUSH_VERSION#v}` strips. Local development builds report `devel`.
 
 ## Security
 
@@ -179,6 +183,11 @@ precedence:
 | 2        | `./crushrc`                      | `.\crushrc`                       |
 | 3        | `$XDG_CONFIG_HOME/crush/crushrc` | `%XDG_CONFIG_HOME%\crush\crushrc` |
 
+Project config is looked up in the working directory and each parent directory
+up to the root of the Git repository you're in (outside a repository, only the
+working directory), with the closest one winning. On Unix-like systems, a
+system-wide `/etc/crush/crush.json` is read too, below everything else.
+
 Legacy JSON uses `.crush.json` / `crush.json` in the same directories as the
 above. Everything found is merged, with project settings overriding global ones
 and `crushrc` overriding JSON in the same directory. If a folder has both, they
@@ -193,6 +202,72 @@ Crush also stores state data in `$XDG_DATA_HOME/crush`
 (`%LOCALAPPDATA%\crush` on Windows). This is application state, and should
 not be edited by hand.
 </callout>
+
+### Starting clean
+
+Wondering whether your setup is the problem? `crush --clean` starts Crush
+without reading any of the above: no system, global, or project config, no
+plugins, skills, context files such as `AGENTS.md`, or custom commands, and no
+saved sessions. Crush keeps its config and data in a scratch directory for that
+run, so onboarding and anything else it saves are discarded when it exits, and
+it writes nothing into the project.
+
+```bash
+crush --clean
+```
+
+API keys and credentials from the environment still work, and `.gitignore` and
+`.crushignore` files still hide what they hide. `--clean` can't be combined
+with `--data-dir`, `--host`, `--session`, or `--continue`.
+
+## How a crushrc runs
+
+A `crushrc` runs top to bottom, like any shell script. Each builtin
+(`provider`, `model`, `mcp`, `lsp`, `hook`, `permissions`, `option`) records a
+piece of config as it runs, so later lines win, and `remove`, `rm`, and
+`option reset` act on whatever was set before them.
+
+- The script runs in the directory that holds it, so relative paths in
+  `source` and `$(...)` resolve against the config file, not against where you
+  launched Crush.
+- Values are expanded once, by Bash. A single-quoted `'$FOO'` stays the
+  literal text `$FOO`.
+- A builtin given an unknown flag or an invalid value stops the script, and
+  the config fails to load with that error rather than loading half a config.
+- A script gets 30 seconds to finish. One that hangs, say on a `$(...)` that
+  waits for input, is stopped and reported.
+
+## Command reference
+
+The sections below read like CLI help. Entity commands use `add` to create or
+update something and `remove` (or `rm`) to delete it. Booleans accept
+`true/false/1/0/yes/no`, in any case.
+
+```text
+Available Commands:
+  provider      Manage model providers
+  model         Manage models and model selection
+  mcp           Manage MCP servers
+  lsp           Manage language servers
+  hook          Manage hooks
+  permissions   Configure tool permissions
+  option        Configure general Crush behavior
+```
+
+Detailed references live on their own pages:
+
+| Command       | Where                                           |
+| ------------- | ----------------------------------------------- |
+| `provider`    | [Providers](/providers/reference#provider)      |
+| `model`       | [Models](/providers/reference#model)            |
+| `mcp`         | [Commands](/configuration/commands#mcp)         |
+| `lsp`         | [Commands](/configuration/commands#lsp)         |
+| `hook`        | [Commands](/configuration/commands#hook)        |
+| `permissions` | [Commands](/configuration/commands#permissions) |
+| `option`      | [Options](/configuration/options)               |
+
+Plugins use the same builtins, plus a few of their own for signing in to
+providers and adding agent tools. See [Plugins](/plugins/index).
 
 ## Composing configs
 
@@ -242,3 +317,4 @@ it's all just Bash, and values are expanded once, by Bash. A single-quoted
 
 Both formats are trusted code: they run with your shell privileges before the UI
 appears. Don't launch Crush in a directory whose config you haven't read.
+[Plugins](/plugins/index) are trusted code in the same way.

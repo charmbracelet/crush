@@ -170,10 +170,10 @@ func compactionUsage(f *message.Finish) string {
 	if total <= 0 {
 		return ""
 	}
-	return formatCompactionTokens(total) + " tokens"
+	return formatTokenCount(total) + " tokens"
 }
 
-func formatCompactionTokens(tokens int64) string {
+func formatTokenCount(tokens int64) string {
 	switch {
 	case tokens >= 1_000_000:
 		return fmt.Sprintf("%.1fM", float64(tokens)/1_000_000)

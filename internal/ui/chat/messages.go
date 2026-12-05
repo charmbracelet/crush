@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // MessageLeftPaddingTotal is the total width that is taken up by the border +
@@ -317,30 +318,76 @@ func ShouldShowAssistantInfo(msg *message.Message) bool {
 type AssistantInfoItem struct {
 	*list.Versioned
 	*cachedMessageItem
+	*focusableMessageItem
 
 	id                  string
 	message             *message.Message
 	sty                 *styles.Styles
 	cfg                 *config.Config
 	lastUserMessageTime time.Time
+	// steps holds the turn's assistant finish records so the footer can
+	// show a summary and per-step token table. It contains the current
+	// message's finish as its last entry.
+	steps    []message.Finish
+	expanded bool
 }
 
-// NewAssistantInfoItem creates a new AssistantInfoItem.
-func NewAssistantInfoItem(sty *styles.Styles, message *message.Message, cfg *config.Config, lastUserMessageTime time.Time) MessageItem {
+var _ Expandable = (*AssistantInfoItem)(nil)
+var _ list.MouseClickable = (*AssistantInfoItem)(nil)
+
+// NewAssistantInfoItem creates a new AssistantInfoItem. The optional steps
+// are the assistant finishes for the turn; when omitted the item falls back
+// to the message's own finish.
+func NewAssistantInfoItem(sty *styles.Styles, msg *message.Message, cfg *config.Config, lastUserMessageTime time.Time, steps ...message.Finish) MessageItem {
+	v := list.NewVersioned()
 	return &AssistantInfoItem{
-		Versioned:           list.NewVersioned(),
-		cachedMessageItem:   &cachedMessageItem{},
-		id:                  AssistantInfoID(message.ID),
-		message:             message,
-		sty:                 sty,
-		cfg:                 cfg,
-		lastUserMessageTime: lastUserMessageTime,
+		Versioned:            v,
+		cachedMessageItem:    &cachedMessageItem{},
+		focusableMessageItem: newFocusableMessageItem(v),
+		id:                   AssistantInfoID(msg.ID),
+		message:              msg,
+		sty:                  sty,
+		cfg:                  cfg,
+		lastUserMessageTime:  lastUserMessageTime,
+		steps:                append([]message.Finish(nil), steps...),
 	}
 }
 
 // ID implements MessageItem.
 func (a *AssistantInfoItem) ID() string {
 	return a.id
+}
+
+// SetMessage replaces the underlying message and invalidates the render.
+func (a *AssistantInfoItem) SetMessage(msg *message.Message) {
+	a.message = msg
+	a.clearCache()
+	a.Bump()
+}
+
+// SetSteps replaces the turn's step finishes and invalidates the render.
+func (a *AssistantInfoItem) SetSteps(steps []message.Finish) {
+	a.steps = append(a.steps[:0], steps...)
+	a.clearCache()
+	a.Bump()
+}
+
+// ToggleExpanded implements Expandable. Expansion reveals the per-step
+// token table; without usage there is nothing to expand.
+func (a *AssistantInfoItem) ToggleExpanded() bool {
+	if len(a.turnUsageSteps()) == 0 {
+		return false
+	}
+	a.expanded = !a.expanded
+	a.clearCache()
+	a.Bump()
+	return a.expanded
+}
+
+// HandleMouseClick implements MouseClickable. Only clicks on the footer with
+// usage toggle it, mirroring the keyboard path.
+func (a *AssistantInfoItem) HandleMouseClick(btn ansi.MouseButton, _ int, _ int) bool {
+	return btn == ansi.MouseLeft && len(a.turnUsageSteps()) > 0
 }
 
 // RawRender implements MessageItem.
@@ -404,9 +451,7 @@ func (a *AssistantInfoItem) renderContent(width int) string {
 	// too: otherwise the compact header reads as just another step of a
 	// loop that is still running, and the TRUNCATED banner is the only
 	// hint the turn is over.
-	isFinalTurn := finishData.Reason == message.FinishReasonEndTurn ||
-		finishData.Reason == message.FinishReasonMaxTokens ||
-		finishData.Reason == message.FinishReasonCanceled
+	isFinalTurn := assistantInfoFinalTurn(finishData)
 
 	icon := a.sty.Messages.AssistantInfoIcon.Render(styles.ModelIcon)
 	mainModelName := a.modelDisplayName()
@@ -439,7 +484,7 @@ func (a *AssistantInfoItem) renderContent(width int) string {
 	if width >= assistantInfoModelWidth {
 		parts = append(parts, fmt.Sprintf("%s %s", icon, modelFormatted))
 	}
-	duration := time.Unix(finishData.Time, 0).Sub(a.lastUserMessageTime)
+	duration := turnDuration(finishData, a.lastUserMessageTime)
 	// Medium widths keep the model but drop the duration to fit.
 	if width >= assistantInfoDurationWidth {
 		parts = append(parts, a.sty.Messages.AssistantInfoDuration.Render(fmt.Sprintf("in %s", duration)))
@@ -456,7 +501,110 @@ func (a *AssistantInfoItem) renderContent(width int) string {
 	if len(parts) == 0 {
 		return ""
 	}
-	return common.Section(a.sty, strings.Join(parts, sep), width)
+	footer := common.Section(a.sty, strings.Join(parts, sep), width)
+	if usage := a.renderUsage(width); usage != "" {
+		return footer + "\n" + usage
+	}
+	return footer
+}
+
+// assistantInfoFinalTurn reports whether a finish closes the prompt, and so
+// warrants the full footer and its token summary.
+func assistantInfoFinalTurn(f *message.Finish) bool {
+	return f != nil && (f.Reason == message.FinishReasonEndTurn ||
+		f.Reason == message.FinishReasonMaxTokens ||
+		f.Reason == message.FinishReasonCanceled)
+}
+
+// turnUsageSteps returns the token rows for the turn, preferring the
+// collected step finishes and falling back to this message's own finish for
+// transcripts recorded before per-step data was collected.
+func (a *AssistantInfoItem) turnUsageSteps() []UsageStep {
+	finish := a.message.FinishPart()
+	if !assistantInfoFinalTurn(finish) {
+		return nil
+	}
+	finishes := a.steps
+	if len(finishes) == 0 {
+		finishes = []message.Finish{*finish}
+	}
+	return usageSteps(finishes)
+}
+
+// renderUsage draws the summary row and, when expanded, the per-step token
+// table.
+func (a *AssistantInfoItem) renderUsage(width int) string {
+	steps := a.turnUsageSteps()
+	if len(steps) == 0 {
+		return ""
+	}
+	summary := usageSummary(steps)
+	if summary == "" {
+		return ""
+	}
+	marker := "▸"
+	if a.expanded {
+		marker = "▾"
+	}
+	line := a.sty.Messages.AssistantInfoDuration.Render(marker + " " + summary)
+	if cacheReuseDrop(steps) {
+		line += a.sty.Messages.AssistantInfoProvider.Render(" · ") +
+			a.sty.Messages.AssistantCanceled.Render("cache bust?")
+	}
+	if !a.expanded {
+		return line
+	}
+	return line + "\n" + renderUsageTable(a.sty, steps, width)
+}
+
+const usageReasonWidth = 48
+
+// renderUsageTable lays out one row per assistant step. The finish reason is
+// dropped at narrow widths, where the numeric columns already fill the line.
+func renderUsageTable(sty *styles.Styles, steps []UsageStep, width int) string {
+	showReason := width >= usageReasonWidth
+	header := fmt.Sprintf("%-4s %8s %8s %8s", "Step", "New", "Cached", "Total")
+	if showReason {
+		header += "  Reason"
+	}
+	rows := make([]string, 0, len(steps)+1)
+	rows = append(rows, sty.Messages.AssistantInfoProvider.Render(header))
+	for i, step := range steps {
+		row := fmt.Sprintf(
+			"%-4d %8s %8s %8s",
+			i+1,
+			formatTokenCount(step.New),
+			formatTokenCount(step.Cached),
+			formatTokenCount(step.Total),
+		)
+		if showReason {
+			row += "  " + usageReasonLabel(step.Reason)
+		}
+		rows = append(rows, sty.Messages.AssistantInfoDuration.Render(row))
+	}
+	return strings.Join(rows, "\n")
+}
+
+// usageReasonLabel maps a finish reason onto the short table label.
+func usageReasonLabel(reason message.FinishReason) string {
+	switch reason {
+	case message.FinishReasonEndTurn:
+		return "done"
+	case message.FinishReasonCanceled:
+		return "canceled"
+	case message.FinishReasonMaxTokens:
+		return "truncated"
+	case message.FinishReasonToolUse:
+		return "tools"
+	case message.FinishReasonError:
+		return "error"
+	case message.FinishReasonContentFilter:
+		return "refused"
+	case message.FinishReasonUnknown, "":
+		return "unknown"
+	default:
+		return string(reason)
+	}
 }
 
 const (
@@ -480,25 +628,12 @@ func assistantInfoInterrupted(f *message.Finish) bool {
 
 // assistantInfoTokenRate formats the step's output rate, falling back to
 // the turn duration when the step carried no timing.
-func assistantInfoTokenRate(f *message.Finish, turnDuration time.Duration) (string, bool) {
-	if f.OutputTokens <= 0 {
-		return "", false
-	}
+func assistantInfoTokenRate(f *message.Finish, fallback time.Duration) (string, bool) {
 	duration := time.Duration(f.DurationMs) * time.Millisecond
 	if duration <= 0 {
-		duration = turnDuration
+		duration = fallback
 	}
-	if duration <= 0 {
-		return "", false
-	}
-	rate := float64(f.OutputTokens) / duration.Seconds()
-	if rate <= 0 {
-		return "", false
-	}
-	if rate >= 10 {
-		return fmt.Sprintf("%.0f tok/s", rate), true
-	}
-	return fmt.Sprintf("%.1f tok/s", rate), true
+	return tokensPerSecond(f.OutputTokens, duration)
 }
 
 // ChannelInfoID returns a stable ID for channel-info items.

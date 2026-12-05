@@ -236,6 +236,9 @@ type UI struct {
 	continueLastSession bool
 
 	lastUserMessageTime int64
+	// turnSteps accumulates the assistant finish records for the turn in
+	// progress so the assistant footer can show per-step token usage.
+	turnSteps []turnStepFinish
 
 	// The width and height of the terminal in cells.
 	width  int
@@ -1991,6 +1994,7 @@ func (m *UI) setSessionMessages(msgs []message.Message) tea.Cmd {
 	if len(msgPtrs) > 0 {
 		m.lastUserMessageTime = msgPtrs[0].CreatedAt
 	}
+	m.resetTurnSteps()
 
 	// Add messages to chat with linked tool results
 	items := make([]chat.MessageItem, 0, len(msgs)*2)
@@ -1998,11 +2002,15 @@ func (m *UI) setSessionMessages(msgs []message.Message) tea.Cmd {
 		switch msg.Role {
 		case message.User:
 			m.lastUserMessageTime = msg.CreatedAt
+			if len(msg.SubAgentReports()) == 0 {
+				m.resetTurnSteps()
+			}
 			items = append(items, chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap, m.com.Workspace.WorkingDir(), chat.WithHideThinking(m.com.HideThinking()), chat.WithToolAliasesForProvider(m.com.Config(), msg.Provider))...)
 		case message.Assistant:
 			items = append(items, chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap, m.com.Workspace.WorkingDir(), chat.WithHideThinking(m.com.HideThinking()), chat.WithToolAliasesForProvider(m.com.Config(), msg.Provider))...)
+			m.recordTurnStep(msg)
 			if chat.ShouldShowAssistantInfo(msg) {
-				infoItem := chat.NewAssistantInfoItem(m.com.Styles, msg, m.com.Config(), time.Unix(m.lastUserMessageTime, 0))
+				infoItem := chat.NewAssistantInfoItem(m.com.Styles, msg, m.com.Config(), time.Unix(m.lastUserMessageTime, 0), m.turnStepFinishes()...)
 				items = append(items, infoItem)
 			}
 		default:
@@ -2301,6 +2309,7 @@ func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 			}
 		} else {
 			m.lastUserMessageTime = msg.CreatedAt
+			m.resetTurnSteps()
 		}
 		m.chat.AppendMessages(items...)
 		// A subagent report leaves a scrolled-up reader where they are.
@@ -2314,8 +2323,9 @@ func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 		if m.chat.Follow() {
 			m.chat.ScrollToBottom()
 		}
+		m.recordTurnStep(&msg)
 		if chat.ShouldShowAssistantInfo(&msg) {
-			infoItem := chat.NewAssistantInfoItem(m.com.Styles, &msg, m.com.Config(), time.Unix(m.lastUserMessageTime, 0))
+			infoItem := chat.NewAssistantInfoItem(m.com.Styles, &msg, m.com.Config(), time.Unix(m.lastUserMessageTime, 0), m.turnStepFinishes()...)
 			m.chat.AppendMessages(infoItem)
 			if m.chat.Follow() {
 				m.chat.ScrollToBottom()
@@ -2420,6 +2430,7 @@ func (m *UI) updateSessionMessage(msg message.Message) tea.Cmd {
 	// A message update means work is active; the animation clock may have
 	// been frozen by a non-busy session reload (ghost-spinner guard).
 	m.animClock.frozen = false
+	m.recordTurnStep(&msg)
 	var cmds []tea.Cmd
 	existingItem := m.chat.MessageItem(msg.ID)
 
@@ -2445,8 +2456,15 @@ func (m *UI) updateSessionMessage(msg message.Message) tea.Cmd {
 	// turn no longer qualifies (e.g. a retry reset the stream).
 	if infoItem := m.chat.MessageItem(chat.AssistantInfoID(msg.ID)); chat.ShouldShowAssistantInfo(&msg) {
 		if infoItem == nil {
-			newInfoItem := chat.NewAssistantInfoItem(m.com.Styles, &msg, m.com.Config(), time.Unix(m.lastUserMessageTime, 0))
+			newInfoItem := chat.NewAssistantInfoItem(m.com.Styles, &msg, m.com.Config(), time.Unix(m.lastUserMessageTime, 0), m.turnStepFinishes()...)
 			m.chat.AppendMessages(newInfoItem)
+		} else {
+			if setter, ok := infoItem.(interface{ SetMessage(*message.Message) }); ok {
+				setter.SetMessage(&msg)
+			}
+			if setter, ok := infoItem.(interface{ SetSteps([]message.Finish) }); ok {
+				setter.SetSteps(m.turnStepFinishes())
+			}
 		}
 	} else if infoItem != nil {
 		m.chat.RemoveMessage(chat.AssistantInfoID(msg.ID))

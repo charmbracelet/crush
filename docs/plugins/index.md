@@ -60,6 +60,10 @@ it starts. You don't need any Go code or a new Crush release.
 - [Tool plugins](/plugins/tools): give the agent new tools, backed by any shell
   command
 
+When you need every flag, see the
+[Provider Plugin Reference](/plugins/provider-reference) and the
+[Tool Reference](/plugins/tool-reference).
+
 ## Where plugins live
 
 Crush looks in two places:

@@ -32,7 +32,7 @@ Your tools, your code, and your workflows, wired into your LLM of choice. This i
 - **Industrial Grade:** built on the Charm ecosystem, powering 25k+ applications, from leading open source projects to business-critical infrastructure
 
 <callout type="note" title="Want to bring your ideas in?">
-Cheack the [contributing guide](https://github.com/charmbracelet/crush?tab=contributing-ov-file#contributing).
+Check the [contributing guide](https://github.com/charmbracelet/crush?tab=contributing-ov-file#contributing).
 </callout>
 
 ## Installation
@@ -43,7 +43,7 @@ npm, winget, Nix, FreeBSD, you name it. Pick your poison in
 
 ## Whatcha think?
 
-We'd love to hear your thoughts on this project. Need help? We gotchu. You can find us on:
+We'd love to hear your thoughts on this project. You can find us on:
 
 - [Twitter](https://twitter.com/charmcli)
 - [Slack](https://charm.land/slack)

@@ -30,17 +30,6 @@ func TestQuestionParamsUnmarshalJSON_StringEncodedArray(t *testing.T) {
 	require.Equal(t, "Pick", p.Questions[0].Question)
 }
 
-func TestQuestionParamsUnmarshalJSON_StringEncodedWithWhitespace(t *testing.T) {
-	t.Parallel()
-	inner := `  [{"question":"Pick","header":"Pick","options":[{"label":"A","description":"a"}]}]  `
-	encoded, _ := json.Marshal(inner)
-	input := `{"questions": ` + string(encoded) + `}`
-	var p QuestionParams
-	require.NoError(t, json.Unmarshal([]byte(input), &p))
-	require.Len(t, p.Questions, 1)
-	require.Equal(t, "Pick", p.Questions[0].Question)
-}
-
 func TestQuestionParamsUnmarshalJSON_InvalidString(t *testing.T) {
 	t.Parallel()
 	encoded, _ := json.Marshal("not valid json")

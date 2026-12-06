@@ -83,7 +83,17 @@ tasks:
   test:
     desc: Run tests
     cmds:
+      - go test -failfast ./... {{.CLI_ARGS}}
+
+  test:race:
+    desc: Run tests with the race detector (CI parity)
+    cmds:
       - go test -race -failfast ./... {{.CLI_ARGS}}
+
+  test:short:
+    desc: Fast local loop — skips -short-gated integration tests
+    cmds:
+      - go test -short -failfast ./... {{.CLI_ARGS}}
 
   test:record:
     desc: Run tests and record all VCR cassettes again

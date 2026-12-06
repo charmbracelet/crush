@@ -104,8 +104,16 @@ internal/
 ## Build/Test/Lint Commands
 
 - **Build**: `go build .` or `go run .`
-- **Test**: `task test` or `go test ./...` (run a single test:
+- **Test (fast local loop, no race)**: `task test` or `go test ./...`
+  (run a single test:
   `go test ./internal/agent/tools -run TestNewAliasResolverFiltersAliases`)
+- **Test with race detector (CI parity)**: `task test:race` — **MANDATORY
+  before landing concurrency-sensitive changes.** This is a first-class test
+  target, not an optional extra: `TestModeRace` in
+  `internal/permission/permission_test.go` only runs meaningfully under
+  `-race`, so the default `task test` loop does not exercise it.
+- **Test (fast local loop with `-short` gating)**: `task test:short`
+  (runs `go test -short`, skipping `-short`-gated integration tests)
 - **Lint**: `task lint:fix`
 - **Format**: `task fmt` (`gofumpt -w .`)
 - **Modernize**: `task modernize` (runs `modernize` which makes code

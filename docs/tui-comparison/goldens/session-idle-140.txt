@@ -1,23 +1,39 @@
 
+                                                                                                            ▄▀▀▀▀ █▀▀▀▄ █   █ ▄▀▀▀▀ █   █
+                                                                                                            █     █▀▀▀▄ █   █ ▀▀▀▀█ █▀▀▀█
+                                                                                                             ▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀  ▀   ▀
 
 
+                                                                                                            main
+                                                                                                            /tmp/crush-test
 
+                                                                                                            ◇ Claude Sonnet 4
+                                                                                                              0% (0) $0.00
 
+                                                                                                            Modified Files ──────────────
 
+                                                                                                            None
 
+                                                                                                            LSPs ────────────────────────
 
+                                                                                                            None
 
+                                                                                                            MCPs ────────────────────────
 
+                                                                                                            None
 
+                                                                                                            Skills ──────────────────────
 
+                                                                                                            ● crush-config
+                                                                                                            ● crush-hooks
+                                                                                                            ● jq
 
-
- ┃                                                                                                                                         
- ┃  ┃                                                                                                                                      
- ┃  ┃                                                                                                                                      
- ┃  ┃                                                                                                                                      
- ┃                                                                                                                                         
- ┃  Coder · Claude Sonnet 4 anthropic  200K context                                                                                        
- ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+ ┃                                                                                                         
+ ┃  ┃                                                                                                      
+ ┃  ┃                                                                                                      
+ ┃  ┃                                                                                                      
+ ┃                                                                                                         
+ ┃  Coder · Claude Sonnet 4 anthropic  200K context                                                        
+ ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
  /tmp/crush-test:main
- tab focus chat • shift+tab mode • / or ctrl+p commands • ctrl+j newline • ctrl+c quit • ctrl+g more
+ tab focus chat • shift+tab mode • / or ctrl+p commands • ctrl+b toggle sidebar • ctrl+j newline …

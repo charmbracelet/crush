@@ -108,13 +108,20 @@ var frameOps = []op{
 	}},
 }
 
+func frameSweepSteps() int {
+	if testing.Short() {
+		return 30
+	}
+	return 200
+}
+
 func runFrameSweep(t *testing.T, u *UI, seed int64) {
 	t.Helper()
 	rng := rand.New(rand.NewSource(seed))
 	u.chat.ScrollToBottom()
 	viewChecked(t, u, "initial render")
 	before := u.frames.putSkips
-	for i := range 200 {
+	for i := range frameSweepSteps() {
 		o := frameOps[rng.Intn(len(frameOps))]
 		o.run(u)
 		viewChecked(t, u, fmt.Sprintf("step %d: %s", i, o.name))

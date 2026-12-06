@@ -29,7 +29,6 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
-	"charm.land/fantasy/providers/bedrock"
 	"charm.land/fantasy/providers/openai"
 	"charm.land/fantasy/providers/openrouter"
 	"charm.land/fantasy/providers/vercel"
@@ -1772,7 +1771,7 @@ func (a *sessionAgent) getCacheControlOptions() fantasy.ProviderOptions {
 		anthropic.Name: &anthropic.ProviderCacheControlOptions{
 			CacheControl: anthropic.CacheControl{Type: "ephemeral"},
 		},
-		bedrock.Name: &anthropic.ProviderCacheControlOptions{
+		bedrockProviderName: &anthropic.ProviderCacheControlOptions{
 			CacheControl: anthropic.CacheControl{Type: "ephemeral"},
 		},
 		vercel.Name: &anthropic.ProviderCacheControlOptions{

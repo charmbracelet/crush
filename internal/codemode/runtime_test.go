@@ -1,3 +1,5 @@
+//go:build !nojs
+
 package codemode
 
 import (

@@ -13,8 +13,6 @@ import (
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
-	"charm.land/fantasy/providers/anthropic"
-	"charm.land/fantasy/providers/openai"
 	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -55,13 +53,13 @@ type ContentPart interface {
 }
 
 type ReasoningContent struct {
-	Thinking         string                             `json:"thinking"`
-	Signature        string                             `json:"signature"`
-	ThoughtSignature string                             `json:"thought_signature"` // Used for google
-	ToolID           string                             `json:"tool_id"`           // Used for openrouter google models
-	ResponsesData    *openai.ResponsesReasoningMetadata `json:"responses_data"`
-	StartedAt        int64                              `json:"started_at,omitempty"`
-	FinishedAt       int64                              `json:"finished_at,omitempty"`
+	Thinking         string                  `json:"thinking"`
+	Signature        string                  `json:"signature"`
+	ThoughtSignature string                  `json:"thought_signature"` // Used for google
+	ToolID           string                  `json:"tool_id"`           // Used for openrouter google models
+	ResponsesData    *responsesReasoningData `json:"responses_data"`
+	StartedAt        int64                   `json:"started_at,omitempty"`
+	FinishedAt       int64                   `json:"finished_at,omitempty"`
 }
 
 func (tc ReasoningContent) String() string {
@@ -475,7 +473,7 @@ func (m *Message) AppendReasoningSignature(signature string) {
 	m.Parts = append(m.Parts, ReasoningContent{Signature: signature})
 }
 
-func (m *Message) SetReasoningResponsesData(data *openai.ResponsesReasoningMetadata) {
+func (m *Message) SetReasoningResponsesData(data *responsesReasoningData) {
 	for i, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
 			m.Parts[i] = ReasoningContent{
@@ -722,12 +720,12 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 		if reasoning.HasReplayData() {
 			reasoningPart := fantasy.ReasoningPart{Text: reasoning.Thinking, ProviderOptions: fantasy.ProviderOptions{}}
 			if reasoning.Signature != "" {
-				reasoningPart.ProviderOptions[anthropic.Name] = &anthropic.ReasoningOptionMetadata{
+				reasoningPart.ProviderOptions[anthropicName] = &anthropicReasoningData{
 					Signature: reasoning.Signature,
 				}
 			}
 			if reasoning.ResponsesData != nil {
-				reasoningPart.ProviderOptions[openai.Name] = reasoning.ResponsesData
+				reasoningPart.ProviderOptions[openaiName] = reasoning.ResponsesData
 			}
 			if reasoning.ThoughtSignature != "" {
 				setGoogleReplayMetadata(&reasoningPart, reasoning)

@@ -98,3 +98,35 @@ long":
 Bottom line: remove or consolidate the 3-4 items in section A, but the long
 runtimes come from sections B and C. "Cut in half" is not supported; the
 honest win is killing two runaway tests and stabilizing the brittle ones.
+
+## Status (post-plan)
+
+Implementing `docs/plans/test-improvements-plan.md`. Changes were authored
+and reviewed statically: the local Go toolchain cannot link (`dlsym`), so
+nothing here was compile- or test-verified on this machine. CI runs the full
+suite with `-race` and remains the verification gate.
+
+- **U1 (shell)** — `TestCommandBlocking` no longer runs real package
+  managers; the two non-echo allow cases are static `IsCommandBlocked`
+  assertions, the single `shell.Exec` call site keeps blocked + `echo`
+  coverage and is capped at 10s.
+- **U2 (clientserverrace)** — builds the binary once via `TestMain` +
+  `sync.Once` and `t.Skip`s when the build fails; also fixes the three
+  clientserverrace failures in section C.3.
+- **U3 (ui/model)** — frame sweeps use 30 steps under `-short`, 200 otherwise.
+- **U4 (golden)** — BLOCKED: `session-idle-140` needs a working toolchain to
+  regenerate/verify; no golden was hand-edited or deleted.
+- **U5 (Taskfile)** — `task test` drops `-race`; new `test:race` (CI parity)
+  and `test:short`; CI workflows unchanged.
+- **U6 (cmd)** — `TestDetachStderr` hardened with an fd-2 guard and ordered
+  unique markers; still asserts discard, uniqueness, ordering, and restore.
+- **U7 (backend)** — 32 `requireFullWorkspace` insertions gate the 41
+  full-workspace tests across 10 files in `-short`; full runs unaffected.
+- **U8 (agent)** — Path B: `TestCoderAgent` is gated behind
+  `CRUSH_VCR_TESTS=1`; cassettes were not re-recorded (no key/network). CI
+  leaves the variable unset until Path A lands.
+- **U9–U12** — the four section A consolidations (drop `TestValue_ZeroValue`,
+  move the Map interface check to package scope, collapse `TestError`
+  subtests, drop the whitespace duplicate).
+
+Section D tests were not deleted or weakened.

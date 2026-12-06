@@ -41,10 +41,7 @@ before:
     - mkdir completions
     - rm -rf manpages
     - mkdir manpages
-    - sh -c 'go run . completion bash >./completions/crush.bash'
-    - sh -c 'go run . completion zsh >./completions/crush.zsh'
-    - sh -c 'go run . completion fish >./completions/crush.fish'
-    - sh -c 'go run . man | gzip -c >./manpages/crush.1.gz'
+    - sh -c 'CGO_ENABLED=0 GOEXPERIMENT=greenteagc go build -o crush-gr . && ./crush-gr completion bash >./completions/crush.bash && ./crush-gr completion zsh >./completions/crush.zsh && ./crush-gr completion fish >./completions/crush.fish && ./crush-gr man | gzip -c >./manpages/crush.1.gz && rm -f crush-gr'
 
 # gomod:
 #   proxy: true

@@ -18,6 +18,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// requireFullWorkspace skips tests that boot a real workspace in -short
+// mode: CreateWorkspace runs config.Init, db.Connect, skills discovery
+// and app.New for every call. This copy lives in the external
+// (backend_test) package; the internal (backend) package has its own.
+func requireFullWorkspace(t *testing.T) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping full-workspace integration test in -short mode")
+	}
+}
+
 // TestBackend_WorkspaceSkillsIsolation verifies that skill discovery
 // state and SSE events are per-workspace, not process-global. Two
 // workspaces in the same backend process must not see each other's

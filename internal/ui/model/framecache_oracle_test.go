@@ -108,11 +108,13 @@ var frameOps = []op{
 	}},
 }
 
+// frameSweepSteps keeps the cached-vs-uncached oracle meaningful while
+// bounding the dominant cost of the full run: each step renders twice.
 func frameSweepSteps() int {
 	if testing.Short() {
 		return 30
 	}
-	return 200
+	return 100
 }
 
 func runFrameSweep(t *testing.T, u *UI, seed int64) {

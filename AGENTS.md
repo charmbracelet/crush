@@ -111,13 +111,40 @@ internal/
 - **Build**: `go build .` or `go run .`. For a release-style stripped binary:
   `CGO_ENABLED=0 GOEXPERIMENT=greenteagc go build -trimpath -buildvcs=false
   -ldflags="-s -w -buildid=" .`
-- **Optional-feature build tags**: `nobedrock`, `nogoogle`, `nojs`,
-  `noturtle`, `notelemetry`, `noq`. Default builds include every feature; pass
-  e.g. `-tags nojs` to drop the JavaScript sandbox. `nogoogle`/`nobedrock` are
-  feature gates (their dependency graphs stay because `fantasy/providers`
-  imports them); see `docs/plans/build-size-and-time.md`. Build and test every
-  tag with `./scripts/check-build-tags.sh` (`--vet-only` for a fast pass,
-  `--all` for the combined tag set).
+- **Optional-feature build tags**: `liteprovider`, `nobedrock`, `nogoogle`,
+  `nojs`, `noturtle`, `notelemetry`, `noq`. Default builds include every
+  feature; pass e.g. `-tags nojs` to drop the JavaScript sandbox.
+  `nogoogle`/`nobedrock` are feature gates (their dependency graphs stay
+  because `fantasy/providers` imports them); see
+  `docs/plans/build-size-and-time.md`. Build and test every tag with
+  `./scripts/check-build-tags.sh` (`--vet-only` for a fast pass, `--all` for
+  the combined tag set, which includes `liteprovider` and is therefore pure
+  lite mode).
+- **Lite provider (`liteprovider`)**: opt-in tag that swaps the generated
+  OpenAI SDK stack for the in-repo HTTP+SSE stack under
+  `internal/agent/liteprovider`. Build and test it with:
+
+  ```bash
+  go build -tags liteprovider .
+  go test -tags liteprovider ./internal/agent ./internal/message \
+    ./internal/agent/hyper ./internal/agent/liteprovider/...
+  ```
+
+  The four-combo matrix is `liteprovider`, `liteprovider,nobedrock`,
+  `liteprovider,nogoogle`, and `liteprovider,nobedrock,nogoogle` (pure mode).
+  Under plain `liteprovider`, `go list -deps -tags liteprovider ./...` must
+  contain neither `charmbracelet/openai-go` nor
+  `charm.land/fantasy/providers/{openai,openaicompat,openrouter,vercel,azure}`;
+  `anthropics/anthropic-sdk-go` remains linked via bedrock/google. Under the
+  pure combo (`liteprovider,nobedrock,nogoogle`) it must also contain neither
+  `charm.land/fantasy/providers/{anthropic,google}` nor
+  `anthropics/anthropic-sdk-go`. These assertions run in
+  `./scripts/check-build-tags.sh`.
+
+  **Not ported yet:** Google (Gemini/Vertex) and AWS Bedrock still use their
+  generated SDKs under plain `liteprovider`, and are unavailable under pure mode.
+  Remaining work is porting Vertex/ADC token exchange and AWS SigV4 +
+  eventstream signing onto the in-repo stack.
 - **Tiny UPX artifact (opt-in)**: `TINY_TAGS=nobedrock,nogoogle,nojs,noturtle,notelemetry,noq ./scripts/build-tiny.sh` (requires `upx`; see `.github/workflows/tiny.yml`).
 - **Test (fast local loop, no race)**: `task test` or `go test ./...`
   (run a single test:

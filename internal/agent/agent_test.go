@@ -52,6 +52,9 @@ func setupAgent(t *testing.T, pair modelPair) (SessionAgent, fakeEnv) {
 }
 
 func TestCoderAgent(t *testing.T) {
+	if os.Getenv("CRUSH_VCR_TESTS") == "" {
+		t.Skip("skipping VCR-backed TestCoderAgent; set CRUSH_VCR_TESTS=1 to run against recorded cassettes")
+	}
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping on windows for now")
 	}

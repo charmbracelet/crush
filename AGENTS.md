@@ -114,6 +114,10 @@ internal/
   `-race`, so the default `task test` loop does not exercise it.
 - **Test (fast local loop with `-short` gating)**: `task test:short`
   (runs `go test -short`, skipping `-short`-gated integration tests)
+- **VCR agent tests**: `TestCoderAgent` replays recorded cassettes and is
+  gated behind `CRUSH_VCR_TESTS=1`; run `CRUSH_VCR_TESTS=1 go test
+  ./internal/agent` (or set it in CI only after cassettes are re-recorded
+  with `task test:record`).
 - **Lint**: `task lint:fix`
 - **Format**: `task fmt` (`gofumpt -w .`)
 - **Modernize**: `task modernize` (runs `modernize` which makes code

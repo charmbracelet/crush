@@ -1,10 +1,13 @@
 # Build Size and Compile Time
 
-> Status: analysis only. Nothing here is implemented.
+> Status: **Step 0, Tier 1, and Tier 3 implemented.** Step 0 standardized the
+> build flags; Tier 1 added build tags (`nobedrock`, `nogoogle`, `nojs`,
+> `noturtle`, `notelemetry`, `noq`) and replaced go-git in `internal/fsext`;
+> Tier 3 added an opt-in UPX workflow. Tier 2/Tier 4 remain analysis.
 >
-> Motivated by a 151 MiB local binary and long build times. The investigation
-> was read-only: no build was run. All measurements come from the existing
-> `crush` binary (commit `2da0a05e`, dirty tree) plus `go list`/`go tool nm`.
+> Original investigation (commit `2da0a05e`): read-only, no build run. The
+> implementation numbers below were measured later on `GOOS=android
+> GOARCH=arm64` (Go 1.27.4); sizes are per-platform.
 
 ## Headline
 
@@ -16,7 +19,11 @@
 - The real ceiling is dependency bloat: the generated OpenAI and Anthropic
   SDKs are **~12 MB of code**, roughly **22% of the entire binary**.
 - Removing optional provider stacks, telemetry, the JS sandbox, and Turtle
-  gets to **~86-88 MiB** and removes ~400 of 1,229 packages (the slowest ones).
+  gets to **~98 MiB** with all six tags on this machine (measured; see the
+  corrected Tier 1 section). The original ~86-88 MiB estimate assumed AWS,
+  gRPC, and protobuf would fall out with `nobedrock`/`nogoogle`; they do not,
+  because `fantasy/providers/anthropic` imports the SDK's Bedrock and Vertex
+  clients unconditionally.
 - Replacing the generated SDKs with a focused HTTP/SSE client gets to
   **~63-65 MiB**, a true halving, and is the largest build-time win.
 - This machine reports **2 CPUs**, which is the dominant local build-time
@@ -123,28 +130,63 @@ generated clients whose generic marshalling code is enormous:
 `param.MarshalWithExtras` is 437 KB in the OpenAI fork and 260 KB in the
 Anthropic SDK.
 
-## Tier 1: make optional features build-tag optional (~20 MiB)
+## Tier 1: make optional features build-tag optional (implemented)
 
-The codebase already has a strong build-tag culture (`internal/db/connect_*.go`,
-platform files). Extend it. The provider imports are already isolated in
-`internal/agent/coordinator.go:53-60` and `internal/agent/agent.go:31-36`.
+The codebase already had a strong build-tag culture (`internal/db/connect_*.go`,
+platform files). Tier 1 extends it. Tags are opt-in: the default build keeps
+every feature.
 
-| Feature | Tag | Code | ~File | Who loses it |
-| --- | --- | ---: | ---: | --- |
-| Bedrock/AWS | `nobedrock` | ~1.5 MB | ~3 MB | Bedrock users |
-| Google/Vertex | `nogoogle` | ~1.5 MB | ~3 MB | Gemini/Vertex users |
-| gRPC/protobuf/otel | falls out with Google | ~1.7 MB | ~3.4 MB | none directly |
-| JS `execute` tool (`internal/codemode/runtime.go:14`) | `nojs` | ~1.9 MB | ~3.8 MB | JS sandbox users |
-| Turtle coreutils (`internal/shell/coreutils.go:4`) | `noturtle` | ~1.4 MB | ~4.3 MB | embedded coreutils users |
-| PostHog telemetry (`internal/event/event.go:15`) | `notelemetry` | ~0.8 MB | ~1.6 MB | telemetry only |
-| `gojq` builtin (`internal/shell/jq.go:11`) | `noq` | ~0.5 MB | ~1.0 MB | `jq` builtin users |
-| go-git (`internal/fsext/ls.go:16`) | tiny gitignore parser | ~0.06 MB | ~0.12 MB | none |
+### Correction: dependency attribution
 
-This is roughly **10-11 MB of code -> ~20 MiB of file** and ~400 packages.
-Result: **~86-88 MiB**. It also removes the slowest-to-compile dependencies.
+The original table misattributed several transitive dependencies. Verified with
+`go mod why`:
 
-`CoreutilsOff` already exists at runtime, so `noturtle` is a natural build-time
-counterpart.
+- **AWS** (`aws-sdk-go-v2/config`), **gRPC** (`google.golang.org/api/transport/grpc`),
+  and **protobuf** arrive via `fantasy/providers/anthropic` →
+  `anthropic-sdk-go/{bedrock,vertex}`, not via `providers/bedrock` or
+  `providers/google`.
+- `fantasy/providers/bedrock` is a thin wrapper over `anthropic-sdk-go/option`;
+  `fantasy/providers/{openrouter,vercel}` import `providers/google`
+  unconditionally.
+
+So `nobedrock` and `nogoogle` are **feature gates**, not dependency cuts. They
+do not remove AWS/gRPC/protobuf/genai packages from the module graph. However,
+removing Crush's own calls still lets the linker prune unreachable provider
+code: `nogoogle` measured ~3.4 MiB smaller despite zero packages leaving the
+graph, while `nobedrock` measured identical to the default.
+
+### Measured results (android/arm64, Go 1.27.4)
+
+Baseline: `CGO_ENABLED=0 GOEXPERIMENT=greenteagc go build -trimpath
+-buildvcs=false -ldflags="-s -w -buildid="`. Default = **114.0 MiB**, 1197
+dependencies.
+
+| Tag | Feature removed | Binary (MiB) | Δ vs default | Deps removed |
+| --- | --- | ---: | ---: | ---: |
+| — | default (all features) | 114.0 | — | 0 |
+| `noq` | `jq` builtin (`internal/shell/jq.go`) | 113.2 | −0.8 | 2 |
+| `notelemetry` | PostHog (`internal/event/event.go`) | 111.2 | −2.8 | 27 |
+| `noturtle` | Turtle coreutils (`internal/shell/coreutils.go`) | 111.1 | −2.9 | 136 |
+| `nojs` | JS `execute` sandbox (`internal/codemode/runtime.go`) | 108.4 | −5.6 | 14 |
+| `nogoogle` | Gemini/Vertex provider wiring | 110.6 | −3.4 | 0 |
+| `nobedrock` | Bedrock provider wiring | 114.0 | 0.0 | 1 |
+| all six | all of the above | **98.4** | **−15.6** | 180 |
+
+The default size differs by platform (the doc's original 108 MiB was an
+amd64/CGO build). Re-measure on the target platform; the deltas above are what
+matter. go-git was removed separately in `internal/fsext` (no tag), pruning
+go-git/gcfg/go-billy/sha1cd and taking the default dependency count from 1224
+to 1197.
+
+`CoreutilsOff` already exists at runtime, so `noturtle` is its build-time
+counterpart. Under `noq`, `jq` falls through to the system binary on `PATH`.
+Under `nojs`, the `execute` tool is not offered to the model. Under
+`nogoogle`/`nobedrock`, selecting those providers fails fast with a
+"disabled at build time" error. Under `notelemetry`, telemetry calls are
+no-ops.
+
+Run `./scripts/check-build-tags.sh` to build and test every tag. Full
+build-tag matrix is the release gate; see §8 of the implementation plan.
 
 ## Tier 2: replace the generated provider SDKs (~22 MiB)
 
@@ -167,10 +209,17 @@ This can live in a fantasy fork or be upstreamed as a "lite" provider backend
 behind a build tag, so the full SDKs remain available when wanted. It is the
 highest-effort, highest-payoff option.
 
-## Tier 3: on-disk compression (UPX)
+## Tier 3: on-disk compression (UPX) (implemented, opt-in)
 
-A stripped 108 MiB Go binary typically compresses to **~40-55 MiB** with
-`upx --best --lzma`. That literally halves or better. Caveats:
+Implemented as an opt-in artifact: `scripts/build-tiny.sh` builds with the
+Step 0 flags (optionally `TINY_TAGS=...`) and runs `upx --best --lzma`; the
+`.github/workflows/tiny.yml` workflow is `workflow_dispatch`-only and uploads
+Linux/Windows amd64+arm64 artifacts. It is deliberately **not** wired into
+goreleaser, signing, notarization, or the release matrix. The script hard-fails
+if `upx` is missing.
+
+A stripped Go binary typically compresses to **~40-55%** of its size with
+`upx --best --lzma`. Caveats:
 
 - Windows/macOS AV and Gatekeeper false positives.
 - Startup decompression cost (tens to hundreds of ms).
@@ -179,7 +228,8 @@ A stripped 108 MiB Go binary typically compresses to **~40-55 MiB** with
 - Many distribution packagers ban it.
 
 Use only for a dedicated Linux/Windows "tiny" artifact, not the default macOS
-release.
+release. The implementation is `scripts/build-tiny.sh` plus
+`.github/workflows/tiny.yml`.
 
 ## Tier 4: smaller wins
 
@@ -231,9 +281,9 @@ release.
 1. **Standardize the environment**: always `CGO_ENABLED=0`, never `-race` for
    local builds, `go build .` (not `./...`), `-buildvcs=false`, and keep
    `GOEXPERIMENT` consistent. Avoids cache thrash.
-2. **Cut the dependency graph** (Tier 1). Removing AWS/Google/gRPC/protobuf/
-   otel/Turtle removes ~400 packages, including the slowest compilers. Expect
-   **40-55% less compile time**.
+2. **Cut the dependency graph** (Tier 1). The implemented tags remove 180
+   packages all-tags (Turtle is the largest chunk at 136), including some slow
+   compilers. AWS/gRPC/protobuf remain via `fantasy/providers/anthropic`.
 3. **Replace the generated SDKs** (Tier 2). Another ~410 files, mostly
    generated type-heavy code. Combined with step 2, build time can drop
    **60-70%**.
@@ -245,10 +295,8 @@ release.
    combinations** (7 OS x 4 arches, minus ignores). Cross-OS builds recompile
    the entire graph per target. Cutting to Linux/macOS/Windows amd64+arm64
    reduces the matrix from 24 to **6 builds**, a ~75% CI reduction.
-6. **Fix goreleaser `before.hooks`**: `.goreleaser.yml:37-43` invokes
-   `go run .` four times (three completions plus the manpage). Each `go run`
-   links the whole binary. Build once, then call `./crush completion ...` four
-   times. Saves three full links per release.
+6. **Fix goreleaser `before.hooks`** (done). `.goreleaser.yml` now builds
+   `crush-gr` once and invokes it four times, instead of four `go run .` links.
 7. **Avoid `-gcflags=all=-l`**: it speeds compilation but grows the binary and
    slows runtime.
 8. **Consider `-gcflags=all=-dwarf=false`** alongside `-w`: slightly less
@@ -256,15 +304,17 @@ release.
 
 ## Recommended sequence
 
-1. **Now**: the `-s -w -trimpath` build -> **~108 MiB**.
-2. **Small PR**: build tags for Bedrock, Google, telemetry, goja, Turtle,
-   gojq, and go-git, wired into the coordinator provider registration.
-   -> **~86-88 MiB** and **~45-55% faster builds**.
+1. **Done**: the `-s -w -trimpath -buildvcs=false -buildid=` build.
+2. **Done**: build tags for Bedrock, Google, telemetry, goja, Turtle, gojq,
+   plus the internal gitignore parser replacing go-git. Measured all-tags
+   result: **98.4 MiB** on android/arm64 (−15.6 MiB), 180 fewer packages.
+   (The original ~86-88 MiB estimate was too optimistic; see the corrected
+   Tier 1 attribution.)
 3. **Bigger PR (or fantasy fork)**: replace the OpenAI/Anthropic generated
    SDKs with a minimal HTTP/SSE client. -> **~63-65 MiB**, a true halving, and
    the largest build-time win.
-4. **Distribution-only**: offer an optional UPX Linux/Windows artifact for
-   users who want ~45 MiB, documented as slower-starting and AV-prone.
+4. **Done**: opt-in UPX Linux/Windows artifact (`scripts/build-tiny.sh`,
+   `.github/workflows/tiny.yml`).
 
 ## Things not to do
 

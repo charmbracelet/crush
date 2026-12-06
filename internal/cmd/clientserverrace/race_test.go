@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,20 +41,9 @@ const numClients = 8
 const clientTimeout = 15 * time.Second
 
 func TestClientServerSpawnRace(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping client/server spawn race test in -short mode")
-	}
-	// The race and its fix are unix-socket specific. Windows uses
-	// named pipes via a different code path; not covered here.
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping unix-socket specific race test on windows")
-	}
-	if _, err := exec.LookPath("go"); err != nil {
-		t.Skip("skipping: 'go' not available on PATH")
-	}
-
-	repoRoot := repoRootFromTest(t)
-	bin := buildCrushBinary(t, repoRoot)
+	// The race and its fix are unix-socket specific; crushBinary also
+	// skips in -short mode, on Windows, and when the build fails.
+	bin := crushBinary(t)
 
 	// Use /tmp directly so the unix socket path stays under the
 	// 104-char sockaddr_un limit on darwin. t.TempDir() can return a
@@ -256,65 +244,6 @@ func pingHealth(socketPath string) error {
 		return fmt.Errorf("health check returned %s", rsp.Status)
 	}
 	return nil
-}
-
-// repoRootFromTest walks up from this test file's directory to find
-// the repo root (the directory containing go.mod). Walking up by a
-// fixed count is fragile across reorganisations.
-func repoRootFromTest(t *testing.T) string {
-	t.Helper()
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	dir := cwd
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatalf("could not find go.mod walking up from %s", cwd)
-		}
-		dir = parent
-	}
-}
-
-// buildCrushBinary builds the crush binary once at the start of the
-// test and returns the absolute path. Subsequent t.Cleanup removes
-// the built artefact.
-func buildCrushBinary(t *testing.T, repoRoot string) string {
-	t.Helper()
-
-	binDir, err := os.MkdirTemp("", "crush-race-bin-")
-	if err != nil {
-		t.Fatalf("mkdtemp bin: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(binDir) })
-
-	binPath := filepath.Join(binDir, "crush")
-
-	// A cold build takes minutes on a slow CI runner, so it gets the time
-	// the test run has left, less a moment to report a failure, rather
-	// than a fixed budget a busy runner overruns.
-	ctx := context.Background()
-	if deadline, ok := t.Deadline(); ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-30*time.Second))
-		defer cancel()
-	}
-
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", binPath, ".")
-	cmd.Dir = repoRoot
-	// Match the project's standard build flags. CGO_ENABLED=0 keeps
-	// the binary statically linked and avoids surprising the test on
-	// hosts without a C toolchain.
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("go build crush: %v\n%s", err, out)
-	}
-	return binPath
 }
 
 // shutdownServer best-effort terminates any crush server bound to

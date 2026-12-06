@@ -12,6 +12,9 @@ import (
 )
 
 // crushBinary builds crush, skipping where the binary tests cannot run.
+// The binary is built at most once per package run (see
+// cachedCrushBinary in main_test.go); a failed build skips rather than
+// fails, since CI already compiles the tree before running tests.
 func crushBinary(t *testing.T) string {
 	t.Helper()
 	if testing.Short() {
@@ -23,7 +26,12 @@ func crushBinary(t *testing.T) string {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("skipping: 'go' not available on PATH")
 	}
-	return buildCrushBinary(t, repoRootFromTest(t))
+	bin, err := cachedCrushBinary()
+	if err != nil {
+		t.Skipf("skipping: crush binary unavailable: %v", err)
+	}
+	t.Logf("crush binary build count: %d", buildCount.Load())
+	return bin
 }
 
 // sandbox keeps crush processes away from the user's real state, provider

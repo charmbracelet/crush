@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/charmbracelet/crush/internal/version"
 	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -30,6 +31,7 @@ const (
 	// Prompt row, padding row above, chip row and one row of breathing room.
 	firstScreenEditorMargin = 4
 	firstScreenNarrowWidth  = 60
+	firstScreenTinyWidth    = 44
 )
 
 // Ensō family: an open ring means incomplete, a turning arc means working,
@@ -205,7 +207,10 @@ func (m *UI) firstScreenView(width, height int) string {
 
 	wordmark := "c r u s h"
 	leftPad := max(0, (column-ansi.StringWidth(wordmark))/2)
-	lines := []string{"", strings.Repeat(" ", offset+leftPad) + s.Wordmark.Render(wordmark), "", pad + m.firstScreenContext()}
+	lines := []string{"", strings.Repeat(" ", offset+leftPad) + s.Wordmark.Render(wordmark)}
+	if m.width >= firstScreenTinyWidth {
+		lines = append(lines, "", pad+m.firstScreenContext())
+	}
 	if width >= firstScreenNarrowWidth {
 		// Quick starts are deviation-only, and they wear the same
 		// two-tone grammar as every other key on screen: a lighter key
@@ -222,40 +227,61 @@ func (m *UI) firstScreenView(width, height int) string {
 	return firstScreenFill(lines, width, height)
 }
 
-// firstScreenChip renders the connected-state chip. The key sits at the
-// right edge of the measure and appears only once, next to its object.
-// The glyph carries the state: an open ring means no model yet, a turning
-// arc means connecting, a half ring is the three-frame fill as the ring
-// closes, and a filled ring names the model.
+// firstScreenChip renders the connected-state status line. The glyph carries
+// the state: an open ring means no model yet, a turning arc means connecting,
+// a half ring is the three-frame fill as the ring closes, and a filled ring
+// names the agent and model. Contextual keys live on the hint row, not here.
+// The column argument selects the narrow model-only status.
 func (m *UI) firstScreenChip(column int) string {
 	s := m.com.Styles.FirstScreen
 	narrow := column < firstScreenNarrowWidth
 
-	glyph, state, verb := s.Dot.Render(ensoOpen), "no model yet", "set up"
+	glyph, state := s.Dot.Render(ensoOpen), "no model yet"
 	model := m.selectedLargeModel()
 	switch {
 	case m.homeConnecting:
-		glyph, state, verb = s.Dot.Render(m.ensoArcFrame()), "connecting", ""
+		glyph, state = s.Dot.Render(m.ensoArcFrame()), "connecting"
 	case model != nil:
-		glyph, state, verb = s.Dot.Render(ensoFull), firstScreenModelName(model), "switch"
+		glyph, state = s.Dot.Render(ensoFull), firstScreenModelName(model)
+		if model.Agent != "" && !narrow {
+			state = titlecase(model.Agent) + " · " + state
+		}
 	}
 	if m.homeConnectFrames > 0 {
 		glyph = s.Dot.Render(ensoHalf)
-	}
-	if narrow {
-		verb = ""
 	}
 
 	left := glyph + "  " + s.Status.Render(state)
 	if mode := m.permModeCached(); mode != permission.PermissionModeNormal {
 		left = s.Warn.Render("! ") + left
 	}
-	right := s.HintKey.Render("ctrl+l")
-	if verb != "" {
-		right += " " + s.HintText.Render(verb)
+	return left
+}
+
+// firstScreenHints renders the one hint row under the status line. It shows at
+// most two contextual keys, chosen by state per DESIGN 3.3.4.
+func (m *UI) firstScreenHints(column int) string {
+	s := m.com.Styles.FirstScreen
+	key := func(k, verb string) string {
+		out := s.HintKey.Render(k)
+		if verb != "" {
+			out += " " + s.HintText.Render(verb)
+		}
+		return out
 	}
-	gap := max(1, column-firstScreenAxisIndent-ansi.StringWidth(left)-ansi.StringWidth(right))
-	return left + strings.Repeat(" ", gap) + right
+	if m.isAgentBusy() {
+		return key("esc", "interrupt")
+	}
+	if m.homeConnecting {
+		return ""
+	}
+	if column < firstScreenNarrowWidth {
+		return key("?", "help")
+	}
+	if m.selectedLargeModel() == nil {
+		return key("ctrl+l", "set up")
+	}
+	return key("tab", "agents") + "  " + s.HintText.Render("·") + "  " + key("ctrl+p", "commands")
 }
 
 // firstScreenBusy renders the ensō arc and the elapsed time while the
@@ -337,9 +363,13 @@ func (m *UI) firstScreenEditorView(width int) string {
 			lines = append(lines, pad+surfaceLine(""))
 		}
 	}
-	lines = append(lines, textPad+m.firstScreenChip(column))
-	if busy := m.firstScreenBusy(); busy != "" {
-		lines = append(lines, textPad+busy)
+	if m.isAgentBusy() {
+		lines = append(lines, textPad+m.firstScreenBusy())
+	} else {
+		lines = append(lines, textPad+m.firstScreenChip(column))
+	}
+	if hints := m.firstScreenHints(column); hints != "" {
+		lines = append(lines, textPad+hints)
 	}
 	if m.firstScreenNotice != "" {
 		lines = append(lines, textPad+s.Notice.Render(m.firstScreenNotice))
@@ -347,30 +377,28 @@ func (m *UI) firstScreenEditorView(width int) string {
 	return strings.Join(lines, "\n")
 }
 
-// homeFooter renders the state-aware, bottom-anchored key bar. Global keys
-// live here; local keys stay on the object they act on.
+// homeFooter renders the bottom-anchored footer: the working directory on the
+// left and the version on the right. Narrow terminals keep the directory only.
+// Long directories are ANSI-truncated with an ellipsis so the footer never
+// overflows its width and the version stays visible.
 func (m *UI) homeFooter(width int) string {
 	if width <= 0 {
 		return ""
 	}
 	s := m.com.Styles.FirstScreen
-	key := func(k, verb string) string {
-		out := s.HintKey.Render(k)
-		if verb != "" {
-			out += " " + s.HintText.Render(verb)
-		}
-		return out
-	}
-	// The footer is the home chrome's last line: its text starts on the
-	// same axis as the column above it.
-	offset, _ := firstScreenMetrics(width)
-	pad := strings.Repeat(" ", offset+firstScreenAxisIndent)
+	left := "  " + s.ContextParent.Render(home.Short(m.com.Workspace.WorkingDir()))
 	if width < firstScreenNarrowWidth {
-		return pad + key("ctrl+p", "")
+		return ansi.Truncate(left, width, "…")
 	}
-	// Two pairs only: the home screen keeps its global keys to the ones
-	// that act on it. ctrl+l lives on the chip; the full help is a chat
-	// surface, so it is not advertised where it does nothing.
-	sep := "  " + s.HintText.Render("·") + "  "
-	return pad + key("ctrl+p", "commands") + sep + key("ctrl+c", "quit")
+	right := s.HintKey.Render(version.Version) + "  "
+	rightW := ansi.StringWidth(right)
+	avail := width - rightW - 1
+	if avail < 1 {
+		// Too narrow for the version, a gap, and any directory: keep the
+		// directory only rather than overflow the status rect.
+		return ansi.Truncate(left, width, "…")
+	}
+	left = ansi.Truncate(left, avail, "…")
+	gap := max(1, width-ansi.StringWidth(left)-rightW)
+	return left + strings.Repeat(" ", gap) + right
 }

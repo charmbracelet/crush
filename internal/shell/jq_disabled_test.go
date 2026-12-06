@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 )
 
@@ -35,7 +36,8 @@ func TestJQ_FallsThroughToSystem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run returned error: %v", err)
 	}
-	if got := stdout.String(); got != "1\n" {
+	got := strings.ReplaceAll(stdout.String(), "\r\n", "\n")
+	if got != "1\n" {
 		t.Fatalf("stdout = %q, want %q", got, "1\n")
 	}
 }

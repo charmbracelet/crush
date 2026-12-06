@@ -30,6 +30,13 @@ func tempDir(t *testing.T) string {
 	return resolved
 }
 
+// samePath reports whether two paths refer to the same location ignoring
+// platform separator differences. Git returns forward slashes even on
+// Windows, while filepath.Join produces backslashes there.
+func samePath(a, b string) bool {
+	return filepath.ToSlash(a) == filepath.ToSlash(b)
+}
+
 func initRepo(t *testing.T) string {
 	t.Helper()
 	dir := tempDir(t)
@@ -49,12 +56,12 @@ func TestRepoRootAndListWorktrees(t *testing.T) {
 
 	root, err := RepoRoot(ctx, filepath.Join(repo, "sub"))
 	require.NoError(t, err)
-	require.Equal(t, repo, root)
+	require.True(t, samePath(repo, root), "RepoRoot = %q, want %q", root, repo)
 
 	entries, err := ListWorktrees(ctx, repo)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
-	require.Equal(t, repo, entries[0].Path)
+	require.True(t, samePath(repo, entries[0].Path), "worktree path = %q, want %q", entries[0].Path, repo)
 	require.True(t, entries[0].Main)
 	require.Empty(t, entries[0].Branch == "" && entries[0].Detached && false, "a normal repo has a branch")
 	require.NotEmpty(t, entries[0].HEAD)
@@ -79,7 +86,7 @@ func TestWorktreeCreateListAndRemove(t *testing.T) {
 	require.Len(t, entries, 2)
 	var found *Worktree
 	for i := range entries {
-		if entries[i].Path == path {
+		if samePath(entries[i].Path, path) {
 			found = &entries[i]
 		}
 	}

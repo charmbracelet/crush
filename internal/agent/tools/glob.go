@@ -127,12 +127,20 @@ func globFiles(ctx context.Context, pattern, searchPath string, limit int, inclu
 		cmdRg.Dir = walkRoot
 		matches, err := runRipgrep(cmdRg, walkRoot, limit, includeHidden)
 		if err == nil {
+			// Normalize here so both backends return the same
+			// slash-separated paths on every platform.
+			normalizeFilePaths(matches)
 			return matches, len(matches) >= limit && limit > 0, nil
 		}
 		slog.Warn("Ripgrep execution failed, falling back to doublestar", "error", err)
 	}
 
-	return fsext.GlobGitignoreAwareCtxWithHidden(ctx, walkPattern, walkRoot, limit, includeHidden)
+	matches, truncated, err := fsext.GlobGitignoreAwareCtxWithHidden(ctx, walkPattern, walkRoot, limit, includeHidden)
+	if err != nil {
+		return nil, false, err
+	}
+	normalizeFilePaths(matches)
+	return matches, truncated, nil
 }
 
 func runRipgrep(cmd *exec.Cmd, searchRoot string, limit int, includeHidden bool) ([]string, error) {

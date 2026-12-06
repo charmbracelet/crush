@@ -1,9 +1,10 @@
 # Custom Agents from Markdown — Implementation Plan
 
-> Status: implemented (Groups A–H). Derived from the
-> proposal in `docs/plans/custom-agents.md`. This plan incorporates the
-> plan-auditor's blockers and recommendations. Line references are to
-> the current tree; re-grep before editing in case HEAD drifts.
+> Status: implemented (Groups A–H). The follow-ups listed in §2 are
+> **NOT done** and are out of scope for this plan.
+>
+> Verification: affected-package tests, `go build ./...`, and `go vet`
+> pass locally; `-race` and golangci-lint run in CI.
 
 ## 1. Objective
 
@@ -32,17 +33,24 @@ hot reload, plus user docs and an example agent file.
 - Polling watcher + `OnConfigChanged` + server `announceConfigChanged`.
 - Picker filter; tests; docs; example file; `schema.json` regeneration.
 
-**Excluded (follow-ups, listed not delivered)**
+**Excluded — follow-ups (NOT DONE)**
 
-- Background dispatch rehydration — `rehydrateDispatch`
+- [ ] Background dispatch rehydration — `rehydrateDispatch`
   (`agent_dispatch.go:654`) has no production caller and the custom id
   is not carried in `AgentDispatchParams`
   (`agent_dispatch_status.go:94-97`); wiring would extend the record
-  pipeline and tests for a dead path. Tracked as follow-up.
-- Diagnostics UI (v1 = log-only), `/agents` management UI, local-mode
-  TUI cosmetic refresh, proto shipping of `Agents` (`json:"-"` stays),
-  `base: none`, `tools` capability aliases, `temperature`/`top_p`.
-- No `AgentID` on `subAgentParams` (titles via `cmp.Or`).
+  pipeline and tests for a dead path.
+- [ ] Diagnostics surfacing / `/agents` management UI (v1 logs and skips
+  invalid files).
+- [ ] Local-mode TUI cosmetic refresh.
+- [ ] Proto shipping of `Agents` to remote clients (`json:"-"` stays).
+- [ ] `base: none` (full prompt replacement).
+- [ ] `tools` capability aliases.
+- [ ] `temperature` / `top_p` frontmatter.
+- [ ] `skills` frontmatter key.
+
+Design note (not a follow-up): no `AgentID` on `subAgentParams`; titles
+use `cmp.Or`.
 
 ## 3. Existing Architecture
 
@@ -562,7 +570,5 @@ Commit: `docs: document custom agents from markdown`
    subagent = task; built-in prompt output unchanged; picker still shows
    coder/plan; `taskAgents` never missing `task`; `IsSessionBusy` tests
    (`session_busy_test.go`, `interrupted_tool_call_test.go`) still pass.
-7. Follow-ups to list in the PR but NOT implement: background dispatch
-   rehydration for custom ids; diagnostics UI; `/agents` UI; local TUI
-   refresh cosmetics; proto shipping of agent defs; `base: none`; `tools`
-   capability aliases; `temperature`/`top_p`; `skills` frontmatter key.
+7. Follow-ups are tracked as **NOT done** in §2. Do not implement them in
+   this plan; split them into follow-up PRs.

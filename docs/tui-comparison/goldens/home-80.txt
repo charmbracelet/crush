@@ -1,6 +1,6 @@
 
 
-    crush
+                                   c r u s h
 
                                                                               
   ▎   1 What shall we build?                                                  
@@ -10,7 +10,8 @@
   ▎                                                                           
   ▎                                                                           
                                                                               
-    ●  Claude Sonnet 4                                           ctrl+l switch
+    ●  Coder · Claude Sonnet 4
+    tab agents  ·  ctrl+p commands
 
 
 
@@ -19,5 +20,4 @@
 
 
 
-
-    ctrl+p commands  ·  ctrl+c quit
+  /tmp/crush-test                                                        devel

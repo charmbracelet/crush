@@ -1,6 +1,6 @@
                                                                                 
                                                                                 
-    crush                                                                       
+                                   c r u s h                                    
                                                                                 
                                                                                 
   ▎   1 What shall we build?                                                    
@@ -10,7 +10,8 @@
   ▎                                                                             
   ▎                                                                             
                                                                                 
-    ○  no model yet                                              ctrl+l set up  
+    ○  no model yet                                                             
+    ctrl+l set up                                                               
                                                                                 
                                                                                 
                                                                                 
@@ -19,6 +20,5 @@
                                                                                 
                                                                                 
                                                                                 
-                                                                                
-    ctrl+p commands  ·  ctrl+c quit                                             
+  /                                                                      devel  
                                                                                 

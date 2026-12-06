@@ -1227,6 +1227,13 @@
           "type": "object",
           "description": "Additional HTTP headers to send with requests"
         },
+        "session_affinity_header": {
+          "type": "string",
+          "description": "Extra header that carries the session hash for gateway session affinity",
+          "examples": [
+            "x-litellm-session-id"
+          ]
+        },
         "extra_body": {
           "type": "object",
           "description": "Additional fields to include in request bodies, only works with openai-compatible providers"

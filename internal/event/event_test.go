@@ -67,49 +67,20 @@ func TestSetNonInteractive(t *testing.T) {
 }
 
 func TestError(t *testing.T) {
-	t.Run("returns early when client is nil", func(t *testing.T) {
-		// This test verifies that when the PostHog client is not initialized
-		// the Error function safely returns early without attempting to
-		// enqueue any events. This is important during initialization or when
-		// metrics are disabled, as we don't want the error reporting mechanism
-		// itself to cause panics.
+	t.Run("nil client does not panic", func(t *testing.T) {
+		// When the PostHog client is not initialized, Error must return
+		// early instead of panicking. These calls cover a plain message,
+		// nil, an error value, and extra key-value properties.
 		originalClient := client
-		defer func() {
+		t.Cleanup(func() {
 			client = originalClient
-		}()
+		})
 
 		client = nil
 		Error("test error", "key", "value")
-	})
-
-	t.Run("handles nil client without panicking", func(t *testing.T) {
-		// This test covers various edge cases where the error value might be
-		// nil, a string, or an error type.
-		originalClient := client
-		defer func() {
-			client = originalClient
-		}()
-
-		client = nil
 		Error(nil)
 		Error("some error")
 		Error(newDefaultTestError("runtime error"), "key", "value")
-	})
-
-	t.Run("handles error with properties", func(t *testing.T) {
-		// This test verifies that the Error function can handle additional
-		// key-value properties that provide context about the error. These
-		// properties are typically passed when recovering from panics (i.e.,
-		// panic name, function name).
-		//
-		// Even with these additional properties, the function should handle
-		// them gracefully without panicking.
-		originalClient := client
-		defer func() {
-			client = originalClient
-		}()
-
-		client = nil
 		Error(
 			"test error",
 			"type", "test",

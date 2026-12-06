@@ -73,11 +73,18 @@ func TestGlobalGitConfigPathsFor(t *testing.T) {
 	t.Parallel()
 
 	require.Equal(t,
-		[]string{"/xdg/git/config", "/home/.gitconfig", "/home/.config/git/config"},
+		[]string{
+			filepath.Join("/xdg", "git", "config"),
+			filepath.Join("/home", ".gitconfig"),
+			filepath.Join("/home", ".config", "git", "config"),
+		},
 		globalGitConfigPathsFor("/xdg", "/home"),
 	)
 	require.Equal(t,
-		[]string{"/home/.gitconfig", "/home/.config/git/config"},
+		[]string{
+			filepath.Join("/home", ".gitconfig"),
+			filepath.Join("/home", ".config", "git", "config"),
+		},
 		globalGitConfigPathsFor("", "/home"),
 	)
 }

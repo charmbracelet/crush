@@ -53,7 +53,6 @@ import (
 	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/providers/azure"
 	"charm.land/fantasy/providers/bedrock"
-	"charm.land/fantasy/providers/google"
 	"charm.land/fantasy/providers/openai"
 	"charm.land/fantasy/providers/openaicompat"
 	"charm.land/fantasy/providers/openrouter"
@@ -86,7 +85,7 @@ func servingProvider(providerCfg config.ProviderConfig, model catwalk.Model) str
 	case string(catwalk.InferenceProviderAzure):
 		return azure.Name
 	case string(catwalk.InferenceProviderGemini), string(catwalk.InferenceProviderVertexAI):
-		return google.Name
+		return googleProviderName
 	case string(catwalk.InferenceProviderOpenRouter):
 		return openrouter.Name
 	case string(catwalk.InferenceProviderVercel):
@@ -743,25 +742,8 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 			options[vercel.Name] = parsed
 		}
 
-	case google.Name:
-		_, hasReasoning := mergedOptions["thinking_config"]
-		if !hasReasoning {
-			if strings.HasPrefix(model.CatwalkCfg.ID, "gemini-2") {
-				mergedOptions["thinking_config"] = map[string]any{
-					"thinking_budget":  2000,
-					"include_thoughts": true,
-				}
-			} else {
-				mergedOptions["thinking_config"] = map[string]any{
-					"thinking_level":   reasoningEffort,
-					"include_thoughts": true,
-				}
-			}
-		}
-		parsed, err := google.ParseOptions(mergedOptions)
-		if err == nil {
-			options[google.Name] = parsed
-		}
+	case googleProviderName:
+		applyGoogleOptions(mergedOptions, options, model, reasoningEffort)
 
 	case openaicompat.Name, hyper.Name:
 		extraBody := make(map[string]any)
@@ -1559,39 +1541,6 @@ func (c *coordinator) buildBedrockProvider(apiKey string, headers map[string]str
 	}
 
 	return bedrock.New(opts...)
-}
-
-func (c *coordinator) buildGoogleProvider(baseURL, apiKey string, headers map[string]string) (fantasy.Provider, error) {
-	opts := []google.Option{
-		google.WithBaseURL(baseURL),
-		google.WithGeminiAPIKey(apiKey),
-	}
-	if c.cfg.Config().Options.Debug {
-		httpClient := log.NewHTTPClient()
-		opts = append(opts, google.WithHTTPClient(httpClient))
-	}
-	if len(headers) > 0 {
-		opts = append(opts, google.WithHeaders(headers))
-	}
-	return google.New(opts...)
-}
-
-func (c *coordinator) buildGoogleVertexProvider(headers map[string]string, options map[string]string) (fantasy.Provider, error) {
-	opts := []google.Option{}
-	if c.cfg.Config().Options.Debug {
-		httpClient := log.NewHTTPClient()
-		opts = append(opts, google.WithHTTPClient(httpClient))
-	}
-	if len(headers) > 0 {
-		opts = append(opts, google.WithHeaders(headers))
-	}
-
-	project := options["project"]
-	location := options["location"]
-
-	opts = append(opts, google.WithVertex(project, location))
-
-	return google.New(opts...)
 }
 
 func (c *coordinator) isAnthropicThinking(model config.SelectedModel) bool {

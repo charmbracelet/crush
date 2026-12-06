@@ -1,6 +1,6 @@
 # Home Screen Refinements (DESIGN §3.3, Phase 1) — Implementation Plan
 
-> Status: Implemented (uncommitted). All tests/goldens regenerated and green.
+> Status: Implemented. All tests/goldens regenerated and green.
 >
 > Source of truth: `docs/design/DESIGN.md` §3.3 (lines ~458–530).
 > Architecture rules: `internal/ui/AGENTS.md`, root `AGENTS.md`, plan rules

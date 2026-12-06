@@ -950,9 +950,10 @@ func (m *UI) applyTextareaStyles() {
 		for _, state := range []*textarea.StyleState{&sty.Focused, &sty.Blurred} {
 			state.Placeholder = m.com.Styles.FirstScreen.Voice
 		}
-	} else if bg := m.com.Styles.Editor.ComposerBody.GetBackground(); bg != nil {
+	} else {
 		// The chat composer is a raised surface; the textarea paints its
 		// own lines, so it has to carry the same background.
+		bg := m.com.Styles.Editor.ComposerBody.GetBackground()
 		sty.Focused.Base = sty.Focused.Base.Background(bg)
 		sty.Blurred.Base = sty.Blurred.Base.Background(bg)
 	}

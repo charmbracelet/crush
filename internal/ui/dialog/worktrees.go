@@ -365,7 +365,7 @@ func (i *worktreeItem) Render(width int) string {
 	if filepath.Clean(i.entry.Path) == filepath.Clean(i.current) {
 		active = "•"
 	}
-	return i.pickerRow.render(ListItemStyles{
+	return i.render(ListItemStyles{
 		ItemBlurred:     i.t.Dialog.NormalItem,
 		ItemFocused:     i.t.Dialog.SelectedItem,
 		InfoTextBlurred: i.t.Dialog.SecondaryText,

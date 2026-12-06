@@ -81,15 +81,37 @@ func TestHomeNarrowLayoutDropsPadding(t *testing.T) {
 	require.Less(t, narrow, wide)
 }
 
-func TestHomeResumeLine(t *testing.T) {
+func TestHomeHasNoResumeLine(t *testing.T) {
 	t.Parallel()
 
 	ui := newHomeEditorUI()
-	ui.firstScreenProbe.LastSessionTitle = "Add dark mode"
-	ui.firstScreenProbe.LastSessionAge = "2 hours ago"
-	wide := ansi.Strip(ui.firstScreenView(80, 19))
-	require.Contains(t, wide, `resume "Add dark mode" · 2 hours ago · ctrl+s`)
-	require.NotContains(t, ansi.Strip(ui.firstScreenView(48, 19)), "resume")
+	for _, w := range []int{48, 80, 140} {
+		view := ansi.Strip(ui.firstScreenView(w, 19))
+		require.NotContains(t, view, "resume")
+		require.NotContains(t, view, "ctrl+s")
+	}
+}
+
+func TestHomeWordmarkIsSpacedAndCentered(t *testing.T) {
+	t.Parallel()
+
+	ui := newHomeEditorUI()
+	view := ansi.Strip(ui.firstScreenView(80, 19))
+	require.Contains(t, view, "c r u s h")
+
+	var line string
+	for _, l := range strings.Split(view, "\n") {
+		if strings.Contains(l, "c r u s h") {
+			line = l
+			break
+		}
+	}
+	require.NotEmpty(t, line)
+
+	offset, column := firstScreenMetrics(80)
+	want := offset + max(0, (column-len("c r u s h"))/2)
+	leading := len(line) - len(strings.TrimLeft(line, " "))
+	require.Equal(t, want, leading, "wordmark is centered in the home column")
 }
 
 func TestHomeRiskMarker(t *testing.T) {

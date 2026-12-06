@@ -200,10 +200,12 @@ func (m *UI) firstScreenView(width, height int) string {
 		return ""
 	}
 	s := m.com.Styles.FirstScreen
-	offset, _ := firstScreenMetrics(width)
+	offset, column := firstScreenMetrics(width)
 	pad := strings.Repeat(" ", offset+firstScreenAxisIndent)
 
-	lines := []string{"", pad + s.Wordmark.Render("crush"), "", pad + m.firstScreenContext()}
+	wordmark := "c r u s h"
+	leftPad := max(0, (column-ansi.StringWidth(wordmark))/2)
+	lines := []string{"", strings.Repeat(" ", offset+leftPad) + s.Wordmark.Render(wordmark), "", pad + m.firstScreenContext()}
 	if width >= firstScreenNarrowWidth {
 		// Quick starts are deviation-only, and they wear the same
 		// two-tone grammar as every other key on screen: a lighter key
@@ -215,15 +217,6 @@ func (m *UI) firstScreenView(width, height int) string {
 				rows = append(rows, s.HintKey.Render(key)+" "+s.HintText.Render(verb))
 			}
 			lines = append(lines, "", pad+strings.Join(rows, "  ·  "))
-		}
-		if title := m.firstScreenProbe.LastSessionTitle; title != "" {
-			age := m.firstScreenProbe.LastSessionAge
-			resume := `resume "` + title + `"`
-			if age != "" {
-				resume += " · " + age
-			}
-			resume += " · ctrl+s"
-			lines = append(lines, "", pad+s.ContextParent.Render(resume))
 		}
 	}
 	return firstScreenFill(lines, width, height)

@@ -11,20 +11,17 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
-	"github.com/dustin/go-humanize"
 )
 
 // firstScreenProbe is the small, read-only snapshot shown on the quiet first
 // screen. It is gathered once, off the Update goroutine, and is never
 // refreshed: the first screen is a landing, not a dashboard.
 type firstScreenProbe struct {
-	GitStatus        string   // "clean", "2 modified", empty when unknown.
-	Scratchpad       bool     // cwd is not inside a Git work tree.
-	Language         string   // language inferred from a manifest file.
-	ContextFiles     []string // instruction files found in cwd.
-	Provider         string   // credential source detected in the environment.
-	LastSessionTitle string   // most recently updated session, when one exists.
-	LastSessionAge   string   // humanised age of that session.
+	GitStatus    string   // "clean", "2 modified", empty when unknown.
+	Scratchpad   bool     // cwd is not inside a Git work tree.
+	Language     string   // language inferred from a manifest file.
+	ContextFiles []string // instruction files found in cwd.
+	Provider     string   // credential source detected in the environment.
 }
 
 // firstScreenProbeMsg carries the completed snapshot into Update.
@@ -92,15 +89,6 @@ func (m *UI) firstScreenProbeCmd() tea.Cmd {
 			}
 		}
 
-		// Sessions are scoped to this workspace by the service, and the
-		// list is ordered by updated_at, so the first entry is the resume
-		// candidate. Keep this off the render path.
-		if sessions, err := m.com.Workspace.ListSessions(ctx); err == nil && len(sessions) > 0 {
-			probe.LastSessionTitle = sessions[0].Title
-			if sessions[0].UpdatedAt > 0 {
-				probe.LastSessionAge = humanize.Time(time.Unix(sessions[0].UpdatedAt, 0))
-			}
-		}
 		return firstScreenProbeMsg{probe: probe}
 	}
 }

@@ -33,6 +33,7 @@ Last updated: 2026-12-06.
 | [`provider-registration-migration.md`](provider-registration-migration.md) | **Proposal** — not implemented | Move provider registration/auth to packages + credential store |
 | [`hooks-backlog.md`](hooks-backlog.md) | **Backlog** — unimplemented ideas | Future hooks features (not part of the current contract) |
 | [`config-backlog.md`](config-backlog.md) | **Backlog** — unimplemented ideas | Future config features (not part of the current contract) |
+| [`home-screen.md`](home-screen.md) | **Implemented** | DESIGN §3.3 home refinements: footer, status/hint rows, 44-col gate, wordmark, resume removal |
 
 Reference material (not plans): [`docs/design/DESIGN.md`](../design/DESIGN.md)
 (Phase 3 design proposal, partially implemented),

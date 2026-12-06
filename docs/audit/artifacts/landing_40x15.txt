@@ -5,11 +5,11 @@
   ▎                                     
   ▎                                     
   ▎                                     
-    ○  no model yet             ctrl+l  
+    ○  no model yet                     
+    ? help                              
                                         
                                         
                                         
                                         
-                                        
-  ctrl+p                                
+  /                                     
                                         

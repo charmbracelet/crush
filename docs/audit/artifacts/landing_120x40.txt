@@ -1,6 +1,6 @@
                                                                                                                         
                                                                                                                         
-                        crush                                                                                           
+                                                       c r u s h                                                        
                                                                                                                         
                         /                                                                                               
                                                                                                                         
@@ -16,7 +16,8 @@
                       ▎                                                                                                 
                       ▎                                                                                                 
                                                                                                                         
-                        ○  no model yet                                              ctrl+l set up                      
+                        ○  no model yet                                                                                 
+                        ctrl+l set up                                                                                   
                                                                                                                         
                                                                                                                         
                                                                                                                         
@@ -35,6 +36,5 @@
                                                                                                                         
                                                                                                                         
                                                                                                                         
-                                                                                                                        
-                        ctrl+p commands  ·  ctrl+c quit                                                                 
+  /                                                                                                              devel  
                                                                                                                         

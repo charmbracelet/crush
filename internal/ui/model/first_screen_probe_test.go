@@ -56,7 +56,7 @@ func TestFirstScreenViewScratchpad(t *testing.T) {
 
 	view := ansi.Strip(ui.firstScreenView(80, 19))
 	require.Contains(t, view, "scratchpad · / · no git checkpoints")
-	require.Contains(t, view, "crush")
+	require.Contains(t, view, "c r u s h")
 	require.NotContains(t, view, "Less noise. More presence.")
 }
 

@@ -28,7 +28,7 @@ func TestGlobFilesScopedPrefixMatchesUnscoped(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got, 2)
 	for _, p := range got {
-		require.Contains(t, p, filepath.Join("a", "b"))
+		require.Contains(t, p, filepath.ToSlash(filepath.Join("a", "b")))
 	}
 }
 
@@ -106,12 +106,15 @@ func TestGlobFilesHidden(t *testing.T) {
 
 	excluded, _, err := globFiles(context.Background(), "**/*.go", root, 100, false)
 	require.NoError(t, err)
-	require.Equal(t, []string{filepath.Join(root, "visible.go")}, excluded)
+	require.Equal(t, []string{filepath.ToSlash(filepath.Join(root, "visible.go"))}, excluded)
 
 	included, _, err := globFiles(context.Background(), "**/*.go", root, 100, true)
 	require.NoError(t, err)
 	require.ElementsMatch(t,
-		[]string{filepath.Join(root, "visible.go"), filepath.Join(root, ".hidden.go")},
+		[]string{
+			filepath.ToSlash(filepath.Join(root, "visible.go")),
+			filepath.ToSlash(filepath.Join(root, ".hidden.go")),
+		},
 		included,
 	)
 }

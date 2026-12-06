@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"path/filepath"
 	"sort"
 	"testing"
 
@@ -80,7 +81,7 @@ func TestSkillDirectory(t *testing.T) {
 		skillDirectory(&skills.Skill{Builtin: true, SkillFilePath: "crush://skills/crush-config/SKILL.md"}),
 	)
 	require.Equal(t,
-		"/tmp/skills/go-doc",
+		filepath.FromSlash("/tmp/skills/go-doc"),
 		skillDirectory(&skills.Skill{SkillFilePath: "/tmp/skills/go-doc/SKILL.md"}),
 	)
 }

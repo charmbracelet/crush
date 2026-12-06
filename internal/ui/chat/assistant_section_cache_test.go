@@ -377,16 +377,16 @@ func TestAssistantSectionCache_ByteIdenticalToFreshRender(t *testing.T) {
 }
 
 // TestAssistantSectionCache_PrefixCacheInvalidatesOnCompositionOnlyChange
-// guards the F3 prefix cache against composition-only changes:
-// flipping the finish reason from EndTurn to Canceled appends a
-// constant "Canceled" line via renderMessageContent, but no
-// section's own source text changes. The prefix cache must observe
-// the difference (compositionKey is folded into prefixCacheKey) and
-// the resulting bytes must differ. As a second guarantee, a fresh
-// item built with the same final state must produce byte-equal
-// output to the cached item — caching must never produce stale or
-// divergent renders.
+// guards the F3 prefix cache against composition-only finish-reason
+// changes, where the thinking and content source text are unchanged:
+//
+//   - Canceled is conveyed by the assistant footer, so the body must
+//     match EndTurn (no duplicate banner).
+//   - MaxTokens appends the truncation banner, so the rendered bytes
+//     must differ and the cached render must equal a fresh one.
 func TestAssistantSectionCache_PrefixCacheInvalidatesOnCompositionOnlyChange(t *testing.T) {
+	t.Parallel()
+
 	sty := styles.CharmtonePantera()
 	const width = 87
 
@@ -404,19 +404,26 @@ func TestAssistantSectionCache_PrefixCacheInvalidatesOnCompositionOnlyChange(t *
 	item := NewAssistantMessageItem(&sty, build(message.FinishReasonEndTurn)).(*AssistantMessageItem)
 	endTurnOut := item.Render(width)
 
-	// Flip only the finish reason. Thinking is empty and content
-	// text is unchanged, so no section's source hash moves; only
-	// compositionKey shifts. The prefix cache must miss.
+	// Cancellation is reported by the footer for the step, so the body
+	// must not print a second notice: EndTurn and Canceled render equal.
 	item.SetMessage(build(message.FinishReasonCanceled))
 	canceledOut := item.Render(width)
-	require.NotEqual(t, endTurnOut, canceledOut,
-		"prefix cache must invalidate on composition-only change (finish reason)")
+	require.Equal(t, endTurnOut, canceledOut,
+		"cancellation is rendered by the footer, not the body")
+
+	// MaxTokens adds the truncation banner. Thinking is empty and the
+	// content text is unchanged, so only the composition moved; the
+	// prefix cache must miss and produce different bytes.
+	item.SetMessage(build(message.FinishReasonMaxTokens))
+	truncatedOut := item.Render(width)
+	require.NotEqual(t, canceledOut, truncatedOut,
+		"prefix cache must invalidate on composition-only change (truncation banner)")
 
 	// A fresh item built with the same final state must match the
 	// cached item byte-for-byte — caching is invisible from the
 	// outside and never serves stale output.
-	fresh := NewAssistantMessageItem(&sty, build(message.FinishReasonCanceled)).(*AssistantMessageItem)
-	require.Equal(t, fresh.Render(width), canceledOut,
+	fresh := NewAssistantMessageItem(&sty, build(message.FinishReasonMaxTokens)).(*AssistantMessageItem)
+	require.Equal(t, fresh.Render(width), truncatedOut,
 		"cached output must equal a fresh render of the same final state")
 }
 

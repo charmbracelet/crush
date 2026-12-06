@@ -1,7 +1,7 @@
 package fsext
 
 import (
-	"path/filepath"
+	pathpkg "path"
 	"strings"
 )
 
@@ -84,7 +84,7 @@ func (p ignorePattern) match(path []string, isDir bool) matchResult {
 // component, which is why a bare "build" pattern ignores a/build/b.go.
 func (p ignorePattern) simpleNameMatch(path []string, isDir bool) bool {
 	for i, name := range path {
-		if match, err := filepath.Match(p.pattern[0], name); err != nil {
+		if match, err := pathpkg.Match(p.pattern[0], name); err != nil {
 			return false
 		} else if !match {
 			continue
@@ -125,7 +125,7 @@ func (p ignorePattern) globMatch(path []string, isDir bool) bool {
 			for len(path) > 0 {
 				e := path[0]
 				path = path[1:]
-				if match, err := filepath.Match(pattern, e); err != nil {
+				if match, err := pathpkg.Match(pattern, e); err != nil {
 					return false
 				} else if match {
 					matched = true
@@ -135,7 +135,7 @@ func (p ignorePattern) globMatch(path []string, isDir bool) bool {
 				}
 			}
 		} else {
-			if match, err := filepath.Match(pattern, path[0]); err != nil || !match {
+			if match, err := pathpkg.Match(pattern, path[0]); err != nil || !match {
 				return false
 			}
 			matched = true

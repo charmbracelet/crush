@@ -1,3 +1,5 @@
+//go:build !liteprovider
+
 package agent
 
 import (

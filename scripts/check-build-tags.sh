@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # check-build-tags.sh verifies the optional-feature build tags.
 #
-# CI runs the default mode: a build plus targeted tests per tag. The
-# full matrix is the release gate: run with --all for one combined build
-# with all six tags plus the full test suite.
+# CI runs the default mode: a build plus targeted tests per tag, the
+# four-combo `liteprovider` matrix, and the lite dependency assertions.
+# The full matrix is the release gate: run with --all for one combined
+# build with every tag (including `liteprovider`, so the combination is
+# pure lite mode) plus the full test suite.
 set -euo pipefail
 
 export CGO_ENABLED=0 GOEXPERIMENT=greenteagc
@@ -13,7 +15,7 @@ export CGO_ENABLED=0 GOEXPERIMENT=greenteagc
 BUILD_OUT="$(mktemp)"
 trap 'rm -f "$BUILD_OUT"' EXIT
 
-ALL_TAGS="noq notelemetry noturtle nojs nogoogle nobedrock"
+ALL_TAGS="liteprovider noq notelemetry noturtle nojs nogoogle nobedrock"
 
 pkgs_for_tag() {
 	case "$1" in
@@ -29,24 +31,74 @@ pkgs_for_tag() {
 	nogoogle | nobedrock)
 		echo "./internal/agent ./internal/message"
 		;;
+	liteprovider)
+		echo "./internal/agent ./internal/message ./internal/agent/hyper ./internal/agent/liteprovider/..."
+		;;
 	*)
 		echo ""
 		;;
 	esac
 }
 
-# existing_pkgs filters a package list down to packages that exist.
+# existing_pkgs filters a package list down to packages that exist. A trailing
+# `/...` pattern is checked against its base directory.
 existing_pkgs() {
 	local pkgs=""
-	local pkg
+	local pkg dir
 	for pkg in $1; do
-		if [ -d "${pkg#./}" ]; then
+		dir="${pkg#./}"
+		dir="${dir%/...}"
+		if [ -d "$dir" ]; then
 			pkgs="$pkgs $pkg"
 		else
 			echo "skipping missing package: $pkg" >&2
 		fi
 	done
 	echo "$pkgs"
+}
+
+# check_lite_deps asserts the lite provider stack really drops the generated
+# SDK providers instead of merely not calling them. Always use the `./...`
+# pattern: a bare `go list -deps` only walks the main package.
+check_lite_deps() {
+	local deps
+
+	echo "== go list -deps -tags liteprovider ./..."
+	deps="$(go list -deps -tags liteprovider ./...)"
+	if echo "$deps" | grep -E 'charmbracelet/openai-go|charm.land/fantasy/providers/(openai|openaicompat|openrouter|vercel|azure)'; then
+		echo "liteprovider still links the OpenAI SDK stack" >&2
+		exit 1
+	fi
+
+	echo "== go list -deps -tags liteprovider,nobedrock,nogoogle ./..."
+	deps="$(go list -deps -tags liteprovider,nobedrock,nogoogle ./...)"
+	if echo "$deps" | grep -E 'charm.land/fantasy/providers/(anthropic|google)|anthropics/anthropic-sdk-go|charmbracelet/openai-go'; then
+		echo "pure lite mode still links the Anthropic/Google/OpenAI SDK stack" >&2
+		exit 1
+	fi
+}
+
+# check_lite builds every lite combination, tests the lite packages, and
+# asserts the dependency graph. Plain `liteprovider` intentionally keeps the
+# Anthropic SDK (bedrock/google); only the pure combo drops it.
+check_lite() {
+	local combo pkgs
+
+	for combo in \
+		liteprovider \
+		liteprovider,nobedrock \
+		liteprovider,nogoogle \
+		liteprovider,nobedrock,nogoogle; do
+		echo "== go build -tags '$combo' ."
+		go build -tags "$combo" -o "$BUILD_OUT" .
+	done
+
+	pkgs="$(existing_pkgs "$(pkgs_for_tag liteprovider)")"
+	echo "== go test -tags liteprovider $pkgs"
+	# shellcheck disable=SC2086 # $pkgs is an intentional word list.
+	go test -tags liteprovider $pkgs
+
+	check_lite_deps
 }
 
 mode="${1:-}"
@@ -56,6 +108,7 @@ if [ "$mode" = "--all" ]; then
 	go build -tags "$ALL_TAGS" -o "$BUILD_OUT" .
 	echo "== go test -tags '$ALL_TAGS' ./..."
 	go test -tags "$ALL_TAGS" ./...
+	check_lite_deps
 	exit 0
 fi
 
@@ -68,6 +121,7 @@ if [ "$mode" = "--vet-only" ]; then
 	done
 	echo "== go vet -tags '$ALL_TAGS' ./..."
 	go vet -tags "$ALL_TAGS" ./...
+	check_lite_deps
 	exit 0
 fi
 
@@ -84,5 +138,7 @@ for tag in $ALL_TAGS; do
 	# shellcheck disable=SC2086 # $pkgs is an intentional word list.
 	go test -tags "$tag" $pkgs
 done
+
+check_lite
 
 echo "all build-tag checks passed"

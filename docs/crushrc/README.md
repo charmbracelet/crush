@@ -166,7 +166,7 @@ if b == nil {
 ```
 
 This is why typing `provider add ...` in chat does nothing — live
-reconfiguration via the shell tool is described in `docs/config/FUTURE.md` but
+reconfiguration via the shell tool is described in `docs/plans/config-backlog.md` but
 is **not implemented**.
 
 ## Builtin reference
@@ -380,7 +380,7 @@ non-tool event, invalid regex).
 | `internal/config/config.go` | `Config` JSON schema (`Config`, `Options`, `ProviderConfig`, …) |
 | `internal/config/resolve.go`, `internal/shell/expand.go` | Second-stage variable expansion (reason for `template`) |
 | `internal/config/reload_crushrc_test.go` | Reload/recovery behavior for crushrc |
-| `docs/config/README.md`, `docs/config/FUTURE.md`, `internal/skills/builtin/crush-config/SKILL.md` | User/agent-facing config docs |
+| `docs/config/README.md`, `docs/plans/config-backlog.md`, `internal/skills/builtin/crush-config/SKILL.md` | User/agent-facing config docs |
 
 ## Constraints and gotchas
 

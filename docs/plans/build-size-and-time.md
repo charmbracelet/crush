@@ -1,9 +1,14 @@
 # Build Size and Compile Time
 
-> Status: **Step 0, Tier 1, and Tier 3 implemented.** Step 0 standardized the
-> build flags; Tier 1 added build tags (`nobedrock`, `nogoogle`, `nojs`,
-> `noturtle`, `notelemetry`, `noq`) and replaced go-git in `internal/fsext`;
-> Tier 3 added an opt-in UPX workflow. Tier 2/Tier 4 remain analysis.
+> Status: **Step 0, Tier 1, Tier 2, and Tier 3 implemented.** Step 0
+> standardized the build flags; Tier 1 added build tags (`nobedrock`,
+> `nogoogle`, `nojs`, `noturtle`, `notelemetry`, `noq`) and replaced go-git in
+> `internal/fsext`; Tier 2 added the opt-in `liteprovider` tag (the in-repo
+> HTTP+SSE provider stack) and its size/build-time numbers are measured (see
+> the Tier 2 section); Tier 3 added an opt-in UPX workflow. Tier 4 remains
+> analysis. **Google (Gemini/Vertex) and AWS Bedrock are not ported** and stay
+> on their SDKs under plain `liteprovider`; they are disabled under the pure
+> combo `liteprovider,nobedrock,nogoogle`.
 >
 > Original investigation (commit `2da0a05e`): read-only, no build run. The
 > implementation numbers below were measured later on `GOOS=android
@@ -24,8 +29,13 @@
   gRPC, and protobuf would fall out with `nobedrock`/`nogoogle`; they do not,
   because `fantasy/providers/anthropic` imports the SDK's Bedrock and Vertex
   clients unconditionally.
-- Replacing the generated SDKs with a focused HTTP/SSE client gets to
-  **~63-65 MiB**, a true halving, and is the largest build-time win.
+- Replacing the generated OpenAI SDK with a focused HTTP/SSE client behind the
+  opt-in `liteprovider` tag removes the openai-go stack (**~12.8 MB file**, to
+  be measured). `anthropics/anthropic-sdk-go` remains linked under plain
+  `liteprovider` (via bedrock/google) and drops only under
+  `liteprovider,nobedrock,nogoogle`. The historical **~63-65 MiB** "true
+  halving" figure is rejected for this phase; it required dropping both SDKs,
+  which this tier does not do.
 - This machine reports **2 CPUs**, which is the dominant local build-time
   constraint. No compiler flag fixes that; reducing the dependency graph does.
 
@@ -185,29 +195,72 @@ Under `nojs`, the `execute` tool is not offered to the model. Under
 "disabled at build time" error. Under `notelemetry`, telemetry calls are
 no-ops.
 
-Run `./scripts/check-build-tags.sh` to build and test every tag. Full
-build-tag matrix is the release gate; see §8 of the implementation plan.
+Run `./scripts/check-build-tags.sh` to build and test every tag, including the
+four `liteprovider` combos and the lite dependency assertions. Full build-tag
+matrix is the release gate; see §8 of the implementation plan.
 
-## Tier 2: replace the generated provider SDKs (~22 MiB)
+## Tier 2: replace the generated provider SDKs (implemented, opt-in `liteprovider`)
 
-This is the only path to a true half of the original size.
+Status: **implemented behind the opt-in `liteprovider` build tag.** The tag
+selects the in-repo HTTP+SSE stack under `internal/agent/liteprovider`; default
+builds still link both generated SDKs.
 
-- `github.com/charmbracelet/openai-go` is used by `openaicompat`,
-  `openrouter`, `vercel`, and `azure`.
-- `anthropics/anthropic-sdk-go` is used by `anthropic` and `bedrock`.
+Measured on `GOOS=android GOARCH=arm64` (Go 1.27.4), stripped
+(`-trimpath -buildvcs=false -ldflags="-s -w -buildid="`):
 
-A focused hand-written client for chat completions plus streaming (HTTP + SSE
-+ JSON) is maybe 3-5k LOC and covers the actual API surface Crush uses.
+| Build | File | Δ vs default |
+|---|---:|---:|
+| default | 114.0 MiB | — |
+| `liteprovider` | 90.5 MiB | −23.5 MiB (−20.6%) |
+| `liteprovider,nobedrock,nogoogle` | 61.2 MiB | −52.8 MiB (−46.3%) |
 
-Payoff:
+Cold-build wall time on the same device (android/arm64, 8 cores, Go 1.27.4),
+each build with a fresh `GOCACHE` so the standard library and every dependency
+rebuild:
 
-- ~11.9 MB of code removed -> **~23 MB of file**.
-- ~410 generated source files removed -> large build-time cut.
-- Result: **~63-65 MiB**, 57-59% smaller than today.
+| Build | Cold build | Δ vs default | Deps |
+|---|---:|---:|---:|
+| default | ~346s (5m46s) | — | 1197 |
+| `liteprovider` | ~272s (4m32s) | −74s (−21%) | 1167 |
+| `liteprovider,nobedrock,nogoogle` | ~177s (2m56s) | −170s (−49%) | 767 |
 
-This can live in a fantasy fork or be upstreamed as a "lite" provider backend
-behind a build tag, so the full SDKs remain available when wanted. It is the
-highest-effort, highest-payoff option.
+Single-device cold numbers; one pure run was a 599s thermal/GC outlier and is
+excluded (clean re-runs: 182s, 171s). Warm incremental builds are much faster
+for all three and less differentiated.
+
+The tag removes the **OpenAI** SDK stack only: under plain `liteprovider`,
+`github.com/charmbracelet/openai-go` and the `fantasy/providers/{openai,
+openaicompat,openrouter,vercel,azure}` packages are gone. The measured delta is
+**23.5 MiB**, larger than the ~12.8 MB file estimate because removing those
+providers also prunes their transitive dependencies, not just the SDK package
+itself.
+
+`anthropics/anthropic-sdk-go` **remains linked under plain `liteprovider`**:
+`internal/agent/provider_bedrock.go` and `provider_google.go` still route
+through `fantasy/providers/{bedrock,google}`, which import
+`fantasy/providers/anthropic`. It drops only under the pure combo
+`liteprovider,nobedrock,nogoogle`.
+
+That pure combo measures **61.2 MiB**, reaching the historical **~63-65 MiB**
+target this section previously rejected for the plain-lite case. The rejection
+still applies to plain `liteprovider` (90.5 MiB): a true halving there remains
+contingent on a later bedrock/google phase that ports SigV4 and Vertex
+authentication.
+
+Dependency assertions (run by `scripts/check-build-tags.sh`):
+
+- plain `liteprovider`: `go list -deps -tags liteprovider ./...` excludes
+  `charmbracelet/openai-go` and every `fantasy/providers/{openai,openaicompat,
+  openrouter,vercel,azure}` package;
+- pure `liteprovider,nobedrock,nogoogle`: the same command additionally
+  excludes `fantasy/providers/{anthropic,google}` and
+  `anthropics/anthropic-sdk-go`.
+
+The implementation lives in Crush (`internal/agent/liteprovider`), not a
+fantasy fork, so the full SDKs remain available in the default build. UPX
+composition still applies:
+`TINY_TAGS=liteprovider,... ./scripts/build-tiny.sh` composes the lite tag
+with the existing tiny artifact.
 
 ## Tier 3: on-disk compression (UPX) (implemented, opt-in)
 
@@ -248,9 +301,9 @@ release. The implementation is `scripts/build-tiny.sh` plus
 ## Wild but viable
 
 - **Split providers into separate binaries/plugins**: core `crush` (OpenAI,
-  Anthropic, OpenRouter, OpenCode) at ~65 MiB, plus optional
+  Anthropic, OpenRouter, OpenCode) plus optional
   `crush-provider-bedrock`/`crush-provider-vertex` helpers downloaded on
-  demand. Total install may grow, but the default download halves.
+  demand. Total install may grow, but the default download shrinks.
 - **Build-time provider profiles**: ship `crush` (slim, default) and
   `crush-full` (all providers). Most users never touch Bedrock/Vertex.
 - **Move the JS `execute` sandbox out of process**, or use a smaller
@@ -284,9 +337,11 @@ release. The implementation is `scripts/build-tiny.sh` plus
 2. **Cut the dependency graph** (Tier 1). The implemented tags remove 180
    packages all-tags (Turtle is the largest chunk at 136), including some slow
    compilers. AWS/gRPC/protobuf remain via `fantasy/providers/anthropic`.
-3. **Replace the generated SDKs** (Tier 2). Another ~410 files, mostly
-   generated type-heavy code. Combined with step 2, build time can drop
-   **60-70%**.
+3. **Replace the generated OpenAI SDK** (Tier 2, opt-in `liteprovider`).
+   Removes the openai-go stack (~6.4 MB of mostly generated type-heavy code)
+   under the tag; the Anthropic SDK and its generated files remain unless
+   `nobedrock` and `nogoogle` are also set. Build-time impact is **to be
+   measured**.
 4. **Warm/shared cache**: CI already caches `~/.cache/go-build` and
    `~/go/pkg/mod` (`snapshot.yml`). Locally, do not clear `GOCACHE`; consider
    `GOCACHEPROG` for a shared/remote cache. The first cold build is always the
@@ -310,9 +365,11 @@ release. The implementation is `scripts/build-tiny.sh` plus
    result: **98.4 MiB** on android/arm64 (−15.6 MiB), 180 fewer packages.
    (The original ~86-88 MiB estimate was too optimistic; see the corrected
    Tier 1 attribution.)
-3. **Bigger PR (or fantasy fork)**: replace the OpenAI/Anthropic generated
-   SDKs with a minimal HTTP/SSE client. -> **~63-65 MiB**, a true halving, and
-   the largest build-time win.
+3. **Done, opt-in**: the `liteprovider` tag replaces the OpenAI generated SDK
+   with a minimal HTTP/SSE client. It removes the openai-go stack (**~12.8 MB
+   file, to be measured**); `anthropics/anthropic-sdk-go` stays linked under
+   plain `liteprovider` and drops only under `liteprovider,nobedrock,nogoogle`.
+   The old **~63-65 MiB** projection is rejected for this phase.
 4. **Done**: opt-in UPX Linux/Windows artifact (`scripts/build-tiny.sh`,
    `.github/workflows/tiny.yml`).
 

@@ -77,6 +77,8 @@ func TestAliasResolverRepairToolCall(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("alias", func(t *testing.T) {
+		t.Parallel()
+
 		original := fantasy.ToolCallContent{
 			ToolCallID: "call-1",
 			ToolName:   "peek",
@@ -92,6 +94,8 @@ func TestAliasResolverRepairToolCall(t *testing.T) {
 	})
 
 	t.Run("no alias", func(t *testing.T) {
+		t.Parallel()
+
 		repaired, err := resolver.RepairToolCall(ctx, fantasy.ToolCallRepairOptions{
 			OriginalToolCall: fantasy.ToolCallContent{ToolName: "unknown"},
 		})

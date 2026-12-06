@@ -61,6 +61,8 @@ func TestComposerGoldenCaptures(t *testing.T) {
 	dir := filepath.Join("..", "..", "..", "docs", "tui-comparison", "goldens")
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			u := composerGoldenUI(tc.width, tc.height)
 			u.bangMode = tc.bang
 			if tc.focused {

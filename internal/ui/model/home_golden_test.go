@@ -92,6 +92,8 @@ func TestUIGoldenCaptures(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			var u *UI
 			if tc.home {
 				u = homeGoldenUI(tc.width, tc.height)

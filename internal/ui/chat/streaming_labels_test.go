@@ -40,6 +40,8 @@ func TestStreamingLabels(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			out := ansi.Strip(tt.r.RenderTool(&sty, 120, opts(tt.name)))
 			require.Contains(t, out, tt.want)
 		})

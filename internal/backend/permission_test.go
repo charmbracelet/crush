@@ -18,6 +18,7 @@ import (
 // The dangerous direction is a client displaying "normal" while the
 // server auto-approves everything, so both directions are asserted.
 func TestSetPermissionMode_ReportedInWorkspaceProto(t *testing.T) {
+	requireFullWorkspace(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())

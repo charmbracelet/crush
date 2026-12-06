@@ -21,6 +21,7 @@ import (
 // event broker down, and against a reopened workspace leaking the session
 // it replaces while another workspace keeps the MCP clients referenced.
 func TestTeardown_KeepsOtherWorkspacesMCP(t *testing.T) {
+	requireFullWorkspace(t)
 	xdgIsolated(t)
 	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
 	const name = "teardown-probe"

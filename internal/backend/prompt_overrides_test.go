@@ -26,6 +26,7 @@ func isolatePromptOverrideEnv(t *testing.T) {
 // A --prompt flag sent by a client must land in the workspace's runtime
 // overrides and round-trip back out, so a reconnecting client sees it.
 func TestBackend_CreateWorkspacePromptOverrides(t *testing.T) {
+	requireFullWorkspace(t)
 	isolatePromptOverrideEnv(t)
 
 	wd := t.TempDir()
@@ -55,6 +56,7 @@ func TestBackend_CreateWorkspacePromptOverrides(t *testing.T) {
 // prompts, so it must fail loudly instead of silently running the old ones.
 // A client that asks for no prompts may still join.
 func TestBackend_CreateWorkspacePromptMismatch(t *testing.T) {
+	requireFullWorkspace(t)
 	isolatePromptOverrideEnv(t)
 
 	wd := t.TempDir()
@@ -97,6 +99,7 @@ func TestBackend_CreateWorkspacePromptMismatch(t *testing.T) {
 }
 
 func TestBackend_CreateWorkspaceRejectsUnknownPrompt(t *testing.T) {
+	requireFullWorkspace(t)
 	isolatePromptOverrideEnv(t)
 
 	wd := t.TempDir()

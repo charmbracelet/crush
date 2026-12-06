@@ -46,6 +46,7 @@ func awaitConfigChanged(t *testing.T, evc <-chan pubsub.Event[tea.Msg], workspac
 // the backend, the workspace, and a fresh event subscription.
 func newPublishingWorkspace(t *testing.T) (*Backend, *Workspace, <-chan pubsub.Event[tea.Msg]) {
 	t.Helper()
+	requireFullWorkspace(t)
 	xdgIsolated(t)
 
 	cwd := t.TempDir()
@@ -210,6 +211,7 @@ func TestDisableDockerMCP_PublishesConfigChanged(t *testing.T) {
 // does: a reconcile ignores the repository-scoped toggles and would
 // restart a server disabled for this repository.
 func TestGlobalToggles_KeepRepositoryMCPOverrides(t *testing.T) {
+	requireFullWorkspace(t)
 	xdgIsolated(t)
 	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
 	const name = "override-probe"

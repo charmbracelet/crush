@@ -283,6 +283,7 @@ func TestSetCurrentSession_RepublishesPendingQuestion(t *testing.T) {
 // against one unanswered permission prompt blocking every other session's;
 // a sub-agent's prompt must still wait for its parent session's.
 func TestCreateWorkspace_PermissionPromptsWaitPerTopLevelSession(t *testing.T) {
+	requireFullWorkspace(t)
 	xdgIsolated(t)
 	b := New(context.Background(), nil, func() {})
 	b.SetCreateGrace(2 * time.Second)

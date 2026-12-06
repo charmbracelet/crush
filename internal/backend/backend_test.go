@@ -22,6 +22,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// requireFullWorkspace skips tests that boot a real workspace in -short
+// mode: CreateWorkspace runs config.Init, db.Connect, skills discovery
+// and app.New for every call.
+func requireFullWorkspace(t *testing.T) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping full-workspace integration test in -short mode")
+	}
+}
+
 // newTestBackend returns a Backend whose teardown path skips any
 // real [app.App] shutdown work. Useful for state-machine tests that
 // install synthetic workspaces directly via insertTestWorkspace.
@@ -393,6 +403,7 @@ func TestConcurrentAttachDetach(t *testing.T) {
 // (config init, real app.App). Two CreateWorkspace calls at the same
 // path return the same workspace ID and share the clients map.
 func TestPathDedupe_FullCreate(t *testing.T) {
+	requireFullWorkspace(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -427,6 +438,7 @@ func TestPathDedupe_FullCreate(t *testing.T) {
 // TestPathDedupe_DifferentPaths_DifferentWorkspaces confirms that two
 // CreateWorkspace calls at distinct paths produce distinct workspaces.
 func TestPathDedupe_DifferentPaths_DifferentWorkspaces(t *testing.T) {
+	requireFullWorkspace(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -453,6 +465,7 @@ func TestPathDedupe_DifferentPaths_DifferentWorkspaces(t *testing.T) {
 // its proto and does not mutate the existing workspace's PermissionMode/Debug
 // flags.
 func TestPathDedupe_FirstWinsKeepsOriginalEnv(t *testing.T) {
+	requireFullWorkspace(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -498,6 +511,7 @@ func TestPathDedupe_FirstWinsKeepsOriginalEnv(t *testing.T) {
 // TestPathDedupe_Symlink confirms two paths that resolve to the same
 // target share a workspace.
 func TestPathDedupe_Symlink(t *testing.T) {
+	requireFullWorkspace(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink semantics differ on windows")
 	}
@@ -525,6 +539,7 @@ func TestPathDedupe_Symlink(t *testing.T) {
 // TestPathDedupe_NonExistentPath ensures CreateWorkspace tolerates a
 // path that does not yet exist (EvalSymlinks falls back to Abs).
 func TestPathDedupe_NonExistentPath(t *testing.T) {
+	requireFullWorkspace(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -547,6 +562,7 @@ func TestPathDedupe_NonExistentPath(t *testing.T) {
 // create from the same client at the same path does not produce a
 // second claim.
 func TestCreateWorkspace_IdempotentSameClient(t *testing.T) {
+	requireFullWorkspace(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -574,6 +590,7 @@ func TestCreateWorkspace_IdempotentSameClient(t *testing.T) {
 // calls at the same path produce the same workspace and the clients map
 // contains both client IDs.
 func TestPathDedupe_ParallelCreates(t *testing.T) {
+	requireFullWorkspace(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -624,6 +641,7 @@ func TestPathDedupe_ParallelCreates(t *testing.T) {
 // two spellings that differ only in case becoming two workspaces, the
 // second failing on the data-directory lock the first holds.
 func TestPathDedupe_CaseVariant(t *testing.T) {
+	requireFullWorkspace(t)
 	xdgIsolated(t)
 	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
 	root := t.TempDir()
@@ -645,6 +663,7 @@ func TestPathDedupe_CaseVariant(t *testing.T) {
 // TestCreateWorkspace_RejectsBadClientID covers the 400 path from the
 // backend side.
 func TestCreateWorkspace_RejectsBadClientID(t *testing.T) {
+	requireFullWorkspace(t)
 	t.Parallel()
 
 	b := New(context.Background(), nil, func() {})
@@ -726,6 +745,7 @@ func xdgIsolated(t *testing.T) {
 // the same path, and that the existing workspace's Debug flag is
 // not overwritten.
 func TestFirstWinsMismatch_LogsOnFlagDifferences(t *testing.T) {
+	requireFullWorkspace(t)
 	tests := []struct {
 		name   string
 		mutate func(*proto.Workspace)
@@ -789,6 +809,7 @@ func TestFirstWinsMismatch_LogsOnFlagDifferences(t *testing.T) {
 // TestFirstWinsMismatch_NoLogWhenIdentical confirms identical args
 // do not emit the mismatch log line.
 func TestFirstWinsMismatch_NoLogWhenIdentical(t *testing.T) {
+	requireFullWorkspace(t)
 	xdgIsolated(t)
 	cwd := t.TempDir()
 	dataDir := t.TempDir()
@@ -820,6 +841,7 @@ func TestFirstWinsMismatch_NoLogWhenIdentical(t *testing.T) {
 // all) is rejected rather than silently inheriting the existing
 // workspace's channels.
 func TestChannelOptInBoundary_DuplicateCreate(t *testing.T) {
+	requireFullWorkspace(t)
 	tests := []struct {
 		name            string
 		firstChannels   []string
@@ -1405,6 +1427,7 @@ func TestTeardown_ShutsDownWhenIdleAndNoPending(t *testing.T) {
 // teardown tests stub out: a refactor that drops the increment or
 // misplaces the deferred decrement would reintroduce the shutdown race.
 func TestCreateWorkspace_PendingBalancedOnSuccess(t *testing.T) {
+	requireFullWorkspace(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -1432,6 +1455,7 @@ func TestCreateWorkspace_PendingBalancedOnSuccess(t *testing.T) {
 // net that keeps a failed create racing the last teardown from leaking an
 // empty server the plain teardown declined to close).
 func TestCreateWorkspace_PendingBalancedAndReapsOnFailure(t *testing.T) {
+	requireFullWorkspace(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -1467,6 +1491,7 @@ func TestCreateWorkspace_PendingBalancedAndReapsOnFailure(t *testing.T) {
 // different one — must cancel that pending shutdown so it is never handed
 // a workspace on a server that is about to die.
 func TestServer_CreateCancelsPendingIdleShutdown(t *testing.T) {
+	requireFullWorkspace(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -1764,6 +1789,7 @@ func TestRetireClient_ReleasesEveryClaim(t *testing.T) {
 // never saw can still land on the server afterwards; refusing it is the
 // only way to guarantee it cannot leave a workspace nobody can name.
 func TestRetireClient_RefusesLaterCreates(t *testing.T) {
+	requireFullWorkspace(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -1786,6 +1812,7 @@ func TestRetireClient_RefusesLaterCreates(t *testing.T) {
 // notice at its commit point and discard the workspace it built rather
 // than registering a claim for a client that has already gone.
 func TestRetireClient_DuringPendingCreate(t *testing.T) {
+	requireFullWorkspace(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -1864,6 +1891,7 @@ func TestShutdownIfIdle_RefusesWhileCreatePending(t *testing.T) {
 // does stand down, and the decision is final so a create arriving
 // afterwards is refused instead of being initialized on a dying process.
 func TestShutdownIfIdle_GrantedAndFinal(t *testing.T) {
+	requireFullWorkspace(t)
 	t.Parallel()
 
 	b, shutdowns := newTestBackend(t)
@@ -1892,6 +1920,7 @@ func TestShutdownIfIdle_RefusedByExplicitServer(t *testing.T) {
 // unprompted path: a server that decided to exit because it went idle
 // must not accept the create of a client that arrives a moment later.
 func TestIdleShutdown_RefusesLaterCreates(t *testing.T) {
+	requireFullWorkspace(t)
 	t.Parallel()
 
 	b, shutdowns := newTestBackend(t)
@@ -1913,6 +1942,7 @@ func TestIdleShutdown_RefusesLaterCreates(t *testing.T) {
 // to stop while hosting live workspaces: each is torn down exactly once,
 // concurrently, and the backend refuses creates and server re-shutdowns.
 func TestShutdownWorkspaces_TearsDownEachOnceInParallel(t *testing.T) {
+	requireFullWorkspace(t)
 	t.Parallel()
 
 	b, serverShutdowns := newTestBackend(t)

@@ -16,6 +16,7 @@ import (
 // client's InitAgent replacing the workspace's shared coordinator, which
 // orphaned the first client's live run. Run with -race.
 func TestInitAgent_JoiningClientsShareCoordinator(t *testing.T) {
+	requireFullWorkspace(t)
 	for _, existing := range []bool{true, false} {
 		t.Run(fmt.Sprintf("existing=%t", existing), func(t *testing.T) {
 			xdgIsolated(t)

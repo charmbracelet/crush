@@ -14,6 +14,7 @@ import (
 // workspace teardown killing every shell in the process. Not parallel: the
 // background shell manager is a process global.
 func TestTeardown_LeavesOtherWorkspacesShellsRunning(t *testing.T) {
+	requireFullWorkspace(t)
 	xdgIsolated(t)
 	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
 	b := New(context.Background(), nil, func() {})

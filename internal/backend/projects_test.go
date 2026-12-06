@@ -13,6 +13,7 @@ import (
 // TestCreateWorkspace_RegistersProject guards against the server not
 // recording the projects it opens in projects.json, as local mode does.
 func TestCreateWorkspace_RegistersProject(t *testing.T) {
+	requireFullWorkspace(t)
 	xdgIsolated(t)
 	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
 	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())

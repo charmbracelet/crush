@@ -24,6 +24,7 @@ import (
 // discoveries (either in their initial snapshot or in subsequent
 // PublishStates events).
 func TestBackend_WorkspaceSkillsIsolation(t *testing.T) {
+	requireFullWorkspace(t)
 	// Isolate all of config.Init's filesystem reads from the host. The
 	// project-local .agents/skills/<name>/SKILL.md per working dir is
 	// what we actually want each workspace to see; everything else

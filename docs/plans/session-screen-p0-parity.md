@@ -5,7 +5,7 @@
 > Goal: reach P0 (foundational) parity with OpenCode's session screen,
 > including typed `/` commands, without changing the server or RPC surface.
 >
-> Scope: the session screen only. P1/P2 work stays tracked in `TODO.md`.
+> Scope: the session screen only. P1/P2 work stays tracked in `docs/plans/opencode-parity-todos.md`.
 
 ## 1. Executive summary
 
@@ -43,7 +43,7 @@ and `crush run` is out of scope.
 P0 means foundational session-screen parity: the user can type `/`, see the
 commands Crush actually supports, run them, and get the same raised block,
 composer, footer, and queued-dock behavior expected from OpenCode. P0 is not
-full command parity. P1 and P2 items remain in `TODO.md`.
+full command parity. P1 and P2 items remain in `docs/plans/opencode-parity-todos.md`.
 
 ### 2.2 In scope
 
@@ -678,7 +678,7 @@ Legend: **Port** = expose the existing Crush command through slash;
 - [ ] Update `internal/ui/model/composer_golden_test.go` and
   `docs/tui-comparison/goldens`.
 - [ ] Update `docs/commands/README.md` if it documents the palette.
-- [ ] Optionally add a pointer to this plan from `TODO.md`.
+- [ ] Optionally add a pointer to this plan from `docs/plans/opencode-parity-todos.md`.
 
 ## 10. Migration and compatibility
 
@@ -743,7 +743,7 @@ Legend: **Port** = expose the existing Crush command through slash;
 
 - Complete the command mapping and deferrals.
 - Update goldens at wide and narrow widths.
-- Update command docs and `TODO.md`.
+- Update command docs and `docs/plans/opencode-parity-todos.md`.
 - Exit: acceptance criteria met.
 
 ## 12. Test plan
@@ -927,6 +927,6 @@ Legend: **Port** = expose the existing Crush command through slash;
 
 ### Related plans and TODO
 
-- `TODO.md`: session-screen items 13, 14, 18, and the P1/P2 backlog.
+- `docs/plans/opencode-parity-todos.md`: session-screen items 13, 14, 18, and the P1/P2 backlog.
 - `docs/plans/provider-registration-migration.md`: plan style reference.
 - `docs/tui-comparison/goldens`: golden captures.

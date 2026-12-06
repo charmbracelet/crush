@@ -78,6 +78,11 @@ internal/
   `.github/copilot-instructions.md` from the working directory for
   project-specific instructions. The exact list is `defaultContextPaths` in
   `internal/config/config.go`.
+- **Plans and todos**: `docs/plans/` is the single source of truth for planned
+  work. `docs/plans/README.md` is the index/status board; detailed plans are
+  individual files there. Do not add root `TODO.md`/`NOTES.md` or per-topic
+  `FUTURE.md` scratchpads — put details in the relevant plan and register it on
+  the board.
 - **Bash config format**: Crush's primary config format is `crushrc` — a
   Bash script using builtins (`provider`, `model`, `mcp`, `lsp`,
   `permissions`, `hook`, `options`) to define config. `crush.json` is still

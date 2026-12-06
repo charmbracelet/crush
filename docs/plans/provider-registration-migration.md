@@ -872,7 +872,7 @@ Runtime providers + models
 - Deprecate inline credential fields in docs.
 - Remove dead per-provider auth switches.
 - Update `docs/config/README.md`, `docs/crushrc/README.md`,
-  `docs/config/FUTURE.md`, and the config schema.
+  `docs/plans/config-backlog.md`, and the config schema.
 - Add migration notes and examples for `crushrc`, JSON, and CLI auth.
 - Tests: golden configs, schema validation, end-to-end login/logout.
 

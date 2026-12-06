@@ -173,7 +173,7 @@ Covers message display, the input/composer, and pasted context. Item 13 reuses
 the panel primitive from item 1 where the shapes overlap.
 
 The P0 plan for typed `/` commands and the foundational session-screen work
-lives in [`docs/plans/session-screen-p0-parity.md`](docs/plans/session-screen-p0-parity.md).
+lives in [`session-screen-p0-parity.md`](session-screen-p0-parity.md).
 
 ---
 

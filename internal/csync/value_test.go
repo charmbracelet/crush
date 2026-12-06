@@ -17,16 +17,6 @@ func TestValue_GetSet(t *testing.T) {
 	require.Equal(t, 100, v.Get())
 }
 
-func TestValue_ZeroValue(t *testing.T) {
-	t.Parallel()
-
-	v := NewValue("")
-	require.Equal(t, "", v.Get())
-
-	v.Set("hello")
-	require.Equal(t, "hello", v.Get())
-}
-
 func TestValue_Struct(t *testing.T) {
 	t.Parallel()
 

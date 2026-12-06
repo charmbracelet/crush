@@ -1,6 +1,6 @@
 # Custom Agents from Markdown — Implementation Plan
 
-> Status: implementation plan (ready to build). Derived from the
+> Status: implemented (Groups A–H). Derived from the
 > proposal in `docs/plans/custom-agents.md`. This plan incorporates the
 > plan-auditor's blockers and recommendations. Line references are to
 > the current tree; re-grep before editing in case HEAD drifts.

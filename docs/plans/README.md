@@ -27,8 +27,8 @@ Last updated: 2026-12-06.
 | [`design-phase4.md`](design-phase4.md) | **Partial** — Step 0 + data-model half of Step 1 done; rest planning | UI Phase 4: baseline/golden harness, agent identity colors, delegation tree |
 | [`test-improvements-plan.md`](test-improvements-plan.md) | **Implemented** U1–U12; U4 (golden regen) blocked | Test suite runtime/stability work derived from `TESTS_IMPROVEMENTS.md` |
 | [`TESTS_IMPROVEMENTS.md`](TESTS_IMPROVEMENTS.md) | **Analysis** (source for the plan above) | Read-only investigation of the Go test suite |
-| [`custom-agents.md`](custom-agents.md) | **Proposal** — not implemented | Markdown-defined named agents with YAML frontmatter |
-| [`custom-agents-implementation.md`](custom-agents-implementation.md) | **Ready to build** (implementation plan) | Detailed build plan derived from `custom-agents.md` |
+| [`custom-agents.md`](custom-agents.md) | **Implemented** (see the plan below) | Markdown-defined named agents with YAML frontmatter |
+| [`custom-agents-implementation.md`](custom-agents-implementation.md) | **Implemented** Groups A–H | Detailed build plan derived from `custom-agents.md` |
 | [`reasoning-effort-selection.md`](reasoning-effort-selection.md) | **Proposal** — not implemented | User-selectable reasoning effort levels |
 | [`provider-registration-migration.md`](provider-registration-migration.md) | **Proposal** — not implemented | Move provider registration/auth to packages + credential store |
 | [`hooks-backlog.md`](hooks-backlog.md) | **Backlog** — unimplemented ideas | Future hooks features (not part of the current contract) |

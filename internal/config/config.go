@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
+	"github.com/charmbracelet/crush/internal/agents"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/hooks"
 	"github.com/charmbracelet/crush/internal/oauth"
@@ -64,6 +65,14 @@ const (
 	AgentCoder string = "coder"
 	AgentPlan  string = "plan"
 	AgentTask  string = "task"
+)
+
+type AgentMode string
+
+const (
+	AgentModeAgent    AgentMode = "agent"
+	AgentModeSubagent AgentMode = "subagent"
+	AgentModeAll      AgentMode = "all"
 )
 
 type SelectedModel struct {
@@ -501,6 +510,7 @@ type Options struct {
 	ContextPaths         []string    `json:"context_paths,omitempty" jsonschema:"description=Paths to files containing context information for the AI,example=.cursorrules,example=CRUSH.md"`
 	GlobalContextPaths   []string    `json:"global_context_paths,omitempty" jsonschema:"description=Paths to files containing global context information for the AI,default=~/.config/crush/CRUSH.md,default=~/.config/AGENTS.md"`
 	SkillsPaths          []string    `json:"skills_paths,omitempty" jsonschema:"description=Paths to directories containing Agent Skills (folders with SKILL.md files),example=~/.config/crush/skills,example=./skills"`
+	AgentsPaths          []string    `json:"agents_paths,omitempty" jsonschema:"description=Paths to directories containing custom agent Markdown files,example=~/.config/crush/agents,example=./.crush/agents"`
 	TUI                  *TUIOptions `json:"tui,omitempty" jsonschema:"description=Terminal user interface options"`
 	Debug                bool        `json:"debug,omitempty" jsonschema:"description=Enable debug logging,default=false"`
 	DebugLSP             bool        `json:"debug_lsp,omitempty" jsonschema:"description=Enable debug logging for LSP servers,default=false"`
@@ -932,6 +942,20 @@ type Agent struct {
 
 	// Overrides the context paths for this agent
 	ContextPaths []string `json:"context_paths,omitempty"`
+
+	// The mode of the agent, whether it is a primary agent, a subagent, or
+	// both.
+	Mode AgentMode `json:"-"`
+	// The path of the Markdown file this agent was loaded from, if any.
+	SourcePath string `json:"-"`
+	// The id of the base agent whose prompt and settings are inherited.
+	BasePrompt string `json:"-"`
+	// The custom agent instructions supplied by the Markdown body.
+	SystemPrompt string `json:"-"`
+	// The model selection parsed from the agent's frontmatter, if any.
+	ModelSelection *SelectedModel `json:"-"`
+	// The reasoning effort parsed from the agent's model reference, if any.
+	ModelEffort string `json:"-"`
 }
 
 type Tools struct {
@@ -1338,6 +1362,10 @@ func (c *Config) SetupAgents() {
 			Model:        SelectedModelTypeLarge,
 			ContextPaths: c.Options.ContextPaths,
 			AllowedTools: allowedTools,
+			Mode:         AgentModeAgent,
+			BasePrompt:   AgentCoder,
+			SystemPrompt: "",
+			SourcePath:   "",
 		},
 
 		AgentTask: {
@@ -1348,7 +1376,11 @@ func (c *Config) SetupAgents() {
 			ContextPaths: c.Options.ContextPaths,
 			AllowedTools: resolveTaskTools(allowedTools),
 			// NO MCPs or LSPs by default
-			AllowedMCP: map[string][]string{},
+			AllowedMCP:   map[string][]string{},
+			Mode:         AgentModeSubagent,
+			BasePrompt:   AgentTask,
+			SystemPrompt: "",
+			SourcePath:   "",
 		},
 
 		AgentPlan: {
@@ -1359,10 +1391,170 @@ func (c *Config) SetupAgents() {
 			ContextPaths: c.Options.ContextPaths,
 			AllowedTools: resolvePlanTools(allowedTools),
 			// NO MCPs or LSPs by default
-			AllowedMCP: map[string][]string{},
+			AllowedMCP:   map[string][]string{},
+			Mode:         AgentModeAgent,
+			BasePrompt:   AgentPlan,
+			SystemPrompt: "",
+			SourcePath:   "",
 		},
 	}
+	c.mergeCustomAgents(agents)
 	c.Agents = agents
+}
+
+// reservedAgentIDs are built-in ids plus the subagent shortcut names. A custom
+// agent may never shadow them.
+var reservedAgentIDs = map[string]bool{
+	AgentCoder: true,
+	AgentTask:  true,
+	AgentPlan:  true,
+	"read":     true,
+	"write":    true,
+}
+
+// parseAgentMode maps a frontmatter mode string onto an AgentMode. It reports
+// false for values it does not recognise.
+func parseAgentMode(mode string) (AgentMode, bool) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "subagent":
+		return AgentModeSubagent, true
+	case "primary", "agent":
+		return AgentModeAgent, true
+	case "all":
+		return AgentModeAll, true
+	default:
+		return AgentModeSubagent, false
+	}
+}
+
+// customAgentCandidate is a parsed custom agent awaiting base resolution.
+type customAgentCandidate struct {
+	file   agents.File
+	mode   AgentMode
+	model  *SelectedModel
+	effort string
+}
+
+// mergeCustomAgents discovers custom agents under Options.AgentsPaths and adds
+// them to builtins. Invalid files are logged and skipped; this never fails.
+func (c *Config) mergeCustomAgents(builtins map[string]Agent) {
+	files, errs := agents.Discover(c.Options.AgentsPaths)
+	for _, err := range errs {
+		slog.Warn("Skipping custom agent file", "error", err)
+	}
+
+	candidates := make(map[string]customAgentCandidate, len(files))
+	order := make([]string, 0, len(files))
+	for _, file := range files {
+		if file.Disabled {
+			continue
+		}
+		if reservedAgentIDs[file.ID] {
+			slog.Warn("Ignoring custom agent with reserved id", "id", file.ID, "path", file.SourcePath)
+			continue
+		}
+		mode, ok := parseAgentMode(file.Mode)
+		if !ok {
+			slog.Warn("Custom agent has unknown mode; treating as subagent", "id", file.ID, "mode", file.Mode)
+		}
+
+		var (
+			selection *SelectedModel
+			effort    string
+		)
+		if file.Model != "" {
+			provider, model, parsedEffort, err := ParseModelRef(file.Model)
+			if err != nil {
+				slog.Warn("Ignoring custom agent with invalid model reference", "id", file.ID, "model", file.Model, "error", err)
+				continue
+			}
+			selection = &SelectedModel{
+				Provider:        provider,
+				Model:           model,
+				ReasoningEffort: parsedEffort,
+			}
+			effort = parsedEffort
+		}
+
+		if _, exists := candidates[file.ID]; !exists {
+			order = append(order, file.ID)
+		}
+		candidates[file.ID] = customAgentCandidate{
+			file:   file,
+			mode:   mode,
+			model:  selection,
+			effort: effort,
+		}
+	}
+
+	resolved := make(map[string]Agent, len(candidates))
+	resolving := make(map[string]bool, len(candidates))
+
+	var resolve func(id string) (Agent, bool)
+	resolve = func(id string) (Agent, bool) {
+		if agent, ok := builtins[id]; ok {
+			return agent, true
+		}
+		if agent, ok := resolved[id]; ok {
+			return agent, true
+		}
+		candidate, ok := candidates[id]
+		if !ok {
+			return Agent{}, false
+		}
+		if resolving[id] {
+			slog.Warn("Custom agent base cycle detected", "id", id)
+			return Agent{}, false
+		}
+		resolving[id] = true
+		defer delete(resolving, id)
+
+		baseID := candidate.file.Base
+		if baseID == "" {
+			if candidate.mode == AgentModeSubagent {
+				baseID = AgentTask
+			} else {
+				baseID = AgentCoder
+			}
+		}
+
+		base, ok := resolve(baseID)
+		if !ok {
+			slog.Warn("Skipping custom agent whose base could not be resolved", "id", id, "base", baseID)
+			return Agent{}, false
+		}
+
+		agent := Agent{
+			ID:           candidate.file.ID,
+			Name:         candidate.file.Name,
+			Description:  candidate.file.Description,
+			Model:        SelectedModelTypeLarge,
+			AllowedTools: base.AllowedTools,
+			AllowedMCP:   base.AllowedMCP,
+			ContextPaths: base.ContextPaths,
+			Mode:         candidate.mode,
+			SourcePath:   candidate.file.SourcePath,
+			// Use the base's scaffold id rather than the immediate base id:
+			// a custom-on-custom chain must still resolve to a built-in
+			// prompt template (coder/task/plan).
+			BasePrompt:     base.BasePrompt,
+			SystemPrompt:   candidate.file.Body,
+			ModelSelection: candidate.model,
+			ModelEffort:    candidate.effort,
+		}
+		if candidate.file.Tools != nil {
+			agent.AllowedTools = candidate.file.Tools
+		}
+
+		resolved[id] = agent
+		return agent, true
+	}
+
+	for _, id := range order {
+		if agent, ok := resolve(id); ok {
+			builtins[id] = agent
+		}
+	}
 }
 
 func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {

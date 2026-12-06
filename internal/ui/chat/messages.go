@@ -332,8 +332,10 @@ type AssistantInfoItem struct {
 	expanded bool
 }
 
-var _ Expandable = (*AssistantInfoItem)(nil)
-var _ list.MouseClickable = (*AssistantInfoItem)(nil)
+var (
+	_ Expandable          = (*AssistantInfoItem)(nil)
+	_ list.MouseClickable = (*AssistantInfoItem)(nil)
+)
 
 // NewAssistantInfoItem creates a new AssistantInfoItem. The optional steps
 // are the assistant finishes for the turn; when omitted the item falls back

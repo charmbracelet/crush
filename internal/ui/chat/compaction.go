@@ -29,10 +29,12 @@ type CompactionMessageItem struct {
 	expanded bool
 }
 
-var _ MessageItem = (*CompactionMessageItem)(nil)
-var _ Expandable = (*CompactionMessageItem)(nil)
-var _ list.MouseClickable = (*CompactionMessageItem)(nil)
-var _ KeyEventHandler = (*CompactionMessageItem)(nil)
+var (
+	_ MessageItem         = (*CompactionMessageItem)(nil)
+	_ Expandable          = (*CompactionMessageItem)(nil)
+	_ list.MouseClickable = (*CompactionMessageItem)(nil)
+	_ KeyEventHandler     = (*CompactionMessageItem)(nil)
+)
 
 // NewCompactionMessageItem creates a [CompactionMessageItem] for a summary
 // message.

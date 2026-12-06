@@ -57,7 +57,7 @@ func (m *UI) composerRowsAboveTextarea() int {
 // already be sized to width-composerFrameWidth so the frame fits inside the
 // editor area.
 func (m *UI) frameComposer(width int, body string) string {
-	var style = m.com.Styles.Editor.Frame
+	style := m.com.Styles.Editor.Frame
 	switch {
 	case m.bangMode && m.focus == uiFocusEditor:
 		style = m.com.Styles.Editor.FrameShell

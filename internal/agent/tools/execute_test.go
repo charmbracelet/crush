@@ -48,5 +48,3 @@ func TestExecuteToolEmptyCode(t *testing.T) {
 	require.True(t, resp.IsError)
 	require.Equal(t, "code is required", resp.Content)
 }
-
-

@@ -54,7 +54,7 @@ func TestFrameComposerTintRoutesByModeAndFocus(t *testing.T) {
 	const body = "hello"
 
 	render := func(styleName string) string {
-		var style = u.com.Styles.Editor.Frame
+		style := u.com.Styles.Editor.Frame
 		switch styleName {
 		case "blurred":
 			style = u.com.Styles.Editor.FrameBlurred

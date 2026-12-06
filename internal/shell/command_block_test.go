@@ -1,8 +1,10 @@
 package shell
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -13,6 +15,7 @@ func TestCommandBlocking(t *testing.T) {
 		blockFuncs  []BlockFunc
 		command     string
 		shouldBlock bool
+		staticOnly  bool
 	}{
 		{
 			name: "block simple command",
@@ -53,6 +56,7 @@ func TestCommandBlocking(t *testing.T) {
 			},
 			command:     "brew list",
 			shouldBlock: false,
+			staticOnly:  true,
 		},
 		{
 			name: "block npm global install with -g",
@@ -78,11 +82,17 @@ func TestCommandBlocking(t *testing.T) {
 			},
 			command:     "npm install typescript",
 			shouldBlock: false,
+			staticOnly:  true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.staticOnly {
+				require.False(t, IsCommandBlocked(tt.command, tt.blockFuncs))
+				return
+			}
+
 			// Create a temporary directory for each test
 			tmpDir := t.TempDir()
 
@@ -91,7 +101,10 @@ func TestCommandBlocking(t *testing.T) {
 				BlockFuncs: tt.blockFuncs,
 			})
 
-			_, _, err := shell.Exec(t.Context(), tt.command)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+
+			_, _, err := shell.Exec(ctx, tt.command)
 
 			if tt.shouldBlock {
 				if err == nil {

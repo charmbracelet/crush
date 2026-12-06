@@ -60,6 +60,7 @@ func killWithin(t *testing.T, manager *BackgroundShellManager, id string, limit 
 // pipe open after its parent exits. The exec handler's WaitDelay must unblock
 // cmd.Wait so the job finishes and Kill returns.
 func TestKill_SetsidDescendantHoldsPipe(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("setsid"); err != nil {
 		t.Skip("setsid not available")
 	}
@@ -79,6 +80,7 @@ func TestKill_SetsidDescendantHoldsPipe(t *testing.T) {
 // finishes about WaitDelay (killTimeout + 1s) after the parent exits, and
 // the rest of the script still runs with a clean status.
 func TestJobCompletesWhenBackgroundedChildHoldsPipe(t *testing.T) {
+	t.Parallel()
 	reapSleep(t, "8")
 	manager := newBackgroundShellManager()
 
@@ -142,6 +144,7 @@ func TestRun_NonZeroExitKeptWhenBackgroundedChildHoldsPipe(t *testing.T) {
 // and cmd.Wait blocks forever. The child ignores SIGINT, so this also covers
 // the SIGKILL escalation.
 func TestKill_ShebangScriptChild(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	script := filepath.Join(dir, "hang.sh")
 	// The child records its own PID only once SIGINT is ignored.

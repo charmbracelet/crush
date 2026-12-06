@@ -8,6 +8,11 @@ set -euo pipefail
 
 export CGO_ENABLED=0 GOEXPERIMENT=greenteagc
 
+# Build into a scratch file so tag checks never leave a `crush` binary in the
+# working tree.
+BUILD_OUT="$(mktemp)"
+trap 'rm -f "$BUILD_OUT"' EXIT
+
 ALL_TAGS="noq notelemetry noturtle nojs nogoogle nobedrock"
 
 pkgs_for_tag() {
@@ -48,7 +53,7 @@ mode="${1:-}"
 
 if [ "$mode" = "--all" ]; then
 	echo "== go build -tags '$ALL_TAGS' ."
-	go build -tags "$ALL_TAGS" .
+	go build -tags "$ALL_TAGS" -o "$BUILD_OUT" .
 	echo "== go test -tags '$ALL_TAGS' ./..."
 	go test -tags "$ALL_TAGS" ./...
 	exit 0
@@ -74,7 +79,7 @@ fi
 for tag in $ALL_TAGS; do
 	pkgs="$(existing_pkgs "$(pkgs_for_tag "$tag")")"
 	echo "== go build -tags $tag ."
-	go build -tags "$tag" .
+	go build -tags "$tag" -o "$BUILD_OUT" .
 	echo "== go test -tags $tag $pkgs"
 	# shellcheck disable=SC2086 # $pkgs is an intentional word list.
 	go test -tags "$tag" $pkgs

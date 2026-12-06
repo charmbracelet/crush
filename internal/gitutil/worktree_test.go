@@ -19,9 +19,20 @@ func runGitCmd(t *testing.T, dir string, args ...string) string {
 	return string(out)
 }
 
-func initRepo(t *testing.T) string {
+// tempDir returns a temporary directory with symlinks resolved. On macOS
+// t.TempDir() lives under /var, a symlink to /private/var, while Git
+// reports the resolved path; canonicalizing keeps path comparisons stable.
+func tempDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
+	resolved, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+	return resolved
+}
+
+func initRepo(t *testing.T) string {
+	t.Helper()
+	dir := tempDir(t)
 	runGitCmd(t, dir, "init", "-q")
 	runGitCmd(t, dir, "config", "user.email", "test@example.com")
 	runGitCmd(t, dir, "config", "user.name", "Test")
@@ -52,7 +63,7 @@ func TestRepoRootAndListWorktrees(t *testing.T) {
 func TestWorktreeCreateListAndRemove(t *testing.T) {
 	ctx := context.Background()
 	repo := initRepo(t)
-	path := filepath.Join(t.TempDir(), "feature")
+	path := filepath.Join(tempDir(t), "feature")
 
 	exists, err := BranchExists(ctx, repo, "feature")
 	require.NoError(t, err)
@@ -89,7 +100,7 @@ func TestAddWorktreeUsesExistingBranch(t *testing.T) {
 	ctx := context.Background()
 	repo := initRepo(t)
 	runGitCmd(t, repo, "branch", "existing")
-	path := filepath.Join(t.TempDir(), "existing")
+	path := filepath.Join(tempDir(t), "existing")
 
 	require.NoError(t, AddWorktree(ctx, repo, path, "existing", false))
 	entries, err := ListWorktrees(ctx, repo)

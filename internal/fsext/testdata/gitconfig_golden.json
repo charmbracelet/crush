@@ -1,0 +1,36 @@
+{
+  "cases": [
+    {
+      "content": "[core]\n\texcludesFile = ~/.ignore\n",
+      "want": "~/.ignore"
+    },
+    {
+      "content": "[core]\nexcludesfile=/x/ignore\n",
+      "want": "/x/ignore"
+    },
+    {
+      "content": "[core]\nexcludesFile=/first\n\texcludesfile=/second\n",
+      "want": "/second"
+    },
+    {
+      "content": "# comment\n[core]\n\tEXCLUDESFILE = /upper\n; another\n",
+      "want": "/upper"
+    },
+    {
+      "content": "[core \"x\"]\n\texcludesFile = /wrong\n[core]\n\texcludesFile = /right\n",
+      "want": "/right"
+    },
+    {
+      "content": "[core]\n\texcludesFile = \"/quoted path/ignore\"\n",
+      "want": "/quoted path/ignore"
+    },
+    {
+      "content": "[other]\n\texcludesFile = /wrong\n",
+      "want": ""
+    },
+    {
+      "content": "",
+      "want": ""
+    }
+  ]
+}

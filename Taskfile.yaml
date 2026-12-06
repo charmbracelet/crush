@@ -5,8 +5,6 @@ version: "3"
 vars:
   VERSION:
     sh: git describe --long 2>/dev/null || echo ""
-  RACE:
-    sh: test -f race.log && echo "1" || echo ""
 
 env:
   CGO_ENABLED: 0
@@ -43,9 +41,9 @@ tasks:
   build:
     desc: Run build
     vars:
-      LDFLAGS: '-s -w {{if .VERSION}}-X github.com/charmbracelet/crush/internal/version.Version={{.VERSION}}{{end}}'
+      LDFLAGS: '-s -w -buildid= {{if .VERSION}}-X github.com/charmbracelet/crush/internal/version.Version={{.VERSION}}{{end}}'
     cmds:
-      - "go build -v -trimpath {{if .RACE}}-race{{end}} -ldflags=\"{{.LDFLAGS}}\" ."
+      - "go build -v -trimpath -buildvcs=false -ldflags=\"{{.LDFLAGS}}\" ."
     sources:
       - ./**/*.go
       - go.mod
@@ -59,7 +57,7 @@ tasks:
     desc: Run build
     cmds:
       - task: build
-      - "./crush{{exeExt}} {{.CLI_ARGS}} {{if .RACE}}2>race.log{{end}}"
+      - "./crush{{exeExt}} {{.CLI_ARGS}}"
 
   run:catwalk:
     desc: Run build with local Catwalk
@@ -127,10 +125,10 @@ tasks:
   install:
     desc: Install the application
     vars:
-      LDFLAGS: '-s -w {{if .VERSION}}-X github.com/charmbracelet/crush/internal/version.Version={{.VERSION}}{{end}}'
+      LDFLAGS: '-s -w -buildid= {{if .VERSION}}-X github.com/charmbracelet/crush/internal/version.Version={{.VERSION}}{{end}}'
     cmds:
       - task: fetch-tags
-      - go install -trimpath -ldflags="{{.LDFLAGS}}" -v .
+      - go install -trimpath -buildvcs=false -ldflags="{{.LDFLAGS}}" -v .
     sources:
       - ./**/*.go
       - go.mod

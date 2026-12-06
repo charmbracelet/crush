@@ -10,7 +10,6 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
-	"charm.land/fantasy/providers/bedrock"
 	"charm.land/fantasy/providers/openaicompat"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/discover"
@@ -525,7 +524,7 @@ func TestGetProviderOptionsReasoningEffort(t *testing.T) {
 		providerType catwalk.Type
 	}{
 		{"anthropic honors reasoning_effort", catwalk.Type(anthropic.Name)},
-		{"bedrock honors reasoning_effort", catwalk.Type(bedrock.Name)},
+		{"bedrock honors reasoning_effort", catwalk.Type(bedrockProviderName)},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

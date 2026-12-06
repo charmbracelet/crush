@@ -1,3 +1,5 @@
+//go:build !noq
+
 package shell
 
 import (

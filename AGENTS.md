@@ -103,7 +103,17 @@ internal/
 
 ## Build/Test/Lint Commands
 
-- **Build**: `go build .` or `go run .`
+- **Build**: `go build .` or `go run .`. For a release-style stripped binary:
+  `CGO_ENABLED=0 GOEXPERIMENT=greenteagc go build -trimpath -buildvcs=false
+  -ldflags="-s -w -buildid=" .`
+- **Optional-feature build tags**: `nobedrock`, `nogoogle`, `nojs`,
+  `noturtle`, `notelemetry`, `noq`. Default builds include every feature; pass
+  e.g. `-tags nojs` to drop the JavaScript sandbox. `nogoogle`/`nobedrock` are
+  feature gates (their dependency graphs stay because `fantasy/providers`
+  imports them); see `docs/plans/build-size-and-time.md`. Build and test every
+  tag with `./scripts/check-build-tags.sh` (`--vet-only` for a fast pass,
+  `--all` for the combined tag set).
+- **Tiny UPX artifact (opt-in)**: `TINY_TAGS=nobedrock,nogoogle,nojs,noturtle,notelemetry,noq ./scripts/build-tiny.sh` (requires `upx`; see `.github/workflows/tiny.yml`).
 - **Test (fast local loop, no race)**: `task test` or `go test ./...`
   (run a single test:
   `go test ./internal/agent/tools -run TestNewAliasResolverFiltersAliases`)

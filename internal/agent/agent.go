@@ -29,8 +29,6 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
-	"charm.land/fantasy/providers/bedrock"
-	"charm.land/fantasy/providers/google"
 	"charm.land/fantasy/providers/openai"
 	"charm.land/fantasy/providers/openrouter"
 	"charm.land/fantasy/providers/vercel"
@@ -1159,11 +1157,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 					currentAssistant.AppendReasoningSignature(reasoning.Signature)
 				}
 			}
-			if googleData, ok := reasoning.ProviderMetadata[google.Name]; ok {
-				if reasoning, ok := googleData.(*google.ReasoningMetadata); ok {
-					currentAssistant.AppendThoughtSignature(reasoning.Signature, reasoning.ToolID)
-				}
-			}
+			appendGoogleReasoningMetadata(currentAssistant, reasoning)
 			if openaiData, ok := reasoning.ProviderMetadata[openai.Name]; ok {
 				if reasoning, ok := openaiData.(*openai.ResponsesReasoningMetadata); ok {
 					currentAssistant.SetReasoningResponsesData(reasoning)
@@ -1777,7 +1771,7 @@ func (a *sessionAgent) getCacheControlOptions() fantasy.ProviderOptions {
 		anthropic.Name: &anthropic.ProviderCacheControlOptions{
 			CacheControl: anthropic.CacheControl{Type: "ephemeral"},
 		},
-		bedrock.Name: &anthropic.ProviderCacheControlOptions{
+		bedrockProviderName: &anthropic.ProviderCacheControlOptions{
 			CacheControl: anthropic.CacheControl{Type: "ephemeral"},
 		},
 		vercel.Name: &anthropic.ProviderCacheControlOptions{

@@ -1,3 +1,5 @@
+//go:build !noq
+
 package shell
 
 import (
@@ -11,6 +13,10 @@ import (
 	"github.com/itchyny/gojq"
 	"mvdan.cc/sh/v3/interp"
 )
+
+func init() {
+	RegisterBuiltin("jq", handleJQ)
+}
 
 const jqUsage = `jq - Go implementation of jq (gojq 0.12.19 builtin)
 

@@ -1,0 +1,57 @@
+//go:build !nojs
+
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/charmbracelet/crush/internal/codemode"
+)
+
+func TestExecuteToolRun(t *testing.T) {
+	t.Parallel()
+
+	catalog := codemode.Catalog{
+		Tools: []codemode.Tool{{
+			Name:        "ping",
+			Description: "echo args",
+			Run: func(_ context.Context, args map[string]any) (codemode.Result, error) {
+				b, _ := json.Marshal(args)
+				return codemode.Result{Output: string(b)}, nil
+			},
+		}},
+	}
+	tool := NewExecuteTool(func() codemode.Catalog { return catalog }, codemode.Options{})
+
+	resp := runExecute(t, tool, `return tools.ping({ x: 1 })`)
+	require.False(t, resp.IsError)
+	require.Contains(t, resp.Content, `"x":1`)
+
+	var meta ExecuteResponseMetadata
+	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+	require.Len(t, meta.ToolCalls, 1)
+	require.Equal(t, "ping", meta.ToolCalls[0].Name)
+}
+
+func TestExecuteToolThrow(t *testing.T) {
+	t.Parallel()
+
+	tool := NewExecuteTool(func() codemode.Catalog { return codemode.Catalog{} }, codemode.Options{})
+	resp := runExecute(t, tool, `throw new Error("boom")`)
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "boom")
+}
+
+func TestExecuteToolConsole(t *testing.T) {
+	t.Parallel()
+
+	tool := NewExecuteTool(func() codemode.Catalog { return codemode.Catalog{} }, codemode.Options{})
+	resp := runExecute(t, tool, `console.log("hello from console")`)
+	require.False(t, resp.IsError)
+	require.True(t, strings.Contains(resp.Content, "hello from console"))
+}

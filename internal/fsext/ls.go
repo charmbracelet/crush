@@ -13,8 +13,6 @@ import (
 	"github.com/charlievieth/fastwalk"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/home"
-	gitconfig "github.com/go-git/go-git/v5/config"
-	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 )
 
 // fastIgnoreDirs is a set of directory names that are always ignored.
@@ -43,7 +41,7 @@ var fastIgnoreDirs = map[string]bool{
 // commonIgnorePatterns contains commonly ignored files and directories.
 // Note: Exact directory names that are in fastIgnoreDirs are handled there for O(1) lookup.
 // This list contains wildcard patterns and file-specific patterns.
-var commonIgnorePatterns = sync.OnceValue(func() []gitignore.Pattern {
+var commonIgnorePatterns = sync.OnceValue(func() []ignorePattern {
 	patterns := []string{
 		// IDE and editor files (wildcards)
 		"*.swp",
@@ -84,15 +82,9 @@ var commonIgnorePatterns = sync.OnceValue(func() []gitignore.Pattern {
 
 // gitGlobalIgnorePatterns returns patterns from git's global excludes file
 // (core.excludesFile), following git's config resolution order.
-var gitGlobalIgnorePatterns = sync.OnceValue(func() []gitignore.Pattern {
-	cfg, err := gitconfig.LoadConfig(gitconfig.GlobalScope)
-	if err != nil {
-		slog.Debug("Failed to load global git config", "error", err)
-		return nil
-	}
-
+var gitGlobalIgnorePatterns = sync.OnceValue(func() []ignorePattern {
 	excludesFilePath := cmp.Or(
-		cfg.Raw.Section("core").Options.Get("excludesfile"),
+		gitGlobalExcludesFile(),
 		filepath.Join(home.Config(), "git", "ignore"),
 	)
 	excludesFilePath = home.Long(excludesFilePath)
@@ -110,7 +102,7 @@ var gitGlobalIgnorePatterns = sync.OnceValue(func() []gitignore.Pattern {
 
 // crushGlobalIgnorePatterns returns patterns from the user's
 // ~/.config/crush/ignore file.
-var crushGlobalIgnorePatterns = sync.OnceValue(func() []gitignore.Pattern {
+var crushGlobalIgnorePatterns = sync.OnceValue(func() []ignorePattern {
 	name := filepath.Join(home.Config(), "crush", "ignore")
 	bts, err := os.ReadFile(name)
 	if err != nil {
@@ -125,14 +117,14 @@ var crushGlobalIgnorePatterns = sync.OnceValue(func() []gitignore.Pattern {
 
 // parsePatterns parses gitignore pattern strings into Pattern objects.
 // domain is the path components where the patterns are defined (nil for global).
-func parsePatterns(lines []string, domain []string) []gitignore.Pattern {
-	var patterns []gitignore.Pattern
+func parsePatterns(lines []string, domain []string) []ignorePattern {
+	var patterns []ignorePattern
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		patterns = append(patterns, gitignore.ParsePattern(line, domain))
+		patterns = append(patterns, parseIgnorePattern(line, domain))
 	}
 	return patterns
 }
@@ -140,18 +132,18 @@ func parsePatterns(lines []string, domain []string) []gitignore.Pattern {
 type directoryLister struct {
 	// dirPatterns caches parsed patterns from .gitignore/.crushignore for each directory.
 	// This avoids re-reading files when building combined matchers.
-	dirPatterns *csync.Map[string, []gitignore.Pattern]
+	dirPatterns *csync.Map[string, []ignorePattern]
 	// combinedMatchers caches a combined matcher for each directory that includes
 	// all ancestor patterns. This allows O(1) matching per file.
-	combinedMatchers *csync.Map[string, gitignore.Matcher]
+	combinedMatchers *csync.Map[string, *ignoreMatcher]
 	rootPath         string
 }
 
 func NewDirectoryLister(rootPath string) *directoryLister {
 	return &directoryLister{
 		rootPath:         rootPath,
-		dirPatterns:      csync.NewMap[string, []gitignore.Pattern](),
-		combinedMatchers: csync.NewMap[string, gitignore.Matcher](),
+		dirPatterns:      csync.NewMap[string, []ignorePattern](),
+		combinedMatchers: csync.NewMap[string, *ignoreMatcher](),
 	}
 }
 
@@ -166,9 +158,9 @@ func pathToComponents(path string) []string {
 
 // getDirPatterns returns the parsed patterns for a specific directory's
 // .gitignore and .crushignore files. Results are cached.
-func (dl *directoryLister) getDirPatterns(dir string) []gitignore.Pattern {
-	return dl.dirPatterns.GetOrSet(dir, func() []gitignore.Pattern {
-		var allPatterns []gitignore.Pattern
+func (dl *directoryLister) getDirPatterns(dir string) []ignorePattern {
+	return dl.dirPatterns.GetOrSet(dir, func() []ignorePattern {
+		var allPatterns []ignorePattern
 
 		relPath, _ := filepath.Rel(dl.rootPath, dir)
 		var domain []string
@@ -190,9 +182,9 @@ func (dl *directoryLister) getDirPatterns(dir string) []gitignore.Pattern {
 // getCombinedMatcher returns a matcher that combines all gitignore patterns
 // from the root to the given directory, plus common patterns and home patterns.
 // Results are cached per directory, and we reuse parent directory matchers.
-func (dl *directoryLister) getCombinedMatcher(dir string) gitignore.Matcher {
-	return dl.combinedMatchers.GetOrSet(dir, func() gitignore.Matcher {
-		var allPatterns []gitignore.Pattern
+func (dl *directoryLister) getCombinedMatcher(dir string) *ignoreMatcher {
+	return dl.combinedMatchers.GetOrSet(dir, func() *ignoreMatcher {
+		var allPatterns []ignorePattern
 
 		// Add common patterns first (lowest priority).
 		allPatterns = append(allPatterns, commonIgnorePatterns()...)
@@ -217,7 +209,7 @@ func (dl *directoryLister) getCombinedMatcher(dir string) gitignore.Matcher {
 			allPatterns = append(allPatterns, dl.getDirPatterns(currentPath)...)
 		}
 
-		return gitignore.NewMatcher(allPatterns)
+		return newIgnoreMatcher(allPatterns)
 	})
 }
 

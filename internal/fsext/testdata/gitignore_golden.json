@@ -1,0 +1,478 @@
+{
+  "cases": [
+    {
+      "lines": [
+        "*.log"
+      ],
+      "path": [
+        "a.log"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "*.log"
+      ],
+      "path": [
+        "sub",
+        "a.log"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "*.log"
+      ],
+      "path": [
+        "a.log",
+        "b"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "build"
+      ],
+      "path": [
+        "a",
+        "build",
+        "b.go"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "build"
+      ],
+      "path": [
+        "a",
+        "build"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "build"
+      ],
+      "path": [
+        "buildx"
+      ],
+      "is_dir": false,
+      "match": false
+    },
+    {
+      "lines": [
+        "build/"
+      ],
+      "path": [
+        "build"
+      ],
+      "is_dir": true,
+      "match": true
+    },
+    {
+      "lines": [
+        "build/"
+      ],
+      "path": [
+        "a",
+        "build"
+      ],
+      "is_dir": false,
+      "match": false
+    },
+    {
+      "lines": [
+        "build/"
+      ],
+      "path": [
+        "a",
+        "build"
+      ],
+      "is_dir": true,
+      "match": true
+    },
+    {
+      "lines": [
+        "/build"
+      ],
+      "path": [
+        "build"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "/build"
+      ],
+      "path": [
+        "a",
+        "build"
+      ],
+      "is_dir": false,
+      "match": false
+    },
+    {
+      "lines": [
+        "foo/bar"
+      ],
+      "path": [
+        "foo",
+        "bar"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "foo/bar"
+      ],
+      "path": [
+        "x",
+        "foo",
+        "bar"
+      ],
+      "is_dir": false,
+      "match": false
+    },
+    {
+      "lines": [
+        "foo/**/bar"
+      ],
+      "path": [
+        "foo",
+        "a",
+        "b",
+        "bar"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "foo/**/bar"
+      ],
+      "path": [
+        "foo",
+        "bar"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "**/foo"
+      ],
+      "path": [
+        "a",
+        "foo"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "foo/**"
+      ],
+      "path": [
+        "foo",
+        "a",
+        "b"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "*.go"
+      ],
+      "path": [
+        "a.go"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "*.log",
+        "!keep.log"
+      ],
+      "path": [
+        "keep.log"
+      ],
+      "is_dir": false,
+      "match": false
+    },
+    {
+      "lines": [
+        "!keep.log",
+        "*.log"
+      ],
+      "path": [
+        "keep.log"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "[a-c].txt"
+      ],
+      "path": [
+        "b.txt"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "[a-c].txt"
+      ],
+      "path": [
+        "d.txt"
+      ],
+      "is_dir": false,
+      "match": false
+    },
+    {
+      "lines": [
+        "\\#foo"
+      ],
+      "path": [
+        "#foo"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "\\!foo"
+      ],
+      "path": [
+        "!foo"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "foo   "
+      ],
+      "path": [
+        "foo"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "foo\\ "
+      ],
+      "path": [
+        "foo "
+      ],
+      "is_dir": false,
+      "match": false
+    },
+    {
+      "lines": [
+        "# comment",
+        "",
+        "real.log"
+      ],
+      "path": [
+        "real.log"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "sub"
+      ],
+      "domain": [
+        "a"
+      ],
+      "path": [
+        "a",
+        "sub",
+        "x"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "sub"
+      ],
+      "domain": [
+        "a"
+      ],
+      "path": [
+        "b",
+        "sub"
+      ],
+      "is_dir": false,
+      "match": false
+    },
+    {
+      "lines": [
+        "*.log"
+      ],
+      "domain": [
+        "a",
+        "b"
+      ],
+      "path": [
+        "a",
+        "b",
+        "x.log"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "*.log"
+      ],
+      "domain": [
+        "a",
+        "b"
+      ],
+      "path": [
+        "a",
+        "x.log"
+      ],
+      "is_dir": false,
+      "match": false
+    },
+    {
+      "lines": [
+        "a/**/b"
+      ],
+      "path": [
+        "a",
+        "x",
+        "y",
+        "b"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "a/**/b"
+      ],
+      "path": [
+        "a",
+        "b"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "**"
+      ],
+      "path": [
+        "anything"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "**/"
+      ],
+      "path": [
+        "anything"
+      ],
+      "is_dir": true,
+      "match": true
+    },
+    {
+      "lines": [
+        "!foo/bar"
+      ],
+      "path": [
+        "foo",
+        "bar"
+      ],
+      "is_dir": false,
+      "match": false
+    },
+    {
+      "lines": [
+        "foo/*"
+      ],
+      "path": [
+        "foo",
+        "bar"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "foo/*"
+      ],
+      "path": [
+        "foo",
+        "x",
+        "bar"
+      ],
+      "is_dir": false,
+      "match": true
+    },
+    {
+      "lines": [
+        "foo/"
+      ],
+      "path": [
+        "foo"
+      ],
+      "is_dir": true,
+      "match": true
+    },
+    {
+      "lines": [
+        "foo/"
+      ],
+      "path": [
+        "foo"
+      ],
+      "is_dir": false,
+      "match": false
+    },
+    {
+      "lines": [
+        "*.log",
+        "!important/*.log"
+      ],
+      "path": [
+        "important",
+        "a.log"
+      ],
+      "is_dir": false,
+      "match": false
+    },
+    {
+      "lines": [
+        "*.log",
+        "!important/*.log"
+      ],
+      "path": [
+        "other",
+        "a.log"
+      ],
+      "is_dir": false,
+      "match": true
+    }
+  ]
+}

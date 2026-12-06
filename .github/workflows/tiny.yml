@@ -1,0 +1,72 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: tiny
+
+# Manual-only: this workflow never runs on push/tag/release. It produces
+# opt-in, UPX-compressed artifacts for inspection; it does not publish
+# anything to a release.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tiny-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tiny:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, windows]
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+          check-latest: true
+      - name: Install UPX
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y upx-ucl
+      - name: Build tiny binary
+        id: build
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          TINY_TAGS: nobedrock,nogoogle,nojs,noturtle,notelemetry,noq
+        run: |
+          ./scripts/build-tiny.sh
+          if [ "${{ matrix.goos }}" = "windows" ]; then
+            echo "artifact_path=crush-tiny_${{ matrix.goos }}_${{ matrix.goarch }}.exe" >> "$GITHUB_OUTPUT"
+          else
+            echo "artifact_path=crush-tiny_${{ matrix.goos }}_${{ matrix.goarch }}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Upload artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: crush-tiny_${{ matrix.goos }}_${{ matrix.goarch }}
+          path: ${{ steps.build.outputs.artifact_path }}
+          if-no-files-found: error
+          retention-days: 7
+      - name: Record size and SHA256
+        env:
+          ARTIFACT_PATH: ${{ steps.build.outputs.artifact_path }}
+        run: |
+          {
+            echo "### crush-tiny_${{ matrix.goos }}_${{ matrix.goarch }}"
+            echo ""
+            echo '```'
+            ls -l "$ARTIFACT_PATH"
+            sha256sum "$ARTIFACT_PATH"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

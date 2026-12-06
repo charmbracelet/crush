@@ -14,7 +14,6 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
-	"charm.land/fantasy/providers/google"
 	"charm.land/fantasy/providers/openai"
 	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/x/ansi"
@@ -731,10 +730,7 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 				reasoningPart.ProviderOptions[openai.Name] = reasoning.ResponsesData
 			}
 			if reasoning.ThoughtSignature != "" {
-				reasoningPart.ProviderOptions[google.Name] = &google.ReasoningMetadata{
-					Signature: reasoning.ThoughtSignature,
-					ToolID:    reasoning.ToolID,
-				}
+				setGoogleReplayMetadata(&reasoningPart, reasoning)
 			}
 			parts = append(parts, reasoningPart)
 		}

@@ -96,7 +96,7 @@ func TestQueuedPrompt_ShowsOnSubmit(t *testing.T) {
 	m, ws := newQueueUI(t)
 
 	batch := m.sendMessage("next")
-	require.Equal(t, []string{"next"}, m.promptQueue.Items(), "the pill shows before the agent enqueues")
+	require.Equal(t, []string{"next"}, m.promptQueue.Items(), "the prompt shows before the agent enqueues")
 
 	// The agent enqueues it; the confirming fetch shows it once.
 	for _, cmd := range batch().(tea.BatchMsg) {
@@ -110,6 +110,7 @@ func TestQueuedPrompt_ShowsOnSubmit(t *testing.T) {
 	}
 	require.Equal(t, []string{"next"}, ws.queued)
 	require.Equal(t, []string{"next"}, m.promptQueue.Items())
+	require.Equal(t, []string{"queued: next"}, transcript(m), "the transcript ends with it")
 }
 
 func TestQueuedPrompt_RejectedSubmitLeavesPill(t *testing.T) {
@@ -121,7 +122,8 @@ func TestQueuedPrompt_RejectedSubmitLeavesPill(t *testing.T) {
 
 	_, next := m.Update(msg)
 	runCmds(m, next)
-	require.Zero(t, m.promptQueue.Shown(), "a rejected prompt leaves the pill once its fetch lands")
+	require.Zero(t, m.promptQueue.Shown(), "a rejected prompt leaves the queue once its fetch lands")
+	require.Empty(t, transcript(m))
 }
 
 // TestQueuedPrompt_DequeuedBeforeSubmitSettles covers a fetch that sees the
@@ -201,5 +203,5 @@ func TestQueuedPrompt_HiddenNeverShows(t *testing.T) {
 	m, _ := newQueueUI(t)
 
 	_ = m.sendMessageInternal("continue the plan", true)
-	require.Zero(t, m.promptQueue.Shown(), "a hidden prompt stays out of the pill")
+	require.Zero(t, m.promptQueue.Shown(), "a hidden prompt stays out of the queue")
 }

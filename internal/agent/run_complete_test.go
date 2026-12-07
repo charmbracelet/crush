@@ -333,8 +333,9 @@ func TestDrainQueueForStep_DroppedRunIDPublishesCancelledRunComplete(t *testing.
 	requireSingleCancelledRunComplete(t, ch, sessionID, "run-dropped")
 }
 
-// TestQueuedPromptsList_SkipsHidden pins that a hidden continuation is
-// counted for scheduling but never listed for the queue pill.
+// TestQueuedPromptsList_SkipsHidden pins that the continuations the agent
+// queues itself, a hidden one and one resuming a turn cut short by
+// compaction, are counted for scheduling but never listed as queued.
 func TestQueuedPromptsList_SkipsHidden(t *testing.T) {
 	t.Parallel()
 
@@ -349,8 +350,9 @@ func TestQueuedPromptsList_SkipsHidden(t *testing.T) {
 	a.messageQueue.Set(sessionID, []SessionAgentCall{
 		{SessionID: sessionID, Prompt: "visible"},
 		{SessionID: sessionID, Prompt: "continue the plan", HiddenUserMessage: true},
+		{SessionID: sessionID, Prompt: "the request compaction cut short", resumed: true},
 	})
 
-	require.Equal(t, 2, a.QueuedPrompts(sessionID))
+	require.Equal(t, 3, a.QueuedPrompts(sessionID))
 	require.Equal(t, []string{"visible"}, a.QueuedPromptsList(sessionID))
 }

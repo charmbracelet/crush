@@ -345,6 +345,7 @@ type Styles struct {
 		UserBlurred      lipgloss.Style
 		UserFocused      lipgloss.Style
 		UserQueued       lipgloss.Style // Bar of a prompt queued behind the running turn
+		UserQueuedBg     color.Color    // Card behind a queued prompt until it is sent
 		AssistantBlurred lipgloss.Style
 		AssistantFocused lipgloss.Style
 		NoContent        lipgloss.Style

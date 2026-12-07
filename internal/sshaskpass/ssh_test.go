@@ -228,14 +228,14 @@ func TestAskpassEnv(t *testing.T) {
 	defer DisableIntegration()
 
 	ConfigureIntegration(IntegrationConfig{
-		AskpassPath: "/tmp/x/ssh-askpass",
-		SocketPath:  "/tmp/x/ssh.sock",
+		AskpassPath: filepath.Join(os.TempDir(), "x", "ssh-askpass"),
+		SocketPath:  filepath.Join(os.TempDir(), "x", "ssh.sock"),
 	})
 
 	env := AskpassEnv()
-	require.Contains(t, env, "SSH_ASKPASS=/tmp/x/ssh-askpass")
+	require.Contains(t, env, "SSH_ASKPASS="+filepath.Join(os.TempDir(), "x", "ssh-askpass"))
 	require.Contains(t, env, "SSH_ASKPASS_REQUIRE=force")
-	require.Contains(t, env, "CRUSH_SSH_SOCK=/tmp/x/ssh.sock")
+	require.Contains(t, env, "CRUSH_SSH_SOCK="+filepath.Join(os.TempDir(), "x", "ssh.sock"))
 
 	DisableIntegration()
 	require.Nil(t, AskpassEnv())
@@ -326,7 +326,7 @@ func TestAskpassEnvFromConfiguredIntegration(t *testing.T) {
 	askpass := fakeAskpassShim(t)
 	ConfigureIntegration(IntegrationConfig{
 		AskpassPath: askpass,
-		SocketPath:  "/tmp/x/ssh.sock",
+		SocketPath:  filepath.Join(os.TempDir(), "x", "ssh.sock"),
 	})
 	require.Contains(t, AskpassEnv(), "SSH_ASKPASS="+askpass)
 }

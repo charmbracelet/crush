@@ -1,6 +1,7 @@
 package model
 
 import (
+	"os"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/agent"
@@ -20,7 +21,7 @@ func testDispatchItem(sty *styles.Styles, messageID, callID, label string) *chat
 	}, &message.ToolResult{
 		ToolCallID: callID,
 		Metadata:   `{"label":"` + label + `"}`,
-	}, false, "/tmp").(*chat.AgentToolMessageItem)
+	}, false, os.TempDir()).(*chat.AgentToolMessageItem)
 }
 
 func TestFoldSubAgentReportsAttachesToDispatch(t *testing.T) {

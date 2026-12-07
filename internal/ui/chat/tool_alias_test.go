@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"os"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/config"
@@ -59,7 +60,7 @@ func TestExtractMessageItemsCanonicalizesAliasTool(t *testing.T) {
 		&sty,
 		msg,
 		map[string]message.ToolResult{"c1": result},
-		"/tmp",
+		os.TempDir(),
 		WithToolAliasesForProvider(cfg, msg.Provider),
 	)
 	require.Len(t, items, 1)

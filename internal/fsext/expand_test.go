@@ -1,6 +1,7 @@
 package fsext
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -15,7 +16,7 @@ func TestExpand(t *testing.T) {
 		want  string
 	}{
 		{name: "plain", input: "hello", want: "hello"},
-		{name: "posix path", input: "/tmp/some dir/x", want: "/tmp/some dir/x"},
+		{name: "posix path", input: filepath.Join(os.TempDir(), "some dir", "x"), want: filepath.Join(os.TempDir(), "some dir", "x")},
 	}
 
 	for _, tt := range tests {

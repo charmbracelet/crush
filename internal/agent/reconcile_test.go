@@ -2,6 +2,8 @@ package agent
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -36,7 +38,7 @@ func reconcileTestAgent(id string) config.Agent {
 		Name:         id,
 		Description:  id,
 		Mode:         config.AgentModeAgent,
-		SourcePath:   "/tmp/" + id + ".md",
+		SourcePath:   filepath.Join(os.TempDir(), id+".md"),
 		BasePrompt:   config.AgentCoder,
 		SystemPrompt: "body",
 		AllowedTools: []string{"read"},

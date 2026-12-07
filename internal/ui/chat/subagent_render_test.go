@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -45,7 +46,7 @@ func TestDispatchHeaderShowsRunModel(t *testing.T) {
 		ToolCallID: "call-1",
 		Content:    `Started subagent "audit".`,
 		Metadata:   `{"label":"sasha-audit","run_model":"hyper/glm-5"}`,
-	}, false, "/tmp")
+	}, false, os.TempDir())
 	lines := renderPlain(t, item)
 	require.Contains(t, lines[0], "Subagent → Sasha audit (model=hyper/glm-5)")
 }
@@ -88,7 +89,7 @@ func TestDispatchAdoptsTheNameItWasGiven(t *testing.T) {
 		Name:     agent.SubagentToolName,
 		Input:    `{"prompt":"look","label":"audit"}`,
 		Finished: true,
-	}, nil, false, "/tmp")
+	}, nil, false, os.TempDir())
 	dispatch := item.(*AgentToolMessageItem)
 	require.Equal(t, "audit", dispatch.DispatchLabel())
 
@@ -108,12 +109,12 @@ func TestDispatchCollapsesToHeaderUntilExpanded(t *testing.T) {
 	sty := styles.CharmtonePantera()
 	item := NewToolMessageItem(&sty, "m", message.ToolCall{
 		ID: "c", Name: agent.SubagentToolName, Input: `{"prompt":"look","label":"r"}`, Finished: true,
-	}, &message.ToolResult{ToolCallID: "c", Metadata: `{"label":"betty-r"}`}, false, "/tmp").(*AgentToolMessageItem)
+	}, &message.ToolResult{ToolCallID: "c", Metadata: `{"label":"betty-r"}`}, false, os.TempDir()).(*AgentToolMessageItem)
 	for i := range collapsedNestedTools + 5 {
 		id := fmt.Sprintf("n%02d", i)
 		item.AddNestedTool(NewToolMessageItem(&sty, "m", message.ToolCall{
 			ID: id, Name: "read", Input: fmt.Sprintf(`{"path":"/tmp/f%02d.go"}`, i), Finished: true,
-		}, &message.ToolResult{ToolCallID: id}, false, "/tmp"))
+		}, &message.ToolResult{ToolCallID: id}, false, os.TempDir()))
 	}
 
 	lines := renderPlain(t, item)

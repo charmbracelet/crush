@@ -1,6 +1,8 @@
 package message
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"charm.land/fantasy"
@@ -16,7 +18,7 @@ func TestPartsRoundTrip(t *testing.T) {
 		ReasoningContent{Thinking: "hmm", Signature: "sig", ToolID: "t1", StartedAt: 1, FinishedAt: 2},
 		TextContent{Text: "hello"},
 		ImageURLContent{URL: "https://example.test/a.png", Detail: "high"},
-		BinaryContent{Path: "/tmp/a.bin", MIMEType: "application/octet-stream", Data: []byte{0, 1, 2}},
+		BinaryContent{Path: filepath.Join(os.TempDir(), "a.bin"), MIMEType: "application/octet-stream", Data: []byte{0, 1, 2}},
 		ToolCall{ID: "c1", Name: "shell", Input: `{"cmd":"ls"}`, ProviderExecuted: true, Finished: true},
 		ToolResult{ToolCallID: "c1", Name: "shell", Content: "out", MIMEType: "text/plain", IsError: true},
 		Finish{Reason: FinishReasonEndTurn, Time: 42, Message: "done"},

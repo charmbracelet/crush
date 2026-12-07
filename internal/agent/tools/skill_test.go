@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"sort"
 	"testing"
@@ -38,7 +39,7 @@ func TestFindSkill(t *testing.T) {
 		Name:          "go-doc",
 		Description:   "Go doc skill",
 		Instructions:  "Use go doc to look things up.",
-		SkillFilePath: "/tmp/skills/go-doc/SKILL.md",
+		SkillFilePath: filepath.Join(os.TempDir(), "skills", filepath.FromSlash("go-doc/SKILL.md")),
 	}
 	active := []*skills.Skill{skill}
 
@@ -46,7 +47,7 @@ func TestFindSkill(t *testing.T) {
 	require.NoError(t, err)
 	require.Same(t, skill, byName)
 
-	byPath, err := findSkill(active, "/tmp/skills/go-doc/SKILL.md")
+	byPath, err := findSkill(active, filepath.Join(os.TempDir(), "skills", filepath.FromSlash("go-doc/SKILL.md")))
 	require.NoError(t, err)
 	require.Same(t, skill, byPath)
 
@@ -59,8 +60,8 @@ func TestFindSkillNotFound(t *testing.T) {
 	t.Parallel()
 
 	active := []*skills.Skill{
-		{Name: "go-doc", SkillFilePath: "/tmp/skills/go-doc/SKILL.md"},
-		{Name: "bash", SkillFilePath: "/tmp/skills/bash/SKILL.md"},
+		{Name: "go-doc", SkillFilePath: filepath.Join(os.TempDir(), "skills", filepath.FromSlash("go-doc/SKILL.md"))},
+		{Name: "bash", SkillFilePath: filepath.Join(os.TempDir(), "skills", filepath.FromSlash("bash/SKILL.md"))},
 	}
 
 	_, err := findSkill(active, "missing")
@@ -81,8 +82,8 @@ func TestSkillDirectory(t *testing.T) {
 		skillDirectory(&skills.Skill{Builtin: true, SkillFilePath: "crush://skills/crush-config/SKILL.md"}),
 	)
 	require.Equal(t,
-		filepath.FromSlash("/tmp/skills/go-doc"),
-		skillDirectory(&skills.Skill{SkillFilePath: "/tmp/skills/go-doc/SKILL.md"}),
+		filepath.Join(os.TempDir(), "skills", "go-doc"),
+		skillDirectory(&skills.Skill{SkillFilePath: filepath.Join(os.TempDir(), "skills", filepath.FromSlash("go-doc/SKILL.md"))}),
 	)
 }
 
@@ -90,12 +91,12 @@ func TestFormatSkillContent(t *testing.T) {
 	t.Parallel()
 
 	skill := &skills.Skill{Name: "go-doc", Instructions: "  Do the thing.  "}
-	content := formatSkillContent(skill, "/tmp/skills/go-doc")
+	content := formatSkillContent(skill, filepath.Join(os.TempDir(), "skills", filepath.FromSlash("go-doc")))
 
 	require.Contains(t, content, `<skill_content name="go-doc">`)
 	require.Contains(t, content, "# Skill: go-doc")
 	require.Contains(t, content, "Do the thing.")
-	require.Contains(t, content, "Base directory for this skill: /tmp/skills/go-doc")
+	require.Contains(t, content, "Base directory for this skill: "+filepath.Join(os.TempDir(), "skills", "go-doc"))
 	require.Contains(t, content, "Relative paths in this skill (e.g., scripts/, reference/) are relative to this base directory.")
 	require.Contains(t, content, "</skill_content>")
 }
@@ -106,7 +107,7 @@ func TestSkillToolRunMarksLoaded(t *testing.T) {
 	skill := &skills.Skill{
 		Name:          "go-doc",
 		Instructions:  "Use go doc to look things up.",
-		SkillFilePath: "/tmp/skills/go-doc/SKILL.md",
+		SkillFilePath: filepath.Join(os.TempDir(), "skills", filepath.FromSlash("go-doc/SKILL.md")),
 	}
 	active := []*skills.Skill{skill}
 	tr := skills.NewTracker(active)
@@ -124,7 +125,7 @@ func TestSkillToolRunErrors(t *testing.T) {
 	t.Parallel()
 
 	active := []*skills.Skill{
-		{Name: "go-doc", SkillFilePath: "/tmp/skills/go-doc/SKILL.md"},
+		{Name: "go-doc", SkillFilePath: filepath.Join(os.TempDir(), "skills", filepath.FromSlash("go-doc/SKILL.md"))},
 	}
 	tool := NewSkillTool(active, nil)
 

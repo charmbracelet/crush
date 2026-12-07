@@ -2,6 +2,8 @@ package dialog
 
 import (
 	"image"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -226,7 +228,7 @@ func TestPermissions_ShellSessionButtonNamesProgram(t *testing.T) {
 
 type permissionsTestWorkspace struct{ workspace.Workspace }
 
-func (permissionsTestWorkspace) WorkingDir() string { return "/tmp" }
+func (permissionsTestWorkspace) WorkingDir() string { return os.TempDir() }
 
 // TestPermissions_SmallWindowShowsContent verifies that in a window too
 // small for the normal layout the request content (the command or diff the
@@ -244,12 +246,12 @@ func TestPermissions_SmallWindowShowsContent(t *testing.T) {
 		want string
 	}{
 		"bash": {permission.PermissionRequest{
-			ID: "p", ToolName: tools.ShellToolName, Path: "/tmp",
+			ID: "p", ToolName: tools.ShellToolName, Path: os.TempDir(),
 			Params: tools.ShellPermissionsParams{Command: "rm -rf /tmp/foo", Description: "Remove foo"},
 		}, "rm -rf /tmp/foo"},
 		"edit": {permission.PermissionRequest{
-			ID: "p", ToolName: tools.EditToolName, Path: "/tmp",
-			Params: tools.EditPermissionsParams{FilePath: "/tmp/a.go", OldContent: "a\nb\n", NewContent: "a\nc\n"},
+			ID: "p", ToolName: tools.EditToolName, Path: os.TempDir(),
+			Params: tools.EditPermissionsParams{FilePath: filepath.Join(os.TempDir(), "a.go"), OldContent: "a\nb\n", NewContent: "a\nc\n"},
 		}, "@@"},
 	}
 	for name, tc := range reqs {
@@ -290,7 +292,7 @@ func TestPermissions_TypicalContentFitsWithoutScrolling(t *testing.T) {
 	p := NewPermissions(com, permission.PermissionRequest{
 		ID:       "p",
 		ToolName: "mcp_github_create_issue",
-		Path:     "/tmp",
+		Path:     os.TempDir(),
 		Params:   `{"owner":"charmbracelet","repo":"crush","title":"Bug","body":"text"}`,
 	})
 	text := strings.Join(drawFits(t, p, 100, 30), "\n")
@@ -308,7 +310,7 @@ func TestPermissions_NarrowSimpleContentShrinks(t *testing.T) {
 	s := styles.CharmtonePantera()
 	com := &common.Common{Styles: &s, Workspace: permissionsTestWorkspace{}}
 	p := NewPermissions(com, permission.PermissionRequest{
-		ID: "p", ToolName: tools.ShellToolName, Path: "/tmp",
+		ID: "p", ToolName: tools.ShellToolName, Path: os.TempDir(),
 		Params: tools.ShellPermissionsParams{Command: "go test ./...", Description: "Run tests"},
 	})
 	lines := drawFits(t, p, 60, 30)

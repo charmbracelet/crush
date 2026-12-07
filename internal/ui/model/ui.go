@@ -4305,7 +4305,11 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			m.drawSidebar(scr, layout.sidebar)
 		}
 
-		m.chat.Draw(scr, layout.main)
+		if m.frameScrollOnly {
+			m.chat.DrawScroll(scr, layout.main)
+		} else {
+			m.chat.Draw(scr, layout.main)
+		}
 		if layout.pills.Dy() > 0 && m.pillsView != "" {
 			uv.NewStyledString(m.pillsView).Draw(scr, layout.pills)
 		}

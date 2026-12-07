@@ -19,6 +19,7 @@ That said, you can also set environment variables for preferred providers:
 | `VERCEL_API_KEY`            | Vercel AI Gateway                                  |
 | `GEMINI_API_KEY`            | Google Gemini                                      |
 | `ZAI_API_KEY`               | Z.ai                                               |
+| `ZHIPU_API_KEY`             | Zhipu Coding                                       |
 | `MINIMAX_API_KEY`           | MiniMax                                            |
 | `SYNTHETIC_API_KEY`         | Synthetic                                          |
 | `HF_TOKEN`                  | Hugging Face Inference                             |
@@ -42,6 +43,22 @@ That said, you can also set environment variables for preferred providers:
 | `AZURE_OPENAI_API_VERSION`  | Azure OpenAI models                                |
 | `MOONSHOT_API_KEY`          | Moonshot                                           |
 | `XAI_API_KEY`               | xAI                                                |
+| `AIHUBMIX_API_KEY`          | AIHubMix                                           |
+| `ATLASCLOUD_API_KEY`        | Atlas Cloud                                        |
+| `BASETEN_API_KEY`           | Baseten                                            |
+| `CHUTES_API_KEY`            | Chutes                                             |
+| `CORALBRICKS_API_KEY`       | CoralBricks                                        |
+| `CORTECS_API_KEY`           | Cortecs                                            |
+| `DEEPSEEK_API_KEY`          | DeepSeek                                           |
+| `FIREWORKS_API_KEY`         | Fireworks                                          |
+| `KIMI_CODING_API_KEY`       | Kimi Coding                                        |
+| `NEBIUS_API_KEY`            | Nebius Token Factory                               |
+| `NEURALWATT_API_KEY`        | Neuralwatt                                         |
+| `PARETO_API_KEY`            | Pareto Inference                                   |
+| `PIONEER_API_KEY`           | Pioneer                                            |
+| `QINIUCLOUD_API_KEY`        | QiniuCloud                                         |
+| `SCW_SECRET_KEY`            | Scaleway                                           |
+| `VENICE_API_KEY`            | Venice AI                                          |
 
 [hyper]: https://hyper.charm.land
 

@@ -36,6 +36,7 @@ variables:
 | `VERCEL_API_KEY`            | Vercel AI Gateway                                  |
 | `GEMINI_API_KEY`            | Google Gemini                                      |
 | `ZAI_API_KEY`               | Z.ai                                               |
+| `ZHIPU_API_KEY`             | Zhipu Coding                                       |
 | `MINIMAX_API_KEY`           | MiniMax                                            |
 | `SYNTHETIC_API_KEY`         | Synthetic                                          |
 | `HF_TOKEN`                  | Hugging Face Inference                             |
@@ -59,21 +60,37 @@ variables:
 | `AZURE_OPENAI_API_VERSION`  | Azure OpenAI models                                |
 | `MOONSHOT_API_KEY`          | Moonshot                                           |
 | `XAI_API_KEY`               | xAI                                                |
+| `AIHUBMIX_API_KEY`          | AIHubMix                                           |
+| `ATLASCLOUD_API_KEY`        | Atlas Cloud                                        |
+| `BASETEN_API_KEY`           | Baseten                                            |
+| `CHUTES_API_KEY`            | Chutes                                             |
+| `CORALBRICKS_API_KEY`       | CoralBricks                                        |
+| `CORTECS_API_KEY`           | Cortecs                                            |
+| `DEEPSEEK_API_KEY`          | DeepSeek                                           |
+| `FIREWORKS_API_KEY`         | Fireworks                                          |
+| `KIMI_CODING_API_KEY`       | Kimi Coding                                        |
+| `NEBIUS_API_KEY`            | Nebius Token Factory                               |
+| `NEURALWATT_API_KEY`        | Neuralwatt                                         |
+| `PARETO_API_KEY`            | Pareto Inference                                   |
+| `PIONEER_API_KEY`           | Pioneer                                            |
+| `QINIUCLOUD_API_KEY`        | QiniuCloud                                         |
+| `SCW_SECRET_KEY`            | Scaleway                                           |
+| `VENICE_API_KEY`            | Venice AI                                          |
 
 ## Configuration & Behavior
 
-| Variable | Description |
-|----------|-------------|
-| `CRUSH_GLOBAL_CONFIG` | Override the global config location |
-| `CRUSH_GLOBAL_DATA` | Override the global data location |
-| `CRUSH_DATA_DIR` | Override the per-project `.crush` directory |
-| `CRUSH_CACHE_DIR` | Override the cache directory |
-| `CRUSH_SKILLS_DIR` | Use this directory instead of the default global [skills](/integrations/skills) directories |
-| `CRUSH_DISABLE_METRICS` | Set to `1` to opt out of [metrics](/advanced/metrics) |
-| `DO_NOT_TRACK` | Set to `1` to opt out of metrics (convention) |
-| `CRUSH_DISABLE_PROVIDER_AUTO_UPDATE` | Set to `1` to disable [provider auto-updates](/advanced/provider-updates) |
-| `CATWALK_URL` | Override the [Catwalk](/advanced/provider-updates) provider catalog URL |
-| `NERDFONT` | Force Nerd Font glyphs on or off, overriding [`option ui nerd-fonts`](/configuration/options#option-ui) |
+| Variable                             | Description                                                                                             |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `CRUSH_GLOBAL_CONFIG`                | Override the global config location                                                                     |
+| `CRUSH_GLOBAL_DATA`                  | Override the global data location                                                                       |
+| `CRUSH_DATA_DIR`                     | Override the per-project `.crush` directory                                                             |
+| `CRUSH_CACHE_DIR`                    | Override the cache directory                                                                            |
+| `CRUSH_SKILLS_DIR`                   | Use this directory instead of the default global [skills](/integrations/skills) directories             |
+| `CRUSH_DISABLE_METRICS`              | Set to `1` to opt out of [metrics](/advanced/metrics)                                                   |
+| `DO_NOT_TRACK`                       | Set to `1` to opt out of metrics (convention)                                                           |
+| `CRUSH_DISABLE_PROVIDER_AUTO_UPDATE` | Set to `1` to disable [provider auto-updates](/advanced/provider-updates)                               |
+| `CATWALK_URL`                        | Override the [Catwalk](/advanced/provider-updates) provider catalog URL                                 |
+| `NERDFONT`                           | Force Nerd Font glyphs on or off, overriding [`option ui nerd-fonts`](/configuration/options#option-ui) |
 
 ## In crushrc
 
@@ -88,4 +105,3 @@ Variables a `crushrc` exports are set in Crush's own environment. See
 
 Hooks receive a separate set of `CRUSH_*` variables — see
 [Input & Output](/integrations/hooks/input-output#environment-variables).
-

@@ -62,6 +62,13 @@ func newStreamTestAgent(t *testing.T) (*sessionAgent, fakeEnv) {
 	env := testEnv(t)
 	model := &finishStreamModel{text: "done"}
 	sa := testSessionAgent(env, model, model, "system").(*sessionAgent)
+	// The title is generated in the background and outlives the run. Its
+	// last write must land before the database closes, or Windows refuses
+	// to delete the open database file with the test's temp dir.
+	t.Cleanup(func() {
+		sa.CancelAll()
+		_ = env.messages.FlushAll(context.Background())
+	})
 	return sa, env
 }
 

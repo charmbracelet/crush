@@ -4,7 +4,7 @@ This directory (`docs/plans/`) is the **only** home for planned work and its
 status. `docs/plans/README.md` (this file) is the index and status board:
 if a plan or todo is not listed here, it is not tracked.
 
-Last updated: 2026-12-06.
+Last updated: 2026-12-07.
 
 ## Rules
 
@@ -33,6 +33,7 @@ Last updated: 2026-12-06.
 | [`provider-registration-migration.md`](provider-registration-migration.md) | **Proposal** — not implemented | Move provider registration/auth to packages + credential store |
 | [`hooks-backlog.md`](hooks-backlog.md) | **Backlog** — unimplemented ideas | Future hooks features (not part of the current contract) |
 | [`config-backlog.md`](config-backlog.md) | **Backlog** — unimplemented ideas | Future config features (not part of the current contract) |
+| [`lsp-mcp-perf.md`](lsp-mcp-perf.md) | **Implemented** (`perf/lsp-mcp-lifecycle`); backlog remains | LSP candidate index/catalog reuse, MCP idempotent init, per-workspace scoping |
 
 Reference material (not plans): [`docs/design/DESIGN.md`](../design/DESIGN.md)
 (Phase 3 design proposal, partially implemented),
@@ -55,3 +56,6 @@ detail.
   local toolchain.
 - **`opencode-parity-todos`:** all P0/P1/P2 items except 6, 15, 17, 19, and the
   entire retry-logic section.
+- **`lsp-mcp-perf`:** full MCP session isolation (sessions are still global by
+  server name), before/after benchmarks, race/CI parity, and computing the
+  workspace config union once during `ReloadConfig`.

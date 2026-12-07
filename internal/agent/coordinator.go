@@ -1266,11 +1266,11 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		return strings.Compare(a.Info().Name, b.Info().Name)
 	})
 
-	// Wrap tools with hook interception for the top-level agent only.
-	// Subagents (the `agent` task tool, `agentic_fetch`, etc.) run
-	// without hook interception to avoid firing the user's hook N times
-	// per delegated turn. The top-level invocation of the subagent tool
-	// itself is still wrapped from the coder's side.
+	// Wrap tools with hook interception. Subagents run wrapped too, but
+	// the runner only fires hooks configured with include_sub_agents, so
+	// the default still keeps a single delegated turn from firing the
+	// user's hook N times. The top-level invocation of the subagent tool
+	// itself is wrapped from the coder's side.
 	filteredTools = wrapToolsWithHooks(filteredTools, c.hookRunner, isSubAgent)
 
 	return filteredTools, nil

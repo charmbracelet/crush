@@ -107,6 +107,10 @@ type Event struct {
 	Reason string
 	// Trigger is why compaction ran (PreCompact, PostCompact).
 	Trigger string
+	// IsSubAgent marks tool events raised inside a subagent (the task
+	// tool, agentic_fetch, etc.). Only hooks configured with
+	// include_sub_agents run for them.
+	IsSubAgent bool
 }
 
 // ToolCall identifies the tool call a tool event is about. Input is raw

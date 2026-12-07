@@ -15,6 +15,16 @@ type HookConfig struct {
 	Command string `json:"command" jsonschema:"required,description=Shell command to execute when the hook fires"`
 	// Timeout in seconds. Default 30.
 	Timeout int `json:"timeout,omitempty" jsonschema:"description=Timeout in seconds for the hook command,default=30"`
+	// IncludeSubAgents makes the hook also fire for the top-level agent's
+	// subagents (the task tool, agentic_fetch, etc.), not just its own
+	// tool calls. Default false: hooks skip subagents.
+	IncludeSubAgents bool `json:"include_sub_agents,omitempty" jsonschema:"description=Also fire this hook for subagent tool calls, not just the top-level agent,default=false"`
+	// OnError decides what happens when the hook itself fails: its command
+	// is missing, it exits with a non-reserved code without valid JSON on
+	// stdout, or it times out. Empty (default) logs and proceeds with no
+	// opinion; "deny" blocks the tool call as if the hook had denied it,
+	// so a broken guard cannot silently pass.
+	OnError string `json:"on_error,omitempty" jsonschema:"description=What to do when the hook itself fails to run or yields no explicit decision,enum=deny"`
 }
 
 // DisplayName returns the hook name for display purposes. It returns Name

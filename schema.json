@@ -472,6 +472,18 @@
           "type": "integer",
           "description": "Timeout in seconds for the hook command",
           "default": 30
+        },
+        "include_sub_agents": {
+          "type": "boolean",
+          "description": "Also fire this hook for subagent tool calls",
+          "default": false
+        },
+        "on_error": {
+          "type": "string",
+          "enum": [
+            "deny"
+          ],
+          "description": "What to do when the hook itself fails to run or yields no explicit decision"
         }
       },
       "additionalProperties": false,

@@ -95,3 +95,51 @@ func TestSessionAffinityHeader_InvalidNameFailsLoad(t *testing.T) {
 	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, NewShellVariableResolver(testEnv), nil)
 	require.ErrorContains(t, err, `provider litellm: session_affinity_header "x session id"`)
 }
+
+// A bad name in catwalk's list is dropped rather than failing the load,
+// even for a provider the user has no key for, so one mistake in the
+// remote list cannot stop Crush from starting.
+func TestSessionAffinityHeader_InvalidCatwalkNameIgnored(t *testing.T) {
+	known := []catwalk.Provider{{
+		ID:                    "opencode-go",
+		APIKey:                "$OPENCODE_API_KEY",
+		APIEndpoint:           "https://opencode.ai/zen/go/v1",
+		Type:                  catwalk.TypeCompletions,
+		Models:                []catwalk.Model{{ID: "m"}},
+		SessionAffinityHeader: "x opencode session",
+	}}
+	for name, vars := range map[string]map[string]string{
+		"no key":   {},
+		"with key": {"OPENCODE_API_KEY": "test-key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := &Config{Providers: csync.NewMapFrom(map[string]ProviderConfig{})}
+			cfg.setDefaults("/tmp", "")
+			vars["PATH"] = os.Getenv("PATH")
+			testEnv := env.NewFromMap(vars)
+			err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, NewShellVariableResolver(testEnv), known)
+			require.NoError(t, err)
+			if pc, ok := cfg.Providers.Get("opencode-go"); ok {
+				require.Empty(t, pc.SessionAffinityHeader)
+			}
+		})
+	}
+}
+
+// A bad name the user sets on a known provider still fails the load.
+func TestSessionAffinityHeader_InvalidUserNameOnKnownProviderFailsLoad(t *testing.T) {
+	cfg := &Config{Providers: csync.NewMapFrom(map[string]ProviderConfig{
+		"opencode-go": {SessionAffinityHeader: "x my session"},
+	})}
+	cfg.setDefaults("/tmp", "")
+	testEnv := env.NewFromMap(map[string]string{"PATH": os.Getenv("PATH")})
+	known := []catwalk.Provider{{
+		ID:          "opencode-go",
+		APIKey:      "$OPENCODE_API_KEY",
+		APIEndpoint: "https://opencode.ai/zen/go/v1",
+		Type:        catwalk.TypeCompletions,
+		Models:      []catwalk.Model{{ID: "m"}},
+	}}
+	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, NewShellVariableResolver(testEnv), known)
+	require.ErrorContains(t, err, `provider opencode-go: session_affinity_header "x my session"`)
+}

@@ -26,8 +26,13 @@ func subAgentSpinner(now time.Time) string {
 // given moment. The glyph period is a whole number of animation frames so
 // every glyph holds equally long.
 func spinnerFrameIndex(now time.Time) int {
-	frameEvery := 2 * anim.FrameInterval()
-	return int((now.UnixNano() / int64(frameEvery)) % int64(len(subAgentSpinnerFrames)))
+	return spinnerStep(now) % len(subAgentSpinnerFrames)
+}
+
+// spinnerStep counts the spinner's glyph periods up to the given moment, so
+// whatever moves with the spinner moves exactly when it does.
+func spinnerStep(now time.Time) int {
+	return int(now.UnixNano() / int64(2*anim.FrameInterval()))
 }
 
 // subAgentIdleRetention is how long a finished subagent stays in the

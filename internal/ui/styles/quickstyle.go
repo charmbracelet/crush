@@ -1082,6 +1082,10 @@ func quickStyle(o quickStyleOpts) Styles {
 		BorderForeground(o.primary).BorderStyle(lipgloss.NormalBorder())
 	s.Messages.UserFocused = s.Messages.NoContent.PaddingLeft(1).BorderLeft(true).
 		BorderForeground(o.primary).BorderStyle(messageFocussedBorder)
+	// A queued prompt reads like the message it becomes, but its bar is
+	// dashed and grey until it is sent.
+	s.Messages.UserQueued = s.Messages.NoContent.PaddingLeft(1).BorderLeft(true).
+		BorderForeground(o.fgMostSubtle).BorderStyle(lipgloss.Border{Left: "╎"})
 	s.Messages.AssistantBlurred = s.Messages.NoContent.PaddingLeft(2)
 	s.Messages.AssistantFocused = s.Messages.NoContent.PaddingLeft(1).BorderLeft(true).
 		BorderForeground(o.successMostSubtle).BorderStyle(messageFocussedBorder)
@@ -1303,21 +1307,22 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Attachments.Deleting = base.Padding(0, 1).MarginRight(1).Bold(true).Background(o.destructive).Foreground(o.fgBase)
 	s.Attachments.More = base.Foreground(o.fgSubtle)
 
-	// Pills: the docks sit on the raised background of tool output. The
-	// to-do dock's bar is the agent's green and the queue's the purple of
-	// the user's messages, since the queue holds prompts the user sent.
-	s.Pills.Background = o.bgLeastVisible
-	s.Pills.HoverBackground = o.bgLessVisible
-	s.Pills.TodoBar = lipgloss.NewStyle().Foreground(o.successMostSubtle)
-	s.Pills.QueueBar = lipgloss.NewStyle().Foreground(o.primary)
-	s.Pills.Label = lipgloss.NewStyle().Foreground(o.fgBase)
-	s.Pills.Muted = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
-	s.Pills.Summary = lipgloss.NewStyle().Foreground(o.fgSubtle)
+	// Pills styles
+	s.Pills.Base = base.Padding(0, 1)
+	s.Pills.Focused = base.Padding(0, 1).BorderStyle(lipgloss.RoundedBorder()).BorderForeground(o.bgMostVisible)
+	s.Pills.Hovered = s.Pills.Focused.BorderForeground(o.fgMoreSubtle)
+	s.Pills.TodoLabel = lipgloss.NewStyle().Foreground(o.fgBase)
+	s.Pills.TodoProgress = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+	s.Pills.TodoCurrentTask = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Pills.TodoSpinner = lipgloss.NewStyle().Foreground(o.successMostSubtle)
-	s.Pills.TodoDone = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
-	s.Pills.TodoActive = lipgloss.NewStyle().Foreground(o.fgBase)
-	s.Pills.TodoPending = lipgloss.NewStyle().Foreground(o.fgSubtle)
-	s.Pills.QueueItem = lipgloss.NewStyle().Foreground(o.fgSubtle)
+	s.Pills.HelpKey = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+	s.Pills.HelpText = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
+	s.Pills.Area = base
+	// The top edge fills in the greens of the to-do icons, done to bright.
+	s.Pills.ProgressFromColor = o.successMostSubtle
+	s.Pills.ProgressToColor = o.success
+	s.Pills.ProgressActive = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
+	s.Pills.ProgressGlow = lipgloss.NewStyle().Foreground(o.successMoreSubtle)
 
 	return s
 }

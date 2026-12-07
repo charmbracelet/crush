@@ -22,7 +22,11 @@ import (
 // event broker so all subscribers (e.g. remote clients) refresh their
 // cached config snapshot. It also re-initializes any MCP servers whose
 // configuration changed as a result of the write.
-func publishConfigChanged(ws *Workspace) {
+//
+// desired is the union of every hosted workspace's MCP config: MCP state is
+// process-global, so reconciliation must not tear down a server another
+// workspace still declares.
+func publishConfigChanged(ws *Workspace, desired config.MCPs) {
 	if ws == nil || ws.App == nil {
 		return
 	}
@@ -32,9 +36,36 @@ func publishConfigChanged(ws *Workspace) {
 	// triggered the write. Run async so unrelated config writes (model
 	// switches, API keys) don't block on MCP reconciliation. Bound to the
 	// workspace ctx so teardown cancels any in-flight init.
-	go mcptools.Reinitialize(ws.ctx, ws.Cfg)
+	go mcptools.Reinitialize(ws.ctx, ws.Cfg, desired)
 
 	announceConfigChanged(ws)
+}
+
+// publishConfigChanged announces a config change for ws and reconciles MCP
+// servers against the union of every hosted workspace's config, so a write in
+// one workspace cannot remove or disable a server another workspace declares.
+func (b *Backend) publishConfigChanged(ws *Workspace) {
+	publishConfigChanged(ws, b.mcpConfigUnion())
+}
+
+// mcpConfigUnion returns the union of every hosted workspace's MCP config.
+// When the same server is declared by several workspaces, an enabled
+// declaration wins over a disabled one so a server any workspace wants stays
+// running for all of them.
+func (b *Backend) mcpConfigUnion() config.MCPs {
+	union := config.MCPs{}
+	for ws := range b.workspaces.Seq() {
+		if ws == nil || ws.Cfg == nil {
+			continue
+		}
+		for name, m := range ws.Cfg.Config().MCP {
+			existing, ok := union[name]
+			if !ok || (existing.Disabled && !m.Disabled) {
+				union[name] = m
+			}
+		}
+	}
+	return union
 }
 
 // announceConfigChanged publishes only the ConfigChanged event, for
@@ -59,18 +90,33 @@ func (b *Backend) ReloadConfig(ctx context.Context) error {
 		errs[0] = b.cfg.ReloadFromDisk(ctx)
 	}
 	var wg sync.WaitGroup
+	reloaded := make([]bool, len(workspaces))
 	for i, ws := range workspaces {
 		wg.Go(func() {
 			if err := ws.reloadConfig(ctx); err != nil {
 				errs[i+1] = fmt.Errorf("workspace %s: %w", ws.ID, err)
+				return
 			}
+			reloaded[i] = true
 		})
 	}
 	wg.Wait()
+	// Publish only after every workspace has reloaded so the MCP union
+	// reflects all of their final configs, not a half-reloaded set. The
+	// union is identical for every workspace, so compute it once and
+	// reuse it; each publish still announces its own ConfigChanged event.
+	union := b.mcpConfigUnion()
+	for i, ws := range workspaces {
+		if reloaded[i] {
+			publishConfigChanged(ws, union)
+		}
+	}
 	return errors.Join(errs...)
 }
 
 // reloadConfig re-reads the workspace config and rebuilds the agent from it.
+// It does not publish; the caller announces once all workspaces have reloaded
+// so the MCP union is complete.
 func (w *Workspace) reloadConfig(ctx context.Context) error {
 	if err := w.Cfg.ReloadFromDisk(ctx); err != nil {
 		return err
@@ -80,7 +126,6 @@ func (w *Workspace) reloadConfig(ctx context.Context) error {
 			return err
 		}
 	}
-	publishConfigChanged(w)
 	return nil
 }
 
@@ -103,7 +148,7 @@ func (b *Backend) SetConfigField(workspaceID string, scope config.Scope, key str
 	if err := ws.Cfg.SetConfigField(scope, key, value); err != nil {
 		return err
 	}
-	publishConfigChanged(ws)
+	b.publishConfigChanged(ws)
 	return nil
 }
 
@@ -117,7 +162,7 @@ func (b *Backend) RemoveConfigField(workspaceID string, scope config.Scope, key 
 	if err := ws.Cfg.RemoveConfigField(scope, key); err != nil {
 		return err
 	}
-	publishConfigChanged(ws)
+	b.publishConfigChanged(ws)
 	return nil
 }
 
@@ -131,7 +176,7 @@ func (b *Backend) UpdatePreferredModel(workspaceID string, scope config.Scope, m
 	if err := ws.Cfg.UpdatePreferredModel(scope, modelType, model); err != nil {
 		return err
 	}
-	publishConfigChanged(ws)
+	b.publishConfigChanged(ws)
 	return nil
 }
 
@@ -144,7 +189,7 @@ func (b *Backend) SetCompactMode(workspaceID string, scope config.Scope, enabled
 	if err := ws.Cfg.SetCompactMode(scope, enabled); err != nil {
 		return err
 	}
-	publishConfigChanged(ws)
+	b.publishConfigChanged(ws)
 	return nil
 }
 
@@ -158,7 +203,7 @@ func (b *Backend) SetProviderAPIKey(workspaceID string, scope config.Scope, prov
 		return err
 	}
 	ws.Cfg.SignalAuthComplete(providerID)
-	publishConfigChanged(ws)
+	b.publishConfigChanged(ws)
 	return nil
 }
 
@@ -170,7 +215,7 @@ func (b *Backend) ImportCopilot(workspaceID string) (*oauth.Token, bool, error) 
 	}
 	token, ok := ws.Cfg.ImportCopilot()
 	if ok {
-		publishConfigChanged(ws)
+		b.publishConfigChanged(ws)
 	}
 	return token, ok, nil
 }
@@ -184,7 +229,7 @@ func (b *Backend) RefreshOAuthToken(ctx context.Context, workspaceID string, sco
 	if err := ws.Cfg.RefreshOAuthToken(ctx, scope, providerID); err != nil {
 		return err
 	}
-	publishConfigChanged(ws)
+	b.publishConfigChanged(ws)
 	return nil
 }
 
@@ -207,7 +252,7 @@ func (b *Backend) MarkProjectInitialized(workspaceID string) error {
 	if err := config.MarkProjectInitialized(ws.Cfg); err != nil {
 		return err
 	}
-	publishConfigChanged(ws)
+	b.publishConfigChanged(ws)
 	return nil
 }
 
@@ -300,7 +345,7 @@ func (b *Backend) EnableDockerMCP(ctx context.Context, workspaceID string) error
 		return fmt.Errorf("docker MCP started but failed to persist configuration: %w", errors.Join(err, disableErr))
 	}
 
-	publishConfigChanged(ws)
+	b.publishConfigChanged(ws)
 	return nil
 }
 
@@ -320,7 +365,7 @@ func (b *Backend) DisableDockerMCP(workspaceID string) error {
 		return err
 	}
 
-	publishConfigChanged(ws)
+	b.publishConfigChanged(ws)
 	return nil
 }
 

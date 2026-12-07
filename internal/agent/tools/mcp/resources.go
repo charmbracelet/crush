@@ -18,13 +18,27 @@ type ResourceContents = mcp.ResourceContents
 
 var allResources = csync.NewMap[string, []*Resource]()
 
-// Resources returns all available MCP resources.
+// Resources returns all available MCP resources, keyed by server name. When
+// several workspaces declare the same server, the first registration wins.
 func Resources() iter.Seq2[string, []*Resource] {
-	return allResources.Seq2()
+	return func(yield func(string, []*Resource) bool) {
+		seen := map[string]struct{}{}
+		for key, resources := range allResources.Seq2() {
+			_, name := splitClientKey(key)
+			if _, ok := seen[name]; ok {
+				continue
+			}
+			seen[name] = struct{}{}
+			if !yield(name, resources) {
+				return
+			}
+		}
+	}
 }
 
 // ListResources returns the current resources for an MCP server.
 func ListResources(ctx context.Context, cfg *config.ConfigStore, name string) ([]*Resource, error) {
+	key := clientKey(workspaceOf(cfg), name)
 	session, err := getOrRenewClient(ctx, cfg, name)
 	if err != nil {
 		return nil, err
@@ -35,10 +49,10 @@ func ListResources(ctx context.Context, cfg *config.ConfigStore, name string) ([
 		return nil, err
 	}
 
-	resourceCount := updateResources(name, resources)
-	prev, _ := states.Get(name)
+	resourceCount := updateResources(key, resources)
+	prev, _ := states.Get(key)
 	prev.Counts.Resources = resourceCount
-	updateState(name, StateConnected, nil, session, prev.Counts)
+	updateState(key, StateConnected, nil, session, prev.Counts)
 	return resources, nil
 }
 
@@ -57,15 +71,16 @@ func ReadResource(ctx context.Context, cfg *config.ConfigStore, name, uri string
 
 // RefreshResources gets the updated list of resources from the MCP and updates the
 // global state.
-func RefreshResources(ctx context.Context, name string) {
+func RefreshResources(ctx context.Context, cfg *config.ConfigStore, name string) {
+	key := clientKey(workspaceOf(cfg), name)
 	// Serialize with session renewal so the registered session can't be
 	// swapped between the Get and the state update below — a stale error
 	// transition would otherwise tear down the healthy replacement.
-	mu := renewLock(name)
+	mu := renewLock(key)
 	mu.Lock()
 	defer mu.Unlock()
 
-	session, ok := sessions.Get(name)
+	session, ok := sessions.Get(key)
 	if !ok {
 		slog.Warn("Refresh resources: no session", "name", name)
 		return
@@ -73,15 +88,15 @@ func RefreshResources(ctx context.Context, name string) {
 
 	resources, err := getResources(ctx, session)
 	if err != nil {
-		updateState(name, StateError, err, session, Counts{})
+		updateState(key, StateError, err, session, Counts{})
 		return
 	}
 
-	resourceCount := updateResources(name, resources)
+	resourceCount := updateResources(key, resources)
 
-	prev, _ := states.Get(name)
+	prev, _ := states.Get(key)
 	prev.Counts.Resources = resourceCount
-	updateState(name, StateConnected, nil, session, prev.Counts)
+	updateState(key, StateConnected, nil, session, prev.Counts)
 }
 
 func getResources(ctx context.Context, c *ClientSession) ([]*Resource, error) {
@@ -106,11 +121,11 @@ func isMethodNotFoundError(err error) bool {
 	return errors.As(err, &rpcErr) && rpcErr != nil && rpcErr.Code == jsonrpc.CodeMethodNotFound
 }
 
-func updateResources(name string, resources []*Resource) int {
+func updateResources(key string, resources []*Resource) int {
 	if len(resources) == 0 {
-		allResources.Del(name)
+		allResources.Del(key)
 		return 0
 	}
-	allResources.Set(name, resources)
+	allResources.Set(key, resources)
 	return len(resources)
 }

@@ -38,6 +38,7 @@ Last updated: 2026-12-07.
 | [`provider-registration-migration.md`](provider-registration-migration.md) | **Proposal** — not implemented | Move provider registration/auth to packages + credential store |
 | [`hooks-backlog.md`](hooks-backlog.md) | **Backlog** — unimplemented ideas | Future hooks features (not part of the current contract) |
 | [`config-backlog.md`](config-backlog.md) | **Backlog** — unimplemented ideas | Future config features (not part of the current contract) |
+| [`lsp-mcp-perf.md`](lsp-mcp-perf.md) | **Implemented** (`perf/lsp-mcp-lifecycle`); race parity remains | LSP candidate index/catalog reuse, MCP idempotent init, per-workspace scoping |
 
 Reference material (not plans): [`docs/design/DESIGN.md`](../design/DESIGN.md)
 (design authority; status tracked here and in its §§4, 8),
@@ -59,3 +60,5 @@ detail.
   local toolchain.
 - **`opencode-parity-todos`:** all P0/P1/P2 items except 1, 6, 13–15, 17, 19,
   and the entire retry-logic section.
+- **`lsp-mcp-perf`:** race/CI parity (needs a supported runner); the rest is
+  done. `bench.yml` can be dispatched once merged to `main`.

@@ -580,6 +580,9 @@ func TestReconcile(t *testing.T) {
 		name    string
 		servers map[string]server
 		current config.MCPs
+		// desired is the union of every hosted workspace's MCP config. A nil
+		// value means "same as current" (the single-workspace case).
+		desired config.MCPs
 		want    map[string]reinitAction
 	}{
 		{
@@ -616,6 +619,31 @@ func TestReconcile(t *testing.T) {
 			servers: map[string]server{"a": {state: StateDisabled}},
 			current: config.MCPs{"a": disabled},
 			want:    map[string]reinitAction{},
+		},
+		{
+			// Regression: the triggering workspace no longer declares the
+			// server, but another workspace still does, so it must survive.
+			name:    "server kept by another workspace is not removed",
+			servers: map[string]server{"shared": {state: StateConnected, config: base}},
+			current: config.MCPs{},
+			desired: config.MCPs{"shared": base},
+			want:    map[string]reinitAction{},
+		},
+		{
+			// Regression: disabling in one workspace must not take a server
+			// down for another workspace that still wants it enabled.
+			name:    "disable skipped when another workspace wants it enabled",
+			servers: map[string]server{"a": {state: StateConnected, config: base}},
+			current: config.MCPs{"a": disabled},
+			desired: config.MCPs{"a": base},
+			want:    map[string]reinitAction{},
+		},
+		{
+			name:    "disabled everywhere disables",
+			servers: map[string]server{"a": {state: StateConnected, config: base}},
+			current: config.MCPs{"a": disabled},
+			desired: config.MCPs{"a": disabled},
+			want:    map[string]reinitAction{"a": reinitDisable},
 		},
 		{
 			// Regression: disabling clears the recorded config, so a server
@@ -679,7 +707,11 @@ func TestReconcile(t *testing.T) {
 					PendingConfig: s.pending,
 				}
 			}
-			got := reconcile(tc.current, running)
+			desired := tc.desired
+			if desired == nil {
+				desired = tc.current
+			}
+			got := reconcile("", tc.current, desired, running)
 			require.Equal(t, tc.want, got)
 		})
 	}

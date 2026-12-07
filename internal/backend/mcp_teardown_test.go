@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
@@ -18,8 +19,8 @@ import (
 
 // TestTeardown_KeepsOtherWorkspacesMCP guards against a workspace teardown
 // closing every MCP session in the process and shutting the shared MCP
-// event broker down, and against a reopened workspace leaking the session
-// it replaces while another workspace keeps the MCP clients referenced.
+// event broker down, and against a reopened workspace restarting a shared
+// session that another workspace still references.
 func TestTeardown_KeepsOtherWorkspacesMCP(t *testing.T) {
 	requireFullWorkspace(t)
 	xdgIsolated(t)
@@ -37,10 +38,10 @@ func TestTeardown_KeepsOtherWorkspacesMCP(t *testing.T) {
 	dirA, dataA := t.TempDir(), t.TempDir()
 	cfg := fmt.Sprintf(`{"mcp": {%q: {"type": "http", "url": %q}}}`, name, httpSrv.URL)
 	require.NoError(t, os.WriteFile(filepath.Join(dirA, "crush.json"), []byte(cfg), 0o644))
-	connected := func(prev *mcptools.ClientSession) (got *mcptools.ClientSession) {
+	connected := func(prev *mcptools.ClientSession, cfg *config.ConfigStore) (got *mcptools.ClientSession) {
 		t.Helper()
 		require.Eventually(t, func() bool {
-			info, ok := mcptools.GetState(name)
+			info, ok := mcptools.GetStateFor(cfg, name)
 			got = info.Client
 			return ok && info.State == mcptools.StateConnected && got != nil && got != prev
 		}, 10*time.Second, 20*time.Millisecond, "MCP server never connected")
@@ -48,28 +49,32 @@ func TestTeardown_KeepsOtherWorkspacesMCP(t *testing.T) {
 	}
 
 	cidA, cidB := newClientID(t), newClientID(t)
-	_, _, err := b.CreateWorkspace(protoWS(dirA, dataA, cidA))
+	wsA, _, err := b.CreateWorkspace(protoWS(dirA, dataA, cidA))
 	require.NoError(t, err)
 	_, _, err = b.CreateWorkspace(protoWS(t.TempDir(), t.TempDir(), cidB))
 	require.NoError(t, err)
-	first := connected(nil)
+	first := connected(nil, wsA.Cfg)
 
 	require.NoError(t, b.RetireClient(cidB))
 	require.NoError(t, first.Ping(t.Context(), nil), "another workspace's teardown closed the MCP session")
 
-	// While B holds the clients, A is reopened and must close the session
-	// it replaces.
+	// While B holds the clients, A is reopened. The shared session is
+	// healthy and its config is unchanged, so it must be reused instead of
+	// torn down and reconnected.
 	cidB = newClientID(t)
 	_, _, err = b.CreateWorkspace(protoWS(t.TempDir(), t.TempDir(), cidB))
 	require.NoError(t, err)
 	require.NoError(t, b.RetireClient(cidA))
 	cidA = newClientID(t)
-	_, _, err = b.CreateWorkspace(protoWS(dirA, dataA, cidA))
+	wsA, _, err = b.CreateWorkspace(protoWS(dirA, dataA, cidA))
 	require.NoError(t, err)
-	second := connected(first)
-	require.Eventually(t, func() bool { return first.Ping(t.Context(), nil) != nil },
-		5*time.Second, 20*time.Millisecond, "the reopened workspace leaked its replaced MCP session")
-	require.NoError(t, second.Ping(t.Context(), nil))
+	require.Eventually(t, func() bool {
+		info, ok := mcptools.GetStateFor(wsA.Cfg, name)
+		return ok && info.State == mcptools.StateConnected && info.Client == first
+	}, 10*time.Second, 20*time.Millisecond,
+		"a reopened workspace restarted the shared MCP session")
+	require.NoError(t, first.Ping(t.Context(), nil),
+		"reusing the session must keep it alive")
 
 	// The last teardown must not shut the shared event broker down for a
 	// workspace opened later.

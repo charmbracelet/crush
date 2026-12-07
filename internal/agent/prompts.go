@@ -109,6 +109,15 @@ func (c *coordinator) newPrompt(name string, opts ...prompt.Option) (*prompt.Pro
 	return prompt.NewPrompt(name, promptOrBuiltin(c.promptTexts, name), opts...)
 }
 
+// newAgentPrompt builds a prompt for a custom agent from its base prompt text
+// and Markdown body. The body is supplied as template data, so any template
+// syntax it contains is rendered literally.
+func (c *coordinator) newAgentPrompt(agent config.Agent, opts ...prompt.Option) (*prompt.Prompt, error) {
+	opts = append([]prompt.Option{prompt.WithSkills(c.allSkills)}, opts...)
+	opts = append(opts, prompt.WithAgentInstructions(agent.SystemPrompt))
+	return prompt.NewPrompt(agent.ID, promptOrBuiltin(c.promptTexts, agent.BasePrompt), opts...)
+}
+
 // templatedPrompts are the prompts rendered as Go templates. Title and
 // summary are sent verbatim, so a "{{" in them is just text.
 var templatedPrompts = map[string]bool{

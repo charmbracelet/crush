@@ -1,6 +1,7 @@
 package model
 
 import (
+	"os"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/agent"
@@ -28,20 +29,20 @@ func TestToolProgressScopesToSessionAndDirectItem(t *testing.T) {
 		Name:     agenttools.ShellToolName,
 		Input:    `{"command":"echo hi"}`,
 		Finished: true,
-	}, nil, false, "/tmp")
+	}, nil, false, os.TempDir())
 
 	agentItem := chat.NewToolMessageItem(sty, "m1", message.ToolCall{
 		ID:       "agent-1",
 		Name:     agent.SubagentToolName,
 		Input:    `{"prompt":"do work"}`,
 		Finished: true,
-	}, nil, false, "/tmp")
+	}, nil, false, os.TempDir())
 	nestedShell := chat.NewToolMessageItem(sty, "m2", message.ToolCall{
 		ID:       "nested-bash-1",
 		Name:     agenttools.ShellToolName,
 		Input:    `{"command":"echo sub"}`,
 		Finished: true,
-	}, nil, false, "/tmp")
+	}, nil, false, os.TempDir())
 	agentItem.(chat.NestedToolContainer).SetNestedTools([]chat.ToolMessageItem{nestedShell})
 
 	u.chat.AppendMessages(shellItem, agentItem)

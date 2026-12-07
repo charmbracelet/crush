@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"os"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/message"
@@ -17,7 +18,7 @@ func renderCancelledShell(t *testing.T, result message.ToolResult, canceled bool
 	result.ToolCallID = "c1"
 	item := NewToolMessageItem(&sty, "m1",
 		message.ToolCall{ID: "c1", Name: "shell", Input: `{"command":"ls"}`, Finished: true},
-		&result, canceled, "/tmp",
+		&result, canceled, os.TempDir(),
 	)
 	return ansi.Strip(item.Render(120))
 }

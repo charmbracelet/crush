@@ -124,7 +124,7 @@ internal/
   the combined tag set, which includes `liteprovider` and is therefore pure
   lite mode).
 - **Lite provider (`liteprovider`)**: opt-in tag that swaps the generated
-  OpenAI SDK stack for the in-repo HTTP+SSE stack under
+  OpenAI and Google SDK stacks for the in-repo HTTP+SSE stack under
   `internal/agent/liteprovider`. Build and test it with:
 
   ```bash
@@ -136,18 +136,19 @@ internal/
   The four-combo matrix is `liteprovider`, `liteprovider,nobedrock`,
   `liteprovider,nogoogle`, and `liteprovider,nobedrock,nogoogle` (pure mode).
   Under plain `liteprovider`, `go list -deps -tags liteprovider ./...` must
-  contain neither `charmbracelet/openai-go` nor
-  `charm.land/fantasy/providers/{openai,openaicompat,openrouter,vercel,azure}`;
-  `anthropics/anthropic-sdk-go` remains linked via bedrock/google. Under the
-  pure combo (`liteprovider,nobedrock,nogoogle`) it must also contain neither
-  `charm.land/fantasy/providers/{anthropic,google}` nor
-  `anthropics/anthropic-sdk-go`. These assertions run in
+  contain neither `charmbracelet/openai-go`, `google.golang.org/genai`, nor
+  `charm.land/fantasy/providers/{openai,openaicompat,openrouter,vercel,azure,google}`;
+  `anthropics/anthropic-sdk-go` remains linked via the SDK Bedrock path. Under
+  any `nobedrock` combo it must also contain neither
+  `charm.land/fantasy/providers/anthropic` nor `anthropics/anthropic-sdk-go`,
+  and the pure combo (`liteprovider,nobedrock,nogoogle`) additionally drops the
+  Google lite provider. These assertions run in
   `./scripts/check-build-tags.sh`.
 
-  **Not ported yet:** Google (Gemini/Vertex) and AWS Bedrock still use their
-  generated SDKs under plain `liteprovider`, and are unavailable under pure mode.
-  Remaining work is porting Vertex/ADC token exchange and AWS SigV4 +
-  eventstream signing onto the in-repo stack.
+  **Not ported yet:** AWS Bedrock still uses its generated SDK under plain
+  `liteprovider`, and is unavailable under `nobedrock`. Remaining work is
+  porting AWS SigV4 + eventstream signing onto the in-repo stack. Google
+  (Gemini/Vertex) and Vertex-hosted Claude are ported.
 - **Tiny UPX artifact (opt-in)**: `TINY_TAGS=nobedrock,nogoogle,nojs,noturtle,notelemetry,noq ./scripts/build-tiny.sh` (requires `upx`; see `.github/workflows/tiny.yml`).
 - **Test (fast local loop, no race)**: `task test` or `go test ./...`
   (run a single test:

@@ -5,6 +5,7 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"fmt"
 	"slices"
 
 	"charm.land/fantasy"
@@ -19,12 +20,12 @@ import (
 var agentToolDescription string
 
 type AgentParams struct {
-	Agent       string `json:"agent,omitempty" description:"Subagent type: \"read\" (default) inspects the codebase, \"write\" can also edit files"`
+	Agent       string `json:"agent,omitempty" description:"Subagent type: \"read\" (default) inspects the codebase, \"write\" can also edit files, or the id of a custom subagent"`
 	Description string `json:"description" description:"A short label for this subagent's scope"`
 	Prompt      string `json:"prompt" description:"The task for the agent to perform"`
 	SessionID   string `json:"sessionID,omitempty" description:"An existing subagent session to continue, when resuming"`
 	Background  bool   `json:"background,omitempty" description:"Start this subagent in the background and report its result later"`
-	Model       string `json:"model,omitempty" description:"Model override for this subagent"`
+	Model       string `json:"model,omitempty" description:"Model override for this subagent as provider/model or provider/model#effort"`
 }
 
 const (
@@ -121,14 +122,81 @@ func (c *coordinator) taskAgentConfig(access string) (config.Agent, bool) {
 // modelsFn, when set, replaces the shared subagent model set; a dispatch
 // with a model override uses it to run the variant on the overridden model.
 func (c *coordinator) buildTaskAgent(ctx context.Context, ready *errgroup.Group, agentCfg config.Agent, canWrite bool, modelsFn func() ModelSet) (SessionAgent, error) {
-	pr, err := c.newPrompt("task",
-		prompt.WithWorkingDir(c.cfg.WorkingDir()),
-		prompt.WithCanWrite(canWrite),
+	var (
+		pr  *prompt.Prompt
+		err error
 	)
+	if agentCfg.SourcePath != "" {
+		opts := append(c.skillOverrideOptions(), prompt.WithCanWrite(canWrite))
+		pr, err = c.newAgentPrompt(agentCfg, opts...)
+	} else {
+		pr, err = c.newPrompt("task",
+			prompt.WithWorkingDir(c.cfg.WorkingDir()),
+			prompt.WithCanWrite(canWrite),
+		)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return c.buildAgentWithModels(ctx, ready, pr, agentCfg, true, modelsFn)
+}
+
+// customCanWrite reports whether a custom agent may modify files. Only an
+// explicit write or edit tool grants write access; an unrestricted tool set is
+// not treated as write-capable for access labelling.
+func customCanWrite(agentCfg config.Agent) bool {
+	return slices.Contains(agentCfg.AllowedTools, "write") || slices.Contains(agentCfg.AllowedTools, "edit")
+}
+
+// customReadOnly reports whether a custom agent is safe to run under a
+// read-only parent. A nil AllowedTools means every tool, including shell and
+// MCP, so it is never considered read-only. Otherwise the effective tools must
+// all be in the read-only set; an empty set counts as read-only.
+func customReadOnly(agentCfg config.Agent) bool {
+	if agentCfg.AllowedTools == nil {
+		return false
+	}
+	readOnly := map[string]bool{"glob": true, "grep": true, "read": true}
+	for _, name := range agentCfg.AllowedTools {
+		switch name {
+		case SubagentToolName, tools.QuestionToolName:
+			continue
+		}
+		if !readOnly[name] {
+			return false
+		}
+	}
+	return true
+}
+
+// customSubagent reports whether an agent can be invoked by name as a
+// subagent.
+func customSubagent(agentCfg config.Agent) bool {
+	return !agentCfg.Disabled &&
+		agentCfg.SourcePath != "" &&
+		(agentCfg.Mode == config.AgentModeSubagent || agentCfg.Mode == config.AgentModeAll)
+}
+
+// modelOverrideFunc resolves a provider/model#effort reference into a model
+// set function for buildAgentWithModels.
+func (c *coordinator) modelOverrideFunc(ctx context.Context, ref string) (func() ModelSet, error) {
+	provider, model, effort, err := config.ParseModelRef(ref)
+	if err != nil {
+		return nil, err
+	}
+	selection := config.SelectedModel{
+		Provider:        provider,
+		Model:           model,
+		ReasoningEffort: effort,
+	}
+	built, err := c.buildModelFromSelection(ctx, selection, true)
+	if err != nil {
+		return nil, err
+	}
+	smallModels := c.subAgentModels
+	return func() ModelSet {
+		return ModelSet{Large: built, Small: smallModels().Small}
+	}, nil
 }
 
 func (c *coordinator) agentTool(ctx context.Context, parentAgentID string) (fantasy.AgentTool, error) {
@@ -145,11 +213,6 @@ func (c *coordinator) agentTool(ctx context.Context, parentAgentID string) (fant
 				return fantasy.NewTextErrorResponse("prompt is required"), nil
 			}
 
-			agent, refusal := resolveSubAgent(agents, accessOrRead(params.Agent), readOnly)
-			if refusal != "" {
-				return fantasy.NewTextErrorResponse(refusal), nil
-			}
-
 			sessionID := tools.GetSessionFromContext(ctx)
 			if sessionID == "" {
 				return fantasy.ToolResponse{}, errors.New("session id missing from context")
@@ -160,13 +223,89 @@ func (c *coordinator) agentTool(ctx context.Context, parentAgentID string) (fant
 				return fantasy.ToolResponse{}, errors.New("agent message id missing from context")
 			}
 
-			return c.runSubAgentMaybeBackground(ctx, SubagentToolName, accessOrRead(params.Agent), subAgentParams{
-				Agent:          agent,
+			var modelsFn func() ModelSet
+			if params.Model != "" {
+				fn, overrideErr := c.modelOverrideFunc(ctx, params.Model)
+				if overrideErr != nil {
+					return fantasy.NewTextErrorResponse(overrideErr.Error()), nil
+				}
+				modelsFn = fn
+			}
+
+			requested := params.Agent
+			if requested == "" {
+				requested = accessRead
+			}
+
+			var (
+				sessionAgent SessionAgent
+				access       string
+				title        string
+			)
+
+			switch requested {
+			case accessRead, accessWrite:
+				if readOnly && requested == accessWrite {
+					return fantasy.NewTextErrorResponse(`plan mode subagents are read-only; omit access or pass "read"`), nil
+				}
+				access = requested
+				title = cmp.Or(params.Description, "New Agent Session")
+				if modelsFn != nil {
+					agentCfg, canWrite := c.taskAgentConfig(requested)
+					var ready errgroup.Group
+					built, buildErr := c.buildTaskAgent(ctx, &ready, agentCfg, canWrite, modelsFn)
+					if buildErr != nil {
+						return fantasy.ToolResponse{}, buildErr
+					}
+					if waitErr := ready.Wait(); waitErr != nil {
+						return fantasy.ToolResponse{}, waitErr
+					}
+					sessionAgent = built
+				} else {
+					resolved, refusal := resolveSubAgent(agents, requested, readOnly)
+					if refusal != "" {
+						return fantasy.NewTextErrorResponse(refusal), nil
+					}
+					sessionAgent = resolved
+				}
+			default:
+				agentCfg, ok := c.cfg.Config().Agents[requested]
+				if !ok || !customSubagent(agentCfg) {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("unknown subagent %q", requested)), nil
+				}
+				if readOnly && !customReadOnly(agentCfg) {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("subagent %q is not read-only and cannot run in plan mode", requested)), nil
+				}
+				canWrite := customCanWrite(agentCfg)
+				if canWrite {
+					access = accessWrite
+				} else {
+					access = accessRead
+				}
+				title = cmp.Or(params.Description, agentCfg.Name, "New Agent Session")
+				opts := append(c.skillOverrideOptions(), prompt.WithCanWrite(canWrite))
+				pr, promptErr := c.newAgentPrompt(agentCfg, opts...)
+				if promptErr != nil {
+					return fantasy.ToolResponse{}, promptErr
+				}
+				var ready errgroup.Group
+				built, buildErr := c.buildAgentWithModels(ctx, &ready, pr, agentCfg, true, modelsFn)
+				if buildErr != nil {
+					return fantasy.ToolResponse{}, buildErr
+				}
+				if waitErr := ready.Wait(); waitErr != nil {
+					return fantasy.ToolResponse{}, waitErr
+				}
+				sessionAgent = built
+			}
+
+			return c.runSubAgentMaybeBackground(ctx, SubagentToolName, access, subAgentParams{
+				Agent:          sessionAgent,
 				SessionID:      sessionID,
 				AgentMessageID: agentMessageID,
 				ToolCallID:     call.ID,
 				Prompt:         params.Prompt,
-				SessionTitle:   cmp.Or(params.Description, "New Agent Session"),
+				SessionTitle:   title,
 				Background:     params.Background,
 			})
 		},

@@ -34,6 +34,20 @@ func crushBinary(t *testing.T) string {
 	return bin
 }
 
+// shortTempDir creates a temp directory under /tmp when it is writable so
+// unix socket paths stay under darwin's 104-byte sun_path limit, and falls
+// back to os.TempDir() where /tmp is unavailable (for example, Termux).
+func shortTempDir(t *testing.T, pattern string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", pattern)
+	if err != nil {
+		dir, err = os.MkdirTemp("", pattern)
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 // sandbox keeps crush processes away from the user's real state, provider
 // credentials and default socket.
 type sandbox struct {
@@ -44,9 +58,7 @@ type sandbox struct {
 func newSandbox(t *testing.T, bin string, env ...string) *sandbox {
 	t.Helper()
 	// A /tmp path keeps the socket under darwin's 104-byte sun_path limit.
-	dir, err := os.MkdirTemp("/tmp", "crush-test-")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := shortTempDir(t, "crush-test-")
 
 	sb := &sandbox{
 		bin:     bin,

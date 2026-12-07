@@ -25,15 +25,15 @@ Last updated: 2026-12-07.
 | Plan | Status | Scope |
 |---|---|---|
 | [`build-size-and-time.md`](build-size-and-time.md) | **Implemented** Step 0, Tiers 1–3; Tier 4 is analysis only | Binary size and compile-time work: build tags, `liteprovider`, UPX |
-| [`liteprovider-implementation.md`](liteprovider-implementation.md) | **Implemented** C1–C7, C9; **C8 partial**; Google/Bedrock not ported | In-repo HTTP+SSE provider stack behind `-tags liteprovider` |
+| [`liteprovider-implementation.md`](liteprovider-implementation.md) | **Implemented** C1–C7, C9; **C8 partial**; Google ported, Bedrock not ported | In-repo HTTP+SSE provider stack behind `-tags liteprovider` |
 | [`opencode-parity-todos.md`](opencode-parity-todos.md) | **In progress** (items 1, 6, 13–15, 17, 19 done; retry section not started) | OpenCode parity: tool views, session screen, retry logic |
 | Session screen P0 (S0–S5) | S0–S5 **implemented** (PR #3) | Tracked in `docs/design/DESIGN.md` §§5–8; no separate plan file |
 | Home screen (H1) | **Implemented** | Tracked in `docs/design/DESIGN.md` §§5.2, 8; no separate plan file |
 | [`design-phase4.md`](design-phase4.md) | **Partial** — Steps 0–1 implemented; Step 2 planning only | UI Phase 4: baseline/golden harness, agent identity colors, delegation tree |
 | [`test-improvements-plan.md`](test-improvements-plan.md) | **Implemented** U1–U12; U4 (golden regen) blocked | Test suite runtime/stability work derived from `TESTS_IMPROVEMENTS.md` |
 | [`TESTS_IMPROVEMENTS.md`](TESTS_IMPROVEMENTS.md) | **Analysis** (source for the plan above) | Read-only investigation of the Go test suite |
-| [`custom-agents.md`](custom-agents.md) | **Proposal** — not implemented | Markdown-defined named agents with YAML frontmatter |
-| [`custom-agents-implementation.md`](custom-agents-implementation.md) | **Ready to build** (implementation plan) | Detailed build plan derived from `custom-agents.md` |
+| [`custom-agents.md`](custom-agents.md) | **Implemented** v1; follow-ups NOT done | Markdown-defined named agents with YAML frontmatter |
+| [`custom-agents-implementation.md`](custom-agents-implementation.md) | **Implemented** Groups A–H; follow-ups NOT done | Detailed build plan derived from `custom-agents.md` |
 | [`reasoning-effort-selection.md`](reasoning-effort-selection.md) | **Proposal** — not implemented | User-selectable reasoning effort levels |
 | [`provider-registration-migration.md`](provider-registration-migration.md) | **Proposal** — not implemented | Move provider registration/auth to packages + credential store |
 | [`hooks-backlog.md`](hooks-backlog.md) | **Backlog** — unimplemented ideas | Future hooks features (not part of the current contract) |
@@ -49,10 +49,10 @@ Reference material (not plans): [`docs/design/DESIGN.md`](../design/DESIGN.md)
 High-signal items pulled from the plans above; the plan is authoritative for
 detail.
 
-- **`liteprovider`:** port Google (Gemini/Vertex) and AWS Bedrock onto the
-  in-repo stack (Vertex/ADC + SigV4/eventstream); build C8's cross-tag golden
-  parity harness. Google/Bedrock are unavailable under
-  `liteprovider,nobedrock,nogoogle` until then.
+- **`liteprovider`:** port AWS Bedrock onto the in-repo stack
+  (SigV4/eventstream); Google (Gemini/Vertex) is now ported. Build C8's
+  cross-tag golden parity harness. Bedrock is unavailable under
+  `liteprovider,nobedrock` until then.
 - **`build-size-and-time`:** Tier 4 remains analysis (not implemented).
 - **`design-phase4`:** Step 2 delegation-tree projection primitives remain.
 - **`test-improvements-plan`:** U4 golden regeneration is blocked on a working

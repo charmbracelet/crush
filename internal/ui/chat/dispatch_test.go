@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"os"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/agent"
@@ -20,7 +21,7 @@ func dispatchItem(t *testing.T) *AgentToolMessageItem {
 	}, &message.ToolResult{
 		ToolCallID: "call-1",
 		Content:    "Started subagent \"audit\".",
-	}, false, "/tmp")
+	}, false, os.TempDir())
 
 	dispatch, ok := item.(*AgentToolMessageItem)
 	require.True(t, ok)
@@ -58,7 +59,7 @@ func TestSyncAgentToolHasNoDispatchStatus(t *testing.T) {
 	sty := styles.CharmtonePantera()
 	item := NewToolMessageItem(&sty, "msg-1", message.ToolCall{
 		ID: "call-1", Name: agent.SubagentToolName, Input: `{"prompt":"go"}`, Finished: true,
-	}, &message.ToolResult{ToolCallID: "call-1", Content: "done"}, false, "/tmp")
+	}, &message.ToolResult{ToolCallID: "call-1", Content: "done"}, false, os.TempDir())
 
 	_, ok := item.(*AgentToolMessageItem).DispatchStatus()
 	require.False(t, ok)
@@ -81,7 +82,7 @@ func TestRefusedDispatchHasNoStatus(t *testing.T) {
 		Name:     agent.SubagentToolName,
 		Input:    `{"prompt":"look","label":"audit"}`,
 		Finished: true,
-	}, &message.ToolResult{ToolCallID: "call-1", Content: "unknown model", IsError: true}, false, "/tmp")
+	}, &message.ToolResult{ToolCallID: "call-1", Content: "unknown model", IsError: true}, false, os.TempDir())
 	_, ok := item.(*AgentToolMessageItem).DispatchStatus()
 	require.False(t, ok)
 }
@@ -93,7 +94,7 @@ func TestBackgroundedAgentCallIsADispatch(t *testing.T) {
 	sty := styles.CharmtonePantera()
 	item := NewToolMessageItem(&sty, "msg-1", message.ToolCall{
 		ID: "call-1", Name: agent.SubagentToolName, Input: `{"prompt":"long"}`, Finished: true,
-	}, nil, false, "/tmp").(*AgentToolMessageItem)
+	}, nil, false, os.TempDir()).(*AgentToolMessageItem)
 	_, ok := item.DispatchStatus()
 	require.False(t, ok, "a blocking call is not a dispatch")
 

@@ -13,7 +13,8 @@ func TestParseHostURL(t *testing.T) {
 
 	// A path without a drive letter is not absolute on Windows, so it is
 	// resolved against the current drive.
-	unixSock, err := filepath.Abs("/tmp/crush.sock")
+	sockPath := filepath.Join(os.TempDir(), "crush.sock")
+	unixSock, err := filepath.Abs(sockPath)
 	require.NoError(t, err)
 
 	cases := []struct {
@@ -28,7 +29,7 @@ func TestParseHostURL(t *testing.T) {
 		{name: "tcp with base path", host: "tcp://127.0.0.1:8080/api", scheme: "tcp", addr: "127.0.0.1:8080", basePath: "/api"},
 		{name: "http aliases tcp", host: "http://127.0.0.1:8080", scheme: "tcp", addr: "127.0.0.1:8080"},
 		{name: "http with base path", host: "http://127.0.0.1:8080/api", scheme: "tcp", addr: "127.0.0.1:8080", basePath: "/api"},
-		{name: "unix", host: "unix:///tmp/crush.sock", scheme: "unix", addr: unixSock},
+		{name: "unix", host: "unix://" + sockPath, scheme: "unix", addr: unixSock},
 		{name: "missing separator", host: "127.0.0.1:8080", wantErr: true},
 	}
 

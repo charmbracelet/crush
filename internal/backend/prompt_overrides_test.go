@@ -111,7 +111,7 @@ func TestBackend_CreateWorkspaceRejectsUnknownPrompt(t *testing.T) {
 		ClientID: uuid.New().String(),
 		Path:     wd,
 		DataDir:  filepath.Join(wd, ".crush"),
-		Prompts:  config.PromptPaths{"codr": "/tmp/x.md"},
+		Prompts:  config.PromptPaths{"codr": filepath.Join(os.TempDir(), "x.md")},
 	})
 	require.ErrorContains(t, err, `unknown prompt "codr"`)
 }

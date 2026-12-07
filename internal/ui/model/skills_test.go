@@ -2,6 +2,8 @@ package model
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -23,7 +25,7 @@ func TestSkillStatusItemsIncludesBuiltinSkills(t *testing.T) {
 	ui := &UI{
 		com: &common.Common{Styles: &st},
 		skillStates: []*skills.SkillState{
-			{Name: "go-doc", Path: "/tmp/go-doc/SKILL.md", State: skills.StateNormal},
+			{Name: "go-doc", Path: filepath.Join(os.TempDir(), filepath.FromSlash("go-doc/SKILL.md")), State: skills.StateNormal},
 		},
 	}
 
@@ -71,7 +73,7 @@ func TestSkillStatusItemsExcludesDisabledSkills(t *testing.T) {
 			Workspace: &testWorkspace{cfg: &config.Config{Options: &config.Options{DisabledSkills: []string{"go-doc", "crush-config"}}}},
 		},
 		skillStates: []*skills.SkillState{
-			{Name: "go-doc", Path: "/tmp/go-doc/SKILL.md", State: skills.StateNormal},
+			{Name: "go-doc", Path: filepath.Join(os.TempDir(), filepath.FromSlash("go-doc/SKILL.md")), State: skills.StateNormal},
 		},
 	}
 
@@ -90,11 +92,11 @@ func TestSkillStatusItemsShowsErroredSkillWithRedDot(t *testing.T) {
 	ui := &UI{
 		com: &common.Common{Styles: &st},
 		skillStates: []*skills.SkillState{
-			{Name: "go-doc", Path: "/tmp/go-doc/SKILL.md", State: skills.StateNormal},
+			{Name: "go-doc", Path: filepath.Join(os.TempDir(), filepath.FromSlash("go-doc/SKILL.md")), State: skills.StateNormal},
 			// Parse failures carry no name; the sidebar derives it from
 			// the skill directory.
-			{Path: "/tmp/broken/SKILL.md", State: skills.StateError, Err: fmt.Errorf("yaml: cannot unmarshal")},
-			{Name: "invalid", Path: "/tmp/invalid/SKILL.md", State: skills.StateError, Err: fmt.Errorf("missing description")},
+			{Path: filepath.Join(os.TempDir(), filepath.FromSlash("broken/SKILL.md")), State: skills.StateError, Err: fmt.Errorf("yaml: cannot unmarshal")},
+			{Name: "invalid", Path: filepath.Join(os.TempDir(), filepath.FromSlash("invalid/SKILL.md")), State: skills.StateError, Err: fmt.Errorf("missing description")},
 		},
 	}
 
@@ -133,7 +135,7 @@ func TestSkillStatusItemsFollowsInputs(t *testing.T) {
 	first := ui.skillStatusItems()
 	require.Equal(t, &first[0], &ui.skillStatusItems()[0], "an unchanged frame reuses the list")
 
-	ui.Update(pubsub.Event[skills.Event]{Payload: skills.Event{States: []*skills.SkillState{{Name: "fresh-skill", Path: "/tmp/fresh-skill/SKILL.md"}}}})
+	ui.Update(pubsub.Event[skills.Event]{Payload: skills.Event{States: []*skills.SkillState{{Name: "fresh-skill", Path: filepath.Join(os.TempDir(), filepath.FromSlash("fresh-skill/SKILL.md"))}}}})
 	_, ok := find("fresh-skill")
 	require.True(t, ok, "new skill states rebuild the list")
 

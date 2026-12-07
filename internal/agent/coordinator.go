@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -111,7 +112,14 @@ type coordinator struct {
 	mainAgent     SessionAgent
 	mainAgentName string
 	agents        map[string]SessionAgent
-	hookRunner    *hooks.Runner
+	// lastReconciled snapshots the agent config the primaries were last
+	// reconciled against, so an unchanged config skips the rebuild. Guarded
+	// by agentMu.
+	lastReconciled map[string]config.Agent
+	// reconcileMu serializes reconciliations triggered by concurrent model
+	// refreshes.
+	reconcileMu sync.Mutex
+	hookRunner  *hooks.Runner
 
 	// models is shared by every agent; rebuildMu serializes rebuilds of it.
 	models    csync.Value[coordinatorModels]
@@ -279,6 +287,41 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 	c.skillKeys = map[string]string{
 		config.AgentCoder: key,
 		config.AgentPlan:  key,
+	}
+
+	// Custom primary agents are built here, in the constructor, so the
+	// readyWg never gains work while a run is waiting on it. A build
+	// failure is logged and skipped rather than failing startup.
+	for id, agentCfg := range c.cfg.Config().Agents {
+		if id == config.AgentCoder || id == config.AgentPlan || id == config.AgentTask {
+			continue
+		}
+		if agentCfg.SourcePath == "" || agentCfg.Disabled {
+			continue
+		}
+		if agentCfg.Mode != config.AgentModeAgent && agentCfg.Mode != config.AgentModeAll {
+			continue
+		}
+		customPrompt, err := c.newAgentPrompt(agentCfg, c.skillOverrideOptions()...)
+		if err != nil {
+			slog.Warn("Failed to build custom primary agent prompt", "agent", id, "error", err)
+			continue
+		}
+		customAgent, err := c.buildAgent(ctx, &c.readyWg, customPrompt, agentCfg, false)
+		if err != nil {
+			slog.Warn("Failed to build custom primary agent", "agent", id, "error", err)
+			continue
+		}
+		c.agents[id] = customAgent
+		c.prompts[id] = customPrompt
+		c.skillKeys[id] = key
+	}
+
+	// Record the config snapshot the constructor reconciled against, so the
+	// first UpdateModels does not rebuild the custom primaries again.
+	c.lastReconciled = make(map[string]config.Agent, len(c.cfg.Config().Agents))
+	for id, agentCfg := range c.cfg.Config().Agents {
+		c.lastReconciled[id] = agentCfg
 	}
 
 	c.mainAgent = agent
@@ -579,14 +622,14 @@ func (c *coordinator) skillToggleKey(ctx context.Context) string {
 // next turn. Otherwise the prompt is left alone, keeping the provider's
 // prompt cache warm.
 func (c *coordinator) refreshSkillPrompt(ctx context.Context, agent SessionAgent, name string) error {
-	p, ok := c.prompts[name]
-	if !ok {
-		return nil
-	}
 	key := c.skillToggleKey(ctx)
 
 	c.skillKeysMu.Lock()
 	defer c.skillKeysMu.Unlock()
+	p, ok := c.prompts[name]
+	if !ok {
+		return nil
+	}
 	if c.skillKeys[name] == key {
 		return nil
 	}
@@ -621,6 +664,25 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 	}
 	if modelsFn != nil {
 		models = modelsFn
+	} else if agent.ModelSelection != nil {
+		// A frontmatter model applies only when no caller override was
+		// supplied. Only the Large slot is overridden; Small keeps the
+		// shared model for the run mode.
+		selection := *agent.ModelSelection
+		if selection.ReasoningEffort == "" {
+			selection.ReasoningEffort = agent.ModelEffort
+		}
+		selected, err := c.buildModelFromSelection(ctx, selection, isSubAgent)
+		if err != nil {
+			return nil, err
+		}
+		smallModels := c.mainModels
+		if isSubAgent {
+			smallModels = c.subAgentModels
+		}
+		models = func() ModelSet {
+			return ModelSet{Large: selected, Small: smallModels().Small}
+		}
 	}
 	large := models().Large
 
@@ -1015,11 +1077,14 @@ func (c *coordinator) IsBusy() bool {
 // and safe to settle, so it must not miss a subagent running on an agent
 // instance other than the main one.
 func (c *coordinator) IsSessionBusy(sessionID string) bool {
+	c.agentMu.RLock()
 	for _, agent := range c.agents {
 		if agent.HasPendingWork(sessionID) {
+			c.agentMu.RUnlock()
 			return true
 		}
 	}
+	c.agentMu.RUnlock()
 	return c.subSessionBusy(sessionID)
 }
 
@@ -1039,8 +1104,130 @@ func (c *coordinator) UpdateModels(ctx context.Context) error {
 	c.cfg.RefetchOpenAIChatGPTModels(ctx)
 	c.cfg.RefetchGrokModels(ctx)
 
+	c.reconcilePrimaries(ctx)
+
 	agent, name := c.activeAgent()
 	return c.updateAgentModels(ctx, agent, name)
+}
+
+// reconcilePrimaries rebuilds custom primary agents after a config change.
+// The build runs outside the agent lock and uses local readiness groups, so a
+// run waiting on the coordinator's readyWg is never disturbed. An unchanged
+// agent config is a no-op. Failures are logged and keep the previous agent.
+func (c *coordinator) reconcilePrimaries(ctx context.Context) {
+	cfgAgents := c.cfg.Config().Agents
+
+	c.agentMu.RLock()
+	unchanged := reflect.DeepEqual(c.lastReconciled, cfgAgents)
+	c.agentMu.RUnlock()
+	if unchanged {
+		return
+	}
+
+	c.reconcileMu.Lock()
+	defer c.reconcileMu.Unlock()
+
+	// Re-check under the serialization lock in case another reconcile just
+	// finished while this one waited.
+	c.agentMu.RLock()
+	unchanged = reflect.DeepEqual(c.lastReconciled, cfgAgents)
+	c.agentMu.RUnlock()
+	if unchanged {
+		return
+	}
+
+	desired := make(map[string]config.Agent)
+	for id, agentCfg := range cfgAgents {
+		if agentCfg.SourcePath == "" || agentCfg.Disabled {
+			continue
+		}
+		if agentCfg.Mode != config.AgentModeAgent && agentCfg.Mode != config.AgentModeAll {
+			continue
+		}
+		desired[id] = agentCfg
+	}
+
+	var (
+		built   = make(map[string]SessionAgent, len(desired))
+		prompts = make(map[string]*prompt.Prompt, len(desired))
+		mu      sync.Mutex
+		outer   errgroup.Group
+	)
+	for id, agentCfg := range desired {
+		id, agentCfg := id, agentCfg
+		outer.Go(func() error {
+			pr, err := c.newAgentPrompt(agentCfg, c.skillOverrideOptions()...)
+			if err != nil {
+				slog.Warn("Failed to rebuild custom primary agent prompt", "agent", id, "error", err)
+				return nil
+			}
+			var inner errgroup.Group
+			builtAgent, err := c.buildAgent(ctx, &inner, pr, agentCfg, false)
+			if err != nil {
+				slog.Warn("Failed to rebuild custom primary agent", "agent", id, "error", err)
+				return nil
+			}
+			if err := inner.Wait(); err != nil {
+				slog.Warn("Failed to finish rebuilding custom primary agent", "agent", id, "error", err)
+				return nil
+			}
+			mu.Lock()
+			built[id] = builtAgent
+			prompts[id] = pr
+			mu.Unlock()
+			return nil
+		})
+	}
+	_ = outer.Wait()
+
+	key := c.skillToggleKey(ctx)
+
+	c.skillKeysMu.Lock()
+	c.agentMu.Lock()
+
+	// Drop custom primaries that no longer exist.
+	for id := range c.agents {
+		if id == config.AgentCoder || id == config.AgentPlan || id == config.AgentTask {
+			continue
+		}
+		if _, ok := desired[id]; !ok {
+			delete(c.agents, id)
+			delete(c.prompts, id)
+			delete(c.skillKeys, id)
+		}
+	}
+
+	// Install the rebuilt agents.
+	for id, builtAgent := range built {
+		c.agents[id] = builtAgent
+		if pr, ok := prompts[id]; ok {
+			c.prompts[id] = pr
+		}
+		c.skillKeys[id] = key
+	}
+
+	// Re-point the active agent. A failed rebuild keeps the previous
+	// instance; a removed custom active falls back to the coder.
+	activeName := c.mainAgentName
+	if _, ok := desired[activeName]; ok {
+		if builtAgent, ok := built[activeName]; ok {
+			c.mainAgent = builtAgent
+		}
+	} else if activeName != config.AgentCoder && activeName != config.AgentPlan && activeName != config.AgentTask {
+		if coder, ok := c.agents[config.AgentCoder]; ok {
+			c.mainAgent = coder
+			c.mainAgentName = config.AgentCoder
+		}
+	}
+
+	snapshot := make(map[string]config.Agent, len(cfgAgents))
+	for id, agentCfg := range cfgAgents {
+		snapshot[id] = agentCfg
+	}
+	c.lastReconciled = snapshot
+
+	c.agentMu.Unlock()
+	c.skillKeysMu.Unlock()
 }
 
 // updateAgentModels rebuilds the shared models and the given agent's tools

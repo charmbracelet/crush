@@ -116,7 +116,7 @@ func TestRegisterClient_Idempotent(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	ws, _ := insertTestWorkspace(t, b, "/tmp/a")
+	ws, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "a"))
 
 	cid := newClientID(t)
 	b.registerClient(ws, cid)
@@ -133,7 +133,7 @@ func TestAttachClient_ConsumesHold(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	ws, shutdowns := insertTestWorkspace(t, b, "/tmp/a")
+	ws, shutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "a"))
 
 	cid := newClientID(t)
 	b.registerClient(ws, cid)
@@ -154,7 +154,7 @@ func TestAttachClient_WithoutPriorCreate(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	ws, _ := insertTestWorkspace(t, b, "/tmp/a")
+	ws, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "a"))
 
 	cid := newClientID(t)
 	require.NoError(t, b.AttachClient(ws.ID, cid))
@@ -170,7 +170,7 @@ func TestAttachClient_DuplicateStreams(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	ws, shutdowns := insertTestWorkspace(t, b, "/tmp/a")
+	ws, shutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "a"))
 
 	cid := newClientID(t)
 	require.NoError(t, b.AttachClient(ws.ID, cid))
@@ -194,7 +194,7 @@ func TestDetachClient_LastStreamTearsDown(t *testing.T) {
 	t.Parallel()
 
 	b, srvShutdowns := newTestBackend(t)
-	ws, wsShutdowns := insertTestWorkspace(t, b, "/tmp/a")
+	ws, wsShutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "a"))
 
 	cid := newClientID(t)
 	b.registerClient(ws, cid)
@@ -211,7 +211,7 @@ func TestHoldExpiry_TearsDown(t *testing.T) {
 	t.Parallel()
 
 	b, srvShutdowns := newTestBackend(t)
-	ws, wsShutdowns := insertTestWorkspace(t, b, "/tmp/a")
+	ws, wsShutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "a"))
 
 	cid := newClientID(t)
 	b.registerClient(ws, cid)
@@ -225,7 +225,7 @@ func TestReleaseHold_NoStreams(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	ws, shutdowns := insertTestWorkspace(t, b, "/tmp/a")
+	ws, shutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "a"))
 
 	cid := newClientID(t)
 	b.registerClient(ws, cid)
@@ -241,7 +241,7 @@ func TestReleaseHold_WithActiveStream(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	ws, shutdowns := insertTestWorkspace(t, b, "/tmp/a")
+	ws, shutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "a"))
 
 	cid := newClientID(t)
 	b.registerClient(ws, cid)
@@ -262,7 +262,7 @@ func TestReleaseHoldThenAttach(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	ws, shutdowns := insertTestWorkspace(t, b, "/tmp/a")
+	ws, shutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "a"))
 
 	cid := newClientID(t)
 	require.NoError(t, b.releaseHold(ws.ID, cid)) // no entry yet — no-op.
@@ -280,7 +280,7 @@ func TestRefcountWithSecondClient(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	ws, shutdowns := insertTestWorkspace(t, b, "/tmp/a")
+	ws, shutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "a"))
 
 	cidA := newClientID(t)
 	cidB := newClientID(t)
@@ -304,7 +304,7 @@ func TestAttachClient_InvalidID(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	ws, _ := insertTestWorkspace(t, b, "/tmp/a")
+	ws, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "a"))
 
 	require.ErrorIs(t, b.AttachClient(ws.ID, ""), ErrInvalidClientID)
 	require.ErrorIs(t, b.AttachClient(ws.ID, "not-a-uuid"), ErrInvalidClientID)
@@ -314,7 +314,7 @@ func TestDeleteWorkspace_RejectsBadClientID(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	ws, _ := insertTestWorkspace(t, b, "/tmp/a")
+	ws, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "a"))
 
 	require.ErrorIs(t, b.DeleteWorkspace(ws.ID, ""), ErrInvalidClientID)
 	require.ErrorIs(t, b.DeleteWorkspace(ws.ID, "not-a-uuid"), ErrInvalidClientID)
@@ -330,7 +330,7 @@ func TestHoldExpiry_RaceWithAttach(t *testing.T) {
 		b, _ := newTestBackend(t)
 		// Tighten the grace window further to force the race.
 		b.createGrace = 1 * time.Millisecond
-		ws, shutdowns := insertTestWorkspace(t, b, "/tmp/race")
+		ws, shutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "race"))
 
 		cid := newClientID(t)
 		b.registerClient(ws, cid)
@@ -374,7 +374,7 @@ func TestConcurrentAttachDetach(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	ws, _ := insertTestWorkspace(t, b, "/tmp/a")
+	ws, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "a"))
 
 	cid := newClientID(t)
 	b.registerClient(ws, cid)
@@ -668,9 +668,9 @@ func TestCreateWorkspace_RejectsBadClientID(t *testing.T) {
 
 	b := New(context.Background(), nil, func() {})
 
-	_, _, err := b.CreateWorkspace(protoWS("/tmp/x", t.TempDir(), ""))
+	_, _, err := b.CreateWorkspace(protoWS(filepath.Join(os.TempDir(), "x"), t.TempDir(), ""))
 	require.ErrorIs(t, err, ErrInvalidClientID)
-	_, _, err = b.CreateWorkspace(protoWS("/tmp/x", t.TempDir(), "not-a-uuid"))
+	_, _, err = b.CreateWorkspace(protoWS(filepath.Join(os.TempDir(), "x"), t.TempDir(), "not-a-uuid"))
 	require.ErrorIs(t, err, ErrInvalidClientID)
 }
 
@@ -921,7 +921,7 @@ func TestRaceTwoClientsAttachOneDetaches(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	ws, shutdowns := insertTestWorkspace(t, b, "/tmp/race-two")
+	ws, shutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "race-two"))
 
 	cidA := newClientID(t)
 	cidB := newClientID(t)
@@ -969,7 +969,7 @@ func TestExplicitDeleteThenAttach(t *testing.T) {
 	// — we want to exercise the explicit releaseHold path.
 	b, _ := newTestBackend(t)
 	b.createGrace = time.Hour
-	ws, shutdowns := insertTestWorkspace(t, b, "/tmp/delete-then-attach")
+	ws, shutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "delete-then-attach"))
 
 	// Anchor client keeps the workspace registered in
 	// b.workspaces across the cid's releaseHold below.
@@ -1036,7 +1036,7 @@ func TestAttachClient_RacesWithTeardown(t *testing.T) {
 		// Keep the grace window long so it can't fire during the
 		// test and confuse the bookkeeping.
 		b.createGrace = time.Hour
-		ws, shutdowns := insertTestWorkspace(t, b, "/tmp/race-teardown")
+		ws, shutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "race-teardown"))
 
 		// Seed: cidA holds the workspace open via a stream. The
 		// imminent DetachClient(cidA) will be the *only* claim
@@ -1116,7 +1116,7 @@ func TestSetCurrentSession_BasicAttachAndSwitch(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	ws, _ := insertTestWorkspace(t, b, "/tmp/current-session-basic")
+	ws, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "current-session-basic"))
 
 	cidA := newClientID(t)
 	cidB := newClientID(t)
@@ -1160,7 +1160,7 @@ func TestSetCurrentSession_DetachClearsEntry(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	ws, _ := insertTestWorkspace(t, b, "/tmp/current-session-detach")
+	ws, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "current-session-detach"))
 
 	// Anchor client so the workspace is not torn down when cid
 	// detaches.
@@ -1195,7 +1195,7 @@ func TestSetCurrentSession_RejectsHoldOnly(t *testing.T) {
 	b, _ := newTestBackend(t)
 	// Keep the grace window large so the hold survives the test.
 	b.createGrace = time.Hour
-	ws, _ := insertTestWorkspace(t, b, "/tmp/current-session-hold")
+	ws, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "current-session-hold"))
 
 	cid := newClientID(t)
 	b.registerClient(ws, cid)
@@ -1216,7 +1216,7 @@ func TestSetCurrentSession_UnknownClient(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	ws, _ := insertTestWorkspace(t, b, "/tmp/current-session-unknown")
+	ws, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "current-session-unknown"))
 
 	require.ErrorIs(t, b.SetCurrentSession(context.Background(), ws.ID, newClientID(t), "S1"), ErrClientNotAttached)
 }
@@ -1227,7 +1227,7 @@ func TestSetCurrentSession_RejectsBadInputs(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	ws, _ := insertTestWorkspace(t, b, "/tmp/current-session-bad")
+	ws, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "current-session-bad"))
 
 	require.ErrorIs(t, b.SetCurrentSession(context.Background(), ws.ID, "", "S1"), ErrInvalidClientID)
 	require.ErrorIs(t, b.SetCurrentSession(context.Background(), ws.ID, "not-a-uuid", "S1"), ErrInvalidClientID)
@@ -1248,7 +1248,7 @@ func TestSetCurrentSession_RaceWithDetach(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	ws, _ := insertTestWorkspace(t, b, "/tmp/current-session-race")
+	ws, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "current-session-race"))
 
 	cidA := newClientID(t)
 	cidB := newClientID(t)
@@ -1298,7 +1298,7 @@ func TestAttachedClients_BasicLifecycle(t *testing.T) {
 	b, _ := newTestBackend(t)
 	// Keep the grace window long so the hold-only client survives.
 	b.createGrace = time.Hour
-	ws, _ := insertTestWorkspace(t, b, "/tmp/attached-clients-basic")
+	ws, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "attached-clients-basic"))
 
 	// No clients yet.
 	n, err := b.AttachedClients(ws.ID, "S1")
@@ -1388,7 +1388,7 @@ func TestTeardown_DefersShutdownWhileCreatePending(t *testing.T) {
 	t.Parallel()
 
 	b, serverShutdowns := newTestBackend(t)
-	ws, wsShutdowns := insertTestWorkspace(t, b, "/tmp/pending-guard")
+	ws, wsShutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "pending-guard"))
 
 	// Simulate a concurrent create that has passed the pending++ point
 	// but has not yet registered its workspace.
@@ -1412,7 +1412,7 @@ func TestTeardown_ShutsDownWhenIdleAndNoPending(t *testing.T) {
 	t.Parallel()
 
 	b, serverShutdowns := newTestBackend(t)
-	ws, _ := insertTestWorkspace(t, b, "/tmp/idle-shutdown")
+	ws, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "idle-shutdown"))
 
 	b.teardown(ws)
 
@@ -1505,7 +1505,7 @@ func TestServer_CreateCancelsPendingIdleShutdown(t *testing.T) {
 
 	// Session 1: a workspace that is attached then leaves, arming the
 	// idle-shutdown timer.
-	wsA, _ := insertTestWorkspace(t, b, "/tmp/linger-A")
+	wsA, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "linger-A"))
 	cidA := newClientID(t)
 	require.NoError(t, b.AttachClient(wsA.ID, cidA))
 	b.DetachClient(wsA.ID, cidA)
@@ -1536,7 +1536,7 @@ func TestServer_ShutsDownAfterLingerWhenIdle(t *testing.T) {
 	b, shutdownCount := newTestBackend(t)
 	b.SetIdleShutdownDelay(100 * time.Millisecond)
 
-	wsA, _ := insertTestWorkspace(t, b, "/tmp/linger-idle")
+	wsA, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "linger-idle"))
 	cidA := newClientID(t)
 	require.NoError(t, b.AttachClient(wsA.ID, cidA))
 	b.DetachClient(wsA.ID, cidA)
@@ -1562,7 +1562,7 @@ func TestServer_DisabledIdleShutdownKeepsServerUp(t *testing.T) {
 	require.Zero(t, shutdownCount.Load(),
 		"the startup idle timer must not shut down a server with idle shutdown disabled")
 
-	wsA, _ := insertTestWorkspace(t, b, "/tmp/no-linger")
+	wsA, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "no-linger"))
 	cidA := newClientID(t)
 	require.NoError(t, b.AttachClient(wsA.ID, cidA))
 	b.DetachClient(wsA.ID, cidA)
@@ -1586,7 +1586,7 @@ func TestDisableWorkspaceAutoClose_KeepsHeadlessWork(t *testing.T) {
 	b.createGrace = time.Millisecond
 	b.SetDetachGrace(time.Millisecond)
 
-	ws, wsShutdowns := insertTestWorkspace(t, b, "/tmp/headless-work")
+	ws, wsShutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "headless-work"))
 
 	neverAttached := newClientID(t)
 	b.registerClient(ws, neverAttached)
@@ -1639,7 +1639,7 @@ func TestDetachStream_GraceSurvivesReattach(t *testing.T) {
 
 	b, srvShutdowns := newTestBackend(t)
 	b.SetDetachGrace(time.Hour)
-	ws, wsShutdowns := insertTestWorkspace(t, b, "/tmp/blip")
+	ws, wsShutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "blip"))
 
 	cid := newClientID(t)
 	b.registerClient(ws, cid)
@@ -1670,7 +1670,7 @@ func TestDetachStream_GraceExpiryTearsDown(t *testing.T) {
 
 	b, srvShutdowns := newTestBackend(t)
 	b.SetDetachGrace(50 * time.Millisecond)
-	ws, wsShutdowns := insertTestWorkspace(t, b, "/tmp/gone-for-good")
+	ws, wsShutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "gone-for-good"))
 
 	cid := newClientID(t)
 	b.registerClient(ws, cid)
@@ -1693,7 +1693,7 @@ func TestDetachStream_ExplicitReleaseSkipsGrace(t *testing.T) {
 
 	b, _ := newTestBackend(t)
 	b.SetDetachGrace(time.Hour)
-	ws, wsShutdowns := insertTestWorkspace(t, b, "/tmp/clean-exit")
+	ws, wsShutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "clean-exit"))
 
 	cid := newClientID(t)
 	b.registerClient(ws, cid)
@@ -1718,7 +1718,7 @@ func TestRegisterClient_RearmsGraceAndCancelsRelease(t *testing.T) {
 	b, _ := newTestBackend(t)
 	b.SetDetachGrace(50 * time.Millisecond)
 	b.createGrace = time.Hour
-	ws, wsShutdowns := insertTestWorkspace(t, b, "/tmp/rearm")
+	ws, wsShutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "rearm"))
 
 	cid := newClientID(t)
 	b.registerClient(ws, cid)
@@ -1729,7 +1729,7 @@ func TestRegisterClient_RearmsGraceAndCancelsRelease(t *testing.T) {
 
 	// A second workspace, this time reclaimed by a duplicate create while
 	// its short detach grace is running.
-	ws2, ws2Shutdowns := insertTestWorkspace(t, b, "/tmp/rearm-2")
+	ws2, ws2Shutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "rearm-2"))
 	b.registerClient(ws2, cid)
 	require.NoError(t, b.AttachClient(ws2.ID, cid))
 	b.DetachClient(ws2.ID, cid)
@@ -1757,9 +1757,9 @@ func TestRetireClient_ReleasesEveryClaim(t *testing.T) {
 	b.SetDetachGrace(time.Hour)
 	b.createGrace = time.Hour
 
-	streamed, streamedShutdowns := insertTestWorkspace(t, b, "/tmp/retire-stream")
-	held, heldShutdowns := insertTestWorkspace(t, b, "/tmp/retire-hold")
-	shared, sharedShutdowns := insertTestWorkspace(t, b, "/tmp/retire-shared")
+	streamed, streamedShutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "retire-stream"))
+	held, heldShutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "retire-hold"))
+	shared, sharedShutdowns := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "retire-shared"))
 
 	cid, other := newClientID(t), newClientID(t)
 	b.registerClient(streamed, cid)
@@ -1858,7 +1858,7 @@ func TestShutdownIfIdle_RefusesWhileWorkspaceLive(t *testing.T) {
 	t.Parallel()
 
 	b, shutdowns := newTestBackend(t)
-	ws, _ := insertTestWorkspace(t, b, "/tmp/in-use")
+	ws, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "in-use"))
 	cid := newClientID(t)
 	b.registerClient(ws, cid)
 
@@ -1925,7 +1925,7 @@ func TestIdleShutdown_RefusesLaterCreates(t *testing.T) {
 
 	b, shutdowns := newTestBackend(t)
 	b.SetIdleShutdownDelay(10 * time.Millisecond)
-	ws, _ := insertTestWorkspace(t, b, "/tmp/going-idle")
+	ws, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "going-idle"))
 	cid := newClientID(t)
 	require.NoError(t, b.AttachClient(ws.ID, cid))
 	b.DetachClient(ws.ID, cid)
@@ -1953,7 +1953,7 @@ func TestShutdownWorkspaces_TearsDownEachOnceInParallel(t *testing.T) {
 	counts := make([]*atomic.Int32, n)
 	workspaces := make([]*Workspace, n)
 	for i := range n {
-		ws, count := insertTestWorkspace(t, b, fmt.Sprintf("/tmp/live-%d", i))
+		ws, count := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), fmt.Sprintf("live-%d", i)))
 		ws.shutdownFn = func() {
 			count.Add(1)
 			started.Done()
@@ -1992,7 +1992,7 @@ func TestShutdownWorkspaces_GivesUpAtDeadline(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	ws, _ := insertTestWorkspace(t, b, "/tmp/stuck")
+	ws, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "stuck"))
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	ws.shutdownFn = func() { <-release }
@@ -2011,7 +2011,7 @@ func TestShutdownWorkspaces_WaitsForTeardownInFlight(t *testing.T) {
 	b, _ := newTestBackend(t)
 	b.SetDetachGrace(10 * time.Millisecond)
 	b.SetIdleShutdownDelay(time.Hour)
-	ws, _ := insertTestWorkspace(t, b, "/tmp/tearing-down")
+	ws, _ := insertTestWorkspace(t, b, filepath.Join(os.TempDir(), "tearing-down"))
 	started, release := make(chan struct{}), make(chan struct{})
 	open := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(open)

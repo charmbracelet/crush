@@ -162,9 +162,9 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		Skills:     skillsMgr,
 		Worktrees:  worktree.NewService(q, store.BaseWorkingDir()),
 
-		globalCtx:   ctx,
-		config:      store,
-		sessionDirs: csync.NewMap[string, string](),
+		globalCtx:    ctx,
+		config:       store,
+		sessionDirs:  csync.NewMap[string, string](),
 		pendingMoves: make(map[string]string),
 
 		events:             pubsub.NewCoalescingBroker(eventCoalesceKey),

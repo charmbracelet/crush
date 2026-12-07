@@ -202,6 +202,13 @@ type AgentMessage struct {
 	Attachments       []Attachment `json:"attachments,omitempty"`
 }
 
+// QueuedPromptCancel names one prompt to take out of a session's queue: the
+// Nth, counting from zero, of the queued prompts that read Prompt.
+type QueuedPromptCancel struct {
+	Prompt string `json:"prompt"`
+	Nth    int    `json:"nth"`
+}
+
 // SessionNote is something the host application tells a session's agent,
 // to be read with the session's next prompt. It starts no run and is not a
 // chat message.

@@ -111,7 +111,8 @@ func TestHoveringTheTodoPillLightsItsFrame(t *testing.T) {
 }
 
 // Hovering needs motion reports without a button held, which the UI asks
-// for only while the pill shows and no dialog takes the pointer.
+// for only while the pill or a queued message's cancel button shows and no
+// dialog takes the pointer.
 func TestTodoPillAsksForMotionReports(t *testing.T) {
 	t.Parallel()
 	u := newTrayUI(t)
@@ -124,8 +125,12 @@ func TestTodoPillAsksForMotionReports(t *testing.T) {
 
 	u.session.Todos = nil
 	u.updateLayoutAndSize()
-	require.Equal(t, tea.MouseModeCellMotion, u.View().MouseMode, "queued prompts alone need no hover")
 	require.True(t, u.todoPillArea.Empty(), "nothing is left to click")
+	require.Equal(t, tea.MouseModeAllMotion, u.View().MouseMode, "the queued messages' cancel buttons light up")
+
+	u.promptQueue.Reset()
+	u.syncQueuedItems()
+	require.Equal(t, tea.MouseModeCellMotion, u.View().MouseMode, "nothing is left to light up")
 }
 
 // The pill's top edge is one line in the frame's own glyph, and the

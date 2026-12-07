@@ -2,6 +2,8 @@ package model
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -49,6 +51,9 @@ type countingWorkspace struct {
 	permSetCalls    int
 	clearQueueCalls int
 	cancelCalls     int
+	// canceled lists the queued prompts canceled one by one, as
+	// "prompt#nth".
+	canceled        []string
 	modelCalls      int
 	lspStateCalls   int
 	lspDiagCalls    int
@@ -96,6 +101,28 @@ func (w *countingWorkspace) PermissionSetMode(mode permission.PermissionMode) {
 
 func (w *countingWorkspace) AgentClearQueue(string) { w.clearQueueCalls++; w.queued = nil }
 func (w *countingWorkspace) AgentCancel(string)     { w.cancelCalls++ }
+
+// AgentCancelQueuedPrompt takes the nth queued prompt reading prompt, or
+// the last of them when fewer are left, as the agent does.
+func (w *countingWorkspace) AgentCancelQueuedPrompt(_, prompt string, nth int) bool {
+	w.canceled = append(w.canceled, fmt.Sprintf("%s#%d", prompt, nth))
+	at, seen := -1, 0
+	for i, queued := range w.queued {
+		if queued != prompt {
+			continue
+		}
+		at = i
+		if seen == nth {
+			break
+		}
+		seen++
+	}
+	if at < 0 {
+		return false
+	}
+	w.queued = slices.Delete(slices.Clone(w.queued), at, at+1)
+	return true
+}
 
 func (w *countingWorkspace) AgentModel() workspace.AgentModel {
 	w.modelCalls++

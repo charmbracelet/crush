@@ -88,6 +88,9 @@ func (s *runCoordinator) QueuedPrompts(string) int          { return 0 }
 func (s *runCoordinator) QueuedPromptsList(string) []string { return nil }
 func (s *runCoordinator) ClearQueue(string)                 {}
 func (s *runCoordinator) AddNote(string, string)            {}
+
+func (s *runCoordinator) CancelQueuedPrompt(string, string, int) bool { return false }
+
 func (s *runCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
 }

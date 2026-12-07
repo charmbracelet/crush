@@ -1100,6 +1100,13 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Messages.UserQueued = s.Messages.NoContent.PaddingLeft(1).BorderLeft(true).
 		BorderForeground(o.warning).BorderStyle(lipgloss.NormalBorder())
 	s.Messages.UserQueuedBg = blendTint(o.warning, o.bgBase, queuedWashBlend)
+	s.Messages.UserQueuedFocused = s.Messages.UserQueued.BorderStyle(messageFocussedBorder)
+	// Its cancel button rests quiet, stands out on the selected card and
+	// turns into a destructive chip under the pointer, like the attachment
+	// one about to delete.
+	s.Messages.QueuedCancel = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+	s.Messages.QueuedCancelFocused = lipgloss.NewStyle().Foreground(o.fgBase)
+	s.Messages.QueuedCancelHovered = lipgloss.NewStyle().Background(o.destructive).Foreground(o.fgBase)
 	s.Messages.AssistantBlurred = s.Messages.NoContent.PaddingLeft(2)
 	s.Messages.AssistantFocused = s.Messages.NoContent.PaddingLeft(1).BorderLeft(true).
 		BorderForeground(o.successMostSubtle).BorderStyle(messageFocussedBorder)

@@ -557,6 +557,26 @@ func (c *Client) ClearAgentSessionQueuedPrompts(ctx context.Context, id string, 
 	return nil
 }
 
+// CancelAgentSessionQueuedPrompt takes one queued prompt out of a session's
+// queue: the nth, counting from zero, of those that read prompt. It reports
+// whether the prompt was still queued.
+func (c *Client) CancelAgentSessionQueuedPrompt(ctx context.Context, id, sessionID, prompt string, nth int) (bool, error) {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/prompts/cancel", id, sessionID), nil,
+		jsonBody(proto.QueuedPromptCancel{Prompt: prompt, Nth: nth}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return false, fmt.Errorf("failed to cancel queued prompt: %w", err)
+	}
+	defer rsp.Body.Close()
+	if rsp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("failed to cancel queued prompt: status code %d", rsp.StatusCode)
+	}
+	var canceled bool
+	if err := json.NewDecoder(rsp.Body).Decode(&canceled); err != nil {
+		return false, fmt.Errorf("failed to decode queued prompt cancel: %w", err)
+	}
+	return canceled, nil
+}
+
 // GetAgentInfo retrieves the agent status for a workspace.
 func (c *Client) GetAgentInfo(ctx context.Context, id string) (*proto.AgentInfo, error) {
 	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/agent", id), nil, nil)

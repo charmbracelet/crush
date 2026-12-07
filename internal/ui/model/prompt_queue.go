@@ -1,9 +1,12 @@
 package model
 
 import (
+	"image"
 	"slices"
 	"strings"
+	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 )
@@ -97,6 +100,17 @@ func (q *promptQueue) Reset() {
 	q.pending = nil
 }
 
+// Remove drops the item at index i of Items, which was canceled.
+func (q *promptQueue) Remove(i int) {
+	if i < len(q.fetched) {
+		q.fetched = slices.Delete(slices.Clone(q.fetched), i, i+1)
+		return
+	}
+	if i -= len(q.fetched); i < len(q.pending) {
+		q.pending = slices.Delete(q.pending, i, i+1)
+	}
+}
+
 // queuedBySystem reports whether the system queued prompt, not the user: a
 // subagent or background job reporting back, or an event an MCP channel
 // pushed. The transcript shows them once the agent reads them.
@@ -140,4 +154,73 @@ func (m *UI) syncQueuedItems() {
 		m.chat.ScrollToBottom()
 	}
 	m.invalidateFrames()
+}
+
+// cancelQueued takes the prompt item shows out of the queue. The agent
+// tells equal prompts apart by how many come before, so that is what it is
+// told; it asks the agent directly, like clearing the queue does, so a
+// fetch cannot bring the prompt back in between.
+func (m *UI) cancelQueued(item *chat.QueuedUserItem) tea.Cmd {
+	if item == nil || !m.hasSession() || m.com.Workspace == nil {
+		return nil
+	}
+	prompts := m.promptQueue.Items()
+	i := slices.Index(m.chat.Queued(), item)
+	if i < 0 || i >= len(prompts) || prompts[i] != item.Prompt() {
+		return nil
+	}
+	nth := 0
+	for _, prompt := range prompts[:i] {
+		if prompt == item.Prompt() {
+			nth++
+		}
+	}
+	m.com.Workspace.AgentCancelQueuedPrompt(m.session.ID, item.Prompt(), nth)
+	m.promptQueue.Remove(i)
+	// A fetch started before the cancel must not bring the prompt back;
+	// the one below confirms what is left.
+	m.invalidatePromptQueue()
+	return m.dispatchPromptQueueRefresh()
+}
+
+// clearPromptQueue throws away every prompt waiting in the queue.
+func (m *UI) clearPromptQueue() {
+	if !m.hasSession() || m.com.Workspace == nil {
+		return
+	}
+	m.com.Workspace.AgentClearQueue(m.session.ID)
+	m.promptQueue.ClearServer()
+	m.promptQueueCheckedAt = time.Now()
+	// Bump the queue generation so a fetch started before this clear
+	// cannot land and repopulate the queue we just emptied.
+	m.invalidatePromptQueue()
+}
+
+// queuedHoverable reports whether queued messages show, whose cancel
+// buttons light up under the pointer and so take motion reports without a
+// button held. An open dialog takes the pointer, so they wait until it
+// closes.
+func (m *UI) queuedHoverable() bool {
+	return m.state == uiChat && m.chat != nil && m.chat.HasQueued() && !m.dialog.HasDialogs()
+}
+
+// hoverQueuedCancel lights up the cancel button of the queued prompt under
+// the pointer at x, y, and reports whether that changed any.
+func (m *UI) hoverQueuedCancel(x, y int) bool {
+	if m.chat == nil || !m.chat.HasQueued() {
+		return false
+	}
+	if m.state != uiChat || m.dialog.HasDialogs() || !image.Pt(x, y).In(m.layout.main) {
+		x, y = -1, -1
+	}
+	return m.chat.HoverQueuedCancel(x-m.layout.main.Min.X, y-m.layout.main.Min.Y)
+}
+
+// queuedCancelAt returns the queued prompt whose cancel button is at x, y
+// on screen, or nil.
+func (m *UI) queuedCancelAt(x, y int) *chat.QueuedUserItem {
+	if m.state != uiChat || m.chat == nil || !image.Pt(x, y).In(m.layout.main) {
+		return nil
+	}
+	return m.chat.QueuedCancelAt(x-m.layout.main.Min.X, y-m.layout.main.Min.Y)
 }

@@ -178,6 +178,8 @@ func (c *recordingCoordinator) GenerateTitle(context.Context, string, string)   
 func (c *recordingCoordinator) SetHostContext(proto.HostContext)                {}
 func (c *recordingCoordinator) HostContext() proto.HostContext                  { return proto.HostContext{} }
 
+func (c *recordingCoordinator) CancelQueuedPrompt(string, string, int) bool { return false }
+
 func (c *recordingCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
 }

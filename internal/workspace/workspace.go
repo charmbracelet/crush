@@ -190,6 +190,10 @@ type Workspace interface {
 	// agent has running for the session's tree.
 	AgentRunningBackgroundJobs(sessionID string) int
 	AgentClearQueue(sessionID string)
+	// AgentCancelQueuedPrompt takes one queued prompt out of the session's
+	// queue: the nth, counting from zero, of those that read prompt. It
+	// reports whether the prompt was still queued.
+	AgentCancelQueuedPrompt(sessionID, prompt string, nth int) bool
 	AgentSetMain(agentID string) error
 	AgentSummarize(ctx context.Context, sessionID, instructions string) error
 	// AgentRestoreSummarize undoes the session's most recent compaction,

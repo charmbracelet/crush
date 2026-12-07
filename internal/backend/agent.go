@@ -402,6 +402,22 @@ func (b *Backend) ClearQueue(workspaceID, sessionID string) error {
 	return nil
 }
 
+// CancelQueuedPrompt takes one prompt the user queued out of the session's
+// queue: the nth, counting from zero, of those that read prompt. It reports
+// whether the prompt was still queued.
+func (b *Backend) CancelQueuedPrompt(workspaceID, sessionID, prompt string, nth int) (bool, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return false, err
+	}
+
+	coord := ws.Coordinator()
+	if coord == nil {
+		return false, nil
+	}
+	return coord.CancelQueuedPrompt(sessionID, prompt, nth), nil
+}
+
 // AddNote keeps text for the session's next prompt. It does not start a run.
 func (b *Backend) AddNote(workspaceID, sessionID, text string) error {
 	ws, err := b.GetWorkspace(workspaceID)

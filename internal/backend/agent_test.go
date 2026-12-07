@@ -71,6 +71,8 @@ func (c *blockingCoordinator) GenerateTitle(context.Context, string, string)    
 func (c *blockingCoordinator) SetHostContext(proto.HostContext)                  {}
 func (c *blockingCoordinator) HostContext() proto.HostContext                    { return proto.HostContext{} }
 
+func (c *blockingCoordinator) CancelQueuedPrompt(string, string, int) bool { return false }
+
 func (c *blockingCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
 }

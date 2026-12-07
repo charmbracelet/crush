@@ -222,6 +222,9 @@ func (c *scriptedCoordinator) QueuedPromptsList(string) []string              { 
 func (c *scriptedCoordinator) ClearQueue(string)                              {}
 func (c *scriptedCoordinator) AddNote(string, string)                         {}
 func (c *scriptedCoordinator) RestoreSummarize(context.Context, string) error { return nil }
+
+func (c *scriptedCoordinator) CancelQueuedPrompt(string, string, int) bool { return false }
+
 func (c *scriptedCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
 }

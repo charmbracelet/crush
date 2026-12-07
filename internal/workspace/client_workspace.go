@@ -440,6 +440,11 @@ func (w *ClientWorkspace) AgentClearQueue(sessionID string) {
 	_ = w.client.ClearAgentSessionQueuedPrompts(context.Background(), w.workspaceID(), sessionID)
 }
 
+func (w *ClientWorkspace) AgentCancelQueuedPrompt(sessionID, prompt string, nth int) bool {
+	canceled, err := w.client.CancelAgentSessionQueuedPrompt(context.Background(), w.workspaceID(), sessionID, prompt, nth)
+	return err == nil && canceled
+}
+
 func (w *ClientWorkspace) AgentSetMain(agentID string) error {
 	if err := w.client.SetMainAgent(context.Background(), w.workspaceID(), agentID); err != nil {
 		return err

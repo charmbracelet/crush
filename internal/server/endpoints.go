@@ -566,6 +566,18 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(404, 500).
 			Handle(c.handlePostWorkspaceAgentSessionPromptClear),
 
+		apigen.Post("/v1/workspaces/{id}/agent/sessions/{sid}/prompts/cancel").
+			Summary("Cancel a queued prompt").
+			Description("Takes one prompt the user queued out of the session's queue: the nth, "+
+				"counting from zero, of those that read the given text. Returns whether it was still queued.").
+			Tags("agent").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			Accepts(proto.QueuedPromptCancel{}).
+			Responds(false).
+			Fails(400, 404, 500).
+			Handle(c.handlePostWorkspaceAgentSessionPromptCancel),
+
 		apigen.Post("/v1/workspaces/{id}/agent/sessions/{sid}/notes").
 			Summary("Add a note for the next prompt").
 			Description("Keeps text for the session's next prompt, which the agent reads "+

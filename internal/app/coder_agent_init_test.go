@@ -42,6 +42,8 @@ func (c *initFakeCoordinator) Summarize(context.Context, string, string) error {
 func (c *initFakeCoordinator) RestoreSummarize(context.Context, string) error  { return nil }
 func (c *initFakeCoordinator) Model() agent.Model                              { return agent.Model{} }
 
+func (c *initFakeCoordinator) CancelQueuedPrompt(string, string, int) bool { return false }
+
 func (c *initFakeCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
 	return nil
 }

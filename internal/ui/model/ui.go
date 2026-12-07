@@ -314,6 +314,24 @@ type UI struct {
 	frameDirty       bool
 	frameSkipPut     bool
 	frameGCArmed     bool
+	// frameScrollOnly records whether the frame being rendered now came
+	// from an update that changed only the chat scroll position or
+	// selection. It is set by currentFrameKey and read by Draw to skip
+	// rebuilding chrome that cannot have changed. Unlike scrollOnlyUpdate
+	// it survives into Draw (View consumes the update flag first).
+	frameScrollOnly bool
+	// editorDrawCache memoizes the decoded composer output so a scroll-only
+	// frame can blit it instead of rebuilding and re-parsing the editor.
+	// It is dropped on any non-scroll frame.
+	editorDrawCache      *chatDrawCache
+	editorDrawCacheWidth int
+	// canvas is reused across frames so a redraw does not allocate a fresh
+	// screen grid (hundreds of KB) every time. It is reallocated only when
+	// the terminal size changes.
+	canvas      uv.ScreenBuffer
+	canvasW     int
+	canvasH     int
+	canvasValid bool
 	// planReadySessionID holds the session whose plan run emitted the
 	// plan-ready marker but has not been confirmed for execution yet. It
 	// lets the user reopen the handoff prompt after dismissing it.
@@ -4311,8 +4329,29 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			if !m.isCompact {
 				editorWidth -= layout.sidebar.Dx()
 			}
-			editor := uv.NewStyledString(m.renderEditorView(editorWidth))
-			editor.Draw(scr, layout.editor)
+			method, methodOK := scr.WidthMethod().(ansi.Method)
+			if m.frameScrollOnly && methodOK && m.editorDrawCache != nil &&
+				m.editorDrawCache.method == method &&
+				m.editorDrawCacheWidth == editorWidth {
+				// The composer cannot have changed on a scroll-only frame;
+				// reuse its decoded cells instead of rebuilding and
+				// re-parsing the same string.
+				drawCachedBuffer(scr, layout.editor, m.editorDrawCache.buf)
+			} else {
+				editorView := m.renderEditorView(editorWidth)
+				if m.frameScrollOnly && methodOK {
+					// First scroll frame after a change: build the cache so
+					// the rest of the scroll burst can blit it.
+					m.editorDrawCache = newChatDrawCache(editorView, method)
+					m.editorDrawCacheWidth = editorWidth
+					drawCachedBuffer(scr, layout.editor, m.editorDrawCache.buf)
+				} else {
+					// A non-scroll frame may change the composer; drop the
+					// cache and render normally.
+					m.editorDrawCache = nil
+					uv.NewStyledString(editorView).Draw(scr, layout.editor)
+				}
+			}
 			m.inlineCursor = nil
 		}
 
@@ -4454,7 +4493,13 @@ func (m *UI) View() tea.View {
 		}
 	}
 
-	canvas := uv.NewScreenBuffer(m.width, m.height)
+	canvas := m.canvas
+	if !m.canvasValid || m.canvasW != m.width || m.canvasH != m.height {
+		canvas = uv.NewScreenBuffer(m.width, m.height)
+		m.canvas = canvas
+		m.canvasW, m.canvasH = m.width, m.height
+		m.canvasValid = true
+	}
 	v.Cursor = m.Draw(canvas, canvas.Bounds())
 
 	content := strings.ReplaceAll(canvas.Render(), "\r\n", "\n") // normalize newlines

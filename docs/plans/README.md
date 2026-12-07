@@ -35,7 +35,7 @@ Last updated: 2026-12-07.
 | [`per-session-worktrees.md`](per-session-worktrees.md) | **Implemented** — Phases 0–4 done (per-location MCP deferred); persisted worktree inventory included | Per-session working directories/worktrees via a location runtime (OpenCode-style) |
 | [`custom-agents.md`](custom-agents.md) | **Implemented** v1; follow-ups NOT done | Markdown-defined named agents with YAML frontmatter |
 | [`custom-agents-implementation.md`](custom-agents-implementation.md) | **Implemented** Groups A–H; follow-ups NOT done | Detailed build plan derived from `custom-agents.md` |
-| [`reasoning-effort-selection.md`](reasoning-effort-selection.md) | **Proposal** — not implemented | User-selectable reasoning effort levels |
+| [`reasoning-effort-selection.md`](reasoning-effort-selection.md) | **Implemented** Phases 1–3; per-model `RecentModels` restore is a follow-up | User-selectable reasoning effort levels |
 | [`provider-registration-migration.md`](provider-registration-migration.md) | **Proposal** — not implemented | Move provider registration/auth to packages + credential store |
 | [`hooks-backlog.md`](hooks-backlog.md) | **Backlog** — unimplemented ideas | Future hooks features (not part of the current contract) |
 | [`config-backlog.md`](config-backlog.md) | **Backlog** — unimplemented ideas | Future config features (not part of the current contract) |

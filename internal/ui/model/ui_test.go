@@ -341,6 +341,10 @@ func (w *testWorkspace) UpdateAgentModel(context.Context) error {
 	return nil
 }
 
+func (w *testWorkspace) InitCoderAgent(context.Context) error {
+	return nil
+}
+
 func (w *testWorkspace) PermissionMode() permission.PermissionMode {
 	return w.permMode
 }

@@ -102,7 +102,8 @@ type (
 	// ActionSelectReasoningEffort is a message indicating a reasoning effort
 	// has been selected.
 	ActionSelectReasoningEffort struct {
-		Effort string
+		Effort    string
+		ModelType config.SelectedModelType
 	}
 	// ActionPermissionResponse carries the user's decision on a
 	// permission request.

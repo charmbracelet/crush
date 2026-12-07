@@ -1049,10 +1049,20 @@ func applySelection(cfg *Config, def, sel SelectedModel) (SelectedModel, bool) {
 	}
 
 	// A selection layered over another model's can hold reasoning options
-	// this one rejects, so they only apply to a model that reasons.
+	// this one rejects, so they only apply to a model that reasons. Effort
+	// must be one the provider declares: a stale value from another model
+	// is replaced with a declared default rather than sent to the API.
 	out.ReasoningEffort, out.Think = "", false
 	if model.CanReason() {
-		out.ReasoningEffort = cmp.Or(sel.ReasoningEffort, model.Reasoning.DefaultEffortLevel)
+		if levels := model.ReasoningEffortLevels(); len(levels) > 0 {
+			out.ReasoningEffort = model.Reasoning.DefaultEffortLevel
+			if !slices.Contains(levels, out.ReasoningEffort) {
+				out.ReasoningEffort = levels[0]
+			}
+			if slices.Contains(levels, sel.ReasoningEffort) {
+				out.ReasoningEffort = sel.ReasoningEffort
+			}
+		}
 		out.Think = sel.Think
 	} else if sel.Think || sel.ReasoningEffort != "" {
 		slog.Warn(

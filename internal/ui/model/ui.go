@@ -3049,21 +3049,27 @@ func (m *UI) applyAction(action dialog.Action) tea.Cmd {
 		))
 
 	case dialog.ActionRunCustomCommand:
-		if len(msg.Arguments) > 0 && msg.Args == nil {
-			m.dialog.CloseFrontDialog()
+		// Values already given, either directly or as a slash prefill, are
+		// what the dialog is missing; only ask for what it does not have.
+		args := mergeArgumentValues(msg.Prefill, msg.Args)
+		if missing := missingRequiredArguments(msg.Arguments, args); len(missing) > 0 {
+			prefilled := msg
+			prefilled.Prefill = args
+			prefilled.Args = nil
+			m.dialog.CloseDialog(dialog.CommandsID)
 			argsDialog := dialog.NewArguments(
 				m.com,
 				"Custom Command Arguments",
 				"",
 				msg.Arguments,
-				msg, // Pass the action as the result
-			)
+				prefilled, // Pass the action as the result
+			).WithPrefill(args)
 			m.dialog.OpenDialog(argsDialog)
 			break
 		}
 		content := msg.Content
-		if msg.Args != nil {
-			content = substituteArgs(content, msg.Args)
+		if len(args) > 0 {
+			content = substituteArgs(content, args)
 		}
 		// If this is a skill command, format it using the skill's FormatInvocation method
 		if msg.Skill != nil {
@@ -3075,20 +3081,24 @@ func (m *UI) applyAction(action dialog.Action) tea.Cmd {
 		m.dialog.CloseFrontDialog()
 		cmds = append(cmds, m.attachSkill(msg.ID, msg.Name))
 	case dialog.ActionRunMCPPrompt:
-		if len(msg.Arguments) > 0 && msg.Args == nil {
-			m.dialog.CloseFrontDialog()
+		args := mergeArgumentValues(msg.Prefill, msg.Args)
+		if missing := missingRequiredArguments(msg.Arguments, args); len(missing) > 0 {
+			prefilled := msg
+			prefilled.Prefill = args
+			prefilled.Args = nil
+			m.dialog.CloseDialog(dialog.CommandsID)
 			title := cmp.Or(msg.Title, "MCP Prompt Arguments")
 			argsDialog := dialog.NewArguments(
 				m.com,
 				title,
 				msg.Description,
 				msg.Arguments,
-				msg, // Pass the action as the result
-			)
+				prefilled, // Pass the action as the result
+			).WithPrefill(args)
 			m.dialog.OpenDialog(argsDialog)
 			break
 		}
-		cmds = append(cmds, m.runMCPPrompt(msg.ClientID, msg.PromptID, msg.Args))
+		cmds = append(cmds, m.runMCPPrompt(msg.ClientID, msg.PromptID, args))
 	default:
 		cmds = append(cmds, util.CmdHandler(msg))
 	}
@@ -3869,13 +3879,15 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				// A slash command runs its action instead of reaching the
 				// agent, so it is never queued. Text after a no-argument
 				// command, and anything unknown, is sent as a prompt.
-				if name, _, ok := ParseSlashHead(value); ok && slashAtOffsetZero {
+				if name, rest, ok := ParseSlashHead(value); ok && slashAtOffsetZero {
 					if cmd, found := m.lookupSlashCommand(name); found {
-						if !cmd.Slash.Arguments && !slashHasTrailingText(value, name) {
+						if cmd.Slash.Arguments || !slashHasTrailingText(value, name) {
 							m.closeCompletions()
 							m.randomizePlaceholders()
 							m.historyReset()
-							return m.runSlashCommand(cmd)
+							if dispatch, ok := m.runSlashCommandWithArgs(cmd, rest); ok {
+								return dispatch
+							}
 						}
 					}
 				}

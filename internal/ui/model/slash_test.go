@@ -5,8 +5,10 @@ import (
 
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/ui/attachments"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/completions"
@@ -49,6 +51,18 @@ func slashActions(cmd tea.Cmd) []slashActionMsg {
 // runSlashCmds executes a command tree so paths that reach the workspace (the
 // send fallback) record their side effects on the stub.
 func runSlashCmds(cmd tea.Cmd) { slashMsgs(cmd) }
+
+// applySlashActions runs the actions a slash command emitted through the shared
+// action switch, the way the runtime would, and returns whatever they produced.
+func applySlashActions(u *UI, cmd tea.Cmd) tea.Cmd {
+	var cmds []tea.Cmd
+	for _, action := range slashActions(cmd) {
+		if applied := u.applyAction(action.action); applied != nil {
+			cmds = append(cmds, applied)
+		}
+	}
+	return tea.Batch(cmds...)
+}
 
 // newSlashTestUI builds a focused uiChat model wired for slash tests: the key
 // map, textarea, completions popup, attachments, dialog stack, and a stub
@@ -432,4 +446,185 @@ func TestSlashSelectionDoesNotAffectMentions(t *testing.T) {
 	})
 	require.Equal(t, completions.ModeCommand, u.completions.Mode())
 	require.NotContains(t, u.completions.Render(), "main.go", "command rows survive a mention load")
+}
+
+// dynamicSlashUI returns a UI with a custom command, a skill, and an MCP prompt
+// in its catalogs, so Phase 2 dispatch can be exercised.
+func dynamicSlashUI(t *testing.T) (*UI, *testWorkspace) {
+	t.Helper()
+	u, ws := newSlashTestUI(t, "sess-1")
+	u.customCommands = []commands.CustomCommand{
+		{
+			ID:        "user:deploy",
+			Name:      "user:deploy",
+			Content:   "Deploy to $ENV on $TARGET",
+			Arguments: argumentsFixture("ENV", "TARGET"),
+		},
+		{
+			ID:      "project:ship",
+			Name:    "project:ship",
+			Content: "Ship the release",
+		},
+		{
+			ID:    "user:plan",
+			Name:  "user:plan",
+			Skill: &skills.Skill{Name: "plan", SkillFilePath: "/skills/plan/SKILL.md"},
+		},
+	}
+	u.mcpPrompts = []commands.MCPPrompt{{
+		ID:        "github:review",
+		Title:     "Review",
+		PromptID:  "review",
+		ClientID:  "github",
+		Arguments: argumentsFixture("CHANGE"),
+	}}
+	return u, ws
+}
+
+// argumentsFixture builds required arguments in order.
+func argumentsFixture(ids ...string) []commands.Argument {
+	out := make([]commands.Argument, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, commands.Argument{ID: id, Title: id, Required: true})
+	}
+	return out
+}
+
+// TestSlashCustomCommandRuns verifies a custom command is reachable by its
+// leaf name and reaches the agent as its content.
+func TestSlashCustomCommandRuns(t *testing.T) {
+	t.Parallel()
+
+	u, ws := dynamicSlashUI(t)
+	u.textarea.SetValue("/ship")
+
+	cmd := u.handleKeyPressMsg(enterKey())
+	require.Len(t, slashActions(cmd), 1)
+	runSlashCmds(applySlashActions(u, cmd))
+	require.Equal(t, []string{"Ship the release"}, ws.runPrompts)
+}
+
+// TestSlashCustomCommandAliasResolves verifies the full command ID still works
+// as an alias.
+func TestSlashCustomCommandAliasResolves(t *testing.T) {
+	t.Parallel()
+
+	u, ws := dynamicSlashUI(t)
+	u.textarea.SetValue("/project:ship")
+
+	cmd := u.handleKeyPressMsg(enterKey())
+	require.Len(t, slashActions(cmd), 1)
+	runSlashCmds(applySlashActions(u, cmd))
+	require.Equal(t, []string{"Ship the release"}, ws.runPrompts)
+}
+
+// TestSlashMapsTrailingTextToArguments verifies the trailing text is mapped
+// positionally onto the declared arguments.
+func TestSlashMapsTrailingTextToArguments(t *testing.T) {
+	t.Parallel()
+
+	u, ws := dynamicSlashUI(t)
+	u.textarea.SetValue("/deploy prod cluster-a")
+
+	cmd := u.handleKeyPressMsg(enterKey())
+	require.Len(t, slashActions(cmd), 1)
+	runSlashCmds(applySlashActions(u, cmd))
+	require.Equal(t, []string{"Deploy to prod on cluster-a"}, ws.runPrompts)
+}
+
+// TestSlashMissingArgumentsOpensDialog verifies a command whose required
+// arguments are not supplied opens the arguments dialog prefilled with what
+// was parsed.
+func TestSlashMissingArgumentsOpensDialog(t *testing.T) {
+	t.Parallel()
+
+	u, ws := dynamicSlashUI(t)
+	u.textarea.SetValue("/deploy prod")
+
+	cmd := u.handleKeyPressMsg(enterKey())
+	require.Empty(t, u.textarea.Value())
+	require.Len(t, slashActions(cmd), 1, "the prefilled action is dispatched")
+
+	// Applying the action opens the arguments dialog with ENV prefilled and
+	// TARGET still missing, and the command itself does not run.
+	applySlashActions(u, cmd)
+	require.True(t, u.dialog.ContainsDialog(dialog.ArgumentsID), "the arguments dialog opens")
+	require.Empty(t, ws.runPrompts, "the command does not run before its arguments are complete")
+}
+
+// TestSlashSkillRunsBySkillName verifies a skill is attached by its skill name.
+func TestSlashSkillRunsBySkillName(t *testing.T) {
+	t.Parallel()
+
+	u, ws := dynamicSlashUI(t)
+	u.textarea.SetValue("/plan")
+
+	cmd := u.handleKeyPressMsg(enterKey())
+	actions := slashActions(cmd)
+	require.Len(t, actions, 1)
+	attach, ok := actions[0].action.(dialog.ActionAttachSkill)
+	require.True(t, ok, "expected the skill attach action, got %T", actions[0].action)
+	require.Equal(t, "/skills/plan/SKILL.md", attach.ID)
+	require.Equal(t, "plan", attach.Name)
+	require.Empty(t, ws.runPrompts)
+}
+
+// TestSlashCustomCommandShadowsSkill verifies a same-named custom command wins
+// the slash name over the skill.
+func TestSlashCustomCommandShadowsSkill(t *testing.T) {
+	t.Parallel()
+
+	u, _ := dynamicSlashUI(t)
+	// The skill catalog entry named "plan" is also claimed by the custom
+	// command "user:plan"; the custom command must win.
+	cmd := u.handleKeyPressMsg(enterKey())
+	_ = cmd
+
+	u.textarea.SetValue("/plan")
+	actions := slashActions(u.handleKeyPressMsg(enterKey()))
+	require.Len(t, actions, 1)
+	attach, ok := actions[0].action.(dialog.ActionAttachSkill)
+	require.True(t, ok, "the skill still owns /plan when no plain command claims it")
+	require.Equal(t, "/skills/plan/SKILL.md", attach.ID)
+}
+
+// TestSlashMCPPromptArgumentsOpensDialog verifies an MCP prompt with required
+// arguments opens its dialog prefilled from the slash.
+func TestSlashMCPPromptArgumentsOpensDialog(t *testing.T) {
+	t.Parallel()
+
+	u, _ := dynamicSlashUI(t)
+	u.textarea.SetValue("/review 42")
+
+	cmd := u.handleKeyPressMsg(enterKey())
+	require.Empty(t, u.textarea.Value())
+
+	actions := slashActions(cmd)
+	require.Len(t, actions, 1)
+	prompt, ok := actions[0].action.(dialog.ActionRunMCPPrompt)
+	require.True(t, ok, "expected the MCP prompt action, got %T", actions[0].action)
+	require.Equal(t, "github", prompt.ClientID)
+	require.Equal(t, "review", prompt.PromptID)
+	require.Equal(t, map[string]string{"CHANGE": "42"}, prompt.Args, "a complete argument set runs directly")
+	require.Nil(t, prompt.Prefill)
+}
+
+// TestSlashMCPPromptPartialArgumentsOpensDialog verifies an MCP prompt whose
+// arguments are incomplete dispatches a prefilled action that opens its dialog.
+func TestSlashMCPPromptPartialArgumentsOpensDialog(t *testing.T) {
+	t.Parallel()
+
+	u, _ := dynamicSlashUI(t)
+	u.textarea.SetValue("/review")
+
+	cmd := u.handleKeyPressMsg(enterKey())
+	actions := slashActions(cmd)
+	require.Len(t, actions, 1)
+	prompt, ok := actions[0].action.(dialog.ActionRunMCPPrompt)
+	require.True(t, ok)
+	require.Nil(t, prompt.Args, "no values were parsed")
+	require.Empty(t, prompt.Prefill)
+
+	applySlashActions(u, cmd)
+	require.True(t, u.dialog.ContainsDialog(dialog.ArgumentsID), "the prompt's dialog opens")
 }

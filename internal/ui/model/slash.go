@@ -6,6 +6,7 @@ import (
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/ui/completions"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 )
@@ -83,14 +84,21 @@ func (m *UI) slashCommandByID(id string) (dialog.Command, bool) {
 }
 
 // commandCompletionValues maps the enabled slash commands into neutral
-// completion values, sorted by name so the rows read predictably.
+// completion values, sorted by name so the rows read predictably. A name
+// claimed by a higher-precedence command shadows the later rows, since submit
+// resolves collisions the same way.
 func (m *UI) commandCompletionValues() []completions.CommandCompletionValue {
 	catalog := m.slashCatalog()
 	out := make([]completions.CommandCompletionValue, 0, len(catalog))
+	seen := make(map[string]bool, len(catalog))
 	for _, cmd := range catalog {
 		if cmd.Slash == nil {
 			continue
 		}
+		if seen[strings.ToLower(cmd.Slash.Name)] {
+			continue
+		}
+		seen[strings.ToLower(cmd.Slash.Name)] = true
 		out = append(out, completions.CommandCompletionValue{
 			ID:               cmd.ID,
 			Name:             cmd.Slash.Name,
@@ -173,4 +181,114 @@ func (m *UI) applyCommandSelection(msg completions.CommandSelectionMsg) tea.Cmd 
 		cmds = append(cmds, m.runSlashCommand(cmd))
 	}
 	return tea.Batch(cmds...)
+}
+
+// commandArguments returns the arguments a catalog command declares, from its
+// action. Empty for commands that take none, including skills.
+func commandArguments(cmd dialog.Command) []commands.Argument {
+	switch action := cmd.Action.(type) {
+	case dialog.ActionRunCustomCommand:
+		return action.Arguments
+	case dialog.ActionRunMCPPrompt:
+		return action.Arguments
+	default:
+		return nil
+	}
+}
+
+// mapSlashArguments maps a slash command's trailing text onto its declared
+// arguments, positionally and whitespace-separated. Quoted strings are not
+// honored (documented limitation); arguments past the declared ones are
+// ignored, and any required argument the text did not cover is reported as
+// missing so the arguments dialog can collect it.
+func mapSlashArguments(args []commands.Argument, rest string) (values map[string]string, missing []commands.Argument) {
+	values = make(map[string]string, len(args))
+	fields := strings.Fields(rest)
+	for i, arg := range args {
+		if i < len(fields) {
+			values[arg.ID] = fields[i]
+			continue
+		}
+		if arg.Required {
+			missing = append(missing, arg)
+		}
+	}
+	return values, missing
+}
+
+// missingRequiredArguments reports the declared arguments whose values are
+// absent, so a dialog can ask for them.
+func missingRequiredArguments(args []commands.Argument, values map[string]string) []commands.Argument {
+	var missing []commands.Argument
+	for _, arg := range args {
+		if !arg.Required {
+			continue
+		}
+		if strings.TrimSpace(values[arg.ID]) == "" {
+			missing = append(missing, arg)
+		}
+	}
+	return missing
+}
+
+// slashCommandAction renders a command's action with the parsed values
+// applied. When fill is true the values become a prefill for the arguments
+// dialog, otherwise they are the final values.
+func slashCommandAction(cmd dialog.Command, values map[string]string, fill bool) (dialog.Action, bool) {
+	switch action := cmd.Action.(type) {
+	case dialog.ActionRunCustomCommand:
+		if fill {
+			action.Prefill = values
+			action.Args = nil
+		} else {
+			action.Args = values
+		}
+		return action, true
+	case dialog.ActionRunMCPPrompt:
+		if fill {
+			action.Prefill = values
+			action.Args = nil
+		} else {
+			action.Args = values
+		}
+		return action, true
+	default:
+		return nil, false
+	}
+}
+
+// runSlashCommandWithArgs runs a command whose slash identity may declare
+// arguments. Missing required values dispatch the arguments dialog prefilled
+// with whatever the trailing text supplied.
+func (m *UI) runSlashCommandWithArgs(cmd dialog.Command, rest string) (tea.Cmd, bool) {
+	args := commandArguments(cmd)
+	if len(args) == 0 {
+		return m.runSlashCommand(cmd), true
+	}
+
+	values, _ := mapSlashArguments(args, rest)
+	fill := len(missingRequiredArguments(args, values)) > 0
+	action, ok := slashCommandAction(cmd, values, fill)
+	if !ok {
+		return nil, false
+	}
+	return func() tea.Msg {
+		return slashActionMsg{action: action}
+	}, true
+}
+
+// mergeArgumentValues joins a prefill with the values a dialog collected,
+// preferring the collected ones.
+func mergeArgumentValues(prefill, args map[string]string) map[string]string {
+	if len(prefill) == 0 {
+		return args
+	}
+	merged := make(map[string]string, len(prefill)+len(args))
+	for key, value := range prefill {
+		merged[key] = value
+	}
+	for key, value := range args {
+		merged[key] = value
+	}
+	return merged
 }

@@ -71,4 +71,12 @@ type Session struct {
 	SummaryMessageID sql.NullString `json:"summary_message_id"`
 	Todos            sql.NullString `json:"todos"`
 	Channel          sql.NullString `json:"channel"`
+	Directory        sql.NullString `json:"directory"`
+}
+
+type Worktree struct {
+	Directory string `json:"directory"`
+	Strategy  string `json:"strategy"`
+	CreatedAt int64  `json:"created_at"`
+	UpdatedAt int64  `json:"updated_at"`
 }

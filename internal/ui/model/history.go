@@ -35,6 +35,9 @@ func (m *UI) loadPromptHistory() tea.Cmd {
 
 		texts := make([]string, 0, len(messages))
 		for _, msg := range messages {
+			if msg.Content().Hidden {
+				continue
+			}
 			if text := msg.Content().Text; text != "" {
 				texts = append(texts, text)
 			}

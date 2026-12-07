@@ -519,11 +519,7 @@ type Options struct {
 	// the SQLite database and workspace overrides. Relative paths are
 	// resolved against the working directory; absolute paths are used
 	// verbatim. After defaulting the stored value is always absolute.
-	DataDirectory string `json:"data_directory,omitempty" jsonschema:"description=Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.,default=.crush,example=.crush"`
-	// WorkingDir is the runtime directory tools operate in, persisted when a
-	// session switches into a worktree. It is managed by the worktree command
-	// and should not normally be edited by hand.
-	WorkingDir                string       `json:"working_dir,omitempty" jsonschema:"description=Directory tools operate in when a session is switched into a worktree"`
+	DataDirectory             string       `json:"data_directory,omitempty" jsonschema:"description=Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.,default=.crush,example=.crush"`
 	DisabledTools             []string     `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=shell,example=fetch"`
 	DisableProviderAutoUpdate bool         `json:"disable_provider_auto_update,omitempty" jsonschema:"description=Disable providers auto-update,default=false"`
 	DisableSubagents          bool         `json:"disable_subagents,omitempty" jsonschema:"description=Prevent agents from starting subagents. Removes the subagent tool,default=false"`

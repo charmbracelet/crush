@@ -1587,7 +1587,7 @@ func TestClientWorkspace_GitBranch(t *testing.T) {
 	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1"})
 	t.Cleanup(ws.Shutdown)
 
-	branch, err := ws.GitBranch(t.Context())
+	branch, err := ws.GitBranch(t.Context(), "")
 	require.NoError(t, err)
 	require.Equal(t, "feature/x", branch)
 	require.Equal(t, int64(1), hits.Load(), "one call must make exactly one request")
@@ -1611,6 +1611,6 @@ func TestClientWorkspace_GitBranchServerError(t *testing.T) {
 
 	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1"})
 	t.Cleanup(ws.Shutdown)
-	_, err = ws.GitBranch(t.Context())
+	_, err = ws.GitBranch(t.Context(), "")
 	require.Error(t, err)
 }

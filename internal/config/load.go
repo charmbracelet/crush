@@ -301,15 +301,9 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	// warning instead of breaking the whole configuration.
 	cfg.SanitizeProviderToolAliases()
 
-	// Restore a worktree switch made in a previous session, after all config
-	// sources have been merged. Config keeps coming from the original
-	// directory so the same project state, DB and providers are used; only
-	// tool operations move to the worktree.
-	if cfg.Options.WorkingDir != "" {
-		if err := store.SetWorkingDir(cfg.Options.WorkingDir); err != nil {
-			slog.Warn("Ignoring unavailable configured working directory", "dir", cfg.Options.WorkingDir, "error", err)
-		}
-	}
+	// options.working_dir is deprecated: a worktree is now per-session
+	// state, not a workspace-global override. loadFromBytes warns when an
+	// old config still carries one and otherwise ignores it.
 
 	if !isInsideWorktree(workingDir) {
 		const depth = 2
@@ -1251,6 +1245,12 @@ func loadFromBytes(configs [][]byte) (*Config, error) {
 	// crushrc builtins producing JSON): migrate the merged result in
 	// memory so decoding always sees the v3 schema.
 	data, _ = migrateCatwalkV2(data)
+	if wd := gjson.GetBytes(data, "options.working_dir"); wd.Exists() && wd.String() != "" {
+		slog.Warn(
+			"Ignoring deprecated options.working_dir; switch the session to a worktree instead",
+			"working_dir", wd.String(),
+		)
+	}
 	var config Config
 	if err := json.Unmarshal(data, &config); err != nil {
 		return nil, err

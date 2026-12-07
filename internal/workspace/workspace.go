@@ -14,6 +14,7 @@ import (
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/gitutil"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
@@ -136,6 +137,14 @@ type Workspace interface {
 	ListSessions(ctx context.Context) ([]session.Session, error)
 	SaveSession(ctx context.Context, sess session.Session) (session.Session, error)
 	DeleteSession(ctx context.Context, sessionID string) error
+	// SessionDirectory reports the working directory a session operates
+	// in. A session with no explicit directory reports the workspace
+	// base directory.
+	SessionDirectory(ctx context.Context, sessionID string) (string, error)
+	// SetSessionDirectory moves one session to another directory, such
+	// as a Git worktree, without disturbing any other session. An empty
+	// dir moves the session back to the workspace base directory.
+	SetSessionDirectory(ctx context.Context, sessionID, dir string) error
 	CreateAgentToolSessionID(messageID, toolCallID string) string
 	ParseAgentToolSessionID(sessionID string) (messageID string, toolCallID string, ok bool)
 	// SetCurrentSession reports the session this client is currently
@@ -252,7 +261,15 @@ type Workspace interface {
 	Config() *config.Config
 	ShouldOnboard() bool
 	WorkingDir() string
-	GitBranch(ctx context.Context) (string, error)
+	GitBranch(ctx context.Context, dir string) (string, error)
+	// Worktrees lists the workspace repository's Git worktrees,
+	// including the persisted inventory when Git is unreachable.
+	ListWorktrees(ctx context.Context) ([]gitutil.Worktree, error)
+	// CreateWorktree creates a worktree for a new or existing branch
+	// name and returns its directory.
+	CreateWorktree(ctx context.Context, name string) (string, error)
+	// RemoveWorktree removes a worktree and its inventory row.
+	RemoveWorktree(ctx context.Context, directory string, force bool) error
 	Resolver() config.VariableResolver
 
 	// Config mutations (proxied to server in client mode)

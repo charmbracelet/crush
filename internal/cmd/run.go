@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"charm.land/log/v2"
+	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/client"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/event"
@@ -26,6 +27,7 @@ import (
 	"github.com/charmbracelet/x/term"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 var runCmd = &cobra.Command{
@@ -64,6 +66,9 @@ crush run --session {session-id} "Follow up on your last response"
 # Continue the most recent session
 crush run --continue "Follow up on your last response"
 
+# Create a worktree and run the prompt in a new session there
+crush run --worktree=my-feature "Implement the feature"
+
   `,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		var (
@@ -74,6 +79,7 @@ crush run --continue "Follow up on your last response"
 			reasoningEffort, _ = cmd.Flags().GetString("reasoning-effort")
 			sessionID, _       = cmd.Flags().GetString("session")
 			useLast, _         = cmd.Flags().GetBool("continue")
+			worktreeName, _    = cmd.Flags().GetString(worktreeFlag)
 		)
 
 		// Stop on Ctrl+C, SIGTERM and SIGHUP: Execute cancels the command's
@@ -130,6 +136,14 @@ crush run --continue "Follow up on your last response"
 				return fmt.Errorf("failed to initialize agent: %w", err)
 			}
 
+			if worktreeName != "" {
+				sess, err := createWorktreeSession(ctx, clientWs, worktreeName)
+				if err != nil {
+					return err
+				}
+				sessionID = sess.ID
+			}
+
 			if sessionID != "" {
 				sess, err := resolveSessionByID(ctx, c, ws.ID, sessionID)
 				if err != nil {
@@ -163,6 +177,14 @@ crush run --continue "Follow up on your last response"
 
 		appWs := ws.(*workspace.AppWorkspace)
 
+		if worktreeName != "" {
+			sess, err := createWorktreeSession(ctx, appWs, worktreeName)
+			if err != nil {
+				return err
+			}
+			sessionID = sess.ID
+		}
+
 		if sessionID != "" {
 			sess, err := resolveSessionID(ctx, appWs, sessionID)
 			if err != nil {
@@ -183,7 +205,45 @@ func init() {
 	runCmd.Flags().String("reasoning-effort", "", "Reasoning effort for the model (e.g. low, medium, high). Levels depend on the model; unsupported values are rejected with the accepted values listed")
 	runCmd.Flags().StringP("session", "s", "", "Continue a previous session by ID")
 	runCmd.Flags().BoolP("continue", "C", false, "Continue the most recent session")
-	runCmd.MarkFlagsMutuallyExclusive("session", "continue")
+	addWorktreeFlag(runCmd.Flags())
+	runCmd.MarkFlagsMutuallyExclusive("session", "continue", worktreeFlag)
+}
+
+// worktreeFlag names the flag that creates a worktree and a new session in
+// it. When given without a value, worktreeAutoName selects a generated branch
+// name.
+const (
+	worktreeFlag     = "worktree"
+	worktreeAutoName = "__crush_auto_worktree__"
+)
+
+// addWorktreeFlag registers the optional-value --worktree flag.
+func addWorktreeFlag(flags *pflag.FlagSet) {
+	flags.String(worktreeFlag, "", "Create a Git worktree and start a new session in it (optionally a branch name, e.g. --worktree=my-feature)")
+	if flag := flags.Lookup(worktreeFlag); flag != nil {
+		flag.NoOptDefVal = worktreeAutoName
+	}
+}
+
+// createWorktreeSession creates a worktree named name and a new session
+// rooted in it. An empty or auto name picks a timestamped branch name.
+func createWorktreeSession(ctx context.Context, ws workspace.Workspace, name string) (session.Session, error) {
+	if name == "" || name == worktreeAutoName {
+		name = fmt.Sprintf("crush-%d", time.Now().Unix())
+	}
+	dir, err := ws.CreateWorktree(ctx, name)
+	if err != nil {
+		return session.Session{}, err
+	}
+	sess, err := ws.CreateSession(ctx, agent.DefaultSessionName)
+	if err != nil {
+		return session.Session{}, fmt.Errorf("created worktree at %s but could not create a session: %w", dir, err)
+	}
+	if err := ws.SetSessionDirectory(ctx, sess.ID, dir); err != nil {
+		return session.Session{}, fmt.Errorf("created worktree at %s but could not move the session: %w", dir, err)
+	}
+	sess.Directory = dir
+	return sess, nil
 }
 
 // runNonInteractive executes the agent via the server and streams output
@@ -869,7 +929,7 @@ func resolveSession(ctx context.Context, c *client.Client, wsID, continueSession
 		return &last, nil
 
 	default:
-		return c.CreateSession(ctx, wsID, "non-interactive")
+		return c.CreateSession(ctx, wsID, "non-interactive", "")
 	}
 }
 

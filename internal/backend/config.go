@@ -265,15 +265,18 @@ func (b *Backend) InitializePrompt(workspaceID string) (string, error) {
 	return agent.InitializePrompt(ws.Cfg)
 }
 
-// GitBranch returns the current Git branch of the workspace's working
-// directory, or an empty string when it is not a Git repository or HEAD
-// is detached.
-func (b *Backend) GitBranch(workspaceID string) (string, error) {
+// GitBranch returns the current Git branch of dir, or of the workspace's
+// base directory when dir is empty. It returns an empty string when the
+// directory is not a Git repository or HEAD is detached.
+func (b *Backend) GitBranch(workspaceID, dir string) (string, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return "", err
 	}
-	return gitutil.CurrentBranch(ws.Cfg.WorkingDir()), nil
+	if dir == "" {
+		dir = ws.Cfg.WorkingDir()
+	}
+	return gitutil.CurrentBranch(dir), nil
 }
 
 // ReadSkill reads a skill's content by ID.

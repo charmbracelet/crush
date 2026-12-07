@@ -21,6 +21,7 @@ type Querier interface {
 	DeleteSessionMessages(ctx context.Context, sessionID string) error
 	DeleteSkillsDisabled(ctx context.Context, name string) error
 	DeleteSkillsEnabled(ctx context.Context, name string) error
+	DeleteWorktree(ctx context.Context, directory string) error
 	GetAverageResponseTime(ctx context.Context) (int64, error)
 	GetFile(ctx context.Context, id string) (File, error)
 	GetFileByPathAndSession(ctx context.Context, arg GetFileByPathAndSessionParams) (File, error)
@@ -37,6 +38,7 @@ type Querier interface {
 	GetUsageByDayOfWeek(ctx context.Context) ([]GetUsageByDayOfWeekRow, error)
 	GetUsageByHour(ctx context.Context) ([]GetUsageByHourRow, error)
 	GetUsageByModel(ctx context.Context) ([]GetUsageByModelRow, error)
+	GetWorktree(ctx context.Context, directory string) (Worktree, error)
 	InsertMCPDisabledServer(ctx context.Context, name string) error
 	InsertMCPEnabledServer(ctx context.Context, name string) error
 	InsertSkillsDisabled(ctx context.Context, name string) error
@@ -64,15 +66,18 @@ type Querier interface {
 	ListSkillsEnabled(ctx context.Context) ([]string, error)
 	// Backs prompt history, which steps back one entry at a time.
 	ListUserMessagesBySession(ctx context.Context, sessionID string) ([]Message, error)
+	ListWorktrees(ctx context.Context) ([]Worktree, error)
 	RecordFileRead(ctx context.Context, arg RecordFileReadParams) error
 	RenameSession(ctx context.Context, arg RenameSessionParams) error
 	SetSessionChannel(ctx context.Context, arg SetSessionChannelParams) (Session, error)
+	SetSessionDirectory(ctx context.Context, arg SetSessionDirectoryParams) (Session, error)
 	UpdateMessage(ctx context.Context, arg UpdateMessageParams) error
 	// channel is deliberately not written here: SetSessionChannel owns the
 	// binding, so a load-modify-Save cycle with a stale session cannot
 	// clobber the channel the coordinator just set.
 	UpdateSession(ctx context.Context, arg UpdateSessionParams) (Session, error)
 	UpdateSessionTitleAndUsage(ctx context.Context, arg UpdateSessionTitleAndUsageParams) error
+	UpsertWorktree(ctx context.Context, arg UpsertWorktreeParams) (Worktree, error)
 }
 
 var _ Querier = (*Queries)(nil)

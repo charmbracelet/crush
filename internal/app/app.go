@@ -23,6 +23,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/clipboard"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/filetracker"
@@ -30,6 +31,7 @@ import (
 	"github.com/charmbracelet/crush/internal/herdr"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/hooks"
+	"github.com/charmbracelet/crush/internal/location"
 	"github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
@@ -45,6 +47,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/update"
 	"github.com/charmbracelet/crush/internal/version"
+	"github.com/charmbracelet/crush/internal/worktree"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
 )
@@ -69,7 +72,18 @@ type App struct {
 
 	LSPManager *lsp.Manager
 
+	// locations caches one runtime (coordinator + LSP manager) per
+	// session working directory.
+	locations *location.Registry
+	// sessionDirs caches each session's working directory so hot paths
+	// (tools, permissions, hooks) avoid a DB read.
+	sessionDirs *csync.Map[string, string]
+
 	Skills *skills.Manager
+
+	// Worktrees is the persisted inventory of Git worktrees for the
+	// workspace repository.
+	Worktrees worktree.Service
 
 	config *config.ConfigStore
 
@@ -103,6 +117,12 @@ type App struct {
 	// by the TUI and the non-interactive runner, for SessionEnd.
 	currentSessionID atomic.Value
 
+	// pendingMoves holds directory moves requested while a session had a
+	// run in flight. They are applied after the turn finishes, when the
+	// coordinator can safely rebuild its tools for the new location.
+	pendingMovesMu sync.Mutex
+	pendingMoves   map[string]string
+
 	// agentInitMu guards AgentCoordinator creation so concurrent
 	// initializers (a client attaching while the server-side channel
 	// injection initializes a headless workspace) cannot build two
@@ -132,32 +152,20 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		allowedTools = cfg.Permissions.AllowedTools
 	}
 
-	hookRunner := hooks.NewRunner(func() map[string][]config.HookConfig {
-		return store.Config().Hooks
-	}, store.WorkingDir(), store.WorkingDir(), hooks.WithCoreutils(func() shell.CoreutilsMode {
-		return store.Config().Options.GetCoreutils()
-	}), hooks.WithWorkingDir(store.WorkingDir))
-
-	permSvc := permission.NewPermissionService(store.WorkingDir(), allowedTools, permissionHooks{hookRunner}, store.WorkingDir)
-	if store.Overrides().PermissionMode != permission.PermissionModeNormal {
-		permSvc.SetPermissionMode(store.Overrides().PermissionMode)
-	}
-
 	app := &App{
-		Sessions:    sessions,
-		Messages:    messages,
-		History:     files,
-		Permissions: permSvc,
-		Questions:   question.NewService(),
-		FileTracker: filetracker.NewService(q, store.WorkingDir(), store.WorkingDir),
-		Pinentry:    pinentry.DefaultService(),
-		LSPManager:  lsp.NewManager(store),
-		Skills:      skillsMgr,
+		Sessions:   sessions,
+		Messages:   messages,
+		History:    files,
+		Questions:  question.NewService(),
+		Pinentry:   pinentry.DefaultService(),
+		LSPManager: lsp.NewManagerForDir(store, store.BaseWorkingDir()),
+		Skills:     skillsMgr,
+		Worktrees:  worktree.NewService(q, store.BaseWorkingDir()),
 
-		globalCtx:  ctx,
-		hookRunner: hookRunner,
-
-		config: store,
+		globalCtx:    ctx,
+		config:       store,
+		sessionDirs:  csync.NewMap[string, string](),
+		pendingMoves: make(map[string]string),
 
 		events:             pubsub.NewCoalescingBroker(eventCoalesceKey),
 		serviceEventsWG:    &sync.WaitGroup{},
@@ -166,6 +174,20 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		runCompletions:     pubsub.NewBroker[notify.RunComplete](),
 		toolProgress:       pubsub.NewCoalescingBroker(toolProgressCoalesceKey),
 	}
+
+	hookRunner := hooks.NewRunner(func() map[string][]config.HookConfig {
+		return store.Config().Hooks
+	}, store.BaseWorkingDir(), store.BaseWorkingDir(), hooks.WithCoreutils(func() shell.CoreutilsMode {
+		return store.Config().Options.GetCoreutils()
+	}), hooks.WithWorkingDir(app.SessionDir))
+	app.hookRunner = hookRunner
+
+	permSvc := permission.NewPermissionService(store.BaseWorkingDir(), allowedTools, permissionHooks{hookRunner}, app.SessionDir)
+	if store.Overrides().PermissionMode != permission.PermissionModeNormal {
+		permSvc.SetPermissionMode(store.Overrides().PermissionMode)
+	}
+	app.Permissions = permSvc
+	app.FileTracker = filetracker.NewService(q, store.BaseWorkingDir(), app.SessionDir)
 
 	app.setupEvents()
 
@@ -962,31 +984,19 @@ func (app *App) InitCoderAgentNonInteractive(ctx context.Context) error {
 // flight keeps the existing coordinator, because swapping it then
 // would strand the run.
 func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
-	return app.initCoderAgentWith(ctx, interactive, false)
+	return app.initCoderAgentWith(ctx, interactive)
 }
 
-// RestartAgent rebuilds the coder coordinator so tools, prompts and other
-// cwd-bound state pick up a working-directory switch. A run in flight is
-// rejected rather than cancelled: callers (the worktree command) check that
-// the agent is idle before switching.
-func (app *App) RestartAgent(ctx context.Context) error {
-	return app.initCoderAgentWith(ctx, true, true)
-}
-
-func (app *App) initCoderAgentWith(ctx context.Context, interactive, force bool) error {
+func (app *App) initCoderAgentWith(ctx context.Context, interactive bool) error {
 	app.agentInitMu.Lock()
 	defer app.agentInitMu.Unlock()
 	if app.AgentCoordinator != nil {
-		if !force {
-			if !interactive || app.agentInteractive {
-				return nil
-			}
-			if app.AgentCoordinator.IsBusy() {
-				slog.Warn("Keeping headless coder agent: interactive init raced a running turn")
-				return nil
-			}
-		} else if app.AgentCoordinator.IsBusy() {
-			return fmt.Errorf("cannot restart agent while it is busy")
+		if !interactive || app.agentInteractive {
+			return nil
+		}
+		if app.AgentCoordinator.IsBusy() {
+			slog.Warn("Keeping headless coder agent: interactive init raced a running turn")
+			return nil
 		}
 		// Interactive upgrade: the headless coordinator is swapped out
 		// below. Cancel anything it still has in flight (the IsBusy
@@ -999,29 +1009,22 @@ func (app *App) initCoderAgentWith(ctx context.Context, interactive, force bool)
 	if coderAgentCfg.ID == "" {
 		return fmt.Errorf("coder agent configuration is missing")
 	}
-	coord, err := agent.NewCoordinator(ctx, agent.CoordinatorOptions{
-		Config:       app.config,
-		Sessions:     app.Sessions,
-		Messages:     app.Messages,
-		Permissions:  app.Permissions,
-		Questions:    app.Questions,
-		History:      app.History,
-		FileTracker:  app.FileTracker,
-		LSPManager:   app.LSPManager,
-		Notify:       app.agentNotifications,
-		RunComplete:  app.runCompletions,
-		ToolProgress: app.toolProgress,
-		Skills:       app.Skills,
-		HookRunner:   app.hookRunner,
-		Interactive:  interactive,
-		ShellOwner:   app,
-	})
+
+	// Rebuild the router and location registry. Any old runtimes were
+	// cancelled above; close them so their LSP servers are released.
+	if app.locations != nil {
+		app.locations.Close()
+	}
+	app.agentInteractive = interactive
+	app.AgentCoordinator = newCoordinatorRouter(app)
+	app.locations = location.NewRegistry(app.buildLocationRuntime, nil)
+
+	rt, err := app.locations.Get(ctx, app.baseDir())
 	if err != nil {
 		slog.Error("Failed to create coder agent", "err", err)
 		return err
 	}
-	app.AgentCoordinator = coord
-	app.agentInteractive = interactive
+	app.LSPManager = rt.LSP
 	return nil
 }
 
@@ -1164,7 +1167,11 @@ func (app *App) Shutdown() {
 
 	// Shutdown all LSP clients.
 	wg.Go(func() {
-		app.LSPManager.KillAll(shutdownCtx)
+		if app.locations != nil {
+			app.locations.Close()
+		} else if app.LSPManager != nil {
+			app.LSPManager.KillAll(shutdownCtx)
+		}
 	})
 
 	// Call all cleanup functions.

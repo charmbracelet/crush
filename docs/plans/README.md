@@ -32,6 +32,7 @@ Last updated: 2026-12-07.
 | [`design-phase4.md`](design-phase4.md) | **Partial** — Steps 0–1 implemented; Step 2 planning only | UI Phase 4: baseline/golden harness, agent identity colors, delegation tree |
 | [`test-improvements-plan.md`](test-improvements-plan.md) | **Implemented** U1–U12; U4 (golden regen) blocked | Test suite runtime/stability work derived from `TESTS_IMPROVEMENTS.md` |
 | [`TESTS_IMPROVEMENTS.md`](TESTS_IMPROVEMENTS.md) | **Analysis** (source for the plan above) | Read-only investigation of the Go test suite |
+| [`per-session-worktrees.md`](per-session-worktrees.md) | **Implemented** — Phases 0–4 done (per-location MCP deferred); persisted worktree inventory included | Per-session working directories/worktrees via a location runtime (OpenCode-style) |
 | [`custom-agents.md`](custom-agents.md) | **Implemented** v1; follow-ups NOT done | Markdown-defined named agents with YAML frontmatter |
 | [`custom-agents-implementation.md`](custom-agents-implementation.md) | **Implemented** Groups A–H; follow-ups NOT done | Detailed build plan derived from `custom-agents.md` |
 | [`reasoning-effort-selection.md`](reasoning-effort-selection.md) | **Proposal** — not implemented | User-selectable reasoning effort levels |
@@ -60,5 +61,14 @@ detail.
   local toolchain.
 - **`opencode-parity-todos`:** all P0/P1/P2 items except 1, 6, 13–15, 17, 19,
   and the entire retry-logic section.
+- **`per-session-worktrees`:** Phases 0–4 are implemented: sessions carry a
+  directory, a per-directory location runtime and coordinator router exist, the
+  TUI switches one session at a time, and server/client mode has matching
+  session-directory and worktree endpoints. Worktrees persist in a
+  workspace-scoped inventory reconciled with Git, creating one moves the
+  active session into it, busy-session moves are queued until the turn ends,
+  moves are recorded as hidden transcript messages, per-location skills are
+  discovered, and `--worktree` creates a worktree plus session from the CLI.
+  Per-location MCP servers remain out of scope.
 - **`lsp-mcp-perf`:** race/CI parity (needs a supported runner); the rest is
   done. `bench.yml` can be dispatched once merged to `main`.

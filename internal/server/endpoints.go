@@ -216,6 +216,16 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(404, 500).
 			Handle(c.handleDeleteWorkspaceSession),
 
+		apigen.Post("/v1/workspaces/{id}/sessions/{sid}/directory").
+			Summary("Move session to a directory").
+			Tags("sessions").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			Accepts(proto.SessionDirectoryRequest{}).
+			Responds(proto.Session{}).
+			Fails(400, 404, 409, 500).
+			Handle(c.handlePostWorkspaceSessionDirectory),
+
 		apigen.Get("/v1/workspaces/{id}/sessions/{sid}/history").
 			Summary("Get session history").
 			Tags("sessions").
@@ -613,9 +623,36 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Summary("Get current Git branch").
 			Tags("git").
 			PathParam("id", "Workspace ID").
+			QueryParam("dir", "Directory to inspect (defaults to the workspace base directory)").
 			Responds(proto.GitBranchResponse{}).
 			Fails(404, 500).
 			Handle(c.handleGetWorkspaceGitBranch),
+
+		apigen.Get("/v1/workspaces/{id}/worktrees").
+			Summary("List worktrees").
+			Tags("worktrees").
+			PathParam("id", "Workspace ID").
+			Responds([]proto.Worktree{}).
+			Fails(404, 500).
+			Handle(c.handleGetWorkspaceWorktrees),
+
+		apigen.Post("/v1/workspaces/{id}/worktrees").
+			Summary("Create a worktree").
+			Tags("worktrees").
+			PathParam("id", "Workspace ID").
+			Accepts(proto.WorktreeCreateRequest{}).
+			Responds(proto.WorktreeCreateResponse{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePostWorkspaceWorktrees),
+
+		apigen.Delete("/v1/workspaces/{id}/worktrees").
+			Summary("Remove a worktree").
+			Tags("worktrees").
+			PathParam("id", "Workspace ID").
+			QueryParam("path", "Worktree directory").
+			QueryParam("force", "Remove even if dirty").
+			Fails(400, 404, 500).
+			Handle(c.handleDeleteWorkspaceWorktrees),
 
 		apigen.Get("/v1/workspaces/{id}/skills").
 			Summary("List visible skills").

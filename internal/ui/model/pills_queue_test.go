@@ -11,46 +11,57 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestQueueItemRendersSubagentReport(t *testing.T) {
+// The queue shows what the user sent. Reports from subagents and
+// background jobs, and channel events, are queued by the system and stay
+// out of it.
+func TestQueueHidesPromptsTheSystemQueued(t *testing.T) {
 	t.Parallel()
 
-	u := newTestUI()
-	report := message.SubAgentReport{
-		Label:  "nancy-roadrunner-recheck",
-		Output: "Verification complete.\n\nFinal verdict below.",
-	}
-	got := ansi.Strip(queueList([]string{report.PromptText()}, u.com.Styles, 80))
-
-	require.Equal(t, "Subagent Report → Nancy roadrunner-recheck", strings.TrimSpace(strings.TrimLeft(got, "•▶ ")))
-}
-
-func TestQueueItemKeepsMultilinePromptOnOneRow(t *testing.T) {
-	t.Parallel()
+	subagent := message.SubAgentReport{Label: "nancy-roadrunner-recheck", Output: "Verification complete."}
+	job := message.SubAgentReport{Job: "07A", Label: "go test ./...", Output: "ok"}
+	channel := `<channel source="ci">build failed</channel>`
 
 	u := newTestUI()
-	got := ansi.Strip(queueList([]string{"first\nsecond", "third"}, u.com.Styles, 80))
-	require.Equal(t, 2, strings.Count(got, "\n")+1)
-	require.Contains(t, got, "first second")
-}
-
-func TestExpandedPillsLeaveRoomForAttachments(t *testing.T) {
-	t.Parallel()
-
-	u := newTestUI()
-	u.attachments = attachments.New(attachments.NewRenderer(u.com.Styles.Attachments), attachments.Keymap{})
 	u.session = &session.Session{ID: "s1"}
-	u.promptQueue.SetFetched([]string{"queued"})
-	u.pillsExpanded = true
-	u.focusedPillSection = pillSectionQueue
+	u.promptQueue.SetFetched([]string{subagent.PromptText(), "first", job.PromptText(), channel})
+	require.Equal(t, []string{"first"}, u.promptQueue.Items())
+	require.True(t, u.promptQueue.ServerQueued())
 
+	u.promptQueue.SetFetched([]string{subagent.PromptText(), channel})
+	require.Zero(t, u.promptQueue.Shown())
+	require.False(t, u.promptQueue.ServerQueued(), "esc has nothing of the user's to clear")
 	u.updateLayoutAndSize()
-	without := u.layout.pills.Dy()
-	u.changeAttachments(func() bool {
-		return u.attachments.Update(message.Attachment{FileName: "paste_1.txt", MimeType: "text/plain", Content: []byte("x")})
-	})
-	require.Equal(t, without+1, u.layout.pills.Dy(), "adding an attachment relays out")
-	require.Equal(t, u.pillsAreaHeight(), strings.Count(u.pillsView, "\n")+1)
+	require.Zero(t, u.pillsAreaHeight(), "no dock for a queue the user cannot see")
+}
 
-	u.pillsExpanded = false
-	require.Equal(t, pillHeightWithBorder, u.pillsAreaHeight(), "a closed list needs no gap")
+func TestQueueRowsKeepMultilinePromptOnOneRow(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	sty := u.com.Styles
+	rows := queueRows([]string{"first\nsecond", "third"}, 40, sty.Pills.QueueBar, sty)
+	require.Len(t, rows, 2)
+	require.Contains(t, ansi.Strip(rows[0]), "1 first second")
+	require.Contains(t, ansi.Strip(rows[1]), "2 third")
+}
+
+func TestPillsLeaveRoomForAttachments(t *testing.T) {
+	t.Parallel()
+
+	for _, expanded := range []bool{false, true} {
+		u := newTestUI()
+		u.attachments = attachments.New(attachments.NewRenderer(u.com.Styles.Attachments), attachments.Keymap{})
+		u.session = &session.Session{ID: "s1"}
+		u.promptQueue.SetFetched([]string{"queued"})
+		u.pillsExpanded = expanded
+		u.focusedPillSection = pillSectionQueue
+
+		u.updateLayoutAndSize()
+		without := u.layout.pills.Dy()
+		u.changeAttachments(func() bool {
+			return u.attachments.Update(message.Attachment{FileName: "paste_1.txt", MimeType: "text/plain", Content: []byte("x")})
+		})
+		require.Equal(t, without+1, u.layout.pills.Dy(), "adding an attachment relays out")
+		require.Equal(t, u.pillsAreaHeight(), strings.Count(u.pillsView, "\n")+1)
+	}
 }

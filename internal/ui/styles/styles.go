@@ -682,23 +682,22 @@ type Styles struct {
 	// Attachments styles
 	Attachments AttachmentStyles
 
-	// Pills styles for todo/queue pills
+	// Pills styles the tray above the editor: a dock for the to-do list
+	// and one for the queued prompts, each on a raised background with a
+	// bar down its left edge.
 	Pills struct {
-		Base               lipgloss.Style // Base pill style with padding
-		Focused            lipgloss.Style // Pill with visible rounded border
-		QueueItemPrefix    lipgloss.Style // Prefix for queue list items
-		QueueItemText      lipgloss.Style // Queue list item body text
-		QueueLabel         lipgloss.Style // "N Queued" label text
-		QueueIconBase      lipgloss.Style // Base style for queue gradient triangles
-		QueueGradFromColor color.Color    // Start color for queue indicator gradient
-		QueueGradToColor   color.Color    // End color for queue indicator gradient
-		TodoLabel          lipgloss.Style // "To-Do" label
-		TodoProgress       lipgloss.Style // Todo ratio (e.g. "2/5")
-		TodoCurrentTask    lipgloss.Style // Current in-progress task name
-		TodoSpinner        lipgloss.Style // Todo spinner style
-		HelpKey            lipgloss.Style // Keystroke hint style
-		HelpText           lipgloss.Style // Help action text style
-		Area               lipgloss.Style // Pills area container
+		Background      color.Color    // Raised background of the docks
+		HoverBackground color.Color    // Summary row under the pointer
+		TodoBar         lipgloss.Style // Bar down the to-do dock
+		QueueBar        lipgloss.Style // Bar down the queue dock
+		Label           lipgloss.Style // "To-Do" and "2 queued"
+		Muted           lipgloss.Style // Progress, separators, numbers, carets and the ctrl+t hint
+		Summary         lipgloss.Style // The to-do in progress or the next prompt
+		TodoSpinner     lipgloss.Style // Spinner on the to-do in progress
+		TodoDone        lipgloss.Style // A finished to-do in the open list
+		TodoActive      lipgloss.Style // The to-do in progress in the open list
+		TodoPending     lipgloss.Style // A to-do not started in the open list
+		QueueItem       lipgloss.Style // A queued prompt in the open list
 	}
 }
 

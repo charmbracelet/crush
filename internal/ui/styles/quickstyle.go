@@ -1303,22 +1303,21 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Attachments.Deleting = base.Padding(0, 1).MarginRight(1).Bold(true).Background(o.destructive).Foreground(o.fgBase)
 	s.Attachments.More = base.Foreground(o.fgSubtle)
 
-	// Pills styles
-	s.Pills.Base = base.Padding(0, 1)
-	s.Pills.Focused = base.Padding(0, 1).BorderStyle(lipgloss.RoundedBorder()).BorderForeground(o.bgMostVisible)
-	s.Pills.QueueItemPrefix = lipgloss.NewStyle().Foreground(o.fgMoreSubtle).SetString("  •")
-	s.Pills.QueueItemText = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
-	s.Pills.QueueLabel = lipgloss.NewStyle().Foreground(o.fgBase)
-	s.Pills.QueueIconBase = lipgloss.NewStyle().Foreground(o.fgBase)
-	s.Pills.QueueGradFromColor = o.error
-	s.Pills.QueueGradToColor = o.secondary
-	s.Pills.TodoLabel = lipgloss.NewStyle().Foreground(o.fgBase)
-	s.Pills.TodoProgress = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
-	s.Pills.TodoCurrentTask = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
+	// Pills: the docks sit on the raised background of tool output. The
+	// to-do dock's bar is the agent's green and the queue's the purple of
+	// the user's messages, since the queue holds prompts the user sent.
+	s.Pills.Background = o.bgLeastVisible
+	s.Pills.HoverBackground = o.bgLessVisible
+	s.Pills.TodoBar = lipgloss.NewStyle().Foreground(o.successMostSubtle)
+	s.Pills.QueueBar = lipgloss.NewStyle().Foreground(o.primary)
+	s.Pills.Label = lipgloss.NewStyle().Foreground(o.fgBase)
+	s.Pills.Muted = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+	s.Pills.Summary = lipgloss.NewStyle().Foreground(o.fgSubtle)
 	s.Pills.TodoSpinner = lipgloss.NewStyle().Foreground(o.successMostSubtle)
-	s.Pills.HelpKey = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
-	s.Pills.HelpText = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
-	s.Pills.Area = base
+	s.Pills.TodoDone = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+	s.Pills.TodoActive = lipgloss.NewStyle().Foreground(o.fgBase)
+	s.Pills.TodoPending = lipgloss.NewStyle().Foreground(o.fgSubtle)
+	s.Pills.QueueItem = lipgloss.NewStyle().Foreground(o.fgSubtle)
 
 	return s
 }

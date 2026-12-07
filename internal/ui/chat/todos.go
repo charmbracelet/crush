@@ -141,12 +141,8 @@ func FormatTodosList(sty *styles.Styles, todos []session.Todo, inProgressIcon st
 		return ""
 	}
 
-	sorted := make([]session.Todo, len(todos))
-	copy(sorted, todos)
-	sortTodos(sorted)
-
 	var lines []string
-	for _, todo := range sorted {
+	for _, todo := range SortedTodos(todos) {
 		var prefix string
 		textStyle := sty.Tool.TodoItem
 
@@ -172,11 +168,14 @@ func FormatTodosList(sty *styles.Styles, todos []session.Todo, inProgressIcon st
 	return strings.Join(lines, "\n")
 }
 
-// sortTodos sorts todos by status: completed, in_progress, pending.
-func sortTodos(todos []session.Todo) {
-	slices.SortStableFunc(todos, func(a, b session.Todo) int {
+// SortedTodos returns a copy of todos in the order the to-do list shows
+// them: completed, then in progress, then pending.
+func SortedTodos(todos []session.Todo) []session.Todo {
+	sorted := slices.Clone(todos)
+	slices.SortStableFunc(sorted, func(a, b session.Todo) int {
 		return statusOrder(a.Status) - statusOrder(b.Status)
 	})
+	return sorted
 }
 
 // statusOrder returns the sort order for a todo status.

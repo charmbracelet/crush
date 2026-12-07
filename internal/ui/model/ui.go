@@ -477,7 +477,12 @@ type UI struct {
 	pillsExpanded      bool
 	pillsAutoExpanded  bool
 	focusedPillSection pillSection
-	// promptQueue is what the queue pill shows. Its server side is
+	// pillRows is where the last render put each dock's summary row, the
+	// part of the tray that opens and closes its list; pillHover is the
+	// row under the pointer.
+	pillRows  [2]image.Rectangle
+	pillHover pillHover
+	// promptQueue is what the queue dock shows. Its server side is
 	// event-driven with a TTL backstop, fetched off-thread by
 	// dispatchPromptQueueRefresh (see workspace_cache.go).
 	promptQueue          promptQueue
@@ -1087,6 +1092,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.BlurMsg:
 		m.notifyWindowFocused = false
+		// Terminals report no pointer leaving the window, but it usually
+		// leaves with the focus, so no dock row stays lit.
+		m.pillHover = pillHover{}
 	case dialog.CollapseInlineMsg:
 		m.focusActiveInline(uiFocusMain)
 	case pubsub.Event[notify.Notification]:
@@ -1511,6 +1519,15 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+		// A dock's summary row opens and closes its list. Focus stays
+		// where it was, so the editor keeps what is being typed.
+		if section, ok := m.pillAt(msg.X, msg.Y); ok {
+			m.clickPill(section)
+			m.hoverPill(msg.X, msg.Y)
+			m.lastActivation = activatedBy(msg)
+			break
+		}
+
 		if cmd := m.handleClickFocus(msg); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
@@ -1565,6 +1582,17 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					clickable.SetHover(msg.X, msg.Y)
 				}
 			}
+		}
+
+		// Without a button held the pointer only hovers, which the docks
+		// above the editor answer. It must not edge-scroll the chat, which
+		// follows a drag.
+		if msg.Button == tea.MouseNone && !m.chat.mouseDown && !m.textareaMouseSelecting {
+			if m.activeInline == nil && !m.hoverPill(msg.X, msg.Y) {
+				// Nothing changed, so the last frame stands.
+				m.markScrollOnly()
+			}
+			break
 		}
 
 		// While a mouse selection is in progress in the textarea, forward
@@ -4204,10 +4232,11 @@ func (m *UI) inlineEditorCursor() *tea.Cursor {
 // mouseMode determines the Bubble Tea mouse reporting mode to request for
 // the current frame. When mouse support is disabled via configuration, no
 // mouse mode is requested so the terminal emulator (or tmux) can handle
-// text selection, copy/paste, and scrolling natively. Inline editors and
-// hoverable dialogs need motion events even without a button pressed (e.g.
-// for hover/drag), so they use MouseModeAllMotion; everything else only
-// needs click/drag tracking via MouseModeCellMotion.
+// text selection, copy/paste, and scrolling natively. Inline editors,
+// hoverable dialogs and the docks above the editor need motion events even
+// without a button pressed (e.g. for hover/drag), so they use
+// MouseModeAllMotion; everything else only needs click/drag tracking via
+// MouseModeCellMotion.
 func mouseMode(enabled, wantsMotion bool) tea.MouseMode {
 	switch {
 	case !enabled:
@@ -4226,7 +4255,7 @@ func (m *UI) View() tea.View {
 	if !m.isTransparent {
 		v.BackgroundColor = m.com.Styles.Background
 	}
-	v.MouseMode = mouseMode(m.mouseEnabled, m.activeInline != nil || m.dialog.HandlesHover())
+	v.MouseMode = mouseMode(m.mouseEnabled, m.activeInline != nil || m.dialog.HandlesHover() || m.pillsHoverable())
 	v.ReportFocus = m.caps.ReportFocusEvents
 	v.WindowTitle = "crush " + home.Short(m.com.Workspace.WorkingDir())
 

@@ -1188,12 +1188,13 @@ Implemented in the current tree:
   input/output/cached token counts, cost, and an error string. Status maps
   `finished` → success, `failed` → error, and `stopped`/`interrupted` →
   canceled.
+- **Agent identity colors.** A stable six-hue palette (section 3.2.4) tints
+  a subagent's name and the parent's raised block. Known roles map to fixed
+  theme colors; any other label hashes into the fallback palette, so the
+  same label keeps its hue across restarts.
 
 Deferred:
 
-- **Agent identity colors** (section 3.2.4 and rank 4 in section 3.7). The
-  token model does not yet define six distinct identity hues; shipping
-  arbitrary colors would break the "color is identity and state" principle.
 - **Sidebar row hit-testing.** Clicking a sidebar subagent row does not yet
   navigate to the child session.
 - **Permission attribution.** A permission request does not yet name the
@@ -1240,8 +1241,8 @@ for design intent and the status board for progress.
 | S0 | Shared command catalog for the palette and slash | Implemented |
 | S1 | `/` at offset 0 opens inline command completion; no-argument dispatch | Implemented |
 | S2 | Custom commands, MCP prompts, skills; arguments | Implemented |
-| S3 | Raised block primitive with agent tint, pending, hover | Planned |
-| S4 | Composer/footer subagent state, labels, placeholders, queue guard | Planned |
+| S3 | Raised block primitive with agent tint, pending, hover | Implemented |
+| S4 | Composer/footer subagent state, labels, placeholders, queue guard | Implemented |
 | S5 | Command mapping, goldens, documentation | Planned |
 
 ### 5.3 Status tracking
@@ -1298,12 +1299,16 @@ Implemented and verified: palette output byte-identical to the pre-refactor
 rendering, full UI test suite green, no golden changes. The PR is tracked on
 the status board.
 
-## 7. Remaining session P0 (delivery S3–S5, planned)
+## 7. Session P0 decisions (S3–S4 implemented; S5 planned)
 
 The following decisions resolve contradictions found in older checklists.
 They are the design truth for the remaining work.
 
-### 7.1 Raised block (S3)
+### 7.1 Raised block (S3, implemented)
+
+Implemented as `chat.Block` in `internal/ui/chat/block.go`, shared by user
+messages and tool panels. `UserMessageItem` and `panel` both render through
+it. Hover is routed by `Chat.HandleMouseMotion` through `list.Hoverable`.
 
 - Extract the raised user-message chrome into a reusable `chat.Block`:
   capped full width, heavy left rule only, padding `(1, 2)`, one raised
@@ -1313,10 +1318,13 @@ They are the design truth for the remaining work.
   that says "darken the fill" is superseded.
 - Chips and inline image previews are P1 items in the parity checklist (not
   a DESIGN phase), and are not part of S3.
-- The queued dock keeps its single-row height; reuse the block only if that
-  height is preserved.
+- The queued dock keeps its single-row height; it is not rebuilt on the
+  block, so that height is preserved.
 
-### 7.2 Composer and footer (S4)
+### 7.2 Composer and footer (S4, implemented)
+
+Implemented in `composerFooterRow`, `composerSourceLabel`, and
+`composerPlaceholder`; the slash guard lives in `UI.applyAction`.
 
 - Busy state is `main agent busy || subagents running`.
 - Main busy: keep `esc interrupt`. Subagents only: spinner and
@@ -1348,11 +1356,20 @@ In addition to section 4's delegation work, the current tree implements:
   hint rows, ready status `<Agent> · <model>`, and a context-line gate at 44
   **terminal** columns. The resume line and its probe fields are gone.
 - **Typed slash commands (S0–S2).** Section 6 describes the behavior.
+- **Raised block (S3).** `chat.Block` is shared by user messages and tool
+  panels. The rule carries the parent agent hue, brightens on hover, and
+  dims to the separator while pending. Subagent names carry the stable
+  identity hue from section 3.2.4.
+- **Composer and footer (S4).** The footer stays in its working state while
+  any subagent runs, naming the count with the spinner; the main-agent
+  interrupt hint appears only while the main agent is busy. The idle footer
+  appends an attachment label only when a source exists. The session
+  composer uses the `Ask anything "<example>"` / `Run a command "<example>"`
+  placeholders. Prompt-producing slash commands warn instead of queueing
+  while the agent is busy.
 
 Known gaps against this design, all scheduled above:
 
-- Raised block primitive, agent identity colors, hover, pending dim (S3).
-- Subagent footer state, attachment label, placeholder resolution (S4).
 - Home arc does not yet substitute a static glyph under reduced motion
   (section 3.2.5); the spinner clock already freezes.
 - Chips and inline image previews, per-step token table, per-tool panels,

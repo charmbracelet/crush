@@ -114,6 +114,19 @@ type Styles struct {
 	// on-brand regardless of terminal configuration.
 	ANSI [16]color.Color
 
+	// Identity holds the stable agent identity hues from DESIGN.md
+	// §3.2.4, plus the separator a pending raised block dims to.
+	Identity struct {
+		Parent    color.Color
+		Explore   color.Color
+		Review    color.Color
+		Tests     color.Color
+		Docs      color.Color
+		Shell     color.Color
+		Separator color.Color
+		Fallback  []color.Color
+	}
+
 	// Header
 	Header struct {
 		Diagonals         lipgloss.Style // Style for diagonal separators (╱)
@@ -391,11 +404,10 @@ type Styles struct {
 		AssistantBlurred lipgloss.Style
 		AssistantFocused lipgloss.Style
 
-		// Raised user-message block. The left rule is tinted by state:
-		// focus, normal, and pending (queued) variants.
-		BlockBlurred    lipgloss.Style
-		BlockFocused    lipgloss.Style
-		BlockPending    lipgloss.Style
+		// Block is the raised user-message chrome. Its left rule is
+		// tinted per message by the agent identity color, hover, or
+		// pending state (see chat.Block and DESIGN.md §7.1).
+		Block           lipgloss.Style
 		NoContent       lipgloss.Style
 		Thinking        lipgloss.Style
 		ErrorTag        lipgloss.Style

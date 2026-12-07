@@ -1583,6 +1583,13 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Adjust for chat area position
 			x -= m.layout.main.Min.X
 			y -= m.layout.main.Min.Y
+			if m.activeInline == nil &&
+				image.Pt(msg.X, msg.Y).In(m.layout.main) &&
+				!image.Pt(msg.X, msg.Y).In(m.layout.sidebar) {
+				m.chat.HandleMouseMotion(x, y)
+			} else {
+				m.chat.ClearHover()
+			}
 			m.chat.HandleMouseDrag(x, y)
 		}
 
@@ -1872,16 +1879,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// This logic gets triggered on any message type, but should it?
 	prevPlaceholder := m.textarea.Placeholder
-	if m.homePrompt {
-		// The home screen asks one quiet question in the system's voice;
-		// keep it free of the rotating chat placeholders.
-		m.textarea.Placeholder = "What shall we build?"
-	} else {
-		// OpenCode's session prompt has no placeholder. Only the home/new
-		// prompt invites the user; once in a session the metadata row and
-		// footer carry the state instead.
-		m.textarea.Placeholder = ""
-	}
+	m.textarea.Placeholder = m.composerPlaceholder()
 	if m.textarea.Placeholder != prevPlaceholder {
 		m.invalidateFrames()
 	}
@@ -3049,6 +3047,13 @@ func (m *UI) applyAction(action dialog.Action) tea.Cmd {
 		))
 
 	case dialog.ActionRunCustomCommand:
+		// A slash command never enters the prompt queue: while the agent
+		// is busy it reports a warning instead (DESIGN.md §7.2).
+		if m.isAgentBusy() {
+			m.dialog.CloseFrontDialog()
+			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before running a command..."))
+			break
+		}
 		// Values already given, either directly or as a slash prefill, are
 		// what the dialog is missing; only ask for what it does not have.
 		args := mergeArgumentValues(msg.Prefill, msg.Args)
@@ -3081,6 +3086,13 @@ func (m *UI) applyAction(action dialog.Action) tea.Cmd {
 		m.dialog.CloseFrontDialog()
 		cmds = append(cmds, m.attachSkill(msg.ID, msg.Name))
 	case dialog.ActionRunMCPPrompt:
+		// A slash command never enters the prompt queue: while the agent
+		// is busy it reports a warning instead (DESIGN.md §7.2).
+		if m.isAgentBusy() {
+			m.dialog.CloseFrontDialog()
+			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before running a command..."))
+			break
+		}
 		args := mergeArgumentValues(msg.Prefill, msg.Args)
 		if missing := missingRequiredArguments(msg.Arguments, args); len(missing) > 0 {
 			prefilled := msg
@@ -5834,6 +5846,20 @@ func (m *UI) clipPlaceholder(text string) string {
 		return text
 	}
 	return ansi.Truncate(text, width, "…")
+}
+
+// composerPlaceholder resolves the editor placeholder for the current
+// surface (DESIGN.md §7.2): the home question stays quiet, the session
+// composer invites an ask, and bang mode invites a command.
+func (m *UI) composerPlaceholder() string {
+	switch {
+	case m.homePrompt:
+		return "What shall we build?"
+	case m.bangMode:
+		return m.clipPlaceholder(fmt.Sprintf("Run a command %q", m.shellExample))
+	default:
+		return m.clipPlaceholder(fmt.Sprintf("Ask anything %q", m.askExample))
+	}
 }
 
 // renderEditorView renders the editor view with attachments if any.

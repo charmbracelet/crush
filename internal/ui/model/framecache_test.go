@@ -185,6 +185,10 @@ func newFrameTestUI(t testing.TB) *UI {
 	u.chat.scrollbarMode = config.ScrollbarAlways
 	u.chat.SetMessages(frameTestItems("line")...)
 	u.updateLayoutAndSize()
+	// Settle the placeholder before the first frame so the cache tests see
+	// a stable textarea and measure scroll-only updates, not the one-time
+	// placeholder install.
+	u.textarea.Placeholder = u.composerPlaceholder()
 	return u
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/completions"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/stretchr/testify/require"
 )
 
@@ -627,4 +628,48 @@ func TestSlashMCPPromptPartialArgumentsOpensDialog(t *testing.T) {
 
 	applySlashActions(u, cmd)
 	require.True(t, u.dialog.ContainsDialog(dialog.ArgumentsID), "the prompt's dialog opens")
+}
+
+// infoWarns returns the warning messages a command tree produced.
+func infoWarns(msgs []tea.Msg) []string {
+	var out []string
+	for _, msg := range msgs {
+		if info, ok := msg.(util.InfoMsg); ok && info.Type == util.InfoTypeWarn {
+			out = append(out, info.Msg)
+		}
+	}
+	return out
+}
+
+// A custom command is a slash command, so it must not enter the queue while
+// the agent is busy; it warns instead (DESIGN.md §7.2).
+func TestSlashCustomCommandWarnsWhileBusy(t *testing.T) {
+	t.Parallel()
+
+	u, ws := dynamicSlashUI(t)
+	u.agentBusyCache.set(true)
+	u.textarea.SetValue("/ship")
+
+	cmd := u.handleKeyPressMsg(enterKey())
+	require.Len(t, slashActions(cmd), 1)
+
+	msgs := slashMsgs(applySlashActions(u, cmd))
+	require.Empty(t, ws.runPrompts, "a busy agent must not queue a slash command")
+	require.Contains(t, infoWarns(msgs), "Agent is busy, please wait before running a command...")
+}
+
+// An MCP prompt is a slash command too, so the same busy guard applies
+// before its arguments dialog or load starts.
+func TestSlashMCPPromptWarnsWhileBusy(t *testing.T) {
+	t.Parallel()
+
+	u, ws := dynamicSlashUI(t)
+	u.agentBusyCache.set(true)
+	u.textarea.SetValue("/review 42")
+
+	cmd := u.handleKeyPressMsg(enterKey())
+	msgs := slashMsgs(applySlashActions(u, cmd))
+	require.Empty(t, ws.runPrompts)
+	require.Contains(t, infoWarns(msgs), "Agent is busy, please wait before running a command...")
+	require.False(t, u.dialog.ContainsDialog(dialog.ArgumentsID))
 }

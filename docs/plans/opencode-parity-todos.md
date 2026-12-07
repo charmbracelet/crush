@@ -90,9 +90,9 @@ bottom; items are ordered by user-visible impact and dependency.
 - **Status:** Done. Collapsed rows are one line; `enter` or click opens the
   child session and `space` expands the prompt, nested tool trace, and folded
   report. Reports attach to their dispatch item through `SetReport`; only
-  orphan reports keep a `SubAgentReportItem`. Deferred to a follow-up: agent
-  identity colors, sidebar row hit-testing, and permission attribution (see
-  `docs/design/DESIGN.md`).
+  orphan reports keep a `SubAgentReportItem`. Agent identity colors are done
+  (DESIGN.md §3.2.4); sidebar row hit-testing and permission attribution
+  remain deferred (see `docs/design/DESIGN.md`).
 
 ### [ ] 7. Centralize one-line tool summaries
 - **Target:** new `internal/ui/chat/summary.go` (or `toolsummary.go`).
@@ -185,9 +185,9 @@ block as DESIGN.md §7.1; item 1 is the panel primitive it reuses.
 
 ## P0 — Foundational
 
-### [ ] 13. Raised message-block primitive
+### [x] 13. Raised message-block primitive
 - **Target:** new `internal/ui/chat/block.go` (or extend `panel.go` from
-  item 1); styles in `internal/ui/styles/styles.go` (`Messages.Block*`).
+  item 1); styles in `internal/ui/styles/styles.go` (`Messages.Block`).
 - **Approach:** port OpenCode's `messages/user.rs` block:
   - full-width `background.raised` fill,
   - heavy left rule only (`BorderStyle::Heavy`, left side), tinted by the
@@ -200,8 +200,13 @@ block as DESIGN.md §7.1; item 1 is the panel primitive it reuses.
     look is consistent everywhere.
 - **Acceptance:** a `block` struct renders like OpenCode's user block at any
   width; agent tint and pending-dim behave; unit + golden capture added.
+- **Status:** Done. `chat.Block` is shared by user messages and tool panels;
+  the user rule uses the parent identity hue, hover brightens it, and pending
+  dims it. Agent identity colors live in `internal/ui/styles/identity.go`.
+  Hover routing goes through `list.Hoverable` and `Chat.HandleMouseMotion`.
+  Chips and image rows remain P1 items (DESIGN.md §7.1).
 
-### [ ] 14. Composer + footer parity vs OpenCode v2
+### [x] 14. Composer + footer parity vs OpenCode v2
 - **Target:** `internal/ui/model/composer.go`, `ui.go` (`renderEditorView`,
   `composerFooterRow`), `pills.go`, `mentions.go`, `paste.go`; styles in
   `internal/ui/styles/styles.go` (`Editor.*`).
@@ -216,9 +221,10 @@ block as DESIGN.md §7.1; item 1 is the panel primitive it reuses.
     (DESIGN.md §7.2),
   - resolve the placeholder to the decided target in DESIGN.md §7.2
     (`Ask anything "<example>"` / `Run a command "<example>"` in the session
-    composer, `Ask anything…` on home), then remove the now-unused
-    `askExample` / `shellExample` / `clipPlaceholder` fields,
-  - restore mention attachments on undo/redo, or document that the textarea
+    composer, `Ask anything…` on home); the session composer consumes
+    `askExample` / `shellExample` through `clipPlaceholder`, while home
+    remains `What shall we build?` until S5,
+  - mention attachments are not restored on undo/redo because the textarea
     has no undo,
   - **generation indicator:** while any subagent is running, the footer must
     keep showing the session is working (for example `N subagents working`
@@ -227,6 +233,15 @@ block as DESIGN.md §7.1; item 1 is the panel primitive it reuses.
 - **Acceptance:** the composer, metadata row, footer, and queued dock match
   OpenCode v2 at wide/narrow widths; the footer reflects main-agent and
   subagent activity; no dead placeholder or mention fields remain.
+- **Status:** Done for the DESIGN.md §7.2 scope. The footer treats
+  main-agent and subagent activity as one busy state and names running
+  subagents; the idle footer appends the first attachment name or
+  `N attachments`; the session composer resolves the example placeholders;
+  custom commands and MCP prompts warn instead of queueing while the agent
+  is busy. Footer hover brightening is intentionally not implemented:
+  DESIGN.md gives the footer no action, so a brightness-only affordance
+  would imply a click that does not exist. The home placeholder stays
+  `What shall we build?` until S5.
 
 ---
 

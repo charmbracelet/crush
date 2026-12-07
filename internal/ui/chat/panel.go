@@ -3,7 +3,6 @@ package chat
 import (
 	"strings"
 
-	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -69,8 +68,7 @@ func (p panel) Render(sty *styles.Styles, width int) string {
 		return ""
 	}
 
-	rendered := chrome.Width(width).Render(strings.Join(children, "\n\n"))
-	return common.PaintBackground(rendered, chrome.GetBackground())
+	return Block{Chrome: chrome, Body: strings.Join(children, "\n\n")}.Render(width)
 }
 
 // renderHeader draws the optional header row inside the panel's content area.

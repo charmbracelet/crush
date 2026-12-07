@@ -73,6 +73,13 @@ type Focusable interface {
 	SetFocused(focused bool)
 }
 
+// Hoverable represents an item that reacts to the pointer entering or
+// leaving it.
+type Hoverable interface {
+	// SetHovered sets whether the pointer is over the item.
+	SetHovered(hovered bool)
+}
+
 // Highlightable represents an item that can highlight a portion of its content.
 type Highlightable interface {
 	// SetHighlight highlights the content from the given start to end

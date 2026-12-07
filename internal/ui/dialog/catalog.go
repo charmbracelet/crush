@@ -3,6 +3,7 @@ package dialog
 import (
 	"cmp"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/crush/internal/commands"
@@ -82,20 +83,65 @@ func NewSystemCommandParams(
 	return params
 }
 
-// BuildCatalog returns the enabled system, custom, and MCP commands in
-// deterministic order: system group order, then custom commands, then MCP
-// prompts. A disabled command is absent from the catalog entirely, so the
+// BuildCatalog returns the enabled system, custom, MCP, and skill commands in
+// precedence order: system commands first, then project custom commands, user
+// custom commands, MCP prompts, and finally skills. [LookupSlash] resolves a
+// duplicate slash name to the first match, so this order *is* the collision
+// precedence. A disabled command is absent from the catalog entirely, so the
 // palette and slash completion can never disagree about enablement.
 func BuildCatalog(
 	params SystemCommandParams,
 	custom []commands.CustomCommand,
 	mcp []commands.MCPPrompt,
 ) []Command {
+	plain, skilled := splitBySkill(custom)
 	out := make([]Command, 0, len(custom)+len(mcp)+24)
 	out = append(out, systemCommands(params)...)
-	out = append(out, userCommands(custom)...)
+	out = append(out, userCommands(sortBySourcePrecedence(plain))...)
 	out = append(out, mcpPromptCommands(mcp)...)
+	out = append(out, skillCommands(skilled)...)
 	return out
+}
+
+// customSource prefixes, highest precedence first. A command with no prefix is
+// treated as user-level.
+const (
+	projectCommandPrefix = "project:"
+	userCommandPrefix    = "user:"
+)
+
+// sourcePrecedence ranks custom command sources for catalog ordering.
+func sourcePrecedence(id string) int {
+	switch {
+	case strings.HasPrefix(id, projectCommandPrefix):
+		return 0
+	default:
+		return 1
+	}
+}
+
+// sortBySourcePrecedence stably orders project commands ahead of user ones,
+// keeping the given order within each tier.
+func sortBySourcePrecedence(custom []commands.CustomCommand) []commands.CustomCommand {
+	out := append([]commands.CustomCommand(nil), custom...)
+	slices.SortStableFunc(out, func(a, b commands.CustomCommand) int {
+		return sourcePrecedence(a.ID) - sourcePrecedence(b.ID)
+	})
+	return out
+}
+
+// splitBySkill partitions custom commands into plain ones and skills, keeping
+// the given order inside each part. Skills sort last because a custom command
+// shadows a skill of the same name.
+func splitBySkill(custom []commands.CustomCommand) (plain, skilled []commands.CustomCommand) {
+	for _, cmd := range custom {
+		if cmd.Skill != nil {
+			skilled = append(skilled, cmd)
+			continue
+		}
+		plain = append(plain, cmd)
+	}
+	return plain, skilled
 }
 
 // systemCommands returns the enabled system commands in palette group order:
@@ -376,36 +422,64 @@ func systemCommands(params SystemCommandParams) []Command {
 }
 
 // userCommands maps custom markdown commands to catalog entries. They keep the
-// palette's current IDs and actions; slash identities arrive in Phase 2.
+// palette's current IDs and actions and gain a slash identity built from their
+// command ID.
 func userCommands(custom []commands.CustomCommand) []Command {
 	out := make([]Command, 0, len(custom))
 	for _, cmd := range custom {
-		entry := Command{
-			ID:      "custom_" + cmd.ID,
-			Title:   cmd.Name,
-			Source:  UserCommands,
-			Aliases: []string{},
-		}
-		if cmd.Skill != nil {
-			entry.Description = cmd.Skill.Description
-			entry.Action = ActionAttachSkill{ID: cmd.Skill.SkillFilePath, Name: cmd.Skill.Name}
-		} else {
-			entry.Action = ActionRunCustomCommand{
+		out = append(out, Command{
+			ID:     "custom_" + cmd.ID,
+			Title:  cmd.Name,
+			Source: UserCommands,
+			Action: ActionRunCustomCommand{
 				Content:   cmd.Content,
 				Arguments: cmd.Arguments,
-				Skill:     cmd.Skill,
-			}
-		}
-		out = append(out, entry)
+			},
+			Slash: &Slash{
+				Name:      slashName(stripSourcePrefix(cmd.ID)),
+				Aliases:   []string{cmd.ID},
+				Arguments: len(cmd.Arguments) > 0,
+			},
+		})
 	}
 	return out
 }
 
-// mcpPromptCommands maps MCP prompts to catalog entries. Like custom commands,
-// slash identities arrive in Phase 2.
+// skillCommands maps user-invocable skills to catalog entries. They share the
+// palette's User tab, but a custom command with the same name must win, so
+// they sort last in the catalog.
+func skillCommands(skilled []commands.CustomCommand) []Command {
+	out := make([]Command, 0, len(skilled))
+	for _, cmd := range skilled {
+		name := cmp.Or(cmd.Skill.Name, cmd.ID)
+		aliases := []string{cmd.ID}
+		if name != slashName(name) {
+			aliases = append(aliases, name)
+		}
+		out = append(out, Command{
+			ID:          "custom_" + cmd.ID,
+			Title:       cmd.Name,
+			Description: cmd.Skill.Description,
+			Source:      UserCommands,
+			Action:      ActionAttachSkill{ID: cmd.Skill.SkillFilePath, Name: cmd.Skill.Name},
+			Slash: &Slash{
+				Name:    slashName(name),
+				Aliases: aliases,
+			},
+		})
+	}
+	return out
+}
+
+// mcpPromptCommands maps MCP prompts to catalog entries under their prompt
+// name, with the server-qualified ID as an alias.
 func mcpPromptCommands(prompts []commands.MCPPrompt) []Command {
 	out := make([]Command, 0, len(prompts))
 	for _, cmd := range prompts {
+		aliases := []string{cmd.ID}
+		if name := slashName(cmd.PromptID); name != cmd.PromptID {
+			aliases = append(aliases, cmd.PromptID)
+		}
 		out = append(out, Command{
 			ID:     "mcp_" + cmd.ID,
 			Title:  cmd.PromptID,
@@ -417,9 +491,34 @@ func mcpPromptCommands(prompts []commands.MCPPrompt) []Command {
 				ClientID:    cmd.ClientID,
 				Arguments:   cmd.Arguments,
 			},
+			Slash: &Slash{
+				Name:      slashName(cmd.PromptID),
+				Aliases:   aliases,
+				Arguments: len(cmd.Arguments) > 0,
+			},
 		})
 	}
 	return out
+}
+
+// slashName normalizes a slash name: source separators become dashes, spaces
+// become dashes, and the result is lower-case.
+func slashName(id string) string {
+	name := strings.ToLower(strings.TrimSpace(id))
+	name = strings.ReplaceAll(name, ":", "-")
+	name = strings.Join(strings.Fields(name), "-")
+	return name
+}
+
+// stripSourcePrefix removes the user:/project: prefix a custom command ID
+// carries, so "/deploy" resolves as well as "/user:deploy".
+func stripSourcePrefix(id string) string {
+	for _, prefix := range []string{projectCommandPrefix, userCommandPrefix} {
+		if trimmed, ok := strings.CutPrefix(id, prefix); ok {
+			return trimmed
+		}
+	}
+	return id
 }
 
 // LookupSlash resolves a slash name or alias case-insensitively. The first

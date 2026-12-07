@@ -271,7 +271,7 @@ func TestCatalogCustomAndMCPEntries(t *testing.T) {
 	require.Equal(t, "user:deploy", customCmd.Title)
 	require.Equal(t, UserCommands, customCmd.Source)
 	require.Empty(t, customCmd.Description)
-	require.Nil(t, customCmd.Slash, "custom commands are palette-only in Phase 1")
+	require.NotNil(t, customCmd.Slash, "custom commands are reachable by slash from Phase 2")
 	require.Equal(t, ActionRunCustomCommand{Content: "deploy"}, customCmd.Action)
 
 	skillCmd, ok := byID["custom_user:plan"]
@@ -284,7 +284,9 @@ func TestCatalogCustomAndMCPEntries(t *testing.T) {
 	require.Equal(t, "review", mcpCmd.Title)
 	require.Empty(t, mcpCmd.Description)
 	require.Equal(t, MCPPrompts, mcpCmd.Source)
-	require.Nil(t, mcpCmd.Slash)
+	require.NotNil(t, mcpCmd.Slash, "MCP prompts are reachable by slash from Phase 2")
+	require.Equal(t, "review", mcpCmd.Slash.Name)
+	require.Contains(t, mcpCmd.Slash.Aliases, "github:review")
 	wantMCP := ActionRunMCPPrompt{
 		Title:       "Review",
 		Description: "Review a change",
@@ -292,6 +294,7 @@ func TestCatalogCustomAndMCPEntries(t *testing.T) {
 		ClientID:    "github",
 	}
 	require.Equal(t, wantMCP, mcpCmd.Action)
+	require.NotNil(t, mcpCmd.Slash, "MCP prompts are reachable by slash from Phase 2")
 
 	// Ordering: system commands first, then custom, then MCP.
 	systemIdx, customIdx, mcpIdx := -1, -1, -1
@@ -390,4 +393,208 @@ func TestCatalogVisionModelEnablesFilePicker(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "file_picker", cmd.ID)
 	require.Equal(t, "ctrl+f", cmd.Shortcut)
+}
+
+// dynamicFixture returns the custom command and MCP prompt inputs the Phase 2
+// tests share: two commands with and without arguments, a skill, and an MCP
+// prompt with arguments.
+func dynamicFixture() ([]commands.CustomCommand, []commands.MCPPrompt) {
+	custom := []commands.CustomCommand{
+		{
+			ID:        "user:deploy",
+			Name:      "user:deploy",
+			Content:   "Deploy to $ENV",
+			Arguments: commandsArguments("ENV", "TARGET"),
+		},
+		{
+			ID:      "project:ship",
+			Name:    "project:ship",
+			Content: "Ship it",
+		},
+		{
+			ID:   "user:plan",
+			Name: "user:plan",
+			Skill: &skills.Skill{
+				Name:          "plan",
+				Description:   "Plan the work",
+				SkillFilePath: "/skills/plan/SKILL.md",
+			},
+		},
+	}
+	mcp := []commands.MCPPrompt{{
+		ID:          "github:review",
+		Title:       "Review",
+		Description: "Review a change",
+		PromptID:    "review",
+		ClientID:    "github",
+		Arguments:   commandsArguments("CHANGE"),
+	}}
+	return custom, mcp
+}
+
+// commandsArguments builds declared arguments in the given order.
+func commandsArguments(ids ...string) []commands.Argument {
+	out := make([]commands.Argument, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, commands.Argument{ID: id, Title: id, Required: true})
+	}
+	return out
+}
+
+// TestCatalogDynamicSlashNames pins how dynamic sources derive their slash
+// names and aliases.
+func TestCatalogDynamicSlashNames(t *testing.T) {
+	t.Parallel()
+
+	custom, mcp := dynamicFixture()
+	cmdList := BuildCatalog(catalogFixture(), custom, mcp)
+
+	byID := make(map[string]Command, len(cmdList))
+	for _, cmd := range cmdList {
+		byID[cmd.ID] = cmd
+	}
+
+	// Custom command: the source prefix is stripped, the full ID stays an
+	// alias, and declared arguments mark it as argument-taking.
+	deploy, ok := byID["custom_user:deploy"]
+	require.True(t, ok)
+	require.Equal(t, "deploy", deploy.Slash.Name)
+	require.Equal(t, []string{"user:deploy"}, deploy.Slash.Aliases)
+	require.True(t, deploy.Slash.Arguments)
+
+	ship, ok := byID["custom_project:ship"]
+	require.True(t, ok)
+	require.Equal(t, "ship", ship.Slash.Name)
+	require.Equal(t, []string{"project:ship"}, ship.Slash.Aliases)
+	require.False(t, ship.Slash.Arguments, "a command with no declared arguments takes none")
+
+	// Skill: the skill name leads, the full ID stays an alias.
+	plan, ok := byID["custom_user:plan"]
+	require.True(t, ok)
+	require.Equal(t, "plan", plan.Slash.Name)
+	require.Contains(t, plan.Slash.Aliases, "user:plan")
+	require.False(t, plan.Slash.Arguments)
+
+	// MCP prompt: the prompt name leads, the server-qualified ID stays an
+	// alias.
+	review, ok := byID["mcp_github:review"]
+	require.True(t, ok)
+	require.Equal(t, "review", review.Slash.Name)
+	require.Contains(t, review.Slash.Aliases, "github:review")
+	require.True(t, review.Slash.Arguments)
+}
+
+// TestCatalogDynamicAliasesResolve verifies every dynamic alias resolves when
+// typed.
+func TestCatalogDynamicAliasesResolve(t *testing.T) {
+	t.Parallel()
+
+	custom, mcp := dynamicFixture()
+	cmdList := BuildCatalog(catalogFixture(), custom, mcp)
+
+	for _, tc := range [][2]string{
+		{"user:deploy", "custom_user:deploy"},
+		{"project:ship", "custom_project:ship"},
+		{"user:plan", "custom_user:plan"},
+		{"github:review", "mcp_github:review"},
+	} {
+		cmd, ok := LookupSlash(cmdList, tc[0])
+		require.True(t, ok, "alias %s must resolve", tc[0])
+		require.Equal(t, tc[1], cmd.ID)
+	}
+}
+
+// TestCatalogDynamicCollisionPrecedence verifies built-in > project > user >
+// MCP > skill for a shared slash name, and that the loser is still in the
+// catalog for the palette.
+func TestCatalogDynamicCollisionPrecedence(t *testing.T) {
+	t.Parallel()
+
+	// A name no built-in claims, so the dynamic tiers are what is ranked.
+	custom := []commands.CustomCommand{
+		{ID: "user:review", Name: "user:review", Content: "mine"},
+		{ID: "project:review", Name: "project:review", Content: "ours"},
+	}
+	mcp := []commands.MCPPrompt{{ID: "github:review", PromptID: "review", ClientID: "github"}}
+	custom = append(custom, commands.CustomCommand{
+		ID:    "user:audit",
+		Name:  "user:audit",
+		Skill: &skills.Skill{Name: "review", SkillFilePath: "/skills/review/SKILL.md"},
+	})
+
+	cmdList := BuildCatalog(catalogFixture(), custom, mcp)
+
+	idents := make([]string, 0, 4)
+	for _, c := range cmdList {
+		if c.Slash != nil && c.Slash.Name == "review" {
+			idents = append(idents, c.ID)
+		}
+	}
+	require.Equal(t, []string{"custom_project:review", "custom_user:review", "mcp_github:review", "custom_user:audit"}, idents,
+		"the catalog must order colliding names built-in > project > user > MCP > skill")
+
+	cmd, ok := LookupSlash(cmdList, "review")
+	require.True(t, ok)
+	require.Equal(t, "custom_project:review", cmd.ID, "submit resolves by that precedence")
+	require.Equal(t, "ours", cmd.Action.(ActionRunCustomCommand).Content)
+}
+
+// TestCatalogBuiltinShadowsDynamicCommand verifies a built-in keeps its name
+// even when a custom command claims the same slash name.
+func TestCatalogBuiltinShadowsDynamicCommand(t *testing.T) {
+	t.Parallel()
+
+	custom := []commands.CustomCommand{
+		{ID: "user:sessions", Name: "user:sessions", Content: "mine"},
+		{ID: "project:sessions", Name: "project:sessions", Content: "ours"},
+	}
+	cmd, ok := LookupSlash(BuildCatalog(catalogFixture(), custom, nil), "sessions")
+	require.True(t, ok)
+	require.Equal(t, "switch_session", cmd.ID, "the built-in wins first")
+
+	// The shadowed entries stay in the catalog, so the palette still lists them.
+	for _, id := range []string{"custom_user:sessions", "custom_project:sessions"} {
+		_, ok := CommandByID(BuildCatalog(catalogFixture(), custom, nil), id)
+		require.True(t, ok, "%s must still exist for the palette", id)
+	}
+}
+
+// TestCatalogSkillSortedLast verifies skills never shadow a same-named custom
+// command even when the skill is listed first.
+func TestCatalogSkillSortedLast(t *testing.T) {
+	t.Parallel()
+
+	custom := []commands.CustomCommand{
+		{
+			ID:    "user:review",
+			Name:  "user:review",
+			Skill: &skills.Skill{Name: "review", SkillFilePath: "/skills/review/SKILL.md"},
+		},
+		{ID: "user:review", Name: "user:review", Content: "review the diff"},
+	}
+	// Both rows claim id user:review; only the plain one may win the slash.
+	cmd, ok := LookupSlash(BuildCatalog(catalogFixture(), custom, nil), "review")
+	require.True(t, ok)
+	require.Equal(t, ActionRunCustomCommand{Content: "review the diff"}, cmd.Action)
+}
+
+// TestCatalogCustomArgumentsFlagTracksDeclaredArgs verifies the slash
+// argument flag follows the declared arguments, so the dialog opens for
+// commands that need values.
+func TestCatalogCustomArgumentsFlagTracksDeclaredArgs(t *testing.T) {
+	t.Parallel()
+
+	custom := []commands.CustomCommand{
+		{ID: "user:one", Name: "user:one", Content: "one $A", Arguments: commandsArguments("A")},
+		{ID: "user:none", Name: "user:none", Content: "none"},
+		{ID: "user:optional", Name: "user:optional", Content: "opt $O", Arguments: []commands.Argument{{ID: "O", Title: "O"}}},
+	}
+	cmdList := BuildCatalog(catalogFixture(), custom, nil)
+	byID := make(map[string]Command, len(cmdList))
+	for _, cmd := range cmdList {
+		byID[cmd.ID] = cmd
+	}
+	require.True(t, byID["custom_user:one"].Slash.Arguments, "a declared required argument takes input")
+	require.False(t, byID["custom_user:none"].Slash.Arguments)
+	require.True(t, byID["custom_user:optional"].Slash.Arguments, "any declared argument opens the dialog")
 }

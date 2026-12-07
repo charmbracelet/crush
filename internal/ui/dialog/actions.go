@@ -133,7 +133,10 @@ type (
 		Content   string
 		Arguments []commands.Argument
 		Args      map[string]string // Actual argument values
-		Skill     *skills.Skill     // Set when this is a skill command
+		// Prefill carries argument values already parsed from a slash
+		// command, so the arguments dialog opens with them filled in.
+		Prefill map[string]string
+		Skill   *skills.Skill // Set when this is a skill command
 	}
 	// ActionAttachSkill is sent when a skill is selected from the commands
 	// dialog to be attached to the conversation as a markdown attachment.
@@ -149,6 +152,9 @@ type (
 		ClientID    string
 		Arguments   []commands.Argument
 		Args        map[string]string // Actual argument values
+		// Prefill carries argument values already parsed from a slash
+		// command, so the arguments dialog opens with them filled in.
+		Prefill map[string]string
 	}
 	// ActionEnableDockerMCP is a message to enable Docker MCP.
 	ActionEnableDockerMCP struct{}

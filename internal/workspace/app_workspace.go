@@ -67,6 +67,20 @@ func (w *AppWorkspace) DeleteSession(ctx context.Context, sessionID string) erro
 	return w.app.Sessions.Delete(ctx, sessionID)
 }
 
+// SessionDirectory reports the directory a session operates in, falling
+// back to the workspace base directory for sessions with no explicit
+// location.
+func (w *AppWorkspace) SessionDirectory(_ context.Context, sessionID string) (string, error) {
+	return w.app.SessionDir(sessionID), nil
+}
+
+// SetSessionDirectory moves one session to another directory without
+// restarting any shared coordinator. The location runtime for the target
+// directory is built lazily on the session's next run.
+func (w *AppWorkspace) SetSessionDirectory(ctx context.Context, sessionID, dir string) error {
+	return w.app.SetSessionDirectory(ctx, sessionID, dir)
+}
+
 func (w *AppWorkspace) CreateAgentToolSessionID(messageID, toolCallID string) string {
 	return w.app.Sessions.CreateAgentToolSessionID(messageID, toolCallID)
 }
@@ -136,7 +150,7 @@ func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, comm
 
 	opts := shell.RunOptions{
 		Command:   command,
-		Cwd:       w.store.WorkingDir(),
+		Cwd:       w.app.SessionDir(sessionID),
 		TermWidth: termWidth,
 		Coreutils: w.store.Config().Options.GetCoreutils(),
 	}
@@ -357,11 +371,11 @@ func (w *AppWorkspace) ListSessionHistory(ctx context.Context, sessionID string)
 // -- LSP --
 
 func (w *AppWorkspace) LSPStart(ctx context.Context, path string) {
-	w.app.LSPManager.Start(ctx, path)
+	w.app.LSPStart(ctx, path)
 }
 
 func (w *AppWorkspace) LSPStopAll(ctx context.Context) {
-	w.app.LSPManager.StopAll(ctx)
+	w.app.LSPStopAll(ctx)
 }
 
 func (w *AppWorkspace) LSPGetStates() map[string]LSPClientInfo {
@@ -401,33 +415,37 @@ func (w *AppWorkspace) WorkingDir() string {
 	return w.store.WorkingDir()
 }
 
-// SwitchWorkingDir changes the directory tools operate in and rebuilds the
-// agent so its tools and prompts use the new directory. Config is still
-// loaded from the original directory and the switch is persisted in the
-// workspace config, so sessions keep their database and providers.
-// An empty dir restores the original directory.
-func (w *AppWorkspace) SwitchWorkingDir(ctx context.Context, dir string) error {
+// GitBranch reports the branch checked out in dir, or the workspace base
+// directory when dir is empty.
+func (w *AppWorkspace) GitBranch(_ context.Context, dir string) (string, error) {
 	if dir == "" {
-		w.store.ResetWorkingDir()
-		if err := w.store.RemoveConfigField(config.ScopeWorkspace, "options.working_dir"); err != nil {
-			return fmt.Errorf("clearing working directory: %w", err)
-		}
-	} else {
-		if err := w.store.SetWorkingDir(dir); err != nil {
-			return err
-		}
-		if err := w.store.SetConfigField(config.ScopeWorkspace, "options.working_dir", dir); err != nil {
-			return fmt.Errorf("persisting working directory: %w", err)
-		}
+		dir = w.store.WorkingDir()
 	}
-	if err := w.app.RestartAgent(ctx); err != nil {
-		return fmt.Errorf("reinitializing agent for working directory: %w", err)
-	}
-	return nil
+	return gitutil.CurrentBranch(dir), nil
 }
 
-func (w *AppWorkspace) GitBranch(context.Context) (string, error) {
-	return gitutil.CurrentBranch(w.store.WorkingDir()), nil
+// ListWorktrees lists the workspace repository's Git worktrees.
+func (w *AppWorkspace) ListWorktrees(ctx context.Context) ([]gitutil.Worktree, error) {
+	if w.app.Worktrees == nil {
+		return nil, errors.New("worktrees are not available")
+	}
+	return w.app.Worktrees.List(ctx)
+}
+
+// CreateWorktree creates a worktree for name and returns its directory.
+func (w *AppWorkspace) CreateWorktree(ctx context.Context, name string) (string, error) {
+	if w.app.Worktrees == nil {
+		return "", errors.New("worktrees are not available")
+	}
+	return w.app.Worktrees.Create(ctx, name)
+}
+
+// RemoveWorktree removes a worktree and its inventory row.
+func (w *AppWorkspace) RemoveWorktree(ctx context.Context, directory string, force bool) error {
+	if w.app.Worktrees == nil {
+		return errors.New("worktrees are not available")
+	}
+	return w.app.Worktrees.Remove(ctx, directory, force)
 }
 
 func (w *AppWorkspace) Resolver() config.VariableResolver {

@@ -28,14 +28,23 @@ type Manager struct {
 	clients     *csync.Map[string, *Client]
 	unavailable *csync.Map[string, time.Time]
 	cfg         *config.ConfigStore
+	workingDir  string
 	manager     *powernapconfig.Manager
 	callback    func(name string, client *Client)
 	now         func() time.Time
 	lookPath    func(string) (string, error)
 }
 
-// NewManager creates a new LSP manager service.
+// NewManager creates a new LSP manager service rooted at the config's
+// working directory.
 func NewManager(cfg *config.ConfigStore) *Manager {
+	return NewManagerForDir(cfg, cfg.WorkingDir())
+}
+
+// NewManagerForDir creates a new LSP manager service rooted at dir. Each
+// session location gets its own manager so LSP servers start against the
+// correct worktree root.
+func NewManagerForDir(cfg *config.ConfigStore, dir string) *Manager {
 	manager := powernapconfig.NewManager()
 	manager.LoadDefaults()
 
@@ -65,11 +74,17 @@ func NewManager(cfg *config.ConfigStore) *Manager {
 		clients:     csync.NewMap[string, *Client](),
 		unavailable: csync.NewMap[string, time.Time](),
 		cfg:         cfg,
+		workingDir:  dir,
 		manager:     manager,
 		callback:    func(string, *Client) {}, // default no-op callback
 		now:         time.Now,
 		lookPath:    exec.LookPath,
 	}
+}
+
+// WorkingDir returns the directory this manager's servers are rooted at.
+func (s *Manager) WorkingDir() string {
+	return s.workingDir
 }
 
 // Clients returns the map of LSP clients.
@@ -105,7 +120,7 @@ func (s *Manager) Start(ctx context.Context, path string) {
 	if abs, err := filepath.Abs(path); err == nil {
 		path = abs
 	}
-	if !fsext.HasPrefix(path, s.cfg.WorkingDir()) {
+	if !fsext.HasPrefix(path, s.workingDir) {
 		return
 	}
 
@@ -175,10 +190,10 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 	}
 
 	if isUserConfigured {
-		if !handles(server, filepath, s.cfg.WorkingDir()) {
+		if !handles(server, filepath, s.workingDir) {
 			return
 		}
-	} else if !s.canAutoStart(name, filepath, s.cfg.WorkingDir(), server) {
+	} else if !s.canAutoStart(name, filepath, s.workingDir, server) {
 		return
 	}
 
@@ -195,7 +210,7 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 		name,
 		cfg,
 		s.cfg.Resolver(),
-		s.cfg.WorkingDir(),
+		s.workingDir,
 		s.cfg.Config().Options.DebugLSP,
 	)
 	if err != nil {
@@ -233,7 +248,7 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 	initCtx, cancel := context.WithTimeout(context.Background(), time.Duration(cmp.Or(cfg.Timeout, 30))*time.Second)
 	defer cancel()
 
-	if _, err := client.Initialize(initCtx, s.cfg.WorkingDir()); err != nil {
+	if _, err := client.Initialize(initCtx, s.workingDir); err != nil {
 		slog.Error("LSP client initialization failed", "name", name, "error", err)
 		client.Shutdown()
 		s.clients.Del(name)

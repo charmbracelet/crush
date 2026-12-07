@@ -10,28 +10,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestWorkingDirOverride(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	store := config.NewTestStore(&config.Config{})
-	require.Empty(t, store.WorkingDir())
-
-	require.NoError(t, store.SetWorkingDir(dir))
-	require.Equal(t, dir, store.WorkingDir())
-	require.Empty(t, store.BaseWorkingDir(), "config discovery still uses the original directory")
-
-	require.Error(t, store.SetWorkingDir(""))
-	require.Error(t, store.SetWorkingDir(filepath.Join(dir, "missing")))
-	notDir := filepath.Join(dir, "file")
-	require.NoError(t, os.WriteFile(notDir, []byte("x"), 0o644))
-	require.Error(t, store.SetWorkingDir(notDir))
-
-	store.ResetWorkingDir()
-	require.Empty(t, store.WorkingDir())
-}
-
-func TestLoadRestoresWorkingDirOverride(t *testing.T) {
+// TestLoadIgnoresWorkingDirOverride verifies that the deprecated
+// workspace-global working_dir option is ignored. A worktree is per-session
+// state now, so the workspace always operates in the directory config was
+// loaded from.
+func TestLoadIgnoresWorkingDirOverride(t *testing.T) {
 	isolated := t.TempDir()
 	t.Setenv("HOME", isolated)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(isolated, ".config"))
@@ -50,5 +33,5 @@ func TestLoadRestoresWorkingDirOverride(t *testing.T) {
 	store, err := config.Load(t.Context(), workDir, t.TempDir(), false)
 	require.NoError(t, err)
 	require.Equal(t, workDir, store.BaseWorkingDir())
-	require.Equal(t, target, store.WorkingDir())
+	require.Equal(t, workDir, store.WorkingDir(), "working_dir must not override the workspace directory")
 }

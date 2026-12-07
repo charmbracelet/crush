@@ -39,7 +39,6 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/fsext"
-	"github.com/charmbracelet/crush/internal/gitutil"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/home"
 	"github.com/charmbracelet/crush/internal/lsp"
@@ -1792,13 +1791,25 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		cmds = append(cmds, m.status.Show(msg))
 	case worktreeSwitchedMsg:
-		// Stop servers bound to the old directory and reload the session so
-		// the sidebar, header and message list reflect the new worktree.
-		m.com.Workspace.LSPStopAll(context.Background())
-		if m.session != nil {
-			cmds = append(cmds, m.loadSession(m.session.ID))
+		// Update the session's directory in place so the worktree picker
+		// and branch label reflect the move before the reload lands, then
+		// reload the session and re-read the branch. Other sessions keep
+		// running in their own directories; no LSP is stopped globally.
+		// A queued move is not applied yet, so leave the session alone.
+		if !msg.Queued && m.session != nil && m.session.ID == msg.SessionID {
+			m.session.Directory = msg.Dir
+			cmds = append(cmds, m.loadSession(m.session.ID), m.fetchGitBranch())
 		}
-		cmds = append(cmds, m.status.Show(util.NewInfoMsg("Switched to worktree: "+msg.Path)))
+		switch {
+		case msg.Queued && msg.Created:
+			cmds = append(cmds, m.status.Show(util.NewInfoMsg("Created worktree at "+msg.Path+"; will switch when this session finishes.")))
+		case msg.Queued:
+			cmds = append(cmds, m.status.Show(util.NewInfoMsg("Will switch to worktree when this session finishes: "+msg.Path)))
+		case msg.Created:
+			cmds = append(cmds, m.status.Show(util.NewInfoMsg("Created and switched to worktree: "+msg.Path)))
+		default:
+			cmds = append(cmds, m.status.Show(util.NewInfoMsg("Switched to worktree: "+msg.Path)))
+		}
 	case app.UpdateAvailableMsg:
 		text := fmt.Sprintf("Crush update available: v%s → v%s.", msg.CurrentVersion, msg.LatestVersion)
 		if msg.IsDevelopment {
@@ -2681,10 +2692,6 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		})
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionWorktreeSwitch:
-		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before switching worktrees..."))
-			break
-		}
 		m.dialog.CloseDialog(dialog.WorktreesID)
 		path := msg.Path
 		if msg.Main {
@@ -2695,10 +2702,6 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		m.dialog.CloseDialog(dialog.WorktreesID)
 		cmds = append(cmds, m.createWorktreeCmd(msg.Name))
 	case dialog.ActionWorktreeRemove:
-		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before removing a worktree..."))
-			break
-		}
 		m.dialog.CloseDialog(dialog.WorktreesID)
 		cmds = append(cmds, m.removeWorktreeCmd(msg.Path, msg.Force))
 	case dialog.ActionToggleHelp:
@@ -3174,13 +3177,15 @@ func (m *UI) hyperCreditsTicker() tea.Cmd {
 	})
 }
 
-// fetchGitBranch reads the workspace's checked-out branch off the render
-// path. A failed read keeps whatever the last poll reported.
+// fetchGitBranch reads the active session's checked-out branch off the
+// render path. A failed read keeps whatever the last poll reported.
 func (m *UI) fetchGitBranch() tea.Cmd {
+	dir := m.sessionWorkDir()
+	ws := m.com.Workspace
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), gitBranchFetchTimeout)
 		defer cancel()
-		branch, err := m.com.Workspace.GitBranch(ctx)
+		branch, err := ws.GitBranch(ctx, dir)
 		if err != nil {
 			slog.Warn("Failed to read the git branch", "error", err)
 			return nil
@@ -5693,6 +5698,25 @@ func (m *UI) isAgentBusy() bool {
 	return m.agentBusyCache.val
 }
 
+// isActiveSessionBusy reports whether the active session has a run in
+// flight. Unlike isAgentBusy it ignores runs in other sessions, so one
+// session can switch worktrees while another keeps working.
+func (m *UI) isActiveSessionBusy() bool {
+	if m.session == nil {
+		return false
+	}
+	return m.turnInFlight(m.session.ID)
+}
+
+// sessionWorkDir returns the active session's working directory, falling
+// back to the workspace base directory when the session has none.
+func (m *UI) sessionWorkDir() string {
+	if m.session != nil && m.session.Directory != "" {
+		return m.session.Directory
+	}
+	return m.com.Workspace.WorkingDir()
+}
+
 // nextMessageNote tells the user a model change made mid-run skips the
 // running turn.
 func (m *UI) nextMessageNote() string {
@@ -6410,16 +6434,22 @@ func (m *UI) openWorktreesDialog() tea.Cmd {
 	return m.loadWorktreesCmd()
 }
 
-// loadWorktreesCmd loads the worktree list off the render path.
+// loadWorktreesCmd loads the worktree list off the render path. The
+// active session's directory is the "current" marker. The list comes
+// from the workspace's persisted worktree inventory.
 func (m *UI) loadWorktreesCmd() tea.Cmd {
-	dir := m.com.Workspace.WorkingDir()
+	dir := m.sessionWorkDir()
 	current := dir
+	ws := m.com.Workspace
 	return func() tea.Msg {
-		root, err := gitutil.RepoRoot(context.Background(), dir)
-		if err != nil {
-			return dialog.WorktreesLoadedMsg{Err: err}
+		entries, err := ws.ListWorktrees(context.Background())
+		root := ws.WorkingDir()
+		for _, entry := range entries {
+			if entry.Main {
+				root = entry.Path
+				break
+			}
 		}
-		entries, err := gitutil.ListWorktrees(context.Background(), root)
 		return dialog.WorktreesLoadedMsg{
 			Root:      root,
 			Current:   current,
@@ -6429,88 +6459,99 @@ func (m *UI) loadWorktreesCmd() tea.Cmd {
 	}
 }
 
-// worktreeSwitchedMsg is emitted after the working directory was switched.
+// worktreeSwitchedMsg is emitted after a session was moved to another
+// worktree. Created is set when the move followed creating the worktree and
+// Queued when the session was busy so the move is applied after its turn.
 type worktreeSwitchedMsg struct {
-	Path string
+	Path      string
+	SessionID string
+	Dir       string
+	Created   bool
+	Queued    bool
 }
 
 // switchWorktreeCmd moves the active session into an existing worktree.
+// An empty path moves it back to the workspace base directory. A busy
+// session queues the move until its current turn finishes.
 func (m *UI) switchWorktreeCmd(path string) tea.Cmd {
 	ws := m.com.Workspace
+	sessionID := m.currentSessionID()
+	queued := sessionID != "" && m.isActiveSessionBusy()
 	return func() tea.Msg {
-		ctx := context.Background()
-		switcher, ok := ws.(interface {
-			SwitchWorkingDir(context.Context, string) error
-		})
-		if !ok {
-			return util.ReportWarn("Switching worktrees requires a local workspace.")()
+		if sessionID == "" {
+			return util.ReportWarn("Start a session before switching worktrees.")()
 		}
-		if err := switcher.SwitchWorkingDir(ctx, path); err != nil {
+		ctx := context.Background()
+		if err := ws.SetSessionDirectory(ctx, sessionID, path); err != nil {
 			return util.ReportError(err)()
 		}
 		display := path
 		if display == "" {
 			display = "main worktree"
 		}
-		return worktreeSwitchedMsg{Path: display}
+		return worktreeSwitchedMsg{Path: display, SessionID: sessionID, Dir: path, Queued: queued}
 	}
 }
 
-// createWorktreeCmd creates a new worktree on a new branch.
+// createWorktreeCmd creates a new worktree on a new branch from the
+// workspace's repository root and moves the active session into it. A busy
+// session queues the move until its current turn finishes.
 func (m *UI) createWorktreeCmd(name string) tea.Cmd {
-	dir := m.com.Workspace.WorkingDir()
+	ws := m.com.Workspace
+	sessionID := m.currentSessionID()
+	queued := sessionID != "" && m.isActiveSessionBusy()
 	return func() tea.Msg {
 		ctx := context.Background()
-		if !gitutil.ValidBranchName(name) {
-			return util.ReportWarn("Invalid branch name.")()
-		}
-		root, err := gitutil.RepoRoot(ctx, dir)
+		path, err := ws.CreateWorktree(ctx, name)
 		if err != nil {
 			return util.ReportError(err)()
 		}
-		entries, err := gitutil.ListWorktrees(ctx, root)
-		if err != nil {
-			return util.ReportError(err)()
+		if sessionID == "" {
+			return util.NewInfoMsg("Created worktree at " + path)
 		}
-		for _, entry := range entries {
-			if entry.Branch == name {
-				return util.ReportWarn(fmt.Sprintf("Branch %q already has a worktree at %s.", name, entry.Path))()
-			}
+		if err := ws.SetSessionDirectory(ctx, sessionID, path); err != nil {
+			return util.ReportError(fmt.Errorf("created worktree at %s but could not move the session: %w", path, err))()
 		}
-		exists, err := gitutil.BranchExists(ctx, root, name)
-		if err != nil {
-			return util.ReportError(err)()
-		}
-		// An existing branch without a worktree is checked out as-is
-		// instead of being recreated.
-		createBranch := !exists
-		path := filepath.Join(gitutil.DefaultWorktreeDir(root), name)
-		if _, statErr := os.Stat(path); statErr == nil {
-			return util.ReportWarn(fmt.Sprintf("Worktree path %q already exists.", path))()
-		}
-		if err := gitutil.AddWorktree(ctx, root, path, name, createBranch); err != nil {
-			return util.ReportError(err)()
-		}
-		return util.NewInfoMsg("Created worktree at " + path)
+		return worktreeSwitchedMsg{Path: path, SessionID: sessionID, Dir: path, Created: true, Queued: queued}
 	}
 }
 
-// removeWorktreeCmd removes a worktree, refusing to remove the active one.
+// removeWorktreeCmd removes a worktree, refusing to remove one that any
+// session is using.
 func (m *UI) removeWorktreeCmd(path string, force bool) tea.Cmd {
-	dir := m.com.Workspace.WorkingDir()
+	ws := m.com.Workspace
 	return func() tea.Msg {
 		ctx := context.Background()
 		if path == "" {
 			return util.ReportWarn("That worktree has no path.")()
 		}
-		if filepath.Clean(path) == filepath.Clean(dir) {
-			return util.ReportWarn("Switch away from a worktree before removing it.")()
+		sessions, err := ws.ListSessions(ctx)
+		if err != nil {
+			return util.ReportError(err)()
 		}
-		if err := gitutil.RemoveWorktree(ctx, dir, path, force); err != nil {
+		for _, sess := range sessions {
+			sessDir := sess.Directory
+			if sessDir == "" {
+				sessDir = ws.WorkingDir()
+			}
+			if sameWorktreePath(sessDir, path) {
+				return util.ReportWarn("A session is using this worktree; move it before removing.")()
+			}
+		}
+		if err := ws.RemoveWorktree(ctx, path, force); err != nil {
 			return util.ReportError(err)()
 		}
 		return util.NewInfoMsg("Removed worktree " + path)
 	}
+}
+
+// sameWorktreePath reports whether two directory paths refer to the same
+// location.
+func sameWorktreePath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
 }
 
 // openReasoningDialog opens the reasoning effort dialog.

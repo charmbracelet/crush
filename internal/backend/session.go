@@ -11,14 +11,50 @@ import (
 	"github.com/charmbracelet/crush/internal/session"
 )
 
-// CreateSession creates a new session in the given workspace.
-func (b *Backend) CreateSession(ctx context.Context, workspaceID, title string) (session.Session, error) {
+// CreateSession creates a new session in the given workspace. An empty
+// directory places it in the workspace base directory.
+func (b *Backend) CreateSession(ctx context.Context, workspaceID, title, directory string) (session.Session, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return session.Session{}, err
 	}
 
-	return ws.CreateSession(ctx, title)
+	if directory == "" {
+		return ws.CreateSession(ctx, title)
+	}
+	return ws.CreateSessionInDirectory(ctx, title, directory)
+}
+
+// SessionDirectory returns the directory a session operates in, falling
+// back to the workspace base directory when the session has no explicit
+// directory.
+func (b *Backend) SessionDirectory(ctx context.Context, workspaceID, sessionID string) (string, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return "", err
+	}
+	sess, err := ws.Sessions.Get(ctx, sessionID)
+	if err != nil {
+		return "", err
+	}
+	if sess.Directory != "" {
+		return sess.Directory, nil
+	}
+	return ws.Cfg.BaseWorkingDir(), nil
+}
+
+// SetSessionDirectory moves one session to another directory without
+// disturbing any other session. An empty directory moves it back to the
+// workspace base directory.
+func (b *Backend) SetSessionDirectory(ctx context.Context, workspaceID, sessionID, directory string) (session.Session, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return session.Session{}, err
+	}
+	if err := ws.SetSessionDirectory(ctx, sessionID, directory); err != nil {
+		return session.Session{}, err
+	}
+	return ws.Sessions.Get(ctx, sessionID)
 }
 
 // GetSession retrieves a session by workspace and session ID.

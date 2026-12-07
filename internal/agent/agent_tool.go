@@ -122,7 +122,7 @@ func (c *coordinator) taskAgentConfig(access string) (config.Agent, bool) {
 // with a model override uses it to run the variant on the overridden model.
 func (c *coordinator) buildTaskAgent(ctx context.Context, ready *errgroup.Group, agentCfg config.Agent, canWrite bool, modelsFn func() ModelSet) (SessionAgent, error) {
 	pr, err := c.newPrompt("task",
-		prompt.WithWorkingDir(c.cfg.WorkingDir()),
+		prompt.WithWorkingDir(c.workDir()),
 		prompt.WithCanWrite(canWrite),
 	)
 	if err != nil {

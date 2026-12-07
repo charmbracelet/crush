@@ -180,6 +180,11 @@
           "type": "integer",
           "description": "Seconds a workspace survives after a client's connection drops. 0 tears it down at once. Overridden by CRUSH_SERVER_DETACH_GRACE.",
           "default": 10
+        },
+        "delegation_tree": {
+          "type": "boolean",
+          "description": "Render delegation as an inline subagent tree. Unfinished and may change.",
+          "default": false
         }
       },
       "additionalProperties": false,
@@ -629,10 +634,6 @@
             ".crush"
           ]
         },
-        "working_dir": {
-          "type": "string",
-          "description": "Directory tools operate in when a session is switched into a worktree"
-        },
         "disabled_tools": {
           "items": {
             "type": "string",
@@ -719,6 +720,32 @@
             120,
             300,
             0
+          ]
+        },
+        "retry_max_attempts": {
+          "type": "integer",
+          "description": "Total attempts for one LLM request including the first. 0 or negative retries indefinitely while the provider error is retryable.",
+          "default": 0,
+          "examples": [
+            4,
+            10
+          ]
+        },
+        "retry_initial_delay": {
+          "type": "integer",
+          "description": "Seconds before the first retry. Each later retry doubles the wait until retry_max_delay.",
+          "default": 2,
+          "examples": [
+            1,
+            5
+          ]
+        },
+        "retry_max_delay": {
+          "type": "integer",
+          "description": "Ceiling in seconds for exponential retry waits that have no Retry-After header. Header-supplied waits are honored as given.",
+          "default": 30,
+          "examples": [
+            60
           ]
         },
         "max_background_jobs": {
@@ -1136,6 +1163,11 @@
           "type": "boolean",
           "description": "Disable TUI animations, including spinners and transitions",
           "default": false
+        },
+        "hide_thinking": {
+          "type": "boolean",
+          "description": "Collapse assistant reasoning to a one-line header by default. Expand it with space or a click",
+          "default": true
         }
       },
       "additionalProperties": false,

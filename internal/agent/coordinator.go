@@ -91,6 +91,7 @@ type Coordinator interface {
 
 type coordinator struct {
 	cfg          *config.ConfigStore
+	workingDir   string
 	sessions     session.Service
 	messages     message.Service
 	permissions  permission.Service
@@ -150,6 +151,9 @@ type coordinator struct {
 	allSkills    []*skills.Skill // Pre-filter: all discovered after dedup.
 	activeSkills []*skills.Skill // Post-filter: active skills only.
 	skillTracker *skills.Tracker
+	// skillPaths are the resolved directories searched for skill files, used
+	// to let the read tool open skill content without a permission prompt.
+	skillPaths []string
 
 	// prompts holds each main agent's prompt template, and skillKeys the
 	// skill toggle state its system prompt was last built with, so a
@@ -174,7 +178,11 @@ type coordinator struct {
 // struct keeps the constructor self-documenting and avoids a long
 // positional parameter list.
 type CoordinatorOptions struct {
-	Config       *config.ConfigStore
+	Config *config.ConfigStore
+	// WorkingDir is the directory this coordinator's tools operate in. It
+	// is explicit so a workspace can host several coordinators, one per
+	// session location. Empty falls back to Config.WorkingDir().
+	WorkingDir   string
 	Sessions     session.Service
 	Messages     message.Service
 	Permissions  permission.Service
@@ -207,8 +215,22 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 	}
 	skillTracker := skills.NewTracker(activeSkills)
 
+	// The read tool may open any discovered skill without a permission
+	// prompt, so prefer the manager's resolved paths. Fall back to the
+	// configured paths for legacy callers without a manager.
+	var skillPaths []string
+	if opts.Skills != nil {
+		skillPaths = opts.Skills.ResolvedPaths()
+	}
+	if len(skillPaths) == 0 {
+		if options := opts.Config.Config().Options; options != nil {
+			skillPaths = options.SkillsPaths
+		}
+	}
+
 	c := &coordinator{
 		cfg:             opts.Config,
+		workingDir:      cmp.Or(opts.WorkingDir, opts.Config.WorkingDir()),
 		sessions:        opts.Sessions,
 		messages:        opts.Messages,
 		permissions:     opts.Permissions,
@@ -223,6 +245,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		allSkills:       allSkills,
 		activeSkills:    activeSkills,
 		skillTracker:    skillTracker,
+		skillPaths:      skillPaths,
 		interactive:     opts.Interactive,
 		hookRunner:      opts.HookRunner,
 		shellOwner:      opts.ShellOwner,
@@ -556,7 +579,7 @@ func (c *coordinator) skillOverrideOptions() []prompt.Option {
 		return names
 	}
 	return []prompt.Option{
-		prompt.WithWorkingDir(c.cfg.WorkingDir()),
+		prompt.WithWorkingDir(c.workDir()),
 		prompt.WithSkillOverrides(disabled, enabled),
 	}
 }
@@ -745,6 +768,13 @@ func (c *coordinator) effectiveToolNames(agentCfg config.Agent, isSubAgent bool)
 	})
 }
 
+// workDir returns the coordinator's working directory, falling back to the
+// directory config was loaded from when the coordinator was built without an
+// explicit one.
+func (c *coordinator) workDir() string {
+	return cmp.Or(c.workingDir, c.cfg.WorkingDir())
+}
+
 // buildTools builds an agent's tools. parentModel reports the model the
 // agent runs on, which a dispatched subagent inherits.
 func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubAgent bool, parentModel func() Model) ([]fantasy.AgentTool, error) {
@@ -768,12 +798,12 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 
 	allTools = append(
 		allTools,
-		tools.NewShellTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, modelID, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, c.shellOwner, c.toolProgress),
-		tools.NewEditTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
-		tools.NewGlobTool(c.cfg.WorkingDir(), c.cfg.Config().Tools.Glob),
-		tools.NewGrepTool(c.cfg.WorkingDir(), c.cfg.Config().Tools.Grep),
-		tools.NewReadTool(c.lspManager, c.permissions, c.filetracker, c.skillTracker, c.cfg.WorkingDir(), c.cfg.Config().Options.SkillsPaths...),
-		tools.NewWriteTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
+		tools.NewShellTool(c.permissions, c.workDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, modelID, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, c.shellOwner, c.toolProgress),
+		tools.NewEditTool(c.lspManager, c.permissions, c.history, c.filetracker, c.workDir()),
+		tools.NewGlobTool(c.workDir(), c.cfg.Config().Tools.Glob),
+		tools.NewGrepTool(c.workDir(), c.cfg.Config().Tools.Grep),
+		tools.NewReadTool(c.lspManager, c.permissions, c.filetracker, c.skillTracker, c.workDir(), c.skillPaths...),
+		tools.NewWriteTool(c.lspManager, c.permissions, c.history, c.filetracker, c.workDir()),
 		tools.NewSkillTool(c.activeSkills, c.skillTracker),
 	)
 
@@ -798,7 +828,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		}
 	}
 
-	for _, tool := range tools.GetMCPTools(c.permissions, c.cfg, c.cfg.WorkingDir()) {
+	for _, tool := range tools.GetMCPTools(c.permissions, c.cfg, c.workDir()) {
 		if agent.AllowedMCP == nil {
 			// No MCP restrictions
 			filteredTools = append(filteredTools, tool)

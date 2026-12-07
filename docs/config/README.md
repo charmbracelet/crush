@@ -819,6 +819,13 @@ to Bash-based config.
 
 For a full reference, See the [JSON schema](../../schema.json).
 
+### `options.working_dir`
+
+`options.working_dir` is no longer honored. A working directory is now
+session state: use the `/worktree` command to create or switch the active
+session's worktree, or start a new session in the directory you want. An
+existing value is ignored with a warning and left in place for one release.
+
 In JSON, only selected string fields (API keys, URLs, MCP/LSP commands and args,
 headers) are shell-expanded at load time. In `crushrc` there's no such list —
 it's all just Bash, and values are expanded once, by Bash. A single-quoted

@@ -112,7 +112,7 @@ func (c *coordinator) loginAWS(providerCfg config.ProviderConfig) error {
 // returning any failure with captured stderr for context.
 func (c *coordinator) runAWSAuthRefresh(ctx context.Context, providerCfg config.ProviderConfig) error {
 	cmd := exec.CommandContext(ctx, "sh", "-c", providerCfg.AWSAuthRefresh)
-	cmd.Dir = c.cfg.WorkingDir()
+	cmd.Dir = c.workDir()
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

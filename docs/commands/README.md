@@ -284,12 +284,19 @@ joined with spaces) and emits `sendMessageMsg`.
   writes a summary message with `IsSummaryMessage` and sets
   `Session.SummaryMessageID`; older messages stay in the database for the UI
   transcript while future turns read from the summary onward.
-- `/worktree` opens `dialog.Worktrees`. Git operations run in `tea.Cmd`
-  through `internal/gitutil`; switching calls the optional
-  `Workspace.SwitchWorkingDir` (local workspaces only), which sets a runtime
-  working directory in `config.ConfigStore`, persists it in the workspace
-  config and rebuilds the agent. The process working directory is never
-  changed.
+- `/worktree` opens `dialog.Worktrees`. List/create/remove run in `tea.Cmd`
+  through `Workspace.ListWorktrees`/`CreateWorktree`/`RemoveWorktree`, backed by
+  the workspace-scoped worktree inventory (`internal/worktree`) and `internal/gitutil`.
+  Creating a worktree moves the active session into it. Switching calls
+  `Workspace.SetSessionDirectory`, which moves only the active session. Each
+  session keeps its own directory, so other sessions keep running in theirs.
+  If the session is busy, the move is queued and applied after its current
+  turn finishes; the running turn keeps the directory it started in. The
+  process working directory and the workspace config are never changed.
+- `crush --worktree[=name]` and `crush run --worktree[=name]` create a Git
+  worktree and a new session in it, then start there. Without a name Crush
+  generates a timestamped branch name. Because the flag takes an optional
+  value, use `--worktree=my-feature` to name the branch.
 
 ## Tests
 

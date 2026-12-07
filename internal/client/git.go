@@ -5,13 +5,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 )
 
-// GitBranch returns the current Git branch of the workspace's working
-// directory as reported by the server. It returns an empty string when
-// the directory is not a Git repository or HEAD is detached.
-func (c *Client) GitBranch(ctx context.Context, id string) (string, error) {
-	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/git/branch", id), nil, nil)
+// GitBranch returns the current Git branch of dir, or of the workspace's
+// base directory when dir is empty, as reported by the server. It returns
+// an empty string when the directory is not a Git repository or HEAD is
+// detached.
+func (c *Client) GitBranch(ctx context.Context, id, dir string) (string, error) {
+	var query url.Values
+	if dir != "" {
+		query = url.Values{"dir": {dir}}
+	}
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/git/branch", id), query, nil)
 	if err != nil {
 		return "", fmt.Errorf("failed to get git branch: %w", err)
 	}

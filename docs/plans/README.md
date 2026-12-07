@@ -4,7 +4,7 @@ This directory (`docs/plans/`) is the **only** home for planned work and its
 status. `docs/plans/README.md` (this file) is the index and status board:
 if a plan or todo is not listed here, it is not tracked.
 
-Last updated: 2026-12-06.
+Last updated: 2026-12-07.
 
 ## Rules
 
@@ -27,6 +27,7 @@ Last updated: 2026-12-06.
 | [`design-phase4.md`](design-phase4.md) | **Partial** — Step 0 + data-model half of Step 1 done; rest planning | UI Phase 4: baseline/golden harness, agent identity colors, delegation tree |
 | [`test-improvements-plan.md`](test-improvements-plan.md) | **Implemented** U1–U12; U4 (golden regen) blocked | Test suite runtime/stability work derived from `TESTS_IMPROVEMENTS.md` |
 | [`TESTS_IMPROVEMENTS.md`](TESTS_IMPROVEMENTS.md) | **Analysis** (source for the plan above) | Read-only investigation of the Go test suite |
+| [`per-session-worktrees.md`](per-session-worktrees.md) | **Implemented** — Phases 0–4 done (per-location MCP deferred); persisted worktree inventory included | Per-session working directories/worktrees via a location runtime (OpenCode-style) |
 | [`custom-agents.md`](custom-agents.md) | **Proposal** — not implemented | Markdown-defined named agents with YAML frontmatter |
 | [`custom-agents-implementation.md`](custom-agents-implementation.md) | **Ready to build** (implementation plan) | Detailed build plan derived from `custom-agents.md` |
 | [`reasoning-effort-selection.md`](reasoning-effort-selection.md) | **Proposal** — not implemented | User-selectable reasoning effort levels |
@@ -56,3 +57,12 @@ detail.
   local toolchain.
 - **`opencode-parity-todos`:** all P0/P1/P2 items except 6, 15, 17, 19, and the
   entire retry-logic section.
+- **`per-session-worktrees`:** Phases 0–4 are implemented: sessions carry a
+  directory, a per-directory location runtime and coordinator router exist, the
+  TUI switches one session at a time, and server/client mode has matching
+  session-directory and worktree endpoints. Worktrees persist in a
+  workspace-scoped inventory reconciled with Git, creating one moves the
+  active session into it, busy-session moves are queued until the turn ends,
+  moves are recorded as hidden transcript messages, per-location skills are
+  discovered, and `--worktree` creates a worktree plus session from the CLI.
+  Per-location MCP servers remain out of scope.

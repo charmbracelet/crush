@@ -520,7 +520,7 @@ func TestConfig_configureProviders(t *testing.T) {
 	}
 
 	cfg := &Config{}
-	cfg.setDefaults("/tmp", "")
+	cfg.setDefaults(os.TempDir(), "")
 	env := env.NewFromMap(map[string]string{
 		"OPENAI_API_KEY": "test-key",
 	})
@@ -562,7 +562,7 @@ func TestConfig_configureProvidersWithOverride(t *testing.T) {
 			},
 		},
 	})
-	cfg.setDefaults("/tmp", "")
+	cfg.setDefaults(os.TempDir(), "")
 
 	env := env.NewFromMap(map[string]string{
 		"OPENAI_API_KEY": "test-key",
@@ -605,7 +605,7 @@ func TestConfig_configureProvidersWithNewProvider(t *testing.T) {
 			},
 		}),
 	}
-	cfg.setDefaults("/tmp", "")
+	cfg.setDefaults(os.TempDir(), "")
 	env := env.NewFromMap(map[string]string{
 		"OPENAI_API_KEY": "test-key",
 	})
@@ -640,7 +640,7 @@ func TestConfig_configureProvidersBedrockWithCredentials(t *testing.T) {
 	}
 
 	cfg := &Config{}
-	cfg.setDefaults("/tmp", "")
+	cfg.setDefaults(os.TempDir(), "")
 	env := env.NewFromMap(map[string]string{
 		"AWS_ACCESS_KEY_ID":     "test-key-id",
 		"AWS_SECRET_ACCESS_KEY": "test-secret-key",
@@ -669,7 +669,7 @@ func TestConfig_configureProvidersBedrockWithoutCredentials(t *testing.T) {
 	}
 
 	cfg := &Config{}
-	cfg.setDefaults("/tmp", "")
+	cfg.setDefaults(os.TempDir(), "")
 	env := env.NewFromMap(map[string]string{})
 	resolver := NewShellVariableResolver(env)
 	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
@@ -691,7 +691,7 @@ func TestConfig_configureProvidersVertexAIWithCredentials(t *testing.T) {
 	}
 
 	cfg := &Config{}
-	cfg.setDefaults("/tmp", "")
+	cfg.setDefaults(os.TempDir(), "")
 	env := env.NewFromMap(map[string]string{
 		"VERTEXAI_PROJECT":  "test-project",
 		"VERTEXAI_LOCATION": "us-central1",
@@ -722,7 +722,7 @@ func TestConfig_configureProvidersVertexAIWithoutCredentials(t *testing.T) {
 	}
 
 	cfg := &Config{}
-	cfg.setDefaults("/tmp", "")
+	cfg.setDefaults(os.TempDir(), "")
 	env := env.NewFromMap(map[string]string{
 		"GOOGLE_GENAI_USE_VERTEXAI": "false",
 		"GOOGLE_CLOUD_PROJECT":      "test-project",
@@ -748,7 +748,7 @@ func TestConfig_configureProvidersVertexAIMissingProject(t *testing.T) {
 	}
 
 	cfg := &Config{}
-	cfg.setDefaults("/tmp", "")
+	cfg.setDefaults(os.TempDir(), "")
 	env := env.NewFromMap(map[string]string{
 		"GOOGLE_GENAI_USE_VERTEXAI": "true",
 		"GOOGLE_CLOUD_LOCATION":     "us-central1",
@@ -773,7 +773,7 @@ func TestConfig_configureProvidersSetProviderID(t *testing.T) {
 	}
 
 	cfg := &Config{}
-	cfg.setDefaults("/tmp", "")
+	cfg.setDefaults(os.TempDir(), "")
 	env := env.NewFromMap(map[string]string{
 		"OPENAI_API_KEY": "test-key",
 	})
@@ -994,7 +994,7 @@ func TestConfig_configureProvidersWithDisabledProvider(t *testing.T) {
 			},
 		}),
 	}
-	cfg.setDefaults("/tmp", "")
+	cfg.setDefaults(os.TempDir(), "")
 
 	env := env.NewFromMap(map[string]string{
 		"OPENAI_API_KEY": "test-key",
@@ -1024,7 +1024,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
@@ -1047,7 +1047,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
@@ -1071,7 +1071,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
@@ -1095,7 +1095,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{
 			"CUSTOM_API_URL": "https://api.custom.com/v1",
@@ -1121,7 +1121,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
@@ -1145,7 +1145,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 		cfg.Options.DisableDefaultProviders = true
 
 		env := env.NewFromMap(map[string]string{})
@@ -1164,7 +1164,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
@@ -1189,7 +1189,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
@@ -1224,7 +1224,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
@@ -1277,7 +1277,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
@@ -1320,7 +1320,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
@@ -1346,7 +1346,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
@@ -1378,7 +1378,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
@@ -1406,7 +1406,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
@@ -1431,7 +1431,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
@@ -1459,7 +1459,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
@@ -1489,7 +1489,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
@@ -1522,7 +1522,7 @@ func TestConfig_configureProvidersEnhancedCredentialValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{
 			"GOOGLE_GENAI_USE_VERTEXAI": "false",
@@ -1555,7 +1555,7 @@ func TestConfig_configureProvidersEnhancedCredentialValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
@@ -1586,7 +1586,7 @@ func TestConfig_configureProvidersEnhancedCredentialValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
@@ -1617,7 +1617,7 @@ func TestConfig_configureProvidersEnhancedCredentialValidation(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{
 			"OPENAI_API_KEY": "test-key",
@@ -1654,7 +1654,7 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 		}
 
 		cfg := &Config{}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
@@ -1690,7 +1690,7 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 		}
 
 		cfg := &Config{}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
@@ -1720,7 +1720,7 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 		}
 
 		cfg := &Config{}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
@@ -1763,7 +1763,7 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
@@ -1807,7 +1807,7 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
@@ -1849,7 +1849,7 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
@@ -1891,7 +1891,7 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{
 			"OPENAI_API_KEY": "test-key",
@@ -1933,7 +1933,7 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{
 			"MY_API_KEY":     "test-key",
@@ -1987,7 +1987,7 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{
 			"OPENAI_API_KEY":    "test-key",
@@ -2018,7 +2018,7 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
@@ -2042,7 +2042,7 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 				},
 			}),
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
@@ -2059,7 +2059,7 @@ func TestConfig_setDefaultsDisableDefaultProvidersEnvVar(t *testing.T) {
 		t.Setenv("CRUSH_DISABLE_DEFAULT_PROVIDERS", "true")
 
 		cfg := &Config{}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		require.True(t, cfg.Options.DisableDefaultProviders)
 	})
@@ -2070,7 +2070,7 @@ func TestConfig_setDefaultsDisableDefaultProvidersEnvVar(t *testing.T) {
 				DisableDefaultProviders: true,
 			},
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 
 		require.True(t, cfg.Options.DisableDefaultProviders)
 	})
@@ -2154,7 +2154,7 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 				},
 			},
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
@@ -2275,7 +2275,7 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 				},
 			},
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
@@ -2322,7 +2322,7 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 				},
 			},
 		}
-		cfg.setDefaults("/tmp", "")
+		cfg.setDefaults(os.TempDir(), "")
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
@@ -2437,7 +2437,7 @@ func TestConfig_configureProviders_HyperAPIKeyFromEnv(t *testing.T) {
 	}
 
 	cfg := &Config{}
-	cfg.setDefaults("/tmp", "")
+	cfg.setDefaults(os.TempDir(), "")
 	env := env.NewFromMap(map[string]string{
 		"HYPER_API_KEY": "env-api-key",
 	})
@@ -2482,7 +2482,7 @@ func TestConfig_configureProviders_HyperAPIKeyFromConfigOverrides(t *testing.T) 
 			},
 		}),
 	}
-	cfg.setDefaults("/tmp", "")
+	cfg.setDefaults(os.TempDir(), "")
 
 	// But they also have HYPER_API_KEY set - env var should take precedence
 	env := env.NewFromMap(map[string]string{
@@ -2524,7 +2524,7 @@ func TestConfig_configureProviders_ProviderHeaderResolveError(t *testing.T) {
 			},
 		}),
 	}
-	cfg.setDefaults("/tmp", "")
+	cfg.setDefaults(os.TempDir(), "")
 
 	testEnv := env.NewFromMap(map[string]string{
 		"OPENAI_API_KEY": "test-key",
@@ -2556,7 +2556,7 @@ func TestConfig_configureProviders_CatwalkDefaultWithUnsetVarLoads(t *testing.T)
 	}
 
 	cfg := &Config{}
-	cfg.setDefaults("/tmp", "")
+	cfg.setDefaults(os.TempDir(), "")
 
 	testEnv := env.NewFromMap(map[string]string{
 		"OPENAI_API_KEY": "test-key",
@@ -2593,7 +2593,7 @@ func TestConfig_configureProviders_LiteralEmptyHeaderDropped(t *testing.T) {
 			},
 		}),
 	}
-	cfg.setDefaults("/tmp", "")
+	cfg.setDefaults(os.TempDir(), "")
 
 	testEnv := env.NewFromMap(map[string]string{
 		"PATH": os.Getenv("PATH"),
@@ -2629,7 +2629,7 @@ func TestConfig_configureProviders_EchoEmptyHeaderDropped(t *testing.T) {
 	}
 
 	cfg := &Config{}
-	cfg.setDefaults("/tmp", "")
+	cfg.setDefaults(os.TempDir(), "")
 
 	testEnv := env.NewFromMap(map[string]string{
 		"OPENAI_API_KEY": "test-key",
@@ -2678,7 +2678,7 @@ func TestConfig_configureProviders_UnsetAPIKeySkipsProvider(t *testing.T) {
 			"openai": {BaseURL: "custom-url"},
 		}),
 	}
-	cfg.setDefaults("/tmp", "")
+	cfg.setDefaults(os.TempDir(), "")
 
 	testEnv := env.NewFromMap(map[string]string{
 		"PATH": os.Getenv("PATH"),
@@ -2716,7 +2716,7 @@ func TestConfig_configureProviders_FailingAPIKeyCmdSkipsProvider(t *testing.T) {
 			"openai": {BaseURL: "custom-url"},
 		}),
 	}
-	cfg.setDefaults("/tmp", "")
+	cfg.setDefaults(os.TempDir(), "")
 
 	testEnv := env.NewFromMap(map[string]string{
 		"PATH": os.Getenv("PATH"),
@@ -2753,7 +2753,7 @@ func TestConfig_configureProviders_UnsetAzureEndpointSkipsProvider(t *testing.T)
 			"azure": {BaseURL: ""},
 		}),
 	}
-	cfg.setDefaults("/tmp", "")
+	cfg.setDefaults(os.TempDir(), "")
 
 	testEnv := env.NewFromMap(map[string]string{
 		"PATH": os.Getenv("PATH"),

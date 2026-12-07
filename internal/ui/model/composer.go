@@ -272,40 +272,88 @@ func (m *UI) composerMetadataRow(width int) string {
 	return ansi.Truncate(b.String(), width, "")
 }
 
-// composerFooterRow renders the run state while the agent works, or the
-// working directory and branch while it is idle. It sits below the frame.
+// composerFooterRow renders the run state while the agent or a subagent
+// works, or the working directory and branch while everything is idle. It
+// sits below the frame.
 func (m *UI) composerFooterRow(width int) string {
 	if width <= 0 {
 		return ""
 	}
 	t := m.com.Styles
 
-	if m.isAgentBusy() {
+	// A subagent keeps the session busy even after the main agent returns,
+	// so the footer must keep saying so rather than fall back to cwd:branch
+	// (DESIGN.md §7.2).
+	subagents := m.subAgentsRunning
+	mainBusy := m.isAgentBusy()
+	if mainBusy || subagents > 0 {
 		spinner := t.Editor.MetadataAgent.Render("[⋯]")
 		if m.bangMode {
 			spinner = t.Editor.MetadataAgentShell.Render("[⋯]")
 		}
-		key := t.Editor.MetadataModel.Render("esc ")
-		label := t.Editor.Footer.Render("interrupt")
-		if m.isCanceling {
-			spinner = t.Editor.FooterWarn.Render("[⋯]")
-			key = t.Editor.FooterWarn.Render("esc ")
-			label = t.Editor.FooterWarn.Render("again to interrupt")
+		var parts []string
+		if mainBusy {
+			key := t.Editor.MetadataModel.Render("esc ")
+			label := t.Editor.Footer.Render("interrupt")
+			if m.isCanceling {
+				spinner = t.Editor.FooterWarn.Render("[⋯]")
+				key = t.Editor.FooterWarn.Render("esc ")
+				label = t.Editor.FooterWarn.Render("again to interrupt")
+			}
+			parts = append(parts, key+label)
 		}
-		var hint string
-		if _, ok := m.chat.BackgroundableShell(); ok {
-			hint = "  " + t.Editor.Footer.Render("Press ") +
-				t.Editor.MetadataModel.Render(m.backgroundKeyLabel()) +
-				t.Editor.Footer.Render(" to run this in the background")
+		if subagents > 0 {
+			parts = append(parts, t.Editor.Footer.Render(subagentWorkingLabel(subagents)))
 		}
-		return ansi.Truncate(spinner+" "+key+label+hint, width, "…")
+		line := spinner + " " + strings.Join(parts, "  ")
+		if mainBusy && !m.isCanceling {
+			if _, ok := m.chat.BackgroundableShell(); ok {
+				line += "  " + t.Editor.Footer.Render("Press ") +
+					t.Editor.MetadataModel.Render(m.backgroundKeyLabel()) +
+					t.Editor.Footer.Render(" to run this in the background")
+			}
+		}
+		return ansi.Truncate(line, width, "…")
 	}
 
 	label := home.Short(m.com.Workspace.WorkingDir())
 	if branch := m.gitBranchLabel(); branch != "" {
 		label += ":" + branch
 	}
+	if source := m.composerSourceLabel(); source != "" {
+		label += "  " + source
+	}
 	return t.Editor.Footer.Render(ansi.Truncate(label, width, "…"))
+}
+
+// subagentWorkingLabel names the subagents the footer is waiting on, using
+// the singular for one.
+func subagentWorkingLabel(n int) string {
+	if n == 1 {
+		return "1 subagent working"
+	}
+	return fmt.Sprintf("%d subagents working", n)
+}
+
+// composerSourceLabel summarizes the attachments feeding the prompt, or ""
+// when there is no source. It never invents editor context: Crush has no IDE
+// integration (DESIGN.md §7.2).
+func (m *UI) composerSourceLabel() string {
+	if m.attachments == nil {
+		return ""
+	}
+	list := m.attachments.List()
+	switch len(list) {
+	case 0:
+		return ""
+	case 1:
+		if name := list[0].FileName; name != "" {
+			return name
+		}
+		return "1 attachment"
+	default:
+		return fmt.Sprintf("%d attachments", len(list))
+	}
 }
 
 // backgroundKeyLabel returns the configured key that moves a running shell

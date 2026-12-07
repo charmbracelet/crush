@@ -45,14 +45,10 @@ func TestClientServerSpawnRace(t *testing.T) {
 	// skips in -short mode, on Windows, and when the build fails.
 	bin := crushBinary(t)
 
-	// Use /tmp directly so the unix socket path stays under the
-	// 104-char sockaddr_un limit on darwin. t.TempDir() can return a
-	// path inside /var/folders/... that is too long.
-	runDir, err := os.MkdirTemp("/tmp", "crush-race-")
-	if err != nil {
-		t.Fatalf("mkdtemp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(runDir) })
+	// Prefer /tmp so the unix socket path stays under the 104-char
+	// sockaddr_un limit on darwin. shortTempDir falls back to
+	// os.TempDir() where /tmp is unavailable.
+	runDir := shortTempDir(t, "crush-race-")
 
 	socketPath := filepath.Join(runDir, "crush.sock")
 	host := "unix://" + socketPath

@@ -33,6 +33,10 @@ type Prompt struct {
 	canWrite   bool
 	toolNames  []string
 
+	// agentInstructions is the raw body of a custom agent's Markdown file.
+	// It is injected as template data, never parsed as a template.
+	agentInstructions string
+
 	// skillOverrides fetches the repository-scoped skill toggle state at
 	// Build time: which skills the repository disabled and which it
 	// re-enabled over the config. Nil means no overrides.
@@ -66,6 +70,9 @@ type PromptDat struct {
 	// ToolNames are the tools the agent is actually given, which is not
 	// always its whole configured set: some tools depend on the run mode.
 	ToolNames []string
+	// AgentInstructions is the literal body of a custom agent's Markdown
+	// file. It is rendered as data and is never template-parsed.
+	AgentInstructions string
 }
 
 type ContextFile struct {
@@ -135,18 +142,33 @@ func WithSkills(all []*skills.Skill) Option {
 	}
 }
 
+// WithAgentInstructions appends the literal instructions body to the prompt
+// inside an <agent_instructions> block. The body is rendered as template data,
+// so any template syntax it contains is preserved verbatim.
+func WithAgentInstructions(body string) Option {
+	return func(p *Prompt) {
+		p.agentInstructions = body
+	}
+}
+
 // NewPrompt parses promptTemplate up front, so a malformed template fails
 // here instead of on every turn that builds it.
 func NewPrompt(name, promptTemplate string, opts ...Option) (*Prompt, error) {
+	p := &Prompt{
+		name: name,
+		now:  time.Now,
+	}
+	for _, opt := range opts {
+		opt(p)
+	}
+	if p.agentInstructions != "" {
+		promptTemplate += "\n\n<agent_instructions>\n{{.AgentInstructions}}\n</agent_instructions>\n"
+	}
 	t, err := template.New(name).Parse(promptTemplate)
 	if err != nil {
 		return nil, fmt.Errorf("parsing %s prompt template: %w", name, err)
 	}
-	p := &Prompt{
-		name:     name,
-		template: t,
-		now:      time.Now,
-	}
+	p.template = t
 	// Only pay for context files, skill discovery, and git commands when the
 	// template actually renders them. The task and plan prompts do not, so
 	// this keeps per-dispatch subagent builds cheap.
@@ -154,9 +176,6 @@ func NewPrompt(name, promptTemplate string, opts ...Option) (*Prompt, error) {
 		strings.Contains(promptTemplate, ".GlobalContextFiles")
 	p.needsSkills = strings.Contains(promptTemplate, ".AvailSkillXML")
 	p.needsGitStatus = strings.Contains(promptTemplate, ".GitStatus")
-	for _, opt := range opts {
-		opt(p)
-	}
 	return p, nil
 }
 
@@ -260,16 +279,17 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 
 	isGit := isGitRepo(workingDir)
 	data := PromptDat{
-		Provider:      provider,
-		Model:         model,
-		Config:        *cfg,
-		WorkingDir:    filepath.ToSlash(workingDir),
-		IsGitRepo:     isGit,
-		Platform:      platform,
-		Date:          p.now().Format("1/2/2006"),
-		AvailSkillXML: availSkillXML,
-		CanWrite:      p.canWrite,
-		ToolNames:     p.toolNames,
+		Provider:          provider,
+		Model:             model,
+		Config:            *cfg,
+		WorkingDir:        filepath.ToSlash(workingDir),
+		IsGitRepo:         isGit,
+		Platform:          platform,
+		Date:              p.now().Format("1/2/2006"),
+		AvailSkillXML:     availSkillXML,
+		CanWrite:          p.canWrite,
+		ToolNames:         p.toolNames,
+		AgentInstructions: p.agentInstructions,
 	}
 	if isGit && p.needsGitStatus {
 		var err error

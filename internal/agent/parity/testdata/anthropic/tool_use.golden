@@ -1,0 +1,46 @@
+[
+  {
+    "type": "keepalive"
+  },
+  {
+    "type": "tool_input_start",
+    "id": "toolu_1",
+    "tool_call_name": "get_weather"
+  },
+  {
+    "type": "tool_input_delta",
+    "id": "toolu_1",
+    "tool_call_input": "{\"city\":"
+  },
+  {
+    "type": "tool_input_delta",
+    "id": "toolu_1",
+    "tool_call_input": "\"Paris\"}"
+  },
+  {
+    "type": "tool_input_end",
+    "id": "toolu_1"
+  },
+  {
+    "type": "tool_call",
+    "id": "toolu_1",
+    "tool_call_name": "get_weather",
+    "tool_call_input": "{\"city\":\"Paris\"}"
+  },
+  {
+    "type": "keepalive"
+  },
+  {
+    "type": "finish",
+    "id": "msg_tool",
+    "usage": {
+      "input_tokens": 12,
+      "output_tokens": 8,
+      "total_tokens": 20,
+      "reasoning_tokens": 0,
+      "cache_creation_tokens": 0,
+      "cache_read_tokens": 0
+    },
+    "finish_reason": "tool-calls"
+  }
+]

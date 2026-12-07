@@ -551,6 +551,7 @@ List Keys:
   context-path string             append a project context path
   global-context-path string      append a global context path
   skill-path string               append a skill directory
+  agent-path string               append a custom agent directory
   disable-skill string            hide a skill from the agent
 ```
 
@@ -595,6 +596,7 @@ Available Keys:
   context-path          clear project context paths
   global-context-path   clear global context paths
   skill-path            clear additional skill directories
+  agent-path            clear additional custom agent directories
   disable-skill         clear disabled skill names
 ```
 
@@ -780,6 +782,60 @@ option ui completions-max-items 200
 > also sets `transparent` or `mouse`, project settings win on the next
 > launch (see [Where config lives](#where-config-lives)), so the toggle can
 > look like it silently reverted.
+
+## Custom agents
+
+Custom agents are Markdown files with YAML frontmatter. Crush discovers them
+recursively from the directories listed in `agents_paths`, which you populate
+with `option agent-path`.
+
+```bash
+option agent-path ~/.config/crush/agents
+option agent-path ./.crush/agents
+```
+
+These directories load by default, so you do not need `agent-path` for them:
+`$CRUSH_AGENTS_DIR` (when set), `~/.config/crush/agents`, and `.crush/agents`
+in the working directory and each ancestor up to the git root. User paths are
+searched first, then the global default, then the project directories; a later
+definition of the same id wins.
+
+```markdown
+---
+name: reviewer          # optional; defaults to the filename stem
+description: Reviews code changes for correctness and style
+base: coder             # optional; defaults to coder (primary) or task (subagent)
+model: anthropic/claude#high  # optional provider/model#effort
+mode: subagent          # subagent (default), primary, or all
+tools: [read, grep, glob]     # optional; defaults to the base agent's tools
+disabled: false
+---
+You are a meticulous code reviewer. Focus on correctness, edge cases, and
+consistency with the surrounding code.
+```
+
+The body becomes the agent's instructions and is rendered as literal template
+data, so `{{` sequences in it are preserved.
+
+- `mode: subagent` agents are invokable by name through the `subagent` tool.
+- `mode: primary` and `mode: all` agents appear in the agent picker.
+- `tools` is an explicit allow-list; omit it to inherit the base agent's tools.
+- `model` applies only when a subagent call does not pass its own `model`
+  argument.
+
+The ids `coder`, `task`, `plan`, `read`, and `write` are reserved. A custom
+agent that uses one is ignored with a warning.
+
+Plan mode only delegates to custom agents whose effective tools are all
+read-only (`glob`, `grep`, `read`). Agents that can run `shell` or MCP tools are
+refused under a plan parent, even though the built-in task subagent is allowed
+there. This strictness is intentional; plan mode can still use the built-in
+task subagent.
+
+Editing an agent file triggers a hot reload within a couple of seconds: the
+config is reloaded, custom primary agents are reconciled, and open clients are
+notified. Hooks are not re-run with a dedicated event; they read the current
+config lazily on the next event.
 
 ## Composing configs
 

@@ -4,6 +4,7 @@ import (
 	"io"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/sahilm/fuzzy"
@@ -173,4 +174,172 @@ func TestRenderItem_FocusedMatchUsesFocusedForeground(t *testing.T) {
 	item.SetFocused(false)
 	blurredOut := item.Render(30)
 	require.Contains(t, blurredOut, "38;2;85;85;85")
+}
+
+// commandFixture opens the popup in command mode with a small catalog.
+func commandFixture() *Completions {
+	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c.OpenCommands([]CommandCompletionValue{
+		{ID: "toggle_help", Name: "help", Title: "Help"},
+		{ID: "new_session", Name: "new", Title: "New session", Aliases: []string{"clear"}},
+		{ID: "summarize", Name: "compact", Title: "Compact session", Aliases: []string{"summarize"}},
+	})
+	return c
+}
+
+// TestCommandModeOpenRows verifies command mode opens with "/name" rows and
+// selects the first item.
+func TestCommandModeOpenRows(t *testing.T) {
+	t.Parallel()
+
+	c := commandFixture()
+	require.Equal(t, ModeCommand, c.Mode())
+	require.True(t, c.IsOpen())
+	require.Empty(t, c.Query())
+	require.Len(t, c.filtered, 3)
+
+	first, ok := c.filtered[0].(*CompletionItem)
+	require.True(t, ok)
+	require.Equal(t, "/help", first.Text())
+	require.Contains(t, c.Render(), "/help", "the row text keeps the slash")
+}
+
+// TestCommandModeFilterNameTitleAliasDescription verifies each field filters
+// and that aliases do not add rows or fuzzy highlights.
+func TestCommandModeFilterNameTitleAliasDescription(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		query string
+		first string
+		count int
+	}{
+		{query: "hel", first: "/help", count: 1},
+		{query: "compact", first: "/compact", count: 1},
+		{query: "summarize", first: "/compact", count: 1}, // alias resolves
+		{query: "clea", first: "/new", count: 1},          // alias prefix
+		{query: "session", first: "/new", count: 2},       // matches two titles
+		{query: "zzz", first: "", count: 0},
+	}
+
+	for _, tc := range cases {
+		c := commandFixture()
+		c.Filter(tc.query)
+		require.Len(t, c.filtered, tc.count, "query %q row count", tc.query)
+		if tc.count > 0 {
+			first, ok := c.filtered[0].(*CompletionItem)
+			require.True(t, ok)
+			require.Equal(t, tc.first, first.Text(), "query %q first row", tc.query)
+			require.Empty(t, first.match.MatchedIndexes, "command rows must not carry fuzzy indexes")
+		}
+	}
+}
+
+// TestCommandModeEmptySelectFallsThrough verifies Enter with no matches is
+// not swallowed, so the text can still be submitted.
+func TestCommandModeEmptySelectFallsThrough(t *testing.T) {
+	t.Parallel()
+
+	c := commandFixture()
+	c.Filter("zzz")
+	require.False(t, c.HasItems())
+
+	msg, ok := c.Update(keyPress("enter"))
+	require.False(t, ok)
+	require.Nil(t, msg)
+	require.True(t, c.IsOpen(), "the popup stays open for the next edit")
+}
+
+// TestCommandModeIgnoresCtrlP verifies ctrl+p is not eaten by the popup so the
+// palette binding can open the palette.
+func TestCommandModeIgnoresCtrlP(t *testing.T) {
+	t.Parallel()
+
+	c := commandFixture()
+	for _, key := range []string{"ctrl+p", "ctrl+n"} {
+		msg, ok := c.Update(keyPress(key))
+		require.False(t, ok, "%s must not be consumed in command mode", key)
+		require.Nil(t, msg)
+	}
+	require.True(t, c.IsOpen())
+}
+
+// TestCommandModeSelectionNoArgs verifies selection returns a command
+// selection and closes the popup.
+func TestCommandModeSelectionNoArgs(t *testing.T) {
+	t.Parallel()
+
+	c := commandFixture()
+	c.Filter("hel")
+	msg, ok := c.Update(keyPress("enter"))
+	require.True(t, ok)
+	sel, ok := msg.(CommandSelectionMsg)
+	require.True(t, ok)
+	require.Equal(t, "toggle_help", sel.ID)
+	require.Equal(t, "help", sel.Name)
+	require.False(t, sel.AcceptsArguments)
+	require.False(t, c.IsOpen(), "selecting closes the popup")
+}
+
+// TestCommandModeSelectionAcceptsArguments verifies the flag survives
+// selection for the Phase 2 argument path.
+func TestCommandModeSelectionAcceptsArguments(t *testing.T) {
+	t.Parallel()
+
+	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c.OpenCommands([]CommandCompletionValue{
+		{ID: "custom_user:foo", Name: "foo", AcceptsArguments: true},
+	})
+	msg, _ := c.Update(keyPress("enter"))
+	sel, ok := msg.(CommandSelectionMsg)
+	require.True(t, ok)
+	require.True(t, sel.AcceptsArguments)
+}
+
+// TestCommandModeCloseResetsMode verifies mention mode works again after a
+// command-mode close, so command rows cannot leak into mentions.
+func TestCommandModeCloseResetsMode(t *testing.T) {
+	t.Parallel()
+
+	c := commandFixture()
+	c.Close()
+	require.Equal(t, ModeMention, c.Mode())
+
+	c.SetItemsWithMentions(nil, nil, []AgentCompletionValue{{ID: "coder", Name: "coder"}}, nil)
+	require.Equal(t, ModeMention, c.Mode())
+	msg := c.selectCurrent(false)
+	_, ok := msg.(SelectionMsg[AgentCompletionValue])
+	require.True(t, ok, "mention selection still wins after command mode")
+}
+
+// TestCommandModeMentionSelectionUnchanged verifies UpInsert keeps its
+// insert-without-closing behavior in mention mode.
+func TestCommandModeMentionSelectionUnchanged(t *testing.T) {
+	t.Parallel()
+
+	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c.SetItemsWithMentions(nil, nil, []AgentCompletionValue{
+		{ID: "coder", Name: "coder"},
+		{ID: "task", Name: "task"},
+	}, nil)
+	require.Equal(t, ModeMention, c.Mode())
+	c.selectNext()
+
+	msg, ok := c.Update(keyPress("ctrl+p"))
+	require.True(t, ok, "mention mode keeps ctrl+p to switch items")
+	_, isAgent := msg.(SelectionMsg[AgentCompletionValue])
+	require.True(t, isAgent)
+}
+
+// keyPress builds a key press message for the popup key tests.
+func keyPress(key string) tea.KeyPressMsg {
+	switch key {
+	case "enter":
+		return tea.KeyPressMsg{Code: tea.KeyEnter}
+	case "ctrl+p":
+		return tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl}
+	case "ctrl+n":
+		return tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl}
+	}
+	return tea.KeyPressMsg{Code: 'x'}
 }

@@ -1,0 +1,51 @@
+[
+  {
+    "type": "tool_input_start",
+    "id": "call_10",
+    "tool_call_name": "get_weather"
+  },
+  {
+    "type": "tool_input_delta",
+    "id": "call_10",
+    "delta": "{\"city\":\"Par"
+  },
+  {
+    "type": "tool_input_end",
+    "id": "call_10"
+  },
+  {
+    "type": "tool_call",
+    "id": "call_10",
+    "tool_call_name": "get_weather",
+    "tool_call_input": "{\"city\":\"Par"
+  },
+  {
+    "type": "warnings",
+    "warnings": [
+      {
+        "type": "other",
+        "message": "tool calls were returned but the turn ended abnormally (token limit or content filter); arguments may be truncated"
+      }
+    ]
+  },
+  {
+    "type": "finish",
+    "usage": {
+      "input_tokens": 9,
+      "output_tokens": 5,
+      "total_tokens": 14,
+      "reasoning_tokens": 0,
+      "cache_creation_tokens": 0,
+      "cache_read_tokens": 0
+    },
+    "finish_reason": "length",
+    "provider_metadata": {
+      "openai": {
+        "type": "openai.responses.metadata",
+        "data": {
+          "response_id": "resp_4"
+        }
+      }
+    }
+  }
+]

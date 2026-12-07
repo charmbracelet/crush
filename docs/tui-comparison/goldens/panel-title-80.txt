@@ -1,0 +1,9 @@
+┃                                                                               
+┃  ◐ Wrote internal/ui/chat/panel.go                                            
+┃                                                                               
+┃  package chat                                                                 
+┃                                                                               
+┃  // panel is a raised block.                                                  
+┃                                                                               
+┃  permission denied                                                            
+┃                                                                               

@@ -30,6 +30,7 @@ type Manager struct {
 	cfg         *config.ConfigStore
 	workingDir  string
 	manager     *powernapconfig.Manager
+	candidates  *candidateIndex
 	callback    func(name string, client *Client)
 	now         func() time.Time
 	lookPath    func(string) (string, error)
@@ -45,8 +46,7 @@ func NewManager(cfg *config.ConfigStore) *Manager {
 // session location gets its own manager so LSP servers start against the
 // correct worktree root.
 func NewManagerForDir(cfg *config.ConfigStore, dir string) *Manager {
-	manager := powernapconfig.NewManager()
-	manager.LoadDefaults()
+	manager := config.CloneLSPDefaults()
 
 	// Merge user-configured LSPs into the manager.
 	for name, clientConfig := range cfg.Config().LSP {
@@ -76,6 +76,7 @@ func NewManagerForDir(cfg *config.ConfigStore, dir string) *Manager {
 		cfg:         cfg,
 		workingDir:  dir,
 		manager:     manager,
+		candidates:  buildCandidateIndex(manager.GetServers()),
 		callback:    func(string, *Client) {}, // default no-op callback
 		now:         time.Now,
 		lookPath:    exec.LookPath,
@@ -101,10 +102,13 @@ func (s *Manager) SetCallback(cb func(name string, client *Client)) {
 // TrackConfigured notifies the UI about user-configured LSP servers without
 // starting them. Servers start on demand via Start().
 func (s *Manager) TrackConfigured(ctx context.Context) {
+	// Iterate the user's configured servers, not the whole bundled catalog:
+	// only configured entries can pass isUserConfigured, and the catalog has
+	// hundreds of servers.
+	configured := s.cfg.Config().LSP
 	var wg sync.WaitGroup
-	servers := s.manager.GetServers()
-	for name := range servers {
-		if !s.isUserConfigured(name) {
+	for name, lspCfg := range configured {
+		if lspCfg.Disabled {
 			continue
 		}
 		wg.Go(func() {
@@ -125,7 +129,11 @@ func (s *Manager) Start(ctx context.Context, path string) {
 	}
 
 	var wg sync.WaitGroup
-	for name, server := range s.manager.GetServers() {
+	for _, name := range s.candidates.forFile(path) {
+		server, ok := s.manager.GetServer(name)
+		if !ok {
+			continue
+		}
 		wg.Go(func() {
 			s.startServer(name, path, server)
 		})

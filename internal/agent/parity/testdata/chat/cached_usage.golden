@@ -1,0 +1,37 @@
+[
+  {
+    "type": "text_start",
+    "id": "0"
+  },
+  {
+    "type": "text_delta",
+    "id": "0",
+    "delta": "ok"
+  },
+  {
+    "type": "text_end",
+    "id": "0"
+  },
+  {
+    "type": "finish",
+    "usage": {
+      "input_tokens": 60,
+      "output_tokens": 10,
+      "total_tokens": 110,
+      "reasoning_tokens": 4,
+      "cache_creation_tokens": 0,
+      "cache_read_tokens": 40
+    },
+    "finish_reason": "stop",
+    "provider_metadata": {
+      "openai": {
+        "type": "openai.metadata",
+        "data": {
+          "logprobs": null,
+          "accepted_prediction_tokens": 0,
+          "rejected_prediction_tokens": 0
+        }
+      }
+    }
+  }
+]

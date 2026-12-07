@@ -90,7 +90,7 @@ func TestVisualAuditLanding(t *testing.T) {
 
 			require.NotEmpty(t, out)
 			if sz.wantPrompt {
-				require.Contains(t, out, "What shall we build?")
+				require.Contains(t, out, homePlaceholder)
 			}
 			assertNoStaleToolLabels(t, out)
 			writeVisualArtifact(t, "landing_"+sz.name+".txt", out)

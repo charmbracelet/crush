@@ -1,0 +1,83 @@
+name: bench
+
+# Manual only: no push/pull_request/schedule triggers, so this never runs on
+# its own. Dispatch with:
+#   gh workflow run bench.yml --ref <branch>
+# then collect with:
+#   gh run download <run-id> -n bench-results
+on:
+  workflow_dispatch:
+    inputs:
+      bench:
+        description: "Benchmark regex"
+        default: "."
+      packages:
+        description: "Packages to benchmark"
+        default: "./internal/lsp/ ./internal/agent/tools/mcp/"
+      count:
+        description: "Runs per benchmark (-count)"
+        default: "6"
+      benchtime:
+        description: "Iterations or duration per benchmark (-benchtime)"
+        default: "200x"
+      compare:
+        description: "Run benchstat against old.txt (place a baseline bench.txt as old.txt in the repo root)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Runner specs
+        run: |
+          {
+            echo "uname: $(uname -a)"
+            echo "go: $(go version)"
+            echo "nproc: $(nproc)"
+            echo "runner: name=$RUNNER_NAME os=$RUNNER_OS arch=$RUNNER_ARCH"
+            echo
+            echo "--- lscpu ---"
+            lscpu
+            echo
+            echo "--- memory ---"
+            free -h
+            echo
+            echo "--- cpu model ---"
+            grep -m1 'model name' /proc/cpuinfo
+          } | tee specs.txt
+
+      - name: Benchmarks
+        run: |
+          go test -run '^$' -bench "${{ inputs.bench }}" -benchmem \
+            -count=${{ inputs.count }} -benchtime=${{ inputs.benchtime }} \
+            ${{ inputs.packages }} | tee bench.txt
+
+      # Compare against a baseline. Download an earlier run's bench.txt and
+      # save it as old.txt in the repo root, then dispatch with compare=true.
+      - name: Compare with baseline
+        if: ${{ inputs.compare }}
+        run: |
+          test -f old.txt || { echo "old.txt baseline not found; skipping comparison"; exit 0; }
+          go run golang.org/x/perf/cmd/benchstat@latest old.txt bench.txt | tee benchstat.txt
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bench-results
+          path: |
+            bench.txt
+            specs.txt
+            benchstat.txt
+          if-no-files-found: ignore
+          retention-days: 7

@@ -1,21 +1,29 @@
 # Implementation Plan: Tier 2 — `liteprovider` opt-in lite HTTP+SSE provider stack
 
-Status: **implemented** (C1–C7, C9) on branch `provider-lite`. C8 is **partial**
-(see below). Companion doc: `docs/plans/build-size-and-time.md` (Tier 2 section;
-updated in C9).
+Status: **implemented** (C1–C9) on branch `provider-lite`, plus the
+**Google (Gemini/Vertex) lite port**. Companion
+doc: `docs/plans/build-size-and-time.md` (Tier 2 section; updated in C9).
 
 ## Remaining work (not done)
 
-- **Google (Gemini/Vertex) and AWS Bedrock are NOT ported.** They still run on
-  the generated SDKs (`fantasy/providers/{google,bedrock}`) and are **disabled**
-  under the pure combo `liteprovider,nobedrock,nogoogle`. Porting them onto the
-  in-repo stack is the remaining provider work: it requires Vertex/ADC token
-  exchange and AWS SigV4 + eventstream signing. Until then, build with plain
-  `liteprovider` (or the default build) to keep Google/Bedrock available.
-- **C8 golden parity harness is partial.** Per-protocol SSE fixtures, error-body
-  fixtures, request-shape assertions, and JSON wrapper round-trip tests are
-  landed; the cross-tag SDK-vs-lite `StreamPart` golden capture/compare harness
-  is not built.
+- **AWS Bedrock is NOT ported.** It still runs on the generated SDK
+  (`fantasy/providers/bedrock`) and is **disabled** under the pure combo
+  `liteprovider,nobedrock,nogoogle`. Porting it onto the in-repo stack requires
+  AWS SigV4 + eventstream signing. Until then, build with plain `liteprovider`
+  (or the default build) to keep Bedrock available.
+- **Google (Gemini/Vertex) IS ported** to `internal/agent/liteprovider/google`,
+  including Vertex ADC token exchange and Vertex-hosted Claude delegation to the
+  lite anthropic client. Plain `liteprovider` and all `nobedrock` combos drop
+  `fantasy/providers/google` and `google.golang.org/genai`; only the pure combo
+  still disables Google via `nogoogle`.
+- **C8 golden parity harness is complete.** Per-protocol SSE fixtures,
+  error-body fixtures, request-shape assertions, and JSON wrapper round-trip
+  tests are landed. The cross-tag SDK-vs-lite capture/compare harness covers the
+  streaming `StreamPart` path, non-streaming `Generate`, HTTP error-body
+  mapping, and `GenerateObject`/`StreamObject` structured output for OpenAI Chat
+  Completions, OpenAI Responses, and Anthropic Messages
+  (`internal/agent/parity`). Registration/decode-type parity runs across all
+  four tag combos in `internal/agent/liteprovider/anthropic`.
 
 ## 1. Objective
 
@@ -26,7 +34,7 @@ Replace Crush's dependency on the generated OpenAI SDK (`github.com/charmbracele
 - preserve option/metadata **JSON session compatibility** (same global type IDs, byte-identical wrapper encoding) without importing the SDK packages;
 - leave the default (untagged) build behaviorally unchanged and its dependency graph untouched.
 
-`anthropics/anthropic-sdk-go` **stays linked** under plain `liteprovider` (via `internal/agent/provider_bedrock.go` → `fantasy/providers/bedrock` → `fantasy/providers/anthropic`, and `internal/agent/provider_google.go` → `fantasy/providers/google` → `fantasy/providers/anthropic`); it drops out only in the pure combo `liteprovider,nobedrock,nogoogle`. The honest size claim for this tier is the **openai-go stack only (~12.8 MB file)** — do **not** claim the doc's historical "~23 MB / 63–65 MiB" figure.
+`anthropics/anthropic-sdk-go` **stays linked** under plain `liteprovider` because of the SDK Bedrock path (`internal/agent/provider_bedrock.go` → `fantasy/providers/bedrock` → `fantasy/providers/anthropic`); it drops out in every `nobedrock` combo, including the pure combo `liteprovider,nobedrock,nogoogle`. Google no longer links any SDK provider: `internal/agent/provider_google.go` → `internal/agent/liteprovider/google` and `internal/message/content_google.go` talk to the REST API directly. The honest size claim for this tier is the **OpenAI + Google SDK stacks only (~12.8 MB file)** — do **not** claim the doc's historical "~23 MB / 63–65 MiB" figure.
 
 ## 2. Scope
 
@@ -52,8 +60,14 @@ Replace Crush's dependency on the generated OpenAI SDK (`github.com/charmbracele
 
 ### Out of scope / excluded
 
-- **Bedrock SigV4 + eventstream authentication and Google Vertex/ADC** — both stay on their SDKs this phase. Rationale: `providers/bedrock`/`providers/google` are already thin wrappers over the SDK anthropic client; replacing them means porting AWS SigV4 signing and Vertex token exchange for **zero additional size win**, since anthropic-sdk-go is already linked whenever they are.
-- Any change to `provider_bedrock.go`/`provider_google.go`/`content_google.go` behavior or their existing `nobedrock`/`nogoogle` stub pairs.
+- **Bedrock SigV4 + eventstream authentication** stays on its SDK this phase.
+  Rationale: `providers/bedrock` is a thin wrapper over the SDK anthropic
+  client; replacing it means porting AWS SigV4 signing for **zero additional
+  size win**, since anthropic-sdk-go is already linked whenever Bedrock is.
+  (Google Vertex/ADC was subsequently ported in `internal/agent/liteprovider/google`.)
+- Any change to the default (non-`liteprovider`) behavior of
+  `provider_bedrock.go`/`provider_google.go`/`content_google.go` or their
+  existing `nobedrock`/`nogoogle` stub pairs.
 - Server-side `web_search` tool *request* support in lite anthropic/responses (register the metadata types for **decode compatibility only**; Crush config never configures these tools — verify during C2/C4 and drop the request-side code paths).
 - The fantasy-upstream-fork option — this implementation lives entirely in Crush (`internal/agent/liteprovider`), per the assigned layout.
 - Default-build refactors beyond the minimal paired-file extraction.
@@ -67,11 +81,11 @@ fantasy core is SDK-free; only `fantasy/providers/*` subpackages pull the genera
 | Provider contract | `fantasy.Provider` (`charm.land/fantasy@v0.48.3/provider.go:8-11`), `LanguageModel` (`model.go:267-277`), `StreamPart`/`StreamPartType`, `Call`, `Response`, `Usage`, `FinishReason`, `ProviderError` |
 | Streaming contract | `fantasy@v0.48.3/agent.go:1383-1768`: text/reasoning/tool_input sequences; tool-call buffering until finish; **single** `finish` part carrying Usage+FinishReason; tool dispatch **gated on `FinishReasonToolCalls`** (`agent.go:638`, `1701-1705`, `1763`); `error` parts abort; final `ProviderMetadata` on `reasoning_end` is persisted (`agent.go:1501-1527`) |
 | Registry | `fantasy@v0.48.3/provider_registry.go`: `RegisterProviderType` = `sync.Map.Store`, silent overwrite on collision; `MarshalProviderType`/`UnmarshalProviderType` produce/consume `{"type":"<id>","data":{...}}` wrappers; `fantasy.ParseOptions` = mapstructure with `json` tags (`fantasy@v0.48.3/util.go:13`) |
-| Crush coupling (non-test SDK importers) | `internal/agent/coordinator.go:53-59` (anthropic/azure/openai/openaicompat/openrouter/vercel + `openai-go/option`), `internal/agent/agent.go:31-34`, `internal/agent/hyper/provider.go:19`, `internal/message/content.go:16-17` (+ `content_google.go:7`, `provider_bedrock.go:10` — already tag-paired, stay SDK) |
+| Crush coupling (non-test SDK importers) | `internal/agent/coordinator.go:53-59` (anthropic/azure/openai/openaicompat/openrouter/vercel + `openai-go/option`), `internal/agent/agent.go:31-34`, `internal/agent/hyper/provider.go:19`, `internal/message/content.go:16-17` (+ `provider_bedrock.go:10` — stays SDK; `provider_google.go:9`/`content_google.go:7` moved to lite under `liteprovider`) |
 | Key Crush symbols | `servingProvider` `coordinator.go:80-108`; `getProviderOptions` `:583-884`; builders `:1326-1514`; `isAnthropicThinking` `:1516`; `buildProvider` `:1524-1608`; `injectOpenrouterSessionID` `:888`; agent reasoning callbacks `:1145-1166` (main) and `:1663-1671` (summarize); `getCacheControlOptions` `:1766-1781`; `openrouterCost` `:2178`, `extractPrismModel` `:2194`, `extractPrismSavings` `:2259`, `extraFieldFloat` `:2271`, `modelForStepCost` `:2224` (untagged, calls `extractPrismModel`), `hyperStepsCost` `:2244`; content `ResponsesData` field `content.go:62`, `SetReasoningResponsesData` `:478`, replay `:722-735`; hyper `HeaderFunc`/`copyHeaderField` `hyper/provider.go:92-97`/`:99-108`, consumed at `coordinator.go:1466` |
 | Cache-control interop | `getCacheControlOptions` returns SDK `*anthropic.ProviderCacheControlOptions` under keys `anthropic`/`bedrock`/`vercel`; SDK `anthropic.GetCacheControl` (`fantasy/providers/anthropic/anthropic.go:502-509`) type-asserts `providerOptions["anthropic"].(*ProviderCacheControlOptions)` **only** (no thinking assertion — thinking travels inside `*ProviderOptions`, asserted separately by `prepareParams` `anthropic.go:368`, type assertion at `:378`); vercel/openrouter SDK hooks call it too (`providers/vercel/language_model_hooks.go:627,648,663,665,820,837,839`; `providers/openrouter/language_model_hooks.go:584,606,624,626,797,813,815`) |
 | Session persistence | `marshalParts`/`unmarshalParts` `internal/message/message.go:645,689`; `ReasoningContent` JSON tags incl. `responses_data` (`content.go:56-65`); `ResponsesReasoningMetadata` marshals as `{"type":"openai.responses.reasoning_metadata","data":{...}}` (verified round-trip) |
-| Existing tag pairs to mirror | `internal/agent/provider_bedrock.go` (`!nobedrock`) / `provider_bedrock_off.go` (`nobedrock`); `provider_google.go` (`!nogoogle`) / `provider_google_off.go` (`nogoogle`); `internal/message/content_google.go` (`!nogoogle`) / `content_google_off.go` (`nogoogle`) |
+| Existing tag pairs to mirror | `internal/agent/provider_bedrock.go` (`!nobedrock`) / `provider_bedrock_off.go` (`nobedrock`); `provider_google.go` (`!nogoogle && !liteprovider`) / `provider_google_lite.go` (`liteprovider && !nogoogle`) / `provider_google_off.go` (`nogoogle`); `internal/message/content_google.go` (`!nogoogle && !liteprovider`) / `content_google_lite.go` (`liteprovider && !nogoogle`) / `content_google_off.go` (`nogoogle`) |
 | SDK-importing tests | exactly four test files import `charm.land/fantasy/providers`: `coordinator_test.go:12-13` (anthropic + openaicompat), `context_replay_test.go:13` (openaicompat), `common_test.go:13` (openaicompat), `prism_model_test.go:17` (openai); no test file imports `charmbracelet/openai-go` directly. Treatment is **surgical extraction** (§4.8 test pairing; C6/C7) — only `prism_model_test.go` is tagged wholesale (self-contained) |
 | Size ground truth | default links both SDKs; `providers/{openaicompat,openrouter,vercel,azure}` → `providers/openai` → openai-go; `providers/{bedrock,google}` → `providers/anthropic` → anthropic-sdk-go/{bedrock,vertex} + aws config + oauth2/google |
 | SDK reference sizes | `providers/openai/responses_language_model.go` 1690 LOC, `language_model.go` 1179 LOC, `providers/anthropic/anthropic.go` 1822 LOC |
@@ -116,7 +130,7 @@ internal/agent/liteprovider/
 
 A narrowed bridge (cache-control types only) would leave `*ProviderOptions` and `*ReasoningOptionMetadata` native in bridge mode: JSON decode would still work, but the runtime assertions above would fail and bedrock thinking/signature replay would break silently. Full alias costs **zero bytes** (the SDK is already linked whenever bridge mode is active) and makes bridge mode assertion-proof by construction. Native-but-decodable types are needed only in pure mode, where the SDK is not linked at all.
 
-**Bridge mode** — `internal/agent/liteprovider/anthropic/types_bridge.go` (`//go:build liteprovider && (!nobedrock || !nogoogle)`). Exhaustive symbol-by-symbol list — **types and constants are aliased; the six helper functions are NOT aliased** (they live in the shared `helpers.go` below) — derived from Crush usage sites + lite wire-client needs + the SDK assertions above (`sdkanthropic` = `charm.land/fantasy/providers/anthropic`):
+**Bridge mode** — `internal/agent/liteprovider/anthropic/types_bridge.go` (`//go:build liteprovider && !nobedrock`). Exhaustive symbol-by-symbol list — **types and constants are aliased; the six helper functions are NOT aliased** (they live in the shared `helpers.go` below) — derived from Crush usage sites + lite wire-client needs + the SDK assertions above (`sdkanthropic` = `charm.land/fantasy/providers/anthropic`):
 
 | Symbol | SDK source | Needed because |
 |---|---|---|
@@ -167,11 +181,11 @@ var _ *WebSearchResultMetadata = (*sdkanthropic.WebSearchResultMetadata)(nil)
 - bridge mode: the names are aliases ⇒ the identical source operates on SDK types; pure mode: the names are native structs ⇒ same source, no `//go:build` branches inside any helper body. The internal call graph is preserved (`ToolResultCacheType` calls the local `GetCacheControl`, exactly as the SDK does).
 - `types_bridge.go` therefore aliases **types and constants only** — it must not alias the six functions (that would collide with `helpers.go`); `types_native.go` defines only structs/constants/wrapper methods/registration — the six helpers come from `helpers.go` in pure mode too, never from `types_native.go`.
 - SDK code that asserts on Crush-produced values (bedrock `prepareParams`/`GetReasoningMetadata`/`GetCacheControl`) is unaffected: it runs the SDK's own functions against SDK-identical (aliased) types.
-- tests: `helpers_test.go` (`//go:build liteprovider`, runs in all four combos of the §6 matrix) covers `ParseOptions` round-trip + malformed input, keyed lookup and type-mismatch→`nil` for `GetCacheControl`/`GetReasoningMetadata`, `ToolResultCacheType` last-part fallback, and the `New*` constructors (value stored under `Name`). A bridge-only test (`liteprovider && (!nobedrock || !nogoogle)`) additionally calls the local helper and the `sdkanthropic.*` function on identical inputs and asserts equal outputs — possible precisely because the types are aliases.
+- tests: `helpers_test.go` (`//go:build liteprovider`, runs in all four combos of the §6 matrix) covers `ParseOptions` round-trip + malformed input, keyed lookup and type-mismatch→`nil` for `GetCacheControl`/`GetReasoningMetadata`, `ToolResultCacheType` last-part fallback, and the `New*` constructors (value stored under `Name`). A bridge-only test (`liteprovider && !nobedrock`) additionally calls the local helper and the `sdkanthropic.*` function on identical inputs and asserts equal outputs — possible precisely because the types are aliases.
 
 **Registration:** bridge mode **skips** `RegisterProviderType` for the four anthropic IDs — the SDK's `init()` (`provider_options.go:48-72`) already registered them; alias ⇒ same type ⇒ no collision, assertions succeed, session decode produces a type both sides accept. Registry semantics: `RegisterProviderType` is a silent `sync.Map.Store` (`provider_registry.go:25-27`) — last write wins and no error is reported, which is why the registration-mode test in §8 asserts *decode concrete types* rather than store counts.
 
-**Pure mode** — `types_native.go` (`//go:build liteprovider && nobedrock && nogoogle`): real structs with JSON tags, `Options()` markers, and value-receiver `MarshalJSON` / pointer `UnmarshalJSON` wrapper methods copied verbatim from the SDK (identical wrapper encoding), plus `RegisterProviderType` for the four anthropic IDs. Constants (`Name`, `Type*`, thinking/display constants) copied with identical values. The six helpers are **not** defined here — they come from the shared `helpers.go`, which compiles against these native structs.
+**Native mode** — `types_native.go` (`//go:build liteprovider && nobedrock`): real structs with JSON tags, `Options()` markers, and value-receiver `MarshalJSON` / pointer `UnmarshalJSON` wrapper methods copied verbatim from the SDK (identical wrapper encoding), plus `RegisterProviderType` for the four anthropic IDs. Constants (`Name`, `Type*`, thinking/display constants) copied with identical values. The six helpers are **not** defined here — they come from the shared `helpers.go`, which compiles against these native structs.
 
 **Wire-client rule:** the anthropic wire client (C2 — request build, SSE event loop, finish/usage/signature mapping) is written **once** and references only package-local names (`ProviderOptions`, `ThinkingProviderOption`, `ToolResultCacheType`, `GetCacheControl`, `ParseOptions`, … — the six helpers defined once in `helpers.go`, the rest in `types_bridge.go`/`types_native.go`). `types_bridge.go` binds type/constant names to SDK identities; `types_native.go` defines them natively; `helpers.go` is shared by both modes. No `//go:build` branches inside the wire client or the helpers themselves.
 
@@ -254,7 +268,7 @@ Extraction strategy: move SDK-touching functions *whole* into paired files; keep
 2. `content_types_sdk.go` declares `type responsesReasoningData = sdkopenai.ResponsesReasoningMetadata` (plus `type anthropicReasoningData = sdkanthropic.ReasoningOptionMetadata`, `const openaiName = sdkopenai.Name`, `const anthropicName = sdkanthropic.Name`); `content_types_lite.go` declares the same four names against the lite packages. In the default build the alias *is* the SDK type, so the field type, method set, and `MarshalJSON` wrapper encoding are byte-identical to today.
 3. `SetReasoningResponsesData(data *responsesReasoningData)` (content.go:478) **stays in untagged content.go** — body unchanged; its signature is identical to today's in the default build. Callers (agent OnReasoningEnd, `agent.go:1161-1164`) pass the mode-correct type, which matches the alias by construction.
 4. The replay block (`content.go:722-735`) **stays inside untagged `ToAIMessage`**, rewritten to package-local names only: `reasoningPart.ProviderOptions[anthropicName] = &anthropicReasoningData{Signature: reasoning.Signature}` and `reasoningPart.ProviderOptions[openaiName] = reasoning.ResponsesData`. No function is moved into the paired files except the alias declarations themselves.
-5. `content.go` drops its `providers/anthropic` and `providers/openai` imports entirely (`content_google.go` stays as-is — already `!nogoogle`-paired).
+5. `content.go` drops its `providers/anthropic` and `providers/openai` imports entirely (`content_google.go` moves to `content_google_lite.go` under `liteprovider`, keeping the `nogoogle` stub pair).
 
 **Hyper HeaderFunc pairing (auditor point 3):** `hyper.HeaderFunc` is consumed at `coordinator.go:1466` inside `buildOpenaiCompatProvider` (`:1433`), and `prism_model_test.go` calls it at `:26, :75, :210, :251, :278, :337` with `*openai.ProviderMetadata` literals (SDK openai imported at `:17`).
 
@@ -304,9 +318,9 @@ Each task = one semantic commit; tree green (default **and** all four lite combo
 
 | Combo | anthropic SDK linked? | anthropic type mode |
 |---|---|---|
-| `liteprovider` | yes (bedrock + google) | **bridge** |
-| `liteprovider,nobedrock` | yes (google → anthropic, `google/google.go:18`) | **bridge** |
-| `liteprovider,nogoogle` | yes (bedrock → anthropic) | **bridge** |
+| `liteprovider` | yes (bedrock) | **bridge** |
+| `liteprovider,nobedrock` | no (google is lite) | **native** |
+| `liteprovider,nogoogle` | yes (bedrock) | **bridge** |
 | `liteprovider,nobedrock,nogoogle` | no | **native/pure** |
 
 Run `go build -tags <combo> ./...` for all four (plus default) at each milestone; full commands in Appendix A. The registration-mode tests (§8) run across the same four combos.
@@ -370,20 +384,30 @@ Run `go build -tags <combo> ./...` for all four (plus default) at each milestone
 - **Files:** `internal/agent/agent_metadata_{sdk,lite}.go`, `internal/message/content_types_{sdk,lite}.go`, new test pairs `openaicompat_prompt_{sdk,lite}_test.go`, `prism_model_lite_test.go`; import trim in `context_replay_test.go` (file stays untagged).
 - **Depends on:** C6.
 
-### C8 — Golden parity suite (partial)
+### C8 — Golden parity suite
 
-- **Status:** fixtures, request-shape assertions, and JSON wrapper round-trip
-  tests are implemented; the cross-tag SDK-vs-lite golden capture/compare harness
-  below is **not**.
+- **Status:** implemented. Fixtures, request-shape assertions, JSON wrapper
+  round-trip tests, and registration/decode-type tests are implemented. The
+  cross-tag SDK-vs-lite golden capture/compare harness covers streaming,
+  non-streaming, HTTP error-body, and structured-object paths for all three
+  protocols (`internal/agent/parity`, goldens under per-protocol `testdata/`
+  directories: `chat`, `chat_generate`, `chat_error`, `chat_object_generate`,
+  `chat_object_stream`, `responses`, `responses_generate`, `responses_error`,
+  `responses_object_generate`, `responses_object_stream`, `anthropic`,
+  `anthropic_generate`, `anthropic_error`, `anthropic_object_generate`, and
+  `anthropic_object_stream`). Registration/decode-type tests live in
+  `internal/agent/liteprovider/anthropic` and run across all four tag combos.
+  Regenerate all goldens with
+  `CRUSH_UPDATE_GOLDEN=1 go test ./internal/agent/parity -run TestCapture`.
 - **Implement:**
   - checked-in SSE fixtures per protocol (normal, tool-call, reasoning+signature, truncated, missing-finish-with-tools, error mid-stream, cache usage);
   - **checked-in error-body fixtures** (auditor point 8): `testdata/errors/openai_error.json` (`{"error":{"message":…,"type":…,"code":…}}`) and `testdata/errors/anthropic_error.json` (`{"type":"error","error":{"type":"rate_limit_error","message":…}}`), plus HTTP 400/401/429/500 variants — assert `ProviderError{Code,Message,RequestID,Status}` mapping per protocol (transport + each wire client);
   - `httptest` fakes asserting exact request JSON (cache_control placement, thinking, extra_body, `include=encrypted_content`);
   - **non-streaming `Generate` parity per protocol** (auditor point 8): fake server returns a full JSON completion/message body (no SSE); assert `*fantasy.Response` (output text, tool calls, usage, finish reason, provider metadata) equals SDK-captured goldens — covers the `Generate` path Crush uses at `request_guard.go:111` and `hyper_credits.go:46`, for **chat, responses, and anthropic**;
-  - **golden comparison harness:** replay the same fixtures through the *SDK* provider (default build) capturing emitted `StreamPart` sequences + final `Usage`/`FinishReason`/`ProviderMetadata` into `testdata/*.golden`, and assert the lite provider emits identical sequences under `-tags liteprovider` (harness splits by tag: capture in `!liteprovider` test, compare in `liteprovider` test). **Golden policy (auditor point 8): goldens are pre-generated and checked in** via a documented manual regeneration command; CI and `task test` only **compare** — they never regenerate goldens. Regeneration is an explicit developer action when SDK reference behavior intentionally changes;
+  - **golden comparison harness:** replay the same fixtures through the *SDK* provider (default build) capturing emitted `StreamPart` sequences + final `Usage`/`FinishReason`/`ProviderMetadata` into `testdata/*.golden`, and assert the lite provider emits identical sequences under `-tags liteprovider` (harness splits by tag: capture in `!liteprovider` test, compare in `liteprovider` test). **Golden policy (auditor point 8): goldens are pre-generated and checked in** via a documented manual regeneration command; CI and `task test` only **compare** — they never regenerate goldens. Regeneration is an explicit developer action when SDK reference behavior intentionally changes; regenerate everything with `CRUSH_UPDATE_GOLDEN=1 go test ./internal/agent/parity -run TestCapture`;
   - **registration-mode / decode-type tests** (auditor point 7): for each of the four anthropic IDs (`anthropic.options`, `anthropic.reasoning_metadata`, `anthropic.cache_control_options`, `anthropic.web_search_result_metadata`), unmarshal a checked-in wrapper fixture and assert the concrete type — bridge combos → `*sdkanthropic.X` (proves the SDK `init()` registration stands and lite did **not** re-register; since `RegisterProviderType` is a silent `sync.Map.Store` with last-write-wins, an erroneous second registration would surface as the wrong concrete type), pure combo → lite type (proves lite init ran). Run across **all four combos** of the §6 matrix — this is the registration-count proof the auditor asked for;
   - JSON wrapper round-trip tests for every registered ID incl. old-session fixtures (byte-compare against SDK output).
-- **Files:** `internal/agent/liteprovider/**/testdata/`, golden files, `*_parity_test.go`.
+- **Files:** `internal/agent/parity/` (shared harness + `testdata/`), `internal/agent/liteprovider/**/testdata/`, golden files, `*_parity_test.go`.
 - **Depends on:** C2–C7.
 
 ### C9 — Docs + tag matrix
@@ -391,31 +415,34 @@ Run `go build -tags <combo> ./...` for all four (plus default) at each milestone
 - **Implement:**
   - extend `scripts/check-build-tags.sh`: `ALL_TAGS` += `liteprovider`; `pkgs_for_tag` → `./internal/agent ./internal/message ./internal/agent/hyper ./internal/agent/liteprovider/...`; note `--all` now exercises **pure mode** — lite+nobedrock+nogoogle — so that combo must be green;
   - update `AGENTS.md` tag list + build/test commands;
-  - update `docs/plans/build-size-and-time.md` Tier 2 section (status header + honest numbers: openai-go removed under lite, anthropic-sdk-go remains unless nobedrock+nogoogle, ~12.8 MB file claim, UPX composition note);
+  - update `docs/plans/build-size-and-time.md` Tier 2 section (status header + honest numbers: openai-go and Google SDK removed under lite, anthropic-sdk-go remains unless nobedrock, ~12.8 MB file claim, UPX composition note);
   - **CI dependency assertions** (auditor points 5 and 6 — always use the package pattern `./...`; the bare `go list -deps -tags liteprovider` form only walks the *main* package):
     ```bash
-    # (5) plain lite: openai stack fully gone
-    ! go list -deps -tags liteprovider ./... | grep -E 'charmbracelet/openai-go|fantasy/providers/(openai|openaicompat|openrouter|vercel|azure)'
-    # anthropic-sdk-go still present under plain lite (documented: bedrock/google)
+    # (5) plain lite: openai + google SDK stacks fully gone
+    ! go list -deps -tags liteprovider ./... | grep -E 'charmbracelet/openai-go|charm.land/fantasy/providers/(openai|openaicompat|openrouter|vercel|azure|google)|google.golang.org/genai'
+    # anthropic-sdk-go still present under plain lite (documented: bedrock)
     go list -deps -tags liteprovider ./... | grep -q anthropics/anthropic-sdk-go
 
-    # (6) pure mode drops the anthropic AND google SDK providers too
+    # (6) nobedrock drops the anthropic SDK provider (google is already lite)
+    ! go list -deps -tags liteprovider,nobedrock ./... | grep -E 'charm.land/fantasy/providers/(anthropic|google)|anthropics/anthropic-sdk-go|google.golang.org/genai'
+
+    # (7) pure mode drops the anthropic AND google SDK providers too
     ! go list -deps -tags liteprovider,nobedrock,nogoogle ./... | grep -E 'charm.land/fantasy/providers/(anthropic|google)|anthropics/anthropic-sdk-go|charmbracelet/openai-go'
     ```
-    Justification for (6), verified against the tree: non-test importers of `fantasy/providers/anthropic` are exactly `internal/agent/agent.go:31`, `internal/agent/coordinator.go:53`, `internal/message/content.go:16` (all paired under lite) plus `providers/google` and `providers/bedrock` themselves; `fantasy/providers/google` is imported only by `internal/agent/provider_google.go:9` and `internal/message/content_google.go:7` (both `//go:build !nogoogle`); `fantasy/providers/bedrock` only by `internal/agent/provider_bedrock.go:10` (`//go:build !nobedrock`). Test files do import `fantasy/providers` — exactly four: `common_test.go:13`, `context_replay_test.go:13`, `coordinator_test.go:12-13`, `prism_model_test.go:17` (none imports `charmbracelet/openai-go` directly) — but they are excluded under lite via the §4.8 test pairing (surgical extraction in C6/C7; `prism_model_test.go` tagged wholesale), and in any case **`go list -deps` never includes test files**, so these four cannot affect assertions (5)/(6). `providers/google` imports `providers/anthropic` at `google/google.go:18`, so **both** `nobedrock` **and** `nogoogle` are required to drop `anthropic` — hence the assertion targets the pure combo, not either stub alone.
+    Justification: `fantasy/providers/google` and `google.golang.org/genai` are no longer imported under `liteprovider` (Google lives in `internal/agent/liteprovider/google`). `fantasy/providers/anthropic` is imported under lite only by the SDK Bedrock path (`internal/agent/provider_bedrock.go` → `fantasy/providers/bedrock`) and by the bridge file `internal/agent/liteprovider/anthropic/types_bridge.go` (`//go:build liteprovider && !nobedrock`), so `nobedrock` alone drops the Anthropic SDK; the pure combo additionally drops the Google SDK via `nogoogle`.
 - **Depends on:** C1–C8.
 
 ## 7. Acceptance Criteria
 
 1. `unset LD_PRELOAD; CGO_ENABLED=0 GOEXPERIMENT=greenteagc go build ./...` — default build green; `go list -deps .` output identical to pre-change (no lite packages, no new modules); all pre-existing tests pass unmodified.
-2. `go build -tags liteprovider ./...` green; `go list -deps -tags liteprovider ./... | grep charmbracelet/openai-go` → **empty** (note `./...` — bare `go list -deps` only checks the main package); `grep anthropic-sdk-go` → **present** (documented reason: bedrock/google wiring, per §2).
+2. `go build -tags liteprovider ./...` green; `go list -deps -tags liteprovider ./... | grep -E 'charmbracelet/openai-go|charm.land/fantasy/providers/(openaicompat|openrouter|vercel|azure|google)|google.golang.org/genai'` → **empty** (note `./...` — bare `go list -deps` only checks the main package); `grep anthropic-sdk-go` → **present** (documented reason: SDK bedrock wiring, per §2).
 3. `go test -tags liteprovider ./internal/agent/... ./internal/message/...` green; `task test`, `task lint`, `task fmt`, `task test:race` green; `./scripts/check-build-tags.sh --vet-only` and default mode green with `liteprovider` added; `--all` green (pure-mode combo).
 4. **Four-combo matrix (§6 preamble):** `go build -tags <combo> ./...` green for all of `liteprovider`, `liteprovider,nobedrock`, `liteprovider,nogoogle`, `liteprovider,nobedrock,nogoogle` (plus default); the bridge/native pair compiles in every combo.
 5. **Registration proof:** for each of the four anthropic IDs, a checked-in wrapper fixture unmarshals to `*sdkanthropic.X` in every bridge combo and to the lite type in the pure combo — exactly one registration effective per mode (silent `sync.Map.Store` last-write-wins means a stray second registration would flip the concrete type and fail the test).
 6. **Pure-mode drop:** `go list -deps -tags liteprovider,nobedrock,nogoogle ./...` contains **neither** `fantasy/providers/anthropic` **nor** `fantasy/providers/google` (nor anthropic-sdk-go / openai-go).
 7. Lite providers stream all three protocols with contract compliance: tools dispatch **only** on `FinishReasonToolCalls`; reasoning deltas precede content/tool deltas; `reasoning_end` metadata persists anthropic signature / responses encrypted content; usage includes cache + reasoning tokens; `error` parts abort.
 8. Session compat: marshaling each registered type under lite produces byte-identical JSON to the SDK build (wrapper included); old session fixtures decode under both builds; `ReasoningContent.ResponsesData`/`Signature` round-trip.
-9. Under `liteprovider` **without** `nobedrock`/`nogoogle`: bedrock/google paths still compile and their `prepareParams`/`GetReasoningMetadata`/`GetCacheControl` option assertions succeed (alias bridge) — proven by bridge-mode tests.
+9. Under `liteprovider` **without** `nobedrock`/`nogoogle`: the SDK bedrock path still compiles and its `prepareParams`/`GetReasoningMetadata`/`GetCacheControl` option assertions succeed (alias bridge) — proven by bridge-mode tests; Google is served by `internal/agent/liteprovider/google`.
 10. Size: measured `crush` file size under `-tags liteprovider` vs default shows ≈ openai-go-stack reduction (~12.8 MB); docs claim exactly that and nothing larger.
 
 ## 8. Testing Strategy
@@ -461,8 +488,8 @@ Run `go build -tags <combo> ./...` for all four (plus default) at each milestone
    - (e) every commit green under default **and** all four lite combos (§6 preamble);
    - (f) paired functions keep **identical signatures** across variants whenever untagged code calls them (`extractPrismModel`, `extractPrismSavings`, `SetReasoningResponsesData`, `HeaderFunc` per mode).
 4. **Execute C1→C9 in order** (§6); do not start C6 until C2–C5 exist, since `coordinator_build_lite.go` imports them. After **C7** (when agent/content pairs land), immediately run `go list -deps -tags liteprovider ./... | grep openai-go` to catch stragglers early — it is not expected to be empty before C7, because `agent.go`/`content.go` still import the SDK until then. Verify all four tag combos (§6 preamble) after every milestone from C2 on.
-5. **Do not touch:** `provider_bedrock*`, `provider_google*`, `content_google*` (existing pairs), fantasy module cache (read-only reference), and do not remove `anthropic-sdk-go` from `go.mod` — it stays for bedrock/google and for bridge mode.
-6. **Honest reporting:** size numbers in docs/commits = openai-go-stack only (~12.8 MB file); anthropic-sdk-go presence under plain lite is expected and must be explained, not hidden; the 63–65 MiB figure belongs to a future bedrock/google phase, not this one.
+5. **Do not touch:** the default (non-lite) behavior of `provider_bedrock*`, `provider_google*`, `content_google*` (existing pairs), fantasy module cache (read-only reference), and do not remove `anthropic-sdk-go` from `go.mod` — it stays for SDK bedrock and for bridge mode.
+6. **Honest reporting:** size numbers in docs/commits = openai-go + Google SDK stacks only (~12.8 MB file); anthropic-sdk-go presence under plain lite is expected (SDK bedrock) and must be explained, not hidden; the 63–65 MiB figure belongs to a future bedrock phase, not this one.
 
 ## Appendix A: Verification commands (Termux)
 
@@ -481,8 +508,8 @@ go test -tags liteprovider ./internal/agent/... ./internal/message/... ./interna
 
 # Dependency assertions (always with ./... — bare `go list -deps` only walks the main package)
 go list -deps -tags liteprovider ./... | grep charmbracelet/openai-go   # must be EMPTY
-go list -deps -tags liteprovider ./... | grep anthropics/anthropic-sdk-go  # present: bedrock/google
-go list -deps -tags liteprovider ./... | grep -E 'fantasy/providers/(openai|openaicompat|openrouter|vercel|azure)'  # must be EMPTY
+go list -deps -tags liteprovider ./... | grep anthropics/anthropic-sdk-go  # present: SDK bedrock
+go list -deps -tags liteprovider ./... | grep -E 'fantasy/providers/(openai|openaicompat|openrouter|vercel|azure|google)|google.golang.org/genai'  # must be EMPTY
 
 # Four-combo matrix (bridge ×3 + pure): build + targeted tests per combo
 for t in "liteprovider" "liteprovider,nobedrock" "liteprovider,nogoogle" "liteprovider,nobedrock,nogoogle"; do
@@ -490,6 +517,9 @@ for t in "liteprovider" "liteprovider,nobedrock" "liteprovider,nogoogle" "litepr
   go build -tags "$t" ./...
   go test -tags "$t" ./internal/agent/... ./internal/message/...
 done
+
+# nobedrock drops the Anthropic SDK (Google is already lite)
+go list -deps -tags liteprovider,nobedrock ./... | grep -E 'charm.land/fantasy/providers/(anthropic|google)|anthropics/anthropic-sdk-go|google.golang.org/genai'  # must be EMPTY
 
 # Pure-mode combo must drop anthropic + google (+ both SDKs)
 go list -deps -tags liteprovider,nobedrock,nogoogle ./... | grep -E 'charm.land/fantasy/providers/(anthropic|google)|anthropics/anthropic-sdk-go|charmbracelet/openai-go'  # must be EMPTY

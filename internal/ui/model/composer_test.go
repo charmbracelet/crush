@@ -364,3 +364,74 @@ func TestComposerChromeRowsOnlyOnChat(t *testing.T) {
 	u.state = uiLanding
 	require.False(t, u.composerChromeRows())
 }
+
+func TestComposerFooterRowSubagentsOnly(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.com.Workspace = &testWorkspace{}
+	u.subAgentsRunning = 1
+
+	row := ansi.Strip(u.composerFooterRow(120))
+	require.Contains(t, row, "[⋯]")
+	require.Contains(t, row, "1 subagent working")
+	require.NotContains(t, row, "interrupt")
+	require.NotContains(t, row, "crush-test", "a running subagent keeps the footer out of the idle state")
+}
+
+func TestComposerFooterRowBusyWithSubagentsShowsBoth(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.com.Workspace = &testWorkspace{}
+	u.agentBusyCache.set(true)
+	u.subAgentsRunning = 3
+
+	row := ansi.Strip(u.composerFooterRow(120))
+	require.Contains(t, row, "esc")
+	require.Contains(t, row, "interrupt")
+	require.Contains(t, row, "3 subagents working")
+}
+
+func TestSubagentWorkingLabel(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, "1 subagent working", subagentWorkingLabel(1))
+	require.Equal(t, "2 subagents working", subagentWorkingLabel(2))
+}
+
+func TestComposerSourceLabelOnlyWhenSourceExists(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.com.Workspace = &testWorkspace{}
+	u.attachments = attachments.New(attachments.NewRenderer(u.com.Styles.Attachments), attachments.Keymap{})
+
+	require.Empty(t, u.composerSourceLabel(), "no attachment means no label")
+	require.NotContains(t, ansi.Strip(u.composerFooterRow(120)), "attachment")
+
+	require.True(t, u.attachments.Update(message.Attachment{FileName: "auth.go"}))
+	require.Equal(t, "auth.go", u.composerSourceLabel())
+
+	require.True(t, u.attachments.Update(message.Attachment{FileName: "main.go"}))
+	require.Equal(t, "2 attachments", u.composerSourceLabel())
+	require.Contains(t, ansi.Strip(u.composerFooterRow(120)), "2 attachments")
+}
+
+func TestComposerPlaceholderResolvesTargets(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.askExample = "explain the parser"
+	u.shellExample = "go test ./..."
+	u.textarea.SetWidth(80)
+
+	require.Equal(t, `Ask anything "explain the parser"`, u.composerPlaceholder())
+
+	u.bangMode = true
+	require.Equal(t, `Run a command "go test ./..."`, u.composerPlaceholder())
+
+	u.bangMode = false
+	u.homePrompt = true
+	require.Equal(t, homePlaceholder, u.composerPlaceholder())
+}

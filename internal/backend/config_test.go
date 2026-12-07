@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/google/uuid"
@@ -166,7 +167,7 @@ func TestImportCopilot_PublishesConfigChanged(t *testing.T) {
 	}
 
 	// Helper sanity: publishing manually does fire the event.
-	publishConfigChanged(ws)
+	b.publishConfigChanged(ws)
 	awaitConfigChanged(t, evc, ws.ID)
 }
 
@@ -226,7 +227,7 @@ func TestGlobalToggles_KeepRepositoryMCPOverrides(t *testing.T) {
 	evc := ws.Events(t.Context())
 
 	state := func() mcptools.State {
-		info, _ := mcptools.GetState(name)
+		info, _ := mcptools.GetStateFor(ws.Cfg, name)
 		return info.State
 	}
 	require.Eventually(t, func() bool { return state() == mcptools.StateError },
@@ -261,6 +262,35 @@ func drainEvents(evc <-chan pubsub.Event[tea.Msg], quiet time.Duration) {
 // test workspaces).
 func TestPublishConfigChanged_NilWorkspaceSafe(t *testing.T) {
 	t.Parallel()
-	require.NotPanics(t, func() { publishConfigChanged(nil) })
-	require.NotPanics(t, func() { publishConfigChanged(&Workspace{}) })
+	require.NotPanics(t, func() { publishConfigChanged(nil, nil) })
+	require.NotPanics(t, func() { publishConfigChanged(&Workspace{}, nil) })
+}
+
+func TestMCPConfigUnion(t *testing.T) {
+	t.Parallel()
+
+	base := config.MCPConfig{Type: config.MCPHttp, URL: "https://example.com/mcp"}
+	disabled := func() config.MCPConfig { m := base; m.Disabled = true; return m }()
+
+	b := &Backend{workspaces: csync.NewMap[string, *Workspace]()}
+	workspace := func(id string, mcps config.MCPs) *Workspace {
+		return &Workspace{ID: id, Cfg: config.NewTestStore(&config.Config{MCP: mcps})}
+	}
+	b.workspaces.Set("a", workspace("a", config.MCPs{
+		"shared": base,
+		"a-only": base,
+		"both":   disabled,
+	}))
+	b.workspaces.Set("b", workspace("b", config.MCPs{
+		"shared": base,
+		"b-only": base,
+		"both":   base,
+	}))
+
+	union := b.mcpConfigUnion()
+	require.Contains(t, union, "shared")
+	require.Contains(t, union, "a-only")
+	require.Contains(t, union, "b-only")
+	require.False(t, union["both"].Disabled,
+		"an enabled declaration must win over a disabled one so a shared server stays up")
 }

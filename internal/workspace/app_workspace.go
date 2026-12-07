@@ -517,15 +517,15 @@ func (w *AppWorkspace) ReadSkill(_ context.Context, skillID string) ([]byte, ski
 // -- MCP operations --
 
 func (w *AppWorkspace) MCPGetStates() map[string]mcptools.ClientInfo {
-	return mcptools.GetStates()
+	return mcptools.GetStatesFor(w.store)
 }
 
 func (w *AppWorkspace) MCPRefreshPrompts(ctx context.Context, name string) {
-	mcptools.RefreshPrompts(ctx, name)
+	mcptools.RefreshPrompts(ctx, w.store, name)
 }
 
 func (w *AppWorkspace) MCPRefreshResources(ctx context.Context, name string) {
-	mcptools.RefreshResources(ctx, name)
+	mcptools.RefreshResources(ctx, w.store, name)
 }
 
 func (w *AppWorkspace) RefreshMCPTools(ctx context.Context, name string) {
@@ -658,7 +658,7 @@ func (w *AppWorkspace) MCPPendingAuth() []mcptools.PendingAuthServer {
 }
 
 func (w *AppWorkspace) MCPAuthURL(name string) string {
-	return mcptools.MCPAuthURL(name)
+	return mcptools.MCPAuthURL(w.store, name)
 }
 
 // -- Lifecycle --

@@ -940,24 +940,37 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}()
 
 	// Copy mutable fields under lock to avoid races with SetTools.
-	agentTools := filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates())
+	agentTools := filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStatesFor(a.cfg))
 	largeModel := call.Model
 	systemPrompt := a.systemPrompt.Get()
 	promptPrefix := a.systemPromptPrefix.Get()
-	var instructions strings.Builder
 
-	for _, server := range mcp.GetStates() {
-		if server.State != mcp.StateConnected {
-			continue
-		}
-		if s := server.Client.InitializeResult().Instructions; s != "" {
-			instructions.WriteString(s)
-			instructions.WriteString("\n\n")
+	// Sort by server name so the system-prompt prefix is byte-identical
+	// across requests: map iteration order is random, and any reordering
+	// invalidates the provider's prompt cache for every following message.
+	// Only connected servers contribute, so this also keeps the block
+	// stable as long as the connected set is.
+	states := mcp.GetStatesFor(a.cfg)
+	connected := make([]string, 0, len(states))
+	for name, server := range states {
+		if server.State == mcp.StateConnected && server.Client != nil {
+			connected = append(connected, name)
 		}
 	}
+	slices.Sort(connected)
+	serverInstructions := func() string {
+		var instructions strings.Builder
+		for _, name := range connected {
+			if s := states[name].Client.InitializeResult().Instructions; s != "" {
+				instructions.WriteString(s)
+				instructions.WriteString("\n\n")
+			}
+		}
+		return instructions.String()
+	}()
 
-	if s := instructions.String(); s != "" {
-		systemPrompt += "\n\n<mcp-instructions>\n" + s + "\n</mcp-instructions>"
+	if serverInstructions != "" {
+		systemPrompt += "\n\n<mcp-instructions>\n" + serverInstructions + "\n</mcp-instructions>"
 	}
 
 	if len(agentTools) > 0 {
@@ -1055,7 +1068,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			// servers disabled for this repository.
 			prepared.Tools = a.filterDisabledMCPTools(
 				callContext,
-				filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates()),
+				filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStatesFor(a.cfg)),
 			)
 
 			// Drain queued follow-up prompts for this step. Calls covered

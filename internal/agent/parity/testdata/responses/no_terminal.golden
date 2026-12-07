@@ -1,0 +1,15 @@
+[
+  {
+    "type": "text_delta",
+    "id": "msg_6",
+    "delta": "partial"
+  },
+  {
+    "type": "error",
+    "error": {
+      "message": "unexpected EOF",
+      "title": "stream transport error",
+      "retryable": true
+    }
+  }
+]

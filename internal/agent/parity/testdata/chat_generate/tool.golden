@@ -1,0 +1,29 @@
+{
+  "content": [
+    {
+      "type": "tool-call",
+      "tool_call_id": "call_1",
+      "tool_name": "get_weather",
+      "input": "{\"city\":\"Paris\"}"
+    }
+  ],
+  "finish_reason": "tool-calls",
+  "usage": {
+    "input_tokens": 9,
+    "output_tokens": 5,
+    "total_tokens": 14,
+    "reasoning_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0
+  },
+  "provider_metadata": {
+    "openai": {
+      "type": "openai.metadata",
+      "data": {
+        "logprobs": null,
+        "accepted_prediction_tokens": 0,
+        "rejected_prediction_tokens": 0
+      }
+    }
+  }
+}

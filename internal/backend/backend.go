@@ -577,6 +577,7 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 		clients:      make(map[string]*clientState),
 	}
 	scopePermissionPrompts(ws)
+	ws.OnConfigChanged(func() { announceConfigChanged(ws) })
 
 	b.mu.Lock()
 	// Re-check admission: the client may have retired while the slow

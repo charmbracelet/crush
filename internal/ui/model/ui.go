@@ -80,6 +80,10 @@ const (
 // Session details panel max height.
 const sessionDetailsMaxHeight = 20
 
+// homePlaceholder is the quiet question the home prompt asks. It matches the
+// design target in DESIGN.md section 3.3.4.
+const homePlaceholder = "Ask anything…"
+
 // hyperCreditsPollInterval is how often the Hyper credits balance is
 // refreshed while no session is running.
 const hyperCreditsPollInterval = 60 * time.Second
@@ -713,7 +717,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	ui.setState(desiredState, desiredFocus)
 	if ui.isHome() {
 		// The home screen asks one question, so keep its input quiet too.
-		ui.textarea.Placeholder = "What shall we build?"
+		ui.textarea.Placeholder = homePlaceholder
 	}
 
 	opts := com.Config().Options
@@ -1031,6 +1035,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	m.trackTurnOutcome(msg)
 	switch msg := msg.(type) {
+	case slashActionMsg:
+		// A slash command runs the same action switch the dialogs use,
+		// even with no dialog open on the stack.
+		if cmd := m.applyAction(msg.action); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case previewDecodedMsg:
 		if cmd := m.handlePreviewDecoded(msg); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -1576,6 +1586,13 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Adjust for chat area position
 			x -= m.layout.main.Min.X
 			y -= m.layout.main.Min.Y
+			if m.activeInline == nil &&
+				image.Pt(msg.X, msg.Y).In(m.layout.main) &&
+				!image.Pt(msg.X, msg.Y).In(m.layout.sidebar) {
+				m.chat.HandleMouseMotion(x, y)
+			} else {
+				m.chat.ClearHover()
+			}
 			m.chat.HandleMouseDrag(x, y)
 		}
 
@@ -1842,7 +1859,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case util.ClearStatusMsg:
 		m.status.ClearInfoMsg(msg.Seq)
 	case completions.CompletionItemsLoadedMsg:
-		if m.completionsOpen {
+		// Only mention rows apply here: a command popup cannot be
+		// overwritten by an in-flight mention load.
+		if m.completionsOpen && m.completions.Mode() == completions.ModeMention {
 			m.completions.SetItemsWithMentions(msg.Files, msg.Resources, msg.Agents, msg.Skills)
 		}
 	case uv.KittyGraphicsEvent:
@@ -1875,16 +1894,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// This logic gets triggered on any message type, but should it?
 	prevPlaceholder := m.textarea.Placeholder
-	if m.homePrompt {
-		// The home screen asks one quiet question in the system's voice;
-		// keep it free of the rotating chat placeholders.
-		m.textarea.Placeholder = "What shall we build?"
-	} else {
-		// OpenCode's session prompt has no placeholder. Only the home/new
-		// prompt invites the user; once in a session the metadata row and
-		// footer carry the state instead.
-		m.textarea.Placeholder = ""
-	}
+	m.textarea.Placeholder = m.composerPlaceholder()
 	if m.textarea.Placeholder != prevPlaceholder {
 		m.invalidateFrames()
 	}
@@ -2585,12 +2595,17 @@ func (m *UI) handleChildSessionMessage(event pubsub.Event[message.Message]) tea.
 }
 
 func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
-	var cmds []tea.Cmd
 	action := m.dialog.Update(msg)
 	if action == nil {
-		return tea.Batch(cmds...)
+		return nil
 	}
+	return m.applyAction(action)
+}
 
+// applyAction runs a dialog action, whichever surface produced it: the
+// overlay for dialogs, or the slash paths via [slashActionMsg].
+func (m *UI) applyAction(action dialog.Action) tea.Cmd {
+	var cmds []tea.Cmd
 	switch msg := action.(type) {
 	// Generic dialog messages
 	case dialog.ActionClose:
@@ -3039,21 +3054,34 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		))
 
 	case dialog.ActionRunCustomCommand:
-		if len(msg.Arguments) > 0 && msg.Args == nil {
+		// A slash command never enters the prompt queue: while the agent
+		// is busy it reports a warning instead (DESIGN.md §7.2).
+		if m.isAgentBusy() {
 			m.dialog.CloseFrontDialog()
+			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before running a command..."))
+			break
+		}
+		// Values already given, either directly or as a slash prefill, are
+		// what the dialog is missing; only ask for what it does not have.
+		args := mergeArgumentValues(msg.Prefill, msg.Args)
+		if missing := missingRequiredArguments(msg.Arguments, args); len(missing) > 0 {
+			prefilled := msg
+			prefilled.Prefill = args
+			prefilled.Args = nil
+			m.dialog.CloseDialog(dialog.CommandsID)
 			argsDialog := dialog.NewArguments(
 				m.com,
 				"Custom Command Arguments",
 				"",
 				msg.Arguments,
-				msg, // Pass the action as the result
-			)
+				prefilled, // Pass the action as the result
+			).WithPrefill(args)
 			m.dialog.OpenDialog(argsDialog)
 			break
 		}
 		content := msg.Content
-		if msg.Args != nil {
-			content = substituteArgs(content, msg.Args)
+		if len(args) > 0 {
+			content = substituteArgs(content, args)
 		}
 		// If this is a skill command, format it using the skill's FormatInvocation method
 		if msg.Skill != nil {
@@ -3065,20 +3093,31 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		m.dialog.CloseFrontDialog()
 		cmds = append(cmds, m.attachSkill(msg.ID, msg.Name))
 	case dialog.ActionRunMCPPrompt:
-		if len(msg.Arguments) > 0 && msg.Args == nil {
+		// A slash command never enters the prompt queue: while the agent
+		// is busy it reports a warning instead (DESIGN.md §7.2).
+		if m.isAgentBusy() {
 			m.dialog.CloseFrontDialog()
+			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before running a command..."))
+			break
+		}
+		args := mergeArgumentValues(msg.Prefill, msg.Args)
+		if missing := missingRequiredArguments(msg.Arguments, args); len(missing) > 0 {
+			prefilled := msg
+			prefilled.Prefill = args
+			prefilled.Args = nil
+			m.dialog.CloseDialog(dialog.CommandsID)
 			title := cmp.Or(msg.Title, "MCP Prompt Arguments")
 			argsDialog := dialog.NewArguments(
 				m.com,
 				title,
 				msg.Description,
 				msg.Arguments,
-				msg, // Pass the action as the result
-			)
+				prefilled, // Pass the action as the result
+			).WithPrefill(args)
 			m.dialog.OpenDialog(argsDialog)
 			break
 		}
-		cmds = append(cmds, m.runMCPPrompt(msg.ClientID, msg.PromptID, msg.Args))
+		cmds = append(cmds, m.runMCPPrompt(msg.ClientID, msg.PromptID, args))
 	default:
 		cmds = append(cmds, util.CmdHandler(msg))
 	}
@@ -3770,6 +3809,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 						if !msg.KeepOpen {
 							m.closeCompletions()
 						}
+					case completions.CommandSelectionMsg:
+						if cmd := m.applyCommandSelection(msg); cmd != nil {
+							cmds = append(cmds, cmd)
+						}
 					case completions.ClosedMsg:
 						m.completionsOpen = false
 					}
@@ -3825,6 +3868,9 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					cmds = append(cmds, cmd)
 				}
 
+				// A slash command is read before trimming, so a leading
+				// space keeps the slash literal.
+				slashAtOffsetZero := slashTriggerAtOffsetZero(value)
 				value = strings.TrimSpace(value)
 				value = m.expandPastedText(value)
 				m.pastes.reset()
@@ -3851,6 +3897,23 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					return nil
 				}
 
+				// A slash command runs its action instead of reaching the
+				// agent, so it is never queued. Text after a no-argument
+				// command, and anything unknown, is sent as a prompt.
+				if name, rest, ok := ParseSlashHead(value); ok && slashAtOffsetZero {
+					if cmd, found := m.lookupSlashCommand(name); found {
+						if cmd.Slash.Arguments || !slashHasTrailingText(value, name) {
+							m.closeCompletions()
+							m.randomizePlaceholders()
+							m.historyReset()
+							if dispatch, ok := m.runSlashCommandWithArgs(cmd, rest); ok {
+								return dispatch
+							}
+						}
+					}
+				}
+
+				m.closeCompletions()
 				m.randomizePlaceholders()
 				m.historyReset()
 
@@ -3928,7 +3991,9 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				if cmd != nil {
 					cmds = append(cmds, cmd)
 				}
-			case key.Matches(msg, m.keyMap.Editor.Commands) && m.textarea.Value() == "":
+			case key.Matches(msg, m.keyMap.Editor.Commands) && m.textarea.Value() == "" && m.state != uiChat:
+				// The home screen keeps the modal palette on "/"; the
+				// session screen opens inline command completion instead.
 				if cmd := m.openCommandsDialog(); cmd != nil {
 					cmds = append(cmds, cmd)
 				}
@@ -4002,11 +4067,37 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				// Any text modification becomes the current draft.
 				m.updateHistoryDraft(curValue)
 
+				// Typing "/" on an empty session prompt opens command
+				// completion. The slash itself goes through the normal edit
+				// path (height, history, cursor) so nothing is bypassed.
+				if msg.String() == "/" && m.state == uiChat && m.homeDock == nil &&
+					!m.bangMode && m.textarea.Value() == "/" {
+					m.openSlashCompletions()
+				}
+
 				// After updating textarea, check if we need to filter completions.
 				// Skip filtering on the initial @ keystroke since items are loading async.
 				if m.completionsOpen && msg.String() != "@" {
 					newValue := m.textarea.Value()
 					newIdx := len(newValue)
+
+					// Command mode filters on the leading slash: any
+					// whitespace after it ends the command, whether the
+					// user accepted an argument or is writing prose.
+					if m.completions.Mode() == completions.ModeCommand {
+						head := ""
+						if strings.HasPrefix(newValue, "/") {
+							head = newValue[1:]
+						}
+						if len(newValue) == 0 || !strings.HasPrefix(newValue, "/") ||
+							strings.IndexFunc(head, unicode.IsSpace) >= 0 {
+							m.closeCompletions()
+							return tea.Batch(cmds...)
+						}
+						m.completionsQuery = head
+						m.completions.Filter(m.completionsQuery)
+						return tea.Batch(cmds...)
+					}
 
 					// Close completions if cursor moved before start.
 					if newIdx <= m.completionsStartIndex {
@@ -5783,6 +5874,20 @@ func (m *UI) clipPlaceholder(text string) string {
 		return text
 	}
 	return ansi.Truncate(text, width, "…")
+}
+
+// composerPlaceholder resolves the editor placeholder for the current
+// surface (DESIGN.md §7.2): the home question stays quiet, the session
+// composer invites an ask, and bang mode invites a command.
+func (m *UI) composerPlaceholder() string {
+	switch {
+	case m.homePrompt:
+		return homePlaceholder
+	case m.bangMode:
+		return m.clipPlaceholder(fmt.Sprintf("Run a command %q", m.shellExample))
+	default:
+		return m.clipPlaceholder(fmt.Sprintf("Ask anything %q", m.askExample))
+	}
 }
 
 // renderEditorView renders the editor view with attachments if any.

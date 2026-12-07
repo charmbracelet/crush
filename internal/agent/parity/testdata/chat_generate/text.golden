@@ -1,0 +1,27 @@
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "Hello there"
+    }
+  ],
+  "finish_reason": "stop",
+  "usage": {
+    "input_tokens": 8,
+    "output_tokens": 4,
+    "total_tokens": 15,
+    "reasoning_tokens": 2,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 3
+  },
+  "provider_metadata": {
+    "openai": {
+      "type": "openai.metadata",
+      "data": {
+        "logprobs": null,
+        "accepted_prediction_tokens": 0,
+        "rejected_prediction_tokens": 0
+      }
+    }
+  }
+}

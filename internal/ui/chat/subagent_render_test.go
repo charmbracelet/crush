@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -45,7 +46,7 @@ func TestDispatchHeaderShowsRunModel(t *testing.T) {
 		ToolCallID: "call-1",
 		Content:    `Started subagent "audit".`,
 		Metadata:   `{"label":"sasha-audit","run_model":"hyper/glm-5"}`,
-	}, false, "/tmp")
+	}, false, os.TempDir())
 	lines := renderPlain(t, item)
 	require.Contains(t, lines[0], "Subagent → Sasha audit (model=hyper/glm-5)")
 }
@@ -78,6 +79,22 @@ func TestSubagentReportHasNoBlankTail(t *testing.T) {
 	}
 }
 
+// A subagent's first name carries the identity hue of its stable label, so
+// two roles do not look alike and an unknown label keeps a stable hue.
+func TestSubagentNameUsesIdentityHue(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	explore := RenderSubagentName(&sty, "betty-explore")
+	review := RenderSubagentName(&sty, "betty-review")
+	require.NotEqual(t, explore, review)
+	require.Contains(t, ansi.Strip(explore), "Betty explore")
+
+	unknown := RenderSubagentName(&sty, "betty-zeta-impl")
+	require.Equal(t, unknown, RenderSubagentName(&sty, "betty-zeta-impl"),
+		"an unlisted label must keep a stable hue")
+}
+
 // A dispatch goes by the label it asked for until its result names the
 // subagent, and from then on by that name, which its report shares.
 func TestDispatchAdoptsTheNameItWasGiven(t *testing.T) {
@@ -88,7 +105,7 @@ func TestDispatchAdoptsTheNameItWasGiven(t *testing.T) {
 		Name:     agent.SubagentToolName,
 		Input:    `{"prompt":"look","label":"audit"}`,
 		Finished: true,
-	}, nil, false, "/tmp")
+	}, nil, false, os.TempDir())
 	dispatch := item.(*AgentToolMessageItem)
 	require.Equal(t, "audit", dispatch.DispatchLabel())
 
@@ -108,12 +125,12 @@ func TestDispatchCollapsesToHeaderUntilExpanded(t *testing.T) {
 	sty := styles.CharmtonePantera()
 	item := NewToolMessageItem(&sty, "m", message.ToolCall{
 		ID: "c", Name: agent.SubagentToolName, Input: `{"prompt":"look","label":"r"}`, Finished: true,
-	}, &message.ToolResult{ToolCallID: "c", Metadata: `{"label":"betty-r"}`}, false, "/tmp").(*AgentToolMessageItem)
+	}, &message.ToolResult{ToolCallID: "c", Metadata: `{"label":"betty-r"}`}, false, os.TempDir()).(*AgentToolMessageItem)
 	for i := range collapsedNestedTools + 5 {
 		id := fmt.Sprintf("n%02d", i)
 		item.AddNestedTool(NewToolMessageItem(&sty, "m", message.ToolCall{
 			ID: id, Name: "read", Input: fmt.Sprintf(`{"path":"/tmp/f%02d.go"}`, i), Finished: true,
-		}, &message.ToolResult{ToolCallID: id}, false, "/tmp"))
+		}, &message.ToolResult{ToolCallID: id}, false, os.TempDir()))
 	}
 
 	lines := renderPlain(t, item)

@@ -7,6 +7,7 @@ package anthropic
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"net/http"
 	"strings"
@@ -27,6 +28,10 @@ type options struct {
 	headers   map[string]string
 	userAgent string
 	client    *http.Client
+
+	vertexProject  string
+	vertexLocation string
+	skipAuth       bool
 
 	objectMode fantasy.ObjectMode
 }
@@ -49,7 +54,7 @@ func New(opts ...Option) (fantasy.Provider, error) {
 	}
 
 	providerOptions.baseURL = strings.TrimRight(providerOptions.baseURL, "/")
-	if providerOptions.baseURL == "" {
+	if providerOptions.baseURL == "" && !providerOptions.isVertex() {
 		providerOptions.baseURL = DefaultURL
 	}
 	if providerOptions.name == "" {
@@ -70,6 +75,27 @@ func WithAPIKey(apiKey string) Option {
 	return func(o *options) {
 		o.apiKey = apiKey
 	}
+}
+
+// WithVertex configures the provider to use Vertex AI's Anthropic publisher
+// endpoint instead of the first-party Messages API.
+func WithVertex(project, location string) Option {
+	return func(o *options) {
+		o.vertexProject = project
+		o.vertexLocation = location
+	}
+}
+
+// WithSkipAuth disables credential lookup for Vertex AI and sends a dummy
+// bearer token instead. It is intended for tests and local proxies.
+func WithSkipAuth(skip bool) Option {
+	return func(o *options) {
+		o.skipAuth = skip
+	}
+}
+
+func (o options) isVertex() bool {
+	return o.vertexProject != "" && o.vertexLocation != ""
 }
 
 // WithName sets the name for the Anthropic provider.
@@ -163,6 +189,9 @@ func (a languageModel) Provider() string {
 
 func (a languageModel) send(ctx context.Context, call fantasy.Call, params *messagesRequest, stream bool) (*http.Response, error) {
 	params.Stream = stream
+	if a.options.isVertex() {
+		return a.sendVertex(ctx, call, params, stream)
+	}
 	resp, err := a.client.Do(ctx, &transport.Request{
 		Method:    http.MethodPost,
 		URL:       a.baseURL + "/v1/messages",
@@ -174,9 +203,21 @@ func (a languageModel) send(ctx context.Context, call fantasy.Call, params *mess
 		return nil, err
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
-		return nil, transport.ErrorFromResponse(resp)
+		return nil, errorFromResponse(resp)
 	}
 	return resp, nil
+}
+
+// errorFromResponse decodes an HTTP error and classifies it against the
+// canonical transient set, matching the SDK providers that mark retryable
+// payload types on an HTTP failure.
+func errorFromResponse(resp *http.Response) error {
+	err := transport.ErrorFromResponse(resp)
+	var providerErr *fantasy.ProviderError
+	if errors.As(err, &providerErr) {
+		providerErr.TransientError = fantasy.TransientStreamErrorTypes[providerErr.ErrorType]
+	}
+	return err
 }
 
 func callHeaders(call fantasy.Call) http.Header {

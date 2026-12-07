@@ -851,9 +851,9 @@ func quickStyle(o quickStyleOpts) Styles {
 		Border(panelBorder, false, false, false, true).
 		BorderForeground(o.bgBase).
 		Padding(1, 2)
-	s.Tool.PanelHover = s.Tool.Panel.
-		Background(o.bgLessVisible).
-		BorderForeground(o.bgMostVisible)
+	// Hover brightens the rule only; the raised fill stays put
+	// (DESIGN.md §7.1 supersedes the old "darken the fill" wording).
+	s.Tool.PanelHover = s.Tool.Panel.BorderForeground(o.fgBase)
 	s.Tool.PanelWarning = s.Tool.Panel.BorderForeground(o.warning)
 	s.Tool.PanelHeader = muted
 	s.Tool.PanelHeaderWarning = lipgloss.NewStyle().Foreground(o.warning)
@@ -1130,16 +1130,33 @@ func quickStyle(o quickStyleOpts) Styles {
 	}
 
 	// Raised user-message block: a surface fill behind a heavy left rule.
-	// The rule is tinted by the agent (surrogate secondary) and dims to the
-	// separator while the prompt is queued.
+	// The rule color is chosen per message from the agent identity hue;
+	// hover brightens it and pending dims it to the separator.
 	blockChrome := lipgloss.NewStyle().
 		Foreground(o.fgBase).
 		Background(o.bgLeastVisible).
 		Border(panelBorder, false, false, false, true).
 		Padding(1, 2)
-	s.Messages.BlockBlurred = blockChrome.BorderForeground(o.secondary)
-	s.Messages.BlockFocused = blockChrome.BorderForeground(o.primary)
-	s.Messages.BlockPending = blockChrome.BorderForeground(o.separator)
+	s.Messages.Block = blockChrome.BorderForeground(o.separator)
+
+	// Agent identity hues (DESIGN.md §3.2.4). Known roles get fixed
+	// theme colors; any other label hashes into the fallback palette so
+	// it keeps the same hue for the life of the session.
+	parentIdentity := o.accent
+	if parentIdentity == nil {
+		parentIdentity = o.primary
+	}
+	s.Identity.Parent = parentIdentity
+	s.Identity.Explore = o.ansiBlue
+	s.Identity.Review = o.ansiMagenta
+	s.Identity.Tests = o.ansiGreen
+	s.Identity.Docs = o.ansiYellow
+	s.Identity.Shell = o.ansiBrightBlack
+	s.Identity.Separator = o.separator
+	s.Identity.Fallback = []color.Color{
+		o.ansiBlue, o.ansiMagenta, o.ansiGreen,
+		o.ansiYellow, o.ansiCyan, o.ansiBrightBlue,
+	}
 
 	s.Messages.NoContent = lipgloss.NewStyle().Foreground(o.fgBase)
 	// The user rail is a bar, not a border: a hairline when the message is

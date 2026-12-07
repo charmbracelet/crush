@@ -30,6 +30,35 @@ const (
 	tierFallback
 )
 
+// Mode selects which kind of completion the popup is serving.
+type Mode uint
+
+const (
+	// ModeMention serves @mentions: files, MCP resources, agents, skills.
+	ModeMention Mode = iota
+	// ModeCommand serves typed slash commands.
+	ModeCommand
+)
+
+// CommandCompletionValue is one command row's value in command mode.
+type CommandCompletionValue struct {
+	ID          string
+	Name        string
+	Title       string
+	Aliases     []string
+	Description string
+	// AcceptsArguments is true when the command takes a trailing argument
+	// string. Phase 1 commands never set it.
+	AcceptsArguments bool
+}
+
+// CommandSelectionMsg is sent when a command row is selected in command mode.
+type CommandSelectionMsg struct {
+	ID               string
+	Name             string
+	AcceptsArguments bool
+}
+
 // SelectionMsg is sent when a completion is selected.
 type SelectionMsg[T any] struct {
 	Value    T
@@ -56,6 +85,9 @@ type Completions struct {
 	// State
 	open  bool
 	query string
+	// mode selects mention vs command completion. It defaults to
+	// ModeMention so existing behavior is unchanged.
+	mode Mode
 
 	// Key bindings
 	keyMap KeyMap
@@ -138,6 +170,11 @@ func (c *Completions) Query() string {
 	return c.query
 }
 
+// Mode returns the completion mode the popup is currently serving.
+func (c *Completions) Mode() Mode {
+	return c.mode
+}
+
 // Size returns the visible size of the popup.
 func (c *Completions) Size() (width, height int) {
 	visible := len(c.filtered)
@@ -153,6 +190,7 @@ func (c *Completions) KeyMap() KeyMap {
 // hostFiles names, the host application's open files, are listed first. It
 // is called off the UI goroutine.
 func (c *Completions) Open(depth, limit int, hostFiles func() []string, loadMentions func() ([]AgentCompletionValue, []SkillCompletionValue)) tea.Cmd {
+	c.mode = ModeMention
 	return func() tea.Msg {
 		var msg CompletionItemsLoadedMsg
 		var wg sync.WaitGroup
@@ -170,6 +208,33 @@ func (c *Completions) Open(depth, limit int, hostFiles func() []string, loadMent
 		wg.Wait()
 		return msg
 	}
+}
+
+// OpenCommands opens the popup in command mode, listing one "/name" row per
+// command and selecting the first. Unlike the mention path it needs no
+// loading: the catalog is already in memory.
+func (c *Completions) OpenCommands(items []CommandCompletionValue) {
+	rows := make([]list.FilterableItem, 0, len(items))
+	for _, value := range items {
+		rows = append(rows, NewCompletionItem("/"+value.Name, value, c.normalStyle, c.focusedStyle, c.matchStyle))
+	}
+
+	c.mode = ModeCommand
+	c.open = true
+	c.query = ""
+	c.allItems = rows
+	c.filtered = append([]list.FilterableItem(nil), rows...)
+	c.list.SetItems(c.filtered...)
+	c.list.SetFilter("")
+	c.list.Focus()
+
+	c.width = maxWidth
+	c.height = ordered.Clamp(len(rows), int(minHeight), int(maxHeight))
+	c.list.SetSize(c.width, c.height)
+	c.list.SelectFirst()
+	c.list.ScrollToSelected()
+
+	c.updateSize()
 }
 
 // SetItems sets the files and MCP resources and rebuilds the merged list.
@@ -245,9 +310,11 @@ func (c *Completions) SetItemsWithMentions(files []FileCompletionValue, resource
 	c.updateSize()
 }
 
-// Close closes the completions popup.
+// Close closes the completions popup and resets to mention mode, so a later
+// Open never inherits stale command rows.
 func (c *Completions) Close() {
 	c.open = false
+	c.mode = ModeMention
 }
 
 // Filter filters the completions with the given query.
@@ -261,9 +328,77 @@ func (c *Completions) Filter(query string) {
 	}
 
 	c.query = query
-	c.applyNamePriorityFilter(query)
+	if c.mode == ModeCommand {
+		c.applyCommandFilter(query)
+	} else {
+		c.applyNamePriorityFilter(query)
+	}
 
 	c.updateSize()
+}
+
+// commandHaystack is the text a command row matches against.
+func commandHaystack(v CommandCompletionValue) string {
+	return strings.ToLower(v.Name + " " + strings.Join(v.Aliases, " ") + " " + v.Title + " " + v.Description)
+}
+
+// commandTier orders a row for the current query.
+func commandTier(item list.FilterableItem, queryLower string) int {
+	if queryLower == "" {
+		return tierExactName
+	}
+	completion, ok := item.(*CompletionItem)
+	if !ok {
+		return tierFallback
+	}
+	value, ok := completion.Value().(CommandCompletionValue)
+	if !ok {
+		return tierFallback
+	}
+	if strings.EqualFold(value.Name, queryLower) {
+		return tierExactName
+	}
+	for _, alias := range value.Aliases {
+		if strings.EqualFold(alias, queryLower) {
+			return tierExactName
+		}
+	}
+	if strings.HasPrefix(strings.ToLower(value.Name), queryLower) {
+		return tierPrefixName
+	}
+	for _, alias := range value.Aliases {
+		if strings.HasPrefix(strings.ToLower(alias), queryLower) {
+			return tierPathSegment
+		}
+	}
+	return tierFallback
+}
+
+// applyCommandFilter filters command rows on their own name, aliases, title,
+// and description. It deliberately does not set fuzzy matches on the items:
+// the list's match highlighting indexes the item's filter text, which is not
+// the "/name" row text, so a fuzzy match would paint the wrong glyphs.
+func (c *Completions) applyCommandFilter(query string) {
+	queryLower := strings.ToLower(strings.TrimSpace(query))
+	filtered := make([]list.FilterableItem, 0, len(c.allItems))
+	for _, item := range c.allItems {
+		completion, ok := item.(*CompletionItem)
+		if !ok {
+			continue
+		}
+		value, ok := completion.Value().(CommandCompletionValue)
+		if !ok {
+			continue
+		}
+		if queryLower == "" || strings.Contains(commandHaystack(value), queryLower) {
+			filtered = append(filtered, item)
+		}
+	}
+	slices.SortStableFunc(filtered, func(a, b list.FilterableItem) int {
+		return commandTier(a, queryLower) - commandTier(b, queryLower)
+	})
+	c.filtered = filtered
+	c.list.SetItems(filtered...)
 }
 
 func (c *Completions) applyNamePriorityFilter(query string) {
@@ -355,14 +490,27 @@ func (c *Completions) Update(msg tea.KeyPressMsg) (tea.Msg, bool) {
 		return nil, true
 
 	case key.Matches(msg, c.keyMap.UpInsert):
+		// In command mode the popup never consumes ctrl+p: the app's
+		// palette binding must own it.
+		if c.mode == ModeCommand {
+			return nil, false
+		}
 		c.selectPrev()
 		return c.selectCurrent(true), true
 
 	case key.Matches(msg, c.keyMap.DownInsert):
+		if c.mode == ModeCommand {
+			return nil, false
+		}
 		c.selectNext()
 		return c.selectCurrent(true), true
 
 	case key.Matches(msg, c.keyMap.Select):
+		// Nothing matched: let the key through so typing an unknown
+		// command can still be submitted as a prompt.
+		if c.mode == ModeCommand && !c.HasItems() {
+			return nil, false
+		}
 		return c.selectCurrent(false), true
 
 	case key.Matches(msg, c.keyMap.Cancel):
@@ -416,6 +564,18 @@ func (c *Completions) selectCurrent(keepOpen bool) tea.Msg {
 
 	if !keepOpen {
 		c.open = false
+	}
+
+	if c.mode == ModeCommand {
+		value, ok := item.Value().(CommandCompletionValue)
+		if !ok {
+			return nil
+		}
+		return CommandSelectionMsg{
+			ID:               value.ID,
+			Name:             value.Name,
+			AcceptsArguments: value.AcceptsArguments,
+		}
 	}
 
 	switch item := item.Value().(type) {

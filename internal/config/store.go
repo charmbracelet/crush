@@ -1279,6 +1279,15 @@ func NewTestStore(cfg *Config, loadedPaths ...string) *ConfigStore {
 	}
 }
 
+// NewTestStoreWithDir creates a ConfigStore for testing purposes with an
+// explicit working directory, since the store's working directory is normally
+// only set while loading config from disk.
+func NewTestStoreWithDir(cfg *Config, dir string) *ConfigStore {
+	store := NewTestStore(cfg)
+	store.workingDir = dir
+	return store
+}
+
 // ImportCopilot attempts to import a GitHub Copilot token from disk.
 func (s *ConfigStore) ImportCopilot() (*oauth.Token, bool) {
 	if s.HasConfigField(ScopeGlobal, "providers.copilot.api_key") || s.HasConfigField(ScopeGlobal, "providers.copilot.oauth") {

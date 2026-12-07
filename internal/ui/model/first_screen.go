@@ -308,8 +308,13 @@ func homeElapsed(d time.Duration) string {
 	return fmt.Sprintf("%dm %02ds", int(d.Minutes()), int(d.Seconds())%60)
 }
 
-// ensoArcFrame returns the current working glyph.
+// ensoArcFrame returns the current working glyph. Under reduced motion the
+// four-frame arc is replaced by the static half ring, so the working state
+// keeps a glyph without moving (DESIGN.md section 3.2.5).
 func (m *UI) ensoArcFrame() string {
+	if m.reduceMotion {
+		return ensoHalf
+	}
 	return ensoArc[m.homeFrame%len(ensoArc)]
 }
 

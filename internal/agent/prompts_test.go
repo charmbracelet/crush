@@ -117,11 +117,11 @@ func TestValidatePromptsRejectsUnknownName(t *testing.T) {
 	t.Parallel()
 
 	cfg := &config.Config{Options: &config.Options{
-		Prompts: config.PromptPaths{"codr": "/tmp/x.md"},
+		Prompts: config.PromptPaths{"codr": filepath.Join(os.TempDir(), "x.md")},
 	}}
 	require.ErrorContains(t, cfg.ValidatePrompts(), `unknown prompt "codr"`)
 
-	cfg.Options.Prompts = config.PromptPaths{"coder": "/tmp/x.md"}
+	cfg.Options.Prompts = config.PromptPaths{"coder": filepath.Join(os.TempDir(), "x.md")}
 	require.NoError(t, cfg.ValidatePrompts())
 }
 

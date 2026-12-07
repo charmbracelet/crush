@@ -1,0 +1,50 @@
+[
+  {
+    "type": "tool_input_start",
+    "id": "call_1",
+    "tool_call_name": "get_weather"
+  },
+  {
+    "type": "tool_input_delta",
+    "id": "call_1",
+    "delta": "{\"city\":"
+  },
+  {
+    "type": "tool_input_delta",
+    "id": "call_1",
+    "delta": "\"Paris\"}"
+  },
+  {
+    "type": "tool_input_end",
+    "id": "call_1"
+  },
+  {
+    "type": "tool_call",
+    "id": "call_1",
+    "tool_call_name": "get_weather",
+    "tool_call_input": "{\"city\":\"Paris\"}"
+  },
+  {
+    "type": "warnings",
+    "warnings": [
+      {
+        "type": "other",
+        "message": "stream ended without finish_reason; assuming tool-call turn"
+      }
+    ]
+  },
+  {
+    "type": "finish",
+    "finish_reason": "tool-calls",
+    "provider_metadata": {
+      "openai": {
+        "type": "openai.metadata",
+        "data": {
+          "logprobs": null,
+          "accepted_prediction_tokens": 0,
+          "rejected_prediction_tokens": 0
+        }
+      }
+    }
+  }
+]

@@ -182,6 +182,11 @@ func (a languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.S
 					messageID = payload.Message.ID
 					usage = payload.Message.Usage
 				}
+				// The SDK treats message_start as an unhandled event and emits
+				// a keepalive for it; mirror that for stream parity.
+				if !emit(fantasy.StreamPart{Type: fantasy.StreamPartTypeKeepalive}) {
+					return
+				}
 
 			case "content_block_start":
 				if payload.ContentBlock == nil {
@@ -338,6 +343,11 @@ func (a languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.S
 				}
 				if payload.Usage != nil {
 					usage.OutputTokens = payload.Usage.OutputTokens
+				}
+				// The SDK treats message_delta as an unhandled event and emits
+				// a keepalive for it; mirror that for stream parity.
+				if !emit(fantasy.StreamPart{Type: fantasy.StreamPartTypeKeepalive}) {
+					return
 				}
 
 			case "message_stop":

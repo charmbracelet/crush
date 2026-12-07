@@ -1,0 +1,24 @@
+{
+  "object": {
+    "count": 2,
+    "name": "widget"
+  },
+  "raw_text": "{\"name\":\"widget\",\"count\":2}",
+  "usage": {
+    "input_tokens": 12,
+    "output_tokens": 8,
+    "total_tokens": 20,
+    "reasoning_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0
+  },
+  "finish_reason": "tool-calls",
+  "provider_metadata": {
+    "openai": {
+      "type": "openai.responses.metadata",
+      "data": {
+        "response_id": "resp_tool"
+      }
+    }
+  }
+}

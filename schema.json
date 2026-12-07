@@ -607,6 +607,17 @@
           "type": "array",
           "description": "Paths to directories containing Agent Skills (folders with SKILL.md files)"
         },
+        "agents_paths": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "~/.config/crush/agents",
+              "./.crush/agents"
+            ]
+          },
+          "type": "array",
+          "description": "Paths to directories containing custom agent Markdown files"
+        },
         "tui": {
           "$ref": "#/$defs/TUIOptions",
           "description": "Terminal user interface options"

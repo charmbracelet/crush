@@ -1,6 +1,8 @@
 package herdr
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -152,7 +154,7 @@ func TestRegisterInitial(t *testing.T) {
 // complete, valid-looking environment.
 func TestInitDisabledUnderTest(t *testing.T) {
 	t.Setenv("HERDR_ENV", "1")
-	t.Setenv("HERDR_SOCKET_PATH", "/tmp/does-not-matter.sock")
+	t.Setenv("HERDR_SOCKET_PATH", filepath.Join(os.TempDir(), "does-not-matter.sock"))
 	t.Setenv("HERDR_PANE_ID", "test:pane")
 	assert.Nil(t, newFromEnv())
 }

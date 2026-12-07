@@ -783,6 +783,16 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 	// Project specific skills dirs.
 	c.Options.SkillsPaths = append(c.Options.SkillsPaths, ProjectSkillsDir(workingDir)...)
 
+	// Add the default custom agent directories if not already present.
+	for _, dir := range GlobalAgentsDirs() {
+		if !slices.Contains(c.Options.AgentsPaths, dir) {
+			c.Options.AgentsPaths = append(c.Options.AgentsPaths, dir)
+		}
+	}
+
+	// Project specific custom agent dirs.
+	c.Options.AgentsPaths = append(c.Options.AgentsPaths, ProjectAgentsDirs(workingDir)...)
+
 	if str, ok := os.LookupEnv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE"); ok {
 		c.Options.DisableProviderAutoUpdate, _ = strconv.ParseBool(str)
 	}
@@ -832,6 +842,25 @@ func lspDefaultsManager() *powernapConfig.Manager {
 		powernapDefaults = m
 	})
 	return powernapDefaults
+}
+
+// CloneLSPDefaults returns a new powernap manager populated from the cached
+// default LSP catalog. Callers may add, remove, or replace servers on the
+// returned manager without affecting the shared cache or other callers.
+//
+// The server configs are shallow-copied: the returned manager only reads
+// them after construction, so sharing their nested slices and maps is safe.
+// Building a catalog from scratch parses the embedded JSON on every call,
+// which is expensive; cloning the cache avoids repeating that work for every
+// workspace.
+func CloneLSPDefaults() *powernapConfig.Manager {
+	src := lspDefaultsManager().GetServers()
+	m := powernapConfig.NewManager()
+	for name, server := range src {
+		cp := *server
+		m.AddServer(name, &cp)
+	}
+	return m
 }
 
 // applyLSPDefaults applies default values from powernap to LSP configurations

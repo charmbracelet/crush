@@ -1,0 +1,47 @@
+{
+  "content": [
+    {
+      "type": "reasoning",
+      "text": "Think",
+      "provider_metadata": {
+        "openai": {
+          "type": "openai.responses.reasoning_metadata",
+          "data": {
+            "item_id": "rs_gen",
+            "encrypted_content": "enc-gen",
+            "summary": [
+              "Think"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "text",
+      "text": "Done"
+    },
+    {
+      "type": "tool-call",
+      "tool_call_id": "call_gen",
+      "tool_name": "get_weather",
+      "input": "{\"city\":\"Paris\"}"
+    }
+  ],
+  "finish_reason": "tool-calls",
+  "usage": {
+    "input_tokens": 15,
+    "output_tokens": 6,
+    "total_tokens": 26,
+    "reasoning_tokens": 2,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 5
+  },
+  "provider_metadata": {
+    "openai": {
+      "type": "openai.responses.metadata",
+      "data": {
+        "response_id": "resp_gen_tool"
+      }
+    }
+  }
+}

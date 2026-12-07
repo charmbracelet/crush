@@ -178,8 +178,7 @@ Covers message display, the input/composer, and pasted context. Item 13 reuses
 the panel primitive from item 1 where the shapes overlap.
 
 Typed `/` commands and the foundational session-screen work are specified in
-`docs/design/DESIGN.md` §§5–7 and tracked by
-`docs/plans/session-commands-phase01.md`. Item 13 below is the same raised
+`docs/design/DESIGN.md` §§5–7. Item 13 below is the same raised
 block as DESIGN.md §7.1; item 1 is the panel primitive it reuses.
 
 ---

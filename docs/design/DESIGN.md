@@ -1221,7 +1221,7 @@ not interchangeable:
 | Design Phase 1–3 | This document, sections 1–3 | Understand the fork, compare with opencode, specify the design. |
 | Design Phase 4 | `docs/plans/design-phase4.md` | Implementation of the delegation work specified here; its own Steps 0–2. |
 | Delivery S0–S5 | Sections 6–7 below | Session-screen P0 delivery phases. |
-| H1 | `docs/plans/home-screen.md` | Home-screen delivery, implementing section 3.3. |
+| H1 | Section 8 below | Home-screen delivery, implementing section 3.3. |
 
 Historical documents use "Phase 0–5" to mean delivery phases S0–S5. Read
 them with that translation; do not read them as DESIGN phases.
@@ -1295,9 +1295,8 @@ come from that one catalog; the palette keeps its System/User/MCP tabs.
 ### 6.4 Status
 
 Implemented and verified: palette output byte-identical to the pre-refactor
-rendering, full UI test suite green, no golden changes. Execution detail and
-test names live in `docs/plans/session-commands-phase01.md`; the PR is tracked
-on the status board.
+rendering, full UI test suite green, no golden changes. The PR is tracked on
+the status board.
 
 ## 7. Remaining session P0 (delivery S3–S5, planned)
 
@@ -1368,10 +1367,7 @@ Known gaps against this design, all scheduled above:
 | --- | --- | --- |
 | `docs/design/DESIGN.md` | Design truth, phase glossary, status of design | **Authoritative** |
 | `docs/plans/README.md` | Status board: what is implemented, what is planned | Status only |
-| `docs/plans/home-screen.md` | H1 execution record | Implements section 3.3 |
 | `docs/plans/design-phase4.md` | Delegation Phase 4 execution plan | Implements sections 3.2.4, 3.6, 3.7 |
-| `docs/plans/session-screen-p0-parity.md` | Historical P0 proposal | Superseded by sections 6–7 |
-| `docs/plans/session-commands-phase01.md` | S0–S5 execution record and test names | Implements sections 6–7 |
 | `docs/plans/opencode-parity-todos.md` | Flat parity checklists | Checklists only; design comes from here |
 | `docs/tui-comparison/README.md` | Dated captures and observations | Reference, never status or design |
 | `docs/audit/tui.md` | Visual audit findings and artifacts | Reference |

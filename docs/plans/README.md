@@ -27,8 +27,8 @@ Last updated: 2026-12-06.
 | [`build-size-and-time.md`](build-size-and-time.md) | **Implemented** Step 0, Tiers 1–3; Tier 4 is analysis only | Binary size and compile-time work: build tags, `liteprovider`, UPX |
 | [`liteprovider-implementation.md`](liteprovider-implementation.md) | **Implemented** C1–C7, C9; **C8 partial**; Google/Bedrock not ported | In-repo HTTP+SSE provider stack behind `-tags liteprovider` |
 | [`opencode-parity-todos.md`](opencode-parity-todos.md) | **In progress** (items 6, 15, 17, 19 done; retry section not started) | OpenCode parity: tool views, session screen, retry logic |
-| [`session-screen-p0-parity.md`](session-screen-p0-parity.md) | **Historical proposal** — S0–S2 implemented; see DESIGN.md §§5–7 | Session screen P0 parity incl. typed `/` commands |
-| [`session-commands-phase01.md`](session-commands-phase01.md) | Phases 0–2 **implemented** (PR #3); Phases 3–5 **planned** | Shared command catalog + typed `/`; Phase 3 raised block, Phase 4 composer/footer, Phase 5 polish |
+| Session screen P0 (S0–S5) | S0–S2 **implemented** (PR #3); S3–S5 **planned** | Tracked in `docs/design/DESIGN.md` §§5–8; no separate plan file |
+| Home screen (H1) | **Implemented** | Tracked in `docs/design/DESIGN.md` §§5.2, 8; no separate plan file |
 | [`design-phase4.md`](design-phase4.md) | **Partial** — Step 0 + data-model half of Step 1 done; rest planning | UI Phase 4: baseline/golden harness, agent identity colors, delegation tree |
 | [`test-improvements-plan.md`](test-improvements-plan.md) | **Implemented** U1–U12; U4 (golden regen) blocked | Test suite runtime/stability work derived from `TESTS_IMPROVEMENTS.md` |
 | [`TESTS_IMPROVEMENTS.md`](TESTS_IMPROVEMENTS.md) | **Analysis** (source for the plan above) | Read-only investigation of the Go test suite |
@@ -38,7 +38,6 @@ Last updated: 2026-12-06.
 | [`provider-registration-migration.md`](provider-registration-migration.md) | **Proposal** — not implemented | Move provider registration/auth to packages + credential store |
 | [`hooks-backlog.md`](hooks-backlog.md) | **Backlog** — unimplemented ideas | Future hooks features (not part of the current contract) |
 | [`config-backlog.md`](config-backlog.md) | **Backlog** — unimplemented ideas | Future config features (not part of the current contract) |
-| [`home-screen.md`](home-screen.md) | **Implemented** | DESIGN §3.3 home refinements: footer, status/hint rows, 44-col gate, wordmark, resume removal |
 
 Reference material (not plans): [`docs/design/DESIGN.md`](../design/DESIGN.md)
 (design authority; status tracked here and in its §§4, 8),

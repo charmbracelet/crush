@@ -204,6 +204,7 @@ type SessionAgent interface {
 	QueuedPrompts(sessionID string) int
 	QueuedPromptsList(sessionID string) []string
 	ClearQueue(sessionID string)
+	CancelQueuedPrompt(sessionID, prompt string, nth int) bool
 	AddNote(sessionID, text string)
 	Summarize(context.Context, string, Model, fantasy.ProviderOptions, func(context.Context, *fantasy.ProviderError) error) error
 	Model() Model
@@ -2439,6 +2440,43 @@ func (a *sessionAgent) ClearQueue(sessionID string) {
 		slog.Debug("Clearing queued prompts", "session_id", sessionID)
 		a.clearQueueAndNotify(sessionID)
 	}
+}
+
+// CancelQueuedPrompt takes one prompt the user queued out of the queue: the
+// nth, counting from zero, of those that read prompt, or the last of them
+// when fewer are left because earlier ones went out in the meantime. Equal
+// prompts read the same, so which one goes matters only for its place.
+// Reports and the continuations the agent queues itself are never taken.
+// It reports whether a prompt was taken.
+func (a *sessionAgent) CancelQueuedPrompt(sessionID, prompt string, nth int) bool {
+	mu := a.sessionMu(sessionID)
+	mu.Lock()
+	queued, _ := a.messageQueue.Get(sessionID)
+	at, seen := -1, 0
+	for i, call := range queued {
+		if call.Prompt != prompt || call.Report != nil || call.HiddenUserMessage || call.resumed {
+			continue
+		}
+		at = i
+		if seen == nth {
+			break
+		}
+		seen++
+	}
+	if at < 0 {
+		mu.Unlock()
+		return false
+	}
+	dropped := queued[at]
+	if rest := slices.Delete(slices.Clone(queued), at, at+1); len(rest) > 0 {
+		a.messageQueue.Set(sessionID, rest)
+	} else {
+		a.messageQueue.Del(sessionID)
+	}
+	mu.Unlock()
+	slog.Debug("Canceled a queued prompt", "session_id", sessionID)
+	a.settleDroppedCalls([]SessionAgentCall{dropped})
+	return true
 }
 
 // AddNote keeps text for the session's next prompt, which the agent reads

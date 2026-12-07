@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/anim"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -58,19 +59,33 @@ func IsQueuedUserID(id string) bool {
 
 // QueuedUserItem is a prompt queued behind the running turn. It reads like
 // the message it becomes once sent, on a yellow card until it goes out, and
-// stays last in the transcript, under the turn's output and spinner. It
-// takes no focus, so selecting the last message passes over it.
+// stays last in the transcript, under the turn's output and spinner. A
+// cancel button sits in the card's top right corner.
 type QueuedUserItem struct {
 	*list.Versioned
 	*cachedMessageItem
+	*focusableMessageItem
 
 	id     string
 	prompt string
 	user   *UserMessageItem
 	sty    *styles.Styles
+	// width is the width the item last rendered at, which places the
+	// cancel button.
+	width int
+	// cancelHovered is set while the pointer is over the cancel button.
+	cancelHovered bool
 }
 
-var _ MessageItem = (*QueuedUserItem)(nil)
+var (
+	_ MessageItem     = (*QueuedUserItem)(nil)
+	_ list.Focusable  = (*QueuedUserItem)(nil)
+	_ KeyEventHandler = (*QueuedUserItem)(nil)
+)
+
+// queuedCancelWidth is the width of a queued card's cancel button: the
+// icon with a cell of padding on each side, all of it clickable.
+const queuedCancelWidth = 3
 
 // NewQueuedUserItem creates the item that shows prompt queued, under id.
 func NewQueuedUserItem(sty *styles.Styles, id, prompt string) *QueuedUserItem {
@@ -79,13 +94,15 @@ func NewQueuedUserItem(sty *styles.Styles, id, prompt string) *QueuedUserItem {
 		Role:  message.User,
 		Parts: []message.ContentPart{message.TextContent{Text: prompt}},
 	}, nil).(*UserMessageItem)
+	v := list.NewVersioned()
 	return &QueuedUserItem{
-		Versioned:         list.NewVersioned(),
-		cachedMessageItem: &cachedMessageItem{},
-		id:                id,
-		prompt:            prompt,
-		user:              user,
-		sty:               sty,
+		Versioned:            v,
+		cachedMessageItem:    &cachedMessageItem{},
+		focusableMessageItem: newFocusableMessageItem(v),
+		id:                   id,
+		prompt:               prompt,
+		user:                 user,
+		sty:                  sty,
 	}
 }
 
@@ -98,17 +115,70 @@ func (q *QueuedUserItem) Prompt() string { return q.prompt }
 // RawRender implements [list.RawRenderable].
 func (q *QueuedUserItem) RawRender(width int) string { return q.user.RawRender(width) }
 
+// HandleKeyEvent implements [KeyEventHandler]: c and y copy the prompt, as
+// on any message.
+func (q *QueuedUserItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
+	return q.user.HandleKeyEvent(key)
+}
+
 // Render implements [list.Item]. The card spans the width the message text
-// is capped at, with a blank row above and below the prompt.
+// is capped at, with a blank row above and below the prompt; the cancel
+// button ends the top one.
 func (q *QueuedUserItem) Render(width int) string {
-	if cached, ok := q.getCachedPrefixedRender(width, 0); ok {
+	q.width = width
+	var key uint64
+	if q.focused {
+		key |= 1
+	}
+	if q.cancelHovered {
+		key |= 2
+	}
+	if cached, ok := q.getCachedPrefixedRender(width, key); ok {
 		return cached
 	}
-	body := "\n" + q.RawRender(width) + "\n"
-	out := prefixLines(body, q.sty.Messages.UserQueued.Render())
-	out = wash(out, min(width, maxTextWidth+MessageLeftPaddingTotal), q.sty.Messages.UserQueuedBg)
-	q.setCachedPrefixedRender(out, width, 0)
+	bar := q.sty.Messages.UserQueued
+	cancel := q.sty.Messages.QueuedCancel
+	if q.focused {
+		bar = q.sty.Messages.UserQueuedFocused
+		cancel = q.sty.Messages.QueuedCancelFocused
+	}
+	if q.cancelHovered {
+		cancel = q.sty.Messages.QueuedCancelHovered
+	}
+	card := queuedCardWidth(width)
+	var top string
+	if gap := card - MessageLeftPaddingTotal - queuedCancelWidth; gap >= 0 {
+		top = strings.Repeat(" ", gap) + cancel.Render(" "+styles.RemoveIcon+" ")
+	}
+	body := top + "\n" + q.RawRender(width) + "\n"
+	out := wash(prefixLines(body, bar.Render()), card, q.sty.Messages.UserQueuedBg)
+	q.setCachedPrefixedRender(out, width, key)
 	return out
+}
+
+// CancelAt reports whether x, y within the item, as it last rendered, is on
+// its cancel button.
+func (q *QueuedUserItem) CancelAt(x, y int) bool {
+	card := queuedCardWidth(q.width)
+	return y == 0 && card >= MessageLeftPaddingTotal+queuedCancelWidth &&
+		x >= card-queuedCancelWidth && x < card
+}
+
+// SetCancelHovered lights the cancel button up while the pointer is over
+// it, and reports whether that changed.
+func (q *QueuedUserItem) SetCancelHovered(hovered bool) bool {
+	if q.cancelHovered == hovered {
+		return false
+	}
+	q.cancelHovered = hovered
+	q.Bump()
+	return true
+}
+
+// queuedCardWidth is the width of a queued card in a chat width cells wide:
+// as wide as message text gets.
+func queuedCardWidth(width int) int {
+	return min(width, maxTextWidth+MessageLeftPaddingTotal)
 }
 
 // clearCache implements [cacheClearable], for the message rendered inside

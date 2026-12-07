@@ -789,6 +789,22 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionPromptClear(w http.Respons
 	w.WriteHeader(http.StatusOK)
 }
 
+// handlePostWorkspaceAgentSessionPromptCancel takes one prompt out of the
+// session's queue and reports whether it was still queued.
+func (c *controllerV1) handlePostWorkspaceAgentSessionPromptCancel(w http.ResponseWriter, r *http.Request) {
+	var req proto.QueuedPromptCancel
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Nth < 0 {
+		jsonError(w, http.StatusBadRequest, "failed to decode request")
+		return
+	}
+	canceled, err := c.backend.CancelQueuedPrompt(r.PathValue("id"), r.PathValue("sid"), req.Prompt, req.Nth)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, canceled)
+}
+
 // handlePostWorkspaceAgentSessionNote keeps a note for the session's next prompt.
 func (c *controllerV1) handlePostWorkspaceAgentSessionNote(w http.ResponseWriter, r *http.Request) {
 	var note proto.SessionNote

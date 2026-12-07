@@ -1521,11 +1521,19 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
-		// The to-do pill opens and closes its list. Focus stays where it
+		// The to-do pill opens and closes its list, and a queued message's
+		// cancel button takes it out of the queue. Focus stays where it
 		// was, so the editor keeps what is being typed.
 		if m.todoPillAt(msg.X, msg.Y) {
 			m.togglePillsExpanded()
 			m.hoverTodoPill(msg.X, msg.Y)
+			m.lastActivation = activatedBy(msg)
+			break
+		}
+		if item := m.queuedCancelAt(msg.X, msg.Y); item != nil {
+			if cmd := m.cancelQueued(item); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
 			m.lastActivation = activatedBy(msg)
 			break
 		}
@@ -1587,10 +1595,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		// Without a button held the pointer only hovers, which the to-do
-		// pill answers. It must not edge-scroll the chat, which follows a
-		// drag.
+		// pill and the queued messages' cancel buttons answer. It must not
+		// edge-scroll the chat, which follows a drag.
 		if msg.Button == tea.MouseNone && !m.chat.mouseDown && !m.textareaMouseSelecting {
-			if m.activeInline == nil && !m.hoverTodoPill(msg.X, msg.Y) {
+			queued := m.hoverQueuedCancel(msg.X, msg.Y)
+			if m.activeInline == nil && !m.hoverTodoPill(msg.X, msg.Y) && !queued {
 				// Nothing changed, so the last frame stands.
 				m.markScrollOnly()
 			}
@@ -3937,6 +3946,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				if cmd := m.newSession(); cmd != nil {
 					cmds = append(cmds, cmd)
 				}
+			case key.Matches(msg, m.keyMap.Chat.CancelQueued) && m.chat.SelectedQueued() != nil:
+				if cmd := m.cancelQueued(m.chat.SelectedQueued()); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
 			case key.Matches(msg, m.keyMap.Chat.Expand):
 				m.chat.ToggleExpandedSelectedItem()
 			case key.Matches(msg, m.keyMap.Chat.Up):
@@ -4246,7 +4259,7 @@ func (m *UI) View() tea.View {
 	if !m.isTransparent {
 		v.BackgroundColor = m.com.Styles.Background
 	}
-	v.MouseMode = mouseMode(m.mouseEnabled, m.activeInline != nil || m.dialog.HandlesHover() || m.pillsHoverable())
+	v.MouseMode = mouseMode(m.mouseEnabled, m.activeInline != nil || m.dialog.HandlesHover() || m.pillsHoverable() || m.queuedHoverable())
 	v.ReportFocus = m.caps.ReportFocusEvents
 	v.WindowTitle = "crush " + home.Short(m.com.Workspace.WorkingDir())
 
@@ -4315,6 +4328,9 @@ func (m *UI) ShortHelp() []key.Binding {
 	switch m.state {
 	case uiInitialize:
 	case uiChat:
+		if m.focus == uiFocusMain && m.chat.SelectedQueued() != nil {
+			binds = append(binds, k.Chat.CancelQueued)
+		}
 		// Show cancel binding if agent is busy.
 		if m.isAgentBusy() {
 			cancelBinding := k.Chat.Cancel
@@ -4326,12 +4342,7 @@ func (m *UI) ShortHelp() []key.Binding {
 			binds = append(binds, cancelBinding)
 		}
 
-		switch m.focus {
-		case uiFocusEditor:
-			tab.SetHelp("tab", "focus chat")
-		default:
-			tab.SetHelp("tab", "focus editor")
-		}
+		m.setTabHelp(&tab)
 
 		binds = append(
 			binds,
@@ -4389,6 +4400,19 @@ func (m *UI) ShortHelp() []key.Binding {
 	return binds
 }
 
+// setTabHelp labels tab for where it moves the focus. From the editor it
+// selects the last queued message while any wait, which x then cancels.
+func (m *UI) setTabHelp(tab *key.Binding) {
+	switch {
+	case m.focus != uiFocusEditor:
+		tab.SetHelp("tab", "focus editor")
+	case m.chat.HasQueued():
+		tab.SetHelp("tab", "select queued")
+	default:
+		tab.SetHelp("tab", "focus chat")
+	}
+}
+
 // FullHelp implements [help.KeyMap].
 func (m *UI) FullHelp() [][]key.Binding {
 	// When an inline editor is active, show its help.
@@ -4440,12 +4464,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 
 		mainBinds := []key.Binding{}
 		tab := k.Tab
-		switch m.focus {
-		case uiFocusEditor:
-			tab.SetHelp("tab", "focus chat")
-		default:
-			tab.SetHelp("tab", "focus editor")
-		}
+		m.setTabHelp(&tab)
 
 		mainBinds = append(
 			mainBinds,
@@ -4526,6 +4545,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 					k.Chat.ClearHighlight,
 				},
 			)
+			if m.chat.SelectedQueued() != nil {
+				binds = append(binds, []key.Binding{k.Chat.CancelQueued})
+			}
 		}
 	default:
 		if m.session == nil {
@@ -6143,13 +6165,7 @@ func (m *UI) cancelAgent() tea.Cmd {
 	// Queued prompts pending: esc clears the queue, decided from the cached
 	// queue rather than a synchronous workspace probe.
 	if m.promptQueue.ServerQueued() {
-		m.com.Workspace.AgentClearQueue(m.session.ID)
-		m.promptQueue.ClearServer()
-		m.promptQueueCheckedAt = time.Now()
-		// Bump the queue generation so a fetch started before this clear
-		// cannot land and repopulate the pill we just emptied.
-		m.invalidatePromptQueue()
-		m.updateLayoutAndSize()
+		m.clearPromptQueue()
 		return nil
 	}
 

@@ -572,6 +572,7 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 | `GET`  | `{id}/agent/sessions/{sid}/jobs/running`   | How many background shells the agent has running for the session.                                |
 | `GET`  | `{id}/agent/sessions/{sid}/prompts/list`   | The waiting prompts.                                                                             |
 | `POST` | `{id}/agent/sessions/{sid}/prompts/clear`  | Throws the waiting prompts away.                                                                 |
+| `POST` | `{id}/agent/sessions/{sid}/prompts/cancel` | Throws one waiting prompt away: the `nth` (from 0) of those that read `prompt`.                  |
 | `POST` | `{id}/agent/sessions/{sid}/notes`          | Leaves a note for the next prompt.                                                               |
 | `POST` | `{id}/agent/sessions/{sid}/summarize`      | Summarizes the session so it takes up less context.                                              |
 | `POST` | `{id}/agent/sessions/{sid}/shell`          | Runs a shell command in the project, like `!` in the TUI, and returns its output and exit code.  |

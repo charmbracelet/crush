@@ -50,6 +50,9 @@ func (s *stubCoordinator) QueuedPrompts(string) int          { return 0 }
 func (s *stubCoordinator) QueuedPromptsList(string) []string { return nil }
 func (s *stubCoordinator) ClearQueue(string)                 {}
 func (s *stubCoordinator) AddNote(string, string)            {}
+
+func (s *stubCoordinator) CancelQueuedPrompt(string, string, int) bool { return false }
+
 func (s *stubCoordinator) Summarize(context.Context, string) error {
 	return nil
 }

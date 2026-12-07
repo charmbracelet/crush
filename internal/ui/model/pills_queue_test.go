@@ -1,13 +1,18 @@
 package model
 
 import (
+	"fmt"
+	"image"
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/attachments"
 	"github.com/charmbracelet/crush/internal/ui/chat"
+	"github.com/charmbracelet/crush/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
@@ -122,4 +127,80 @@ func TestPillsLeaveRoomForAttachments(t *testing.T) {
 			require.Equal(t, u.pillsAreaHeight(), strings.Count(u.pillsView, "\n")+1)
 		})
 	}
+}
+
+// cancelRecorder is a test workspace that records the queued prompts the
+// UI cancels, as "prompt#nth".
+type cancelRecorder struct {
+	*testWorkspace
+	canceled []string
+}
+
+func (w *cancelRecorder) AgentCancelQueuedPrompt(_, prompt string, nth int) bool {
+	w.canceled = append(w.canceled, fmt.Sprintf("%s#%d", prompt, nth))
+	return true
+}
+
+// findAllPainted returns where text starts on each line of frame that
+// shows it, top to bottom.
+func findAllPainted(frame, text string) []image.Point {
+	var at []image.Point
+	for y, line := range strings.Split(ansi.Strip(frame), "\n") {
+		if before, _, ok := strings.Cut(line, text); ok {
+			at = append(at, image.Pt(ansi.StringWidth(before), y))
+		}
+	}
+	return at
+}
+
+// frameCell returns the cell of u's frame at p.
+func frameCell(u *UI, p image.Point) *uv.Cell {
+	buf := uv.NewScreenBuffer(u.width, u.height)
+	uv.NewStyledString(u.View().Content).Draw(buf, buf.Bounds())
+	return buf.Line(p.Y).At(p.X)
+}
+
+// The cross on a queued message lights up under the pointer, and a click
+// on it cancels that message while the editor keeps the focus.
+func TestQueuedCancelButtonTakesClicks(t *testing.T) {
+	t.Parallel()
+	u := newTrayUI(t)
+	ws := &cancelRecorder{testWorkspace: u.com.Workspace.(*testWorkspace)}
+	u.com.Workspace = ws
+	u.focus = uiFocusEditor
+
+	crosses := findAllPainted(u.View().Content, styles.RemoveIcon)
+	require.Len(t, crosses, 2, "one cross per queued message")
+	at := crosses[1]
+	lit := func() bool {
+		bg := frameCell(u, at).Style.Bg
+		return bg != nil && rgb8(bg) == rgb8(u.com.Styles.Messages.QueuedCancelHovered.GetBackground())
+	}
+	require.False(t, lit())
+	u.Update(tea.MouseMotionMsg{X: at.X, Y: at.Y})
+	require.True(t, lit(), "the cross lights up under the pointer")
+	u.Update(tea.MouseMotionMsg{X: 2, Y: 2})
+	require.False(t, lit(), "and goes out when it leaves")
+
+	u.Update(tea.MouseClickMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
+	require.Equal(t, []string{"second#0"}, ws.canceled)
+	require.Equal(t, uiFocusEditor, u.focus, "the editor keeps the focus")
+	require.Len(t, u.chat.Queued(), 1)
+	require.Equal(t, "first", u.chat.Queued()[0].Prompt())
+}
+
+// A selected queued message stays selected while the reply grows above it.
+func TestQueuedSelectionSurvivesNewMessages(t *testing.T) {
+	t.Parallel()
+	u := newTestUI()
+	u.session = &session.Session{ID: "s1"}
+	u.promptQueue.SetFetched([]string{"first", "second"})
+	u.syncQueuedItems()
+	first := u.chat.Queued()[0]
+	u.chat.SetSelected(u.chat.Len() - 2)
+	require.Same(t, first, u.chat.SelectedQueued())
+
+	u.chat.AppendMessages(testMessageItem{id: "reply", text: "Here are reasons"})
+	require.Equal(t, []string{"reply", "queued: first", "queued: second"}, transcript(u))
+	require.Same(t, first, u.chat.SelectedQueued())
 }

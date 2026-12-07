@@ -357,6 +357,12 @@ type Styles struct {
 		ToolCallCompact  lipgloss.Style
 		ToolCallBlurred  lipgloss.Style
 
+		// Queued prompt card styles.
+		UserQueuedFocused   lipgloss.Style // Bar of the selected queued prompt.
+		QueuedCancel        lipgloss.Style // Cancel button at rest.
+		QueuedCancelFocused lipgloss.Style // Cancel button on the selected card.
+		QueuedCancelHovered lipgloss.Style // Cancel button under the pointer.
+
 		// Shell (bang mode) item styles.
 		ShellBarFocused    lipgloss.Style // Left vertical bar when focused.
 		ShellBarBlurred    lipgloss.Style // Left vertical bar when blurred.

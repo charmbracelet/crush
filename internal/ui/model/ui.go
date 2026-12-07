@@ -313,6 +313,29 @@ type UI struct {
 	frameDirty       bool
 	frameSkipPut     bool
 	frameGCArmed     bool
+	// frameScrollOnly records whether the frame being rendered now came
+	// from an update that changed only the chat scroll position or
+	// selection. It is set by currentFrameKey and read by Draw to skip
+	// rebuilding chrome that cannot have changed. Unlike scrollOnlyUpdate
+	// it survives into Draw (View consumes the update flag first).
+	frameScrollOnly bool
+	// editorDrawCache memoizes the decoded composer output so a scroll-only
+	// frame can blit it instead of rebuilding and re-parsing the editor.
+	// It is dropped on any non-scroll frame.
+	editorDrawCache      *chatDrawCache
+	editorDrawCacheWidth int
+	// canvas is reused across frames so a redraw does not allocate a fresh
+	// screen grid (hundreds of KB) every time. It is reallocated only when
+	// the terminal size changes.
+	canvas      uv.ScreenBuffer
+	canvasW     int
+	canvasH     int
+	canvasValid bool
+	// canvasSynced records that canvas holds the frame currently displayed.
+	// A memoized frame served from the frame cache returns before drawing,
+	// so the canvas can lag behind the shown frame; the next scroll-only
+	// frame must then repaint fully before it can reuse the chrome cells.
+	canvasSynced bool
 	// planReadySessionID holds the session whose plan run emitted the
 	// plan-ready marker but has not been confirmed for execution yet. It
 	// lets the user reopen the handoff prompt after dismissing it.
@@ -4331,6 +4354,30 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	return tea.Sequence(cmds...)
 }
 
+// canScrollPartialDraw reports whether this frame may repaint only the chat
+// region and reuse the rest of the canvas. It requires a scroll-only update
+// whose canvas still matches the displayed frame, no overlay that could cover
+// the chat rectangle, and a draw target that is the persistent canvas itself.
+func (m *UI) canScrollPartialDraw(scr uv.Screen) bool {
+	if !m.frameScrollOnly || !m.canvasSynced || m.canvas.RenderBuffer == nil {
+		return false
+	}
+	if m.state != uiChat || !m.hasSession() {
+		return false
+	}
+	if m.activeInline != nil || m.homeDock != nil {
+		return false
+	}
+	if m.dialog.HasDialogs() || m.composerAutocompleteVisible() {
+		return false
+	}
+	if m.isCompact && m.detailsOpen {
+		return false
+	}
+	sb, ok := scr.(uv.ScreenBuffer)
+	return ok && sb.RenderBuffer == m.canvas.RenderBuffer
+}
+
 // Draw implements [uv.Drawable] and draws the UI model.
 func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	layout := m.generateLayout(area.Dx(), area.Dy())
@@ -4351,8 +4398,16 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		m.updateSidebarScrollState()
 	}
 
-	// Clear the screen first
-	screen.Clear(scr)
+	// A scroll-only frame changes nothing but the chat viewport. When the
+	// reused canvas already holds the rest of the frame, repaint only the
+	// chat rectangle and reuse the chrome instead of clearing and
+	// redrawing the whole screen.
+	partial := m.canScrollPartialDraw(scr)
+
+	if !partial {
+		// Clear the screen first
+		screen.Clear(scr)
+	}
 
 	switch m.state {
 	case uiOnboarding, uiLanding:
@@ -4378,42 +4433,69 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		main.Draw(scr, layout.main)
 
 	case uiChat:
-		if !m.isCompact {
+		if !partial && !m.isCompact {
 			m.drawSidebar(scr, layout.sidebar)
 		}
 
-		m.chat.Draw(scr, layout.main)
-		if layout.pills.Dy() > 0 && m.pillsView != "" {
-			uv.NewStyledString(m.pillsView).Draw(scr, layout.pills)
+		if m.frameScrollOnly {
+			m.chat.DrawScroll(scr, layout.main)
+		} else {
+			m.chat.Draw(scr, layout.main)
 		}
+		if !partial {
+			if layout.pills.Dy() > 0 && m.pillsView != "" {
+				uv.NewStyledString(m.pillsView).Draw(scr, layout.pills)
+			}
 
-		if m.activeInline != nil {
-			m.activeInline.SetFocused(m.focus == uiFocusEditor)
-			if collapsed, ok := m.collapsedInlineEditor(); ok {
-				collapsed.DrawCollapsed(scr, layout.editor)
+			if m.activeInline != nil {
+				m.activeInline.SetFocused(m.focus == uiFocusEditor)
+				if collapsed, ok := m.collapsedInlineEditor(); ok {
+					collapsed.DrawCollapsed(scr, layout.editor)
+					m.inlineCursor = nil
+				} else {
+					m.inlineCursor = m.activeInline.Draw(scr, layout.editor)
+				}
+			} else if m.homeDock != nil {
+				// The first send is still docking: keep drawing the home
+				// prompt surface until the prompt settles in the chat chrome.
+				editor := uv.NewStyledString(m.firstScreenEditorView(layout.editor.Dx()))
+				editor.Draw(scr, layout.editor)
 				m.inlineCursor = nil
 			} else {
-				m.inlineCursor = m.activeInline.Draw(scr, layout.editor)
+				editorWidth := scr.Bounds().Dx()
+				if !m.isCompact {
+					editorWidth -= layout.sidebar.Dx()
+				}
+				method, methodOK := scr.WidthMethod().(ansi.Method)
+				if m.frameScrollOnly && methodOK && m.editorDrawCache != nil &&
+					m.editorDrawCache.method == method &&
+					m.editorDrawCacheWidth == editorWidth {
+					// The composer cannot have changed on a scroll-only frame;
+					// reuse its decoded cells instead of rebuilding and
+					// re-parsing the same string.
+					drawCachedBuffer(scr, layout.editor, m.editorDrawCache.buf)
+				} else {
+					editorView := m.renderEditorView(editorWidth)
+					if m.frameScrollOnly && methodOK {
+						// First scroll frame after a change: build the cache so
+						// the rest of the scroll burst can blit it.
+						m.editorDrawCache = newChatDrawCache(editorView, method)
+						m.editorDrawCacheWidth = editorWidth
+						drawCachedBuffer(scr, layout.editor, m.editorDrawCache.buf)
+					} else {
+						// A non-scroll frame may change the composer; drop the
+						// cache and render normally.
+						m.editorDrawCache = nil
+						uv.NewStyledString(editorView).Draw(scr, layout.editor)
+					}
+				}
+				m.inlineCursor = nil
 			}
-		} else if m.homeDock != nil {
-			// The first send is still docking: keep drawing the home
-			// prompt surface until the prompt settles in the chat chrome.
-			editor := uv.NewStyledString(m.firstScreenEditorView(layout.editor.Dx()))
-			editor.Draw(scr, layout.editor)
-			m.inlineCursor = nil
-		} else {
-			editorWidth := scr.Bounds().Dx()
-			if !m.isCompact {
-				editorWidth -= layout.sidebar.Dx()
-			}
-			editor := uv.NewStyledString(m.renderEditorView(editorWidth))
-			editor.Draw(scr, layout.editor)
-			m.inlineCursor = nil
-		}
 
-		// Draw details overlay in compact mode when open
-		if m.isCompact && m.detailsOpen {
-			m.drawSessionDetails(scr, layout.sessionDetails)
+			// Draw details overlay in compact mode when open
+			if m.isCompact && m.detailsOpen {
+				m.drawSessionDetails(scr, layout.sessionDetails)
+			}
 		}
 	}
 
@@ -4421,16 +4503,18 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	// Add status and help layer. The home screen draws its own anchored
 	// key bar; notifications still paint over it.
-	m.status.SetHideHelp(isHome)
-	if isHome {
-		uv.NewStyledString(m.homeFooter(layout.status.Dx())).Draw(scr, layout.status)
+	if !partial {
+		m.status.SetHideHelp(isHome)
+		if isHome {
+			uv.NewStyledString(m.homeFooter(layout.status.Dx())).Draw(scr, layout.status)
+		}
+		m.status.SetMode(m.mode, m.permModeCached())
+		m.status.Draw(scr, layout.status)
 	}
-	m.status.SetMode(m.mode, m.permModeCached())
-	m.status.Draw(scr, layout.status)
 
 	// Draw completions popup if open. OpenCode only shows the popup when
 	// the prompt has enough vertical room to keep it from covering the box.
-	if m.composerAutocompleteVisible() {
+	if !partial && m.composerAutocompleteVisible() {
 		w, h := m.completions.Size()
 		x := m.completionsPositionStart.X
 		y := m.completionsPositionStart.Y - h
@@ -4544,13 +4628,25 @@ func (m *UI) View() tea.View {
 		if content, cursor, ok := m.frames.get(key); ok {
 			v.Content = content
 			v.Cursor = cursor
+			// The frame came from the cache without drawing, so the canvas
+			// may still hold an older frame. Force the next partial-draw
+			// candidate to repaint fully.
+			m.canvasSynced = false
 			m.applyTerminalStatus(&v)
 			return v
 		}
 	}
 
-	canvas := uv.NewScreenBuffer(m.width, m.height)
+	canvas := m.canvas
+	if !m.canvasValid || m.canvasW != m.width || m.canvasH != m.height {
+		canvas = uv.NewScreenBuffer(m.width, m.height)
+		m.canvas = canvas
+		m.canvasW, m.canvasH = m.width, m.height
+		m.canvasValid = true
+		m.canvasSynced = false
+	}
 	v.Cursor = m.Draw(canvas, canvas.Bounds())
+	m.canvasSynced = true
 
 	content := strings.ReplaceAll(canvas.Render(), "\r\n", "\n") // normalize newlines
 	contentLines := strings.Split(content, "\n")

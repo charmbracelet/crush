@@ -1,0 +1,18 @@
+[
+  {
+    "type": "text_start",
+    "id": "msg_5"
+  },
+  {
+    "type": "text_delta",
+    "id": "msg_5",
+    "delta": "partial"
+  },
+  {
+    "type": "error",
+    "error": {
+      "message": "boom (code: server_error)",
+      "title": "response error"
+    }
+  }
+]

@@ -77,7 +77,7 @@ func (a languageModel) sendVertex(ctx context.Context, call fantasy.Call, params
 		return nil, err
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
-		return nil, transport.ErrorFromResponse(resp)
+		return nil, errorFromResponse(resp)
 	}
 	return resp, nil
 }

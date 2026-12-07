@@ -1,0 +1,47 @@
+[
+  {
+    "type": "tool_input_start",
+    "id": "call_9",
+    "tool_call_name": "get_weather"
+  },
+  {
+    "type": "tool_input_delta",
+    "id": "call_9",
+    "delta": "{\"city\":"
+  },
+  {
+    "type": "tool_input_delta",
+    "id": "call_9",
+    "delta": "\"Paris\"}"
+  },
+  {
+    "type": "tool_input_end",
+    "id": "call_9"
+  },
+  {
+    "type": "tool_call",
+    "id": "call_9",
+    "tool_call_name": "get_weather",
+    "tool_call_input": "{\"city\":\"Paris\"}"
+  },
+  {
+    "type": "finish",
+    "usage": {
+      "input_tokens": 9,
+      "output_tokens": 5,
+      "total_tokens": 14,
+      "reasoning_tokens": 0,
+      "cache_creation_tokens": 0,
+      "cache_read_tokens": 0
+    },
+    "finish_reason": "tool-calls",
+    "provider_metadata": {
+      "openai": {
+        "type": "openai.responses.metadata",
+        "data": {
+          "response_id": "resp_3"
+        }
+      }
+    }
+  }
+]

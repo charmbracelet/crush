@@ -1,0 +1,60 @@
+//go:build liteprovider
+
+package parity_test
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"charm.land/fantasy"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/charmbracelet/crush/internal/agent/liteprovider/anthropic"
+	"github.com/charmbracelet/crush/internal/agent/parity"
+)
+
+// TestAnthropicObjectGoldens replays the Anthropic structured-output fixtures
+// through the lite provider and compares the canonical object response and
+// object stream against the SDK-captured goldens.
+func TestAnthropicObjectGoldens(t *testing.T) {
+	for _, tc := range parity.AnthropicObjectCases() {
+		t.Run(tc.Name, func(t *testing.T) {
+			want, err := parity.ReadGoldenObjectResponse(filepath.Join("testdata", "anthropic_object_generate", tc.Name+".golden"))
+			require.NoError(t, err)
+			got := collectObjectResponse(t, liteAnthropicObjectModel(t, tc.Mode, tc.JSON, "application/json"))
+			assert.Equal(t, want, parity.CanonicalObjectResponse(got))
+
+			wantStream, err := parity.ReadGoldenObjectStream(filepath.Join("testdata", "anthropic_object_stream", tc.Name+".golden"))
+			require.NoError(t, err)
+			gotStream := collectObjectStream(t, liteAnthropicObjectModel(t, tc.Mode, tc.SSE, "text/event-stream"))
+			assert.Equal(t, wantStream, parity.CanonicalObjectStream(gotStream))
+		})
+	}
+}
+
+func liteAnthropicObjectModel(t *testing.T, mode fantasy.ObjectMode, body, contentType string) fantasy.LanguageModel {
+	t.Helper()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", contentType)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(server.Close)
+
+	provider, err := anthropic.New(
+		anthropic.WithAPIKey("test-key"),
+		anthropic.WithBaseURL(server.URL),
+		anthropic.WithObjectMode(mode),
+	)
+	require.NoError(t, err)
+
+	model, err := provider.LanguageModel(context.Background(), "claude-test")
+	require.NoError(t, err)
+	return model
+}

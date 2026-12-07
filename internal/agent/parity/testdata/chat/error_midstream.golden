@@ -1,0 +1,21 @@
+[
+  {
+    "type": "text_start",
+    "id": "0"
+  },
+  {
+    "type": "text_delta",
+    "id": "0",
+    "delta": "partial"
+  },
+  {
+    "type": "error",
+    "error": {
+      "message": "boom",
+      "title": "stream error",
+      "error_type": "server_error",
+      "transient": true,
+      "retryable": true
+    }
+  }
+]

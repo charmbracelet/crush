@@ -128,7 +128,8 @@ func TestChatStreamErrorMidStream(t *testing.T) {
 	var providerErr *fantasy.ProviderError
 	require.ErrorAs(t, parts[2].Error, &providerErr)
 	assert.Equal(t, "server_error", providerErr.ErrorType)
-	assert.Equal(t, "boom (type: server_error)", providerErr.Message)
+	assert.Equal(t, "boom", providerErr.Message)
+	assert.True(t, providerErr.TransientError)
 }
 
 func TestChatStreamCachedUsage(t *testing.T) {
@@ -146,7 +147,7 @@ func TestChatStreamCachedUsage(t *testing.T) {
 	assert.Equal(t, int64(40), finish.Usage.CacheReadTokens)
 }
 
-func TestChatStreamZeroUsageDoesNotClobber(t *testing.T) {
+func TestChatStreamZeroUsageResets(t *testing.T) {
 	t.Parallel()
 
 	model := newChatTestModel(t, sseHandler(chatZeroUsageAfterRealSSE))
@@ -154,9 +155,9 @@ func TestChatStreamZeroUsageDoesNotClobber(t *testing.T) {
 
 	finish := parts[len(parts)-1]
 	assert.Equal(t, fantasy.StreamPartTypeFinish, finish.Type)
-	assert.Equal(t, int64(10), finish.Usage.InputTokens)
-	assert.Equal(t, int64(3), finish.Usage.OutputTokens)
-	assert.Equal(t, int64(13), finish.Usage.TotalTokens)
+	// The SDK's usage func runs on every chunk, so a trailing zero-usage
+	// chunk resets the totals. Match it for cross-build parity.
+	assert.Zero(t, finish.Usage)
 }
 
 func TestChatGenerateParsesResponse(t *testing.T) {

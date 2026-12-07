@@ -176,8 +176,8 @@ func TestErrorFromResponseOpenAIShape(t *testing.T) {
 	if providerErr.Message != "rate limited" {
 		t.Errorf("Message = %q, want rate limited", providerErr.Message)
 	}
-	if providerErr.ErrorType != "rate_limit_exceeded" {
-		t.Errorf("ErrorType = %q, want rate_limit_exceeded", providerErr.ErrorType)
+	if providerErr.ErrorType != "rate_limit_error" {
+		t.Errorf("ErrorType = %q, want rate_limit_error", providerErr.ErrorType)
 	}
 	if providerErr.Title == "" {
 		t.Errorf("Title is empty")

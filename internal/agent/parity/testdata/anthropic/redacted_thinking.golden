@@ -1,0 +1,60 @@
+[
+  {
+    "type": "keepalive"
+  },
+  {
+    "type": "reasoning_start",
+    "id": "0",
+    "provider_metadata": {
+      "anthropic": {
+        "type": "anthropic.reasoning_metadata",
+        "data": {
+          "signature": "",
+          "redacted_data": "redacted-blob"
+        }
+      }
+    }
+  },
+  {
+    "type": "reasoning_end",
+    "id": "0",
+    "provider_metadata": {
+      "anthropic": {
+        "type": "anthropic.reasoning_metadata",
+        "data": {
+          "signature": "",
+          "redacted_data": "redacted-blob"
+        }
+      }
+    }
+  },
+  {
+    "type": "text_start",
+    "id": "1"
+  },
+  {
+    "type": "text_delta",
+    "id": "1",
+    "delta": "Done"
+  },
+  {
+    "type": "text_end",
+    "id": "1"
+  },
+  {
+    "type": "keepalive"
+  },
+  {
+    "type": "finish",
+    "id": "msg_redacted",
+    "usage": {
+      "input_tokens": 15,
+      "output_tokens": 3,
+      "total_tokens": 18,
+      "reasoning_tokens": 0,
+      "cache_creation_tokens": 0,
+      "cache_read_tokens": 0
+    },
+    "finish_reason": "stop"
+  }
+]

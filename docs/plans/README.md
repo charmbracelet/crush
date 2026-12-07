@@ -25,7 +25,7 @@ Last updated: 2026-12-07.
 | Plan | Status | Scope |
 |---|---|---|
 | [`build-size-and-time.md`](build-size-and-time.md) | **Implemented** Step 0, Tiers 1–3; Tier 4 is analysis only | Binary size and compile-time work: build tags, `liteprovider`, UPX |
-| [`liteprovider-implementation.md`](liteprovider-implementation.md) | **Implemented** C1–C7, C9; **C8 partial**; Google ported, Bedrock not ported | In-repo HTTP+SSE provider stack behind `-tags liteprovider` |
+| [`liteprovider-implementation.md`](liteprovider-implementation.md) | **Implemented** C1–C9; Google ported, Bedrock not ported | In-repo HTTP+SSE provider stack behind `-tags liteprovider` |
 | [`opencode-parity-todos.md`](opencode-parity-todos.md) | **In progress** (items 1, 6, 13–15, 17, 19 done; retry section not started) | OpenCode parity: tool views, session screen, retry logic |
 | Session screen P0 (S0–S5) | S0–S5 **implemented** (PR #3) | Tracked in `docs/design/DESIGN.md` §§5–8; no separate plan file |
 | Home screen (H1) | **Implemented** | Tracked in `docs/design/DESIGN.md` §§5.2, 8; no separate plan file |
@@ -51,8 +51,8 @@ High-signal items pulled from the plans above; the plan is authoritative for
 detail.
 
 - **`liteprovider`:** port AWS Bedrock onto the in-repo stack
-  (SigV4/eventstream); Google (Gemini/Vertex) is now ported. Build C8's
-  cross-tag golden parity harness. Bedrock is unavailable under
+  (SigV4/eventstream); Google (Gemini/Vertex) is now ported. The C8 cross-tag
+  golden parity harness is complete. Bedrock is unavailable under
   `liteprovider,nobedrock` until then.
 - **`build-size-and-time`:** Tier 4 remains analysis (not implemented).
 - **`design-phase4`:** Step 2 delegation-tree projection primitives remain.

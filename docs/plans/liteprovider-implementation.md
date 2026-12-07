@@ -1,7 +1,7 @@
 # Implementation Plan: Tier 2 — `liteprovider` opt-in lite HTTP+SSE provider stack
 
-Status: **implemented** (C1–C7, C9) on branch `provider-lite`, plus the
-**Google (Gemini/Vertex) lite port**. C8 is **partial** (see below). Companion
+Status: **implemented** (C1–C9) on branch `provider-lite`, plus the
+**Google (Gemini/Vertex) lite port**. Companion
 doc: `docs/plans/build-size-and-time.md` (Tier 2 section; updated in C9).
 
 ## Remaining work (not done)
@@ -16,10 +16,14 @@ doc: `docs/plans/build-size-and-time.md` (Tier 2 section; updated in C9).
   lite anthropic client. Plain `liteprovider` and all `nobedrock` combos drop
   `fantasy/providers/google` and `google.golang.org/genai`; only the pure combo
   still disables Google via `nogoogle`.
-- **C8 golden parity harness is partial.** Per-protocol SSE fixtures, error-body
-  fixtures, request-shape assertions, and JSON wrapper round-trip tests are
-  landed; the cross-tag SDK-vs-lite `StreamPart` golden capture/compare harness
-  is not built.
+- **C8 golden parity harness is complete.** Per-protocol SSE fixtures,
+  error-body fixtures, request-shape assertions, and JSON wrapper round-trip
+  tests are landed. The cross-tag SDK-vs-lite capture/compare harness covers the
+  streaming `StreamPart` path, non-streaming `Generate`, HTTP error-body
+  mapping, and `GenerateObject`/`StreamObject` structured output for OpenAI Chat
+  Completions, OpenAI Responses, and Anthropic Messages
+  (`internal/agent/parity`). Registration/decode-type parity runs across all
+  four tag combos in `internal/agent/liteprovider/anthropic`.
 
 ## 1. Objective
 
@@ -380,20 +384,30 @@ Run `go build -tags <combo> ./...` for all four (plus default) at each milestone
 - **Files:** `internal/agent/agent_metadata_{sdk,lite}.go`, `internal/message/content_types_{sdk,lite}.go`, new test pairs `openaicompat_prompt_{sdk,lite}_test.go`, `prism_model_lite_test.go`; import trim in `context_replay_test.go` (file stays untagged).
 - **Depends on:** C6.
 
-### C8 — Golden parity suite (partial)
+### C8 — Golden parity suite
 
-- **Status:** fixtures, request-shape assertions, and JSON wrapper round-trip
-  tests are implemented; the cross-tag SDK-vs-lite golden capture/compare harness
-  below is **not**.
+- **Status:** implemented. Fixtures, request-shape assertions, JSON wrapper
+  round-trip tests, and registration/decode-type tests are implemented. The
+  cross-tag SDK-vs-lite golden capture/compare harness covers streaming,
+  non-streaming, HTTP error-body, and structured-object paths for all three
+  protocols (`internal/agent/parity`, goldens under per-protocol `testdata/`
+  directories: `chat`, `chat_generate`, `chat_error`, `chat_object_generate`,
+  `chat_object_stream`, `responses`, `responses_generate`, `responses_error`,
+  `responses_object_generate`, `responses_object_stream`, `anthropic`,
+  `anthropic_generate`, `anthropic_error`, `anthropic_object_generate`, and
+  `anthropic_object_stream`). Registration/decode-type tests live in
+  `internal/agent/liteprovider/anthropic` and run across all four tag combos.
+  Regenerate all goldens with
+  `CRUSH_UPDATE_GOLDEN=1 go test ./internal/agent/parity -run TestCapture`.
 - **Implement:**
   - checked-in SSE fixtures per protocol (normal, tool-call, reasoning+signature, truncated, missing-finish-with-tools, error mid-stream, cache usage);
   - **checked-in error-body fixtures** (auditor point 8): `testdata/errors/openai_error.json` (`{"error":{"message":…,"type":…,"code":…}}`) and `testdata/errors/anthropic_error.json` (`{"type":"error","error":{"type":"rate_limit_error","message":…}}`), plus HTTP 400/401/429/500 variants — assert `ProviderError{Code,Message,RequestID,Status}` mapping per protocol (transport + each wire client);
   - `httptest` fakes asserting exact request JSON (cache_control placement, thinking, extra_body, `include=encrypted_content`);
   - **non-streaming `Generate` parity per protocol** (auditor point 8): fake server returns a full JSON completion/message body (no SSE); assert `*fantasy.Response` (output text, tool calls, usage, finish reason, provider metadata) equals SDK-captured goldens — covers the `Generate` path Crush uses at `request_guard.go:111` and `hyper_credits.go:46`, for **chat, responses, and anthropic**;
-  - **golden comparison harness:** replay the same fixtures through the *SDK* provider (default build) capturing emitted `StreamPart` sequences + final `Usage`/`FinishReason`/`ProviderMetadata` into `testdata/*.golden`, and assert the lite provider emits identical sequences under `-tags liteprovider` (harness splits by tag: capture in `!liteprovider` test, compare in `liteprovider` test). **Golden policy (auditor point 8): goldens are pre-generated and checked in** via a documented manual regeneration command; CI and `task test` only **compare** — they never regenerate goldens. Regeneration is an explicit developer action when SDK reference behavior intentionally changes;
+  - **golden comparison harness:** replay the same fixtures through the *SDK* provider (default build) capturing emitted `StreamPart` sequences + final `Usage`/`FinishReason`/`ProviderMetadata` into `testdata/*.golden`, and assert the lite provider emits identical sequences under `-tags liteprovider` (harness splits by tag: capture in `!liteprovider` test, compare in `liteprovider` test). **Golden policy (auditor point 8): goldens are pre-generated and checked in** via a documented manual regeneration command; CI and `task test` only **compare** — they never regenerate goldens. Regeneration is an explicit developer action when SDK reference behavior intentionally changes; regenerate everything with `CRUSH_UPDATE_GOLDEN=1 go test ./internal/agent/parity -run TestCapture`;
   - **registration-mode / decode-type tests** (auditor point 7): for each of the four anthropic IDs (`anthropic.options`, `anthropic.reasoning_metadata`, `anthropic.cache_control_options`, `anthropic.web_search_result_metadata`), unmarshal a checked-in wrapper fixture and assert the concrete type — bridge combos → `*sdkanthropic.X` (proves the SDK `init()` registration stands and lite did **not** re-register; since `RegisterProviderType` is a silent `sync.Map.Store` with last-write-wins, an erroneous second registration would surface as the wrong concrete type), pure combo → lite type (proves lite init ran). Run across **all four combos** of the §6 matrix — this is the registration-count proof the auditor asked for;
   - JSON wrapper round-trip tests for every registered ID incl. old-session fixtures (byte-compare against SDK output).
-- **Files:** `internal/agent/liteprovider/**/testdata/`, golden files, `*_parity_test.go`.
+- **Files:** `internal/agent/parity/` (shared harness + `testdata/`), `internal/agent/liteprovider/**/testdata/`, golden files, `*_parity_test.go`.
 - **Depends on:** C2–C7.
 
 ### C9 — Docs + tag matrix

@@ -1,0 +1,29 @@
+[
+  {
+    "type": "object",
+    "object": {
+      "count": 2,
+      "name": "widget"
+    }
+  },
+  {
+    "type": "finish",
+    "usage": {
+      "input_tokens": 12,
+      "output_tokens": 8,
+      "total_tokens": 20,
+      "reasoning_tokens": 0,
+      "cache_creation_tokens": 0,
+      "cache_read_tokens": 0
+    },
+    "finish_reason": "stop",
+    "provider_metadata": {
+      "openai": {
+        "type": "openai.responses.metadata",
+        "data": {
+          "response_id": "resp_obj"
+        }
+      }
+    }
+  }
+]

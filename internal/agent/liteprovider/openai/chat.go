@@ -468,6 +468,9 @@ func (o languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.S
 				}
 			}
 
+			// Match the SDK: the usage func runs on every chunk, so a chunk
+			// without usage resets it to zero and the last chunk wins.
+			usage = fantasy.Usage{}
 			if chunk.Usage != nil && chunk.Usage.TotalTokens != 0 {
 				usage, _ = chatUsageToFantasy(chunk.Usage, nil)
 			}
@@ -737,17 +740,29 @@ func (o languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.S
 }
 
 func chatStreamError(body *chatErrorBody) error {
+	errType := cmp.Or(body.Type, chatErrorCode(body.Code))
 	message := body.Message
-	if body.Type != "" {
-		message = fmt.Sprintf("%s (type: %s)", message, body.Type)
-	}
 	if message == "" {
 		message = "stream error"
 	}
 	return &fantasy.ProviderError{
-		Title:     "stream error",
-		Message:   message,
-		ErrorType: body.Type,
+		Title:          "stream error",
+		Message:        message,
+		ErrorType:      errType,
+		TransientError: fantasy.TransientStreamErrorTypes[errType],
+	}
+}
+
+// chatErrorCode normalizes a JSON error code, which may be a string or a
+// number, into a string.
+func chatErrorCode(code any) string {
+	switch value := code.(type) {
+	case nil:
+		return ""
+	case string:
+		return value
+	default:
+		return fmt.Sprint(value)
 	}
 }
 
@@ -902,6 +917,7 @@ func (o languageModel) streamObjectWithJSONMode(ctx context.Context, call fantas
 			usage            fantasy.Usage
 			finishReason     fantasy.FinishReason
 			sawFinishReason  bool
+			logprobs         []TokenLogprob
 		)
 
 		decoder := sse.NewDecoder(resp.Body)
@@ -925,13 +941,19 @@ func (o languageModel) streamObjectWithJSONMode(ctx context.Context, call fantas
 			if err := json.Unmarshal(data, &chunk); err != nil {
 				continue
 			}
-			if chunk.Usage != nil {
+			// Match the SDK: the usage func runs on every chunk, so a chunk
+			// without usage resets it to zero and the last chunk wins.
+			usage = fantasy.Usage{}
+			if chunk.Usage != nil && chunk.Usage.TotalTokens != 0 {
 				usage, _ = chatUsageToFantasy(chunk.Usage, nil)
 			}
 			if len(chunk.Choices) == 0 {
 				continue
 			}
 			choice := chunk.Choices[0]
+			if choice.Logprobs != nil {
+				logprobs = append(logprobs, choice.Logprobs.Content...)
+			}
 			if choice.FinishReason != "" {
 				finishReason = DefaultMapFinishReasonFunc(choice.FinishReason)
 				sawFinishReason = true
@@ -986,10 +1008,13 @@ func (o languageModel) streamObjectWithJSONMode(ctx context.Context, call fantas
 			return
 		}
 		if lastParsedObject != nil {
+			metadata := &ProviderMetadata{Logprobs: logprobs}
+			metadata = o.applyHeaders(resp.Header, metadata)
 			yield(fantasy.ObjectStreamPart{
-				Type:         fantasy.ObjectStreamPartTypeFinish,
-				Usage:        usage,
-				FinishReason: finishReason,
+				Type:             fantasy.ObjectStreamPartTypeFinish,
+				Usage:            usage,
+				FinishReason:     finishReason,
+				ProviderMetadata: fantasy.ProviderMetadata{Name: metadata},
 			})
 		} else {
 			yield(fantasy.ObjectStreamPart{

@@ -251,7 +251,7 @@ func parseErrorBody(body []byte) (message, errorType string) {
 		}
 		var openAI openAIErrorBody
 		if err := json.Unmarshal(errRaw, &openAI); err == nil {
-			return openAI.Message, compareOr(openAI.CodeString(), openAI.Type)
+			return openAI.Message, compareOr(openAI.Type, openAI.CodeString())
 		}
 	}
 
@@ -259,7 +259,7 @@ func parseErrorBody(body []byte) (message, errorType string) {
 	var flat openAIErrorBody
 	if err := json.Unmarshal(trimmed, &flat); err == nil {
 		if flat.Message != "" || flat.Type != "" {
-			return flat.Message, compareOr(flat.CodeString(), flat.Type)
+			return flat.Message, compareOr(flat.Type, flat.CodeString())
 		}
 	}
 

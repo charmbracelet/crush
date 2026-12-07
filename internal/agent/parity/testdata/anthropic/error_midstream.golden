@@ -1,0 +1,24 @@
+[
+  {
+    "type": "keepalive"
+  },
+  {
+    "type": "text_start",
+    "id": "0"
+  },
+  {
+    "type": "text_delta",
+    "id": "0",
+    "delta": "Partial"
+  },
+  {
+    "type": "error",
+    "error": {
+      "message": "Overloaded",
+      "title": "provider overloaded",
+      "error_type": "overloaded_error",
+      "transient": true,
+      "retryable": true
+    }
+  }
+]

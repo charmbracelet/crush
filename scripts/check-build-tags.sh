@@ -32,7 +32,7 @@ pkgs_for_tag() {
 		echo "./internal/agent ./internal/message"
 		;;
 	liteprovider)
-		echo "./internal/agent ./internal/message ./internal/agent/hyper ./internal/agent/liteprovider/..."
+		echo "./internal/agent ./internal/agent/parity ./internal/message ./internal/agent/hyper ./internal/agent/liteprovider/..."
 		;;
 	*)
 		echo ""
@@ -99,6 +99,8 @@ check_lite() {
 		liteprovider,nobedrock,nogoogle; do
 		echo "== go build -tags '$combo' ."
 		go build -tags "$combo" -o "$BUILD_OUT" .
+		echo "== go test -tags '$combo' ./internal/agent/parity ./internal/agent/liteprovider/anthropic"
+		go test -tags "$combo" ./internal/agent/parity ./internal/agent/liteprovider/anthropic
 	done
 
 	pkgs="$(existing_pkgs "$(pkgs_for_tag liteprovider)")"

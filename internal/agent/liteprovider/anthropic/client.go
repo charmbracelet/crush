@@ -7,6 +7,7 @@ package anthropic
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"net/http"
 	"strings"
@@ -202,9 +203,21 @@ func (a languageModel) send(ctx context.Context, call fantasy.Call, params *mess
 		return nil, err
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
-		return nil, transport.ErrorFromResponse(resp)
+		return nil, errorFromResponse(resp)
 	}
 	return resp, nil
+}
+
+// errorFromResponse decodes an HTTP error and classifies it against the
+// canonical transient set, matching the SDK providers that mark retryable
+// payload types on an HTTP failure.
+func errorFromResponse(resp *http.Response) error {
+	err := transport.ErrorFromResponse(resp)
+	var providerErr *fantasy.ProviderError
+	if errors.As(err, &providerErr) {
+		providerErr.TransientError = fantasy.TransientStreamErrorTypes[providerErr.ErrorType]
+	}
+	return err
 }
 
 func callHeaders(call fantasy.Call) http.Header {

@@ -1,0 +1,36 @@
+{
+  "content": [
+    {
+      "type": "reasoning",
+      "text": "reasoning",
+      "provider_metadata": {
+        "anthropic": {
+          "type": "anthropic.reasoning_metadata",
+          "data": {
+            "signature": "sig-gen",
+            "redacted_data": ""
+          }
+        }
+      }
+    },
+    {
+      "type": "text",
+      "text": "Hello"
+    },
+    {
+      "type": "tool-call",
+      "tool_call_id": "toolu_gen",
+      "tool_name": "lookup",
+      "input": "{\"q\":\"x\"}"
+    }
+  ],
+  "finish_reason": "tool-calls",
+  "usage": {
+    "input_tokens": 30,
+    "output_tokens": 12,
+    "total_tokens": 47,
+    "reasoning_tokens": 0,
+    "cache_creation_tokens": 2,
+    "cache_read_tokens": 3
+  }
+}

@@ -1,0 +1,34 @@
+[
+  {
+    "type": "keepalive"
+  },
+  {
+    "type": "text_start",
+    "id": "0"
+  },
+  {
+    "type": "text_delta",
+    "id": "0",
+    "delta": "ok"
+  },
+  {
+    "type": "text_end",
+    "id": "0"
+  },
+  {
+    "type": "keepalive"
+  },
+  {
+    "type": "finish",
+    "id": "msg_cache",
+    "usage": {
+      "input_tokens": 100,
+      "output_tokens": 7,
+      "total_tokens": 207,
+      "reasoning_tokens": 0,
+      "cache_creation_tokens": 40,
+      "cache_read_tokens": 60
+    },
+    "finish_reason": "stop"
+  }
+]

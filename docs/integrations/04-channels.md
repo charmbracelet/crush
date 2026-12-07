@@ -82,12 +82,12 @@ capability, can't inject anything at all.
 ## Delivery
 
 Channels work both in the regular in-process `crush` and against a shared
-`crush serve` backend.
+`crush server` backend.
 
 In-process, an event goes into whatever session you have open. If nothing is
 open, Crush starts a new session, so events are never lost.
 
-With `crush serve`, the server delivers each event exactly once. If a client is
+With `crush server`, the server delivers each event exactly once. If a client is
 attached, it goes into the session that client is looking at (or the most
 recently updated one, if clients are looking at different sessions). If no one
 is attached, it goes into the workspace's most recent session, and a new one is

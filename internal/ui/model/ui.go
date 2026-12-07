@@ -542,16 +542,18 @@ type UI struct {
 	detailsOpen bool
 
 	// pills state
-	pillsExpanded      bool
-	pillsAutoExpanded  bool
-	focusedPillSection pillSection
-	// pillRows is where the last render put each dock's summary row, the
-	// part of the tray that opens and closes its list; pillHover is the
-	// row under the pointer.
-	pillRows  [2]image.Rectangle
-	pillHover pillHover
-	// promptQueue is what the queue dock shows. Its server side is
-	// event-driven with a TTL backstop, fetched off-thread by
+	pillsExpanded     bool
+	pillsAutoExpanded bool
+	// todoPillArea is where the last render put the to-do pill and its key
+	// hint, which open and close the to-do list; todoPillHovered is set
+	// while the pointer is over it.
+	todoPillArea    image.Rectangle
+	todoPillHovered bool
+	// queuedItems render the queued prompts pinned above the to-do pill,
+	// kept while each prompt stays queued so its markdown renders once.
+	queuedItems map[string]chat.MessageItem
+	// promptQueue is what the pinned queued messages show. Its server side
+	// is event-driven with a TTL backstop, fetched off-thread by
 	// dispatchPromptQueueRefresh (see workspace_cache.go).
 	promptQueue          promptQueue
 	promptQueueCheckedAt time.Time
@@ -1159,8 +1161,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.BlurMsg:
 		m.notifyWindowFocused = false
 		// Terminals report no pointer leaving the window, but it usually
-		// leaves with the focus, so no dock row stays lit.
-		m.pillHover = pillHover{}
+		// leaves with the focus, so the to-do pill stops lighting up.
+		m.todoPillHovered = false
 	case dialog.CollapseInlineMsg:
 		m.focusActiveInline(uiFocusMain)
 	case pubsub.Event[notify.Notification]:
@@ -1246,7 +1248,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// Session switch: the memoized busy state and queued prompts
 		// belong to the previous session. Drop them and re-fetch
-		// off-thread so the queue pill and esc behavior track the new
+		// off-thread so the queued messages and esc behavior track the new
 		// session instead of a stale one.
 		m.invalidateBusyCaches()
 		m.invalidatePromptQueue()
@@ -1690,11 +1692,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
-		// A dock's summary row opens and closes its list. Focus stays
-		// where it was, so the editor keeps what is being typed.
-		if section, ok := m.pillAt(msg.X, msg.Y); ok {
-			m.clickPill(section)
-			m.hoverPill(msg.X, msg.Y)
+		// The to-do pill opens and closes its list. Focus stays where it
+		// was, so the editor keeps what is being typed.
+		if m.todoPillAt(msg.X, msg.Y) {
+			m.togglePillsExpanded()
+			m.hoverTodoPill(msg.X, msg.Y)
 			m.lastActivation = activatedBy(msg)
 			break
 		}
@@ -1763,11 +1765,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
-		// Without a button held the pointer only hovers, which the docks
-		// above the editor answer. It must not edge-scroll the chat, which
-		// follows a drag.
+		// Without a button held the pointer only hovers, which the to-do
+		// pill answers. It must not edge-scroll the chat, which follows a
+		// drag.
 		if msg.Button == tea.MouseNone && !m.chat.mouseDown && !m.textareaMouseSelecting {
-			if m.activeInline == nil && !m.hoverPill(msg.X, msg.Y) {
+			if m.activeInline == nil && !m.hoverTodoPill(msg.X, msg.Y) {
 				// Nothing changed, so the last frame stands.
 				m.markScrollOnly()
 			}
@@ -3931,20 +3933,6 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				}
 				return true
 			}
-		case key.Matches(msg, m.keyMap.Chat.PillLeft):
-			if m.state == uiChat && m.hasSession() && m.pillsExpanded && m.focus != uiFocusEditor {
-				if cmd := m.switchPillSection(-1); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-				return true
-			}
-		case key.Matches(msg, m.keyMap.Chat.PillRight):
-			if m.state == uiChat && m.hasSession() && m.pillsExpanded && m.focus != uiFocusEditor {
-				if cmd := m.switchPillSection(1); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-				return true
-			}
 		case key.Matches(msg, m.keyMap.Suspend):
 			if m.isAgentBusy() {
 				cmds = append(cmds, util.ReportWarn("Agent is busy, please wait..."))
@@ -4681,10 +4669,9 @@ func (m *UI) inlineEditorCursor() *tea.Cursor {
 // the current frame. When mouse support is disabled via configuration, no
 // mouse mode is requested so the terminal emulator (or tmux) can handle
 // text selection, copy/paste, and scrolling natively. Inline editors,
-// hoverable dialogs and the docks above the editor need motion events even
-// without a button pressed (e.g. for hover/drag), so they use
-// MouseModeAllMotion; everything else only needs click/drag tracking via
-// MouseModeCellMotion.
+// hoverable dialogs and the to-do pill need motion events even without a
+// button pressed (e.g. for hover/drag), so they use MouseModeAllMotion;
+// everything else only needs click/drag tracking via MouseModeCellMotion.
 func mouseMode(enabled, wantsMotion bool) tea.MouseMode {
 	switch {
 	case !enabled:
@@ -4846,9 +4833,6 @@ func (m *UI) ShortHelp() []key.Binding {
 				k.Chat.PageDown,
 				k.Chat.Copy,
 			)
-			if m.pillsExpanded && hasIncompleteTodos(m.session.Todos) && m.promptQueue.Shown() > 0 {
-				binds = append(binds, k.Chat.PillLeft)
-			}
 		}
 	default:
 		// TODO: other states
@@ -5022,9 +5006,6 @@ func (m *UI) FullHelp() [][]key.Binding {
 					k.Chat.ClearHighlight,
 				},
 			)
-			if m.pillsExpanded && hasIncompleteTodos(m.session.Todos) && m.promptQueue.Shown() > 0 {
-				binds = append(binds, []key.Binding{k.Chat.PillLeft})
-			}
 		}
 	default:
 		if m.session == nil {
@@ -5439,7 +5420,7 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 			uiLayout.promptWidgets = m.carvePromptWidgets(&mainRect)
 			mainRect.Max.X -= 1 // Add padding right
 			uiLayout.header = headerRect
-			pillsHeight := m.pillsAreaHeight()
+			pillsHeight := m.pillsHeight(mainRect.Dx())
 			if pillsHeight > 0 {
 				pillsHeight = min(pillsHeight, mainRect.Dy())
 				var chatRect, pillsRect image.Rectangle
@@ -5487,7 +5468,7 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 			uiLayout.promptWidgets = m.carvePromptWidgets(&mainRect)
 			mainRect.Max.X -= 1 // Add padding right
 			uiLayout.sidebar = sideRect
-			pillsHeight := m.pillsAreaHeight()
+			pillsHeight := m.pillsHeight(mainRect.Dx())
 			if pillsHeight > 0 {
 				pillsHeight = min(pillsHeight, mainRect.Dy())
 				var chatRect, pillsRect image.Rectangle
@@ -6346,6 +6327,7 @@ func (m *UI) previewTheme(s styles.Styles) {
 func (m *UI) refreshStyles() {
 	t := m.com.Styles
 	m.invalidateSkillItems()
+	m.queuedItems = nil
 	m.sidebarFiles = sidebarFilesCache{}
 	m.header.refresh()
 	if m.layout.sidebar.Dx() > 0 {
@@ -6470,7 +6452,7 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 		cmds = append(cmds, loadCmd)
 	}
 
-	// A queued prompt belongs in the queue pill and keeps the running
+	// A queued prompt belongs with the queued messages and keeps the running
 	// turn's spinner and clock. A fresh turn gets its own, from now.
 	sessionID := m.currentSessionID()
 	queued := m.turnInFlight(sessionID)
@@ -6508,7 +6490,7 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 	m.agentBusyCache.set(true)
 	m.busyFetchGen++
 	m.invalidatePromptQueue()
-	// A prompt sent behind a busy turn shows in the queue pill right away
+	// A prompt sent behind a busy turn shows as queued right away
 	// rather than once the agent has built its run and enqueued it. Hidden
 	// prompts never show, matching the server's list.
 	var pendingID uint64
@@ -6849,9 +6831,8 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 		sessionID = m.session.ID
 	}
 	hasTodos := hasSession && hasIncompleteTodos(m.session.Todos)
-	hasQueue := m.promptQueue.Shown() > 0
 
-	commands, err := dialog.NewCommands(m.com, sessionID, hasSession, hasTodos, hasQueue, m.isTransparent, m.paletteCustomCommands(), m.mcpPrompts)
+	commands, err := dialog.NewCommands(m.com, sessionID, hasSession, hasTodos, m.isTransparent, m.paletteCustomCommands(), m.mcpPrompts)
 	if err != nil {
 		return util.ReportError(err)
 	}

@@ -7,11 +7,11 @@ import (
 	"github.com/charmbracelet/crush/internal/message"
 )
 
-// promptQueue is what the queue dock shows: the user's prompts in the last
-// fetched server queue plus prompts submitted behind a busy turn that no
-// fetch has reported yet. Equal-text prompts match one to one, so a pending
-// prompt that repeats one already queued may briefly under-count until the
-// next fetch.
+// promptQueue is what the pinned queued messages show: the user's prompts in
+// the last fetched server queue plus prompts submitted behind a busy turn
+// that no fetch has reported yet. Equal-text prompts match one to one, so a
+// pending prompt that repeats one already queued may briefly under-count
+// until the next fetch.
 type promptQueue struct {
 	fetched []string
 	pending []pendingPrompt
@@ -37,7 +37,7 @@ func (q *promptQueue) Items() []string {
 	return items
 }
 
-// Shown returns the number of prompts the queue dock shows.
+// Shown returns the number of queued messages shown.
 func (q *promptQueue) Shown() int {
 	return len(q.fetched) + len(q.pending)
 }

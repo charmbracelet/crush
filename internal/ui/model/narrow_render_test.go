@@ -48,7 +48,7 @@ func TestLandingViewFitsMainArea(t *testing.T) {
 	}
 }
 
-func TestTodoSummaryFitsWidth(t *testing.T) {
+func TestTodoPillFitsWidth(t *testing.T) {
 	t.Parallel()
 
 	sty := common.DefaultCommon(nil).Styles
@@ -56,16 +56,16 @@ func TestTodoSummaryFitsWidth(t *testing.T) {
 		{Content: "a", Status: session.TodoStatusCompleted},
 		{Content: "Refactor the very long task name that keeps going and going", Status: session.TodoStatusInProgress},
 	}
-	row := func(w int) string {
-		summary := todoSummary(todos, span{"*", sty.Pills.TodoSpinner}, false, sty)
-		return dockRow(w, sty.Pills.Background, sty.Pills.TodoBar, summary, []span{{pillCaretClosed, sty.Pills.Muted}})
+	pill := func(w int) string { return todoPill(todos, "*", false, false, -1, sty, w) }
+	for _, w := range []int{20, 30, 47, 80} {
+		got := pill(w)
+		require.LessOrEqual(t, lipgloss.Width(got), max(w, lipgloss.Width(pill(0))), "width %d", w)
+		rows := strings.Split(got, "\n")
+		require.Len(t, rows, pillHeightWithBorder)
+		for _, row := range rows {
+			require.Equal(t, lipgloss.Width(rows[0]), lipgloss.Width(row), "the progress edge spans the pill at width %d", w)
+		}
 	}
-	for _, w := range []int{6, 15, 20, 30, 47, 80} {
-		got := row(w)
-		require.Equal(t, w, lipgloss.Width(got), "width %d", w)
-		require.Contains(t, ansi.Strip(got), pillCaretClosed, "width %d keeps the caret", w)
-	}
-	require.Contains(t, ansi.Strip(row(80)), "Refactor")
-	require.Contains(t, ansi.Strip(row(30)), "Refactor t…", "the task gives way first")
-	require.NotContains(t, ansi.Strip(row(15)), "Refactor")
+	require.Contains(t, ansi.Strip(pill(80)), "Refactor")
+	require.NotContains(t, ansi.Strip(pill(15)), "Refactor")
 }

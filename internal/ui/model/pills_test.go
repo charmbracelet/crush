@@ -1,8 +1,6 @@
 package model
 
 import (
-	"fmt"
-	"image"
 	"strings"
 	"testing"
 
@@ -15,8 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newTrayUI returns a chat UI whose tray shows a to-do in progress and two
-// queued prompts.
+// newTrayUI returns a chat UI with a to-do in progress and two queued
+// prompts.
 func newTrayUI(t *testing.T) *UI {
 	t.Helper()
 	u := newFrameTestUI(t)
@@ -31,134 +29,84 @@ func newTrayUI(t *testing.T) *UI {
 	return u
 }
 
-// The queue's summary row is the tray's last row, closest to the editor,
-// whatever is open above it.
-func TestQueueSummaryIsAlwaysTheLastRow(t *testing.T) {
+// The queued prompts are pinned right under the chat, above the to-do pill,
+// which sits right above the editor; the list it opens goes under it.
+func TestQueuedPromptsArePinnedAboveTheTodoPill(t *testing.T) {
 	t.Parallel()
-	incompleteTodos := []session.Todo{{Content: "a", Status: session.TodoStatusPending}}
+	for _, expanded := range []bool{false, true} {
+		u := newTrayUI(t)
+		u.pillsExpanded = expanded
+		u.updateLayoutAndSize()
 
-	cases := []struct {
-		name           string
-		expanded       bool
-		focusedSection pillSection
-		todos          []session.Todo
-		queue          int
-	}{
-		{"collapsed only queue", false, pillSectionTodos, nil, 2},
-		{"collapsed queue+todos", false, pillSectionTodos, incompleteTodos, 2},
-		{"expanded queue focused", true, pillSectionQueue, nil, 2},
-		{"expanded stale todos focus only queue", true, pillSectionTodos, nil, 2},
-		{"expanded todos focused queue+todos", true, pillSectionTodos, incompleteTodos, 2},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			u := newTestUI()
-			u.session = &session.Session{ID: "s1", Todos: tc.todos}
-			u.promptQueue.SetFetched(make([]string, tc.queue))
-			u.pillsExpanded = tc.expanded
-			u.focusedPillSection = tc.focusedSection
-			u.updateLayoutAndSize()
-			u.renderPills()
-
-			lines := strings.Split(ansi.Strip(u.pillsView), "\n")
-			require.Len(t, lines, u.layout.pills.Dy())
-			require.Contains(t, lines[len(lines)-1], fmt.Sprintf("%d queued", tc.queue))
-			require.Equal(t, u.layout.pills.Max.Y-1, u.pillRows[pillSectionQueue].Min.Y)
-		})
+		lines := strippedLines(strings.Split(u.pillsView, "\n"))
+		require.Len(t, lines, u.layout.pills.Dy())
+		require.Equal(t, u.pillsAreaHeight(), u.layout.pills.Dy())
+		require.Contains(t, lines[0], "Queued")
+		require.Equal(t, "╎ first", lines[1])
+		pill := len(u.queuedLines(u.layout.pills.Dx())) + 1
+		require.Empty(t, lines[pill-1], "a blank row parts the prompts from the pill")
+		require.Contains(t, lines[pill+1], "To-Do 1/3")
+		require.Equal(t, u.layout.pills.Min.Y+pill, u.todoPillArea.Min.Y)
+		if expanded {
+			require.Contains(t, lines[len(lines)-1], "Take screenshots", "the list opens under the pill")
+		} else {
+			require.Equal(t, pill+pillHeightWithBorder, len(lines))
+		}
 	}
 }
 
-// TestEffectiveFocusedSectionFallsThrough verifies that a stale focused section
-// (pointing at a section with no content) resolves to the section that still
-// has content, so the expanded list stays populated.
-func TestEffectiveFocusedSectionFallsThrough(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name     string
-		stored   pillSection
-		todos    []session.Todo
-		queue    int
-		expected pillSection
-	}{
-		{"todos focus but only queue", pillSectionTodos, nil, 2, pillSectionQueue},
-		{"queue focus but only todos", pillSectionQueue, []session.Todo{{Content: "a", Status: session.TodoStatusPending}}, 0, pillSectionTodos},
-		{"todos focus with todos", pillSectionTodos, []session.Todo{{Content: "a", Status: session.TodoStatusPending}}, 2, pillSectionTodos},
-		{"queue focus with queue", pillSectionQueue, nil, 2, pillSectionQueue},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			u := newTestUI()
-			u.session = &session.Session{ID: "s1", Todos: tc.todos}
-			u.promptQueue.SetFetched(make([]string, tc.queue))
-			u.focusedPillSection = tc.stored
-			if got := u.effectiveFocusedSection(); got != tc.expected {
-				t.Fatalf("effectiveFocusedSection() = %d, want %d", got, tc.expected)
-			}
-		})
-	}
-}
-
-// A summary row opens its list above it, so the row stays under the
-// pointer and the next click there closes the list again. Opening one list
-// closes the other.
-func TestClickingASummaryRowOpensItsList(t *testing.T) {
+// The pill and its key hint open and close the to-do list; clicking a
+// queued prompt does nothing, and the editor keeps the focus.
+func TestClickingTheTodoPillTogglesItsList(t *testing.T) {
 	t.Parallel()
 	u := newTrayUI(t)
-	queue := findPainted(t, u.View().Content, "2 queued")
-
-	u.Update(tea.MouseClickMsg{X: queue.X, Y: queue.Y, Button: tea.MouseLeft})
-	require.True(t, u.pillsExpanded)
-	require.Equal(t, pillSectionQueue, u.effectiveFocusedSection())
+	u.focus = uiFocusEditor
 	frame := u.View().Content
-	require.Equal(t, queue.Y, findPainted(t, frame, "2 queued").Y, "the row stays put")
-	require.Contains(t, ansi.Strip(frame), "1 first")
-	require.Equal(t, uiFocusMain, u.focus, "clicking the tray keeps the focus")
 
-	todo := findPainted(t, frame, "To-Do")
-	u.Update(tea.MouseClickMsg{X: todo.X, Y: todo.Y, Button: tea.MouseLeft})
+	queued := findPainted(t, frame, "first")
+	u.Update(tea.MouseClickMsg{X: queued.X, Y: queued.Y, Button: tea.MouseLeft})
+	require.False(t, u.pillsExpanded, "a queued prompt is not a button")
+
+	hint := findPainted(t, frame, "ctrl+t open")
+	u.Update(tea.MouseClickMsg{X: hint.X, Y: hint.Y, Button: tea.MouseLeft})
 	require.True(t, u.pillsExpanded)
-	require.Equal(t, pillSectionTodos, u.effectiveFocusedSection())
+	require.Equal(t, uiFocusEditor, u.focus)
 
-	// Anywhere along the row works; a cell off the first click's dodges
-	// the double-click guard.
-	u.View()
-	todo = findPainted(t, u.View().Content, "To-Do")
-	u.Update(tea.MouseClickMsg{X: todo.X + 1, Y: todo.Y, Button: tea.MouseLeft})
+	label := findPainted(t, u.View().Content, "To-Do")
+	u.Update(tea.MouseClickMsg{X: label.X, Y: label.Y, Button: tea.MouseLeft})
 	require.False(t, u.pillsExpanded)
 }
 
-// The pointer lights up the summary row under it. Hovering asks for a
-// redraw only when the row under it changes, and never scrolls the chat,
-// which only follows a pointer that drags.
-func TestHoveringASummaryRowLightsIt(t *testing.T) {
+// The pointer lights up the pill's frame. Hovering asks for a redraw only
+// when that changes, and never scrolls the chat, which only follows a
+// pointer that drags.
+func TestHoveringTheTodoPillLightsItsFrame(t *testing.T) {
 	t.Parallel()
 	u := newTrayUI(t)
 	u.chat.ScrollToTop()
 	offset := u.chat.RenderState()
 	unlit := u.pillsView
-	queue := findPainted(t, u.View().Content, "2 queued")
+	label := findPainted(t, u.View().Content, "To-Do")
 
-	u.Update(tea.MouseMotionMsg{X: queue.X, Y: queue.Y})
-	require.Equal(t, pillHover{section: pillSectionQueue, ok: true}, u.pillHover)
-	require.NotEqual(t, unlit, u.pillsView, "the row lights up")
+	u.Update(tea.MouseMotionMsg{X: label.X, Y: label.Y})
+	require.True(t, u.todoPillHovered)
+	require.NotEqual(t, unlit, u.pillsView, "the frame lights up")
 	u.View()
 
 	hits := u.frames.hits
-	u.Update(tea.MouseMotionMsg{X: queue.X + 1, Y: queue.Y})
+	u.Update(tea.MouseMotionMsg{X: label.X + 1, Y: label.Y})
 	u.View()
-	require.Equal(t, hits+1, u.frames.hits, "the same row stays lit without a redraw")
+	require.Equal(t, hits+1, u.frames.hits, "the pill stays lit without a redraw")
 
 	u.Update(tea.MouseMotionMsg{X: 2, Y: 2})
-	require.Equal(t, pillHover{}, u.pillHover)
+	require.False(t, u.todoPillHovered)
 	require.Equal(t, unlit, u.pillsView)
 	require.Equal(t, offset, u.chat.RenderState(), "hovering does not scroll the chat")
 }
 
 // Hovering needs motion reports without a button held, which the UI asks
-// for only while the tray shows and no dialog takes the pointer.
-func TestTrayAsksForMotionReports(t *testing.T) {
+// for only while the pill shows and no dialog takes the pointer.
+func TestTodoPillAsksForMotionReports(t *testing.T) {
 	t.Parallel()
 	u := newTrayUI(t)
 	u.mouseEnabled = true
@@ -169,8 +117,32 @@ func TestTrayAsksForMotionReports(t *testing.T) {
 	u.dialog.CloseFrontDialog()
 
 	u.session.Todos = nil
-	u.promptQueue.Reset()
 	u.updateLayoutAndSize()
-	require.Equal(t, tea.MouseModeCellMotion, u.View().MouseMode)
-	require.Equal(t, image.Rectangle{}, u.pillRows[pillSectionQueue], "no row is left to click")
+	require.Equal(t, tea.MouseModeCellMotion, u.View().MouseMode, "queued prompts alone need no hover")
+	require.True(t, u.todoPillArea.Empty(), "nothing is left to click")
+}
+
+// The pill's top edge fills in with the to-dos done, then the share of the
+// one in progress, and keeps the pill's width.
+func TestProgressEdgeFillsWithTheTodosDone(t *testing.T) {
+	t.Parallel()
+	sty := newTestUI().com.Styles
+	todos := []session.Todo{
+		{Status: session.TodoStatusCompleted},
+		{Status: session.TodoStatusInProgress},
+		{Status: session.TodoStatusPending},
+		{Status: session.TodoStatusPending},
+	}
+	for _, glow := range []int{-1, 0, 7} {
+		edge := ansi.Strip(progressEdge(todos, 42, glow, sty.Pills.Focused, sty))
+		require.Equal(t, 42, ansi.StringWidth(edge))
+		require.Equal(t, "╭"+strings.Repeat(progressFill, 20)+strings.Repeat("─", 20)+"╮", edge)
+	}
+	require.NotEqual(t,
+		progressEdge(todos, 42, 0, sty.Pills.Focused, sty),
+		progressEdge(todos, 42, 1, sty.Pills.Focused, sty),
+		"the light moves along the to-do in progress")
+
+	none := []session.Todo{{Status: session.TodoStatusPending}}
+	require.Equal(t, "╭"+strings.Repeat("─", 8)+"╮", ansi.Strip(progressEdge(none, 10, 0, sty.Pills.Focused, sty)))
 }

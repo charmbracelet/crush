@@ -344,6 +344,7 @@ type Styles struct {
 	Messages struct {
 		UserBlurred      lipgloss.Style
 		UserFocused      lipgloss.Style
+		UserQueued       lipgloss.Style // Bar of a prompt queued behind the running turn
 		AssistantBlurred lipgloss.Style
 		AssistantFocused lipgloss.Style
 		NoContent        lipgloss.Style
@@ -722,22 +723,26 @@ type Styles struct {
 	// Attachments styles
 	Attachments AttachmentStyles
 
-	// Pills styles the tray above the editor: a dock for the to-do list
-	// and one for the queued prompts, each on a raised background with a
-	// bar down its left edge.
+	// Pills styles the to-do pill above the editor.
 	Pills struct {
-		Background      color.Color    // Raised background of the docks
-		HoverBackground color.Color    // Summary row under the pointer
-		TodoBar         lipgloss.Style // Bar down the to-do dock
-		QueueBar        lipgloss.Style // Bar down the queue dock
-		Label           lipgloss.Style // "To-Do" and "2 queued"
-		Muted           lipgloss.Style // Progress, separators, numbers, carets and the ctrl+t hint
-		Summary         lipgloss.Style // The to-do in progress or the next prompt
-		TodoSpinner     lipgloss.Style // Spinner on the to-do in progress
-		TodoDone        lipgloss.Style // A finished to-do in the open list
-		TodoActive      lipgloss.Style // The to-do in progress in the open list
-		TodoPending     lipgloss.Style // A to-do not started in the open list
-		QueueItem       lipgloss.Style // A queued prompt in the open list
+		Base            lipgloss.Style // Base pill style with padding
+		Focused         lipgloss.Style // Pill with visible rounded border
+		Hovered         lipgloss.Style // Pill under the pointer
+		TodoLabel       lipgloss.Style // "To-Do" label
+		TodoProgress    lipgloss.Style // Todo ratio (e.g. "2/5")
+		TodoCurrentTask lipgloss.Style // Current in-progress task name
+		TodoSpinner     lipgloss.Style // Todo spinner style
+		HelpKey         lipgloss.Style // Keystroke hint style
+		HelpText        lipgloss.Style // Help action text style
+		Area            lipgloss.Style // Pills area container
+
+		// The pill's top edge fills in as to-dos get done: a gradient over
+		// the share done, then the share of the to-do in progress, along
+		// which a light runs while the agent works on it.
+		ProgressFromColor color.Color
+		ProgressToColor   color.Color
+		ProgressActive    lipgloss.Style
+		ProgressGlow      lipgloss.Style
 	}
 
 	// Terminal styles for the embedded interactive terminal.

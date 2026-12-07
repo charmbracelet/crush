@@ -4,7 +4,7 @@
                                                                                                                         
   It calls the tool, waits for the result, then continues.                                                              
                                                                                                                         
-  ............... Reading file…                                                                                     
+  ............... Reading file…                                                                                      
                                                                                                                         
   ✓ $ Shell run tools tests                                                                                             
                                                                                                                         
@@ -18,7 +18,7 @@
                                                                                                                         
   ● ✱ Grep "ToolStatus" (path=internal/ui/chat)                                                                         
                                                                                                                         
-  Requesting permission...                                                                                          
+  Requesting permission...                                                                                           
                                                                                                                         
                                                                                                                         
                                                                                                                         

@@ -48,7 +48,6 @@ func slashNameByID(cmdList []Command) map[string]string {
 
 // TestCatalogSystemSlashNames pins the Phase 1 slash table.
 func TestCatalogSystemSlashNames(t *testing.T) {
-
 	t.Setenv("EDITOR", "vi")
 	names := slashNameByID(BuildCatalog(catalogFixture(), nil, nil))
 
@@ -135,7 +134,6 @@ func TestCatalogAliasesResolve(t *testing.T) {
 // TestCatalogEnablement verifies the conditions that add or remove commands,
 // which must hold identically in the palette and slash completion.
 func TestCatalogEnablement(t *testing.T) {
-
 	base := func() SystemCommandParams { return catalogFixture() }
 
 	// No session: session-scoped commands vanish.

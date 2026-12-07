@@ -348,6 +348,11 @@ type UI struct {
 	// when this client switches.
 	modeAdopted bool
 
+	// lastReasoningEffort remembers the effort the user picked per model
+	// type so a model switch can carry it forward. Values are only ever
+	// provider-declared levels; see resolveEffort in the dialog package.
+	lastReasoningEffort map[config.SelectedModelType]string
+
 	keyMap KeyMap
 	keyenh tea.KeyboardEnhancementsMsg
 
@@ -697,9 +702,13 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 
 	// Seed the active theme key from the large model provider so the
 	// first model selection can correctly skip a redundant theme swap.
+	ui.lastReasoningEffort = make(map[config.SelectedModelType]string)
 	if cfg := com.Config(); cfg != nil {
 		ui.themeKey = styles.ThemeKeyForProvider(cfg.Models[config.SelectedModelTypeLarge].Provider)
 		ui.userThemeSelected = common.ThemeNameFromConfig(cfg) != ""
+		for modelType, selected := range cfg.Models {
+			ui.lastReasoningEffort[modelType] = selected.ReasoningEffort
+		}
 	}
 
 	// Seed the permission-mode cache once at construction; afterwards it is
@@ -3034,7 +3043,12 @@ func (m *UI) applyAction(action dialog.Action) tea.Cmd {
 			cmds = append(cmds, cmd)
 		}
 	case dialog.ActionSelectReasoningEffort:
-		cmds = append(cmds, m.updateCoderModel(func(model *config.SelectedModel) string {
+		modelType := msg.ModelType
+		if modelType == "" {
+			modelType = config.SelectedModelTypeLarge
+		}
+		m.rememberReasoningEffort(modelType, msg.Effort)
+		cmds = append(cmds, m.updateModel(modelType, func(model *config.SelectedModel) string {
 			model.ReasoningEffort = msg.Effort
 			return "Reasoning effort set to " + msg.Effort
 		}))
@@ -3339,9 +3353,24 @@ func (m *UI) updateCoderModel(change func(*config.SelectedModel) string) tea.Cmd
 		return util.ReportError(errors.New("agent configuration not found"))
 	}
 
-	model := cfg.Models[agentCfg.Model]
+	return m.updateModel(agentCfg.Model, change)
+}
+
+// updateModel applies change to the settings of the given model type, saves
+// them, and rebuilds the agent's models. change returns the message to report.
+func (m *UI) updateModel(modelType config.SelectedModelType, change func(*config.SelectedModel) string) tea.Cmd {
+	cfg := m.com.Config()
+	if cfg == nil {
+		return util.ReportError(errors.New("configuration not found"))
+	}
+
+	model, ok := cfg.Models[modelType]
+	if !ok {
+		return util.ReportError(errors.New("model configuration not found"))
+	}
+
 	info := change(&model)
-	if err := m.com.Workspace.UpdatePreferredModel(config.ScopeGlobal, agentCfg.Model, model); err != nil {
+	if err := m.com.Workspace.UpdatePreferredModel(config.ScopeGlobal, modelType, model); err != nil {
 		return util.ReportError(err)
 	}
 
@@ -3352,6 +3381,33 @@ func (m *UI) updateCoderModel(change func(*config.SelectedModel) string) tea.Cmd
 		}
 		return util.NewInfoMsg(info)
 	})
+}
+
+// rememberReasoningEffort records a provider-declared effort for modelType so
+// a later model switch can carry it forward.
+func (m *UI) rememberReasoningEffort(modelType config.SelectedModelType, effort string) {
+	if effort == "" {
+		return
+	}
+	if m.lastReasoningEffort == nil {
+		m.lastReasoningEffort = make(map[config.SelectedModelType]string)
+	}
+	m.lastReasoningEffort[modelType] = effort
+}
+
+// pickEffort returns the first candidate the provider declares, falling back
+// to the first declared level. It never returns a value the provider does not
+// expose.
+func pickEffort(levels []string, candidates ...string) string {
+	if len(levels) == 0 {
+		return ""
+	}
+	for _, candidate := range candidates {
+		if candidate != "" && slices.Contains(levels, candidate) {
+			return candidate
+		}
+	}
+	return levels[0]
 }
 
 // handleSelectModel performs the model selection after any provider
@@ -3441,9 +3497,32 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 		}
 	}
 
+	// Resolve the effort against the new model's provider-declared levels
+	// before persisting: carry the remembered choice only when the new
+	// provider exposes it, otherwise fall back to its declared default.
+	newModel := cfg.GetModel(msg.Model.Provider, msg.Model.Model)
+	var effortLevels []string
+	if newModel != nil {
+		effortLevels = newModel.ReasoningEffortLevels()
+	}
+	if len(effortLevels) > 0 {
+		preferred := m.lastReasoningEffort[msg.ModelType]
+		if preferred == "" {
+			preferred = cfg.Models[msg.ModelType].ReasoningEffort
+		}
+		msg.Model.ReasoningEffort = pickEffort(effortLevels, preferred, newModel.Reasoning.DefaultEffortLevel)
+	} else {
+		msg.Model.ReasoningEffort = ""
+	}
+
+	// Prompt for an effort after a successful, effort-capable switch. Setup
+	// and re-auth flows skip it so they are not interrupted.
+	promptEffort := false
 	if err := m.com.Workspace.UpdatePreferredModel(config.ScopeGlobal, msg.ModelType, msg.Model); err != nil {
 		cmds = append(cmds, util.ReportError(err))
 	} else {
+		m.rememberReasoningEffort(msg.ModelType, msg.Model.ReasoningEffort)
+		promptEffort = !isOnboarding && !msg.ReAuthenticate && len(effortLevels) > 0
 		if msg.ModelType == config.SelectedModelTypeLarge {
 			// Swap the theme live based on the newly selected large
 			// model's provider. Skipped when the provider resolves to
@@ -3481,6 +3560,12 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 	m.dialog.CloseDialog(dialog.APIKeyInputID)
 	m.dialog.CloseDialog(dialog.OAuthID)
 	m.dialog.CloseDialog(dialog.ModelsID)
+
+	if promptEffort {
+		if cmd := m.openReasoningDialog(msg.ModelType, msg.Model.ReasoningEffort); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	}
 
 	if isOnboarding {
 		// The chip shows a turning arc while the agent comes up: the open
@@ -3609,6 +3694,11 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			return true
 		case key.Matches(msg, m.keyMap.Models):
 			if cmd := m.openModelsDialog(); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			return true
+		case key.Matches(msg, m.keyMap.Effort):
+			if cmd := m.openCoderReasoningDialog(); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
 			return true
@@ -4742,6 +4832,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 			k.Sessions,
 			k.ToggleYolo,
 		)
+		if m.coderModelSupportsEffort() {
+			mainBinds = append(mainBinds, k.Effort)
+		}
 		if hasSession {
 			mainBinds = append(mainBinds, k.Chat.NewSession, k.Chat.EndFollow)
 		}
@@ -4816,16 +4909,17 @@ func (m *UI) FullHelp() [][]key.Binding {
 	default:
 		if m.session == nil {
 			// no session selected
-			binds = append(
-				binds,
-				[]key.Binding{
-					k.ShiftTab,
-					commands,
-					k.Models,
-					k.Sessions,
-					k.ToggleYolo,
-				},
-			)
+			mainBinds := []key.Binding{
+				k.ShiftTab,
+				commands,
+				k.Models,
+				k.Sessions,
+				k.ToggleYolo,
+			}
+			if m.coderModelSupportsEffort() {
+				mainBinds = append(mainBinds, k.Effort)
+			}
+			binds = append(binds, mainBinds)
 			editorBinds := []key.Binding{
 				k.Editor.Newline,
 				k.Editor.MentionFile,
@@ -6494,7 +6588,9 @@ func (m *UI) openDialog(id string) tea.Cmd {
 			cmds = append(cmds, cmd)
 		}
 	case dialog.ReasoningID:
-		if cmd := m.openReasoningDialog(); cmd != nil {
+		// The command palette row describes the coder agent's model, so
+		// open the picker for that model type.
+		if cmd := m.openCoderReasoningDialog(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 	case dialog.NotificationsID:
@@ -6746,6 +6842,41 @@ func (m *UI) removeWorktreeCmd(path string, force bool) tea.Cmd {
 	}
 }
 
+// coderModelType returns the model type the coder agent uses, defaulting to
+// large when the agent is not configured yet.
+func (m *UI) coderModelType() config.SelectedModelType {
+	if cfg := m.com.Config(); cfg != nil {
+		if agentCfg, ok := cfg.Agents[config.AgentCoder]; ok {
+			return agentCfg.Model
+		}
+	}
+	return config.SelectedModelTypeLarge
+}
+
+// coderModelSupportsEffort reports whether the coder agent's model declares
+// selectable reasoning effort levels.
+func (m *UI) coderModelSupportsEffort() bool {
+	cfg := m.com.Config()
+	if cfg == nil {
+		return false
+	}
+	model := cfg.GetModelByType(m.coderModelType())
+	return model != nil && len(model.ReasoningEffortLevels()) > 0
+}
+
+// openCoderReasoningDialog opens the effort picker for the coder agent's
+// model, or reports that the model declares no effort levels.
+func (m *UI) openCoderReasoningDialog() tea.Cmd {
+	modelType := m.coderModelType()
+	if m.com.Config() == nil {
+		return util.ReportError(errors.New("configuration not found"))
+	}
+	if !m.coderModelSupportsEffort() {
+		return util.ReportInfo("This model doesn't support reasoning effort")
+	}
+	return m.openReasoningDialog(modelType, m.lastReasoningEffort[modelType])
+}
+
 // sameWorktreePath reports whether two directory paths refer to the same
 // location.
 func sameWorktreePath(a, b string) bool {
@@ -6755,14 +6886,21 @@ func sameWorktreePath(a, b string) bool {
 	return filepath.Clean(a) == filepath.Clean(b)
 }
 
-// openReasoningDialog opens the reasoning effort dialog.
-func (m *UI) openReasoningDialog() tea.Cmd {
+// openReasoningDialog opens the reasoning effort dialog for modelType,
+// marking preferred when the provider declares it.
+func (m *UI) openReasoningDialog(modelType config.SelectedModelType, preferred string) tea.Cmd {
 	if m.dialog.ContainsDialog(dialog.ReasoningID) {
-		m.dialog.BringToFront(dialog.ReasoningID)
-		return nil
+		// Retarget an already-open picker when the caller asks for a
+		// different model type; otherwise just raise it.
+		if existing, ok := m.dialog.Dialog(dialog.ReasoningID).(*dialog.Reasoning); ok && existing.ModelType() != modelType {
+			m.dialog.CloseDialog(dialog.ReasoningID)
+		} else {
+			m.dialog.BringToFront(dialog.ReasoningID)
+			return nil
+		}
 	}
 
-	reasoningDialog, err := dialog.NewReasoning(m.com)
+	reasoningDialog, err := dialog.NewReasoning(m.com, modelType, preferred)
 	if err != nil {
 		return util.ReportError(err)
 	}

@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
@@ -29,6 +30,15 @@ type Reasoning struct {
 	help  help.Model
 	list  *list.FilterableList
 	input textinput.Model
+
+	// modelType selects which configured model this dialog edits, so the
+	// same picker can serve the large model, the small model, or an
+	// agent's model. The levels themselves always come from that model's
+	// provider declaration.
+	modelType config.SelectedModelType
+	// preferred is the effort to mark when the target model declares it.
+	// It is ignored when it is not one of the provider's levels.
+	preferred string
 
 	keyMap struct {
 		Select   key.Binding
@@ -57,9 +67,11 @@ var (
 	_ ListItem = (*ReasoningItem)(nil)
 )
 
-// NewReasoning creates a new reasoning effort dialog.
-func NewReasoning(com *common.Common) (*Reasoning, error) {
-	r := &Reasoning{com: com}
+// NewReasoning creates a new reasoning effort dialog for the given model
+// type. preferred is marked when the target model declares it; it is never
+// used to invent a level the provider does not expose.
+func NewReasoning(com *common.Common, modelType config.SelectedModelType, preferred string) (*Reasoning, error) {
+	r := &Reasoning{com: com, modelType: modelType, preferred: preferred}
 
 	help := help.New()
 	help.Styles = com.Styles.DialogHelpStyles()
@@ -101,6 +113,11 @@ func (r *Reasoning) ID() string {
 	return ReasoningID
 }
 
+// ModelType returns the model type this picker edits.
+func (r *Reasoning) ModelType() config.SelectedModelType {
+	return r.modelType
+}
+
 // HandleMsg implements [Dialog].
 func (r *Reasoning) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
@@ -135,7 +152,7 @@ func (r *Reasoning) HandleMsg(msg tea.Msg) Action {
 			if !ok {
 				break
 			}
-			return ActionSelectReasoningEffort{Effort: reasoningItem.effort}
+			return ActionSelectReasoningEffort{Effort: reasoningItem.effort, ModelType: r.modelType}
 		default:
 			prevValue := r.input.Value()
 			var cmd tea.Cmd
@@ -217,26 +234,30 @@ func (r *Reasoning) FullHelp() [][]key.Binding {
 
 func (r *Reasoning) setReasoningItems() error {
 	cfg := r.com.Config()
-	agentCfg, ok := cfg.Agents[config.AgentCoder]
+	selectedModel, ok := cfg.Models[r.modelType]
 	if !ok {
-		return errors.New("agent configuration not found")
+		return errors.New("model configuration not found")
 	}
 
-	selectedModel := cfg.Models[agentCfg.Model]
-	model := cfg.GetModelByType(agentCfg.Model)
+	model := cfg.GetModelByType(r.modelType)
 	if model == nil {
 		return errors.New("model configuration not found")
 	}
 
+	// The levels are exactly what the provider declares for this model.
+	// Never synthesize a level here: a made-up effort would be sent to the
+	// API and rejected.
 	levels := model.Reasoning.EffortLevels
 	if len(levels) == 0 {
 		return errors.New("no reasoning levels available")
 	}
 
-	currentEffort := selectedModel.ReasoningEffort
-	if currentEffort == "" {
-		currentEffort = model.Reasoning.DefaultEffortLevel
-	}
+	currentEffort := resolveEffort(
+		levels,
+		r.preferred,
+		selectedModel.ReasoningEffort,
+		model.Reasoning.DefaultEffortLevel,
+	)
 
 	items := make([]list.FilterableItem, 0, len(levels))
 	selectedIndex := 0
@@ -259,6 +280,27 @@ func (r *Reasoning) setReasoningItems() error {
 	r.list.SetSelected(selectedIndex)
 	r.list.ScrollToSelected()
 	return nil
+}
+
+// resolveEffort returns the effort to mark as current, choosing only levels
+// the provider declares. It tries the candidates in order (the remembered
+// choice, the configured effort, then the declared default) and falls back to
+// the first declared level. It never invents a value.
+func resolveEffort(levels []catwalk.EffortLevel, candidates ...string) string {
+	if len(levels) == 0 {
+		return ""
+	}
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
+		for _, level := range levels {
+			if level.Value == candidate {
+				return candidate
+			}
+		}
+	}
+	return levels[0].Value
 }
 
 // Filter returns the filter value for the reasoning item.

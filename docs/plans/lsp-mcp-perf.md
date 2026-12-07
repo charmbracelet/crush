@@ -1,7 +1,8 @@
 # LSP/MCP lifecycle and per-workspace scoping
 
-Status: **Implemented** on branch `perf/lsp-mcp-lifecycle` (commit `9d4602ab`),
-with the remaining items listed in [Backlog](#backlog).
+Status: **Implemented** on branch `perf/lsp-mcp-lifecycle` (commits `9d4602ab`,
+`b9ddd754`, `86480b23`), with the remaining items listed in
+[Backlog](#backlog).
 
 This plan covers the LSP/MCP lifecycle work that followed the investigation in
 [`docs/perf/findings.md`](../perf/findings.md). The investigation quantified
@@ -103,11 +104,12 @@ are process-global with refcounting.
 
 ## Backlog
 
-1. **Full MCP session isolation.** Sessions/states remain process-global keyed
-   by server name, so two workspaces declaring the same name with different
-   configs still share one session, and `DisableSingle` toggles are global.
-   A real fix would key sessions by workspace + server and only share when
-   configs are identical.
+1. **~~Full MCP session isolation.~~ Done** (`86480b23`): registry keys are
+   workspace-scoped and sessions are shared only when the effective config is
+   identical. Follow-ups: decide whether `GetState`/`GetTools` name-only
+   lookups should be removed once all callers pass a workspace, and whether
+   the `sessionMus` map should be pruned to avoid one mutex per session key
+   living for the process lifetime.
 2. **Measure the speedup.** Add a benchmark for candidate indexing versus
    iterating the whole catalog, and (with a real MCP server) an init-reuse
    timing check. The current claims are structural, not measured.

@@ -75,6 +75,18 @@ func TestPromptDataRepoEnabledOverrideRestoresConfigDisabledSkill(t *testing.T) 
 	require.Contains(t, out, "always-on")
 }
 
+// TestPromptDataRepoToggleBothWaysStaysDisabled verifies that a skill the
+// repository both disables and enables stays hidden: a repo disable wins
+// over a conflicting repo enable.
+func TestPromptDataRepoToggleBothWaysStaysDisabled(t *testing.T) {
+	_, p, store := newSkillPromptStore(t, []string{"toggle-me"}, []string{"toggle-me"})
+
+	out, err := p.Build(t.Context(), "test", "test", store)
+	require.NoError(t, err)
+	require.NotContains(t, out, "toggle-me",
+		"repo-disabled skill must stay hidden even when also repo-enabled")
+}
+
 // TestPromptDataRepoDisabledSkillIsHidden verifies that a repository-scoped
 // disable hides a skill that the global config leaves enabled.
 func TestPromptDataRepoDisabledSkillIsHidden(t *testing.T) {

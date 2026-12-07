@@ -184,11 +184,12 @@ func NewManagerFromConfig(cfg DiscoveryConfig, projectDir string, opts ...Manage
 
 // DiscoverFromConfig walks the embedded builtin FS and every path in
 // cfg.Options.SkillsPaths (after home / env expansion), then dedups and
-// filters by cfg.Options.DisabledSkills. It returns the three slices the
-// rest of the system needs:
+// filters by the effective disabled list: the config's DisabledSkills
+// merged with the repository-scoped RepoDisabled/RepoEnabled overrides.
+// It returns the three slices the rest of the system needs:
 //
 //   - allSkills:    deduplicated, pre-filter (includes disabled).
-//   - activeSkills: post-filter (DisabledSkills removed).
+//   - activeSkills: post-filter (effectively disabled removed).
 //   - states:       per-file discovery outcome for diagnostics/UI.
 func DiscoverFromConfig(cfg DiscoveryConfig) (allSkills, activeSkills []*Skill, states []*SkillState) {
 	builtin, builtinStates := DiscoverBuiltinWithStates()
@@ -203,7 +204,7 @@ func DiscoverFromConfig(cfg DiscoveryConfig) (allSkills, activeSkills []*Skill, 
 	}
 
 	allSkills = Deduplicate(discovered)
-	activeSkills = Filter(allSkills, cfg.DisabledSkills)
+	activeSkills = Filter(allSkills, EffectiveDisabled(cfg.DisabledSkills, cfg.RepoDisabled, cfg.RepoEnabled))
 
 	allStates := append([]*SkillState(nil), builtinStates...)
 	allStates = append(allStates, userStates...)
@@ -220,7 +221,13 @@ func DiscoverFromConfig(cfg DiscoveryConfig) (allSkills, activeSkills []*Skill, 
 type DiscoveryConfig struct {
 	SkillsPaths    []string
 	DisabledSkills []string
-	WorkingDir     string
+	// RepoDisabled and RepoEnabled carry the repository-scoped skill
+	// toggle overrides. RepoDisabled skills hide even without a config
+	// entry; RepoEnabled restores a config-disabled skill unless the
+	// repository also disables it. Both may be nil.
+	RepoDisabled []string
+	RepoEnabled  []string
+	WorkingDir   string
 	// Resolver expands $VAR-style references in paths. May be nil.
 	Resolver func(string) (string, error)
 }

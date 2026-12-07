@@ -1,11 +1,11 @@
 ---
 title: Local Models
-summary: Crush can auto-discover models from local providers such as llama.cpp, LM Studio, Ollama, and LiteLLM.
-description: Run local models in Crush with Ollama, llama.cpp, LM Studio, or LiteLLM, with automatic model discovery and manual overrides.
-tags: providers, local-models, ollama, llama-cpp, lm-studio
+summary: Crush can auto-discover models from local providers such as llama.cpp, LM Studio, Ollama, Unsloth, and LiteLLM.
+description: Run local models in Crush with Ollama, llama.cpp, LM Studio, Unsloth, or LiteLLM, with automatic model discovery and manual overrides.
+tags: providers, local-models, ollama, llama-cpp, lm-studio, unsloth
 ---
 
-Add a custom provider with `type` set to `llamacpp`, `omlx`, `lmstudio`, `litellm`, or `ollama` and leave out the models list. Crush will populate the model list automatically.
+Add a custom provider with `type` set to `llamacpp`, `omlx`, `lmstudio`, `litellm`, `ollama`, or `unsloth` and leave out the models list. Crush will populate the model list automatically.
 
 <code-group>
 
@@ -49,6 +49,34 @@ provider add llamacpp \
       "name": "llama.cpp",
       "type": "llamacpp",
       "base_url": "http://localhost:2222"
+    }
+  }
+}
+```
+
+</code-group>
+
+For [Unsloth](https://unsloth.ai/docs/basics/api) (Desktop or `unsloth run`),
+point at the server. An API key created in **Settings → API** is optional —
+Unsloth also answers unauthenticated requests:
+
+<code-group>
+
+```bash title="crushrc"
+provider add unsloth \
+  --name Unsloth \
+  --type unsloth \
+  --base-url "http://localhost:8888/v1/"
+# API key optional: --api-key "sk-unsloth-..."
+```
+
+```json title="crush.json"
+{
+  "providers": {
+    "unsloth": {
+      "name": "Unsloth",
+      "type": "unsloth",
+      "base_url": "http://localhost:8888/v1/"
     }
   }
 }

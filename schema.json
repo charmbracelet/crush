@@ -1179,7 +1179,8 @@
             "llamacpp",
             "lmstudio",
             "ollama",
-            "omlx"
+            "omlx",
+            "unsloth"
           ],
           "description": "Provider type that determines the API format",
           "default": "openai"

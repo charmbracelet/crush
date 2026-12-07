@@ -83,6 +83,7 @@ type KeyMap struct {
 	Help       key.Binding
 	Commands   key.Binding
 	Models     key.Binding
+	Effort     key.Binding
 	Suspend    key.Binding
 	Sessions   key.Binding
 	Tab        key.Binding
@@ -107,6 +108,10 @@ func DefaultKeyMap() KeyMap {
 		Models: key.NewBinding(
 			key.WithKeys("ctrl+m", "ctrl+l"),
 			key.WithHelp("ctrl+l", "models"),
+		),
+		Effort: key.NewBinding(
+			key.WithKeys("ctrl+shift+e"),
+			key.WithHelp("ctrl+shift+e", "effort"),
 		),
 		Suspend: key.NewBinding(
 			key.WithKeys("ctrl+z"),

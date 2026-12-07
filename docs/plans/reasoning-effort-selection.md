@@ -1,6 +1,9 @@
 # Reasoning Effort Selection Plan
 
-> Status: proposal. Nothing here is implemented yet.
+> Status: Phases 1–3 implemented (model-type-aware dialog, auto-prompt on
+> model switch, effort carry-over, persistence via `models.<type>`, and a
+> dedicated keybinding). Per-model restoration through `RecentModels` remains
+> a possible follow-up.
 >
 > Goal: let users pick a reasoning effort from the levels the active model
 > exposes, both on demand and as a confirmation step when switching models,
@@ -26,7 +29,7 @@ Most of the first half already exists:
 - **Validation**: `config.ValidateReasoningEffort` (`config.go:1069`) already
   checks an effort against the model's accepted levels.
 
-What is missing or weak:
+What was missing or weak before this work:
 
 - **Model switching never prompts.** `ActionSelectModel` is handled by
   `handleSelectModel` (`ui.go:3224`). It persists the new model and closes the
@@ -169,13 +172,16 @@ if !isOnboarding && !msg.ReAuthenticate && newModelHasEffortLevels {
    - onboarding and re-auth skip the prompt;
    - dismissing keeps the applied effort.
 
-### Phase 3: Persistence and shortcut (optional)
+### Phase 3: Persistence and shortcut
 
-1. Persist the last effort per model type in config, or extend
-   `RecentModels`.
-2. Add a key binding and help text.
-3. Update any golden/audit artifacts that capture the command palette or
-   composer metadata row.
+1. Persist the last effort per model type. The effective effort is already
+   written to `models.<type>.reasoning_effort` on every selection, and `New`
+   seeds `lastReasoningEffort` from it, so the last choice survives a restart.
+   A separate `last_reasoning_effort` field is unnecessary.
+2. Add a `ctrl+shift+e` binding and full-help text; it opens the coder model's
+   picker and reports when the model declares no levels.
+3. Golden/audit artifacts were checked by the full `internal/ui/...` suite; no
+   changes were needed.
 
 ## 5. Edge cases
 
@@ -187,8 +193,8 @@ if !isOnboarding && !msg.ReAuthenticate && newModelHasEffortLevels {
 - Provider auth/OAuth hand-off: prompt only after the model is actually
   applied; skip while a re-auth is in progress.
 - Agent busy: effort is persisted and noted as applying to the next message.
-- Dialog already open: `openReasoningDialog` already brings it to front; keep
-  that behavior.
+- Dialog already open: `openReasoningDialog` brings it to front, or retargets
+  it when a different model type is requested.
 - Custom providers that declare levels in config (`load.go:202-231`): the
   same `Reasoning.EffortLevels` path works without special casing.
 

@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"slices"
 	"strings"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
@@ -96,10 +97,20 @@ type ModelItem struct {
 
 // SelectedModel returns this model item as a [config.SelectedModel] instance.
 func (m *ModelItem) SelectedModel() config.SelectedModel {
+	// Carry only an effort the provider declares. A model with no levels,
+	// or a default that is not among them, must not leave a made-up value
+	// in the selection that a later run would send to the API.
+	effort := ""
+	if levels := m.model.ReasoningEffortLevels(); len(levels) > 0 {
+		effort = m.model.Reasoning.DefaultEffortLevel
+		if !slices.Contains(levels, effort) {
+			effort = levels[0]
+		}
+	}
 	return config.SelectedModel{
 		Model:           m.model.ID,
 		Provider:        string(m.prov.ID),
-		ReasoningEffort: m.model.Reasoning.DefaultEffortLevel,
+		ReasoningEffort: effort,
 		MaxTokens:       m.model.DefaultMaxTokens,
 	}
 }

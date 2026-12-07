@@ -1,11 +1,17 @@
 package model
 
-import "slices"
+import (
+	"slices"
+	"strings"
 
-// promptQueue is what the queue pill shows: the last fetched server queue
-// plus prompts submitted behind a busy turn that no fetch has reported yet.
-// Equal-text prompts match one to one, so a pending prompt that repeats one
-// already queued may briefly under-count until the next fetch.
+	"github.com/charmbracelet/crush/internal/message"
+)
+
+// promptQueue is what the queue dock shows: the user's prompts in the last
+// fetched server queue plus prompts submitted behind a busy turn that no
+// fetch has reported yet. Equal-text prompts match one to one, so a pending
+// prompt that repeats one already queued may briefly under-count until the
+// next fetch.
 type promptQueue struct {
 	fetched []string
 	pending []pendingPrompt
@@ -31,23 +37,25 @@ func (q *promptQueue) Items() []string {
 	return items
 }
 
-// Shown returns the number of prompts the pill shows.
+// Shown returns the number of prompts the queue dock shows.
 func (q *promptQueue) Shown() int {
 	return len(q.fetched) + len(q.pending)
 }
 
-// ServerQueued reports whether the server queue holds any prompts. Pending
-// submissions do not count: there is nothing on the server to clear yet.
+// ServerQueued reports whether the server queue holds any of the user's
+// prompts. Pending submissions do not count: there is nothing on the server
+// to clear yet.
 func (q *promptQueue) ServerQueued() bool {
 	return len(q.fetched) > 0
 }
 
-// SetFetched stores a fetched queue. Settled pending prompts are dropped,
-// as is any pending prompt the fetch reports, since the server now owns it.
+// SetFetched stores the user's prompts in a fetched queue. Settled pending
+// prompts are dropped, as is any pending prompt the fetch reports, since the
+// server now owns it.
 func (q *promptQueue) SetFetched(fetched []string) {
-	q.fetched = fetched
-	unmatched := make(map[string]int, len(fetched))
-	for _, prompt := range fetched {
+	q.fetched = slices.DeleteFunc(slices.Clone(fetched), queuedBySystem)
+	unmatched := make(map[string]int, len(q.fetched))
+	for _, prompt := range q.fetched {
 		unmatched[prompt]++
 	}
 	q.pending = slices.DeleteFunc(q.pending, func(entry pendingPrompt) bool {
@@ -86,4 +94,14 @@ func (q *promptQueue) Settle(id uint64) {
 func (q *promptQueue) Reset() {
 	q.fetched = nil
 	q.pending = nil
+}
+
+// queuedBySystem reports whether the system queued prompt, not the user: a
+// subagent or background job reporting back, or an event an MCP channel
+// pushed. The transcript shows them once the agent reads them.
+func queuedBySystem(prompt string) bool {
+	if _, ok := message.ParseSubAgentReportPrompt(prompt); ok {
+		return true
+	}
+	return strings.HasPrefix(strings.TrimSpace(prompt), "<channel")
 }

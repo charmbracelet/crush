@@ -612,7 +612,7 @@ func TestCrushInfo_Skills_RepoEnabledNotListedDisabled(t *testing.T) {
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 		Options:   &config.Options{DisabledSkills: []string{"toggle-me"}},
 	})
-	output := buildCrushInfo(cfg, nil, allSkills, activeSkills, tracker)
+	output := buildCrushInfo(t.Context(), cfg, nil, allSkills, activeSkills, tracker)
 	require.Contains(t, output, "toggle-me = user, unloaded")
 	require.NotContains(t, output, "disabled")
 }

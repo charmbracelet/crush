@@ -81,7 +81,9 @@ providers such as Anthropic, OpenAI, Gemini, OpenRouter and so on:
 2. Choose the provider of your choice.
 3. Paste your API key.
 
-Or skip the picker entirely with an environment variable:
+Crush also automatically detects [provider API keys](/providers) from your
+environment, so you have something like for your fav provider you won't be
+asked to paste it:
 
 ```bash
 export HYPER_API_KEY="sk-hyper-xxxxxxxxxxxxxxxxxxxxxxxx"

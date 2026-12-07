@@ -102,10 +102,13 @@ func (b *Backend) ReloadConfig(ctx context.Context) error {
 	}
 	wg.Wait()
 	// Publish only after every workspace has reloaded so the MCP union
-	// reflects all of their final configs, not a half-reloaded set.
+	// reflects all of their final configs, not a half-reloaded set. The
+	// union is identical for every workspace, so compute it once and
+	// reuse it; each publish still announces its own ConfigChanged event.
+	union := b.mcpConfigUnion()
 	for i, ws := range workspaces {
 		if reloaded[i] {
-			b.publishConfigChanged(ws)
+			publishConfigChanged(ws, union)
 		}
 	}
 	return errors.Join(errs...)

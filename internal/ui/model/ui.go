@@ -549,12 +549,12 @@ type UI struct {
 	// while the pointer is over it.
 	todoPillArea    image.Rectangle
 	todoPillHovered bool
-	// queuedItems render the queued prompts pinned above the to-do pill,
-	// kept while each prompt stays queued so its markdown renders once.
-	queuedItems map[string]chat.MessageItem
-	// promptQueue is what the pinned queued messages show. Its server side
-	// is event-driven with a TTL backstop, fetched off-thread by
-	// dispatchPromptQueueRefresh (see workspace_cache.go).
+	// queuedSeq numbers the items of queued prompts, so each gets its own
+	// id in the transcript.
+	queuedSeq uint64
+	// promptQueue is what the queued messages at the end of the transcript
+	// show. Its server side is event-driven with a TTL backstop, fetched
+	// off-thread by dispatchPromptQueueRefresh (see workspace_cache.go).
 	promptQueue          promptQueue
 	promptQueueCheckedAt time.Time
 	promptQueueInFlight  bool
@@ -2142,6 +2142,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.prompt.Placeholder() != prevPlaceholder {
 		m.invalidateFrames()
 	}
+
+	// Any path above may have changed the prompt queue or rebuilt the
+	// transcript under it.
+	m.syncQueuedItems()
 
 	// TTL backstop: schedule an off-thread re-probe for any memoized
 	// workspace state that has gone stale. Never does IO on this
@@ -5420,7 +5424,7 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 			uiLayout.promptWidgets = m.carvePromptWidgets(&mainRect)
 			mainRect.Max.X -= 1 // Add padding right
 			uiLayout.header = headerRect
-			pillsHeight := m.pillsHeight(mainRect.Dx())
+			pillsHeight := m.pillsAreaHeight()
 			if pillsHeight > 0 {
 				pillsHeight = min(pillsHeight, mainRect.Dy())
 				var chatRect, pillsRect image.Rectangle
@@ -5468,7 +5472,7 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 			uiLayout.promptWidgets = m.carvePromptWidgets(&mainRect)
 			mainRect.Max.X -= 1 // Add padding right
 			uiLayout.sidebar = sideRect
-			pillsHeight := m.pillsHeight(mainRect.Dx())
+			pillsHeight := m.pillsAreaHeight()
 			if pillsHeight > 0 {
 				pillsHeight = min(pillsHeight, mainRect.Dy())
 				var chatRect, pillsRect image.Rectangle
@@ -6327,7 +6331,6 @@ func (m *UI) previewTheme(s styles.Styles) {
 func (m *UI) refreshStyles() {
 	t := m.com.Styles
 	m.invalidateSkillItems()
-	m.queuedItems = nil
 	m.sidebarFiles = sidebarFilesCache{}
 	m.header.refresh()
 	if m.layout.sidebar.Dx() > 0 {

@@ -3248,9 +3248,10 @@ func (a *sessionAgent) QueuedPrompts(sessionID string) int {
 	return len(l)
 }
 
-// QueuedPromptsList returns the queued prompts a user sees. Hidden
-// continuations are left out, as they are in the transcript, though
-// QueuedPrompts still counts them.
+// QueuedPromptsList returns the queued prompts a user sees. The
+// continuations the agent queues itself, a hidden one and one resuming a
+// turn cut short by compaction, are left out, though QueuedPrompts still
+// counts them.
 func (a *sessionAgent) QueuedPromptsList(sessionID string) []string {
 	l, ok := a.messageQueue.Get(sessionID)
 	if !ok {
@@ -3258,7 +3259,7 @@ func (a *sessionAgent) QueuedPromptsList(sessionID string) []string {
 	}
 	prompts := make([]string, 0, len(l))
 	for _, call := range l {
-		if !call.HiddenUserMessage {
+		if !call.HiddenUserMessage && !call.resumed {
 			prompts = append(prompts, call.Prompt)
 		}
 	}

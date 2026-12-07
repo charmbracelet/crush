@@ -1,13 +1,13 @@
 package model
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/attachments"
+	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
@@ -27,12 +27,14 @@ func TestQueueHidesPromptsTheSystemQueued(t *testing.T) {
 	u.promptQueue.SetFetched([]string{subagent.PromptText(), "first", job.PromptText(), channel})
 	require.Equal(t, []string{"first"}, u.promptQueue.Items())
 	require.True(t, u.promptQueue.ServerQueued())
+	u.syncQueuedItems()
+	require.Equal(t, []string{"queued: first"}, transcript(u))
 
 	u.promptQueue.SetFetched([]string{subagent.PromptText(), channel})
 	require.Zero(t, u.promptQueue.Shown())
 	require.False(t, u.promptQueue.ServerQueued(), "esc has nothing of the user's to clear")
-	u.updateLayoutAndSize()
-	require.Zero(t, u.pillsAreaHeight(), "nothing to pin for a queue the user cannot see")
+	u.syncQueuedItems()
+	require.Empty(t, transcript(u), "nothing to show for a queue the user cannot see")
 }
 
 // strippedLines returns lines without styling or the trailing spaces the
@@ -45,44 +47,47 @@ func strippedLines(lines []string) []string {
 	return out
 }
 
-// Queued prompts read like the user messages they become, under a
-// "Queued" divider and with a dashed bar until they are sent.
-func TestQueuedPromptsReadLikeTheirMessages(t *testing.T) {
-	t.Parallel()
-
-	u := newTestUI()
-	u.session = &session.Session{ID: "s1"}
-	u.promptQueue.SetFetched([]string{"Keep ctrl+t working", "Then open a PR"})
-
-	lines := strippedLines(u.queuedLines(80))
-	require.Regexp(t, `^  Queued ─+$`, lines[0])
-	require.Equal(t, []string{"╎ Keep ctrl+t working", "", "╎ Then open a PR"}, lines[1:])
-	require.Len(t, u.queuedItems, 2, "each prompt keeps the item that renders it")
-
-	u.promptQueue.SetFetched([]string{"Then open a PR"})
-	u.queuedLines(80)
-	require.Len(t, u.queuedItems, 1, "a prompt that went out drops its item")
+// transcript lists the chat's items: queued prompts by their text, the
+// rest by id.
+func transcript(u *UI) []string {
+	var items []string
+	for i := range u.chat.Len() {
+		item := u.chat.MessageItemAt(i)
+		if queued, ok := item.(*chat.QueuedUserItem); ok {
+			items = append(items, "queued: "+queued.Prompt())
+			continue
+		}
+		items = append(items, item.ID())
+	}
+	return items
 }
 
-// A long prompt keeps its first lines, and prompts past a third of the
-// screen are counted instead, so the chat keeps most of its room.
-func TestQueuedPromptsStayShort(t *testing.T) {
+// Queued prompts end the transcript, under the running turn's output and
+// spinner however the turn grows, and leave it as they go out. They take
+// no room from the to-do pill.
+func TestQueuedPromptsWaitUnderTheTurn(t *testing.T) {
 	t.Parallel()
 
 	u := newTestUI()
-	u.height = 30
 	u.session = &session.Session{ID: "s1"}
-	long := strings.Repeat("word ", 200)
-	prompts := []string{long}
-	for i := range 6 {
-		prompts = append(prompts, fmt.Sprintf("prompt %d", i))
-	}
-	u.promptQueue.SetFetched(prompts)
+	u.showPendingTurn("s1", "Think of reasons", nil)
+	u.promptQueue.SetFetched([]string{"first", "second"})
+	u.syncQueuedItems()
+	require.Equal(t, []string{chat.PendingUserID, chat.PendingAssistantID, "queued: first", "queued: second"}, transcript(u))
+	require.Zero(t, u.pillsAreaHeight())
 
-	lines := strippedLines(u.queuedLines(60))
-	require.LessOrEqual(t, len(lines), u.height/3+1)
-	require.Equal(t, "╎ …", lines[maxQueuedLines], "the cut stays under the prompt's bar")
-	require.Regexp(t, `^  \+\d+ more$`, lines[len(lines)-1])
+	u.chat.AppendMessages(testMessageItem{id: "reply", text: "Here are reasons"})
+	require.Equal(t, []string{chat.PendingUserID, "reply", chat.PendingAssistantID, "queued: first", "queued: second"}, transcript(u))
+
+	second := u.chat.Queued()[1]
+	u.promptQueue.SetFetched([]string{"second"})
+	u.syncQueuedItems()
+	require.Equal(t, []string{chat.PendingUserID, "reply", chat.PendingAssistantID, "queued: second"}, transcript(u))
+	require.Same(t, second, u.chat.Queued()[0], "a prompt still queued keeps its item")
+
+	u.chat.SetMessages(testMessageItem{id: "stored", text: "Think of reasons"})
+	u.syncQueuedItems()
+	require.Equal(t, []string{"stored", "queued: second"}, transcript(u), "a reloaded transcript gets them back")
 }
 
 func TestPillsLeaveRoomForAttachments(t *testing.T) {
@@ -91,20 +96,17 @@ func TestPillsLeaveRoomForAttachments(t *testing.T) {
 	todos := []session.Todo{{Content: "a", Status: session.TodoStatusPending}}
 	for _, tc := range []struct {
 		name     string
-		todos    []session.Todo
 		expanded bool
 		gap      bool
 	}{
-		{"queued prompts end flush", nil, false, true},
-		{"the pill's frame keeps its distance", todos, false, false},
-		{"an open list ends flush", todos, true, true},
+		{"the pill's frame keeps its distance", false, false},
+		{"an open list ends flush", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			u := newTestUI()
 			u.attachments = attachments.New(attachments.NewRenderer(u.com.Styles.Attachments), attachments.Keymap{})
-			u.session = &session.Session{ID: "s1", Todos: tc.todos}
-			u.promptQueue.SetFetched([]string{"queued"})
+			u.session = &session.Session{ID: "s1", Todos: todos}
 			u.pillsExpanded = tc.expanded
 
 			u.updateLayoutAndSize()

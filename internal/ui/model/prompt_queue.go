@@ -5,13 +5,14 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/ui/chat"
 )
 
-// promptQueue is what the pinned queued messages show: the user's prompts in
-// the last fetched server queue plus prompts submitted behind a busy turn
-// that no fetch has reported yet. Equal-text prompts match one to one, so a
-// pending prompt that repeats one already queued may briefly under-count
-// until the next fetch.
+// promptQueue is what the queued messages at the end of the transcript
+// show: the user's prompts in the last fetched server queue plus prompts
+// submitted behind a busy turn that no fetch has reported yet. Equal-text
+// prompts match one to one, so a pending prompt that repeats one already
+// queued may briefly under-count until the next fetch.
 type promptQueue struct {
 	fetched []string
 	pending []pendingPrompt
@@ -104,4 +105,39 @@ func queuedBySystem(prompt string) bool {
 		return true
 	}
 	return strings.HasPrefix(strings.TrimSpace(prompt), "<channel")
+}
+
+// syncQueuedItems makes the queued messages at the end of the transcript
+// match the prompt queue. A prompt still queued keeps its item, so its
+// markdown renders once. It runs at the tail of every update, which covers
+// any path that changed the queue or rebuilt the transcript.
+func (m *UI) syncQueuedItems() {
+	if m.chat == nil {
+		return
+	}
+	prompts := m.promptQueue.Items()
+	shown := m.chat.Queued()
+	if slices.EqualFunc(prompts, shown, func(prompt string, item *chat.QueuedUserItem) bool {
+		return item.Prompt() == prompt
+	}) {
+		return
+	}
+	kept := make(map[string][]*chat.QueuedUserItem, len(shown))
+	for _, item := range shown {
+		kept[item.Prompt()] = append(kept[item.Prompt()], item)
+	}
+	items := make([]*chat.QueuedUserItem, len(prompts))
+	for i, prompt := range prompts {
+		if same := kept[prompt]; len(same) > 0 {
+			items[i], kept[prompt] = same[0], same[1:]
+			continue
+		}
+		m.queuedSeq++
+		items[i] = chat.NewQueuedUserItem(m.com.Styles, chat.QueuedUserID(m.queuedSeq), prompt)
+	}
+	m.chat.SetQueued(items)
+	if m.chat.Follow() {
+		m.chat.ScrollToBottom()
+	}
+	m.invalidateFrames()
 }

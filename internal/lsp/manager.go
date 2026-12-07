@@ -87,10 +87,13 @@ func (s *Manager) SetCallback(cb func(name string, client *Client)) {
 // TrackConfigured notifies the UI about user-configured LSP servers without
 // starting them. Servers start on demand via Start().
 func (s *Manager) TrackConfigured(ctx context.Context) {
+	// Iterate the user's configured servers, not the whole bundled catalog:
+	// only configured entries can pass isUserConfigured, and the catalog has
+	// hundreds of servers.
+	configured := s.cfg.Config().LSP
 	var wg sync.WaitGroup
-	servers := s.manager.GetServers()
-	for name := range servers {
-		if !s.isUserConfigured(name) {
+	for name, lspCfg := range configured {
+		if lspCfg.Disabled {
 			continue
 		}
 		wg.Go(func() {

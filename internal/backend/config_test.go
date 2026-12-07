@@ -227,7 +227,7 @@ func TestGlobalToggles_KeepRepositoryMCPOverrides(t *testing.T) {
 	evc := ws.Events(t.Context())
 
 	state := func() mcptools.State {
-		info, _ := mcptools.GetState(name)
+		info, _ := mcptools.GetStateFor(ws.Cfg, name)
 		return info.State
 	}
 	require.Eventually(t, func() bool { return state() == mcptools.StateError },

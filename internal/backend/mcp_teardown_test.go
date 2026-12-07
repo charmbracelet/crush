@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
@@ -37,10 +38,10 @@ func TestTeardown_KeepsOtherWorkspacesMCP(t *testing.T) {
 	dirA, dataA := t.TempDir(), t.TempDir()
 	cfg := fmt.Sprintf(`{"mcp": {%q: {"type": "http", "url": %q}}}`, name, httpSrv.URL)
 	require.NoError(t, os.WriteFile(filepath.Join(dirA, "crush.json"), []byte(cfg), 0o644))
-	connected := func(prev *mcptools.ClientSession) (got *mcptools.ClientSession) {
+	connected := func(prev *mcptools.ClientSession, cfg *config.ConfigStore) (got *mcptools.ClientSession) {
 		t.Helper()
 		require.Eventually(t, func() bool {
-			info, ok := mcptools.GetState(name)
+			info, ok := mcptools.GetStateFor(cfg, name)
 			got = info.Client
 			return ok && info.State == mcptools.StateConnected && got != nil && got != prev
 		}, 10*time.Second, 20*time.Millisecond, "MCP server never connected")
@@ -48,11 +49,11 @@ func TestTeardown_KeepsOtherWorkspacesMCP(t *testing.T) {
 	}
 
 	cidA, cidB := newClientID(t), newClientID(t)
-	_, _, err := b.CreateWorkspace(protoWS(dirA, dataA, cidA))
+	wsA, _, err := b.CreateWorkspace(protoWS(dirA, dataA, cidA))
 	require.NoError(t, err)
 	_, _, err = b.CreateWorkspace(protoWS(t.TempDir(), t.TempDir(), cidB))
 	require.NoError(t, err)
-	first := connected(nil)
+	first := connected(nil, wsA.Cfg)
 
 	require.NoError(t, b.RetireClient(cidB))
 	require.NoError(t, first.Ping(t.Context(), nil), "another workspace's teardown closed the MCP session")
@@ -65,10 +66,10 @@ func TestTeardown_KeepsOtherWorkspacesMCP(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, b.RetireClient(cidA))
 	cidA = newClientID(t)
-	_, _, err = b.CreateWorkspace(protoWS(dirA, dataA, cidA))
+	wsA, _, err = b.CreateWorkspace(protoWS(dirA, dataA, cidA))
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
-		info, ok := mcptools.GetState(name)
+		info, ok := mcptools.GetStateFor(wsA.Cfg, name)
 		return ok && info.State == mcptools.StateConnected && info.Client == first
 	}, 10*time.Second, 20*time.Millisecond,
 		"a reopened workspace restarted the shared MCP session")

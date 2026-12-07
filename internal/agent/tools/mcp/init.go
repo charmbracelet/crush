@@ -543,19 +543,11 @@ func GetStatesFor(cfg *config.ConfigStore) map[string]ClientInfo {
 	return out
 }
 
-// GetState returns the state of a specific MCP client by server name. It scans
-// across workspaces for compatibility; prefer GetStateFor when the workspace
-// is known.
+// GetState returns the state of a specific MCP client by server name. It
+// matches the legacy name-only key, so it only finds clients registered
+// without a workspace identity; use GetStateFor when the workspace is known.
 func GetState(name string) (ClientInfo, bool) {
-	if info, ok := states.Get(name); ok {
-		return info, true
-	}
-	for _, info := range states.Seq2() {
-		if info.Name == name {
-			return info, true
-		}
-	}
-	return ClientInfo{}, false
+	return states.Get(name)
 }
 
 // GetStateFor returns one workspace's state for a named MCP client.
@@ -1358,6 +1350,7 @@ func withChannelOptIn(cfg *config.ConfigStore, name string, m config.MCPConfig) 
 //   - The state machine owns the transitions with fixed semantics:
 //     StateDisabled clears both so a later re-enable with an unchanged config
 //     is seen as new rather than skipped as already initialized.
+//
 // withSessionKey records the effective session key a state belongs to.
 func withSessionKey(sk string) stateOpt {
 	return func(i *ClientInfo) { i.SessionKey = sk }

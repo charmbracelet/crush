@@ -63,9 +63,9 @@ Besides carrying events, the stream tells the server you're still around:
 - Once nobody is left, the workspace closes, and that cancels whatever the agent
   is doing in it.
 
-If a call returns `404` for your workspace, it's gone. Maybe the server
-restarted. Send the same `POST /v1/workspaces` again and switch to the ID you
-get back. That's what the Crush TUI does.
+If a call returns `404` with the message `workspace not found`, it's gone.
+Maybe the server restarted. Send the same `POST /v1/workspaces` again and
+switch to the ID you get back. That's what the Crush TUI does.
 
 ### Leaving
 

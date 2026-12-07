@@ -251,3 +251,24 @@ func (c cache[T]) StoreRaw(data []byte) error {
 	}
 	return nil
 }
+
+// ParseModelRef parses a "provider/model#effort" reference. The provider and
+// model split on the first slash, and the effort splits from the model on the
+// first hash. Empty provider, model, or effort segments are errors.
+func ParseModelRef(s string) (provider, model, effort string, err error) {
+	provider, model, found := strings.Cut(s, "/")
+	if !found {
+		return "", "", "", fmt.Errorf("model reference %q is missing a provider/model separator", s)
+	}
+	if provider == "" {
+		return "", "", "", fmt.Errorf("model reference %q has an empty provider", s)
+	}
+	model, effort, hasEffort := strings.Cut(model, "#")
+	if model == "" {
+		return "", "", "", fmt.Errorf("model reference %q has an empty model", s)
+	}
+	if hasEffort && effort == "" {
+		return "", "", "", fmt.Errorf("model reference %q has an empty effort", s)
+	}
+	return provider, model, effort, nil
+}

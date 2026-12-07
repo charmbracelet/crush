@@ -1,6 +1,8 @@
 # Custom Agents from Markdown
 
-> Status: proposal. Nothing here is implemented yet.
+> Status: implemented (v1). The optional diagnostics work in §4.8 and the
+> other follow-ups remain **NOT done**; see
+> `custom-agents-implementation.md` §2.
 >
 > Goal: let users define named agents in
 > `~/.config/crush/agents/*.md` (and a project-local equivalent), with

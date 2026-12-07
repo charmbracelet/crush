@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/completions"
 	"github.com/charmbracelet/crush/internal/ui/util"
@@ -197,7 +198,7 @@ func (m *UI) loadMentionCompletions() ([]completions.AgentCompletionValue, []com
 	var agents []completions.AgentCompletionValue
 	if cfg := m.com.Config(); cfg != nil {
 		for id, agent := range cfg.Agents {
-			if agent.Disabled {
+			if agent.Disabled || agent.Mode == config.AgentModeSubagent {
 				continue
 			}
 			agents = append(agents, completions.AgentCompletionValue{

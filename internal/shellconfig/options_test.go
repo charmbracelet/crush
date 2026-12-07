@@ -358,6 +358,45 @@ option prompt coder ~/coder.md.tpl`
 	require.Equal(t, "/home/someone/coder.md.tpl", prompts["coder"])
 }
 
+func TestOption_AgentPath(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	script := `option agent-path ./agents-a
+option agent-path ./agents-b`
+	path := filepath.Join(dir, "crushrc")
+
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+
+	opts := result["options"].(map[string]any)
+	paths := opts["agents_paths"].([]any)
+	require.Len(t, paths, 2)
+	require.Equal(t, "./agents-a", paths[0])
+	require.Equal(t, "./agents-b", paths[1])
+}
+
+func TestOption_AgentPathReset(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	script := `option agent-path ./inherited
+option reset agent-path`
+	path := filepath.Join(dir, "crushrc")
+
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+
+	opts := result["options"].(map[string]any)
+	require.Empty(t, opts["agents_paths"].([]any))
+}
+
 func TestOption_PromptMissingPath(t *testing.T) {
 	t.Parallel()
 

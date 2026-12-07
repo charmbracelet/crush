@@ -1,10 +1,14 @@
 package model
 
 import (
+	"context"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/ui/attachments"
+	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/stretchr/testify/require"
 )
 
@@ -71,4 +75,43 @@ func TestHasMentionIDDedupes(t *testing.T) {
 
 	require.True(t, u.hasMentionID(mentionFile, "foo.go"))
 	require.False(t, u.hasMentionID(mentionSkill, "foo.go"))
+}
+
+// agentPickerWorkspace is a minimal workspace stub whose config lists agents
+// and whose skill catalog is empty.
+type agentPickerWorkspace struct {
+	workspace.Workspace
+	cfg *config.Config
+}
+
+func (w agentPickerWorkspace) Config() *config.Config { return w.cfg }
+
+func (agentPickerWorkspace) ListSkills(context.Context) ([]skills.CatalogEntry, error) {
+	return nil, nil
+}
+
+// TestLoadMentionCompletionsFiltersSubagents pins the @ picker filter: only
+// non-disabled agents whose mode allows being a main agent are offered.
+func TestLoadMentionCompletionsFiltersSubagents(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{Agents: map[string]config.Agent{
+		"coder":      {Name: "Coder"},
+		"reviewer":   {Name: "Reviewer", Mode: config.AgentModeSubagent},
+		"planner":    {Name: "Planner", Mode: config.AgentModeAgent},
+		"allrounder": {Name: "Allrounder", Mode: config.AgentModeAll},
+		"hidden":     {Name: "Hidden", Mode: config.AgentModeAgent, Disabled: true},
+		"unnamed":    {Mode: config.AgentModeAgent},
+	}}
+
+	u := newTestUI()
+	u.com.Workspace = agentPickerWorkspace{cfg: cfg}
+
+	agents, _ := u.loadMentionCompletions()
+
+	names := make([]string, len(agents))
+	for i, agent := range agents {
+		names[i] = agent.Name
+	}
+	require.Equal(t, []string{"Allrounder", "Coder", "Planner", "unnamed"}, names)
 }

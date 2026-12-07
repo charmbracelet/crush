@@ -24,7 +24,7 @@ func configureSSHAskpass(t *testing.T) string {
 	require.NoError(t, os.WriteFile(askpass, []byte("#!/bin/sh\necho secret\n"), 0o755))
 	sshaskpass.ConfigureIntegration(sshaskpass.IntegrationConfig{
 		AskpassPath: askpass,
-		SocketPath:  "/tmp/crush-test.sock",
+		SocketPath:  filepath.Join(os.TempDir(), "crush-test.sock"),
 	})
 	return askpass
 }
@@ -105,5 +105,5 @@ func TestSSHAskpassEnvOverridesStaleValues(t *testing.T) {
 	require.Equal(t, 1, strings.Count(joined, "SSH_ASKPASS="), "stale SSH_ASKPASS replaced, got: %s", joined)
 	require.True(t, strings.Contains(joined, "SSH_ASKPASS="+askpass), "the fresh wrapper path is present, got: %s", joined)
 	require.True(t, strings.Contains(joined, "SSH_ASKPASS_REQUIRE=force"), "the stale mode is replaced, got: %s", joined)
-	require.True(t, strings.Contains(joined, "CRUSH_SSH_SOCK=/tmp/crush-test.sock"), "the stale socket is replaced, got: %s", joined)
+	require.True(t, strings.Contains(joined, "CRUSH_SSH_SOCK="+filepath.Join(os.TempDir(), "crush-test.sock")), "the stale socket is replaced, got: %s", joined)
 }

@@ -2,6 +2,8 @@ package proto_test
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
@@ -30,7 +32,7 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 			params: tools.ShellPermissionsParams{
 				Description:     "list files",
 				Command:         "ls -la",
-				WorkingDir:      "/tmp",
+				WorkingDir:      os.TempDir(),
 				RunInBackground: false,
 			},
 			assert: func(t *testing.T, got any) {
@@ -38,21 +40,21 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 				require.True(t, ok, "params must decode as tools.ShellPermissionsParams, got %T", got)
 				require.Equal(t, "list files", v.Description)
 				require.Equal(t, "ls -la", v.Command)
-				require.Equal(t, "/tmp", v.WorkingDir)
+				require.Equal(t, os.TempDir(), v.WorkingDir)
 			},
 		},
 		{
 			name:     "edit",
 			toolName: tools.EditToolName,
 			params: tools.EditPermissionsParams{
-				FilePath:   "/tmp/x.go",
+				FilePath:   filepath.Join(os.TempDir(), "x.go"),
 				OldContent: "old",
 				NewContent: "new",
 			},
 			assert: func(t *testing.T, got any) {
 				v, ok := got.(tools.EditPermissionsParams)
 				require.True(t, ok, "params must decode as tools.EditPermissionsParams, got %T", got)
-				require.Equal(t, "/tmp/x.go", v.FilePath)
+				require.Equal(t, filepath.Join(os.TempDir(), "x.go"), v.FilePath)
 				require.Equal(t, "old", v.OldContent)
 				require.Equal(t, "new", v.NewContent)
 			},
@@ -61,13 +63,13 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 			name:     "write",
 			toolName: tools.WriteToolName,
 			params: tools.WritePermissionsParams{
-				FilePath:   "/tmp/x.go",
+				FilePath:   filepath.Join(os.TempDir(), "x.go"),
 				NewContent: "new",
 			},
 			assert: func(t *testing.T, got any) {
 				v, ok := got.(tools.WritePermissionsParams)
 				require.True(t, ok, "params must decode as tools.WritePermissionsParams, got %T", got)
-				require.Equal(t, "/tmp/x.go", v.FilePath)
+				require.Equal(t, filepath.Join(os.TempDir(), "x.go"), v.FilePath)
 				require.Equal(t, "new", v.NewContent)
 			},
 		},
@@ -75,14 +77,14 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 			name:     "read",
 			toolName: tools.ReadToolName,
 			params: tools.ReadPermissionsParams{
-				FilePath: "/tmp/x.go",
+				FilePath: filepath.Join(os.TempDir(), "x.go"),
 				Offset:   10,
 				Limit:    100,
 			},
 			assert: func(t *testing.T, got any) {
 				v, ok := got.(tools.ReadPermissionsParams)
 				require.True(t, ok, "params must decode as tools.ReadPermissionsParams, got %T", got)
-				require.Equal(t, "/tmp/x.go", v.FilePath)
+				require.Equal(t, filepath.Join(os.TempDir(), "x.go"), v.FilePath)
 			},
 		},
 		{
@@ -107,7 +109,7 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 				SessionID:  "sess-1",
 				ToolCallID: "call-1",
 				ToolName:   tc.toolName,
-				Path:       "/tmp",
+				Path:       os.TempDir(),
 				Params:     tc.params,
 			}
 			data, err := json.Marshal(outbound)

@@ -159,6 +159,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option ui nerd-fonts`               | `options.tui.nerd_fonts`                    |
 | `option ui scrollbar`                | `options.tui.scrollbar`                     |
 | `option ui exit-banner`              | `options.tui.exit_banner`                   |
+| `option ui verbosity`                | `options.tui.verbosity`                     |
 | `option ui completions-max-depth`    | `options.tui.completions.max_depth`         |
 | `option ui completions-max-items`    | `options.tui.completions.max_items`         |
 
@@ -387,6 +388,12 @@ Available Keys:
                                 control the post-session banner: default shows
                                 the Crush logo, compact shows only the resume
                                 hint, none hides it entirely
+  verbosity low|medium|max      control how much of each turn the chat shows:
+                                max (default) shows everything, medium folds
+                                thinking and read-only tools into a one-line
+                                summary, low folds everything between the
+                                prompt and the answer; summaries expand on
+                                click or enter
   completions-max-depth int     maximum directory depth shown by completions
   completions-max-items int     maximum items returned to completions
 ```
@@ -403,6 +410,7 @@ option ui mouse false
 option ui nerd-fonts false
 option ui scrollbar always
 option ui exit-banner compact
+option ui verbosity medium
 option ui completions-max-depth 4
 option ui completions-max-items 200
 ```
@@ -418,6 +426,7 @@ option ui completions-max-items 200
       "nerd_fonts": false,
       "scrollbar": "always",
       "exit_banner": "compact",
+      "verbosity": "medium",
       "completions": { "max_depth": 4, "max_items": 200 }
     }
   }

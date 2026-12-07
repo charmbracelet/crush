@@ -253,6 +253,10 @@ option reset <list-key>    # clear a list option back to empty
   disable to let the terminal/tmux handle selection, copy/paste, and
   scrolling), `option ui scrollbar default|always|never`,
   `option ui exit-banner default|compact|none`,
+  `option ui verbosity low|medium|max` (default `max`; `medium` folds
+  thinking and read-only tools into an expandable summary, `low` folds
+  everything between the prompt and the answer; also set from the command
+  palette),
   `option ui completions-max-depth N`, `option ui completions-max-items N`.
 - **Environment**: `export FOO=bar` in a `crushrc` sets `FOO` in Crush's
   environment on startup (the top-level `env` object in JSON). Only vars

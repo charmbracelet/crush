@@ -901,6 +901,9 @@ func (c *Config) NormalizeOptions() {
 	if c.Options.TUI.ExitBanner == "" {
 		c.Options.TUI.ExitBanner = ExitBannerDefault
 	}
+	if c.Options.TUI.Verbosity == "" {
+		c.Options.TUI.Verbosity = VerbosityMax
+	}
 }
 
 func (c *Config) setDefaults(workingDir, dataDir string) {

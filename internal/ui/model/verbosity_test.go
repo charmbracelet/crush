@@ -1,0 +1,194 @@
+package model
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/ui/chat"
+	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/stretchr/testify/require"
+)
+
+// newVerbosityTestChat returns a chat holding one finished turn: the user
+// asks, the agent thinks, says what it will do, views a file, edits it, and
+// answers.
+func newVerbosityTestChat(t *testing.T) *Chat {
+	t.Helper()
+	com := common.DefaultCommon(nil)
+	ch := NewChat(com, config.ScrollbarNever)
+	ch.SetSize(100, 80)
+
+	user := &message.Message{ID: "u1", Role: message.User, Parts: []message.ContentPart{
+		message.TextContent{Text: "fix the bug"},
+	}}
+	step := &message.Message{ID: "a1", Role: message.Assistant, Parts: []message.ContentPart{
+		message.ReasoningContent{Thinking: "let me look around"},
+		message.TextContent{Text: "Looking at the file."},
+		message.ToolCall{ID: "t1", Name: tools.ViewToolName, Input: `{"file_path":"/a.go"}`, Finished: true},
+		message.ToolCall{ID: "t2", Name: tools.EditToolName, Input: `{"file_path":"/a.go","old_string":"a","new_string":"b"}`, Finished: true},
+		message.Finish{Reason: message.FinishReasonToolUse},
+	}}
+	results := []*message.Message{{ID: "r1", Role: message.Tool, Parts: []message.ContentPart{
+		message.ToolResult{ToolCallID: "t1", Name: tools.ViewToolName, Content: "package a"},
+		message.ToolResult{ToolCallID: "t2", Name: tools.EditToolName, Content: "edited"},
+	}}}
+	answer := &message.Message{ID: "a2", Role: message.Assistant, Parts: []message.ContentPart{
+		message.ReasoningContent{Thinking: "that should do it"},
+		message.TextContent{Text: "Fixed it."},
+		message.Finish{Reason: message.FinishReasonEndTurn},
+	}}
+
+	resultMap := chat.BuildToolResultMap(results)
+	var items []chat.MessageItem
+	for _, msg := range []*message.Message{user, step, answer} {
+		items = append(items, chat.ExtractMessageItems(com.Styles, msg, resultMap, "/")...)
+	}
+	ch.SetMessages(items...)
+	for _, it := range items {
+		if tool, ok := it.(chat.ToolMessageItem); ok {
+			tool.SetStatus(chat.ToolStatusSuccess)
+		}
+	}
+	return ch
+}
+
+func renderChat(ch *Chat) string {
+	ch.SyncVerbosity()
+	return ansi.Strip(ch.list.Render())
+}
+
+func summaries(ch *Chat) []*chat.SummaryItem {
+	var out []*chat.SummaryItem
+	for i := range ch.list.Len() {
+		if s, ok := ch.list.ItemAt(i).(*chat.SummaryItem); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func TestVerbosity_MaxShowsEverything(t *testing.T) {
+	t.Parallel()
+
+	ch := newVerbosityTestChat(t)
+	out := renderChat(ch)
+	require.Empty(t, summaries(ch))
+	require.Contains(t, out, "let me look around")
+	require.Contains(t, out, "View")
+	require.Contains(t, out, "Edit")
+	require.Contains(t, out, "Fixed it.")
+}
+
+func TestVerbosity_LowFoldsTheWorkIntoOneSummary(t *testing.T) {
+	t.Parallel()
+
+	ch := newVerbosityTestChat(t)
+	ch.SetVerbosity(config.VerbosityLow)
+	out := renderChat(ch)
+
+	sums := summaries(ch)
+	require.Len(t, sums, 1)
+	require.Equal(t, chat.Summary{Thinking: true, Tools: 2, Files: 1}, sums[0].Summary())
+	require.Contains(t, out, "Thinking, 2 tools used, 1 file edited")
+	require.Contains(t, out, "fix the bug")
+	require.Contains(t, out, "Fixed it.")
+	require.NotContains(t, out, "let me look around")
+	require.NotContains(t, out, "Looking at the file.")
+	require.NotContains(t, out, "that should do it")
+	require.NotContains(t, out, "/a.go")
+
+	// Every id still resolves to its item, so live updates keep landing.
+	for _, id := range []string{"u1", "a1", "t1", "t2", "a2"} {
+		require.NotNil(t, ch.MessageItem(id), id)
+	}
+
+	// Expanding the summary shows the full log.
+	ch.toggleExpanded(sums[0])
+	out = renderChat(ch)
+	require.Contains(t, out, "let me look around")
+	require.Contains(t, out, "Looking at the file.")
+	require.Contains(t, out, "that should do it")
+	require.Contains(t, out, "/a.go")
+	require.Contains(t, out, "Fixed it.")
+
+	ch.toggleExpanded(sums[0])
+	require.NotContains(t, renderChat(ch), "let me look around")
+}
+
+func TestVerbosity_MediumKeepsFileEdits(t *testing.T) {
+	t.Parallel()
+
+	ch := newVerbosityTestChat(t)
+	ch.SetVerbosity(config.VerbosityMedium)
+	out := renderChat(ch)
+
+	sums := summaries(ch)
+	require.Len(t, sums, 3, "the narration and the edit split the work")
+	require.Equal(t, chat.Summary{Thinking: true}, sums[0].Summary())
+	require.Equal(t, chat.Summary{Tools: 1}, sums[1].Summary())
+	require.Equal(t, chat.Summary{Thinking: true}, sums[2].Summary())
+	require.Contains(t, out, "Looking at the file.")
+	require.Contains(t, out, "Edit")
+	require.Contains(t, out, "Fixed it.")
+	require.NotContains(t, out, "let me look around")
+	require.Equal(t, 1, strings.Count(out, "/a.go"), "only the edit shows its file")
+}
+
+func TestVerbosity_BackToMaxUnfolds(t *testing.T) {
+	t.Parallel()
+
+	ch := newVerbosityTestChat(t)
+	before := renderChat(ch)
+	ch.SetVerbosity(config.VerbosityLow)
+	renderChat(ch)
+	ch.SetVerbosity(config.VerbosityMax)
+	require.Empty(t, summaries(ch))
+	require.Equal(t, before, renderChat(ch))
+}
+
+func TestVerbosity_HiddenItemsAreNotSelectable(t *testing.T) {
+	t.Parallel()
+
+	ch := newVerbosityTestChat(t)
+	ch.SetVerbosity(config.VerbosityLow)
+	renderChat(ch)
+	for i := range ch.list.Len() {
+		if ch.isHidden(i) {
+			require.False(t, ch.isSelectable(i))
+		}
+	}
+	ch.SelectFirst()
+	ch.SelectNext()
+	_, ok := ch.list.SelectedItem().(*chat.SummaryItem)
+	require.True(t, ok, "the summary follows the prompt")
+}
+
+func TestVerbosity_RunGrowsWhileStreaming(t *testing.T) {
+	t.Parallel()
+
+	ch := newVerbosityTestChat(t)
+	ch.SetVerbosity(config.VerbosityLow)
+	renderChat(ch)
+
+	// A new tool call joins the turn's work after the answer: it opens a
+	// run of its own, which grows as calls arrive.
+	sty := ch.com.Styles
+	tc := message.ToolCall{ID: "t3", Name: tools.GrepToolName, Input: `{"pattern":"x"}`}
+	ch.AppendMessages(chat.NewToolMessageItem(sty, "a3", tc, nil, false, "/"))
+	renderChat(ch)
+	sums := summaries(ch)
+	require.Len(t, sums, 2)
+	require.Equal(t, chat.Summary{Tools: 1, Running: 1}, sums[1].Summary())
+
+	tc4 := message.ToolCall{ID: "t4", Name: tools.LSToolName, Input: `{}`}
+	ch.AppendMessages(chat.NewToolMessageItem(sty, "a3", tc4, nil, false, "/"))
+	renderChat(ch)
+	sums = summaries(ch)
+	require.Len(t, sums, 2)
+	require.Equal(t, chat.Summary{Tools: 2, Running: 2}, sums[1].Summary())
+	require.NotNil(t, ch.MessageItem("t4"))
+}

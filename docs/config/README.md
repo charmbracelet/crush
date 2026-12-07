@@ -1259,6 +1259,12 @@ Available Keys:
                                 control the post-session banner: default shows
                                 the Crush logo, compact shows only the resume
                                 hint, none hides it entirely
+  verbosity low|medium|max      control how much of each turn the chat shows:
+                                max (default) shows everything, medium folds
+                                thinking and read-only tools into a one-line
+                                summary, low folds everything between the
+                                prompt and the answer; summaries expand on
+                                click or enter
   completions-max-depth int     maximum directory depth shown by completions
   completions-max-items int     maximum items returned to completions
 ```
@@ -1271,6 +1277,7 @@ option ui mouse false
 option ui nerd-fonts false
 option ui scrollbar always
 option ui exit-banner compact
+option ui verbosity medium
 option ui completions-max-depth 4
 option ui completions-max-items 200
 ```

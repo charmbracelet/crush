@@ -18,7 +18,7 @@ type notificationsTestWorkspace struct{ workspace.Workspace }
 
 func (notificationsTestWorkspace) Config() *config.Config { return nil }
 
-func drawNotifications(n *Notifications, w, h int) string {
+func drawNotifications(n *OptionPicker, w, h int) string {
 	scr := uv.NewScreenBuffer(w, h)
 	n.Draw(scr, image.Rect(0, 0, w, h))
 	return strings.Join(strings.Fields(scr.String()), " ")
@@ -29,7 +29,7 @@ func drawNotifications(n *Notifications, w, h int) string {
 func TestNotificationItemCachesRender(t *testing.T) {
 	t.Parallel()
 	com := newPickerTestCommon()
-	item := &NotificationItem{pickerRow: newPickerRow(), style: NotificationStyle{ID: "bell", Title: "Bell"}, t: com.Styles}
+	item := &OptionItem{pickerRow: newPickerRow(), option: Option{ID: "bell", Title: "Bell"}, t: com.Styles}
 	first := item.Render(40)
 	require.True(t, item.cache.ok)
 	require.Equal(t, first, item.Render(40))

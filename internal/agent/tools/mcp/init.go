@@ -77,8 +77,6 @@ var (
 	states   = csync.NewMap[string, ClientInfo]()
 	authURLs = csync.NewMap[string, *mcpoauth.Handler]()
 	broker   = pubsub.NewBroker[Event]()
-	initOnce sync.Once
-	initDone = make(chan struct{})
 
 	// initStarted records whether Initialize has been armed. WaitForInit only
 	// blocks once initialization is expected; coordinators built outside app
@@ -86,9 +84,18 @@ var (
 	// WaitForInitBudget's deadline: the budget is measured from arming, not
 	// from each call, so sequential waiters share one deadline instead of
 	// stacking fresh budgets.
-	initMu      sync.Mutex
-	initStarted bool
-	initArmedAt time.Time
+	//
+	// initInFlight counts Initialize passes currently running. initDone is
+	// closed when the count reaches zero and reopened for the next round, so
+	// each new workspace's initialization has its own gate instead of reusing
+	// a process-wide one-shot. Without this, a second workspace's WaitForInit
+	// returned as soon as the first workspace finished, even while its own
+	// servers were still connecting.
+	initMu       sync.Mutex
+	initStarted  bool
+	initArmedAt  time.Time
+	initInFlight int
+	initDone     = make(chan struct{})
 
 	// refs counts the apps sharing the process-global MCP clients (see
 	// Acquire). A server hosts one app per workspace, so only the Close
@@ -129,7 +136,53 @@ func ArmInit() {
 	initMu.Lock()
 	initStarted = true
 	initArmedAt = time.Now()
+	// Reopen the completion gate for a new round once the previous one has
+	// finished, so waiters block for this round instead of returning on the
+	// already-closed gate. An open gate is kept: it belongs to a round that
+	// is armed or in flight, and replacing it would strand waiters on the
+	// orphaned channel.
+	if initDone == nil || channelClosed(initDone) {
+		initDone = make(chan struct{})
+	}
 	initMu.Unlock()
+}
+
+// beginInit registers an Initialize pass with the completion gate. It must be
+// paired with endInit. Calling it without a prior ArmInit is safe: it arms the
+// gate itself, so tests and other direct callers still get a working wait.
+func beginInit() {
+	initMu.Lock()
+	if !initStarted {
+		initStarted = true
+		initArmedAt = time.Now()
+	}
+	if initDone == nil || channelClosed(initDone) {
+		initDone = make(chan struct{})
+	}
+	initInFlight++
+	initMu.Unlock()
+}
+
+// endInit unregisters an Initialize pass, closing the completion gate once the
+// last in-flight pass finishes.
+func endInit() {
+	initMu.Lock()
+	initInFlight--
+	if initInFlight == 0 {
+		close(initDone)
+	}
+	initMu.Unlock()
+}
+
+// channelClosed reports whether ch is already closed. Must be called with
+// initMu held.
+func channelClosed(ch chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }
 
 // DisarmInit undoes ArmInit so WaitForInit stops blocking and returns
@@ -383,7 +436,8 @@ func Close(ctx context.Context) error {
 // localDisabled lists servers with a repository-scoped disabled override;
 // they are not started.
 func Initialize(ctx context.Context, permissions permission.Service, cfg *config.ConfigStore, forceStart, localDisabled []string) {
-	ArmInit()
+	beginInit()
+	defer endInit()
 	slog.Info("Initializing MCP clients")
 	start := time.Now()
 
@@ -404,16 +458,48 @@ func Initialize(ctx context.Context, permissions permission.Service, cfg *config
 			slog.Info("Starting config-disabled MCP with repository enabled override", "name", name)
 		}
 
+		// Another workspace in this process may already hold a healthy
+		// session for this server with the same config. MCP state is
+		// process-global, so adopt it instead of tearing it down and
+		// reconnecting, which would restart every server whenever a new
+		// workspace opens.
+		if hasReusableSession(cfg, name, m) {
+			slog.Debug("Reusing existing MCP session", "name", name)
+			continue
+		}
+
 		// Set initial starting state
 		wg.Add(1)
 		goInitClient(ctx, cfg, name, m, &wg)
 	}
 	wg.Wait()
-	initOnce.Do(func() { close(initDone) })
 	// Non-interactive runs wait for this to finish before sending a prompt, so
 	// the total is the floor on their startup latency. Interactive runs do not
 	// wait, but the total still explains when late-arriving tools show up.
 	slog.Debug("Finished initializing MCP clients", "duration", time.Since(start).Truncate(time.Millisecond).String())
+}
+
+// hasReusableSession reports whether the process-global MCP state already
+// holds a healthy session for name that matches the requested config, so a
+// newly created workspace can adopt it instead of reconnecting. A starting
+// attempt with the same config also counts: it will register itself when it
+// finishes, so starting a duplicate would only race it.
+func hasReusableSession(cfg *config.ConfigStore, name string, m config.MCPConfig) bool {
+	info, ok := states.Get(name)
+	if !ok {
+		return false
+	}
+	optIn := ChannelOptIn(m, cfg.Overrides().EnabledChannels, name)
+	switch info.State {
+	case StateConnected:
+		return mcpConfigEqual(info.Config, m) && info.ChannelOptIn == optIn
+	case StateStarting:
+		return info.PendingConfig != nil &&
+			mcpConfigEqual(*info.PendingConfig, m) &&
+			info.ChannelOptIn == optIn
+	default:
+		return false
+	}
 }
 
 // WaitForInit blocks until MCP initialization is complete, i.e. until
@@ -424,12 +510,13 @@ func Initialize(ctx context.Context, permissions permission.Service, cfg *config
 func WaitForInit(ctx context.Context) error {
 	initMu.Lock()
 	started := initStarted
+	done := initDone
 	initMu.Unlock()
 	if !started {
 		return nil
 	}
 	select {
-	case <-initDone:
+	case <-done:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()

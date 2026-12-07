@@ -840,6 +840,25 @@ func lspDefaultsManager() *powernapConfig.Manager {
 	return powernapDefaults
 }
 
+// CloneLSPDefaults returns a new powernap manager populated from the cached
+// default LSP catalog. Callers may add, remove, or replace servers on the
+// returned manager without affecting the shared cache or other callers.
+//
+// The server configs are shallow-copied: the returned manager only reads
+// them after construction, so sharing their nested slices and maps is safe.
+// Building a catalog from scratch parses the embedded JSON on every call,
+// which is expensive; cloning the cache avoids repeating that work for every
+// workspace.
+func CloneLSPDefaults() *powernapConfig.Manager {
+	src := lspDefaultsManager().GetServers()
+	m := powernapConfig.NewManager()
+	for name, server := range src {
+		cp := *server
+		m.AddServer(name, &cp)
+	}
+	return m
+}
+
 // applyLSPDefaults applies default values from powernap to LSP configurations
 func (c *Config) applyLSPDefaults() {
 	// Reuse the process-wide default catalog; building it per reload was a

@@ -22,8 +22,15 @@ var whitelistDockerTools = []string{
 
 // GetMCPTools gets all the currently available MCP tools.
 func GetMCPTools(permissions permission.Service, cfg *config.ConfigStore, wd string) []*Tool {
+	// MCP clients are process-global, so the registry can hold servers that
+	// belong to other workspaces. Only expose tools for servers this
+	// workspace declares, otherwise one workspace's tools leak into another.
+	declared := cfg.Config().MCP
 	var result []*Tool
 	for mcpName, tools := range mcp.Tools() {
+		if _, ok := declared[mcpName]; !ok {
+			continue
+		}
 		for _, tool := range tools {
 			result = append(result, &Tool{
 				mcpName:     mcpName,

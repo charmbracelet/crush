@@ -190,7 +190,10 @@ func (b *Backend) SetSkillDisabled(ctx context.Context, workspaceID, name string
 		return err
 	}
 
-	return ws.Sessions.SetSkillDisabled(ctx, name, disabled, ws.Cfg.SkillConfigDisabled(name))
+	if err := ws.Sessions.SetSkillDisabled(ctx, name, disabled, ws.Cfg.SkillConfigDisabled(name)); err != nil {
+		return err
+	}
+	return ws.RefreshSkills(ctx)
 }
 
 // SkillsEnabled returns the skills with a repository-scoped enabled
@@ -216,7 +219,7 @@ func (b *Backend) SetSkillConfigDisabled(ctx context.Context, workspaceID, name 
 		return err
 	}
 	announceConfigChanged(ws)
-	return nil
+	return ws.RefreshSkills(ctx)
 }
 
 // StartMCPServer starts the named MCP server for the given workspace even

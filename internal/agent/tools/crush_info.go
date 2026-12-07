@@ -26,15 +26,14 @@ type CrushInfoParams struct{}
 func NewCrushInfoTool(
 	cfg *config.ConfigStore,
 	lspManager *lsp.Manager,
-	allSkills []*skills.Skill,
-	activeSkills []*skills.Skill,
+	skillsMgr *skills.Manager,
 	skillTracker *skills.Tracker,
 ) fantasy.AgentTool {
 	return fantasy.NewAgentTool(
 		CrushInfoToolName,
 		crushInfoDescription,
 		func(ctx context.Context, _ CrushInfoParams, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
-			return fantasy.NewTextResponse(buildCrushInfo(cfg, lspManager, allSkills, activeSkills, skillTracker)), nil
+			return fantasy.NewTextResponse(buildCrushInfo(cfg, lspManager, skillsMgr.AllSkills(), skillsMgr.ActiveSkills(), skillTracker)), nil
 		},
 	)
 }

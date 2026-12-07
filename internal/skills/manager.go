@@ -33,6 +33,10 @@ type Manager struct {
 	resolvedPaths []string
 	workingDir    string
 
+	// tracker follows activeSkills so a skill toggled on mid-session can
+	// be marked as loaded.
+	tracker *Tracker
+
 	broker       *pubsub.Broker[Event]
 	globalMirror bool
 }
@@ -106,6 +110,28 @@ func (m *Manager) ActiveSkills() []*Skill {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.activeSkills
+}
+
+// NewTracker returns a tracker over the active skills that follows later
+// SetDisabled calls.
+func (m *Manager) NewTracker() *Tracker {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.tracker = NewTracker(m.activeSkills)
+	return m.tracker
+}
+
+// SetDisabled rebuilds the active skills from the discovered ones minus
+// the given effective disabled list, so a skill toggle takes effect
+// without rediscovery. A nil manager ignores it.
+func (m *Manager) SetDisabled(disabled []string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.activeSkills = Filter(m.allSkills, disabled)
+	m.tracker.SetActive(m.activeSkills)
 }
 
 // ResolvedPaths returns the physical skills roots stored at construction

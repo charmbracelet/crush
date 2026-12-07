@@ -207,6 +207,26 @@ func TestDiscoverFromConfig_RepoOverrides(t *testing.T) {
 	require.False(t, active["conflicted"], "a repo-disabled skill stays hidden even when also repo-enabled")
 }
 
+func TestManagerSetDisabledRebuildsActiveSkills(t *testing.T) {
+	t.Parallel()
+
+	a := &Skill{Name: "a"}
+	b := &Skill{Name: "b"}
+	mgr := NewManager([]*Skill{a, b}, []*Skill{a}, nil)
+	tracker := mgr.NewTracker()
+
+	tracker.MarkLoaded("b")
+	require.False(t, tracker.IsLoaded("b"), "disabled skill must not be tracked")
+
+	mgr.SetDisabled([]string{"a"})
+	require.Equal(t, []*Skill{b}, mgr.ActiveSkills())
+
+	tracker.MarkLoaded("b")
+	require.True(t, tracker.IsLoaded("b"), "tracker must follow the rebuilt list")
+	tracker.MarkLoaded("a")
+	require.False(t, tracker.IsLoaded("a"))
+}
+
 func TestDiscoverFromConfig_DisabledFiltered(t *testing.T) {
 	t.Parallel()
 

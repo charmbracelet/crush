@@ -28,15 +28,57 @@ type ToolResult struct {
 
 var allTools = csync.NewMap[string, []*Tool]()
 
-// Tools returns all available MCP tools.
+// Tools returns all available MCP tools, keyed by server name. When several
+// workspaces declare the same server, the first registration wins; use
+// ToolsFor for a workspace-scoped view.
 func Tools() iter.Seq2[string, []*Tool] {
-	return allTools.Seq2()
+	return nameKeyedTools()
+}
+
+// ToolsFor returns the tools registered for one workspace's servers, keyed by
+// server name.
+func ToolsFor(cfg *config.ConfigStore) iter.Seq2[string, []*Tool] {
+	workspace := workspaceOf(cfg)
+	return func(yield func(string, []*Tool) bool) {
+		for key, tools := range allTools.Seq2() {
+			w, name := splitClientKey(key)
+			if w != workspace {
+				continue
+			}
+			if !yield(name, tools) {
+				return
+			}
+		}
+	}
+}
+
+// nameKeyedTools iterates the tool registry with client keys collapsed back to
+// server names.
+func nameKeyedTools() iter.Seq2[string, []*Tool] {
+	return func(yield func(string, []*Tool) bool) {
+		seen := map[string]struct{}{}
+		for key, tools := range allTools.Seq2() {
+			_, name := splitClientKey(key)
+			if _, ok := seen[name]; ok {
+				continue
+			}
+			seen[name] = struct{}{}
+			if !yield(name, tools) {
+				return
+			}
+		}
+	}
 }
 
 // GetTools returns the tool list for a single MCP server by name, or
 // ok=false if the server is not registered.
 func GetTools(name string) ([]*Tool, bool) {
 	return allTools.Get(name)
+}
+
+// GetToolsFor returns one workspace's tool list for a named MCP server.
+func GetToolsFor(cfg *config.ConfigStore, name string) ([]*Tool, bool) {
+	return allTools.Get(clientKey(workspaceOf(cfg), name))
 }
 
 // RunTool runs an MCP tool with the given input parameters.
@@ -118,14 +160,15 @@ func (m *mediaPayload) offer(data []byte, mimeType string) {
 // RefreshTools gets the updated list of tools from the MCP and updates the
 // global state.
 func RefreshTools(ctx context.Context, cfg *config.ConfigStore, name string) {
+	key := clientKey(workspaceOf(cfg), name)
 	// Serialize with session renewal so the registered session can't be
 	// swapped between the Get and the state update below — a stale error
 	// transition would otherwise tear down the healthy replacement.
-	mu := renewLock(name)
+	mu := renewLock(key)
 	mu.Lock()
 	defer mu.Unlock()
 
-	session, ok := sessions.Get(name)
+	session, ok := sessions.Get(key)
 	if !ok {
 		slog.Warn("Refresh tools: no session", "name", name)
 		return
@@ -133,15 +176,15 @@ func RefreshTools(ctx context.Context, cfg *config.ConfigStore, name string) {
 
 	tools, err := getTools(ctx, session)
 	if err != nil {
-		updateState(name, StateError, err, session, Counts{})
+		updateState(key, StateError, err, session, Counts{})
 		return
 	}
 
 	toolCount := updateTools(cfg, name, tools)
 
-	prev, _ := states.Get(name)
+	prev, _ := states.Get(key)
 	prev.Counts.Tools = toolCount
-	updateState(name, StateConnected, nil, session, prev.Counts)
+	updateState(key, StateConnected, nil, session, prev.Counts)
 }
 
 // registerSessionTools lists the tools a live session exposes and writes them
@@ -170,15 +213,16 @@ func getTools(ctx context.Context, session *ClientSession) ([]*Tool, error) {
 }
 
 func updateTools(cfg *config.ConfigStore, name string, tools []*Tool) int {
+	key := clientKey(workspaceOf(cfg), name)
 	mcpCfg, ok := cfg.Config().MCP[name]
 	if ok {
 		tools = filterTools(mcpCfg, tools)
 	}
 	if len(tools) == 0 {
-		allTools.Del(name)
+		allTools.Del(key)
 		return 0
 	}
-	allTools.Set(name, tools)
+	allTools.Set(key, tools)
 	return len(tools)
 }
 

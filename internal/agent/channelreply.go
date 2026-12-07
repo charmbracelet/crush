@@ -137,8 +137,8 @@ func channelErrorReplyWanted(channel string, err error) bool {
 // Returns nil when no suitable tool is found, which is a no-op fallback
 // that preserves the current behaviour when the server has no obvious
 // send-capable tools.
-func discoverChannelReply(channel string) *config.MCPChannelReply {
-	tools, ok := mcp.GetTools(channel)
+func discoverChannelReply(cfg *config.ConfigStore, channel string) *config.MCPChannelReply {
+	tools, ok := mcp.GetToolsFor(cfg, channel)
 	if !ok {
 		return nil
 	}
@@ -286,7 +286,7 @@ func (a *sessionAgent) sendChannelReply(ctx context.Context, call SessionAgentCa
 	reply := mcpCfg.ChannelReply
 	autoDiscovered := false
 	if reply == nil {
-		reply = discoverChannelReply(call.Channel)
+		reply = discoverChannelReply(a.cfg, call.Channel)
 		if reply == nil {
 			return
 		}

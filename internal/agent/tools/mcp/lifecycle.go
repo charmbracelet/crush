@@ -25,8 +25,10 @@ const (
 // passed in, nothing global is read or mutated, so the reconciliation
 // decision can be tested with plain maps.
 //
-// current is the config of the workspace that triggered the reconcile and
-// decides what to start, restart, or disable. desired is the union of every
+// workspace is the identity of the workspace whose config triggered the
+// reconcile. Only running entries for that workspace are considered, and the
+// returned actions are keyed by client key. current is that workspace's config
+// and decides what to start, restart, or disable. desired is the union of every
 // hosted workspace's MCP config, so a server another workspace still declares
 // is never removed or disabled just because the triggering workspace does not
 // list it. Only servers absent from desired are removed.
@@ -49,18 +51,21 @@ const (
 // Servers gone from every workspace are removed entirely; servers disabled in
 // the current config are disabled unless another workspace still wants them
 // enabled.
-func reconcile(current, desired config.MCPs, running map[string]ClientInfo) map[string]reinitAction {
+func reconcile(workspace string, current, desired config.MCPs, running map[string]ClientInfo) map[string]reinitAction {
 	actions := map[string]reinitAction{}
 
 	// Servers no longer desired by any workspace are removed entirely.
-	for name := range running {
-		if _, exists := desired[name]; !exists {
-			actions[name] = reinitRemove
+	for key := range running {
+		if w, name := splitClientKey(key); w != workspace {
+			continue
+		} else if _, exists := desired[name]; !exists {
+			actions[key] = reinitRemove
 		}
 	}
 
 	for name, m := range current {
-		info, exists := running[name]
+		key := clientKey(workspace, name)
+		info, exists := running[key]
 		if m.Disabled {
 			// Another workspace may still want this server enabled, and
 			// shared MCP state is process-global: disabling it here would
@@ -69,7 +74,7 @@ func reconcile(current, desired config.MCPs, running map[string]ClientInfo) map[
 				continue
 			}
 			if exists && info.State != StateDisabled {
-				actions[name] = reinitDisable
+				actions[key] = reinitDisable
 			}
 			continue
 		}
@@ -89,7 +94,7 @@ func reconcile(current, desired config.MCPs, running map[string]ClientInfo) map[
 				}
 			}
 		}
-		actions[name] = reinitStart
+		actions[key] = reinitStart
 	}
 
 	return actions
@@ -153,19 +158,21 @@ func Reinitialize(ctx context.Context, cfg *config.ConfigStore, desired config.M
 
 // reconcileOnce applies one reconciliation pass against the current config.
 func reconcileOnce(ctx context.Context, cfg *config.ConfigStore, desired config.MCPs) {
+	workspace := workspaceOf(cfg)
 	current := cfg.Config().MCP
-	actions := reconcile(current, desired, states.Copy())
-	for name, action := range actions {
+	actions := reconcile(workspace, current, desired, states.Copy())
+	for key, action := range actions {
+		_, name := splitClientKey(key)
 		switch action {
 		case reinitRemove:
 			slog.Info("Removing MCP server no longer in config", "name", name)
-			removeServer(name)
+			removeServer(key)
 		case reinitDisable:
 			slog.Info("Disabling MCP server", "name", name)
 			DisableSingle(cfg, name)
 		case reinitStart:
 			m := current[name]
-			if _, exists := states.Get(name); exists {
+			if _, exists := states.Get(key); exists {
 				slog.Info("Re-initializing MCP server after config change", "name", name)
 			} else {
 				slog.Info("Initializing new MCP server after config change", "name", name)
@@ -174,20 +181,21 @@ func reconcileOnce(ctx context.Context, cfg *config.ConfigStore, desired config.
 			// attempt for this server. The StateStarting transition records
 			// m as PendingConfig so a subsequent reconcile can tell whether
 			// the attempt now in flight matches the latest config.
-			teardown(name)
-			updateState(name, StateStarting, nil, nil, Counts{}, withPending(m), withChannelOptIn(cfg, name, m))
+			teardownClient(key)
+			optIn := ChannelOptIn(m, cfg.Overrides().EnabledChannels, name)
+			updateState(key, StateStarting, nil, nil, Counts{}, withPending(m), withChannelOptIn(cfg, name, m), withSessionKey(sessionKey(name, m, optIn)))
 			goInitClient(ctx, cfg, name, m, nil)
 		}
 	}
 }
 
-// removeServer fully tears down an MCP server and deletes its state
+// removeServer fully tears down an MCP client and deletes its state
 // entry. Unlike DisableSingle (which keeps the entry as StateDisabled),
 // this is for servers that no longer exist in config at all.
-func removeServer(name string) {
-	teardown(name)
-	states.Del(name)
-	gens.Del(name)
+func removeServer(key string) {
+	teardownClient(key)
+	states.Del(key)
+	gens.Del(key)
 }
 
 // mcpConfigEqual reports whether two MCPConfig values are equal, ignoring

@@ -711,7 +711,7 @@ func TestReconcile(t *testing.T) {
 			if desired == nil {
 				desired = tc.current
 			}
-			got := reconcile(tc.current, desired, running)
+			got := reconcile("", tc.current, desired, running)
 			require.Equal(t, tc.want, got)
 		})
 	}

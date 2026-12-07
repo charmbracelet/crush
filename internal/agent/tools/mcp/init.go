@@ -4,6 +4,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -54,6 +55,13 @@ type ClientSession struct {
 	*mcp.ClientSession
 	cancel       context.CancelFunc
 	oauthHandler *mcpoauth.Handler
+	// name is the configured server name, kept for logging and event routing.
+	name string
+	// workspace is the identity of the workspace that created this session.
+	workspace string
+	// sessionKey identifies the effective session config. Clients whose
+	// sessionKey matches share this one process.
+	sessionKey string
 	// channel reports whether this server is an active channel (it declared
 	// the claude/channel capability and was opted in via --channels or
 	// channel_enabled in config).
@@ -77,6 +85,19 @@ var (
 	states   = csync.NewMap[string, ClientInfo]()
 	authURLs = csync.NewMap[string, *mcpoauth.Handler]()
 	broker   = pubsub.NewBroker[Event]()
+
+	// sharedSessions indexes live sessions by session key so clients in
+	// different workspaces that declare the same server with an identical
+	// effective config share one process instead of reconnecting. The
+	// sessions map above stays keyed by client key so each workspace has its
+	// own registry entries pointing at the shared *ClientSession.
+	sharedSessions = csync.NewMap[string, *ClientSession]()
+
+	// sessionMus serializes creation of a shared session per session key, so
+	// two workspaces racing to initialize the same config cannot spawn two
+	// processes.
+	sessionMusMu sync.Mutex
+	sessionMus   = map[string]*sync.Mutex{}
 
 	// initStarted records whether Initialize has been armed. WaitForInit only
 	// blocks once initialization is expected; coordinators built outside app
@@ -208,6 +229,135 @@ func renewLock(name string) *sync.Mutex {
 	return mu
 }
 
+// clientKeySep separates a workspace identity from a server name in a client
+// key. It is a NUL because neither a filesystem path nor a server name can
+// contain one.
+const clientKeySep = "\x00"
+
+// workspaceOf returns the identity a ConfigStore's workspace contributes to
+// MCP keys. An empty value (e.g. a test store) keeps the historical
+// name-only key so existing callers and tests remain compatible.
+func workspaceOf(cfg *config.ConfigStore) string {
+	if cfg == nil {
+		return ""
+	}
+	return cfg.WorkingDir()
+}
+
+// clientKey builds the key under which one workspace's view of a server is
+// stored in sessions, states, and the tool registry. With no workspace it is
+// the bare server name.
+func clientKey(workspace, name string) string {
+	if workspace == "" {
+		return name
+	}
+	return workspace + clientKeySep + name
+}
+
+// splitClientKey reverses clientKey.
+func splitClientKey(key string) (workspace, name string) {
+	if w, n, ok := strings.Cut(key, clientKeySep); ok {
+		return w, n
+	}
+	return "", key
+}
+
+// sessionKey identifies the effective config a session was created with.
+// Clients with the same session key share one process; a different workspace
+// is not part of the key, which is what makes identical configs shareable.
+// Internally-managed fields are excluded so a token refresh or a live
+// channel-reply tweak does not force a reconnect.
+func sessionKey(name string, m config.MCPConfig, channelOptIn bool) string {
+	mc := m
+	mc.OAuthToken = nil
+	mc.ChannelReply = nil
+	mc.Disabled = false
+	canonical, err := json.Marshal(mc)
+	if err != nil {
+		// MCPConfig only holds JSON-safe values; fall back to a name-only key
+		// so a marshal failure never makes two distinct servers share.
+		return name
+	}
+	return fmt.Sprintf("%s\x00%t\x00%s", name, channelOptIn, canonical)
+}
+
+// SessionKeyFor returns the session key the given workspace would use for a
+// server, or an empty string if the workspace does not declare it. Channel
+// routing uses it to deliver an event only to workspaces whose effective
+// config matches the session that produced it.
+func SessionKeyFor(cfg *config.ConfigStore, name string) string {
+	if cfg == nil {
+		return ""
+	}
+	m, ok := cfg.Config().MCP[name]
+	if !ok {
+		return ""
+	}
+	return sessionKey(name, m, ChannelOptIn(m, cfg.Overrides().EnabledChannels, name))
+}
+
+// sessionLock returns the mutex serializing shared-session creation for a
+// session key.
+func sessionLock(sk string) *sync.Mutex {
+	sessionMusMu.Lock()
+	defer sessionMusMu.Unlock()
+	mu, ok := sessionMus[sk]
+	if !ok {
+		mu = &sync.Mutex{}
+		sessionMus[sk] = mu
+	}
+	return mu
+}
+
+// findSharedSession returns a live session registered under the given session
+// key, if any.
+func findSharedSession(sk string) (*ClientSession, bool) {
+	return sharedSessions.Get(sk)
+}
+
+// acquireSharedSession returns the shared session for sk, creating one with
+// createFn if none is live. The creation is serialized per session key so
+// concurrent workspaces adopt one process rather than each spawning their
+// own. created reports whether this call made the session.
+func acquireSharedSession(sk string, createFn func() (*ClientSession, error)) (*ClientSession, bool, error) {
+	mu := sessionLock(sk)
+	mu.Lock()
+	defer mu.Unlock()
+	if s, ok := findSharedSession(sk); ok {
+		return s, false, nil
+	}
+	s, err := createFn()
+	if err != nil {
+		return nil, false, err
+	}
+	sharedSessions.Set(sk, s)
+	return s, true, nil
+}
+
+// releaseSession closes s only if no other client key still references it, so
+// tearing down one workspace's view cannot kill a session another workspace
+// shares.
+func releaseSession(s *ClientSession) {
+	if s == nil {
+		return
+	}
+	sk := s.sessionKey
+	if sk == "" {
+		closeSession(s.name, s)
+		return
+	}
+	mu := sessionLock(sk)
+	mu.Lock()
+	defer mu.Unlock()
+	for _, other := range sessions.Copy() {
+		if other == s {
+			return
+		}
+	}
+	sharedSessions.CompareAndDelete(sk, s)
+	closeSession(s.name, s)
+}
+
 // State represents the current state of an MCP client
 type State int
 
@@ -257,6 +407,11 @@ type Event struct {
 	State  State
 	Error  error
 	Counts Counts
+	// Workspace and SessionKey identify the workspace view and effective
+	// session config that produced the event. Channel routing uses SessionKey
+	// to deliver a push only to workspaces whose config matches the session.
+	Workspace  string
+	SessionKey string
 	// ChannelMessage is set only for EventChannelMessage: the fully rendered
 	// and escaped <channel>...</channel> element to inject into the session.
 	ChannelMessage string
@@ -277,6 +432,11 @@ type ClientInfo struct {
 	Client      *ClientSession
 	Counts      Counts
 	ConnectedAt time.Time
+
+	// Workspace is the workspace identity this state belongs to. SessionKey
+	// is the effective config key shared by clients that reuse one session.
+	Workspace  string
+	SessionKey string
 
 	// Config is the configuration the server last successfully connected
 	// with. Reconcile compares it against the live config to decide whether
@@ -363,14 +523,44 @@ func SubscribeChannelEvents(ctx context.Context) <-chan pubsub.Event[Event] {
 	return channelOnly
 }
 
-// GetStates returns the current state of all MCP clients
+// GetStates returns the current state of all MCP clients, keyed by client key.
 func GetStates() map[string]ClientInfo {
 	return states.Copy()
 }
 
-// GetState returns the state of a specific MCP client
+// GetStatesFor returns the states of one workspace's clients keyed by server
+// name, so callers can render a workspace-scoped view without seeing servers
+// another workspace declares.
+func GetStatesFor(cfg *config.ConfigStore) map[string]ClientInfo {
+	workspace := workspaceOf(cfg)
+	out := make(map[string]ClientInfo)
+	for _, info := range states.Seq2() {
+		if info.Workspace != workspace {
+			continue
+		}
+		out[info.Name] = info
+	}
+	return out
+}
+
+// GetState returns the state of a specific MCP client by server name. It scans
+// across workspaces for compatibility; prefer GetStateFor when the workspace
+// is known.
 func GetState(name string) (ClientInfo, bool) {
-	return states.Get(name)
+	if info, ok := states.Get(name); ok {
+		return info, true
+	}
+	for _, info := range states.Seq2() {
+		if info.Name == name {
+			return info, true
+		}
+	}
+	return ClientInfo{}, false
+}
+
+// GetStateFor returns one workspace's state for a named MCP client.
+func GetStateFor(cfg *config.ConfigStore, name string) (ClientInfo, bool) {
+	return states.Get(clientKey(workspaceOf(cfg), name))
 }
 
 // Acquire takes a reference on the process-global MCP clients for an app
@@ -404,7 +594,12 @@ func Close(ctx context.Context) error {
 	refsMu.Unlock()
 
 	var wg sync.WaitGroup
+	closed := make(map[*ClientSession]struct{}, len(open))
 	for name, session := range open {
+		if _, seen := closed[session]; seen {
+			continue
+		}
+		closed[session] = struct{}{}
 		wg.Go(func() {
 			done := make(chan error, 1)
 			go func() {
@@ -423,6 +618,7 @@ func Close(ctx context.Context) error {
 		})
 	}
 	wg.Wait()
+	sharedSessions.Reset(make(map[string]*ClientSession))
 	// Clean up any remaining OAuth handlers.
 	for _, h := range handlers {
 		h.Close()
@@ -443,15 +639,17 @@ func Initialize(ctx context.Context, permissions permission.Service, cfg *config
 
 	var wg sync.WaitGroup
 	// Initialize states for all configured MCPs
+	workspace := workspaceOf(cfg)
 	for name, m := range cfg.Config().MCP {
+		key := clientKey(workspace, name)
 		if slices.Contains(localDisabled, name) {
-			updateState(name, StateDisabled, nil, nil, Counts{})
+			updateState(key, StateDisabled, nil, nil, Counts{})
 			slog.Debug("Skipping MCP disabled for this repository", "name", name)
 			continue
 		}
 		if m.Disabled {
 			if !slices.Contains(forceStart, name) {
-				updateState(name, StateDisabled, nil, nil, Counts{})
+				updateState(key, StateDisabled, nil, nil, Counts{})
 				slog.Debug("Skipping disabled MCP", "name", name)
 				continue
 			}
@@ -459,10 +657,10 @@ func Initialize(ctx context.Context, permissions permission.Service, cfg *config
 		}
 
 		// Another workspace in this process may already hold a healthy
-		// session for this server with the same config. MCP state is
-		// process-global, so adopt it instead of tearing it down and
-		// reconnecting, which would restart every server whenever a new
-		// workspace opens.
+		// session for this server with the same effective config. MCP
+		// sessions are shared per config, so adopt it instead of tearing it
+		// down and reconnecting, which would restart every server whenever a
+		// new workspace opens.
 		if hasReusableSession(cfg, name, m) {
 			slog.Debug("Reusing existing MCP session", "name", name)
 			continue
@@ -485,7 +683,7 @@ func Initialize(ctx context.Context, permissions permission.Service, cfg *config
 // attempt with the same config also counts: it will register itself when it
 // finishes, so starting a duplicate would only race it.
 func hasReusableSession(cfg *config.ConfigStore, name string, m config.MCPConfig) bool {
-	info, ok := states.Get(name)
+	info, ok := states.Get(clientKey(workspaceOf(cfg), name))
 	if !ok {
 		return false
 	}
@@ -570,13 +768,14 @@ func InitializeSingle(ctx context.Context, name string, cfg *config.ConfigStore)
 		return fmt.Errorf("mcp '%s' not found in configuration", name)
 	}
 
+	key := clientKey(workspaceOf(cfg), name)
 	if m.Disabled {
-		updateState(name, StateDisabled, nil, nil, Counts{})
+		updateState(key, StateDisabled, nil, nil, Counts{})
 		slog.Debug("Skipping disabled MCP", "name", name)
 		return nil
 	}
 
-	return initClient(ctx, cfg, name, m, currentGen(name), cfg.Resolver())
+	return initClient(ctx, cfg, name, m, currentGen(key), cfg.Resolver())
 }
 
 // InitializeSingleForced starts the named MCP client even when its config
@@ -589,7 +788,7 @@ func InitializeSingleForced(ctx context.Context, name string, cfg *config.Config
 		return fmt.Errorf("mcp '%s' not found in configuration", name)
 	}
 
-	return initClient(ctx, cfg, name, m, currentGen(name), cfg.Resolver())
+	return initClient(ctx, cfg, name, m, currentGen(clientKey(workspaceOf(cfg), name)), cfg.Resolver())
 }
 
 // AuthenticateMCP initiates the OAuth flow for an MCP server that is in
@@ -606,7 +805,9 @@ func AuthenticateMCP(ctx context.Context, cfg *config.ConfigStore, name string) 
 		return fmt.Errorf("mcp '%s' does not use OAuth authentication", name)
 	}
 
-	updateState(name, StateStarting, nil, nil, Counts{}, withPending(m), withChannelOptIn(cfg, name, m))
+	key := clientKey(workspaceOf(cfg), name)
+	optIn := ChannelOptIn(m, cfg.Overrides().EnabledChannels, name)
+	updateState(key, StateStarting, nil, nil, Counts{}, withPending(m), withChannelOptIn(cfg, name, m), withSessionKey(sessionKey(name, m, optIn)))
 
 	// This is the user-initiated flow, so permit the interactive browser
 	// authorization the handler otherwise withholds during startup.
@@ -614,7 +815,7 @@ func AuthenticateMCP(ctx context.Context, cfg *config.ConfigStore, name string) 
 
 	// The OAuth handler persists the token automatically as it is
 	// exchanged, so a successful connection has already saved it.
-	_, err := connectAndRegister(ctx, cfg, name, m, currentGen(name), cfg.Resolver(), ChannelOptIn(m, cfg.Overrides().EnabledChannels, name))
+	_, err := connectAndRegister(ctx, cfg, name, m, currentGen(key), cfg.Resolver(), optIn)
 	if err != nil {
 		return err
 	}
@@ -628,9 +829,9 @@ type PendingAuthServer struct {
 }
 
 // MCPAuthURL returns the current OAuth authorization URL for the named
-// MCP, or empty if none is in progress.
-func MCPAuthURL(name string) string {
-	h, ok := authURLs.Get(name)
+// MCP in the given workspace, or empty if none is in progress.
+func MCPAuthURL(cfg *config.ConfigStore, name string) string {
+	h, ok := authURLs.Get(clientKey(workspaceOf(cfg), name))
 	if !ok || h == nil {
 		return ""
 	}
@@ -639,14 +840,18 @@ func MCPAuthURL(name string) string {
 
 // PendingAuthMCPs returns MCP servers in StateNeedsAuth with their URLs.
 func PendingAuthMCPs(cfg *config.ConfigStore) []PendingAuthServer {
+	workspace := workspaceOf(cfg)
 	var pending []PendingAuthServer
-	for name, info := range states.Seq2() {
+	for _, info := range states.Seq2() {
+		if info.Workspace != workspace {
+			continue
+		}
 		if info.State == StateNeedsAuth {
 			url := ""
-			if m, ok := cfg.Config().MCP[name]; ok {
+			if m, ok := cfg.Config().MCP[info.Name]; ok {
 				url = m.URL
 			}
-			pending = append(pending, PendingAuthServer{Name: name, URL: url})
+			pending = append(pending, PendingAuthServer{Name: info.Name, URL: url})
 		}
 	}
 	slices.SortFunc(pending, func(a, b PendingAuthServer) int {
@@ -673,7 +878,8 @@ func BeginAuth(cfg *config.ConfigStore, name string) (finish func(ctx context.Co
 		return nil, nil, fmt.Errorf("mcp '%s' does not use OAuth authentication", name)
 	}
 
-	lock := suppressLock(name)
+	key := clientKey(workspaceOf(cfg), name)
+	lock := suppressLock(key)
 	if !lock.TryLock() {
 		return nil, nil, fmt.Errorf("mcp '%s' already has an authentication in progress", name)
 	}
@@ -706,18 +912,20 @@ func BeginAuth(cfg *config.ConfigStore, name string) (finish func(ctx context.Co
 // runAuthFlow executes the OAuth connect for BeginAuth with browser
 // suppression enabled on the freshly created handler.
 func runAuthFlow(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig) error {
-	updateState(name, StateStarting, nil, nil, Counts{}, withPending(m), withChannelOptIn(cfg, name, m))
-	_, err := connectAndRegister(ctx, cfg, name, m, currentGen(name), cfg.Resolver(), ChannelOptIn(m, cfg.Overrides().EnabledChannels, name))
+	key := clientKey(workspaceOf(cfg), name)
+	optIn := ChannelOptIn(m, cfg.Overrides().EnabledChannels, name)
+	updateState(key, StateStarting, nil, nil, Counts{}, withPending(m), withChannelOptIn(cfg, name, m), withSessionKey(sessionKey(name, m, optIn)))
+	_, err := connectAndRegister(ctx, cfg, name, m, currentGen(key), cfg.Resolver(), optIn)
 	return err
 }
 
-// suppressLock returns the per-server mutex used to serialize
+// suppressLock returns the per-client mutex used to serialize
 // browser-suppressed OAuth flows, creating it on first use.
-func suppressLock(name string) *sync.Mutex {
-	mu, ok := suppressMus.Get(name)
+func suppressLock(key string) *sync.Mutex {
+	mu, ok := suppressMus.Get(key)
 	if !ok {
 		mu = &sync.Mutex{}
-		suppressMus.Set(name, mu)
+		suppressMus.Set(key, mu)
 	}
 	return mu
 }
@@ -727,6 +935,8 @@ func suppressLock(name string) *sync.Mutex {
 // resulting session is only committed if the generation is still current, so
 // a config change that restarts the server mid-connect discards this attempt.
 func initClient(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, gen uint64, resolver config.VariableResolver) error {
+	key := clientKey(workspaceOf(cfg), name)
+	optIn := ChannelOptIn(m, cfg.Overrides().EnabledChannels, name)
 	// OAuth MCPs without a usable cached token require user interaction
 	// (browser auth). If a cached token exists with an access token
 	// (even if expired), try connecting first so the SDK can attempt a
@@ -736,14 +946,14 @@ func initClient(ctx context.Context, cfg *config.ConfigStore, name string, m con
 		if m.OAuthToken != nil {
 			clearOAuthToken(cfg, name)
 		}
-		updateState(name, StateNeedsAuth, nil, nil, Counts{}, withChannelOptIn(cfg, name, m))
-		clearMCPData(name)
+		updateState(key, StateNeedsAuth, nil, nil, Counts{}, withChannelOptIn(cfg, name, m), withSessionKey(sessionKey(name, m, optIn)))
+		clearMCPData(key)
 		slog.Info("MCP server requires OAuth authentication", "name", name)
 		return nil
 	}
 
-	updateState(name, StateStarting, nil, nil, Counts{}, withPending(m), withChannelOptIn(cfg, name, m))
-	_, err := connectAndRegister(ctx, cfg, name, m, gen, resolver, ChannelOptIn(m, cfg.Overrides().EnabledChannels, name))
+	updateState(key, StateStarting, nil, nil, Counts{}, withPending(m), withChannelOptIn(cfg, name, m), withSessionKey(sessionKey(name, m, optIn)))
+	_, err := connectAndRegister(ctx, cfg, name, m, gen, resolver, optIn)
 	if err != nil {
 		// If an OAuth MCP fails because the saved token is no longer
 		// valid (e.g. refresh token expired or revoked) or no token
@@ -754,7 +964,7 @@ func initClient(ctx context.Context, cfg *config.ConfigStore, name string, m con
 			if m.OAuthToken != nil {
 				clearOAuthToken(cfg, name)
 			}
-			updateState(name, StateNeedsAuth, nil, nil, Counts{})
+			updateState(key, StateNeedsAuth, nil, nil, Counts{})
 			slog.Info("MCP OAuth token is no longer valid, re-authentication required", "name", name, "error", err)
 			return nil
 		}
@@ -774,7 +984,11 @@ func initClient(ctx context.Context, cfg *config.ConfigStore, name string, m con
 // newer attempt is doing. This is what makes a config change that lands
 // mid-connect converge on the latest config rather than a stale one.
 func connectAndRegister(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, gen uint64, resolver config.VariableResolver, channelOptIn bool) (*ClientSession, error) {
-	session, err := createSession(ctx, cfg, name, m, resolver, channelOptIn)
+	key := clientKey(workspaceOf(cfg), name)
+	sk := sessionKey(name, m, channelOptIn)
+	session, created, err := acquireSharedSession(sk, func() (*ClientSession, error) {
+		return createSession(ctx, cfg, name, m, resolver, channelOptIn)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -782,50 +996,59 @@ func connectAndRegister(ctx context.Context, cfg *config.ConfigStore, name strin
 	// A teardown ran while we were connecting: a newer attempt owns this
 	// server now. Bail before writing to any shared registry so we don't
 	// clobber the newer attempt's registrations; just drop our own session.
-	if currentGen(name) != gen {
+	if currentGen(key) != gen {
 		slog.Debug("Discarding stale MCP session after config change", "name", name)
-		closeSession(name, session)
+		if created {
+			releaseSession(session)
+		}
 		return nil, context.Canceled
 	}
 
 	toolCount, err := registerSessionTools(ctx, cfg, name, session)
 	if err != nil {
 		slog.Error("Error listing tools", "error", err)
-		updateState(name, StateError, err, nil, Counts{})
-		closeSession(name, session)
+		updateState(key, StateError, err, nil, Counts{}, withSessionKey(sk))
+		if created {
+			releaseSession(session)
+		}
 		return nil, err
 	}
 
 	prompts, err := getPrompts(ctx, session)
 	if err != nil {
 		slog.Error("Error listing prompts", "error", err)
-		updateState(name, StateError, err, nil, Counts{})
-		closeSession(name, session)
+		updateState(key, StateError, err, nil, Counts{}, withSessionKey(sk))
+		if created {
+			releaseSession(session)
+		}
 		return nil, err
 	}
 
 	// Re-check before publishing: if a teardown landed during registration a
 	// newer attempt owns the registries now, so leave them and our session
 	// alone rather than overwriting its state.
-	if currentGen(name) != gen {
+	if currentGen(key) != gen {
 		slog.Debug("Discarding stale MCP session after config change", "name", name)
-		closeSession(name, session)
+		if created {
+			releaseSession(session)
+		}
 		return nil, context.Canceled
 	}
 
-	updatePrompts(name, prompts)
+	updatePrompts(key, prompts)
 	// Close the session this one replaces. Apps share the sessions and only
 	// the last app's Close walks the map, so a session dropped from it here
 	// would never be closed. Close it off this path so a slow child cannot
-	// hold up Initialize.
-	if old, ok := sessions.Swap(name, session); ok && old != session {
-		go closeSession(name, old)
+	// hold up Initialize. releaseSession keeps a session another workspace
+	// still references alive.
+	if old, ok := sessions.Swap(key, session); ok && old != session {
+		go releaseSession(old)
 	}
 
-	updateState(name, StateConnected, nil, session, Counts{
+	updateState(key, StateConnected, nil, session, Counts{
 		Tools:   toolCount,
 		Prompts: len(prompts),
-	}, withConfig(m))
+	}, withConfig(m), withSessionKey(sk))
 
 	return session, nil
 }
@@ -863,8 +1086,9 @@ func DisableSingle(cfg *config.ConfigStore, name string) error {
 	// teardown bumps the generation, invalidating any in-flight connect, and
 	// the StateDisabled transition clears the recorded config so a later
 	// re-enable (even with an unchanged config) is seen as new and restarts.
-	teardown(name)
-	updateState(name, StateDisabled, nil, nil, Counts{})
+	key := clientKey(workspaceOf(cfg), name)
+	teardownClient(key)
+	updateState(key, StateDisabled, nil, nil, Counts{})
 	slog.Info("Disabled MCP client", "name", name)
 	return nil
 }
@@ -876,7 +1100,8 @@ func DisableSingle(cfg *config.ConfigStore, name string) error {
 // captures the server's generation at launch so a concurrent teardown
 // invalidates its result rather than letting it register a stale session.
 func goInitClient(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, wg *sync.WaitGroup) {
-	gen := currentGen(name)
+	key := clientKey(workspaceOf(cfg), name)
+	gen := currentGen(key)
 	go func() {
 		if wg != nil {
 			defer wg.Done()
@@ -892,7 +1117,7 @@ func goInitClient(ctx context.Context, cfg *config.ConfigStore, name string, m c
 				default:
 					err = fmt.Errorf("panic: %v", v)
 				}
-				updateState(name, StateError, err, nil, Counts{})
+				updateState(key, StateError, err, nil, Counts{})
 				slog.Error("Panic in MCP client initialization", "error", err, "name", name)
 			}
 		}()
@@ -913,38 +1138,42 @@ func currentGen(name string) uint64 {
 	return g
 }
 
-// teardown closes a server's session and clears its tools, prompts,
-// resources, and auth state, then bumps the server's generation so any
+// teardownClient closes a client's session and clears its tools, prompts,
+// resources, and auth state, then bumps the client's generation so any
 // in-flight initialization for it is discarded on commit. It leaves the
 // states entry intact; callers decide whether to delete or update it.
 // Shared by DisableSingle, removeServer, and the restart path in
-// Reinitialize.
-func teardown(name string) {
-	g, _ := gens.Get(name)
-	gens.Set(name, g+1)
-	if session, ok := sessions.Take(name); ok {
-		closeSession(name, session)
+// Reinitialize. The session itself is only closed when no other client key
+// still references it.
+func teardownClient(key string) {
+	g, _ := gens.Get(key)
+	gens.Set(key, g+1)
+	if session, ok := sessions.Take(key); ok {
+		releaseSession(session)
 	}
-	clearMCPData(name)
+	clearMCPData(key)
 }
 
 func getOrRenewClient(ctx context.Context, cfg *config.ConfigStore, name string) (*ClientSession, error) {
+	key := clientKey(workspaceOf(cfg), name)
 	m := cfg.Config().MCP[name]
 	timeout := mcpTimeout(m)
+	optIn := ChannelOptIn(m, cfg.Overrides().EnabledChannels, name)
+	sk := sessionKey(name, m, optIn)
 
 	// Fast path: reuse a healthy session without taking the renewal lock.
-	if sess, ok := sessions.Get(name); ok {
+	if sess, ok := sessions.Get(key); ok {
 		if err := pingSession(ctx, sess, timeout); err == nil {
 			return sess, nil
 		}
 	}
 
-	// Serialize renewals per server. Two concurrent tool calls can both
+	// Serialize renewals per client. Two concurrent tool calls can both
 	// observe a dead session and race to rebuild it: one may close the
 	// session the other just registered, or overwrite and leak a live
 	// replacement. Under this lock only the first arrival rebuilds; later
 	// arrivals re-check and reuse the healthy result.
-	mu := renewLock(name)
+	mu := renewLock(key)
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -954,7 +1183,7 @@ func getOrRenewClient(ctx context.Context, cfg *config.ConfigStore, name string)
 	// so this check must happen here rather than before the lock — otherwise a
 	// caller arriving mid-renewal sees no session and wrongly reports the
 	// server unavailable.
-	sess, ok := sessions.Get(name)
+	sess, ok := sessions.Get(key)
 	if !ok {
 		return nil, fmt.Errorf("mcp '%s' not available", name)
 	}
@@ -966,18 +1195,29 @@ func getOrRenewClient(ctx context.Context, cfg *config.ConfigStore, name string)
 		return sess, nil
 	}
 
-	state, _ := states.Get(name)
+	state, _ := states.Get(key)
 	// StateError closes the dead session and clears its tools, prompts, and
 	// resources from the registry. Report the failure against the exact
 	// session that failed the ping so only that session is torn down.
-	updateState(name, StateError, maybeTimeoutErr(pingErr, timeout), sess, state.Counts)
+	updateState(key, StateError, maybeTimeoutErr(pingErr, timeout), sess, state.Counts)
 
 	// Capture the generation so a reconcile teardown that lands mid-renewal
 	// invalidates this rebuild instead of letting it clobber the newer one.
-	gen := currentGen(name)
-	newSess, err := newSession(ctx, cfg, name, m, cfg.Resolver(), ChannelOptIn(m, cfg.Overrides().EnabledChannels, name))
+	gen := currentGen(key)
+	newSess, created, err := acquireSharedSession(sk, func() (*ClientSession, error) {
+		s, err := newSession(ctx, cfg, name, m, cfg.Resolver(), optIn)
+		if err != nil {
+			return nil, err
+		}
+		if s.sessionKey == "" {
+			s.name = name
+			s.workspace = workspaceOf(cfg)
+			s.sessionKey = sk
+		}
+		return s, nil
+	})
 	if err != nil {
-		clearMCPData(name)
+		clearMCPData(key)
 		// If an OAuth MCP fails to reconnect because the token is no
 		// longer valid, clear the stale token and prompt the user to
 		// re-authenticate instead of leaving it in an error state.
@@ -985,7 +1225,7 @@ func getOrRenewClient(ctx context.Context, cfg *config.ConfigStore, name string)
 			if m.OAuthToken != nil && isOAuthInitErr(err) {
 				clearOAuthToken(cfg, name)
 			}
-			updateState(name, StateNeedsAuth, nil, nil, Counts{})
+			updateState(key, StateNeedsAuth, nil, nil, Counts{})
 			slog.Info("MCP OAuth session expired, re-authentication required", "name", name, "error", err)
 		}
 		return nil, err
@@ -994,8 +1234,10 @@ func getOrRenewClient(ctx context.Context, cfg *config.ConfigStore, name string)
 	// A reconcile teardown ran while we were rebuilding: a newer attempt owns
 	// this server now. Bail before writing to any shared registry so we don't
 	// clobber the newer attempt's registrations; just drop our own session.
-	if currentGen(name) != gen {
-		closeSession(name, newSess)
+	if currentGen(key) != gen {
+		if created {
+			releaseSession(newSess)
+		}
 		return nil, context.Canceled
 	}
 
@@ -1008,38 +1250,46 @@ func getOrRenewClient(ctx context.Context, cfg *config.ConfigStore, name string)
 	var counts Counts
 	counts.Tools, err = registerSessionTools(ctx, cfg, name, newSess)
 	if err != nil {
-		updateState(name, StateError, err, nil, Counts{})
-		closeSession(name, newSess)
+		updateState(key, StateError, err, nil, Counts{}, withSessionKey(sk))
+		if created {
+			releaseSession(newSess)
+		}
 		return nil, err
 	}
 
 	prompts, err := getPrompts(ctx, newSess)
 	if err != nil {
-		updateState(name, StateError, err, nil, Counts{})
-		closeSession(name, newSess)
+		updateState(key, StateError, err, nil, Counts{}, withSessionKey(sk))
+		if created {
+			releaseSession(newSess)
+		}
 		return nil, err
 	}
-	updatePrompts(name, prompts)
+	updatePrompts(key, prompts)
 	counts.Prompts = len(prompts)
 
 	resources, err := getResources(ctx, newSess)
 	if err != nil {
-		updateState(name, StateError, err, nil, Counts{})
-		closeSession(name, newSess)
+		updateState(key, StateError, err, nil, Counts{}, withSessionKey(sk))
+		if created {
+			releaseSession(newSess)
+		}
 		return nil, err
 	}
-	counts.Resources = updateResources(name, resources)
+	counts.Resources = updateResources(key, resources)
 
 	// Re-check before publishing: if a teardown landed during registration a
 	// newer attempt owns the registries now, so leave them and our session
 	// alone rather than overwriting its state.
-	if currentGen(name) != gen {
-		closeSession(name, newSess)
+	if currentGen(key) != gen {
+		if created {
+			releaseSession(newSess)
+		}
 		return nil, context.Canceled
 	}
 
-	sessions.Set(name, newSess)
-	updateState(name, StateConnected, nil, newSess, counts, withConfig(m))
+	sessions.Set(key, newSess)
+	updateState(key, StateConnected, nil, newSess, counts, withConfig(m))
 	return newSess, nil
 }
 
@@ -1108,10 +1358,17 @@ func withChannelOptIn(cfg *config.ConfigStore, name string, m config.MCPConfig) 
 //   - The state machine owns the transitions with fixed semantics:
 //     StateDisabled clears both so a later re-enable with an unchanged config
 //     is seen as new rather than skipped as already initialized.
-func updateState(name string, state State, err error, client *ClientSession, counts Counts, opts ...stateOpt) {
-	prev, _ := states.Get(name)
+// withSessionKey records the effective session key a state belongs to.
+func withSessionKey(sk string) stateOpt {
+	return func(i *ClientInfo) { i.SessionKey = sk }
+}
+
+func updateState(key string, state State, err error, client *ClientSession, counts Counts, opts ...stateOpt) {
+	workspace, name := splitClientKey(key)
+	prev, _ := states.Get(key)
 	info := prev
 	info.Name = name
+	info.Workspace = workspace
 	info.State = state
 	info.Error = err
 	info.Client = client
@@ -1119,6 +1376,9 @@ func updateState(name string, state State, err error, client *ClientSession, cou
 	info.Channel = client != nil && client.channel
 	if client != nil {
 		info.ChannelCapable = client.channelCapable
+		if client.sessionKey != "" {
+			info.SessionKey = client.sessionKey
+		}
 	}
 	for _, opt := range opts {
 		opt(&info)
@@ -1132,6 +1392,7 @@ func updateState(name string, state State, err error, client *ClientSession, cou
 		// A disabled server is not a channel, whatever its config says.
 		info.ChannelOptIn = false
 		info.ChannelCapable = false
+		info.SessionKey = ""
 	case StateError:
 		// A session that has errored is dead to us: close it so the child
 		// process and its stdio pipes are released, and clear its registry
@@ -1145,39 +1406,50 @@ func updateState(name string, state State, err error, client *ClientSession, cou
 		// refresh that raced a renewal) tear down the healthy replacement.
 		switch {
 		case client != nil:
-			if cur, ok := sessions.Get(name); ok && cur == client {
-				sessions.Del(name)
-				allTools.Del(name)
-				allPrompts.Del(name)
-				allResources.Del(name)
+			if cur, ok := sessions.Get(key); ok && cur == client {
+				sessions.Del(key)
+				allTools.Del(key)
+				allPrompts.Del(key)
+				allResources.Del(key)
 			}
 			closeSession(name, client)
+			if client.sessionKey != "" {
+				sharedSessions.CompareAndDelete(client.sessionKey, client)
+			}
 		default:
 			// No specific session errored (e.g. connect itself failed);
-			// anything still registered under this name is unusable.
-			if old, ok := sessions.Take(name); ok {
+			// anything still registered under this key is unusable.
+			if old, ok := sessions.Take(key); ok {
 				closeSession(name, old)
+				if old.sessionKey != "" {
+					sharedSessions.CompareAndDelete(old.sessionKey, old)
+				}
 			}
-			allTools.Del(name)
-			allPrompts.Del(name)
-			allResources.Del(name)
+			allTools.Del(key)
+			allPrompts.Del(key)
+			allResources.Del(key)
 		}
 		// Never publish a dead session on the state.
 		info.Client = nil
 	}
-	states.Set(name, info)
+	states.Set(key, info)
 
 	// Publish state change event
 	broker.Publish(pubsub.UpdatedEvent, Event{
-		Type:   EventStateChanged,
-		Name:   name,
-		State:  state,
-		Error:  err,
-		Counts: counts,
+		Type:       EventStateChanged,
+		Name:       name,
+		Workspace:  workspace,
+		SessionKey: info.SessionKey,
+		State:      state,
+		Error:      err,
+		Counts:     counts,
 	})
 }
 
 func createSession(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, resolver config.VariableResolver, channelOptIn bool) (*ClientSession, error) {
+	key := clientKey(workspaceOf(cfg), name)
+	workspace := workspaceOf(cfg)
+	sk := sessionKey(name, m, channelOptIn)
 	timeout := mcpTimeout(m)
 	// The session lives until Close, not until ctx ends: callers pass
 	// short-lived contexts (an HTTP request in client/server mode, the tool
@@ -1190,7 +1462,7 @@ func createSession(ctx context.Context, cfg *config.ConfigStore, name string, m 
 
 	transport, oauthHandler, err := createTransport(mcpCtx, cfg, name, m, resolver)
 	if err != nil {
-		updateState(name, StateError, err, nil, Counts{})
+		updateState(key, StateError, err, nil, Counts{}, withSessionKey(sk))
 		slog.Error("Error creating MCP client", "error", err, "name", name)
 		cancel()
 		cancelTimer.Stop()
@@ -1214,7 +1486,7 @@ func createSession(ctx context.Context, cfg *config.ConfigStore, name string, m 
 	// otherwise it is closed (buffer discarded). This prevents early
 	// notifications from being lost.
 	channelGate := newChannelGate()
-	transport = &channelTransport{inner: transport, name: name, gate: channelGate}
+	transport = &channelTransport{inner: transport, name: name, workspace: workspace, sessionKey: sk, gate: channelGate}
 
 	// When the server is marked Sessionless, the tools/prompts/resources
 	// list-changed handlers are omitted. The go-sdk opens a SEP-2575
@@ -1232,20 +1504,26 @@ func createSession(ctx context.Context, cfg *config.ConfigStore, name string, m 
 	if !m.IsSessionless(resolver) {
 		opts.ToolListChangedHandler = func(context.Context, *mcp.ToolListChangedRequest) {
 			broker.Publish(pubsub.UpdatedEvent, Event{
-				Type: EventToolsListChanged,
-				Name: name,
+				Type:       EventToolsListChanged,
+				Name:       name,
+				Workspace:  workspace,
+				SessionKey: sk,
 			})
 		}
 		opts.PromptListChangedHandler = func(context.Context, *mcp.PromptListChangedRequest) {
 			broker.Publish(pubsub.UpdatedEvent, Event{
-				Type: EventPromptsListChanged,
-				Name: name,
+				Type:       EventPromptsListChanged,
+				Name:       name,
+				Workspace:  workspace,
+				SessionKey: sk,
 			})
 		}
 		opts.ResourceListChangedHandler = func(context.Context, *mcp.ResourceListChangedRequest) {
 			broker.Publish(pubsub.UpdatedEvent, Event{
-				Type: EventResourcesListChanged,
-				Name: name,
+				Type:       EventResourcesListChanged,
+				Name:       name,
+				Workspace:  workspace,
+				SessionKey: sk,
 			})
 		}
 	}
@@ -1261,7 +1539,7 @@ func createSession(ctx context.Context, cfg *config.ConfigStore, name string, m 
 	session, err := client.Connect(mcpCtx, transport, nil)
 	if err != nil {
 		err = maybeStdioErr(err, transport)
-		updateState(name, StateError, maybeTimeoutErr(err, timeout), nil, Counts{})
+		updateState(key, StateError, maybeTimeoutErr(err, timeout), nil, Counts{}, withSessionKey(sk))
 		slog.Error("MCP client failed to initialize", "error", err, "name", name)
 		cancel()
 		cancelTimer.Stop()
@@ -1282,7 +1560,7 @@ func createSession(ctx context.Context, cfg *config.ConfigStore, name string, m 
 	if isChannel {
 		buffered := channelGate.resolve(true)
 		for _, raw := range buffered {
-			publishChannelMessage(mcpCtx, name, raw)
+			publishChannelMessageScoped(mcpCtx, name, workspace, sk, raw)
 		}
 		slog.Info("MCP channel enabled", "name", name, "buffered", len(buffered))
 	} else {
@@ -1293,6 +1571,9 @@ func createSession(ctx context.Context, cfg *config.ConfigStore, name string, m 
 		ClientSession:  session,
 		cancel:         cancel,
 		oauthHandler:   oauthHandler,
+		name:           name,
+		workspace:      workspace,
+		sessionKey:     sk,
 		channel:        isChannel,
 		channelCapable: channelCapable,
 	}, nil
@@ -1353,6 +1634,7 @@ func maybeTimeoutErr(err error, timeout time.Duration) error {
 }
 
 func createTransport(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, resolver config.VariableResolver) (mcp.Transport, *mcpoauth.Handler, error) {
+	key := clientKey(workspaceOf(cfg), name)
 	switch m.Type {
 	case config.MCPStdio:
 		command, err := resolver.ResolveValue(m.Command)
@@ -1435,7 +1717,7 @@ func createTransport(ctx context.Context, cfg *config.ConfigStore, name string, 
 			if oauthErr != nil {
 				return nil, nil, fmt.Errorf("failed to create OAuth handler for mcp %q: %w", name, oauthErr)
 			}
-			authURLs.Set(name, oauthHandler)
+			authURLs.Set(key, oauthHandler)
 			return &mcp.StreamableClientTransport{
 				Endpoint:     url,
 				OAuthHandler: oauthHandler,
@@ -1507,7 +1789,7 @@ func createTransport(ctx context.Context, cfg *config.ConfigStore, name string, 
 				return nil, nil, fmt.Errorf("failed to create OAuth handler for mcp %q: %w", name, oauthErr)
 			}
 			oauthHandler = handler
-			authURLs.Set(name, handler)
+			authURLs.Set(key, handler)
 			transport = newOAuthRoundTripper(handler, transport)
 		}
 

@@ -940,13 +940,13 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}()
 
 	// Copy mutable fields under lock to avoid races with SetTools.
-	agentTools := filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates())
+	agentTools := filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStatesFor(a.cfg))
 	largeModel := call.Model
 	systemPrompt := a.systemPrompt.Get()
 	promptPrefix := a.systemPromptPrefix.Get()
 	var instructions strings.Builder
 
-	for _, server := range mcp.GetStates() {
+	for _, server := range mcp.GetStatesFor(a.cfg) {
 		if server.State != mcp.StateConnected {
 			continue
 		}
@@ -1055,7 +1055,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			// servers disabled for this repository.
 			prepared.Tools = a.filterDisabledMCPTools(
 				callContext,
-				filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates()),
+				filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStatesFor(a.cfg)),
 			)
 
 			// Drain queued follow-up prompts for this step. Calls covered

@@ -14,9 +14,22 @@ type Prompt = mcp.Prompt
 
 var allPrompts = csync.NewMap[string, []*Prompt]()
 
-// Prompts returns all available MCP prompts.
+// Prompts returns all available MCP prompts, keyed by server name. When
+// several workspaces declare the same server, the first registration wins.
 func Prompts() iter.Seq2[string, []*Prompt] {
-	return allPrompts.Seq2()
+	return func(yield func(string, []*Prompt) bool) {
+		seen := map[string]struct{}{}
+		for key, prompts := range allPrompts.Seq2() {
+			_, name := splitClientKey(key)
+			if _, ok := seen[name]; ok {
+				continue
+			}
+			seen[name] = struct{}{}
+			if !yield(name, prompts) {
+				return
+			}
+		}
+	}
 }
 
 // GetPromptMessages retrieves the content of an MCP prompt with the given arguments.
@@ -47,15 +60,16 @@ func GetPromptMessages(ctx context.Context, cfg *config.ConfigStore, clientName,
 
 // RefreshPrompts gets the updated list of prompts from the MCP and updates the
 // global state.
-func RefreshPrompts(ctx context.Context, name string) {
+func RefreshPrompts(ctx context.Context, cfg *config.ConfigStore, name string) {
+	key := clientKey(workspaceOf(cfg), name)
 	// Serialize with session renewal so the registered session can't be
 	// swapped between the Get and the state update below — a stale error
 	// transition would otherwise tear down the healthy replacement.
-	mu := renewLock(name)
+	mu := renewLock(key)
 	mu.Lock()
 	defer mu.Unlock()
 
-	session, ok := sessions.Get(name)
+	session, ok := sessions.Get(key)
 	if !ok {
 		slog.Warn("Refresh prompts: no session", "name", name)
 		return
@@ -63,15 +77,15 @@ func RefreshPrompts(ctx context.Context, name string) {
 
 	prompts, err := getPrompts(ctx, session)
 	if err != nil {
-		updateState(name, StateError, err, session, Counts{})
+		updateState(key, StateError, err, session, Counts{})
 		return
 	}
 
-	updatePrompts(name, prompts)
+	updatePrompts(key, prompts)
 
-	prev, _ := states.Get(name)
+	prev, _ := states.Get(key)
 	prev.Counts.Prompts = len(prompts)
-	updateState(name, StateConnected, nil, session, prev.Counts)
+	updateState(key, StateConnected, nil, session, prev.Counts)
 }
 
 func getPrompts(ctx context.Context, c *ClientSession) ([]*Prompt, error) {
@@ -86,10 +100,10 @@ func getPrompts(ctx context.Context, c *ClientSession) ([]*Prompt, error) {
 }
 
 // updatePrompts updates the global mcpPrompts and mcpClient2Prompts maps
-func updatePrompts(mcpName string, prompts []*Prompt) {
+func updatePrompts(key string, prompts []*Prompt) {
 	if len(prompts) == 0 {
-		allPrompts.Del(mcpName)
+		allPrompts.Del(key)
 		return
 	}
-	allPrompts.Set(mcpName, prompts)
+	allPrompts.Set(key, prompts)
 }

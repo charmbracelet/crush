@@ -461,12 +461,13 @@ func (c *controllerV1) handleGetWorkspaceMCPPendingAuth(w http.ResponseWriter, r
 // handleGetWorkspaceMCPAuthURL returns the current OAuth authorization URL
 // for a named MCP server, if a flow is in progress.
 func (c *controllerV1) handleGetWorkspaceMCPAuthURL(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
 	name := r.URL.Query().Get("name")
 	if name == "" {
 		jsonError(w, http.StatusBadRequest, "name is required")
 		return
 	}
-	jsonEncode(w, proto.MCPAuthResponse{AuthURL: c.backend.MCPAuthURL(name)})
+	jsonEncode(w, proto.MCPAuthResponse{AuthURL: c.backend.MCPAuthURL(id, name)})
 }
 
 // handlePostWorkspaceMCPAuth runs the OAuth flow for a named MCP server.

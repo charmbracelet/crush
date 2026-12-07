@@ -27,7 +27,7 @@ func GetMCPTools(permissions permission.Service, cfg *config.ConfigStore, wd str
 	// workspace declares, otherwise one workspace's tools leak into another.
 	declared := cfg.Config().MCP
 	var result []*Tool
-	for mcpName, tools := range mcp.Tools() {
+	for mcpName, tools := range mcp.ToolsFor(cfg) {
 		if _, ok := declared[mcpName]; !ok {
 			continue
 		}
@@ -112,7 +112,7 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 	// "", so the TUI user can ask the agent to send via Signal) and from
 	// turns originating on its own channel, but not from other channels.
 	ch := GetChannelFromContext(ctx)
-	if state, ok := mcp.GetState(m.mcpName); ok && state.Channel && ch != "" && ch != m.mcpName {
+	if state, ok := mcp.GetStateFor(m.cfg, m.mcpName); ok && state.Channel && ch != "" && ch != m.mcpName {
 		return fantasy.NewTextErrorResponse("This channel tool is only available for messages from its originating channel."), nil
 	}
 

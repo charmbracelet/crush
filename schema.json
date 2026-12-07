@@ -645,10 +645,6 @@
             ".crush"
           ]
         },
-        "working_dir": {
-          "type": "string",
-          "description": "Directory tools operate in when a session is switched into a worktree"
-        },
         "disabled_tools": {
           "items": {
             "type": "string",

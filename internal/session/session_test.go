@@ -215,3 +215,42 @@ func TestSaveDoesNotClobberChannelBinding(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "signal", fetched.Channel)
 }
+
+// TestSessionDirectoryRoundTrip covers persisting a directory, moving a
+// session without clobbering other fields, and child sessions inheriting the
+// parent's directory.
+func TestSessionDirectoryRoundTrip(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Cleanup(func() {
+		require.NoError(t, db.Release(dataDir))
+	})
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
+	sessions := NewService(db.New(conn), conn)
+
+	created, err := sessions.CreateWithDirectory(t.Context(), "worktree", "/repo/wt")
+	require.NoError(t, err)
+	require.Equal(t, "/repo/wt", created.Directory)
+
+	fetched, err := sessions.Get(t.Context(), created.ID)
+	require.NoError(t, err)
+	require.Equal(t, "/repo/wt", fetched.Directory)
+
+	moved, err := sessions.SetDirectory(t.Context(), created.ID, "/repo/other")
+	require.NoError(t, err)
+	require.Equal(t, "/repo/other", moved.Directory)
+
+	// Save must not write the directory, so a stale snapshot cannot undo a
+	// move made through SetDirectory.
+	fetched.Title = "renamed"
+	saved, err := sessions.Save(t.Context(), fetched)
+	require.NoError(t, err)
+	require.Equal(t, "renamed", saved.Title)
+	refetched, err := sessions.Get(t.Context(), created.ID)
+	require.NoError(t, err)
+	require.Equal(t, "/repo/other", refetched.Directory)
+
+	child, err := sessions.CreateTaskSession(t.Context(), "tool-call-directory", created.ID, "child")
+	require.NoError(t, err)
+	require.Equal(t, "/repo/other", child.Directory)
+}

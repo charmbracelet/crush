@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/gitutil"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/session"
@@ -266,17 +267,25 @@ func newTestUIWithConfig(t *testing.T, cfg *config.Config) *UI {
 // testWorkspace is a minimal [workspace.Workspace] stub for unit tests.
 type testWorkspace struct {
 	workspace.Workspace
-	cfg               *config.Config
-	dir               string
-	setMainCalledWith string
-	updateCalls       int
-	agentReady        bool
-	agentBusy         bool
-	runPrompts        []string
-	permMode          permission.PermissionMode
-	runHidden         []bool
-	compactCalls      []bool
-	clearedQueue      string
+	cfg                *config.Config
+	dir                string
+	setMainCalledWith  string
+	updateCalls        int
+	agentReady         bool
+	agentBusy          bool
+	runPrompts         []string
+	permMode           permission.PermissionMode
+	runHidden          []bool
+	compactCalls       []bool
+	clearedQueue       string
+	sessions           []session.Session
+	setDirSession      string
+	setDirPath         string
+	worktrees          []gitutil.Worktree
+	createdWorktree    string
+	createWorktreePath string
+	removedWorktree    string
+	removedForce       bool
 }
 
 func (w *testWorkspace) Config() *config.Config {
@@ -288,6 +297,34 @@ func (w *testWorkspace) WorkingDir() string {
 		return w.dir
 	}
 	return "/tmp/crush-test"
+}
+
+func (w *testWorkspace) ListSessions(context.Context) ([]session.Session, error) {
+	return w.sessions, nil
+}
+
+func (w *testWorkspace) SetSessionDirectory(_ context.Context, sessionID, dir string) error {
+	w.setDirSession = sessionID
+	w.setDirPath = dir
+	return nil
+}
+
+func (w *testWorkspace) ListWorktrees(context.Context) ([]gitutil.Worktree, error) {
+	return w.worktrees, nil
+}
+
+func (w *testWorkspace) CreateWorktree(_ context.Context, name string) (string, error) {
+	w.createdWorktree = name
+	if w.createWorktreePath != "" {
+		return w.createWorktreePath, nil
+	}
+	return "/repo/worktrees/" + name, nil
+}
+
+func (w *testWorkspace) RemoveWorktree(_ context.Context, directory string, force bool) error {
+	w.removedWorktree = directory
+	w.removedForce = force
+	return nil
 }
 
 func (w *testWorkspace) AgentSetMain(agentID string) error {

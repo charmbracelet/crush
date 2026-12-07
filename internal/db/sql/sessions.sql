@@ -8,6 +8,7 @@ INSERT INTO sessions (
     completion_tokens,
     cost,
     summary_message_id,
+    directory,
     updated_at,
     created_at
 ) VALUES (
@@ -19,6 +20,7 @@ INSERT INTO sessions (
     ?,
     ?,
     null,
+    ?,
     strftime('%s', 'now'),
     strftime('%s', 'now')
 ) RETURNING *;
@@ -58,6 +60,12 @@ RETURNING *;
 -- name: SetSessionChannel :one
 UPDATE sessions
 SET channel = ?
+WHERE id = ?
+RETURNING *;
+
+-- name: SetSessionDirectory :one
+UPDATE sessions
+SET directory = ?
 WHERE id = ?
 RETURNING *;
 

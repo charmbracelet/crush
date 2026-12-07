@@ -362,7 +362,7 @@ func (c *controllerV1) handlePostWorkspaceSessions(w http.ResponseWriter, r *htt
 		return
 	}
 
-	sess, err := c.backend.CreateSession(r.Context(), id, args.Title)
+	sess, err := c.backend.CreateSession(r.Context(), id, args.Title, args.Directory)
 	if err != nil {
 		c.handleError(w, r, err)
 		return
@@ -438,6 +438,31 @@ func (c *controllerV1) handlePutWorkspaceSession(w http.ResponseWriter, r *http.
 	out := sessionToProto(saved)
 	out.IsBusy = isSessionBusy(ws, saved.ID)
 	out.AttachedClients = attachedClients(ws, saved.ID)
+	jsonEncode(w, out)
+}
+
+// handlePostWorkspaceSessionDirectory moves a session to another
+// directory without disturbing any other session.
+func (c *controllerV1) handlePostWorkspaceSessionDirectory(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sid := r.PathValue("sid")
+
+	var req proto.SessionDirectoryRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		c.server.logError(r, "Failed to decode request", "error", err)
+		jsonError(w, http.StatusBadRequest, "failed to decode request")
+		return
+	}
+
+	moved, err := c.backend.SetSessionDirectory(r.Context(), id, sid, req.Directory)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	ws, _ := c.backend.GetWorkspace(id)
+	out := sessionToProto(moved)
+	out.IsBusy = isSessionBusy(ws, moved.ID)
+	out.AttachedClients = attachedClients(ws, moved.ID)
 	jsonEncode(w, out)
 }
 

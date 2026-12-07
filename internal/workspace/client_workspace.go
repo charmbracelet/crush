@@ -19,6 +19,7 @@ import (
 	"github.com/charmbracelet/crush/internal/client"
 	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/gitutil"
 	"github.com/charmbracelet/crush/internal/herdr"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/log"
@@ -174,7 +175,7 @@ func (w *ClientWorkspace) workspaceID() string {
 // -- Sessions --
 
 func (w *ClientWorkspace) CreateSession(ctx context.Context, title string) (session.Session, error) {
-	sess, err := w.client.CreateSession(ctx, w.workspaceID(), title)
+	sess, err := w.client.CreateSession(ctx, w.workspaceID(), title, "")
 	if err != nil {
 		return session.Session{}, err
 	}
@@ -701,11 +702,56 @@ func (w *ClientWorkspace) WorkingDir() string {
 	return w.cached().Path
 }
 
-// GitBranch asks the server for the branch checked out in the workspace's
-// working directory. Callers keep this off the render path; the TUI polls it
-// on a ticker and renders from its own state.
-func (w *ClientWorkspace) GitBranch(ctx context.Context) (string, error) {
-	return w.client.GitBranch(ctx, w.workspaceID())
+// GitBranch asks the server for the branch checked out in dir, or in the
+// workspace's base directory when dir is empty. Callers keep this off the
+// render path; the TUI polls it on a ticker and renders from its own state.
+func (w *ClientWorkspace) GitBranch(ctx context.Context, dir string) (string, error) {
+	return w.client.GitBranch(ctx, w.workspaceID(), dir)
+}
+
+// SessionDirectory reports the directory a session operates in. It reads
+// the session from the server so a directory set by another client is
+// visible here too.
+func (w *ClientWorkspace) SessionDirectory(ctx context.Context, sessionID string) (string, error) {
+	sess, err := w.GetSession(ctx, sessionID)
+	if err != nil {
+		return "", err
+	}
+	if sess.Directory != "" {
+		return sess.Directory, nil
+	}
+	return w.WorkingDir(), nil
+}
+
+// SetSessionDirectory moves a session to another directory without
+// disturbing any other session.
+func (w *ClientWorkspace) SetSessionDirectory(ctx context.Context, sessionID, dir string) error {
+	_, err := w.client.SetSessionDirectory(ctx, w.workspaceID(), sessionID, dir)
+	return err
+}
+
+// ListWorktrees lists the workspace repository's Git worktrees.
+func (w *ClientWorkspace) ListWorktrees(ctx context.Context) ([]gitutil.Worktree, error) {
+	entries, err := w.client.ListWorktrees(ctx, w.workspaceID())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]gitutil.Worktree, len(entries))
+	for i, entry := range entries {
+		out[i] = protoToWorktree(entry)
+	}
+	return out, nil
+}
+
+// CreateWorktree creates a worktree for a branch name and returns its
+// directory.
+func (w *ClientWorkspace) CreateWorktree(ctx context.Context, name string) (string, error) {
+	return w.client.CreateWorktree(ctx, w.workspaceID(), name)
+}
+
+// RemoveWorktree removes a worktree.
+func (w *ClientWorkspace) RemoveWorktree(ctx context.Context, directory string, force bool) error {
+	return w.client.RemoveWorktree(ctx, w.workspaceID(), directory, force)
 }
 
 func (w *ClientWorkspace) Resolver() config.VariableResolver {
@@ -1652,6 +1698,7 @@ func protoToSession(s proto.Session) session.Session {
 		EstimatedUsage:   s.EstimatedUsage,
 		Cost:             s.Cost,
 		Channel:          s.Channel,
+		Directory:        s.Directory,
 		CreatedAt:        s.CreatedAt,
 		UpdatedAt:        s.UpdatedAt,
 	}
@@ -1762,6 +1809,19 @@ func protoToFiles(files []proto.File) []history.File {
 	return out
 }
 
+func protoToWorktree(s proto.Worktree) gitutil.Worktree {
+	return gitutil.Worktree{
+		Path:     s.Path,
+		HEAD:     s.HEAD,
+		Branch:   s.Branch,
+		Bare:     s.Bare,
+		Detached: s.Detached,
+		Locked:   s.Locked,
+		Prunable: s.Prunable,
+		Main:     s.Main,
+	}
+}
+
 func sessionToProto(s session.Session) proto.Session {
 	return proto.Session{
 		ID:               s.ID,
@@ -1774,6 +1834,7 @@ func sessionToProto(s session.Session) proto.Session {
 		EstimatedUsage:   s.EstimatedUsage,
 		Cost:             s.Cost,
 		Channel:          s.Channel,
+		Directory:        s.Directory,
 		CreatedAt:        s.CreatedAt,
 		UpdatedAt:        s.UpdatedAt,
 	}

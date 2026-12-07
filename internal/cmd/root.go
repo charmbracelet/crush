@@ -79,7 +79,8 @@ func init() {
 	addPromptFlag(rootCmd.PersistentFlags())
 	rootCmd.Flags().StringP("session", "s", "", "Continue a previous session by ID")
 	rootCmd.Flags().BoolP("continue", "C", false, "Continue the most recent session")
-	rootCmd.MarkFlagsMutuallyExclusive("session", "continue")
+	addWorktreeFlag(rootCmd.Flags())
+	rootCmd.MarkFlagsMutuallyExclusive("session", "continue", worktreeFlag)
 
 	rootCmd.AddCommand(
 		runCmd,
@@ -129,6 +130,12 @@ crush --session {session-id}
 
 # Continue the most recent session
 crush --continue
+
+# Create a worktree and start a new session in it
+crush --worktree=my-feature
+
+# Create a worktree with a generated branch name
+crush --worktree
   `,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// Bail out before loading config or reporting anything when there is
@@ -141,12 +148,21 @@ crush --continue
 
 		sessionID, _ := cmd.Flags().GetString("session")
 		continueLast, _ := cmd.Flags().GetBool("continue")
+		worktreeName, _ := cmd.Flags().GetString(worktreeFlag)
 
 		ws, cleanup, err := setupWorkspaceWithProgressBar(cmd)
 		if err != nil {
 			return err
 		}
 		defer cleanup()
+
+		if worktreeName != "" {
+			sess, err := createWorktreeSession(cmd.Context(), ws, worktreeName)
+			if err != nil {
+				return err
+			}
+			sessionID = sess.ID
+		}
 
 		if sessionID != "" {
 			sess, err := resolveWorkspaceSessionID(cmd.Context(), ws, sessionID)

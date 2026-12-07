@@ -41,9 +41,10 @@ type Runner struct {
 	source     Source
 	cwd        string
 	projectDir string
-	// cwdFn resolves the cwd on every hook run so a runtime worktree
-	// switch is visible to hooks without recreating the runner.
-	cwdFn func() string
+	// cwdFn resolves the cwd per session on every hook run so a session
+	// working in a different worktree gets the right cwd without
+	// recreating the runner.
+	cwdFn func(sessionID string) string
 
 	// coreutils returns the mode hook commands run with, so a workspace's
 	// configuration (and its reloads) apply without extra wiring. nil
@@ -66,17 +67,17 @@ func WithCoreutils(src func() shell.CoreutilsMode) RunnerOption {
 }
 
 // WithWorkingDir returns a RunnerOption that resolves the working directory
-// on every hook run.
-func WithWorkingDir(fn func() string) RunnerOption {
+// per session on every hook run.
+func WithWorkingDir(fn func(sessionID string) string) RunnerOption {
 	return func(r *Runner) {
 		r.cwdFn = fn
 	}
 }
 
-// dir returns the current working directory for hooks.
-func (r *Runner) dir() string {
+// dir returns the current working directory for hooks in a session.
+func (r *Runner) dir(sessionID string) string {
 	if r.cwdFn != nil {
-		if dir := r.cwdFn(); dir != "" {
+		if dir := r.cwdFn(sessionID); dir != "" {
 			return dir
 		}
 	}
@@ -114,7 +115,7 @@ func (r *Runner) Run(ctx context.Context, ev Event) AggregateResult {
 		return AggregateResult{}
 	}
 
-	dir := r.dir()
+	dir := r.dir(ev.SessionID)
 	envVars := BuildEnv(ev, dir, r.projectDir)
 	payload := BuildPayload(ev, dir)
 
@@ -122,7 +123,7 @@ func (r *Runner) Run(ctx context.Context, ev Event) AggregateResult {
 	var wg sync.WaitGroup
 	for i, h := range hooks {
 		wg.Go(func() {
-			results[i] = r.runOne(ctx, h, envVars, payload)
+			results[i] = r.runOne(ctx, h, dir, envVars, payload)
 		})
 	}
 	wg.Wait()
@@ -215,7 +216,7 @@ func (r *Runner) matcher(h HookConfig) *regexp.Regexp {
 //     outer frame reads them;
 //   - on the abandon path, the goroutine may still be writing and the
 //     outer frame must not touch them again.
-func (r *Runner) runOne(parentCtx context.Context, hook HookConfig, envVars []string, payload []byte) HookResult {
+func (r *Runner) runOne(parentCtx context.Context, hook HookConfig, dir string, envVars []string, payload []byte) HookResult {
 	timeout := hook.TimeoutDuration()
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
@@ -230,7 +231,7 @@ func (r *Runner) runOne(parentCtx context.Context, hook HookConfig, envVars []st
 	go func() {
 		done <- runShell(ctx, shell.RunOptions{
 			Command:   hook.Command,
-			Cwd:       r.dir(),
+			Cwd:       dir,
 			Env:       envVars,
 			Stdin:     bytes.NewReader(payload),
 			Stdout:    &stdout,

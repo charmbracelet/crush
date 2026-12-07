@@ -85,6 +85,24 @@ func TestStatesAreScopedPerWorkspace(t *testing.T) {
 	require.Equal(t, StateConnected, GetStatesFor(cfgA)[name].State)
 }
 
+// TestSessionLockPrunesWhenIdle proves the per-session-key mutex map does not
+// grow for the process lifetime: the entry exists only while a caller holds it.
+func TestSessionLockPrunesWhenIdle(t *testing.T) {
+	const sk = "prune-test-key"
+
+	unlock := lockSessionKey(sk)
+	sessionMusMu.Lock()
+	_, exists := sessionMus[sk]
+	sessionMusMu.Unlock()
+	require.True(t, exists, "entry must exist while held")
+
+	unlock()
+	sessionMusMu.Lock()
+	_, exists = sessionMus[sk]
+	sessionMusMu.Unlock()
+	require.False(t, exists, "entry must be pruned once the last caller leaves")
+}
+
 // TestDisableSingleIsScopedToWorkspace proves disabling a server in one
 // workspace leaves another workspace's client view untouched.
 func TestDisableSingleIsScopedToWorkspace(t *testing.T) {

@@ -57,13 +57,8 @@ func BenchmarkAcquireSharedSessionReuse(b *testing.B) {
 		sessionKey: sk,
 	}
 	sharedSessions.Set(sk, sentinel)
-	// Pre-create the per-key lock so the timed loop does not pay for it.
-	_ = sessionLock(sk)
 	b.Cleanup(func() {
 		sharedSessions.Del(sk)
-		sessionMusMu.Lock()
-		delete(sessionMus, sk)
-		sessionMusMu.Unlock()
 	})
 
 	create := func() (*ClientSession, error) {

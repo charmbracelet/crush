@@ -95,9 +95,11 @@ var (
 
 	// sessionMus serializes creation of a shared session per session key, so
 	// two workspaces racing to initialize the same config cannot spawn two
-	// processes.
+	// processes. Each entry is refcounted by the callers holding or waiting
+	// for that key's lock so it is deleted when the last one leaves instead
+	// of living for the process lifetime.
 	sessionMusMu sync.Mutex
-	sessionMus   = map[string]*sync.Mutex{}
+	sessionMus   = map[string]*sessionMutex{}
 
 	// initStarted records whether Initialize has been armed. WaitForInit only
 	// blocks once initialization is expected; coordinators built outside app
@@ -296,17 +298,35 @@ func SessionKeyFor(cfg *config.ConfigStore, name string) string {
 	return sessionKey(name, m, ChannelOptIn(m, cfg.Overrides().EnabledChannels, name))
 }
 
-// sessionLock returns the mutex serializing shared-session creation for a
-// session key.
-func sessionLock(sk string) *sync.Mutex {
+// sessionMutex is a per-session-key mutex plus the number of callers holding
+// or waiting for it, so the entry can be pruned when the last one leaves.
+type sessionMutex struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lockSessionKey acquires the mutex serializing work for one session key and
+// returns its unlock func, which prunes the entry once no caller remains.
+func lockSessionKey(sk string) func() {
 	sessionMusMu.Lock()
-	defer sessionMusMu.Unlock()
-	mu, ok := sessionMus[sk]
+	m, ok := sessionMus[sk]
 	if !ok {
-		mu = &sync.Mutex{}
-		sessionMus[sk] = mu
+		m = &sessionMutex{}
+		sessionMus[sk] = m
 	}
-	return mu
+	m.refs++
+	sessionMusMu.Unlock()
+
+	m.mu.Lock()
+	return func() {
+		m.mu.Unlock()
+		sessionMusMu.Lock()
+		m.refs--
+		if m.refs == 0 {
+			delete(sessionMus, sk)
+		}
+		sessionMusMu.Unlock()
+	}
 }
 
 // findSharedSession returns a live session registered under the given session
@@ -320,9 +340,8 @@ func findSharedSession(sk string) (*ClientSession, bool) {
 // concurrent workspaces adopt one process rather than each spawning their
 // own. created reports whether this call made the session.
 func acquireSharedSession(sk string, createFn func() (*ClientSession, error)) (*ClientSession, bool, error) {
-	mu := sessionLock(sk)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := lockSessionKey(sk)
+	defer unlock()
 	if s, ok := findSharedSession(sk); ok {
 		return s, false, nil
 	}
@@ -346,9 +365,8 @@ func releaseSession(s *ClientSession) {
 		closeSession(s.name, s)
 		return
 	}
-	mu := sessionLock(sk)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := lockSessionKey(sk)
+	defer unlock()
 	for _, other := range sessions.Copy() {
 		if other == s {
 			return

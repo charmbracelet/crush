@@ -57,7 +57,8 @@ func TestServicePersistsWorktrees(t *testing.T) {
 	stored, err := q.ListWorktrees(ctx)
 	require.NoError(t, err)
 	require.Len(t, stored, 1)
-	require.Equal(t, filepath.Clean(repo), stored[0].Directory)
+	require.True(t, sameDir(repo, stored[0].Directory),
+		"stored worktree directory %q should be the repository %q", stored[0].Directory, repo)
 
 	path, err := svc.Create(ctx, "feat")
 	require.NoError(t, err)
@@ -75,7 +76,8 @@ func TestServicePersistsWorktrees(t *testing.T) {
 	stored, err = q.ListWorktrees(ctx)
 	require.NoError(t, err)
 	require.Len(t, stored, 1)
-	require.Equal(t, filepath.Clean(repo), stored[0].Directory)
+	require.True(t, sameDir(repo, stored[0].Directory),
+		"stored worktree directory %q should be the repository %q", stored[0].Directory, repo)
 }
 
 // TestServiceFallsBackToStoredInventory verifies List returns the stored

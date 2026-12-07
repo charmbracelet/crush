@@ -1,4 +1,4 @@
-//go:build !nogoogle
+//go:build !nogoogle && !liteprovider
 
 package message
 

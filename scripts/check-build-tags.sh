@@ -65,8 +65,15 @@ check_lite_deps() {
 
 	echo "== go list -deps -tags liteprovider ./..."
 	deps="$(go list -deps -tags liteprovider ./...)"
-	if echo "$deps" | grep -E 'charmbracelet/openai-go|charm.land/fantasy/providers/(openai|openaicompat|openrouter|vercel|azure)'; then
-		echo "liteprovider still links the OpenAI SDK stack" >&2
+	if echo "$deps" | grep -E 'charmbracelet/openai-go|charm.land/fantasy/providers/(openai|openaicompat|openrouter|vercel|azure|google)|google.golang.org/genai'; then
+		echo "liteprovider still links the OpenAI/Google SDK stack" >&2
+		exit 1
+	fi
+
+	echo "== go list -deps -tags liteprovider,nobedrock ./..."
+	deps="$(go list -deps -tags liteprovider,nobedrock ./...)"
+	if echo "$deps" | grep -E 'charm.land/fantasy/providers/(anthropic|google)|anthropics/anthropic-sdk-go|google.golang.org/genai'; then
+		echo "liteprovider,nobedrock still links the Anthropic/Google SDK stack" >&2
 		exit 1
 	fi
 
@@ -79,8 +86,9 @@ check_lite_deps() {
 }
 
 # check_lite builds every lite combination, tests the lite packages, and
-# asserts the dependency graph. Plain `liteprovider` intentionally keeps the
-# Anthropic SDK (bedrock/google); only the pure combo drops it.
+# asserts the dependency graph. The SDK Anthropic provider stays linked only
+# for the SDK Bedrock path in plain `liteprovider`; the `nobedrock` combos drop
+# it, and the pure combo drops the Anthropic/Google/OpenAI SDK stack entirely.
 check_lite() {
 	local combo pkgs
 

@@ -21,7 +21,7 @@ Last updated: 2026-12-06.
 | Plan | Status | Scope |
 |---|---|---|
 | [`build-size-and-time.md`](build-size-and-time.md) | **Implemented** Step 0, Tiers 1–3; Tier 4 is analysis only | Binary size and compile-time work: build tags, `liteprovider`, UPX |
-| [`liteprovider-implementation.md`](liteprovider-implementation.md) | **Implemented** C1–C7, C9; **C8 partial**; Google/Bedrock not ported | In-repo HTTP+SSE provider stack behind `-tags liteprovider` |
+| [`liteprovider-implementation.md`](liteprovider-implementation.md) | **Implemented** C1–C7, C9; **C8 partial**; Google ported, Bedrock not ported | In-repo HTTP+SSE provider stack behind `-tags liteprovider` |
 | [`opencode-parity-todos.md`](opencode-parity-todos.md) | **In progress** (items 6, 15, 17, 19 done; retry section not started) | OpenCode parity: tool views, session screen, retry logic |
 | [`session-screen-p0-parity.md`](session-screen-p0-parity.md) | **Proposal** — not implemented | Session screen P0 parity incl. typed `/` commands |
 | [`design-phase4.md`](design-phase4.md) | **Partial** — Step 0 + data-model half of Step 1 done; rest planning | UI Phase 4: baseline/golden harness, agent identity colors, delegation tree |
@@ -45,10 +45,10 @@ Reference material (not plans): [`docs/design/DESIGN.md`](../design/DESIGN.md)
 High-signal items pulled from the plans above; the plan is authoritative for
 detail.
 
-- **`liteprovider`:** port Google (Gemini/Vertex) and AWS Bedrock onto the
-  in-repo stack (Vertex/ADC + SigV4/eventstream); build C8's cross-tag golden
-  parity harness. Google/Bedrock are unavailable under
-  `liteprovider,nobedrock,nogoogle` until then.
+- **`liteprovider`:** port AWS Bedrock onto the in-repo stack
+  (SigV4/eventstream); Google (Gemini/Vertex) is now ported. Build C8's
+  cross-tag golden parity harness. Bedrock is unavailable under
+  `liteprovider,nobedrock` until then.
 - **`build-size-and-time`:** Tier 4 remains analysis (not implemented).
 - **`design-phase4`:** Step 1 agent identity colors and Step 2 delegation-tree
   primitives remain.

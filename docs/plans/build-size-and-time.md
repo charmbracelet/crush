@@ -4,10 +4,10 @@
 > standardized the build flags; Tier 1 added build tags (`nobedrock`,
 > `nogoogle`, `nojs`, `noturtle`, `notelemetry`, `noq`) and replaced go-git in
 > `internal/fsext`; Tier 2 added the opt-in `liteprovider` tag (the in-repo
-> HTTP+SSE provider stack) and its size/build-time numbers are measured (see
-> the Tier 2 section); Tier 3 added an opt-in UPX workflow. Tier 4 remains
-> analysis. **Google (Gemini/Vertex) and AWS Bedrock are not ported** and stay
-> on their SDKs under plain `liteprovider`; they are disabled under the pure
+> HTTP+SSE provider stack, including the Google/Gemini/Vertex port) and its
+> size/build-time numbers are measured (see the Tier 2 section); Tier 3 added
+> an opt-in UPX workflow. Tier 4 remains analysis. **AWS Bedrock is not ported**
+> and stays on its SDK under plain `liteprovider`; it is disabled under the pure
 > combo `liteprovider,nobedrock,nogoogle`.
 >
 > Original investigation (commit `2da0a05e`): read-only, no build run. The
@@ -29,13 +29,14 @@
   gRPC, and protobuf would fall out with `nobedrock`/`nogoogle`; they do not,
   because `fantasy/providers/anthropic` imports the SDK's Bedrock and Vertex
   clients unconditionally.
-- Replacing the generated OpenAI SDK with a focused HTTP/SSE client behind the
-  opt-in `liteprovider` tag removes the openai-go stack (**~12.8 MB file**, to
-  be measured). `anthropics/anthropic-sdk-go` remains linked under plain
-  `liteprovider` (via bedrock/google) and drops only under
-  `liteprovider,nobedrock,nogoogle`. The historical **~63-65 MiB** "true
-  halving" figure is rejected for this phase; it required dropping both SDKs,
-  which this tier does not do.
+- Replacing the generated OpenAI and Google SDKs with focused HTTP/SSE clients
+  behind the opt-in `liteprovider` tag removes the openai-go and genai stacks
+  (**~12.8 MB file** for OpenAI alone, measured). `anthropics/anthropic-sdk-go`
+  remains linked under plain `liteprovider` (via the SDK Bedrock path) and drops
+  under any `nobedrock` combo, including `liteprovider,nobedrock,nogoogle`. The
+  historical **~63-65 MiB** "true halving" figure is reached only by the pure
+  combo; it still requires dropping the Anthropic SDK, which a later Bedrock
+  port would enable.
 - This machine reports **2 CPUs**, which is the dominant local build-time
   constraint. No compiler flag fixes that; reducing the dependency graph does.
 
@@ -203,7 +204,7 @@ matrix is the release gate; see §8 of the implementation plan.
 
 Status: **implemented behind the opt-in `liteprovider` build tag.** The tag
 selects the in-repo HTTP+SSE stack under `internal/agent/liteprovider`; default
-builds still link both generated SDKs.
+builds still link all generated provider SDKs.
 
 Measured on `GOOS=android GOARCH=arm64` (Go 1.27.4), stripped
 (`-trimpath -buildvcs=false -ldflags="-s -w -buildid="`):
@@ -228,33 +229,36 @@ Single-device cold numbers; one pure run was a 599s thermal/GC outlier and is
 excluded (clean re-runs: 182s, 171s). Warm incremental builds are much faster
 for all three and less differentiated.
 
-The tag removes the **OpenAI** SDK stack only: under plain `liteprovider`,
-`github.com/charmbracelet/openai-go` and the `fantasy/providers/{openai,
-openaicompat,openrouter,vercel,azure}` packages are gone. The measured delta is
-**23.5 MiB**, larger than the ~12.8 MB file estimate because removing those
-providers also prunes their transitive dependencies, not just the SDK package
-itself.
+The tag removes the **OpenAI and Google** SDK stacks: under plain
+`liteprovider`, `github.com/charmbracelet/openai-go`, `google.golang.org/genai`,
+and the `fantasy/providers/{openai,openaicompat,openrouter,vercel,azure,google}`
+packages are gone. The measured **23.5 MiB** delta was captured before the
+Google port, so removing genai too makes the current delta somewhat larger; it
+already exceeded the ~12.8 MB file estimate because removing those providers
+also prunes their transitive dependencies.
 
 `anthropics/anthropic-sdk-go` **remains linked under plain `liteprovider`**:
-`internal/agent/provider_bedrock.go` and `provider_google.go` still route
-through `fantasy/providers/{bedrock,google}`, which import
-`fantasy/providers/anthropic`. It drops only under the pure combo
-`liteprovider,nobedrock,nogoogle`.
+`internal/agent/provider_bedrock.go` routes through `fantasy/providers/bedrock`,
+which imports `fantasy/providers/anthropic`. It drops under any `nobedrock`
+combo, including the pure combo `liteprovider,nobedrock,nogoogle`.
 
 That pure combo measures **61.2 MiB**, reaching the historical **~63-65 MiB**
 target this section previously rejected for the plain-lite case. The rejection
 still applies to plain `liteprovider` (90.5 MiB): a true halving there remains
-contingent on a later bedrock/google phase that ports SigV4 and Vertex
-authentication.
+contingent on a later Bedrock phase that ports SigV4 signing (Google
+Vertex/ADC is now ported onto the lite stack).
 
 Dependency assertions (run by `scripts/check-build-tags.sh`):
 
 - plain `liteprovider`: `go list -deps -tags liteprovider ./...` excludes
-  `charmbracelet/openai-go` and every `fantasy/providers/{openai,openaicompat,
-  openrouter,vercel,azure}` package;
-- pure `liteprovider,nobedrock,nogoogle`: the same command additionally
-  excludes `fantasy/providers/{anthropic,google}` and
-  `anthropics/anthropic-sdk-go`.
+  `charmbracelet/openai-go`, `google.golang.org/genai`, and every
+  `fantasy/providers/{openai,openaicompat,openrouter,vercel,azure,google}`
+  package;
+- `liteprovider,nobedrock`: the same command additionally excludes
+  `fantasy/providers/anthropic` and `anthropics/anthropic-sdk-go`;
+- pure `liteprovider,nobedrock,nogoogle`: additionally excludes the remaining
+  Anthropic/Google SDK providers and packages (see the script for the exact
+  grep patterns).
 
 The implementation lives in Crush (`internal/agent/liteprovider`), not a
 fantasy fork, so the full SDKs remain available in the default build. UPX
@@ -337,11 +341,9 @@ release. The implementation is `scripts/build-tiny.sh` plus
 2. **Cut the dependency graph** (Tier 1). The implemented tags remove 180
    packages all-tags (Turtle is the largest chunk at 136), including some slow
    compilers. AWS/gRPC/protobuf remain via `fantasy/providers/anthropic`.
-3. **Replace the generated OpenAI SDK** (Tier 2, opt-in `liteprovider`).
-   Removes the openai-go stack (~6.4 MB of mostly generated type-heavy code)
-   under the tag; the Anthropic SDK and its generated files remain unless
-   `nobedrock` and `nogoogle` are also set. Build-time impact is **to be
-   measured**.
+3. **Replace the generated OpenAI and Google SDKs** (Tier 2, opt-in
+   `liteprovider`). Removes the openai-go and genai stacks under the tag; the
+   Anthropic SDK and its generated files remain unless `nobedrock` is also set.
 4. **Warm/shared cache**: CI already caches `~/.cache/go-build` and
    `~/go/pkg/mod` (`snapshot.yml`). Locally, do not clear `GOCACHE`; consider
    `GOCACHEPROG` for a shared/remote cache. The first cold build is always the
@@ -365,11 +367,12 @@ release. The implementation is `scripts/build-tiny.sh` plus
    result: **98.4 MiB** on android/arm64 (−15.6 MiB), 180 fewer packages.
    (The original ~86-88 MiB estimate was too optimistic; see the corrected
    Tier 1 attribution.)
-3. **Done, opt-in**: the `liteprovider` tag replaces the OpenAI generated SDK
-   with a minimal HTTP/SSE client. It removes the openai-go stack (**~12.8 MB
-   file, to be measured**); `anthropics/anthropic-sdk-go` stays linked under
-   plain `liteprovider` and drops only under `liteprovider,nobedrock,nogoogle`.
-   The old **~63-65 MiB** projection is rejected for this phase.
+3. **Done, opt-in**: the `liteprovider` tag replaces the OpenAI and Google
+   generated SDKs with minimal HTTP/SSE clients. It removes the openai-go and
+   genai stacks; `anthropics/anthropic-sdk-go` stays linked under plain
+   `liteprovider` (SDK Bedrock) and drops under any `nobedrock` combo, including
+   `liteprovider,nobedrock,nogoogle`. The old **~63-65 MiB** projection is
+   reached by the pure combo only; a later Bedrock port would close the gap.
 4. **Done**: opt-in UPX Linux/Windows artifact (`scripts/build-tiny.sh`,
    `.github/workflows/tiny.yml`).
 

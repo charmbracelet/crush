@@ -1,13 +1,16 @@
-# Session Commands: Phase 0–1 Implementation Plan
+# Session Commands: Phases 0–2 Implementation Plan
 
-> Status: Implemented. Phase 0–1 done; not committed.
+> Status: Implemented. Phases 0–2 done (Phase 0–1 and Phase 2);
+> not committed.
 >
-> Scope: **Phase 0 and Phase 1 only** of
+> Scope: **Phases 0, 1, and 2** of
 > [`session-screen-p0-parity.md`](session-screen-p0-parity.md): one shared
-> command catalog for the Ctrl+P palette and typed `/`, plus inline command
-> autocomplete and no-argument slash dispatch.
+> command catalog for the Ctrl+P palette and typed `/`, inline command
+> autocomplete, no-argument slash dispatch, and dynamic commands
+> (custom commands, MCP prompts, skills) with arguments.
 >
-> Out of scope: Phase 2 (dynamic command slash entries and arguments),
+> Out of scope: Phase 3 (raised block), Phase 4 (composer/footer/queue),
+> Phase 5 (polish),
 > Phase 3 (raised block), Phase 4 (composer/footer/queue), Phase 5 (polish),
 > server/RPC changes, and `crush run` slash support.
 
@@ -706,7 +709,76 @@ Deviations from the plan, all deliberate:
 `internal/ui/completions/item.go` and the golden files must not change. If a
 golden changes, stop and explain why.
 
-## 11. Rollback
+## 11. Phase 2: dynamic commands and arguments
+
+### 11.1 What it adds
+
+- Custom markdown commands, MCP prompts, and user-invocable skills gain
+  `Slash` identities in `BuildCatalog`, so they join `/` completion and
+  dispatch through the same `slashActionMsg` path as the built-ins.
+- Name derivation (`catalog.go`):
+  - Custom commands drop their `user:`/`project:` prefix and normalize the
+    leaf to lower-case with `:` and spaces turned into `-`. The full ID
+    stays an alias, so `/user:deploy` and `/project:ship` still resolve.
+  - MCP prompts use the prompt name, with `server:prompt` as an alias.
+  - Skills use the skill name, with the full command ID as an alias.
+- Collision precedence is the catalog order: built-in, project custom,
+  user custom, MCP prompt, skill. `LookupSlash` resolves to the first match,
+  and `commandCompletionValues` drops the shadowed duplicates from the popup,
+  so the omitted rows cannot be selected while their winner cannot be. Every
+  entry still exists in the catalog, so the palette keeps listing all of them.
+- Arguments: `ParseSlashHead` splits the trailing text, `mapSlashArguments`
+  maps it positionally onto the command's declared arguments (whitespace
+  splits; quoted strings are not honored — documented limitation), and
+  unknown trailing tokens are ignored.
+- `ActionRunCustomCommand` and `ActionRunMCPPrompt` gained `Prefill
+  map[string]string`. Their dispatch in `applyAction` now asks only for the
+  **missing required** arguments instead of "no args at all", and
+  `Arguments.WithPrefill` seeds the dialog with the parsed values, so
+  `/deploy prod` opens the dialog with `ENV=prod` and `TARGET` blank.
+- Custom commands with every required value run directly: the parsed values
+  are substituted into the command content.
+- Skills take no arguments in this phase and dispatch `ActionAttachSkill`.
+
+### 11.2 Deliberate divergences from the proposal
+
+- The proposal has colliding entries remain visible in autocomplete with a
+  source label. This popup renders a `/name` row only, so shadowed duplicates
+  are dropped instead of shown; submit still resolves by precedence, and the
+  palette lists everything.
+- The proposal splits arguments "whitespace-separated and positional"; that
+  is what shipped. Quote-aware splitting is still a follow-up.
+- The `User` palette tab now orders project commands ahead of user ones
+  (needed for the same precedence). Skills still come after custom commands,
+  as they did when they were appended to the loaded list.
+
+### 11.3 Phase 2 tests
+
+- `dialog/catalog_test.go`: `TestCatalogDynamicSlashNames`,
+  `TestCatalogDynamicAliasesResolve`,
+  `TestCatalogDynamicCollisionPrecedence`,
+  `TestCatalogBuiltinShadowsDynamicCommand`, `TestCatalogSkillSortedLast`,
+  `TestCatalogCustomArgumentsFlagTracksDeclaredArgs`.
+- `dialog/arguments_test.go`: `TestArgumentsWithPrefillSeedsInputs`.
+- `model/slash_test.go`: `TestSlashCustomCommandRuns`,
+  `TestSlashCustomCommandAliasResolves`,
+  `TestSlashMapsTrailingTextToArguments`,
+  `TestSlashMissingArgumentsOpensDialog`, `TestSlashSkillRunsBySkillName`,
+  `TestSlashCustomCommandShadowsSkill`,
+  `TestSlashMCPPromptArgumentsOpensDialog`,
+  `TestSlashMCPPromptPartialArgumentsOpensDialog`.
+
+### 11.4 Phase 2 acceptance
+
+- [x] Custom markdown commands, MCP prompts, and skills are reachable by slash.
+- [x] `/user:foo` and `/project:bar` resolve as aliases.
+- [x] Trailing text maps onto declared arguments positionally.
+- [x] Missing required arguments open the arguments dialog, prefilled.
+- [x] A complete argument set runs the command without the dialog.
+- [x] Collisions resolve built-in > project > user > MCP > skill.
+- [x] Palette output unchanged (verified byte-identical again).
+
+## 12. Rollback
 
 The work is additive and small enough to revert per task:
 

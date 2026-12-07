@@ -16,7 +16,7 @@ bottom; items are ordered by user-visible impact and dependency.
 
 ## P0 — Foundational
 
-### [ ] 1. Add a reusable block/panel primitive
+### [x] 1. Add a reusable block/panel primitive
 - **Target:** new `internal/ui/chat/panel.go`; styles in
   `internal/ui/styles/styles.go` (`Tool.Panel*`).
 - **Approach:** port OpenCode's `BlockTool` (`tools/dispatch.rs:574-765`):
@@ -31,6 +31,11 @@ bottom; items are ordered by user-visible impact and dependency.
 - **Acceptance:** a `panel` struct renders identically to OpenCode's block
   given the same header/body/error; unit test for width/padding/truncation;
   golden capture added to `docs/tui-comparison/`.
+- **Status:** Done. `internal/ui/chat/panel.go` renders the heavy-rule raised
+  block with none/title/path headers, a spinner, permission warning chrome,
+  an error row, and clickable hover; `chat.Block` supplies the shared
+  surface. Goldens: `docs/tui-comparison/goldens/panel-title-80.txt` and
+  `panel-path-48.txt`.
 
 ### [ ] 2. Split "streaming input" from "running"
 - **Target:** `internal/ui/chat/tools.go` (`ToolStatus`, `computeStatus`,

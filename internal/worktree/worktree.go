@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 
 	"github.com/charmbracelet/crush/internal/db"
+	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/gitutil"
 )
 
@@ -179,16 +180,9 @@ func (s *service) sync(ctx context.Context, entries []gitutil.Worktree) error {
 }
 
 // sameDir reports whether two directory paths refer to the same
-// location.
+// location. Windows paths are compared case-insensitively and with short
+// (8.3) aliases resolved, since the same directory can be spelled in more
+// than one way there.
 func sameDir(a, b string) bool {
-	canon := func(p string) string {
-		if p == "" {
-			return ""
-		}
-		if abs, err := filepath.Abs(p); err == nil {
-			return filepath.Clean(abs)
-		}
-		return filepath.Clean(p)
-	}
-	return canon(a) == canon(b)
+	return filepathext.SamePath(a, b)
 }

@@ -112,6 +112,69 @@ func TestPanelEmptyRendersNothing(t *testing.T) {
 	require.Empty(t, p.Render(&sty, 0))
 }
 
+func TestPanelHoverOnlyRecolorsClickableBlocks(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	p := panel{
+		header: panelHeader{kind: panelHeaderTitle, title: "Running"},
+		body:   "hello",
+	}
+
+	plain := p.Render(&sty, 30)
+	p.hovered = true
+	require.Equal(t, plain, p.Render(&sty, 30),
+		"a block without an action must not react to hover")
+
+	p.clickable = true
+	hovered := p.Render(&sty, 30)
+	require.NotEqual(t, plain, hovered, "hover must brighten a clickable block's rule")
+	require.Equal(t, ansi.Strip(plain), ansi.Strip(hovered),
+		"hover must not change layout")
+}
+
+func TestPanelPermissionOutranksHover(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	p := panel{
+		header: panelHeader{kind: panelHeaderTitle, title: "Waiting"},
+		body:   "permission",
+	}
+	warning := p.Render(&sty, 30)
+
+	p.permission = true
+	permission := p.Render(&sty, 30)
+	require.NotEqual(t, warning, permission, "permission must recolor the chrome")
+
+	p.clickable = true
+	p.hovered = true
+	require.Equal(t, permission, p.Render(&sty, 30),
+		"a waiting block keeps the warning chrome under hover")
+}
+
+func TestPanelPathNeverOverflowsAtTinyWidths(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	p := panel{
+		header: panelHeader{
+			kind:  panelHeaderPath,
+			label: "Edit",
+			path:  "internal/ui/chat/a/very/long/path/to/file.go",
+		},
+		body: "diff",
+	}
+
+	for _, width := range []int{6, 8, 12, 20, 28} {
+		out := p.Render(&sty, width)
+		for _, line := range strings.Split(out, "\n") {
+			require.LessOrEqual(t, ansi.StringWidth(line), width,
+				"panel line must not overflow width %d", width)
+		}
+	}
+}
+
 func TestTruncatePanelPath(t *testing.T) {
 	t.Parallel()
 

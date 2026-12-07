@@ -1,9 +1,13 @@
 # Phase 4 Implementation Plan: Steps 0-2
 
-Status: approved scope. Step 0 and the data-model half of Step 1 are
-implemented; agent identity colors (Step 1) and Step 2 remain planning only.
-This plan covers the first three independently mergeable steps from the
-sequence in `docs/design/DESIGN.md`.
+> **Design authority:** `docs/design/DESIGN.md`. This is an execution
+> record; "Phase 4" here is the delegation implementation phase, not the
+> session P0 delivery phase S4.
+
+Status: approved scope. Step 0 and Step 1 (data model and agent identity
+colors) are implemented; Step 2 remains planning only. This plan covers the
+first three independently mergeable steps from the sequence in
+`docs/design/DESIGN.md`.
 
 Companion document: `docs/design/DESIGN.md` (Phase 3 spec).
 
@@ -119,11 +123,15 @@ populate them; background dispatches carry a `SessionID` on
 `AgentBackgroundMetadata`; `session.AgentToolSessionID` exposes the derived
 child ID to the UI.
 
-Deferred: `internal/ui/agentcolor` and the six `AgentIdentity` style tokens.
-The token model does not yet define six distinct identity hues, so identity
-colors are postponed rather than shipped with arbitrary colors. The UI
-derives child session IDs from `messageID` + `toolCallID` instead of adding
-`SessionID` to `AgentDispatchResponseMetadata`.
+Done: agent identity colors. Instead of a separate `internal/ui/agentcolor`
+package, the mapping lives on `*styles.Styles` as `AgentColor(label)` and
+`AgentHoverColor(label)` in `internal/ui/styles/identity.go`, backed by the
+`Identity` token group. Known roles map to theme colors; unknown labels hash
+deterministically into the fallback palette. `RenderSubagentName` and the
+raised user block consume it.
+
+The UI derives child session IDs from `messageID` + `toolCallID` instead of
+adding `SessionID` to `AgentDispatchResponseMetadata`.
 
 ### Objective
 
@@ -167,17 +175,18 @@ move.
    - `DurationMs` from the dispatch start to settle.
    - Tokens and cost from the child `session.Session`.
    - `Error` with the full detail; keep `Output` as the readable summary.
-4. (Deferred.) New pure package `internal/ui/agentcolor`:
-   - `type Role string` with known roles (`parent`, `explore`, `review`,
-     `tests`, `docs`, `shell`).
-   - `func Of(agent, label string) Role` for role detection.
-   - `func Hue(agent, label string) int` returning a stable palette index
-     (`hash(label)` for unknown roles, fixed index for known roles).
-   - No imports of `styles` or `lipgloss`; the UI maps hue to a style.
-5. (Deferred.) Additive identity tokens in `internal/ui/styles`:
-   - `AgentIdentity [6]lipgloss.Style` in the `Tool` group, or six named
-     fields if that reads better. Unused in this step.
-   - Keep `Tool.AgentName` for backward compatibility.
+4. Done. Identity mapping lives in `internal/ui/styles/identity.go` on
+   `*styles.Styles`:
+   - `AgentColor(label string) color.Color` returns the known role hue or a
+     stable fallback hash.
+   - `AgentHoverColor(label string) color.Color` brightens it for hover.
+   - No separate `agentcolor` package was needed; `styles` already owns the
+     palette.
+5. Done. Identity tokens live in the `Identity` group on `Styles`:
+   - `Parent`, `Explore`, `Review`, `Tests`, `Docs`, `Shell`, `Separator`,
+     and `Fallback`.
+   - `Tool.AgentName` is kept for backward compatibility and is tinted at the
+     call site by `AgentColor`.
 
 ### Files
 
@@ -189,10 +198,10 @@ move.
 | `internal/agent/agent_dispatch_status.go` | Done: populate report on replay/stop paths. |
 | `internal/agent/agent_dispatch_test.go` | Not yet: no new assertions added. |
 | `internal/session/session.go` | Done: package-level `AgentToolSessionID` helper. |
-| `internal/ui/agentcolor/agentcolor.go` | Deferred. |
-| `internal/ui/agentcolor/agentcolor_test.go` | Deferred. |
-| `internal/ui/styles/styles.go` | Deferred. |
-| `internal/ui/styles/quickstyle.go` | Deferred. |
+| `internal/ui/styles/identity.go` | Done: `AgentColor`, `AgentHoverColor`, stable fallback hash. |
+| `internal/ui/styles/identity_test.go` | Done: role mapping, fallback stability, hover brightening. |
+| `internal/ui/styles/styles.go` | Done: `Identity` token group. |
+| `internal/ui/styles/quickstyle.go` | Done: identity palette and raised-block chrome. |
 
 ### Acceptance criteria
 

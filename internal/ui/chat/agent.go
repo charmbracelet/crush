@@ -615,12 +615,15 @@ func subagentTarget(sty *styles.Styles, label string) string {
 }
 
 // RenderSubagentName renders the accented first name apart from the label.
+// The first name carries the identity hue derived from the stable label
+// (DESIGN.md §3.2.4); the label stays subdued.
 func RenderSubagentName(sty *styles.Styles, label string) string {
 	first, rest := agent.SubagentDisplayName(label)
 	if first == "" {
-		return sty.Tool.AgentLabel.Render(rest)
+		return sty.Tool.AgentLabel.Foreground(sty.AgentColor(rest)).Render(rest)
 	}
-	return sty.Tool.AgentName.Render(first) + " " + sty.Tool.AgentLabel.Render(rest)
+	nameStyle := sty.Tool.AgentName.Foreground(sty.AgentColor(rest))
+	return nameStyle.Render(first) + " " + sty.Tool.AgentLabel.Render(rest)
 }
 
 // backgroundedName is the name a blocking call took when it was backgrounded.

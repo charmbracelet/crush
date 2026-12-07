@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
@@ -64,4 +65,32 @@ func TestUserMessageBlockTracksFocusAndPending(t *testing.T) {
 	item.SetPending(true)
 	pending := item.RawRender(width)
 	require.NotEqual(t, focused, pending, "pending must dim the left rule")
+}
+
+func TestUserMessageBlockBrightensOnHover(t *testing.T) {
+	t.Parallel()
+
+	item := newTestUserItem(t, "hello")
+	const width = 40
+
+	blurred := item.RawRender(width)
+	item.SetHovered(true)
+	hovered := item.RawRender(width)
+	require.NotEqual(t, blurred, hovered, "hover must brighten the left rule")
+	require.Equal(t, ansi.Strip(blurred), ansi.Strip(hovered),
+		"hover must not change layout")
+
+	item.SetHovered(false)
+	require.Equal(t, blurred, item.RawRender(width),
+		"leaving hover must restore the blurred rule")
+}
+
+func TestBlockInnerWidthAndEmptyRender(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	b := Block{Chrome: sty.Messages.Block}
+	require.Equal(t, 40-b.Chrome.GetHorizontalFrameSize(), b.InnerWidth(40))
+	require.Equal(t, 0, b.InnerWidth(1))
+	require.Empty(t, b.Render(0))
 }

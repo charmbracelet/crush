@@ -1,0 +1,5 @@
+┃                                               
+┃  Edit …l/ui/chat/a/very/long/path/to/file.go  
+┃                                               
+┃  diff --git a/file.go b/file.go               
+┃                                               

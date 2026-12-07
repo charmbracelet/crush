@@ -79,6 +79,22 @@ func TestSubagentReportHasNoBlankTail(t *testing.T) {
 	}
 }
 
+// A subagent's first name carries the identity hue of its stable label, so
+// two roles do not look alike and an unknown label keeps a stable hue.
+func TestSubagentNameUsesIdentityHue(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	explore := RenderSubagentName(&sty, "betty-explore")
+	review := RenderSubagentName(&sty, "betty-review")
+	require.NotEqual(t, explore, review)
+	require.Contains(t, ansi.Strip(explore), "Betty explore")
+
+	unknown := RenderSubagentName(&sty, "betty-zeta-impl")
+	require.Equal(t, unknown, RenderSubagentName(&sty, "betty-zeta-impl"),
+		"an unlisted label must keep a stable hue")
+}
+
 // A dispatch goes by the label it asked for until its result names the
 // subagent, and from then on by that name, which its report shares.
 func TestDispatchAdoptsTheNameItWasGiven(t *testing.T) {

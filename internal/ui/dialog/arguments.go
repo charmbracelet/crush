@@ -117,6 +117,18 @@ func NewArguments(com *common.Common, title, description string, arguments []com
 	return a
 }
 
+// WithPrefill returns the dialog with its inputs seeded from values already
+// parsed, for example from a slash command's trailing text. Values whose
+// argument no longer exists are ignored.
+func (a *Arguments) WithPrefill(prefill map[string]string) *Arguments {
+	for i, arg := range a.arguments {
+		if value, ok := prefill[arg.ID]; ok {
+			a.inputs[i].SetValue(value)
+		}
+	}
+	return a
+}
+
 // ID implements Dialog.
 func (a *Arguments) ID() string {
 	return ArgumentsID

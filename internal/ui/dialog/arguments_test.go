@@ -102,3 +102,15 @@ func TestArgumentsDescriptionBreaksLongWords(t *testing.T) {
 	d := newTestArguments(t, "See https://example.com/"+strings.Repeat("a", 120)+" for details.")
 	drawFits(t, d, 60, 30)
 }
+
+// TestArgumentsWithPrefillSeedsInputs verifies a slash command's parsed values
+// arrive in the dialog, so the user only fills in what is missing.
+func TestArgumentsWithPrefillSeedsInputs(t *testing.T) {
+	t.Parallel()
+	a := newTestArguments(t, "")
+	a.WithPrefill(map[string]string{"pr": "1234", "unknown": "ignored"})
+
+	require.Len(t, a.inputs, 2)
+	require.Equal(t, "1234", a.inputs[0].Value(), "the matched argument is prefilled")
+	require.Empty(t, a.inputs[1].Value(), "an unmatched value never seeds a field")
+}

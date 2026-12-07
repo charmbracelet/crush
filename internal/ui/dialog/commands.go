@@ -1,8 +1,6 @@
 package dialog
 
 import (
-	"cmp"
-	"os"
 	"strings"
 
 	"charm.land/bubbles/v2/help"
@@ -426,42 +424,43 @@ func (c *Commands) previousCommandType() CommandType {
 	}
 }
 
+// catalogCommands builds the shared command catalog from the live palette
+// state. The slash completion builds the same list, so both surfaces are
+// driven by one source and cannot drift.
+func (c *Commands) catalogCommands() []Command {
+	return BuildCatalog(c.systemCommandParams(), c.customCommands, c.mcpPrompts)
+}
+
+// systemCommandParams reconstructs the dynamic inputs BuildCatalog needs from
+// the palette's own state.
+func (c *Commands) systemCommandParams() SystemCommandParams {
+	return SystemCommandParams{
+		SessionID:          c.sessionID,
+		HasSession:         c.hasSession,
+		HasQueue:           c.hasQueue,
+		Transparent:        c.transparent,
+		PermMode:           c.permMode,
+		WindowWidth:        c.windowWidth,
+		Config:             c.com.Config(),
+		DockerMCPAvailable: c.dockerMCPAvailable,
+	}
+}
+
 // setCommandItems sets the command items based on the specified command type.
 func (c *Commands) setCommandItems(commandType CommandType) {
 	c.selected = commandType
 
 	commandItems := []list.FilterableItem{}
+	catalog := c.catalogCommands()
 	switch c.selected {
 	case SystemCommands:
 		commandItems = flattenCommandGroups(c.systemCommandGroups())
-	case UserCommands:
-		for _, cmd := range c.customCommands {
-			var action Action
-			if cmd.Skill != nil {
-				action = ActionAttachSkill{ID: cmd.Skill.SkillFilePath, Name: cmd.Skill.Name}
-			} else {
-				action = ActionRunCustomCommand{
-					Content:   cmd.Content,
-					Arguments: cmd.Arguments,
-					Skill:     cmd.Skill,
-				}
+	default:
+		for _, cmd := range catalog {
+			if cmd.Source != c.selected {
+				continue
 			}
-			item := NewCommandItem(c.com.Styles, "custom_"+cmd.ID, cmd.Name, "", action)
-			if cmd.Skill != nil {
-				item = item.WithDescription(cmd.Skill.Description)
-			}
-			commandItems = append(commandItems, item)
-		}
-	case MCPPrompts:
-		for _, cmd := range c.mcpPrompts {
-			action := ActionRunMCPPrompt{
-				Title:       cmd.Title,
-				Description: cmd.Description,
-				PromptID:    cmd.PromptID,
-				ClientID:    cmd.ClientID,
-				Arguments:   cmd.Arguments,
-			}
-			commandItems = append(commandItems, NewCommandItem(c.com.Styles, "mcp_"+cmd.ID, cmd.PromptID, "", action))
+			commandItems = append(commandItems, cmd.item(c.com.Styles))
 		}
 	}
 
@@ -503,138 +502,33 @@ func (c *Commands) rebuildCommandItems() {
 // agent behavior, project actions. Every toggle carries its current state
 // (on/off) instead of a verb guessing at it; rows that open another
 // dialog carry a "›".
+//
+// The rows come from the shared catalog; this function only relabels them.
 func (c *Commands) systemCommandGroups() []commandGroup {
 	t := c.com.Styles
-	cfg := c.com.Config()
-
-	group := func(title string) commandGroup {
-		return commandGroup{title: title, t: t}
+	groups := []commandGroup{
+		{title: commandGroupSession, t: t},
+		{title: commandGroupView, t: t},
+		{title: commandGroupAgent, t: t},
+		{title: commandGroupProject, t: t},
+	}
+	byTitle := make(map[string]*commandGroup, len(groups))
+	for i := range groups {
+		byTitle[groups[i].title] = &groups[i]
 	}
 
-	session := group(commandGroupSession)
-	session.add(NewCommandItem(t, "new_session", "New session", "ctrl+n", ActionNewSession{}).WithAliases("clear"))
-	session.add(NewCommandItem(t, "switch_session", "Sessions", "ctrl+s", ActionOpenDialog{SessionsID}))
-	// Only show the compact command if there's an active session. Opening
-	// the commands palette and typing /compact selects this item.
-	if c.hasSession {
-		session.add(NewCommandItem(
-			t, "summarize", "Compact session", "", ActionSummarize{SessionID: c.sessionID},
-		).WithAliases("compact", "summarize"))
-	}
-	session.add(NewCommandItem(t, "quit", "Quit", "ctrl+c", tea.QuitMsg{}).WithAliases("exit"))
-
-	view := group(commandGroupView)
-	view.add(NewCommandItem(t, "toggle_help", "Help", "ctrl+g", ActionToggleHelp{}))
-	// Only show the compact command if window width is larger than compact breakpoint (120)
-	if c.windowWidth >= sidebarCompactModeBreakpoint && c.hasSession {
-		view.add(NewCommandItem(t, "toggle_sidebar", "Sidebar", "ctrl+b", ActionToggleCompactMode{}))
-	}
-	view.add(NewCommandItem(t, "switch_theme", "Themes", "", ActionOpenDialog{ThemeID}).WithDrill())
-	view.add(NewCommandItem(t, "select_notifications", "Notifications", "", ActionOpenDialog{DialogID: NotificationsID}).WithDrill())
-	// The background color toggle follows what is on screen, which the
-	// command flips: the value column states the current one.
-	if c.transparent {
-		view.add(NewCommandItem(t, "toggle_transparent", "Background color", "", ActionToggleTransparentBackground{}).WithValue("off", false))
-	} else {
-		view.add(NewCommandItem(t, "toggle_transparent", "Background color", "", ActionToggleTransparentBackground{}).WithValue("on", false))
-	}
-	// Mouse support is on unless the config turned it off.
-	mouseOn := cfg == nil || cfg.Options == nil || cfg.Options.TUI.Mouse == nil || *cfg.Options.TUI.Mouse
-	mouseValue := "off"
-	if mouseOn {
-		mouseValue = "on"
-	}
-	view.add(NewCommandItem(t, "toggle_mouse", "Mouse", "", ActionToggleMouseSupport{}).WithValue(mouseValue, false))
-
-	agent := group(commandGroupAgent)
-	agent.add(NewCommandItem(t, "switch_model", "Switch model", "ctrl+l", ActionOpenDialog{ModelsID}))
-	if c.hasSession {
-		cfgPrime := c.com.Config()
-		agentCfg := cfgPrime.Agents[config.AgentCoder]
-		model := cfgPrime.GetModelByType(agentCfg.Model)
-		if model != nil && model.Capabilities.Vision {
-			agent.add(NewCommandItem(t, "file_picker", "File picker", "ctrl+f", ActionOpenDialog{
-				DialogID: FilePickerID,
-			}))
+	for _, cmd := range c.catalogCommands() {
+		if cmd.Source != SystemCommands {
+			continue
 		}
-	}
-
-	// Add external editor command if $EDITOR is available.
-	//
-	// TODO: Use [tea.EnvMsg] to get environment variable instead of os.Getenv;
-	// because os.Getenv does IO is breaks the TEA paradigm and is generally an
-	// antipattern.
-	if os.Getenv("EDITOR") != "" {
-		agent.add(NewCommandItem(t, "open_external_editor", "External editor", "ctrl+o", ActionExternalEditor{}))
-	}
-
-	// Reasoning controls depend on the selected model's capabilities.
-	if c.hasSession {
-		agentCfg := cfg.Agents[config.AgentCoder]
-		providerCfg := cfg.GetProviderForModel(agentCfg.Model)
-		model := cfg.GetModelByType(agentCfg.Model)
-		if providerCfg != nil && model != nil && model.CanReason() {
-			selectedModel := cfg.Models[agentCfg.Model]
-			effortLevels := model.ReasoningEffortLevels()
-
-			// Anthropic models: thinking toggle, stated as its current value.
-			if len(effortLevels) == 0 {
-				thinkValue := "off"
-				if selectedModel.Think {
-					thinkValue = "on"
-				}
-				agent.add(NewCommandItem(t, "toggle_thinking", "Thinking mode", "", ActionToggleThinking{}).WithValue(thinkValue, false))
-			}
-
-			// OpenAI models: reasoning effort dialog.
-			if len(effortLevels) > 0 {
-				effort := cmp.Or(selectedModel.ReasoningEffort, model.Reasoning.DefaultEffortLevel)
-				agent.add(NewCommandItem(t, "select_reasoning_effort", "Reasoning effort", "", ActionOpenDialog{
-					DialogID: ReasoningID,
-				}).WithAliases("efforts", "effort").WithValue(common.FormatReasoningEffort(effort), false).WithDrill())
-			}
+		group, ok := byTitle[cmd.Group]
+		if !ok {
+			continue
 		}
+		group.add(cmd.item(t))
 	}
 
-	// The permissive modes lead with their state: "on" reads in the
-	// warning color, and the home screen carries the matching marker.
-	yoloValue, sysadminValue := "off", "off"
-	if c.permMode == permission.PermissionModeYolo {
-		yoloValue = "on"
-	}
-	if c.permMode == permission.PermissionModeSysadmin {
-		sysadminValue = "on"
-	}
-	agent.add(NewCommandItem(t, "toggle_yolo", "Yolo mode", "", ActionToggleYoloMode{}).WithValue(yoloValue, yoloValue == "on"))
-	agent.add(NewCommandItem(t, "toggle_sysadmin", "Sysadmin mode", "", ActionToggleSysadminMode{}).WithValue(sysadminValue, sysadminValue == "on"))
-
-	if c.hasQueue {
-		agent.add(NewCommandItem(t, "toggle_pills", "Queue", "ctrl+t", ActionTogglePills{}))
-	}
-
-	project := group(commandGroupProject)
-	project.add(NewCommandItem(t, "init", "Initialize project", "", ActionInitializeProject{}))
-	project.add(NewCommandItem(t, "worktrees", "Worktrees", "", ActionOpenDialog{WorktreesID}).WithAliases("worktree").WithDrill())
-	if len(cfg.MCP) > 0 {
-		project.add(NewCommandItem(t, "toggle_mcps", "MCPs", "", ActionOpenDialog{
-			DialogID: MCPTogglesID,
-		}).WithDrill())
-	}
-	if len(cfg.Options.SkillsPaths) > 0 {
-		project.add(NewCommandItem(t, "toggle_skills", "Skills", "", ActionOpenDialog{
-			DialogID: SkillsTogglesID,
-		}).WithDrill())
-	}
-	project.add(NewCommandItem(t, "channels", "Channels", "", ActionOpenDialog{DialogID: ChannelsID}).WithDrill())
-	// Docker MCP catalog is one row whose value states whether it is on;
-	// Enter runs the enabling or disabling half.
-	if cfg.IsDockerMCPEnabled() {
-		project.add(NewCommandItem(t, "disable_docker_mcp", "Docker MCP catalog", "", ActionDisableDockerMCP{}).WithValue("on", false))
-	} else if c.dockerMCPAvailable != nil && *c.dockerMCPAvailable {
-		project.add(NewCommandItem(t, "enable_docker_mcp", "Docker MCP catalog", "", ActionEnableDockerMCP{}).WithValue("off", false))
-	}
-
-	return []commandGroup{session, view, agent, project}
+	return groups
 }
 
 // SetCustomCommands sets the custom commands and refreshes the view if user commands are currently displayed.

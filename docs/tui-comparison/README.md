@@ -231,8 +231,10 @@ model list) has been replaced with a single-action landing screen. Captures:
 The screen is deliberately quiet: a small wordmark and tagline, a hairline
 left column capped at 64 cells, the working directory and branch, one focused
 composer with the placeholder `Ask anything…`, a breathing readiness dot with
-the current model, and three key hints (`enter begin`, `ctrl+l model`,
-`ctrl+p commands`). Provider search and the forced model chooser are gone;
+the current model, and a single hint row (`tab agents · ctrl+p commands` when
+ready, `ctrl+l set up` with no model, `? help` when narrow, `esc interrupt`
+while working) above a footer with the working directory left and the version
+right. Provider search and the forced model chooser are gone;
 `ctrl+l` still opens the regular model picker, and selecting a model leaves
 onboarding through the existing flow.
 
@@ -312,7 +314,7 @@ compare them with the brief's target layouts in Phase 4.
 
 | Surface | Target (brief) | Capture |
 | --- | --- | --- |
-| Landing | One spine, small wordmark, context line, quiet input, one hint bar | [`design-landing.png`](design-landing.png) — wordmark and `scratchpad · … · no git checkpoints` on one axis, `▎ What shall we build?`, `● Claude Sonnet 4.6 … ctrl+l switch`, footer `ctrl+p commands   ctrl+c quit` |
+| Landing | One spine, small wordmark, context line, quiet input, one status/hint row, wd/version footer | [`design-landing.png`](design-landing.png) — wordmark and `scratchpad · … · no git checkpoints` on one axis, `▎ What shall we build?`, status `●  Coder · Claude Sonnet 4.6`, hints `tab agents  ·  ctrl+p commands` (ready), `ctrl+l set up` (no model), `? help` (narrow), `esc interrupt` (working), footer with the working directory left and the version right |
 | Model picker | Titled, slot control, current marker, complete hint bar | [`design-picker.png`](design-picker.png) — `model ── ◉ Large Task ○ Small Task`, `●` on the current row, `enter use   esc exit   ↑↓ choose   tab large/small` with no ellipsis |
 | Commands palette | Grouped, one right-column meaning, on/off values, risk states | [`design-palette.png`](design-palette.png) — Session/View/Agent/Project groups; shortcuts, `on`/`off` and `›` each own their row's right column; yolo/sysadmin read `off` |
 | Sub-dialog | Breadcrumb trail, esc back one level | [`design-breadcrumb.png`](design-breadcrumb.png) — palette → Themes renders `Commands › Themes` |

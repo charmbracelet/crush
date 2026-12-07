@@ -789,6 +789,16 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 	// Project specific skills dirs.
 	c.Options.SkillsPaths = append(c.Options.SkillsPaths, ProjectSkillsDir(workingDir)...)
 
+	// Add the default custom agent directories if not already present.
+	for _, dir := range GlobalAgentsDirs() {
+		if !slices.Contains(c.Options.AgentsPaths, dir) {
+			c.Options.AgentsPaths = append(c.Options.AgentsPaths, dir)
+		}
+	}
+
+	// Project specific custom agent dirs.
+	c.Options.AgentsPaths = append(c.Options.AgentsPaths, ProjectAgentsDirs(workingDir)...)
+
 	if str, ok := os.LookupEnv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE"); ok {
 		c.Options.DisableProviderAutoUpdate, _ = strconv.ParseBool(str)
 	}

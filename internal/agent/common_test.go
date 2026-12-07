@@ -49,8 +49,14 @@ func testEnv(t *testing.T) fakeEnv {
 	workingDir := filepath.Join("/tmp/crush-test/", t.Name())
 	os.RemoveAll(workingDir)
 
-	err := os.MkdirAll(workingDir, 0o755)
-	require.NoError(t, err)
+	// /tmp is not writable in some sandboxes (for example, Termux on
+	// Android). Fall back to the OS temp dir there. Recorded VCR cassettes
+	// embed the /tmp path, so they still only replay where /tmp is usable.
+	if err := os.MkdirAll(workingDir, 0o755); err != nil {
+		workingDir = filepath.Join(os.TempDir(), "crush-test", t.Name())
+		os.RemoveAll(workingDir)
+		require.NoError(t, os.MkdirAll(workingDir, 0o755))
+	}
 
 	conn, err := db.Connect(t.Context(), t.TempDir())
 	require.NoError(t, err)

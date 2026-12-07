@@ -1,6 +1,6 @@
 
 
-                                  crush
+                                                                 c r u s h
 
                                   …/tmp/crush-test · main
 
@@ -16,7 +16,8 @@
                                 ▎                                                                           
                                 ▎                                                                           
                                                                                                             
-                                  ●  Claude Sonnet 4                                           ctrl+l switch
+                                  ●  Coder · Claude Sonnet 4
+                                  tab agents  ·  ctrl+p commands
 
 
 
@@ -35,5 +36,4 @@
 
 
 
-
-                                  ctrl+p commands  ·  ctrl+c quit
+  /tmp/crush-test                                                                                                                    devel

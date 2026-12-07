@@ -267,6 +267,7 @@ func newTestUIWithConfig(t *testing.T, cfg *config.Config) *UI {
 type testWorkspace struct {
 	workspace.Workspace
 	cfg               *config.Config
+	dir               string
 	setMainCalledWith string
 	updateCalls       int
 	agentReady        bool
@@ -283,6 +284,9 @@ func (w *testWorkspace) Config() *config.Config {
 }
 
 func (w *testWorkspace) WorkingDir() string {
+	if w.dir != "" {
+		return w.dir
+	}
 	return "/tmp/crush-test"
 }
 

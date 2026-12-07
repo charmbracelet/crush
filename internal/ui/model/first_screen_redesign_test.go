@@ -9,6 +9,7 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/version"
 	"github.com/charmbracelet/crush/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -37,18 +38,6 @@ func TestHomePromptHasNoChevronOrGutter(t *testing.T) {
 	require.Contains(t, view, "What shall we build?")
 }
 
-func TestHomeChipIsKeyedUnit(t *testing.T) {
-	t.Parallel()
-
-	ui := newHomeEditorUI()
-	view := ansi.Strip(ui.firstScreenEditorView(80))
-	require.Contains(t, view, ensoOpen+"  no model yet")
-	require.Contains(t, view, "ctrl+l")
-	require.Contains(t, view, "set up")
-	// The key is shown once, next to its object, not in the footer.
-	require.NotContains(t, view, "begin")
-}
-
 func TestHomeContextElidesFromTheLeft(t *testing.T) {
 	t.Parallel()
 
@@ -57,19 +46,21 @@ func TestHomeContextElidesFromTheLeft(t *testing.T) {
 	require.Equal(t, "tui-capture", leaf)
 }
 
-func TestHomeFooterIsGlobalAndTerse(t *testing.T) {
+func TestHomeFooterShowsWorkingDirAndVersion(t *testing.T) {
 	t.Parallel()
 
 	ui := newHomeEditorUI()
-	view := ansi.Strip(ui.homeFooter(80))
-	require.Contains(t, view, "ctrl+p")
-	require.Contains(t, view, "commands")
-	require.Contains(t, view, "quit")
-	require.NotContains(t, view, "ctrl+l")
+	ui.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{}}}
+
+	wide := ansi.Strip(ui.homeFooter(120))
+	require.Contains(t, wide, "/tmp/crush-test")
+	require.Contains(t, wide, version.Version)
+	require.NotContains(t, wide, "commands")
+	require.NotContains(t, wide, "quit")
 
 	narrow := ansi.Strip(ui.homeFooter(40))
-	require.Contains(t, narrow, "ctrl+p")
-	require.NotContains(t, narrow, "quit")
+	require.Contains(t, narrow, "/tmp/crush-test")
+	require.NotContains(t, narrow, version.Version)
 }
 
 func TestHomeNarrowLayoutDropsPadding(t *testing.T) {
@@ -81,15 +72,37 @@ func TestHomeNarrowLayoutDropsPadding(t *testing.T) {
 	require.Less(t, narrow, wide)
 }
 
-func TestHomeResumeLine(t *testing.T) {
+func TestHomeHasNoResumeLine(t *testing.T) {
 	t.Parallel()
 
 	ui := newHomeEditorUI()
-	ui.firstScreenProbe.LastSessionTitle = "Add dark mode"
-	ui.firstScreenProbe.LastSessionAge = "2 hours ago"
-	wide := ansi.Strip(ui.firstScreenView(80, 19))
-	require.Contains(t, wide, `resume "Add dark mode" · 2 hours ago · ctrl+s`)
-	require.NotContains(t, ansi.Strip(ui.firstScreenView(48, 19)), "resume")
+	for _, w := range []int{48, 80, 140} {
+		view := ansi.Strip(ui.firstScreenView(w, 19))
+		require.NotContains(t, view, "resume")
+		require.NotContains(t, view, "ctrl+s")
+	}
+}
+
+func TestHomeWordmarkIsSpacedAndCentered(t *testing.T) {
+	t.Parallel()
+
+	ui := newHomeEditorUI()
+	view := ansi.Strip(ui.firstScreenView(80, 19))
+	require.Contains(t, view, "c r u s h")
+
+	var line string
+	for _, l := range strings.Split(view, "\n") {
+		if strings.Contains(l, "c r u s h") {
+			line = l
+			break
+		}
+	}
+	require.NotEmpty(t, line)
+
+	offset, column := firstScreenMetrics(80)
+	want := offset + max(0, (column-len("c r u s h"))/2)
+	leading := len(line) - len(strings.TrimLeft(line, " "))
+	require.Equal(t, want, leading, "wordmark is centered in the home column")
 }
 
 func TestHomeRiskMarker(t *testing.T) {
@@ -131,6 +144,8 @@ func TestHomeChipShowsConnectingArc(t *testing.T) {
 	view := ansi.Strip(ui.firstScreenEditorView(80))
 	require.Contains(t, view, "connecting")
 	require.NotContains(t, view, "no model yet")
+	require.NotContains(t, view, "help")
+	require.NotContains(t, view, "commands")
 	require.NotContains(t, view, "set up")
 	require.True(t, containsEnsoArc(view), "the turning arc is one of the four ensō quadrant glyphs")
 }
@@ -147,8 +162,8 @@ func TestHomeChipConnectFillRendersHalfRing(t *testing.T) {
 
 	ui.homeConnectFrames = 0
 	view = ansi.Strip(ui.firstScreenEditorView(80))
-	require.Contains(t, view, ensoFull+"  Claude Sonnet")
-	require.Contains(t, view, "switch")
+	require.Contains(t, view, ensoFull+"  Coder · Claude Sonnet")
+	require.Contains(t, view, "commands")
 }
 
 func TestHomeBusyLineShowsArcAndElapsed(t *testing.T) {
@@ -254,4 +269,126 @@ func TestConnectingClearsWhenTheAgentReportsReady(t *testing.T) {
 	ui.applyBusyState(busyStateMsg{gen: ui.busyFetchGen, ready: true, model: ui.agentModel})
 	require.False(t, ui.homeConnecting)
 	require.Equal(t, 3, ui.homeConnectFrames, "the ring closes over three frames")
+}
+
+func TestHomeStatusLineIsSingleRowWhileWorking(t *testing.T) {
+	t.Parallel()
+
+	ui := newHomeEditorUI()
+	ui.agentBusyCache.set(true)
+	ui.homeBusySince = time.Now().Add(-12 * time.Second)
+	view := ansi.Strip(ui.firstScreenEditorView(80))
+	require.Contains(t, view, "working")
+	require.Contains(t, view, "12s")
+	require.NotContains(t, view, "no model yet", "the chip is replaced by the busy line while working")
+	require.NotContains(t, view, "commands")
+}
+
+func TestHomeHintsFollowStateTable(t *testing.T) {
+	t.Parallel()
+
+	noModel := ansi.Strip(newHomeEditorUI().firstScreenEditorView(80))
+	require.Contains(t, noModel, ensoOpen+"  no model yet")
+	require.Contains(t, noModel, "ctrl+l")
+	require.Contains(t, noModel, "set up")
+	// The key is shown once, next to its object, not in the footer.
+	require.NotContains(t, noModel, "begin")
+
+	ready := ansi.Strip(homeReadyModel().firstScreenEditorView(80))
+	require.Contains(t, ready, "tab")
+	require.Contains(t, ready, "agents")
+	require.Contains(t, ready, "ctrl+p")
+	require.Contains(t, ready, "commands")
+
+	working := newHomeEditorUI()
+	working.agentBusyCache.set(true)
+	workingView := ansi.Strip(working.firstScreenEditorView(80))
+	require.Contains(t, workingView, "esc")
+	require.Contains(t, workingView, "interrupt")
+
+	narrow := ansi.Strip(newHomeEditorUI().firstScreenEditorView(50))
+	require.Contains(t, narrow, "?")
+	require.Contains(t, narrow, "help")
+	require.NotContains(t, narrow, "commands")
+}
+
+func TestHomeReadyStatusNamesAgentAndModel(t *testing.T) {
+	t.Parallel()
+
+	ready := ansi.Strip(homeReadyModel().firstScreenEditorView(80))
+	require.Contains(t, ready, "Coder · Claude Sonnet")
+
+	narrow := ansi.Strip(homeReadyModel().firstScreenEditorView(50))
+	require.Contains(t, narrow, "Claude Sonnet")
+	require.NotContains(t, narrow, "Coder ·")
+}
+
+func TestHomeDropsContextLineBelow44Columns(t *testing.T) {
+	t.Parallel()
+
+	ui := newHomeEditorUI()
+	ui.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{}}}
+
+	ui.width = 44
+	require.Contains(t, ansi.Strip(ui.firstScreenView(40, 19)), "crush-test", "terminal width 44 keeps the context line")
+
+	ui.width = 43
+	require.NotContains(t, ansi.Strip(ui.firstScreenView(39, 19)), "crush-test", "terminal width 43 drops it")
+}
+
+func TestHomeNarrowBoundaryAt59And60(t *testing.T) {
+	t.Parallel()
+
+	ui := newHomeEditorUI()
+	ui.width = 64
+	ui.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{}}}
+
+	narrowFooter := ansi.Strip(ui.homeFooter(59))
+	require.Contains(t, narrowFooter, "/tmp/crush-test")
+	require.NotContains(t, narrowFooter, version.Version)
+
+	wideFooter := ansi.Strip(ui.homeFooter(60))
+	require.Contains(t, wideFooter, "/tmp/crush-test")
+	require.Contains(t, wideFooter, version.Version)
+
+	narrowEditor := strings.Count(ansi.Strip(ui.firstScreenEditorView(59)), "\n")
+	wideEditor := strings.Count(ansi.Strip(ui.firstScreenEditorView(60)), "\n")
+	require.Equal(t, wideEditor-2, narrowEditor, "the surface padding rows drop below 60")
+
+	ui.firstScreenProbe.GitStatus = "2 modified"
+	require.Contains(t, ansi.Strip(ui.firstScreenView(60, 19)), "review diff")
+	require.NotContains(t, ansi.Strip(ui.firstScreenView(59, 19)), "review diff", "quick starts are gated at 60")
+}
+
+func TestHomeBusyHintWinsAtNarrowWidth(t *testing.T) {
+	t.Parallel()
+
+	ui := newHomeEditorUI()
+	ui.agentBusyCache.set(true)
+	ui.homeBusySince = time.Now()
+	view := ansi.Strip(ui.firstScreenEditorView(50))
+	require.Contains(t, view, "esc")
+	require.Contains(t, view, "interrupt")
+	require.Contains(t, view, "working")
+	require.NotContains(t, view, "? help", "busy precedence beats the narrow hint")
+}
+
+func TestHomeFooterTruncatesLongWorkingDir(t *testing.T) {
+	t.Parallel()
+
+	longDir := "/opt/" + strings.Repeat("very/deep/nested/", 8) + "project"
+	ui := newHomeEditorUI()
+	ui.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{}}, dir: longDir}
+
+	narrow := ansi.Strip(ui.homeFooter(40))
+	require.LessOrEqual(t, ansi.StringWidth(narrow), 40)
+	require.Contains(t, narrow, "…")
+	require.NotContains(t, narrow, version.Version)
+
+	for _, width := range []int{60, 120} {
+		wide := ansi.Strip(ui.homeFooter(width))
+		require.LessOrEqual(t, ansi.StringWidth(wide), width)
+		require.Contains(t, wide, version.Version)
+		require.True(t, strings.HasSuffix(wide, version.Version+"  "), "the version is flush right at width %d", width)
+	}
 }

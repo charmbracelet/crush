@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -188,7 +190,7 @@ func TestClientWorkspace_PermissionGrantMapping(t *testing.T) {
 				ToolName:    "tool",
 				Description: "do thing",
 				Action:      "act",
-				Path:        "/tmp/p",
+				Path:        filepath.Join(os.TempDir(), "p"),
 				Params:      `{"repo":"charmbracelet/crush"}`,
 			}
 			tc.call(ws, perm)
@@ -199,7 +201,7 @@ func TestClientWorkspace_PermissionGrantMapping(t *testing.T) {
 			require.Equal(t, "tc-1", got.Permission.ToolCallID)
 			require.Equal(t, "tool", got.Permission.ToolName)
 			require.Equal(t, "act", got.Permission.Action)
-			require.Equal(t, "/tmp/p", got.Permission.Path)
+			require.Equal(t, filepath.Join(os.TempDir(), "p"), got.Permission.Path)
 			// Older servers reject an MCP tool's string params.
 			require.Nil(t, got.Permission.Params)
 		})
@@ -749,7 +751,7 @@ func (s *recoveryServer) handler(t *testing.T) http.Handler {
 			}
 			s.liveID = s.nextID
 			require.NoError(t, json.NewEncoder(w).Encode(proto.Workspace{
-				ID: s.liveID, Path: "/tmp/recover", Config: s.config,
+				ID: s.liveID, Path: filepath.Join(os.TempDir(), "recover"), Config: s.config,
 			}))
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/clients/"):
 			s.retired = append(s.retired, strings.TrimPrefix(r.URL.Path, "/v1/clients/"))
@@ -856,8 +858,8 @@ func (r *connectionRecorder) sawStuck() bool {
 func TestRecreateArgs_KeepsPromptOverrides(t *testing.T) {
 	t.Parallel()
 
-	prompts := config.PromptPaths{"coder": "/tmp/coder.md.tpl"}
-	ws := NewClientWorkspace(nil, proto.Workspace{ID: "ws-1", Path: "/tmp/p", Prompts: prompts})
+	prompts := config.PromptPaths{"coder": filepath.Join(os.TempDir(), "coder.md.tpl")}
+	ws := NewClientWorkspace(nil, proto.Workspace{ID: "ws-1", Path: filepath.Join(os.TempDir(), "p"), Prompts: prompts})
 	require.Equal(t, prompts, ws.recreateArgs().Prompts)
 }
 
@@ -871,7 +873,7 @@ func TestClientWorkspace_RecoversFromWorkspaceGone(t *testing.T) {
 	srv := &recoveryServer{liveID: "", nextID: "ws-2"}
 	c := srv.start(t)
 
-	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: "/tmp/recover"})
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: filepath.Join(os.TempDir(), "recover")})
 	// The client was viewing a session, so recovery has to restore that
 	// selection: the server's presence entry died with the workspace.
 	ws.mu.Lock()
@@ -923,7 +925,7 @@ func TestClientWorkspace_ReportsLandingScreenOnAttach(t *testing.T) {
 
 	srv := &recoveryServer{liveID: "ws-1"}
 	c := srv.start(t)
-	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: "/tmp/landing"})
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: filepath.Join(os.TempDir(), "landing")})
 
 	done := make(chan struct{})
 	go func() {
@@ -957,7 +959,7 @@ func TestClientWorkspace_ResyncsAfterPlainStreamDrop(t *testing.T) {
 	srv := &recoveryServer{liveID: "ws-1"}
 	c := srv.start(t)
 
-	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: "/tmp/blip"})
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: filepath.Join(os.TempDir(), "blip")})
 	ws.mu.Lock()
 	ws.lastSession = "sess-9"
 	ws.mu.Unlock()
@@ -1005,7 +1007,7 @@ func TestClientWorkspace_ResyncsHostThemeAfterReconnect(t *testing.T) {
 
 	srv := &recoveryServer{liveID: "ws-1"}
 	c := srv.start(t)
-	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: "/tmp/theme"})
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: filepath.Join(os.TempDir(), "theme")})
 
 	var (
 		mu     sync.Mutex
@@ -1063,7 +1065,7 @@ func TestClientWorkspace_ResyncsHostThemeAfterAbortedStream(t *testing.T) {
 
 	srv := &recoveryServer{liveID: "ws-1", abortStreams: true}
 	c := srv.start(t)
-	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: "/tmp/abort"})
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: filepath.Join(os.TempDir(), "abort")})
 
 	var resynced atomic.Bool
 	send := func(msg tea.Msg) {
@@ -1102,7 +1104,7 @@ func TestClientWorkspace_EscalatesUnrecoverableConnection(t *testing.T) {
 	srv := &recoveryServer{createErr: func() int { return http.StatusInternalServerError }}
 	c := srv.start(t)
 
-	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: "/tmp/hopeless"})
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: filepath.Join(os.TempDir(), "hopeless")})
 	rec := &connectionRecorder{}
 	done := make(chan struct{})
 	go func() {
@@ -1173,7 +1175,7 @@ func testRespawnsDeadServer(t *testing.T, network, addr string, listen func() (n
 
 	next := &recoveryServer{nextID: "ws-2"}
 	var respawns atomic.Int32
-	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: "/tmp/respawn"},
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: filepath.Join(os.TempDir(), "respawn")},
 		WithServerRespawn(func(context.Context) error {
 			ln, err := listen()
 			if err != nil {
@@ -1202,7 +1204,7 @@ func TestClientWorkspace_ShutdownRetiresAfterLostCreateResponse(t *testing.T) {
 	srv := &recoveryServer{nextID: "ws-orphan", hangUpOnCreate: true}
 	c := srv.start(t)
 
-	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: "/tmp/recover"})
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: filepath.Join(os.TempDir(), "recover")})
 	done := make(chan struct{})
 	go func() {
 		ws.runSubscription(func(tea.Msg) {})
@@ -1416,7 +1418,7 @@ func TestClientWorkspace_ShutdownWaitsForInFlightRecovery(t *testing.T) {
 	c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
 	require.NoError(t, err)
 
-	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: "/tmp/quit-mid-recovery"})
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: filepath.Join(os.TempDir(), "quit-mid-recovery")})
 	done := make(chan struct{})
 	go func() {
 		ws.runSubscription(func(tea.Msg) {})
@@ -1466,7 +1468,7 @@ func TestClientWorkspace_RecoveryCreateIsBounded(t *testing.T) {
 	c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
 	require.NoError(t, err)
 
-	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: "/tmp/wedged"})
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: filepath.Join(os.TempDir(), "wedged")})
 	// Shrink the bound so the test does not wait out the production window.
 	// The recovery must give up on its own, without anything cancelling it:
 	// the create is deliberately detached from the subscription context.
@@ -1499,7 +1501,7 @@ func TestClientWorkspace_RecoveryRestoresMainAgent(t *testing.T) {
 			}),
 		},
 	}
-	ws := NewClientWorkspace(srv.start(t), proto.Workspace{ID: "ws-1", Path: "/tmp/recover"})
+	ws := NewClientWorkspace(srv.start(t), proto.Workspace{ID: "ws-1", Path: filepath.Join(os.TempDir(), "recover")})
 	require.NoError(t, ws.AgentSetMain(config.AgentPlan))
 
 	srv.snapshot(func(s *recoveryServer) { s.liveID = "" })
@@ -1519,7 +1521,7 @@ func TestClientWorkspace_WarnsAboutServerVersionMismatch(t *testing.T) {
 	otherVersion := "not-" + version.Version
 	srv := &recoveryServer{liveID: "ws-1"}
 	ws := NewClientWorkspace(srv.start(t), proto.Workspace{
-		ID: "ws-1", Path: "/tmp/version", Version: otherVersion,
+		ID: "ws-1", Path: filepath.Join(os.TempDir(), "version"), Version: otherVersion,
 	})
 
 	var mu sync.Mutex

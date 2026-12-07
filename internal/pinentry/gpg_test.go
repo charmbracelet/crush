@@ -259,8 +259,8 @@ func TestShouldInterceptAndWrapperEnv(t *testing.T) {
 		Prompter: func(ctx context.Context, req PromptRequest) (string, error) {
 			return defaultPrompts.Prompt(ctx, req)
 		},
-		WrapperPath: "/tmp/x/gpg-wrapper",
-		SocketPath:  "/tmp/x/pinentry.sock",
+		WrapperPath: filepath.Join(os.TempDir(), "x", "gpg-wrapper"),
+		SocketPath:  filepath.Join(os.TempDir(), "x", "pinentry.sock"),
 	})
 
 	require.True(t, ShouldIntercept([]string{"gpg", "--sign", "f"}))
@@ -274,8 +274,8 @@ func TestShouldInterceptAndWrapperEnv(t *testing.T) {
 	env := GitWrapperEnv()
 	require.Contains(t, env, "GIT_CONFIG_COUNT=1")
 	require.Contains(t, env, "GIT_CONFIG_KEY_0=gpg.program")
-	require.Contains(t, env, "GIT_CONFIG_VALUE_0=/tmp/x/gpg-wrapper")
-	require.Contains(t, env, "CRUSH_PINENTRY_SOCK=/tmp/x/pinentry.sock")
+	require.Contains(t, env, "GIT_CONFIG_VALUE_0="+filepath.Join(os.TempDir(), "x", "gpg-wrapper"))
+	require.Contains(t, env, "CRUSH_PINENTRY_SOCK="+filepath.Join(os.TempDir(), "x", "pinentry.sock"))
 
 	DisableIntegration()
 	require.False(t, IntegrationEnabled())

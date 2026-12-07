@@ -110,6 +110,11 @@ type App struct {
 	// variant the current coordinator was built with.
 	agentInitMu      sync.Mutex
 	agentInteractive bool
+
+	// configChangedMu guards configChanged, the callbacks invoked after a
+	// hot config reload triggered by the agent file watcher.
+	configChangedMu sync.Mutex
+	configChanged   []func()
 }
 
 // New initializes a new application instance. skillsMgr carries the
@@ -163,6 +168,10 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	}
 
 	app.setupEvents()
+
+	// Watch custom agent Markdown files and hot-reload the config when they
+	// change. The watcher is cancelled with the events pipeline.
+	app.startAgentWatcher(store)
 
 	// Start the pinentry watcher so terminal-based GPG passphrase prompts
 	// (pinentry-curses/pinentry-tty) get exclusive terminal access while a
@@ -1027,6 +1036,53 @@ func (app *App) Agent() agent.Coordinator {
 	app.agentInitMu.Lock()
 	defer app.agentInitMu.Unlock()
 	return app.AgentCoordinator
+}
+
+// OnConfigChanged registers a callback invoked after the agent file watcher
+// reloads the config. Callbacks run on the watcher goroutine.
+func (app *App) OnConfigChanged(fn func()) {
+	if fn == nil {
+		return
+	}
+	app.configChangedMu.Lock()
+	app.configChanged = append(app.configChanged, fn)
+	app.configChangedMu.Unlock()
+}
+
+// fireConfigChanged invokes the registered config-change callbacks.
+func (app *App) fireConfigChanged() {
+	app.configChangedMu.Lock()
+	callbacks := append([]func(){}, app.configChanged...)
+	app.configChangedMu.Unlock()
+	for _, fn := range callbacks {
+		fn()
+	}
+}
+
+// startAgentWatcher polls custom agent files and reloads the config when they
+// change, rebuilding the coordinator's agents from the fresh config.
+func (app *App) startAgentWatcher(store *config.ConfigStore) {
+	ctx, cancel := context.WithCancel(app.eventsCtx)
+	app.cleanupFuncs = append(app.cleanupFuncs, func(context.Context) error {
+		cancel()
+		return nil
+	})
+	// WatchAgents blocks until ctx is cancelled, so run it on its own
+	// goroutine; app.New must not wait on the polling loop.
+	go config.WatchAgents(ctx, store, 2*time.Second, func() {
+		reloadCtx, reloadCancel := context.WithTimeout(app.globalCtx, 30*time.Second)
+		defer reloadCancel()
+		if err := store.ReloadFromDisk(reloadCtx); err != nil {
+			slog.Error("Failed to reload config after agent file change", "error", err)
+			return
+		}
+		if coord := app.Agent(); coord != nil {
+			if err := coord.UpdateModels(reloadCtx); err != nil {
+				slog.Error("Failed to update agent models after config reload", "error", err)
+			}
+		}
+		app.fireConfigChanged()
+	})
 }
 
 // Subscribe sends events to the TUI as tea.Msgs.

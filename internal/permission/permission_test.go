@@ -2,6 +2,8 @@ package permission
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,7 +61,7 @@ func TestPermissionService_AllowedCommands(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			service := NewPermissionService("/tmp", tt.allowedTools, nil)
+			service := NewPermissionService(os.TempDir(), tt.allowedTools, nil)
 
 			// Create a channel to capture the permission request
 			// Since we're testing the allowlist logic, we need to simulate the request
@@ -84,7 +86,7 @@ func TestPermissionService_AllowedCommands(t *testing.T) {
 }
 
 func TestModeRace(t *testing.T) {
-	svc := NewPermissionService("/tmp", nil, nil)
+	svc := NewPermissionService(os.TempDir(), nil, nil)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -100,7 +102,7 @@ func TestModeRace(t *testing.T) {
 
 func TestPermissionService_SkipMode(t *testing.T) {
 	t.Run("yolo mode auto-approves non-dangerous commands", func(t *testing.T) {
-		service := NewPermissionService("/tmp", []string{}, nil)
+		service := NewPermissionService(os.TempDir(), []string{}, nil)
 		service.SetPermissionMode(PermissionModeYolo)
 
 		result, err := service.Request(t.Context(), CreatePermissionRequest{
@@ -108,7 +110,7 @@ func TestPermissionService_SkipMode(t *testing.T) {
 			ToolName:    "shell",
 			Action:      "execute",
 			Description: "test command",
-			Path:        "/tmp",
+			Path:        os.TempDir(),
 			Danger:      "",
 		})
 		require.NoError(t, err)
@@ -116,7 +118,7 @@ func TestPermissionService_SkipMode(t *testing.T) {
 	})
 
 	t.Run("yolo mode auto-approves dangerous commands", func(t *testing.T) {
-		service := NewPermissionService("/tmp", []string{}, nil)
+		service := NewPermissionService(os.TempDir(), []string{}, nil)
 		service.SetPermissionMode(PermissionModeYolo)
 
 		// Yolo means stop asking. A dangerous command that only shows up
@@ -128,7 +130,7 @@ func TestPermissionService_SkipMode(t *testing.T) {
 			ToolName:    "shell",
 			Action:      "execute",
 			Description: "dangerous command",
-			Path:        "/tmp",
+			Path:        os.TempDir(),
 			Danger:      "sudo",
 		})
 		require.NoError(t, err)
@@ -136,7 +138,7 @@ func TestPermissionService_SkipMode(t *testing.T) {
 	})
 
 	t.Run("normal mode still prompts for dangerous commands", func(t *testing.T) {
-		service := NewPermissionService("/tmp", []string{}, nil)
+		service := NewPermissionService(os.TempDir(), []string{}, nil)
 		service.SetPermissionMode(PermissionModeNormal)
 
 		done := make(chan struct{})
@@ -147,7 +149,7 @@ func TestPermissionService_SkipMode(t *testing.T) {
 				ToolName:    "shell",
 				Action:      "execute",
 				Description: "dangerous command",
-				Path:        "/tmp",
+				Path:        os.TempDir(),
 				Danger:      "sudo",
 			})
 			require.NoError(t, err)
@@ -167,7 +169,7 @@ func TestPermissionService_SkipMode(t *testing.T) {
 	})
 
 	t.Run("sysadmin mode auto-approves dangerous commands", func(t *testing.T) {
-		service := NewPermissionService("/tmp", []string{}, nil)
+		service := NewPermissionService(os.TempDir(), []string{}, nil)
 		service.SetPermissionMode(PermissionModeSysadmin)
 
 		result, err := service.Request(t.Context(), CreatePermissionRequest{
@@ -175,7 +177,7 @@ func TestPermissionService_SkipMode(t *testing.T) {
 			ToolName:    "shell",
 			Action:      "execute",
 			Description: "dangerous command",
-			Path:        "/tmp",
+			Path:        os.TempDir(),
 			Danger:      "sudo",
 		})
 		require.NoError(t, err)
@@ -183,7 +185,7 @@ func TestPermissionService_SkipMode(t *testing.T) {
 	})
 
 	t.Run("permission mode cycling", func(t *testing.T) {
-		service := NewPermissionService("/tmp", []string{}, nil)
+		service := NewPermissionService(os.TempDir(), []string{}, nil)
 		assert.Equal(t, PermissionModeNormal, service.PermissionMode())
 
 		service.SetPermissionMode(PermissionModeYolo)
@@ -202,7 +204,7 @@ func TestPermissionService_HookApproval(t *testing.T) {
 
 	t.Run("matching tool call ID short-circuits the prompt", func(t *testing.T) {
 		t.Parallel()
-		service := NewPermissionService("/tmp", nil, nil)
+		service := NewPermissionService(os.TempDir(), nil, nil)
 
 		ctx := WithHookApproval(t.Context(), "call-42")
 		granted, err := service.Request(ctx, CreatePermissionRequest{
@@ -211,7 +213,7 @@ func TestPermissionService_HookApproval(t *testing.T) {
 			ToolName:    "shell",
 			Action:      "execute",
 			Description: "hook-approved command",
-			Path:        "/tmp",
+			Path:        os.TempDir(),
 		})
 		require.NoError(t, err)
 		assert.True(t, granted, "hook-approved call should bypass the prompt")
@@ -219,7 +221,7 @@ func TestPermissionService_HookApproval(t *testing.T) {
 
 	t.Run("approval is scoped to the stamped tool call ID", func(t *testing.T) {
 		t.Parallel()
-		service := NewPermissionService("/tmp", nil, nil)
+		service := NewPermissionService(os.TempDir(), nil, nil)
 
 		// Stamp for call-42, ask for a different call ID — must not leak.
 		ctx := WithHookApproval(t.Context(), "call-42")
@@ -238,7 +240,7 @@ func TestPermissionService_HookApproval(t *testing.T) {
 				ToolName:    "shell",
 				Action:      "execute",
 				Description: "unrelated call",
-				Path:        "/tmp",
+				Path:        os.TempDir(),
 			})
 		})
 
@@ -252,7 +254,7 @@ func TestPermissionService_HookApproval(t *testing.T) {
 
 	t.Run("notifies subscribers that permission was granted", func(t *testing.T) {
 		t.Parallel()
-		service := NewPermissionService("/tmp", nil, nil)
+		service := NewPermissionService(os.TempDir(), nil, nil)
 
 		notifications := service.SubscribeNotifications(t.Context())
 
@@ -262,7 +264,7 @@ func TestPermissionService_HookApproval(t *testing.T) {
 			ToolCallID: "call-99",
 			ToolName:   "read",
 			Action:     "read",
-			Path:       "/tmp",
+			Path:       os.TempDir(),
 		})
 		require.NoError(t, err)
 		assert.True(t, granted)
@@ -275,7 +277,7 @@ func TestPermissionService_HookApproval(t *testing.T) {
 
 func TestPermissionService_SequentialProperties(t *testing.T) {
 	t.Run("Sequential permission requests with persistent grants", func(t *testing.T) {
-		service := NewPermissionService("/tmp", []string{}, nil)
+		service := NewPermissionService(os.TempDir(), []string{}, nil)
 
 		req1 := CreatePermissionRequest{
 			SessionID:   "session1",
@@ -283,7 +285,7 @@ func TestPermissionService_SequentialProperties(t *testing.T) {
 			Description: "Read file",
 			Action:      "read",
 			Params:      map[string]string{"file": "test.txt"},
-			Path:        "/tmp/test.txt",
+			Path:        filepath.Join(os.TempDir(), "test.txt"),
 		}
 
 		var result1 bool
@@ -313,14 +315,14 @@ func TestPermissionService_SequentialProperties(t *testing.T) {
 			Description: "Read file again",
 			Action:      "read",
 			Params:      map[string]string{"file": "test.txt"},
-			Path:        "/tmp/test.txt",
+			Path:        filepath.Join(os.TempDir(), "test.txt"),
 		}
 		result2, err := service.Request(t.Context(), req2)
 		require.NoError(t, err)
 		assert.True(t, result2, "Second request should be auto-approved")
 	})
 	t.Run("Sequential requests with temporary grants", func(t *testing.T) {
-		service := NewPermissionService("/tmp", []string{}, nil)
+		service := NewPermissionService(os.TempDir(), []string{}, nil)
 
 		req := CreatePermissionRequest{
 			SessionID:   "session2",
@@ -328,7 +330,7 @@ func TestPermissionService_SequentialProperties(t *testing.T) {
 			Description: "Write file",
 			Action:      "write",
 			Params:      map[string]string{"file": "test.txt"},
-			Path:        "/tmp/test.txt",
+			Path:        filepath.Join(os.TempDir(), "test.txt"),
 		}
 
 		events := service.Subscribe(t.Context())
@@ -360,7 +362,7 @@ func TestPermissionService_SequentialProperties(t *testing.T) {
 		assert.False(t, result2, "Second request should be denied")
 	})
 	t.Run("Concurrent requests with different outcomes", func(t *testing.T) {
-		service := NewPermissionService("/tmp", []string{}, nil)
+		service := NewPermissionService(os.TempDir(), []string{}, nil)
 
 		events := service.Subscribe(t.Context())
 
@@ -372,21 +374,21 @@ func TestPermissionService_SequentialProperties(t *testing.T) {
 				SessionID:   "concurrent1",
 				ToolName:    "tool1",
 				Action:      "action1",
-				Path:        "/tmp/file1.txt",
+				Path:        filepath.Join(os.TempDir(), "file1.txt"),
 				Description: "First concurrent request",
 			},
 			{
 				SessionID:   "concurrent2",
 				ToolName:    "tool2",
 				Action:      "action2",
-				Path:        "/tmp/file2.txt",
+				Path:        filepath.Join(os.TempDir(), "file2.txt"),
 				Description: "Second concurrent request",
 			},
 			{
 				SessionID:   "concurrent3",
 				ToolName:    "tool3",
 				Action:      "action3",
-				Path:        "/tmp/file3.txt",
+				Path:        filepath.Join(os.TempDir(), "file3.txt"),
 				Description: "Third concurrent request",
 			},
 		}
@@ -437,7 +439,7 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 
 	t.Run("concurrent grants resolve exactly once", func(t *testing.T) {
 		t.Parallel()
-		service := NewPermissionService("/tmp", nil, nil)
+		service := NewPermissionService(os.TempDir(), nil, nil)
 
 		events := service.Subscribe(t.Context())
 		notifications := service.SubscribeNotifications(t.Context())
@@ -447,7 +449,7 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 			ToolCallID: "race-call",
 			ToolName:   "tool",
 			Action:     "act",
-			Path:       "/tmp/race",
+			Path:       filepath.Join(os.TempDir(), "race"),
 		}
 
 		var (
@@ -533,7 +535,7 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 
 	t.Run("grant after deny is a no-op", func(t *testing.T) {
 		t.Parallel()
-		service := NewPermissionService("/tmp", nil, nil)
+		service := NewPermissionService(os.TempDir(), nil, nil)
 
 		events := service.Subscribe(t.Context())
 		notifications := service.SubscribeNotifications(t.Context())
@@ -543,7 +545,7 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 			ToolCallID: "df-call",
 			ToolName:   "tool",
 			Action:     "act",
-			Path:       "/tmp/df",
+			Path:       filepath.Join(os.TempDir(), "df"),
 		}
 
 		var (
@@ -595,7 +597,7 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 
 	t.Run("losing GrantPersistent does not record session permission", func(t *testing.T) {
 		t.Parallel()
-		service := NewPermissionService("/tmp", nil, nil)
+		service := NewPermissionService(os.TempDir(), nil, nil)
 
 		events := service.Subscribe(t.Context())
 		notifications := service.SubscribeNotifications(t.Context())
@@ -605,7 +607,7 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 			ToolCallID: "rp-call",
 			ToolName:   "tool",
 			Action:     "act",
-			Path:       "/tmp/rp",
+			Path:       filepath.Join(os.TempDir(), "rp"),
 		}
 
 		var (
@@ -667,7 +669,7 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 
 	t.Run("grant for unknown id is a safe no-op", func(t *testing.T) {
 		t.Parallel()
-		service := NewPermissionService("/tmp", nil, nil)
+		service := NewPermissionService(os.TempDir(), nil, nil)
 
 		notifications := service.SubscribeNotifications(t.Context())
 
@@ -676,7 +678,7 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 			ToolCallID: "ghost",
 			ToolName:   "tool",
 			Action:     "act",
-			Path:       "/tmp/ghost",
+			Path:       filepath.Join(os.TempDir(), "ghost"),
 		}
 
 		assert.NotPanics(t, func() {
@@ -702,7 +704,7 @@ func TestActiveRequests(t *testing.T) {
 
 	t.Run("reports the pending request only while resolvable", func(t *testing.T) {
 		t.Parallel()
-		service := NewPermissionService("/tmp", nil, nil)
+		service := NewPermissionService(os.TempDir(), nil, nil)
 
 		assert.Empty(t, service.ActiveRequests(), "no request pending yet")
 
@@ -715,7 +717,7 @@ func TestActiveRequests(t *testing.T) {
 				ToolName:    "shell",
 				Action:      "execute",
 				Description: "run a command",
-				Path:        "/tmp",
+				Path:        os.TempDir(),
 			})
 			done <- granted
 		}()
@@ -734,7 +736,7 @@ func TestActiveRequests(t *testing.T) {
 
 	t.Run("does not report a request whose waiter was cancelled", func(t *testing.T) {
 		t.Parallel()
-		service := NewPermissionService("/tmp", nil, nil)
+		service := NewPermissionService(os.TempDir(), nil, nil)
 
 		events := service.Subscribe(t.Context())
 		ctx, cancel := context.WithCancel(t.Context())
@@ -747,7 +749,7 @@ func TestActiveRequests(t *testing.T) {
 				ToolName:    "shell",
 				Action:      "execute",
 				Description: "run a command",
-				Path:        "/tmp",
+				Path:        os.TempDir(),
 			})
 		}()
 
@@ -765,7 +767,7 @@ func TestActiveRequests(t *testing.T) {
 // requests in its own session scope, not every other session's.
 func TestRequestScopes(t *testing.T) {
 	t.Parallel()
-	service := NewPermissionService("/tmp", nil, nil)
+	service := NewPermissionService(os.TempDir(), nil, nil)
 	service.SetSessionScope(func(_ context.Context, sessionID string) string {
 		root, _, _ := strings.Cut(sessionID, "/")
 		return root
@@ -780,7 +782,7 @@ func TestRequestScopes(t *testing.T) {
 				ToolCallID: "call-" + sessionID,
 				ToolName:   "shell",
 				Action:     "execute",
-				Path:       "/tmp",
+				Path:       os.TempDir(),
 			})
 		})
 	}
@@ -809,7 +811,7 @@ func TestRequestScopes(t *testing.T) {
 
 func TestNotificationsCarrySessionID(t *testing.T) {
 	t.Parallel()
-	service := NewPermissionService("/tmp", nil, nil)
+	service := NewPermissionService(os.TempDir(), nil, nil)
 
 	notifications := service.SubscribeNotifications(t.Context())
 	events := service.Subscribe(t.Context())
@@ -822,7 +824,7 @@ func TestNotificationsCarrySessionID(t *testing.T) {
 			ToolName:    "read",
 			Action:      "read",
 			Description: "read a file",
-			Path:        "/tmp",
+			Path:        os.TempDir(),
 		})
 		done <- granted
 	}()
@@ -845,7 +847,7 @@ func TestNotificationsCarrySessionID(t *testing.T) {
 
 func TestPermissionService_CancelledRequestNotifies(t *testing.T) {
 	t.Parallel()
-	service := NewPermissionService("/tmp", nil, nil)
+	service := NewPermissionService(os.TempDir(), nil, nil)
 
 	events := service.Subscribe(t.Context())
 	notifications := service.SubscribeNotifications(t.Context())
@@ -856,7 +858,7 @@ func TestPermissionService_CancelledRequestNotifies(t *testing.T) {
 		ToolCallID: "cancel-call",
 		ToolName:   "tool",
 		Action:     "act",
-		Path:       "/tmp/cancel",
+		Path:       filepath.Join(os.TempDir(), "cancel"),
 	}
 	done := make(chan error, 1)
 	go func() {
@@ -909,13 +911,13 @@ func (o recordingObserver) PromptResolved(_ context.Context, req PermissionReque
 func TestPromptObserverHearsShownThenResolved(t *testing.T) {
 	t.Parallel()
 	obs := recordingObserver{events: make(chan string, 4)}
-	service := NewPermissionService("/tmp", nil, obs)
+	service := NewPermissionService(os.TempDir(), nil, obs)
 	requests := service.Subscribe(t.Context())
 
 	done := make(chan bool)
 	go func() {
 		granted, _ := service.Request(t.Context(), CreatePermissionRequest{
-			SessionID: "s", ToolCallID: "c1", ToolName: "shell", Action: "execute", Path: "/tmp",
+			SessionID: "s", ToolCallID: "c1", ToolName: "shell", Action: "execute", Path: os.TempDir(),
 		})
 		done <- granted
 	}()
@@ -931,13 +933,13 @@ func TestPermissionService_InheritAutoApproval(t *testing.T) {
 
 	request := func(service Service, ctx context.Context) (bool, error) {
 		return service.Request(ctx, CreatePermissionRequest{
-			SessionID: "child", ToolCallID: "c1", ToolName: "read", Action: "read", Path: "/tmp",
+			SessionID: "child", ToolCallID: "c1", ToolName: "read", Action: "read", Path: os.TempDir(),
 		})
 	}
 
 	t.Run("child of an auto-approved session is not asked", func(t *testing.T) {
 		t.Parallel()
-		service := NewPermissionService("/tmp", nil, nil)
+		service := NewPermissionService(os.TempDir(), nil, nil)
 		service.AutoApproveSession("parent")
 		service.InheritAutoApproval("parent", "child")
 
@@ -951,7 +953,7 @@ func TestPermissionService_InheritAutoApproval(t *testing.T) {
 
 	t.Run("child of any other session is still asked", func(t *testing.T) {
 		t.Parallel()
-		service := NewPermissionService("/tmp", nil, nil)
+		service := NewPermissionService(os.TempDir(), nil, nil)
 		service.InheritAutoApproval("parent", "child")
 		requests := service.Subscribe(t.Context())
 

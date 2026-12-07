@@ -81,6 +81,10 @@ const (
 // Session details panel max height.
 const sessionDetailsMaxHeight = 20
 
+// homePlaceholder is the quiet question the home prompt asks. It matches the
+// design target in DESIGN.md section 3.3.4.
+const homePlaceholder = "Ask anything…"
+
 // hyperCreditsPollInterval is how often the Hyper credits balance is
 // refreshed while no session is running.
 const hyperCreditsPollInterval = 60 * time.Second
@@ -714,7 +718,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	ui.setState(desiredState, desiredFocus)
 	if ui.isHome() {
 		// The home screen asks one question, so keep its input quiet too.
-		ui.textarea.Placeholder = "What shall we build?"
+		ui.textarea.Placeholder = homePlaceholder
 	}
 
 	opts := com.Config().Options
@@ -5854,7 +5858,7 @@ func (m *UI) clipPlaceholder(text string) string {
 func (m *UI) composerPlaceholder() string {
 	switch {
 	case m.homePrompt:
-		return "What shall we build?"
+		return homePlaceholder
 	case m.bangMode:
 		return m.clipPlaceholder(fmt.Sprintf("Run a command %q", m.shellExample))
 	default:

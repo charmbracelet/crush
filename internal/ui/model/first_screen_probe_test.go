@@ -69,7 +69,7 @@ func TestFirstScreenViewCompact(t *testing.T) {
 
 	view := ansi.Strip(ui.firstScreenView(80, 8))
 	require.NotContains(t, view, "Less noise. More presence.")
-	require.NotContains(t, view, "What shall we build?")
+	require.NotContains(t, view, homePlaceholder)
 }
 
 func TestFirstScreenQuickStartKeyGate(t *testing.T) {

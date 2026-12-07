@@ -103,33 +103,48 @@ Fields: `id` (stable identity, used by `rebuildCommandItems` to keep selection),
 optional `aliases` (extra filter words) and `description` (secondary line,
 used for skills).
 
-The current catalog (all conditional on session/model/window/env state):
+The current catalog, in palette group order (all conditional on
+session/model/window/env state):
 
-| ID | Title | Action |
-| --- | --- | --- |
-| `new_session` | New Session (alias `clear`) | `ActionNewSession` |
-| `switch_session` | Sessions | `ActionOpenDialog{SessionsID}` |
-| `switch_model` | Switch Model | `ActionOpenDialog{ModelsID}` |
-| `worktrees` | Worktrees — create, remove or switch to a Git worktree | `ActionOpenDialog{WorktreesID}` |
-| `summarize` | Compact Session (aliases `compact`, `summarize`; only with a session) | `ActionSummarize` |
-| `toggle_thinking` | Enable/Disable Thinking Mode | `ActionToggleThinking` |
-| `select_reasoning_effort` | Select Reasoning Effort | `ActionOpenDialog{ReasoningID}` |
-| `toggle_sidebar` | Toggle Sidebar (window ≥ 120 cols) | `ActionToggleCompactMode` |
-| `file_picker` | Open File Picker (vision models) | `ActionOpenDialog{FilePickerID}` |
-| `open_external_editor` | Open External Editor (`$EDITOR` set) | `ActionExternalEditor` |
-| `enable_docker_mcp` / `disable_docker_mcp` | Docker MCP Catalog toggle | `ActionEnableDockerMCP` / `ActionDisableDockerMCP` |
-| `toggle_mcps` | Toggle MCPs | `ActionOpenDialog{MCPTogglesID}` |
-| `toggle_skills` | Toggle Skills | `ActionOpenDialog{SkillsTogglesID}` |
-| `toggle_pills` | Toggle To-Dos/Queue | `ActionTogglePills` |
-| `select_notifications` | Notification Style | `ActionOpenDialog{NotificationsID}` |
-| `toggle_yolo` / `toggle_sysadmin` | Permission mode toggles | `ActionToggleYoloMode` / `ActionToggleSysadminMode` |
-| `toggle_help` | Toggle Help | `ActionToggleHelp` |
-| `init` | Initialize Project | `ActionInitializeProject` |
-| `toggle_transparent` | Enable/Disable Background Color | `ActionToggleTransparentBackground` |
-| `switch_theme` | Themes | `ActionOpenDialog{ThemeID}` |
-| `toggle_mouse` | Enable/Disable Mouse | `ActionToggleMouseSupport` |
-| `channels` | Channels | `ActionOpenDialog{ChannelsID}` |
-| `quit` | Quit (alias `exit`) | `tea.QuitMsg{}` |
+| ID | Title | Slash (aliases) | Condition | Action |
+| --- | --- | --- | --- | --- |
+| `new_session` | New session | `/new` (`clear`) | — | `ActionNewSession` |
+| `switch_session` | Sessions | `/sessions` (`resume`, `continue`) | — | `ActionOpenDialog{SessionsID}` |
+| `summarize` | Compact session | `/compact` (`summarize`) | has session | `ActionSummarize{SessionID}` |
+| `quit` | Quit | `/exit` (`quit`, `q`) | — | `ActionQuit` |
+| `toggle_help` | Help | `/help` | — | `ActionToggleHelp` |
+| `toggle_sidebar` | Sidebar | `/sidebar` | window ≥ 120 cols, has session | `ActionToggleCompactMode` |
+| `switch_theme` | Themes | `/themes` | — | `ActionOpenDialog{ThemeID}` |
+| `select_notifications` | Notifications | `/notifications` | — | `ActionOpenDialog{NotificationsID}` |
+| `toggle_transparent` | Background color | `/background` | — | `ActionToggleTransparentBackground` |
+| `toggle_mouse` | Mouse | `/mouse` | — | `ActionToggleMouseSupport` |
+| `switch_model` | Switch model | `/models` | — | `ActionOpenDialog{ModelsID}` |
+| `file_picker` | File picker | `/files` | has session, vision model | `ActionOpenDialog{FilePickerID}` |
+| `open_external_editor` | External editor | `/editor` | `$EDITOR` set | `ActionExternalEditor` |
+| `toggle_thinking` | Thinking mode | — | reasoning model without effort levels | `ActionToggleThinking` |
+| `select_reasoning_effort` | Reasoning effort | — | reasoning model with effort levels | `ActionOpenDialog{ReasoningID}` |
+| `toggle_yolo` | Yolo mode | `/yolo` | — | `ActionToggleYoloMode` |
+| `toggle_sysadmin` | Sysadmin mode | `/sysadmin` | — | `ActionToggleSysadminMode` |
+| `toggle_pills` | Queue | `/queue` | queue shown | `ActionTogglePills` |
+| `init` | Initialize project | `/init` | — | `ActionInitializeProject` |
+| `worktrees` | Worktrees | `/worktrees` (`worktree`) | — | `ActionOpenDialog{WorktreesID}` |
+| `toggle_mcps` | MCPs | `/mcps` | MCP configured | `ActionOpenDialog{MCPTogglesID}` |
+| `toggle_skills` | Skills | `/skills` | skills paths configured | `ActionOpenDialog{SkillsTogglesID}` |
+| `channels` | Channels | `/channels` | config present | `ActionOpenDialog{ChannelsID}` |
+| `enable_docker_mcp` / `disable_docker_mcp` | Docker MCP catalog | `/docker-mcp` | catalog available/enabled | `ActionEnableDockerMCP` / `ActionDisableDockerMCP` |
+
+`select_reasoning_effort` and `toggle_thinking` stay palette-only: the
+provider-dependent reasoning surface is a drill-in, not a slash command.
+`/variants` is deferred for the same reason (DESIGN.md §7.3).
+
+### Deferred OpenCode commands
+
+These OpenCode commands have no Crush equivalent and are deliberately absent
+from both surfaces: `/open`, `/rename`, `/timeline`, `/find`, `/fork`,
+`/undo`, `/redo`, `/copy`, `/export`, `/agents`, `/usage`, `/variants`,
+`/speed`, `/connect`, `/pair`, `/plugins`, `/diff`, `/stats`, `/terminal`,
+`/btw`, `/update`, `/cd`, `/status`, `/reload`, `/highlights`.
+`TestCatalogDefersOpenCodeOnlyCommands` pins this list.
 
 ### 2. User commands (markdown files)
 

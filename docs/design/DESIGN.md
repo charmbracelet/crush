@@ -1017,8 +1017,8 @@ pinned blocks, and the currently focused block.
 - A child that is waiting uses `◷`, not a spinner.
 - Finished rows are static.
 - `reduceMotion` freezes the spinner to `◐` and removes the home dock
-  animation. The home arc stops on its current frame rather than substituting
-  `◐`; that substitution is a known gap recorded in §8.
+  animation. The home arc, connecting chip, busy line, and subagent rows all
+  substitute the static half ring.
 - No transitions longer than 120ms. The home dock keeps its existing
   three-frame settle.
 
@@ -1243,7 +1243,7 @@ for design intent and the status board for progress.
 | S2 | Custom commands, MCP prompts, skills; arguments | Implemented |
 | S3 | Raised block primitive with agent tint, pending, hover | Implemented |
 | S4 | Composer/footer subagent state, labels, placeholders, queue guard | Implemented |
-| S5 | Command mapping, goldens, documentation | Planned |
+| S5 | Command mapping, goldens, documentation | Implemented |
 
 ### 5.3 Status tracking
 
@@ -1336,16 +1336,25 @@ Implemented in `composerFooterRow`, `composerSourceLabel`, and
   for an editor-context file label is superseded.
 - Placeholder target is `Ask anything…` on the home screen (section 3.3.4)
   and `Ask anything "<example>"` / `Run a command "<example>"` in the session
-  composer. The home screen currently ships `What shall we build?`; closing
-  that gap is S5 work, not a design change.
+  composer. The home screen uses `Ask anything…`.
 - Keep the 44-column gate and the existing metadata drop order. A slash
   command that needs an idle agent reports a warning instead of queueing.
 
-### 7.3 Polish (S5)
+### 7.3 Polish (S5, implemented)
 
-Complete the command mapping/deferrals, decide `/variants`, decide or defer
-quote-aware arguments, refresh wide and narrow goldens with reviewed diffs,
-and align the command docs and status board with this document.
+Closed the P0 parity work:
+
+- **Command mapping.** Every ported command has its intended slash
+  name/alias, and OpenCode-only commands stay absent. `select_reasoning_effort`
+  and `toggle_thinking` remain palette-only.
+- **`/variants`.** Deferred. Crush exposes reasoning effort as the palette's
+  provider-dependent "Reasoning effort" drill-in; a `/variants` alias would
+  imply a model-variant picker that does not exist.
+- **Quote-aware arguments.** Deferred. Trailing text is split on whitespace
+  and mapped positionally (section 6.3).
+- **Goldens and docs.** Wide and narrow goldens were refreshed with reviewed
+  diffs; `docs/commands/README.md` and the status board match the catalog and
+  this document.
 
 ## 8. Implementation status and known gaps
 
@@ -1367,16 +1376,17 @@ In addition to section 4's delegation work, the current tree implements:
   composer uses the `Ask anything "<example>"` / `Run a command "<example>"`
   placeholders. Prompt-producing slash commands warn instead of queueing
   while the agent is busy.
+- **Polish (S5).** The home prompt reads `Ask anything…`; reduced motion
+  substitutes the static half ring for the home arc and subagent rows. The
+  command mapping is pinned by tests, `/variants` and quote-aware arguments
+  are explicitly deferred, and the goldens and command docs match the
+  catalog.
 
 Known gaps against this design, all scheduled above:
 
-- Home arc does not yet substitute a static glyph under reduced motion
-  (section 3.2.5); the spinner clock already freezes.
 - Chips and inline image previews, per-step token table, per-tool panels,
   grouped activity rows, peek pane, drilled-in breadcrumb, delegation budget
   summary and map command (parity checklist P1 items / later).
-- Home placeholder currently reads `What shall we build?`, not the
-  `Ask anything…` target in section 3.3.4 (S5).
 
 ## 9. Document index
 

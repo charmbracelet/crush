@@ -222,8 +222,8 @@ block as DESIGN.md §7.1; item 1 is the panel primitive it reuses.
   - resolve the placeholder to the decided target in DESIGN.md §7.2
     (`Ask anything "<example>"` / `Run a command "<example>"` in the session
     composer, `Ask anything…` on home); the session composer consumes
-    `askExample` / `shellExample` through `clipPlaceholder`, while home
-    remains `What shall we build?` until S5,
+    `askExample` / `shellExample` through `clipPlaceholder`, and home uses
+    the quiet `Ask anything…` prompt,
   - mention attachments are not restored on undo/redo because the textarea
     has no undo,
   - **generation indicator:** while any subagent is running, the footer must
@@ -240,8 +240,8 @@ block as DESIGN.md §7.1; item 1 is the panel primitive it reuses.
   custom commands and MCP prompts warn instead of queueing while the agent
   is busy. Footer hover brightening is intentionally not implemented:
   DESIGN.md gives the footer no action, so a brightness-only affordance
-  would imply a click that does not exist. The home placeholder stays
-  `What shall we build?` until S5.
+  would imply a click that does not exist. The home placeholder uses
+  `Ask anything…`.
 
 ---
 

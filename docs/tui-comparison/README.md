@@ -235,8 +235,7 @@ model list) has been replaced with a single-action landing screen. Captures:
 
 The screen is deliberately quiet: a centered spaced wordmark in a 76-column
 measure, a hairline left column, the working directory and branch, one focused
-composer targeting the `Ask anything…` design target (the shipped prompt
-reads `What shall we build?`), a breathing readiness dot with
+composer asking `Ask anything…`, a breathing readiness dot with
 the current model, and a single hint row (`tab agents · ctrl+p commands` when
 ready, `ctrl+l set up` with no model, `? help` when narrow, `esc interrupt`
 while working) above a footer with the working directory left and the version

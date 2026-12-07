@@ -433,5 +433,5 @@ func TestComposerPlaceholderResolvesTargets(t *testing.T) {
 
 	u.bangMode = false
 	u.homePrompt = true
-	require.Equal(t, "What shall we build?", u.composerPlaceholder())
+	require.Equal(t, homePlaceholder, u.composerPlaceholder())
 }

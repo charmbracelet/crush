@@ -82,6 +82,24 @@ func TestCatalogSystemSlashNames(t *testing.T) {
 	}
 }
 
+// TestCatalogDefersOpenCodeOnlyCommands pins the S5 command mapping: commands
+// with no Crush equivalent stay absent from the slash surface. /variants is
+// deliberately deferred because reasoning effort is a palette-only drill-in.
+func TestCatalogDefersOpenCodeOnlyCommands(t *testing.T) {
+	t.Parallel()
+
+	cmdList := BuildCatalog(catalogFixture(), nil, nil)
+	for _, name := range []string{
+		"variants", "open", "rename", "timeline", "find", "fork", "undo",
+		"redo", "copy", "export", "agents", "usage", "speed", "connect",
+		"pair", "plugins", "diff", "stats", "terminal", "btw", "update",
+		"cd", "status", "reload", "highlights",
+	} {
+		_, ok := LookupSlash(cmdList, name)
+		require.False(t, ok, "/%s is deferred and must not resolve", name)
+	}
+}
+
 // TestCatalogAliasesResolve verifies every declared alias resolves, lookups
 // are case-insensitive, and palette aliases stay their own field.
 func TestCatalogAliasesResolve(t *testing.T) {

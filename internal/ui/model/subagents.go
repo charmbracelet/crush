@@ -77,6 +77,10 @@ func (m *UI) subAgentRow(status chat.DispatchStatus, width int) string {
 	now := time.Now()
 
 	icon := t.Resource.WorkingIcon.Render(subAgentSpinner(now))
+	if m.reduceMotion {
+		// Reduced motion keeps the working state glyph static.
+		icon = t.Resource.WorkingIcon.Render(ensoHalf)
+	}
 	state := "starting"
 	switch {
 	case !status.Running:

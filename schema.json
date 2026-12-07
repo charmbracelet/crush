@@ -956,6 +956,16 @@
           "description": "Disable automatic conversation summarization",
           "default": false
         },
+        "auto_summarize_threshold": {
+          "type": "integer",
+          "maximum": 99,
+          "minimum": 1,
+          "description": "Percentage of the model's context window that may fill before the conversation is automatically summarized. Unset keeps the default: 20k tokens left for windows over 200k tokens, otherwise 80% used.",
+          "examples": [
+            70,
+            90
+          ]
+        },
         "compaction": {
           "$ref": "#/$defs/CompactionOptions",
           "description": "Context compaction options"

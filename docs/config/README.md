@@ -1407,6 +1407,10 @@ Integer Keys:
                                    (default 0)
   cache-warming-interval int       seconds a tool runs before each cache
                                    warming request (default 240)
+  auto-summarize-threshold int     percentage of the context window that may
+                                   fill before the conversation is
+                                   summarized, 1 to 99 (default: 20k tokens
+                                   left on windows over 200k, otherwise 80)
 
 List Keys:
   context-path string             append a project context path

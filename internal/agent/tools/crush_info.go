@@ -406,6 +406,9 @@ func writeOptions(b *strings.Builder, cfg *config.ConfigStore) {
 	opts = append(opts, kv{"auto_lsp", fmt.Sprintf("%v", autoLSP)})
 	autoSummarize := !c.Options.DisableAutoSummarize
 	opts = append(opts, kv{"auto_summarize", fmt.Sprintf("%v", autoSummarize)})
+	if p := c.Options.GetAutoSummarizeThreshold(); p > 0 {
+		opts = append(opts, kv{"auto_summarize_threshold", fmt.Sprintf("%d%%", p)})
+	}
 
 	// A compaction sizes its retained tail from the model's context window, so
 	// report the override when there is one rather than a number that would be

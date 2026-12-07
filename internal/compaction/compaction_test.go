@@ -49,6 +49,7 @@ func TestReserve(t *testing.T) {
 		name            string
 		contextWindow   int64
 		maxOutputTokens int64
+		threshold       int
 		want            int64
 	}{
 		{name: "unknown window reserves nothing", contextWindow: 0, want: 0},
@@ -63,12 +64,16 @@ func TestReserve(t *testing.T) {
 		{name: "pending completion is capped at a quarter of the window", contextWindow: 200_000, maxOutputTokens: 120_000, want: 50_000},
 		{name: "fixed buffer wins until the completion exceeds it", contextWindow: 1_000_000, maxOutputTokens: 10_000, want: 20_000},
 		{name: "completion above the fixed buffer is honored", contextWindow: 1_000_000, maxOutputTokens: 100_000, want: 100_000},
+		{name: "threshold replaces the fixed buffer", contextWindow: 1_000_000, threshold: 50, want: 500_000},
+		{name: "threshold replaces the small window ratio", contextWindow: 200_000, threshold: 90, want: 20_000},
+		{name: "threshold near the edge", contextWindow: 128_000, threshold: 99, want: 1_280},
+		{name: "pending completion still fits under a late threshold", contextWindow: 200_000, maxOutputTokens: 30_000, threshold: 95, want: 30_000},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, tt.want, Reserve(tt.contextWindow, tt.maxOutputTokens))
+			require.Equal(t, tt.want, Reserve(tt.contextWindow, tt.maxOutputTokens, tt.threshold))
 		})
 	}
 }
@@ -76,14 +81,17 @@ func TestReserve(t *testing.T) {
 func TestShouldCompact(t *testing.T) {
 	t.Parallel()
 
-	require.False(t, ShouldCompact(999_999, 0, 0), "an unknown window must never trigger compaction")
-	require.False(t, ShouldCompact(100_000, 200_000, 0))
-	require.True(t, ShouldCompact(160_000, 200_000, 0), "reserve is 40k, so 160k used is at the line")
-	require.False(t, ShouldCompact(159_999, 200_000, 0))
+	require.False(t, ShouldCompact(999_999, 0, 0, 0), "an unknown window must never trigger compaction")
+	require.False(t, ShouldCompact(999_999, 0, 0, 50), "a threshold must not trigger compaction on an unknown window")
+	require.False(t, ShouldCompact(100_000, 200_000, 0, 0))
+	require.True(t, ShouldCompact(160_000, 200_000, 0, 0), "reserve is 40k, so 160k used is at the line")
+	require.False(t, ShouldCompact(159_999, 200_000, 0, 0))
 	// The 64k completion is capped to a 50k reserve, so the session has to
 	// compact once 50k or less is left rather than at the usual 40k.
-	require.False(t, ShouldCompact(149_999, 200_000, 64_000))
-	require.True(t, ShouldCompact(150_000, 200_000, 64_000), "a pending completion must fit before the next request")
+	require.False(t, ShouldCompact(149_999, 200_000, 64_000, 0))
+	require.True(t, ShouldCompact(150_000, 200_000, 64_000, 0), "a pending completion must fit before the next request")
+	require.True(t, ShouldCompact(100_000, 200_000, 0, 50), "a 50% threshold compacts at half the window")
+	require.False(t, ShouldCompact(99_999, 200_000, 0, 50))
 }
 
 func TestPlanKeepsNothingWhenTheTranscriptFits(t *testing.T) {

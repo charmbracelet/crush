@@ -40,6 +40,7 @@ import (
 //	option pinentry-cache-timeout 300
 //	option coreutils turtle
 //	option default-mode plan
+//	option auto-summarize-threshold 90
 //	option experimental client-server true
 //	option cache-warming true
 //	option cache-warming-interval 240
@@ -137,6 +138,16 @@ func handleOption(ctx context.Context, args []string, stdin io.Reader, stdout, s
 		}
 		o["coreutils"] = val
 		slog.Info("Option set in shell config", "key", key, "value", val)
+		return nil
+	}
+
+	if key == "auto-summarize-threshold" {
+		n, err := strconv.Atoi(strings.TrimSuffix(val, "%"))
+		if err != nil || n < 1 || n > 99 {
+			return usage(stderr, fmt.Sprintf("option: auto-summarize-threshold expects a percentage between 1 and 99, got %q", val))
+		}
+		o["auto_summarize_threshold"] = n
+		slog.Info("Option set in shell config", "key", key, "value", n)
 		return nil
 	}
 

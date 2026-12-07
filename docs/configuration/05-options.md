@@ -69,6 +69,10 @@ Integer Keys:
                                    (default 0)
   cache-warming-interval int       seconds a tool runs before each cache
                                    warming request (default 240)
+  auto-summarize-threshold int     percentage of the context window that may
+                                   fill before the conversation is
+                                   summarized, 1 to 99 (default: 20k tokens
+                                   left on windows over 200k, otherwise 80)
 
 List Keys:
   context-path string             append a project context path
@@ -113,6 +117,13 @@ A few details worth knowing:
   the root of the Git repository, or creates one in the working directory.
 - `max-background-jobs` applies per session. Across all sessions, at most 500
   jobs run at once, or this many if it is higher.
+- `auto-summarize-threshold` sets how full the model's context window may get,
+  in percent, before Crush summarizes the conversation. `option
+  auto-summarize-threshold 90` summarizes once 90% of the window is used.
+  Without it, Crush summarizes when 20k tokens are left on windows larger
+  than 200k tokens, and at 80% on smaller ones. Either way, Crush summarizes
+  earlier when the model's next reply would not fit in what is left. It has
+  no effect when `auto-summarize` is off.
 - For `export`ed variables, see
   [Environment variables](/configuration/index#environment-variables).
 
@@ -146,6 +157,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option max-background-jobs`         | `options.max_background_jobs`               |
 | `option pinentry-cache-timeout`      | `options.pinentry_cache_timeout`            |
 | `option cache-warming-interval`      | `options.cache_warming_interval`            |
+| `option auto-summarize-threshold`    | `options.auto_summarize_threshold`          |
 | `option context-path`                | `options.context_paths`                     |
 | `option global-context-path`         | `options.global_context_paths`              |
 | `option skill-path`                  | `options.skills_paths`                      |

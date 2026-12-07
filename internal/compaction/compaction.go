@@ -177,7 +177,11 @@ func RegionLimit(contextWindow int64) int64 {
 // reject a request outright when prompt plus max_tokens exceeds the context
 // window, so a pending completion that does not fit has to be paid for before
 // the cliff edge rather than at it.
-func Reserve(contextWindow, maxOutputTokens int64) int64 {
+//
+// thresholdPercent is how much of the window may fill before compacting, as
+// configured by the user; 0 keeps the built-in reserve. The pending
+// completion still raises the reserve either way.
+func Reserve(contextWindow, maxOutputTokens int64, thresholdPercent int) int64 {
 	if contextWindow <= 0 {
 		return 0
 	}
@@ -185,6 +189,9 @@ func Reserve(contextWindow, maxOutputTokens int64) int64 {
 	reserve := int64(float64(contextWindow) * smallContextWindowRatio)
 	if contextWindow > largeContextWindowThreshold {
 		reserve = largeContextWindowBuffer
+	}
+	if thresholdPercent > 0 {
+		reserve = contextWindow * int64(100-thresholdPercent) / 100
 	}
 
 	if maxOutputTokens > 0 {
@@ -201,11 +208,11 @@ func Reserve(contextWindow, maxOutputTokens int64) int64 {
 // round trip is at risk. An unknown context window disables automatic
 // compaction, which keeps custom and local models from being summarized away
 // on their first turn.
-func ShouldCompact(used, contextWindow, maxOutputTokens int64) bool {
+func ShouldCompact(used, contextWindow, maxOutputTokens int64, thresholdPercent int) bool {
 	if contextWindow <= 0 {
 		return false
 	}
-	return contextWindow-used <= Reserve(contextWindow, maxOutputTokens)
+	return contextWindow-used <= Reserve(contextWindow, maxOutputTokens, thresholdPercent)
 }
 
 // Cut is the outcome of measuring a transcript against a Policy.

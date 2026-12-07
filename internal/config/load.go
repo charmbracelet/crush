@@ -219,6 +219,10 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		return nil, fmt.Errorf("invalid default mode configuration: %w", err)
 	}
 
+	if err := cfg.ValidateAutoSummarizeThreshold(); err != nil {
+		return nil, fmt.Errorf("invalid auto-summarize configuration: %w", err)
+	}
+
 	if !isInsideWorktree(workingDir) {
 		const depth = 2
 		const items = 100
@@ -1870,6 +1874,18 @@ func (c *Config) ValidateDefaultMode() error {
 	default:
 		return fmt.Errorf("unknown default mode %q, expected normal, yolo, sysadmin, or plan", string(c.Options.DefaultMode))
 	}
+}
+
+// ValidateAutoSummarizeThreshold rejects thresholds outside 1-99 percent, so
+// a typo fails at startup instead of summarizing every turn or never.
+func (c *Config) ValidateAutoSummarizeThreshold() error {
+	if c.Options == nil || c.Options.AutoSummarizeThreshold == nil {
+		return nil
+	}
+	if p := *c.Options.AutoSummarizeThreshold; p < 1 || p > 99 {
+		return fmt.Errorf("auto_summarize_threshold %d is out of range, expected a percentage between 1 and 99", p)
+	}
+	return nil
 }
 
 // ValidatePromptNames rejects any key in prompts that is not a built-in

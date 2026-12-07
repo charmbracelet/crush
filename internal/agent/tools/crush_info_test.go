@@ -287,6 +287,14 @@ func TestCrushInfo_AutoSummarizeInversion(t *testing.T) {
 	})
 	outputTrue := buildCrushInfo(cfgTrue, nil, nil, nil, nil)
 	require.Contains(t, outputTrue, "auto_summarize = true")
+	require.NotContains(t, outputTrue, "auto_summarize_threshold")
+
+	threshold := 90
+	cfgThreshold := config.NewTestStore(&config.Config{
+		Providers: csync.NewMap[string, config.ProviderConfig](),
+		Options:   &config.Options{AutoSummarizeThreshold: &threshold},
+	})
+	require.Contains(t, buildCrushInfo(cfgThreshold, nil, nil, nil, nil), "auto_summarize_threshold = 90%")
 }
 
 func TestCrushInfo_NoSecrets(t *testing.T) {

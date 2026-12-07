@@ -29,7 +29,7 @@ Last updated: 2026-12-07.
 | [`opencode-parity-todos.md`](opencode-parity-todos.md) | **In progress** (items 6, 13–15, 17, 19 done; retry section not started) | OpenCode parity: tool views, session screen, retry logic |
 | Session screen P0 (S0–S5) | S0–S5 **implemented** (PR #3) | Tracked in `docs/design/DESIGN.md` §§5–8; no separate plan file |
 | Home screen (H1) | **Implemented** | Tracked in `docs/design/DESIGN.md` §§5.2, 8; no separate plan file |
-| [`design-phase4.md`](design-phase4.md) | **Partial** — Step 0 + data-model half of Step 1 done; rest planning | UI Phase 4: baseline/golden harness, agent identity colors, delegation tree |
+| [`design-phase4.md`](design-phase4.md) | **Partial** — Steps 0–1 implemented; Step 2 planning only | UI Phase 4: baseline/golden harness, agent identity colors, delegation tree |
 | [`test-improvements-plan.md`](test-improvements-plan.md) | **Implemented** U1–U12; U4 (golden regen) blocked | Test suite runtime/stability work derived from `TESTS_IMPROVEMENTS.md` |
 | [`TESTS_IMPROVEMENTS.md`](TESTS_IMPROVEMENTS.md) | **Analysis** (source for the plan above) | Read-only investigation of the Go test suite |
 | [`custom-agents.md`](custom-agents.md) | **Proposal** — not implemented | Markdown-defined named agents with YAML frontmatter |
@@ -54,8 +54,7 @@ detail.
   parity harness. Google/Bedrock are unavailable under
   `liteprovider,nobedrock,nogoogle` until then.
 - **`build-size-and-time`:** Tier 4 remains analysis (not implemented).
-- **`design-phase4`:** Step 1 agent identity colors and Step 2 delegation-tree
-  primitives remain.
+- **`design-phase4`:** Step 2 delegation-tree projection primitives remain.
 - **`test-improvements-plan`:** U4 golden regeneration is blocked on a working
   local toolchain.
 - **`opencode-parity-todos`:** all P0/P1/P2 items except 6, 13–15, 17, 19, and

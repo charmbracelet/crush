@@ -78,7 +78,9 @@ type like `ollama`, `lmstudio`, `llamacpp`; legacy values `openai`, `openai-comp
 `--disable BOOL`, `--flat-rate BOOL`, `--discover-models BOOL`,
 `--system-prompt-prefix TEXT`, `--extra-header KEY VALUE` (repeatable),
 `--extra-body JSON`, `--provider-options JSON`, `--aws-auth-refresh CMD`
-(Bedrock only: command run when AWS credentials expire).
+(Bedrock only: command run when AWS credentials expire),
+`--session-affinity-header NAME` (one more header carrying the session hash,
+e.g. `x-litellm-session-id` for LiteLLM session affinity).
 
 OAuth sign-in flags — any of them marks the provider as one `crush login
 <id>` can authenticate. `--oauth-issuer` plus `--oauth-client-id` are enough

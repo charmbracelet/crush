@@ -140,6 +140,13 @@ type ProviderConfig struct {
 	// lenient nounset, $(echo), or literal "") is omitted from the
 	// outgoing request rather than sent as "Header:".
 	ExtraHeaders map[string]string `json:"extra_headers,omitempty" jsonschema:"description=Additional HTTP headers to send with requests"`
+	// SessionAffinityHeader names an extra header that carries the
+	// session hash on every LLM request, for gateways that pin a
+	// session to one backend by their own header (LiteLLM reads
+	// x-litellm-session-id, OpenCode x-opencode-session). It is sent in
+	// addition to x-session-id and x-session-affinity. Empty falls back
+	// to the catwalk provider's session_affinity_header.
+	SessionAffinityHeader string `json:"session_affinity_header,omitempty" jsonschema:"description=Extra header that carries the session hash for gateway session affinity,example=x-litellm-session-id"`
 	// ExtraBody is merged verbatim into OpenAI-compatible request
 	// bodies. String values are NOT shell-expanded: this is a plain
 	// JSON passthrough so that arbitrary provider-extension fields

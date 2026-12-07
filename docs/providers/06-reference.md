@@ -45,6 +45,8 @@ Flags:
       --extra-body JSON             merge a JSON object into request bodies
       --provider-options JSON       merge a provider-specific JSON object
       --aws-auth-refresh string     command run when AWS credentials expire (Bedrock only)
+      --session-affinity-header name
+                                    extra header carrying the session hash
 ```
 
 <code-group>
@@ -87,6 +89,10 @@ A few flags in more detail:
 - `--extra-body` only applies to providers that speak an OpenAI-compatible
   API.
 - `--aws-auth-refresh` is covered in [Amazon Bedrock](/providers/bedrock).
+- `--session-affinity-header` names one more header that carries the session
+  hash, beside `x-session-id` and `x-session-affinity`, for gateways that
+  route on a header of their own. See
+  [Session affinity headers](/providers/custom#session-affinity-headers).
 
 Headers whose value resolves to the empty string (an unset `$VAR`, a
 `$(...)` that prints nothing, or a literal `""`) are dropped from the

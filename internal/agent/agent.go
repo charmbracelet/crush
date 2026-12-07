@@ -944,20 +944,33 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	largeModel := call.Model
 	systemPrompt := a.systemPrompt.Get()
 	promptPrefix := a.systemPromptPrefix.Get()
-	var instructions strings.Builder
 
-	for _, server := range mcp.GetStatesFor(a.cfg) {
-		if server.State != mcp.StateConnected {
-			continue
-		}
-		if s := server.Client.InitializeResult().Instructions; s != "" {
-			instructions.WriteString(s)
-			instructions.WriteString("\n\n")
+	// Sort by server name so the system-prompt prefix is byte-identical
+	// across requests: map iteration order is random, and any reordering
+	// invalidates the provider's prompt cache for every following message.
+	// Only connected servers contribute, so this also keeps the block
+	// stable as long as the connected set is.
+	states := mcp.GetStatesFor(a.cfg)
+	connected := make([]string, 0, len(states))
+	for name, server := range states {
+		if server.State == mcp.StateConnected && server.Client != nil {
+			connected = append(connected, name)
 		}
 	}
+	slices.Sort(connected)
+	serverInstructions := func() string {
+		var instructions strings.Builder
+		for _, name := range connected {
+			if s := states[name].Client.InitializeResult().Instructions; s != "" {
+				instructions.WriteString(s)
+				instructions.WriteString("\n\n")
+			}
+		}
+		return instructions.String()
+	}()
 
-	if s := instructions.String(); s != "" {
-		systemPrompt += "\n\n<mcp-instructions>\n" + s + "\n</mcp-instructions>"
+	if serverInstructions != "" {
+		systemPrompt += "\n\n<mcp-instructions>\n" + serverInstructions + "\n</mcp-instructions>"
 	}
 
 	if len(agentTools) > 0 {

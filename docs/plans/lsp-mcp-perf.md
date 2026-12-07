@@ -120,8 +120,13 @@ are process-global with refcounting.
 4. **CI/race parity.** Run `task test:race` and the full suite on a supported
    runner; the concurrency changes (init gate, `reinitCfg`/`reinitDesired`,
    catalog clone) have not been race-tested here.
-5. **Prompt-cache stability for DeepSeek/Hyper.** From
-   [`docs/perf/findings.md`](../perf/findings.md) Step 5: MCP instructions and
-   skill toggles change the system-prefix at runtime; explicit cache
-   breakpoints are only emitted for Anthropic/Bedrock/Vercel. Out of scope
-   here, but adjacent to MCP tool registration.
+5. **~~Prompt-cache stability~~ Prefix churn fixed** (agent.go): the
+   `<mcp-instructions>` block was built by iterating a map, so its byte order
+   changed per request and invalidated the provider's prompt cache for every
+   following message, on every provider (not just DeepSeek/Hyper). Servers are
+   now sorted by name before their instructions are appended. Explicit
+   `cache_control` breakpoints remain limited to Anthropic/Bedrock/Vercel,
+   which is correct: OpenAI-compatible providers (Zen, Groq, Hyper, ...) have
+   no such API and rely on automatic prefix caching, so a stable prefix is the
+   only lever. Remaining: MCP servers connecting mid-session still change the
+   prefix once; a longer-lived fix would pin the instructions block.

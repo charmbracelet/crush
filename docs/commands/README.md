@@ -4,23 +4,26 @@ This document explains how "`/something`" commands work in the Crush TUI and
 where to change things when adding or modifying a command. It is written for
 developers, not end users.
 
-> Line numbers in this document are anchors, not contracts: prefer searching
-> for the named symbol when the code has moved.
+> **Design authority:** `docs/design/DESIGN.md` §6. Line numbers here are
+> anchors, not contracts: prefer searching for the named symbol when the
+> code has moved.
 
 ## TL;DR
 
-- `/` is **not** parsed as an inline `/name arg` command. `Editor.Commands`
-  (`/`) opens the **command palette**, but only when the editor is empty.
-  `ctrl+p` (`KeyMap.Commands`) opens the same palette from anywhere.
+- `/` on a **non-empty** session prompt is literal. On an empty session
+  prompt it is typed and opens inline command completion; Enter or Tab runs a
+  no-argument command, and trailing text is mapped to its arguments. Unknown
+  names fall through as normal prompts. See `docs/design/DESIGN.md` §6.
+- `Editor.Commands` (`/`) still opens the palette on the **home** screen only.
+  `ctrl+p` (`KeyMap.Commands`) opens the palette from anywhere.
 - The palette is a filterable dialog with three tabs: **System**, **User**
   (custom markdown commands + user-invocable skills), and **MCP** (MCP server
   prompts).
-- Selecting an item yields an `Action` value; `UI.handleDialogMsg` dispatches
-  it. Most actions either open another dialog, mutate UI/app state, or end in
+- Selecting an item yields an `Action` value; `UI.applyAction` dispatches it
+  for both the palette and typed slash commands. Most actions either open another dialog, mutate UI/app state, or end in
   `UI.sendMessage(content)`.
-- To add a built-in command: add a `CommandItem` in
-  `dialog.Commands.defaultCommands()` and handle its `Action` in
-  `UI.handleDialogMsg`.
+- To add a built-in command: add a `Command` in `dialog.BuildCatalog` and
+  handle its `Action` in `UI.applyAction`.
 - To add a user command: drop a `.md` file in a commands directory; no Go code
   changes are needed.
 
@@ -28,7 +31,9 @@ developers, not end users.
 
 | Input | Result |
 | --- | --- |
-| `/` on an empty editor | Opens the commands palette (`ui.go` → `openCommandsDialog`) |
+| `/` on an empty session editor | Types `/` and opens inline command completion (`ui.go` → `openSlashCompletions`) |
+| `/` on the home screen | Opens the commands palette (`ui.go` → `openCommandsDialog`) |
+| `/name` then Enter (`editor`) | Runs a known no-argument command; unknown names are sent as prompts |
 | `ctrl+p` anywhere (including a non-empty editor) | Opens/brings the palette to front |
 | Type in the palette | Filters the current tab's items (`list.SetFilter`) |
 | `↑`/`↓` (wrapping) | Move selection |
@@ -38,23 +43,26 @@ developers, not end users.
 | `esc` | Closes the palette |
 
 The palette is a `dialog.Dialog` rendered on top of everything else through
-`dialog.Overlay`. All key messages are routed to the front dialog first
+`dialog.Overlay`. When a dialog is open, key messages go to it first
 (`UI.handleKeyPressMsg` → `handleDialogMsg` when `m.dialog.HasDialogs()`).
+Typed slash commands do not need a dialog: their actions reach `UI.applyAction`
+through a top-level `slashActionMsg`.
 
 ## Architecture: end-to-end flow
 
 ```
- "/" or ctrl+p
-   │
-   ▼
-UI.openCommandsDialog()                       internal/ui/model/ui.go
-   │  dialog.NewCommands(com, sessionID, hasSession, hasTodos, hasQueue,
-   │                     transparent, customCommands, mcpPrompts)
-   ▼
-dialog.Commands (picker: System | User | MCP tabs)
-   │  HandleMsg(enter) → CommandItem.Action()
-   ▼
-UI.handleDialogMsg(action)                    internal/ui/model/ui.go
+ ctrl+p                  "/" on empty session editor
+   │                              │
+   ▼                              ▼
+UI.openCommandsDialog()     UI.openSlashCompletions()  internal/ui/model/ui.go
+   │                              │
+   │  dialog.NewCommands(...)     │  dialog.BuildCatalog(...) → completion values
+   ▼                              ▼
+dialog.Commands (tabs)      completions popup (command mode)
+   │  HandleMsg(enter)           │  Enter → CommandSelectionMsg
+   ▼                              ▼
+UI.applyAction(action)  ←  slashActionMsg  ←  UI.runSlashCommand
+   internal/ui/model/ui.go
    ├── ActionOpenDialog{...} / ActionNewSession / ActionToggle* / ...  → state change
    ├── ActionRunCustomCommand  → [arguments dialog] → substituteArgs → UI.sendMessage
    ├── ActionAttachSkill       → UI.attachSkill  → markdown attachment in composer
@@ -80,12 +88,14 @@ only update `UI.customCommands` / `UI.mcpPrompts` for the next open.
 
 ### 1. System commands
 
-Defined in `dialog.Commands.defaultCommands()`
-(`internal/ui/dialog/commands.go`). Each entry is a `CommandItem`:
+Defined in `BuildCatalog` (`internal/ui/dialog/catalog.go`), which returns
+`dialog.Command` values; `dialog.Commands.systemCommandGroups()` maps them to
+`CommandItem` rows for the palette:
 
 ```go
-NewCommandItem(c.com.Styles, "new_session", "New Session", "ctrl+n", ActionNewSession{}).
-    WithAliases("clear")
+Command{ID: "new_session", Title: "New session", Shortcut: "ctrl+n",
+    Action: ActionNewSession{}, Aliases: []string{"clear"},
+    Slash: &Slash{Name: "new", Aliases: []string{"clear"}}}
 ```
 
 Fields: `id` (stable identity, used by `rebuildCommandItems` to keep selection),
@@ -189,8 +199,10 @@ joined with spaces) and emits `sendMessageMsg`.
 | File | Role |
 | --- | --- |
 | `internal/ui/model/keys.go` | `/` (editor) and `ctrl+p` (global) bindings |
-| `internal/ui/model/ui.go` | Triggers, async loading, `handleDialogMsg` action dispatch, `sendMessage`, `substituteArgs`, `attachSkill`, `runMCPPrompt` |
-| `internal/ui/dialog/commands.go` | Palette `Dialog`: tabs, key handling, filtering, `defaultCommands()` |
+| `internal/ui/model/ui.go` | Triggers, async loading, `applyAction` dispatch, `sendMessage`, `substituteArgs`, `attachSkill`, `runMCPPrompt` |
+| `internal/ui/model/slash.go` | Slash parsing, lookup, completion values, dispatch |
+| `internal/ui/dialog/catalog.go` | Shared catalog for the palette and slash completion |
+| `internal/ui/dialog/commands.go` | Palette `Dialog`: tabs, key handling, filtering |
 | `internal/ui/dialog/commands_item.go` | `CommandItem`: filter text, aliases, shortcut, rendering |
 | `internal/ui/dialog/arguments.go` | Argument collection dialog |
 | `internal/ui/dialog/actions.go` | All `Action*` type definitions |
@@ -207,15 +219,12 @@ joined with spaces) and emits `sendMessageMsg`.
 
 1. Define an `Action` struct in `internal/ui/dialog/actions.go` if an existing
    one doesn't fit. Keep it a plain data type (no behavior).
-2. Append a `CommandItem` in `dialog.Commands.defaultCommands()`:
-   ```go
-   commands = append(commands,
-       NewCommandItem(c.com.Styles, "my_id", "My Command", "ctrl+x", ActionMyCommand{}))
-   ```
-   Guard it with the relevant conditions (`c.hasSession`, model capabilities,
-   config values) and add `.WithAliases(...)` so the filter finds it by
-   intuitive words. Verify the item appears when you type its title/alias.
-3. Add a `case dialog.ActionMyCommand:` to `UI.handleDialogMsg` in
+2. Append a `Command` in `dialog.BuildCatalog` with the row fields and a
+   `Slash` identity. Guard it with the relevant conditions (`hasSession`,
+   model capabilities, config values) and add palette aliases so the filter
+   finds it by intuitive words. Verify the item appears in both the palette
+   and the slash completion.
+3. Add a `case dialog.ActionMyCommand:` to `UI.applyAction` in
    `internal/ui/model/ui.go`. Close the palette (`m.dialog.CloseFrontDialog()`),
    do the work via `m.com.Workspace.*` if it needs app state, and return any
    `tea.Cmd` through `cmds`. **Do not do I/O in `Update`;** return a `tea.Cmd`
@@ -226,8 +235,9 @@ joined with spaces) and emits `sendMessageMsg`.
 
 ### Modify an existing command
 
-- Change its label/alias/condition in `defaultCommands()`.
-- Change its behavior in the matching `case` of `UI.handleDialogMsg`.
+- Change its label/palette aliases/slash identity/condition in
+  `dialog.BuildCatalog`.
+- Change its behavior in the matching `case` of `UI.applyAction`.
 - If the command needs to refresh an open palette, reuse the
   `userCommandsLoadedMsg` / `mcpPromptsLoadedMsg` pattern: update
   `UI.customCommands` / `UI.mcpPrompts` and call the dialog's `Set*`
@@ -250,7 +260,7 @@ joined with spaces) and emits `sendMessageMsg`.
    `previousCommandType`, `hasCommandTypes`, and `setCommandItems`.
 3. Load the new data asynchronously in `UI.Init` and handle its "loaded"
    message, mirroring `loadCustomCommands` / `loadMCPrompts`.
-4. Add an `Action*` and its handler in `UI.handleDialogMsg`.
+4. Add an `Action*` and its handler in `UI.applyAction`.
 
 ## Constraints and gotchas
 

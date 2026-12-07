@@ -1,5 +1,9 @@
 # Phase 4 Implementation Plan: Steps 0-2
 
+> **Design authority:** `docs/design/DESIGN.md`. This is an execution
+> record; "Phase 4" here is the delegation implementation phase, not the
+> session P0 delivery phase S4.
+
 Status: approved scope. Step 0 and the data-model half of Step 1 are
 implemented; agent identity colors (Step 1) and Step 2 remain planning only.
 This plan covers the first three independently mergeable steps from the

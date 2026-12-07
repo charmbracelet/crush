@@ -1,5 +1,9 @@
 # Session Commands: Phases 0–5 Implementation Plan
 
+> **Design authority:** `docs/design/DESIGN.md` §5–§7. Delivery phases here
+> are S0–S5 in that document's glossary; where this record diverges from the
+> original proposal, DESIGN.md records the authoritative decision.
+>
 > Status: Phases 0–2 **implemented** and committed on
 > `feat/session-slash-commands`; Phases 3–5 **planned, not implemented**.
 >

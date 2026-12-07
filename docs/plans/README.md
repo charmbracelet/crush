@@ -1,8 +1,12 @@
-# Plans and Todos — Single Source of Truth
+# Plans and Todos — Status Board
 
-This directory (`docs/plans/`) is the **only** home for planned work and its
-status. `docs/plans/README.md` (this file) is the index and status board:
-if a plan or todo is not listed here, it is not tracked.
+**Design authority:** [`docs/design/DESIGN.md`](../design/DESIGN.md). This
+board is the single source of truth for **status** only: it says where work
+stands, not what the work means. Phase names and design decisions come from
+DESIGN.md §5; if a plan here disagrees with DESIGN.md, DESIGN.md wins.
+
+This directory (`docs/plans/`) is the home for tracked work. If a plan or todo
+is not listed here, it is not tracked.
 
 Last updated: 2026-12-06.
 
@@ -23,7 +27,7 @@ Last updated: 2026-12-06.
 | [`build-size-and-time.md`](build-size-and-time.md) | **Implemented** Step 0, Tiers 1–3; Tier 4 is analysis only | Binary size and compile-time work: build tags, `liteprovider`, UPX |
 | [`liteprovider-implementation.md`](liteprovider-implementation.md) | **Implemented** C1–C7, C9; **C8 partial**; Google/Bedrock not ported | In-repo HTTP+SSE provider stack behind `-tags liteprovider` |
 | [`opencode-parity-todos.md`](opencode-parity-todos.md) | **In progress** (items 6, 15, 17, 19 done; retry section not started) | OpenCode parity: tool views, session screen, retry logic |
-| [`session-screen-p0-parity.md`](session-screen-p0-parity.md) | **Proposal** — Phase 0–1 implemented in `session-commands-phase01.md` | Session screen P0 parity incl. typed `/` commands |
+| [`session-screen-p0-parity.md`](session-screen-p0-parity.md) | **Historical proposal** — S0–S2 implemented; see DESIGN.md §§5–7 | Session screen P0 parity incl. typed `/` commands |
 | [`session-commands-phase01.md`](session-commands-phase01.md) | Phases 0–2 **implemented** (PR #3); Phases 3–5 **planned** | Shared command catalog + typed `/`; Phase 3 raised block, Phase 4 composer/footer, Phase 5 polish |
 | [`design-phase4.md`](design-phase4.md) | **Partial** — Step 0 + data-model half of Step 1 done; rest planning | UI Phase 4: baseline/golden harness, agent identity colors, delegation tree |
 | [`test-improvements-plan.md`](test-improvements-plan.md) | **Implemented** U1–U12; U4 (golden regen) blocked | Test suite runtime/stability work derived from `TESTS_IMPROVEMENTS.md` |
@@ -37,7 +41,7 @@ Last updated: 2026-12-06.
 | [`home-screen.md`](home-screen.md) | **Implemented** | DESIGN §3.3 home refinements: footer, status/hint rows, 44-col gate, wordmark, resume removal |
 
 Reference material (not plans): [`docs/design/DESIGN.md`](../design/DESIGN.md)
-(Phase 3 design proposal, partially implemented),
+(design authority; status tracked here and in its §§4, 8),
 [`docs/perf/findings.md`](../perf/findings.md) (investigation), and the
 [`docs/audit/`](../audit/) reports.
 

@@ -1,6 +1,9 @@
 # Session Screen P0 Parity Plan
 
-> Status: proposal. Nothing here is implemented yet.
+> Status: historical proposal. Delivery phases S0–S2 are implemented; S3–S5
+> are planned. **Design authority:** `docs/design/DESIGN.md` sections 5–7,
+> which supersede this proposal where they differ (notably slash collision
+> visibility and remaining-session behavior).
 >
 > Goal: reach P0 (foundational) parity with OpenCode's session screen,
 > including typed `/` commands, without changing the server or RPC surface.
@@ -324,9 +327,10 @@ Add `SlashName` rules in the catalog:
 - Names are lower-case, and spaces become `-`.
 
 Collision precedence, highest first: built-in, project custom, user custom,
-MCP prompt, skill. Colliding entries remain visible in autocomplete with a
-source label; submit resolves by precedence. This is deterministic and
-testable.
+MCP prompt, skill. Submit resolves by precedence. The authoritative decision
+is in `docs/design/DESIGN.md` §6.3: shadowed duplicates are dropped from the
+completion popup, while every entry remains in the catalog and the palette.
+This is deterministic and testable.
 
 ### 6.4 Slash trigger and parse
 
@@ -446,7 +450,7 @@ The block:
 - pads top/bottom 1 and left/right 2,
 - fills with `Messages.BlockRaised` (the raised surface),
 - colors the rule with the agent categorical color, dimming to the separator
-  when pending and brightening on hover,
+  when pending and brightening on hover (authoritative: DESIGN.md §7.1),
 - exposes a single-line variant for the queued dock.
 
 Add an agent color helper, for example
@@ -837,7 +841,7 @@ Legend: **Port** = expose the existing Crush command through slash;
 | Risk | Mitigation |
 | --- | --- |
 | Import cycle between `dialog`, `completions`, and `model` | Keep the registry in `dialog`; map to completion values in `model`; extract a neutral package only if a second consumer appears |
-| Command name collisions | Deterministic precedence plus source labels in autocomplete |
+| Command name collisions | Deterministic precedence; shadowed duplicates dropped from autocomplete (`DESIGN.md` §6.3) |
 | `/` breaks normal prompts or paths | Trigger only at offset 0; fall through unknown names |
 | Enter conflicts between autocomplete and submit | Completions handle keys first when open; explicit precedence table |
 | Multi-line prompts accidentally trigger | Parse only the first character of the whole prompt |

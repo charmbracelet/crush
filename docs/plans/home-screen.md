@@ -1,5 +1,8 @@
 # Home Screen Refinements (DESIGN §3.3, Phase 1) — Implementation Plan
 
+> **Design authority:** `docs/design/DESIGN.md` §3.3 and §5. This is an
+> execution record; "Phase 1" here means H1 in the DESIGN.md glossary.
+
 > Status: Implemented. All tests/goldens regenerated and green.
 >
 > Source of truth: `docs/design/DESIGN.md` §3.3 (lines ~458–530).

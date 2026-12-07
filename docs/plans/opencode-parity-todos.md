@@ -1,5 +1,10 @@
 # Tool Action Viewing — OpenCode Parity
 
+> **Authority:** `docs/design/DESIGN.md`. This file is a flat checklist, not a
+> design document; the P0/P1/P2 labels below are local checklist groups, not
+> DESIGN.md phase names. Where a checklist item describes UI behavior,
+> DESIGN.md sections 6–7 are authoritative.
+
 Concrete changes derived from comparing Crush's `internal/ui/chat/` against
 OpenCode's Rust TUI (`anomalyco/opencode`, `dev`,
 `packages/cli-rs/crates/tui/src/routes/session/tools/`).
@@ -172,8 +177,10 @@ against OpenCode's Rust TUI (`anomalyco/opencode`, `dev`,
 Covers message display, the input/composer, and pasted context. Item 13 reuses
 the panel primitive from item 1 where the shapes overlap.
 
-The P0 plan for typed `/` commands and the foundational session-screen work
-lives in [`session-screen-p0-parity.md`](session-screen-p0-parity.md).
+Typed `/` commands and the foundational session-screen work are specified in
+`docs/design/DESIGN.md` §§5–7 and tracked by
+`docs/plans/session-commands-phase01.md`. Item 13 below is the same raised
+block as DESIGN.md §7.1; item 1 is the panel primitive it reuses.
 
 ---
 
@@ -188,7 +195,8 @@ lives in [`session-screen-p0-parity.md`](session-screen-p0-parity.md).
     agent's categorical color; dim to `border.base` while queued/pending,
   - 2-col horizontal padding, 1-line top/bottom padding,
   - optional chip rows (skills, files) and image row above the body,
-  - hover darkens the fill; click is an optional action hook,
+  - hover **brightens the rule** (DESIGN.md §7.1); click is an optional
+    action hook,
   - reuse the panel (item 1) for the shell/edit/write blocks so the raised
     look is consistent everywhere.
 - **Acceptance:** a `block` struct renders like OpenCode's user block at any
@@ -204,9 +212,12 @@ lives in [`session-screen-p0-parity.md`](session-screen-p0-parity.md).
   - the frame, paste labels, attachment thumbnails, mention tracking,
     metadata row, queued dock, and cwd:branch footer are implemented; verify
     them together at wide and narrow widths,
-  - add footer hover brightening and the editor-context file label,
-  - resolve the placeholder: either match OpenCode's `Ask anything
-    "<example>"` / `Run a command "<example>"` or drop the unused
+  - add footer hover brightening; **true editor-context is deferred** —
+    only a mention/attachment label appears, and only when a source exists
+    (DESIGN.md §7.2),
+  - resolve the placeholder to the decided target in DESIGN.md §7.2
+    (`Ask anything "<example>"` / `Run a command "<example>"` in the session
+    composer, `Ask anything…` on home), then remove the now-unused
     `askExample` / `shellExample` / `clipPlaceholder` fields,
   - restore mention attachments on undo/redo, or document that the textarea
     has no undo,

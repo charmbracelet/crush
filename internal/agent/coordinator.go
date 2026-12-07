@@ -1050,20 +1050,21 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 	}
 
 	result := NewSessionAgent(SessionAgentOptions{
-		Models:               models,
-		SystemPrompt:         "",
-		IsSubAgent:           isSubAgent,
-		DisableAutoSummarize: c.cfg.Config().Options.DisableAutoSummarize,
-		Sessions:             c.sessions,
-		Messages:             c.messages,
-		Permissions:          c.permissions,
-		Cfg:                  c.cfg,
-		Prompts:              c.promptTexts,
-		Tools:                nil,
-		Notify:               c.notify,
-		RunComplete:          c.runComplete,
-		Hooks:                c.hookRunner,
-		titles:               &c.titles,
+		Models:                 models,
+		SystemPrompt:           "",
+		IsSubAgent:             isSubAgent,
+		DisableAutoSummarize:   c.cfg.Config().Options.DisableAutoSummarize,
+		AutoSummarizeThreshold: c.cfg.Config().Options.GetAutoSummarizeThreshold(),
+		Sessions:               c.sessions,
+		Messages:               c.messages,
+		Permissions:            c.permissions,
+		Cfg:                    c.cfg,
+		Prompts:                c.promptTexts,
+		Tools:                  nil,
+		Notify:                 c.notify,
+		RunComplete:            c.runComplete,
+		Hooks:                  c.hookRunner,
+		titles:                 &c.titles,
 	})
 
 	// The readiness goroutines below perform one-time setup — building the

@@ -194,7 +194,7 @@ type permissionService struct {
 	notificationBroker    *pubsub.Broker[PermissionNotification]
 	modeBroker            *pubsub.Broker[ModeChangedEvent]
 	workingDir            string
-	workingDirFn          func() string
+	workingDirFn          func(sessionID string) string
 	sessionPermissions    *csync.Map[PermissionKey, bool]
 	pendingRequests       *csync.Map[string, pendingRequest]
 	autoApproveSessions   map[string]bool
@@ -357,7 +357,7 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 	}
 
 	if dir == "." {
-		dir = s.dir()
+		dir = s.dir(opts.SessionID)
 	}
 	permission := PermissionRequest{
 		ID:          uuid.New().String(),
@@ -527,20 +527,21 @@ func (s *permissionService) PermissionMode() PermissionMode {
 }
 
 // NewPermissionService creates a permission service. An optional workingDirFn
-// makes the directory used for relative paths dynamic, so a runtime worktree
-// switch is reflected in permission prompts without recreating the service.
-// dir returns the directory currently used for relative paths.
-func (s *permissionService) dir() string {
+// resolves the directory used for relative paths from the requesting session,
+// so sessions in different worktrees get correct prompts without recreating
+// the service.
+// dir returns the directory currently used for relative paths for a session.
+func (s *permissionService) dir(sessionID string) string {
 	if s.workingDirFn != nil {
-		if dir := s.workingDirFn(); dir != "" {
+		if dir := s.workingDirFn(sessionID); dir != "" {
 			return dir
 		}
 	}
 	return s.workingDir
 }
 
-func NewPermissionService(workingDir string, allowedTools []string, observer PromptObserver, workingDirFn ...func() string) Service {
-	var dirFn func() string
+func NewPermissionService(workingDir string, allowedTools []string, observer PromptObserver, workingDirFn ...func(sessionID string) string) Service {
+	var dirFn func(sessionID string) string
 	if len(workingDirFn) > 0 {
 		dirFn = workingDirFn[0]
 	}

@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
@@ -97,12 +96,8 @@ type RuntimeOverrides struct {
 // as immutable: a mutator clones, mutates the clone, and swaps it in under
 // writeMu rather than mutating the live Config in place.
 type ConfigStore struct {
-	config     *Config
-	workingDir string
-	// activeWorkingDir is the runtime working-directory override used when a
-	// session switches into a worktree. Config is still discovered and
-	// reloaded from workingDir; only the directory tools operate in changes.
-	activeWorkingDir   atomic.Pointer[string]
+	config             *Config
+	workingDir         string
 	resolver           VariableResolver
 	globalDataPath     string   // ~/.local/share/crush/crush.json
 	workspacePath      string   // .crush/crush.json
@@ -174,47 +169,15 @@ func (s *ConfigStore) setConfig(cfg *Config) {
 	s.config = cfg
 }
 
-// WorkingDir returns the directory tools currently operate in. It differs
-// from BaseWorkingDir while a session is switched into a worktree.
+// WorkingDir returns the directory tools operate in. It is the directory
+// config was loaded from; per-session worktrees live on the session.
 func (s *ConfigStore) WorkingDir() string {
-	if active := s.activeWorkingDir.Load(); active != nil {
-		return *active
-	}
 	return s.workingDir
 }
 
-// BaseWorkingDir returns the directory config was loaded from, regardless of
-// any runtime worktree switch.
+// BaseWorkingDir returns the directory config was loaded from.
 func (s *ConfigStore) BaseWorkingDir() string {
 	return s.workingDir
-}
-
-// SetWorkingDir switches the directory tools operate in at runtime. It does
-// not change the process working directory or where config is loaded from,
-// so the original working directory is never disturbed.
-func (s *ConfigStore) SetWorkingDir(dir string) error {
-	if dir == "" {
-		return fmt.Errorf("working directory must not be empty")
-	}
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return fmt.Errorf("resolving working directory %q: %w", dir, err)
-	}
-	info, err := os.Stat(abs)
-	if err != nil {
-		return fmt.Errorf("working directory %q is not accessible: %w", abs, err)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("working directory %q is not a directory", abs)
-	}
-	s.activeWorkingDir.Store(&abs)
-	return nil
-}
-
-// ResetWorkingDir returns tool operations to the directory config was
-// loaded from.
-func (s *ConfigStore) ResetWorkingDir() {
-	s.activeWorkingDir.Store(nil)
 }
 
 // Resolver returns the variable resolver.
@@ -1314,6 +1277,15 @@ func NewTestStore(cfg *Config, loadedPaths ...string) *ConfigStore {
 		loadedPaths: loadedPaths,
 		resolver:    NewShellVariableResolver(env.New()),
 	}
+}
+
+// NewTestStoreWithDir creates a ConfigStore for testing purposes with an
+// explicit working directory, since the store's working directory is normally
+// only set while loading config from disk.
+func NewTestStoreWithDir(cfg *Config, dir string) *ConfigStore {
+	store := NewTestStore(cfg)
+	store.workingDir = dir
+	return store
 }
 
 // ImportCopilot attempts to import a GitHub Copilot token from disk.

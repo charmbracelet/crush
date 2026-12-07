@@ -521,7 +521,7 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 | `GET`    | `{id}/config`          | The workspace's resolved config.                                     |
 | `GET`    | `{id}/providers`       | The providers available in the workspace.                            |
 | `GET`    | `{id}/messages/user`   | The user's messages from every session.                              |
-| `GET`    | `{id}/git/branch`      | The project's current Git branch.                                    |
+| `GET`    | `{id}/git/branch`      | The current Git branch. Takes an optional `dir`.                     |
 
 ### Sessions
 
@@ -532,12 +532,21 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 | `GET`    | `{id}/sessions/{sid}`                   | Returns one session.                                       |
 | `PUT`    | `{id}/sessions/{sid}`                   | Replaces a session. Send the whole session, with its `id`. |
 | `DELETE` | `{id}/sessions/{sid}`                   | Deletes a session.                                         |
+| `POST`   | `{id}/sessions/{sid}/directory`         | Moves the session to another directory.                    |
 | `GET`    | `{id}/sessions/{sid}/messages`          | The session's messages.                                    |
 | `GET`    | `{id}/sessions/{sid}/messages/user`     | Only the user's messages.                                  |
 | `GET`    | `{id}/sessions/{sid}/history`           | Versions of the files the agent changed.                   |
 | `GET`    | `{id}/sessions/{sid}/filetracker/files` | Files the agent has read.                                  |
 | `POST`   | `{id}/filetracker/read`                 | Records that a file was read.                              |
 | `GET`    | `{id}/filetracker/lastread`             | When a file was last read. Takes `path` and `session_id`.  |
+
+### Worktrees
+
+| Method   | Path             | What it does                                                          |
+| -------- | ---------------- | --------------------------------------------------------------------- |
+| `GET`    | `{id}/worktrees` | Lists the workspace's Git worktrees from its persisted inventory.      |
+| `POST`   | `{id}/worktrees` | Creates a worktree for a branch name and returns its directory.       |
+| `DELETE` | `{id}/worktrees` | Removes a worktree. Takes `path` and an optional `force`.             |
 
 ### Agent
 

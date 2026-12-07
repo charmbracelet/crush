@@ -188,10 +188,8 @@ func (b *Backend) GetLSPDiagnostics(workspaceID, lspName string) (any, error) {
 		return nil, err
 	}
 
-	for name, client := range ws.LSPManager.Clients().Seq2() {
-		if name == lspName {
-			return client.GetDiagnostics(), nil
-		}
+	if client, ok := ws.LSPClient(lspName); ok {
+		return client.GetDiagnostics(), nil
 	}
 
 	// GetLSPStates also lists servers that are no longer running (failed
@@ -234,7 +232,7 @@ func (b *Backend) LSPStart(ctx context.Context, workspaceID, path string) error 
 		return err
 	}
 
-	ws.LSPManager.Start(ctx, path)
+	ws.LSPStart(ctx, path)
 	return nil
 }
 
@@ -245,7 +243,7 @@ func (b *Backend) LSPStopAll(ctx context.Context, workspaceID string) error {
 		return err
 	}
 
-	ws.LSPManager.StopAll(ctx)
+	ws.LSPStopAll(ctx)
 	return nil
 }
 

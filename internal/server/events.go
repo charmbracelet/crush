@@ -357,6 +357,7 @@ func sessionToProto(s session.Session) proto.Session {
 		EstimatedUsage:   s.EstimatedUsage,
 		Cost:             s.Cost,
 		Channel:          s.Channel,
+		Directory:        s.Directory,
 		CreatedAt:        s.CreatedAt,
 		UpdatedAt:        s.UpdatedAt,
 	}
@@ -374,6 +375,7 @@ func protoToSession(s proto.Session) session.Session {
 		EstimatedUsage:   s.EstimatedUsage,
 		Cost:             s.Cost,
 		Channel:          s.Channel,
+		Directory:        s.Directory,
 		CreatedAt:        s.CreatedAt,
 		UpdatedAt:        s.UpdatedAt,
 	}

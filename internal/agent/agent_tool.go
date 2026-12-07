@@ -131,7 +131,7 @@ func (c *coordinator) buildTaskAgent(ctx context.Context, ready *errgroup.Group,
 		pr, err = c.newAgentPrompt(agentCfg, opts...)
 	} else {
 		pr, err = c.newPrompt("task",
-			prompt.WithWorkingDir(c.cfg.WorkingDir()),
+			prompt.WithWorkingDir(c.workDir()),
 			prompt.WithCanWrite(canWrite),
 		)
 	}

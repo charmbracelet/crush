@@ -17,13 +17,25 @@ import (
 // hold the process open on exit.
 const sessionEndTimeout = 2 * time.Second
 
-// CreateSession creates a new session and fires SessionStart. Every
-// session creation path goes through here so the hook is consistent.
+// CreateSession creates a new session in the workspace base directory and
+// fires SessionStart.
 func (app *App) CreateSession(ctx context.Context, title string) (session.Session, error) {
-	sess, err := app.Sessions.Create(ctx, title)
+	var directory string
+	if app.config != nil {
+		directory = app.config.BaseWorkingDir()
+	}
+	return app.CreateSessionInDirectory(ctx, title, directory)
+}
+
+// CreateSessionInDirectory creates a new session in directory and fires
+// SessionStart. Every session creation path goes through here so the hook
+// is consistent.
+func (app *App) CreateSessionInDirectory(ctx context.Context, title, directory string) (session.Session, error) {
+	sess, err := app.Sessions.CreateWithDirectory(ctx, title, directory)
 	if err != nil {
 		return session.Session{}, err
 	}
+	app.setSessionDirCache(sess.ID, sess.Directory)
 	app.hookRunner.Run(ctx, hooks.Event{Name: hooks.EventSessionStart, SessionID: sess.ID, Source: "startup"})
 	return sess, nil
 }

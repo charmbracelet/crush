@@ -9,9 +9,7 @@ import (
 
 func testWorkspaceStore(t *testing.T, dir string, mcps config.MCPs) *config.ConfigStore {
 	t.Helper()
-	cfg := config.NewTestStore(&config.Config{MCP: mcps})
-	require.NoError(t, cfg.SetWorkingDir(dir))
-	return cfg
+	return config.NewTestStoreWithDir(&config.Config{MCP: mcps}, dir)
 }
 
 // TestClientKeyIsolatesWorkspaces pins the identity scheme: two workspaces

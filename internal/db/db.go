@@ -60,6 +60,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.deleteSkillsEnabledStmt, err = db.PrepareContext(ctx, deleteSkillsEnabled); err != nil {
 		return nil, fmt.Errorf("error preparing query DeleteSkillsEnabled: %w", err)
 	}
+	if q.deleteWorktreeStmt, err = db.PrepareContext(ctx, deleteWorktree); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteWorktree: %w", err)
+	}
 	if q.getAverageResponseTimeStmt, err = db.PrepareContext(ctx, getAverageResponseTime); err != nil {
 		return nil, fmt.Errorf("error preparing query GetAverageResponseTime: %w", err)
 	}
@@ -107,6 +110,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.getUsageByModelStmt, err = db.PrepareContext(ctx, getUsageByModel); err != nil {
 		return nil, fmt.Errorf("error preparing query GetUsageByModel: %w", err)
+	}
+	if q.getWorktreeStmt, err = db.PrepareContext(ctx, getWorktree); err != nil {
+		return nil, fmt.Errorf("error preparing query GetWorktree: %w", err)
 	}
 	if q.insertMCPDisabledServerStmt, err = db.PrepareContext(ctx, insertMCPDisabledServer); err != nil {
 		return nil, fmt.Errorf("error preparing query InsertMCPDisabledServer: %w", err)
@@ -162,6 +168,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.listUserMessagesBySessionStmt, err = db.PrepareContext(ctx, listUserMessagesBySession); err != nil {
 		return nil, fmt.Errorf("error preparing query ListUserMessagesBySession: %w", err)
 	}
+	if q.listWorktreesStmt, err = db.PrepareContext(ctx, listWorktrees); err != nil {
+		return nil, fmt.Errorf("error preparing query ListWorktrees: %w", err)
+	}
 	if q.recordFileReadStmt, err = db.PrepareContext(ctx, recordFileRead); err != nil {
 		return nil, fmt.Errorf("error preparing query RecordFileRead: %w", err)
 	}
@@ -171,6 +180,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.setSessionChannelStmt, err = db.PrepareContext(ctx, setSessionChannel); err != nil {
 		return nil, fmt.Errorf("error preparing query SetSessionChannel: %w", err)
 	}
+	if q.setSessionDirectoryStmt, err = db.PrepareContext(ctx, setSessionDirectory); err != nil {
+		return nil, fmt.Errorf("error preparing query SetSessionDirectory: %w", err)
+	}
 	if q.updateMessageStmt, err = db.PrepareContext(ctx, updateMessage); err != nil {
 		return nil, fmt.Errorf("error preparing query UpdateMessage: %w", err)
 	}
@@ -179,6 +191,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.updateSessionTitleAndUsageStmt, err = db.PrepareContext(ctx, updateSessionTitleAndUsage); err != nil {
 		return nil, fmt.Errorf("error preparing query UpdateSessionTitleAndUsage: %w", err)
+	}
+	if q.upsertWorktreeStmt, err = db.PrepareContext(ctx, upsertWorktree); err != nil {
+		return nil, fmt.Errorf("error preparing query UpsertWorktree: %w", err)
 	}
 	return &q, nil
 }
@@ -243,6 +258,11 @@ func (q *Queries) Close() error {
 	if q.deleteSkillsEnabledStmt != nil {
 		if cerr := q.deleteSkillsEnabledStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing deleteSkillsEnabledStmt: %w", cerr)
+		}
+	}
+	if q.deleteWorktreeStmt != nil {
+		if cerr := q.deleteWorktreeStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteWorktreeStmt: %w", cerr)
 		}
 	}
 	if q.getAverageResponseTimeStmt != nil {
@@ -323,6 +343,11 @@ func (q *Queries) Close() error {
 	if q.getUsageByModelStmt != nil {
 		if cerr := q.getUsageByModelStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getUsageByModelStmt: %w", cerr)
+		}
+	}
+	if q.getWorktreeStmt != nil {
+		if cerr := q.getWorktreeStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getWorktreeStmt: %w", cerr)
 		}
 	}
 	if q.insertMCPDisabledServerStmt != nil {
@@ -415,6 +440,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing listUserMessagesBySessionStmt: %w", cerr)
 		}
 	}
+	if q.listWorktreesStmt != nil {
+		if cerr := q.listWorktreesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listWorktreesStmt: %w", cerr)
+		}
+	}
 	if q.recordFileReadStmt != nil {
 		if cerr := q.recordFileReadStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing recordFileReadStmt: %w", cerr)
@@ -430,6 +460,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing setSessionChannelStmt: %w", cerr)
 		}
 	}
+	if q.setSessionDirectoryStmt != nil {
+		if cerr := q.setSessionDirectoryStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing setSessionDirectoryStmt: %w", cerr)
+		}
+	}
 	if q.updateMessageStmt != nil {
 		if cerr := q.updateMessageStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing updateMessageStmt: %w", cerr)
@@ -443,6 +478,11 @@ func (q *Queries) Close() error {
 	if q.updateSessionTitleAndUsageStmt != nil {
 		if cerr := q.updateSessionTitleAndUsageStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing updateSessionTitleAndUsageStmt: %w", cerr)
+		}
+	}
+	if q.upsertWorktreeStmt != nil {
+		if cerr := q.upsertWorktreeStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing upsertWorktreeStmt: %w", cerr)
 		}
 	}
 	return err
@@ -496,6 +536,7 @@ type Queries struct {
 	deleteSessionMessagesStmt            *sql.Stmt
 	deleteSkillsDisabledStmt             *sql.Stmt
 	deleteSkillsEnabledStmt              *sql.Stmt
+	deleteWorktreeStmt                   *sql.Stmt
 	getAverageResponseTimeStmt           *sql.Stmt
 	getFileStmt                          *sql.Stmt
 	getFileByPathAndSessionStmt          *sql.Stmt
@@ -512,6 +553,7 @@ type Queries struct {
 	getUsageByDayOfWeekStmt              *sql.Stmt
 	getUsageByHourStmt                   *sql.Stmt
 	getUsageByModelStmt                  *sql.Stmt
+	getWorktreeStmt                      *sql.Stmt
 	insertMCPDisabledServerStmt          *sql.Stmt
 	insertMCPEnabledServerStmt           *sql.Stmt
 	insertSkillsDisabledStmt             *sql.Stmt
@@ -530,12 +572,15 @@ type Queries struct {
 	listSkillsDisabledStmt               *sql.Stmt
 	listSkillsEnabledStmt                *sql.Stmt
 	listUserMessagesBySessionStmt        *sql.Stmt
+	listWorktreesStmt                    *sql.Stmt
 	recordFileReadStmt                   *sql.Stmt
 	renameSessionStmt                    *sql.Stmt
 	setSessionChannelStmt                *sql.Stmt
+	setSessionDirectoryStmt              *sql.Stmt
 	updateMessageStmt                    *sql.Stmt
 	updateSessionStmt                    *sql.Stmt
 	updateSessionTitleAndUsageStmt       *sql.Stmt
+	upsertWorktreeStmt                   *sql.Stmt
 }
 
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
@@ -554,6 +599,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		deleteSessionMessagesStmt:            q.deleteSessionMessagesStmt,
 		deleteSkillsDisabledStmt:             q.deleteSkillsDisabledStmt,
 		deleteSkillsEnabledStmt:              q.deleteSkillsEnabledStmt,
+		deleteWorktreeStmt:                   q.deleteWorktreeStmt,
 		getAverageResponseTimeStmt:           q.getAverageResponseTimeStmt,
 		getFileStmt:                          q.getFileStmt,
 		getFileByPathAndSessionStmt:          q.getFileByPathAndSessionStmt,
@@ -570,6 +616,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getUsageByDayOfWeekStmt:              q.getUsageByDayOfWeekStmt,
 		getUsageByHourStmt:                   q.getUsageByHourStmt,
 		getUsageByModelStmt:                  q.getUsageByModelStmt,
+		getWorktreeStmt:                      q.getWorktreeStmt,
 		insertMCPDisabledServerStmt:          q.insertMCPDisabledServerStmt,
 		insertMCPEnabledServerStmt:           q.insertMCPEnabledServerStmt,
 		insertSkillsDisabledStmt:             q.insertSkillsDisabledStmt,
@@ -588,11 +635,14 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		listSkillsDisabledStmt:               q.listSkillsDisabledStmt,
 		listSkillsEnabledStmt:                q.listSkillsEnabledStmt,
 		listUserMessagesBySessionStmt:        q.listUserMessagesBySessionStmt,
+		listWorktreesStmt:                    q.listWorktreesStmt,
 		recordFileReadStmt:                   q.recordFileReadStmt,
 		renameSessionStmt:                    q.renameSessionStmt,
 		setSessionChannelStmt:                q.setSessionChannelStmt,
+		setSessionDirectoryStmt:              q.setSessionDirectoryStmt,
 		updateMessageStmt:                    q.updateMessageStmt,
 		updateSessionStmt:                    q.updateSessionStmt,
 		updateSessionTitleAndUsageStmt:       q.updateSessionTitleAndUsageStmt,
+		upsertWorktreeStmt:                   q.upsertWorktreeStmt,
 	}
 }

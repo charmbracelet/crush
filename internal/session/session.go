@@ -34,6 +34,7 @@ type Session struct {
 	SummaryMessageID string
 	Cost             float64
 	Channel          string
+	Directory        string
 	CreatedAt        int64
 	UpdatedAt        int64
 }
@@ -41,6 +42,7 @@ type Session struct {
 type Service interface {
 	pubsub.Subscriber[Session]
 	Create(ctx context.Context, title string) (Session, error)
+	CreateWithDirectory(ctx context.Context, title, directory string) (Session, error)
 	CreateTitleSession(ctx context.Context, parentSessionID string) (Session, error)
 	CreateTaskSession(ctx context.Context, toolCallID, parentSessionID, title string) (Session, error)
 	Get(ctx context.Context, id string) (Session, error)
@@ -48,6 +50,7 @@ type Service interface {
 	List(ctx context.Context) ([]Session, error)
 	Save(ctx context.Context, session Session) (Session, error)
 	SetChannel(ctx context.Context, sessionID, channel string) (Session, error)
+	SetDirectory(ctx context.Context, sessionID, directory string) (Session, error)
 	UpdateTitleAndUsage(ctx context.Context, sessionID, title string, promptTokens, completionTokens int64, cost float64) error
 	Rename(ctx context.Context, id string, title string) error
 	Delete(ctx context.Context, id string) error
@@ -77,9 +80,14 @@ type service struct {
 }
 
 func (s *service) Create(ctx context.Context, title string) (Session, error) {
+	return s.CreateWithDirectory(ctx, title, "")
+}
+
+func (s *service) CreateWithDirectory(ctx context.Context, title, directory string) (Session, error) {
 	dbSession, err := s.q.CreateSession(ctx, db.CreateSessionParams{
-		ID:    uuid.New().String(),
-		Title: title,
+		ID:        uuid.New().String(),
+		Title:     title,
+		Directory: sql.NullString{String: directory, Valid: directory != ""},
 	})
 	if err != nil {
 		return Session{}, err
@@ -95,6 +103,7 @@ func (s *service) CreateTaskSession(ctx context.Context, toolCallID, parentSessi
 		ID:              toolCallID,
 		ParentSessionID: sql.NullString{String: parentSessionID, Valid: true},
 		Title:           title,
+		Directory:       s.parentDirectory(ctx, parentSessionID),
 	})
 	if err != nil {
 		return Session{}, err
@@ -109,6 +118,7 @@ func (s *service) CreateTitleSession(ctx context.Context, parentSessionID string
 		ID:              "title-" + parentSessionID,
 		ParentSessionID: sql.NullString{String: parentSessionID, Valid: true},
 		Title:           "Generate a title",
+		Directory:       s.parentDirectory(ctx, parentSessionID),
 	})
 	if err != nil {
 		return Session{}, err
@@ -116,6 +126,18 @@ func (s *service) CreateTitleSession(ctx context.Context, parentSessionID string
 	session := s.fromDBItem(dbSession)
 	s.Publish(pubsub.CreatedEvent, session)
 	return session, nil
+}
+
+// parentDirectory returns the directory of the parent session so child
+// sessions inherit the parent's working location. A missing parent or an
+// unset directory yields a NULL directory, which falls back to the
+// workspace base directory.
+func (s *service) parentDirectory(ctx context.Context, parentSessionID string) sql.NullString {
+	parent, err := s.q.GetSessionByID(ctx, parentSessionID)
+	if err != nil {
+		return sql.NullString{}
+	}
+	return parent.Directory
 }
 
 func (s *service) Delete(ctx context.Context, id string) error {
@@ -200,6 +222,26 @@ func (s *service) SetChannel(ctx context.Context, sessionID, channel string) (Se
 		Channel: sql.NullString{
 			String: channel,
 			Valid:  channel != "",
+		},
+	})
+	if err != nil {
+		return Session{}, err
+	}
+	session := s.fromDBItem(dbSession)
+	s.applyEstimatedUsageState(&session)
+	s.Publish(pubsub.UpdatedEvent, session)
+	return session, nil
+}
+
+// SetDirectory updates only the session's working directory, leaving all
+// other fields untouched. An empty directory clears the override so the
+// session falls back to the workspace base directory.
+func (s *service) SetDirectory(ctx context.Context, sessionID, directory string) (Session, error) {
+	dbSession, err := s.q.SetSessionDirectory(ctx, db.SetSessionDirectoryParams{
+		ID: sessionID,
+		Directory: sql.NullString{
+			String: directory,
+			Valid:  directory != "",
 		},
 	})
 	if err != nil {
@@ -297,6 +339,7 @@ func (s *service) fromDBItem(item db.Session) Session {
 		SummaryMessageID: item.SummaryMessageID.String,
 		Cost:             item.Cost,
 		Channel:          item.Channel.String,
+		Directory:        item.Directory.String,
 		CreatedAt:        item.CreatedAt,
 		UpdatedAt:        item.UpdatedAt,
 	}

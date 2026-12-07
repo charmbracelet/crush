@@ -28,6 +28,12 @@ func (m *mockSessionService) Create(_ context.Context, title string) (session.Se
 	return s, nil
 }
 
+func (m *mockSessionService) CreateWithDirectory(_ context.Context, title, directory string) (session.Session, error) {
+	s := session.Session{ID: "new-session-id", Title: title, Directory: directory}
+	m.created = append(m.created, s)
+	return s, nil
+}
+
 func (m *mockSessionService) CreateTitleSession(context.Context, string) (session.Session, error) {
 	return session.Session{}, nil
 }
@@ -62,6 +68,10 @@ func (m *mockSessionService) Save(_ context.Context, s session.Session) (session
 
 func (m *mockSessionService) SetChannel(_ context.Context, sessionID, channel string) (session.Session, error) {
 	return session.Session{ID: sessionID, Channel: channel}, nil
+}
+
+func (m *mockSessionService) SetDirectory(_ context.Context, sessionID, directory string) (session.Session, error) {
+	return session.Session{ID: sessionID, Directory: directory}, nil
 }
 
 func (m *mockSessionService) UpdateTitleAndUsage(context.Context, string, string, int64, int64, float64) error {

@@ -203,9 +203,9 @@ func processFile(filePath string) *ContextFile {
 	}
 }
 
-func processContextPath(p string, store *config.ConfigStore) []ContextFile {
+func processContextPath(p, workingDir string) []ContextFile {
 	var contexts []ContextFile
-	fullPath := filepathext.SmartJoin(store.WorkingDir(), p)
+	fullPath := filepathext.SmartJoin(workingDir, p)
 	info, err := os.Stat(fullPath)
 	if err != nil {
 		return contexts
@@ -245,7 +245,7 @@ func ExpandPath(path string, store *config.ConfigStore) string {
 }
 
 // loadContextFiles loads and deduplicates context files from a list of paths.
-func loadContextFiles(paths []string, store *config.ConfigStore) map[string][]ContextFile {
+func loadContextFiles(paths []string, store *config.ConfigStore, workingDir string) map[string][]ContextFile {
 	files := map[string][]ContextFile{}
 	for _, pth := range paths {
 		expanded := ExpandPath(pth, store)
@@ -253,7 +253,7 @@ func loadContextFiles(paths []string, store *config.ConfigStore) map[string][]Co
 		if _, ok := files[pathKey]; ok {
 			continue
 		}
-		files[pathKey] = processContextPath(expanded, store)
+		files[pathKey] = processContextPath(expanded, workingDir)
 	}
 	return files
 }
@@ -266,8 +266,8 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 
 	var contextFiles, globalContextFiles map[string][]ContextFile
 	if p.needsContextFiles {
-		contextFiles = loadContextFiles(cfg.Options.ContextPaths, store)
-		globalContextFiles = loadContextFiles(cfg.Options.GlobalContextPaths, store)
+		contextFiles = loadContextFiles(cfg.Options.ContextPaths, store, workingDir)
+		globalContextFiles = loadContextFiles(cfg.Options.GlobalContextPaths, store, workingDir)
 	}
 
 	var availSkillXML string
@@ -277,7 +277,7 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 		}
 	}
 
-	isGit := isGitRepo(store.WorkingDir())
+	isGit := isGitRepo(workingDir)
 	data := PromptDat{
 		Provider:          provider,
 		Model:             model,
@@ -293,7 +293,7 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 	}
 	if isGit && p.needsGitStatus {
 		var err error
-		data.GitStatus, err = getGitStatus(ctx, store.WorkingDir())
+		data.GitStatus, err = getGitStatus(ctx, workingDir)
 		if err != nil {
 			return PromptDat{}, err
 		}

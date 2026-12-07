@@ -102,6 +102,13 @@ type ProjectInitPromptResponse struct {
 	Prompt string `json:"prompt"`
 }
 
+// SessionDirectoryRequest moves a session to another directory, such as a
+// Git worktree. An empty directory moves it back to the workspace base
+// directory.
+type SessionDirectoryRequest struct {
+	Directory string `json:"directory"`
+}
+
 // GitBranchResponse carries the current Git branch of the workspace's
 // working directory. Branch is empty when the directory is not a Git
 // repository or HEAD is detached.

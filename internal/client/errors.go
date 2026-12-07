@@ -17,6 +17,10 @@ var (
 	// the same ID, which can never start succeeding again.
 	ErrNotFound = errors.New("not found")
 
+	// ErrUnauthorized reports that the server requires a bearer token the
+	// client did not send or sent wrongly.
+	ErrUnauthorized = errors.New("unauthorized: check CRUSH_SERVER_AUTH_TOKEN")
+
 	// ErrServerBusy reports that the server declined to shut down
 	// because it is still hosting workspaces or is midway through
 	// creating one. A client asking a version-mismatched server to stand
@@ -55,6 +59,8 @@ func checkStatus(rsp *http.Response, ok ...int) error {
 		err = fmt.Errorf("status code %d", rsp.StatusCode)
 	}
 	switch rsp.StatusCode {
+	case http.StatusUnauthorized:
+		return fmt.Errorf("%w: %w", ErrUnauthorized, err)
 	case http.StatusNotFound:
 		return fmt.Errorf("%w: %w", ErrNotFound, err)
 	case http.StatusServiceUnavailable:

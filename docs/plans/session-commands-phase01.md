@@ -1,18 +1,19 @@
-# Session Commands: Phases 0–2 Implementation Plan
+# Session Commands: Phases 0–5 Implementation Plan
 
-> Status: Implemented. Phases 0–2 done (Phase 0–1 and Phase 2);
-> not committed.
+> Status: Phases 0–2 **implemented** and committed on
+> `feat/session-slash-commands`; Phases 3–5 **planned, not implemented**.
 >
-> Scope: **Phases 0, 1, and 2** of
-> [`session-screen-p0-parity.md`](session-screen-p0-parity.md): one shared
-> command catalog for the Ctrl+P palette and typed `/`, inline command
-> autocomplete, no-argument slash dispatch, and dynamic commands
-> (custom commands, MCP prompts, skills) with arguments.
+> Scope: **Phases 0–5** of
+> [`session-screen-p0-parity.md`](session-screen-p0-parity.md). Phases 0–2 are
+> done: one shared command catalog for the Ctrl+P palette and typed `/`,
+> inline command autocomplete, no-argument slash dispatch, and dynamic
+> commands (custom commands, MCP prompts, skills) with arguments. Phases 3–5
+> are specified below but have no code yet.
 >
-> Out of scope: Phase 3 (raised block), Phase 4 (composer/footer/queue),
-> Phase 5 (polish),
-> Phase 3 (raised block), Phase 4 (composer/footer/queue), Phase 5 (polish),
-> server/RPC changes, and `crush run` slash support.
+> Out of scope everywhere: server/RPC changes and `crush run` slash support.
+> The wider P1/P2 backlog lives in
+> [`opencode-parity-todos.md`](opencode-parity-todos.md); this document only
+> covers the P0 session-screen phases.
 
 ## 1. Goal
 
@@ -37,8 +38,10 @@ At the end of this phase:
 
 ## 2. Non-goals
 
-- No slash entries for custom commands, MCP prompts, or skills (Phase 2).
-- No positional argument mapping or `Prefill` on argument actions (Phase 2).
+- No slash entries for custom commands, MCP prompts, or skills — **Phase 2
+  scope, now implemented** (§11).
+- No positional argument mapping or `Prefill` on argument actions — **Phase 2
+  scope, now implemented** (§11).
 - No raised-block primitive, agent tint, hover, or queued-dock restyle
   (Phase 3/4).
 - No composer/footer/subagent changes (Phase 4).
@@ -789,4 +792,144 @@ The work is additive and small enough to revert per task:
   `applyAction` edits; the old empty-prompt palette branch and dialog-only
   action switch return.
 
-Do not stage or commit unless explicitly asked.
+Phases 0–2 are committed; do not rewrite history without asking. Phases 3–5
+below must each be independently revertible.
+
+## 13. Phase 3 — raised block primitive
+
+> Status: **planned, not implemented**.
+
+### 13.1 Goal
+
+Extract the raised user-message chrome into a reusable `chat.Block`, add a
+deterministic agent categorical color, and give the block pending dimming and
+hover brightening. Wire the user message through it; reuse it in `panel.go`
+and, if the height permits, the queued dock.
+
+### 13.2 Current state
+
+- `internal/ui/chat/user.go` renders the raised block privately: heavy left
+  rule, `Messages.BlockBlurred/Focused/Pending`, padding `(1, 2)`.
+- Styles live in `internal/ui/styles/styles.go` (`Messages.Block*`, built in
+  `quickstyle.go`). There is no raised-surface token and no agent color
+  helper.
+- `internal/ui/chat/panel.go` is a separate panel primitive with a similar
+  shape; `internal/ui/model/pills.go` renders the single-row queued dock.
+
+### 13.3 Implementation tasks
+
+- [ ] Add `internal/ui/chat/block.go` with a `Block` carrying `Width`,
+      `Body`, `Agent`, `Pending`, `Focused`, `Hover`, and `Background`; it
+      fills the capped width, draws only the heavy left rule, pads
+      top/bottom 1 and left/right 2, and uses a single raised surface.
+- [ ] Add `internal/ui/common/agent_color.go` with
+      `AgentColor(sty *styles.Styles, agent string) color.Color`, mapping
+      `coder`/`task`/`plan` and configured agents to existing theme tokens
+      with a deterministic fallback.
+- [ ] Add a `Messages.BlockRaised` token in `styles.go`/`quickstyle.go`;
+      keep `BlockBlurred/Focused/Pending` as compatibility aliases.
+- [ ] Extract the chrome from `UserMessageItem` into `Block`, preserving
+      focus and pending behavior and the current golden output except for
+      the intentional agent tint.
+- [ ] Reuse the block in `panel.go` where shapes match; leave the queued
+      dock's single-row height unchanged (only use the block if height is
+      preserved).
+- [ ] Hover brightens the rule; pending dims it to the separator color.
+
+Chip rows and inline image previews remain P1 (`opencode-parity-todos.md`
+item 18), not part of this phase.
+
+### 13.4 Tests and acceptance
+
+- [ ] `internal/ui/chat/block_test.go`: width/padding, agent tint, pending
+      dim, hover change, single-line variant.
+- [ ] Update `internal/ui/chat/user_block_test.go` to assert reuse.
+- [ ] Regenerate only the intentional goldens; review every diff.
+- [ ] The user block is a reusable primitive with agent tint, pending
+      dimming, and hover.
+- [ ] No regression in focus/pending rendering or dock height.
+
+## 14. Phase 4 — composer, footer, and queue
+
+> Status: **planned, not implemented**.
+
+### 14.1 Goal
+
+Make the composer footer reflect both main-agent and subagent activity, add a
+mention/attachment label only when a source exists, remove dead placeholder
+fields, and finish the slash queue guard.
+
+### 14.2 Current state
+
+- `composerFooterRow` (`internal/ui/model/composer.go`) uses
+  `isAgentBusy()` only; `runningSubAgents()` exists in `subagents.go` but is
+  unused there.
+- `askExample`, `shellExample`, and `clipPlaceholder` exist in `ui.go`
+  without consistent use.
+- The queued dock (`pills.go`) still has no warning for an idle-agent-only
+  command submitted while busy; Phase 0–2 dispatch already bypasses
+  `sendMessage`, so a slash command never enters the queue.
+
+### 14.3 Implementation tasks
+
+- [ ] Busy state is `m.isAgentBusy() || m.runningSubAgents() > 0`.
+- [ ] Main agent busy: keep `esc interrupt`. Only subagents running: spinner
+      and `N subagents working` (singular `1 subagent working`), with no
+      interrupt hint unless the main agent is interruptible. Both running:
+      interrupt hint plus the subagent count.
+- [ ] Add a mention/attachment label in the footer or metadata row only
+      when a source exists (`N attachments`, or the first attachment name).
+      True editor-context is deferred: Crush has no IDE integration.
+- [ ] Wire `Ask anything "<example>"` / `Run a command "<example>"` or
+      delete the unused placeholder fields. No dead fields.
+- [ ] Reuse the existing busy guard for slash commands that need an idle
+      agent (for example `/compact`) and report a warning instead of
+      queueing; optionally add the one-line "cannot be queued" warning.
+- [ ] Keep the 44-column gate and the metadata drop order.
+
+### 14.4 Tests and acceptance
+
+- [ ] Footer tests for main-busy, subagents-only, both, and idle at wide and
+      narrow widths; update `composer_golden_test.go` and goldens
+      intentionally.
+- [ ] Placeholder-field tests or removal assertions.
+- [ ] Queue-guard tests for slash commands that require an idle agent.
+- [ ] Existing `mentions_test.go`, `paste_test.go`, and
+      `pending_queue_test.go` continue to pass.
+- [ ] The footer shows subagent activity while the main agent is idle.
+- [ ] The mention/attachment label appears only with a source.
+- [ ] No dead placeholder fields remain.
+- [ ] Slash commands are not queued; busy commands warn.
+
+## 15. Phase 5 — polish and documentation
+
+> Status: **planned, not implemented**.
+
+### 15.1 Goal
+
+Close out the P0 parity work: finish the command mapping/deferrals, update
+goldens at wide and narrow widths, and align the docs and TODO board.
+
+### 15.2 Implementation tasks
+
+- [ ] Complete the §8 command mapping table in the source proposal:
+      confirm every ported command has the intended slash name/alias and
+      every deferred command is explicitly absent.
+- [ ] Decide the optional `/variants` mapping (reasoning effort) or leave it
+      documented as deferred; document the choice.
+- [ ] Add quote-aware slash argument splitting, or formally defer it (the
+      current positional whitespace split is the documented limitation).
+- [ ] Update `docs/tui-comparison/goldens` at wide and narrow widths;
+      review each diff rather than bulk-accepting.
+- [ ] Update `docs/commands/README.md` if it documents the palette, and
+      mark Phases 3–5 done in this document and in `docs/plans/README.md`.
+- [ ] Add a pointer from `opencode-parity-todos.md` to the completed P0
+      session phases.
+
+### 15.3 Acceptance
+
+- [ ] Every §13 criterion of the source proposal is met or explicitly
+      deferred with a reason.
+- [ ] Goldens pass at wide and narrow widths; all diffs reviewed.
+- [ ] Command docs and the plan board reflect the final state.
+- [ ] `go build`, `go vet`, and `go test ./internal/ui/...` are green.

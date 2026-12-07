@@ -24,7 +24,7 @@ Last updated: 2026-12-06.
 | [`liteprovider-implementation.md`](liteprovider-implementation.md) | **Implemented** C1–C7, C9; **C8 partial**; Google/Bedrock not ported | In-repo HTTP+SSE provider stack behind `-tags liteprovider` |
 | [`opencode-parity-todos.md`](opencode-parity-todos.md) | **In progress** (items 6, 15, 17, 19 done; retry section not started) | OpenCode parity: tool views, session screen, retry logic |
 | [`session-screen-p0-parity.md`](session-screen-p0-parity.md) | **Proposal** — Phase 0–1 implemented in `session-commands-phase01.md` | Session screen P0 parity incl. typed `/` commands |
-| [`session-commands-phase01.md`](session-commands-phase01.md) | **Implemented** Phases 0–2 (uncommitted) | Shared command catalog + typed `/`: registry, inline command autocomplete, dispatch, dynamic commands and arguments |
+| [`session-commands-phase01.md`](session-commands-phase01.md) | Phases 0–2 **implemented** (PR #3); Phases 3–5 **planned** | Shared command catalog + typed `/`; Phase 3 raised block, Phase 4 composer/footer, Phase 5 polish |
 | [`design-phase4.md`](design-phase4.md) | **Partial** — Step 0 + data-model half of Step 1 done; rest planning | UI Phase 4: baseline/golden harness, agent identity colors, delegation tree |
 | [`test-improvements-plan.md`](test-improvements-plan.md) | **Implemented** U1–U12; U4 (golden regen) blocked | Test suite runtime/stability work derived from `TESTS_IMPROVEMENTS.md` |
 | [`TESTS_IMPROVEMENTS.md`](TESTS_IMPROVEMENTS.md) | **Analysis** (source for the plan above) | Read-only investigation of the Go test suite |

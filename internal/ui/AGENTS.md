@@ -93,6 +93,12 @@ Individual chat items in `chat/` should be simple renderers that cache their
 output and invalidate when data changes (see `cachedMessageItem` in
 `chat/messages.go`).
 
+The verbosity setting (`model/verbosity.go`) folds runs of thinking and tool
+calls behind a `chat.SummaryItem`. Folded items stay in the list, keeping
+their ids and indices, but are marked hidden (`list.SetHidden`): they take
+no rows and no gap, and cannot be selected. The fold is recomputed once per
+frame in `View`, only when an item changed.
+
 ## Key Patterns
 
 ### Composition Over Inheritance

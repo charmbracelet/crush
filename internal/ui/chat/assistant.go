@@ -205,6 +205,10 @@ type AssistantMessageItem struct {
 	// plan-ready marker lands.
 	planAgent bool
 
+	// thinkingHidden leaves the thinking section out, for when the
+	// verbosity setting folds it into a summary above the message.
+	thinkingHidden bool
+
 	// Incremental FNV-64a hash of the thinking text. Avoids
 	// re-hashing the entire accumulated text on every streaming
 	// tick. thinkingHashSample holds a short prefix of the hashed
@@ -426,15 +430,18 @@ func (a *AssistantMessageItem) prefixCacheKey(cappedWidth int) uint64 {
 // finish reason invalidates the prefix cache even when no section's
 // own source text changed.
 func (a *AssistantMessageItem) compositionKey() uint64 {
-	var finishedFlag byte
+	var finishedFlag, thinkingHidden byte
 	var reason string
 	if a.message.IsFinished() {
 		finishedFlag = 1
 		reason = string(a.message.FinishReason())
 	}
-	// Length-prefixed framing keeps the finished flag and the reason
-	// string from blending into one another.
-	return fnvFields([]byte{finishedFlag}, []byte(reason))
+	if a.thinkingHidden {
+		thinkingHidden = 1
+	}
+	// Length-prefixed framing keeps the flags and the reason string
+	// from blending into one another.
+	return fnvFields([]byte{finishedFlag, thinkingHidden}, []byte(reason))
 }
 
 // renderMessageContent renders the message content including thinking, main
@@ -446,12 +453,12 @@ func (a *AssistantMessageItem) renderMessageContent(width int) (string, int) {
 	thinking := strings.TrimSpace(a.message.ReasoningContent().Thinking)
 	content := strings.TrimSpace(a.message.Content().Text)
 
-	if thinking != "" {
+	if thinking != "" && !a.thinkingHidden {
 		messageParts = append(messageParts, a.cachedThinking(width))
 	}
 
 	if content != "" {
-		if thinking != "" {
+		if len(messageParts) > 0 {
 			messageParts = append(messageParts, "")
 		}
 		messageParts = append(messageParts, a.cachedContent(width))
@@ -460,16 +467,10 @@ func (a *AssistantMessageItem) renderMessageContent(width int) (string, int) {
 	if a.message.IsFinished() {
 		var banner string
 		switch {
+		case !a.hasBanner():
 		case a.message.FinishReason() == message.FinishReasonCanceled:
-			// Tool calls render below this item, and cancelling a turn
-			// closes each unfinished one out with its own interrupted
-			// result. Saying it here too would put "Canceled" above the
-			// tools it is describing.
-			if len(a.message.ToolCalls()) > 0 {
-				break
-			}
 			banner = a.sty.Messages.AssistantCanceled.Render("Canceled")
-		case a.message.IsErrorLike(), a.message.IsTruncated():
+		default:
 			// ERROR, REFUSED and TRUNCATED all render through the same
 			// banner section: a tag, a one-line title, and the details
 			// the finish part carries (or the TUI's defaults).
@@ -487,6 +488,55 @@ func (a *AssistantMessageItem) renderMessageContent(width int) (string, int) {
 
 	out := strings.Join(messageParts, "\n")
 	return out, lipgloss.Height(out)
+}
+
+// hasBanner reports whether the finished message closes with a banner:
+// canceled, error, refusal, or truncation.
+func (a *AssistantMessageItem) hasBanner() bool {
+	if !a.message.IsFinished() {
+		return false
+	}
+	if a.message.FinishReason() == message.FinishReasonCanceled {
+		// Tool calls render below this item, and cancelling a turn
+		// closes each unfinished one out with its own interrupted
+		// result. Saying it here too would put "Canceled" above the
+		// tools it is describing.
+		return len(a.message.ToolCalls()) == 0
+	}
+	return a.message.IsErrorLike() || a.message.IsTruncated()
+}
+
+// HasThinking reports whether the message carries thinking.
+func (a *AssistantMessageItem) HasThinking() bool {
+	return strings.TrimSpace(a.message.ReasoningContent().Thinking) != ""
+}
+
+// HasBody reports whether the message shows anything besides its
+// thinking: text, a spinner, or a closing banner.
+func (a *AssistantMessageItem) HasBody() bool {
+	return strings.TrimSpace(a.message.Content().Text) != "" || a.isSpinning() || a.hasBanner()
+}
+
+// IsStep reports whether the message is a step in the middle of a turn: it
+// goes on to call tools, so its text narrates the work rather than answers.
+// A step that closes with a banner is not one, since the banner says the
+// turn ended.
+func (a *AssistantMessageItem) IsStep() bool {
+	return len(a.message.ToolCalls()) > 0 && !a.hasBanner()
+}
+
+// SetThinkingHidden leaves the thinking section out of the render, or puts
+// it back.
+func (a *AssistantMessageItem) SetThinkingHidden(hidden bool) {
+	if a.thinkingHidden == hidden {
+		return
+	}
+	a.thinkingHidden = hidden
+	if hidden {
+		// There is no thinking box left to click.
+		a.thinkingBoxHeight = 0
+	}
+	a.Bump()
 }
 
 // thinkingKey returns the (srcHash, extra) cache key components for the

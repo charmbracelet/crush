@@ -1660,6 +1660,16 @@
           ],
           "description": "Editing mode of the prompt editor: emacs types as you go, vim is modal like vim, helix is modal like Helix (select first, then act).",
           "default": "emacs"
+        },
+        "verbosity": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "max"
+          ],
+          "description": "How much of each turn the chat shows: max shows everything, medium folds thinking and read-only tools into an expandable summary, low folds everything between the prompt and the answer",
+          "default": "max"
         }
       },
       "additionalProperties": false,

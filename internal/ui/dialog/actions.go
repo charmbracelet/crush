@@ -94,6 +94,9 @@ type (
 	ActionSelectNotificationStyle struct {
 		Style string
 	}
+	ActionSelectVerbosity struct {
+		Verbosity config.Verbosity
+	}
 	ActionToggleTransparentBackground struct{}
 	ActionToggleMouseSupport          struct{}
 	ActionSwitchTheme                 struct {

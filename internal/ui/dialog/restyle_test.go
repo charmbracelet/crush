@@ -24,7 +24,7 @@ var (
 	_ StyleRefresher = (*Models)(nil)
 	_ StyleRefresher = (*Session)(nil)
 	_ StyleRefresher = (*Reasoning)(nil)
-	_ StyleRefresher = (*Notifications)(nil)
+	_ StyleRefresher = (*OptionPicker)(nil)
 	_ StyleRefresher = (*Arguments)(nil)
 	_ StyleRefresher = (*Theme)(nil)
 	_ StyleRefresher = (*ThemeEditor)(nil)

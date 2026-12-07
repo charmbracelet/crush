@@ -388,20 +388,25 @@ func (a *AssistantInfoItem) modelDisplayName() string {
 	return "Unknown Model"
 }
 
+// IsFinalTurn reports whether the footer closes the prompt's last turn.
+// The final turn keeps the full footer (duration and separator line);
+// intermediate turns render a compact header. A truncated turn never gets a
+// follow-up step (the model cannot continue past the token limit), so it
+// counts as final too: otherwise the compact header reads as just another
+// step of a loop that is still running, and the TRUNCATED banner is the
+// only hint the turn is over.
+func (a *AssistantInfoItem) IsFinalTurn() bool {
+	finishData := a.message.FinishPart()
+	return finishData != nil && (finishData.Reason == message.FinishReasonEndTurn ||
+		finishData.Reason == message.FinishReasonMaxTokens)
+}
+
 func (a *AssistantInfoItem) renderContent(width int) string {
 	finishData := a.message.FinishPart()
 	if finishData == nil {
 		return ""
 	}
-	// The final turn of a prompt keeps the full footer (duration and
-	// separator line); intermediate turns render a compact header. A
-	// truncated turn never gets a follow-up step (the model cannot
-	// continue past the token limit), so it renders the full footer
-	// too: otherwise the compact header reads as just another step of a
-	// loop that is still running, and the TRUNCATED banner is the only
-	// hint the turn is over.
-	isFinalTurn := finishData.Reason == message.FinishReasonEndTurn ||
-		finishData.Reason == message.FinishReasonMaxTokens
+	isFinalTurn := a.IsFinalTurn()
 
 	icon := a.sty.Messages.AssistantInfoIcon.Render(styles.ModelIcon)
 	mainModelName := a.modelDisplayName()

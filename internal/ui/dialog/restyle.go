@@ -70,7 +70,7 @@ func (r *Reasoning) RefreshStyles() {
 }
 
 // RefreshStyles implements [StyleRefresher].
-func (n *Notifications) RefreshStyles() {
+func (n *OptionPicker) RefreshStyles() {
 	n.help.Styles = n.com.Styles.DialogHelpStyles()
 	n.input.SetStyles(n.com.Styles.TextInput)
 	refreshItems(n.list.Items())

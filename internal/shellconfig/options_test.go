@@ -200,6 +200,24 @@ func TestOption_UIEditorMode(t *testing.T) {
 	require.Contains(t, err.Error(), "expects emacs, vim, or helix")
 }
 
+func TestOption_UIVerbosity(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "crushrc")
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`option ui verbosity medium`))
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+
+	ui := result["options"].(map[string]any)["tui"].(map[string]any)
+	require.Equal(t, "medium", ui["verbosity"])
+
+	_, err = LoadShellConfig(t.Context(), path, []byte(`option ui verbosity loud`))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "expects low, medium, or max")
+}
+
 func TestOption_UINerdFonts(t *testing.T) {
 	t.Parallel()
 

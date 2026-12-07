@@ -384,6 +384,7 @@ type TUIOptions struct {
 	NerdFonts   *bool       `json:"nerd_fonts,omitempty" jsonschema:"description=Override Nerd Font glyph detection for the TUI: true forces glyphs on\\, false forces them off\\, and unset keeps automatic detection"`
 	ExitBanner  ExitBanner  `json:"exit_banner,omitempty" jsonschema:"description=Exit banner style after quitting Crush,enum=default,enum=compact,enum=none,default=default"`
 	EditorMode  string      `json:"editor_mode,omitempty" jsonschema:"description=Editing mode of the prompt editor: emacs types as you go\\, vim is modal like vim\\, helix is modal like Helix (select first\\, then act).,enum=emacs,enum=vim,enum=helix,default=emacs"`
+	Verbosity   Verbosity   `json:"verbosity,omitempty" jsonschema:"description=How much of each turn the chat shows: max shows everything\\, medium folds thinking and read-only tools into an expandable summary\\, low folds everything between the prompt and the answer,enum=low,enum=medium,enum=max,default=max"`
 }
 
 // IsTransparent reports whether the TUI draws a transparent background. The
@@ -477,6 +478,32 @@ const (
 	// ExitBannerNone renders nothing.
 	ExitBannerNone ExitBanner = "none"
 )
+
+// Verbosity selects how much of the agent's work the chat shows. Work that
+// is not shown is folded into an expandable one-line summary.
+type Verbosity string
+
+const (
+	// VerbosityLow shows only the conversation: everything the agent did
+	// in between is folded away.
+	VerbosityLow Verbosity = "low"
+	// VerbosityMedium keeps file changes and commands in view and folds
+	// thinking and read-only tools away.
+	VerbosityMedium Verbosity = "medium"
+	// VerbosityMax shows everything. It is also what the zero value and
+	// any unrecognized value fall back to.
+	VerbosityMax Verbosity = "max"
+)
+
+// ParseVerbosity returns the verbosity named by s, or false when s names
+// none.
+func ParseVerbosity(s string) (Verbosity, bool) {
+	switch v := Verbosity(s); v {
+	case VerbosityLow, VerbosityMedium, VerbosityMax:
+		return v, true
+	}
+	return "", false
+}
 
 type Permissions struct {
 	AllowedTools []string `json:"allowed_tools,omitempty" jsonschema:"description=List of tools that don't require permission prompts,example=bash,example=view"`

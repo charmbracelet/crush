@@ -708,6 +708,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	ta.Focus()
 
 	ch := NewChat(com, com.Config().Options.TUI.Scrollbar)
+	ch.SetVerbosity(com.Config().Options.TUI.Verbosity)
 
 	keyMap := DefaultKeyMap()
 
@@ -2946,6 +2947,10 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			m.notifyBackend = selectNotificationBackend(m.caps, cfg)
 		}
 		m.dialog.CloseDialog(dialog.NotificationsID)
+	case dialog.ActionSelectVerbosity:
+		m.chat.SetVerbosity(msg.Verbosity)
+		cmds = append(cmds, m.saveVerbosity(msg.Verbosity))
+		m.dialog.CloseDialog(dialog.VerbosityID)
 	case dialog.ActionNewSession:
 		if m.isAgentBusy() {
 			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
@@ -4711,6 +4716,9 @@ func (m *UI) View() tea.View {
 	v.ReportFocus = m.caps.ReportFocusEvents
 	v.WindowTitle = "crush " + home.Short(m.com.Workspace.WorkingDir())
 
+	// Fold the transcript to the verbosity setting before the frame key
+	// is taken, so the key covers the folded items.
+	m.chat.SyncVerbosity()
 	key, cacheable := m.currentFrameKey()
 	if cacheable {
 		if content, cursor, ok := m.frames.get(key); ok {
@@ -6763,6 +6771,8 @@ func (m *UI) openDialog(id string) tea.Cmd {
 		if cmd := m.openNotificationsDialog(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case dialog.VerbosityID:
+		m.openVerbosityDialog()
 	case dialog.MCPTogglesID:
 		if cmd := m.openMCPTogglesDialog(); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -6890,6 +6900,26 @@ func (m *UI) openNotificationsDialog() tea.Cmd {
 	notificationsDialog := dialog.NewNotifications(m.com)
 	m.dialog.OpenDialog(notificationsDialog)
 	return nil
+}
+
+// openVerbosityDialog opens the verbosity picker dialog.
+func (m *UI) openVerbosityDialog() {
+	if m.dialog.ContainsDialog(dialog.VerbosityID) {
+		m.dialog.BringToFront(dialog.VerbosityID)
+		return
+	}
+	m.dialog.OpenDialog(dialog.NewVerbosity(m.com))
+}
+
+// saveVerbosity persists the verbosity setting to the global config.
+func (m *UI) saveVerbosity(v config.Verbosity) tea.Cmd {
+	ws := m.com.Workspace
+	return func() tea.Msg {
+		if err := ws.SetConfigField(config.ScopeGlobal, "options.tui.verbosity", v); err != nil {
+			return util.ReportError(err)()
+		}
+		return util.NewInfoMsg("Verbosity set to " + string(v))
+	}
 }
 
 // openChannelsDialog opens the channels management dialog.

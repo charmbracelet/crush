@@ -1,4 +1,4 @@
-//go:build liteprovider && (!nobedrock || !nogoogle)
+//go:build liteprovider && !nobedrock
 
 package anthropic
 

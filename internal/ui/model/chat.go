@@ -101,6 +101,7 @@ type Chat struct {
 	mouseDragItem int // Current item index being dragged over
 	mouseDragX    int // Current X in item content
 	mouseDragY    int // Current Y in item
+	hoverItem     int // Item index under the pointer, or -1
 
 	// Click tracking for double/triple clicks
 	lastClickTime time.Time
@@ -178,6 +179,7 @@ func NewChat(com *common.Common, scrollbarMode string) *Chat {
 	c.list = l
 	c.mouseDownItem = -1
 	c.mouseDragItem = -1
+	c.hoverItem = -1
 	return c
 }
 
@@ -394,6 +396,7 @@ func (m *Chat) Restyle() {
 
 // SetMessages sets the chat messages to the provided list of message items.
 func (m *Chat) SetMessages(msgs ...chat.MessageItem) tea.Cmd {
+	m.ClearHover()
 	m.idInxMap = make(map[string]int)
 	m.resetScrollbar() // Reset scrollbar visibility on new session load
 
@@ -1141,6 +1144,48 @@ func (m *Chat) HandleKeyMsg(key tea.KeyMsg) (bool, tea.Cmd) {
 	return false, nil
 }
 
+// HandleMouseMotion updates which item is under the pointer. It reports
+// whether the hovered item changed so callers can request a repaint.
+func (m *Chat) HandleMouseMotion(x, y int) bool {
+	if m.list.Len() == 0 {
+		return m.ClearHover()
+	}
+
+	itemIdx, _ := m.list.ItemIndexAtPosition(x, y)
+	if itemIdx == m.hoverItem {
+		return false
+	}
+
+	if prev := m.list.ItemAt(m.hoverItem); prev != nil {
+		if h, ok := prev.(list.Hoverable); ok {
+			h.SetHovered(false)
+		}
+	}
+
+	m.hoverItem = itemIdx
+	if itemIdx >= 0 {
+		if h, ok := m.list.ItemAt(itemIdx).(list.Hoverable); ok {
+			h.SetHovered(true)
+		}
+	}
+	return true
+}
+
+// ClearHover clears the current hover state. It reports whether anything
+// changed.
+func (m *Chat) ClearHover() bool {
+	if m.hoverItem < 0 {
+		return false
+	}
+	if prev := m.list.ItemAt(m.hoverItem); prev != nil {
+		if h, ok := prev.(list.Hoverable); ok {
+			h.SetHovered(false)
+		}
+	}
+	m.hoverItem = -1
+	return true
+}
+
 // HandleMouseDown handles mouse down events for the chat component.
 // It detects single, double, and triple clicks for text selection.
 // Returns whether the click was handled and an optional command for delayed
@@ -1334,6 +1379,7 @@ func (m *Chat) ClearMouse() {
 	m.lastClickY = 0
 	m.clickCount = 0
 	m.pendingClickID++ // Invalidate any pending delayed click
+	m.ClearHover()
 }
 
 // applyHighlightRange applies the current highlight range to the chat items.

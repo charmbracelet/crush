@@ -1,5 +1,10 @@
 # Tool Action Viewing — OpenCode Parity
 
+> **Authority:** `docs/design/DESIGN.md`. This file is a flat checklist, not a
+> design document; the P0/P1/P2 labels below are local checklist groups, not
+> DESIGN.md phase names. Where a checklist item describes UI behavior,
+> DESIGN.md sections 6–7 are authoritative.
+
 Concrete changes derived from comparing Crush's `internal/ui/chat/` against
 OpenCode's Rust TUI (`anomalyco/opencode`, `dev`,
 `packages/cli-rs/crates/tui/src/routes/session/tools/`).
@@ -11,7 +16,7 @@ bottom; items are ordered by user-visible impact and dependency.
 
 ## P0 — Foundational
 
-### [ ] 1. Add a reusable block/panel primitive
+### [x] 1. Add a reusable block/panel primitive
 - **Target:** new `internal/ui/chat/panel.go`; styles in
   `internal/ui/styles/styles.go` (`Tool.Panel*`).
 - **Approach:** port OpenCode's `BlockTool` (`tools/dispatch.rs:574-765`):
@@ -26,6 +31,11 @@ bottom; items are ordered by user-visible impact and dependency.
 - **Acceptance:** a `panel` struct renders identically to OpenCode's block
   given the same header/body/error; unit test for width/padding/truncation;
   golden capture added to `docs/tui-comparison/`.
+- **Status:** Done. `internal/ui/chat/panel.go` renders the heavy-rule raised
+  block with none/title/path headers, a spinner, permission warning chrome,
+  an error row, and clickable hover; `chat.Block` supplies the shared
+  surface. Goldens: `docs/tui-comparison/goldens/panel-title-80.txt` and
+  `panel-path-48.txt`.
 
 ### [ ] 2. Split "streaming input" from "running"
 - **Target:** `internal/ui/chat/tools.go` (`ToolStatus`, `computeStatus`,
@@ -85,9 +95,9 @@ bottom; items are ordered by user-visible impact and dependency.
 - **Status:** Done. Collapsed rows are one line; `enter` or click opens the
   child session and `space` expands the prompt, nested tool trace, and folded
   report. Reports attach to their dispatch item through `SetReport`; only
-  orphan reports keep a `SubAgentReportItem`. Deferred to a follow-up: agent
-  identity colors, sidebar row hit-testing, and permission attribution (see
-  `docs/design/DESIGN.md`).
+  orphan reports keep a `SubAgentReportItem`. Agent identity colors are done
+  (DESIGN.md §3.2.4); sidebar row hit-testing and permission attribution
+  remain deferred (see `docs/design/DESIGN.md`).
 
 ### [ ] 7. Centralize one-line tool summaries
 - **Target:** new `internal/ui/chat/summary.go` (or `toolsummary.go`).
@@ -172,29 +182,36 @@ against OpenCode's Rust TUI (`anomalyco/opencode`, `dev`,
 Covers message display, the input/composer, and pasted context. Item 13 reuses
 the panel primitive from item 1 where the shapes overlap.
 
-The P0 plan for typed `/` commands and the foundational session-screen work
-lives in [`session-screen-p0-parity.md`](session-screen-p0-parity.md).
+Typed `/` commands and the foundational session-screen work are specified in
+`docs/design/DESIGN.md` §§5–7. Item 13 below is the same raised
+block as DESIGN.md §7.1; item 1 is the panel primitive it reuses.
 
 ---
 
 ## P0 — Foundational
 
-### [ ] 13. Raised message-block primitive
+### [x] 13. Raised message-block primitive
 - **Target:** new `internal/ui/chat/block.go` (or extend `panel.go` from
-  item 1); styles in `internal/ui/styles/styles.go` (`Messages.Block*`).
+  item 1); styles in `internal/ui/styles/styles.go` (`Messages.Block`).
 - **Approach:** port OpenCode's `messages/user.rs` block:
   - full-width `background.raised` fill,
   - heavy left rule only (`BorderStyle::Heavy`, left side), tinted by the
     agent's categorical color; dim to `border.base` while queued/pending,
   - 2-col horizontal padding, 1-line top/bottom padding,
   - optional chip rows (skills, files) and image row above the body,
-  - hover darkens the fill; click is an optional action hook,
+  - hover **brightens the rule** (DESIGN.md §7.1); click is an optional
+    action hook,
   - reuse the panel (item 1) for the shell/edit/write blocks so the raised
     look is consistent everywhere.
 - **Acceptance:** a `block` struct renders like OpenCode's user block at any
   width; agent tint and pending-dim behave; unit + golden capture added.
+- **Status:** Done. `chat.Block` is shared by user messages and tool panels;
+  the user rule uses the parent identity hue, hover brightens it, and pending
+  dims it. Agent identity colors live in `internal/ui/styles/identity.go`.
+  Hover routing goes through `list.Hoverable` and `Chat.HandleMouseMotion`.
+  Chips and image rows remain P1 items (DESIGN.md §7.1).
 
-### [ ] 14. Composer + footer parity vs OpenCode v2
+### [x] 14. Composer + footer parity vs OpenCode v2
 - **Target:** `internal/ui/model/composer.go`, `ui.go` (`renderEditorView`,
   `composerFooterRow`), `pills.go`, `mentions.go`, `paste.go`; styles in
   `internal/ui/styles/styles.go` (`Editor.*`).
@@ -204,11 +221,15 @@ lives in [`session-screen-p0-parity.md`](session-screen-p0-parity.md).
   - the frame, paste labels, attachment thumbnails, mention tracking,
     metadata row, queued dock, and cwd:branch footer are implemented; verify
     them together at wide and narrow widths,
-  - add footer hover brightening and the editor-context file label,
-  - resolve the placeholder: either match OpenCode's `Ask anything
-    "<example>"` / `Run a command "<example>"` or drop the unused
-    `askExample` / `shellExample` / `clipPlaceholder` fields,
-  - restore mention attachments on undo/redo, or document that the textarea
+  - add footer hover brightening; **true editor-context is deferred** —
+    only a mention/attachment label appears, and only when a source exists
+    (DESIGN.md §7.2),
+  - resolve the placeholder to the decided target in DESIGN.md §7.2
+    (`Ask anything "<example>"` / `Run a command "<example>"` in the session
+    composer, `Ask anything…` on home); the session composer consumes
+    `askExample` / `shellExample` through `clipPlaceholder`, and home uses
+    the quiet `Ask anything…` prompt,
+  - mention attachments are not restored on undo/redo because the textarea
     has no undo,
   - **generation indicator:** while any subagent is running, the footer must
     keep showing the session is working (for example `N subagents working`
@@ -217,6 +238,15 @@ lives in [`session-screen-p0-parity.md`](session-screen-p0-parity.md).
 - **Acceptance:** the composer, metadata row, footer, and queued dock match
   OpenCode v2 at wide/narrow widths; the footer reflects main-agent and
   subagent activity; no dead placeholder or mention fields remain.
+- **Status:** Done for the DESIGN.md §7.2 scope. The footer treats
+  main-agent and subagent activity as one busy state and names running
+  subagents; the idle footer appends the first attachment name or
+  `N attachments`; the session composer resolves the example placeholders;
+  custom commands and MCP prompts warn instead of queueing while the agent
+  is busy. Footer hover brightening is intentionally not implemented:
+  DESIGN.md gives the footer no action, so a brightness-only affordance
+  would imply a click that does not exist. The home placeholder uses
+  `Ask anything…`.
 
 ---
 

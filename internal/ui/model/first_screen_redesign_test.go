@@ -24,7 +24,7 @@ func newHomeEditorUI() *UI {
 	ui.textarea = textarea.New()
 	ui.textarea.SetWidth(firstScreenInputWidth(80))
 	ui.textarea.SetPromptFunc(firstScreenAxisIndent, ui.homePromptFunc)
-	ui.textarea.Placeholder = "What shall we build?"
+	ui.textarea.Placeholder = homePlaceholder
 	return ui
 }
 
@@ -35,7 +35,7 @@ func TestHomePromptHasNoChevronOrGutter(t *testing.T) {
 	view := ansi.Strip(ui.firstScreenEditorView(80))
 	require.Contains(t, view, homeBar)
 	require.NotContains(t, view, ":::")
-	require.Contains(t, view, "What shall we build?")
+	require.Contains(t, view, homePlaceholder)
 }
 
 func TestHomeContextElidesFromTheLeft(t *testing.T) {
@@ -234,6 +234,26 @@ func TestReduceMotionFreezesClockAndDock(t *testing.T) {
 	require.Nil(t, ui.homeDock, "reduced motion cuts instead of stepping")
 	ui.setState(uiChat, uiFocusEditor)
 	require.Nil(t, ui.homeDock)
+}
+
+func TestReduceMotionUsesStaticArcGlyph(t *testing.T) {
+	t.Parallel()
+
+	ui := newHomeEditorUI()
+	ui.reduceMotion = true
+
+	ui.homeConnecting = true
+	connecting := ansi.Strip(ui.firstScreenEditorView(80))
+	require.Contains(t, connecting, ensoHalf)
+	require.False(t, containsEnsoArc(connecting), "the connecting chip holds a still half ring")
+
+	ui.homeConnecting = false
+	ui.agentBusyCache.set(true)
+	ui.homeBusySince = time.Now().Add(-5 * time.Second)
+	busy := ansi.Strip(ui.firstScreenEditorView(80))
+	require.Contains(t, busy, "working")
+	require.Contains(t, busy, ensoHalf)
+	require.False(t, containsEnsoArc(busy), "the busy line holds a still half ring")
 }
 
 func TestHomeCursorUsesTheCenteredColumn(t *testing.T) {

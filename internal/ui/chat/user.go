@@ -44,6 +44,8 @@ type UserMessageItem struct {
 	sty         *styles.Styles
 	// pending dims the block's left rule while the prompt is queued.
 	pending bool
+	// hovered brightens the block's left rule under the pointer.
+	hovered bool
 }
 
 // newAttachmentRenderer builds the renderer user messages use to draw their
@@ -71,17 +73,19 @@ func (m *UserMessageItem) Message() *message.Message {
 	return m.message
 }
 
-// blockStyle returns the raised block chrome for the current focus/pending
-// state.
-func (m *UserMessageItem) blockStyle() lipgloss.Style {
-	switch {
-	case m.pending:
-		return m.sty.Messages.BlockPending
-	case m.focused:
-		return m.sty.Messages.BlockFocused
-	default:
-		return m.sty.Messages.BlockBlurred
+// blockChrome returns the raised block chrome for the current state. The
+// left rule carries the parent agent's identity hue, brightens on hover or
+// focus, and dims to the separator while pending.
+func (m *UserMessageItem) blockChrome() lipgloss.Style {
+	chrome := m.sty.Messages.Block
+	if m.pending {
+		return chrome.BorderForeground(m.sty.Identity.Separator)
 	}
+	rule := m.sty.AgentColor("")
+	if m.hovered || m.focused {
+		rule = m.sty.AgentHoverColor("")
+	}
+	return chrome.BorderForeground(rule)
 }
 
 // SetFocused implements MessageItem. The block chrome depends on focus, so
@@ -92,6 +96,17 @@ func (m *UserMessageItem) SetFocused(focused bool) {
 	}
 	m.focusableMessageItem.SetFocused(focused)
 	m.clearCache()
+}
+
+// SetHovered implements list.Hoverable. Hover changes the rule color, so
+// both the raw and prefixed render caches must be dropped.
+func (m *UserMessageItem) SetHovered(hovered bool) {
+	if m.hovered == hovered {
+		return
+	}
+	m.hovered = hovered
+	m.clearCache()
+	m.Bump()
 }
 
 // SetPending marks the message as queued, dimming its left rule.
@@ -114,10 +129,9 @@ func (m *UserMessageItem) RawRender(width int) string {
 		return m.renderHighlighted(content, cappedWidth, height)
 	}
 
-	block := m.blockStyle()
-	innerWidth := max(0, cappedWidth-block.GetHorizontalFrameSize())
-	content = block.Width(cappedWidth).Render(m.renderBody(innerWidth))
-	content = common.PaintBackground(content, block.GetBackground())
+	block := Block{Chrome: m.blockChrome()}
+	block.Body = m.renderBody(block.InnerWidth(cappedWidth))
+	content = block.Render(cappedWidth)
 	height = lipgloss.Height(content)
 	m.setCachedRender(content, cappedWidth, height)
 	return m.renderHighlighted(content, cappedWidth, height)

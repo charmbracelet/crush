@@ -3,7 +3,6 @@ package chat
 import (
 	"strings"
 
-	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -69,8 +68,7 @@ func (p panel) Render(sty *styles.Styles, width int) string {
 		return ""
 	}
 
-	rendered := chrome.Width(width).Render(strings.Join(children, "\n\n"))
-	return common.PaintBackground(rendered, chrome.GetBackground())
+	return Block{Chrome: chrome, Body: strings.Join(children, "\n\n")}.Render(width)
 }
 
 // renderHeader draws the optional header row inside the panel's content area.
@@ -90,6 +88,7 @@ func (p panel) renderHeader(sty *styles.Styles, width int) string {
 		spinnerWidth = ansi.StringWidth(p.spinner) + 1
 	}
 
+	var header string
 	switch p.header.kind {
 	case panelHeaderTitle:
 		var b strings.Builder
@@ -98,7 +97,7 @@ func (p panel) renderHeader(sty *styles.Styles, width int) string {
 			b.WriteByte(' ')
 		}
 		b.WriteString(headerStyle.Render(strings.TrimPrefix(p.header.title, "# ")))
-		return b.String()
+		header = b.String()
 
 	case panelHeaderPath:
 		var (
@@ -125,14 +124,19 @@ func (p panel) renderHeader(sty *styles.Styles, width int) string {
 		if p.header.label != "" {
 			labelWidth++
 		}
-		maxPath := max(2, inner-spinnerWidth-labelWidth)
+		maxPath := max(0, inner-spinnerWidth-labelWidth)
 		if path := truncatePanelPath(p.header.path, maxPath); path != "" {
 			write(headerStyle.Render(path))
 		}
-		return b.String()
+		header = b.String()
+
+	default:
+		return ""
 	}
 
-	return ""
+	// A tiny panel can be narrower than the spinner and label alone; clip
+	// the assembled row so it never overflows the block.
+	return ansi.Truncate(header, inner, "…")
 }
 
 // truncatePanelPath keeps the tail of a path so the file name survives. The

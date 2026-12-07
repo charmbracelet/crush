@@ -1,9 +1,11 @@
 # Crush UI Redesign: Home, Session, and Multi-Model Delegation
 
-Status: Phase 3 design proposal. The minimalist subagent row, unified
-dispatch/report surface, and child-session navigation are implemented; the
-rest of this document remains a design target. See section 4.
-Audience: product design review, then implementation planning (Phase 4).
+Status: Authoritative design document. Sections 1–3 are the design; sections
+4–8 record what shipped and what remains; section 9 indexes the other docs.
+This file is the single source of truth for UI design decisions, phase names,
+and status meaning. Other Markdown files are execution records, checklists,
+or dated observations and must defer to it.
+Audience: product design review, implementation planning, and status review.
 Scope: the opening/home screen, the session transcript and composer, and the
 UX for multi-model subagent delegation.
 
@@ -1015,7 +1017,8 @@ pinned blocks, and the currently focused block.
 - A child that is waiting uses `◷`, not a spinner.
 - Finished rows are static.
 - `reduceMotion` freezes the spinner to `◐` and removes the home dock
-  animation.
+  animation. The home arc, connecting chip, busy line, and subagent rows all
+  substitute the static half ring.
 - No transitions longer than 120ms. The home dock keeps its existing
   three-frame settle.
 
@@ -1185,12 +1188,13 @@ Implemented in the current tree:
   input/output/cached token counts, cost, and an error string. Status maps
   `finished` → success, `failed` → error, and `stopped`/`interrupted` →
   canceled.
+- **Agent identity colors.** A stable six-hue palette (section 3.2.4) tints
+  a subagent's name and the parent's raised block. Known roles map to fixed
+  theme colors; any other label hashes into the fallback palette, so the
+  same label keeps its hue across restarts.
 
 Deferred:
 
-- **Agent identity colors** (section 3.2.4 and rank 4 in section 3.7). The
-  token model does not yet define six distinct identity hues; shipping
-  arbitrary colors would break the "color is identity and state" principle.
 - **Sidebar row hit-testing.** Clicking a sidebar subagent row does not yet
   navigate to the child session.
 - **Permission attribution.** A permission request does not yet name the
@@ -1198,3 +1202,204 @@ Deferred:
 
 Still design-only: grouped activity rows, the peek pane, the drilled-in
 breadcrumb, the delegation budget summary, and the delegation map command.
+
+---
+
+## 5. Document authority and phase glossary
+
+**This document is the single source of truth for UI design decisions, phase
+names, and what "done" means.** Other Markdown files are execution records,
+checklists, or dated observations. When they disagree with this document,
+this document wins; their own status lines describe progress, not design.
+
+### 5.1 Phase glossary
+
+Three unrelated numbering schemes have been used in this repository. They are
+not interchangeable:
+
+| Name | Where | Meaning |
+| --- | --- | --- |
+| Design Phase 1–3 | This document, sections 1–3 | Understand the fork, compare with opencode, specify the design. |
+| Design Phase 4 | `docs/plans/design-phase4.md` | Implementation of the delegation work specified here; its own Steps 0–2. |
+| Delivery S0–S5 | Sections 6–7 below | Session-screen P0 delivery phases. |
+| H1 | Section 8 below | Home-screen delivery, implementing section 3.3. |
+
+Historical documents use "Phase 0–5" to mean delivery phases S0–S5. Read
+them with that translation; do not read them as DESIGN phases.
+
+**P0 / P1 / P2 are not phases.** They are local priority groups inside the
+OpenCode parity checklists (`docs/plans/opencode-parity-todos.md`) and ranked
+observations in `docs/tui-comparison/README.md`. The same label can mean
+different work in those two files; use the linked section of this document
+for design intent and the status board for progress.
+
+### 5.2 Delivery S0–S5 at a glance
+
+| Step | Scope | Status |
+| --- | --- | --- |
+| H1 | Home refinements (section 3.3): footer, status/hint rows, 44-column gate, centered `c r u s h`, resume removal | Implemented |
+| S0 | Shared command catalog for the palette and slash | Implemented |
+| S1 | `/` at offset 0 opens inline command completion; no-argument dispatch | Implemented |
+| S2 | Custom commands, MCP prompts, skills; arguments | Implemented |
+| S3 | Raised block primitive with agent tint, pending, hover | Implemented |
+| S4 | Composer/footer subagent state, labels, placeholders, queue guard | Implemented |
+| S5 | Command mapping, goldens, documentation | Implemented |
+
+### 5.3 Status tracking
+
+`docs/plans/README.md` is the status board: it says **where work stands**.
+This document says **what the work is**. A plan file may be superseded by this
+document and kept only as a provenance record; see section 9.
+
+## 6. Typed slash commands (delivery S0–S2, implemented)
+
+These are the authoritative behaviors. They supersede the earlier proposals
+where those proposals said something different.
+
+### 6.1 One catalog, two surfaces
+
+`internal/ui/dialog/catalog.go` builds one enabled command list. The Ctrl+P
+palette and the typed `/` completion both consume it. Enablement is decided
+while building, so a command hidden in the palette is also hidden from
+completion. Built-ins, custom markdown commands, MCP prompts, and skills all
+come from that one catalog; the palette keeps its System/User/MCP tabs.
+
+### 6.2 Trigger and dispatch
+
+- `/` on an **empty session prompt** is typed and opens inline command
+  completion. `/` mid-prompt, in bang mode, in the home dock, and after a
+  leading space is literal. On the **home screen**, `/` keeps its existing
+  behavior and opens the modal palette.
+- Ctrl+P always opens the palette, including while the command popup is open.
+- Enter or Tab on a no-argument command runs it and clears the prompt. A
+  command followed by whitespace is treated as prose and sent as a prompt;
+  unknown names also fall through as prompts.
+- Slash commands never enter the queue. Their actions go through
+  `UI.applyAction` via a top-level `slashActionMsg`, because the action switch
+  otherwise only ran with a dialog open. `/exit` uses the palette Quit action.
+
+### 6.3 Dynamic commands and collisions
+
+- Custom commands drop their `user:`/`project:` prefix for the slash name;
+  the full ID remains an alias (`/user:deploy`, `/project:ship`).
+- MCP prompts use the prompt name with `server:prompt` as an alias. Skills use
+  the skill name with the full command ID as an alias.
+- Collision precedence is **built-in → project custom → user custom → MCP
+  prompt → skill**. Submit resolves to the first match. Shadowed duplicates
+  are dropped from the completion popup rather than shown with a source
+  label; every entry still exists in the catalog and therefore in the
+  palette. This is the authoritative decision.
+- Trailing text is split on whitespace and mapped positionally onto declared
+  arguments. Missing required values open the arguments dialog prefilled
+  with what was parsed. Quote-aware splitting is deferred.
+
+### 6.4 Status
+
+Implemented and verified: palette output byte-identical to the pre-refactor
+rendering, full UI test suite green, no golden changes. The PR is tracked on
+the status board.
+
+## 7. Session P0 decisions (S3–S4 implemented; S5 planned)
+
+The following decisions resolve contradictions found in older checklists.
+They are the design truth for the remaining work.
+
+### 7.1 Raised block (S3, implemented)
+
+Implemented as `chat.Block` in `internal/ui/chat/block.go`, shared by user
+messages and tool panels. `UserMessageItem` and `panel` both render through
+it. Hover is routed by `Chat.HandleMouseMotion` through `list.Hoverable`.
+
+- Extract the raised user-message chrome into a reusable `chat.Block`:
+  capped full width, heavy left rule only, padding `(1, 2)`, one raised
+  surface.
+- The rule uses the agent categorical color from section 3.2.4, dims to the
+  separator while pending, and **brightens on hover**. Older checklist wording
+  that says "darken the fill" is superseded.
+- Chips and inline image previews are P1 items in the parity checklist (not
+  a DESIGN phase), and are not part of S3.
+- The queued dock keeps its single-row height; it is not rebuilt on the
+  block, so that height is preserved.
+
+### 7.2 Composer and footer (S4, implemented)
+
+Implemented in `composerFooterRow`, `composerSourceLabel`, and
+`composerPlaceholder`; the slash guard lives in `UI.applyAction`.
+
+- Busy state is `main agent busy || subagents running`.
+- Main busy: keep `esc interrupt`. Subagents only: spinner and
+  `N subagents working` (singular `1 subagent working`), no interrupt hint
+  unless the main agent is interruptible. Both: interrupt hint plus count.
+- A mention/attachment label appears only when there is a source
+  (`N attachments` or the first attachment name). **True editor-context is
+  deferred**: Crush has no IDE integration. Older checklist wording asking
+  for an editor-context file label is superseded.
+- Placeholder target is `Ask anything…` on the home screen (section 3.3.4)
+  and `Ask anything "<example>"` / `Run a command "<example>"` in the session
+  composer. The home screen uses `Ask anything…`.
+- Keep the 44-column gate and the existing metadata drop order. A slash
+  command that needs an idle agent reports a warning instead of queueing.
+
+### 7.3 Polish (S5, implemented)
+
+Closed the P0 parity work:
+
+- **Command mapping.** Every ported command has its intended slash
+  name/alias, and OpenCode-only commands stay absent. `select_reasoning_effort`
+  and `toggle_thinking` remain palette-only.
+- **`/variants`.** Deferred. Crush exposes reasoning effort as the palette's
+  provider-dependent "Reasoning effort" drill-in; a `/variants` alias would
+  imply a model-variant picker that does not exist.
+- **Quote-aware arguments.** Deferred. Trailing text is split on whitespace
+  and mapped positionally (section 6.3).
+- **Goldens and docs.** Wide and narrow goldens were refreshed with reviewed
+  diffs; `docs/commands/README.md` and the status board match the catalog and
+  this document.
+
+## 8. Implementation status and known gaps
+
+In addition to section 4's delegation work, the current tree implements:
+
+- **Home screen (H1).** Centered spaced wordmark in a 76-column measure,
+  bottom-anchored footer (working directory left, version right), state-driven
+  hint rows, ready status `<Agent> · <model>`, and a context-line gate at 44
+  **terminal** columns. The resume line and its probe fields are gone.
+- **Typed slash commands (S0–S2).** Section 6 describes the behavior.
+- **Raised block (S3).** `chat.Block` is shared by user messages and tool
+  panels. The rule carries the parent agent hue, brightens on hover, and
+  dims to the separator while pending. Subagent names carry the stable
+  identity hue from section 3.2.4.
+- **Composer and footer (S4).** The footer stays in its working state while
+  any subagent runs, naming the count with the spinner; the main-agent
+  interrupt hint appears only while the main agent is busy. The idle footer
+  appends an attachment label only when a source exists. The session
+  composer uses the `Ask anything "<example>"` / `Run a command "<example>"`
+  placeholders. Prompt-producing slash commands warn instead of queueing
+  while the agent is busy.
+- **Polish (S5).** The home prompt reads `Ask anything…`; reduced motion
+  substitutes the static half ring for the home arc and subagent rows. The
+  command mapping is pinned by tests, `/variants` and quote-aware arguments
+  are explicitly deferred, and the goldens and command docs match the
+  catalog.
+
+Known gaps against this design, all scheduled above:
+
+- Chips and inline image previews, per-step token table, per-tool panels,
+  grouped activity rows, peek pane, drilled-in breadcrumb, delegation budget
+  summary and map command (parity checklist P1 items / later).
+
+## 9. Document index
+
+| File | Role | Authority |
+| --- | --- | --- |
+| `docs/design/DESIGN.md` | Design truth, phase glossary, status of design | **Authoritative** |
+| `docs/plans/README.md` | Status board: what is implemented, what is planned | Status only |
+| `docs/plans/design-phase4.md` | Delegation Phase 4 execution plan | Implements sections 3.2.4, 3.6, 3.7 |
+| `docs/plans/opencode-parity-todos.md` | Flat parity checklists | Checklists only; design comes from here |
+| `docs/tui-comparison/README.md` | Dated captures and observations | Reference, never status or design |
+| `docs/audit/tui.md` | Visual audit findings and artifacts | Reference |
+| `docs/commands/README.md` | Developer guide to command plumbing | Being aligned to section 6 |
+
+A document that needs a design decision must link to a section of this file
+instead of restating it. A document that needs status must link to
+`docs/plans/README.md`.

@@ -39,6 +39,20 @@ func TestSubAgentRowLeavesShortLabelWhole(t *testing.T) {
 	require.NotContains(t, plain, "…")
 }
 
+func TestSubAgentRowUsesStaticGlyphUnderReducedMotion(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.reduceMotion = true
+	plain := ansi.Strip(u.subAgentRow(chat.DispatchStatus{
+		Label:   "porky",
+		Running: true,
+		Started: time.Now().Add(-2 * time.Second),
+	}, 40))
+	require.Contains(t, plain, ensoHalf)
+	require.False(t, containsEnsoArc(plain), "reduced motion holds the half ring")
+}
+
 func lastWord(s string) string {
 	fields := strings.Fields(s)
 	if len(fields) == 0 {

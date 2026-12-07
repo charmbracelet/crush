@@ -1,3 +1,7 @@
+> **Authority:** `docs/design/DESIGN.md`. This is a dated capture log,
+> not a design or status source; stale observations below are kept only as
+> evidence.
+
 # Crush vs OpenCode TUI — comparison and improvement plan
 
 Date: 2026-11-30
@@ -156,8 +160,9 @@ can verify.
    work.
 
 7. **Motion and sound controls / accessibility.**
-   *Why:* OpenCode exposes `animations` and per-event sounds; Crush has no
-   reduced-motion switch and no screen-reader/a11y affordances (inferred gap).
+   *Why:* OpenCode exposes `animations` and per-event sounds; Crush has a
+   `reduceMotion` setting (`DESIGN.md` §3.5.4) but no screen-reader/a11y
+   affordances.
    *Files:* `internal/ui/anim/anim.go`, `internal/ui/notification/`,
    `internal/config/config.go` (`TUIOptions`), `styles/styles.go`.
    *Acceptance:* `options.tui.animations = off` stops spinners/shimmer; optional
@@ -228,9 +233,9 @@ model list) has been replaced with a single-action landing screen. Captures:
 - [`crush-zen-scratchpad.png`](crush-zen-scratchpad.png) — first open in a
   non-Git directory.
 
-The screen is deliberately quiet: a small wordmark and tagline, a hairline
-left column capped at 64 cells, the working directory and branch, one focused
-composer with the placeholder `Ask anything…`, a breathing readiness dot with
+The screen is deliberately quiet: a centered spaced wordmark in a 76-column
+measure, a hairline left column, the working directory and branch, one focused
+composer asking `Ask anything…`, a breathing readiness dot with
 the current model, and a single hint row (`tab agents · ctrl+p commands` when
 ready, `ctrl+l set up` with no model, `? help` when narrow, `esc interrupt`
 while working) above a footer with the working directory left and the version
@@ -255,8 +260,8 @@ implements only the calmer first screen:
   suggested actions with hotkeys), the first-run setup console, OpenAI-compatible
   endpoint discovery and capability probing, the config schema changes, Plan/Build/FAST
   and AST navigation, and the inline permission gate.
-- **Kept:** the 64-cell measure rather than 96ch — the narrower column reads
-  calmer and was already visually validated.
+- **Kept:** the 76-column measure in `docs/design/DESIGN.md` §3.3, not 96ch —
+  wide terminals buy calm, not density.
 - **Not implemented:** terminal capability probing (kitty keyboard, OSC-52),
   loopback TCP probes for local inference, and the sub-15ms/cross-fade claims.
   Discovery is non-blocking so the composer is focused on the first frame; a
@@ -271,7 +276,8 @@ screen; it no longer starts as a form with a gradient banner.
 
 - The dialog opens as a **list**: the search field is hidden and blurred until
   requested, so arrow keys and double-click are immediately useful. The frame
-  is capped at 64 cells, matching the first screen's measure.
+  is capped at 64 cells (a dialog width, not the first screen's 76-column
+  measure).
 - `/` reveals the filter; typing a letter or digit opens it with that
   character already entered. `esc` clears the query first and only closes the
   picker on a second press. The help line follows along: `esc clear` while the
@@ -308,13 +314,13 @@ and key hints are the evidence here, not pixel fidelity.
 
 ## 8. Verified against the redesign strategy
 
-The full redesign brief was implemented and re-captured at 110×34 with the
-[harness](../../scripts/tui-capture/README.md). These frames are the proof;
-compare them with the brief's target layouts in Phase 4.
+Captures at 110×34 from the [harness](../../scripts/tui-capture/README.md).
+These are dated observations, not proof that the full brief shipped; compare
+them with the layouts in `docs/design/DESIGN.md` §3.3–3.4.
 
 | Surface | Target (brief) | Capture |
 | --- | --- | --- |
-| Landing | One spine, small wordmark, context line, quiet input, one status/hint row, wd/version footer | [`design-landing.png`](design-landing.png) — wordmark and `scratchpad · … · no git checkpoints` on one axis, `▎ What shall we build?`, status `●  Coder · Claude Sonnet 4.6`, hints `tab agents  ·  ctrl+p commands` (ready), `ctrl+l set up` (no model), `? help` (narrow), `esc interrupt` (working), footer with the working directory left and the version right |
+| Landing | One spine, small wordmark, context line, quiet input, one status/hint row, wd/version footer | [`design-landing.png`](design-landing.png) — wordmark and `scratchpad · … · no git checkpoints` on one axis, the `Ask anything…` design target, status `●  Coder · Claude Sonnet 4.6`, hints `tab agents  ·  ctrl+p commands` (ready), `ctrl+l set up` (no model), `? help` (narrow), `esc interrupt` (working), footer with the working directory left and the version right |
 | Model picker | Titled, slot control, current marker, complete hint bar | [`design-picker.png`](design-picker.png) — `model ── ◉ Large Task ○ Small Task`, `●` on the current row, `enter use   esc exit   ↑↓ choose   tab large/small` with no ellipsis |
 | Commands palette | Grouped, one right-column meaning, on/off values, risk states | [`design-palette.png`](design-palette.png) — Session/View/Agent/Project groups; shortcuts, `on`/`off` and `›` each own their row's right column; yolo/sysadmin read `off` |
 | Sub-dialog | Breadcrumb trail, esc back one level | [`design-breadcrumb.png`](design-breadcrumb.png) — palette → Themes renders `Commands › Themes` |

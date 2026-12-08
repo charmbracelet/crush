@@ -70,12 +70,8 @@ crush update --check
 			return err
 		}
 
-		path := method.Executable
-		if path == "" {
-			path = update.Launcher()
-		}
-		if installed, err := update.InstalledVersion(ctx, path); err == nil && installed != latest {
-			return fmt.Errorf("%s finished, but Crush is still v%s. The new version may not be available with %s yet", method.Name, installed, method.Name)
+		if err := update.Verify(ctx, method, latest); err != nil {
+			return err
 		}
 		fmt.Fprintf(out, "Crush is now v%s.\n", latest)
 		return nil

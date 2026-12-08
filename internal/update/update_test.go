@@ -46,7 +46,17 @@ func (t testClient) Latest(ctx context.Context) (*Release, error) {
 	return &Release{
 		TagName: t.tag,
 		HTMLURL: "https://example.org",
+		Body:    "## Fixed\n\n- Everything",
 	}, nil
+}
+
+func TestCheckCarriesTheReleaseNotes(t *testing.T) {
+	t.Parallel()
+	info, err := Check(t.Context(), "v0.10.0", testClient{"v0.11.0"})
+	require.NoError(t, err)
+	require.Equal(t, "0.11.0", info.Latest)
+	require.Equal(t, "https://example.org", info.URL)
+	require.Equal(t, "## Fixed\n\n- Everything", info.Notes)
 }
 
 func TestIsStable(t *testing.T) {

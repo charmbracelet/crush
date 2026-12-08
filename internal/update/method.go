@@ -45,6 +45,16 @@ func (m Method) Via() string {
 	return "with " + m.Name
 }
 
+// Target is the Crush the update replaces: the executable for the binary
+// method, and otherwise the crush the user starts, which the package
+// manager owns.
+func (m Method) Target() string {
+	if m.Executable != "" {
+		return m.Executable
+	}
+	return Launcher()
+}
+
 // Automatic reports whether Crush can install the update itself.
 func (m Method) Automatic() bool {
 	return m.Manual == ""

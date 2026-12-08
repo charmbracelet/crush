@@ -198,3 +198,40 @@ func TestApplyRefusesManualMethods(t *testing.T) {
 	err := Apply(t.Context(), Method{Manual: "Update it with Nix."}, "1.2.3", ApplyOptions{})
 	require.EqualError(t, err, "Update it with Nix.")
 }
+
+func TestVerify(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake crush is a shell script")
+	}
+	t.Parallel()
+
+	exe := oldCrush(t, t.TempDir())
+	require.NoError(t, Verify(t.Context(), Method{Name: "GitHub", Executable: exe}, "0.0.1"))
+	require.NoError(t, Verify(t.Context(), Method{Name: "GitHub", Executable: exe}, "v0.0.0"), "a newer install is fine")
+	require.EqualError(t,
+		Verify(t.Context(), Method{Name: "GitHub", Executable: exe}, "1.2.3"),
+		"the update finished, but Crush is still v0.0.1",
+	)
+	require.NoError(t,
+		Verify(t.Context(), Method{Name: "GitHub", Executable: filepath.Join(t.TempDir(), "missing")}, "1.2.3"),
+		"a Crush that cannot tell its version is not a failure",
+	)
+}
+
+func TestApplyUsesTheGivenTerminal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the steps are shell commands")
+	}
+	t.Parallel()
+
+	var out bytes.Buffer
+	m := Method{Name: "test", Steps: [][]string{{"sh", "-c", "read answer; echo \"got $answer\""}}}
+	err := Apply(t.Context(), m, "1.2.3", ApplyOptions{
+		Terminal: true,
+		Stdin:    strings.NewReader("yes\n"),
+		Stdout:   &out,
+		Stderr:   &out,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "got yes\n", out.String())
+}

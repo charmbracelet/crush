@@ -48,6 +48,10 @@ type ApplyOptions struct {
 	// straight to it. Otherwise sudo must already be able to run without
 	// asking (see [SudoReady]), and the output only feeds Progress.
 	Terminal bool
+	// Stdin, Stdout, and Stderr are the terminal, when it is not the
+	// standard streams of the process.
+	Stdin          io.Reader
+	Stdout, Stderr io.Writer
 }
 
 // Apply updates Crush to version with m.
@@ -58,14 +62,30 @@ func Apply(ctx context.Context, m Method, version string, opts ApplyOptions) err
 	version = strings.TrimPrefix(version, "v")
 	report := throttle(opts.Progress)
 	if len(m.Steps) == 0 {
-		return installBinary(ctx, m, version, opts.Terminal, report)
+		return installBinary(ctx, m, version, opts, report)
 	}
 	for _, step := range m.Steps {
-		if err := run(ctx, m, step, strings.Join(step, " "), opts.Terminal, report); err != nil {
+		if err := run(ctx, m, step, strings.Join(step, " "), opts, report); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// Verify checks that the Crush the update replaced reports version now.
+// Package managers can finish without installing anything when they do
+// not have the release yet. A Crush that cannot tell its version is given
+// the benefit of the doubt.
+func Verify(ctx context.Context, m Method, version string) error {
+	version = strings.TrimPrefix(version, "v")
+	installed, err := InstalledVersion(ctx, m.Target())
+	if err != nil || !Newer(version, installed) {
+		return nil
+	}
+	if len(m.Steps) == 0 {
+		return fmt.Errorf("the update finished, but Crush is still v%s", installed)
+	}
+	return fmt.Errorf("%s finished, but Crush is still v%s. The new version may not be available with %s yet", m.Name, installed, m.Name)
 }
 
 // throttle drops download progress that moved less than a percent, so a
@@ -85,11 +105,11 @@ func throttle(fn func(Progress)) func(Progress) {
 }
 
 // run runs one update command, with sudo when the method needs root.
-func run(ctx context.Context, m Method, step []string, label string, terminal bool, report func(Progress)) error {
+func run(ctx context.Context, m Method, step []string, label string, opts ApplyOptions, report func(Progress)) error {
 	args := step
 	if m.Root {
 		sudo := []string{"sudo"}
-		if !terminal {
+		if !opts.Terminal {
 			sudo = append(sudo, "-n")
 		}
 		args = append(sudo, step...)
@@ -97,8 +117,17 @@ func run(ctx context.Context, m Method, step []string, label string, terminal bo
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Env = append(os.Environ(), m.Env...)
 	report(Progress{Status: label, Fraction: -1})
-	if terminal {
+	if opts.Terminal {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if opts.Stdin != nil {
+			cmd.Stdin = opts.Stdin
+		}
+		if opts.Stdout != nil {
+			cmd.Stdout = opts.Stdout
+		}
+		if opts.Stderr != nil {
+			cmd.Stderr = opts.Stderr
+		}
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("%s: %w", label, err)
 		}
@@ -166,7 +195,7 @@ func lastLine(path string) string {
 // installBinary downloads the release archive for this platform, checks
 // it against the release checksums, and puts its binary in place of the
 // executable.
-func installBinary(ctx context.Context, m Method, version string, terminal bool, report func(Progress)) error {
+func installBinary(ctx context.Context, m Method, version string, opts ApplyOptions, report func(Progress)) error {
 	name := archiveName(version, runtime.GOOS, runtime.GOARCH)
 	base := downloadURL + "/v" + version + "/"
 
@@ -211,7 +240,7 @@ func installBinary(ctx context.Context, m Method, version string, terminal bool,
 	defer os.Remove(bin)
 	if m.Root {
 		install := []string{"sh", "-c", `install -m 0755 "$1" "$2.new" && mv -f "$2.new" "$2"`, "sh", bin, m.Executable}
-		return run(ctx, m, install, "Installing", terminal, report)
+		return run(ctx, m, install, "Installing", opts, report)
 	}
 	return replace(bin, m.Executable)
 }

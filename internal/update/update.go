@@ -29,6 +29,8 @@ type Info struct {
 	Current string
 	Latest  string
 	URL     string
+	// Notes is the release notes of the latest version, in Markdown.
+	Notes string
 }
 
 // Matches a version string like:
@@ -80,6 +82,7 @@ func Check(ctx context.Context, current string, client Client) (Info, error) {
 	info.Latest = strings.TrimPrefix(release.TagName, "v")
 	info.Current = strings.TrimPrefix(info.Current, "v")
 	info.URL = release.HTMLURL
+	info.Notes = release.Body
 	return info, nil
 }
 

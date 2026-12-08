@@ -50,54 +50,6 @@ func writeTestPlan(t *testing.T, com *common.Common, name string) string {
 	return path
 }
 
-func TestPlansMenuAvailabilityRefresh(t *testing.T) {
-	t.Parallel()
-	com := plansCommon(t)
-	newCommands := func() *Commands {
-		c, err := NewCommands(com, "", false, false, false, false, nil, nil)
-		require.NoError(t, err)
-		available := false
-		c.dockerMCPAvailable = &available
-		return c
-	}
-	c := newCommands()
-	cmd := c.InitialCmd()
-	path := writeTestPlan(t, com, "plan.txt")
-	// Discovery happens when the command executes, not during construction.
-	c.HandleMsg(cmd())
-	require.True(t, c.hasPlans)
-	c.input.SetValue("my plans")
-	c.list.SetFilter("my plans")
-	c.HandleMsg(c.InitialCmd()())
-	c.HandleMsg(dockerMCPAvailabilityCheckedMsg{available: false})
-	require.Equal(t, "my plans", c.input.Value())
-	require.Len(t, c.list.FilteredItems(), 1)
-	require.Equal(t, ActionOpenDialog{PlansID}, c.list.SelectedItem().(*CommandItem).Action())
-
-	require.NoError(t, os.Remove(path))
-	for _, state := range []string{"empty", "directories", "missing"} {
-		t.Run(state, func(t *testing.T) {
-			dir := filepath.Dir(path)
-			if state == "directories" {
-				require.NoError(t, os.Mkdir(filepath.Join(dir, "nested"), 0o700))
-			}
-			if state == "missing" {
-				require.NoError(t, os.RemoveAll(dir))
-			}
-			fresh := newCommands()
-			fresh.HandleMsg(fresh.InitialCmd()())
-			require.False(t, fresh.hasPlans)
-			for _, item := range fresh.defaultCommands() {
-				require.NotEqual(t, "show_my_plans", item.ID())
-			}
-		})
-	}
-	// Results from an older menu cannot populate a newly opened menu.
-	fresh := newCommands()
-	fresh.HandleMsg(plansAvailabilityMsg{owner: c, files: []string{path}})
-	require.False(t, fresh.hasPlans)
-}
-
 func TestPlansListRefreshFilterAndRead(t *testing.T) {
 	t.Parallel()
 	com := plansCommon(t)

@@ -31,10 +31,11 @@ import (
 // variable so tests can point it at a local server.
 var downloadURL = "https://github.com/charmbracelet/crush/releases/download"
 
-// lockDir is where the lock that keeps updates apart lives: the cache
-// directory every Crush of the user shares. It is a variable so tests can
-// keep the lock out of the user's cache.
-var lockDir = config.GlobalCacheDir
+// cacheDir is the cache directory every Crush of the user shares. It holds
+// the lock that keeps updates apart, and the downloads of the update that
+// holds it. It is a variable so tests can keep both out of the user's
+// cache.
+var cacheDir = config.GlobalCacheDir
 
 // Progress reports how an update is going.
 type Progress struct {
@@ -68,7 +69,7 @@ func Apply(ctx context.Context, m Method, version string, opts ApplyOptions) err
 	}
 	version = strings.TrimPrefix(version, "v")
 	report := throttle(opts.Progress)
-	release, waited, err := lockUpdates(ctx, report)
+	release, locked, waited, err := lockUpdates(ctx, report)
 	if err != nil {
 		return err
 	}
@@ -80,7 +81,7 @@ func Apply(ctx context.Context, m Method, version string, opts ApplyOptions) err
 		}
 	}
 	if len(m.Steps) == 0 {
-		return installBinary(ctx, m, version, opts, report)
+		return installBinary(ctx, m, version, locked, opts, report)
 	}
 	for _, step := range m.Steps {
 		if err := run(ctx, m, step, strings.Join(step, " "), opts, report); err != nil {
@@ -109,27 +110,45 @@ func Verify(ctx context.Context, m Method, version string) error {
 // lockUpdates keeps Crush processes from installing an update at the same
 // time, as several windows started together with automatic updates would:
 // package managers refuse to run twice, or trip over each other. It reports
-// whether it had to wait for another update. When the lock cannot be made,
-// the update goes ahead without it.
-func lockUpdates(ctx context.Context, report func(Progress)) (release func(), waited bool, err error) {
-	dir := lockDir()
+// whether it holds the lock, and whether it had to wait for another update
+// to get it. When the lock cannot be made, the update goes ahead without
+// it.
+func lockUpdates(ctx context.Context, report func(Progress)) (release func(), locked, waited bool, err error) {
+	dir := cacheDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return func() {}, false, nil
+		return func() {}, false, false, nil
 	}
 	path := filepath.Join(dir, "update.lock")
 	release, err = lock.TryFile(path)
 	if !errors.Is(err, lock.ErrContended) {
 		if err != nil {
-			return func() {}, false, nil
+			return func() {}, false, false, nil
 		}
-		return release, false, nil
+		return release, true, false, nil
 	}
 	report(Progress{Status: "Waiting for another Crush to finish updating", Fraction: -1})
 	release, err = lock.File(ctx, path)
 	if err != nil {
-		return nil, true, fmt.Errorf("waiting for another update: %w", err)
+		return nil, false, true, fmt.Errorf("waiting for another update: %w", err)
 	}
-	return release, true, nil
+	return release, true, true, nil
+}
+
+// downloadDir makes the directory a binary update downloads into. Under
+// the update lock it is always the same one, in Crush's cache, emptied
+// first: an update cut short because Crush quit or crashed leaves its
+// download there, and the lock keeps other Crush processes out of it.
+// Without the lock it is a new temporary directory.
+func downloadDir(locked bool) (string, error) {
+	if locked {
+		dir := filepath.Join(cacheDir(), "update")
+		if err := os.RemoveAll(dir); err == nil {
+			if err := os.MkdirAll(dir, 0o700); err == nil {
+				return dir, nil
+			}
+		}
+	}
+	return os.MkdirTemp("", "crush-update-*")
 }
 
 // throttle drops download progress that moved less than a percent, so a
@@ -239,7 +258,7 @@ func lastLine(path string) string {
 // installBinary downloads the release archive for this platform, checks
 // it against the release checksums, and puts its binary in place of the
 // executable.
-func installBinary(ctx context.Context, m Method, version string, opts ApplyOptions, report func(Progress)) error {
+func installBinary(ctx context.Context, m Method, version string, locked bool, opts ApplyOptions, report func(Progress)) error {
 	name := archiveName(version, runtime.GOOS, runtime.GOARCH)
 	base := downloadURL + "/v" + version + "/"
 
@@ -253,11 +272,15 @@ func installBinary(ctx context.Context, m Method, version string, opts ApplyOpti
 		return fmt.Errorf("the release has no build for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
 
-	archive, err := os.CreateTemp("", "crush-update-*")
+	work, err := downloadDir(locked)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(archive.Name())
+	defer os.RemoveAll(work)
+	archive, err := os.Create(filepath.Join(work, name))
+	if err != nil {
+		return err
+	}
 	defer archive.Close()
 	hash := sha256.New()
 	err = download(ctx, base+name, io.MultiWriter(archive, hash), func(f float64) {
@@ -276,6 +299,13 @@ func installBinary(ctx context.Context, m Method, version string, opts ApplyOpti
 	dir := filepath.Dir(m.Executable)
 	if m.Root {
 		dir = ""
+	} else if locked {
+		// An update cut short between unpacking and renaming leaves its
+		// binary here. Under the lock, no other update is writing one.
+		stale, _ := filepath.Glob(filepath.Join(dir, unpackedPattern))
+		for _, f := range stale {
+			_ = os.Remove(f)
+		}
 	}
 	bin, err := extract(archive.Name(), strings.HasSuffix(name, ".zip"), dir)
 	if err != nil {
@@ -361,8 +391,12 @@ func (p *progressReader) Read(b []byte) (int, error) {
 // extract copies the crush binary out of a release archive into a new
 // executable file in dir, or the temporary directory when dir is empty,
 // and returns its path.
+// unpackedPattern names the binary an update unpacks before moving it into
+// place.
+const unpackedPattern = ".crush-update-*"
+
 func extract(archive string, isZip bool, dir string) (string, error) {
-	out, err := os.CreateTemp(dir, ".crush-update-*")
+	out, err := os.CreateTemp(dir, unpackedPattern)
 	if err != nil {
 		return "", err
 	}

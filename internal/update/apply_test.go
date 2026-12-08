@@ -22,13 +22,13 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// Keep the lock that keeps updates apart out of the user's cache.
+	// Keep the update lock and downloads out of the user's cache.
 	dir, err := os.MkdirTemp("", "crush-update-test-*")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	lockDir = func() string { return dir }
+	cacheDir = func() string { return dir }
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
@@ -144,6 +144,32 @@ func TestApplyReplacesTheBinary(t *testing.T) {
 	require.Len(t, entries, 1, "no temporary files are left behind")
 }
 
+func TestApplyClearsWhatAnUnfinishedUpdateLeft(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake crush is a shell script")
+	}
+	release(t, "1.2.3", false)
+	dir := t.TempDir()
+	exe := oldCrush(t, dir)
+
+	// Crush quit halfway through earlier updates: once while it
+	// downloaded, and once before it moved the new binary into place.
+	downloads := filepath.Join(cacheDir(), "update")
+	require.NoError(t, os.MkdirAll(downloads, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(downloads, "crush_1.2.2.tar.gz"), []byte("partial"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".crush-update-123"), []byte("partial"), 0o755))
+
+	require.NoError(t, Apply(t.Context(), Method{Name: "GitHub", Executable: exe}, "1.2.3", ApplyOptions{}))
+	got, err := InstalledVersion(t.Context(), exe)
+	require.NoError(t, err)
+	require.Equal(t, "1.2.3", got)
+	require.NoDirExists(t, downloads, "the downloads are cleared")
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "only the new crush is left")
+	require.Equal(t, "crush", entries[0].Name())
+}
+
 func TestApplyRejectsACorruptDownload(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake crush is a shell script")
@@ -256,7 +282,7 @@ func TestApplyWaitsForAnotherUpdate(t *testing.T) {
 		t.Skip("the steps are shell commands")
 	}
 	// Not parallel: it holds the lock every update takes.
-	lockPath := filepath.Join(lockDir(), "update.lock")
+	lockPath := filepath.Join(cacheDir(), "update.lock")
 
 	work := t.TempDir()
 	exe := oldCrush(t, work)

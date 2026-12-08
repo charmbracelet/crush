@@ -1134,6 +1134,11 @@ func (m *Chat) HighlightContent() string {
 		if m.list.IsHidden(item) {
 			continue
 		}
+		if ht, ok := item.(interface{ HighlightedText(int) string }); ok {
+			sb.WriteString(strings.TrimRight(ht.HighlightedText(m.list.Width()), "\n") + "\n")
+			sb.WriteString(strings.Repeat("\n", m.list.Gap()))
+			continue
+		}
 		if hi, ok := item.(list.Highlightable); ok {
 			startLine, startCol, endLine, endCol := hi.Highlight()
 			listWidth := m.list.Width()

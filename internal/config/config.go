@@ -534,7 +534,7 @@ type Options struct {
 	RequestTimeout            *int         `json:"request_timeout,omitempty" jsonschema:"description=Timeout in seconds for each LLM API request. Streaming responses are aborted only after this much inactivity between tokens\\, so slow but active streams are never killed; the wait for the first token gets at least five minutes for prompt prefill. 0 disables it\\, negative values are invalid.,default=60,example=120,example=300,example=0"`
 	RetryMaxAttempts          *int         `json:"retry_max_attempts,omitempty" jsonschema:"description=Total attempts for one LLM request including the first. 0 or negative retries indefinitely while the provider error is retryable.,default=0,example=4,example=10"`
 	RetryInitialDelay         *int         `json:"retry_initial_delay,omitempty" jsonschema:"description=Seconds before the first retry. Each later retry doubles the wait until retry_max_delay.,default=2,example=1,example=5"`
-	RetryMaxDelay             *int         `json:"retry_max_delay,omitempty" jsonschema:"description=Ceiling in seconds for exponential retry waits that have no Retry-After header. Header-supplied waits are honored as given.,default=30,example=60"`
+	RetryMaxDelay             *int         `json:"retry_max_delay,omitempty" jsonschema:"description=Ceiling in seconds for retry waits\\, including a provider Retry-After header. Crush never waits longer than 8 seconds.,default=8,example=4,example=8"`
 	MaxBackgroundJobs         *int         `json:"max_background_jobs,omitempty" jsonschema:"description=How many background shell jobs may run at once. Jobs that have finished never count against it. 0 or negative restores the default.,default=50,example=10,example=200"`
 	// PinentryIntegrated renders GPG passphrase/PIN prompts as a native
 	// Crush dialog (loopback pinentry) instead of handing the terminal
@@ -624,11 +624,13 @@ func (o *Options) GetRequestTimeout() time.Duration {
 }
 
 // Retry defaults mirror OpenCode v2: wait two seconds before the first
-// retry, double the wait after each failure, and cap headerless waits at
-// thirty seconds. Zero max attempts means unlimited retries.
+// retry, double the wait after each failure, and cap every wait at eight
+// seconds. The cap bounds header-supplied waits too, so a provider asking
+// to be left alone for an hour is retried on this schedule instead. Zero
+// max attempts means unlimited retries.
 const (
 	DefaultRetryInitialDelay = 2 * time.Second
-	DefaultRetryMaxDelay     = 30 * time.Second
+	DefaultRetryMaxDelay     = 8 * time.Second
 )
 
 // GetRetryMaxAttempts returns the total attempts allowed for one LLM
@@ -649,8 +651,8 @@ func (o *Options) GetRetryInitialDelay() time.Duration {
 	return time.Duration(*o.RetryInitialDelay) * time.Second
 }
 
-// GetRetryMaxDelay returns the ceiling for exponential retry waits that have
-// no Retry-After header.
+// GetRetryMaxDelay returns the ceiling for every retry wait, a provider
+// Retry-After header included. It never exceeds [DefaultRetryMaxDelay].
 func (o *Options) GetRetryMaxDelay() time.Duration {
 	if o == nil || o.RetryMaxDelay == nil || *o.RetryMaxDelay <= 0 {
 		return DefaultRetryMaxDelay

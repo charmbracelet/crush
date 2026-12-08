@@ -14,7 +14,7 @@ func TestOptionsRetryDefaults(t *testing.T) {
 	var options Options
 	require.Equal(t, 0, options.GetRetryMaxAttempts())
 	require.Equal(t, 2*time.Second, options.GetRetryInitialDelay())
-	require.Equal(t, 30*time.Second, options.GetRetryMaxDelay())
+	require.Equal(t, 8*time.Second, options.GetRetryMaxDelay())
 }
 
 func TestOptionsRetryValues(t *testing.T) {

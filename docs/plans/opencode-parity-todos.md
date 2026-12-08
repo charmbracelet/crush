@@ -407,8 +407,8 @@ calls on retry — a model-level decorator keeps that property.
   `GetRequestTimeout` (`config.go:606`):
   - `retry_max_attempts` — 0 means unlimited (default 0),
   - `retry_initial_delay` — seconds, default 2,
-  - `retry_max_delay` — seconds, default 30 (the headerless ceiling only; header
-    waits are honored verbatim).
+  - `retry_max_delay` — seconds, default 8 (bounds header waits too; Crush
+    retries sooner than a provider's Retry-After when it is longer).
 - **Acceptance:** `crush schema` still reflects cleanly (`internal/cmd/
   schema_test.go`); `option retry-max-attempts 5` parses via the `option`
   builtin; unset config reproduces OpenCode's 2s/2x/30s/unlimited policy.

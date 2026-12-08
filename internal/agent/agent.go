@@ -218,6 +218,10 @@ type Model struct {
 // the explicit Del and the function return.
 type activeCancel struct {
 	cancel context.CancelFunc
+	// interruptRetry ends the run's current provider-retry wait early so a
+	// newly sent prompt is not queued behind a countdown. Nil when the run
+	// is not inside a retry wait or carries no interrupt channel.
+	interruptRetry func()
 }
 
 type sessionAgent struct {
@@ -837,6 +841,13 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		// accept reservation. A Cancel arriving after this point sees the
 		// active entry and clears the queue.
 		//
+		// If the active turn is sitting out a provider-retry backoff, cut
+		// the wait short: the new prompt supersedes the countdown, and the
+		// retry loop's next attempt folds or sequences this prompt instead
+		// of sleeping it away. Without this, sending a message while the
+		// spinner counts down leaves it waiting out the full delay.
+		a.interruptRetryWait(call.SessionID)
+		//
 		// enqueueCall strips OnComplete: the caller that supplied the hook
 		// (typically coordinator.Run) has its own retry/coalesce scope that
 		// ends when it returns, so by the time the queue drains nobody is
@@ -864,8 +875,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// is not lost.
 	runCtx := context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
 	runCtx = withRefusalRetries(runCtx, refusalRetriesPerTurn)
+	runCtx, interruptRetry := withRetryInterrupt(runCtx)
 	genCtx, cancel = context.WithCancel(runCtx)
-	ac := &activeCancel{cancel: cancel}
+	ac := &activeCancel{cancel: cancel, interruptRetry: interruptRetry}
 	a.activeRequests.Set(call.SessionID, ac)
 	if call.Accepted != nil {
 		call.Accepted.Close()

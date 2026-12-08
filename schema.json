@@ -753,10 +753,11 @@
         },
         "retry_max_delay": {
           "type": "integer",
-          "description": "Ceiling in seconds for exponential retry waits that have no Retry-After header. Header-supplied waits are honored as given.",
-          "default": 30,
+          "description": "Ceiling in seconds for retry waits, including a provider Retry-After header. Crush never waits longer than 8 seconds.",
+          "default": 8,
           "examples": [
-            60
+            4,
+            8
           ]
         },
         "max_background_jobs": {

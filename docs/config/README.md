@@ -535,10 +535,10 @@ Integer Keys:
                                    set a limit to give up on a dead provider
                                    (default 0)
   retry-initial-delay int          seconds before the first retry; each later
-                                   retry doubles the wait (default 2)
-  retry-max-delay int              ceiling in seconds for exponential retry
-                                   waits without a Retry-After header; header
-                                   waits are honored as given (default 30)
+                                  retry doubles the wait (default 2)
+  retry-max-delay int             ceiling in seconds for retry waits, including
+                                  a provider Retry-After header; Crush never
+                                  waits longer than 8 seconds
   max-background-jobs int          background shell jobs allowed to run at
                                    once; finished jobs never count against it
                                    (default 50)

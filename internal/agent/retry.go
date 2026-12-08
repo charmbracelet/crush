@@ -10,24 +10,34 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"charm.land/fantasy"
 )
 
 // maxRetryDelay is OpenCode's RETRY_MAX_DELAY: the largest delay JavaScript
-// timers accept, the maximum signed 32-bit millisecond value. Header-supplied
-// waits are clamped to it so an absurd Retry-After cannot overflow a timer.
+// timers accept, the maximum signed 32-bit millisecond value. Parsed waits
+// are clamped to it so an absurd Retry-After cannot overflow a timer, and
+// every parsed wait is additionally capped at the policy's maxDelay.
 const maxRetryDelay = time.Duration(math.MaxInt32) * time.Millisecond
+
+// maxRetryWait is the longest Crush ever waits before a retry. A provider is
+// free to answer a failure with "Retry-After: 6600", but honoring that turns
+// one hiccup into a session that looks hung for hours and hides the error
+// behind a countdown nobody watches. Every retry wait, header-supplied or
+// exponential, stops here and retries again soon instead.
+const maxRetryWait = 8 * time.Second
 
 // noInnerRetries disables fantasy's retry loop, leaving retryModel as the one
 // owner of the policy.
 var noInnerRetries = 0
 
 // retryPolicy is the Crush-owned backoff policy. It mirrors OpenCode v2:
-// the first retry waits initialDelay, each later one doubles it, and a wait
-// with no Retry-After header is capped at maxDelay. A Retry-After header is
-// honored verbatim, clamped only at maxRetryDelay.
+// the first retry waits initialDelay, each later one doubles it, and every
+// wait is capped at maxDelay. A Retry-After header shortens that schedule
+// but can never lengthen it past maxDelay, which itself never exceeds
+// maxRetryWait.
 type retryPolicy struct {
 	// maxAttempts counts every attempt including the first. Zero or less
 	// retries until the error stops being retryable or the caller cancels.
@@ -48,6 +58,7 @@ func newRetryPolicy(maxAttempts int, initialDelay, maxDelay time.Duration) retry
 	if maxDelay <= 0 {
 		maxDelay = 30 * time.Second
 	}
+	maxDelay = min(maxDelay, maxRetryWait)
 	return retryPolicy{
 		maxAttempts:  maxAttempts,
 		initialDelay: initialDelay,
@@ -62,26 +73,23 @@ func (p retryPolicy) exhausted(attempt int) bool {
 }
 
 // delay returns how long to wait before the attempt after failed attempt n.
+// A Retry-After header can shorten the schedule but never lengthen it: both
+// the header-supplied wait and the exponential fallback, including the one
+// taken when headers exist but carry no retry hint, are capped at maxDelay.
 func (p retryPolicy) delay(attempt int, err error) time.Duration {
-	if pe, ok := errors.AsType[*fantasy.ProviderError](err); ok && pe.ResponseHeaders != nil {
-		if d, ok := retryHeaderDelay(pe.ResponseHeaders); ok {
-			return capRetryDelay(d)
-		}
-		// A provider that sent headers but no usable hint gets an
-		// uncapped exponential wait, matching OpenCode's header-present
-		// branch.
-		return capRetryDelay(p.exponential(attempt))
+	if d, ok := retryHeaderDelay(err); ok {
+		return min(capRetryDelay(d), p.maxDelay)
 	}
 	return min(capRetryDelay(p.exponential(attempt)), p.maxDelay)
 }
 
-// exponential returns initialDelay doubled attempt-1 times, clamped before
-// any multiplication can overflow.
+// exponential returns initialDelay doubled attempt-1 times, bounded by the
+// policy ceiling so the multiplication stays far from overflow.
 func (p retryPolicy) exponential(attempt int) time.Duration {
-	d := p.initialDelay
+	d := min(p.initialDelay, p.maxDelay)
 	for i := 1; i < attempt; i++ {
-		if d >= maxRetryDelay/2 {
-			return maxRetryDelay
+		if d >= p.maxDelay {
+			return p.maxDelay
 		}
 		d *= 2
 	}
@@ -89,15 +97,19 @@ func (p retryPolicy) exponential(attempt int) time.Duration {
 }
 
 // retryHeaderDelay reads retry-after-ms, then retry-after in seconds or as an
-// HTTP date. The first usable value wins; the bool reports whether one was
-// found.
-func retryHeaderDelay(headers map[string]string) (time.Duration, bool) {
-	if raw, ok := headerValue(headers, "retry-after-ms"); ok {
+// HTTP date, off a provider error that carried response headers. The first
+// usable value wins; the bool reports whether one was found.
+func retryHeaderDelay(err error) (time.Duration, bool) {
+	pe, ok := errors.AsType[*fantasy.ProviderError](err)
+	if !ok || pe.ResponseHeaders == nil {
+		return 0, false
+	}
+	if raw, ok := headerValue(pe.ResponseHeaders, "retry-after-ms"); ok {
 		if d, ok := parseMillis(raw); ok {
 			return d, true
 		}
 	}
-	if raw, ok := headerValue(headers, "retry-after"); ok {
+	if raw, ok := headerValue(pe.ResponseHeaders, "retry-after"); ok {
 		if d, ok := parseRetryAfter(raw); ok {
 			return d, true
 		}
@@ -189,6 +201,37 @@ func reportRetry(ctx context.Context, status retryStatus) {
 	}
 }
 
+// retryInterruptKey carries the interrupt channel a session uses to cut a
+// retry wait short when the user sends another prompt: waiting out a backoff
+// for a turn the user has superseded serves nobody.
+type retryInterruptKey struct{}
+
+// withRetryInterrupt attaches a channel closed to end the current retry wait
+// early. The channel is created per run; interruptRetryWait closes it.
+func withRetryInterrupt(ctx context.Context) (context.Context, func()) {
+	interrupt := make(chan struct{})
+	return context.WithValue(ctx, retryInterruptKey{}, interrupt), sync.OnceFunc(func() {
+		close(interrupt)
+	})
+}
+
+// retryInterrupted reports the wait-shortening channel, if any, without
+// disturbing the context.
+func retryInterrupted(ctx context.Context) <-chan struct{} {
+	if interrupt, ok := ctx.Value(retryInterruptKey{}).(chan struct{}); ok {
+		return interrupt
+	}
+	return nil
+}
+
+// interruptRetryWait ends sessionID's current retry wait early, if one is
+// running. It is safe to call when nothing is waiting.
+func (a *sessionAgent) interruptRetryWait(sessionID string) {
+	if interrupt, ok := a.activeRequests.Get(sessionID); ok && interrupt != nil && interrupt.interruptRetry != nil {
+		interrupt.interruptRetry()
+	}
+}
+
 // retryModel owns the retry loop for both Stream and Generate. fantasy's own
 // retry is disabled so this one policy applies to every path, including the
 // request guard's timeouts and the refusal retry model's refusals.
@@ -265,7 +308,9 @@ func (m retryModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.Stre
 
 // retry schedules another attempt when err is retryable, reporting the status
 // and waiting out the delay. It reports false when the attempt must end, with
-// ctx cancellation taking precedence over the error.
+// ctx cancellation taking precedence over the error. A closed interrupt
+// channel ends the wait early so the next attempt starts immediately, which
+// is how a newly sent prompt supersedes the backoff.
 func (m retryModel) retry(ctx context.Context, attempt int, err error) bool {
 	retryable, reason := retryReason(err)
 	if !retryable || m.policy.exhausted(attempt) {
@@ -291,8 +336,17 @@ func (m retryModel) retry(ctx context.Context, attempt int, err error) bool {
 	}
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
+	var interrupt <-chan struct{} = nil
+	if interrupted := retryInterrupted(ctx); interrupted != nil {
+		interrupt = interrupted
+	}
 	select {
 	case <-timer.C:
+		return true
+	case <-interrupt:
+		// A new prompt cut the wait short. The retry loop's next attempt
+		// runs immediately; before it streams, drainQueueForStep folds
+		// or sequences the queued prompt.
 		return true
 	case <-ctx.Done():
 		return false

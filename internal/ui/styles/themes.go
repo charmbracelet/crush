@@ -764,17 +764,17 @@ func tigraBlancaOpts() quickStyleOpts {
 		accent:    tone.Zinc,
 		keyword:   tone.Grape,
 
-		fgBase:       tone.Char,
+		fgBase:       tone.Iron,
 		fgMoreSubtle: tone.Squid,
-		fgSubtle:     tone.Iron,
-		fgMostSubtle: tone.Steam,
+		fgSubtle:     tone.Oyster,
+		fgMostSubtle: tone.Smoke,
 
 		onPrimary: tone.Salt,
 
 		bgBase:         tone.Soda,
-		bgLeastVisible: tone.Sash,
-		bgLessVisible:  tone.Steep,
-		bgMostVisible:  tone.Char,
+		bgLeastVisible: tone.Steep,
+		bgLessVisible:  tone.Smoke,
+		bgMostVisible:  tone.Squid,
 
 		separator: tone.Steep,
 

@@ -81,19 +81,20 @@ var badgeInkExceptions = map[string]map[string]string{
 	// Tigra Blanca is a light theme: its pale background roles read worse
 	// than the dark text on the bright fills, so badgeInk swaps them.
 	"charmtone-tigra-blanca": {
-		"Status.SuccessIndicator":      "#3a3943",
-		"Status.InfoIndicator":         "#3a3943",
-		"Status.UpdateIndicator":       "#3a3943",
-		"Status.SuccessMessage":        "#3a3943",
-		"Status.InfoMessage":           "#3a3943",
-		"Status.UpdateMessage":         "#3a3943",
-		"Status.ModeBadgeYolo":         "#3a3943",
-		"Status.ModeBannerYolo":        "#3a3943",
-		"Editor.PromptYoloIconFocused": "#3a3943",
-		"Attachments.Image":            "#3a3943",
-		"Attachments.Text":             "#3a3943",
-		"Attachments.Skill":            "#3a3943",
-		"Tool.AgenticFetchPromptTag":   "#3a3943",
+		"Status.SuccessIndicator":      "#4d4c57",
+		"Status.InfoIndicator":         "#4d4c57",
+		"Status.UpdateIndicator":       "#4d4c57",
+		"Status.SuccessMessage":        "#4d4c57",
+		"Status.InfoMessage":           "#4d4c57",
+		"Status.UpdateMessage":         "#4d4c57",
+		"Status.ModeBadgeYolo":         "#4d4c57",
+		"Status.ModeBannerYolo":        "#4d4c57",
+		"Editor.PromptYoloIconFocused": "#4d4c57",
+		"Attachments.Image":            "#4d4c57",
+		"Attachments.Text":             "#4d4c57",
+		"Attachments.Skill":            "#4d4c57",
+		"Tool.AgenticFetchPromptTag":   "#4d4c57",
+		"Status.WarnMessage":           "#4d4c57",
 	},
 }
 

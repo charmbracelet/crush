@@ -3,9 +3,11 @@ package commands
 import (
 	"context"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +22,7 @@ var namedArgPattern = regexp.MustCompile(`\$([A-Z][A-Z0-9_]*)`)
 const (
 	userCommandPrefix    = "user:"
 	projectCommandPrefix = "project:"
+	pluginCommandPrefix  = "plugin:"
 )
 
 // Argument represents a command argument with its metadata.
@@ -48,6 +51,12 @@ type CustomCommand struct {
 	Arguments []Argument
 	// Skill is set when this command represents a user-invocable skill
 	Skill *skills.Skill
+	// Plugin is set to the palette command's name when a plugin declared
+	// this command; it runs through the plugin runtime instead of sending
+	// Content.
+	Plugin string
+	// Description is shown beside the name in the palette.
+	Description string
 }
 
 type commandSource struct {
@@ -81,6 +90,36 @@ func FromSkillCatalog(entries []skills.CatalogEntry) []CustomCommand {
 				Description:   entry.Description,
 				SkillFilePath: entry.ID,
 			},
+		})
+	}
+	return commands
+}
+
+// FromPalette converts the palette commands plugins declare into custom
+// command entries for the command palette, in name order, leaving out the
+// disabled ones. Their parameters become arguments the palette asks for.
+func FromPalette(palette map[string]config.PaletteCommandConfig) []CustomCommand {
+	var commands []CustomCommand
+	for _, name := range slices.Sorted(maps.Keys(palette)) {
+		p := palette[name]
+		if p.Disabled {
+			continue
+		}
+		var args []Argument
+		for _, param := range p.ParamNames() {
+			args = append(args, Argument{
+				ID:          param,
+				Title:       param,
+				Description: p.Params[param],
+				Required:    slices.Contains(p.Required, param),
+			})
+		}
+		commands = append(commands, CustomCommand{
+			ID:          pluginCommandPrefix + name,
+			Name:        p.TitleOr(name),
+			Arguments:   args,
+			Plugin:      name,
+			Description: p.Description,
 		})
 	}
 	return commands

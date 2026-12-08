@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 )
@@ -31,6 +32,10 @@ const (
 	flagJSONObject
 	// flagJSONAny parses the value as arbitrary JSON.
 	flagJSONAny
+	// flagDuration checks the value parses as a duration like 30s or 150ms
+	// but stores its trimmed text, so the JSON stays readable. An empty
+	// value is stored too: it clears a duration an earlier config file set.
+	flagDuration
 )
 
 // flagOp is how a parsed flag value is written into the target map.
@@ -214,6 +219,19 @@ func parseFlagValue(spec flagSpec, args []string, i int) (any, int, error) {
 			return nil, 0, fmt.Errorf("%s: --%s expects valid JSON, got %q: %s", args[0], name, v, err)
 		}
 		return parsed, i + 2, nil
+
+	case flagDuration:
+		v, err := nextArg(args, i, name)
+		if err != nil {
+			return nil, 0, err
+		}
+		d := strings.TrimSpace(v)
+		if d != "" {
+			if _, err := time.ParseDuration(d); err != nil {
+				return nil, 0, fmt.Errorf("%s: --%s expects a duration like 30s or 5m, got %q", args[0], name, v)
+			}
+		}
+		return d, i + 2, nil
 
 	default:
 		return nil, 0, fmt.Errorf("%s: --%s has unknown flag kind", args[0], name)

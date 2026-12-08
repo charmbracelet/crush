@@ -264,6 +264,27 @@
           "type": "object",
           "description": "Agent tools backed by shell commands"
         },
+        "widgets": {
+          "additionalProperties": {
+            "$ref": "#/$defs/WidgetConfig"
+          },
+          "type": "object",
+          "description": "Text drawn in the TUI by plugins, animated by frames or refreshed from a command"
+        },
+        "schedules": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ScheduleConfig"
+          },
+          "type": "object",
+          "description": "Jobs run on an interval or a cron schedule while Crush is open"
+        },
+        "palette_commands": {
+          "additionalProperties": {
+            "$ref": "#/$defs/PaletteCommandConfig"
+          },
+          "type": "object",
+          "description": "Command palette entries that run a shell command or send a prompt"
+        },
         "env": {
           "additionalProperties": {
             "type": "string"
@@ -1076,6 +1097,58 @@
       "additionalProperties": false,
       "type": "object"
     },
+    "PaletteCommandConfig": {
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Name shown in the palette; defaults to the command's name"
+        },
+        "description": {
+          "type": "string",
+          "description": "What the command does, shown beside its name"
+        },
+        "command": {
+          "type": "string",
+          "description": "Shell command to run; parameters arrive as shell variables"
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Prompt sent to the agent, expanded like a here-document once the command succeeds"
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Parameters asked for before the command runs, mapped to their descriptions"
+        },
+        "required": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Parameters that must be filled in"
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Timeout in seconds for one run",
+          "default": 60
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Extra environment variables for the command"
+        },
+        "disabled": {
+          "type": "boolean",
+          "description": "Hide the command from the palette"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
     "Permissions": {
       "properties": {
         "allowed_tools": {
@@ -1296,6 +1369,44 @@
       "required": [
         "thinking"
       ]
+    },
+    "ScheduleConfig": {
+      "properties": {
+        "every": {
+          "type": "string",
+          "description": "Run at this interval, as a duration like 30m (at least 1m)"
+        },
+        "cron": {
+          "type": "string",
+          "description": "Run when this cron expression matches: minute hour day-of-month month day-of-week"
+        },
+        "command": {
+          "type": "string",
+          "description": "Shell command to run; with a prompt, the prompt is only sent when the command succeeds"
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Prompt sent to the agent, expanded like a here-document when the job runs"
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Timeout in seconds for one run",
+          "default": 60
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Extra environment variables for the command"
+        },
+        "disabled": {
+          "type": "boolean",
+          "description": "Stop the job from running"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
     },
     "SelectedModel": {
       "properties": {
@@ -1634,6 +1745,87 @@
       "type": "object",
       "required": [
         "url"
+      ]
+    },
+    "WidgetConfig": {
+      "properties": {
+        "slot": {
+          "type": "string",
+          "enum": [
+            "above-prompt"
+          ],
+          "description": "Where the widget is drawn",
+          "default": "above-prompt"
+        },
+        "align": {
+          "type": "string",
+          "enum": [
+            "left",
+            "center",
+            "right"
+          ],
+          "description": "How the widget sits in the width of its slot",
+          "default": "left"
+        },
+        "color": {
+          "type": "string",
+          "description": "Text color: a hex code, an ANSI index (0-255), or a Charmtone name"
+        },
+        "frames": {
+          "items": {
+            "$ref": "#/$defs/WidgetFrame"
+          },
+          "type": "array",
+          "description": "Text shown in turn; a single frame is a still widget"
+        },
+        "command": {
+          "type": "string",
+          "description": "Shell command whose output becomes the widget's text"
+        },
+        "every": {
+          "type": "string",
+          "description": "How often the command runs again, as a duration like 30s; without it the command runs once"
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Timeout in seconds for one run of the command",
+          "default": 10
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Extra environment variables for the command"
+        },
+        "disabled": {
+          "type": "boolean",
+          "description": "Hide the widget"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "WidgetFrame": {
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "The frame's text; it may span several lines"
+        },
+        "duration": {
+          "type": "string",
+          "description": "How long the frame shows, as a duration like 150ms",
+          "default": "1s"
+        },
+        "color": {
+          "type": "string",
+          "description": "Text color of this frame; defaults to the widget's"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "text"
       ]
     }
   }

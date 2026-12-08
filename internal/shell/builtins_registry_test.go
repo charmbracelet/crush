@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -68,6 +69,48 @@ func TestRegisterBuiltin_OverridesPATHBinary(t *testing.T) {
 	}
 	if got := stdout.String(); got != "from-builtin" {
 		t.Fatalf("builtin did not shadow PATH binary: stdout = %q, want %q", got, "from-builtin")
+	}
+}
+
+// TestRegisterBuiltin_PassThroughRunsPATHBinary verifies that a builtin
+// returning ErrPassThrough declines the command, so an executable of the same
+// name on PATH runs as if no builtin were registered.
+func TestRegisterBuiltin_PassThroughRunsPATHBinary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows PATH lookup requires an extension-matched binary")
+	}
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(binDir, "crushtest-passthrough")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho from-path \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	declined := false
+	RegisterBuiltin("crushtest-passthrough", func(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+		declined = true
+		return ErrPassThrough
+	})
+	t.Cleanup(func() { delete(builtins, "crushtest-passthrough") })
+
+	var stdout bytes.Buffer
+	err := Run(t.Context(), RunOptions{
+		Command: "crushtest-passthrough hello",
+		Cwd:     dir,
+		Env:     []string{"PATH=" + binDir},
+		Stdout:  &stdout,
+	})
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if !declined {
+		t.Fatal("builtin was not consulted")
+	}
+	if got := stdout.String(); got != "from-path hello\n" {
+		t.Fatalf("PATH binary did not run: stdout = %q, want %q", got, "from-path hello\n")
 	}
 }
 

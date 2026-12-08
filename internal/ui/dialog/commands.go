@@ -384,9 +384,17 @@ func (c *Commands) setCommandItems(commandType CommandType) {
 	case UserCommands:
 		for _, cmd := range c.customCommands {
 			var action Action
-			if cmd.Skill != nil {
+			switch {
+			case cmd.Plugin != "":
+				action = ActionRunPluginCommand{
+					Name:        cmd.Plugin,
+					Title:       cmd.Name,
+					Description: cmd.Description,
+					Arguments:   cmd.Arguments,
+				}
+			case cmd.Skill != nil:
 				action = ActionAttachSkill{ID: cmd.Skill.SkillFilePath, Name: cmd.Skill.Name}
-			} else {
+			default:
 				action = ActionRunCustomCommand{
 					Content:   cmd.Content,
 					Arguments: cmd.Arguments,
@@ -394,8 +402,11 @@ func (c *Commands) setCommandItems(commandType CommandType) {
 				}
 			}
 			item := NewCommandItem(c.com.Styles, "custom_"+cmd.ID, cmd.Name, "", action)
-			if cmd.Skill != nil {
+			switch {
+			case cmd.Skill != nil:
 				item = item.WithDescription(cmd.Skill.Description)
+			case cmd.Description != "":
+				item = item.WithDescription(cmd.Description)
 			}
 			commandItems = append(commandItems, item)
 		}

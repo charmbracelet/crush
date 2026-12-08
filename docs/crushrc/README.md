@@ -13,7 +13,7 @@ developers; user-facing documentation lives in
 - A `crushrc` is a **Bash script** executed by Crush's embedded `mvdan/sh`
   interpreter (the same one used by the shell tool and hooks), not by an
   external `/bin/bash`.
-- Builtins (`provider`, `model`, `mcp`, `lsp`, `permissions`, `hook`, `option`)
+- Builtins (`provider`, `model`, `mcp`, `lsp`, `permissions`, `hook`, `option`, `keybind`)
   mutate a `ConfigBuilder` stored on the shell context. The builder is
   marshaled into **one JSON object** and deep-merged with the JSON config
   layers (later layers win).
@@ -180,7 +180,7 @@ no `--` terminator. Repeated flags append when the spec uses `opAppend`.
 Booleans accept `true/false`, `1/0`, `yes/no` (`parseBool`, case-insensitive);
 a valueless boolean uses `flagBoolTrue` (e.g. `--think`).
 
-Registered in `register.go:21-29`:
+Registered in `register.go`:
 
 ### `provider` — `provider.go`
 `provider add <id> [flags]` / `provider remove|rm <id>` → `providers.<id>.*`.
@@ -280,6 +280,22 @@ non-tool event, invalid regex).
 - `option coreutils turtle|system|auto|off` → `options.coreutils` (note: a
   crushrc itself always executes with Turtle coreutils).
 
+### `keybind` — `keybind.go`
+`keybind <action> <key...>` → `options.tui.keybindings[action]` (space-joined
+keys); `keybind leader <key>` → `options.tui.leader`. A spec of
+`leader <key>` places the action behind the leader key (default `ctrl+x`).
+Unknown actions are rejected at load; valid actions are the canonical IDs in
+`internal/keybind` (e.g. `quit`, `help`, `commands`, `models`, `sessions`,
+`new_session`, `editor_send`).
+```bash
+keybind leader ctrl+x
+keybind models leader m
+keybind quit ctrl+q
+```
+The equivalent JSON form is `options.tui.keybindings` (action → key spec)
+plus `options.tui.leader`, validated by `Config.ValidateKeybindings` in
+`internal/config/load.go`.
+
 ## Merge, validation, and persistence
 
 - `loadFromBytes` (`load.go:1199`) uses `jsons.Merge(configs)` — recursive
@@ -372,7 +388,7 @@ non-tool event, invalid regex).
 | `internal/shellconfig/builder.go` | `ConfigBuilder`, context gating, env capture, `JSON()` |
 | `internal/shellconfig/register.go` | `init()` registration of all builtins, `usage`, `appendArr` |
 | `internal/shellconfig/flags.go` | `flagKind`, `flagOp`, `flagSpec`, `applyFlags`, template escaping |
-| `internal/shellconfig/{provider,model,mcp,lsp,permissions,hook,options}.go` | Builtin implementations |
+| `internal/shellconfig/{provider,model,mcp,lsp,permissions,hook,options,keybind}.go` | Builtin implementations |
 | `internal/shell/run.go` | Interpreter setup, export diffing, builtin dispatch, env normalization |
 | `internal/shell/builtins_registry.go` | `BuiltinHandler` type, `RegisterBuiltin`, global registry |
 | `internal/config/load.go` | Discovery, JSON/shell loading, merge, migration, validation |

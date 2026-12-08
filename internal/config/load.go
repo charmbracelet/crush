@@ -26,6 +26,7 @@ import (
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/home"
+	"github.com/charmbracelet/crush/internal/keybind"
 	"github.com/charmbracelet/crush/internal/shellconfig"
 	powernapConfig "github.com/charmbracelet/x/powernap/pkg/config"
 	"github.com/qjebbs/go-jsons"
@@ -294,6 +295,10 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 
 	if err := cfg.ValidateCoreutils(); err != nil {
 		return nil, fmt.Errorf("invalid coreutils configuration: %w", err)
+	}
+
+	if err := cfg.ValidateKeybindings(); err != nil {
+		return nil, fmt.Errorf("invalid keybinding configuration: %w", err)
 	}
 
 	// Tool aliases are provider-scoped. Resolve and validate them after all
@@ -1630,6 +1635,33 @@ func (c *Config) ValidateCoreutils() error {
 	default:
 		return fmt.Errorf("unknown coreutils mode %q, expected turtle, system, auto, or off", string(c.Options.Coreutils))
 	}
+}
+
+// ValidateKeybindings rejects unknown or empty TUI keybinding overrides,
+// so a typo fails at startup instead of silently keeping the default.
+func (c *Config) ValidateKeybindings() error {
+	if c.Options == nil || c.Options.TUI == nil {
+		return nil
+	}
+	tui := c.Options.TUI
+	if tui.Leader != "" && strings.TrimSpace(tui.Leader) == "" {
+		return fmt.Errorf("leader key must not be empty")
+	}
+	for _, action := range slices.Sorted(maps.Keys(tui.Keybindings)) {
+		spec := tui.Keybindings[action]
+		if !keybind.IsAction(action) {
+			return fmt.Errorf(
+				"unknown keybinding action %q, expected one of %s",
+				action, strings.Join(keybind.Actions, ", "))
+		}
+		if strings.TrimSpace(spec) == "" {
+			return fmt.Errorf("keybinding for %q must not be empty", action)
+		}
+		if _, _, _, err := keybind.Parse(strings.Fields(spec)); err != nil {
+			return fmt.Errorf("invalid keybinding for %q: %w", action, err)
+		}
+	}
+	return nil
 }
 
 // ValidatePromptNames rejects any key in prompts that is not a built-in

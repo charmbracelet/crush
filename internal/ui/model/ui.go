@@ -41,6 +41,7 @@ import (
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/home"
+	"github.com/charmbracelet/crush/internal/keybind"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -332,6 +333,10 @@ type UI struct {
 
 	keyMap KeyMap
 	keyenh tea.KeyboardEnhancementsMsg
+
+	// leaderPending is true after the leader key was pressed and the
+	// next keystroke completes the chord.
+	leaderPending bool
 
 	dialog *dialog.Overlay
 	status *Status
@@ -644,6 +649,11 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	ch := NewChat(com, com.Config().Options.TUI.Scrollbar)
 
 	keyMap := DefaultKeyMap()
+	if cfg := com.Config(); cfg != nil && cfg.Options != nil && cfg.Options.TUI != nil {
+		if err := ApplyKeybindings(&keyMap, cfg.Options.TUI.Leader, cfg.Options.TUI.Keybindings); err != nil {
+			slog.Error("Failed to apply keybindings", "error", err)
+		}
+	}
 
 	// Completions component
 	comp := completions.New(
@@ -3660,6 +3670,251 @@ func (m *UI) openAuthenticationDialogWithMethod(provider catwalk.Provider, model
 	return cmd
 }
 
+// leaderStatusKey identifies the transient status message shown
+// while a leader chord is pending.
+const leaderStatusKey = "leader-pending"
+
+// leaderPendingMsg builds the status message shown while a leader
+// chord is pending.
+func leaderPendingMsg() util.InfoMsg {
+	return util.InfoMsg{Type: util.InfoTypeInfo, Msg: "leader…"}
+}
+
+// handleLeaderChord runs the action bound behind the leader key.
+// It reports false when the keystroke matches no chord.
+func (m *UI) handleLeaderChord(msg tea.KeyPressMsg) (bool, tea.Cmd) {
+	if msg.Code == tea.KeyEscape {
+		return false, nil
+	}
+	for _, action := range keybind.Actions {
+		binding, ok := m.keyMap.Leader.Chords[action]
+		if !ok {
+			continue
+		}
+		if !key.Matches(msg, binding) {
+			continue
+		}
+		return true, m.runLeaderAction(action)
+	}
+	return false, nil
+}
+
+// runLeaderAction reuses the existing action bodies for chords.
+func (m *UI) runLeaderAction(action string) tea.Cmd {
+	switch action {
+	case "quit":
+		return m.openQuitDialog()
+	case "help":
+		m.status.ToggleHelp()
+		m.updateLayoutAndSize()
+		return nil
+	case "commands":
+		return m.openCommandsDialog()
+	case "models":
+		if m.state == uiOnboarding {
+			return m.openFirstScreenModelsDialog()
+		}
+		return m.openModelsDialog()
+	case "effort":
+		return m.openCoderReasoningDialog()
+	case "sessions":
+		return m.openSessionsDialog()
+	case "suspend":
+		if m.isAgentBusy() {
+			return util.ReportWarn("Agent is busy, please wait...")
+		}
+		return tea.Suspend
+	case "toggle_yolo":
+		if m.mode == uiInputModePlan {
+			return m.switchPlanToYolo()
+		}
+		if m.toggleMode(permission.PermissionModeYolo) {
+			return util.CmdHandler(util.InfoMsg{Type: util.InfoTypeYolo, Msg: yoloModeBannerMsg})
+		}
+		return util.ReportInfo("Yolo mode disabled")
+	case "shift_tab":
+		return m.toggleInputMode()
+	case "tab":
+		if m.state == uiLanding {
+			return nil
+		}
+		if m.focus == uiFocusEditor {
+			m.setState(m.state, uiFocusMain)
+			m.textarea.Blur()
+			if m.chat != nil {
+				m.chat.Focus()
+				m.chat.SetSelected(m.chat.Len() - 1)
+			}
+		} else {
+			m.focus = uiFocusEditor
+			m.sidebarScrollbarVisible = false
+			cmd := m.textarea.Focus()
+			if m.chat != nil {
+				m.chat.Blur()
+			}
+			return cmd
+		}
+		return nil
+	case "new_session":
+		if !m.hasSession() {
+			return nil
+		}
+		if m.isAgentBusy() {
+			return util.ReportWarn("Agent is busy, please wait before starting a new session...")
+		}
+		if m.focus == uiFocusMain {
+			m.focus = uiFocusEditor
+		}
+		return m.newSession()
+	case "details":
+		if !m.isCompact {
+			return nil
+		}
+		m.detailsOpen = !m.detailsOpen
+		m.updateLayoutAndSize()
+		return nil
+	case "toggle_pills":
+		if m.state != uiChat || !m.hasSession() {
+			return nil
+		}
+		return m.togglePillsExpanded()
+	case "toggle_sidebar":
+		if !m.canToggleSidebar() {
+			return nil
+		}
+		return m.toggleCompactMode()
+	case "peek":
+		if m.state != uiChat || !m.hasSession() || m.focus != uiFocusMain || m.chat == nil {
+			return nil
+		}
+		if _, ok := m.chat.SelectedChildSessionID(); ok {
+			m.peekOpen = !m.peekOpen
+		}
+		return nil
+	case "focus_sidebar":
+		if m.state == uiChat && !m.isCompact && m.hasSession() && m.sidebarScrollable {
+			m.focus = uiFocusSidebar
+			if m.chat != nil {
+				m.chat.Blur()
+			}
+		}
+		return nil
+	case "focus_chat":
+		if m.focus == uiFocusSidebar {
+			m.focus = uiFocusMain
+			m.sidebarScrollbarVisible = false
+			if m.chat != nil {
+				m.chat.Focus()
+			}
+		}
+		return nil
+	case "add_attachment":
+		return m.openFilesDialog()
+	case "cancel":
+		if m.isAgentBusy() {
+			return m.cancelAgent()
+		}
+		return nil
+	case "background":
+		if !m.isAgentBusy() || m.session == nil {
+			return nil
+		}
+		if id, ok := m.chat.BackgroundableShell(); ok {
+			m.isCanceling = false
+			m.com.Workspace.AgentBackgroundShell(m.session.ID, id)
+		}
+		return nil
+	case "copy":
+		return m.copyChatHighlight()
+	case "expand":
+		if m.chat != nil {
+			m.chat.ToggleExpandedSelectedItem()
+		}
+		return nil
+	case "open":
+		if m.chat == nil {
+			return nil
+		}
+		if sessionID, ok := m.chat.SelectedChildSessionID(); ok {
+			return m.loadSession(sessionID)
+		}
+		return nil
+	case "editor_open_editor":
+		if m.isAgentBusy() {
+			return util.ReportWarn("Agent is working, please wait...")
+		}
+		editorValue := m.expandPastedText(m.textarea.Value())
+		if m.bangMode {
+			editorValue = "!" + editorValue
+		}
+		return m.openEditor(editorValue)
+	case "editor_newline":
+		prevHeight := m.textarea.Height()
+		m.textarea.InsertRune('\n')
+		m.closeCompletions()
+		return m.updateTextareaWithPrevHeight(nil, prevHeight)
+	case "editor_add_image":
+		if !m.currentModelSupportsImages() {
+			return nil
+		}
+		return m.openFilesDialog()
+	case "editor_paste_image":
+		if !m.currentModelSupportsImages() {
+			return nil
+		}
+		return m.pasteImageFromClipboard
+	case "editor_paste_text":
+		return m.pasteTextFromClipboard
+	case "editor_mention":
+		prevHeight := m.textarea.Height()
+		m.textarea.InsertRune('@')
+		m.completionsOpen = true
+		m.completionsQuery = ""
+		m.completionsStartIndex = len(m.textarea.Value())
+		m.completionsPositionStart = m.completionsPosition()
+		depth, limit := m.com.Config().Options.TUI.Completions.Limits()
+		openCmd := m.completions.Open(depth, limit, hostOpenFiles(m.com.Workspace), m.loadMentionCompletions)
+		return tea.Batch(m.updateTextareaWithPrevHeight(nil, prevHeight), openCmd)
+	case "editor_commands":
+		if m.textarea.Value() == "" && m.state != uiChat {
+			return m.openCommandsDialog()
+		}
+		return nil
+	case "editor_escape":
+		return m.handleHistoryEscape(nil)
+	case "editor_history_prev":
+		return m.handleHistoryUp(nil)
+	case "editor_history_next":
+		return m.handleHistoryDown(nil)
+	case "editor_copy_selection":
+		if !m.textarea.HasSelection() {
+			return nil
+		}
+		cmd := common.CopyToClipboardWithCallback(
+			m.selectedPasteText(),
+			"Selection copied to clipboard",
+			nil,
+		)
+		m.textarea.ClearSelection()
+		return cmd
+	case "editor_cut_selection":
+		if !m.textarea.HasSelection() {
+			return nil
+		}
+		cmd := common.CopyToClipboardWithCallback(
+			m.selectedPasteText(),
+			"Selection cut to clipboard",
+			nil,
+		)
+		m.textarea.DeleteSelection()
+		return cmd
+	case "editor_select_all":
+		m.textarea.SelectAll()
+		return nil
+	}
+	return nil
+}
+
 func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	var cmds []tea.Cmd
 
@@ -3738,6 +3993,8 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 
 	if key.Matches(msg, m.keyMap.Quit) && !m.dialog.ContainsDialog(dialog.QuitID) {
 		// Always handle quit keys first
+		m.leaderPending = false
+		m.status.Dismiss(leaderStatusKey)
 		if cmd := m.openQuitDialog(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
@@ -3747,7 +4004,31 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 
 	// Route all messages to dialog if one is open.
 	if m.dialog.HasDialogs() {
+		m.leaderPending = false
+		m.status.Dismiss(leaderStatusKey)
 		return m.handleDialogMsg(msg)
+	}
+
+	// A pending leader chord consumes the next keystroke. Esc and any
+	// unmatched key clear the pending state and fall through to normal
+	// handling.
+	if m.leaderPending {
+		m.leaderPending = false
+		m.status.Dismiss(leaderStatusKey)
+		if handled, cmd := m.handleLeaderChord(msg); handled {
+			if cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			return tea.Batch(cmds...)
+		}
+	}
+
+	// Arm the leader chord when no dialog is open and at least one
+	// chord is configured, so an unused leader key is never swallowed.
+	if key.Matches(msg, m.keyMap.Leader.Key) && len(m.keyMap.Leader.Chords) > 0 {
+		m.leaderPending = true
+		cmds = append(cmds, m.status.ShowKeyed(leaderStatusKey, leaderPendingMsg()))
+		return tea.Batch(cmds...)
 	}
 
 	// The peek pane captures esc to close and enter to drill in. It is a
@@ -4630,6 +4911,22 @@ func (m *UI) applyTerminalStatus(v *tea.View) {
 	}
 }
 
+// leaderChordBindings returns the leader chord bindings to advertise
+// in help, plus the leader key itself when any chord is bound. The
+// direct binding for each chord is unbound, so it stays hidden.
+func (m *UI) leaderChordBindings() []key.Binding {
+	if len(m.keyMap.Leader.Chords) == 0 {
+		return nil
+	}
+	binds := []key.Binding{m.keyMap.Leader.Key}
+	for _, action := range keybind.Actions {
+		if binding, ok := m.keyMap.Leader.Chords[action]; ok {
+			binds = append(binds, binding)
+		}
+	}
+	return binds
+}
+
 // ShortHelp implements [help.KeyMap].
 func (m *UI) ShortHelp() []key.Binding {
 	var binds []key.Binding
@@ -4675,6 +4972,7 @@ func (m *UI) ShortHelp() []key.Binding {
 			k.ShiftTab,
 			commands,
 		)
+		binds = append(binds, m.leaderChordBindings()...)
 
 		if m.canToggleSidebar() {
 			binds = append(binds, k.Chat.ToggleSidebar)
@@ -4793,6 +5091,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 			mainBinds = append(mainBinds, k.Chat.ToggleSidebar)
 		}
 
+		if leaderBinds := m.leaderChordBindings(); len(leaderBinds) > 0 {
+			mainBinds = append(mainBinds, leaderBinds...)
+		}
 		binds = append(binds, mainBinds)
 
 		switch m.focus {
@@ -4870,6 +5171,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 			if m.coderModelSupportsEffort() {
 				mainBinds = append(mainBinds, k.Effort)
 			}
+			mainBinds = append(mainBinds, m.leaderChordBindings()...)
 			binds = append(binds, mainBinds)
 			editorBinds := []key.Binding{
 				k.Editor.Newline,

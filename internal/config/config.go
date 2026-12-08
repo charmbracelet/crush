@@ -357,17 +357,19 @@ type LSPConfig struct {
 }
 
 type TUIOptions struct {
-	CompactMode  bool        `json:"compact_mode,omitempty" jsonschema:"description=Enable compact mode for the TUI interface,default=false"`
-	DiffMode     string      `json:"diff_mode,omitempty" jsonschema:"description=Diff mode for the TUI interface,enum=unified,enum=split"`
-	ActiveTheme  string      `json:"active_theme,omitempty" jsonschema:"description=Name of the currently active theme,default=murasaki-ink,example=murasaki-ink,example=murasaki-ink-light,example=gruvbox-dark,example=kanso-morning-matcha,example=kanso-evening-zen,example=rose-pine,example=keanu,example=kitt"`
-	Completions  Completions `json:"completions,omitzero" jsonschema:"description=Completions UI options"`
-	Transparent  *bool       `json:"transparent,omitempty" jsonschema:"description=Enable transparent background for the TUI interface,default=false"`
-	Scrollbar    string      `json:"scrollbar,omitempty" jsonschema:"description=Chat scrollbar visibility,enum=default,enum=always,enum=never,default=default"`
-	Mouse        *bool       `json:"mouse,omitempty" jsonschema:"description=Enable terminal mouse capture for selection\\, clicks\\, and scrolling in the TUI. Disable to let the terminal emulator or tmux handle text selection and copy/paste,default=true"`
-	NerdFonts    *bool       `json:"nerd_fonts,omitempty" jsonschema:"description=Override Nerd Font glyph detection for the TUI: true forces glyphs on\\, false forces them off\\, and unset keeps automatic detection"`
-	ExitBanner   ExitBanner  `json:"exit_banner,omitempty" jsonschema:"description=Exit banner style after quitting Crush,enum=default,enum=compact,enum=none,default=default"`
-	ReduceMotion *bool       `json:"reduce_motion,omitempty" jsonschema:"description=Disable TUI animations\\, including spinners and transitions,default=false"`
-	HideThinking *bool       `json:"hide_thinking,omitempty" jsonschema:"description=Collapse assistant reasoning to a one-line header by default. Expand it with space or a click,default=true"`
+	CompactMode  bool              `json:"compact_mode,omitempty" jsonschema:"description=Enable compact mode for the TUI interface,default=false"`
+	DiffMode     string            `json:"diff_mode,omitempty" jsonschema:"description=Diff mode for the TUI interface,enum=unified,enum=split"`
+	ActiveTheme  string            `json:"active_theme,omitempty" jsonschema:"description=Name of the currently active theme,default=murasaki-ink,example=murasaki-ink,example=murasaki-ink-light,example=gruvbox-dark,example=kanso-morning-matcha,example=kanso-evening-zen,example=rose-pine,example=keanu,example=kitt"`
+	Completions  Completions       `json:"completions,omitzero" jsonschema:"description=Completions UI options"`
+	Transparent  *bool             `json:"transparent,omitempty" jsonschema:"description=Enable transparent background for the TUI interface,default=false"`
+	Scrollbar    string            `json:"scrollbar,omitempty" jsonschema:"description=Chat scrollbar visibility,enum=default,enum=always,enum=never,default=default"`
+	Mouse        *bool             `json:"mouse,omitempty" jsonschema:"description=Enable terminal mouse capture for selection\\, clicks\\, and scrolling in the TUI. Disable to let the terminal emulator or tmux handle text selection and copy/paste,default=true"`
+	NerdFonts    *bool             `json:"nerd_fonts,omitempty" jsonschema:"description=Override Nerd Font glyph detection for the TUI: true forces glyphs on\\, false forces them off\\, and unset keeps automatic detection"`
+	ExitBanner   ExitBanner        `json:"exit_banner,omitempty" jsonschema:"description=Exit banner style after quitting Crush,enum=default,enum=compact,enum=none,default=default"`
+	ReduceMotion *bool             `json:"reduce_motion,omitempty" jsonschema:"description=Disable TUI animations\\, including spinners and transitions,default=false"`
+	HideThinking *bool             `json:"hide_thinking,omitempty" jsonschema:"description=Collapse assistant reasoning to a one-line header by default. Expand it with space or a click,default=true"`
+	Leader       string            `json:"leader,omitempty" jsonschema:"description=Leader key that arms chord keybindings,default=ctrl+x,example=ctrl+x,example=ctrl+space"`
+	Keybindings  map[string]string `json:"keybindings,omitempty" jsonschema:"description=Rebindable TUI keybindings as action to space-separated keys. Use leader <key> to place an action behind the leader key,example=models=leader m,example=quit=ctrl+q"`
 }
 
 // IsThinkingHidden reports whether assistant reasoning should start collapsed

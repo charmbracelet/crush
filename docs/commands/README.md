@@ -35,6 +35,7 @@ developers, not end users.
 | `/` on the home screen | Opens the commands palette (`ui.go` → `openCommandsDialog`) |
 | `/name` then Enter (`editor`) | Runs a known no-argument command; unknown names are sent as prompts |
 | `ctrl+p` anywhere (including a non-empty editor) | Opens/brings the palette to front |
+| `keybind` / `options.tui.keybindings` (crushrc/JSON) | Rebinds TUI keys; `leader <key>` moves an action behind the leader key (default `ctrl+x`, e.g. `keybind models leader m`) |
 | Type in the palette | Filters the current tab's items (`list.SetFilter`) |
 | `↑`/`↓` (wrapping) | Move selection |
 | `enter` / `ctrl+y` | Run the selected command |
@@ -213,7 +214,7 @@ joined with spaces) and emits `sendMessageMsg`.
 
 | File | Role |
 | --- | --- |
-| `internal/ui/model/keys.go` | `/` (editor) and `ctrl+p` (global) bindings |
+| `internal/ui/model/keys.go` | Default bindings (`/` editor, `ctrl+p` global), rebindable via `keybind` / `options.tui.keybindings`; leader layer lives here |
 | `internal/ui/model/ui.go` | Triggers, async loading, `applyAction` dispatch, `sendMessage`, `substituteArgs`, `attachSkill`, `runMCPPrompt` |
 | `internal/ui/model/slash.go` | Slash parsing, lookup, completion values, dispatch |
 | `internal/ui/dialog/catalog.go` | Shared catalog for the palette and slash completion |

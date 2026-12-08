@@ -1,6 +1,13 @@
 package model
 
-import "charm.land/bubbles/v2/key"
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"charm.land/bubbles/v2/key"
+	"github.com/charmbracelet/crush/internal/keybind"
+)
 
 type KeyMap struct {
 	Editor struct {
@@ -90,6 +97,17 @@ type KeyMap struct {
 	Tab        key.Binding
 	ToggleYolo key.Binding
 	ShiftTab   key.Binding
+
+	// Leader is the leader-key layer. Pressing the leader key arms the
+	// next keystroke, which is then matched against Chords instead of
+	// the direct bindings.
+	Leader LeaderKeyMap
+}
+
+// LeaderKeyMap holds the leader key and its chord bindings.
+type LeaderKeyMap struct {
+	Key    key.Binding
+	Chords map[string]key.Binding
 }
 
 func DefaultKeyMap() KeyMap {
@@ -134,6 +152,13 @@ func DefaultKeyMap() KeyMap {
 			key.WithKeys("shift+tab"),
 			key.WithHelp("shift+tab", "mode"),
 		),
+		Leader: LeaderKeyMap{
+			Key: key.NewBinding(
+				key.WithKeys("ctrl+x"),
+				key.WithHelp("ctrl+x", "leader"),
+			),
+			Chords: make(map[string]key.Binding),
+		},
 	}
 
 	km.Editor.SendMessage = key.NewBinding(
@@ -348,4 +373,143 @@ func DefaultKeyMap() KeyMap {
 	)
 
 	return km
+}
+
+// actionBinding returns a pointer to the binding for a canonical
+// action ID. The returned pointer aliases the binding stored in the
+// keymap, so mutations through it take effect on the map.
+func actionBinding(km *KeyMap, action string) *key.Binding {
+	switch action {
+	case "quit":
+		return &km.Quit
+	case "help":
+		return &km.Help
+	case "commands":
+		return &km.Commands
+	case "models":
+		return &km.Models
+	case "effort":
+		return &km.Effort
+	case "suspend":
+		return &km.Suspend
+	case "sessions":
+		return &km.Sessions
+	case "tab":
+		return &km.Tab
+	case "toggle_yolo":
+		return &km.ToggleYolo
+	case "shift_tab":
+		return &km.ShiftTab
+	case "new_session":
+		return &km.Chat.NewSession
+	case "add_attachment":
+		return &km.Chat.AddAttachment
+	case "cancel":
+		return &km.Chat.Cancel
+	case "background":
+		return &km.Chat.Background
+	case "details":
+		return &km.Chat.Details
+	case "toggle_pills":
+		return &km.Chat.TogglePills
+	case "toggle_sidebar":
+		return &km.Chat.ToggleSidebar
+	case "copy":
+		return &km.Chat.Copy
+	case "expand":
+		return &km.Chat.Expand
+	case "open":
+		return &km.Chat.Open
+	case "peek":
+		return &km.Chat.Peek
+	case "focus_sidebar":
+		return &km.Chat.FocusSidebar
+	case "focus_chat":
+		return &km.Chat.FocusChat
+	case "editor_send":
+		return &km.Editor.SendMessage
+	case "editor_open_editor":
+		return &km.Editor.OpenEditor
+	case "editor_newline":
+		return &km.Editor.Newline
+	case "editor_add_image":
+		return &km.Editor.AddImage
+	case "editor_paste_image":
+		return &km.Editor.PasteImage
+	case "editor_paste_text":
+		return &km.Editor.PasteText
+	case "editor_mention":
+		return &km.Editor.MentionFile
+	case "editor_commands":
+		return &km.Editor.Commands
+	case "editor_attachment_delete":
+		return &km.Editor.AttachmentDeleteMode
+	case "editor_escape":
+		return &km.Editor.Escape
+	case "editor_history_prev":
+		return &km.Editor.HistoryPrev
+	case "editor_history_next":
+		return &km.Editor.HistoryNext
+	case "editor_copy_selection":
+		return &km.Editor.CopySelection
+	case "editor_cut_selection":
+		return &km.Editor.CutSelection
+	case "editor_select_all":
+		return &km.Editor.SelectAll
+	}
+	return nil
+}
+
+// ApplyKeybindings applies a leader key and per-action overrides to
+// the keymap. A spec of "leader <key>" moves the action behind the
+// leader key; any other spec replaces the direct binding keys.
+func ApplyKeybindings(km *KeyMap, leader string, overrides map[string]string) error {
+	if leader != "" {
+		km.Leader.Key = key.NewBinding(
+			key.WithKeys(leader),
+			key.WithHelp(leader, "leader"),
+		)
+	}
+	if km.Leader.Chords == nil {
+		km.Leader.Chords = make(map[string]key.Binding)
+	}
+
+	actions := make([]string, 0, len(overrides))
+	for action := range overrides {
+		actions = append(actions, action)
+	}
+	sort.Strings(actions)
+
+	for _, action := range actions {
+		spec := overrides[action]
+		if !keybind.IsAction(action) {
+			return fmt.Errorf("unknown keybinding action %q", action)
+		}
+		if strings.TrimSpace(spec) == "" {
+			return fmt.Errorf("keybinding for %q is empty", action)
+		}
+		target := actionBinding(km, action)
+		if target == nil {
+			return fmt.Errorf("unknown keybinding action %q", action)
+		}
+		desc := target.Help().Desc
+		direct, leaderKey, isLeader, err := keybind.Parse(strings.Fields(spec))
+		if err != nil {
+			return fmt.Errorf("invalid keybinding for %q: %w", action, err)
+		}
+		if isLeader {
+			km.Leader.Chords[action] = key.NewBinding(
+				key.WithKeys(leaderKey),
+				key.WithHelp(leaderKey, desc),
+			)
+			target.Unbind()
+			continue
+		}
+		*target = key.NewBinding(
+			key.WithKeys(direct...),
+			key.WithHelp(direct[0], desc),
+		)
+		delete(km.Leader.Chords, action)
+	}
+	return nil
 }

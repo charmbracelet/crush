@@ -3,6 +3,7 @@ package chat
 import (
 	"encoding/json"
 	"fmt"
+	"image"
 	"slices"
 	"strings"
 
@@ -94,6 +95,7 @@ func EffectiveStatus(t ToolMessageItem) ToolStatus {
 type SummaryItem struct {
 	*list.Versioned
 	*focusableMessageItem
+	*highlightableMessageItem
 
 	id       string
 	sty      *styles.Styles
@@ -107,7 +109,12 @@ type SummaryItem struct {
 	// user scrolled there.
 	follow bool
 
+	// box caches the folded items' rendered lines, and where each item
+	// starts in them and how tall it is, for routing clicks.
 	box        []string
+	boxItems   []list.Item
+	boxStarts  []int
+	boxHeights []int
 	boxWidth   int
 	boxVersion uint64
 }
@@ -118,20 +125,26 @@ var (
 	_ Animatable          = (*SummaryItem)(nil)
 	_ list.Focusable      = (*SummaryItem)(nil)
 	_ list.MouseClickable = (*SummaryItem)(nil)
+	_ list.Highlightable  = (*SummaryItem)(nil)
 )
 
-// summaryBoxChrome is the width the box adds around the folded items: a
-// rule on the left, and a space and the scrollbar on the right.
-const summaryBoxChrome = 3
+// summaryBoxRule is the width of the rule on the left of the box, and
+// summaryBoxChrome the width the box adds around the folded items in all:
+// the rule, and a space and the scrollbar on the right.
+const (
+	summaryBoxRule   = 1
+	summaryBoxChrome = summaryBoxRule + 2
+)
 
 // NewSummaryItem creates a collapsed summary with the given id.
 func NewSummaryItem(sty *styles.Styles, id string) *SummaryItem {
 	v := list.NewVersioned()
 	return &SummaryItem{
-		Versioned:            v,
-		focusableMessageItem: newFocusableMessageItem(v),
-		id:                   id,
-		sty:                  sty,
+		Versioned:                v,
+		focusableMessageItem:     newFocusableMessageItem(v),
+		highlightableMessageItem: defaultHighlighter(sty, v),
+		id:                       id,
+		sty:                      sty,
 	}
 }
 
@@ -255,25 +268,54 @@ func (s *SummaryItem) Advance() bool {
 }
 
 // HandleMouseClick implements [list.MouseClickable]: a click on the
-// summary line toggles it. Clicks inside the box are left alone, so text
-// in it can be selected.
-func (s *SummaryItem) HandleMouseClick(btn ansi.MouseButton, _, y int) bool {
-	return btn == ansi.MouseLeft && y == 0
+// summary line toggles it. A click inside the box goes to the item under
+// it, so long thinking and tool output can be expanded there; the summary
+// itself stays open.
+func (s *SummaryItem) HandleMouseClick(btn ansi.MouseButton, x, y int) bool {
+	if btn != ansi.MouseLeft {
+		return false
+	}
+	if y == 0 {
+		return true
+	}
+	if !s.expanded {
+		return false
+	}
+	line := s.offset + y - 1
+	for i, c := range s.boxItems {
+		start, end := s.boxStarts[i], s.boxStarts[i]+s.boxHeights[i]
+		if line < start || line >= end {
+			continue
+		}
+		mc, ok := c.(list.MouseClickable)
+		if !ok || !mc.HandleMouseClick(btn, x-summaryBoxRule, line-start) {
+			return false
+		}
+		if e, ok := c.(Expandable); ok {
+			e.ToggleExpanded()
+			// Stay on what was clicked rather than follow the end the
+			// expansion pushed down.
+			s.follow = false
+		}
+		return false
+	}
+	return false
 }
 
-// RawRender implements [MessageItem].
-func (s *SummaryItem) RawRender(width int) string {
+// layout returns the summary line and, when expanded, the lines of the
+// box in view with the scrollbar beside them.
+func (s *SummaryItem) layout(width int) (line string, window, bar []string, inner int) {
 	arrow := "▸"
 	if s.expanded {
 		arrow = "▾"
 	}
-	line := s.sty.Messages.AssistantInfoIcon.Render(arrow) + " " +
+	line = s.sty.Messages.AssistantInfoIcon.Render(arrow) + " " +
 		s.sty.Messages.AssistantInfoModel.Render(s.summary.String())
 	line = ansi.Truncate(line, max(0, width-MessageLeftPaddingTotal), "…")
 	if !s.expanded {
-		return line
+		return line, nil, nil, 0
 	}
-	inner := max(1, width-MessageLeftPaddingTotal-summaryBoxChrome)
+	inner = max(1, width-MessageLeftPaddingTotal-summaryBoxChrome)
 	lines := s.boxLines(inner)
 	h := s.viewHeight(len(lines))
 	maxOffset := len(lines) - h
@@ -281,22 +323,47 @@ func (s *SummaryItem) RawRender(width int) string {
 		s.offset = maxOffset
 	}
 	s.offset = min(max(s.offset, 0), maxOffset)
-
-	var bar []string
 	if sb := common.Scrollbar(s.sty, h, len(lines), h, s.offset); sb != "" {
 		bar = strings.Split(sb, "\n")
 	}
+	return line, lines[s.offset : s.offset+h], bar, inner
+}
+
+// RawRender implements [MessageItem].
+func (s *SummaryItem) RawRender(width int) string {
+	line, window, bar, inner := s.layout(width)
 	rule := s.sty.Dialog.ScrollbarTrack.Render("│")
 	var sb strings.Builder
 	sb.WriteString(line)
-	for i, l := range lines[s.offset : s.offset+h] {
+	for i, l := range window {
 		l = ansi.Truncate(l, inner, "")
 		sb.WriteString("\n" + rule + l + strings.Repeat(" ", max(0, inner-ansi.StringWidth(l))))
 		if i < len(bar) {
 			sb.WriteString(" " + bar[i])
 		}
 	}
-	return sb.String()
+	out := sb.String()
+	return s.renderHighlighted(out, width, len(window)+1)
+}
+
+// HighlightedText returns the selected text, without the box's rule and
+// scrollbar.
+func (s *SummaryItem) HighlightedText(width int) string {
+	line, window, _, inner := s.layout(width)
+	var sb strings.Builder
+	sb.WriteString(line)
+	for _, l := range window {
+		sb.WriteString("\n " + ansi.Truncate(l, inner, ""))
+	}
+	text := list.HighlightContent(sb.String(), image.Rect(0, 0, width, len(window)+1),
+		s.startLine, s.startCol, s.endLine, s.endCol)
+	// The box lines start under the rule and the items' own padding.
+	indent := strings.Repeat(" ", summaryBoxRule+MessageLeftPaddingTotal)
+	lines := strings.Split(text, "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimPrefix(l, indent)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // boxLines renders the folded items at width, one blank line apart. The
@@ -306,13 +373,25 @@ func (s *SummaryItem) boxLines(width int) []string {
 	if s.box != nil && s.boxWidth == width && s.boxVersion == v {
 		return s.box
 	}
-	parts := make([]string, 0, len(s.children))
+	s.box = s.box[:0]
+	s.boxItems, s.boxStarts, s.boxHeights = s.boxItems[:0], s.boxStarts[:0], s.boxHeights[:0]
 	for _, c := range s.children {
-		if out := strings.TrimRight(c.Render(width), "\n"); out != "" {
-			parts = append(parts, out)
+		out := strings.TrimRight(c.Render(width), "\n")
+		if out == "" {
+			continue
 		}
+		if len(s.box) > 0 {
+			s.box = append(s.box, "")
+		}
+		lines := strings.Split(out, "\n")
+		s.boxItems = append(s.boxItems, c)
+		s.boxStarts = append(s.boxStarts, len(s.box))
+		s.boxHeights = append(s.boxHeights, len(lines))
+		s.box = append(s.box, lines...)
 	}
-	s.box = strings.Split(strings.Join(parts, "\n\n"), "\n")
+	if s.box == nil {
+		s.box = []string{}
+	}
 	s.boxWidth, s.boxVersion = width, v
 	return s.box
 }
@@ -344,4 +423,15 @@ func (t thinkingView) Render(width int) string {
 
 func (t thinkingView) Version() uint64 {
 	return t.a.Version()
+}
+
+// HandleMouseClick implements [list.MouseClickable]: the view is all
+// thinking box, so any click on it expands or collapses the thinking.
+func (t thinkingView) HandleMouseClick(btn ansi.MouseButton, _, _ int) bool {
+	return btn == ansi.MouseLeft
+}
+
+// ToggleExpanded implements [Expandable].
+func (t thinkingView) ToggleExpanded() bool {
+	return t.a.ToggleExpanded()
 }

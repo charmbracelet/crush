@@ -235,3 +235,68 @@ func TestVerbosity_ExpandedSummaryScrollsInHalfTheChat(t *testing.T) {
 	require.False(t, s.HandleMouseClick(ansi.MouseLeft, 5, 3), "clicks in the box do not collapse it")
 	require.True(t, s.HandleMouseClick(ansi.MouseLeft, 5, 0))
 }
+
+// expandedSummary returns ch at verbosity v with its first summary
+// expanded and selected, and the summary's rendered lines.
+func expandedSummary(t *testing.T, v config.Verbosity) (*Chat, *chat.SummaryItem, int, []string) {
+	t.Helper()
+	ch := newVerbosityTestChat(t)
+	ch.SetVerbosity(v)
+	renderChat(ch)
+	s := summaries(ch)[0]
+	ch.toggleExpanded(s)
+	renderChat(ch)
+	idx := -1
+	for i := range ch.list.Len() {
+		if ch.list.ItemAt(i) == s {
+			idx = i
+		}
+	}
+	ch.list.SetSelected(idx)
+	return ch, s, idx, strings.Split(ansi.Strip(s.Render(ch.list.Width())), "\n")
+}
+
+func lineWith(t *testing.T, lines []string, text string) int {
+	t.Helper()
+	for i, l := range lines {
+		if strings.Contains(l, text) {
+			return i
+		}
+	}
+	t.Fatalf("no line with %q", text)
+	return -1
+}
+
+func TestVerbosity_TextInTheBoxCanBeCopied(t *testing.T) {
+	t.Parallel()
+
+	ch, _, idx, lines := expandedSummary(t, config.VerbosityLow)
+	y := lineWith(t, lines, "let me look around")
+	ch.mouseDownItem, ch.mouseDownX, ch.mouseDownY = idx, 0, y
+	ch.mouseDragItem, ch.mouseDragX, ch.mouseDragY = idx, ch.list.Width(), y+2
+	out := renderChat(ch)
+	require.Contains(t, out, "let me look around")
+
+	text := ch.HighlightContent()
+	require.Contains(t, text, "let me look around")
+	require.NotContains(t, text, "│", "the box's rule is not copied")
+	require.True(t, strings.HasPrefix(text, "let me look around"), "the box's indent is not copied: %q", text)
+}
+
+func TestVerbosity_ClicksInTheBoxReachItsItems(t *testing.T) {
+	t.Parallel()
+
+	ch, s, _, lines := expandedSummary(t, config.VerbosityLow)
+	tool := ch.MessageItem("t1")
+	before := tool.Version()
+	require.False(t, s.HandleMouseClick(ansi.MouseLeft, 5, lineWith(t, lines, "View")),
+		"the summary stays open")
+	require.True(t, s.Expanded())
+	require.NotEqual(t, before, tool.Version(), "the click expanded the tool")
+
+	ch, s, _, lines = expandedSummary(t, config.VerbosityMedium)
+	step := ch.MessageItem("a1")
+	before = step.Version()
+	require.False(t, s.HandleMouseClick(ansi.MouseLeft, 5, lineWith(t, lines, "let me look around")))
+	require.NotEqual(t, before, step.Version(), "the click expanded the thinking")
+}

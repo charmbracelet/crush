@@ -123,6 +123,23 @@
       "capabilities": { "vision": true, "audio": false }
     },
     {
+      "id": "glm-5.4",
+      "name": "GLM 5.4",
+      "pricing": { "input": 1.7, "output": 5, "cache_hit": 0.16 },
+      "context_window": 1048576,
+      "default_max_tokens": 128000,
+      "reasoning": {
+        "thinking": "toggleable",
+        "effort_levels": [
+          { "value": "low", "display": "Low" },
+          { "value": "high", "display": "High" },
+          { "value": "max", "display": "Max" }
+        ],
+        "default_effort_level": "high"
+      },
+      "capabilities": { "vision": true, "audio": false }
+    },
+    {
       "id": "glm-5.3",
       "name": "GLM 5.3",
       "pricing": { "input": 1.52432, "output": 4.79072, "cache_hit": 0.283088 },

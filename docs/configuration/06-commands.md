@@ -47,11 +47,27 @@ Flags:
       --oauth-callback-port int     fixed localhost port for the OAuth callback
 ```
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 mcp add github --type http \
   --url "https://api.githubcopilot.com/mcp/" \
   --header Authorization "Bearer $GH_PAT"
 ```
+
+```json title="crush.json"
+{
+  "mcp": {
+    "github": {
+      "type": "http",
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": { "Authorization": "Bearer $GH_PAT" }
+    }
+  }
+}
+```
+
+</code-group>
 
 `--channel` and `--channel-reply` are covered in
 [Channels](/integrations/channels).
@@ -105,10 +121,26 @@ Flags:
 `--init-options` is sent with the server's `initialize` request, and
 `--options` holds the server's own settings. Both take a JSON value.
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 lsp add go --command gopls --env GOPATH "$HOME/go" \
   --options '{"gofumpt": true}'
 ```
+
+```json title="crush.json"
+{
+  "lsp": {
+    "go": {
+      "command": "gopls",
+      "env": { "GOPATH": "$HOME/go" },
+      "options": { "gofumpt": true }
+    }
+  }
+}
+```
+
+</code-group>
 
 #### `lsp remove`
 
@@ -150,10 +182,28 @@ Flags:
       --timeout int              timeout in seconds (default 30)
 ```
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 hook add PreToolUse --matcher "^bash$" \
   --command "./hooks/no-haskell.sh" --name no-haskell
 ```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^bash$",
+        "command": "./hooks/no-haskell.sh",
+        "name": "no-haskell"
+      }
+    ]
+  }
+}
+```
+
+</code-group>
 
 #### `hook remove`
 
@@ -235,11 +285,44 @@ Usage:
   permissions unblock <command> [<command> ...]
 ```
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 permissions allow view ls grep edit
 permissions deny bash
 permissions safe "go build" "cargo check"
 permissions block kubectl terraform
 permissions unblock curl
 ```
+
+```json title="crush.json"
+{
+  "permissions": {
+    "allowed_tools": [
+      "view",
+      "ls",
+      "grep",
+      "edit"
+    ],
+    "safe_commands": [
+      "go build",
+      "cargo check"
+    ],
+    "blocked_commands": [
+      "kubectl",
+      "terraform"
+    ],
+    "allowed_commands": [
+      "curl"
+    ]
+  },
+  "options": {
+    "disabled_tools": [
+      "bash"
+    ]
+  }
+}
+```
+
+</code-group>
 

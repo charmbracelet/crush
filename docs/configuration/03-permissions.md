@@ -9,9 +9,21 @@ By default, Crush will ask you for permission before running tool calls. If
 you'd like, you can allow tools to be executed without prompting you for
 permissions. Use this with care.
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 permissions allow view ls grep edit mcp_context7_get-library-doc
 ```
+
+```json title="crush.json"
+{
+  "permissions": {
+    "allowed_tools": ["view", "ls", "grep", "edit", "mcp_context7_get-library-doc"]
+  }
+}
+```
+
+</code-group>
 
 The `bash` tool additionally runs a small set of read-only commands (`ls`,
 `pwd`, `git status`, `git log`, …) without prompting. Crush parses the command
@@ -24,9 +36,19 @@ back to the normal permission prompt.
 
 You can also deny tools, hiding then from the agent entirely:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 permissions deny bash sourcegraph
 ```
+
+```json title="crush.json"
+{
+  "options": { "disabled_tools": ["bash", "sourcegraph"] }
+}
+```
+
+</code-group>
 
 A denied tool isn't merely prompted for: the agent never sees it. If a tool is
 both allowed and denied, deny wins.
@@ -49,11 +71,25 @@ with a warning, and is refused outright in `yolo` mode. `permissions block`
 adds commands to that list, and `permissions unblock` removes them, built-in
 ones included.
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 permissions safe "go build" "cargo check"
 permissions block kubectl terraform
 permissions unblock curl
 ```
+
+```json title="crush.json"
+{
+  "permissions": {
+    "safe_commands": ["go build", "cargo check"],
+    "blocked_commands": ["kubectl", "terraform"],
+    "allowed_commands": ["curl"]
+  }
+}
+```
+
+</code-group>
 
 Adding the same value twice has no effect.
 

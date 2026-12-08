@@ -20,10 +20,25 @@ Available Names:
   initialize   the instructions used by crush init
 ```
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 option prompt coder ~/.config/crush/prompts/coder.md.tpl
 option prompt summary ~/.config/crush/prompts/summary.md
 ```
+
+```json title="crush.json"
+{
+  "options": {
+    "prompts": {
+      "coder": "~/.config/crush/prompts/coder.md.tpl",
+      "summary": "~/.config/crush/prompts/summary.md"
+    }
+  }
+}
+```
+
+</code-group>
 
 Paths go through the shell, so `~` and `$VARS` work. A relative path is
 resolved against the directory of the config file that sets it. So

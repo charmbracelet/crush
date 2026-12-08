@@ -102,7 +102,9 @@ default, global config lives at `~/.config/crush/crushrc` on Unix-like systems
 and `%USERPROFILE%\.config\crush\crushrc` on Windows. It works like a `.bashrc`:
 it runs when Crush starts and configures the agent.
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 # Add Ollama.
 provider add ollama --type ollama --base-url "http://localhost:11434/v1"
 
@@ -118,6 +120,41 @@ mcp add github \
   --url "https://api.githubcopilot.com/mcp/" \
   --header Authorization "Bearer $GITHUB_TOKEN"
 ```
+
+```json title="crush.json"
+{
+  "providers": {
+    "ollama": {
+      "type": "ollama",
+      "base_url": "http://localhost:11434/v1",
+      "models": [
+        {
+          "id": "llama3.3",
+          "name": "Llama 3.3",
+          "context_window": 128000
+        }
+      ]
+    }
+  },
+  "mcp": {
+    "github": {
+      "type": "http",
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": {
+        "Authorization": "Bearer $GITHUB_TOKEN"
+      }
+    }
+  },
+  "permissions": {
+    "allowed_tools": [
+      "view",
+      "edit"
+    ]
+  }
+}
+```
+
+</code-group>
 
 Since it’s Bash, so you can use logic, `source` other files, and so on. It’s
 really handy.

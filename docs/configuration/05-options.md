@@ -78,11 +78,25 @@ List Keys:
   disable-skill string            hide a skill from the agent
 ```
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 option progress false
 option skill-path ./skills
 option attribution-trailer-style assisted-by
 ```
+
+```json title="crush.json"
+{
+  "options": {
+    "progress": false,
+    "skills_paths": ["./skills"],
+    "attribution": { "trailer_style": "assisted-by" }
+  }
+}
+```
+
+</code-group>
 
 List keys take one value per call. Repeat the line to add more.
 
@@ -169,9 +183,19 @@ for commands like `ls`, `find`, or `sed`.
 - `off`: skip the coreutils middleware entirely, so every core utility
   resolves through the host system.
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 option coreutils turtle
 ```
+
+```json title="crush.json"
+{
+  "options": { "coreutils": "turtle" }
+}
+```
+
+</code-group>
 
 The setting applies to the agent's bash tool, `!` commands, and hooks. A
 `crushrc` itself always runs with Turtle while its own configuration is
@@ -189,9 +213,19 @@ Select the mode Crush starts in.
 - `plan`: start with the planning agent. New sessions start in plan mode
   too.
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 option default-mode plan
 ```
+
+```json title="crush.json"
+{
+  "options": { "default_mode": "plan" }
+}
+```
+
+</code-group>
 
 The `-y` and `-yy` flags take precedence over the configured mode, and
 `--normal` brings back permission prompts for one launch when the configured
@@ -231,9 +265,21 @@ authentication (e.g. the AWS SDK credential chain) without wrapping the
 Only variables the script exports or changes count; the environment Crush
 inherited is left alone.
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 export AWS_PROFILE=work
 ```
+
+```json title="crush.json"
+{
+  "env": {
+    "AWS_PROFILE": "work"
+  }
+}
+```
+
+</code-group>
 
 Anything a sourced script exports comes along too. To override it, export
 again after the `source`; the last assignment wins, as in any shell.
@@ -281,7 +327,9 @@ Available Keys:
 
 Unlike other boolean options, `option ui` keys always take a value.
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 option ui compact true
 option ui diff unified
 option ui transparent true
@@ -294,6 +342,30 @@ option ui timestamps 12h
 option ui completions-max-depth 4
 option ui completions-max-items 200
 ```
+
+```json title="crush.json"
+{
+  "options": {
+    "tui": {
+      "compact_mode": true,
+      "diff_mode": "unified",
+      "transparent": true,
+      "mouse": false,
+      "nerd_fonts": false,
+      "key_glyphs": false,
+      "scrollbar": "always",
+      "exit_banner": "compact",
+      "timestamps": "12h",
+      "completions": {
+        "max_depth": 4,
+        "max_items": 200
+      }
+    }
+  }
+}
+```
+
+</code-group>
 
 Completion timestamps use the local timezone and include the date for replies
 from an earlier day. The JSON equivalent is `options.tui.timestamps`.

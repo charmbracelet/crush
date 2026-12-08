@@ -261,6 +261,7 @@ option reset <list-key>    # clear a list option back to empty
   as `⌃`, `⌥`, and `⇧` in key hints; on by default on macOS only),
   `option ui scrollbar default|always|never`,
   `option ui exit-banner default|compact|none`,
+  `option ui timestamps 12h|24h|off` (default `24h`),
   `option ui completions-max-depth N`, `option ui completions-max-items N`.
 - **Environment**: `export FOO=bar` in a `crushrc` sets `FOO` in Crush's
   environment on startup (the top-level `env` object in JSON). Only vars
@@ -295,7 +296,12 @@ option attribution-generated-with true
 option ui compact true
 option ui diff unified
 option ui exit-banner compact
+option ui timestamps 12h
 ```
+
+Completion timestamps use the local timezone and include the date for replies
+from an earlier day. `timestamps off` hides them.
+The JSON equivalent is `options.tui.timestamps`.
 
 > [!IMPORTANT] These skill paths are loaded by default and do NOT need
 > `skill-path`: `.agents/skills`, `.crush/skills`, `.claude/skills`,

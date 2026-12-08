@@ -1,9 +1,11 @@
 charm.land/bubbles/v2 v2.2.1 h1:Fq1+qm5hV6GkvzLQDhCBpXXE5tLgvh1PRriCLwSvIQU=
 charm.land/bubbles/v2 v2.2.1/go.mod h1:wdMgn+sje1KNXdwFizIWjbf328fIUBxqEmJ/vYPo8yc=
-charm.land/bubbletea/v2 v2.2.1-0.20261203125841-34c2e83ef68f h1:61pVAYegA2qcFKkNFzXO5sUt0u2MNp0Vo9ZfHYr80jA=
-charm.land/bubbletea/v2 v2.2.1-0.20261203125841-34c2e83ef68f/go.mod h1:adFa4Ng0dIwp4RWRkh9DFj35OkqDpF4U5Iie2jjGvpg=
+charm.land/bubbletea/v2 v2.2.1-0.20261208094656-c535f4446e52 h1:tDgIYzqbSYw+lJw5/kc8JO+E1m84wiaDPfoqYS78e0c=
+charm.land/bubbletea/v2 v2.2.1-0.20261208094656-c535f4446e52/go.mod h1:GJzNiZR8969YDfjt6ZXUEgtQqyT1OSzNhazhTvPUPhA=
 charm.land/catwalk/v3 v3.4.6 h1:Bklj+zg55lyJxe3l0l4rsPlmVLyASqN4Gvxb37Nppkg=
 charm.land/catwalk/v3 v3.4.6/go.mod h1:XjXjEVcFGV0k8XMUCyILaCoXJ+uOvDrUnRRZxTokVnw=
+charm.land/cvt v1.0.0 h1:w+G3wT0fV/nty77xUGJdz8oe4poWadUVgodt5Dpw+ME=
+charm.land/cvt v1.0.0/go.mod h1:OLYWGXOZMWQ4//ZktSScq43CbXduTU/294zdknIrlRI=
 charm.land/fang/v2 v2.0.1 h1:zQCM8JQJ1JnQX/66B5jlCYBUxL2as5JXQZ2KJ6EL0mY=
 charm.land/fang/v2 v2.0.1/go.mod h1:S1GmkpcvK+OB5w9caywUnJcsMew45Ot8FXqoz8ALrII=
 charm.land/fantasy v0.48.3 h1:2LnJCBx2qdaTecKIybU1pvgcSe4KZt1Lvm+3lT0oiWA=
@@ -110,8 +112,8 @@ github.com/charmbracelet/colorprofile v0.4.3 h1:QPa1IWkYI+AOB+fE+mg/5/4HRMZcaXex
 github.com/charmbracelet/colorprofile v0.4.3/go.mod h1:/zT4BhpD5aGFpqQQqw7a+VtHCzu+zrQtt1zhMt9mR4Q=
 github.com/charmbracelet/openai-go v0.0.0-20260921175203-216db9e71b83 h1:7k30XdmBd71VAErGCjTTiOAE9F1KUthN9jdCeqQtvZ4=
 github.com/charmbracelet/openai-go v0.0.0-20260921175203-216db9e71b83/go.mod h1:8xPfrTomjYl827L3QQay36djXcEkXc80bpH+790o8/A=
-github.com/charmbracelet/ultraviolet v0.0.0-20261203122454-f3f7c6167931 h1:PkcH/MofbWXZykASebnjLjOyGk2lzdQbSLgWqlcUyh8=
-github.com/charmbracelet/ultraviolet v0.0.0-20261203122454-f3f7c6167931/go.mod h1:aJDVk+WOVM1K04rdc/71PMPoUGfjxjhvXfP3Pjz1Zio=
+github.com/charmbracelet/ultraviolet v0.0.0-20261204153200-39a299002c94 h1:Vx75edrbY1oVp92ueld40leyK31NpItdhFiZ96TBUkQ=
+github.com/charmbracelet/ultraviolet v0.0.0-20261204153200-39a299002c94/go.mod h1:aJDVk+WOVM1K04rdc/71PMPoUGfjxjhvXfP3Pjz1Zio=
 github.com/charmbracelet/x/ansi v0.12.0 h1:jnU2i7TOTBWrXQdkkQ8JUEDUkQDIR+ED2zRlh+XqcC0=
 github.com/charmbracelet/x/ansi v0.12.0/go.mod h1:DG/hpOnaI2QJ/KMMqLL2h0KVhluuJLazf8973P+Vy5w=
 github.com/charmbracelet/x/editor v0.2.0 h1:7XLUKtaRaB8jN7bWU2p2UChiySyaAuIfYiIRg8gGWwk=

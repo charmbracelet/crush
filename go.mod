@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	charm.land/bubbles/v2 v2.2.1
-	charm.land/bubbletea/v2 v2.2.1-0.20261203125841-34c2e83ef68f
+	charm.land/bubbletea/v2 v2.2.1-0.20261208094656-c535f4446e52
 	charm.land/catwalk/v3 v3.4.6
 	charm.land/fang/v2 v2.0.1
 	charm.land/fantasy v0.48.3
@@ -25,7 +25,7 @@ require (
 	github.com/charlievieth/fastwalk v1.0.14
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/charmbracelet/openai-go v0.0.0-20260921175203-216db9e71b83
-	github.com/charmbracelet/ultraviolet v0.0.0-20261203122454-f3f7c6167931
+	github.com/charmbracelet/ultraviolet v0.0.0-20261204153200-39a299002c94
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/charmbracelet/x/editor v0.2.0
 	github.com/charmbracelet/x/etag v0.2.0

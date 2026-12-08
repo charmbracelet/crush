@@ -5,6 +5,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -90,3 +91,5 @@ func TestUpdateSessionMessage_NoPrismInfoWithoutName(t *testing.T) {
 	_ = m.updateSessionMessage(prismToolTurn(true, ""))
 	require.Nil(t, m.chat.MessageItem(chat.AssistantInfoID("a1")))
 }
+
+func (w *prismWorkspace) AgentListCronTasks(string) []scheduler.Task { return nil }

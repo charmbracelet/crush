@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/sshaskpass"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/workspace"
@@ -43,3 +44,5 @@ func TestSSHTouchWarningLastsUntilTouchLands(t *testing.T) {
 	ui.handleSSHNotification(sshaskpass.Notification{RequestID: "t"})
 	require.Empty(t, ui.status.msg.Msg, "the touch landing clears the warning")
 }
+
+func (sshTouchWorkspace) AgentListCronTasks(string) []scheduler.Task { return nil }

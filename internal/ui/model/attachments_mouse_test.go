@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/ui/attachments"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -18,6 +19,10 @@ type attachmentClickWorkspace struct {
 }
 
 func (attachmentClickWorkspace) AgentIsReady() bool { return false }
+
+func (attachmentClickWorkspace) AgentListCronTasks(string) []scheduler.Task {
+	return nil
+}
 
 func newAttachmentClickTestUI(t *testing.T) (*UI, int) {
 	t.Helper()

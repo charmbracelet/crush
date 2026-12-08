@@ -5,6 +5,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/stretchr/testify/require"
 )
@@ -37,3 +38,5 @@ func TestHistoryBangCommandStripsPrefixWhileAlreadyInBangMode(t *testing.T) {
 	require.True(t, u.bangMode)
 	require.Equal(t, "echo two", u.textarea.Value())
 }
+
+func (historyWorkspace) AgentListCronTasks(string) []scheduler.Task { return nil }

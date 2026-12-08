@@ -21,6 +21,7 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/skills"
 )
@@ -190,6 +191,7 @@ type Workspace interface {
 	AgentRunningBackgroundJobs(sessionID string) int
 	AgentClearQueue(sessionID string)
 	AgentSetMain(agentID string) error
+	AgentListCronTasks(sessionID string) []scheduler.Task
 	AgentSummarize(ctx context.Context, sessionID string) error
 	UpdateAgentModel(ctx context.Context) error
 	SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error

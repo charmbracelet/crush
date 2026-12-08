@@ -7,6 +7,7 @@ package agenttest
 
 import (
 	"context"
+	"testing"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/agent"
@@ -31,11 +32,14 @@ import (
 // notify, runComplete, skills) are nil: run guards the publisher fields
 // and the cancel-on-entry path never touches the others.
 func NewCoordinator(
+	t *testing.T,
 	ctx context.Context,
 	workingDir string,
 	sessions session.Service,
 	messages message.Service,
 ) (agent.Coordinator, error) {
+	t.Helper()
+
 	cfg, err := config.Init(ctx, workingDir, "", false)
 	if err != nil {
 		return nil, err
@@ -63,10 +67,22 @@ func NewCoordinator(
 	coderCfg.AllowedTools = nil
 	cfg.Config().Agents[config.AgentCoder] = coderCfg
 
-	return agent.NewCoordinator(ctx, agent.CoordinatorOptions{
+	coord, err := agent.NewCoordinator(ctx, agent.CoordinatorOptions{
 		Config:      cfg,
 		Sessions:    sessions,
 		Messages:    messages,
 		Permissions: permission.NewPermissionService(workingDir, nil, nil),
 	})
+	if err != nil {
+		return nil, err
+	}
+
+	// EnableScheduler stays false, so the coordinator wires no cron store
+	// and never starts the scheduler goroutine; the Close cleanup below
+	// is a harmless no-op for it.
+	if closer, ok := coord.(interface{ Close() }); ok {
+		t.Cleanup(closer.Close)
+	}
+
+	return coord, nil
 }

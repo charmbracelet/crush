@@ -143,6 +143,17 @@ func (c *eventCollector) reset() {
 	c.events = nil
 }
 
+// waitFor blocks until at least n events have been collected. Tests use
+// this instead of sleeping before reset: the collector appends from its
+// own goroutine, so a fixed sleep can expire before an already-published
+// event lands and the reset then fails to drop it.
+func (c *eventCollector) waitFor(t *testing.T, n int) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return len(c.snapshot()) >= n
+	}, time.Second, time.Millisecond)
+}
+
 func TestUpdate_DebouncesTextDeltas(t *testing.T) {
 	t.Parallel()
 

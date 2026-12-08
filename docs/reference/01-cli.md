@@ -1,60 +1,29 @@
 ---
-title: CLI Reference
-summary: The crush command offers non-interactive and day-to-day operations beyond the TUI.
-description: Reference for the crush command and its subcommands, including server, logs, models, and update-providers.
-tags: cli, reference, commands, flags
+title: Commands
+summary: See which Crush CLI behaviors change when client/server mode is enabled.
+description: Compare crush, login, run, logout, logs, session, stats, and projects behavior, including local fallbacks, startup timing, and direct database reads.
+tags: Commands, crush run, crush logout, crush session, crush stats, crush projects
 ---
 
-## `crush`
+Most commands work the same with or without client/server mode. These are the
+ones that don't:
 
-Run Crush in the current directory. Useful flags:
+| Command        | With `CRUSH_CLIENT_SERVER=1`                                                                                          |
+| -------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `crush`        | Connects to the server, and starts one if needed.                                                                     |
+| `crush login`  | Same as `crush`.                                                                                                      |
+| `crush run`    | Uses the server only if one is already running. Otherwise it runs locally, so a one-off prompt leaves nothing behind. |
+| `crush logout` | Always goes through a server, even without `CRUSH_CLIENT_SERVER`, and starts one if needed.                           |
+| `crush logs`   | Shows the project log, which client/server mode doesn't write to. Read the server's `crush.log` instead.              |
 
-| Flag | Description |
-|------|-------------|
-| `--yolo` | Skip all permission prompts. Be very, very careful. |
-| `--debug` | Enable debug logging |
-| `--cwd <path>` | Set the working directory (also keys the shared [workspace](/advanced/sessions)) |
+`crush run` waits half a second for a running server to answer. If it's slower
+than that, `crush run` works locally instead. If the running server is an old
+version with nothing open, `crush run` replaces it with a new one.
 
-## `crush server`
+`crush logout` opens the current directory as a workspace while it runs, so it
+can create a `.crush` folder there.
 
-Run Crush as a shared backend that multiple clients can attach to. See
-[Client/Server Mode](/server/index) for how to start, stop, and address it,
-[Server API](/server/api) for its HTTP API, and
-[Sessions & Workspaces](/advanced/sessions) for how clients group
-into workspaces.
+`crush session` and `crush stats` read the project database straight from disk,
+so they work whether a server is running or not. `crush projects` only lists
+projects that were opened in local mode at least once.
 
-## `crush logs`
-
-Print or follow Crush's logs:
-
-```bash
-# Print the last 1000 lines
-crush logs
-
-# Print the last 500 lines
-crush logs --tail 500
-
-# Follow logs in real time
-crush logs --follow
-```
-
-## `crush models`
-
-List available models, in the same `<provider>/<id>` form used by the
-[configuration commands](/providers/reference).
-
-## `crush update-providers`
-
-Update the provider and model catalog from
-[Catwalk](/advanced/provider-updates):
-
-```bash
-crush update-providers              # from Catwalk
-crush update-providers https://…    # from a custom URL
-crush update-providers embedded     # reset to the built-in catalog
-```
-
-## More
-
-Run `crush --help` (or any subcommand with `--help`) for the full list of
-commands and flags.

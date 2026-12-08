@@ -1,13 +1,29 @@
 ---
-title: Provider & Model Commands
+title: Provider and Model Commands
 summary: The provider and model commands manage providers and models from your crushrc.
-description: Reference for Crush's provider and model commands, including flags for custom providers, models, pricing, and the large and small slots.
-tags: providers, models, cli, reference, configuration
+description: Reference the provider and model commands, with flags for provider types, custom providers, models, reasoning tiers, sampling, and the large and small slots.
+tags: Command Reference, provider, model, provider add, model large, model small
 ---
 
-Entity commands use `add` to create or update something and `remove` (or `rm`) to delete it. Booleans accept `true/false/1/0/yes/no`, in any case, and boolean flags always take a value (`--disable true`).
+## Command Reference
 
-## provider
+The sections below read like CLI help. Entity commands use `add` to create or
+update something and `remove` (or `rm`) to delete it. Booleans accept
+`true/false/1/0/yes/no`, in any case.
+
+```text
+Available Commands:
+  provider      Manage model providers
+  model         Manage models and model selection
+  mcp           Manage MCP servers
+  lsp           Manage language servers
+  hook          Manage hooks
+  tool          Manage custom agent tools
+  permissions   Configure tool permissions
+  option        Configure general Crush behavior
+```
+
+### provider
 
 Manage model providers.
 
@@ -21,7 +37,7 @@ Available Commands:
   rm        Alias for remove
 ```
 
-### `provider add`
+#### `provider add`
 
 Add a provider, or update an existing provider with the same ID. Calling it
 again for the same ID merges the new flags into the existing entry, and that
@@ -45,6 +61,43 @@ Flags:
       --extra-body JSON             merge a JSON object into request bodies
       --provider-options JSON       merge a provider-specific JSON object
       --aws-auth-refresh string     command run when AWS credentials expire (Bedrock only)
+      --oauth-kind string           oauth or api_key (default oauth)
+      --oauth-flow string           auto, browser, or device (default auto)
+      --oauth-issuer URL            authorization server to discover endpoints from
+      --oauth-client-id string      OAuth client ID
+      --oauth-client-secret string  OAuth client secret (confidential clients)
+      --oauth-scope string          request a scope (repeatable)
+      --oauth-refresh-scope string  scope a refresh names instead (repeatable)
+      --oauth-auth-url URL          authorization endpoint
+      --oauth-token-url URL         token endpoint
+      --oauth-device-url URL        device authorization endpoint (RFC 8628)
+      --oauth-redirect-uri URI      loopback redirect URI the server registered
+      --oauth-callback-port int     loopback port for the browser flow
+      --oauth-param key value       extra authorization parameter (repeatable)
+      --oauth-secret-basic bool     send the client secret with HTTP Basic auth
+      --oauth-token-header key value  header sent to the token endpoint (repeatable)
+      --oauth-token-encoding string  form or json (default form)
+      --usage-url URL               endpoint reporting the quota left
+      --usage-method string         HTTP method for the quota call (default GET)
+      --usage-body JSON             request body for the quota call (default {})
+      --usage-groups PATH           gjson path to the groups holding meters
+      --usage-group-label string    field naming each group (default displayName)
+      --usage-meters PATH           gjson path to the meters (default buckets)
+      --usage-label string          field naming each meter (default displayName)
+      --usage-remaining string      field with the fraction or amount left
+      --usage-spent-percent string  field with the percent already spent (0-100)
+      --usage-reset string          field with the RFC 3339 reset time
+      --usage-title string          label for a meter that carries none
+      --usage-window string         field with a short meter tag (default window)
+      --usage-model-group PREFIX GROUP  model id prefix to group (repeatable)
+      --gateway-request JQ          jq program rewriting each request
+      --gateway-response JQ         jq program rewriting each response
+      --gateway-http1 bool          speak HTTP/1.1 rather than negotiate HTTP/2
+      --catalog-url URL             endpoint listing the provider's models
+      --catalog-method string       HTTP method for the catalog call (default GET)
+      --catalog-body JSON           request body for the catalog call (default {})
+      --catalog-program JQ          jq program reading that listing into models
+      --catalog-header key value    header sent only with the catalog call (repeatable)
       --session-affinity-header name
                                     extra header carrying the session hash
 ```
@@ -119,11 +172,7 @@ provider add openai \
 
 If `OPENAI_ORG_ID` is unset, the header is simply not sent.
 
-Plugins can also declare providers that sign in with OAuth, report their
-remaining quota, rewrite traffic for a gateway, or read their own model
-catalog. Those flags are covered in [Provider plugins](/plugins/providers).
-
-### `provider remove`
+#### `provider remove`
 
 Remove a provider and all custom models registered on it.
 
@@ -133,12 +182,18 @@ Usage:
   provider rm <id>
 ```
 
-## model
+
+The `--oauth-*`, `--usage-*`, `--gateway-*`, and `--catalog-*` flags —
+sign-in flows, usage meters, traffic gateways, model catalogs, pricing — are
+covered in the [Provider Plugin Reference](/plugins/provider-reference).
+Plugins themselves, including installing them from GitHub, are described in
+[Plugins](/plugins/index).
+
+
+### model
 
 Manage custom models and the large/small model slots. Model references use the
-same `<provider>/<id>` form printed by `crush models`. Only the first slash
-separates the provider from the model, so model IDs that contain slashes work
-as-is.
+same `<provider>/<id>` form printed by `crush models`.
 
 ```text
 Usage:
@@ -152,11 +207,13 @@ Available Commands:
   small     Set or print the small model
 ```
 
-### `model add`
+#### `model add`
 
 Register a custom model on an existing provider. The provider has to be
 declared first, with `provider add`, or it's an error. Adding a model ID that's
-already registered replaces it.
+already registered replaces it. Model IDs use the same `<provider>/<id>` form
+printed by `crush models`. Only the first slash separates the provider from the
+model, so model IDs that contain slashes work as-is.
 
 ```text
 Usage:
@@ -172,7 +229,7 @@ Flags:
       --price-output float          output price per 1M tokens
       --price-cache-create float    cache-creation price per 1M tokens
       --price-cache-hit float       cache-hit price per 1M tokens
-      --reasoning-effort string     default reasoning effort: low, medium, or high
+      --reasoning-effort string     low, medium, or high
       --reasoning-level string      a selectable reasoning tier (repeatable)
       --max-attachments int         maximum attachments per request
 ```
@@ -180,43 +237,12 @@ Flags:
 `--reasoning-level` lists the reasoning tiers a model offers, so several tiers
 of one model show up as a single entry in the model picker.
 
-<code-group>
-
-```bash title="crushrc"
-model add deepseek/deepseek-chat \
-  --name "Deepseek V3" \
-  --context-window 64000 \
-  --thinking never \
-  --price-input 0.27 \
-  --price-output 1.1
-```
-
-```json title="crush.json"
-{
-  "providers": {
-    "deepseek": {
-      "models": [
-        {
-          "id": "deepseek-chat",
-          "name": "Deepseek V3",
-          "context_window": 64000,
-          "reasoning": { "thinking": "never" },
-          "pricing": { "input": 0.27, "output": 1.1 }
-        }
-      ]
-    }
-  }
-}
-```
-
-</code-group>
-
 In `crush.json`, `--supports-images` is `capabilities.vision`, the price flags
 live under `pricing` (`input`, `output`, `cache_create`, `cache_hit`), and
 `--thinking`, `--reasoning-effort`, and `--reasoning-level` live under
 `reasoning` (`thinking`, `default_effort_level`, `effort_levels`).
 
-### `model remove`
+#### `model remove`
 
 Remove a custom model from its provider.
 
@@ -226,7 +252,7 @@ Usage:
   model rm <provider>/<id>
 ```
 
-### `model large`, `model small`
+#### `model large`, `model small`
 
 Set the large or small model slot. `large` is the main coding model; `small`
 handles lighter background work, such as naming sessions. With no model
@@ -250,26 +276,8 @@ Flags:
       --provider-options JSON       merge a provider-specific JSON object
 ```
 
-`--think` is the one flag that takes no value.
-
-<code-group>
-
-```bash title="crushrc"
-model large openai/gpt-4o --think
-model small openai/gpt-4o-mini --max-tokens 4096
-```
-
-```json title="crush.json"
-{
-  "models": {
-    "large": { "provider": "openai", "model": "gpt-4o", "think": true },
-    "small": { "provider": "openai", "model": "gpt-4o-mini", "max_tokens": 4096 }
-  }
-}
-```
-
-</code-group>
-
 ```bash
+model large openai/gpt-4o --think
 echo "coding with: $(model large)"   # prints: openai/gpt-4o
 ```
+

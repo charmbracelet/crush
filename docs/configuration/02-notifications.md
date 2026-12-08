@@ -1,11 +1,12 @@
 ---
-title: Notifications
-summary: Crush pings your desktop when it needs you, so you can go do something else while it works.
-description: Choose how Crush notifies you when a tool needs permission or the agent finishes, with native, OSC, bell, and disabled styles.
-tags: configuration, notifications, desktop, terminal
+title: Desktop notifications
+summary: Get notified about permission requests and completed turns, even away from the terminal.
+description: Choose native, OSC, bell, automatic, or disabled Crush notifications, including focus-state requirements and automatic OSC delivery over SSH.
+tags: Desktop notifications, native, osc, bell, disabled
 ---
 
-It'll tell you when:
+Crush pings your desktop when it needs you, so you can go do something else
+while it works. It'll tell you when:
 
 - a tool call is asking for permission, and
 - the agent finishes its turn.
@@ -23,6 +24,7 @@ you're watching, Crush stays quiet.
 <code-group>
 
 ```bash title="crushrc"
+# crushrc
 option notifications auto
 ```
 
@@ -43,3 +45,4 @@ Pick the one that suits you:
 | `osc` | Terminal escape-sequence notifications — works over SSH |
 | `bell` | The terminal bell. Old school. Still gets you. |
 | `disabled` | Silence. You'll check on Crush when you're good and ready. |
+

@@ -262,6 +262,8 @@ option reset <list-key>    # clear a list option back to empty
   `option ui scrollbar default|always|never`,
   `option ui exit-banner default|compact|none`,
   `option ui timestamps 12h|24h|off` (default `24h`),
+  `option ui release-notes BOOL` (default `true`; the "what's new" popup on
+  the first start of a new version),
   `option ui completions-max-depth N`, `option ui completions-max-items N`.
 - **Environment**: `export FOO=bar` in a `crushrc` sets `FOO` in Crush's
   environment on startup (the top-level `env` object in JSON). Only vars

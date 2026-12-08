@@ -967,8 +967,13 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	systemPrompt := a.systemPrompt.Get()
 	promptPrefix := largeModel.SystemPromptPrefix
 	var cacheWarmEvery time.Duration
+	var spillDir string
 	if a.cfg != nil {
-		cacheWarmEvery = a.cfg.Config().Options.GetCacheWarmingInterval()
+		opts := a.cfg.Config().Options
+		cacheWarmEvery = opts.GetCacheWarmingInterval()
+		if opts != nil {
+			spillDir = opts.DataDirectory
+		}
 	}
 	var instructions strings.Builder
 
@@ -986,7 +991,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		systemPrompt += "\n\n<mcp-instructions>\n" + s + "\n</mcp-instructions>"
 	}
 
-	agentTools = markLastToolForCache(agentTools, a.getCacheControlOptions())
+	agentTools = markLastToolForCache(capToolResults(agentTools, spillDir), a.getCacheControlOptions())
 
 	agent := fantasy.NewAgent(
 		largeModel.Model,
@@ -1074,7 +1079,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				callContext,
 				filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates()),
 			)
-			prepared.Tools = markLastToolForCache(prepared.Tools, a.getCacheControlOptions())
+			prepared.Tools = markLastToolForCache(capToolResults(prepared.Tools, spillDir), a.getCacheControlOptions())
 
 			// Drain queued follow-up prompts for this step. Calls covered
 			// by a cancel recorded while they sat in the queue are dropped:

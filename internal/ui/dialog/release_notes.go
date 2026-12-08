@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/help"
@@ -225,8 +226,8 @@ func buttonHitLayers(t *styles.Styles, view string, opts []common.ButtonOpts, x,
 	var layers []*lipgloss.Layer
 	for i, o := range opts {
 		label := ansi.Strip(common.Button(t, o))
-		for row := len(lines) - 1; row >= 0; row-- {
-			if before, _, ok := strings.Cut(lines[row], label); ok {
+		for row, line := range slices.Backward(lines) {
+			if before, _, ok := strings.Cut(line, label); ok {
 				w := ansi.StringWidth(label)
 				layers = append(layers, lipgloss.NewLayer(strings.Repeat(" ", w)).
 					X(x+ansi.StringWidth(before)).Y(y+row).ID(fmt.Sprintf("btn_%d", i)))

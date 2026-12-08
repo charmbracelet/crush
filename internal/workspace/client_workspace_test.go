@@ -32,6 +32,7 @@ import (
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/ui/util"
+	"github.com/charmbracelet/crush/internal/update"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 	"github.com/stretchr/testify/require"
@@ -384,7 +385,7 @@ func TestTranslateReauthenticateEvent(t *testing.T) {
 // TestTranslateEvent_UpdateAvailable verifies that an incoming
 // proto.UpdateAvailable event is converted back into the
 // app.UpdateAvailableMsg that the TUI expects, so client/server mode
-// shows the same update notification as local mode.
+// offers the same updates as local mode.
 func TestTranslateEvent_UpdateAvailable(t *testing.T) {
 	t.Parallel()
 
@@ -395,15 +396,21 @@ func TestTranslateEvent_UpdateAvailable(t *testing.T) {
 			CurrentVersion: "1.0.0",
 			LatestVersion:  "1.1.0",
 			IsDevelopment:  true,
+			Notes:          "## Fixed\n\n- Everything",
+			URL:            "https://github.com/charmbracelet/crush/releases/tag/v1.1.0",
 		},
 	}
 
 	out := w.translateEvent(ev)
 	got, ok := out.(app.UpdateAvailableMsg)
 	require.True(t, ok, "expected app.UpdateAvailableMsg, got %T", out)
-	require.Equal(t, "1.0.0", got.CurrentVersion)
+	// The update is judged against this client's version, which differs
+	// from the server's once the server outlives an update.
+	require.Equal(t, strings.TrimPrefix(version.Version, "v"), got.CurrentVersion)
+	require.Equal(t, update.Info{Current: got.CurrentVersion}.IsDevelopment(), got.IsDevelopment)
 	require.Equal(t, "1.1.0", got.LatestVersion)
-	require.True(t, got.IsDevelopment)
+	require.Equal(t, "## Fixed\n\n- Everything", got.Notes)
+	require.Equal(t, "https://github.com/charmbracelet/crush/releases/tag/v1.1.0", got.URL)
 }
 
 func TestClientWorkspaceListMCPPrompts(t *testing.T) {

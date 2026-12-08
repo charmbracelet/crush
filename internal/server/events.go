@@ -221,6 +221,8 @@ func wrapEvent(ev any) *pubsub.Payload {
 				CurrentVersion: e.CurrentVersion,
 				LatestVersion:  e.LatestVersion,
 				IsDevelopment:  e.IsDevelopment,
+				Notes:          e.Notes,
+				URL:            e.URL,
 			},
 		})
 	case app.CatalogsRefreshedMsg:

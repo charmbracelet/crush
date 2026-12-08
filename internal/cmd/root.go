@@ -61,6 +61,14 @@ var clientHost string
 // [takeResumeToken].
 var resumeToken string
 
+// launchEnv is the environment Crush started with, before it changed any of
+// it, for starting Crush again after an update.
+var launchEnv []string
+
+// restartArgs is set when the user asked to restart Crush to run the update
+// that was installed. Execute starts it once everything has shut down.
+var restartArgs []string
+
 // spawnedServerEnv marks a server that a client process started on its
 // behalf. Such a server shuts itself down once idle so it cannot outlive
 // the client; a server started explicitly with `crush server` has no such
@@ -95,6 +103,7 @@ func init() {
 		runCmd,
 		dirsCmd,
 		projectsCmd,
+		updateCmd,
 		updateProvidersCmd,
 		logsCmd,
 		logoutCmd,
@@ -211,6 +220,14 @@ crush --continue
 			slog.Error("TUI run error", "error", err)
 			return errors.New("Crush crashed. If metrics are enabled, we were notified about it. If you'd like to report it, please copy the stacktrace above and open an issue at https://github.com/charmbracelet/crush/issues/new?template=bug.yml") //nolint:staticcheck
 		}
+		if model.RestartRequested() {
+			var sessionID string
+			if sess := model.CurrentSession(); sess != nil {
+				sessionID = sess.ID
+			}
+			restartArgs = restartCommand(cmd, sessionID, ws.WorkingDir())
+			return nil
+		}
 		var banner config.ExitBanner
 		if cfg := com.Config(); cfg != nil {
 			banner = cfg.Options.TUI.ExitBanner
@@ -292,6 +309,32 @@ func resumeCommand(cmd *cobra.Command) []string {
 	return args
 }
 
+// restartCommand is the command that brings Crush back once an update is
+// installed: the same flags, in the same directory, with the session that
+// was open. Unlike a resume by the terminal it keeps --yolo and --channels,
+// because the user asked for the restart.
+func restartCommand(cmd *cobra.Command, sessionID, dir string) []string {
+	args := resumeCommand(cmd)
+	flags := cmd.Flags()
+	if n, _ := flags.GetCount("yolo"); n > 0 {
+		args = append(args, "--yolo="+strconv.Itoa(n))
+	}
+	for _, name := range []string{"normal", "debug", "clean"} {
+		if on, _ := flags.GetBool(name); on {
+			args = append(args, "--"+name)
+		}
+	}
+	if channels, _ := flags.GetStringSlice("channels"); len(channels) > 0 {
+		args = append(args, "--channels="+strings.Join(channels, ","))
+	}
+	args = append(args, "--cwd", dir)
+	// A clean start keeps nothing, so there is no session to come back to.
+	if clean, _ := flags.GetBool("clean"); sessionID != "" && !clean {
+		args = append(args, "--session", sessionID)
+	}
+	return args
+}
+
 // copied from cobra:
 const defaultVersionTemplate = `{{with .DisplayName}}{{printf "%s " .}}{{end}}{{printf "version %s" .Version}}
 `
@@ -313,6 +356,7 @@ func Execute() {
 	// warnings/diagnostics instead of logging them as a side effect.
 	slog.SetDefault(slog.New(slog.DiscardHandler))
 
+	launchEnv = os.Environ()
 	resumeToken = takeResumeToken()
 
 	// NOTE: very hacky: we create a colorprofile writer with STDOUT, then make
@@ -329,7 +373,7 @@ func Execute() {
 		_, _ = w.WriteString(heartbit.String())
 		rootCmd.SetVersionTemplate(b.String() + "\n" + defaultVersionTemplate)
 	}
-	ctx, stop := notifyContext(context.Background(), terminationSignals()...)
+	ctx, stop := notifyContext(context.Background(), lentInterrupt, terminationSignals()...)
 	err := fang.Execute(
 		ctx,
 		rootCmd,
@@ -350,6 +394,10 @@ func Execute() {
 		// A signal is not a failure worth printing; exit like a shell would.
 		os.Exit(code)
 	case err != nil:
+		os.Exit(1)
+	case restartArgs != nil:
+		err := restart(restartArgs, launchEnv)
+		fmt.Fprintf(os.Stderr, "Crush could not restart: %v\nStart it again with: %s\n", err, strings.Join(restartArgs, " "))
 		os.Exit(1)
 	}
 }

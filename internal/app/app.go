@@ -56,6 +56,10 @@ type UpdateAvailableMsg struct {
 	CurrentVersion string
 	LatestVersion  string
 	IsDevelopment  bool
+	// Notes is the release notes of the latest version, in Markdown, and
+	// URL its page on GitHub.
+	Notes string
+	URL   string
 }
 
 // CatalogsRefreshedMsg is sent when a provider catalog fetched after
@@ -1040,6 +1044,29 @@ func (app *App) Shutdown() {
 	wg.Wait()
 }
 
+// updateListenTimeout is how long a found update waits for someone to tell.
+// A var, not a const, so tests can shrink it.
+var updateListenTimeout = time.Minute
+
+// awaitSubscriber waits until something listens for events, for at most
+// timeout. The update check can finish before the TUI, or a client of the
+// server, subscribes, and an event nobody listens for is lost. Without a
+// listener, as in crush run, there is nobody to tell.
+func (app *App) awaitSubscriber(ctx context.Context, timeout time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for app.events.GetSubscriberCount() == 0 {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-tick.C:
+		}
+	}
+	return true
+}
+
 // checkForUpdates checks for available updates.
 func (app *App) checkForUpdates(ctx context.Context) {
 	checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -1049,9 +1076,14 @@ func (app *App) checkForUpdates(ctx context.Context) {
 	if err != nil || !info.Available() {
 		return
 	}
+	if !app.awaitSubscriber(ctx, updateListenTimeout) {
+		return
+	}
 	app.events.Publish(pubsub.UpdatedEvent, UpdateAvailableMsg{
 		CurrentVersion: info.Current,
 		LatestVersion:  info.Latest,
 		IsDevelopment:  info.IsDevelopment(),
+		Notes:          info.Notes,
+		URL:            info.URL,
 	})
 }

@@ -36,18 +36,27 @@ var ErrContended = errors.New("file lock is held by another process")
 // Pass a context with a deadline (e.g. context.WithTimeout) to bound the
 // wait. Pass context.Background() to block indefinitely.
 func File(ctx context.Context, path string) (func(), error) {
+	_, release, err := FileHandle(ctx, path)
+	return release, err
+}
+
+// FileHandle is like File, and also returns the locked file. A child
+// process that inherits it, through exec.Cmd.ExtraFiles, keeps the lock
+// held until the child exits, even if this process exits first. Only Unix
+// systems keep it so: Windows releases the lock when this process exits.
+func FileHandle(ctx context.Context, path string) (*os.File, func(), error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("open lock file %q: %w", path, err)
+		return nil, nil, fmt.Errorf("open lock file %q: %w", path, err)
 	}
 
 	release, err := lockFile(ctx, f)
 	if err != nil {
 		f.Close()
-		return nil, err
+		return nil, nil, err
 	}
 
-	return func() {
+	return f, func() {
 		release()
 		f.Close()
 	}, nil
@@ -57,18 +66,25 @@ func File(ctx context.Context, path string) (func(), error) {
 // is already held by another process. Use this when you want to fail
 // fast rather than wait.
 func TryFile(path string) (func(), error) {
+	_, release, err := TryFileHandle(path)
+	return release, err
+}
+
+// TryFileHandle is like TryFile, and also returns the locked file, as
+// FileHandle does.
+func TryFileHandle(path string) (*os.File, func(), error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("open lock file %q: %w", path, err)
+		return nil, nil, fmt.Errorf("open lock file %q: %w", path, err)
 	}
 
 	release, err := tryLockFile(f)
 	if err != nil {
 		f.Close()
-		return nil, err
+		return nil, nil, err
 	}
 
-	return func() {
+	return f, func() {
 		release()
 		f.Close()
 	}, nil

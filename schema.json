@@ -934,6 +934,11 @@
           "description": "Disable providers auto-update",
           "default": false
         },
+        "auto_update": {
+          "type": "boolean",
+          "description": "Install new versions of Crush in the background when it starts. Updates that need a password or a terminal are offered instead",
+          "default": false
+        },
         "disable_subagents": {
           "type": "boolean",
           "description": "Prevent agents from starting subagents. Removes the agent, agent_dispatch, agent_send, agent_status, agent_stop, and agentic_fetch tools",
@@ -1472,6 +1477,18 @@
         "release_notes_seen": {
           "type": "string",
           "description": "Last Crush version whose release notes were offered. Managed by Crush",
+          "examples": [
+            "0.12.3"
+          ]
+        },
+        "update_prompt": {
+          "type": "boolean",
+          "description": "Offer new versions of Crush in a popup. When off, a short message in the status bar says that an update is available",
+          "default": true
+        },
+        "update_skipped": {
+          "type": "string",
+          "description": "Version of Crush the user chose to skip. Managed by Crush",
           "examples": [
             "0.12.3"
           ]

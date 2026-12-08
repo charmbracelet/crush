@@ -91,7 +91,7 @@ Everything else lives at [crush.charm.land](https://crush.charm.land):
 - [Plugins](https://crush.charm.land/plugins/index): add providers and tools
   with a Bash script
 - [Advanced](https://crush.charm.land/advanced/sessions): sessions, logging,
-  metrics, and provider updates
+  metrics, provider updates, and updating Crush
 - [Server](https://crush.charm.land/server/index): client/server mode and its
   HTTP API
 - [Reference](https://crush.charm.land/reference/cli): CLI and environment

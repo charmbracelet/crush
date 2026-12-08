@@ -230,6 +230,21 @@ func TestOption_UIReleaseNotes(t *testing.T) {
 	require.Equal(t, false, ui["release_notes"])
 }
 
+func TestOption_Updates(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "crushrc")
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte("option auto-update\noption ui update-prompt false"))
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+
+	options := result["options"].(map[string]any)
+	require.Equal(t, true, options["auto_update"])
+	require.Equal(t, false, options["tui"].(map[string]any)["update_prompt"])
+}
+
 func TestOption_Experimental(t *testing.T) {
 	t.Parallel()
 

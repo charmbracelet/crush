@@ -539,6 +539,20 @@ type UI struct {
 	resumeCommand []string
 	quitting      bool
 
+	// selfUpdate is the newer release of Crush on offer or being installed,
+	// nil while there is none. The update dialog shows it.
+	selfUpdate *dialog.UpdateState
+	// updateEvents delivers the reports of a running update.
+	updateEvents chan tea.Msg
+	// updateFromDialog is true when the user started the update from the
+	// dialog, which showed its release notes.
+	updateFromDialog bool
+	// updateTicking is true while a tick animating the update is pending.
+	updateTicking bool
+	// restart is set when the user asks to restart into an installed
+	// update. See RestartRequested.
+	restart bool
+
 	// pinentryActive tracks whether the terminal is currently handed over
 	// to a pinentry dialog; pinentryTouchPending tracks the last
 	// touch state gpg reported, so repeated events do not re-show the hint.
@@ -1824,15 +1838,33 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		cmds = append(cmds, m.status.Show(msg))
 	case app.UpdateAvailableMsg:
-		text := fmt.Sprintf("Crush update available: v%s → v%s.", msg.CurrentVersion, msg.LatestVersion)
-		if msg.IsDevelopment {
-			text = fmt.Sprintf("This is a development version of Crush. The latest version is v%s.", msg.LatestVersion)
+		if cmd := m.handleUpdateAvailable(msg); cmd != nil {
+			cmds = append(cmds, cmd)
 		}
-		cmds = append(cmds, m.status.Show(util.InfoMsg{
-			Type: util.InfoTypeUpdate,
-			Msg:  text,
-			TTL:  10 * time.Second,
-		}))
+	case updateDetectedMsg:
+		if cmd := m.handleUpdateDetected(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case updateProgressMsg:
+		if cmd := m.handleUpdateProgress(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case updateDoneMsg:
+		if cmd := m.handleUpdateDone(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case updateSudoMsg:
+		if cmd := m.handleUpdateSudo(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case updateLoginMsg:
+		if cmd := m.handleUpdateLogin(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case updateTickMsg:
+		if cmd := m.handleUpdateTick(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case releaseNotesMsg:
 		if cmd := m.handleReleaseNotes(msg); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -2608,6 +2640,19 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	case dialog.ActionShowReleaseNotes:
 		m.dialog.CloseDialog(dialog.CommandsID)
 		cmds = append(cmds, fetchReleaseNotes(strings.TrimPrefix(version.Version, "v"), true))
+	case dialog.ActionOpenUpdate:
+		m.dialog.CloseDialog(dialog.CommandsID)
+		cmds = append(cmds, m.openUpdateDialog())
+	case dialog.ActionStartUpdate:
+		cmds = append(cmds, m.startUpdate())
+	case dialog.ActionSkipUpdate:
+		cmds = append(cmds, m.skipUpdate(msg.Version))
+		if m.focus == uiFocusEditor {
+			cmds = append(cmds, m.textarea.Focus())
+		}
+	case dialog.ActionRestart:
+		m.dialog.CloseDialog(dialog.CommandsID)
+		cmds = append(cmds, m.restartForUpdate())
 	case dialog.ActionHideReleaseNotes:
 		m.dialog.CloseDialog(dialog.ReleaseNotesID)
 		cmds = append(cmds,
@@ -4284,15 +4329,20 @@ func (m *UI) View() tea.View {
 }
 
 // applyTerminalStatus attaches the program status, how to resume Crush, and
-// the terminal progress bar while the agent is busy. Kept outside the frame
-// cache so the randomized progress value stays fresh.
+// the terminal progress bar while the agent is busy or an update downloads.
+// Kept outside the frame cache so the randomized progress value stays fresh.
 func (m *UI) applyTerminalStatus(v *tea.View) {
 	v.ProgramStatus = m.programStatus()
 	v.ProgramResume = m.programResume()
-	if m.progressBarEnabled && m.sendProgressBar && m.isAgentBusy() {
+	if !m.progressBarEnabled || !m.sendProgressBar {
+		return
+	}
+	if m.isAgentBusy() {
 		// HACK: use a random percentage to prevent ghostty from hiding it
 		// after a timeout.
 		v.ProgressBar = tea.NewProgressBar(tea.ProgressBarIndeterminate, rand.Intn(100))
+	} else if u := m.selfUpdate; u != nil && u.Stage == dialog.UpdateRunning && u.Progress.Fraction >= 0 {
+		v.ProgressBar = tea.NewProgressBar(tea.ProgressBarDefault, int(u.Progress.Fraction*100))
 	}
 }
 
@@ -6278,6 +6328,9 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 	commands, err := dialog.NewCommands(m.com, sessionID, hasSession, hasTodos, hasQueue, m.isTransparent, m.customCommands, m.mcpPrompts)
 	if err != nil {
 		return util.ReportError(err)
+	}
+	if m.selfUpdate != nil {
+		commands.SetUpdate(m.selfUpdate.Stage)
 	}
 
 	m.dialog.OpenDialog(commands)

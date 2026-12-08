@@ -55,6 +55,7 @@ variables:
 | `DO_NOT_TRACK` | Set to `1` to opt out of metrics (convention) |
 | `CRUSH_DISABLE_PROVIDER_AUTO_UPDATE` | Set to `1` to disable [provider auto-updates](/advanced/provider-updates) |
 | `CATWALK_URL` | Override the [Catwalk](/advanced/provider-updates) provider catalog URL |
+| `GITHUB_TOKEN` | Used to check for [new versions of Crush](/advanced/updates) when GitHub limits unauthenticated requests; `GH_TOKEN` works too |
 | `NERDFONT` | Force Nerd Font glyphs on or off, overriding [`option ui nerd-fonts`](/configuration/options#option-ui) |
 
 ## In crushrc

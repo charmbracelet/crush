@@ -1178,10 +1178,20 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Permissions.ValueText = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Dialog.Permissions.ParamsBg = o.bgLessVisible
 
-	// Dialog.Quit
+	// Dialog.ReleaseNotes
 	s.Dialog.ReleaseNotes.Headline = lipgloss.NewStyle().Foreground(o.fgBase).Bold(true)
 	s.Dialog.ReleaseNotes.Version = lipgloss.NewStyle().Foreground(o.primary).Bold(true)
 	s.Dialog.ReleaseNotes.Body = lipgloss.NewStyle().Foreground(o.fgSubtle)
+
+	// Dialog.Update
+	s.Dialog.Update.Spinner = lipgloss.NewStyle().Foreground(o.primary)
+	s.Dialog.Update.Status = lipgloss.NewStyle().Foreground(o.fgSubtle)
+	s.Dialog.Update.BarFilled = lipgloss.NewStyle().Foreground(o.primary)
+	s.Dialog.Update.BarEmpty = lipgloss.NewStyle().Foreground(o.separator)
+	s.Dialog.Update.Success = lipgloss.NewStyle().Foreground(o.success)
+	s.Dialog.Update.Error = lipgloss.NewStyle().Foreground(o.error)
+
+	// Dialog.Quit
 	s.Dialog.Quit.Content = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Dialog.Quit.Hint = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Dialog.Quit.Warning = lipgloss.NewStyle().Foreground(o.destructive)

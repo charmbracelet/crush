@@ -35,6 +35,7 @@ import (
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/sshaskpass"
 	"github.com/charmbracelet/crush/internal/ui/util"
+	"github.com/charmbracelet/crush/internal/update"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 	"github.com/pkg/browser"
@@ -1635,10 +1636,16 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 			Payload: skills.Event{States: states},
 		}
 	case pubsub.Event[proto.UpdateAvailable]:
+		// The server compared the release with its own version, which is
+		// older than this client's when the server outlived an update. The
+		// update is for the Crush the user runs.
+		current := strings.TrimPrefix(version.Version, "v")
 		return app.UpdateAvailableMsg{
-			CurrentVersion: e.Payload.CurrentVersion,
+			CurrentVersion: current,
 			LatestVersion:  e.Payload.LatestVersion,
-			IsDevelopment:  e.Payload.IsDevelopment,
+			IsDevelopment:  update.Info{Current: current}.IsDevelopment(),
+			Notes:          e.Payload.Notes,
+			URL:            e.Payload.URL,
 		}
 	case pubsub.Event[proto.HostThemeState]:
 		theme := e.Payload.Theme

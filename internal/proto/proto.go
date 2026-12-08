@@ -75,6 +75,8 @@ type UpdateAvailable struct {
 	CurrentVersion string `json:"current_version"`
 	LatestVersion  string `json:"latest_version"`
 	IsDevelopment  bool   `json:"is_development"`
+	Notes          string `json:"notes,omitempty"`
+	URL            string `json:"url,omitempty"`
 }
 
 // ClientSession is the payload of a client_session event: the session a

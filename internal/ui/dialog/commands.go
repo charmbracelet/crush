@@ -65,7 +65,10 @@ type Commands struct {
 	// transparent is whether the background color is off on screen,
 	// which a host theme can make differ from the config.
 	transparent bool
-	selected    CommandType
+	// update is how far an update of Crush has come, nil when there is
+	// none.
+	update   *UpdateStage
+	selected CommandType
 
 	spinner spinner.Model
 	loading bool
@@ -157,6 +160,14 @@ func NewCommands(com *common.Common, sessionID string, hasSession, hasTodos, has
 // ID implements Dialog.
 func (c *Commands) ID() string {
 	return CommandsID
+}
+
+// SetUpdate offers the commands for an update of Crush at stage.
+func (c *Commands) SetUpdate(stage UpdateStage) {
+	c.update = &stage
+	if c.selected == SystemCommands {
+		c.rebuildCommandItems()
+	}
 }
 
 // HandleMsg implements [Dialog].
@@ -581,6 +592,13 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	// Development builds and pre-releases have no release notes to show.
 	if update.IsStable(version.Version) {
 		commands = append(commands, NewCommandItem(c.com.Styles, "release_notes", "What's New", "", ActionShowReleaseNotes{}).WithAliases("changelog", "release notes"))
+	}
+	if c.update != nil {
+		if *c.update == UpdateInstalled {
+			commands = append(commands, NewCommandItem(c.com.Styles, "restart_update", "Restart to Update", "", ActionRestart{}).WithAliases("update", "upgrade"))
+		} else {
+			commands = append(commands, NewCommandItem(c.com.Styles, "update", "Update Crush", "", ActionOpenUpdate{}).WithAliases("upgrade"))
+		}
 	}
 
 	commands = append(

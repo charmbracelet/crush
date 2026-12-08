@@ -206,6 +206,9 @@ crush --continue
 		}
 		_, err = program.Run()
 		restoreStderr()
+		if seq := model.ClearGlyphs(); seq != "" {
+			_, _ = os.Stdout.WriteString(seq)
+		}
 		if err != nil {
 			event.Error(err)
 			slog.Error("TUI run error", "error", err)

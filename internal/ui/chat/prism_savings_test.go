@@ -48,7 +48,7 @@ func TestPrismSavingsSuffix(t *testing.T) {
 	t.Run("hypercredit icon carries the subdued hypercredit color", func(t *testing.T) {
 		t.Parallel()
 		msg := &message.Message{PrismHypercreditSavings: ptr(13)}
-		icon := stylesRef.Messages.SubduedHypercreditIcon.Render(styles.HypercreditIcon)
+		icon := stylesRef.Messages.SubduedHypercreditIcon.Render(styles.HypercreditIcon())
 		require.Contains(t, prismSavingsSuffix(stylesRef, msg), icon)
 	})
 

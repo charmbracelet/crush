@@ -39,6 +39,11 @@ type Capabilities struct {
 	ReportFocusEvents bool
 	// OSC99Notifications indicates whether the terminal supports OSC 99 notifications.
 	OSC99Notifications bool
+	// Glyphs indicates whether the terminal answered the Glyph Protocol
+	// probe, so it takes glyph registrations.
+	Glyphs bool
+	// GlyphFormats are the Glyph Protocol payload formats the terminal takes.
+	GlyphFormats []string
 }
 
 // Update updates the capabilities based on the given message.
@@ -71,31 +76,47 @@ func (c *Capabilities) Update(msg any) {
 		if notification.DetectOSC99Support(string(m)) {
 			c.OSC99Notifications = true
 		}
+	case tea.GlyphMsg:
+		if m.Verb == 's' {
+			c.Glyphs = true
+			c.GlyphFormats = m.Formats
+		}
 	}
 }
 
 // QueryCmd returns a [tea.Cmd] that queries the terminal for different
 // capabilities.
 func QueryCmd(env uv.Environ) tea.Cmd {
+	// Queries that should only be sent to "smart" normal terminals.
+	shouldQueryFor := shouldQueryCapabilities(env)
+
 	var sb strings.Builder
+	// The Glyph Protocol probe goes before DA1: a terminal that answers DA1
+	// without answering the probe first doesn't support the protocol.
+	if shouldQueryFor {
+		sb.WriteString(TmuxPassthrough(env, ansi.RequestGlyphSupport))
+	}
 	sb.WriteString(ansi.RequestPrimaryDeviceAttributes)
 	sb.WriteString(ansi.QueryModifyOtherKeys)
 	sb.WriteString(ansi.RequestModeFocusEvent)
 	sb.WriteString(notification.OSC99QuerySequence())
 
-	// Queries that should only be sent to "smart" normal terminals.
-	shouldQueryFor := shouldQueryCapabilities(env)
 	if shouldQueryFor {
 		sb.WriteString(ansi.RequestNameVersion)
 		sb.WriteString(ansi.WindowOp(14)) // Window size in pixels
-		kittyReq := ansi.KittyGraphics([]byte("AAAA"), "i=31", "s=1", "v=1", "a=q", "t=d", "f=24")
-		if _, isTmux := env.LookupEnv("TMUX"); isTmux {
-			kittyReq = ansi.TmuxPassthrough(kittyReq)
-		}
-		sb.WriteString(kittyReq)
+		sb.WriteString(TmuxPassthrough(env, ansi.KittyGraphics([]byte("AAAA"), "i=31", "s=1", "v=1", "a=q", "t=d", "f=24")))
 	}
 
 	return tea.Raw(sb.String())
+}
+
+// TmuxPassthrough wraps seq in tmux's passthrough when running in tmux, so it
+// reaches the terminal tmux runs in.
+func TmuxPassthrough(env uv.Environ, seq string) string {
+	if _, isTmux := env.LookupEnv("TMUX"); isTmux {
+		return ansi.TmuxPassthrough(seq)
+	}
+	return seq
 }
 
 // SupportsTrueColor returns true if the terminal supports true color.

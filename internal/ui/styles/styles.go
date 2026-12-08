@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 
 	"charm.land/bubbles/v2/filepicker"
 	"charm.land/bubbles/v2/help"
@@ -16,15 +17,38 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/alecthomas/chroma/v2"
 	"github.com/charmbracelet/crush/internal/ui/diffview"
+	"github.com/charmbracelet/crush/internal/ui/hexy"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
+// hypercreditGlyph is set once the terminal draws hexy at its codepoint.
+var hypercreditGlyph atomic.Bool
+
+// HypercreditIcon returns the Hypercredit icon followed by the space that
+// separates it from the figure after it: hexy where the terminal confirmed
+// its Glyph Protocol registration, and ◆ otherwise.
+//
+// After hexy the space is a no-break space: kitty draws a private use
+// character followed by plain spaces across them, which would make hexy
+// two cells wide.
+func HypercreditIcon() string {
+	if hypercreditGlyph.Load() {
+		return string(hexy.Codepoint) + "\u00a0"
+	}
+	return "◆ "
+}
+
+// SetHypercreditGlyph sets whether the terminal draws hexy, which makes
+// [HypercreditIcon] return it.
+func SetHypercreditGlyph(registered bool) {
+	hypercreditGlyph.Store(registered)
+}
+
 const (
-	CheckIcon       string = "✓"
-	SpinnerIcon     string = "⋯"
-	LoadingIcon     string = "⟳"
-	ModelIcon       string = "◇"
-	HypercreditIcon string = "◆"
+	CheckIcon   string = "✓"
+	SpinnerIcon string = "⋯"
+	LoadingIcon string = "⟳"
+	ModelIcon   string = "◇"
 
 	// GitBranchIcon is the Powerline branch glyph, shown only with Nerd Fonts.
 	GitBranchIcon string = "\ue0a0"

@@ -1179,6 +1179,9 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Permissions.ParamsBg = o.bgLessVisible
 
 	// Dialog.Quit
+	s.Dialog.ReleaseNotes.Headline = lipgloss.NewStyle().Foreground(o.fgBase).Bold(true)
+	s.Dialog.ReleaseNotes.Version = lipgloss.NewStyle().Foreground(o.primary).Bold(true)
+	s.Dialog.ReleaseNotes.Body = lipgloss.NewStyle().Foreground(o.fgSubtle)
 	s.Dialog.Quit.Content = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Dialog.Quit.Hint = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Dialog.Quit.Warning = lipgloss.NewStyle().Foreground(o.destructive)

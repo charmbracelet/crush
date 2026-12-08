@@ -583,6 +583,12 @@ type Styles struct {
 			ParamsBg  color.Color    // Background color behind highlighted JSON parameters
 		}
 
+		ReleaseNotes struct {
+			Headline lipgloss.Style // "Crush vX is here" line of the prompt
+			Version  lipgloss.Style // Version number inside the headline
+			Body     lipgloss.Style // Muted explanation under the headline
+		}
+
 		Quit struct {
 			Content lipgloss.Style // Wrapper for the quit dialog's inner content
 			Hint    lipgloss.Style // Style for quit hint

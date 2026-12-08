@@ -23,40 +23,28 @@ var crushInfoDescription string
 
 type CrushInfoParams struct{}
 
-// SessionModelLookup resolves the active session's model selection for crush_info.
-type SessionModelLookup func(ctx context.Context) (config.SelectedModel, bool)
-
 func NewCrushInfoTool(
 	cfg *config.ConfigStore,
 	lspManager *lsp.Manager,
 	allSkills []*skills.Skill,
 	activeSkills []*skills.Skill,
 	skillTracker *skills.Tracker,
-	sessionModel ...SessionModelLookup,
 ) fantasy.AgentTool {
-	var lookup SessionModelLookup
-	if len(sessionModel) > 0 {
-		lookup = sessionModel[0]
-	}
 	return fantasy.NewAgentTool(
 		CrushInfoToolName,
 		crushInfoDescription,
 		func(ctx context.Context, _ CrushInfoParams, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
-			return fantasy.NewTextResponse(buildCrushInfoWithSession(ctx, cfg, lspManager, allSkills, activeSkills, skillTracker, lookup)), nil
+			return fantasy.NewTextResponse(buildCrushInfo(ctx, cfg, lspManager, allSkills, activeSkills, skillTracker)), nil
 		},
 	)
 }
 
-func buildCrushInfo(cfg *config.ConfigStore, lspManager *lsp.Manager, allSkills []*skills.Skill, activeSkills []*skills.Skill, skillTracker *skills.Tracker) string {
-	return buildCrushInfoWithSession(context.Background(), cfg, lspManager, allSkills, activeSkills, skillTracker, nil)
-}
-
-func buildCrushInfoWithSession(ctx context.Context, cfg *config.ConfigStore, lspManager *lsp.Manager, allSkills []*skills.Skill, activeSkills []*skills.Skill, skillTracker *skills.Tracker, lookup SessionModelLookup) string {
+func buildCrushInfo(ctx context.Context, cfg *config.ConfigStore, lspManager *lsp.Manager, allSkills []*skills.Skill, activeSkills []*skills.Skill, skillTracker *skills.Tracker) string {
 	var b strings.Builder
 
 	writeConfigFiles(&b, cfg)
 	writeConfigStaleness(&b, cfg)
-	writeModels(&b, ctx, cfg, lookup)
+	writeModels(&b, cfg, GetRunModelFromContext(ctx))
 	writeProviders(&b, cfg)
 	writeLSP(&b, lspManager, cfg)
 	writeMCP(&b, mcp.GetStates(), cfg)
@@ -109,28 +97,24 @@ func writeConfigStaleness(b *strings.Builder, cfg *config.ConfigStore) {
 	b.WriteString("\n")
 }
 
-func writeModels(b *strings.Builder, ctx context.Context, cfg *config.ConfigStore, lookup SessionModelLookup) {
+// writeModels reports the model selections, with run, the model the
+// current call runs on, overriding the configured large selection.
+func writeModels(b *strings.Builder, cfg *config.ConfigStore, run config.SelectedModel) {
 	c := cfg.Config()
-	var sessionLarge *config.SelectedModel
-	if lookup != nil {
-		if m, ok := lookup(ctx); ok && m.Model != "" {
-			sessionLarge = &m
-		}
+	large, hasLarge := c.Models[config.SelectedModelTypeLarge]
+	if run.Model != "" {
+		large, hasLarge = run, true
 	}
-	if len(c.Models) == 0 && sessionLarge == nil {
+	small, hasSmall := c.Models[config.SelectedModelTypeSmall]
+	if !hasLarge && !hasSmall {
 		return
 	}
 	b.WriteString("[model]\n")
-	for _, typ := range []config.SelectedModelType{config.SelectedModelTypeLarge, config.SelectedModelTypeSmall} {
-		if typ == config.SelectedModelTypeLarge && sessionLarge != nil {
-			fmt.Fprintf(b, "%s = %s (%s)\n", typ, sessionLarge.Model, sessionLarge.Provider)
-			continue
-		}
-		m, ok := c.Models[typ]
-		if !ok {
-			continue
-		}
-		fmt.Fprintf(b, "%s = %s (%s)\n", typ, m.Model, m.Provider)
+	if hasLarge {
+		fmt.Fprintf(b, "%s = %s (%s)\n", config.SelectedModelTypeLarge, large.Model, large.Provider)
+	}
+	if hasSmall {
+		fmt.Fprintf(b, "%s = %s (%s)\n", config.SelectedModelTypeSmall, small.Model, small.Provider)
 	}
 	b.WriteString("\n")
 }

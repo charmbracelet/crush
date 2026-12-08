@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/config"
 )
 
 type (
@@ -17,6 +18,7 @@ type (
 	supportsImagesKey   string
 	modelNameKey        string
 	channelContextKey   string
+	runModelKey         string
 )
 
 const (
@@ -30,6 +32,8 @@ const (
 	ModelNameContextKey modelNameKey = "model_name"
 	// ChannelContextKey is the key for the channel that originated the turn.
 	ChannelContextKey channelContextKey = "channel"
+	// RunModelContextKey is the key for the current call's model selection.
+	RunModelContextKey runModelKey = "run_model"
 )
 
 // getContextValue is a generic helper that retrieves a typed value from context.
@@ -68,6 +72,12 @@ func GetSupportsImagesFromContext(ctx context.Context) bool {
 // GetModelNameFromContext retrieves the model name from the context.
 func GetModelNameFromContext(ctx context.Context) string {
 	return getContextValue(ctx, ModelNameContextKey, "")
+}
+
+// GetRunModelFromContext retrieves the current call's model selection,
+// zero when the call set none.
+func GetRunModelFromContext(ctx context.Context) config.SelectedModel {
+	return getContextValue(ctx, RunModelContextKey, config.SelectedModel{})
 }
 
 // UnsupportedMediaResponse tells the model it cannot receive a tool's media.

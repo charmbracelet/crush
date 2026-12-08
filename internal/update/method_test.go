@@ -80,16 +80,25 @@ func TestDetect(t *testing.T) {
 			name:  "scoop",
 			exe:   `C:/Users/me/scoop/apps/crush/current/crush.exe`,
 			setup: func(s *system) { s.goos = "windows" },
-			want:  Method{Name: "Scoop", Steps: [][]string{{"scoop", "update", "crush"}}},
+			want: Method{
+				Name:   "Scoop",
+				Steps:  [][]string{{"scoop", "update", "crush"}},
+				Manual: "Crush was installed with Scoop, and Windows can't replace Crush while it runs. Quit Crush, then update it with: scoop update crush",
+			},
 		},
 		{
 			name:  "winget",
 			exe:   `C:/Users/me/AppData/Local/Microsoft/WinGet/Packages/charmbracelet.crush_Microsoft.Winget.Source/crush.exe`,
 			setup: func(s *system) { s.goos = "windows" },
-			want: Method{Name: "Winget", Steps: [][]string{{
-				"winget", "upgrade", "--id", "charmbracelet.crush", "--exact", "--silent",
-				"--accept-package-agreements", "--accept-source-agreements",
-			}}},
+			want: Method{
+				Name: "Winget",
+				Steps: [][]string{{
+					"winget", "upgrade", "--id", "charmbracelet.crush", "--exact", "--silent",
+					"--accept-package-agreements", "--accept-source-agreements",
+				}},
+				Manual: "Crush was installed with Winget, and Windows can't replace Crush while it runs. Quit Crush, then update it with: " +
+					"winget upgrade --id charmbracelet.crush --exact --silent --accept-package-agreements --accept-source-agreements",
+			},
 		},
 		{
 			name: "go install into the default GOPATH",
@@ -234,6 +243,43 @@ func only(names ...string) func(string) (string, error) {
 		}
 		return "", errors.New("not found")
 	}
+}
+
+// TestDetectOnWindows verifies that package managers, which cannot replace
+// a running Crush on Windows, say what to run once Crush has quit, while
+// the release binary still updates itself.
+func TestDetectOnWindows(t *testing.T) {
+	t.Parallel()
+
+	windows := func(exe string) system {
+		s := fakeSystem(filepath.FromSlash(exe))
+		s.goos = "windows"
+		s.home = filepath.FromSlash("C:/Users/John Doe")
+		return s
+	}
+
+	got := detect(t.Context(), windows("C:/Users/John Doe/AppData/Roaming/npm/node_modules/@charmland/crush/bin/crush.exe"))
+	require.False(t, got.Automatic())
+	require.Equal(t, "Crush was installed with npm, and Windows can't replace Crush while it runs. Quit Crush, then update it with: "+
+		`npm install --global --prefix "`+filepath.FromSlash("C:/Users/John Doe/AppData/Roaming/npm")+`" @charmland/crush@latest`, got.Manual)
+
+	// GOBIN, because the GOPATH list splits at the drive's colon on hosts
+	// other than Windows.
+	s := windows("C:/Users/John Doe/go/bin/crush.exe")
+	s.getenv = func(key string) string {
+		if key == "GOBIN" {
+			return filepath.FromSlash("C:/Users/John Doe/go/bin")
+		}
+		return ""
+	}
+	got = detect(t.Context(), s)
+	require.Equal(t, "Go", got.Name)
+	require.Equal(t, "Crush was installed with Go, and Windows can't replace Crush while it runs. Quit Crush, then update it with: "+
+		"go install github.com/charmbracelet/crush@latest", got.Manual)
+
+	got = detect(t.Context(), windows("C:/Tools/crush.exe"))
+	require.Equal(t, "GitHub", got.Name)
+	require.True(t, got.Automatic(), "the release binary moves itself aside")
 }
 
 func TestMethodCommand(t *testing.T) {

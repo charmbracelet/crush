@@ -88,6 +88,24 @@ func (m Method) Command() string {
 	return strings.Join(lines, " && ")
 }
 
+// windowsCommand is steps as a command line that PowerShell and cmd.exe
+// both run: backslashes are not special in either, and double quotes work
+// alike in both.
+func windowsCommand(steps [][]string) string {
+	lines := make([]string, len(steps))
+	for i, step := range steps {
+		args := make([]string, len(step))
+		for j, arg := range step {
+			if arg == "" || strings.ContainsAny(arg, " \t&|<>^;,()'") {
+				arg = `"` + arg + `"`
+			}
+			args[j] = arg
+		}
+		lines[i] = strings.Join(args, " ")
+	}
+	return strings.Join(lines, " && ")
+}
+
 // shellQuote quotes s for a POSIX shell when it needs it.
 func shellQuote(s string) string {
 	if s != "" && !strings.ContainsAny(s, " \t\n'\"\\$`*?[]{}()<>|&;#~!") {
@@ -189,6 +207,13 @@ func method(ctx context.Context, s system) Method {
 // missing, or it needs administrator rights there is no sudo for.
 func finish(s system, m Method) Method {
 	if !m.Automatic() {
+		return m
+	}
+	if s.goos == "windows" && len(m.Steps) > 0 {
+		// Windows cannot replace the files of a program while it runs, so
+		// package managers fail to update a running Crush, and Scoop
+		// refuses to try. The release binary can move itself aside.
+		m.Manual = fmt.Sprintf("Crush was installed with %s, and Windows can't replace Crush while it runs. Quit Crush, then update it with: %s", m.Name, windowsCommand(m.Steps))
 		return m
 	}
 	if len(m.Steps) > 0 {

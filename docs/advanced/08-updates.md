@@ -38,12 +38,15 @@ Crush updates itself the same way it was installed:
 | npm, pnpm, Yarn, or Bun                 | The same package manager installs the latest `@charmland/crush`                   |
 | APT, DNF, YUM, Zypper, or FreeBSD `pkg` | The system package manager, with `sudo`                                           |
 | paru or yay, from the AUR               | The AUR helper, in the terminal, so you can answer its questions                  |
-| Scoop or Winget                         | `scoop update crush`, or `winget upgrade` for Crush                               |
 | `go install`                            | `go install github.com/charmbracelet/crush@latest`, into the same directory       |
 | A binary from the GitHub release        | Crush downloads the release, checks it against its checksums, and replaces itself |
 
 A few installs are only updated by hand, and the popup says how:
 
+- **Scoop, Winget, and other package managers on Windows**: Windows can't
+  replace a program while it runs. Quit Crush, then run the command the
+  popup shows, such as `scoop update crush`. A binary from the GitHub
+  release still updates itself on Windows.
 - **Nix**: update your flake or channel.
 - **pacman**, from the Arch repositories: update it with the rest of your
   system, `sudo pacman -Syu`. Arch doesn't support updating one package on

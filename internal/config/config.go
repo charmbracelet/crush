@@ -373,6 +373,16 @@ type TUIOptions struct {
 	// ReleaseNotesSeen is the last version whose release notes were offered.
 	// Crush keeps it up to date; it is not meant to be set by hand.
 	ReleaseNotesSeen string `json:"release_notes_seen,omitempty" jsonschema:"description=Last Crush version whose release notes were offered. Managed by Crush,example=0.12.3"`
+	// UpdatePrompt controls the popup that offers a new version.
+	UpdatePrompt *bool `json:"update_prompt,omitempty" jsonschema:"description=Offer new versions of Crush in a popup. When off\\, a short message in the status bar says that an update is available,default=true"`
+	// UpdateSkipped is the version the user chose not to be offered again.
+	UpdateSkipped string `json:"update_skipped,omitempty" jsonschema:"description=Version of Crush the user chose to skip. Managed by Crush,example=0.12.3"`
+}
+
+// ShowUpdatePrompt reports whether new versions are offered in a popup.
+// The nil receiver and the unset pointer both mean they are.
+func (t *TUIOptions) ShowUpdatePrompt() bool {
+	return t == nil || t.UpdatePrompt == nil || *t.UpdatePrompt
 }
 
 // ShowReleaseNotes reports whether the release notes popup is enabled. The
@@ -538,6 +548,7 @@ type Options struct {
 	DataDirectory             string       `json:"data_directory,omitempty" jsonschema:"description=Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.,default=.crush,example=.crush"`
 	DisabledTools             []string     `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=bash,example=sourcegraph"`
 	DisableProviderAutoUpdate bool         `json:"disable_provider_auto_update,omitempty" jsonschema:"description=Disable providers auto-update,default=false"`
+	AutoUpdate                bool         `json:"auto_update,omitempty" jsonschema:"description=Install new versions of Crush in the background when it starts. Updates that need a password or a terminal are offered instead,default=false"`
 	DisableSubagents          bool         `json:"disable_subagents,omitempty" jsonschema:"description=Prevent agents from starting subagents. Removes the agent\\, agent_dispatch\\, agent_send\\, agent_status\\, agent_stop\\, and agentic_fetch tools,default=false"`
 	DisableDefaultProviders   bool         `json:"disable_default_providers,omitempty" jsonschema:"description=Ignore all default/embedded providers. When enabled\\, providers must be fully specified in the config file with base_url\\, models\\, and api_key - no merging with defaults occurs,default=false"`
 	Attribution               *Attribution `json:"attribution,omitempty" jsonschema:"description=Attribution settings for generated content"`

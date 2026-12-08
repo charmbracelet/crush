@@ -254,6 +254,7 @@ var optionSpecs = map[string]optionSpec{
 	"pinentry-integrated": {jsonKey: "pinentry_integrated", kind: optBool},
 
 	"cache-warming": {jsonKey: "cache_warming", kind: optBool},
+	"auto-update":   {jsonKey: "auto_update", kind: optBool},
 
 	// Boolean fields exposed positively but stored as their negation.
 	"metrics":              {jsonKey: "disable_metrics", kind: optBool, inverted: true},
@@ -289,6 +290,7 @@ var uiBoolKeys = map[string]string{
 	"mouse":         "mouse",
 	"nerd-fonts":    "nerd_fonts",
 	"release-notes": "release_notes",
+	"update-prompt": "update_prompt",
 }
 
 // optionPrompt implements "option prompt <name> <path>", pointing a built-in
@@ -310,7 +312,7 @@ func optionPrompt(options map[string]any, args []string, stderr io.Writer) error
 // that live under options.tui rather than as top-level options.
 func optionUI(options map[string]any, args []string, stderr io.Writer) error {
 	if len(args) != 4 {
-		return usage(stderr, "usage: option ui <compact|diff|transparent|mouse|nerd-fonts|key-glyphs|release-notes|scrollbar|completions-max-depth|completions-max-items|exit-banner|timestamps> <value>")
+		return usage(stderr, "usage: option ui <compact|diff|transparent|mouse|nerd-fonts|key-glyphs|release-notes|update-prompt|scrollbar|completions-max-depth|completions-max-items|exit-banner|timestamps> <value>")
 	}
 
 	key := args[2]

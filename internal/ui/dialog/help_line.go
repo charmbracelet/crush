@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/crush/internal/ui/keyhint"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 )
 
@@ -56,7 +57,7 @@ func packHelpLine(h *help.Model, bindings []key.Binding, width int) (string, boo
 		if len(segs) > 0 {
 			seg = sep
 		}
-		seg += h.Styles.ShortKey.Inline(true).Render(kb.Help().Key) + " " +
+		seg += h.Styles.ShortKey.Inline(true).Render(keyhint.Label(kb.Help().Key)) + " " +
 			h.Styles.ShortDesc.Inline(true).Render(kb.Help().Desc)
 		w := lipgloss.Width(seg)
 		if total+w > width {

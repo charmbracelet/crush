@@ -1440,6 +1440,10 @@
           "type": "boolean",
           "description": "Override Nerd Font glyph detection for the TUI: true forces glyphs on, false forces them off, and unset keeps automatic detection"
         },
+        "key_glyphs": {
+          "type": "boolean",
+          "description": "Show ctrl, alt, and shift as glyphs (⌃ ⌥ ⇧) in key hints: true forces glyphs on, false forces them off, and unset keeps the platform default (glyphs on macOS, spelled out elsewhere)"
+        },
         "exit_banner": {
           "type": "string",
           "enum": [

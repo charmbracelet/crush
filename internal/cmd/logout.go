@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/logout"
+	"github.com/charmbracelet/crush/internal/ui/keyhint"
 	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
@@ -68,6 +69,10 @@ crush logout grok
 			return err
 		}
 		defer cleanup()
+
+		// The confirmation and picker TUIs show key hints too, so they honor
+		// the same option as the main one.
+		keyhint.Configure(ws.Config())
 
 		cfg := ws.Config()
 		progressEnabled := cfg.Options.Progress == nil || *cfg.Options.Progress

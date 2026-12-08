@@ -230,7 +230,9 @@ func finish(s system, m Method) Method {
 		return m
 	}
 	if _, err := s.lookPath("sudo"); err != nil {
-		m.Manual = "Updating Crush needs administrator rights. Run this as root: " + m.Command()
+		asRoot := m
+		asRoot.Root = false
+		m.Manual = "Updating Crush needs administrator rights. Run this as root: " + asRoot.Command()
 	}
 	return m
 }

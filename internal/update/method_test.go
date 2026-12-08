@@ -188,7 +188,23 @@ func TestDetect(t *testing.T) {
 				s.writable = func(string) bool { return false }
 				s.lookPath = only()
 			},
-			want: Method{Name: "GitHub", Executable: "/usr/local/bin/crush", Root: true, Manual: "Updating Crush needs administrator rights. Run this as root: sudo crush update"},
+			want: Method{Name: "GitHub", Executable: "/usr/local/bin/crush", Root: true, Manual: "Updating Crush needs administrator rights. Run this as root: crush update"},
+		},
+		{
+			name: "without sudo a system package is updated as root",
+			exe:  "/usr/bin/crush",
+			setup: func(s *system) {
+				owns("dpkg-query", "crush: /usr/bin/crush", "apt-get")(s)
+				s.lookPath = only("dpkg-query", "apt-get")
+			},
+			want: Method{
+				Name: "APT", Root: true,
+				Steps: [][]string{
+					{"apt-get", "update"},
+					{"apt-get", "install", "--only-upgrade", "--yes", "crush"},
+				},
+				Manual: "Updating Crush needs administrator rights. Run this as root: apt-get update && apt-get install --only-upgrade --yes crush",
+			},
 		},
 		{
 			name: "a missing package manager is reported",

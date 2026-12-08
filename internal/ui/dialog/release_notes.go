@@ -257,7 +257,9 @@ func (r *ReleaseNotes) drawNotes(scr uv.Screen, area uv.Rectangle) {
 	rc.Title = "Crush v" + r.version
 	rc.Gap = 1
 	rc.Help = renderDialogHelp(t, &r.help, r, innerWidth)
-	height := max(1, min(r.viewport.TotalLineCount(), area.Dy()-rc.ChromeHeight()))
+	// Leave a row above and below so long notes do not touch the screen
+	// edges.
+	height := max(1, min(r.viewport.TotalLineCount(), area.Dy()-rc.ChromeHeight()-2))
 	r.viewport.SetHeight(height)
 	rc.AddPart(joinScrollbar(t, r.viewport.View(), height, r.viewport.TotalLineCount(), height, r.viewport.YOffset()))
 	DrawCenter(scr, area, rc.Render())

@@ -457,11 +457,15 @@ type Styles struct {
 
 	// Tool - styles for tool call rendering
 	Tool struct {
-		// Icon styles with tool status
-		IconPending   lipgloss.Style
-		IconSuccess   lipgloss.Style
-		IconError     lipgloss.Style
-		IconCancelled lipgloss.Style
+		// Icon styles with tool status. Each state has one color across the
+		// UI: pending (streaming or running) is neutral, success green,
+		// error red, canceled muted, and a permission request uses the
+		// attention color so it reads as waiting on the user.
+		IconPending    lipgloss.Style
+		IconSuccess    lipgloss.Style
+		IconError      lipgloss.Style
+		IconCancelled  lipgloss.Style
+		IconPermission lipgloss.Style
 
 		// Raised panel chrome (see panel.go). Panel and its variants carry
 		// the background, heavy left rule, and padding; the header and error

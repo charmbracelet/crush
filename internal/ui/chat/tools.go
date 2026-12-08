@@ -816,7 +816,12 @@ func toolGlyph(name string) string {
 	}
 }
 
-// toolIconStyle returns the style used for a tool's status icon.
+// toolIconStyle returns the style used for a tool's status icon. The states
+// map to one consistent palette: success is green, error red, canceled muted,
+// a request awaiting the user's permission uses the attention color, and
+// streaming or running stays neutral pending. This keeps the same state
+// reading identically across the header, inline rows, and panels, rather than
+// letting a waiting permission look like an executing call.
 func toolIconStyle(sty *styles.Styles, status ToolStatus) lipgloss.Style {
 	switch status {
 	case ToolStatusSuccess:
@@ -825,6 +830,8 @@ func toolIconStyle(sty *styles.Styles, status ToolStatus) lipgloss.Style {
 		return sty.Tool.IconError
 	case ToolStatusCanceled:
 		return sty.Tool.IconCancelled
+	case ToolStatusAwaitingPermission:
+		return sty.Tool.IconPermission
 	default:
 		return sty.Tool.IconPending
 	}

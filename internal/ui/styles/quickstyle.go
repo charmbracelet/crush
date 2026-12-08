@@ -838,10 +838,11 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.FirstScreen.Notice = lipgloss.NewStyle().Foreground(o.error)
 
 	// Tool rendering styles
-	s.Tool.IconPending = base.Foreground(o.successMostSubtle).SetString(ToolPending)
+	s.Tool.IconPending = muted.SetString(ToolPending)
 	s.Tool.IconSuccess = base.Foreground(o.success).SetString(ToolSuccess)
 	s.Tool.IconError = base.Foreground(o.error).SetString(ToolError)
 	s.Tool.IconCancelled = muted.SetString(ToolPending)
+	s.Tool.IconPermission = base.Foreground(o.attention).SetString(ToolPending)
 
 	// Raised panel chrome, modelled on OpenCode's BlockTool: a heavy left
 	// rule over the surface tint, with 2-column and 1-line padding.

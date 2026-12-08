@@ -176,6 +176,7 @@ func (m *UI) invalidateFrames() {
 func (m *UI) beginFrameUpdate() {
 	m.scrollOnlyUpdate = false
 	m.frameSkipPut = false
+	m.frameScrollOnly = false
 }
 
 // endFrameUpdate returns the command that arms the idle GC timer when this
@@ -239,6 +240,7 @@ func (m *UI) frameKeyNow() (frameKey, bool) {
 // about to be rendered. ok is false when the current state is not cacheable.
 func (m *UI) currentFrameKey() (key frameKey, ok bool) {
 	scrollOnly := m.scrollOnlyUpdate && !m.frameDirty
+	m.frameScrollOnly = scrollOnly
 	m.scrollOnlyUpdate = false
 	m.frameDirty = false
 	if m.frames == nil {

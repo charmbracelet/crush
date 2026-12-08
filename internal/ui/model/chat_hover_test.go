@@ -21,8 +21,10 @@ func (m *hoverMessageItem) Render(int) string    { return m.text }
 func (m *hoverMessageItem) RawRender(int) string { return m.text }
 func (m *hoverMessageItem) SetHovered(h bool)    { m.hovered = h }
 
-var _ chat.MessageItem = (*hoverMessageItem)(nil)
-var _ list.Hoverable = (*hoverMessageItem)(nil)
+var (
+	_ chat.MessageItem = (*hoverMessageItem)(nil)
+	_ list.Hoverable   = (*hoverMessageItem)(nil)
+)
 
 func TestChatHandleMouseMotionTracksHover(t *testing.T) {
 	t.Parallel()

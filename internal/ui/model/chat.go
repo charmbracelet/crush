@@ -196,6 +196,20 @@ func (m *Chat) Height() int {
 // rendered string and the screen's width method; area / scroll changes do not
 // invalidate it.
 func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
+	m.draw(scr, area, false)
+}
+
+// DrawScroll renders a scroll-only frame. Because the chat content cannot have
+// changed beyond the scroll position, it blits the per-item decoded cells the
+// list already cached instead of joining the whole viewport into one string
+// and re-parsing it. It falls back to the normal path when the list cannot
+// draw directly (reverse mode, non-ansi width method) or the view is following
+// the tail.
+func (m *Chat) DrawScroll(scr uv.Screen, area uv.Rectangle) {
+	m.draw(scr, area, true)
+}
+
+func (m *Chat) draw(scr uv.Screen, area uv.Rectangle, scrollOnly bool) {
 	// Determine scrollbar visibility. Skip it entirely while resizing: the
 	// thumb needs the exact total height (O(N) after a width change), which
 	// is the dominant resize cost. It returns once the resize settles and
@@ -218,32 +232,38 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 		showScrollbar = false
 	}
 
-	rendered := m.list.Render()
-	// In follow mode the view stays pinned to the end. Re-anchor whenever
-	// the render moved the end: content growing past it (streaming), or
-	// shrinking away from it (an item removed, such as the prompt echo
-	// giving way to the stored prompt), which would otherwise leave the
-	// transcript lifted off the bottom until something else scrolls.
-	if m.follow {
-		idx, line := m.list.ScrollPosition()
-		m.list.ScrollToBottom()
-		if newIdx, newLine := m.list.ScrollPosition(); newIdx != idx || newLine != line {
-			rendered = m.list.Render()
-		}
+	drawn := false
+	if scrollOnly && !m.follow {
+		drawn = m.list.Draw(scr, area)
 	}
-	method, ok := scr.WidthMethod().(ansi.Method)
-	if !ok {
-		// Width method isn't an ansi.Method (unlikely in practice — both
-		// TerminalScreen and ScreenBuffer store ansi.Method). Fall back
-		// to the uncached path so behavior matches upstream exactly.
-		uv.NewStyledString(rendered).Draw(scr, area)
-	} else {
-		if m.drawCache == nil ||
-			m.drawCache.rendered != rendered ||
-			m.drawCache.method != method {
-			m.drawCache = newChatDrawCache(rendered, method)
+	if !drawn {
+		rendered := m.list.Render()
+		// In follow mode the view stays pinned to the end. Re-anchor whenever
+		// the render moved the end: content growing past it (streaming), or
+		// shrinking away from it (an item removed, such as the prompt echo
+		// giving way to the stored prompt), which would otherwise leave the
+		// transcript lifted off the bottom until something else scrolls.
+		if m.follow {
+			idx, line := m.list.ScrollPosition()
+			m.list.ScrollToBottom()
+			if newIdx, newLine := m.list.ScrollPosition(); newIdx != idx || newLine != line {
+				rendered = m.list.Render()
+			}
 		}
-		drawCachedBuffer(scr, area, m.drawCache.buf)
+		method, ok := scr.WidthMethod().(ansi.Method)
+		if !ok {
+			// Width method isn't an ansi.Method (unlikely in practice — both
+			// TerminalScreen and ScreenBuffer store ansi.Method). Fall back
+			// to the uncached path so behavior matches upstream exactly.
+			uv.NewStyledString(rendered).Draw(scr, area)
+		} else {
+			if m.drawCache == nil ||
+				m.drawCache.rendered != rendered ||
+				m.drawCache.method != method {
+				m.drawCache = newChatDrawCache(rendered, method)
+			}
+			drawCachedBuffer(scr, area, m.drawCache.buf)
+		}
 	}
 
 	// Never drawn while resizing.

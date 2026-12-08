@@ -2,6 +2,9 @@ package list
 
 import (
 	"strings"
+
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // List represents a list of items that can be lazily rendered. A list is
@@ -47,6 +50,12 @@ type List struct {
 	// dragItems are the items inside an active selection drag, whose
 	// entries are dropped when the drag begins and again when it ends.
 	dragItems map[Item]struct{}
+
+	// decodedEntries holds the cache entries whose decoded cells were
+	// blitted by the last Draw. Entries not in the new visible window have
+	// their decoded cells dropped after a draw, bounding decoded memory to
+	// roughly one viewport.
+	decodedEntries []*listCacheEntry
 }
 
 // listCacheEntry is the per-item entry in the list-level render memo.
@@ -57,6 +66,16 @@ type listCacheEntry struct {
 	lines   []string
 	// stale entries keep an exact height but must re-render to be drawn.
 	stale bool
+
+	// decoded holds the cells for lines [decodedStart, decodedStart+len(decoded)),
+	// decoded at decodedWidth with decodedMethod. It is populated lazily by
+	// Draw and cleared as soon as the entry is no longer visible, so decoded
+	// memory stays bounded by the viewport rather than the whole list.
+	decoded       []uv.Line
+	decodedStart  int
+	decodedWidth  int
+	decodedMethod ansi.Method
+	decodedValid  bool
 }
 
 // NewList creates a new lazy-loaded list.
@@ -351,6 +370,7 @@ func (l *List) invalidateAll() {
 	for k := range l.cache {
 		delete(l.cache, k)
 	}
+	l.decodedEntries = nil
 	l.totalHeightValid = false
 }
 
@@ -564,15 +584,217 @@ func (l *List) Render() string {
 	return strings.Join(lines, "\n")
 }
 
+// Draw renders the visible window into scr at area using cached decoded cells,
+// decoding only the item lines that are not already decoded for the current
+// width, method, and line offset. It avoids the join-and-reparse of the whole
+// viewport that Render followed by uv.StyledString.Draw performs every frame.
+//
+// Draw returns false without touching scr when it cannot draw (reverse mode or
+// a non-ansi width method), so the caller can fall back to Render. When it
+// returns true the area has been fully painted, including blank gap rows.
+func (l *List) Draw(scr uv.Screen, area uv.Rectangle) bool {
+	if l.reverse {
+		return false
+	}
+	method, ok := scr.WidthMethod().(ansi.Method)
+	if !ok {
+		return false
+	}
+
+	budget := max(l.height, 0)
+
+	// Clear the destination area first, matching StyledString.Draw and
+	// drawCachedBuffer: cells left over from the previous frame must be
+	// zeroed because the cell blit skips blank cells.
+	for y := area.Min.Y; y < area.Max.Y; y++ {
+		for x := area.Min.X; x < area.Max.X; x++ {
+			scr.SetCell(x, y, nil)
+		}
+	}
+
+	if len(l.items) == 0 {
+		l.evictDecoded(nil)
+		return true
+	}
+
+	segments := l.windowSegments(budget)
+	if filledSegments(segments) < budget && (l.offsetIdx > 0 || l.offsetLine > 0) {
+		// Same underfill clamp as Render: an offset past the end (content
+		// shrank or was removed) is pulled back to the bottom so the view
+		// never sits lifted off it.
+		l.ScrollToBottom()
+		segments = l.windowSegments(budget)
+	}
+	l.height = budget
+
+	y := area.Min.Y
+	seen := make([]*listCacheEntry, 0, len(segments))
+	for _, seg := range segments {
+		if y >= area.Max.Y {
+			break
+		}
+		count := seg.count
+		if y+count > area.Max.Y {
+			count = area.Max.Y - y
+		}
+		if seg.entry != nil {
+			lines := decodeLines(seg.entry, seg.start, count, l.width, method)
+			blitLines(scr, area, y, lines)
+			seen = append(seen, seg.entry)
+		}
+		y += count
+	}
+	l.evictDecoded(seen)
+	return true
+}
+
+// filledSegments returns the number of rows the segments cover.
+func filledSegments(segments []listSegment) int {
+	total := 0
+	for _, seg := range segments {
+		total += seg.count
+	}
+	return total
+}
+
+// decodeLines returns the decoded cells for lines [start, start+count) of the
+// entry, decoding and caching them on a miss. The cache is valid only for the
+// width, method, start, and a slice at least as long as count; a shorter
+// visible slice of the same start reuses the cached prefix.
+func decodeLines(entry *listCacheEntry, start, count, width int, method ansi.Method) []uv.Line {
+	if count <= 0 {
+		return nil
+	}
+	if entry.decodedValid &&
+		entry.decodedStart == start &&
+		entry.decodedWidth == width &&
+		entry.decodedMethod == method &&
+		len(entry.decoded) >= count {
+		return entry.decoded[:count]
+	}
+
+	var sb strings.Builder
+	for i := range count {
+		if i > 0 {
+			sb.WriteByte('\n')
+		}
+		sb.WriteString(entry.lines[start+i])
+	}
+
+	if width <= 0 {
+		return nil
+	}
+	buf := uv.NewScreenBuffer(width, count)
+	buf.Method = method
+	uv.NewStyledString(sb.String()).Draw(buf, buf.Bounds())
+
+	lines := make([]uv.Line, count)
+	for i := range lines {
+		// Trim trailing blank cells so the blit writes only real content
+		// rather than padding every row to the full list width.
+		lines[i] = buf.Lines[i][:lastContentCell(buf.Lines[i])+1]
+	}
+
+	entry.decoded = lines
+	entry.decodedStart = start
+	entry.decodedWidth = width
+	entry.decodedMethod = method
+	entry.decodedValid = true
+	return lines
+}
+
+// lastContentCell returns the index of the last cell that differs from a bare
+// space, or -1 when the line is blank.
+func lastContentCell(line uv.Line) int {
+	for i := len(line) - 1; i >= 0; i-- {
+		c := &line[i]
+		if c.IsZero() || c.Equal(&uv.EmptyCell) {
+			continue
+		}
+		return i
+	}
+	return -1
+}
+
+// blitLines copies decoded lines into scr starting at row y, bounded by area.
+func blitLines(scr uv.Screen, area uv.Rectangle, y int, lines []uv.Line) {
+	for i, line := range lines {
+		row := y + i
+		if row < area.Min.Y || row >= area.Max.Y {
+			continue
+		}
+		for x := range len(line) {
+			dx := area.Min.X + x
+			if dx >= area.Max.X {
+				break
+			}
+			c := &line[x]
+			if c.IsZero() {
+				continue
+			}
+			scr.SetCell(dx, row, c)
+		}
+	}
+}
+
+// evictDecoded drops the decoded cells of entries that were not visible in the
+// last draw, keeping decoded memory bounded to roughly one viewport.
+func (l *List) evictDecoded(seen []*listCacheEntry) {
+	for _, old := range l.decodedEntries {
+		keep := false
+		for _, s := range seen {
+			if s == old {
+				keep = true
+				break
+			}
+		}
+		if !keep {
+			old.decoded = nil
+			old.decodedValid = false
+		}
+	}
+	l.decodedEntries = seen
+}
+
+// listSegment is a run of visible rows: count lines starting at start within
+// entry, or count blank rows when entry is nil.
+type listSegment struct {
+	entry *listCacheEntry
+	start int
+	count int
+}
+
 // renderWindow collects at most budget lines starting at the scroll offset.
 func (l *List) renderWindow(budget int) []string {
 	lines := make([]string, 0, budget)
+	for _, seg := range l.windowSegments(budget) {
+		if seg.entry == nil {
+			for range seg.count {
+				lines = append(lines, "")
+			}
+			continue
+		}
+		lines = append(lines, seg.entry.lines[seg.start:seg.start+seg.count]...)
+	}
+	return lines
+}
+
+// windowSegments describes the visible window as runs of item lines and blank
+// gap rows. Render turns the runs back into strings; Draw blits the decoded
+// cells of the item runs directly. Keeping both on the same iteration is what
+// guarantees they produce identical windows.
+func (l *List) windowSegments(budget int) []listSegment {
+	if budget <= 0 {
+		return nil
+	}
+	segments := make([]listSegment, 0, 8)
 	l.drawEntry(l.offsetIdx) // May anchor offsetLine, so draw before reading it.
 	currentIdx := l.offsetIdx
 	currentOffset := l.offsetLine
+	filled := 0
 
 	for currentIdx < len(l.items) {
-		remaining := budget - len(lines)
+		remaining := budget - filled
 		if remaining <= 0 {
 			break
 		}
@@ -581,28 +803,18 @@ func (l *List) renderWindow(budget int) []string {
 		if entry == nil {
 			break
 		}
-		itemLines := entry.lines
-		itemHeight := len(itemLines)
+		itemHeight := len(entry.lines)
 
 		if currentOffset >= 0 && currentOffset < itemHeight {
-			// Append only the visible slice that fits in the
-			// remaining viewport budget. Anything past the
-			// budget would be discarded by the pre-F7 tail
-			// trim, so skipping the append here is
-			// byte-identical and bounded.
-			visible := itemLines[currentOffset:]
-			if len(visible) > remaining {
-				visible = visible[:remaining]
-			}
-			lines = append(lines, visible...)
+			count := min(itemHeight-currentOffset, remaining)
+			segments = append(segments, listSegment{entry: entry, start: currentOffset, count: count})
+			filled += count
 
-			// Gap rows after the item, capped to the
-			// remaining budget so a 30k-line item with a
-			// trailing gap can't push past the viewport.
 			if l.gap > 0 {
-				gapBudget := min(budget-len(lines), l.gap)
-				for range gapBudget {
-					lines = append(lines, "")
+				gapBudget := min(budget-filled, l.gap)
+				if gapBudget > 0 {
+					segments = append(segments, listSegment{count: gapBudget})
+					filled += gapBudget
 				}
 			}
 		} else {
@@ -610,9 +822,10 @@ func (l *List) renderWindow(budget int) []string {
 			gapOffset := currentOffset - itemHeight
 			gapRemaining := l.gap - gapOffset
 			if gapRemaining > 0 {
-				gapBudget := min(budget-len(lines), gapRemaining)
-				for range gapBudget {
-					lines = append(lines, "")
+				gapBudget := min(budget-filled, gapRemaining)
+				if gapBudget > 0 {
+					segments = append(segments, listSegment{count: gapBudget})
+					filled += gapBudget
 				}
 			}
 		}
@@ -620,7 +833,7 @@ func (l *List) renderWindow(budget int) []string {
 		currentIdx++
 		currentOffset = 0 // Reset offset for subsequent items.
 	}
-	return lines
+	return segments
 }
 
 // PrependItems prepends items to the list.

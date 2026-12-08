@@ -98,6 +98,8 @@ Flags:
       --catalog-body JSON           request body for the catalog call (default {})
       --catalog-program JQ          jq program reading that listing into models
       --catalog-header key value    header sent only with the catalog call (repeatable)
+      --session-affinity-header name
+                                    extra header carrying the session hash
 ```
 
 ```bash
@@ -109,9 +111,25 @@ provider add deepseek \
 
 The type describes the API format the provider speaks: `completions`
 (OpenAI chat completions), `responses` (OpenAI responses), or `messages`
-(Anthropic messages). Local providers with a registered enricher (ollama,
-litellm, lmstudio, …) keep their own type. Legacy values (`openai`,
-`openai-compat`, `anthropic`, …) are migrated automatically at load.
+(Anthropic messages). Local providers with a registered enricher (`ollama`,
+`litellm`, `lmstudio`, `llamacpp`, `omlx`) keep their own type. Legacy values
+(`openai`, `openai-compat`, `anthropic`, …) are migrated automatically at load.
+
+A few flags in more detail:
+
+- `--flat-rate true` stops Crush from adding up per-token costs, which is the
+  honest setting for a subscription.
+- `--discover-models` reads the provider's `/models` listing. Discovery runs on
+  its own for a custom provider with a base URL and no models; with
+  `--discover-models true`, discovered models are merged with the ones you
+  declared, and yours win. `--discover-models false` turns it off.
+- `--extra-body` only applies to providers that speak an OpenAI-compatible
+  API.
+- `--aws-auth-refresh` is covered in [Amazon Bedrock](/providers/bedrock).
+- `--session-affinity-header` names one more header that carries the session
+  hash, beside `x-session-id` and `x-session-affinity`, for gateways that
+  route on a header of their own. See
+  [Session affinity headers](/providers/custom#session-affinity-headers).
 
 Headers whose value resolves to the empty string (an unset `$VAR`, a
 `$(...)` that prints nothing, or a literal `""`) are dropped from the

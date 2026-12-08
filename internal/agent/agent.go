@@ -229,6 +229,14 @@ type Model struct {
 	build *sharedBuild
 }
 
+// maxOutputTokens resolves the per-model override before the catalog default.
+func (m Model) maxOutputTokens() int64 {
+	if m.ModelCfg.MaxTokens != 0 {
+		return m.ModelCfg.MaxTokens
+	}
+	return m.CatwalkCfg.DefaultMaxTokens
+}
+
 // activeCancel wraps a context.CancelFunc with a unique pointer identity.
 // The pointer is used for compare-and-delete in the dispatch completion path:
 // when a finishing run's deferred cleanup fires, it must only remove its own
@@ -1635,12 +1643,17 @@ func (a *sessionAgent) summarize(ctx context.Context, largeModel Model, sessionI
 	}
 
 	summaryPromptText := buildSummaryPrompt(currentSession.Todos)
+	var maxOutputTokens *int64
+	if limit := largeModel.maxOutputTokens(); limit > 0 {
+		maxOutputTokens = &limit
+	}
 
 	resp, err := agent.Stream(genCtx, fantasy.AgentStreamCall{
 		Prompt:          summaryPromptText,
 		Messages:        aiMsgs,
 		Headers:         sessionHeaders(sessionID, largeModel.SessionAffinityHeader),
 		ProviderOptions: opts,
+		MaxOutputTokens: maxOutputTokens,
 		OnAuthRefresh:   onAuthRefresh,
 		ModelProvider: func() fantasy.LanguageModel {
 			return largeModel.latest()

@@ -169,6 +169,32 @@ func fakePackageManager(t *testing.T, script, version string) update.Method {
 	return update.Method{Name: "fakepm", Steps: [][]string{{"sh", "-c", script}}, Executable: exe}
 }
 
+// runQuickCmds runs cmd, and the commands it batches, and returns their
+// messages. Unlike runCmd, it leaves a command that takes longer than a
+// moment running, such as the tick that clears a status message.
+func runQuickCmds(t *testing.T, cmd tea.Cmd) []tea.Msg {
+	t.Helper()
+	if cmd == nil {
+		return nil
+	}
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+	select {
+	case msg := <-done:
+		batch, ok := msg.(tea.BatchMsg)
+		if !ok {
+			return []tea.Msg{msg}
+		}
+		var msgs []tea.Msg
+		for _, cmd := range batch {
+			msgs = append(msgs, runQuickCmds(t, cmd)...)
+		}
+		return msgs
+	case <-time.After(300 * time.Millisecond):
+		return nil
+	}
+}
+
 // drainUpdate feeds the reports of a running update to the UI until it
 // ends, and returns what the UI did about the end.
 func drainUpdate(t *testing.T, m *UI, cmd tea.Cmd) tea.Cmd {
@@ -199,7 +225,7 @@ func TestAutomaticUpdateInstallsInTheBackground(t *testing.T) {
 	require.Equal(t, "Updating Crush to v1.2.3 in the background.", m.status.msg.Msg)
 	require.NotNil(t, cmd)
 
-	drainUpdate(t, m, waitForUpdate(m.updateEvents))
+	runQuickCmds(t, drainUpdate(t, m, waitForUpdate(m.updateEvents)))
 	require.Equal(t, dialog.UpdateInstalled, m.selfUpdate.Stage)
 	require.Equal(t, "Crush v1.2.3 is installed and runs the next time Crush starts.", m.status.msg.Msg)
 	require.NotContains(t, ws.fields, "options.tui.release_notes_seen", "the notes of an automatic update were not shown, so the new version offers them")
@@ -231,12 +257,11 @@ func TestUpdateFromTheDialog(t *testing.T) {
 	require.True(t, m.updateTicking, "the spinner turns while it installs")
 	require.Nil(t, m.startUpdate(), "an update that runs is not started twice")
 
-	drainUpdate(t, m, waitForUpdate(m.updateEvents))
+	runQuickCmds(t, drainUpdate(t, m, waitForUpdate(m.updateEvents)))
 	require.Equal(t, dialog.UpdateInstalled, m.selfUpdate.Stage)
 	require.True(t, m.dialog.ContainsDialog(dialog.UpdateID), "the dialog stays open on the restart button")
 	require.Empty(t, m.status.msg.Msg, "the open dialog says it is installed")
-	markReleaseNotesSeen(ws, "1.2.3")()
-	require.Equal(t, "1.2.3", ws.fields["options.tui.release_notes_seen"])
+	require.Equal(t, "1.2.3", ws.fields["options.tui.release_notes_seen"], "the notes were on screen while it installed, so the new version need not offer them")
 }
 
 func TestUpdateFailure(t *testing.T) {
@@ -353,8 +378,7 @@ func TestSkipUpdate(t *testing.T) {
 	m.handleUpdateDetected(updateDetectedMsg{info: testUpdateInfo, method: testBrew})
 	cmd := m.handleDialogAction(dialog.ActionSkipUpdate{Version: "1.2.3"})
 	require.False(t, m.dialog.ContainsDialog(dialog.UpdateID))
-	require.NotNil(t, cmd)
-	setUpdateSkipped(ws, "1.2.3")()
+	runQuickCmds(t, cmd)
 	require.Equal(t, "1.2.3", ws.fields["options.tui.update_skipped"])
 }
 

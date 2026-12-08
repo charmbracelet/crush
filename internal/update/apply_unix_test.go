@@ -3,6 +3,9 @@
 package update
 
 import (
+	"context"
+	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -62,4 +65,32 @@ func TestRunOutlivesCrush(t *testing.T) {
 	release, err := lock.TryFile(lockPath)
 	require.NoError(t, err, "the lock is free once the command is done")
 	release()
+}
+
+// TestRunLetsCommandsFinish verifies that cancelling an update, as Ctrl+C
+// does in crush update, does not kill the command it runs: the terminal
+// sends Ctrl+C to the command too, and a package manager killed halfway
+// can leave its database locked.
+func TestRunLetsCommandsFinish(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	started, finished := filepath.Join(dir, "started"), filepath.Join(dir, "finished")
+	m := Method{Name: "test", Executable: oldCrush(t, dir), Steps: [][]string{{
+		"sh", "-c", `touch "$0"; sleep 0.5; touch "$1"`, started, finished,
+	}}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		for {
+			if _, err := os.Stat(started); err == nil {
+				cancel()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	err := Apply(ctx, m, "1.2.3", ApplyOptions{Terminal: true, Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard})
+	require.NoError(t, err)
+	require.FileExists(t, finished, "the command ran to the end")
 }

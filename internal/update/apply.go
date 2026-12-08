@@ -210,6 +210,10 @@ func (j job) run(ctx context.Context, step []string, label string) error {
 		args = append(sudo, step...)
 	}
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	// Crush never kills an update command: a package manager stopped
+	// halfway can leave its database locked or half written. Ctrl+C in the
+	// terminal reaches the command, which stops cleanly on its own.
+	cmd.Cancel = nil
 	cmd.Env = append(os.Environ(), m.Env...)
 	inherit(cmd, j.held)
 	report(Progress{Status: label, Fraction: -1})

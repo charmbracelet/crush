@@ -86,3 +86,40 @@ func TestForVersion(t *testing.T) {
 	_, err = ForVersion(t.Context(), "v9.9.9")
 	require.Error(t, err)
 }
+
+func TestFetchReleaseAuthentication(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Authorization") {
+		case "Bearer stale":
+			w.WriteHeader(http.StatusUnauthorized)
+		case "Bearer good", "":
+			if r.Header.Get("Authorization") == "" && r.URL.Path == "/limited/latest" {
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			_, _ = w.Write([]byte(`{"tag_name":"v1.2.3"}`))
+		}
+	}))
+	defer srv.Close()
+	old := releasesURL
+	t.Cleanup(func() { releasesURL = old })
+
+	releasesURL = srv.URL
+	t.Setenv("GITHUB_TOKEN", "good")
+	rel, err := Default.Latest(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "v1.2.3", rel.TagName)
+
+	// A token GitHub rejects falls back to an anonymous request.
+	t.Setenv("GITHUB_TOKEN", "stale")
+	rel, err = Default.Latest(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "v1.2.3", rel.TagName)
+
+	releasesURL = srv.URL + "/limited"
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
+	_, err = Default.Latest(t.Context())
+	require.ErrorIs(t, err, ErrRateLimited)
+}

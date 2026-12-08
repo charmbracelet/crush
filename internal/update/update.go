@@ -1,12 +1,15 @@
 package update
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -107,25 +110,26 @@ func ForVersion(ctx context.Context, version string) (*Release, error) {
 	return fetchRelease(ctx, releasesURL+"/tags/"+url.PathEscape(tag))
 }
 
+// ErrRateLimited is returned when GitHub refuses more requests for now.
+var ErrRateLimited = errors.New("GitHub's API rate limit was reached. Try again later, or set GITHUB_TOKEN to raise the limit")
+
 func fetchRelease(ctx context.Context, endpoint string) (*Release, error) {
-	client := &http.Client{
-		Timeout: 30 * time.Second,
+	token := cmp.Or(os.Getenv("GITHUB_TOKEN"), os.Getenv("GH_TOKEN"))
+	resp, err := getRelease(ctx, endpoint, token)
+	if err == nil && resp.StatusCode == http.StatusUnauthorized && token != "" {
+		// A stale token must not stop the check: public releases need none.
+		resp.Body.Close()
+		resp, err = getRelease(ctx, endpoint, "")
 	}
-
-	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Accept", "application/vnd.github.v3+json")
-
-	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		if resp.Header.Get("X-RateLimit-Remaining") == "0" {
+			return nil, ErrRateLimited
+		}
 		body, _ := io.ReadAll(resp.Body)
 		return nil, fmt.Errorf("GitHub API returned status %d: %s", resp.StatusCode, string(body))
 	}
@@ -136,4 +140,24 @@ func fetchRelease(ctx context.Context, endpoint string) (*Release, error) {
 	}
 
 	return &release, nil
+}
+
+// getRelease requests a release, authenticated when there is a token: the
+// limit for anonymous requests is shared by everyone behind the same
+// address, and is easily used up.
+func getRelease(ctx context.Context, endpoint, token string) (*http.Response, error) {
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+	}
+
+	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Accept", "application/vnd.github.v3+json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return client.Do(req)
 }

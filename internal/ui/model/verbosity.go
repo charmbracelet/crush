@@ -226,6 +226,13 @@ func (m *Chat) ScrollSelectedSummary(lines int) bool {
 	return ok && s.ScrollBy(lines)
 }
 
+// ScrollSelectedSummaryToEdge scrolls the box of the selected summary to
+// its top, or its bottom, and reports whether the box scrolls at all.
+func (m *Chat) ScrollSelectedSummaryToEdge(bottom bool) bool {
+	s, ok := m.list.SelectedItem().(*chat.SummaryItem)
+	return ok && s.ScrollToEdge(bottom)
+}
+
 // ScrollSummaryAt scrolls the box of the summary at x, y in the chat by
 // lines and reports whether it moved.
 func (m *Chat) ScrollSummaryAt(x, y, lines int) bool {

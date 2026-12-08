@@ -232,6 +232,14 @@ func TestVerbosity_ExpandedSummaryScrollsInHalfTheChat(t *testing.T) {
 	require.NotContains(t, out, "let me look around", "the top scrolled out of the box")
 	require.True(t, ch.ScrollSelectedSummary(-1), "and back up")
 
+	// g and G jump to the ends of the box, and stay in it when repeated.
+	require.True(t, ch.ScrollSelectedSummaryToEdge(false))
+	require.Contains(t, renderChat(ch), "let me look around")
+	require.True(t, ch.ScrollSelectedSummaryToEdge(false), "gg stays in the box")
+	require.True(t, ch.ScrollSelectedSummaryToEdge(true))
+	require.NotContains(t, renderChat(ch), "let me look around")
+	require.False(t, ch.ScrollSelectedSummary(1), "G reached the bottom")
+
 	require.False(t, s.HandleMouseClick(ansi.MouseLeft, 5, 3), "clicks in the box do not collapse it")
 	require.True(t, s.HandleMouseClick(ansi.MouseLeft, 5, 0))
 }
@@ -299,4 +307,34 @@ func TestVerbosity_ClicksInTheBoxReachItsItems(t *testing.T) {
 	before = step.Version()
 	require.False(t, s.HandleMouseClick(ansi.MouseLeft, 5, lineWith(t, lines, "let me look around")))
 	require.NotEqual(t, before, step.Version(), "the click expanded the thinking")
+}
+
+func TestVerbosity_SummaryKeepsTheSpinnerOfAFoldedCall(t *testing.T) {
+	t.Parallel()
+
+	ch := newVerbosityTestChat(t)
+	ch.SetVerbosity(config.VerbosityLow)
+	renderChat(ch)
+
+	tc := message.ToolCall{ID: "t3", Name: tools.GrepToolName, Input: `{"pattern":"x"}`}
+	tool := chat.NewToolMessageItem(ch.com.Styles, "a3", tc, nil, false, "/")
+	ch.AppendMessages(tool)
+	before := renderChat(ch)
+	s := summaries(ch)[1]
+	require.True(t, s.Spinning(), "the folded call is running")
+	lines := func() int { return len(strings.Split(s.Render(ch.list.Width()), "\n")) }
+	require.Equal(t, 3, lines(), "the spinner sits under the summary line")
+
+	// Expanded, the call shows its own spinner in the box.
+	ch.toggleExpanded(s)
+	renderChat(ch)
+	require.Equal(t, 1+len(strings.Split(ansi.Strip(tool.Render(ch.list.Width()-5)), "\n")), lines(),
+		"no second spinner while the call is in view")
+	ch.toggleExpanded(s)
+
+	tool.SetResult(&message.ToolResult{ToolCallID: "t3", Name: tools.GrepToolName, Content: "none"})
+	after := renderChat(ch)
+	require.False(t, s.Spinning())
+	require.Equal(t, 1, lines(), "the spinner goes once the call is done")
+	require.Less(t, strings.Count(after, "\n"), strings.Count(before, "\n"), "the chat drops the spinner too")
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/ui/anim"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -104,7 +105,10 @@ type SummaryItem struct {
 
 	children  []list.Item
 	maxHeight int
-	offset    int
+	// anim is the spinner shown at the bottom while a folded item runs
+	// out of view, since its own spinner is folded away with it.
+	anim   *anim.Anim
+	offset int
 	// follow keeps the box scrolled to the end as the run grows, once the
 	// user scrolled there.
 	follow bool
@@ -126,6 +130,7 @@ var (
 	_ list.Focusable      = (*SummaryItem)(nil)
 	_ list.MouseClickable = (*SummaryItem)(nil)
 	_ list.Highlightable  = (*SummaryItem)(nil)
+	_ animRestyler        = (*SummaryItem)(nil)
 )
 
 // summaryBoxRule is the width of the rule on the left of the box, and
@@ -145,7 +150,27 @@ func NewSummaryItem(sty *styles.Styles, id string) *SummaryItem {
 		highlightableMessageItem: defaultHighlighter(sty, v),
 		id:                       id,
 		sty:                      sty,
+		anim: anim.New(anim.Settings{
+			ID:          id,
+			Size:        15,
+			GradColorA:  sty.WorkingGradFromColor,
+			GradColorB:  sty.WorkingGradToColor,
+			LabelColor:  sty.WorkingLabelColor,
+			CycleColors: true,
+			Suffix:      common.CurrentElapsed,
+			SuffixColor: sty.WorkingTimerColor,
+		}),
 	}
+}
+
+// restyleAnim implements [animRestyler].
+func (s *SummaryItem) restyleAnim() {
+	s.anim.SetColors(
+		s.sty.WorkingLabelColor,
+		s.sty.WorkingGradFromColor,
+		s.sty.WorkingGradToColor,
+		s.sty.WorkingTimerColor,
+	)
 }
 
 // ID implements [MessageItem].
@@ -154,11 +179,16 @@ func (s *SummaryItem) ID() string {
 }
 
 // Version implements [list.Item]. An expanded summary shows its folded
-// items, so it changes whenever one of them does.
+// items, so it changes whenever one of them does, and any summary changes
+// when its spinner comes or goes.
 func (s *SummaryItem) Version() uint64 {
 	v := s.Versioned.Version()
 	if s.expanded {
 		v = v*31 + s.childrenVersion()
+	}
+	v *= 2
+	if s.Spinning() {
+		v++
 	}
 	return v
 }
@@ -234,6 +264,25 @@ func (s *SummaryItem) ScrollBy(lines int) bool {
 	return true
 }
 
+// ScrollToEdge scrolls the box to its top, or its bottom, and reports
+// whether the box scrolls at all. A box at that end already counts, so a
+// repeated key stays in the box.
+func (s *SummaryItem) ScrollToEdge(bottom bool) bool {
+	maxOffset := len(s.box) - s.viewHeight(len(s.box))
+	if !s.expanded || maxOffset <= 0 {
+		return false
+	}
+	offset := 0
+	if bottom {
+		offset = maxOffset
+	}
+	if offset != s.offset || s.follow != bottom {
+		s.offset, s.follow = offset, bottom
+		s.Bump()
+	}
+	return true
+}
+
 func (s *SummaryItem) viewHeight(total int) int {
 	if s.maxHeight <= 0 {
 		return total
@@ -241,12 +290,9 @@ func (s *SummaryItem) viewHeight(total int) int {
 	return min(total, s.maxHeight)
 }
 
-// Spinning implements [Animatable]: an expanded box animates the running
-// tools it shows.
+// Spinning implements [Animatable]: the summary animates while a folded
+// item runs, in its box or with its own spinner.
 func (s *SummaryItem) Spinning() bool {
-	if !s.expanded {
-		return false
-	}
 	for _, c := range s.children {
 		if a, ok := c.(Animatable); ok && a.Spinning() {
 			return true
@@ -259,12 +305,30 @@ func (s *SummaryItem) Spinning() bool {
 // which the summary's version folds in.
 func (s *SummaryItem) Advance() bool {
 	changed := false
-	for _, c := range s.children {
-		if a, ok := c.(Animatable); ok && a.Spinning() && a.Advance() {
-			changed = true
+	if s.expanded {
+		for _, c := range s.children {
+			if a, ok := c.(Animatable); ok && a.Spinning() && a.Advance() {
+				changed = true
+			}
 		}
 	}
+	if s.Spinning() && s.anim.Advance() {
+		s.Bump()
+		changed = true
+	}
 	return changed
+}
+
+// spinnerInView reports whether a running item shows its own spinner in
+// the box lines from offset to offset+h.
+func (s *SummaryItem) spinnerInView(offset, h int) bool {
+	for i, c := range s.boxItems {
+		start, end := s.boxStarts[i], s.boxStarts[i]+s.boxHeights[i]
+		if a, ok := c.(Animatable); ok && a.Spinning() && start < offset+h && end > offset {
+			return true
+		}
+	}
+	return false
 }
 
 // HandleMouseClick implements [list.MouseClickable]: a click on the
@@ -279,6 +343,9 @@ func (s *SummaryItem) HandleMouseClick(btn ansi.MouseButton, x, y int) bool {
 		return true
 	}
 	if !s.expanded {
+		return false
+	}
+	if y-1 >= s.viewHeight(len(s.box)) {
 		return false
 	}
 	line := s.offset + y - 1
@@ -303,8 +370,10 @@ func (s *SummaryItem) HandleMouseClick(btn ansi.MouseButton, x, y int) bool {
 }
 
 // layout returns the summary line and, when expanded, the lines of the
-// box in view with the scrollbar beside them.
-func (s *SummaryItem) layout(width int) (line string, window, bar []string, inner int) {
+// box in view with the scrollbar beside them. spinner reports whether the
+// summary shows its own spinner at the bottom: while a folded item runs
+// and its spinner is not in view.
+func (s *SummaryItem) layout(width int) (line string, window, bar []string, inner int, spinner bool) {
 	arrow := "▸"
 	if s.expanded {
 		arrow = "▾"
@@ -313,7 +382,7 @@ func (s *SummaryItem) layout(width int) (line string, window, bar []string, inne
 		s.sty.Messages.AssistantInfoModel.Render(s.summary.String())
 	line = ansi.Truncate(line, max(0, width-MessageLeftPaddingTotal), "…")
 	if !s.expanded {
-		return line, nil, nil, 0
+		return line, nil, nil, 0, s.Spinning()
 	}
 	inner = max(1, width-MessageLeftPaddingTotal-summaryBoxChrome)
 	lines := s.boxLines(inner)
@@ -326,12 +395,13 @@ func (s *SummaryItem) layout(width int) (line string, window, bar []string, inne
 	if sb := common.Scrollbar(s.sty, h, len(lines), h, s.offset); sb != "" {
 		bar = strings.Split(sb, "\n")
 	}
-	return line, lines[s.offset : s.offset+h], bar, inner
+	spinner = s.Spinning() && !s.spinnerInView(s.offset, h)
+	return line, lines[s.offset : s.offset+h], bar, inner, spinner
 }
 
 // RawRender implements [MessageItem].
 func (s *SummaryItem) RawRender(width int) string {
-	line, window, bar, inner := s.layout(width)
+	line, window, bar, inner, spinner := s.layout(width)
 	rule := s.sty.Dialog.ScrollbarTrack.Render("│")
 	var sb strings.Builder
 	sb.WriteString(line)
@@ -342,14 +412,18 @@ func (s *SummaryItem) RawRender(width int) string {
 			sb.WriteString(" " + bar[i])
 		}
 	}
-	out := sb.String()
-	return s.renderHighlighted(out, width, len(window)+1)
+	height := len(window) + 1
+	if spinner {
+		sb.WriteString("\n\n" + s.anim.Render())
+		height += 2
+	}
+	return s.renderHighlighted(sb.String(), width, height)
 }
 
 // HighlightedText returns the selected text, without the box's rule and
 // scrollbar.
 func (s *SummaryItem) HighlightedText(width int) string {
-	line, window, _, inner := s.layout(width)
+	line, window, _, inner, _ := s.layout(width)
 	var sb strings.Builder
 	sb.WriteString(line)
 	for _, l := range window {

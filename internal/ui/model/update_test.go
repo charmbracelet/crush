@@ -205,6 +205,19 @@ func TestAutomaticUpdateInstallsInTheBackground(t *testing.T) {
 	require.NotContains(t, ws.fields, "options.tui.release_notes_seen", "the notes of an automatic update were not shown, so the new version offers them")
 }
 
+func TestAutomaticUpdateLeavesASkippedVersion(t *testing.T) {
+	isolateUpdateLock(t)
+
+	m, _ := newUpdateUI(config.Options{AutoUpdate: true, TUI: &config.TUIOptions{UpdateSkipped: "1.2.3"}})
+	method := fakePackageManager(t, "echo installing", "1.2.3")
+	require.Nil(t, m.handleUpdateDetected(updateDetectedMsg{info: testUpdateInfo, method: method, unattended: true}))
+	require.Nil(t, m.updateEvents, "a skipped version does not install on its own")
+	require.NotEqual(t, dialog.UpdateRunning, m.selfUpdate.Stage)
+	require.False(t, m.dialog.HasDialogs())
+	require.Empty(t, m.status.msg.Msg)
+	require.NotNil(t, m.selfUpdate, "Update Crush in the commands still offers it")
+}
+
 func TestUpdateFromTheDialog(t *testing.T) {
 	isolateUpdateLock(t)
 

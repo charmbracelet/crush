@@ -109,10 +109,16 @@ func (m *UI) handleUpdateDetected(msg updateDetectedMsg) tea.Cmd {
 		Method:  msg.method,
 	}
 	m.selfUpdate = st
+	tui := m.com.Config().Options.TUI
 	switch {
 	case msg.installed:
 		st.Stage = dialog.UpdateInstalled
 		return m.updateNotice(fmt.Sprintf("Crush v%s is installed and runs the next time Crush starts.", latest))
+	case tui != nil && tui.UpdateSkipped == latest:
+		// The user chose not to be offered this version, so it does not
+		// install on its own either. Update Crush in the commands still
+		// offers it.
+		return nil
 	case msg.unattended:
 		return tea.Batch(
 			m.runUpdate(),
@@ -122,15 +128,11 @@ func (m *UI) handleUpdateDetected(msg updateDetectedMsg) tea.Cmd {
 	return m.offerUpdate()
 }
 
-// offerUpdate opens the update popup, unless the user skipped this version
-// or turned the popup off. When it cannot open now, a notice says where to
-// find the update instead.
+// offerUpdate opens the update popup, unless the user turned it off. When
+// it cannot open now, a notice says where to find the update instead.
 func (m *UI) offerUpdate() tea.Cmd {
 	st := m.selfUpdate
 	tui := m.com.Config().Options.TUI
-	if tui != nil && tui.UpdateSkipped == st.Latest {
-		return nil
-	}
 	if !tui.ShowUpdatePrompt() || m.state == uiOnboarding || m.dialog.HasDialogs() {
 		return m.updateNotice(fmt.Sprintf("Crush update available: v%s → v%s. Update it from the commands.", st.Current, st.Latest))
 	}

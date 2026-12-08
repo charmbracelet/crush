@@ -60,9 +60,25 @@ server's `mcp` entry instead:
 
 In `crushrc` it's `--channel true`:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 mcp add webhook --type http --url "https://example.com/mcp" --channel true
 ```
+
+```json title="crush.json"
+{
+  "mcp": {
+    "webhook": {
+      "type": "http",
+      "url": "https://example.com/mcp",
+      "channel_enabled": true
+    }
+  }
+}
+```
+
+</code-group>
 
 Once a server is enabled, you'll see a Channels section on the landing page and
 in the sidebar showing its state. The Channels command lists every enabled

@@ -11,9 +11,19 @@ You can prevent Crush from using certain skills entirely. Disabled skills are
 hidden from the agent, including builtin skills and skills discovered from
 disk.
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 option disable-skill crush-config
 ```
+
+```json title="crush.json"
+{
+  "options": { "disabled_skills": ["crush-config"] }
+}
+```
+
+</code-group>
 
 ### Agent Skills
 
@@ -51,10 +61,22 @@ relative paths:
 Or load directories of skills specifically in your config. `option
 skill-path` takes one directory per call, so repeat it to add more:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 option skill-path "$HOME/squid-skills"
 option skill-path ./other-skills
 ```
+
+```json title="crush.json"
+{
+  "options": {
+    "skills_paths": ["$HOME/squid-skills", "./other-skills"]
+  }
+}
+```
+
+</code-group>
 
 You can get started with example skills from [anthropics/skills](https://github.com/anthropics/skills):
 

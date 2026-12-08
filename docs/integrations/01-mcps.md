@@ -9,7 +9,9 @@ Crush also supports Model Context Protocol (MCP) servers through three transport
 types: `stdio` for command-line servers, `http` for HTTP endpoints, and `sse`
 for Server-Sent Events.
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 # crushrc
 
 # Add a local MCP server that runs a Node.js script.
@@ -25,6 +27,36 @@ mcp add github --type http --url https://api.github.com/mcp/ \
 mcp add streaming-service --type sse --url "https://example.com/mcp/sse" \
   --timeout 10 --header API-Key "$API_KEY"
 ```
+
+```json title="crush.json"
+{
+  "mcp": {
+    "filesystem": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["/path/to/mcp-server.js"],
+      "timeout": 10,
+      "disabled_tools": ["some-tool-name"],
+      "env": { "NODE_ENV": "production" }
+    },
+    "github": {
+      "type": "http",
+      "url": "https://api.github.com/mcp/",
+      "timeout": 10,
+      "headers": { "Authorization": "Bearer $GH_PAT" },
+      "disabled_tools": ["create_issue", "create_pull_request"]
+    },
+    "streaming-service": {
+      "type": "sse",
+      "url": "https://example.com/mcp/sse",
+      "timeout": 10,
+      "headers": { "API-Key": "$API_KEY" }
+    }
+  }
+}
+```
+
+</code-group>
 
 The type defaults to `stdio`, which runs `--command` with its `--args` and
 `--env`. `http` and `sse` servers connect to `--url` and send any `--header`s.

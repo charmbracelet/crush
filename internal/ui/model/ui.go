@@ -2516,7 +2516,7 @@ func (m *UI) updateSessionMessage(msg message.Message) tea.Cmd {
 			}
 		}
 		if existingToolItem == nil {
-			items = append(items, chat.NewToolMessageItem(m.com.Styles, msg.ID, tc, nil, false, m.com.Workspace.WorkingDir()))
+			items = append(items, chat.NewToolMessageItem(m.com.Styles, msg.ID, tc, nil, false, m.com.Workspace.WorkingDir(), m.diffModeOptions()...))
 		}
 	}
 
@@ -2571,7 +2571,7 @@ func (m *UI) handleChildSessionMessage(event pubsub.Event[message.Message]) tea.
 		}
 		if !found {
 			// Create a new nested tool item.
-			nestedItem := chat.NewToolMessageItem(m.com.Styles, event.Payload.ID, tc, nil, false, m.com.Workspace.WorkingDir())
+			nestedItem := chat.NewToolMessageItem(m.com.Styles, event.Payload.ID, tc, nil, false, m.com.Workspace.WorkingDir(), m.diffModeOptions()...)
 			if simplifiable, ok := nestedItem.(chat.Compactable); ok {
 				simplifiable.SetCompact(true)
 			}
@@ -6217,6 +6217,12 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 	m.animClock.frozen = false
 	if !queued {
 		common.StartTurn(sessionID)
+		// A retry countdown left over from a previous turn in this
+		// session is stale the moment the new prompt starts: either it
+		// was interrupted by a cancel, so nothing is counting down, or
+		// it belongs to a different turn. Leaving it would keep the new
+		// spinner stuck on the old wait until the app restarts.
+		common.ClearRetryStatus(sessionID)
 		echo := content
 		echoAttachments := attachments
 		if hidden {
@@ -6897,6 +6903,21 @@ func (m *UI) openPermissionsDialog(perm permission.PermissionRequest) tea.Cmd {
 	permDialog := dialog.NewPermissions(m.com, perm, opts...)
 	m.dialog.OpenDialogWithGrace(permDialog)
 	return nil
+}
+
+// diffModeOptions returns the chat rendering options implied by the
+// configured TUI diff mode. Only "unified" changes the default: it forces
+// single-column diffs in the transcript, while "split" and the empty default
+// keep the width-based choice.
+func (m *UI) diffModeOptions() []chat.AssistantMessageOption {
+	c := m.com.Config()
+	if c == nil || c.Options == nil || c.Options.TUI == nil {
+		return nil
+	}
+	if c.Options.TUI.DiffMode != config.DiffModeUnified {
+		return nil
+	}
+	return []chat.AssistantMessageOption{chat.WithUnifiedDiffMode(true)}
 }
 
 // openBatchFormDialog activates a tabbed multi-question form in

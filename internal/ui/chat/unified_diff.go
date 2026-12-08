@@ -130,7 +130,7 @@ func parseUnifiedDiff(content string) []parsedDiffFile {
 	return result
 }
 
-func toolOutputDiffContentFromUnified(sty *styles.Styles, content string, width int, expanded bool) string {
+func toolOutputDiffContentFromUnified(sty *styles.Styles, content string, width int, expanded, unified bool) string {
 	files := parseUnifiedDiff(content)
 	if len(files) == 0 {
 		bodyWidth := width - toolBodyLeftPaddingTotal
@@ -146,7 +146,7 @@ func toolOutputDiffContentFromUnified(sty *styles.Styles, content string, width 
 		if len(files) > 1 {
 			formatter = formatter.FileName(f.path)
 		}
-		if width > maxTextWidth {
+		if width > maxTextWidth && !unified {
 			formatter = formatter.Split()
 		}
 		formatted := formatter.String()

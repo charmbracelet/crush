@@ -72,7 +72,7 @@ func TestRenderToolResultTextContent(t *testing.T) {
 			t.Fatalf("json.MarshalIndent() error = %v", err)
 		}
 		expected := styPtr.Tool.Body.Render(toolOutputCodeContent(styPtr, "result.json", string(prettyResult), 0, widths.Body, false))
-		got := renderToolResultTextContent(styPtr, content, widths, false)
+		got := renderToolResultTextContent(styPtr, content, widths, false, false)
 		if got != expected {
 			t.Fatal("renderToolResultTextContent() did not choose JSON rendering")
 		}
@@ -87,8 +87,8 @@ func TestRenderToolResultTextContent(t *testing.T) {
 -# Old
 +# New
 `
-		expected := toolOutputDiffContentFromUnified(styPtr, content, widths.Diff, false)
-		got := renderToolResultTextContent(styPtr, content, widths, false)
+		expected := toolOutputDiffContentFromUnified(styPtr, content, widths.Diff, false, false)
+		got := renderToolResultTextContent(styPtr, content, widths, false, false)
 		if got != expected {
 			t.Fatal("renderToolResultTextContent() did not choose diff rendering")
 		}
@@ -98,7 +98,7 @@ func TestRenderToolResultTextContent(t *testing.T) {
 		t.Parallel()
 		content := "# Title\n\nBody"
 		expected := styPtr.Tool.Body.Render(toolOutputCodeContent(styPtr, "result.md", content, 0, widths.Body, false))
-		got := renderToolResultTextContent(styPtr, content, widths, false)
+		got := renderToolResultTextContent(styPtr, content, widths, false, false)
 		if got != expected {
 			t.Fatal("renderToolResultTextContent() did not choose markdown rendering")
 		}
@@ -108,9 +108,31 @@ func TestRenderToolResultTextContent(t *testing.T) {
 		t.Parallel()
 		content := "plain text"
 		expected := styPtr.Tool.Body.Render(toolOutputPlainContent(styPtr, content, widths.Body, false))
-		got := renderToolResultTextContent(styPtr, content, widths, false)
+		got := renderToolResultTextContent(styPtr, content, widths, false, false)
 		if got != expected {
 			t.Fatal("renderToolResultTextContent() did not choose plain rendering")
 		}
 	})
+}
+
+// TestUnifiedDiffModeForcesSingleColumn checks that the unified flag keeps a
+// diff single-column even at a width where the default would switch to the
+// split view, and that the default still splits there.
+func TestUnifiedDiffModeForcesSingleColumn(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	oldContent := "line one\nline two\nline three\n"
+	newContent := "line one\nline TWO\nline three\n"
+	wide := maxTextWidth + 40
+
+	unified := toolOutputDiffContent(&sty, "file.go", oldContent, newContent, wide, true, true)
+	split := toolOutputDiffContent(&sty, "file.go", oldContent, newContent, wide, true, false)
+
+	if unified == split {
+		t.Fatal("unified diff mode did not change the wide-width rendering")
+	}
+	if got := toolOutputDiffContent(&sty, "file.go", oldContent, newContent, wide, true, true); got != unified {
+		t.Fatal("unified diff mode is not deterministic")
+	}
 }

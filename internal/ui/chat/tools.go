@@ -116,6 +116,9 @@ type ToolRenderOpts struct {
 	// LiveOutput is output streamed while the tool runs, shown instead of
 	// the result until the tool finishes.
 	LiveOutput string
+	// DiffUnified forces diff renderers to a single-column unified view
+	// regardless of width.
+	DiffUnified bool
 }
 
 // IsStreamingInput reports whether the model is still writing the call's
@@ -177,6 +180,9 @@ type baseToolMessageItem struct {
 	// runningAt is when the call actually started executing, after its
 	// arguments finished streaming. Zero while it is not running.
 	runningAt time.Time
+	// diffUnified forces diff output to a single-column unified view
+	// regardless of width. Set from the TUI diff_mode option.
+	diffUnified bool
 
 	sty             *styles.Styles
 	anim            *anim.Anim
@@ -266,6 +272,7 @@ func NewToolMessageItem(
 	result *message.ToolResult,
 	canceled bool,
 	workingDir string,
+	opts ...AssistantMessageOption,
 ) ToolMessageItem {
 	var item ToolMessageItem
 	switch toolCall.Name {
@@ -295,7 +302,24 @@ func NewToolMessageItem(
 		}
 	}
 	item.SetMessageID(messageID)
+	var options assistantMessageOptions
+	for _, opt := range opts {
+		opt(&options)
+	}
+	if base, ok := item.(interface{ setDiffUnified(bool) }); ok {
+		base.setDiffUnified(options.diffUnified)
+	}
 	return item
+}
+
+// setDiffUnified forces diff output to unified mode when unified is true.
+func (t *baseToolMessageItem) setDiffUnified(unified bool) {
+	if t.diffUnified == unified {
+		return
+	}
+	t.diffUnified = unified
+	t.clearCache()
+	t.Bump()
 }
 
 // SetCompact implements the Compactable interface.
@@ -387,6 +411,7 @@ func (t *baseToolMessageItem) renderTool(width int) string {
 		Status:          t.computeStatus(),
 		Elapsed:         t.elapsed(),
 		LiveOutput:      t.liveOutput,
+		DiffUnified:     t.diffUnified,
 	})
 }
 
@@ -1277,8 +1302,10 @@ func formatSize(bytes int) string {
 	}
 }
 
-// toolOutputDiffContent renders a diff between old and new content.
-func toolOutputDiffContent(sty *styles.Styles, file, oldContent, newContent string, width int, expanded bool) string {
+// toolOutputDiffContent renders a diff between old and new content. With
+// unified set the diff stays single-column regardless of width; otherwise
+// wide terminals get the split view.
+func toolOutputDiffContent(sty *styles.Styles, file, oldContent, newContent string, width int, expanded, unified bool) string {
 	bodyWidth := width - toolBodyLeftPaddingTotal
 
 	formatter := common.DiffFormatter(sty).
@@ -1286,8 +1313,8 @@ func toolOutputDiffContent(sty *styles.Styles, file, oldContent, newContent stri
 		After(file, newContent).
 		Width(bodyWidth)
 
-	// Use split view for wide terminals.
-	if width > maxTextWidth {
+	// Use split view for wide terminals unless unified was requested.
+	if width > maxTextWidth && !unified {
 		formatter = formatter.Split()
 	}
 

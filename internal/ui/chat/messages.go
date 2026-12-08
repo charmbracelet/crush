@@ -880,6 +880,7 @@ func ExtractMessageItems(sty *styles.Styles, msg *message.Message, toolResults m
 				result,
 				msg.FinishReason() == message.FinishReasonCanceled,
 				workingDir,
+				WithUnifiedDiffMode(options.diffUnified),
 			)
 			// History items have no trustworthy start time; clear the
 			// constructor timestamp so no misleading timer is shown.

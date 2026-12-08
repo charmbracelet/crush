@@ -252,6 +252,10 @@ type AssistantMessageOption func(*assistantMessageOptions)
 type assistantMessageOptions struct {
 	hideThinking bool
 	toolAliases  map[string]string
+	// diffUnified forces tool diff renderers to a unified (single-column)
+	// view regardless of width. The zero value keeps the width-based
+	// default of split on wide terminals.
+	diffUnified bool
 }
 
 // WithHideThinking collapses reasoning to a one-line header until the user
@@ -267,6 +271,15 @@ func WithHideThinking(hide bool) AssistantMessageOption {
 func WithToolAliases(aliases map[string]string) AssistantMessageOption {
 	return func(o *assistantMessageOptions) {
 		o.toolAliases = aliases
+	}
+}
+
+// WithUnifiedDiffMode forces tool diffs to render unified (single-column)
+// regardless of width. Without it the diff renderers choose split on wide
+// terminals and unified on narrow ones.
+func WithUnifiedDiffMode(unified bool) AssistantMessageOption {
+	return func(o *assistantMessageOptions) {
+		o.diffUnified = unified
 	}
 }
 

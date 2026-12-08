@@ -589,6 +589,15 @@ type Styles struct {
 			Body     lipgloss.Style // Muted explanation under the headline
 		}
 
+		Update struct {
+			Spinner   lipgloss.Style // Spinner while the update installs
+			Status    lipgloss.Style // What the update is doing
+			BarFilled lipgloss.Style // Downloaded part of the progress bar
+			BarEmpty  lipgloss.Style // Part of the progress bar still to download
+			Success   lipgloss.Style // Mark and message once the update is installed
+			Error     lipgloss.Style // Mark and message when the update failed
+		}
+
 		Quit struct {
 			Content lipgloss.Style // Wrapper for the quit dialog's inner content
 			Hint    lipgloss.Style // Style for quit hint

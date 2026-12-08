@@ -24,9 +24,19 @@ crush logs --follow
 Want more logging? Run `crush` with the `--debug` flag, or enable it in your
 `crushrc`:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 # crushrc
 option debug true
 option debug-lsp true
 ```
+
+```json title="crush.json"
+{
+  "options": { "debug": true, "debug_lsp": true }
+}
+```
+
+</code-group>
 

@@ -20,19 +20,41 @@ diagnose issues. For more information, see [the Hyper Privacy Policy](https://hy
 Either way, you can opt out of metrics collection at any time by setting 
 the following  in your environment:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 export CRUSH_DISABLE_METRICS=1
 ```
+
+```json title="crush.json"
+{
+  "env": {
+    "CRUSH_DISABLE_METRICS": "1"
+  }
+}
+```
+
+</code-group>
 
 Crush also respects the [`DO_NOT_TRACK`](https://donottrack.sh/) convention
 which can be enabled via `export DO_NOT_TRACK=1`.
 
 Or turn metrics off in your config:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 # crushrc
 option metrics false
 ```
+
+```json title="crush.json"
+{
+  "options": { "disable_metrics": true }
+}
+```
+
+</code-group>
 
 [hyper]: https://hyper.charm.land
 

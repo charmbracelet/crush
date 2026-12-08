@@ -25,15 +25,37 @@ be disabled.
 
 To disable automatic provider updates in your `crushrc`:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 option provider-auto-update false
 ```
 
+```json title="crush.json"
+{
+  "options": { "disable_provider_auto_update": true }
+}
+```
+
+</code-group>
+
 Or set the `CRUSH_DISABLE_PROVIDER_AUTO_UPDATE` environment variable:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 export CRUSH_DISABLE_PROVIDER_AUTO_UPDATE=1
 ```
+
+```json title="crush.json"
+{
+  "env": {
+    "CRUSH_DISABLE_PROVIDER_AUTO_UPDATE": "1"
+  }
+}
+```
+
+</code-group>
 
 ### Manually updating providers
 

@@ -187,6 +187,10 @@ type baseToolMessageItem struct {
 	rendered      bool
 	animDrawn     bool
 	renderedTimer string
+
+	// showImages makes the item show the picture of an image result.
+	showImages bool
+	image      toolImage
 }
 
 // LiveOutputItem is implemented by tool items that can show output while
@@ -407,10 +411,7 @@ func (t *baseToolMessageItem) renderStale() bool {
 
 // RawRender implements [MessageItem].
 func (t *baseToolMessageItem) RawRender(width int) string {
-	toolItemWidth := width - MessageLeftPaddingTotal
-	if t.hasCappedWidth {
-		toolItemWidth = cappedMessageWidth(width)
-	}
+	toolItemWidth := t.itemWidth(width)
 
 	content, height, ok := t.getCachedRender(toolItemWidth)
 	// Rerender when there is no cache, or while running when the cached
@@ -420,7 +421,7 @@ func (t *baseToolMessageItem) RawRender(width int) string {
 		// mid-render makes the next frame render again.
 		timer := t.timerKey()
 		t.anim.TakeDrawn()
-		content = t.renderTool(toolItemWidth)
+		content = t.appendImageRows(t.renderTool(toolItemWidth), toolItemWidth)
 		t.rendered = true
 		t.animDrawn = t.anim.TakeDrawn()
 		t.renderedTimer = timer
@@ -485,19 +486,32 @@ func (t *baseToolMessageItem) Render(width int) string {
 			return cached
 		}
 	}
-	var prefix string
-	if t.isCompact {
-		prefix = t.sty.Messages.ToolCallCompact.Render()
-	} else if t.focused {
-		prefix = t.sty.Messages.ToolCallFocused.Render()
-	} else {
-		prefix = t.sty.Messages.ToolCallBlurred.Render()
-	}
-	out := prefixLines(t.RawRender(width), prefix)
+	out := prefixLines(t.RawRender(width), t.prefix())
 	if useCache {
 		t.setCachedPrefixedRender(out, width, key)
 	}
 	return out
+}
+
+// itemWidth is the width the tool renders at inside a list of the given
+// width.
+func (t *baseToolMessageItem) itemWidth(width int) int {
+	if t.hasCappedWidth {
+		return cappedMessageWidth(width)
+	}
+	return width - MessageLeftPaddingTotal
+}
+
+// prefix is the gutter drawn before every line of the item.
+func (t *baseToolMessageItem) prefix() string {
+	switch {
+	case t.isCompact:
+		return t.sty.Messages.ToolCallCompact.Render()
+	case t.focused:
+		return t.sty.Messages.ToolCallFocused.Render()
+	default:
+		return t.sty.Messages.ToolCallBlurred.Render()
+	}
 }
 
 // ToolCall returns the tool call associated with this message item.

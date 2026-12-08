@@ -1635,6 +1635,10 @@ Available Keys:
                                 detection checks fonts on this machine, so
                                 set it when running over SSH or when a Nerd
                                 Font is installed but not used by the terminal
+  images bool                   show pictures the agent views and previews
+                                of images attached to the prompt (default
+                                true); terminals without graphics get
+                                colored half blocks
   scrollbar string              control chat scrollbar visibility: default,
                                 always, or never
   exit-banner default|compact|none
@@ -1657,6 +1661,7 @@ option ui diff unified
 option ui transparent true
 option ui mouse false
 option ui nerd-fonts false
+option ui images false
 option ui scrollbar always
 option ui exit-banner compact
 option ui verbosity medium

@@ -308,6 +308,10 @@ type UI struct {
 	// copy/paste, right-click, and scrolling instead of Crush.
 	mouseEnabled bool
 
+	// imagesEnabled shows pictures: images the agent views and previews of
+	// images attached to the prompt.
+	imagesEnabled bool
+
 	// themeKey identifies the currently applied theme so applyTheme can
 	// skip the expensive style rebuild when switching to a provider that
 	// resolves to the same theme.
@@ -445,6 +449,9 @@ type UI struct {
 
 	// Attachment list
 	attachments *attachments.Attachments
+	// attachmentPreviews holds the decoded pictures of image attachments,
+	// keyed by the first byte of their content.
+	attachmentPreviews map[*byte]image.Image
 
 	readyPlaceholder   string
 	workingPlaceholder string
@@ -814,6 +821,9 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	ui.isTransparent = opts.TUI.IsTransparent()
 	// enable mouse support (default on)
 	ui.mouseEnabled = opts.TUI.Mouse == nil || *opts.TUI.Mouse
+	// show pictures (default on)
+	ui.imagesEnabled = opts.TUI.ImagesEnabled()
+	ui.chat.showImages = ui.imagesEnabled
 
 	return ui
 }
@@ -1717,7 +1727,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Check if the click landed on an attachment's remove button.
 		// The attachment chips are rendered on the first row of the
 		// editor layout area, above the textarea.
-		if m.activeInline == nil && len(m.attachments.List()) > 0 && msg.Y == m.layout.editor.Min.Y {
+		if m.activeInline == nil && len(m.attachments.List()) > 0 && msg.Y == m.layout.editor.Min.Y+m.attachmentPreviewHeight() {
 			relX := msg.X - m.layout.editor.Min.X
 			if m.changeAttachments(func() bool { return m.attachments.HandleClick(relX) }) {
 				m.lastActivation = activatedBy(msg)
@@ -2042,6 +2052,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.gitBranch = msg.branch
 	case nerdFontsMsg:
 		m.nerdFonts = bool(msg)
+	case attachmentPreviewsMsg:
+		m.handleAttachmentPreviews(msg)
 	case gitBranchPollMsg:
 		if cmd := m.handleGitBranchPoll(msg); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -2174,6 +2186,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, util.ReportWarn(fmt.Sprintf("Maximum attachment reached for this session (%d)", max)))
 	} else if m.changeAttachments(func() bool { return m.attachments.Update(msg) }) {
 		m.invalidateFrames()
+		cmds = append(cmds, m.decodeAttachmentPreviews())
 	}
 	// Any update may have put a spinner on screen (new message, tool update,
 	// scroll, session load); make sure the clock is running. This is the
@@ -4621,23 +4634,8 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	m.drawPromptKeyHints(scr, layout.status)
 
 	// Draw completions popup if open
-	if !isOnboarding && m.completionsOpen && m.completions.HasItems() {
-		w, h := m.completions.Size()
-		x := m.completionsPositionStart.X
-		y := m.completionsPositionStart.Y - h
-
-		screenW := area.Dx()
-		if x+w > screenW {
-			x = screenW - w
-		}
-		x = max(0, x)
-		y = max(0, y+1) // Offset for attachments row
-
-		completionsView := uv.NewStyledString(m.completions.Render())
-		completionsView.Draw(scr, image.Rectangle{
-			Min: image.Pt(x, y),
-			Max: image.Pt(x+w, y+h),
-		})
+	if rect, ok := m.completionsRect(); ok {
+		uv.NewStyledString(m.completions.Render()).Draw(scr, rect)
 	}
 
 	// Debugging rendering (visually see when the tui rerenders)
@@ -4677,13 +4675,30 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 		if m.prompt.Focused() {
 			if cur := m.prompt.Cursor(); cur != nil {
-				cur.X++                            // Adjust for app margins
-				cur.Y += m.layout.editor.Min.Y + 1 // Offset for attachments row
+				cur.X++ // Adjust for app margins
+				cur.Y += m.layout.editor.Min.Y + m.editorTopRows()
 				return cur
 			}
 		}
 	}
 	return nil
+}
+
+// completionsRect is where the completions popup is drawn, and whether it
+// is shown: above the cursor, kept on screen.
+func (m *UI) completionsRect() (image.Rectangle, bool) {
+	if m.state == uiOnboarding || !m.completionsOpen || !m.completions.HasItems() {
+		return image.Rectangle{}, false
+	}
+	w, h := m.completions.Size()
+	x := m.completionsPositionStart.X
+	y := m.completionsPositionStart.Y - h
+	if x+w > m.width {
+		x = m.width - w
+	}
+	x = max(0, x)
+	y = max(0, y+m.editorTopRows())
+	return image.Rect(x, y, x+w, y+h), true
 }
 
 // inlineEditorCursor places the cursor the active inline editor drew
@@ -4742,6 +4757,7 @@ func (m *UI) View() tea.View {
 			v.Content = content
 			v.Cursor = cursor
 			m.applyTerminalStatus(&v)
+			v.Images = m.viewImages()
 			return v
 		}
 	}
@@ -4757,6 +4773,7 @@ func (m *UI) View() tea.View {
 		m.storeFrame(key, content, v.Cursor)
 	}
 	m.applyTerminalStatus(&v)
+	v.Images = m.viewImages()
 
 	return v
 }
@@ -5229,11 +5246,11 @@ func (m *UI) updateTextarea(msg tea.Msg) tea.Cmd {
 }
 
 // textareaArea is where the textarea is drawn inside layout.editor, below
-// the attachments row. renderEditorView always reserves that first row (an
-// empty line when there are none), so the textarea starts one row lower.
+// the attachment previews and the attachments row. renderEditorView always
+// reserves that row (an empty line when there are none), so the textarea
+// starts at least one row lower.
 func (m *UI) textareaArea() image.Rectangle {
-	const attachmentsRow = 1
-	origin := image.Pt(m.layout.editor.Min.X, m.layout.editor.Min.Y+attachmentsRow)
+	origin := image.Pt(m.layout.editor.Min.X, m.layout.editor.Min.Y+m.editorTopRows())
 	return image.Rectangle{Min: origin, Max: origin.Add(image.Pt(m.layout.editor.Dx(), m.prompt.Height()))}
 }
 
@@ -5324,7 +5341,7 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 	helpHeight := 1
 	// The editor height: textarea height + margin for attachments and bottom spacing.
 	// When an inline editor is active, use its height instead.
-	editorHeight := m.prompt.Height() + editorHeightMargin
+	editorHeight := m.prompt.Height() + editorHeightMargin + m.attachmentPreviewHeight()
 	if m.activeInline != nil {
 		// The editor content width depends only on terminal width
 		// and layout (not on editor height), so passing the current
@@ -6311,8 +6328,10 @@ func (m *UI) renderEditorView(width int) string {
 	if len(m.attachments.List()) > 0 {
 		attachmentsView = m.attachments.Render(width)
 	}
+	// Blank rows the attachment previews are drawn over.
+	previews := strings.Repeat("\n", m.attachmentPreviewHeight())
 	return strings.Join([]string{
-		attachmentsView,
+		previews + attachmentsView,
 		m.prompt.View(),
 		"", // margin at bottom of editor
 	}, "\n")
@@ -7241,8 +7260,8 @@ func (m *UI) drawTerminalHints(scr uv.Screen, area uv.Rectangle) {
 	row := m.com.Styles.Terminal.Hint.Render(hints)
 
 	// Keep the row where the editor's first prompt line sits, below the
-	// attachments row.
-	y := area.Min.Y + 1
+	// attachment previews and the attachments row.
+	y := area.Min.Y + m.editorTopRows()
 	uv.NewStyledString(row).Draw(scr, image.Rect(area.Min.X, y, area.Max.X, y+1))
 }
 
@@ -7254,7 +7273,7 @@ func (m *UI) terminalDialogSize() (cols, rows int) {
 	cols = max(m.width-2, shell.MinInteractiveCols)
 	// Mirror generateLayout's chat-column height closely enough to pick
 	// the docked or the full-window size.
-	avail := m.height - (m.prompt.Height() + editorHeightMargin) - 4
+	avail := m.height - (m.prompt.Height() + editorHeightMargin + m.attachmentPreviewHeight()) - 4
 	if panel := terminalDockPanelHeight(avail); panel > 0 {
 		return cols, max(panel-terminalDockChrome, shell.MinInteractiveRows)
 	}

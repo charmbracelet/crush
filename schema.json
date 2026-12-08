@@ -1670,6 +1670,11 @@
           ],
           "description": "How much of each turn the chat shows: max shows everything, medium folds thinking and read-only tools into an expandable summary, low folds everything between the prompt and the answer",
           "default": "max"
+        },
+        "images": {
+          "type": "boolean",
+          "description": "Show pictures in the TUI: images the agent views and previews of images attached to the prompt. Terminals without graphics support get colored half blocks",
+          "default": true
         }
       },
       "additionalProperties": false,

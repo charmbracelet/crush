@@ -385,6 +385,7 @@ type TUIOptions struct {
 	ExitBanner  ExitBanner  `json:"exit_banner,omitempty" jsonschema:"description=Exit banner style after quitting Crush,enum=default,enum=compact,enum=none,default=default"`
 	EditorMode  string      `json:"editor_mode,omitempty" jsonschema:"description=Editing mode of the prompt editor: emacs types as you go\\, vim is modal like vim\\, helix is modal like Helix (select first\\, then act).,enum=emacs,enum=vim,enum=helix,default=emacs"`
 	Verbosity   Verbosity   `json:"verbosity,omitempty" jsonschema:"description=How much of each turn the chat shows: max shows everything\\, medium folds thinking and read-only tools into an expandable summary\\, low folds everything between the prompt and the answer,enum=low,enum=medium,enum=max,default=max"`
+	Images      *bool       `json:"images,omitempty" jsonschema:"description=Show pictures in the TUI: images the agent views and previews of images attached to the prompt. Terminals without graphics support get colored half blocks,default=true"`
 }
 
 // IsTransparent reports whether the TUI draws a transparent background. The
@@ -392,6 +393,12 @@ type TUIOptions struct {
 // without unwrapping either.
 func (t *TUIOptions) IsTransparent() bool {
 	return t != nil && t.Transparent != nil && *t.Transparent
+}
+
+// ImagesEnabled reports whether the TUI shows pictures. The nil receiver and
+// the unset pointer both mean enabled.
+func (t *TUIOptions) ImagesEnabled() bool {
+	return t == nil || t.Images == nil || *t.Images
 }
 
 // DefaultScrollSpeed is the wheel-to-lines multiplier used when the user has

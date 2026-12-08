@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	charm.land/bubbles/v2 v2.2.2
-	charm.land/bubbletea/v2 v2.2.1-0.20261204155416-f1c10be82235
+	charm.land/bubbletea/v2 v2.2.1-0.20261208094656-c535f4446e52
 	charm.land/catwalk/v3 v3.4.6
 	charm.land/fang/v2 v2.0.1
 	charm.land/fantasy v0.48.3
@@ -116,6 +116,7 @@ require (
 	github.com/aws/smithy-go v1.28.10 // indirect
 	github.com/aymerick/douceur v0.2.0 // indirect
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
+	github.com/bits-and-blooms/bitset v1.24.6 // indirect
 	github.com/buger/jsonparser v1.1.2 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/charmbracelet/x/conpty v0.2.0 // indirect

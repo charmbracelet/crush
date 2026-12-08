@@ -114,6 +114,10 @@ type Chat struct {
 	// bottom on new messages.
 	follow bool
 
+	// showImages lets messages show pictures, such as images the agent
+	// viewed.
+	showImages bool
+
 	// drawCache memoizes the decoded form of the last list.Render output so
 	// repeat frames with byte-identical content skip the per-cell ANSI
 	// reparse that uv.StyledString.Draw performs every call. See F9
@@ -440,6 +444,7 @@ func (m *Chat) SetMessages(msgs ...chat.MessageItem) tea.Cmd {
 				m.idInxMap[nested.ID()] = i
 			}
 		}
+		m.applyShowImages(msg)
 		items[i] = msg
 	}
 	m.list.SetItems(items...)
@@ -479,6 +484,7 @@ func (m *Chat) appendItems(msgs []chat.MessageItem) {
 				m.idInxMap[nested.ID()] = indexOffset + i
 			}
 		}
+		m.applyShowImages(msg)
 		items[i] = msg
 	}
 	m.list.AppendItems(items...)
@@ -581,6 +587,19 @@ func (m *Chat) takeQueued() []chat.MessageItem {
 		msgs[i] = item
 	}
 	return msgs
+}
+
+// applyShowImages tells an item that can show pictures whether it may.
+func (m *Chat) applyShowImages(msg chat.MessageItem) {
+	if item, ok := msg.(chat.ImageShower); ok {
+		item.SetShowImages(m.showImages)
+	}
+}
+
+// Images returns the pictures of the visible messages for a chat drawn in
+// area, clipped to the list.
+func (m *Chat) Images(area image.Rectangle) []tea.Image {
+	return m.list.Images(area.Min)
 }
 
 // LastPromptID returns the id of the last stored prompt in view, or "".

@@ -2,6 +2,8 @@ package update
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -45,4 +47,42 @@ func (t testClient) Latest(ctx context.Context) (*Release, error) {
 		TagName: t.tag,
 		HTMLURL: "https://example.org",
 	}, nil
+}
+
+func TestIsStable(t *testing.T) {
+	t.Parallel()
+	for v, want := range map[string]bool{
+		"0.12.3":                               true,
+		"v0.12.3":                              true,
+		"v0.12.3-beta.1":                       false,
+		"devel":                                false,
+		"unknown":                              false,
+		"":                                     false,
+		"v0.12.3-dirty":                        false,
+		"v0.0.0-0.20251231235959-06c807842604": false,
+	} {
+		require.Equal(t, want, IsStable(v), v)
+	}
+}
+
+func TestForVersion(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/tags/v0.12.3" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"tag_name":"v0.12.3","html_url":"https://example.org/v0.12.3","body":"## Changes\n- stuff"}`))
+	}))
+	defer srv.Close()
+	old := releasesURL
+	releasesURL = srv.URL
+	t.Cleanup(func() { releasesURL = old })
+
+	rel, err := ForVersion(t.Context(), "0.12.3")
+	require.NoError(t, err)
+	require.Equal(t, "v0.12.3", rel.TagName)
+	require.Equal(t, "## Changes\n- stuff", rel.Body)
+
+	_, err = ForVersion(t.Context(), "v9.9.9")
+	require.Error(t, err)
 }

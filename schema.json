@@ -1463,6 +1463,18 @@
           ],
           "description": "Completion timestamp format. Off hides the timestamp.",
           "default": "24h"
+        },
+        "release_notes": {
+          "type": "boolean",
+          "description": "Offer the release notes on the first start of a new stable version of Crush",
+          "default": true
+        },
+        "release_notes_seen": {
+          "type": "string",
+          "description": "Last Crush version whose release notes were offered. Managed by Crush",
+          "examples": [
+            "0.12.3"
+          ]
         }
       },
       "additionalProperties": false,

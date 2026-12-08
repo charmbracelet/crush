@@ -14,6 +14,8 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/charmbracelet/crush/internal/update"
+	"github.com/charmbracelet/crush/internal/version"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -575,6 +577,11 @@ func (c *Commands) defaultCommands() []*CommandItem {
 
 	// Add Channels command — opens the channels management dialog.
 	commands = append(commands, NewCommandItem(c.com.Styles, "channels", "Channels", "", ActionOpenDialog{DialogID: ChannelsID}))
+
+	// Development builds and pre-releases have no release notes to show.
+	if update.IsStable(version.Version) {
+		commands = append(commands, NewCommandItem(c.com.Styles, "release_notes", "What's New", "", ActionShowReleaseNotes{}).WithAliases("changelog", "release notes"))
+	}
 
 	commands = append(
 		commands,

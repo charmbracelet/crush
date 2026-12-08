@@ -1270,6 +1270,9 @@ Available Keys:
                                 hint, none hides it entirely
   timestamps 12h|24h|off        choose the completion timestamp format (default
                                 24h); off hides the timestamp
+  release-notes bool            offer the release notes on the first start of
+                                a new stable version (default true); they stay
+                                available under What's New in the commands
   completions-max-depth int     maximum directory depth shown by completions
   completions-max-items int     maximum items returned to completions
 ```
@@ -1284,6 +1287,7 @@ option ui key-glyphs false
 option ui scrollbar always
 option ui exit-banner compact
 option ui timestamps 12h
+option ui release-notes false
 option ui completions-max-depth 4
 option ui completions-max-items 200
 ```

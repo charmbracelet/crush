@@ -61,6 +61,7 @@ type (
 	}
 	ActionToggleTransparentBackground struct{}
 	ActionToggleMouseSupport          struct{}
+	ActionShowReleaseNotes            struct{}
 	ActionSwitchTheme                 struct {
 		Theme string
 	}

@@ -89,6 +89,7 @@ type Handler struct {
 	authURL        string
 	serverURL      string
 	onTokenRefresh func(*oauth.Token)
+	onTokenInvalid func(error)
 
 	// suppressBrowser, when true, prevents openURL from being invoked
 	// (the authorization URL is still recorded and logged). Used when
@@ -98,6 +99,23 @@ type Handler struct {
 }
 
 var _ auth.OAuthHandler = (*Handler)(nil)
+
+// Option customizes optional Handler behavior without changing the
+// positional signature shared by many call sites.
+type Option func(*options)
+
+type options struct {
+	onTokenInvalid func(error)
+}
+
+// WithTokenInvalidCallback registers a callback invoked when the saved
+// token's refresh fails in a way that cannot succeed on retry (the server
+// rejected the grant or client outright, or the failure outlasted a
+// long-expired token). Callers typically remove the persisted token so the
+// next connection starts a fresh authorization flow.
+func WithTokenInvalidCallback(cb func(err error)) Option {
+	return func(o *options) { o.onTokenInvalid = cb }
+}
 
 // NewHandler creates a new OAuth handler for an MCP server. savedToken,
 // if present, restores a prior session: its access/refresh tokens and
@@ -116,7 +134,13 @@ func NewHandler(
 	onTokenRefresh func(*oauth.Token),
 	interactive bool,
 	callbackPort int,
+	opts ...Option,
 ) (*Handler, error) {
+	o := options{}
+	for _, opt := range opts {
+		opt(&o)
+	}
+
 	receiver := &callbackReceiver{
 		serverName: serverName,
 		fixedPort:  callbackPort,
@@ -160,8 +184,22 @@ func NewHandler(
 		openURL:        browser.OpenURL,
 		interactive:    interactive,
 		onTokenRefresh: onTokenRefresh,
+		onTokenInvalid: o.onTokenInvalid,
 	}
 	receiver.handler = h
+
+	// invalidate drops the in-memory token and notifies the caller so the
+	// saved token can be removed from config. It is invoked by the token
+	// sources below when a refresh is unrecoverable.
+	invalidate := func(err error) {
+		h.mu.Lock()
+		h.cachedToken = nil
+		h.mu.Unlock()
+		if h.onTokenInvalid == nil {
+			return
+		}
+		h.onTokenInvalid(err)
+	}
 
 	// newTokenSource is the SDK hook invoked once after a successful code
 	// exchange. The token it hands us is brand new, so persist it right
@@ -174,7 +212,7 @@ func NewHandler(
 		base := cfg.TokenSource(ctx, tok)
 		return NewSavingTokenSource(base, cfg, tok, func(c *oauth2.Config, t *oauth2.Token) {
 			h.persist(c, t)
-		}), nil
+		}, invalidate), nil
 	}
 
 	cfg := &auth.AuthorizationCodeHandlerConfig{
@@ -245,7 +283,7 @@ func NewHandler(
 		base := oc.TokenSource(context.Background(), restored)
 		cfg.InitialTokenSource = NewSavingTokenSource(base, oc, restored, func(c *oauth2.Config, t *oauth2.Token) {
 			h.persist(c, t)
-		})
+		}, invalidate)
 		h.cachedToken = restored
 	}
 

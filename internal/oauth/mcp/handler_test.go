@@ -3,6 +3,7 @@ package mcpoauth
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -355,7 +356,7 @@ func TestSavingTokenSource_FiresOnChangeOnly(t *testing.T) {
 	var calls int
 	ts := NewSavingTokenSource(staticSource{tok}, nil, tok, func(*oauth2.Config, *oauth2.Token) {
 		calls++
-	})
+	}, nil)
 
 	_, err := ts.Token()
 	require.NoError(t, err)
@@ -366,7 +367,7 @@ func TestSavingTokenSource_FiresOnChangeOnly(t *testing.T) {
 	changing := &oauth2.Token{AccessToken: "new"}
 	ts2 := NewSavingTokenSource(staticSource{changing}, nil, tok, func(*oauth2.Config, *oauth2.Token) {
 		calls++
-	})
+	}, nil)
 	_, err = ts2.Token()
 	require.NoError(t, err)
 	require.Equal(t, 1, calls, "changed token must trigger the saver once")
@@ -374,9 +375,98 @@ func TestSavingTokenSource_FiresOnChangeOnly(t *testing.T) {
 
 func TestSavingTokenSource_NilInputs(t *testing.T) {
 	t.Parallel()
-	require.Nil(t, NewSavingTokenSource(nil, nil, nil, func(*oauth2.Config, *oauth2.Token) {}))
+	require.Nil(t, NewSavingTokenSource(nil, nil, nil, func(*oauth2.Config, *oauth2.Token) {}, nil))
 	src := staticSource{&oauth2.Token{AccessToken: "x"}}
-	require.Equal(t, oauth2.TokenSource(src), NewSavingTokenSource(src, nil, nil, nil))
+	require.Equal(t, oauth2.TokenSource(src), NewSavingTokenSource(src, nil, nil, nil, nil))
+}
+
+// erroringSource always fails, simulating a refresh the server rejected.
+type erroringSource struct{ err error }
+
+func (s erroringSource) Token() (*oauth2.Token, error) { return nil, s.err }
+
+// retrieveErr builds an oauth2.RetrieveError like the one the oauth2 library
+// returns when the token endpoint rejects a refresh grant.
+func retrieveErr(status int, code string) *oauth2.RetrieveError {
+	return &oauth2.RetrieveError{
+		Response:  &http.Response{StatusCode: status},
+		ErrorCode: code,
+		Body:      []byte(`{"error":"` + code + `"}`),
+	}
+}
+
+// TestSavingTokenSource_InvalidatesOnDefinitiveRejection proves the source
+// drops the token when the server rejects the grant outright, but keeps it
+// for ambiguous failures (5xx, network) while it is still plausibly usable.
+func TestSavingTokenSource_InvalidatesOnDefinitiveRejection(t *testing.T) {
+	t.Parallel()
+
+	fresh := &oauth2.Token{AccessToken: "a", Expiry: time.Now().Add(-time.Minute)}
+	stale := &oauth2.Token{AccessToken: "a", Expiry: time.Now().Add(-25 * time.Hour)}
+
+	tests := []struct {
+		name     string
+		err      error
+		tok      *oauth2.Token
+		wantDrop bool
+	}{
+		{"400 response, fresh", retrieveErr(400, "invalid_grant"), fresh, true},
+		{"401 response, fresh", retrieveErr(401, "invalid_client"), fresh, true},
+		{"invalid_grant body, fresh", retrieveErr(500, "invalid_grant"), fresh, true},
+		{"invalid_client body, fresh", retrieveErr(500, "invalid_client"), fresh, true},
+		{"500 unknown, fresh", retrieveErr(500, "server_error"), fresh, false},
+		{"network error, fresh", errors.New("connection refused"), fresh, false},
+		{"network error, stale", errors.New("connection refused"), stale, true},
+		{"500 unknown, stale", retrieveErr(500, "server_error"), stale, true},
+		{"network error, no token", errors.New("context canceled"), nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var dropped error
+			ts := NewSavingTokenSource(erroringSource{tt.err}, nil, tt.tok, func(*oauth2.Config, *oauth2.Token) {}, func(err error) {
+				dropped = err
+			})
+			_, err := ts.Token()
+			require.ErrorIs(t, err, tt.err)
+			if tt.wantDrop {
+				require.ErrorIs(t, dropped, tt.err)
+			} else {
+				require.Nil(t, dropped)
+			}
+		})
+	}
+}
+
+// TestSavingTokenSource_InvalidatesOnce proves the invalidator fires at
+// most once even across repeated unrecoverable refresh failures.
+func TestSavingTokenSource_InvalidatesOnce(t *testing.T) {
+	t.Parallel()
+
+	wantErr := retrieveErr(400, "invalid_grant")
+	var dropped error
+	ts := NewSavingTokenSource(erroringSource{wantErr}, nil,
+		&oauth2.Token{AccessToken: "a"}, func(*oauth2.Config, *oauth2.Token) {}, func(err error) {
+			dropped = err
+		})
+	for i := 0; i < 3; i++ {
+		_, err := ts.Token()
+		require.ErrorIs(t, err, wantErr)
+	}
+	require.ErrorIs(t, dropped, wantErr)
+}
+
+func TestRefreshIsUnrecoverable(t *testing.T) {
+	t.Parallel()
+	fresh := &oauth2.Token{Expiry: time.Now().Add(-time.Minute)}
+	stale := &oauth2.Token{Expiry: time.Now().Add(-25 * time.Hour)}
+	noExpiry := &oauth2.Token{}
+	require.True(t, refreshIsUnrecoverable(retrieveErr(400, "invalid_grant"), fresh))
+	require.True(t, refreshIsUnrecoverable(retrieveErr(401, ""), fresh))
+	require.False(t, refreshIsUnrecoverable(retrieveErr(500, "server_error"), fresh))
+	require.False(t, refreshIsUnrecoverable(retrieveErr(500, "server_error"), noExpiry))
+	require.True(t, refreshIsUnrecoverable(errors.New("timeout"), stale))
+	require.False(t, refreshIsUnrecoverable(nil, stale), "no error means nothing to recover from")
 }
 
 // TestHandler_AuthorizeError proves an OAuth error in the callback surfaces

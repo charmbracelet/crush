@@ -61,7 +61,7 @@ crush update --check
 			return errors.New(method.Manual)
 		}
 
-		fmt.Fprintf(out, "Updating Crush from v%s to v%s %s.\n", current, latest, method.Via())
+		fmt.Fprintf(out, "Updating Crush v%s to v%s %s.\n", current, latest, method.Via())
 		progress, endProgress := updateProgress(cmd.ErrOrStderr(), term.IsTerminal(os.Stderr.Fd()))
 		err = update.Apply(ctx, method, latest, update.ApplyOptions{
 			Terminal: true,

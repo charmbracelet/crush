@@ -1278,7 +1278,7 @@ Available Keys:
   update-prompt bool            offer new versions of Crush in a popup
                                 (default true); when off, the status bar says
                                 one is available and Update Crush in the
-                                commands installs it
+                                commands opens the popup
   completions-max-depth int     maximum directory depth shown by completions
   completions-max-items int     maximum items returned to completions
 ```

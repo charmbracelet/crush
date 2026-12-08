@@ -79,11 +79,23 @@ jq -r '.last_assistant_message' | say &
 
 Prevent the agent from running `rm -rf` in bash:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 hook add PreToolUse \
   --matcher '^bash$' \
   --command "./hooks/no-rm-rf.sh"
 ```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [{ "matcher": "^bash$", "command": "./hooks/no-rm-rf.sh" }]
+  }
+}
+```
+
+</code-group>
 
 `hooks/no-rm-rf.sh`:
 
@@ -105,11 +117,28 @@ exit 0
 Skip the permission prompt for tools that can't change anything. The hook
 returns `decision: "allow"`, which tells Crush to pre-approve the call:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 hook add PreToolUse \
   --matcher '^(view|ls|grep|glob)$' \
   --command "echo '{\"decision\":\"allow\"}'"
 ```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(view|ls|grep|glob)$",
+        "command": "echo '{\"decision\":\"allow\"}'"
+      }
+    ]
+  }
+}
+```
+
+</code-group>
 
 No script file needed — the command is inline. Every `view`/`ls`/`grep`/`glob`
 call now runs without prompting. Add the `bash` tool to this list at your own
@@ -134,11 +163,28 @@ esac
 
 Add a reminder to the model whenever it writes a Go file:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 hook add PreToolUse \
   --matcher '^(edit|write|multiedit)$' \
   --command "./hooks/go-context.sh"
 ```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(edit|write|multiedit)$",
+        "command": "./hooks/go-context.sh"
+      }
+    ]
+  }
+}
+```
+
+</code-group>
 
 `hooks/go-context.sh`:
 
@@ -160,11 +206,28 @@ fi
 The `command` can be inline. This one-liner matches all MCP tools and blocks
 them:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 hook add PreToolUse \
   --matcher '^mcp_' \
   --command "echo 'MCP tools are disabled' >&2; exit 2"
 ```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^mcp_",
+        "command": "echo 'MCP tools are disabled' >&2; exit 2"
+      }
+    ]
+  }
+}
+```
+
+</code-group>
 
 ### Log every tool call
 
@@ -173,10 +236,26 @@ tool call always proceeds. In `crushrc`, keep the command in single quotes so
 `$(date ...)` and `$CRUSH_TOOL_NAME` expand when the hook runs, not when the
 config loads.
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 hook add PreToolUse \
   --command 'echo "$(date -Iseconds) $CRUSH_TOOL_NAME" >> ./tools.log'
 ```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "command": "echo \"$(date -Iseconds) $CRUSH_TOOL_NAME\" >> ./tools.log"
+      }
+    ]
+  }
+}
+```
+
+</code-group>
 
 ### A real-world Example
 
@@ -253,11 +332,25 @@ Hooks aren't limited to shell scripts: any executable works. Here's the same
 
 #### Lua
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 hook add PreToolUse \
   --matcher '^bash$' \
   --command "lua ./hooks/no-rm-rf.lua"
 ```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "^bash$", "command": "lua ./hooks/no-rm-rf.lua" }
+    ]
+  }
+}
+```
+
+</code-group>
 
 ```lua
 local input = io.read("*a")
@@ -271,11 +364,25 @@ end
 
 #### JavaScript
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 hook add PreToolUse \
   --matcher '^bash$' \
   --command "node ./hooks/no-rm-rf.js"
 ```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "^bash$", "command": "node ./hooks/no-rm-rf.js" }
+    ]
+  }
+}
+```
+
+</code-group>
 
 ```js
 let input = "";

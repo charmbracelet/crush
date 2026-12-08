@@ -48,7 +48,9 @@ Hooks can be added to your `crushrc` (or `.crushrc`) at both the global and
 project level, with project level hooks taking precedence. Each hook is one
 `hook add` line:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 # name: friendly name shown in the TUI; matcher: regex tested against the
 # tool name; timeout: seconds, default 30.
 hook add PreToolUse \
@@ -61,6 +63,29 @@ hook add TurnEnd \
   --command 'afplay /System/Library/Sounds/Glass.aiff'
 ```
 
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "name": "no-rm-rf",
+        "matcher": "^bash$",
+        "command": "./hooks/my-hot-hook.sh",
+        "timeout": 10
+      }
+    ],
+    "TurnEnd": [
+      {
+        "name": "ding",
+        "command": "afplay /System/Library/Sounds/Glass.aiff"
+      }
+    ]
+  }
+}
+```
+
+</code-group>
+
 <callout type="warn">
 The `command` is resolved relative to your **current working directory** —
 not relative to the config file. Relative paths like `./hooks/whatever.sh`
@@ -68,7 +93,9 @@ work fine in project-level `.crushrc` because the project root is also
 your working directory. For **global** config (`~/.config/crush/`),
 however, you must use either an absolute path or an inline command:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 # Global ~/.config/crush/crushrc with absolute path
 hook add PreToolUse \
   --command "/home/you/.config/crush/hooks/no-haskell.sh"
@@ -77,6 +104,18 @@ hook add PreToolUse \
 # hook add PreToolUse \
 #   --command "echo '{\"decision\":\"allow\"}'"
 ```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      { "command": "/home/you/.config/crush/hooks/no-haskell.sh" }
+    ]
+  }
+}
+```
+
+</code-group>
 </callout>
 
 Remember, hooks will run in parallel but resolve in config order. Last hook

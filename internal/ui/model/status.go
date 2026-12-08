@@ -43,6 +43,11 @@ type Status struct {
 	// hints.
 	inputMode uiInputMode
 	permMode  permission.PermissionMode
+
+	// infoStrip is an optional always-on summary (model, mode, context,
+	// cost, cwd:branch) rendered left of the help hints in compact mode,
+	// where the sidebar that normally shows it is hidden.
+	infoStrip string
 }
 
 // NewStatus creates a new status bar and help model.
@@ -126,6 +131,12 @@ func (s *Status) modeBadge() string {
 	return ""
 }
 
+// SetInfoStrip sets the always-on summary shown left of the help hints. An
+// empty string hides it.
+func (s *Status) SetInfoStrip(strip string) {
+	s.infoStrip = strip
+}
+
 // SetWidth sets the width of the status bar and help view.
 func (s *Status) SetWidth(width int) {
 	helpStyle := s.com.Styles.Status.Help
@@ -159,6 +170,19 @@ func (s *Status) Draw(scr uv.Screen, area uv.Rectangle) {
 			// status area.
 			helpWidth -= lipgloss.Width(badge) + 1 + badgeLeftInset
 		}
+		// Reserve the info strip's cells (plus a gap) before the hints so
+		// the two never overlap on a narrow terminal.
+		strip := s.infoStrip
+		if strip != "" {
+			stripWidth := lipgloss.Width(strip)
+			// Drop the strip rather than squeeze the hints past nothing:
+			// below this the help would be unreadable anyway.
+			if stripWidth+2 > helpWidth {
+				strip = ""
+			} else {
+				helpWidth -= stripWidth + 2
+			}
+		}
 		s.help.SetWidth(max(0, helpWidth))
 		helpView := helpStyle.Render(s.help.View(s.helpKm))
 		if badge != "" {
@@ -167,6 +191,9 @@ func (s *Status) Draw(scr uv.Screen, area uv.Rectangle) {
 			indent := strings.Repeat(" ", badgeLeftInset+lipgloss.Width(badge)+1)
 			helpView = strings.ReplaceAll(helpView, "\n", "\n"+indent)
 			helpView = strings.Repeat(" ", badgeLeftInset) + badge + " " + helpView
+		}
+		if strip != "" {
+			helpView = strip + "  " + helpView
 		}
 		uv.NewStyledString(helpView).Draw(scr, area)
 	}

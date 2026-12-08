@@ -4426,6 +4426,9 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		uv.NewStyledString(m.homeFooter(layout.status.Dx())).Draw(scr, layout.status)
 	}
 	m.status.SetMode(m.mode, m.permModeCached())
+	// In compact mode the sidebar is hidden, so the model, mode, context,
+	// cost, and cwd:branch move into an always-on status strip.
+	m.status.SetInfoStrip(m.compactStatusStrip())
 	m.status.Draw(scr, layout.status)
 
 	// Draw completions popup if open. OpenCode only shows the popup when

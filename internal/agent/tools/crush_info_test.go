@@ -135,6 +135,7 @@ func TestCrushInfo_ModelsShapes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			cfg := config.NewTestStore(&config.Config{
 				Models:    tt.models,
 				Providers: csync.NewMap[string, config.ProviderConfig](),

@@ -396,10 +396,9 @@ func Execute() {
 	case err != nil:
 		os.Exit(1)
 	case restartArgs != nil:
-		if err := restart(restartArgs, launchEnv); err != nil {
-			fmt.Fprintf(os.Stderr, "Crush could not restart: %v\nStart it again with: %s\n", err, strings.Join(restartArgs, " "))
-			os.Exit(1)
-		}
+		err := restart(restartArgs, launchEnv)
+		fmt.Fprintf(os.Stderr, "Crush could not restart: %v\nStart it again with: %s\n", err, strings.Join(restartArgs, " "))
+		os.Exit(1)
 	}
 }
 

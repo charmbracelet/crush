@@ -10,7 +10,8 @@ import (
 )
 
 // restart runs the Crush that args start in this console and exits with its
-// status once it is done. Windows cannot replace a running process.
+// status once it is done, as Windows cannot replace a running process. It
+// returns only when it fails.
 func restart(args, env []string) error {
 	path, err := exec.LookPath(args[0])
 	if err != nil {
@@ -23,9 +24,8 @@ func restart(args, env []string) error {
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		os.Exit(exitErr.ExitCode())
 	}
-	if err != nil {
-		return err
+	if err == nil {
+		os.Exit(0)
 	}
-	os.Exit(0)
-	return nil
+	return err
 }

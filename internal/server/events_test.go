@@ -236,6 +236,8 @@ func TestUpdateAvailableMsgToProto_RoundTrip(t *testing.T) {
 		CurrentVersion: "1.0.0",
 		LatestVersion:  "1.1.0",
 		IsDevelopment:  false,
+		Notes:          "## Fixed\n\n- Everything",
+		URL:            "https://github.com/charmbracelet/crush/releases/tag/v1.1.0",
 	}
 
 	env := wrapEvent(src)
@@ -248,6 +250,8 @@ func TestUpdateAvailableMsgToProto_RoundTrip(t *testing.T) {
 	require.Equal(t, "1.0.0", decoded.Payload.CurrentVersion)
 	require.Equal(t, "1.1.0", decoded.Payload.LatestVersion)
 	require.False(t, decoded.Payload.IsDevelopment)
+	require.Equal(t, src.Notes, decoded.Payload.Notes)
+	require.Equal(t, src.URL, decoded.Payload.URL)
 }
 
 // TestHostThemeEvent_RoundTrip verifies that a host theme event survives

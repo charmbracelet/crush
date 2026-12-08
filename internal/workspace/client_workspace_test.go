@@ -395,6 +395,8 @@ func TestTranslateEvent_UpdateAvailable(t *testing.T) {
 			CurrentVersion: "1.0.0",
 			LatestVersion:  "1.1.0",
 			IsDevelopment:  true,
+			Notes:          "## Fixed\n\n- Everything",
+			URL:            "https://github.com/charmbracelet/crush/releases/tag/v1.1.0",
 		},
 	}
 
@@ -404,6 +406,8 @@ func TestTranslateEvent_UpdateAvailable(t *testing.T) {
 	require.Equal(t, "1.0.0", got.CurrentVersion)
 	require.Equal(t, "1.1.0", got.LatestVersion)
 	require.True(t, got.IsDevelopment)
+	require.Equal(t, "## Fixed\n\n- Everything", got.Notes)
+	require.Equal(t, "https://github.com/charmbracelet/crush/releases/tag/v1.1.0", got.URL)
 }
 
 func TestClientWorkspaceListMCPPrompts(t *testing.T) {

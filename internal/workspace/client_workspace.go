@@ -1639,6 +1639,8 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 			CurrentVersion: e.Payload.CurrentVersion,
 			LatestVersion:  e.Payload.LatestVersion,
 			IsDevelopment:  e.Payload.IsDevelopment,
+			Notes:          e.Payload.Notes,
+			URL:            e.Payload.URL,
 		}
 	case pubsub.Event[proto.HostThemeState]:
 		theme := e.Payload.Theme

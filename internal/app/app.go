@@ -56,6 +56,10 @@ type UpdateAvailableMsg struct {
 	CurrentVersion string
 	LatestVersion  string
 	IsDevelopment  bool
+	// Notes is the release notes of the latest version, in Markdown, and
+	// URL its page on GitHub.
+	Notes string
+	URL   string
 }
 
 // CatalogsRefreshedMsg is sent when a provider catalog fetched after
@@ -1053,5 +1057,7 @@ func (app *App) checkForUpdates(ctx context.Context) {
 		CurrentVersion: info.Current,
 		LatestVersion:  info.Latest,
 		IsDevelopment:  info.IsDevelopment(),
+		Notes:          info.Notes,
+		URL:            info.URL,
 	})
 }

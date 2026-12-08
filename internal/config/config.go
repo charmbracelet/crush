@@ -365,6 +365,7 @@ type TUIOptions struct {
 	Mouse       *bool       `json:"mouse,omitempty" jsonschema:"description=Enable terminal mouse capture for selection\\, clicks\\, and scrolling in the TUI. Disable to let the terminal emulator or tmux handle text selection and copy/paste,default=true"`
 	NerdFonts   *bool       `json:"nerd_fonts,omitempty" jsonschema:"description=Override Nerd Font glyph detection for the TUI: true forces glyphs on\\, false forces them off\\, and unset keeps automatic detection"`
 	ExitBanner  ExitBanner  `json:"exit_banner,omitempty" jsonschema:"description=Exit banner style after quitting Crush,enum=default,enum=compact,enum=none,default=default"`
+	Images      *bool       `json:"images,omitempty" jsonschema:"description=Show pictures in the TUI: images the agent views and previews of images attached to the prompt. Terminals without graphics support get colored half blocks,default=true"`
 }
 
 // IsTransparent reports whether the TUI draws a transparent background. The
@@ -372,6 +373,12 @@ type TUIOptions struct {
 // without unwrapping either.
 func (t *TUIOptions) IsTransparent() bool {
 	return t != nil && t.Transparent != nil && *t.Transparent
+}
+
+// ImagesEnabled reports whether the TUI shows pictures. The nil receiver and
+// the unset pointer both mean enabled.
+func (t *TUIOptions) ImagesEnabled() bool {
+	return t == nil || t.Images == nil || *t.Images
 }
 
 // DefaultScrollSpeed is the wheel-to-lines multiplier used when the user has

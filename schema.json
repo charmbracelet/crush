@@ -1449,6 +1449,11 @@
           ],
           "description": "Exit banner style after quitting Crush",
           "default": "default"
+        },
+        "images": {
+          "type": "boolean",
+          "description": "Show pictures in the TUI: images the agent views and previews of images attached to the prompt. Terminals without graphics support get colored half blocks",
+          "default": true
         }
       },
       "additionalProperties": false,

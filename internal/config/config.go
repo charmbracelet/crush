@@ -366,7 +366,7 @@ type TUIOptions struct {
 	NerdFonts   *bool           `json:"nerd_fonts,omitempty" jsonschema:"description=Override Nerd Font glyph detection for the TUI: true forces glyphs on\\, false forces them off\\, and unset keeps automatic detection"`
 	KeyGlyphs   *bool           `json:"key_glyphs,omitempty" jsonschema:"description=Show ctrl\\, alt\\, and shift as glyphs (⌃ ⌥ ⇧) in key hints: true forces glyphs on\\, false forces them off\\, and unset keeps the platform default (glyphs on macOS\\, spelled out elsewhere)"`
 	ExitBanner  ExitBanner      `json:"exit_banner,omitempty" jsonschema:"description=Exit banner style after quitting Crush,enum=default,enum=compact,enum=none,default=default"`
-	Timestamps  TimestampFormat `json:"timestamps,omitempty" jsonschema:"description=Completion timestamp format. Off hides the timestamp.,enum=12h,enum=24h,enum=off,default=12h"`
+	Timestamps  TimestampFormat `json:"timestamps,omitempty" jsonschema:"description=Completion timestamp format. Off hides the timestamp.,enum=12h,enum=24h,enum=off,default=24h"`
 }
 
 // IsTransparent reports whether the TUI draws a transparent background. The

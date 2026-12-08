@@ -917,7 +917,7 @@ func (c *Config) NormalizeOptions() {
 		c.Options.TUI.ExitBanner = ExitBannerDefault
 	}
 	if c.Options.TUI.Timestamps == "" {
-		c.Options.TUI.Timestamps = TimestampFormat12Hour
+		c.Options.TUI.Timestamps = TimestampFormat24Hour
 	}
 }
 

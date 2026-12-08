@@ -1462,7 +1462,7 @@
             "off"
           ],
           "description": "Completion timestamp format. Off hides the timestamp.",
-          "default": "12h"
+          "default": "24h"
         }
       },
       "additionalProperties": false,

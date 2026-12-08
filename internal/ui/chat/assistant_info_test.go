@@ -22,6 +22,11 @@ func newTestAssistantInfoItem(msg *message.Message, lastUserMessageTime time.Tim
 	return NewAssistantInfoItem(&sty, msg, cfg, lastUserMessageTime).(*AssistantInfoItem)
 }
 
+func todayAt(hour, minute, sec int) time.Time {
+	y, m, d := time.Now().Date()
+	return time.Date(y, m, d, hour, minute, sec, 0, time.Local)
+}
+
 func TestAssistantInfoItem_CompletionTimestamp(t *testing.T) {
 	t.Parallel()
 
@@ -31,15 +36,15 @@ func TestAssistantInfoItem_CompletionTimestamp(t *testing.T) {
 		min  int
 		want string
 	}{
-		{name: "evening", hour: 23, min: 23, want: "11:23 PM"},
-		{name: "morning", hour: 9, min: 7, want: "9:07 AM"},
-		{name: "midnight", hour: 0, min: 0, want: "12:00 AM"},
-		{name: "noon", hour: 12, min: 0, want: "12:00 PM"},
+		{name: "evening", hour: 23, min: 23, want: "23:23"},
+		{name: "morning", hour: 9, min: 7, want: "09:07"},
+		{name: "midnight", hour: 0, min: 0, want: "00:00"},
+		{name: "noon", hour: 12, min: 0, want: "12:00"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			completedAt := time.Date(2026, time.January, 2, tt.hour, tt.min, 45, 0, time.Local)
+			completedAt := todayAt(tt.hour, tt.min, 45)
 			msg := &message.Message{
 				ID:        "assistant",
 				Role:      message.Assistant,
@@ -84,7 +89,7 @@ func TestAssistantInfoItem_MissingCompletionTimestamp(t *testing.T) {
 func TestAssistantInfoItem_TimestampFormats(t *testing.T) {
 	t.Parallel()
 
-	completedAt := time.Date(2026, time.January, 2, 23, 23, 0, 0, time.Local)
+	completedAt := todayAt(23, 23, 0)
 	msg := &message.Message{
 		ID:       "assistant",
 		Role:     message.Assistant,
@@ -122,7 +127,7 @@ func TestAssistantInfoItem_TimestampFormats(t *testing.T) {
 func TestAssistantInfoItem_CompletionBeforePrompt(t *testing.T) {
 	t.Parallel()
 
-	completedAt := time.Date(2026, time.January, 2, 23, 23, 0, 0, time.Local)
+	completedAt := todayAt(23, 23, 0)
 	msg := &message.Message{
 		ID:       "assistant",
 		Role:     message.Assistant,
@@ -134,14 +139,14 @@ func TestAssistantInfoItem_CompletionBeforePrompt(t *testing.T) {
 	item := newTestAssistantInfoItem(msg, completedAt.Add(4*time.Second))
 	out := ansi.Strip(item.Render(120))
 
-	require.Contains(t, out, "Unknown Model via test • 11:23 PM")
+	require.Contains(t, out, "Unknown Model via test • 23:23")
 	require.NotContains(t, out, " in ", "completion before the prompt must not display a negative duration")
 }
 
 func TestAssistantInfoItem_WrapsCompletionFooter(t *testing.T) {
 	t.Parallel()
 
-	completedAt := time.Date(2026, time.January, 2, 23, 23, 0, 0, time.Local)
+	completedAt := todayAt(23, 23, 0)
 	savings := 13.0
 	msg := &message.Message{
 		ID:                      "assistant",
@@ -165,7 +170,7 @@ func TestAssistantInfoItem_WrapsCompletionFooter(t *testing.T) {
 			require.LessOrEqual(t, ansi.StringWidth(line), width, "footer exceeds width %d: %q", width, line)
 		}
 		text := strings.Join(strings.Fields(ansi.Strip(out)), "")
-		require.Contains(t, text, "in4s•11:23PM")
+		require.Contains(t, text, "in4s•23:23")
 		require.Contains(t, text, "◆13Saved")
 		require.Contains(t, text, strings.ReplaceAll(msg.PrismModelName, " ", ""))
 	}
@@ -194,5 +199,5 @@ func TestAssistantInfoItem_RestoredCompletionTimestamp(t *testing.T) {
 	require.NoError(t, err)
 	item := newTestAssistantInfoItem(&restored, completedAt.Add(-4*time.Second))
 
-	require.Contains(t, ansi.Strip(item.Render(120)), "in 4s • 11:23 PM")
+	require.Contains(t, ansi.Strip(item.Render(120)), "in 4s • Jan 2, 2024 23:23")
 }

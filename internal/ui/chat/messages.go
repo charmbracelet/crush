@@ -440,8 +440,8 @@ func (a *AssistantInfoItem) renderContent(width int) string {
 		if duration := completedAt.Sub(a.lastUserMessageTime); duration >= 0 {
 			assistant += " " + a.sty.Messages.AssistantInfoDuration.Render(fmt.Sprintf("in %s", duration))
 		}
-		if layout := a.cfg.TimestampFormat().Layout(); layout != "" {
-			assistant += " " + a.sty.Messages.AssistantInfoDuration.Render("• "+completedAt.Format(layout))
+		if stamp := a.cfg.TimestampFormat().Format(completedAt, time.Now()); stamp != "" {
+			assistant += " " + a.sty.Messages.AssistantInfoDuration.Render("• "+stamp)
 		}
 	}
 	if savings != "" {

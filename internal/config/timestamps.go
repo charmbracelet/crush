@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 )
 
 // TimestampFormat selects how completion timestamps appear in the TUI.
@@ -31,22 +32,40 @@ func (f *TimestampFormat) UnmarshalJSON(data []byte) error {
 }
 
 // Layout returns the time layout, or an empty string when timestamps are off.
-// The zero value uses the default 12-hour format.
+// The zero value uses the default 24-hour format.
 func (f TimestampFormat) Layout() string {
 	switch f {
-	case TimestampFormat24Hour:
-		return "15:04"
+	case TimestampFormat12Hour:
+		return "3:04 PM"
 	case TimestampFormatOff:
 		return ""
 	default:
-		return "3:04 PM"
+		return "15:04"
 	}
 }
 
-// TimestampFormat returns the configured format, defaulting to 12-hour time.
+// Format renders t for display, prefixing the date when t is not on the same
+// day as now and the year when it is not in the same year. It returns an
+// empty string when timestamps are off.
+func (f TimestampFormat) Format(t, now time.Time) string {
+	layout := f.Layout()
+	if layout == "" {
+		return ""
+	}
+	t, now = t.Local(), now.Local()
+	switch y, m, d := t.Date(); {
+	case y != now.Year():
+		layout = "Jan 2, 2006 " + layout
+	case m != now.Month() || d != now.Day():
+		layout = "Jan 2 " + layout
+	}
+	return t.Format(layout)
+}
+
+// TimestampFormat returns the configured format, defaulting to 24-hour time.
 func (c *Config) TimestampFormat() TimestampFormat {
 	if c == nil || c.Options == nil || c.Options.TUI == nil || c.Options.TUI.Timestamps == "" {
-		return TimestampFormat12Hour
+		return TimestampFormat24Hour
 	}
 	return c.Options.TUI.Timestamps
 }

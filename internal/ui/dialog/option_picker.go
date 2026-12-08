@@ -6,6 +6,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/notification"
@@ -15,20 +16,23 @@ import (
 
 const (
 	// NotificationsID is the identifier for the notification style picker dialog.
-	NotificationsID              = "notifications"
-	notificationsDialogMaxWidth  = 50
-	notificationsDialogMaxHeight = 12
+	NotificationsID = "notifications"
+	// VerbosityID is the identifier for the verbosity picker dialog.
+	VerbosityID = "verbosity"
+
+	optionPickerMaxWidth  = 50
+	optionPickerMaxHeight = 12
 )
 
-// NotificationStyle represents a notification backend option.
-type NotificationStyle struct {
+// Option is one choice in an [OptionPicker].
+type Option struct {
 	ID          string
 	Title       string
 	Description string
 }
 
 // AllNotificationStyles lists all available notification styles in order.
-var AllNotificationStyles = []NotificationStyle{
+var AllNotificationStyles = []Option{
 	{ID: "auto", Title: "Auto", Description: "Automatically detect the best backend"},
 	{ID: "native", Title: "Native", Description: "Use system notifications (macOS/Linux/Windows)"},
 	{ID: "osc", Title: "OSC", Description: "Use terminal OSC escape sequences"},
@@ -36,12 +40,26 @@ var AllNotificationStyles = []NotificationStyle{
 	{ID: "disabled", Title: "Disabled", Description: "Turn off notifications"},
 }
 
-// Notifications represents a dialog for selecting notification style.
-type Notifications struct {
+// AllVerbosityLevels lists the verbosity levels, from quietest to fullest.
+var AllVerbosityLevels = []Option{
+	{ID: string(config.VerbosityLow), Title: "Low", Description: "Show only your prompts and the answers. Everything in between folds into an expandable summary"},
+	{ID: string(config.VerbosityMedium), Title: "Medium", Description: "Show file edits and commands. Thinking and read-only tools fold into an expandable summary"},
+	{ID: string(config.VerbosityMax), Title: "Max", Description: "Show everything the agent does"},
+}
+
+// OptionPicker is a dialog for choosing one of a few options.
+type OptionPicker struct {
 	com   *common.Common
 	help  help.Model
 	list  *list.FilterableList
 	input textinput.Model
+
+	id      string
+	title   string
+	options []Option
+	current string
+	// selected builds the action for the chosen option's ID.
+	selected func(id string) Action
 
 	keyMap struct {
 		Select   key.Binding
@@ -52,22 +70,61 @@ type Notifications struct {
 	}
 }
 
-// NotificationItem represents a notification style list item.
-type NotificationItem struct {
+// OptionItem is a row of an [OptionPicker].
+type OptionItem struct {
 	pickerRow
-	style     NotificationStyle
+	option    Option
 	isCurrent bool
 	t         *styles.Styles
 }
 
 var (
-	_ Dialog   = (*Notifications)(nil)
-	_ ListItem = (*NotificationItem)(nil)
+	_ Dialog   = (*OptionPicker)(nil)
+	_ ListItem = (*OptionItem)(nil)
 )
 
 // NewNotifications creates a new notification style picker dialog.
-func NewNotifications(com *common.Common) *Notifications {
-	n := &Notifications{com: com}
+func NewNotifications(com *common.Common) *OptionPicker {
+	current := "auto"
+	if cfg := com.Config(); cfg != nil && cfg.Options != nil && cfg.Options.Notifications != "" {
+		current = cfg.Options.Notifications
+	}
+	options := make([]Option, 0, len(AllNotificationStyles))
+	for _, style := range AllNotificationStyles {
+		// Native OS notifications don't build on every platform
+		// (illumos/solaris); hide the option where it can't work.
+		if style.ID == "native" && !notification.NativeSupported {
+			continue
+		}
+		options = append(options, style)
+	}
+	return newOptionPicker(com, NotificationsID, "Notification Style", options, current, func(id string) Action {
+		return ActionSelectNotificationStyle{Style: id}
+	})
+}
+
+// NewVerbosity creates a new verbosity picker dialog.
+func NewVerbosity(com *common.Common) *OptionPicker {
+	current := string(config.VerbosityMax)
+	if cfg := com.Config(); cfg != nil && cfg.Options != nil && cfg.Options.TUI != nil {
+		if v, ok := config.ParseVerbosity(string(cfg.Options.TUI.Verbosity)); ok {
+			current = string(v)
+		}
+	}
+	return newOptionPicker(com, VerbosityID, "Verbosity", AllVerbosityLevels, current, func(id string) Action {
+		return ActionSelectVerbosity{Verbosity: config.Verbosity(id)}
+	})
+}
+
+func newOptionPicker(com *common.Common, id, title string, options []Option, current string, selected func(string) Action) *OptionPicker {
+	n := &OptionPicker{
+		com:      com,
+		id:       id,
+		title:    title,
+		options:  options,
+		current:  current,
+		selected: selected,
+	}
 
 	h := help.New()
 	h.Styles = com.Styles.DialogHelpStyles()
@@ -102,12 +159,12 @@ func NewNotifications(com *common.Common) *Notifications {
 }
 
 // ID implements Dialog.
-func (n *Notifications) ID() string {
-	return NotificationsID
+func (n *OptionPicker) ID() string {
+	return n.id
 }
 
 // HandleMsg implements [Dialog].
-func (n *Notifications) HandleMsg(msg tea.Msg) Action {
+func (n *OptionPicker) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
 		switch {
@@ -136,11 +193,11 @@ func (n *Notifications) HandleMsg(msg tea.Msg) Action {
 			if selectedItem == nil {
 				break
 			}
-			notifItem, ok := selectedItem.(*NotificationItem)
+			item, ok := selectedItem.(*OptionItem)
 			if !ok {
 				break
 			}
-			return ActionSelectNotificationStyle{Style: notifItem.style.ID}
+			return n.selected(item.option.ID)
 		default:
 			prevValue := n.input.Value()
 			var cmd tea.Cmd
@@ -159,18 +216,18 @@ func (n *Notifications) HandleMsg(msg tea.Msg) Action {
 }
 
 // Cursor returns the cursor position relative to the dialog.
-func (n *Notifications) Cursor() *tea.Cursor {
+func (n *OptionPicker) Cursor() *tea.Cursor {
 	return InputCursor(n.com.Styles, n.input.Cursor())
 }
 
 // Draw implements [Dialog].
-func (n *Notifications) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+func (n *OptionPicker) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := n.com.Styles
-	f := newPickerFrame(t, area, notificationsDialogMaxWidth, notificationsDialogMaxHeight, &n.input, &n.help, n)
+	f := newPickerFrame(t, area, optionPickerMaxWidth, optionPickerMaxHeight, &n.input, &n.help, n)
 	// Reserve the tallest description so moving between options doesn't resize the dialog.
 	descHeight := n.descriptionHeight(f.innerWidth)
-	f.fitHeight(area, notificationsDialogMaxHeight+descHeight)
-	f.Title = "Notification Style"
+	f.fitHeight(area, optionPickerMaxHeight+descHeight)
+	f.Title = n.title
 	f.addInput()
 
 	var descView string
@@ -210,37 +267,37 @@ func (n *Notifications) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 // descriptionStyle is the subtle, wrapped style of the highlighted
 // option's description, inset to line up with the list items.
-func (n *Notifications) descriptionStyle(width int) lipgloss.Style {
+func (n *OptionPicker) descriptionStyle(width int) lipgloss.Style {
 	return n.com.Styles.Dialog.ListItem.InfoBlurred.Padding(0, 1).Width(max(0, width))
 }
 
 // descriptionHeight returns the rows of the tallest option
 // description wrapped at width.
-func (n *Notifications) descriptionHeight(width int) int {
+func (n *OptionPicker) descriptionHeight(width int) int {
 	st := n.descriptionStyle(width)
 	h := 0
-	for _, style := range AllNotificationStyles {
-		h = max(h, lipgloss.Height(st.Render(style.Description)))
+	for _, option := range n.options {
+		h = max(h, lipgloss.Height(st.Render(option.Description)))
 	}
 	return h
 }
 
 // selectedDescription returns the description of the highlighted
 // option, or "" when nothing matches the filter.
-func (n *Notifications) selectedDescription() string {
-	if item, ok := n.list.SelectedItem().(*NotificationItem); ok {
-		return item.style.Description
+func (n *OptionPicker) selectedDescription() string {
+	if item, ok := n.list.SelectedItem().(*OptionItem); ok {
+		return item.option.Description
 	}
 	return ""
 }
 
 // ShortHelp implements [help.KeyMap].
-func (n *Notifications) ShortHelp() []key.Binding {
+func (n *OptionPicker) ShortHelp() []key.Binding {
 	return dialogHelp(n.keyMap.Select, n.keyMap.Close, n.keyMap.UpDown)
 }
 
 // FullHelp implements [help.KeyMap].
-func (n *Notifications) FullHelp() [][]key.Binding {
+func (n *OptionPicker) FullHelp() [][]key.Binding {
 	m := [][]key.Binding{}
 	slice := []key.Binding{
 		n.keyMap.Select,
@@ -255,31 +312,19 @@ func (n *Notifications) FullHelp() [][]key.Binding {
 	return m
 }
 
-func (n *Notifications) setItems() {
-	cfg := n.com.Config()
-	currentStyle := "auto"
-	if cfg != nil && cfg.Options != nil && cfg.Options.Notifications != "" {
-		currentStyle = cfg.Options.Notifications
-	}
-
-	items := make([]list.FilterableItem, 0, len(AllNotificationStyles))
+func (n *OptionPicker) setItems() {
+	items := make([]list.FilterableItem, 0, len(n.options))
 	selectedIndex := 0
-	for _, style := range AllNotificationStyles {
-		// Native OS notifications don't build on every platform
-		// (illumos/solaris); hide the option where it can't work.
-		if style.ID == "native" && !notification.NativeSupported {
-			continue
-		}
-		item := &NotificationItem{
-			pickerRow: newPickerRow(),
-			style:     style,
-			isCurrent: style.ID == currentStyle,
-			t:         n.com.Styles,
-		}
-		if style.ID == currentStyle {
+	for _, option := range n.options {
+		if option.ID == n.current {
 			selectedIndex = len(items)
 		}
-		items = append(items, item)
+		items = append(items, &OptionItem{
+			pickerRow: newPickerRow(),
+			option:    option,
+			isCurrent: option.ID == n.current,
+			t:         n.com.Styles,
+		})
 	}
 
 	n.list.SetItems(items...)
@@ -287,21 +332,21 @@ func (n *Notifications) setItems() {
 	n.list.ScrollToSelected()
 }
 
-// Filter returns the filter value for the notification item.
-func (n *NotificationItem) Filter() string {
-	return n.style.Title
+// Filter returns the filter value for the option.
+func (n *OptionItem) Filter() string {
+	return n.option.Title
 }
 
-// ID returns the unique identifier for the notification style.
-func (n *NotificationItem) ID() string {
-	return n.style.ID
+// ID returns the unique identifier for the option.
+func (n *OptionItem) ID() string {
+	return n.option.ID
 }
 
-// Render returns the string representation of the notification item.
-func (n *NotificationItem) Render(width int) string {
+// Render returns the string representation of the option.
+func (n *OptionItem) Render(width int) string {
 	info := ""
 	if n.isCurrent {
 		info = "current"
 	}
-	return n.render(defaultListItemStyles(n.t), n.style.Title, info, width)
+	return n.render(defaultListItemStyles(n.t), n.option.Title, info, width)
 }

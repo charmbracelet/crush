@@ -145,6 +145,14 @@ type Chat struct {
 	resizing        bool
 	resizeSettleSeq int
 	warmNext        int
+
+	// verbosity is how much of each turn is shown; the rest is folded
+	// behind summary items. folded records that a fold is in place, and
+	// foldedLen and foldedVersion the list it was computed for.
+	verbosity     config.Verbosity
+	folded        bool
+	foldedLen     int
+	foldedVersion uint64
 }
 
 // scrollbarHideDuration is how long the scrollbar remains visible after scroll activity.
@@ -176,6 +184,7 @@ func NewChat(com *common.Common, scrollbarMode string) *Chat {
 		com:           com,
 		idInxMap:      make(map[string]int),
 		scrollbarMode: scrollbarMode,
+		verbosity:     config.VerbosityMax,
 	}
 	l := list.NewList()
 	l.SetGap(1)
@@ -378,6 +387,11 @@ func (m *Chat) SetSize(width, height int) {
 	// common streaming case.
 	wasFollowing := m.follow || m.AtBottom()
 	m.list.SetSize(max(0, width-m.scrollbarCols()), height)
+	for i := range m.list.Len() {
+		if s, ok := m.list.ItemAt(i).(*chat.SummaryItem); ok {
+			s.SetMaxHeight(m.summaryBoxHeight())
+		}
+	}
 	// Re-anchor to bottom if we were pinned there before the resize.
 	if wasFollowing {
 		m.ScrollToBottom()
@@ -415,6 +429,7 @@ func (m *Chat) Restyle() {
 func (m *Chat) SetMessages(msgs ...chat.MessageItem) tea.Cmd {
 	m.idInxMap = make(map[string]int)
 	m.resetScrollbar() // Reset scrollbar visibility on new session load
+	m.refold()
 
 	items := make([]list.Item, len(msgs))
 	for i, msg := range msgs {
@@ -456,6 +471,7 @@ func (m *Chat) AppendMessages(msgs ...chat.MessageItem) {
 		items[i] = msg
 	}
 	m.list.AppendItems(items...)
+	m.refold()
 }
 
 // LastPromptID returns the id of the last stored prompt in view, or "".
@@ -507,7 +523,7 @@ func (m *Chat) hasVisibleAnimation() bool {
 	}
 	startIdx, endIdx := m.list.VisibleItemIndices()
 	for idx := startIdx; idx <= endIdx; idx++ {
-		if animatable, ok := m.list.ItemAt(idx).(chat.Animatable); ok && animatable.Spinning() {
+		if animatable, ok := m.list.ItemAt(idx).(chat.Animatable); ok && animatable.Spinning() && !m.isHidden(idx) {
 			return true
 		}
 	}
@@ -522,7 +538,7 @@ func (m *Chat) advanceVisible() (changed bool) {
 	}
 	startIdx, endIdx := m.list.VisibleItemIndices()
 	for idx := startIdx; idx <= endIdx; idx++ {
-		if animatable, ok := m.list.ItemAt(idx).(chat.Animatable); ok && animatable.Spinning() && animatable.Advance() {
+		if animatable, ok := m.list.ItemAt(idx).(chat.Animatable); ok && animatable.Spinning() && !m.isHidden(idx) && animatable.Advance() {
 			changed = true
 		}
 	}
@@ -701,7 +717,7 @@ func (m *Chat) SelectedItemInView() bool {
 
 func (m *Chat) isSelectable(index int) bool {
 	item := m.list.ItemAt(index)
-	if item == nil {
+	if item == nil || m.list.IsHidden(item) {
 		return false
 	}
 	_, ok := item.(list.Focusable)
@@ -844,6 +860,7 @@ func (m *Chat) ClearMessages() {
 	m.resetScrollbar()
 	m.list.SetItems()
 	m.ClearMouse()
+	m.refold()
 }
 
 // RemoveMessage removes a message from the chat list by its ID.
@@ -855,6 +872,7 @@ func (m *Chat) RemoveMessage(id string) {
 
 	// Remove from list
 	m.list.RemoveItem(idx)
+	m.refold()
 
 	// Remove from index map
 	delete(m.idInxMap, id)
@@ -885,6 +903,7 @@ func (m *Chat) RemoveStaleToolCalls(messageID string, keep []message.ToolCall) {
 				stale = append(stale, id)
 			}
 		case item.ID() == messageID || item.ID() == chat.AssistantInfoID(messageID):
+		case isSummary(item):
 		default:
 			i = 0
 		}
@@ -1112,6 +1131,14 @@ func (m *Chat) HighlightContent() string {
 	var sb strings.Builder
 	for i := startItemIdx; i <= endItemIdx; i++ {
 		item := m.list.ItemAt(i)
+		if m.list.IsHidden(item) {
+			continue
+		}
+		if ht, ok := item.(interface{ HighlightedText(int) string }); ok {
+			sb.WriteString(strings.TrimRight(ht.HighlightedText(m.list.Width()), "\n") + "\n")
+			sb.WriteString(strings.Repeat("\n", m.list.Gap()))
+			continue
+		}
 		if hi, ok := item.(list.Highlightable); ok {
 			startLine, startCol, endLine, endCol := hi.Highlight()
 			listWidth := m.list.Width()

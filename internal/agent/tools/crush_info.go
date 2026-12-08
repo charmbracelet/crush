@@ -417,6 +417,7 @@ func writeOptions(b *strings.Builder, cfg *config.ConfigStore) {
 		opts = append(opts, kv{"diff_mode", cmp.Or(c.Options.TUI.DiffMode, "auto")})
 		opts = append(opts, kv{"scrollbar", c.Options.TUI.Scrollbar})
 		opts = append(opts, kv{"exit_banner", string(c.Options.TUI.ExitBanner)})
+		opts = append(opts, kv{"verbosity", string(c.Options.TUI.Verbosity)})
 		opts = append(opts, kv{"transparent", fmt.Sprintf("%v", c.Options.TUI.IsTransparent())})
 		// Report the completion limits only once the user has pinned them;
 		// see Completions.Limits for what zero means.

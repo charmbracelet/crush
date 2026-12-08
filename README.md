@@ -43,6 +43,9 @@ yay -S crush
 # Windows (Winget)
 winget install charmbracelet.crush
 
+# FreeBSD
+pkg install crush
+
 # Go
 go install github.com/charmbracelet/crush@latest
 ```

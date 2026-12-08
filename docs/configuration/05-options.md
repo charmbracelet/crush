@@ -69,6 +69,10 @@ Integer Keys:
                                    (default 0)
   cache-warming-interval int       seconds a tool runs before each cache
                                    warming request (default 240)
+  auto-summarize-threshold int     percentage of the context window that may
+                                   fill before the conversation is
+                                   summarized, 1 to 99 (default: 20k tokens
+                                   left on windows over 200k, otherwise 80)
 
 List Keys:
   context-path string             append a project context path
@@ -113,6 +117,12 @@ A few details worth knowing:
   the root of the Git repository, or creates one in the working directory.
 - `max-background-jobs` applies per session. Across all sessions, at most 500
   jobs run at once, or this many if it is higher.
+- `auto-summarize-threshold` sets how full the model's context window may get,
+  in percent, before Crush summarizes the conversation. `option
+  auto-summarize-threshold 90` summarizes once 90% of the window is used.
+  Without it, Crush summarizes when 20k tokens are left on windows larger
+  than 200k tokens, and at 80% on smaller ones. It has no effect when
+  `auto-summarize` is off.
 - For `export`ed variables, see
   [Environment variables](/configuration/index#environment-variables).
 
@@ -146,6 +156,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option max-background-jobs`         | `options.max_background_jobs`               |
 | `option pinentry-cache-timeout`      | `options.pinentry_cache_timeout`            |
 | `option cache-warming-interval`      | `options.cache_warming_interval`            |
+| `option auto-summarize-threshold`    | `options.auto_summarize_threshold`          |
 | `option context-path`                | `options.context_paths`                     |
 | `option global-context-path`         | `options.global_context_paths`              |
 | `option skill-path`                  | `options.skills_paths`                      |
@@ -157,6 +168,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option ui transparent`              | `options.tui.transparent`                   |
 | `option ui mouse`                    | `options.tui.mouse`                         |
 | `option ui nerd-fonts`               | `options.tui.nerd_fonts`                    |
+| `option ui key-glyphs`               | `options.tui.key_glyphs`                    |
 | `option ui scrollbar`                | `options.tui.scrollbar`                     |
 | `option ui exit-banner`              | `options.tui.exit_banner`                   |
 | `option ui completions-max-depth`    | `options.tui.completions.max_depth`         |
@@ -381,6 +393,11 @@ Available Keys:
                                 detection checks fonts on this machine, so
                                 set it when running over SSH or when a Nerd
                                 Font is installed but not used by the terminal
+  key-glyphs bool                show ctrl, alt, and shift as glyphs (⌃ ⌥ ⇧)
+                                 in key hints: true forces glyphs on, false
+                                 forces them off, and unset keeps the
+                                 platform default (glyphs on macOS, spelled
+                                 out elsewhere)
   scrollbar string              control chat scrollbar visibility: default,
                                 always, or never
   exit-banner default|compact|none
@@ -401,6 +418,7 @@ option ui diff unified
 option ui transparent true
 option ui mouse false
 option ui nerd-fonts false
+option ui key-glyphs false
 option ui scrollbar always
 option ui exit-banner compact
 option ui completions-max-depth 4
@@ -416,6 +434,7 @@ option ui completions-max-items 200
       "transparent": true,
       "mouse": false,
       "nerd_fonts": false,
+      "key_glyphs": false,
       "scrollbar": "always",
       "exit_banner": "compact",
       "completions": { "max_depth": 4, "max_items": 200 }

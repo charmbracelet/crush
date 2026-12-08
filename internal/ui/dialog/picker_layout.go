@@ -181,7 +181,7 @@ func joinScrollbar(t *styles.Styles, view string, height, contentSize, viewportS
 
 // infoColumnItem is a list item with a hideable info column, such as a timestamp or shortcut.
 type infoColumnItem interface {
-	// InfoText returns the raw info string, or "" when there is none.
+	// InfoText returns the info string to display, or "" when there is none.
 	InfoText() string
 	// SetHideInfo toggles whether the info column is rendered.
 	SetHideInfo(bool)

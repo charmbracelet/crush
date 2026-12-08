@@ -1029,6 +1029,10 @@ Integer Keys:
                                    (default 0)
   cache-warming-interval int       seconds a tool runs before each cache
                                    warming request (default 240)
+  auto-summarize-threshold int     percentage of the context window that may
+                                   fill before the conversation is
+                                   summarized, 1 to 99 (default: 20k tokens
+                                   left on windows over 200k, otherwise 80)
 
 List Keys:
   context-path string             append a project context path
@@ -1253,12 +1257,19 @@ Available Keys:
                                 detection checks fonts on this machine, so
                                 set it when running over SSH or when a Nerd
                                 Font is installed but not used by the terminal
+  key-glyphs bool                show ctrl, alt, and shift as glyphs (⌃ ⌥ ⇧)
+                                 in key hints: true forces glyphs on, false
+                                 forces them off, and unset keeps the
+                                 platform default (glyphs on macOS, spelled
+                                 out elsewhere)
   scrollbar string              control chat scrollbar visibility: default,
                                 always, or never
   exit-banner default|compact|none
                                 control the post-session banner: default shows
                                 the Crush logo, compact shows only the resume
                                 hint, none hides it entirely
+  timestamps 12h|24h|off        choose the completion timestamp format (default
+                                24h); off hides the timestamp
   completions-max-depth int     maximum directory depth shown by completions
   completions-max-items int     maximum items returned to completions
 ```
@@ -1269,11 +1280,17 @@ option ui diff unified
 option ui transparent true
 option ui mouse false
 option ui nerd-fonts false
+option ui key-glyphs false
 option ui scrollbar always
 option ui exit-banner compact
+option ui timestamps 12h
 option ui completions-max-depth 4
 option ui completions-max-items 200
 ```
+
+Completion timestamps use the local timezone and include the date for replies
+from an earlier day. The JSON equivalent is
+`options.tui.timestamps`.
 
 > [!IMPORTANT]
 > These skill paths load by default — you do NOT need `skill-path`

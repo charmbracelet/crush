@@ -40,6 +40,7 @@ import (
 //	option pinentry-cache-timeout 300
 //	option coreutils turtle
 //	option default-mode plan
+//	option auto-summarize-threshold 90
 //	option experimental client-server true
 //	option cache-warming true
 //	option cache-warming-interval 240
@@ -137,6 +138,16 @@ func handleOption(ctx context.Context, args []string, stdin io.Reader, stdout, s
 		}
 		o["coreutils"] = val
 		slog.Info("Option set in shell config", "key", key, "value", val)
+		return nil
+	}
+
+	if key == "auto-summarize-threshold" {
+		n, err := strconv.Atoi(strings.TrimSuffix(val, "%"))
+		if err != nil || n < 1 || n > 99 {
+			return usage(stderr, fmt.Sprintf("option: auto-summarize-threshold expects a percentage between 1 and 99, got %q", val))
+		}
+		o["auto_summarize_threshold"] = n
+		slog.Info("Option set in shell config", "key", key, "value", n)
 		return nil
 	}
 
@@ -273,6 +284,7 @@ var optionSpecs = map[string]optionSpec{
 // uiBoolKeys maps boolean "option ui" keys to their options.tui JSON keys.
 var uiBoolKeys = map[string]string{
 	"compact":     "compact_mode",
+	"key-glyphs":  "key_glyphs",
 	"transparent": "transparent",
 	"mouse":       "mouse",
 	"nerd-fonts":  "nerd_fonts",
@@ -297,7 +309,7 @@ func optionPrompt(options map[string]any, args []string, stderr io.Writer) error
 // that live under options.tui rather than as top-level options.
 func optionUI(options map[string]any, args []string, stderr io.Writer) error {
 	if len(args) != 4 {
-		return usage(stderr, "usage: option ui <compact|diff|transparent|mouse|nerd-fonts|scrollbar|completions-max-depth|completions-max-items|exit-banner> <value>")
+		return usage(stderr, "usage: option ui <compact|diff|transparent|mouse|nerd-fonts|key-glyphs|scrollbar|completions-max-depth|completions-max-items|exit-banner|timestamps> <value>")
 	}
 
 	key := args[2]
@@ -320,6 +332,11 @@ func optionUI(options map[string]any, args []string, stderr io.Writer) error {
 			return usage(stderr, fmt.Sprintf("option ui exit-banner expects default, compact, or none, got %q", value))
 		}
 		ui["exit_banner"] = value
+	case "timestamps":
+		if value != "12h" && value != "24h" && value != "off" {
+			return usage(stderr, fmt.Sprintf("option ui timestamps expects 12h, 24h, or off, got %q", value))
+		}
+		ui["timestamps"] = value
 	case "completions-max-depth", "completions-max-items":
 		parsed, err := strconv.Atoi(value)
 		if err != nil || parsed < 0 {

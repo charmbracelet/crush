@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/login"
 	"github.com/charmbracelet/crush/internal/oauth/copilot"
+	"github.com/charmbracelet/crush/internal/ui/keyhint"
 	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/spf13/cobra"
 )
@@ -61,6 +62,10 @@ var loginCmd = &cobra.Command{
 			return err
 		}
 		defer cleanup()
+
+		// The sign-in TUI shows key hints too, so it honors the same option
+		// as the main one.
+		keyhint.Configure(ws.Config())
 
 		provider := "hyper"
 		if len(args) > 0 {

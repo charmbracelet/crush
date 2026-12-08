@@ -10,6 +10,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/crush/internal/ui/keyhint"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -199,7 +200,7 @@ func (q *Quit) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			lines = append(lines,
 				"",
 				hintStyle.Render(wrap(quitHintLineOne)),
-				hintStyle.Render(wrap(quitHintLineTwo)),
+				hintStyle.Render(wrap(keyhint.Label(quitHintLineTwo))),
 			)
 		}
 		return baseStyle.Render(lipgloss.JoinVertical(lipgloss.Center, lines...)), buttonLine

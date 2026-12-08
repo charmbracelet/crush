@@ -56,7 +56,7 @@ func NewFreeText(sty *styles.Styles, req question.Question) *FreeText {
 		keyEnter: key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "submit")),
 		// Hint ctrl+j like the main editor and plan feedback: it works
 		// in every terminal, where shift+enter needs extended key reports.
-		keyNewline: key.NewBinding(key.WithKeys("shift+enter", "ctrl+j"), key.WithHelp("ctrl+j", "newline")),
+		keyNewline: key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"), key.WithHelp("ctrl+j", "newline")),
 		keyClose:   CloseKey,
 	}
 }

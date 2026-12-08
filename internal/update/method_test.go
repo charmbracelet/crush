@@ -45,10 +45,12 @@ func TestDetect(t *testing.T) {
 			want: Method{Name: "Nix", Manual: "Crush was installed with Nix. Update it with Nix, for example by updating your flake or channel."},
 		},
 		{
-			name:  "homebrew formula uses the brew of its prefix",
-			exe:   "/opt/homebrew/Cellar/crush/0.105.0/bin/crush",
-			setup: func(s *system) { s.exists = func(p string) bool { return p == "/opt/homebrew/bin/brew" } },
-			want:  Method{Name: "Homebrew", Steps: [][]string{{"/opt/homebrew/bin/brew", "upgrade", "crush"}}},
+			name: "homebrew formula uses the brew of its prefix",
+			exe:  "/opt/homebrew/Cellar/crush/0.105.0/bin/crush",
+			setup: func(s *system) {
+				s.exists = func(p string) bool { return filepath.ToSlash(p) == "/opt/homebrew/bin/brew" }
+			},
+			want: Method{Name: "Homebrew", Steps: [][]string{{"/opt/homebrew/bin/brew", "upgrade", "crush"}}},
 		},
 		{
 			name: "homebrew cask",
@@ -230,6 +232,11 @@ func TestDetect(t *testing.T) {
 					if strings.HasPrefix(arg, "/") {
 						tc.want.Steps[i][j] = filepath.FromSlash(arg)
 					}
+				}
+			}
+			for i, kv := range tc.want.Env {
+				if k, v, _ := strings.Cut(kv, "="); strings.HasPrefix(v, "/") {
+					tc.want.Env[i] = k + "=" + filepath.FromSlash(v)
 				}
 			}
 			require.Equal(t, tc.want, got)

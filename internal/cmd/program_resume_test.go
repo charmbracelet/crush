@@ -60,3 +60,39 @@ func TestResumeCommand(t *testing.T) {
 		"yolo and channels are dropped",
 	)
 }
+
+func TestRestartCommand(t *testing.T) {
+	origHost, origArgs := clientHost, os.Args
+	t.Cleanup(func() { clientHost, os.Args = origHost, origArgs })
+	clientHost = server.DefaultHost()
+	os.Args = []string{"crush"}
+
+	newCmd := func(args ...string) *cobra.Command {
+		c := &cobra.Command{}
+		c.Flags().CountP("yolo", "y", "")
+		c.Flags().Bool("normal", false, "")
+		c.Flags().BoolP("debug", "d", false, "")
+		c.Flags().Bool("clean", false, "")
+		c.Flags().StringSlice("channels", nil, "")
+		c.Flags().BoolP("continue", "C", false, "")
+		c.Flags().StringP("session", "s", "", "")
+		require.NoError(t, c.Flags().Parse(args))
+		return c
+	}
+
+	require.Equal(t,
+		[]string{"crush", "--yolo=2", "--debug", "--channels=server:webhook", "--cwd", "/work", "--session", "abc"},
+		restartCommand(newCmd("-yyd", "--channels", "server:webhook", "-C"), "abc", "/work"),
+		"the mode is kept, and the open session replaces --continue",
+	)
+	require.Equal(t,
+		[]string{"crush", "--normal", "--cwd", "/work"},
+		restartCommand(newCmd("--normal", "--session", "old"), "", "/work"),
+		"without an open session Crush starts where it lands",
+	)
+	require.Equal(t,
+		[]string{"crush", "--clean", "--cwd", "/work"},
+		restartCommand(newCmd("--clean"), "abc", "/work"),
+		"a clean start has no session to come back to",
+	)
+}

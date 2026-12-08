@@ -1863,10 +1863,10 @@ func (c *Config) ValidateDefaultMode() error {
 		return nil
 	}
 	switch c.Options.DefaultMode {
-	case "", DefaultModeNormal, DefaultModeYolo, DefaultModeSysadmin, DefaultModePlan:
+	case "", DefaultModeNormal, DefaultModeAuto, DefaultModeYolo, DefaultModeSysadmin, DefaultModePlan:
 		return nil
 	default:
-		return fmt.Errorf("unknown default mode %q, expected normal, yolo, sysadmin, or plan", string(c.Options.DefaultMode))
+		return fmt.Errorf("unknown default mode %q, expected normal, auto, yolo, sysadmin, or plan", string(c.Options.DefaultMode))
 	}
 }
 

@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"charm.land/fantasy"
+
+	"github.com/charmbracelet/crush/internal/permission"
 )
 
 type (
@@ -81,6 +83,22 @@ func NewPermissionDeniedResponse() fantasy.ToolResponse {
 	resp := fantasy.NewTextErrorResponse("User denied permission")
 	resp.StopTurn = true
 	return resp
+}
+
+// PermissionDeniedResponse describes a request that was not granted. When
+// policy refused it, the reason is what the model needs: without it the
+// model retries the same call in a new shape. A refusal the classifier
+// explained leaves the turn running so the model can pick another approach,
+// while a human denial still halts.
+func PermissionDeniedResponse(perms permission.Service, toolCallID string) fantasy.ToolResponse {
+	reason := ""
+	if perms != nil {
+		reason = perms.DenialReason(toolCallID)
+	}
+	if reason == "" {
+		return NewPermissionDeniedResponse()
+	}
+	return fantasy.NewTextErrorResponse("Permission denied: " + reason)
 }
 
 // ghAvailable indicates whether the `gh` CLI is available on PATH.

@@ -646,6 +646,7 @@ type Styles struct {
 
 		// Mode badges shown before the help hints.
 		ModeBadgePlan     lipgloss.Style
+		ModeBadgeAuto     lipgloss.Style
 		ModeBadgeYolo     lipgloss.Style
 		ModeBadgeSysadmin lipgloss.Style
 
@@ -655,7 +656,9 @@ type Styles struct {
 		ModeBannerYolo          lipgloss.Style
 		ModeBannerYoloBadge     lipgloss.Style
 		ModeBannerSysadmin      lipgloss.Style
+		ModeBannerAuto          lipgloss.Style
 		ModeBannerSysadminBadge lipgloss.Style
+		ModeBannerAutoBadge     lipgloss.Style
 		ModeBannerCode          lipgloss.Style
 		ModeBannerCodeBadge     lipgloss.Style
 

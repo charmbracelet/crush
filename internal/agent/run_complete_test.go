@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/require"
 )
@@ -333,8 +334,9 @@ func TestDrainQueueForStep_DroppedRunIDPublishesCancelledRunComplete(t *testing.
 	requireSingleCancelledRunComplete(t, ch, sessionID, "run-dropped")
 }
 
-// TestQueuedPromptsList_SkipsHidden pins that a hidden continuation is
-// counted for scheduling but never listed for the queue pill.
+// TestQueuedPromptsList_SkipsHidden pins that the continuations the agent
+// queues itself, a hidden one and one resuming a turn cut short by
+// compaction, are counted for scheduling but never listed as queued.
 func TestQueuedPromptsList_SkipsHidden(t *testing.T) {
 	t.Parallel()
 
@@ -349,8 +351,82 @@ func TestQueuedPromptsList_SkipsHidden(t *testing.T) {
 	a.messageQueue.Set(sessionID, []SessionAgentCall{
 		{SessionID: sessionID, Prompt: "visible"},
 		{SessionID: sessionID, Prompt: "continue the plan", HiddenUserMessage: true},
+		{SessionID: sessionID, Prompt: "the request compaction cut short", resumed: true},
 	})
 
-	require.Equal(t, 2, a.QueuedPrompts(sessionID))
+	require.Equal(t, 3, a.QueuedPrompts(sessionID))
 	require.Equal(t, []string{"visible"}, a.QueuedPromptsList(sessionID))
+}
+
+// TestCancelQueuedPrompt_TakesTheNthOfItsText pins which queued prompt a
+// cancel takes: the nth of those reading the text, or the last of them when
+// earlier ones went out meanwhile. Reports and the agent's own
+// continuations stay, even when they read the same.
+func TestCancelQueuedPrompt_TakesTheNthOfItsText(t *testing.T) {
+	t.Parallel()
+
+	env := testEnv(t)
+	a := NewSessionAgent(SessionAgentOptions{
+		Models:   noModels,
+		Sessions: env.sessions,
+		Messages: env.messages,
+	}).(*sessionAgent)
+
+	const sessionID = "cancel-queued"
+	a.messageQueue.Set(sessionID, []SessionAgentCall{
+		{SessionID: sessionID, Prompt: "again", Report: &message.SubAgentReport{Label: "r"}},
+		{SessionID: sessionID, Prompt: "again", HiddenUserMessage: true},
+		{SessionID: sessionID, Prompt: "again", resumed: true},
+		{SessionID: sessionID, Prompt: "again", RunID: "first"},
+		{SessionID: sessionID, Prompt: "between"},
+		{SessionID: sessionID, Prompt: "again", RunID: "second"},
+	})
+	runIDs := func() []string {
+		queued, _ := a.messageQueue.Get(sessionID)
+		ids := make([]string, len(queued))
+		for i, call := range queued {
+			ids[i] = call.Prompt + "/" + call.RunID
+		}
+		return ids
+	}
+
+	require.True(t, a.CancelQueuedPrompt(sessionID, "again", 1))
+	require.Equal(t, []string{"again/", "again/", "again/", "again/first", "between/"}, runIDs())
+
+	require.True(t, a.CancelQueuedPrompt(sessionID, "again", 3), "past the last, the last one goes")
+	require.Equal(t, []string{"again/", "again/", "again/", "between/"}, runIDs())
+
+	require.False(t, a.CancelQueuedPrompt(sessionID, "again", 0), "only the agent's own calls read it now")
+	require.False(t, a.CancelQueuedPrompt(sessionID, "gone", 0))
+	require.True(t, a.CancelQueuedPrompt(sessionID, "between", 0))
+	require.Equal(t, 3, a.QueuedPrompts(sessionID))
+}
+
+// TestCancelQueuedPrompt_PublishesCancelledRunComplete pins that a caller
+// waiting on a canceled prompt's run, as crush run does, hears it ended.
+func TestCancelQueuedPrompt_PublishesCancelledRunComplete(t *testing.T) {
+	t.Parallel()
+
+	env := testEnv(t)
+	broker := pubsub.NewBroker[notify.RunComplete]()
+	t.Cleanup(broker.Shutdown)
+	a := NewSessionAgent(SessionAgentOptions{
+		Cfg:         testConfigStore(),
+		Models:      noModels,
+		Sessions:    env.sessions,
+		Messages:    env.messages,
+		RunComplete: broker,
+	}).(*sessionAgent)
+
+	subCtx, subCancel := context.WithCancel(t.Context())
+	defer subCancel()
+	ch := broker.Subscribe(subCtx)
+
+	const sessionID = "cancel-queued-runid"
+	a.messageQueue.Set(sessionID, []SessionAgentCall{
+		{SessionID: sessionID, RunID: "run-canceled", Prompt: "next"},
+	})
+	require.True(t, a.CancelQueuedPrompt(sessionID, "next", 0))
+	require.Zero(t, a.QueuedPrompts(sessionID))
+	requireSingleCancelledRunComplete(t, ch, sessionID, "run-canceled")
 }

@@ -434,15 +434,26 @@ func (m *Chat) SetMessages(msgs ...chat.MessageItem) tea.Cmd {
 
 // AppendMessages appends a new message item to the chat list.
 //
-// The turn placeholder is carried to the end, so a message that lands while
-// it is up goes above it rather than below: the spinner marks the bottom of
-// the transcript for the whole turn instead of hopping over each arrival.
+// The turn placeholder and the queued prompts are carried to the end, so a
+// message that lands while they are up goes above them rather than below:
+// the spinner marks the bottom of the transcript for the whole turn instead
+// of hopping over each arrival, and the queued prompts wait under it until
+// they go out.
 func (m *Chat) AppendMessages(msgs ...chat.MessageItem) {
+	selected := m.SelectedQueued()
+	queued := m.takeQueued()
+	items := make([]chat.MessageItem, 0, len(msgs)+1+len(queued))
+	items = append(items, msgs...)
 	if pending := m.MessageItem(chat.PendingAssistantID); pending != nil && !containsMessage(msgs, chat.PendingAssistantID) {
 		m.RemoveMessage(chat.PendingAssistantID)
-		msgs = append(append(make([]chat.MessageItem, 0, len(msgs)+1), msgs...), pending)
+		items = append(items, pending)
 	}
+	m.appendItems(append(items, queued...))
+	m.selectQueued(selected)
+}
 
+// appendItems appends msgs to the chat list as they are.
+func (m *Chat) appendItems(msgs []chat.MessageItem) {
 	items := make([]list.Item, len(msgs))
 	indexOffset := m.list.Len()
 	for i, msg := range msgs {
@@ -456,6 +467,104 @@ func (m *Chat) AppendMessages(msgs ...chat.MessageItem) {
 		items[i] = msg
 	}
 	m.list.AppendItems(items...)
+}
+
+// Queued returns the prompts the transcript shows as queued, in order.
+func (m *Chat) Queued() []*chat.QueuedUserItem {
+	var queued []*chat.QueuedUserItem
+	for i := m.list.Len() - 1; i >= 0; i-- {
+		item, ok := m.list.ItemAt(i).(*chat.QueuedUserItem)
+		if !ok {
+			break
+		}
+		queued = append(queued, item)
+	}
+	slices.Reverse(queued)
+	return queued
+}
+
+// SetQueued shows items as the prompts queued behind the running turn, at
+// the very end of the transcript, in place of the ones shown before. A
+// selected one stays selected; when it went, the one now in its place, or
+// else the last message, takes the selection.
+func (m *Chat) SetQueued(items []*chat.QueuedUserItem) {
+	selected := m.SelectedQueued()
+	at := slices.Index(m.Queued(), selected)
+	m.takeQueued()
+	msgs := make([]chat.MessageItem, len(items))
+	for i, item := range items {
+		msgs[i] = item
+	}
+	m.appendItems(msgs)
+	switch {
+	case selected == nil:
+	case slices.Contains(items, selected):
+		m.selectQueued(selected)
+	case len(items) > 0:
+		m.selectQueued(items[min(at, len(items)-1)])
+	default:
+		m.SelectLast()
+	}
+}
+
+// HasQueued reports whether the transcript ends with queued prompts.
+func (m *Chat) HasQueued() bool {
+	_, ok := m.list.ItemAt(m.list.Len() - 1).(*chat.QueuedUserItem)
+	return ok
+}
+
+// SelectedQueued returns the selected item if it is a queued prompt, or nil.
+func (m *Chat) SelectedQueued() *chat.QueuedUserItem {
+	item, _ := m.list.SelectedItem().(*chat.QueuedUserItem)
+	return item
+}
+
+// QueuedCancelAt returns the queued prompt whose cancel button is at x, y
+// in the chat, or nil.
+func (m *Chat) QueuedCancelAt(x, y int) *chat.QueuedUserItem {
+	idx, itemY := m.list.ItemIndexAtPosition(x, y)
+	item, ok := m.list.ItemAt(idx).(*chat.QueuedUserItem)
+	if !ok || !item.CancelAt(x, itemY) {
+		return nil
+	}
+	return item
+}
+
+// HoverQueuedCancel lights up the cancel button at x, y in the chat, if
+// any, turns the others off, and reports whether that changed any.
+func (m *Chat) HoverQueuedCancel(x, y int) bool {
+	hovered := m.QueuedCancelAt(x, y)
+	changed := false
+	for _, item := range m.Queued() {
+		if item.SetCancelHovered(item == hovered) {
+			changed = true
+		}
+	}
+	return changed
+}
+
+// selectQueued selects item, if the chat holds it.
+func (m *Chat) selectQueued(item *chat.QueuedUserItem) {
+	if item == nil {
+		return
+	}
+	if idx, ok := m.idInxMap[item.ID()]; ok {
+		m.list.SetSelected(idx)
+	}
+}
+
+// takeQueued removes the queued prompts from the end of the transcript and
+// returns them in order.
+func (m *Chat) takeQueued() []chat.MessageItem {
+	queued := m.Queued()
+	for _, item := range slices.Backward(queued) {
+		m.RemoveMessage(item.ID())
+	}
+	msgs := make([]chat.MessageItem, len(queued))
+	for i, item := range queued {
+		msgs[i] = item
+	}
+	return msgs
 }
 
 // LastPromptID returns the id of the last stored prompt in view, or "".
@@ -885,6 +994,8 @@ func (m *Chat) RemoveStaleToolCalls(messageID string, keep []message.ToolCall) {
 				stale = append(stale, id)
 			}
 		case item.ID() == messageID || item.ID() == chat.AssistantInfoID(messageID):
+		case chat.IsQueuedUserID(item.ID()):
+			// The queued prompts wait under the live message.
 		default:
 			i = 0
 		}

@@ -70,6 +70,10 @@ It matches the plumage of some pigeons :)
 
 ![Queued messages](/img/crush/queued.png)
 
+Changed your mind? Click the <kbd>✕</kbd> on a queued message to cancel it,
+or press <kbd>tab</kbd> to select the last one and <kbd>x</kbd> to cancel it.
+<kbd>esc</kbd> clears them all.
+
 ## Bring your own provider
 
 Not a Hyper person? No problem. You can also use Crush with many other

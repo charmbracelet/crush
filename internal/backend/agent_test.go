@@ -69,6 +69,8 @@ func (c *blockingCoordinator) GenerateTitle(context.Context, string, string)    
 func (c *blockingCoordinator) SetHostContext(proto.HostContext)                  {}
 func (c *blockingCoordinator) HostContext() proto.HostContext                    { return proto.HostContext{} }
 
+func (c *blockingCoordinator) CancelQueuedPrompt(string, string, int) bool { return false }
+
 func (c *blockingCoordinator) SessionModel(context.Context, string) (agent.Model, error) {
 	return agent.Model{}, nil
 }

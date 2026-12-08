@@ -45,8 +45,6 @@ type KeyMap struct {
 		Details        key.Binding
 		TogglePills    key.Binding
 		ToggleSidebar  key.Binding
-		PillLeft       key.Binding
-		PillRight      key.Binding
 		Down           key.Binding
 		Up             key.Binding
 		UpDown         key.Binding
@@ -67,6 +65,10 @@ type KeyMap struct {
 		ScrollRight    key.Binding
 		FocusSidebar   key.Binding
 		FocusChat      key.Binding
+
+		// CancelQueued takes the selected queued message out of the
+		// queue; esc clears the whole queue.
+		CancelQueued key.Binding
 	}
 
 	Initialize struct {
@@ -222,14 +224,6 @@ func DefaultKeyMap() KeyMap {
 		key.WithKeys("ctrl+b"),
 		key.WithHelp("ctrl+b", "toggle sidebar"),
 	)
-	km.Chat.PillLeft = key.NewBinding(
-		key.WithKeys("left"),
-		key.WithHelp("←/→", "switch section"),
-	)
-	km.Chat.PillRight = key.NewBinding(
-		key.WithKeys("right"),
-		key.WithHelp("←/→", "switch section"),
-	)
 
 	km.Chat.Down = key.NewBinding(
 		key.WithKeys("down", "ctrl+j", "j"),
@@ -309,6 +303,10 @@ func DefaultKeyMap() KeyMap {
 	km.Chat.FocusChat = key.NewBinding(
 		key.WithKeys("h", "left"),
 		key.WithHelp("h/←", "focus chat"),
+	)
+	km.Chat.CancelQueued = key.NewBinding(
+		key.WithKeys("x", "delete", "backspace"),
+		key.WithHelp("x", "cancel message"),
 	)
 	km.Initialize.Yes = key.NewBinding(
 		key.WithKeys("y", "Y"),

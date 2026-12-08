@@ -123,6 +123,11 @@ const (
 	diffDeleteGutterBlend = 0.08
 )
 
+// queuedWashBlend is how much of the warning hue tints the card behind a
+// queued prompt: enough to set it apart, little enough to keep its text
+// legible.
+const queuedWashBlend = 0.22
+
 // deriveDiffColors fills unset diff tokens: foregrounds default to the
 // success and destructive hues, and backgrounds blend the foreground
 // over bgBase.
@@ -1082,6 +1087,18 @@ func quickStyle(o quickStyleOpts) Styles {
 		BorderForeground(o.primary).BorderStyle(lipgloss.NormalBorder())
 	s.Messages.UserFocused = s.Messages.NoContent.PaddingLeft(1).BorderLeft(true).
 		BorderForeground(o.primary).BorderStyle(messageFocussedBorder)
+	// A queued prompt reads like the message it becomes, but on a card with
+	// a bar in the warning hue until it is sent.
+	s.Messages.UserQueued = s.Messages.NoContent.PaddingLeft(1).BorderLeft(true).
+		BorderForeground(o.warning).BorderStyle(lipgloss.NormalBorder())
+	s.Messages.UserQueuedBg = blendTint(o.warning, o.bgBase, queuedWashBlend)
+	s.Messages.UserQueuedFocused = s.Messages.UserQueued.BorderStyle(messageFocussedBorder)
+	// Its cancel button rests quiet, stands out on the selected card and
+	// turns into a destructive chip under the pointer, like the attachment
+	// one about to delete.
+	s.Messages.QueuedCancel = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+	s.Messages.QueuedCancelFocused = lipgloss.NewStyle().Foreground(o.fgBase)
+	s.Messages.QueuedCancelHovered = lipgloss.NewStyle().Background(o.destructive).Foreground(o.fgBase)
 	s.Messages.AssistantBlurred = s.Messages.NoContent.PaddingLeft(2)
 	s.Messages.AssistantFocused = s.Messages.NoContent.PaddingLeft(1).BorderLeft(true).
 		BorderForeground(o.successMostSubtle).BorderStyle(messageFocussedBorder)
@@ -1306,12 +1323,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	// Pills styles
 	s.Pills.Base = base.Padding(0, 1)
 	s.Pills.Focused = base.Padding(0, 1).BorderStyle(lipgloss.RoundedBorder()).BorderForeground(o.bgMostVisible)
-	s.Pills.QueueItemPrefix = lipgloss.NewStyle().Foreground(o.fgMoreSubtle).SetString("  •")
-	s.Pills.QueueItemText = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
-	s.Pills.QueueLabel = lipgloss.NewStyle().Foreground(o.fgBase)
-	s.Pills.QueueIconBase = lipgloss.NewStyle().Foreground(o.fgBase)
-	s.Pills.QueueGradFromColor = o.error
-	s.Pills.QueueGradToColor = o.secondary
+	s.Pills.Hovered = s.Pills.Focused.BorderForeground(o.fgMoreSubtle)
 	s.Pills.TodoLabel = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Pills.TodoProgress = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Pills.TodoCurrentTask = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
@@ -1319,6 +1331,13 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Pills.HelpKey = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Pills.HelpText = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Pills.Area = base
+	// The top edge fills in the greens of the to-do icons, done to bright.
+	// The share in progress takes the lit frame's color, so it stands out
+	// from the frame and blends in when the pointer lights the frame up.
+	s.Pills.ProgressFromColor = o.successMostSubtle
+	s.Pills.ProgressToColor = o.success
+	s.Pills.ProgressActive = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+	s.Pills.ProgressGlow = lipgloss.NewStyle().Foreground(o.successMoreSubtle)
 
 	return s
 }

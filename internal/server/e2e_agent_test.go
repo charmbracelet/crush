@@ -222,6 +222,9 @@ func (c *scriptedCoordinator) ClearQueue(string)                       {}
 func (c *scriptedCoordinator) AddNote(string, string)                  {}
 func (c *scriptedCoordinator) Summarize(context.Context, string) error { return nil }
 func (c *scriptedCoordinator) Model() agent.Model                      { return agent.Model{} }
+
+func (c *scriptedCoordinator) CancelQueuedPrompt(string, string, int) bool { return false }
+
 func (c *scriptedCoordinator) SessionModel(context.Context, string) (agent.Model, error) {
 	return agent.Model{}, nil
 }

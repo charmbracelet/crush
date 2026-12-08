@@ -240,6 +240,13 @@ func (w *AppWorkspace) AgentClearQueue(sessionID string) {
 	}
 }
 
+func (w *AppWorkspace) AgentCancelQueuedPrompt(sessionID, prompt string, nth int) bool {
+	if w.app.Agent() == nil {
+		return false
+	}
+	return w.app.Agent().CancelQueuedPrompt(sessionID, prompt, nth)
+}
+
 func (w *AppWorkspace) AgentSetMain(agentID string) error {
 	if w.app.Agent() == nil {
 		return errors.New("agent coordinator not initialized")

@@ -25,7 +25,6 @@ package model
 // Update, no model mutation inside commands).
 
 import (
-	"slices"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/message"
@@ -309,11 +308,7 @@ func (m *UI) dispatchPromptQueueRefresh() tea.Cmd {
 		// now-departed session is discarded rather than repopulating the
 		// queue.
 		m.invalidatePromptQueue()
-		prev := m.promptQueue.Shown()
 		m.promptQueue.Reset()
-		if prev != 0 {
-			m.updateLayoutAndSize()
-		}
 		return nil
 	}
 	m.promptQueueInFlight = true
@@ -329,8 +324,9 @@ func (m *UI) dispatchPromptQueueRefresh() tea.Cmd {
 	}
 }
 
-// applyPromptQueue stores an off-thread queue fetch and re-layouts when the
-// count changed. Runs on the Update goroutine.
+// applyPromptQueue stores an off-thread queue fetch. Runs on the Update
+// goroutine, whose tail brings the queued messages in the transcript up to
+// date.
 func (m *UI) applyPromptQueue(msg promptQueueMsg) []tea.Cmd {
 	m.promptQueueInFlight = false
 	if msg.forSession != m.currentSessionID() || msg.gen != m.promptQueueGen {
@@ -344,21 +340,13 @@ func (m *UI) applyPromptQueue(msg promptQueueMsg) []tea.Cmd {
 		return nil
 	}
 	m.promptQueueCheckedAt = time.Now()
-	prevItems := m.promptQueue.Items()
 	m.promptQueue.SetFetched(msg.prompts)
-	itemsChanged := !slices.Equal(prevItems, m.promptQueue.Items())
-	countChanged := len(prevItems) != m.promptQueue.Shown()
 	// A report waits in the queue until the model reads it, but its
 	// subagent is already done.
 	for _, prompt := range msg.prompts {
 		if report, ok := message.ParseSubAgentReportPrompt(prompt); ok && !report.IsJob() {
 			m.markDispatchReported(report.Label)
 		}
-	}
-	if countChanged {
-		m.updateLayoutAndSize()
-	} else if itemsChanged {
-		m.renderPills()
 	}
 	return nil
 }

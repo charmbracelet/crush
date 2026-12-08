@@ -474,12 +474,19 @@ type UI struct {
 	detailsOpen bool
 
 	// pills state
-	pillsExpanded      bool
-	pillsAutoExpanded  bool
-	focusedPillSection pillSection
-	// promptQueue is what the queue pill shows. Its server side is
-	// event-driven with a TTL backstop, fetched off-thread by
-	// dispatchPromptQueueRefresh (see workspace_cache.go).
+	pillsExpanded     bool
+	pillsAutoExpanded bool
+	// todoPillArea is where the last render put the to-do pill and its key
+	// hint, which open and close the to-do list; todoPillHovered is set
+	// while the pointer is over it.
+	todoPillArea    image.Rectangle
+	todoPillHovered bool
+	// queuedSeq numbers the items of queued prompts, so each gets its own
+	// id in the transcript.
+	queuedSeq uint64
+	// promptQueue is what the queued messages at the end of the transcript
+	// show. Its server side is event-driven with a TTL backstop, fetched
+	// off-thread by dispatchPromptQueueRefresh (see workspace_cache.go).
 	promptQueue          promptQueue
 	promptQueueCheckedAt time.Time
 	promptQueueInFlight  bool
@@ -1087,6 +1094,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.BlurMsg:
 		m.notifyWindowFocused = false
+		// Terminals report no pointer leaving the window, but it usually
+		// leaves with the focus, so the to-do pill stops lighting up.
+		m.todoPillHovered = false
 	case dialog.CollapseInlineMsg:
 		m.focusActiveInline(uiFocusMain)
 	case pubsub.Event[notify.Notification]:
@@ -1159,7 +1169,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sessionFiles = msg.files
 		// Session switch: the memoized busy state and queued prompts
 		// belong to the previous session. Drop them and re-fetch
-		// off-thread so the queue pill and esc behavior track the new
+		// off-thread so the queued messages and esc behavior track the new
 		// session instead of a stale one.
 		m.invalidateBusyCaches()
 		m.invalidatePromptQueue()
@@ -1511,6 +1521,23 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+		// The to-do pill opens and closes its list, and a queued message's
+		// cancel button takes it out of the queue. Focus stays where it
+		// was, so the editor keeps what is being typed.
+		if m.todoPillAt(msg.X, msg.Y) {
+			m.togglePillsExpanded()
+			m.hoverTodoPill(msg.X, msg.Y)
+			m.lastActivation = activatedBy(msg)
+			break
+		}
+		if item := m.queuedCancelAt(msg.X, msg.Y); item != nil {
+			if cmd := m.cancelQueued(item); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			m.lastActivation = activatedBy(msg)
+			break
+		}
+
 		if cmd := m.handleClickFocus(msg); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
@@ -1565,6 +1592,18 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					clickable.SetHover(msg.X, msg.Y)
 				}
 			}
+		}
+
+		// Without a button held the pointer only hovers, which the to-do
+		// pill and the queued messages' cancel buttons answer. It must not
+		// edge-scroll the chat, which follows a drag.
+		if msg.Button == tea.MouseNone && !m.chat.mouseDown && !m.textareaMouseSelecting {
+			queued := m.hoverQueuedCancel(msg.X, msg.Y)
+			if m.activeInline == nil && !m.hoverTodoPill(msg.X, msg.Y) && !queued {
+				// Nothing changed, so the last frame stands.
+				m.markScrollOnly()
+			}
+			break
 		}
 
 		// While a mouse selection is in progress in the textarea, forward
@@ -1907,6 +1946,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.textarea.Placeholder != prevPlaceholder {
 		m.invalidateFrames()
 	}
+
+	// Any path above may have changed the prompt queue or rebuilt the
+	// transcript under it.
+	m.syncQueuedItems()
 
 	// TTL backstop: schedule an off-thread re-probe for any memoized
 	// workspace state that has gone stale. Never does IO on this
@@ -3537,20 +3580,6 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				}
 				return true
 			}
-		case key.Matches(msg, m.keyMap.Chat.PillLeft):
-			if m.state == uiChat && m.hasSession() && m.pillsExpanded && m.focus != uiFocusEditor {
-				if cmd := m.switchPillSection(-1); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-				return true
-			}
-		case key.Matches(msg, m.keyMap.Chat.PillRight):
-			if m.state == uiChat && m.hasSession() && m.pillsExpanded && m.focus != uiFocusEditor {
-				if cmd := m.switchPillSection(1); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-				return true
-			}
 		case key.Matches(msg, m.keyMap.Suspend):
 			if m.isAgentBusy() {
 				cmds = append(cmds, util.ReportWarn("Agent is busy, please wait..."))
@@ -3917,6 +3946,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				if cmd := m.newSession(); cmd != nil {
 					cmds = append(cmds, cmd)
 				}
+			case key.Matches(msg, m.keyMap.Chat.CancelQueued) && m.chat.SelectedQueued() != nil:
+				if cmd := m.cancelQueued(m.chat.SelectedQueued()); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
 			case key.Matches(msg, m.keyMap.Chat.Expand):
 				m.chat.ToggleExpandedSelectedItem()
 			case key.Matches(msg, m.keyMap.Chat.Up):
@@ -4204,10 +4237,10 @@ func (m *UI) inlineEditorCursor() *tea.Cursor {
 // mouseMode determines the Bubble Tea mouse reporting mode to request for
 // the current frame. When mouse support is disabled via configuration, no
 // mouse mode is requested so the terminal emulator (or tmux) can handle
-// text selection, copy/paste, and scrolling natively. Inline editors and
-// hoverable dialogs need motion events even without a button pressed (e.g.
-// for hover/drag), so they use MouseModeAllMotion; everything else only
-// needs click/drag tracking via MouseModeCellMotion.
+// text selection, copy/paste, and scrolling natively. Inline editors,
+// hoverable dialogs and the to-do pill need motion events even without a
+// button pressed (e.g. for hover/drag), so they use MouseModeAllMotion;
+// everything else only needs click/drag tracking via MouseModeCellMotion.
 func mouseMode(enabled, wantsMotion bool) tea.MouseMode {
 	switch {
 	case !enabled:
@@ -4226,7 +4259,7 @@ func (m *UI) View() tea.View {
 	if !m.isTransparent {
 		v.BackgroundColor = m.com.Styles.Background
 	}
-	v.MouseMode = mouseMode(m.mouseEnabled, m.activeInline != nil || m.dialog.HandlesHover())
+	v.MouseMode = mouseMode(m.mouseEnabled, m.activeInline != nil || m.dialog.HandlesHover() || m.pillsHoverable() || m.queuedHoverable())
 	v.ReportFocus = m.caps.ReportFocusEvents
 	v.WindowTitle = "crush " + home.Short(m.com.Workspace.WorkingDir())
 
@@ -4295,6 +4328,9 @@ func (m *UI) ShortHelp() []key.Binding {
 	switch m.state {
 	case uiInitialize:
 	case uiChat:
+		if m.focus == uiFocusMain && m.chat.SelectedQueued() != nil {
+			binds = append(binds, k.Chat.CancelQueued)
+		}
 		// Show cancel binding if agent is busy.
 		if m.isAgentBusy() {
 			cancelBinding := k.Chat.Cancel
@@ -4306,12 +4342,7 @@ func (m *UI) ShortHelp() []key.Binding {
 			binds = append(binds, cancelBinding)
 		}
 
-		switch m.focus {
-		case uiFocusEditor:
-			tab.SetHelp("tab", "focus chat")
-		default:
-			tab.SetHelp("tab", "focus editor")
-		}
+		m.setTabHelp(&tab)
 
 		binds = append(
 			binds,
@@ -4346,9 +4377,6 @@ func (m *UI) ShortHelp() []key.Binding {
 				k.Chat.PageDown,
 				k.Chat.Copy,
 			)
-			if m.pillsExpanded && hasIncompleteTodos(m.session.Todos) && m.promptQueue.Shown() > 0 {
-				binds = append(binds, k.Chat.PillLeft)
-			}
 		}
 	default:
 		// TODO: other states
@@ -4370,6 +4398,19 @@ func (m *UI) ShortHelp() []key.Binding {
 	)
 
 	return binds
+}
+
+// setTabHelp labels tab for where it moves the focus. From the editor it
+// selects the last queued message while any wait, which x then cancels.
+func (m *UI) setTabHelp(tab *key.Binding) {
+	switch {
+	case m.focus != uiFocusEditor:
+		tab.SetHelp("tab", "focus editor")
+	case m.chat.HasQueued():
+		tab.SetHelp("tab", "select queued")
+	default:
+		tab.SetHelp("tab", "focus chat")
+	}
 }
 
 // FullHelp implements [help.KeyMap].
@@ -4423,12 +4464,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 
 		mainBinds := []key.Binding{}
 		tab := k.Tab
-		switch m.focus {
-		case uiFocusEditor:
-			tab.SetHelp("tab", "focus chat")
-		default:
-			tab.SetHelp("tab", "focus editor")
-		}
+		m.setTabHelp(&tab)
 
 		mainBinds = append(
 			mainBinds,
@@ -4509,8 +4545,8 @@ func (m *UI) FullHelp() [][]key.Binding {
 					k.Chat.ClearHighlight,
 				},
 			)
-			if m.pillsExpanded && hasIncompleteTodos(m.session.Todos) && m.promptQueue.Shown() > 0 {
-				binds = append(binds, []key.Binding{k.Chat.PillLeft})
+			if m.chat.SelectedQueued() != nil {
+				binds = append(binds, []key.Binding{k.Chat.CancelQueued})
 			}
 		}
 	default:
@@ -5876,7 +5912,7 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 		cmds = append(cmds, loadCmd)
 	}
 
-	// A queued prompt belongs in the queue pill and keeps the running
+	// A queued prompt belongs with the queued messages and keeps the running
 	// turn's spinner and clock. A fresh turn gets its own, from now.
 	sessionID := m.currentSessionID()
 	queued := m.turnInFlight(sessionID)
@@ -5914,7 +5950,7 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 	m.agentBusyCache.set(true)
 	m.busyFetchGen++
 	m.invalidatePromptQueue()
-	// A prompt sent behind a busy turn shows in the queue pill right away
+	// A prompt sent behind a busy turn shows as queued right away
 	// rather than once the agent has built its run and enqueued it. Hidden
 	// prompts never show, matching the server's list.
 	var pendingID uint64
@@ -6129,13 +6165,7 @@ func (m *UI) cancelAgent() tea.Cmd {
 	// Queued prompts pending: esc clears the queue, decided from the cached
 	// queue rather than a synchronous workspace probe.
 	if m.promptQueue.ServerQueued() {
-		m.com.Workspace.AgentClearQueue(m.session.ID)
-		m.promptQueue.ClearServer()
-		m.promptQueueCheckedAt = time.Now()
-		// Bump the queue generation so a fetch started before this clear
-		// cannot land and repopulate the pill we just emptied.
-		m.invalidatePromptQueue()
-		m.updateLayoutAndSize()
+		m.clearPromptQueue()
 		return nil
 	}
 
@@ -6245,9 +6275,8 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 		sessionID = m.session.ID
 	}
 	hasTodos := hasSession && hasIncompleteTodos(m.session.Todos)
-	hasQueue := m.promptQueue.Shown() > 0
 
-	commands, err := dialog.NewCommands(m.com, sessionID, hasSession, hasTodos, hasQueue, m.isTransparent, m.customCommands, m.mcpPrompts)
+	commands, err := dialog.NewCommands(m.com, sessionID, hasSession, hasTodos, m.isTransparent, m.customCommands, m.mcpPrompts)
 	if err != nil {
 		return util.ReportError(err)
 	}

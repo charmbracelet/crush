@@ -55,6 +55,8 @@ func (c *errorCoordinator) GenerateTitle(context.Context, string, string)     {}
 func (c *errorCoordinator) SetHostContext(proto.HostContext)                  {}
 func (c *errorCoordinator) HostContext() proto.HostContext                    { return proto.HostContext{} }
 
+func (c *errorCoordinator) CancelQueuedPrompt(string, string, int) bool { return false }
+
 func (c *errorCoordinator) SessionModel(context.Context, string) (agent.Model, error) {
 	return agent.Model{}, nil
 }

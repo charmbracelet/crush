@@ -96,7 +96,7 @@ func TestQueuedPrompt_ShowsOnSubmit(t *testing.T) {
 	m, ws := newQueueUI(t)
 
 	batch := m.sendMessage("next")
-	require.Equal(t, []string{"next"}, m.promptQueue.Items(), "the pill shows before the agent enqueues")
+	require.Equal(t, []string{"next"}, m.promptQueue.Items(), "the prompt shows before the agent enqueues")
 
 	// The agent enqueues it; the confirming fetch shows it once.
 	for _, cmd := range batch().(tea.BatchMsg) {
@@ -110,6 +110,7 @@ func TestQueuedPrompt_ShowsOnSubmit(t *testing.T) {
 	}
 	require.Equal(t, []string{"next"}, ws.queued)
 	require.Equal(t, []string{"next"}, m.promptQueue.Items())
+	require.Equal(t, []string{"queued: next"}, transcript(m), "the transcript ends with it")
 }
 
 func TestQueuedPrompt_RejectedSubmitLeavesPill(t *testing.T) {
@@ -121,7 +122,8 @@ func TestQueuedPrompt_RejectedSubmitLeavesPill(t *testing.T) {
 
 	_, next := m.Update(msg)
 	runCmds(m, next)
-	require.Zero(t, m.promptQueue.Shown(), "a rejected prompt leaves the pill once its fetch lands")
+	require.Zero(t, m.promptQueue.Shown(), "a rejected prompt leaves the queue once its fetch lands")
+	require.Empty(t, transcript(m))
 }
 
 // TestQueuedPrompt_DequeuedBeforeSubmitSettles covers a fetch that sees the
@@ -201,5 +203,59 @@ func TestQueuedPrompt_HiddenNeverShows(t *testing.T) {
 	m, _ := newQueueUI(t)
 
 	_ = m.sendMessageInternal("continue the plan", true)
-	require.Zero(t, m.promptQueue.Shown(), "a hidden prompt stays out of the pill")
+	require.Zero(t, m.promptQueue.Shown(), "a hidden prompt stays out of the queue")
+}
+
+// From the editor, tab selects the last queued message and x cancels it,
+// as delete and backspace do. The agent is told which of the equal prompts
+// goes, and the one above takes the selection.
+func TestQueuedPrompt_KeyboardCancelsOne(t *testing.T) {
+	m, ws := newQueueUI(t)
+	ws.queued = []string{"same", "other", "same"}
+	fetch(m, ws)
+	m.syncQueuedItems()
+	require.Equal(t, []string{"queued: same", "queued: other", "queued: same"}, transcript(m))
+
+	require.Equal(t, "select queued", tabHelp(m))
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	require.Equal(t, uiFocusMain, m.focus)
+	require.Same(t, m.chat.Queued()[2], m.chat.SelectedQueued(), "tab selects the last queued message")
+	require.Contains(t, shortHelp(m), "x cancel message")
+
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	require.Equal(t, []string{"same#1"}, ws.canceled)
+	require.Equal(t, []string{"same", "other"}, ws.queued)
+	require.Equal(t, []string{"queued: same", "queued: other"}, transcript(m), "the card goes at once")
+	runCmds(m, cmd)
+	require.Equal(t, []string{"queued: same", "queued: other"}, transcript(m), "the fetch agrees")
+	require.Same(t, m.chat.Queued()[1], m.chat.SelectedQueued(), "the one above takes the selection")
+
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDelete})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	require.Equal(t, []string{"same#1", "other#0", "same#0"}, ws.canceled)
+	require.Empty(t, ws.queued)
+	require.Empty(t, transcript(m))
+	require.NotContains(t, shortHelp(m), "cancel message", "nothing is left to cancel")
+
+	m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	require.Len(t, ws.canceled, 3, "x does nothing without a queued message selected")
+}
+
+// shortHelp renders the short help bindings as "key desc" strings.
+func shortHelp(m *UI) []string {
+	var help []string
+	for _, b := range m.ShortHelp() {
+		help = append(help, b.Help().Key+" "+b.Help().Desc)
+	}
+	return help
+}
+
+// tabHelp is what the short help says tab does.
+func tabHelp(m *UI) string {
+	for _, b := range m.ShortHelp() {
+		if b.Help().Key == "tab" {
+			return b.Help().Desc
+		}
+	}
+	return ""
 }

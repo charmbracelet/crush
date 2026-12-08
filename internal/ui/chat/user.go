@@ -155,7 +155,8 @@ func (m *UserMessageItem) renderSkillInvocation(content string, width int) strin
 	return toolOutputSkillContent(m.sty, skill.Name, skill.Description)
 }
 
-// renderChannelMessage parses a <channel source="..." ...>body</channel>// element and renders only the body as markdown. The metadata
+// renderChannelMessage parses a <channel source="..." ...>body</channel>
+// element and renders only the body as markdown. The metadata
 // (sender, channel source, timestamp) is rendered separately by
 // ChannelInfoItem so it appears outside the message body, mirroring
 // the assistant info line.

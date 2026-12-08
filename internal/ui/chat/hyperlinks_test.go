@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/message"
@@ -173,6 +174,18 @@ func TestHyperlinkizeURLs_RoundTrip(t *testing.T) {
 	require.Equal(t, "https://example.com/path?q=1", spans[0].url)
 	require.Equal(t, 5, spans[0].colStart)
 	require.Equal(t, 5+len("https://example.com/path?q=1"), spans[0].colEnd)
+}
+
+// TestHyperlinkizeURLs_ExistingLinks verifies lines that already carry
+// OSC 8 links are not wrapped a second time, while other lines still are.
+func TestHyperlinkizeURLs_ExistingLinks(t *testing.T) {
+	t.Parallel()
+
+	linked := "\x1b]8;;https://a.test\ahttps://a.test\x1b]8;;\a"
+	out := hyperlinkizeURLs(linked + "\nsee https://b.test")
+	lines := strings.Split(out, "\n")
+	require.Equal(t, linked, lines[0])
+	require.Equal(t, "see \x1b]8;;https://b.test\ahttps://b.test\x1b]8;;\a", lines[1])
 }
 
 // TestAssistantMessageItemHyperlinkClick guards the click-to-open contract

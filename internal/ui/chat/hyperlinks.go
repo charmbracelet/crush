@@ -188,10 +188,26 @@ func openURL(url string) tea.Cmd {
 // almost certainly prose rather than address (period, comma, semicolon,
 // colon, closing parens and brackets) is trimmed from the link target but
 // left in the visible text.
+//
+// Lines that already carry OSC 8 hyperlinks (ls --hyperlink, gh, cargo)
+// are left untouched, since their URLs live inside escape sequences and
+// wrapping them again would corrupt the line.
 func hyperlinkizeURLs(s string) string {
 	if !strings.Contains(s, "://") {
 		return s
 	}
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		if strings.Contains(line, "://") && !strings.Contains(line, "\x1b]8;") {
+			lines[i] = hyperlinkizeLine(line)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// hyperlinkizeLine wraps the bare URLs in a single line that has no
+// existing hyperlinks.
+func hyperlinkizeLine(s string) string {
 	var buf strings.Builder
 	buf.Grow(len(s) + 64)
 	i := 0

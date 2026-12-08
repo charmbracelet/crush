@@ -1054,11 +1054,7 @@ func (m *Chat) HandleDelayedClick(msg DelayedClickMsg) (bool, tea.Cmd) {
 		// like opening a link never also toggles the item.
 		if handled && cmd == nil {
 			if expandable, ok := selectedItem.(chat.Expandable); ok {
-				wasFollowing := m.follow
-				expandable.ToggleExpanded()
-				if wasFollowing {
-					m.ScrollToBottom()
-				}
+				m.toggleExpanded(expandable)
 			}
 		}
 		return handled, cmd

@@ -2,6 +2,7 @@ package update
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
@@ -399,4 +400,103 @@ func TestReplaceRunning(t *testing.T) {
 	require.NoError(t, os.RemoveAll(moved[0]))
 	update("v4")
 	require.Len(t, aside(), 1, "only v3, which v4 moved aside, is left")
+}
+
+// TestExtract verifies that the binary comes out of both kinds of release
+// archive, from inside the folder they wrap it in, and that an archive
+// without it leaves nothing behind.
+func TestExtract(t *testing.T) {
+	t.Parallel()
+
+	type file struct{ name, body string }
+	zipped := func(t *testing.T, files ...file) string {
+		t.Helper()
+		var b bytes.Buffer
+		zw := zip.NewWriter(&b)
+		for _, f := range files {
+			w, err := zw.Create(f.name)
+			require.NoError(t, err)
+			_, err = w.Write([]byte(f.body))
+			require.NoError(t, err)
+		}
+		require.NoError(t, zw.Close())
+		path := filepath.Join(t.TempDir(), "release.zip")
+		require.NoError(t, os.WriteFile(path, b.Bytes(), 0o644))
+		return path
+	}
+	tarred := func(t *testing.T, files ...file) string {
+		t.Helper()
+		var b bytes.Buffer
+		gz := gzip.NewWriter(&b)
+		tw := tar.NewWriter(gz)
+		for _, f := range files {
+			require.NoError(t, tw.WriteHeader(&tar.Header{Name: f.name, Mode: 0o755, Size: int64(len(f.body)), Typeflag: tar.TypeReg}))
+			_, err := tw.Write([]byte(f.body))
+			require.NoError(t, err)
+		}
+		require.NoError(t, tw.Close())
+		require.NoError(t, gz.Close())
+		path := filepath.Join(t.TempDir(), "release.tar.gz")
+		require.NoError(t, os.WriteFile(path, b.Bytes(), 0o644))
+		return path
+	}
+
+	for _, tc := range []struct {
+		name    string
+		archive func(t *testing.T) string
+		isZip   bool
+		want    string
+	}{
+		{
+			name: "a zip, as Windows releases come",
+			archive: func(t *testing.T) string {
+				return zipped(t, file{"crush_1.2.3_Windows_x86_64/README.md", "hi"}, file{"crush_1.2.3_Windows_x86_64/crush.exe", "new crush"})
+			},
+			isZip: true,
+			want:  "new crush",
+		},
+		{
+			name: "a tarball",
+			archive: func(t *testing.T) string {
+				return tarred(t, file{"crush_1.2.3_Linux_x86_64/README.md", "hi"}, file{"crush_1.2.3_Linux_x86_64/crush", "new crush"})
+			},
+			want: "new crush",
+		},
+		{
+			name: "a zip without the binary",
+			archive: func(t *testing.T) string {
+				return zipped(t, file{"crush_1.2.3_Windows_x86_64/README.md", "hi"}, file{"crush_1.2.3_Windows_x86_64/crush.exe/", ""})
+			},
+			isZip: true,
+		},
+		{
+			name: "a tarball without the binary",
+			archive: func(t *testing.T) string {
+				return tarred(t, file{"crush_1.2.3_Linux_x86_64/README.md", "hi"})
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			bin, err := extract(tc.archive(t), tc.isZip, dir)
+			if tc.want == "" {
+				require.EqualError(t, err, "the release archive has no crush binary")
+				entries, err := os.ReadDir(dir)
+				require.NoError(t, err)
+				require.Empty(t, entries, "nothing is left behind")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, dir, filepath.Dir(bin))
+			got, err := os.ReadFile(bin)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, string(got))
+			if runtime.GOOS != "windows" {
+				info, err := os.Stat(bin)
+				require.NoError(t, err)
+				require.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+			}
+		})
+	}
 }

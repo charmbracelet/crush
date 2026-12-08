@@ -1676,6 +1676,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if lines == 0 {
 				break
 			}
+			// An expanded summary under the pointer scrolls its own box
+			// until it reaches an end.
+			if m.chat.ScrollSummaryAt(msg.Mouse.X-m.layout.main.Min.X, msg.Mouse.Y-m.layout.main.Min.Y, lines) {
+				break
+			}
 			m.markScrollOnly()
 			m.applyChatScroll(lines)
 		}
@@ -3925,6 +3930,9 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			case key.Matches(msg, m.keyMap.Chat.Expand):
 				m.chat.ToggleExpandedSelectedItem()
 			case key.Matches(msg, m.keyMap.Chat.Up):
+				if m.chat.ScrollSelectedSummary(-1) {
+					break
+				}
 				m.markScrollOnly()
 				m.chat.ScrollBy(-1)
 				if !m.chat.SelectedItemInView() {
@@ -3932,6 +3940,9 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					m.chat.ScrollToSelected()
 				}
 			case key.Matches(msg, m.keyMap.Chat.Down):
+				if m.chat.ScrollSelectedSummary(1) {
+					break
+				}
 				m.markScrollOnly()
 				m.chat.ScrollBy(1)
 				if !m.chat.SelectedItemInView() {

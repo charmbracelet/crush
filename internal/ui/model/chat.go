@@ -387,6 +387,11 @@ func (m *Chat) SetSize(width, height int) {
 	// common streaming case.
 	wasFollowing := m.follow || m.AtBottom()
 	m.list.SetSize(max(0, width-m.scrollbarCols()), height)
+	for i := range m.list.Len() {
+		if s, ok := m.list.ItemAt(i).(*chat.SummaryItem); ok {
+			s.SetMaxHeight(m.summaryBoxHeight())
+		}
+	}
 	// Re-anchor to bottom if we were pinned there before the resize.
 	if wasFollowing {
 		m.ScrollToBottom()
@@ -945,10 +950,6 @@ func (m *Chat) ToggleExpandedSelectedItem() {
 // re-pins the view to the bottom.
 func (m *Chat) toggleExpanded(expandable chat.Expandable) {
 	m.list.KeepScrollPosition(func() { expandable.ToggleExpanded() })
-	if isSummary(expandable) {
-		// Show or hide the items the summary folds away.
-		m.applyVerbosity()
-	}
 }
 
 // IsSelectedShellItem returns true if the currently selected item is a

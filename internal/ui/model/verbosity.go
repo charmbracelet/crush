@@ -73,16 +73,19 @@ func (m *Chat) refold() {
 
 // foldRun is a run of items being folded behind one summary.
 type foldRun struct {
-	item    *chat.SummaryItem
-	summary chat.Summary
-	files   map[string]struct{}
+	item     *chat.SummaryItem
+	summary  chat.Summary
+	files    map[string]struct{}
+	children []list.Item
 }
 
 // applyVerbosity folds every run of items that the verbosity setting hides
 // behind a summary item, and unfolds the rest. A run is everything the
 // agent did between two things that stay in view: thinking and tool calls,
-// along with the step footers in between. Summaries are kept by the id of
-// the run's first item, so a run keeps its expanded state as it grows.
+// along with the step footers in between. The folded items stay in the list,
+// hidden, and the summary shows them in its own box when expanded.
+// Summaries are kept by the id of the run's first item, so a run keeps its
+// expanded state as it grows.
 func (m *Chat) applyVerbosity() {
 	existing := make(map[string]*chat.SummaryItem)
 	base := make([]list.Item, 0, m.list.Len())
@@ -105,21 +108,24 @@ func (m *Chat) applyVerbosity() {
 		if s == nil {
 			s = chat.NewSummaryItem(m.com.Styles, id)
 		}
+		s.SetMaxHeight(m.summaryBoxHeight())
 		items = append(items, s)
 		run = &foldRun{item: s, files: make(map[string]struct{})}
 	}
 	closeRun := func() {
 		if run != nil {
 			run.item.SetSummary(run.summary)
+			run.item.SetChildren(run.children)
 			run = nil
 		}
 	}
-	// fold adds item to the open run, hidden unless the run is expanded.
-	// Without a run there is no summary to expand, so it is just hidden.
+	// fold hides item and adds it to the open run's box. Without a run
+	// there is no summary to show it, so it is just hidden.
 	fold := func(item list.Item) {
 		items = append(items, item)
-		if run == nil || !run.item.Expanded() {
-			hidden[item] = struct{}{}
+		hidden[item] = struct{}{}
+		if run != nil {
+			run.children = append(run.children, item)
 		}
 	}
 
@@ -175,7 +181,10 @@ func (m *Chat) applyVerbosity() {
 				fold(it)
 				continue
 			}
-			it.SetThinkingHidden(thinking && !run.item.Expanded())
+			if thinking {
+				run.children = append(run.children, chat.ThinkingView(it))
+			}
+			it.SetThinkingHidden(thinking)
 			closeRun()
 			items = append(items, it)
 		case *chat.AssistantInfoItem:
@@ -202,6 +211,30 @@ func (m *Chat) applyVerbosity() {
 	m.folded = m.verbosity != config.VerbosityMax
 	m.foldedLen = m.list.Len()
 	m.foldedVersion = m.list.ItemsVersion()
+}
+
+// summaryBoxHeight is how tall an expanded summary's box gets: half the
+// chat, so the rest of the turn stays in view around it.
+func (m *Chat) summaryBoxHeight() int {
+	return max(3, m.list.Height()/2)
+}
+
+// ScrollSelectedSummary scrolls the box of the selected summary by lines
+// and reports whether it moved.
+func (m *Chat) ScrollSelectedSummary(lines int) bool {
+	s, ok := m.list.SelectedItem().(*chat.SummaryItem)
+	return ok && s.ScrollBy(lines)
+}
+
+// ScrollSummaryAt scrolls the box of the summary at x, y in the chat by
+// lines and reports whether it moved.
+func (m *Chat) ScrollSummaryAt(x, y, lines int) bool {
+	idx, _ := m.list.ItemIndexAtPosition(x, y)
+	if idx < 0 {
+		return false
+	}
+	s, ok := m.list.ItemAt(idx).(*chat.SummaryItem)
+	return ok && s.ScrollBy(lines)
 }
 
 // sameItems reports whether l holds exactly items, in order.

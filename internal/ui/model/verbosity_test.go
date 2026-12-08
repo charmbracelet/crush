@@ -136,6 +136,12 @@ func TestVerbosity_MediumKeepsFileEdits(t *testing.T) {
 	require.Contains(t, out, "Fixed it.")
 	require.NotContains(t, out, "let me look around")
 	require.Equal(t, 1, strings.Count(out, "/a.go"), "only the edit shows its file")
+
+	// The thinking of a message whose text stays in view opens in the box.
+	ch.toggleExpanded(sums[0])
+	out = renderChat(ch)
+	require.Contains(t, out, "let me look around")
+	require.Equal(t, 1, strings.Count(out, "Looking at the file."))
 }
 
 func TestVerbosity_BackToMaxUnfolds(t *testing.T) {
@@ -191,4 +197,41 @@ func TestVerbosity_RunGrowsWhileStreaming(t *testing.T) {
 	require.Len(t, sums, 2)
 	require.Equal(t, chat.Summary{Tools: 2, Running: 2}, sums[1].Summary())
 	require.NotNil(t, ch.MessageItem("t4"))
+}
+
+func TestVerbosity_ExpandedSummaryScrollsInHalfTheChat(t *testing.T) {
+	t.Parallel()
+
+	ch := newVerbosityTestChat(t)
+	ch.SetSize(100, 20)
+	ch.SetVerbosity(config.VerbosityLow)
+	renderChat(ch)
+	s := summaries(ch)[0]
+	require.False(t, ch.ScrollSummaryAt(0, 0, 1), "a collapsed summary has nothing to scroll")
+
+	ch.toggleExpanded(s)
+	out := renderChat(ch)
+	require.Equal(t, 1+ch.summaryBoxHeight(), len(strings.Split(s.Render(ch.list.Width()), "\n")),
+		"the box is half the chat tall")
+	require.Contains(t, out, "let me look around")
+	require.Contains(t, out, "Fixed it.", "the answer stays in view under the box")
+
+	for i := range ch.list.Len() {
+		if ch.list.ItemAt(i) == s {
+			ch.list.SetSelected(i)
+		}
+	}
+	require.False(t, ch.ScrollSelectedSummary(-1), "the box is already at the top")
+	moved := 0
+	for ch.ScrollSelectedSummary(1) {
+		moved++
+		renderChat(ch)
+	}
+	require.Positive(t, moved, "the box scrolls down")
+	out = renderChat(ch)
+	require.NotContains(t, out, "let me look around", "the top scrolled out of the box")
+	require.True(t, ch.ScrollSelectedSummary(-1), "and back up")
+
+	require.False(t, s.HandleMouseClick(ansi.MouseLeft, 5, 3), "clicks in the box do not collapse it")
+	require.True(t, s.HandleMouseClick(ansi.MouseLeft, 5, 0))
 }

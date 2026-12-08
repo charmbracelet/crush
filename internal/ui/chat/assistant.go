@@ -520,6 +520,19 @@ func (a *AssistantMessageItem) IsStep() bool {
 	return len(a.message.ToolCalls()) > 0 && !a.hasBanner()
 }
 
+// RenderThinking renders only the thinking section, as Render shows it.
+func (a *AssistantMessageItem) RenderThinking(width int) string {
+	if !a.HasThinking() {
+		return ""
+	}
+	out := a.cachedThinking(cappedMessageWidth(width))
+	if a.thinkingHidden {
+		// The message itself shows no thinking box to click.
+		a.thinkingBoxHeight = 0
+	}
+	return prefixLines(out, a.sty.Messages.AssistantBlurred.Render())
+}
+
 // SetThinkingHidden leaves the thinking section out of the render, or puts
 // it back.
 func (a *AssistantMessageItem) SetThinkingHidden(hidden bool) {

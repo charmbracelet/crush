@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+
+	"github.com/charmbracelet/crush/internal/ui/model"
 )
 
 // terminationSignals are the signals that mean "stop now, but tidily":
@@ -17,22 +19,37 @@ func terminationSignals() []os.Signal {
 }
 
 // notifyContext is signal.NotifyContext, except that the context's cause
-// keeps the signal that cancelled it, so signalExitCode can report it.
-func notifyContext(parent context.Context, sigs ...os.Signal) (context.Context, context.CancelFunc) {
+// keeps the signal that cancelled it, so signalExitCode can report it, and
+// that signals skip reports true for leave the context alone.
+func notifyContext(parent context.Context, skip func(os.Signal) bool, sigs ...os.Signal) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancelCause(parent)
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, sigs...)
 	go func() {
-		select {
-		case sig := <-ch:
-			cancel(signalError{sig})
-		case <-ctx.Done():
+		for {
+			select {
+			case sig := <-ch:
+				if skip != nil && skip(sig) {
+					continue
+				}
+				cancel(signalError{sig})
+				return
+			case <-ctx.Done():
+				return
+			}
 		}
 	}()
 	return ctx, func() {
 		cancel(nil)
 		signal.Stop(ch)
 	}
+}
+
+// lentInterrupt reports whether sig is a Ctrl+C meant for a command the
+// TUI lent the terminal to, such as sudo asking for a password: the
+// command stops on it, and Crush carries on.
+func lentInterrupt(sig os.Signal) bool {
+	return sig == os.Interrupt && model.TerminalLent()
 }
 
 // signalExitCode returns the status a shell reports for a process killed by

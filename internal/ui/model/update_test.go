@@ -359,3 +359,25 @@ func TestRestartForUpdate(t *testing.T) {
 	require.True(t, m.quitting)
 	require.NotNil(t, cmd)
 }
+
+// TestLendTerminal verifies that the terminal counts as lent while a
+// command has it, and for a moment after, so Crush leaves a Ctrl+C there
+// to the command.
+func TestLendTerminal(t *testing.T) {
+	// Not parallel: the terminal is the whole process's.
+	old := lentGrace
+	t.Cleanup(func() { lentGrace = old })
+
+	lentGrace = 0
+	var during bool
+	require.NoError(t, lendTerminal(func() error {
+		during = TerminalLent()
+		return nil
+	}))
+	require.True(t, during, "the terminal is lent while the command runs")
+	require.False(t, TerminalLent(), "and given back once it is done")
+
+	lentGrace = time.Minute
+	require.NoError(t, lendTerminal(func() error { return nil }))
+	require.True(t, TerminalLent(), "a Ctrl+C read just after is still the command's")
+}

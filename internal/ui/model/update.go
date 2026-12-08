@@ -4,11 +4,15 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
+	"os/signal"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"charm.land/bubbles/v2/spinner"
@@ -198,7 +202,7 @@ func (m *UI) handleUpdateSudo(msg updateSudoMsg) tea.Cmd {
 		return m.updateInTerminal()
 	}
 	st.Progress.Status = "Waiting for your password in the terminal"
-	return tea.ExecProcess(update.SudoLogin(context.Background()), func(err error) tea.Msg {
+	return tea.Exec(lentCommand{update.SudoLogin(context.Background())}, func(err error) tea.Msg {
 		return updateLoginMsg{err: err}
 	})
 }
@@ -314,6 +318,14 @@ func (t *terminalUpdate) SetStderr(w io.Writer) { t.stderr = w }
 
 // Run implements [tea.ExecCommand].
 func (t *terminalUpdate) Run() error {
+	return lendTerminal(t.run)
+}
+
+// errUpdateCancelled is how an update ends when it is cancelled with
+// Ctrl+C.
+var errUpdateCancelled = errors.New("the update was cancelled")
+
+func (t *terminalUpdate) run() error {
 	stdin, stdout := t.stdin, t.stdout
 	if stdin == nil {
 		stdin = os.Stdin
@@ -321,7 +333,11 @@ func (t *terminalUpdate) Run() error {
 	if stdout == nil {
 		stdout = os.Stdout
 	}
-	ctx := context.Background()
+	// Crush leaves Ctrl+C to the commands it lends the terminal to, which
+	// stop on it themselves, so the update stops on it where it waits or
+	// downloads.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 	fmt.Fprintf(stdout, "\nUpdating Crush to v%s %s.\n\n", t.version, t.method.Via())
 	var last string
 	err := update.Apply(ctx, t.method, t.version, update.ApplyOptions{
@@ -330,7 +346,7 @@ func (t *terminalUpdate) Run() error {
 		Stdout:   stdout,
 		Stderr:   t.stderr,
 		Progress: func(p update.Progress) {
-			if len(t.method.Steps) == 0 && p.Status != last {
+			if p.Status != last {
 				fmt.Fprintln(stdout, p.Status)
 				last = p.Status
 			}
@@ -339,6 +355,9 @@ func (t *terminalUpdate) Run() error {
 	if err == nil {
 		err = update.Verify(ctx, t.method, t.version)
 	}
+	if err != nil && ctx.Err() != nil {
+		err = errUpdateCancelled
+	}
 	if err != nil {
 		// Crush redraws over the terminal next, so keep the output on
 		// screen until it has been read.
@@ -346,6 +365,65 @@ func (t *terminalUpdate) Run() error {
 		_, _ = bufio.NewReader(stdin).ReadString('\n')
 	}
 	return err
+}
+
+// lent is set while a command Crush runs has the terminal, such as sudo
+// asking for a password, and lentUntil is when the last one gave it back.
+var (
+	lent      atomic.Bool
+	lentUntil atomic.Int64
+)
+
+// lentGrace is how long after a command gives the terminal back a Ctrl+C
+// is still taken to be its own. It is a variable so tests can shorten it.
+var lentGrace = time.Second
+
+// TerminalLent reports whether a command Crush runs has the terminal, or
+// gave it back a moment ago. Ctrl+C there is the command's to stop on, but
+// it reaches Crush as SIGINT too, as Crush shares the command's process
+// group, and Crush can read the signal only once the command is done.
+func TerminalLent() bool {
+	return lent.Load() || time.Since(time.Unix(0, lentUntil.Load())) < lentGrace
+}
+
+// lendTerminal runs run, which hands the terminal to a command.
+func lendTerminal(run func() error) error {
+	lent.Store(true)
+	defer func() {
+		lentUntil.Store(time.Now().UnixNano())
+		lent.Store(false)
+	}()
+	return run()
+}
+
+// lentCommand is a command that has the terminal while it runs, as
+// [tea.ExecProcess] runs it.
+type lentCommand struct{ cmd *exec.Cmd }
+
+// SetStdin implements [tea.ExecCommand].
+func (c lentCommand) SetStdin(r io.Reader) {
+	if c.cmd.Stdin == nil {
+		c.cmd.Stdin = r
+	}
+}
+
+// SetStdout implements [tea.ExecCommand].
+func (c lentCommand) SetStdout(w io.Writer) {
+	if c.cmd.Stdout == nil {
+		c.cmd.Stdout = w
+	}
+}
+
+// SetStderr implements [tea.ExecCommand].
+func (c lentCommand) SetStderr(w io.Writer) {
+	if c.cmd.Stderr == nil {
+		c.cmd.Stderr = w
+	}
+}
+
+// Run implements [tea.ExecCommand].
+func (c lentCommand) Run() error {
+	return lendTerminal(c.cmd.Run)
 }
 
 // updateTick keeps the spinner of the update dialog turning.

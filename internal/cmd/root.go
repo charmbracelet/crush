@@ -373,7 +373,7 @@ func Execute() {
 		_, _ = w.WriteString(heartbit.String())
 		rootCmd.SetVersionTemplate(b.String() + "\n" + defaultVersionTemplate)
 	}
-	ctx, stop := notifyContext(context.Background(), terminationSignals()...)
+	ctx, stop := notifyContext(context.Background(), lentInterrupt, terminationSignals()...)
 	err := fang.Execute(
 		ctx,
 		rootCmd,

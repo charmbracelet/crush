@@ -1,7 +1,7 @@
 ---
 title: CLI Reference
 summary: The crush command offers non-interactive and day-to-day operations beyond the TUI.
-description: Reference for the crush command and its subcommands, including server, logs, models, and update-providers.
+description: Reference for the crush command and its subcommands, including server, logs, models, update, and update-providers.
 tags: cli, reference, commands, flags
 ---
 
@@ -42,6 +42,17 @@ crush logs --follow
 
 List available models, in the same `<provider>/<id>` form used by the
 [configuration commands](/providers/reference).
+
+## `crush update`
+
+Update Crush to the latest release, the same way it was installed: with its
+package manager, or by replacing the binary with the one from the GitHub
+release. See [Updating Crush](/advanced/updates).
+
+```bash
+crush update            # install the latest release
+crush update --check    # only say whether one is out
+```
 
 ## `crush update-providers`
 

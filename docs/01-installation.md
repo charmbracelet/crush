@@ -177,4 +177,10 @@ Or, download it:
 - [Packages][releases] are available in Debian and RPM formats
 - [Binaries][releases] are available for Linux, macOS, Windows, FreeBSD, OpenBSD, and NetBSD
 
+## Updating
+
+Crush offers new versions when they come out, and installs them the same way
+you installed Crush. You can also run `crush update`. See
+[Updating Crush](/advanced/updates).
+
 [releases]: https://github.com/charmbracelet/crush/releases

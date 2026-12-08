@@ -242,7 +242,8 @@ option reset <list-key>    # clear a list option back to empty
 ```
 
 - **Boolean keys** (value optional, defaults `true`): `debug`, `debug-lsp`,
-  `auto-lsp`, `progress`.
+  `auto-lsp`, `progress`, `auto-update` (off unless set: install new
+  versions of Crush in the background when it starts).
 - **Boolean keys phrased positively** (stored as the negated field): `metrics`,
   `auto-summarize`, `provider-auto-update`,
   `default-providers`, `subagents`. Example: `option metrics false` disables
@@ -264,6 +265,8 @@ option reset <list-key>    # clear a list option back to empty
   `option ui timestamps 12h|24h|off` (default `24h`),
   `option ui release-notes BOOL` (default `true`; the "what's new" popup on
   the first start of a new version),
+  `option ui update-prompt BOOL` (default `true`; the popup that offers a
+  new version of Crush),
   `option ui completions-max-depth N`, `option ui completions-max-items N`.
 - **Environment**: `export FOO=bar` in a `crushrc` sets `FOO` in Crush's
   environment on startup (the top-level `env` object in JSON). Only vars

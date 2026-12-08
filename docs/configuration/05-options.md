@@ -29,6 +29,8 @@ Boolean Keys:
                                  git configuration (default true)
   cache-warming                  keep the prompt cache warm during long tool
                                  runs (default false)
+  auto-update                    install new versions of Crush in the
+                                 background when it starts (default false)
   metrics                        send anonymous usage metrics (default true)
   auto-summarize                 automatically summarize long conversations
                                  (default true)
@@ -115,6 +117,10 @@ A few details worth knowing:
 - `data-directory` is resolved against the working directory when it's
   relative. By default Crush uses the closest existing `.crush` directory up to
   the root of the Git repository, or creates one in the working directory.
+- `auto-update` installs a new version of Crush as soon as Crush starts,
+  while you keep working, and the status bar says when it is ready. Updates
+  that need your password or a terminal are offered in the popup instead.
+  See [Updating Crush](/advanced/updates).
 - `max-background-jobs` applies per session. Across all sessions, at most 500
   jobs run at once, or this many if it is higher.
 - `auto-summarize-threshold` sets how full the model's context window may get,
@@ -140,6 +146,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option progress`                    | `options.progress`                          |
 | `option pinentry-integrated`         | `options.pinentry_integrated`               |
 | `option cache-warming`               | `options.cache_warming`                     |
+| `option auto-update`                 | `options.auto_update`                       |
 | `option metrics false`               | `options.disable_metrics: true`             |
 | `option auto-summarize false`        | `options.disable_auto_summarize: true`      |
 | `option provider-auto-update false`  | `options.disable_provider_auto_update: true` |
@@ -172,6 +179,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option ui scrollbar`                | `options.tui.scrollbar`                     |
 | `option ui exit-banner`              | `options.tui.exit_banner`                   |
 | `option ui release-notes`            | `options.tui.release_notes`                 |
+| `option ui update-prompt`            | `options.tui.update_prompt`                 |
 | `option ui completions-max-depth`    | `options.tui.completions.max_depth`         |
 | `option ui completions-max-items`    | `options.tui.completions.max_items`         |
 
@@ -408,6 +416,10 @@ Available Keys:
   release-notes bool            offer the release notes on the first start of
                                 a new stable version (default true); they stay
                                 available under What's New in the commands
+  update-prompt bool            offer new versions of Crush in a popup
+                                (default true); when off, the status bar says
+                                one is available and Update Crush in the
+                                commands installs it
   completions-max-depth int     maximum directory depth shown by completions
   completions-max-items int     maximum items returned to completions
 ```
@@ -426,6 +438,7 @@ option ui key-glyphs false
 option ui scrollbar always
 option ui exit-banner compact
 option ui release-notes false
+option ui update-prompt false
 option ui completions-max-depth 4
 option ui completions-max-items 200
 ```
@@ -443,6 +456,7 @@ option ui completions-max-items 200
       "scrollbar": "always",
       "exit_banner": "compact",
       "release_notes": false,
+      "update_prompt": false,
       "completions": { "max_depth": 4, "max_items": 200 }
     }
   }

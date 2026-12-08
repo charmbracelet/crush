@@ -993,6 +993,8 @@ Boolean Keys:
                                  git configuration (default true)
   cache-warming                  keep the prompt cache warm during long tool
                                  runs (default false)
+  auto-update                    install new versions of Crush in the
+                                 background when it starts (default false)
   metrics                        send anonymous usage metrics
   auto-summarize                 automatically summarize long conversations
   provider-auto-update           update the provider catalog automatically
@@ -1273,6 +1275,10 @@ Available Keys:
   release-notes bool            offer the release notes on the first start of
                                 a new stable version (default true); they stay
                                 available under What's New in the commands
+  update-prompt bool            offer new versions of Crush in a popup
+                                (default true); when off, the status bar says
+                                one is available and Update Crush in the
+                                commands installs it
   completions-max-depth int     maximum directory depth shown by completions
   completions-max-items int     maximum items returned to completions
 ```
@@ -1288,6 +1294,7 @@ option ui scrollbar always
 option ui exit-banner compact
 option ui timestamps 12h
 option ui release-notes false
+option ui update-prompt false
 option ui completions-max-depth 4
 option ui completions-max-items 200
 ```

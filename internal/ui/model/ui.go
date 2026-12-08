@@ -2612,7 +2612,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		m.dialog.CloseDialog(dialog.ReleaseNotesID)
 		cmds = append(cmds,
 			hideReleaseNotes(m.com.Workspace),
-			util.CmdHandler(util.NewInfoMsg("Release notes will no longer pop up after updates")),
+			util.CmdHandler(util.NewInfoMsg("Release notes won't pop up again. Find them under What's New in the commands")),
 		)
 		if m.focus == uiFocusEditor {
 			cmds = append(cmds, m.textarea.Focus())

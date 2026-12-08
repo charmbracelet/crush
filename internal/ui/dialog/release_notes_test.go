@@ -17,8 +17,8 @@ func TestReleaseNotesPromptChoices(t *testing.T) {
 
 	r := NewReleaseNotes(newPickerTestCommon(), "v1.2.3", testReleaseNotes, "", false)
 	require.IsType(t, ActionClose{}, r.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEscape}))
-	require.IsType(t, ActionClose{}, r.HandleMsg(tea.KeyPressMsg{Code: 'l', Text: "l"}))
-	require.IsType(t, ActionHideReleaseNotes{}, r.HandleMsg(tea.KeyPressMsg{Code: 'd', Text: "d"}))
+	require.IsType(t, ActionClose{}, r.HandleMsg(tea.KeyPressMsg{Code: 'd', Text: "d"}))
+	require.IsType(t, ActionHideReleaseNotes{}, r.HandleMsg(tea.KeyPressMsg{Code: 'n', Text: "n"}))
 
 	// Enter picks the selected button; left wraps around to the last one.
 	require.Nil(t, r.HandleMsg(tea.KeyPressMsg{Code: tea.KeyLeft}))
@@ -41,7 +41,7 @@ func TestReleaseNotesPromptButtonsClickable(t *testing.T) {
 			require.Contains(t, text, label)
 		}
 
-		// Clicking "Don't show again" hides the notes for good.
+		// Clicking "Never show again" hides the notes for good.
 		layer := r.compositor.GetLayer("btn_2")
 		require.NotNil(t, layer, "at %dx%d", sz[0], sz[1])
 		click := tea.MouseClickMsg{Button: tea.MouseLeft, X: layer.GetX(), Y: layer.GetY()}

@@ -30,11 +30,11 @@ type ActionHideReleaseNotes struct{}
 // Prompt buttons, in display order.
 const (
 	releaseNotesShow = iota
-	releaseNotesLater
+	releaseNotesDismiss
 	releaseNotesHide
 )
 
-var releaseNotesButtons = [...]string{"Show me", "Later", "Don't show again"}
+var releaseNotesButtons = [...]string{"Show me", "Dismiss", "Never show again"}
 
 // ReleaseNotes offers the release notes of the running version and shows
 // them, rendered as Markdown, in a scrollable view.
@@ -57,7 +57,7 @@ type ReleaseNotes struct {
 
 	help   help.Model
 	keyMap struct {
-		Choose, Next, Prev, Select, Show, Later, Hide, Scroll, Open, Close key.Binding
+		Choose, Next, Prev, Select, Show, Dismiss, Hide, Scroll, Open, Close key.Binding
 	}
 }
 
@@ -86,8 +86,8 @@ func NewReleaseNotes(com *common.Common, version, notes, url string, showNotes b
 	r.keyMap.Prev = key.NewBinding(key.WithKeys("left", "shift+tab"))
 	r.keyMap.Select = key.NewBinding(key.WithKeys("enter", "space"), key.WithHelp("enter", "select"))
 	r.keyMap.Show = key.NewBinding(key.WithKeys("s", "S"), key.WithHelp("s", "show"))
-	r.keyMap.Later = key.NewBinding(key.WithKeys("l", "L"), key.WithHelp("l", "later"))
-	r.keyMap.Hide = key.NewBinding(key.WithKeys("d", "D"), key.WithHelp("d", "don't show again"))
+	r.keyMap.Dismiss = key.NewBinding(key.WithKeys("d", "D"), key.WithHelp("d", "dismiss"))
+	r.keyMap.Hide = key.NewBinding(key.WithKeys("n", "N"), key.WithHelp("n", "never show again"))
 	r.keyMap.Scroll = upDownKey("scroll")
 	r.keyMap.Open = key.NewBinding(key.WithKeys("o", "O"), key.WithHelp("o", "open on GitHub"))
 	r.keyMap.Close = escKey("close")
@@ -140,8 +140,8 @@ func (r *ReleaseNotes) HandleMsg(msg tea.Msg) Action {
 			return r.choose(r.selected)
 		case key.Matches(msg, r.keyMap.Show):
 			return r.choose(releaseNotesShow)
-		case key.Matches(msg, r.keyMap.Later):
-			return r.choose(releaseNotesLater)
+		case key.Matches(msg, r.keyMap.Dismiss):
+			return r.choose(releaseNotesDismiss)
 		case key.Matches(msg, r.keyMap.Hide):
 			return r.choose(releaseNotesHide)
 		}
@@ -287,8 +287,7 @@ func (r *ReleaseNotes) ShortHelp() []key.Binding {
 		}
 		return bindings
 	}
-	later := escKey("later")
-	return dialogHelp(r.keyMap.Select, later, r.keyMap.Choose)
+	return dialogHelp(r.keyMap.Select, escKey("dismiss"), r.keyMap.Choose)
 }
 
 // FullHelp implements [help.KeyMap].

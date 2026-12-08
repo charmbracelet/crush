@@ -62,7 +62,7 @@ func TestReleaseNotesShowsMarkdownAndScrolls(t *testing.T) {
 	require.Contains(t, text, "open on GitHub")
 
 	r.HandleMsg(tea.KeyPressMsg{Code: tea.KeyDown})
-	require.Equal(t, 1, r.viewport.YOffset())
+	require.Equal(t, 1, r.notes.viewport.YOffset())
 }
 
 func TestReleaseNotesEmpty(t *testing.T) {

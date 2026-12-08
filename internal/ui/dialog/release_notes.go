@@ -41,7 +41,7 @@ var releaseNotesButtons = [...]string{"Show me", "Dismiss", "Never show again"}
 type ReleaseNotes struct {
 	com     *common.Common
 	version string
-	notes   string
+	notes   notesView
 	url     string
 
 	// showNotes is true once the notes are on screen rather than the
@@ -51,9 +51,6 @@ type ReleaseNotes struct {
 	hoverX     int
 	hoverY     int
 	compositor *lipgloss.Compositor
-
-	viewport      viewport.Model
-	renderedWidth int
 
 	help   help.Model
 	keyMap struct {
@@ -73,10 +70,9 @@ func NewReleaseNotes(com *common.Common, version, notes, url string, showNotes b
 	r := &ReleaseNotes{
 		com:       com,
 		version:   strings.TrimPrefix(version, "v"),
-		notes:     strings.TrimSpace(strings.ReplaceAll(notes, "\r\n", "\n")),
+		notes:     newNotesView(com, notes),
 		url:       url,
 		showNotes: showNotes,
-		viewport:  viewport.New(),
 	}
 	r.help = help.New()
 	r.help.Styles = com.Styles.DialogHelpStyles()
@@ -118,7 +114,7 @@ func (r *ReleaseNotes) HandleMsg(msg tea.Msg) Action {
 		}
 	case common.CoalescedWheelMsg:
 		if r.showNotes {
-			r.viewport, _ = r.viewport.Update(tea.MouseWheelMsg(msg.Mouse))
+			r.notes.update(tea.MouseWheelMsg(msg.Mouse))
 		}
 	case tea.KeyPressMsg:
 		if key.Matches(msg, r.keyMap.Close) {
@@ -126,9 +122,9 @@ func (r *ReleaseNotes) HandleMsg(msg tea.Msg) Action {
 		}
 		if r.showNotes {
 			if key.Matches(msg, r.keyMap.Open) {
-				return ActionCmd{r.openURL()}
+				return ActionCmd{openURL(r.url)}
 			}
-			r.viewport, _ = r.viewport.Update(msg)
+			r.notes.update(msg)
 			return nil
 		}
 		switch {
@@ -162,12 +158,13 @@ func (r *ReleaseNotes) choose(button int) Action {
 	}
 }
 
-func (r *ReleaseNotes) openURL() tea.Cmd {
-	if r.url == "" {
+// openURL opens url in the browser.
+func openURL(url string) tea.Cmd {
+	if url == "" {
 		return nil
 	}
 	return func() tea.Msg {
-		_ = browser.OpenURL(r.url)
+		_ = browser.OpenURL(url)
 		return nil
 	}
 }
@@ -220,17 +217,19 @@ func (r *ReleaseNotes) drawPrompt(scr uv.Screen, area uv.Rectangle) {
 
 // buttonHitLayers finds each button in the rendered view and returns a
 // compositor with one hit layer per button, offset by the view's origin.
-// Buttons cut off by a small screen get no layer.
+// Buttons cut off by a small screen get no layer. The search starts at the
+// bottom, where the buttons are, so text above that happens to read like a
+// button is not mistaken for one.
 func buttonHitLayers(t *styles.Styles, view string, opts []common.ButtonOpts, x, y int) *lipgloss.Compositor {
 	lines := strings.Split(ansi.Strip(view), "\n")
 	var layers []*lipgloss.Layer
 	for i, o := range opts {
 		label := ansi.Strip(common.Button(t, o))
-		for row, line := range lines {
-			if col := strings.Index(line, label); col >= 0 {
+		for row := len(lines) - 1; row >= 0; row-- {
+			if before, _, ok := strings.Cut(lines[row], label); ok {
 				w := ansi.StringWidth(label)
 				layers = append(layers, lipgloss.NewLayer(strings.Repeat(" ", w)).
-					X(x+ansi.StringWidth(line[:col])).Y(y+row).ID(fmt.Sprintf("btn_%d", i)))
+					X(x+ansi.StringWidth(before)).Y(y+row).ID(fmt.Sprintf("btn_%d", i)))
 				break
 			}
 		}
@@ -242,16 +241,6 @@ func (r *ReleaseNotes) drawNotes(scr uv.Screen, area uv.Rectangle) {
 	t := r.com.Styles
 	width := max(0, min(releaseNotesMaxWidth, area.Dx()))
 	innerWidth := max(0, width-t.Dialog.View.GetHorizontalFrameSize())
-	// One column for the scrollbar.
-	viewWidth := max(1, innerWidth-1)
-
-	if r.renderedWidth != viewWidth {
-		r.renderedWidth = viewWidth
-		r.viewport.SetWidth(viewWidth)
-		// Inset the text from the border like the title and help.
-		notes := r.renderNotes(max(1, viewWidth-2))
-		r.viewport.SetContent(lipgloss.NewStyle().PaddingLeft(1).Render(notes))
-	}
 
 	rc := NewRenderContext(t, width)
 	rc.Title = "Crush v" + r.version
@@ -259,23 +248,60 @@ func (r *ReleaseNotes) drawNotes(scr uv.Screen, area uv.Rectangle) {
 	rc.Help = renderDialogHelp(t, &r.help, r, innerWidth)
 	// Leave a row above and below so long notes do not touch the screen
 	// edges.
-	height := max(1, min(r.viewport.TotalLineCount(), area.Dy()-rc.ChromeHeight()-2))
-	r.viewport.SetHeight(height)
-	rc.AddPart(joinScrollbar(t, r.viewport.View(), height, r.viewport.TotalLineCount(), height, r.viewport.YOffset()))
+	rc.AddPart(r.notes.view(innerWidth, area.Dy()-rc.ChromeHeight()-2))
 	DrawCenter(scr, area, rc.Render())
 }
 
-func (r *ReleaseNotes) renderNotes(width int) string {
-	if r.notes == "" {
-		return r.com.Styles.Dialog.ReleaseNotes.Body.Render("This release has no notes.")
+// notesView shows release notes, rendered as Markdown, in a view that
+// scrolls.
+type notesView struct {
+	com           *common.Common
+	notes         string
+	viewport      viewport.Model
+	renderedWidth int
+}
+
+func newNotesView(com *common.Common, notes string) notesView {
+	return notesView{
+		com:      com,
+		notes:    strings.TrimSpace(strings.ReplaceAll(notes, "\r\n", "\n")),
+		viewport: viewport.New(),
 	}
-	md := common.MarkdownRenderer(r.com.Styles, width)
+}
+
+// update scrolls the notes with keys and the mouse wheel.
+func (n *notesView) update(msg tea.Msg) {
+	n.viewport, _ = n.viewport.Update(msg)
+}
+
+// view renders the notes width columns wide, with a scrollbar, and at most
+// maxHeight rows tall.
+func (n *notesView) view(width, maxHeight int) string {
+	// One column for the scrollbar.
+	viewWidth := max(1, width-1)
+	if n.renderedWidth != viewWidth {
+		n.renderedWidth = viewWidth
+		n.viewport.SetWidth(viewWidth)
+		// Inset the text from the border like the title and help.
+		notes := n.render(max(1, viewWidth-2))
+		n.viewport.SetContent(lipgloss.NewStyle().PaddingLeft(1).Render(notes))
+	}
+	height := max(1, min(n.viewport.TotalLineCount(), maxHeight))
+	n.viewport.SetHeight(height)
+	return joinScrollbar(n.com.Styles, n.viewport.View(), height, n.viewport.TotalLineCount(), height, n.viewport.YOffset())
+}
+
+func (n *notesView) render(width int) string {
+	if n.notes == "" {
+		return n.com.Styles.Dialog.ReleaseNotes.Body.Render("This release has no notes.")
+	}
+	md := common.MarkdownRenderer(n.com.Styles, width)
 	mu := common.LockMarkdownRenderer(md)
 	mu.Lock()
-	out, err := md.Render(r.notes)
+	out, err := md.Render(n.notes)
 	mu.Unlock()
 	if err != nil {
-		return r.notes
+		return n.notes
 	}
 	return strings.Trim(out, "\n")
 }

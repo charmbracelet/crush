@@ -62,6 +62,19 @@ const (
 	smallContextWindowRatio     = 0.2
 )
 
+// summarizeBuffer returns how many free tokens left in a context window of
+// contextWindow tokens trigger auto-summarization. percent is how much of
+// the window may fill first; 0 keeps the built-in thresholds.
+func summarizeBuffer(contextWindow int64, percent int) int64 {
+	if percent > 0 {
+		return contextWindow * int64(100-percent) / 100
+	}
+	if contextWindow > largeContextWindowThreshold {
+		return largeContextWindowBuffer
+	}
+	return int64(float64(contextWindow) * smallContextWindowRatio)
+}
+
 var userAgent = fmt.Sprintf("Charm-Crush/%s (https://charm.land/crush)", version.Version)
 
 // providerStoppedTurnMessage is the banner title recorded when a provider
@@ -252,6 +265,9 @@ type sessionAgent struct {
 	// "routing disabled".
 	cfg                  *config.ConfigStore
 	disableAutoSummarize bool
+	// autoSummarizeThreshold is the percent of the context window that may
+	// fill before auto-summarizing. 0 uses the built-in thresholds.
+	autoSummarizeThreshold int
 	// prompts is every prompt's text as read at startup; summarize and
 	// generateTitle take theirs from it. Nil falls back to the built-ins.
 	prompts map[string]string
@@ -315,10 +331,13 @@ type SessionAgentOptions struct {
 	SystemPrompt         string
 	IsSubAgent           bool
 	DisableAutoSummarize bool
-	Sessions             session.Service
-	Messages             message.Service
-	Permissions          permission.Service
-	Cfg                  *config.ConfigStore
+	// AutoSummarizeThreshold is the percent of the context window that may
+	// fill before auto-summarizing. 0 uses the built-in thresholds.
+	AutoSummarizeThreshold int
+	Sessions               session.Service
+	Messages               message.Service
+	Permissions            permission.Service
+	Cfg                    *config.ConfigStore
 	// Prompts is every prompt's text, read once at startup. Nil uses the
 	// built-ins.
 	Prompts     map[string]string
@@ -335,26 +354,27 @@ func NewSessionAgent(
 	opts SessionAgentOptions,
 ) SessionAgent {
 	return &sessionAgent{
-		models:               opts.Models,
-		systemPrompt:         csync.NewValue(opts.SystemPrompt),
-		isSubAgent:           opts.IsSubAgent,
-		sessions:             opts.Sessions,
-		messages:             opts.Messages,
-		cfg:                  opts.Cfg,
-		prompts:              opts.Prompts,
-		disableAutoSummarize: opts.DisableAutoSummarize,
-		permissions:          opts.Permissions,
-		tools:                csync.NewSliceFrom(opts.Tools),
-		notify:               opts.Notify,
-		runComplete:          opts.RunComplete,
-		hooks:                opts.Hooks,
-		messageQueue:         csync.NewMap[string, []SessionAgentCall](),
-		notes:                csync.NewMap[string, []string](),
-		activeRequests:       csync.NewMap[string, *activeCancel](),
-		titles:               cmp.Or(opts.titles, new(titleTracker)),
-		dispatchMu:           csync.NewMap[string, *sync.Mutex](),
-		acceptedRuns:         csync.NewMap[string, int](),
-		cancelMark:           csync.NewMap[string, uint64](),
+		models:                 opts.Models,
+		systemPrompt:           csync.NewValue(opts.SystemPrompt),
+		isSubAgent:             opts.IsSubAgent,
+		sessions:               opts.Sessions,
+		messages:               opts.Messages,
+		cfg:                    opts.Cfg,
+		prompts:                opts.Prompts,
+		disableAutoSummarize:   opts.DisableAutoSummarize,
+		autoSummarizeThreshold: opts.AutoSummarizeThreshold,
+		permissions:            opts.Permissions,
+		tools:                  csync.NewSliceFrom(opts.Tools),
+		notify:                 opts.Notify,
+		runComplete:            opts.RunComplete,
+		hooks:                  opts.Hooks,
+		messageQueue:           csync.NewMap[string, []SessionAgentCall](),
+		notes:                  csync.NewMap[string, []string](),
+		activeRequests:         csync.NewMap[string, *activeCancel](),
+		titles:                 cmp.Or(opts.titles, new(titleTracker)),
+		dispatchMu:             csync.NewMap[string, *sync.Mutex](),
+		acceptedRuns:           csync.NewMap[string, int](),
+		cancelMark:             csync.NewMap[string, uint64](),
 	}
 }
 
@@ -1295,13 +1315,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				}
 				tokens := currentSession.CompletionTokens + currentSession.PromptTokens
 				remaining := cw - tokens
-				var threshold int64
-				if cw > largeContextWindowThreshold {
-					threshold = largeContextWindowBuffer
-				} else {
-					threshold = int64(float64(cw) * smallContextWindowRatio)
-				}
-				if (remaining <= threshold) && !a.disableAutoSummarize {
+				if remaining <= summarizeBuffer(cw, a.autoSummarizeThreshold) && !a.disableAutoSummarize {
 					shouldSummarize = true
 					return true
 				}

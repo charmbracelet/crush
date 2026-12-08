@@ -248,6 +248,10 @@ option reset <list-key>    # clear a list option back to empty
   `default-providers`, `subagents`. Example: `option metrics false` disables
   metrics; `option subagents false` stops agents from starting subagents.
 - **String keys**: `data-directory`, `initialize-as`, `notifications`, `default-mode` (`normal`, `yolo`, `sysadmin`, or `plan`: the mode Crush starts in).
+- **Auto-summarize threshold**: `option auto-summarize-threshold N` (1-99)
+  summarizes the conversation once N% of the model's context window is used.
+  Unset, Crush summarizes with 20k tokens left on windows over 200k tokens,
+  otherwise at 80%. JSON: `options.auto_summarize_threshold`.
 - **Attribution keys**: `attribution-trailer-style` (`none`, `co-authored-by`,
   `assisted-by`) and `attribution-generated-with` (boolean).
 - **UI settings**: `option ui compact BOOL`, `option ui diff unified|split`,
@@ -461,6 +465,7 @@ The `$schema` property enables IDE autocomplete but is optional.
 | `option prompt coder ./coder.md.tpl` | `options.prompts.coder = "./coder.md.tpl"`             |
 | `option cache-warming`                | `options.cache_warming = true`                         |
 | `option cache-warming-interval 240`   | `options.cache_warming_interval = 240`                 |
+| `option auto-summarize-threshold 90`  | `options.auto_summarize_threshold = 90`                |
 | `option attribution-trailer-style none` | `options.attribution.trailer_style = "none"`        |
 | `option attribution-generated-with false` | `options.attribution.generated_with = false`       |
 

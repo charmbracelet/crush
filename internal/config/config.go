@@ -513,6 +513,10 @@ type Options struct {
 	Debug                bool        `json:"debug,omitempty" jsonschema:"description=Enable debug logging,default=false"`
 	DebugLSP             bool        `json:"debug_lsp,omitempty" jsonschema:"description=Enable debug logging for LSP servers,default=false"`
 	DisableAutoSummarize bool        `json:"disable_auto_summarize,omitempty" jsonschema:"description=Disable automatic conversation summarization,default=false"`
+	// AutoSummarizeThreshold is the share of the context window, in
+	// percent, that may fill before the conversation is summarized. Unset
+	// keeps the built-in thresholds.
+	AutoSummarizeThreshold *int `json:"auto_summarize_threshold,omitempty" jsonschema:"description=Percentage of the model's context window that may fill before the conversation is automatically summarized. Unset keeps the default: 20k tokens left for windows over 200k tokens\\, otherwise 80% used.,minimum=1,maximum=99,example=70,example=90"`
 	// DataDirectory is where Crush keeps per-project state such as
 	// the SQLite database and workspace overrides. Relative paths are
 	// resolved against the working directory; absolute paths are used
@@ -621,6 +625,15 @@ func (o *Options) GetMaxBackgroundJobs() int {
 		return DefaultMaxBackgroundJobs
 	}
 	return *o.MaxBackgroundJobs
+}
+
+// GetAutoSummarizeThreshold returns the configured auto-summarize
+// threshold in percent, or 0 when the built-in thresholds apply.
+func (o *Options) GetAutoSummarizeThreshold() int {
+	if o == nil || o.AutoSummarizeThreshold == nil {
+		return 0
+	}
+	return *o.AutoSummarizeThreshold
 }
 
 // PromptPaths maps a built-in prompt name to a file that replaces it.

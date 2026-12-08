@@ -62,10 +62,12 @@ crush update --check
 		}
 
 		fmt.Fprintf(out, "Updating Crush from v%s to v%s %s.\n", current, latest, method.Via())
+		progress, endProgress := updateProgress(cmd.ErrOrStderr(), term.IsTerminal(os.Stderr.Fd()))
 		err = update.Apply(ctx, method, latest, update.ApplyOptions{
 			Terminal: true,
-			Progress: updateProgress(cmd.ErrOrStderr(), term.IsTerminal(os.Stderr.Fd())),
+			Progress: progress,
 		})
+		endProgress()
 		if err != nil {
 			return err
 		}
@@ -83,21 +85,32 @@ func init() {
 }
 
 // updateProgress prints the steps of an update. On a terminal the download
-// percentage redraws in place.
-func updateProgress(w io.Writer, tty bool) func(update.Progress) {
+// percentage redraws in place. end finishes a line the percentage is still
+// drawn on, as a download of unknown size or one that fails leaves it.
+func updateProgress(w io.Writer, tty bool) (progress func(update.Progress), end func()) {
 	var last string
-	return func(p update.Progress) {
+	drawing := false
+	end = func() {
+		if drawing {
+			fmt.Fprintln(w)
+			drawing = false
+		}
+	}
+	progress = func(p update.Progress) {
 		if p.Fraction >= 0 && tty {
 			fmt.Fprintf(w, "\r%s %3.0f%%", p.Status, p.Fraction*100)
+			drawing = true
 			if p.Fraction == 1 {
-				fmt.Fprintln(w)
+				end()
 			}
 			last = p.Status
 			return
 		}
 		if p.Status != last {
+			end()
 			fmt.Fprintln(w, p.Status)
 			last = p.Status
 		}
 	}
+	return progress, end
 }

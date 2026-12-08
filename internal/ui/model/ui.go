@@ -816,6 +816,9 @@ func (m *UI) Init() tea.Cmd {
 	// polling for checkouts made outside Crush.
 	cmds = append(cmds, m.fetchGitBranch(), m.gitBranchTicker())
 	cmds = append(cmds, detectNerdFonts(m.com.Config().Options.TUI))
+	if cmd := m.checkReleaseNotes(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
 	cmds = append(cmds, m.hyperCreditsTicker())
 	// Prime the memoized MCP state off-thread. There is deliberately no
 	// wait for server-side MCP initialization: the init gate is
@@ -1830,6 +1833,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Msg:  text,
 			TTL:  10 * time.Second,
 		}))
+	case releaseNotesMsg:
+		if cmd := m.handleReleaseNotes(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case app.CatalogsRefreshedMsg:
 		if models, ok := m.dialog.Dialog(dialog.ModelsID).(*dialog.Models); ok {
 			if err := models.ReloadProviders(); err != nil {
@@ -2595,6 +2602,15 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			}
 		}
 
+		if m.focus == uiFocusEditor {
+			cmds = append(cmds, m.textarea.Focus())
+		}
+	case dialog.ActionHideReleaseNotes:
+		m.dialog.CloseDialog(dialog.ReleaseNotesID)
+		cmds = append(cmds,
+			hideReleaseNotes(m.com.Workspace),
+			util.CmdHandler(util.NewInfoMsg("Release notes will no longer pop up after updates")),
+		)
 		if m.focus == uiFocusEditor {
 			cmds = append(cmds, m.textarea.Focus())
 		}

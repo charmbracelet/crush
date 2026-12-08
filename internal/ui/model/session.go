@@ -74,6 +74,8 @@ type SessionFile struct {
 // That report is fire-and-forget: errors are logged at debug and the
 // UI never blocks on the call.
 func (m *UI) loadSession(sessionID string) tea.Cmd {
+	m.peekOpen = false
+
 	load := func() tea.Msg {
 		// Off the event loop and in parallel: a long transcript takes hundreds of ms to read.
 		var (

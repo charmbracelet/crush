@@ -583,6 +583,11 @@ type UI struct {
 	// rather than once per frame.
 	subAgentsRunning int
 
+	// peekOpen reports whether the subagent peek pane is showing. Its
+	// content is re-derived from the current selection every frame, so
+	// only the open state needs remembering.
+	peekOpen bool
+
 	// animClock drives every spinner, in the transcript and the chrome.
 	animClock animClock
 
@@ -3745,6 +3750,23 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 		return m.handleDialogMsg(msg)
 	}
 
+	// The peek pane captures esc to close and enter to drill in. It is a
+	// tree surface, so it only does so while the transcript has focus; the
+	// composer keeps enter and esc for sending and interrupting.
+	if m.peekOpen && m.state == uiChat && m.hasSession() && m.focus == uiFocusMain {
+		switch {
+		case key.Matches(msg, m.keyMap.Chat.Cancel):
+			m.peekOpen = false
+			return tea.Batch(cmds...)
+		case key.Matches(msg, m.keyMap.Chat.Open):
+			m.peekOpen = false
+			if sessionID, ok := m.chat.SelectedChildSessionID(); ok {
+				cmds = append(cmds, m.loadSession(sessionID))
+			}
+			return tea.Batch(cmds...)
+		}
+	}
+
 	// Tab always toggles focus between editor and chat, even when
 	// an inline editor is active. This lets users collapse the
 	// question form to view chat.
@@ -4239,6 +4261,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				if sessionID, ok := m.chat.SelectedChildSessionID(); ok {
 					cmds = append(cmds, m.loadSession(sessionID))
 				}
+			case key.Matches(msg, m.keyMap.Chat.Peek):
+				if _, ok := m.chat.SelectedChildSessionID(); ok {
+					m.peekOpen = !m.peekOpen
+				}
 			case key.Matches(msg, m.keyMap.Chat.Expand):
 				m.chat.ToggleExpandedSelectedItem()
 			case key.Matches(msg, m.keyMap.Chat.Up):
@@ -4460,6 +4486,24 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			Min: image.Pt(4, 1),
 			Max: image.Pt(8, 3),
 		})
+	}
+
+	// The peek pane is a transient surface over the bottom of the
+	// transcript, above the composer. Dialogs still draw over it.
+	if m.state == uiChat && m.peekOpen {
+		if view, ok := m.peekView(layout.main.Dx()); ok {
+			h := lipgloss.Height(view)
+			w := lipgloss.Width(view)
+			x := layout.main.Min.X
+			y := layout.editor.Min.Y - h - 1
+			if y < layout.main.Min.Y {
+				y = layout.main.Min.Y
+			}
+			uv.NewStyledString(view).Draw(scr, image.Rectangle{
+				Min: image.Pt(x, y),
+				Max: image.Pt(x+w, y+h),
+			})
+		}
 	}
 
 	// This needs to come last to overlay on top of everything. We always pass

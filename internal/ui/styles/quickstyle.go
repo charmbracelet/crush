@@ -977,6 +977,13 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Editor.FrameShellBlurred = lipgloss.NewStyle().
 		Border(composerBorder, false, false, true, true).
 		BorderForeground(o.fgMoreSubtle)
+	// The peek pane is the one transient surface allowed a light frame.
+	s.Editor.PeekFrame = lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(o.primary).
+		Padding(0, 1)
+	s.Editor.PeekTitle = lipgloss.NewStyle().Foreground(o.primary).Bold(true)
+	s.Editor.PeekHint = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Editor.ComposerBody = lipgloss.NewStyle().Background(o.bgLeastVisible)
 	s.Editor.MetadataAgent = lipgloss.NewStyle().Foreground(o.primary).Bold(true)
 	s.Editor.MetadataAgentShell = lipgloss.NewStyle().Foreground(o.secondary).Bold(true)

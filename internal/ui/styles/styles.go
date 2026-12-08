@@ -218,6 +218,12 @@ type Styles struct {
 		FrameShell        lipgloss.Style
 		FrameShellBlurred lipgloss.Style
 
+		// Peek is the transient preview pane for a subagent's recent
+		// activity. It is the one place a light frame is allowed.
+		PeekFrame lipgloss.Style
+		PeekTitle lipgloss.Style
+		PeekHint  lipgloss.Style
+
 		// ComposerBody is the raised surface the prompt text sits on.
 		ComposerBody lipgloss.Style
 

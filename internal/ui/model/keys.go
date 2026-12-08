@@ -65,6 +65,7 @@ type KeyMap struct {
 		ClearHighlight key.Binding
 		Expand         key.Binding
 		Open           key.Binding
+		Peek           key.Binding
 		ScrollLeft     key.Binding
 		ScrollRight    key.Binding
 		FocusSidebar   key.Binding
@@ -308,6 +309,10 @@ func DefaultKeyMap() KeyMap {
 	km.Chat.Open = key.NewBinding(
 		key.WithKeys("enter"),
 		key.WithHelp("enter", "open subagent"),
+	)
+	km.Chat.Peek = key.NewBinding(
+		key.WithKeys("alt+p"),
+		key.WithHelp("alt+p", "peek subagent"),
 	)
 	km.Chat.ScrollLeft = key.NewBinding(
 		key.WithKeys("shift+left", "H"),

@@ -1113,6 +1113,13 @@ func (m *Chat) SelectedChildSessionID() (string, bool) {
 	return "", false
 }
 
+// SelectedMessageItem returns the item under the selection. It reports
+// false when the list is empty or the selection is not a chat item.
+func (m *Chat) SelectedMessageItem() (chat.MessageItem, bool) {
+	item, ok := m.list.SelectedItem().(chat.MessageItem)
+	return item, ok
+}
+
 // toggleExpanded expands or collapses an item in place. In follow mode Draw
 // re-pins the view to the bottom.
 func (m *Chat) toggleExpanded(expandable chat.Expandable) {

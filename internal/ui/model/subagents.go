@@ -6,22 +6,25 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/agent"
-	"github.com/charmbracelet/crush/internal/ui/anim"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/common"
 )
 
 // subAgentSpinnerFrames animates the running marker. The sidebar is rebuilt
-// on every animation tick while a dispatch item is spinning, so deriving the
-// frame from the clock is enough to make it move without its own ticker.
+// on every animation tick while a dispatch item is spinning, so reading the
+// shared clock's frame is enough to make it move without its own ticker.
 // The frames are the ensō arc: the one working glyph in the system.
 var subAgentSpinnerFrames = []string{"◜", "◝", "◞", "◟"}
 
-// subAgentSpinner returns the frame for the given moment. The glyph period
-// is a whole number of animation frames so every glyph holds equally long.
-func subAgentSpinner(now time.Time) string {
-	frameEvery := 2 * anim.FrameInterval()
-	i := (now.UnixNano() / int64(frameEvery)) % int64(len(subAgentSpinnerFrames))
+// subAgentFramesPerGlyph holds each glyph for a whole number of frames so
+// every one shows equally long.
+const subAgentFramesPerGlyph = 2
+
+// subAgentSpinner returns the frame for the given shared-clock frame. Taking
+// the clock's frame rather than wall time keeps it in step with every Anim in
+// the transcript, not merely on the same cadence.
+func subAgentSpinner(frame int) string {
+	i := (frame / subAgentFramesPerGlyph) % len(subAgentSpinnerFrames)
 	return subAgentSpinnerFrames[i]
 }
 
@@ -76,9 +79,10 @@ func (m *UI) subAgentRow(status chat.DispatchStatus, width int) string {
 	t := m.com.Styles
 	now := time.Now()
 
-	icon := t.Resource.WorkingIcon.Render(subAgentSpinner(now))
-	if m.reduceMotion {
-		// Reduced motion keeps the working state glyph static.
+	icon := t.Resource.WorkingIcon.Render(subAgentSpinner(m.animClock.frame()))
+	if m.reduceMotion || !m.spinnerAllowed(spinnerSubAgents) {
+		// Reduced motion keeps the working state glyph static, and the
+		// one-spinner rule holds it still while the transcript moves.
 		icon = t.Resource.WorkingIcon.Render(ensoHalf)
 	}
 	state := "starting"

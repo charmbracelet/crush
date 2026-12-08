@@ -310,9 +310,10 @@ func homeElapsed(d time.Duration) string {
 
 // ensoArcFrame returns the current working glyph. Under reduced motion the
 // four-frame arc is replaced by the static half ring, so the working state
-// keeps a glyph without moving (DESIGN.md section 3.2.5).
+// keeps a glyph without moving (DESIGN.md section 3.2.5). The one-spinner
+// rule holds it still whenever the transcript or subagent rows are moving.
 func (m *UI) ensoArcFrame() string {
-	if m.reduceMotion {
+	if !m.spinnerAllowed(spinnerHome) {
 		return ensoHalf
 	}
 	return ensoArc[m.homeFrame%len(ensoArc)]

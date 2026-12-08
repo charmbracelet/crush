@@ -31,6 +31,9 @@ type animClock struct {
 
 	running bool
 	gen     uint64
+	// frames counts accepted ticks. Renderers that do not advance on
+	// their own read it so every spinner shows the same frame.
+	frames  uint64
 	armedAt time.Time
 	// now is an injectable clock for tests (nil == real time).
 	now func() time.Time
@@ -68,7 +71,15 @@ func (c *animClock) accept(msg animTickMsg) bool {
 		return false
 	}
 	c.running = false
+	c.frames++
 	return true
+}
+
+// frame returns the shared animation frame. It advances once per accepted
+// tick, so a renderer that reads it moves in lockstep with every Anim the
+// clock drives instead of following the wall clock.
+func (c *animClock) frame() int {
+	return int(c.frames)
 }
 
 func (c *animClock) clock() time.Time {

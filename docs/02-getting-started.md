@@ -85,9 +85,21 @@ Crush also automatically detects [provider API keys](/providers) from your
 environment, so you have something like for your fav provider you won't be
 asked to paste it:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 export HYPER_API_KEY="sk-hyper-xxxxxxxxxxxxxxxxxxxxxxxx"
 ```
+
+```json title="crush.json"
+{
+  "env": {
+    "HYPER_API_KEY": "sk-hyper-xxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+}
+```
+
+</code-group>
 
 See [Providers](/providers) for the full story, including
 [local models](/providers/local).

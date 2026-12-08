@@ -21,10 +21,20 @@ Installing an extra tool might be needed on Unix-like environments.
 Crush captures the mouse for clicks and scrolling. To let your terminal or tmux
 handle selection and copy/paste instead, turn mouse capture off:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 # crushrc
 option ui mouse false
 ```
+
+```json title="crush.json"
+{
+  "options": { "tui": { "mouse": false } }
+}
+```
+
+</code-group>
 
 ## Is my config causing this?
 

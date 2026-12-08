@@ -22,12 +22,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/lock"
 	"github.com/charmbracelet/x/ansi"
 )
 
 // downloadURL is where release assets are downloaded from. It is a
 // variable so tests can point it at a local server.
 var downloadURL = "https://github.com/charmbracelet/crush/releases/download"
+
+// lockDir is where the lock that keeps updates apart lives: the cache
+// directory every Crush of the user shares. It is a variable so tests can
+// keep the lock out of the user's cache.
+var lockDir = config.GlobalCacheDir
 
 // Progress reports how an update is going.
 type Progress struct {
@@ -61,6 +68,17 @@ func Apply(ctx context.Context, m Method, version string, opts ApplyOptions) err
 	}
 	version = strings.TrimPrefix(version, "v")
 	report := throttle(opts.Progress)
+	release, waited, err := lockUpdates(ctx, report)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if waited {
+		// The other Crush may have installed this version already.
+		if installed, err := InstalledVersion(ctx, m.Target()); err == nil && !Newer(version, installed) {
+			return nil
+		}
+	}
 	if len(m.Steps) == 0 {
 		return installBinary(ctx, m, version, opts, report)
 	}
@@ -86,6 +104,32 @@ func Verify(ctx context.Context, m Method, version string) error {
 		return fmt.Errorf("the update finished, but Crush is still v%s", installed)
 	}
 	return fmt.Errorf("%s finished, but Crush is still v%s. The new version may not be available with %s yet", m.Name, installed, m.Name)
+}
+
+// lockUpdates keeps Crush processes from installing an update at the same
+// time, as several windows started together with automatic updates would:
+// package managers refuse to run twice, or trip over each other. It reports
+// whether it had to wait for another update. When the lock cannot be made,
+// the update goes ahead without it.
+func lockUpdates(ctx context.Context, report func(Progress)) (release func(), waited bool, err error) {
+	dir := lockDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return func() {}, false, nil
+	}
+	path := filepath.Join(dir, "update.lock")
+	release, err = lock.TryFile(path)
+	if !errors.Is(err, lock.ErrContended) {
+		if err != nil {
+			return func() {}, false, nil
+		}
+		return release, false, nil
+	}
+	report(Progress{Status: "Waiting for another Crush to finish updating", Fraction: -1})
+	release, err = lock.File(ctx, path)
+	if err != nil {
+		return nil, true, fmt.Errorf("waiting for another update: %w", err)
+	}
+	return release, true, nil
 }
 
 // throttle drops download progress that moved less than a percent, so a

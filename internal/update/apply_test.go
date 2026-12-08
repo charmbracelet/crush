@@ -15,9 +15,24 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/charmbracelet/crush/internal/lock"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMain(m *testing.M) {
+	// Keep the lock that keeps updates apart out of the user's cache.
+	dir, err := os.MkdirTemp("", "crush-update-test-*")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	lockDir = func() string { return dir }
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
 
 func TestArchiveName(t *testing.T) {
 	t.Parallel()
@@ -234,4 +249,61 @@ func TestApplyUsesTheGivenTerminal(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, "got yes\n", out.String())
+}
+
+func TestApplyWaitsForAnotherUpdate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the steps are shell commands")
+	}
+	// Not parallel: it holds the lock every update takes.
+	lockPath := filepath.Join(lockDir(), "update.lock")
+
+	work := t.TempDir()
+	exe := oldCrush(t, work)
+	installed := filepath.Join(work, "installed")
+	m := Method{Name: "test", Executable: exe, Steps: [][]string{{"sh", "-c", `touch "$0"`, installed}}}
+
+	// apply starts an update while another Crush holds the lock, and
+	// returns once it waits for it.
+	apply := func() <-chan error {
+		t.Helper()
+		waiting := make(chan struct{})
+		var once sync.Once
+		done := make(chan error, 1)
+		go func() {
+			done <- Apply(t.Context(), m, "1.2.3", ApplyOptions{Progress: func(p Progress) {
+				if p.Status == "Waiting for another Crush to finish updating" {
+					once.Do(func() { close(waiting) })
+				}
+			}})
+		}()
+		select {
+		case <-waiting:
+		case err := <-done:
+			t.Fatalf("the update did not wait for the other one: %v", err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("the update never said it was waiting")
+		}
+		return done
+	}
+
+	// Another Crush is updating: this one waits, then installs.
+	release, err := lock.File(t.Context(), lockPath)
+	require.NoError(t, err)
+	done := apply()
+	require.NoFileExists(t, installed)
+	release()
+	require.NoError(t, <-done)
+	require.FileExists(t, installed)
+
+	// The other Crush installed the version while this one waited, so
+	// there is nothing left to do.
+	require.NoError(t, os.Remove(installed))
+	release, err = lock.File(t.Context(), lockPath)
+	require.NoError(t, err)
+	done = apply()
+	require.NoError(t, os.WriteFile(exe, []byte("#!/bin/sh\necho crush version v1.2.3\n"), 0o755))
+	release()
+	require.NoError(t, <-done)
+	require.NoFileExists(t, installed)
 }

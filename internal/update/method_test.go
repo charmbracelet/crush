@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -228,10 +229,8 @@ func owns(manager, out string, tools ...string) func(*system) {
 // only makes these programs, and no others, available on PATH.
 func only(names ...string) func(string) (string, error) {
 	return func(name string) (string, error) {
-		for _, n := range names {
-			if n == name {
-				return "/usr/bin/" + name, nil
-			}
+		if slices.Contains(names, name) {
+			return "/usr/bin/" + name, nil
 		}
 		return "", errors.New("not found")
 	}
@@ -263,4 +262,11 @@ func TestMethodUnattended(t *testing.T) {
 	require.True(t, Method{Root: true}.Unattended(true))
 	require.False(t, Method{Interactive: true}.Unattended(true))
 	require.False(t, Method{Manual: "do it yourself"}.Unattended(true))
+}
+
+func TestMethodVia(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, "from GitHub", Method{Name: "GitHub"}.Via())
+	require.Equal(t, "with Homebrew", Method{Name: "Homebrew", Steps: [][]string{{"brew", "upgrade", "crush"}}}.Via())
 }

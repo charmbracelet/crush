@@ -17,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -154,8 +155,8 @@ func lastLine(path string) string {
 	}
 	data, _ := io.ReadAll(f)
 	lines := strings.FieldsFunc(string(data), func(r rune) bool { return r == '\n' || r == '\r' })
-	for i := len(lines) - 1; i >= 0; i-- {
-		if line := strings.TrimSpace(ansi.Strip(lines[i])); line != "" {
+	for _, line := range slices.Backward(lines) {
+		if line := strings.TrimSpace(ansi.Strip(line)); line != "" {
 			return line
 		}
 	}

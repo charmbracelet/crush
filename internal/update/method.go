@@ -36,6 +36,15 @@ type Method struct {
 	Executable string
 }
 
+// Via says how the update is installed, for messages: "with Homebrew", or
+// "from GitHub" for the binary method.
+func (m Method) Via() string {
+	if len(m.Steps) == 0 {
+		return "from " + m.Name
+	}
+	return "with " + m.Name
+}
+
 // Automatic reports whether Crush can install the update itself.
 func (m Method) Automatic() bool {
 	return m.Manual == ""

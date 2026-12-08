@@ -27,6 +27,7 @@ That said, you can also set environment variables for preferred providers:
 | `ALIBABA_US_API_KEY`        | Alibaba (United States)                            |
 | `GROQ_API_KEY`              | Groq                                               |
 | `AVIAN_API_KEY`             | Avian                                              |
+| `AMD_TOKENLAB_API_KEY`      | AMD Token Lab                                      |
 | `OPENCODE_API_KEY`          | OpenCode Zen & Go                                  |
 | `VERTEXAI_PROJECT`          | Google Cloud VertexAI (Gemini)                     |
 | `VERTEXAI_LOCATION`         | Google Cloud VertexAI (Gemini)                     |

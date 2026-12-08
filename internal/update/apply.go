@@ -507,11 +507,33 @@ func replace(bin, exe string) error {
 	if runtime.GOOS != "windows" {
 		return os.Rename(bin, exe)
 	}
-	// Windows cannot overwrite a running executable, but it can move it
-	// out of the way.
-	old := exe + ".old"
-	_ = os.Remove(old)
+	return replaceRunning(bin, exe)
+}
+
+// replaceRunning replaces an executable the way Windows needs: it cannot
+// overwrite a running executable, but it can move it out of the way. Each
+// update moves it to a name of its own, since the one an earlier update
+// moved can still run, as the Crush that restarted into that update does
+// until the new one exits, and a running executable can be neither
+// removed nor replaced.
+func replaceRunning(bin, exe string) error {
+	dir, base := filepath.Split(exe)
+	// Clear what earlier updates moved aside, but for what still runs.
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), base+".old-") {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+	aside, err := os.CreateTemp(dir, base+".old-*")
+	if err != nil {
+		return err
+	}
+	old := aside.Name()
+	_ = aside.Close()
 	if err := os.Rename(exe, old); err != nil {
+		_ = os.Remove(old)
 		return err
 	}
 	if err := os.Rename(bin, exe); err != nil {

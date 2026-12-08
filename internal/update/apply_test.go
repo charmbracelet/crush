@@ -353,3 +353,50 @@ func TestApplyStopsWaitingForAStuckLock(t *testing.T) {
 	require.NoError(t, Apply(t.Context(), m, "1.2.3", ApplyOptions{}))
 	require.FileExists(t, installed, "the update goes ahead without the lock")
 }
+
+// TestReplaceRunning verifies the way Windows replaces Crush: the running
+// executable moves aside, and an update still works while the executable
+// an earlier update moved aside runs, which keeps it from being removed.
+func TestReplaceRunning(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "crush.exe")
+	require.NoError(t, os.WriteFile(exe, []byte("v1"), 0o755))
+	// aside returns what updates moved aside.
+	aside := func() []string {
+		t.Helper()
+		matches, err := filepath.Glob(filepath.Join(dir, "crush.exe.old-*"))
+		require.NoError(t, err)
+		return matches
+	}
+	update := func(version string) {
+		t.Helper()
+		bin := filepath.Join(dir, ".crush-update-"+version)
+		require.NoError(t, os.WriteFile(bin, []byte(version), 0o755))
+		require.NoError(t, replaceRunning(bin, exe))
+		got, err := os.ReadFile(exe)
+		require.NoError(t, err)
+		require.Equal(t, version, string(got))
+		require.NoFileExists(t, bin)
+	}
+
+	update("v2")
+	moved := aside()
+	require.Len(t, moved, 1)
+	got, err := os.ReadFile(moved[0])
+	require.NoError(t, err)
+	require.Equal(t, "v1", string(got), "the old executable moved aside")
+
+	// The Crush that restarted into v2 still runs v1 from where it moved,
+	// so it cannot be removed. A directory that is not empty stands in.
+	require.NoError(t, os.Remove(moved[0]))
+	require.NoError(t, os.MkdirAll(filepath.Join(moved[0], "running"), 0o755))
+	update("v3")
+	require.Len(t, aside(), 2, "v1 still runs, and v2 moved aside next to it")
+
+	// Once nothing runs them, the next update clears them.
+	require.NoError(t, os.RemoveAll(moved[0]))
+	update("v4")
+	require.Len(t, aside(), 1, "only v3, which v4 moved aside, is left")
+}

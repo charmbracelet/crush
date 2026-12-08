@@ -1,7 +1,6 @@
 package dialog
 
 import (
-	"context"
 	"os"
 	"strings"
 
@@ -16,7 +15,6 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
-	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -62,7 +60,6 @@ type Commands struct {
 	sessionID  string
 	hasSession bool
 	hasTodos   bool
-	hasPlans   bool
 	hasQueue   bool
 	// transparent is whether the background color is off on screen,
 	// which a host theme can make differ from the config.
@@ -169,18 +166,6 @@ func (c *Commands) ID() string {
 // HandleMsg implements [Dialog].
 func (c *Commands) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
-	case plansAvailabilityMsg:
-		if msg.owner != c {
-			return nil
-		}
-		c.hasPlans = len(msg.files) > 0
-		if c.selected == SystemCommands {
-			c.rebuildCommandItems()
-		}
-		if msg.err != nil {
-			return ActionCmd{util.ReportError(msg.err)}
-		}
-		return nil
 	case dockerMCPAvailabilityCheckedMsg:
 		c.dockerMCPAvailable = &msg.available
 		c.dockerMCPCheckInFlight = false
@@ -256,16 +241,11 @@ func checkDockerMCPAvailabilityCmd() tea.Cmd {
 }
 
 func (c *Commands) InitialCmd() tea.Cmd {
-	ws := c.com.Workspace
-	plansCmd := func() tea.Msg {
-		files, err := ws.ListPlans(context.Background())
-		return plansAvailabilityMsg{owner: c, files: files, err: err}
-	}
 	if c.dockerMCPAvailable != nil || c.dockerMCPCheckInFlight {
-		return plansCmd
+		return nil
 	}
 	c.dockerMCPCheckInFlight = true
-	return tea.Batch(plansCmd, checkDockerMCPAvailabilityCmd())
+	return checkDockerMCPAvailabilityCmd()
 }
 
 // Cursor returns the cursor position relative to the dialog.
@@ -476,10 +456,6 @@ func (c *Commands) defaultCommands() []*CommandItem {
 		NewCommandItem(c.com.Styles, "new_session", "New Session", "ctrl+n", ActionNewSession{}).WithAliases("clear"),
 		NewCommandItem(c.com.Styles, "switch_session", "Sessions", "ctrl+s", ActionOpenDialog{SessionsID}),
 		NewCommandItem(c.com.Styles, "switch_model", "Switch Model", "ctrl+l", ActionOpenDialog{ModelsID}),
-	}
-
-	if c.hasPlans {
-		commands = append(commands, NewCommandItem(c.com.Styles, "show_my_plans", "Show my plans", "", ActionOpenDialog{PlansID}))
 	}
 
 	// Only show compact command if there's an active session

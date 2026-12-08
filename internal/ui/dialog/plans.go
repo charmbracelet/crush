@@ -217,12 +217,6 @@ func (r *Plans) FullHelp() [][]key.Binding {
 	return m
 }
 
-type plansAvailabilityMsg struct {
-	owner *Commands
-	files []string
-	err   error
-}
-
 type plansLoadedMsg struct {
 	owner *Plans
 	files []string

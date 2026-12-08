@@ -2605,6 +2605,9 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		if m.focus == uiFocusEditor {
 			cmds = append(cmds, m.textarea.Focus())
 		}
+	case dialog.ActionShowReleaseNotes:
+		m.dialog.CloseDialog(dialog.CommandsID)
+		cmds = append(cmds, fetchReleaseNotes(strings.TrimPrefix(version.Version, "v"), true))
 	case dialog.ActionHideReleaseNotes:
 		m.dialog.CloseDialog(dialog.ReleaseNotesID)
 		cmds = append(cmds,

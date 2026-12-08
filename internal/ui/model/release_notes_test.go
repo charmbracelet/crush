@@ -105,3 +105,13 @@ func TestHideReleaseNotesTurnsThemOff(t *testing.T) {
 	hideReleaseNotes(ws)()
 	require.Equal(t, false, ws.fields["options.tui.release_notes"])
 }
+
+func TestHandleReleaseNotesOnRequest(t *testing.T) {
+	t.Parallel()
+
+	m, ws := newReleaseNotesUI()
+	m.dialog.OpenDialog(dialog.NewQuit(m.com, 0))
+	require.Nil(t, m.handleReleaseNotes(releaseNotesMsg{version: "1.2.3", release: &update.Release{}, manual: true}))
+	require.True(t, m.dialog.ContainsDialog(dialog.ReleaseNotesID), "asked-for notes open over other dialogs")
+	require.Empty(t, ws.fields, "showing the notes on request does not touch the config")
+}

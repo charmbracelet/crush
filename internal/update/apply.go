@@ -449,6 +449,8 @@ func extract(archive string, isZip bool, dir string) (string, error) {
 		err = os.Chmod(out.Name(), 0o755)
 	}
 	if err != nil {
+		// Windows cannot remove a file that is still open.
+		_ = out.Close()
 		_ = os.Remove(out.Name())
 		return "", err
 	}

@@ -64,13 +64,30 @@ echo "$sock"
 
 The mode itself and its three timeouts can also go in your config:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 # crushrc
 option experimental client-server true
 option experimental server-ready-timeout 30
 option experimental server-idle-timeout 60
 option experimental server-detach-grace 10
 ```
+
+```json title="crush.json"
+{
+  "options": {
+    "experimental": {
+      "client_server": true,
+      "server_ready_timeout": 30,
+      "server_idle_timeout": 60,
+      "server_detach_grace": 10
+    }
+  }
+}
+```
+
+</code-group>
 
 Each option stands in for the matching environment variable below, and the
 variable wins when both are set. All three timeouts take a plain number of

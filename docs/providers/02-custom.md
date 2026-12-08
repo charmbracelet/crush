@@ -123,6 +123,52 @@ model add custom-anthropic/claude-sonnet-4-20250514 \
 
 </code-group>
 
+## Session affinity headers
+
+Every request Crush sends carries an opaque hash of the session ID, so a
+gateway in front of several upstreams can pin a session to one of them and
+keep its prompt cache warm. The hash always goes out as `x-session-id` and
+`x-session-affinity`.
+
+Some gateways read a header of their own instead: LiteLLM's `session_affinity`
+routing looks only at `x-litellm-session-id`, and OpenCode at
+`x-opencode-session`. A provider's `session_affinity_header` names that
+header, and Crush sends the same hash in it as well as in the two defaults.
+
+Known providers take the value from their [catwalk](https://github.com/charmbracelet/catwalk)
+entry, so OpenCode works with no configuration. For a custom provider, or to
+override a known one, set it yourself:
+
+<code-group>
+
+```bash title="crushrc"
+provider add litellm \
+  --type completions \
+  --base-url "https://litellm.example.com/v1" \
+  --api-key "$LITELLM_API_KEY" \
+  --session-affinity-header x-litellm-session-id
+```
+
+```json title="crush.json"
+{
+  "providers": {
+    "litellm": {
+      "type": "completions",
+      "base_url": "https://litellm.example.com/v1",
+      "api_key": "$LITELLM_API_KEY",
+      "session_affinity_header": "x-litellm-session-id"
+    }
+  }
+}
+```
+
+</code-group>
+
+The name must be a valid HTTP header name, or the config fails to load. The
+setting belongs to the provider of the model making each call: the main turn
+and summaries use the large model's provider, and title generation uses the
+small model's provider (or the large one's when it falls back).
+
 ## More Options
 
 Every flag `provider add` and `model add` accept, from extra request body

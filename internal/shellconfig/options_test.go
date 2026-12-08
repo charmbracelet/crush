@@ -250,6 +250,24 @@ func TestOption_UIImages(t *testing.T) {
 	require.Equal(t, false, ui["images"])
 }
 
+func TestOption_UIKeyGlyphs(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "crushrc")
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`option ui key-glyphs false`))
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+
+	ui := result["options"].(map[string]any)["tui"].(map[string]any)
+	require.Equal(t, false, ui["key_glyphs"])
+
+	_, err = LoadShellConfig(t.Context(), path, []byte(`option ui key-glyphs auto`))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "key-glyphs expects true/false")
+}
+
 func TestOption_Experimental(t *testing.T) {
 	t.Parallel()
 
@@ -275,6 +293,27 @@ option experimental server-detach-grace 5
 	require.Error(t, err)
 	_, err = LoadShellConfig(t.Context(), path, []byte(`option experimental bogus 1`))
 	require.Error(t, err)
+}
+
+func TestOption_UITimestamps(t *testing.T) {
+	t.Parallel()
+
+	for _, value := range []string{"12h", "24h", "off"} {
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+
+			path := filepath.Join(t.TempDir(), "crushrc")
+			data, err := LoadShellConfig(t.Context(), path, []byte("option ui timestamps "+value))
+			require.NoError(t, err)
+			var result map[string]any
+			require.NoError(t, json.Unmarshal(data, &result))
+			ui := result["options"].(map[string]any)["tui"].(map[string]any)
+			require.Equal(t, value, ui["timestamps"])
+		})
+	}
+	path := filepath.Join(t.TempDir(), "crushrc")
+	_, err := LoadShellConfig(t.Context(), path, []byte("option ui timestamps auto"))
+	require.ErrorContains(t, err, "expects 12h, 24h, or off")
 }
 
 func TestOption_BoolShorthand(t *testing.T) {

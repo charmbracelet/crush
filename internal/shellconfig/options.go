@@ -284,6 +284,7 @@ var optionSpecs = map[string]optionSpec{
 // uiBoolKeys maps boolean "option ui" keys to their options.tui JSON keys.
 var uiBoolKeys = map[string]string{
 	"compact":     "compact_mode",
+	"key-glyphs":  "key_glyphs",
 	"transparent": "transparent",
 	"mouse":       "mouse",
 	"nerd-fonts":  "nerd_fonts",
@@ -309,7 +310,7 @@ func optionPrompt(options map[string]any, args []string, stderr io.Writer) error
 // that live under options.tui rather than as top-level options.
 func optionUI(options map[string]any, args []string, stderr io.Writer) error {
 	if len(args) != 4 {
-		return usage(stderr, "usage: option ui <compact|diff|transparent|mouse|nerd-fonts|images|scrollbar|completions-max-depth|completions-max-items|exit-banner|editor-mode|verbosity> <value>")
+		return usage(stderr, "usage: option ui <compact|diff|transparent|mouse|nerd-fonts|key-glyphs|images|scrollbar|completions-max-depth|completions-max-items|exit-banner|editor-mode|verbosity|timestamps> <value>")
 	}
 
 	key := args[2]
@@ -342,6 +343,11 @@ func optionUI(options map[string]any, args []string, stderr io.Writer) error {
 			return usage(stderr, fmt.Sprintf("option ui verbosity expects low, medium, or max, got %q", value))
 		}
 		ui["verbosity"] = value
+	case "timestamps":
+		if value != "12h" && value != "24h" && value != "off" {
+			return usage(stderr, fmt.Sprintf("option ui timestamps expects 12h, 24h, or off, got %q", value))
+		}
+		ui["timestamps"] = value
 	case "completions-max-depth", "completions-max-items":
 		parsed, err := strconv.Atoi(value)
 		if err != nil || parsed < 0 {

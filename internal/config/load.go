@@ -467,6 +467,11 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		prepared.Type = p.Type
 		prepared.Models = p.Models
 		prepared.ExtraHeaders = headers
+		affinityHeader, err := resolveSessionAffinityHeader(string(p.ID), config.SessionAffinityHeader, p.SessionAffinityHeader)
+		if err != nil {
+			return err
+		}
+		prepared.SessionAffinityHeader = affinityHeader
 		if prepared.ExtraParams == nil {
 			prepared.ExtraParams = make(map[string]string)
 		}
@@ -704,6 +709,12 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			providerConfig.ExtraHeaders[k] = resolved
 		}
 
+		affinityHeader, err := resolveSessionAffinityHeader(id, providerConfig.SessionAffinityHeader, "")
+		if err != nil {
+			return err
+		}
+		providerConfig.SessionAffinityHeader = affinityHeader
+
 		if err := prepareDeclaredSpecs(id, &providerConfig, resolver); err != nil {
 			return err
 		}
@@ -832,6 +843,9 @@ func (c *Config) NormalizeOptions() {
 	}
 	if c.Options.TUI.Verbosity == "" {
 		c.Options.TUI.Verbosity = VerbosityMax
+	}
+	if c.Options.TUI.Timestamps == "" {
+		c.Options.TUI.Timestamps = TimestampFormat24Hour
 	}
 }
 

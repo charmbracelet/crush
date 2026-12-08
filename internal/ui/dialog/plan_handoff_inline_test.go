@@ -58,6 +58,7 @@ func TestPlanHandoffRequestChangesNewline(t *testing.T) {
 
 	tests := map[string]tea.KeyPressMsg{
 		"shift enter": {Code: tea.KeyEnter, Mod: tea.ModShift},
+		"alt enter":   {Code: tea.KeyEnter, Mod: tea.ModAlt},
 		"ctrl j":      {Code: 'j', Mod: tea.ModCtrl},
 	}
 	for name, msg := range tests {

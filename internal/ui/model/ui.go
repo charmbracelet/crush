@@ -61,6 +61,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/completions"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	fimage "github.com/charmbracelet/crush/internal/ui/image"
+	"github.com/charmbracelet/crush/internal/ui/keyhint"
 	"github.com/charmbracelet/crush/internal/ui/logo"
 	"github.com/charmbracelet/crush/internal/ui/notification"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -697,6 +698,11 @@ type UI struct {
 
 // New creates a new instance of the [UI] model.
 func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
+	// Key hints pick up their labels through a package-level setting rather
+	// than state on the model, so the option has to be applied before
+	// anything draws.
+	keyhint.Configure(com.Config())
+
 	// Read the live config on every lookup so a reload that changes a
 	// plugin's tool is picked up by the next render.
 	chat.CustomToolLookup = func(name string) (config.CustomToolConfig, bool) {
@@ -1650,8 +1656,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case copyChatHighlightMsg:
 		cmds = append(cmds, m.copyChatHighlight())
 	case DelayedClickMsg:
-		// Handle delayed single-click action (e.g., expansion).
-		m.chat.HandleDelayedClick(msg)
+		// Handle delayed single-click action (e.g., expansion) and run
+		// any command the click produced (e.g. opening a hyperlink).
+		if _, cmd := m.chat.HandleDelayedClick(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case tea.MouseClickMsg:
 		// Pass mouse events to the docked terminal when they land in its
 		// panel, focusing it so typing follows the click; events outside

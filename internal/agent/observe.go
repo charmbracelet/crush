@@ -262,7 +262,7 @@ func (a *sessionAgent) askObserver(ctx context.Context, sessionID, transcript st
 
 	resp, err := agent.Stream(ctx, fantasy.AgentStreamCall{
 		Prompt:  transcript,
-		Headers: sessionHeaders(sessionID),
+		Headers: sessionHeaders(sessionID, model.SessionAffinityHeader),
 		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
 			prepared.Messages = opts.Messages
 			return callCtx, prepared, nil

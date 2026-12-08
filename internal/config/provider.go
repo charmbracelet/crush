@@ -130,8 +130,10 @@ var (
 	hyperSyncer   = newHyperSync()
 )
 
-// Providers returns Hyper's then Catwalk's providers, cached or embedded. An
-// error is advisory: the list is always usable.
+// Providers returns Catwalk's providers, cached or embedded, in Hyper's
+// front seat: the account-aware copy fetched from the Hyper API replaces
+// any Hyper entry in Catwalk's catalog and leads the list. An error is
+// advisory: the list is always usable.
 func Providers(cfg *Config) ([]catwalk.Provider, error) {
 	return loadProviders(context.Background(), cfg)
 }
@@ -180,6 +182,12 @@ func loadProviders(ctx context.Context, cfg *Config) ([]catwalk.Provider, error)
 	}
 	if hyperProvider.ID == "" {
 		return catwalkProviders, errors.Join(catwalkErr, hyperErr)
+	}
+	for i, p := range catwalkProviders {
+		if p.ID == hyperProvider.ID {
+			catwalkProviders = append(catwalkProviders[:i], catwalkProviders[i+1:]...)
+			break
+		}
 	}
 	return append([]catwalk.Provider{hyperProvider}, catwalkProviders...), errors.Join(catwalkErr, hyperErr)
 }

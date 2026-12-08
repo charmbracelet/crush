@@ -180,7 +180,7 @@ func (r *classifierRouter) classify(ctx context.Context, in RouteInput) (string,
 	)
 	resp, err := agent.Generate(cctx, fantasy.AgentCall{
 		Prompt:          buildRouterInput(in),
-		Headers:         sessionHeaders(in.SessionID),
+		Headers:         sessionHeaders(in.SessionID, classifier.SessionAffinityHeader),
 		ProviderOptions: getProviderOptions(classifier, providerCfg),
 	})
 	if err != nil {

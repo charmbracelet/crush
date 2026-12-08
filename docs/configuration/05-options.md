@@ -170,6 +170,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option ui mouse`                    | `options.tui.mouse`                         |
 | `option ui nerd-fonts`               | `options.tui.nerd_fonts`                    |
 | `option ui images`                   | `options.tui.images`                        |
+| `option ui key-glyphs`               | `options.tui.key_glyphs`                    |
 | `option ui scrollbar`                | `options.tui.scrollbar`                     |
 | `option ui exit-banner`              | `options.tui.exit_banner`                   |
 | `option ui verbosity`                | `options.tui.verbosity`                     |
@@ -399,6 +400,11 @@ Available Keys:
                                 of images attached to the prompt (default
                                 true); terminals without graphics get
                                 colored half blocks
+  key-glyphs bool                show ctrl, alt, and shift as glyphs (⌃ ⌥ ⇧)
+                                 in key hints: true forces glyphs on, false
+                                 forces them off, and unset keeps the
+                                 platform default (glyphs on macOS, spelled
+                                 out elsewhere)
   scrollbar string              control chat scrollbar visibility: default,
                                 always, or never
   exit-banner default|compact|none
@@ -426,6 +432,7 @@ option ui transparent true
 option ui mouse false
 option ui nerd-fonts false
 option ui images false
+option ui key-glyphs false
 option ui scrollbar always
 option ui exit-banner compact
 option ui verbosity medium
@@ -443,6 +450,7 @@ option ui completions-max-items 200
       "mouse": false,
       "nerd_fonts": false,
       "images": false,
+      "key_glyphs": false,
       "scrollbar": "always",
       "exit_banner": "compact",
       "verbosity": "medium",

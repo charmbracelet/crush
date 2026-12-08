@@ -79,7 +79,9 @@ type like `ollama`, `lmstudio`, `llamacpp`; legacy values `openai`, `openai-comp
 `--disable BOOL`, `--flat-rate BOOL`, `--discover-models BOOL`,
 `--system-prompt-prefix TEXT`, `--extra-header KEY VALUE` (repeatable),
 `--extra-body JSON`, `--provider-options JSON`, `--aws-auth-refresh CMD`
-(Bedrock only: command run when AWS credentials expire).
+(Bedrock only: command run when AWS credentials expire),
+`--session-affinity-header NAME` (one more header carrying the session hash,
+e.g. `x-litellm-session-id` for LiteLLM session affinity).
 
 OAuth sign-in flags — any of them marks the provider as one `crush login
 <id>` can authenticate. `--oauth-issuer` plus `--oauth-client-id` are enough
@@ -322,12 +324,15 @@ option reset <list-key>    # clear a list option back to empty
 - **UI settings**: `option ui compact BOOL`, `option ui diff unified|split`,
   `option ui transparent BOOL`, `option ui mouse BOOL` (default `true`;
   disable to let the terminal/tmux handle selection, copy/paste, and
-  scrolling), `option ui scrollbar default|always|never`,
+  scrolling), `option ui key-glyphs BOOL` (show `ctrl`, `alt`, and `shift`
+  as `⌃`, `⌥`, and `⇧` in key hints; on by default on macOS only),
+  `option ui scrollbar default|always|never`,
   `option ui exit-banner default|compact|none`,
   `option ui verbosity low|medium|max` (default `max`; `medium` folds
   thinking and read-only tools into an expandable summary, `low` folds
   everything between the prompt and the answer; also set from the command
   palette),
+  `option ui timestamps 12h|24h|off` (default `24h`),
   `option ui completions-max-depth N`, `option ui completions-max-items N`.
 - **Environment**: `export FOO=bar` in a `crushrc` sets `FOO` in Crush's
   environment on startup (the top-level `env` object in JSON). Only vars
@@ -362,7 +367,12 @@ option attribution-generated-with true
 option ui compact true
 option ui diff unified
 option ui exit-banner compact
+option ui timestamps 12h
 ```
+
+Completion timestamps use the local timezone and include the date for replies
+from an earlier day. `timestamps off` hides them.
+The JSON equivalent is `options.tui.timestamps`.
 
 > [!IMPORTANT] These skill paths are loaded by default and do NOT need
 > `skill-path`: `.agents/skills`, `.crush/skills`, `.claude/skills`,

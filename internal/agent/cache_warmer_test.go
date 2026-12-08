@@ -246,7 +246,7 @@ func (t *sleepTool) SetProviderOptions(opts fantasy.ProviderOptions) {
 
 func TestCacheWarmerSendsSessionHeaders(t *testing.T) {
 	fake := &fakeCacheWarmModel{}
-	headers := sessionHeaders("session-1")
+	headers := sessionHeaders("session-1", "")
 	warmer := newCacheWarmer(Model{Model: fake}, []fantasy.Message{fantasy.NewUserMessage("hello")}, nil, nil, headers, time.Minute)
 	require.NotNil(t, warmer)
 	require.True(t, warmer.warm(t.Context()))

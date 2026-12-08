@@ -1410,7 +1410,8 @@ func (c *coordinator) buildSelectedModel(ctx context.Context, modelCfg config.Se
 		OAuth:        providerCfg.OAuthToken != nil,
 		ProviderName: providerCfg.Name,
 
-		SystemPromptPrefix: providerCfg.SystemPromptPrefix,
+		SystemPromptPrefix:    providerCfg.SystemPromptPrefix,
+		SessionAffinityHeader: providerCfg.SessionAffinityHeader,
 	}, nil
 }
 

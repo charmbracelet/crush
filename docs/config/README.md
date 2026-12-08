@@ -1639,6 +1639,11 @@ Available Keys:
                                 of images attached to the prompt (default
                                 true); terminals without graphics get
                                 colored half blocks
+  key-glyphs bool                show ctrl, alt, and shift as glyphs (⌃ ⌥ ⇧)
+                                 in key hints: true forces glyphs on, false
+                                 forces them off, and unset keeps the
+                                 platform default (glyphs on macOS, spelled
+                                 out elsewhere)
   scrollbar string              control chat scrollbar visibility: default,
                                 always, or never
   exit-banner default|compact|none
@@ -1651,6 +1656,8 @@ Available Keys:
                                 summary, low folds everything between the
                                 prompt and the answer; summaries expand on
                                 click or enter
+  timestamps 12h|24h|off        choose the completion timestamp format (default
+                                24h); off hides the timestamp
   completions-max-depth int     maximum directory depth shown by completions
   completions-max-items int     maximum items returned to completions
 ```
@@ -1662,12 +1669,18 @@ option ui transparent true
 option ui mouse false
 option ui nerd-fonts false
 option ui images false
+option ui key-glyphs false
 option ui scrollbar always
 option ui exit-banner compact
 option ui verbosity medium
+option ui timestamps 12h
 option ui completions-max-depth 4
 option ui completions-max-items 200
 ```
+
+Completion timestamps use the local timezone and include the date for replies
+from an earlier day. The JSON equivalent is
+`options.tui.timestamps`.
 
 > [!IMPORTANT]
 > These skill paths load by default — you do NOT need `skill-path`

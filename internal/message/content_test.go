@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"charm.land/fantasy"
+	"charm.land/fantasy/providers/google"
+	"charm.land/fantasy/providers/openai"
 	"github.com/stretchr/testify/require"
 )
 
@@ -235,6 +237,33 @@ func TestToAIMessage_SignedReasoningReplayed(t *testing.T) {
 	replayed := msg.ToAIMessage()
 	require.Len(t, replayed, 1)
 	require.Equal(t, messages[0].Content[:1], replayed[0].Content)
+}
+
+func TestReasoningMutatorsPreserveReplayData(t *testing.T) {
+	t.Parallel()
+
+	data := &openai.ResponsesReasoningMetadata{ItemID: "item"}
+	msg := &Message{Role: Assistant}
+	msg.AppendReasoningContent("think")
+	msg.AppendReasoningSignature("sig")
+	msg.SetReasoningResponsesData(data)
+	msg.AppendThoughtSignature("thought", "tool-1")
+	msg.AppendReasoningContent("ing")
+	msg.FinishThinking()
+
+	reasoning := msg.ReasoningContent()
+	require.Equal(t, "thinking", reasoning.Thinking)
+	require.Equal(t, "sig", reasoning.Signature)
+	require.Equal(t, "thought", reasoning.ThoughtSignature)
+	require.Equal(t, "tool-1", reasoning.ToolID)
+	require.Same(t, data, reasoning.ResponsesData)
+	require.NotZero(t, reasoning.FinishedAt)
+
+	messages := msg.ToAIMessage()
+	require.Len(t, messages, 1)
+	part, ok := messages[0].Content[0].(fantasy.ReasoningPart)
+	require.True(t, ok)
+	require.Equal(t, &google.ReasoningMetadata{Signature: "thought", ToolID: "tool-1"}, part.ProviderOptions[google.Name])
 }
 
 func TestToAIMessage_UserContextReplayed(t *testing.T) {

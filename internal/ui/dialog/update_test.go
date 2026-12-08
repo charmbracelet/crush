@@ -161,3 +161,27 @@ func TestClampLines(t *testing.T) {
 	require.Equal(t, "a\nb", clampLines("a\nb", 3))
 	require.Equal(t, "a\nb\nc…", clampLines("a\nb\ncd\ne", 3))
 }
+
+func TestCommandsOfferTheUpdate(t *testing.T) {
+	t.Parallel()
+
+	ids := func(c *Commands) []string {
+		var out []string
+		for _, item := range c.defaultCommands() {
+			out = append(out, item.id)
+		}
+		return out
+	}
+	c, err := NewCommands(newPickerTestCommon(), "", false, false, false, false, nil, nil)
+	require.NoError(t, err)
+	require.NotContains(t, ids(c), "update", "nothing to offer without an update")
+
+	for _, stage := range []UpdateStage{UpdateOffered, UpdateRunning, UpdateFailed} {
+		c.SetUpdate(stage)
+		require.Contains(t, ids(c), "update")
+		require.NotContains(t, ids(c), "restart_update")
+	}
+	c.SetUpdate(UpdateInstalled)
+	require.Contains(t, ids(c), "restart_update")
+	require.NotContains(t, ids(c), "update")
+}

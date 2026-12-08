@@ -62,7 +62,10 @@ type (
 	ActionToggleTransparentBackground struct{}
 	ActionToggleMouseSupport          struct{}
 	ActionShowReleaseNotes            struct{}
-	ActionSwitchTheme                 struct {
+	// ActionOpenUpdate opens the dialog of the Crush update on offer or
+	// being installed.
+	ActionOpenUpdate  struct{}
+	ActionSwitchTheme struct {
 		Theme string
 	}
 	ActionPreviewTheme struct {

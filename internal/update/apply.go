@@ -32,10 +32,15 @@ import (
 var downloadURL = "https://github.com/charmbracelet/crush/releases/download"
 
 // cacheDir is the cache directory every Crush of the user shares. It holds
-// the lock that keeps updates apart, and the downloads of the update that
-// holds it. It is a variable so tests can keep both out of the user's
-// cache.
+// the lock that keeps updates apart, and the downloads and logs of the
+// update that holds it. It is a variable so tests can keep both out of the
+// user's cache.
 var cacheDir = config.GlobalCacheDir
+
+// lockWait bounds the wait for another update. A lock held longer is taken
+// to be stuck: a program the other update started can inherit the lock and
+// outlive it. It is a variable so tests can shorten it.
+var lockWait = 30 * time.Minute
 
 // Progress reports how an update is going.
 type Progress struct {
@@ -69,26 +74,45 @@ func Apply(ctx context.Context, m Method, version string, opts ApplyOptions) err
 	}
 	version = strings.TrimPrefix(version, "v")
 	report := throttle(opts.Progress)
-	release, locked, waited, err := lockUpdates(ctx, report)
+	held, release, waited, err := lockUpdates(ctx, report)
 	if err != nil {
 		return err
 	}
 	defer release()
+	work, err := workDir(held != nil)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
 	if waited {
 		// The other Crush may have installed this version already.
 		if installed, err := InstalledVersion(ctx, m.Target()); err == nil && !Newer(version, installed) {
 			return nil
 		}
 	}
+	j := job{m: m, opts: opts, report: report, work: work, held: held}
 	if len(m.Steps) == 0 {
-		return installBinary(ctx, m, version, locked, opts, report)
+		return j.installBinary(ctx, version)
 	}
 	for _, step := range m.Steps {
-		if err := run(ctx, m, step, strings.Join(step, " "), opts, report); err != nil {
+		if err := j.run(ctx, step, strings.Join(step, " ")); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// job is an update under way.
+type job struct {
+	m      Method
+	opts   ApplyOptions
+	report func(Progress)
+	// work holds the downloads and logs of the update.
+	work string
+	// held is the update lock, or nil without one. The commands the update
+	// runs inherit it, so it stays held until they finish even when Crush
+	// quits first.
+	held *os.File
 }
 
 // Verify checks that the Crush the update replaced reports version now.
@@ -109,37 +133,44 @@ func Verify(ctx context.Context, m Method, version string) error {
 
 // lockUpdates keeps Crush processes from installing an update at the same
 // time, as several windows started together with automatic updates would:
-// package managers refuse to run twice, or trip over each other. It reports
-// whether it holds the lock, and whether it had to wait for another update
-// to get it. When the lock cannot be made, the update goes ahead without
-// it.
-func lockUpdates(ctx context.Context, report func(Progress)) (release func(), locked, waited bool, err error) {
+// package managers refuse to run twice, or trip over each other. It
+// returns the locked file, and whether it had to wait for another update
+// to get it. When the lock cannot be made, or stays held past lockWait,
+// the update goes ahead without it, and the file is nil.
+func lockUpdates(ctx context.Context, report func(Progress)) (held *os.File, release func(), waited bool, err error) {
+	none := func() {}
 	dir := cacheDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return func() {}, false, false, nil
+		return nil, none, false, nil
 	}
 	path := filepath.Join(dir, "update.lock")
-	release, err = lock.TryFile(path)
+	held, release, err = lock.TryFileHandle(path)
 	if !errors.Is(err, lock.ErrContended) {
 		if err != nil {
-			return func() {}, false, false, nil
+			return nil, none, false, nil
 		}
-		return release, true, false, nil
+		return held, release, false, nil
 	}
 	report(Progress{Status: "Waiting for another Crush to finish updating", Fraction: -1})
-	release, err = lock.File(ctx, path)
-	if err != nil {
-		return nil, false, true, fmt.Errorf("waiting for another update: %w", err)
+	waitCtx, cancel := context.WithTimeout(ctx, lockWait)
+	defer cancel()
+	held, release, err = lock.FileHandle(waitCtx, path)
+	switch {
+	case err == nil:
+		return held, release, true, nil
+	case ctx.Err() == nil:
+		return nil, none, true, nil
+	default:
+		return nil, nil, true, fmt.Errorf("waiting for another update: %w", err)
 	}
-	return release, true, true, nil
 }
 
-// downloadDir makes the directory a binary update downloads into. Under
-// the update lock it is always the same one, in Crush's cache, emptied
-// first: an update cut short because Crush quit or crashed leaves its
-// download there, and the lock keeps other Crush processes out of it.
+// workDir makes the directory an update keeps its downloads and logs in.
+// Under the update lock it is always the same one, in Crush's cache,
+// emptied first: an update cut short because Crush quit or crashed leaves
+// its files there, and the lock keeps other Crush processes out of it.
 // Without the lock it is a new temporary directory.
-func downloadDir(locked bool) (string, error) {
+func workDir(locked bool) (string, error) {
 	if locked {
 		dir := filepath.Join(cacheDir(), "update")
 		if err := os.RemoveAll(dir); err == nil {
@@ -168,7 +199,8 @@ func throttle(fn func(Progress)) func(Progress) {
 }
 
 // run runs one update command, with sudo when the method needs root.
-func run(ctx context.Context, m Method, step []string, label string, opts ApplyOptions, report func(Progress)) error {
+func (j job) run(ctx context.Context, step []string, label string) error {
+	m, opts, report := j.m, j.opts, j.report
 	args := step
 	if m.Root {
 		sudo := []string{"sudo"}
@@ -179,6 +211,7 @@ func run(ctx context.Context, m Method, step []string, label string, opts ApplyO
 	}
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Env = append(os.Environ(), m.Env...)
+	inherit(cmd, j.held)
 	report(Progress{Status: label, Fraction: -1})
 	if opts.Terminal {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -197,14 +230,18 @@ func run(ctx context.Context, m Method, step []string, label string, opts ApplyO
 		return nil
 	}
 
-	// The output goes to a file rather than a pipe: if Crush quits while
-	// a package manager works, it finishes instead of dying on a broken
-	// pipe halfway through.
-	log, err := os.CreateTemp("", "crush-update-*.log")
+	// A package manager may outlive Crush, so it must not depend on it:
+	// its output goes to a file rather than a pipe, which would break when
+	// Crush quits, and it runs away from the terminal, which hangs up
+	// everything on it when it closes. sudo keys the password it remembers
+	// to the terminal, so a command run with sudo stays on it.
+	if !m.Root {
+		detach(cmd)
+	}
+	log, err := os.CreateTemp(j.work, "*.log")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(log.Name())
 	defer log.Close()
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
@@ -258,7 +295,8 @@ func lastLine(path string) string {
 // installBinary downloads the release archive for this platform, checks
 // it against the release checksums, and puts its binary in place of the
 // executable.
-func installBinary(ctx context.Context, m Method, version string, locked bool, opts ApplyOptions, report func(Progress)) error {
+func (j job) installBinary(ctx context.Context, version string) error {
+	m, report := j.m, j.report
 	name := archiveName(version, runtime.GOOS, runtime.GOARCH)
 	base := downloadURL + "/v" + version + "/"
 
@@ -272,12 +310,7 @@ func installBinary(ctx context.Context, m Method, version string, locked bool, o
 		return fmt.Errorf("the release has no build for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
 
-	work, err := downloadDir(locked)
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(work)
-	archive, err := os.Create(filepath.Join(work, name))
+	archive, err := os.Create(filepath.Join(j.work, name))
 	if err != nil {
 		return err
 	}
@@ -299,7 +332,7 @@ func installBinary(ctx context.Context, m Method, version string, locked bool, o
 	dir := filepath.Dir(m.Executable)
 	if m.Root {
 		dir = ""
-	} else if locked {
+	} else if j.held != nil {
 		// An update cut short between unpacking and renaming leaves its
 		// binary here. Under the lock, no other update is writing one.
 		stale, _ := filepath.Glob(filepath.Join(dir, unpackedPattern))
@@ -314,7 +347,7 @@ func installBinary(ctx context.Context, m Method, version string, locked bool, o
 	defer os.Remove(bin)
 	if m.Root {
 		install := []string{"sh", "-c", `install -m 0755 "$1" "$2.new" && mv -f "$2.new" "$2"`, "sh", bin, m.Executable}
-		return run(ctx, m, install, "Installing", opts, report)
+		return j.run(ctx, install, "Installing")
 	}
 	return replace(bin, m.Executable)
 }

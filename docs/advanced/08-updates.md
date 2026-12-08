@@ -61,6 +61,10 @@ says so, and you can try again later.
 If several Crush windows install the same update at once, one installs it
 and the others wait for it.
 
+If you quit Crush during an update, a download from GitHub stops, and the
+next update starts it over. A package manager finishes what it started, and
+a Crush you start meanwhile waits for it.
+
 ## Administrator rights
 
 When the update needs administrator rights, such as for a system package or a

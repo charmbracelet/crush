@@ -333,3 +333,23 @@ func TestApplyWaitsForAnotherUpdate(t *testing.T) {
 	require.NoError(t, <-done)
 	require.NoFileExists(t, installed)
 }
+
+func TestApplyStopsWaitingForAStuckLock(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the steps are shell commands")
+	}
+	// Not parallel: it holds the lock every update takes, and shortens the
+	// wait for it.
+	old := lockWait
+	lockWait = 100 * time.Millisecond
+	t.Cleanup(func() { lockWait = old })
+	release, err := lock.File(t.Context(), filepath.Join(cacheDir(), "update.lock"))
+	require.NoError(t, err)
+	defer release()
+
+	dir := t.TempDir()
+	installed := filepath.Join(dir, "installed")
+	m := Method{Name: "test", Executable: oldCrush(t, dir), Steps: [][]string{{"sh", "-c", `touch "$0"`, installed}}}
+	require.NoError(t, Apply(t.Context(), m, "1.2.3", ApplyOptions{}))
+	require.FileExists(t, installed, "the update goes ahead without the lock")
+}

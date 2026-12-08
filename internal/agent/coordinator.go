@@ -462,16 +462,16 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	// its model settings, and the model refresh below must all target the
 	// same agent even if SetMainAgent swaps the main agent mid-flight.
 	agent, agentName := c.activeAgent()
-	if err := c.updateAgentModels(ctx, agent, agentName); err != nil {
+	model, err := c.modelForSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	toolCtx := context.WithValue(ctx, tools.SessionIDContextKey, sessionID)
+	if err := c.updateAgentModels(toolCtx, agent, agentName); err != nil {
 		return nil, fmt.Errorf("failed to update models: %w", err)
 	}
 	if err := c.refreshSkillPrompt(ctx, agent, agentName); err != nil {
 		slog.Error("Failed to rebuild system prompt after skill toggle", "error", err)
-	}
-
-	model, err := c.modelForSession(ctx, sessionID)
-	if err != nil {
-		return nil, err
 	}
 	maxTokens := model.CatwalkCfg.DefaultMaxTokens
 	if model.ModelCfg.MaxTokens != 0 {
@@ -1172,11 +1172,21 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		allTools = append(allTools, agenticFetchTool)
 	}
 
-	// Get the model name for the agent
+	// Get the model name for the agent, preferring the active session's model when available.
 	modelID := ""
-	if modelCfg, ok := c.cfg.Config().Models[agent.Model]; ok {
-		if model := c.cfg.Config().GetModel(modelCfg.Provider, modelCfg.Model); model != nil {
-			modelID = model.ID
+	if sessionID := tools.GetSessionFromContext(ctx); sessionID != "" {
+		if sessionModel, err := c.SessionModel(ctx, sessionID); err == nil {
+			modelID = sessionModel.CatwalkCfg.ID
+			if modelID == "" {
+				modelID = sessionModel.ModelCfg.Model
+			}
+		}
+	}
+	if modelID == "" {
+		if modelCfg, ok := c.cfg.Config().Models[agent.Model]; ok {
+			if model := c.cfg.Config().GetModel(modelCfg.Provider, modelCfg.Model); model != nil {
+				modelID = model.ID
+			}
 		}
 	}
 
@@ -1189,7 +1199,17 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	allTools = append(
 		allTools,
 		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, modelID, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, jobs, c.toolProgress),
-		tools.NewCrushInfoTool(c.cfg, c.lspManager, c.skillsMgr.AllSkills(), c.skillsMgr.ActiveSkills(), c.skillTracker),
+		tools.NewCrushInfoTool(c.cfg, c.lspManager, c.skillsMgr.AllSkills(), c.skillsMgr.ActiveSkills(), c.skillTracker, func(toolCtx context.Context) (config.SelectedModel, bool) {
+			sid := tools.GetSessionFromContext(toolCtx)
+			if sid == "" {
+				return config.SelectedModel{}, false
+			}
+			m, err := c.SessionModel(toolCtx, sid)
+			if err != nil {
+				return config.SelectedModel{}, false
+			}
+			return m.ModelCfg, true
+		}),
 		tools.NewCrushLogsTool(logFile),
 		tools.NewJobOutputTool(c.cfg.Config().Options.DataDirectory, jobs, c.toolProgress),
 		tools.NewJobKillTool(jobs),

@@ -190,3 +190,38 @@ func TestDispatchDefaultsToParentSessionModel(t *testing.T) {
 	require.Equal(t, "other-model", entry.agent.Model().ModelCfg.Model)
 	entry.stop("test done")
 }
+
+func TestBuildToolsAndCrushInfoUseSessionModel(t *testing.T) {
+	t.Parallel()
+	c, env := newOverrideTestCoordinator(t)
+	ctx := t.Context()
+
+	sess, err := env.sessions.Create(ctx, "pinned-session")
+	require.NoError(t, err)
+	require.NoError(t, c.SetSessionModel(ctx, sess.ID, config.SelectedModel{Provider: "other", Model: "other-model"}))
+
+	agentCfg := c.cfg.Config().Agents[config.AgentCoder]
+	sessionCtx := context.WithValue(ctx, tools.SessionIDContextKey, sess.ID)
+	built, err := c.buildTools(sessionCtx, agentCfg, false)
+	require.NoError(t, err)
+
+	var bashTool, infoTool fantasy.AgentTool
+	for _, tl := range built {
+		switch tl.Info().Name {
+		case tools.BashToolName:
+			bashTool = tl
+		case tools.CrushInfoToolName:
+			infoTool = tl
+		}
+	}
+	require.NotNil(t, bashTool)
+	require.NotNil(t, infoTool)
+
+	require.Contains(t, bashTool.Info().Description, "Assisted-by: Crush:other-model")
+	require.NotContains(t, bashTool.Info().Description, "Assisted-by: Crush:mock-reasoner")
+
+	infoResp, err := infoTool.Run(sessionCtx, fantasy.ToolCall{ID: "i1", Name: tools.CrushInfoToolName, Input: `{}`})
+	require.NoError(t, err)
+	require.Contains(t, infoResp.Content, "large = other-model (other)")
+	require.NotContains(t, infoResp.Content, "large = mock-reasoner (mock)")
+}

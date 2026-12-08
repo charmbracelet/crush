@@ -9,7 +9,9 @@ A plugin is a Bash script that adds providers or tools to Crush, using the
 same commands as a `crushrc`. Drop it into `~/.config/crush/plugins/` (or
 `.crush/plugins/` in a project) and Crush runs it on startup:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 # ~/.config/crush/plugins/example.sh
 provider add example \
   --type completions \
@@ -17,6 +19,26 @@ provider add example \
   --api-key "$EXAMPLE_API_KEY"
 model add example/code-1 --name "Code 1"
 ```
+
+```json title="crush.json"
+{
+  "providers": {
+    "example": {
+      "type": "completions",
+      "base_url": "https://api.example.com/v1",
+      "api_key": "$EXAMPLE_API_KEY",
+      "models": [
+        {
+          "id": "code-1",
+          "name": "Code 1"
+        }
+      ]
+    }
+  }
+}
+```
+
+</code-group>
 
 Providers you sign in to work too. Declare the OAuth server with the
 `--oauth-*` flags and `crush login example` takes care of the rest, including
@@ -27,12 +49,33 @@ Plugins can give the agent new tools too. Each tool is backed by a shell
 command, so the agent can talk to your issue tracker, an internal API, or any
 CLI you already use:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 tool add jira_search \
   --description "Search Jira issues with a JQL query" \
   --param jql "The JQL query" --required jql \
   --command 'jira issue list --jql "$jql"'
 ```
+
+```json title="crush.json"
+{
+  "custom_tools": {
+    "jira_search": {
+      "description": "Search Jira issues with a JQL query",
+      "params": {
+        "jql": "The JQL query"
+      },
+      "required": [
+        "jql"
+      ],
+      "command": "jira issue list --jql \"$jql\""
+    }
+  }
+}
+```
+
+</code-group>
 
 Plugins published on GitHub install with one command:
 

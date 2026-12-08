@@ -17,7 +17,9 @@ This page walks through the common cases. For every flag in detail, see the
 
 Most providers just want a URL and a key:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 # ~/.config/crush/plugins/example.sh
 provider add example \
   --type completions \
@@ -26,6 +28,27 @@ provider add example \
 
 model add example/code-1 --name "Code 1" --context-window 200000
 ```
+
+```json title="crush.json"
+{
+  "providers": {
+    "example": {
+      "type": "completions",
+      "base_url": "https://api.example.com/v1",
+      "api_key": "$EXAMPLE_API_KEY",
+      "models": [
+        {
+          "id": "code-1",
+          "name": "Code 1",
+          "context_window": 200000
+        }
+      ]
+    }
+  }
+}
+```
+
+</code-group>
 
 Save that, export `EXAMPLE_API_KEY`, and start Crush. "Code 1" shows up in the
 model picker.
@@ -42,7 +65,9 @@ you can skip the `model add` lines.
 Some providers want you to sign in instead of pasting a key. Tell Crush where
 the authorization server is and which client to use:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 provider add example \
   --type completions \
   --base-url "https://api.example.com/v1" \
@@ -51,6 +76,24 @@ provider add example \
   --oauth-scope openid \
   --oauth-scope offline_access
 ```
+
+```json title="crush.json"
+{
+  "providers": {
+    "example": {
+      "type": "completions",
+      "base_url": "https://api.example.com/v1",
+      "auth": {
+        "issuer": "https://auth.example.com",
+        "client_id": "crush",
+        "scopes": ["openid", "offline_access"]
+      }
+    }
+  }
+}
+```
+
+</code-group>
 
 Then run `crush login example`, or just pick one of its models in the model
 dialog and Crush will ask you to sign in. Until you do, the provider shows up
@@ -79,22 +122,56 @@ want extra headers or a JSON body; `--oauth-token-header` and
 Keep client secrets out of the script itself. Read them from an environment
 variable instead:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 provider add example \
   --oauth-client-id "$EXAMPLE_CLIENT_ID" \
   --oauth-client-secret "$EXAMPLE_CLIENT_SECRET"
 ```
+
+```json title="crush.json"
+{
+  "providers": {
+    "example": {
+      "auth": {
+        "client_id": "$EXAMPLE_CLIENT_ID",
+        "client_secret": "$EXAMPLE_CLIENT_SECRET"
+      }
+    }
+  }
+}
+```
+
+</code-group>
 
 ## Showing how much quota is left
 
 Subscription plans usually have limits, like "this much every five hours".
 If the provider has an endpoint that reports what's left, point Crush at it:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 provider add example \
   --usage-url "https://api.example.com/v1/remaining-quota" \
   --usage-groups groups
 ```
+
+```json title="crush.json"
+{
+  "providers": {
+    "example": {
+      "usage": {
+        "url": "https://api.example.com/v1/remaining-quota",
+        "groups": "groups"
+      }
+    }
+  }
+}
+```
+
+</code-group>
 
 Now `crush usage` prints it:
 
@@ -116,11 +193,30 @@ provider's JSON matches, you're done. If not, the
 If the plan has separate limits per model family, map model IDs to groups so
 Crush only shows the limits that apply to the model you're using:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 provider add example \
   --usage-model-group fast "Fast models" \
   --usage-model-group pro "Pro models"
 ```
+
+```json title="crush.json"
+{
+  "providers": {
+    "example": {
+      "usage": {
+        "model_groups": {
+          "fast": "Fast models",
+          "pro": "Pro models"
+        }
+      }
+    }
+  }
+}
+```
+
+</code-group>
 
 ## Reading the provider's model list
 
@@ -148,9 +244,30 @@ field the program can return.
 Anything you declare with `model add` still wins over what the list says, so
 you can pin one setting on a model without losing the rest:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 model add example/big-model --reasoning-effort medium
 ```
+
+```json title="crush.json"
+{
+  "providers": {
+    "example": {
+      "models": [
+        {
+          "id": "big-model",
+          "reasoning": {
+            "default_effort_level": "medium"
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+</code-group>
 
 If the request fails, Crush keeps going with whatever models you declared.
 

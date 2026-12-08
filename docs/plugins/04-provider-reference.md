@@ -18,7 +18,9 @@ declare a flow. Any `--oauth-*` flag marks the provider as one that signs
 in, which is what makes `crush login <id>` work for a provider Crush does
 not ship:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 provider add example \
   --type openai-compat \
   --base-url "https://api.example.com/v1" \
@@ -27,6 +29,27 @@ provider add example \
   --oauth-scope openid \
   --oauth-scope offline_access
 ```
+
+```json title="crush.json"
+{
+  "providers": {
+    "example": {
+      "type": "openai-compat",
+      "base_url": "https://api.example.com/v1",
+      "auth": {
+        "issuer": "https://auth.example.com",
+        "client_id": "crush",
+        "scopes": [
+          "openid",
+          "offline_access"
+        ]
+      }
+    }
+  }
+}
+```
+
+</code-group>
 
 Endpoints left blank are discovered from the issuer's well-known documents
 (RFC 8414). The browser flow (authorization code with PKCE and a loopback
@@ -47,13 +70,32 @@ server that takes JSON bodies instead of the RFC 6749 form encoding
 sets `--oauth-token-encoding json`; with JSON, the authorization-code exchange
 also carries the flow's state, which those servers expect:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 provider add example \
   --type completions \
   --base-url "https://api.example.com/v1" \
   --oauth-token-header X-Tenant "example-tenant" \
   --oauth-token-encoding json
 ```
+
+```json title="crush.json"
+{
+  "providers": {
+    "example": {
+      "type": "completions",
+      "base_url": "https://api.example.com/v1",
+      "auth": {
+        "token_headers": { "X-Tenant": "example-tenant" },
+        "token_encoding": "json"
+      }
+    }
+  }
+}
+```
+
+</code-group>
 
 The equivalent JSON lives under the provider's `auth` object:
 
@@ -78,12 +120,30 @@ The equivalent JSON lives under the provider's `auth` object:
 A plan that reports how much allowance is left can be read without any Crush
 code: declare where the report lives, and `crush usage` prints it.
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 provider add example \
   --usage-url "https://api.example.com/v1/remaining-quota" \
   --usage-method POST \
   --usage-groups groups
 ```
+
+```json title="crush.json"
+{
+  "providers": {
+    "example": {
+      "usage": {
+        "url": "https://api.example.com/v1/remaining-quota",
+        "method": "POST",
+        "groups": "groups"
+      }
+    }
+  }
+}
+```
+
+</code-group>
 
 ```text
 $ crush usage
@@ -119,13 +179,34 @@ different limits per model family, `--usage-model-group PREFIX GROUP`
 (repeatable) maps a model id to the group its allowance comes from, so the
 display shows the two limits that apply rather than every limit on the plan:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 provider add example \
   --usage-url "https://api.example.com/quota" \
   --usage-groups groups \
   --usage-model-group fast "Fast models" \
   --usage-model-group pro "Pro models"
 ```
+
+```json title="crush.json"
+{
+  "providers": {
+    "example": {
+      "usage": {
+        "url": "https://api.example.com/quota",
+        "groups": "groups",
+        "model_groups": {
+          "fast": "Fast models",
+          "pro": "Pro models"
+        }
+      }
+    }
+  }
+}
+```
+
+</code-group>
 
 A provider with one plan-wide allowance needs no mapping at all: every meter
 applies. With a mapping declared, a model id it does not cover shows nothing,
@@ -230,10 +311,35 @@ Models the config declares are not replaced. A declared entry keeps every
 field it sets and adopts the rest from the listing, so pinning one model's
 default effort costs you nothing else about it:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 provider add example --catalog-url "/v1/models" --catalog-program '…'
 model add example/big-model --reasoning-effort medium
 ```
+
+```json title="crush.json"
+{
+  "providers": {
+    "example": {
+      "catalog": {
+        "url": "/v1/models",
+        "program": "\u2026"
+      },
+      "models": [
+        {
+          "id": "big-model",
+          "reasoning": {
+            "default_effort_level": "medium"
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+</code-group>
 
 Booleans are the exception: a declaration can add a capability, not veto one,
 because `false` and "not stated" are the same value in config. Delete a model

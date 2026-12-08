@@ -15,7 +15,9 @@ This page covers the common cases. Every flag is listed in the
 
 ## A first tool
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 # ~/.config/crush/plugins/jira.sh
 tool add jira_search \
   --description "Search Jira issues with a JQL query" \
@@ -23,6 +25,25 @@ tool add jira_search \
   --command 'curl -fsS -G -H "Authorization: Bearer $JIRA_TOKEN" \
     --data-urlencode "jql=$jql" https://jira.example.com/rest/api/2/search'
 ```
+
+```json title="crush.json"
+{
+  "custom_tools": {
+    "jira_search": {
+      "description": "Search Jira issues with a JQL query",
+      "params": {
+        "jql": "The JQL query"
+      },
+      "required": [
+        "jql"
+      ],
+      "command": "curl -fsS -G -H \"Authorization: Bearer $JIRA_TOKEN\" --data-urlencode \"jql=$jql\" https://jira.example.com/rest/api/2/search"
+    }
+  }
+}
+```
+
+</code-group>
 
 Restart Crush and ask it to find your open bugs. It'll call `jira_search` with
 a JQL query, and whatever the command prints is what it gets back.
@@ -59,11 +80,26 @@ longer script: `CRUSH_TOOL_NAME`, `CRUSH_TOOL_INPUT` (the JSON input),
 comes from a plugin, `CRUSH_PLUGIN_FILE` and `CRUSH_PLUGIN_DIR` point at it,
 so you can ship a helper script next to the plugin and call it:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 tool add deploy \
   --description "Deploy the current branch to staging" \
   --command '"$CRUSH_PLUGIN_DIR/scripts/deploy.sh"'
 ```
+
+```json title="crush.json"
+{
+  "custom_tools": {
+    "deploy": {
+      "description": "Deploy the current branch to staging",
+      "command": "\"$CRUSH_PLUGIN_DIR/scripts/deploy.sh\""
+    }
+  }
+}
+```
+
+</code-group>
 
 Use `--env KEY VALUE` to give the command extra environment variables.
 
@@ -79,10 +115,21 @@ approving.
 If a tool only reads things and you don't want to be asked every time, add
 `--skip-permission true`. You can also decide from your own `crushrc`:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 permissions allow jira_search   # never ask for this tool
 permissions deny deploy         # hide it from the agent entirely
 ```
+
+```json title="crush.json"
+{
+  "permissions": { "allowed_tools": ["jira_search"] },
+  "options": { "disabled_tools": ["deploy"] }
+}
+```
+
+</code-group>
 
 See [Permissions](/configuration/permissions) for more.
 [Hooks](/integrations/hooks) run for custom tools the same as for built-in
@@ -95,7 +142,9 @@ cover a set of related commands. The model picks one with an `action`
 parameter, and Crush lists the actions and their parameters in the tool's
 description for you.
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 tool add GitHub --description "Work with GitHub through the gh CLI" \
   --param repo "OWNER/REPO; defaults to the project's repository"
 
@@ -109,6 +158,34 @@ tool action GitHub pr_comment --description "Comment on a pull request" \
   --param body "The comment" --required body \
   --command 'printf "%s" "$body" | gh pr comment "$number" ${repo:+-R "$repo"} -F -'
 ```
+
+```json title="crush.json"
+{
+  "custom_tools": {
+    "GitHub": {
+      "description": "Work with GitHub through the gh CLI",
+      "params": { "repo": "OWNER/REPO; defaults to the project's repository" },
+      "actions": {
+        "pr_view": {
+          "description": "Show a pull request",
+          "params": { "number": "Pull request number" },
+          "required": ["number"],
+          "skip_permission": true,
+          "command": "gh pr view \"$number\" ${repo:+-R \"$repo\"}"
+        },
+        "pr_comment": {
+          "description": "Comment on a pull request",
+          "params": { "number": "Pull request number", "body": "The comment" },
+          "required": ["number", "body"],
+          "command": "printf \"%s\" \"$body\" | gh pr comment \"$number\" ${repo:+-R \"$repo\"} -F -"
+        }
+      }
+    }
+  }
+}
+```
+
+</code-group>
 
 Parameters on the tool (`repo` here) are shared by every action. Parameters
 on an action only belong to that action.
@@ -125,13 +202,35 @@ input. That's fine for debugging but not great to read. `--title` and
 `--summary` let you describe a call in plain words, using Go
 [templates](https://pkg.go.dev/text/template):
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 tool action GitHub pr_list --description "List pull requests" \
   --param limit "How many to show" \
   --title 'List PRs' \
   --summary 'Latest {{plural .limit 20 "pull request"}}{{with .repo}} in {{.}}{{end}}' \
   --command 'gh pr list --limit "${limit:-20}" ${repo:+-R "$repo"}'
 ```
+
+```json title="crush.json"
+{
+  "custom_tools": {
+    "GitHub": {
+      "actions": {
+        "pr_list": {
+          "description": "List pull requests",
+          "params": { "limit": "How many to show" },
+          "title": "List PRs",
+          "summary": "Latest {{plural .limit 20 \"pull request\"}}{{with .repo}} in {{.}}{{end}}",
+          "command": "gh pr list --limit \"${limit:-20}\" ${repo:+-R \"$repo\"}"
+        }
+      }
+    }
+  }
+}
+```
+
+</code-group>
 
 Now a call shows as **List PRs** · Latest 5 pull requests in
 charmbracelet/crush.

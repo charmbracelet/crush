@@ -43,13 +43,34 @@ Flags:
       --disabled bool            hide the tool from agents
 ```
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 tool add jira_search \
   --description "Search Jira issues with a JQL query" \
   --param jql "The JQL query" --required jql \
   --command 'curl -fsS -G -H "Authorization: Bearer $JIRA_TOKEN" \
     --data-urlencode "jql=$jql" https://jira.example.com/rest/api/2/search'
 ```
+
+```json title="crush.json"
+{
+  "custom_tools": {
+    "jira_search": {
+      "description": "Search Jira issues with a JQL query",
+      "params": {
+        "jql": "The JQL query"
+      },
+      "required": [
+        "jql"
+      ],
+      "command": "curl -fsS -G -H \"Authorization: Bearer $JIRA_TOKEN\" --data-urlencode \"jql=$jql\" https://jira.example.com/rest/api/2/search"
+    }
+  }
+}
+```
+
+</code-group>
 
 When the agent calls the tool:
 
@@ -107,7 +128,9 @@ Flags:
       --summary TEMPLATE         overrides the tool's --summary for this action
 ```
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 tool add GitHub --description "Work with GitHub through the gh CLI" \
   --param repo "OWNER/REPO; defaults to the project's repository"
 
@@ -121,6 +144,34 @@ tool action GitHub pr_comment --description "Comment on a pull request" \
   --param body "The comment" --required body \
   --command 'printf "%s" "$body" | gh pr comment "$number" ${repo:+-R "$repo"} -F -'
 ```
+
+```json title="crush.json"
+{
+  "custom_tools": {
+    "GitHub": {
+      "description": "Work with GitHub through the gh CLI",
+      "params": { "repo": "OWNER/REPO; defaults to the project's repository" },
+      "actions": {
+        "pr_view": {
+          "description": "Show a pull request",
+          "params": { "number": "Pull request number" },
+          "required": ["number"],
+          "skip_permission": true,
+          "command": "gh pr view \"$number\" ${repo:+-R \"$repo\"}"
+        },
+        "pr_comment": {
+          "description": "Comment on a pull request",
+          "params": { "number": "Pull request number", "body": "The comment" },
+          "required": ["number", "body"],
+          "command": "printf \"%s\" \"$body\" | gh pr comment \"$number\" ${repo:+-R \"$repo\"} -F -"
+        }
+      }
+    }
+  }
+}
+```
+
+</code-group>
 
 The tool's own `--param`s are shared by every action. A plugin is trusted
 code already, so skipping a prompt grants it nothing new; to overrule a
@@ -137,12 +188,32 @@ request" or "5 pull requests", using `DEFAULT` when the count is empty, and
 `truncate N TEXT` shortens text to one line of at most `N` characters for
 previews like a comment body:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 tool action GitHub pr_list --description "List pull requests" \
   --title 'List PRs' \
   --summary 'Latest {{plural .limit 20 "pull request"}}{{with .repo}} in {{.}}{{end}}' \
   ...
 ```
+
+```json title="crush.json"
+{
+  "custom_tools": {
+    "GitHub": {
+      "actions": {
+        "pr_list": {
+          "description": "List pull requests",
+          "title": "List PRs",
+          "summary": "Latest {{plural .limit 20 \"pull request\"}}{{with .repo}} in {{.}}{{end}} ..."
+        }
+      }
+    }
+  }
+}
+```
+
+</code-group>
 
 A call to `{"action":"pr_list","limit":"1","repo":"charmbracelet/crush"}` then
 shows as **List PRs** · Latest 1 pull request in charmbracelet/crush. A

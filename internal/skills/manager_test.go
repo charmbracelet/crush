@@ -177,6 +177,56 @@ func TestDiscoverFromConfig(t *testing.T) {
 	require.True(t, foundCustom, "states slice should include the custom skill")
 }
 
+func TestDiscoverFromConfig_RepoOverrides(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	for _, name := range []string{"config-off", "repo-off", "conflicted"} {
+		skillDir := filepath.Join(tmp, name)
+		require.NoError(t, os.MkdirAll(skillDir, 0o755))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(skillDir, SkillFileName),
+			[]byte("---\nname: "+name+"\ndescription: Repo override test.\n---\nx\n"),
+			0o644,
+		))
+	}
+
+	_, activeSkills, _ := DiscoverFromConfig(DiscoveryConfig{
+		SkillsPaths:    []string{tmp},
+		DisabledSkills: []string{"config-off"},
+		RepoDisabled:   []string{"repo-off", "conflicted"},
+		RepoEnabled:    []string{"config-off", "conflicted"},
+	})
+
+	active := make(map[string]bool, len(activeSkills))
+	for _, s := range activeSkills {
+		active[s.Name] = true
+	}
+	require.True(t, active["config-off"], "repo-enabled override must restore a config-disabled skill")
+	require.False(t, active["repo-off"], "repo-disabled skill must be removed from activeSkills")
+	require.False(t, active["conflicted"], "a repo-disabled skill stays hidden even when also repo-enabled")
+}
+
+func TestManagerSetDisabledRebuildsActiveSkills(t *testing.T) {
+	t.Parallel()
+
+	a := &Skill{Name: "a"}
+	b := &Skill{Name: "b"}
+	mgr := NewManager([]*Skill{a, b}, []*Skill{a}, nil)
+	tracker := mgr.NewTracker()
+
+	tracker.MarkLoaded("b")
+	require.False(t, tracker.IsLoaded("b"), "disabled skill must not be tracked")
+
+	mgr.SetDisabled([]string{"a"})
+	require.Equal(t, []*Skill{b}, mgr.ActiveSkills())
+
+	tracker.MarkLoaded("b")
+	require.True(t, tracker.IsLoaded("b"), "tracker must follow the rebuilt list")
+	tracker.MarkLoaded("a")
+	require.False(t, tracker.IsLoaded("a"))
+}
+
 func TestDiscoverFromConfig_DisabledFiltered(t *testing.T) {
 	t.Parallel()
 

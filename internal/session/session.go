@@ -469,6 +469,22 @@ func (s *service) SkillsEnabled(ctx context.Context) ([]string, error) {
 	return s.q.ListSkillsEnabled(ctx)
 }
 
+// ListSkillOverrides reads the repository-scoped skill toggle overrides
+// straight from the database, for callers that need them before the
+// session service exists (skills discovery at workspace startup). An
+// error on either side leaves both overrides empty: partial data could
+// contradict itself.
+func ListSkillOverrides(ctx context.Context, conn *sql.DB) (disabled, enabled []string, err error) {
+	q := db.New(conn)
+	if disabled, err = q.ListSkillsDisabled(ctx); err != nil {
+		return nil, nil, err
+	}
+	if enabled, err = q.ListSkillsEnabled(ctx); err != nil {
+		return nil, nil, err
+	}
+	return disabled, enabled, nil
+}
+
 func NewService(q *db.Queries, conn *sql.DB) Service {
 	broker := pubsub.NewBroker[Session]()
 	return &service{

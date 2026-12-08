@@ -5,6 +5,7 @@ package backend
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -555,7 +556,7 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	// hosts multiple workspaces concurrently, so the manager is
 	// constructed WITHOUT WithGlobalMirror to prevent last-writer-wins
 	// cross-talk between workspaces.
-	skillsMgr := skills.NewManagerFromConfig(skillsDiscoveryConfig(cfg), config.ProjectBoundary(cfg.WorkingDir()))
+	skillsMgr := skills.NewManagerFromConfig(skillsDiscoveryConfig(b.ctx, cfg, conn), config.ProjectBoundary(cfg.WorkingDir()))
 
 	appWorkspace := app.New(b.ctx, conn, cfg, skillsMgr)
 
@@ -627,8 +628,11 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 }
 
 // skillsDiscoveryConfig adapts a *config.ConfigStore to the
-// skills.DiscoveryConfig that DiscoverFromConfig consumes.
-func skillsDiscoveryConfig(cfg *config.ConfigStore) skills.DiscoveryConfig {
+// skills.DiscoveryConfig that DiscoverFromConfig consumes, including the
+// repository-scoped skill toggle overrides read from the database. Read
+// failures fail open: the overrides are ignored and discovery proceeds
+// on the config alone.
+func skillsDiscoveryConfig(ctx context.Context, cfg *config.ConfigStore, conn *sql.DB) skills.DiscoveryConfig {
 	opts := cfg.Config().Options
 	var paths, disabled []string
 	if opts != nil {
@@ -639,12 +643,26 @@ func skillsDiscoveryConfig(cfg *config.ConfigStore) skills.DiscoveryConfig {
 	if r := cfg.Resolver(); r != nil {
 		resolver = r.ResolveValue
 	}
+	repoDisabled, repoEnabled := skillOverrides(ctx, conn)
 	return skills.DiscoveryConfig{
 		SkillsPaths:    paths,
 		DisabledSkills: disabled,
+		RepoDisabled:   repoDisabled,
+		RepoEnabled:    repoEnabled,
 		WorkingDir:     cfg.WorkingDir(),
 		Resolver:       resolver,
 	}
+}
+
+// skillOverrides reads the repository-scoped skill toggle overrides;
+// read failures are logged and yield no overrides.
+func skillOverrides(ctx context.Context, conn *sql.DB) (repoDisabled, repoEnabled []string) {
+	repoDisabled, repoEnabled, err := session.ListSkillOverrides(ctx, conn)
+	if err != nil {
+		slog.Warn("Failed to read repository-scoped skill overrides; ignoring overrides", "error", err)
+		return nil, nil
+	}
+	return repoDisabled, repoEnabled
 }
 
 // skillStatesToProto converts internal skill discovery states into the

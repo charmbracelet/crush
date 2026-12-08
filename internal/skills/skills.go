@@ -407,3 +407,43 @@ func Filter(all []*Skill, disabled []string) []*Skill {
 	}
 	return result
 }
+
+// EffectiveDisabled merges the config's disabled-skill list with
+// repository-scoped toggle overrides into a single disabled list. A
+// repository-enabled override restores a config-disabled skill, while a
+// repository-disabled skill stays hidden even if the same name is also
+// repository-enabled: the toggle UI writes one side and clears the other,
+// so the pair should not occur, but disabled wins when it does.
+//
+// The config list is returned as-is when there are no overrides. The
+// merged result is sorted for deterministic prompt output.
+func EffectiveDisabled(configDisabled, repoDisabled, repoEnabled []string) []string {
+	if len(repoDisabled) == 0 && len(repoEnabled) == 0 {
+		return configDisabled
+	}
+
+	enabled := make(map[string]bool, len(repoEnabled))
+	for _, name := range repoEnabled {
+		enabled[name] = true
+	}
+
+	set := make(map[string]bool, len(configDisabled)+len(repoDisabled))
+	for _, name := range configDisabled {
+		if !enabled[name] {
+			set[name] = true
+		}
+	}
+	for _, name := range repoDisabled {
+		set[name] = true
+	}
+
+	names := make([]string, 0, len(set))
+	for name := range set {
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	slices.Sort(names)
+	return names
+}

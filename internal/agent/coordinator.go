@@ -292,7 +292,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 	if skillsMgr == nil {
 		skillsMgr = discoverSkills(opts.Config)
 	}
-	skillTracker := skills.NewTracker(skillsMgr.ActiveSkills())
+	skillTracker := skillsMgr.NewTracker()
 
 	c := &coordinator{
 		cfg:             opts.Config,
@@ -1189,7 +1189,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	allTools = append(
 		allTools,
 		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, modelID, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, jobs, c.toolProgress),
-		tools.NewCrushInfoTool(c.cfg, c.lspManager, c.skillsMgr.AllSkills(), c.skillsMgr.ActiveSkills(), c.skillTracker),
+		tools.NewCrushInfoTool(c.cfg, c.lspManager, c.skillsMgr, c.skillTracker),
 		tools.NewCrushLogsTool(logFile),
 		tools.NewJobOutputTool(c.cfg.Config().Options.DataDirectory, jobs, c.toolProgress),
 		tools.NewJobKillTool(jobs),

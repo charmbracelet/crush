@@ -26,15 +26,14 @@ type CrushInfoParams struct{}
 func NewCrushInfoTool(
 	cfg *config.ConfigStore,
 	lspManager *lsp.Manager,
-	allSkills []*skills.Skill,
-	activeSkills []*skills.Skill,
+	skillsMgr *skills.Manager,
 	skillTracker *skills.Tracker,
 ) fantasy.AgentTool {
 	return fantasy.NewAgentTool(
 		CrushInfoToolName,
 		crushInfoDescription,
 		func(ctx context.Context, _ CrushInfoParams, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
-			return fantasy.NewTextResponse(buildCrushInfo(cfg, lspManager, allSkills, activeSkills, skillTracker)), nil
+			return fantasy.NewTextResponse(buildCrushInfo(cfg, lspManager, skillsMgr.AllSkills(), skillsMgr.ActiveSkills(), skillTracker)), nil
 		},
 	)
 }
@@ -321,7 +320,9 @@ func writeSkills(b *strings.Builder, allSkills []*skills.Skill, activeSkills []*
 	var entries []entry
 
 	// Active skills: loaded or unloaded.
+	activeNames := make(map[string]bool, len(activeSkills))
 	for _, s := range activeSkills {
+		activeNames[s.Name] = true
 		state := "unloaded"
 		if tracker.IsLoaded(s.Name) {
 			state = "loaded"
@@ -330,8 +331,12 @@ func writeSkills(b *strings.Builder, allSkills []*skills.Skill, activeSkills []*
 		entries = append(entries, entry{name: s.Name, origin: origin, state: state})
 	}
 
-	// Disabled skills.
+	// Disabled skills, minus any the repository enabled back: those are
+	// active above and must not be listed twice with a conflicting state.
 	for _, name := range disabled {
+		if activeNames[name] {
+			continue
+		}
 		origin := originMap[name]
 		if origin == "" {
 			origin = "user"

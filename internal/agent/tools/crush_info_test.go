@@ -498,6 +498,32 @@ func TestCrushInfo_Skills_DisabledSkills(t *testing.T) {
 	require.Contains(t, output, "image-convert = user, disabled")
 }
 
+func TestCrushInfo_Skills_RepoEnabledNotListedDisabled(t *testing.T) {
+	t.Parallel()
+
+	// A config-disabled skill the repository enabled back: the manager
+	// returns it as active, so crush_info must not also list it as
+	// disabled.
+	allSkills := []*skills.Skill{
+		{Name: "bash", Builtin: false},
+		{Name: "toggle-me", Builtin: false},
+	}
+	activeSkills := []*skills.Skill{
+		{Name: "bash", Builtin: false},
+		{Name: "toggle-me", Builtin: false},
+	}
+
+	tracker := skills.NewTracker(activeSkills)
+
+	cfg := config.NewTestStore(&config.Config{
+		Providers: csync.NewMap[string, config.ProviderConfig](),
+		Options:   &config.Options{DisabledSkills: []string{"toggle-me"}},
+	})
+	output := buildCrushInfo(cfg, nil, allSkills, activeSkills, tracker)
+	require.Contains(t, output, "toggle-me = user, unloaded")
+	require.NotContains(t, output, "disabled")
+}
+
 func TestCrushInfo_Skills_Ordering(t *testing.T) {
 	t.Parallel()
 

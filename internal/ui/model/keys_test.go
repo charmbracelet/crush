@@ -96,6 +96,16 @@ func TestApplyKeybindingsEmptyLeaderKeepsDefault(t *testing.T) {
 	require.Equal(t, []string{"ctrl+x"}, km.Leader.Key.Keys())
 }
 
+func TestApplyKeybindingsLeaderUnsupportedErrors(t *testing.T) {
+	t.Parallel()
+
+	km := DefaultKeyMap()
+	err := ApplyKeybindings(&km, "", map[string]string{"editor_send": "leader x"})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "editor_send")
+	require.True(t, km.Editor.SendMessage.Enabled())
+}
+
 func TestLeaderPressThenChordOpensModels(t *testing.T) {
 	t.Parallel()
 

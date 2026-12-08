@@ -30,6 +30,16 @@ func TestActionsCoverRebindableBindings(t *testing.T) {
 	require.False(t, IsAction(""))
 }
 
+func TestSupportsLeader(t *testing.T) {
+	t.Parallel()
+
+	require.True(t, SupportsLeader("models"))
+	require.True(t, SupportsLeader("sessions"))
+	require.False(t, SupportsLeader("editor_send"))
+	require.False(t, SupportsLeader("editor_attachment_delete"))
+	require.False(t, SupportsLeader("no_such_action"))
+}
+
 func TestParseDirect(t *testing.T) {
 	t.Parallel()
 

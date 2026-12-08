@@ -1657,8 +1657,10 @@ func (c *Config) ValidateKeybindings() error {
 		if strings.TrimSpace(spec) == "" {
 			return fmt.Errorf("keybinding for %q must not be empty", action)
 		}
-		if _, _, _, err := keybind.Parse(strings.Fields(spec)); err != nil {
+		if _, _, isLeader, err := keybind.Parse(strings.Fields(spec)); err != nil {
 			return fmt.Errorf("invalid keybinding for %q: %w", action, err)
+		} else if isLeader && !keybind.SupportsLeader(action) {
+			return fmt.Errorf("keybinding action %q does not support leader chords", action)
 		}
 	}
 	return nil

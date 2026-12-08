@@ -498,6 +498,9 @@ func ApplyKeybindings(km *KeyMap, leader string, overrides map[string]string) er
 			return fmt.Errorf("invalid keybinding for %q: %w", action, err)
 		}
 		if isLeader {
+			if !keybind.SupportsLeader(action) {
+				return fmt.Errorf("keybinding action %q does not support leader chords", action)
+			}
 			km.Leader.Chords[action] = key.NewBinding(
 				key.WithKeys(leaderKey),
 				key.WithHelp(leaderKey, desc),

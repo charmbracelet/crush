@@ -25,7 +25,9 @@ If you authenticate via AWS SSO, your session expires periodically. Set
 credential error, Crush runs the command, then retries the request in place
 (no duplicate messages, no manual restart):
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 # crushrc
 export AWS_PROFILE=my-sso-profile
 
@@ -34,6 +36,24 @@ provider add bedrock \
 provider add bedrock-europe \
   --aws-auth-refresh "aws sso login --profile my-eu-sso-profile"
 ```
+
+```json title="crush.json"
+{
+  "env": {
+    "AWS_PROFILE": "my-sso-profile"
+  },
+  "providers": {
+    "bedrock": {
+      "aws_auth_refresh": "aws sso login --profile my-sso-profile"
+    },
+    "bedrock-europe": {
+      "aws_auth_refresh": "aws sso login --profile my-eu-sso-profile"
+    }
+  }
+}
+```
+
+</code-group>
 
 ```json
 {

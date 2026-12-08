@@ -102,12 +102,28 @@ Flags:
                                     extra header carrying the session hash
 ```
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 provider add deepseek \
   --type completions \
   --base-url "https://api.deepseek.com/v1" \
   --api-key "${DEEPSEEK_API_KEY:?set DEEPSEEK_API_KEY}"
 ```
+
+```json title="crush.json"
+{
+  "providers": {
+    "deepseek": {
+      "type": "completions",
+      "base_url": "https://api.deepseek.com/v1",
+      "api_key": "${DEEPSEEK_API_KEY:?set DEEPSEEK_API_KEY}"
+    }
+  }
+}
+```
+
+</code-group>
 
 The type describes the API format the provider speaks: `completions`
 (OpenAI chat completions), `responses` (OpenAI responses), or `messages`
@@ -135,10 +151,24 @@ Headers whose value resolves to the empty string (an unset `$VAR`, a
 `$(...)` that prints nothing, or a literal `""`) are dropped from the
 outgoing request. This makes env-gated headers safe:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 provider add openai \
   --extra-header OpenAI-Organization "$OPENAI_ORG_ID"
 ```
+
+```json title="crush.json"
+{
+  "providers": {
+    "openai": {
+      "extra_headers": { "OpenAI-Organization": "$OPENAI_ORG_ID" }
+    }
+  }
+}
+```
+
+</code-group>
 
 If `OPENAI_ORG_ID` is unset, the header is simply not sent.
 

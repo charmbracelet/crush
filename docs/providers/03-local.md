@@ -10,7 +10,9 @@ with `type` set to `llamacpp`, `omlx`, `lmstudio`, `litellm`, or `ollama`
 and leave out the models list. Crush will populate the model list
 automatically.
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 # Piece of cake.
 provider add ollama \
   --name Ollama \
@@ -18,14 +20,44 @@ provider add ollama \
   --base-url "http://localhost:11434/v1/"
 ```
 
+```json title="crush.json"
+{
+  "providers": {
+    "ollama": {
+      "name": "Ollama",
+      "type": "ollama",
+      "base_url": "http://localhost:11434/v1/"
+    }
+  }
+}
+```
+
+</code-group>
+
 For llama.cpp (`llama-server`), point at the server's base URL:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 provider add llamacpp \
   --name "llama.cpp" \
   --type llamacpp \
   --base-url "http://localhost:2222"
 ```
+
+```json title="crush.json"
+{
+  "providers": {
+    "llamacpp": {
+      "name": "llama.cpp",
+      "type": "llamacpp",
+      "base_url": "http://localhost:2222"
+    }
+  }
+}
+```
+
+</code-group>
 
 #### Manual Model Configuration
 
@@ -35,7 +67,9 @@ by auto-discovery. Auto discovery will run if the model list is empty for any
 `openai-compat` provider or if you pass `"discover_models": true` it will merge
 the found models with your hand configured ones.
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 # crushrc
 provider add ollama \
   --name Ollama \
@@ -48,6 +82,29 @@ model add ollama/qwen3:30b \
   --context-window 256000 \
   --default-max-tokens 20000
 ```
+
+```json title="crush.json"
+{
+  "providers": {
+    "ollama": {
+      "name": "Ollama",
+      "type": "ollama",
+      "base_url": "http://localhost:11434/v1/",
+      "discover_models": true,
+      "models": [
+        {
+          "id": "qwen3:30b",
+          "name": "Qwen 3 30B",
+          "context_window": 256000,
+          "default_max_tokens": 20000
+        }
+      ]
+    }
+  }
+}
+```
+
+</code-group>
 
 The `--discover-models true` flag merges discovered models with the one above;
 your explicit model fields win on conflicts. `--discover-models false` turns

@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"cmp"
 	"fmt"
 	"image/color"
 	"strings"
@@ -455,7 +456,7 @@ func (t *TerminalDialog) renderHeader(width int) string {
 
 	// Programs set their own titles (nvim, tmux, shells); when one does,
 	// that is a better label than the raw command.
-	label := "$ " + t.command
+	label := cmp.Or(t.command, shell.InteractiveShellName())
 	if title := t.session.Title(); title != "" {
 		label = title
 	}

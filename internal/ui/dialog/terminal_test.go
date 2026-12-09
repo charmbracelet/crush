@@ -111,6 +111,15 @@ func TestTerminalDialogHeaderShowsNoKeybinds(t *testing.T) {
 	require.NotContains(t, rendered, "ctrl+q")
 	require.NotContains(t, rendered, "ctrl+f")
 	require.Contains(t, rendered, "sleep 5", "the command still shows")
+	require.NotContains(t, rendered, "$ sleep 5", "the command shows without a prompt")
+}
+
+func TestTerminalDialogHeaderNamesBareShell(t *testing.T) {
+	t.Parallel()
+
+	dialog, _ := newTerminalDialogForTestOptions(t, "sleep 5", TerminalDialogOptions{})
+	require.True(t, strings.HasPrefix(dialog.renderHeader(80), dialog.com.Styles.Terminal.Header.Render(shell.InteractiveShellName())),
+		"a bare shell is labelled with the shell's name")
 }
 
 func TestTerminalDialogHeaderFitsNarrowPanel(t *testing.T) {

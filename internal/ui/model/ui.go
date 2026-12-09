@@ -7279,7 +7279,7 @@ func (m *UI) drawTerminalHints(scr uv.Screen, area uv.Rectangle) {
 // window minus the dialog frame and header line. It is only a starting
 // point; attachTerminalDialog resizes the session to the exact draw area.
 func (m *UI) terminalDialogSize() (cols, rows int) {
-	cols = max(m.width-2, shell.MinInteractiveCols)
+	cols = max(m.width-dialog.TerminalFrameCols, shell.MinInteractiveCols)
 	// Mirror generateLayout's chat-column height closely enough to pick
 	// the docked or the full-window size.
 	avail := m.height - (m.prompt.Height() + editorHeightMargin + m.attachmentPreviewHeight()) - 4
@@ -7332,7 +7332,7 @@ func (m *UI) attachTerminalDialog(session *shell.InteractiveSession, command str
 	m.updateLayoutAndSize()
 	if !agentDriven {
 		if r := m.layout.terminal; r.Dy() > 0 {
-			session.Resize(max(r.Dx()-2, shell.MinInteractiveCols), max(r.Dy()-terminalDockChrome, shell.MinInteractiveRows))
+			session.Resize(max(r.Dx()-dialog.TerminalFrameCols, shell.MinInteractiveCols), max(r.Dy()-terminalDockChrome, shell.MinInteractiveRows))
 		} else {
 			cols, rows := m.terminalDialogSize()
 			session.Resize(cols, rows)
@@ -7468,10 +7468,10 @@ func (m *UI) syncAgentTerminalSize() {
 // height is the full window, so the agent sees more rows than the panel
 // shows and a fullscreen view matches the logical screen exactly.
 func (m *UI) terminalGhostSize() (cols, rows int) {
-	cols = max(m.width-2, shell.MinInteractiveCols)
+	cols = max(m.width-dialog.TerminalFrameCols, shell.MinInteractiveCols)
 	if !m.activeTerminal.fullscreen {
 		if r := m.layout.terminal; r.Dy() > 0 {
-			cols = max(r.Dx()-2, shell.MinInteractiveCols)
+			cols = max(r.Dx()-dialog.TerminalFrameCols, shell.MinInteractiveCols)
 		}
 	}
 	rows = max(m.height-3, shell.MinInteractiveRows)

@@ -405,7 +405,7 @@ func TestAgentDrivenTerminalCtrlFTogglesFullscreen(t *testing.T) {
 	require.True(t, u.activeTerminal.fullscreen)
 	require.True(t, u.layout.terminal.Empty(), "fullscreen is not docked")
 	gotCols, gotRows := session.Size()
-	require.Equal(t, u.width-2, gotCols, "fullscreen width")
+	require.Equal(t, u.width-dialog.TerminalFrameCols, gotCols, "fullscreen width")
 	require.Equal(t, u.height-3, gotRows, "fullscreen height")
 
 	u.handleKeyPressMsg(tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl})

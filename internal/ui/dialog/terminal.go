@@ -35,9 +35,15 @@ const (
 	// terminalHeaderLines is the number of lines the header occupies inside
 	// the frame.
 	terminalHeaderLines = 1
+	// terminalPaddingCols is the blank column kept on each side between
+	// the frame and the header and output.
+	terminalPaddingCols = 1
+	// TerminalFrameCols is the width the frame and its padding take from
+	// the panel, leaving the rest to the emulator.
+	TerminalFrameCols = 2 + 2*terminalPaddingCols
 	// terminalMinCols/terminalMinRows is the smallest area where the
 	// dialog still renders its content instead of a "too small" notice.
-	terminalMinCols = shell.MinInteractiveCols + 2
+	terminalMinCols = shell.MinInteractiveCols + TerminalFrameCols
 	terminalMinRows = shell.MinInteractiveRows + 3
 )
 
@@ -290,7 +296,7 @@ func (t *TerminalDialog) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		return nil
 	}
 
-	contentWidth := area.Dx() - 2
+	contentWidth := area.Dx() - TerminalFrameCols
 	contentHeight := area.Dy() - 2 - terminalHeaderLines
 
 	// A user-owned terminal must match the panel exactly so what the user
@@ -306,12 +312,13 @@ func (t *TerminalDialog) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	header := t.renderHeader(contentWidth)
 
 	box := sty.Terminal.Border.
+		Padding(0, terminalPaddingCols).
 		Width(area.Dx()).
 		Height(area.Dy()).
 		Render(header)
 	uv.NewStyledString(box).Draw(scr, area)
 
-	t.contentRect = uv.Rect(area.Min.X+1, area.Min.Y+1+terminalHeaderLines, contentWidth, contentHeight)
+	t.contentRect = uv.Rect(area.Min.X+1+terminalPaddingCols, area.Min.Y+1+terminalHeaderLines, contentWidth, contentHeight)
 	t.paintEmulator(scr)
 
 	// The focused terminal shows the real host cursor; an unfocused one

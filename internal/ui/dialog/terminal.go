@@ -489,7 +489,7 @@ func (t *TerminalDialog) renderStatus() string {
 		owner = sty.Terminal.Owner.Render("agent")
 	}
 
-	state := sty.Terminal.Running.Render("● running")
+	state := sty.Terminal.Running.Render("●") + " " + sty.Terminal.Hint.Render("running")
 	if t.session.Exited() {
 		state = sty.Terminal.Exited.Render(fmt.Sprintf("exited %d", t.session.ExitCode()))
 	}

@@ -26,6 +26,8 @@ Boolean Keys:
                                  Crush dialog instead of an external
                                  pinentry program; never modifies GPG or
                                  git configuration (default true)
+  save-plans                     save finished plans to .crush/plans
+                                 (default true)
   cache-warming                  keep the prompt cache warm during long tool
                                  runs (default false)
   metrics                        send anonymous usage metrics
@@ -134,6 +136,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option auto-lsp`                    | `options.auto_lsp`                          |
 | `option progress`                    | `options.progress`                          |
 | `option pinentry-integrated`         | `options.pinentry_integrated`               |
+| `option save-plans`                 | `options.save_plans`                        |
 | `option cache-warming`               | `options.cache_warming`                     |
 | `option metrics false`               | `options.disable_metrics: true`             |
 | `option auto-summarize false`        | `options.disable_auto_summarize: true`      |

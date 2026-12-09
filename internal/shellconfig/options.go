@@ -40,6 +40,7 @@ import (
 //	option pinentry-cache-timeout 300
 //	option coreutils turtle
 //	option default-mode plan
+//	option save-plans false
 //	option auto-summarize-threshold 90
 //	option experimental client-server true
 //	option cache-warming true
@@ -252,6 +253,7 @@ var optionSpecs = map[string]optionSpec{
 	"auto-lsp":            {jsonKey: "auto_lsp", kind: optBool},
 	"progress":            {jsonKey: "progress", kind: optBool},
 	"pinentry-integrated": {jsonKey: "pinentry_integrated", kind: optBool},
+	"save-plans":          {jsonKey: "save_plans", kind: optBool},
 
 	"cache-warming": {jsonKey: "cache_warming", kind: optBool},
 

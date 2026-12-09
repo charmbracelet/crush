@@ -111,11 +111,13 @@ func TestPlanRunCompletePublisherSkipsIncompleteRuns(t *testing.T) {
 		text     string
 		errorMsg string
 		cancel   bool
+		disabled bool
 	}{
 		{name: "intermediate", text: "Still planning"},
 		{name: "marker in prose", text: "Will emit " + plan.ReadyMarker + " later"},
 		{name: "errored", text: "# Plan\n" + plan.ReadyMarker, errorMsg: "provider error"},
 		{name: "cancelled", text: "# Plan\n" + plan.ReadyMarker, cancel: true},
+		{name: "disabled", text: "# Plan\n" + plan.ReadyMarker, disabled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -126,7 +128,10 @@ func TestPlanRunCompletePublisherSkipsIncompleteRuns(t *testing.T) {
 			defer cancel()
 			runEvents := runs.Subscribe(ctx)
 			noticeEvents := notices.Subscribe(ctx)
-			publisher := &planRunCompletePublisher{workingDir: workingDir, notify: notices, downstream: runs}
+			publisher := &planRunCompletePublisher{
+				workingDir: workingDir, notify: notices, downstream: runs,
+				enabled: func() bool { return !tc.disabled },
+			}
 			complete := notify.RunComplete{
 				SessionID: uuid.NewString(), MessageID: uuid.NewString(),
 				Text: tc.text, Error: tc.errorMsg, Cancelled: tc.cancel,

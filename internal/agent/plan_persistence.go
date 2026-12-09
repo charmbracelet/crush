@@ -22,6 +22,8 @@ type planRunCompletePublisher struct {
 	workingDir string
 	notify     pubsub.Publisher[notify.Notification]
 	downstream pubsub.Publisher[notify.RunComplete]
+	// Enabled reports whether plans are saved; nil means always.
+	enabled func() bool
 }
 
 func (p *planRunCompletePublisher) Publish(eventType pubsub.EventType, complete notify.RunComplete) {
@@ -37,6 +39,9 @@ func (p *planRunCompletePublisher) PublishMustDeliver(ctx context.Context, event
 // Persist saves completed ready plans, skipping errors, cancellations,
 // and intermediate replies.
 func (p *planRunCompletePublisher) persist(ctx context.Context, complete notify.RunComplete) {
+	if p.enabled != nil && !p.enabled() {
+		return
+	}
 	if complete.Error != "" || complete.Cancelled || !plan.ReadyMarkerPresent(complete.Text) {
 		return
 	}

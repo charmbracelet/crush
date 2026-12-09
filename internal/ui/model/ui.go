@@ -7126,8 +7126,8 @@ func (m *UI) terminalInBackdrop() bool {
 // themselves within the full bounds, except a docked terminal, which draws
 // inside its slice of the chat column so the rest of the UI stays visible.
 func (m *UI) drawDialogs(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	// Tell the terminal whether it owns the keyboard: it shows the real
-	// cursor when it does and paints a ghost caret otherwise.
+	// Tell the terminal whether it owns the keyboard: only then does it
+	// show a cursor and the focused frame.
 	if terminal := m.frontTerminal(); terminal != nil {
 		terminal.SetFocused(m.focus == uiFocusTerminal)
 	}

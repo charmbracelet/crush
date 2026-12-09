@@ -1247,7 +1247,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Arguments.Content = base.Padding(1)
 	s.Dialog.Arguments.Description = base.MarginBottom(1)
 	s.Dialog.Arguments.InputLabelBlurred = base.Foreground(o.fgMoreSubtle)
-	s.Dialog.Arguments.InputLabelFocused = base.Bold(true)
+	s.Dialog.Arguments.InputLabelFocused = base
 	s.Dialog.Arguments.InputRequiredMarkBlurred = base.Foreground(o.fgMoreSubtle).SetString("*")
 	s.Dialog.Arguments.InputRequiredMarkFocused = base.Foreground(o.primary).Bold(true).SetString("*")
 

@@ -321,20 +321,20 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			labelStyle = s.Dialog.Arguments.InputLabelFocused
 			markRequiredStyle = s.Dialog.Arguments.InputRequiredMarkFocused
 		}
+		labels[i] = labelStyle.Render(labelText)
 		if arg.Required {
-			labelText += markRequiredStyle.String()
+			labels[i] += markRequiredStyle.String()
 		} else {
 			// Required arguments are marked, so silence reads as "you must
 			// fill this in" on every field that happens to be optional.
-			labelText += " " + s.Dialog.Arguments.InputLabelBlurred.Render("optional")
+			labels[i] += " " + s.Dialog.Arguments.InputLabelBlurred.Render("optional")
 		}
-		labels[i] = labelStyle.Render(labelText)
 
 		promptWidth := lipgloss.Width(a.inputs[i].Prompt)
 		roomWidth := possibleWidth - scrollbarWidth - promptWidth - cursorWidth
-		inputWidth := max(lipgloss.Width(a.inputs[i].Placeholder), lipgloss.Width(labelText), minInputWidth)
+		inputWidth := max(lipgloss.Width(a.inputs[i].Placeholder), lipgloss.Width(labels[i]), minInputWidth)
 		inputWidth = max(1, min(inputWidth, roomWidth, maxInputWidth))
-		width = max(width, lipgloss.Width(labelText), promptWidth+inputWidth+cursorWidth)
+		width = max(width, lipgloss.Width(labels[i]), promptWidth+inputWidth+cursorWidth)
 	}
 
 	fields := make([]string, len(a.arguments))

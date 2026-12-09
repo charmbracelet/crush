@@ -2705,7 +2705,8 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			m.dialog.OpenDialog(dialog.NewArguments(
 				m.com,
 				"Compact Session",
-				"Optional: tell the checkpoint what to emphasize. Empty is fine, and means a general summary of the whole session.",
+				m.com.Styles.Dialog.Arguments.InputLabelBlurred.Render("Optional")+" "+
+					m.com.Styles.Dialog.Arguments.InputLabelFocused.Render("tell the checkpoint what to emphasize. Empty is fine, and means a general summary of the whole session."),
 				msg.Arguments,
 				msg,
 			))
@@ -2735,7 +2736,8 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			m.dialog.OpenDialog(dialog.NewArguments(
 				m.com,
 				"Compact (Preview First)",
-				"Optional: tell the checkpoint what to emphasize. The result is written for reading, and only applied if you keep it.",
+				m.com.Styles.Dialog.Arguments.InputLabelBlurred.Render("Optional")+" "+
+					m.com.Styles.Dialog.Arguments.InputLabelFocused.Render("tell the checkpoint what to emphasize. The result is written for reading, and only applied if you keep it."),
 				msg.Arguments,
 				msg,
 			))

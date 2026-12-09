@@ -475,14 +475,11 @@ func TestTerminalDialogCursorHiddenWhenChildHides(t *testing.T) {
 	require.Nil(t, cur, "cursor must be hidden when the child hides it")
 }
 
-func TestTerminalDialogUnfocusedPaintsGhostCursor(t *testing.T) {
+func TestTerminalDialogUnfocusedHidesCursor(t *testing.T) {
 	t.Parallel()
 
 	needsPOSIXShell(t)
 
-	// An unfocused terminal cannot use the host cursor, but the caret must
-	// stay visible: it is what makes the agent's (or the session's)
-	// position legible on a read-only panel.
 	dialog, session := newTerminalDialogForTest(t, `printf '\033[?25l hidden\033[?25h\n'`)
 
 	select {
@@ -491,30 +488,21 @@ func TestTerminalDialogUnfocusedPaintsGhostCursor(t *testing.T) {
 		t.Fatal("session did not exit in time")
 	}
 
-	// Reference draw with the terminal focused: real cursor, no inversion.
 	dialog.SetFocused(true)
 	scrFocused := uvScreenBuffer(80, 24)
-	dialog.Draw(scrFocused, image.Rect(0, 0, 80, 24))
-	require.NotNil(t, dialog.Draw(mustScreen(t), image.Rect(0, 0, 80, 24)),
+	require.NotNil(t, dialog.Draw(scrFocused, image.Rect(0, 0, 80, 24)),
 		"a focused terminal shows the real cursor")
 
-	// Unfocused: the ghost caret inverts the cell under the emulator
-	// cursor instead of claiming the host cursor.
+	// Blurred: no host cursor and no painted caret either.
 	dialog.SetFocused(false)
 	scr := uvScreenBuffer(80, 24)
 	require.Nil(t, dialog.Draw(scr, image.Rect(0, 0, 80, 24)))
-
-	emu := session.Emulator()
-	pos := emu.CursorPosition()
-	x := 2 + pos.X
-	y := 2 + pos.Y
-
-	want := scrFocused.CellAt(x, y)
-	got := scr.CellAt(x, y)
-	require.NotNil(t, want)
-	require.NotNil(t, got)
-	require.Equal(t, want.Style.Fg, got.Style.Bg, "the ghost caret swaps the cell's colors")
-	require.Equal(t, want.Style.Bg, got.Style.Fg)
+	for y := 2; y < 23; y++ {
+		for x := 2; x < 78; x++ {
+			require.Equal(t, scrFocused.CellAt(x, y), scr.CellAt(x, y),
+				"the blurred panel paints no caret at %d,%d", x, y)
+		}
+	}
 }
 
 func mustScreen(t *testing.T) uv.ScreenBuffer {

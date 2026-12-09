@@ -325,11 +325,9 @@ func (t *TerminalDialog) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t.contentRect = uv.Rect(area.Min.X+1+terminalPaddingCols, area.Min.Y+1+terminalHeaderLines, contentWidth, contentHeight)
 	t.paintEmulator(scr)
 
-	// The focused terminal shows the real host cursor; an unfocused one
-	// paints a ghost cursor instead so the caret (often the agent's, for
-	// read-only panels) stays visible.
+	// Only the focused terminal shows a cursor; a blurred one hides it so
+	// the caret never suggests typing would land there.
 	if !t.focused {
-		t.paintGhostCursor(scr)
 		return nil
 	}
 	return t.cursor()
@@ -407,32 +405,6 @@ func (t *TerminalDialog) SetFocused(focused bool) {
 		t.session.Blur()
 	}
 	t.focused = focused
-}
-
-// paintGhostCursor inverts the cell under the emulator cursor so the caret
-// stays visible when the terminal does not own the keyboard and cannot
-// show the real cursor. On a read-only panel this is what makes the
-// agent's typing visible: the caret jumps to wherever it is writing.
-func (t *TerminalDialog) paintGhostCursor(scr uv.Screen) {
-	emu := t.session.Emulator()
-	if emu.CursorHidden() {
-		return
-	}
-
-	pos := emu.CursorPosition()
-	sx, sy, ok := t.viewOffset(pos.X, pos.Y)
-	if !ok {
-		return
-	}
-
-	cell := scr.CellAt(sx, sy)
-	if cell == nil {
-		return
-	}
-
-	clone := cell.Clone()
-	clone.Style.Fg, clone.Style.Bg = clone.Style.Bg, clone.Style.Fg
-	scr.SetCell(sx, sy, clone)
 }
 
 // resolveIndexed maps a cell color that names an ANSI color slot onto the

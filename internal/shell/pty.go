@@ -1117,6 +1117,13 @@ func interactiveShellCommand(command string) (string, []string) {
 	return platformInteractiveShell(command)
 }
 
+// InteractiveShellName is the name of the shell a bare interactive session
+// runs, such as "bash".
+func InteractiveShellName() string {
+	shellPath, _ := platformInteractiveShell("")
+	return filepath.Base(shellPath)
+}
+
 // interactiveEnv builds the environment for an interactive session.
 func interactiveEnv(env []string) []string {
 	if env == nil {

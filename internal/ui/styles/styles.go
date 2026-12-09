@@ -718,7 +718,7 @@ type Styles struct {
 	// Terminal styles for the embedded interactive terminal.
 	Terminal struct {
 		Border   lipgloss.Style // Frame around the embedded terminal.
-		Header   lipgloss.Style // Header row: prompt and command.
+		Header   lipgloss.Style // Header row: the command or program title.
 		Hint     lipgloss.Style // Header keybinding hint, right-aligned.
 		Owner    lipgloss.Style // Header chip naming who owns the session.
 		Running  lipgloss.Style // Header chip for a running session.

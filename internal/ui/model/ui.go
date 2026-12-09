@@ -4515,12 +4515,24 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 
 // drawHeader draws the header section of the UI.
 func (m *UI) drawHeader(scr uv.Screen, area uv.Rectangle) {
+	m.drawHeaderWith(scr, area, m.isCompact, true)
+}
+
+// drawTerminalHeader draws the compact header above a terminal that covers
+// the whole window. The details panel cannot open there, so its keystroke
+// is left out.
+func (m *UI) drawTerminalHeader(scr uv.Screen, area uv.Rectangle) {
+	m.drawHeaderWith(scr, area, true, false)
+}
+
+func (m *UI) drawHeaderWith(scr uv.Screen, area uv.Rectangle, compact, detailsToggle bool) {
 	m.header.drawHeader(
 		scr,
 		area,
 		m.session,
-		m.isCompact,
+		compact,
 		m.detailsOpen,
+		detailsToggle,
 		area.Dx(),
 		m.lspErrorCount(),
 		m.hyperCredits,
@@ -5585,6 +5597,12 @@ const (
 	// the docked terminal; below this the terminal falls back to a
 	// full-window overlay.
 	terminalDockMinChatRows = 4
+	// terminalHeaderRows is the compact header kept above a terminal that
+	// covers the whole window.
+	terminalHeaderRows = 1
+	// terminalFullWindowChrome is the vertical space a full-window
+	// terminal spends on the header row, its border, and its own header.
+	terminalFullWindowChrome = terminalHeaderRows + terminalDockChrome
 )
 
 // terminalDockPanelHeight returns the docked terminal panel height (chrome
@@ -5597,6 +5615,26 @@ func terminalDockPanelHeight(avail int) int {
 		return 0
 	}
 	return panel
+}
+
+// drawFullWindowTerminal draws the dialogs with the terminal covering the
+// whole window below the compact header, as when the sidebar is hidden.
+func (m *UI) drawFullWindowTerminal(scr uv.Screen) *tea.Cursor {
+	headerArea, terminalArea := terminalFullWindowAreas(scr.Bounds())
+	// The header row covers the backdrop drawn beneath the dialogs.
+	screen.ClearArea(scr, headerArea)
+	m.drawTerminalHeader(scr, headerArea)
+	return m.dialog.DrawDocked(scr, scr.Bounds(), terminalArea, dialog.TerminalID)
+}
+
+// terminalFullWindowAreas splits the window for a terminal that covers it:
+// the compact header row on top, the terminal below.
+func terminalFullWindowAreas(area image.Rectangle) (header, terminal image.Rectangle) {
+	layout.Vertical(
+		layout.Len(terminalHeaderRows),
+		layout.Fill(1),
+	).Split(area).Assign(&header, &terminal)
+	return header, terminal
 }
 
 // dockTerminalPanel splits main (the chat column) to reserve a docked
@@ -7131,10 +7169,13 @@ func (m *UI) drawDialogs(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if terminal := m.frontTerminal(); terminal != nil {
 		terminal.SetFocused(m.focus == uiFocusTerminal)
 	}
-	if m.activeTerminal != nil && m.layout.terminal.Dy() > 0 {
-		return m.dialog.DrawDocked(scr, area, m.layout.terminal, dialog.TerminalID)
+	switch {
+	case m.activeTerminal == nil:
+		return m.dialog.Draw(scr, area)
+	case m.layout.terminal.Dy() == 0:
+		return m.drawFullWindowTerminal(scr)
 	}
-	return m.dialog.Draw(scr, area)
+	return m.dialog.DrawDocked(scr, area, m.layout.terminal, dialog.TerminalID)
 }
 
 // frontTerminal returns the interactive terminal dialog when it is the
@@ -7276,8 +7317,9 @@ func (m *UI) drawTerminalHints(scr uv.Screen, area uv.Rectangle) {
 
 // terminalDialogSize is the initial emulator size for a new terminal: the
 // docked panel's content area when there is room for it, otherwise the
-// window minus the dialog frame and header line. It is only a starting
-// point; attachTerminalDialog resizes the session to the exact draw area.
+// window minus the compact header, the dialog frame and its header line.
+// It is only a starting point; attachTerminalDialog resizes the session to
+// the exact draw area.
 func (m *UI) terminalDialogSize() (cols, rows int) {
 	cols = max(m.width-dialog.TerminalFrameCols, shell.MinInteractiveCols)
 	// Mirror generateLayout's chat-column height closely enough to pick
@@ -7286,7 +7328,7 @@ func (m *UI) terminalDialogSize() (cols, rows int) {
 	if panel := terminalDockPanelHeight(avail); panel > 0 {
 		return cols, max(panel-terminalDockChrome, shell.MinInteractiveRows)
 	}
-	return cols, max(m.height-3, shell.MinInteractiveRows)
+	return cols, max(m.height-terminalFullWindowChrome, shell.MinInteractiveRows)
 }
 
 // attachTerminalDialog opens the terminal dialog around an already-running
@@ -7465,8 +7507,8 @@ func (m *UI) syncAgentTerminalSize() {
 
 // terminalGhostSize is the logical size of an agent-driven session. The
 // width follows the view being displayed (docked panel or fullscreen); the
-// height is the full window, so the agent sees more rows than the panel
-// shows and a fullscreen view matches the logical screen exactly.
+// height is the full-window view's, so the agent sees more rows than the
+// panel shows and a fullscreen view matches the logical screen exactly.
 func (m *UI) terminalGhostSize() (cols, rows int) {
 	cols = max(m.width-dialog.TerminalFrameCols, shell.MinInteractiveCols)
 	if !m.activeTerminal.fullscreen {
@@ -7474,7 +7516,7 @@ func (m *UI) terminalGhostSize() (cols, rows int) {
 			cols = max(r.Dx()-dialog.TerminalFrameCols, shell.MinInteractiveCols)
 		}
 	}
-	rows = max(m.height-3, shell.MinInteractiveRows)
+	rows = max(m.height-terminalFullWindowChrome, shell.MinInteractiveRows)
 	return cols, rows
 }
 

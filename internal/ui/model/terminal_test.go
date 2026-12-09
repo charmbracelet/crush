@@ -20,6 +20,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/charmbracelet/crush/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -435,7 +436,7 @@ func TestAgentDrivenTerminalCtrlFTogglesFullscreen(t *testing.T) {
 	require.True(t, u.layout.terminal.Empty(), "fullscreen is not docked")
 	gotCols, gotRows := session.Size()
 	require.Equal(t, u.width-dialog.TerminalFrameCols, gotCols, "fullscreen width")
-	require.Equal(t, u.height-3, gotRows, "fullscreen height")
+	require.Equal(t, u.height-terminalFullWindowChrome, gotRows, "fullscreen height")
 
 	u.handleKeyPressMsg(tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl})
 	require.False(t, u.activeTerminal.fullscreen)
@@ -471,6 +472,7 @@ func TestNewSessionHidesTerminalKeepingProcess(t *testing.T) {
 
 	u, term := newAttachedTerminalUI(t)
 	u.session = &session.Session{ID: "sess-A"}
+	u.header = newHeader(u.com)
 	require.True(t, u.dialog.ContainsDialog(dialog.TerminalID))
 
 	_ = runCmdSync(u.newSession())
@@ -494,6 +496,7 @@ func TestSessionSwitchHidesAndRestoresTerminal(t *testing.T) {
 
 	u, term := newAttachedTerminalUI(t)
 	u.session = &session.Session{ID: "sess-A"}
+	u.header = newHeader(u.com)
 
 	// Switch to another chat session.
 	_, _ = u.Update(loadSessionMsg{session: &session.Session{ID: "sess-B"}})
@@ -517,6 +520,7 @@ func TestSessionSwitchRestoresFullscreen(t *testing.T) {
 
 	u, _ := newAgentDrivenTerminalUI(t)
 	u.session = &session.Session{ID: "sess-A"}
+	u.header = newHeader(u.com)
 
 	u.focusTerminal()
 	u.setTerminalFullscreen(true)
@@ -535,6 +539,7 @@ func TestSessionSwitchRestoresFullscreen(t *testing.T) {
 func TestSessionSwitchDropsDeadTerminal(t *testing.T) {
 	u, term := newAttachedTerminalUI(t)
 	u.session = &session.Session{ID: "sess-A"}
+	u.header = newHeader(u.com)
 
 	_ = runCmdSync(u.detachTerminal())
 	require.NoError(t, term.Kill())
@@ -558,6 +563,7 @@ func TestTerminalsDialogOpensHiddenTerminalsChat(t *testing.T) {
 
 	u, term := newAttachedTerminalUI(t)
 	u.session = &session.Session{ID: "sess-A"}
+	u.header = newHeader(u.com)
 	_, _ = u.Update(loadSessionMsg{session: &session.Session{ID: "sess-B"}})
 	require.NotNil(t, u.detachedTerminal)
 
@@ -573,6 +579,7 @@ func TestTerminalsDialogKillFreesHiddenSlot(t *testing.T) {
 
 	u, term := newAttachedTerminalUI(t)
 	u.session = &session.Session{ID: "sess-A"}
+	u.header = newHeader(u.com)
 	_, _ = u.Update(loadSessionMsg{session: &session.Session{ID: "sess-B"}})
 
 	_ = runCmdSync(u.killTerminal(term))
@@ -809,4 +816,26 @@ func TestHandoverReachesHiddenTerminal(t *testing.T) {
 
 	_ = u.restoreDetachedTerminal("sess-A")
 	require.False(t, u.activeTerminal.agentDriven, "it comes back in the user's hands")
+}
+
+// TestFullscreenTerminalKeepsCompactHeader checks that a terminal covering
+// the window keeps the compact header above it, without the details
+// keystroke the fullscreen view has no panel for.
+func TestFullscreenTerminalKeepsCompactHeader(t *testing.T) {
+	u, term := newAttachedTerminalUI(t)
+	u.session = &session.Session{ID: "sess-A"}
+	u.header = newHeader(u.com)
+	u.setTerminalFullscreen(true)
+
+	scr := uv.NewScreenBuffer(u.width, u.height)
+	u.drawFullWindowTerminal(scr)
+	lines := strings.Split(ansi.Strip(scr.Render()), "\n")
+
+	require.Contains(t, lines[0], "CRUSH", "the compact header sits on the top row")
+	require.NotContains(t, lines[0], "ctrl+d", "the details keystroke is left out")
+	require.True(t, strings.HasPrefix(lines[1], "╭"), "the terminal frame starts below the header")
+
+	cols, rows := term.Size()
+	require.Equal(t, u.width-dialog.TerminalFrameCols, cols)
+	require.Equal(t, u.height-terminalFullWindowChrome, rows)
 }

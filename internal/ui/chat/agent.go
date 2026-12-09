@@ -305,7 +305,7 @@ func (r *AgentToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 	// pairs with the report item that arrives later under the same label.
 	var header string
 	if r.agent.dispatchLabel != "" {
-		header = subagentHeader(sty, opts.Status, prettifyToolName(opts.ToolCall.Name), r.agent.dispatchLabel, dispatchRunModel(opts), cappedWidth, opts)
+		header = subagentHeader(sty, opts.Status, prettifyToolName(opts.ToolCall.Name), r.agent.dispatchLabel, dispatchRun(opts), cappedWidth, opts)
 	} else {
 		header = toolHeader(sty, opts.Status, "Agent", cappedWidth, opts)
 	}
@@ -555,15 +555,66 @@ func addNestedTools(sty *styles.Styles, root *tree.Tree, nested []ToolMessageIte
 	}
 }
 
-// subagentHeader renders "✓ Create Subagent → Betty date-impl (model=hyper/glm-5)", truncating the model rather than dropping it.
-func subagentHeader(sty *styles.Styles, status ToolStatus, name, label, model string, width int, opts *ToolRenderOpts) string {
+// subagentRun is how a subagent runs, as far as a transcript header names
+// it: the model it runs on and the reasoning level its call selected.
+// Either may be unset, and the header then leaves it out.
+type subagentRun struct {
+	Model     string
+	Reasoning string
+}
+
+// minRunWidth is the least width the run gets, a key and a start of its
+// value. Under it the header names the subagent alone, as it did when the
+// model was all it had.
+const minRunWidth = 12
+
+// minRunValueWidth is the least of a pair's value the header shows. A pair
+// a cut would leave shorter is left out instead: "effort=…" says
+// nothing.
+const minRunValueWidth = 4
+
+// subagentHeader renders "✓ Create Subagent → Betty date-impl (model=hyper/glm-5, effort=high)".
+func subagentHeader(sty *styles.Styles, status ToolStatus, name, label string, run subagentRun, width int, opts *ToolRenderOpts) string {
 	header := toolHeader(sty, status, name, width, opts, subagentTarget(sty, label))
-	const minModelWidth = 12
 	room := width - lipgloss.Width(header) - 1
-	if model == "" || room < minModelWidth {
+	if room < minRunWidth {
 		return header
 	}
-	return header + " " + sty.Tool.ParamMain.Render(ansi.Truncate("(model="+model+")", room, "…)"))
+	text := run.headerText(room)
+	if text == "" {
+		return header
+	}
+	return header + " " + sty.Tool.ParamMain.Render(text)
+}
+
+// headerText is the run as "(model=hyper/glm-5, effort=high)" within
+// width columns, or "" when no part of it fits. The model comes first and
+// is cut rather than dropped. The reasoning level follows it whole or cut
+// to minRunValueWidth or more of its value, and is left out when the width
+// allows less.
+func (r subagentRun) headerText(width int) string {
+	var pairs []string
+	if r.Model != "" {
+		pairs = append(pairs, "model="+r.Model)
+	}
+	if r.Reasoning != "" {
+		pairs = append(pairs, "effort="+r.Reasoning)
+	}
+	for len(pairs) > 0 {
+		text := "(" + strings.Join(pairs, ", ") + ")"
+		if lipgloss.Width(text) <= width {
+			return text
+		}
+		// Truncation cuts the end of the text, so the last pair is the one
+		// it shortens. It keeps shown columns.
+		last := pairs[len(pairs)-1]
+		shown := width - lipgloss.Width(text) + lipgloss.Width(last)
+		if key, _, _ := strings.Cut(last, "="); shown >= len(key)+1+minRunValueWidth {
+			return ansi.Truncate(text, width, "…")
+		}
+		pairs = pairs[:len(pairs)-1]
+	}
+	return ""
 }
 
 // jobReportName heads the report a finished background job sends.
@@ -611,11 +662,12 @@ func backgroundedName(opts *ToolRenderOpts) string {
 	return meta.Label
 }
 
-// dispatchRunModel reads the model a dispatch recorded once its subagent started.
-func dispatchRunModel(opts *ToolRenderOpts) string {
+// dispatchRun reads how a dispatch ran once its subagent started: the model
+// it runs on, and the reasoning level the call selected, if it selected one.
+func dispatchRun(opts *ToolRenderOpts) subagentRun {
 	var meta agent.AgentDispatchResponseMetadata
 	if opts.HasResult() {
 		_ = json.Unmarshal([]byte(opts.Result.Metadata), &meta)
 	}
-	return meta.RunModel
+	return subagentRun{Model: meta.RunModel, Reasoning: meta.Reasoning}
 }

@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"image"
+	"image/color"
 	"runtime"
 	"strings"
 	"testing"
@@ -375,6 +376,28 @@ func TestTerminalDialogPadsContent(t *testing.T) {
 	require.Equal(t, " ", scr.CellAt(1, 2).Content, "the output keeps a blank column after the frame")
 	require.Equal(t, "P", scr.CellAt(2, 2).Content)
 	require.Equal(t, " ", scr.CellAt(78, 2).Content, "the output keeps a blank column before the frame")
+}
+
+func TestTerminalDialogFocusedBorderUsesPrimary(t *testing.T) {
+	t.Parallel()
+
+	dialog, _ := newTerminalDialogForTest(t, "sleep 5")
+	sty := dialog.com.Styles.Terminal
+
+	dialog.SetFocused(true)
+	scr, _ := drawTerminal(t, dialog, 80, 24)
+	require.Equal(t, rgba(sty.BorderFocused.GetBorderTopForeground()), rgba(scr.CellAt(0, 0).Style.Fg),
+		"a focused terminal frames itself in the primary color")
+
+	dialog.SetFocused(false)
+	scr, _ = drawTerminal(t, dialog, 80, 24)
+	require.Equal(t, rgba(sty.Border.GetBorderTopForeground()), rgba(scr.CellAt(0, 0).Style.Fg),
+		"a blurred terminal keeps the subtle frame")
+}
+
+func rgba(c color.Color) [4]uint32 {
+	r, g, b, a := c.RGBA()
+	return [4]uint32{r, g, b, a}
 }
 
 func TestTerminalDialogGhostFullscreen(t *testing.T) {

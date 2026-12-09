@@ -1388,6 +1388,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Terminal.Border = base.
 		BorderStyle(lipgloss.RoundedBorder()).
 		BorderForeground(o.bgMostVisible)
+	s.Terminal.BorderFocused = s.Terminal.Border.BorderForeground(o.primary)
 	s.Terminal.Header = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Terminal.Hint = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Terminal.Owner = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)

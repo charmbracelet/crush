@@ -311,7 +311,11 @@ func (t *TerminalDialog) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	header := t.renderHeader(contentWidth)
 
-	box := sty.Terminal.Border.
+	border := sty.Terminal.Border
+	if t.focused {
+		border = sty.Terminal.BorderFocused
+	}
+	box := border.
 		Padding(0, terminalPaddingCols).
 		Width(area.Dx()).
 		Height(area.Dy()).

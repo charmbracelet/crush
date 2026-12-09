@@ -825,14 +825,58 @@ func toolTimerSuffix(sty *styles.Styles) string {
 	return " " + lipgloss.NewStyle().Foreground(sty.WorkingTimerColor).Render(elapsed)
 }
 
+const interruptedToolResultPrefix = "tool call was interrupted and did not produce a result"
+
+// toolWarningOutcome reads the result's typed outcome. Older messages only
+// have prose, so those retain a legacy fallback.
+func toolWarningOutcome(result *message.ToolResult) message.ToolResultOutcome {
+	if result == nil {
+		return ""
+	}
+	switch result.Outcome {
+	case message.ToolResultOutcomeDenied,
+		message.ToolResultOutcomeCancelled,
+		message.ToolResultOutcomeInterrupted:
+		return result.Outcome
+	}
+
+	content := strings.ToLower(result.Content)
+	switch {
+	case strings.Contains(content, "user denied permission"):
+		return message.ToolResultOutcomeDenied
+	case strings.Contains(content, "user cancelled"):
+		return message.ToolResultOutcomeCancelled
+	case strings.HasPrefix(content, interruptedToolResultPrefix):
+		return message.ToolResultOutcomeInterrupted
+	default:
+		return ""
+	}
+}
+
+// toolErrorText gives user-initiated endings short UI copy in every mode.
+func toolErrorText(result *message.ToolResult) string {
+	if result == nil {
+		return ""
+	}
+	switch toolWarningOutcome(result) {
+	case message.ToolResultOutcomeDenied:
+		return "Permission denied."
+	case message.ToolResultOutcomeCancelled:
+		return "Cancelled."
+	case message.ToolResultOutcomeInterrupted:
+		return "Tool call interrupted."
+	default:
+		return result.Content
+	}
+}
+
 // toolErrorContent formats an error message with an ERROR or WARN tag.
 func toolErrorContent(sty *styles.Styles, result *message.ToolResult, width int) string {
 	if result == nil {
 		return ""
 	}
-	errContent := strings.ReplaceAll(result.Content, "\n", " ")
-	if strings.Contains(errContent, "User denied permission") ||
-		strings.Contains(errContent, "User cancelled") {
+	errContent := strings.ReplaceAll(toolErrorText(result), "\n", " ")
+	if toolWarningOutcome(result) != "" {
 		deniedTag := sty.Tool.WarnTag.Render("WARN")
 		deniedTagWidth := lipgloss.Width(deniedTag)
 		errContent = ansi.Truncate(errContent, width-deniedTagWidth-3, "…")
@@ -852,14 +896,13 @@ func toolErrorBlock(sty *styles.Styles, result *message.ToolResult, width int, e
 		return ""
 	}
 	tag, msgStyle := sty.Tool.ErrorTag.Render("ERROR"), sty.Tool.ErrorMessage
-	if strings.Contains(result.Content, "User denied permission") ||
-		strings.Contains(result.Content, "User cancelled") {
+	if toolWarningOutcome(result) != "" {
 		tag, msgStyle = sty.Tool.WarnTag.Render("WARN"), sty.Tool.WarnMessage
 	}
 	indent := lipgloss.Width(tag) + 1
 	textWidth := max(1, width-indent-2)
 	var lines []string
-	for _, para := range strings.Split(strings.TrimSpace(result.Content), "\n") {
+	for _, para := range strings.Split(strings.TrimSpace(toolErrorText(result)), "\n") {
 		// Paths break at their slashes rather than mid-name, so a long
 		// path does not leave the word before it alone on a line.
 		lines = append(lines, strings.Split(ansi.Wrap(strings.TrimRight(para, " \t"), textWidth, "/"), "\n")...)

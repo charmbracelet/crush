@@ -1779,6 +1779,7 @@ func protoToMessage(m proto.Message) message.Message {
 				MIMEType:     v.MIMEType,
 				Metadata:     v.Metadata,
 				IsError:      v.IsError,
+				Outcome:      message.ToolResultOutcome(v.Outcome),
 				FinishedAtMs: v.FinishedAtMs,
 			})
 		case proto.Finish:

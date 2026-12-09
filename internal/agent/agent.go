@@ -1258,6 +1258,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			} else if toolResult.IsError && genCtx.Err() != nil {
 				// The turn was cancelled out from under the tool.
 				toolResult.Content = interruptedToolCallResult
+				toolResult.Outcome = message.ToolResultOutcomeInterrupted
 			}
 			if !toolResult.IsError && toolResult.Name != "" {
 				completedToolCalls.Set(toolResult.Name, struct{}{})
@@ -2587,6 +2588,11 @@ func (a *sessionAgent) convertToToolResult(result fantasy.ToolResultContent) mes
 		Name:       result.ToolName,
 		Metadata:   result.ClientMetadata,
 	}
+	var metadata struct {
+		Outcome message.ToolResultOutcome `json:"outcome"`
+	}
+	_ = json.Unmarshal([]byte(result.ClientMetadata), &metadata)
+	baseResult.Outcome = metadata.Outcome
 
 	switch result.Result.GetType() {
 	case fantasy.ToolResultContentTypeText:

@@ -3,6 +3,7 @@ package tools
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/message"
 )
 
 type (
@@ -87,9 +89,26 @@ func UnsupportedMediaResponse(modelName string) fantasy.ToolResponse {
 
 // NewPermissionDeniedResponse returns a tool response indicating the user
 // denied permission, with StopTurn set so the agent loop does not retry.
-func NewPermissionDeniedResponse() fantasy.ToolResponse {
+func NewPermissionDeniedResponse(metadata ...any) fantasy.ToolResponse {
 	resp := fantasy.NewTextErrorResponse("User denied permission")
 	resp.StopTurn = true
+	if len(metadata) > 0 {
+		resp = fantasy.WithResponseMetadata(resp, metadata[0])
+	}
+	return withToolOutcome(resp, message.ToolResultOutcomeDenied)
+}
+
+// withToolOutcome records presentation semantics alongside ordinary tool
+// metadata without overwriting fields the tool already set.
+func withToolOutcome(resp fantasy.ToolResponse, outcome message.ToolResultOutcome) fantasy.ToolResponse {
+	fields := map[string]json.RawMessage{}
+	if resp.Metadata != "" {
+		_ = json.Unmarshal([]byte(resp.Metadata), &fields)
+	}
+	encodedOutcome, _ := json.Marshal(outcome)
+	fields["outcome"] = encodedOutcome
+	encoded, _ := json.Marshal(fields)
+	resp.Metadata = string(encoded)
 	return resp
 }
 

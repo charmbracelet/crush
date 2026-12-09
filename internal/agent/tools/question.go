@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/question"
 )
 
@@ -133,7 +134,7 @@ func NewQuestionTool(svc question.Service) fantasy.AgentTool {
 				if errors.Is(err, question.ErrCancelled) {
 					resp := fantasy.NewTextErrorResponse("User cancelled this question")
 					resp.StopTurn = true
-					return resp, nil
+					return withToolOutcome(resp, message.ToolResultOutcomeCancelled), nil
 				}
 				return fantasy.NewTextErrorResponse(err.Error()), nil
 			}

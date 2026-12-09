@@ -485,6 +485,7 @@ func messageToProto(m message.Message) proto.Message {
 				MIMEType:     v.MIMEType,
 				Metadata:     v.Metadata,
 				IsError:      v.IsError,
+				Outcome:      string(v.Outcome),
 				FinishedAtMs: v.FinishedAtMs,
 			})
 		case message.Finish:

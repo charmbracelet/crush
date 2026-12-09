@@ -163,6 +163,10 @@ func TestTerminalDialogOwnsLabel(t *testing.T) {
 	require.Contains(t, rendered, "agent", "an agent-driven session is labelled")
 	require.Contains(t, rendered, "running")
 
+	sty := agent.com.Styles.Terminal
+	require.Contains(t, rendered, sty.Running.Render("●")+" "+sty.Hint.Render("running"),
+		"the running label is subtler than its dot")
+
 	user, _ := newTerminalDialogForTestOptions(t, "sleep 30", TerminalDialogOptions{Command: "sleep 30"})
 	scr, _ = drawTerminal(t, user, 80, 24)
 	require.Contains(t, scr.Render(), "user", "a user-owned session is labelled")

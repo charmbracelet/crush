@@ -719,9 +719,9 @@ type Styles struct {
 	Terminal struct {
 		Border   lipgloss.Style // Frame around the embedded terminal.
 		Header   lipgloss.Style // Header row: the command or program title.
-		Hint     lipgloss.Style // Header keybinding hint, right-aligned.
+		Hint     lipgloss.Style // Subtle header text, such as the running label.
 		Owner    lipgloss.Style // Header chip naming who owns the session.
-		Running  lipgloss.Style // Header chip for a running session.
+		Running  lipgloss.Style // Header dot for a running session.
 		Exited   lipgloss.Style // Header chip for an exited session.
 		TooSmall lipgloss.Style // Message shown when the window is too small.
 		Fg       color.Color    // Default terminal foreground, matching body text.

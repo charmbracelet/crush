@@ -29,14 +29,14 @@ func migratedDB(t *testing.T) *sql.DB {
 func forget(t *testing.T, db *sql.DB, versions ...int64) {
 	t.Helper()
 	for _, version := range versions {
-		_, err := db.Exec(`DELETE FROM goose_db_version WHERE version_id = ?`, version)
+		_, err := db.ExecContext(t.Context(), `DELETE FROM goose_db_version WHERE version_id = ?`, version)
 		require.NoError(t, err)
 	}
 }
 
 func dropColumn(t *testing.T, db *sql.DB, column string) {
 	t.Helper()
-	_, err := db.Exec(`ALTER TABLE sessions DROP COLUMN ` + column)
+	_, err := db.ExecContext(t.Context(), `ALTER TABLE sessions DROP COLUMN `+column)
 	require.NoError(t, err)
 }
 

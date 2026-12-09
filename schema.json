@@ -1089,6 +1089,11 @@
             3000
           ]
         },
+        "save_plans": {
+          "type": "boolean",
+          "description": "Save each finished plan from the plan agent as a Markdown file in .crush/plans",
+          "default": true
+        },
         "default_mode": {
           "type": "string",
           "enum": [

@@ -1047,9 +1047,6 @@ func (m *Chat) HandleDelayedClick(msg DelayedClickMsg) (bool, tea.Cmd) {
 
 	// Execute the click action (e.g., expansion).
 	selectedItem := m.list.SelectedItem()
-	if selectedItem != m.list.ItemAt(msg.ItemIdx) {
-		return false, nil
-	}
 	if cmdable, ok := selectedItem.(list.MouseClickCommandable); ok {
 		handled, cmd := cmdable.HandleMouseClickCmd(ansi.MouseButton1, msg.X, msg.Y)
 		// Toggle expansion only when the item signalled it handled the

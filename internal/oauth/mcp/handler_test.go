@@ -396,8 +396,10 @@ func retrieveErr(status int, code string) *oauth2.RetrieveError {
 }
 
 // TestSavingTokenSource_InvalidatesOnDefinitiveRejection proves the source
-// drops the token when the server rejects the grant outright, but keeps it
-// for ambiguous failures (5xx, network) while it is still plausibly usable.
+// drops the token when the server rejects the grant outright, keeps it
+// for transient server failures while it is plausibly usable, and never
+// drops it for transport errors — an offline machine must not lose a
+// still-valid refresh token.
 func TestSavingTokenSource_InvalidatesOnDefinitiveRejection(t *testing.T) {
 	t.Parallel()
 
@@ -416,7 +418,8 @@ func TestSavingTokenSource_InvalidatesOnDefinitiveRejection(t *testing.T) {
 		{"invalid_client body, fresh", retrieveErr(500, "invalid_client"), fresh, true},
 		{"500 unknown, fresh", retrieveErr(500, "server_error"), fresh, false},
 		{"network error, fresh", errors.New("connection refused"), fresh, false},
-		{"network error, stale", errors.New("connection refused"), stale, true},
+		{"network error, stale", errors.New("connection refused"), stale, false},
+		{"502 unknown, stale", retrieveErr(502, "bad_gateway"), stale, true},
 		{"500 unknown, stale", retrieveErr(500, "server_error"), stale, true},
 		{"network error, no token", errors.New("context canceled"), nil, false},
 	}
@@ -465,7 +468,9 @@ func TestRefreshIsUnrecoverable(t *testing.T) {
 	require.True(t, refreshIsUnrecoverable(retrieveErr(401, ""), fresh))
 	require.False(t, refreshIsUnrecoverable(retrieveErr(500, "server_error"), fresh))
 	require.False(t, refreshIsUnrecoverable(retrieveErr(500, "server_error"), noExpiry))
-	require.True(t, refreshIsUnrecoverable(errors.New("timeout"), stale))
+	require.True(t, refreshIsUnrecoverable(retrieveErr(500, "server_error"), stale))
+	require.False(t, refreshIsUnrecoverable(errors.New("timeout"), stale),
+		"transport errors never invalidate, however stale the token")
 	require.False(t, refreshIsUnrecoverable(nil, stale), "no error means nothing to recover from")
 }
 

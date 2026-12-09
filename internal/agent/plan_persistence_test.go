@@ -123,13 +123,11 @@ func TestPlanRunCompletePublisherSkipsIncompleteRuns(t *testing.T) {
 			t.Parallel()
 			workingDir := t.TempDir()
 			runs := pubsub.NewBroker[notify.RunComplete]()
-			notices := pubsub.NewBroker[notify.Notification]()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			runEvents := runs.Subscribe(ctx)
-			noticeEvents := notices.Subscribe(ctx)
 			publisher := &planRunCompletePublisher{
-				workingDir: workingDir, notify: notices, downstream: runs,
+				workingDir: workingDir, downstream: runs,
 				enabled: func() bool { return !tc.disabled },
 			}
 			complete := notify.RunComplete{
@@ -138,18 +136,13 @@ func TestPlanRunCompletePublisherSkipsIncompleteRuns(t *testing.T) {
 			}
 			publisher.PublishMustDeliver(ctx, pubsub.UpdatedEvent, complete)
 			require.Equal(t, complete, (<-runEvents).Payload)
-			select {
-			case notice := <-noticeEvents:
-				t.Fatalf("unexpected plan notice: %+v", notice)
-			default:
-			}
 			_, err := os.Stat(filepath.Join(workingDir, ".crush", "plans"))
 			require.ErrorIs(t, err, os.ErrNotExist)
 		})
 	}
 }
 
-func TestPlanRunCompletePublisherReportsSaveResult(t *testing.T) {
+func TestPlanRunCompletePublisherSavesReadyPlan(t *testing.T) {
 	t.Parallel()
 	for _, fail := range []bool{false, true} {
 		t.Run(map[bool]string{false: "success", true: "failure"}[fail], func(t *testing.T) {
@@ -159,28 +152,23 @@ func TestPlanRunCompletePublisherReportsSaveResult(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(workingDir, ".crush"), []byte("occupied"), 0o600))
 			}
 			runs := pubsub.NewBroker[notify.RunComplete]()
-			notices := pubsub.NewBroker[notify.Notification]()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			runEvents := runs.Subscribe(ctx)
-			noticeEvents := notices.Subscribe(ctx)
-			publisher := &planRunCompletePublisher{workingDir: workingDir, notify: notices, downstream: runs}
+			publisher := &planRunCompletePublisher{workingDir: workingDir, downstream: runs}
 			complete := notify.RunComplete{
 				SessionID: uuid.NewString(), MessageID: uuid.NewString(),
 				Text: plan.StartMarker + "\n# Plan\n" + plan.ReadyMarker,
 			}
 			publisher.PublishMustDeliver(ctx, pubsub.UpdatedEvent, complete)
-			notice := (<-noticeEvents).Payload
-			require.Equal(t, complete.SessionID, notice.SessionID)
-			downstream := (<-runEvents).Payload
+			require.Equal(t, complete, (<-runEvents).Payload)
+			saved, err := filepath.Glob(filepath.Join(workingDir, ".crush", "plans", "*.md"))
+			require.NoError(t, err)
 			if fail {
-				require.Equal(t, notify.TypePlanSaveError, notice.Type)
-				require.Contains(t, notice.Message, "create plan directory")
+				require.Empty(t, saved)
 			} else {
-				require.Equal(t, notify.TypePlanSaved, notice.Type)
-				require.FileExists(t, filepath.Join(workingDir, notice.Message))
+				require.Len(t, saved, 1)
 			}
-			require.Equal(t, complete, downstream)
 		})
 	}
 }

@@ -29,9 +29,7 @@ func (t *AgentEventType) UnmarshalText(text []byte) error {
 type AgentEvent struct {
 	Type    AgentEventType `json:"type"`
 	Message Message        `json:"message"`
-
-	// Error carries failure details and plan save status messages.
-	Error error `json:"error,omitempty"`
+	Error   error          `json:"error,omitempty"`
 
 	// RunID echoes the caller-supplied AgentMessage.RunID for the run
 	// that produced this event. It lets observers (notably

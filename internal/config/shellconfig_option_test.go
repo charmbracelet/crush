@@ -39,7 +39,6 @@ option ui diff split
 option ui transparent false
 option ui mouse false
 option ui nerd-fonts false
-option ui key-glyphs false
 option ui scrollbar always
 option ui timestamps 24h
 option ui completions-max-depth 4
@@ -55,8 +54,6 @@ option ui completions-max-items 200`)
 	require.False(t, *ui.Mouse)
 	require.NotNil(t, ui.NerdFonts)
 	require.False(t, *ui.NerdFonts)
-	require.NotNil(t, ui.KeyGlyphs)
-	require.False(t, *ui.KeyGlyphs)
 	require.Equal(t, "always", ui.Scrollbar)
 	require.Equal(t, "24h", string(ui.Timestamps))
 	require.NotNil(t, ui.Completions.MaxDepth)

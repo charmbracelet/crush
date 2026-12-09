@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/ui/keyhint"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -78,7 +77,7 @@ func (c *CommandItem) Shortcut() string {
 
 // InfoText implements infoColumnItem; the command shortcut is its info.
 func (c *CommandItem) InfoText() string {
-	return keyhint.Label(c.shortcut)
+	return c.shortcut
 }
 
 // SetHideInfo controls whether the shortcut hint column is shown. The
@@ -93,7 +92,7 @@ func (c *CommandItem) SetHideInfo(v bool) {
 
 // Render implements ListItem.
 func (c *CommandItem) Render(width int) string {
-	shortcut := keyhint.Label(c.shortcut)
+	shortcut := c.shortcut
 	if c.hideInfo {
 		shortcut = ""
 	}

@@ -640,7 +640,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 36166
+    content_length: 36205
     host: ""
     body: "{\"messages\":[{\"content\":\"You are Crush, a powerful AI Assistant that
       runs in the CLI.\\n\\n<critical_rules>\\nThese rules override everything else.
@@ -891,7 +891,7 @@ interactions:
       \\\"text\\\", \\\"url\\\": \\\"https://example-files.online-convert.com/website/html/example.html\\\"}\",\"name\":\"fetch\"},\"type\":\"function\"}],\"role\":\"assistant\",\"reasoning_content\":\"The
       user wants me to fetch content from a URL and check if it contains 'John Doe'.
       Let me use the fetch tool.\"},{\"content\":\"HTML test file Purpose: Provide
-      example of this file type Document file type: HTML Version: 1.0 Remark:\",\"tool_call_id\":\"chatcmpl-tool-976115c64eed8191\",\"role\":\"tool\"}],\"model\":\"prism-flash\",\"max_tokens\":10000,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"bash\",\"strict\":false,\"description\":\"Execute
+      example of this file type Document file type: HTML Version: 1.0 Remark:\\n\\n[Content truncated to 102400 bytes]\",\"tool_call_id\":\"chatcmpl-tool-976115c64eed8191\",\"role\":\"tool\"}],\"model\":\"prism-flash\",\"max_tokens\":10000,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"bash\",\"strict\":false,\"description\":\"Execute
       shell commands; long-running commands automatically move to background and return
       a shell ID.\\n\\n<cross_platform>\\nUses mvdan/sh interpreter (Bash-compatible
       on all platforms including Windows).\\nUse forward slashes for paths: \\\"ls

@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	charm.land/bubbles/v2 v2.2.2
-	charm.land/bubbletea/v2 v2.2.1-0.20261208094656-c535f4446e52
+	charm.land/bubbletea/v2 v2.3.0
 	charm.land/catwalk/v3 v3.4.6
 	charm.land/cvt v1.0.0
 	charm.land/fang/v2 v2.0.1
@@ -64,7 +64,7 @@ require (
 	github.com/qjebbs/go-jsons v1.0.0-alpha.6
 	github.com/rivo/uniseg v0.4.8-0.20261110175422-3a370411ca06
 	github.com/sahilm/fuzzy v0.1.3
-	github.com/sourcegraph/jsonrpc2 v0.2.3
+	github.com/sourcegraph/jsonrpc2 v0.2.5
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.9
 	github.com/stretchr/testify v1.12.1
@@ -155,7 +155,7 @@ require (
 	github.com/kaptinlin/jsonschema v0.9.10 // indirect
 	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/klauspost/cpuid/v2 v2.3.0 // indirect
-	github.com/mattn/go-runewidth v0.0.31 // indirect
+	github.com/mattn/go-runewidth v0.0.32 // indirect
 	github.com/mfridman/interpolate v0.0.2 // indirect
 	github.com/microcosm-cc/bluemonday v1.0.27 // indirect
 	github.com/mitchellh/mapstructure v1.5.0 // indirect
@@ -180,7 +180,7 @@ require (
 	github.com/tadvi/systray v0.0.0-20190226123456-11a2b8fa57af // indirect
 	github.com/tidwall/match v1.1.1 // indirect
 	github.com/tidwall/pretty v1.2.1 // indirect
-	github.com/xo/terminfo v1.0.0 // indirect
+	github.com/xo/terminfo v1.3.1 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	github.com/yuin/goldmark v1.7.17 // indirect
 	github.com/yuin/goldmark-emoji v1.0.5 // indirect
@@ -216,8 +216,8 @@ require (
 )
 
 replace (
-	charm.land/hair => ../superjoy/hairsalon
-	charm.land/powernap => ../superjoy/powernap
-	charm.land/rope => ../superjoy/rope
-	charm.land/superjoy => ../superjoy
+	charm.land/hair => ../../superjoy/hairsalon
+	charm.land/powernap => ../../superjoy/powernap
+	charm.land/rope => ../../superjoy/rope
+	charm.land/superjoy => ../../superjoy
 )

@@ -178,6 +178,25 @@ func TestPlanTurnFloorCannotBreakTheBudget(t *testing.T) {
 		"turns stay whole, but the compaction still has to free something")
 }
 
+// TestPlanReplacesAtLeastHalf covers compaction firing early, as a low
+// auto-summarize threshold makes it: the window-sized tail then covers almost
+// the whole transcript, and without a cap a checkpoint replaced two messages
+// and kept the other 138 verbatim.
+func TestPlanReplacesAtLeastHalf(t *testing.T) {
+	t.Parallel()
+
+	var msgs []message.Message
+	for i := range 70 {
+		msgs = append(msgs, turn(strings.Repeat("t", i+1), 1_000)...)
+	}
+	// 140k of transcript against a 137k tail budget.
+	plan := Plan(msgs, Policy{KeepRecentTokens: 137_000, MinTailTurns: 2})
+	require.True(t, plan.Found)
+	require.LessOrEqual(t, plan.KeptTokens, int64(70_000))
+	require.GreaterOrEqual(t, plan.Summarized, plan.Kept)
+	require.Zero(t, plan.Index%2, "a whole-turn cut fits, so it is preferred")
+}
+
 func TestPlanNeedsAUserBoundary(t *testing.T) {
 	t.Parallel()
 

@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -388,7 +389,7 @@ func TestTerminalDialogGhostFullscreen(t *testing.T) {
 	}, 15*time.Second, 20*time.Millisecond)
 
 	scr, _ := drawTerminal(t, dialog, 30, 12)
-	rendered := scr.Render()
+	rendered := ansi.Strip(scr.Render())
 
 	cols, rows := session.Size()
 	require.Equal(t, 40, cols, "the logical width is kept")

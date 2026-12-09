@@ -1394,7 +1394,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Terminal.Running = lipgloss.NewStyle().Foreground(o.ansiBrightGreen)
 	s.Terminal.Exited = lipgloss.NewStyle().Foreground(o.error)
 	s.Terminal.TooSmall = lipgloss.NewStyle().Foreground(o.fgSubtle)
-	s.Terminal.Fg = o.fgBase
+	s.Terminal.Fg = o.fgSubtle
 	s.Terminal.Bg = o.bgBase
 	s.Terminal.Cursor = o.secondary
 

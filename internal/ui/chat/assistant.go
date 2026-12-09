@@ -1046,9 +1046,9 @@ func (a *AssistantMessageItem) compactionNote(text string, streaming bool, width
 		lines = append(lines, "Full transcript: "+home.Short(info.TranscriptPath))
 	}
 	// Wrapped rather than cut, so the whole transcript path stays there to
-	// open.
+	// open, breaking at the separators of either kind of path.
 	for i, line := range lines {
-		lines[i] = a.sty.Messages.CompactionNote.Render(ansi.Wrap(line, width, "/"))
+		lines[i] = a.sty.Messages.CompactionNote.Render(ansi.Wrap(line, width, `/\`))
 	}
 	return strings.Split(strings.Join(lines, "\n"), "\n")
 }

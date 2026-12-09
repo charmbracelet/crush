@@ -7,12 +7,12 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/cvt"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 )
 
 // TerminalID is the identifier for the interactive terminal dialog.
@@ -327,7 +327,7 @@ func (t *TerminalDialog) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 // can be logically larger than the panel: agent-driven terminals run at the
 // full-window "ghost fullscreen" size so the agent reads the whole screen,
 // while the panel shows the top slice of it. Cells carrying ANSI color
-// codes are resolved through the emulator's palette; vt leaves those as
+// codes are resolved through the emulator's palette; cvt leaves those as
 // indices, and the host terminal would paint them with its own palette
 // instead of the theme's.
 func (t *TerminalDialog) paintEmulator(scr uv.Screen) {
@@ -350,7 +350,7 @@ func (t *TerminalDialog) paintEmulator(scr uv.Screen) {
 // panelCell copies one emulator cell for the panel, substituting the
 // emulator's default colors and resolving its ANSI color indices through
 // the palette.
-func (t *TerminalDialog) panelCell(emu *vt.SafeEmulator, fg, bg color.Color, x, y int) *uv.Cell {
+func (t *TerminalDialog) panelCell(emu *cvt.SafeEmulator, fg, bg color.Color, x, y int) *uv.Cell {
 	var cell *uv.Cell
 	if src := emu.CellAt(x, y); src != nil {
 		cell = src.Clone()
@@ -427,7 +427,7 @@ func (t *TerminalDialog) paintGhostCursor(scr uv.Screen) {
 // emulator's palette. True colors and unset colors report false, and so does
 // a slot whose palette entry is the plain indexed color every terminal
 // starts with.
-func resolveIndexed(c color.Color, emu *vt.SafeEmulator) (color.Color, bool) {
+func resolveIndexed(c color.Color, emu *cvt.SafeEmulator) (color.Color, bool) {
 	var index int
 	switch c := c.(type) {
 	case ansi.BasicColor:
@@ -520,11 +520,11 @@ func (t *TerminalDialog) cursor() *tea.Cursor {
 }
 
 // cursorShape maps an emulator cursor style onto Bubble Tea's.
-func cursorShape(style vt.CursorStyle) tea.CursorShape {
+func cursorShape(style cvt.CursorStyle) tea.CursorShape {
 	switch style {
-	case vt.CursorUnderline:
+	case cvt.CursorUnderline:
 		return tea.CursorUnderline
-	case vt.CursorBar:
+	case cvt.CursorBar:
 		return tea.CursorBar
 	default:
 		return tea.CursorBlock

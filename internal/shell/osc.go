@@ -12,9 +12,9 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// OSC commands the session answers itself. vt handles the ones that are
+// OSC commands the session answers itself. cvt handles the ones that are
 // purely internal (title, working directory, default colors); these need
-// access to Crush's clipboard and theme palette, which vt does not have.
+// access to Crush's clipboard and theme palette, which cvt does not have.
 const (
 	oscSetColorPalette = 4
 	oscClipboard       = 52
@@ -23,7 +23,7 @@ const (
 
 // registerOscHandlers teaches the emulator the OSC sequences that reach
 // outside the terminal: the color palette (4/104) and the system clipboard
-// (52). vt leaves these unhandled, which would make programs that probe the
+// (52). cvt leaves these unhandled, which would make programs that probe the
 // palette guess wrong, and copy operations inside the embedded terminal
 // disappear silently.
 func registerOscHandlers(session *InteractiveSession) {

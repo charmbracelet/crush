@@ -15,9 +15,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"charm.land/cvt"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 	"github.com/charmbracelet/x/xpty"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -87,7 +87,7 @@ type InteractiveSessionOptions struct {
 // TUIs impossible. Here the child is a session leader with the PTY slave as
 // its controlling terminal.
 type InteractiveSession struct {
-	emu     *vt.SafeEmulator
+	emu     *cvt.SafeEmulator
 	pty     xpty.Pty
 	cmd     *exec.Cmd
 	command string
@@ -126,7 +126,7 @@ type InteractiveSession struct {
 	readDone chan struct{}
 
 	// emuMu serializes mutations of the emulator with text extraction.
-	// [vt.SafeEmulator] locks its rendering and write paths, but not
+	// [cvt.SafeEmulator] locks its rendering and write paths, but not
 	// String/Scrollback, so the session guards those itself.
 	emuMu sync.RWMutex
 
@@ -414,7 +414,7 @@ func NewInteractiveSession(opts InteractiveSessionOptions) (*InteractiveSession,
 	cols := max(opts.Cols, MinInteractiveCols)
 	rows := max(opts.Rows, MinInteractiveRows)
 
-	emulator := vt.NewSafeEmulator(cols, rows)
+	emulator := cvt.NewSafeEmulator(cols, rows)
 	emulator.SetScrollbackSize(cmpOr(opts.ScrollbackSize, DefaultInteractiveScrollback))
 
 	pty, err := xpty.NewPty(cols, rows)
@@ -446,7 +446,7 @@ func NewInteractiveSession(opts InteractiveSessionOptions) (*InteractiveSession,
 		overrides:      make(map[int]color.Color),
 	}
 
-	emulator.SetCallbacks(vt.Callbacks{
+	emulator.SetCallbacks(cvt.Callbacks{
 		Title:            session.setTitle,
 		WorkingDirectory: session.setWorkingDir,
 		AltScreen:        session.setAltScreen,
@@ -665,7 +665,7 @@ func syncWorkDir(s *InteractiveSession) {
 
 // Emulator returns the terminal emulator backing this session. It is safe
 // for concurrent use.
-func (s *InteractiveSession) Emulator() *vt.SafeEmulator { return s.emu }
+func (s *InteractiveSession) Emulator() *cvt.SafeEmulator { return s.emu }
 
 // Dirty returns a coalesced signal that fires when the emulator changed.
 func (s *InteractiveSession) Dirty() <-chan struct{} { return s.dirty }
@@ -790,7 +790,7 @@ func (s *InteractiveSession) setFocused(focused bool) {
 	s.focusMu.Unlock()
 
 	s.tryEnqueue(func() {
-		// Focus and Blur are not wrapped by [vt.SafeEmulator], so they would
+		// Focus and Blur are not wrapped by [cvt.SafeEmulator], so they would
 		// race with the read loop's writes to the emulator's modes. The
 		// session mutex serializes them like SendKey and Paste are by the
 		// emulator's own lock.

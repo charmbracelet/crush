@@ -1864,7 +1864,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	// one, so observers are told when it starts and - always, including on
 	// cancel and failure - when the session is usable again. Registered
 	// before the other defers so the closing event follows the flush.
-	a.publishSummarizing(sessionID, currentSession.Title, false, "Compacting the session")
+	a.publishSummarizing(sessionID, currentSession.Title, false, fmt.Sprintf("Compacting \u00b7 %d Messages", len(region)))
 	outcome := "Compaction failed"
 	defer func() {
 		a.publishSummarizing(sessionID, currentSession.Title, true, outcome)
@@ -2670,10 +2670,10 @@ func (p *compactionProgress) advance(n int) string {
 	}
 	p.last = time.Now()
 	if p.written == 0 {
-		return fmt.Sprintf("Compacting %d messages \u00b7 thinking\u2026", p.replaced)
+		return fmt.Sprintf("Compacting \u00b7 %d Messages \u00b7 Thinking\u2026", p.replaced)
 	}
 	return fmt.Sprintf(
-		"Compacting %d messages \u00b7 checkpoint %s/%s tokens",
+		"Compacting \u00b7 %d Messages \u00b7 Checkpoint %s/%s Tokens",
 		p.replaced,
 		humanTokens(compaction.TokensForChars(p.written)),
 		humanTokens(p.goal),

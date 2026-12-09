@@ -147,6 +147,27 @@ func progressEdge(todos []session.Todo, width, glow int, frame lipgloss.Style, t
 	return s.String()
 }
 
+// compactionPill renders an in-flight compaction in the todo pill's shape. The
+// note's " · " separated parts read from most to least important: what is
+// happening, how much, then the current phase.
+func compactionPill(note, spinnerView string, t *styles.Styles, maxWidth int) string {
+	parts := strings.Split(note, " \u00b7 ")
+	segments := make([]string, len(parts))
+	for i, part := range parts {
+		switch i {
+		case 0:
+			segments[i] = t.Pills.TodoLabel.Render(part)
+		case 1:
+			segments[i] = t.Pills.TodoProgress.Render(part)
+		default:
+			segments[i] = t.Pills.TodoCurrentTask.Render(part)
+		}
+	}
+	content := spinnerView + " " + strings.Join(segments, t.Pills.HelpText.Render(" \u2022 "))
+	contentWidth := max(1, maxWidth-t.Pills.Focused.GetHorizontalFrameSize())
+	return t.Pills.Focused.Render(ansi.Truncate(content, contentWidth, "\u2026"))
+}
+
 // todoList renders the expanded todo list.
 func todoList(sessionTodos []session.Todo, spinnerView string, t *styles.Styles, width int) string {
 	return chat.FormatTodosList(t, sessionTodos, spinnerView, width)
@@ -248,7 +269,13 @@ func (m *UI) changeAttachments(change func() bool) bool {
 func (m *UI) pillsAreaHeight() int {
 	// Suppress pills when an inline editor (e.g. question form) is active
 	// to avoid competing for screen space.
-	if !m.hasTodoPill() || m.activeInline != nil {
+	if m.activeInline != nil {
+		return 0
+	}
+	if m.compactionVisible() {
+		return pillHeightWithBorder
+	}
+	if !m.hasTodoPill() {
 		return 0
 	}
 	height := pillHeightWithBorder
@@ -262,14 +289,13 @@ func (m *UI) pillsAreaHeight() int {
 }
 
 // todoSpinnerVisible reports whether the pills show a spinning in-progress
-// todo, so the animation clock must keep ticking for it. Like the subagent
+// todo or compaction, so the animation clock must keep ticking for it. Like the subagent
 // spinner its frame is derived from the time (see spinnerFrameIndex). The
 // pills stay visible behind dialogs, so an open dialog does not stop it.
 func (m *UI) todoSpinnerVisible() bool {
-	return m.todoIsSpinning &&
-		m.state == uiChat &&
+	return m.state == uiChat &&
 		m.hasSession() &&
-		hasInProgressTodo(m.session.Todos) &&
+		(m.compactionVisible() || m.todoIsSpinning && hasInProgressTodo(m.session.Todos)) &&
 		m.activeInline == nil &&
 		m.layout.pills.Dx() > 0
 }
@@ -281,7 +307,8 @@ func (m *UI) renderPills() {
 	m.todoPillArea = image.Rectangle{}
 	area := m.layout.pills
 	// Suppress pills when an inline editor (e.g. question form) is active.
-	if !m.hasTodoPill() || m.activeInline != nil || area.Dx() <= 0 || area.Dy() <= 0 {
+	compacting := m.compactionVisible()
+	if !(m.hasTodoPill() || compacting) || m.activeInline != nil || area.Dx() <= 0 || area.Dy() <= 0 {
 		m.todoPillHovered = false
 		return
 	}
@@ -289,6 +316,19 @@ func (m *UI) renderPills() {
 	t := m.com.Styles
 	width := area.Dx()
 	contentWidth := max(width-pillsPaddingLeft, 0)
+
+	// A running compaction replaces the to-do pill: until it finishes the
+	// to-dos cannot move, and the wait is what needs explaining.
+	if compacting {
+		m.todoPillHovered = false
+		m.lastTodoSpinnerFrame = spinnerFrameIndex(m.animClock.clock())
+		spinner := t.Pills.TodoSpinner.Render(subAgentSpinnerFrames[m.lastTodoSpinnerFrame])
+		rows := strings.Split(t.Pills.Area.MaxWidth(width).PaddingLeft(pillsPaddingLeft).Render(
+			compactionPill(m.summarizingNote, spinner, t, contentWidth),
+		), "\n")
+		m.pillsView = strings.Join(rows[max(0, len(rows)-area.Dy()):], "\n")
+		return
+	}
 
 	inProgressIcon := t.Tool.TodoInProgressIcon.Render(styles.SpinnerIcon)
 	glow := -1

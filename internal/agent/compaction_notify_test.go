@@ -64,14 +64,14 @@ func TestSummarizeAnnouncesStartAndOutcome(t *testing.T) {
 
 	events := notifier.byType(notify.TypeSummarizing)
 	require.False(t, events[0].Done)
-	require.Equal(t, "Compacting the session", events[0].Progress)
+	require.True(t, strings.HasPrefix(events[0].Progress, "Compacting · "), events[0].Progress)
 
 	// A streaming compaction reports how far along it is, throttled rather
 	// than once per delta, and none of that may read as the end.
 	var sawProgress bool
 	for _, e := range events[:len(events)-1] {
 		require.False(t, e.Done)
-		if strings.Contains(e.Progress, "checkpoint ") {
+		if strings.Contains(e.Progress, "Checkpoint ") {
 			sawProgress = true
 		}
 	}

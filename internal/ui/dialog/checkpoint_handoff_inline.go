@@ -38,6 +38,12 @@ type CheckpointHandoffInline struct {
 
 	heightChanged bool
 
+	compositor  *lipgloss.Compositor
+	buttonsArea image.Rectangle
+	hoverX      int
+	hoverY      int
+	pendingCmd  tea.Cmd
+
 	// OnKeep adopts the staged checkpoint.
 	OnKeep func() tea.Cmd
 	// OnDiscard throws it away and changes nothing.
@@ -60,6 +66,8 @@ var (
 	_ InlineEditor          = (*CheckpointHandoffInline)(nil)
 	_ ResizableInlineEditor = (*CheckpointHandoffInline)(nil)
 	_ PasteableEditor       = (*CheckpointHandoffInline)(nil)
+	_ MouseClickableEditor  = (*CheckpointHandoffInline)(nil)
+	_ CmdOnDone             = (*CheckpointHandoffInline)(nil)
 )
 
 const (
@@ -197,17 +205,51 @@ func (c *CheckpointHandoffInline) startEditing() tea.Cmd {
 }
 
 func (c *CheckpointHandoffInline) run(choice int) tea.Cmd {
+	c.pendingCmd = nil
 	switch choice {
 	case choiceKeep:
 		if c.OnKeep != nil {
-			return c.OnKeep()
+			c.pendingCmd = c.OnKeep()
 		}
 	case choiceDiscard:
 		if c.OnDiscard != nil {
-			return c.OnDiscard()
+			c.pendingCmd = c.OnDiscard()
 		}
 	}
-	return nil
+	return c.pendingCmd
+}
+
+// PendingCmd implements CmdOnDone, handing over the command a mouse click
+// started.
+func (c *CheckpointHandoffInline) PendingCmd() tea.Cmd { return c.pendingCmd }
+
+// SetHover implements MouseClickableEditor.
+func (c *CheckpointHandoffInline) SetHover(x, y int) { c.hoverX, c.hoverY = x, y }
+
+// HandleMouseClick implements MouseClickableEditor. Keep and discard answer
+// the prompt; redo opens the notes editor, as its key does.
+func (c *CheckpointHandoffInline) HandleMouseClick(x, y int) (bool, bool) {
+	if c.editing {
+		return false, false
+	}
+	switch idx := c.hitButton(x, y); idx {
+	case choiceKeep, choiceDiscard:
+		c.selectedChoice = idx
+		c.run(idx)
+		return true, true
+	case choiceRedo:
+		c.startEditing()
+		return false, true
+	}
+	return false, false
+}
+
+// hitButton returns the index of the button at x, y, or -1.
+func (c *CheckpointHandoffInline) hitButton(x, y int) int {
+	if !image.Pt(x, y).In(c.buttonsArea) {
+		return -1
+	}
+	return common.HitButtonIndex(c.compositor, x, y)
 }
 
 // Height returns the lines the prompt needs at the given content width.
@@ -232,7 +274,10 @@ func (c *CheckpointHandoffInline) choiceLayout(width int) checkpointChoiceLayout
 	// how the plan handoff renders when the chat holds focus.
 	inactive := !c.focused
 	selectedChoice := c.selectedChoice
-	if !c.focused {
+	hoveredBtn := -1
+	if c.focused {
+		hoveredBtn = c.hitButton(c.hoverX, c.hoverY)
+	} else {
 		selectedChoice = -1
 	}
 
@@ -240,6 +285,7 @@ func (c *CheckpointHandoffInline) choiceLayout(width int) checkpointChoiceLayout
 		{
 			Text:           "Keep",
 			Selected:       selectedChoice == choiceKeep,
+			Hovered:        hoveredBtn == choiceKeep,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 1,
@@ -247,6 +293,7 @@ func (c *CheckpointHandoffInline) choiceLayout(width int) checkpointChoiceLayout
 		{
 			Text:           "Discard",
 			Selected:       selectedChoice == choiceDiscard,
+			Hovered:        hoveredBtn == choiceDiscard,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 2,
@@ -254,6 +301,7 @@ func (c *CheckpointHandoffInline) choiceLayout(width int) checkpointChoiceLayout
 		{
 			Text:           "Redo with notes",
 			Selected:       selectedChoice == choiceRedo,
+			Hovered:        hoveredBtn == choiceRedo,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 5,
@@ -275,6 +323,8 @@ func (c *CheckpointHandoffInline) choiceLayout(width int) checkpointChoiceLayout
 
 // Draw renders the prompt within the given area.
 func (c *CheckpointHandoffInline) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+	c.compositor = nil
+	c.buttonsArea = image.Rectangle{}
 	if c.editing {
 		return c.drawEditor(scr, area)
 	}
@@ -286,6 +336,8 @@ func (c *CheckpointHandoffInline) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cu
 
 	buttonsX := area.Min.X + checkpointHandoffIndent
 	buttons := common.ButtonGroup(c.com.Styles, layout.buttons, layout.spacing)
+	c.compositor = common.ButtonHitCompositor(c.com.Styles, layout.buttons, layout.spacing, buttonsX, y)
+	c.buttonsArea = image.Rect(buttonsX, y, area.Max.X, min(area.Max.Y, y+lipgloss.Height(buttons)))
 	drawStyledText(scr, image.Rect(buttonsX, y, area.Max.X, area.Max.Y), buttons)
 
 	return nil

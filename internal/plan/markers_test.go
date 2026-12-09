@@ -17,24 +17,24 @@ func TestReadyMarkerPresent(t *testing.T) {
 	require.False(t, ReadyMarkerPresent("I will end with "+ReadyMarker+" when done."))
 }
 
-func TestStripReadyMarker(t *testing.T) {
+func TestStripMarkersReadyMarker(t *testing.T) {
 	t.Parallel()
 
-	require.Equal(t, "plan", StripReadyMarker("plan\n"+ReadyMarker))
-	require.Equal(t, "plan\nnote", StripReadyMarker("plan\n  "+ReadyMarker+"  \nnote"))
+	require.Equal(t, "plan", StripMarkers("plan\n"+ReadyMarker))
+	require.Equal(t, "plan\nnote", StripMarkers("plan\n  "+ReadyMarker+"  \nnote"))
 	// Mentions inside prose are left untouched.
 	prose := "I will end with " + ReadyMarker + " when done."
-	require.Equal(t, prose, StripReadyMarker(prose))
-	require.Equal(t, "no marker here", StripReadyMarker("no marker here"))
+	require.Equal(t, prose, StripMarkers(prose))
+	require.Equal(t, "no marker here", StripMarkers("no marker here"))
 	// Inline-code backticks around the marker are stripped with it.
-	require.Equal(t, "plan", StripReadyMarker("plan\n`"+ReadyMarker+"`"))
+	require.Equal(t, "plan", StripMarkers("plan\n`"+ReadyMarker+"`"))
 	// A fence wrapping only the marker is removed whole, so no empty code
 	// block is left behind.
-	require.Equal(t, "plan", StripReadyMarker("plan\n```\n"+ReadyMarker+"\n```"))
+	require.Equal(t, "plan", StripMarkers("plan\n```\n"+ReadyMarker+"\n```"))
 	// A real code block above the marker keeps its fences.
 	require.Equal(t,
 		"plan\n```go\nfmt.Println(1)\n```",
-		StripReadyMarker("plan\n```go\nfmt.Println(1)\n```\n"+ReadyMarker))
+		StripMarkers("plan\n```go\nfmt.Println(1)\n```\n"+ReadyMarker))
 }
 
 func TestStartMarkerPresent(t *testing.T) {

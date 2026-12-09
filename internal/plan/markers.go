@@ -36,11 +36,6 @@ func markerLine(line, marker string) bool {
 	return trimmed == marker
 }
 
-// StripReadyMarker removes ready marker lines and their empty code fences.
-func StripReadyMarker(text string) string {
-	return stripMarker(text, ReadyMarker)
-}
-
 // StripMarkers removes both plan markers from text.
 func StripMarkers(text string) string {
 	return stripMarker(stripMarker(text, StartMarker), ReadyMarker)

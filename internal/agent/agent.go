@@ -1162,6 +1162,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			callContext = context.WithValue(callContext, tools.ChannelContextKey, call.Channel)
 			callContext = context.WithValue(callContext, tools.SupportsImagesContextKey, largeModel.CatwalkCfg.Capabilities.Vision)
 			callContext = context.WithValue(callContext, tools.ModelNameContextKey, largeModel.CatwalkCfg.Name)
+			// Tools that report the model (crush_info) read it per call, so a
+			// concurrent session swapping the shared tool list cannot misreport.
+			callContext = context.WithValue(callContext, tools.RunModelContextKey, largeModel.ModelCfg)
 			currentAssistant = &assistantMsg
 			return callContext, prepared, err
 		},

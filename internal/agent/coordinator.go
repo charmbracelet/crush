@@ -462,16 +462,15 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	// its model settings, and the model refresh below must all target the
 	// same agent even if SetMainAgent swaps the main agent mid-flight.
 	agent, agentName := c.activeAgent()
-	if err := c.updateAgentModels(ctx, agent, agentName); err != nil {
+	model, err := c.modelForSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.updateAgentModels(ctx, agent, agentName, model); err != nil {
 		return nil, fmt.Errorf("failed to update models: %w", err)
 	}
 	if err := c.refreshSkillPrompt(ctx, agent, agentName); err != nil {
 		slog.Error("Failed to rebuild system prompt after skill toggle", "error", err)
-	}
-
-	model, err := c.modelForSession(ctx, sessionID)
-	if err != nil {
-		return nil, err
 	}
 	maxTokens := model.CatwalkCfg.DefaultMaxTokens
 	if model.ModelCfg.MaxTokens != 0 {
@@ -1094,7 +1093,7 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 	})
 
 	ready.Go(func() error {
-		tools, err := c.buildTools(initCtx, agent, isSubAgent)
+		tools, err := c.buildTools(initCtx, agent, isSubAgent, large)
 		if err != nil {
 			return err
 		}
@@ -1135,8 +1134,9 @@ func (c *coordinator) lspEnabled() bool {
 	return len(cfg.LSP) > 0 || cfg.Options.AutoLSP == nil || *cfg.Options.AutoLSP
 }
 
-// buildTools builds an agent's tools.
-func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubAgent bool) ([]fantasy.AgentTool, error) {
+// buildTools builds an agent's tools. The bash tool's attribution trailer
+// names the supplied model, the one the agent runs on.
+func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubAgent bool, model Model) ([]fantasy.AgentTool, error) {
 	allowed := c.effectiveToolNames(agent, isSubAgent)
 
 	var allTools []fantasy.AgentTool
@@ -1172,14 +1172,6 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		allTools = append(allTools, agenticFetchTool)
 	}
 
-	// Get the model name for the agent
-	modelID := ""
-	if modelCfg, ok := c.cfg.Config().Models[agent.Model]; ok {
-		if model := c.cfg.Config().GetModel(modelCfg.Provider, modelCfg.Model); model != nil {
-			modelID = model.ID
-		}
-	}
-
 	logFile := filepath.Join(c.cfg.Config().Options.DataDirectory, "logs", "crush.log")
 
 	jobs := tools.NewBackgroundJobs(c.shellOwner, c.sessions, c.roots)
@@ -1188,7 +1180,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	}
 	allTools = append(
 		allTools,
-		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, modelID, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, jobs, c.toolProgress),
+		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, model.ModelCfg.Model, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, jobs, c.toolProgress),
 		tools.NewCrushInfoTool(c.cfg, c.lspManager, c.skillsMgr.AllSkills(), c.skillsMgr.ActiveSkills(), c.skillTracker),
 		tools.NewCrushLogsTool(logFile),
 		tools.NewJobOutputTool(c.cfg.Config().Options.DataDirectory, jobs, c.toolProgress),
@@ -1877,18 +1869,25 @@ func (c *coordinator) UpdateModels(ctx context.Context) error {
 		return err
 	}
 	agent, name := c.activeAgent()
-	return c.updateAgentModels(ctx, agent, name)
+	model, err := c.slotModel(config.SelectedModelTypeLarge, false)
+	if err != nil {
+		return err
+	}
+	return c.updateAgentModels(ctx, agent, name, model)
 }
 
 // updateAgentModels rebuilds the given agent's tools from the current
-// config. Models refresh on their own when the config moves.
-func (c *coordinator) updateAgentModels(ctx context.Context, agent SessionAgent, name string) error {
+// config, crediting model in the bash attribution trailer. The trailer is
+// last-writer-wins on the shared tool list: a turn continued outside a
+// run, such as a queued follow-up, reports whatever model was built last.
+// crush_info reads the running call's selection and is unaffected.
+func (c *coordinator) updateAgentModels(ctx context.Context, agent SessionAgent, name string, model Model) error {
 	agentCfg, ok := c.cfg.Config().Agents[name]
 	if !ok {
 		return fmt.Errorf("%w: %s", errMainAgentNotFound, name)
 	}
 
-	tools, err := c.buildTools(ctx, agentCfg, false)
+	tools, err := c.buildTools(ctx, agentCfg, false, model)
 	if err != nil {
 		return err
 	}

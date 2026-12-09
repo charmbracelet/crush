@@ -309,10 +309,7 @@ Available Keys:
                                 set it when running over SSH or when a Nerd
                                 Font is installed but not used by the terminal
   key-glyphs bool               show ctrl, alt, and shift as glyphs (⌃ ⌥ ⇧)
-                                in key hints: true forces glyphs on, false
-                                forces them off, and unset keeps the
-                                platform default (glyphs on macOS, spelled
-                                out elsewhere)
+                                in key hints (default: false)
   scrollbar string              control chat scrollbar visibility: default,
                                 always, or never
   exit-banner default|compact|none

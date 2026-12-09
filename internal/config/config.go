@@ -364,7 +364,7 @@ type TUIOptions struct {
 	ScrollSpeed *float64        `json:"scroll_speed,omitempty" jsonschema:"description=Multiplier applied to mouse wheel scroll distance in the chat (1 is the default speed\\, lower values scroll slower\\, higher values scroll faster),default=1,example=2,example=3"`
 	Mouse       *bool           `json:"mouse,omitempty" jsonschema:"description=Enable terminal mouse capture for selection\\, clicks\\, and scrolling in the TUI. Disable to let the terminal emulator or tmux handle text selection and copy/paste,default=true"`
 	NerdFonts   *bool           `json:"nerd_fonts,omitempty" jsonschema:"description=Override Nerd Font glyph detection for the TUI: true forces glyphs on\\, false forces them off\\, and unset keeps automatic detection"`
-	KeyGlyphs   *bool           `json:"key_glyphs,omitempty" jsonschema:"description=Show ctrl\\, alt\\, and shift as glyphs (⌃ ⌥ ⇧) in key hints: true forces glyphs on\\, false forces them off\\, and unset keeps the platform default (glyphs on macOS\\, spelled out elsewhere)"`
+	KeyGlyphs   *bool           `json:"key_glyphs,omitempty" jsonschema:"description=Show ctrl\\, alt\\, and shift as glyphs (⌃ ⌥ ⇧) in key hints (off by default)"`
 	ExitBanner  ExitBanner      `json:"exit_banner,omitempty" jsonschema:"description=Exit banner style after quitting Crush,enum=default,enum=compact,enum=none,default=default"`
 	Timestamps  TimestampFormat `json:"timestamps,omitempty" jsonschema:"description=Completion timestamp format. Off hides the timestamp.,enum=12h,enum=24h,enum=off,default=24h"`
 }

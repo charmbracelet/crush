@@ -10,13 +10,11 @@
 // to match the key users actually press. The glyphs are plain Unicode rather
 // than Nerd Font symbols, so they need no patched font.
 //
-// Glyphs are the default on macOS only. The tui.key_glyphs option overrides
-// that in either direction; Configure applies it once, before any hint is
-// rendered.
+// Glyphs are off by default. The tui.key_glyphs option turns them on;
+// Configure applies it once, before any hint is rendered.
 package keyhint
 
 import (
-	"runtime"
 	"strings"
 	"sync/atomic"
 
@@ -34,21 +32,15 @@ var modifierGlyphs = map[string]string{
 	"shift": "⇧",
 }
 
-// glyphs is whether hints use modifier glyphs. It starts as the platform
-// default and Configure applies the user's option on top. Label reads it on
-// the render path while tests flip it beside that, hence the atomic.
+// glyphs is whether hints use modifier glyphs. It starts off and Configure
+// applies the user's option on top. Label reads it on the render path while
+// tests flip it beside that, hence the atomic.
 var glyphs atomic.Bool
 
-func init() {
-	// The platform default stands until Configure applies the user's option.
-	glyphs.Store(runtime.GOOS == "darwin")
-}
-
 // Configure applies cfg's tui.key_glyphs option for the rest of the process.
-// A nil cfg, or one that leaves the option unset, keeps the platform default:
-// glyphs on macOS and spelled-out names elsewhere.
+// A nil cfg, or one that leaves the option unset, keeps glyphs off.
 func Configure(cfg *config.Config) {
-	on := runtime.GOOS == "darwin"
+	on := false
 	if cfg != nil && cfg.Options != nil && cfg.Options.TUI != nil && cfg.Options.TUI.KeyGlyphs != nil {
 		on = *cfg.Options.TUI.KeyGlyphs
 	}

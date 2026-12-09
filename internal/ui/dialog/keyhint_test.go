@@ -48,9 +48,8 @@ func TestQuitHintUsesPlatformLabel(t *testing.T) {
 	require.Contains(t, ansi.Strip(scr.Render()), keyhint.Label("press ctrl+c twice."))
 }
 
-// The tui.key_glyphs option overrides the platform default, so every hint
-// surface in the package has to follow it. The test sets the option in both
-// directions so the glyph path runs on whatever platform executes it.
+// The tui.key_glyphs option overrides the default, so every hint surface in
+// the package has to follow it. The test sets the option in both directions.
 func TestHintLabelsFollowKeyGlyphsOption(t *testing.T) {
 	t.Cleanup(func() { keyhint.Configure(nil) })
 

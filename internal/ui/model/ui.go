@@ -1931,7 +1931,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.bangMode {
 			m.textarea.Placeholder = "Run a shell command"
 		} else if m.compactionVisible() {
-			m.textarea.Placeholder = m.summarizingNote
+			m.textarea.Placeholder = "Hang on..."
 		} else if m.isAgentBusy() {
 			m.textarea.Placeholder = m.workingPlaceholder
 		} else if m.mode == uiInputModePlan {
@@ -6806,22 +6806,30 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 	case notify.TypeAWSSSOAuthResult:
 		return m.handleAWSSSOAuthResult(n.Message)
 	case notify.TypeSummarizing:
-		// While a compaction runs the placeholder says what it is doing and
-		// how far along it is, so minutes of streaming are not mistaken for a
-		// hang; when it ends the toast reports the outcome. The chat already
-		// spins, and the session update refreshes the context meter.
+		// While a compaction runs a pill in place of the todos and queue says
+		// what it is doing and how far along it is, so minutes of streaming
+		// are not mistaken for a hang; when it ends the toast reports the
+		// outcome. The session update refreshes the context meter.
 		if m.session == nil || n.SessionID != m.session.ID {
 			return nil
 		}
-		if !n.Done {
+		prevPillsHeight := m.pillsAreaHeight()
+		if n.Done {
+			m.summarizingNote = ""
+			m.summarizingNoteSession = ""
+		} else {
 			m.summarizingNote = n.Progress
 			m.summarizingNoteSession = n.SessionID
-			m.invalidateFrames()
-			return nil
 		}
-		m.summarizingNote = ""
-		m.summarizingNoteSession = ""
+		if m.pillsAreaHeight() != prevPillsHeight {
+			m.updateLayoutAndSize()
+		} else {
+			m.renderPills()
+		}
 		m.invalidateFrames()
+		if !n.Done {
+			return m.ensureAnimating()
+		}
 		if n.Progress == "" {
 			return nil
 		}

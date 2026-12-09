@@ -16,6 +16,7 @@ import (
 //	    [--discover-models true|false] [--system-prompt-prefix TEXT]
 //	    [--extra-header KEY VALUE] [--extra-body JSON]
 //	    [--provider-options JSON] [--aws-auth-refresh CMD]
+//	    [--session-affinity-header NAME]
 //	    [--oauth-issuer URL] [--oauth-client-id ID] [--oauth-scope SCOPE]
 //	    [--oauth-flow auto|browser|device] ...
 //	provider remove <id>   (alias: rm)
@@ -65,6 +66,7 @@ var providerAddFlags = []flagSpec{
 	{name: "--extra-body", child: "extra_body", kind: flagJSONObject, op: opMergeChild},
 	{name: "--provider-options", child: "provider_options", kind: flagJSONObject, op: opMergeChild},
 	{name: "--aws-auth-refresh", jsonKey: "aws_auth_refresh", kind: flagString, op: opSet},
+	{name: "--session-affinity-header", jsonKey: "session_affinity_header", kind: flagString, op: opSet},
 	// OAuth declarations. Any of these marks the provider as signing in
 	// rather than taking a key, so `crush login <id>` can authenticate it.
 	{
@@ -125,7 +127,7 @@ var providerAddFlags = []flagSpec{
 
 func providerAdd(b *ConfigBuilder, args []string, stderr io.Writer) error {
 	if len(args) < 3 {
-		return usage(stderr, "usage: provider add <id> [--name NAME] [--type TYPE] [--api-key KEY] [--base-url URL] [--disable true|false] [--flat-rate true|false] [--discover-models true|false] [--system-prompt-prefix TEXT] [--extra-header KEY VALUE] [--extra-body JSON] [--provider-options JSON] [--aws-auth-refresh CMD] [--oauth-issuer URL] [--oauth-client-id ID] [--oauth-scope SCOPE] [--oauth-refresh-scope SCOPE] [--oauth-flow auto|browser|device] [--oauth-auth-url URL] [--oauth-token-url URL] [--oauth-device-url URL] [--oauth-redirect-uri URI] [--oauth-callback-port N] [--oauth-param KEY VALUE]")
+		return usage(stderr, "usage: provider add <id> [--name NAME] [--type TYPE] [--api-key KEY] [--base-url URL] [--disable true|false] [--flat-rate true|false] [--discover-models true|false] [--system-prompt-prefix TEXT] [--extra-header KEY VALUE] [--extra-body JSON] [--provider-options JSON] [--aws-auth-refresh CMD] [--session-affinity-header NAME] [--oauth-issuer URL] [--oauth-client-id ID] [--oauth-scope SCOPE] [--oauth-refresh-scope SCOPE] [--oauth-flow auto|browser|device] [--oauth-auth-url URL] [--oauth-token-url URL] [--oauth-device-url URL] [--oauth-redirect-uri URI] [--oauth-callback-port N] [--oauth-param KEY VALUE]")
 	}
 	id := args[2]
 	slog.Info("Provider defined in shell config", "provider", id)

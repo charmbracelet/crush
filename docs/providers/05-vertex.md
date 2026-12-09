@@ -1,11 +1,11 @@
 ---
-title: Vertex AI
-summary: Vertex AI will appear in the list of available providers when VERTEXAI_PROJECT and VERTEXAI_LOCATION are set.
-description: Use Google Vertex AI models in Crush by setting VERTEXAI_PROJECT and VERTEXAI_LOCATION and authenticating with gcloud.
-tags: providers, vertex-ai, google-cloud, gemini, authentication
+title: Vertex AI Platform
+summary: Enable Google Cloud Vertex AI and add the Claude models you need in Crush.
+description: Set VERTEXAI_PROJECT and VERTEXAI_LOCATION, authenticate with gcloud application-default credentials, and configure Vertex AI models with pricing, thinking, context, and image support.
+tags: Vertex AI Platform, VERTEXAI_PROJECT, VERTEXAI_LOCATION, gcloud
 ---
 
-You will also need to be authenticated:
+Vertex AI will appear in the list of available providers when `VERTEXAI_PROJECT` and `VERTEXAI_LOCATION` are set. You will also need to be authenticated:
 
 ```bash
 $ gcloud auth application-default login
@@ -16,7 +16,7 @@ To add specific models to the configuration, configure as such:
 <code-group>
 
 ```bash title="crushrc"
-# Authentication still comes from gcloud and the VERTEXAI_* env vars.
+# crushrc — authentication still comes from gcloud and the VERTEXAI_* env vars.
 provider add vertexai
 
 model add vertexai/claude-sonnet-4@20250514 \
@@ -57,3 +57,4 @@ model add vertexai/claude-sonnet-4@20250514 \
 ```
 
 </code-group>
+

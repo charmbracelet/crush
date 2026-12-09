@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
+	hyperp "github.com/charmbracelet/crush/internal/agent/hyper"
 )
 
 // catalogRefreshTimeout bounds the network work of RefreshCatalogs.
@@ -22,6 +23,8 @@ func (s *ConfigStore) RefreshCatalogs(ctx context.Context) (bool, error) {
 	var providersChanged, modelsChanged bool
 	var wg sync.WaitGroup
 	wg.Go(func() {
+		// Hyper answers an expired token with its public catalog, not a 401.
+		s.freshOAuthToken(fetchCtx, ScopeGlobal, hyperp.Name)
 		catwalkNews, _, err := refreshProviders(fetchCtx)
 		if err != nil {
 			slog.Warn("Continuing with the previously known providers", "error", err)

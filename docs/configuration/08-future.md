@@ -1,11 +1,17 @@
-# Config: Future Work
+---
+title: "Config: Future Work"
+summary: Explore unimplemented configuration proposals and the questions behind them.
+description: Review design notes for live session configuration, separating machine state from user config, typed state stores and builders, migration paths, and a deferred hard-deny permission model.
+tags: Config, Future Work, configuration
+---
 
 This document tracks planned features and design notes for configuration that
 are not yet implemented. Nothing here is part of the current contract. Treat
 it as a scratchpad for what's next, not as documentation of current behavior.
 
-> [!NOTE]
-> This document was largely LLM-generated.
+<callout type="note">
+This document was largely LLM-generated.
+</callout>
 
 ## Real-time config from the `bash` tool
 
@@ -28,11 +34,12 @@ session**. The mental model is exactly a shell and its `.bashrc`:
 So you could say "Crush, switch to the small model for a bit" and it just
 runs `model small …`, live, no restart.
 
-> [!IMPORTANT]
-> **Persistence is a non-goal.** The bash tool never writes config files.
-> This is deliberate: a script can't be round-tripped. You don't regenerate
-> your `.bashrc` from the live shell's state, and we won't regenerate
-> `crushrc` from live config state. Want it permanent? Edit `crushrc`.
+<callout type="warn">
+**Persistence is a non-goal.** The bash tool never writes config files.
+This is deliberate: a script can't be round-tripped. You don't regenerate
+your `.bashrc` from the live shell's state, and we won't regenerate
+`crushrc` from live config state. Want it permanent? Edit `crushrc`.
+</callout>
 
 ### Why it's mostly wiring
 

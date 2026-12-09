@@ -1,13 +1,12 @@
 ---
-title: Permissions
-summary: By default, Crush will ask you for permission before running tool calls.
-description: Allow or deny tools in Crush, mark shell commands as safe or dangerous, choose a default mode, and review the permissions command reference.
-tags: configuration, permissions, tools, security
+title: Allowing Tools
+summary: Decide which tools run silently, which need approval, and which stay completely hidden.
+description: Configure Crush permissions with allow, deny, safe, block, and unblock commands, understand read-only Bash safeguards, disable built-in and MCP tools, and assess --yolo carefully.
+tags: Allowing Tools, permissions allow, permissions deny, permissions safe, --yolo
 ---
 
-## Allowing Tools
-
-If you'd like, you can allow tools to be executed without prompting you for
+By default, Crush will ask you for permission before running tool calls. If
+you'd like, you can allow tools to be executed without prompting you for
 permissions. Use this with care.
 
 <code-group>
@@ -27,15 +26,15 @@ permissions allow view ls grep edit mcp_context7_get-library-doc
 </code-group>
 
 The `bash` tool additionally runs a small set of read-only commands (`ls`,
-`pwd`, `git status`, `git log`, and similar) without prompting. Crush parses the
-command to decide, so it applies only when the whole command is provably inert: a
+`pwd`, `git status`, `git log`, …) without prompting. Crush parses the command
+to decide, so it applies only when the whole command is provably inert: a
 redirection, a variable assignment, a command substitution, a pipeline, or an
 argument that mutates state (`git branch -D`, `git remote set-url`) all fall
 back to the normal permission prompt.
 
-## Disabling Built-In Tools
+### Disabling Built-In Tools
 
-You can also deny tools, hiding them from the agent entirely:
+You can also deny tools, hiding then from the agent entirely:
 
 <code-group>
 
@@ -52,10 +51,9 @@ permissions deny bash sourcegraph
 </code-group>
 
 A denied tool isn't merely prompted for: the agent never sees it. If a tool is
-both allowed and denied, deny wins. Note that in `crush.json` the list lives
-under `options`, not `permissions`.
+both allowed and denied, deny wins.
 
-To disable tools from MCP servers, see the [MCP config](/integrations/mcps).
+To disable tools from MCP servers, see the [MCP config section](/integrations/mcps).
 
 ## Shell Commands
 
@@ -93,95 +91,10 @@ permissions unblock curl
 
 </code-group>
 
-## You only live once
+Adding the same value twice has no effect.
+
+### You only live once
 
 You can also skip all permission prompts completely by running Crush with the
 `--yolo` flag. Be very, very careful with this feature.
 
-`-y` (`--yolo`) stops the prompts but still blocks dangerous commands. `-yy`
-allows those too. To start in one of these modes every time, set
-[`option default-mode`](/configuration/options#option-default-mode) to `yolo`
-or `sysadmin`, and pass `--normal` on the launches where you want prompts back.
-
-## Command Reference
-
-`permissions` configures tool permissions. `allow` skips approval prompts;
-`deny` hides tools from the agent entirely. `safe`, `block`, and `unblock`
-tune how shell commands are treated.
-
-```text
-Usage:
-  permissions [command]
-
-Available Commands:
-  allow     Allow tools without prompting
-  deny      Hide tools from the agent
-  safe      Run exact command lines without prompting
-  block     Treat commands as dangerous
-  unblock   Stop treating commands as dangerous
-```
-
-Adding the same value twice has no effect.
-
-### `permissions allow`
-
-Allow one or more tools to run without prompting.
-
-```text
-Usage:
-  permissions allow <tool> [<tool> ...]
-```
-
-### `permissions deny`
-
-Hide one or more tools from the agent so they cannot be called.
-
-```text
-Usage:
-  permissions deny <tool> [<tool> ...]
-```
-
-<code-group>
-
-```bash title="crushrc"
-permissions allow view ls grep edit
-permissions deny bash
-```
-
-```json title="crush.json"
-{
-  "permissions": { "allowed_tools": ["view", "ls", "grep", "edit"] },
-  "options": { "disabled_tools": ["bash"] }
-}
-```
-
-</code-group>
-
-### `permissions safe`
-
-Run one or more exact command lines without prompting. Extra flags or
-arguments make the command ask again.
-
-```text
-Usage:
-  permissions safe <command line> [<command line> ...]
-```
-
-### `permissions block`
-
-Add one or more commands to the dangerous-command list.
-
-```text
-Usage:
-  permissions block <command> [<command> ...]
-```
-
-### `permissions unblock`
-
-Remove one or more commands from the dangerous-command list, including
-built-in entries.
-
-```text
-Usage:
-  permissions unblock <command> [<command> ...]
-```

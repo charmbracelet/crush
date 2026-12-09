@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"image"
+	"maps"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
@@ -84,15 +85,36 @@ func (e *questionEditor) openNote(noteKey string) tea.Cmd {
 }
 
 // closeNote saves the current note text and closes the editor.
-func (e *questionEditor) closeNote(noteKey string) {
-	e.activeNoteKey = ""
-	val := strings.TrimSpace(e.noteEditor.Value())
-	if val != "" {
-		e.notes[noteKey] = val
-	} else {
-		delete(e.notes, noteKey)
+func (e *questionEditor) closeNote() {
+	if e.activeNoteKey == "" {
+		return
 	}
+	e.commitDraft(e.notes)
+	e.activeNoteKey = ""
 	e.noteEditor.Blur()
+}
+
+// commitDraft stores the open note's draft in notes, or removes its note
+// when the draft is blank.
+func (e *questionEditor) commitDraft(notes map[string]string) {
+	if value := strings.TrimSpace(e.noteEditor.Value()); value != "" {
+		notes[e.activeNoteKey] = value
+	} else {
+		delete(notes, e.activeNoteKey)
+	}
+}
+
+// responseNotes includes the active draft without changing editor state.
+func (e *questionEditor) responseNotes() map[string]string {
+	notes := make(map[string]string, len(e.notes)+1)
+	maps.Copy(notes, e.notes)
+	if e.activeNoteKey != "" {
+		e.commitDraft(notes)
+	}
+	if len(notes) == 0 {
+		return nil
+	}
+	return notes
 }
 
 // handleNoteKey processes keys when the note editor is focused.
@@ -116,6 +138,14 @@ func (e *questionEditor) handleNoteKey(msg tea.KeyPressMsg, closeKey key.Binding
 		e.noteEditor, cmd = e.noteEditor.Update(msg)
 		return cmd, true
 	}
+}
+
+// Editing reports whether a textarea (the fill-in or an open note
+// editor) is actively being edited. QuestionForm uses it to
+// suspend its tab-navigation bindings so characters like [ and ]
+// reach the input instead of switching tabs.
+func (e *questionEditor) Editing() bool {
+	return e.fillIn.Focused() || (e.activeNoteKey != "" && e.noteEditor.Focused())
 }
 
 // handlePaste forwards a paste message to the currently focused

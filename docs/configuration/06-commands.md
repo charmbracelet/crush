@@ -1,0 +1,328 @@
+---
+title: MCP, LSP, Hook and Permissions Commands
+summary: Reference crushrc commands for MCP servers, language servers, hooks, and tool permissions.
+description: Review exact usage, flags, and examples for mcp add/remove, lsp add/remove, hook add/remove, permissions allow, and permissions deny.
+tags: mcp, lsp, hook, permissions, Command Reference
+---
+
+### mcp
+
+Manage Model Context Protocol servers.
+
+```text
+Usage:
+  mcp [command]
+
+Available Commands:
+  add       Add or update an MCP server
+  remove    Remove an MCP server
+  rm        Alias for remove
+```
+
+#### `mcp add`
+
+Add an MCP server, or update an existing server with the same name.
+
+```text
+Usage:
+  mcp add <name> [flags]
+
+Flags:
+      --type string              stdio, sse, or http (default "stdio")
+      --command string           executable for stdio servers
+      --args string              command argument (repeatable)
+      --env key value            environment variable (repeatable)
+      --url string               URL for HTTP/SSE servers
+      --header key value         HTTP header (repeatable)
+      --timeout int              startup timeout in seconds
+      --disabled bool            disable without removing
+      --disabled-tools string       deny a server tool (repeatable)
+      --enabled-tools string        allow only these server tools (repeatable)
+      --sessionless bool            mark a server that never issues a session ID
+      --channel bool                enable the server as a channel
+      --channel-reply JSON          route channel replies through a server tool
+      --oauth bool                  enable OAuth 2.1 flow (HTTP only)
+      --oauth-client-id string      pre-registered OAuth client ID
+      --oauth-client-secret string  pre-registered OAuth client secret
+      --oauth-callback-port int     fixed localhost port for the OAuth callback
+```
+
+<code-group>
+
+```bash title="crushrc"
+mcp add github --type http \
+  --url "https://api.githubcopilot.com/mcp/" \
+  --header Authorization "Bearer $GH_PAT"
+```
+
+```json title="crush.json"
+{
+  "mcp": {
+    "github": {
+      "type": "http",
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": { "Authorization": "Bearer $GH_PAT" }
+    }
+  }
+}
+```
+
+</code-group>
+
+`--channel` and `--channel-reply` are covered in
+[Channels](/integrations/channels).
+
+As with providers, a header whose value resolves to the empty string is
+dropped from the outgoing request.
+
+#### `mcp remove`
+
+Remove an MCP server.
+
+```text
+Usage:
+  mcp remove <name>
+  mcp rm <name>
+```
+
+### lsp
+
+Manage language servers.
+
+```text
+Usage:
+  lsp [command]
+
+Available Commands:
+  add       Add or update a language server
+  remove    Remove a language server
+  rm        Alias for remove
+```
+
+#### `lsp add`
+
+Add a language server, or update an existing server with the same name.
+
+```text
+Usage:
+  lsp add <name> --command <command> [flags]
+
+Flags:
+      --args string              command argument (repeatable)
+      --env key value            environment variable (repeatable)
+      --filetypes string         file type to attach to (repeatable)
+      --root-markers string      root marker file (repeatable)
+      --timeout int              startup timeout in seconds
+      --disabled bool            disable without removing
+      --init-options JSON        initialization options
+      --options JSON             server settings
+```
+
+`--init-options` is sent with the server's `initialize` request, and
+`--options` holds the server's own settings. Both take a JSON value.
+
+<code-group>
+
+```bash title="crushrc"
+lsp add go --command gopls --env GOPATH "$HOME/go" \
+  --options '{"gofumpt": true}'
+```
+
+```json title="crush.json"
+{
+  "lsp": {
+    "go": {
+      "command": "gopls",
+      "env": { "GOPATH": "$HOME/go" },
+      "options": { "gofumpt": true }
+    }
+  }
+}
+```
+
+</code-group>
+
+#### `lsp remove`
+
+Remove a language server.
+
+```text
+Usage:
+  lsp remove <name>
+  lsp rm <name>
+```
+
+### hook
+
+Manage hooks. See the [hooks docs](/integrations/hooks) for what they can do and how
+they run.
+
+```text
+Usage:
+  hook [command]
+
+Available Commands:
+  add       Add a hook to an event
+  remove    Remove a named hook, or clear an event
+  rm        Alias for remove
+```
+
+#### `hook add`
+
+Add a shell command that runs when the given hook event fires.
+
+```text
+Usage:
+  hook add <event> --command <command> [flags]
+
+Flags:
+      --command string           shell command to run (required)
+      --name string              name used for later removal
+      --matcher string           regex tested against the tool name
+      --timeout int              timeout in seconds (default 30)
+```
+
+<code-group>
+
+```bash title="crushrc"
+hook add PreToolUse --matcher "^bash$" \
+  --command "./hooks/no-haskell.sh" --name no-haskell
+```
+
+```json title="crush.json"
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^bash$",
+        "command": "./hooks/no-haskell.sh",
+        "name": "no-haskell"
+      }
+    ]
+  }
+}
+```
+
+</code-group>
+
+#### `hook remove`
+
+Remove hooks from an event. Without `--name`, remove every hook for the event.
+
+```text
+Usage:
+  hook remove <event> [--name <name>]
+  hook rm <event> [--name <name>]
+
+Flags:
+      --name string              remove hooks with this name
+```
+
+### permissions
+
+Configure tool permissions. `allow` skips approval prompts; `deny` hides tools
+from the agent entirely. `safe`, `block`, and `unblock` tune how shell
+commands are treated.
+
+```text
+Usage:
+  permissions [command]
+
+Available Commands:
+  allow     Allow tools without prompting
+  deny      Hide tools from the agent
+  safe      Run exact command lines without prompting
+  block     Treat commands as dangerous
+  unblock   Stop treating commands as dangerous
+```
+
+Adding the same value twice has no effect.
+
+#### `permissions allow`
+
+Allow one or more tools to run without prompting.
+
+```text
+Usage:
+  permissions allow <tool> [<tool> ...]
+```
+
+#### `permissions deny`
+
+Hide one or more tools from the agent so they cannot be called.
+
+```text
+Usage:
+  permissions deny <tool> [<tool> ...]
+```
+
+#### `permissions safe`
+
+Run one or more exact command lines without prompting. Extra flags or
+arguments make the command ask again.
+
+```text
+Usage:
+  permissions safe <command line> [<command line> ...]
+```
+
+#### `permissions block`
+
+Add one or more commands to the dangerous-command list.
+
+```text
+Usage:
+  permissions block <command> [<command> ...]
+```
+
+#### `permissions unblock`
+
+Remove one or more commands from the dangerous-command list, including
+built-in entries.
+
+```text
+Usage:
+  permissions unblock <command> [<command> ...]
+```
+
+<code-group>
+
+```bash title="crushrc"
+permissions allow view ls grep edit
+permissions deny bash
+permissions safe "go build" "cargo check"
+permissions block kubectl terraform
+permissions unblock curl
+```
+
+```json title="crush.json"
+{
+  "permissions": {
+    "allowed_tools": [
+      "view",
+      "ls",
+      "grep",
+      "edit"
+    ],
+    "safe_commands": [
+      "go build",
+      "cargo check"
+    ],
+    "blocked_commands": [
+      "kubectl",
+      "terraform"
+    ],
+    "allowed_commands": [
+      "curl"
+    ]
+  },
+  "options": {
+    "disabled_tools": [
+      "bash"
+    ]
+  }
+}
+```
+
+</code-group>
+

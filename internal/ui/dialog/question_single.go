@@ -1,8 +1,6 @@
 package dialog
 
 import (
-	"fmt"
-	"maps"
 	"strconv"
 	"strings"
 
@@ -42,7 +40,7 @@ func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd t
 			// Leaving the note editor drops hover mode so arrow keys
 			// move relative to the noted item, not a hovered choice.
 			d.mouseActive = false
-			d.closeNote(d.noteKey())
+			d.closeNote()
 		})
 		if handled {
 			return false, true, cmd
@@ -58,31 +56,35 @@ func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd t
 	}
 
 	if done, cmd, handled := d.handleFillInFocused(msg, d.keyEnter, func() (bool, tea.Cmd) {
-		// Esc leaves the fill-in and keeps its text; it neither
-		// submits nor cancels.
+		// Esc leaves editing but keeps the typed text, returning
+		// to selection on the same question.
 		d.fillIn.Blur()
 		return false, nil
 	}, func() (bool, tea.Cmd) {
 		val := strings.TrimSpace(d.fillIn.Value())
-		if val != "" {
-			d.answer(d.respondFillIn(val))
-			return true, nil
+		if val == "" {
+			// Nothing typed: accept and return to selection.
+			d.fillIn.Blur()
+			return false, nil
 		}
-		return false, nil
+		d.fillIn.Blur()
+		d.answer(d.respondFillIn(val))
+		return true, nil
 	}); handled {
 		return done, true, cmd
 	}
 
 	switch {
 	case key.Matches(msg, d.keyEnter):
-		// In hover mode, act on the item under the mouse. Landing on
-		// the fill-in focuses it (mirroring a click) instead of
-		// submitting an empty answer.
+		// In hover mode, act on the item under the mouse.
 		if d.mouseActive {
 			d.adoptHover()
-			if d.isFillIn() {
-				return false, true, d.fillIn.Focus()
-			}
+		}
+		// Enter on the highlighted fill-in activates text entry.
+		// While editing, enter accepts the input (handled by
+		// handleFillInFocused above).
+		if d.isFillIn() {
+			return false, true, d.fillIn.Focus()
 		}
 		d.answer(d.respond())
 		return true, true, nil
@@ -114,10 +116,7 @@ func (d *SingleChoice) respond() question.Answer {
 	if val := strings.TrimSpace(d.fillIn.Value()); val != "" {
 		resp.FillInText = val
 	}
-	if len(d.notes) > 0 {
-		resp.Notes = make(map[string]string, len(d.notes))
-		maps.Copy(resp.Notes, d.notes)
-	}
+	resp.Notes = d.responseNotes()
 	return resp
 }
 
@@ -161,34 +160,14 @@ func (d *SingleChoice) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 // selects it. Does not advance — user can change their selection
 // before pressing Enter or clicking another option.
 func (d *SingleChoice) HandleMouseClick(x, y int) (bool, bool) {
-	if d.choiceCompositor == nil {
+	idx, ok := d.clickedItem(x, y)
+	if !ok {
 		return false, false
 	}
-	hit := d.choiceCompositor.Hit(x, y)
-	if hit.Empty() {
-		return false, false
-	}
-	var idx int
-	if _, err := fmt.Sscanf(hit.ID(), "choice_%d", &idx); err != nil {
-		return false, false
-	}
-	if idx >= 0 && idx < len(d.Request.Choices) {
-		d.cursorIdx = idx
-		d.mouseActive = false
-		d.suppressScroll = true
-		d.fillIn.Blur()
+	if idx < len(d.Request.Choices) {
 		d.answer(d.respond())
-		return false, true
 	}
-	if idx == len(d.Request.Choices) {
-		// Fill-in: focus but don't submit.
-		d.cursorIdx = idx
-		d.mouseActive = false
-		d.suppressScroll = true
-		d.fillIn.Focus()
-		return false, true
-	}
-	return false, false
+	return false, true
 }
 
 // Draw renders the single-choice question directly to screen.

@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/crush/internal/ui/keyhint"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -77,7 +78,7 @@ func (c *CommandItem) Shortcut() string {
 
 // InfoText implements infoColumnItem; the command shortcut is its info.
 func (c *CommandItem) InfoText() string {
-	return c.shortcut
+	return keyhint.Label(c.shortcut)
 }
 
 // SetHideInfo controls whether the shortcut hint column is shown. The
@@ -92,7 +93,7 @@ func (c *CommandItem) SetHideInfo(v bool) {
 
 // Render implements ListItem.
 func (c *CommandItem) Render(width int) string {
-	shortcut := c.shortcut
+	shortcut := keyhint.Label(c.shortcut)
 	if c.hideInfo {
 		shortcut = ""
 	}
@@ -102,13 +103,13 @@ func (c *CommandItem) Render(width int) string {
 		if c.focused {
 			descStyle = c.t.Dialog.SelectedItem
 		}
-		contentWidth := max(0, width-descStyle.GetHorizontalFrameSize()+1)
+		contentWidth := max(0, width-descStyle.GetHorizontalFrameSize())
 		description := ansi.Truncate(strings.TrimSpace(c.description), contentWidth, "...")
-		descVisWidth := lipgloss.Width(description)
-		gap := strings.Repeat(" ", max(0, contentWidth-descVisWidth))
 		if description == "" {
 			description = " "
 		}
+		descVisWidth := lipgloss.Width(description)
+		gap := strings.Repeat(" ", max(0, contentWidth-descVisWidth))
 		rendered = lipgloss.JoinVertical(lipgloss.Left, rendered, descStyle.Render(description+gap))
 	}
 	return rendered

@@ -215,7 +215,8 @@ model add broken/m1 --name M1`),
 }
 
 // isolateConfig points every config and data location at a temporary home, so
-// a test cannot read a real user's plugins.
+// a test cannot read a real user's plugins. AWS settings are hidden too: any
+// of them makes Bedrock usable, and Bedrock then wins the default model.
 func isolateConfig(t *testing.T) string {
 	t.Helper()
 	isolated := t.TempDir()
@@ -224,6 +225,13 @@ func isolateConfig(t *testing.T) string {
 	t.Setenv("XDG_DATA_HOME", filepath.Join(isolated, ".local", "share"))
 	t.Setenv("CRUSH_GLOBAL_CONFIG", filepath.Join(isolated, ".config", "crush"))
 	t.Setenv("CRUSH_GLOBAL_DATA", filepath.Join(isolated, ".local", "share", "crush"))
+	for _, key := range []string{
+		"AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+		"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION",
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+	} {
+		t.Setenv(key, "")
+	}
 	require.NoError(t, os.MkdirAll(filepath.Join(isolated, ".config", "crush"), 0o755))
 	return isolated
 }

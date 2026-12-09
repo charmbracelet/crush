@@ -900,6 +900,16 @@
           "description": "Disable automatic conversation summarization",
           "default": false
         },
+        "auto_summarize_threshold": {
+          "type": "integer",
+          "maximum": 99,
+          "minimum": 1,
+          "description": "Percentage of the model's context window that may fill before the conversation is automatically summarized. Unset keeps the default: 20k tokens left for windows over 200k tokens, otherwise 80% used.",
+          "examples": [
+            70,
+            90
+          ]
+        },
         "data_directory": {
           "type": "string",
           "description": "Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.",
@@ -1227,6 +1237,13 @@
           "type": "object",
           "description": "Additional HTTP headers to send with requests"
         },
+        "session_affinity_header": {
+          "type": "string",
+          "description": "Extra header that carries the session hash for gateway session affinity",
+          "examples": [
+            "x-litellm-session-id"
+          ]
+        },
         "extra_body": {
           "type": "object",
           "description": "Additional fields to include in request bodies, only works with openai-compatible providers"
@@ -1423,6 +1440,10 @@
           "type": "boolean",
           "description": "Override Nerd Font glyph detection for the TUI: true forces glyphs on, false forces them off, and unset keeps automatic detection"
         },
+        "key_glyphs": {
+          "type": "boolean",
+          "description": "Show ctrl, alt, and shift as glyphs (⌃ ⌥ ⇧) in key hints (off by default)"
+        },
         "exit_banner": {
           "type": "string",
           "enum": [
@@ -1432,6 +1453,16 @@
           ],
           "description": "Exit banner style after quitting Crush",
           "default": "default"
+        },
+        "timestamps": {
+          "type": "string",
+          "enum": [
+            "12h",
+            "24h",
+            "off"
+          ],
+          "description": "Completion timestamp format. Off hides the timestamp.",
+          "default": "24h"
         }
       },
       "additionalProperties": false,

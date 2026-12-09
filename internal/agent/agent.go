@@ -62,6 +62,19 @@ const (
 	smallContextWindowRatio     = 0.2
 )
 
+// summarizeBuffer returns how many free tokens left in a context window of
+// contextWindow tokens trigger auto-summarization. percent is how much of
+// the window may fill first; 0 keeps the built-in thresholds.
+func summarizeBuffer(contextWindow int64, percent int) int64 {
+	if percent > 0 {
+		return contextWindow * int64(100-percent) / 100
+	}
+	if contextWindow > largeContextWindowThreshold {
+		return largeContextWindowBuffer
+	}
+	return int64(float64(contextWindow) * smallContextWindowRatio)
+}
+
 var userAgent = fmt.Sprintf("Charm-Crush/%s (https://charm.land/crush)", version.Version)
 
 // providerStoppedTurnMessage is the banner title recorded when a provider
@@ -222,6 +235,9 @@ type Model struct {
 	ProviderName string
 	// SystemPromptPrefix is the provider's configured system prompt prefix.
 	SystemPromptPrefix string
+	// SessionAffinityHeader is the provider's extra session header name,
+	// sent alongside the defaults; empty sends only the defaults.
+	SessionAffinityHeader string
 	// build is the shared build this model came from; nil for test doubles.
 	build *sharedBuild
 }
@@ -249,6 +265,9 @@ type sessionAgent struct {
 	// "routing disabled".
 	cfg                  *config.ConfigStore
 	disableAutoSummarize bool
+	// autoSummarizeThreshold is the percent of the context window that may
+	// fill before auto-summarizing. 0 uses the built-in thresholds.
+	autoSummarizeThreshold int
 	// prompts is every prompt's text as read at startup; summarize and
 	// generateTitle take theirs from it. Nil falls back to the built-ins.
 	prompts map[string]string
@@ -312,10 +331,13 @@ type SessionAgentOptions struct {
 	SystemPrompt         string
 	IsSubAgent           bool
 	DisableAutoSummarize bool
-	Sessions             session.Service
-	Messages             message.Service
-	Permissions          permission.Service
-	Cfg                  *config.ConfigStore
+	// AutoSummarizeThreshold is the percent of the context window that may
+	// fill before auto-summarizing. 0 uses the built-in thresholds.
+	AutoSummarizeThreshold int
+	Sessions               session.Service
+	Messages               message.Service
+	Permissions            permission.Service
+	Cfg                    *config.ConfigStore
 	// Prompts is every prompt's text, read once at startup. Nil uses the
 	// built-ins.
 	Prompts     map[string]string
@@ -332,26 +354,27 @@ func NewSessionAgent(
 	opts SessionAgentOptions,
 ) SessionAgent {
 	return &sessionAgent{
-		models:               opts.Models,
-		systemPrompt:         csync.NewValue(opts.SystemPrompt),
-		isSubAgent:           opts.IsSubAgent,
-		sessions:             opts.Sessions,
-		messages:             opts.Messages,
-		cfg:                  opts.Cfg,
-		prompts:              opts.Prompts,
-		disableAutoSummarize: opts.DisableAutoSummarize,
-		permissions:          opts.Permissions,
-		tools:                csync.NewSliceFrom(opts.Tools),
-		notify:               opts.Notify,
-		runComplete:          opts.RunComplete,
-		hooks:                opts.Hooks,
-		messageQueue:         csync.NewMap[string, []SessionAgentCall](),
-		notes:                csync.NewMap[string, []string](),
-		activeRequests:       csync.NewMap[string, *activeCancel](),
-		titles:               cmp.Or(opts.titles, new(titleTracker)),
-		dispatchMu:           csync.NewMap[string, *sync.Mutex](),
-		acceptedRuns:         csync.NewMap[string, int](),
-		cancelMark:           csync.NewMap[string, uint64](),
+		models:                 opts.Models,
+		systemPrompt:           csync.NewValue(opts.SystemPrompt),
+		isSubAgent:             opts.IsSubAgent,
+		sessions:               opts.Sessions,
+		messages:               opts.Messages,
+		cfg:                    opts.Cfg,
+		prompts:                opts.Prompts,
+		disableAutoSummarize:   opts.DisableAutoSummarize,
+		autoSummarizeThreshold: opts.AutoSummarizeThreshold,
+		permissions:            opts.Permissions,
+		tools:                  csync.NewSliceFrom(opts.Tools),
+		notify:                 opts.Notify,
+		runComplete:            opts.RunComplete,
+		hooks:                  opts.Hooks,
+		messageQueue:           csync.NewMap[string, []SessionAgentCall](),
+		notes:                  csync.NewMap[string, []string](),
+		activeRequests:         csync.NewMap[string, *activeCancel](),
+		titles:                 cmp.Or(opts.titles, new(titleTracker)),
+		dispatchMu:             csync.NewMap[string, *sync.Mutex](),
+		acceptedRuns:           csync.NewMap[string, int](),
+		cancelMark:             csync.NewMap[string, uint64](),
 	}
 }
 
@@ -944,8 +967,13 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	systemPrompt := a.systemPrompt.Get()
 	promptPrefix := largeModel.SystemPromptPrefix
 	var cacheWarmEvery time.Duration
+	var spillDir string
 	if a.cfg != nil {
-		cacheWarmEvery = a.cfg.Config().Options.GetCacheWarmingInterval()
+		opts := a.cfg.Config().Options
+		cacheWarmEvery = opts.GetCacheWarmingInterval()
+		if opts != nil {
+			spillDir = opts.DataDirectory
+		}
 	}
 	var instructions strings.Builder
 
@@ -963,7 +991,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		systemPrompt += "\n\n<mcp-instructions>\n" + s + "\n</mcp-instructions>"
 	}
 
-	agentTools = markLastToolForCache(agentTools, a.getCacheControlOptions())
+	agentTools = markLastToolForCache(capToolResults(agentTools, spillDir), a.getCacheControlOptions())
 
 	agent := fantasy.NewAgent(
 		largeModel.Model,
@@ -1035,7 +1063,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		Prompt:           modelContext + message.PromptWithTextAttachments(call.modelPrompt(), call.Attachments),
 		Files:            files,
 		Messages:         history,
-		Headers:          sessionHeaders(call.SessionID),
+		Headers:          sessionHeaders(call.SessionID, largeModel.SessionAffinityHeader),
 		ProviderOptions:  call.ProviderOptions,
 		MaxOutputTokens:  maxOutputTokens,
 		TopP:             call.TopP,
@@ -1051,7 +1079,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				callContext,
 				filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates()),
 			)
-			prepared.Tools = markLastToolForCache(prepared.Tools, a.getCacheControlOptions())
+			prepared.Tools = markLastToolForCache(capToolResults(prepared.Tools, spillDir), a.getCacheControlOptions())
 
 			// Drain queued follow-up prompts for this step. Calls covered
 			// by a cancel recorded while they sat in the queue are dropped:
@@ -1112,7 +1140,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			}
 			prepared.Tools = wrapToolsWithCacheWarmer(
 				prepared.Tools,
-				newCacheWarmer(largeModel, prepared.Messages, prepared.Tools, call.ProviderOptions, sessionHeaders(call.SessionID), cacheWarmEvery),
+				newCacheWarmer(largeModel, prepared.Messages, prepared.Tools, call.ProviderOptions, sessionHeaders(call.SessionID, largeModel.SessionAffinityHeader), cacheWarmEvery),
 			)
 
 			sessionLock.Lock()
@@ -1134,6 +1162,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			callContext = context.WithValue(callContext, tools.ChannelContextKey, call.Channel)
 			callContext = context.WithValue(callContext, tools.SupportsImagesContextKey, largeModel.CatwalkCfg.Capabilities.Vision)
 			callContext = context.WithValue(callContext, tools.ModelNameContextKey, largeModel.CatwalkCfg.Name)
+			// Tools that report the model (crush_info) read it per call, so a
+			// concurrent session swapping the shared tool list cannot misreport.
+			callContext = context.WithValue(callContext, tools.RunModelContextKey, largeModel.ModelCfg)
 			currentAssistant = &assistantMsg
 			return callContext, prepared, err
 		},
@@ -1292,13 +1323,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				}
 				tokens := currentSession.CompletionTokens + currentSession.PromptTokens
 				remaining := cw - tokens
-				var threshold int64
-				if cw > largeContextWindowThreshold {
-					threshold = largeContextWindowBuffer
-				} else {
-					threshold = int64(float64(cw) * smallContextWindowRatio)
-				}
-				if (remaining <= threshold) && !a.disableAutoSummarize {
+				if remaining <= summarizeBuffer(cw, a.autoSummarizeThreshold) && !a.disableAutoSummarize {
 					shouldSummarize = true
 					return true
 				}
@@ -1636,7 +1661,7 @@ func (a *sessionAgent) summarize(ctx context.Context, largeModel Model, sessionI
 	resp, err := agent.Stream(genCtx, fantasy.AgentStreamCall{
 		Prompt:          summaryPromptText,
 		Messages:        aiMsgs,
-		Headers:         sessionHeaders(sessionID),
+		Headers:         sessionHeaders(sessionID, largeModel.SessionAffinityHeader),
 		ProviderOptions: opts,
 		OnAuthRefresh:   onAuthRefresh,
 		ModelProvider: func() fantasy.LanguageModel {
@@ -1789,16 +1814,23 @@ func (t *cacheMarkedTool) SetProviderOptions(opts fantasy.ProviderOptions) {
 }
 
 // sessionHeaders returns the HTTP headers we use for cache affinity on
-// every LLM request for a given session.
+// every LLM request for a given session: x-session-id and
+// x-session-affinity always, plus the provider's session_affinity_header
+// when it names one, so a gateway that routes on its own header (LiteLLM,
+// OpenCode) pins the session too.
 //
-// We use the session hash is used instead of the raw UUID so the header
-// value is deterministic and opaque.
-func sessionHeaders(sessionID string) map[string]string {
+// We use the session hash instead of the raw UUID so the header value is
+// deterministic and opaque. Every header carries the same hash.
+func sessionHeaders(sessionID, affinityHeader string) map[string]string {
 	hash := session.HashID(sessionID)
-	return map[string]string{
+	headers := map[string]string{
 		"x-session-id":       hash,
 		"x-session-affinity": hash,
 	}
+	if affinityHeader != "" {
+		headers[affinityHeader] = hash
+	}
+	return headers
 }
 
 func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentCall, modelContext string) (message.Message, error) {
@@ -2072,8 +2104,7 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 	}
 
 	streamCall := fantasy.AgentStreamCall{
-		Prompt:  fmt.Sprintf("Generate a concise title for the following content:\n\n%s\n <think>\n\n</think>", userPrompt),
-		Headers: sessionHeaders(sessionID),
+		Prompt: fmt.Sprintf("Generate a concise title for the following content:\n\n%s\n <think>\n\n</think>", userPrompt),
 		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
 			prepared.Messages = opts.Messages
 			if systemPromptPrefix != "" {
@@ -2105,6 +2136,9 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 		}
 		systemPromptPrefix = attempt.model.SystemPromptPrefix
 		agent := newAgent(attempt.model.Model, titlePrompt, tok)
+		// The small and large models may sit on different providers, so
+		// each attempt carries its own provider's session headers.
+		streamCall.Headers = sessionHeaders(sessionID, attempt.model.SessionAffinityHeader)
 		resp, err = agent.Stream(ctx, streamCall)
 		if err == nil && resp.Response.FinishReason != fantasy.FinishReasonLength {
 			model = attempt.model

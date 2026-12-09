@@ -80,6 +80,42 @@ func (c *choiceList) numberKeyIndex(msg tea.KeyPressMsg) int {
 	return n - 1
 }
 
+// clickedItem moves the cursor to the choice or fill-in at x, y, and gives
+// the fill-in focus only when it is the one clicked. A choice's hit area
+// covers its open note, so a click there keeps that note open; any other
+// note closes. ok is false when the click hits neither.
+func (c *choiceList) clickedItem(x, y int) (idx int, ok bool) {
+	if c.choiceCompositor == nil {
+		return 0, false
+	}
+	hit := c.choiceCompositor.Hit(x, y)
+	if hit.Empty() {
+		return 0, false
+	}
+	if _, err := fmt.Sscanf(hit.ID(), "choice_%d", &idx); err != nil {
+		return 0, false
+	}
+	if idx < 0 {
+		return 0, false
+	}
+	if idx > len(c.Request.Choices) {
+		return 0, false
+	}
+	if idx == len(c.Request.Choices) {
+		c.closeNote()
+		c.fillIn.Focus()
+	} else {
+		if c.activeNoteKey != c.Request.Choices[idx].ID {
+			c.closeNote()
+		}
+		c.fillIn.Blur()
+	}
+	c.cursorIdx = idx
+	c.mouseActive = false
+	c.suppressScroll = true
+	return idx, true
+}
+
 // newChoiceList creates a choiceList with a configured fill-in
 // textarea and navigation bindings.
 func newChoiceList(sty *styles.Styles, req question.Question) choiceList {
@@ -119,7 +155,7 @@ func (c *choiceList) moveUp() {
 	c.mouseActive = false
 	c.fillIn.Blur()
 	if c.activeNoteKey != "" {
-		c.closeNote(c.noteKey())
+		c.closeNote()
 	}
 	c.cursorIdx--
 	if c.cursorIdx < 0 {
@@ -140,7 +176,7 @@ func (c *choiceList) moveDown() {
 	c.mouseActive = false
 	c.fillIn.Blur()
 	if c.activeNoteKey != "" {
-		c.closeNote(c.noteKey())
+		c.closeNote()
 	}
 	c.cursorIdx++
 	if c.cursorIdx >= c.itemCount() {
@@ -171,21 +207,13 @@ func (c *choiceList) handleFillInKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 	case key.Matches(msg, c.navUp):
 		// Arrows move relative to the fill-in the user is editing,
 		// not a choice the mouse happens to hover, so drop hover mode
-		// before navigating.
+		// before navigating. Leaving the editor returns to selection.
 		c.mouseActive = false
 		c.moveUp()
-		if c.isFillIn() {
-			c.fillIn.Focus()
-			return c.fillIn.Focus(), true
-		}
 		return nil, true
 	case key.Matches(msg, c.navDown):
 		c.mouseActive = false
 		c.moveDown()
-		if c.isFillIn() {
-			c.fillIn.Focus()
-			return c.fillIn.Focus(), true
-		}
 		return nil, true
 	default:
 		// Typing is keyboard input, so leave hover mode: the fill-in
@@ -199,20 +227,16 @@ func (c *choiceList) handleFillInKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 }
 
 // handleNavKey processes up/down navigation keys when the
-// fill-in is NOT focused. Returns true if the key was consumed.
+// fill-in is NOT focused. Navigation only moves the highlight;
+// it never focuses the fill-in, so typing requires an explicit
+// enter first. Returns true if the key was consumed.
 func (c *choiceList) handleNavKey(msg tea.KeyPressMsg) bool {
 	switch {
 	case key.Matches(msg, c.keyUp):
 		c.moveUp()
-		if c.isFillIn() {
-			c.fillIn.Focus()
-		}
 		return true
 	case key.Matches(msg, c.keyDown):
 		c.moveDown()
-		if c.isFillIn() {
-			c.fillIn.Focus()
-		}
 		return true
 	}
 	return false

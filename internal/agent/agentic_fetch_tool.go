@@ -175,15 +175,16 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 			// the user's hooks N times per delegated turn.
 
 			agent := NewSessionAgent(SessionAgentOptions{
-				Models:               c.smallOnlyModels,
-				SystemPrompt:         systemPrompt,
-				Cfg:                  c.cfg,
-				Prompts:              c.promptTexts,
-				DisableAutoSummarize: c.cfg.Config().Options.DisableAutoSummarize,
-				Sessions:             c.sessions,
-				Messages:             c.messages,
-				Tools:                fetchTools,
-				titles:               &c.titles,
+				Models:                 c.smallOnlyModels,
+				SystemPrompt:           systemPrompt,
+				Cfg:                    c.cfg,
+				Prompts:                c.promptTexts,
+				DisableAutoSummarize:   c.cfg.Config().Options.DisableAutoSummarize,
+				AutoSummarizeThreshold: c.cfg.Config().Options.GetAutoSummarizeThreshold(),
+				Sessions:               c.sessions,
+				Messages:               c.messages,
+				Tools:                  fetchTools,
+				titles:                 &c.titles,
 			})
 
 			return c.runSubAgentMaybeBackground(ctx, tools.AgenticFetchToolName, accessRead, subAgentParams{

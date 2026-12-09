@@ -1,43 +1,55 @@
 ---
 title: Metrics
 summary: Crush can send pseudonymous usage metrics and crash reports. You can turn both off.
-description: See what Crush sends in usage metrics and crash reports and how to opt out with option metrics, CRUSH_DISABLE_METRICS, or DO_NOT_TRACK.
-tags: metrics, privacy, telemetry, opt-out
+description: See what Crush sends in usage metrics and crash reports, how Hyper usage may be associated with your account, and how to opt out.
+tags: Metrics, CRUSH_DISABLE_METRICS, DO_NOT_TRACK, Hyper
 ---
 
-Crush records pseudonymous usage metrics tied to a device-specific hash, which
-maintainers use to guide development and support priorities. Usage events
-contain metadata such as provider and model names and token counts.
+Crush records pseudonymous usage metrics (tied to a device-specific hash),
+which maintainers rely on to inform development and support priorities. The
+usage events include metadata such as provider and model names and token
+counts. These events do not include prompts or responses.
 
-When telemetry is enabled, Crush can also send crash reports to PostHog. These
-reports contain the error type and the formatted error or panic message. That
-message can contain local file paths or other text from the original error. The
-PostHog SDK adds runtime metadata and can attach stack frames from the reporting
-code.
+When telemetry is enabled, Crush can also send crash reports to PostHog. They
+include the error type and the formatted error or panic message, which can
+contain local file paths or other text from the original error. The PostHog
+SDK adds runtime metadata and can attach stack frames from the reporting code.
 
-Details on exactly what's collected are in the source code ([here](https://github.com/charmbracelet/crush/tree/main/internal/event)
+Details on exactly what’s collected are in the source code ([here](https://github.com/charmbracelet/crush/tree/main/internal/event)
 and [here](https://github.com/charmbracelet/crush/blob/main/internal/llm/agent/event.go)).
 
-When you use Crush with [Hyper](https://hyper.charm.land), your Crush usage
-metrics may be associated with your Hyper account to help improve the service
-and diagnose issues. For more information, see
-[the Hyper Privacy Policy](https://hyper.charm.land/legal/privacy-policy).
+Also, when you use Crush with [Hyper][hyper], your Crush usage metrics may
+be associated with your Hyper account to help us improve the service and
+diagnose issues. For more information, see [the Hyper Privacy Policy](https://hyper.charm.land/legal/privacy-policy).
 
-You can turn off usage metrics and crash reporting by setting the following in
-your environment:
-
-```bash
-export CRUSH_DISABLE_METRICS=1
-```
-
-Crush also respects the [`DO_NOT_TRACK`](https://donottrack.sh/) convention
-which can be enabled via `export DO_NOT_TRACK=1`.
-
-Or turn telemetry off in your config:
+To opt out of both usage metrics and crash reporting, set
+`CRUSH_DISABLE_METRICS=1` in your environment or set it through your config:
 
 <code-group>
 
 ```bash title="crushrc"
+export CRUSH_DISABLE_METRICS=1
+```
+
+```json title="crush.json"
+{
+  "env": {
+    "CRUSH_DISABLE_METRICS": "1"
+  }
+}
+```
+
+</code-group>
+
+Crush also respects the [`DO_NOT_TRACK`](https://donottrack.sh/) convention
+which can be enabled via `export DO_NOT_TRACK=1`.
+
+You can also turn off both in your config:
+
+<code-group>
+
+```bash title="crushrc"
+# crushrc
 option metrics false
 ```
 
@@ -48,3 +60,6 @@ option metrics false
 ```
 
 </code-group>
+
+[hyper]: https://hyper.charm.land
+

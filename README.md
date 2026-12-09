@@ -92,7 +92,7 @@ Everything else lives at [crush.charm.land](https://crush.charm.land):
   with a Bash script
 - [Advanced](https://crush.charm.land/advanced/sessions): sessions, logging,
   metrics, and provider updates
-- [Server](https://crush.charm.land/server/index): client/server mode and its
+- [Server](https://crush.charm.land/server): client/server mode and its
   HTTP API
 - [Reference](https://crush.charm.land/reference/cli): CLI and environment
   variables

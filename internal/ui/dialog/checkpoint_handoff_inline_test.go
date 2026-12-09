@@ -248,3 +248,52 @@ func TestCheckpointHandoffUnfocusedStillReads(t *testing.T) {
 	require.Contains(t, out, "Discard")
 	require.Contains(t, out, "Redo with notes")
 }
+
+func checkpointButtonPoint(t *testing.T, c *CheckpointHandoffInline, index int) (int, int) {
+	t.Helper()
+	for y := range 20 {
+		for x := range 100 {
+			if c.hitButton(x, y) == index {
+				return x, y
+			}
+		}
+	}
+	t.Fatalf("button %d was not rendered", index)
+	return 0, 0
+}
+
+// TestCheckpointHandoffMouse: every button answers a click the way its key
+// does.
+func TestCheckpointHandoffMouse(t *testing.T) {
+	t.Parallel()
+
+	for _, width := range []int{100, 20} {
+		c := newTestCheckpointHandoff()
+		c.SetFocused(true)
+		kept, discarded := false, false
+		c.OnKeep = func() tea.Cmd { kept = true; return okCmd() }
+		c.OnDiscard = func() tea.Cmd { discarded = true; return okCmd() }
+
+		drawCheckpointHandoff(c, width)
+		done, handled := c.HandleMouseClick(checkpointButtonPoint(t, c, choiceDiscard))
+		require.True(t, done)
+		require.True(t, handled)
+		require.True(t, discarded)
+		require.NotNil(t, c.PendingCmd())
+
+		drawCheckpointHandoff(c, width)
+		done, handled = c.HandleMouseClick(checkpointButtonPoint(t, c, choiceKeep))
+		require.True(t, done)
+		require.True(t, handled)
+		require.True(t, kept)
+
+		drawCheckpointHandoff(c, width)
+		done, handled = c.HandleMouseClick(checkpointButtonPoint(t, c, choiceRedo))
+		require.False(t, done)
+		require.True(t, handled)
+		require.True(t, c.editing)
+
+		_, handled = c.HandleMouseClick(0, 0)
+		require.False(t, handled, "clicks are ignored while writing notes")
+	}
+}

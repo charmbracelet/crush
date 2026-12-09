@@ -724,7 +724,7 @@ type Styles struct {
 		Running  lipgloss.Style // Header chip for a running session.
 		Exited   lipgloss.Style // Header chip for an exited session.
 		TooSmall lipgloss.Style // Message shown when the window is too small.
-		Fg       color.Color    // Default terminal foreground.
+		Fg       color.Color    // Default terminal foreground, matching body text.
 		Bg       color.Color    // Default terminal background.
 		Cursor   color.Color    // Terminal cursor color.
 	}

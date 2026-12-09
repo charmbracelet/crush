@@ -27,6 +27,7 @@ Last updated: 2026-12-07.
 | [`build-size-and-time.md`](build-size-and-time.md) | **Implemented** Step 0, Tiers 1–3; Tier 4 is analysis only | Binary size and compile-time work: build tags, `liteprovider`, UPX |
 | [`liteprovider-implementation.md`](liteprovider-implementation.md) | **Implemented** C1–C9; Google ported, Bedrock not ported | In-repo HTTP+SSE provider stack behind `-tags liteprovider` |
 | [`opencode-parity-todos.md`](opencode-parity-todos.md) | **In progress** (items 1, 6, 13–15, 17, 19 done; retry section not started) | OpenCode parity: tool views, session screen, retry logic |
+| [`2026-12-09-session-nav-opencode-parity.md`](2026-12-09-session-nav-opencode-parity.md) | **Proposed** — not started | OpenCode v2.4.3 session navigation + slash parity: session family nav, one-line subagent rows (replaces the inline tree and peek pane), subagent picker, breadcrumb, session tabs, `/skills` selector |
 | Session screen P0 (S0–S5) | S0–S5 **implemented** (PR #3) | Tracked in `docs/design/DESIGN.md` §§5–8; no separate plan file |
 | Home screen (H1) | **Implemented** | Tracked in `docs/design/DESIGN.md` §§5.2, 8; no separate plan file |
 | [`design-phase4.md`](design-phase4.md) | **Partial** — Steps 0–1 implemented; Step 2 planning only | UI Phase 4: baseline/golden harness, agent identity colors, delegation tree |
@@ -61,6 +62,9 @@ detail.
   local toolchain.
 - **`opencode-parity-todos`:** all P0/P1/P2 items except 1, 6, 13–15, 17, 19,
   and the entire retry-logic section.
+- **`2026-12-09-session-nav-opencode-parity`:** proposed; when implemented it
+  supersedes `DESIGN.md` §4's inline-delegation scope (nested-tool tree and
+  peek pane) for subagent presentation.
 - **`per-session-worktrees`:** Phases 0–4 are implemented: sessions carry a
   directory, a per-directory location runtime and coordinator router exist, the
   TUI switches one session at a time, and server/client mode has matching

@@ -1455,11 +1455,15 @@ func shouldEnableMetrics(cfg *config.Config) bool {
 	return true
 }
 
-func MaybePrependStdin(prompt string) (string, error) {
-	if term.IsTerminal(os.Stdin.Fd()) {
+// maybePrependStdin prepends piped or redirected stdin to prompt. When stdin
+// is a terminal or neither a pipe nor a regular file, prompt is returned
+// unchanged. It respects ctx cancellation so termination signals abort a
+// blocked pipe read instead of hanging until EOF.
+func maybePrependStdin(ctx context.Context, prompt string, stdin *os.File) (string, error) {
+	if term.IsTerminal(stdin.Fd()) {
 		return prompt, nil
 	}
-	fi, err := os.Stdin.Stat()
+	fi, err := stdin.Stat()
 	if err != nil {
 		return prompt, err
 	}
@@ -1467,11 +1471,30 @@ func MaybePrependStdin(prompt string) (string, error) {
 	if fi.Mode()&os.ModeNamedPipe == 0 && !fi.Mode().IsRegular() {
 		return prompt, nil
 	}
-	bts, err := io.ReadAll(os.Stdin)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return prompt, err
 	}
-	return string(bts) + "\n\n" + prompt, nil
+	type readResult struct {
+		data []byte
+		err  error
+	}
+	// Read in a goroutine so ctx cancellation aborts a blocked pipe read.
+	// If ctx cancels first, the goroutine is abandoned and reaped when
+	// Execute exits via os.Exit.
+	ch := make(chan readResult, 1)
+	go func() {
+		bts, err := io.ReadAll(stdin)
+		ch <- readResult{data: bts, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		return prompt, ctx.Err()
+	case res := <-ch:
+		if res.err != nil {
+			return prompt, res.err
+		}
+		return string(res.data) + "\n\n" + prompt, nil
+	}
 }
 
 // resolveWorkspaceSessionID resolves a session ID that may be a full

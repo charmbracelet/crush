@@ -60,6 +60,9 @@ const (
 	// A tail sized for a large model would otherwise fill most of a smaller
 	// one after a model switch, and every step would compact again.
 	MaxConfiguredTailRatio = 0.25
+	// MaxTailShare caps the retained tail at a share of the transcript being
+	// compacted, so a compaction always replaces at least the rest of it.
+	MaxTailShare = 0.5
 )
 
 // TailBudget returns how many tokens of recent conversation a compaction keeps
@@ -307,8 +310,12 @@ func Plan(msgs []message.Message, policy Policy) Cut {
 	}
 
 	// Widen to honor the turn floor, but only while the tail stays inside its
-	// ceiling.
-	ceiling := ceilingFor(policy)
+	// ceiling. The tail is sized from the window, not the transcript, so when
+	// compaction fires early (a low auto-summarize threshold) the window-sized
+	// tail can cover nearly the whole transcript and the checkpoint replaces a
+	// couple of messages. Capping it at a share of what is actually there
+	// keeps every compaction worth its pause.
+	ceiling := min(ceilingFor(policy), int64(float64(prefix[n])*MaxTailShare))
 	for policy.MinTailTurns > 0 && countTurns(msgs[cut:]) < policy.MinTailTurns {
 		prev := snapBackward(boundaries, cut)
 		if prev < 0 || prev >= cut || kept(prev) > ceiling {

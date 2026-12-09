@@ -1442,7 +1442,7 @@
         },
         "key_glyphs": {
           "type": "boolean",
-          "description": "Show ctrl, alt, and shift as glyphs (⌃ ⌥ ⇧) in key hints: true forces glyphs on, false forces them off, and unset keeps the platform default (glyphs on macOS, spelled out elsewhere)"
+          "description": "Show ctrl, alt, and shift as glyphs (⌃ ⌥ ⇧) in key hints (off by default)"
         },
         "exit_banner": {
           "type": "string",

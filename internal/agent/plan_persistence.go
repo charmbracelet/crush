@@ -20,25 +20,24 @@ import (
 // their terminal event. Both normal and queued plan turns use this publisher.
 type planRunCompletePublisher struct {
 	workingDir string
-	notify     pubsub.Publisher[notify.Notification]
 	downstream pubsub.Publisher[notify.RunComplete]
 	// Enabled reports whether plans are saved; nil means always.
 	enabled func() bool
 }
 
 func (p *planRunCompletePublisher) Publish(eventType pubsub.EventType, complete notify.RunComplete) {
-	p.persist(context.Background(), complete)
+	p.persist(complete)
 	p.downstream.Publish(eventType, complete)
 }
 
 func (p *planRunCompletePublisher) PublishMustDeliver(ctx context.Context, eventType pubsub.EventType, complete notify.RunComplete) {
-	p.persist(ctx, complete)
+	p.persist(complete)
 	p.downstream.PublishMustDeliver(ctx, eventType, complete)
 }
 
 // Persist saves completed ready plans, skipping errors, cancellations,
 // and intermediate replies.
-func (p *planRunCompletePublisher) persist(ctx context.Context, complete notify.RunComplete) {
+func (p *planRunCompletePublisher) persist(complete notify.RunComplete) {
 	if p.enabled != nil && !p.enabled() {
 		return
 	}
@@ -48,22 +47,9 @@ func (p *planRunCompletePublisher) persist(ctx context.Context, complete notify.
 	path, err := saveReadyPlan(p.workingDir, complete, time.Now())
 	if err != nil {
 		slog.Error("Failed to save plan", "session_id", complete.SessionID, "message_id", complete.MessageID, "error", err)
-		if p.notify != nil {
-			p.notify.PublishMustDeliver(ctx, pubsub.CreatedEvent, notify.Notification{
-				SessionID: complete.SessionID,
-				Type:      notify.TypePlanSaveError,
-				Message:   err.Error(),
-			})
-		}
 		return
 	}
-	if p.notify != nil {
-		p.notify.PublishMustDeliver(ctx, pubsub.CreatedEvent, notify.Notification{
-			SessionID: complete.SessionID,
-			Type:      notify.TypePlanSaved,
-			Message:   path,
-		})
-	}
+	slog.Debug("Saved plan", "session_id", complete.SessionID, "path", path)
 }
 
 func saveReadyPlan(workingDir string, complete notify.RunComplete, at time.Time) (string, error) {

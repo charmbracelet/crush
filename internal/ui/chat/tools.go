@@ -1431,10 +1431,13 @@ func toolOutputMultiEditDiffContent(sty *styles.Styles, file string, meta tools.
 // enumerator draws each branch and the indenter continues it down the child's
 // wrapped lines. They share one width because the continuation bar only lines
 // up with the branch when their geometry matches.
-func roundedTree(t *tree.Tree, width int) *tree.Tree {
+func roundedTree(sty *styles.Styles, t *tree.Tree, width int) *tree.Tree {
+	barStyle := sty.Tool.ParamMain
 	return t.
 		Enumerator(roundedEnumerator(2, width)).
-		Indenter(roundedIndenter(2, width))
+		Indenter(roundedIndenter(2, width)).
+		EnumeratorStyle(barStyle).
+		IndenterStyle(barStyle)
 }
 
 // roundedEnumerator creates a tree enumerator with rounded corners.

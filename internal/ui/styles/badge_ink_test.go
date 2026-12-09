@@ -78,6 +78,24 @@ var badgeInkExceptions = map[string]map[string]string{
 		"Status.ModeBannerYolo":        "#575279",
 		"Editor.PromptYoloIconFocused": "#575279",
 	},
+	// Tigra Blanca is a light theme: its pale background roles read worse
+	// than the dark text on the bright fills, so badgeInk swaps them.
+	"charmtone-tigra-blanca": {
+		"Status.SuccessIndicator":      "#4d4c57",
+		"Status.InfoIndicator":         "#4d4c57",
+		"Status.UpdateIndicator":       "#4d4c57",
+		"Status.SuccessMessage":        "#4d4c57",
+		"Status.InfoMessage":           "#4d4c57",
+		"Status.UpdateMessage":         "#4d4c57",
+		"Status.ModeBadgeYolo":         "#4d4c57",
+		"Status.ModeBannerYolo":        "#4d4c57",
+		"Editor.PromptYoloIconFocused": "#4d4c57",
+		"Attachments.Image":            "#4d4c57",
+		"Attachments.Text":             "#4d4c57",
+		"Attachments.Skill":            "#4d4c57",
+		"Tool.AgenticFetchPromptTag":   "#4d4c57",
+		"Status.WarnMessage":           "#4d4c57",
+	},
 }
 
 // TestBadgeInk_BuiltinsKeepTheirInk pins the built-in themes' look: each
@@ -208,9 +226,9 @@ func TestLegibleBadges_BuiltinsKeepTheirLook(t *testing.T) {
 			require.Equal(t, rgbHex(c[0]), rgbHex(got[style][0]), "%s: %s", name, style)
 		}
 	}
-	// The default theme's plan banner keeps fgBase although it is below
-	// 3:1 there.
-	require.Equal(t, rgbHex(charmtoneOpts().fgBase), rgbHex(CharmtonePantera().Status.ModeBannerPlan.GetForeground()))
+	// The default theme's plan banner keeps the ink badgeInk resolves
+	// from its planMoreSubtle fill (the pale Sash), not fgBase.
+	require.Equal(t, rgbHex(badgeInk(charmtoneOpts().planMoreSubtle, charmtoneOpts().fgBase, charmtoneOpts().onPrimary)), rgbHex(CharmtonePantera().Status.ModeBannerPlan.GetForeground()))
 }
 
 func TestBadgeInk(t *testing.T) {

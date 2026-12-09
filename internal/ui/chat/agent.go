@@ -341,7 +341,7 @@ func (r *AgentToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 
 	// Build parts.
 	var parts []string
-	parts = append(parts, roundedTree(childTools, taskTagWidth-5).String())
+	parts = append(parts, roundedTree(sty, childTools, taskTagWidth-5).String())
 
 	// Show animation if still running. A dispatch has its result the
 	// moment the subagent starts, so it animates until the report lands
@@ -520,7 +520,7 @@ func (r *AgenticFetchToolRenderContext) RenderTool(sty *styles.Styles, width int
 
 	// Build parts.
 	var parts []string
-	parts = append(parts, roundedTree(childTools, promptTagWidth-5).String())
+	parts = append(parts, roundedTree(sty, childTools, promptTagWidth-5).String())
 
 	// Show animation if still running.
 	if !opts.HasResult() && !opts.IsCanceled() {

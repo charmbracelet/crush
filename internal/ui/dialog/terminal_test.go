@@ -236,8 +236,9 @@ func TestTerminalDialogResolvesThemedColors(t *testing.T) {
 	scr := uvScreenBuffer(80, 24)
 	dialog.Draw(scr, image.Rect(0, 0, 80, 24))
 
-	// Emulator content starts inside the frame, below the header row.
-	cell := scr.CellAt(1, 2)
+	// Emulator content starts inside the frame and its padding, below the
+	// header row.
+	cell := scr.CellAt(2, 2)
 	require.NotNil(t, cell)
 	require.Equal(t, "R", cell.Content)
 	require.Equal(t, styles.CharmtonePantera().ANSI[1], cell.Style.Fg,
@@ -350,8 +351,25 @@ func TestTerminalDialogResizesSessionToContentArea(t *testing.T) {
 	drawTerminal(t, dialog, 80, 24)
 
 	cols, rows := session.Size()
-	require.Equal(t, 78, cols, "width minus frame")
+	require.Equal(t, 76, cols, "width minus frame and padding")
 	require.Equal(t, 21, rows, "height minus frame and header")
+}
+
+func TestTerminalDialogPadsContent(t *testing.T) {
+	t.Parallel()
+
+	needsPOSIXShell(t)
+
+	dialog, session := newTerminalDialogForTest(t, "printf 'P'; sleep 5")
+	require.Eventually(t, func() bool {
+		return strings.Contains(session.ScreenText(), "P")
+	}, 15*time.Second, 20*time.Millisecond)
+
+	scr, _ := drawTerminal(t, dialog, 80, 24)
+	require.Equal(t, " ", scr.CellAt(1, 1).Content, "the header keeps a blank column after the frame")
+	require.Equal(t, " ", scr.CellAt(1, 2).Content, "the output keeps a blank column after the frame")
+	require.Equal(t, "P", scr.CellAt(2, 2).Content)
+	require.Equal(t, " ", scr.CellAt(78, 2).Content, "the output keeps a blank column before the frame")
 }
 
 func TestTerminalDialogGhostFullscreen(t *testing.T) {
@@ -460,7 +478,7 @@ func TestTerminalDialogUnfocusedPaintsGhostCursor(t *testing.T) {
 
 	emu := session.Emulator()
 	pos := emu.CursorPosition()
-	x := 1 + pos.X
+	x := 2 + pos.X
 	y := 2 + pos.Y
 
 	want := scrFocused.CellAt(x, y)

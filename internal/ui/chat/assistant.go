@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/compaction"
+	"github.com/charmbracelet/crush/internal/home"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/anim"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -959,13 +960,14 @@ func (a *AssistantMessageItem) hasCheckpoint() bool {
 	return a.message.IsSummaryMessage && !a.message.IsErrorLike()
 }
 
-// renderCompactionCard paints a checkpoint inside a bordered box, the way the
-// plan card paints a plan. Without it a summary is plain assistant text in the
-// middle of a conversation, and the natural reading is that the agent said it
-// about the last message rather than that it replaced everything above.
+// renderCompactionCard sets a checkpoint off from the conversation with a
+// scissors line, a nod to git's "cut here" marker. Without it a summary is plain
+// assistant text in the middle of a conversation, and the natural reading is
+// that the agent said it about the last message rather than that it replaced
+// everything above.
 func (a *AssistantMessageItem) renderCompactionCard(width int) string {
+	width = max(1, width)
 	text := a.message.Content().Text
-	box, innerWidth := boxLayout(a.sty.Messages.CompactionBox, width)
 	streaming := !a.message.IsFinished()
 
 	title := "Session Summary"
@@ -974,38 +976,43 @@ func (a *AssistantMessageItem) renderCompactionCard(width int) string {
 		// replaced until the checkpoint is finished.
 		title = "Summarizing\u2026"
 	}
-	parts := []string{a.sty.Messages.CompactionHeader.Render(title)}
+	parts := []string{
+		a.sty.Messages.CompactionScissors.Render(scissorsLine(width)),
+		"",
+		a.sty.Messages.CompactionHeader.Render(title),
+	}
 	if body := strings.TrimSpace(compaction.Body(text)); body != "" {
 		parts = append(parts, "")
 		if streaming {
-			renderer := common.MarkdownRenderer(a.sty, innerWidth)
-			parts = append(parts, a.streamingSummary.Render(body, innerWidth, renderer))
+			renderer := common.MarkdownRenderer(a.sty, width)
+			parts = append(parts, a.streamingSummary.Render(body, width, renderer))
 		} else {
-			parts = append(parts, a.renderMarkdownAt(body, innerWidth))
+			parts = append(parts, a.renderMarkdownAt(body, width))
 		}
 	}
-	if note := a.compactionNote(text, streaming); len(note) > 0 {
+	if note := a.compactionNote(text, streaming, width); len(note) > 0 {
 		parts = append(parts, "")
 		parts = append(parts, note...)
 	}
-	content := strings.Join(parts, "\n")
 
-	lines := strings.Split(content, "\n")
+	lines := strings.Split(strings.Join(parts, "\n"), "\n")
 	for i, line := range lines {
-		lines[i] = ansi.Truncate(line, innerWidth, "")
+		lines[i] = ansi.Truncate(line, width, "")
 	}
-	if streaming {
-		// An open box, as with a streaming plan: the bottom edge would imply
-		// the checkpoint is finished before it is.
-		box = box.BorderBottom(false)
-	}
-	return box.Width(max(1, width)).Render(strings.Join(lines, "\n"))
+	return strings.Join(lines, "\n")
+}
+
+// scissorsLine is a dashed rule with git's ">8" scissors in the middle.
+func scissorsLine(width int) string {
+	const scissors = " >8 "
+	dashes := max(0, width-len(scissors))
+	return strings.Repeat("-", dashes/2) + scissors + strings.Repeat("-", dashes-dashes/2)
 }
 
 // compactionNote answers the question a summary in the middle of a session
 // provokes: how much of the conversation did this replace, and is anything of
 // it still around?
-func (a *AssistantMessageItem) compactionNote(text string, streaming bool) []string {
+func (a *AssistantMessageItem) compactionNote(text string, streaming bool, width int) []string {
 	if streaming {
 		return nil
 	}
@@ -1022,12 +1029,12 @@ func (a *AssistantMessageItem) compactionNote(text string, streaming bool) []str
 	var lines []string
 	if info.ReplacedMessages > 0 {
 		lines = append(lines, fmt.Sprintf(
-			"Replaced %d earlier messages (~%s tokens)",
+			"Replaced %d earlier messages \u2022 ~%s tokens",
 			info.ReplacedMessages, formatTokenCount(info.ReplacedTokens)))
 	}
 	if info.KeptMessages > 0 {
 		lines = append(lines, fmt.Sprintf(
-			"Kept the %d most recent (~%s) verbatim",
+			"Kept the %d most recent verbatim \u2022 ~%s tokens",
 			info.KeptMessages, formatTokenCount(info.KeptTokens)))
 	}
 	if info.Observed > 0 {
@@ -1036,12 +1043,14 @@ func (a *AssistantMessageItem) compactionNote(text string, streaming bool) []str
 			info.Observed))
 	}
 	if info.TranscriptPath != "" {
-		lines = append(lines, "Full transcript: "+info.TranscriptPath)
+		lines = append(lines, "Full transcript: "+home.Short(info.TranscriptPath))
 	}
+	// Wrapped rather than cut, so the whole transcript path stays there to
+	// open.
 	for i, line := range lines {
-		lines[i] = a.sty.Messages.CompactionNote.Render(line)
+		lines[i] = a.sty.Messages.CompactionNote.Render(ansi.Wrap(line, width, "/"))
 	}
-	return lines
+	return strings.Split(strings.Join(lines, "\n"), "\n")
 }
 
 // renderMarkdownAt renders finished markdown at an explicit width, for text

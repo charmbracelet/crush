@@ -1,10 +1,13 @@
 package chat
 
 import (
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/compaction"
+	"github.com/charmbracelet/crush/internal/home"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
@@ -72,41 +75,39 @@ func TestCompactionCardSaysWhatItIs(t *testing.T) {
 	out := ansi.Strip(item.RawRender(76))
 
 	require.Contains(t, out, "Session Summary")
-	require.Contains(t, out, "Replaced 332 earlier messages (~756.9K tokens)")
-	require.Contains(t, out, "Kept the 231 most recent (~573.8K) verbatim")
+	require.Contains(t, out, "Replaced 332 earlier messages • ~756.9K tokens")
+	require.Contains(t, out, "Kept the 231 most recent verbatim • ~573.8K tokens")
 	require.Contains(t, out, "Full transcript: /var/tmp/region.txt")
 	require.Contains(t, out, "Ship the parser", "the checkpoint itself still has to be readable")
 	require.NotContains(t, out, "compaction_info",
 		"the footer is machine-readable bookkeeping, not something to show a person")
 }
 
-// TestCompactionCardIsBoxed checks the card is a card: a rounded frame around
-// the content, the same treatment as the plan card.
-func TestCompactionCardIsBoxed(t *testing.T) {
+// TestCompactionCardIsCutOff checks the checkpoint opens with git's scissors
+// line rather than sitting in a box.
+func TestCompactionCardIsCutOff(t *testing.T) {
 	sty := styles.CharmtonePantera()
 	item := checkpointItem(t, &sty, &sampleInfo, "checkpoint body", true)
 
 	rendered := item.RawRender(76)
 	out := ansi.Strip(rendered)
 
-	require.Contains(t, out, "╭")
-	require.Contains(t, out, "╯")
+	require.Contains(t, strings.SplitN(out, "\n", 2)[0], "-- >8 --")
+	require.NotContains(t, out, "╭")
 	require.LessOrEqual(t, lipgloss.Width(rendered), cappedMessageWidth(76),
 		"a checkpoint card must fit the message column")
 	require.Equal(t, rendered, item.RawRender(76), "a cached render must be byte-stable")
 }
 
-// TestCompactionCardStreamsAsAnOpenBox mirrors the plan card: no bottom edge
-// until the checkpoint is finished, so an unfinished summary is never
-// presented as settled.
-func TestCompactionCardStreamsAsAnOpenBox(t *testing.T) {
+// TestCompactionCardStreams: an unfinished summary is never presented as
+// settled.
+func TestCompactionCardStreams(t *testing.T) {
 	sty := styles.CharmtonePantera()
 	item := checkpointItem(t, &sty, nil, "writing the checkpoint", false)
 
 	out := ansi.Strip(item.RawRender(76))
 
 	require.Contains(t, out, "Summarizing")
-	require.NotContains(t, out, "╯", "an open box has no bottom border")
 	require.NotContains(t, out, "Replaced ", "nothing has been replaced until the footer lands")
 }
 
@@ -119,7 +120,7 @@ func TestCompactionCardWithoutFooter(t *testing.T) {
 	out := ansi.Strip(item.RawRender(76))
 
 	require.Contains(t, out, "Session Summary")
-	require.Contains(t, out, "╯")
+	require.Contains(t, out, ">8")
 	require.NotContains(t, out, "Replaced ")
 }
 
@@ -175,7 +176,7 @@ func TestCompactionCardShowsWhatSurvivesOfAPartialFooter(t *testing.T) {
 
 	out := ansi.Strip(item.RawRender(76))
 
-	require.Contains(t, out, "Replaced 12 earlier messages (~4K tokens)")
+	require.Contains(t, out, "Replaced 12 earlier messages • ~4K tokens")
 	require.NotContains(t, out, "Kept the")
 }
 
@@ -199,7 +200,7 @@ func TestFailedSummarizationIsNotCarded(t *testing.T) {
 	out := ansi.Strip(item.RawRender(76))
 
 	require.NotContains(t, out, "Session Summary")
-	require.NotContains(t, out, "╭", "a failure is not a checkpoint")
+	require.NotContains(t, out, ">8", "a failure is not a checkpoint")
 	require.Contains(t, out, "provider exploded", "the failure has to stay visible")
 }
 
@@ -223,7 +224,7 @@ func TestCardDroppedWhenASummaryFailsMidFlight(t *testing.T) {
 
 	out := ansi.Strip(item.RawRender(76))
 	require.NotContains(t, out, "Summarizing")
-	require.NotContains(t, out, "╭")
+	require.NotContains(t, out, ">8")
 }
 
 // TestCompactionCardSaysWhatMemoryItKeeps: in the default mode the card must
@@ -238,4 +239,27 @@ func TestCompactionCardSaysWhatMemoryItKeeps(t *testing.T) {
 	out := ansi.Strip(item.RawRender(76))
 
 	require.Contains(t, out, "Keeps 9 recorded memories verbatim across compactions")
+}
+
+// TestCompactionCardShowsTheWholeTranscriptPath: the path is something to
+// open, so it is shortened only by the home directory and wraps instead of
+// being cut.
+func TestCompactionCardShowsTheWholeTranscriptPath(t *testing.T) {
+	sty := styles.CharmtonePantera()
+	info := sampleInfo
+	info.TranscriptPath = filepath.Join(home.Dir(), "worktrees", "crush-pr-4059", ".crush", "compaction",
+		"a23bfc3b-ccf5-445e-bfd6-09d5a476b165", "1796759402-c8336f5a5f53.txt")
+	item := checkpointItem(t, &sty, &info, "checkpoint body", true)
+
+	out := ansi.Strip(item.RawRender(40))
+
+	require.Contains(t, out, "Full transcript: ~/")
+	require.NotContains(t, out, home.Dir())
+	var joined strings.Builder
+	for line := range strings.SplitSeq(out, "\n") {
+		require.LessOrEqual(t, lipgloss.Width(line), 40)
+		joined.WriteString(strings.TrimRight(line, " "))
+	}
+	require.Contains(t, joined.String(), info.TranscriptPath[len(home.Dir()):])
+	require.Contains(t, joined.String(), "~756.9K tokens", "the note wraps rather than being cut")
 }

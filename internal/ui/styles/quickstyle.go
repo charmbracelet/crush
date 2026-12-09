@@ -1146,14 +1146,10 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Messages.ChannelInfoProvider = subtle
 	s.Messages.ChannelInfoTimestamp = subtle
 
-	// Compaction section styles. A checkpoint is not a reply, and the box is
-	// how the transcript says so; info rather than plan's hue keeps the two
-	// cards distinguishable when a plan gets summarized later.
-	s.Messages.CompactionBox = lipgloss.NewStyle().
-		Foreground(o.fgBase).
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(o.info).
-		Padding(1, 2)
+	// Compaction section styles. A checkpoint is not a reply, and the
+	// scissors rule is how the transcript says so; info rather than plan's
+	// hue keeps the two distinguishable when a plan gets summarized later.
+	s.Messages.CompactionScissors = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Messages.CompactionHeader = lipgloss.NewStyle().
 		Foreground(o.info).Bold(true)
 	s.Messages.CompactionNote = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)

@@ -1,0 +1,45 @@
+{
+  "is_busy": true,
+  "is_ready": true,
+  "model": {
+    "id": "gpt-4o",
+    "type": "completions",
+    "name": "GPT-4o",
+    "pricing": {
+      "input": 3,
+      "output": 15,
+      "cache_create": 0.5,
+      "cache_hit": 0.25
+    },
+    "context_window": 128000,
+    "default_max_tokens": 4096,
+    "reasoning": {
+      "thinking": "toggleable",
+      "effort_levels": [
+        {
+          "value": "low",
+          "display": "Low"
+        }
+      ],
+      "default_effort_level": "low"
+    },
+    "capabilities": {
+      "vision": true,
+      "audio": false
+    },
+    "max_attachments": 4,
+    "options": {
+      "temperature": 0.7,
+      "top_p": 0.9
+    }
+  },
+  "model_cfg": {
+    "model": "gpt-4o",
+    "provider": "openai",
+    "reasoning_effort": "low",
+    "think": true,
+    "max_tokens": 4096,
+    "temperature": 0.7
+  },
+  "main_agent": "coder"
+}

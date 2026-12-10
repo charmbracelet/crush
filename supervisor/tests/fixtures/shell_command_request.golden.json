@@ -1,0 +1,6 @@
+{
+  "session_id": "sess-1",
+  "command": "ls -la",
+  "term_width": 80,
+  "is_first_message": true
+}

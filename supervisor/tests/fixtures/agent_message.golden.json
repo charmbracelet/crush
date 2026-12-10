@@ -1,0 +1,14 @@
+{
+  "hidden_user_message": true,
+  "session_id": "sess-1",
+  "run_id": "run-1",
+  "prompt": "do it",
+  "attachments": [
+    {
+      "content": "AQID",
+      "file_path": "/tmp/a.txt",
+      "file_name": "a.txt",
+      "mime_type": "text/plain"
+    }
+  ]
+}

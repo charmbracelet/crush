@@ -16,7 +16,7 @@ use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::oneshot;
 
 use crate::cli::Host;
-use crate::proto::{self, VersionInfo};
+use crush_supervisor::proto::{self, VersionInfo};
 
 /// Message carried by every 501 fallback response.
 pub const NOT_IMPLEMENTED: &str = "not implemented in rust supervisor";

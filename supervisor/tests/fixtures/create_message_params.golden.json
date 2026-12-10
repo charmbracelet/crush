@@ -1,0 +1,16 @@
+{
+  "role": "user",
+  "parts": [
+    {
+      "text": "hi"
+    },
+    {
+      "id": "tc-9",
+      "name": "shell",
+      "input": "{}"
+    }
+  ],
+  "model": "gpt-4o",
+  "model_name": "GPT-4o",
+  "provider": "openai"
+}

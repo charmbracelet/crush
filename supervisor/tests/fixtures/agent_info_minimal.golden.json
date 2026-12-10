@@ -1,0 +1,25 @@
+{
+  "is_busy": false,
+  "is_ready": false,
+  "model": {
+    "id": "m-1",
+    "name": "M1",
+    "pricing": {
+      "input": 0,
+      "output": 0
+    },
+    "context_window": 0,
+    "default_max_tokens": 0,
+    "reasoning": {
+      "thinking": ""
+    },
+    "capabilities": {
+      "vision": false,
+      "audio": false
+    }
+  },
+  "model_cfg": {
+    "model": "",
+    "provider": ""
+  }
+}

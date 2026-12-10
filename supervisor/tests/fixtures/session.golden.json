@@ -1,0 +1,17 @@
+{
+  "id": "sess-1",
+  "parent_session_id": "parent-1",
+  "title": "Hello session",
+  "message_count": 3,
+  "prompt_tokens": 100,
+  "completion_tokens": 50,
+  "estimated_usage": true,
+  "summary_message_id": "sum-1",
+  "cost": 1.5,
+  "channel": "chan-1",
+  "directory": "/tmp/ws",
+  "created_at": 1700000000,
+  "updated_at": 1700000100,
+  "is_busy": true,
+  "attached_clients": 2
+}

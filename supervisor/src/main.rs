@@ -1,5 +1,4 @@
 mod cli;
-mod proto;
 mod server;
 
 use std::process::ExitCode;

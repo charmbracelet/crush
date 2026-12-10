@@ -1,0 +1,56 @@
+{
+  "agents": {
+    "coder": {
+      "id": "coder",
+      "name": "Coder",
+      "description": "The coder agent.",
+      "model": "large",
+      "allowed_tools": [
+        "shell",
+        "edit"
+      ],
+      "allowed_mcp": {
+        "srv-a": [
+          "tool-1"
+        ]
+      },
+      "context_paths": [
+        "AGENTS.md"
+      ]
+    }
+  },
+  "channels": [
+    "chan-1"
+  ],
+  "client_id": "client-1",
+  "config": {
+    "$schema": "https://example.com/schema.json",
+    "models": {
+      "large": {
+        "model": "gpt-4o",
+        "provider": "openai"
+      }
+    }
+  },
+  "data_dir": "/tmp/ws/.crush",
+  "debug": true,
+  "env": [
+    "A=1",
+    "B=2"
+  ],
+  "id": "ws-1",
+  "path": "/tmp/ws",
+  "permission_mode": "yolo",
+  "prompts": {
+    "coder": "/prompts/coder.md"
+  },
+  "should_onboard": true,
+  "skills": [
+    {
+      "name": "skill-a",
+      "path": "/skills/a",
+      "state": 0
+    }
+  ],
+  "version": "1.2.3"
+}

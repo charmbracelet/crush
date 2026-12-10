@@ -1,0 +1,25 @@
+{
+  "error": "boom",
+  "type": "agent_retry",
+  "message": {
+    "parts": [
+      {
+        "type": "text",
+        "data": {
+          "text": "x"
+        }
+      }
+    ],
+    "id": "msg-1",
+    "role": "assistant",
+    "session_id": "sess-1",
+    "model": "gpt-4o",
+    "provider": "openai",
+    "created_at": 0,
+    "updated_at": 0
+  },
+  "run_id": "run-1",
+  "provider_id": "openai",
+  "retry_attempt": 2,
+  "retry_next": 1700000000000
+}

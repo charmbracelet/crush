@@ -1,0 +1,96 @@
+{
+  "parts": [
+    {
+      "type": "text",
+      "data": {
+        "text": "hello",
+        "hidden": true
+      }
+    },
+    {
+      "type": "reasoning",
+      "data": {
+        "thinking": "hmm",
+        "signature": "sig",
+        "started_at": 1700000000,
+        "finished_at": 1700000005
+      }
+    },
+    {
+      "type": "tool_call",
+      "data": {
+        "id": "tc-1",
+        "name": "shell",
+        "input": "{\"command\":\"ls\"}",
+        "type": "function",
+        "finished": true,
+        "started_at_ms": 1700000000100
+      }
+    },
+    {
+      "type": "tool_result",
+      "data": {
+        "tool_call_id": "tc-1",
+        "name": "shell",
+        "content": "out",
+        "data": "data",
+        "mime_type": "text/plain",
+        "metadata": "{}",
+        "is_error": false,
+        "finished_at_ms": 1700000000200
+      }
+    },
+    {
+      "type": "finish",
+      "data": {
+        "reason": "end_turn",
+        "time": 1700000010,
+        "message": "done",
+        "details": "details"
+      }
+    },
+    {
+      "type": "image_url",
+      "data": {
+        "url": "https://example.com/i.png",
+        "detail": "high"
+      }
+    },
+    {
+      "type": "binary",
+      "data": {
+        "Path": "/tmp/x.png",
+        "MIMEType": "image/png",
+        "Data": "AQID"
+      }
+    },
+    {
+      "type": "shell_command",
+      "data": {
+        "command": "ls",
+        "output": "files",
+        "exit_code": 0
+      }
+    },
+    {
+      "type": "sub_agent_report",
+      "data": {
+        "label": "task-1",
+        "output": "result",
+        "failed": true,
+        "model": "openai/gpt-4o"
+      }
+    }
+  ],
+  "id": "msg-1",
+  "role": "assistant",
+  "session_id": "sess-1",
+  "model": "gpt-4o",
+  "model_name": "GPT-4o",
+  "provider": "openai",
+  "prism_model_id": "prism-1",
+  "prism_hypercredit_savings": 0.25,
+  "created_at": 1700000000,
+  "updated_at": 1700000010,
+  "is_summary_message": true
+}

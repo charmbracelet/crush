@@ -1,0 +1,10 @@
+{
+  "parts": [],
+  "id": "msg-0",
+  "role": "user",
+  "session_id": "sess-1",
+  "model": "gpt-4o",
+  "provider": "openai",
+  "created_at": 0,
+  "updated_at": 0
+}

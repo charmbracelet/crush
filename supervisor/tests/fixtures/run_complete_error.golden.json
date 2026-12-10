@@ -1,0 +1,6 @@
+{
+  "session_id": "sess-1",
+  "message_id": "msg-2",
+  "error": "boom",
+  "cancelled": true
+}

@@ -328,6 +328,9 @@ func TestSetDefaultModeByShiftClick(t *testing.T) {
 	require.Empty(t, ws.writes, "Sysadmin waits for a second request")
 	require.Contains(t, ansi.Strip(u.View().Content), "(again to confirm)")
 	u.Update(click)
+	require.Empty(t, ws.writes, "a habitual double-click does not confirm it")
+	u.lastActivation = clickActivation{}
+	u.Update(click)
 	require.Equal(t, config.DefaultModeSysadmin, ws.cfg.Options.DefaultMode)
 	require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
 	require.Equal(t, dialog.ModeNormal, u.currentMode())

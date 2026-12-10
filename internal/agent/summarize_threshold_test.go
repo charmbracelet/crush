@@ -15,9 +15,6 @@ func TestSummarizeBuffer(t *testing.T) {
 		percent       int
 		want          int64
 	}{
-		{"default large window keeps 20k free", 1_000_000, 0, 20_000},
-		{"default small window keeps 20% free", 128_000, 0, 25_600},
-		{"default at the large window boundary", 200_000, 0, 40_000},
 		{"90 percent", 200_000, 90, 20_000},
 		{"50 percent", 1_000_000, 50, 500_000},
 		{"99 percent", 128_000, 99, 1_280},

@@ -1146,6 +1146,14 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Messages.ChannelInfoProvider = subtle
 	s.Messages.ChannelInfoTimestamp = subtle
 
+	// Compaction section styles. A checkpoint is not a reply, and the
+	// scissors rule is how the transcript says so; info rather than plan's
+	// hue keeps the two distinguishable when a plan gets summarized later.
+	s.Messages.CompactionScissors = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
+	s.Messages.CompactionHeader = lipgloss.NewStyle().
+		Foreground(o.info).Bold(true)
+	s.Messages.CompactionNote = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+
 	// Thinking section styles
 	s.Messages.ThinkingBox = subtle.Background(o.bgLeastVisible)
 	s.Messages.ThinkingTruncationHint = muted
@@ -1235,7 +1243,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Arguments.Content = base.Padding(1)
 	s.Dialog.Arguments.Description = base.MarginBottom(1)
 	s.Dialog.Arguments.InputLabelBlurred = base.Foreground(o.fgMoreSubtle)
-	s.Dialog.Arguments.InputLabelFocused = base.Bold(true)
+	s.Dialog.Arguments.InputLabelFocused = base
 	s.Dialog.Arguments.InputRequiredMarkBlurred = base.Foreground(o.fgMoreSubtle).SetString("*")
 	s.Dialog.Arguments.InputRequiredMarkFocused = base.Foreground(o.primary).Bold(true).SetString("*")
 

@@ -32,8 +32,9 @@ func detachProcess(c *exec.Cmd) {
 // would take a server shared with other terminals down with the session
 // that spawned it. A job that does not allow breakaway makes the start fail
 // with ERROR_ACCESS_DENIED, and the command is then started inside the job
-// from a new exec.Cmd, since an exec.Cmd cannot be started twice.
-func startDetached(newCmd func() *exec.Cmd) (*exec.Cmd, error) {
+// from a new exec.Cmd, since an exec.Cmd cannot be started twice. It
+// is a variable so tests can observe spawns without starting a server.
+var startDetached = func(newCmd func() *exec.Cmd) (*exec.Cmd, error) {
 	c := newCmd()
 	detachProcess(c)
 	c.SysProcAttr.CreationFlags |= windows.CREATE_BREAKAWAY_FROM_JOB

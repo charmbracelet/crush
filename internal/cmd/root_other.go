@@ -15,8 +15,9 @@ func detachProcess(c *exec.Cmd) {
 }
 
 // startDetached starts the command newCmd builds, detached from this
-// process.
-func startDetached(newCmd func() *exec.Cmd) (*exec.Cmd, error) {
+// process. It is a variable so tests can observe spawns without
+// starting a server.
+var startDetached = func(newCmd func() *exec.Cmd) (*exec.Cmd, error) {
 	c := newCmd()
 	detachProcess(c)
 	if err := c.Start(); err != nil {

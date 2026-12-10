@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
 
@@ -138,4 +139,69 @@ func TestResolveSupervisorMode_WindowsIgnoresRust(t *testing.T) {
 
 	_, _, err = resolveSupervisorMode("linux", "bogus")
 	require.ErrorContains(t, err, supervisorEnv)
+}
+
+// serverFlagCmd builds a `crush server`-shaped command with the
+// flags supervisorExecArgs reads, so the pure argv builder can be
+// exercised without the exec path.
+func serverFlagCmd(t *testing.T) *cobra.Command {
+	t.Helper()
+	cmd := &cobra.Command{Use: "server"}
+	cmd.Flags().String("host", "", "")
+	cmd.Flags().String("data-dir", "", "")
+	cmd.Flags().Bool("debug", false, "")
+	return cmd
+}
+
+func setServerFlag(t *testing.T, cmd *cobra.Command, name, value string) {
+	t.Helper()
+	require.NoError(t, cmd.Flags().Set(name, value))
+}
+
+// TestSupervisorExecArgs_ForwardsSetFlags guards the flag forwarding
+// maybeExecSupervisor performs before exec: only flags the user
+// actually set reach the supervisor, in host, data-dir, debug order.
+func TestSupervisorExecArgs_ForwardsSetFlags(t *testing.T) {
+	t.Parallel()
+
+	cmd := serverFlagCmd(t)
+	setServerFlag(t, cmd, "host", "tcp://127.0.0.1:9")
+	setServerFlag(t, cmd, "data-dir", "/tmp/data")
+	setServerFlag(t, cmd, "debug", "true")
+
+	require.Equal(t, []string{
+		"/bin/crush-supervisor",
+		"--host", "tcp://127.0.0.1:9",
+		"--data-dir", "/tmp/data",
+		"--debug",
+	}, supervisorExecArgs(cmd, "/bin/crush-supervisor"))
+}
+
+// TestSupervisorExecArgs_OmitsUnsetFlags guards the defaults: an
+// untouched `crush server` forwards nothing, so the supervisor's
+// own host/data-dir defaults (which mirror Go's) apply.
+func TestSupervisorExecArgs_OmitsUnsetFlags(t *testing.T) {
+	t.Parallel()
+
+	cmd := serverFlagCmd(t)
+	require.Equal(t, []string{"/bin/crush-supervisor"},
+		supervisorExecArgs(cmd, "/bin/crush-supervisor"))
+}
+
+// TestSupervisorExecArgs_OmitsExplicitDefaults guards the edge where
+// the user sets a flag to its default/zero value: --host to the empty
+// default is still a change and must forward, while an empty
+// --data-dir and a false --debug forward nothing.
+func TestSupervisorExecArgs_OmitsExplicitDefaults(t *testing.T) {
+	t.Parallel()
+
+	cmd := serverFlagCmd(t)
+	setServerFlag(t, cmd, "host", "")
+	setServerFlag(t, cmd, "data-dir", "")
+	setServerFlag(t, cmd, "debug", "false")
+
+	require.Equal(t, []string{
+		"/bin/crush-supervisor",
+		"--host", "",
+	}, supervisorExecArgs(cmd, "/bin/crush-supervisor"))
 }

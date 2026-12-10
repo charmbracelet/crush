@@ -116,9 +116,17 @@ func maybeExecSupervisor(cmd *cobra.Command) (bool, error) {
 	if err != nil {
 		return true, err
 	}
-	// The supervisor derives explicit-vs-spawned from
-	// CRUSH_SPAWNED_SERVER like the Go server, so only the flags the
-	// user actually set need forwarding.
+	args := supervisorExecArgs(cmd, bin)
+	return true, execSupervisor(bin, args)
+}
+
+// supervisorExecArgs builds the argv for `crush server` replaced by
+// the Rust supervisor at bin. The supervisor derives
+// explicit-vs-spawned from CRUSH_SPAWNED_SERVER like the Go server,
+// so only the flags the user actually set need forwarding: --host
+// only when changed (its default matches the Go default), --data-dir
+// when non-empty, and --debug when true.
+func supervisorExecArgs(cmd *cobra.Command, bin string) []string {
 	args := []string{bin}
 	if host, err := cmd.Flags().GetString("host"); err == nil && cmd.Flags().Changed("host") {
 		args = append(args, "--host", host)
@@ -129,5 +137,5 @@ func maybeExecSupervisor(cmd *cobra.Command) (bool, error) {
 	if debug, err := cmd.Flags().GetBool("debug"); err == nil && debug {
 		args = append(args, "--debug")
 	}
-	return true, execSupervisor(bin, args)
+	return args
 }

@@ -1088,8 +1088,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// uses it to tell whether the model already replied on the
 	// originating channel.
 	completedToolCalls := csync.NewMap[string, struct{}]()
-	// Calls that got a reply this turn; the rest are settled when it ends.
-	answeredToolCalls := csync.NewMap[string, struct{}]()
+	// Calls that got a reply, keyed by assistant message and call ID so a
+	// result from an earlier response cannot prevent settlement of this one.
+	answeredToolCalls := csync.NewMap[[2]string, struct{}]()
 	// Don't send MaxOutputTokens if 0 — some providers (e.g. LM Studio) reject it
 	var maxOutputTokens *int64
 	if call.MaxOutputTokens > 0 {
@@ -1270,6 +1271,15 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			return largeModel.latest()
 		},
 		OnToolCall: func(tc fantasy.ToolCallContent) error {
+			// Input starts store unfinished placeholders. Only a second
+			// completion is a duplicate, and Fantasy calls this for the
+			// whole batch before it dispatches any local tools.
+			if slices.ContainsFunc(currentAssistant.Parts, func(part message.ContentPart) bool {
+				call, ok := part.(message.ToolCall)
+				return ok && call.ID == tc.ToolCallID && call.Finished
+			}) {
+				return fmt.Errorf("provider returned duplicate tool call ID %q", tc.ToolCallID)
+			}
 			input, wasSanitized := sanitizeToolInput(tc.ToolName, tc.ToolCallID, tc.Input)
 			if wasSanitized {
 				sanitizedToolCalls.Set(tc.ToolCallID, true)
@@ -1309,7 +1319,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				},
 			})
 			if createMsgErr == nil {
-				answeredToolCalls.Set(result.ToolCallID, struct{}{})
+				answeredToolCalls.Set([2]string{currentAssistant.ID, result.ToolCallID}, struct{}{})
 			}
 			return createMsgErr
 		},
@@ -1387,7 +1397,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	defer cleanupCancel()
 	if currentAssistant != nil {
 		answered := func(id string) bool {
-			_, ok := answeredToolCalls.Get(id)
+			_, ok := answeredToolCalls.Get([2]string{currentAssistant.ID, id})
 			return ok
 		}
 		if settleErr := a.settleTurn(cleanupCtx, currentAssistant, answered, err); settleErr != nil {

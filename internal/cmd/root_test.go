@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/stretchr/testify/require"
 )
@@ -65,4 +66,26 @@ func TestWarnPermissionMode(t *testing.T) {
 			require.Equal(t, tt.wantSysadmin, bytes.Contains(out.Bytes(), []byte(sysadminModeWarning)), out.String())
 		})
 	}
+}
+
+// TestShouldEnableMetrics_NilConfigHonorsEnvOptOuts guards the env
+// opt-outs applying before the nil-config branch: a nil config must
+// not re-enable metrics the user explicitly disabled.
+func TestShouldEnableMetrics_NilConfigHonorsEnvOptOuts(t *testing.T) {
+	// Not parallel: it sets env vars the helper reads.
+	t.Setenv("CRUSH_DISABLE_METRICS", "")
+	t.Setenv("DO_NOT_TRACK", "")
+	require.True(t, shouldEnableMetrics(nil), "no opt-out means metrics on")
+
+	t.Setenv("CRUSH_DISABLE_METRICS", "1")
+	require.False(t, shouldEnableMetrics(nil), "CRUSH_DISABLE_METRICS disables with nil config")
+	t.Setenv("CRUSH_DISABLE_METRICS", "")
+
+	t.Setenv("DO_NOT_TRACK", "true")
+	require.False(t, shouldEnableMetrics(nil), "DO_NOT_TRACK disables with nil config")
+	t.Setenv("DO_NOT_TRACK", "")
+
+	require.False(t, shouldEnableMetrics(&config.Config{Options: &config.Options{DisableMetrics: true}}),
+		"config opt-out still applies")
+	require.True(t, shouldEnableMetrics(&config.Config{}), "nil Options must not panic")
 }

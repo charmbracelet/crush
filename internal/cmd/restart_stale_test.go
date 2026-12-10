@@ -321,9 +321,10 @@ func TestCreateWorkspaceOnLiveServer_RetryReachesReplacement(t *testing.T) {
 // TestRestartIfStale_AcceptsCompatibleSupervisor guards the Rust
 // supervisor handshake: a protocol-1 supervisor identity is compatible
 // no matter how far its version/build differ from this client, and it
-// must never be asked to shut down.
+// must never be asked to shut down — when this process selected rust.
 func TestRestartIfStale_AcceptsCompatibleSupervisor(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets the supervisor selection env.
+	t.Setenv(supervisorEnv, "rust")
 
 	vi := staleVersion()
 	vi.Supervisor = &proto.SupervisorIdentity{
@@ -338,6 +339,50 @@ func TestRestartIfStale_AcceptsCompatibleSupervisor(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, restarted, "a protocol-1 supervisor must be reused, never stale-killed")
 	require.Empty(t, log.all(), "no shutdown may be issued to a compatible supervisor")
+}
+
+func rustV1VersionInfo() proto.VersionInfo {
+	vi := staleVersion()
+	vi.Supervisor = &proto.SupervisorIdentity{
+		Name:     "crush-supervisor",
+		Version:  "0.1.0",
+		BuildID:  "rust-build",
+		Protocol: proto.SupervisorProtocolV1,
+	}
+	return vi
+}
+
+// TestRestartIfStale_GoModeTreatsIdleRustSupervisorAsStale guards the
+// other half of the handshake: a go-mode client must not keep
+// attaching to an idle rust stub; it asks it to stand down through
+// the same shutdown_if_idle path as a stale Go server.
+func TestRestartIfStale_GoModeTreatsIdleRustSupervisorAsStale(t *testing.T) {
+	// Not parallel: it sets the supervisor selection env.
+	t.Setenv(supervisorEnv, "go")
+
+	hostURL, log := newControlServer(t, controlServerOpts{vi: rustV1VersionInfo()})
+
+	restarted, err := restartIfStale(versionCheckCmd(t), hostURL)
+	require.NoError(t, err)
+	require.True(t, restarted, "an idle rust supervisor is stale for a go-mode client")
+	require.Equal(t, []string{proto.ServerControlShutdownIfIdle}, log.all())
+}
+
+// TestRestartIfStale_GoModeReusesBusyRustSupervisor guards the busy
+// side: a rust supervisor hosting workspaces refuses the stand-down,
+// and the go-mode client falls through to reuse-with-warn instead of
+// killing it.
+func TestRestartIfStale_GoModeReusesBusyRustSupervisor(t *testing.T) {
+	// Not parallel: it sets the supervisor selection env.
+	t.Setenv(supervisorEnv, "go")
+
+	hostURL, log := newControlServer(t, controlServerOpts{vi: rustV1VersionInfo(), busy: true})
+
+	restarted, err := restartIfStale(versionCheckCmd(t), hostURL)
+	require.NoError(t, err)
+	require.False(t, restarted, "a busy rust supervisor must be reused, not replaced")
+	require.Equal(t, []string{proto.ServerControlShutdownIfIdle}, log.all(),
+		"the conditional shutdown is tried and its refusal honored")
 }
 
 // TestRestartIfStale_FutureSupervisorProtocolIsStale guards the other

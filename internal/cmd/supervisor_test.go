@@ -106,6 +106,29 @@ func TestServerSpawnTarget_RustBinMissing(t *testing.T) {
 	require.ErrorContains(t, err, supervisorBinEnv)
 }
 
+// TestResolveSupervisorBinary_RelativeEnvBinAbsolutized guards the
+// detached-spawn dir change: a relative CRUSH_SUPERVISOR_BIN must be
+// resolved against this process's cwd at resolve time, not against
+// the spawned server's directory.
+func TestResolveSupervisorBinary_RelativeEnvBinAbsolutized(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("rust is ignored on Windows")
+	}
+	// Not parallel: it chdirs and sets env vars the resolver reads.
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "fake-supervisor"), []byte("#!/bin/sh\n"), 0o755))
+	t.Chdir(dir)
+	t.Setenv(supervisorEnv, "rust")
+	t.Setenv(supervisorBinEnv, "./fake-supervisor")
+
+	want, err := filepath.Abs("./fake-supervisor")
+	require.NoError(t, err)
+	got, err := resolveSupervisorBinary("crush")
+	require.NoError(t, err)
+	require.True(t, filepath.IsAbs(got), "resolved bin must be absolute: %s", got)
+	require.Equal(t, want, got)
+}
+
 // TestServerSpawnTarget_InvalidValue guards misconfiguration: an
 // unknown CRUSH_SUPERVISOR value is an error, not a silent Go spawn.
 func TestServerSpawnTarget_InvalidValue(t *testing.T) {

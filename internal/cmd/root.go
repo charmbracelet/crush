@@ -673,7 +673,7 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 	}
 	warnPermissionMode(os.Stderr, wsPermMode, ws.PermissionMode)
 
-	if ws.Config == nil || shouldEnableMetrics(ws.Config) {
+	if shouldEnableMetrics(ws.Config) {
 		event.Init()
 	}
 
@@ -1186,12 +1186,24 @@ func restartIfStale(cmd *cobra.Command, hostURL *url.URL) (restarted bool, err e
 	if err != nil {
 		return false, err
 	}
-	// A compatible Rust supervisor (protocol 1) is never stale-killed,
-	// regardless of version/build differences.
-	if vi.Supervisor != nil && vi.Supervisor.Protocol == proto.SupervisorProtocolV1 {
-		return false, nil
-	}
-	if vi.Version == version.Version && vi.BuildID == version.BuildID {
+	// A compatible Rust supervisor (protocol 1) is never stale-killed
+	// by a client that itself selected rust, regardless of
+	// version/build differences. A go-mode client does not accept
+	// it: an idle rust server is treated as stale below (the
+	// shutdown_if_idle stand-down path), and a busy one falls
+	// through to the same reuse-with-warn outcome. Lifecycle timers
+	// (create/detach grace, idle self-shutdown) remain deferred to
+	// P5; they are not implied by this handshake gate.
+	isRustV1 := vi.Supervisor != nil && vi.Supervisor.Protocol == proto.SupervisorProtocolV1
+	if isRustV1 {
+		mode, modeErr := supervisorMode()
+		if modeErr == nil && mode == "rust" {
+			return false, nil
+		}
+		if modeErr != nil {
+			slog.Warn("Ignoring supervisor selection while checking the running server", "error", modeErr)
+		}
+	} else if vi.Version == version.Version && vi.BuildID == version.BuildID {
 		return false, nil
 	}
 	versionFields := []any{
@@ -1446,11 +1458,16 @@ func detachedServerCmd(exe, dir string, args ...string) *exec.Cmd {
 }
 
 func shouldEnableMetrics(cfg *config.Config) bool {
+	// Env opt-outs are checked before the config is consulted, so
+	// they are honored even when no config was loaded (cfg nil).
 	if v, _ := strconv.ParseBool(os.Getenv("CRUSH_DISABLE_METRICS")); v {
 		return false
 	}
 	if v, _ := strconv.ParseBool(os.Getenv("DO_NOT_TRACK")); v {
 		return false
+	}
+	if cfg == nil || cfg.Options == nil {
+		return true
 	}
 	if cfg.Options.DisableMetrics {
 		return false

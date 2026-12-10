@@ -60,12 +60,21 @@ func supervisorMode() (string, error) {
 // sibling of the crush executable at rawExe.
 func resolveSupervisorBinary(rawExe string) (string, error) {
 	if bin := os.Getenv(supervisorBinEnv); bin != "" {
-		if _, err := os.Stat(bin); err != nil {
+		// Absolutize against this process's cwd now: a detached
+		// spawn changes Dir, so a relative override would resolve
+		// against the server's directory instead of the caller's.
+		absBin, err := filepath.Abs(bin)
+		if err != nil {
 			return "", fmt.Errorf(
 				"%s=%s is not usable (%v): build or install the Rust supervisor there, or unset %s",
 				supervisorBinEnv, bin, err, supervisorBinEnv)
 		}
-		return bin, nil
+		if _, err := os.Stat(absBin); err != nil {
+			return "", fmt.Errorf(
+				"%s=%s is not usable (%v): build or install the Rust supervisor there, or unset %s",
+				supervisorBinEnv, bin, err, supervisorBinEnv)
+		}
+		return absBin, nil
 	}
 	sibling := filepath.Join(filepath.Dir(rawExe), supervisorBinaryName)
 	if _, err := os.Stat(sibling); err == nil {

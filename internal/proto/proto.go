@@ -53,6 +53,11 @@ type Workspace struct {
 	// creation time. Subsequent updates flow through the SSE event
 	// stream.
 	Skills []SkillState `json:"skills,omitempty"`
+	// Agents carries agent definitions at workspace creation time.
+	// The Go server ignores this field (it loads config itself); the
+	// Rust supervisor consumes it because Config.Agents is json:"-"
+	// and would otherwise never cross the wire.
+	Agents map[string]config.Agent `json:"agents,omitempty"`
 }
 
 // Error represents an error response.

@@ -127,7 +127,7 @@ crush run --worktree=my-feature "Implement the feature"
 
 			event.AppInitialized()
 
-			if !ws.Config.IsConfigured() {
+			if ws.Config == nil || !ws.Config.IsConfigured() {
 				return fmt.Errorf("no providers configured - please run 'crush' to set up a provider interactively")
 			}
 

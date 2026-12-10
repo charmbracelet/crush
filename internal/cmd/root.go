@@ -625,6 +625,21 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 		return nil, nil, nil, err
 	}
 
+	// Send the locally resolved config snapshot with the create
+	// request. The Go server loads config itself and ignores it, but
+	// the Rust supervisor owns no config loader and treats this
+	// snapshot (plus the agents map, which Config keeps off the wire)
+	// as its config source. Best effort: a load failure leaves the
+	// request snapshot-free and the Go server path is unaffected.
+	var cfgSnapshot *config.Config
+	var agentsSnapshot map[string]config.Agent
+	if store, err := loadLocalConfig(cmd); err != nil {
+		slog.Warn("Failed to load local config for workspace snapshot", "error", err)
+	} else {
+		cfgSnapshot = store.Config()
+		agentsSnapshot = cfgSnapshot.Agents
+	}
+
 	c, err := client.NewClient(cwd, hostURL.Scheme, hostURL.Host)
 	if err != nil {
 		return nil, nil, nil, err
@@ -646,6 +661,8 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 		Prompts:        prompts,
 		Version:        version.Version,
 		Env:            os.Environ(),
+		Config:         cfgSnapshot,
+		Agents:         agentsSnapshot,
 	}
 
 	ws, err := createWorkspaceOnLiveServer(cmd.Context(), c, wsReq, func() error {
@@ -656,7 +673,7 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 	}
 	warnPermissionMode(os.Stderr, wsPermMode, ws.PermissionMode)
 
-	if shouldEnableMetrics(ws.Config) {
+	if ws.Config == nil || shouldEnableMetrics(ws.Config) {
 		event.Init()
 	}
 

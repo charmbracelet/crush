@@ -105,7 +105,12 @@ func (c *CronToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 
 	now := time.Now()
 	tasks := cronTasksFromResult(opts)
-	header := toolHeader(sty, opts.Status, label, cappedWidth, opts, c.headerParams(opts, tasks, now)...)
+	params := c.headerParams(opts, tasks, now)
+	if c.tool == tools.CronCreateToolName && len(params) > 0 && params[0] != "scheduled task" {
+		// The cron expression shares the schedule color of the rows below.
+		params[0] = sty.Tool.CronSchedule.Render(params[0])
+	}
+	header := toolHeader(sty, opts.Status, label, cappedWidth, opts, params...)
 	if opts.Compact {
 		return header
 	}
@@ -287,7 +292,7 @@ func cronTaskLines(sty *styles.Styles, task scheduler.Task, width, scheduleWidth
 
 	row := fmt.Sprintf("%s  %s %s",
 		sty.Tool.CronTaskID.Render(icon+" "+task.ID),
-		sty.Tool.CronSchedule.Render(schedule),
+		sty.Tool.CronPrompt.Render(schedule),
 		sty.Tool.CronNextRun.Render(cronNextRunLabel(task, opts)),
 	)
 

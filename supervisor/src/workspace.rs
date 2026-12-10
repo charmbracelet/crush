@@ -42,6 +42,8 @@ pub enum RegistryError {
     PromptMismatch,
     /// No workspace with that id.
     NotFound,
+    /// No session with that id.
+    SessionNotFound,
     /// The client holds no live stream claim on the workspace.
     ClientNotAttached,
     /// Opening the workspace DB failed.
@@ -64,6 +66,7 @@ impl std::fmt::Display for RegistryError {
                 "another Crush session already has this directory open with different prompts; --prompt only applies to the session that opens it, so close the others and try again"
             ),
             RegistryError::NotFound => write!(f, "workspace not found"),
+            RegistryError::SessionNotFound => write!(f, "session not found"),
             RegistryError::ClientNotAttached => write!(f, "client not attached"),
             RegistryError::Db(msg) => write!(f, "{msg}"),
         }
@@ -550,30 +553,34 @@ impl Registry {
     }
 
     /// Resolves the root (topmost) session id for `session_id` by
-    /// walking `parent_session_id` links in the workspace DB.
+    /// walking `parent_session_id` links in the workspace DB. The
+    /// walk is capped at 4 hops (Go `maxSessionAncestryDepth`), and a
+    /// missing session anywhere in the chain is an error so callers
+    /// fail open, mirroring Go's `RootSessionID` error arm.
     pub fn root_session_id(
         &self,
         workspace_id: &str,
         session_id: &str,
     ) -> Result<String, RegistryError> {
+        const MAX_SESSION_ANCESTRY_DEPTH: usize = 4;
+        if session_id.is_empty() {
+            return Ok(session_id.to_string());
+        }
         self.with_db(workspace_id, |db| {
             let mut cur = session_id.to_string();
-            let mut seen = std::collections::HashSet::new();
-            seen.insert(cur.clone());
-            loop {
-                let Some(sess) = db
+            for _ in 0..MAX_SESSION_ANCESTRY_DEPTH {
+                let sess = db
                     .get_session(&cur)
                     .map_err(|e| RegistryError::Db(e.to_string()))?
-                else {
-                    return Ok(cur);
-                };
+                    .ok_or(RegistryError::SessionNotFound)?;
                 match sess.parent_session_id {
-                    Some(parent) if !parent.is_empty() && seen.insert(parent.clone()) => {
+                    Some(parent) if !parent.is_empty() && parent != cur => {
                         cur = parent;
                     }
                     _ => return Ok(cur),
                 }
             }
+            Ok(cur)
         })
     }
 

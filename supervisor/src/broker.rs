@@ -227,21 +227,36 @@ impl Broker {
     /// `Broker.PublishMustDeliver`.
     pub async fn publish_must_deliver(&self, workspace_id: &str, payload_type: &str, value: Value) {
         let payload = events::wrap(payload_type, value);
-        let senders: Vec<mpsc::Sender<events::Payload>> = {
+        let targets: Vec<SubscriberInner> = {
             let subs = self.inner.lock().expect("broker mutex poisoned");
-            subs.get(workspace_id)
-                .map(|list| list.iter().map(|s| s.sender.clone()).collect())
-                .unwrap_or_default()
+            subs.get(workspace_id).cloned().unwrap_or_default()
         };
-        for sender in senders {
-            match sender.try_send(payload.clone()) {
+        for target in targets {
+            match target.sender.try_send(payload.clone()) {
                 Ok(()) => {}
                 Err(mpsc::error::TrySendError::Full(_)) => {
-                    let _ =
-                        tokio::time::timeout(MUST_DELIVER_TIMEOUT, sender.send(payload.clone()))
-                            .await;
+                    match tokio::time::timeout(
+                        MUST_DELIVER_TIMEOUT,
+                        target.sender.send(payload.clone()),
+                    )
+                    .await
+                    {
+                        Ok(Ok(())) => {}
+                        Ok(Err(_)) => {
+                            trip_overflow_slot(&target.overflow_tx);
+                        }
+                        Err(_) => {
+                            // Timeout: the event was dropped for this
+                            // subscriber. Trip overflow (never drop
+                            // silently), mirroring Go's
+                            // PublishMustDeliver timeout arm.
+                            trip_overflow_slot(&target.overflow_tx);
+                        }
+                    }
                 }
-                Err(mpsc::error::TrySendError::Closed(_)) => {}
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    trip_overflow_slot(&target.overflow_tx);
+                }
             }
         }
     }
@@ -258,14 +273,18 @@ fn prune_dead(list: &mut Vec<SubscriberInner>) {
     list.retain(|s| !s.sender.is_closed());
 }
 
+fn trip_overflow_slot(slot: &Option<Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>>) {
+    if let Some(slot) = slot
+        && let Ok(mut guard) = slot.lock()
+        && let Some(tx) = guard.take()
+    {
+        let _ = tx.send(());
+    }
+}
+
 impl SubscriberInner {
     fn trip_overflow(&mut self) {
-        if let Some(slot) = &self.overflow_tx
-            && let Ok(mut guard) = slot.lock()
-            && let Some(tx) = guard.take()
-        {
-            let _ = tx.send(());
-        }
+        trip_overflow_slot(&self.overflow_tx);
     }
 }
 
@@ -300,6 +319,27 @@ mod tests {
         // Overflow ends the subscription (Go closes the stream);
         // the queued first event is not replayed after the gap.
         assert!(sub.recv().await.is_none(), "overflowed subscription ends");
+    }
+
+    #[tokio::test]
+    async fn publish_must_deliver_timeout_trips_overflow() {
+        let broker = Broker::with_capacity(1);
+        let mut sub = broker.subscribe("ws1");
+        broker.publish("ws1", "message", serde_json::json!({ "n": 1 }));
+        // Channel stays full (never drained): the bounded wait
+        // elapses, the event is dropped for this subscriber, and
+        // overflow must trip instead of a silent drop.
+        broker
+            .publish_must_deliver("ws1", "message", serde_json::json!({ "n": 2 }))
+            .await;
+        assert!(
+            sub.is_overflowed(),
+            "must-deliver timeout must trip overflow"
+        );
+        assert!(
+            sub.recv().await.is_none(),
+            "overflowed subscription ends after must-deliver timeout"
+        );
     }
 
     #[tokio::test]

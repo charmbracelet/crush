@@ -63,6 +63,25 @@ fn sse_scoped_permission_request_delivery() {
         .expect("a views S1");
     // B never reports a session: fail open.
 
+    // Seed S2 in the workspace DB so root resolution succeeds and
+    // returns S2 itself (not an error): a missing session must now
+    // fail open via Err, which is asserted separately below.
+    registry
+        .with_db(&ws.id, |db| {
+            db.create_session(&crush_supervisor::db::CreateSessionParams {
+                id: SESSION_S2.to_string(),
+                parent_session_id: None,
+                title: "S2".to_string(),
+                message_count: 0,
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                cost: 0.0,
+                directory: None,
+            })
+            .map_err(|e| crush_supervisor::workspace::RegistryError::Db(e.to_string()))
+        })
+        .expect("seed S2");
+
     let perm = serde_json::json!({ "id": "p1", "session_id": SESSION_S2, "tool_name": "bash" });
     let resolver = Resolver {
         registry: registry.clone(),
@@ -117,6 +136,74 @@ fn sse_scoped_permission_request_delivery() {
         ),
         "unscoped config_changed reaches even a cleared client"
     );
+    // Missing session: root resolution errors, so delivery fails
+    // open (deliver_to_client's Err arm) instead of resolving to
+    // the unresolved id.
+    assert!(
+        registry.root_session_id(&ws.id, "no-such-session").is_err(),
+        "missing session must Err from root_session_id"
+    );
+    let ghost = serde_json::json!({ "id": "p2", "session_id": "no-such-session" });
+    registry
+        .set_current_session(&ws.id, CLIENT_A, SESSION_S1)
+        .expect("a views S1 again");
+    let (cur_a, rep_a) = registry.client_current_session(&ws.id, CLIENT_A);
+    assert!(
+        events::deliver_to_client(
+            events::payload_type::PERMISSION_REQUEST,
+            &ghost,
+            cur_a.as_deref(),
+            rep_a,
+            &resolver
+        ),
+        "unresolvable (missing) session fails open"
+    );
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn root_session_walk_caps_at_four_hops() {
+    let data_dir = temp_data_dir("rootdepth");
+    let registry = Registry::new(data_dir.clone());
+    let ws = registry
+        .create(proto::Workspace {
+            path: data_dir.display().to_string(),
+            client_id: CLIENT_A.to_string(),
+            ..Default::default()
+        })
+        .expect("create workspace");
+    // Chain: s6 -> s5 -> s4 -> s3 -> s2 -> s1 (root, no parent).
+    for i in 1..=6 {
+        let parent = if i == 1 {
+            None
+        } else {
+            Some(format!("s{}", i - 1))
+        };
+        registry
+            .with_db(&ws.id, |db| {
+                db.create_session(&crush_supervisor::db::CreateSessionParams {
+                    id: format!("s{i}"),
+                    parent_session_id: parent,
+                    title: format!("s{i}"),
+                    message_count: 0,
+                    prompt_tokens: 0,
+                    completion_tokens: 0,
+                    cost: 0.0,
+                    directory: None,
+                })
+                .map_err(|e| crush_supervisor::workspace::RegistryError::Db(e.to_string()))
+            })
+            .expect("seed session");
+    }
+    // From s6, four hops land on s2. Without the cap the walk
+    // would reach s1.
+    assert_eq!(
+        registry.root_session_id(&ws.id, "s6").expect("root"),
+        "s2",
+        "walk stops after 4 hops"
+    );
+    // A short chain still reaches its true root.
+    assert_eq!(registry.root_session_id(&ws.id, "s2").expect("root"), "s1");
     let _ = std::fs::remove_dir_all(&data_dir);
 }
 

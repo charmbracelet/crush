@@ -580,7 +580,9 @@ fn registry_err_response(err: RegistryError) -> Response {
         RegistryError::ChannelMismatch | RegistryError::PromptMismatch => {
             (StatusCode::CONFLICT, err.to_string())
         }
-        RegistryError::NotFound => (StatusCode::NOT_FOUND, err.to_string()),
+        RegistryError::NotFound | RegistryError::SessionNotFound => {
+            (StatusCode::NOT_FOUND, err.to_string())
+        }
         RegistryError::ClientNotAttached => (StatusCode::CONFLICT, err.to_string()),
         RegistryError::Db(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg.clone()),
     };
@@ -1281,30 +1283,38 @@ async fn handle_workspace_events(
     let registry = state.registry.clone();
     let ws_id = id.clone();
     let cid = client_id.clone();
+    struct DetachGuard {
+        registry: Registry,
+        ws: String,
+        cid: String,
+    }
+    impl Drop for DetachGuard {
+        fn drop(&mut self) {
+            self.registry.detach_client(&self.ws, &self.cid);
+        }
+    }
+    // Construct the detach guard BEFORE the priming yield (and
+    // before the stream future is ever polled): a client disconnect
+    // while suspended at the priming yield must still detach.
+    let _guard = DetachGuard {
+        registry: registry.clone(),
+        ws: ws_id.clone(),
+        cid: cid.clone(),
+    };
+    let _guard = Arc::new(_guard);
     let body = Body::from_stream(async_stream::stream! {
+        // Captured by the stream future: keeping `_guard` itself
+        // alive here (i.e. constructed BEFORE the priming yield
+        // above) means dropping this future — on disconnect at any
+        // suspension point, including before the first poll — runs
+        // the detach.
+        let _hold = _guard.clone();
         // Priming chunk: forces axum/hyper to send the response
         // headers immediately on connect, before any event. It is
         // empty, so clients see only the 200 + headers flush.
         yield Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::new());
         let mut stream = stream;
         use futures_util::StreamExt as _;
-        // RAII guard: detach when the stream ends for any reason
-        // (client disconnect drops the body, overflow ends it).
-        struct DetachGuard {
-            registry: Registry,
-            ws: String,
-            cid: String,
-        }
-        impl Drop for DetachGuard {
-            fn drop(&mut self) {
-                self.registry.detach_client(&self.ws, &self.cid);
-            }
-        }
-        let _guard = DetachGuard {
-            registry: registry.clone(),
-            ws: ws_id.clone(),
-            cid: cid.clone(),
-        };
         while let Some(r) = stream.next().await {
             yield r;
         }

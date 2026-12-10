@@ -51,6 +51,12 @@ explicitly to close it. Unlike a server a client spawns on demand, one
 started this way does not reap itself or its workspaces when idle.
 `,
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		if handled, err := maybeExecSupervisor(cmd); handled {
+			if err != nil {
+				return fmt.Errorf("failed to exec rust supervisor: %v", err)
+			}
+			return nil
+		}
 		dataDir, err := cmd.Flags().GetString("data-dir")
 		if err != nil {
 			return fmt.Errorf("failed to get data directory: %v", err)

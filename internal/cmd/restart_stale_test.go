@@ -318,6 +318,49 @@ func TestCreateWorkspaceOnLiveServer_RetryReachesReplacement(t *testing.T) {
 	require.EqualValues(t, 1, replaced.Load())
 }
 
+// TestRestartIfStale_AcceptsCompatibleSupervisor guards the Rust
+// supervisor handshake: a protocol-1 supervisor identity is compatible
+// no matter how far its version/build differ from this client, and it
+// must never be asked to shut down.
+func TestRestartIfStale_AcceptsCompatibleSupervisor(t *testing.T) {
+	t.Parallel()
+
+	vi := staleVersion()
+	vi.Supervisor = &proto.SupervisorIdentity{
+		Name:     "crush-supervisor",
+		Version:  "0.1.0",
+		BuildID:  "rust-build",
+		Protocol: proto.SupervisorProtocolV1,
+	}
+	hostURL, log := newControlServer(t, controlServerOpts{vi: vi})
+
+	restarted, err := restartIfStale(versionCheckCmd(t), hostURL)
+	require.NoError(t, err)
+	require.False(t, restarted, "a protocol-1 supervisor must be reused, never stale-killed")
+	require.Empty(t, log.all(), "no shutdown may be issued to a compatible supervisor")
+}
+
+// TestRestartIfStale_FutureSupervisorProtocolIsStale guards the other
+// side of the handshake: a supervisor speaking a protocol this client
+// does not accept is treated exactly like a stale Go server.
+func TestRestartIfStale_FutureSupervisorProtocolIsStale(t *testing.T) {
+	t.Parallel()
+
+	vi := staleVersion()
+	vi.Supervisor = &proto.SupervisorIdentity{
+		Name:     "crush-supervisor",
+		Version:  "9.9.9",
+		BuildID:  "future-build",
+		Protocol: proto.SupervisorProtocolV1 + 1,
+	}
+	hostURL, log := newControlServer(t, controlServerOpts{vi: vi})
+
+	restarted, err := restartIfStale(versionCheckCmd(t), hostURL)
+	require.NoError(t, err)
+	require.True(t, restarted, "an unaccepted supervisor protocol must be treated as stale")
+	require.Equal(t, []string{proto.ServerControlShutdownIfIdle}, log.all())
+}
+
 // TestCreateWorkspaceOnLiveServer_GivesUpOnOtherFailures makes sure the
 // retry is scoped to the shutdown race and does not paper over real
 // errors by respawning servers.

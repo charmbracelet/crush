@@ -4,9 +4,10 @@ package proto
 // test marshals one representative value of each wire type the Rust
 // `proto.rs` mirrors into supervisor/tests/fixtures/*.golden.json so
 // the Rust golden tests can assert byte-level (Value-level) parity
-// with Go's encoding/json output. It is test-only and safe to run in
-// the normal suite: output is deterministic (encoding/json sorts map
-// keys) and regeneration rewrites identical bytes.
+// with Go's encoding/json output. It is env-gated
+// (CRUSH_UPDATE_GOLDEN=1) so the normal suite never rewrites
+// fixtures; output is deterministic (encoding/json sorts map keys)
+// and regeneration rewrites identical bytes.
 
 import (
 	"encoding/json"
@@ -43,6 +44,9 @@ func writeGolden(t *testing.T, name string, v any) {
 func fptr(v float64) *float64 { return &v }
 
 func TestGoldenExport(t *testing.T) {
+	if os.Getenv("CRUSH_UPDATE_GOLDEN") == "" {
+		t.Skip("set CRUSH_UPDATE_GOLDEN=1 to rewrite golden fixtures")
+	}
 	t.Parallel()
 
 	writeGolden(t, "version_info.golden.json", VersionInfo{

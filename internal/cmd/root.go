@@ -1169,6 +1169,11 @@ func restartIfStale(cmd *cobra.Command, hostURL *url.URL) (restarted bool, err e
 	if err != nil {
 		return false, err
 	}
+	// A compatible Rust supervisor (protocol 1) is never stale-killed,
+	// regardless of version/build differences.
+	if vi.Supervisor != nil && vi.Supervisor.Protocol == proto.SupervisorProtocolV1 {
+		return false, nil
+	}
 	if vi.Version == version.Version && vi.BuildID == version.BuildID {
 		return false, nil
 	}
@@ -1342,9 +1347,13 @@ func (s *spawnedServer) exitError() error {
 // startDetachedServer launches `crush server` detached from this process.
 // It is a variable so tests can observe spawns without starting a server.
 var startDetachedServer = func(cmd *cobra.Command, hostURL *url.URL) (*spawnedServer, error) {
-	exe, err := os.Executable()
+	rawExe, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get executable path: %v", err)
+	}
+	exe, prefix, err := serverSpawnTarget(rawExe)
+	if err != nil {
+		return nil, err
 	}
 
 	chDir, err := perHostServerDir(hostURL)
@@ -1355,7 +1364,7 @@ var startDetachedServer = func(cmd *cobra.Command, hostURL *url.URL) (*spawnedSe
 	// Pass the parsed host rather than the flag as typed, so a relative
 	// socket path reaches the server already resolved against the directory
 	// crush was started in, not against --cwd.
-	cmdArgs := []string{"server"}
+	cmdArgs := append([]string{}, prefix...)
 	if clientHost != server.DefaultHost() {
 		cmdArgs = append(cmdArgs, "--host", hostURL.Scheme+"://"+hostURL.Host+hostURL.Path)
 	}

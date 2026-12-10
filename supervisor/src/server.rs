@@ -3,24 +3,28 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{HOST, HeaderName, ORIGIN};
 use axum::middleware;
 use axum::middleware::Next;
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::Value;
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::oneshot;
 
 use crate::cli::Host;
+use crush_supervisor::db::{self, CreateSessionParams, UpdateSessionParams};
 use crush_supervisor::proto::{self, VersionInfo};
+use crush_supervisor::workspace::{Registry, RegistryError};
 
 /// Message carried by every 501 fallback response.
 pub const NOT_IMPLEMENTED: &str = "not implemented in rust supervisor";
@@ -57,6 +61,7 @@ pub struct AppState {
     inner: Arc<AppStateInner>,
     network: String,
     addr: String,
+    registry: Registry,
 }
 
 struct AppStateInner {
@@ -78,6 +83,10 @@ impl AppState {
     }
 
     fn for_network(network: &str, addr: &str) -> Self {
+        Self::for_network_data_dir(network, addr, PathBuf::from(".crush"))
+    }
+
+    fn for_network_data_dir(network: &str, addr: &str, data_dir: PathBuf) -> Self {
         AppState {
             inner: Arc::new(AppStateInner {
                 closing: AtomicBool::new(false),
@@ -85,17 +94,37 @@ impl AppState {
             }),
             network: network.to_string(),
             addr: addr.to_string(),
+            registry: Registry::new(data_dir),
         }
     }
 
     /// Creates state bound to `host` for the cross-origin guard:
     /// TCP hosts carry the listen address; unix/abstract hosts bypass.
     pub fn for_host(host: &Host) -> Self {
+        Self::for_host_with_data_dir(host, PathBuf::from(".crush"))
+    }
+
+    /// Creates state bound to `host` whose workspace registry opens
+    /// DBs under `data_dir`.
+    pub fn for_host_with_data_dir(host: &Host, data_dir: PathBuf) -> Self {
         match host {
-            Host::Unix(_) => Self::for_network("unix", ""),
-            Host::Abstract(_) => Self::for_network("unix", ""),
-            Host::Tcp(addr) => Self::for_network("tcp", &addr.to_string()),
+            Host::Unix(_) => Self::for_network_data_dir("unix", "", data_dir),
+            Host::Abstract(_) => Self::for_network_data_dir("unix", "", data_dir),
+            Host::Tcp(addr) => Self::for_network_data_dir("tcp", &addr.to_string(), data_dir),
         }
+    }
+
+    /// Creates state with an explicit registry (tests, embeddings).
+    #[allow(dead_code)]
+    pub fn with_registry(mut self, registry: Registry) -> Self {
+        self.registry = registry;
+        self
+    }
+
+    /// Returns the workspace registry.
+    #[allow(dead_code)]
+    pub fn registry(&self) -> &Registry {
+        &self.registry
     }
 
     /// Snapshots the listener binding (network, addr) this state
@@ -114,6 +143,7 @@ impl AppState {
             inner: self.inner.clone(),
             network,
             addr,
+            registry: self.registry.clone(),
         }
     }
 
@@ -130,13 +160,24 @@ impl AppState {
         self.inner.closing.load(Ordering::SeqCst)
     }
 
-    /// Whether graceful shutdown may proceed. The workspace registry
-    /// arrives in Task 5; until then the idle check always declines
-    /// and the plain shutdown command is accepted unconditionally.
+    /// Whether graceful shutdown may proceed. The plain `shutdown`
+    /// command always proceeds (hosted workspaces are torn down);
+    /// `shutdown_if_idle` proceeds only when the registry is idle —
+    /// no live workspaces and no creates in flight — and latches
+    /// closing when granted, refusing later creates. Mirrors Go's
+    /// `Backend.ShutdownIfIdle`.
     fn shutdown_if_idle(&self, command: &str) -> bool {
         if command == proto::COMMAND_SHUTDOWN {
+            self.registry.shutdown_all();
             self.inner.closing.store(true, Ordering::SeqCst);
             true
+        } else if command == proto::COMMAND_SHUTDOWN_IF_IDLE {
+            if self.registry.shutdown_if_idle() {
+                self.inner.closing.store(true, Ordering::SeqCst);
+                true
+            } else {
+                false
+            }
         } else {
             false
         }
@@ -188,6 +229,48 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/health", get(handle_health))
         .route("/v1/version", get(handle_version))
         .route("/v1/control", post(handle_control))
+        .route(
+            "/v1/workspaces",
+            get(list_workspaces).post(create_workspace),
+        )
+        .route(
+            "/v1/workspaces/{id}",
+            get(get_workspace).delete(delete_workspace),
+        )
+        .route(
+            "/v1/workspaces/{id}/current-session",
+            post(set_current_session_handler),
+        )
+        .route(
+            "/v1/workspaces/{id}/host-context",
+            get(get_host_context).post(set_host_context),
+        )
+        .route("/v1/workspaces/{id}/config", get(get_config))
+        .route("/v1/workspaces/{id}/config/set", post(post_config_set))
+        .route(
+            "/v1/workspaces/{id}/config/remove",
+            post(post_config_remove),
+        )
+        .route("/v1/workspaces/{id}/config/model", post(post_config_model))
+        .route(
+            "/v1/workspaces/{id}/sessions",
+            get(list_sessions).post(create_session_handler),
+        )
+        .route(
+            "/v1/workspaces/{id}/sessions/{session_id}",
+            get(get_session_handler)
+                .put(put_session_handler)
+                .delete(delete_session_handler),
+        )
+        .route(
+            "/v1/workspaces/{id}/sessions/{session_id}/messages",
+            get(list_messages).post(create_message_handler),
+        )
+        .route(
+            "/v1/workspaces/{id}/sessions/{session_id}/history",
+            get(list_messages),
+        )
+        .route("/v1/clients/{client_id}", delete(delete_client))
         .method_not_allowed_fallback(not_implemented)
         .fallback(not_implemented)
         .layer(middleware::from_fn_with_state(
@@ -426,6 +509,510 @@ fn origin_host(origin: &str) -> Option<String> {
 
 fn header_str(headers: &axum::http::HeaderMap, name: &HeaderName) -> Option<String> {
     headers.get(name)?.to_str().ok().map(str::to_string)
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ClientIdQuery {
+    #[serde(default, rename = "client_id")]
+    client_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ConfigSetRequest {
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    value: Value,
+}
+
+#[derive(Debug, Deserialize)]
+struct ConfigRemoveRequest {
+    #[serde(default)]
+    key: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ConfigModelRequest {
+    #[serde(default)]
+    model: Value,
+    #[serde(default)]
+    provider: String,
+    #[serde(default, rename = "model_cfg")]
+    model_cfg: Option<Value>,
+}
+
+fn registry_err_response(err: RegistryError) -> Response {
+    let (status, message) = match &err {
+        RegistryError::Closing => (StatusCode::SERVICE_UNAVAILABLE, err.to_string()),
+        RegistryError::PathRequired => (StatusCode::BAD_REQUEST, err.to_string()),
+        RegistryError::InvalidClientId => (StatusCode::BAD_REQUEST, err.to_string()),
+        RegistryError::ClientRetired => (StatusCode::FORBIDDEN, err.to_string()),
+        RegistryError::ChannelMismatch | RegistryError::PromptMismatch => {
+            (StatusCode::CONFLICT, err.to_string())
+        }
+        RegistryError::NotFound => (StatusCode::NOT_FOUND, err.to_string()),
+        RegistryError::ClientNotAttached => (StatusCode::CONFLICT, err.to_string()),
+        RegistryError::Db(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg.clone()),
+    };
+    error_response(status, &message)
+}
+
+fn json_response<T: serde::Serialize>(status: StatusCode, value: &T) -> Response {
+    let body = serde_json::to_string(value).expect("response serializes");
+    let mut res = Response::new(Body::from(body));
+    *res.status_mut() = status;
+    res.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    res
+}
+
+async fn read_json<T: serde::de::DeserializeOwned>(req: Request) -> Result<T, Response> {
+    let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+        .await
+        .map_err(|_| error_response(StatusCode::BAD_REQUEST, "failed to decode request"))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|_| error_response(StatusCode::BAD_REQUEST, "failed to decode request"))
+}
+
+async fn list_workspaces(State(state): State<AppState>) -> Response {
+    json_response(StatusCode::OK, &state.registry.list())
+}
+
+async fn create_workspace(State(state): State<AppState>, req: Request) -> Response {
+    let args: proto::Workspace = match read_json(req).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    match state.registry.create(args) {
+        Ok(ws) => json_response(StatusCode::OK, &ws),
+        Err(e) => registry_err_response(e),
+    }
+}
+
+async fn get_workspace(State(state): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    match state.registry.get(&id) {
+        Ok(ws) => json_response(StatusCode::OK, &ws),
+        Err(e) => registry_err_response(e),
+    }
+}
+
+async fn delete_workspace(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<ClientIdQuery>,
+) -> Response {
+    match state.registry.delete(&id, &q.client_id) {
+        Ok(()) => Response::new(Body::empty()),
+        Err(e) => registry_err_response(e),
+    }
+}
+
+async fn set_current_session_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<ClientIdQuery>,
+    req: Request,
+) -> Response {
+    let body: proto::CurrentSession = match read_json(req).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    // Go reads client_id from the query; the body only carries the
+    // session id.
+    match state
+        .registry
+        .set_current_session(&id, &q.client_id, &body.session_id)
+    {
+        Ok(()) => Response::new(Body::empty()),
+        Err(e) => registry_err_response(e),
+    }
+}
+
+async fn get_host_context(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match state.registry.host_context(&id) {
+        Ok(ctx) => json_response(StatusCode::OK, &ctx),
+        Err(e) => registry_err_response(e),
+    }
+}
+
+async fn set_host_context(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    req: Request,
+) -> Response {
+    let ctx: proto::HostContext = match read_json(req).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    match state.registry.set_host_context(&id, ctx) {
+        Ok(()) => Response::new(Body::empty()),
+        Err(e) => registry_err_response(e),
+    }
+}
+
+async fn get_config(State(state): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    match state.registry.get(&id) {
+        Ok(ws) => {
+            let cfg = ws
+                .config
+                .unwrap_or_else(|| Value::Object(Default::default()));
+            json_response(StatusCode::OK, &cfg)
+        }
+        Err(e) => registry_err_response(e),
+    }
+}
+
+async fn post_config_set(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    req: Request,
+) -> Response {
+    let body: ConfigSetRequest = match read_json(req).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    match state.registry.config_apply_set(&id, &body.key, body.value) {
+        Ok(v) => json_response(StatusCode::OK, &v),
+        Err(e) => registry_err_response(e),
+    }
+}
+
+async fn post_config_remove(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    req: Request,
+) -> Response {
+    let body: ConfigRemoveRequest = match read_json(req).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    match state.registry.config_apply_remove(&id, &body.key) {
+        Ok(v) => json_response(StatusCode::OK, &v),
+        Err(e) => registry_err_response(e),
+    }
+}
+
+async fn post_config_model(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    req: Request,
+) -> Response {
+    let body: ConfigModelRequest = match read_json(req).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let model_value = if let Some(cfg) = body.model_cfg {
+        cfg
+    } else if !body.model.is_null() {
+        body.model.clone()
+    } else if !body.provider.is_empty() {
+        serde_json::json!({"model": body.model, "provider": body.provider})
+    } else {
+        body.model.clone()
+    };
+    let value = if model_value.is_string() || model_value.is_object() {
+        model_value
+    } else {
+        serde_json::json!({"model": model_value, "provider": body.provider})
+    };
+    match state.registry.config_apply_model(&id, &value) {
+        Ok(v) => json_response(StatusCode::OK, &v),
+        Err(e) => registry_err_response(e),
+    }
+}
+
+async fn delete_client(
+    State(state): State<AppState>,
+    AxumPath(client_id): AxumPath<String>,
+) -> Response {
+    match state.registry.retire_client(&client_id) {
+        Ok(()) => Response::new(Body::empty()),
+        Err(e) => registry_err_response(e),
+    }
+}
+
+fn db_session_to_proto(s: &db::Session, is_busy: bool, attached_clients: i64) -> proto::Session {
+    proto::Session {
+        id: s.id.clone(),
+        parent_session_id: s.parent_session_id.clone().unwrap_or_default(),
+        title: s.title.clone(),
+        message_count: s.message_count,
+        prompt_tokens: s.prompt_tokens,
+        completion_tokens: s.completion_tokens,
+        estimated_usage: false,
+        summary_message_id: s.summary_message_id.clone().unwrap_or_default(),
+        cost: s.cost,
+        channel: s.channel.clone().unwrap_or_default(),
+        directory: s.directory.clone().unwrap_or_default(),
+        created_at: s.created_at,
+        updated_at: s.updated_at,
+        is_busy,
+        attached_clients,
+    }
+}
+
+fn db_message_to_proto(m: db::Message) -> proto::Message {
+    let parts: Vec<proto::ContentPart> = serde_json::from_str(&m.parts).unwrap_or_default();
+    proto::Message {
+        id: m.id,
+        role: m.role,
+        session_id: m.session_id,
+        parts,
+        model: m.model.unwrap_or_default(),
+        model_name: m.model_name.unwrap_or_default(),
+        provider: m.provider.unwrap_or_default(),
+        prism_model_id: m.prism_model_id.unwrap_or_default(),
+        prism_model_name: m.prism_model_name.unwrap_or_default(),
+        prism_hypercredit_savings: m.prism_hypercredit_savings,
+        prism_dollar_savings: m.prism_dollar_savings,
+        created_at: m.created_at,
+        updated_at: m.updated_at,
+        is_summary_message: m.is_summary_message != 0,
+    }
+}
+
+async fn list_sessions(State(state): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    let result = state.registry.with_db(&id, |db| {
+        db.list_sessions()
+            .map_err(|e| RegistryError::Db(e.to_string()))
+    });
+    match result {
+        Ok(rows) => {
+            let out: Vec<proto::Session> = rows
+                .iter()
+                .map(|s| {
+                    let (busy, attached) = state.registry.session_flags(&id, &s.id);
+                    db_session_to_proto(s, busy, attached)
+                })
+                .collect();
+            json_response(StatusCode::OK, &out)
+        }
+        Err(e) => registry_err_response(e),
+    }
+}
+
+async fn create_session_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    req: Request,
+) -> Response {
+    let body: proto::Session = match read_json(req).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    let sid = if body.id.is_empty() {
+        crush_supervisor::workspace::new_uuid()
+    } else {
+        body.id.clone()
+    };
+    let params = CreateSessionParams {
+        id: sid.clone(),
+        parent_session_id: if body.parent_session_id.is_empty() {
+            None
+        } else {
+            Some(body.parent_session_id.clone())
+        },
+        title: body.title.clone(),
+        message_count: body.message_count,
+        prompt_tokens: body.prompt_tokens,
+        completion_tokens: body.completion_tokens,
+        cost: body.cost,
+        directory: if body.directory.is_empty() {
+            None
+        } else {
+            Some(body.directory.clone())
+        },
+    };
+    let result = state.registry.with_db(&id, |db| {
+        db.create_session(&params)
+            .map_err(|e| RegistryError::Db(e.to_string()))
+    });
+    match result {
+        Ok(s) => {
+            let (busy, attached) = state.registry.session_flags(&id, &s.id);
+            json_response(StatusCode::OK, &db_session_to_proto(&s, busy, attached))
+        }
+        Err(e) => registry_err_response(e),
+    }
+}
+
+async fn get_session_handler(
+    State(state): State<AppState>,
+    AxumPath((id, session_id)): AxumPath<(String, String)>,
+) -> Response {
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    let result = state.registry.with_db(&id, |db| {
+        db.get_session(&session_id)
+            .map_err(|e| RegistryError::Db(e.to_string()))
+    });
+    match result {
+        Ok(Some(s)) => {
+            let (busy, attached) = state.registry.session_flags(&id, &s.id);
+            json_response(StatusCode::OK, &db_session_to_proto(&s, busy, attached))
+        }
+        Ok(None) => registry_err_response(RegistryError::NotFound),
+        Err(e) => registry_err_response(e),
+    }
+}
+
+async fn put_session_handler(
+    State(state): State<AppState>,
+    AxumPath((id, session_id)): AxumPath<(String, String)>,
+    req: Request,
+) -> Response {
+    let body: proto::Session = match read_json(req).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    let existing = match state.registry.with_db(&id, |db| {
+        db.get_session(&session_id)
+            .map_err(|e| RegistryError::Db(e.to_string()))
+    }) {
+        Ok(Some(s)) => s,
+        Ok(None) => return registry_err_response(RegistryError::NotFound),
+        Err(e) => return registry_err_response(e),
+    };
+    let params = UpdateSessionParams {
+        id: session_id.clone(),
+        parent_session_id: if body.parent_session_id.is_empty() {
+            existing.parent_session_id.clone()
+        } else {
+            Some(body.parent_session_id.clone())
+        },
+        title: if body.title.is_empty() {
+            existing.title.clone()
+        } else {
+            body.title.clone()
+        },
+        message_count: body.message_count,
+        prompt_tokens: body.prompt_tokens,
+        completion_tokens: body.completion_tokens,
+        cost: body.cost,
+        summary_message_id: if body.summary_message_id.is_empty() {
+            existing.summary_message_id.clone()
+        } else {
+            Some(body.summary_message_id.clone())
+        },
+        channel: if body.channel.is_empty() {
+            existing.channel.clone()
+        } else {
+            Some(body.channel.clone())
+        },
+        directory: if body.directory.is_empty() {
+            existing.directory.clone()
+        } else {
+            Some(body.directory.clone())
+        },
+    };
+    let result = state.registry.with_db(&id, |db| {
+        db.update_session(&params)
+            .map_err(|e| RegistryError::Db(e.to_string()))
+    });
+    match result {
+        Ok(s) => {
+            let (busy, attached) = state.registry.session_flags(&id, &s.id);
+            json_response(StatusCode::OK, &db_session_to_proto(&s, busy, attached))
+        }
+        Err(e) => registry_err_response(e),
+    }
+}
+
+async fn delete_session_handler(
+    State(state): State<AppState>,
+    AxumPath((id, session_id)): AxumPath<(String, String)>,
+) -> Response {
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    let result = state.registry.with_db(&id, |db| {
+        db.delete_session(&session_id)
+            .map_err(|e| RegistryError::Db(e.to_string()))
+    });
+    match result {
+        Ok(()) => Response::new(Body::empty()),
+        Err(e) => registry_err_response(e),
+    }
+}
+
+async fn list_messages(
+    State(state): State<AppState>,
+    AxumPath((id, session_id)): AxumPath<(String, String)>,
+) -> Response {
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    let result = state.registry.with_db(&id, |db| {
+        db.list_messages(&session_id)
+            .map_err(|e| RegistryError::Db(e.to_string()))
+    });
+    match result {
+        Ok(rows) => {
+            let out: Vec<proto::Message> = rows.into_iter().map(db_message_to_proto).collect();
+            json_response(StatusCode::OK, &out)
+        }
+        Err(e) => registry_err_response(e),
+    }
+}
+
+async fn create_message_handler(
+    State(state): State<AppState>,
+    AxumPath((id, session_id)): AxumPath<(String, String)>,
+    req: Request,
+) -> Response {
+    let body: proto::CreateMessageParams = match read_json(req).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    let parts_json = serde_json::to_string(&body.parts).unwrap_or_else(|_| "[]".to_string());
+    let params = db::CreateMessageParams {
+        id: crush_supervisor::workspace::new_uuid(),
+        session_id: session_id.clone(),
+        role: body.role.clone(),
+        parts: parts_json,
+        model: if body.model.is_empty() {
+            None
+        } else {
+            Some(body.model.clone())
+        },
+        model_name: if body.model_name.is_empty() {
+            None
+        } else {
+            Some(body.model_name.clone())
+        },
+        provider: if body.provider.is_empty() {
+            None
+        } else {
+            Some(body.provider.clone())
+        },
+        is_summary_message: 0,
+    };
+    let result = state.registry.with_db(&id, |db| {
+        db.create_message(&params)
+            .map_err(|e| RegistryError::Db(e.to_string()))
+    });
+    match result {
+        Ok(m) => json_response(StatusCode::OK, &db_message_to_proto(m)),
+        Err(e) => registry_err_response(e),
+    }
 }
 
 async fn handle_health(State(state): State<AppState>) -> Response {

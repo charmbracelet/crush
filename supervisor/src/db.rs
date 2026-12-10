@@ -296,10 +296,26 @@ impl fmt::Debug for Db {
 }
 
 pub fn open(data_dir: &Path) -> Result<Db, DbError> {
+    open_inner(data_dir, true)
+}
+
+/// Opens a handle on the shared database file without taking the
+/// data-directory lock. Used by the supervisor registry, which owns
+/// the lock lifecycle itself and keeps one handle per workspace on
+/// the shared file; closing a workspace drops only its handle.
+pub fn open_shared(data_dir: &Path) -> Result<Db, DbError> {
+    open_inner(data_dir, false)
+}
+
+fn open_inner(data_dir: &Path, acquire_lock: bool) -> Result<Db, DbError> {
     std::fs::create_dir_all(data_dir)?;
 
-    let lock_path = data_dir.join(LOCK_FILE);
-    let lock_file = acquire_data_dir_lock(&lock_path, data_dir)?;
+    let lock_file = if acquire_lock {
+        let lock_path = data_dir.join(LOCK_FILE);
+        acquire_data_dir_lock(&lock_path, data_dir)?
+    } else {
+        None
+    };
 
     let db_path = data_dir.join(DB_FILE);
     let mut conn = Connection::open(&db_path)?;
@@ -568,6 +584,21 @@ fn run_migrations(conn: &mut Connection) -> Result<(), DbError> {
 const SESSION_COLUMNS: &str = "id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, directory";
 const MESSAGE_COLUMNS: &str = "id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings, model_name";
 
+/// Parameters for updating a session row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdateSessionParams {
+    pub id: String,
+    pub parent_session_id: Option<String>,
+    pub title: String,
+    pub message_count: i64,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub cost: f64,
+    pub summary_message_id: Option<String>,
+    pub channel: Option<String>,
+    pub directory: Option<String>,
+}
+
 impl Db {
     pub fn create_session(&self, p: &CreateSessionParams) -> Result<Session, DbError> {
         let sql = format!(
@@ -611,6 +642,29 @@ impl Db {
             out.push(Session::from_row(row)?);
         }
         Ok(out)
+    }
+
+    pub fn update_session(&self, p: &UpdateSessionParams) -> Result<Session, DbError> {
+        let sql = format!(
+            "UPDATE sessions SET parent_session_id = ?, title = ?, message_count = ?, prompt_tokens = ?, completion_tokens = ?, cost = ?, summary_message_id = ?, channel = ?, directory = ?, updated_at = strftime('%s', 'now') WHERE id = ? RETURNING {SESSION_COLUMNS}"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let s = stmt.query_row(
+            params![
+                p.parent_session_id,
+                p.title,
+                p.message_count,
+                p.prompt_tokens,
+                p.completion_tokens,
+                p.cost,
+                p.summary_message_id,
+                p.channel,
+                p.directory,
+                p.id
+            ],
+            Session::from_row,
+        )?;
+        Ok(s)
     }
 
     pub fn delete_session(&self, id: &str) -> Result<(), DbError> {

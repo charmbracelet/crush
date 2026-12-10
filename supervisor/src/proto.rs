@@ -280,7 +280,9 @@ pub struct RunComplete {
 /// as in Go.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Session {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub parent_session_id: String,
     pub title: String,
     #[serde(default)]
@@ -291,6 +293,7 @@ pub struct Session {
     pub completion_tokens: i64,
     #[serde(default, skip_serializing_if = "bool_is_false")]
     pub estimated_usage: bool,
+    #[serde(default)]
     pub summary_message_id: String,
     #[serde(default)]
     pub cost: f64,
@@ -357,7 +360,9 @@ pub struct AgentDef {
 /// omitzero tools, csync providers) is not re-modeled here.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub path: String,
     #[serde(default, skip_serializing_if = "str_is_empty")]
     pub permission_mode: String,

@@ -320,7 +320,7 @@ fn version_has_go_version_info_keys() {
 fn unknown_route_answers_501_json() {
     let mut server = Server::spawn();
 
-    for path in ["/v1/workspaces", "/v1/nope", "/"] {
+    for path in ["/v1/nope", "/"] {
         let (status, body) = http(&server, "GET", path, None).expect("unknown route");
         assert_eq!(status, 501, "{path} must answer 501 before implementation");
         let v = json(&body);
@@ -334,20 +334,53 @@ fn unknown_route_answers_501_json() {
     server.shutdown_and_wait();
 }
 
-#[test]
-fn shutdown_if_idle_is_409_until_registry_arrives() {
-    let mut server = Server::spawn();
+const CLIENT_ID: &str = "550e8400-e29b-41d4-a716-446655440000";
+const CLIENT_ID_2: &str = "550e8400-e29b-41d4-a716-446655440001";
 
-    // Known gap closed by the workspace registry task: with no
-    // registry yet, the idle check always declines.
+fn create_workspace(server: &Server, path: &str, client_id: &str) -> (u16, serde_json::Value) {
+    let body = format!(
+        r#"{{"path":{path:?},"client_id":{client_id:?},"config":{{"options":{{"retry_max_attempts":1}}}},"agents":{{"coder":{{"id":"coder","model":"large"}}}}}}"#
+    );
+    let (status, resp) = http(server, "POST", "/v1/workspaces", Some(&body)).expect("create ws");
+    (status, json(&resp))
+}
+
+#[test]
+fn shutdown_if_idle_with_zero_workspaces_is_200() {
+    let mut server = Server::spawn();
+    let (status, _) = http(
+        &server,
+        "POST",
+        "/v1/control",
+        Some(r#"{"command":"shutdown_if_idle"}"#),
+    )
+    .expect("control shutdown_if_idle idle");
+    assert_eq!(
+        status, 200,
+        "shutdown_if_idle with zero workspaces must be 200"
+    );
+    server.shutdown_and_wait();
+}
+
+#[test]
+fn shutdown_if_idle_is_409_until_registry_drains() {
+    let mut server = Server::spawn();
+    let path = server.data_dir.display().to_string();
+    let (status, ws) = create_workspace(&server, &path, CLIENT_ID);
+    assert_eq!(status, 200, "create workspace: {ws}");
+    let ws_id = ws["id"].as_str().expect("ws id").to_string();
+
     let (status, body) = http(
         &server,
         "POST",
         "/v1/control",
         Some(r#"{"command":"shutdown_if_idle"}"#),
     )
-    .expect("control shutdown_if_idle");
-    assert_eq!(status, 409, "shutdown_if_idle must decline with 409");
+    .expect("control shutdown_if_idle hosting");
+    assert_eq!(
+        status, 409,
+        "shutdown_if_idle must decline with 409 while hosting"
+    );
     let v = json(&body);
     assert_eq!(
         v.get("message").and_then(|m| m.as_str()),
@@ -361,6 +394,238 @@ fn shutdown_if_idle_is_409_until_registry_arrives() {
         status, 200,
         "health must stay 200 after a declined shutdown"
     );
+
+    // Draining the only workspace makes it idle again.
+    let del_path = format!("/v1/workspaces/{ws_id}?client_id={CLIENT_ID}");
+    let (status, _) = http(&server, "DELETE", &del_path, None).expect("delete ws");
+    assert_eq!(status, 200, "delete workspace must succeed");
+
+    let (status, _) = http(
+        &server,
+        "POST",
+        "/v1/control",
+        Some(r#"{"command":"shutdown_if_idle"}"#),
+    )
+    .expect("control shutdown_if_idle drained");
+    assert_eq!(status, 200, "shutdown_if_idle after drain must be 200");
+
+    server.shutdown_and_wait();
+}
+
+#[test]
+fn workspace_create_get_and_first_wins_duplicate() {
+    let mut server = Server::spawn();
+    let path = server.data_dir.display().to_string();
+
+    let (status, ws) = create_workspace(&server, &path, CLIENT_ID);
+    assert_eq!(status, 200, "create workspace: {ws}");
+    let ws_id = ws["id"].as_str().expect("ws id").to_string();
+    assert!(!ws_id.is_empty());
+    assert_eq!(ws["agents"]["coder"]["id"], "coder", "agents echoed: {ws}");
+
+    let get_path = format!("/v1/workspaces/{ws_id}");
+    let (status, body) = http(&server, "GET", &get_path, None).expect("get ws");
+    assert_eq!(status, 200);
+    assert_eq!(json(&body)["id"], ws_id);
+
+    let (status, body) = http(&server, "GET", "/v1/workspaces", None).expect("list ws");
+    assert_eq!(status, 200);
+    let list = json(&body);
+    assert!(
+        list.as_array().unwrap().iter().any(|w| w["id"] == ws_id),
+        "list must contain ws: {body}"
+    );
+
+    // Duplicate create at the same path returns the same workspace.
+    let (status, dup) = create_workspace(&server, &path, CLIENT_ID_2);
+    assert_eq!(status, 200, "duplicate create: {dup}");
+    assert_eq!(
+        dup["id"], ws_id,
+        "first-wins duplicate must return existing"
+    );
+
+    // Missing workspace is 404.
+    let (status, _) = http(&server, "GET", "/v1/workspaces/nope", None).expect("get missing");
+    assert_eq!(status, 404);
+
+    // Empty path is refused.
+    let (status, _) = http(
+        &server,
+        "POST",
+        "/v1/workspaces",
+        Some(&format!(r#"{{"client_id":"{CLIENT_ID}"}}"#)),
+    )
+    .expect("empty path create");
+    assert_eq!(status, 400);
+
+    server.shutdown_and_wait();
+}
+
+#[test]
+fn workspace_session_and_messages_round_trip() {
+    let mut server = Server::spawn();
+    let path = server.data_dir.display().to_string();
+    let (status, ws) = create_workspace(&server, &path, CLIENT_ID);
+    assert_eq!(status, 200, "create workspace: {ws}");
+    let ws_id = ws["id"].as_str().expect("ws id").to_string();
+
+    let sessions_path = format!("/v1/workspaces/{ws_id}/sessions");
+    let (status, body) = http(
+        &server,
+        "POST",
+        &sessions_path,
+        Some(r#"{"title":"First"}"#),
+    )
+    .expect("create session");
+    assert_eq!(status, 200, "create session: {status} {body}");
+    let sess = json(&body);
+    let sid = sess["id"].as_str().expect("session id").to_string();
+    assert!(!sid.is_empty());
+
+    let (status, body) = http(&server, "GET", &sessions_path, None).expect("list sessions");
+    assert_eq!(status, 200);
+    let list = json(&body);
+    let found = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == sid)
+        .expect("session in list");
+    assert_eq!(found["is_busy"], false, "new session not busy: {body}");
+    assert_eq!(found["attached_clients"], 0, "no attached clients: {body}");
+
+    let msgs_path = format!("/v1/workspaces/{ws_id}/sessions/{sid}/messages");
+    let (status, body) = http(
+        &server,
+        "POST",
+        &msgs_path,
+        Some(r#"{"role":"user","parts":[{"text":"hello"}],"model":"","provider":""}"#),
+    )
+    .expect("create message");
+    assert_eq!(status, 200, "create message: {status} {body}");
+
+    let (status, body) = http(&server, "GET", &msgs_path, None).expect("list messages");
+    assert_eq!(status, 200);
+    let msgs = json(&body);
+    assert_eq!(msgs.as_array().unwrap().len(), 1, "one message: {body}");
+    assert_eq!(msgs[0]["role"], "user");
+    assert_eq!(
+        msgs[0]["parts"][0]["data"]["text"], "hello",
+        "message part: {body}"
+    );
+
+    // History mirrors messages.
+    let hist_path = format!("/v1/workspaces/{ws_id}/sessions/{sid}/history");
+    let (status, body) = http(&server, "GET", &hist_path, None).expect("history");
+    assert_eq!(status, 200);
+    assert_eq!(json(&body).as_array().unwrap().len(), 1);
+
+    // PUT updates the title; DELETE removes the session.
+    let sess_path = format!("/v1/workspaces/{ws_id}/sessions/{sid}");
+    let (status, body) =
+        http(&server, "PUT", &sess_path, Some(r#"{"title":"Renamed"}"#)).expect("put session");
+    assert_eq!(status, 200, "put session: {status} {body}");
+    assert_eq!(json(&body)["title"], "Renamed");
+
+    let (status, _) = http(&server, "DELETE", &sess_path, None).expect("delete session");
+    assert_eq!(status, 200);
+    let (status, _) = http(&server, "GET", &sess_path, None).expect("get deleted session");
+    assert_eq!(status, 404);
+
+    server.shutdown_and_wait();
+}
+
+#[test]
+fn workspace_config_set_get_remove_and_model() {
+    let mut server = Server::spawn();
+    let path = server.data_dir.display().to_string();
+    let (status, ws) = create_workspace(&server, &path, CLIENT_ID);
+    assert_eq!(status, 200, "create workspace: {ws}");
+    let ws_id = ws["id"].as_str().expect("ws id").to_string();
+
+    let cfg_path = format!("/v1/workspaces/{ws_id}/config");
+    let (status, body) = http(&server, "GET", &cfg_path, None).expect("get config");
+    assert_eq!(status, 200);
+    assert_eq!(
+        json(&body)["options"]["retry_max_attempts"],
+        1,
+        "config echoed: {body}"
+    );
+
+    let set_path = format!("/v1/workspaces/{ws_id}/config/set");
+    let (status, body) = http(
+        &server,
+        "POST",
+        &set_path,
+        Some(r#"{"key":"options.retry_initial_delay","value":"500ms"}"#),
+    )
+    .expect("config set");
+    assert_eq!(status, 200, "config set: {status} {body}");
+
+    let (status, body) = http(&server, "GET", &cfg_path, None).expect("get config after set");
+    assert_eq!(status, 200);
+    assert_eq!(
+        json(&body)["options"]["retry_initial_delay"],
+        "500ms",
+        "set reflected: {body}"
+    );
+
+    let model_path = format!("/v1/workspaces/{ws_id}/config/model");
+    let (status, body) = http(
+        &server,
+        "POST",
+        &model_path,
+        Some(r#"{"model_cfg":{"model":"m1","provider":"p1"}}"#),
+    )
+    .expect("config model");
+    assert_eq!(status, 200, "config model: {status} {body}");
+
+    let (status, body) = http(&server, "GET", &cfg_path, None).expect("get config after model");
+    assert_eq!(status, 200);
+    assert_eq!(
+        json(&body)["model_cfg"]["model"],
+        "m1",
+        "model applied: {body}"
+    );
+
+    let remove_path = format!("/v1/workspaces/{ws_id}/config/remove");
+    let (status, body) = http(
+        &server,
+        "POST",
+        &remove_path,
+        Some(r#"{"key":"options.retry_initial_delay"}"#),
+    )
+    .expect("config remove");
+    assert_eq!(status, 200, "config remove: {status} {body}");
+
+    let (status, body) = http(&server, "GET", &cfg_path, None).expect("get config after remove");
+    assert_eq!(status, 200);
+    assert!(
+        json(&body)["options"].get("retry_initial_delay").is_none(),
+        "removed key gone: {body}"
+    );
+
+    // Host context round-trips.
+    let hc_path = format!("/v1/workspaces/{ws_id}/host-context");
+    let (status, _) = http(
+        &server,
+        "POST",
+        &hc_path,
+        Some(r#"{"active_file":"main.go","line":3}"#),
+    )
+    .expect("post host-context");
+    assert_eq!(status, 200);
+    let (status, body) = http(&server, "GET", &hc_path, None).expect("get host-context");
+    assert_eq!(status, 200);
+    assert_eq!(json(&body)["active_file"], "main.go");
+
+    // Retiring the client refuses later creates and releases claims.
+    let client_path = format!("/v1/clients/{CLIENT_ID}");
+    let (status, _) = http(&server, "DELETE", &client_path, None).expect("delete client");
+    assert_eq!(status, 200);
+    let (status, _) =
+        http(&server, "GET", &format!("/v1/workspaces/{ws_id}"), None).expect("ws after retire");
+    assert_eq!(status, 404, "retiring sole client removes workspace");
 
     server.shutdown_and_wait();
 }

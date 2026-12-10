@@ -40,7 +40,11 @@ async fn main() -> ExitCode {
     }
     eprintln!("Starting Crush supervisor... addr={host}");
 
-    let state = server::AppState::for_host(&host);
+    let data_dir = args
+        .data_dir
+        .clone()
+        .unwrap_or_else(|| std::path::PathBuf::from(".crush"));
+    let state = server::AppState::for_host_with_data_dir(&host, data_dir);
     match server::serve(host, state).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

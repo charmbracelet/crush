@@ -40,10 +40,11 @@ async fn main() -> ExitCode {
     }
     eprintln!("Starting Crush supervisor... addr={host}");
 
-    let data_dir = args
-        .data_dir
-        .clone()
-        .unwrap_or_else(|| std::path::PathBuf::from(".crush"));
+    // Server-level --data-dir only; workspace DBs resolve their
+    // directory per workspace at create time, never from the
+    // supervisor's cwd (`.crush` here would put every DB in the
+    // cache server's directory).
+    let data_dir = args.data_dir.clone().unwrap_or_default();
     let state = if args.explicit {
         eprintln!("Explicit server: idle shutdown disabled, workspaces stay hosted");
         server::AppState::explicit_for_host_with_data_dir(&host, data_dir)

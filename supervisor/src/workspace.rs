@@ -8,11 +8,13 @@
 //! already runs the per-workspace cancel hook later tasks will wire
 //! runs into, and closes the workspace's DB handle.
 //!
-//! Each workspace owns a `Db` handle on the shared data directory.
-//! The Go server instead locks the whole data directory per
-//! workspace; the Rust `Db` opens its own connection and, when
-//! `CRUSH_SKIP_DATADIR_LOCK` is set (as the e2e harness does), skips
-//! that lock, so several workspaces may share one file.
+//! Each workspace's DB lives in its own resolved data directory
+//! (see `resolve_data_dir`), and workspaces that resolve to the
+//! same directory share one pooled, flock-locked connection via
+//! [`crate::db::DbPool`] — mirroring Go's per-workspace
+//! `db.Connect(..., WithDataDirLock(true))` over its refcounted
+//! pool. The server-level data directory carried by the registry
+//! is never a workspace DB fallback.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -21,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 
 use crate::config_sync::ConfigSnapshot;
-use crate::db::{self, Db};
+use crate::db::{self, Db, DbPool};
 use crate::proto;
 
 /// Why a registry operation failed. `Display` strings mirror the Go
@@ -120,8 +122,13 @@ pub struct Workspace {
     /// Host theme name set via the theme endpoints (Task 6 scope; the
     /// value is stored so later tasks can serve it). Empty when unset.
     pub host_theme: String,
-    /// DB handle on the shared data directory; closed on delete.
-    db: Option<Db>,
+    /// Pool key of this workspace's resolved data directory; the
+    /// shared pooled connection is released (last ref closes it
+    /// and drops the directory lock) when the workspace shuts down.
+    db_dir: Option<PathBuf>,
+    /// The registry's DB pool, held so `shutdown` can release this
+    /// workspace's reference without registry access.
+    db_pool: Option<Arc<DbPool>>,
     /// Cancel hooks for runs hosted by this workspace. Runs arrive in
     /// Task 8; delete fires every hook before closing the DB handle.
     pub run_cancels: Vec<Box<dyn FnOnce() + Send>>,
@@ -171,20 +178,30 @@ impl Workspace {
             .count() as i64
     }
 
-    /// Cancels hosted runs and closes the DB handle. Called once when
-    /// the workspace leaves the registry.
+    /// Cancels hosted runs and releases this workspace's pooled DB
+    /// reference. Called once when the workspace leaves the
+    /// registry; the last release for a data directory closes the
+    /// shared connection and releases its lock.
     pub fn shutdown(&mut self) {
         let cancels: Vec<Box<dyn FnOnce() + Send>> = std::mem::take(&mut self.run_cancels);
         for cancel in cancels {
             cancel();
         }
-        self.db = None;
+        if let Some(key) = self.db_dir.take()
+            && let Some(pool) = self.db_pool.take()
+        {
+            pool.release(&key);
+        }
     }
 
     /// Returns the workspace's proto view, with the synced config
-    /// snapshot reflected into the `config` field.
+    /// snapshot reflected into the `config` field. The creator's
+    /// `env` is stripped (Go parity: proto responses must not leak
+    /// workspace Env); the internal copy is kept for first-wins
+    /// mismatch logging on duplicate creates.
     pub fn to_proto(&self) -> proto::Workspace {
         let mut out = self.proto.clone();
+        out.env.clear();
         let snapshot_nonempty = match self.config.as_value() {
             Value::Object(map) => !map.is_empty(),
             Value::Null => false,
@@ -221,8 +238,14 @@ struct RegistryInner {
 #[derive(Clone)]
 pub struct Registry {
     inner: Arc<Mutex<RegistryInner>>,
-    /// Shared data directory every workspace DB opens on.
+    /// Server-level data directory from `--data-dir`. Retained for
+    /// constructor compatibility only: workspace DBs resolve their
+    /// directory per workspace (see `resolve_data_dir`), never
+    /// from this value.
     data_dir: PathBuf,
+    /// Refcounted pool of locked, shared DB connections keyed by
+    /// resolved per-workspace data directory.
+    db_pool: Arc<DbPool>,
     /// Busy-session probe set: `(workspace_id, session_id)` pairs a
     /// run supervisor currently reports busy (active or accepted).
     /// A leaf lock: it is never held while acquiring another lock,
@@ -238,13 +261,14 @@ impl std::fmt::Debug for Registry {
 
 impl Default for Registry {
     fn default() -> Self {
-        Self::new(PathBuf::from(".crush"))
+        Self::new(PathBuf::new())
     }
 }
 
 impl Registry {
-    /// Creates an empty registry whose workspace DBs open under
-    /// `data_dir`.
+    /// Creates an empty registry. `data_dir` is the server-level
+    /// directory (kept for compatibility); workspace DBs resolve
+    /// per workspace at create time.
     pub fn new(data_dir: PathBuf) -> Self {
         Self::for_data_dir(data_dir, true, true)
     }
@@ -268,6 +292,7 @@ impl Registry {
                 auto_close,
             })),
             data_dir,
+            db_pool: Arc::new(DbPool::new()),
             session_busy: Arc::new(Mutex::new(HashSet::new())),
         }
     }
@@ -332,15 +357,22 @@ impl Registry {
         client_id: &str,
         key: &str,
     ) -> Result<proto::Workspace, RegistryError> {
-        let db_handle =
-            db::open_shared(&self.data_dir).map_err(|e| RegistryError::Db(e.to_string()))?;
+        // Per-workspace data directory (Go parity: `config.Init`
+        // resolves it from the workspace path, the client's
+        // `--data-dir`, and the config snapshot). Opening goes
+        // through the refcounted pool, which takes the directory
+        // flock on first use — a `DataDirLocked` failure (with the
+        // owner pid) surfaces verbatim as the create error.
+        let resolved_dir = resolve_data_dir(args, key);
+        let db_key = self
+            .db_pool
+            .acquire(&resolved_dir)
+            .map_err(|e| RegistryError::Db(e.to_string()))?;
         let id = new_uuid();
         let config = ConfigSnapshot::new(args.config.clone());
         let mut proto_ws = args.clone();
         proto_ws.id = id.clone();
-        if proto_ws.data_dir.is_empty() {
-            proto_ws.data_dir = self.data_dir.display().to_string();
-        }
+        proto_ws.data_dir = resolved_dir.display().to_string();
         if proto_ws.version.is_empty() {
             proto_ws.version = env!("CARGO_PKG_VERSION").to_string();
         }
@@ -354,7 +386,8 @@ impl Registry {
             clients: HashMap::new(),
             host_context: proto::HostContext::default(),
             host_theme: String::new(),
-            db: Some(db_handle),
+            db_dir: Some(db_key),
+            db_pool: Some(self.db_pool.clone()),
             run_cancels: Vec::new(),
             auto_approved_sessions: HashSet::new(),
         };
@@ -597,7 +630,9 @@ impl Registry {
         })
     }
 
-    /// Runs `f` with workspace `workspace_id`'s DB handle.
+    /// Runs `f` with workspace `workspace_id`'s pooled DB handle.
+    /// The registry lock is held first, then the pool lock, so
+    /// lock ordering is always registry -> pool.
     pub fn with_db<R>(
         &self,
         workspace_id: &str,
@@ -608,8 +643,10 @@ impl Registry {
             .workspaces
             .get(workspace_id)
             .ok_or(RegistryError::NotFound)?;
-        let db = ws.db.as_ref().ok_or(RegistryError::NotFound)?;
-        f(db)
+        let key = ws.db_dir.as_ref().ok_or(RegistryError::NotFound)?;
+        self.db_pool
+            .with_db(key, f)
+            .ok_or(RegistryError::NotFound)?
     }
 
     /// Applies a `config/set` mutation to the workspace snapshot.
@@ -854,7 +891,8 @@ impl Registry {
         self.len() == 0
     }
 
-    /// Shared data directory the registry opens workspace DBs under.
+    /// Server-level data directory carried by the registry. Not
+    /// used to open workspace DBs (those resolve per workspace).
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
     }
@@ -968,6 +1006,43 @@ fn clean_lexically(path: &Path) -> PathBuf {
     out
 }
 
+/// Mirrors Go's `filepathext.SmartJoin`: an absolute second path
+/// wins as-is; a relative one is joined onto the first. The result
+/// is lexically cleaned, as Go's `filepath.Clean(SmartJoin(...))`.
+fn smart_join(one: &Path, two: &str) -> PathBuf {
+    let two_path = Path::new(two);
+    if two_path.is_absolute() {
+        clean_lexically(two_path)
+    } else {
+        clean_lexically(&one.join(two_path))
+    }
+}
+
+/// Resolves a workspace's DB directory the way Go does
+/// (`config.Init(args.Path, args.DataDir)` then
+/// `Clean(SmartJoin(workingDir, dataDir))`): the client snapshot's
+/// `options.data_directory` when present (the Go client sends it
+/// already resolved absolute), else `SmartJoin(path, args.data_dir)`
+/// when the client passed one, else `<path>/.crush`. `key` is the
+/// resolved absolute workspace path used as the join base.
+fn resolve_data_dir(args: &proto::Workspace, key: &str) -> PathBuf {
+    let base = Path::new(key);
+    let snapshot_dir = args
+        .config
+        .as_ref()
+        .and_then(|cfg| cfg.get("options"))
+        .and_then(|opts| opts.get("data_directory"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty());
+    if let Some(dir) = snapshot_dir {
+        return smart_join(base, dir);
+    }
+    if !args.data_dir.trim().is_empty() {
+        return smart_join(base, &args.data_dir);
+    }
+    base.join(".crush")
+}
+
 /// Reports why a duplicate create may not join `existing`: channels
 /// must match exactly, and prompts must match when the caller asked
 /// for some. Mirrors Go's `joinMismatch`.
@@ -1019,5 +1094,106 @@ mod tests {
         let key = resolve_key("relative/dir");
         assert!(Path::new(&key).is_absolute(), "key must be absolute: {key}");
         assert!(!key.contains(".."), "key must be clean: {key}");
+    }
+
+    #[test]
+    fn resolve_data_dir_precedence_matches_go() {
+        let base = "/proj";
+        // Snapshot absolute wins over args.data_dir.
+        let args = proto::Workspace {
+            config: Some(serde_json::json!({"options": {"data_directory": "/abs/state"}})),
+            data_dir: "custom".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(resolve_data_dir(&args, base), PathBuf::from("/abs/state"));
+        // Snapshot relative joins onto the workspace path.
+        let args = proto::Workspace {
+            config: Some(serde_json::json!({"options": {"data_directory": "state"}})),
+            data_dir: "custom".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(resolve_data_dir(&args, base), PathBuf::from("/proj/state"));
+        // Empty snapshot value falls through to args.data_dir.
+        let args = proto::Workspace {
+            config: Some(serde_json::json!({"options": {"data_directory": ""}})),
+            data_dir: "custom".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_data_dir(&args, base),
+            PathBuf::from("/proj/custom")
+        );
+        // Absolute args.data_dir is used as-is (SmartJoin).
+        let args = proto::Workspace {
+            data_dir: "/elsewhere/data".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_data_dir(&args, base),
+            PathBuf::from("/elsewhere/data")
+        );
+        // Neither: <path>/.crush.
+        let args = proto::Workspace::default();
+        assert_eq!(
+            resolve_data_dir(&args, base),
+            PathBuf::from("/proj/.crush")
+        );
+        // Non-string snapshot value is ignored.
+        let args = proto::Workspace {
+            config: Some(serde_json::json!({"options": {"data_directory": 42}})),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_data_dir(&args, base),
+            PathBuf::from("/proj/.crush")
+        );
+    }
+
+    #[test]
+    fn to_proto_strips_creator_env_but_keeps_internal_copy() {
+        let dir = std::env::temp_dir().join(format!(
+            "crush-sup-envstrip-{}-{}",
+            std::process::id(),
+            new_uuid()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp workspace");
+        let registry = Registry::new(PathBuf::new());
+        let client_id = "550e8400-e29b-41d4-a716-446655440000";
+        let created = registry
+            .create(proto::Workspace {
+                path: dir.display().to_string(),
+                client_id: client_id.to_string(),
+                env: vec!["SECRET=hunter2".to_string()],
+                ..Default::default()
+            })
+            .expect("create workspace");
+        assert!(
+            created.env.is_empty(),
+            "create response must not leak creator Env: {:?}",
+            created.env
+        );
+        let got = registry.get(&created.id).expect("get workspace");
+        assert!(got.env.is_empty(), "get must not leak Env: {:?}", got.env);
+        for listed in registry.list() {
+            assert!(listed.env.is_empty(), "list must not leak Env");
+        }
+        // The internal copy survives for mismatch logging: a
+        // duplicate create joins first-wins and still strips.
+        let dup = registry
+            .create(proto::Workspace {
+                path: dir.display().to_string(),
+                client_id: client_id.to_string(),
+                env: vec!["OTHER=1".to_string()],
+                ..Default::default()
+            })
+            .expect("duplicate create joins");
+        assert_eq!(dup.id, created.id);
+        assert!(dup.env.is_empty());
+        let inner = registry.lock();
+        let ws = inner.workspaces.get(&created.id).expect("live workspace");
+        assert_eq!(ws.proto.env, vec!["SECRET=hunter2".to_string()]);
+        drop(inner);
+        registry.shutdown_all();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

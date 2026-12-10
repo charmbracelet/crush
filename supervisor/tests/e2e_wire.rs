@@ -58,7 +58,8 @@ impl Server {
         cmd.env("CRUSH_SPAWNED_SERVER", "1")
             .env_remove("CRUSH_SUPERVISOR_STUB")
             .env_remove("CRUSH_SUPERVISOR_STUB_SCRIPT")
-            .env_remove("CRUSH_SUPERVISOR_STUB_DELAY_MS");
+            .env_remove("CRUSH_SUPERVISOR_STUB_DELAY_MS")
+            .env_remove("CRUSH_SKIP_DATADIR_LOCK");
         for (key, value) in envs {
             cmd.env(key, value);
         }
@@ -519,6 +520,115 @@ fn workspace_create_get_and_first_wins_duplicate() {
 }
 
 #[test]
+fn two_workspaces_at_different_paths_do_not_share_sessions() {
+    // CRITICAL 1 regression: each workspace DB lives under its own
+    // <path>/.crush, not the supervisor server's data directory.
+    let mut server = Server::spawn();
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let proj_a = std::env::temp_dir().join(format!("crush-sup-e2e-iso-{}-{n}-a", std::process::id()));
+    let proj_b = std::env::temp_dir().join(format!("crush-sup-e2e-iso-{}-{n}-b", std::process::id()));
+    std::fs::create_dir_all(&proj_a).expect("create proj a");
+    std::fs::create_dir_all(&proj_b).expect("create proj b");
+
+    let (status, ws_a) = create_workspace(&server, &proj_a.display().to_string(), CLIENT_ID);
+    assert_eq!(status, 200, "create ws a: {ws_a}");
+    let (status, ws_b) = create_workspace(&server, &proj_b.display().to_string(), CLIENT_ID);
+    assert_eq!(status, 200, "create ws b: {ws_b}");
+    let id_a = ws_a["id"].as_str().expect("ws a id").to_string();
+    let id_b = ws_b["id"].as_str().expect("ws b id").to_string();
+    assert_ne!(id_a, id_b, "different paths are different workspaces");
+    let data_a = ws_a["data_dir"].as_str().unwrap_or_default().to_string();
+    let data_b = ws_b["data_dir"].as_str().unwrap_or_default().to_string();
+    assert!(
+        data_a.ends_with(".crush") && data_a.contains("iso-"),
+        "ws a data_dir resolves under its own path: {data_a}"
+    );
+    assert_ne!(data_a, data_b, "per-workspace data dirs differ");
+    assert!(
+        proj_a.join(".crush").join("crush.db").exists(),
+        "ws a db file under proj a"
+    );
+    assert!(
+        proj_b.join(".crush").join("crush.db").exists(),
+        "ws b db file under proj b"
+    );
+
+    let sessions_a = format!("/v1/workspaces/{id_a}/sessions");
+    let sessions_b = format!("/v1/workspaces/{id_b}/sessions");
+    let (status, body) = http(&server, "POST", &sessions_a, Some(r#"{"title":"Alpha"}"#))
+        .expect("create session in a");
+    assert_eq!(status, 200, "create session in a: {body}");
+    let sid_a = json(&body)["id"].as_str().expect("session a id").to_string();
+
+    let (status, body) = http(&server, "GET", &sessions_b, None).expect("list sessions b");
+    assert_eq!(status, 200);
+    let list_b = json(&body);
+    assert!(
+        list_b.as_array().unwrap().is_empty(),
+        "ws b must not see ws a sessions: {body}"
+    );
+
+    let (status, body) = http(&server, "GET", &sessions_a, None).expect("list sessions a");
+    assert_eq!(status, 200);
+    let list_a = json(&body);
+    assert_eq!(list_a.as_array().unwrap().len(), 1, "one session in a: {body}");
+    assert_eq!(list_a[0]["id"], sid_a);
+
+    let (status, body) = http(&server, "POST", &sessions_b, Some(r#"{"title":"Beta"}"#))
+        .expect("create session in b");
+    assert_eq!(status, 200, "create session in b: {body}");
+    let (status, body) = http(&server, "GET", &sessions_a, None).expect("list a again");
+    assert_eq!(status, 200);
+    assert_eq!(
+        json(&body).as_array().unwrap().len(),
+        1,
+        "ws a still has only its own session: {body}"
+    );
+
+    server.shutdown_and_wait();
+    let _ = std::fs::remove_dir_all(&proj_a);
+    let _ = std::fs::remove_dir_all(&proj_b);
+}
+
+#[test]
+fn workspace_create_fails_when_another_process_holds_the_data_dir_lock() {
+    // CRITICAL 2 regression: a second process holding crush.lock
+    // (here the test process, via db::open) makes workspace
+    // creation fail clearly, naming the owner pid.
+    let mut server = Server::spawn();
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let proj = std::env::temp_dir().join(format!("crush-sup-e2e-lock-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&proj).expect("create proj");
+    let locked_dir = proj.join(".crush");
+    let holder = crush_supervisor::db::open(&locked_dir).expect("hold crush.lock");
+
+    let (status, body) = create_workspace(&server, &proj.display().to_string(), CLIENT_ID);
+    assert_ne!(status, 200, "locked create must fail: {body}");
+    let message = body["message"].as_str().unwrap_or_default().to_string();
+    assert!(
+        message.contains("data directory already in use by another crush process"),
+        "lock error must explain itself: {message}"
+    );
+    assert!(
+        message.contains(&format!("owner pid={}", std::process::id())),
+        "lock error must name the owner pid: {message}"
+    );
+    let (status, body) = http(&server, "GET", "/v1/workspaces", None).expect("list workspaces");
+    assert_eq!(status, 200);
+    assert!(
+        json(&body).as_array().unwrap().is_empty(),
+        "no workspace may be hosted after a locked create: {body}"
+    );
+
+    drop(holder);
+    let (status, ws) = create_workspace(&server, &proj.display().to_string(), CLIENT_ID);
+    assert_eq!(status, 200, "create succeeds once the lock is released: {ws}");
+
+    server.shutdown_and_wait();
+    let _ = std::fs::remove_dir_all(&proj);
+}
+
+#[test]
 fn workspace_session_and_messages_round_trip() {
     let mut server = Server::spawn();
     let path = server.data_dir.display().to_string();
@@ -574,8 +684,14 @@ fn workspace_session_and_messages_round_trip() {
     // History lists tracked history files (Go proto.File), not
     // messages. Seed one files row directly in the shared DB.
     {
-        let conn = rusqlite::Connection::open(server.data_dir.join("crush.db"))
-            .expect("open db to seed history file");
+        // The workspace path is `server.data_dir`, so its DB
+        // resolves to `<path>/.crush/crush.db` (Go parity).
+        let conn = rusqlite::Connection::open(
+            std::path::Path::new(&path)
+                .join(".crush")
+                .join("crush.db"),
+        )
+        .expect("open db to seed history file");
         conn.execute(
             "INSERT INTO files (id, session_id, path, content, version, created_at, updated_at)              VALUES ('file-1', ?1, 'src/main.go', 'package main', 0, 100, 100)",
             rusqlite::params![sid],

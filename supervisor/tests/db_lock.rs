@@ -48,6 +48,30 @@ fn second_open_same_dir_locked_with_owner_pid() {
 }
 
 #[test]
+fn pool_refcount_holds_lock_until_last_release() {
+    let dir = temp_dir("poolref");
+    let pool = db::DbPool::new();
+    let key1 = pool.acquire(&dir).unwrap();
+    let key2 = pool.acquire(&dir).unwrap();
+    assert_eq!(key1, key2, "same directory shares one pool entry");
+    // Migrations ran once for the shared entry.
+    let count = pool
+        .with_db(&key1, |db| db.goose_version_count().unwrap())
+        .expect("pooled db present");
+    assert_eq!(count, 17, "baseline 0 + 16 migrations");
+    // One release: still locked against a fresh direct open.
+    pool.release(&key1);
+    assert!(matches!(
+        db::open(&dir),
+        Err(DbError::DataDirLocked { .. })
+    ));
+    // Last release: lock dropped, direct open succeeds again.
+    pool.release(&key2);
+    let reopened = db::open(&dir).unwrap();
+    assert!(reopened.table_exists("sessions").unwrap());
+}
+
+#[test]
 fn skip_lock_env_allows_second_open() {
     let dir = temp_dir("skip");
     let _db1 = db::open(&dir).unwrap();

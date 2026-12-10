@@ -1,7 +1,9 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use rusqlite::types::Value;
 use rusqlite::{Connection, params};
@@ -300,11 +302,138 @@ pub fn open(data_dir: &Path) -> Result<Db, DbError> {
 }
 
 /// Opens a handle on the shared database file without taking the
-/// data-directory lock. Used by the supervisor registry, which owns
-/// the lock lifecycle itself and keeps one handle per workspace on
-/// the shared file; closing a workspace drops only its handle.
+/// data-directory lock. Kept for library/test use only; the serving
+/// path must go through [`DbPool`], which takes the lock.
 pub fn open_shared(data_dir: &Path) -> Result<Db, DbError> {
     open_inner(data_dir, false)
+}
+
+/// One pooled entry: the shared connection for a data directory,
+/// its reference count, and (inside the `Db`) the data-directory
+/// lock that gates access to this entry. Mirrors Go's `connEntry`
+/// in `internal/db/connect.go`.
+struct PoolEntry {
+    db: Db,
+    refs: usize,
+}
+
+/// Refcounted pool of shared DB connections keyed by resolved data
+/// directory. The first acquire for a directory opens the DB with
+/// the per-data-directory flock (and runs migrations exactly once,
+/// under that lock); later acquires for the same directory share
+/// the connection. The last release closes the connection and
+/// releases the lock, so a second crush process can never co-write
+/// the same DB while this process serves it. `CRUSH_SKIP_DATADIR_LOCK`
+/// still bypasses flock acquisition, as in Go.
+pub struct DbPool {
+    entries: Mutex<HashMap<PathBuf, PoolEntry>>,
+}
+
+impl std::fmt::Debug for DbPool {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DbPool").finish_non_exhaustive()
+    }
+}
+
+impl Default for DbPool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DbPool {
+    /// Creates an empty pool.
+    pub fn new() -> Self {
+        DbPool {
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Acquires one reference to the shared connection for
+    /// `data_dir`, opening it (locked, migrations applied) on
+    /// first use. Returns the pool key for the directory; pass it
+    /// to [`DbPool::release`] / [`DbPool::with_db`] so different
+    /// spellings of one directory share one entry.
+    pub fn acquire(&self, data_dir: &Path) -> Result<PathBuf, DbError> {
+        std::fs::create_dir_all(data_dir)?;
+        let key = pool_key(data_dir);
+        let mut entries = self.entries.lock().expect("db pool mutex poisoned");
+        if let Some(entry) = entries.get_mut(&key) {
+            entry.refs += 1;
+            return Ok(key);
+        }
+        // Open while holding the pool lock: concurrent acquires for
+        // the same directory serialize here, so migrations run once
+        // under the flock instead of racing per-workspace opens.
+        let db = open(data_dir)?;
+        entries.insert(key.clone(), PoolEntry { db, refs: 1 });
+        Ok(key)
+    }
+
+    /// Drops one reference for `key`. When the last reference goes,
+    /// the entry is removed, closing the connection and releasing
+    /// the directory lock.
+    pub fn release(&self, key: &Path) {
+        let mut entries = self.entries.lock().expect("db pool mutex poisoned");
+        let Some(entry) = entries.get_mut(key) else {
+            return;
+        };
+        entry.refs = entry.refs.saturating_sub(1);
+        if entry.refs == 0 {
+            entries.remove(key);
+        }
+    }
+
+    /// Runs `f` with the shared `Db` for `key`, holding the pool
+    /// lock (the registry lock is held by callers first, so lock
+    /// ordering is always registry -> pool). Returns `None` when
+    /// no live entry holds `key`.
+    pub fn with_db<R>(&self, key: &Path, f: impl FnOnce(&Db) -> R) -> Option<R> {
+        let entries = self.entries.lock().expect("db pool mutex poisoned");
+        entries.get(key).map(|entry| f(&entry.db))
+    }
+}
+
+/// Resolves a pooled data directory to its identity key:
+/// canonicalized when the directory exists (it does, after
+/// `create_dir_all`), else a cleaned absolute spelling.
+fn pool_key(data_dir: &Path) -> PathBuf {
+    if let Ok(resolved) = std::fs::canonicalize(data_dir) {
+        return resolved;
+    }
+    let abs = if data_dir.is_absolute() {
+        data_dir.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(data_dir)
+    };
+    clean_path_lexically(&abs)
+}
+
+/// Lexically removes `.` components and resolves `..` components,
+/// mirroring Go's `filepath.Clean` for absolute paths.
+fn clean_path_lexically(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(Path::new("/")),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let at_root = out.as_os_str() == "/" || out.as_os_str().is_empty();
+                if !at_root {
+                    out.pop();
+                }
+            }
+            Component::Normal(c) => out.push(c),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
+    out
 }
 
 fn open_inner(data_dir: &Path, acquire_lock: bool) -> Result<Db, DbError> {

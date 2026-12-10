@@ -107,7 +107,7 @@ impl AppState {
     }
 
     fn for_network(network: &str, addr: &str) -> Self {
-        Self::for_network_data_dir(network, addr, PathBuf::from(".crush"))
+        Self::for_network_data_dir(network, addr, PathBuf::new())
     }
 
     fn for_network_data_dir(network: &str, addr: &str, data_dir: PathBuf) -> Self {
@@ -128,7 +128,7 @@ impl AppState {
     /// Creates state bound to `host` for the cross-origin guard:
     /// TCP hosts carry the listen address; unix/abstract hosts bypass.
     pub fn for_host(host: &Host) -> Self {
-        Self::for_host_with_data_dir(host, PathBuf::from(".crush"))
+        Self::for_host_with_data_dir(host, PathBuf::new())
     }
 
     /// Creates state bound to `host` whose workspace registry opens

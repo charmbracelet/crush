@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/x/nerdfont"
 	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
@@ -32,6 +33,13 @@ func testStyles(t *testing.T) *styles.Styles {
 	return &s
 }
 
+// oneShotGlyph mirrors the pill and list call sites: the Nerd Font
+// stopwatch on terminals that render Nerd Font glyphs, the geometric
+// glyph elsewhere.
+func oneShotGlyph() string {
+	return nerdfont.Glyph(styles.CronOneShotNerdIcon, styles.CronOneShotIcon)
+}
+
 func TestCronItemPrefixRendersDistinctGlyphs(t *testing.T) {
 	t.Parallel()
 	sty := testStyles(t)
@@ -40,7 +48,7 @@ func TestCronItemPrefixRendersDistinctGlyphs(t *testing.T) {
 	oneShot := ansi.Strip(cronItemPrefix(scheduler.Task{Recurring: false}, sty))
 
 	assert.Equal(t, styles.CronRecurringIcon, recurring)
-	assert.Equal(t, styles.CronOneShotIcon, oneShot)
+	assert.Equal(t, oneShotGlyph(), oneShot)
 	assert.NotEqual(t, recurring, oneShot, "recurring and one-shot must be distinguishable")
 }
 
@@ -69,7 +77,7 @@ func TestCronListPrefixesEachTaskByRecurrence(t *testing.T) {
 	lines := strings.Split(out, "\n")
 	require.Len(t, lines, 2)
 	assert.True(t, strings.HasPrefix(lines[0], styles.CronRecurringIcon+" "), "got %q", lines[0])
-	assert.True(t, strings.HasPrefix(lines[1], styles.CronOneShotIcon+" "), "got %q", lines[1])
+	assert.True(t, strings.HasPrefix(lines[1], oneShotGlyph()+" "), "got %q", lines[1])
 	assert.Contains(t, lines[0], "task-a")
 	assert.Contains(t, lines[1], "task-b")
 }
@@ -104,7 +112,7 @@ func TestCronPillUsesStopwatchGlyphAndCount(t *testing.T) {
 		{ID: "task-b", NextRunAt: time.Now()},
 	}, sty))
 
-	assert.Contains(t, out, styles.CronOneShotIcon)
+	assert.Contains(t, out, oneShotGlyph())
 	assert.Contains(t, out, "2 Scheduled")
 	assert.NotContains(t, out, "⏰", "the clock emoji should be gone from the pills panel")
 }

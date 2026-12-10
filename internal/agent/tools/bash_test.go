@@ -973,3 +973,33 @@ func TestBashTool_TimeoutDoubleDashIsJudged(t *testing.T) {
 		})
 	}
 }
+
+func TestBashDescriptionCoreutils(t *testing.T) {
+	t.Parallel()
+
+	const line = "The following coreutils are built in"
+
+	tests := []struct {
+		name      string
+		coreutils shell.CoreutilsMode
+		contains  bool
+	}{
+		{name: "turtle", coreutils: shell.CoreutilsTurtle, contains: true},
+		{name: "system", coreutils: shell.CoreutilsSystem, contains: true},
+		{name: "auto", coreutils: shell.CoreutilsAuto, contains: true},
+		{name: "empty means turtle", coreutils: "", contains: true},
+		{name: "off", coreutils: shell.CoreutilsOff, contains: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			description := bashDescription(&config.Attribution{}, "m", nil, false, tt.coreutils)
+			if tt.contains {
+				require.Contains(t, description, line)
+			} else {
+				require.NotContains(t, description, line)
+			}
+		})
+	}
+}

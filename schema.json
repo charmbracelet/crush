@@ -1045,7 +1045,7 @@
             "off"
           ],
           "description": "How core utilities run in Crush shells.",
-          "default": "auto"
+          "default": "turtle"
         },
         "cache_warming": {
           "type": "boolean",

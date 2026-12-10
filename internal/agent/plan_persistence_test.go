@@ -26,7 +26,7 @@ func TestSaveReadyPlanKeepsEachVersion(t *testing.T) {
 
 	firstPath, err := saveReadyPlan(workingDir, complete, time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC))
 	require.NoError(t, err)
-	require.Regexp(t, `^\.crush/plans/\d{4}-\d{2}-\d{2}-\d{6}-first-plan\.md$`, firstPath)
+	require.Regexp(t, `^\.crush/plans/\d{4}-\d{2}-\d{2}-\d{6}-first-plan\.md$`, filepath.ToSlash(firstPath))
 	firstContent, err := os.ReadFile(filepath.Join(workingDir, firstPath))
 	require.NoError(t, err)
 	require.Equal(t, "# First plan\n\nA step.\n", string(firstContent))

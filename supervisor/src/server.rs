@@ -1,5 +1,5 @@
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::fs::MetadataExt;
@@ -50,26 +50,31 @@ const SOCKET_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// file, mirroring the Go server's stale socket dial timeout.
 const STALE_SOCKET_DIAL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// Shared server state.
+/// Shared server state: shared closing/shutdown slot in `inner`,
+/// per-clone listener binding (`network`/`addr`) for the guard.
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<AppStateInner>,
+    network: String,
+    addr: String,
 }
 
 struct AppStateInner {
     closing: AtomicBool,
     shutdown_tx: std::sync::Mutex<Option<oneshot::Sender<()>>>,
-    network: String,
-    addr: String,
 }
 
 impl AppState {
-    /// Creates state with no shutdown requested yet. Defaults to the
-    /// unix network so `router` without a host bypasses the
-    /// cross-origin guard, mirroring `crossOriginHandler`'s
-    /// unix/npipe identity return.
+    /// Creates unbound state with no shutdown requested yet.
+    /// Fail-closed for the cross-origin guard: the network is "tcp"
+    /// with an empty listen address, so `isAllowedHost` admits no
+    /// listen-host match (an unbound `AppState::new()` can never
+    /// silently bypass on a TCP listener). `serve` rebinds the
+    /// network/addr from its `Host` regardless (see `for_host`), so a
+    /// mismatched state cannot unguard a TCP listener; direct
+    /// `router(AppState::new())` testing resolves to the guarded path.
     pub fn new() -> Self {
-        Self::for_network("unix", "")
+        Self::for_network("tcp", "")
     }
 
     fn for_network(network: &str, addr: &str) -> Self {
@@ -77,9 +82,9 @@ impl AppState {
             inner: Arc::new(AppStateInner {
                 closing: AtomicBool::new(false),
                 shutdown_tx: std::sync::Mutex::new(None),
-                network: network.to_string(),
-                addr: addr.to_string(),
             }),
+            network: network.to_string(),
+            addr: addr.to_string(),
         }
     }
 
@@ -90,6 +95,25 @@ impl AppState {
             Host::Unix(_) => Self::for_network("unix", ""),
             Host::Abstract(_) => Self::for_network("unix", ""),
             Host::Tcp(addr) => Self::for_network("tcp", &addr.to_string()),
+        }
+    }
+
+    /// Snapshots the listener binding (network, addr) this state
+    /// claims, for `serve` to confront with its `Host`.
+    pub fn binding(&self) -> (String, String) {
+        (self.network.clone(), self.addr.clone())
+    }
+
+    /// Returns a clone re-bound to `host`'s listener, sharing the
+    /// closing flag and shutdown slot with the original, so a state
+    /// built for the wrong transport can never unguard `serve`
+    /// (see `serve`).
+    pub fn rebound_to(&self, host: &Host) -> Self {
+        let (network, addr) = Self::for_host(host).binding();
+        AppState {
+            inner: self.inner.clone(),
+            network,
+            addr,
         }
     }
 
@@ -140,10 +164,10 @@ impl AppState {
         if name.eq_ignore_ascii_case("localhost") {
             return true;
         }
-        if name.parse::<IpAddr>().is_ok() {
+        if name.parse::<IpAddr>().is_ok() || parse_addr_go(&name) {
             return true;
         }
-        name.eq_ignore_ascii_case(&hostname_of(&self.inner.addr))
+        name.eq_ignore_ascii_case(&hostname_of(&self.addr))
     }
 }
 
@@ -180,7 +204,7 @@ pub fn router(state: AppState) -> Router {
 /// request cross-origin. Browsers cannot reach a unix socket, so on
 /// those transports nothing below runs.
 async fn cross_origin(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    if state.inner.network == "unix" || state.inner.network == "npipe" {
+    if state.network == "unix" || state.network == "npipe" {
         return next.run(req).await;
     }
     let host = header_str(req.headers(), &HOST);
@@ -215,37 +239,189 @@ fn is_cross_origin(req: &Request) -> bool {
         return false;
     }
     let host = header_str(req.headers(), &HOST).unwrap_or_default();
-    origin_host(&origin) != Some(host.as_str())
+    origin_host(&origin).as_deref() != Some(host.as_str())
 }
 
-/// Extracts the hostname from a Host-header-style `host[:port]` value,
-/// mirroring Go's `(&url.URL{Host: host}).Hostname()`: brackets are
-/// stripped for IPv6 literals, the port is dropped, and a value with
-/// no valid split is used whole.
+/// Mirrors Go's `url.validOptionalPort`: the port is either empty or
+/// /^:\d*$/ (a bare ":" with no digits is valid).
+fn valid_optional_port(port: &str) -> bool {
+    if port.is_empty() {
+        return true;
+    }
+    let Some(digits) = port.strip_prefix(':') else {
+        return false;
+    };
+    digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Mirrors Go's `url.splitHostPort` + `URL.Hostname()`: split at the
+/// last ':' only when what follows is a valid optional port, then
+/// strip surrounding brackets iff the result still starts with '['
+/// and ends with ']'. If the port is invalid, the entire input is the
+/// host and no bracket stripping happens beyond that check — so
+/// `[::1]evil` yields `[::1]evil` whole (not `::1`), and `localhost:`
+/// (empty port) yields `localhost`.
+fn split_host_port(host_port: &str) -> (String, String) {
+    let mut host = host_port.to_string();
+    let mut port = String::new();
+    if let Some(colon) = host.rfind(':')
+        && valid_optional_port(&host[colon..])
+    {
+        port = host[colon + 1..].to_string();
+        host.truncate(colon);
+    }
+    if host.starts_with('[') && host.ends_with(']') && host.len() >= 2 {
+        host = host[1..host.len() - 1].to_string();
+    }
+    (host, port)
+}
+
+/// Extracts the hostname from a Host-header-style value, mirroring
+/// Go's `(&url.URL{Host: host}).Hostname()` (see `split_host_port`).
 fn hostname_of(host: &str) -> String {
-    if let Some(rest) = host.strip_prefix('[') {
-        if let Some(end) = rest.find(']') {
-            return rest[..end].to_string();
-        }
-        return host.to_string();
+    split_host_port(host).0
+}
+
+/// Reports whether `s` parses as an IP literal the way Go's
+/// `netip.ParseAddr` does for hostnames: plain IPv4/IPv6, or an IPv6
+/// scoped zone (`fe80::1%lo`, Go accepts any non-empty zone after the
+/// last '%' — Rust's `IpAddr` rejects zones, so strip and validate).
+/// IPv4 with a zone is not a Go IP.
+fn parse_addr_go(s: &str) -> bool {
+    if s.parse::<IpAddr>().is_ok() {
+        return true;
     }
-    match host.rsplit_once(':') {
-        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
-            name.to_string()
+    let Some((addr, zone)) = s.rsplit_once('%') else {
+        return false;
+    };
+    !zone.is_empty() && addr.parse::<Ipv6Addr>().is_ok()
+}
+
+/// Mirrors Go's `url.parseHost` (scheme == "") for an Origin authority
+/// host: bracketed hosts must have a ']' with a valid optional port
+/// after it and parse as IPv6 (zone `%25` form accepted); bare hosts
+/// with a single ':' must have a valid optional port after it; hosts
+/// with multiple colons fall through Go's lenient path (strict colons
+/// only for http/https); '%' escapes must be well-formed. Returns
+/// false on any Go parse error, which the caller treats as the Go
+/// `isCrossOrigin` error arm.
+fn parse_host_ok(host: &str) -> bool {
+    if host.starts_with('[') {
+        return parse_host_bracket_ok(host);
+    }
+    if host.contains('[') {
+        return false;
+    }
+    match (host.find(':'), host.rfind(':')) {
+        (Some(first), Some(last)) if first == last => {
+            if !valid_optional_port(&host[first..]) {
+                return false;
+            }
         }
-        _ => host.to_string(),
+        (Some(_), Some(_)) => {
+            // Multiple colons: Go's non-strict path checks the port
+            // after the LAST colon only.
+            let last = host.rfind(':').unwrap();
+            if !valid_optional_port(&host[last..]) {
+                return false;
+            }
+        }
+        _ => {}
+    }
+    percent_decode(host).is_ok()
+}
+
+/// Mirrors Go's `url.parseHost` bracket validation for the authority
+/// host in an Origin: a host starting with '[' must have a ']' with a
+/// valid optional port after it, the bracketed part must unescape to
+/// a valid IPv6 address (zone `%25` form accepted), and unescaping
+/// must succeed. Returns false on any Go parse error, which the
+/// caller treats as the Go `isCrossOrigin` error arm.
+fn parse_host_bracket_ok(host: &str) -> bool {
+    let Some(rest) = host.strip_prefix('[') else {
+        // Go also rejects a '[' later in the host ("invalid
+        // IP-literal" when LastIndex("[") > 0); bracketed forms are
+        // the only ones reaching here from bracketed authorities, so
+        // a bare host with a mid-string '[' is rejected too.
+        return !host.contains('[');
+    };
+    let Some(close) = rest.rfind(']') else {
+        return false;
+    };
+    let colon_port = &rest[close + 1..];
+    if !valid_optional_port(colon_port) {
+        return false;
+    }
+    let inner = &rest[..close];
+    // Go unescapes the bracketed host (encodeHost) with the `%25`
+    // zone split handled specially: "%25" decodes to '%' so the zone
+    // separator survives, then netip-parse (Go rejects bracketed
+    // IPv4-literals, zone form accepted).
+    let Ok(decoded) = percent_decode(inner) else {
+        return false;
+    };
+    let decoded = decoded.replace("%25", "%");
+    decoded.parse::<Ipv6Addr>().is_ok() || parse_addr_go(&decoded)
+}
+
+/// Percent-decodes a host component, mirroring Go's `unescape(...,
+/// encodeHost)`: '%' must be followed by two hex digits. Returns Err
+/// on a malformed escape.
+fn percent_decode(s: &str) -> Result<String, ()> {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(());
+            }
+            let hi = hex_val(bytes[i + 1]).ok_or(())?;
+            let lo = hex_val(bytes[i + 2]).ok_or(())?;
+            out.push(hi * 16 + lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| ())
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }
 
-/// Extracts the host (with port) from an Origin header value,
-/// mirroring Go's `url.Parse(origin).Host`. Returns None when the
-/// value has no `://` authority, which Go surfaces as an empty Host
-/// (mismatching any non-empty Host) or a parse error above.
-fn origin_host(origin: &str) -> Option<&str> {
-    let authority = origin.split_once("://")?.1;
-    let end = authority.find(['/', '?', '#']).unwrap_or(authority.len());
-    let host = &authority[..end];
-    if host.is_empty() { None } else { Some(host) }
+/// Extracts the `Host` (with userinfo stripped) from an Origin header
+/// value, mirroring Go's `url.Parse(origin)` + `parseAuthority`:
+/// the authority is introduced by `//` after an optional scheme, or
+/// at the start (scheme-relative `//localhost`); userinfo before the
+/// last '@' is dropped; the authority ends at '/', '?' or '#'.
+/// Returns None when Go would report a parse error or an empty Host,
+/// which the caller treats as cross-origin (the Go error arm).
+fn origin_host(origin: &str) -> Option<String> {
+    let rest = match origin.split_once("://") {
+        Some((_, after)) => after,
+        None => origin.strip_prefix("//")?,
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    let host_part = match authority.rfind('@') {
+        Some(at) => &authority[at + 1..],
+        None => authority,
+    };
+    if host_part.is_empty() {
+        return None;
+    }
+    if !parse_host_ok(host_part) {
+        return None;
+    }
+    Some(host_part.to_string())
 }
 
 fn header_str(headers: &axum::http::HeaderMap, name: &HeaderName) -> Option<String> {
@@ -310,7 +486,16 @@ fn error_response(status: StatusCode, message: &str) -> Response {
 
 /// Serves the router on `host`'s listener until shutdown is signaled.
 /// Returns once graceful shutdown has completed.
+///
+/// Fail-closed binding: the router is built from `state` re-bound to
+/// `host` ([`AppState::rebound_to`]), so `serve(Host::Tcp(..),
+/// AppState::new())` (or any unix-bound state) cannot silently run
+/// unguarded — the network/addr always match the actual listener via
+/// `for_host`. The caller's state handles (health/clossing checks,
+/// shutdown registration) remain valid because re-binding shares the
+/// inner closing/shutdown-slot.
 pub async fn serve(host: Host, state: AppState) -> io::Result<()> {
+    let state = state.rebound_to(&host);
     let app = router(state.clone());
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     state.register_shutdown(shutdown_tx);
@@ -575,4 +760,146 @@ fn socket_addr_abstract(name: &str) -> (libc::sockaddr_un, libc::socklen_t) {
     let offset = addr.sun_path.as_ptr() as usize - &addr as *const libc::sockaddr_un as usize;
     let addrlen = (offset + 1 + len) as libc::socklen_t;
     (addr, addrlen)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `serve` re-binding: an unbound (fail-closed `new()`) state must
+    /// guard a TCP listener; raw `router(new())` must already reject
+    /// an evil Host (never the old unix-bypass default).
+    #[tokio::test]
+    async fn rebound_state_guards_tcp_and_new_is_fail_closed() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router(AppState::new().rebound_to(&Host::Tcp(addr))),
+            )
+            .await
+            .unwrap();
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        use tokio::io::AsyncWriteExt;
+        stream
+            .write_all(
+                b"GET /v1/health HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut out = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut stream, &mut out)
+            .await
+            .unwrap();
+        assert!(out.contains("403"), "rebound state must guard TCP: {out}");
+        server.abort();
+
+        // Fail-closed default: binding is tcp, never unix-bypass.
+        assert_eq!(AppState::new().binding().0, "tcp");
+        assert_eq!(AppState::new().binding().1, "");
+        assert!(!AppState::new().is_allowed_host("evil.example"));
+        assert!(AppState::new().is_allowed_host("localhost"));
+        // serve(Host::Tcp, AppState::new()) path: rebound binding matches host.
+        let host = Host::Tcp("127.0.0.1:8080".parse().unwrap());
+        assert_eq!(
+            AppState::new().rebound_to(&host).binding(),
+            ("tcp".to_string(), "127.0.0.1:8080".to_string())
+        );
+        // And a unix-bound state rebound to TCP is tcp (mismatch impossible).
+        let unix = Host::Unix(std::path::PathBuf::from("/tmp/x.sock"));
+        assert_eq!(
+            AppState::for_host(&unix).rebound_to(&host).binding().0,
+            "tcp"
+        );
+    }
+
+    /// Zone-strip accept must stay exact: IPv4+zone and empty zone are
+    /// not Go IPs; IPv6+zone is.
+    #[test]
+    fn parse_addr_go_zone_rules() {
+        assert!(parse_addr_go("fe80::1%lo"));
+        assert!(parse_addr_go("::1%eth0"));
+        assert!(!parse_addr_go("127.0.0.1%lo"));
+        assert!(!parse_addr_go("fe80::1%"));
+        // "%25" in a raw Host is literal '%'+zone text for netip (zone
+        // "25lo" after the '%'), which Go accepts as a scoped addr.
+        assert!(parse_addr_go("fe80::1%25lo"));
+    }
+
+    /// `split_host_port`/`hostname_of` mirror Go's `URL.Hostname()`.
+    #[test]
+    fn split_host_port_matches_go() {
+        // Post-']' remainder must be empty or :port; junk stays whole.
+        assert_eq!(hostname_of("[::1]evil"), "[::1]evil");
+        assert_eq!(hostname_of("[::1]:8080"), "::1");
+        assert_eq!(hostname_of("[::1]:"), "::1");
+        assert_eq!(hostname_of("[::1]:abc"), "[::1]:abc");
+        assert_eq!(hostname_of("[fe80::1%lo]:8080"), "fe80::1%lo");
+        // Empty port strips; non-numeric port does not.
+        assert_eq!(hostname_of("localhost:"), "localhost");
+        assert_eq!(hostname_of("localhost:abc"), "localhost:abc");
+        assert_eq!(hostname_of("127.0.0.1:8080"), "127.0.0.1");
+        assert_eq!(hostname_of("127.0.0.1"), "127.0.0.1");
+    }
+
+    /// `is_allowed_host` end-to-end for the review's divergence cases.
+    #[test]
+    fn is_allowed_host_divergence_cases() {
+        let state = AppState::for_host(&Host::Tcp("127.0.0.1:8080".parse().unwrap()));
+        // Over-allow fixed: junk after ']' is not the bracketed IP.
+        assert!(!state.is_allowed_host("[::1]evil"));
+        // Zone accepted (Go netip.ParseAddr), bare and bracketed.
+        assert!(state.is_allowed_host("fe80::1%lo"));
+        assert!(state.is_allowed_host("[fe80::1%lo]:8080"));
+        assert!(state.is_allowed_host("[fe80::1%lo]"));
+        // Empty port accepted as Go's validOptionalPort.
+        assert!(state.is_allowed_host("localhost:"));
+        assert!(state.is_allowed_host("127.0.0.1:"));
+        // Non-numeric port: whole string is host -> rejected.
+        assert!(!state.is_allowed_host("localhost:abc"));
+        assert!(!state.is_allowed_host("evil.example"));
+        assert!(state.is_allowed_host("LOCALHOST"));
+        assert!(state.is_allowed_host("127.0.0.1:9999"));
+    }
+
+    /// `origin_host` mirrors Go `url.Parse(...).Host`.
+    #[test]
+    fn origin_host_matches_go() {
+        // Userinfo stripped (last '@').
+        assert_eq!(
+            origin_host("http://user@localhost").as_deref(),
+            Some("localhost")
+        );
+        assert_eq!(
+            origin_host("http://user:pass@localhost:8080/x").as_deref(),
+            Some("localhost:8080")
+        );
+        // Scheme-relative authority.
+        assert_eq!(
+            origin_host("//localhost:8080/p").as_deref(),
+            Some("localhost:8080")
+        );
+        assert_eq!(
+            origin_host("//user@localhost").as_deref(),
+            Some("localhost")
+        );
+        // Bracket junk / invalid port / non-IP brackets are Go errors.
+        assert_eq!(origin_host("http://[::1]evil"), None);
+        assert_eq!(origin_host("http://[::1]:abc"), None);
+        assert_eq!(origin_host("http://[localhost]/"), None);
+        assert_eq!(
+            origin_host("http://[::1]:8080/x").as_deref(),
+            Some("[::1]:8080")
+        );
+        assert_eq!(origin_host("foo"), None);
+        // Empty port is Go-valid; non-numeric port is a Go error.
+        assert_eq!(
+            origin_host("http://localhost:").as_deref(),
+            Some("localhost:")
+        );
+        assert_eq!(origin_host("http://localhost:abc"), None);
+    }
 }

@@ -78,6 +78,24 @@ func TestLoadDataDirEnv(t *testing.T) {
 	})
 }
 
+func TestLoad_ProjectCrushrcCountsAsConfigured(t *testing.T) {
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	t.Setenv("OPENAI_API_KEY", "test-key")
+
+	workDir := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(workDir, "crushrc"),
+		[]byte(`provider add openai --api-key "$OPENAI_API_KEY"`+"\n"),
+		0o644,
+	))
+
+	store, err := Load(t.Context(), workDir, "", false)
+	require.NoError(t, err)
+	require.False(t, store.ShouldOnboard(), "an explicit project crushrc must count as setup")
+}
+
 func TestLookupConfigs_BoundedByProject(t *testing.T) {
 	// Force GlobalConfig and GlobalConfigData to point at locations we
 	// control so they can be present in the result without polluting

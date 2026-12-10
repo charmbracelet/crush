@@ -298,11 +298,29 @@ func TestTerminalDocksIntoChatColumn(t *testing.T) {
 	require.False(t, term.Empty())
 	// The chat column keeps a usable slice above the panel.
 	require.GreaterOrEqual(t, u.layout.main.Dy(), terminalDockMinChatRows)
-	// The panel sits at the bottom of the original chat column.
-	require.Equal(t, fullMain.Max.Y, term.Max.Y)
+	// With no pills below it, the panel takes the chat's bottom margin and
+	// sits right above the editor.
+	require.Equal(t, u.layout.editor.Min.Y, term.Max.Y)
+	require.Equal(t, fullMain.Max.Y+1, term.Max.Y)
 	require.Equal(t, fullMain.Min.Y, u.layout.main.Min.Y)
 	require.Equal(t, fullMain.Min.X, term.Min.X)
 	require.Equal(t, fullMain.Max.X, term.Max.X)
+}
+
+func TestTerminalKeepsMarginAbovePills(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.session = &session.Session{ID: "s1", Todos: []session.Todo{
+		{Status: session.TodoStatusInProgress, Content: "do work"},
+	}}
+	u.activeTerminal = &activeTerminalSession{}
+	u.updateLayoutAndSize()
+
+	require.False(t, u.layout.terminal.Empty())
+	require.False(t, u.layout.pills.Empty())
+	require.Equal(t, u.layout.pills.Min.Y-1, u.layout.terminal.Max.Y,
+		"the chat's bottom margin separates the panel from the pills")
 }
 
 func TestTerminalFallsBackWhenChatTooShort(t *testing.T) {
@@ -407,12 +425,12 @@ func TestAgentDrivenTerminalIsReadOnly(t *testing.T) {
 	require.True(t, u.terminalTakesMouse(image.Pt(u.layout.terminal.Min.X+1, u.layout.terminal.Min.Y+1), true))
 	require.Equal(t, uiFocusTerminal, u.focus)
 
-	// Tab cycles editor -> chat -> terminal -> editor.
+	// Tab cycles editor -> terminal -> chat -> editor.
 	u.focus = uiFocusEditor
 	_ = u.cycleTerminalFocus()
-	require.Equal(t, uiFocusMain, u.focus)
-	_ = u.cycleTerminalFocus()
 	require.Equal(t, uiFocusTerminal, u.focus)
+	_ = u.cycleTerminalFocus()
+	require.Equal(t, uiFocusMain, u.focus)
 	_ = u.cycleTerminalFocus()
 	require.Equal(t, uiFocusEditor, u.focus)
 }
@@ -455,7 +473,8 @@ func TestUserTerminalCtrlFStaysEditorKey(t *testing.T) {
 	u.attachments = attachments.New(nil, attachments.Keymap{})
 	u.keyMap = DefaultKeyMap()
 
-	// The user tabbed away to the editor.
+	// The user tabbed away, through the chat, to the editor.
+	_ = u.cycleTerminalFocus()
 	_ = u.cycleTerminalFocus()
 	require.Equal(t, uiFocusEditor, u.focus)
 
@@ -605,7 +624,7 @@ func TestAgentDrivenTerminalFullscreenAbsorbsKeys(t *testing.T) {
 
 	_ = u.cycleTerminalFocus()
 	require.False(t, u.activeTerminal.fullscreen)
-	require.Equal(t, uiFocusEditor, u.focus)
+	require.Equal(t, uiFocusMain, u.focus)
 }
 
 func TestTerminalTakesEverythingWhenFullscreen(t *testing.T) {
@@ -626,15 +645,15 @@ func TestTerminalFocusCycle(t *testing.T) {
 	u, _ := newAttachedTerminalUI(t)
 	require.Equal(t, uiFocusTerminal, u.focus)
 
-	// terminal -> editor
-	_ = u.cycleTerminalFocus()
-	require.Equal(t, uiFocusEditor, u.focus)
-
-	// editor -> chat
+	// terminal -> chat
 	_ = u.cycleTerminalFocus()
 	require.Equal(t, uiFocusMain, u.focus)
 
-	// chat -> terminal
+	// chat -> editor
+	_ = u.cycleTerminalFocus()
+	require.Equal(t, uiFocusEditor, u.focus)
+
+	// editor -> terminal
 	_ = u.cycleTerminalFocus()
 	require.Equal(t, uiFocusTerminal, u.focus)
 }
@@ -645,7 +664,7 @@ func TestTerminalFullscreenDropsWhenCyclingAway(t *testing.T) {
 
 	_ = u.cycleTerminalFocus()
 	require.False(t, u.activeTerminal.fullscreen, "leaving the terminal docks it again")
-	require.Equal(t, uiFocusEditor, u.focus)
+	require.Equal(t, uiFocusMain, u.focus)
 }
 
 func TestTerminalCloseReturnsEditorFocus(t *testing.T) {
@@ -670,6 +689,7 @@ func TestTerminalFocusRoutesKeys(t *testing.T) {
 	require.False(t, u.status.ShowingAll(), "focused terminal swallows ctrl+g")
 
 	// Tabbed away, the editor gets its keys back.
+	_ = u.cycleTerminalFocus()
 	_ = u.cycleTerminalFocus()
 	require.Equal(t, uiFocusEditor, u.focus)
 	u.handleKeyPressMsg(tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})

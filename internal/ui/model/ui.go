@@ -4735,18 +4735,15 @@ func (m *UI) ShortHelp() []key.Binding {
 
 		switch m.focus {
 		case uiFocusEditor:
-			tab.SetHelp("tab", "focus chat")
-		default:
-			// The user-owned terminal sits between the chat and the editor
-			// in the focus ring; an agent-owned one is read-only and
-			// skipped.
-			// A docked terminal sits between the chat and the editor in the
+			// A docked terminal sits between the editor and the chat in the
 			// focus ring.
 			if m.activeTerminal != nil && !m.activeTerminal.fullscreen {
 				tab.SetHelp("tab", "focus terminal")
 			} else {
-				tab.SetHelp("tab", "focus editor")
+				tab.SetHelp("tab", "focus chat")
 			}
+		default:
+			tab.SetHelp("tab", "focus editor")
 		}
 
 		binds = append(
@@ -5369,9 +5366,7 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 			// the editor already squeezed to nothing.
 			uiLayout.main.Max.Y = max(uiLayout.main.Min.Y, uiLayout.main.Max.Y-1)
 			uiLayout.editor = editorRect
-			if m.activeTerminal != nil && !m.activeTerminal.fullscreen {
-				uiLayout.main, uiLayout.terminal = dockTerminalPanel(uiLayout.main)
-			}
+			m.dockTerminal(&uiLayout, pillsHeight)
 		} else {
 			// Layout
 			//
@@ -5416,9 +5411,7 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 			// the editor already squeezed to nothing.
 			uiLayout.main.Max.Y = max(uiLayout.main.Min.Y, uiLayout.main.Max.Y-1)
 			uiLayout.editor = editorRect
-			if m.activeTerminal != nil && !m.activeTerminal.fullscreen {
-				uiLayout.main, uiLayout.terminal = dockTerminalPanel(uiLayout.main)
-			}
+			m.dockTerminal(&uiLayout, pillsHeight)
 		}
 	}
 
@@ -5506,6 +5499,24 @@ func terminalFullWindowAreas(area image.Rectangle) (header, terminal image.Recta
 		layout.Fill(1),
 	).Split(area).Assign(&header, &terminal)
 	return header, terminal
+}
+
+// dockTerminal docks the interactive terminal at the bottom of the chat
+// column. With no pills below it, the panel also takes the chat's bottom
+// margin so it sits right above the editor.
+func (m *UI) dockTerminal(l *uiLayout, pillsHeight int) {
+	if m.activeTerminal == nil || m.activeTerminal.fullscreen {
+		return
+	}
+	main := l.main
+	if pillsHeight == 0 {
+		main.Max.Y++
+	}
+	chat, terminal := dockTerminalPanel(main)
+	if terminal.Empty() {
+		return
+	}
+	l.main, l.terminal = chat, terminal
 }
 
 // dockTerminalPanel splits main (the chat column) to reserve a docked
@@ -7018,34 +7029,30 @@ func (m *UI) terminalTakesMouse(pos image.Point, focus bool) bool {
 	return true
 }
 
-// cycleTerminalFocus moves focus around the editor → chat → terminal ring
+// cycleTerminalFocus moves focus around the editor → terminal → chat ring
 // while an interactive terminal is showing. Leaving the terminal drops the
-// full-screen view first so the view it returns to is visible.
+// full-screen view first so the view it moves to is visible.
 func (m *UI) cycleTerminalFocus() tea.Cmd {
-	if m.focus == uiFocusTerminal {
+	switch m.focus {
+	case uiFocusEditor:
+		m.focusTerminal()
+		return nil
+	case uiFocusTerminal:
 		if m.activeTerminal != nil && m.activeTerminal.fullscreen {
 			m.setTerminalFullscreen(false)
 		}
-		m.focus = uiFocusEditor
-		m.sidebarScrollbarVisible = false
-		return m.textarea.Focus()
-	}
-
-	if m.focus == uiFocusEditor {
-		// Editor -> chat, matching the existing tab behavior.
 		m.setState(m.state, uiFocusMain)
 		m.textarea.Blur()
 		m.chat.Focus()
 		m.chat.SetSelected(m.chat.Len() - 1)
 		return nil
+	default:
+		// Chat (or sidebar) -> editor.
+		m.focus = uiFocusEditor
+		m.chat.Blur()
+		m.sidebarScrollbarVisible = false
+		return m.textarea.Focus()
 	}
-
-	// Chat (or sidebar) -> terminal.
-	m.focus = uiFocusTerminal
-	m.textarea.Blur()
-	m.chat.Blur()
-	m.sidebarScrollbarVisible = false
-	return nil
 }
 
 // setTerminalFullscreen toggles the interactive terminal between the
@@ -7086,7 +7093,7 @@ func (m *UI) terminalHints() []key.Binding {
 		}
 	}
 	tab := m.keyMap.Tab
-	tab.SetHelp("tab", "editor")
+	tab.SetHelp("tab", "chat")
 	return append(binds, tab)
 }
 

@@ -10,7 +10,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -51,6 +50,9 @@ const (
 	modeMenuDefaultTitle = "Set default"
 	// modeMenuGutter is the focus bar and the space after it.
 	modeMenuGutter = 2
+	// modeMenuCheckWidth is the check mark after the name of the mode in
+	// use and the space before it.
+	modeMenuCheckWidth = 2
 	// modeMenuKeyWidth is the number key and the space after it at the end
 	// of a mode's name row.
 	modeMenuKeyWidth = 2
@@ -380,13 +382,13 @@ func (d *ModeMenu) accent(m Mode) color.Color {
 // edge over the badge's, and only moves left or over the badge when the
 // screen has no room for it there.
 func (d *ModeMenu) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	// Leave room for the default tag on every mode, so the menu keeps its
-	// width when the default moves.
+	// Leave room for the check and the default tag on every mode, so the
+	// menu keeps its width when either moves.
 	tag := d.tagWidth()
 	natural := 0
 	for _, o := range modeOptions {
 		natural = max(natural,
-			lipgloss.Width(o.name)+1+tag+modeMenuKeyWidth,
+			lipgloss.Width(o.name)+modeMenuCheckWidth+1+tag+modeMenuKeyWidth,
 			lipgloss.Width(o.desc)+1)
 	}
 	w := max(modeMenuGutter+modeMenuKeyWidth+1, min(modeMenuGutter+natural, area.Dx()-modeMenuChrome))
@@ -436,26 +438,25 @@ func (d *ModeMenu) optionLines(m Mode, w int, withDesc bool) []string {
 	o := modeOptions[m]
 	focused := m == d.selected
 
-	name, desc, num := t.Name, t.Desc, t.Key
+	name, desc, num, mark := t.Name, t.Desc, t.Key, t.Check
 	accent := lipgloss.NewStyle().Foreground(d.accent(m))
 	fill := lipgloss.NewStyle()
 	if focused {
 		name, desc, num = t.NameFocused, t.DescFocused, t.KeyFocused
 		name, desc, num = name.Background(t.FocusedBg), desc.Background(t.FocusedBg), num.Background(t.FocusedBg)
-		accent, fill = accent.Background(t.FocusedBg), fill.Background(t.FocusedBg)
+		accent, fill, mark = accent.Background(t.FocusedBg), fill.Background(t.FocusedBg), mark.Background(t.FocusedBg)
 	}
 	space := func(n int) string { return fill.Render(strings.Repeat(" ", max(0, n))) }
 
-	// The mode in use is marked by a check in a block of its accent, with
-	// the bar running down from it; the focused mode has the bar alone.
-	current := m == d.current
+	// The focused mode has a bar in its accent down its side, and the mode
+	// in use a check after its name.
 	gutter := space(modeMenuGutter)
-	if focused || current {
+	if focused {
 		gutter = accent.Render("▌") + space(1)
 	}
-	nameGutter := gutter
-	if current {
-		nameGutter = lipgloss.NewStyle().Foreground(t.CheckInk).Background(d.accent(m)).Render(styles.CheckIcon) + space(1)
+	check, checkW := "", 0
+	if m == d.current {
+		check, checkW = space(1)+mark.String(), modeMenuCheckWidth
 	}
 	// A quiet note follows the default mode's name, but only where the
 	// whole name still fits beside it. Normal goes without: its name
@@ -472,13 +473,13 @@ func (d *ModeMenu) optionLines(m Mode, w int, withDesc bool) []string {
 		note = note.Background(t.FocusedBg)
 	}
 	tag, tagW := "", 0
-	if noteW := lipgloss.Width(note.String()) + 1; show && w-modeMenuGutter-modeMenuKeyWidth-noteW > lipgloss.Width(o.name) {
+	if noteW := lipgloss.Width(note.String()) + 1; show && w-modeMenuGutter-modeMenuKeyWidth-checkW-noteW > lipgloss.Width(o.name) {
 		tag, tagW = space(1)+note.String(), noteW
 	}
 
-	label := ansi.Truncate(o.name, max(0, w-modeMenuGutter-modeMenuKeyWidth-tagW-1), "…")
-	lines := []string{nameGutter + name.Render(label) + tag +
-		space(w-modeMenuGutter-lipgloss.Width(label)-tagW-modeMenuKeyWidth) +
+	label := ansi.Truncate(o.name, max(0, w-modeMenuGutter-modeMenuKeyWidth-checkW-tagW-1), "…")
+	lines := []string{gutter + name.Render(label) + check + tag +
+		space(w-modeMenuGutter-lipgloss.Width(label)-checkW-tagW-modeMenuKeyWidth) +
 		num.Render(strconv.Itoa(int(m)+1)) + space(1)}
 	if !withDesc {
 		return lines

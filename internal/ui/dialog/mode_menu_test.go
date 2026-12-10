@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"image"
+	"image/color"
 	"strings"
 	"testing"
 
@@ -72,8 +73,32 @@ func TestModeMenuHitRowsMatchWhatIsDrawn(t *testing.T) {
 		require.Contains(t, lines[r.Min.Y], o.name, "first row of %s", o.name)
 		require.Contains(t, lines[r.Max.Y-1], o.desc, "last row of %s", o.name)
 	}
-	require.Contains(t, lines[d.rows[ModeYolo].Min.Y], "✓ YOLO", "the current mode is checked")
+	require.Contains(t, lines[d.rows[ModeYolo].Min.Y], "YOLO ✓", "the current mode is checked after its name")
 	require.NotContains(t, lines[d.rows[ModeNormal].Min.Y], "✓")
+}
+
+// The check mark is green whatever the mode it marks.
+func TestModeMenuCheckIsAlwaysGreen(t *testing.T) {
+	t.Parallel()
+
+	for m := range modeOptions {
+		d, scr := newTestModeMenu(t, Mode(m), 100, 40, false)
+		cell := findCell(t, scr, d.rows[m].Min.Y, "✓")
+		require.Equal(t, color.RGBAModel.Convert(d.com.Styles.Dialog.ModeMenu.Check.GetForeground()),
+			color.RGBAModel.Convert(cell.Style.Fg), modeOptions[m].name)
+	}
+}
+
+// findCell returns the first cell on row y that holds content.
+func findCell(t *testing.T, scr uv.ScreenBuffer, y int, content string) *uv.Cell {
+	t.Helper()
+	for x := range scr.Width() {
+		if c := scr.CellAt(x, y); c != nil && c.Content == content {
+			return c
+		}
+	}
+	t.Fatalf("%q is not on row %d", content, y)
+	return nil
 }
 
 // The frame always lands whole on screen; without room to say what each
@@ -186,7 +211,7 @@ func TestModeMenuTagsTheDefault(t *testing.T) {
 	d, scr := newTestModeMenu(t, ModeNormal, 100, 40, false)
 	frame := d.frame
 	lines := strings.Split(screenText(scr), "\n")
-	require.Equal(t, "✓ Normal 1", rowWords(lines[d.rows[ModeNormal].Min.Y]))
+	require.Equal(t, "Normal ✓ 1", rowWords(lines[d.rows[ModeNormal].Min.Y]))
 	for _, m := range []Mode{ModePlan, ModeYolo, ModeSysadmin} {
 		require.NotContains(t, lines[d.rows[m].Min.Y], "(default)")
 	}

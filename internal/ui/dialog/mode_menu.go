@@ -32,15 +32,20 @@ const (
 
 // modeOptions names each mode and says what it does, indexed by [Mode].
 var modeOptions = [...]struct{ name, desc string }{
-	ModeNormal:   {"Normal", "Asks before edits and commands"},
-	ModePlan:     {"Plan", "Plans with you before writing code"},
-	ModeYolo:     {"YOLO", "Never asks, blocks dangerous commands"},
-	ModeSysadmin: {"Sysadmin", "Never asks, blocks nothing"},
+	ModeNormal:   {"Normal", "Prompts before making edits and running commands."},
+	ModePlan:     {"Plan", "Plans work with you before writing code."},
+	ModeYolo:     {"YOLO", "Never asks for permission, but blocks dangerous commands."},
+	ModeSysadmin: {"Sysadmin", "Never asks for permission. Blocks nothing. Use carefully."},
 }
 
-// String returns the mode's name as the menu shows it.
+// String returns the mode's name.
 func (m Mode) String() string {
 	return modeOptions[m].name
+}
+
+// title returns the mode's name as the menu lists it, as in "YOLO MODE".
+func (m Mode) title() string {
+	return strings.ToUpper(modeOptions[m].name) + " MODE"
 }
 
 const (
@@ -386,9 +391,9 @@ func (d *ModeMenu) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// menu keeps its width when either moves.
 	tag := d.tagWidth()
 	natural := 0
-	for _, o := range modeOptions {
+	for m, o := range modeOptions {
 		natural = max(natural,
-			lipgloss.Width(o.name)+modeMenuCheckWidth+1+tag+modeMenuKeyWidth,
+			lipgloss.Width(Mode(m).title())+modeMenuCheckWidth+1+tag+modeMenuKeyWidth,
 			lipgloss.Width(o.desc)+1)
 	}
 	w := max(modeMenuGutter+modeMenuKeyWidth+1, min(modeMenuGutter+natural, area.Dx()-modeMenuChrome))
@@ -431,32 +436,22 @@ func (d *ModeMenu) optionRows(w int, withDesc bool) ([]string, [len(modeOptions)
 }
 
 // optionLines renders mode m as rows w cells wide: its name with the check
-// mark and number key, then what it does, wrapped. The focused mode sits on
-// a raised background behind a bar in its accent.
+// mark and number key, then what it does, wrapped. The focused mode has a
+// bar down its side and its name in its accent.
 func (d *ModeMenu) optionLines(m Mode, w int, withDesc bool) []string {
 	t := d.com.Styles.Dialog.ModeMenu
-	o := modeOptions[m]
 	focused := m == d.selected
+	space := func(n int) string { return strings.Repeat(" ", max(0, n)) }
 
-	name, desc, num, mark := t.Name, t.Desc, t.Key, t.Check
-	accent := lipgloss.NewStyle().Foreground(d.accent(m))
-	fill := lipgloss.NewStyle()
-	if focused {
-		name, desc, num = t.NameFocused, t.DescFocused, t.KeyFocused
-		name, desc, num = name.Background(t.FocusedBg), desc.Background(t.FocusedBg), num.Background(t.FocusedBg)
-		accent, fill, mark = accent.Background(t.FocusedBg), fill.Background(t.FocusedBg), mark.Background(t.FocusedBg)
-	}
-	space := func(n int) string { return fill.Render(strings.Repeat(" ", max(0, n))) }
-
-	// The focused mode has a bar in its accent down its side, and the mode
-	// in use a check after its name.
+	name := t.Name
 	gutter := space(modeMenuGutter)
 	if focused {
-		gutter = accent.Render("▌") + space(1)
+		name = name.Foreground(d.accent(m))
+		gutter = lipgloss.NewStyle().Foreground(d.accent(m)).Render("▌") + space(1)
 	}
 	check, checkW := "", 0
 	if m == d.current {
-		check, checkW = space(1)+mark.String(), modeMenuCheckWidth
+		check, checkW = space(1)+t.Check.String(), modeMenuCheckWidth
 	}
 	// A quiet note follows the default mode's name, but only where the
 	// whole name still fits beside it. Normal goes without: its name
@@ -469,23 +464,21 @@ func (d *ModeMenu) optionLines(m Mode, w int, withDesc bool) []string {
 		note = note.UnsetString().Foreground(d.accent(m)).SetString("(again to confirm)")
 		show = true
 	}
-	if focused {
-		note = note.Background(t.FocusedBg)
-	}
+	title := m.title()
 	tag, tagW := "", 0
-	if noteW := lipgloss.Width(note.String()) + 1; show && w-modeMenuGutter-modeMenuKeyWidth-checkW-noteW > lipgloss.Width(o.name) {
+	if noteW := lipgloss.Width(note.String()) + 1; show && w-modeMenuGutter-modeMenuKeyWidth-checkW-noteW > lipgloss.Width(title) {
 		tag, tagW = space(1)+note.String(), noteW
 	}
 
-	label := ansi.Truncate(o.name, max(0, w-modeMenuGutter-modeMenuKeyWidth-checkW-tagW-1), "…")
+	label := ansi.Truncate(title, max(0, w-modeMenuGutter-modeMenuKeyWidth-checkW-tagW-1), "…")
 	lines := []string{gutter + name.Render(label) + check + tag +
 		space(w-modeMenuGutter-lipgloss.Width(label)-checkW-tagW-modeMenuKeyWidth) +
-		num.Render(strconv.Itoa(int(m)+1)) + space(1)}
+		t.Key.Render(strconv.Itoa(int(m)+1)) + space(1)}
 	if !withDesc {
 		return lines
 	}
-	for l := range strings.SplitSeq(ansi.Wrap(o.desc, max(1, w-modeMenuGutter-1), ""), "\n") {
-		lines = append(lines, gutter+desc.Render(l)+space(w-modeMenuGutter-lipgloss.Width(l)))
+	for l := range strings.SplitSeq(ansi.Wrap(modeOptions[m].desc, max(1, w-modeMenuGutter-1), ""), "\n") {
+		lines = append(lines, gutter+t.Desc.Render(l)+space(w-modeMenuGutter-lipgloss.Width(l)))
 	}
 	return lines
 }

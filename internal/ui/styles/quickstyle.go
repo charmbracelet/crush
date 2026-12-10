@@ -1205,15 +1205,11 @@ func quickStyle(o quickStyleOpts) Styles {
 	// badge, so it borrows the green of the code prompt.
 	s.Dialog.ModeMenu.Border = lipgloss.NewStyle().Foreground(o.primary)
 	s.Dialog.ModeMenu.Title = base.Foreground(o.primary)
-	s.Dialog.ModeMenu.Name = base
-	s.Dialog.ModeMenu.NameFocused = base.Bold(true)
+	s.Dialog.ModeMenu.Name = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Dialog.ModeMenu.Desc = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
-	s.Dialog.ModeMenu.DescFocused = lipgloss.NewStyle().Foreground(o.fgSubtle)
-	s.Dialog.ModeMenu.Key = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
-	s.Dialog.ModeMenu.KeyFocused = lipgloss.NewStyle().Foreground(o.fgSubtle)
+	s.Dialog.ModeMenu.Key = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Dialog.ModeMenu.DefaultTag = lipgloss.NewStyle().Foreground(o.fgMoreSubtle).SetString("(default)")
 	s.Dialog.ModeMenu.Check = lipgloss.NewStyle().Foreground(o.successMoreSubtle).SetString(CheckIcon)
-	s.Dialog.ModeMenu.FocusedBg = o.bgLessVisible
 	s.Dialog.ModeMenu.NormalAccent = o.success
 	s.Dialog.ModeMenu.PlanAccent = o.primary
 	s.Dialog.ModeMenu.YoloAccent = o.busy

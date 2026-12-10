@@ -606,20 +606,16 @@ type Styles struct {
 
 		// ModeMenu styles the popover the mode badge opens.
 		ModeMenu struct {
-			Border      lipgloss.Style // Frame around the modes
-			Title       lipgloss.Style // "Mode" set into the top border
-			Name        lipgloss.Style // Mode name
-			NameFocused lipgloss.Style // Mode name under the cursor
-			Desc        lipgloss.Style // What the mode does
-			DescFocused lipgloss.Style // What the mode under the cursor does
-			Key         lipgloss.Style // Number that picks the mode
-			KeyFocused  lipgloss.Style // Number of the mode under the cursor
-			DefaultTag  lipgloss.Style // Note on the mode Crush starts in
-			Check       lipgloss.Style // Check mark after the name of the mode in use
-			FocusedBg   color.Color    // Background of the mode under the cursor
+			Border     lipgloss.Style // Frame around the modes
+			Title      lipgloss.Style // "Mode" set into the top border
+			Name       lipgloss.Style // Mode name
+			Desc       lipgloss.Style // What the mode does
+			Key        lipgloss.Style // Number that picks the mode
+			DefaultTag lipgloss.Style // Note on the mode Crush starts in
+			Check      lipgloss.Style // Check mark after the name of the mode in use
 
-			// Accents tint the focus bar with the color of the mode's
-			// badge.
+			// Accents tint the focus bar and the focused mode's name with
+			// the color of the mode's badge.
 			NormalAccent   color.Color
 			PlanAccent     color.Color
 			YoloAccent     color.Color

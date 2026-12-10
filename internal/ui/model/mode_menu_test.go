@@ -175,7 +175,7 @@ func TestModeMenuDragToPickThroughUpdate(t *testing.T) {
 	badge := u.status.badgeArea
 
 	u.Update(tea.MouseClickMsg(tea.Mouse{X: badge.Min.X, Y: badge.Min.Y, Button: tea.MouseLeft}))
-	x, y := screenPos(t, u.View(), "YOLO")
+	x, y := screenPos(t, u.View(), "YOLO MODE")
 	u.Update(tea.MouseMotionMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseLeft}))
 	u.Update(tea.MouseReleaseMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseLeft}))
 
@@ -251,7 +251,7 @@ func TestModeMenuTagsTheConfiguredDefault(t *testing.T) {
 	u, _ := newDefaultModeTestUI(t, config.DefaultModeSysadmin)
 	u.Update(tea.KeyPressMsg{Code: 'm', Mod: tea.ModAlt})
 	_, y := screenPos(t, u.View(), "(default)")
-	_, sysadminY := screenPos(t, u.View(), "Sysadmin")
+	_, sysadminY := screenPos(t, u.View(), "SYSADMIN MODE")
 	require.Equal(t, sysadminY, y)
 }
 
@@ -268,7 +268,7 @@ func TestSetDefaultModeThroughUpdate(t *testing.T) {
 	require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID), "the menu stays open")
 	require.Equal(t, dialog.ModeNormal, u.currentMode(), "setting the default does not switch modes")
 	_, y := screenPos(t, u.View(), "(default)")
-	_, yoloY := screenPos(t, u.View(), "YOLO")
+	_, yoloY := screenPos(t, u.View(), "YOLO MODE")
 	require.Equal(t, yoloY, y, "the tag moves to the new default")
 	require.Contains(t, findInfo(t, cmd).Msg, "starts in YOLO mode")
 }
@@ -321,7 +321,7 @@ func TestSetDefaultModeByShiftClick(t *testing.T) {
 	t.Parallel()
 	u, ws := newDefaultModeTestUI(t, "")
 	u.Update(tea.KeyPressMsg{Code: 'm', Mod: tea.ModAlt})
-	x, y := screenPos(t, u.View(), "Sysadmin")
+	x, y := screenPos(t, u.View(), "SYSADMIN MODE")
 
 	click := tea.MouseClickMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseLeft, Mod: tea.ModShift})
 	u.Update(click)
@@ -339,7 +339,7 @@ func TestSetDefaultModeByRightClick(t *testing.T) {
 	t.Parallel()
 	u, ws := newDefaultModeTestUI(t, "")
 	u.Update(tea.KeyPressMsg{Code: 'm', Mod: tea.ModAlt})
-	x, y := screenPos(t, u.View(), "Plan")
+	x, y := screenPos(t, u.View(), "PLAN MODE")
 
 	u.Update(tea.MouseClickMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseRight}))
 	require.Equal(t, config.DefaultModePlan, ws.cfg.Options.DefaultMode)

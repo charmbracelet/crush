@@ -70,10 +70,10 @@ func TestModeMenuHitRowsMatchWhatIsDrawn(t *testing.T) {
 	lines := strings.Split(screenText(scr), "\n")
 	for m, o := range modeOptions {
 		r := d.rows[m]
-		require.Contains(t, lines[r.Min.Y], o.name, "first row of %s", o.name)
+		require.Contains(t, lines[r.Min.Y], Mode(m).title(), "first row of %s", o.name)
 		require.Contains(t, lines[r.Max.Y-1], o.desc, "last row of %s", o.name)
 	}
-	require.Contains(t, lines[d.rows[ModeYolo].Min.Y], "YOLO ✓", "the current mode is checked after its name")
+	require.Contains(t, lines[d.rows[ModeYolo].Min.Y], "YOLO MODE ✓", "the current mode is checked after its name")
 	require.NotContains(t, lines[d.rows[ModeNormal].Min.Y], "✓")
 }
 
@@ -106,6 +106,24 @@ func TestModeMenuFrameKeepsOneColor(t *testing.T) {
 	}
 }
 
+// The focused mode's name takes its accent; nothing else in the menu
+// changes color with the focus.
+func TestModeMenuFocusTintsTheName(t *testing.T) {
+	t.Parallel()
+
+	rgba := func(c color.Color) color.Color { return color.RGBAModel.Convert(c) }
+	d, scr := newTestModeMenu(t, ModeSysadmin, 100, 40, false)
+	focused := findCell(t, scr, d.rows[ModeSysadmin].Min.Y, "S")
+	require.Equal(t, rgba(d.accent(ModeSysadmin)), rgba(focused.Style.Fg))
+	require.Nil(t, focused.Style.Bg, "the focused mode has no raised background")
+	other := findCell(t, scr, d.rows[ModePlan].Min.Y, "P")
+	require.Equal(t, rgba(d.com.Styles.Dialog.ModeMenu.Name.GetForeground()), rgba(other.Style.Fg))
+
+	descY := func(m Mode) int { return d.rows[m].Max.Y - 1 }
+	require.Equal(t, rgba(findCell(t, scr, descY(ModePlan), "P").Style.Fg),
+		rgba(findCell(t, scr, descY(ModeSysadmin), "N").Style.Fg), "descriptions keep one color")
+}
+
 // findCell returns the first cell on row y that holds content.
 func findCell(t *testing.T, scr uv.ScreenBuffer, y int, content string) *uv.Cell {
 	t.Helper()
@@ -129,7 +147,7 @@ func TestModeMenuFitsTheScreen(t *testing.T) {
 		lines := drawFits(t, d, size.w, size.h)
 		text := strings.Join(lines, "\n")
 		for _, o := range modeOptions {
-			require.Contains(t, text, o.name, "%dx%d", size.w, size.h)
+			require.Contains(t, text, strings.ToUpper(o.name), "%dx%d", size.w, size.h)
 		}
 		if size.h < 15 {
 			require.NotContains(t, text, modeOptions[ModeNormal].desc, "%dx%d", size.w, size.h)
@@ -228,14 +246,14 @@ func TestModeMenuTagsTheDefault(t *testing.T) {
 	d, scr := newTestModeMenu(t, ModeNormal, 100, 40, false)
 	frame := d.frame
 	lines := strings.Split(screenText(scr), "\n")
-	require.Equal(t, "Normal ✓ 1", rowWords(lines[d.rows[ModeNormal].Min.Y]))
+	require.Equal(t, "NORMAL MODE ✓ 1", rowWords(lines[d.rows[ModeNormal].Min.Y]))
 	for _, m := range []Mode{ModePlan, ModeYolo, ModeSysadmin} {
 		require.NotContains(t, lines[d.rows[m].Min.Y], "(default)")
 	}
 
 	d.SetDefaultMode(ModeYolo)
 	lines = strings.Split(screenText(drawModeMenu(d, 100, 40)), "\n")
-	require.Equal(t, "YOLO (default) 3", rowWords(lines[d.rows[ModeYolo].Min.Y]))
+	require.Equal(t, "YOLO MODE (default) 3", rowWords(lines[d.rows[ModeYolo].Min.Y]))
 	require.NotContains(t, lines[d.rows[ModeNormal].Min.Y], "(default)")
 	require.Equal(t, frame, d.frame, "moving the default does not resize the menu")
 }

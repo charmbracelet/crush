@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use futures_util::StreamExt;
+use futures_util::{FutureExt as _, StreamExt};
 use serde_json::Value;
 
 use crate::broker::Broker;
@@ -206,6 +206,21 @@ struct QueuedCall {
     seq: u64,
 }
 
+/// A queued call promoted to active by the handoff decision, with
+/// its fresh reservation and run token already registered.
+struct NextTurn {
+    accepted: AcceptedRun,
+    call: QueuedCall,
+    run_token: CancellationToken,
+}
+
+/// The locked handoff decision for a finished turn.
+struct HandoffDecision {
+    next: Option<NextTurn>,
+    dropped: Vec<QueuedCall>,
+    outer_owes_terminal: bool,
+}
+
 #[derive(Default)]
 struct SupervisorState {
     /// Root of the workspace cancellation tree.
@@ -260,12 +275,23 @@ impl SupervisorInner {
     }
 
     /// Mirrors the session's busy state into the registry's busy
-    /// probe set. Must be called without the state lock held.
+    /// probe set. The probe write happens while holding the state
+    /// lock (probe lock is a leaf, never held while acquiring the
+    /// state lock), so concurrent syncs are serialized by the state
+    /// lock and the last write always reflects the latest state —
+    /// no stale read-then-write lost update.
     fn sync_busy_flag(&self, session_id: &str) {
-        let busy = {
-            let state = self.lock();
-            state.is_busy_session(session_id)
-        };
+        let state = self.lock();
+        let busy = state.is_busy_session(session_id);
+        self.registry
+            .set_session_busy(&self.workspace_id, session_id, busy);
+    }
+
+    /// Like `sync_busy_flag` but for a caller already holding the
+    /// state lock (the handoff decision), keeping the probe write
+    /// atomic with the state mutation it mirrors.
+    fn sync_busy_flag_locked(&self, state: &SupervisorState, session_id: &str) {
+        let busy = state.is_busy_session(session_id);
         self.registry
             .set_session_busy(&self.workspace_id, session_id, busy);
     }
@@ -611,9 +637,49 @@ impl Supervisor {
     /// `None` when the call was queued behind a busy session (its
     /// terminal event arrives when it folds, is settled, or runs
     /// as its own turn at handoff).
+    ///
+    /// The whole dispatch runs under a `TerminalGuard` catch-unwind
+    /// wrapper: a panic anywhere before the call's terminal is
+    /// published (or handed to a queued/handoff successor) still
+    /// publishes exactly one errored `RunComplete`, so a waiter on
+    /// the `run_id` can never hang. The panic then resumes.
     #[allow(clippy::too_many_arguments)]
     pub async fn run_accepted(
         &self,
+        ctx_token: &CancellationToken,
+        accepted: AcceptedRun,
+        session_id: &str,
+        prompt: &str,
+        run_id: &str,
+        hidden_user_message: bool,
+        attachments: Vec<proto::Attachment>,
+    ) -> Option<proto::RunComplete> {
+        let guard = TerminalGuard::new(self.clone(), session_id, run_id);
+        let result = std::panic::AssertUnwindSafe(self.run_accepted_inner(
+            &guard,
+            ctx_token,
+            accepted,
+            session_id,
+            prompt,
+            run_id,
+            hidden_user_message,
+            attachments,
+        ))
+        .catch_unwind()
+        .await;
+        match result {
+            Ok(outcome) => outcome,
+            Err(payload) => {
+                guard.publish_panic_error(&panic_message(&payload)).await;
+                std::panic::resume_unwind(payload);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_accepted_inner(
+        &self,
+        guard: &TerminalGuard,
         ctx_token: &CancellationToken,
         accepted: AcceptedRun,
         session_id: &str,
@@ -672,7 +738,7 @@ impl Supervisor {
                     error: "workspace closing".to_string(),
                     cancelled: false,
                 };
-                self.publish_run_complete(&rc).await;
+                guard.publish(&rc).await;
                 Some(rc)
             }
             Decision::CancelOnEntry => {
@@ -699,7 +765,7 @@ impl Supervisor {
                         cancelled: true,
                     },
                 };
-                self.publish_run_complete(&rc).await;
+                guard.publish(&rc).await;
                 Some(rc)
             }
             Decision::Queued(seq) => {
@@ -720,100 +786,205 @@ impl Supervisor {
                 }
                 accepted.close();
                 self.inner.sync_busy_flag(&session_id);
+                // The queued call's terminal belongs to its fold /
+                // settle / handoff path, not this guard.
+                guard.disarm();
                 None
             }
             Decision::Active(_session_token, run_token) => {
-                accepted.close();
-                self.inner.sync_busy_flag(&session_id);
-                let mut terminal = TerminalOnce::default();
-                let rc = self
-                    .run_active(
-                        &run_token,
-                        &session_id,
-                        &prompt,
-                        &run_id,
-                        hidden_user_message,
-                        &attachments,
-                    )
-                    .await;
-                terminal.publish(self, &rc).await;
-                // Compare-and-delete: only remove our entry.
-                self.unregister_active(&session_id, &run_token);
-                self.inner.sync_busy_flag(&session_id);
-                // Hand off to the next queued prompt, if any.
-                self.handoff_next(ctx_token, &session_id).await;
-                Some(rc)
+                // `execute_turn` owns this turn's terminal guard
+                // (and the handoff chain's); disarm ours so a panic
+                // there cannot double-publish.
+                guard.disarm();
+                self.execute_turn(
+                    ctx_token,
+                    accepted,
+                    &session_id,
+                    &prompt,
+                    &run_id,
+                    hidden_user_message,
+                    attachments,
+                    run_token,
+                )
+                .await
             }
         }
     }
 
-    /// Removes the session's active entry only when it is still
-    /// the run identified by `run_token`.
-    fn unregister_active(&self, session_id: &str, run_token: &CancellationToken) {
+    /// Executes one active turn whose dispatch decision is already
+    /// made (active registered, reservation held), under its own
+    /// terminal-guard catch-unwind wrapper (see `run_accepted`).
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_turn(
+        &self,
+        ctx_token: &CancellationToken,
+        accepted: AcceptedRun,
+        session_id: &str,
+        prompt: &str,
+        run_id: &str,
+        hidden_user_message: bool,
+        attachments: Vec<proto::Attachment>,
+        run_token: CancellationToken,
+    ) -> Option<proto::RunComplete> {
+        let guard = TerminalGuard::new(self.clone(), session_id, run_id);
+        let result = std::panic::AssertUnwindSafe(self.execute_turn_inner(
+            &guard,
+            ctx_token,
+            accepted,
+            session_id,
+            prompt,
+            run_id,
+            hidden_user_message,
+            attachments,
+            &run_token,
+        ))
+        .catch_unwind()
+        .await;
+        match result {
+            Ok(outcome) => outcome,
+            Err(payload) => {
+                guard.publish_panic_error(&panic_message(&payload)).await;
+                std::panic::resume_unwind(payload);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_turn_inner(
+        &self,
+        guard: &TerminalGuard,
+        ctx_token: &CancellationToken,
+        accepted: AcceptedRun,
+        session_id: &str,
+        prompt: &str,
+        run_id: &str,
+        hidden_user_message: bool,
+        attachments: Vec<proto::Attachment>,
+        run_token: &CancellationToken,
+    ) -> Option<proto::RunComplete> {
+        accepted.close();
+        self.inner.sync_busy_flag(session_id);
+        let rc = self
+            .run_active(
+                run_token,
+                session_id,
+                prompt,
+                run_id,
+                hidden_user_message,
+                &attachments,
+            )
+            .await;
+        // Atomic handoff: unregister ours, register the next turn,
+        // and decide this turn's terminal ownership in one locked
+        // section — there is no limbo window where the queued call
+        // is invisible to cancel or a new prompt can jump the queue.
+        let handoff = self.handoff_decide(session_id, run_token, &rc);
+        if handoff.outer_owes_terminal {
+            guard.publish(&rc).await;
+        } else {
+            // A queued turn carries the same run_id and will publish
+            // the single terminal for it (Go's suppression rule).
+            guard.suppress();
+        }
+        self.settle_dropped_async(handoff.dropped, Some(rc.run_id.as_str()))
+            .await;
+        self.inner.sync_busy_flag(session_id);
+        if let Some(next) = handoff.next {
+            Box::pin(self.execute_turn(
+                ctx_token,
+                next.accepted,
+                session_id,
+                &next.call.prompt,
+                &next.call.run_id,
+                next.call.hidden_user_message,
+                next.call.attachments,
+                next.run_token,
+            ))
+            .await;
+        }
+        Some(rc)
+    }
+
+    /// The atomic handoff decision, made under the state lock with
+    /// the busy probe written in the same critical section: remove
+    /// the finished turn's active entry, drop cancel-covered queued
+    /// calls (collected for settling), pop the first remaining call
+    /// and register it active under a fresh reservation, and decide
+    /// whether the finished turn still owes its terminal (it does
+    /// not when a remaining queued call carries the same non-empty
+    /// `run_id` — that turn publishes the single terminal).
+    fn handoff_decide(
+        &self,
+        session_id: &str,
+        outer_token: &CancellationToken,
+        outer_rc: &proto::RunComplete,
+    ) -> HandoffDecision {
         let mut state = self.inner.lock();
         let is_ours = state
             .active
             .get(session_id)
-            .is_some_and(|active| Arc::ptr_eq(&active.run_token.inner, &run_token.inner));
+            .is_some_and(|active| Arc::ptr_eq(&active.run_token.inner, &outer_token.inner));
         if is_ours {
             state.active.remove(session_id);
         }
-    }
-
-    /// Hands off to the next queued call after a turn ends:
-    /// cancel-covered calls are settled, then the first remaining
-    /// call runs as its own turn under a fresh reservation (so the
-    /// session stays observable to `cancel` across the handoff).
-    async fn handoff_next(&self, ctx_token: &CancellationToken, session_id: &str) {
-        let next = {
-            let mut state = self.inner.lock();
-            let Some(mut queue) = state.queues.remove(session_id) else {
-                return;
+        let queue = state.queues.remove(session_id).unwrap_or_default();
+        let mark = state.cancel_marks.get(session_id).copied().unwrap_or(0);
+        let mut dropped: Vec<QueuedCall> = Vec::new();
+        let mut keep: VecDeque<QueuedCall> = VecDeque::new();
+        for call in queue {
+            if mark > 0 && (call.seq == 0 || call.seq <= mark) {
+                dropped.push(call);
+            } else {
+                keep.push_back(call);
+            }
+        }
+        let outer_owes_terminal =
+            outer_rc.run_id.is_empty() || !keep.iter().any(|call| call.run_id == outer_rc.run_id);
+        let first = keep.pop_front();
+        if !keep.is_empty() {
+            state.queues.insert(session_id.to_string(), keep);
+        }
+        let next = first.map(|call| {
+            state.accept_seq_gen += 1;
+            let seq = state.accept_seq_gen;
+            *state
+                .accepted_runs
+                .entry(session_id.to_string())
+                .or_insert(0) += 1;
+            let accepted = AcceptedRun {
+                inner: self.inner.clone(),
+                session_id: session_id.to_string(),
+                seq,
+                done: AtomicBool::new(false),
             };
-            let mark = state.cancel_marks.get(session_id).copied().unwrap_or(0);
-            let mut dropped: Vec<QueuedCall> = Vec::new();
-            if mark > 0 {
-                let mut keep: VecDeque<QueuedCall> = VecDeque::new();
-                for call in queue.drain(..) {
-                    if call.seq == 0 || call.seq <= mark {
-                        dropped.push(call);
-                    } else {
-                        keep.push_back(call);
-                    }
-                }
-                queue = keep;
+            let workspace_token = state.workspace_token();
+            let session_token = workspace_token.child();
+            let run_token = session_token.child();
+            state.active.insert(
+                session_id.to_string(),
+                ActiveRun {
+                    session_token,
+                    run_token: run_token.clone(),
+                    started_at: Instant::now(),
+                    run_id: call.run_id.clone(),
+                },
+            );
+            NextTurn {
+                accepted,
+                call,
+                run_token,
             }
-            let first = queue.pop_front();
-            if !queue.is_empty() {
-                state.queues.insert(session_id.to_string(), queue);
-            }
-            (first, dropped)
+        });
+        if next.is_none() && state.accepted_runs.get(session_id).copied().unwrap_or(0) == 0 {
+            state.cancel_marks.remove(session_id);
+        }
+        let decision = HandoffDecision {
+            next,
+            dropped,
+            outer_owes_terminal,
         };
-        let (first, dropped) = next;
-        self.settle_dropped_async(dropped).await;
-        let Some(call) = first else {
-            // No queued work: clear a stale cancel mark when no
-            // accepted run remains (end_accepted also does this at
-            // zero; keep both layers consistent).
-            let mut state = self.inner.lock();
-            if state.accepted_runs.get(session_id).copied().unwrap_or(0) == 0 {
-                state.cancel_marks.remove(session_id);
-            }
-            return;
-        };
-        let accepted = self.begin_accepted(session_id);
-        // The recursive turn publishes its own terminal event;
-        // this turn's already published above.
-        Box::pin(self.run_accepted(
-            ctx_token,
-            accepted,
-            session_id,
-            &call.prompt,
-            &call.run_id,
-            call.hidden_user_message,
-            call.attachments,
-        ))
-        .await;
+        self.inner.sync_busy_flag_locked(&state, session_id);
+        decision
     }
 
     /// Executes one active turn and returns its terminal payload
@@ -894,7 +1065,7 @@ impl Supervisor {
                 }
                 (fold, dropped)
             };
-            self.settle_dropped_async(dropped).await;
+            self.settle_dropped_async(dropped, None).await;
             for call in &fold {
                 let parts =
                     user_message_parts(&call.prompt, call.hidden_user_message, &call.attachments);
@@ -1205,10 +1376,20 @@ impl Supervisor {
     }
 
     /// Settles dropped queued calls: those carrying a `run_id` get
-    /// a cancelled terminal event so their waiter never hangs.
-    async fn settle_dropped_async(&self, drops: Vec<QueuedCall>) {
+    /// a cancelled terminal event so their waiter never hangs —
+    /// unless another live turn already owns that `run_id` (the
+    /// active run, per `active_run_id`, or the just-finished outer
+    /// turn passed as `suppress_run_id` at handoff), in which case
+    /// the owner's terminal is the single one for that run.
+    async fn settle_dropped_async(&self, drops: Vec<QueuedCall>, suppress_run_id: Option<&str>) {
         for call in drops {
             if call.run_id.is_empty() {
+                continue;
+            }
+            if suppress_run_id == Some(call.run_id.as_str()) {
+                continue;
+            }
+            if self.active_run_id(&call.session_id).as_deref() == Some(call.run_id.as_str()) {
                 continue;
             }
             let rc = settled_run_complete(&call);
@@ -1221,9 +1402,16 @@ impl Supervisor {
     /// (the HTTP and task contexts), else falls back to lossy
     /// publish so a dropped call still terminates observably.
     fn settle_dropped_spawn(&self, drops: Vec<QueuedCall>) {
+        // Filter synchronously against the still-registered active
+        // run: a dropped call sharing its `run_id` must not settle
+        // a second terminal (the active run publishes its own).
+        // The spawned settle re-checks at publish time.
         let hits: Vec<QueuedCall> = drops
             .into_iter()
-            .filter(|call| !call.run_id.is_empty())
+            .filter(|call| {
+                !call.run_id.is_empty()
+                    && self.active_run_id(&call.session_id).as_deref() != Some(call.run_id.as_str())
+            })
             .collect();
         if hits.is_empty() {
             return;
@@ -1232,7 +1420,7 @@ impl Supervisor {
             Ok(handle) => {
                 let supervisor = self.clone();
                 handle.spawn(async move {
-                    supervisor.settle_dropped_async(hits).await;
+                    supervisor.settle_dropped_async(hits, None).await;
                 });
             }
             Err(_) => {
@@ -1361,19 +1549,95 @@ fn settled_run_complete(call: &QueuedCall) -> proto::RunComplete {
     }
 }
 
-/// Exactly-once guard for the terminal publish of one active run.
-#[derive(Default)]
-struct TerminalOnce {
-    done: bool,
+/// Exactly-once terminal-publish guard for one top-level run.
+///
+/// Every exit path publishes through the guard: normal completion,
+/// pre-start failure, cancel-on-entry, and — via the catch-unwind
+/// wrappers in `run_accepted`/`execute_turn` — a panic anywhere in
+/// the run, which publishes an errored terminal before the panic
+/// resumes unwinding. `Published` is marked *before* the
+/// must-deliver await, so a panic mid-publish cannot double-publish.
+/// `Suppressed` means another turn carrying the same `run_id` owns
+/// the terminal (handoff); `Disarmed` means this call's terminal
+/// belongs to a later path (queued) or another guard (delegated
+/// execution). Both suppress the panic fallback.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TerminalState {
+    Armed,
+    Published,
+    Suppressed,
+    Disarmed,
 }
 
-impl TerminalOnce {
-    async fn publish(&mut self, supervisor: &Supervisor, rc: &proto::RunComplete) {
-        if self.done {
-            return;
+struct TerminalGuard {
+    supervisor: Supervisor,
+    session_id: String,
+    run_id: String,
+    state: Mutex<TerminalState>,
+}
+
+impl TerminalGuard {
+    fn new(supervisor: Supervisor, session_id: &str, run_id: &str) -> Self {
+        TerminalGuard {
+            supervisor,
+            session_id: session_id.to_string(),
+            run_id: run_id.to_string(),
+            state: Mutex::new(TerminalState::Armed),
         }
-        self.done = true;
-        supervisor.publish_run_complete(rc).await;
+    }
+
+    fn transition(&self, to: TerminalState) -> bool {
+        let mut state = self.state.lock().expect("terminal guard mutex poisoned");
+        if *state == TerminalState::Armed {
+            *state = to;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Publishes `rc` if this guard still owns the terminal.
+    async fn publish(&self, rc: &proto::RunComplete) {
+        if self.transition(TerminalState::Published) {
+            self.supervisor.publish_run_complete(rc).await;
+        }
+    }
+
+    /// Hands ownership to another turn with the same `run_id`.
+    fn suppress(&self) {
+        self.transition(TerminalState::Suppressed);
+    }
+
+    /// Hands ownership to a later path (queued) or another guard.
+    fn disarm(&self) {
+        self.transition(TerminalState::Disarmed);
+    }
+
+    /// Panic fallback: publishes an errored terminal iff this guard
+    /// still owns it.
+    async fn publish_panic_error(&self, message: &str) {
+        if self.transition(TerminalState::Published) {
+            let rc = proto::RunComplete {
+                session_id: self.session_id.clone(),
+                run_id: self.run_id.clone(),
+                message_id: String::new(),
+                text: String::new(),
+                error: format!("agent run panicked: {message}"),
+                cancelled: false,
+            };
+            self.supervisor.publish_run_complete(&rc).await;
+        }
+    }
+}
+
+/// Renders a panic payload for the terminal error string.
+fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        (*text).to_string()
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "unknown panic".to_string()
     }
 }
 
@@ -1574,7 +1838,7 @@ mod tests {
     use crate::broker::Broker;
     use crate::db::{CreateSessionParams, Db};
     use crate::events::Payload;
-    use crate::provider::{StubProvider, StubScript};
+    use crate::provider::{ProviderError, ProviderStream, StubProvider, StubScript};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
     use std::time::Duration;
@@ -2353,5 +2617,397 @@ mod tests {
         // Clean up the still-running first turn.
         h.supervisor.cancel("s1");
         let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
+    }
+
+    /// Drains any further events for a short window into `events`.
+    async fn drain_more(
+        sub: &mut crate::broker::Subscription,
+        events: &mut Vec<Payload>,
+        window: Duration,
+    ) {
+        let deadline = Instant::now() + window;
+        while let Ok(Some(payload)) = tokio::time::timeout(
+            deadline.saturating_duration_since(Instant::now()),
+            sub.recv(),
+        )
+        .await
+        {
+            events.push(payload);
+        }
+    }
+
+    async fn wait_active_run_id(h: &Harness, session_id: &str, run_id: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while h.supervisor.active_run_id(session_id).as_deref() != Some(run_id) {
+            assert!(
+                Instant::now() < deadline,
+                "active run never became {run_id}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn duplicate_run_id_handoff_publishes_single_terminal() {
+        let provider: Arc<dyn Provider> = Arc::new(StubProvider::new(StubScript {
+            parts: vec![text("hi"), ProviderPart::finish("end_turn")],
+            delay: Duration::from_millis(200),
+        }));
+        let h = harness("duphandoff", provider);
+        seed_session(&h, "s1");
+        let mut sub = h.broker.subscribe(&h.ws_id);
+
+        let sup = h.supervisor.clone();
+        let token = h.supervisor.workspace_token();
+        let first = h.supervisor.begin_accepted("s1");
+        let handle = tokio::spawn(async move {
+            sup.run_accepted(&token, first, "s1", "first", "run-x", false, Vec::new())
+                .await
+        });
+        wait_active_run_id(&h, "s1", "run-x").await;
+
+        // Same run_id queued behind the active turn.
+        let second = h.supervisor.begin_accepted("s1");
+        let queued_rc = h
+            .supervisor
+            .run_accepted(
+                &h.supervisor.workspace_token(),
+                second,
+                "s1",
+                "second",
+                "run-x",
+                false,
+                Vec::new(),
+            )
+            .await;
+        assert!(queued_rc.is_none(), "duplicate queues behind active");
+        assert_eq!(h.supervisor.queued_prompts("s1"), 1);
+
+        let first_rc = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("first turn completes (incl. handoff)")
+            .expect("task joins")
+            .expect("first payload returned");
+
+        let mut events = collect_until(&mut sub, Duration::from_secs(5), |e| {
+            !run_completes(e, "run-x").is_empty()
+        })
+        .await;
+        drain_more(&mut sub, &mut events, Duration::from_millis(400)).await;
+        let completes = run_completes(&events, "run-x");
+        assert_eq!(
+            completes.len(),
+            1,
+            "exactly one terminal for the duplicated run_id: {events:?}"
+        );
+        // The single terminal is the successor turn's, not the
+        // suppressed outer turn's.
+        assert_ne!(
+            completes[0]["message_id"].as_str(),
+            Some(first_rc.message_id.as_str()),
+            "outer terminal suppressed; successor owns run-x: {completes:?}"
+        );
+
+        let msgs = messages(&h, "s1");
+        assert_eq!(
+            msgs.iter().filter(|m| m.role == "assistant").count(),
+            2,
+            "both turns ran: {msgs:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn duplicate_run_id_cancel_settle_publishes_single_terminal() {
+        let provider: Arc<dyn Provider> = Arc::new(StubProvider::new(StubScript {
+            parts: vec![text("slow"), ProviderPart::finish("end_turn")],
+            delay: Duration::from_secs(5),
+        }));
+        let h = harness("dupsettle", provider);
+        seed_session(&h, "s1");
+        let mut sub = h.broker.subscribe(&h.ws_id);
+
+        let sup = h.supervisor.clone();
+        let token = h.supervisor.workspace_token();
+        let first = h.supervisor.begin_accepted("s1");
+        let handle = tokio::spawn(async move {
+            sup.run_accepted(&token, first, "s1", "first", "run-x", false, Vec::new())
+                .await
+        });
+        wait_active_run_id(&h, "s1", "run-x").await;
+
+        let second = h.supervisor.begin_accepted("s1");
+        let queued_rc = h
+            .supervisor
+            .run_accepted(
+                &h.supervisor.workspace_token(),
+                second,
+                "s1",
+                "second",
+                "run-x",
+                false,
+                Vec::new(),
+            )
+            .await;
+        assert!(queued_rc.is_none());
+
+        h.supervisor.cancel("s1");
+        let rc = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("first unwinds after cancel")
+            .expect("task joins")
+            .expect("terminal payload");
+        assert!(rc.cancelled && rc.run_id == "run-x", "{rc:?}");
+
+        let mut events = collect_until(&mut sub, Duration::from_secs(2), |e| {
+            !run_completes(e, "run-x").is_empty()
+        })
+        .await;
+        drain_more(&mut sub, &mut events, Duration::from_millis(400)).await;
+        let completes = run_completes(&events, "run-x");
+        assert_eq!(
+            completes.len(),
+            1,
+            "settled duplicate must not double-publish run-x: {events:?}"
+        );
+        assert_eq!(completes[0]["cancelled"], Value::Bool(true));
+
+        let msgs = messages(&h, "s1");
+        assert_eq!(
+            msgs.iter().filter(|m| m.role == "assistant").count(),
+            1,
+            "queued duplicate never ran: {msgs:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancel_at_handoff_registered_turn_never_streams() {
+        let provider: Arc<dyn Provider> = Arc::new(StubProvider::new(StubScript {
+            parts: vec![text("hi"), ProviderPart::finish("end_turn")],
+            delay: Duration::from_millis(200),
+        }));
+        let h = harness("handoffcancel", provider);
+        seed_session(&h, "s1");
+        let mut sub = h.broker.subscribe(&h.ws_id);
+
+        let sup = h.supervisor.clone();
+        let token = h.supervisor.workspace_token();
+        let first = h.supervisor.begin_accepted("s1");
+        let handle = tokio::spawn(async move {
+            sup.run_accepted(&token, first, "s1", "first", "run-a", false, Vec::new())
+                .await
+        });
+        wait_active_run_id(&h, "s1", "run-a").await;
+
+        let second = h.supervisor.begin_accepted("s1");
+        let queued_rc = h
+            .supervisor
+            .run_accepted(
+                &h.supervisor.workspace_token(),
+                second,
+                "s1",
+                "second",
+                "run-b",
+                false,
+                Vec::new(),
+            )
+            .await;
+        assert!(queued_rc.is_none());
+        assert_eq!(h.supervisor.queued_prompts("s1"), 1);
+
+        // The handoff registration is atomic: once run-b is the
+        // active run there is no limbo where it is invisible. A
+        // cancel now must stop it before its first streamed part
+        // (its stream is still in the first per-part delay).
+        wait_active_run_id(&h, "s1", "run-b").await;
+        assert!(
+            h.registry.is_session_busy(&h.ws_id, "s1"),
+            "busy probe sees the handed-off turn"
+        );
+
+        // A fresh prompt queues behind the handed-off turn (FIFO).
+        let third = h.supervisor.begin_accepted("s1");
+        let queued_rc = h
+            .supervisor
+            .run_accepted(
+                &h.supervisor.workspace_token(),
+                third,
+                "s1",
+                "third",
+                "run-c",
+                false,
+                Vec::new(),
+            )
+            .await;
+        assert!(queued_rc.is_none(), "new prompt queues behind handoff");
+        assert_eq!(h.supervisor.queued_prompts("s1"), 1);
+
+        h.supervisor.cancel("s1");
+        let first_rc = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("first turn completes")
+            .expect("task joins")
+            .expect("payload");
+        assert!(
+            !first_rc.cancelled && first_rc.run_id == "run-a",
+            "{first_rc:?}"
+        );
+
+        let mut events = collect_until(&mut sub, Duration::from_secs(5), |e| {
+            !run_completes(e, "run-b").is_empty() && !run_completes(e, "run-c").is_empty()
+        })
+        .await;
+        drain_more(&mut sub, &mut events, Duration::from_millis(300)).await;
+        for run_id in ["run-a", "run-b", "run-c"] {
+            assert_eq!(
+                run_completes(&events, run_id).len(),
+                1,
+                "{run_id} exactly once: {events:?}"
+            );
+        }
+        assert_eq!(
+            run_completes(&events, "run-b")[0]["cancelled"],
+            Value::Bool(true),
+            "handed-off turn cancelled at the handoff window"
+        );
+        assert_eq!(
+            run_completes(&events, "run-c")[0]["cancelled"],
+            Value::Bool(true),
+            "queued-behind-handoff turn settled cancelled"
+        );
+
+        let msgs = messages(&h, "s1");
+        let assistants: Vec<&proto::Message> =
+            msgs.iter().filter(|m| m.role == "assistant").collect();
+        assert_eq!(assistants.len(), 2, "A and B assistants only: {msgs:?}");
+        let b_assistant = assistants
+            .iter()
+            .find(|m| finish_reason(m).as_deref() == Some("canceled"))
+            .expect("B assistant recorded canceled");
+        assert_eq!(
+            super::message_text_content(b_assistant),
+            "",
+            "B never streamed a part"
+        );
+        assert!(
+            !msgs
+                .iter()
+                .any(|m| { m.role == "user" && super::message_text_content(m) == "third" }),
+            "C never ran: {msgs:?}"
+        );
+    }
+
+    struct PanicProvider;
+
+    impl Provider for PanicProvider {
+        fn stream<'a>(
+            &'a self,
+            _ctx: &'a ProviderCtx,
+            _req: ProviderRequest,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<ProviderStream, ProviderError>> + Send + 'a,
+            >,
+        > {
+            panic!("provider exploded");
+        }
+    }
+
+    #[tokio::test]
+    async fn panic_in_provider_still_publishes_exactly_one_terminal() {
+        let provider: Arc<dyn Provider> = Arc::new(PanicProvider);
+        let h = harness("panicterm", provider);
+        seed_session(&h, "s1");
+        let mut sub = h.broker.subscribe(&h.ws_id);
+
+        let sup = h.supervisor.clone();
+        let token = h.supervisor.workspace_token();
+        let accepted = h.supervisor.begin_accepted("s1");
+        let handle = tokio::spawn(async move {
+            sup.run_accepted(
+                &token,
+                accepted,
+                "s1",
+                "hello",
+                "run-panic",
+                false,
+                Vec::new(),
+            )
+            .await
+        });
+        let joined = tokio::time::timeout(Duration::from_secs(2), handle).await;
+        let join = joined.expect("panicked run must not hang the waiter");
+        assert!(join.is_err(), "panic resumes after publishing: {join:?}");
+
+        let mut events = collect_until(&mut sub, Duration::from_secs(2), |e| {
+            !run_completes(e, "run-panic").is_empty()
+        })
+        .await;
+        drain_more(&mut sub, &mut events, Duration::from_millis(300)).await;
+        let completes = run_completes(&events, "run-panic");
+        assert_eq!(
+            completes.len(),
+            1,
+            "panic publishes exactly once: {events:?}"
+        );
+        let err = completes[0]["error"].as_str().expect("error set");
+        assert!(err.contains("panicked"), "panic error terminal: {err}");
+        assert!(
+            err.contains("provider exploded"),
+            "panic message kept: {err}"
+        );
+
+        let msgs = messages(&h, "s1");
+        assert!(
+            msgs.iter().any(|m| m.role == "user"),
+            "user persisted before the panicking provider call: {msgs:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn busy_probe_mirrors_accept_active_and_completion() {
+        let provider: Arc<dyn Provider> = Arc::new(StubProvider::new(StubScript {
+            parts: vec![text("slow"), ProviderPart::finish("end_turn")],
+            delay: Duration::from_secs(5),
+        }));
+        let h = harness("busyprobe", provider);
+        seed_session(&h, "s1");
+        assert!(!h.registry.is_session_busy(&h.ws_id, "s1"), "idle probe");
+
+        let accepted = h.supervisor.begin_accepted("s1");
+        assert!(
+            h.registry.is_session_busy(&h.ws_id, "s1"),
+            "accepted counts as busy in the probe"
+        );
+
+        let sup = h.supervisor.clone();
+        let token = h.supervisor.workspace_token();
+        let handle = tokio::spawn(async move {
+            sup.run_accepted(
+                &token,
+                accepted,
+                "s1",
+                "long",
+                "run-probe",
+                false,
+                Vec::new(),
+            )
+            .await
+        });
+        wait_active_run_id(&h, "s1", "run-probe").await;
+        assert!(h.registry.is_session_busy(&h.ws_id, "s1"), "active probe");
+
+        h.supervisor.cancel("s1");
+        let _ = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("run unwinds");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while h.registry.is_session_busy(&h.ws_id, "s1") {
+            assert!(
+                Instant::now() < deadline,
+                "probe stuck busy after completion"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(!h.supervisor.is_busy("s1"), "supervisor idle too");
     }
 }

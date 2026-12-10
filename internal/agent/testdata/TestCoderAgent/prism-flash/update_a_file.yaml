@@ -158,7 +158,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 36141
+    content_length: 36344
     host: ""
     body: "{\"messages\":[{\"content\":\"You are Crush, a powerful AI Assistant that
       runs in the CLI.\\n\\n<critical_rules>\\nThese rules override everything else.
@@ -454,7 +454,9 @@ interactions:
       own\\n  * Any command expected to run indefinitely\\n- Commands that should
       NOT run in background:\\n  * Build commands (e.g., `npm run build`, `go build`)\\n
       \ * Test suites (e.g., `npm test`, `pytest`)\\n  * Git operations\\n  * File
-      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<git_message_quality>\\nThese
+      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<interactive_execution>\\n-
+      Commands that need a terminal (prompts for input, logins, passwords,\\n  confirmations,
+      or full-screen TUIs) belong in the terminal tool, not here.\\n</interactive_execution>\\n\\n<git_message_quality>\\nThese
       rules apply whenever creating or updating commit messages, PR titles, or PR
       bodies:\\n\\n- Messages MUST be understandable to someone unfamiliar with the
       codebase.\\n- Before creating or updating a message, verify this litmus test:
@@ -646,7 +648,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 36571
+    content_length: 36774
     host: ""
     body: "{\"messages\":[{\"content\":\"You are Crush, a powerful AI Assistant that
       runs in the CLI.\\n\\n<critical_rules>\\nThese rules override everything else.
@@ -945,7 +947,9 @@ interactions:
       own\\n  * Any command expected to run indefinitely\\n- Commands that should
       NOT run in background:\\n  * Build commands (e.g., `npm run build`, `go build`)\\n
       \ * Test suites (e.g., `npm test`, `pytest`)\\n  * Git operations\\n  * File
-      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<git_message_quality>\\nThese
+      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<interactive_execution>\\n-
+      Commands that need a terminal (prompts for input, logins, passwords,\\n  confirmations,
+      or full-screen TUIs) belong in the terminal tool, not here.\\n</interactive_execution>\\n\\n<git_message_quality>\\nThese
       rules apply whenever creating or updating commit messages, PR titles, or PR
       bodies:\\n\\n- Messages MUST be understandable to someone unfamiliar with the
       codebase.\\n- Before creating or updating a message, verify this litmus test:
@@ -1135,7 +1139,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 37077
+    content_length: 37280
     host: ""
     body: "{\"messages\":[{\"content\":\"You are Crush, a powerful AI Assistant that
       runs in the CLI.\\n\\n<critical_rules>\\nThese rules override everything else.
@@ -1438,7 +1442,9 @@ interactions:
       own\\n  * Any command expected to run indefinitely\\n- Commands that should
       NOT run in background:\\n  * Build commands (e.g., `npm run build`, `go build`)\\n
       \ * Test suites (e.g., `npm test`, `pytest`)\\n  * Git operations\\n  * File
-      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<git_message_quality>\\nThese
+      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<interactive_execution>\\n-
+      Commands that need a terminal (prompts for input, logins, passwords,\\n  confirmations,
+      or full-screen TUIs) belong in the terminal tool, not here.\\n</interactive_execution>\\n\\n<git_message_quality>\\nThese
       rules apply whenever creating or updating commit messages, PR titles, or PR
       bodies:\\n\\n- Messages MUST be understandable to someone unfamiliar with the
       codebase.\\n- Before creating or updating a message, verify this litmus test:
@@ -1670,7 +1676,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 37752
+    content_length: 37955
     host: ""
     body: "{\"messages\":[{\"content\":\"You are Crush, a powerful AI Assistant that
       runs in the CLI.\\n\\n<critical_rules>\\nThese rules override everything else.
@@ -1979,7 +1985,9 @@ interactions:
       own\\n  * Any command expected to run indefinitely\\n- Commands that should
       NOT run in background:\\n  * Build commands (e.g., `npm run build`, `go build`)\\n
       \ * Test suites (e.g., `npm test`, `pytest`)\\n  * Git operations\\n  * File
-      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<git_message_quality>\\nThese
+      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<interactive_execution>\\n-
+      Commands that need a terminal (prompts for input, logins, passwords,\\n  confirmations,
+      or full-screen TUIs) belong in the terminal tool, not here.\\n</interactive_execution>\\n\\n<git_message_quality>\\nThese
       rules apply whenever creating or updating commit messages, PR titles, or PR
       bodies:\\n\\n- Messages MUST be understandable to someone unfamiliar with the
       codebase.\\n- Before creating or updating a message, verify this litmus test:
@@ -2177,7 +2185,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 38250
+    content_length: 38453
     host: ""
     body: "{\"messages\":[{\"content\":\"You are Crush, a powerful AI Assistant that
       runs in the CLI.\\n\\n<critical_rules>\\nThese rules override everything else.
@@ -2489,7 +2497,9 @@ interactions:
       own\\n  * Any command expected to run indefinitely\\n- Commands that should
       NOT run in background:\\n  * Build commands (e.g., `npm run build`, `go build`)\\n
       \ * Test suites (e.g., `npm test`, `pytest`)\\n  * Git operations\\n  * File
-      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<git_message_quality>\\nThese
+      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<interactive_execution>\\n-
+      Commands that need a terminal (prompts for input, logins, passwords,\\n  confirmations,
+      or full-screen TUIs) belong in the terminal tool, not here.\\n</interactive_execution>\\n\\n<git_message_quality>\\nThese
       rules apply whenever creating or updating commit messages, PR titles, or PR
       bodies:\\n\\n- Messages MUST be understandable to someone unfamiliar with the
       codebase.\\n- Before creating or updating a message, verify this litmus test:

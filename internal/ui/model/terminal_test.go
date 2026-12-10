@@ -11,11 +11,13 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/terminal"
 	"github.com/charmbracelet/crush/internal/ui/attachments"
+	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/charmbracelet/crush/internal/workspace"
@@ -70,6 +72,7 @@ type terminalTestWorkspace struct {
 	workspace.Workspace
 
 	persisted  *shellCommandRecord
+	published  []pubsub.Event[message.Message]
 	workingDir string
 }
 
@@ -83,8 +86,19 @@ func (w *terminalTestWorkspace) WorkingDir() string { return w.workingDir }
 
 func (w *terminalTestWorkspace) Config() *config.Config { return &config.Config{} }
 
-func (w *terminalTestWorkspace) PersistShellCommand(_ context.Context, _, command, output string, exitCode int) error {
+func (w *terminalTestWorkspace) PersistShellCommand(_ context.Context, sessionID, command, output string, exitCode int) error {
 	w.persisted = &shellCommandRecord{command: command, output: output, exitCode: exitCode}
+	// Like the real workspace, storing the command publishes it back as a
+	// new message in the session.
+	w.published = append(w.published, pubsub.Event[message.Message]{
+		Type: pubsub.CreatedEvent,
+		Payload: message.Message{
+			ID:        "stored-shell",
+			Role:      message.User,
+			SessionID: sessionID,
+			Parts:     []message.ContentPart{message.ShellCommand{Command: command, Output: output, ExitCode: exitCode}},
+		},
+	})
 	return nil
 }
 
@@ -227,6 +241,54 @@ func TestUserInteractiveShellPersistsOnExit(t *testing.T) {
 	require.NotNil(t, ws.persisted, "user sessions are persisted")
 	require.Equal(t, "printf 'user-shell\\n'", ws.persisted.command)
 	require.Contains(t, ws.persisted.output, "user-shell")
+}
+
+// A user terminal's transcript shows live when it exits, so the stored copy
+// published back must not show it again, whichever of the two lands first.
+func TestUserInteractiveShellShowsOnceOnExit(t *testing.T) {
+	needsPOSIXShell(t)
+
+	for name, storedFirst := range map[string]bool{"stored first": true, "result first": false} {
+		t.Run(name, func(t *testing.T) {
+			u, ws := newTerminalTestUI(t)
+			u.session = &session.Session{ID: "user-session"}
+
+			session := newAgentSession(t, "printf 'user-shell\\n'")
+			_, cmd := u.Update(terminalSessionMsg{Session: session, UserCommand: "printf 'user-shell\\n'"})
+			_ = runCmdSync(cmd)
+			select {
+			case <-session.Done():
+			case <-time.After(15 * time.Second):
+				t.Fatal("session did not exit")
+			}
+
+			_, done := u.Update(dialog.TerminalExitMsg{})
+			var result tea.Msg
+			for _, msg := range runCmdSync(done) {
+				if _, ok := msg.(shellResultMsg); ok {
+					result = msg
+				}
+			}
+			require.NotNil(t, result)
+			require.Len(t, ws.published, 1)
+
+			if storedFirst {
+				u.Update(ws.published[0])
+				u.Update(result)
+			} else {
+				u.Update(result)
+				u.Update(ws.published[0])
+			}
+
+			var shells int
+			for _, id := range transcriptIDs(u) {
+				if _, ok := u.chat.MessageItem(id).(*chat.ShellItem); ok {
+					shells++
+				}
+			}
+			require.Equal(t, 1, shells, "the transcript shows once")
+		})
+	}
 }
 
 func TestPrivateShellIsNotPersisted(t *testing.T) {

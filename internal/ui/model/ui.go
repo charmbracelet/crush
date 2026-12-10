@@ -422,10 +422,10 @@ type UI struct {
 	// lastTerminalBell is the last child bell the status bar surfaced.
 	lastTerminalBell time.Time
 
-	// liveBangRuns counts the bang commands this UI ran, and so shows live,
-	// whose stored copy has not arrived yet. That copy is skipped so the
-	// command shows once; any other stored one, such as a command another
-	// client ran in the session, is shown.
+	// liveBangRuns counts the bang commands and user terminals this UI ran,
+	// and so shows live, whose stored copy has not arrived yet. That copy is
+	// skipped so the command shows once; any other stored one, such as a
+	// command another client ran in the session, is shown.
 	liveBangRuns map[bangRun]int
 
 	header *header
@@ -2524,6 +2524,15 @@ func (m *UI) takeLiveBangRun(msg message.Message) bool {
 	}
 	m.liveBangRuns[run]--
 	return true
+}
+
+// countLiveBangRun records that this UI shows command's result in sessionID
+// live, so takeLiveBangRun skips its stored copy.
+func (m *UI) countLiveBangRun(sessionID, command string) {
+	if m.liveBangRuns == nil {
+		m.liveBangRuns = make(map[bangRun]int)
+	}
+	m.liveBangRuns[bangRun{sessionID, command}]++
 }
 
 func (m *UI) handleClickFocus(msg tea.MouseClickMsg) (cmd tea.Cmd) {
@@ -6564,10 +6573,7 @@ func (m *UI) runShellCommandInternal(command string, isFirstMessage bool) tea.Cm
 	sessionID := m.session.ID
 	contentWidth := min(m.layout.main.Dx()-2, 120)
 
-	if m.liveBangRuns == nil {
-		m.liveBangRuns = make(map[bangRun]int)
-	}
-	m.liveBangRuns[bangRun{sessionID, command}]++
+	m.countLiveBangRun(sessionID, command)
 
 	// Append a pending shell item immediately so the user sees feedback.
 	pendingItem := chat.NewPendingShellItem(m.com.Styles, command)
@@ -7467,11 +7473,16 @@ func (m *UI) closeTerminalDialog(result dialog.TerminalResult) tea.Cmd {
 // bang-mode shell commands are stored: as a shell command message the
 // agent sees, plus a transcript item.
 func (m *UI) persistTerminalResult(command string, result dialog.TerminalResult) tea.Cmd {
+	var sessionID string
+	if m.hasSession() {
+		sessionID = m.session.ID
+		m.countLiveBangRun(sessionID, command)
+	}
 	return func() tea.Msg {
-		if m.hasSession() {
+		if sessionID != "" {
 			if err := m.com.Workspace.PersistShellCommand(
 				context.Background(),
-				m.session.ID,
+				sessionID,
 				command,
 				result.Output,
 				result.ExitCode,

@@ -22,7 +22,7 @@
 //! before the first provider call.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -193,6 +193,8 @@ struct ActiveRun {
     run_token: CancellationToken,
     started_at: Instant,
     run_id: String,
+    /// Unique turn identity used for terminal-claim ownership.
+    turn_uid: u64,
 }
 
 /// A follow-up call queued behind a busy session. `seq` is the
@@ -212,6 +214,15 @@ struct NextTurn {
     accepted: AcceptedRun,
     call: QueuedCall,
     run_token: CancellationToken,
+    turn_uid: u64,
+}
+
+/// A handoff decision parked before its successor executes, so a
+/// panic in the publish/settle gap can still hand off (see
+/// `execute_turn`).
+struct PendingHandoff {
+    next: Option<NextTurn>,
+    dropped: Vec<QueuedCall>,
 }
 
 /// The locked handoff decision for a finished turn.
@@ -232,6 +243,17 @@ struct SupervisorState {
     queues: HashMap<String, VecDeque<QueuedCall>>,
     notes: HashMap<String, Vec<String>>,
     main_agent: String,
+    /// `(session_id, run_id)` -> owning turn uid for live turns
+    /// (registered active, or finished-but-not-yet-claimed across
+    /// the handoff publish window). Consulted under this lock at
+    /// every terminal decision so exactly one terminal per run_id
+    /// is claimed across handoff and settle paths alike.
+    terminal_owners: HashMap<(String, String), u64>,
+    /// `(session_id, run_id)` pairs whose terminal was claimed.
+    /// Cleared only when a *new* dispatch registers the same
+    /// run_id (a fresh logical run reusing the id), never by
+    /// handoff succession within one logical run.
+    terminal_claimed: HashSet<(String, String)>,
 }
 
 impl SupervisorState {
@@ -267,11 +289,18 @@ struct SupervisorInner {
     workspace_id: String,
     registry: Registry,
     broker: Broker,
+    /// Monotonic turn-uid source for terminal-claim ownership.
+    turn_uids: AtomicU64,
 }
 
 impl SupervisorInner {
     fn lock(&self) -> std::sync::MutexGuard<'_, SupervisorState> {
         self.state.lock().expect("supervisor mutex poisoned")
+    }
+
+    /// Mints a fresh turn uid.
+    fn next_turn_uid(&self) -> u64 {
+        self.turn_uids.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     /// Mirrors the session's busy state into the registry's busy
@@ -411,6 +440,7 @@ impl Supervisor {
             workspace_id: workspace_id.into(),
             registry,
             broker,
+            turn_uids: AtomicU64::new(0),
         });
         Supervisor {
             inner,
@@ -489,6 +519,15 @@ impl Supervisor {
             .map(|active| active.started_at)
     }
 
+    /// The terminal-claim uid of the session's active run.
+    pub fn active_turn_uid(&self, session_id: &str) -> Option<u64> {
+        self.inner
+            .lock()
+            .active
+            .get(session_id)
+            .map(|active| active.turn_uid)
+    }
+
     /// The run id of the session's active run, if one is live.
     pub fn active_run_id(&self, session_id: &str) -> Option<String> {
         self.inner
@@ -545,13 +584,17 @@ impl Supervisor {
     /// Clears the session's queue, settling dropped calls that
     /// carried a `run_id` with a cancelled terminal event.
     pub fn clear_queue(&self, session_id: &str) {
+        // Drain and decide settle eligibility in the same locked
+        // section: a dropped duplicate of the live owner's run_id
+        // is filtered here, atomically, never by a racy re-check
+        // after the lock is released.
         let dropped: Vec<QueuedCall> = {
             let mut state = self.inner.lock();
-            state
-                .queues
-                .remove(session_id)
-                .map(|q| q.into_iter().collect())
-                .unwrap_or_default()
+            let queue = state.queues.remove(session_id).unwrap_or_default();
+            queue
+                .into_iter()
+                .filter(|call| should_settle_locked(&state, call))
+                .collect()
         };
         self.settle_dropped_spawn(dropped);
     }
@@ -561,14 +604,18 @@ impl Supervisor {
     /// its queue. An idle session is a true no-op: no mark is
     /// recorded, so the next prompt is never poisoned.
     pub fn cancel(&self, session_id: &str) {
+        // Token cancel, pending mark, queue drain, and settle
+        // eligibility all decide in this one locked section: the
+        // active owner of a duplicated run_id cannot finish and
+        // unregister in between drain and filter.
         let dropped: Vec<QueuedCall> = {
             let mut state = self.inner.lock();
             cancel_session_locked(&mut state, session_id);
-            state
-                .queues
-                .remove(session_id)
-                .map(|q| q.into_iter().collect())
-                .unwrap_or_default()
+            let queue = state.queues.remove(session_id).unwrap_or_default();
+            queue
+                .into_iter()
+                .filter(|call| should_settle_locked(&state, call))
+                .collect()
         };
         self.inner.sync_busy_flag(session_id);
         self.settle_dropped_spawn(dropped);
@@ -580,7 +627,7 @@ impl Supervisor {
     /// for runs to unwind — their tasks publish their own terminal
     /// events as they observe cancellation.
     pub fn cancel_all(&self) {
-        let mut dropped: Vec<QueuedCall> = Vec::new();
+        let dropped: Vec<QueuedCall>;
         let sessions: Vec<String> = {
             let mut state = self.inner.lock();
             state.workspace_token().cancel();
@@ -596,10 +643,15 @@ impl Supervisor {
             for session_id in &sessions {
                 cancel_session_locked(&mut state, session_id);
             }
+            let mut all: Vec<QueuedCall> = Vec::new();
             for queue in state.queues.values_mut() {
-                dropped.extend(queue.drain(..));
+                all.extend(queue.drain(..));
             }
             state.queues.clear();
+            dropped = all
+                .into_iter()
+                .filter(|call| should_settle_locked(&state, call))
+                .collect();
             sessions
         };
         for session_id in &sessions {
@@ -654,7 +706,8 @@ impl Supervisor {
         hidden_user_message: bool,
         attachments: Vec<proto::Attachment>,
     ) -> Option<proto::RunComplete> {
-        let guard = TerminalGuard::new(self.clone(), session_id, run_id);
+        let guard =
+            TerminalGuard::new(self.clone(), session_id, run_id, self.inner.next_turn_uid());
         let result = std::panic::AssertUnwindSafe(self.run_accepted_inner(
             &guard,
             ctx_token,
@@ -696,7 +749,7 @@ impl Supervisor {
             Closing,
             CancelOnEntry,
             Queued(u64),
-            Active(CancellationToken, CancellationToken),
+            Active(CancellationToken, CancellationToken, u64),
         }
 
         let decision = {
@@ -711,6 +764,7 @@ impl Supervisor {
                 let workspace_token = state.workspace_token();
                 let session_token = workspace_token.child();
                 let run_token = session_token.child();
+                let turn_uid = self.inner.next_turn_uid();
                 state.active.insert(
                     session_id.clone(),
                     ActiveRun {
@@ -718,9 +772,15 @@ impl Supervisor {
                         run_token: run_token.clone(),
                         started_at: Instant::now(),
                         run_id: run_id.clone(),
+                        turn_uid,
                     },
                 );
-                Decision::Active(session_token, run_token)
+                // Fresh dispatch starts a new claim epoch for this
+                // run_id (a client reusing a finished id gets its
+                // own terminal); queued duplicates of a *live* id
+                // are suppressed by the owner entry, not this.
+                register_terminal_owner_locked(&mut state, &session_id, &run_id, turn_uid, true);
+                Decision::Active(session_token, run_token, turn_uid)
             }
         };
 
@@ -791,7 +851,7 @@ impl Supervisor {
                 guard.disarm();
                 None
             }
-            Decision::Active(_session_token, run_token) => {
+            Decision::Active(_session_token, run_token, turn_uid) => {
                 // `execute_turn` owns this turn's terminal guard
                 // (and the handoff chain's); disarm ours so a panic
                 // there cannot double-publish.
@@ -805,6 +865,7 @@ impl Supervisor {
                     hidden_user_message,
                     attachments,
                     run_token,
+                    turn_uid,
                 )
                 .await
             }
@@ -814,6 +875,14 @@ impl Supervisor {
     /// Executes one active turn whose dispatch decision is already
     /// made (active registered, reservation held), under its own
     /// terminal-guard catch-unwind wrapper (see `run_accepted`).
+    ///
+    /// Panic path: the guard publishes this turn's errored terminal,
+    /// then cleanup runs *before* the unwind resumes — the handoff
+    /// decision registered successor (stored in `slot` by the inner
+    /// future the moment it was decided, or decided fresh here)
+    /// settles and executes with its own guard, so a panicking
+    /// provider neither wedges the session (leaked active entry)
+    /// nor strands queued follow-ups without terminals.
     #[allow(clippy::too_many_arguments)]
     async fn execute_turn(
         &self,
@@ -825,10 +894,13 @@ impl Supervisor {
         hidden_user_message: bool,
         attachments: Vec<proto::Attachment>,
         run_token: CancellationToken,
+        turn_uid: u64,
     ) -> Option<proto::RunComplete> {
-        let guard = TerminalGuard::new(self.clone(), session_id, run_id);
+        let guard = TerminalGuard::new(self.clone(), session_id, run_id, turn_uid);
+        let slot: Arc<Mutex<Option<PendingHandoff>>> = Arc::new(Mutex::new(None));
         let result = std::panic::AssertUnwindSafe(self.execute_turn_inner(
             &guard,
+            &slot,
             ctx_token,
             accepted,
             session_id,
@@ -843,9 +915,71 @@ impl Supervisor {
         match result {
             Ok(outcome) => outcome,
             Err(payload) => {
-                guard.publish_panic_error(&panic_message(&payload)).await;
+                let message = panic_message(&payload);
+                guard.publish_panic_error(&message).await;
+                self.cleanup_after_panic(ctx_token, &slot, session_id, &run_token, run_id)
+                    .await;
                 std::panic::resume_unwind(payload);
             }
+        }
+    }
+
+    /// Panic cleanup for `execute_turn`: settle any dropped calls
+    /// from the pending handoff (or a fresh decision) and execute
+    /// the registered successor, if any. Best-effort against a
+    /// poisoned state lock (the original panic already published
+    /// its terminal; a second panic here must not abort).
+    async fn cleanup_after_panic(
+        &self,
+        ctx_token: &CancellationToken,
+        slot: &Arc<Mutex<Option<PendingHandoff>>>,
+        session_id: &str,
+        run_token: &CancellationToken,
+        run_id: &str,
+    ) {
+        let pending = {
+            let taken = slot.lock().expect("pending handoff mutex poisoned").take();
+            match taken {
+                Some(pending) => pending,
+                None => {
+                    let panic_rc = proto::RunComplete {
+                        session_id: session_id.to_string(),
+                        run_id: run_id.to_string(),
+                        message_id: String::new(),
+                        text: String::new(),
+                        error: "agent run panicked".to_string(),
+                        cancelled: false,
+                    };
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        self.handoff_decide(session_id, run_token, &panic_rc)
+                    })) {
+                        Ok(decision) => PendingHandoff {
+                            next: decision.next,
+                            dropped: decision.dropped,
+                        },
+                        Err(_) => PendingHandoff {
+                            next: None,
+                            dropped: Vec::new(),
+                        },
+                    }
+                }
+            }
+        };
+        self.settle_dropped_async(pending.dropped).await;
+        self.inner.sync_busy_flag(session_id);
+        if let Some(next) = pending.next {
+            Box::pin(self.execute_turn(
+                ctx_token,
+                next.accepted,
+                session_id,
+                &next.call.prompt,
+                &next.call.run_id,
+                next.call.hidden_user_message,
+                next.call.attachments,
+                next.run_token,
+                next.turn_uid,
+            ))
+            .await;
         }
     }
 
@@ -853,6 +987,7 @@ impl Supervisor {
     async fn execute_turn_inner(
         &self,
         guard: &TerminalGuard,
+        slot: &Arc<Mutex<Option<PendingHandoff>>>,
         ctx_token: &CancellationToken,
         accepted: AcceptedRun,
         session_id: &str,
@@ -878,18 +1013,35 @@ impl Supervisor {
         // and decide this turn's terminal ownership in one locked
         // section — there is no limbo window where the queued call
         // is invisible to cancel or a new prompt can jump the queue.
+        // The decision is parked in `slot` before any further await
+        // so the panic cleanup can still execute the successor.
         let handoff = self.handoff_decide(session_id, run_token, &rc);
-        if handoff.outer_owes_terminal {
+        let outer_owes = handoff.outer_owes_terminal;
+        *slot.lock().expect("pending handoff mutex poisoned") = Some(PendingHandoff {
+            next: handoff.next,
+            dropped: handoff.dropped,
+        });
+        if outer_owes {
             guard.publish(&rc).await;
         } else {
             // A queued turn carries the same run_id and will publish
             // the single terminal for it (Go's suppression rule).
             guard.suppress();
         }
-        self.settle_dropped_async(handoff.dropped, Some(rc.run_id.as_str()))
-            .await;
+        let dropped = {
+            let mut slot = slot.lock().expect("pending handoff mutex poisoned");
+            match slot.as_mut() {
+                Some(pending) => std::mem::take(&mut pending.dropped),
+                None => Vec::new(),
+            }
+        };
+        self.settle_dropped_async(dropped).await;
         self.inner.sync_busy_flag(session_id);
-        if let Some(next) = handoff.next {
+        let next = {
+            let mut slot = slot.lock().expect("pending handoff mutex poisoned");
+            slot.take().and_then(|pending| pending.next)
+        };
+        if let Some(next) = next {
             Box::pin(self.execute_turn(
                 ctx_token,
                 next.accepted,
@@ -899,6 +1051,7 @@ impl Supervisor {
                 next.call.hidden_user_message,
                 next.call.attachments,
                 next.run_token,
+                next.turn_uid,
             ))
             .await;
         }
@@ -960,6 +1113,7 @@ impl Supervisor {
             let workspace_token = state.workspace_token();
             let session_token = workspace_token.child();
             let run_token = session_token.child();
+            let turn_uid = self.inner.next_turn_uid();
             state.active.insert(
                 session_id.to_string(),
                 ActiveRun {
@@ -967,17 +1121,32 @@ impl Supervisor {
                     run_token: run_token.clone(),
                     started_at: Instant::now(),
                     run_id: call.run_id.clone(),
+                    turn_uid,
                 },
             );
+            // Succession within one logical run: transfer terminal
+            // ownership without clearing any prior claim (a panic
+            // terminal for the same run_id still suppresses this
+            // successor's duplicate).
+            register_terminal_owner_locked(&mut state, session_id, &call.run_id, turn_uid, false);
             NextTurn {
                 accepted,
                 call,
                 run_token,
+                turn_uid,
             }
         });
         if next.is_none() && state.accepted_runs.get(session_id).copied().unwrap_or(0) == 0 {
             state.cancel_marks.remove(session_id);
         }
+        // Settle eligibility is decided here, under the same lock:
+        // dropped calls whose run_id a live owner (the successor,
+        // or the finishing turn across the publish window) or a
+        // prior claim covers publish nothing.
+        let dropped: Vec<QueuedCall> = dropped
+            .into_iter()
+            .filter(|call| should_settle_locked(&state, call))
+            .collect();
         let decision = HandoffDecision {
             next,
             dropped,
@@ -1063,9 +1232,14 @@ impl Supervisor {
                 if !keep.is_empty() {
                     state.queues.insert(session_id.to_string(), keep);
                 }
+                // Eligibility decided in this same locked section.
+                let dropped: Vec<QueuedCall> = dropped
+                    .into_iter()
+                    .filter(|call| should_settle_locked(&state, call))
+                    .collect();
                 (fold, dropped)
             };
-            self.settle_dropped_async(dropped, None).await;
+            self.settle_dropped_async(dropped).await;
             for call in &fold {
                 let parts =
                     user_message_parts(&call.prompt, call.hidden_user_message, &call.attachments);
@@ -1363,6 +1537,44 @@ impl Supervisor {
     }
 
     /// Publishes the terminal event exactly once for this run.
+    /// Atomically claims the terminal for `(session_id, run_id)`
+    /// for turn `uid`: true iff this turn owns the run_id (or no
+    /// live owner exists) and it was not claimed before. Empty
+    /// run_ids are never deduplicated (Go publishes per turn).
+    fn claim_terminal(&self, session_id: &str, run_id: &str, uid: u64) -> bool {
+        if run_id.is_empty() {
+            return true;
+        }
+        let mut state = self.inner.lock();
+        let key_claimed = state
+            .terminal_claimed
+            .iter()
+            .any(|(s, r)| s == session_id && r == run_id);
+        if key_claimed {
+            return false;
+        }
+        let owner = state
+            .terminal_owners
+            .iter()
+            .find(|((s, r), _)| s == session_id && r == run_id)
+            .map(|(_, &owner)| owner);
+        match owner {
+            None => {
+                state
+                    .terminal_claimed
+                    .insert((session_id.to_string(), run_id.to_string()));
+                true
+            }
+            Some(owner) if owner == uid => {
+                state
+                    .terminal_claimed
+                    .insert((session_id.to_string(), run_id.to_string()));
+                true
+            }
+            Some(_) => false,
+        }
+    }
+
     async fn publish_run_complete(&self, rc: &proto::RunComplete) {
         let value = serde_json::to_value(rc).expect("run_complete serializes");
         self.inner
@@ -1375,23 +1587,13 @@ impl Supervisor {
             .await;
     }
 
-    /// Settles dropped queued calls: those carrying a `run_id` get
-    /// a cancelled terminal event so their waiter never hangs —
-    /// unless another live turn already owns that `run_id` (the
-    /// active run, per `active_run_id`, or the just-finished outer
-    /// turn passed as `suppress_run_id` at handoff), in which case
-    /// the owner's terminal is the single one for that run.
-    async fn settle_dropped_async(&self, drops: Vec<QueuedCall>, suppress_run_id: Option<&str>) {
+    /// Settles dropped queued calls pre-filtered under the state
+    /// lock at drain time (`should_settle_locked`): each call here
+    /// owns its run_id's terminal, so it publishes cancelled. No
+    /// re-check at publish time — that was the round-1 race where
+    /// the owner could finish between drain and filter.
+    async fn settle_dropped_async(&self, drops: Vec<QueuedCall>) {
         for call in drops {
-            if call.run_id.is_empty() {
-                continue;
-            }
-            if suppress_run_id == Some(call.run_id.as_str()) {
-                continue;
-            }
-            if self.active_run_id(&call.session_id).as_deref() == Some(call.run_id.as_str()) {
-                continue;
-            }
             let rc = settled_run_complete(&call);
             self.publish_run_complete(&rc).await;
         }
@@ -1401,26 +1603,17 @@ impl Supervisor {
     /// spawns the must-deliver publishes when a runtime is present
     /// (the HTTP and task contexts), else falls back to lossy
     /// publish so a dropped call still terminates observably.
+    /// `drops` arrives pre-filtered under the drain lock.
     fn settle_dropped_spawn(&self, drops: Vec<QueuedCall>) {
-        // Filter synchronously against the still-registered active
-        // run: a dropped call sharing its `run_id` must not settle
-        // a second terminal (the active run publishes its own).
-        // The spawned settle re-checks at publish time.
-        let hits: Vec<QueuedCall> = drops
-            .into_iter()
-            .filter(|call| {
-                !call.run_id.is_empty()
-                    && self.active_run_id(&call.session_id).as_deref() != Some(call.run_id.as_str())
-            })
-            .collect();
-        if hits.is_empty() {
+        if drops.is_empty() {
             return;
         }
+        let hits = drops;
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 let supervisor = self.clone();
                 handle.spawn(async move {
-                    supervisor.settle_dropped_async(hits, None).await;
+                    supervisor.settle_dropped_async(hits).await;
                 });
             }
             Err(_) => {
@@ -1538,6 +1731,50 @@ fn cancel_session_locked(state: &mut SupervisorState, session_id: &str) {
     }
 }
 
+/// Whether a dropped queued call should publish its own settled
+/// terminal. Decided under the state lock at drain time (same
+/// locked section that drains the queue), so the answer cannot be
+/// invalidated by the owning turn finishing in between: if the
+/// run_id is claimed already, or a live turn owns it (registered
+/// active, or finished across the handoff publish window), that
+/// owner publishes the single terminal for the run_id.
+fn should_settle_locked(state: &SupervisorState, call: &QueuedCall) -> bool {
+    if call.run_id.is_empty() {
+        return false;
+    }
+    let claimed = state
+        .terminal_claimed
+        .iter()
+        .any(|(s, r)| s == &call.session_id && r == &call.run_id);
+    let owned = state
+        .terminal_owners
+        .keys()
+        .any(|(s, r)| s == &call.session_id && r == &call.run_id);
+    !claimed && !owned
+}
+
+/// Registers `uid` as the terminal owner for `(session_id, run_id)`.
+/// `new_epoch` clears any prior claim (a fresh dispatch reusing a
+/// run_id); handoff succession within one logical run passes false
+/// so a predecessor's claim (e.g. a panic terminal) still suppresses
+/// the successor's duplicate.
+fn register_terminal_owner_locked(
+    state: &mut SupervisorState,
+    session_id: &str,
+    run_id: &str,
+    uid: u64,
+    new_epoch: bool,
+) {
+    if run_id.is_empty() {
+        return;
+    }
+    let key = (session_id.to_string(), run_id.to_string());
+    state.terminal_owners.insert(key.clone(), uid);
+    if new_epoch {
+        state.terminal_claimed.remove(&key);
+    }
+}
+
 fn settled_run_complete(call: &QueuedCall) -> proto::RunComplete {
     proto::RunComplete {
         session_id: call.session_id.clone(),
@@ -1573,15 +1810,20 @@ struct TerminalGuard {
     supervisor: Supervisor,
     session_id: String,
     run_id: String,
+    /// Turn uid for the supervisor-wide terminal claim: only the
+    /// owning turn (or a claimant when no owner is registered) may
+    /// publish for this run_id.
+    turn_uid: u64,
     state: Mutex<TerminalState>,
 }
 
 impl TerminalGuard {
-    fn new(supervisor: Supervisor, session_id: &str, run_id: &str) -> Self {
+    fn new(supervisor: Supervisor, session_id: &str, run_id: &str, turn_uid: u64) -> Self {
         TerminalGuard {
             supervisor,
             session_id: session_id.to_string(),
             run_id: run_id.to_string(),
+            turn_uid,
             state: Mutex::new(TerminalState::Armed),
         }
     }
@@ -1596,9 +1838,14 @@ impl TerminalGuard {
         }
     }
 
-    /// Publishes `rc` if this guard still owns the terminal.
+    /// Publishes `rc` if this guard still owns the terminal and
+    /// wins the supervisor-wide claim for its run_id.
     async fn publish(&self, rc: &proto::RunComplete) {
-        if self.transition(TerminalState::Published) {
+        if self.transition(TerminalState::Published)
+            && self
+                .supervisor
+                .claim_terminal(&self.session_id, &self.run_id, self.turn_uid)
+        {
             self.supervisor.publish_run_complete(rc).await;
         }
     }
@@ -1614,9 +1861,13 @@ impl TerminalGuard {
     }
 
     /// Panic fallback: publishes an errored terminal iff this guard
-    /// still owns it.
+    /// still owns it and wins the claim for its run_id.
     async fn publish_panic_error(&self, message: &str) {
-        if self.transition(TerminalState::Published) {
+        if self.transition(TerminalState::Published)
+            && self
+                .supervisor
+                .claim_terminal(&self.session_id, &self.run_id, self.turn_uid)
+        {
             let rc = proto::RunComplete {
                 session_id: self.session_id.clone(),
                 run_id: self.run_id.clone(),
@@ -3009,5 +3260,219 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert!(!h.supervisor.is_busy("s1"), "supervisor idle too");
+    }
+
+    #[tokio::test]
+    async fn cancel_settle_racing_owner_finish_publishes_one_terminal() {
+        // Regression (fix round 2): settle eligibility is decided
+        // under the drain lock, so even when the owning turn
+        // finishes + unregisters + publishes while the settle is
+        // in flight, a duplicated queued run_id cannot produce a
+        // second terminal. Looped to widen the race window.
+        let provider: Arc<dyn Provider> = Arc::new(StubProvider::new(StubScript {
+            parts: vec![text("hi"), ProviderPart::finish("end_turn")],
+            delay: Duration::from_millis(200),
+        }));
+        let h = harness("duprace", provider);
+        let mut sub = h.broker.subscribe(&h.ws_id);
+
+        for i in 0..20 {
+            let session_id = format!("s{i}");
+            let run_id = format!("run-{i}");
+            seed_session(&h, &session_id);
+            let sup = h.supervisor.clone();
+            let token = h.supervisor.workspace_token();
+            let first = h.supervisor.begin_accepted(&session_id);
+            let sid2 = session_id.clone();
+            let rid2 = run_id.clone();
+            let handle = tokio::spawn(async move {
+                sup.run_accepted(&token, first, &sid2, "first", &rid2, false, Vec::new())
+                    .await
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while h.supervisor.active_run_id(&session_id).as_deref() != Some(run_id.as_str()) {
+                assert!(Instant::now() < deadline, "run {run_id} never active");
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            let second = h.supervisor.begin_accepted(&session_id);
+            let queued_rc = h
+                .supervisor
+                .run_accepted(
+                    &h.supervisor.workspace_token(),
+                    second,
+                    &session_id,
+                    "second",
+                    &run_id,
+                    false,
+                    Vec::new(),
+                )
+                .await;
+            assert!(queued_rc.is_none(), "duplicate queues behind owner");
+            h.supervisor.cancel(&session_id);
+            let rc = tokio::time::timeout(Duration::from_secs(5), handle)
+                .await
+                .expect("owner unwinds")
+                .expect("task joins")
+                .expect("owner terminal payload");
+            assert!(rc.cancelled && rc.run_id == run_id, "{rc:?}");
+        }
+
+        let mut events = collect_until(&mut sub, Duration::from_secs(10), |e| {
+            (0..20).all(|i| !run_completes(e, &format!("run-{i}")).is_empty())
+        })
+        .await;
+        drain_more(&mut sub, &mut events, Duration::from_millis(500)).await;
+        for i in 0..20 {
+            let run_id = format!("run-{i}");
+            assert_eq!(
+                run_completes(&events, &run_id).len(),
+                1,
+                "{run_id} exactly one terminal across owner+settle: {events:?}"
+            );
+        }
+    }
+
+    struct GatePanicProvider {
+        gate: Arc<tokio::sync::Notify>,
+        panicked: std::sync::atomic::AtomicBool,
+        stub: StubProvider,
+    }
+
+    impl Provider for GatePanicProvider {
+        fn stream<'a>(
+            &'a self,
+            ctx: &'a ProviderCtx,
+            req: ProviderRequest,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<ProviderStream, ProviderError>> + Send + 'a,
+            >,
+        > {
+            if !self
+                .panicked
+                .swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                let gate = self.gate.clone();
+                Box::pin(async move {
+                    gate.notified().await;
+                    panic!("provider exploded");
+                })
+            } else {
+                self.stub.stream(ctx, req)
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn panic_with_queued_followup_runs_followup_and_unwedges() {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let provider: Arc<dyn Provider> = Arc::new(GatePanicProvider {
+            gate: gate.clone(),
+            panicked: std::sync::atomic::AtomicBool::new(false),
+            stub: StubProvider::new(StubScript {
+                parts: vec![text("follow"), ProviderPart::finish("end_turn")],
+                delay: Duration::ZERO,
+            }),
+        });
+        let h = harness("panicfollow", provider);
+        seed_session(&h, "s1");
+        let mut sub = h.broker.subscribe(&h.ws_id);
+
+        let sup = h.supervisor.clone();
+        let token = h.supervisor.workspace_token();
+        let first = h.supervisor.begin_accepted("s1");
+        let handle = tokio::spawn(async move {
+            sup.run_accepted(
+                &token,
+                first,
+                "s1",
+                "boom prompt",
+                "run-panic",
+                false,
+                Vec::new(),
+            )
+            .await
+        });
+        wait_active_run_id(&h, "s1", "run-panic").await;
+
+        let second = h.supervisor.begin_accepted("s1");
+        let queued_rc = h
+            .supervisor
+            .run_accepted(
+                &h.supervisor.workspace_token(),
+                second,
+                "s1",
+                "follow prompt",
+                "run-b",
+                false,
+                Vec::new(),
+            )
+            .await;
+        assert!(
+            queued_rc.is_none(),
+            "follow-up queues behind panicking turn"
+        );
+        assert_eq!(h.supervisor.queued_prompts("s1"), 1);
+
+        // Release the gate: the first provider call panics.
+        gate.notify_one();
+        let joined = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("panicking run unwinds (after successor cleanup)");
+        assert!(joined.is_err(), "panic still propagates: {joined:?}");
+
+        // The panicking run got its terminal and the queued
+        // follow-up ran to its own terminal during cleanup.
+        let mut events = collect_until(&mut sub, Duration::from_secs(5), |e| {
+            !run_completes(e, "run-panic").is_empty() && !run_completes(e, "run-b").is_empty()
+        })
+        .await;
+        drain_more(&mut sub, &mut events, Duration::from_millis(300)).await;
+        let panics = run_completes(&events, "run-panic");
+        assert_eq!(panics.len(), 1, "panic terminal exactly once: {events:?}");
+        assert!(
+            panics[0]["error"]
+                .as_str()
+                .expect("error set")
+                .contains("panicked"),
+            "panic terminal: {panics:?}"
+        );
+        let follows = run_completes(&events, "run-b");
+        assert_eq!(
+            follows.len(),
+            1,
+            "follow-up terminal exactly once: {events:?}"
+        );
+        assert_eq!(follows[0]["text"], "follow", "follow-up ran: {follows:?}");
+        assert!(
+            follows[0].get("cancelled").is_none() || follows[0]["cancelled"] == false,
+            "follow-up not cancelled: {follows:?}"
+        );
+
+        // Session is not wedged: no leaked active entry, probe
+        // clear, and the next prompt is accepted and completes.
+        assert!(!h.supervisor.is_busy("s1"), "no leaked active entry");
+        assert!(!h.registry.is_session_busy(&h.ws_id, "s1"), "probe clear");
+        assert_eq!(h.supervisor.queued_prompts("s1"), 0);
+
+        let third = h.supervisor.begin_accepted("s1");
+        let rc = tokio::time::timeout(
+            Duration::from_secs(5),
+            h.supervisor.run_accepted(
+                &h.supervisor.workspace_token(),
+                third,
+                "s1",
+                "after",
+                "run-c",
+                false,
+                Vec::new(),
+            ),
+        )
+        .await
+        .expect("next prompt accepted after panic")
+        .expect("next prompt terminal payload");
+        assert_eq!(rc.run_id, "run-c");
+        assert_eq!(rc.text, "follow");
+        assert!(!rc.cancelled && rc.error.is_empty(), "{rc:?}");
     }
 }

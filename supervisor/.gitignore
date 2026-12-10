@@ -1,1 +1,3 @@
 /target
+/tests/fixtures/rust-created-db/crush.db*
+/tests/fixtures/rust-created-db/crush.lock

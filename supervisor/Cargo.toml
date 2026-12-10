@@ -12,7 +12,9 @@ axum = { version = "0.8", features = ["tokio"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+rusqlite = { version = "0.43", features = ["bundled"] }
 tokio = { version = "1", features = ["full"] }
 
 [dev-dependencies]
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde_json = "1"

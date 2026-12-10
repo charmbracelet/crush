@@ -1201,8 +1201,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Quit.Frame = lipgloss.NewStyle().BorderForeground(o.primary).Border(lipgloss.RoundedBorder()).Padding(1, 1)
 
 	// Dialog.ModeMenu. Each mode's accent is the fill of its status badge,
-	// so the menu previews the badge a choice leads to. Normal has a quiet
-	// badge, so it borrows the green of the code prompt.
+	// so the menu previews the badge a choice leads to.
 	s.Dialog.ModeMenu.Border = lipgloss.NewStyle().Foreground(o.primary)
 	s.Dialog.ModeMenu.Title = base.Foreground(o.primary)
 	s.Dialog.ModeMenu.Name = lipgloss.NewStyle().Foreground(o.fgBase)
@@ -1290,9 +1289,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Sessions.InfoFocused = lipgloss.NewStyle().Foreground(o.onPrimary)
 
 	s.Status.Help = lipgloss.NewStyle().Padding(0, 1)
-	// The normal badge marks the default mode, so it stays quiet: a muted
-	// fill with the green of the code prompt.
-	s.Status.ModeBadgeNormal = lipgloss.NewStyle().Foreground(badgeInk(o.bgLessVisible, o.success, o.fgBase)).Background(o.bgLessVisible).Padding(0, 1).Bold(true).SetString("NORMAL")
+	s.Status.ModeBadgeNormal = lipgloss.NewStyle().Foreground(badgeInk(o.success, o.bgBase, o.fgBase)).Background(o.success).Padding(0, 1).Bold(true).SetString("NORMAL")
 	s.Status.ModeBadgePlan = lipgloss.NewStyle().Foreground(o.fgBase).Background(o.primary).Padding(0, 1).Bold(true).SetString("PLAN")
 	s.Status.ModeBadgeYolo = lipgloss.NewStyle().Foreground(badgeInk(o.busy, o.bgBase, o.fgBase)).Background(o.busy).Padding(0, 1).Bold(true).SetString("YOLO")
 	s.Status.ModeBadgeSysadmin = lipgloss.NewStyle().Foreground(badgeInk(o.destructive, o.bgBase, o.fgBase)).Background(o.destructive).Padding(0, 1).Bold(true).SetString("SYSADMIN")

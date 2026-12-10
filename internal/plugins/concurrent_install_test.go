@@ -128,6 +128,7 @@ func TestInstallDoesNotDeleteAnotherActiveInstallStage(t *testing.T) {
 }
 
 func TestPluginInstallLocksAreScopedToTheRootAndSource(t *testing.T) {
+	t.Parallel()
 	for _, differentRoot := range []bool{false, true} {
 		name := "different_source"
 		if differentRoot {
@@ -152,6 +153,7 @@ func TestPluginInstallLocksAreScopedToTheRootAndSource(t *testing.T) {
 }
 
 func TestPluginMutationsWaitForAnActiveInstall(t *testing.T) {
+	t.Parallel()
 	for _, operation := range []string{"update", "trust", "remove"} {
 		t.Run(operation, func(t *testing.T) {
 			t.Parallel()

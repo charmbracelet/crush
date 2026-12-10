@@ -8,7 +8,13 @@
 //! the supervisor 501 JSON.
 
 use std::io::{Read, Write};
+// `SocketAddrExt::from_abstract_name` lives under `os::android` on
+// Android targets and `os::linux` elsewhere; gate so non-Android
+// builds resolve the Linux module.
+#[cfg(target_os = "android")]
 use std::os::android::net::SocketAddrExt;
+#[cfg(not(target_os = "android"))]
+use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};

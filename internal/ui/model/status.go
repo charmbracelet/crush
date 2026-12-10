@@ -46,7 +46,7 @@ type Status struct {
 	inputMode uiInputMode
 	permMode  permission.PermissionMode
 	// modeMenu is set where the badge opens the mode menu, so it shows in
-	// code mode too; modeMenuOpen is set while that menu is open.
+	// normal mode too; modeMenuOpen is set while that menu is open.
 	modeMenu, modeMenuOpen bool
 	// badgeArea is where the last Draw put a mode badge that opens the
 	// mode menu, or empty when it drew none or a message covered it.
@@ -143,7 +143,7 @@ func (s *Status) modeBadge() string {
 	case s.permMode == permission.PermissionModeYolo:
 		return s.renderBadge(t.Status.ModeBadgeYolo)
 	case s.modeMenu:
-		return s.renderBadge(t.Status.ModeBadgeCode)
+		return s.renderBadge(t.Status.ModeBadgeNormal)
 	}
 	return ""
 }

@@ -24,7 +24,7 @@ func TestCurrentMode(t *testing.T) {
 		perm permission.PermissionMode
 		want dialog.Mode
 	}{
-		{uiInputModeCode, permission.PermissionModeNormal, dialog.ModeCode},
+		{uiInputModeCode, permission.PermissionModeNormal, dialog.ModeNormal},
 		{uiInputModeCode, permission.PermissionModeYolo, dialog.ModeYolo},
 		{uiInputModeCode, permission.PermissionModeSysadmin, dialog.ModeSysadmin},
 		{uiInputModePlan, permission.PermissionModeSysadmin, dialog.ModePlan},
@@ -58,10 +58,10 @@ func TestSelectMode(t *testing.T) {
 	}{
 		{"code to yolo", code, normal, dialog.ModeYolo, code, yolo, noSwitch, util.InfoTypeYolo},
 		{"code to sysadmin", code, normal, dialog.ModeSysadmin, code, sysadmin, noSwitch, util.InfoTypeSysadmin},
-		{"yolo to code", code, yolo, dialog.ModeCode, code, normal, noSwitch, util.InfoTypeCode},
+		{"yolo to code", code, yolo, dialog.ModeNormal, code, normal, noSwitch, util.InfoTypeCode},
 		{"yolo to plan keeps the permission mode", code, yolo, dialog.ModePlan, plan, yolo, planner, util.InfoTypePlan},
 		{"plan to yolo", plan, normal, dialog.ModeYolo, code, yolo, coder, util.InfoTypeYolo},
-		{"plan to code drops a carried mode", plan, sysadmin, dialog.ModeCode, code, normal, coder, util.InfoTypeCode},
+		{"plan to code drops a carried mode", plan, sysadmin, dialog.ModeNormal, code, normal, coder, util.InfoTypeCode},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -131,7 +131,7 @@ func newModeMenuTestUI(t *testing.T) (*UI, *testWorkspace) {
 	ws := u.com.Workspace.(*testWorkspace)
 	u.mouseEnabled = true
 	u.View()
-	require.False(t, u.status.badgeArea.Empty(), "the badge opens the menu, so it shows in code mode too")
+	require.False(t, u.status.badgeArea.Empty(), "the badge opens the menu, so it shows in normal mode too")
 	return u, ws
 }
 
@@ -156,7 +156,7 @@ func TestModeBadgeOpensModeMenu(t *testing.T) {
 	require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
 	v := u.View()
 	require.Equal(t, tea.MouseModeAllMotion, v.MouseMode, "the menu follows the pointer")
-	require.Contains(t, ansi.Strip(v.Content), "CODE MODE ▼", "the badge shows its menu is open")
+	require.Contains(t, ansi.Strip(v.Content), "NORMAL MODE ▼", "the badge shows its menu is open")
 	require.Contains(t, ansi.Strip(v.Content), "1-4 pick", "the status bar shows the menu's keys")
 
 	u.Update(tea.MouseReleaseMsg(tea.Mouse{X: badge.Min.X, Y: badge.Min.Y, Button: tea.MouseLeft}))
@@ -164,7 +164,7 @@ func TestModeBadgeOpensModeMenu(t *testing.T) {
 
 	u.Update(tea.MouseClickMsg(tea.Mouse{X: badge.Min.X, Y: badge.Min.Y, Button: tea.MouseLeft}))
 	require.False(t, u.dialog.ContainsDialog(dialog.ModeMenuID), "clicking the badge again closes the menu")
-	require.Contains(t, ansi.Strip(u.View().Content), "CODE MODE ▲")
+	require.Contains(t, ansi.Strip(u.View().Content), "NORMAL MODE ▲")
 }
 
 // Pressing the badge, dragging onto a mode and letting go picks the mode,
@@ -266,7 +266,7 @@ func TestSetDefaultModeThroughUpdate(t *testing.T) {
 	_, cmd := u.Update(tea.KeyPressMsg{Code: '3', Text: "#", Mod: tea.ModShift})
 	require.Equal(t, []string{fmt.Sprintf("%v options.default_mode=yolo", config.ScopeGlobal)}, ws.writes)
 	require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID), "the menu stays open")
-	require.Equal(t, dialog.ModeCode, u.currentMode(), "setting the default does not switch modes")
+	require.Equal(t, dialog.ModeNormal, u.currentMode(), "setting the default does not switch modes")
 	_, y := screenPos(t, u.View(), "(default)")
 	_, yoloY := screenPos(t, u.View(), "YOLO")
 	require.Equal(t, yoloY, y, "the tag moves to the new default")
@@ -291,7 +291,7 @@ func TestSetDefaultModeWriteFails(t *testing.T) {
 
 	info := u.setDefaultMode(dialog.ModeSysadmin)().(util.InfoMsg)
 	require.Equal(t, util.InfoTypeError, info.Type)
-	require.Equal(t, dialog.ModeCode, u.defaultMode())
+	require.Equal(t, dialog.ModeNormal, u.defaultMode())
 }
 
 // findInfo runs cmd and returns the status message it reports.
@@ -330,7 +330,7 @@ func TestSetDefaultModeByShiftClick(t *testing.T) {
 	u.Update(click)
 	require.Equal(t, config.DefaultModeSysadmin, ws.cfg.Options.DefaultMode)
 	require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
-	require.Equal(t, dialog.ModeCode, u.currentMode())
+	require.Equal(t, dialog.ModeNormal, u.currentMode())
 }
 
 // Terminals keep shift+click for their own selection, so a right-click is
@@ -344,7 +344,7 @@ func TestSetDefaultModeByRightClick(t *testing.T) {
 	u.Update(tea.MouseClickMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseRight}))
 	require.Equal(t, config.DefaultModePlan, ws.cfg.Options.DefaultMode)
 	require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
-	require.Equal(t, dialog.ModeCode, u.currentMode())
+	require.Equal(t, dialog.ModeNormal, u.currentMode())
 }
 
 // While the menu is open it asks the terminal to report every key by where

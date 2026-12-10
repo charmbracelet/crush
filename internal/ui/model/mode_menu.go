@@ -50,7 +50,7 @@ func (m *UI) openModeMenu(pressed bool) {
 // defaultModes pairs each mode with the default_mode option that starts
 // Crush in it.
 var defaultModes = map[dialog.Mode]config.DefaultMode{
-	dialog.ModeCode:     config.DefaultModeNormal,
+	dialog.ModeNormal:   config.DefaultModeNormal,
 	dialog.ModePlan:     config.DefaultModePlan,
 	dialog.ModeYolo:     config.DefaultModeYolo,
 	dialog.ModeSysadmin: config.DefaultModeSysadmin,
@@ -65,7 +65,7 @@ func (m *UI) defaultMode() dialog.Mode {
 			}
 		}
 	}
-	return dialog.ModeCode
+	return dialog.ModeNormal
 }
 
 // setDefaultMode makes mode the one Crush starts in, saved to the global
@@ -115,7 +115,7 @@ func (m *UI) currentMode() dialog.Mode {
 	case permission.PermissionModeYolo:
 		return dialog.ModeYolo
 	}
-	return dialog.ModeCode
+	return dialog.ModeNormal
 }
 
 // selectMode switches to the mode picked in the mode menu. Plan keeps the

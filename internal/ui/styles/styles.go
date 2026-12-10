@@ -619,7 +619,7 @@ type Styles struct {
 
 			// Accents tint the frame, the focus bar and the check mark with
 			// the color of the mode's badge.
-			CodeAccent     color.Color
+			NormalAccent   color.Color
 			PlanAccent     color.Color
 			YoloAccent     color.Color
 			SysadminAccent color.Color
@@ -679,9 +679,9 @@ type Styles struct {
 	Status struct {
 		Help lipgloss.Style
 
-		// Mode badges shown before the help hints. The code badge only
+		// Mode badges shown before the help hints. The normal badge only
 		// shows where the badge opens the mode menu.
-		ModeBadgeCode     lipgloss.Style
+		ModeBadgeNormal   lipgloss.Style
 		ModeBadgePlan     lipgloss.Style
 		ModeBadgeYolo     lipgloss.Style
 		ModeBadgeSysadmin lipgloss.Style

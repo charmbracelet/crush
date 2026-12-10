@@ -25,7 +25,7 @@ type Mode int
 // The modes in menu order: the Shift+Tab cycle, then sysadmin, which is only
 // ever picked on purpose. A mode's number key is its position.
 const (
-	ModeCode Mode = iota
+	ModeNormal Mode = iota
 	ModePlan
 	ModeYolo
 	ModeSysadmin
@@ -33,7 +33,7 @@ const (
 
 // modeOptions names each mode and says what it does, indexed by [Mode].
 var modeOptions = [...]struct{ name, desc string }{
-	ModeCode:     {"Code", "Asks before edits and commands"},
+	ModeNormal:   {"Normal", "Asks before edits and commands"},
 	ModePlan:     {"Plan", "Plans with you before writing code"},
 	ModeYolo:     {"YOLO", "Never asks, blocks dangerous commands"},
 	ModeSysadmin: {"Sysadmin", "Never asks, blocks nothing"},
@@ -372,7 +372,7 @@ func (d *ModeMenu) accent(m Mode) color.Color {
 	case ModeSysadmin:
 		return t.SysadminAccent
 	default:
-		return t.CodeAccent
+		return t.NormalAccent
 	}
 }
 

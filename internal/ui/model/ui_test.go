@@ -1215,7 +1215,7 @@ func TestStatusModeBadge(t *testing.T) {
 	// a caret that points the way the menu opens, or down while it is open.
 	s.SetMode(uiInputModeCode, permission.PermissionModeNormal)
 	s.SetModeMenu(true, false)
-	require.Equal(t, "CODE MODE ▲", strings.TrimSpace(ansi.Strip(s.modeBadge())))
+	require.Equal(t, "NORMAL MODE ▲", strings.TrimSpace(ansi.Strip(s.modeBadge())))
 	s.SetMode(uiInputModeCode, permission.PermissionModeYolo)
 	s.SetModeMenu(true, true)
 	require.Equal(t, "YOLO MODE ▼", strings.TrimSpace(ansi.Strip(s.modeBadge())))

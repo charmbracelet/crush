@@ -37,10 +37,9 @@ func (m *finishReasonModel) Stream(context.Context, fantasy.Call) (fantasy.Strea
 	}, nil
 }
 
-// TestSummarizeRecordsTruncatedSummary covers the compaction path:
-// a summary cut off by the token limit becomes the record the session
-// reads from afterwards, so it must not be filed under a clean
-// end_turn.
+// TestSummarizeRecordsTruncatedSummary covers the compaction path: a
+// summary cut off by the token limit is kept for diagnosis under its
+// real finish reason, but never replaces the original conversation.
 func TestSummarizeRecordsTruncatedSummary(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)
@@ -52,7 +51,8 @@ func TestSummarizeRecordsTruncatedSummary(t *testing.T) {
 	require.NoError(t, err)
 	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "hi"})
 	require.NoError(t, err)
-	require.NoError(t, sa.Summarize(t.Context(), sess.ID, sa.Model(), nil, nil))
+	err = sa.Summarize(t.Context(), sess.ID, sa.Model(), nil, nil)
+	require.ErrorIs(t, err, ErrSummaryIncomplete)
 
 	msgs, err := env.messages.List(t.Context(), sess.ID)
 	require.NoError(t, err)
@@ -65,6 +65,15 @@ func TestSummarizeRecordsTruncatedSummary(t *testing.T) {
 	require.NotNil(t, summary, "compaction must leave a summary message")
 	require.Equal(t, message.FinishReasonMaxTokens, summary.FinishReason(),
 		"a truncated summary says so instead of pretending the turn ended")
+
+	sess, err = env.sessions.Get(t.Context(), sess.ID)
+	require.NoError(t, err)
+	require.Empty(t, sess.SummaryMessageID,
+		"a truncated summary must not become the active summary")
+	history, err := sa.getSessionMessages(t.Context(), sess)
+	require.NoError(t, err)
+	require.Equal(t, "hi", history[0].Content().Text,
+		"the next turn still sees the original conversation")
 }
 
 // TestFinishReasonMapping locks in the OnStepFinish mapping: the

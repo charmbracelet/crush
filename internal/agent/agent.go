@@ -1743,6 +1743,14 @@ func (a *sessionAgent) summarize(ctx context.Context, largeModel Model, sessionI
 
 	a.updateSessionUsage(largeModel, &currentSession, resp.TotalUsage, overrideCost, false)
 
+	switch finishReason {
+	case message.FinishReasonMaxTokens, message.FinishReasonError, message.FinishReasonContentFilter:
+		if _, err := a.sessions.Save(genCtx, currentSession); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w (finish_reason=%s)", ErrSummaryIncomplete, finishReason)
+	}
+
 	// Just in case, get just the last usage info.
 	usage := resp.Response.Usage
 	currentSession.SummaryMessageID = summaryMessage.ID

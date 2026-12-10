@@ -1,0 +1,18 @@
+[package]
+name = "crush-supervisor"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "crush-supervisor"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", features = ["tokio"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+serde_json = "1"

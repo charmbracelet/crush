@@ -427,11 +427,6 @@ func (c *Client) GetName() string {
 	return c.name
 }
 
-// WorkingDir returns the working directory this client is scoped to.
-func (c *Client) WorkingDir() string {
-	return c.cwd
-}
-
 // FileTypes returns the file types this LSP client handles
 func (c *Client) FileTypes() []string {
 	return slices.Clone(c.fileTypes)

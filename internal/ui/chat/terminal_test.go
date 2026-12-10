@@ -88,4 +88,5 @@ func TestTerminalToolColoredHeader(t *testing.T) {
 	styled := renderTerminalAction(t, "write", "y", terminalResult(t, "write", ""))
 	require.True(t, strings.Contains(styled, "\x1b[38;2;"), "the action chip carries a theme color")
 	require.True(t, strings.Contains(styled, "send \x1b["), "the keystrokes are accented")
+	require.Contains(t, ansi.Strip(styled), "Terminal Write ID", "the action shows without parentheses")
 }

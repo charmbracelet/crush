@@ -394,12 +394,12 @@ func renderTerminalTool(sty *styles.Styles, opts *ToolRenderOpts, width int, act
 }
 
 // terminalHeader builds the header for interactive terminal sessions:
-// "● Terminal (Write) ID <id> <detail>", with the action chip colored by
+// "● Terminal Write ID <id> <detail>", with the action chip colored by
 // what the agent did to the session.
 func terminalHeader(sty *styles.Styles, status ToolStatus, action, sessionID, description string, width int) string {
 	icon := toolIcon(sty, status)
 	label := sty.Tool.JobToolName.Render("Terminal")
-	actionPart := terminalActionStyle(sty, action).Render("(" + terminalActionLabel(action) + ")")
+	actionPart := terminalActionStyle(sty, action).Render(terminalActionLabel(action))
 	prefix := fmt.Sprintf("%s %s %s %s", icon, label, actionPart, sty.Tool.JobPID.Render("ID "+sessionID))
 
 	if description == "" {

@@ -1348,6 +1348,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Terminal.Hint = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Terminal.Owner = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Terminal.Running = lipgloss.NewStyle().Foreground(o.ansiBrightGreen)
+	s.Terminal.RunningLabel = lipgloss.NewStyle().Foreground(o.successMoreSubtle)
 	s.Terminal.Exited = lipgloss.NewStyle().Foreground(o.error)
 	s.Terminal.TooSmall = lipgloss.NewStyle().Foreground(o.fgSubtle)
 	s.Terminal.Fg = o.fgSubtle

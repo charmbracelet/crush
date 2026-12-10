@@ -112,15 +112,14 @@ func TestTerminalDialogHeaderShowsNoKeybinds(t *testing.T) {
 	// panel.
 	require.NotContains(t, rendered, "ctrl+q")
 	require.NotContains(t, rendered, "ctrl+f")
-	require.Contains(t, rendered, "sleep 5", "the command still shows")
-	require.NotContains(t, rendered, "$ sleep 5", "the command shows without a prompt")
+	require.Contains(t, rendered, "$ sleep 5", "the command shows behind a prompt")
 }
 
 func TestTerminalDialogHeaderNamesBareShell(t *testing.T) {
 	t.Parallel()
 
 	dialog, _ := newTerminalDialogForTestOptions(t, "sleep 5", TerminalDialogOptions{})
-	require.True(t, strings.HasPrefix(dialog.renderHeader(80), dialog.com.Styles.Terminal.Header.Render(shell.InteractiveShellName())),
+	require.True(t, strings.HasPrefix(dialog.renderHeader(80), dialog.com.Styles.Terminal.Header.Render("$ "+shell.InteractiveShellName())),
 		"a bare shell is labelled with the shell's name")
 }
 
@@ -165,8 +164,8 @@ func TestTerminalDialogOwnsLabel(t *testing.T) {
 	require.Contains(t, rendered, "running")
 
 	sty := agent.com.Styles.Terminal
-	require.Contains(t, rendered, sty.Running.Render("●")+" "+sty.Hint.Render("running"),
-		"the running label is subtler than its dot")
+	require.Contains(t, rendered, sty.Running.Render("●")+" "+sty.RunningLabel.Render("running"),
+		"the running label is a darker green than its dot")
 
 	user, _ := newTerminalDialogForTestOptions(t, "sleep 30", TerminalDialogOptions{Command: "sleep 30"})
 	scr, _ = drawTerminal(t, user, 80, 24)

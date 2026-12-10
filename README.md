@@ -24,7 +24,7 @@
   failures, webhooks, and more, acting on them without you typing a thing
 - **Works Everywhere:** first-class support in every terminal on macOS, Linux,
   Windows (PowerShell and WSL), Android, FreeBSD, OpenBSD, and NetBSD
-- **Industrial Grade:** built on the Charm ecosystem, powering 25k+
+- **Industrial Grade:** built on the Charm ecosystem, powering 40k+
   applications, from leading open source projects to business-critical
   infrastructure
 

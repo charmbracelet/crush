@@ -153,11 +153,13 @@ func (BinaryContent) isPart() {}
 
 // ToolCall represents a tool call in a message.
 type ToolCall struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Input    string `json:"input"`
-	Type     string `json:"type,omitempty"`
-	Finished bool   `json:"finished,omitempty"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Input string `json:"input"`
+	Type  string `json:"type,omitempty"`
+	// ProviderMetadata mirrors message.ToolCall.ProviderMetadata.
+	ProviderMetadata map[string]json.RawMessage `json:"provider_metadata,omitempty"`
+	Finished         bool                       `json:"finished,omitempty"`
 	// StartedAtMs is when the call first appeared, in Unix milliseconds.
 	StartedAtMs int64 `json:"started_at_ms,omitempty"`
 }
@@ -441,12 +443,13 @@ func (m *Message) FinishToolCall(toolCallID string) {
 		if c, ok := part.(ToolCall); ok {
 			if c.ID == toolCallID {
 				m.Parts[i] = ToolCall{
-					ID:          c.ID,
-					Name:        c.Name,
-					Input:       c.Input,
-					Type:        c.Type,
-					Finished:    true,
-					StartedAtMs: c.StartedAtMs,
+					ID:               c.ID,
+					Name:             c.Name,
+					Input:            c.Input,
+					Type:             c.Type,
+					ProviderMetadata: c.ProviderMetadata,
+					Finished:         true,
+					StartedAtMs:      c.StartedAtMs,
 				}
 				return
 			}

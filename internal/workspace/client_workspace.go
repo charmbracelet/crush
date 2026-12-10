@@ -1764,11 +1764,12 @@ func protoToMessage(m proto.Message) message.Message {
 			})
 		case proto.ToolCall:
 			msg.Parts = append(msg.Parts, message.ToolCall{
-				ID:          v.ID,
-				Name:        v.Name,
-				Input:       v.Input,
-				Finished:    v.Finished,
-				StartedAtMs: v.StartedAtMs,
+				ID:               v.ID,
+				Name:             v.Name,
+				Input:            v.Input,
+				ProviderMetadata: v.ProviderMetadata,
+				Finished:         v.Finished,
+				StartedAtMs:      v.StartedAtMs,
 			})
 		case proto.ToolResult:
 			msg.Parts = append(msg.Parts, message.ToolResult{

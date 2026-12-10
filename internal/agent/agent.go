@@ -1245,6 +1245,17 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				ProviderExecuted: false,
 				Finished:         true,
 			}
+			for provider, data := range tc.ProviderMetadata {
+				raw, err := json.Marshal(data)
+				if err != nil {
+					slog.Warn("Dropping tool-call provider metadata that cannot be marshaled", "provider", provider, "error", err)
+					continue
+				}
+				if toolCall.ProviderMetadata == nil {
+					toolCall.ProviderMetadata = make(map[string]json.RawMessage, len(tc.ProviderMetadata))
+				}
+				toolCall.ProviderMetadata[provider] = raw
+			}
 			currentAssistant.AddToolCall(toolCall)
 			// Use parent ctx instead of genCtx to ensure the update succeeds
 			// even if the request is canceled mid-stream

@@ -4,6 +4,18 @@ Status: P0–P1 implemented (stub provider); P2–P5 pending/follow-on.
 Approved design (topology/persistence/scope decisions below); supersedes
 the Approach-A sketch as amended by the builder check. Implementation
 detail lives in the writing-plans follow-up, not here.
+
+Known P1 limitations / follow-ons (honest status):
+
+- Provider-key and refresh-oauth endpoints are not implemented in the
+  Rust supervisor yet (they fall through to the 501 fallback).
+- Rust config writes are in-memory only: `config/set|remove|model`
+  mutate the synced snapshot and are not persisted to a config file.
+- Lifecycle timers are deferred to P5: workspace create/detach grace
+  periods and idle self-shutdown are not implemented in Rust yet.
+- `crush-supervisor` installation is manual for now: no packaging or
+  installer ships the binary yet (build it and point
+  `CRUSH_SUPERVISOR_BIN` at it).
 Design authority: `docs/design/DESIGN.md` (§5 glossary, §9 index) wins on
 UI/phase naming; this plan owns execution-supervisor scope and status only.
 

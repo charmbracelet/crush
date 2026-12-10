@@ -458,11 +458,12 @@ func (d *ModeMenu) optionLines(m Mode, w int, withDesc bool) []string {
 		nameGutter = lipgloss.NewStyle().Foreground(t.CheckInk).Background(d.accent(m)).Render(styles.CheckIcon) + space(1)
 	}
 	// A quiet note follows the default mode's name, but only where the
-	// whole name still fits beside it.
+	// whole name still fits beside it. Normal goes without: its name
+	// already says it is the default.
 	// While making Sysadmin the default waits to be confirmed, its row
 	// says so in its accent instead.
 	note := t.DefaultTag
-	show := m == d.def
+	show := m == d.def && m != ModeNormal
 	if m == ModeSysadmin && d.confirmSysadmin {
 		note = note.UnsetString().Foreground(d.accent(m)).SetString("(again to confirm)")
 		show = true

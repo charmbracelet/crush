@@ -178,15 +178,15 @@ func TestModeMenuFollowsItsAnchor(t *testing.T) {
 	require.Equal(t, 28, d.frame.Max.Y, "a resize moves the menu with its badge")
 }
 
-// The default mode carries a tag before its check mark and number, and the
-// menu keeps its size when the default moves.
+// The default mode carries a tag before its number, except Normal, whose
+// name already says it, and the menu keeps its size when the default moves.
 func TestModeMenuTagsTheDefault(t *testing.T) {
 	t.Parallel()
 
 	d, scr := newTestModeMenu(t, ModeNormal, 100, 40, false)
 	frame := d.frame
 	lines := strings.Split(screenText(scr), "\n")
-	require.Equal(t, "✓ Normal (default) 1", rowWords(lines[d.rows[ModeNormal].Min.Y]))
+	require.Equal(t, "✓ Normal 1", rowWords(lines[d.rows[ModeNormal].Min.Y]))
 	for _, m := range []Mode{ModePlan, ModeYolo, ModeSysadmin} {
 		require.NotContains(t, lines[d.rows[m].Min.Y], "(default)")
 	}

@@ -1203,22 +1203,22 @@ func TestStatusModeBadge(t *testing.T) {
 		badge string
 	}{
 		{"code", uiInputModeCode, permission.PermissionModeNormal, ""},
-		{"yolo", uiInputModeCode, permission.PermissionModeYolo, "YOLO MODE"},
-		{"sysadmin", uiInputModeCode, permission.PermissionModeSysadmin, "SYSADMIN MODE"},
-		{"plan wins", uiInputModePlan, permission.PermissionModeSysadmin, "PLAN MODE"},
+		{"yolo", uiInputModeCode, permission.PermissionModeYolo, "YOLO"},
+		{"sysadmin", uiInputModeCode, permission.PermissionModeSysadmin, "SYSADMIN"},
+		{"plan wins", uiInputModePlan, permission.PermissionModeSysadmin, "PLAN"},
 	} {
 		s.SetMode(tc.mode, tc.perm)
 		require.Equal(t, tc.badge, strings.TrimSpace(ansi.Strip(s.modeBadge())), tc.name)
 	}
 
-	// Where the badge opens the mode menu it shows in code mode too, with
-	// a caret that points the way the menu opens, or down while it is open.
+	// Where the badge opens the mode menu it shows in normal mode too, led
+	// by a caret that points down, or up at the menu while it is open.
 	s.SetMode(uiInputModeCode, permission.PermissionModeNormal)
 	s.SetModeMenu(true, false)
-	require.Equal(t, "NORMAL MODE ▲", strings.TrimSpace(ansi.Strip(s.modeBadge())))
+	require.Equal(t, "▼ NORMAL", strings.TrimSpace(ansi.Strip(s.modeBadge())))
 	s.SetMode(uiInputModeCode, permission.PermissionModeYolo)
 	s.SetModeMenu(true, true)
-	require.Equal(t, "YOLO MODE ▼", strings.TrimSpace(ansi.Strip(s.modeBadge())))
+	require.Equal(t, "▲ YOLO", strings.TrimSpace(ansi.Strip(s.modeBadge())))
 }
 
 // The mode badge is clickable only where it opens the menu, and a message

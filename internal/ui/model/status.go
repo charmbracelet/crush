@@ -149,16 +149,15 @@ func (s *Status) modeBadge() string {
 }
 
 // renderBadge renders a mode badge. Where the badge opens the mode menu it
-// ends in a caret, pointing up, the way the menu opens, and down while the
-// menu is open.
+// leads with a caret that points down, and up at the menu while it is open.
 func (s *Status) renderBadge(badge lipgloss.Style) string {
 	switch {
 	case !s.modeMenu:
 		return badge.String()
 	case s.modeMenuOpen:
-		return badge.Render("▼")
+		return badge.SetString("▲", badge.Value()).String()
 	default:
-		return badge.Render("▲")
+		return badge.SetString("▼", badge.Value()).String()
 	}
 }
 

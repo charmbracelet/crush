@@ -156,7 +156,7 @@ func TestModeBadgeOpensModeMenu(t *testing.T) {
 	require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
 	v := u.View()
 	require.Equal(t, tea.MouseModeAllMotion, v.MouseMode, "the menu follows the pointer")
-	require.Contains(t, ansi.Strip(v.Content), "NORMAL MODE ▼", "the badge shows its menu is open")
+	require.Contains(t, ansi.Strip(v.Content), "▲ NORMAL", "the badge points at its open menu")
 	require.Contains(t, ansi.Strip(v.Content), "1-4 pick", "the status bar shows the menu's keys")
 
 	u.Update(tea.MouseReleaseMsg(tea.Mouse{X: badge.Min.X, Y: badge.Min.Y, Button: tea.MouseLeft}))
@@ -164,7 +164,7 @@ func TestModeBadgeOpensModeMenu(t *testing.T) {
 
 	u.Update(tea.MouseClickMsg(tea.Mouse{X: badge.Min.X, Y: badge.Min.Y, Button: tea.MouseLeft}))
 	require.False(t, u.dialog.ContainsDialog(dialog.ModeMenuID), "clicking the badge again closes the menu")
-	require.Contains(t, ansi.Strip(u.View().Content), "NORMAL MODE ▲")
+	require.Contains(t, ansi.Strip(u.View().Content), "▼ NORMAL")
 }
 
 // Pressing the badge, dragging onto a mode and letting go picks the mode,

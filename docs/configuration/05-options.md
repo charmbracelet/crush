@@ -42,7 +42,8 @@ String Keys:
   notifications string             notification style: auto, native, osc, bell,
                                    or disabled
   coreutils string                 core utilities used by shell commands:
-                                   turtle, system, auto, or off (default auto)
+                                   turtle, system, auto, or off (default
+                                   turtle)
   default-mode string              mode Crush starts in: normal, yolo,
                                    sysadmin, or plan (default normal)
   attribution-trailer-style string attribution trailer: none, co-authored-by,
@@ -174,12 +175,12 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 Select which implementation of the Unix core utilities Crush's shell runs
 for commands like `ls`, `find`, or `sed`.
 
-- `turtle`: always run
+- `turtle` (default): always run
   [`charm.land/turtle`](https://github.com/charmbracelet/turtle)'s
   implementations.
 - `system`: prefer the system utilities found in PATH, falling back to
   Turtle when one is missing.
-- `auto` (default): Turtle on Windows, the system utilities elsewhere.
+- `auto`: Turtle on Windows, the system utilities elsewhere.
 - `off`: skip the coreutils middleware entirely, so every core utility
   resolves through the host system.
 

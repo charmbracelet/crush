@@ -1231,6 +1231,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.ModeMenu.FocusedBg = o.bgLessVisible
 	s.Dialog.ModeMenu.CodeAccent = o.success
 	s.Dialog.ModeMenu.PlanAccent = o.primary
+	s.Dialog.ModeMenu.AutoAccent = o.warning
 	s.Dialog.ModeMenu.YoloAccent = o.busy
 	s.Dialog.ModeMenu.SysadminAccent = o.destructive
 	s.Dialog.View = base.Border(lipgloss.RoundedBorder()).BorderForeground(o.primary)

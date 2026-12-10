@@ -25,6 +25,7 @@ func TestCurrentMode(t *testing.T) {
 		want dialog.Mode
 	}{
 		{uiInputModeCode, permission.PermissionModeNormal, dialog.ModeCode},
+		{uiInputModeCode, permission.PermissionModeAuto, dialog.ModeAuto},
 		{uiInputModeCode, permission.PermissionModeYolo, dialog.ModeYolo},
 		{uiInputModeCode, permission.PermissionModeSysadmin, dialog.ModeSysadmin},
 		{uiInputModePlan, permission.PermissionModeSysadmin, dialog.ModePlan},
@@ -56,6 +57,7 @@ func TestSelectMode(t *testing.T) {
 		wantAgent string
 		banner    util.InfoType
 	}{
+		{"code to auto", code, normal, dialog.ModeAuto, code, permission.PermissionModeAuto, noSwitch, util.InfoTypeAuto},
 		{"code to yolo", code, normal, dialog.ModeYolo, code, yolo, noSwitch, util.InfoTypeYolo},
 		{"code to sysadmin", code, normal, dialog.ModeSysadmin, code, sysadmin, noSwitch, util.InfoTypeSysadmin},
 		{"yolo to code", code, yolo, dialog.ModeCode, code, normal, noSwitch, util.InfoTypeInfo},
@@ -157,7 +159,7 @@ func TestModeBadgeOpensModeMenu(t *testing.T) {
 	v := u.View()
 	require.Equal(t, tea.MouseModeAllMotion, v.MouseMode, "the menu follows the pointer")
 	require.Contains(t, ansi.Strip(v.Content), "CODE MODE ▾", "the badge shows its menu is open")
-	require.Contains(t, ansi.Strip(v.Content), "1-4 pick", "the status bar shows the menu's keys")
+	require.Contains(t, ansi.Strip(v.Content), "1-5 pick", "the status bar shows the menu's keys")
 
 	u.Update(tea.MouseReleaseMsg(tea.Mouse{X: badge.Min.X, Y: badge.Min.Y, Button: tea.MouseLeft}))
 	require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID), "a click on the badge leaves the menu open")
@@ -198,13 +200,15 @@ func TestModeMenuKeysThroughUpdate(t *testing.T) {
 	u.Update(altM)
 	u.Update(tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl})
 	require.False(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
-	require.Equal(t, permission.PermissionModeYolo, ws.permMode, "ctrl+y still toggles YOLO")
+	require.Equal(t, permission.PermissionModeAuto, ws.permMode, "ctrl+y still walks the permission modes")
 
 	u.Update(altM)
 	u.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
 	require.False(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
-	require.Equal(t, permission.PermissionModeNormal, ws.permMode, "shift+tab still cycles YOLO back to code")
+	require.Equal(t, permission.PermissionModeAuto, ws.permMode, "shift+tab leaves the permission mode alone")
+	require.True(t, u.modeSwitching, "shift+tab still switches to planning")
 
+	u, _ = newModeMenuTestUI(t)
 	u.Update(altM)
 	u.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
 	require.False(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
@@ -263,7 +267,7 @@ func TestSetDefaultModeThroughUpdate(t *testing.T) {
 	u, ws := newDefaultModeTestUI(t, "")
 	u.Update(tea.KeyPressMsg{Code: 'm', Mod: tea.ModAlt})
 
-	_, cmd := u.Update(tea.KeyPressMsg{Code: '3', Text: "#", Mod: tea.ModShift})
+	_, cmd := u.Update(tea.KeyPressMsg{Code: '4', Text: "$", Mod: tea.ModShift})
 	require.Equal(t, []string{fmt.Sprintf("%v options.default_mode=yolo", config.ScopeGlobal)}, ws.writes)
 	require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID), "the menu stays open")
 	require.Equal(t, dialog.ModeCode, u.currentMode(), "setting the default does not switch modes")

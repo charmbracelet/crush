@@ -628,6 +628,7 @@ type Styles struct {
 			// the color of the mode's badge.
 			CodeAccent     color.Color
 			PlanAccent     color.Color
+			AutoAccent     color.Color
 			YoloAccent     color.Color
 			SysadminAccent color.Color
 		}

@@ -72,7 +72,7 @@ func TestModeMenuHitRowsMatchWhatIsDrawn(t *testing.T) {
 		require.Contains(t, lines[r.Min.Y], o.name, "first row of %s", o.name)
 		require.Contains(t, lines[r.Max.Y-1], o.desc, "last row of %s", o.name)
 	}
-	require.Contains(t, lines[d.rows[ModeYolo].Min.Y], "✓ 3", "the current mode is checked")
+	require.Contains(t, lines[d.rows[ModeYolo].Min.Y], "✓ 4", "the current mode is checked")
 	require.NotContains(t, lines[d.rows[ModeCode].Min.Y], "✓")
 }
 
@@ -107,15 +107,15 @@ func TestModeMenuKeys(t *testing.T) {
 	require.Equal(t, ModeCode, d.selected, "down wraps to the first mode")
 	require.Nil(t, d.HandleMsg(modeKey("j")))
 	require.Nil(t, d.HandleMsg(modeKey("j")))
-	require.Equal(t, ModeYolo, d.selected)
+	require.Equal(t, ModeAuto, d.selected)
 	require.Nil(t, d.HandleMsg(modeKey("k")))
 	require.Equal(t, ModePlan, d.selected)
 
 	require.Equal(t, ActionSelectMode{Mode: ModePlan}, d.HandleMsg(modeKey("enter")))
-	for i, want := range []Mode{ModeCode, ModePlan, ModeYolo, ModeSysadmin} {
+	for i, want := range []Mode{ModeCode, ModePlan, ModeAuto, ModeYolo, ModeSysadmin} {
 		require.Equal(t, ActionSelectMode{Mode: want}, d.HandleMsg(modeKey(string(rune('1'+i)))))
 	}
-	require.Nil(t, d.HandleMsg(modeKey("5")))
+	require.Nil(t, d.HandleMsg(modeKey("6")))
 	require.IsType(t, ActionClose{}, d.HandleMsg(modeKey("esc")))
 }
 
@@ -183,13 +183,13 @@ func TestModeMenuTagsTheDefault(t *testing.T) {
 	frame := d.frame
 	lines := strings.Split(screenText(scr), "\n")
 	require.Equal(t, "Code DEFAULT ✓ 1", rowWords(lines[d.rows[ModeCode].Min.Y]))
-	for _, m := range []Mode{ModePlan, ModeYolo, ModeSysadmin} {
+	for _, m := range []Mode{ModePlan, ModeAuto, ModeYolo, ModeSysadmin} {
 		require.NotContains(t, lines[d.rows[m].Min.Y], "DEFAULT")
 	}
 
 	d.SetDefaultMode(ModeYolo)
 	lines = strings.Split(screenText(drawModeMenu(d, 100, 40)), "\n")
-	require.Equal(t, "YOLO DEFAULT 3", rowWords(lines[d.rows[ModeYolo].Min.Y]))
+	require.Equal(t, "YOLO DEFAULT 4", rowWords(lines[d.rows[ModeYolo].Min.Y]))
 	require.NotContains(t, lines[d.rows[ModeCode].Min.Y], "DEFAULT")
 	require.Equal(t, frame, d.frame, "moving the default does not resize the menu")
 }
@@ -206,21 +206,21 @@ func TestModeMenuShiftSetsTheDefault(t *testing.T) {
 	// Terminals that report modifiers send the digit with shift, even
 	// where the layout puts another symbol above it.
 	require.Equal(t, ActionSetDefaultMode{Mode: ModeYolo},
-		d.HandleMsg(tea.KeyPressMsg{Code: '3', Text: "#", Mod: tea.ModShift}))
+		d.HandleMsg(tea.KeyPressMsg{Code: '4', Text: "$", Mod: tea.ModShift}))
 	require.Equal(t, ActionSetDefaultMode{Mode: ModePlan},
 		d.HandleMsg(tea.KeyPressMsg{Code: '"', BaseCode: '2', Text: "\"", Mod: tea.ModShift}))
 	// Some send the digit's own text along with shift.
-	require.Equal(t, ActionSetDefaultMode{Mode: ModeYolo},
+	require.Equal(t, ActionSetDefaultMode{Mode: ModeAuto},
 		d.HandleMsg(tea.KeyPressMsg{Code: '3', Text: "3", Mod: tea.ModShift}))
 	require.Equal(t, ActionSetDefaultMode{Mode: ModePlan},
 		d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter, Text: "\r", Mod: tea.ModShift}))
 	// The rest send the symbol, read on a US layout.
-	for i, sym := range []string{"!", "@", "#", "$"} {
+	for i, sym := range []string{"!", "@", "#", "$", "%"} {
 		require.Equal(t, ActionSetDefaultMode{Mode: Mode(i)},
 			d.HandleMsg(tea.KeyPressMsg{Code: rune(sym[0]), Text: sym}), sym)
 	}
-	require.Nil(t, d.HandleMsg(tea.KeyPressMsg{Code: '5', Text: "%", Mod: tea.ModShift}))
-	require.Equal(t, ActionSelectMode{Mode: ModeYolo}, d.HandleMsg(modeKey("3")), "a plain number still switches")
+	require.Nil(t, d.HandleMsg(tea.KeyPressMsg{Code: '6', Text: "^", Mod: tea.ModShift}))
+	require.Equal(t, ActionSelectMode{Mode: ModeAuto}, d.HandleMsg(modeKey("3")), "a plain number still switches")
 
 	x, y := modePoint(d, ModeSysadmin)
 	require.Equal(t, ActionSetDefaultMode{Mode: ModeSysadmin},

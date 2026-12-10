@@ -21,11 +21,12 @@ const ModeMenuID = "mode_menu"
 // Mode is a way of working the mode menu switches between.
 type Mode int
 
-// The modes in menu order: the Shift+Tab cycle, then sysadmin, which is only
-// ever picked on purpose. A mode's number key is its position.
+// The modes in menu order: the Shift+Tab cycle, then the permission modes
+// from the most to the least careful. A mode's number key is its position.
 const (
 	ModeCode Mode = iota
 	ModePlan
+	ModeAuto
 	ModeYolo
 	ModeSysadmin
 )
@@ -34,6 +35,7 @@ const (
 var modeOptions = [...]struct{ name, desc string }{
 	ModeCode:     {"Code", "Asks before edits and commands"},
 	ModePlan:     {"Plan", "Plans with you before writing code"},
+	ModeAuto:     {"Auto", "Asks only when a classifier is unsure"},
 	ModeYolo:     {"YOLO", "Never asks, blocks dangerous commands"},
 	ModeSysadmin: {"Sysadmin", "Never asks, blocks nothing"},
 }
@@ -110,8 +112,8 @@ func NewModeMenu(com *common.Common, current, def Mode, anchor image.Point, pres
 		key.WithHelp("shift+enter", "set default"),
 	)
 	d.keyMap.Pick = key.NewBinding(
-		key.WithKeys("1", "2", "3", "4"),
-		key.WithHelp("1-4", "pick"),
+		key.WithKeys("1", "2", "3", "4", "5"),
+		key.WithHelp("1-5", "pick"),
 	)
 	d.keyMap.Close = escKey("close")
 	return d
@@ -191,7 +193,7 @@ func shiftedNumber(msg tea.KeyPressMsg) (Mode, bool) {
 		}
 	}
 	if len(msg.Text) == 1 {
-		if i := strings.Index("!@#$"[:len(modeOptions)], msg.Text); i >= 0 {
+		if i := strings.Index("!@#$%"[:len(modeOptions)], msg.Text); i >= 0 {
 			return Mode(i), true
 		}
 	}
@@ -260,6 +262,8 @@ func (d *ModeMenu) accent(m Mode) color.Color {
 	switch m {
 	case ModePlan:
 		return t.PlanAccent
+	case ModeAuto:
+		return t.AutoAccent
 	case ModeYolo:
 		return t.YoloAccent
 	case ModeSysadmin:
@@ -290,13 +294,18 @@ func (d *ModeMenu) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		// the names.
 		rows, spans = d.optionRows(w, false)
 	}
-	lines := d.frameLines(rows, w)
+	padY := modeMenuPadY
+	if len(rows)+2+2*padY > area.Dy() {
+		// Too short even for the names with padding: drop the padding.
+		padY = 0
+	}
+	lines := d.frameLines(rows, w, padY)
 	fw, fh := w+modeMenuChrome, len(lines)
 
 	x := max(area.Min.X, min(d.anchor.X, area.Max.X-fw))
 	y := max(area.Min.Y, d.anchor.Y-fh)
 	d.frame = image.Rect(x, y, x+fw, y+fh)
-	top := y + 1 + modeMenuPadY
+	top := y + 1 + padY
 	for i, s := range spans {
 		// A mode spans the whole inside of the frame, so the padding
 		// beside it counts as a hit too.
@@ -374,8 +383,8 @@ func (d *ModeMenu) tagWidth() int {
 
 // frameLines wraps rows w cells wide in a rounded frame with the title set
 // into its top border, all in the accent of the focused mode, padded with
-// blank rows above and below.
-func (d *ModeMenu) frameLines(rows []string, w int) []string {
+// padY blank rows above and below.
+func (d *ModeMenu) frameLines(rows []string, w, padY int) []string {
 	b := lipgloss.RoundedBorder()
 	border := lipgloss.NewStyle().Foreground(d.accent(d.selected))
 	title := " " + modeMenuTitle + " "
@@ -388,7 +397,7 @@ func (d *ModeMenu) frameLines(rows []string, w int) []string {
 	}
 
 	blank := strings.Repeat(" ", w)
-	pad := make([]string, modeMenuPadY)
+	pad := make([]string, padY)
 	for i := range pad {
 		pad[i] = blank
 	}

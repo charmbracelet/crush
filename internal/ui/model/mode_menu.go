@@ -54,6 +54,7 @@ func (m *UI) openModeMenu(pressed bool) {
 var defaultModes = map[dialog.Mode]config.DefaultMode{
 	dialog.ModeCode:     config.DefaultModeNormal,
 	dialog.ModePlan:     config.DefaultModePlan,
+	dialog.ModeAuto:     config.DefaultModeAuto,
 	dialog.ModeYolo:     config.DefaultModeYolo,
 	dialog.ModeSysadmin: config.DefaultModeSysadmin,
 }
@@ -114,6 +115,8 @@ func (m *UI) currentMode() dialog.Mode {
 	switch m.permModeCached() {
 	case permission.PermissionModeSysadmin:
 		return dialog.ModeSysadmin
+	case permission.PermissionModeAuto:
+		return dialog.ModeAuto
 	case permission.PermissionModeYolo:
 		return dialog.ModeYolo
 	}
@@ -148,6 +151,8 @@ func (m *UI) selectMode(target dialog.Mode) tea.Cmd {
 // modePermission is the permission mode a coding mode runs with.
 func modePermission(mode dialog.Mode) permission.PermissionMode {
 	switch mode {
+	case dialog.ModeAuto:
+		return permission.PermissionModeAuto
 	case dialog.ModeYolo:
 		return permission.PermissionModeYolo
 	case dialog.ModeSysadmin:

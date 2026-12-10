@@ -8,6 +8,7 @@
 //! the supervisor 501 JSON.
 
 use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener as StdTcpListener, TcpStream};
 // `SocketAddrExt::from_abstract_name` lives under `os::android` on
 // Android targets and `os::linux` elsewhere; gate so non-Android
 // builds resolve the Linux module.
@@ -189,9 +190,19 @@ fn request_on(
     path: &str,
     body: Option<&str>,
 ) -> Result<(u16, String), String> {
+    request_on_headers(stream, method, path, body, "Host: localhost\r\n")
+}
+
+fn request_on_headers<S: Read + Write>(
+    stream: &mut S,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    headers: &str,
+) -> Result<(u16, String), String> {
     let body = body.unwrap_or("");
     let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream
@@ -212,6 +223,29 @@ fn request_on(
         .map(|(_, b)| b.to_string())
         .unwrap_or_default();
     Ok((status, body))
+}
+
+fn http_on_headers(
+    sock: &std::path::Path,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    headers: &str,
+) -> Result<(u16, String), String> {
+    let mut stream =
+        UnixStream::connect(sock).map_err(|e| format!("connect {}: {e}", sock.display()))?;
+    request_on_headers(&mut stream, method, path, body, headers)
+}
+
+fn http_tcp_headers(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    headers: &str,
+) -> Result<(u16, String), String> {
+    let mut stream = TcpStream::connect(addr).map_err(|e| format!("connect {addr}: {e}"))?;
+    request_on_headers(&mut stream, method, path, body, headers)
 }
 
 fn json(body: &str) -> serde_json::Value {
@@ -557,4 +591,267 @@ fn live_socket_is_not_unlinked() {
     let _ = std::fs::remove_file(&sock);
     let _ = std::fs::remove_file(lock_path_for(&sock));
     let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+struct TcpServer {
+    child: Child,
+    addr: SocketAddr,
+    data_dir: PathBuf,
+}
+
+impl TcpServer {
+    fn spawn() -> TcpServer {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let data_dir = std::env::temp_dir().join(format!(
+            "crush-sup-e2e-tcp-{}-{}-data",
+            std::process::id(),
+            n
+        ));
+        std::fs::create_dir_all(&data_dir).expect("create data dir");
+        let addr: SocketAddr = StdTcpListener::bind("127.0.0.1:0")
+            .expect("bind ephemeral tcp")
+            .local_addr()
+            .expect("local addr");
+        let child = Command::new(env!("CARGO_BIN_EXE_crush-supervisor"))
+            .arg("--host")
+            .arg(format!("tcp://{addr}"))
+            .arg("--data-dir")
+            .arg(&data_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn supervisor on tcp");
+        let server = TcpServer {
+            child,
+            addr,
+            data_dir,
+        };
+        server.wait_ready();
+        server
+    }
+
+    fn wait_ready(&self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match http_tcp_headers(self.addr, "GET", "/v1/health", None, "Host: localhost\r\n") {
+                Ok((200, _)) => return,
+                Ok((status, _)) => panic!("tcp health answered {status} before ready"),
+                Err(_) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "tcp supervisor never became ready on {}",
+                        self.addr
+                    );
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        }
+    }
+
+    fn shutdown_and_wait(&mut self) {
+        if self
+            .child
+            .try_wait()
+            .expect("poll tcp supervisor")
+            .is_none()
+            && let Ok((status, _)) = http_tcp_headers(
+                self.addr,
+                "POST",
+                "/v1/control",
+                Some(r#"{"command":"shutdown"}"#),
+                "Host: localhost\r\n",
+            )
+        {
+            assert_eq!(status, 200, "tcp shutdown control must be accepted");
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "tcp supervisor did not exit after shutdown"
+                    );
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(e) => panic!("waiting on tcp supervisor: {e}"),
+            }
+        }
+    }
+}
+
+impl Drop for TcpServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.data_dir);
+    }
+}
+
+#[test]
+fn cross_origin_evil_host_is_403() {
+    let mut server = TcpServer::spawn();
+
+    // Non-strict path that also exercises 501 fallback behind guard
+    // ordering will be covered elsewhere; use health for guard check.
+    let (status, body) = http_tcp_headers(
+        server.addr,
+        "GET",
+        "/v1/health",
+        None,
+        "Host: evil.example\r\n",
+    )
+    .expect("evil host request");
+    assert_eq!(status, 403, "evil Host must be rejected");
+    assert_eq!(
+        json(&body).get("message").and_then(|m| m.as_str()),
+        Some(
+            "host not allowed: connect via localhost, an IP address, or the host the server listens on"
+        ),
+        "403 body must name host rejection: {body}"
+    );
+
+    server.shutdown_and_wait();
+}
+
+#[test]
+fn cross_origin_sec_fetch_site_is_403() {
+    let mut server = TcpServer::spawn();
+
+    let (status, body) = http_tcp_headers(
+        server.addr,
+        "GET",
+        "/v1/health",
+        None,
+        "Host: localhost\r\nSec-Fetch-Site: cross-site\r\n",
+    )
+    .expect("sec-fetch-site request");
+    assert_eq!(status, 403, "Sec-Fetch-Site: cross-site must be rejected");
+    assert_eq!(
+        json(&body).get("message").and_then(|m| m.as_str()),
+        Some("cross-origin requests are not allowed"),
+        "403 body must name cross-origin rejection: {body}"
+    );
+
+    server.shutdown_and_wait();
+}
+
+#[test]
+fn cross_origin_no_fetch_headers_passes() {
+    let mut server = TcpServer::spawn();
+
+    let (status, _) = http_tcp_headers(
+        server.addr,
+        "GET",
+        "/v1/health",
+        None,
+        "Host: localhost\r\n",
+    )
+    .expect("plain api request");
+    assert_eq!(status, 200, "plain API request must pass");
+
+    // Also allowed Sec-Fetch-Site values.
+    for value in ["", "same-origin", "none"] {
+        let headers = if value.is_empty() {
+            "Host: 127.0.0.1\r\n".to_string()
+        } else {
+            format!("Host: 127.0.0.1\r\nSec-Fetch-Site: {value}\r\n")
+        };
+        let (status, body) = http_tcp_headers(server.addr, "GET", "/v1/health", None, &headers)
+            .unwrap_or_else(|e| panic!("Sec-Fetch-Site {value:?}: {e}"));
+        assert_eq!(status, 200, "Sec-Fetch-Site {value:?} must pass: {body}");
+    }
+
+    // Origin matching Host passes (Go compares u.Host != r.Host).
+    let (status, _) = http_tcp_headers(
+        server.addr,
+        "GET",
+        "/v1/health",
+        None,
+        "Host: localhost\r\nOrigin: http://localhost\r\n",
+    )
+    .expect("matching origin request");
+    assert_eq!(status, 200, "Origin equal to Host must pass");
+
+    server.shutdown_and_wait();
+}
+
+#[test]
+fn cross_origin_tcp_mismatched_origin_and_501_behind_guard() {
+    let mut server = TcpServer::spawn();
+
+    let (status, body) = http_tcp_headers(
+        server.addr,
+        "GET",
+        "/v1/health",
+        None,
+        "Host: localhost\r\nOrigin: http://evil.example\r\n",
+    )
+    .expect("mismatched origin request");
+    assert_eq!(status, 403, "mismatched Origin must be rejected");
+    assert_eq!(
+        json(&body).get("message").and_then(|m| m.as_str()),
+        Some("cross-origin requests are not allowed"),
+        "403 body must name cross-origin rejection: {body}"
+    );
+
+    // Passing the guard, unknown routes still 501 with supervisor JSON.
+    let (status, body) =
+        http_tcp_headers(server.addr, "GET", "/v1/nope", None, "Host: localhost\r\n")
+            .expect("unknown route over tcp");
+    assert_eq!(status, 501, "unknown tcp route must answer 501");
+    assert_eq!(
+        json(&body).get("message").and_then(|m| m.as_str()),
+        Some("not implemented in rust supervisor"),
+        "501 body must carry supervisor message: {body}"
+    );
+
+    // Wrong method to known path also 501 (method_not_allowed fallback),
+    // and guard still runs first on evil host.
+    let (status, _) = http_tcp_headers(
+        server.addr,
+        "POST",
+        "/v1/health",
+        None,
+        "Host: evil.example\r\n",
+    )
+    .expect("wrong method evil host");
+    assert_eq!(status, 403, "guard must run before 501 fallback");
+
+    server.shutdown_and_wait();
+}
+
+#[test]
+fn cross_origin_unix_ignores_host() {
+    let mut server = Server::spawn();
+
+    let (status, _) = http_on_headers(
+        &server.sock,
+        "GET",
+        "/v1/health",
+        None,
+        "Host: evil.example\r\nSec-Fetch-Site: cross-site\r\nOrigin: http://evil.example\r\n",
+    )
+    .expect("unix evil host request");
+    assert_eq!(status, 200, "unix listener must ignore Host/fetch headers");
+
+    // Unknown routes over unix still 501.
+    let (status, body) = http_on_headers(
+        &server.sock,
+        "GET",
+        "/v1/nope",
+        None,
+        "Host: evil.example\r\n",
+    )
+    .expect("unix unknown route");
+    assert_eq!(status, 501, "unix unknown route must answer 501");
+    assert_eq!(
+        json(&body).get("message").and_then(|m| m.as_str()),
+        Some("not implemented in rust supervisor"),
+        "401 body must carry supervisor message: {body}"
+    );
+
+    server.shutdown_and_wait();
 }

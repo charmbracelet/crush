@@ -1,4 +1,5 @@
 use std::io;
+use std::net::IpAddr;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::fs::MetadataExt;
@@ -9,6 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
+use axum::http::header::{HOST, HeaderName, ORIGIN};
+use axum::middleware;
+use axum::middleware::Next;
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -29,6 +33,15 @@ pub const ERR_NOT_IDLE: &str = "server is hosting live workspaces";
 /// Mirrors the Go backend's shutting-down error text.
 pub const ERR_SHUTTING_DOWN: &str = "server is shutting down";
 
+/// Message carried by a rejected unrecognized-Host request. Mirrors
+/// `internal/server/cross_origin.go`.
+pub const ERR_HOST_NOT_ALLOWED: &str =
+    "host not allowed: connect via localhost, an IP address, or the host the server listens on";
+
+/// Message carried by a rejected cross-origin request. Mirrors
+/// `internal/server/cross_origin.go`.
+pub const ERR_CROSS_ORIGIN: &str = "cross-origin requests are not allowed";
+
 /// Bounds the wait for another process binding the same socket path,
 /// mirroring the Go server's socket lock timeout.
 const SOCKET_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -46,16 +59,37 @@ pub struct AppState {
 struct AppStateInner {
     closing: AtomicBool,
     shutdown_tx: std::sync::Mutex<Option<oneshot::Sender<()>>>,
+    network: String,
+    addr: String,
 }
 
 impl AppState {
-    /// Creates state with no shutdown requested yet.
+    /// Creates state with no shutdown requested yet. Defaults to the
+    /// unix network so `router` without a host bypasses the
+    /// cross-origin guard, mirroring `crossOriginHandler`'s
+    /// unix/npipe identity return.
     pub fn new() -> Self {
+        Self::for_network("unix", "")
+    }
+
+    fn for_network(network: &str, addr: &str) -> Self {
         AppState {
             inner: Arc::new(AppStateInner {
                 closing: AtomicBool::new(false),
                 shutdown_tx: std::sync::Mutex::new(None),
+                network: network.to_string(),
+                addr: addr.to_string(),
             }),
+        }
+    }
+
+    /// Creates state bound to `host` for the cross-origin guard:
+    /// TCP hosts carry the listen address; unix/abstract hosts bypass.
+    pub fn for_host(host: &Host) -> Self {
+        match host {
+            Host::Unix(_) => Self::for_network("unix", ""),
+            Host::Abstract(_) => Self::for_network("unix", ""),
+            Host::Tcp(addr) => Self::for_network("tcp", &addr.to_string()),
         }
     }
 
@@ -96,6 +130,21 @@ impl AppState {
             let _ = tx.send(());
         }
     }
+
+    /// Reports whether `host` (a request Host header value) names the
+    /// server in a way DNS rebinding cannot forge: localhost, an IP
+    /// literal, or the host the server listens on. Mirrors
+    /// `isAllowedHost` in `internal/server/cross_origin.go`.
+    fn is_allowed_host(&self, host: &str) -> bool {
+        let name = hostname_of(host);
+        if name.eq_ignore_ascii_case("localhost") {
+            return true;
+        }
+        if name.parse::<IpAddr>().is_ok() {
+            return true;
+        }
+        name.eq_ignore_ascii_case(&hostname_of(&self.inner.addr))
+    }
 }
 
 impl Default for AppState {
@@ -106,15 +155,101 @@ impl Default for AppState {
 
 /// Builds the router: the three skeleton routes plus the supervisor
 /// 501 fallback for everything else, including wrong-method requests
-/// to a known path.
+/// to a known path. The cross-origin guard wraps the whole router so
+/// it runs before routing and the 501 fallback on TCP listeners;
+/// unix listeners bypass it (identity), as in Go.
 pub fn router(state: AppState) -> Router {
+    let cross_origin_state = state.clone();
     Router::new()
         .route("/v1/health", get(handle_health))
         .route("/v1/version", get(handle_version))
         .route("/v1/control", post(handle_control))
         .method_not_allowed_fallback(not_implemented)
         .fallback(not_implemented)
+        .layer(middleware::from_fn_with_state(
+            cross_origin_state,
+            cross_origin,
+        ))
         .with_state(state)
+}
+
+/// Cross-origin guard ported line-for-line from
+/// `internal/server/cross_origin.go`'s `crossOriginHandler`:
+/// unix/npipe listeners pass through untouched; otherwise the Host
+/// must be allowed, then Sec-Fetch-Site/Origin must not mark the
+/// request cross-origin. Browsers cannot reach a unix socket, so on
+/// those transports nothing below runs.
+async fn cross_origin(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    if state.inner.network == "unix" || state.inner.network == "npipe" {
+        return next.run(req).await;
+    }
+    let host = header_str(req.headers(), &HOST);
+    let host_ref = host.as_deref().unwrap_or("");
+    if !state.is_allowed_host(host_ref) {
+        eprintln!("Rejected request with an unrecognized Host header host={host_ref}");
+        return error_response(StatusCode::FORBIDDEN, ERR_HOST_NOT_ALLOWED);
+    }
+    if is_cross_origin(&req) {
+        let origin = header_str(req.headers(), &ORIGIN).unwrap_or_default();
+        let sec_fetch_site = header_str(req.headers(), &HeaderName::from_static("sec-fetch-site"))
+            .unwrap_or_default();
+        eprintln!("Rejected cross-origin request origin={origin} sec_fetch_site={sec_fetch_site}");
+        return error_response(StatusCode::FORBIDDEN, ERR_CROSS_ORIGIN);
+    }
+    next.run(req).await
+}
+
+/// Reports whether a browser marked `req` as sent by a page from
+/// another origin. Mirrors `isCrossOrigin` in cross_origin.go: fetch
+/// metadata where the browser sends it, Origin for older browsers.
+fn is_cross_origin(req: &Request) -> bool {
+    let sec_fetch_site = header_str(req.headers(), &HeaderName::from_static("sec-fetch-site"));
+    match sec_fetch_site.as_deref() {
+        None | Some("") | Some("same-origin") | Some("none") => {}
+        Some(_) => return true,
+    }
+    let Some(origin) = header_str(req.headers(), &ORIGIN) else {
+        return false;
+    };
+    if origin.is_empty() {
+        return false;
+    }
+    let host = header_str(req.headers(), &HOST).unwrap_or_default();
+    origin_host(&origin) != Some(host.as_str())
+}
+
+/// Extracts the hostname from a Host-header-style `host[:port]` value,
+/// mirroring Go's `(&url.URL{Host: host}).Hostname()`: brackets are
+/// stripped for IPv6 literals, the port is dropped, and a value with
+/// no valid split is used whole.
+fn hostname_of(host: &str) -> String {
+    if let Some(rest) = host.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            return rest[..end].to_string();
+        }
+        return host.to_string();
+    }
+    match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
+            name.to_string()
+        }
+        _ => host.to_string(),
+    }
+}
+
+/// Extracts the host (with port) from an Origin header value,
+/// mirroring Go's `url.Parse(origin).Host`. Returns None when the
+/// value has no `://` authority, which Go surfaces as an empty Host
+/// (mismatching any non-empty Host) or a parse error above.
+fn origin_host(origin: &str) -> Option<&str> {
+    let authority = origin.split_once("://")?.1;
+    let end = authority.find(['/', '?', '#']).unwrap_or(authority.len());
+    let host = &authority[..end];
+    if host.is_empty() { None } else { Some(host) }
+}
+
+fn header_str(headers: &axum::http::HeaderMap, name: &HeaderName) -> Option<String> {
+    headers.get(name)?.to_str().ok().map(str::to_string)
 }
 
 async fn handle_health(State(state): State<AppState>) -> Response {

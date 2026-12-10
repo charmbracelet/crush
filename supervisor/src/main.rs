@@ -40,7 +40,7 @@ async fn main() -> ExitCode {
     }
     eprintln!("Starting Crush supervisor... addr={host}");
 
-    let state = server::AppState::new();
+    let state = server::AppState::for_host(&host);
     match server::serve(host, state).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

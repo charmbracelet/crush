@@ -252,6 +252,12 @@ option reset <list-key>    # clear a list option back to empty
   summarizes the conversation once N% of the model's context window is used.
   Unset, Crush summarizes with 20k tokens left on windows over 200k tokens,
   otherwise at 80%. JSON: `options.auto_summarize_threshold`.
+- **Compaction**: `option compaction tail-tokens N` (tokens of recent
+  conversation kept word for word; capped at 25% of the context window, 0 or
+  unset means 15%), `option compaction prune-tool-results BOOL` (default
+  `true`; trims stale tool output once the window is 60% full), and
+  `option compaction observe-memory BOOL` (default `false`; one small-model
+  call per turn). Keys always take a value. JSON: `options.compaction.*`.
 - **Attribution keys**: `attribution-trailer-style` (`none`, `co-authored-by`,
   `assisted-by`) and `attribution-generated-with` (boolean).
 - **UI settings**: `option ui compact BOOL`, `option ui diff unified|split`,
@@ -475,6 +481,8 @@ The `$schema` property enables IDE autocomplete but is optional.
 | `option cache-warming`                | `options.cache_warming = true`                         |
 | `option cache-warming-interval 240`   | `options.cache_warming_interval = 240`                 |
 | `option auto-summarize-threshold 90`  | `options.auto_summarize_threshold = 90`                |
+| `option compaction tail-tokens 40000` | `options.compaction.tail_tokens = 40000`               |
+| `option compaction observe-memory true` | `options.compaction.observe_memory = true`           |
 | `option attribution-trailer-style none` | `options.attribution.trailer_style = "none"`        |
 | `option attribution-generated-with false` | `options.attribution.generated_with = false`       |
 

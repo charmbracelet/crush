@@ -243,6 +243,37 @@ option experimental server-detach-grace 5
 	require.Error(t, err)
 }
 
+func TestOption_Compaction(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "crushrc")
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`
+option compaction tail-tokens 40000
+option compaction prune-tool-results false
+option compaction observe-memory true
+`))
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+
+	compaction := result["options"].(map[string]any)["compaction"].(map[string]any)
+	require.EqualValues(t, 40000, compaction["tail_tokens"])
+	require.Equal(t, false, compaction["prune_tool_results"])
+	require.Equal(t, true, compaction["observe_memory"])
+
+	for script, want := range map[string]string{
+		"option compaction tail-tokens -1":           "expects a non-negative number of tokens",
+		"option compaction tail-tokens lots":         "expects a non-negative number of tokens",
+		"option compaction prune-tool-results maybe": "prune-tool-results expects true/false",
+		"option compaction observe-memory":           "usage: option compaction",
+		"option compaction bogus 1":                  `unknown key "bogus"`,
+	} {
+		_, err := LoadShellConfig(t.Context(), path, []byte(script))
+		require.ErrorContains(t, err, want, script)
+	}
+}
+
 func TestOption_UITimestamps(t *testing.T) {
 	t.Parallel()
 

@@ -97,6 +97,16 @@ impl Server {
                             None,
                         );
                     }
+                    // SSE detach is async: poll until the workspace
+                    // disappears (released claim + drained stream).
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    loop {
+                        match http(self, "GET", &format!("/v1/workspaces/{id}"), None) {
+                            Ok((404, _)) => break,
+                            _ if Instant::now() >= deadline => break,
+                            _ => std::thread::sleep(Duration::from_millis(25)),
+                        }
+                    }
                 }
             }
         }
@@ -1261,6 +1271,223 @@ fn cross_origin_tcp_mismatched_origin_and_501_behind_guard() {
     .expect("wrong method evil host");
     assert_eq!(status, 403, "guard must run before 501 fallback");
 
+    server.shutdown_and_wait();
+}
+
+fn sse_connect(server: &Server, path: &str) -> (UnixStream, String) {
+    let mut stream = UnixStream::connect(&server.sock).expect("sse connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("set read timeout");
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\nConnection: keep-alive\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).expect("write sse request");
+    let mut buf = vec![0u8; 4096];
+    let n = stream.read(&mut buf).expect("read sse headers");
+    let headers = String::from_utf8_lossy(&buf[..n]).to_string();
+    assert!(
+        headers.contains("200"),
+        "sse connect must return 200 immediately: {headers:?}"
+    );
+    (stream, headers)
+}
+
+fn read_until(stream: &mut UnixStream, needle: &str, timeout: Duration) -> String {
+    let deadline = Instant::now() + timeout;
+    let mut acc = String::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        if acc.contains(needle) {
+            return acc;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {needle:?}; got: {acc:?}"
+        );
+        match stream.read(&mut chunk) {
+            Ok(0) => return acc,
+            Ok(n) => acc.push_str(&String::from_utf8_lossy(&chunk[..n])),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => panic!("read sse: {e}"),
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn drain_for(stream: &mut UnixStream, window: Duration) -> String {
+    let deadline = Instant::now() + window;
+    let mut acc = String::new();
+    let mut chunk = [0u8; 4096];
+    stream
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .expect("set drain timeout");
+    while Instant::now() < deadline {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => acc.push_str(&String::from_utf8_lossy(&chunk[..n])),
+            Err(_) => {}
+        }
+    }
+    acc
+}
+
+#[test]
+fn sse_config_changed_frame_arrives() {
+    let mut server = Server::spawn();
+    let path = server.data_dir.display().to_string();
+    let (status, ws) = create_workspace(&server, &path, CLIENT_ID);
+    assert_eq!(status, 200, "create workspace: {ws}");
+    let ws_id = ws["id"].as_str().expect("ws id").to_string();
+
+    let (mut sse, headers) = sse_connect(
+        &server,
+        &format!("/v1/workspaces/{ws_id}/events?client_id={CLIENT_ID}"),
+    );
+    assert!(
+        headers.contains("text/event-stream"),
+        "headers must carry text/event-stream: {headers:?}"
+    );
+
+    let set_path = format!("/v1/workspaces/{ws_id}/config/set");
+    let (status, body) = http(
+        &server,
+        "POST",
+        &set_path,
+        Some(r#"{"scope":0,"key":"options.retry_initial_delay","value":5}"#),
+    )
+    .expect("config set");
+    assert_eq!(status, 200, "config set: {status} {body}");
+
+    let frame = read_until(&mut sse, "config_changed", Duration::from_secs(5));
+    assert!(
+        frame.contains("data: {\"type\":\"config_changed\""),
+        "frame must be data: envelope: {frame:?}"
+    );
+    assert!(
+        frame.contains(&format!("\"workspace_id\":\"{ws_id}\"")),
+        "config_changed payload carries workspace_id: {frame:?}"
+    );
+    assert!(
+        frame.contains("\n\n"),
+        "frame ends with blank line: {frame:?}"
+    );
+
+    drop(sse);
+    std::thread::sleep(Duration::from_millis(50));
+    server.shutdown_and_wait();
+}
+
+#[test]
+fn sse_headers_flush_on_connect_before_any_event() {
+    let mut server = Server::spawn();
+    let path = server.data_dir.display().to_string();
+    let (status, ws) = create_workspace(&server, &path, CLIENT_ID);
+    assert_eq!(status, 200, "create workspace: {ws}");
+    let ws_id = ws["id"].as_str().expect("ws id").to_string();
+
+    // No event is published: connect must still return 200 + headers.
+    let (sse, headers) = sse_connect(
+        &server,
+        &format!("/v1/workspaces/{ws_id}/events?client_id={CLIENT_ID}"),
+    );
+    assert!(
+        headers
+            .to_lowercase()
+            .contains("content-type: text/event-stream"),
+        "content-type header: {headers:?}"
+    );
+    drop(sse);
+    std::thread::sleep(Duration::from_millis(50));
+    server.shutdown_and_wait();
+}
+
+#[test]
+fn sse_events_without_client_id_is_400() {
+    let mut server = Server::spawn();
+    let path = server.data_dir.display().to_string();
+    let (status, ws) = create_workspace(&server, &path, CLIENT_ID);
+    assert_eq!(status, 200, "create workspace: {ws}");
+    let ws_id = ws["id"].as_str().expect("ws id").to_string();
+
+    let (status, body) = http(
+        &server,
+        "GET",
+        &format!("/v1/workspaces/{ws_id}/events"),
+        None,
+    )
+    .expect("events without client_id");
+    assert_eq!(status, 400, "missing client_id must be 400: {body}");
+    let (status, body) = http(
+        &server,
+        "GET",
+        &format!("/v1/workspaces/{ws_id}/events?client_id=nope"),
+        None,
+    )
+    .expect("events invalid client_id");
+    assert_eq!(status, 400, "invalid client_id must be 400: {body}");
+
+    server.shutdown_and_wait();
+}
+
+#[test]
+fn sse_scoped_permission_request_via_router_filter() {
+    // The binary has no publisher for permission_request yet (Task 8
+    // wires agent events), so the scoped-delivery wire behaviour is
+    // asserted in-process (sse_inprocess.rs) against the same
+    // deliver_to_client predicate this handler applies. Here we
+    // assert the handler-side precondition setup works over the
+    // wire: attaching via SSE makes current-session reportable.
+    let mut server = Server::spawn();
+    let path = server.data_dir.display().to_string();
+    let (status, ws) = create_workspace(&server, &path, CLIENT_ID);
+    assert_eq!(status, 200, "create workspace: {ws}");
+    let ws_id = ws["id"].as_str().expect("ws id").to_string();
+
+    let (mut sse, _headers) = sse_connect(
+        &server,
+        &format!("/v1/workspaces/{ws_id}/events?client_id={CLIENT_ID}"),
+    );
+    // Now attached: reporting a current session succeeds (409 when
+    // not attached would fire otherwise).
+    let (status, body) = http(
+        &server,
+        "POST",
+        &format!("/v1/workspaces/{ws_id}/current-session?client_id={CLIENT_ID}"),
+        Some(r#"{"session_id":"S1"}"#),
+    )
+    .expect("report current session");
+    assert_eq!(status, 200, "attached client reports session: {body}");
+
+    // Clearing succeeds too (reported-empty).
+    let (status, _) = http(
+        &server,
+        "POST",
+        &format!("/v1/workspaces/{ws_id}/current-session?client_id={CLIENT_ID}"),
+        Some(r#"{"session_id":""}"#),
+    )
+    .expect("clear current session");
+    assert_eq!(status, 200, "attached client clears session");
+
+    // And unscoped config_changed still arrives.
+    let (status, _) = http(
+        &server,
+        "POST",
+        &format!("/v1/workspaces/{ws_id}/config/set"),
+        Some(r#"{"scope":0,"key":"options.x","value":1}"#),
+    )
+    .expect("config set");
+    assert_eq!(status, 200);
+    let frame = read_until(&mut sse, "config_changed", Duration::from_secs(5));
+    assert!(
+        frame.contains("data: {\"type\":\"config_changed\""),
+        "{frame:?}"
+    );
+
+    drop(sse);
+    std::thread::sleep(Duration::from_millis(50));
     server.shutdown_and_wait();
 }
 

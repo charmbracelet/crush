@@ -14,6 +14,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 tokio = { version = "1", features = ["full"] }
+futures-core = "0.3"
+futures-util = "0.3"
+bytes = "1"
+async-stream = "0.3"
 
 [dev-dependencies]
 rusqlite = { version = "0.43", features = ["bundled"] }

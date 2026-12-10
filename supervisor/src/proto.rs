@@ -219,6 +219,13 @@ pub struct ServerControl {
     pub command: String,
 }
 
+/// Published whenever the workspace's configuration is mutated by a
+/// backend operation. Mirrors Go `proto.ConfigChanged`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigChanged {
+    pub workspace_id: String,
+}
+
 /// Per-client current-session report. Mirrors Go `proto.CurrentSession`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CurrentSession {

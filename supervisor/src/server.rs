@@ -22,7 +22,9 @@ use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::oneshot;
 
 use crate::cli::Host;
+use crush_supervisor::broker::{Broker, Subscription};
 use crush_supervisor::db::{self, CreateSessionParams, UpdateSessionParams};
+use crush_supervisor::events::{self, Payload};
 use crush_supervisor::proto::{self, VersionInfo};
 use crush_supervisor::workspace::{Registry, RegistryError};
 
@@ -62,6 +64,7 @@ pub struct AppState {
     network: String,
     addr: String,
     registry: Registry,
+    broker: Broker,
 }
 
 struct AppStateInner {
@@ -95,6 +98,7 @@ impl AppState {
             network: network.to_string(),
             addr: addr.to_string(),
             registry: Registry::new(data_dir),
+            broker: Broker::new(),
         }
     }
 
@@ -130,6 +134,19 @@ impl AppState {
         self
     }
 
+    /// Creates state with an explicit broker (tests, embeddings).
+    #[allow(dead_code)]
+    pub fn with_broker(mut self, broker: Broker) -> Self {
+        self.broker = broker;
+        self
+    }
+
+    /// Returns the event broker.
+    #[allow(dead_code)]
+    pub fn broker(&self) -> &Broker {
+        &self.broker
+    }
+
     /// Returns the workspace registry.
     #[allow(dead_code)]
     pub fn registry(&self) -> &Registry {
@@ -153,6 +170,7 @@ impl AppState {
             network,
             addr,
             registry: self.registry.clone(),
+            broker: self.broker.clone(),
         }
     }
 
@@ -272,6 +290,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/workspaces/{id}/sessions/{session_id}/history",
             get(list_session_history),
         )
+        .route("/v1/workspaces/{id}/events", get(handle_workspace_events))
         .route("/v1/clients/{client_id}", delete(delete_client))
         .method_not_allowed_fallback(not_implemented)
         .fallback(not_implemented)
@@ -691,7 +710,10 @@ async fn post_config_set(
         return error_response(StatusCode::BAD_REQUEST, "invalid scope");
     }
     match state.registry.config_apply_set(&id, &body.key, body.value) {
-        Ok(()) => Response::new(Body::empty()),
+        Ok(()) => {
+            publish_config_changed(&state, &id);
+            Response::new(Body::empty())
+        }
         Err(e) => registry_err_response(e),
     }
 }
@@ -709,7 +731,10 @@ async fn post_config_remove(
         return error_response(StatusCode::BAD_REQUEST, "invalid scope");
     }
     match state.registry.config_apply_remove(&id, &body.key) {
-        Ok(()) => Response::new(Body::empty()),
+        Ok(()) => {
+            publish_config_changed(&state, &id);
+            Response::new(Body::empty())
+        }
         Err(e) => registry_err_response(e),
     }
 }
@@ -737,7 +762,10 @@ async fn post_config_model(
         .registry
         .config_apply_model(&id, &body.model_type, &value)
     {
-        Ok(()) => Response::new(Body::empty()),
+        Ok(()) => {
+            publish_config_changed(&state, &id);
+            Response::new(Body::empty())
+        }
         Err(e) => registry_err_response(e),
     }
 }
@@ -1118,6 +1146,184 @@ fn error_response(status: StatusCode, message: &str) -> Response {
     res.headers_mut().insert(
         axum::http::header::CONTENT_TYPE,
         axum::http::HeaderValue::from_static("application/json"),
+    );
+    res
+}
+
+/// Publishes `config_changed` for a workspace after a successful
+/// config mutation, mirroring Go's `announceConfigChanged`.
+fn publish_config_changed(state: &AppState, workspace_id: &str) {
+    let payload = events::ConfigChanged {
+        workspace_id: workspace_id.to_string(),
+    }
+    .as_value();
+    state
+        .broker
+        .publish(workspace_id, events::payload_type::CONFIG_CHANGED, payload);
+}
+
+/// Registry-backed root-session resolver for [`events::deliver_to_client`].
+struct RegistryRootResolver<'a> {
+    registry: &'a Registry,
+    workspace_id: &'a str,
+}
+
+impl events::RootResolver for RegistryRootResolver<'_> {
+    fn root_session_id(&self, session_id: &str) -> Result<String, events::RootResolveError> {
+        self.registry
+            .root_session_id(self.workspace_id, session_id)
+            .map_err(|_| events::RootResolveError)
+    }
+}
+
+/// One SSE frame: `data: {json}\n\n`. Frames are flushed per event by
+/// the transport once the stream yields them (axum/hyper writes each
+/// yielded chunk immediately for HTTP/1.1 streamed bodies).
+fn sse_frame(payload: &Payload) -> Vec<u8> {
+    let data = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
+    format!("data: {data}\n\n").into_bytes()
+}
+
+/// Hand-rolled `Stream` over a broker [`Subscription`] that applies
+/// Go's per-client delivery filter before yielding frames. Overflow
+/// or broker close ends the stream (returns `None`), matching Go's
+/// overflow arm in `handleGetWorkspaceEvents`.
+struct EventStream {
+    sub: Subscription,
+    registry: Registry,
+    workspace_id: String,
+    client_id: String,
+}
+
+impl futures_core::Stream for EventStream {
+    type Item = Result<bytes::Bytes, std::io::Error>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        let this = &mut *self;
+        loop {
+            match this.sub.poll_recv(cx) {
+                std::task::Poll::Ready(Some(payload)) => {
+                    let (current, reported) = this
+                        .registry
+                        .client_current_session(&this.workspace_id, &this.client_id);
+                    let resolver = RegistryRootResolver {
+                        registry: &this.registry,
+                        workspace_id: &this.workspace_id,
+                    };
+                    if events::deliver_to_client(
+                        &payload.payload_type,
+                        &payload.payload,
+                        current.as_deref(),
+                        reported,
+                        &resolver,
+                    ) {
+                        return std::task::Poll::Ready(Some(Ok(bytes::Bytes::from(sse_frame(
+                            &payload,
+                        )))));
+                    }
+                    // Scoped out for this client: keep polling for
+                    // the next event.
+                    continue;
+                }
+                std::task::Poll::Ready(None) => return std::task::Poll::Ready(None),
+                std::task::Poll::Pending => return std::task::Poll::Pending,
+            }
+        }
+    }
+}
+
+/// `GET /v1/workspaces/{id}/events`: streams workspace events as
+/// Server-Sent Events, mirroring Go's `handleGetWorkspaceEvents`:
+/// subscribe before attach, headers flushed on connect (the body
+/// stream's first poll yields the headers chunk immediately via the
+/// empty priming yield below — axum writes response headers as soon
+/// as the handler returns, before any body chunk), replay hooks are
+/// no-ops in Rust mode, and the stream ends on overflow.
+async fn handle_workspace_events(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<ClientIdQuery>,
+) -> Response {
+    // requireClientID parity: empty or non-UUID `client_id` is a 400.
+    if q.client_id.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "client_id is required");
+    }
+    if crush_supervisor::workspace::validate_client_id(&q.client_id).is_err() {
+        return error_response(StatusCode::BAD_REQUEST, "client_id is not a valid UUID");
+    }
+    let client_id = q.client_id.clone();
+
+    // Subscribe to the event broker BEFORE attaching the client so
+    // that once the client appears attached, any published event is
+    // delivered rather than dropped on a not-yet-registered stream.
+    // A missing workspace errors before attaching, as in Go.
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    let sub = state.broker.subscribe(&id);
+    if let Err(e) = state.registry.attach_client(&id, &client_id) {
+        return registry_err_response(e);
+    }
+
+    // Replay hooks for host-theme / client-sessions are no-ops in
+    // Rust mode: no replay frames are written (the Go replay
+    // endpoints remain 501 here).
+
+    let stream = EventStream {
+        sub,
+        registry: state.registry.clone(),
+        workspace_id: id.clone(),
+        client_id: client_id.clone(),
+    };
+    let registry = state.registry.clone();
+    let ws_id = id.clone();
+    let cid = client_id.clone();
+    let body = Body::from_stream(async_stream::stream! {
+        // Priming chunk: forces axum/hyper to send the response
+        // headers immediately on connect, before any event. It is
+        // empty, so clients see only the 200 + headers flush.
+        yield Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::new());
+        let mut stream = stream;
+        use futures_util::StreamExt as _;
+        // RAII guard: detach when the stream ends for any reason
+        // (client disconnect drops the body, overflow ends it).
+        struct DetachGuard {
+            registry: Registry,
+            ws: String,
+            cid: String,
+        }
+        impl Drop for DetachGuard {
+            fn drop(&mut self) {
+                self.registry.detach_client(&self.ws, &self.cid);
+            }
+        }
+        let _guard = DetachGuard {
+            registry: registry.clone(),
+            ws: ws_id.clone(),
+            cid: cid.clone(),
+        };
+        while let Some(r) = stream.next().await {
+            yield r;
+        }
+        drop(stream);
+    });
+
+    let mut res = Response::new(body);
+    *res.status_mut() = StatusCode::OK;
+    res.headers_mut().insert(
+        HeaderName::from_static("content-type"),
+        axum::http::HeaderValue::from_static("text/event-stream"),
+    );
+    res.headers_mut().insert(
+        HeaderName::from_static("cache-control"),
+        axum::http::HeaderValue::from_static("no-cache"),
+    );
+    res.headers_mut().insert(
+        HeaderName::from_static("connection"),
+        axum::http::HeaderValue::from_static("keep-alive"),
     );
     res
 }

@@ -1,5 +1,7 @@
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +28,14 @@ pub const ERR_NOT_IDLE: &str = "server is hosting live workspaces";
 /// Message carried by a health response once shutdown is committed.
 /// Mirrors the Go backend's shutting-down error text.
 pub const ERR_SHUTTING_DOWN: &str = "server is shutting down";
+
+/// Bounds the wait for another process binding the same socket path,
+/// mirroring the Go server's socket lock timeout.
+const SOCKET_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Bounds the dial probe that detects a live listener behind a socket
+/// file, mirroring the Go server's stale socket dial timeout.
+const STALE_SOCKET_DIAL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Shared server state.
 #[derive(Clone)]
@@ -95,12 +105,14 @@ impl Default for AppState {
 }
 
 /// Builds the router: the three skeleton routes plus the supervisor
-/// 501 fallback for everything else.
+/// 501 fallback for everything else, including wrong-method requests
+/// to a known path.
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/v1/health", get(handle_health))
         .route("/v1/version", get(handle_version))
         .route("/v1/control", post(handle_control))
+        .method_not_allowed_fallback(not_implemented)
         .fallback(not_implemented)
         .with_state(state)
 }
@@ -171,18 +183,21 @@ pub async fn serve(host: Host, state: AppState) -> io::Result<()> {
     match host {
         Host::Unix(path) => {
             ensure_parent_dir(&path)?;
-            let (listener, removed_stale) = bind_unix(&path).await?;
-            chmod_owner_only(&path);
-            if removed_stale {
+            let bound = bind_unix_locked(&path).await?;
+            if bound.removed_stale {
                 eprintln!("Removed stale socket before binding: {}", path.display());
             }
-            axum::serve(listener, app)
+            let bound_meta = bound.bound;
+            let serve_result = axum::serve(bound.listener, app)
                 .with_graceful_shutdown(async move {
                     let _ = shutdown_rx.await;
                 })
-                .await?;
-            remove_socket_if_ours(&path).await;
-            Ok(())
+                .await;
+            // Remove the socket file only while the path still refers
+            // to the socket this listener bound, so a replacement
+            // server's socket is never deleted.
+            remove_bound_socket(&path, &bound_meta);
+            serve_result
         }
         Host::Abstract(name) => {
             let listener = bind_abstract(&name).await?;
@@ -212,38 +227,123 @@ fn ensure_parent_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Binds a filesystem unix listener, self-healing from a stale socket
-/// file: a path that exists but refuses connections with ECONNREFUSED
-/// holds no live listener and is removed before binding. Returns
-/// whether a stale file was removed.
-async fn bind_unix(path: &Path) -> io::Result<(UnixListener, bool)> {
-    match UnixListener::bind(path) {
-        Ok(listener) => Ok((listener, false)),
-        Err(err) if err.kind() == io::ErrorKind::AddrInUse => {
-            if !probe_stale(path).await {
-                return Err(err);
-            }
-            let mut removed = false;
-            match std::fs::remove_file(path) {
-                Ok(()) => removed = true,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
-            }
-            UnixListener::bind(path).map(|listener| (listener, removed))
+/// A bound filesystem unix listener plus the metadata of the socket
+/// file it created, for same-file checks on cleanup.
+struct BoundUnix {
+    listener: UnixListener,
+    removed_stale: bool,
+    bound: std::fs::Metadata,
+}
+
+/// Binds a filesystem unix listener under an exclusive lock on
+/// `{path}.lock`, self-healing from a stale socket file: a path that
+/// exists but refuses connections with ECONNREFUSED holds no live
+/// listener and is removed before binding. The probe, removal, bind,
+/// and permission restriction all run under the lock, so servers
+/// starting at once on the same path take turns and one can never
+/// unlink a socket another has just bound. The lock file is never
+/// removed, because the lock is keyed by inode rather than path.
+async fn bind_unix_locked(path: &Path) -> io::Result<BoundUnix> {
+    let lock_path = lock_path_for(path);
+    let _lock = acquire_file_lock(&lock_path)?;
+
+    let mut removed_stale = false;
+    if std::fs::metadata(path).is_ok() && probe_stale(path).await {
+        match std::fs::remove_file(path) {
+            Ok(()) => removed_stale = true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
-        Err(err) => Err(err),
+    }
+
+    let listener = UnixListener::bind(path)?;
+    // The socket is created with the process umask, which may let
+    // other users connect when it lives in a shared directory such as
+    // /tmp. Restrict it to its owner; a failure fails the bind, as in
+    // the Go server.
+    if let Err(e) = chmod_owner_only(path) {
+        drop(listener);
+        return Err(e);
+    }
+    let bound = std::fs::metadata(path)?;
+    Ok(BoundUnix {
+        listener,
+        removed_stale,
+        bound,
+    })
+}
+
+fn lock_path_for(path: &Path) -> std::path::PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".lock");
+    std::path::PathBuf::from(os)
+}
+
+/// Acquires an exclusive advisory lock on the file at `lock_path`,
+/// blocking with a bounded wait. The lock file is created if absent
+/// and never unlinked. The returned guard releases the lock on drop.
+fn acquire_file_lock(lock_path: &Path) -> io::Result<FileLockGuard> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(lock_path)
+        .map_err(|e| io::Error::new(e.kind(), format!("lock socket path: {e}")))?;
+    // SAFETY: flock on our own fd; no aliasing concerns.
+    let deadline = std::time::Instant::now() + SOCKET_LOCK_TIMEOUT;
+    loop {
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc == 0 {
+            return Ok(FileLockGuard { file });
+        }
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::EWOULDBLOCK) {
+            return Err(io::Error::new(
+                err.kind(),
+                format!("lock socket path: flock failed: {err}"),
+            ));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "lock socket path: timed out after {:?} waiting for {}",
+                    SOCKET_LOCK_TIMEOUT,
+                    lock_path.display()
+                ),
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
 
+struct FileLockGuard {
+    file: std::fs::File,
+}
+
+impl Drop for FileLockGuard {
+    fn drop(&mut self) {
+        // SAFETY: unlocking our own fd; errors are not actionable.
+        unsafe {
+            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
+/// Probes whether the socket file at `path` is stale: it exists, is a
+/// socket, and a short dial either fails with a stale-classified error
+/// (ECONNREFUSED or ENOENT) or times out as not stale. A successful
+/// dial means a live listener owns the socket.
 async fn probe_stale(path: &Path) -> bool {
-    // A path with no socket file is never stale: binding then fails
-    // for another reason and surfaces as-is.
     match std::fs::metadata(path) {
         Ok(meta) if meta.file_type().is_socket() => {}
         _ => return false,
     }
     match tokio::time::timeout(
-        std::time::Duration::from_millis(200),
+        STALE_SOCKET_DIAL_TIMEOUT,
         tokio::net::UnixStream::connect(path),
     )
     .await
@@ -258,28 +358,31 @@ fn is_stale_socket_err(err: &io::Error) -> bool {
     err.raw_os_error() == Some(libc::ECONNREFUSED) || err.kind() == io::ErrorKind::NotFound
 }
 
-fn chmod_owner_only(path: &Path) {
+fn chmod_owner_only(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    if let Ok(meta) = std::fs::metadata(path) {
-        let mut perms = meta.permissions();
-        perms.set_mode(0o600);
-        let _ = std::fs::set_permissions(path, perms);
-    }
+    let mut perms = std::fs::metadata(path)?.permissions();
+    perms.set_mode(0o600);
+    std::fs::set_permissions(path, perms)
 }
 
-async fn remove_socket_if_ours(path: &Path) {
-    // Best effort: another server may have rebound the path by now, in
-    // which case the file is a live socket and must stay. Only remove
-    // when nothing is listening there anymore.
-    if probe_stale(path).await {
+/// Removes the socket file at `path` only while it still refers to the
+/// same file (inode and device) the listener bound. Checked while the
+/// listener is still bound by the caller sequence in `serve`, so the
+/// inode cannot have been reused by another file.
+fn remove_bound_socket(path: &Path, bound: &std::fs::Metadata) {
+    if let Ok(meta) = std::fs::metadata(path)
+        && meta.dev() == bound.dev()
+        && meta.ino() == bound.ino()
+    {
         let _ = std::fs::remove_file(path);
     }
 }
 
-/// Binds a Linux abstract unix listener via `socket2` semantics through
-/// tokio's `from_std` conversion.
+/// Binds a Linux abstract unix listener on a raw fd, then converts it
+/// to a tokio listener. The fd is made nonblocking before conversion:
+/// tokio's `from_std` requires it and panics otherwise.
 async fn bind_abstract(name: &str) -> io::Result<UnixListener> {
-    let addr = socket_addr_abstract(name);
+    let (addr, addrlen) = socket_addr_abstract(name);
     // SAFETY: plain socket/bind syscalls with no aliasing concerns.
     let fd = unsafe {
         let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
@@ -289,7 +392,7 @@ async fn bind_abstract(name: &str) -> io::Result<UnixListener> {
         let rc = libc::bind(
             fd,
             &addr as *const libc::sockaddr_un as *const libc::sockaddr,
-            std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+            addrlen,
         );
         if rc != 0 {
             let err = io::Error::last_os_error();
@@ -301,18 +404,31 @@ async fn bind_abstract(name: &str) -> io::Result<UnixListener> {
             libc::close(fd);
             return Err(err);
         }
+        let flags = libc::fcntl(fd, libc::F_GETFL, 0);
+        if flags < 0 {
+            let err = io::Error::last_os_error();
+            libc::close(fd);
+            return Err(err);
+        }
+        if libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) != 0 {
+            let err = io::Error::last_os_error();
+            libc::close(fd);
+            return Err(err);
+        }
         fd
     };
     let std_listener = {
         use std::os::unix::io::FromRawFd;
-        // SAFETY: fd is a listening socket created above and not used
-        // elsewhere.
+        // SAFETY: fd is a listening, nonblocking socket created above
+        // and not used elsewhere.
         unsafe { std::os::unix::net::UnixListener::from_raw_fd(fd) }
     };
     UnixListener::from_std(std_listener)
 }
 
-fn socket_addr_abstract(name: &str) -> libc::sockaddr_un {
+/// Builds an abstract `sockaddr_un` (leading NUL byte, then the name)
+/// and its exact length: offsetof(sun_path) + 1 + name length.
+fn socket_addr_abstract(name: &str) -> (libc::sockaddr_un, libc::socklen_t) {
     let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
     let bytes = name.as_bytes();
@@ -321,5 +437,7 @@ fn socket_addr_abstract(name: &str) -> libc::sockaddr_un {
     for (dst, src) in addr.sun_path.iter_mut().skip(1).zip(bytes.iter().take(len)) {
         *dst = *src as libc::c_char;
     }
-    addr
+    let offset = addr.sun_path.as_ptr() as usize - &addr as *const libc::sockaddr_un as usize;
+    let addrlen = (offset + 1 + len) as libc::socklen_t;
+    (addr, addrlen)
 }

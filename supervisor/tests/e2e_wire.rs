@@ -8,6 +8,7 @@
 //! the supervisor 501 JSON.
 
 use std::io::{Read, Write};
+use std::os::android::net::SocketAddrExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -105,20 +106,83 @@ impl Drop for Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = std::fs::remove_file(&self.sock);
+        let _ = std::fs::remove_file(lock_path_for(&self.sock));
         let _ = std::fs::remove_dir_all(&self.data_dir);
     }
 }
 
-/// One raw HTTP/1.1 request over a fresh unix connection. Returns the
-/// status code and the response body.
+fn lock_path_for(sock: &std::path::Path) -> PathBuf {
+    let mut os = sock.as_os_str().to_os_string();
+    os.push(".lock");
+    PathBuf::from(os)
+}
+
+/// Spawns a supervisor on an abstract socket and returns the child
+/// and abstract name. The caller kills the child.
+fn spawn_abstract(name: &str) -> Child {
+    let data_dir = std::env::temp_dir().join(format!(
+        "crush-sup-e2e-abstract-{}-{}",
+        std::process::id(),
+        name
+    ));
+    std::fs::create_dir_all(&data_dir).expect("create data dir");
+    Command::new(env!("CARGO_BIN_EXE_crush-supervisor"))
+        .arg("--host")
+        .arg(format!("unix://@{name}"))
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn supervisor on abstract socket")
+}
+
+/// One raw HTTP/1.1 request over the server's filesystem socket.
+/// Returns the status code and the response body.
 fn http(
     server: &Server,
     method: &str,
     path: &str,
     body: Option<&str>,
 ) -> Result<(u16, String), String> {
-    let mut stream = UnixStream::connect(&server.sock)
-        .map_err(|e| format!("connect {}: {e}", server.sock.display()))?;
+    http_on(&server.sock, method, path, body)
+}
+
+/// Sends raw HTTP/1.1 to the abstract socket `name` (without leading
+/// `@`). Returns the status code and the response body.
+fn http_abstract(
+    name: &str,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
+    // `from_abstract_name` takes the name without the leading NUL;
+    // the std implementation supplies it.
+    let addr = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())
+        .map_err(|e| format!("abstract addr: {e}"))?;
+    let mut stream =
+        UnixStream::connect_addr(&addr).map_err(|e| format!("connect abstract @{name}: {e}"))?;
+    request_on(&mut stream, method, path, body)
+}
+
+fn http_on(
+    sock: &std::path::Path,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
+    let mut stream =
+        UnixStream::connect(sock).map_err(|e| format!("connect {}: {e}", sock.display()))?;
+    request_on(&mut stream, method, path, body)
+}
+
+fn request_on(
+    stream: &mut UnixStream,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
     let body = body.unwrap_or("");
     let req = format!(
         "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -289,4 +353,202 @@ fn unknown_and_malformed_control_commands_are_400() {
     );
 
     server.shutdown_and_wait();
+}
+
+#[test]
+fn wrong_method_answers_501_json() {
+    let mut server = Server::spawn();
+
+    for (method, path) in [
+        ("POST", "/v1/health"),
+        ("PUT", "/v1/health"),
+        ("DELETE", "/v1/version"),
+        ("GET", "/v1/control"),
+        ("PATCH", "/v1/version"),
+    ] {
+        let (status, body) =
+            http(&server, method, path, None).unwrap_or_else(|e| panic!("{method} {path}: {e}"));
+        assert_eq!(status, 501, "{method} {path} must answer 501, not 405");
+        assert_eq!(
+            json(&body).get("message").and_then(|m| m.as_str()),
+            Some("not implemented in rust supervisor"),
+            "{method} {path} 501 body must carry the supervisor message: {body}"
+        );
+    }
+
+    server.shutdown_and_wait();
+}
+
+#[test]
+fn abstract_socket_host_serves() {
+    let name = format!("crush-sup-e2e-{}-abstract", std::process::id());
+    let mut child = spawn_abstract(&name);
+
+    // Poll health until the abstract listener accepts.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match http_abstract(&name, "GET", "/v1/health", None) {
+            Ok((200, _)) => break,
+            Ok((status, _)) => panic!("abstract health answered {status} before ready"),
+            Err(_) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "abstract supervisor never became ready"
+                );
+                if let Ok(Some(code)) = child.try_wait() {
+                    panic!("abstract supervisor exited early with {code}");
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
+
+    let (status, _body) = http_abstract(
+        &name,
+        "POST",
+        "/v1/control",
+        Some(r#"{"command":"shutdown"}"#),
+    )
+    .expect("abstract control shutdown");
+    assert_eq!(status, 200, "abstract shutdown control must be accepted");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match child.try_wait().expect("poll abstract supervisor") {
+            Some(_) => break,
+            None => {
+                assert!(
+                    Instant::now() < deadline,
+                    "abstract supervisor did not exit"
+                );
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
+}
+
+#[test]
+fn stale_socket_file_is_cleaned_before_bind() {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let base =
+        std::env::temp_dir().join(format!("crush-sup-e2e-stale-{}-{}", std::process::id(), n));
+    let sock = base.with_extension("sock");
+    let data_dir = base.with_extension("data");
+    std::fs::create_dir_all(&data_dir).expect("create data dir");
+    let _ = std::fs::remove_file(&sock);
+
+    // Leave a dead socket file behind: bind then drop a listener.
+    {
+        let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind stale sock");
+        drop(listener);
+    }
+    assert!(sock.exists(), "stale socket file must exist before spawn");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_crush-supervisor"))
+        .arg("--host")
+        .arg(format!("unix://{}", sock.display()))
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn supervisor on stale socket");
+
+    // Poll until serving over the cleaned path.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match http_on(&sock, "GET", "/v1/health", None) {
+            Ok((200, _)) => break,
+            Ok((status, _)) => panic!("stale-socket health answered {status}"),
+            Err(_) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "supervisor never served after stale cleanup"
+                );
+                if let Ok(Some(code)) = child.try_wait() {
+                    panic!("supervisor exited early with {code}");
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
+
+    let (status, _) = http_on(
+        &sock,
+        "POST",
+        "/v1/control",
+        Some(r#"{"command":"shutdown"}"#),
+    )
+    .expect("stale-socket shutdown");
+    assert_eq!(status, 200, "shutdown must be accepted after stale cleanup");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match child.try_wait().expect("poll stale supervisor") {
+            Some(_) => break,
+            None => {
+                assert!(Instant::now() < deadline, "stale supervisor did not exit");
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&sock);
+    let _ = std::fs::remove_file(lock_path_for(&sock));
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn live_socket_is_not_unlinked() {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let base =
+        std::env::temp_dir().join(format!("crush-sup-e2e-live-{}-{}", std::process::id(), n));
+    let sock = base.with_extension("sock");
+    let data_dir = base.with_extension("data");
+    std::fs::create_dir_all(&data_dir).expect("create data dir");
+    let _ = std::fs::remove_file(&sock);
+
+    // Hold a live listener on the path; a second supervisor start must
+    // be refused rather than unlinking the live socket.
+    let live = std::os::unix::net::UnixListener::bind(&sock).expect("bind live sock");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_crush-supervisor"))
+        .arg("--host")
+        .arg(format!("unix://{}", sock.display()))
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn second supervisor");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let exited = loop {
+        match child.try_wait().expect("poll second supervisor") {
+            Some(_) => break true,
+            None => {
+                assert!(
+                    Instant::now() < deadline,
+                    "second supervisor neither exited nor errored on live socket"
+                );
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    };
+    assert!(exited, "second supervisor must exit on a live socket");
+    assert!(
+        sock.exists(),
+        "live socket file must survive the refused start"
+    );
+    // The live listener still accepts connections.
+    assert!(
+        UnixStream::connect(&sock).is_ok(),
+        "live listener must still accept"
+    );
+
+    drop(live);
+    let _ = std::fs::remove_file(&sock);
+    let _ = std::fs::remove_file(lock_path_for(&sock));
+    let _ = std::fs::remove_dir_all(&data_dir);
 }

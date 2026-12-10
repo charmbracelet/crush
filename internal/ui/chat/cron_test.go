@@ -180,7 +180,7 @@ func TestFormatCronTasksListCollapsed(t *testing.T) {
 	require.Contains(t, lines[0], styles.CronRecurringIcon)
 	require.Contains(t, lines[0], "aaaaaaaa")
 	require.Contains(t, lines[0], "*/15 * * * *")
-	require.Contains(t, lines[0], "next 12:10")
+	require.Contains(t, lines[0], "Next 12:10")
 	require.Contains(t, lines[0], "Check the deploy status")
 	require.Contains(t, lines[1], "bbbbbbbb")
 	// Collapsed rows carry no run metadata.
@@ -201,8 +201,8 @@ func TestFormatCronTasksListCollapsedAlignsScheduleColumn(t *testing.T) {
 	require.Len(t, lines, 2)
 
 	require.Equal(t,
-		strings.Index(lines[0], "next "),
-		strings.Index(lines[1], "next "),
+		strings.Index(lines[0], "Next "),
+		strings.Index(lines[1], "Next "),
 		"the next-run column lines up across rows",
 	)
 }
@@ -261,7 +261,7 @@ func TestFormatCronTasksListExpanded(t *testing.T) {
 	}))
 
 	require.Contains(t, out, "aaaaaaaa")
-	require.Contains(t, out, "next 12:10")
+	require.Contains(t, out, "Next 12:10")
 	require.Contains(t, out, "Check the deploy status")
 	require.Contains(t, out, "recurring · durable · 12 runs · last 11:45")
 	require.Contains(t, out, "error: session no longer exists")
@@ -313,7 +313,7 @@ func TestFormatCronTasksListOneShotAndDeleted(t *testing.T) {
 	}))
 	require.Contains(t, deleted, styles.CronDeletedIcon)
 	require.Contains(t, deleted, "cancelled")
-	require.NotContains(t, deleted, "next ")
+	require.NotContains(t, deleted, "Next ")
 }
 
 func TestFormatCronTasksListNoNextRun(t *testing.T) {

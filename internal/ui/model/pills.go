@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"charm.land/x/nerdfont"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/session"
@@ -137,22 +138,22 @@ func queueList(queueItems []string, t *styles.Styles, width int) string {
 	return strings.Join(lines, "\n")
 }
 
-// cronPill renders the scheduled-task count pill. The glyph matches the
-// stopwatch used by the harness TUI for scheduled entries, not a clock
-// emoji — keeping the pills panel visually consistent with the rest of
-// the TUI's geometric icon set.
+// cronPill renders the scheduled-task count pill. Its glyph matches the
+// one-shot marker in the chat tool-call bodies and the scheduled list:
+// the Nerd Font stopwatch where the terminal renders Nerd Font glyphs,
+// and the geometric glyph elsewhere.
 func cronPill(tasks []scheduler.Task, t *styles.Styles) string {
 	if len(tasks) == 0 {
 		return ""
 	}
-	icon := t.Pills.QueueLabel.Render(styles.CronOneShotIcon)
+	icon := t.Pills.QueueLabel.Render(nerdfont.Glyph(styles.CronOneShotNerdIcon, styles.CronOneShotIcon))
 	label := t.Pills.QueueLabel.Render(fmt.Sprintf("%d Scheduled", len(tasks)))
 	content := fmt.Sprintf("%s %s", icon, label)
 	return t.Pills.Focused.Render(content)
 }
 
 // cronList renders the expanded scheduled-task list. Each item's prefix
-// glyph distinguishes recurring (↻) from one-shot (⏱) tasks so the
+// glyph distinguishes recurring (↻) from one-shot (◓) tasks so the
 // recurrence state is legible at a glance without expanding the full
 // tool-call body.
 func cronList(tasks []scheduler.Task, t *styles.Styles) string {
@@ -170,30 +171,33 @@ func cronList(tasks []scheduler.Task, t *styles.Styles) string {
 		if ansi.StringWidth(prompt) > maxQueueDisplayLength {
 			prompt = ansi.Truncate(prompt, maxQueueDisplayLength-1, "…")
 		}
-		// Recurrence is carried by the prefix glyph; repeating it inline
-		// would print ↻ twice on the same row.
-		text := fmt.Sprintf("%s %s — %s", task.ID, nextRun, prompt)
-		// The prefix glyph distinguishes recurring from one-shot tasks,
-		// keeping scheduled items visually distinct from the queued-prompt
-		// list directly above them when both sections are expanded.
-		prefix := cronItemPrefix(task, t) + " "
-		lines = append(lines, prefix+t.Pills.QueueItemText.Render(text))
+		// The glyph leads the row in the ID's color, and keeps scheduled
+		// items distinct from the queued-prompt list above. The time stays
+		// brighter than the ID so the row reads glyph, ID, when, what.
+		text := fmt.Sprintf("%s %s %s %s",
+			cronItemPrefix(task, t),
+			t.Tool.CronTaskID.Render(task.ID),
+			t.Tool.CronNextRun.Render(nextRun),
+			t.Pills.QueueItemText.Render(prompt),
+		)
+		lines = append(lines, text)
 	}
 
 	return strings.Join(lines, "\n")
 }
 
 // cronItemPrefix returns the glyph prefix for a scheduled-task list
-// item: ↻ for recurring, ⏱ for one-shot.
+// item: ↻ for recurring, ◓ for one-shot.
 func cronItemPrefix(task scheduler.Task, t *styles.Styles) string {
+	// Neither prefix style carries a SetString, so the glyph has to be
+	// passed in. Rendering with no argument styles the empty string and
+	// the row loses its prefix entirely.
 	if task.Recurring {
-		// Tool.CronRecurringIcon carries no SetString — unlike the Pills
-		// styles, which do — so the glyph has to be passed in. Rendering
-		// it with no argument styles the empty string and the row loses
-		// its prefix entirely.
-		return t.Tool.CronRecurringIcon.Render(styles.CronRecurringIcon)
+		return t.Tool.CronTaskID.Render(styles.CronRecurringIcon)
 	}
-	return t.Pills.CronItemPrefix.Render()
+	// The one-shot glyph is the Nerd Font stopwatch where the terminal
+	// renders Nerd Font glyphs, and the geometric glyph otherwise.
+	return t.Tool.CronTaskID.Render(nerdfont.Glyph(styles.CronOneShotNerdIcon, styles.CronOneShotIcon))
 }
 
 // queueItem renders one queued prompt on a single line. A subagent report

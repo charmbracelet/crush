@@ -68,8 +68,13 @@ const (
 	TodoInProgressIcon string = "→"
 
 	CronRecurringIcon string = "↻"
-	CronOneShotIcon   string = "⏱"
+	CronOneShotIcon   string = "◓"
 	CronDeletedIcon   string = "✕"
+
+	// CronOneShotNerdIcon replaces CronOneShotIcon when the terminal is
+	// expected to render Nerd Font glyphs, chosen at the call sites with
+	// nerdfont.Glyph.
+	CronOneShotNerdIcon string = "\uF520" // nf-oct-stopwatch
 
 	ImageIcon  string = "■"
 	TextIcon   string = "≡"
@@ -476,7 +481,7 @@ type Styles struct {
 		CronDeletedIcon   lipgloss.Style // Cancelled scheduled-task icon
 		CronTaskID        lipgloss.Style // Scheduled-task ID
 		CronSchedule      lipgloss.Style // Cron expression
-		CronNextRun       lipgloss.Style // "next 14:30" column
+		CronNextRun       lipgloss.Style // "Next 14:30" column
 		CronPrompt        lipgloss.Style // The prompt the task fires
 		CronMeta          lipgloss.Style // "recurring · durable · 12 runs" detail line
 		CronError         lipgloss.Style // Last-error detail line

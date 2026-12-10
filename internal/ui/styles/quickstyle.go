@@ -890,8 +890,10 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Tool.CronDeletedIcon = base.Foreground(o.destructive)
 	s.Tool.CronTaskID = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Tool.CronSchedule = lipgloss.NewStyle().Foreground(o.infoMostSubtle)
-	s.Tool.CronNextRun = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
-	s.Tool.CronPrompt = lipgloss.NewStyle().Foreground(o.fgBase)
+	s.Tool.CronNextRun = lipgloss.NewStyle().Foreground(o.fgSubtle)
+	// The prompt shares the body's muted foreground rather than the bright
+	// base color, so it reads as part of the row instead of a headline.
+	s.Tool.CronPrompt = muted
 	s.Tool.CronMeta = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Tool.CronError = lipgloss.NewStyle().Foreground(o.error)
 
@@ -1320,7 +1322,9 @@ func quickStyle(o quickStyleOpts) Styles {
 	// No leading pad: these lists stack under the same pills row as the todo
 	// list, which starts at column 0.
 	s.Pills.QueueItemPrefix = lipgloss.NewStyle().Foreground(o.fgMoreSubtle).SetString("•")
-	s.Pills.CronItemPrefix = lipgloss.NewStyle().Foreground(o.fgMoreSubtle).SetString("⏱")
+	// No SetString: the one-shot glyph has a Nerd Font variant, so the
+	// scheduled list passes the resolved glyph in at render time.
+	s.Pills.CronItemPrefix = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Pills.QueueItemText = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Pills.QueueLabel = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Pills.QueueIconBase = lipgloss.NewStyle().Foreground(o.fgBase)

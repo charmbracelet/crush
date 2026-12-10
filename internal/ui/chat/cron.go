@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/x/nerdfont"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/scheduler"
@@ -270,12 +271,13 @@ func formatCronTasksList(sty *styles.Styles, tasks []scheduler.Task, width int, 
 // cronTaskLines renders one scheduled task: its header row, plus — when
 // expanded — the wrapped prompt and a metadata line.
 func cronTaskLines(sty *styles.Styles, task scheduler.Task, width, scheduleWidth int, opts cronListOpts) []string {
-	icon := sty.Tool.CronRecurringIcon.Render(styles.CronRecurringIcon)
+	// The glyph leads the row in the ID's color.
+	icon := styles.CronRecurringIcon
 	switch {
 	case opts.deleted:
-		icon = sty.Tool.CronDeletedIcon.Render(styles.CronDeletedIcon)
+		icon = styles.CronDeletedIcon
 	case !task.Recurring:
-		icon = sty.Tool.CronOneShotIcon.Render(styles.CronOneShotIcon)
+		icon = nerdfont.Glyph(styles.CronOneShotNerdIcon, styles.CronOneShotIcon)
 	}
 
 	schedule := ansi.Truncate(task.Cron, scheduleWidth, "…")
@@ -283,16 +285,15 @@ func cronTaskLines(sty *styles.Styles, task scheduler.Task, width, scheduleWidth
 		schedule += strings.Repeat(" ", pad)
 	}
 
-	row := fmt.Sprintf("%s %s  %s  %s",
-		icon,
-		sty.Tool.CronTaskID.Render(task.ID),
+	row := fmt.Sprintf("%s  %s %s",
+		sty.Tool.CronTaskID.Render(icon+" "+task.ID),
 		sty.Tool.CronSchedule.Render(schedule),
 		sty.Tool.CronNextRun.Render(cronNextRunLabel(task, opts)),
 	)
 
 	if !opts.expanded {
 		// Collapsed, the prompt shares the row and is cut to fit.
-		row += "  " + sty.Tool.CronPrompt.Render(task.Prompt)
+		row += " " + sty.Tool.CronPrompt.Render(task.Prompt)
 		return []string{ansi.Truncate(row, width, "…")}
 	}
 
@@ -319,7 +320,7 @@ func cronNextRunLabel(task scheduler.Task, opts cronListOpts) string {
 	if task.NextRunAt.IsZero() {
 		return "no next run"
 	}
-	return "next " + formatCronTime(task.NextRunAt, opts.now)
+	return "Next " + formatCronTime(task.NextRunAt, opts.now)
 }
 
 // cronTaskMeta builds a task's detail line: recurrence, durability, how

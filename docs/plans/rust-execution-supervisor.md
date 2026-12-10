@@ -1,6 +1,7 @@
 # Rust Execution Supervisor — Design
 
-Status: Approved (topology/persistence/scope decisions below); supersedes
+Status: P0–P1 implemented (stub provider); P2–P5 pending/follow-on.
+Approved design (topology/persistence/scope decisions below); supersedes
 the Approach-A sketch as amended by the builder check. Implementation
 detail lives in the writing-plans follow-up, not here.
 Design authority: `docs/design/DESIGN.md` (§5 glossary, §9 index) wins on

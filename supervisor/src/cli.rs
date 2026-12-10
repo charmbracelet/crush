@@ -14,6 +14,9 @@ Options:
                      tcp://127.0.0.1:8080, http://127.0.0.1:8080)
   -H HOST            Alias for --host
   --data-dir DIR     Data directory
+  --explicit         Explicit server: refuse idle shutdown, keep
+                     workspaces hosted after clients leave (Go's
+                     `crush server` without CRUSH_SPAWNED_SERVER)
   --debug            Enable debug logging
   -h, --help         Show help
 ";
@@ -169,6 +172,7 @@ pub struct Args {
     pub host: String,
     pub data_dir: Option<PathBuf>,
     pub debug: bool,
+    pub explicit: bool,
 }
 
 /// Outcome of parsing the command line.
@@ -184,6 +188,10 @@ pub fn parse_args(argv: &[String]) -> Result<ParseOutcome, CliError> {
     let mut host = default_host();
     let mut data_dir: Option<PathBuf> = None;
     let mut debug = false;
+    // Explicit unless the caller marks this a spawned server, mirroring
+    // Go: `crush server` disables idle shutdown and workspace
+    // auto-close unless CRUSH_SPAWNED_SERVER is set.
+    let mut explicit = spawned_server_env().is_none();
     let mut i = 0;
     while i < argv.len() {
         let arg = &argv[i];
@@ -196,6 +204,14 @@ pub fn parse_args(argv: &[String]) -> Result<ParseOutcome, CliError> {
         }
         if arg == "-h" || arg == "--help" {
             return Ok(ParseOutcome::Help);
+        }
+        if arg == "--explicit" {
+            explicit = true;
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--explicit=") {
+            explicit = parse_bool("--explicit", value)?;
+            continue;
         }
         if arg == "--debug" {
             debug = true;
@@ -236,7 +252,17 @@ pub fn parse_args(argv: &[String]) -> Result<ParseOutcome, CliError> {
         host,
         data_dir,
         debug,
+        explicit,
     }))
+}
+
+/// The spawned-server marker Go checks (`CRUSH_SPAWNED_SERVER`): a
+/// client-spawned server keeps idle shutdown and auto-close; anything
+/// else is explicit.
+fn spawned_server_env() -> Option<String> {
+    std::env::var("CRUSH_SPAWNED_SERVER")
+        .ok()
+        .filter(|v| !v.is_empty())
 }
 
 fn take_value(argv: &[String], i: &mut usize, flag: &str) -> Result<String, CliError> {

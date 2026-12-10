@@ -89,6 +89,17 @@ struct ClientState {
     current_session_id: String,
     /// Whether the client ever reported a current session.
     session_reported: bool,
+    /// The client gave up its claim explicitly (`DELETE` workspace)
+    /// while streams were still open. Mirrors Go's `released`: the
+    /// workspace survives until the final stream detaches, which then
+    /// forgets the entry immediately (skipping the detach grace,
+    /// itself deferred to Task 6).
+    released: bool,
+    /// Present while the claim is timer-held (creation hold before
+    /// the first stream, or detach grace). Grace timers are deferred
+    /// to Task 6; the flag itself gates the detach-forget path the way
+    /// Go's `holdTimer != nil` check does.
+    hold: bool,
 }
 
 /// A hosted workspace: its wire description plus runtime state.
@@ -124,11 +135,21 @@ impl std::fmt::Debug for Workspace {
 
 impl Workspace {
     /// Registers (or refreshes) a client's hold claim without a stream.
+    /// A duplicate create from a timer-held claim re-arms it and
+    /// supersedes any earlier explicit release: the client is coming
+    /// back. Live stream counts are left alone.
     fn register_client(&mut self, client_id: &str) {
-        // A fresh create re-arms the claim: the client is back. Stream
-        // counts are left alone so a duplicate create never drops a
-        // live client's streams.
-        self.clients.entry(client_id.to_string()).or_default();
+        let entry = self.clients.entry(client_id.to_string()).or_default();
+        entry.released = false;
+        if entry.streams == 0 {
+            entry.hold = true;
+        }
+    }
+
+    /// Forgets a client's claim entry entirely (mirrors Go's
+    /// `forgetClient` minus the SSE publish, which is Task 6).
+    fn forget_client(&mut self, client_id: &str) {
+        self.clients.remove(client_id);
     }
 
     /// Number of clients with at least one live stream viewing
@@ -177,6 +198,14 @@ struct RegistryInner {
     pending: usize,
     /// Latched once shutdown is committed.
     closing: bool,
+    /// False on an explicitly started server (`crush server`): idle
+    /// shutdown is refused outright, mirroring Go's `idleShutdown`.
+    /// Spawned servers keep the default true.
+    idle_shutdown: bool,
+    /// False on an explicitly started server: claims ending do not
+    /// tear workspaces down (headless work continues). Mirrors Go's
+    /// `autoClose`.
+    auto_close: bool,
 }
 
 /// Thread-safe workspace registry shared by the HTTP server.
@@ -203,6 +232,17 @@ impl Registry {
     /// Creates an empty registry whose workspace DBs open under
     /// `data_dir`.
     pub fn new(data_dir: PathBuf) -> Self {
+        Self::for_data_dir(data_dir, true, true)
+    }
+
+    /// Creates a registry for an explicitly started server: idle
+    /// shutdown refused and workspace auto-close disabled, mirroring
+    /// Go's `DisableIdleShutdown`/`DisableWorkspaceAutoClose`.
+    pub fn explicit(data_dir: PathBuf) -> Self {
+        Self::for_data_dir(data_dir, false, false)
+    }
+
+    fn for_data_dir(data_dir: PathBuf, idle_shutdown: bool, auto_close: bool) -> Self {
         Registry {
             inner: Arc::new(Mutex::new(RegistryInner {
                 workspaces: HashMap::new(),
@@ -210,6 +250,8 @@ impl Registry {
                 retired: HashMap::new(),
                 pending: 0,
                 closing: false,
+                idle_shutdown,
+                auto_close,
             })),
             data_dir,
         }
@@ -358,29 +400,45 @@ impl Registry {
         inner.workspaces.values().map(Workspace::to_proto).collect()
     }
 
-    /// Deletes workspace `id` on behalf of `client_id`: releases that
-    /// client's claim and, once no claims remain, removes the
-    /// workspace, cancels its runs and closes its DB handle. Mirrors
-    /// Go's `DeleteWorkspace`/`releaseHoldLocked` for the no-stream
-    /// (pre-SSE) case: a client holding only a creation hold loses it,
-    /// and a workspace with no other clients goes away.
+    /// Deletes workspace `id` on behalf of `client_id`, mirroring
+    /// Go's `DeleteWorkspace`/`releaseHoldLocked`: a hold-only claim
+    /// is forgotten (tearing the workspace down if it was the last
+    /// claim); a client with live streams is merely marked released
+    /// and the workspace survives until its streams drain. With
+    /// auto-close disabled, a delete against an unclaimed workspace
+    /// tears it down.
     pub fn delete(&self, id: &str, client_id: &str) -> Result<(), RegistryError> {
         validate_client_id(client_id)?;
         let mut removed: Option<Workspace> = None;
         {
             let mut inner = self.lock();
+            let auto_close = inner.auto_close;
             let Some(ws) = inner.workspaces.get_mut(id) else {
                 return Ok(());
             };
-            ws.clients.remove(client_id);
-            if ws.clients.is_empty() {
-                let key = ws.resolved_path.clone();
-                if let Some(ws) = inner.workspaces.remove(id) {
-                    if inner.path_index.get(&key).map(|v| v.as_str()) == Some(id) {
-                        inner.path_index.remove(&key);
+            match ws.clients.get(client_id) {
+                None => {
+                    if auto_close || !ws.clients.is_empty() {
+                        return Ok(());
                     }
-                    removed = Some(ws);
                 }
+                Some(entry) if entry.streams > 0 => {
+                    ws.clients.get_mut(client_id).expect("just read").released = true;
+                    return Ok(());
+                }
+                Some(_) => {
+                    ws.forget_client(client_id);
+                    if !ws.clients.is_empty() {
+                        return Ok(());
+                    }
+                }
+            }
+            let key = ws.resolved_path.clone();
+            if let Some(ws) = inner.workspaces.remove(id) {
+                if inner.path_index.get(&key).map(|v| v.as_str()) == Some(id) {
+                    inner.path_index.remove(&key);
+                }
+                removed = Some(ws);
             }
         }
         if let Some(mut ws) = removed {
@@ -400,37 +458,46 @@ impl Registry {
             .get_mut(workspace_id)
             .ok_or(RegistryError::NotFound)?;
         let entry = ws.clients.entry(client_id.to_string()).or_default();
+        entry.hold = false;
         entry.streams += 1;
         Ok(())
     }
 
-    /// Releases one live stream for `client_id`. When the client's
-    /// last stream drops and no creation hold remains it is forgotten;
-    /// a workspace left with no clients is removed. Grace timers are
-    /// Task 6's SSE concern; until then detach is immediate.
+    /// Releases one live stream for `client_id`, mirroring Go's
+    /// `detachStream` minus the detach grace timer (Task 6): when the
+    /// last stream drops and no hold is pending, the claim is
+    /// forgotten — immediately for a released client, and (pending
+    /// Task 6's grace) immediately otherwise too. A workspace left
+    /// with no claims is removed unless auto-close is disabled.
     pub fn detach_client(&self, workspace_id: &str, client_id: &str) {
         let mut removed: Option<Workspace> = None;
         {
             let mut inner = self.lock();
+            let auto_close = inner.auto_close;
             let Some(ws) = inner.workspaces.get_mut(workspace_id) else {
                 return;
             };
-            if let Some(entry) = ws.clients.get_mut(client_id)
-                && entry.streams > 0
-            {
-                entry.streams -= 1;
-                if entry.streams == 0 {
-                    ws.clients.remove(client_id);
-                }
-            }
-            if ws.clients.is_empty() {
-                let key = ws.resolved_path.clone();
-                if let Some(ws) = inner.workspaces.remove(workspace_id) {
-                    if inner.path_index.get(&key).map(|v| v.as_str()) == Some(workspace_id) {
-                        inner.path_index.remove(&key);
+            let forget = match ws.clients.get_mut(client_id) {
+                Some(entry) => {
+                    if entry.streams > 0 {
+                        entry.streams -= 1;
                     }
-                    removed = Some(ws);
+                    entry.streams == 0 && !entry.hold
                 }
+                None => false,
+            };
+            if forget {
+                ws.forget_client(client_id);
+            }
+            if !ws.clients.is_empty() || !auto_close {
+                return;
+            }
+            let key = ws.resolved_path.clone();
+            if let Some(ws) = inner.workspaces.remove(workspace_id) {
+                if inner.path_index.get(&key).map(|v| v.as_str()) == Some(workspace_id) {
+                    inner.path_index.remove(&key);
+                }
+                removed = Some(ws);
             }
         }
         if let Some(mut ws) = removed {
@@ -526,52 +593,47 @@ impl Registry {
     }
 
     /// Applies a `config/set` mutation to the workspace snapshot.
-    /// Returns the updated config value.
     pub fn config_apply_set(
         &self,
         workspace_id: &str,
         key: &str,
         value: Value,
-    ) -> Result<Value, RegistryError> {
+    ) -> Result<(), RegistryError> {
         let mut inner = self.lock();
         let ws = inner
             .workspaces
             .get_mut(workspace_id)
             .ok_or(RegistryError::NotFound)?;
         ws.config.apply_set(key, value);
-        Ok(ws.config.as_value().clone())
+        Ok(())
     }
 
     /// Applies a `config/remove` mutation to the workspace snapshot.
-    /// Returns the updated config value.
-    pub fn config_apply_remove(
-        &self,
-        workspace_id: &str,
-        key: &str,
-    ) -> Result<Value, RegistryError> {
+    pub fn config_apply_remove(&self, workspace_id: &str, key: &str) -> Result<(), RegistryError> {
         let mut inner = self.lock();
         let ws = inner
             .workspaces
             .get_mut(workspace_id)
             .ok_or(RegistryError::NotFound)?;
         ws.config.apply_remove(key);
-        Ok(ws.config.as_value().clone())
+        Ok(())
     }
 
-    /// Applies a `config/model` mutation to the workspace snapshot.
-    /// Returns the updated config value.
+    /// Applies a `config/model` mutation to the workspace snapshot at
+    /// `models.<model_type>`.
     pub fn config_apply_model(
         &self,
         workspace_id: &str,
+        model_type: &str,
         model: &Value,
-    ) -> Result<Value, RegistryError> {
+    ) -> Result<(), RegistryError> {
         let mut inner = self.lock();
         let ws = inner
             .workspaces
             .get_mut(workspace_id)
             .ok_or(RegistryError::NotFound)?;
-        ws.config.apply_model(model);
-        Ok(ws.config.as_value().clone())
+        ws.config.apply_model(model_type, model);
+        Ok(())
     }
 
     /// Returns the workspace's host context.
@@ -620,12 +682,13 @@ impl Registry {
         {
             let mut inner = self.lock();
             inner.retired.insert(client_id.to_string(), ());
+            let auto_close = inner.auto_close;
             let ids: Vec<String> = inner.workspaces.keys().cloned().collect();
             for id in ids {
                 let mut drop_ws = false;
                 if let Some(ws) = inner.workspaces.get_mut(&id) {
-                    ws.clients.remove(client_id);
-                    drop_ws = ws.clients.is_empty();
+                    ws.forget_client(client_id);
+                    drop_ws = auto_close && ws.clients.is_empty();
                 }
                 if drop_ws && let Some(ws) = inner.workspaces.remove(&id) {
                     let key = ws.resolved_path.clone();
@@ -642,8 +705,10 @@ impl Registry {
         Ok(())
     }
 
-    /// Shuts the registry down: latches closing and tears down every
-    /// hosted workspace. Used by the plain `shutdown` control command.
+    /// Tears down every hosted workspace and latches closing.
+    /// Internal: only process-exit paths (explicit server stop) call
+    /// this; the control endpoint routes both spellings through
+    /// [`Registry::shutdown_if_idle`] as Go does.
     pub fn shutdown_all(&self) {
         let owned: Vec<Workspace> = {
             let mut inner = self.lock();
@@ -661,11 +726,26 @@ impl Registry {
     /// creates are refused, mirroring Go's `ShutdownIfIdle`.
     pub fn shutdown_if_idle(&self) -> bool {
         let mut inner = self.lock();
+        if !inner.idle_shutdown {
+            eprintln!("Refusing shutdown request: the server was started explicitly");
+            return false;
+        }
         if !inner.workspaces.is_empty() || inner.pending > 0 {
+            eprintln!(
+                "Refusing shutdown request: server is not idle workspaces={} pending_creates={}",
+                inner.workspaces.len(),
+                inner.pending
+            );
             return false;
         }
         inner.closing = true;
         true
+    }
+
+    /// Whether idle shutdown is enabled (false on an explicitly
+    /// started server).
+    pub fn idle_shutdown_enabled(&self) -> bool {
+        self.lock().idle_shutdown
     }
 
     /// Whether shutdown has been committed.

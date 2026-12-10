@@ -784,10 +784,13 @@ pub struct Model {
     pub options: ModelOptions,
 }
 
-/// Mirrors Go `config.SelectedModel` (the `model_cfg` object).
+/// Mirrors Go `config.SelectedModel` (the `model` object inside
+/// `ConfigModelRequest`, and the value stored at `models.<type>`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SelectedModel {
+    #[serde(default)]
     pub model: String,
+    #[serde(default)]
     pub provider: String,
     #[serde(default, skip_serializing_if = "str_is_empty")]
     pub reasoning_effort: String,
@@ -807,6 +810,19 @@ pub struct SelectedModel {
     pub presence_penalty: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_options: Option<BTreeMap<String, Value>>,
+}
+
+/// A file tracked in session history. Mirrors Go `proto.File`
+/// (`internal/proto/history.go`); every field is always emitted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct File {
+    pub id: String,
+    pub session_id: String,
+    pub path: String,
+    pub content: String,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 /// Information about the agent. Mirrors Go `proto.AgentInfo`.

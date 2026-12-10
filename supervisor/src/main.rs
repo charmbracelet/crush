@@ -44,7 +44,12 @@ async fn main() -> ExitCode {
         .data_dir
         .clone()
         .unwrap_or_else(|| std::path::PathBuf::from(".crush"));
-    let state = server::AppState::for_host_with_data_dir(&host, data_dir);
+    let state = if args.explicit {
+        eprintln!("Explicit server: idle shutdown disabled, workspaces stay hosted");
+        server::AppState::explicit_for_host_with_data_dir(&host, data_dir)
+    } else {
+        server::AppState::for_host_with_data_dir(&host, data_dir)
+    };
     match server::serve(host, state).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

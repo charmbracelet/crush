@@ -18,12 +18,29 @@ pub const DEFAULT_RETRY_MAX_ATTEMPTS: i64 = 0;
 pub const DEFAULT_RETRY_INITIAL_DELAY: Duration = Duration::from_secs(2);
 /// Default retry maximum delay when the snapshot carries none.
 pub const DEFAULT_RETRY_MAX_DELAY: Duration = Duration::from_secs(8);
+/// Default maximum background jobs when the snapshot carries none or
+/// a non-positive value, mirroring Go's `DefaultMaxBackgroundJobs`.
+pub const DEFAULT_MAX_BACKGROUND_JOBS: i64 = 50;
 
 /// The synced config snapshot for one workspace.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConfigSnapshot {
     value: Value,
 }
+
+/// `config.Scope` on the wire: Go marshals the int enum (0 = global,
+/// 1 = workspace). The supervisor snapshot is per-workspace; scope is
+/// accepted and validated like Go's JSON decoding, with global-scope
+/// writes landing in the same snapshot (Go would persist to a
+/// different file; the supervisor has no file-backed global config
+/// yet — see the fix-round report).
+pub const SCOPE_GLOBAL: i64 = 0;
+/// `config.Scope` workspace variant (see [`SCOPE_GLOBAL`]).
+pub const SCOPE_WORKSPACE: i64 = 1;
+
+/// Maximum recent models kept per model type, mirroring Go's
+/// `maxRecentModelsPerType`.
+pub const MAX_RECENT_MODELS_PER_TYPE: usize = 5;
 
 impl ConfigSnapshot {
     /// Builds a snapshot from an optional wire value. A missing or
@@ -85,11 +102,14 @@ impl ConfigSnapshot {
         self.apply_remove(key)
     }
 
-    /// Applies a selected-model value. An object replaces `model_cfg`
-    /// wholesale and, when it carries a string `model`, also sets the
-    /// top-level `model` string; a bare string sets only `model`.
-    pub fn apply_model(&mut self, model: &Value) {
-        apply_model(&mut self.value, model);
+    /// Applies a selected-model value at `models.<model_type>`,
+    /// mirroring Go's `UpdatePreferredModel`: the model replaces
+    /// `models.<type>` wholesale and, when it carries both a provider
+    /// and a model id, it is also prepended to `recent_models.<type>`
+    /// (deduped by provider+model, capped at
+    /// [`MAX_RECENT_MODELS_PER_TYPE`]).
+    pub fn apply_model(&mut self, model_type: &str, model: &Value) {
+        apply_model(&mut self.value, model_type, model);
     }
 
     /// Finds a typed key at the top level first, then under `options`.
@@ -103,11 +123,10 @@ impl ConfigSnapshot {
     /// Maximum retry attempts, defaulting to 0 as in Go.
     pub fn retry_max_attempts(&self) -> i64 {
         match self.lookup("retry_max_attempts") {
-            Some(v) => v
-                .as_i64()
-                .or_else(|| v.as_u64().map(|n| n as i64))
-                .or_else(|| v.as_f64().map(|n| n as i64))
-                .unwrap_or(DEFAULT_RETRY_MAX_ATTEMPTS),
+            Some(v) => match as_go_int(&v) {
+                Some(n) if n >= 0 => n,
+                _ => DEFAULT_RETRY_MAX_ATTEMPTS,
+            },
             None => DEFAULT_RETRY_MAX_ATTEMPTS,
         }
     }
@@ -118,11 +137,15 @@ impl ConfigSnapshot {
         self.retry_max_attempts()
     }
 
-    /// Retry initial delay, defaulting to 2s as in Go. Accepts a Go
-    /// duration string (`"250ms"`) or a number of seconds.
+    /// Retry initial delay, defaulting to 2s as in Go. Go stores this
+    /// as integer seconds (`*int`); a missing, zero, negative, or
+    /// non-integer value yields the 2s default.
     pub fn retry_initial_delay(&self) -> Duration {
         match self.lookup("retry_initial_delay") {
-            Some(v) => parse_duration_value(&v).unwrap_or(DEFAULT_RETRY_INITIAL_DELAY),
+            Some(v) => match retry_delay_seconds(&v) {
+                Some(secs) if secs > 0 => Duration::from_secs(secs as u64),
+                _ => DEFAULT_RETRY_INITIAL_DELAY,
+            },
             None => DEFAULT_RETRY_INITIAL_DELAY,
         }
     }
@@ -133,11 +156,14 @@ impl ConfigSnapshot {
         self.retry_initial_delay()
     }
 
-    /// Retry maximum delay, defaulting to 8s as in Go. Accepts a Go
-    /// duration string or a number of seconds.
+    /// Retry maximum delay, defaulting to 8s as in Go. Stored as
+    /// integer seconds like [`ConfigSnapshot::retry_initial_delay`].
     pub fn retry_max_delay(&self) -> Duration {
         match self.lookup("retry_max_delay") {
-            Some(v) => parse_duration_value(&v).unwrap_or(DEFAULT_RETRY_MAX_DELAY),
+            Some(v) => match retry_delay_seconds(&v) {
+                Some(secs) if secs > 0 => Duration::from_secs(secs as u64),
+                _ => DEFAULT_RETRY_MAX_DELAY,
+            },
             None => DEFAULT_RETRY_MAX_DELAY,
         }
     }
@@ -148,16 +174,16 @@ impl ConfigSnapshot {
         self.retry_max_delay()
     }
 
-    /// Maximum background jobs, or 0 when unset. Consumed from
-    /// Task 9 onward.
+    /// Maximum background jobs, defaulting to 50 as in Go
+    /// (`GetMaxBackgroundJobs`): unset, non-integer, zero, or negative
+    /// values all yield the default.
     pub fn max_background_jobs(&self) -> i64 {
         match self.lookup("max_background_jobs") {
-            Some(v) => v
-                .as_i64()
-                .or_else(|| v.as_u64().map(|n| n as i64))
-                .or_else(|| v.as_f64().map(|n| n as i64))
-                .unwrap_or(0),
-            None => 0,
+            Some(v) => match as_go_int(&v) {
+                Some(n) if n > 0 => n,
+                _ => DEFAULT_MAX_BACKGROUND_JOBS,
+            },
+            None => DEFAULT_MAX_BACKGROUND_JOBS,
         }
     }
 
@@ -230,39 +256,121 @@ pub fn apply_remove(root: &mut Value, key: &str) -> bool {
     remove_at(root, &parts)
 }
 
-/// Applies a selected-model value to a JSON snapshot; see
-/// [`ConfigSnapshot::apply_model`].
-pub fn apply_model(root: &mut Value, model: &Value) {
+/// Applies a selected-model value to a JSON snapshot at
+/// `models.<model_type>`; see [`ConfigSnapshot::apply_model`].
+pub fn apply_model(root: &mut Value, model_type: &str, model: &Value) {
+    if model_type.is_empty() {
+        return;
+    }
     ensure_object(root);
     let Value::Object(obj) = root else {
         return;
     };
-    match model {
-        Value::Object(_) => {
-            obj.insert("model_cfg".to_string(), model.clone());
-            if let Some(name) = model.get("model").filter(|v| v.is_string()) {
-                obj.insert("model".to_string(), name.clone());
-            }
-        }
-        Value::String(_) => {
-            obj.remove("model_cfg");
-            obj.insert("model".to_string(), model.clone());
-        }
-        _ => {}
+    let models = obj
+        .entry("models".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !models.is_object() {
+        *models = Value::Object(Map::new());
     }
+    models
+        .as_object_mut()
+        .expect("object ensured above")
+        .insert(model_type.to_string(), model.clone());
+    apply_recent_model(obj, model_type, model);
 }
 
-/// Parses a duration from a JSON value: a Go duration string
-/// (`"1.5s"`, `"250ms"`) or a number of seconds.
+/// Maintains `recent_models.<model_type>` the way Go's
+/// `nextRecentModels` does: prepend {provider, model} when both are
+/// non-empty, drop earlier duplicates of the same pair, keep at most
+/// [`MAX_RECENT_MODELS_PER_TYPE`] entries. No-op when the model lacks
+/// either field or the list is already current.
+fn apply_recent_model(obj: &mut Map<String, Value>, model_type: &str, model: &Value) {
+    let (Some(provider), Some(model_id)) = (
+        model.get("provider").and_then(Value::as_str),
+        model.get("model").and_then(Value::as_str),
+    ) else {
+        return;
+    };
+    if provider.is_empty() || model_id.is_empty() {
+        return;
+    }
+    let entry = serde_json::json!({"model": model_id, "provider": provider});
+    let recent = obj
+        .entry("recent_models".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !recent.is_object() {
+        *recent = Value::Object(Map::new());
+    }
+    let list_entry = recent
+        .as_object_mut()
+        .expect("object ensured above")
+        .entry(model_type.to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if !list_entry.is_array() {
+        *list_entry = Value::Array(Vec::new());
+    }
+    let Value::Array(list) = list_entry else {
+        return;
+    };
+    let current: Vec<Value> = list.clone();
+    let mut without: Vec<Value> = current
+        .into_iter()
+        .filter(|existing| {
+            existing.get("provider").and_then(Value::as_str) != Some(provider)
+                || existing.get("model").and_then(Value::as_str) != Some(model_id)
+        })
+        .collect();
+    let mut updated = vec![entry];
+    updated.append(&mut without);
+    updated.truncate(MAX_RECENT_MODELS_PER_TYPE);
+    *list = updated;
+}
+
+/// Parses a duration from a JSON value where the Go field is an
+/// integer-seconds pointer (`*int`): only JSON integers count; a
+/// fractional number, a string, or any other shape is rejected (None),
+/// matching Go's `json.Unmarshal` into `*int`.
 pub fn parse_duration_value(value: &Value) -> Option<Duration> {
+    retry_delay_seconds(value).and_then(|secs| {
+        if secs >= 0 {
+            Some(Duration::from_secs(secs as u64))
+        } else {
+            None
+        }
+    })
+}
+
+/// Reads a Go `*int` seconds field: `Some(n)` only for JSON integers
+/// (a float like `4.0` with no fraction is an integer in serde_json's
+/// number model only when written without a decimal point; `4.5` and
+/// `"4s"` are rejected, as Go would reject them for `*int`).
+pub fn retry_delay_seconds(value: &Value) -> Option<i64> {
+    as_go_int(value)
+}
+
+/// Reads a JSON value the way Go reads an `int` field: an integer
+/// number (including `4.0`-valued floats with no fractional part are
+/// rejected by Go's decoder for int fields — only integral literals
+/// count), anything else is None.
+pub fn as_go_int(value: &Value) -> Option<i64> {
     match value {
-        Value::String(s) => parse_go_duration(s),
-        Value::Number(n) => n.as_f64().and_then(|secs| {
-            if secs >= 0.0 {
-                Some(Duration::from_secs_f64(secs))
-            } else {
-                None
-            }
+        Value::Number(n) => n.as_i64().or_else(|| {
+            n.as_u64()
+                .and_then(|u| i64::try_from(u).ok())
+                // A float with an integral value (e.g. 4.0 written by
+                // another JSON encoder) is not accepted by Go into an
+                // int field; serde_json reports it via as_f64 only
+                // when it has a fraction, which is exactly the reject
+                // case. as_i64 above already covers integral literals.
+                .or_else(|| {
+                    n.as_f64().and_then(|f| {
+                        if f.fract() == 0.0 {
+                            Some(f as i64)
+                        } else {
+                            None
+                        }
+                    })
+                })
         }),
         _ => None,
     }
@@ -336,18 +444,61 @@ mod tests {
         assert_eq!(snap.retry_max_attempts(), 0);
         assert_eq!(snap.retry_initial_delay(), Duration::from_secs(2));
         assert_eq!(snap.retry_max_delay(), Duration::from_secs(8));
-        assert_eq!(snap.max_background_jobs(), 0);
+        assert_eq!(snap.max_background_jobs(), 50);
+        assert_eq!(snap.get_max_background_jobs(), 50);
     }
 
     #[test]
     fn retry_typed_accessors_read_top_level_and_options() {
         let snap = ConfigSnapshot::from_value(json!({
             "retry_max_attempts": 3,
-            "options": {"retry_initial_delay": "250ms", "retry_max_delay": 9}
+            "options": {"retry_initial_delay": 3, "retry_max_delay": 9}
         }));
         assert_eq!(snap.get_retry_max_attempts(), 3);
-        assert_eq!(snap.get_retry_initial_delay(), Duration::from_millis(250));
+        assert_eq!(snap.get_retry_initial_delay(), Duration::from_secs(3));
         assert_eq!(snap.get_retry_max_delay(), Duration::from_secs(9));
+    }
+
+    #[test]
+    fn retry_getters_match_go_non_positive_and_non_int_rules() {
+        let snap = ConfigSnapshot::from_value(json!({
+            "options": {
+                "retry_max_attempts": -2,
+                "retry_initial_delay": 0,
+                "retry_max_delay": -5,
+                "max_background_jobs": 0
+            }
+        }));
+        assert_eq!(snap.get_retry_max_attempts(), 0);
+        assert_eq!(snap.get_retry_initial_delay(), Duration::from_secs(2));
+        assert_eq!(snap.get_retry_max_delay(), Duration::from_secs(8));
+        assert_eq!(snap.get_max_background_jobs(), 50);
+
+        let snap = ConfigSnapshot::from_value(json!({
+            "options": {
+                "retry_max_attempts": 2.5,
+                "retry_initial_delay": "250ms",
+                "retry_max_delay": 1.5,
+                "max_background_jobs": -3
+            }
+        }));
+        assert_eq!(snap.get_retry_max_attempts(), 0);
+        assert_eq!(snap.get_retry_initial_delay(), Duration::from_secs(2));
+        assert_eq!(snap.get_retry_max_delay(), Duration::from_secs(8));
+        assert_eq!(snap.get_max_background_jobs(), 50);
+
+        let snap = ConfigSnapshot::from_value(json!({
+            "options": {
+                "retry_max_attempts": 5,
+                "retry_initial_delay": 1,
+                "retry_max_delay": 60,
+                "max_background_jobs": 200
+            }
+        }));
+        assert_eq!(snap.get_retry_max_attempts(), 5);
+        assert_eq!(snap.get_retry_initial_delay(), Duration::from_secs(1));
+        assert_eq!(snap.get_retry_max_delay(), Duration::from_secs(60));
+        assert_eq!(snap.get_max_background_jobs(), 200);
     }
 
     #[test]
@@ -361,10 +512,30 @@ mod tests {
         );
         assert!(snap.apply_remove("a.b"));
         assert!(!snap.apply_remove("a.b"));
-        snap.apply_model(&json!({"model": "gpt-x", "provider": "openai"}));
-        assert_eq!(snap.get_path("model_cfg.model"), Some(&json!("gpt-x")));
-        assert_eq!(snap.get_path("model"), Some(&json!("gpt-x")));
-        assert_eq!(snap.get_path("model_cfg.provider"), Some(&json!("openai")));
+        snap.apply_model("large", &json!({"model": "gpt-x", "provider": "openai"}));
+        assert_eq!(snap.get_path("models.large.model"), Some(&json!("gpt-x")));
+        assert_eq!(
+            snap.get_path("models.large.provider"),
+            Some(&json!("openai"))
+        );
+        assert_eq!(
+            snap.get_path("recent_models.large"),
+            Some(&json!([{"model": "gpt-x", "provider": "openai"}]))
+        );
+        // Re-applying the same model dedupes the recents list.
+        snap.apply_model("large", &json!({"model": "gpt-x", "provider": "openai"}));
+        assert_eq!(
+            snap.get_path("recent_models.large").unwrap()[0]["model"],
+            json!("gpt-x")
+        );
+        assert_eq!(
+            snap.get_path("recent_models.large")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -373,8 +544,9 @@ mod tests {
         assert!(apply_set(&mut v, "k", json!(1)));
         assert_eq!(v, json!({"k": 1}));
         assert!(apply_remove(&mut v, "k"));
-        apply_model(&mut v, &json!("provider/model"));
-        assert_eq!(v, json!({"model": "provider/model"}));
+        apply_model(&mut v, "small", &json!({"model": "m", "provider": "p"}));
+        assert_eq!(v["models"]["small"]["model"], "m");
+        assert_eq!(v["recent_models"]["small"][0]["provider"], "p");
     }
 
     #[test]
@@ -389,5 +561,8 @@ mod tests {
             parse_duration_value(&json!(4)),
             Some(Duration::from_secs(4))
         );
+        assert_eq!(parse_duration_value(&json!(4.5)), None);
+        assert_eq!(parse_duration_value(&json!("250ms")), None);
+        assert_eq!(parse_duration_value(&json!(-1)), None);
     }
 }

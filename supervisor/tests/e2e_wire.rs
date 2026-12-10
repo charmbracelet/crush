@@ -40,6 +40,7 @@ impl Server {
         let _ = std::fs::remove_file(&sock);
 
         let child = Command::new(env!("CARGO_BIN_EXE_crush-supervisor"))
+            .env("CRUSH_SPAWNED_SERVER", "1")
             .arg("--host")
             .arg(format!("unix://{}", sock.display()))
             .arg("--data-dir")
@@ -78,6 +79,27 @@ impl Server {
     }
 
     fn shutdown_and_wait(&mut self) {
+        // Drain any hosted workspaces first: plain `shutdown` routes
+        // through the idle check (Go parity) and declines while
+        // hosting. Deleting each workspace with its creating client's
+        // id releases the hold and tears it down.
+        if let Ok((200, body)) = http(self, "GET", "/v1/workspaces", None)
+            && let Ok(list) = serde_json::from_str::<serde_json::Value>(&body)
+            && let Some(arr) = list.as_array()
+        {
+            for ws in arr {
+                if let Some(id) = ws["id"].as_str() {
+                    for cid in [CLIENT_ID, CLIENT_ID_2] {
+                        let _ = http(
+                            self,
+                            "DELETE",
+                            &format!("/v1/workspaces/{id}?client_id={cid}"),
+                            None,
+                        );
+                    }
+                }
+            }
+        }
         if self.child.try_wait().expect("poll supervisor").is_none()
             && let Ok((status, _)) = http(
                 self,
@@ -134,6 +156,7 @@ fn spawn_abstract(name: &str) -> Child {
     ));
     std::fs::create_dir_all(&data_dir).expect("create data dir");
     Command::new(env!("CARGO_BIN_EXE_crush-supervisor"))
+        .env("CRUSH_SPAWNED_SERVER", "1")
         .arg("--host")
         .arg(format!("unix://@{name}"))
         .arg("--data-dir")
@@ -261,6 +284,8 @@ fn health_200_then_503_after_shutdown() {
 
     // The shutdown probe uses its own connection, outside the poll
     // loop below, so the 503 transition is observable before drain.
+    // Plain `shutdown` goes through the same idle check as Go (this
+    // spawned server is idle, so it is accepted).
     let (status, _) = http(
         &server,
         "POST",
@@ -514,11 +539,32 @@ fn workspace_session_and_messages_round_trip() {
         "message part: {body}"
     );
 
-    // History mirrors messages.
+    // History lists tracked history files (Go proto.File), not
+    // messages. Seed one files row directly in the shared DB.
+    {
+        let conn = rusqlite::Connection::open(server.data_dir.join("crush.db"))
+            .expect("open db to seed history file");
+        conn.execute(
+            "INSERT INTO files (id, session_id, path, content, version, created_at, updated_at)              VALUES ('file-1', ?1, 'src/main.go', 'package main', 0, 100, 100)",
+            rusqlite::params![sid],
+        )
+        .expect("seed history file");
+    }
     let hist_path = format!("/v1/workspaces/{ws_id}/sessions/{sid}/history");
     let (status, body) = http(&server, "GET", &hist_path, None).expect("history");
     assert_eq!(status, 200);
-    assert_eq!(json(&body).as_array().unwrap().len(), 1);
+    let files = json(&body);
+    let arr = files.as_array().expect("history is a file list");
+    assert_eq!(arr.len(), 1, "one history file: {body}");
+    assert_eq!(arr[0]["id"], "file-1");
+    assert_eq!(arr[0]["session_id"], sid);
+    assert_eq!(arr[0]["path"], "src/main.go");
+    assert_eq!(arr[0]["content"], "package main");
+    assert_eq!(arr[0]["version"], 0);
+    assert!(
+        arr[0].get("role").is_none(),
+        "history entries are files, not messages: {body}"
+    );
 
     // PUT updates the title; DELETE removes the session.
     let sess_path = format!("/v1/workspaces/{ws_id}/sessions/{sid}");
@@ -552,40 +598,55 @@ fn workspace_config_set_get_remove_and_model() {
         "config echoed: {body}"
     );
 
+    // Go wire shape: {"scope":0,"key":...,"value":...}; Go answers an
+    // empty 200 (no body), not the config.
     let set_path = format!("/v1/workspaces/{ws_id}/config/set");
     let (status, body) = http(
         &server,
         "POST",
         &set_path,
-        Some(r#"{"key":"options.retry_initial_delay","value":"500ms"}"#),
+        Some(r#"{"scope":0,"key":"options.retry_initial_delay","value":5}"#),
     )
     .expect("config set");
     assert_eq!(status, 200, "config set: {status} {body}");
+    assert!(body.is_empty(), "config set answers an empty 200: {body:?}");
 
     let (status, body) = http(&server, "GET", &cfg_path, None).expect("get config after set");
     assert_eq!(status, 200);
     assert_eq!(
         json(&body)["options"]["retry_initial_delay"],
-        "500ms",
+        5,
         "set reflected: {body}"
     );
 
+    // {"scope":0,"model_type":"large","model":{"model","provider"}}
+    // lands at models.large (+ recent_models.large).
     let model_path = format!("/v1/workspaces/{ws_id}/config/model");
     let (status, body) = http(
         &server,
         "POST",
         &model_path,
-        Some(r#"{"model_cfg":{"model":"m1","provider":"p1"}}"#),
+        Some(r#"{"scope":0,"model_type":"large","model":{"model":"m1","provider":"p1"}}"#),
     )
     .expect("config model");
     assert_eq!(status, 200, "config model: {status} {body}");
+    assert!(
+        body.is_empty(),
+        "config model answers an empty 200: {body:?}"
+    );
 
     let (status, body) = http(&server, "GET", &cfg_path, None).expect("get config after model");
     assert_eq!(status, 200);
     assert_eq!(
-        json(&body)["model_cfg"]["model"],
+        json(&body)["models"]["large"]["model"],
         "m1",
         "model applied: {body}"
+    );
+    assert_eq!(json(&body)["models"]["large"]["provider"], "p1");
+    assert_eq!(
+        json(&body)["recent_models"]["large"][0]["model"],
+        "m1",
+        "recent models updated: {body}"
     );
 
     let remove_path = format!("/v1/workspaces/{ws_id}/config/remove");
@@ -593,10 +654,14 @@ fn workspace_config_set_get_remove_and_model() {
         &server,
         "POST",
         &remove_path,
-        Some(r#"{"key":"options.retry_initial_delay"}"#),
+        Some(r#"{"scope":1,"key":"options.retry_initial_delay"}"#),
     )
     .expect("config remove");
     assert_eq!(status, 200, "config remove: {status} {body}");
+    assert!(
+        body.is_empty(),
+        "config remove answers an empty 200: {body:?}"
+    );
 
     let (status, body) = http(&server, "GET", &cfg_path, None).expect("get config after remove");
     assert_eq!(status, 200);
@@ -626,6 +691,114 @@ fn workspace_config_set_get_remove_and_model() {
     let (status, _) =
         http(&server, "GET", &format!("/v1/workspaces/{ws_id}"), None).expect("ws after retire");
     assert_eq!(status, 404, "retiring sole client removes workspace");
+
+    server.shutdown_and_wait();
+}
+
+#[test]
+fn explicit_server_refuses_idle_shutdown_and_keeps_workspaces() {
+    // Go: `crush server` (no CRUSH_SPAWNED_SERVER) disables idle
+    // shutdown; both control spellings decline even when idle.
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let base = std::env::temp_dir().join(format!(
+        "crush-sup-e2e-explicit-{}-{}",
+        std::process::id(),
+        n
+    ));
+    let data_dir = base.with_extension("data");
+    std::fs::create_dir_all(&data_dir).expect("create data dir");
+    let sock = base.with_extension("sock");
+    let _ = std::fs::remove_file(&sock);
+    let child = Command::new(env!("CARGO_BIN_EXE_crush-supervisor"))
+        .arg("--host")
+        .arg(format!("unix://{}", sock.display()))
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .arg("--explicit")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn explicit supervisor");
+    let mut server = Server {
+        child,
+        sock: sock.clone(),
+        data_dir: data_dir.clone(),
+    };
+    server.wait_ready();
+
+    for cmd in ["shutdown", "shutdown_if_idle"] {
+        let body = format!(r#"{{"command":"{cmd}"}}"#);
+        let (status, resp) = http(&server, "POST", "/v1/control", Some(&body)).expect("control");
+        assert_eq!(status, 409, "explicit server must decline {cmd}: {resp}");
+        assert_eq!(
+            json(&resp).get("message").and_then(|m| m.as_str()),
+            Some("server is hosting live workspaces")
+        );
+    }
+    // Still serving, and a spawned-mode shutdown would have exited.
+    let (status, _) = http(&server, "GET", "/v1/health", None).expect("health");
+    assert_eq!(status, 200);
+
+    // Auto-close disabled: deleting the sole client's claim keeps the
+    // workspace hosted for headless work.
+    let path = data_dir.display().to_string();
+    let (status, ws) = create_workspace(&server, &path, CLIENT_ID);
+    assert_eq!(status, 200, "create workspace: {ws}");
+    let ws_id = ws["id"].as_str().expect("ws id").to_string();
+    // Auto-close disabled: retiring the client releases its claim
+    // but the workspace stays hosted for headless work.
+    let (status, _) =
+        http(&server, "DELETE", &format!("/v1/clients/{CLIENT_ID}"), None).expect("retire client");
+    assert_eq!(status, 200);
+    let (status, _) =
+        http(&server, "GET", &format!("/v1/workspaces/{ws_id}"), None).expect("get ws");
+    assert_eq!(
+        status, 200,
+        "explicit server keeps workspace after client retire"
+    );
+
+    let _ = server.child.kill();
+    let _ = server.child.wait();
+    let _ = std::fs::remove_file(&sock);
+    let _ = std::fs::remove_file(lock_path_for(&sock));
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn plain_shutdown_declines_while_hosting() {
+    // Go routes `shutdown` through ShutdownIfIdle too: a plain
+    // shutdown against a hosting (spawned) server answers 409.
+    let mut server = Server::spawn();
+    let path = server.data_dir.display().to_string();
+    let (status, ws) = create_workspace(&server, &path, CLIENT_ID);
+    assert_eq!(status, 200, "create workspace: {ws}");
+    let ws_id = ws["id"].as_str().expect("ws id").to_string();
+
+    let (status, body) = http(
+        &server,
+        "POST",
+        "/v1/control",
+        Some(r#"{"command":"shutdown"}"#),
+    )
+    .expect("plain shutdown while hosting");
+    assert_eq!(
+        status, 409,
+        "plain shutdown must decline while hosting: {body}"
+    );
+
+    // Drain via claim release, then it accepts.
+    let del_path = format!("/v1/workspaces/{ws_id}?client_id={CLIENT_ID}");
+    let (status, _) = http(&server, "DELETE", &del_path, None).expect("delete ws");
+    assert_eq!(status, 200);
+    let (status, _) = http(
+        &server,
+        "POST",
+        "/v1/control",
+        Some(r#"{"command":"shutdown"}"#),
+    )
+    .expect("plain shutdown drained");
+    assert_eq!(status, 200);
 
     server.shutdown_and_wait();
 }
@@ -750,6 +923,7 @@ fn stale_socket_file_is_cleaned_before_bind() {
     assert!(sock.exists(), "stale socket file must exist before spawn");
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_crush-supervisor"))
+        .env("CRUSH_SPAWNED_SERVER", "1")
         .arg("--host")
         .arg(format!("unix://{}", sock.display()))
         .arg("--data-dir")
@@ -818,6 +992,7 @@ fn live_socket_is_not_unlinked() {
     let live = std::os::unix::net::UnixListener::bind(&sock).expect("bind live sock");
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_crush-supervisor"))
+        .env("CRUSH_SPAWNED_SERVER", "1")
         .arg("--host")
         .arg(format!("unix://{}", sock.display()))
         .arg("--data-dir")
@@ -878,6 +1053,7 @@ impl TcpServer {
             .local_addr()
             .expect("local addr");
         let child = Command::new(env!("CARGO_BIN_EXE_crush-supervisor"))
+            .env("CRUSH_SPAWNED_SERVER", "1")
             .arg("--host")
             .arg(format!("tcp://{addr}"))
             .arg("--data-dir")

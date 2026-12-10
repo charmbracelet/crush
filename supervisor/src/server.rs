@@ -114,6 +114,15 @@ impl AppState {
         }
     }
 
+    /// Explicit-server state: idle shutdown refused and workspace
+    /// auto-close disabled (Go's `crush server` without
+    /// `CRUSH_SPAWNED_SERVER`), keeping headless work hosted.
+    pub fn explicit_for_host_with_data_dir(host: &Host, data_dir: PathBuf) -> Self {
+        let mut state = Self::for_host_with_data_dir(host, data_dir);
+        state.registry = Registry::explicit(state.registry.data_dir().to_path_buf());
+        state
+    }
+
     /// Creates state with an explicit registry (tests, embeddings).
     #[allow(dead_code)]
     pub fn with_registry(mut self, registry: Registry) -> Self {
@@ -160,24 +169,17 @@ impl AppState {
         self.inner.closing.load(Ordering::SeqCst)
     }
 
-    /// Whether graceful shutdown may proceed. The plain `shutdown`
-    /// command always proceeds (hosted workspaces are torn down);
-    /// `shutdown_if_idle` proceeds only when the registry is idle —
-    /// no live workspaces and no creates in flight — and latches
-    /// closing when granted, refusing later creates. Mirrors Go's
-    /// `Backend.ShutdownIfIdle`.
-    fn shutdown_if_idle(&self, command: &str) -> bool {
-        if command == proto::COMMAND_SHUTDOWN {
-            self.registry.shutdown_all();
+    /// Whether graceful shutdown may proceed. Both spellings route
+    /// through the registry's idle check, exactly as Go's
+    /// `handlePostControl` sends both `shutdown` and
+    /// `shutdown_if_idle` to `Backend.ShutdownIfIdle`: granted only
+    /// when idle (no live workspaces, no creates in flight) and never
+    /// on an explicitly started server; granting latches closing so
+    /// later creates are refused.
+    fn shutdown_if_idle(&self, _command: &str) -> bool {
+        if self.registry.shutdown_if_idle() {
             self.inner.closing.store(true, Ordering::SeqCst);
             true
-        } else if command == proto::COMMAND_SHUTDOWN_IF_IDLE {
-            if self.registry.shutdown_if_idle() {
-                self.inner.closing.store(true, Ordering::SeqCst);
-                true
-            } else {
-                false
-            }
         } else {
             false
         }
@@ -268,7 +270,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/v1/workspaces/{id}/sessions/{session_id}/history",
-            get(list_messages),
+            get(list_session_history),
         )
         .route("/v1/clients/{client_id}", delete(delete_client))
         .method_not_allowed_fallback(not_implemented)
@@ -517,8 +519,15 @@ struct ClientIdQuery {
     client_id: String,
 }
 
+/// `config.Scope` on the wire: Go marshals the int enum.
+fn valid_scope(scope: i64) -> bool {
+    matches!(scope, 0 | 1)
+}
+
 #[derive(Debug, Deserialize)]
 struct ConfigSetRequest {
+    #[serde(default)]
+    scope: i64,
     #[serde(default)]
     key: String,
     #[serde(default)]
@@ -528,17 +537,19 @@ struct ConfigSetRequest {
 #[derive(Debug, Deserialize)]
 struct ConfigRemoveRequest {
     #[serde(default)]
+    scope: i64,
+    #[serde(default)]
     key: String,
 }
 
 #[derive(Debug, Deserialize)]
 struct ConfigModelRequest {
     #[serde(default)]
-    model: Value,
+    scope: i64,
+    #[serde(default, rename = "model_type")]
+    model_type: String,
     #[serde(default)]
-    provider: String,
-    #[serde(default, rename = "model_cfg")]
-    model_cfg: Option<Value>,
+    model: proto::SelectedModel,
 }
 
 fn registry_err_response(err: RegistryError) -> Response {
@@ -676,8 +687,11 @@ async fn post_config_set(
         Ok(v) => v,
         Err(r) => return r,
     };
+    if !valid_scope(body.scope) {
+        return error_response(StatusCode::BAD_REQUEST, "invalid scope");
+    }
     match state.registry.config_apply_set(&id, &body.key, body.value) {
-        Ok(v) => json_response(StatusCode::OK, &v),
+        Ok(()) => Response::new(Body::empty()),
         Err(e) => registry_err_response(e),
     }
 }
@@ -691,8 +705,11 @@ async fn post_config_remove(
         Ok(v) => v,
         Err(r) => return r,
     };
+    if !valid_scope(body.scope) {
+        return error_response(StatusCode::BAD_REQUEST, "invalid scope");
+    }
     match state.registry.config_apply_remove(&id, &body.key) {
-        Ok(v) => json_response(StatusCode::OK, &v),
+        Ok(()) => Response::new(Body::empty()),
         Err(e) => registry_err_response(e),
     }
 }
@@ -706,22 +723,21 @@ async fn post_config_model(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let model_value = if let Some(cfg) = body.model_cfg {
-        cfg
-    } else if !body.model.is_null() {
-        body.model.clone()
-    } else if !body.provider.is_empty() {
-        serde_json::json!({"model": body.model, "provider": body.provider})
-    } else {
-        body.model.clone()
+    if !valid_scope(body.scope) {
+        return error_response(StatusCode::BAD_REQUEST, "invalid scope");
+    }
+    if body.model_type.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "model_type is required");
+    }
+    let value = match serde_json::to_value(&body.model) {
+        Ok(v) => v,
+        Err(_) => return error_response(StatusCode::BAD_REQUEST, "failed to decode request"),
     };
-    let value = if model_value.is_string() || model_value.is_object() {
-        model_value
-    } else {
-        serde_json::json!({"model": model_value, "provider": body.provider})
-    };
-    match state.registry.config_apply_model(&id, &value) {
-        Ok(v) => json_response(StatusCode::OK, &v),
+    match state
+        .registry
+        .config_apply_model(&id, &body.model_type, &value)
+    {
+        Ok(()) => Response::new(Body::empty()),
         Err(e) => registry_err_response(e),
     }
 }
@@ -964,6 +980,41 @@ async fn list_messages(
     match result {
         Ok(rows) => {
             let out: Vec<proto::Message> = rows.into_iter().map(db_message_to_proto).collect();
+            json_response(StatusCode::OK, &out)
+        }
+        Err(e) => registry_err_response(e),
+    }
+}
+
+fn db_file_to_proto(f: db::SessionFile) -> proto::File {
+    proto::File {
+        id: f.id,
+        session_id: f.session_id,
+        path: f.path,
+        content: f.content,
+        version: f.version,
+        created_at: f.created_at,
+        updated_at: f.updated_at,
+    }
+}
+
+/// `GET .../sessions/{sid}/history` returns the session's tracked
+/// history files (`[]proto.File`), mirroring Go's
+/// `handleGetWorkspaceSessionHistory` — not messages.
+async fn list_session_history(
+    State(state): State<AppState>,
+    AxumPath((id, session_id)): AxumPath<(String, String)>,
+) -> Response {
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    let result = state.registry.with_db(&id, |db| {
+        db.list_session_files(&session_id)
+            .map_err(|e| RegistryError::Db(e.to_string()))
+    });
+    match result {
+        Ok(rows) => {
+            let out: Vec<proto::File> = rows.into_iter().map(db_file_to_proto).collect();
             json_response(StatusCode::OK, &out)
         }
         Err(e) => registry_err_response(e),

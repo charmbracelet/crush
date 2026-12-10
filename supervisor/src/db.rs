@@ -599,7 +599,51 @@ pub struct UpdateSessionParams {
     pub directory: Option<String>,
 }
 
+/// One row of the `files` table: a versioned file snapshot tracked
+/// in session history (Go `history.File` / `proto.File`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionFile {
+    pub id: String,
+    pub session_id: String,
+    pub path: String,
+    pub content: String,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl SessionFile {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(SessionFile {
+            id: row.get("id")?,
+            session_id: row.get("session_id")?,
+            path: row.get("path")?,
+            content: row.get("content")?,
+            version: row.get("version")?,
+            created_at: row.get("created_at")?,
+            updated_at: row.get("updated_at")?,
+        })
+    }
+}
+
+const FILE_COLUMNS: &str = "id, session_id, path, content, version, created_at, updated_at";
+
 impl Db {
+    /// Lists a session's history files ordered by version then
+    /// creation time, mirroring Go's `ListFilesBySession`.
+    pub fn list_session_files(&self, session_id: &str) -> Result<Vec<SessionFile>, DbError> {
+        let sql = format!(
+            "SELECT {FILE_COLUMNS} FROM files WHERE session_id = ? ORDER BY version ASC, created_at ASC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut rows = stmt.query(params![session_id])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            out.push(SessionFile::from_row(row)?);
+        }
+        Ok(out)
+    }
+
     pub fn create_session(&self, p: &CreateSessionParams) -> Result<Session, DbError> {
         let sql = format!(
             "INSERT INTO sessions (id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, summary_message_id, directory, updated_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, null, ?, strftime('%s', 'now'), strftime('%s', 'now')) RETURNING {SESSION_COLUMNS}"

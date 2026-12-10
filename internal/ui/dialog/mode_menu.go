@@ -496,11 +496,10 @@ func (d *ModeMenu) tagWidth() int {
 }
 
 // frameLines wraps rows w cells wide in a rounded frame with the title set
-// into its top border, all in the accent of the focused mode, padded with
-// blank rows above and below.
+// into its top border, padded with blank rows above and below.
 func (d *ModeMenu) frameLines(rows []string, w int) []string {
 	b := lipgloss.RoundedBorder()
-	border := lipgloss.NewStyle().Foreground(d.accent(d.selected))
+	border := d.com.Styles.Dialog.ModeMenu.Border
 	title := " " + modeMenuTitle + " "
 	if d.settingDefault {
 		title = " " + modeMenuDefaultTitle + " "

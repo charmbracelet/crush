@@ -89,6 +89,23 @@ func TestModeMenuCheckIsAlwaysGreen(t *testing.T) {
 	}
 }
 
+// The frame and its title keep one color whichever mode is focused.
+func TestModeMenuFrameKeepsOneColor(t *testing.T) {
+	t.Parallel()
+
+	var want color.Color
+	for m := range modeOptions {
+		d, scr := newTestModeMenu(t, Mode(m), 100, 40, false)
+		y := d.frame.Min.Y
+		corner := color.RGBAModel.Convert(findCell(t, scr, y, "╭").Style.Fg)
+		if want == nil {
+			want = corner
+		}
+		require.Equal(t, want, corner, modeOptions[m].name)
+		require.Equal(t, want, color.RGBAModel.Convert(findCell(t, scr, y, "M").Style.Fg), "the title matches the border")
+	}
+}
+
 // findCell returns the first cell on row y that holds content.
 func findCell(t *testing.T, scr uv.ScreenBuffer, y int, content string) *uv.Cell {
 	t.Helper()

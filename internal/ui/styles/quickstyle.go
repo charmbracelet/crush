@@ -1203,7 +1203,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	// Dialog.ModeMenu. Each mode's accent is the fill of its status badge,
 	// so the menu previews the badge a choice leads to. Normal has a quiet
 	// badge, so it borrows the green of the code prompt.
-	s.Dialog.ModeMenu.Title = base.Foreground(o.fgMoreSubtle)
+	s.Dialog.ModeMenu.Border = lipgloss.NewStyle().Foreground(o.primary)
+	s.Dialog.ModeMenu.Title = base.Foreground(o.primary)
 	s.Dialog.ModeMenu.Name = base
 	s.Dialog.ModeMenu.NameFocused = base.Bold(true)
 	s.Dialog.ModeMenu.Desc = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)

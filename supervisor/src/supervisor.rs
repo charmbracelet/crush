@@ -758,7 +758,7 @@ impl Supervisor {
         enum Decision {
             Closing,
             CancelOnEntry,
-            Queued(u64),
+            Queued,
             Active(CancellationToken, CancellationToken, u64),
         }
 
@@ -786,7 +786,24 @@ impl Supervisor {
                 );
                 Decision::CancelOnEntry
             } else if state.active.contains_key(&session_id) {
-                Decision::Queued(accepted.seq())
+                // Enqueue inside this same locked section (Go holds
+                // its dispatch mutex across check+enqueue): a
+                // cancel landing after the decision must find the
+                // call in the queue to drain/settle it, never race
+                // ahead of the push and lose the cancellation.
+                state
+                    .queues
+                    .entry(session_id.clone())
+                    .or_default()
+                    .push_back(QueuedCall {
+                        session_id: session_id.clone(),
+                        prompt: prompt.clone(),
+                        run_id: run_id.clone(),
+                        hidden_user_message,
+                        attachments: attachments.clone(),
+                        seq: accepted.seq(),
+                    });
+                Decision::Queued
             } else {
                 let workspace_token = state.workspace_token();
                 let session_token = workspace_token.child();
@@ -857,22 +874,8 @@ impl Supervisor {
                 self.evict_terminal(&session_id, &run_id, guard.turn_uid);
                 Some(rc)
             }
-            Decision::Queued(seq) => {
-                {
-                    let mut state = self.inner.lock();
-                    state
-                        .queues
-                        .entry(session_id.clone())
-                        .or_default()
-                        .push_back(QueuedCall {
-                            session_id: session_id.clone(),
-                            prompt,
-                            run_id,
-                            hidden_user_message,
-                            attachments,
-                            seq,
-                        });
-                }
+            Decision::Queued => {
+                // Already enqueued under the dispatch lock above.
                 accepted.close();
                 self.inner.sync_busy_flag(&session_id);
                 // The queued call's terminal belongs to its fold /
@@ -2682,6 +2685,118 @@ mod tests {
                 .any(|m| { m.role == "user" && super::message_text_content(m) == "second prompt" }),
             "second prompt never persisted (never ran): {msgs:?}"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn cancel_storm_cancelled_queued_calls_never_stream() {
+        // Cancel-before-enqueue regression (multi-threaded so the
+        // dispatches genuinely race the cancel): every queued
+        // call's reservation is taken before the cancel, so each
+        // must settle cancelled exactly once and never stream —
+        // whether its dispatch lands before the cancel (queued,
+        // then drained) or after it (cancelled on entry).
+        const STORM: usize = 24;
+        let provider: Arc<dyn Provider> = Arc::new(StubProvider::new(StubScript {
+            parts: vec![text("first"), ProviderPart::finish("end_turn")],
+            delay: Duration::from_secs(5),
+        }));
+        let h = harness("cancelstorm", provider);
+        seed_session(&h, "s1");
+        let mut sub = h.broker.subscribe(&h.ws_id);
+
+        let sup = h.supervisor.clone();
+        let token = h.supervisor.workspace_token();
+        let first = h.supervisor.begin_accepted("s1");
+        let first_handle = tokio::spawn(async move {
+            sup.run_accepted(&token, first, "s1", "first prompt", "run-first", false, Vec::new())
+                .await
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while h.supervisor.active_started_at("s1").is_none() {
+            assert!(Instant::now() < deadline, "first run never became active");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+
+        // Pre-take every storm reservation, then spawn the
+        // dispatches and cancel with no yield in between: worker
+        // threads race the cancel against each dispatch decision.
+        let mut storm_handles = Vec::new();
+        for i in 0..STORM {
+            let accepted = h.supervisor.begin_accepted("s1");
+            let sup = h.supervisor.clone();
+            let token = h.supervisor.workspace_token();
+            let prompt = format!("storm-{i}");
+            let run_id = format!("run-storm-{i}");
+            storm_handles.push(tokio::spawn(async move {
+                sup.run_accepted(&token, accepted, "s1", &prompt, &run_id, false, Vec::new())
+                    .await
+            }));
+        }
+        h.supervisor.cancel("s1");
+
+        let first_rc = tokio::time::timeout(Duration::from_secs(5), first_handle)
+            .await
+            .expect("first run unwinds")
+            .expect("first task joins")
+            .expect("first terminal payload");
+        assert!(first_rc.cancelled && first_rc.run_id == "run-first", "{first_rc:?}");
+        for handle in storm_handles {
+            let rc = tokio::time::timeout(Duration::from_secs(5), handle)
+                .await
+                .expect("storm dispatch settles")
+                .expect("storm task joins");
+            // Queued calls return None here (their terminal arrives
+            // via the settle on the broker); any returned terminal
+            // must be the cancelled one.
+            if let Some(rc) = rc {
+                assert!(rc.cancelled, "storm call must not complete uncancelled: {rc:?}");
+            }
+        }
+
+        let expected = STORM + 1;
+        let events = collect_until(&mut sub, Duration::from_secs(10), |e| {
+            let done: HashSet<&str> = e
+                .iter()
+                .filter(|p| p.payload_type == events::payload_type::RUN_COMPLETE)
+                .filter_map(|p| p.payload["payload"]["run_id"].as_str())
+                .collect();
+            done.len() >= expected
+        })
+        .await;
+        for i in 0..STORM {
+            let run_id = format!("run-storm-{i}");
+            let completes = run_completes(&events, &run_id);
+            assert_eq!(
+                completes.len(),
+                1,
+                "{run_id} settles exactly once: {events:?}"
+            );
+            assert_eq!(
+                completes[0]["cancelled"],
+                Value::Bool(true),
+                "{run_id} terminal is cancelled"
+            );
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while h.supervisor.is_busy("s1") {
+            assert!(Instant::now() < deadline, "session never goes idle");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(h.supervisor.queued_prompts("s1"), 0);
+        let msgs = messages(&h, "s1");
+        for msg in msgs.iter().filter(|m| m.role == "assistant") {
+            assert_eq!(
+                super::message_text_content(msg),
+                "",
+                "cancelled storm assistants never stream provider text: {msg:?}"
+            );
+            assert_eq!(
+                finish_reason(msg).as_deref(),
+                Some("canceled"),
+                "storm assistants finish canceled: {msg:?}"
+            );
+        }
     }
 
     #[tokio::test]

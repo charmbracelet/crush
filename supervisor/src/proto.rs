@@ -133,8 +133,14 @@ fn ser_b64_vec<S: Serializer>(v: &[u8], s: S) -> Result<S::Ok, S::Error> {
 }
 
 fn de_b64_vec<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
-    let text = String::deserialize(d)?;
-    b64_decode(&text).map_err(serde::de::Error::custom)
+    // Go emits `null` for a nil []byte field; decode that (and a
+    // missing value) as empty rather than failing the whole part —
+    // a failed part decode otherwise silently drops the message.
+    let text = Option::<String>::deserialize(d)?;
+    match text {
+        None => Ok(Vec::new()),
+        Some(text) => b64_decode(&text).map_err(serde::de::Error::custom),
+    }
 }
 
 // --- VersionInfo -----------------------------------------------------------
@@ -886,6 +892,31 @@ pub struct AgentEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn null_binary_data_decodes_as_empty() {
+        // Go marshals a nil []byte as `null`; the part must survive
+        // (path/mime intact) with empty data instead of failing.
+        let part: ContentPart = serde_json::from_value(serde_json::json!({
+            "type": "binary",
+            "data": {"Path": "/tmp/x.png", "MIMEType": "image/png", "Data": null}
+        }))
+        .expect("null Data part decodes");
+        match part {
+            ContentPart::Binary(binary) => {
+                assert_eq!(binary.path, "/tmp/x.png");
+                assert_eq!(binary.mime_type, "image/png");
+                assert!(binary.data.is_empty());
+            }
+            other => panic!("expected binary part, got {other:?}"),
+        }
+        // Attachment content shares the codec.
+        let attachment: Attachment = serde_json::from_value(serde_json::json!({
+            "file_path": "/tmp/y", "file_name": "y", "mime_type": "text/plain", "content": null
+        }))
+        .expect("null content decodes");
+        assert!(attachment.content.is_empty());
+    }
 
     #[test]
     fn base64_matches_go_std_encoding() {

@@ -41,6 +41,7 @@ Last updated: 2026-12-07.
 | [`hooks-backlog.md`](hooks-backlog.md) | **Backlog** — unimplemented ideas | Future hooks features (not part of the current contract) |
 | [`config-backlog.md`](config-backlog.md) | **Backlog** — unimplemented ideas | Future config features (not part of the current contract) |
 | [`lsp-mcp-perf.md`](lsp-mcp-perf.md) | **Implemented** (`perf/lsp-mcp-lifecycle`); race parity remains | LSP candidate index/catalog reuse, MCP idempotent init, per-workspace scoping |
+| [`rust-execution-supervisor.md`](rust-execution-supervisor.md) | **Approved design** — implementation planning next | Rust execution supervisor before any Rust TUI: run loop, 429/retry, cancellation, background jobs, subagents behind the v1 proto seam; Rust replaces Go server, sole SQLite writer, execution-subset endpoints + client handshake fix |
 
 Reference material (not plans): [`docs/design/DESIGN.md`](../design/DESIGN.md)
 (design authority; status tracked here and in its §§4, 8),

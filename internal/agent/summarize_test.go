@@ -10,6 +10,7 @@ import (
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
+	"charm.land/fantasy/providers/anthropic"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
@@ -22,6 +23,7 @@ import (
 // call it receives, so tests can assert on what actually reached the model.
 type recordingModel struct {
 	calls     []string
+	sent      []fantasy.Call
 	maxOutput []int64
 	text      string
 	fail      error
@@ -36,6 +38,7 @@ func (m *recordingModel) Stream(_ context.Context, call fantasy.Call) (fantasy.S
 		return nil, m.fail
 	}
 	m.calls = append(m.calls, fmt.Sprintf("%+v", call))
+	m.sent = append(m.sent, call)
 	m.maxOutput = append(m.maxOutput, derefMaxTokens(call.MaxOutputTokens))
 	text := m.text
 	return func(yield func(fantasy.StreamPart) bool) {
@@ -334,4 +337,65 @@ func TestSummarizeKeepsPrunedOutputInTheTranscript(t *testing.T) {
 	transcript, err := os.ReadFile(files[0])
 	require.NoError(t, err)
 	require.Contains(t, string(transcript), "output-marker-0", "the transcript keeps what pruning hid")
+}
+
+// Anthropic binds signed thinking to the system prompt and tools it was
+// written under. The checkpoint request has its own prompt and no tools, so
+// replaying those blocks failed every compaction of a thinking session.
+func TestSummarizeDropsSignedThinking(t *testing.T) {
+	env := testEnv(t)
+	model := &recordingModel{text: "the checkpoint"}
+	sa := testSessionAgent(env, model, nil, "test prompt").(*sessionAgent)
+	ctx := t.Context()
+	sess, err := env.sessions.Create(ctx, "test")
+	require.NoError(t, err)
+
+	for _, params := range []message.CreateMessageParams{
+		{Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "first question"}}},
+		{Role: message.Assistant, Parts: []message.ContentPart{
+			message.ReasoningContent{Thinking: "signed thought", Signature: "sig-1"},
+			message.TextContent{Text: "first answer"},
+		}},
+		{Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "second question"}}},
+		{Role: message.Assistant, Parts: []message.ContentPart{
+			message.ReasoningContent{Thinking: "interrupted thought", Signature: "sig-2"},
+		}},
+		{Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "third question"}}},
+		{Role: message.Assistant, Parts: []message.ContentPart{
+			message.ReasoningContent{Thinking: "unsigned thought"},
+			message.TextContent{Text: "third answer"},
+		}},
+	} {
+		_, err := env.messages.Create(ctx, sess.ID, params)
+		require.NoError(t, err)
+	}
+
+	effort := anthropic.EffortHigh
+	opts := fantasy.ProviderOptions{anthropic.Name: &anthropic.ProviderOptions{
+		Effort:   &effort,
+		Thinking: &anthropic.ThinkingProviderOption{BudgetTokens: 2_000},
+	}}
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", opts, nil))
+
+	require.Len(t, model.sent, 1)
+	var reasoning []string
+	for _, msg := range model.sent[0].Prompt {
+		require.NotEmpty(t, msg.Content, "a message left empty by the strip is dropped, not sent bare")
+		for _, part := range msg.Content {
+			if r, ok := fantasy.AsMessagePart[fantasy.ReasoningPart](part); ok {
+				require.Nil(t, anthropic.GetReasoningMetadata(r.ProviderOptions), "signed thinking must not reach the summarizer")
+				reasoning = append(reasoning, r.Text)
+			}
+		}
+	}
+	require.Equal(t, []string{"unsigned thought"}, reasoning, "unsigned reasoning, which some providers require, is kept")
+	require.Contains(t, model.calls[0], "first answer", "what the thinking led to is still summarized")
+
+	sent, ok := model.sent[0].ProviderOptions[anthropic.Name].(*anthropic.ProviderOptions)
+	require.True(t, ok)
+	require.Nil(t, sent.Effort, "a checkpoint is written without thinking")
+	require.Nil(t, sent.Thinking, "a checkpoint is written without thinking")
+	caller := opts[anthropic.Name].(*anthropic.ProviderOptions)
+	require.NotNil(t, caller.Effort, "the caller's options are not mutated")
+	require.NotNil(t, caller.Thinking, "the caller's options are not mutated")
 }

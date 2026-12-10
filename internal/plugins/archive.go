@@ -83,6 +83,16 @@ func ExtractTarGz(r io.Reader, dir string) (int64, error) {
 		}
 		total += n
 	}
+	// Tar stops at its own end marker, before gzip necessarily consumes its
+	// trailer. Drain a bounded remainder to validate the complete download.
+	remaining := int64(maxTotalSize) - total
+	n, err := io.Copy(io.Discard, io.LimitReader(zr, remaining+1))
+	if err != nil {
+		return total, fmt.Errorf("failed to read the archive: %w", err)
+	}
+	if n > remaining {
+		return total, fmt.Errorf("the archive is over the %d byte limit", maxTotalSize)
+	}
 	return total, nil
 }
 

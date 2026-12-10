@@ -158,12 +158,16 @@ func parseAttrs(tag string) (Info, bool) {
 		if !strings.HasPrefix(value, `"`) {
 			break
 		}
-		value = value[1:]
-		closing := strings.IndexByte(value, '"')
-		if closing < 0 {
+		// Render writes values Go-quoted, so a Windows path arrives with its
+		// backslashes escaped and has to be unquoted rather than read as is.
+		quoted, err := strconv.QuotedPrefix(value)
+		if err != nil {
 			break
 		}
-		value, tag = value[:closing], value[closing+1:]
+		tag = value[len(quoted):]
+		if value, err = strconv.Unquote(quoted); err != nil {
+			break
+		}
 
 		switch key {
 		case "transcript_path":

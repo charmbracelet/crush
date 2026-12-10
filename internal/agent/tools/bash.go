@@ -82,6 +82,7 @@ type bashDescriptionData struct {
 	RgAvailable     bool
 	GhAvailable     bool
 	JobReports      bool
+	Coreutils       bool
 }
 
 // defaultBlockedCommands is the built-in dangerous-command list. It is a
@@ -213,7 +214,7 @@ func resolveBlockedCommands(perms *config.Permissions) []string {
 	return deduped
 }
 
-func bashDescription(attribution *config.Attribution, modelID string, blocked []string, jobReports bool) string {
+func bashDescription(attribution *config.Attribution, modelID string, blocked []string, jobReports bool, coreutils shell.CoreutilsMode) string {
 	var out bytes.Buffer
 	if err := bashDescriptionTpl.Execute(&out, bashDescriptionData{
 		BannedCommands:  strings.Join(blocked, ", "),
@@ -223,6 +224,7 @@ func bashDescription(attribution *config.Attribution, modelID string, blocked []
 		RgAvailable:     getRg() != "",
 		GhAvailable:     ghAvailable,
 		JobReports:      jobReports,
+		Coreutils:       coreutils != shell.CoreutilsOff,
 	}); err != nil {
 		// this should never happen.
 		panic("failed to execute bash description template: " + err.Error())
@@ -275,7 +277,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 	userSafe := userSafeCommands(perms)
 	return fantasy.NewAgentTool(
 		BashToolName,
-		string(bashDescription(attribution, modelID, blocked, jobs.Reports())),
+		string(bashDescription(attribution, modelID, blocked, jobs.Reports(), coreutils)),
 		func(ctx context.Context, params BashParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.Command == "" {
 				return fantasy.NewTextErrorResponse("missing command"), nil

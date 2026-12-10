@@ -394,7 +394,7 @@ type TUIOptions struct {
 	ScrollSpeed *float64        `json:"scroll_speed,omitempty" jsonschema:"description=Multiplier applied to mouse wheel scroll distance in the chat (1 is the default speed\\, lower values scroll slower\\, higher values scroll faster),default=1,example=2,example=3"`
 	Mouse       *bool           `json:"mouse,omitempty" jsonschema:"description=Enable terminal mouse capture for selection\\, clicks\\, and scrolling in the TUI. Disable to let the terminal emulator or tmux handle text selection and copy/paste,default=true"`
 	NerdFonts   *bool           `json:"nerd_fonts,omitempty" jsonschema:"description=Override Nerd Font glyph detection for the TUI: true forces glyphs on\\, false forces them off\\, and unset keeps automatic detection"`
-	KeyGlyphs   *bool           `json:"key_glyphs,omitempty" jsonschema:"description=Show ctrl\\, alt\\, and shift as glyphs (⌃ ⌥ ⇧) in key hints: true forces glyphs on\\, false forces them off\\, and unset keeps the platform default (glyphs on macOS\\, spelled out elsewhere)"`
+	KeyGlyphs   *bool           `json:"key_glyphs,omitempty" jsonschema:"description=Show ctrl\\, alt\\, and shift as glyphs (⌃ ⌥ ⇧) in key hints (off by default)"`
 	ExitBanner  ExitBanner      `json:"exit_banner,omitempty" jsonschema:"description=Exit banner style after quitting Crush,enum=default,enum=compact,enum=none,default=default"`
 	EditorMode  string          `json:"editor_mode,omitempty" jsonschema:"description=Editing mode of the prompt editor: emacs types as you go\\, vim is modal like vim\\, helix is modal like Helix (select first\\, then act).,enum=emacs,enum=vim,enum=helix,default=emacs"`
 	Verbosity   Verbosity       `json:"verbosity,omitempty" jsonschema:"description=How much of each turn the chat shows: max shows everything\\, medium folds thinking and read-only tools into an expandable summary\\, low folds everything between the prompt and the answer,enum=low,enum=medium,enum=max,default=max"`
@@ -611,9 +611,10 @@ type Options struct {
 	PinentryCacheTimeout *int                 `json:"pinentry_cache_timeout,omitempty" jsonschema:"description=Seconds Crush keeps an entered GPG passphrase in memory so repeated signing operations do not re-prompt. 0 (the default) disables it; gpg-agent's own cache applies regardless.,default=0,example=300"`
 	Prompts              PromptPaths          `json:"prompts,omitempty" jsonschema:"description=Files that replace Crush's built-in prompts\\, keyed by prompt name. A replacement is used verbatim\\, so anything the built-in template injected (skills\\, context files\\, LSP status) is lost unless the replacement asks for it too."`
 	Experimental         *ExperimentalOptions `json:"experimental,omitempty" jsonschema:"description=Experimental features. They are unfinished and may change or be removed in any release."`
-	Coreutils            CoreutilsMode        `json:"coreutils,omitempty" jsonschema:"description=How core utilities run in Crush shells.,enum=turtle,enum=system,enum=auto,enum=off,default=auto"`
+	Coreutils            CoreutilsMode        `json:"coreutils,omitempty" jsonschema:"description=How core utilities run in Crush shells.,enum=turtle,enum=system,enum=auto,enum=off,default=turtle"`
 	CacheWarming         bool                 `json:"cache_warming,omitempty" jsonschema:"description=Keep the provider prompt cache warm while a tool runs for a long time by sending small background requests,default=false"`
 	CacheWarmingInterval *int                 `json:"cache_warming_interval,omitempty" jsonschema:"description=Seconds a tool must run before each cache warming request. Keep it below the provider's cache lifetime.,default=240,example=240,example=3000"`
+	SavePlans            *bool                `json:"save_plans,omitempty" jsonschema:"description=Save each finished plan from the plan agent as a Markdown file in .crush/plans,default=true"`
 	DefaultMode          DefaultMode          `json:"default_mode,omitempty" jsonschema:"description=Mode Crush starts in. auto has a safety classifier decide each command the cheaper rules leave open\\, asking a human only when unsure; yolo and sysadmin skip permission prompts (sysadmin also allows dangerous commands)\\, plan starts the planning agent. The -y and -yy flags and --normal take precedence over yolo and sysadmin. crush run ignores this setting.,enum=normal,enum=auto,enum=yolo,enum=sysadmin,enum=plan,default=normal"`
 }
 
@@ -669,7 +670,7 @@ const (
 
 // DefaultCoreutils is the coreutils mode used when the configuration does
 // not specify one.
-const DefaultCoreutils = CoreutilsAuto
+const DefaultCoreutils = CoreutilsTurtle
 
 // GetCoreutils returns the configured coreutils mode, or DefaultCoreutils
 // when it is not set. Callers pass the result to the shell surfaces.
@@ -747,6 +748,12 @@ func (o *Options) GetPinentryIntegrated() bool {
 		return true
 	}
 	return *o.PinentryIntegrated
+}
+
+// GetSavePlans reports whether finished plans are saved to disk. Enabled
+// by default.
+func (o *Options) GetSavePlans() bool {
+	return o == nil || o.SavePlans == nil || *o.SavePlans
 }
 
 // GetPinentryCacheTimeout returns how long an entered GPG passphrase may

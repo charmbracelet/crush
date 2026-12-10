@@ -187,6 +187,7 @@ type coordinator struct {
 	lspManager   *lsp.Manager
 	notify       pubsub.Publisher[notify.Notification]
 	runComplete  pubsub.Publisher[notify.RunComplete]
+	planComplete pubsub.Publisher[notify.RunComplete]
 	toolProgress pubsub.Publisher[tools.ToolProgress]
 	interactive  bool
 	shellOwner   any
@@ -350,6 +351,13 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 			secondary: newPermissionHookDispatcher(opts.Config, opts.Messages),
 		})
 	}
+	if c.runComplete != nil {
+		c.planComplete = &planRunCompletePublisher{
+			workingDir: c.cfg.WorkingDir(),
+			downstream: c.runComplete,
+			enabled:    func() bool { return c.cfg.Config().Options.GetSavePlans() },
+		}
+	}
 
 	agentCfg, ok := opts.Config.Config().Agents[config.AgentCoder]
 	if !ok {
@@ -496,16 +504,15 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	// its model settings, and the model refresh below must all target the
 	// same agent even if SetMainAgent swaps the main agent mid-flight.
 	agent, agentName := c.activeAgent()
-	if err := c.updateAgentModels(ctx, agent, agentName); err != nil {
+	model, err := c.modelForSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.updateAgentModels(ctx, agent, agentName, model); err != nil {
 		return nil, fmt.Errorf("failed to update models: %w", err)
 	}
 	if err := c.refreshSkillPrompt(ctx, agent, agentName); err != nil {
 		slog.Error("Failed to rebuild system prompt after skill toggle", "error", err)
-	}
-
-	model, err := c.modelForSession(ctx, sessionID)
-	if err != nil {
-		return nil, err
 	}
 	maxTokens := model.CatwalkCfg.DefaultMaxTokens
 	if model.ModelCfg.MaxTokens != 0 {
@@ -588,8 +595,9 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 
 	c.askToSignInAgain(originalErr, model)
 
-	if hasLatest && c.runComplete != nil {
-		c.runComplete.PublishMustDeliver(ctx, pubsub.UpdatedEvent, latest)
+	completionPublisher := c.completionPublisher(agentName)
+	if hasLatest && completionPublisher != nil {
+		completionPublisher.PublishMustDeliver(ctx, pubsub.UpdatedEvent, latest)
 		// Signal to the dispatcher (backend.runAgent) that the
 		// authoritative terminal RunComplete for this run was already
 		// emitted, so it does not publish a duplicate fallback for the
@@ -1060,6 +1068,13 @@ func (c *coordinator) refreshSkillPrompt(ctx context.Context, agent SessionAgent
 	return nil
 }
 
+func (c *coordinator) completionPublisher(agentID string) pubsub.Publisher[notify.RunComplete] {
+	if agentID == config.AgentPlan {
+		return c.planComplete
+	}
+	return c.runComplete
+}
+
 func (c *coordinator) buildAgent(ctx context.Context, ready *errgroup.Group, prompt *prompt.Prompt, agent config.Agent, isSubAgent bool) (SessionAgent, error) {
 	return c.buildAgentWithModels(ctx, ready, prompt, agent, isSubAgent, nil)
 }
@@ -1097,7 +1112,7 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		Prompts:                c.promptTexts,
 		Tools:                  nil,
 		Notify:                 c.notify,
-		RunComplete:            c.runComplete,
+		RunComplete:            c.completionPublisher(agent.ID),
 		Hooks:                  c.hookRunner,
 		titles:                 &c.titles,
 		Ledger:                 c.ledger,
@@ -1131,7 +1146,7 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 	})
 
 	ready.Go(func() error {
-		tools, err := c.buildTools(initCtx, agent, isSubAgent)
+		tools, err := c.buildTools(initCtx, agent, isSubAgent, large)
 		if err != nil {
 			return err
 		}
@@ -1172,8 +1187,9 @@ func (c *coordinator) lspEnabled() bool {
 	return len(cfg.LSP) > 0 || cfg.Options.AutoLSP == nil || *cfg.Options.AutoLSP
 }
 
-// buildTools builds an agent's tools.
-func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubAgent bool) ([]fantasy.AgentTool, error) {
+// buildTools builds an agent's tools. The bash tool's attribution trailer
+// names the supplied model, the one the agent runs on.
+func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubAgent bool, model Model) ([]fantasy.AgentTool, error) {
 	allowed := c.effectiveToolNames(agent, isSubAgent)
 
 	var allTools []fantasy.AgentTool
@@ -1209,14 +1225,6 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		allTools = append(allTools, agenticFetchTool)
 	}
 
-	// Get the model name for the agent
-	modelID := ""
-	if modelCfg, ok := c.cfg.Config().Models[agent.Model]; ok {
-		if model := c.cfg.Config().GetModel(modelCfg.Provider, modelCfg.Model); model != nil {
-			modelID = model.ID
-		}
-	}
-
 	logFile := filepath.Join(c.cfg.Config().Options.DataDirectory, "logs", "crush.log")
 
 	jobs := tools.NewBackgroundJobs(c.shellOwner, c.sessions, c.roots)
@@ -1225,7 +1233,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	}
 	allTools = append(
 		allTools,
-		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, modelID, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, jobs, c.toolProgress),
+		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, model.ModelCfg.Model, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, jobs, c.toolProgress),
 		tools.NewCrushInfoTool(c.cfg, c.lspManager, c.skillsMgr.AllSkills(), c.skillsMgr.ActiveSkills(), c.skillTracker),
 		tools.NewCrushLogsTool(logFile),
 		tools.NewJobOutputTool(c.cfg.Config().Options.DataDirectory, jobs, c.toolProgress),
@@ -1241,13 +1249,6 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		tools.NewWriteTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
 	)
 	allTools = append(allTools, c.readTools(c.cfg.WorkingDir(), true)...)
-
-	// Memory recall is only offered where memory exists. A session that records
-	// nothing has nothing to recall, and the tool's description would be prompt
-	// weight paid on every request for no capability.
-	if c.ledger != nil && c.observesMemory(isSubAgent) {
-		allTools = append(allTools, tools.NewRecallTool(c.ledger, c.messages))
-	}
 
 	// Memory recall is only offered where memory exists. A session that records
 	// nothing has nothing to recall, and the tool's description would be prompt
@@ -1978,18 +1979,25 @@ func (c *coordinator) UpdateModels(ctx context.Context) error {
 		return err
 	}
 	agent, name := c.activeAgent()
-	return c.updateAgentModels(ctx, agent, name)
+	model, err := c.slotModel(config.SelectedModelTypeLarge, false)
+	if err != nil {
+		return err
+	}
+	return c.updateAgentModels(ctx, agent, name, model)
 }
 
 // updateAgentModels rebuilds the given agent's tools from the current
-// config. Models refresh on their own when the config moves.
-func (c *coordinator) updateAgentModels(ctx context.Context, agent SessionAgent, name string) error {
+// config, crediting model in the bash attribution trailer. The trailer is
+// last-writer-wins on the shared tool list: a turn continued outside a
+// run, such as a queued follow-up, reports whatever model was built last.
+// crush_info reads the running call's selection and is unaffected.
+func (c *coordinator) updateAgentModels(ctx context.Context, agent SessionAgent, name string, model Model) error {
 	agentCfg, ok := c.cfg.Config().Agents[name]
 	if !ok {
 		return fmt.Errorf("%w: %s", errMainAgentNotFound, name)
 	}
 
-	tools, err := c.buildTools(ctx, agentCfg, false)
+	tools, err := c.buildTools(ctx, agentCfg, false, model)
 	if err != nil {
 		return err
 	}

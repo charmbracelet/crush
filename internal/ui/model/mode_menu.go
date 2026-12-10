@@ -46,13 +46,15 @@ func (m *UI) openModeMenu(pressed bool) {
 		m.dialog.BringToFront(dialog.ModeMenuID)
 		return
 	}
-	m.dialog.OpenDialog(dialog.NewModeMenu(m.com, m.currentMode(), m.defaultMode(), m.modeMenuAnchor(), pressed))
+	menu := dialog.NewModeMenu(m.com, m.currentMode(), m.defaultMode(), m.modeMenuAnchor(), pressed)
+	menu.SetKeyPositions(m.keyenh.SupportsKeyDisambiguation())
+	m.dialog.OpenDialog(menu)
 }
 
 // defaultModes pairs each mode with the default_mode option that starts
 // Crush in it.
 var defaultModes = map[dialog.Mode]config.DefaultMode{
-	dialog.ModeCode:     config.DefaultModeNormal,
+	dialog.ModeNormal:   config.DefaultModeNormal,
 	dialog.ModePlan:     config.DefaultModePlan,
 	dialog.ModeAuto:     config.DefaultModeAuto,
 	dialog.ModeYolo:     config.DefaultModeYolo,
@@ -68,7 +70,7 @@ func (m *UI) defaultMode() dialog.Mode {
 			}
 		}
 	}
-	return dialog.ModeCode
+	return dialog.ModeNormal
 }
 
 // setDefaultMode makes mode the one Crush starts in, saved to the global
@@ -120,7 +122,7 @@ func (m *UI) currentMode() dialog.Mode {
 	case permission.PermissionModeYolo:
 		return dialog.ModeYolo
 	}
-	return dialog.ModeCode
+	return dialog.ModeNormal
 }
 
 // selectMode switches to the mode picked in the mode menu. Plan keeps the

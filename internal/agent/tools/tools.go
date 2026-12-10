@@ -3,13 +3,15 @@ package tools
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"os/exec"
 	"testing"
 
 	"charm.land/fantasy"
-
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 )
 
@@ -19,6 +21,7 @@ type (
 	supportsImagesKey   string
 	modelNameKey        string
 	channelContextKey   string
+	runModelKey         string
 )
 
 const (
@@ -32,6 +35,8 @@ const (
 	ModelNameContextKey modelNameKey = "model_name"
 	// ChannelContextKey is the key for the channel that originated the turn.
 	ChannelContextKey channelContextKey = "channel"
+	// RunModelContextKey is the key for the current call's model selection.
+	RunModelContextKey runModelKey = "run_model"
 )
 
 // getContextValue is a generic helper that retrieves a typed value from context.
@@ -72,6 +77,12 @@ func GetModelNameFromContext(ctx context.Context) string {
 	return getContextValue(ctx, ModelNameContextKey, "")
 }
 
+// GetRunModelFromContext retrieves the current call's model selection,
+// zero when the call set none.
+func GetRunModelFromContext(ctx context.Context) config.SelectedModel {
+	return getContextValue(ctx, RunModelContextKey, config.SelectedModel{})
+}
+
 // UnsupportedMediaResponse tells the model it cannot receive a tool's media.
 func UnsupportedMediaResponse(modelName string) fantasy.ToolResponse {
 	return fantasy.NewTextErrorResponse(fmt.Sprintf("This model (%s) does not support image data.", modelName))
@@ -79,9 +90,26 @@ func UnsupportedMediaResponse(modelName string) fantasy.ToolResponse {
 
 // NewPermissionDeniedResponse returns a tool response indicating the user
 // denied permission, with StopTurn set so the agent loop does not retry.
-func NewPermissionDeniedResponse() fantasy.ToolResponse {
+func NewPermissionDeniedResponse(metadata ...any) fantasy.ToolResponse {
 	resp := fantasy.NewTextErrorResponse("User denied permission")
 	resp.StopTurn = true
+	if len(metadata) > 0 {
+		resp = fantasy.WithResponseMetadata(resp, metadata[0])
+	}
+	return withToolOutcome(resp, message.ToolResultOutcomeDenied)
+}
+
+// withToolOutcome records presentation semantics alongside ordinary tool
+// metadata without overwriting fields the tool already set.
+func withToolOutcome(resp fantasy.ToolResponse, outcome message.ToolResultOutcome) fantasy.ToolResponse {
+	fields := map[string]json.RawMessage{}
+	if resp.Metadata != "" {
+		_ = json.Unmarshal([]byte(resp.Metadata), &fields)
+	}
+	encodedOutcome, _ := json.Marshal(outcome)
+	fields["outcome"] = encodedOutcome
+	encoded, _ := json.Marshal(fields)
+	resp.Metadata = string(encoded)
 	return resp
 }
 
@@ -90,15 +118,19 @@ func NewPermissionDeniedResponse() fantasy.ToolResponse {
 // model retries the same call in a new shape. A refusal the classifier
 // explained leaves the turn running so the model can pick another approach,
 // while a human denial still halts.
-func PermissionDeniedResponse(perms permission.Service, toolCallID string) fantasy.ToolResponse {
+func PermissionDeniedResponse(perms permission.Service, toolCallID string, metadata ...any) fantasy.ToolResponse {
 	reason := ""
 	if perms != nil {
 		reason = perms.DenialReason(toolCallID)
 	}
 	if reason == "" {
-		return NewPermissionDeniedResponse()
+		return NewPermissionDeniedResponse(metadata...)
 	}
-	return fantasy.NewTextErrorResponse("Permission denied: " + reason)
+	resp := fantasy.NewTextErrorResponse("Permission denied: " + reason)
+	if len(metadata) > 0 {
+		resp = fantasy.WithResponseMetadata(resp, metadata[0])
+	}
+	return withToolOutcome(resp, message.ToolResultOutcomeDenied)
 }
 
 // ghAvailable indicates whether the `gh` CLI is available on PATH.

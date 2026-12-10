@@ -36,6 +36,7 @@ func TestMessageToProtoToolResult(t *testing.T) {
 				MIMEType:   "image/png",
 				Metadata:   `{"file_path":"/tmp/x","content":"hi"}`,
 				IsError:    false,
+				Outcome:    message.ToolResultOutcomeInterrupted,
 			},
 		},
 	}
@@ -51,6 +52,7 @@ func TestMessageToProtoToolResult(t *testing.T) {
 	require.Equal(t, "image/png", tr.MIMEType)
 	require.Equal(t, `{"file_path":"/tmp/x","content":"hi"}`, tr.Metadata)
 	require.False(t, tr.IsError)
+	require.Equal(t, "interrupted", tr.Outcome)
 }
 
 // TestMCPChannelEventToProto_RoundTrip verifies that a channel push survives

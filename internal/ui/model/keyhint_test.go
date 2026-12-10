@@ -15,7 +15,7 @@ import (
 )
 
 // setKeyGlyphs applies the tui.key_glyphs option for the test and puts the
-// platform default back afterwards.
+// default back afterwards.
 func setKeyGlyphs(t *testing.T, on bool) {
 	t.Helper()
 	keyhint.Configure(&config.Config{Options: &config.Options{TUI: &config.TUIOptions{KeyGlyphs: &on}}})

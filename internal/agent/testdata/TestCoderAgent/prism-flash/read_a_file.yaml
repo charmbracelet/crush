@@ -6,100 +6,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 762
-    host: ""
-    body: '{"messages":[{"content":"You will generate a short title based on the first
-      message a user begins a conversation with.\n\n<rules>\n- Keep the title in the
-      same language that the user wrote their message in.\n- Ensure it is not more
-      than 50 characters long.\n- The title should be a summary of the user''s message.\n-
-      It should be one line long.\n- Do not use quotes or colons.\n- The entire text
-      you return will be used as the title.\n- Never return anything that is more
-      than one sentence (one line) long.\n</rules>\n\n /no_think","role":"system"},{"content":"Generate
-      a concise title for the following content:\n\nRead the go mod\n <think>\n\n</think>","role":"user"}],"model":"prism-flash","max_tokens":40,"stream_options":{"include_usage":true},"stream":true}'
-    headers:
-      Accept:
-      - application/json
-      Content-Type:
-      - application/json
-      User-Agent:
-      - Charm-Crush/devel (https://charm.land/crush)
-    url: https://hyper.charm.land/v1/chat/completions
-    method: POST
-  response:
-    proto: HTTP/2.0
-    proto_major: 2
-    proto_minor: 0
-    content_length: -1
-    uncompressed: true
-    body: |+
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"The"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" user wants a"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" title for"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" their"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" message \"Read the go mod"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"\". This is a short"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" message"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" asking"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" to read a"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" go"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":".mod"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" file ("},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"Go module file"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"). I"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" should"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" create a concise title in English"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":", under"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" 50 characters, summar"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"izing this"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"."},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"Read"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" the Go"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" module"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" file"},"finish_reason":null}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
-
-      data: {"id":"chatcmpl-c7d7b56ec5c7a4128c269a3a","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[],"usage":{"prompt_tokens":146,"completion_tokens":56,"total_tokens":202,"prompt_tokens_details":{"cached_tokens":128},"completion_tokens_details":{"reasoning_tokens":49},"cost":{"usd":0.00011460000000000001,"hypercredits":0.002292}}}
-
-      data: [DONE]
-
-    headers:
-      Content-Type:
-      - text/event-stream
-    status: 200 OK
-    code: 200
-    duration: 754.223125ms
-- id: 1
-  request:
-    proto: HTTP/1.1
-    proto_major: 1
-    proto_minor: 1
-    content_length: 35494
+    content_length: 36288
     host: ""
     body: "{\"messages\":[{\"content\":\"You are Crush, a powerful AI Assistant that
       runs in the CLI.\\n\\n<critical_rules>\\nThese rules override everything else.
@@ -348,9 +255,9 @@ interactions:
       the go mod\",\"role\":\"user\"}],\"model\":\"prism-flash\",\"max_tokens\":10000,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"bash\",\"strict\":false,\"description\":\"Execute
       shell commands; long-running commands automatically move to background and return
       a shell ID.\\n\\n<cross_platform>\\nUses mvdan/sh interpreter (Bash-compatible
-      on all platforms including Windows).\\nUse forward slashes for paths: \\\"ls
-      C:/foo/bar\\\" not \\\"ls C:\\\\foo\\\\bar\\\".\\nCommon shell builtins and
-      core utils available on Windows.\\n</cross_platform>\\n\\n<execution_steps>\\n1.
+      on all platforms including Windows).\\nAlways use forward slashes for paths:
+      \\\"ls C:/foo/bar\\\" not \\\"ls C:\\\\foo\\\\bar\\\".\\nThe following coreutils
+      are built in, so they behave the same on every\\nplatform, including Windows:\\nbase32|base64|basename|cat|chgrp|chmod|chown|cksum|cmp|comm|compress|cp|csplit|cut|date|dd|diff|dirname|du|env|expand|expr|find|fold|grep|gunzip|gzcat|gzip|head|id|install|join|link|ln|logname|ls|md5sum|mkdir|mktemp|mv|nice|nl|nohup|nproc|od|paste|patch|pr|printenv|readlink|realpath|rm|rmdir|sed|seq|sha1sum|sha224sum|sha256sum|sha384sum|sha512sum|shasum|shuf|sleep|sort|split|stat|strings|sync|tac|tail|tar|tee|time|timeout|touch|tr|truncate|uname|uncompress|unexpand|uniq|unlink|unzip|uudecode|uuencode|wc|which|whoami|xargs|yes|zcat|zip\\n</cross_platform>\\n\\n<execution_steps>\\n1.
       Directory Verification: If creating directories/files, use LS tool to verify
       parent exists\\n2. Security Check: Dangerous commands (alias, aria2c, axel,
       chrome, curl, curlie, firefox, http-prompt, httpie, links, lynx, nc, safari,
@@ -395,7 +302,9 @@ interactions:
       own\\n  * Any command expected to run indefinitely\\n- Commands that should
       NOT run in background:\\n  * Build commands (e.g., `npm run build`, `go build`)\\n
       \ * Test suites (e.g., `npm test`, `pytest`)\\n  * Git operations\\n  * File
-      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<git_message_quality>\\nThese
+      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<interactive_execution>\\n-
+      Commands that need a terminal (prompts for input, logins, passwords,\\n  confirmations,
+      or full-screen TUIs) belong in the terminal tool, not here.\\n</interactive_execution>\\n\\n<git_message_quality>\\nThese
       rules apply whenever creating or updating commit messages, PR titles, or PR
       bodies:\\n\\n- Messages MUST be understandable to someone unfamiliar with the
       codebase.\\n- Before creating or updating a message, verify this litmus test:
@@ -538,25 +447,27 @@ interactions:
     content_length: -1
     uncompressed: true
     body: |+
-      data: {"id":"chatcmpl-364b45f4505636f304cd55d5","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-26961234bffbc14b70f0ae6b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-364b45f4505636f304cd55d5","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"The"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-26961234bffbc14b70f0ae6b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_d3fe4a0c03294f68a6141188","type":"function","index":0,"function":{"name":"glob","arguments":""}}]},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-364b45f4505636f304cd55d5","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" user wants me to read the go.mod file. Working"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-26961234bffbc14b70f0ae6b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{"}}]},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-364b45f4505636f304cd55d5","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" directory is /tmp/crush-test/TestCoderAgent/prism"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-26961234bffbc14b70f0ae6b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"pattern\":"}}]},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-364b45f4505636f304cd55d5","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"-flash/read_a_file."},"finish_reason":null}]}
+      data: {"id":"chatcmpl-26961234bffbc14b70f0ae6b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\""}}]},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-364b45f4505636f304cd55d5","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"id":"chatcmpl-tool-b05a54d9e41346398d95482dc3bf0e90","type":"function","index":0,"function":{"name":"glob","arguments":""}}]},"finish_reason":null}]}
+      data: {"id":"chatcmpl-26961234bffbc14b70f0ae6b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"go"}}]},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-364b45f4505636f304cd55d5","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{"}}]},"finish_reason":null}]}
+      data: {"id":"chatcmpl-26961234bffbc14b70f0ae6b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":".mod"}}]},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-364b45f4505636f304cd55d5","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"pattern\": \"go.mod\"}"}}]},"finish_reason":null}]}
+      data: {"id":"chatcmpl-26961234bffbc14b70f0ae6b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\""}}]},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-364b45f4505636f304cd55d5","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+      data: {"id":"chatcmpl-26961234bffbc14b70f0ae6b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-364b45f4505636f304cd55d5","object":"chat.completion.chunk","created":1795923250,"model":"prism-flash","choices":[],"usage":{"prompt_tokens":8103,"completion_tokens":41,"total_tokens":8144,"completion_tokens_details":{"reasoning_tokens":29},"cost":{"usd":0.00215600236,"hypercredits":0.0431200472}}}
+      data: {"id":"chatcmpl-26961234bffbc14b70f0ae6b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+      data: {"id":"chatcmpl-26961234bffbc14b70f0ae6b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[],"usage":{"prompt_tokens":8807,"completion_tokens":39,"total_tokens":8846,"prompt_tokens_details":{"cached_tokens":512},"cost":{"usd":0.0028038,"hypercredits":0.056075999999999994}}}
 
       data: [DONE]
 
@@ -565,13 +476,146 @@ interactions:
       - text/event-stream
     status: 200 OK
     code: 200
-    duration: 803.918125ms
+    duration: 1.047705958s
+- id: 1
+  request:
+    proto: HTTP/1.1
+    proto_major: 1
+    proto_minor: 1
+    content_length: 762
+    host: ""
+    body: '{"messages":[{"content":"You will generate a short title based on the first
+      message a user begins a conversation with.\n\n<rules>\n- Keep the title in the
+      same language that the user wrote their message in.\n- Ensure it is not more
+      than 50 characters long.\n- The title should be a summary of the user''s message.\n-
+      It should be one line long.\n- Do not use quotes or colons.\n- The entire text
+      you return will be used as the title.\n- Never return anything that is more
+      than one sentence (one line) long.\n</rules>\n\n /no_think","role":"system"},{"content":"Generate
+      a concise title for the following content:\n\nRead the go mod\n <think>\n\n</think>","role":"user"}],"model":"prism-flash","max_tokens":40,"stream_options":{"include_usage":true},"stream":true}'
+    headers:
+      Accept:
+      - application/json
+      Content-Type:
+      - application/json
+      User-Agent:
+      - Charm-Crush/devel (https://charm.land/crush)
+    url: https://hyper.charm.land/v1/chat/completions
+    method: POST
+  response:
+    proto: HTTP/2.0
+    proto_major: 2
+    proto_minor: 0
+    content_length: -1
+    uncompressed: true
+    body: |+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"The"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" user wants me to generate a"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" concise title for"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" the content"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" \"Read the go mod\"."},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" The"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" title"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" should be in"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" the same language as the message"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" (English), not"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" more than 50 characters,"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" summarize"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" the message"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":", be"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" one line, no"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" quotes or colons.\n\nThe"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" message is about"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" reading/"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"under"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"standing a"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" go.mod"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" file ("},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"Go module file"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":")."},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"\n\nPossible"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" titles:\n- \"Understanding"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" Go Module Files"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"\"\n- \"Reading the"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" go.mod File"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"\"\n- \"Go"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" Module"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" File Overview"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"\"\n\nI"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"'ll go with something concise"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" like \"Understanding"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" the Go"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" Module"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" File\" -"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" that's under"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" 50"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" characters."},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"Understanding the Go"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" Mod"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" File"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+      data: {"id":"chatcmpl-6da4156758a83e0661e44d2b","object":"chat.completion.chunk","created":1796861809,"model":"prism-flash","choices":[],"usage":{"prompt_tokens":146,"completion_tokens":124,"total_tokens":270,"prompt_tokens_details":{"cached_tokens":128},"completion_tokens_details":{"reasoning_tokens":117},"cost":{"usd":0.0001,"hypercredits":0.002}}}
+
+      data: [DONE]
+
+    headers:
+      Content-Type:
+      - text/event-stream
+    status: 200 OK
+    code: 200
+    duration: 1.015856333s
 - id: 2
   request:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 35967
+    content_length: 36584
     host: ""
     body: "{\"messages\":[{\"content\":\"You are Crush, a powerful AI Assistant that
       runs in the CLI.\\n\\n<critical_rules>\\nThese rules override everything else.
@@ -817,14 +861,12 @@ interactions:
       tasks that would benefit from a todo list please use the \\\"todos\\\" tool
       to create one.\\nIf not, please feel free to ignore. Again do not mention this
       message to the user.</system_reminder>\",\"role\":\"user\"},{\"content\":\"Read
-      the go mod\",\"role\":\"user\"},{\"tool_calls\":[{\"id\":\"chatcmpl-tool-b05a54d9e41346398d95482dc3bf0e90\",\"function\":{\"arguments\":\"{\\\"pattern\\\":
-      \\\"go.mod\\\"}\",\"name\":\"glob\"},\"type\":\"function\"}],\"role\":\"assistant\",\"reasoning_content\":\"The
-      user wants me to read the go.mod file. Working directory is /tmp/crush-test/TestCoderAgent/prism-flash/read_a_file.\"},{\"content\":\"/tmp/crush-test/TestCoderAgent/prism-flash/read_a_file/go.mod\",\"tool_call_id\":\"chatcmpl-tool-b05a54d9e41346398d95482dc3bf0e90\",\"role\":\"tool\"}],\"model\":\"prism-flash\",\"max_tokens\":10000,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"bash\",\"strict\":false,\"description\":\"Execute
+      the go mod\",\"role\":\"user\"},{\"tool_calls\":[{\"id\":\"call_d3fe4a0c03294f68a6141188\",\"function\":{\"arguments\":\"{\\\"pattern\\\":\\\"go.mod\\\"}\",\"name\":\"glob\"},\"type\":\"function\"}],\"role\":\"assistant\"},{\"content\":\"/tmp/crush-test/TestCoderAgent/prism-flash/read_a_file/go.mod\",\"tool_call_id\":\"call_d3fe4a0c03294f68a6141188\",\"role\":\"tool\"}],\"model\":\"prism-flash\",\"max_tokens\":10000,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"bash\",\"strict\":false,\"description\":\"Execute
       shell commands; long-running commands automatically move to background and return
       a shell ID.\\n\\n<cross_platform>\\nUses mvdan/sh interpreter (Bash-compatible
-      on all platforms including Windows).\\nUse forward slashes for paths: \\\"ls
-      C:/foo/bar\\\" not \\\"ls C:\\\\foo\\\\bar\\\".\\nCommon shell builtins and
-      core utils available on Windows.\\n</cross_platform>\\n\\n<execution_steps>\\n1.
+      on all platforms including Windows).\\nAlways use forward slashes for paths:
+      \\\"ls C:/foo/bar\\\" not \\\"ls C:\\\\foo\\\\bar\\\".\\nThe following coreutils
+      are built in, so they behave the same on every\\nplatform, including Windows:\\nbase32|base64|basename|cat|chgrp|chmod|chown|cksum|cmp|comm|compress|cp|csplit|cut|date|dd|diff|dirname|du|env|expand|expr|find|fold|grep|gunzip|gzcat|gzip|head|id|install|join|link|ln|logname|ls|md5sum|mkdir|mktemp|mv|nice|nl|nohup|nproc|od|paste|patch|pr|printenv|readlink|realpath|rm|rmdir|sed|seq|sha1sum|sha224sum|sha256sum|sha384sum|sha512sum|shasum|shuf|sleep|sort|split|stat|strings|sync|tac|tail|tar|tee|time|timeout|touch|tr|truncate|uname|uncompress|unexpand|uniq|unlink|unzip|uudecode|uuencode|wc|which|whoami|xargs|yes|zcat|zip\\n</cross_platform>\\n\\n<execution_steps>\\n1.
       Directory Verification: If creating directories/files, use LS tool to verify
       parent exists\\n2. Security Check: Dangerous commands (alias, aria2c, axel,
       chrome, curl, curlie, firefox, http-prompt, httpie, links, lynx, nc, safari,
@@ -869,7 +911,9 @@ interactions:
       own\\n  * Any command expected to run indefinitely\\n- Commands that should
       NOT run in background:\\n  * Build commands (e.g., `npm run build`, `go build`)\\n
       \ * Test suites (e.g., `npm test`, `pytest`)\\n  * Git operations\\n  * File
-      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<git_message_quality>\\nThese
+      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<interactive_execution>\\n-
+      Commands that need a terminal (prompts for input, logins, passwords,\\n  confirmations,
+      or full-screen TUIs) belong in the terminal tool, not here.\\n</interactive_execution>\\n\\n<git_message_quality>\\nThese
       rules apply whenever creating or updating commit messages, PR titles, or PR
       bodies:\\n\\n- Messages MUST be understandable to someone unfamiliar with the
       codebase.\\n- Before creating or updating a message, verify this litmus test:
@@ -1012,17 +1056,31 @@ interactions:
     content_length: -1
     uncompressed: true
     body: |+
-      data: {"id":"chatcmpl-ef438b0b0e1e457db44908a4","object":"chat.completion.chunk","created":1795923252,"model":"prism-flash","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-0df24d6fae90ee358e9954be","object":"chat.completion.chunk","created":1796861810,"model":"prism-flash","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-ef438b0b0e1e457db44908a4","object":"chat.completion.chunk","created":1795923252,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"id":"chatcmpl-tool-10198f33faf94e80b7c22c56cc7083e6","type":"function","index":0,"function":{"name":"view","arguments":""}}]},"finish_reason":null}]}
+      data: {"id":"chatcmpl-0df24d6fae90ee358e9954be","object":"chat.completion.chunk","created":1796861810,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_3fa149d6b33b4191883accda","type":"function","index":0,"function":{"name":"view","arguments":""}}]},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-ef438b0b0e1e457db44908a4","object":"chat.completion.chunk","created":1795923252,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"file_path\": \"/tmp/crush-test/Test"}}]},"finish_reason":null}]}
+      data: {"id":"chatcmpl-0df24d6fae90ee358e9954be","object":"chat.completion.chunk","created":1796861810,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{"}}]},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-ef438b0b0e1e457db44908a4","object":"chat.completion.chunk","created":1795923252,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"CoderAgent/prism-flash/read_a_file/go.mod\"}"}}]},"finish_reason":null}]}
+      data: {"id":"chatcmpl-0df24d6fae90ee358e9954be","object":"chat.completion.chunk","created":1796861810,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"file_path\":"}}]},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-ef438b0b0e1e457db44908a4","object":"chat.completion.chunk","created":1795923252,"model":"prism-flash","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+      data: {"id":"chatcmpl-0df24d6fae90ee358e9954be","object":"chat.completion.chunk","created":1796861810,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\""}}]},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-ef438b0b0e1e457db44908a4","object":"chat.completion.chunk","created":1795923252,"model":"prism-flash","choices":[],"usage":{"prompt_tokens":8163,"completion_tokens":25,"total_tokens":8188,"prompt_tokens_details":{"cached_tokens":7936},"cost":{"usd":0.00111756284,"hypercredits":0.0223512568}}}
+      data: {"id":"chatcmpl-0df24d6fae90ee358e9954be","object":"chat.completion.chunk","created":1796861810,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"/tmp/crush-test"}}]},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-0df24d6fae90ee358e9954be","object":"chat.completion.chunk","created":1796861810,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"/TestCoderAgent/pr"}}]},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-0df24d6fae90ee358e9954be","object":"chat.completion.chunk","created":1796861810,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"ism-flash/read_a"}}]},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-0df24d6fae90ee358e9954be","object":"chat.completion.chunk","created":1796861810,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"_file/go.mod"}}]},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-0df24d6fae90ee358e9954be","object":"chat.completion.chunk","created":1796861810,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\""}}]},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-0df24d6fae90ee358e9954be","object":"chat.completion.chunk","created":1796861810,"model":"prism-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-0df24d6fae90ee358e9954be","object":"chat.completion.chunk","created":1796861810,"model":"prism-flash","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+      data: {"id":"chatcmpl-0df24d6fae90ee358e9954be","object":"chat.completion.chunk","created":1796861810,"model":"prism-flash","choices":[],"usage":{"prompt_tokens":8876,"completion_tokens":58,"total_tokens":8934,"prompt_tokens_details":{"cached_tokens":8832},"cost":{"usd":0.00035545999999999993,"hypercredits":0.007109199999999999}}}
 
       data: [DONE]
 
@@ -1031,13 +1089,13 @@ interactions:
       - text/event-stream
     status: 200 OK
     code: 200
-    duration: 641.880375ms
+    duration: 1.0130315s
 - id: 3
   request:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 36384
+    content_length: 36966
     host: ""
     body: "{\"messages\":[{\"content\":\"You are Crush, a powerful AI Assistant that
       runs in the CLI.\\n\\n<critical_rules>\\nThese rules override everything else.
@@ -1283,16 +1341,13 @@ interactions:
       tasks that would benefit from a todo list please use the \\\"todos\\\" tool
       to create one.\\nIf not, please feel free to ignore. Again do not mention this
       message to the user.</system_reminder>\",\"role\":\"user\"},{\"content\":\"Read
-      the go mod\",\"role\":\"user\"},{\"tool_calls\":[{\"id\":\"chatcmpl-tool-b05a54d9e41346398d95482dc3bf0e90\",\"function\":{\"arguments\":\"{\\\"pattern\\\":
-      \\\"go.mod\\\"}\",\"name\":\"glob\"},\"type\":\"function\"}],\"role\":\"assistant\",\"reasoning_content\":\"The
-      user wants me to read the go.mod file. Working directory is /tmp/crush-test/TestCoderAgent/prism-flash/read_a_file.\"},{\"content\":\"/tmp/crush-test/TestCoderAgent/prism-flash/read_a_file/go.mod\",\"tool_call_id\":\"chatcmpl-tool-b05a54d9e41346398d95482dc3bf0e90\",\"role\":\"tool\"},{\"tool_calls\":[{\"id\":\"chatcmpl-tool-10198f33faf94e80b7c22c56cc7083e6\",\"function\":{\"arguments\":\"{\\\"file_path\\\":
-      \\\"/tmp/crush-test/TestCoderAgent/prism-flash/read_a_file/go.mod\\\"}\",\"name\":\"view\"},\"type\":\"function\"}],\"role\":\"assistant\"},{\"content\":\"<file>\\n
-      \    1|module example.com/testproject\\n     2|\\n     3|go 1.23\\n     4|\\n</file>\\n\",\"tool_call_id\":\"chatcmpl-tool-10198f33faf94e80b7c22c56cc7083e6\",\"role\":\"tool\"}],\"model\":\"prism-flash\",\"max_tokens\":10000,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"bash\",\"strict\":false,\"description\":\"Execute
+      the go mod\",\"role\":\"user\"},{\"tool_calls\":[{\"id\":\"call_d3fe4a0c03294f68a6141188\",\"function\":{\"arguments\":\"{\\\"pattern\\\":\\\"go.mod\\\"}\",\"name\":\"glob\"},\"type\":\"function\"}],\"role\":\"assistant\"},{\"content\":\"/tmp/crush-test/TestCoderAgent/prism-flash/read_a_file/go.mod\",\"tool_call_id\":\"call_d3fe4a0c03294f68a6141188\",\"role\":\"tool\"},{\"tool_calls\":[{\"id\":\"call_3fa149d6b33b4191883accda\",\"function\":{\"arguments\":\"{\\\"file_path\\\":\\\"/tmp/crush-test/TestCoderAgent/prism-flash/read_a_file/go.mod\\\"}\",\"name\":\"view\"},\"type\":\"function\"}],\"role\":\"assistant\"},{\"content\":\"<file>\\n
+      \    1|module example.com/testproject\\n     2|\\n     3|go 1.23\\n     4|\\n</file>\\n\",\"tool_call_id\":\"call_3fa149d6b33b4191883accda\",\"role\":\"tool\"}],\"model\":\"prism-flash\",\"max_tokens\":10000,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"bash\",\"strict\":false,\"description\":\"Execute
       shell commands; long-running commands automatically move to background and return
       a shell ID.\\n\\n<cross_platform>\\nUses mvdan/sh interpreter (Bash-compatible
-      on all platforms including Windows).\\nUse forward slashes for paths: \\\"ls
-      C:/foo/bar\\\" not \\\"ls C:\\\\foo\\\\bar\\\".\\nCommon shell builtins and
-      core utils available on Windows.\\n</cross_platform>\\n\\n<execution_steps>\\n1.
+      on all platforms including Windows).\\nAlways use forward slashes for paths:
+      \\\"ls C:/foo/bar\\\" not \\\"ls C:\\\\foo\\\\bar\\\".\\nThe following coreutils
+      are built in, so they behave the same on every\\nplatform, including Windows:\\nbase32|base64|basename|cat|chgrp|chmod|chown|cksum|cmp|comm|compress|cp|csplit|cut|date|dd|diff|dirname|du|env|expand|expr|find|fold|grep|gunzip|gzcat|gzip|head|id|install|join|link|ln|logname|ls|md5sum|mkdir|mktemp|mv|nice|nl|nohup|nproc|od|paste|patch|pr|printenv|readlink|realpath|rm|rmdir|sed|seq|sha1sum|sha224sum|sha256sum|sha384sum|sha512sum|shasum|shuf|sleep|sort|split|stat|strings|sync|tac|tail|tar|tee|time|timeout|touch|tr|truncate|uname|uncompress|unexpand|uniq|unlink|unzip|uudecode|uuencode|wc|which|whoami|xargs|yes|zcat|zip\\n</cross_platform>\\n\\n<execution_steps>\\n1.
       Directory Verification: If creating directories/files, use LS tool to verify
       parent exists\\n2. Security Check: Dangerous commands (alias, aria2c, axel,
       chrome, curl, curlie, firefox, http-prompt, httpie, links, lynx, nc, safari,
@@ -1337,7 +1392,9 @@ interactions:
       own\\n  * Any command expected to run indefinitely\\n- Commands that should
       NOT run in background:\\n  * Build commands (e.g., `npm run build`, `go build`)\\n
       \ * Test suites (e.g., `npm test`, `pytest`)\\n  * Git operations\\n  * File
-      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<git_message_quality>\\nThese
+      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<interactive_execution>\\n-
+      Commands that need a terminal (prompts for input, logins, passwords,\\n  confirmations,
+      or full-screen TUIs) belong in the terminal tool, not here.\\n</interactive_execution>\\n\\n<git_message_quality>\\nThese
       rules apply whenever creating or updating commit messages, PR titles, or PR
       bodies:\\n\\n- Messages MUST be understandable to someone unfamiliar with the
       codebase.\\n- Before creating or updating a message, verify this litmus test:
@@ -1480,17 +1537,19 @@ interactions:
     content_length: -1
     uncompressed: true
     body: |+
-      data: {"id":"chatcmpl-2ce0554aad63a369579267d8","object":"chat.completion.chunk","created":1795923253,"model":"prism-flash","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-41e57e18c8cb8d0c3bfa129f","object":"chat.completion.chunk","created":1796861811,"model":"prism-flash","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-2ce0554aad63a369579267d8","object":"chat.completion.chunk","created":1795923253,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"go.mod contents:\n\n- **Module**: `example"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-41e57e18c8cb8d0c3bfa129f","object":"chat.completion.chunk","created":1796861811,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"```"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-2ce0554aad63a369579267d8","object":"chat.completion.chunk","created":1795923253,"model":"prism-flash","choices":[{"index":0,"delta":{"content":".com/testproject`\n- **Go version**: 1."},"finish_reason":null}]}
+      data: {"id":"chatcmpl-41e57e18c8cb8d0c3bfa129f","object":"chat.completion.chunk","created":1796861811,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"\nmodule example.com/testproject"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-2ce0554aad63a369579267d8","object":"chat.completion.chunk","created":1795923253,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"23\n- No dependencies"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-41e57e18c8cb8d0c3bfa129f","object":"chat.completion.chunk","created":1796861811,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"\n\ngo 1.23"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-2ce0554aad63a369579267d8","object":"chat.completion.chunk","created":1795923253,"model":"prism-flash","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+      data: {"id":"chatcmpl-41e57e18c8cb8d0c3bfa129f","object":"chat.completion.chunk","created":1796861811,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"\n```"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-2ce0554aad63a369579267d8","object":"chat.completion.chunk","created":1795923253,"model":"prism-flash","choices":[],"usage":{"prompt_tokens":8227,"completion_tokens":29,"total_tokens":8256,"prompt_tokens_details":{"cached_tokens":7936},"cost":{"usd":0.0011365929199999999,"hypercredits":0.022731858399999996}}}
+      data: {"id":"chatcmpl-41e57e18c8cb8d0c3bfa129f","object":"chat.completion.chunk","created":1796861811,"model":"prism-flash","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+      data: {"id":"chatcmpl-41e57e18c8cb8d0c3bfa129f","object":"chat.completion.chunk","created":1796861811,"model":"prism-flash","choices":[],"usage":{"prompt_tokens":8974,"completion_tokens":16,"total_tokens":8990,"prompt_tokens_details":{"cached_tokens":8832},"cost":{"usd":0.00033277999999999997,"hypercredits":0.006655599999999999}}}
 
       data: [DONE]
 
@@ -1499,4 +1558,4 @@ interactions:
       - text/event-stream
     status: 200 OK
     code: 200
-    duration: 908.475459ms
+    duration: 796.160917ms

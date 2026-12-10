@@ -1,8 +1,8 @@
 ---
 title: Logging
-summary: Crush writes logs to a file in your project and bundles CLI commands for reading them.
-description: Find Crush's log file, tail and follow logs from the CLI, and turn on debug logging when you need more detail.
-tags: logging, debugging, cli, troubleshooting
+summary: Read project logs, follow live output, and increase diagnostic detail when something goes wrong.
+description: Locate Crush project logs and use crush logs with --tail and --follow, or enable detailed agent and LSP logging with --debug, option debug, and option debug-lsp.
+tags: Logging, crush logs, debug, debug-lsp
 ---
 
 Sometimes you need to look at logs. Luckily, Crush logs all sorts of
@@ -27,6 +27,7 @@ Want more logging? Run `crush` with the `--debug` flag, or enable it in your
 <code-group>
 
 ```bash title="crushrc"
+# crushrc
 option debug true
 option debug-lsp true
 ```
@@ -38,3 +39,4 @@ option debug-lsp true
 ```
 
 </code-group>
+

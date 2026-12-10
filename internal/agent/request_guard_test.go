@@ -734,6 +734,7 @@ func TestCancelledTurnRecordsToolAsInterrupted(t *testing.T) {
 	require.Len(t, results, 1)
 	require.True(t, results[0].IsError)
 	require.Equal(t, interruptedToolCallResult, results[0].Content)
+	require.Equal(t, message.ToolResultOutcomeInterrupted, results[0].Outcome)
 	// The stored call and reply bracket the run, so a reloaded session
 	// shows the same duration the live one did.
 	require.Len(t, calls, 1)

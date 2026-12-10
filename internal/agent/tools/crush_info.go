@@ -34,17 +34,17 @@ func NewCrushInfoTool(
 		CrushInfoToolName,
 		crushInfoDescription,
 		func(ctx context.Context, _ CrushInfoParams, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
-			return fantasy.NewTextResponse(buildCrushInfo(cfg, lspManager, allSkills, activeSkills, skillTracker)), nil
+			return fantasy.NewTextResponse(buildCrushInfo(ctx, cfg, lspManager, allSkills, activeSkills, skillTracker)), nil
 		},
 	)
 }
 
-func buildCrushInfo(cfg *config.ConfigStore, lspManager *lsp.Manager, allSkills []*skills.Skill, activeSkills []*skills.Skill, skillTracker *skills.Tracker) string {
+func buildCrushInfo(ctx context.Context, cfg *config.ConfigStore, lspManager *lsp.Manager, allSkills []*skills.Skill, activeSkills []*skills.Skill, skillTracker *skills.Tracker) string {
 	var b strings.Builder
 
 	writeConfigFiles(&b, cfg)
 	writeConfigStaleness(&b, cfg)
-	writeModels(&b, cfg)
+	writeModels(&b, cfg, GetRunModelFromContext(ctx))
 	writeProviders(&b, cfg)
 	writeLSP(&b, lspManager, cfg)
 	writeMCP(&b, mcp.GetStates(), cfg)
@@ -97,18 +97,24 @@ func writeConfigStaleness(b *strings.Builder, cfg *config.ConfigStore) {
 	b.WriteString("\n")
 }
 
-func writeModels(b *strings.Builder, cfg *config.ConfigStore) {
+// writeModels reports the model selections, with run, the model the
+// current call runs on, overriding the configured large selection.
+func writeModels(b *strings.Builder, cfg *config.ConfigStore, run config.SelectedModel) {
 	c := cfg.Config()
-	if len(c.Models) == 0 && (c.AutoMode == nil || c.AutoMode.Classifier == nil) {
+	large, hasLarge := c.Models[config.SelectedModelTypeLarge]
+	if run.Model != "" {
+		large, hasLarge = run, true
+	}
+	small, hasSmall := c.Models[config.SelectedModelTypeSmall]
+	if !hasLarge && !hasSmall && (c.AutoMode == nil || c.AutoMode.Classifier == nil) {
 		return
 	}
 	b.WriteString("[model]\n")
-	for _, typ := range []config.SelectedModelType{config.SelectedModelTypeLarge, config.SelectedModelTypeSmall} {
-		m, ok := c.Models[typ]
-		if !ok {
-			continue
-		}
-		fmt.Fprintf(b, "%s = %s (%s)\n", typ, m.Model, m.Provider)
+	if hasLarge {
+		fmt.Fprintf(b, "%s = %s (%s)\n", config.SelectedModelTypeLarge, large.Model, large.Provider)
+	}
+	if hasSmall {
+		fmt.Fprintf(b, "%s = %s (%s)\n", config.SelectedModelTypeSmall, small.Model, small.Provider)
 	}
 	// The classifier is a slot like the other two, but it is stored under
 	// auto_mode.classifier rather than the models map.

@@ -125,12 +125,14 @@ func (m *UI) updateHistoryDraft(oldValue string) {
 // whether the current textarea value starts with "!". The "!" prefix
 // is stripped when entering bang mode and re-added when leaving it so
 // the visible text always reflects the correct state. A second "!"
-// while already in bang mode engages the interactive terminal ("!!").
+// while already in bang mode engages the interactive terminal ("!!"),
+// and a third makes it private ("!!!").
 func (m *UI) syncBangModeFromTextarea() {
 	val := m.prompt.Value()
 	hasBang := strings.HasPrefix(val, "!")
 	if hasBang {
 		if m.bangMode {
+			m.privateBang = m.interactiveBang
 			m.interactiveBang = true
 		}
 		m.bangMode = true
@@ -140,6 +142,7 @@ func (m *UI) syncBangModeFromTextarea() {
 	} else if m.bangMode {
 		m.bangMode = false
 		m.interactiveBang = false
+		m.privateBang = false
 		m.bangWasEmpty = false
 	}
 	m.setEditorPrompt(m.permModeCached())

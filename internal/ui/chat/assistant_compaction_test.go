@@ -253,7 +253,7 @@ func TestCompactionCardShowsTheWholeTranscriptPath(t *testing.T) {
 
 	out := ansi.Strip(item.RawRender(40))
 
-	require.Contains(t, out, "Full transcript: ~/")
+	require.Contains(t, out, "Full transcript: ~"+string(filepath.Separator))
 	require.NotContains(t, out, home.Dir())
 	var joined strings.Builder
 	for line := range strings.SplitSeq(out, "\n") {

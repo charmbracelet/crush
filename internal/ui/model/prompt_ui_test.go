@@ -115,7 +115,7 @@ func TestStatusShowsEditorMode(t *testing.T) {
 	st.SetMode(uiInputModePlan, permission.PermissionModeNormal)
 	st.SetEditorMode("INSERT")
 	badge := ansi.Strip(st.modeBadge())
-	require.Less(t, strings.Index(badge, "INSERT"), strings.Index(badge, "PLAN MODE"))
+	require.Less(t, strings.Index(badge, "INSERT"), strings.Index(badge, "PLAN"))
 }
 
 // The which-key popup of pending keys is drawn at the screen's far right,

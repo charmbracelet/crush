@@ -9,7 +9,7 @@ At any moment either you or the user holds a terminal's keyboard. The wait param
 
 <actions>
 - start: run a command in a new terminal session. Blocks for the user by default (see above); with wait: false it returns a session ID immediately and the user gets a read-only view.
-- read: show the session's current screen, its status (running / exited with code), its size, and the cursor position (reported even when the program hid its cursor), plus the working directory it last reported and whether a full-screen TUI is drawing. include_scrollback adds everything that scrolled off; wait_seconds blocks until the session exits or the keyboard changes hands. It also says who holds the keyboard.
+- read: show the session's current screen, its status (running / exited with code), its size, and the cursor position (reported even when the program hid its cursor), plus the working directory it last reported and whether a full-screen TUI is drawing. include_scrollback adds everything that scrolled off; wait_seconds blocks until the session exits or the keyboard changes hands; wait_for returns as soon as that exact text is on the screen (a prompt like "Password:"), which beats guessing settle_ms or reading in a loop. It also says who holds the keyboard.
 - write: drive the session. Send literal text (text), named keys (keys), and/or a mouse event (mouse), then it returns the screen after the session has redrawn (settle_ms, default 250). Writes are not echoed back on their own.
 - paste: send text as a paste. When the program enabled bracketed paste mode the text is wrapped in paste markers, so a multi-line paste is inserted into an editor or command line instead of being executed line by line. Prefer this over write for multi-line text.
 - kill: terminate the session and get its final transcript (screen, scrollback, exit code). The terminal closes in the UI.
@@ -17,7 +17,7 @@ At any moment either you or the user holds a terminal's keyboard. The wait param
 - take: ask the user for the keyboard of a terminal they hold: one they opened themselves, or one you handed them. The user approves it like any other permission; then you drive it and they watch.
 </actions>
 
-Each write and paste asks the user for permission, since a shell or REPL runs whatever you type. You can only write to, paste into, or kill a terminal while you hold its keyboard. A terminal the user opened themselves, or one you handed to them, is read-only to you until you take it. In a terminal you started or took, the user can press ctrl+t in the panel at any time to hand the keyboard back to you or to take it from you; a write then reports who holds it.
+Each write and paste asks the user for permission, since a shell or REPL runs whatever you type. Navigation is the exception: once the user approves a write of only arrow keys, home/end, pageup/pagedown, tab, shift+tab, esc, or mouse wheel scrolling into a terminal, later navigation-only writes there go through without asking, so keep navigation in writes of its own. Text, enter, and clicks always ask. Commands on the block list are refused in written or pasted text too. You can only write to, paste into, or kill a terminal while you hold its keyboard. A terminal the user opened themselves, or one you handed to them, is read-only to you until you take it. In a terminal you started or took, the user can press ctrl+t in the panel at any time to hand the keyboard back to you or to take it from you; a write then reports who holds it.
 
 <keys>
 Send named keys instead of raw escape sequences; they are encoded for whatever mode the program enabled, which raw byte sequences cannot know:
@@ -70,5 +70,6 @@ The user can take the keyboard from you at any time: re-read before assuming sta
 - Interrupt a running command: { "action": "write", "keys": ["ctrl+c"] }
 - Click an item: { "action": "write", "mouse": { "action": "click", "button": "left", "x": 12, "y": 4 } }
 - Wait for a slow command: { "action": "read", "wait_seconds": 120 }
+- Wait for a prompt before answering it: { "action": "read", "wait_for": "Password:", "wait_seconds": 60 }
 - End it and read the transcript: { "action": "kill" }
 </examples>

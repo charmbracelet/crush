@@ -13,10 +13,12 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/terminal"
 	uv "github.com/charmbracelet/ultraviolet"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 const (
@@ -65,8 +67,9 @@ type TerminalParams struct {
 	SettleMs int      `json:"settle_ms,omitempty" description:"How long to wait for the session to redraw after writing or pasting before reporting the screen (default 250)"`
 
 	// read
-	IncludeScrollback bool `json:"include_scrollback,omitempty" description:"Also return everything that scrolled off the visible screen (read only)"`
-	WaitSeconds       int  `json:"wait_seconds,omitempty" description:"Block until the session exits, the keyboard changes hands, or this many seconds elapse (read only, 0 returns immediately). Prefer this over polling in a loop"`
+	IncludeScrollback bool   `json:"include_scrollback,omitempty" description:"Also return everything that scrolled off the visible screen (read only)"`
+	WaitSeconds       int    `json:"wait_seconds,omitempty" description:"Block until the session exits, the keyboard changes hands, or this many seconds elapse (read only, 0 returns immediately). Prefer this over polling in a loop"`
+	WaitFor           string `json:"wait_for,omitempty" description:"Return as soon as this exact text shows up on the screen, like \"Password:\" or \"$ \" (read only). wait_seconds bounds the wait and defaults to 30 when this is set"`
 
 	// write (mouse)
 	Mouse *TerminalMouse `json:"mouse,omitempty" description:"Send a mouse event instead of keys (write only). Programs that enabled mouse tracking receive it; others ignore it"`
@@ -112,6 +115,7 @@ const terminalUnavailableMessage = "the terminal tool is unavailable in this env
 
 func NewTerminalTool(permissions permission.Service, terminals terminal.Service, workingDir, spillDir string, perms *config.Permissions) fantasy.AgentTool {
 	blocked := resolveBlockedCommands(perms)
+	navApproved := csync.NewMap[string, struct{}]()
 	return fantasy.NewAgentTool(
 		TerminalToolName,
 		terminalDescription,
@@ -122,6 +126,7 @@ func NewTerminalTool(permissions permission.Service, terminals terminal.Service,
 				workingDir:  workingDir,
 				spillDir:    spillDir,
 				call:        call,
+				navApproved: navApproved,
 			}
 			switch params.Action {
 			case terminalActionStart:
@@ -131,7 +136,7 @@ func NewTerminalTool(permissions permission.Service, terminals terminal.Service,
 				// from the agent, so it needs no permission.
 				return tool.response(tool.run(ctx, params.Action, params))
 			case terminalActionWrite, terminalActionPaste:
-				return tool.input(ctx, params)
+				return tool.input(ctx, params, blocked)
 			case terminalActionTake:
 				return tool.take(ctx, params)
 			default:
@@ -157,6 +162,9 @@ type terminalTool struct {
 	workingDir  string
 	spillDir    string
 	call        fantasy.ToolCall
+	// navApproved holds the terminals, per chat, where the user approved
+	// a navigation-only write; later ones there go through unasked.
+	navApproved *csync.Map[string, struct{}]
 }
 
 // start checks and approves a command, then spawns it in the embedded
@@ -197,6 +205,10 @@ func (t terminalTool) start(ctx context.Context, params TerminalParams, blocked 
 				Command:     params.Command,
 				WorkingDir:  execWorkingDir,
 			},
+			// Path is only the directory, and an interactive program can
+			// do anything once running, so a session grant covers this
+			// exact command alone.
+			GrantKey: params.Command,
 		},
 	)
 	if err != nil {
@@ -212,7 +224,17 @@ func (t terminalTool) start(ctx context.Context, params TerminalParams, blocked 
 // input asks the user before the agent types or pastes into a running
 // session: whatever runs there (a shell, a REPL) executes the input with
 // no further checks.
-func (t terminalTool) input(ctx context.Context, params TerminalParams) (fantasy.ToolResponse, error) {
+func (t terminalTool) input(ctx context.Context, params TerminalParams, blocked []string) (fantasy.ToolResponse, error) {
+	// A shell running in the session executes typed lines with no
+	// deny-list of its own, so check them here, before any prompt: yolo
+	// mode would approve them without asking.
+	if err := checkTypedLines(params.Text, blockFuncs(blocked)); err != nil {
+		return fantasy.NewTextErrorResponse(fmt.Sprintf(
+			"%v. This command is blocked for safety; nothing was sent",
+			err,
+		)), nil
+	}
+
 	info, err := t.run(ctx, terminalOpInspect, params)
 	if err != nil || info.IsError {
 		return t.response(info, err)
@@ -249,18 +271,34 @@ func (t terminalTool) input(ctx context.Context, params TerminalParams) (fantasy
 		}
 	}
 
+	navKey := GetSessionFromContext(ctx) + "\x00" + session.SessionID + "\x00" + session.Command
+	navigating := params.Action == terminalActionWrite && navigationOnly(params)
+	if navigating {
+		if _, ok := t.navApproved.Get(navKey); ok {
+			params.SessionID = session.SessionID
+			return t.response(t.run(ctx, params.Action, params))
+		}
+	}
+
+	description := fmt.Sprintf("%s the interactive terminal running %s: %q", verb, commandLabel(session.Command), input)
+	if navigating {
+		description += " (approving lets later arrow keys, Tab, Esc, and scrolling in this terminal through without asking)"
+	}
 	granted, err := t.permissions.Request(ctx, permission.CreatePermissionRequest{
 		SessionID:   GetSessionFromContext(ctx),
 		Path:        session.WorkingDir,
 		ToolCallID:  t.call.ID,
 		ToolName:    TerminalToolName,
 		Action:      terminalActionWrite,
-		Description: fmt.Sprintf("%s the interactive terminal running %s: %q", verb, commandLabel(session.Command), input),
+		Description: description,
 		Params: TerminalPermissionsParams{
 			Description: verb + " the running terminal",
 			Command:     input,
 			WorkingDir:  session.WorkingDir,
 		},
+		// Whatever runs in the terminal executes the input, so a session
+		// grant covers only this exact input into this program.
+		GrantKey: verb + "\x00" + session.Command + "\x00" + input,
 	})
 	if err != nil {
 		return fantasy.ToolResponse{}, err
@@ -268,10 +306,53 @@ func (t terminalTool) input(ctx context.Context, params TerminalParams) (fantasy
 	if !granted {
 		return NewPermissionDeniedResponse(), nil
 	}
+	if navigating {
+		t.navApproved.Set(navKey, struct{}{})
+	}
 
 	// Act on the session that was approved, not whichever is newest now.
 	params.SessionID = session.SessionID
 	return t.response(t.run(ctx, params.Action, params))
+}
+
+// navigationKeys move around a program without entering anything. Enter,
+// typed text, and control keys are left out: they can run things.
+var navigationKeys = map[string]bool{
+	"up": true, "down": true, "left": true, "right": true,
+	"home": true, "end": true, "pageup": true, "pagedown": true,
+	"tab": true, "shift+tab": true, "esc": true,
+}
+
+// navigationOnly reports whether a write only moves around: navigation
+// keys and mouse scrolling, with no text.
+func navigationOnly(params TerminalParams) bool {
+	if params.Text != "" || (len(params.Keys) == 0 && params.Mouse == nil) {
+		return false
+	}
+	for _, k := range params.Keys {
+		if !navigationKeys[strings.ToLower(strings.TrimSpace(k))] {
+			return false
+		}
+	}
+	return params.Mouse == nil || params.Mouse.Action == "wheel"
+}
+
+// checkTypedLines runs the deny-list over each line of text that parses
+// as a shell command. Lines that do not parse are input for something
+// other than a shell (a REPL, an editor) and pass.
+//
+// ponytail: per write; a command split across several writes is not
+// reassembled. Track the shell's pending line if that becomes a problem.
+func checkTypedLines(text string, funcs []shell.BlockFunc) error {
+	for line := range strings.FieldsFuncSeq(text, func(r rune) bool { return r == '\r' || r == '\n' }) {
+		if _, err := syntax.NewParser().Parse(strings.NewReader(line), ""); err != nil {
+			continue
+		}
+		if err := shell.CheckBlocked(line, funcs); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // take asks for the keyboard of a terminal the user holds: one they opened
@@ -390,8 +471,46 @@ func terminalCallBudget(op string, params TerminalParams) time.Duration {
 // readWait is how long a read may block, capped before it is multiplied so
 // a huge wait_seconds cannot overflow into no wait at all.
 func readWait(params TerminalParams) time.Duration {
+	if params.WaitFor != "" && params.WaitSeconds <= 0 {
+		return terminalWaitForDefault
+	}
 	limit := int(TerminalMaxReadWait / time.Second)
 	return time.Duration(min(max(params.WaitSeconds, 0), limit)) * time.Second
+}
+
+// terminalWaitForDefault bounds a wait_for read that sets no wait_seconds.
+const terminalWaitForDefault = 30 * time.Second
+
+// terminalWaitForPoll is how often a wait_for read checks the screen.
+//
+// ponytail: polls; the PTY's change signal has a single consumer (the UI).
+// Broadcast it if polling ever shows up in a profile.
+const terminalWaitForPoll = 50 * time.Millisecond
+
+// waitForText blocks until text is on the screen, the session exits, the
+// keyboard changes hands, or wait elapses. It reports whether text showed.
+func waitForText(ctx context.Context, session *shell.InteractiveSession, text string, wait time.Duration) (bool, error) {
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+	tick := time.NewTicker(terminalWaitForPoll)
+	defer tick.Stop()
+	changed := session.ControlChanged()
+	for {
+		if strings.Contains(session.ScreenText(), text) {
+			return true, nil
+		}
+		select {
+		case <-session.Done():
+			return strings.Contains(session.ScreenText(), text), nil
+		case <-changed:
+			return strings.Contains(session.ScreenText(), text), nil
+		case <-deadline.C:
+			return false, nil
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-tick.C:
+		}
+	}
 }
 
 // response turns a terminal result into the tool's response. Oversized
@@ -521,6 +640,12 @@ func (h terminalHost) start(ctx context.Context, params TerminalParams) (termina
 	})
 	if err != nil {
 		if errors.Is(err, shell.ErrInteractiveActive) {
+			if active, ok := manager.Active(); ok && active.Private() {
+				return terminalError("the user has a private terminal open, and only one can run at a time. You cannot see or end it; ask the user to close it, or use the bash tool instead"), nil
+			}
+			if active, ok := manager.Active(); ok && active.Owner() != "" && active.Owner() != h.chat {
+				return terminalError("a terminal from another chat is already running, and only one can run at a time. You cannot see or end it; ask the user to close it from /terminals, or use the bash tool instead"), nil
+			}
 			return terminalError(fmt.Sprintf(
 				"%v. If you hold its keyboard, drive it with read/write or end it with kill first; if the user holds it, wait for them (read with wait_seconds) or ask for the keyboard with take",
 				err,
@@ -753,7 +878,18 @@ func (h terminalHost) read(ctx context.Context, params TerminalParams) (terminal
 		return terminalError(err.Error()), nil
 	}
 
-	if wait := readWait(params); wait > 0 && !session.Exited() {
+	var waitNote string
+	if params.WaitFor != "" {
+		found, err := waitForText(ctx, session, params.WaitFor, readWait(params))
+		if err != nil {
+			return terminal.Result{}, err
+		}
+		if found {
+			waitNote = fmt.Sprintf("%q is on the screen.", params.WaitFor)
+		} else {
+			waitNote = fmt.Sprintf("%q did not show up on the screen.", params.WaitFor)
+		}
+	} else if wait := readWait(params); wait > 0 && !session.Exited() {
 		changed := session.ControlChanged()
 		select {
 		case <-session.Done():
@@ -779,6 +915,9 @@ func (h terminalHost) read(ctx context.Context, params TerminalParams) (terminal
 	status := fmt.Sprintf("Session %s: %s.", session.ID(), sessionStatus(session))
 	if !session.Exited() {
 		status += " " + keyboardHolder(session, h.chat)
+	}
+	if waitNote != "" {
+		status = waitNote + " " + status
 	}
 	parts = append(parts, status)
 	parts = append(parts, sessionGeometry(session))
@@ -979,7 +1118,7 @@ func (h terminalHost) kill(ctx context.Context, params TerminalParams) (terminal
 func resolveInteractiveSession(chat, id string, mustControl bool) (*shell.InteractiveSession, error) {
 	manager := shell.GetInteractiveSessionManager()
 	visible := func(s *shell.InteractiveSession) bool {
-		return s.Owner() == "" || s.Owner() == chat
+		return !s.Private() && (s.Owner() == "" || s.Owner() == chat)
 	}
 
 	var session *shell.InteractiveSession

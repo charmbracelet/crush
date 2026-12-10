@@ -11,11 +11,13 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/terminal"
 	"github.com/charmbracelet/crush/internal/ui/attachments"
+	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/charmbracelet/crush/internal/workspace"
@@ -70,6 +72,7 @@ type terminalTestWorkspace struct {
 	workspace.Workspace
 
 	persisted  *shellCommandRecord
+	published  []pubsub.Event[message.Message]
 	workingDir string
 }
 
@@ -83,8 +86,19 @@ func (w *terminalTestWorkspace) WorkingDir() string { return w.workingDir }
 
 func (w *terminalTestWorkspace) Config() *config.Config { return &config.Config{} }
 
-func (w *terminalTestWorkspace) PersistShellCommand(_ context.Context, _, command, output string, exitCode int) error {
+func (w *terminalTestWorkspace) PersistShellCommand(_ context.Context, sessionID, command, output string, exitCode int) error {
 	w.persisted = &shellCommandRecord{command: command, output: output, exitCode: exitCode}
+	// Like the real workspace, storing the command publishes it back as a
+	// new message in the session.
+	w.published = append(w.published, pubsub.Event[message.Message]{
+		Type: pubsub.CreatedEvent,
+		Payload: message.Message{
+			ID:        "stored-shell",
+			Role:      message.User,
+			SessionID: sessionID,
+			Parts:     []message.ContentPart{message.ShellCommand{Command: command, Output: output, ExitCode: exitCode}},
+		},
+	})
 	return nil
 }
 
@@ -229,6 +243,83 @@ func TestUserInteractiveShellPersistsOnExit(t *testing.T) {
 	require.Contains(t, ws.persisted.output, "user-shell")
 }
 
+// A user terminal's transcript shows live when it exits, so the stored copy
+// published back must not show it again, whichever of the two lands first.
+func TestUserInteractiveShellShowsOnceOnExit(t *testing.T) {
+	needsPOSIXShell(t)
+
+	for name, storedFirst := range map[string]bool{"stored first": true, "result first": false} {
+		t.Run(name, func(t *testing.T) {
+			u, ws := newTerminalTestUI(t)
+			u.session = &session.Session{ID: "user-session"}
+
+			session := newAgentSession(t, "printf 'user-shell\\n'")
+			_, cmd := u.Update(terminalSessionMsg{Session: session, UserCommand: "printf 'user-shell\\n'"})
+			_ = runCmdSync(cmd)
+			select {
+			case <-session.Done():
+			case <-time.After(15 * time.Second):
+				t.Fatal("session did not exit")
+			}
+
+			_, done := u.Update(dialog.TerminalExitMsg{})
+			var result tea.Msg
+			for _, msg := range runCmdSync(done) {
+				if _, ok := msg.(shellResultMsg); ok {
+					result = msg
+				}
+			}
+			require.NotNil(t, result)
+			require.Len(t, ws.published, 1)
+
+			if storedFirst {
+				u.Update(ws.published[0])
+				u.Update(result)
+			} else {
+				u.Update(result)
+				u.Update(ws.published[0])
+			}
+
+			var shells int
+			for _, id := range transcriptIDs(u) {
+				if _, ok := u.chat.MessageItem(id).(*chat.ShellItem); ok {
+					shells++
+				}
+			}
+			require.Equal(t, 1, shells, "the transcript shows once")
+		})
+	}
+}
+
+func TestPrivateShellIsNotPersisted(t *testing.T) {
+	needsPOSIXShell(t)
+
+	u, ws := newTerminalTestUI(t)
+	u.session = &session.Session{ID: "user-session"}
+
+	session, err := shell.NewInteractiveSession(shell.InteractiveSessionOptions{
+		Command:    "printf 'secret\\n'",
+		WorkingDir: t.TempDir(),
+		Private:    true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, shell.GetInteractiveSessionManager().Register(session))
+	t.Cleanup(func() { stopInteractiveSession(session) })
+
+	_, cmd := u.Update(terminalSessionMsg{Session: session, UserCommand: "printf 'secret\\n'"})
+	_ = runCmdSync(cmd)
+	select {
+	case <-session.Done():
+	case <-time.After(15 * time.Second):
+		t.Fatal("session did not exit")
+	}
+
+	_, done := u.Update(dialog.TerminalExitMsg{})
+	_ = runCmdSync(done)
+	require.Nil(t, u.activeTerminal)
+	require.Nil(t, ws.persisted, "a private terminal leaves nothing in the chat")
+}
+
 func TestTerminalSpawnErrorReportsInfo(t *testing.T) {
 	u, _ := newTerminalTestUI(t)
 	_, cmd := u.Update(terminalSpawnErrorMsg{Err: errTestSpawn})
@@ -269,11 +360,29 @@ func TestTerminalDocksIntoChatColumn(t *testing.T) {
 	require.False(t, term.Empty())
 	// The chat column keeps a usable slice above the panel.
 	require.GreaterOrEqual(t, u.layout.main.Dy(), terminalDockMinChatRows)
-	// The panel sits at the bottom of the original chat column.
-	require.Equal(t, fullMain.Max.Y, term.Max.Y)
+	// With no pills below it, the panel takes the chat's bottom margin and
+	// sits right above the editor.
+	require.Equal(t, u.layout.editor.Min.Y, term.Max.Y)
+	require.Equal(t, fullMain.Max.Y+1, term.Max.Y)
 	require.Equal(t, fullMain.Min.Y, u.layout.main.Min.Y)
 	require.Equal(t, fullMain.Min.X, term.Min.X)
 	require.Equal(t, fullMain.Max.X, term.Max.X)
+}
+
+func TestTerminalKeepsMarginAbovePills(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.session = &session.Session{ID: "s1", Todos: []session.Todo{
+		{Status: session.TodoStatusInProgress, Content: "do work"},
+	}}
+	u.activeTerminal = &activeTerminalSession{}
+	u.updateLayoutAndSize()
+
+	require.False(t, u.layout.terminal.Empty())
+	require.False(t, u.layout.pills.Empty())
+	require.Equal(t, u.layout.pills.Min.Y-1, u.layout.terminal.Max.Y,
+		"the chat's bottom margin separates the panel from the pills")
 }
 
 func TestTerminalFallsBackWhenChatTooShort(t *testing.T) {
@@ -378,12 +487,12 @@ func TestAgentDrivenTerminalIsReadOnly(t *testing.T) {
 	require.True(t, u.terminalTakesMouse(image.Pt(u.layout.terminal.Min.X+1, u.layout.terminal.Min.Y+1), true))
 	require.Equal(t, uiFocusTerminal, u.focus)
 
-	// Tab cycles editor -> chat -> terminal -> editor.
+	// Tab cycles editor -> terminal -> chat -> editor.
 	u.focus = uiFocusEditor
 	_ = u.cycleTerminalFocus()
-	require.Equal(t, uiFocusMain, u.focus)
-	_ = u.cycleTerminalFocus()
 	require.Equal(t, uiFocusTerminal, u.focus)
+	_ = u.cycleTerminalFocus()
+	require.Equal(t, uiFocusMain, u.focus)
 	_ = u.cycleTerminalFocus()
 	require.Equal(t, uiFocusEditor, u.focus)
 }
@@ -426,7 +535,8 @@ func TestUserTerminalCtrlFStaysEditorKey(t *testing.T) {
 	u.attachments = attachments.New(nil, attachments.Keymap{})
 	u.keyMap = DefaultKeyMap()
 
-	// The user tabbed away to the editor.
+	// The user tabbed away, through the chat, to the editor.
+	_ = u.cycleTerminalFocus()
 	_ = u.cycleTerminalFocus()
 	require.Equal(t, uiFocusEditor, u.focus)
 
@@ -527,6 +637,44 @@ func TestSessionSwitchDropsDeadTerminal(t *testing.T) {
 	require.False(t, stillRegistered, "the dead session is dropped from the manager")
 }
 
+// TestTerminalsDialogOpensHiddenTerminalsChat checks that picking a
+// terminal hidden with another chat opens that chat, which shows it.
+func TestTerminalsDialogOpensHiddenTerminalsChat(t *testing.T) {
+	needsPOSIXShell(t)
+
+	u, term := newAttachedTerminalUI(t)
+	u.session = &session.Session{ID: "sess-A"}
+	u.header = newHeader(u.com)
+	_, _ = u.Update(loadSessionMsg{session: &session.Session{ID: "sess-B"}})
+	require.NotNil(t, u.detachedTerminal)
+
+	cmd := u.showTerminal(term)
+	require.NotNil(t, cmd, "the chat the terminal belongs to is loaded")
+	require.Nil(t, u.activeTerminal, "nothing shows until that chat is open")
+}
+
+// TestTerminalsDialogKillFreesHiddenSlot checks that ending a hidden
+// terminal from the dialog lets a new one start.
+func TestTerminalsDialogKillFreesHiddenSlot(t *testing.T) {
+	needsPOSIXShell(t)
+
+	u, term := newAttachedTerminalUI(t)
+	u.session = &session.Session{ID: "sess-A"}
+	u.header = newHeader(u.com)
+	_, _ = u.Update(loadSessionMsg{session: &session.Session{ID: "sess-B"}})
+
+	_ = runCmdSync(u.killTerminal(term))
+	select {
+	case <-term.Done():
+	case <-time.After(15 * time.Second):
+		t.Fatal("session did not exit in time")
+	}
+
+	require.Nil(t, u.detachedTerminal)
+	_, active := shell.GetInteractiveSessionManager().Active()
+	require.False(t, active, "the terminal slot is free again")
+}
+
 func TestAgentDrivenTerminalFullscreenAbsorbsKeys(t *testing.T) {
 	u, _ := newAgentDrivenTerminalUI(t)
 
@@ -538,7 +686,7 @@ func TestAgentDrivenTerminalFullscreenAbsorbsKeys(t *testing.T) {
 
 	_ = u.cycleTerminalFocus()
 	require.False(t, u.activeTerminal.fullscreen)
-	require.Equal(t, uiFocusEditor, u.focus)
+	require.Equal(t, uiFocusMain, u.focus)
 }
 
 func TestTerminalTakesEverythingWhenFullscreen(t *testing.T) {
@@ -559,15 +707,15 @@ func TestTerminalFocusCycle(t *testing.T) {
 	u, _ := newAttachedTerminalUI(t)
 	require.Equal(t, uiFocusTerminal, u.focus)
 
-	// terminal -> editor
-	_ = u.cycleTerminalFocus()
-	require.Equal(t, uiFocusEditor, u.focus)
-
-	// editor -> chat
+	// terminal -> chat
 	_ = u.cycleTerminalFocus()
 	require.Equal(t, uiFocusMain, u.focus)
 
-	// chat -> terminal
+	// chat -> editor
+	_ = u.cycleTerminalFocus()
+	require.Equal(t, uiFocusEditor, u.focus)
+
+	// editor -> terminal
 	_ = u.cycleTerminalFocus()
 	require.Equal(t, uiFocusTerminal, u.focus)
 }
@@ -578,7 +726,7 @@ func TestTerminalFullscreenDropsWhenCyclingAway(t *testing.T) {
 
 	_ = u.cycleTerminalFocus()
 	require.False(t, u.activeTerminal.fullscreen, "leaving the terminal docks it again")
-	require.Equal(t, uiFocusEditor, u.focus)
+	require.Equal(t, uiFocusMain, u.focus)
 }
 
 func TestTerminalCloseReturnsEditorFocus(t *testing.T) {
@@ -603,6 +751,7 @@ func TestTerminalFocusRoutesKeys(t *testing.T) {
 	require.False(t, u.status.ShowingAll(), "focused terminal swallows ctrl+g")
 
 	// Tabbed away, the editor gets its keys back.
+	_ = u.cycleTerminalFocus()
 	_ = u.cycleTerminalFocus()
 	require.Equal(t, uiFocusEditor, u.focus)
 	u.handleKeyPressMsg(tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})

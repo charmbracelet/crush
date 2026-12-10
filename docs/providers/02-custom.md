@@ -1,25 +1,28 @@
 ---
 title: Custom Providers
-summary: Crush supports custom provider configurations for both OpenAI-compatible and Anthropic-compatible APIs.
-description: Add OpenAI-compatible or Anthropic-compatible custom providers to Crush, with model pricing, context windows, and capabilities.
-tags: providers, custom, openai, anthropic, configuration
+summary: Bring any OpenAI-compatible or Anthropic-compatible API into your Crush setup.
+description: Configure responses, completions, or messages provider types, vendored model fields, prices, context windows, thinking, and image support through Deepseek and custom Anthropic examples.
+tags: Custom Providers, responses, completions, messages
 ---
 
+Crush supports custom provider configurations for both OpenAI-compatible and
+Anthropic-compatible APIs.
+
 <callout type="note">
-The provider `type` describes the API format the provider speaks. Make sure to
-choose the right one to ensure the best experience!
+The provider type describes the API format the provider speaks. Make sure
+to choose the right one to ensure the best experience!
 
 - `responses` should be used when proxying or routing requests through OpenAI.
-- `completions` should be used for non-OpenAI providers that have OpenAI-compatible APIs.
+- `completions` should be used when using non-OpenAI providers that have OpenAI-compatible APIs.
 - `messages` should be used for Anthropic-compatible APIs.
 
 Legacy values (`openai`, `openai-compat`, `anthropic`) are still accepted and
 migrated automatically.
 </callout>
 
-## OpenAI-Compatible APIs
+#### OpenAI-Compatible APIs
 
-Here's an example configuration for Deepseek, which uses an OpenAI-compatible
+Here’s an example configuration for Deepseek, which uses an OpenAI-compatible
 API. Don't forget to set `DEEPSEEK_API_KEY` in your environment.
 
 <code-group>
@@ -67,7 +70,7 @@ model add deepseek/deepseek-chat \
 
 </code-group>
 
-## Anthropic-Compatible APIs
+#### Anthropic-Compatible APIs
 
 Custom Anthropic-compatible providers follow this format:
 
@@ -122,6 +125,7 @@ model add custom-anthropic/claude-sonnet-4-20250514 \
 ```
 
 </code-group>
+
 
 ## Session affinity headers
 

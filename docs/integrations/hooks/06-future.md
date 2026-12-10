@@ -1,11 +1,17 @@
-# Hooks: Future Work
+---
+title: "Hooks: Future Work"
+summary: Track proposed hook capabilities and compatibility questions before they become contract.
+description: Review unimplemented context_files and subagent plans, possible UserPromptSubmit controls and aggregation, plus the already implemented cross-platform shell contract.
+tags: Hooks, Future Work
+---
 
 This document tracks planned features and design notes for hooks that are not
 yet implemented. Nothing here is part of the current contract. Treat it as a
 scratchpad for what's next, not as documentation of current behavior.
 
-> [!NOTE]
-> This document was largely LLM-generated.
+<callout type="note">
+This document was largely LLM-generated.
+</callout>
 
 ## `context_files`
 
@@ -258,5 +264,5 @@ Reuses the universal rules:
 
 ## Cross-platform shell (Windows support)
 
-**Status:** implemented. See the [Execution model](README.md#execution-model)
+**Status:** implemented. See the [Execution model](/integrations/hooks/execution)
 section in `README.md` for the current behavior and contract.

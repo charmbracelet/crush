@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"sync"
 	"testing"
 
@@ -47,6 +48,13 @@ func killedTurn(t *testing.T, env fakeEnv, finished bool) (session.Session, mess
 	return sess, assistant
 }
 
+func TestTurnEndReason_Cancelled(t *testing.T) {
+	t.Parallel()
+	reason, outcome := turnEndReason(&message.Message{}, context.Canceled)
+	require.Equal(t, canceledToolCallResult, reason)
+	require.Equal(t, message.ToolResultOutcomeCancelled, outcome)
+}
+
 func TestRepairInterruptedToolCalls_WritesTheRepair(t *testing.T) {
 	env := testEnv(t)
 	ctx := t.Context()
@@ -70,6 +78,7 @@ func TestRepairInterruptedToolCalls_WritesTheRepair(t *testing.T) {
 	require.NotNil(t, result, "the orphaned call must be given a stored result")
 	require.True(t, result.IsError)
 	require.Equal(t, interruptedToolCallResult, result.Content)
+	require.Equal(t, message.ToolResultOutcomeInterrupted, result.Outcome)
 
 	reloaded, err := env.messages.Get(ctx, assistant.ID)
 	require.NoError(t, err)

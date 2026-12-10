@@ -614,19 +614,17 @@ type Styles struct {
 
 		// ModeMenu styles the popover the mode badge opens.
 		ModeMenu struct {
-			Title       lipgloss.Style // "Mode" set into the top border
-			Name        lipgloss.Style // Mode name
-			NameFocused lipgloss.Style // Mode name under the cursor
-			Desc        lipgloss.Style // What the mode does
-			DescFocused lipgloss.Style // What the mode under the cursor does
-			Key         lipgloss.Style // Number that picks the mode
-			KeyFocused  lipgloss.Style // Number of the mode under the cursor
-			DefaultTag  lipgloss.Style // Tag on the mode Crush starts in
-			FocusedBg   color.Color    // Background of the mode under the cursor
+			Border     lipgloss.Style // Frame around the modes
+			Title      lipgloss.Style // "Mode" set into the top border
+			Name       lipgloss.Style // Mode name
+			Desc       lipgloss.Style // What the mode does
+			Key        lipgloss.Style // Number that picks the mode
+			DefaultTag lipgloss.Style // Note on the mode Crush starts in
+			Check      lipgloss.Style // Check mark after the name of the mode in use
 
-			// Accents tint the frame, the focus bar and the check mark with
+			// Accents tint the focus bar and the focused mode's name with
 			// the color of the mode's badge.
-			CodeAccent     color.Color
+			NormalAccent   color.Color
 			PlanAccent     color.Color
 			AutoAccent     color.Color
 			YoloAccent     color.Color
@@ -687,9 +685,9 @@ type Styles struct {
 	Status struct {
 		Help lipgloss.Style
 
-		// Mode badges shown before the help hints. The code badge only
+		// Mode badges shown before the help hints. The normal badge only
 		// shows where the badge opens the mode menu.
-		ModeBadgeCode     lipgloss.Style
+		ModeBadgeNormal   lipgloss.Style
 		ModeBadgePlan     lipgloss.Style
 		ModeBadgeAuto     lipgloss.Style
 		ModeBadgeYolo     lipgloss.Style
@@ -761,9 +759,10 @@ type Styles struct {
 		Border        lipgloss.Style // Frame around the embedded terminal.
 		BorderFocused lipgloss.Style // Frame while the terminal has the keyboard.
 		Header        lipgloss.Style // Header row: the command or program title.
-		Hint          lipgloss.Style // Subtle header text, such as the running label.
+		Hint          lipgloss.Style // Subtle header text, such as the TUI label.
 		Owner         lipgloss.Style // Header chip naming who owns the session.
 		Running       lipgloss.Style // Header dot for a running session.
+		RunningLabel  lipgloss.Style // Header label beside the running dot.
 		Exited        lipgloss.Style // Header chip for an exited session.
 		TooSmall      lipgloss.Style // Message shown when the window is too small.
 		Fg            color.Color    // Default terminal foreground, matching body text.

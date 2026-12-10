@@ -133,6 +133,14 @@ type ToolCall struct {
 
 func (ToolCall) isPart() {}
 
+type ToolResultOutcome string
+
+const (
+	ToolResultOutcomeDenied      ToolResultOutcome = "denied"
+	ToolResultOutcomeCancelled   ToolResultOutcome = "cancelled"
+	ToolResultOutcomeInterrupted ToolResultOutcome = "interrupted"
+)
+
 type ToolResult struct {
 	ToolCallID string `json:"tool_call_id"`
 	Name       string `json:"name"`
@@ -141,6 +149,8 @@ type ToolResult struct {
 	MIMEType   string `json:"mime_type"`
 	Metadata   string `json:"metadata"`
 	IsError    bool   `json:"is_error"`
+	// Outcome distinguishes user-initiated endings from tool failures.
+	Outcome ToolResultOutcome `json:"outcome,omitempty"`
 	// FinishedAtMs is when this reply was recorded, in Unix milliseconds.
 	FinishedAtMs int64 `json:"finished_at_ms,omitempty"`
 }

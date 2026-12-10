@@ -57,6 +57,7 @@ func TestProtoToMessageToolResult(t *testing.T) {
 				MIMEType:   "image/png",
 				Metadata:   `{"file_path":"/tmp/x","content":"hi"}`,
 				IsError:    false,
+				Outcome:    "interrupted",
 			},
 		},
 	}
@@ -72,6 +73,7 @@ func TestProtoToMessageToolResult(t *testing.T) {
 	require.Equal(t, "image/png", tr.MIMEType)
 	require.Equal(t, `{"file_path":"/tmp/x","content":"hi"}`, tr.Metadata)
 	require.False(t, tr.IsError)
+	require.Equal(t, message.ToolResultOutcomeInterrupted, tr.Outcome)
 }
 
 // TestProtoToMessagePrismModel ensures the Prism-routed model fields survive

@@ -439,7 +439,7 @@ func (t *TerminalDialog) renderHeader(width int) string {
 
 	// Programs set their own titles (nvim, tmux, shells); when one does,
 	// that is a better label than the raw command.
-	label := cmp.Or(t.command, shell.InteractiveShellName())
+	label := "$ " + cmp.Or(t.command, shell.InteractiveShellName())
 	if title := t.session.Title(); title != "" {
 		label = title
 	}
@@ -461,11 +461,14 @@ func (t *TerminalDialog) renderStatus() string {
 	sty := t.com.Styles
 
 	owner := sty.Terminal.Owner.Render("user")
-	if t.agentDriven {
+	switch {
+	case t.agentDriven:
 		owner = sty.Terminal.Owner.Render("agent")
+	case t.session.Private():
+		owner = sty.Terminal.Owner.Render("private")
 	}
 
-	state := sty.Terminal.Running.Render("●") + " " + sty.Terminal.Hint.Render("running")
+	state := sty.Terminal.Running.Render("●") + " " + sty.Terminal.RunningLabel.Render("running")
 	if t.session.Exited() {
 		state = sty.Terminal.Exited.Render(fmt.Sprintf("exited %d", t.session.ExitCode()))
 	}

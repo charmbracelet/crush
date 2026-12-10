@@ -270,6 +270,47 @@ func TestTerminalToolStartBusy(t *testing.T) {
 	require.Contains(t, second.Content, "already running")
 }
 
+func TestTerminalToolStartBusyInAnotherChat(t *testing.T) {
+	needsPOSIXShell(t)
+
+	resetTerminalManager(t)
+
+	tool, _ := newTerminalToolForTest(t)
+	_, err := shell.GetInteractiveSessionManager().Start(shell.InteractiveSessionOptions{Command: "cat", WorkingDir: t.TempDir(), Owner: "other-chat"})
+	require.NoError(t, err)
+
+	resp := runTerminalTool(t, tool, TerminalParams{Action: "start", Command: "sleep 30", Wait: agentDriven()})
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "another chat")
+	require.Contains(t, resp.Content, "/terminals")
+	require.NotContains(t, resp.Content, "kill")
+}
+
+func TestTerminalPrivateSessionIsInvisible(t *testing.T) {
+	needsPOSIXShell(t)
+
+	resetTerminalManager(t)
+
+	tool, _ := newTerminalToolForTest(t)
+	private, err := shell.NewInteractiveSession(shell.InteractiveSessionOptions{Command: "cat", WorkingDir: t.TempDir(), Private: true})
+	require.NoError(t, err)
+	require.NoError(t, shell.GetInteractiveSessionManager().Register(private))
+
+	for _, action := range []string{"read", "take", "write"} {
+		resp := runTerminalTool(t, tool, TerminalParams{Action: action, SessionID: private.ID(), Text: "x"})
+		require.True(t, resp.IsError, action)
+		require.Contains(t, resp.Content, "not found", action)
+	}
+	resp := runTerminalTool(t, tool, TerminalParams{Action: "read"})
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "no terminal session is running")
+
+	start := runTerminalTool(t, tool, TerminalParams{Action: "start", Command: "sleep 30", Wait: agentDriven()})
+	require.True(t, start.IsError)
+	require.Contains(t, start.Content, "private terminal")
+	require.NotContains(t, start.Content, private.ID(), "the private session's ID is not revealed")
+}
+
 func TestTerminalToolStartBlocked(t *testing.T) {
 	resetTerminalManager(t)
 
@@ -444,6 +485,30 @@ func TestTerminalReadWaitForExit(t *testing.T) {
 	read := runTerminalTool(t, tool, TerminalParams{Action: "read", SessionID: meta.SessionID, WaitSeconds: 10})
 	require.False(t, read.IsError)
 	require.Contains(t, read.Content, "slow-done")
+}
+
+func TestTerminalReadWaitsForText(t *testing.T) {
+	needsPOSIXShell(t)
+
+	resetTerminalManager(t)
+
+	tool, _ := newTerminalToolForTest(t)
+	resp := runTerminalTool(t, tool, TerminalParams{
+		Action:  "start",
+		Command: `sh -c 'sleep 0.3; printf "Password: "; sleep 30'`,
+		Wait:    agentDriven(),
+	})
+	require.False(t, resp.IsError)
+
+	start := time.Now()
+	read := runTerminalTool(t, tool, TerminalParams{Action: "read", WaitFor: "Password:", WaitSeconds: 20})
+	require.False(t, read.IsError)
+	require.Contains(t, read.Content, `"Password:" is on the screen`)
+	require.Less(t, time.Since(start), 10*time.Second, "the read returns once the text shows, not after the wait")
+
+	missing := runTerminalTool(t, tool, TerminalParams{Action: "read", WaitFor: "never-printed", WaitSeconds: 1})
+	require.False(t, missing.IsError)
+	require.Contains(t, missing.Content, `"never-printed" did not show up`)
 }
 
 func TestTerminalReadNoSession(t *testing.T) {
@@ -733,6 +798,96 @@ func TestTerminalWriteAsksPermission(t *testing.T) {
 	require.Len(t, permissions.requests, 2)
 	require.Equal(t, "write", permissions.requests[0].Action)
 	require.Contains(t, permissions.requests[0].Description, "rm -rf ~")
+	require.Contains(t, permissions.requests[0].GrantKey, "rm -rf ~\r", "a session grant covers only this exact input")
+	require.NotEqual(t, permissions.requests[0].GrantKey, permissions.requests[1].GrantKey, "typing and pasting are granted apart")
+}
+
+func TestTerminalStartGrantCoversOnlyThatCommand(t *testing.T) {
+	resetTerminalManager(t)
+	workingDir := t.TempDir()
+
+	permissions := &denyingPermissionService{}
+	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil)
+
+	resp := runTerminalTool(t, tool, TerminalParams{Action: "start", Command: "git commit"})
+	require.True(t, resp.IsError)
+	require.Len(t, permissions.requests, 1)
+	require.Equal(t, "git commit", permissions.requests[0].GrantKey)
+}
+
+// grantingPermissionService records requests and grants them.
+type grantingPermissionService struct {
+	mockBashPermissionService
+	requests []permission.CreatePermissionRequest
+}
+
+func (g *grantingPermissionService) Request(_ context.Context, req permission.CreatePermissionRequest) (bool, error) {
+	g.requests = append(g.requests, req)
+	return true, nil
+}
+
+func TestTerminalNavigationAsksOnce(t *testing.T) {
+	needsPOSIXShell(t)
+
+	resetTerminalManager(t)
+	workingDir := t.TempDir()
+
+	session, err := shell.GetInteractiveSessionManager().Start(shell.InteractiveSessionOptions{
+		Command:     "cat",
+		WorkingDir:  workingDir,
+		Owner:       "test-session",
+		AgentDriven: true,
+	})
+	require.NoError(t, err)
+
+	permissions := &grantingPermissionService{}
+	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil)
+	write := func(params TerminalParams) {
+		t.Helper()
+		params.Action, params.SessionID, params.SettleMs = "write", session.ID(), 1
+		resp := runTerminalTool(t, tool, params)
+		require.False(t, resp.IsError, resp.Content)
+	}
+
+	write(TerminalParams{Keys: []string{"down"}})
+	require.Len(t, permissions.requests, 1, "the first navigation asks")
+	write(TerminalParams{Keys: []string{"up", "Tab", "esc"}})
+	write(TerminalParams{Mouse: &TerminalMouse{Action: "wheel", Button: "wheeldown", X: 1, Y: 1}})
+	require.Len(t, permissions.requests, 1, "later navigation goes through")
+
+	write(TerminalParams{Keys: []string{"down", "enter"}})
+	write(TerminalParams{Text: "x"})
+	write(TerminalParams{Mouse: &TerminalMouse{Action: "click", Button: "left", X: 1, Y: 1}})
+	require.Len(t, permissions.requests, 4, "enter, text, and clicks still ask")
+}
+
+func TestTerminalInputChecksBlockedCommands(t *testing.T) {
+	needsPOSIXShell(t)
+
+	resetTerminalManager(t)
+	workingDir := t.TempDir()
+
+	session, err := shell.GetInteractiveSessionManager().Start(shell.InteractiveSessionOptions{
+		Command:     "cat",
+		WorkingDir:  workingDir,
+		Owner:       "test-session",
+		AgentDriven: true,
+	})
+	require.NoError(t, err)
+
+	permissions := &denyingPermissionService{}
+	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil)
+
+	for _, action := range []string{"write", "paste"} {
+		resp := runTerminalTool(t, tool, TerminalParams{Action: action, SessionID: session.ID(), Text: "ls\rsudo shutdown now\r"})
+		require.True(t, resp.IsError, action)
+		require.Contains(t, resp.Content, "blocked", action)
+	}
+	require.Empty(t, permissions.requests, "a blocked command never reaches a prompt, so yolo mode cannot approve it")
+
+	// Input that is not a shell command still goes to the prompt.
+	runTerminalTool(t, tool, TerminalParams{Action: "write", SessionID: session.ID(), Text: "print('sudo')\r"})
+	require.Len(t, permissions.requests, 1)
 }
 
 func TestTerminalRefusesSessionsItDoesNotOwn(t *testing.T) {

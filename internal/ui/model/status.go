@@ -48,7 +48,7 @@ type Status struct {
 	// editorMode is the prompt's vim or Helix mode, empty in emacs mode.
 	editorMode string
 	// modeMenu is set where the badge opens the mode menu, so it shows in
-	// code mode too; modeMenuOpen is set while that menu is open.
+	// normal mode too; modeMenuOpen is set while that menu is open.
 	modeMenu, modeMenuOpen bool
 	// badgeArea is where the last Draw put a mode badge that opens the
 	// mode menu, or empty when it drew none or a message covered it.
@@ -250,22 +250,21 @@ func (s *Status) menuBadge() string {
 	case s.permMode == permission.PermissionModeYolo:
 		return s.renderBadge(t.Status.ModeBadgeYolo)
 	case s.modeMenu:
-		return s.renderBadge(t.Status.ModeBadgeCode)
+		return s.renderBadge(t.Status.ModeBadgeNormal)
 	}
 	return ""
 }
 
 // renderBadge renders a mode badge. Where the badge opens the mode menu it
-// ends in a caret, pointing up, the way the menu opens, and down while the
-// menu is open.
+// leads with a caret that points down, and up at the menu while it is open.
 func (s *Status) renderBadge(badge lipgloss.Style) string {
 	switch {
 	case !s.modeMenu:
 		return badge.String()
 	case s.modeMenuOpen:
-		return badge.Render("▾")
+		return badge.SetString("▲", badge.Value()).String()
 	default:
-		return badge.Render("▴")
+		return badge.SetString("▼", badge.Value()).String()
 	}
 }
 

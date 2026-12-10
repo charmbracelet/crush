@@ -1186,7 +1186,7 @@
             "off"
           ],
           "description": "How core utilities run in Crush shells.",
-          "default": "auto"
+          "default": "turtle"
         },
         "cache_warming": {
           "type": "boolean",
@@ -1201,6 +1201,11 @@
             240,
             3000
           ]
+        },
+        "save_plans": {
+          "type": "boolean",
+          "description": "Save each finished plan from the plan agent as a Markdown file in .crush/plans",
+          "default": true
         },
         "default_mode": {
           "type": "string",
@@ -1732,7 +1737,7 @@
         },
         "key_glyphs": {
           "type": "boolean",
-          "description": "Show ctrl, alt, and shift as glyphs (⌃ ⌥ ⇧) in key hints: true forces glyphs on, false forces them off, and unset keeps the platform default (glyphs on macOS, spelled out elsewhere)"
+          "description": "Show ctrl, alt, and shift as glyphs (⌃ ⌥ ⇧) in key hints (off by default)"
         },
         "exit_banner": {
           "type": "string",

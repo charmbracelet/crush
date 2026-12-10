@@ -40,7 +40,9 @@ import (
 //	option pinentry-cache-timeout 300
 //	option coreutils turtle
 //	option default-mode plan
+//	option save-plans false
 //	option auto-summarize-threshold 90
+//	option compaction tail-tokens 40000
 //	option experimental client-server true
 //	option cache-warming true
 //	option cache-warming-interval 240
@@ -63,6 +65,9 @@ func handleOption(ctx context.Context, args []string, stdin io.Reader, stdout, s
 	}
 	if key == "experimental" {
 		return optionExperimental(o, args, stderr)
+	}
+	if key == "compaction" {
+		return optionCompaction(o, args, stderr)
 	}
 
 	if key == "prompt" {
@@ -252,6 +257,7 @@ var optionSpecs = map[string]optionSpec{
 	"auto-lsp":            {jsonKey: "auto_lsp", kind: optBool},
 	"progress":            {jsonKey: "progress", kind: optBool},
 	"pinentry-integrated": {jsonKey: "pinentry_integrated", kind: optBool},
+	"save-plans":          {jsonKey: "save_plans", kind: optBool},
 
 	"cache-warming": {jsonKey: "cache_warming", kind: optBool},
 
@@ -371,6 +377,38 @@ func optionUI(options map[string]any, args []string, stderr io.Writer) error {
 	}
 
 	slog.Info("UI option set in shell config", "key", key, "value", value)
+	return nil
+}
+
+// optionCompaction implements "option compaction <key> <value>" for the
+// settings that live under options.compaction.
+func optionCompaction(options map[string]any, args []string, stderr io.Writer) error {
+	if len(args) != 4 {
+		return usage(stderr, "usage: option compaction <tail-tokens|prune-tool-results|observe-memory> <value>")
+	}
+
+	key := args[2]
+	value := args[3]
+	compaction := childMap(options, "compaction")
+
+	switch key {
+	case "tail-tokens":
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed < 0 {
+			return usage(stderr, fmt.Sprintf("option compaction tail-tokens expects a non-negative number of tokens, got %q", value))
+		}
+		compaction["tail_tokens"] = parsed
+	case "prune-tool-results", "observe-memory":
+		parsed, err := parseBool(value)
+		if err != nil {
+			return usage(stderr, fmt.Sprintf("option compaction %s expects true/false, got %q", key, value))
+		}
+		compaction[strings.ReplaceAll(key, "-", "_")] = parsed
+	default:
+		return usage(stderr, fmt.Sprintf("option compaction: unknown key %q", key))
+	}
+
+	slog.Info("Compaction option set in shell config", "key", key, "value", value)
 	return nil
 }
 

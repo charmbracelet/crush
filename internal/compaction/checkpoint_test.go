@@ -57,6 +57,18 @@ func TestParseInfoRoundTripsAttributes(t *testing.T) {
 	require.Equal(t, want, got)
 }
 
+// TestParseInfoRoundTripsAWindowsPath: the footer quotes the path, so its
+// backslashes and quotes are escaped on the way out and must be unescaped on
+// the way in, or the card shows every separator doubled.
+func TestParseInfoRoundTripsAWindowsPath(t *testing.T) {
+	t.Parallel()
+
+	want := Info{ReplacedMessages: 2, TranscriptPath: `C:\Users\me\.crush\compaction\a "b"\1.txt`}
+	got, ok := ParseInfo(want.Render())
+	require.True(t, ok)
+	require.Equal(t, want, got)
+}
+
 // TestParseInfoReadsPreAttributeFooters covers sessions already on disk from
 // builds whose footer carried no attributes. The card would otherwise show no
 // counts for them, which reads as a bug in the card.

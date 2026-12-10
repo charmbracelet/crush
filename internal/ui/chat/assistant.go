@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/home"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/plan"
 	"github.com/charmbracelet/crush/internal/ui/anim"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
@@ -758,17 +759,17 @@ func (a *AssistantMessageItem) renderContent(width int) string {
 	switch {
 	case a.hasCheckpoint():
 		return a.renderCompactionCard(width)
-	case common.PlanReadyMarkerPresent(text):
-		return a.renderPlanCard(common.StripPlanMarkers(text), width)
-	case a.planStreaming() && common.PlanStartMarkerPresent(text):
+	case plan.ReadyMarkerPresent(text):
+		return a.renderPlanCard(plan.StripMarkers(text), width)
+	case a.planStreaming() && plan.StartMarkerPresent(text):
 		// While the plan streams, draw the card as an open box: top
 		// and side borders only. The bottom border closes once the
 		// plan-ready marker arrives. The plan-start marker gates the
 		// card so intermediate exploratory replies in plan mode never
 		// grow a border.
-		return a.renderPlanCardStreaming(common.StripPlanMarkers(text), width)
+		return a.renderPlanCardStreaming(plan.StripMarkers(text), width)
 	default:
-		return a.renderMarkdown(common.StripPlanMarkers(text), width)
+		return a.renderMarkdown(plan.StripMarkers(text), width)
 	}
 }
 
@@ -1109,9 +1110,9 @@ func (a *AssistantMessageItem) compactionNote(text string, streaming bool, width
 		lines = append(lines, "Full transcript: "+home.Short(info.TranscriptPath))
 	}
 	// Wrapped rather than cut, so the whole transcript path stays there to
-	// open.
+	// open, breaking at the separators of either kind of path.
 	for i, line := range lines {
-		lines[i] = a.sty.Messages.CompactionNote.Render(ansi.Wrap(line, width, "/"))
+		lines[i] = a.sty.Messages.CompactionNote.Render(ansi.Wrap(line, width, `/\`))
 	}
 	return strings.Split(strings.Join(lines, "\n"), "\n")
 }

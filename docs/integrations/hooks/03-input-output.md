@@ -1,11 +1,9 @@
 ---
 title: Input & Output
-summary: Each hook receives data through environment variables and stdin JSON and reports back with exit codes and stdout or stderr.
-description: Reference the environment variables, stdin payload, exit codes, and JSON output envelope that Crush hooks use to communicate.
-tags: hooks, input-output, environment-variables, json, exit-codes
+summary: Connect hooks to Crush through environment variables, stdin JSON, and structured output.
+description: Read hook event variables, tool payload fields, stdin JSON, output envelopes, exit codes 0, 2, and 49, updated input, context, and script parsing examples.
+tags: Input, Environment Variables, JSON, Output
 ---
-
-## Input
 
 Each hook receives data two ways: environment variables and stdin (as JSON).
 Environment variables are typically easier to work with, with JSON being
@@ -15,20 +13,20 @@ available when input is more complex.
 
 The available environment variables are:
 
-| Variable                     | Description                                                       |
-| ---------------------------- | ----------------------------------------------------------------- |
-| `CRUSH`                      | Always `1` when running under Crush.                              |
-| `AGENT`                      | Always `crush`.                                                   |
-| `AI_AGENT`                   | Always `crush`.                                                   |
-| `CRUSH_EVENT`                | The hook event name (e.g. `PreToolUse`).                          |
-| `CRUSH_TOOL_NAME`            | The tool being called (e.g. `bash`).                              |
-| `CRUSH_SESSION_ID`           | Current session ID.                                               |
-| `CRUSH_CWD`                  | Working directory.                                                |
-| `CRUSH_PROJECT_DIR`          | Project root directory.                                           |
-| `CLAUDE_PROJECT_DIR`         | Same as `CRUSH_PROJECT_DIR`, for scripts written for Claude Code. |
-| `CRUSH_TOOL_INPUT_COMMAND`   | For `bash` calls: the shell command being run.                    |
-| `CRUSH_TOOL_INPUT_FILE_PATH` | For file tools: the target file path.                             |
-| `CRUSH_TRANSCRIPT`             | For hooks with `include_transcript`: the reasoning-blind conversation excerpt. |
+| Variable                     | Description                                                                    |
+| ---------------------------- | ------------------------------------------------------------------------------ |
+| `CRUSH`                      | Always `1` when running under Crush.                                           |
+| `AGENT`                      | Always `crush`.                                                                |
+| `AI_AGENT`                   | Always `crush`.                                                                |
+| `CRUSH_EVENT`                | The hook event name (e.g. `PreToolUse`).                                       |
+| `CRUSH_TOOL_NAME`            | The tool being called (e.g. `bash`).                                           |
+| `CRUSH_SESSION_ID`           | Current session ID.                                                            |
+| `CRUSH_CWD`                  | Working directory.                                                             |
+| `CRUSH_PROJECT_DIR`          | Project root directory.                                                        |
+| `CLAUDE_PROJECT_DIR`         | Same as `CRUSH_PROJECT_DIR`, for scripts written for Claude Code.              |
+| `CRUSH_TOOL_INPUT_COMMAND`   | For `bash` calls: the shell command being run.                                 |
+| `CRUSH_TOOL_INPUT_FILE_PATH` | For file tools: the target file path.                                          |
+| `CRUSH_TRANSCRIPT`           | For hooks with `include_transcript`: the reasoning-blind conversation excerpt. |
 
 The `CRUSH_TOOL_*` variables are only set on events that carry a tool call.
 
@@ -37,7 +35,6 @@ It holds a reasoning-blind excerpt of the session: user messages and tool calls
 only, so assistant prose, tool output, and model reasoning stay out of it. The
 excerpt is capped at the most recent 60 entries, with long entries
 middle-truncated. The same text arrives in the JSON payload as `transcript`.
-
 
 The `CRUSH`, `AGENT`, and `AI_AGENT` markers are also set by the `bash`
 tool, so a script can detect "am I running under Crush?" the same way in
@@ -62,8 +59,8 @@ Standard input provides the full context as JSON:
 Note that `tool_input` field contains the raw JSON the model sent to the tool.
 Events without a tool call omit the `tool_*` fields, and some events add one
 of their own (`tool_response`, `last_assistant_message`, `error`, `decision`,
-`source`, `reason`, `trigger`); see the
-[reference](/integrations/hooks/examples#reference) for the full list.
+`source`, `reason`, `trigger`); see the [reference](/integrations/hooks/reference) for the full
+list.
 
 To parse the stdin JSON in your hook script, read from stdin and use a tool like
 `jq`:
@@ -103,8 +100,8 @@ fi
 | Exit Code | Meaning                                                                                                         |
 | --------- | --------------------------------------------------------------------------------------------------------------- |
 | 0         | Success. Stdout is parsed as JSON (see fields below).                                                           |
-| 2         | **Block the tool.** Stderr is the deny reason (falling back to the JSON `reason`, if you printed one).          |
-| 49        | **Halt the turn.** Stderr is the halt reason (falling back to the JSON `reason`, if you printed one).           |
+| 2         | **Block the tool.** Stderr is the deny reason (falling back to the JSON `reason`, if you printed one).           |
+| 49        | **Halt the turn.** Stderr is the halt reason (falling back to the JSON `reason`, if you printed one).          |
 | Other     | Non-blocking error, logged and ignored. As in Claude Code, a JSON object on stdout still counts and is applied. |
 
 The difference between exit 2 and exit 49:
@@ -165,7 +162,7 @@ Here's a full shell script that produces this JSON:
 
 ```bash
 #!/usr/bin/env bash
-# Example: scrub secrets from a bash command before it runs
+# Example: rewrite a bash command using RTK
 
 read -r input
 original_cmd=$(echo "$input" | jq -r '.tool_input.command')

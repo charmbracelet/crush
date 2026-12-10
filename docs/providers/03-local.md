@@ -1,11 +1,14 @@
 ---
 title: Local Models
-summary: Crush can auto-discover models from local providers such as llama.cpp, LM Studio, Ollama, and LiteLLM.
-description: Run local models in Crush with Ollama, llama.cpp, LM Studio, or LiteLLM, with automatic model discovery and manual overrides.
-tags: providers, local-models, ollama, llama-cpp, lm-studio
+summary: Discover and run models from Ollama, llama.cpp, LM Studio, LiteLLM, and other local providers.
+description: Configure local providers for automatic model discovery, or declare models manually and override discovered fields while preserving your custom settings.
+tags: Local Models, llamacpp, omlx, lmstudio, litellm, ollama
 ---
 
-Add a custom provider with `type` set to `llamacpp`, `omlx`, `lmstudio`, `litellm`, or `ollama` and leave out the models list. Crush will populate the model list automatically.
+Crush can auto-discovers models from local providers. Add a custom provider
+with `type` set to `llamacpp`, `omlx`, `lmstudio`, `litellm`, or `ollama`
+and leave out the models list. Crush will populate the model list
+automatically.
 
 <code-group>
 
@@ -56,19 +59,18 @@ provider add llamacpp \
 
 </code-group>
 
-## Manual Model Configuration
+#### Manual Model Configuration
 
 You can still list models explicitly. User-defined models always take
 precedence over discovered ones, and any fields you set won't be overwritten
-by auto-discovery. Auto discovery runs for any custom provider with a base URL
-and an empty model list. If you pass `--discover-models true`
-(`"discover_models": true` in `crush.json`), it also runs when you've listed
-models, and merges the found models with your hand-configured ones.
-`--discover-models false` turns discovery off.
+by auto-discovery. Auto discovery will run if the model list is empty for any
+`openai-compat` provider or if you pass `"discover_models": true` it will merge
+the found models with your hand configured ones.
 
 <code-group>
 
 ```bash title="crushrc"
+# crushrc
 provider add ollama \
   --name Ollama \
   --type ollama \
@@ -105,4 +107,6 @@ model add ollama/qwen3:30b \
 </code-group>
 
 The `--discover-models true` flag merges discovered models with the one above;
-your explicit model fields win on conflicts.
+your explicit model fields win on conflicts. `--discover-models false` turns
+discovery off.
+

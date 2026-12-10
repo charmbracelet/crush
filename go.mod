@@ -5,17 +5,17 @@ go 1.27.4
 require (
 	charm.land/bubbles/v2 v2.2.2
 	charm.land/bubbletea/v2 v2.3.0
-	charm.land/catwalk/v3 v3.4.6
+	charm.land/catwalk/v3 v3.7.7
 	charm.land/cvt v1.0.0
 	charm.land/fang/v2 v2.0.1
-	charm.land/fantasy v0.48.3
+	charm.land/fantasy v0.48.4
 	charm.land/glamour/v2 v2.0.1
 	charm.land/lipgloss/v2 v2.1.1
 	charm.land/log/v2 v2.0.1
 	charm.land/powernap v0.0.0
 	charm.land/superjoy v0.0.0
 	charm.land/tone v0.2.0
-	charm.land/turtle/shcoreutils v0.2.2
+	charm.land/turtle/shcoreutils v0.2.3
 	charm.land/x/nerdfont v0.1.0
 	charm.land/x/vcr v0.1.1
 	github.com/JohannesKaufmann/html-to-markdown v1.6.0
@@ -88,7 +88,7 @@ require (
 require (
 	charm.land/hair v0.0.0 // indirect
 	charm.land/rope v0.0.0 // indirect
-	charm.land/turtle/coreutils v0.2.1 // indirect
+	charm.land/turtle/coreutils v0.3.1 // indirect
 	charm.land/turtle/fsx v0.1.0 // indirect
 	cloud.google.com/go v0.123.0 // indirect
 	cloud.google.com/go/auth v0.24.4 // indirect

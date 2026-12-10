@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"regexp"
@@ -1302,6 +1303,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			callContext = context.WithValue(callContext, tools.ChannelContextKey, call.Channel)
 			callContext = context.WithValue(callContext, tools.SupportsImagesContextKey, turnModel.CatwalkCfg.Capabilities.Vision)
 			callContext = context.WithValue(callContext, tools.ModelNameContextKey, turnModel.CatwalkCfg.Name)
+			// Tools that report the model (crush_info) read it per call, so a
+			// concurrent session swapping the shared tool list cannot misreport.
+			callContext = context.WithValue(callContext, tools.RunModelContextKey, turnModel.ModelCfg)
 			currentAssistant = &assistantMsg
 			return callContext, prepared, err
 		},
@@ -1401,6 +1405,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			} else if toolResult.IsError && genCtx.Err() != nil {
 				// The turn was cancelled out from under the tool.
 				toolResult.Content = interruptedToolCallResult
+				toolResult.Outcome = message.ToolResultOutcomeInterrupted
 			}
 			if !toolResult.IsError && toolResult.Name != "" {
 				completedToolCalls.Set(toolResult.Name, struct{}{})
@@ -1772,6 +1777,21 @@ func (a *sessionAgent) SummarizePreview(ctx context.Context, sessionID string, m
 	return a.runSummarize(ctx, model, sessionID, compactTriggerManual, instructions, opts, onAuthRefresh, false)
 }
 
+// withoutAnthropicThinking returns a copy of opts with Anthropic thinking off.
+// With its signed thinking stripped, a region cut inside a tool loop would end
+// on an assistant turn that thinking requires to open with a thinking block.
+func withoutAnthropicThinking(opts fantasy.ProviderOptions) fantasy.ProviderOptions {
+	o, ok := opts[anthropic.Name].(*anthropic.ProviderOptions)
+	if !ok || o == nil || (o.Thinking == nil && o.Effort == nil) {
+		return opts
+	}
+	off := *o
+	off.Thinking, off.Effort = nil, nil
+	opts = maps.Clone(opts)
+	opts[anthropic.Name] = &off
+	return opts
+}
+
 // runSummarize compacts the session with largeModel, which must be the model
 // opts were built for. Unless commit is set, the checkpoint is written but the
 // session does not adopt it.
@@ -1859,6 +1879,16 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	}
 
 	aiMsgs, _ := a.preparePrompt(region, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio)
+	// Anthropic binds signed thinking to the system prompt and tools it was
+	// written under, and this request has its own prompt and no tools, so it
+	// rejects the blocks. Only signed thinking goes: providers such as Kimi
+	// require plain reasoning on tool-call turns.
+	for i := range aiMsgs {
+		aiMsgs[i].Content = slices.DeleteFunc(aiMsgs[i].Content, func(part fantasy.MessagePart) bool {
+			return part.GetType() == fantasy.ContentTypeReasoning && anthropic.GetReasoningMetadata(part.Options()) != nil
+		})
+	}
+	aiMsgs = slices.DeleteFunc(aiMsgs, func(msg fantasy.Message) bool { return len(msg.Content) == 0 })
 
 	// Compaction is a visible pause, and a failed one is worse than a silent
 	// one, so observers are told when it starts and - always, including on
@@ -1967,7 +1997,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		MaxOutputTokens: &checkpointTokens,
 		Messages:        aiMsgs,
 		Headers:         sessionHeaders(sessionID, largeModel.SessionAffinityHeader),
-		ProviderOptions: opts,
+		ProviderOptions: withoutAnthropicThinking(opts),
 		OnAuthRefresh:   onAuthRefresh,
 		ModelProvider: func() fantasy.LanguageModel {
 			return largeModel.latest()
@@ -3340,6 +3370,11 @@ func (a *sessionAgent) convertToToolResult(result fantasy.ToolResultContent) mes
 		Name:       result.ToolName,
 		Metadata:   result.ClientMetadata,
 	}
+	var metadata struct {
+		Outcome message.ToolResultOutcome `json:"outcome"`
+	}
+	_ = json.Unmarshal([]byte(result.ClientMetadata), &metadata)
+	baseResult.Outcome = metadata.Outcome
 
 	switch result.Result.GetType() {
 	case fantasy.ToolResultContentTypeText:

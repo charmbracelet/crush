@@ -1,11 +1,12 @@
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv6Addr};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, Request, State};
@@ -26,6 +27,8 @@ use crush_supervisor::broker::{Broker, Subscription};
 use crush_supervisor::db::{self, CreateSessionParams, UpdateSessionParams};
 use crush_supervisor::events::{self, Payload};
 use crush_supervisor::proto::{self, VersionInfo};
+use crush_supervisor::provider::{self, Provider};
+use crush_supervisor::supervisor::{Supervisor, validate_call};
 use crush_supervisor::workspace::{Registry, RegistryError};
 
 /// Message carried by every 501 fallback response.
@@ -48,6 +51,18 @@ pub const ERR_HOST_NOT_ALLOWED: &str =
 /// `internal/server/cross_origin.go`.
 pub const ERR_CROSS_ORIGIN: &str = "cross-origin requests are not allowed";
 
+/// Message carried when an agent endpoint needs an initialized
+/// agent. Mirrors Go's `ErrAgentNotInitialized`.
+pub const ERR_AGENT_NOT_INITIALIZED: &str = "agent coordinator not initialized";
+
+/// Message carried when switching the main agent mid-run. Mirrors
+/// Go's `ErrAgentBusy`.
+pub const ERR_AGENT_BUSY: &str = "agent is busy with a run";
+
+/// Message carried when dispatching to a closing workspace.
+/// Mirrors Go's `ErrWorkspaceClosing`.
+pub const ERR_WORKSPACE_CLOSING: &str = "workspace closing";
+
 /// Bounds the wait for another process binding the same socket path,
 /// mirroring the Go server's socket lock timeout.
 const SOCKET_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -65,6 +80,12 @@ pub struct AppState {
     addr: String,
     registry: Registry,
     broker: Broker,
+    provider: Arc<dyn Provider>,
+    /// Per-workspace run supervisors, created lazily on agent init
+    /// or first dispatch. A workspace's entry is dropped from the
+    /// process only by replacement; teardown cancels its runs via
+    /// the registry hook registered at creation.
+    supervisors: Arc<Mutex<HashMap<String, Supervisor>>>,
 }
 
 struct AppStateInner {
@@ -99,6 +120,8 @@ impl AppState {
             addr: addr.to_string(),
             registry: Registry::new(data_dir),
             broker: Broker::new(),
+            provider: provider::provider_from_env(),
+            supervisors: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -141,6 +164,59 @@ impl AppState {
         self
     }
 
+    /// Creates state with an explicit provider (tests, embeddings).
+    #[allow(dead_code)]
+    pub fn with_provider(mut self, provider: Arc<dyn Provider>) -> Self {
+        self.provider = provider;
+        self
+    }
+
+    /// Returns the supervisor for `workspace_id`, creating it (and
+    /// registering its teardown cancel hook) on first use. Every
+    /// client of the workspace shares this one supervisor.
+    fn supervisor_for(&self, workspace_id: &str) -> Supervisor {
+        {
+            let map = self.supervisors.lock().expect("supervisors mutex");
+            if let Some(supervisor) = map.get(workspace_id) {
+                return supervisor.clone();
+            }
+        }
+        let supervisor = Supervisor::new(
+            workspace_id.to_string(),
+            self.registry.clone(),
+            self.broker.clone(),
+            self.provider.clone(),
+        );
+        let inserted = {
+            let mut map = self.supervisors.lock().expect("supervisors mutex");
+            match map.get(workspace_id) {
+                Some(existing) => existing.clone(),
+                None => {
+                    map.insert(workspace_id.to_string(), supervisor.clone());
+                    supervisor.clone()
+                }
+            }
+        };
+        // Register the teardown hook for the winning entry. A
+        // racing loser registers a hook on its own orphaned
+        // supervisor, whose cancel is a harmless no-op.
+        let hook_supervisor = inserted.clone();
+        let _ = self
+            .registry
+            .register_run_cancel(workspace_id, Box::new(move || hook_supervisor.cancel_all()));
+        inserted
+    }
+
+    /// Returns the supervisor for `workspace_id` only when one was
+    /// already created (agent init must precede main-agent reads).
+    fn peek_supervisor(&self, workspace_id: &str) -> Option<Supervisor> {
+        self.supervisors
+            .lock()
+            .expect("supervisors mutex")
+            .get(workspace_id)
+            .cloned()
+    }
+
     /// Returns the event broker.
     #[allow(dead_code)]
     pub fn broker(&self) -> &Broker {
@@ -171,6 +247,8 @@ impl AppState {
             addr,
             registry: self.registry.clone(),
             broker: self.broker.clone(),
+            provider: self.provider.clone(),
+            supervisors: self.supervisors.clone(),
         }
     }
 
@@ -291,6 +369,40 @@ pub fn router(state: AppState) -> Router {
             get(list_session_history),
         )
         .route("/v1/workspaces/{id}/events", get(handle_workspace_events))
+        .route(
+            "/v1/workspaces/{id}/agent",
+            get(get_agent_info).post(post_agent_message),
+        )
+        .route("/v1/workspaces/{id}/agent/init", post(post_agent_init))
+        .route("/v1/workspaces/{id}/agent/main", post(post_agent_main))
+        .route(
+            "/v1/workspaces/{id}/agent/sessions/{session_id}",
+            get(get_agent_session),
+        )
+        .route(
+            "/v1/workspaces/{id}/agent/sessions/{session_id}/cancel",
+            post(post_agent_cancel),
+        )
+        .route(
+            "/v1/workspaces/{id}/agent/sessions/{session_id}/background",
+            post(post_agent_background),
+        )
+        .route(
+            "/v1/workspaces/{id}/agent/sessions/{session_id}/prompts/queued",
+            get(get_queued_prompts),
+        )
+        .route(
+            "/v1/workspaces/{id}/agent/sessions/{session_id}/prompts/list",
+            get(get_queued_prompts_list),
+        )
+        .route(
+            "/v1/workspaces/{id}/agent/sessions/{session_id}/prompts/clear",
+            post(post_prompts_clear),
+        )
+        .route(
+            "/v1/workspaces/{id}/agent/sessions/{session_id}/notes",
+            post(post_agent_note),
+        )
         .route("/v1/clients/{client_id}", delete(delete_client))
         .method_not_allowed_fallback(not_implemented)
         .fallback(not_implemented)
@@ -559,6 +671,36 @@ struct ConfigRemoveRequest {
     scope: i64,
     #[serde(default)]
     key: String,
+}
+
+/// `proto.AgentInitRequest`: whether the attaching client is
+/// interactive. The supervisor has no MCP wait to skip in P1, so
+/// the flag is accepted and ignored.
+#[derive(Debug, Deserialize, Default)]
+struct AgentInitRequest {
+    #[serde(default)]
+    interactive: bool,
+}
+
+/// `proto.AgentSetMainRequest` body.
+#[derive(Debug, Deserialize)]
+struct AgentSetMainRequest {
+    #[serde(default, rename = "agent_id")]
+    agent_id: String,
+}
+
+/// `proto.AgentBackgroundShellRequest` body.
+#[derive(Debug, Deserialize)]
+struct AgentBackgroundShellRequest {
+    #[serde(default, rename = "tool_call_id")]
+    tool_call_id: String,
+}
+
+/// `proto.SessionNote` body.
+#[derive(Debug, Deserialize)]
+struct SessionNoteRequest {
+    #[serde(default)]
+    text: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1094,6 +1236,260 @@ async fn create_message_handler(
         Ok(m) => json_response(StatusCode::OK, &db_message_to_proto(m)),
         Err(e) => registry_err_response(e),
     }
+}
+
+/// `POST /v1/workspaces/{id}/agent`: validates, accepts, and
+/// dispatches the run detached from this connection, answering
+/// 202 immediately (mirrors Go's `handlePostWorkspaceAgent` /
+/// `dispatchRun`). The run's terminal event reaches subscribers on
+/// the SSE stream; only the explicit cancel endpoint ends it.
+async fn post_agent_message(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    req: Request,
+) -> Response {
+    let msg: proto::AgentMessage = match read_json(req).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    if let Err(err) = validate_call(&msg.session_id, &msg.prompt, &msg.attachments) {
+        return error_response(StatusCode::BAD_REQUEST, &err.to_string());
+    }
+    let supervisor = state.supervisor_for(&id);
+    if supervisor.workspace_token().is_cancelled() {
+        return error_response(StatusCode::CONFLICT, ERR_WORKSPACE_CLOSING);
+    }
+    let accepted = supervisor.begin_accepted(&msg.session_id);
+    let token = supervisor.workspace_token();
+    let session_id = msg.session_id.clone();
+    let run_id = msg.run_id.clone();
+    tokio::spawn(async move {
+        supervisor
+            .run_accepted(
+                &token,
+                accepted,
+                &session_id,
+                &msg.prompt,
+                &run_id,
+                msg.hidden_user_message,
+                msg.attachments,
+            )
+            .await;
+    });
+    let mut res = Response::new(Body::empty());
+    *res.status_mut() = StatusCode::ACCEPTED;
+    res
+}
+
+/// `POST /v1/workspaces/{id}/agent/init`: creates the workspace's
+/// supervisor on first use; the body is optional.
+async fn post_agent_init(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    req: Request,
+) -> Response {
+    let bytes = match axum::body::to_bytes(req.into_body(), usize::MAX).await {
+        Ok(bytes) => bytes,
+        Err(_) => return error_response(StatusCode::BAD_REQUEST, "failed to decode request"),
+    };
+    if !bytes.is_empty() {
+        match serde_json::from_slice::<AgentInitRequest>(&bytes) {
+            // Accepted and ignored in P1: there is no MCP
+            // initialization for a non-interactive client to await.
+            Ok(init) => {
+                let _ = init.interactive;
+            }
+            Err(_) => {
+                return error_response(StatusCode::BAD_REQUEST, "failed to decode request");
+            }
+        }
+    }
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    let _ = state.supervisor_for(&id);
+    Response::new(Body::empty())
+}
+
+/// `POST /v1/workspaces/{id}/agent/main`: switches the shared main
+/// agent. Refused while a run is live (409), as in Go.
+async fn post_agent_main(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    req: Request,
+) -> Response {
+    let body: AgentSetMainRequest = match read_json(req).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    let Some(supervisor) = state.peek_supervisor(&id) else {
+        return error_response(StatusCode::BAD_REQUEST, ERR_AGENT_NOT_INITIALIZED);
+    };
+    if supervisor.is_any_busy() {
+        return error_response(StatusCode::CONFLICT, ERR_AGENT_BUSY);
+    }
+    match supervisor.set_main_agent(&body.agent_id) {
+        Ok(()) => Response::new(Body::empty()),
+        Err(err) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    }
+}
+
+/// `GET /v1/workspaces/{id}/agent`: model/busy/main-agent info. A
+/// workspace with no supervisor yet reports the zero info, exactly
+/// as Go does before its coordinator exists.
+async fn get_agent_info(State(state): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    let Some(supervisor) = state.peek_supervisor(&id) else {
+        return json_response(StatusCode::OK, &proto::AgentInfo::default());
+    };
+    let model_cfg = state
+        .registry
+        .get(&id)
+        .ok()
+        .and_then(|ws| ws.config)
+        .and_then(|cfg| {
+            cfg.get("models")
+                .and_then(Value::as_object)
+                .and_then(|models| models.get("large").cloned())
+        })
+        .and_then(|v| serde_json::from_value::<proto::SelectedModel>(v).ok())
+        .unwrap_or_default();
+    let info = proto::AgentInfo {
+        is_busy: supervisor.is_any_busy(),
+        is_ready: true,
+        model: proto::Model::default(),
+        model_cfg,
+        main_agent: supervisor.main_agent(),
+    };
+    json_response(StatusCode::OK, &info)
+}
+
+/// `GET .../agent/sessions/{sid}`: the session with its computed
+/// busy flag.
+async fn get_agent_session(
+    State(state): State<AppState>,
+    AxumPath((id, session_id)): AxumPath<(String, String)>,
+) -> Response {
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    let result = state.registry.with_db(&id, |db| {
+        db.get_session(&session_id)
+            .map_err(|e| RegistryError::Db(e.to_string()))
+    });
+    match result {
+        Ok(Some(s)) => {
+            let (busy, attached) = state.registry.session_flags(&id, &s.id);
+            json_response(StatusCode::OK, &db_session_to_proto(&s, busy, attached))
+        }
+        Ok(None) => registry_err_response(RegistryError::SessionNotFound),
+        Err(e) => registry_err_response(e),
+    }
+}
+
+/// `POST .../agent/sessions/{sid}/cancel`: cancels the session's
+/// run, pending accepts, and queue.
+async fn post_agent_cancel(
+    State(state): State<AppState>,
+    AxumPath((id, session_id)): AxumPath<(String, String)>,
+) -> Response {
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    if let Some(supervisor) = state.peek_supervisor(&id) {
+        supervisor.cancel(&session_id);
+    }
+    Response::new(Body::empty())
+}
+
+/// `POST .../agent/sessions/{sid}/background`: honest `200 {"moved":
+/// false}` until shell background jobs land (P3) — never a 501,
+/// matching Go's `bool` contract.
+async fn post_agent_background(
+    State(state): State<AppState>,
+    AxumPath((id, _session_id)): AxumPath<(String, String)>,
+    req: Request,
+) -> Response {
+    let body: Result<AgentBackgroundShellRequest, Response> = read_json(req).await;
+    let body = match body {
+        Ok(v) if !v.tool_call_id.is_empty() => v,
+        _ => return error_response(StatusCode::BAD_REQUEST, "failed to decode request"),
+    };
+    let _ = body;
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    json_response(StatusCode::OK, &serde_json::json!({ "moved": false }))
+}
+
+/// `GET .../prompts/queued`: the queued-prompt count as a bare
+/// JSON number, as in Go.
+async fn get_queued_prompts(
+    State(state): State<AppState>,
+    AxumPath((id, session_id)): AxumPath<(String, String)>,
+) -> Response {
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    let queued = state
+        .peek_supervisor(&id)
+        .map_or(0, |s| s.queued_prompts(&session_id));
+    json_response(StatusCode::OK, &queued)
+}
+
+/// `GET .../prompts/list`: queued prompt texts.
+async fn get_queued_prompts_list(
+    State(state): State<AppState>,
+    AxumPath((id, session_id)): AxumPath<(String, String)>,
+) -> Response {
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    let list = state
+        .peek_supervisor(&id)
+        .map_or_else(Vec::new, |s| s.queued_prompts_list(&session_id));
+    json_response(StatusCode::OK, &list)
+}
+
+/// `POST .../prompts/clear`: drops the queue (settling run-id
+/// waiters with cancelled terminals).
+async fn post_prompts_clear(
+    State(state): State<AppState>,
+    AxumPath((id, session_id)): AxumPath<(String, String)>,
+) -> Response {
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    if let Some(supervisor) = state.peek_supervisor(&id) {
+        supervisor.clear_queue(&session_id);
+    }
+    Response::new(Body::empty())
+}
+
+/// `POST .../prompts/notes`: keeps text for the session's next
+/// prompt. Starts no run.
+async fn post_agent_note(
+    State(state): State<AppState>,
+    AxumPath((id, session_id)): AxumPath<(String, String)>,
+    req: Request,
+) -> Response {
+    let body: SessionNoteRequest = match read_json::<SessionNoteRequest>(req).await {
+        Ok(v) if !v.text.is_empty() => v,
+        _ => return error_response(StatusCode::BAD_REQUEST, "failed to decode request"),
+    };
+    if state.registry.get(&id).is_err() {
+        return registry_err_response(RegistryError::NotFound);
+    }
+    state.supervisor_for(&id).add_note(&session_id, &body.text);
+    Response::new(Body::empty())
 }
 
 async fn handle_health(State(state): State<AppState>) -> Response {

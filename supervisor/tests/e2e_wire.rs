@@ -32,6 +32,21 @@ struct Server {
 
 impl Server {
     fn spawn() -> Server {
+        Server::spawn_with_envs(&[])
+    }
+
+    /// Spawns a supervisor with the stub provider selected
+    /// (`CRUSH_SUPERVISOR_STUB=1`) and the given script/delay env vars.
+    fn spawn_stub(script_json: &str, delay_ms: u64) -> Server {
+        let delay_s = delay_ms.to_string();
+        Server::spawn_with_envs(&[
+            ("CRUSH_SUPERVISOR_STUB", "1"),
+            ("CRUSH_SUPERVISOR_STUB_SCRIPT", script_json),
+            ("CRUSH_SUPERVISOR_STUB_DELAY_MS", delay_s.as_str()),
+        ])
+    }
+
+    fn spawn_with_envs(envs: &[(&str, &str)]) -> Server {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let base = std::env::temp_dir().join(format!("crush-sup-e2e-{}-{}", std::process::id(), n));
         let data_dir = base.with_extension("data");
@@ -39,8 +54,15 @@ impl Server {
         let sock = base.with_extension("sock");
         let _ = std::fs::remove_file(&sock);
 
-        let child = Command::new(env!("CARGO_BIN_EXE_crush-supervisor"))
-            .env("CRUSH_SPAWNED_SERVER", "1")
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_crush-supervisor"));
+        cmd.env("CRUSH_SPAWNED_SERVER", "1")
+            .env_remove("CRUSH_SUPERVISOR_STUB")
+            .env_remove("CRUSH_SUPERVISOR_STUB_SCRIPT")
+            .env_remove("CRUSH_SUPERVISOR_STUB_DELAY_MS");
+        for (key, value) in envs {
+            cmd.env(key, value);
+        }
+        let child = cmd
             .arg("--host")
             .arg(format!("unix://{}", sock.display()))
             .arg("--data-dir")
@@ -1520,6 +1542,596 @@ fn cross_origin_unix_ignores_host() {
         Some("not implemented in rust supervisor"),
         "401 body must carry supervisor message: {body}"
     );
+
+    server.shutdown_and_wait();
+}
+
+// --- Task 8: agent run dispatch/cancel/queue over the wire ----------------
+
+/// Creates a session in `ws_id` and returns its id.
+fn create_session(server: &Server, ws_id: &str) -> String {
+    let path = format!("/v1/workspaces/{ws_id}/sessions");
+    let (status, body) =
+        http(server, "POST", &path, Some(r#"{"title":"AgentRun"}"#)).expect("create session");
+    assert_eq!(status, 200, "create session: {status} {body}");
+    json(&body)["id"].as_str().expect("session id").to_string()
+}
+
+/// Reads SSE frames until `pred` holds or the deadline passes, returning
+/// every parsed envelope seen (`{"type":..,"payload":..}`).
+fn read_frames_until(
+    stream: &mut UnixStream,
+    timeout: Duration,
+    pred: impl Fn(&[serde_json::Value]) -> bool,
+) -> Vec<serde_json::Value> {
+    let deadline = Instant::now() + timeout;
+    let mut frames: Vec<serde_json::Value> = Vec::new();
+    let mut buf = String::new();
+    let mut chunk = [0u8; 8192];
+    stream
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .expect("set frame read timeout");
+    while !pred(&frames) {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for SSE frames; got: {frames:?} (raw tail: {buf:?})"
+        );
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                while let Some(idx) = buf.find("\n\n") {
+                    let frame: String = buf.drain(..idx + 2).collect();
+                    for line in frame.lines() {
+                        if let Some(data) = line.strip_prefix("data: ")
+                            && let Ok(v) = serde_json::from_str::<serde_json::Value>(data)
+                        {
+                            frames.push(v);
+                        }
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => panic!("read sse frames: {e}"),
+        }
+    }
+    frames
+}
+
+/// Reads SSE frames for a fixed window without requiring any
+/// particular frame (deadline expiry is success, unlike
+/// `read_frames_until`).
+fn read_frames_for(stream: &mut UnixStream, window: Duration) -> Vec<serde_json::Value> {
+    let deadline = Instant::now() + window;
+    let mut frames: Vec<serde_json::Value> = Vec::new();
+    let mut buf = String::new();
+    let mut chunk = [0u8; 8192];
+    stream
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .expect("set frame read timeout");
+    while Instant::now() < deadline {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                while let Some(idx) = buf.find("\n\n") {
+                    let frame: String = buf.drain(..idx + 2).collect();
+                    for line in frame.lines() {
+                        if let Some(data) = line.strip_prefix("data: ")
+                            && let Ok(v) = serde_json::from_str::<serde_json::Value>(data)
+                        {
+                            frames.push(v);
+                        }
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => panic!("read sse frames: {e}"),
+        }
+    }
+    frames
+}
+
+/// Counts `run_complete` envelopes for `run_id` among `frames`.
+fn run_complete_count(frames: &[serde_json::Value], run_id: &str) -> usize {
+    frames
+        .iter()
+        .filter(|f| {
+            f["type"] == "run_complete" && f["payload"]["run_id"] == serde_json::json!(run_id)
+        })
+        .count()
+}
+
+/// Returns the payload of the first `run_complete` for `run_id`.
+fn run_complete_payload<'a>(
+    frames: &'a [serde_json::Value],
+    run_id: &str,
+) -> Option<&'a serde_json::Value> {
+    frames
+        .iter()
+        .find(|f| {
+            f["type"] == "run_complete" && f["payload"]["run_id"] == serde_json::json!(run_id)
+        })
+        .map(|f| &f["payload"])
+}
+
+/// Polls `GET path` until `pred` accepts the parsed JSON body.
+fn poll_json_until(
+    server: &Server,
+    path: &str,
+    timeout: Duration,
+    pred: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let (status, body) =
+            http(server, "GET", path, None).unwrap_or_else(|e| panic!("GET {path}: {e}"));
+        if status == 200 {
+            let v = json(&body);
+            if pred(&v) {
+                return v;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out polling {path}; last status={status} body={body}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Concatenated text parts of a proto message payload.
+fn message_text(msg: &serde_json::Value) -> String {
+    let mut out = String::new();
+    if let Some(parts) = msg["parts"].as_array() {
+        for part in parts {
+            if let Some(t) = part["data"]["text"].as_str() {
+                out.push_str(t);
+            }
+        }
+    }
+    out
+}
+
+/// Finish reason recorded on a proto message payload, if any.
+fn message_finish_reason(msg: &serde_json::Value) -> Option<String> {
+    msg["parts"]
+        .as_array()?
+        .iter()
+        .find(|p| p["type"] == "finish")
+        .and_then(|p| p["data"]["reason"].as_str())
+        .map(str::to_string)
+}
+
+#[test]
+fn agent_run_stub_script_streams_and_completes_exactly_once() {
+    let mut server = Server::spawn_stub(r#"["Hel","lo",{"finish":"end_turn"}]"#, 0);
+    let path = server.data_dir.display().to_string();
+    let (status, ws) = create_workspace(&server, &path, CLIENT_ID);
+    assert_eq!(status, 200, "create workspace: {ws}");
+    let ws_id = ws["id"].as_str().expect("ws id").to_string();
+    let sid = create_session(&server, &ws_id);
+
+    let (mut sse, _headers) = sse_connect(
+        &server,
+        &format!("/v1/workspaces/{ws_id}/events?client_id={CLIENT_ID}"),
+    );
+
+    let agent_path = format!("/v1/workspaces/{ws_id}/agent");
+    let body = format!(r#"{{"session_id":"{sid}","run_id":"run-1","prompt":"hello agent"}}"#);
+    let (status, resp) = http(&server, "POST", &agent_path, Some(&body)).expect("post agent");
+    assert_eq!(
+        status, 202,
+        "POST agent must dispatch fire-and-forget: {resp}"
+    );
+
+    let frames = read_frames_until(&mut sse, Duration::from_secs(5), |f| {
+        run_complete_count(f, "run-1") == 1
+    });
+    // Exactly one terminal event, streamed message events before it.
+    let message_frames: Vec<&serde_json::Value> =
+        frames.iter().filter(|f| f["type"] == "message").collect();
+    assert!(
+        message_frames.len() >= 2,
+        "user + assistant message events must stream: {frames:?}"
+    );
+    assert!(
+        message_frames
+            .iter()
+            .any(|f| f["payload"]["role"] == "assistant" && message_text(&f["payload"]) == "Hello"),
+        "final assistant message event carries Hello: {frames:?}"
+    );
+    let rc = run_complete_payload(&frames, "run-1").expect("run_complete payload");
+    assert_eq!(rc["text"], "Hello", "run_complete text: {rc}");
+    assert_eq!(rc["session_id"], sid);
+    assert!(
+        rc["message_id"].as_str().is_some_and(|s| !s.is_empty()),
+        "run_complete message_id set: {rc}"
+    );
+    assert!(
+        rc.get("cancelled").is_none() || rc["cancelled"] == false,
+        "successful run is not cancelled: {rc}"
+    );
+    assert!(
+        rc.get("error").is_none() || rc["error"] == "",
+        "successful run has no error: {rc}"
+    );
+
+    // No second terminal event for the same run arrives.
+    let extra = read_frames_for(&mut sse, Duration::from_millis(300));
+    assert_eq!(
+        run_complete_count(&extra, "run-1"),
+        0,
+        "exactly one run_complete per run: {extra:?}"
+    );
+
+    // GET messages shows the persisted user + assistant turn.
+    let msgs_path = format!("/v1/workspaces/{ws_id}/sessions/{sid}/messages");
+    let (status, body) = http(&server, "GET", &msgs_path, None).expect("list messages");
+    assert_eq!(status, 200);
+    let msgs = json(&body);
+    let arr = msgs.as_array().expect("messages array");
+    assert_eq!(arr.len(), 2, "user + assistant persisted: {body}");
+    let user = arr.iter().find(|m| m["role"] == "user").expect("user msg");
+    let assistant = arr
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .expect("assistant msg");
+    assert_eq!(message_text(user), "hello agent", "user text: {body}");
+    assert_eq!(message_text(assistant), "Hello", "assistant text: {body}");
+    assert_eq!(
+        message_finish_reason(assistant).as_deref(),
+        Some("end_turn"),
+        "assistant finish recorded: {body}"
+    );
+    assert_eq!(
+        assistant["id"], rc["message_id"],
+        "message_id matches assistant row"
+    );
+
+    drop(sse);
+    std::thread::sleep(Duration::from_millis(50));
+    server.shutdown_and_wait();
+}
+
+#[test]
+fn agent_cancel_mid_stream_publishes_cancelled_run_complete() {
+    let mut server = Server::spawn_stub(r#"["slow",{"finish":"end_turn"}]"#, 5000);
+    let path = server.data_dir.display().to_string();
+    let (status, ws) = create_workspace(&server, &path, CLIENT_ID);
+    assert_eq!(status, 200, "create workspace: {ws}");
+    let ws_id = ws["id"].as_str().expect("ws id").to_string();
+    let sid = create_session(&server, &ws_id);
+
+    let (mut sse, _headers) = sse_connect(
+        &server,
+        &format!("/v1/workspaces/{ws_id}/events?client_id={CLIENT_ID}"),
+    );
+
+    let agent_path = format!("/v1/workspaces/{ws_id}/agent");
+    let body = format!(r#"{{"session_id":"{sid}","run_id":"run-cancel","prompt":"long task"}}"#);
+    let (status, resp) = http(&server, "POST", &agent_path, Some(&body)).expect("post agent");
+    assert_eq!(status, 202, "dispatch accepted: {resp}");
+
+    // Busy probes see the live run (agent info and session list).
+    let info_path = format!("/v1/workspaces/{ws_id}/agent");
+    poll_json_until(&server, &info_path, Duration::from_secs(2), |v| {
+        v["is_busy"] == true
+    });
+
+    let cancelled_at = Instant::now();
+    let cancel_path = format!("/v1/workspaces/{ws_id}/agent/sessions/{sid}/cancel");
+    let (status, resp) = http(&server, "POST", &cancel_path, None).expect("post cancel");
+    assert_eq!(status, 200, "cancel accepted: {resp}");
+
+    let frames = read_frames_until(&mut sse, Duration::from_secs(2), |f| {
+        run_complete_count(f, "run-cancel") == 1
+    });
+    let elapsed = cancelled_at.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "cancelled run_complete must land promptly, took {elapsed:?}"
+    );
+    let rc = run_complete_payload(&frames, "run-cancel").expect("cancelled run_complete");
+    assert_eq!(rc["cancelled"], true, "cancelled terminal: {rc}");
+
+    // Queue is empty and the assistant record carries finish{canceled}.
+    let queued_path = format!("/v1/workspaces/{ws_id}/agent/sessions/{sid}/prompts/queued");
+    let (status, body) = http(&server, "GET", &queued_path, None).expect("queued");
+    assert_eq!(status, 200);
+    assert_eq!(
+        json(&body),
+        serde_json::json!(0),
+        "queue empty after cancel"
+    );
+
+    let msgs_path = format!("/v1/workspaces/{ws_id}/sessions/{sid}/messages");
+    let (status, body) = http(&server, "GET", &msgs_path, None).expect("list messages");
+    assert_eq!(status, 200);
+    let msgs = json(&body);
+    let assistant = msgs
+        .as_array()
+        .expect("messages array")
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .expect("assistant msg recorded");
+    assert_eq!(
+        message_finish_reason(assistant).as_deref(),
+        Some("canceled"),
+        "assistant finish{{canceled}} on cancel: {body}"
+    );
+
+    poll_json_until(&server, &info_path, Duration::from_secs(2), |v| {
+        v["is_busy"] == false
+    });
+
+    drop(sse);
+    std::thread::sleep(Duration::from_millis(50));
+    server.shutdown_and_wait();
+}
+
+#[test]
+fn agent_queue_second_prompt_then_cancel_never_runs() {
+    let mut server = Server::spawn_stub(r#"["first",{"finish":"end_turn"}]"#, 5000);
+    let path = server.data_dir.display().to_string();
+    let (status, ws) = create_workspace(&server, &path, CLIENT_ID);
+    assert_eq!(status, 200, "create workspace: {ws}");
+    let ws_id = ws["id"].as_str().expect("ws id").to_string();
+    let sid = create_session(&server, &ws_id);
+
+    let (mut sse, _headers) = sse_connect(
+        &server,
+        &format!("/v1/workspaces/{ws_id}/events?client_id={CLIENT_ID}"),
+    );
+
+    let agent_path = format!("/v1/workspaces/{ws_id}/agent");
+    let body = format!(r#"{{"session_id":"{sid}","run_id":"run-first","prompt":"first prompt"}}"#);
+    let (status, resp) = http(&server, "POST", &agent_path, Some(&body)).expect("post first");
+    assert_eq!(status, 202, "first dispatch: {resp}");
+    poll_json_until(&server, &agent_path, Duration::from_secs(2), |v| {
+        v["is_busy"] == true
+    });
+    // Synchronize on the active turn itself (its assistant record
+    // exists only after registration) so the second prompt queues
+    // behind it deterministically rather than racing the accept.
+    let msgs_path = format!("/v1/workspaces/{ws_id}/sessions/{sid}/messages");
+    poll_json_until(&server, &msgs_path, Duration::from_secs(2), |v| {
+        v.as_array()
+            .is_some_and(|a| a.iter().any(|m| m["role"] == "assistant"))
+    });
+
+    // Session list busy probe reflects the live run.
+    let sessions_path = format!("/v1/workspaces/{ws_id}/sessions");
+    let (status, body) = http(&server, "GET", &sessions_path, None).expect("list sessions");
+    assert_eq!(status, 200);
+    let list = json(&body);
+    let sess = list
+        .as_array()
+        .expect("sessions array")
+        .iter()
+        .find(|s| s["id"] == sid)
+        .expect("session in list");
+    assert_eq!(sess["is_busy"], true, "busy probe during run: {body}");
+
+    let body =
+        format!(r#"{{"session_id":"{sid}","run_id":"run-second","prompt":"second prompt"}}"#);
+    let (status, resp) = http(&server, "POST", &agent_path, Some(&body)).expect("post second");
+    assert_eq!(status, 202, "second dispatch accepted (queued): {resp}");
+
+    let queued_path = format!("/v1/workspaces/{ws_id}/agent/sessions/{sid}/prompts/queued");
+    let (status, body) = http(&server, "GET", &queued_path, None).expect("queued");
+    assert_eq!(status, 200);
+    assert_eq!(
+        json(&body),
+        serde_json::json!(1),
+        "one queued prompt: {body}"
+    );
+
+    let list_path = format!("/v1/workspaces/{ws_id}/agent/sessions/{sid}/prompts/list");
+    let (status, body) = http(&server, "GET", &list_path, None).expect("queued list");
+    assert_eq!(status, 200);
+    assert_eq!(
+        json(&body),
+        serde_json::json!(["second prompt"]),
+        "queued list shows second prompt: {body}"
+    );
+
+    let cancel_path = format!("/v1/workspaces/{ws_id}/agent/sessions/{sid}/cancel");
+    let (status, resp) = http(&server, "POST", &cancel_path, None).expect("post cancel");
+    assert_eq!(status, 200, "cancel accepted: {resp}");
+
+    // Both runs terminate cancelled: the active one and the settled
+    // queued one (its RunID waiter must not hang).
+    let frames = read_frames_until(&mut sse, Duration::from_secs(3), |f| {
+        run_complete_count(f, "run-first") == 1 && run_complete_count(f, "run-second") == 1
+    });
+    for run_id in ["run-first", "run-second"] {
+        let rc = run_complete_payload(&frames, run_id)
+            .unwrap_or_else(|| panic!("{run_id} run_complete in {frames:?}"));
+        assert_eq!(rc["cancelled"], true, "{run_id} cancelled: {rc}");
+    }
+
+    let (status, body) = http(&server, "GET", &queued_path, None).expect("queued after cancel");
+    assert_eq!(status, 200);
+    assert_eq!(json(&body), serde_json::json!(0), "queue cleared by cancel");
+    let (status, body) = http(&server, "GET", &list_path, None).expect("list after cancel");
+    assert_eq!(status, 200);
+    assert_eq!(
+        json(&body),
+        serde_json::json!([]),
+        "list empty after cancel: {body}"
+    );
+
+    // The second prompt never ran: no user message was persisted for it.
+    let msgs_path = format!("/v1/workspaces/{ws_id}/sessions/{sid}/messages");
+    let (status, body) = http(&server, "GET", &msgs_path, None).expect("list messages");
+    assert_eq!(status, 200);
+    let msgs = json(&body);
+    assert!(
+        !msgs
+            .as_array()
+            .expect("messages array")
+            .iter()
+            .any(|m| m["role"] == "user" && message_text(m) == "second prompt"),
+        "second prompt must never run: {body}"
+    );
+
+    drop(sse);
+    std::thread::sleep(Duration::from_millis(50));
+    server.shutdown_and_wait();
+}
+
+#[test]
+fn agent_provider_not_configured_publishes_errored_run_complete() {
+    // No CRUSH_SUPERVISOR_STUB: the provider is not configured and the
+    // run must terminate with an agent error, never hang.
+    let mut server = Server::spawn();
+    let path = server.data_dir.display().to_string();
+    let (status, ws) = create_workspace(&server, &path, CLIENT_ID);
+    assert_eq!(status, 200, "create workspace: {ws}");
+    let ws_id = ws["id"].as_str().expect("ws id").to_string();
+    let sid = create_session(&server, &ws_id);
+
+    let (mut sse, _headers) = sse_connect(
+        &server,
+        &format!("/v1/workspaces/{ws_id}/events?client_id={CLIENT_ID}"),
+    );
+
+    let agent_path = format!("/v1/workspaces/{ws_id}/agent");
+    let body = format!(r#"{{"session_id":"{sid}","run_id":"run-noconf","prompt":"hello"}}"#);
+    let (status, resp) = http(&server, "POST", &agent_path, Some(&body)).expect("post agent");
+    assert_eq!(status, 202, "dispatch accepted: {resp}");
+
+    let frames = read_frames_until(&mut sse, Duration::from_secs(2), |f| {
+        run_complete_count(f, "run-noconf") == 1
+    });
+    let rc = run_complete_payload(&frames, "run-noconf").expect("errored run_complete");
+    let err = rc["error"].as_str().expect("error string set");
+    assert!(
+        err.contains("provider not configured"),
+        "provider-not-configured agent error: {rc}"
+    );
+    assert!(
+        rc.get("cancelled").is_none() || rc["cancelled"] == false,
+        "pre-start failure is an error, not a cancel: {rc}"
+    );
+
+    // The user message was persisted before the first provider call and
+    // the assistant record carries finish{error}.
+    let msgs_path = format!("/v1/workspaces/{ws_id}/sessions/{sid}/messages");
+    let (status, body) = http(&server, "GET", &msgs_path, None).expect("list messages");
+    assert_eq!(status, 200);
+    let msgs = json(&body);
+    let arr = msgs.as_array().expect("messages array");
+    assert!(
+        arr.iter().any(|m| m["role"] == "user"),
+        "user persisted before provider call: {body}"
+    );
+    let assistant = arr
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .expect("assistant msg recorded");
+    assert_eq!(
+        message_finish_reason(assistant).as_deref(),
+        Some("error"),
+        "assistant finish{{error}}: {body}"
+    );
+
+    drop(sse);
+    std::thread::sleep(Duration::from_millis(50));
+    server.shutdown_and_wait();
+}
+
+#[test]
+fn agent_endpoints_validation_info_init_main_background() {
+    let mut server = Server::spawn_stub(r#"["ok",{"finish":"end_turn"}]"#, 0);
+    let path = server.data_dir.display().to_string();
+    let (status, ws) = create_workspace(&server, &path, CLIENT_ID);
+    assert_eq!(status, 200, "create workspace: {ws}");
+    let ws_id = ws["id"].as_str().expect("ws id").to_string();
+    let sid = create_session(&server, &ws_id);
+    let agent_path = format!("/v1/workspaces/{ws_id}/agent");
+
+    // ValidateCall parity: empty prompt / empty session are 400.
+    let body = format!(r#"{{"session_id":"{sid}","prompt":"  "}}"#);
+    let (status, resp) = http(&server, "POST", &agent_path, Some(&body)).expect("empty prompt");
+    assert_eq!(status, 400, "empty prompt must be 400: {resp}");
+    let (status, resp) = http(
+        &server,
+        "POST",
+        &agent_path,
+        Some(r#"{"session_id":"","prompt":"hi"}"#),
+    )
+    .expect("empty session");
+    assert_eq!(status, 400, "empty session must be 400: {resp}");
+
+    // Unknown workspace is 404.
+    let (status, _) = http(
+        &server,
+        "POST",
+        "/v1/workspaces/nope/agent",
+        Some(&format!(r#"{{"session_id":"{sid}","prompt":"hi"}}"#)),
+    )
+    .expect("unknown workspace");
+    assert_eq!(status, 404, "unknown workspace must be 404");
+
+    // Init (body optional) makes the agent ready.
+    let init_path = format!("/v1/workspaces/{ws_id}/agent/init");
+    let (status, resp) =
+        http(&server, "POST", &init_path, Some(r#"{"interactive":true}"#)).expect("agent init");
+    assert_eq!(status, 200, "init accepted: {resp}");
+    let (status, _) = http(&server, "POST", &init_path, None).expect("agent init empty body");
+    assert_eq!(status, 200, "init with empty body accepted");
+
+    let (status, body) = http(&server, "GET", &agent_path, None).expect("agent info");
+    assert_eq!(status, 200);
+    let info = json(&body);
+    assert_eq!(info["is_ready"], true, "ready after init: {body}");
+    assert_eq!(info["is_busy"], false, "idle after init: {body}");
+    assert_eq!(info["main_agent"], "coder", "default main agent: {body}");
+
+    // Main-agent switch is reflected in agent info.
+    let main_path = format!("/v1/workspaces/{ws_id}/agent/main");
+    let (status, resp) =
+        http(&server, "POST", &main_path, Some(r#"{"agent_id":"plan"}"#)).expect("set main");
+    assert_eq!(status, 200, "set main plan: {resp}");
+    let (status, body) = http(&server, "GET", &agent_path, None).expect("agent info after main");
+    assert_eq!(status, 200);
+    assert_eq!(json(&body)["main_agent"], "plan", "main agent switched");
+
+    // Background: honest 200-false until shell jobs exist (P3).
+    let bg_path = format!("/v1/workspaces/{ws_id}/agent/sessions/{sid}/background");
+    let (status, body) = http(
+        &server,
+        "POST",
+        &bg_path,
+        Some(r#"{"tool_call_id":"call-1"}"#),
+    )
+    .expect("background");
+    assert_eq!(status, 200, "background answers 200-false: {body}");
+    assert_eq!(
+        json(&body),
+        serde_json::json!({"moved": false}),
+        "background body is the honest bool: {body}"
+    );
+    let (status, _) =
+        http(&server, "POST", &bg_path, Some(r#"{"tool_call_id":""}"#)).expect("background empty");
+    assert_eq!(status, 400, "empty tool_call_id must be 400");
+
+    // Notes are accepted and start no run.
+    let notes_path = format!("/v1/workspaces/{ws_id}/agent/sessions/{sid}/notes");
+    let (status, resp) = http(
+        &server,
+        "POST",
+        &notes_path,
+        Some(r#"{"text":"remember milk"}"#),
+    )
+    .expect("notes");
+    assert_eq!(status, 200, "note accepted: {resp}");
+    let queued_path = format!("/v1/workspaces/{ws_id}/agent/sessions/{sid}/prompts/queued");
+    let (status, body) = http(&server, "GET", &queued_path, None).expect("queued");
+    assert_eq!(status, 200);
+    assert_eq!(json(&body), serde_json::json!(0), "notes start no run");
 
     server.shutdown_and_wait();
 }

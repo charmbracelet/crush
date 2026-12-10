@@ -14,7 +14,7 @@
 //! `CRUSH_SKIP_DATADIR_LOCK` is set (as the e2e harness does), skips
 //! that lock, so several workspaces may share one file.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -217,6 +217,11 @@ pub struct Registry {
     inner: Arc<Mutex<RegistryInner>>,
     /// Shared data directory every workspace DB opens on.
     data_dir: PathBuf,
+    /// Busy-session probe set: `(workspace_id, session_id)` pairs a
+    /// run supervisor currently reports busy (active or accepted).
+    /// A leaf lock: it is never held while acquiring another lock,
+    /// so supervisors may mirror into it under their own lock.
+    session_busy: Arc<Mutex<HashSet<(String, String)>>>,
 }
 
 impl std::fmt::Debug for Registry {
@@ -257,6 +262,7 @@ impl Registry {
                 auto_close,
             })),
             data_dir,
+            session_busy: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -668,14 +674,53 @@ impl Registry {
         Ok(())
     }
 
+    /// Mirrors one session's busy state into the probe set. Called
+    /// by the workspace's run supervisor whenever its active or
+    /// accepted counts change; a no-op for unknown workspaces.
+    pub fn set_session_busy(&self, workspace_id: &str, session_id: &str, busy: bool) {
+        let mut set = self.session_busy.lock().expect("busy probe mutex poisoned");
+        if busy {
+            set.insert((workspace_id.to_string(), session_id.to_string()));
+        } else {
+            set.remove(&(workspace_id.to_string(), session_id.to_string()));
+        }
+    }
+
+    /// Reports whether the busy probe marks the session busy
+    /// (active or accepted run), mirroring `IsSessionBusy`.
+    pub fn is_session_busy(&self, workspace_id: &str, session_id: &str) -> bool {
+        self.session_busy
+            .lock()
+            .expect("busy probe mutex poisoned")
+            .contains(&(workspace_id.to_string(), session_id.to_string()))
+    }
+
+    /// Registers a cancel hook fired when the workspace is torn
+    /// down (its `run_cancels` list). Used to cancel a workspace's
+    /// runs on shutdown.
+    pub fn register_run_cancel(
+        &self,
+        workspace_id: &str,
+        hook: Box<dyn FnOnce() + Send>,
+    ) -> Result<(), RegistryError> {
+        let mut inner = self.lock();
+        let ws = inner
+            .workspaces
+            .get_mut(workspace_id)
+            .ok_or(RegistryError::NotFound)?;
+        ws.run_cancels.push(hook);
+        Ok(())
+    }
+
     /// Computes `is_busy`/`attached_clients` for a session read, as
-    /// in Go: busy means a run is live (never, until Task 8) and
-    /// attached counts live-stream viewers. Returns (is_busy,
-    /// attached_clients).
+    /// in Go: busy comes from the supervisor's probe set (active or
+    /// accepted run) and attached counts live-stream viewers.
+    /// Returns (is_busy, attached_clients).
     pub fn session_flags(&self, workspace_id: &str, session_id: &str) -> (bool, i64) {
+        let busy = self.is_session_busy(workspace_id, session_id);
         let inner = self.lock();
         match inner.workspaces.get(workspace_id) {
-            Some(ws) => (false, ws.attached_clients_for_session(session_id)),
+            Some(ws) => (busy, ws.attached_clients_for_session(session_id)),
             None => (false, 0),
         }
     }

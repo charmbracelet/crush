@@ -584,6 +584,18 @@ fn run_migrations(conn: &mut Connection) -> Result<(), DbError> {
 const SESSION_COLUMNS: &str = "id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, directory";
 const MESSAGE_COLUMNS: &str = "id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings, model_name";
 
+/// Parameters for updating a message row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdateMessageParams {
+    pub id: String,
+    pub role: String,
+    pub parts: String,
+    pub model: Option<String>,
+    pub model_name: Option<String>,
+    pub provider: Option<String>,
+    pub is_summary_message: i64,
+}
+
 /// Parameters for updating a session row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateSessionParams {
@@ -736,6 +748,34 @@ impl Db {
             Message::from_row,
         )?;
         Ok(m)
+    }
+
+    /// Rewrites one message row (streamed assistant updates),
+    /// mirroring Go's `messages.Update`.
+    pub fn update_message(&self, p: &UpdateMessageParams) -> Result<Message, DbError> {
+        let sql = format!(
+            "UPDATE messages SET role = ?, parts = ?, model = ?, model_name = ?, provider = ?, is_summary_message = ?, updated_at = strftime('%s', 'now') WHERE id = ? RETURNING {MESSAGE_COLUMNS}"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let result = stmt.query_row(
+            params![
+                p.role,
+                p.parts,
+                p.model,
+                p.model_name,
+                p.provider,
+                p.is_summary_message,
+                p.id
+            ],
+            Message::from_row,
+        );
+        match result {
+            Ok(m) => Ok(m),
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                Err(DbError::Message(format!("message not found: {}", p.id)))
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 
     pub fn list_messages(&self, session_id: &str) -> Result<Vec<Message>, DbError> {

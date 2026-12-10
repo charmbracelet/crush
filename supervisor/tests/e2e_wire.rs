@@ -1637,7 +1637,7 @@ fn run_complete_count(frames: &[serde_json::Value], run_id: &str) -> usize {
     frames
         .iter()
         .filter(|f| {
-            f["type"] == "run_complete" && f["payload"]["run_id"] == serde_json::json!(run_id)
+            f["type"] == "run_complete" && f["payload"]["payload"]["run_id"] == serde_json::json!(run_id)
         })
         .count()
 }
@@ -1650,9 +1650,9 @@ fn run_complete_payload<'a>(
     frames
         .iter()
         .find(|f| {
-            f["type"] == "run_complete" && f["payload"]["run_id"] == serde_json::json!(run_id)
+            f["type"] == "run_complete" && f["payload"]["payload"]["run_id"] == serde_json::json!(run_id)
         })
-        .map(|f| &f["payload"])
+        .map(|f| &f["payload"]["payload"])
 }
 
 /// Polls `GET path` until `pred` accepts the parsed JSON body.
@@ -1738,7 +1738,7 @@ fn agent_run_stub_script_streams_and_completes_exactly_once() {
     assert!(
         message_frames
             .iter()
-            .any(|f| f["payload"]["role"] == "assistant" && message_text(&f["payload"]) == "Hello"),
+            .any(|f| f["payload"]["payload"]["role"] == "assistant" && message_text(&f["payload"]["payload"]) == "Hello"),
         "final assistant message event carries Hello: {frames:?}"
     );
     let rc = run_complete_payload(&frames, "run-1").expect("run_complete payload");
@@ -2039,6 +2039,30 @@ fn agent_provider_not_configured_publishes_errored_run_complete() {
 
     drop(sse);
     std::thread::sleep(Duration::from_millis(50));
+    server.shutdown_and_wait();
+}
+
+#[test]
+fn session_auto_approve_200_and_unknown_workspace_404() {
+    // Mirrors Go's TestE2E_AutoApproveSession contract (the endpoint
+    // `crush run` uses to grant its own session's permissions):
+    // 200 empty on a live workspace, 404 on an unknown one.
+    let mut server = Server::spawn();
+    let path = server.data_dir.display().to_string();
+    let (status, ws) = create_workspace(&server, &path, CLIENT_ID);
+    assert_eq!(status, 200, "create workspace: {ws}");
+    let ws_id = ws["id"].as_str().expect("ws id").to_string();
+    let sid = create_session(&server, &ws_id);
+
+    let approve_path = format!("/v1/workspaces/{ws_id}/sessions/{sid}/auto-approve");
+    let (status, body) = http(&server, "POST", &approve_path, None).expect("auto-approve");
+    assert_eq!(status, 200, "auto-approve must answer 200: {body}");
+    assert!(body.is_empty(), "auto-approve answers an empty 200: {body:?}");
+
+    let missing_path = format!("/v1/workspaces/nope/sessions/{sid}/auto-approve");
+    let (status, _) = http(&server, "POST", &missing_path, None).expect("auto-approve missing ws");
+    assert_eq!(status, 404, "unknown workspace must answer 404");
+
     server.shutdown_and_wait();
 }
 

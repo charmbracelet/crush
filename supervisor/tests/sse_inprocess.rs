@@ -82,7 +82,7 @@ fn sse_scoped_permission_request_delivery() {
         })
         .expect("seed S2");
 
-    let perm = serde_json::json!({ "id": "p1", "session_id": SESSION_S2, "tool_name": "bash" });
+    let perm = serde_json::json!({ "type": "created", "payload": { "id": "p1", "session_id": SESSION_S2, "tool_name": "bash" } });
     let resolver = Resolver {
         registry: registry.clone(),
         workspace_id: ws.id.clone(),
@@ -129,7 +129,7 @@ fn sse_scoped_permission_request_delivery() {
     assert!(
         events::deliver_to_client(
             events::payload_type::CONFIG_CHANGED,
-            &serde_json::json!({ "workspace_id": ws.id }),
+            &serde_json::json!({ "type": "updated", "payload": { "workspace_id": ws.id } }),
             cur_a.as_deref(),
             rep_a,
             &resolver
@@ -143,7 +143,7 @@ fn sse_scoped_permission_request_delivery() {
         registry.root_session_id(&ws.id, "no-such-session").is_err(),
         "missing session must Err from root_session_id"
     );
-    let ghost = serde_json::json!({ "id": "p2", "session_id": "no-such-session" });
+    let ghost = serde_json::json!({ "type": "created", "payload": { "id": "p2", "session_id": "no-such-session" } });
     registry
         .set_current_session(&ws.id, CLIENT_A, SESSION_S1)
         .expect("a views S1 again");
@@ -226,6 +226,7 @@ async fn sse_overflow_closes_stalled_stream_other_client_unaffected() {
         broker.publish(
             "ws1",
             events::payload_type::MESSAGE,
+            events::event_type::CREATED,
             serde_json::json!({ "n": n }),
         );
         tokio::task::yield_now().await;
@@ -260,13 +261,22 @@ async fn sse_router_streams_scoped_events_over_wire() {
     broker.publish(
         "ws1",
         events::payload_type::PERMISSION_REQUEST,
+        events::event_type::CREATED,
         serde_json::json!({ "id": "p1", "session_id": SESSION_S2 }),
     );
     let got = sub.recv().await.expect("event delivered");
     let wire = serde_json::to_string(&got).expect("payload serializes");
+    // Go's envelope nests pubsub.Event[T] under `payload`; compare
+    // structurally (serde_json object key order is not significant).
     assert_eq!(
-        wire,
-        r#"{"type":"permission_request","payload":{"id":"p1","session_id":"22222222-2222-4222-8222-222222222222"}}"#
+        serde_json::from_str::<serde_json::Value>(&wire).expect("wire parses"),
+        serde_json::json!({
+            "type": "permission_request",
+            "payload": {
+                "type": "created",
+                "payload": { "id": "p1", "session_id": SESSION_S2 },
+            },
+        })
     );
     let frame = format!("data: {wire}\n\n");
     assert!(frame.starts_with("data: {\"type\":\"permission_request\""));

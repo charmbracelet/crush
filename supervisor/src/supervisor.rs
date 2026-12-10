@@ -1291,7 +1291,7 @@ impl Supervisor {
             Ok(msg) => msg,
             Err(err) => return error_complete(session_id, run_id, &err),
         };
-        self.publish_message(&user_msg);
+        self.publish_message(&user_msg, true);
 
         // Fold queued follow-ups into this step: cancel-covered
         // calls settle, run_id-less calls fold in as user messages,
@@ -1324,7 +1324,7 @@ impl Supervisor {
                     user_message_parts(&call.prompt, call.hidden_user_message, &call.attachments);
                 match self.persist_message(session_id, "user", parts, "", "") {
                     Ok(msg) => {
-                        self.publish_message(&msg);
+                        self.publish_message(&msg, true);
                         folded_prompts.push(call.prompt.clone());
                     }
                     Err(err) => return error_complete(session_id, run_id, &err),
@@ -1351,7 +1351,7 @@ impl Supervisor {
             Ok(msg) => msg,
             Err(err) => return error_complete(session_id, run_id, &err),
         };
-        self.publish_message(&assistant);
+        self.publish_message(&assistant, true);
         let mut assistant_msg = assistant.clone();
 
         let request = ProviderRequest {
@@ -1536,7 +1536,7 @@ impl Supervisor {
             "",
             "",
         ) {
-            Ok(msg) => self.publish_message(&msg),
+            Ok(msg) => self.publish_message(&msg, true),
             Err(err) => return Err(err),
         }
         let assistant =
@@ -1663,6 +1663,7 @@ impl Supervisor {
             .publish_must_deliver(
                 &self.inner.workspace_id,
                 events::payload_type::RUN_COMPLETE,
+                events::event_type::UPDATED,
                 value,
             )
             .await;
@@ -1711,6 +1712,7 @@ impl Supervisor {
                     self.inner.broker.publish(
                         &self.inner.workspace_id,
                         events::payload_type::RUN_COMPLETE,
+                        events::event_type::UPDATED,
                         value,
                     );
                 }
@@ -1787,14 +1789,22 @@ impl Supervisor {
         if let Err(err) = self.with_db(|db| db.update_message(&params).map_err(|e| e.to_string())) {
             eprintln!("Failed to update streamed message {}: {}", msg.id, err);
         }
-        self.publish_message(msg);
+        self.publish_message(msg, false);
     }
 
-    fn publish_message(&self, msg: &proto::Message) {
+    fn publish_message(&self, msg: &proto::Message, created: bool) {
         let value = serde_json::to_value(msg).expect("message serializes");
+        // Go's message service publishes CreatedEvent on create and
+        // UpdatedEvent on streamed-part updates.
+        let inner_type = if created {
+            events::event_type::CREATED
+        } else {
+            events::event_type::UPDATED
+        };
         self.inner.broker.publish(
             &self.inner.workspace_id,
             events::payload_type::MESSAGE,
+            inner_type,
             value,
         );
     }
@@ -2322,9 +2332,9 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.payload_type == events::payload_type::RUN_COMPLETE
-                    && e.payload["run_id"] == Value::String(run_id.to_string())
+                    && e.payload["payload"]["run_id"] == Value::String(run_id.to_string())
             })
-            .map(|e| &e.payload)
+            .map(|e| &e.payload["payload"])
             .collect()
     }
 
@@ -2530,7 +2540,7 @@ mod tests {
         .await;
         assert_eq!(run_completes(&events, "run-cancel").len(), 1);
         assert_eq!(
-            events.last().expect("events").payload["cancelled"],
+            events.last().expect("events").payload["payload"]["cancelled"],
             Value::Bool(true)
         );
         assert_eq!(h.supervisor.queued_prompts("s1"), 0);
@@ -2738,7 +2748,7 @@ mod tests {
         let order: Vec<String> = events
             .iter()
             .filter(|e| e.payload_type == events::payload_type::RUN_COMPLETE)
-            .map(|e| e.payload["run_id"].as_str().unwrap_or_default().to_string())
+            .map(|e| e.payload["payload"]["run_id"].as_str().unwrap_or_default().to_string())
             .collect();
         assert_eq!(order, vec!["run-one".to_string(), "run-two".to_string()]);
 
@@ -3829,7 +3839,7 @@ mod tests {
         let mut events2 = collect_until(&mut sub, Duration::from_secs(5), |e| {
             e.iter().any(|p| {
                 p.payload_type == events::payload_type::RUN_COMPLETE
-                    && p.payload["message_id"] == Value::String(rc.message_id.clone())
+                    && p.payload["payload"]["message_id"] == Value::String(rc.message_id.clone())
             })
         })
         .await;
@@ -3838,9 +3848,9 @@ mod tests {
             .iter()
             .filter(|p| {
                 p.payload_type == events::payload_type::RUN_COMPLETE
-                    && p.payload["message_id"] == Value::String(rc.message_id.clone())
+                    && p.payload["payload"]["message_id"] == Value::String(rc.message_id.clone())
             })
-            .map(|p| &p.payload)
+            .map(|p| &p.payload["payload"])
             .collect();
         assert_eq!(
             d_completes.len(),

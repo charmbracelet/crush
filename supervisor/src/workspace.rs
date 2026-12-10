@@ -125,6 +125,12 @@ pub struct Workspace {
     /// Cancel hooks for runs hosted by this workspace. Runs arrive in
     /// Task 8; delete fires every hook before closing the DB handle.
     pub run_cancels: Vec<Box<dyn FnOnce() + Send>>,
+    /// Sessions whose permission requests are granted without
+    /// prompting (`POST .../sessions/{sid}/auto-approve`). The
+    /// permission service that consults this set lands with the P4
+    /// tool port; the flag is recorded now so `crush run` attach
+    /// matches the Go server contract.
+    auto_approved_sessions: HashSet<String>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -350,6 +356,7 @@ impl Registry {
             host_theme: String::new(),
             db: Some(db_handle),
             run_cancels: Vec::new(),
+            auto_approved_sessions: HashSet::new(),
         };
 
         let mut inner = self.lock();
@@ -619,6 +626,33 @@ impl Registry {
             .ok_or(RegistryError::NotFound)?;
         ws.config.apply_set(key, value);
         Ok(())
+    }
+
+    /// Marks `session_id` auto-approved: every permission request it
+    /// raises is granted without prompting, mirroring Go's
+    /// `Backend.AutoApproveSession`.
+    pub fn auto_approve_session(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+    ) -> Result<(), RegistryError> {
+        let mut inner = self.lock();
+        let ws = inner
+            .workspaces
+            .get_mut(workspace_id)
+            .ok_or(RegistryError::NotFound)?;
+        ws.auto_approved_sessions.insert(session_id.to_string());
+        Ok(())
+    }
+
+    /// Reports whether `session_id` was auto-approved for
+    /// `workspace_id`. Unknown workspaces report false.
+    pub fn is_session_auto_approved(&self, workspace_id: &str, session_id: &str) -> bool {
+        let inner = self.lock();
+        inner
+            .workspaces
+            .get(workspace_id)
+            .is_some_and(|ws| ws.auto_approved_sessions.contains(session_id))
     }
 
     /// Applies a `config/remove` mutation to the workspace snapshot.

@@ -24,9 +24,20 @@ pub mod payload_type {
     pub const CLIENT_SESSION: &str = "client_session";
 }
 
+/// Inner `pubsub.Event[T]` type tags, mirroring Go's `EventType`
+/// constants (`pubsub/events.go`).
+pub mod event_type {
+    pub const CREATED: &str = "created";
+    pub const UPDATED: &str = "updated";
+    pub const DELETED: &str = "deleted";
+}
+
 /// Discriminated wire envelope mirroring Go `pubsub.Payload`: the outer
 /// `type` selects the payload type and `payload` carries the raw inner
-/// event JSON on the SSE stream.
+/// event JSON on the SSE stream. The inner JSON is itself a
+/// `pubsub.Event[T]` (`{"type":..,"payload":..}`), exactly as Go's
+/// `envelope(payloadType, pubsub.Event[T]{...})` produces — clients
+/// decode two levels.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Payload {
     #[serde(rename = "type")]
@@ -34,11 +45,12 @@ pub struct Payload {
     pub payload: Value,
 }
 
-/// Wraps an inner event JSON value in a [`Payload`] envelope.
-pub fn wrap(payload_type: &str, event_json: Value) -> Payload {
+/// Wraps an inner event JSON value in a [`Payload`] envelope, nesting
+/// it under the inner event type the way Go's `envelope` does.
+pub fn wrap(payload_type: &str, inner_type: &str, event_json: Value) -> Payload {
     Payload {
         payload_type: payload_type.to_string(),
-        payload: event_json,
+        payload: serde_json::json!({ "type": inner_type, "payload": event_json }),
     }
 }
 
@@ -73,8 +85,11 @@ pub fn session_scoped_event_id(payload_type: &str, payload: &Value) -> Option<St
         | payload_type::QUESTION_REQUEST
         | payload_type::QUESTION_NOTIFICATION
         | payload_type::TOOL_PROGRESS => {
+            // `payload` is the inner Event JSON; the typed event (and
+            // its session_id) sits under its own `payload` key.
             let id = payload
-                .get("session_id")
+                .get("payload")
+                .and_then(|p| p.get("session_id"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
             if id.is_empty() {
@@ -157,13 +172,13 @@ mod tests {
     }
 
     fn perm(session: &str) -> Value {
-        serde_json::json!({ "session_id": session, "id": "p1" })
+        serde_json::json!({ "type": "created", "payload": { "session_id": session, "id": "p1" } })
     }
 
     #[test]
     fn unscoped_events_reach_everyone() {
         let resolver = MapResolver(Default::default(), false);
-        let ev = serde_json::json!({ "workspace_id": "ws1" });
+        let ev = serde_json::json!({ "type": "updated", "payload": { "workspace_id": "ws1" } });
         assert!(deliver_to_client(
             payload_type::CONFIG_CHANGED,
             &ev,
@@ -245,7 +260,7 @@ mod tests {
         let resolver = MapResolver(Default::default(), false);
         assert!(deliver_to_client(
             payload_type::PERMISSION_REQUEST,
-            &serde_json::json!({ "session_id": "", "id": "p1" }),
+            &serde_json::json!({ "type": "created", "payload": { "session_id": "", "id": "p1" } }),
             Some(""),
             true,
             &resolver
@@ -254,8 +269,12 @@ mod tests {
 
     #[test]
     fn wrap_produces_type_payload_envelope() {
+        // Go's envelope nests a full pubsub.Event[T] under `payload`:
+        // clients decode the outer type, then the inner event type
+        // and payload. Mirror that double nesting exactly.
         let payload = wrap(
             payload_type::CONFIG_CHANGED,
+            event_type::UPDATED,
             ConfigChanged {
                 workspace_id: "ws1".to_string(),
             }
@@ -264,7 +283,7 @@ mod tests {
         let wire = serde_json::to_string(&payload).expect("payload serializes");
         assert_eq!(
             wire,
-            r#"{"type":"config_changed","payload":{"workspace_id":"ws1"}}"#
+            r#"{"type":"config_changed","payload":{"payload":{"workspace_id":"ws1"},"type":"updated"}}"#
         );
     }
 }

@@ -365,6 +365,10 @@ pub fn router(state: AppState) -> Router {
             get(list_messages).post(create_message_handler),
         )
         .route(
+            "/v1/workspaces/{id}/sessions/{session_id}/auto-approve",
+            post(post_session_auto_approve),
+        )
+        .route(
             "/v1/workspaces/{id}/sessions/{session_id}/history",
             get(list_session_history),
         )
@@ -1395,6 +1399,19 @@ async fn get_agent_session(
     }
 }
 
+/// `POST .../sessions/{sid}/auto-approve`: grants every permission
+/// request the session raises from now on, mirroring Go's
+/// `handlePostWorkspaceSessionAutoApprove`.
+async fn post_session_auto_approve(
+    State(state): State<AppState>,
+    AxumPath((id, session_id)): AxumPath<(String, String)>,
+) -> Response {
+    match state.registry.auto_approve_session(&id, &session_id) {
+        Ok(()) => Response::new(Body::empty()),
+        Err(e) => registry_err_response(e),
+    }
+}
+
 /// `POST .../agent/sessions/{sid}/cancel`: cancels the session's
 /// run, pending accepts, and queue.
 async fn post_agent_cancel(
@@ -1555,9 +1572,12 @@ fn publish_config_changed(state: &AppState, workspace_id: &str) {
         workspace_id: workspace_id.to_string(),
     }
     .as_value();
-    state
-        .broker
-        .publish(workspace_id, events::payload_type::CONFIG_CHANGED, payload);
+    state.broker.publish(
+        workspace_id,
+        events::payload_type::CONFIG_CHANGED,
+        events::event_type::UPDATED,
+        payload,
+    );
 }
 
 /// Registry-backed root-session resolver for [`events::deliver_to_client`].

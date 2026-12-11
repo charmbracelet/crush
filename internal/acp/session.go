@@ -56,6 +56,11 @@ type session struct {
 	commands []acp.AvailableCommand
 	// cancels counts the client's cancels of the session's prompt turns.
 	cancels int
+	// known reports that the client knows of the session. It learns of a
+	// new one from the session/new response, and its updates are held
+	// until then.
+	known bool
+	held  []acp.SessionUpdate
 }
 
 func (a *agent) lookup(id string) *session {
@@ -64,32 +69,60 @@ func (a *agent) lookup(id string) *session {
 	return a.sessions[id]
 }
 
+// session finds the session a request names. Naming it shows the client
+// knows of it, even before the response telling of it was written.
 func (a *agent) session(id acp.SessionId) (*session, error) {
 	if s := a.lookup(string(id)); s != nil {
+		s.announce()
 		return s, nil
 	}
 	return nil, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("unknown session %q", id)})
 }
 
-// open registers the session, replacing what the client knew of it.
-func (a *agent) open(w *workspace, cs sess.Session) *session {
+// open registers the session, replacing what the client knew of it. The
+// client knows of a session it loads, but not yet of a new one.
+func (a *agent) open(w *workspace, cs sess.Session, known bool) *session {
+	mode := proto.PermissionModeToProto(w.ws.Permissions.PermissionMode())
 	a.mu.Lock()
 	s := a.sessions[cs.ID]
 	if s == nil {
+		// Set up before the events can find it.
 		s = &session{id: cs.ID, a: a, w: w, denied: make(map[string]bool)}
+		s.reset(cs, mode, known)
 		a.sessions[cs.ID] = s
+		a.mu.Unlock()
+		return s
 	}
 	a.mu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.reset(cs, mode, known)
+	return s
+}
+
+// reset starts what the client knows of the session over. The caller
+// holds s.mu, or nothing else can reach s yet.
+func (s *session) reset(cs sess.Session, mode proto.WorkspacePermissionMode, known bool) {
 	s.texts = make(map[string]int)
 	s.thoughts = make(map[string]int)
 	s.calls = make(map[string]*toolCall)
 	s.commands = nil
 	s.title = cs.Title
 	s.plan = slices.Clone(cs.Todos)
-	s.mode = proto.PermissionModeToProto(w.ws.Permissions.PermissionMode())
-	return s
+	s.mode = mode
+	s.known = known
+	s.held = nil
+}
+
+// forget drops a new session the client never learned of, as its
+// session/new failed, with the MCP servers it started.
+func (a *agent) forget(s *session) {
+	a.mu.Lock()
+	if a.sessions[s.id] == s {
+		delete(a.sessions, s.id)
+	}
+	a.mu.Unlock()
+	a.startMCP(s, nil)
 }
 
 func (a *agent) NewSession(ctx context.Context, p acp.NewSessionRequest) (_ acp.NewSessionResponse, err error) {
@@ -105,13 +138,19 @@ func (a *agent) NewSession(ctx context.Context, p acp.NewSessionRequest) (_ acp.
 	if err != nil {
 		return acp.NewSessionResponse{}, err
 	}
-	s := a.open(w, cs)
+	s := a.open(w, cs, false)
 	a.startMCP(s, p.McpServers)
 	options, err := a.configOptions(ctx, s)
 	if err != nil {
+		a.forget(s)
 		return acp.NewSessionResponse{}, err
 	}
-	a.out.afterResponse(s.id, func() { a.goSafe("commands", func() { a.sendCommands(s) }) })
+	a.out.afterResponse(s.id, func() {
+		a.goSafe("announce", func() {
+			s.announce()
+			a.sendCommands(s)
+		})
+	})
 	return acp.NewSessionResponse{
 		SessionId:     acp.SessionId(s.id),
 		Modes:         s.modes(),
@@ -138,7 +177,7 @@ func (a *agent) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (_ ac
 	if err != nil {
 		return acp.LoadSessionResponse{}, err
 	}
-	s := a.open(w, cs)
+	s := a.open(w, cs, true)
 	a.startMCP(s, p.McpServers)
 
 	s.mu.Lock()

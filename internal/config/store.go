@@ -102,6 +102,17 @@ type RuntimeOverrides struct {
 	// --prompt flag). Entries win over options.prompts and hold absolute
 	// paths, since they were resolved against the invoking shell's cwd.
 	Prompts PromptPaths
+	// SessionMCP holds the MCP servers a front end added for one of its
+	// sessions, keyed by server name. They join the MCP config and survive
+	// reloads, but are never written to disk, and the agent hides their
+	// tools from every other session.
+	SessionMCP map[string]SessionMCP
+}
+
+// SessionMCP is an MCP server that belongs to a single session.
+type SessionMCP struct {
+	SessionID string
+	Config    MCPConfig
 }
 
 // ConfigStore is the single entry point for all config access. It owns the
@@ -361,6 +372,7 @@ func (s *ConfigStore) Overrides() RuntimeOverrides {
 	o.EnabledChannels = slices.Clone(o.EnabledChannels)
 	o.Models = maps.Clone(o.Models)
 	o.Prompts = maps.Clone(o.Prompts)
+	o.SessionMCP = maps.Clone(o.SessionMCP)
 	return o
 }
 
@@ -370,6 +382,37 @@ func (s *ConfigStore) UpdateOverrides(fn func(*RuntimeOverrides)) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	fn(&s.overrides)
+}
+
+// AddSessionMCP adds an MCP server that belongs to one session. It lives in
+// memory only: see [RuntimeOverrides.SessionMCP].
+func (s *ConfigStore) AddSessionMCP(name, sessionID string, m MCPConfig) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if s.overrides.SessionMCP == nil {
+		s.overrides.SessionMCP = make(map[string]SessionMCP)
+	}
+	s.overrides.SessionMCP[name] = SessionMCP{SessionID: sessionID, Config: m}
+	nc := s.Config().cloneForWrite()
+	if nc.MCP == nil {
+		nc.MCP = MCPs{}
+	}
+	nc.MCP[name] = m
+	s.setConfig(nc)
+}
+
+// RemoveSessionMCP removes an MCP server added with
+// [ConfigStore.AddSessionMCP].
+func (s *ConfigStore) RemoveSessionMCP(name string) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if _, ok := s.overrides.SessionMCP[name]; !ok {
+		return
+	}
+	delete(s.overrides.SessionMCP, name)
+	nc := s.Config().cloneForWrite()
+	delete(nc.MCP, name)
+	s.setConfig(nc)
 }
 
 // LoadedPaths returns the config file paths that were successfully loaded.
@@ -2106,6 +2149,12 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	maps.Copy(cfg.Models, overrides.Models)
 	if overrides.ActiveRouter != nil {
 		cfg.ActiveRouter = *overrides.ActiveRouter
+	}
+	for name, m := range overrides.SessionMCP {
+		if cfg.MCP == nil {
+			cfg.MCP = MCPs{}
+		}
+		cfg.MCP[name] = m.Config
 	}
 
 	// Reconfigure providers

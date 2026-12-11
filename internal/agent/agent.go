@@ -999,7 +999,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}()
 
 	// Copy mutable fields under lock to avoid races with SetTools.
-	agentTools := filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates())
+	foreignMCP := a.foreignMCPServers(call.SessionID)
+	agentTools := withoutMCPServers(filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates()), foreignMCP)
 	largeModel := call.Model
 	systemPrompt := a.systemPrompt.Get()
 	promptPrefix := largeModel.SystemPromptPrefix
@@ -1014,7 +1015,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}
 	serverInstructions := make(map[string]string)
 	for name, server := range a.mcp.GetStates() {
-		if server.State != mcp.StateConnected {
+		if server.State != mcp.StateConnected || foreignMCP[name] {
 			continue
 		}
 		serverInstructions[name] = server.Client.InitializeResult().Instructions
@@ -1138,7 +1139,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			// servers disabled for this repository.
 			prepared.Tools = reportToolStarts(a.filterDisabledMCPTools(
 				callContext,
-				filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates()),
+				withoutMCPServers(filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates()), foreignMCP),
 			), startToolCall)
 			prepared.Tools = markLastToolForCache(capToolResults(prepared.Tools, spillDir, resultLimit), a.getCacheControlOptions())
 
@@ -2428,6 +2429,40 @@ func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, sup
 	}
 
 	return history, files
+}
+
+// foreignMCPServers names the MCP servers a front end added for a session
+// other than sessionID (see [config.RuntimeOverrides.SessionMCP]).
+func (a *sessionAgent) foreignMCPServers(sessionID string) map[string]bool {
+	if a.cfg == nil {
+		return nil
+	}
+	var foreign map[string]bool
+	for name, m := range a.cfg.Overrides().SessionMCP {
+		if m.SessionID == sessionID {
+			continue
+		}
+		if foreign == nil {
+			foreign = make(map[string]bool)
+		}
+		foreign[name] = true
+	}
+	return foreign
+}
+
+// withoutMCPServers drops the tools of the given MCP servers from
+// toolList, which it may reorder in place.
+func withoutMCPServers(toolList []fantasy.AgentTool, servers map[string]bool) []fantasy.AgentTool {
+	if len(servers) == 0 {
+		return toolList
+	}
+	return slices.DeleteFunc(toolList, func(t fantasy.AgentTool) bool {
+		if h, ok := t.(*hookedTool); ok {
+			t = h.inner
+		}
+		m, ok := t.(interface{ MCP() string })
+		return ok && servers[m.MCP()]
+	})
 }
 
 // filterDisabledMCPTools removes tools from MCP servers disabled via the

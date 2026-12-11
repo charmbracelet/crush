@@ -248,6 +248,11 @@ type Workspace struct {
 	closing bool
 	runWG   sync.WaitGroup
 
+	// sessionMCPMu serializes starting and stopping the MCP servers front
+	// ends add for sessions, which sessions share (see
+	// [Backend.SetSessionMCP]).
+	sessionMCPMu sync.Mutex
+
 	// agentMu guards the embedded App.AgentCoordinator once the workspace
 	// is published. Every client of the workspace shares that coordinator,
 	// so it is only created while missing ([Workspace.initAgent]) and never

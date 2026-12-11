@@ -393,12 +393,35 @@ func (c *controllerV1) handlePostWorkspaceMCPReadResource(w http.ResponseWriter,
 
 // handleGetWorkspaceMCPPrompts returns the available MCP prompts for a workspace.
 func (c *controllerV1) handleGetWorkspaceMCPPrompts(w http.ResponseWriter, r *http.Request) {
-	prompts, err := c.backend.ListMCPPrompts(r.PathValue("id"))
+	id := r.PathValue("id")
+	var prompts []proto.MCPPrompt
+	var err error
+	if sid := r.URL.Query().Get("session_id"); sid != "" {
+		prompts, err = c.backend.ListSessionMCPPrompts(id, sid)
+	} else {
+		prompts, err = c.backend.ListMCPPrompts(id)
+	}
 	if err != nil {
 		c.handleError(w, r, err)
 		return
 	}
 	jsonEncode(w, prompts)
+}
+
+// handlePutWorkspaceSessionMCP sets the MCP servers a client added for one
+// session.
+func (c *controllerV1) handlePutWorkspaceSessionMCP(w http.ResponseWriter, r *http.Request) {
+	var req proto.SessionMCPRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		c.server.logError(r, "Failed to decode request", "error", err)
+		jsonError(w, http.StatusBadRequest, "failed to decode request")
+		return
+	}
+	if err := c.backend.SetSessionMCP(r.PathValue("id"), r.PathValue("sid"), req.Servers); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
 }
 
 // handlePostWorkspaceMCPGetPrompt retrieves a prompt from an MCP server.

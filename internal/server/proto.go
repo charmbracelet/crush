@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -464,6 +465,10 @@ func (c *controllerV1) handleGetWorkspaceSession(w http.ResponseWriter, r *http.
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
 	sess, err := c.backend.GetSession(r.Context(), id, sid)
+	if errors.Is(err, sql.ErrNoRows) {
+		jsonError(w, http.StatusNotFound, "session not found")
+		return
+	}
 	if err != nil {
 		c.handleError(w, r, err)
 		return
@@ -682,7 +687,13 @@ func (c *controllerV1) handlePostWorkspaceAgentInit(w http.ResponseWriter, r *ht
 		}
 	}
 
-	if err := c.backend.InitAgent(r.Context(), id, req.Interactive); err != nil {
+	var err error
+	if !req.Interactive && req.AskQuestions {
+		err = c.backend.InitAskingAgent(r.Context(), id)
+	} else {
+		err = c.backend.InitAgent(r.Context(), id, req.Interactive)
+	}
+	if err != nil {
 		c.handleError(w, r, err)
 		return
 	}

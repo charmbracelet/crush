@@ -1,0 +1,96 @@
+package backend
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"slices"
+
+	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/proto"
+)
+
+// SetSessionMCP sets the MCP servers a front end added for one session of
+// the workspace, keyed by the names the front end gave them, in place of
+// the ones it set before. Sessions that add the same server share one copy
+// of it, which stops once none of them uses it. The servers are never
+// written to the user's config, and only the sessions that added them get
+// their tools. An empty set releases the session's servers.
+func (b *Backend) SetSessionMCP(workspaceID, sessionID string, servers map[string]config.MCPConfig) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	cfg := ws.Cfg
+	want := make(map[string]config.MCPConfig, len(servers))
+	for name, m := range servers {
+		want[sessionMCPName(ws.ID, name, m)] = m
+	}
+
+	// A shared server must not stop for one session while it starts for
+	// another.
+	ws.sessionMCPMu.Lock()
+	defer ws.sessionMCPMu.Unlock()
+	for name, m := range cfg.Overrides().SessionMCP {
+		if _, kept := want[name]; kept || !slices.Contains(m.Sessions, sessionID) {
+			continue
+		}
+		if !cfg.RemoveSessionMCP(name, sessionID) {
+			continue
+		}
+		if err := mcptools.DisableSingle(cfg, name); err != nil {
+			slog.Warn("Failed to stop session MCP server", "name", name, "error", err)
+		}
+	}
+	for name, m := range want {
+		if !cfg.AddSessionMCP(name, sessionID, m) {
+			continue
+		}
+		ws.runMu.Lock()
+		if ws.closing {
+			ws.runMu.Unlock()
+			return ErrWorkspaceClosing
+		}
+		ws.runWG.Add(1)
+		ws.runMu.Unlock()
+		go func() {
+			defer ws.runWG.Done()
+			if err := mcptools.InitializeSingle(ws.ctx, name, cfg); err != nil {
+				slog.Warn("Failed to start session MCP server", "name", name, "error", err)
+			}
+		}()
+	}
+	return nil
+}
+
+// sessionMCPName names an MCP server a front end added after what it runs,
+// so the sessions that add the same server share it. The workspace is
+// part of the name too: MCP clients are shared by name across the
+// process, and the last session of one workspace must not stop another
+// workspace's server.
+func sessionMCPName(workspaceID, name string, m config.MCPConfig) string {
+	data, _ := json.Marshal(m)
+	sum := sha256.Sum256(append([]byte(workspaceID+"\x00"), data...))
+	return fmt.Sprintf("%s-%x", name, sum[:4])
+}
+
+// ListSessionMCPPrompts is [Backend.ListMCPPrompts] for one session: the
+// prompts of MCP servers front ends added only for other sessions are left
+// out.
+func (b *Backend) ListSessionMCPPrompts(workspaceID, sessionID string) ([]proto.MCPPrompt, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	prompts, err := b.ListMCPPrompts(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	owners := ws.Cfg.Overrides().SessionMCP
+	return slices.DeleteFunc(prompts, func(p proto.MCPPrompt) bool {
+		o, ok := owners[p.ClientID]
+		return ok && !slices.Contains(o.Sessions, sessionID)
+	}), nil
+}

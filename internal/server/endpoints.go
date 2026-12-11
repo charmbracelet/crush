@@ -735,11 +735,26 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 
 		apigen.Get("/v1/workspaces/{id}/mcp/prompts").
 			Summary("Get MCP prompts").
+			Description("With session_id, the prompts of MCP servers a client added only for other sessions are left out.").
 			Tags("mcp").
 			PathParam("id", "Workspace ID").
+			QueryParam("session_id", "Session the prompts are for").
 			Responds([]proto.MCPPrompt{}).
 			Fails(404, 500).
 			Handle(c.handleGetWorkspaceMCPPrompts),
+
+		apigen.Put("/v1/workspaces/{id}/sessions/{sid}/mcp").
+			Summary("Set a session's MCP servers").
+			Description("Sets the MCP servers a client added for one session, in place of the ones it set before. "+
+				"Sessions that add the same server share one copy, which stops once none of them uses it. "+
+				"Only those sessions get its tools, and the servers are never written to the user's config. "+
+				"An empty set releases the session's servers.").
+			Tags("mcp").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			Accepts(proto.SessionMCPRequest{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePutWorkspaceSessionMCP),
 
 		apigen.Post("/v1/workspaces/{id}/mcp/get-prompt").
 			Summary("Get MCP prompt").

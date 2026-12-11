@@ -90,6 +90,12 @@ type ClientWorkspace struct {
 	// respawnServer brings a server back on the client's address after the
 	// previous one died. Nil leaves the loop retrying the address.
 	respawnServer func(context.Context) error
+	// initAgent readies the agent of a workspace recovery re-created. Nil
+	// readies the interactive agent the TUI runs.
+	initAgent func(ctx context.Context) error
+	// everySession reports that the client follows every session, not
+	// one it shows: it never reports a current session.
+	everySession bool
 
 	// terminals shows the interactive terminals this client runs for the
 	// agent to the TUI, and terminalCalls cancels the calls in flight by
@@ -112,6 +118,25 @@ type ClientWorkspaceOption func(*ClientWorkspace)
 func WithServerRespawn(respawn func(ctx context.Context) error) ClientWorkspaceOption {
 	return func(w *ClientWorkspace) {
 		w.respawnServer = respawn
+	}
+}
+
+// WithAgentInit sets how the agent of a workspace that recovery re-created
+// is made ready, for a client that does not run the TUI's interactive
+// agent.
+func WithAgentInit(init func(ctx context.Context) error) ClientWorkspaceOption {
+	return func(w *ClientWorkspace) {
+		w.initAgent = init
+	}
+}
+
+// WithEverySession makes a client that follows every session of the
+// workspace, rather than the one session the TUI shows, such as an editor
+// running several threads. It never reports a current session, so the
+// server hands it every session's permission prompts and questions.
+func WithEverySession() ClientWorkspaceOption {
+	return func(w *ClientWorkspace) {
+		w.everySession = true
 	}
 }
 
@@ -182,6 +207,21 @@ func (w *ClientWorkspace) cached() proto.Workspace {
 // workspaceID returns the cached workspace ID.
 func (w *ClientWorkspace) workspaceID() string {
 	return w.cached().ID
+}
+
+// ID returns the workspace's ID on the server, which changes when recovery
+// re-creates the workspace.
+func (w *ClientWorkspace) ID() string {
+	return w.workspaceID()
+}
+
+// Watch follows the workspace's events until Shutdown, handing send each
+// one as the TUI gets it, translated to Crush's own types, along with a
+// [ConnectionEvent] whenever the stream goes down or comes back. Events
+// sent while the stream was down are lost. Unlike [ClientWorkspace.Subscribe]
+// it does not offer to host the agent's interactive terminals.
+func (w *ClientWorkspace) Watch(send func(tea.Msg)) {
+	w.runSubscription(send)
 }
 
 // -- Sessions --
@@ -1292,7 +1332,9 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 			continue
 		}
 
-		w.reportCurrentSession()
+		if !w.everySession {
+			w.reportCurrentSession()
+		}
 		if degraded {
 			degraded = false
 			recoveryFailures = 0
@@ -1364,8 +1406,12 @@ func (w *ClientWorkspace) recoverWorkspace() error {
 	slog.Info("Re-registered workspace after server-side loss",
 		"old_id", oldID, "new_id", created.ID)
 
+	init := w.InitCoderAgent
+	if w.initAgent != nil {
+		init = w.initAgent
+	}
 	if created.Config != nil && created.Config.IsConfigured() {
-		if err := w.InitCoderAgent(w.subCtx); err != nil {
+		if err := init(w.subCtx); err != nil {
 			// Matches the startup handshake: agent init failure is
 			// logged, not fatal, since the user can still pick a model.
 			slog.Error("Failed to initialize coder agent after workspace recovery", "error", err)
@@ -1765,7 +1811,10 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 		w.mu.Lock()
 		w.ws.PermissionMode = e.Payload.Mode
 		w.mu.Unlock()
-		return nil
+		return pubsub.Event[permission.ModeChangedEvent]{
+			Type:    e.Type,
+			Payload: permission.ModeChangedEvent{Mode: proto.ProtoModeToPermission(e.Payload.Mode)},
+		}
 	case pubsub.Event[proto.ClientSession]:
 		// Which session each client views is for host applications; the
 		// TUI does not show it.

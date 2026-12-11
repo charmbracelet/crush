@@ -135,7 +135,7 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 | `POST` | `{id}/mcp/refresh-tools`     | Reloads an MCP server's tools.                                                  |
 | `POST` | `{id}/mcp/refresh-prompts`   | Reloads an MCP server's prompts.                                                |
 | `POST` | `{id}/mcp/refresh-resources` | Reloads an MCP server's resources.                                              |
-| `GET`  | `{id}/mcp/prompts`           | Lists MCP prompts.                                                              |
+| `GET`  | `{id}/mcp/prompts`           | Lists MCP prompts. With `session_id`, leaves out other sessions' own servers.   |
 | `POST` | `{id}/mcp/get-prompt`        | Fetches one MCP prompt.                                                         |
 | `POST` | `{id}/mcp/read-resource`     | Reads an MCP resource.                                                          |
 | `GET`  | `{id}/mcp/pending-auth`      | MCP servers waiting for an OAuth login.                                         |
@@ -147,6 +147,7 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 | `POST` | `{id}/mcp/config-disabled`   | Turns an MCP server on or off in the global config.                             |
 | `POST` | `{id}/mcp/docker/enable`     | Turns on the Docker MCP server.                                                 |
 | `POST` | `{id}/mcp/docker/disable`    | Turns off the Docker MCP server.                                                |
+| `PUT`  | `{id}/sessions/{sid}/mcp`    | Sets the MCP servers a client added for one session. Never saved to the config. |
 
 ### Skills
 

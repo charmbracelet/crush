@@ -781,6 +781,22 @@ func (c *Client) InitiateAgentProcessing(ctx context.Context, id string, interac
 	return nil
 }
 
+// InitiateAskingAgent is [Client.InitiateAgentProcessing] for a
+// non-interactive client that can answer the agent's questions: a new
+// agent also gets the question tool.
+func (c *Client) InitiateAskingAgent(ctx context.Context, id string) error {
+	body := jsonBody(proto.AgentInitRequest{AskQuestions: true})
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/init", id), nil, body, http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to initialize the agent: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to initialize the agent: %w", err)
+	}
+	return nil
+}
+
 // ListMessages retrieves all messages for a session as proto types.
 func (c *Client) ListMessages(ctx context.Context, id string, sessionID string) ([]proto.Message, error) {
 	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/messages", id, sessionID), nil, nil)
@@ -805,8 +821,8 @@ func (c *Client) GetSession(ctx context.Context, id string, sessionID string) (*
 		return nil, fmt.Errorf("failed to get session: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get session: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get session: %w", err)
 	}
 	var sess proto.Session
 	if err := json.NewDecoder(rsp.Body).Decode(&sess); err != nil {

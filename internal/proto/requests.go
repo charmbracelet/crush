@@ -132,6 +132,9 @@ type SummarizePreview struct {
 // AgentInitRequest represents a request to initialize the agent.
 type AgentInitRequest struct {
 	Interactive bool `json:"interactive"`
+	// AskQuestions gives a new non-interactive agent the question tool,
+	// for a client that can answer the agent's questions.
+	AskQuestions bool `json:"ask_questions,omitempty"`
 }
 
 // AgentSetMainRequest requests switching the workspace's active agent
@@ -195,6 +198,12 @@ type MCPAuthResponse struct {
 type MCPReadResourceRequest struct {
 	Name string `json:"name"`
 	URI  string `json:"uri"`
+}
+
+// SessionMCPRequest sets the MCP servers a client added for one session,
+// keyed by the names the client gave them.
+type SessionMCPRequest struct {
+	Servers map[string]config.MCPConfig `json:"servers"`
 }
 
 // MCPGetPromptRequest represents a request to get an MCP prompt.

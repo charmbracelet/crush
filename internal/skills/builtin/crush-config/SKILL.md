@@ -335,8 +335,8 @@ option reset <list-key>    # clear a list option back to empty
   `option ui scrollbar default|always|never`,
   `option ui exit-banner default|compact|none`,
   `option ui verbosity low|medium|max` (default `max`; `medium` folds
-  thinking and read-only tools into an expandable summary, `low` folds
-  everything between the prompt and the answer; also set from the command
+  thinking and read-only tools into an expandable summary, `low` also
+  folds commands and file edits, leaving the agent's text; also set from the command
   palette),
   `option ui timestamps 12h|24h|off` (default `24h`),
   `option ui completions-max-depth N`, `option ui completions-max-items N`.

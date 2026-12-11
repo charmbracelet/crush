@@ -397,7 +397,7 @@ type TUIOptions struct {
 	KeyGlyphs   *bool           `json:"key_glyphs,omitempty" jsonschema:"description=Show ctrl\\, alt\\, and shift as glyphs (⌃ ⌥ ⇧) in key hints (off by default)"`
 	ExitBanner  ExitBanner      `json:"exit_banner,omitempty" jsonschema:"description=Exit banner style after quitting Crush,enum=default,enum=compact,enum=none,default=default"`
 	EditorMode  string          `json:"editor_mode,omitempty" jsonschema:"description=Editing mode of the prompt editor: emacs types as you go\\, vim is modal like vim\\, helix is modal like Helix (select first\\, then act).,enum=emacs,enum=vim,enum=helix,default=emacs"`
-	Verbosity   Verbosity       `json:"verbosity,omitempty" jsonschema:"description=How much of each turn the chat shows: max shows everything\\, medium folds thinking and read-only tools into an expandable summary\\, low folds everything between the prompt and the answer,enum=low,enum=medium,enum=max,default=max"`
+	Verbosity   Verbosity       `json:"verbosity,omitempty" jsonschema:"description=How much of each turn the chat shows: max shows everything\\, medium folds thinking and read-only tools into an expandable summary\\, low also folds commands and file edits\\, leaving your prompts and what the agent writes,enum=low,enum=medium,enum=max,default=max"`
 	Images      *bool           `json:"images,omitempty" jsonschema:"description=Show pictures in the TUI: images the agent views and previews of images attached to the prompt. Terminals without graphics support get colored half blocks,default=true"`
 	Timestamps  TimestampFormat `json:"timestamps,omitempty" jsonschema:"description=Completion timestamp format. Off hides the timestamp.,enum=12h,enum=24h,enum=off,default=24h"`
 }
@@ -505,8 +505,8 @@ const (
 type Verbosity string
 
 const (
-	// VerbosityLow shows only the conversation: everything the agent did
-	// in between is folded away.
+	// VerbosityLow shows only the conversation, your prompts and what the
+	// agent writes: its thinking and every tool call are folded away.
 	VerbosityLow Verbosity = "low"
 	// VerbosityMedium keeps file changes and commands in view and folds
 	// thinking and read-only tools away.

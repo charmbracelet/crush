@@ -168,15 +168,9 @@ func (m *Chat) applyVerbosity() {
 				}
 				run.summary.Thinking = true
 			}
-			// At low verbosity the narration between tool calls folds
-			// away too, leaving the prompt and the answer.
-			body := it.HasBody()
-			if !body || (m.verbosity == config.VerbosityLow && it.IsStep()) {
-				// The whole message folds, and shows in full when the
-				// run is expanded.
-				if run == nil && body {
-					open(it)
-				}
+			// What the agent writes always stays in view; a message
+			// with only thinking folds whole.
+			if !it.HasBody() {
 				it.SetThinkingHidden(false)
 				fold(it)
 				continue

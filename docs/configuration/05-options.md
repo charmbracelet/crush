@@ -387,8 +387,8 @@ Available Keys:
   verbosity low|medium|max      control how much of each turn the chat shows:
                                 max (default) shows everything, medium folds
                                 thinking and read-only tools into a one-line
-                                summary, low folds everything between the
-                                prompt and the answer; summaries expand on
+                                summary, low also folds commands and file
+                                edits, leaving the agent's text; summaries expand on
                                 click or enter
   timestamps 12h|24h|off        choose the completion timestamp format (default
                                 24h); off hides the timestamp

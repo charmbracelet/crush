@@ -243,8 +243,10 @@ func (a *agent) Initialize(_ context.Context, p acp.InitializeRequest) (_ acp.In
 			},
 			McpCapabilities: acp.McpCapabilities{Http: true, Sse: true},
 			SessionCapabilities: acp.SessionCapabilities{
-				List:  &acp.SessionListCapabilities{},
-				Close: &acp.SessionCloseCapabilities{},
+				List:   &acp.SessionListCapabilities{},
+				Close:  &acp.SessionCloseCapabilities{},
+				Resume: &acp.SessionResumeCapabilities{},
+				Delete: &acp.SessionDeleteCapabilities{},
 			},
 		},
 		AgentInfo: &acp.Implementation{
@@ -283,14 +285,6 @@ func configured(ctx context.Context, cfg *config.ConfigStore) bool {
 
 func (a *agent) Logout(context.Context, acp.LogoutRequest) (acp.LogoutResponse, error) {
 	return acp.LogoutResponse{}, acp.NewMethodNotFound(acp.AgentMethodLogout)
-}
-
-func (a *agent) DeleteSession(context.Context, acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
-	return acp.DeleteSessionResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionDelete)
-}
-
-func (a *agent) ResumeSession(context.Context, acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
-	return acp.ResumeSessionResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionResume)
 }
 
 func (a *agent) elicitation() bool {

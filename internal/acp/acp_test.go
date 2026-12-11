@@ -1286,3 +1286,85 @@ func TestRequestsBeforeInitialize(t *testing.T) {
 	h.init(acp.ClientCapabilities{})
 	h.newSession()
 }
+
+// The system prompt of the session is the agent's own, with what the
+// client asked added to it, or replacing it.
+func TestSystemPrompt(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	p := script(t, cwd, func(request) reply { return say("Hi") })
+	h := connect(t, cwd, "")
+	caps := h.init(acp.ClientCapabilities{}).AgentCapabilities.SessionCapabilities
+	require.NotNil(t, caps.SystemPrompt)
+	require.NotNil(t, caps.SystemPrompt.Mode.Override)
+	system := func(mode acp.SystemPromptMode, blocks ...acp.ContentBlock) (string, error) {
+		t.Helper()
+		resp, err := h.conn.NewSession(h.ctx(), acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}, SystemPrompt: &acp.SystemPrompt{Mode: mode, Content: blocks}})
+		if err != nil {
+			return "", err
+		}
+		stop, err := h.prompt(resp.SessionId, acp.TextBlock("Hi"))
+		require.NoError(t, err)
+		require.Equal(t, acp.StopReasonEndTurn, stop)
+		sent := p.sent()
+		var text string
+		require.NoError(t, json.Unmarshal(sent[len(sent)-1].Messages[0].Content, &text))
+		require.Equal(t, "system", sent[len(sent)-1].Messages[0].Role)
+		return text, nil
+	}
+
+	appended, err := system(acp.SystemPromptModeAppend, acp.TextBlock("Always answer in French."))
+	require.NoError(t, err)
+	require.True(t, strings.HasSuffix(appended, "Always answer in French."))
+	require.Greater(t, len(appended), len("Always answer in French."), "the agent's own prompt is gone")
+
+	replaced, err := system(acp.SystemPromptModeOverride, acp.TextBlock("You are a pirate."))
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(replaced, "You are a pirate."), replaced[:min(200, len(replaced))])
+	require.NotContains(t, replaced, appended[:100])
+
+	_, err = system(acp.SystemPromptModeAppend)
+	require.Equal(t, -32602, code(t, err))
+	_, err = system(acp.SystemPromptModeAppend, acp.ImageBlock("aGk=", "image/png"))
+	require.Equal(t, -32602, code(t, err))
+	_, err = system("shout", acp.TextBlock("Hi"))
+	require.Equal(t, -32602, code(t, err))
+}
+
+// The tools read the directories the client adds to a session without
+// asking, as they read the working directory, while other directories
+// still ask.
+func TestAdditionalDirectories(t *testing.T) {
+	t.Parallel()
+	cwd, extra, other := t.TempDir(), t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(extra, "shared.txt"), "shared\n")
+	writeFile(t, filepath.Join(other, "secret.txt"), "secret\n")
+	script(t, cwd, func(r request) reply {
+		switch len(r.steps()) {
+		case 0:
+			return use(tools.ViewToolName, map[string]any{"file_path": filepath.Join(extra, "shared.txt")})
+		case 1:
+			return use(tools.ViewToolName, map[string]any{"file_path": filepath.Join(other, "secret.txt")})
+		}
+		return say("Done")
+	})
+	h := connect(t, cwd, "")
+	require.NotNil(t, h.init(acp.ClientCapabilities{}).AgentCapabilities.SessionCapabilities.AdditionalDirectories)
+	_, err := h.conn.NewSession(h.ctx(), acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}, AdditionalDirectories: []string{"relative"}})
+	require.Equal(t, -32602, code(t, err))
+	resp, err := h.conn.NewSession(h.ctx(), acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}, AdditionalDirectories: []string{extra}})
+	require.NoError(t, err)
+
+	stop, err := h.prompt(resp.SessionId, acp.TextBlock("Read both"))
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+	perms := h.client.permissionRequests()
+	require.Len(t, perms, 1, "only the file outside the session's directories asks")
+	asked := callOf(h.client.updates(resp.SessionId), perms[0].ToolCall.ToolCallId)
+	require.Equal(t, []acp.ToolCallLocation{{Path: filepath.Join(other, "secret.txt")}}, asked.locations)
+
+	list, err := h.conn.ListSessions(h.ctx(), acp.ListSessionsRequest{Cwd: &cwd})
+	require.NoError(t, err)
+	require.Len(t, list.Sessions, 1)
+	require.Equal(t, []string{extra}, list.Sessions[0].AdditionalDirectories)
+}

@@ -71,6 +71,9 @@ type project interface {
 	// by the names it gave them. Sessions adding the same server share
 	// one copy of it.
 	SetSessionMCP(ctx context.Context, sessionID string, servers map[string]config.MCPConfig) error
+	// SetSessionContext sets what the client set for a session beyond its
+	// working directory and Crush's own instructions.
+	SetSessionContext(ctx context.Context, sessionID string, sc config.SessionContext) error
 	MCPPrompts(ctx context.Context, sessionID string) ([]proto.MCPPrompt, error)
 	MCPPrompt(ctx context.Context, clientID, promptID string, args map[string]string) (string, error)
 	Skills(ctx context.Context) ([]skills.CatalogEntry, error)
@@ -224,6 +227,10 @@ func (p *localProject) SetSessionModel(ctx context.Context, sessionID string, mo
 
 func (p *localProject) SetSessionMCP(_ context.Context, sessionID string, servers map[string]config.MCPConfig) error {
 	return p.b.SetSessionMCP(p.ws.ID, sessionID, servers)
+}
+
+func (p *localProject) SetSessionContext(_ context.Context, sessionID string, sc config.SessionContext) error {
+	return p.b.SetSessionContext(p.ws.ID, sessionID, sc)
 }
 
 func (p *localProject) MCPPrompts(_ context.Context, sessionID string) ([]proto.MCPPrompt, error) {

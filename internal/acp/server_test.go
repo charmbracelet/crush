@@ -129,6 +129,51 @@ func TestOverServer(t *testing.T) {
 		require.Equal(t, "HiHi", chunks(h.client.updates(a), "agent_message_chunk"), "the reopened thread was not replayed")
 	})
 
+	t.Run("threads keep their directories and instructions", func(t *testing.T) {
+		t.Parallel()
+		cwd, extra := t.TempDir(), t.TempDir()
+		writeFile(t, filepath.Join(extra, "shared.txt"), "shared\n")
+		p := script(t, cwd, func(r request) reply {
+			if len(r.steps()) == 0 {
+				return use(tools.ViewToolName, map[string]any{"file_path": filepath.Join(extra, "shared.txt")})
+			}
+			return say("Done")
+		})
+		h := connectServer(t, cwd, newCrushServer(t))
+		h.init(acp.ClientCapabilities{})
+		resp, err := h.conn.NewSession(h.ctx(), acp.NewSessionRequest{
+			Cwd: cwd, McpServers: []acp.McpServer{}, AdditionalDirectories: []string{extra},
+			SystemPrompt: &acp.SystemPrompt{Mode: acp.SystemPromptModeAppend, Content: []acp.ContentBlock{acp.TextBlock("Be brief.")}},
+		})
+		require.NoError(t, err)
+		stop, err := h.prompt(resp.SessionId, acp.TextBlock("Read it"))
+		require.NoError(t, err)
+		require.Equal(t, acp.StopReasonEndTurn, stop)
+		require.Empty(t, h.client.permissionRequests(), "a file in the thread's directories asked")
+		require.Contains(t, p.sent()[0].body, "Be brief.")
+	})
+
+	t.Run("resumed and deleted threads", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		script(t, cwd, func(request) reply { return say("Hi") })
+		h := connectServer(t, cwd, newCrushServer(t))
+		h.init(acp.ClientCapabilities{})
+		id := h.newSession().SessionId
+		_, err := h.prompt(id, acp.TextBlock("Hi"))
+		require.NoError(t, err)
+		_, err = h.conn.CloseSession(h.ctx(), acp.CloseSessionRequest{SessionId: id})
+		require.NoError(t, err)
+		_, err = h.conn.ResumeSession(h.ctx(), acp.ResumeSessionRequest{SessionId: id, Cwd: cwd})
+		require.NoError(t, err)
+		require.Equal(t, "Hi", chunks(h.client.updates(id), "agent_message_chunk"))
+		_, err = h.conn.DeleteSession(h.ctx(), acp.DeleteSessionRequest{SessionId: id})
+		require.NoError(t, err)
+		list, err := h.conn.ListSessions(h.ctx(), acp.ListSessionsRequest{Cwd: &cwd})
+		require.NoError(t, err)
+		require.Empty(t, list.Sessions)
+	})
+
 	t.Run("MCP servers stay with their threads", func(t *testing.T) {
 		t.Parallel()
 		cwd := t.TempDir()

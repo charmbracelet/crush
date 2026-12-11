@@ -121,6 +121,23 @@ func (a *agent) handle(w *workspace, payload any) {
 		if e.Payload.Type == mcp.EventPromptsListChanged || e.Payload.Type == mcp.EventStateChanged {
 			a.goSafe("commands", func() { a.commandsChanged(w) })
 		}
+	case pubsub.Event[proto.HostCall]:
+		call := e.Payload
+		if call.Op == "cancel" {
+			a.resolved(call.ID)
+			return
+		}
+		// Tracked before the call runs, so a cancel right behind it finds it.
+		ctx, cancel := context.WithCancel(a.ctx)
+		if !a.track(call.ID, cancel) {
+			cancel()
+			return
+		}
+		a.goSafe("host call", func() {
+			defer cancel()
+			defer a.untrack(call.ID)
+			a.hostCall(ctx, w, call)
+		})
 	case pubsub.Event[skills.Event]:
 		a.goSafe("commands", func() { a.commandsChanged(w) })
 	}

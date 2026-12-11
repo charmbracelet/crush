@@ -3,6 +3,7 @@ package acp
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 
 	tea "charm.land/bubbletea/v2"
@@ -238,12 +239,12 @@ func (p *remoteProject) Skills(ctx context.Context) ([]skills.CatalogEntry, erro
 	return p.ws.ListSkills(ctx)
 }
 
-// PermissionPending cannot ask the server, which lists no pending
-// requests.
-// ponytail: a request answered before the client heard of it is still
-// shown, and answering it does nothing; an endpoint listing the pending
-// requests would let it be skipped.
-func (p *remoteProject) PermissionPending(string) bool { return true }
+// PermissionPending asks the server, which may have resolved the request
+// before the client heard of it. A server that cannot tell keeps it.
+func (p *remoteProject) PermissionPending(id string) bool {
+	pending, err := p.c.PendingPrompts(context.Background(), p.ID())
+	return err != nil || slices.Contains(pending.Permissions, id)
+}
 
 func (p *remoteProject) AnswerPermission(ctx context.Context, req permission.PermissionRequest, action proto.PermissionAction) {
 	_, _ = p.c.GrantPermission(ctx, p.ID(), proto.PermissionGrant{
@@ -261,7 +262,10 @@ func (p *remoteProject) AnswerPermission(ctx context.Context, req permission.Per
 }
 
 // QuestionPending is [remoteProject.PermissionPending] for questions.
-func (p *remoteProject) QuestionPending(string) bool { return true }
+func (p *remoteProject) QuestionPending(id string) bool {
+	pending, err := p.c.PendingPrompts(context.Background(), p.ID())
+	return err != nil || slices.Contains(pending.Questions, id)
+}
 
 func (p *remoteProject) AnswerQuestion(_ context.Context, batchID string, answers []question.Answer) {
 	p.ws.QuestionAnswer(batchID, answers)
@@ -271,6 +275,16 @@ func (p *remoteProject) CancelQuestion(_ context.Context, batchID string) {
 	p.ws.QuestionCancel(batchID)
 }
 
-func (p *remoteProject) SetSessionHost(context.Context, string, *host) error {
-	return nil
+func (p *remoteProject) SetSessionHost(ctx context.Context, sessionID string, h *host) error {
+	var ops []string
+	if h != nil {
+		for _, op := range h.ops() {
+			ops = append(ops, string(op))
+		}
+	}
+	return p.c.SetSessionHost(ctx, p.ID(), sessionID, ops)
+}
+
+func (p *remoteProject) AnswerHost(ctx context.Context, callID string, res proto.HostResult) error {
+	return p.c.RespondHost(ctx, p.ID(), callID, res)
 }

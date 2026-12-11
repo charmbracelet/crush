@@ -115,10 +115,12 @@ In JetBrains IDEs, add it to `~/.jetbrains/acp.json`, with the full path that
 
 A few things to know:
 
-- Sign in first with `crush login` or a provider API key. Crush can’t sign you
-  in from the editor.
-- Crush reads and writes files and runs commands itself, not through the
-  editor’s buffers and terminal, so save your changes before you prompt.
+- Sign in with `crush login`, a provider API key, or from the editor, in
+  editors that can run Crush in a terminal.
+- In editors that offer it, Crush reads your open files with their unsaved
+  changes, writes through the editor, and runs the commands you approve in
+  its terminal. Commands in Yolo mode, and ones the shell rewrites, run in
+  Crush, which blocks what it must.
 - The mode you pick (Ask, Yolo, or Sysadmin) applies to every thread of the
   project.
 - Crush only asks you questions in editors that can show forms.

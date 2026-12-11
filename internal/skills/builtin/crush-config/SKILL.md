@@ -483,6 +483,7 @@ The `$schema` property enables IDE autocomplete but is optional.
 | `export AWS_PROFILE=work`            | `env.AWS_PROFILE = "work"`                             |
 | `option prompt coder ./coder.md.tpl` | `options.prompts.coder = "./coder.md.tpl"`             |
 | `option save-plans false`             | `options.save_plans = false`                           |
+| `option compact-prompt false`         | `options.compact_prompt = false`                       |
 | `option cache-warming`                | `options.cache_warming = true`                         |
 | `option cache-warming-interval 240`   | `options.cache_warming_interval = 240`                 |
 | `option auto-summarize-threshold 90`  | `options.auto_summarize_threshold = 90`                |

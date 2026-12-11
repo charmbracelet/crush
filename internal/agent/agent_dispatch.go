@@ -42,15 +42,15 @@ const (
 const stopForShutdown = "Crush is shutting down"
 
 type AgentDispatchParams struct {
-	Prompt string `json:"prompt" description:"The task for the subagent to perform"`
-	Label  string `json:"label" description:"A short label for this subagent's scope; the result returns the name to address it by"`
-	Access string `json:"access,omitempty" description:"\"read\" (default) for a subagent that can only inspect the codebase, or \"write\" for one that can also edit files"`
+	Prompt string `json:"prompt" description:"Self-contained task brief"`
+	Label  string `json:"label" description:"Short scope label"`
+	Access string `json:"access,omitempty" description:"read (default) or write"`
 
 	// Model override. When none of these is given the subagent runs on the
 	// session's subagent model with its configured settings.
-	Model     string `json:"model,omitempty" description:"The model ID for this subagent, as used by the provider API. Omit provider to use the parent agent's provider. Other settings default to the model's own"`
-	Provider  string `json:"provider,omitempty" description:"The provider ID for the overridden model; requires model. Defaults to the parent agent's provider when only model is given"`
-	Reasoning string `json:"reasoning,omitempty" description:"How hard the subagent reasons: one of the values listed in brackets after its model. Defaults to the model's own"`
+	Model     string `json:"model,omitempty" description:"Model ID override from the list"`
+	Provider  string `json:"provider,omitempty" description:"Provider ID; requires model"`
+	Reasoning string `json:"reasoning,omitempty" description:"Reasoning level from the list"`
 }
 
 // AgentSendResponseMetadata tells the UI which subagent a message went to,
@@ -84,14 +84,14 @@ type AgentDispatchResponseMetadata struct {
 }
 
 type AgentSendParams struct {
-	Label   string `json:"label" description:"The name of the subagent to send to, as returned when it was created"`
-	Message string `json:"message" description:"The message to deliver to that subagent"`
+	Label   string `json:"label" description:"Subagent name"`
+	Message string `json:"message" description:"Message to deliver"`
 
 	// Model switch, for a subagent that is not running. Same meaning as on
 	// agent_dispatch; the subagent keeps its session.
-	Model     string `json:"model,omitempty" description:"Move the subagent to this model before delivering, keeping its session. Only for a subagent that is not running. Same IDs as agent_dispatch's model list"`
-	Provider  string `json:"provider,omitempty" description:"The provider ID for model; requires model. Defaults to the parent agent's provider"`
-	Reasoning string `json:"reasoning,omitempty" description:"How hard the subagent reasons on its new model: one of the values in agent_dispatch's model list"`
+	Model     string `json:"model,omitempty" description:"Model ID to move a non-running subagent to"`
+	Provider  string `json:"provider,omitempty" description:"Provider ID; requires model"`
+	Reasoning string `json:"reasoning,omitempty" description:"Reasoning level from the list"`
 }
 
 func (p AgentSendParams) switchesModel() bool {
@@ -99,8 +99,8 @@ func (p AgentSendParams) switchesModel() bool {
 }
 
 type AgentStopParams struct {
-	Label  string `json:"label" description:"The name of the subagent to stop, as returned when it was created"`
-	Reason string `json:"reason,omitempty" description:"Why it is being stopped; recorded in its report"`
+	Label  string `json:"label" description:"Subagent name"`
+	Reason string `json:"reason,omitempty" description:"Reason, recorded in its report"`
 }
 
 // dispatchState is where a dispatched subagent is in its life.

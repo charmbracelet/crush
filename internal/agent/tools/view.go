@@ -7,7 +7,6 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"html/template"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -20,6 +19,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"text/template"
 	"unicode/utf8"
 
 	"charm.land/fantasy"

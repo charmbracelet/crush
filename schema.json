@@ -1118,6 +1118,11 @@
           "description": "Save each finished plan from the plan agent as a Markdown file in .crush/plans",
           "default": true
         },
+        "compact_prompt": {
+          "type": "boolean",
+          "description": "Use the compact coder system prompt, which keeps the core rules and drops the extended guidance to save context on every request. Models with a context window of 64K tokens or less also go without a few optional tools. Set to false for the full prompt.",
+          "default": true
+        },
         "default_mode": {
           "type": "string",
           "enum": [

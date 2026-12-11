@@ -1065,8 +1065,8 @@ func (c *coordinator) refreshSkillPrompt(ctx context.Context, agent SessionAgent
 	if c.skillKeys[name] == key {
 		return nil
 	}
-	model := agent.Model().Model
-	systemPrompt, err := p.Build(ctx, model.Provider(), model.Model(), c.cfg)
+	model := agent.Model()
+	systemPrompt, err := p.Build(ctx, model.Model.Provider(), model.Model.Model(), c.cfg, c.omittedTools(model)...)
 	if err != nil {
 		return err
 	}
@@ -1146,7 +1146,7 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 	initCtx := context.WithoutCancel(ctx)
 
 	ready.Go(func() error {
-		systemPrompt, err := prompt.Build(initCtx, large.Model.Provider(), large.Model.Model(), c.cfg)
+		systemPrompt, err := prompt.Build(initCtx, large.Model.Provider(), large.Model.Model(), c.cfg, c.omittedTools(large)...)
 		if err != nil {
 			return err
 		}
@@ -1200,6 +1200,7 @@ func (c *coordinator) lspEnabled() bool {
 // names the supplied model, the one the agent runs on.
 func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubAgent bool, model Model) ([]fantasy.AgentTool, error) {
 	allowed := c.effectiveToolNames(agent, isSubAgent)
+	omitted := c.omittedTools(model)
 
 	var allTools []fantasy.AgentTool
 	if slices.Contains(allowed, AgentToolName) {
@@ -1242,7 +1243,8 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	}
 	allTools = append(
 		allTools,
-		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, model.ModelCfg.Model, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, jobs, c.toolProgress, c.cfg.Env),
+		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, model.ModelCfg.Model, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, jobs, c.toolProgress, c.cfg.Env,
+			slices.Contains(allowed, tools.TerminalToolName) && !slices.Contains(omitted, tools.TerminalToolName)),
 		tools.NewCrushInfoTool(c.cfg, c.mcp, c.lspManager, c.skillsMgr, c.skillTracker, logFile),
 		tools.NewJobOutputTool(c.cfg.Config().Options.DataDirectory, jobs, c.toolProgress),
 		tools.NewJobKillTool(jobs),
@@ -1295,7 +1297,11 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 
 	var filteredTools []fantasy.AgentTool
 	for _, tool := range allTools {
-		if slices.Contains(allowed, tool.Info().Name) {
+		name := tool.Info().Name
+		if slices.Contains(omitted, name) {
+			continue
+		}
+		if slices.Contains(allowed, name) {
 			filteredTools = append(filteredTools, tool)
 		}
 	}

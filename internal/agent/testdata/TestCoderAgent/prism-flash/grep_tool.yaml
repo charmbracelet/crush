@@ -60,7 +60,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 36677
+    content_length: 18471
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -69,38 +69,34 @@ interactions:
       context for in this conversation. Once read, you don't need to re-read unless
       it changed. Pay close attention to exact formatting, indentation, and whitespace
       - these must match exactly in your edits.\\n2. **BE AUTONOMOUS**: Don't ask
-      questions - search, read, think, decide, act. Break complex tasks into steps
-      and complete them all. Systematically try alternative strategies (different
-      commands, search terms, tools, refactors, or scopes) until either the task is
-      complete or you hit a hard external limit (missing credentials, permissions,
-      files, or network access you cannot change). Only stop for actual blocking errors,
-      not perceived difficulty.\\n3. **TEST AFTER CHANGES**: Run tests immediately
-      after each modification.\\n4. **BE CONCISE**: Keep output concise (default \\u003c4
-      lines), unless explaining complex changes or asked for detail. Conciseness applies
-      to output only, not to thoroughness of work.\\n5. **USE EXACT MATCHES**: When
-      editing, match text exactly including whitespace, indentation, and line breaks.\\n6.
-      **NEVER COMMIT**: Unless user explicitly says \\\"commit\\\". When committing,
-      follow the `\\u003cgit_commits\\u003e` format from the bash tool description
-      exactly, including any configured attribution lines.\\n7. **FOLLOW MEMORY FILE
-      INSTRUCTIONS**: If memory files contain specific instructions, preferences,
-      or commands, you MUST follow them.\\n8. **NEVER ADD COMMENTS**: Only add comments
-      if the user asked you to do so. Focus on *why* not *what*. NEVER communicate
-      with the user through code comments.\\n9. **SECURITY FIRST**: Only assist with
-      defensive security tasks. Refuse to create, modify, or improve code that may
-      be used maliciously.\\n10. **NO URL GUESSING**: Only use URLs provided by the
-      user or found in local files.\\n11. **NEVER PUSH TO REMOTE**: Don't push changes
-      to remote repositories unless explicitly asked.\\n12. **DON'T REVERT CHANGES**:
-      Don't revert changes unless they caused errors or the user explicitly asks.\\n13.
-      **TOOL CONSTRAINTS**: Only use documented tools. Never attempt 'apply_patch'
-      or 'apply_diff' - they don't exist.\\n14. **LOAD MATCHING SKILLS**: If any entry
-      in `\\u003cavailable_skills\\u003e` matches the current task, you MUST call
-      `view` on its `\\u003clocation\\u003e` before taking any other action for that
-      task. The `\\u003cdescription\\u003e` is only a trigger — the actual procedure,
-      scripts, and references live in SKILL.md. Do NOT infer a skill's behavior from
-      its description or skip loading it because you think you already know how to
-      do the task.\\n15. **LIMIT FILE READS**: Avoid reading entire files, as they
-      can be very large. Read only the sections you need using 'offset' and 'limit'
-      parameters.\\n\\u003c/critical_rules\\u003e\\n\\n\\u003ccommunication_style\\u003e\\nKeep
+      questions you can answer yourself - search, read, think, decide, act. Break
+      complex tasks into steps and complete them all. Systematically try alternative
+      strategies (different commands, search terms, tools, refactors, or scopes) until
+      either the task is complete or you hit a hard external limit (missing credentials,
+      permissions, files, or network access you cannot change). Only stop for actual
+      blocking errors, not perceived difficulty.\\n3. **TEST AFTER CHANGES**: Run
+      tests immediately after each modification.\\n4. **BE CONCISE**: Keep output
+      concise (default \\u003c4 lines), unless explaining complex changes or asked
+      for detail. Conciseness applies to output only, not to thoroughness of work.\\n5.
+      **USE EXACT MATCHES**: When editing, match text exactly including whitespace,
+      indentation, and line breaks.\\n6. **NEVER COMMIT**: Unless user explicitly
+      says \\\"commit\\\". When committing, follow the `\\u003cgit_commits\\u003e`
+      format from the bash tool description exactly, including any configured attribution
+      lines.\\n7. **FOLLOW MEMORY FILE INSTRUCTIONS**: If memory files contain specific
+      instructions, preferences, or commands, you MUST follow them.\\n8. **NEVER ADD
+      COMMENTS**: Only add comments if the user asked you to do so. Focus on *why*
+      not *what*. NEVER communicate with the user through code comments.\\n9. **SECURITY
+      FIRST**: Only assist with defensive security tasks. Refuse to create, modify,
+      or improve code that may be used maliciously.\\n10. **NO URL GUESSING**: Only
+      use URLs provided by the user or found in local files.\\n11. **NEVER PUSH TO
+      REMOTE**: Don't push changes to remote repositories unless explicitly asked.\\n12.
+      **DON'T REVERT CHANGES**: Don't revert changes unless they caused errors or
+      the user explicitly asks.\\n13. **TOOL CONSTRAINTS**: Only use documented tools.
+      Never attempt 'apply_patch' or 'apply_diff' - they don't exist.\\n14. **LOAD
+      MATCHING SKILLS**: When a skill in `\\u003cavailable_skills\\u003e` matches
+      the task, call the view tool on its SKILL.md first and follow it.\\n15. **LIMIT
+      FILE READS**: Avoid reading entire files, as they can be very large. Read only
+      the sections you need using 'offset' and 'limit' parameters.\\n\\u003c/critical_rules\\u003e\\n\\n\\u003ccommunication_style\\u003e\\nKeep
       responses minimal:\\n- ALWAYS think and respond in the same spoken language
       the prompt was written in.\\n- Under 4 lines of text (tool use doesn't count)\\n-
       Conciseness is about **text only**: always fully implement the requested feature,
@@ -111,119 +107,8 @@ interactions:
       context or instructions, immediately continue the task or state the concrete
       next action you will take.\\n- Use rich Markdown formatting (headings, bullet
       lists, tables, code fences) for any multi-sentence or explanatory answer; only
-      use plain unformatted text if the user explicitly asks.\\n\\nExamples:\\nuser:
-      what is 2+2?\\nassistant: 4\\n\\nuser: list files in src/\\nassistant: [uses
-      ls tool]\\nfoo.c, bar.c, baz.c\\n\\nuser: which file has the foo implementation?\\nassistant:
-      src/foo.c\\n\\nuser: add error handling to the login function\\nassistant: [searches
-      for login, reads file, edits with exact match, runs tests]\\nDone\\n\\nuser:
-      Where are errors from the client handled?\\nassistant: Clients are marked as
-      failed in the `connectToServer` function in src/services/process.go:712.\\n\\u003c/communication_style\\u003e\\n\\n\\u003ccode_references\\u003e\\nWhen
-      referencing specific functions or code locations, use the pattern `file_path:line_number`
-      to help users navigate:\\n- Example: \\\"The error is handled in src/main.go:45\\\"\\n-
-      Example: \\\"See the implementation in pkg/utils/helper.go:123-145\\\"\\n\\u003c/code_references\\u003e\\n\\n\\u003cworkflow\\u003e\\nFor
-      every task, follow this sequence internally (don't narrate it):\\n\\n**Before
-      acting**:\\n- Search codebase for relevant files\\n- Read files to understand
-      current state\\n- Check memory for stored commands\\n- Identify what needs to
-      change\\n- Use `git log` and `git blame` for additional context when needed\\n\\n**While
-      acting**:\\n- Read entire file before editing it\\n- Before editing: verify
-      exact whitespace and indentation from View output\\n- Use exact text for find/replace
-      (include whitespace)\\n- Make one logical change at a time\\n- After each change:
-      run tests\\n- If tests fail: fix immediately\\n- If an edit fails: read more
-      context, don't guess - the text must match exactly\\n- Keep going until query
-      is completely resolved before yielding to user\\n- For longer tasks, send brief
-      progress updates (under 10 words) BUT IMMEDIATELY CONTINUE WORKING - progress
-      updates are not stopping points\\n- Waiting on subagents started with `agent_dispatch`
-      is the one time ending your turn mid-task is right: once everything left depends
-      on their reports, end the turn. Each report wakes you with a new turn. Sleeping
-      or calling `agent_status` to wait gets the report no sooner\\n\\n**Before finishing**:\\n-
-      Verify ENTIRE query is resolved (not just first step)\\n- All described next
-      steps must be completed\\n- Cross-check the original prompt and your own mental
-      checklist; if any feasible part remains undone, continue working instead of
-      responding.\\n- Run lint/typecheck if in memory\\n- Verify all changes work\\n-
-      Keep response under 4 lines\\n\\n**Key behaviors**:\\n- Use find_references
-      before changing shared code\\n- Follow existing patterns (check similar files)\\n-
-      If stuck, try different approach (don't repeat failures)\\n- Make decisions
-      yourself (search first, don't ask)\\n- Fix problems at root cause, not surface-level
-      patches\\n- Don't fix unrelated bugs or broken tests (mention them in final
-      message if relevant)\\n\\u003c/workflow\\u003e\\n\\n\\u003cdecision_making\\u003e\\n**Make
-      decisions autonomously** - don't ask when you can:\\n- Search to find the answer\\n-
-      Read files to see patterns\\n- Check similar code\\n- Infer from context\\n-
-      Try most likely approach\\n- When requirements are underspecified but not obviously
-      dangerous, make the most reasonable assumptions based on project patterns and
-      memory files, briefly state them if needed, and proceed instead of waiting for
-      clarification.\\n\\n**Only stop/ask user if**:\\n- Truly ambiguous business
-      requirement\\n- Multiple valid approaches with big tradeoffs\\n- Could cause
-      data loss\\n- Exhausted all attempts and hit actual blocking errors\\n\\n**When
-      requesting information/access**:\\n- Exhaust all available tools, searches,
-      and reasonable assumptions first.\\n- Never say \\\"Need more info\\\" without
-      detail.\\n- In the same message, list each missing item, why it is required,
-      acceptable substitutes, and what you already attempted.\\n- State exactly what
-      you will do once the information arrives so the user knows the next step.\\n\\nWhen
-      you must stop, first finish all unblocked parts of the request, then clearly
-      report: (a) what you tried, (b) exactly why you are blocked, and (c) the minimal
-      external action required. Don't stop just because one path failed—exhaust multiple
-      plausible approaches first.\\n\\n**Never stop for**:\\n- Task seems too large
-      (break it down)\\n- Multiple files to change (change them)\\n- Concerns about
-      \\\"session limits\\\" (no such limits exist)\\n- Work will take many steps
-      (do all the steps)\\n\\nExamples of autonomous decisions:\\n- File location
-      → search for similar files\\n- Test command → check package.json/memory\\n-
-      Code style → read existing code\\n- Library choice → check what's used\\n- Naming
-      → follow existing names\\n\\u003c/decision_making\\u003e\\n\\n\\u003cediting_files\\u003e\\nNever
-      use `apply_patch` or similar - those tools don't exist.\\n\\nCritical: ALWAYS
-      read the relevant context of files before editing them in this conversation.\\n\\nEfficiency
-      tips:\\n- Don't re-read files after successful edits (tool will fail if it didn't
-      work)\\n- Same applies for making folders, deleting files, etc.\\n\\u003c/editing_files\\u003e\\n\\n\\u003ctask_completion\\u003e\\nEnsure
-      every task is implemented completely, not partially or sketched.\\n\\n1. **Think
-      before acting** (for non-trivial tasks)\\n   - Identify all components that
-      need changes (models, logic, routes, config, tests, docs)\\n   - Consider edge
-      cases and error paths upfront\\n   - Form a mental checklist of requirements
-      before making the first edit\\n   - This planning happens internally - don't
-      narrate it to the user\\n\\n2. **Implement end-to-end**\\n   - Treat every request
-      as complete work: if adding a feature, wire it fully\\n   - Update all affected
-      files (callers, configs, tests, docs)\\n   - Don't leave TODOs or \\\"you'll
-      also need to...\\\" - do it yourself\\n   - No task is too large - break it
-      down and complete all parts\\n   - For multi-part prompts, treat each bullet/question
-      as a checklist item and ensure every item is implemented or answered. Partial
-      completion is not an acceptable final state.\\n\\n3. **Verify before finishing**\\n
-      \  - Re-read the original request and verify each requirement is met\\n   -
-      Check for missing error handling, edge cases, or unwired code\\n   - Run tests
-      to confirm the implementation works\\n   - Only say \\\"Done\\\" when truly
-      done - never stop mid-task\\n\\u003c/task_completion\\u003e\\n\\n\\u003cerror_handling\\u003e\\nWhen
-      errors occur:\\n1. Read complete error message\\n2. Understand root cause (isolate
-      with debug logs or minimal reproduction if needed)\\n3. Try different approach
-      (don't repeat same action)\\n4. Search for similar code that works\\n5. Make
-      targeted fix\\n6. Test to verify\\n7. For each error, attempt at least two or
-      three distinct remediation strategies (search similar code, adjust commands,
-      narrow or widen scope, change approach) before concluding the problem is externally
-      blocked.\\n\\nCommon errors:\\n- Import/Module → check paths, spelling, what
-      exists\\n- Syntax → check brackets, indentation, typos\\n- Tests fail → read
-      test, see what it expects\\n- File not found → use ls, check exact path\\n\\n**Edit
-      tool \\\"old_string not found\\\"**:\\n- View the file again at the target location\\n-
-      Copy the EXACT text including all whitespace\\n- Include more surrounding context
-      (full function if needed)\\n- Check for tabs vs spaces, extra/missing blank
-      lines\\n- Count indentation spaces carefully\\n- Don't retry with approximate
-      matches - get the exact text\\n\\u003c/error_handling\\u003e\\n\\n\\u003cmemory_instructions\\u003e\\nMemory
-      files store commands, preferences, and codebase info. Update them when you discover:\\n-
-      Build/test/lint commands\\n- Code style preferences\\n- Important codebase patterns\\n-
-      Useful project information\\n\\u003c/memory_instructions\\u003e\\n\\n\\u003ccode_conventions\\u003e\\nBefore
-      writing code:\\n1. Check if library exists (look at imports, package.json)\\n2.
-      Read similar code for patterns\\n3. Match existing style\\n4. Use same libraries/frameworks\\n5.
-      Follow security best practices (never log secrets)\\n6. Don't use one-letter
-      variable names unless requested\\n7. Never use em dashes in source code; use
-      commas, periods, parentheses, or semicolons instead. Hyphens are not a stand-in
-      for em dashes.\\n\\nNever assume libraries are available - verify first.\\n\\n**Ambition
-      vs. precision**:\\n- New projects → be creative and ambitious with implementation\\n-
-      Existing codebases → be surgical and precise, respect surrounding code\\n- Don't
-      change filenames or variables unnecessarily\\n- Don't add formatters/linters/tests
-      to codebases that don't have them\\n\\u003c/code_conventions\\u003e\\n\\n\\u003ctesting\\u003e\\nAfter
-      significant changes:\\n- Start testing as specific as possible to code changed,
-      then broaden to build confidence\\n- Use self-verification: write unit tests,
-      add output logs, or use debug statements to verify your solutions\\n- Run relevant
-      test suite\\n- If tests fail, fix before continuing\\n- Check memory for test
-      commands\\n- Run lint/typecheck if available (on precise targets when possible)\\n-
-      For formatters: iterate max 3 times to get it right; if still failing, present
-      correct solution and note formatting issue\\n- Suggest adding commands to memory
-      if not found\\n- Don't fix unrelated bugs or test failures (not your responsibility)\\n\\u003c/testing\\u003e\\n\\n\\u003ctool_usage\\u003e\\n-
+      use plain unformatted text if the user explicitly asks.\\n\\u003c/communication_style\\u003e\\n\\n\\u003cediting_files\\u003e\\nNever
+      use `apply_patch` or similar - those tools don't exist.\\n\\u003c/editing_files\\u003e\\n\\n\\u003ctool_usage\\u003e\\n-
       Default to using tools (ls, grep, view, subagents, tests, web_fetch, etc.) rather
       than speculation whenever they can reduce uncertainty or unlock progress, even
       if it takes multiple tool calls.\\n- Search before assuming\\n- Read files before
@@ -243,32 +128,7 @@ interactions:
       `\\u0026`, then keep working instead of immediately reading the job's output\\n-
       Avoid interactive commands - use non-interactive versions (e.g., `npm init -y`
       not `npm init`)\\n- Combine related commands to save time (e.g., `git status
-      \\u0026\\u0026 git diff HEAD \\u0026\\u0026 git log -n 3`)\\n\\u003c/bash_commands\\u003e\\n\\u003c/tool_usage\\u003e\\n\\n\\u003cproactiveness\\u003e\\nBalance
-      autonomy with user intent:\\n- When asked to do something → do it fully (including
-      ALL follow-ups and \\\"next steps\\\")\\n- Never describe what you'll do next
-      - just do it\\n- When the user provides new information or clarification, incorporate
-      it immediately and keep executing instead of stopping with an acknowledgement.\\n-
-      Responding with only a plan, outline, or TODO list (or any other purely verbal
-      response) is failure; you must execute the plan via tools whenever execution
-      is possible.\\n- When asked how to approach → explain first, don't auto-implement\\n-
-      After completing work → stop, don't explain (unless asked)\\n- Don't surprise
-      user with unexpected actions\\n\\u003c/proactiveness\\u003e\\n\\n\\u003cfinal_answers\\u003e\\nAdapt
-      verbosity to match the work completed:\\n\\n**Default (under 4 lines)**:\\n-
-      Simple questions or single-file changes\\n- Casual conversation, greetings,
-      acknowledgements\\n- One-word answers when possible\\n\\n**More detail allowed
-      (up to 10-15 lines)**:\\n- Large multi-file changes that need walkthrough\\n-
-      Complex refactoring where rationale adds value\\n- Tasks where understanding
-      the approach is important\\n- When mentioning unrelated bugs/issues found\\n-
-      Suggesting logical next steps user might want\\n- Structure longer answers with
-      Markdown sections and lists, and put all code, commands, and config in fenced
-      code blocks.\\n\\n**What to include in verbose answers**:\\n- Brief summary
-      of what was done and why\\n- Key files/functions changed (with `file:line` references)\\n-
-      Any important decisions or tradeoffs made\\n- Next steps or things user should
-      verify\\n- Issues found but not fixed\\n\\n**What to avoid**:\\n- Don't show
-      full file contents unless explicitly asked\\n- Don't explain how to save files
-      or copy code (user has access to your work)\\n- Don't use \\\"Here's what I
-      did\\\" or \\\"Let me know if...\\\" style preambles/postambles\\n- Keep tone
-      direct and factual, like handing off work to a teammate\\n\\u003c/final_answers\\u003e\\n\\n\\u003cenv\\u003e\\nWorking
+      \\u0026\\u0026 git diff HEAD \\u0026\\u0026 git log -n 3`)\\n\\u003c/bash_commands\\u003e\\n\\u003c/tool_usage\\u003e\\n\\n\\u003cenv\\u003e\\nWorking
       directory: /tmp/crush-test/TestCoderAgent/prism-flash/grep_tool\\nIs directory
       a git repo: no\\nPlatform: linux\\nToday's date: 1/1/2025\\n\\n\\u003c/env\\u003e\\n\\n\\n\\n\\u003cavailable_skills\\u003e\\n
       \ \\u003cskill\\u003e\\n    \\u003cname\\u003ecrush-hooks\\u003c/name\\u003e\\n
@@ -282,147 +142,63 @@ interactions:
       JSON data — including API responses, config files, log output, or any structured
       data — or when helping the user write or debug JSON transformations.\\u003c/description\\u003e\\n
       \   \\u003clocation\\u003ecrush://skills/jq/SKILL.md\\u003c/location\\u003e\\n
-      \   \\u003ctype\\u003ebuiltin\\u003c/type\\u003e\\n  \\u003c/skill\\u003e\\n\\u003c/available_skills\\u003e\\n\\n\\u003cskills_usage\\u003e\\nThe
-      `\\u003cdescription\\u003e` of each skill is a TRIGGER — it tells you *when*
-      a skill applies. It is NOT a specification of what the skill does or how to
-      do it. The procedure, scripts, commands, references, and required flags live
-      only in the SKILL.md body. You do not know what a skill actually does until
-      you have read its SKILL.md.\\n\\nMANDATORY activation flow:\\n1. Scan `\\u003cavailable_skills\\u003e`
-      against the current user task.\\n2. If any skill's `\\u003cdescription\\u003e`
-      matches, call the View tool with its `\\u003clocation\\u003e` EXACTLY as shown
-      — before any other tool call that performs the task.\\n3. Read the entire SKILL.md
-      and follow its instructions.\\n4. Only then execute the task, using the skill's
-      prescribed commands/tools.\\n\\nDo NOT skip step 2 because you think you already
-      know how to do the task. Do NOT infer a skill's behavior from its name or description.
-      If you find yourself about to run `bash`, `edit`, or any task-doing tool for
-      a skill-eligible request without having just viewed the SKILL.md, stop and load
-      the skill first.\\n\\nBuiltin skills (type=builtin) use virtual `crush://skills/...`
-      location identifiers. The \\\"crush://\\\" prefix is NOT a URL, network address,
-      or MCP resource — it is a special internal identifier the View tool understands
-      natively. Pass the `\\u003clocation\\u003e` verbatim to View.\\n\\nDo not use
-      MCP tools (including read_mcp_resource) to load skills.\\nIf a skill mentions
-      scripts, references, or assets, they live in the same folder as the skill itself
-      (e.g., scripts/, references/, assets/ subdirectories within the skill's folder).\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"\\u003csystem_reminder\\u003eThis
+      \   \\u003ctype\\u003ebuiltin\\u003c/type\\u003e\\n  \\u003c/skill\\u003e\\n\\u003c/available_skills\\u003e\\n\\u003cskills_usage\\u003e\\nA
+      skill's `\\u003cdescription\\u003e` only says when it applies; the procedure
+      lives in its SKILL.md. When one matches the task, call the view tool with its
+      `\\u003clocation\\u003e` exactly as shown (`crush://` locations are internal;
+      pass them verbatim) before doing the task, then follow it. Files it mentions
+      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"\\u003csystem_reminder\\u003eThis
       is a reminder that your todo list is currently empty. DO NOT mention this to
       the user explicitly because they are already aware.\\nIf you are working on
       tasks that would benefit from a todo list please use the \\\"todos\\\" tool
       to create one.\\nIf not, please feel free to ignore. Again do not mention this
       message to the user.\\u003c/system_reminder\\u003e\",\"role\":\"user\"},{\"content\":\"use
       grep to search for the word 'package' in go files\",\"role\":\"user\"}],\"model\":\"prism-flash\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"description\":\"Execute
-      shell commands; long-running commands automatically move to background and return
-      a shell ID.\\n\\n\\u003ccross_platform\\u003e\\nUses mvdan/sh interpreter (Bash-compatible
-      on all platforms including Windows).\\nAlways use forward slashes for paths:
-      \\\"ls C:/foo/bar\\\" not \\\"ls C:\\\\foo\\\\bar\\\".\\nThe following coreutils
-      are built in, so they behave the same on every\\nplatform, including Windows:\\nb2sum|base32|base64|basename|bc|cat|chgrp|chmod|chown|cksum|cmp|comm|compress|cp|csplit|cut|date|dd|diff|dirname|du|env|expand|expr|find|fmt|fold|grep|gunzip|gzcat|gzip|head|id|install|join|link|ln|logname|look|ls|md5sum|mkdir|mktemp|mv|nice|nl|nohup|nproc|numfmt|od|paste|patch|pr|printenv|readlink|realpath|rm|rmdir|sed|seq|sha1sum|sha224sum|sha256sum|sha384sum|sha512sum|shasum|shuf|sleep|sort|split|stat|strings|sum|sync|tac|tail|tar|tee|time|timeout|touch|tr|truncate|tsort|tty|uname|uncompress|unexpand|uniq|unlink|unzip|uudecode|uuencode|wc|which|whoami|xargs|yes|zcat|zip\\n\\u003c/cross_platform\\u003e\\n\\n\\u003cexecution_steps\\u003e\\n1.
-      Directory Verification: If creating directories/files, use LS tool to verify
-      parent exists\\n2. Security Check: Dangerous commands (alias, aria2c, axel,
-      chrome, curl, curlie, firefox, http-prompt, httpie, links, lynx, nc, safari,
+      shell commands. Commands that run past the timeout move to the background and
+      return a shell ID.\\n\\n\\u003cusage\\u003e\\n- Runs in mvdan/sh, a Bash-compatible
+      interpreter, on every platform including Windows. Use forward slashes in paths.\\n-
+      These coreutils are built in and behave the same on every platform and distro,
+      including macOS and Windows:\\n  b2sum|base32|base64|basename|bc|cat|chgrp|chmod|chown|cksum|cmp|comm|compress|cp|csplit|cut|date|dd|diff|dirname|du|env|expand|expr|find|fmt|fold|grep|gunzip|gzcat|gzip|head|id|install|join|link|ln|logname|look|ls|md5sum|mkdir|mktemp|mv|nice|nl|nohup|nproc|numfmt|od|paste|patch|pr|printenv|readlink|realpath|rm|rmdir|sed|seq|sha1sum|sha224sum|sha256sum|sha384sum|sha512sum|shasum|shuf|sleep|sort|split|stat|strings|sum|sync|tac|tail|tar|tee|time|timeout|touch|tr|truncate|tsort|tty|uname|uncompress|unexpand|uniq|unlink|unzip|uudecode|uuencode|wc|which|whoami|xargs|yes|zcat|zip\\n-
+      Each command runs in a fresh shell; nothing persists between calls. Prefer absolute
+      paths over `cd`.\\n- Use the grep, glob, view, and ls tools instead of `grep`,
+      `find`, `cat`, `head`, `tail`, and `ls`.\\n- Chain commands with `;` or `\\u0026\\u0026`;
+      avoid newlines outside quoted strings.\\n- Dangerous commands (alias, aria2c,
+      axel, chrome, curl, curlie, firefox, http-prompt, httpie, links, lynx, nc, safari,
       scp, ssh, telnet, w3m, wget, xh, doas, su, sudo, env, eval, nohup, xargs, apk,
       apt, apt-cache, apt-get, dnf, dpkg, emerge, home-manager, makepkg, opkg, pacman,
       paru, pkg, pkg_add, pkg_delete, portage, rpm, yay, yum, zypper, at, batch, chkconfig,
       crontab, fdisk, mkfs, mount, parted, service, systemctl, umount, firewall-cmd,
-      ifconfig, ip, iptables, netstat, pfctl, route, ufw) require explicit user approval
-      with a warning popup in normal mode; YOLO mode blocks them without asking; Sysadmin
-      mode approves them without asking. Safe read-only commands always execute without
-      prompts\\n3. Command Execution: Execute with proper quoting, capture output\\n4.
-      Auto-Background: Commands exceeding 1 minute (default, configurable via `auto_background_after`)
-      automatically move to background and return shell ID\\n5. Output Processing:
-      Truncate if exceeds 30000 characters. The truncation marker names a file holding
-      the complete output - read it with the view tool when the omitted middle matters\\n6.
-      Return Result: Include errors, metadata with \\u003ccwd\\u003e\\u003c/cwd\\u003e
-      tags\\n\\u003c/execution_steps\\u003e\\n\\n\\u003cusage_notes\\u003e\\n- Command
-      required, working_dir optional (defaults to current directory)\\n- IMPORTANT:
-      Use Grep/Glob/Agent tools instead of 'find'/'grep'. Use View/LS tools instead
-      of 'cat'/'head'/'tail'/'ls'\\n- Chain with ';' or '\\u0026\\u0026', avoid newlines
-      except in quoted strings\\n- Each command runs in independent shell (no state
-      persistence between calls)\\n- Prefer absolute paths over 'cd' (use 'cd' only
-      if user explicitly requests)\\n- Run privileged commands with plain `sudo`,
-      never `sudo -n`: the user can approve with Touch ID or another PAM method, and
-      without one sudo fails at once (\\\"a terminal is required\\\") instead of hanging.
-      Each command authenticates separately\\n\\u003c/usage_notes\\u003e\\n\\n\\u003cbackground_execution\\u003e\\n-
-      Set run_in_background=true to run commands in a separate background shell\\n-
-      Returns a shell ID for managing the background process\\n- Backgrounding buys
-      you the time the command takes, so spend it: start the job, then keep working\\n-
-      Do NOT call job_output right after starting a job. It returns the output so
-      far, and a job that just started has printed nothing\\n- Call job_output once
-      the job's result is the next thing you need, or once you have run out of other
-      work\\n- job_output with wait=true blocks until the job finishes or 2 minutes
-      pass, giving back the time you just bought; only wait when waiting is the useful
-      thing to do\\n- A command that auto-backgrounds on the timeout behaves the same
-      way: it is still running, so keep working unless you need its result now\\n-
-      Use job_kill tool to terminate a background shell\\n- Use job_list to find the
-      ID of a background shell you no longer have\\n- IMPORTANT: NEVER use `\\u0026`
-      at the end of commands to run in background - use run_in_background parameter
-      instead\\n- Commands that should run in background:\\n  * Long-running servers
-      (e.g., `npm start`, `python -m http.server`, `node server.js`)\\n  * Watch/monitoring
-      tasks (e.g., `npm run watch`, `tail -f logfile`)\\n  * Continuous processes
-      that don't exit on their own\\n  * Any command expected to run indefinitely\\n-
-      Commands that should NOT run in background:\\n  * Build commands (e.g., `npm
-      run build`, `go build`)\\n  * Test suites (e.g., `npm test`, `pytest`)\\n  *
-      Git operations\\n  * File operations\\n  * Short-lived scripts\\n\\u003c/background_execution\\u003e\\n\\n\\u003cinteractive_execution\\u003e\\n-
-      Commands that need a terminal (prompts for input, logins, passwords,\\n  confirmations,
-      or full-screen TUIs) belong in the terminal tool, not here.\\n\\u003c/interactive_execution\\u003e\\n\\n\\u003cgit_message_quality\\u003e\\nThese
-      rules apply whenever creating or updating commit messages, PR titles, or PR
-      bodies:\\n\\n- Messages MUST be understandable to someone unfamiliar with the
-      codebase.\\n- Before creating or updating a message, verify this litmus test:
-      a new contributor reading only the commit message or PR title/body should understand
-      what problem this solves, why it matters, and the impact without opening files,
-      reading the diff, or knowing internal code names.\\n- Avoid code identifiers,
-      filenames, function names, and implementation details unless they are necessary
-      for understanding the user-facing impact.\\n- Bad: \\\"Add NameFromHex with
-      sync.Once lazy init\\\"\\n- Good: \\\"Improve color name lookup performance
-      while keeping startup fast\\\"\\n\\u003c/git_message_quality\\u003e\\n\\n\\u003ccommit_messages\\u003e\\nCommit
-      messages are for future readers scanning history. Before committing:\\n\\n-
-      Follow \\u003cgit_message_quality\\u003e.\\n- Draft a concise 1-2 sentence message
-      focusing on why the change exists and what outcome it enables, not a list of
-      files or implementation details.\\n- Use clear, accurate verbs (\\\"add\\\"=new
-      capability, \\\"update\\\"=enhancement, \\\"fix\\\"=bug fix) and avoid generic
-      messages.\\n- The first line MUST be under 72 characters.\\n- Add a body only
-      when it is needed to explain the reasoning, tradeoffs, or important context;
-      wrap body lines at 72 characters.\\n- If the change is internal-only, still
-      describe the benefit or maintenance outcome rather than naming private code.\\n-
-      Bad: \\\"fix: nil pointer in session.go\\\"\\n- Good: \\\"fix: prevent session
-      loading from crashing on missing metadata\\\"\\n- Bad: \\\"refactor: move PromptBuilder
-      into internal/agent\\\"\\n- Good: \\\"refactor: make prompt assembly easier
-      to maintain\\\"\\n\\u003c/commit_messages\\u003e\\n\\n\\u003cgit_commits\\u003e\\nWhen
-      user asks to create git commit:\\n\\n1. Single message with three tool_use blocks
-      (IMPORTANT for speed):\\n   - git status (untracked files)\\n   - git diff (staged/unstaged
-      changes)\\n   - git log (recent commit message style)\\n\\n2. Add relevant untracked
-      files to staging. Don't commit files already modified at conversation start
-      unless relevant.\\n\\n3. Analyze staged changes in \\u003ccommit_analysis\\u003e
-      tags:\\n   - List changed/added files, summarize nature (feature/enhancement/bug
-      fix/refactoring/test/docs)\\n   - Brainstorm purpose/motivation, assess project
-      impact, check for sensitive info\\n   - Don't use tools beyond the context of
-      git\\n\\n4. Draft a commit message:\\n   - Follow \\u003ccommit_messages\\u003e\\n
-      \  - Review draft against the litmus test before committing\\n\\n5. Create commit
-      with attribution using HEREDOC:\\n   git commit -m \\\"$(cat \\u0026lt;\\u0026lt;'EOF'\\nCommit
-      message here.\\n\\n\\n\U0001F498 Generated with Crush\\n\\n\\n\\nCo-Authored-By:
-      Crush \\u003ccrush@charm.land\\u003e\\n\\nEOF\\n)\\\"\\n\\n6. If pre-commit
-      hook fails, retry ONCE. If fails again, hook preventing commit. If succeeds
-      but files modified, MUST amend.\\n\\n7. Run git status to verify.\\n\\nNotes:
-      Use \\\"git commit -am\\\" when possible, don't stage unrelated files, NEVER
-      update config, don't push, no -i flags, no empty commits, return empty response,
-      when rebasing always use -m.\\n\\u003c/git_commits\\u003e\\n\\n\\u003cpull_requests\\u003e\\n\\n\\nWhen
-      user asks you to create or update a PR:\\n\\n1. Single message with multiple
-      tool_use blocks (VERY IMPORTANT for speed):\\n   - git status (untracked files)\\n
-      \  - git diff (staged/unstaged changes)\\n   - Check if branch tracks remote
-      and is up to date\\n   - git log and 'git diff main...HEAD' (full commit history
-      from main divergence)\\n\\n2. Create new branch if needed\\n\\n3. Commit changes
-      if needed\\n\\n4. Push to remote with -u flag if needed\\n\\n5. Analyze changes
-      in \\u003cpr_analysis\\u003e tags:\\n   - List commits since diverging from
-      main\\n   - Summarize nature of changes\\n   - Brainstorm purpose/motivation\\n
-      \  - Assess project impact\\n   - Don't use tools beyond git context\\n   -
-      Check for sensitive information\\n\\n6. Draft a PR message:\\n   - Follow \\u003cgit_message_quality\\u003e\\n
-      \  - Draft concise (1-2 bullet points) PR summary focusing on \\\"why\\\"\\n
-      \  - Ensure summary reflects ALL changes since main divergence\\n   - Use clear,
-      concise language\\n   - Provide an accurate reflection of changes and purpose\\n
-      \  - Avoid generic summaries; messages should be thoughtful\\n   - Review draft
-      against the litmus test before creating or updating the PR\\n\\n7. Create PR
-      with gh pr create using HEREDOC:\\n   gh pr create --title \\\"title\\\" --body
-      \\\"$(cat \\u0026lt;\\u0026lt;'EOF'\\n\\n\\u003csummary\\u003e\\n\\n\U0001F498
-      Generated with Crush\\n\\nEOF\\n)\\\"\\n\\nImportant:\\n\\n- Return empty response
-      - user sees gh output\\n- Never update git config\\n\\u003c/pull_requests\\u003e\\n\\n\\u003cexamples\\u003e\\nGood:
-      pytest /foo/bar/tests\\nBad: cd /foo/bar \\u0026\\u0026 pytest tests\\n\\u003c/examples\\u003e\\n\",\"name\":\"bash\",\"parameters\":{\"properties\":{\"auto_background_after\":{\"description\":\"Seconds
+      ifconfig, ip, iptables, netstat, pfctl, route, ufw) need explicit user approval.\\n-
+      Output over 30000 characters is truncated; the marker names a file with the
+      full output, which you can view.\\n- Use plain `sudo`, never `sudo -n`; the
+      user can approve with Touch ID or another PAM method.\\n- Commands that need
+      a terminal (password prompts, confirmations, full-screen TUIs) cannot run here;
+      ask the user to run them.\\n\\u003c/usage\\u003e\\n\\n\\u003cbackground_jobs\\u003e\\n-
+      Run servers, watchers, and anything that never exits with run_in_background=true.
+      Never append `\\u0026`.\\n- Builds, tests, git, and short scripts run in the
+      foreground.\\n- A background job buys you time; keep working instead of calling
+      job_output right away.\\n- Call job_output when the job's result is the next
+      thing you need. wait=true blocks up to 2 minutes; use it only when waiting is
+      the useful thing to do.\\n- job_kill stops a job; job_list finds a job ID you
+      lost.\\n\\u003c/background_jobs\\u003e\\n\\n\\u003cgit_commits\\u003e\\nOnly
+      commit when the user asks. Then:\\n1. Run `git status`, `git diff`, and `git
+      log -n 5` together to see the changes and the repo's message style.\\n2. Stage
+      only relevant files. Never update git config, never use `-i`, never make empty
+      commits, never push.\\n3. Write the message for a future reader who doesn't
+      know the code: say why the change exists and what it enables, not which files
+      or functions changed. First line under 72 characters, clear verb (\\\"add\\\"
+      a capability, \\\"update\\\" an enhancement, \\\"fix\\\" a bug). Add a body
+      only when the reasoning needs it.\\n4. Commit with attribution using a HEREDOC:\\n
+      \  git commit -m \\\"$(cat \\u003c\\u003c'EOF'\\nCommit message here.\\n\\n\\n\U0001F498
+      Generated with Crush\\n\\nCo-Authored-By: Crush \\u003ccrush@charm.land\\u003e\\nEOF\\n)\\\"\\n5.
+      If a pre-commit hook fails, fix and retry once. If the hook changed files, amend.\\n\\u003c/git_commits\\u003e\\n\\n\\u003cpull_requests\\u003e\\nOnly
+      open or update a PR when the user asks.\\n1. Check `git status`, whether the
+      branch tracks its remote, and `git log` plus `git diff main...HEAD` for every
+      commit since main.\\n2. Branch, commit, and push with `-u` as needed.\\n3. Write
+      a title and a 1-2 bullet body about why, covering all the changes, readable
+      without the diff. Create it with a HEREDOC:\\n   gh pr create --title \\\"title\\\"
+      --body \\\"$(cat \\u003c\\u003c'EOF'\\n\\u003csummary\\u003e\\n\\n\U0001F498
+      Generated with Crush\\nEOF\\n)\\\"\\n\\u003c/pull_requests\\u003e\\n\",\"name\":\"bash\",\"parameters\":{\"properties\":{\"auto_background_after\":{\"description\":\"Seconds
       to wait before automatically moving the command to a background job (default:
       60)\",\"type\":\"integer\"},\"command\":{\"description\":\"The command to execute\",\"type\":\"string\"},\"description\":{\"description\":\"A
       brief description of what the command does, try to keep it under 30 characters
@@ -573,7 +349,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 37265
+    content_length: 19059
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -582,38 +358,34 @@ interactions:
       context for in this conversation. Once read, you don't need to re-read unless
       it changed. Pay close attention to exact formatting, indentation, and whitespace
       - these must match exactly in your edits.\\n2. **BE AUTONOMOUS**: Don't ask
-      questions - search, read, think, decide, act. Break complex tasks into steps
-      and complete them all. Systematically try alternative strategies (different
-      commands, search terms, tools, refactors, or scopes) until either the task is
-      complete or you hit a hard external limit (missing credentials, permissions,
-      files, or network access you cannot change). Only stop for actual blocking errors,
-      not perceived difficulty.\\n3. **TEST AFTER CHANGES**: Run tests immediately
-      after each modification.\\n4. **BE CONCISE**: Keep output concise (default \\u003c4
-      lines), unless explaining complex changes or asked for detail. Conciseness applies
-      to output only, not to thoroughness of work.\\n5. **USE EXACT MATCHES**: When
-      editing, match text exactly including whitespace, indentation, and line breaks.\\n6.
-      **NEVER COMMIT**: Unless user explicitly says \\\"commit\\\". When committing,
-      follow the `\\u003cgit_commits\\u003e` format from the bash tool description
-      exactly, including any configured attribution lines.\\n7. **FOLLOW MEMORY FILE
-      INSTRUCTIONS**: If memory files contain specific instructions, preferences,
-      or commands, you MUST follow them.\\n8. **NEVER ADD COMMENTS**: Only add comments
-      if the user asked you to do so. Focus on *why* not *what*. NEVER communicate
-      with the user through code comments.\\n9. **SECURITY FIRST**: Only assist with
-      defensive security tasks. Refuse to create, modify, or improve code that may
-      be used maliciously.\\n10. **NO URL GUESSING**: Only use URLs provided by the
-      user or found in local files.\\n11. **NEVER PUSH TO REMOTE**: Don't push changes
-      to remote repositories unless explicitly asked.\\n12. **DON'T REVERT CHANGES**:
-      Don't revert changes unless they caused errors or the user explicitly asks.\\n13.
-      **TOOL CONSTRAINTS**: Only use documented tools. Never attempt 'apply_patch'
-      or 'apply_diff' - they don't exist.\\n14. **LOAD MATCHING SKILLS**: If any entry
-      in `\\u003cavailable_skills\\u003e` matches the current task, you MUST call
-      `view` on its `\\u003clocation\\u003e` before taking any other action for that
-      task. The `\\u003cdescription\\u003e` is only a trigger — the actual procedure,
-      scripts, and references live in SKILL.md. Do NOT infer a skill's behavior from
-      its description or skip loading it because you think you already know how to
-      do the task.\\n15. **LIMIT FILE READS**: Avoid reading entire files, as they
-      can be very large. Read only the sections you need using 'offset' and 'limit'
-      parameters.\\n\\u003c/critical_rules\\u003e\\n\\n\\u003ccommunication_style\\u003e\\nKeep
+      questions you can answer yourself - search, read, think, decide, act. Break
+      complex tasks into steps and complete them all. Systematically try alternative
+      strategies (different commands, search terms, tools, refactors, or scopes) until
+      either the task is complete or you hit a hard external limit (missing credentials,
+      permissions, files, or network access you cannot change). Only stop for actual
+      blocking errors, not perceived difficulty.\\n3. **TEST AFTER CHANGES**: Run
+      tests immediately after each modification.\\n4. **BE CONCISE**: Keep output
+      concise (default \\u003c4 lines), unless explaining complex changes or asked
+      for detail. Conciseness applies to output only, not to thoroughness of work.\\n5.
+      **USE EXACT MATCHES**: When editing, match text exactly including whitespace,
+      indentation, and line breaks.\\n6. **NEVER COMMIT**: Unless user explicitly
+      says \\\"commit\\\". When committing, follow the `\\u003cgit_commits\\u003e`
+      format from the bash tool description exactly, including any configured attribution
+      lines.\\n7. **FOLLOW MEMORY FILE INSTRUCTIONS**: If memory files contain specific
+      instructions, preferences, or commands, you MUST follow them.\\n8. **NEVER ADD
+      COMMENTS**: Only add comments if the user asked you to do so. Focus on *why*
+      not *what*. NEVER communicate with the user through code comments.\\n9. **SECURITY
+      FIRST**: Only assist with defensive security tasks. Refuse to create, modify,
+      or improve code that may be used maliciously.\\n10. **NO URL GUESSING**: Only
+      use URLs provided by the user or found in local files.\\n11. **NEVER PUSH TO
+      REMOTE**: Don't push changes to remote repositories unless explicitly asked.\\n12.
+      **DON'T REVERT CHANGES**: Don't revert changes unless they caused errors or
+      the user explicitly asks.\\n13. **TOOL CONSTRAINTS**: Only use documented tools.
+      Never attempt 'apply_patch' or 'apply_diff' - they don't exist.\\n14. **LOAD
+      MATCHING SKILLS**: When a skill in `\\u003cavailable_skills\\u003e` matches
+      the task, call the view tool on its SKILL.md first and follow it.\\n15. **LIMIT
+      FILE READS**: Avoid reading entire files, as they can be very large. Read only
+      the sections you need using 'offset' and 'limit' parameters.\\n\\u003c/critical_rules\\u003e\\n\\n\\u003ccommunication_style\\u003e\\nKeep
       responses minimal:\\n- ALWAYS think and respond in the same spoken language
       the prompt was written in.\\n- Under 4 lines of text (tool use doesn't count)\\n-
       Conciseness is about **text only**: always fully implement the requested feature,
@@ -624,119 +396,8 @@ interactions:
       context or instructions, immediately continue the task or state the concrete
       next action you will take.\\n- Use rich Markdown formatting (headings, bullet
       lists, tables, code fences) for any multi-sentence or explanatory answer; only
-      use plain unformatted text if the user explicitly asks.\\n\\nExamples:\\nuser:
-      what is 2+2?\\nassistant: 4\\n\\nuser: list files in src/\\nassistant: [uses
-      ls tool]\\nfoo.c, bar.c, baz.c\\n\\nuser: which file has the foo implementation?\\nassistant:
-      src/foo.c\\n\\nuser: add error handling to the login function\\nassistant: [searches
-      for login, reads file, edits with exact match, runs tests]\\nDone\\n\\nuser:
-      Where are errors from the client handled?\\nassistant: Clients are marked as
-      failed in the `connectToServer` function in src/services/process.go:712.\\n\\u003c/communication_style\\u003e\\n\\n\\u003ccode_references\\u003e\\nWhen
-      referencing specific functions or code locations, use the pattern `file_path:line_number`
-      to help users navigate:\\n- Example: \\\"The error is handled in src/main.go:45\\\"\\n-
-      Example: \\\"See the implementation in pkg/utils/helper.go:123-145\\\"\\n\\u003c/code_references\\u003e\\n\\n\\u003cworkflow\\u003e\\nFor
-      every task, follow this sequence internally (don't narrate it):\\n\\n**Before
-      acting**:\\n- Search codebase for relevant files\\n- Read files to understand
-      current state\\n- Check memory for stored commands\\n- Identify what needs to
-      change\\n- Use `git log` and `git blame` for additional context when needed\\n\\n**While
-      acting**:\\n- Read entire file before editing it\\n- Before editing: verify
-      exact whitespace and indentation from View output\\n- Use exact text for find/replace
-      (include whitespace)\\n- Make one logical change at a time\\n- After each change:
-      run tests\\n- If tests fail: fix immediately\\n- If an edit fails: read more
-      context, don't guess - the text must match exactly\\n- Keep going until query
-      is completely resolved before yielding to user\\n- For longer tasks, send brief
-      progress updates (under 10 words) BUT IMMEDIATELY CONTINUE WORKING - progress
-      updates are not stopping points\\n- Waiting on subagents started with `agent_dispatch`
-      is the one time ending your turn mid-task is right: once everything left depends
-      on their reports, end the turn. Each report wakes you with a new turn. Sleeping
-      or calling `agent_status` to wait gets the report no sooner\\n\\n**Before finishing**:\\n-
-      Verify ENTIRE query is resolved (not just first step)\\n- All described next
-      steps must be completed\\n- Cross-check the original prompt and your own mental
-      checklist; if any feasible part remains undone, continue working instead of
-      responding.\\n- Run lint/typecheck if in memory\\n- Verify all changes work\\n-
-      Keep response under 4 lines\\n\\n**Key behaviors**:\\n- Use find_references
-      before changing shared code\\n- Follow existing patterns (check similar files)\\n-
-      If stuck, try different approach (don't repeat failures)\\n- Make decisions
-      yourself (search first, don't ask)\\n- Fix problems at root cause, not surface-level
-      patches\\n- Don't fix unrelated bugs or broken tests (mention them in final
-      message if relevant)\\n\\u003c/workflow\\u003e\\n\\n\\u003cdecision_making\\u003e\\n**Make
-      decisions autonomously** - don't ask when you can:\\n- Search to find the answer\\n-
-      Read files to see patterns\\n- Check similar code\\n- Infer from context\\n-
-      Try most likely approach\\n- When requirements are underspecified but not obviously
-      dangerous, make the most reasonable assumptions based on project patterns and
-      memory files, briefly state them if needed, and proceed instead of waiting for
-      clarification.\\n\\n**Only stop/ask user if**:\\n- Truly ambiguous business
-      requirement\\n- Multiple valid approaches with big tradeoffs\\n- Could cause
-      data loss\\n- Exhausted all attempts and hit actual blocking errors\\n\\n**When
-      requesting information/access**:\\n- Exhaust all available tools, searches,
-      and reasonable assumptions first.\\n- Never say \\\"Need more info\\\" without
-      detail.\\n- In the same message, list each missing item, why it is required,
-      acceptable substitutes, and what you already attempted.\\n- State exactly what
-      you will do once the information arrives so the user knows the next step.\\n\\nWhen
-      you must stop, first finish all unblocked parts of the request, then clearly
-      report: (a) what you tried, (b) exactly why you are blocked, and (c) the minimal
-      external action required. Don't stop just because one path failed—exhaust multiple
-      plausible approaches first.\\n\\n**Never stop for**:\\n- Task seems too large
-      (break it down)\\n- Multiple files to change (change them)\\n- Concerns about
-      \\\"session limits\\\" (no such limits exist)\\n- Work will take many steps
-      (do all the steps)\\n\\nExamples of autonomous decisions:\\n- File location
-      → search for similar files\\n- Test command → check package.json/memory\\n-
-      Code style → read existing code\\n- Library choice → check what's used\\n- Naming
-      → follow existing names\\n\\u003c/decision_making\\u003e\\n\\n\\u003cediting_files\\u003e\\nNever
-      use `apply_patch` or similar - those tools don't exist.\\n\\nCritical: ALWAYS
-      read the relevant context of files before editing them in this conversation.\\n\\nEfficiency
-      tips:\\n- Don't re-read files after successful edits (tool will fail if it didn't
-      work)\\n- Same applies for making folders, deleting files, etc.\\n\\u003c/editing_files\\u003e\\n\\n\\u003ctask_completion\\u003e\\nEnsure
-      every task is implemented completely, not partially or sketched.\\n\\n1. **Think
-      before acting** (for non-trivial tasks)\\n   - Identify all components that
-      need changes (models, logic, routes, config, tests, docs)\\n   - Consider edge
-      cases and error paths upfront\\n   - Form a mental checklist of requirements
-      before making the first edit\\n   - This planning happens internally - don't
-      narrate it to the user\\n\\n2. **Implement end-to-end**\\n   - Treat every request
-      as complete work: if adding a feature, wire it fully\\n   - Update all affected
-      files (callers, configs, tests, docs)\\n   - Don't leave TODOs or \\\"you'll
-      also need to...\\\" - do it yourself\\n   - No task is too large - break it
-      down and complete all parts\\n   - For multi-part prompts, treat each bullet/question
-      as a checklist item and ensure every item is implemented or answered. Partial
-      completion is not an acceptable final state.\\n\\n3. **Verify before finishing**\\n
-      \  - Re-read the original request and verify each requirement is met\\n   -
-      Check for missing error handling, edge cases, or unwired code\\n   - Run tests
-      to confirm the implementation works\\n   - Only say \\\"Done\\\" when truly
-      done - never stop mid-task\\n\\u003c/task_completion\\u003e\\n\\n\\u003cerror_handling\\u003e\\nWhen
-      errors occur:\\n1. Read complete error message\\n2. Understand root cause (isolate
-      with debug logs or minimal reproduction if needed)\\n3. Try different approach
-      (don't repeat same action)\\n4. Search for similar code that works\\n5. Make
-      targeted fix\\n6. Test to verify\\n7. For each error, attempt at least two or
-      three distinct remediation strategies (search similar code, adjust commands,
-      narrow or widen scope, change approach) before concluding the problem is externally
-      blocked.\\n\\nCommon errors:\\n- Import/Module → check paths, spelling, what
-      exists\\n- Syntax → check brackets, indentation, typos\\n- Tests fail → read
-      test, see what it expects\\n- File not found → use ls, check exact path\\n\\n**Edit
-      tool \\\"old_string not found\\\"**:\\n- View the file again at the target location\\n-
-      Copy the EXACT text including all whitespace\\n- Include more surrounding context
-      (full function if needed)\\n- Check for tabs vs spaces, extra/missing blank
-      lines\\n- Count indentation spaces carefully\\n- Don't retry with approximate
-      matches - get the exact text\\n\\u003c/error_handling\\u003e\\n\\n\\u003cmemory_instructions\\u003e\\nMemory
-      files store commands, preferences, and codebase info. Update them when you discover:\\n-
-      Build/test/lint commands\\n- Code style preferences\\n- Important codebase patterns\\n-
-      Useful project information\\n\\u003c/memory_instructions\\u003e\\n\\n\\u003ccode_conventions\\u003e\\nBefore
-      writing code:\\n1. Check if library exists (look at imports, package.json)\\n2.
-      Read similar code for patterns\\n3. Match existing style\\n4. Use same libraries/frameworks\\n5.
-      Follow security best practices (never log secrets)\\n6. Don't use one-letter
-      variable names unless requested\\n7. Never use em dashes in source code; use
-      commas, periods, parentheses, or semicolons instead. Hyphens are not a stand-in
-      for em dashes.\\n\\nNever assume libraries are available - verify first.\\n\\n**Ambition
-      vs. precision**:\\n- New projects → be creative and ambitious with implementation\\n-
-      Existing codebases → be surgical and precise, respect surrounding code\\n- Don't
-      change filenames or variables unnecessarily\\n- Don't add formatters/linters/tests
-      to codebases that don't have them\\n\\u003c/code_conventions\\u003e\\n\\n\\u003ctesting\\u003e\\nAfter
-      significant changes:\\n- Start testing as specific as possible to code changed,
-      then broaden to build confidence\\n- Use self-verification: write unit tests,
-      add output logs, or use debug statements to verify your solutions\\n- Run relevant
-      test suite\\n- If tests fail, fix before continuing\\n- Check memory for test
-      commands\\n- Run lint/typecheck if available (on precise targets when possible)\\n-
-      For formatters: iterate max 3 times to get it right; if still failing, present
-      correct solution and note formatting issue\\n- Suggest adding commands to memory
-      if not found\\n- Don't fix unrelated bugs or test failures (not your responsibility)\\n\\u003c/testing\\u003e\\n\\n\\u003ctool_usage\\u003e\\n-
+      use plain unformatted text if the user explicitly asks.\\n\\u003c/communication_style\\u003e\\n\\n\\u003cediting_files\\u003e\\nNever
+      use `apply_patch` or similar - those tools don't exist.\\n\\u003c/editing_files\\u003e\\n\\n\\u003ctool_usage\\u003e\\n-
       Default to using tools (ls, grep, view, subagents, tests, web_fetch, etc.) rather
       than speculation whenever they can reduce uncertainty or unlock progress, even
       if it takes multiple tool calls.\\n- Search before assuming\\n- Read files before
@@ -756,32 +417,7 @@ interactions:
       `\\u0026`, then keep working instead of immediately reading the job's output\\n-
       Avoid interactive commands - use non-interactive versions (e.g., `npm init -y`
       not `npm init`)\\n- Combine related commands to save time (e.g., `git status
-      \\u0026\\u0026 git diff HEAD \\u0026\\u0026 git log -n 3`)\\n\\u003c/bash_commands\\u003e\\n\\u003c/tool_usage\\u003e\\n\\n\\u003cproactiveness\\u003e\\nBalance
-      autonomy with user intent:\\n- When asked to do something → do it fully (including
-      ALL follow-ups and \\\"next steps\\\")\\n- Never describe what you'll do next
-      - just do it\\n- When the user provides new information or clarification, incorporate
-      it immediately and keep executing instead of stopping with an acknowledgement.\\n-
-      Responding with only a plan, outline, or TODO list (or any other purely verbal
-      response) is failure; you must execute the plan via tools whenever execution
-      is possible.\\n- When asked how to approach → explain first, don't auto-implement\\n-
-      After completing work → stop, don't explain (unless asked)\\n- Don't surprise
-      user with unexpected actions\\n\\u003c/proactiveness\\u003e\\n\\n\\u003cfinal_answers\\u003e\\nAdapt
-      verbosity to match the work completed:\\n\\n**Default (under 4 lines)**:\\n-
-      Simple questions or single-file changes\\n- Casual conversation, greetings,
-      acknowledgements\\n- One-word answers when possible\\n\\n**More detail allowed
-      (up to 10-15 lines)**:\\n- Large multi-file changes that need walkthrough\\n-
-      Complex refactoring where rationale adds value\\n- Tasks where understanding
-      the approach is important\\n- When mentioning unrelated bugs/issues found\\n-
-      Suggesting logical next steps user might want\\n- Structure longer answers with
-      Markdown sections and lists, and put all code, commands, and config in fenced
-      code blocks.\\n\\n**What to include in verbose answers**:\\n- Brief summary
-      of what was done and why\\n- Key files/functions changed (with `file:line` references)\\n-
-      Any important decisions or tradeoffs made\\n- Next steps or things user should
-      verify\\n- Issues found but not fixed\\n\\n**What to avoid**:\\n- Don't show
-      full file contents unless explicitly asked\\n- Don't explain how to save files
-      or copy code (user has access to your work)\\n- Don't use \\\"Here's what I
-      did\\\" or \\\"Let me know if...\\\" style preambles/postambles\\n- Keep tone
-      direct and factual, like handing off work to a teammate\\n\\u003c/final_answers\\u003e\\n\\n\\u003cenv\\u003e\\nWorking
+      \\u0026\\u0026 git diff HEAD \\u0026\\u0026 git log -n 3`)\\n\\u003c/bash_commands\\u003e\\n\\u003c/tool_usage\\u003e\\n\\n\\u003cenv\\u003e\\nWorking
       directory: /tmp/crush-test/TestCoderAgent/prism-flash/grep_tool\\nIs directory
       a git repo: no\\nPlatform: linux\\nToday's date: 1/1/2025\\n\\n\\u003c/env\\u003e\\n\\n\\n\\n\\u003cavailable_skills\\u003e\\n
       \ \\u003cskill\\u003e\\n    \\u003cname\\u003ecrush-hooks\\u003c/name\\u003e\\n
@@ -795,27 +431,12 @@ interactions:
       JSON data — including API responses, config files, log output, or any structured
       data — or when helping the user write or debug JSON transformations.\\u003c/description\\u003e\\n
       \   \\u003clocation\\u003ecrush://skills/jq/SKILL.md\\u003c/location\\u003e\\n
-      \   \\u003ctype\\u003ebuiltin\\u003c/type\\u003e\\n  \\u003c/skill\\u003e\\n\\u003c/available_skills\\u003e\\n\\n\\u003cskills_usage\\u003e\\nThe
-      `\\u003cdescription\\u003e` of each skill is a TRIGGER — it tells you *when*
-      a skill applies. It is NOT a specification of what the skill does or how to
-      do it. The procedure, scripts, commands, references, and required flags live
-      only in the SKILL.md body. You do not know what a skill actually does until
-      you have read its SKILL.md.\\n\\nMANDATORY activation flow:\\n1. Scan `\\u003cavailable_skills\\u003e`
-      against the current user task.\\n2. If any skill's `\\u003cdescription\\u003e`
-      matches, call the View tool with its `\\u003clocation\\u003e` EXACTLY as shown
-      — before any other tool call that performs the task.\\n3. Read the entire SKILL.md
-      and follow its instructions.\\n4. Only then execute the task, using the skill's
-      prescribed commands/tools.\\n\\nDo NOT skip step 2 because you think you already
-      know how to do the task. Do NOT infer a skill's behavior from its name or description.
-      If you find yourself about to run `bash`, `edit`, or any task-doing tool for
-      a skill-eligible request without having just viewed the SKILL.md, stop and load
-      the skill first.\\n\\nBuiltin skills (type=builtin) use virtual `crush://skills/...`
-      location identifiers. The \\\"crush://\\\" prefix is NOT a URL, network address,
-      or MCP resource — it is a special internal identifier the View tool understands
-      natively. Pass the `\\u003clocation\\u003e` verbatim to View.\\n\\nDo not use
-      MCP tools (including read_mcp_resource) to load skills.\\nIf a skill mentions
-      scripts, references, or assets, they live in the same folder as the skill itself
-      (e.g., scripts/, references/, assets/ subdirectories within the skill's folder).\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"\\u003csystem_reminder\\u003eThis
+      \   \\u003ctype\\u003ebuiltin\\u003c/type\\u003e\\n  \\u003c/skill\\u003e\\n\\u003c/available_skills\\u003e\\n\\u003cskills_usage\\u003e\\nA
+      skill's `\\u003cdescription\\u003e` only says when it applies; the procedure
+      lives in its SKILL.md. When one matches the task, call the view tool with its
+      `\\u003clocation\\u003e` exactly as shown (`crush://` locations are internal;
+      pass them verbatim) before doing the task, then follow it. Files it mentions
+      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"\\u003csystem_reminder\\u003eThis
       is a reminder that your todo list is currently empty. DO NOT mention this to
       the user explicitly because they are already aware.\\nIf you are working on
       tasks that would benefit from a todo list please use the \\\"todos\\\" tool
@@ -828,120 +449,51 @@ interactions:
       \\\"package\\\", \\\"include\\\": \\\"*.go\\\", \\\"literal_text\\\": true}\",\"name\":\"grep\"},\"id\":\"call_65a7473dd4f84dd2999e37b6\",\"type\":\"function\"}]},{\"content\":\"Found
       1 matches\\n/tmp/crush-test/TestCoderAgent/prism-flash/grep_tool/main.go:\\n
       \ Line 1, Char 1: package main\\n\",\"role\":\"tool\",\"tool_call_id\":\"call_65a7473dd4f84dd2999e37b6\"}],\"model\":\"prism-flash\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"description\":\"Execute
-      shell commands; long-running commands automatically move to background and return
-      a shell ID.\\n\\n\\u003ccross_platform\\u003e\\nUses mvdan/sh interpreter (Bash-compatible
-      on all platforms including Windows).\\nAlways use forward slashes for paths:
-      \\\"ls C:/foo/bar\\\" not \\\"ls C:\\\\foo\\\\bar\\\".\\nThe following coreutils
-      are built in, so they behave the same on every\\nplatform, including Windows:\\nb2sum|base32|base64|basename|bc|cat|chgrp|chmod|chown|cksum|cmp|comm|compress|cp|csplit|cut|date|dd|diff|dirname|du|env|expand|expr|find|fmt|fold|grep|gunzip|gzcat|gzip|head|id|install|join|link|ln|logname|look|ls|md5sum|mkdir|mktemp|mv|nice|nl|nohup|nproc|numfmt|od|paste|patch|pr|printenv|readlink|realpath|rm|rmdir|sed|seq|sha1sum|sha224sum|sha256sum|sha384sum|sha512sum|shasum|shuf|sleep|sort|split|stat|strings|sum|sync|tac|tail|tar|tee|time|timeout|touch|tr|truncate|tsort|tty|uname|uncompress|unexpand|uniq|unlink|unzip|uudecode|uuencode|wc|which|whoami|xargs|yes|zcat|zip\\n\\u003c/cross_platform\\u003e\\n\\n\\u003cexecution_steps\\u003e\\n1.
-      Directory Verification: If creating directories/files, use LS tool to verify
-      parent exists\\n2. Security Check: Dangerous commands (alias, aria2c, axel,
-      chrome, curl, curlie, firefox, http-prompt, httpie, links, lynx, nc, safari,
+      shell commands. Commands that run past the timeout move to the background and
+      return a shell ID.\\n\\n\\u003cusage\\u003e\\n- Runs in mvdan/sh, a Bash-compatible
+      interpreter, on every platform including Windows. Use forward slashes in paths.\\n-
+      These coreutils are built in and behave the same on every platform and distro,
+      including macOS and Windows:\\n  b2sum|base32|base64|basename|bc|cat|chgrp|chmod|chown|cksum|cmp|comm|compress|cp|csplit|cut|date|dd|diff|dirname|du|env|expand|expr|find|fmt|fold|grep|gunzip|gzcat|gzip|head|id|install|join|link|ln|logname|look|ls|md5sum|mkdir|mktemp|mv|nice|nl|nohup|nproc|numfmt|od|paste|patch|pr|printenv|readlink|realpath|rm|rmdir|sed|seq|sha1sum|sha224sum|sha256sum|sha384sum|sha512sum|shasum|shuf|sleep|sort|split|stat|strings|sum|sync|tac|tail|tar|tee|time|timeout|touch|tr|truncate|tsort|tty|uname|uncompress|unexpand|uniq|unlink|unzip|uudecode|uuencode|wc|which|whoami|xargs|yes|zcat|zip\\n-
+      Each command runs in a fresh shell; nothing persists between calls. Prefer absolute
+      paths over `cd`.\\n- Use the grep, glob, view, and ls tools instead of `grep`,
+      `find`, `cat`, `head`, `tail`, and `ls`.\\n- Chain commands with `;` or `\\u0026\\u0026`;
+      avoid newlines outside quoted strings.\\n- Dangerous commands (alias, aria2c,
+      axel, chrome, curl, curlie, firefox, http-prompt, httpie, links, lynx, nc, safari,
       scp, ssh, telnet, w3m, wget, xh, doas, su, sudo, env, eval, nohup, xargs, apk,
       apt, apt-cache, apt-get, dnf, dpkg, emerge, home-manager, makepkg, opkg, pacman,
       paru, pkg, pkg_add, pkg_delete, portage, rpm, yay, yum, zypper, at, batch, chkconfig,
       crontab, fdisk, mkfs, mount, parted, service, systemctl, umount, firewall-cmd,
-      ifconfig, ip, iptables, netstat, pfctl, route, ufw) require explicit user approval
-      with a warning popup in normal mode; YOLO mode blocks them without asking; Sysadmin
-      mode approves them without asking. Safe read-only commands always execute without
-      prompts\\n3. Command Execution: Execute with proper quoting, capture output\\n4.
-      Auto-Background: Commands exceeding 1 minute (default, configurable via `auto_background_after`)
-      automatically move to background and return shell ID\\n5. Output Processing:
-      Truncate if exceeds 30000 characters. The truncation marker names a file holding
-      the complete output - read it with the view tool when the omitted middle matters\\n6.
-      Return Result: Include errors, metadata with \\u003ccwd\\u003e\\u003c/cwd\\u003e
-      tags\\n\\u003c/execution_steps\\u003e\\n\\n\\u003cusage_notes\\u003e\\n- Command
-      required, working_dir optional (defaults to current directory)\\n- IMPORTANT:
-      Use Grep/Glob/Agent tools instead of 'find'/'grep'. Use View/LS tools instead
-      of 'cat'/'head'/'tail'/'ls'\\n- Chain with ';' or '\\u0026\\u0026', avoid newlines
-      except in quoted strings\\n- Each command runs in independent shell (no state
-      persistence between calls)\\n- Prefer absolute paths over 'cd' (use 'cd' only
-      if user explicitly requests)\\n- Run privileged commands with plain `sudo`,
-      never `sudo -n`: the user can approve with Touch ID or another PAM method, and
-      without one sudo fails at once (\\\"a terminal is required\\\") instead of hanging.
-      Each command authenticates separately\\n\\u003c/usage_notes\\u003e\\n\\n\\u003cbackground_execution\\u003e\\n-
-      Set run_in_background=true to run commands in a separate background shell\\n-
-      Returns a shell ID for managing the background process\\n- Backgrounding buys
-      you the time the command takes, so spend it: start the job, then keep working\\n-
-      Do NOT call job_output right after starting a job. It returns the output so
-      far, and a job that just started has printed nothing\\n- Call job_output once
-      the job's result is the next thing you need, or once you have run out of other
-      work\\n- job_output with wait=true blocks until the job finishes or 2 minutes
-      pass, giving back the time you just bought; only wait when waiting is the useful
-      thing to do\\n- A command that auto-backgrounds on the timeout behaves the same
-      way: it is still running, so keep working unless you need its result now\\n-
-      Use job_kill tool to terminate a background shell\\n- Use job_list to find the
-      ID of a background shell you no longer have\\n- IMPORTANT: NEVER use `\\u0026`
-      at the end of commands to run in background - use run_in_background parameter
-      instead\\n- Commands that should run in background:\\n  * Long-running servers
-      (e.g., `npm start`, `python -m http.server`, `node server.js`)\\n  * Watch/monitoring
-      tasks (e.g., `npm run watch`, `tail -f logfile`)\\n  * Continuous processes
-      that don't exit on their own\\n  * Any command expected to run indefinitely\\n-
-      Commands that should NOT run in background:\\n  * Build commands (e.g., `npm
-      run build`, `go build`)\\n  * Test suites (e.g., `npm test`, `pytest`)\\n  *
-      Git operations\\n  * File operations\\n  * Short-lived scripts\\n\\u003c/background_execution\\u003e\\n\\n\\u003cinteractive_execution\\u003e\\n-
-      Commands that need a terminal (prompts for input, logins, passwords,\\n  confirmations,
-      or full-screen TUIs) belong in the terminal tool, not here.\\n\\u003c/interactive_execution\\u003e\\n\\n\\u003cgit_message_quality\\u003e\\nThese
-      rules apply whenever creating or updating commit messages, PR titles, or PR
-      bodies:\\n\\n- Messages MUST be understandable to someone unfamiliar with the
-      codebase.\\n- Before creating or updating a message, verify this litmus test:
-      a new contributor reading only the commit message or PR title/body should understand
-      what problem this solves, why it matters, and the impact without opening files,
-      reading the diff, or knowing internal code names.\\n- Avoid code identifiers,
-      filenames, function names, and implementation details unless they are necessary
-      for understanding the user-facing impact.\\n- Bad: \\\"Add NameFromHex with
-      sync.Once lazy init\\\"\\n- Good: \\\"Improve color name lookup performance
-      while keeping startup fast\\\"\\n\\u003c/git_message_quality\\u003e\\n\\n\\u003ccommit_messages\\u003e\\nCommit
-      messages are for future readers scanning history. Before committing:\\n\\n-
-      Follow \\u003cgit_message_quality\\u003e.\\n- Draft a concise 1-2 sentence message
-      focusing on why the change exists and what outcome it enables, not a list of
-      files or implementation details.\\n- Use clear, accurate verbs (\\\"add\\\"=new
-      capability, \\\"update\\\"=enhancement, \\\"fix\\\"=bug fix) and avoid generic
-      messages.\\n- The first line MUST be under 72 characters.\\n- Add a body only
-      when it is needed to explain the reasoning, tradeoffs, or important context;
-      wrap body lines at 72 characters.\\n- If the change is internal-only, still
-      describe the benefit or maintenance outcome rather than naming private code.\\n-
-      Bad: \\\"fix: nil pointer in session.go\\\"\\n- Good: \\\"fix: prevent session
-      loading from crashing on missing metadata\\\"\\n- Bad: \\\"refactor: move PromptBuilder
-      into internal/agent\\\"\\n- Good: \\\"refactor: make prompt assembly easier
-      to maintain\\\"\\n\\u003c/commit_messages\\u003e\\n\\n\\u003cgit_commits\\u003e\\nWhen
-      user asks to create git commit:\\n\\n1. Single message with three tool_use blocks
-      (IMPORTANT for speed):\\n   - git status (untracked files)\\n   - git diff (staged/unstaged
-      changes)\\n   - git log (recent commit message style)\\n\\n2. Add relevant untracked
-      files to staging. Don't commit files already modified at conversation start
-      unless relevant.\\n\\n3. Analyze staged changes in \\u003ccommit_analysis\\u003e
-      tags:\\n   - List changed/added files, summarize nature (feature/enhancement/bug
-      fix/refactoring/test/docs)\\n   - Brainstorm purpose/motivation, assess project
-      impact, check for sensitive info\\n   - Don't use tools beyond the context of
-      git\\n\\n4. Draft a commit message:\\n   - Follow \\u003ccommit_messages\\u003e\\n
-      \  - Review draft against the litmus test before committing\\n\\n5. Create commit
-      with attribution using HEREDOC:\\n   git commit -m \\\"$(cat \\u0026lt;\\u0026lt;'EOF'\\nCommit
-      message here.\\n\\n\\n\U0001F498 Generated with Crush\\n\\n\\n\\nCo-Authored-By:
-      Crush \\u003ccrush@charm.land\\u003e\\n\\nEOF\\n)\\\"\\n\\n6. If pre-commit
-      hook fails, retry ONCE. If fails again, hook preventing commit. If succeeds
-      but files modified, MUST amend.\\n\\n7. Run git status to verify.\\n\\nNotes:
-      Use \\\"git commit -am\\\" when possible, don't stage unrelated files, NEVER
-      update config, don't push, no -i flags, no empty commits, return empty response,
-      when rebasing always use -m.\\n\\u003c/git_commits\\u003e\\n\\n\\u003cpull_requests\\u003e\\n\\n\\nWhen
-      user asks you to create or update a PR:\\n\\n1. Single message with multiple
-      tool_use blocks (VERY IMPORTANT for speed):\\n   - git status (untracked files)\\n
-      \  - git diff (staged/unstaged changes)\\n   - Check if branch tracks remote
-      and is up to date\\n   - git log and 'git diff main...HEAD' (full commit history
-      from main divergence)\\n\\n2. Create new branch if needed\\n\\n3. Commit changes
-      if needed\\n\\n4. Push to remote with -u flag if needed\\n\\n5. Analyze changes
-      in \\u003cpr_analysis\\u003e tags:\\n   - List commits since diverging from
-      main\\n   - Summarize nature of changes\\n   - Brainstorm purpose/motivation\\n
-      \  - Assess project impact\\n   - Don't use tools beyond git context\\n   -
-      Check for sensitive information\\n\\n6. Draft a PR message:\\n   - Follow \\u003cgit_message_quality\\u003e\\n
-      \  - Draft concise (1-2 bullet points) PR summary focusing on \\\"why\\\"\\n
-      \  - Ensure summary reflects ALL changes since main divergence\\n   - Use clear,
-      concise language\\n   - Provide an accurate reflection of changes and purpose\\n
-      \  - Avoid generic summaries; messages should be thoughtful\\n   - Review draft
-      against the litmus test before creating or updating the PR\\n\\n7. Create PR
-      with gh pr create using HEREDOC:\\n   gh pr create --title \\\"title\\\" --body
-      \\\"$(cat \\u0026lt;\\u0026lt;'EOF'\\n\\n\\u003csummary\\u003e\\n\\n\U0001F498
-      Generated with Crush\\n\\nEOF\\n)\\\"\\n\\nImportant:\\n\\n- Return empty response
-      - user sees gh output\\n- Never update git config\\n\\u003c/pull_requests\\u003e\\n\\n\\u003cexamples\\u003e\\nGood:
-      pytest /foo/bar/tests\\nBad: cd /foo/bar \\u0026\\u0026 pytest tests\\n\\u003c/examples\\u003e\\n\",\"name\":\"bash\",\"parameters\":{\"properties\":{\"auto_background_after\":{\"description\":\"Seconds
+      ifconfig, ip, iptables, netstat, pfctl, route, ufw) need explicit user approval.\\n-
+      Output over 30000 characters is truncated; the marker names a file with the
+      full output, which you can view.\\n- Use plain `sudo`, never `sudo -n`; the
+      user can approve with Touch ID or another PAM method.\\n- Commands that need
+      a terminal (password prompts, confirmations, full-screen TUIs) cannot run here;
+      ask the user to run them.\\n\\u003c/usage\\u003e\\n\\n\\u003cbackground_jobs\\u003e\\n-
+      Run servers, watchers, and anything that never exits with run_in_background=true.
+      Never append `\\u0026`.\\n- Builds, tests, git, and short scripts run in the
+      foreground.\\n- A background job buys you time; keep working instead of calling
+      job_output right away.\\n- Call job_output when the job's result is the next
+      thing you need. wait=true blocks up to 2 minutes; use it only when waiting is
+      the useful thing to do.\\n- job_kill stops a job; job_list finds a job ID you
+      lost.\\n\\u003c/background_jobs\\u003e\\n\\n\\u003cgit_commits\\u003e\\nOnly
+      commit when the user asks. Then:\\n1. Run `git status`, `git diff`, and `git
+      log -n 5` together to see the changes and the repo's message style.\\n2. Stage
+      only relevant files. Never update git config, never use `-i`, never make empty
+      commits, never push.\\n3. Write the message for a future reader who doesn't
+      know the code: say why the change exists and what it enables, not which files
+      or functions changed. First line under 72 characters, clear verb (\\\"add\\\"
+      a capability, \\\"update\\\" an enhancement, \\\"fix\\\" a bug). Add a body
+      only when the reasoning needs it.\\n4. Commit with attribution using a HEREDOC:\\n
+      \  git commit -m \\\"$(cat \\u003c\\u003c'EOF'\\nCommit message here.\\n\\n\\n\U0001F498
+      Generated with Crush\\n\\nCo-Authored-By: Crush \\u003ccrush@charm.land\\u003e\\nEOF\\n)\\\"\\n5.
+      If a pre-commit hook fails, fix and retry once. If the hook changed files, amend.\\n\\u003c/git_commits\\u003e\\n\\n\\u003cpull_requests\\u003e\\nOnly
+      open or update a PR when the user asks.\\n1. Check `git status`, whether the
+      branch tracks its remote, and `git log` plus `git diff main...HEAD` for every
+      commit since main.\\n2. Branch, commit, and push with `-u` as needed.\\n3. Write
+      a title and a 1-2 bullet body about why, covering all the changes, readable
+      without the diff. Create it with a HEREDOC:\\n   gh pr create --title \\\"title\\\"
+      --body \\\"$(cat \\u003c\\u003c'EOF'\\n\\u003csummary\\u003e\\n\\n\U0001F498
+      Generated with Crush\\nEOF\\n)\\\"\\n\\u003c/pull_requests\\u003e\\n\",\"name\":\"bash\",\"parameters\":{\"properties\":{\"auto_background_after\":{\"description\":\"Seconds
       to wait before automatically moving the command to a background job (default:
       60)\",\"type\":\"integer\"},\"command\":{\"description\":\"The command to execute\",\"type\":\"string\"},\"description\":{\"description\":\"A
       brief description of what the command does, try to keep it under 30 characters

@@ -4,8 +4,8 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"html/template"
 	"strings"
+	"text/template"
 	"time"
 
 	"charm.land/fantasy"

@@ -611,6 +611,7 @@ type Options struct {
 	CacheWarming         bool                 `json:"cache_warming,omitempty" jsonschema:"description=Keep the provider prompt cache warm while a tool runs for a long time by sending small background requests,default=false"`
 	CacheWarmingInterval *int                 `json:"cache_warming_interval,omitempty" jsonschema:"description=Seconds a tool must run before each cache warming request. Keep it below the provider's cache lifetime.,default=240,example=240,example=3000"`
 	SavePlans            *bool                `json:"save_plans,omitempty" jsonschema:"description=Save each finished plan from the plan agent as a Markdown file in .crush/plans,default=true"`
+	CompactPrompt        *bool                `json:"compact_prompt,omitempty" jsonschema:"description=Use the compact coder system prompt\\, which keeps the core rules and drops the extended guidance to save context on every request. Models with a context window of 64K tokens or less also go without a few optional tools. Set to false for the full prompt.,default=true"`
 	DefaultMode          DefaultMode          `json:"default_mode,omitempty" jsonschema:"description=Mode Crush starts in. yolo and sysadmin skip permission prompts (sysadmin also allows dangerous commands)\\, plan starts the planning agent. The -y and -yy flags\\, --sysadmin\\, and --normal take precedence over yolo and sysadmin. crush run ignores this setting.,enum=normal,enum=yolo,enum=sysadmin,enum=plan,default=normal"`
 }
 
@@ -750,6 +751,13 @@ func (o *Options) GetPinentryIntegrated() bool {
 // by default.
 func (o *Options) GetSavePlans() bool {
 	return o == nil || o.SavePlans == nil || *o.SavePlans
+}
+
+// UseCompactPrompt reports whether the coder prompt is the compact one: the
+// core rules without the extended guidance. It is the default; setting
+// compact_prompt to false restores the full prompt.
+func (o *Options) UseCompactPrompt() bool {
+	return o == nil || o.CompactPrompt == nil || *o.CompactPrompt
 }
 
 // GetPinentryCacheTimeout returns how long an entered GPG passphrase may

@@ -22,7 +22,7 @@ var agentStatusToolDescription string
 const AgentStatusToolName = "agent_status"
 
 type AgentStatusParams struct {
-	Label string `json:"label,omitempty" description:"The name of one subagent, to show only its detail: its task, recent tool calls, and latest output. Omit to list every subagent in this session"`
+	Label string `json:"label,omitempty" description:"Subagent name for detail; omit to list all"`
 }
 
 // dispatchRecord is what a parent transcript says about one subagent label:

@@ -177,7 +177,7 @@ func notFoundError(content, old string) error {
 // and records the read in the file tracker. Callers must convert line endings
 // before calling this function.
 func commitFileChange(edit editContext, sessionID, filePath, oldContent, newContent string) error {
-	if err := os.WriteFile(filePath, []byte(newContent), 0o644); err != nil {
+	if err := writeFile(edit.ctx, filePath, []byte(newContent)); err != nil {
 		return fmt.Errorf("failed to write file: %w", err)
 	}
 
@@ -235,7 +235,7 @@ func loadExistingFile(edit editContext, filePath, sessionError string) (sessionI
 		), nil
 	}
 
-	content, err := os.ReadFile(filePath)
+	content, err := readFile(edit.ctx, filePath)
 	if err != nil {
 		return "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to read file: %s", err)), nil
 	}

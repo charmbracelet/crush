@@ -364,11 +364,11 @@ func addLineNumbers(content string, startLine int) string {
 }
 
 func readTextFile(ctx context.Context, filePath string, offset, limit, maxContentSize int) (string, bool, error) {
-	file, err := os.Open(filePath)
+	file, closeFile, err := openText(ctx, filePath)
 	if err != nil {
 		return "", false, err
 	}
-	defer file.Close()
+	defer closeFile()
 
 	reader := bufio.NewReader(file)
 	var pos int64
@@ -484,7 +484,7 @@ func shownLine(ctx context.Context, line string, cut bool, whole func() (string,
 }
 
 // readLineAt reads the whole line at off in f, without its line break.
-func readLineAt(f *os.File, off int64) (string, error) {
+func readLineAt(f io.ReaderAt, off int64) (string, error) {
 	r := bufio.NewReader(io.NewSectionReader(f, off, math.MaxInt64-off))
 	line, err := readLine(r, nil)
 	if err != nil && err != io.EOF {

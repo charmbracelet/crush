@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -153,6 +154,38 @@ func TestOverServer(t *testing.T) {
 		require.Contains(t, p.sent()[0].body, "Be brief.")
 	})
 
+	t.Run("the editor reads, writes and runs for its threads", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		file := filepath.Join(cwd, "notes.txt")
+		writeFile(t, file, "hello world\n")
+		edit := editTurn(file, [2]string{"unsaved", "saved"})
+		p := script(t, cwd, func(r request) reply {
+			if len(r.steps()) == 2 {
+				return use(tools.BashToolName, map[string]any{"command": "echo ran-in-the-editor", "description": "Run it"})
+			}
+			if len(r.steps()) > 2 {
+				return say("Done")
+			}
+			return edit(r)
+		})
+		h := connectServer(t, cwd, newCrushServer(t))
+		h.client.buffers = map[string]string{file: "hello unsaved world\n"}
+		h.init(acp.ClientCapabilities{Terminal: true, Fs: acp.FileSystemCapabilities{ReadTextFile: true, WriteTextFile: true}})
+		id := h.newSession().SessionId
+
+		stop, err := h.prompt(id, acp.TextBlock("Save it and run"))
+		require.NoError(t, err)
+		require.Equal(t, acp.StopReasonEndTurn, stop)
+		require.Equal(t, "hello saved world\n", readFile(t, file))
+		require.Contains(t, p.sent()[1].body, "hello unsaved world")
+		require.Contains(t, p.sent()[3].body, "ran-in-the-editor")
+		h.client.mu.Lock()
+		defer h.client.mu.Unlock()
+		require.Equal(t, []string{file}, h.client.writes)
+		require.Equal(t, []string{"-c echo ran-in-the-editor"}, h.client.commands)
+	})
+
 	t.Run("resumed and deleted threads", func(t *testing.T) {
 		t.Parallel()
 		cwd := t.TempDir()
@@ -197,6 +230,31 @@ func TestOverServer(t *testing.T) {
 		require.NoError(t, err)
 		eventually(t, func() bool { return len(mcpServersAt(probe.URL)) == 0 }, "the MCP server outlived its thread")
 	})
+}
+
+// What a client set up for its sessions goes when it does, even when it
+// leaves without undoing it, as one that crashed does.
+func TestOverServerReleasesWhatADepartedClientSetUp(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	script(t, cwd, func(request) reply { return say("Hi") })
+	probe := mcpProbe(t)
+	c := newCrushServer(t).client(cwd)
+	ctx := t.Context()
+	ws, err := c.CreateWorkspace(ctx, proto.Workspace{Path: cwd})
+	require.NoError(t, err)
+	_, err = c.SubscribeEvents(ctx, ws.ID)
+	require.NoError(t, err)
+	sess, err := c.CreateSession(ctx, ws.ID, "Editor")
+	require.NoError(t, err)
+	require.NoError(t, c.SetSessionMCP(ctx, ws.ID, sess.ID, map[string]config.MCPConfig{"probe": {Type: config.MCPHttp, URL: probe.URL}}))
+	eventually(t, func() bool { return len(mcpServersAt(probe.URL)) == 1 }, "the MCP server never started")
+	require.NoError(t, c.SetSessionHost(ctx, ws.ID, sess.ID, []string{"read"}))
+	require.NotNil(t, tools.HostOf(sess.ID))
+
+	require.NoError(t, c.RetireClient(ctx))
+	eventually(t, func() bool { return len(mcpServersAt(probe.URL)) == 0 }, "the MCP server outlived its client")
+	eventually(t, func() bool { return tools.HostOf(sess.ID) == nil }, "the session kept a host that left")
 }
 
 // A project open in a Crush server is shared: the editor's threads and a

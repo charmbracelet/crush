@@ -2,11 +2,15 @@ package acp
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"runtime"
 
 	acp "github.com/coder/acp-go-sdk"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/proto"
 )
 
 // host is the client a session runs in, doing the work of Crush's tools
@@ -122,4 +126,51 @@ func (s *session) showTerminal(toolCallID, terminalID string) {
 		acp.WithUpdateStatus(acp.ToolCallStatusInProgress),
 		acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolTerminalRef(terminalID)}),
 	))
+}
+
+// hostCall does what Crush, over its server, asked the client to do for a
+// session's tools, and answers it.
+func (a *agent) hostCall(ctx context.Context, w *workspace, call proto.HostCall) {
+	var res proto.HostResult
+	h := a.hostOf(call.SessionID)
+	var err error
+	switch {
+	case h == nil:
+		err = errors.New("the session is not open in this editor")
+	case call.Op == string(tools.HostRead):
+		res.Content, err = h.ReadTextFile(ctx, call.Path)
+	case call.Op == string(tools.HostWrite):
+		err = h.WriteTextFile(ctx, call.Path, call.Content)
+	case call.Op == string(tools.HostRun) && call.Command != nil:
+		var cmd tools.CommandResult
+		cmd, err = h.RunCommand(ctx, *call.Command)
+		res.Command = &cmd
+	default:
+		err = fmt.Errorf("unknown host call %q", call.Op)
+	}
+	if ctx.Err() != nil {
+		// Crush gave up on the call.
+		return
+	}
+	if err != nil {
+		res = proto.HostResult{Error: err.Error()}
+	}
+	if err := w.p.AnswerHost(a.ctx, call.ID, res); err != nil {
+		slog.Warn("Failed to answer a host call", "op", call.Op, "error", err)
+	}
+}
+
+// hostOf returns the host of an open session.
+func (a *agent) hostOf(sessionID string) *host {
+	s := a.lookup(sessionID)
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	hosted := s.hosted
+	s.mu.Unlock()
+	if !hosted {
+		return nil
+	}
+	return a.newHost(s)
 }

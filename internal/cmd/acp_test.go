@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -153,4 +154,63 @@ func TestACPStdoutCarriesOnlyJSONRPC(t *testing.T) {
 		}
 	}
 	require.NoError(t, c.Wait())
+}
+
+// TestACPOutlivesAnEditorThatStopsReading covers an editor that closes its
+// end of the agent's stdout before its stdin, as one that quits does. The
+// agent must still shut down cleanly, stopping what it started, rather than
+// die of SIGPIPE when it next writes.
+func TestACPOutlivesAnEditorThatStopsReading(t *testing.T) {
+	if os.Getenv(childTestEnv) == "1" {
+		rootCmd.SetArgs([]string{"acp", "--cwd", os.Getenv("CRUSH_TEST_PROJECT")})
+		require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+		require.NoError(t, os.Stdout.Close())
+		return
+	}
+	t.Parallel()
+
+	project := t.TempDir()
+	cfg := `{"options": {"disable_provider_auto_update": true, "disable_metrics": true}}`
+	require.NoError(t, os.WriteFile(filepath.Join(project, "crush.json"), []byte(cfg), 0o644))
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	c := exec.CommandContext(t.Context(), exe, "-test.run=^"+t.Name()+"$")
+	c.Env = append(os.Environ(), childTestEnv+"=1", "CRUSH_TEST_PROJECT="+project)
+	stdin, err := c.StdinPipe()
+	require.NoError(t, err)
+	stdout, err := c.StdoutPipe()
+	require.NoError(t, err)
+	var stderr bytes.Buffer
+	c.Stderr = &stderr
+	require.NoError(t, c.Start())
+	exited := make(chan error, 1)
+	go func() { exited <- c.Wait() }()
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("crush acp stderr:\n%s", stderr.String())
+		}
+	})
+
+	_, err = io.WriteString(stdin, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}`+"\n")
+	require.NoError(t, err)
+	lines := bufio.NewScanner(stdout)
+	lines.Buffer(nil, 4<<20)
+	require.True(t, lines.Scan(), "no response to initialize")
+
+	require.NoError(t, stdout.Close())
+	_, err = io.WriteString(stdin, `{"jsonrpc":"2.0","id":2,"method":"_crush/ping","params":{}}`+"\n")
+	require.NoError(t, err)
+	select {
+	case err := <-exited:
+		require.NoError(t, err, "crush acp died answering an editor that stopped reading")
+		return
+	case <-time.After(time.Second):
+	}
+	require.NoError(t, stdin.Close())
+	select {
+	case err := <-exited:
+		require.NoError(t, err, "crush acp did not shut down cleanly")
+	case <-time.After(30 * time.Second):
+		t.Fatal("crush acp did not exit once its stdin closed")
+	}
 }

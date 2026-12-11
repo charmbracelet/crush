@@ -5,7 +5,9 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/charmbracelet/crush/internal/acp"
 	crushlog "github.com/charmbracelet/crush/internal/log"
@@ -36,6 +38,13 @@ crush acp --debug
 `,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		// An editor that quits can stop reading before it closes stdin.
+		// Writing to it must then fail, not kill Crush with SIGPIPE before
+		// it stops what it started. Unlike ignoring the signal, receiving
+		// it leaves the commands Crush runs with the default.
+		sigpipe := make(chan os.Signal, 1)
+		signal.Notify(sigpipe, syscall.SIGPIPE)
+		defer signal.Stop(sigpipe)
 		// Anything but the protocol that writes to stdout goes to stderr.
 		out := os.Stdout
 		os.Stdout = os.Stderr

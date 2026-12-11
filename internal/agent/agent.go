@@ -1969,15 +1969,33 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	// session then fails as too long: the one failure compaction exists to
 	// prevent. The estimate omits tool definitions, so it runs a little
 	// optimistic rather than a little pessimistic.
+	requestTokens := compaction.EstimateAll(region) +
+		compaction.Tokens(promptOrBuiltin(a.prompts, "summary")) +
+		compaction.Tokens(systemPromptPrefix) +
+		compaction.Tokens(summaryPromptText) +
+		compaction.Tokens(appendixText)
 	checkpointTokens, tight := compaction.CheckpointOutputBudget(
 		int64(largeModel.CatwalkCfg.ContextWindow),
-		compaction.EstimateAll(region)+
-			compaction.Tokens(promptOrBuiltin(a.prompts, "summary"))+
-			compaction.Tokens(systemPromptPrefix)+
-			compaction.Tokens(summaryPromptText)+
-			compaction.Tokens(appendixText),
+		requestTokens,
 		largeModel.CatwalkCfg.DefaultMaxTokens,
 	)
+	// The checkpoint's budget is for its text. A model that reasons spends
+	// its thinking from the same max_tokens, and turning thinking off is not
+	// always possible, so the request is sent with the max_tokens the
+	// model's own turns use, within the window.
+	maxOutputTokens := checkpointTokens
+	if largeModel.CatwalkCfg.CanReason() {
+		modelMaxTokens := largeModel.CatwalkCfg.DefaultMaxTokens
+		if largeModel.ModelCfg.MaxTokens != 0 {
+			modelMaxTokens = largeModel.ModelCfg.MaxTokens
+		}
+		maxOutputTokens = compaction.ReasoningOutputBudget(
+			int64(largeModel.CatwalkCfg.ContextWindow),
+			requestTokens,
+			modelMaxTokens,
+			checkpointTokens,
+		)
+	}
 	if tight {
 		slog.Warn("Very little room left for a session checkpoint",
 			"session_id", sessionID,
@@ -1994,7 +2012,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 
 	resp, err := agent.Stream(genCtx, fantasy.AgentStreamCall{
 		Prompt:          summaryPromptText,
-		MaxOutputTokens: &checkpointTokens,
+		MaxOutputTokens: &maxOutputTokens,
 		Messages:        aiMsgs,
 		Headers:         sessionHeaders(sessionID, largeModel.SessionAffinityHeader),
 		ProviderOptions: withoutAnthropicThinking(opts),

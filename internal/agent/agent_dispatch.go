@@ -152,7 +152,8 @@ type dispatchedAgent struct {
 	// Busy state and the message queue live on that instance, not on the
 	// coordinator's main agent, so a message meant for a subagent has to
 	// be addressed to it directly.
-	agent SessionAgent
+	agent       SessionAgent
+	fetchRunner bool
 
 	mu sync.Mutex
 	// gen numbers the runs. Each run settles only its own generation, so a
@@ -519,10 +520,17 @@ func (d *dispatchedAgent) runner() SessionAgent {
 	return d.agent
 }
 
+func (d *dispatchedAgent) runnerForSend() (SessionAgent, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.agent, d.fetchRunner
+}
+
 func (d *dispatchedAgent) setRunner(agent SessionAgent) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.agent = agent
+	d.fetchRunner = false
 }
 
 // reopen runs another turn on a finished subagent's existing session, so it
@@ -535,7 +543,7 @@ func (d *dispatchedAgent) setRunner(agent SessionAgent) {
 //
 // Returns false if the subagent is not idle, meaning somebody else claimed
 // it first or it is still working.
-func (c *coordinator) reopen(entry *dispatchedAgent, prompt string, agent SessionAgent) bool {
+func (c *coordinator) reopen(entry *dispatchedAgent, prompt string, agent SessionAgent) (bool, string) {
 	// Claiming and registering are one step under dispatchMu: two concurrent
 	// follow-ups resolve to one reopen, and an entry pruned meanwhile is put
 	// back rather than left running outside the registry.
@@ -545,13 +553,20 @@ func (c *coordinator) reopen(entry *dispatchedAgent, prompt string, agent Sessio
 		entry = current
 	}
 	swap := agent != nil
+	var fetchRunner bool
 	if !swap {
-		agent = entry.runner()
+		agent, fetchRunner = entry.runnerForSend()
 	}
 	agentCall, err := c.subAgentCall(agent, entry.SessionID, prompt)
 	if err != nil {
 		c.dispatchMu.Unlock()
-		return false
+		return false, ""
+	}
+	if !fetchRunner {
+		if refusal := dispatchModelRefusal(dispatchAllowlist(c.cfg.Config()), agentCall.Model.ModelCfg); refusal != "" {
+			c.dispatchMu.Unlock()
+			return false, refusal
+		}
 	}
 	runCtx, gen, ok := entry.claim()
 	if ok {
@@ -562,7 +577,7 @@ func (c *coordinator) reopen(entry *dispatchedAgent, prompt string, agent Sessio
 	}
 	c.dispatchMu.Unlock()
 	if !ok {
-		return false
+		return false, ""
 	}
 
 	c.runDispatched(runCtx, entry, gen, func(ctx context.Context) (fantasy.ToolResponse, error) {
@@ -572,7 +587,7 @@ func (c *coordinator) reopen(entry *dispatchedAgent, prompt string, agent Sessio
 		}
 		return subAgentResponse(result), nil
 	})
-	return true
+	return true, ""
 }
 
 // rollUpDispatchCost adds what a subagent spent since the last roll-up to
@@ -709,6 +724,10 @@ func (c *coordinator) agentSendTool() fantasy.AgentTool {
 				// the work, so rebuild the entry rather than refusing.
 				rebuilt, err := c.rehydrateDispatch(ctx, parentSessionID, label)
 				if err != nil {
+					var modelErr dispatchResumeModelError
+					if errors.As(err, &modelErr) && len(dispatchAllowlist(c.cfg.Config())) != 0 {
+						return fantasy.NewTextErrorResponse(modelErr.Error()), nil
+					}
 					return fantasy.NewTextErrorResponse(fmt.Sprintf(
 						"no subagent %q; running: %s",
 						label, c.runningDispatchLabels(parentSessionID),
@@ -732,10 +751,15 @@ func (c *coordinator) agentSendTool() fantasy.AgentTool {
 					entry.awaitSettled(10 * time.Second)
 				}
 				if entry.awaitDeliverable(ctx) {
-					agent := entry.runner()
+					agent, fetchRunner := entry.runnerForSend()
 					agentCall, err := c.subAgentCall(agent, entry.SessionID, params.Message)
 					if err != nil {
 						return fantasy.NewTextErrorResponse("Failed to deliver message: " + err.Error()), nil
+					}
+					if !fetchRunner {
+						if refusal := dispatchModelRefusal(dispatchAllowlist(c.cfg.Config()), agentCall.Model.ModelCfg); refusal != "" {
+							return fantasy.NewTextErrorResponse(refusal), nil
+						}
 					}
 					agentCall.QueueOnly = true
 					_, err = agent.Run(context.WithoutCancel(ctx), agentCall)
@@ -750,7 +774,9 @@ func (c *coordinator) agentSendTool() fantasy.AgentTool {
 					}
 					entry.awaitSettled(10 * time.Second)
 				}
-				if c.reopen(entry, params.Message, nil) {
+				if reopened, refusal := c.reopen(entry, params.Message, nil); refusal != "" {
+					return fantasy.NewTextErrorResponse(refusal), nil
+				} else if reopened {
 					return fantasy.WithResponseMetadata(fantasy.NewTextResponse(fmt.Sprintf(
 						"Delivered to %q, which had finished. It will answer in a new report.",
 						label,
@@ -863,6 +889,8 @@ func (c *coordinator) dispatchRunProvider(ctx context.Context, sessionID string)
 	return "", nil
 }
 
+type dispatchResumeModelError struct{ error }
+
 // rehydrateDispatch rebuilds a subagent's registry entry from what is on
 // disk. The registry is in-memory, so a restart empties it, but nothing that
 // matters was in memory to begin with: the parent's transcript records the
@@ -911,7 +939,7 @@ func (c *coordinator) rehydrateDispatch(ctx context.Context, parentSessionID, la
 	}
 	overrideAgent, _, _, refusal := c.overrideDispatchAgent(ctx, record.Access, params, parentSessionID)
 	if refusal != "" {
-		return nil, fmt.Errorf("subagent %q cannot be resumed on its model override: %s", label, refusal)
+		return nil, dispatchResumeModelError{fmt.Errorf("subagent %q cannot be resumed on its recorded model: %s", label, refusal)}
 	}
 	if overrideAgent != nil {
 		agent = overrideAgent

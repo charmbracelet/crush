@@ -65,6 +65,7 @@ func (c *coordinator) runSubAgentMaybeBackground(
 	label := c.names.name(backgroundLabel(toolName, params.ToolCallID))
 	childSessionID := c.sessions.CreateAgentToolSessionID(params.AgentMessageID, params.ToolCallID)
 	entry := newDispatchedAgent(label, access, childSessionID, params.SessionID, params.Agent)
+	entry.fetchRunner = toolName == tools.AgenticFetchToolName
 
 	// The background goroutine rolls the child's cost up itself, as a
 	// dispatched subagent does, so the synchronous rollup is turned off.

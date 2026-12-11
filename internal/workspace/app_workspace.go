@@ -12,6 +12,7 @@ import (
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/commands"
+	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/gitutil"
 	"github.com/charmbracelet/crush/internal/history"
@@ -111,18 +112,18 @@ func (w *AppWorkspace) ListAllUserMessages(ctx context.Context) ([]message.Messa
 // -- Agent --
 
 func (w *AppWorkspace) AgentRun(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) error {
-	if w.app.AgentCoordinator == nil {
+	if w.app.Agent() == nil {
 		return errors.New("agent coordinator not initialized")
 	}
-	_, err := w.app.AgentCoordinator.Run(ctx, sessionID, prompt, attachments...)
+	_, err := w.app.Agent().Run(ctx, sessionID, prompt, attachments...)
 	return err
 }
 
 func (w *AppWorkspace) AgentRunChannel(ctx context.Context, channel, sessionID, prompt string, attachments ...message.Attachment) error {
-	if w.app.AgentCoordinator == nil {
+	if w.app.Agent() == nil {
 		return errors.New("agent coordinator not initialized")
 	}
-	_, err := w.app.AgentCoordinator.Run(agent.WithChannel(ctx, channel), sessionID, prompt, attachments...)
+	_, err := w.app.Agent().Run(agent.WithChannel(ctx, channel), sessionID, prompt, attachments...)
 	return err
 }
 
@@ -138,6 +139,7 @@ func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, comm
 		Command:   command,
 		Cwd:       w.store.WorkingDir(),
 		TermWidth: termWidth,
+		Coreutils: w.store.Config().Options.GetCoreutils(),
 	}
 
 	var result shell.CaptureResult
@@ -161,9 +163,9 @@ func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, comm
 	}
 
 	// Generate a title from the shell command if it was the first message.
-	if isFirstMessage && w.app.AgentCoordinator != nil {
+	if isFirstMessage && w.app.Agent() != nil {
 		titleCtx := context.WithoutCancel(ctx)
-		w.app.AgentCoordinator.GenerateTitle(titleCtx, sessionID, "$ "+command)
+		w.app.Agent().GenerateTitle(titleCtx, sessionID, "$ "+command)
 	}
 
 	return proto.ShellCommandResponse{
@@ -173,83 +175,133 @@ func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, comm
 }
 
 func (w *AppWorkspace) AgentCancel(sessionID string) {
-	if w.app.AgentCoordinator != nil {
-		w.app.AgentCoordinator.Cancel(sessionID)
+	if w.app.Agent() != nil {
+		w.app.Agent().Cancel(sessionID)
 	}
 }
 
 func (w *AppWorkspace) AgentIsBusy() bool {
-	if w.app.AgentCoordinator == nil {
+	if w.app.Agent() == nil {
 		return false
 	}
-	return w.app.AgentCoordinator.IsBusy()
+	return w.app.Agent().IsBusy()
 }
 
 func (w *AppWorkspace) AgentIsSessionBusy(sessionID string) bool {
-	if w.app.AgentCoordinator == nil {
+	if w.app.Agent() == nil {
 		return false
 	}
-	return w.app.AgentCoordinator.IsSessionBusy(sessionID)
+	return w.app.Agent().IsSessionBusy(sessionID)
 }
 
 func (w *AppWorkspace) AgentModel() AgentModel {
-	if w.app.AgentCoordinator == nil {
+	if w.app.Agent() == nil {
 		return AgentModel{}
 	}
-	m := w.app.AgentCoordinator.Model()
+	m := w.app.Agent().Model()
 	return AgentModel{
+		Agent:      w.app.Agent().MainAgent(),
 		CatwalkCfg: m.CatwalkCfg,
 		ModelCfg:   m.ModelCfg,
 	}
 }
 
 func (w *AppWorkspace) AgentIsReady() bool {
-	return w.app.AgentCoordinator != nil
+	return w.app.Agent() != nil
 }
 
 func (w *AppWorkspace) AgentReadyErr() error {
-	if w.app.AgentCoordinator == nil {
+	if w.app.Agent() == nil {
 		return ErrAgentNotInitialized
 	}
 	return nil
 }
 
 func (w *AppWorkspace) AgentQueuedPrompts(sessionID string) int {
-	if w.app.AgentCoordinator == nil {
+	if w.app.Agent() == nil {
 		return 0
 	}
-	return w.app.AgentCoordinator.QueuedPrompts(sessionID)
+	return w.app.Agent().QueuedPrompts(sessionID)
+}
+
+func (w *AppWorkspace) AgentRunningBackgroundJobs(sessionID string) int {
+	return w.app.RunningBackgroundJobs(context.Background(), sessionID)
 }
 
 func (w *AppWorkspace) AgentQueuedPromptsList(sessionID string) []string {
-	if w.app.AgentCoordinator == nil {
+	if w.app.Agent() == nil {
 		return nil
 	}
-	return w.app.AgentCoordinator.QueuedPromptsList(sessionID)
+	return w.app.Agent().QueuedPromptsList(sessionID)
 }
 
 func (w *AppWorkspace) AgentClearQueue(sessionID string) {
-	if w.app.AgentCoordinator != nil {
-		w.app.AgentCoordinator.ClearQueue(sessionID)
+	if w.app.Agent() != nil {
+		w.app.Agent().ClearQueue(sessionID)
 	}
 }
 
 func (w *AppWorkspace) AgentSetMain(agentID string) error {
-	if w.app.AgentCoordinator == nil {
+	if w.app.Agent() == nil {
 		return errors.New("agent coordinator not initialized")
 	}
-	return w.app.AgentCoordinator.SetMainAgent(agentID)
+	return w.app.Agent().SetMainAgent(agentID)
 }
 
-func (w *AppWorkspace) AgentSummarize(ctx context.Context, sessionID string) error {
-	if w.app.AgentCoordinator == nil {
+func (w *AppWorkspace) AgentSummarizePreview(ctx context.Context, sessionID, instructions string) (compaction.Preview, error) {
+	if w.app.Agent() == nil {
+		return compaction.Preview{}, errors.New("agent coordinator not initialized")
+	}
+	return w.app.Agent().SummarizePreview(ctx, sessionID, instructions)
+}
+
+func (w *AppWorkspace) AgentConfirmSummarize(ctx context.Context, sessionID string, preview compaction.Preview) error {
+	if w.app.Agent() == nil {
 		return errors.New("agent coordinator not initialized")
 	}
-	return w.app.AgentCoordinator.Summarize(ctx, sessionID)
+	return w.app.Agent().ConfirmSummarize(ctx, sessionID, preview)
+}
+
+func (w *AppWorkspace) AgentDiscardSummarize(ctx context.Context, sessionID, checkpointID string) error {
+	if w.app.Agent() == nil {
+		return errors.New("agent coordinator not initialized")
+	}
+	return w.app.Agent().DiscardSummarize(ctx, sessionID, checkpointID)
+}
+
+func (w *AppWorkspace) AgentRestoreSummarize(ctx context.Context, sessionID string) error {
+	if w.app.Agent() == nil {
+		return errors.New("agent coordinator not initialized")
+	}
+	return w.app.Agent().RestoreSummarize(ctx, sessionID)
+}
+
+func (w *AppWorkspace) AgentSummarize(ctx context.Context, sessionID, instructions string) error {
+	if w.app.Agent() == nil {
+		return errors.New("agent coordinator not initialized")
+	}
+	return w.app.Agent().Summarize(ctx, sessionID, instructions)
 }
 
 func (w *AppWorkspace) UpdateAgentModel(ctx context.Context) error {
 	return w.app.UpdateAgentModel(ctx)
+}
+
+func (w *AppWorkspace) SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error {
+	coord := w.app.Agent()
+	if coord == nil {
+		return errors.New("agent coordinator not initialized")
+	}
+	return coord.SetSessionModel(ctx, sessionID, model)
+}
+
+func (w *AppWorkspace) AgentSessionStatus(sessionID string) (busy bool, model AgentModel) {
+	coord := w.app.Agent()
+	if coord == nil {
+		return false, AgentModel{}
+	}
+	m, _ := coord.SessionModel(context.Background(), sessionID)
+	return coord.IsSessionBusy(sessionID), AgentModel{CatwalkCfg: m.CatwalkCfg, ModelCfg: m.ModelCfg}
 }
 
 func (w *AppWorkspace) InitCoderAgent(ctx context.Context) error {
@@ -297,12 +349,12 @@ func (w *AppWorkspace) HostContext(_ context.Context) (proto.HostContext, error)
 
 // -- Questions --
 
-func (w *AppWorkspace) QuestionAnswer(responses []question.Answer) bool {
-	return w.app.Questions.Answer(responses)
+func (w *AppWorkspace) QuestionAnswer(batchID string, responses []question.Answer) bool {
+	return w.app.Questions.Answer(batchID, responses)
 }
 
-func (w *AppWorkspace) QuestionCancel() bool {
-	return w.app.Questions.Cancel()
+func (w *AppWorkspace) QuestionCancel(batchID string) bool {
+	return w.app.Questions.Cancel(batchID)
 }
 
 // -- Pinentry --
@@ -323,6 +375,12 @@ func (w *AppWorkspace) SSHRespond(id, secret string) bool {
 
 func (w *AppWorkspace) SSHCancel(id string) bool {
 	return sshaskpass.DefaultPrompts().Cancel(id)
+}
+
+// -- Terminal --
+
+func (w *AppWorkspace) PersistShellCommand(ctx context.Context, sessionID, command, output string, exitCode int) error {
+	return shell.PersistOutput(ctx, w.app.Messages, sessionID, command, output, exitCode, w.store.Config().Options.DataDirectory)
 }
 
 // -- FileTracker --
@@ -382,6 +440,10 @@ func (w *AppWorkspace) LSPGetDiagnosticCounts(name string) lsp.DiagnosticCounts 
 
 func (w *AppWorkspace) Config() *config.Config {
 	return w.store.Config()
+}
+
+func (w *AppWorkspace) ShouldOnboard() bool {
+	return w.store.ShouldOnboard()
 }
 
 func (w *AppWorkspace) WorkingDir() string {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/ui/anim"
 	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/crush/internal/ui/diffview"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
@@ -110,18 +112,16 @@ type ToolRenderOpts struct {
 	Compact         bool
 	IsSpinning      bool
 	Status          ToolStatus
-	// StartedAt is when the tool call started rendering live. Zero for
-	// items restored from history, where the real start time is unknown,
-	// so no elapsed time is shown for them.
-	StartedAt time.Time
-	// Elapsed is how long the tool call has been (or was) running.
-	// Zero when the start time is unknown (restored items).
+	// Elapsed is how long the call has run, or zero when that is unknown.
 	Elapsed time.Duration
+	// LiveOutput is output streamed while the tool runs, shown instead of
+	// the result until the tool finishes.
+	LiveOutput string
 }
 
-// IsPending returns true if the tool call is still pending (not finished and
-// not canceled).
-func (o *ToolRenderOpts) IsPending() bool {
+// IsStreamingInput reports whether the model is still writing the call's
+// arguments, so there is no complete input to show yet.
+func (o *ToolRenderOpts) IsStreamingInput() bool {
 	return !o.ToolCall.Finished && !o.IsCanceled()
 }
 
@@ -170,28 +170,53 @@ type baseToolMessageItem struct {
 	hasCappedWidth bool
 	// isCompact indicates this tool should render in compact mode.
 	isCompact bool
-	// spinningFunc allows tools to override the default spinning logic.
-	// If nil, uses the default: !toolCall.Finished && !canceled.
+	// spinningFunc overrides the default: spin until a result or cancel.
 	spinningFunc SpinningFunc
+	// liveOutput is output streamed while the tool runs. It is display
+	// only and is cleared once the result arrives.
+	liveOutput string
 
 	sty             *styles.Styles
 	anim            *anim.Anim
 	expandedContent bool
-	startedAt       time.Time
-	finishedAt      time.Time
+	// turnTimer is set while the UI has handed this call's spinner the turn time.
+	turnTimer turnTimerSlot
+
+	// rendered, animDrawn and renderedTimer describe the last render:
+	// whether it drew the spinner, and the timer text it was based on.
+	// Once a running tool's input is complete most renderers stop
+	// drawing the spinner, and only the timer can change what they
+	// draw, so animation frames re-render the item only when it does.
+	rendered      bool
+	animDrawn     bool
+	renderedTimer string
+
+	// links indexes the OSC 8 hyperlink spans in the last rendered
+	// output so a plain click on a URL opens it in the browser (see
+	// parseHyperlinkSpans for why the app must handle this itself).
+	links hyperlinkIndex
+}
+
+// LiveOutputItem is implemented by tool items that can show output while
+// the tool is still running.
+type LiveOutputItem interface {
+	SetLiveOutput(output string) bool
+}
+
+// SetLiveOutput sets the output to show while the tool runs. It is ignored
+// once a result is set or the tool is canceled, and reports whether the
+// item changed.
+func (t *baseToolMessageItem) SetLiveOutput(output string) bool {
+	if t.result != nil || t.status == ToolStatusCanceled || t.liveOutput == output {
+		return false
+	}
+	t.liveOutput = output
+	t.clearCache()
+	t.Bump()
+	return true
 }
 
 var _ Expandable = (*baseToolMessageItem)(nil)
-
-// markRestored clears startedAt for items rebuilt from session history:
-// the real start time is unknown there, and a constructor timestamp would
-// restart the timer from zero and misreport the elapsed time.
-func (t *baseToolMessageItem) markRestored() {
-	if !t.startedAt.IsZero() {
-		t.startedAt = time.Time{}
-		t.Bump()
-	}
-}
 
 // newBaseToolMessageItem is the internal constructor for base tool message items.
 func newBaseToolMessageItem(
@@ -221,7 +246,6 @@ func newBaseToolMessageItem(
 		result:                   result,
 		status:                   status,
 		hasCappedWidth:           hasCappedWidth,
-		startedAt:                time.Now(),
 	}
 	t.anim = anim.New(anim.Settings{
 		ID:          toolCall.ID,
@@ -230,14 +254,25 @@ func newBaseToolMessageItem(
 		GradColorB:  sty.WorkingGradToColor,
 		LabelColor:  sty.WorkingLabelColor,
 		CycleColors: true,
-		// Timer on the pending spinner: quick tools (view, grep, edit)
-		// show the overall turn time, long-running ones their own
-		// elapsed time once it becomes the more useful signal.
-		Suffix:      t.spinnerTimer,
+		Suffix:      t.turnTimer.text,
 		SuffixColor: sty.WorkingTimerColor,
 	})
 
 	return t
+}
+
+// CarriesTurnTimer reports whether the call's spinner is showing, which for
+// most tools is only while the model writes its arguments.
+func (t *baseToolMessageItem) CarriesTurnTimer() bool {
+	return !t.toolCall.Finished && t.status != ToolStatusCanceled && t.result == nil
+}
+
+// SetTurnTimer makes the spinner show sessionID's turn time, or nothing
+// when sessionID is empty.
+func (t *baseToolMessageItem) SetTurnTimer(sessionID string) {
+	if t.turnTimer.set(sessionID) {
+		t.Bump()
+	}
 }
 
 // NewToolMessageItem creates a new [ToolMessageItem] based on the tool call name.
@@ -257,10 +292,14 @@ func NewToolMessageItem(
 	switch toolCall.Name {
 	case tools.BashToolName:
 		item = NewBashToolMessageItem(sty, toolCall, result, canceled, workingDir)
+	case tools.TerminalToolName:
+		item = NewTerminalToolMessageItem(sty, toolCall, result, canceled)
 	case tools.JobOutputToolName:
 		item = NewJobOutputToolMessageItem(sty, toolCall, result, canceled, workingDir)
 	case tools.JobKillToolName:
 		item = NewJobKillToolMessageItem(sty, toolCall, result, canceled)
+	case tools.JobListToolName:
+		item = NewJobListToolMessageItem(sty, toolCall, result, canceled)
 	case tools.ViewToolName:
 		item = NewViewToolMessageItem(sty, toolCall, result, canceled)
 	case tools.WriteToolName:
@@ -356,12 +395,33 @@ func (t *baseToolMessageItem) restyleAnim() {
 // the rendered output but is invisible to the per-item caches. Without
 // the bump the list cache would serve the previously rendered frame
 // indefinitely and the spinner would appear frozen.
+//
+// When the last render did not draw the spinner, a frame cannot change
+// the output, so the item only bumps once the timer text it showed is
+// out of date. The anim still advances, so it keeps its phase for when
+// it is drawn again.
 func (t *baseToolMessageItem) Advance() bool {
 	if !t.isSpinning() || !t.anim.Advance() {
 		return false
 	}
+	if !t.renderStale() {
+		return false
+	}
 	t.Bump()
 	return true
+}
+
+// timerKey returns the time-dependent text a running tool can draw
+// without its spinner: its own elapsed time and the turn's.
+func (t *baseToolMessageItem) timerKey() string {
+	return common.FormatDuration(t.elapsed()) + "|" + t.turnTimer.text()
+}
+
+// renderStale reports whether a running tool's last render may no longer
+// match what a render now would draw: there was none, it drew the
+// spinner, or the timer has moved on since.
+func (t *baseToolMessageItem) renderStale() bool {
+	return !t.rendered || t.animDrawn || t.renderedTimer != t.timerKey()
 }
 
 // RawRender implements [MessageItem].
@@ -372,19 +432,17 @@ func (t *baseToolMessageItem) RawRender(width int) string {
 	}
 
 	content, height, ok := t.getCachedRender(toolItemWidth)
-	// if we are spinning or there is no cache rerender
-	if !ok || t.isSpinning() {
-		content = t.toolRenderer.RenderTool(t.sty, toolItemWidth, &ToolRenderOpts{
-			ToolCall:        t.toolCall,
-			Result:          t.result,
-			Anim:            t.anim,
-			ExpandedContent: t.expandedContent,
-			Compact:         t.isCompact,
-			IsSpinning:      t.isSpinning(),
-			Status:          t.computeStatus(),
-			StartedAt:       t.startedAt,
-			Elapsed:         t.elapsed(),
-		})
+	// Rerender when there is no cache, or while running when the cached
+	// render may be out of date. Every other change clears the cache.
+	if !ok || (t.isSpinning() && t.renderStale()) {
+		// Take the timer before rendering, so a second that ticks over
+		// mid-render makes the next frame render again.
+		timer := t.timerKey()
+		t.anim.TakeDrawn()
+		content = t.renderTool(toolItemWidth)
+		t.rendered = true
+		t.animDrawn = t.anim.TakeDrawn()
+		t.renderedTimer = timer
 
 		// Prepend hook indicator if hooks ran for this tool call.
 		if t.result != nil {
@@ -398,7 +456,36 @@ func (t *baseToolMessageItem) RawRender(width int) string {
 		t.setCachedRender(content, toolItemWidth, height)
 	}
 
+	// Index hyperlink spans only when the rendered content changed; the
+	// index self-invalidates so cached renders skip the scan entirely.
+	t.links.index(content)
+
 	return t.renderHighlighted(content, toolItemWidth, height)
+}
+
+// renderTool renders the call with its tool's renderer, except a call that
+// failed before any input was written: its renderer would only say the
+// input is invalid, so it gets its name and the real error instead.
+func (t *baseToolMessageItem) renderTool(width int) string {
+	if t.result != nil && t.result.IsError && strings.TrimSpace(t.toolCall.Input) == "" {
+		width = cappedMessageWidth(width)
+		header := toolHeader(t.sty, t.computeStatus(), prettifyToolName(t.toolCall.Name), width, nil)
+		if t.isCompact {
+			return header
+		}
+		return joinToolParts(header, toolErrorContent(t.sty, t.result, width))
+	}
+	return t.toolRenderer.RenderTool(t.sty, width, &ToolRenderOpts{
+		ToolCall:        t.toolCall,
+		Result:          t.result,
+		Anim:            t.anim,
+		ExpandedContent: t.expandedContent,
+		Compact:         t.isCompact,
+		IsSpinning:      t.isSpinning(),
+		Status:          t.computeStatus(),
+		Elapsed:         t.elapsed(),
+		LiveOutput:      t.liveOutput,
+	})
 }
 
 // Render renders the tool message item at the given width.
@@ -429,11 +516,7 @@ func (t *baseToolMessageItem) Render(width int) string {
 	} else {
 		prefix = t.sty.Messages.ToolCallBlurred.Render()
 	}
-	lines := strings.Split(t.RawRender(width), "\n")
-	for i, ln := range lines {
-		lines[i] = prefix + ln
-	}
-	out := strings.Join(lines, "\n")
+	out := prefixLines(t.RawRender(width), prefix)
 	if useCache {
 		t.setCachedPrefixedRender(out, width, key)
 	}
@@ -447,52 +530,37 @@ func (t *baseToolMessageItem) ToolCall() message.ToolCall {
 
 // SetToolCall sets the tool call associated with this message item.
 func (t *baseToolMessageItem) SetToolCall(tc message.ToolCall) {
-	// Capture the end time on the live finished transition so the tool's
-	// total duration can be shown after completion.
-	if tc.Finished && !t.toolCall.Finished && !t.startedAt.IsZero() {
-		t.finishedAt = time.Now()
-	}
 	t.toolCall = tc
 	t.clearCache()
 	t.Bump()
 }
 
-// elapsed returns how long the tool call has been (or was) running. Zero
-// when the start time is unknown (restored items).
+// elapsed returns how long the call has run, from its recorded start to its
+// reply or to now. Zero when either end is unknown.
 func (t *baseToolMessageItem) elapsed() time.Duration {
-	if t.startedAt.IsZero() {
+	start, end := t.toolCall.StartedAtMs, time.Now().UnixMilli()
+	switch {
+	case t.result != nil:
+		end = t.result.FinishedAtMs
+	case t.status == ToolStatusCanceled, t.status == ToolStatusAwaitingPermission:
+		// Nothing has run yet: the clock restarts when the prompt is granted.
+		end = 0
+	}
+	if start == 0 || end < start {
 		return 0
 	}
-	end := t.finishedAt
-	if end.IsZero() {
-		end = time.Now()
-	}
-	return end.Sub(t.startedAt)
+	return common.ElapsedSince(time.UnixMilli(start), time.UnixMilli(end))
 }
 
-// toolTimerOwnTimeThreshold is how long a tool call must run before its
-// own elapsed time takes over the pending spinner's timer. Quick tools
-// (view, grep, edit) never cross it and keep showing the overall turn
-// time, which is the more useful signal for them; long-running ones
-// (bash, fetch, sub-agents) switch to their own duration once it starts
-// to matter.
-const toolTimerOwnTimeThreshold = 10 * time.Second
-
-// spinnerTimer returns the timer text shown next to the pending
-// spinner: the overall turn time while the tool is quick, its own
-// elapsed time once it has been running long enough to matter. Empty
-// when no turn is active and the start time is unknown, so renders of
-// restored sessions are unaffected.
-func (t *baseToolMessageItem) spinnerTimer() string {
-	if d := t.elapsed(); d >= toolTimerOwnTimeThreshold {
-		return common.FormatDuration(d)
-	}
-	return common.CurrentElapsed()
-}
+// toolTimerThreshold is how long a call must run before its header shows took=.
+const toolTimerThreshold = 2 * time.Second
 
 // SetResult sets the tool result associated with this message item.
 func (t *baseToolMessageItem) SetResult(res *message.ToolResult) {
 	t.result = res
+	if res != nil {
+		t.liveOutput = ""
+	}
 	t.clearCache()
 	t.Bump()
 }
@@ -515,6 +583,9 @@ func (t *baseToolMessageItem) SetStatus(status ToolStatus) {
 		return
 	}
 	t.status = status
+	if status == ToolStatusCanceled {
+		t.liveOutput = ""
+	}
 	t.clearCache()
 	t.Bump()
 }
@@ -537,8 +608,8 @@ func (t *baseToolMessageItem) computeStatus() ToolStatus {
 	return ToolStatusSuccess
 }
 
-// isSpinning returns true if the tool should show animation. A recorded
-// result stops it too, for calls stored before settling marked them finished.
+// isSpinning reports whether the tool is still running; Finished only
+// means its arguments are complete.
 func (t *baseToolMessageItem) isSpinning() bool {
 	if t.spinningFunc != nil {
 		return t.spinningFunc(SpinningState{
@@ -547,7 +618,7 @@ func (t *baseToolMessageItem) isSpinning() bool {
 			Status:   t.status,
 		})
 	}
-	return !t.toolCall.Finished && t.result == nil && t.status != ToolStatusCanceled
+	return t.result == nil && t.status != ToolStatusCanceled
 }
 
 // SetSpinningFunc sets a custom function to determine if the tool should spin.
@@ -563,24 +634,25 @@ func (t *baseToolMessageItem) ToggleExpanded() bool {
 	return t.expandedContent
 }
 
-// Finished implements list.Item. A tool call is freezable once the
-// tool call itself is marked finished AND a result has been recorded
-// (or it has been canceled). Tools that override the spinning logic
-// via spinningFunc would short-circuit live ticks; we still gate
-// freezing on isSpinning to keep the contract conservative.
-func (t *baseToolMessageItem) Finished() bool {
-	if t.isSpinning() {
-		return false
-	}
-	if t.status == ToolStatusCanceled {
-		return true
-	}
-	return t.toolCall.Finished && t.result != nil
-}
-
 // HandleMouseClick implements MouseClickable.
 func (t *baseToolMessageItem) HandleMouseClick(btn ansi.MouseButton, x, y int) bool {
-	return btn == ansi.MouseLeft
+	handled, _ := t.HandleMouseClickCmd(btn, x, y)
+	return handled
+}
+
+// HandleMouseClickCmd implements [list.MouseClickCommandable]. A plain
+// click on a hyperlink span in the tool output opens the URL in the
+// browser (producing a command, which suppresses the expansion toggle);
+// any other left click reports handled with a nil command so the generic
+// Expandable path toggles the item as before.
+func (t *baseToolMessageItem) HandleMouseClickCmd(btn ansi.MouseButton, x, y int) (bool, tea.Cmd) {
+	if btn != ansi.MouseLeft {
+		return false, nil
+	}
+	if url := spanAt(t.links.spans, y, x-MessageLeftPaddingTotal); url != "" {
+		return true, openURL(url)
+	}
+	return true, nil
 }
 
 // HandleKeyEvent implements KeyEventHandler.
@@ -691,48 +763,87 @@ func unescapePartialString(s string) string {
 	}
 }
 
-// waitingForToolMessage builds the "Waiting for tool response..." label,
-// including how long the tool has been running and, when a turn is
-// active, the total elapsed turn time.
-func waitingForToolMessage(opts *ToolRenderOpts) string {
-	msg := "Waiting for tool response"
-	if !opts.StartedAt.IsZero() {
-		msg += fmt.Sprintf(" for %s", common.FormatDuration(time.Since(opts.StartedAt)))
-	}
-	if total := common.CurrentElapsed(); total != "" {
-		msg += fmt.Sprintf(" (%s total)", total)
-	}
-	return msg + "..."
-}
-
-// toolEarlyStateContent handles error/cancelled/pending states before content rendering.
-// Returns the rendered output and true if early state was handled.
-func toolEarlyStateContent(sty *styles.Styles, opts *ToolRenderOpts, width int) (string, bool) {
+// toolStateBlock renders everything a non-finished tool shows: the error,
+// cancellation or permission-wait text under its header. A running tool has
+// no body, so it is only the header, whose took= shows its progress.
+func toolStateBlock(sty *styles.Styles, opts *ToolRenderOpts, width int, header string) (string, bool) {
 	var msg string
 	switch opts.Status {
 	case ToolStatusError:
-		msg = toolErrorContent(sty, opts.Result, width)
+		msg = toolErrorBlock(sty, opts.Result, width, opts.ExpandedContent)
 	case ToolStatusCanceled:
 		msg = sty.Tool.StateCancelled.Render("Canceled.")
 	case ToolStatusAwaitingPermission:
-		msg = sty.Tool.StateWaiting.Render("Requesting permission...") + toolTimerSuffix(sty)
+		msg = sty.Tool.StateWaiting.Render("Requesting permission...")
 	case ToolStatusRunning:
-		msg = sty.Tool.StateWaiting.Render(waitingForToolMessage(opts))
+		return header, true
 	default:
 		return "", false
 	}
-	return msg, true
+	if opts.Status != ToolStatusError {
+		// The state line sits flush with the item, so it may use the
+		// gutter the capped content width leaves on the right.
+		msg = truncateToWidth(msg, width+MessageLeftPaddingTotal)
+	}
+	return joinToolParts(header, msg), true
 }
 
-// toolTimerSuffix renders the live turn timer shown next to tool calls
-// that are still in flight. Returns an empty string when no turn is
-// active, so renders of persisted sessions are unaffected.
-func toolTimerSuffix(sty *styles.Styles) string {
-	elapsed := common.CurrentElapsed()
-	if elapsed == "" {
+// truncateToWidth cuts each line of s to width cells, marking a cut with
+// an ellipsis.
+func truncateToWidth(s string, width int) string {
+	width = max(1, width)
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		if lipgloss.Width(line) > width {
+			lines[i] = ansi.Truncate(line, width, "…")
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+const interruptedToolResultPrefix = "tool call was interrupted and did not produce a result"
+
+// toolWarningOutcome reads the result's typed outcome. Older messages only
+// have prose, so those retain a legacy fallback.
+func toolWarningOutcome(result *message.ToolResult) message.ToolResultOutcome {
+	if result == nil {
 		return ""
 	}
-	return " " + lipgloss.NewStyle().Foreground(sty.WorkingTimerColor).Render(elapsed)
+	switch result.Outcome {
+	case message.ToolResultOutcomeDenied,
+		message.ToolResultOutcomeCancelled,
+		message.ToolResultOutcomeInterrupted:
+		return result.Outcome
+	}
+
+	content := strings.ToLower(result.Content)
+	switch {
+	case strings.Contains(content, "user denied permission"):
+		return message.ToolResultOutcomeDenied
+	case strings.Contains(content, "user cancelled"):
+		return message.ToolResultOutcomeCancelled
+	case strings.HasPrefix(content, interruptedToolResultPrefix):
+		return message.ToolResultOutcomeInterrupted
+	default:
+		return ""
+	}
+}
+
+// toolErrorText gives user-initiated endings short UI copy in every mode.
+func toolErrorText(result *message.ToolResult) string {
+	if result == nil {
+		return ""
+	}
+	switch toolWarningOutcome(result) {
+	case message.ToolResultOutcomeDenied:
+		return "Permission denied."
+	case message.ToolResultOutcomeCancelled:
+		return "Cancelled."
+	case message.ToolResultOutcomeInterrupted:
+		return "Tool call interrupted."
+	default:
+		return result.Content
+	}
 }
 
 // toolErrorContent formats an error message with an ERROR or WARN tag.
@@ -740,9 +851,8 @@ func toolErrorContent(sty *styles.Styles, result *message.ToolResult, width int)
 	if result == nil {
 		return ""
 	}
-	errContent := strings.ReplaceAll(result.Content, "\n", " ")
-	if strings.Contains(errContent, "User denied permission") ||
-		strings.Contains(errContent, "User cancelled") {
+	errContent := strings.ReplaceAll(toolErrorText(result), "\n", " ")
+	if toolWarningOutcome(result) != "" {
 		deniedTag := sty.Tool.WarnTag.Render("WARN")
 		deniedTagWidth := lipgloss.Width(deniedTag)
 		errContent = ansi.Truncate(errContent, width-deniedTagWidth-3, "…")
@@ -752,6 +862,48 @@ func toolErrorContent(sty *styles.Styles, result *message.ToolResult, width int)
 	tagWidth := lipgloss.Width(errTag)
 	errContent = ansi.Truncate(errContent, width-tagWidth-3, "…")
 	return fmt.Sprintf("%s %s", errTag, sty.Tool.ErrorMessage.Render(errContent))
+}
+
+// toolErrorBlock formats a tool error under its ERROR or WARN tag. When
+// expanded the whole message wraps with a hanging indent under the tag;
+// collapsed it keeps to one line and says how much it hid.
+func toolErrorBlock(sty *styles.Styles, result *message.ToolResult, width int, expanded bool) string {
+	if result == nil {
+		return ""
+	}
+	tag, msgStyle := sty.Tool.ErrorTag.Render("ERROR"), sty.Tool.ErrorMessage
+	if toolWarningOutcome(result) != "" {
+		tag, msgStyle = sty.Tool.WarnTag.Render("WARN"), sty.Tool.WarnMessage
+	}
+	indent := lipgloss.Width(tag) + 1
+	textWidth := max(1, width-indent-2)
+	var lines []string
+	for _, para := range strings.Split(strings.TrimSpace(toolErrorText(result)), "\n") {
+		// Paths break at their slashes rather than mid-name, so a long
+		// path does not leave the word before it alone on a line.
+		lines = append(lines, strings.Split(ansi.Wrap(strings.TrimRight(para, " \t"), textWidth, "/"), "\n")...)
+	}
+	// Short errors show in full; only long ones collapse, like tool output.
+	hidden := 0
+	if !expanded && len(lines) > responseContextHeight {
+		hidden = len(lines) - responseContextHeight
+		lines = lines[:responseContextHeight]
+	}
+	pad := strings.Repeat(" ", indent)
+	out := make([]string, len(lines))
+	for i, ln := range lines {
+		lead := pad
+		if i == 0 {
+			lead = tag + " "
+		}
+		out[i] = lead + msgStyle.Render(ln)
+	}
+	if hidden > 0 {
+		out = append(out, sty.Tool.ContentTruncation.
+			Width(max(1, width)).
+			Render(ansi.Truncate(fmt.Sprintf(assistantMessageTruncateFormat, hidden), max(1, width), "…")))
+	}
+	return strings.Join(out, "\n")
 }
 
 // toolIcon returns the status icon for a tool call.
@@ -769,35 +921,33 @@ func toolIcon(sty *styles.Styles, status ToolStatus) string {
 	}
 }
 
-// toolParamList formats tool parameters as "main (key=value, ...)" with truncation.
-// When opts.ExpandedContent is true, the output wraps instead of truncating,
-// unless the tool is compact (nested in an agent tree), which always truncates.
-func toolParamList(sty *styles.Styles, params []string, width int, opts *ToolRenderOpts) string {
+// toolParamList formats a header's main parameter and its options as
+// "main (key=value, ...)". An empty main parameter leaves just the options.
+func toolParamList(sty *styles.Styles, main string, pairs []string, width int, opts *ToolRenderOpts) string {
 	// minSpaceForMainParam is the min space required for the main param
 	// if this is less that the value set we will only show the main param nothing else
 	const minSpaceForMainParam = 30
-	if len(params) == 0 {
+	if main == "" && len(pairs) == 0 {
 		return ""
 	}
 
-	mainParam := params[0]
-
-	// Build key=value pairs from remaining params (consecutive key, value pairs).
 	var kvPairs []string
-	for i := 1; i+1 < len(params); i += 2 {
-		if params[i+1] != "" {
-			kvPairs = append(kvPairs, fmt.Sprintf("%s=%s", params[i], params[i+1]))
+	for i := 0; i+1 < len(pairs); i += 2 {
+		if pairs[i+1] != "" {
+			kvPairs = append(kvPairs, fmt.Sprintf("%s=%s", pairs[i], pairs[i+1]))
 		}
 	}
 
 	// Try to include key=value pairs if there's enough space.
-	output := mainParam
+	output := main
 	if len(kvPairs) > 0 {
 		partsStr := strings.Join(kvPairs, ", ")
-		if remaining := width - lipgloss.Width(partsStr) - 3; remaining >= minSpaceForMainParam {
-			// main param is syntax highlighted so style the param as well
-			pairs := sty.Tool.ParamMain.Render(fmt.Sprintf("(%s)", partsStr))
-			output = fmt.Sprintf("%s %s", mainParam, pairs)
+		if main == "" || width-lipgloss.Width(partsStr)-3 >= minSpaceForMainParam {
+			rendered := sty.Tool.ParamMain.Render(fmt.Sprintf("(%s)", partsStr))
+			output = rendered
+			if main != "" {
+				output = fmt.Sprintf("%s %s", main, rendered)
+			}
 		}
 	}
 
@@ -845,9 +995,20 @@ func capLineWidths(s string, width int) string {
 // toolHeader builds the tool header line: "● ToolName params..."
 // When opts.ExpandedContent is true, long parameters wrap instead of truncating.
 func toolHeader(sty *styles.Styles, status ToolStatus, name string, width int, opts *ToolRenderOpts, params ...string) string {
+	var main string
+	var pairs []string
+	if len(params) > 0 {
+		main = params[0]
+		pairs = params[1:]
+	}
+	// Show how long the call ran (or has been running), but only once it
+	// has taken long enough to matter; on quick tools it is noise.
+	if opts != nil && opts.Elapsed >= toolTimerThreshold {
+		pairs = append(slices.Clip(pairs), "took", common.FormatDuration(opts.Elapsed))
+	}
 	prefix := toolHeaderPrefix(sty, status, name, opts)
 	prefixWidth := lipgloss.Width(prefix)
-	paramsStr := toolParamList(sty, params, width-prefixWidth, opts)
+	paramsStr := toolParamList(sty, main, pairs, width-prefixWidth, opts)
 
 	// When expanded, toolParamList may return multiple lines. Indent
 	// continuation lines to align with the first line's param text.
@@ -874,9 +1035,17 @@ func indentLines(s string, n int) string {
 
 // toolOutputPlainContent renders plain text with optional expansion support.
 func toolOutputPlainContent(sty *styles.Styles, content string, width int, expanded bool) string {
+	return renderPlainToolOutput(sty, content, width, expanded, false)
+}
+
+func renderPlainToolOutput(sty *styles.Styles, content string, width int, expanded, tail bool) string {
 	content = stringext.NormalizeSpace(content)
 	content = common.StripCursorControl(content)
+	if tail && content == "" {
+		return ""
+	}
 	content = common.RemapANSI16(content, sty.ANSI)
+	content = hyperlinkizeURLs(content)
 	lines := strings.Split(content, "\n")
 
 	maxLines := collapsedMaxLines(len(lines))
@@ -884,24 +1053,33 @@ func toolOutputPlainContent(sty *styles.Styles, content string, width int, expan
 		maxLines = len(lines) // Show all
 	}
 
-	var out []string
-	for i, ln := range lines {
-		if i >= maxLines {
-			break
+	hidden := max(len(lines)-maxLines, 0)
+	visible := lines
+	if hidden > 0 {
+		if tail {
+			visible = lines[len(lines)-maxLines:]
+		} else {
+			visible = lines[:maxLines]
 		}
+	}
+
+	var out []string
+	if tail && !expanded && hidden > 0 {
+		out = append(out, sty.Tool.ContentTruncation.
+			Width(width).
+			Render(fmt.Sprintf(assistantMessageTruncateFormat, hidden)))
+	}
+	for _, ln := range visible {
 		ln = " " + ln
 		if lipgloss.Width(ln) > width {
 			ln = ansi.Truncate(ln, width, "…")
 		}
 		out = append(out, sty.Tool.ContentLine.Width(width).Render(ln))
 	}
-
-	wasTruncated := len(lines) > maxLines
-
-	if !expanded && wasTruncated {
+	if !tail && !expanded && hidden > 0 {
 		out = append(out, sty.Tool.ContentTruncation.
 			Width(width).
-			Render(fmt.Sprintf(assistantMessageTruncateFormat, len(lines)-maxLines)))
+			Render(fmt.Sprintf(assistantMessageTruncateFormat, hidden)))
 	}
 
 	return strings.Join(out, "\n")
@@ -1198,23 +1376,33 @@ func toolOutputDiffContent(sty *styles.Styles, file, oldContent, newContent stri
 		formatter = formatter.Split()
 	}
 
-	formatted := formatter.String()
-	lines := strings.Split(formatted, "\n")
-
-	// Truncate if needed.
-	maxLines := collapsedMaxLines(len(lines))
-	if expanded {
-		maxLines = len(lines)
-	}
-
-	if len(lines) > maxLines && !expanded {
+	formatted, hidden := renderToolDiff(formatter, expanded)
+	if hidden > 0 {
 		truncMsg := sty.Tool.DiffTruncation.
 			Width(bodyWidth).
-			Render(fmt.Sprintf(assistantMessageTruncateFormat, len(lines)-maxLines))
-		formatted = strings.Join(lines[:maxLines], "\n") + "\n" + truncMsg
+			Render(fmt.Sprintf(assistantMessageTruncateFormat, hidden))
+		formatted = formatted + "\n" + truncMsg
 	}
 
 	return sty.Tool.Body.Render(formatted)
+}
+
+// renderToolDiff renders a diff and returns the rows to show and how many
+// rows were left out. A collapsed view shows at most collapsedMaxLines rows,
+// so the formatter is told to stop one row past them rather than highlight
+// and style the whole diff only to drop most of it.
+func renderToolDiff(formatter *diffview.DiffView, expanded bool) (string, int) {
+	if expanded {
+		return formatter.String(), 0
+	}
+	formatted := formatter.Height(responseContextHeight + 1).String()
+	total := formatter.TotalLines()
+	maxLines := collapsedMaxLines(total)
+	if total <= maxLines {
+		return formatted, 0
+	}
+	lines := strings.SplitN(formatted, "\n", maxLines+1)
+	return strings.Join(lines[:min(maxLines, len(lines))], "\n"), total - maxLines
 }
 
 // formatTimeout converts timeout seconds to a duration string (e.g., "30s").
@@ -1248,20 +1436,12 @@ func toolOutputMultiEditDiffContent(sty *styles.Styles, file string, meta tools.
 		formatter = formatter.Split()
 	}
 
-	formatted := formatter.String()
-	lines := strings.Split(formatted, "\n")
-
-	// Truncate if needed.
-	maxLines := collapsedMaxLines(len(lines))
-	if expanded {
-		maxLines = len(lines)
-	}
-
-	if len(lines) > maxLines && !expanded {
+	formatted, hidden := renderToolDiff(formatter, expanded)
+	if hidden > 0 {
 		truncMsg := sty.Tool.DiffTruncation.
 			Width(bodyWidth).
-			Render(fmt.Sprintf(assistantMessageTruncateFormat, len(lines)-maxLines))
-		formatted = truncMsg + "\n" + strings.Join(lines[:maxLines], "\n")
+			Render(fmt.Sprintf(assistantMessageTruncateFormat, hidden))
+		formatted = truncMsg + "\n" + formatted
 	}
 
 	// Add failed edits note if any exist.
@@ -1953,6 +2133,8 @@ func prettifyToolName(name string) string {
 		return "Job: Output"
 	case tools.JobKillToolName:
 		return "Job: Kill"
+	case tools.JobListToolName:
+		return "Job: List"
 	case tools.DownloadToolName:
 		return "Download"
 	case tools.EditToolName:

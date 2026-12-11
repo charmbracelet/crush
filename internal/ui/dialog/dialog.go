@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"slices"
 	"time"
 
 	"charm.land/bubbles/v2/key"
@@ -18,18 +19,56 @@ const (
 	defaultDialogHeight = 20
 	// titleContentHeight is the height of the title content line.
 	titleContentHeight = 1
-	// inputContentHeight is the height of the input content line.
-	inputContentHeight = 1
 )
 
-// CloseKey is the default key binding to close dialogs.
-var CloseKey = key.NewBinding(
-	key.WithKeys("esc", "alt+esc"),
-	key.WithHelp("esc", "exit"),
+// dialogHelp orders short help as main action, esc, then the rest, so a narrow help line drops optional hints first.
+func dialogHelp(action, esc key.Binding, rest ...key.Binding) []key.Binding {
+	return append([]key.Binding{action, esc}, rest...)
+}
+
+// upDownKey is the help entry for moving through a list. Lists match
+// their own up and down keys; this only describes them, the same way in
+// every dialog.
+func upDownKey(label string) key.Binding {
+	return key.NewBinding(
+		key.WithKeys("up", "down"),
+		key.WithHelp("↑/↓", label),
+	)
+}
+
+// escKey binds esc, and alt+esc which some terminals send for it, with a
+// help label saying what esc does at that point. Every dialog builds its
+// esc binding here so the keys cannot drift apart between dialogs.
+func escKey(label string) key.Binding {
+	return key.NewBinding(
+		key.WithKeys("esc", "alt+esc"),
+		key.WithHelp("esc", label),
+	)
+}
+
+var (
+	// CloseKey closes a dialog when nothing is lost by leaving.
+	CloseKey = escKey("exit")
+	// cancelKey is esc where leaving abandons something in progress,
+	// such as a sign-in, a rename or unsaved edits.
+	cancelKey = escKey("cancel")
+	// backKey is esc where it returns to the previous step rather than
+	// leaving the dialog.
+	backKey = escKey("back")
 )
 
 // Action represents an action taken in a dialog after handling a message.
 type Action any
+
+// Activates reports whether a click that returned action acted on
+// something.
+func Activates(action Action) bool {
+	switch action.(type) {
+	case nil:
+		return false
+	}
+	return true
+}
 
 // Dialog is a component that can be displayed on top of the UI.
 type Dialog interface {
@@ -191,7 +230,9 @@ func (d *Overlay) removeDialog(idx int) {
 		d.lastClosedID = d.dialogs[idx].ID()
 		d.lastClosedAt = time.Now()
 	}
-	d.dialogs = append(d.dialogs[:idx], d.dialogs[idx+1:]...)
+	// slices.Delete zeroes the vacated slot, so the closed dialog is not
+	// kept reachable through the backing array.
+	d.dialogs = slices.Delete(d.dialogs, idx, idx+1)
 	// Clear grace state when the front dialog changes.
 	if idx == len(d.dialogs) {
 		d.graceOpenedAt = time.Time{}
@@ -312,9 +353,26 @@ func DrawOnboardingCursor(scr uv.Screen, area uv.Rectangle, view string, cur *te
 
 // Draw renders the overlay and its dialogs.
 func (d *Overlay) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+	return d.draw(scr, area, area, "")
+}
+
+// DrawDocked renders the overlay like [Overlay.Draw], except the dialog with
+// the given ID draws into dockedArea instead of area. Use it for dialogs that
+// share the screen with the content behind them (e.g. the docked interactive
+// terminal) instead of covering it. The cursor, if any, comes from the
+// front-most dialog, matching [Overlay.Draw].
+func (d *Overlay) DrawDocked(scr uv.Screen, area, dockedArea uv.Rectangle, dockedID string) *tea.Cursor {
+	return d.draw(scr, area, dockedArea, dockedID)
+}
+
+func (d *Overlay) draw(scr uv.Screen, area, dockedArea uv.Rectangle, dockedID string) *tea.Cursor {
 	var cur *tea.Cursor
 	for _, dialog := range d.dialogs {
-		cur = dialog.Draw(scr, area)
+		drawArea := area
+		if dockedID != "" && dialog.ID() == dockedID {
+			drawArea = dockedArea
+		}
+		cur = dialog.Draw(scr, drawArea)
 	}
 	return cur
 }

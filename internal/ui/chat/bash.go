@@ -47,8 +47,8 @@ type BashToolRenderContext struct {
 // RenderTool implements the [ToolRenderer] interface.
 func (b *BashToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	cappedWidth := cappedMessageWidth(width)
-	if opts.IsPending() {
-		return pendingTool(sty, "Bash", opts.Anim, opts.Compact)
+	if opts.IsStreamingInput() {
+		return truncateToWidth(pendingTool(sty, "Bash", opts.Anim, opts.Compact), cappedWidth)
 	}
 
 	var params tools.BashParams
@@ -87,20 +87,18 @@ func (b *BashToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 	if params.RunInBackground {
 		options = append(options, "background", "true")
 	}
-	// Show how long the command ran (or has been running) beside the
-	// command: bash calls can take minutes and the bare header gives no
-	// sense of it.
-	if opts.Elapsed > 0 {
-		options = append(options, "took", common.FormatDuration(opts.Elapsed))
-	}
 
 	header := bashHeader(sty, opts, cappedWidth, params.Description, cmd, options)
 	if opts.Compact {
 		return header
 	}
 
-	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
-		return joinToolParts(header, earlyState)
+	if live, ok := toolLiveOutputContent(sty, opts, cappedWidth); ok {
+		return joinToolParts(header, live)
+	}
+
+	if block, ok := toolStateBlock(sty, opts, cappedWidth, header); ok {
+		return block
 	}
 
 	if !opts.HasResult() {
@@ -142,7 +140,7 @@ func bashHeader(sty *styles.Styles, opts *ToolRenderOpts, width int, description
 	}
 	// The command sits below the description, in the output's column.
 	indent := toolBodyLeftPaddingTotal
-	return header + "\n\n" + indentLines(toolParamList(sty, []string{cmd}, width-indent, &cmdOpts), indent)
+	return header + "\n\n" + indentLines(toolParamList(sty, cmd, nil, width-indent, &cmdOpts), indent)
 }
 
 // singleLine joins a multi-line command onto one line, dropping each
@@ -214,8 +212,8 @@ type JobOutputToolRenderContext struct {
 // RenderTool implements the [ToolRenderer] interface.
 func (j *JobOutputToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	cappedWidth := cappedMessageWidth(width)
-	if opts.IsPending() {
-		return pendingTool(sty, "Job", opts.Anim, opts.Compact)
+	if opts.IsStreamingInput() {
+		return truncateToWidth(pendingTool(sty, "Job", opts.Anim, opts.Compact), cappedWidth)
 	}
 
 	var params tools.JobOutputParams
@@ -266,8 +264,8 @@ type JobKillToolRenderContext struct{}
 // RenderTool implements the [ToolRenderer] interface.
 func (j *JobKillToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	cappedWidth := cappedMessageWidth(width)
-	if opts.IsPending() {
-		return pendingTool(sty, "Job", opts.Anim, opts.Compact)
+	if opts.IsStreamingInput() {
+		return truncateToWidth(pendingTool(sty, "Job", opts.Anim, opts.Compact), cappedWidth)
 	}
 
 	var params tools.JobKillParams
@@ -290,16 +288,73 @@ func (j *JobKillToolRenderContext) RenderTool(sty *styles.Styles, width int, opt
 	return renderJobTool(sty, opts, cappedWidth, "Kill", params.ShellID, description, content)
 }
 
+// -----------------------------------------------------------------------------
+// Job List Tool
+// -----------------------------------------------------------------------------
+
+// JobListToolMessageItem is a message item for job_list tool calls.
+type JobListToolMessageItem struct {
+	*baseToolMessageItem
+}
+
+var _ ToolMessageItem = (*JobListToolMessageItem)(nil)
+
+// NewJobListToolMessageItem creates a new [JobListToolMessageItem].
+func NewJobListToolMessageItem(
+	sty *styles.Styles,
+	toolCall message.ToolCall,
+	result *message.ToolResult,
+	canceled bool,
+) ToolMessageItem {
+	return newBaseToolMessageItem(sty, toolCall, result, &JobListToolRenderContext{}, canceled)
+}
+
+// JobListToolRenderContext renders job_list tool messages.
+type JobListToolRenderContext struct{}
+
+// RenderTool implements the [ToolRenderer] interface.
+func (j *JobListToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
+	cappedWidth := cappedMessageWidth(width)
+	if opts.IsStreamingInput() {
+		return pendingTool(sty, "Job", opts.Anim, opts.Compact)
+	}
+
+	var description, content string
+	if opts.HasResult() {
+		content = opts.Result.Content
+		var meta tools.JobListResponseMetadata
+		if opts.Result.Metadata != "" && json.Unmarshal([]byte(opts.Result.Metadata), &meta) == nil {
+			description = jobListSummary(meta.Jobs)
+		}
+	}
+	return renderJobTool(sty, opts, cappedWidth, "List", "", description, content)
+}
+
+// jobListSummary counts the running and finished jobs in a job_list result.
+func jobListSummary(jobs []tools.JobListEntry) string {
+	running := 0
+	for _, job := range jobs {
+		if job.Running {
+			running++
+		}
+	}
+	return fmt.Sprintf("%d running, %d finished", running, len(jobs)-running)
+}
+
 // renderJobTool renders a job-related tool with the common pattern:
 // header → nested check → early state → body.
 func renderJobTool(sty *styles.Styles, opts *ToolRenderOpts, width int, action, shellID, description, content string) string {
-	header := jobHeader(sty, opts.Status, action, shellID, description, width)
+	header := jobHeader(sty, opts, action, shellID, description, width)
 	if opts.Compact {
 		return header
 	}
 
-	if earlyState, ok := toolEarlyStateContent(sty, opts, width); ok {
-		return joinToolParts(header, earlyState)
+	if live, ok := toolLiveOutputContent(sty, opts, width); ok {
+		return joinToolParts(header, live)
+	}
+
+	if block, ok := toolStateBlock(sty, opts, width, header); ok {
+		return block
 	}
 
 	if content == "" {
@@ -311,15 +366,39 @@ func renderJobTool(sty *styles.Styles, opts *ToolRenderOpts, width int, action, 
 	return joinToolParts(header, body)
 }
 
-// jobHeader builds a header for job-related tools.
-// Format: "● Job (Action) PID shellID description..."
-func jobHeader(sty *styles.Styles, status ToolStatus, action, shellID, description string, width int) string {
-	icon := toolIcon(sty, status)
-	jobPart := sty.Tool.JobToolName.Render("Job")
-	actionPart := sty.Tool.JobAction.Render("(" + action + ")")
-	pidPart := sty.Tool.JobPID.Render("PID " + shellID)
+// renderTerminalTool renders an interactive terminal session row using
+// the same pattern as [renderJobTool].
+func renderTerminalTool(sty *styles.Styles, opts *ToolRenderOpts, width int, action, sessionID, description, content string) string {
+	header := terminalHeader(sty, opts.Status, action, sessionID, description, width)
+	if opts.Compact {
+		return header
+	}
 
-	prefix := fmt.Sprintf("%s %s %s %s", icon, jobPart, actionPart, pidPart)
+	if live, ok := toolLiveOutputContent(sty, opts, width); ok {
+		return joinToolParts(header, live)
+	}
+
+	if block, ok := toolStateBlock(sty, opts, width, header); ok {
+		return block
+	}
+
+	if content == "" {
+		return header
+	}
+
+	bodyWidth := width - toolBodyLeftPaddingTotal
+	body := sty.Tool.Body.Render(toolOutputPlainContent(sty, content, bodyWidth, opts.ExpandedContent))
+	return joinToolParts(header, body)
+}
+
+// terminalHeader builds the header for interactive terminal sessions:
+// "● Terminal Write ID <id> <detail>", with the action chip colored by
+// what the agent did to the session.
+func terminalHeader(sty *styles.Styles, status ToolStatus, action, sessionID, description string, width int) string {
+	icon := toolIcon(sty, status)
+	label := sty.Tool.JobToolName.Render("Terminal")
+	actionPart := terminalActionStyle(sty, action).Render(terminalActionLabel(action))
+	prefix := fmt.Sprintf("%s %s %s %s", icon, label, actionPart, sty.Tool.JobPID.Render("ID "+sessionID))
 
 	if description == "" {
 		return prefix
@@ -335,7 +414,88 @@ func jobHeader(sty *styles.Styles, status ToolStatus, action, shellID, descripti
 	return prefix + " " + sty.Tool.JobDescription.Render(truncatedDesc)
 }
 
+// terminalActionStyle picks the header style for a terminal action. Start
+// is green, write and paste carry the info accent, read stays muted, and
+// kill is red.
+func terminalActionStyle(sty *styles.Styles, action string) lipgloss.Style {
+	switch action {
+	case "start":
+		return sty.Tool.TerminalActionStart
+	case "write", "paste":
+		return sty.Tool.TerminalActionWrite
+	case "read":
+		return sty.Tool.TerminalActionRead
+	case "kill":
+		return sty.Tool.TerminalActionKill
+	default:
+		return sty.Tool.JobAction
+	}
+}
+
+// minJobPrefixWidth is the least of a job header's prefix ("● Job (…")
+// worth keeping beside its duration when the column is too narrow for both.
+const minJobPrefixWidth = 8
+
+// jobHeader builds a header for job-related tools.
+// Format: "● Job (Action) PID shellID description...", without the PID
+// part when shellID is empty.
+// A long-running call shows its duration, like every other tool header:
+// "description... (took=3s)".
+func jobHeader(sty *styles.Styles, opts *ToolRenderOpts, action, shellID, description string, width int) string {
+	icon := toolIcon(sty, opts.Status)
+	jobPart := sty.Tool.JobToolName.Render("Job")
+	actionPart := sty.Tool.JobAction.Render("(" + action + ")")
+	prefix := fmt.Sprintf("%s %s %s", icon, jobPart, actionPart)
+	if shellID != "" {
+		prefix += " " + sty.Tool.JobPID.Render("PID "+shellID)
+	}
+
+	// Match the other headers: the duration shows once the call has
+	// taken long enough to matter, and never loses its place to a
+	// long description.
+	var took string
+	if opts.Elapsed >= toolTimerThreshold {
+		took = " " + sty.Tool.ParamMain.Render("(took="+common.FormatDuration(opts.Elapsed)+")")
+	}
+
+	// In a column too narrow for the whole prefix, cut the prefix rather
+	// than the duration, unless too little of the prefix would remain.
+	if lipgloss.Width(prefix+took) > width {
+		if room := width - lipgloss.Width(took); took != "" && room >= minJobPrefixWidth {
+			return ansi.Truncate(prefix, room, "…") + took
+		}
+		return ansi.Truncate(prefix+took, max(1, width), "…")
+	}
+	if description == "" {
+		return prefix + took
+	}
+
+	availableWidth := width - lipgloss.Width(prefix+took) - 1
+	if availableWidth < 10 {
+		return prefix + took
+	}
+
+	truncatedDesc := ansi.Truncate(description, availableWidth, "…")
+	return prefix + " " + sty.Tool.JobDescription.Render(truncatedDesc) + took
+}
+
 // joinToolParts joins header and body with a blank line separator.
 func joinToolParts(header, body string) string {
 	return strings.Join([]string{header, "", body}, "\n")
+}
+
+// toolLiveOutputContent renders output streamed while a tool is still
+// running. When collapsed it shows the newest lines rather than the first,
+// since those are the ones still changing. Returns false when there is a
+// result or no visible live output yet.
+func toolLiveOutputContent(sty *styles.Styles, opts *ToolRenderOpts, width int) (string, bool) {
+	if opts.HasResult() || opts.LiveOutput == "" || opts.Status != ToolStatusRunning {
+		return "", false
+	}
+	bodyWidth := width - toolBodyLeftPaddingTotal
+	content := renderPlainToolOutput(sty, opts.LiveOutput, bodyWidth, opts.ExpandedContent, true)
+	if content == "" {
+		return "", false
+	}
+	return sty.Tool.Body.Render(content), true
 }

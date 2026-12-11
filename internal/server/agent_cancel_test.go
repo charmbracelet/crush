@@ -11,10 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/config"
+
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/backend"
+	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/google/uuid"
@@ -71,9 +74,13 @@ func (s *runCoordinator) RunAccepted(ctx context.Context, accept *agent.Accepted
 func (s *runCoordinator) BeginAccepted(sessionID string) *agent.AcceptedRun {
 	return nil
 }
+
 func (s *runCoordinator) Cancel(string) {}
-func (s *runCoordinator) CancelAll()    {}
-func (s *runCoordinator) IsBusy() bool  { return s.busy }
+
+func (s *runCoordinator) CancelAll() {}
+
+func (s *runCoordinator) IsBusy() bool { return s.busy }
+
 func (s *runCoordinator) IsSessionBusy(string) bool {
 	return false
 }
@@ -81,10 +88,26 @@ func (s *runCoordinator) QueuedPrompts(string) int          { return 0 }
 func (s *runCoordinator) QueuedPromptsList(string) []string { return nil }
 func (s *runCoordinator) ClearQueue(string)                 {}
 func (s *runCoordinator) AddNote(string, string)            {}
-func (s *runCoordinator) Summarize(context.Context, string) error {
+func (s *runCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
+	return compaction.Preview{}, nil
+}
+
+func (s *runCoordinator) ConfirmSummarize(context.Context, string, compaction.Preview) error {
 	return nil
 }
-func (s *runCoordinator) Model() agent.Model                            { return agent.Model{} }
+func (s *runCoordinator) DiscardSummarize(context.Context, string, string) error { return nil }
+func (s *runCoordinator) RestoreSummarize(context.Context, string) error         { return nil }
+func (s *runCoordinator) Summarize(context.Context, string, string) error {
+	return nil
+}
+func (s *runCoordinator) Model() agent.Model { return agent.Model{} }
+func (s *runCoordinator) SessionModel(context.Context, string) (agent.Model, error) {
+	return agent.Model{}, nil
+}
+
+func (s *runCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
 func (s *runCoordinator) UpdateModels(context.Context) error            { return nil }
 func (s *runCoordinator) GenerateTitle(context.Context, string, string) {}
 func (s *runCoordinator) SetHostContext(proto.HostContext)              {}
@@ -93,6 +116,11 @@ func (s *runCoordinator) HostContext() proto.HostContext                { return
 func (s *runCoordinator) SetMainAgent(agentName string) error {
 	s.lastMainAgentSet.Store(agentName)
 	return s.setMainAgentErr
+}
+
+func (s *runCoordinator) MainAgent() string {
+	name, _ := s.lastMainAgentSet.Load().(string)
+	return name
 }
 
 func (s *runCoordinator) capturedCtx() context.Context {

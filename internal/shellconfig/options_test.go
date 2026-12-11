@@ -180,6 +180,121 @@ func TestOption_UIExitBanner(t *testing.T) {
 	require.Contains(t, err.Error(), "expects default, compact, or none")
 }
 
+func TestOption_UINerdFonts(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "crushrc")
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`option ui nerd-fonts true`))
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+
+	ui := result["options"].(map[string]any)["tui"].(map[string]any)
+	require.Equal(t, true, ui["nerd_fonts"])
+
+	_, err = LoadShellConfig(t.Context(), path, []byte(`option ui nerd-fonts auto`))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "nerd-fonts expects true/false")
+}
+
+func TestOption_UIKeyGlyphs(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "crushrc")
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`option ui key-glyphs false`))
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+
+	ui := result["options"].(map[string]any)["tui"].(map[string]any)
+	require.Equal(t, false, ui["key_glyphs"])
+
+	_, err = LoadShellConfig(t.Context(), path, []byte(`option ui key-glyphs auto`))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "key-glyphs expects true/false")
+}
+
+func TestOption_Experimental(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "crushrc")
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`
+option experimental client-server true
+option experimental server-ready-timeout 30
+option experimental server-idle-timeout 0
+option experimental server-detach-grace 5
+`))
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+
+	exp := result["options"].(map[string]any)["experimental"].(map[string]any)
+	require.Equal(t, true, exp["client_server"])
+	require.EqualValues(t, 30, exp["server_ready_timeout"])
+	require.EqualValues(t, 0, exp["server_idle_timeout"])
+	require.EqualValues(t, 5, exp["server_detach_grace"])
+
+	_, err = LoadShellConfig(t.Context(), path, []byte(`option experimental server-idle-timeout -1`))
+	require.Error(t, err)
+	_, err = LoadShellConfig(t.Context(), path, []byte(`option experimental bogus 1`))
+	require.Error(t, err)
+}
+
+func TestOption_Compaction(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "crushrc")
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`
+option compaction tail-tokens 40000
+option compaction prune-tool-results false
+option compaction observe-memory true
+`))
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+
+	compaction := result["options"].(map[string]any)["compaction"].(map[string]any)
+	require.EqualValues(t, 40000, compaction["tail_tokens"])
+	require.Equal(t, false, compaction["prune_tool_results"])
+	require.Equal(t, true, compaction["observe_memory"])
+
+	for script, want := range map[string]string{
+		"option compaction tail-tokens -1":           "expects a non-negative number of tokens",
+		"option compaction tail-tokens lots":         "expects a non-negative number of tokens",
+		"option compaction prune-tool-results maybe": "prune-tool-results expects true/false",
+		"option compaction observe-memory":           "usage: option compaction",
+		"option compaction bogus 1":                  `unknown key "bogus"`,
+	} {
+		_, err := LoadShellConfig(t.Context(), path, []byte(script))
+		require.ErrorContains(t, err, want, script)
+	}
+}
+
+func TestOption_UITimestamps(t *testing.T) {
+	t.Parallel()
+
+	for _, value := range []string{"12h", "24h", "off"} {
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+
+			path := filepath.Join(t.TempDir(), "crushrc")
+			data, err := LoadShellConfig(t.Context(), path, []byte("option ui timestamps "+value))
+			require.NoError(t, err)
+			var result map[string]any
+			require.NoError(t, json.Unmarshal(data, &result))
+			ui := result["options"].(map[string]any)["tui"].(map[string]any)
+			require.Equal(t, value, ui["timestamps"])
+		})
+	}
+	path := filepath.Join(t.TempDir(), "crushrc")
+	_, err := LoadShellConfig(t.Context(), path, []byte("option ui timestamps auto"))
+	require.ErrorContains(t, err, "expects 12h, 24h, or off")
+}
+
 func TestOption_BoolShorthand(t *testing.T) {
 	t.Parallel()
 
@@ -273,4 +388,54 @@ func TestOption_RequestTimeoutInvalid(t *testing.T) {
 	_, err := LoadShellConfig(t.Context(), path, []byte(script))
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "expects a number of seconds")
+}
+
+func TestOption_Prompt(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	script := `option prompt coder /etc/crush/coder.md.tpl
+option prompt summary /etc/crush/summary.md`
+	path := filepath.Join(dir, "crushrc")
+
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+
+	prompts := result["options"].(map[string]any)["prompts"].(map[string]any)
+	require.Equal(t, "/etc/crush/coder.md.tpl", prompts["coder"])
+	require.Equal(t, "/etc/crush/summary.md", prompts["summary"])
+}
+
+// The config is a shell script, so bash expands ~ before the builtin runs.
+func TestOption_PromptExpandsTilde(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	script := `HOME=/home/someone
+option prompt coder ~/coder.md.tpl`
+	path := filepath.Join(dir, "crushrc")
+
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+
+	prompts := result["options"].(map[string]any)["prompts"].(map[string]any)
+	require.Equal(t, "/home/someone/coder.md.tpl", prompts["coder"])
+}
+
+func TestOption_PromptMissingPath(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	script := `option prompt coder`
+	path := filepath.Join(dir, "crushrc")
+
+	_, err := LoadShellConfig(t.Context(), path, []byte(script))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "usage: option prompt")
 }

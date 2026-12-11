@@ -40,7 +40,7 @@ type TodosToolRenderContext struct{}
 // RenderTool implements the [ToolRenderer] interface.
 func (t *TodosToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	cappedWidth := cappedMessageWidth(width)
-	if opts.IsPending() {
+	if opts.IsStreamingInput() {
 		return pendingTool(sty, "To-Do", opts.Anim, opts.Compact)
 	}
 
@@ -124,8 +124,8 @@ func (t *TodosToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 		return header
 	}
 
-	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
-		return joinToolParts(header, earlyState)
+	if block, ok := toolStateBlock(sty, opts, cappedWidth, header); ok {
+		return block
 	}
 
 	if body == "" {

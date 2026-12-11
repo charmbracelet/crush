@@ -78,6 +78,24 @@ func TestLoadDataDirEnv(t *testing.T) {
 	})
 }
 
+func TestLoad_ProjectCrushrcCountsAsConfigured(t *testing.T) {
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	t.Setenv("OPENAI_API_KEY", "test-key")
+
+	workDir := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(workDir, "crushrc"),
+		[]byte(`provider add openai --api-key "$OPENAI_API_KEY"`+"\n"),
+		0o644,
+	))
+
+	store, err := Load(t.Context(), workDir, "", false)
+	require.NoError(t, err)
+	require.False(t, store.ShouldOnboard(), "an explicit project crushrc must count as setup")
+}
+
 func TestLookupConfigs_BoundedByProject(t *testing.T) {
 	// Force GlobalConfig and GlobalConfigData to point at locations we
 	// control so they can be present in the result without polluting
@@ -304,6 +322,7 @@ func TestConfig_setDefaults(t *testing.T) {
 		require.Empty(t, cfg.Options.TUI.DiffMode)
 		require.Equal(t, ScrollbarDefault, cfg.Options.TUI.Scrollbar)
 		require.Equal(t, ExitBannerDefault, cfg.Options.TUI.ExitBanner)
+		require.Equal(t, TimestampFormat24Hour, cfg.Options.TUI.Timestamps)
 		for _, path := range defaultContextPaths {
 			require.Contains(t, cfg.Options.ContextPaths, path)
 		}
@@ -322,11 +341,13 @@ func TestConfig_setDefaults(t *testing.T) {
 		cfg.Options.TUI.DiffMode = DiffModeSplit
 		cfg.Options.TUI.Scrollbar = ScrollbarNever
 		cfg.Options.TUI.ExitBanner = ExitBannerCompact
+		cfg.Options.TUI.Timestamps = TimestampFormatOff
 		cfg.setDefaults(workingDir, "")
 
 		require.Equal(t, DiffModeSplit, cfg.Options.TUI.DiffMode)
 		require.Equal(t, ScrollbarNever, cfg.Options.TUI.Scrollbar)
 		require.Equal(t, ExitBannerCompact, cfg.Options.TUI.ExitBanner)
+		require.Equal(t, TimestampFormatOff, cfg.Options.TUI.Timestamps)
 	})
 
 	t.Run("prunes orphaned OAuth token MCP entries but keeps real ones", func(t *testing.T) {
@@ -457,6 +478,56 @@ func TestConfig_setDefaults(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, filepath.Join(subEval, defaultDataDirectory), gotEval)
 	})
+
+	t.Run("does not climb out of git worktree spelled in different case", func(t *testing.T) {
+		if _, err := exec.LookPath("git"); err != nil {
+			t.Skip("git not available")
+		}
+
+		parent := t.TempDir()
+
+		// Stray .crush above the worktree root.
+		require.NoError(t, os.Mkdir(filepath.Join(parent, defaultDataDirectory), 0o755))
+
+		worktree := filepath.Join(parent, "Worktree")
+		require.NoError(t, os.Mkdir(worktree, 0o755))
+
+		gitInit := exec.CommandContext(t.Context(), "git", "init", "-q")
+		gitInit.Dir = worktree
+		require.NoError(t, gitInit.Run())
+
+		// On a case-insensitive filesystem (the macOS default) this
+		// spelling opens the same worktree, while git reports its root
+		// with the on-disk case.
+		variant := filepath.Join(parent, "worktree")
+		if _, err := os.Stat(variant); err != nil {
+			t.Skip("filesystem is case-sensitive")
+		}
+
+		cfg := &Config{}
+		cfg.setDefaults(variant, "")
+
+		require.Equal(t, filepath.Join(variant, defaultDataDirectory), cfg.Options.DataDirectory)
+	})
+}
+
+// TestLoad_WalkLimitsFollowWorkingDir guards that the git check behind the
+// non-git walk limits looks at the workspace, not the process cwd.
+func TestLoad_WalkLimitsFollowWorkingDir(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	plain, _ := isolateLoadEnv(t)
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	repo := t.TempDir()
+	gitInit := exec.CommandContext(t.Context(), "git", "init", "-q")
+	gitInit.Dir = repo
+	require.NoError(t, gitInit.Run())
+
+	t.Chdir(plain)
+	require.Nil(t, loadIsolated(t, repo).Config().Tools.Ls.MaxDepth)
+	t.Chdir(repo)
+	require.NotNil(t, loadIsolated(t, plain).Config().Tools.Ls.MaxDepth)
 }
 
 func TestConfig_configureProviders(t *testing.T) {
@@ -870,7 +941,7 @@ func TestConfig_setupAgentsWithDisabledTools(t *testing.T) {
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
 
-	assert.Equal(t, []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "bash", "crush_info", "crush_logs", "job_output", "job_kill", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_restart", "lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "lsp_rename", "lsp_replace_symbol", "fetch", "agentic_fetch", "glob", "ls", "question", "sourcegraph", "todos", "view", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "bash", "crush_info", "crush_logs", "job_output", "job_kill", "job_list", "terminal", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_restart", "lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "lsp_rename", "lsp_replace_symbol", "fetch", "agentic_fetch", "glob", "ls", "question", "sourcegraph", "todos", "view", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)
@@ -879,6 +950,25 @@ func TestConfig_setupAgentsWithDisabledTools(t *testing.T) {
 	planAgent, ok := cfg.Agents[AgentPlan]
 	require.True(t, ok)
 	assert.Equal(t, []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "glob", "ls", "question", "sourcegraph", "view"}, planAgent.AllowedTools)
+}
+
+func TestConfig_setupAgentsWithSubagentsDisabled(t *testing.T) {
+	cfg := &Config{
+		Options: &Options{
+			DisableSubagents: true,
+			DisabledTools:    []string{"edit"},
+		},
+	}
+
+	cfg.SetupAgents()
+	coderAgent, ok := cfg.Agents[AgentCoder]
+	require.True(t, ok)
+	assert.Equal(t, []string{"bash", "crush_info", "crush_logs", "job_output", "job_kill", "job_list", "terminal", "download", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_restart", "lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "lsp_rename", "lsp_replace_symbol", "fetch", "glob", "grep", "ls", "question", "sourcegraph", "todos", "view", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"edit"}, cfg.Options.DisabledTools)
+
+	planAgent, ok := cfg.Agents[AgentPlan]
+	require.True(t, ok)
+	assert.Equal(t, []string{"lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "glob", "grep", "ls", "question", "sourcegraph", "view"}, planAgent.AllowedTools)
 }
 
 func TestConfig_setupAgentsWithEveryReadOnlyToolDisabled(t *testing.T) {
@@ -902,7 +992,7 @@ func TestConfig_setupAgentsWithEveryReadOnlyToolDisabled(t *testing.T) {
 	cfg.SetupAgents()
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
-	assert.Equal(t, []string{"agent_dispatch", "agent_send", "agent_status", "agent_stop", "crush_info", "crush_logs", "job_output", "job_kill", "download", "edit", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_restart", "lsp_rename", "lsp_replace_symbol", "fetch", "agentic_fetch", "question", "todos", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"agent_dispatch", "agent_send", "agent_status", "agent_stop", "crush_info", "crush_logs", "job_output", "job_kill", "job_list", "terminal", "download", "edit", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_restart", "lsp_rename", "lsp_replace_symbol", "fetch", "agentic_fetch", "question", "todos", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)
@@ -2831,4 +2921,54 @@ func TestNormalizeProviderType(t *testing.T) {
 	} {
 		require.Equal(t, want, NormalizeProviderType(in), string(in))
 	}
+}
+
+func TestConfig_PromptOverrides(t *testing.T) {
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "crushrc")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("option prompt coder /etc/crush/coder.md.tpl\n"), 0o644))
+
+	cfg, err := Init(t.Context(), dir, "", false)
+	require.NoError(t, err)
+	require.Equal(t, "/etc/crush/coder.md.tpl", cfg.Config().Options.Prompts["coder"])
+}
+
+// A typo'd prompt name must stop startup rather than silently leaving the
+// built-in prompt in place.
+func TestConfig_PromptOverrideUnknownNameFails(t *testing.T) {
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "crushrc")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("option prompt codr /etc/crush/coder.md.tpl\n"), 0o644))
+
+	_, err := Init(t.Context(), dir, "", false)
+	require.ErrorContains(t, err, `unknown prompt "codr"`)
+}
+
+// A relative prompt path belongs to the config file that set it, so a global
+// config means the same file in every project.
+func TestConfig_PromptPathsAnchorToTheirConfigFile(t *testing.T) {
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	globalDir := t.TempDir()
+	t.Setenv("CRUSH_GLOBAL_CONFIG", globalDir)
+	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+
+	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "crushrc"), []byte(
+		"option prompt summary prompts/summary.md\noption prompt title prompts/title.md\n"), 0o644))
+
+	project := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(project, "crush.json"), []byte(
+		`{"options":{"prompts":{"coder":".crush/coder.md.tpl","title":"~/title.md","task":"$TASK_PROMPT"}}}`), 0o644))
+
+	cfg, err := Init(t.Context(), project, "", false)
+	require.NoError(t, err)
+
+	prompts := cfg.Config().Options.Prompts
+	require.Equal(t, filepath.Join(globalDir, "prompts", "summary.md"), prompts["summary"])
+	require.Equal(t, filepath.Join(project, ".crush", "coder.md.tpl"), prompts["coder"])
+	require.Equal(t, "~/title.md", prompts["title"], "the project wins, and ~ is expanded on read")
+	require.Equal(t, "$TASK_PROMPT", prompts["task"], "$VARS are expanded on read")
 }

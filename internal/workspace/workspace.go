@@ -13,6 +13,7 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/commands"
+	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/lsp"
@@ -115,8 +116,20 @@ type LSPEvent struct {
 	DiagnosticCount int
 }
 
-// AgentModel holds the model information exposed to the UI.
+// AgentStatus is the agent's readiness, busy state and model taken from a
+// single snapshot. Busy and Model are only set when ReadyErr is nil.
+type AgentStatus struct {
+	ReadyErr error
+	Busy     bool
+	Model    AgentModel
+}
+
+// AgentModel holds the active agent and its model, as exposed to the UI.
 type AgentModel struct {
+	// Agent names the active agent (config.AgentCoder or config.AgentPlan),
+	// which every client of a server workspace shares. Empty when unknown,
+	// as with a server too old to report it.
+	Agent      string
 	CatwalkCfg catwalk.Model
 	ModelCfg   config.SelectedModel
 }
@@ -173,10 +186,25 @@ type Workspace interface {
 	AgentReadyErr() error
 	AgentQueuedPrompts(sessionID string) int
 	AgentQueuedPromptsList(sessionID string) []string
+	// AgentRunningBackgroundJobs reports how many background shells the
+	// agent has running for the session's tree.
+	AgentRunningBackgroundJobs(sessionID string) int
 	AgentClearQueue(sessionID string)
 	AgentSetMain(agentID string) error
-	AgentSummarize(ctx context.Context, sessionID string) error
+	AgentSummarize(ctx context.Context, sessionID, instructions string) error
+	// AgentRestoreSummarize undoes the session's most recent compaction,
+	// bringing back the messages its checkpoint replaced.
+	AgentRestoreSummarize(ctx context.Context, sessionID string) error
+	// AgentSummarizePreview writes a checkpoint the user can accept or discard.
+	AgentSummarizePreview(ctx context.Context, sessionID, instructions string) (compaction.Preview, error)
+	AgentConfirmSummarize(ctx context.Context, sessionID string, preview compaction.Preview) error
+	AgentDiscardSummarize(ctx context.Context, sessionID, checkpointID string) error
 	UpdateAgentModel(ctx context.Context) error
+	SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error
+	// AgentSessionStatus reports whether a session is busy and the model
+	// it runs on, which may differ from AgentModel's default. The model is
+	// zero when unknown.
+	AgentSessionStatus(sessionID string) (busy bool, model AgentModel)
 	InitCoderAgent(ctx context.Context) error
 	InitCoderAgentNonInteractive(ctx context.Context) error
 	GetDefaultSmallModel(providerID string) config.SelectedModel
@@ -202,11 +230,13 @@ type Workspace interface {
 
 	// Questions
 	//
-	// QuestionAnswer resolves the pending question with responses.
-	QuestionAnswer(responses []question.Answer) bool
+	// QuestionAnswer submits responses to the pending question batch
+	// with the given ID.
+	QuestionAnswer(batchID string, responses []question.Answer) bool
 
-	// QuestionCancel cancels the pending question.
-	QuestionCancel() bool
+	// QuestionCancel cancels the pending question batch with the
+	// given ID.
+	QuestionCancel(batchID string) bool
 
 	// Pinentry
 	//
@@ -223,6 +253,12 @@ type Workspace interface {
 	// is pending.
 	SSHRespond(id, secret string) bool
 	SSHCancel(id string) bool
+	// Terminal
+	//
+	// PersistShellCommand stores a user-run shell command result as a user
+	// message, like bang-mode commands. Remote workspaces send it to the
+	// server, where the session database lives.
+	PersistShellCommand(ctx context.Context, sessionID, command, output string, exitCode int) error
 
 	// FileTracker
 	FileTrackerRecordRead(ctx context.Context, sessionID, path string)
@@ -240,6 +276,7 @@ type Workspace interface {
 
 	// Config (read-only data)
 	Config() *config.Config
+	ShouldOnboard() bool
 	WorkingDir() string
 	GitBranch(ctx context.Context) (string, error)
 	Resolver() config.VariableResolver

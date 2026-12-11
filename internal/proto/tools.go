@@ -137,6 +137,13 @@ type LSParams struct {
 	Ignore []string `json:"ignore"`
 }
 
+// TerminalToolName is the name of the interactive terminal tool.
+const TerminalToolName = tools.TerminalToolName
+
+// TerminalPermissionsParams represents the permission parameters for the
+// terminal tool.
+type TerminalPermissionsParams = tools.TerminalPermissionsParams
+
 // LSPermissionsParams represents the permission parameters for the ls tool.
 type LSPermissionsParams = tools.LSPermissionsParams
 
@@ -180,6 +187,13 @@ type MultiEditResponseMetadata struct {
 	NewContent   string `json:"new_content,omitempty"`
 	EditsApplied int    `json:"edits_applied"`
 }
+
+// ReplaceSymbolToolName is the name of the lsp_replace_symbol tool.
+const ReplaceSymbolToolName = tools.ReplaceSymbolToolName
+
+// ReplaceSymbolPermissionsParams represents the permission parameters for the
+// lsp_replace_symbol tool.
+type ReplaceSymbolPermissionsParams = tools.ReplaceSymbolPermissionsParams
 
 const SourcegraphToolName = "sourcegraph"
 

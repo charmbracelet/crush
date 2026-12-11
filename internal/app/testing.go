@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/terminal"
 )
 
 // NewForTest constructs a minimal [App] suitable for in-process tests
@@ -30,12 +31,14 @@ func NewForTest(ctx context.Context) *App {
 	app := &App{
 		Permissions:        permission.NewPermissionService("", nil, nil),
 		Questions:          question.NewService(),
+		Terminal:           terminal.NewService(),
 		globalCtx:          ctx,
 		events:             pubsub.NewCoalescingBroker(eventCoalesceKey),
 		serviceEventsWG:    &sync.WaitGroup{},
 		tuiWG:              &sync.WaitGroup{},
 		agentNotifications: pubsub.NewBroker[notify.Notification](),
 		runCompletions:     pubsub.NewBroker[notify.RunComplete](),
+		toolProgress:       pubsub.NewCoalescingBroker(toolProgressCoalesceKey),
 	}
 
 	eventsCtx, cancel := context.WithCancel(ctx)
@@ -48,10 +51,16 @@ func NewForTest(ctx context.Context) *App {
 		app.Questions.Subscribe)
 	app.subscribeMustDeliver(eventsCtx, "question-notifications",
 		app.Questions.SubscribeNotifications)
+	app.subscribeMustDeliver(eventsCtx, "terminal-sessions",
+		app.Terminal.Subscribe)
+	app.subscribeMustDeliver(eventsCtx, "terminal-calls",
+		app.Terminal.SubscribeCalls)
 	app.subscribe(eventsCtx, "agent-notifications",
 		app.agentNotifications.Subscribe)
 	app.subscribe(eventsCtx, "run-completions",
 		app.runCompletions.Subscribe)
+	app.subscribe(eventsCtx, "tool-progress",
+		app.toolProgress.Subscribe)
 	app.cleanupFuncs = append(app.cleanupFuncs, func(context.Context) error {
 		cancel()
 		app.serviceEventsWG.Wait()

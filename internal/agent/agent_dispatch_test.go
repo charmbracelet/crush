@@ -161,6 +161,14 @@ func TestCancelOnSubAgentSessionStopsIt(t *testing.T) {
 	c.Cancel(entry.SessionID)
 	require.True(t, entry.awaitSettled(2*time.Second))
 	require.Equal(t, dispatchStopped, entry.snapshot().State)
+
+	// The stopped sub-agent reports to the parent in the background. Wait
+	// for that write, so it does not land on a database being torn down,
+	// which Windows refuses to delete while it is still open.
+	require.Eventually(t, func() bool {
+		msgs, err := env.messages.List(t.Context(), parent.ID)
+		return err == nil && len(msgs) == 1 && len(msgs[0].SubAgentReports()) == 1
+	}, 2*time.Second, 20*time.Millisecond)
 }
 
 func TestCancelAllStopsSubAgentsWithoutReporting(t *testing.T) {

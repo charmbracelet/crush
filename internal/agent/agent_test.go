@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -30,7 +31,7 @@ func TestMain(m *testing.M) {
 }
 
 var modelPairs = []modelPair{
-	{"deepseek-v4", hyperBuilder("deepseek-v4-pro-0813"), hyperBuilder("deepseek-v4-flash-0731")},
+	{"prism-flash", hyperBuilder("prism-flash"), hyperBuilder("prism-flash")},
 }
 
 func getModels(t *testing.T, r *vcr.Recorder, pair modelPair) (fantasy.LanguageModel, fantasy.LanguageModel) {
@@ -653,7 +654,7 @@ func BenchmarkBuildSummaryPrompt(b *testing.B) {
 		b.Run(tc.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for range b.N {
-				_ = buildSummaryPrompt(todos)
+				_ = buildSummaryPrompt(todos, "", "", "", "")
 			}
 		})
 	}
@@ -1108,6 +1109,60 @@ func TestPreparePrompt_ResultBeforeAssistant(t *testing.T) {
 	require.Equal(t, 1, resultCount, "result must be emitted exactly once")
 }
 
+// A transcript can hold two results for one call, and providers accept one.
+// The usual cause is an "interrupted" error settled while the call still ran,
+// then its real result. Another process sharing the database can store them
+// the other way round, so a stored error never shadows a later result.
+func TestPreparePrompt_DuplicateResultsKeepTheRealOne(t *testing.T) {
+	t.Parallel()
+	stale := message.ToolResult{ToolCallID: "call_X", Name: "bash", Content: interruptedToolCallResult, IsError: true}
+	output := message.ToolResult{ToolCallID: "call_X", Name: "bash", Content: "real output"}
+	failure := message.ToolResult{ToolCallID: "call_X", Name: "bash", Content: "exit status 1", IsError: true}
+	for name, tc := range map[string]struct {
+		stored []message.ToolResult
+		want   fantasy.ToolResultOutputContent
+	}{
+		"stale then output":  {[]message.ToolResult{stale, output}, fantasy.ToolResultOutputContentText{Text: "real output"}},
+		"output then stale":  {[]message.ToolResult{output, stale}, fantasy.ToolResultOutputContentText{Text: "real output"}},
+		"stale then failure": {[]message.ToolResult{stale, failure}, fantasy.ToolResultOutputContentError{Error: errors.New("exit status 1")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := testEnv(t)
+			agent := testSessionAgent(env, nil, nil, "test prompt").(*sessionAgent)
+			ctx := t.Context()
+			sess, err := env.sessions.Create(ctx, "test")
+			require.NoError(t, err)
+
+			_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+				Role:  message.Assistant,
+				Parts: []message.ContentPart{message.ToolCall{ID: "call_X", Name: "bash", Input: `{}`, Finished: true}},
+			})
+			require.NoError(t, err)
+			for _, tr := range tc.stored {
+				_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{Role: message.Tool, Parts: []message.ContentPart{tr}})
+				require.NoError(t, err)
+			}
+
+			msgs, err := env.messages.List(ctx, sess.ID)
+			require.NoError(t, err)
+			history, _ := agent.preparePrompt(msgs, false, false)
+			requireToolCallAdjacency(t, history)
+
+			var sent []fantasy.ToolResultPart
+			for _, msg := range history {
+				for _, part := range msg.Content {
+					if tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part); ok {
+						sent = append(sent, tr)
+					}
+				}
+			}
+			require.Len(t, sent, 1, "each call must get exactly one result")
+			require.Equal(t, tc.want, sent[0].Output)
+		})
+	}
+}
+
 func TestPreparePrompt_BundledResultsAcrossAssistants(t *testing.T) {
 	// A single tool message can hold results for calls issued by different
 	// assistant messages. Each assistant must be followed by its own
@@ -1383,4 +1438,24 @@ func TestProviderRetryLogFields(t *testing.T) {
 			"status_code", 503,
 		}, fields)
 	})
+}
+
+func TestMarkLastToolForCacheLeavesSharedToolsUntouched(t *testing.T) {
+	t.Parallel()
+
+	first, second := &sleepTool{}, &sleepTool{}
+	shared := []fantasy.AgentTool{first, second}
+	opts := fantasy.ProviderOptions{"anthropic": nil}
+
+	marked := markLastToolForCache(shared, opts)
+	require.Equal(t, opts, marked[1].ProviderOptions())
+	require.Nil(t, marked[0].ProviderOptions())
+	require.Same(t, second, shared[1])
+	require.Nil(t, second.ProviderOptions())
+
+	// After the last tool drops out, only the new last tool carries a marker.
+	marked = markLastToolForCache(shared[:1], opts)
+	require.Equal(t, opts, marked[0].ProviderOptions())
+	require.Nil(t, first.ProviderOptions())
+	require.Nil(t, second.ProviderOptions())
 }

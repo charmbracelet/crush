@@ -207,8 +207,7 @@ func TestResolveModelOverrideRidesNonReasoningSubDefault(t *testing.T) {
 	t.Parallel()
 	c, _ := newOverrideTestCoordinator(t)
 
-	small := c.subAgentModels().Small
-	c.models.Set(coordinatorModels{large: small, subLarge: small, small: small})
+	c.cfg.OverridePreferredModel(config.SelectedModelTypeLarge, c.subAgentModels().Small.ModelCfg)
 
 	_, ok, refusal := c.resolveModelOverride(AgentDispatchParams{Reasoning: "on"}, Model{})
 	require.True(t, ok)
@@ -219,7 +218,7 @@ func TestOverrideDispatchAgent(t *testing.T) {
 	t.Parallel()
 	c, _ := newOverrideTestCoordinator(t)
 	ctx := t.Context()
-	parent := c.mainModels().Large
+	const parent = "parent-session"
 
 	agents, err := c.taskAgents(ctx, false)
 	require.NoError(t, err)
@@ -238,12 +237,19 @@ func TestOverrideDispatchAgent(t *testing.T) {
 
 	// The override model is shared, so a second dispatch on the same
 	// selection reuses the build instead of rebuilding the provider.
+	builds := len(c.builds)
 	_, _, _, refusal = c.overrideDispatchAgent(ctx, accessRead, AgentDispatchParams{
 		Model:    "other-model",
 		Provider: "other",
 	}, parent)
 	require.Empty(t, refusal)
-	require.Len(t, c.overrideModels, 1)
+	require.Len(t, c.builds, builds)
+
+	// Without an override a parent on the default keeps the shared agent.
+	agent, _, ok, refusal = c.overrideDispatchAgent(ctx, accessRead, AgentDispatchParams{}, parent)
+	require.Empty(t, refusal)
+	require.False(t, ok)
+	require.Nil(t, agent)
 
 	_, _, _, refusal = c.overrideDispatchAgent(ctx, accessRead, AgentDispatchParams{
 		Provider: "other",
@@ -257,14 +263,18 @@ func TestOverrideModelRefreshedOnRebuild(t *testing.T) {
 	c, _ := newOverrideTestCoordinator(t)
 	ctx := t.Context()
 
-	entry, err := c.overrideModel(config.SelectedModel{Provider: "other", Model: "other-model"})
-	require.NoError(t, err)
-	first := entry.current(c)
+	sel := config.SelectedModel{Provider: "other", Model: "other-model"}
+	current := func() Model {
+		m, err := c.selectionModel(sel, true)
+		require.NoError(t, err)
+		return m
+	}
+	first := current()
 	require.Equal(t, "other-model", first.ModelCfg.Model)
-	require.Equal(t, fmt.Sprintf("%p", first.Model), fmt.Sprintf("%p", entry.current(c).Model), "no rebuild without a refresh")
+	require.Equal(t, fmt.Sprintf("%p", first.Model), fmt.Sprintf("%p", current().Model), "no rebuild without a refresh")
 
 	require.NoError(t, c.rebuildModels(ctx))
-	second := entry.current(c)
+	second := current()
 	require.Equal(t, "other-model", second.ModelCfg.Model)
 	require.NotEqual(t, fmt.Sprintf("%p", first.Model), fmt.Sprintf("%p", second.Model),
 		"a rebuild must produce a fresh build, not the pre-rebuild one")
@@ -275,9 +285,10 @@ func TestOverrideModelFailureIsNotCached(t *testing.T) {
 	t.Parallel()
 	c, _ := newOverrideTestCoordinator(t)
 
-	_, err := c.overrideModel(config.SelectedModel{Provider: "nope", Model: "x"})
+	builds := len(c.builds)
+	_, err := c.selectionModel(config.SelectedModel{Provider: "nope", Model: "x"}, true)
 	require.Error(t, err)
-	require.Empty(t, c.overrideModels)
+	require.Len(t, c.builds, builds)
 }
 
 func dispatchOverrideCall(t *testing.T, id, label, access, model, provider string) message.ToolCall {
@@ -331,11 +342,8 @@ func TestDispatchToolRunsOverrideModel(t *testing.T) {
 	c, env := newOverrideTestCoordinator(t)
 	ctx := t.Context()
 
-	// A parent model gives a model-only override a provider to inherit.
-	agents, err := c.taskAgents(ctx, false)
-	require.NoError(t, err)
-
-	tool, err := c.agentDispatchTool(ctx, config.AgentCoder, agents[accessRead].Model)
+	// The parent session's model gives a model-only override a provider.
+	tool, err := c.agentDispatchTool(ctx, config.AgentCoder)
 	require.NoError(t, err)
 
 	parent, err := env.sessions.Create(ctx, "parent")
@@ -461,13 +469,6 @@ func TestRehydrateDispatchRestoresModelOverride(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// The parent the session has now runs on "other", so a parent fallback
-	// would resolve "crash" onto the wrong provider and fail.
-	c.mainAgent = &mockSessionAgent{model: Model{
-		Model:    c.mainModels().Large.Model,
-		ModelCfg: config.SelectedModel{Provider: "other", Model: "other-model"},
-	}}
-
 	for _, callID := range []string{"c1", "c2", "c3"} {
 		childID := env.sessions.CreateAgentToolSessionID(firstAssistant.ID, callID)
 		_, err := env.sessions.CreateTaskSession(ctx, childID, parent.ID, "Subagent")
@@ -500,6 +501,19 @@ func TestRehydrateDispatchRestoresModelOverride(t *testing.T) {
 	require.Equal(t, "other-model", entry.agent.Model().ModelCfg.Model)
 	require.Equal(t, "other", entry.agent.Model().ModelCfg.Provider)
 
+	// A reasoning override rides the session's selection, keeping its
+	// configured settings, instead of rebuilding a bare selection from the
+	// recorded model.
+	entry, err = c.rehydrateDispatch(ctx, parent.ID, "thunk")
+	require.NoError(t, err)
+	want := c.subAgentModels().Large.ModelCfg
+	want.ReasoningEffort = "high"
+	require.Equal(t, want, entry.agent.Model().ModelCfg, "a reasoning override keeps the default selection's settings")
+
+	// The parent session runs on "other" by now, so a parent fallback would
+	// resolve "crash" onto the wrong provider and fail.
+	require.NoError(t, c.SetSessionModel(ctx, parent.ID, config.SelectedModel{Provider: "other", Model: "other-model"}))
+
 	// The metadata records the resolved provider, so the parent running on
 	// "other" by now does not matter.
 	entry, err = c.rehydrateDispatch(ctx, parent.ID, "mono")
@@ -520,15 +534,6 @@ func TestRehydrateDispatchRestoresModelOverride(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "other-model", entry.agent.Model().ModelCfg.Model)
 	require.Equal(t, "other", entry.agent.Model().ModelCfg.Provider)
-
-	// A reasoning override rides the default selection, keeping its
-	// configured settings, instead of rebuilding a bare selection from the
-	// recorded model.
-	entry, err = c.rehydrateDispatch(ctx, parent.ID, "thunk")
-	require.NoError(t, err)
-	want := c.subAgentModels().Large.ModelCfg
-	want.ReasoningEffort = "high"
-	require.Equal(t, want, entry.agent.Model().ModelCfg, "a reasoning override keeps the default selection's settings")
 
 	// A dispatch whose model no longer resolves is not silently resumed on
 	// the session default.
@@ -593,20 +598,20 @@ func TestModelOverrideSkipsDisabledProvider(t *testing.T) {
 	_, _, refusal := c.resolveModelOverride(AgentDispatchParams{Model: "other-model", Provider: "other"}, Model{})
 	require.Equal(t, `provider "other" is not available; use one of: mock`, refusal)
 
-	catalog := dispatchModelCatalog(cfg, Model{})
+	catalog := dispatchModelCatalog(cfg)
 	require.NotContains(t, catalog, "other")
 	require.Contains(t, catalog, "- `mock`: mock-model, mock-reasoner [low|high], mock-thinker [on|off]")
 }
 
-// The catalog names the parent's model, lists every usable provider in a
+// The catalog lists every usable provider in a
 // stable order, and is what an unknown model's refusal points back to.
 func TestDispatchModelCatalog(t *testing.T) {
 	t.Parallel()
 	c, _ := newOverrideTestCoordinator(t)
 	cfg := c.cfg.Config()
 
-	catalog := dispatchModelCatalog(cfg, c.mainModels().Large)
-	require.Equal(t, "\n\nModels available to `model`, by `provider` (you are running on `mock/mock-reasoner`):\n"+
+	catalog := dispatchModelCatalog(cfg)
+	require.Equal(t, "\n\nModels available to `model`, by `provider`:\n"+
 		"\n- `mock`: mock-model, mock-reasoner [low|high], mock-thinker [on|off]"+
 		"\n- `other`: other-model", catalog)
 
@@ -625,7 +630,7 @@ func TestDispatchModelCatalogEmpty(t *testing.T) {
 		p.Disable = true
 		cfg.Providers.Set(id, p)
 	}
-	require.Empty(t, dispatchModelCatalog(cfg, Model{}))
+	require.Empty(t, dispatchModelCatalog(cfg))
 }
 
 func TestModelIDListCapsLongCatalogs(t *testing.T) {
@@ -646,11 +651,9 @@ func TestAgentSendMovesSubagentToAnotherModel(t *testing.T) {
 	t.Parallel()
 	c, env := newOverrideTestCoordinator(t)
 	ctx := t.Context()
-	agents, err := c.taskAgents(ctx, false)
+	dispatch, err := c.agentDispatchTool(ctx, config.AgentCoder)
 	require.NoError(t, err)
-	dispatch, err := c.agentDispatchTool(ctx, config.AgentCoder, agents[accessRead].Model)
-	require.NoError(t, err)
-	send := c.agentSendTool(agents[accessRead].Model)
+	send := c.agentSendTool()
 
 	parent, err := env.sessions.Create(ctx, "parent")
 	require.NoError(t, err)

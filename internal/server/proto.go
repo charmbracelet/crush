@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/backend"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -18,8 +21,14 @@ type controllerV1 struct {
 	server  *Server
 }
 
-// handleGetHealth checks server health.
+// handleGetHealth checks server health. A server that has committed to
+// shutting down answers 503: it takes no new workspaces, so a readiness
+// probe must not mistake it for a live server.
 func (c *controllerV1) handleGetHealth(w http.ResponseWriter, _ *http.Request) {
+	if c.backend.Closing() {
+		jsonError(w, http.StatusServiceUnavailable, backend.ErrServerShuttingDown.Error())
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -212,7 +221,7 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 	// detect a live subscriber; subscribing first guarantees that
 	// once a client appears attached, any published event is
 	// delivered rather than dropped on a not-yet-registered stream.
-	events, err := c.backend.SubscribeEvents(r.Context(), id)
+	events, overflow, err := c.backend.SubscribeEventsWithOverflow(r.Context(), id)
 	if err != nil {
 		c.handleError(w, r, err)
 		return
@@ -227,6 +236,11 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 		return
 	}
 	defer c.backend.DetachClient(id, clientID)
+	// Only a TUI can open the agent's terminals, and it says so here.
+	if r.URL.Query().Get("terminal_host") == "1" {
+		c.backend.AttachTerminalHost(id, clientID)
+		defer c.backend.DetachTerminalHost(id, clientID)
+	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -238,13 +252,48 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
-	c.replayHostTheme(w, r, flusher, id)
-	c.replayClientSessions(w, r, flusher, id)
+	// Once events were dropped for this client the stream ends anyway, so
+	// fail a write that is blocked on a client that stopped reading.
+	// Otherwise the loop below never gets to see the overflow, and the
+	// subscription stays attached for as long as the client is stalled.
+	stopUnblock := unblockWritesOnOverflow(flusher, overflow)
+	defer stopUnblock()
+	writeFailed := func(err error) {
+		select {
+		case <-overflow:
+			slog.Warn("Closing event stream of a client that fell behind",
+				"workspace", id, "client_id", clientID)
+		default:
+			c.server.logDebug(r, "Stopping event stream", "error", err)
+		}
+	}
+
+	if err := c.replayHostTheme(w, r, flusher, id); err != nil {
+		writeFailed(err)
+		return
+	}
+	if err := c.replayClientSessions(w, r, flusher, id); err != nil {
+		writeFailed(err)
+		return
+	}
 
 	for {
 		select {
 		case <-r.Context().Done():
 			c.server.logDebug(r, "Stopping event stream")
+			return
+		case <-overflow:
+			// The client stopped keeping up (a suspended or wedged
+			// terminal) and events were dropped for it, possibly a
+			// permission request or a run's completion. End the stream
+			// rather than leave a silent gap. A client with a reconnect
+			// loop (the TUI) re-reports its session, which re-delivers
+			// pending permission and question prompts, and reloads what
+			// it shows. Nothing re-delivers a dropped RunComplete:
+			// `crush run` has no reconnect loop and treats the closed
+			// stream as a failed run.
+			slog.Warn("Closing event stream of a client that fell behind",
+				"workspace", id, "client_id", clientID)
 			return
 		case ev, ok := <-events:
 			if !ok {
@@ -253,31 +302,69 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 			if !c.deliverToClient(r.Context(), id, clientID, ev.Payload) {
 				continue
 			}
-			c.writeEvent(w, r, flusher, ev.Payload)
+			if err := c.writeEvent(w, r, flusher, ev.Payload); err != nil {
+				writeFailed(err)
+				return
+			}
 		case sev, ok := <-sessions:
 			if !ok {
 				sessions = nil
 				continue
 			}
-			c.writeEvent(w, r, flusher, sev)
+			if err := c.writeEvent(w, r, flusher, sev); err != nil {
+				writeFailed(err)
+				return
+			}
 		}
 	}
 }
 
+// unblockWritesOnOverflow expires the stream's write deadline as soon as
+// overflow closes, so that a write blocked on a client that stopped
+// reading fails instead of hanging until the client resumes. A stream
+// that never overflows keeps writing without a deadline, so a client that
+// only pauses loses nothing. The returned func stops the watcher and waits
+// for it; it must run before the handler returns, since the response may
+// not be used after that.
+func unblockWritesOnOverflow(flusher *http.ResponseController, overflow <-chan struct{}) func() {
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		select {
+		case <-overflow:
+			// A writer that cannot take a deadline is left as it is; the
+			// handler still ends the stream once its write returns.
+			_ = flusher.SetWriteDeadline(time.Now())
+		case <-done:
+		}
+	})
+	return func() {
+		close(done)
+		wg.Wait()
+	}
+}
+
 // writeEvent wraps a workspace event in its SSE envelope and writes it to
-// the stream. Events with no wire form are skipped.
-func (c *controllerV1) writeEvent(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, ev any) {
+// the stream. Events with no wire form are skipped. It returns an error
+// when the stream can no longer be written to, in which case the caller
+// ends the stream.
+func (c *controllerV1) writeEvent(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, ev any) error {
 	wrapped := wrapEvent(ev)
 	if wrapped == nil {
-		return
+		return nil
 	}
 	data, err := json.Marshal(wrapped)
 	if err != nil {
 		c.server.logError(r, "Failed to marshal event", "error", err)
-		return
+		return nil
 	}
-	fmt.Fprintf(w, "data: %s\n\n", data)
-	flusher.Flush()
+	if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+		return err
+	}
+	if err := flusher.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	return nil
 }
 
 // handleGetWorkspaceLSPs lists LSP clients for a workspace.
@@ -311,6 +398,24 @@ func (c *controllerV1) handleGetWorkspaceLSPDiagnostics(w http.ResponseWriter, r
 		return
 	}
 	jsonEncode(w, diagnostics)
+}
+
+// handleGetWorkspaceLSPDiagnosticCounts returns the number of diagnostics
+// an LSP client reports, by severity.
+func (c *controllerV1) handleGetWorkspaceLSPDiagnosticCounts(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	lspName := r.PathValue("lsp")
+	counts, err := c.backend.GetLSPDiagnosticCounts(id, lspName)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, proto.LSPDiagnosticCounts{
+		Error:       counts.Error,
+		Warning:     counts.Warning,
+		Information: counts.Information,
+		Hint:        counts.Hint,
+	})
 }
 
 // handleGetWorkspaceSessions lists sessions for a workspace.
@@ -379,7 +484,11 @@ func (c *controllerV1) handleGetWorkspaceSessionHistory(w http.ResponseWriter, r
 		c.handleError(w, r, err)
 		return
 	}
-	jsonEncode(w, history)
+	files := make([]proto.File, len(history))
+	for i, f := range history {
+		files[i] = fileToProto(f)
+	}
+	jsonEncode(w, files)
 }
 
 // handleGetWorkspaceSessionMessages returns all messages for a session.
@@ -398,14 +507,14 @@ func (c *controllerV1) handleGetWorkspaceSessionMessages(w http.ResponseWriter, 
 func (c *controllerV1) handlePutWorkspaceSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var sess session.Session
+	var sess proto.Session
 	if err := json.NewDecoder(r.Body).Decode(&sess); err != nil {
 		c.server.logError(r, "Failed to decode request", "error", err)
 		jsonError(w, http.StatusBadRequest, "failed to decode request")
 		return
 	}
 
-	saved, err := c.backend.SaveSession(r.Context(), id, sess)
+	saved, err := c.backend.SaveSession(r.Context(), id, protoToSession(sess))
 	if err != nil {
 		c.handleError(w, r, err)
 		return
@@ -609,6 +718,25 @@ func (c *controllerV1) handlePostWorkspaceAgentMain(w http.ResponseWriter, r *ht
 	w.WriteHeader(http.StatusOK)
 }
 
+// handlePostWorkspaceSessionModel pins a session to a model selection.
+func (c *controllerV1) handlePostWorkspaceSessionModel(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sessionID := r.PathValue("sid")
+
+	var req proto.AgentSetSessionModelRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		c.server.logError(r, "Failed to decode agent session model request", "error", err)
+		jsonError(w, http.StatusBadRequest, "failed to decode request")
+		return
+	}
+
+	if err := c.backend.SetSessionModel(r.Context(), id, sessionID, req.Model); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
 // handleGetWorkspaceAgentSession returns a specific agent session.
 func (c *controllerV1) handleGetWorkspaceAgentSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -644,6 +772,17 @@ func (c *controllerV1) handleGetWorkspaceAgentSessionPromptQueued(w http.Respons
 	jsonEncode(w, queued)
 }
 
+// handleGetWorkspaceAgentSessionRunningJobs returns the number of running
+// background shells for a session's tree.
+func (c *controllerV1) handleGetWorkspaceAgentSessionRunningJobs(w http.ResponseWriter, r *http.Request) {
+	running, err := c.backend.RunningBackgroundJobs(r.Context(), r.PathValue("id"), r.PathValue("sid"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, running)
+}
+
 // handlePostWorkspaceAgentSessionPromptClear clears the prompt queue for a session.
 func (c *controllerV1) handlePostWorkspaceAgentSessionPromptClear(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -673,7 +812,68 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionNote(w http.ResponseWriter
 func (c *controllerV1) handlePostWorkspaceAgentSessionSummarize(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
-	if err := c.backend.SummarizeSession(r.Context(), id, sid); err != nil {
+	// The body is optional: clients that predate instructions, and clients
+	// that simply want the default summarization, send nothing.
+	var req proto.SessionSummarizeRequest
+	if r.Body != nil && r.ContentLength > 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonError(w, http.StatusBadRequest, "failed to decode request body: "+err.Error())
+			return
+		}
+	}
+	if err := c.backend.SummarizeSession(r.Context(), id, sid, req.Instructions); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// handlePostWorkspaceAgentSessionSummarizePreview writes a checkpoint
+// without adopting it.
+func (c *controllerV1) handlePostWorkspaceAgentSessionSummarizePreview(w http.ResponseWriter, r *http.Request) {
+	var req proto.SessionSummarizeRequest
+	if r.Body != nil && r.ContentLength > 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonError(w, http.StatusBadRequest, "failed to decode request body: "+err.Error())
+			return
+		}
+	}
+	preview, err := c.backend.SummarizePreviewSession(r.Context(), r.PathValue("id"), r.PathValue("sid"), req.Instructions)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, proto.SummarizePreviewFromCompaction(preview))
+}
+
+// handlePostWorkspaceAgentSessionSummarizePreviewAccept adopts a previewed
+// checkpoint.
+func (c *controllerV1) handlePostWorkspaceAgentSessionSummarizePreviewAccept(w http.ResponseWriter, r *http.Request) {
+	var preview proto.SummarizePreview
+	if err := json.NewDecoder(r.Body).Decode(&preview); err != nil || preview.CheckpointID == "" {
+		jsonError(w, http.StatusBadRequest, "failed to decode request")
+		return
+	}
+	if err := c.backend.ConfirmSummarizeSession(r.Context(), r.PathValue("id"), r.PathValue("sid"), preview.Compaction()); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// handleDeleteWorkspaceAgentSessionSummarizePreview discards a previewed
+// checkpoint.
+func (c *controllerV1) handleDeleteWorkspaceAgentSessionSummarizePreview(w http.ResponseWriter, r *http.Request) {
+	if err := c.backend.DiscardSummarizeSession(r.Context(), r.PathValue("id"), r.PathValue("sid"), r.PathValue("cid")); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// handleDeleteWorkspaceAgentSessionSummarize undoes a session compaction.
+func (c *controllerV1) handleDeleteWorkspaceAgentSessionSummarize(w http.ResponseWriter, r *http.Request) {
+	if err := c.backend.RestoreSummarizeSession(r.Context(), r.PathValue("id"), r.PathValue("sid")); err != nil {
 		c.handleError(w, r, err)
 		return
 	}
@@ -744,6 +944,18 @@ func (c *controllerV1) handlePostWorkspacePermissionsGrant(w http.ResponseWriter
 	jsonEncode(w, proto.PermissionGrantResponse{Resolved: resolved})
 }
 
+// handlePostWorkspaceSessionAutoApprove auto-approves every permission
+// request a session raises.
+func (c *controllerV1) handlePostWorkspaceSessionAutoApprove(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sid := r.PathValue("sid")
+	if err := c.backend.AutoApproveSession(id, sid); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
 // handlePostWorkspaceQuestionsAnswer submits answers for a batch question.
 func (c *controllerV1) handlePostWorkspaceQuestionsAnswer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -763,12 +975,20 @@ func (c *controllerV1) handlePostWorkspaceQuestionsAnswer(w http.ResponseWriter,
 	jsonEncode(w, proto.QuestionAnswerResponse{Resolved: resolved})
 }
 
-// handlePostWorkspaceQuestionsCancel cancels the pending question
-// batch for a workspace.
+// handlePostWorkspaceQuestionsCancel cancels a pending question batch
+// for a workspace.
 func (c *controllerV1) handlePostWorkspaceQuestionsCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	cancelled, err := c.backend.CancelQuestion(id)
+	// Clients that predate batch IDs send no body.
+	var req proto.QuestionCancel
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		c.server.logError(r, "Failed to decode request", "error", err)
+		jsonError(w, http.StatusBadRequest, "failed to decode request")
+		return
+	}
+
+	cancelled, err := c.backend.CancelQuestion(id, req.BatchRequestID)
 	if err != nil {
 		c.handleError(w, r, err)
 		return
@@ -839,7 +1059,8 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		status = http.StatusConflict
 	case errors.Is(err, backend.ErrWorkspaceClosing),
 		errors.Is(err, backend.ErrServerNotIdle),
-		errors.Is(err, backend.ErrClientRetired):
+		errors.Is(err, backend.ErrClientRetired),
+		errors.Is(err, backend.ErrPromptOverrideMismatch):
 		status = http.StatusConflict
 	case errors.Is(err, backend.ErrServerShuttingDown):
 		// 503, not 409: the request is not wrong, this process is just

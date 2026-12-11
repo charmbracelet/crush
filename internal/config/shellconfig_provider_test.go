@@ -83,3 +83,16 @@ provider remove dropme`)
 	require.True(t, keep, "keepme should remain")
 	require.False(t, drop, "dropme should be gone after remove")
 }
+
+func TestShellConfigProviderSessionAffinityHeader(t *testing.T) {
+	store := loadCrushSh(t, `provider add litellm \
+  --type openai-compat \
+  --base-url "http://localhost:4000/v1" \
+  --api-key "sk-test" \
+  --session-affinity-header x-litellm-session-id
+model add litellm/m --name M --context-window 8000`)
+
+	p, ok := store.Config().Providers.Get("litellm")
+	require.True(t, ok)
+	require.Equal(t, "x-litellm-session-id", p.SessionAffinityHeader)
+}

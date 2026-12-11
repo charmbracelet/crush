@@ -9,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"charm.land/lipgloss/v2/tree"
 	"github.com/charmbracelet/crush/internal/agent"
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
@@ -23,6 +24,18 @@ type NestedToolContainer interface {
 	NestedTools() []ToolMessageItem
 	SetNestedTools(tools []ToolMessageItem)
 	AddNestedTool(tool ToolMessageItem)
+}
+
+// HasNestedTools reports whether calls of the named tool render as a
+// [NestedToolContainer], showing the tool calls of the agent session they
+// started. Loading a transcript uses it to know which nested sessions to
+// read before the items are built.
+func HasNestedTools(toolName string) bool {
+	switch toolName {
+	case agent.AgentToolName, agent.AgentDispatchToolName, tools.AgenticFetchToolName:
+		return true
+	}
+	return false
 }
 
 // AgentToolMessageItem is a message item that represents an agent tool call.
@@ -156,6 +169,19 @@ func (a *AgentToolMessageItem) dispatchSettled() bool {
 	return a.dispatchReported || (a.result != nil && a.result.IsError)
 }
 
+// CarriesTurnTimer reports whether the subagent's spinner is showing: until
+// its result lands, or for a dispatch, until its report does.
+func (a *AgentToolMessageItem) CarriesTurnTimer() bool {
+	switch {
+	case a.Status() == ToolStatusCanceled:
+		return false
+	case a.dispatchLabel != "":
+		return !a.dispatchSettled()
+	default:
+		return a.result == nil
+	}
+}
+
 // Advance implements [Animatable].
 //
 // Advances the parent's own spinner and every spinning nested tool in
@@ -166,15 +192,7 @@ func (a *AgentToolMessageItem) dispatchSettled() bool {
 // Without the bump, the list cache would serve the previously rendered
 // frame indefinitely and the spinner would appear frozen.
 func (a *AgentToolMessageItem) Advance() bool {
-	if a.Status() == ToolStatusCanceled {
-		return false
-	}
-	// A dispatched subagent keeps working after its tool result lands, so
-	// its animation runs until the report arrives.
-	if a.dispatchLabel == "" && a.result != nil {
-		return false
-	}
-	if a.dispatchLabel != "" && a.dispatchSettled() {
+	if !a.CarriesTurnTimer() {
 		return false
 	}
 	changed := a.anim.Advance()
@@ -389,11 +407,17 @@ func NewAgenticFetchToolMessageItem(
 	return t
 }
 
+// CarriesTurnTimer reports whether the fetch's spinner is showing, which is
+// until its result lands.
+func (a *AgenticFetchToolMessageItem) CarriesTurnTimer() bool {
+	return a.result == nil && a.Status() != ToolStatusCanceled
+}
+
 // Advance implements [Animatable]. See [AgentToolMessageItem.Advance]
 // for the parent-bump rationale; without an override the embedded base
 // Advance would never advance the nested children.
 func (a *AgenticFetchToolMessageItem) Advance() bool {
-	if a.result != nil || a.Status() == ToolStatusCanceled {
+	if !a.CarriesTurnTimer() {
 		return false
 	}
 	changed := a.anim.Advance()
@@ -553,10 +577,23 @@ func subagentHeader(sty *styles.Styles, status ToolStatus, name, label, model st
 	return header + " " + sty.Tool.ParamMain.Render(ansi.Truncate("(model="+model+")", room, "…)"))
 }
 
-// SubagentReportTitle renders "Subagent Report → Name label" as a report's
-// header does, for places that show a report without its status icon.
-func SubagentReportTitle(sty *styles.Styles, label string) string {
-	return sty.Tool.NameNormal.Render("Subagent Report") + " " + subagentTarget(sty, label)
+// jobReportName heads the report a finished background job sends.
+const jobReportName = "Job Report"
+
+// ReportTitle renders "Subagent Report → Name label", or "Job Report →
+// label" for a background job, as a report's header does, for places that
+// show a report without its status icon.
+func ReportTitle(sty *styles.Styles, report message.SubAgentReport) string {
+	if report.IsJob() {
+		return sty.Tool.NameNormal.Render(jobReportName) + " " + jobTarget(sty, report.Label)
+	}
+	return sty.Tool.NameNormal.Render("Subagent Report") + " " + subagentTarget(sty, report.Label)
+}
+
+// jobTarget renders "→ label" for a background job, whose label is a
+// command or description rather than a subagent's name.
+func jobTarget(sty *styles.Styles, label string) string {
+	return sty.Tool.MCPArrow.String() + " " + sty.Tool.AgentLabel.Render(label)
 }
 
 // subagentTarget renders "→ Name label", how every subagent header names one.

@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"image"
 	"strings"
+	"unsafe"
 
 	"charm.land/lipgloss/v2"
 	mcp "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/logo"
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/ultraviolet/layout"
 )
@@ -22,9 +24,11 @@ func (m *UI) modelInfo(width int) string {
 	reasoningInfo := ""
 	providerName := ""
 
-	if model != nil {
+	// Layout measures the model info too, so it must not depend on a
+	// loaded config.
+	if cfg := m.com.Config(); model != nil && cfg != nil && cfg.Providers != nil {
 		// Get provider name first
-		providerConfig, ok := m.com.Config().Providers.Get(model.ModelCfg.Provider)
+		providerConfig, ok := cfg.Providers.Get(model.ModelCfg.Provider)
 		if ok {
 			providerName = providerConfig.Name
 
@@ -57,7 +61,47 @@ func (m *UI) modelInfo(width int) string {
 	if model != nil {
 		modelName = model.CatwalkCfg.Name
 	}
-	return common.ModelInfo(m.com.Styles, modelName, providerName, reasoningInfo, modelContext, width, m.hyperCredits)
+	return common.ModelInfo(m.com.Styles, modelName, providerName, reasoningInfo, modelContext, width, m.hyperCredits, m.usageForCurrentModel())
+}
+
+// sidebarFilesKey identifies the inputs of a rendered sidebar files section.
+// m.sessionFiles is only ever replaced as a whole, never changed in place, so
+// its backing array and length identify its contents. The key's pointer
+// keeps that array alive, so a later slice can never reuse its address.
+type sidebarFilesKey struct {
+	files  *SessionFile
+	n      int
+	cwd    string
+	width  int
+	styles *styles.Styles
+}
+
+// sidebarFilesCache holds the last rendered sidebar files section. It is
+// reset by refreshStyles, since a theme change replaces the styles in place.
+type sidebarFilesCache struct {
+	key     sidebarFilesKey
+	section string
+	valid   bool
+}
+
+// sidebarFilesSection returns the sidebar's modified files section,
+// rendering it only when the session files, working directory, width or
+// styles changed. The section lists every changed file, so rebuilding it on
+// every frame would make each frame cost grow with the number of files.
+func (m *UI) sidebarFilesSection(cwd string, width int) string {
+	key := sidebarFilesKey{
+		files:  unsafe.SliceData(m.sessionFiles),
+		n:      len(m.sessionFiles),
+		cwd:    cwd,
+		width:  width,
+		styles: m.com.Styles,
+	}
+	if m.sidebarFiles.valid && m.sidebarFiles.key == key {
+		return m.sidebarFiles.section
+	}
+	section := m.filesInfo(cwd, width, fileChangeCount(m.sessionFiles), true)
+	m.sidebarFiles = sidebarFilesCache{key: key, section: section, valid: true}
+	return section
 }
 
 // updateSidebarScrollState renders the sidebar content and computes scroll
@@ -77,7 +121,7 @@ func (m *UI) updateSidebarScrollState() {
 	contentWidth := max(width-2, 1)
 
 	title := t.Sidebar.SessionTitle.Width(contentWidth).MaxHeight(2).Render(m.session.Title)
-	cwd := common.PrettyPathWithBranch(t, m.com.Workspace.WorkingDir(), m.gitBranch, contentWidth)
+	cwd := common.PrettyPathWithBranch(t, m.com.Workspace.WorkingDir(), m.gitBranchLabel(), contentWidth)
 	sidebarLogo := m.sidebarLogo
 	if height < logoHeightBreakpoint {
 		sidebarLogo = lipgloss.JoinVertical(lipgloss.Left, logo.SmallRender(m.com.Styles, contentWidth, logo.Opts{
@@ -97,27 +141,28 @@ func (m *UI) updateSidebarScrollState() {
 	lspSection := m.lspInfo(contentWidth, len(m.lspStates), true)
 	mcpSection := m.mcpInfo(contentWidth, mcpCount(m.com.Config().MCP.Sorted(), m.mcpStates), true)
 	skillsSection := m.skillsInfo(contentWidth, len(m.skillStatusItems()), true)
-	filesSection := m.filesInfo(m.com.Workspace.WorkingDir(), contentWidth, fileChangeCount(m.sessionFiles), true)
+	channels := m.channelStatusItems()
+	filesSection := m.sidebarFilesSection(m.com.Workspace.WorkingDir(), contentWidth)
 
 	// Build the scrollable content. The subagent section renders empty
 	// until something is dispatched, so it takes no space in a session
 	// that never uses them.
-	content := lipgloss.JoinVertical(
-		lipgloss.Left,
+	sections := []string{
 		title,
 		"",
 		cwd,
 		"",
 		m.modelInfo(contentWidth),
 		"",
-	)
+	}
 	subAgents := m.subAgentStatuses()
 	if subAgentSection := m.subAgentsInfo(subAgents, contentWidth, len(subAgents), true); subAgentSection != "" {
-		content = lipgloss.JoinVertical(lipgloss.Left, content, subAgentSection, "")
+		sections = append(sections, subAgentSection, "")
 	}
-	content = lipgloss.JoinVertical(
-		lipgloss.Left,
-		content,
+	if m.backgroundJobs > 0 {
+		sections = append(sections, t.Resource.AdditionalText.Render(backgroundJobsLabel(m.backgroundJobs)+" running in background"), "")
+	}
+	sections = append(sections,
 		filesSection,
 		"",
 		lspSection,
@@ -126,6 +171,12 @@ func (m *UI) updateSidebarScrollState() {
 		"",
 		skillsSection,
 	)
+	// Channels are experimental and opt-in: only give them a section once
+	// at least one server is opted in.
+	if len(channels) > 0 {
+		sections = append(sections, "", m.channelsInfo(channels, contentWidth, len(channels), true))
+	}
+	content := lipgloss.JoinVertical(lipgloss.Left, sections...)
 
 	totalLines := strings.Count(content, "\n") + 1
 	m.sidebarContent = content

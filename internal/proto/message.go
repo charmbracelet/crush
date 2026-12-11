@@ -1,9 +1,11 @@
 package proto
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -31,6 +33,8 @@ type Message struct {
 	Provider                string        `json:"provider"`
 	PrismModelID            string        `json:"prism_model_id,omitempty"`
 	PrismModelName          string        `json:"prism_model_name,omitempty"`
+	PrismModelEffortID      string        `json:"prism_model_effort_id,omitempty"`
+	PrismModelEffortName    string        `json:"prism_model_effort_name,omitempty"`
 	PrismHypercreditSavings *float64      `json:"prism_hypercredit_savings,omitempty"`
 	PrismDollarSavings      *float64      `json:"prism_dollar_savings,omitempty"`
 	CreatedAt               int64         `json:"created_at"`
@@ -154,6 +158,8 @@ type ToolCall struct {
 	Input    string `json:"input"`
 	Type     string `json:"type,omitempty"`
 	Finished bool   `json:"finished,omitempty"`
+	// StartedAtMs is when the call first appeared, in Unix milliseconds.
+	StartedAtMs int64 `json:"started_at_ms,omitempty"`
 }
 
 func (ToolCall) isPart() {}
@@ -167,6 +173,9 @@ type ToolResult struct {
 	MIMEType   string `json:"mime_type,omitempty"`
 	Metadata   string `json:"metadata"`
 	IsError    bool   `json:"is_error"`
+	Outcome    string `json:"outcome,omitempty"`
+	// FinishedAtMs is when this reply was recorded, in Unix milliseconds.
+	FinishedAtMs int64 `json:"finished_at_ms,omitempty"`
 }
 
 func (ToolResult) isPart() {}
@@ -197,6 +206,8 @@ type SubAgentReport struct {
 	Failed bool   `json:"failed,omitempty"`
 	// Model is provider/model, for display.
 	Model string `json:"model,omitempty"`
+	// Job is the background shell ID when a finished job sent the report.
+	Job string `json:"job,omitempty"`
 }
 
 func (SubAgentReport) isPart() {}
@@ -335,11 +346,6 @@ func (m *Message) FinishReason() FinishReason {
 	return ""
 }
 
-// IsThinking returns true if the message is currently in a thinking state.
-func (m *Message) IsThinking() bool {
-	return m.ReasoningContent().Thinking != "" && m.Content().Text == "" && !m.IsFinished()
-}
-
 // AppendContent appends text to the text content part.
 func (m *Message) AppendContent(delta string) {
 	found := false
@@ -430,11 +436,12 @@ func (m *Message) FinishToolCall(toolCallID string) {
 		if c, ok := part.(ToolCall); ok {
 			if c.ID == toolCallID {
 				m.Parts[i] = ToolCall{
-					ID:       c.ID,
-					Name:     c.Name,
-					Input:    c.Input,
-					Type:     c.Type,
-					Finished: true,
+					ID:          c.ID,
+					Name:        c.Name,
+					Input:       c.Input,
+					Type:        c.Type,
+					Finished:    true,
+					StartedAtMs: c.StartedAtMs,
 				}
 				return
 			}
@@ -442,14 +449,13 @@ func (m *Message) FinishToolCall(toolCallID string) {
 	}
 }
 
-// AddToolCall adds or updates a tool call.
+// AddToolCall adds or updates a tool call, keeping its recorded start.
 func (m *Message) AddToolCall(tc ToolCall) {
 	for i, part := range m.Parts {
-		if c, ok := part.(ToolCall); ok {
-			if c.ID == tc.ID {
-				m.Parts[i] = tc
-				return
-			}
+		if c, ok := part.(ToolCall); ok && c.ID == tc.ID {
+			tc.StartedAtMs = cmp.Or(tc.StartedAtMs, c.StartedAtMs)
+			m.Parts[i] = tc
+			return
 		}
 	}
 	m.Parts = append(m.Parts, tc)
@@ -560,7 +566,9 @@ func MarshalParts(parts []ContentPart) ([]byte, error) {
 	return json.Marshal(wrappedParts)
 }
 
-// UnmarshalParts unmarshals content parts from JSON.
+// UnmarshalParts unmarshals content parts from JSON. A part of a type this
+// build does not know, such as one added by a newer server, is skipped so
+// that the rest of the message still decodes.
 func UnmarshalParts(data []byte) ([]ContentPart, error) {
 	temp := []json.RawMessage{}
 
@@ -636,7 +644,7 @@ func UnmarshalParts(data []byte) ([]ContentPart, error) {
 			}
 			parts = append(parts, part)
 		default:
-			return nil, fmt.Errorf("unknown part type: %s", wrapper.Type)
+			slog.Debug("Skipping unknown message part type", "type", wrapper.Type)
 		}
 	}
 

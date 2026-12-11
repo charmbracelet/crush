@@ -12,7 +12,6 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/charmbracelet/x/ansi"
 )
 
 // FreeText is an open-ended text input component for questions
@@ -28,6 +27,7 @@ type FreeText struct {
 	keyEnter     key.Binding
 	keyNewline   key.Binding
 	keyClose     key.Binding
+	keyEdit      key.Binding
 
 	lastResponse question.Answer
 	lastWidth    int
@@ -51,23 +51,38 @@ func NewFreeText(sty *styles.Styles, req question.Question) *FreeText {
 	ta.SetHeight(freeTextMinEditorHeight)
 
 	return &FreeText{
-		Styles:     sty,
-		Request:    req,
-		editor:     ta,
-		keyEnter:   key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "submit")),
-		keyNewline: key.NewBinding(key.WithKeys("shift+enter", "ctrl+j"), key.WithHelp("shift+enter", "newline")),
+		Styles:   sty,
+		Request:  req,
+		editor:   ta,
+		keyEnter: key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "submit")),
+		// Hint ctrl+j like the main editor and plan feedback: it works
+		// in every terminal, where shift+enter needs extended key reports.
+		keyNewline: key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"), key.WithHelp("ctrl+j", "newline")),
 		keyClose:   CloseKey,
+		keyEdit:    key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "edit")),
 	}
 }
 
-// HandleKey processes a key press. Returns true when the user has
-// submitted or dismissed the question.
-func (d *FreeText) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
+// HandleKey processes a key press. done reports the user submitted
+// an answer; handled reports the key was used.
+//
+// The editor has two states. While editing, keys go to the textarea
+// and esc returns to selection, keeping the typed text. While not
+// editing, enter activates the editor, esc is left unused so it
+// cancels the batch, and form-level keys such as [ and ] stay
+// available.
+func (d *FreeText) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd) {
 	d.wheelActive = false
+	if !d.editor.Focused() {
+		if key.Matches(msg, d.keyEnter) {
+			return false, true, d.editor.Focus()
+		}
+		return false, false, nil
+	}
 	switch {
 	case key.Matches(msg, d.keyClose):
-		d.answer(question.Answer{QuestionID: d.Request.ID})
-		return true, nil
+		d.editor.Blur()
+		return false, true, nil
 	case key.Matches(msg, d.keyEnter):
 		val := strings.TrimSpace(d.editor.Value())
 		if val != "" {
@@ -75,22 +90,26 @@ func (d *FreeText) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 				QuestionID: d.Request.ID,
 				FillInText: val,
 			})
-			return true, nil
+			return true, true, nil
 		}
-		return false, nil
+		return false, true, nil
 	case key.Matches(msg, d.keyNewline):
 		d.editor.InsertRune('\n')
-		return false, nil
+		return false, true, nil
 	default:
-		var cmd tea.Cmd
 		d.editor, cmd = d.editor.Update(msg)
-		return false, cmd
+		return false, true, cmd
 	}
 }
 
 func (d *FreeText) answer(resp question.Answer) {
 	d.lastResponse = resp
 }
+
+// Editing reports whether the answer editor is actively being
+// edited. QuestionForm uses it to suspend its tab-navigation
+// bindings so characters like [ and ] reach the editor.
+func (d *FreeText) Editing() bool { return d.editor.Focused() }
 
 // Response returns the current answer, including any unsaved
 // editor content so that tabbing away preserves typed text.
@@ -106,7 +125,10 @@ func (d *FreeText) GetRequest() question.Question { return d.Request }
 
 // ShortHelp returns key bindings for the status bar.
 func (d *FreeText) ShortHelp() []key.Binding {
-	return []key.Binding{d.keyEnter, d.keyNewline, d.keyClose}
+	if !d.editor.Focused() {
+		return []key.Binding{d.keyEdit}
+	}
+	return []key.Binding{d.keyEnter, d.keyNewline, backKey}
 }
 
 // Height returns the visual height at the default max width.
@@ -118,21 +140,10 @@ func (d *FreeText) Height(width int) int {
 	if w <= 0 {
 		w = choiceListMaxWidth
 	}
-	iconPrompt := questionIconPrompt(d.Styles, d.focused)
-	h := sectionHeight(d.Request.Text, w-lipgloss.Width(iconPrompt)) // question
-	h++                                                              // blank
+	h := lipgloss.Height(questionHeader(d.Styles, d.focused, d.Request.Text, w)) // question
+	h++                                                                          // blank
 	if d.Request.Description != "" {
-		r := common.MarkdownRenderer(d.Styles, w)
-		mu := common.LockMarkdownRenderer(r)
-		mu.Lock()
-		out, err := r.Render(d.Request.Description)
-		mu.Unlock()
-		if err == nil {
-			out = strings.TrimSuffix(out, "\n")
-			h += strings.Count(out, "\n") + 1
-		} else {
-			h += sectionHeight(d.Request.Description, w)
-		}
+		h += lipgloss.Height(questionDescription(d.Styles, d.Request.Description, w))
 		h++ // blank
 	}
 	h += freeTextMinEditorHeight // textarea (minimum; grows to fill at draw time)
@@ -158,9 +169,6 @@ func (d *FreeText) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		bar = barActive
 	}
 	prefixWidth := lipgloss.Width(bar)
-	iconPrompt := questionIconPrompt(d.Styles, d.focused)
-	iconWidth := lipgloss.Width(iconPrompt)
-
 	// ftLine is a single buffer row. cursorX >= 0 marks the row
 	// carrying the textarea cursor and its column (incl. prefix).
 	type ftLine struct {
@@ -175,24 +183,14 @@ func (d *FreeText) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		var lines []ftLine
 		cursorRow := -1
 
-		header := iconPrompt + d.Styles.Editor.QuestionUnselected.Render(
-			ansi.Wrap(d.Request.Text, contentWidth-iconWidth, ""),
-		)
+		header := questionHeader(d.Styles, d.focused, d.Request.Text, contentWidth)
 		for _, l := range strings.Split(header, "\n") {
 			lines = append(lines, ftLine{text: l, cursorX: -1})
 		}
 		lines = append(lines, ftLine{cursorX: -1}) // blank
 
 		if d.Request.Description != "" {
-			r := common.MarkdownRenderer(d.Styles, contentWidth)
-			mu := common.LockMarkdownRenderer(r)
-			mu.Lock()
-			desc, err := r.Render(d.Request.Description)
-			mu.Unlock()
-			if err != nil {
-				desc = d.Request.Description
-			}
-			desc = strings.TrimSuffix(desc, "\n")
+			desc := questionDescription(d.Styles, d.Request.Description, contentWidth)
 			for _, l := range strings.Split(desc, "\n") {
 				lines = append(lines, ftLine{text: l, cursorX: -1})
 			}

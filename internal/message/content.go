@@ -1,6 +1,7 @@
 package message
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/providers/google"
 	"charm.land/fantasy/providers/openai"
+	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -125,9 +127,19 @@ type ToolCall struct {
 	Input            string `json:"input"`
 	ProviderExecuted bool   `json:"provider_executed"`
 	Finished         bool   `json:"finished"`
+	// StartedAtMs is when the call first appeared, in Unix milliseconds.
+	StartedAtMs int64 `json:"started_at_ms,omitempty"`
 }
 
 func (ToolCall) isPart() {}
+
+type ToolResultOutcome string
+
+const (
+	ToolResultOutcomeDenied      ToolResultOutcome = "denied"
+	ToolResultOutcomeCancelled   ToolResultOutcome = "cancelled"
+	ToolResultOutcomeInterrupted ToolResultOutcome = "interrupted"
+)
 
 type ToolResult struct {
 	ToolCallID string `json:"tool_call_id"`
@@ -137,6 +149,10 @@ type ToolResult struct {
 	MIMEType   string `json:"mime_type"`
 	Metadata   string `json:"metadata"`
 	IsError    bool   `json:"is_error"`
+	// Outcome distinguishes user-initiated endings from tool failures.
+	Outcome ToolResultOutcome `json:"outcome,omitempty"`
+	// FinishedAtMs is when this reply was recorded, in Unix milliseconds.
+	FinishedAtMs int64 `json:"finished_at_ms,omitempty"`
 }
 
 func (ToolResult) isPart() {}
@@ -186,41 +202,96 @@ func (m *Message) ShellCommands() []ShellCommand {
 	return cmds
 }
 
-// SubAgentReport stores the result a detached subagent reported back, as a
-// distinct content part so the UI can render it as a subagent result rather
-// than as something the user typed.
+// SubAgentReport stores the result a detached subagent or a finished
+// background job reported back, as a distinct content part so the UI can
+// render it as a report rather than as something the user typed. A set Job
+// marks a job's report.
 type SubAgentReport struct {
 	Label  string `json:"label"`
 	Output string `json:"output"`
 	Failed bool   `json:"failed,omitempty"`
 	// Model is provider/model, for display.
 	Model string `json:"model,omitempty"`
+	// MidTurn marks a report folded into a running turn alongside tool
+	// results, where it needs a note telling the model to act on it.
+	// It is stored so the replayed history matches what the model saw.
+	MidTurn bool `json:"mid_turn,omitempty"`
+	// Job is the ID of the background shell this reports on, set when the
+	// report comes from a finished background job rather than a subagent.
+	Job string `json:"job,omitempty"`
 }
 
 func (SubAgentReport) isPart() {}
 
+// MidTurnUserNote leads a user prompt folded into a running turn. On
+// Anthropic it shares a user turn with the step's tool results, so without
+// it the prompt reads as more tool output and the model carries on with its
+// plan.
+const MidTurnUserNote = "<system_reminder>The user sent the following message while you were working. Read it before your next action, decide whether it changes your plan, and address it as you continue.</system_reminder>\n\n"
+
+// IsJob reports whether a finished background job sent the report, as
+// opposed to a subagent.
+func (r SubAgentReport) IsJob() bool { return r.Job != "" }
+
 // PromptText is the report as the model reads it.
 func (r SubAgentReport) PromptText() string {
-	return fmt.Sprintf("<subagent-report label=%q>\n%s\n</subagent-report>", r.Label, r.Output)
+	text := fmt.Sprintf("<subagent-report label=%q>\n%s\n</subagent-report>", r.Label, r.Output)
+	from := fmt.Sprintf("subagent %q", r.Label)
+	if r.IsJob() {
+		text = fmt.Sprintf("<job-report id=%q label=%q>\n%s\n</job-report>", r.Job, r.Label, r.Output)
+		from = "background job " + r.Job
+	}
+	if r.MidTurn {
+		text += fmt.Sprintf("\n\n<system_reminder>The report above from %s arrived while you were working. It is not a message from the user. Read it before your next action and decide whether it changes your plan.</system_reminder>", from)
+	}
+	return text
+}
+
+// SameReport reports whether two parts carry the same report, ignoring how
+// it was delivered.
+func (r SubAgentReport) SameReport(other SubAgentReport) bool {
+	r.MidTurn, other.MidTurn = false, false
+	return r == other
 }
 
 // ParseSubAgentReportPrompt recovers a report from its PromptText, for
 // places such as the prompt queue that only carry the text.
 func ParseSubAgentReportPrompt(prompt string) (SubAgentReport, bool) {
-	const prefix, suffix = "<subagent-report label=", "\n</subagent-report>"
-	rest, ok := strings.CutPrefix(prompt, prefix)
+	if attrs, output, ok := parseReportTag(prompt, "job-report", "id", "label"); ok {
+		return SubAgentReport{Job: attrs[0], Label: attrs[1], Output: output}, true
+	}
+	if attrs, output, ok := parseReportTag(prompt, "subagent-report", "label"); ok {
+		return SubAgentReport{Label: attrs[0], Output: output}, true
+	}
+	return SubAgentReport{}, false
+}
+
+// parseReportTag parses `<tag k1="v1" k2="v2">\nbody\n</tag>`, the shape
+// PromptText writes, returning the unquoted values of keys in order.
+func parseReportTag(s, tag string, keys ...string) (values []string, body string, ok bool) {
+	rest, ok := strings.CutPrefix(s, "<"+tag)
 	if !ok {
-		return SubAgentReport{}, false
+		return nil, "", false
 	}
-	quoted, output, ok := strings.Cut(rest, ">\n")
-	if !ok {
-		return SubAgentReport{}, false
+	for _, key := range keys {
+		if rest, ok = strings.CutPrefix(rest, " "+key+"="); !ok {
+			return nil, "", false
+		}
+		quoted, err := strconv.QuotedPrefix(rest)
+		if err != nil {
+			return nil, "", false
+		}
+		value, err := strconv.Unquote(quoted)
+		if err != nil {
+			return nil, "", false
+		}
+		values = append(values, value)
+		rest = rest[len(quoted):]
 	}
-	label, err := strconv.Unquote(quoted)
-	if err != nil {
-		return SubAgentReport{}, false
+	if rest, ok = strings.CutPrefix(rest, ">\n"); !ok {
+		return nil, "", false
 	}
-	return SubAgentReport{Label: label, Output: strings.TrimSuffix(output, suffix)}, true
+	return values, strings.TrimSuffix(rest, "\n</"+tag+">"), true
 }
 
 // HasSubAgentReport reports whether the message contains any SubAgentReport parts.
@@ -244,6 +315,18 @@ func (m *Message) SubAgentReports() []SubAgentReport {
 	return reports
 }
 
+// DispatchReports returns the message's subagent reports, leaving out the
+// ones background jobs sent, for code that tracks dispatched subagents.
+func (m *Message) DispatchReports() []SubAgentReport {
+	var reports []SubAgentReport
+	for _, r := range m.SubAgentReports() {
+		if !r.IsJob() {
+			reports = append(reports, r)
+		}
+	}
+	return reports
+}
+
 type Message struct {
 	ID                      string
 	Role                    MessageRole
@@ -257,6 +340,8 @@ type Message struct {
 	IsSummaryMessage        bool
 	PrismModelID            string
 	PrismModelName          string
+	PrismModelEffortID      string
+	PrismModelEffortName    string
 	PrismHypercreditSavings *float64
 	PrismDollarSavings      *float64
 }
@@ -366,11 +451,17 @@ func (m *Message) IsTruncated() bool {
 	return m.FinishReason() == FinishReasonMaxTokens
 }
 
-func (m *Message) IsThinking() bool {
-	if m.ReasoningContent().Thinking != "" && m.Content().Text == "" && !m.IsFinished() {
-		return true
-	}
-	return false
+// HasReasoningAwaitingAnswer reports whether the message has reasoning but
+// no answer text yet and has not finished. The reasoning itself may already
+// be over; see [Message.IsStreamingReasoning].
+func (m *Message) HasReasoningAwaitingAnswer() bool {
+	return m.ReasoningContent().Thinking != "" && m.Content().Text == "" && !m.IsFinished()
+}
+
+// IsStreamingReasoning reports whether reasoning is arriving right now.
+func (m *Message) IsStreamingReasoning() bool {
+	r := m.ReasoningContent()
+	return r.Thinking != "" && r.FinishedAt == 0 && !m.IsFinished()
 }
 
 func (m *Message) AppendContent(delta string) {
@@ -391,12 +482,8 @@ func (m *Message) AppendReasoningContent(delta string) {
 	found := false
 	for i, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
-			m.Parts[i] = ReasoningContent{
-				Thinking:   c.Thinking + delta,
-				Signature:  c.Signature,
-				StartedAt:  c.StartedAt,
-				FinishedAt: c.FinishedAt,
-			}
+			c.Thinking += delta
+			m.Parts[i] = c
 			found = true
 		}
 	}
@@ -411,14 +498,9 @@ func (m *Message) AppendReasoningContent(delta string) {
 func (m *Message) AppendThoughtSignature(signature string, toolCallID string) {
 	for i, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
-			m.Parts[i] = ReasoningContent{
-				Thinking:         c.Thinking,
-				ThoughtSignature: c.ThoughtSignature + signature,
-				ToolID:           toolCallID,
-				Signature:        c.Signature,
-				StartedAt:        c.StartedAt,
-				FinishedAt:       c.FinishedAt,
-			}
+			c.ThoughtSignature += signature
+			c.ToolID = toolCallID
+			m.Parts[i] = c
 			return
 		}
 	}
@@ -428,12 +510,8 @@ func (m *Message) AppendThoughtSignature(signature string, toolCallID string) {
 func (m *Message) AppendReasoningSignature(signature string) {
 	for i, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
-			m.Parts[i] = ReasoningContent{
-				Thinking:   c.Thinking,
-				Signature:  c.Signature + signature,
-				StartedAt:  c.StartedAt,
-				FinishedAt: c.FinishedAt,
-			}
+			c.Signature += signature
+			m.Parts[i] = c
 			return
 		}
 	}
@@ -443,12 +521,8 @@ func (m *Message) AppendReasoningSignature(signature string) {
 func (m *Message) SetReasoningResponsesData(data *openai.ResponsesReasoningMetadata) {
 	for i, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
-			m.Parts[i] = ReasoningContent{
-				Thinking:      c.Thinking,
-				ResponsesData: data,
-				StartedAt:     c.StartedAt,
-				FinishedAt:    c.FinishedAt,
-			}
+			c.ResponsesData = data
+			m.Parts[i] = c
 			return
 		}
 	}
@@ -458,12 +532,8 @@ func (m *Message) FinishThinking() {
 	for i, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
 			if c.FinishedAt == 0 {
-				m.Parts[i] = ReasoningContent{
-					Thinking:   c.Thinking,
-					Signature:  c.Signature,
-					StartedAt:  c.StartedAt,
-					FinishedAt: time.Now().Unix(),
-				}
+				c.FinishedAt = time.Now().Unix()
+				m.Parts[i] = c
 			}
 			return
 		}
@@ -489,10 +559,11 @@ func (m *Message) FinishToolCall(toolCallID string) {
 		if c, ok := part.(ToolCall); ok {
 			if c.ID == toolCallID {
 				m.Parts[i] = ToolCall{
-					ID:       c.ID,
-					Name:     c.Name,
-					Input:    c.Input,
-					Finished: true,
+					ID:          c.ID,
+					Name:        c.Name,
+					Input:       c.Input,
+					Finished:    true,
+					StartedAtMs: c.StartedAtMs,
 				}
 				return
 			}
@@ -509,16 +580,32 @@ func toolCallInput(input string) string {
 	return input
 }
 
+// AddToolCall adds or replaces a tool call by ID, keeping the time the
+// call started running.
 func (m *Message) AddToolCall(tc ToolCall) {
 	for i, part := range m.Parts {
-		if c, ok := part.(ToolCall); ok {
-			if c.ID == tc.ID {
-				m.Parts[i] = tc
-				return
-			}
+		if c, ok := part.(ToolCall); ok && c.ID == tc.ID {
+			tc.StartedAtMs = cmp.Or(tc.StartedAtMs, c.StartedAtMs)
+			m.Parts[i] = tc
+			return
 		}
 	}
 	m.Parts = append(m.Parts, tc)
+}
+
+// StartToolCall records when the tool call started running. Calls only
+// run once the whole response has streamed, and calls that cannot run in
+// parallel wait their turn, so this is later than when the call first
+// appeared. Reports whether the call was found.
+func (m *Message) StartToolCall(toolCallID string, atMs int64) bool {
+	for i, part := range m.Parts {
+		if c, ok := part.(ToolCall); ok && c.ID == toolCallID {
+			c.StartedAtMs = atMs
+			m.Parts[i] = c
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Message) SetToolCalls(tc []ToolCall) {
@@ -626,7 +713,7 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 	switch m.Role {
 	case User:
 		var parts []fantasy.MessagePart
-		text := strings.TrimSpace(m.Content().Text)
+		text := m.Content().Text
 		var textAttachments []Attachment
 		for _, content := range m.BinaryContent() {
 			if !strings.HasPrefix(content.MIMEType, "text/") {
@@ -639,7 +726,7 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 			})
 		}
 		text = m.Content().Context + PromptWithTextAttachments(text, textAttachments)
-		// Include subagent reports as context for the agent. The part
+		// Include subagent and job reports as context for the agent. The part
 		// carries the label and body separately so the UI can render
 		// them; the model sees them as one tagged block.
 		for _, r := range m.SubAgentReports() {
@@ -659,7 +746,7 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 				text = shellText
 			}
 		}
-		if text != "" {
+		if strings.TrimSpace(text) != "" {
 			parts = append(parts, fantasy.TextPart{Text: text})
 		}
 		for _, content := range m.BinaryContent() {
@@ -679,7 +766,7 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 		})
 	case Assistant:
 		var parts []fantasy.MessagePart
-		text := strings.TrimSpace(m.Content().Text)
+		text := m.Content().Text
 		reasoning := m.ReasoningContent()
 		if reasoning.HasReplayData() {
 			reasoningPart := fantasy.ReasoningPart{Text: reasoning.Thinking, ProviderOptions: fantasy.ProviderOptions{}}
@@ -699,13 +786,14 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 			}
 			parts = append(parts, reasoningPart)
 		}
-		if text != "" {
+		if strings.TrimSpace(text) != "" {
 			parts = append(parts, fantasy.TextPart{Text: text})
 		}
+		// Saved names may predate tool-name cleaning.
 		for _, call := range m.ToolCalls() {
 			parts = append(parts, fantasy.ToolCallPart{
 				ToolCallID:       call.ID,
-				ToolName:         call.Name,
+				ToolName:         mcpname.WireSafe(call.Name),
 				Input:            toolCallInput(call.Input),
 				ProviderExecuted: call.ProviderExecuted,
 			})

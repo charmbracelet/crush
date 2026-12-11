@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+
+	"github.com/charmbracelet/crush/internal/shell"
 )
 
 // handleOption implements the `option` builtin.
@@ -36,6 +38,14 @@ import (
 //	option max-background-jobs 200
 //	option pinentry-integrated false
 //	option pinentry-cache-timeout 300
+//	option coreutils turtle
+//	option default-mode plan
+//	option save-plans false
+//	option auto-summarize-threshold 90
+//	option compaction tail-tokens 40000
+//	option experimental client-server true
+//	option cache-warming true
+//	option cache-warming-interval 240
 //
 // Boolean shortcuts: for boolean fields, omitting the value sets it to true.
 func handleOption(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -52,6 +62,16 @@ func handleOption(ctx context.Context, args []string, stdin io.Reader, stdout, s
 
 	if key == "ui" {
 		return optionUI(o, args, stderr)
+	}
+	if key == "experimental" {
+		return optionExperimental(o, args, stderr)
+	}
+	if key == "compaction" {
+		return optionCompaction(o, args, stderr)
+	}
+
+	if key == "prompt" {
+		return optionPrompt(o, args, stderr)
 	}
 
 	// "option reset <key>" wipes a list back to empty. Because the builder
@@ -109,6 +129,41 @@ func handleOption(ctx context.Context, args []string, stdin io.Reader, stdout, s
 		}
 		childMap(o, "attribution")["generated_with"] = bv
 		slog.Info("Option set in shell config", "key", key, "value", bv)
+		return nil
+	}
+
+	if key == "coreutils" {
+		if val == "" {
+			return usage(stderr, "option: coreutils requires a value")
+		}
+		switch shell.CoreutilsMode(val) {
+		case shell.CoreutilsTurtle, shell.CoreutilsSystem, shell.CoreutilsAuto, shell.CoreutilsOff:
+		default:
+			return usage(stderr, fmt.Sprintf("option: coreutils expects turtle, system, auto, or off, got %q", val))
+		}
+		o["coreutils"] = val
+		slog.Info("Option set in shell config", "key", key, "value", val)
+		return nil
+	}
+
+	if key == "auto-summarize-threshold" {
+		n, err := strconv.Atoi(strings.TrimSuffix(val, "%"))
+		if err != nil || n < 1 || n > 99 {
+			return usage(stderr, fmt.Sprintf("option: auto-summarize-threshold expects a percentage between 1 and 99, got %q", val))
+		}
+		o["auto_summarize_threshold"] = n
+		slog.Info("Option set in shell config", "key", key, "value", n)
+		return nil
+	}
+
+	if key == "default-mode" {
+		switch val {
+		case "normal", "yolo", "sysadmin", "plan":
+		default:
+			return usage(stderr, fmt.Sprintf("option: default-mode expects normal, yolo, sysadmin, or plan, got %q", val))
+		}
+		o["default_mode"] = val
+		slog.Info("Option set in shell config", "key", key, "value", val)
 		return nil
 	}
 
@@ -202,12 +257,16 @@ var optionSpecs = map[string]optionSpec{
 	"auto-lsp":            {jsonKey: "auto_lsp", kind: optBool},
 	"progress":            {jsonKey: "progress", kind: optBool},
 	"pinentry-integrated": {jsonKey: "pinentry_integrated", kind: optBool},
+	"save-plans":          {jsonKey: "save_plans", kind: optBool},
+
+	"cache-warming": {jsonKey: "cache_warming", kind: optBool},
 
 	// Boolean fields exposed positively but stored as their negation.
 	"metrics":              {jsonKey: "disable_metrics", kind: optBool, inverted: true},
 	"auto-summarize":       {jsonKey: "disable_auto_summarize", kind: optBool, inverted: true},
 	"provider-auto-update": {jsonKey: "disable_provider_auto_update", kind: optBool, inverted: true},
 	"default-providers":    {jsonKey: "disable_default_providers", kind: optBool, inverted: true},
+	"subagents":            {jsonKey: "disable_subagents", kind: optBool, inverted: true},
 
 	// String fields.
 	"notifications":  {jsonKey: "notifications", kind: optString},
@@ -218,19 +277,45 @@ var optionSpecs = map[string]optionSpec{
 	"request-timeout":        {jsonKey: "request_timeout", kind: optInt},
 	"max-background-jobs":    {jsonKey: "max_background_jobs", kind: optInt},
 	"pinentry-cache-timeout": {jsonKey: "pinentry_cache_timeout", kind: optInt},
+	"cache-warming-interval": {jsonKey: "cache_warming_interval", kind: optInt},
 
 	// List fields. Keys are singular because each call appends one value.
 	"context-path":        {jsonKey: "context_paths", kind: optList},
 	"global-context-path": {jsonKey: "global_context_paths", kind: optList},
 	"skill-path":          {jsonKey: "skills_paths", kind: optList},
+	"global-skill-path":   {jsonKey: "global_skills_paths", kind: optList},
 	"disable-skill":       {jsonKey: "disabled_skills", kind: optList},
+}
+
+// uiBoolKeys maps boolean "option ui" keys to their options.tui JSON keys.
+var uiBoolKeys = map[string]string{
+	"compact":     "compact_mode",
+	"key-glyphs":  "key_glyphs",
+	"transparent": "transparent",
+	"mouse":       "mouse",
+	"nerd-fonts":  "nerd_fonts",
+}
+
+// optionPrompt implements "option prompt <name> <path>", pointing a built-in
+// prompt at a replacement file. Unknown names are rejected later, by config
+// validation, which owns the list of built-in prompts.
+func optionPrompt(options map[string]any, args []string, stderr io.Writer) error {
+	if len(args) != 4 {
+		return usage(stderr, "usage: option prompt <name> <path>")
+	}
+
+	name, path := args[2], args[3]
+	childMap(options, "prompts")[name] = path
+
+	slog.Info("Prompt override set in shell config", "prompt", name, "path", path)
+	return nil
 }
 
 // optionUI implements "option ui <key> <value>" for TUI-specific settings
 // that live under options.tui rather than as top-level options.
 func optionUI(options map[string]any, args []string, stderr io.Writer) error {
 	if len(args) != 4 {
-		return usage(stderr, "usage: option ui <compact|diff|transparent|mouse|scrollbar|completions-max-depth|completions-max-items|exit-banner> <value>")
+		return usage(stderr, "usage: option ui <compact|diff|transparent|mouse|nerd-fonts|key-glyphs|scrollbar|completions-max-depth|completions-max-items|exit-banner|timestamps> <value>")
 	}
 
 	key := args[2]
@@ -238,16 +323,6 @@ func optionUI(options map[string]any, args []string, stderr io.Writer) error {
 	ui := childMap(options, "tui")
 
 	switch key {
-	case "compact", "transparent", "mouse":
-		parsed, err := parseBool(value)
-		if err != nil {
-			return usage(stderr, fmt.Sprintf("option ui %s expects true/false, got %q", key, value))
-		}
-		jsonKey := key
-		if key == "compact" {
-			jsonKey = "compact_mode"
-		}
-		ui[jsonKey] = parsed
 	case "diff":
 		if value != "unified" && value != "split" {
 			return usage(stderr, fmt.Sprintf("option ui diff expects unified or split, got %q", value))
@@ -263,6 +338,11 @@ func optionUI(options map[string]any, args []string, stderr io.Writer) error {
 			return usage(stderr, fmt.Sprintf("option ui exit-banner expects default, compact, or none, got %q", value))
 		}
 		ui["exit_banner"] = value
+	case "timestamps":
+		if value != "12h" && value != "24h" && value != "off" {
+			return usage(stderr, fmt.Sprintf("option ui timestamps expects 12h, 24h, or off, got %q", value))
+		}
+		ui["timestamps"] = value
 	case "completions-max-depth", "completions-max-items":
 		parsed, err := strconv.Atoi(value)
 		if err != nil || parsed < 0 {
@@ -274,10 +354,82 @@ func optionUI(options map[string]any, args []string, stderr io.Writer) error {
 		}
 		childMap(ui, "completions")[jsonKey] = parsed
 	default:
-		return usage(stderr, fmt.Sprintf("option ui: unknown key %q", key))
+		jsonKey, ok := uiBoolKeys[key]
+		if !ok {
+			return usage(stderr, fmt.Sprintf("option ui: unknown key %q", key))
+		}
+		parsed, err := parseBool(value)
+		if err != nil {
+			return usage(stderr, fmt.Sprintf("option ui %s expects true/false, got %q", key, value))
+		}
+		ui[jsonKey] = parsed
 	}
 
 	slog.Info("UI option set in shell config", "key", key, "value", value)
+	return nil
+}
+
+// optionCompaction implements "option compaction <key> <value>" for the
+// settings that live under options.compaction.
+func optionCompaction(options map[string]any, args []string, stderr io.Writer) error {
+	if len(args) != 4 {
+		return usage(stderr, "usage: option compaction <tail-tokens|prune-tool-results|observe-memory> <value>")
+	}
+
+	key := args[2]
+	value := args[3]
+	compaction := childMap(options, "compaction")
+
+	switch key {
+	case "tail-tokens":
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed < 0 {
+			return usage(stderr, fmt.Sprintf("option compaction tail-tokens expects a non-negative number of tokens, got %q", value))
+		}
+		compaction["tail_tokens"] = parsed
+	case "prune-tool-results", "observe-memory":
+		parsed, err := parseBool(value)
+		if err != nil {
+			return usage(stderr, fmt.Sprintf("option compaction %s expects true/false, got %q", key, value))
+		}
+		compaction[strings.ReplaceAll(key, "-", "_")] = parsed
+	default:
+		return usage(stderr, fmt.Sprintf("option compaction: unknown key %q", key))
+	}
+
+	slog.Info("Compaction option set in shell config", "key", key, "value", value)
+	return nil
+}
+
+// optionExperimental implements "option experimental <key> <value>" for
+// unfinished features that live under options.experimental.
+func optionExperimental(options map[string]any, args []string, stderr io.Writer) error {
+	if len(args) != 4 {
+		return usage(stderr, "usage: option experimental <client-server|server-ready-timeout|server-idle-timeout|server-detach-grace> <value>")
+	}
+
+	key := args[2]
+	value := args[3]
+	exp := childMap(options, "experimental")
+
+	switch key {
+	case "client-server":
+		parsed, err := parseBool(value)
+		if err != nil {
+			return usage(stderr, fmt.Sprintf("option experimental %s expects true/false, got %q", key, value))
+		}
+		exp["client_server"] = parsed
+	case "server-ready-timeout", "server-idle-timeout", "server-detach-grace":
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed < 0 {
+			return usage(stderr, fmt.Sprintf("option experimental %s expects a non-negative number of seconds, got %q", key, value))
+		}
+		exp[strings.ReplaceAll(key, "-", "_")] = parsed
+	default:
+		return usage(stderr, fmt.Sprintf("option experimental: unknown key %q", key))
+	}
+
+	slog.Info("Experimental option set in shell config", "key", key, "value", value)
 	return nil
 }
 

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/message"
@@ -35,6 +36,7 @@ func TestMessageToProtoToolResult(t *testing.T) {
 				MIMEType:   "image/png",
 				Metadata:   `{"file_path":"/tmp/x","content":"hi"}`,
 				IsError:    false,
+				Outcome:    message.ToolResultOutcomeInterrupted,
 			},
 		},
 	}
@@ -50,6 +52,7 @@ func TestMessageToProtoToolResult(t *testing.T) {
 	require.Equal(t, "image/png", tr.MIMEType)
 	require.Equal(t, `{"file_path":"/tmp/x","content":"hi"}`, tr.Metadata)
 	require.False(t, tr.IsError)
+	require.Equal(t, "interrupted", tr.Outcome)
 }
 
 // TestMCPChannelEventToProto_RoundTrip verifies that a channel push survives
@@ -150,6 +153,19 @@ func TestRunCompleteToProto_RoundTrip(t *testing.T) {
 	require.Equal(t, "VERDICT: APPROVED", decoded.Payload.Text)
 	require.Empty(t, decoded.Payload.Error)
 	require.False(t, decoded.Payload.Cancelled)
+}
+
+func TestReauthenticateEventIncludesProvider(t *testing.T) {
+	t.Parallel()
+
+	env := wrapEvent(pubsub.Event[notify.Notification]{
+		Type:    pubsub.CreatedEvent,
+		Payload: notify.Notification{Type: notify.TypeReAuthenticate, ProviderID: "example"},
+	})
+	require.NotNil(t, env)
+	var event pubsub.Event[proto.AgentEvent]
+	require.NoError(t, json.Unmarshal(env.Payload, &event))
+	require.Equal(t, "example", event.Payload.ProviderID)
 }
 
 // TestAgentErrorToProto_PreservesRunID verifies that an async agent
@@ -336,12 +352,14 @@ func TestMessageToProtoPrismModel(t *testing.T) {
 	t.Parallel()
 
 	src := message.Message{
-		ID:             "m1",
-		Role:           message.Assistant,
-		Model:          "prism-model",
-		Provider:       "hyper",
-		PrismModelID:   "prism-42",
-		PrismModelName: "GLM 5.3",
+		ID:                   "m1",
+		Role:                 message.Assistant,
+		Model:                "prism-model",
+		Provider:             "hyper",
+		PrismModelID:         "prism-42",
+		PrismModelName:       "GLM 5.3",
+		PrismModelEffortID:   "high",
+		PrismModelEffortName: "High",
 
 		PrismHypercreditSavings: ptrFloat(1.5),
 		PrismDollarSavings:      ptrFloat(0.002),
@@ -350,6 +368,8 @@ func TestMessageToProtoPrismModel(t *testing.T) {
 	got := messageToProto(src)
 	require.Equal(t, "prism-42", got.PrismModelID)
 	require.Equal(t, "GLM 5.3", got.PrismModelName)
+	require.Equal(t, "high", got.PrismModelEffortID)
+	require.Equal(t, "High", got.PrismModelEffortName)
 	require.NotNil(t, got.PrismHypercreditSavings)
 	require.Equal(t, 1.5, *got.PrismHypercreditSavings)
 	require.NotNil(t, got.PrismDollarSavings)
@@ -357,3 +377,26 @@ func TestMessageToProtoPrismModel(t *testing.T) {
 }
 
 func ptrFloat(v float64) *float64 { return &v }
+
+func TestToolProgressToProto_RoundTrip(t *testing.T) {
+	t.Parallel()
+
+	src := pubsub.Event[tools.ToolProgress]{
+		Type: pubsub.UpdatedEvent,
+		Payload: tools.ToolProgress{
+			SessionID:  "s1",
+			ToolCallID: "call-1",
+			ShellID:    "001",
+			Output:     "line 1\nline 2",
+		},
+	}
+
+	env := wrapEvent(src)
+	require.NotNil(t, env)
+	require.Equal(t, pubsub.PayloadTypeToolProgress, env.Type)
+
+	var decoded pubsub.Event[proto.ToolProgress]
+	require.NoError(t, json.Unmarshal(env.Payload, &decoded))
+	require.Equal(t, pubsub.UpdatedEvent, decoded.Type)
+	require.Equal(t, proto.ToolProgress(src.Payload), decoded.Payload)
+}

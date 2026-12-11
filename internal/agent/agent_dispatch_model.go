@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -13,15 +14,6 @@ import (
 
 	"github.com/charmbracelet/crush/internal/config"
 )
-
-// mainModel returns the model the main agent runs on, or the zero Model
-// before one is set.
-func (c *coordinator) mainModel() Model {
-	if agent, _ := c.activeAgent(); agent != nil {
-		return agent.Model()
-	}
-	return Model{}
-}
 
 // resolveModelOverride turns the dispatch tool's model-override params into
 // the model selection a subagent should run on. ok is false when no
@@ -140,7 +132,8 @@ func modelIDList(models []catwalk.Model) string {
 }
 
 // dispatchModelCatalog is appended to the dispatch tool's description; empty when nothing is usable.
-func dispatchModelCatalog(cfg *config.Config, parent Model) string {
+// It cannot name the caller's model: one tool serves every session.
+func dispatchModelCatalog(cfg *config.Config) string {
 	var b strings.Builder
 	for _, p := range usableProviders(cfg) {
 		if models := p.UsableModels(); len(models) > 0 {
@@ -150,11 +143,7 @@ func dispatchModelCatalog(cfg *config.Config, parent Model) string {
 	if b.Len() == 0 {
 		return ""
 	}
-	header := "\n\nModels available to `model`, by `provider`"
-	if parent.Model != nil {
-		header += fmt.Sprintf(" (you are running on `%s`)", modelDisplayName(parent))
-	}
-	return header + ":\n" + b.String()
+	return "\n\nModels available to `model`, by `provider`:\n" + b.String()
 }
 
 // modelDisplayName names a model as provider/model.
@@ -162,29 +151,34 @@ func modelDisplayName(m Model) string {
 	return m.ModelCfg.Provider + "/" + m.ModelCfg.Model
 }
 
-// overrideDispatchAgent resolves a dispatch's model override and, when one
-// was requested, builds the SessionAgent it should run on. Without an
-// override the caller keeps the shared agent taskAgents built; with one,
-// the entry keeps the dedicated agent so reopens run on the same model.
-func (c *coordinator) overrideDispatchAgent(ctx context.Context, access string, params AgentDispatchParams, parentModel Model) (SessionAgent, config.SelectedModel, bool, string) {
-	sel, ok, refusal := c.resolveModelOverride(params, parentModel)
-	if refusal != "" || !ok {
-		return nil, config.SelectedModel{}, false, refusal
+// overrideDispatchAgent resolves the model a dispatch runs on: its override,
+// else the parent session's. A nil agent means the shared subagent already
+// runs on it; otherwise the entry keeps the dedicated agent so reopens stay
+// on the same model. hasOverride reports an override the call asked for.
+func (c *coordinator) overrideDispatchAgent(ctx context.Context, access string, params AgentDispatchParams, parentSessionID string) (agent SessionAgent, sel config.SelectedModel, hasOverride bool, refusal string) {
+	parent, err := c.SessionModel(ctx, parentSessionID)
+	if err != nil {
+		return nil, config.SelectedModel{}, false, "the parent session's model is unavailable: " + err.Error()
 	}
-	agent, refusal := c.overrideTaskAgent(ctx, access, sel)
+	sel, hasOverride, refusal = c.resolveModelOverride(params, parent)
 	if refusal != "" {
-		return nil, sel, true, refusal
+		return nil, sel, hasOverride, refusal
 	}
-	return agent, sel, true, ""
+	if !hasOverride {
+		if def, ok := c.cfg.Config().Models[config.SelectedModelTypeLarge]; ok && reflect.DeepEqual(parent.ModelCfg, def) {
+			return nil, config.SelectedModel{}, false, ""
+		}
+		sel = parent.ModelCfg
+	}
+	agent, refusal = c.overrideTaskAgent(ctx, access, sel)
+	return agent, sel, hasOverride, refusal
 }
 
-// overrideTaskAgent builds a dedicated task subagent variant running on an
-// overridden model selection. The model function serves the selection's
-// current build, so a model refresh reaches a running subagent on its next
-// turn.
+// overrideTaskAgent builds a dedicated task subagent variant running on a
+// selection. The model function serves the selection's current build, so a
+// model refresh reaches a running subagent on its next turn.
 func (c *coordinator) overrideTaskAgent(ctx context.Context, access string, sel config.SelectedModel) (SessionAgent, string) {
-	entry, err := c.overrideModel(sel)
-	if err != nil {
+	if _, err := c.selectionModel(sel, true); err != nil {
 		return nil, "failed to set up the requested model: " + err.Error()
 	}
 	agentCfg, canWrite := c.taskAgentConfig(access)
@@ -192,7 +186,8 @@ func (c *coordinator) overrideTaskAgent(ctx context.Context, access string, sel 
 	// before the dispatch registers the subagent.
 	var ready errgroup.Group
 	agent, err := c.buildTaskAgent(ctx, &ready, agentCfg, canWrite, func() ModelSet {
-		return ModelSet{Large: entry.current(c), Small: c.subAgentModels().Small}
+		large, _ := c.selectionModel(sel, true)
+		return ModelSet{Large: large, Small: c.subAgentModels().Small}
 	})
 	if err != nil {
 		return nil, "failed to start a subagent on the requested model: " + err.Error()
@@ -214,7 +209,7 @@ func overrideRecord(params AgentDispatchParams, sel config.SelectedModel) (model
 
 // sendOnNewModel moves an idle subagent to another model and reopens it with
 // the message, keeping its session.
-func (c *coordinator) sendOnNewModel(ctx context.Context, entry *dispatchedAgent, params AgentSendParams, parentModel Model) fantasy.ToolResponse {
+func (c *coordinator) sendOnNewModel(ctx context.Context, entry *dispatchedAgent, params AgentSendParams, parentSessionID string) fantasy.ToolResponse {
 	if entry.stopping() {
 		entry.awaitSettled(10 * time.Second)
 	}
@@ -223,7 +218,7 @@ func (c *coordinator) sendOnNewModel(ctx context.Context, entry *dispatchedAgent
 		return fantasy.NewTextErrorResponse(running)
 	}
 	override := AgentDispatchParams{Model: params.Model, Provider: params.Provider, Reasoning: params.Reasoning}
-	agent, sel, _, refusal := c.overrideDispatchAgent(ctx, entry.Access, override, parentModel)
+	agent, sel, _, refusal := c.overrideDispatchAgent(ctx, entry.Access, override, parentSessionID)
 	if refusal != "" {
 		return fantasy.NewTextErrorResponse(refusal)
 	}

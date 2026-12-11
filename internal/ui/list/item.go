@@ -3,21 +3,16 @@ package list
 import (
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
 // Item represents a single item in the lazy-loaded list.
 //
 // Items participate in the list-level render memo (F6). The cache key
-// for each item is (pointer, width, version). Items must:
-//
-//   - Bump their version (via the embedded *Versioned helper) on every
-//     mutation that changes the rendered output.
-//   - Return Finished() == true once their rendered output will not
-//     change again unless an explicit mutator is invoked. Frozen
-//     entries are emitted verbatim — no Render call — until either
-//     Version() bumps, the viewport width changes, or the list
-//     explicitly invalidates the entry.
+// for each item is (pointer, width, version), so items must bump their
+// version (via the embedded *Versioned helper) on every mutation that
+// changes the rendered output.
 type Item interface {
 	// Render returns the string representation of the item for the given
 	// width.
@@ -28,14 +23,6 @@ type Item interface {
 	// (via Versioned.Bump) on every state change that would alter
 	// the rendered output.
 	Version() uint64
-
-	// Finished reports whether the item's rendered output has reached
-	// a terminal state and may be frozen by the list cache. Items
-	// that animate, stream, or otherwise still mutate must return
-	// false. A finished item that later mutates must bump its
-	// version on the mutation; the cache treats version bumps as
-	// implicit unfreeze + invalidate.
-	Finished() bool
 }
 
 // Versioned is a tiny embeddable helper that satisfies Item.Version()
@@ -65,7 +52,11 @@ func (vc *Versioned) Version() uint64 {
 // affect the rendered output must call Bump exactly once per
 // observable state change. Bumping more than once per change is
 // harmless other than a single extra cache miss.
+// Bump on a nil *Versioned is a no-op.
 func (vc *Versioned) Bump() {
+	if vc == nil {
+		return
+	}
 	vc.v++
 }
 
@@ -92,11 +83,35 @@ type Highlightable interface {
 	Highlight() (startLine, startCol, endLine, endCol int)
 }
 
+// HeightStable is implemented by items whose line count at a given width
+// does not change when their version does, such as picker rows whose match
+// or focus changes only restyle them. The list then reuses the last cached
+// height for scroll geometry instead of rendering the item again, and
+// renders it only when it is drawn. A height that does change anyway is
+// picked up on that draw.
+type HeightStable interface {
+	// HeightStable reports whether the item's height is stable across
+	// version bumps.
+	HeightStable() bool
+}
+
 // MouseClickable represents an item that can handle mouse click events.
 type MouseClickable interface {
 	// HandleMouseClick processes a mouse click event at the given coordinates.
 	// It returns true if the event was handled, false otherwise.
 	HandleMouseClick(btn ansi.MouseButton, x, y int) bool
+}
+
+// MouseClickCommandable represents an item that can handle mouse click
+// events and produce a command, such as opening a hyperlink in the
+// browser. When the returned command is non-nil, the chat click dispatcher
+// suppresses the generic expansion toggle, so acting on a discrete
+// clickable region never also toggles the item.
+type MouseClickCommandable interface {
+	// HandleMouseClickCmd processes a mouse click event at the given
+	// coordinates. It returns whether the event was handled and an
+	// optional command to execute.
+	HandleMouseClickCmd(btn ansi.MouseButton, x, y int) (bool, tea.Cmd)
 }
 
 // SpacerItem is a spacer item that adds vertical space in the list.
@@ -116,11 +131,4 @@ func NewSpacerItem(height int) *SpacerItem {
 // Render implements the Item interface for [SpacerItem].
 func (s *SpacerItem) Render(width int) string {
 	return strings.Repeat("\n", s.Height)
-}
-
-// Finished implements Item. SpacerItems are immutable in practice and
-// safe to freeze; any mutation goes through Versioned.Bump which
-// invalidates the frozen entry.
-func (s *SpacerItem) Finished() bool {
-	return true
 }

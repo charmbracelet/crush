@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -78,6 +79,28 @@ func TestCommandBlocking(t *testing.T) {
 			},
 			command:     "npm install typescript",
 			shouldBlock: false,
+		},
+		{
+			name:        "block touch behind env assignments",
+			blockFuncs:  []BlockFunc{CommandsBlocker([]string{"touch"})},
+			command:     "env X=1 touch canary",
+			shouldBlock: true,
+		},
+		{
+			name:        "block npm global install behind env",
+			blockFuncs:  []BlockFunc{ArgumentsBlocker("npm", []string{"install"}, []string{"-g"})},
+			command:     "env NODE_ENV=x npm install -g typescript",
+			shouldBlock: true,
+		},
+		{
+			// A custom check can refuse env with no command at all; naming
+			// it must not need a command behind the assignments.
+			name: "custom block on bare env with assignments",
+			blockFuncs: []BlockFunc{func(args []string) bool {
+				return len(args) == 2 && args[0] == "env"
+			}},
+			command:     "env X=1",
+			shouldBlock: true,
 		},
 	}
 
@@ -348,6 +371,32 @@ func TestCommandsBlocker(t *testing.T) {
 			input:       []string{"/usr/bin/SUDO", "rm"},
 			shouldBlock: true,
 		},
+		{
+			// The assignments env takes must not hide the command after
+			// them from the list.
+			name:        "block behind env assignments",
+			banned:      []string{"curl"},
+			input:       []string{"env", "X=1", "Y=2", "curl", "x"},
+			shouldBlock: true,
+		},
+		{
+			name:        "block behind env assignments and another wrapper",
+			banned:      []string{"curl"},
+			input:       []string{"env", "X=1", "nice", "env", "Y=2", "curl"},
+			shouldBlock: true,
+		},
+		{
+			name:        "env assignments before a harmless command",
+			banned:      []string{"curl"},
+			input:       []string{"env", "X=1", "ls"},
+			shouldBlock: false,
+		},
+		{
+			name:        "env with only assignments",
+			banned:      []string{"curl"},
+			input:       []string{"env", "X=1"},
+			shouldBlock: false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -580,8 +629,13 @@ func TestBlockedCommandReason(t *testing.T) {
 		{"ls -la", ""},
 		{"curl https://example.com", "curl"},
 		{"/usr/bin/curl https://example.com", "curl"},
+		{"env X=1 curl https://example.com", "curl"},
+		{"env -i X=1 nice curl https://example.com", "curl"},
+		{"env X=1 ls", ""},
 		{"$CMD https://example.com", "expansion in command name"},
-		{"echo $(curl https://example.com)", "substitution in arguments"},
+		// The substitution is searched, so the command inside is named.
+		{"echo $(curl https://example.com)", "curl"},
+		{"echo $(date)", "substitution in arguments"},
 		// A command the shell cannot parse never runs, so there is
 		// nothing to warn about: it fails with a parse error instead.
 		{"echo 'unterminated", ""},
@@ -591,6 +645,253 @@ func TestBlockedCommandReason(t *testing.T) {
 		t.Run(tc.command, func(t *testing.T) {
 			t.Parallel()
 			require.Equal(t, tc.reason, BlockedCommandReason(tc.command, funcs))
+		})
+	}
+}
+
+func TestCommandLayers(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		input []string
+		want  [][]string
+	}{
+		{"plain", []string{"ls"}, [][]string{{"ls"}}},
+		{"env assignments are skipped", []string{"env", "X=1", "Y=2", "curl", "x"}, [][]string{
+			{"env", "X=1", "Y=2", "curl", "x"}, {"curl", "x"},
+		}},
+		{"env flags and double dash", []string{"env", "-v", "--", "X=1", "curl"}, [][]string{
+			{"env", "-v", "--", "X=1", "curl"}, {"curl"},
+		}},
+		{"nested", []string{"env", "X=1", "nice", "env", "Y=2", "curl"}, [][]string{
+			{"env", "X=1", "nice", "env", "Y=2", "curl"}, {"nice", "env", "Y=2", "curl"}, {"env", "Y=2", "curl"}, {"curl"},
+		}},
+		{"env with only assignments", []string{"env", "X=1"}, [][]string{{"env", "X=1"}}},
+		{"empty", nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, opaque, _ := commandLayers(tt.input)
+			require.False(t, opaque)
+			require.Equal(t, tt.want, got)
+		})
+	}
+
+	// A wrapper that hides what it runs is refused by policy, not by name.
+	hidden := OpaqueWrapperBlocker()
+	curl := CommandsBlocker([]string{"curl"})
+	for _, argv := range [][]string{
+		{"env", "-", "curl", "x"},
+		{"env", "-P", "/usr/bin", "curl", "x"},
+		{"env", "-iu", "FOO", "curl", "x"},
+		{"env", "-uFOO", "curl", "x"},
+		{"env", "-S", "curl x"},
+		{"env", "--split-string=curl x"},
+		{"env", "-iS", "curl x"},
+		{"env", "--split", "curl x"},
+		{"env", "-a", "x", "curl", "y"},
+		{"env", "--argv0", "x", "curl", "y"},
+		{"env", "--uns", "FOO", "curl", "x"},
+		{"env", "--ch", "/tmp", "curl", "x"},
+		{"nice", "--adj", "5", "curl", "x"},
+		{"timeout", "--sig", "KILL", "5", "curl", "x"},
+	} {
+		require.True(t, curl(argv) || hidden(argv), "%v", argv)
+	}
+	require.True(t, hidden([]string{"nice", "-5", "ls"}))
+	require.False(t, curl([]string{"nice", "-5", "ls"}), "opaque is not a name match")
+	require.False(t, ArgumentsBlocker("npm", []string{"install"}, []string{"-g"})([]string{"nice", "-5", "ls"}))
+	require.False(t, hidden([]string{"env", "X=1", "nice", "ls"}))
+	require.False(t, curl([]string{"nohup", "ls"}))
+	inner, _, _ := ResolveArgv([]string{"timeout", "5", "-s", "KILL", "ls"})
+	require.Equal(t, []string{"-s", "KILL", "ls"}, inner)
+	require.False(t, curl([]string{"env", "X=1", "ls"}))
+
+	// Nesting has no depth limit.
+	deep := append(slices.Repeat([]string{"nice"}, 10), "curl")
+	require.True(t, curl(deep))
+}
+
+func TestOpaqueWrapperReason(t *testing.T) {
+	t.Parallel()
+
+	funcs := []BlockFunc{CommandsBlocker([]string{"curl"}), OpaqueWrapperBlocker()}
+	check := CheckCommand("nice -5 ls", funcs)
+	require.True(t, check.Matched)
+	require.True(t, check.Hidden)
+	require.Equal(t, "nice hides the command it runs", check.Reason)
+	require.Equal(t, "nice hides the command it runs", check.Blocked())
+
+	check = CheckCommand("env X=1 curl x", funcs)
+	require.False(t, check.Hidden)
+	require.Equal(t, "curl", check.Reason)
+	require.Equal(t, "curl is a dangerous command", check.Blocked())
+
+	sh := NewShell(&Options{WorkingDir: t.TempDir(), BlockFuncs: funcs})
+	_, _, err := sh.Exec(t.Context(), "env -S 'ls'")
+	require.ErrorContains(t, err, "blocked: env hides the command it runs")
+}
+
+// A named match anywhere on the line outranks an opaque wrapper, so the
+// warning names the command a user can judge, whichever comes first. Any
+// opaque wrapper is still listed, since approving the line approves it.
+func TestCheckCommandNamedMatchOutranksOpaque(t *testing.T) {
+	t.Parallel()
+
+	funcs := []BlockFunc{
+		CommandsBlocker([]string{"curl", "wget"}),
+		OpaqueWrapperBlocker(),
+		ArgumentsBlocker("npm", []string{"install"}, []string{"-g"}),
+	}
+	tests := []struct {
+		command  string
+		reason   string
+		names    []string
+		hidden   bool
+		wrappers [][]string
+	}{
+		{"nice -5 ls; curl https://x", "curl; nice hides the command it runs", []string{"curl"}, false, [][]string{{"nice", "-5", "ls"}}},
+		{"curl https://x; nice -5 ls", "curl; nice hides the command it runs", []string{"curl"}, false, [][]string{{"nice", "-5", "ls"}}},
+		{"nice -5 ls && curl https://x", "curl; nice hides the command it runs", []string{"curl"}, false, [][]string{{"nice", "-5", "ls"}}},
+		{"curl x; wget y; curl z", "curl, wget", []string{"curl", "wget"}, false, nil},
+		{"env -i npm install -g x", "npm; env hides the command it runs", []string{"npm"}, false, [][]string{{"env", "-i", "npm", "install", "-g", "x"}}},
+		{"env -i curl https://x", "curl; env hides the command it runs", []string{"curl"}, false, [][]string{{"env", "-i", "curl", "https://x"}}},
+		{"env -i git status", "env hides the command it runs", nil, true, [][]string{{"env", "-i", "git", "status"}}},
+		{"env -u PATH git status", "env hides the command it runs", nil, true, [][]string{{"env", "-u", "PATH", "git", "status"}}},
+		{"env PATH=. git status", "env hides the command it runs", nil, true, [][]string{{"env", "PATH=.", "git", "status"}}},
+		{"nice -5 ls; env -S 'ls'", "nice hides the command it runs", nil, true, [][]string{
+			{"nice", "-5", "ls"}, {"env", "-S", "ls"},
+		}},
+		{"$CMD x; nice -5 ls", "nice hides the command it runs", nil, true, [][]string{{"nice", "-5", "ls"}}},
+		{"env -u FOO git status", "", nil, false, nil},
+		// A substitution that cannot be expanded is still searched.
+		{`nice -5 true; echo "$(curl --version)"`, "curl; nice hides the command it runs", []string{"curl"}, false, [][]string{{"nice", "-5", "true"}}},
+		{"nice -5 true; echo `curl --version`", "curl; nice hides the command it runs", []string{"curl"}, false, [][]string{{"nice", "-5", "true"}}},
+		{`echo "$(curl --version)"`, "curl", []string{"curl"}, false, nil},
+		{`$(curl x) arg`, "curl", []string{"curl"}, false, nil},
+		{`cat <(curl x)`, "curl", []string{"curl"}, false, nil},
+		{`echo "$(date)"`, "substitution in arguments", nil, false, nil},
+		// -- does not end timeout's duration operand.
+		{"timeout -- 5 curl x", "curl", []string{"curl"}, false, nil},
+		{"timeout -k 1 -- 5 curl x", "curl", []string{"curl"}, false, nil},
+		{"timeout 5 -- curl x", "", nil, false, nil},
+		// A wrapper named by path is looked through for named commands.
+		{"/usr/bin/nice curl x", "curl; nice hides the command it runs", []string{"curl"}, false, [][]string{{"/usr/bin/nice", "curl", "x"}}},
+		{"./env git status", "env hides the command it runs", nil, true, [][]string{{"./env", "git", "status"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.command, func(t *testing.T) {
+			t.Parallel()
+			check := CheckCommand(tt.command, funcs)
+			require.Equal(t, tt.names != nil || tt.wrappers != nil, check.Matched)
+			require.Equal(t, tt.reason, check.Reason)
+			require.Equal(t, tt.names, check.Names)
+			require.Equal(t, tt.hidden, check.Hidden)
+			require.Equal(t, tt.wrappers, check.Wrappers)
+		})
+	}
+}
+
+// Approving a command waives exactly what the check showed: the names it
+// listed and the opaque wrapper argvs it listed, under whichever rule
+// flagged them, and nothing else.
+func TestApprove(t *testing.T) {
+	t.Parallel()
+
+	funcs := []BlockFunc{
+		CommandsBlocker([]string{"curl", "wget", "env"}),
+		OpaqueWrapperBlocker(),
+		ArgumentsBlocker("npm", []string{"install"}, []string{"-g"}),
+	}
+	blocked := func(funcs []BlockFunc, argv []string) bool {
+		return slices.ContainsFunc(funcs, func(f BlockFunc) bool { return f(argv) })
+	}
+	tests := []struct {
+		name    string
+		command string
+		argv    []string
+		blocked bool
+	}{
+		{"approved name", "curl x", []string{"curl", "y"}, false},
+		{"approved name behind a wrapper", "curl x", []string{"nice", "curl", "y"}, false},
+		{"unapproved name", "curl x", []string{"wget", "y"}, true},
+		{"argument rule name", "npm install -g x", []string{"npm", "install", "-g", "y"}, false},
+		{"name does not waive opaque", "curl x", []string{"nice", "-5", "ls"}, true},
+		{"approved opaque argv", "nice -5 ls", []string{"nice", "-5", "ls"}, false},
+		{"same wrapper, other command", "nice -5 ls", []string{"nice", "-5", "curl"}, true},
+		{"other opaque wrapper", "nice -5 ls", []string{"env", "-i", "git", "status"}, true},
+		{"opaque does not waive names", "nice -5 ls", []string{"curl", "x"}, true},
+		// env is on the name list, and peeling stops at -S, so the name
+		// rule flags it as well as the opaque rule. Both are waived.
+		{"opaque env on the name list", "env -S 'echo ok'", []string{"env", "-S", "echo ok"}, false},
+		{"bare env stays blocked", "env -S 'echo ok'", []string{"env"}, true},
+		{"path-named wrapper", "./env git status", []string{"./env", "git", "status"}, false},
+		{"path-named wrapper, other argv", "./env git status", []string{"./env", "curl", "x"}, true},
+		{"nothing approved", "ls", []string{"curl", "x"}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			check := CheckCommand(tt.command, funcs)
+			require.Equal(t, tt.blocked, blocked(Approve(funcs, check), tt.argv))
+		})
+	}
+}
+
+// An approved line keeps the block list for what it did not show, and the
+// runtime error still names what was refused.
+func TestApproveAtRuntime(t *testing.T) {
+	t.Parallel()
+
+	funcs := []BlockFunc{CommandsBlocker([]string{"curl", "env"}), OpaqueWrapperBlocker()}
+	tests := []struct {
+		command string
+		err     string
+	}{
+		{"env -S 'echo ok'", ""},
+		// The static check sees `env 'echo no'`; only at run time does
+		// $W turn it into another opaque env, which was never shown.
+		{"env -S 'echo ok'; W=-S; env $W 'echo no'", "blocked: env hides the command it runs"},
+		{"env -S 'echo ok'; CMD=curl; $CMD x", "blocked: curl is a dangerous command"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.command, func(t *testing.T) {
+			t.Parallel()
+			check := CheckCommand(tt.command, funcs)
+			require.True(t, check.Matched)
+			sh := NewShell(&Options{WorkingDir: t.TempDir(), BlockFuncs: Approve(funcs, check)})
+			stdout, _, err := sh.Exec(t.Context(), tt.command)
+			if tt.err == "" {
+				require.NoError(t, err)
+				require.Equal(t, "ok\n", stdout)
+				return
+			}
+			require.ErrorContains(t, err, tt.err)
+		})
+	}
+}
+
+// env -i and friends clear PATH, so at run time they are refused as opaque
+// before the inner name can resolve to a ./git in the working directory.
+func TestPathClearingEnvBlockedAtRuntime(t *testing.T) {
+	t.Parallel()
+
+	tests := []string{
+		"env -i git status",
+		"env - git status",
+		"env -u PATH git status",
+		"env --unset=PATH git status",
+		"env PATH=. git status",
+	}
+	for _, command := range tests {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			sh := NewShell(&Options{WorkingDir: dir, BlockFuncs: []BlockFunc{OpaqueWrapperBlocker()}})
+			_, _, err := sh.Exec(t.Context(), command)
+			require.ErrorContains(t, err, "blocked: env hides the command it runs")
 		})
 	}
 }

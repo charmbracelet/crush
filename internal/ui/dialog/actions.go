@@ -10,11 +10,13 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/commands"
+	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -96,13 +98,61 @@ type (
 		Name string
 	}
 	ActionInitializeProject struct{}
-	ActionSummarize         struct {
+	// ActionSummarize compacts a session. Arguments and Args follow the
+	// custom-command pattern: Arguments describes what to collect before
+	// compacting, a non-nil Args marks that the values arrived, and
+	// Instructions carries the user's emphasis for the checkpoint.
+	ActionSummarize struct {
+		SessionID    string
+		Arguments    []commands.Argument
+		Args         map[string]string
+		Instructions string
+	}
+
+	// ActionRestoreSummarize undoes the last compaction of a session, bringing
+	// back the messages its checkpoint replaced.
+	ActionRestoreSummarize struct {
 		SessionID string
+	}
+
+	// ActionPreviewSummarize writes a checkpoint without adopting it, so the
+	// user can read what would be kept before the session gives up the text it
+	// replaces. Accepting and discarding are separate actions because the
+	// answer may not arrive until later: the preview stays staged until then.
+	ActionPreviewSummarize struct {
+		SessionID    string
+		Arguments    []commands.Argument
+		Args         map[string]string
+		Instructions string
+	}
+
+	// ActionAcceptPreview adopts a staged checkpoint. Preview carries the
+	// counters computed when it was written, so acceptance cannot disagree
+	// with the plan that produced the text.
+	ActionAcceptPreview struct {
+		SessionID string
+		Preview   compaction.Preview
+	}
+
+	// ActionDiscardPreview throws away a staged checkpoint. The session was
+	// never pointed at it, which is the whole safety of previewing.
+	ActionDiscardPreview struct {
+		SessionID    string
+		CheckpointID string
 	}
 	// ActionSelectReasoningEffort is a message indicating a reasoning effort
 	// has been selected.
 	ActionSelectReasoningEffort struct {
 		Effort string
+	}
+	// ActionSelectMode switches to the mode picked in the mode menu.
+	ActionSelectMode struct {
+		Mode Mode
+	}
+	// ActionSetDefaultMode makes the mode picked with shift in the mode
+	// menu the one Crush starts in.
+	ActionSetDefaultMode struct {
+		Mode Mode
 	}
 	// ActionPermissionResponse carries the user's decision on a
 	// permission request.
@@ -127,6 +177,13 @@ type (
 	}
 	ActionSSHCancel struct {
 		RequestID string
+	}
+	// Messages for the terminals dialog.
+	ActionOpenTerminal struct {
+		Session *shell.InteractiveSession
+	}
+	ActionKillTerminal struct {
+		Session *shell.InteractiveSession
 	}
 	// ActionRunCustomCommand is a message to run a custom command.
 	ActionRunCustomCommand struct {
@@ -154,7 +211,39 @@ type (
 	ActionEnableDockerMCP struct{}
 	// ActionDisableDockerMCP is a message to disable Docker MCP.
 	ActionDisableDockerMCP struct{}
+
+	// ActionTerminalInput carries interactive terminal input. The apply
+	// function queues it for the child without blocking; the model runs it
+	// on the update loop so keystrokes reach the child in order.
+	ActionTerminalInput struct {
+		Apply func()
+	}
+
+	// ActionTerminalKill asks the model to terminate the interactive
+	// session's process. The result still arrives through the exit
+	// message path.
+	ActionTerminalKill struct{}
+
+	// ActionTerminalFullscreen asks the model to toggle the terminal
+	// between the docked panel and a full-window overlay.
+	ActionTerminalFullscreen struct{}
+
+	// ActionTerminalHandover asks the model to move the keyboard of a
+	// terminal the agent owns: to the agent when ToAgent, else to the user.
+	ActionTerminalHandover struct {
+		ToAgent bool
+	}
+
+	// ActionTerminalComplete is sent when an interactive terminal's
+	// process exited, carrying the final transcript.
+	ActionTerminalComplete struct {
+		Result TerminalResult
+	}
 )
+
+// CompactInstructionsArg is the argument the compact dialog collects the
+// user's emphasis under, so the collected value can be read back there.
+const CompactInstructionsArg = "instructions"
 
 // Messages for MCP OAuth authentication dialog.
 type (

@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/attachments"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/crush/internal/ui/dialog"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -25,7 +26,6 @@ func (m testMessageItem) ID() string           { return m.id }
 func (m testMessageItem) Render(int) string    { return m.text }
 func (m testMessageItem) RawRender(int) string { return m.text }
 func (m testMessageItem) Version() uint64      { return 0 }
-func (m testMessageItem) Finished() bool       { return true }
 
 var _ chat.MessageItem = testMessageItem{}
 
@@ -47,7 +47,6 @@ func (m *mutableMessageItem) Render(width int) string {
 }
 func (m *mutableMessageItem) RawRender(width int) string { return m.Render(width) }
 func (m *mutableMessageItem) Version() uint64            { return m.version }
-func (m *mutableMessageItem) Finished() bool             { return false }
 
 var _ chat.MessageItem = (*mutableMessageItem)(nil)
 
@@ -72,6 +71,7 @@ func newTestUI() *UI {
 		status:   NewStatus(com, nil),
 		chat:     NewChat(com, config.ScrollbarDefault),
 		textarea: ta,
+		dialog:   dialog.NewOverlay(),
 		state:    uiChat,
 		focus:    uiFocusEditor,
 		width:    140,
@@ -336,7 +336,7 @@ func TestAutoExpandPillsIfReasonable(t *testing.T) {
 		u := newTestUI()
 		u.height = 50
 		u.session = &session.Session{ID: "s1", Todos: []session.Todo{}}
-		u.promptQueue = 2
+		u.promptQueue.SetFetched([]string{"a", "b"})
 
 		u.autoExpandPillsIfReasonable()
 

@@ -2,6 +2,9 @@ package agent
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 
@@ -15,136 +18,233 @@ type ModelSet struct {
 	Large, Small Model
 }
 
-// coordinatorModels is every model the coordinator's agents share. On Copilot,
-// subagents get their own large model so it bills them as agent-initiated;
-// elsewhere subLarge is large. The small model is always built that way.
-type coordinatorModels struct {
-	large, subLarge, small Model
-}
-
-// rebuildModels rebuilds every shared model from the live config and
-// publishes them together. Rebuilds are serialized, so one that read an older
-// config can never publish over one that read a newer credential.
-func (c *coordinator) rebuildModels(ctx context.Context) error {
-	c.rebuildMu.Lock()
-	defer c.rebuildMu.Unlock()
-
-	large, err := c.buildModel(ctx, config.SelectedModelTypeLarge, false)
-	if err != nil {
-		return err
-	}
-	subLarge := large
-	if large.ModelCfg.Provider == string(catwalk.InferenceProviderCopilot) {
-		subLarge, err = c.buildModel(ctx, config.SelectedModelTypeLarge, true)
-		if err != nil {
-			return err
-		}
-	}
-	small, err := c.buildModel(ctx, config.SelectedModelTypeSmall, true)
-	if err != nil {
-		return err
-	}
-	c.models.Set(coordinatorModels{large: large, subLarge: subLarge, small: small})
-
-	// Override models rebuild lazily on their next use.
+// rebuildModels makes every build rebuild on its next use, for callers that
+// changed a credential in place. It then builds the configured models so a
+// broken selection is reported here.
+func (c *coordinator) rebuildModels(context.Context) error {
 	c.modelsGen.Add(1)
-	return nil
+	if _, err := c.slotModel(config.SelectedModelTypeLarge, false); err != nil {
+		return err
+	}
+	_, err := c.slotModel(config.SelectedModelTypeSmall, true)
+	return err
 }
 
-// overrideModelKey identifies a per-dispatch override selection.
-type overrideModelKey struct {
-	provider string
-	model    string
-	think    bool
-	effort   string
+// buildKey is what a provider client is built from. A selection's other
+// settings shape requests, not the client, so they ride on the Model.
+type buildKey struct {
+	provider, model string
+	// thinking adds Anthropic's interleaved-thinking header to the client.
+	thinking bool
+	// subAgent marks requests agent-initiated, which Copilot bills apart.
+	subAgent bool
 }
 
-// overrideModel is the shared build of one override selection. It is built
-// as a subagent model, so Copilot bills it as agent-initiated.
-type overrideModel struct {
-	sel config.SelectedModel
+func (c *coordinator) buildKeyFor(sel config.SelectedModel, subAgent bool) buildKey {
+	return buildKey{
+		provider: sel.Provider,
+		model:    sel.Model,
+		thinking: c.isAnthropicThinking(sel),
+		subAgent: subAgent && sel.Provider == string(catwalk.InferenceProviderCopilot),
+	}
+}
+
+// sharedBuild is one provider client every user of its key shares. It
+// rebuilds lazily once the config is replaced or rebuildModels runs.
+type sharedBuild struct {
+	c        *coordinator
+	sel      config.SelectedModel
+	subAgent bool
 
 	mu    sync.Mutex
 	model Model
-	gen   uint64 // c.modelsGen the build was made under.
+	cfg   *config.Config // The config the build was made from.
+	gen   uint64         // c.modelsGen the build was made under.
 }
 
-// current returns the build, rebuilding it first if the shared models were
-// rebuilt since. A failed rebuild keeps the old build rather than moving a
-// running subagent onto the session default.
-func (o *overrideModel) current(c *coordinator) Model {
-	model, _ := o.refresh(c)
-	return model
-}
-
-func (o *overrideModel) refresh(c *coordinator) (Model, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	gen := c.modelsGen.Load()
-	if o.gen == gen {
-		return o.model, nil
+// refresh returns the build, rebuilding it first if it is stale. A failed
+// rebuild keeps the old build rather than switching models.
+func (b *sharedBuild) refresh() (Model, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	// Read before building: a change mid-build leaves the build stale.
+	cfg, gen := b.c.cfg.Config(), b.c.modelsGen.Load()
+	if b.model.Model != nil && b.cfg == cfg && b.gen == gen {
+		return b.model, nil
 	}
-	model, err := c.buildModelFromSelection(context.Background(), o.sel, true)
+	model, err := b.c.buildModelFromSelection(context.Background(), b.sel, b.subAgent)
 	if err != nil {
-		if o.model.Model != nil {
-			slog.Warn("Failed to refresh an overridden subagent model",
-				"model", o.sel.Model, "provider", o.sel.Provider, "error", err)
+		if b.model.Model != nil {
+			slog.Warn("Failed to refresh a model; keeping the previous build",
+				"model", b.sel.Model, "provider", b.sel.Provider, "error", err)
 		}
-		return o.model, err
+		return b.model, err
 	}
-	o.model, o.gen = model, gen
-	return o.model, nil
+	model.build = b
+	b.model, b.cfg, b.gen = model, cfg, gen
+	return b.model, nil
 }
 
-// overrideModel returns the shared, built model for a selection. A selection
-// that fails its first build is not cached, so a later dispatch tries afresh.
-func (c *coordinator) overrideModel(sel config.SelectedModel) (*overrideModel, error) {
-	key := overrideModelKey{provider: sel.Provider, model: sel.Model, think: sel.Think, effort: sel.ReasoningEffort}
-	c.overrideModelsMu.Lock()
-	if c.overrideModels == nil {
-		c.overrideModels = make(map[overrideModelKey]*overrideModel)
+// latest returns the newest build of the model a turn started with, so a
+// retry gets a refreshed credential but never a different model.
+func (m Model) latest() fantasy.LanguageModel {
+	if m.build == nil {
+		return m.Model
 	}
-	entry, ok := c.overrideModels[key]
+	current, _ := m.build.refresh()
+	return current.Model
+}
+
+// selectionModel serves a selection from its shared build. A selection that
+// fails its first build is not cached, so a later call tries afresh.
+func (c *coordinator) selectionModel(sel config.SelectedModel, subAgent bool) (Model, error) {
+	key := c.buildKeyFor(sel, subAgent)
+	c.buildsMu.Lock()
+	if c.builds == nil {
+		c.builds = make(map[buildKey]*sharedBuild)
+	}
+	entry, ok := c.builds[key]
 	if !ok {
-		entry = &overrideModel{sel: sel, gen: ^uint64(0)}
-		c.overrideModels[key] = entry
+		entry = &sharedBuild{c: c, sel: sel, subAgent: subAgent}
+		c.builds[key] = entry
 	}
-	c.overrideModelsMu.Unlock()
+	c.buildsMu.Unlock()
 
-	if model, err := entry.refresh(c); model.Model == nil {
-		c.overrideModelsMu.Lock()
-		if c.overrideModels[key] == entry {
-			delete(c.overrideModels, key)
+	model, err := entry.refresh()
+	if model.Model == nil {
+		c.buildsMu.Lock()
+		if c.builds[key] == entry {
+			delete(c.builds, key)
 		}
-		c.overrideModelsMu.Unlock()
-		return nil, err
+		c.buildsMu.Unlock()
+		return Model{}, err
 	}
-	return entry, nil
+	model.ModelCfg = sel
+	return model, nil
 }
 
-func (c *coordinator) mainModels() ModelSet {
-	m := c.models.Get()
-	return ModelSet{Large: m.large, Small: m.small}
+// slotModel serves the model configured for a slot.
+func (c *coordinator) slotModel(slot config.SelectedModelType, subAgent bool) (Model, error) {
+	sel, ok := c.cfg.Config().Models[slot]
+	if !ok {
+		return Model{}, fmt.Errorf("%s %w", slot, errModelNotSelected)
+	}
+	return c.selectionModel(sel, subAgent)
 }
 
-func (c *coordinator) subAgentModels() ModelSet {
-	m := c.models.Get()
-	return ModelSet{Large: m.subLarge, Small: m.small}
+// modelSet serves the configured models; one that fails to build is zero.
+func (c *coordinator) modelSet(subAgent bool) ModelSet {
+	large, _ := c.slotModel(config.SelectedModelTypeLarge, subAgent)
+	small, _ := c.slotModel(config.SelectedModelTypeSmall, true)
+	return ModelSet{Large: large, Small: small}
 }
+
+func (c *coordinator) mainModels() ModelSet { return c.modelSet(false) }
+
+func (c *coordinator) subAgentModels() ModelSet { return c.modelSet(true) }
 
 // smallOnlyModels serves agents that use the small model for everything.
 func (c *coordinator) smallOnlyModels() ModelSet {
-	m := c.models.Get()
-	return ModelSet{Large: m.small, Small: m.small}
+	small := c.modelSet(true).Small
+	return ModelSet{Large: small, Small: small}
 }
 
-// currentBuildOf returns the latest build of the model a turn started with, so
-// a retry gets a refreshed credential but a model switch waits for the next
-// turn.
-func (a *sessionAgent) currentBuildOf(started Model) fantasy.LanguageModel {
-	m := a.models().Large
-	if m.ModelCfg.Provider != started.ModelCfg.Provider || m.ModelCfg.Model != started.ModelCfg.Model {
-		return started.Model
+// sessionSelection returns what a session runs on: its pin, else the model of
+// its last reply while that is still offered, else the default. sticky is
+// false only for the default, which a session follows until its first turn.
+func (c *coordinator) sessionSelection(ctx context.Context, sessionID string) (sel config.SelectedModel, sticky bool, err error) {
+	c.sessionModelsMu.Lock()
+	sel, ok := c.sessionModels[sessionID]
+	c.sessionModelsMu.Unlock()
+	if ok {
+		return sel, true, nil
 	}
-	return m.Model
+
+	cfg := c.cfg.Config()
+	def, configured := cfg.Models[config.SelectedModelTypeLarge]
+	if !configured {
+		return config.SelectedModel{}, false, fmt.Errorf("%s %w", config.SelectedModelTypeLarge, errModelNotSelected)
+	}
+	last, err := c.lastReplyModel(ctx, sessionID)
+	if err != nil {
+		return config.SelectedModel{}, false, err
+	}
+	switch {
+	case last.Model == "":
+		return def, false, nil
+	case last.Provider == def.Provider && last.Model == def.Model:
+		return def, true, nil
+	case !cfg.IsModelAvailable(last.Provider, last.Model):
+		slog.Debug("Not resuming a session on a model no longer offered", "provider", last.Provider, "model", last.Model)
+		return def, false, nil
+	}
+	return last, true, nil
+}
+
+// lastReplyModel returns the model of a session's last reply, zero if none.
+func (c *coordinator) lastReplyModel(ctx context.Context, sessionID string) (config.SelectedModel, error) {
+	if c.messages == nil {
+		return config.SelectedModel{}, nil
+	}
+	msg, err := c.messages.GetLastAssistantMessage(ctx, sessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return config.SelectedModel{}, nil
+	}
+	if err != nil {
+		return config.SelectedModel{}, fmt.Errorf("failed to read the session's last reply: %w", err)
+	}
+	if msg.Provider == "" || msg.Model == "" {
+		return config.SelectedModel{}, nil
+	}
+	return config.SelectedModel{Provider: msg.Provider, Model: msg.Model}, nil
+}
+
+// sessionModel serves a session's model. pin keeps the default for a session
+// that has none yet, so a later pick elsewhere can't move it.
+func (c *coordinator) sessionModel(ctx context.Context, sessionID string, pin bool) (Model, error) {
+	sel, sticky, err := c.sessionSelection(ctx, sessionID)
+	if err != nil {
+		return Model{}, err
+	}
+	model, err := c.selectionModel(sel, false)
+	if err != nil {
+		return Model{}, err
+	}
+	if sticky || pin {
+		c.sessionModelsMu.Lock()
+		if _, ok := c.sessionModels[sessionID]; !ok {
+			c.setSessionModelLocked(sessionID, sel)
+		}
+		c.sessionModelsMu.Unlock()
+	}
+	return model, nil
+}
+
+// modelForSession serves the model a session's turn runs on, pinning it.
+func (c *coordinator) modelForSession(ctx context.Context, sessionID string) (Model, error) {
+	return c.sessionModel(ctx, sessionID, true)
+}
+
+// SessionModel implements Coordinator. A session that has never replied
+// follows the default until its first turn.
+func (c *coordinator) SessionModel(ctx context.Context, sessionID string) (Model, error) {
+	return c.sessionModel(ctx, sessionID, false)
+}
+
+// SetSessionModel implements Coordinator. The selection must build.
+func (c *coordinator) SetSessionModel(_ context.Context, sessionID string, sel config.SelectedModel) error {
+	if _, err := c.selectionModel(sel, false); err != nil {
+		return err
+	}
+	c.sessionModelsMu.Lock()
+	c.setSessionModelLocked(sessionID, sel)
+	c.sessionModelsMu.Unlock()
+	return nil
+}
+
+func (c *coordinator) setSessionModelLocked(sessionID string, sel config.SelectedModel) {
+	if c.sessionModels == nil {
+		c.sessionModels = make(map[string]config.SelectedModel)
+	}
+	c.sessionModels[sessionID] = sel
 }

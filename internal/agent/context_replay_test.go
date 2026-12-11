@@ -11,6 +11,7 @@ import (
 
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/openaicompat"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
 )
 
@@ -222,6 +223,61 @@ func withoutProviderOptions(messages []fantasy.Message) []fantasy.Message {
 		}
 	}
 	return messages
+}
+
+func TestRun_ReplaysInlineTextAttachmentWithoutFilesystemPath(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	env := testEnv(t)
+	model := &longReplayProbeModel{}
+	agent := testSessionAgent(env, model, fastModel{}, "system")
+	sess, err := env.sessions.Create(ctx, "session")
+	require.NoError(t, err)
+
+	const prefix = "  inline paste payload"
+	paste := strings.Repeat(prefix+"\n", 12)
+	const diskPath = "/project/notes.txt"
+	_, err = agent.Run(ctx, SessionAgentCall{
+		SessionID: sess.ID,
+		Attachments: []message.Attachment{
+			{FileName: "paste_1.txt", MimeType: "text/plain", Content: []byte(paste)},
+			{FileName: "notes.txt", FilePath: diskPath, MimeType: "text/plain", Content: []byte("file payload")},
+		},
+	})
+	require.NoError(t, err)
+
+	stored, err := env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+	var storedAttachments []message.BinaryContent
+	for _, msg := range stored {
+		if msg.Role == message.User {
+			storedAttachments = append(storedAttachments, msg.BinaryContent()...)
+		}
+	}
+	require.Contains(t, storedAttachments, message.BinaryContent{
+		Name: "paste_1.txt", MIMEType: "text/plain", Data: []byte(paste),
+	})
+
+	_, err = agent.Run(ctx, SessionAgentCall{SessionID: sess.ID, Prompt: "Continue"})
+	require.NoError(t, err)
+
+	calls := model.recordedCalls()
+	require.Len(t, calls, 2)
+	firstWire := openAICompatMessages(t, calls[0].Prompt)
+	replayedWire := openAICompatMessages(t, calls[1].Prompt)
+	require.Greater(t, len(replayedWire), len(firstWire))
+	require.Equal(t, firstWire, replayedWire[:len(firstWire)])
+
+	var user struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	require.NoError(t, json.Unmarshal(firstWire[len(firstWire)-1], &user))
+	require.Equal(t, "user", user.Role)
+	require.Contains(t, user.Content, "<attached_text>\n\n"+paste+"\n</attached_text>")
+	require.NotContains(t, user.Content, "paste_1.txt")
+	require.Contains(t, user.Content, "<file path='"+diskPath+"'>\n\nfile payload\n</file>")
 }
 
 func TestRun_ReplaysPersistedHistoryWithoutChangingPromptPrefix(t *testing.T) {

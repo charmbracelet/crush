@@ -31,6 +31,9 @@ const maxAttachmentSize = 5 << 20
 // when a newer prompt of the session arrives, which here only means the
 // newer one queues. A prompt whose context ended before it was sent, by a
 // cancel that overtook it, is answered as cancelled without running.
+// ponytail: so is one a newer prompt overtook while it was being prepared,
+// within milliseconds, as the SDK gives no cause to tell the two apart.
+// Tracking the order prompts and cancels arrive in would.
 func (a *agent) Prompt(ctx context.Context, p acp.PromptRequest) (_ acp.PromptResponse, err error) {
 	defer recoverTo(&err)
 	s, err := a.session(p.SessionId)

@@ -63,6 +63,8 @@ server just goes without the usage meter and Hyper balance.
 | `GET`    | `{id}/sessions/{sid}/history`           | Versions of the files the agent changed.                   |
 | `GET`    | `{id}/sessions/{sid}/filetracker/files` | Files the agent has read.                                  |
 | `PUT`    | `{id}/sessions/{sid}/context`           | Extra folders the session reads, and its system prompt.    |
+| `PUT`    | `{id}/sessions/{sid}/host`              | Makes a client read, write and run for the session.        |
+| `POST`   | `{id}/host-calls/{cid}`                 | Answers what the session asked its host client to do.      |
 | `POST`   | `{id}/filetracker/read`                 | Records that a file was read.                              |
 | `GET`    | `{id}/filetracker/lastread`             | When a file was last read. Takes `path` and `session_id`.  |
 
@@ -101,6 +103,7 @@ server just goes without the usage meter and Hyper balance.
 | `POST` | `{id}/sessions/{sid}/auto-approve` | Grants every permission request the session raises from now on. Returns `404` if the session doesn't exist. |
 | `POST` | `{id}/questions/answer`            | Answers a batch of questions.                                                                               |
 | `POST` | `{id}/questions/cancel`            | Dismisses a batch of questions.                                                                             |
+| `GET`  | `{id}/prompts/pending`             | The permission requests and question batches still waiting for an answer.                                   |
 | `POST` | `{id}/pinentry/answer`             | Answers a GPG prompt.                                                                                       |
 | `POST` | `{id}/pinentry/cancel`             | Declines a GPG prompt.                                                                                      |
 | `POST` | `{id}/ssh/answer`                  | Answers an SSH prompt.                                                                                      |

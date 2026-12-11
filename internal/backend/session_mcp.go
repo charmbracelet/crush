@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -24,7 +25,14 @@ func (b *Backend) SetSessionMCP(workspaceID, sessionID string, servers map[strin
 	if err != nil {
 		return err
 	}
+	return ws.setSessionMCP(sessionID, servers)
+}
+
+func (ws *Workspace) setSessionMCP(sessionID string, servers map[string]config.MCPConfig) error {
 	cfg := ws.Cfg
+	if cfg == nil {
+		return nil
+	}
 	want := make(map[string]config.MCPConfig, len(servers))
 	for name, m := range servers {
 		want[sessionMCPName(ws.ID, name, m)] = m
@@ -112,4 +120,61 @@ func (b *Backend) SetSessionContext(workspaceID, sessionID string, c config.Sess
 	}
 	ws.Cfg.SetSessionContext(sessionID, c)
 	return nil
+}
+
+// OwnSession records that clientID set up a session: when the client goes,
+// even without saying so, the MCP servers, context and tool host it set for
+// the session are released and its run is cancelled.
+func (b *Backend) OwnSession(workspaceID, sessionID, clientID string) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	if _, err := validateClientID(clientID); err != nil {
+		return err
+	}
+	ws.ownSession(sessionID, clientID)
+	return nil
+}
+
+func (ws *Workspace) ownSession(sessionID, clientID string) {
+	ws.ownersMu.Lock()
+	defer ws.ownersMu.Unlock()
+	if ws.owners == nil {
+		ws.owners = make(map[string]string)
+	}
+	ws.owners[sessionID] = clientID
+}
+
+// disown forgets the sessions clientID set up, and returns them.
+func (ws *Workspace) disown(clientID string) []string {
+	ws.ownersMu.Lock()
+	defer ws.ownersMu.Unlock()
+	var sessions []string
+	for sid, owner := range ws.owners {
+		if owner == clientID {
+			sessions = append(sessions, sid)
+			delete(ws.owners, sid)
+		}
+	}
+	return sessions
+}
+
+// releaseSessions undoes what a client that went away set up for its
+// sessions, and cancels their runs.
+func (ws *Workspace) releaseSessions(sessions []string) {
+	for _, sid := range sessions {
+		if coord := ws.Coordinator(); coord != nil {
+			coord.Cancel(sid)
+		}
+		if err := ws.setSessionMCP(sid, nil); err != nil {
+			slog.Warn("Failed to stop the MCP servers of a departed client", "session", sid, "error", err)
+		}
+		if ws.Cfg != nil {
+			ws.Cfg.SetSessionContext(sid, config.SessionContext{})
+		}
+		if _, ok := tools.HostOf(sid).(*hostProxy); ok {
+			tools.SetHost(sid, nil)
+		}
+	}
 }

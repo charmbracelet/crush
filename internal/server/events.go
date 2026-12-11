@@ -160,6 +160,8 @@ func wrapEvent(ev any) *pubsub.Payload {
 				RequestID: e.Payload.RequestID,
 			},
 		})
+	case pubsub.Event[proto.HostCall]:
+		return envelope(pubsub.PayloadTypeHostCall, e)
 	case pubsub.Event[terminal.Call]:
 		return envelope(pubsub.PayloadTypeTerminalCall, pubsub.Event[proto.TerminalCall]{
 			Type: e.Type,
@@ -313,10 +315,14 @@ func (c *controllerV1) deliverToClient(ctx context.Context, workspaceID, targetC
 }
 
 // eventClientID returns the one client an event is addressed to. A
-// terminal call runs on exactly one machine: the client it names.
+// terminal call runs on exactly one machine: the client it names. So does
+// a call to the client hosting a session's tools.
 func eventClientID(ev any) (string, bool) {
-	if call, ok := ev.(pubsub.Event[terminal.Call]); ok {
-		return call.Payload.ClientID, true
+	switch e := ev.(type) {
+	case pubsub.Event[terminal.Call]:
+		return e.Payload.ClientID, true
+	case pubsub.Event[proto.HostCall]:
+		return e.Payload.ClientID, true
 	}
 	return "", false
 }

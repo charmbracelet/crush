@@ -645,6 +645,14 @@ func (c *controllerV1) handleGetWorkspaceAgent(w http.ResponseWriter, r *http.Re
 
 // handlePostWorkspaceAgent sends a message to the agent.
 func (c *controllerV1) handlePostWorkspaceAgent(w http.ResponseWriter, r *http.Request) {
+	c.sendWorkspaceAgentMessage(w, r, false)
+}
+
+func (c *controllerV1) handlePostWorkspaceAgentNoTools(w http.ResponseWriter, r *http.Request) {
+	c.sendWorkspaceAgentMessage(w, r, true)
+}
+
+func (c *controllerV1) sendWorkspaceAgentMessage(w http.ResponseWriter, r *http.Request, noTools bool) {
 	id := r.PathValue("id")
 
 	var msg proto.AgentMessage
@@ -662,6 +670,7 @@ func (c *controllerV1) handlePostWorkspaceAgent(w http.ResponseWriter, r *http.R
 	// endpoint can no longer tear down a turn that other subscribed
 	// clients are still watching. Only the explicit cancel endpoint
 	// should be able to end a run.
+	msg.NoTools = noTools
 	if err := c.backend.SendMessage(id, msg); err != nil {
 		c.handleError(w, r, err)
 		return

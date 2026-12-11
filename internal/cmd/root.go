@@ -27,6 +27,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"charm.land/tone"
 	"github.com/charmbracelet/colorprofile"
+	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/client"
 	"github.com/charmbracelet/crush/internal/config"
@@ -462,7 +463,7 @@ func setupWorkspace(cmd *cobra.Command) (workspace.Workspace, func(), error) {
 	if clientServer {
 		return setupClientServerWorkspace(cmd)
 	}
-	ws, cleanup, err := setupLocalWorkspace(cmd, store)
+	ws, cleanup, err := setupLocalWorkspace(cmd.Context(), cmd, store)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -500,10 +501,9 @@ func requestedPermissionMode(cmd *cobra.Command) proto.WorkspacePermissionMode {
 
 // setupLocalWorkspace creates an in-process app.App and wraps it in an
 // AppWorkspace. A nil store is loaded here.
-func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspace.Workspace, func(), error) {
+func setupLocalWorkspace(ctx context.Context, cmd *cobra.Command, store *config.ConfigStore) (workspace.Workspace, func(), error) {
 	debug, _ := cmd.Flags().GetBool("debug")
 	channels, _ := cmd.Flags().GetStringSlice("channels")
-	ctx := cmd.Context()
 
 	prompts, err := promptOverrides(cmd)
 	if err != nil {
@@ -557,7 +557,12 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 	// workspace per process, so WithGlobalMirror keeps the package
 	// globals (which the TUI reads via skills.GetLatestStates) in sync
 	// with the manager.
-	skillsMgr := skills.NewManagerFromConfig(localSkillsDiscoveryConfig(store), config.ProjectBoundary(store.WorkingDir()), skills.WithGlobalMirror())
+	var skillsMgr *skills.Manager
+	if agent.NoTools(ctx) {
+		skillsMgr = skills.NewManager(nil, nil, nil)
+	} else {
+		skillsMgr = skills.NewManagerFromConfig(localSkillsDiscoveryConfig(store), config.ProjectBoundary(store.WorkingDir()), skills.WithGlobalMirror())
+	}
 
 	appInstance := app.New(ctx, conn, store, skillsMgr)
 

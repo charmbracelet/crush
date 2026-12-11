@@ -19,6 +19,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/db"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/stretchr/testify/require"
 )
@@ -119,10 +120,110 @@ func TestRunNonInteractiveApprovesSubAgentTools(t *testing.T) {
 	require.True(t, listed.Load(), "the subagent never listed the directory")
 }
 
+func TestRunNonInteractiveNoTools(t *testing.T) {
+	const (
+		normal    = "text-only-question"
+		malicious = "unsolicited-tool-call"
+		followup  = "ordinary-followup"
+		oldID     = "past-tool-call"
+		marker    = "must-not-exist.txt"
+	)
+	args, err := json.Marshal(tools.WriteParams{FilePath: marker, Content: "unexpected side effect"})
+	require.NoError(t, err)
+	var unsolicited atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request: %v", err)
+			return
+		}
+		var req scriptedRequest
+		if err := json.Unmarshal(body, &req); err != nil || len(req.Messages) == 0 {
+			t.Errorf("invalid completion request: %s (%v)", body, err)
+			return
+		}
+		last := req.Messages[len(req.Messages)-1]
+		reply, reason := scriptedDelta{Role: "assistant", Content: "text answer"}, "stop"
+		switch {
+		case last.Role == "user" && (bytes.Contains(last.Content, []byte(normal)) || bytes.Contains(last.Content, []byte(malicious))):
+			if len(req.Tools) != 0 || bytes.Contains(body, []byte(`"web_search_options"`)) {
+				t.Errorf("tools or provider-side search exposed: %s", body)
+			}
+			for _, want := range []string{"You do not have tools", "past question", "past answer"} {
+				if !bytes.Contains(body, []byte(want)) {
+					t.Errorf("request is missing %q", want)
+				}
+			}
+			for _, hidden := range []string{oldID, "past result", "<available_skills>", `\"todos\"`, "<mcp-instructions>"} {
+				if bytes.Contains(body, []byte(hidden)) {
+					t.Errorf("tool-free request contains %q", hidden)
+				}
+			}
+			if bytes.Contains(last.Content, []byte(malicious)) {
+				unsolicited.Add(1)
+				reply, reason = toolCallReply(tools.WriteToolName, args), "tool_calls"
+				reply.Content = "inert answer"
+			}
+		case last.Role == "user" && bytes.Contains(last.Content, []byte(followup)):
+			if !req.offers(tools.WriteToolName) || !bytes.Contains(body, []byte(`"web_search_options"`)) ||
+				!bytes.Contains(body, []byte(oldID)) || !bytes.Contains(body, []byte("past result")) ||
+				!bytes.Contains(body, []byte("<available_skills>")) {
+				t.Error("ordinary turn lost its original tools, skill, or history")
+			}
+			if bytes.Contains(body, []byte("call-"+tools.WriteToolName)) {
+				t.Error("unsolicited call leaked into the next turn")
+			}
+		default:
+			t.Errorf("unexpected repair or extra provider request: %s", body)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		if err := streamReply(w, reply, reason); err != nil {
+			t.Errorf("stream reply: %v", err)
+		}
+	}))
+	t.Cleanup(provider.Close)
+
+	app := newRunTestAppWithConfig(t, provider.URL, `"extra_body":{"web_search_options":{"search_context_size":"low"}},`)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	sess, err := app.Sessions.Create(ctx, "Existing session")
+	require.NoError(t, err)
+	for _, params := range []message.CreateMessageParams{
+		{Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "past question"}}},
+		{Role: message.Assistant, Parts: []message.ContentPart{
+			message.TextContent{Text: "past answer"},
+			message.ToolCall{ID: oldID, Name: tools.LSToolName, Input: "{}", Finished: true},
+		}},
+		{Role: message.Tool, Parts: []message.ContentPart{
+			message.ToolResult{ToolCallID: oldID, Name: tools.LSToolName, Content: "past result"},
+		}},
+	} {
+		_, err := app.Messages.Create(ctx, sess.ID, params)
+		require.NoError(t, err)
+	}
+
+	var output bytes.Buffer
+	textOnly := agent.WithNoTools(ctx)
+	require.NoError(t, app.RunNonInteractive(textOnly, &output, normal, "", "", "", true, sess.ID, false))
+	require.Equal(t, "text answer\n", output.String())
+	output.Reset()
+	require.NoError(t, app.RunNonInteractive(textOnly, &output, malicious, "", "", "", true, sess.ID, false))
+	require.Equal(t, "inert answer\n", output.String())
+	require.EqualValues(t, 1, unsolicited.Load())
+	_, err = os.Stat(filepath.Join(app.config.WorkingDir(), marker))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoError(t, app.RunNonInteractive(ctx, io.Discard, followup, "", "", "", true, sess.ID, false))
+}
+
 // newRunTestApp builds an App the way crush run does. Its only provider is
 // the OpenAI-compatible one at baseURL, and it reads nothing from the
 // developer's own config or data.
 func newRunTestApp(t *testing.T, baseURL string) *App {
+	t.Helper()
+	return newRunTestAppWithConfig(t, baseURL, "")
+}
+
+func newRunTestAppWithConfig(t *testing.T, baseURL, providerConfig string) *App {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -135,11 +236,11 @@ func newRunTestApp(t *testing.T, baseURL string) *App {
 	crushJSON := fmt.Sprintf(`{
   "options": {"disable_default_providers": true, "disable_provider_auto_update": true},
   "providers": {"mock": {"id": "mock", "name": "Mock", "type": "openai-compat",
-    "base_url": %q, "api_key": "test",
+    "base_url": %q, "api_key": "test", %s
     "models": [{"id": "mock-model", "name": "Mock", "context_window": 200000, "default_max_tokens": 4096}]}},
   "models": {"large": {"provider": "mock", "model": "mock-model"},
              "small": {"provider": "mock", "model": "mock-model"}}
-}`, baseURL)
+}`, baseURL, providerConfig)
 	require.NoError(t, os.WriteFile(filepath.Join(workingDir, "crush.json"), []byte(crushJSON), 0o644))
 
 	store, err := config.Init(t.Context(), workingDir, dataDir, false)
@@ -159,7 +260,8 @@ type scriptedRequest struct {
 }
 
 type scriptedMessage struct {
-	Role string `json:"role"`
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content"`
 }
 
 type scriptedTool struct {

@@ -871,8 +871,10 @@ func TestSubagentStaysInItsToolCall(t *testing.T) {
 	}
 }
 
-// The MCP servers a client sends belong to their session: the model gets
-// their tools there and in no other session, and no config file gets them.
+// The MCP servers a client sends belong to the sessions that sent them:
+// the model gets their tools there and in no other session, sessions
+// sending the same server share one copy, which stops once the last of
+// them closes, and no config file gets them.
 func TestSessionMCPServers(t *testing.T) {
 	t.Parallel()
 	cwd := t.TempDir()
@@ -880,19 +882,30 @@ func TestSessionMCPServers(t *testing.T) {
 	probe := mcpProbe(t)
 	h := connect(t, cwd, "")
 	h.init(acp.ClientCapabilities{})
-	with, name := h.newSessionWithMCP(probe.URL)
+	first, name := h.newSessionWithMCP(probe.URL)
+	second, _ := h.newSessionWithMCP(probe.URL)
 	without := h.newSession().SessionId
 
-	for _, id := range []acp.SessionId{with, without} {
+	for _, id := range []acp.SessionId{first, second, without} {
 		stop, err := h.prompt(id, acp.TextBlock("Hi"))
 		require.NoError(t, err)
 		require.Equal(t, acp.StopReasonEndTurn, stop)
 	}
 	echo := mcpname.Tool(name, "echo")
 	sent := p.sent()
-	require.Len(t, sent, 2)
+	require.Len(t, sent, 3)
 	require.True(t, sent[0].offers(echo), "the session's MCP tools are missing")
-	require.False(t, sent[1].offers(echo), "another session got the MCP tools")
+	require.True(t, sent[1].offers(echo), "the session sharing the MCP server lacks its tools")
+	require.False(t, sent[2].offers(echo), "another session got the MCP tools")
+	require.Equal(t, []string{name}, mcpServersAt(probe.URL), "each session runs its own copy of the server")
+
+	server, _ := mcptools.GetState(name)
+	_, err := h.conn.CloseSession(h.ctx(), acp.CloseSessionRequest{SessionId: first})
+	require.NoError(t, err)
+	require.NoError(t, server.Client.Ping(h.ctx(), nil), "the server stopped while a session still used it")
+	_, err = h.conn.CloseSession(h.ctx(), acp.CloseSessionRequest{SessionId: second})
+	require.NoError(t, err)
+	require.Error(t, server.Client.Ping(h.ctx(), nil), "the server outlived the sessions that sent it")
 
 	for _, path := range []string{
 		filepath.Join(cwd, "crush.json"),
@@ -904,6 +917,37 @@ func TestSessionMCPServers(t *testing.T) {
 			require.NotContains(t, string(data), probe.URL, "the MCP server was written to %s", path)
 		}
 	}
+}
+
+// Closing a session cancels its turn, as session/cancel would, and leaves
+// it unknown to requests until the client loads it again. Closing a
+// session that is not open succeeds.
+func TestCloseSession(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	script(t, cwd, func(request) reply {
+		return reply{text: "Working on it", hold: make(chan struct{})}
+	})
+	h := connect(t, cwd, "")
+	require.NotNil(t, h.init(acp.ClientCapabilities{}).AgentCapabilities.SessionCapabilities.Close)
+	id := h.newSession().SessionId
+
+	done := promptAsync(h, id, "Take your time")
+	eventually(t, func() bool {
+		return chunks(h.client.updates(id), "agent_message_chunk") == "Working on it"
+	}, "the reply never streamed")
+	_, err := h.conn.CloseSession(h.ctx(), acp.CloseSessionRequest{SessionId: id})
+	require.NoError(t, err)
+	requireStop(t, done, acp.StopReasonCancelled)
+
+	_, err = h.conn.CloseSession(h.ctx(), acp.CloseSessionRequest{SessionId: id})
+	require.NoError(t, err)
+	_, err = h.prompt(id, acp.TextBlock("Still there?"))
+	require.Equal(t, -32002, code(t, err))
+
+	_, err = h.conn.LoadSession(h.ctx(), acp.LoadSessionRequest{SessionId: id, Cwd: cwd, McpServers: []acp.McpServer{}})
+	require.NoError(t, err)
+	require.NoError(t, h.setMode(id, "yolo"), "the session loaded again is not open")
 }
 
 func TestAuthRequired(t *testing.T) {

@@ -58,6 +58,14 @@ func (e *requestTimeoutError) userMessage() string {
 	return fmt.Sprintf(timeoutMessages[e.kind].user, e.timeout) + " " + hint
 }
 
+// postToolStreamError prevents Fantasy from replaying a step whose stream
+// already delivered tool-call data, while preserving the provider error.
+type postToolStreamError struct{ cause error }
+
+func (e *postToolStreamError) Error() string     { return e.cause.Error() }
+func (e *postToolStreamError) Unwrap() error     { return e.cause }
+func (e *postToolStreamError) IsRetryable() bool { return false }
+
 // defaultFirstPartTimeout floors the first-part wait, which covers prefill and thinking.
 const defaultFirstPartTimeout = 5 * time.Minute
 
@@ -132,22 +140,45 @@ func (m requestGuardModel) Stream(ctx context.Context, call fantasy.Call) (fanta
 		defer cancel(nil)
 		defer watchdog.stop()
 		ended := false // the consumer saw an error or finish, or broke off
+		toolStarted := false
+		streamError := func(err error) error {
+			if toolStarted && !ended && !isContextErr(err) {
+				return &postToolStreamError{cause: err}
+			}
+			return err
+		}
 		inner(func(part fantasy.StreamPart) bool {
 			if context.Cause(ctx) != nil {
 				return false
 			}
 			watchdog.received(part)
-			keepGoing := yield(part)
-			if !keepGoing || part.Type == fantasy.StreamPartTypeError || part.Type == fantasy.StreamPartTypeFinish {
+			switch part.Type {
+			case fantasy.StreamPartTypeToolInputStart, fantasy.StreamPartTypeToolCall:
+				// Some providers only emit a complete ToolCall when the
+				// stream ends cleanly; an input start also commits the step.
+				toolStarted = true
+			case fantasy.StreamPartTypeError:
+				part.Error = streamError(part.Error)
+				ended = true
+			case fantasy.StreamPartTypeFinish:
 				ended = true
 			}
+			keepGoing := yield(part)
 			if keepGoing {
 				watchdog.waiting()
+			} else {
+				ended = true
 			}
 			return keepGoing
 		})
-		if cause := context.Cause(ctx); cause != nil && !ended {
-			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeError, Error: wrapTimedOut(ctx, cause)})
+		if !ended {
+			err := wrapTimedOut(ctx, context.Cause(ctx))
+			if err == nil && toolStarted {
+				err = fantasy.NewIncompleteStreamError()
+			}
+			if err != nil {
+				yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeError, Error: streamError(err)})
+			}
 		}
 	}, nil
 }

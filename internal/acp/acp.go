@@ -20,7 +20,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
-	"github.com/charmbracelet/crush/internal/backend"
+	crushclient "github.com/charmbracelet/crush/internal/client"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/version"
@@ -41,6 +41,12 @@ type Options struct {
 	PermissionMode proto.WorkspacePermissionMode
 	// Prompts replaces built-in prompts, as --prompt does.
 	Prompts config.PromptPaths
+	// Server is the Crush server to work through, shared with the other
+	// front ends on it. Without one, Crush runs in this process for this
+	// client alone.
+	Server *crushclient.Client
+	// RespawnServer starts the server again when it is gone.
+	RespawnServer func(context.Context) error
 }
 
 const (
@@ -59,14 +65,18 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	b := backend.New(ctx, opts.Config, func() {})
-	b.DisableIdleShutdown()
+	var c crush
+	clientID := uuid.NewString()
+	if opts.Server != nil {
+		c = newRemote(opts.Server, opts.RespawnServer)
+	} else {
+		c = newLocal(ctx, opts.Config, clientID)
+	}
 
 	a := &agent{
-		b:          b,
+		c:          c,
 		opts:       opts,
 		ctx:        ctx,
-		clientID:   uuid.NewString(),
 		out:        &writer{w: out},
 		workspaces: make(map[string]*workspace),
 		sessions:   make(map[string]*session),
@@ -85,6 +95,9 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 	case <-a.conn.Done():
 	case <-ctx.Done():
 	}
+	// Taken before the turns still running answer that Crush is shutting
+	// down.
+	leaving := a.leaving()
 	cancel()
 	a.goMu.Lock()
 	a.closed = true
@@ -93,12 +106,49 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 
 	stop, stopCancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer stopCancel()
-	return b.ShutdownWorkspaces(stop)
+	leaving(stop)
+	return c.Close(stop)
 }
 
-// agent implements the ACP agent on top of a [backend.Backend].
+// leaving returns what stops the work this client started in projects it
+// shares with other front ends, which stay open when it goes: the turns
+// running now and the MCP servers it added. Crush in this process goes
+// with the client and stops everything itself.
+func (a *agent) leaving() func(context.Context) {
+	type left struct {
+		s                *session
+		running, servers bool
+	}
+	var sessions []left
+	a.mu.Lock()
+	for _, s := range a.sessions {
+		if s.w.p.Shared() {
+			sessions = append(sessions, left{s: s})
+		}
+	}
+	a.mu.Unlock()
+	for i, l := range sessions {
+		l.s.mu.Lock()
+		sessions[i].running, sessions[i].servers = l.s.turns > 0, l.s.mcp
+		l.s.mu.Unlock()
+	}
+	return func(ctx context.Context) {
+		for _, l := range sessions {
+			if l.running {
+				_ = l.s.w.p.CancelSession(ctx, l.s.id)
+			}
+			if l.servers {
+				if err := l.s.w.p.SetSessionMCP(ctx, l.s.id, nil); err != nil {
+					slog.Warn("Failed to stop the MCP servers of a session", "session", l.s.id, "error", err)
+				}
+			}
+		}
+	}
+}
+
+// agent implements the ACP agent on top of a Crush.
 type agent struct {
-	b    *backend.Backend
+	c    crush
 	opts Options
 	conn *acp.AgentSideConnection
 	out  *writer
@@ -106,8 +156,6 @@ type agent struct {
 	// than with a request's context, which ends when the request is
 	// cancelled while its updates must still go out.
 	ctx context.Context
-	// clientID is the backend client this connection attaches as.
-	clientID string
 
 	// goMu guards closed. It is never held while taking another lock, so
 	// goroutines can be started from anywhere, even while the SDK holds
@@ -120,9 +168,6 @@ type agent struct {
 
 	// openMu serializes opening workspaces.
 	openMu sync.Mutex
-	// mcpMu serializes starting and stopping the MCP servers the client
-	// sends, which its sessions share.
-	mcpMu sync.Mutex
 
 	mu         sync.Mutex
 	caps       acp.ClientCapabilities
@@ -254,9 +299,9 @@ func (a *agent) elicitation() bool {
 	return a.caps.Elicitation != nil && a.caps.Elicitation.Form != nil
 }
 
-// workspace is a backend workspace and the ACP sessions open on it.
+// workspace is a project open in Crush and the ACP sessions open on it.
 type workspace struct {
-	ws *backend.Workspace
+	p project
 
 	mu sync.Mutex
 	// overflow is closed when the workspace's event stream dropped an
@@ -287,11 +332,10 @@ func (a *agent) workspace(cwd string) (*workspace, error) {
 		return w, nil
 	}
 
-	ws, _, err := a.b.CreateWorkspace(proto.Workspace{
+	p, err := a.c.Open(a.ctx, proto.Workspace{
 		Path:           cwd,
 		DataDir:        a.opts.DataDir,
 		Debug:          a.opts.Debug,
-		ClientID:       a.clientID,
 		PermissionMode: a.opts.PermissionMode,
 		Prompts:        a.opts.Prompts,
 		Version:        version.Version,
@@ -302,7 +346,7 @@ func (a *agent) workspace(cwd string) (*workspace, error) {
 	// Two spellings of one directory share a workspace.
 	a.mu.Lock()
 	for _, other := range a.workspaces {
-		if other.ws.ID == ws.ID {
+		if other.p.ID() == p.ID() {
 			a.workspaces[cwd] = other
 			a.mu.Unlock()
 			return other, nil
@@ -310,12 +354,7 @@ func (a *agent) workspace(cwd string) (*workspace, error) {
 	}
 	a.mu.Unlock()
 
-	// Attaching turns the creation hold into a stream, so the workspace
-	// stays up until teardown.
-	if err := a.b.AttachClient(ws.ID, a.clientID); err != nil {
-		return nil, err
-	}
-	w = &workspace{ws: ws, overflow: make(chan struct{})}
+	w = &workspace{p: p, overflow: make(chan struct{})}
 	if err := a.watch(w); err != nil {
 		return nil, err
 	}
@@ -327,17 +366,15 @@ func (a *agent) workspace(cwd string) (*workspace, error) {
 
 // ready makes the workspace's agent ready to take prompts.
 func (a *agent) ready(ctx context.Context, w *workspace) error {
-	if !configured(ctx, w.ws.Cfg) {
+	if !w.p.Configured(ctx) {
 		return acp.NewAuthRequired(map[string]string{"error": noProvider})
 	}
 	// Crush's interactive agent comes with tools only its own UI can host
 	// and runs subagents in the background, waking sessions outside a
 	// prompt turn, so ACP gets the headless agent `crush run` uses. The
-	// question tool joins it only when the client can show questions.
-	if a.elicitation() {
-		return a.b.InitAskingAgent(ctx, w.ws.ID)
-	}
-	return a.b.InitAgent(ctx, w.ws.ID, false)
+	// question tool joins it only when the client can show questions. A
+	// project another front end opened first keeps the agent it got.
+	return w.p.InitAgent(ctx, a.elicitation())
 }
 
 // writer is the connection's output. A session is only known to the

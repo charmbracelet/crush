@@ -1,0 +1,228 @@
+package acp
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/stretchr/testify/require"
+
+	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/mcpname"
+	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/charmbracelet/crush/internal/pubsub"
+)
+
+// Over a Crush server, ACP works as it does with Crush in its own process.
+func TestOverServer(t *testing.T) {
+	t.Parallel()
+
+	t.Run("an edit asks permission and shows its change", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		file := filepath.Join(cwd, "notes.txt")
+		writeFile(t, file, "hello world\n")
+		script(t, cwd, editTurn(file, [2]string{"world", "ACP"}))
+		h := connectServer(t, cwd, newCrushServer(t))
+		h.init(acp.ClientCapabilities{})
+		id := h.newSession().SessionId
+
+		stop, err := h.prompt(id, acp.TextBlock("Greet ACP"))
+		require.NoError(t, err)
+		require.Equal(t, acp.StopReasonEndTurn, stop)
+		require.Equal(t, "hello ACP\n", readFile(t, file))
+		perms := h.client.permissionRequests()
+		require.Len(t, perms, 1)
+		edits := toolCalls(h.client.updates(id), acp.ToolKindEdit)
+		require.Len(t, edits, 1)
+		require.Equal(t, edits[0].ToolCallId, perms[0].ToolCall.ToolCallId)
+		edited := callOf(h.client.updates(id), edits[0].ToolCallId)
+		require.Equal(t, acp.ToolCallStatusCompleted, edited.status)
+		require.Len(t, edited.content, 1)
+		require.Equal(t, "hello world\n", *edited.content[0].Diff.OldText)
+		require.Equal(t, "hello ACP\n", edited.content[0].Diff.NewText)
+	})
+
+	t.Run("a turn can be cancelled", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		script(t, cwd, func(request) reply {
+			return reply{text: "Working on it", hold: make(chan struct{})}
+		})
+		h := connectServer(t, cwd, newCrushServer(t))
+		h.init(acp.ClientCapabilities{})
+		id := h.newSession().SessionId
+
+		done := promptAsync(h, id, "Take your time")
+		eventually(t, func() bool {
+			return chunks(h.client.updates(id), "agent_message_chunk") == "Working on it"
+		}, "the reply never streamed")
+		require.NoError(t, h.conn.Cancel(h.ctx(), acp.CancelNotification{SessionId: id}))
+		requireStop(t, done, acp.StopReasonCancelled)
+	})
+
+	t.Run("questions are asked as forms", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		p := script(t, cwd, func(r request) reply {
+			if r.last() == "" {
+				return use(tools.QuestionToolName, tools.QuestionParams{Questions: []tools.QuestionItem{{
+					Type: "single_choice", Question: "Which color?", Description: "Pick one.",
+					Choices: []tools.QuestionChoice{{ID: "red", Label: "Red"}, {ID: "blue", Label: "Blue"}},
+				}}})
+			}
+			return say("Noted")
+		})
+		h := connectServer(t, cwd, newCrushServer(t))
+		h.client.setAnswer(func(_ context.Context, req acp.CreateElicitationRequest) acp.CreateElicitationResponse {
+			content := make(map[string]acp.ElicitationContentValue)
+			for key := range req.Form.RequestedSchema.Properties {
+				content[key] = acp.ElicitationContentValue{String: new(acp.ElicitationContentValueString("blue"))}
+			}
+			return acp.CreateElicitationResponse{Accept: &acp.CreateElicitationAccept{Content: content}}
+		})
+		h.init(acp.ClientCapabilities{Elicitation: &acp.ElicitationCapabilities{Form: &acp.ElicitationFormCapabilities{}}})
+		id := h.newSession().SessionId
+
+		stop, err := h.prompt(id, acp.TextBlock("Ask me"))
+		require.NoError(t, err)
+		require.Equal(t, acp.StopReasonEndTurn, stop)
+		require.True(t, p.sent()[0].offers(tools.QuestionToolName), "the agent has no question tool")
+		require.Len(t, h.client.elicitations(), 1)
+		require.Contains(t, p.sent()[1].body, "blue")
+	})
+
+	t.Run("modes, threads and unknown threads", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		script(t, cwd, func(request) reply { return say("Hi") })
+		h := connectServer(t, cwd, newCrushServer(t))
+		h.init(acp.ClientCapabilities{})
+		a := h.newSession().SessionId
+		b := h.newSession().SessionId
+
+		require.NoError(t, h.setMode(a, "yolo"))
+		eventually(t, func() bool {
+			for _, u := range h.client.updates(b) {
+				if u.CurrentModeUpdate != nil && u.CurrentModeUpdate.CurrentModeId == "yolo" {
+					return true
+				}
+			}
+			return false
+		}, "the other thread was not told of the new mode")
+
+		stop, err := h.prompt(a, acp.TextBlock("Hi"))
+		require.NoError(t, err)
+		require.Equal(t, acp.StopReasonEndTurn, stop)
+		list, err := h.conn.ListSessions(h.ctx(), acp.ListSessionsRequest{Cwd: &cwd})
+		require.NoError(t, err)
+		require.Len(t, list.Sessions, 2)
+
+		_, err = h.conn.LoadSession(h.ctx(), acp.LoadSessionRequest{SessionId: "no-such-session", Cwd: cwd, McpServers: []acp.McpServer{}})
+		require.Equal(t, -32002, code(t, err))
+		_, err = h.conn.CloseSession(h.ctx(), acp.CloseSessionRequest{SessionId: a})
+		require.NoError(t, err)
+		_, err = h.conn.LoadSession(h.ctx(), acp.LoadSessionRequest{SessionId: a, Cwd: cwd, McpServers: []acp.McpServer{}})
+		require.NoError(t, err)
+		require.Equal(t, "HiHi", chunks(h.client.updates(a), "agent_message_chunk"), "the reopened thread was not replayed")
+	})
+
+	t.Run("MCP servers stay with their threads", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		p := script(t, cwd, func(request) reply { return say("Hi") })
+		probe := mcpProbe(t)
+		h := connectServer(t, cwd, newCrushServer(t))
+		h.init(acp.ClientCapabilities{})
+		with, name := h.newSessionWithMCP(probe.URL)
+		without := h.newSession().SessionId
+
+		for _, id := range []acp.SessionId{with, without} {
+			stop, err := h.prompt(id, acp.TextBlock("Hi"))
+			require.NoError(t, err)
+			require.Equal(t, acp.StopReasonEndTurn, stop)
+		}
+		echo := mcpname.Tool(name, "echo")
+		require.True(t, p.sent()[0].offers(echo), "the thread's MCP tools are missing")
+		require.False(t, p.sent()[1].offers(echo), "another thread got the MCP tools")
+
+		_, err := h.conn.CloseSession(h.ctx(), acp.CloseSessionRequest{SessionId: with})
+		require.NoError(t, err)
+		eventually(t, func() bool { return len(mcpServersAt(probe.URL)) == 0 }, "the MCP server outlived its thread")
+	})
+}
+
+// A project open in a Crush server is shared: the editor's threads and a
+// TUI on the same directory run side by side, and each answers its own
+// permission prompts. When the editor goes, its turns stop while the TUI
+// carries on.
+func TestOverServerSharesTheProject(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	file := filepath.Join(cwd, "notes.txt")
+	writeFile(t, file, "hello world\n")
+	tui := editTurn(file, [2]string{"world", "TUI"})
+	script(t, cwd, func(r request) reply {
+		switch {
+		case strings.Contains(r.prompt(), "From the TUI"):
+			return tui(r)
+		case strings.Contains(r.prompt(), "Take your time"):
+			return reply{text: "Working on it", hold: make(chan struct{})}
+		}
+		return say("Hi")
+	})
+	srv := newCrushServer(t)
+	h := connectServer(t, cwd, srv)
+	h.init(acp.ClientCapabilities{})
+	id := h.newSession().SessionId
+
+	// The TUI joins the project the editor opened.
+	c := srv.client(cwd)
+	ws, err := c.CreateWorkspace(h.ctx(), proto.Workspace{Path: cwd})
+	require.NoError(t, err)
+	workspaces, err := c.ListWorkspaces(h.ctx())
+	require.NoError(t, err)
+	require.Len(t, workspaces, 1, "the project is open twice")
+	events, err := c.SubscribeEvents(h.ctx(), ws.ID)
+	require.NoError(t, err)
+	require.NoError(t, c.InitiateAgentProcessing(h.ctx(), ws.ID, true))
+	tuiSession, err := c.CreateSession(h.ctx(), ws.ID, "TUI")
+	require.NoError(t, err)
+
+	// The TUI's prompt asks permission, which the editor leaves alone.
+	require.NoError(t, c.SendMessage(h.ctx(), ws.ID, tuiSession.ID, "", "From the TUI"))
+	var req proto.PermissionRequest
+	for req.ID == "" {
+		select {
+		case ev := <-events:
+			if e, ok := ev.(pubsub.Event[proto.PermissionRequest]); ok && e.Payload.SessionID == tuiSession.ID {
+				req = e.Payload
+			}
+		case <-h.ctx().Done():
+			t.Fatal("the TUI was never asked permission")
+		}
+	}
+	stop, err := h.prompt(id, acp.TextBlock("Hi"))
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+	require.Empty(t, h.client.permissionRequests(), "the editor was asked the TUI's permission")
+	resolved, err := c.GrantPermission(h.ctx(), ws.ID, proto.PermissionGrant{Permission: req, Action: proto.PermissionAllow})
+	require.NoError(t, err)
+	require.True(t, resolved, "the editor answered the TUI's permission prompt")
+	eventually(t, func() bool { return readFile(t, file) == "hello TUI\n" }, "the TUI's edit never landed")
+
+	// The editor leaves mid-turn: its turn stops, the project stays.
+	promptAsync(h, id, "Take your time")
+	eventually(t, func() bool {
+		return chunks(h.client.updates(id), "agent_message_chunk") == "HiWorking on it"
+	}, "the reply never streamed")
+	h.close()
+	eventually(t, func() bool {
+		info, err := c.GetAgentSessionInfo(context.Background(), ws.ID, string(id))
+		return err == nil && !info.IsBusy
+	}, "the editor's turn outlived the editor")
+	_, err = c.GetWorkspace(context.Background(), ws.ID)
+	require.NoError(t, err, "the project closed under the TUI")
+}

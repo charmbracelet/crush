@@ -1,0 +1,79 @@
+package cmd
+
+import (
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+
+	"github.com/charmbracelet/crush/internal/acp"
+	crushlog "github.com/charmbracelet/crush/internal/log"
+	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/spf13/cobra"
+)
+
+var acpCmd = &cobra.Command{
+	Use:   "acp",
+	Short: "Run Crush as an Agent Client Protocol agent for your editor",
+	Long: `Run Crush as an Agent Client Protocol (ACP) agent.
+
+Editors that speak ACP, such as Zed, start this command and talk to it over
+stdin and stdout. Each thread in the editor is a Crush session of the project
+the editor has open, with Crush's own tools, permissions and history.
+
+Stdout carries the protocol alone. Logs go to Crush's log file, and with
+--debug to stderr as well.`,
+	Example: `
+# Start the agent the way an editor does
+crush acp
+
+# Ask before every change, whatever options.default_mode says
+crush acp --normal
+
+# Also log to stderr, which most editors show in their agent logs
+crush acp --debug
+`,
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		// Anything but the protocol that writes to stdout goes to stderr.
+		out := os.Stdout
+		os.Stdout = os.Stderr
+		defer func() { os.Stdout = out }()
+		return runACP(cmd, os.Stdin, out)
+	},
+}
+
+// runACP serves ACP over in and out until in closes.
+func runACP(cmd *cobra.Command, in io.Reader, out io.Writer) error {
+	debug, _ := cmd.Flags().GetBool("debug")
+	dataDir, _ := cmd.Flags().GetString("data-dir")
+	prompts, err := promptOverrides(cmd)
+	if err != nil {
+		return err
+	}
+	store, err := loadLocalConfig(cmd)
+	if err != nil {
+		return err
+	}
+
+	logFile := filepath.Join(store.Config().Options.DataDirectory, "logs", "crush.log")
+	if debug {
+		crushlog.Setup(logFile, debug, os.Stderr)
+	} else {
+		crushlog.Setup(logFile, debug)
+	}
+
+	mode := requestedPermissionMode(cmd)
+	if mode == proto.WorkspacePermissionModeSysadmin {
+		fmt.Fprintln(os.Stderr, sysadminModeWarning)
+	}
+	slog.Info("Starting ACP agent", "cwd", store.WorkingDir())
+	return acp.Serve(cmd.Context(), in, out, acp.Options{
+		Config:         store,
+		DataDir:        dataDir,
+		Debug:          debug,
+		PermissionMode: mode,
+		Prompts:        prompts,
+	})
+}

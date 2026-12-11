@@ -223,7 +223,13 @@ func NewViewTool(
 			if isSkillFile {
 				maxContentSize = 0
 			}
-			content, hasMore, err := readTextFile(ctx, realPath, params.Offset, params.Limit, maxContentSize)
+			// An editor knows its buffers by the path it opened, not by
+			// where links lead.
+			readPath := realPath
+			if hostFor(ctx, HostRead) != nil {
+				readPath = filePath
+			}
+			content, hasMore, err := readTextFile(ctx, readPath, params.Offset, params.Limit, maxContentSize)
 			if err != nil {
 				var tooLarge contentTooLargeError
 				if errors.As(err, &tooLarge) {

@@ -795,6 +795,36 @@ func TestQuestions(t *testing.T) {
 		require.Len(t, calls, 1)
 		require.Equal(t, acp.ToolCallStatusFailed, callOf(h.client.updates(id), calls[0].ToolCallId).status)
 	})
+
+	t.Run("a cancelled turn withdraws its form", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		p := script(t, cwd, func(request) reply { return use(tools.QuestionToolName, question) })
+		h := connect(t, cwd, "")
+		asked, withdrawn := make(chan struct{}), make(chan struct{})
+		h.client.setAnswer(func(ctx context.Context, _ acp.CreateElicitationRequest) acp.CreateElicitationResponse {
+			close(asked)
+			<-ctx.Done()
+			close(withdrawn)
+			return acp.CreateElicitationResponse{Cancel: &acp.CreateElicitationCancel{}}
+		})
+		h.init(asking)
+		id := h.newSession().SessionId
+		done := promptAsync(h, id, "Ask me")
+		select {
+		case <-asked:
+		case <-time.After(timeout):
+			t.Fatal("the question was never asked")
+		}
+		require.NoError(t, h.conn.Cancel(h.ctx(), acp.CancelNotification{SessionId: id}))
+		requireStop(t, done, acp.StopReasonCancelled)
+		select {
+		case <-withdrawn:
+		case <-time.After(timeout):
+			t.Fatal("the form of the cancelled turn was left open")
+		}
+		require.Len(t, p.sent(), 1, "the model was asked again")
+	})
 }
 
 // A subagent's work shows inside the tool call that started it: its

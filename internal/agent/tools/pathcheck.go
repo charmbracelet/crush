@@ -3,14 +3,45 @@ package tools
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"strings"
 
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/permission"
 )
 
+type rootsContextKey struct{}
+
+// WithRoots gives the tools run under ctx directories beyond the working
+// directory that they read without asking, as a front end can add to a
+// session.
+func WithRoots(ctx context.Context, roots []string) context.Context {
+	return context.WithValue(ctx, rootsContextKey{}, roots)
+}
+
+// inRoots reports whether path lies in one of the directories [WithRoots]
+// gave ctx.
+func inRoots(ctx context.Context, path string) bool {
+	roots, _ := ctx.Value(rootsContextKey{}).([]string)
+	for _, root := range roots {
+		if real, err := filepath.EvalSymlinks(root); err == nil {
+			root = real
+		}
+		rel, err := filepath.Rel(root, path)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			return true
+		}
+	}
+	return false
+}
+
 // askOutside asks the session for permission to act on a path outside the
-// working directory and returns whether it was granted.
+// working directory and returns whether it was granted. A path in the
+// directories the session was given beyond it is read without asking.
 func askOutside(ctx context.Context, permissions permission.Service, req permission.CreatePermissionRequest) (bool, error) {
+	if inRoots(ctx, req.Path) {
+		return true, nil
+	}
 	req.SessionID = GetSessionFromContext(ctx)
 	if req.SessionID == "" {
 		return false, errors.New("session ID is required for accessing paths outside working directory")

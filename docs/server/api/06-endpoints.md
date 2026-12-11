@@ -62,6 +62,7 @@ server just goes without the usage meter and Hyper balance.
 | `GET`    | `{id}/sessions/{sid}/messages/user`     | Only the user's messages.                                  |
 | `GET`    | `{id}/sessions/{sid}/history`           | Versions of the files the agent changed.                   |
 | `GET`    | `{id}/sessions/{sid}/filetracker/files` | Files the agent has read.                                  |
+| `PUT`    | `{id}/sessions/{sid}/context`           | Extra folders the session reads, and its system prompt.    |
 | `POST`   | `{id}/filetracker/read`                 | Records that a file was read.                              |
 | `GET`    | `{id}/filetracker/lastread`             | When a file was last read. Takes `path` and `session_id`.  |
 

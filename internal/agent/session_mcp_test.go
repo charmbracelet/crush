@@ -39,3 +39,11 @@ func TestSessionMCPToolsStayInTheirSession(t *testing.T) {
 	require.Equal(t, map[string]bool{"mine": true, "theirs": true, "ours": true}, a.foreignMCPServers("session-3"))
 	require.Nil(t, (&sessionAgent{}).foreignMCPServers("session-1"))
 }
+
+// A front end adds to a session's system prompt, or replaces it.
+func TestWithSessionPrompt(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "base", withSessionPrompt("base", config.SessionContext{}))
+	require.Equal(t, "base\n\nmore", withSessionPrompt("base", config.SessionContext{SystemPrompt: "more"}))
+	require.Equal(t, "mine", withSessionPrompt("base", config.SessionContext{SystemPrompt: "mine", ReplaceSystemPrompt: true}))
+}

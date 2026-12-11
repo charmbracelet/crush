@@ -92,6 +92,11 @@ func (a *agent) Prompt(ctx context.Context, p acp.PromptRequest) (_ acp.PromptRe
 		return stopReason(res, cancelledSince())
 	case <-overflow:
 		_ = a.b.CancelSession(s.w.ws.ID, s.id)
+		if cancelledSince() {
+			// The client stopped the turn itself, and gets the cancelled
+			// stop reason the spec asks for, whatever else went wrong.
+			return acp.PromptResponse{StopReason: acp.StopReasonCancelled}, nil
+		}
 		return acp.PromptResponse{}, acp.NewInternalError(map[string]string{"error": "the client fell behind and updates of this turn were lost; the turn was cancelled"})
 	case <-a.ctx.Done():
 		return acp.PromptResponse{}, acp.NewInternalError(map[string]string{"error": "crush is shutting down"})

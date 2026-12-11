@@ -2384,11 +2384,6 @@ If not, please feel free to ignore. Again do not mention this message to the use
 	return history, files
 }
 
-// filterDisabledMCPTools removes tools from MCP servers disabled via the
-// "Toggle MCPs" dialog. The override set is repository-scoped and shared
-// by every session in the repository, including subagent sessions.
-// Connections are process-global and left untouched; only the tool list
-// changes.
 // foreignMCPServers names the MCP servers a front end added for a session
 // other than sessionID (see [config.RuntimeOverrides.SessionMCP]).
 func (a *sessionAgent) foreignMCPServers(sessionID string) map[string]bool {
@@ -2423,6 +2418,11 @@ func withoutMCPServers(toolList []fantasy.AgentTool, servers map[string]bool) []
 	})
 }
 
+// filterDisabledMCPTools removes tools from MCP servers disabled via the
+// "Toggle MCPs" dialog. The override set is repository-scoped and shared
+// by every session in the repository, including subagent sessions.
+// Connections are process-global and left untouched; only the tool list
+// changes.
 func (a *sessionAgent) filterDisabledMCPTools(ctx context.Context, toolList []fantasy.AgentTool) []fantasy.AgentTool {
 	disabledServers, err := a.sessions.MCPDisabledServers(ctx)
 	if err != nil {

@@ -54,7 +54,8 @@ func TestAgentSendShowsTheMessage(t *testing.T) {
 }
 
 // The dispatch header shows the model the subagent actually runs on, which
-// the dispatch result records even without an override.
+// the dispatch result records even without an override. A call that
+// selected no reasoning level names none.
 func TestDispatchHeaderShowsRunModel(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
@@ -70,6 +71,58 @@ func TestDispatchHeaderShowsRunModel(t *testing.T) {
 	}, false, "/tmp")
 	lines := renderPlain(t, item)
 	require.Contains(t, lines[0], "Create Subagent → Sasha audit (model=hyper/glm-5)")
+	require.NotContains(t, lines[0], "effort")
+}
+
+// The dispatch header names the reasoning level the call selected next to
+// the model. It shows what the dispatch recorded, not what the call asked
+// for: a refused override never ran, so the header claims none.
+func TestDispatchHeaderShowsSelectedReasoning(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	header := func(result *message.ToolResult) string {
+		item := NewToolMessageItem(&sty, "msg-1", message.ToolCall{
+			ID:       "call-1",
+			Name:     agent.AgentDispatchToolName,
+			Input:    `{"prompt":"look","label":"audit","reasoning":"high"}`,
+			Finished: true,
+		}, result, false, "/tmp")
+		return renderPlain(t, item)[0]
+	}
+
+	started := header(&message.ToolResult{
+		ToolCallID: "call-1",
+		Content:    `Started subagent "sasha-audit".`,
+		Metadata:   `{"label":"sasha-audit","run_model":"hyper/glm-5","reasoning":"high"}`,
+	})
+	require.Contains(t, started, "Create Subagent → Sasha audit (model=hyper/glm-5, effort=high)")
+
+	refused := header(&message.ToolResult{
+		ToolCallID: "call-1",
+		Content:    `model "glm-5" takes reasoning low, medium, high`,
+		IsError:    true,
+	})
+	require.Contains(t, refused, "Create Subagent → audit")
+	require.NotContains(t, refused, "effort")
+	require.NotContains(t, refused, "(model=")
+}
+
+// A follow-up that moved its subagent to another reasoning level says so
+// where it says the model it moved it to.
+func TestAgentSendHeaderShowsSelectedReasoning(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	item := NewToolMessageItem(&sty, "msg-1", message.ToolCall{
+		ID:       "call-1",
+		Name:     agent.AgentSendToolName,
+		Input:    `{"label":"betty-date-impl","message":"Take another look.","reasoning":"high"}`,
+		Finished: true,
+	}, &message.ToolResult{
+		ToolCallID: "call-1",
+		Content:    `Moved "date-impl" to hyper/glm-5 and delivered the message. It will answer in a new report.`,
+		Metadata:   `{"label":"betty-date-impl","reopened":true,"run_model":"hyper/glm-5","reasoning":"high"}`,
+	}, false, "/tmp")
+	require.Contains(t, renderPlain(t, item)[0], "Message Subagent → Betty date-impl (model=hyper/glm-5, effort=high)")
 }
 
 // A long model name on a narrow pane is what hid the override's model: the
@@ -77,9 +130,48 @@ func TestDispatchHeaderShowsRunModel(t *testing.T) {
 func TestSubagentHeaderKeepsLongModelOnNarrowPane(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
-	h := ansi.Strip(subagentHeader(&sty, ToolStatusSuccess, "Create Subagent", "smoke-override", "anthropic/claude-haiku-4-5-20251001", 72, nil))
+	h := ansi.Strip(subagentHeader(&sty, ToolStatusSuccess, "Create Subagent", "smoke-override", subagentRun{Model: "anthropic/claude-haiku-4-5-20251001"}, 72, nil))
 	require.Contains(t, h, "(model=")
 	require.LessOrEqual(t, ansi.StringWidth(h), 72)
+}
+
+// The model comes first and is cut rather than dropped. The reasoning
+// level follows it whole or cut to a start of its value that still reads,
+// and is left out when the width allows less, since "effort=…" says
+// nothing. Under minRunWidth the header names the subagent alone.
+func TestSubagentHeaderFitsRunToWidth(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	bare := ansi.Strip(subagentHeader(&sty, ToolStatusSuccess, "Create Subagent", "smoke-override", subagentRun{}, 200, nil))
+	// suffix is what the header says after the subagent's name, given room
+	// columns for it.
+	suffix := func(run subagentRun, room int) string {
+		h := subagentHeader(&sty, ToolStatusSuccess, "Create Subagent", "smoke-override", run, ansi.StringWidth(bare)+1+room, nil)
+		return strings.TrimPrefix(strings.TrimPrefix(ansi.Strip(h), bare), " ")
+	}
+	both := subagentRun{Model: "hyper/glm-5", Reasoning: "minimal"}
+
+	for _, tc := range []struct {
+		name string
+		run  subagentRun
+		room int
+		want string
+	}{
+		{"both fit", both, 35, "(model=hyper/glm-5, effort=minimal)"},
+		{"effort cut", both, 34, "(model=hyper/glm-5, effort=minima…"},
+		{"effort cut to what still reads", both, 32, "(model=hyper/glm-5, effort=mini…"},
+		{"effort too cut to read", both, 31, "(model=hyper/glm-5)"},
+		{"model cut", subagentRun{Model: "hyper/glm-5"}, 12, "(model=hype…"},
+		{"under minRunWidth", both, 11, ""},
+		{"effort alone", subagentRun{Reasoning: "minimal"}, 16, "(effort=minimal)"},
+		{"effort alone cut", subagentRun{Reasoning: "minimal"}, 13, "(effort=mini…"},
+		{"effort alone too cut to read", subagentRun{Reasoning: "minimal"}, 12, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.want, suffix(tc.run, tc.room))
+		})
+	}
 }
 
 // agent_status draws one aligned row per subagent from its metadata.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 
 	acp "github.com/coder/acp-go-sdk"
 
@@ -107,6 +108,10 @@ func (a *agent) askPermission(w *workspace, req permission.PermissionRequest) {
 		return
 	}
 	defer a.untrack(req.ToolCallID)
+	// The event resolving the request can overtake the request's own.
+	if !slices.ContainsFunc(perms.ActiveRequests(), func(r permission.PermissionRequest) bool { return r.ID == req.ID }) {
+		return
+	}
 
 	params, _ := json.Marshal(req.Params)
 	update := acp.ToolCallUpdate{ToolCallId: acp.ToolCallId(callID)}
@@ -206,6 +211,9 @@ func (a *agent) askQuestion(w *workspace, req question.Request) {
 		return
 	}
 	defer a.untrack(req.ID)
+	if !slices.ContainsFunc(questions.Pending(), func(r question.Request) bool { return r.ID == req.ID }) {
+		return
+	}
 
 	schema := acp.ElicitationSchema{
 		Type:       acp.ElicitationSchemaTypeObject,

@@ -103,7 +103,11 @@ func (a *agent) handle(w *workspace, payload any) {
 		req := e.Payload
 		a.goSafe("permission", func() { a.askPermission(w, req) })
 	case pubsub.Event[permission.PermissionNotification]:
-		a.resolved(e.Payload.ToolCallID)
+		// One without an outcome only announces a request, and may arrive
+		// after it.
+		if n := e.Payload; n.Granted || n.Denied || n.Cancelled {
+			a.resolved(n.ToolCallID)
+		}
 	case pubsub.Event[question.Request]:
 		req := e.Payload
 		a.goSafe("question", func() { a.askQuestion(w, req) })

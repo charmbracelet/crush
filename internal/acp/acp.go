@@ -73,8 +73,13 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		pending:    make(map[string]context.CancelFunc),
 		runs:       make(map[string]chan runResult),
 	}
-	a.conn = acp.NewAgentSideConnection(a, a.out, in)
+	// The SDK starts reading the client's messages before its constructor
+	// returns, and handlers use the connection: hold them back until it is
+	// set up.
+	ready := make(chan struct{})
+	a.conn = acp.NewAgentSideConnection(a, a.out, gate{in, ready})
 	a.conn.SetLogger(slog.Default())
+	close(ready)
 
 	select {
 	case <-a.conn.Done():
@@ -378,4 +383,15 @@ func (o *writer) afterResponse(sessionID string, fn func()) {
 		o.pending = make(map[string]func())
 	}
 	o.pending[sessionID] = fn
+}
+
+// gate is a reader that reads nothing until ready is closed.
+type gate struct {
+	r     io.Reader
+	ready <-chan struct{}
+}
+
+func (g gate) Read(p []byte) (int, error) {
+	<-g.ready
+	return g.r.Read(p)
 }

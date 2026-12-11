@@ -156,7 +156,8 @@ func promptContent(cwd string, blocks []acp.ContentBlock) (string, []proto.Attac
 				text.WriteString(b.ResourceLink.Uri)
 				continue
 			}
-			text.WriteString("@" + displayPath(cwd, path))
+			text.WriteString("@")
+			text.WriteString(displayPath(cwd, path))
 			if att, ok := fileAttachment(path); ok {
 				attachments = append(attachments, att)
 			}
@@ -185,7 +186,8 @@ func promptContent(cwd string, blocks []acp.ContentBlock) (string, []proto.Attac
 			if ok {
 				name = displayPath(cwd, path)
 			}
-			text.WriteString("@" + name)
+			text.WriteString("@")
+			text.WriteString(name)
 			if attachable(mimeType) {
 				attachments = append(attachments, proto.Attachment{FilePath: path, FileName: filepath.Base(name), MimeType: mimeType, Content: content})
 			}

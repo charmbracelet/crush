@@ -19,6 +19,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/agent/hyper"
@@ -310,6 +311,10 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 
 	if err := cfg.ValidateAutoSummarizeThreshold(); err != nil {
 		return nil, fmt.Errorf("invalid auto-summarize configuration: %w", err)
+	}
+
+	if err := cfg.validateSubagentModels(); err != nil {
+		return nil, err
 	}
 
 	if !isInsideWorktree(workingDir) {
@@ -1886,6 +1891,16 @@ func (c *Config) ValidateAutoSummarizeThreshold() error {
 	}
 	if p := *c.Options.AutoSummarizeThreshold; p < 1 || p > 99 {
 		return fmt.Errorf("auto_summarize_threshold %d is out of range, expected a percentage between 1 and 99", p)
+	}
+	return nil
+}
+
+func (c *Config) validateSubagentModels() error {
+	for _, id := range c.Options.SubagentModels {
+		provider, model, ok := strings.Cut(id, "/")
+		if !ok || provider == "" || model == "" || strings.IndexFunc(id, unicode.IsSpace) >= 0 {
+			return fmt.Errorf("invalid options.subagent_models entry %q: expected provider/model", id)
+		}
 	}
 	return nil
 }

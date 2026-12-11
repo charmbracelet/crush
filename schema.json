@@ -967,6 +967,13 @@
           "description": "Prevent agents from starting subagents. Removes the agent, agent_dispatch, agent_send, agent_status, agent_stop, and agentic_fetch tools",
           "default": false
         },
+        "subagent_models": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Allowed provider/model IDs for agent_dispatch and agent_send. The first available model is the default. Empty leaves models unrestricted."
+        },
         "disable_default_providers": {
           "type": "boolean",
           "description": "Ignore all default/embedded providers. When enabled, providers must be fully specified in the config file with base_url, models, and api_key - no merging with defaults occurs",

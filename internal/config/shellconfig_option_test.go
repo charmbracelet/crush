@@ -1,11 +1,53 @@
 package config_test
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/stretchr/testify/require"
 )
+
+func TestShellConfigOptionSubagentModels(t *testing.T) {
+	store := loadCrushSh(t, `option subagent-model discarded/model
+option reset subagent-model
+option subagent-model openrouter/org/nested
+option subagent-model local/other`)
+	require.Equal(t, []string{"openrouter/org/nested", "local/other"}, store.Config().Options.SubagentModels)
+
+	store = loadCrushSh(t, `option subagent-model discarded/model
+option reset subagent-model`)
+	require.Empty(t, store.Config().Options.SubagentModels)
+
+	for _, id := range []string{"missing-delimiter", "/missing-provider", "missing-model/", "provider /model"} {
+		t.Run(id, func(t *testing.T) {
+			_, err := loadCrushShErr(t, `option subagent-model '`+id+`'`)
+			require.ErrorContains(t, err, "options.subagent_models")
+			require.ErrorContains(t, err, "expected provider/model")
+		})
+	}
+}
+
+func TestJSONSubagentModelsOnReload(t *testing.T) {
+	store := loadCrushSh(t, "")
+	path := filepath.Join(store.WorkingDir(), "crush.json")
+	write := func(ids ...string) {
+		t.Helper()
+		data, err := json.Marshal(config.Config{Options: &config.Options{SubagentModels: ids}})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, data, 0o600))
+	}
+
+	write("openrouter/org/nested", "local/other")
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.Equal(t, []string{"openrouter/org/nested", "local/other"}, store.Config().Options.SubagentModels)
+
+	write("invalid")
+	require.ErrorContains(t, store.ReloadFromDisk(t.Context()), "options.subagent_models")
+	require.Equal(t, []string{"openrouter/org/nested", "local/other"}, store.Config().Options.SubagentModels)
+}
 
 func TestShellConfigOptionBooleans(t *testing.T) {
 	store := loadCrushSh(t, `option debug true

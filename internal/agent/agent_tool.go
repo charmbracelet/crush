@@ -155,6 +155,16 @@ func (c *coordinator) agentTool(ctx context.Context, parentAgentID string) (fant
 				return fantasy.ToolResponse{}, errors.New("agent message id missing from context")
 			}
 
+			if len(dispatchAllowlist(c.cfg.Config())) != 0 {
+				override, _, _, refusal := c.overrideDispatchAgent(ctx, accessOrRead(params.Access), AgentDispatchParams{}, sessionID)
+				if refusal != "" {
+					return fantasy.NewTextErrorResponse(refusal), nil
+				}
+				if override != nil {
+					agent = override
+				}
+			}
+
 			return c.runSubAgentMaybeBackground(ctx, AgentToolName, params.Access, subAgentParams{
 				Agent:          agent,
 				SessionID:      sessionID,

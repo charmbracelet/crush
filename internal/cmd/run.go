@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"charm.land/log/v2"
+	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/client"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/event"
@@ -74,11 +75,15 @@ crush run --continue "Follow up on your last response"
 			reasoningEffort, _ = cmd.Flags().GetString("reasoning-effort")
 			sessionID, _       = cmd.Flags().GetString("session")
 			useLast, _         = cmd.Flags().GetBool("continue")
+			noTools, _         = cmd.Flags().GetBool("no-tools")
 		)
 
 		// Stop on Ctrl+C, SIGTERM and SIGHUP: Execute cancels the command's
 		// context on each of them (see terminationSignals).
 		ctx := cmd.Context()
+		if noTools {
+			ctx = agent.WithNoTools(ctx)
+		}
 
 		prompt := strings.Join(args, " ")
 
@@ -129,11 +134,13 @@ crush run --continue "Follow up on your last response"
 			if err := clientWs.InitCoderAgentNonInteractive(ctx); err != nil {
 				return fmt.Errorf("failed to initialize agent: %w", err)
 			}
-			restore, err := useCoderAgent(ctx, c, ws.ID)
-			if err != nil {
-				return err
+			if !noTools {
+				restore, err := useCoderAgent(ctx, c, ws.ID)
+				if err != nil {
+					return err
+				}
+				defer restore()
 			}
-			defer restore()
 
 			if sessionID != "" {
 				sess, err := resolveSessionByID(ctx, c, ws.ID, sessionID)
@@ -150,7 +157,7 @@ crush run --continue "Follow up on your last response"
 			return runNonInteractive(ctx, c, ws, prompt, largeModel, smallModel, reasoningEffort, quiet || verbose, sessionID, useLast)
 		}
 
-		ws, cleanup, err := setupLocalWorkspace(cmd, store)
+		ws, cleanup, err := setupLocalWorkspace(ctx, cmd, store)
 		if err != nil {
 			return err
 		}
@@ -183,6 +190,7 @@ crush run --continue "Follow up on your last response"
 func init() {
 	runCmd.Flags().BoolP("quiet", "q", false, "Hide spinner")
 	runCmd.Flags().BoolP("verbose", "v", false, "Show logs")
+	runCmd.Flags().Bool("no-tools", false, "Answer without using tools, MCP, or skills")
 	runCmd.Flags().StringP("model", "m", "", "Model to use. Accepts 'model' or 'provider/model' to disambiguate models with the same name across providers")
 	runCmd.Flags().String("small-model", "", "Small model to use. If not provided, uses the default small model for the provider")
 	runCmd.Flags().String("reasoning-effort", "", "Reasoning effort for the model (e.g. low, medium, high). Levels depend on the model; unsupported values are rejected with the accepted values listed")
@@ -270,9 +278,12 @@ func runNonInteractive(
 		return fmt.Errorf("agent not ready: %w", err)
 	}
 
-	// Force-update agent models so MCP tools are loaded.
-	if err := c.UpdateAgent(ctx, ws.ID); err != nil {
-		slog.Warn("Failed to update agent", "error", err)
+	noTools := agent.NoTools(ctx)
+	if !noTools {
+		// Force-update agent models so MCP tools are loaded.
+		if err := c.UpdateAgent(ctx, ws.ID); err != nil {
+			slog.Warn("Failed to update agent", "error", err)
+		}
 	}
 
 	defer stopSpinner()
@@ -305,12 +316,14 @@ func runNonInteractive(
 	// prompt, so the run would wait on the first one forever. A server
 	// that predates the endpoint answers 404; carry on regardless, since
 	// runs that need no permission still work there.
-	if err := c.AutoApproveSession(ctx, ws.ID, sess.ID); err != nil {
-		if !errors.Is(err, client.ErrNotFound) {
-			return err
+	if !noTools {
+		if err := c.AutoApproveSession(ctx, ws.ID, sess.ID); err != nil {
+			if !errors.Is(err, client.ErrNotFound) {
+				return err
+			}
+			slog.Warn("Server cannot auto-approve permissions; tool calls that need permission will wait for approval",
+				"session_id", sess.ID, "error", err)
 		}
-		slog.Warn("Server cannot auto-approve permissions; tool calls that need permission will wait for approval",
-			"session_id", sess.ID, "error", err)
 	}
 
 	events, err := c.SubscribeEvents(ctx, ws.ID)

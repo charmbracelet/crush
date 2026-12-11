@@ -234,33 +234,35 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	// Check for updates in the background.
 	go app.checkForUpdates(ctx)
 
-	// Arm initialization synchronously before launching it so WaitForInit
-	// blocks for the in-flight init instead of racing the goroutine and
-	// returning before any MCP tools register.
-	mcp.ArmInit()
-	// Config-disabled servers the user enabled via Toggle MCPs have a
-	// repository-scoped enabled override; force-start them so the toggle
-	// survives restarts. A read failure only means the override is skipped.
-	var forceStart []string
-	if enabled, err := app.Sessions.MCPServersEnabled(ctx); err != nil {
-		slog.Warn("Failed to list enabled MCP overrides; config-disabled servers stay disabled", "error", err)
-	} else {
-		for _, name := range enabled {
-			if m, ok := store.Config().MCP[name]; ok && m.Disabled {
-				forceStart = append(forceStart, name)
+	if !agent.NoTools(ctx) {
+		// Arm initialization synchronously before launching it so WaitForInit
+		// blocks for the in-flight init instead of racing the goroutine and
+		// returning before any MCP tools register.
+		mcp.ArmInit()
+		// Config-disabled servers the user enabled via Toggle MCPs have a
+		// repository-scoped enabled override; force-start them so the toggle
+		// survives restarts. A read failure only means the override is skipped.
+		var forceStart []string
+		if enabled, err := app.Sessions.MCPServersEnabled(ctx); err != nil {
+			slog.Warn("Failed to list enabled MCP overrides; config-disabled servers stay disabled", "error", err)
+		} else {
+			for _, name := range enabled {
+				if m, ok := store.Config().MCP[name]; ok && m.Disabled {
+					forceStart = append(forceStart, name)
+				}
 			}
 		}
+		// Servers disabled for this repository via Toggle MCPs are not started.
+		localDisabled, err := app.Sessions.MCPDisabledServers(ctx)
+		if err != nil {
+			slog.Warn("Failed to list disabled MCP overrides; starting them anyway", "error", err)
+		}
+		// MCP clients are process-global and a server hosts one app per
+		// workspace, so hold a reference that keeps another app's shutdown from
+		// closing them. The mcp.Close cleanup below releases it.
+		mcp.Acquire()
+		go mcp.Initialize(ctx, app.Permissions, store, forceStart, localDisabled)
 	}
-	// Servers disabled for this repository via Toggle MCPs are not started.
-	localDisabled, err := app.Sessions.MCPDisabledServers(ctx)
-	if err != nil {
-		slog.Warn("Failed to list disabled MCP overrides; starting them anyway", "error", err)
-	}
-	// MCP clients are process-global and a server hosts one app per
-	// workspace, so hold a reference that keeps another app's shutdown from
-	// closing them. The mcp.Close cleanup below releases it.
-	mcp.Acquire()
-	go mcp.Initialize(ctx, app.Permissions, store, forceStart, localDisabled)
 
 	// Start herdr integration when running inside a herdr pane.
 	app.herdrClient = herdr.Init()
@@ -274,11 +276,10 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	// Release the shared database connection on shutdown. The pool
 	// closes the underlying *sql.DB when the last reference is released.
 	dataDir := cfg.Options.DataDirectory
-	app.cleanupFuncs = append(
-		app.cleanupFuncs,
-		func(context.Context) error { return db.Release(dataDir) },
-		func(ctx context.Context) error { return mcp.Close(ctx) },
-	)
+	app.cleanupFuncs = append(app.cleanupFuncs, func(context.Context) error { return db.Release(dataDir) })
+	if !agent.NoTools(ctx) {
+		app.cleanupFuncs = append(app.cleanupFuncs, mcp.Close)
+	}
 
 	// TODO: remove the concept of agent config, most likely. A provider
 	// that is configured but waiting on a sign-in has no credential to
@@ -434,12 +435,15 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 	// bounded so a server wedged mid-handshake cannot stall the one-shot run
 	// for its full connect timeout; past the budget the run proceeds without
 	// the unfinished servers' tools.
-	if err := mcp.WaitForInitBudget(ctx, mcp.InitWaitBudget); err != nil {
-		return fmt.Errorf("failed to wait for MCP initialization: %w", err)
-	}
+	noTools := agent.NoTools(ctx)
+	if !noTools {
+		if err := mcp.WaitForInitBudget(ctx, mcp.InitWaitBudget); err != nil {
+			return fmt.Errorf("failed to wait for MCP initialization: %w", err)
+		}
 
-	// force update of agent models before running so mcp tools are loaded
-	app.Agent().UpdateModels(ctx)
+		// Force update of agent models before running so MCP tools are loaded.
+		app.Agent().UpdateModels(ctx)
+	}
 
 	defer stopSpinner()
 
@@ -469,7 +473,9 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 
 	// Automatically approve all permission requests for this non-interactive
 	// session.
-	app.Permissions.AutoApproveSession(sess.ID)
+	if !noTools {
+		app.Permissions.AutoApproveSession(sess.ID)
+	}
 
 	// Report session identity to herdr.
 	app.ReportCurrentSession(sess.ID)

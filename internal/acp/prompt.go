@@ -36,6 +36,9 @@ const maxAttachmentSize = 5 << 20
 // Tracking the order prompts and cancels arrive in would.
 func (a *agent) Prompt(ctx context.Context, p acp.PromptRequest) (_ acp.PromptResponse, err error) {
 	defer recoverTo(&err)
+	if err := a.initialized(); err != nil {
+		return acp.PromptResponse{}, err
+	}
 	s, err := a.session(p.SessionId)
 	if err != nil {
 		return acp.PromptResponse{}, err

@@ -88,7 +88,7 @@ crush run --continue "Follow up on your last response"
 			return err
 		}
 
-		if prompt == "" {
+		if strings.TrimSpace(prompt) == "" {
 			return fmt.Errorf("no prompt provided")
 		}
 

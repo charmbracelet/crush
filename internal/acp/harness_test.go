@@ -18,8 +18,10 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
+	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 )
@@ -456,6 +458,41 @@ func (h *harness) newSession() acp.NewSessionResponse {
 	resp, err := h.conn.NewSession(h.ctx(), acp.NewSessionRequest{Cwd: h.cwd, McpServers: []acp.McpServer{}})
 	require.NoError(h.t, err)
 	return resp
+}
+
+// newSessionWithMCP starts a session that brings the MCP server at url, and
+// waits until Crush has connected to it. It returns the session and the
+// name Crush gave the server.
+func (h *harness) newSessionWithMCP(url string) (acp.SessionId, string) {
+	h.t.Helper()
+	resp, err := h.conn.NewSession(h.ctx(), acp.NewSessionRequest{Cwd: h.cwd, McpServers: []acp.McpServer{
+		{Http: &acp.McpServerHttpInline{Type: "http", Name: "probe", Url: url, Headers: []acp.HttpHeader{}}},
+	}})
+	require.NoError(h.t, err)
+	// The name keeps the servers of different sessions apart.
+	name := "probe-" + string(resp.SessionId)[:8]
+	eventually(h.t, func() bool {
+		info, ok := mcptools.GetState(name)
+		return ok && info.State == mcptools.StateConnected && info.Counts.Tools > 0
+	}, "Crush never connected to the session's MCP server")
+	return resp.SessionId, name
+}
+
+// mcpProbe serves an MCP server over HTTP whose only tool is echo.
+func mcpProbe(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+		s := mcp.NewServer(&mcp.Implementation{Name: "probe"}, nil)
+		mcp.AddTool(s, &mcp.Tool{Name: "echo", Description: "Echo"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{}, nil, nil
+		})
+		return s
+	}, nil))
+	t.Cleanup(func() {
+		srv.CloseClientConnections()
+		srv.Close()
+	})
+	return srv
 }
 
 func (h *harness) prompt(id acp.SessionId, blocks ...acp.ContentBlock) (acp.StopReason, error) {

@@ -21,7 +21,9 @@ import (
 
 	crushagent "github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/proto"
 )
 
@@ -781,6 +783,41 @@ func TestSubagentStaysInItsToolCall(t *testing.T) {
 	}
 }
 
+// The MCP servers a client sends belong to their session: the model gets
+// their tools there and in no other session, and no config file gets them.
+func TestSessionMCPServers(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	p := script(t, cwd, func(request) reply { return say("Hi") })
+	probe := mcpProbe(t)
+	h := connect(t, cwd, "")
+	h.init(acp.ClientCapabilities{})
+	with, name := h.newSessionWithMCP(probe.URL)
+	without := h.newSession().SessionId
+
+	for _, id := range []acp.SessionId{with, without} {
+		stop, err := h.prompt(id, acp.TextBlock("Hi"))
+		require.NoError(t, err)
+		require.Equal(t, acp.StopReasonEndTurn, stop)
+	}
+	echo := mcpname.Tool(name, "echo")
+	sent := p.sent()
+	require.Len(t, sent, 2)
+	require.True(t, sent[0].offers(echo), "the session's MCP tools are missing")
+	require.False(t, sent[1].offers(echo), "another session got the MCP tools")
+
+	for _, path := range []string{
+		filepath.Join(cwd, "crush.json"),
+		filepath.Join(cwd, ".crush", "crush.json"),
+		config.GlobalConfig(),
+		config.GlobalConfigData(),
+	} {
+		if data, err := os.ReadFile(path); err == nil {
+			require.NotContains(t, string(data), probe.URL, "the MCP server was written to %s", path)
+		}
+	}
+}
+
 func TestAuthRequired(t *testing.T) {
 	t.Parallel()
 	cwd := t.TempDir()
@@ -897,14 +934,22 @@ func TestShutdownOnEOFLeavesNothingRunning(t *testing.T) {
 			}
 			return say("Started")
 		})
+		probe := mcpProbe(t)
 		h := connect(t, cwd, proto.WorkspacePermissionModeYolo)
 		h.init(acp.ClientCapabilities{})
-		stop, err := h.prompt(h.newSession().SessionId, acp.TextBlock("Wait"))
+		id, name := h.newSessionWithMCP(probe.URL)
+		server, _ := mcptools.GetState(name)
+		stop, err := h.prompt(id, acp.TextBlock("Wait"))
 		require.NoError(t, err)
 		require.Equal(t, acp.StopReasonEndTurn, stop)
 		h.close()
+		// This test runs alone, so Crush closes the MCP servers it shares
+		// between workspaces.
+		require.Error(t, server.Client.Ping(h.ctx(), nil), "the session's MCP server is still connected")
 		p.CloseClientConnections()
 		p.Close()
+		probe.CloseClientConnections()
+		probe.Close()
 	}
 	// The first run starts what lives as long as the process does.
 	session()

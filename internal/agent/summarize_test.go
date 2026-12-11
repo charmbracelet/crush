@@ -125,6 +125,50 @@ func TestSummarizeKeepsRecentTurnsVerbatim(t *testing.T) {
 	require.Contains(t, last.Content().Text, "assistant turn 7 "+strings.Repeat("x", 4))
 }
 
+// Claude 5 models think whether asked to or not, and the thinking is billed
+// against the same max_tokens as the text. Capped at the checkpoint's own
+// budget, every checkpoint of such a session was cut off mid-sentence.
+func TestSummarizeLeavesRoomForReasoning(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		maxTokens int64
+		want      int64
+	}{
+		{"model default", 0, 128_000},
+		{"configured max tokens", 32_000, 32_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := testEnv(t)
+			model := &recordingModel{text: "the checkpoint"}
+			reasoning := Model{
+				Model: model,
+				CatwalkCfg: catwalk.Model{
+					ContextWindow:    1_000_000,
+					DefaultMaxTokens: 128_000,
+					Reasoning:        catwalk.Reasoning{Thinking: catwalk.ThinkingAlways},
+				},
+				ModelCfg: config.SelectedModel{MaxTokens: tc.maxTokens},
+			}
+			sa := NewSessionAgent(SessionAgentOptions{
+				Models:   fixedModels(reasoning, reasoning),
+				Sessions: env.sessions,
+				Messages: env.messages,
+				Cfg:      testConfigStore(),
+			}).(*sessionAgent)
+			ctx := t.Context()
+
+			sess, err := env.sessions.Create(ctx, "test")
+			require.NoError(t, err)
+			seedSizedTurns(t, env, sess.ID, 8, 5_000)
+
+			require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
+			require.Len(t, model.maxOutput, 1)
+			require.Equal(t, tc.want, model.maxOutput[0],
+				"the request leaves room for reasoning on top of the checkpoint")
+		})
+	}
+}
+
 func TestSummarizeMergesThePreviousCheckpoint(t *testing.T) {
 	env := testEnv(t)
 	model := &recordingModel{text: "checkpoint one"}

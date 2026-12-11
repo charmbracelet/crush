@@ -3,6 +3,7 @@ package acp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/charmbracelet/crush/internal/question"
 	sess "github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/skills"
+	"github.com/charmbracelet/crush/internal/version"
 	crushws "github.com/charmbracelet/crush/internal/workspace"
 )
 
@@ -216,15 +218,31 @@ func (p *remoteProject) SetSessionModel(ctx context.Context, sessionID string, m
 }
 
 func (p *remoteProject) SetSessionMCP(ctx context.Context, sessionID string, servers map[string]config.MCPConfig) error {
-	return p.c.SetSessionMCP(ctx, p.ID(), sessionID, servers)
+	return p.supported(ctx, p.c.SetSessionMCP(ctx, p.ID(), sessionID, servers))
+}
+
+// supported explains an error from a server that predates what was asked
+// of it: it answers not found for a workspace it still has.
+func (p *remoteProject) supported(ctx context.Context, err error) error {
+	if !errors.Is(err, crushclient.ErrNotFound) {
+		return err
+	}
+	if _, gone := p.c.GetWorkspace(ctx, p.ID()); gone != nil {
+		return err
+	}
+	server := "an older version"
+	if info, verr := p.c.VersionInfo(ctx); verr == nil && info.Version != "" {
+		server = info.Version
+	}
+	return fmt.Errorf("the running Crush server (%s) does not support this; restart it so it runs the same version as crush acp (%s)", server, version.Version)
 }
 
 func (p *remoteProject) SetSessionContext(ctx context.Context, sessionID string, sc config.SessionContext) error {
-	return p.c.SetSessionContext(ctx, p.ID(), sessionID, proto.SessionContextRequest{
+	return p.supported(ctx, p.c.SetSessionContext(ctx, p.ID(), sessionID, proto.SessionContextRequest{
 		Roots:               sc.Roots,
 		SystemPrompt:        sc.SystemPrompt,
 		ReplaceSystemPrompt: sc.ReplaceSystemPrompt,
-	})
+	}))
 }
 
 func (p *remoteProject) MCPPrompts(ctx context.Context, sessionID string) ([]proto.MCPPrompt, error) {
@@ -282,7 +300,7 @@ func (p *remoteProject) SetSessionHost(ctx context.Context, sessionID string, h 
 			ops = append(ops, string(op))
 		}
 	}
-	return p.c.SetSessionHost(ctx, p.ID(), sessionID, ops)
+	return p.supported(ctx, p.c.SetSessionHost(ctx, p.ID(), sessionID, ops))
 }
 
 func (p *remoteProject) AnswerHost(ctx context.Context, callID string, res proto.HostResult) error {

@@ -1,7 +1,7 @@
 ---
 title: Commands
 summary: See which Crush CLI behaviors change when client/server mode is enabled.
-description: Compare crush, login, run, logout, logs, session, stats, and projects behavior, including local fallbacks, startup timing, and direct database reads.
+description: Compare crush, login, run, logout, logs, acp, session, stats, and projects behavior, including local fallbacks, startup timing, and direct database reads.
 tags: Commands, crush run, crush logout, crush session, crush stats, crush projects
 ---
 
@@ -15,6 +15,7 @@ ones that don't:
 | `crush run`    | Uses the server only if one is already running. Otherwise it runs locally, so a one-off prompt leaves nothing behind. |
 | `crush logout` | Always goes through a server, even without `CRUSH_CLIENT_SERVER`, and starts one if needed.                           |
 | `crush logs`   | Shows the project log, which client/server mode doesn't write to. Read the server's `crush.log` instead.              |
+| `crush acp`    | Always runs locally, in the process the editor starts, even when a server is running.                                 |
 
 `crush run` waits half a second for a running server to answer. If it's slower
 than that, `crush run` works locally instead. If the running server is an old

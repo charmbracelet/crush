@@ -94,6 +94,7 @@ func init() {
 
 	rootCmd.AddCommand(
 		runCmd,
+		acpCmd,
 		dirsCmd,
 		projectsCmd,
 		updateProvidersCmd,

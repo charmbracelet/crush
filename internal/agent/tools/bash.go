@@ -347,6 +347,14 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 			if mode != permission.PermissionModeSysadmin {
 				blocksToUse = shell.Approve(blockFuncs(blocked), check)
 			}
+			// An editor runs the command in a terminal of its own, where the
+			// user watches it, when its shell enforces nothing Crush would:
+			// the user is asked, or blocks nothing, and the command runs
+			// exactly what the check saw.
+			if host := hostFor(ctx, HostRun); host != nil && !params.RunInBackground &&
+				(mode == permission.PermissionModeSysadmin || mode == permission.PermissionModeNormal && shell.IsStatic(params.Command)) {
+				return runOnHost(ctx, host, params, sessionID, call.ID, execWorkingDir, spillDir)
+			}
 			scope, err := jobs.Scope(ctx)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(err.Error()), nil
@@ -539,6 +547,51 @@ wait:
 	response := fmt.Sprintf("Command is taking longer than expected and has been moved to background.\n\nBackground shell ID: %s\n\n%s", bgShell.ID, jobs.nextSteps())
 	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil
 }
+
+// runOnHost runs a command in a terminal of the editor the session runs in
+// and waits for it to end.
+func runOnHost(ctx context.Context, host Host, params BashParams, sessionID, callID, dir, spillDir string) (fantasy.ToolResponse, error) {
+	start := time.Now()
+	res, err := host.RunCommand(ctx, CommandRequest{
+		SessionID:   sessionID,
+		ToolCallID:  callID,
+		Command:     params.Command,
+		WorkingDir:  dir,
+		OutputLimit: hostOutputLimit,
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return fantasy.ToolResponse{}, ctx.Err()
+		}
+		return fantasy.NewTextErrorResponse("Failed to run the command in the editor's terminal: " + err.Error()), nil
+	}
+	output := truncateOutput(res.Output, spillDir)
+	if res.Truncated {
+		output = "[earlier output was cut]\n" + output
+	}
+	switch {
+	case res.Signal != "":
+		output += "\nKilled by signal " + res.Signal
+	case res.ExitCode != nil && *res.ExitCode != 0:
+		output += fmt.Sprintf("\nExit code %d", *res.ExitCode)
+	}
+	metadata := BashResponseMetadata{
+		StartTime:        start.UnixMilli(),
+		EndTime:          time.Now().UnixMilli(),
+		Output:           output,
+		Description:      params.Description,
+		WorkingDirectory: dir,
+	}
+	if strings.TrimSpace(output) == "" {
+		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(BashNoOutput), metadata), nil
+	}
+	output += fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(dir))
+	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(output), metadata), nil
+}
+
+// hostOutputLimit is the most output, in bytes, an editor's terminal keeps
+// of a command, as Crush keeps for its own.
+const hostOutputLimit = 4 * MaxOutputLength
 
 // formatOutput joins stdout, stderr, and how the command ended.
 func formatOutput(stdout, stderr string, execErr error, spillDir string) string {

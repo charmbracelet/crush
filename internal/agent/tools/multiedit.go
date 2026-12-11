@@ -205,7 +205,7 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 		}), nil
 	}
 
-	if err = writeFileWithParents(params.FilePath, []byte(currentContent)); err != nil {
+	if err = writeFileWithParents(edit.ctx, params.FilePath, []byte(currentContent)); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write file: %s", err)), nil
 	}
 

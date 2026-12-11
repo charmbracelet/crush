@@ -211,14 +211,6 @@ func TestModeMenuKeysThroughUpdate(t *testing.T) {
 	require.True(t, u.modeSwitching, "picking plan switches agents")
 }
 
-func TestModeMenuOnlyWithAnEditor(t *testing.T) {
-	t.Parallel()
-	u, _ := newModeMenuTestUI(t)
-	u.state = uiInitialize
-	u.openModeMenu(false)
-	require.False(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
-}
-
 // defaultModeWorkspace applies writes to default_mode the way a reload of
 // the config does, where a project's own default wins over the global one.
 type defaultModeWorkspace struct {

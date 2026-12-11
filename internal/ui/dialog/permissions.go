@@ -1,6 +1,8 @@
 package dialog
 
 import (
+	"strings"
+
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/viewport"
@@ -10,6 +12,7 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // PermissionsID is the identifier for the permissions dialog.
@@ -50,6 +53,10 @@ type Permissions struct {
 
 	help   help.Model
 	keyMap permissionsKeyMap
+
+	// tip is a one-time hint shown under the buttons, such as what
+	// "Allow for session" does. Empty means no hint.
+	tip string
 }
 
 type permissionsKeyMap struct {
@@ -186,6 +193,13 @@ type PermissionsOption func(*Permissions)
 func WithDiffMode(split bool) PermissionsOption {
 	return func(p *Permissions) {
 		p.diffSplitMode = &split
+	}
+}
+
+// WithTip shows a one-time hint under the buttons.
+func WithTip(tip string) PermissionsOption {
+	return func(p *Permissions) {
+		p.tip = tip
 	}
 }
 
@@ -381,6 +395,11 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// the hint line without the extra help view inset that renderDialogHelp
 	// applies for RenderContext dialogs.
 	helpView := shortHelpLine(&p.help, p.ShortHelp(), contentWidth)
+	// The one-time tip rides with the help line, so it gives way first
+	// when the window is short.
+	if tip := p.renderTip(contentWidth); tip != "" {
+		helpView = tip + "\n\n" + helpView
+	}
 
 	p.defaultDiffSplitMode = width >= splitModeMinWidth
 
@@ -444,6 +463,28 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	innerContent := lipgloss.JoinVertical(lipgloss.Left, chrome.parts(content)...)
 	DrawCenterCursor(scr, area, dialogStyle.Render(innerContent), nil)
 	return nil
+}
+
+// renderTip renders the one-time hint, wrapped to the content width and
+// indented under its label.
+func (p *Permissions) renderTip(contentWidth int) string {
+	if p.tip == "" {
+		return ""
+	}
+	t := p.com.Styles
+	label := t.Dialog.TitleAccent.Render("tip") + " "
+	indent := lipgloss.Width(label)
+	body := ansi.Wordwrap(p.tip, max(1, contentWidth-indent), "")
+	lines := strings.Split(body, "\n")
+	for i, line := range lines {
+		line = t.Dialog.SecondaryText.Render(line)
+		if i == 0 {
+			lines[i] = label + line
+		} else {
+			lines[i] = strings.Repeat(" ", indent) + line
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (p *Permissions) canScroll() bool {

@@ -1,0 +1,931 @@
+package acp
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"image"
+	"image/png"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/goleak"
+
+	crushagent "github.com/charmbracelet/crush/internal/agent"
+	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/proto"
+)
+
+func TestPromptEndTurn(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	p := script(t, cwd, func(request) reply {
+		return reply{thinking: "Pondering", text: "Hello from Crush"}
+	})
+	h := connect(t, cwd, "")
+
+	init := h.init(acp.ClientCapabilities{})
+	require.EqualValues(t, 1, init.ProtocolVersion)
+	caps := init.AgentCapabilities
+	require.True(t, caps.LoadSession)
+	require.True(t, caps.PromptCapabilities.Image, "the model reads images")
+	require.True(t, caps.PromptCapabilities.EmbeddedContext)
+	require.False(t, caps.PromptCapabilities.Audio)
+	require.True(t, caps.McpCapabilities.Http)
+	require.True(t, caps.McpCapabilities.Sse)
+	require.NotNil(t, caps.SessionCapabilities.List)
+	require.Equal(t, "crush", init.AgentInfo.Name)
+	require.Equal(t, "Crush", *init.AgentInfo.Title)
+	require.Empty(t, init.AuthMethods, "a provider is configured")
+
+	sess := h.newSession()
+	require.Equal(t, acp.SessionModeId("normal"), sess.Modes.CurrentModeId)
+	require.Len(t, sess.Modes.AvailableModes, 3)
+	require.Equal(t, "mock/mock-model", current(sess.ConfigOptions, configModel))
+	require.Equal(t, "low", current(sess.ConfigOptions, configReasoning))
+
+	stop, err := h.prompt(sess.SessionId, acp.TextBlock("Hi"))
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+	require.Equal(t, "Hi", p.sent()[0].prompt())
+
+	updates := h.client.updates(sess.SessionId)
+	require.Equal(t, "Pondering", chunks(updates, "agent_thought_chunk"))
+	require.Equal(t, "Hello from Crush", chunks(updates, "agent_message_chunk"))
+	require.Empty(t, chunks(updates, "user_message_chunk"), "the client shows the prompt it sent itself")
+	eventually(t, func() bool {
+		return has(h.client.updates(sess.SessionId), "available_commands_update")
+	}, "the client was never told the slash commands")
+	eventually(t, func() bool {
+		for _, u := range h.client.updates(sess.SessionId) {
+			if u.SessionInfoUpdate != nil {
+				if title, ok := u.SessionInfoUpdate.Title.Value(); ok && title == scriptedTitle {
+					return true
+				}
+			}
+		}
+		return false
+	}, "the client was never told the session's title")
+}
+
+// editTurn views file, then replaces each pair of edits in it in turn, then
+// says it is done.
+func editTurn(file string, edits ...[2]string) func(request) reply {
+	return func(r request) reply {
+		n := len(r.steps())
+		switch {
+		case n == 0:
+			return use(tools.ViewToolName, map[string]any{"file_path": file})
+		case n <= len(edits):
+			e := edits[n-1]
+			return use(tools.EditToolName, map[string]any{"file_path": file, "old_string": e[0], "new_string": e[1]})
+		}
+		return say("Done")
+	}
+}
+
+func TestEditAskingPermission(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	file := filepath.Join(cwd, "notes.txt")
+	writeFile(t, file, "hello world\n")
+	script(t, cwd, editTurn(file, [2]string{"world", "ACP"}))
+	h := connect(t, cwd, "")
+	h.init(acp.ClientCapabilities{})
+	id := h.newSession().SessionId
+
+	stop, err := h.prompt(id, acp.TextBlock("Greet ACP"))
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+	require.Equal(t, "hello ACP\n", readFile(t, file))
+
+	updates := h.client.updates(id)
+	read := toolCalls(updates, acp.ToolKindRead)
+	require.Len(t, read, 1)
+	viewed := callOf(updates, read[0].ToolCallId)
+	require.Equal(t, "Read notes.txt", viewed.title)
+	require.Equal(t, acp.ToolCallStatusCompleted, viewed.status)
+
+	edits := toolCalls(updates, acp.ToolKindEdit)
+	require.Len(t, edits, 1)
+	edit := edits[0]
+	require.Equal(t, acp.ToolCallStatusPending, edit.Status)
+
+	// Reading inside the project asks nothing; the edit asks once, about
+	// the call the client was already told of.
+	perms := h.client.permissionRequests()
+	require.Len(t, perms, 1)
+	require.Equal(t, id, perms[0].SessionId)
+	require.Equal(t, edit.ToolCallId, perms[0].ToolCall.ToolCallId)
+	var options []acp.PermissionOptionId
+	for _, o := range perms[0].Options {
+		options = append(options, o.OptionId)
+	}
+	require.Equal(t, []acp.PermissionOptionId{allowOnce, allowAlways, rejectOnce, rejectAlways}, options)
+	preview, ok := perms[0].ToolCall.Content.Value()
+	require.True(t, ok, "the request shows the change")
+	require.Len(t, preview, 1)
+	require.Equal(t, "hello ACP\n", preview[0].Diff.NewText)
+	h.client.mu.Lock()
+	seen := h.client.seen[0]
+	h.client.mu.Unlock()
+	announced := slices.ContainsFunc(h.client.notifications()[:seen], func(n acp.SessionNotification) bool {
+		return n.Update.ToolCall != nil && n.Update.ToolCall.ToolCallId == edit.ToolCallId
+	})
+	require.True(t, announced, "permission was asked for a tool call the client had not seen")
+
+	edited := callOf(updates, edit.ToolCallId)
+	require.Equal(t, "Edit notes.txt", edited.title)
+	require.Equal(t, []acp.ToolCallLocation{{Path: file}}, edited.locations)
+	require.Equal(t, acp.ToolCallStatusCompleted, edited.status)
+	require.Len(t, edited.content, 1)
+	diff := edited.content[0].Diff
+	require.NotNil(t, diff)
+	require.Equal(t, file, diff.Path)
+	require.Equal(t, "hello world\n", *diff.OldText)
+	require.Equal(t, "hello ACP\n", diff.NewText)
+}
+
+func TestPermissionAnswers(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reject once denies the tool and ends the turn", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		file := filepath.Join(cwd, "notes.txt")
+		writeFile(t, file, "hello world\n")
+		p := script(t, cwd, editTurn(file, [2]string{"world", "ACP"}))
+		h := connect(t, cwd, "")
+		h.client.setAllow(func(context.Context, acp.RequestPermissionRequest) acp.RequestPermissionResponse {
+			return pick(rejectOnce)
+		})
+		h.init(acp.ClientCapabilities{})
+		id := h.newSession().SessionId
+
+		stop, err := h.prompt(id, acp.TextBlock("Greet ACP"))
+		require.NoError(t, err)
+		require.Equal(t, acp.StopReasonEndTurn, stop)
+		require.Equal(t, "hello world\n", readFile(t, file))
+		require.Len(t, h.client.permissionRequests(), 1)
+		edits := toolCalls(h.client.updates(id), acp.ToolKindEdit)
+		require.Len(t, edits, 1)
+		require.Equal(t, acp.ToolCallStatusFailed, callOf(h.client.updates(id), edits[0].ToolCallId).status)
+		require.Len(t, p.sent(), 2, "the model is not asked again after a denial, as in the TUI")
+	})
+
+	t.Run("allow always does not ask again", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		file := filepath.Join(cwd, "notes.txt")
+		writeFile(t, file, "hello world\n")
+		script(t, cwd, editTurn(file, [2]string{"world", "ACP"}, [2]string{"ACP", "there"}))
+		h := connect(t, cwd, "")
+		h.client.setAllow(func(context.Context, acp.RequestPermissionRequest) acp.RequestPermissionResponse {
+			return pick(allowAlways)
+		})
+		h.init(acp.ClientCapabilities{})
+		id := h.newSession().SessionId
+
+		stop, err := h.prompt(id, acp.TextBlock("Greet twice"))
+		require.NoError(t, err)
+		require.Equal(t, acp.StopReasonEndTurn, stop)
+		require.Equal(t, "hello there\n", readFile(t, file))
+		require.Len(t, h.client.permissionRequests(), 1)
+		edits := toolCalls(h.client.updates(id), acp.ToolKindEdit)
+		require.Len(t, edits, 2)
+		for _, edit := range edits {
+			require.Equal(t, acp.ToolCallStatusCompleted, callOf(h.client.updates(id), edit.ToolCallId).status)
+		}
+	})
+
+	t.Run("reject always denies the same request without asking", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		file := filepath.Join(cwd, "notes.txt")
+		writeFile(t, file, "hello world\n")
+		script(t, cwd, editTurn(file, [2]string{"world", "ACP"}))
+		h := connect(t, cwd, "")
+		h.client.setAllow(func(context.Context, acp.RequestPermissionRequest) acp.RequestPermissionResponse {
+			return pick(rejectAlways)
+		})
+		h.init(acp.ClientCapabilities{})
+		id := h.newSession().SessionId
+
+		for range 2 {
+			stop, err := h.prompt(id, acp.TextBlock("Greet ACP"))
+			require.NoError(t, err)
+			require.Equal(t, acp.StopReasonEndTurn, stop)
+		}
+		require.Equal(t, "hello world\n", readFile(t, file))
+		require.Len(t, h.client.permissionRequests(), 1)
+	})
+}
+
+func TestModesThatNeverAsk(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"yolo", "sysadmin"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			cwd := t.TempDir()
+			file := filepath.Join(cwd, "notes.txt")
+			writeFile(t, file, "hello world\n")
+			script(t, cwd, editTurn(file, [2]string{"world", "ACP"}))
+			h := connect(t, cwd, "")
+			h.init(acp.ClientCapabilities{})
+			id := h.newSession().SessionId
+			require.NoError(t, h.setMode(id, mode))
+
+			stop, err := h.prompt(id, acp.TextBlock("Greet ACP"))
+			require.NoError(t, err)
+			require.Equal(t, acp.StopReasonEndTurn, stop)
+			require.Equal(t, "hello ACP\n", readFile(t, file))
+			require.Empty(t, h.client.permissionRequests())
+			edits := toolCalls(h.client.updates(id), acp.ToolKindEdit)
+			require.Len(t, edits, 1)
+			content := callOf(h.client.updates(id), edits[0].ToolCallId).content
+			require.Len(t, content, 1)
+			require.NotNil(t, content[0].Diff)
+		})
+	}
+}
+
+func TestCancel(t *testing.T) {
+	t.Parallel()
+
+	t.Run("while streaming", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		script(t, cwd, func(request) reply {
+			return reply{text: "Working on it", hold: make(chan struct{})}
+		})
+		h := connect(t, cwd, "")
+		h.init(acp.ClientCapabilities{})
+		id := h.newSession().SessionId
+
+		done := promptAsync(h, id, "Take your time")
+		eventually(t, func() bool {
+			return chunks(h.client.updates(id), "agent_message_chunk") == "Working on it"
+		}, "the reply never streamed")
+		require.NoError(t, h.conn.Cancel(h.ctx(), acp.CancelNotification{SessionId: id}))
+		requireStop(t, done, acp.StopReasonCancelled)
+	})
+
+	t.Run("while a permission is pending", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		file := filepath.Join(cwd, "notes.txt")
+		writeFile(t, file, "hello world\n")
+		script(t, cwd, editTurn(file, [2]string{"world", "ACP"}))
+		h := connect(t, cwd, "")
+		asked := make(chan struct{})
+		h.client.setAllow(func(ctx context.Context, _ acp.RequestPermissionRequest) acp.RequestPermissionResponse {
+			close(asked)
+			// The agent withdraws the request once the turn is cancelled.
+			<-ctx.Done()
+			return cancelled
+		})
+		h.init(acp.ClientCapabilities{})
+		id := h.newSession().SessionId
+
+		done := promptAsync(h, id, "Greet ACP")
+		select {
+		case <-asked:
+		case <-time.After(timeout):
+			t.Fatal("the agent never asked for permission")
+		}
+		require.NoError(t, h.conn.Cancel(h.ctx(), acp.CancelNotification{SessionId: id}))
+		requireStop(t, done, acp.StopReasonCancelled)
+		require.Equal(t, "hello world\n", readFile(t, file))
+	})
+}
+
+type promptResult struct {
+	stop acp.StopReason
+	err  error
+}
+
+func promptAsync(h *harness, id acp.SessionId, text string) <-chan promptResult {
+	done := make(chan promptResult, 1)
+	go func() {
+		stop, err := h.prompt(id, acp.TextBlock(text))
+		done <- promptResult{stop, err}
+	}()
+	return done
+}
+
+func requireStop(t *testing.T, done <-chan promptResult, want acp.StopReason) {
+	t.Helper()
+	select {
+	case res := <-done:
+		require.NoError(t, res.err)
+		require.Equal(t, want, res.stop)
+	case <-time.After(timeout):
+		t.Fatal("the prompt never ended")
+	}
+}
+
+func TestStopReasons(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		reply reply
+		stop  acp.StopReason
+	}{
+		{"model finished", reply{text: "Done", finish: "stop"}, acp.StopReasonEndTurn},
+		{"output token limit", reply{text: "Cut sh", finish: "length"}, acp.StopReasonMaxTokens},
+		{"content filter", reply{text: "I can't", finish: "content_filter"}, acp.StopReasonRefusal},
+		// Crush stops a model that keeps making the same tool calls.
+		{"repeated tool calls", use(tools.LSToolName, map[string]any{"path": "."}), acp.StopReasonMaxTurnRequests},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cwd := t.TempDir()
+			script(t, cwd, func(request) reply { return tt.reply })
+			h := connect(t, cwd, "")
+			h.init(acp.ClientCapabilities{})
+			stop, err := h.prompt(h.newSession().SessionId, acp.TextBlock("Go"))
+			require.NoError(t, err)
+			require.Equal(t, tt.stop, stop)
+		})
+	}
+
+	t.Run("provider error", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		script(t, cwd, func(request) reply {
+			return reply{text: "Half", finish: "insufficient_system_resource"}
+		})
+		h := connect(t, cwd, "")
+		h.init(acp.ClientCapabilities{})
+		_, err := h.prompt(h.newSession().SessionId, acp.TextBlock("Go"))
+		require.Equal(t, -32603, code(t, err))
+		require.ErrorContains(t, err, "Provider stopped the response", "the client is told why")
+	})
+}
+
+func TestLoadSessionReplaysHistory(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	file := filepath.Join(cwd, "notes.txt")
+	writeFile(t, file, "hello world\n")
+	todos := tools.TodosParams{Todos: []tools.TodoItem{
+		{Content: "Fix the greeting", Status: "completed", ActiveForm: "Fixing the greeting"},
+		{Content: "Tell the user", Status: "in_progress", ActiveForm: "Telling the user"},
+	}}
+	script(t, cwd, func(r request) reply {
+		switch len(r.steps()) {
+		case 0:
+			return reply{thinking: "Reading first", text: "Let me look.", calls: []call{
+				{tools.ViewToolName, map[string]any{"file_path": file}},
+			}}
+		case 1:
+			return use(tools.EditToolName, map[string]any{"file_path": file, "old_string": "world", "new_string": "ACP"})
+		case 2:
+			return use(tools.TodosToolName, todos)
+		}
+		return say("All done.")
+	})
+
+	first := connect(t, cwd, proto.WorkspacePermissionModeYolo)
+	first.init(acp.ClientCapabilities{})
+	id := first.newSession().SessionId
+	stop, err := first.prompt(id, acp.TextBlock("Fix the greeting"))
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+	require.True(t, has(first.client.updates(id), "plan"), "the plan was not sent as it changed")
+	first.close()
+
+	second := connect(t, cwd, "")
+	second.init(acp.ClientCapabilities{})
+	loaded, err := second.conn.LoadSession(second.ctx(), acp.LoadSessionRequest{
+		SessionId:  id,
+		Cwd:        cwd,
+		McpServers: []acp.McpServer{},
+	})
+	require.NoError(t, err)
+	require.Equal(t, acp.SessionModeId("normal"), loaded.Modes.CurrentModeId)
+	require.Equal(t, "mock/mock-model", current(loaded.ConfigOptions, configModel))
+
+	// Everything came before the response, in the order it happened, with
+	// the plan last.
+	updates := second.client.updates(id)
+	var history []string
+	for _, u := range updates {
+		if k := kind(u); k != "available_commands_update" {
+			history = append(history, k)
+		}
+	}
+	require.Equal(t, []string{
+		"user_message_chunk",
+		"agent_thought_chunk", "agent_message_chunk",
+		"tool_call", "tool_call_update",
+		"tool_call", "tool_call_update",
+		"agent_message_chunk",
+		"plan",
+	}, history)
+	require.Equal(t, "Fix the greeting", chunks(updates, "user_message_chunk"))
+	require.Equal(t, "Reading first", chunks(updates, "agent_thought_chunk"))
+	require.Equal(t, "Let me look.All done.", chunks(updates, "agent_message_chunk"))
+
+	edits := toolCalls(updates, acp.ToolKindEdit)
+	require.Len(t, edits, 1)
+	edited := callOf(updates, edits[0].ToolCallId)
+	require.Equal(t, acp.ToolCallStatusCompleted, edited.status)
+	require.Len(t, edited.content, 1)
+	require.Equal(t, "hello ACP\n", edited.content[0].Diff.NewText)
+
+	var plan *acp.SessionUpdatePlan
+	for _, u := range updates {
+		if u.Plan != nil {
+			plan = u.Plan
+		}
+	}
+	require.Equal(t, []acp.PlanEntry{
+		{Content: "Fix the greeting", Priority: acp.PlanEntryPriorityMedium, Status: acp.PlanEntryStatusCompleted},
+		{Content: "Tell the user", Priority: acp.PlanEntryPriorityMedium, Status: acp.PlanEntryStatusInProgress},
+	}, plan.Entries)
+
+	// The loaded session takes prompts again.
+	stop, err = second.prompt(id, acp.TextBlock("Anything else?"))
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+}
+
+func TestListSessions(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	script(t, cwd, func(request) reply { return say("Hi") })
+	h := connect(t, cwd, "")
+	h.init(acp.ClientCapabilities{})
+
+	created := make(map[acp.SessionId]bool)
+	for range listPageSize + 1 {
+		created[h.newSession().SessionId] = true
+	}
+
+	first, err := h.conn.ListSessions(h.ctx(), acp.ListSessionsRequest{Cwd: &cwd})
+	require.NoError(t, err)
+	require.Len(t, first.Sessions, listPageSize)
+	require.NotNil(t, first.NextCursor)
+	second, err := h.conn.ListSessions(h.ctx(), acp.ListSessionsRequest{Cwd: &cwd, Cursor: first.NextCursor})
+	require.NoError(t, err)
+	require.Len(t, second.Sessions, 1)
+	require.Nil(t, second.NextCursor)
+
+	listed := make(map[acp.SessionId]bool)
+	for _, s := range append(first.Sessions, second.Sessions...) {
+		listed[s.SessionId] = true
+		require.Equal(t, cwd, s.Cwd)
+		require.Equal(t, "New Session", *s.Title)
+		_, err := time.Parse(time.RFC3339, *s.UpdatedAt)
+		require.NoError(t, err)
+	}
+	require.Equal(t, created, listed)
+
+	// Without a directory, the one the agent started in is listed.
+	all, err := h.conn.ListSessions(h.ctx(), acp.ListSessionsRequest{})
+	require.NoError(t, err)
+	require.Len(t, all.Sessions, listPageSize)
+
+	_, err = h.conn.ListSessions(h.ctx(), acp.ListSessionsRequest{Cwd: &cwd, Cursor: new("not a cursor")})
+	require.Equal(t, -32602, code(t, err))
+	_, err = h.conn.ListSessions(h.ctx(), acp.ListSessionsRequest{Cwd: new("relative/dir")})
+	require.Equal(t, -32602, code(t, err))
+
+	empty := t.TempDir()
+	none, err := h.conn.ListSessions(h.ctx(), acp.ListSessionsRequest{Cwd: &empty})
+	require.NoError(t, err)
+	require.NotNil(t, none.Sessions)
+	require.Empty(t, none.Sessions)
+}
+
+func TestSetModeAndConfigOptions(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	script(t, cwd, func(r request) reply { return say("Using " + r.Model) })
+	h := connect(t, cwd, "")
+	h.init(acp.ClientCapabilities{})
+	a := h.newSession().SessionId
+	b := h.newSession().SessionId
+
+	modes := func(id acp.SessionId) []acp.SessionModeId {
+		var list []acp.SessionModeId
+		for _, u := range h.client.updates(id) {
+			if u.CurrentModeUpdate != nil {
+				list = append(list, u.CurrentModeUpdate.CurrentModeId)
+			}
+		}
+		return list
+	}
+	require.NoError(t, h.setMode(a, "yolo"))
+	// The mode is the project's: the other session hears of it.
+	eventually(t, func() bool { return len(modes(b)) == 1 }, "the other session was not told of the new mode")
+	require.Equal(t, []acp.SessionModeId{"yolo"}, modes(b))
+	require.Empty(t, modes(a), "the session that set the mode knows it")
+	require.Equal(t, acp.SessionModeId("yolo"), h.newSession().Modes.CurrentModeId)
+	require.Equal(t, -32602, code(t, h.setMode(a, "plan")))
+
+	set := func(id, value string) ([]acp.SessionConfigOption, error) {
+		resp, err := h.conn.SetSessionConfigOption(h.ctx(), acp.SetSessionConfigOptionRequest{
+			ValueId: &acp.SetSessionConfigOptionValueId{
+				SessionId: a,
+				ConfigId:  acp.SessionConfigId(id),
+				Value:     acp.SessionConfigValueId(value),
+			},
+		})
+		return resp.ConfigOptions, err
+	}
+	options, err := set(configModel, "mock/mock-small")
+	require.NoError(t, err)
+	require.Equal(t, "mock/mock-small", current(options, configModel))
+	require.Empty(t, current(options, configReasoning), "the small model has no effort levels")
+
+	_, err = h.prompt(a, acp.TextBlock("Which model?"))
+	require.NoError(t, err)
+	require.Equal(t, "Using mock-small", chunks(h.client.updates(a), "agent_message_chunk"))
+
+	options, err = set(configModel, "mock/mock-model")
+	require.NoError(t, err)
+	require.Equal(t, "low", current(options, configReasoning))
+	options, err = set(configReasoning, "high")
+	require.NoError(t, err)
+	require.Equal(t, "high", current(options, configReasoning))
+	require.Equal(t, "mock/mock-model", current(options, configModel))
+
+	for _, bad := range [][2]string{
+		{configReasoning, "extreme"},
+		{configModel, "mock/nope"},
+		{"temperature", "hot"},
+	} {
+		_, err := set(bad[0], bad[1])
+		require.Equal(t, -32602, code(t, err), "%s=%s", bad[0], bad[1])
+	}
+}
+
+func TestPromptContent(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	writeFile(t, filepath.Join(cwd, "ref.txt"), "linked-file-content")
+	p := script(t, cwd, func(request) reply { return say("Seen") })
+	h := connect(t, cwd, "")
+	h.init(acp.ClientCapabilities{})
+	id := h.newSession().SessionId
+
+	var img bytes.Buffer
+	require.NoError(t, png.Encode(&img, image.NewRGBA(image.Rect(0, 0, 1, 1))))
+	data := base64.StdEncoding.EncodeToString(img.Bytes())
+	stop, err := h.prompt(id,
+		acp.TextBlock("Compare "),
+		acp.ResourceLinkBlock("ref.txt", fileURI(cwd, "ref.txt")),
+		acp.TextBlock(" with "),
+		acp.ResourceBlock(acp.EmbeddedResourceResource{TextResourceContents: &acp.TextResourceContents{
+			Uri:  "file:///elsewhere/snippet.go",
+			Text: "embedded-snippet-content",
+		}}),
+		acp.ImageBlock(data, "image/png"),
+	)
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+
+	sent := p.sent()
+	require.Len(t, sent, 1)
+	prompt := sent[0].prompt()
+	require.Contains(t, prompt, "Compare @ref.txt with @"+filepath.FromSlash("/elsewhere/snippet.go"))
+	require.Contains(t, prompt, "linked-file-content", "the linked file is attached")
+	require.Contains(t, prompt, "embedded-snippet-content", "the embedded resource is attached")
+	require.Contains(t, sent[0].body, data, "the image is attached")
+}
+
+func TestSlashCommand(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	writeFile(t, filepath.Join(cwd, ".crush", "commands", "greet.md"), "Say hello to $NAME in one word.")
+	p := script(t, cwd, func(request) reply { return say("Hello") })
+	h := connect(t, cwd, "")
+	h.init(acp.ClientCapabilities{})
+	id := h.newSession().SessionId
+
+	var greet acp.AvailableCommand
+	eventually(t, func() bool {
+		for _, u := range h.client.updates(id) {
+			if u.AvailableCommandsUpdate == nil {
+				continue
+			}
+			for _, c := range u.AvailableCommandsUpdate.AvailableCommands {
+				if c.Name == "project:greet" {
+					greet = c
+					return true
+				}
+			}
+		}
+		return false
+	}, "the command was never offered")
+	require.Equal(t, "Say hello to $NAME in one word.", greet.Description)
+	require.Equal(t, "NAME", greet.Input.Unstructured.Hint)
+
+	stop, err := h.prompt(id, acp.TextBlock("/project:greet World"))
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+	prompt := p.sent()[0].prompt()
+	require.Contains(t, prompt, "Say hello to World in one word.")
+	require.NotContains(t, prompt, "/project:greet")
+
+	// A prompt naming no command is sent as it is.
+	_, err = h.prompt(id, acp.TextBlock("/nope keep this"))
+	require.NoError(t, err)
+	require.Contains(t, p.sent()[1].prompt(), "/nope keep this")
+}
+
+func TestQuestions(t *testing.T) {
+	t.Parallel()
+	question := tools.QuestionParams{Questions: []tools.QuestionItem{{
+		Type:        "single_choice",
+		Question:    "Which color?",
+		Description: "Pick one.",
+		Choices:     []tools.QuestionChoice{{ID: "red", Label: "Red"}, {ID: "blue", Label: "Blue"}},
+	}}}
+	asking := acp.ClientCapabilities{Elicitation: &acp.ElicitationCapabilities{Form: &acp.ElicitationFormCapabilities{}}}
+
+	t.Run("a client without forms is never asked", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		p := script(t, cwd, func(request) reply { return say("No questions") })
+		h := connect(t, cwd, "")
+		h.init(acp.ClientCapabilities{})
+		stop, err := h.prompt(h.newSession().SessionId, acp.TextBlock("Ask me"))
+		require.NoError(t, err)
+		require.Equal(t, acp.StopReasonEndTurn, stop)
+		require.False(t, p.sent()[0].offers(tools.QuestionToolName))
+	})
+
+	t.Run("a client with forms answers", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		p := script(t, cwd, func(r request) reply {
+			if r.last() == "" {
+				return use(tools.QuestionToolName, question)
+			}
+			return say("Noted")
+		})
+		h := connect(t, cwd, "")
+		h.client.setAnswer(func(_ context.Context, req acp.CreateElicitationRequest) acp.CreateElicitationResponse {
+			content := make(map[string]acp.ElicitationContentValue)
+			for key := range req.Form.RequestedSchema.Properties {
+				content[key] = acp.ElicitationContentValue{String: new(acp.ElicitationContentValueString("blue"))}
+			}
+			return acp.CreateElicitationResponse{Accept: &acp.CreateElicitationAccept{Content: content}}
+		})
+		h.init(asking)
+		id := h.newSession().SessionId
+
+		stop, err := h.prompt(id, acp.TextBlock("Ask me"))
+		require.NoError(t, err)
+		require.Equal(t, acp.StopReasonEndTurn, stop)
+		require.True(t, p.sent()[0].offers(tools.QuestionToolName))
+
+		asked := h.client.elicitations()
+		require.Len(t, asked, 1)
+		form := asked[0].Form
+		require.NotNil(t, form)
+		require.Equal(t, id, form.Session.SessionId)
+		calls := toolCalls(h.client.updates(id), acp.ToolKindOther)
+		require.Len(t, calls, 1)
+		require.Equal(t, calls[0].ToolCallId, *form.Session.ToolCallId)
+		require.Len(t, form.RequestedSchema.Properties, 1)
+		for _, field := range form.RequestedSchema.Properties {
+			require.NotNil(t, field.String)
+			require.Equal(t, "Which color?", *field.String.Title)
+			require.Equal(t, []acp.EnumOption{{Const: "red", Title: "Red"}, {Const: "blue", Title: "Blue"}}, field.String.OneOf)
+		}
+		require.Contains(t, p.sent()[1].body, "Blue", "the answer reached the model")
+	})
+
+	t.Run("a declined question ends the turn instead of blocking it", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		p := script(t, cwd, func(r request) reply {
+			if r.last() == "" {
+				return use(tools.QuestionToolName, question)
+			}
+			return say("Fine")
+		})
+		h := connect(t, cwd, "")
+		h.client.setAnswer(func(context.Context, acp.CreateElicitationRequest) acp.CreateElicitationResponse {
+			return acp.CreateElicitationResponse{Decline: &acp.CreateElicitationDecline{}}
+		})
+		h.init(asking)
+		id := h.newSession().SessionId
+		stop, err := h.prompt(id, acp.TextBlock("Ask me"))
+		require.NoError(t, err)
+		require.Equal(t, acp.StopReasonEndTurn, stop)
+		require.Len(t, h.client.elicitations(), 1)
+		// As when the question is dismissed in the TUI.
+		require.Len(t, p.sent(), 1, "the model was asked again")
+		calls := toolCalls(h.client.updates(id), acp.ToolKindOther)
+		require.Len(t, calls, 1)
+		require.Equal(t, acp.ToolCallStatusFailed, callOf(h.client.updates(id), calls[0].ToolCallId).status)
+	})
+}
+
+// A subagent's work shows inside the tool call that started it: its
+// permission requests name that call, and nothing reports its session.
+func TestSubagentStaysInItsToolCall(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "marker.txt"), "")
+	script(t, cwd, func(r request) reply {
+		parent := r.offers(crushagent.AgentToolName)
+		switch {
+		case parent && r.last() == "":
+			return use(crushagent.AgentToolName, map[string]any{"prompt": "List the files in " + outside})
+		case parent:
+			return say("The subagent is done")
+		case r.last() == "":
+			// Listing outside the project asks for permission.
+			return use(tools.LSToolName, map[string]any{"path": outside})
+		}
+		return say("Listed")
+	})
+	h := connect(t, cwd, "")
+	h.init(acp.ClientCapabilities{})
+	id := h.newSession().SessionId
+
+	stop, err := h.prompt(id, acp.TextBlock("Delegate"))
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+
+	updates := h.client.updates(id)
+	subagents := toolCalls(updates, acp.ToolKindThink)
+	require.Len(t, subagents, 1)
+	perms := h.client.permissionRequests()
+	require.Len(t, perms, 1)
+	require.Equal(t, id, perms[0].SessionId)
+	require.Equal(t, subagents[0].ToolCallId, perms[0].ToolCall.ToolCallId)
+	require.Equal(t, acp.ToolCallStatusCompleted, callOf(updates, subagents[0].ToolCallId).status)
+	for _, n := range h.client.notifications() {
+		require.Equal(t, id, n.SessionId)
+		if n.Update.ToolCall != nil {
+			require.Equal(t, subagents[0].ToolCallId, n.Update.ToolCall.ToolCallId, "a subagent's tool call leaked")
+		}
+	}
+}
+
+func TestAuthRequired(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	// Only the built-in providers are left, and they need credentials.
+	writeFile(t, filepath.Join(cwd, "crush.json"), `{"options": {"disable_provider_auto_update": true}}`)
+	h := connect(t, cwd, "")
+	init := h.init(acp.ClientCapabilities{})
+	if len(init.AuthMethods) == 0 {
+		t.Skip("the environment configures a provider, as with an API key variable")
+	}
+	require.Len(t, init.AuthMethods, 1)
+	method := init.AuthMethods[0].Agent
+	require.NotNil(t, method)
+	require.Contains(t, *method.Description, "crush login")
+
+	_, err := h.conn.NewSession(h.ctx(), acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
+	require.Equal(t, -32000, code(t, err))
+	_, err = h.conn.Authenticate(h.ctx(), acp.AuthenticateRequest{MethodId: method.Id})
+	require.Equal(t, -32000, code(t, err))
+	_, err = h.conn.Authenticate(h.ctx(), acp.AuthenticateRequest{MethodId: "nope"})
+	require.Equal(t, -32602, code(t, err))
+
+	// Signing in outside ACP, then authenticating, lets sessions start.
+	p := script(t, cwd, func(request) reply { return say("Signed in") })
+	_, err = h.conn.Authenticate(h.ctx(), acp.AuthenticateRequest{MethodId: method.Id})
+	require.NoError(t, err)
+	stop, err := h.prompt(h.newSession().SessionId, acp.TextBlock("Hi"))
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+	require.Len(t, p.sent(), 1)
+}
+
+func TestUnknownMethods(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	store, err := config.Init(t.Context(), cwd, "", false)
+	require.NoError(t, err)
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	served := make(chan error, 1)
+	go func() { served <- Serve(context.Background(), inR, outW, Options{Config: store}) }()
+
+	lines := make(chan string)
+	go func() {
+		defer close(lines)
+		scanner := bufio.NewScanner(outR)
+		for scanner.Scan() {
+			lines <- scanner.Text()
+		}
+		if err := scanner.Err(); err != nil {
+			t.Errorf("read output: %v", err)
+		}
+	}()
+	for _, msg := range []string{
+		// Notifications nobody knows are ignored.
+		`{"jsonrpc":"2.0","method":"_crush/ping","params":{}}`,
+		`{"jsonrpc":"2.0","method":"session/frobnicated","params":{}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"_crush/nope","params":{}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"session/frobnicate","params":{}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}`,
+	} {
+		_, err := io.WriteString(inW, msg+"\n")
+		require.NoError(t, err)
+	}
+
+	type response struct {
+		ID     int             `json:"id"`
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	got := make(map[int]response)
+	for range 3 {
+		select {
+		case line := <-lines:
+			var r response
+			require.NoError(t, json.Unmarshal([]byte(line), &r), line)
+			got[r.ID] = r
+		case <-time.After(timeout):
+			t.Fatal("no response")
+		}
+	}
+	require.Equal(t, -32601, got[1].Error.Code)
+	require.Equal(t, -32601, got[2].Error.Code)
+	require.Nil(t, got[3].Error)
+	require.Contains(t, string(got[3].Result), `"protocolVersion":1`)
+
+	require.NoError(t, inW.Close())
+	select {
+	case err := <-served:
+		require.NoError(t, err)
+	case <-time.After(timeout):
+		t.Fatal("the agent did not shut down")
+	}
+	require.NoError(t, outW.Close())
+	for line := range lines {
+		t.Errorf("unexpected output: %s", line)
+	}
+}
+
+// Closing the agent's input ends everything it started. It runs alone, as
+// it counts the goroutines of the whole process.
+func TestShutdownOnEOFLeavesNothingRunning(t *testing.T) {
+	session := func() {
+		cwd := t.TempDir()
+		p := script(t, cwd, func(r request) reply {
+			if r.last() == "" {
+				return use(tools.BashToolName, map[string]any{
+					"command":           "sleep 300",
+					"description":       "Wait a while",
+					"run_in_background": true,
+				})
+			}
+			return say("Started")
+		})
+		h := connect(t, cwd, proto.WorkspacePermissionModeYolo)
+		h.init(acp.ClientCapabilities{})
+		stop, err := h.prompt(h.newSession().SessionId, acp.TextBlock("Wait"))
+		require.NoError(t, err)
+		require.Equal(t, acp.StopReasonEndTurn, stop)
+		h.close()
+		p.CloseClientConnections()
+		p.Close()
+	}
+	// The first run starts what lives as long as the process does.
+	session()
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+	session()
+}
+
+// A panic in a handler becomes an internal error for that request alone.
+func TestRecoverTo(t *testing.T) {
+	t.Parallel()
+	handler := func() (err error) {
+		defer recoverTo(&err)
+		panic("boom")
+	}
+	err := handler()
+	require.Equal(t, -32603, code(t, err))
+	require.ErrorContains(t, err, "boom")
+}
+
+func TestMain(m *testing.M) {
+	// Keep the tests off the network: the provider list is never fetched.
+	_ = os.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	os.Exit(m.Run())
+}

@@ -10,7 +10,8 @@ import (
 
 // TestSessionMCPToolsStayInTheirSession checks a session sees the tools of
 // MCP servers added for it, alone or with other sessions, and not those
-// added only for other sessions, even when a hook wraps them.
+// added only for other sessions, even when a hook or an escalation note
+// wraps them, as the coordinator does.
 func TestSessionMCPToolsStayInTheirSession(t *testing.T) {
 	t.Parallel()
 
@@ -26,6 +27,8 @@ func TestSessionMCPToolsStayInTheirSession(t *testing.T) {
 		&channelTestTool{name: "mine_tool", mcpName: "mine"},
 		&channelTestTool{name: "theirs_tool", mcpName: "theirs"},
 		newHookedTool(&channelTestTool{name: "theirs_hooked", mcpName: "theirs"}, nil),
+		&notedTool{inner: newHookedTool(&channelTestTool{name: "theirs_noted", mcpName: "theirs"}, nil)},
+		&notedTool{inner: newHookedTool(&channelTestTool{name: "mine_noted", mcpName: "mine"}, nil)},
 		&channelTestTool{name: "ours_tool", mcpName: "ours"},
 		&channelTestTool{name: "shared_tool", mcpName: "shared"},
 	}
@@ -33,7 +36,7 @@ func TestSessionMCPToolsStayInTheirSession(t *testing.T) {
 	for _, tool := range withoutMCPServers(toolList, a.foreignMCPServers("session-1")) {
 		names = append(names, tool.Info().Name)
 	}
-	require.Equal(t, []string{"view", "mine_tool", "ours_tool", "shared_tool"}, names)
+	require.Equal(t, []string{"view", "mine_tool", "mine_noted", "ours_tool", "shared_tool"}, names)
 
 	require.Equal(t, map[string]bool{"mine": true}, a.foreignMCPServers("session-2"))
 	require.Equal(t, map[string]bool{"mine": true, "theirs": true, "ours": true}, a.foreignMCPServers("session-3"))

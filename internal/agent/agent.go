@@ -2525,17 +2525,24 @@ func (a *sessionAgent) foreignMCPServers(sessionID string) map[string]bool {
 }
 
 // withoutMCPServers drops the tools of the given MCP servers from
-// toolList, which it may reorder in place.
+// toolList, which it may reorder in place. It looks through the hook and
+// escalation note wrappers the coordinator puts around every tool.
 func withoutMCPServers(toolList []fantasy.AgentTool, servers map[string]bool) []fantasy.AgentTool {
 	if len(servers) == 0 {
 		return toolList
 	}
 	return slices.DeleteFunc(toolList, func(t fantasy.AgentTool) bool {
-		if h, ok := t.(*hookedTool); ok {
-			t = h.inner
+		for {
+			switch w := t.(type) {
+			case *hookedTool:
+				t = w.inner
+			case *notedTool:
+				t = w.inner
+			default:
+				m, ok := t.(interface{ MCP() string })
+				return ok && servers[m.MCP()]
+			}
 		}
-		m, ok := t.(interface{ MCP() string })
-		return ok && servers[m.MCP()]
 	})
 }
 

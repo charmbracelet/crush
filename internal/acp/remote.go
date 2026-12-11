@@ -218,6 +218,14 @@ func (p *remoteProject) SetSessionMCP(ctx context.Context, sessionID string, ser
 	return p.c.SetSessionMCP(ctx, p.ID(), sessionID, servers)
 }
 
+func (p *remoteProject) SetSessionContext(ctx context.Context, sessionID string, sc config.SessionContext) error {
+	return p.c.SetSessionContext(ctx, p.ID(), sessionID, proto.SessionContextRequest{
+		Roots:               sc.Roots,
+		SystemPrompt:        sc.SystemPrompt,
+		ReplaceSystemPrompt: sc.ReplaceSystemPrompt,
+	})
+}
+
 func (p *remoteProject) MCPPrompts(ctx context.Context, sessionID string) ([]proto.MCPPrompt, error) {
 	return p.c.ListSessionMCPPrompts(ctx, p.ID(), sessionID)
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -53,6 +54,9 @@ type session struct {
 	mcp bool
 	// turns counts the session's prompt turns waiting on their run.
 	turns int
+	// context is what the client set for the session beyond its working
+	// directory and Crush's own instructions.
+	context config.SessionContext
 	// commands are the slash commands the client was last told of.
 	commands []acp.AvailableCommand
 	// cancels counts the client's cancels of the session's prompt turns.
@@ -130,6 +134,56 @@ func (a *agent) forget(s *session) {
 	}
 	a.mu.Unlock()
 	a.startMCP(s, nil)
+	if err := a.setContext(a.ctx, s, config.SessionContext{}); err != nil {
+		slog.Warn("Failed to clear the context of a session", "session", s.id, "error", err)
+	}
+}
+
+// sessionContext checks what the client asked a session to have beyond
+// its working directory and Crush's own instructions.
+func sessionContext(dirs []string, prompt *acp.SystemPrompt) (config.SessionContext, error) {
+	var sc config.SessionContext
+	for _, dir := range dirs {
+		if !filepath.IsAbs(dir) {
+			return sc, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("additional directories must be absolute paths, got %q", dir)})
+		}
+		sc.Roots = append(sc.Roots, filepath.Clean(dir))
+	}
+	if prompt == nil {
+		return sc, nil
+	}
+	switch prompt.Mode {
+	case acp.SystemPromptModeAppend:
+	case acp.SystemPromptModeOverride:
+		sc.ReplaceSystemPrompt = true
+	default:
+		return sc, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("unsupported system prompt mode %q", prompt.Mode)})
+	}
+	if len(prompt.Content) == 0 {
+		return sc, acp.NewInvalidParams(map[string]string{"error": "the system prompt has no content"})
+	}
+	var text []string
+	for _, block := range prompt.Content {
+		if block.Text == nil {
+			return sc, acp.NewInvalidParams(map[string]string{"error": "the system prompt can only hold text"})
+		}
+		text = append(text, block.Text.Text)
+	}
+	sc.SystemPrompt = strings.Join(text, "\n\n")
+	return sc, nil
+}
+
+// setContext gives the session what the client asked it to have beyond
+// its working directory and Crush's own instructions.
+func (a *agent) setContext(ctx context.Context, s *session, sc config.SessionContext) error {
+	s.mu.Lock()
+	had := s.context
+	s.context = sc
+	s.mu.Unlock()
+	if !had.Empty() || !sc.Empty() {
+		return s.w.p.SetSessionContext(ctx, s.id, sc)
+	}
+	return nil
 }
 
 // CloseSession frees a session the client closed: its turn is cancelled,
@@ -157,6 +211,10 @@ func (a *agent) NewSession(ctx context.Context, p acp.NewSessionRequest) (_ acp.
 	if err := a.initialized(); err != nil {
 		return acp.NewSessionResponse{}, err
 	}
+	sc, err := sessionContext(p.AdditionalDirectories, p.SystemPrompt)
+	if err != nil {
+		return acp.NewSessionResponse{}, err
+	}
 	w, err := a.workspace(p.Cwd)
 	if err != nil {
 		return acp.NewSessionResponse{}, err
@@ -170,6 +228,10 @@ func (a *agent) NewSession(ctx context.Context, p acp.NewSessionRequest) (_ acp.
 	}
 	s := a.open(w, cs, false)
 	a.startMCP(s, p.McpServers)
+	if err := a.setContext(ctx, s, sc); err != nil {
+		a.forget(s)
+		return acp.NewSessionResponse{}, err
+	}
 	options, err := a.configOptions(ctx, s)
 	if err != nil {
 		a.forget(s)
@@ -195,7 +257,11 @@ func (a *agent) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (_ ac
 	if err := a.initialized(); err != nil {
 		return acp.LoadSessionResponse{}, err
 	}
-	modes, options, err := a.restore(ctx, p.Cwd, p.SessionId, p.McpServers, true)
+	sc, err := sessionContext(p.AdditionalDirectories, p.SystemPrompt)
+	if err != nil {
+		return acp.LoadSessionResponse{}, err
+	}
+	modes, options, err := a.restore(ctx, p.Cwd, p.SessionId, p.McpServers, sc, true)
 	return acp.LoadSessionResponse{Modes: modes, ConfigOptions: options}, err
 }
 
@@ -206,13 +272,17 @@ func (a *agent) ResumeSession(ctx context.Context, p acp.ResumeSessionRequest) (
 	if err := a.initialized(); err != nil {
 		return acp.ResumeSessionResponse{}, err
 	}
-	modes, options, err := a.restore(ctx, p.Cwd, p.SessionId, p.McpServers, false)
+	sc, err := sessionContext(p.AdditionalDirectories, p.SystemPrompt)
+	if err != nil {
+		return acp.ResumeSessionResponse{}, err
+	}
+	modes, options, err := a.restore(ctx, p.Cwd, p.SessionId, p.McpServers, sc, false)
 	return acp.ResumeSessionResponse{Modes: modes, ConfigOptions: options}, err
 }
 
 // restore opens a stored session of the project in cwd, replaying what it
 // holds when replay is set.
-func (a *agent) restore(ctx context.Context, cwd string, id acp.SessionId, servers []acp.McpServer, replay bool) (*acp.SessionModeState, []acp.SessionConfigOption, error) {
+func (a *agent) restore(ctx context.Context, cwd string, id acp.SessionId, servers []acp.McpServer, sc config.SessionContext, replay bool) (*acp.SessionModeState, []acp.SessionConfigOption, error) {
 	w, err := a.workspace(cwd)
 	if err != nil {
 		return nil, nil, err
@@ -237,6 +307,9 @@ func (a *agent) restore(ctx context.Context, cwd string, id acp.SessionId, serve
 	}
 	s := a.open(w, cs, true)
 	a.startMCP(s, servers)
+	if err := a.setContext(ctx, s, sc); err != nil {
+		return nil, nil, err
+	}
 
 	s.mu.Lock()
 	if replay {
@@ -347,11 +420,18 @@ func (a *agent) ListSessions(ctx context.Context, p acp.ListSessionsRequest) (_ 
 	end := min(start+listPageSize, len(all))
 	resp := acp.ListSessionsResponse{Sessions: make([]acp.SessionInfo, 0, end-start)}
 	for _, cs := range all[start:end] {
+		var roots []string
+		if open := a.lookup(cs.ID); open != nil {
+			open.mu.Lock()
+			roots = open.context.Roots
+			open.mu.Unlock()
+		}
 		resp.Sessions = append(resp.Sessions, acp.SessionInfo{
-			SessionId: acp.SessionId(cs.ID),
-			Cwd:       w.p.Path(),
-			Title:     new(cs.Title),
-			UpdatedAt: new(timestamp(cs.UpdatedAt)),
+			AdditionalDirectories: roots,
+			SessionId:             acp.SessionId(cs.ID),
+			Cwd:                   w.p.Path(),
+			Title:                 new(cs.Title),
+			UpdatedAt:             new(timestamp(cs.UpdatedAt)),
 		})
 	}
 	if end < len(all) {

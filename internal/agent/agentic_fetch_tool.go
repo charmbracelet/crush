@@ -214,7 +214,7 @@ func (c *coordinator) fetchSubagentTools(tmpDir string, client *http.Client, all
 	return append([]fantasy.AgentTool{
 		tools.NewWebFetchTool(tmpDir, client, pageReaders(allowed)),
 		tools.NewWebSearchTool(client),
-	}, onlyAllowedTools(append(c.readTools(tmpDir, false), tools.NewSourcegraphTool(client)), allowed)...)
+	}, onlyAllowedTools(append(c.readTools(tmpDir, false, true), tools.NewSourcegraphTool(client)), allowed)...)
 }
 
 // pageReaders returns the allowed tools that can read a large page saved to

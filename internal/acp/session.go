@@ -3,7 +3,9 @@ package acp
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -76,7 +78,13 @@ func (a *agent) session(id acp.SessionId) (*session, error) {
 		s.announce()
 		return s, nil
 	}
-	return nil, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("unknown session %q", id)})
+	return nil, unknownSession(id)
+}
+
+// unknownSession answers a request naming a session that does not exist or
+// is not open on the connection.
+func unknownSession(id acp.SessionId) error {
+	return acp.NewRequestError(-32002, "Resource not found", map[string]string{"sessionId": string(id)})
 }
 
 // open registers the session, replacing what the client knew of it. The
@@ -170,8 +178,15 @@ func (a *agent) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (_ ac
 		return acp.LoadSessionResponse{}, err
 	}
 	cs, err := a.b.GetSession(ctx, w.ws.ID, string(p.SessionId))
-	if err != nil || cs.ParentSessionID != "" {
-		return acp.LoadSessionResponse{}, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("unknown session %q", p.SessionId)})
+	if errors.Is(err, sql.ErrNoRows) {
+		return acp.LoadSessionResponse{}, unknownSession(p.SessionId)
+	}
+	if err != nil {
+		return acp.LoadSessionResponse{}, err
+	}
+	if cs.ParentSessionID != "" {
+		// A subagent's session belongs to its parent's.
+		return acp.LoadSessionResponse{}, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("session %q is part of another session", p.SessionId)})
 	}
 	msgs, err := a.b.ListSessionMessages(ctx, w.ws.ID, cs.ID)
 	if err != nil {

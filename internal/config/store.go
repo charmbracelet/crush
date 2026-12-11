@@ -99,6 +99,38 @@ type RuntimeOverrides struct {
 	// --prompt flag). Entries win over options.prompts and hold absolute
 	// paths, since they were resolved against the invoking shell's cwd.
 	Prompts PromptPaths
+	// SessionMCP holds the MCP servers a front end added for some of its
+	// sessions, keyed by server name. They join the MCP config and survive
+	// reloads, but are never written to disk, and the agent hides their
+	// tools from every other session.
+	SessionMCP map[string]SessionMCP
+	// SessionContext holds what a front end set for some of its sessions,
+	// keyed by session ID. Like SessionMCP it is never written to disk.
+	SessionContext map[string]SessionContext
+}
+
+// SessionContext is what a front end set for one session: directories the
+// agent may read as freely as the working directory, and instructions it
+// adds to the system prompt, or replaces it with.
+type SessionContext struct {
+	// Roots are absolute directories the session's tools read without
+	// asking, as they read the working directory.
+	Roots []string
+	// SystemPrompt is added to the system prompt, or replaces it when
+	// ReplaceSystemPrompt is set.
+	SystemPrompt        string
+	ReplaceSystemPrompt bool
+}
+
+// Empty reports that the session has nothing set.
+func (c SessionContext) Empty() bool {
+	return len(c.Roots) == 0 && c.SystemPrompt == "" && !c.ReplaceSystemPrompt
+}
+
+// SessionMCP is an MCP server that belongs to the sessions that added it.
+type SessionMCP struct {
+	Sessions []string
+	Config   MCPConfig
 }
 
 // ConfigStore is the single entry point for all config access. It owns the
@@ -368,7 +400,33 @@ func (s *ConfigStore) Overrides() RuntimeOverrides {
 	o.EnabledChannels = slices.Clone(o.EnabledChannels)
 	o.Models = maps.Clone(o.Models)
 	o.Prompts = maps.Clone(o.Prompts)
+	o.SessionMCP = maps.Clone(o.SessionMCP)
+	o.SessionContext = maps.Clone(o.SessionContext)
 	return o
+}
+
+// SetSessionContext sets what a front end set for a session, in place of
+// what it set before. The zero SessionContext removes it.
+func (s *ConfigStore) SetSessionContext(sessionID string, c SessionContext) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if c.Empty() {
+		delete(s.overrides.SessionContext, sessionID)
+		return
+	}
+	if s.overrides.SessionContext == nil {
+		s.overrides.SessionContext = make(map[string]SessionContext)
+	}
+	c.Roots = slices.Clone(c.Roots)
+	s.overrides.SessionContext[sessionID] = c
+}
+
+// SessionContextOf returns what a front end set for a session.
+func (s *ConfigStore) SessionContextOf(sessionID string) (SessionContext, bool) {
+	s.writeMu.RLock()
+	defer s.writeMu.RUnlock()
+	c, ok := s.overrides.SessionContext[sessionID]
+	return c, ok
 }
 
 // UpdateOverrides changes the runtime overrides for this store under
@@ -377,6 +435,56 @@ func (s *ConfigStore) UpdateOverrides(fn func(*RuntimeOverrides)) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	fn(&s.overrides)
+}
+
+// AddSessionMCP adds an MCP server for a session. Sessions adding a server
+// under the same name share it, so the name must stand for its config. It
+// reports whether the server is new, and lives in memory only: see
+// [RuntimeOverrides.SessionMCP].
+func (s *ConfigStore) AddSessionMCP(name, sessionID string, m MCPConfig) bool {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if cur, ok := s.overrides.SessionMCP[name]; ok {
+		if !slices.Contains(cur.Sessions, sessionID) {
+			// Readers of the overrides share the old slice.
+			cur.Sessions = append(slices.Clip(cur.Sessions), sessionID)
+			s.overrides.SessionMCP[name] = cur
+		}
+		return false
+	}
+	if s.overrides.SessionMCP == nil {
+		s.overrides.SessionMCP = make(map[string]SessionMCP)
+	}
+	s.overrides.SessionMCP[name] = SessionMCP{Sessions: []string{sessionID}, Config: m}
+	nc := s.Config().cloneForWrite()
+	if nc.MCP == nil {
+		nc.MCP = MCPs{}
+	}
+	nc.MCP[name] = m
+	s.setConfig(nc)
+	return true
+}
+
+// RemoveSessionMCP takes a session off an MCP server added with
+// [ConfigStore.AddSessionMCP], and removes the server once no session has
+// it. It reports whether the server was removed.
+func (s *ConfigStore) RemoveSessionMCP(name, sessionID string) bool {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	cur, ok := s.overrides.SessionMCP[name]
+	if !ok || !slices.Contains(cur.Sessions, sessionID) {
+		return false
+	}
+	if len(cur.Sessions) > 1 {
+		cur.Sessions = slices.DeleteFunc(slices.Clone(cur.Sessions), func(id string) bool { return id == sessionID })
+		s.overrides.SessionMCP[name] = cur
+		return false
+	}
+	delete(s.overrides.SessionMCP, name)
+	nc := s.Config().cloneForWrite()
+	delete(nc.MCP, name)
+	s.setConfig(nc)
+	return true
 }
 
 // LoadedPaths returns the config file paths that were successfully loaded.
@@ -2033,6 +2141,12 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	// mid-session. An external edit to the config still takes effect for any
 	// model type this instance never chose.
 	maps.Copy(cfg.Models, overrides.Models)
+	for name, m := range overrides.SessionMCP {
+		if cfg.MCP == nil {
+			cfg.MCP = MCPs{}
+		}
+		cfg.MCP[name] = m.Config
+	}
 
 	// Reconfigure providers
 	env := env.New()

@@ -913,6 +913,11 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// the lock so a Cancel that arrives between here and assistant creation
 	// is not lost.
 	runCtx := context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
+	if sc, ok := a.sessionContext(call.SessionID); ok && len(sc.Roots) > 0 {
+		runCtx = tools.WithRoots(runCtx, sc.Roots)
+	}
+	// A subagent's run keeps the host of the run that started it.
+	runCtx = tools.WithHost(runCtx, tools.HostOf(call.SessionID))
 	runCtx = withRefusalRetries(runCtx, refusalRetriesPerTurn)
 	genCtx, cancel = context.WithCancel(runCtx)
 	ac := &activeCancel{cancel: cancel}
@@ -990,9 +995,13 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}()
 
 	// Copy mutable fields under lock to avoid races with SetTools.
-	agentTools := filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates())
+	foreignMCP := a.foreignMCPServers(call.SessionID)
+	agentTools := withoutMCPServers(filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates()), foreignMCP)
 	largeModel := call.Model
 	systemPrompt := a.systemPrompt.Get()
+	if sc, ok := a.sessionContext(call.SessionID); ok {
+		systemPrompt = withSessionPrompt(systemPrompt, sc)
+	}
 	promptPrefix := largeModel.SystemPromptPrefix
 	var cacheWarmEvery time.Duration
 	var spillDir string
@@ -1005,8 +1014,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}
 	var instructions strings.Builder
 
-	for _, server := range mcp.GetStates() {
-		if server.State != mcp.StateConnected {
+	for name, server := range mcp.GetStates() {
+		if server.State != mcp.StateConnected || foreignMCP[name] {
 			continue
 		}
 		if s := server.Client.InitializeResult().Instructions; s != "" {
@@ -1128,7 +1137,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			// servers disabled for this repository.
 			prepared.Tools = reportToolStarts(a.filterDisabledMCPTools(
 				callContext,
-				filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates()),
+				withoutMCPServers(filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates()), foreignMCP),
 			), startToolCall)
 			prepared.Tools = markLastToolForCache(capToolResults(prepared.Tools, spillDir), a.getCacheControlOptions())
 
@@ -2381,6 +2390,61 @@ If not, please feel free to ignore. Again do not mention this message to the use
 	}
 
 	return history, files
+}
+
+// sessionContext returns what a front end set for the session (see
+// [config.RuntimeOverrides.SessionContext]).
+func (a *sessionAgent) sessionContext(sessionID string) (config.SessionContext, bool) {
+	if a.cfg == nil {
+		return config.SessionContext{}, false
+	}
+	return a.cfg.SessionContextOf(sessionID)
+}
+
+// withSessionPrompt applies the instructions a front end set for a session
+// to the agent's system prompt.
+func withSessionPrompt(systemPrompt string, sc config.SessionContext) string {
+	switch {
+	case sc.ReplaceSystemPrompt:
+		return sc.SystemPrompt
+	case sc.SystemPrompt != "":
+		return systemPrompt + "\n\n" + sc.SystemPrompt
+	}
+	return systemPrompt
+}
+
+// foreignMCPServers names the MCP servers a front end added only for
+// sessions other than sessionID (see [config.RuntimeOverrides.SessionMCP]).
+func (a *sessionAgent) foreignMCPServers(sessionID string) map[string]bool {
+	if a.cfg == nil {
+		return nil
+	}
+	var foreign map[string]bool
+	for name, m := range a.cfg.Overrides().SessionMCP {
+		if slices.Contains(m.Sessions, sessionID) {
+			continue
+		}
+		if foreign == nil {
+			foreign = make(map[string]bool)
+		}
+		foreign[name] = true
+	}
+	return foreign
+}
+
+// withoutMCPServers drops the tools of the given MCP servers from
+// toolList, which it may reorder in place.
+func withoutMCPServers(toolList []fantasy.AgentTool, servers map[string]bool) []fantasy.AgentTool {
+	if len(servers) == 0 {
+		return toolList
+	}
+	return slices.DeleteFunc(toolList, func(t fantasy.AgentTool) bool {
+		if h, ok := t.(*hookedTool); ok {
+			t = h.inner
+		}
+		m, ok := t.(interface{ MCP() string })
+		return ok && servers[m.MCP()]
+	})
 }
 
 // filterDisabledMCPTools removes tools from MCP servers disabled via the

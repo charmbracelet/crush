@@ -160,6 +160,8 @@ func wrapEvent(ev any) *pubsub.Payload {
 				RequestID: e.Payload.RequestID,
 			},
 		})
+	case pubsub.Event[proto.HostCall]:
+		return envelope(pubsub.PayloadTypeHostCall, e)
 	case pubsub.Event[terminal.Call]:
 		return envelope(pubsub.PayloadTypeTerminalCall, pubsub.Event[proto.TerminalCall]{
 			Type: e.Type,
@@ -307,6 +309,10 @@ func sessionScopedEventID(ev any) (string, bool) {
 func (c *controllerV1) deliverToClient(ctx context.Context, workspaceID, clientID string, ev any) bool {
 	// A terminal call runs on exactly one machine: the client it names.
 	if call, ok := ev.(pubsub.Event[terminal.Call]); ok {
+		return call.Payload.ClientID == clientID
+	}
+	// So does a call to the client hosting a session's tools.
+	if call, ok := ev.(pubsub.Event[proto.HostCall]); ok {
 		return call.Payload.ClientID == clientID
 	}
 	sessionID, scoped := sessionScopedEventID(ev)

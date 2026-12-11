@@ -78,6 +78,57 @@ and paste your API key, or see
 
 [hyper]: https://hyper.charm.land
 
+## Use Crush in Your Editor (ACP)
+
+Crush speaks the [Agent Client Protocol][acp], so editors such as Zed and
+JetBrains IDEs can use it as their agent. They start `crush acp` and talk to it
+over stdin and stdout. Each thread is a Crush session of the open project, with
+Crush’s tools, permissions, and history.
+
+In Zed, add Crush to your `settings.json`:
+
+```json
+{
+  "agent_servers": {
+    "Crush": {
+      "type": "custom",
+      "command": "crush",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+In JetBrains IDEs, add it to `~/.jetbrains/acp.json`, with the full path that
+`which crush` prints:
+
+```json
+{
+  "agent_servers": {
+    "Crush": {
+      "command": "/usr/local/bin/crush",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+A few things to know:
+
+- Sign in with `crush login`, a provider API key, or from the editor, in
+  editors that can run Crush in a terminal.
+- In editors that offer it, Crush reads your open files with their unsaved
+  changes, writes through the editor, and runs the commands you approve in
+  its terminal. Commands in Yolo mode, and ones the shell rewrites, run in
+  Crush, which blocks what it must.
+- The mode you pick (Ask, Yolo, or Sysadmin) applies to every thread of the
+  project.
+- Crush only asks you questions in editors that can show forms.
+- In client/server mode, the editor works through the Crush server, so its
+  threads share the project with your TUI windows.
+
+[acp]: https://agentclientprotocol.com
+
 ## Documentation
 
 Everything else lives at [crush.charm.land](https://crush.charm.land):

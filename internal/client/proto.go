@@ -243,6 +243,12 @@ func (c *Client) SubscribeEvents(ctx context.Context, id string, opts ...EventsO
 				if !sendEvent(ctx, events, e) {
 					return
 				}
+			case pubsub.PayloadTypeHostCall:
+				var e pubsub.Event[proto.HostCall]
+				_ = json.Unmarshal(p.Payload, &e)
+				if !sendEvent(ctx, events, e) {
+					return
+				}
 			case pubsub.PayloadTypeTerminalCall:
 				var e pubsub.Event[proto.TerminalCall]
 				_ = json.Unmarshal(p.Payload, &e)
@@ -781,6 +787,66 @@ func (c *Client) InitiateAgentProcessing(ctx context.Context, id string, interac
 	return nil
 }
 
+// InitiateAskingAgent is [Client.InitiateAgentProcessing] for a
+// non-interactive client that can answer the agent's questions: a new
+// agent also gets the question tool.
+func (c *Client) InitiateAskingAgent(ctx context.Context, id string) error {
+	body := jsonBody(proto.AgentInitRequest{AskQuestions: true})
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/init", id), nil, body, http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to initialize the agent: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to initialize the agent: %w", err)
+	}
+	return nil
+}
+
+// SetSessionHost makes this client the host of a session's tools for ops,
+// or for nothing when ops is empty.
+func (c *Client) SetSessionHost(ctx context.Context, id, sessionID string, ops []string) error {
+	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/host", id, sessionID), nil,
+		jsonBody(proto.SessionHostRequest{ClientID: c.clientID, Ops: ops}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to set the session's host: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set the session's host: %w", err)
+	}
+	return nil
+}
+
+// PendingPrompts names the permission requests and question batches of the
+// workspace still waiting for an answer.
+func (c *Client) PendingPrompts(ctx context.Context, id string) (proto.PendingPrompts, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/prompts/pending", id), nil, nil)
+	if err != nil {
+		return proto.PendingPrompts{}, fmt.Errorf("failed to list pending prompts: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return proto.PendingPrompts{}, fmt.Errorf("failed to list pending prompts: %w", err)
+	}
+	var pending proto.PendingPrompts
+	if err := json.NewDecoder(rsp.Body).Decode(&pending); err != nil {
+		return proto.PendingPrompts{}, fmt.Errorf("failed to decode pending prompts: %w", err)
+	}
+	return pending, nil
+}
+
+// RespondHost answers a host call made to this client.
+func (c *Client) RespondHost(ctx context.Context, id, callID string, res proto.HostResult) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/host-calls/%s", id, callID), url.Values{"client_id": {c.clientID}},
+		jsonBody(res), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to answer a host call: %w", err)
+	}
+	defer rsp.Body.Close()
+	return checkStatus(rsp)
+}
+
 // ListMessages retrieves all messages for a session as proto types.
 func (c *Client) ListMessages(ctx context.Context, id string, sessionID string) ([]proto.Message, error) {
 	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/messages", id, sessionID), nil, nil)
@@ -805,8 +871,8 @@ func (c *Client) GetSession(ctx context.Context, id string, sessionID string) (*
 		return nil, fmt.Errorf("failed to get session: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get session: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get session: %w", err)
 	}
 	var sess proto.Session
 	if err := json.NewDecoder(rsp.Body).Decode(&sess); err != nil {

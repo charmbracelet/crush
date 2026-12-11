@@ -51,6 +51,9 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 | `GET`    | `{id}/sessions/{sid}/messages/user`     | Only the user's messages.                                  |
 | `GET`    | `{id}/sessions/{sid}/history`           | Versions of the files the agent changed.                   |
 | `GET`    | `{id}/sessions/{sid}/filetracker/files` | Files the agent has read.                                  |
+| `PUT`    | `{id}/sessions/{sid}/context`           | Extra folders the session reads, and its system prompt.    |
+| `PUT`    | `{id}/sessions/{sid}/host`              | Makes a client read, write and run for the session.        |
+| `POST`   | `{id}/host-calls/{cid}`                 | Answers what the session asked its host client to do.      |
 | `POST`   | `{id}/filetracker/read`                 | Records that a file was read.                              |
 | `GET`    | `{id}/filetracker/lastread`             | When a file was last read. Takes `path` and `session_id`.  |
 
@@ -84,6 +87,7 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 | `POST` | `{id}/permissions/mode`  | Sets the permission mode to `normal`, `yolo`, or `sysadmin`. Anything else counts as `normal`. |
 | `POST` | `{id}/questions/answer`  | Answers a batch of questions.                                                                  |
 | `POST` | `{id}/questions/cancel`  | Dismisses a batch of questions.                                                                |
+| `GET`  | `{id}/prompts/pending`   | The permission requests and question batches still waiting for an answer.                      |
 | `POST` | `{id}/pinentry/answer`   | Answers a GPG prompt.                                                                          |
 | `POST` | `{id}/pinentry/cancel`   | Declines a GPG prompt.                                                                         |
 | `POST` | `{id}/ssh/answer`        | Answers an SSH prompt.                                                                         |
@@ -135,7 +139,7 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 | `POST` | `{id}/mcp/refresh-tools`     | Reloads an MCP server's tools.                                                  |
 | `POST` | `{id}/mcp/refresh-prompts`   | Reloads an MCP server's prompts.                                                |
 | `POST` | `{id}/mcp/refresh-resources` | Reloads an MCP server's resources.                                              |
-| `GET`  | `{id}/mcp/prompts`           | Lists MCP prompts.                                                              |
+| `GET`  | `{id}/mcp/prompts`           | Lists MCP prompts. With `session_id`, leaves out other sessions' own servers.   |
 | `POST` | `{id}/mcp/get-prompt`        | Fetches one MCP prompt.                                                         |
 | `POST` | `{id}/mcp/read-resource`     | Reads an MCP resource.                                                          |
 | `GET`  | `{id}/mcp/pending-auth`      | MCP servers waiting for an OAuth login.                                         |
@@ -147,6 +151,7 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 | `POST` | `{id}/mcp/config-disabled`   | Turns an MCP server on or off in the global config.                             |
 | `POST` | `{id}/mcp/docker/enable`     | Turns on the Docker MCP server.                                                 |
 | `POST` | `{id}/mcp/docker/disable`    | Turns off the Docker MCP server.                                                |
+| `PUT`  | `{id}/sessions/{sid}/mcp`    | Sets the MCP servers a client added for one session. Never saved to the config. |
 
 ### Skills
 

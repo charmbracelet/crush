@@ -518,7 +518,8 @@ func (r *recorder) Write(p []byte) (int, error) {
 }
 
 // requireJSONRPC fails unless every line written was a JSON-RPC 2.0
-// message: nothing else may reach the client.
+// message: nothing else may reach the client. Nor may an update name a
+// session before the session/new response that tells the client of it.
 func (r *recorder) requireJSONRPC(t *testing.T) {
 	t.Helper()
 	r.mu.Lock()
@@ -526,12 +527,31 @@ func (r *recorder) requireJSONRPC(t *testing.T) {
 	out := r.buf.String()
 	require.NotEmpty(t, out)
 	require.True(t, strings.HasSuffix(out, "\n"), "output ends mid-line: %q", out[max(0, len(out)-200):])
+	type message struct {
+		JSONRPC string `json:"jsonrpc"`
+		Method  string `json:"method"`
+		Params  struct {
+			SessionID string `json:"sessionId"`
+		} `json:"params"`
+		Result struct {
+			SessionID string `json:"sessionId"`
+		} `json:"result"`
+	}
+	var msgs []message
+	created := make(map[string]int) // the line of the response naming each new session
 	for line := range strings.Lines(out) {
-		var msg struct {
-			JSONRPC string `json:"jsonrpc"`
-		}
+		var msg message
 		require.NoError(t, json.Unmarshal([]byte(line), &msg), "not JSON: %q", line)
 		require.Equal(t, "2.0", msg.JSONRPC, "not JSON-RPC 2.0: %q", line)
+		if msg.Method == "" && msg.Result.SessionID != "" {
+			created[msg.Result.SessionID] = len(msgs)
+		}
+		msgs = append(msgs, msg)
+	}
+	for i, msg := range msgs {
+		if at, ok := created[msg.Params.SessionID]; ok && msg.Method == "session/update" {
+			require.Greater(t, i, at, "an update named session %s before the session/new response did", msg.Params.SessionID)
+		}
 	}
 }
 

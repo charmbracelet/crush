@@ -938,6 +938,34 @@ func TestAuthRequired(t *testing.T) {
 	require.Len(t, p.sent(), 1)
 }
 
+// Requests naming a session that does not exist, or is not open, get the
+// spec's error for it, which names the session.
+func TestUnknownSessions(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	script(t, cwd, func(request) reply { return say("Hi") })
+	h := connect(t, cwd, "")
+	h.init(acp.ClientCapabilities{})
+	const id = acp.SessionId("no-such-session")
+	unknown := func(err error) {
+		t.Helper()
+		var re *acp.RequestError
+		require.ErrorAs(t, err, &re)
+		require.Equal(t, -32002, re.Code)
+		require.JSONEq(t, `{"sessionId":"no-such-session"}`, string(re.Data))
+	}
+
+	_, err := h.prompt(id, acp.TextBlock("Hi"))
+	unknown(err)
+	unknown(h.setMode(id, "yolo"))
+	_, err = h.conn.SetSessionConfigOption(h.ctx(), acp.SetSessionConfigOptionRequest{
+		ValueId: &acp.SetSessionConfigOptionValueId{SessionId: id, ConfigId: configReasoning, Value: "high"},
+	})
+	unknown(err)
+	_, err = h.conn.LoadSession(h.ctx(), acp.LoadSessionRequest{SessionId: id, Cwd: cwd, McpServers: []acp.McpServer{}})
+	unknown(err)
+}
+
 func TestUnknownMethods(t *testing.T) {
 	t.Parallel()
 	cwd := t.TempDir()

@@ -716,3 +716,32 @@ func ContainsCommandChaining(command string) bool {
 	})
 	return chained
 }
+
+// IsStatic reports whether command is the same before and after the shell
+// expands it: it substitutes no variables, commands, processes or
+// arithmetic, and runs nothing that evaluates text as commands. What
+// [CheckCommand] finds in a static command is then all it runs, so a
+// shell that enforces no block list of its own may run it.
+func IsStatic(command string) bool {
+	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	if err != nil {
+		return false
+	}
+	static := true
+	syntax.Walk(file, func(node syntax.Node) bool {
+		switch n := node.(type) {
+		case *syntax.ParamExp, *syntax.CmdSubst, *syntax.ProcSubst, *syntax.ArithmExp, *syntax.ArithmCmd,
+			*syntax.ExtGlob, *syntax.FuncDecl, *syntax.CoprocClause:
+			static = false
+		case *syntax.CallExpr:
+			if len(n.Args) > 0 {
+				switch n.Args[0].Lit() {
+				case "eval", "source", ".", "exec", "command", "builtin", "alias":
+					static = false
+				}
+			}
+		}
+		return static
+	})
+	return static
+}

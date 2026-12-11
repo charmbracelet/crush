@@ -916,6 +916,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	if sc, ok := a.sessionContext(call.SessionID); ok && len(sc.Roots) > 0 {
 		runCtx = tools.WithRoots(runCtx, sc.Roots)
 	}
+	// A subagent's run keeps the host of the run that started it.
+	runCtx = tools.WithHost(runCtx, tools.HostOf(call.SessionID))
 	runCtx = withRefusalRetries(runCtx, refusalRetriesPerTurn)
 	genCtx, cancel = context.WithCancel(runCtx)
 	ac := &activeCancel{cancel: cancel}

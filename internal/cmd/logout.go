@@ -157,10 +157,7 @@ func logoutDisplayName(cfg *config.Config, provider string) string {
 // declares its own OAuth flow. Both fields go: the token, and the API key
 // that mirrors its access token.
 func logoutConfiguredProvider(ws workspace.Workspace, provider string) error {
-	if err := cmp.Or(
-		ws.RemoveConfigField(config.ScopeGlobal, fmt.Sprintf("providers.%s.oauth", provider)),
-		ws.RemoveConfigField(config.ScopeGlobal, fmt.Sprintf("providers.%s.api_key", provider)),
-	); err != nil {
+	if err := removeCredentials(ws, provider); err != nil {
 		return err
 	}
 
@@ -168,11 +165,17 @@ func logoutConfiguredProvider(ws workspace.Workspace, provider string) error {
 	return nil
 }
 
+// removeCredentials removes everything signing in to provider stored.
+func removeCredentials(ws workspace.Workspace, provider string) error {
+	var errs []error
+	for _, key := range config.CredentialFields(provider) {
+		errs = append(errs, ws.RemoveConfigField(config.ScopeGlobal, key))
+	}
+	return cmp.Or(errs...)
+}
+
 func logoutHyper(ws workspace.Workspace) error {
-	if err := cmp.Or(
-		ws.RemoveConfigField(config.ScopeGlobal, "providers.hyper.api_key"),
-		ws.RemoveConfigField(config.ScopeGlobal, "providers.hyper.oauth"),
-	); err != nil {
+	if err := removeCredentials(ws, "hyper"); err != nil {
 		return err
 	}
 
@@ -181,10 +184,7 @@ func logoutHyper(ws workspace.Workspace) error {
 }
 
 func logoutCopilot(ws workspace.Workspace) error {
-	if err := cmp.Or(
-		ws.RemoveConfigField(config.ScopeGlobal, "providers.copilot.api_key"),
-		ws.RemoveConfigField(config.ScopeGlobal, "providers.copilot.oauth"),
-	); err != nil {
+	if err := removeCredentials(ws, "copilot"); err != nil {
 		return err
 	}
 
@@ -193,15 +193,7 @@ func logoutCopilot(ws workspace.Workspace) error {
 }
 
 func logoutOpenAI(ws workspace.Workspace) error {
-	// Logout clears every OpenAI credential: the ChatGPT token and its
-	// model catalog, and the API key too. The API key mirrors the access
-	// token when it came from the OAuth flow, and an explicit logout
-	// should leave nothing behind either way.
-	if err := cmp.Or(
-		ws.RemoveConfigField(config.ScopeGlobal, "providers.openai.oauth"),
-		ws.RemoveConfigField(config.ScopeGlobal, "providers.openai.chatgpt_models"),
-		ws.RemoveConfigField(config.ScopeGlobal, "providers.openai.api_key"),
-	); err != nil {
+	if err := removeCredentials(ws, "openai"); err != nil {
 		return err
 	}
 
@@ -210,14 +202,7 @@ func logoutOpenAI(ws workspace.Workspace) error {
 }
 
 func logoutXAI(ws workspace.Workspace) error {
-	// Logout clears both stored xAI credentials: the OAuth token, its
-	// model catalog, and the API key, which mirrors the OAuth access
-	// token when the sign-in wrote it.
-	if err := cmp.Or(
-		ws.RemoveConfigField(config.ScopeGlobal, "providers.xai.oauth"),
-		ws.RemoveConfigField(config.ScopeGlobal, "providers.xai.grok_models"),
-		ws.RemoveConfigField(config.ScopeGlobal, "providers.xai.api_key"),
-	); err != nil {
+	if err := removeCredentials(ws, "xai"); err != nil {
 		return err
 	}
 

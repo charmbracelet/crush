@@ -78,6 +78,8 @@ type project interface {
 	// SetSessionHost makes the client the host of a session's tools for
 	// what it offered, or for nothing when h is nil.
 	SetSessionHost(ctx context.Context, sessionID string, h *host) error
+	// AnswerHost answers a host call Crush made over its server.
+	AnswerHost(ctx context.Context, callID string, res proto.HostResult) error
 	MCPPrompts(ctx context.Context, sessionID string) ([]proto.MCPPrompt, error)
 	MCPPrompt(ctx context.Context, clientID, promptID string, args map[string]string) (string, error)
 	Skills(ctx context.Context) ([]skills.CatalogEntry, error)
@@ -245,6 +247,10 @@ func (p *localProject) SetSessionHost(_ context.Context, sessionID string, h *ho
 	tools.SetHost(sessionID, h)
 	return nil
 }
+
+// AnswerHost has nothing to answer: Crush in this process calls the
+// session's host directly.
+func (p *localProject) AnswerHost(context.Context, string, proto.HostResult) error { return nil }
 
 func (p *localProject) MCPPrompts(_ context.Context, sessionID string) ([]proto.MCPPrompt, error) {
 	return p.b.ListSessionMCPPrompts(p.ws.ID, sessionID)

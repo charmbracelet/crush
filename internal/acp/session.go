@@ -164,11 +164,13 @@ func (a *agent) ListSessions(ctx context.Context, p acp.ListSessionsRequest) (_ 
 	if p.Cwd != nil {
 		cwd = *p.Cwd
 	}
-	offset := 0
+	var after *sess.Session
 	if p.Cursor != nil {
-		if offset, err = decodeCursor(*p.Cursor); err != nil {
+		last, err := decodeCursor(*p.Cursor)
+		if err != nil {
 			return acp.ListSessionsResponse{}, acp.NewInvalidParams(map[string]string{"error": "invalid cursor"})
 		}
+		after = &last
 	}
 	w, err := a.workspace(cwd)
 	if err != nil {
@@ -178,16 +180,18 @@ func (a *agent) ListSessions(ctx context.Context, p acp.ListSessionsRequest) (_ 
 	if err != nil {
 		return acp.ListSessionsResponse{}, err
 	}
-	// Sessions updated in the same second keep one order from page to page.
-	slices.SortFunc(all, func(x, y sess.Session) int {
-		return cmp.Or(cmp.Compare(y.UpdatedAt, x.UpdatedAt), strings.Compare(x.ID, y.ID))
-	})
-	if offset > len(all) {
-		return acp.ListSessionsResponse{}, acp.NewInvalidParams(map[string]string{"error": "invalid cursor"})
+	slices.SortFunc(all, newestFirst)
+	start := 0
+	if after != nil {
+		i, found := slices.BinarySearchFunc(all, *after, newestFirst)
+		if found {
+			i++
+		}
+		start = i
 	}
-	end := min(offset+listPageSize, len(all))
-	resp := acp.ListSessionsResponse{Sessions: make([]acp.SessionInfo, 0, end-offset)}
-	for _, cs := range all[offset:end] {
+	end := min(start+listPageSize, len(all))
+	resp := acp.ListSessionsResponse{Sessions: make([]acp.SessionInfo, 0, end-start)}
+	for _, cs := range all[start:end] {
 		resp.Sessions = append(resp.Sessions, acp.SessionInfo{
 			SessionId: acp.SessionId(cs.ID),
 			Cwd:       w.ws.Path,
@@ -196,7 +200,7 @@ func (a *agent) ListSessions(ctx context.Context, p acp.ListSessionsRequest) (_ 
 		})
 	}
 	if end < len(all) {
-		resp.NextCursor = new(encodeCursor(end))
+		resp.NextCursor = new(encodeCursor(all[end-1]))
 	}
 	return resp, nil
 }
@@ -205,22 +209,30 @@ func timestamp(unix int64) string {
 	return time.Unix(unix, 0).UTC().Format(time.RFC3339)
 }
 
-// A cursor is an offset into the session list, which is sorted by most
-// recent update first.
-func encodeCursor(offset int) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(offset)))
+// newestFirst orders sessions by most recent update first, and sessions
+// updated in the same second by ID.
+func newestFirst(x, y sess.Session) int {
+	return cmp.Or(cmp.Compare(y.UpdatedAt, x.UpdatedAt), strings.Compare(x.ID, y.ID))
 }
 
-func decodeCursor(cursor string) (int, error) {
+// A cursor names the last session of a page by what places it in the
+// list, so sessions added, updated or deleted before the next page is
+// asked for don't make it repeat or skip others.
+func encodeCursor(s sess.Session) string {
+	return base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, "%d:%s", s.UpdatedAt, s.ID))
+}
+
+func decodeCursor(cursor string) (sess.Session, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(cursor)
 	if err != nil {
-		return 0, err
+		return sess.Session{}, err
 	}
-	offset, err := strconv.Atoi(string(raw))
-	if err != nil || offset < 0 {
-		return 0, fmt.Errorf("invalid cursor %q", cursor)
+	at, id, ok := strings.Cut(string(raw), ":")
+	updated, err := strconv.ParseInt(at, 10, 64)
+	if !ok || err != nil || id == "" {
+		return sess.Session{}, fmt.Errorf("invalid cursor %q", cursor)
 	}
-	return offset, nil
+	return sess.Session{ID: id, UpdatedAt: updated}, nil
 }
 
 // The session modes are Crush's permission modes. Crush keeps one mode

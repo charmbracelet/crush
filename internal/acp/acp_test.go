@@ -479,19 +479,23 @@ func TestListSessions(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, first.Sessions, listPageSize)
 	require.NotNil(t, first.NextCursor)
+	// A session started between two pages moves the others down the list,
+	// which must not make the next page repeat or skip any.
+	added := h.newSession().SessionId
 	second, err := h.conn.ListSessions(h.ctx(), acp.ListSessionsRequest{Cwd: &cwd, Cursor: first.NextCursor})
 	require.NoError(t, err)
-	require.Len(t, second.Sessions, 1)
 	require.Nil(t, second.NextCursor)
 
 	listed := make(map[acp.SessionId]bool)
 	for _, s := range append(first.Sessions, second.Sessions...) {
+		require.False(t, listed[s.SessionId], "a session was listed twice")
 		listed[s.SessionId] = true
 		require.Equal(t, cwd, s.Cwd)
 		require.Equal(t, "New Session", *s.Title)
 		_, err := time.Parse(time.RFC3339, *s.UpdatedAt)
 		require.NoError(t, err)
 	}
+	delete(listed, added)
 	require.Equal(t, created, listed)
 
 	// Without a directory, the one the agent started in is listed.

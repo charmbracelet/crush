@@ -40,6 +40,7 @@ const (
 	PayloadTypeLSPHost                PayloadType = "lsp_host"
 	PayloadTypeTerminalCall           PayloadType = "terminal_call"
 	PayloadTypeToolProgress           PayloadType = "tool_progress"
+	PayloadTypeHostCall               PayloadType = "host_call"
 )
 
 // Payload wraps a discriminated JSON payload with a type tag.

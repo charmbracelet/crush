@@ -1058,6 +1058,8 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrInvalidClientID):
 		status = http.StatusBadRequest
+	case errors.Is(err, backend.ErrInvalidSessionContext):
+		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrInvalidTheme):
 		// The message names every offending color (or the unknown base
 		// theme), so a host can fix its theme mapping from the response.

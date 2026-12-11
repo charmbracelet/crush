@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"slices"
 
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
@@ -93,4 +94,22 @@ func (b *Backend) ListSessionMCPPrompts(workspaceID, sessionID string) ([]proto.
 		o, ok := owners[p.ClientID]
 		return ok && !slices.Contains(o.Sessions, sessionID)
 	}), nil
+}
+
+// SetSessionContext sets what a front end set for one session of the
+// workspace, in place of what it set before: directories its tools read
+// without asking, and instructions for its system prompt. The zero value
+// clears it. It is never written to the user's config.
+func (b *Backend) SetSessionContext(workspaceID, sessionID string, c config.SessionContext) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	for _, root := range c.Roots {
+		if !filepath.IsAbs(root) {
+			return fmt.Errorf("%w: %q is not an absolute path", ErrInvalidSessionContext, root)
+		}
+	}
+	ws.Cfg.SetSessionContext(sessionID, c)
+	return nil
 }

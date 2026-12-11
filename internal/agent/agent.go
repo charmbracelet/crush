@@ -913,6 +913,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// the lock so a Cancel that arrives between here and assistant creation
 	// is not lost.
 	runCtx := context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
+	if sc, ok := a.sessionContext(call.SessionID); ok && len(sc.Roots) > 0 {
+		runCtx = tools.WithRoots(runCtx, sc.Roots)
+	}
 	runCtx = withRefusalRetries(runCtx, refusalRetriesPerTurn)
 	genCtx, cancel = context.WithCancel(runCtx)
 	ac := &activeCancel{cancel: cancel}
@@ -994,6 +997,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	agentTools := withoutMCPServers(filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates()), foreignMCP)
 	largeModel := call.Model
 	systemPrompt := a.systemPrompt.Get()
+	if sc, ok := a.sessionContext(call.SessionID); ok {
+		systemPrompt = withSessionPrompt(systemPrompt, sc)
+	}
 	promptPrefix := largeModel.SystemPromptPrefix
 	var cacheWarmEvery time.Duration
 	var spillDir string
@@ -2382,6 +2388,27 @@ If not, please feel free to ignore. Again do not mention this message to the use
 	}
 
 	return history, files
+}
+
+// sessionContext returns what a front end set for the session (see
+// [config.RuntimeOverrides.SessionContext]).
+func (a *sessionAgent) sessionContext(sessionID string) (config.SessionContext, bool) {
+	if a.cfg == nil {
+		return config.SessionContext{}, false
+	}
+	return a.cfg.SessionContextOf(sessionID)
+}
+
+// withSessionPrompt applies the instructions a front end set for a session
+// to the agent's system prompt.
+func withSessionPrompt(systemPrompt string, sc config.SessionContext) string {
+	switch {
+	case sc.ReplaceSystemPrompt:
+		return sc.SystemPrompt
+	case sc.SystemPrompt != "":
+		return systemPrompt + "\n\n" + sc.SystemPrompt
+	}
+	return systemPrompt
 }
 
 // foreignMCPServers names the MCP servers a front end added only for

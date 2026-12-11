@@ -756,6 +756,18 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(400, 404, 500).
 			Handle(c.handlePutWorkspaceSessionMCP),
 
+		apigen.Put("/v1/workspaces/{id}/sessions/{sid}/context").
+			Summary("Set a session's context").
+			Description("Sets what a client set for one session, in place of what it set before: absolute directories "+
+				"its tools read without asking, as they read the working directory, and instructions added to its "+
+				"system prompt or replacing it. An empty body clears it. It is never written to the user's config.").
+			Tags("sessions").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			Accepts(proto.SessionContextRequest{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePutWorkspaceSessionContext),
+
 		apigen.Post("/v1/workspaces/{id}/mcp/get-prompt").
 			Summary("Get MCP prompt").
 			Tags("mcp").

@@ -104,6 +104,27 @@ type RuntimeOverrides struct {
 	// reloads, but are never written to disk, and the agent hides their
 	// tools from every other session.
 	SessionMCP map[string]SessionMCP
+	// SessionContext holds what a front end set for some of its sessions,
+	// keyed by session ID. Like SessionMCP it is never written to disk.
+	SessionContext map[string]SessionContext
+}
+
+// SessionContext is what a front end set for one session: directories the
+// agent may read as freely as the working directory, and instructions it
+// adds to the system prompt, or replaces it with.
+type SessionContext struct {
+	// Roots are absolute directories the session's tools read without
+	// asking, as they read the working directory.
+	Roots []string
+	// SystemPrompt is added to the system prompt, or replaces it when
+	// ReplaceSystemPrompt is set.
+	SystemPrompt        string
+	ReplaceSystemPrompt bool
+}
+
+// Empty reports that the session has nothing set.
+func (c SessionContext) Empty() bool {
+	return len(c.Roots) == 0 && c.SystemPrompt == "" && !c.ReplaceSystemPrompt
 }
 
 // SessionMCP is an MCP server that belongs to the sessions that added it.
@@ -380,7 +401,32 @@ func (s *ConfigStore) Overrides() RuntimeOverrides {
 	o.Models = maps.Clone(o.Models)
 	o.Prompts = maps.Clone(o.Prompts)
 	o.SessionMCP = maps.Clone(o.SessionMCP)
+	o.SessionContext = maps.Clone(o.SessionContext)
 	return o
+}
+
+// SetSessionContext sets what a front end set for a session, in place of
+// what it set before. The zero SessionContext removes it.
+func (s *ConfigStore) SetSessionContext(sessionID string, c SessionContext) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if c.Empty() {
+		delete(s.overrides.SessionContext, sessionID)
+		return
+	}
+	if s.overrides.SessionContext == nil {
+		s.overrides.SessionContext = make(map[string]SessionContext)
+	}
+	c.Roots = slices.Clone(c.Roots)
+	s.overrides.SessionContext[sessionID] = c
+}
+
+// SessionContextOf returns what a front end set for a session.
+func (s *ConfigStore) SessionContextOf(sessionID string) (SessionContext, bool) {
+	s.writeMu.RLock()
+	defer s.writeMu.RUnlock()
+	c, ok := s.overrides.SessionContext[sessionID]
+	return c, ok
 }
 
 // UpdateOverrides changes the runtime overrides for this store under

@@ -459,6 +459,21 @@ func (c *Client) SetSessionMCP(ctx context.Context, id, sessionID string, server
 	return nil
 }
 
+// SetSessionContext sets what this client set for one session, in place of
+// what it set before. The zero request clears it.
+func (c *Client) SetSessionContext(ctx context.Context, id, sessionID string, req proto.SessionContextRequest) error {
+	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/context", id, sessionID), nil,
+		jsonBody(req), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to set the session's context: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set the session's context: %w", err)
+	}
+	return nil
+}
+
 // GetMCPPrompt retrieves a prompt from a named MCP server.
 func (c *Client) GetMCPPrompt(ctx context.Context, id, clientID, promptID string, args map[string]string) (string, error) {
 	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/mcp/get-prompt", id), nil, jsonBody(struct {

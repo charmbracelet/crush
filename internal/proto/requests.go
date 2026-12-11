@@ -206,6 +206,15 @@ type SessionMCPRequest struct {
 	Servers map[string]config.MCPConfig `json:"servers"`
 }
 
+// SessionContextRequest sets what a client set for one session: absolute
+// directories its tools read without asking, as they read the working
+// directory, and instructions added to its system prompt, or replacing it.
+type SessionContextRequest struct {
+	Roots               []string `json:"roots,omitempty"`
+	SystemPrompt        string   `json:"system_prompt,omitempty"`
+	ReplaceSystemPrompt bool     `json:"replace_system_prompt,omitempty"`
+}
+
 // MCPGetPromptRequest represents a request to get an MCP prompt.
 type MCPGetPromptRequest struct {
 	ClientID string            `json:"client_id"`

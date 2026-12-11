@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 )
 
@@ -406,6 +407,26 @@ func (c *controllerV1) handleGetWorkspaceMCPPrompts(w http.ResponseWriter, r *ht
 		return
 	}
 	jsonEncode(w, prompts)
+}
+
+// handlePutWorkspaceSessionContext sets what a client set for one session.
+func (c *controllerV1) handlePutWorkspaceSessionContext(w http.ResponseWriter, r *http.Request) {
+	var req proto.SessionContextRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		c.server.logError(r, "Failed to decode request", "error", err)
+		jsonError(w, http.StatusBadRequest, "failed to decode request")
+		return
+	}
+	err := c.backend.SetSessionContext(r.PathValue("id"), r.PathValue("sid"), config.SessionContext{
+		Roots:               req.Roots,
+		SystemPrompt:        req.SystemPrompt,
+		ReplaceSystemPrompt: req.ReplaceSystemPrompt,
+	})
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
 }
 
 // handlePutWorkspaceSessionMCP sets the MCP servers a client added for one

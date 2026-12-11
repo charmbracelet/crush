@@ -238,14 +238,21 @@ func attachable(mimeType string) bool {
 	return strings.HasPrefix(mimeType, "text/") || strings.HasPrefix(mimeType, "image/")
 }
 
-// localPath returns the path a file URI names.
+// localPath returns the path a file URI names on this machine. A URI
+// naming another host names a network share, which only Windows reaches
+// by path.
 func localPath(uri string) (string, bool) {
 	u, err := url.Parse(uri)
 	if err != nil || u.Scheme != "file" || u.Path == "" {
 		return "", false
 	}
 	p := u.Path
-	if runtime.GOOS == "windows" && len(p) > 2 && p[0] == '/' && p[2] == ':' {
+	switch remote := u.Host != "" && !strings.EqualFold(u.Host, "localhost"); {
+	case remote && runtime.GOOS == "windows":
+		p = "//" + u.Host + p
+	case remote:
+		return "", false
+	case runtime.GOOS == "windows" && len(p) > 2 && p[0] == '/' && p[2] == ':':
 		p = p[1:]
 	}
 	return filepath.FromSlash(p), true

@@ -170,8 +170,10 @@ type agent struct {
 	// openMu serializes opening workspaces.
 	openMu sync.Mutex
 
-	mu         sync.Mutex
-	caps       acp.ClientCapabilities
+	mu   sync.Mutex
+	caps acp.ClientCapabilities
+	// inited is set once the client initialized the connection.
+	inited     bool
 	workspaces map[string]*workspace // by directory
 	sessions   map[string]*session   // by session ID
 	// pending cancels the client requests in flight for a permission
@@ -219,6 +221,7 @@ func (a *agent) Initialize(_ context.Context, p acp.InitializeRequest) (_ acp.In
 	defer recoverTo(&err)
 	a.mu.Lock()
 	a.caps = p.ClientCapabilities
+	a.inited = true
 	a.mu.Unlock()
 
 	cfg := a.opts.Config.Config()
@@ -276,6 +279,9 @@ func (a *agent) Initialize(_ context.Context, p acp.InitializeRequest) (_ acp.In
 // outside ACP, with `crush login` or an API key.
 func (a *agent) Authenticate(ctx context.Context, p acp.AuthenticateRequest) (_ acp.AuthenticateResponse, err error) {
 	defer recoverTo(&err)
+	if err := a.initialized(); err != nil {
+		return acp.AuthenticateResponse{}, err
+	}
 	if p.MethodId != loginMethodID {
 		return acp.AuthenticateResponse{}, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("unknown auth method %q", p.MethodId)})
 	}
@@ -311,6 +317,9 @@ var loginPlatforms = []struct{ id, name string }{
 // signing in did not store them. Turns after it need a sign-in again.
 func (a *agent) Logout(ctx context.Context, _ acp.LogoutRequest) (_ acp.LogoutResponse, err error) {
 	defer recoverTo(&err)
+	if err := a.initialized(); err != nil {
+		return acp.LogoutResponse{}, err
+	}
 	if _, err := a.workspace(a.opts.Config.WorkingDir()); err != nil {
 		return acp.LogoutResponse{}, err
 	}
@@ -335,6 +344,17 @@ func (a *agent) Logout(ctx context.Context, _ acp.LogoutRequest) (_ acp.LogoutRe
 		slog.Warn("Failed to reload config", "error", err)
 	}
 	return acp.LogoutResponse{}, nil
+}
+
+// initialized refuses a request that came before initialize, as the
+// spec asks.
+func (a *agent) initialized() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.inited {
+		return acp.NewInvalidRequest(map[string]string{"error": "the connection is not initialized: send initialize first"})
+	}
+	return nil
 }
 
 func (a *agent) elicitation() bool {

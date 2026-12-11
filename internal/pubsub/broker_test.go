@@ -495,3 +495,73 @@ func isClosed(ch <-chan struct{}) bool {
 		return false
 	}
 }
+
+func TestBrokerSubscribeWithBarrier(t *testing.T) {
+	t.Parallel()
+
+	b := NewBroker[int]()
+	t.Cleanup(b.Shutdown)
+	ctx := t.Context()
+	ch, barrier := b.SubscribeWithBarrier(ctx)
+
+	for i := range 100 {
+		b.Publish(UpdatedEvent, i)
+	}
+	released := make(chan struct{})
+	go func() {
+		barrier(ctx)
+		close(released)
+	}()
+
+	// A single consumer handles events one at a time, so by the time it
+	// sees the barrier released it has received everything before it.
+	var got []int
+	for released != nil {
+		select {
+		case ev := <-ch:
+			got = append(got, ev.Payload)
+		case <-released:
+			released = nil
+		case <-time.After(3 * time.Second):
+			t.Fatal("barrier did not return")
+		}
+	}
+	require.Len(t, got, 100)
+
+	// A barrier on an idle subscription returns at once.
+	barrier(ctx)
+}
+
+func TestBrokerBarrierReturnsWhenContextEnds(t *testing.T) {
+	t.Parallel()
+
+	b := NewBroker[int]()
+	t.Cleanup(b.Shutdown)
+	ctx, cancel := context.WithCancel(t.Context())
+	// Nothing reads from ch, so the pump never reaches the barrier.
+	_, barrier := b.SubscribeWithBarrier(ctx)
+	b.Publish(UpdatedEvent, 1)
+
+	done := make(chan struct{})
+	go func() {
+		barrier(ctx)
+		close(done)
+	}()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("barrier did not return after its context ended")
+	}
+}
+
+func TestBrokerBarrierAfterShutdown(t *testing.T) {
+	t.Parallel()
+
+	b := NewBroker[int]()
+	b.Shutdown()
+	ch, barrier := b.SubscribeWithBarrier(t.Context())
+	barrier(t.Context())
+	_, ok := <-ch
+	require.False(t, ok)
+}

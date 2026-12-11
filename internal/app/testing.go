@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/question"
@@ -28,7 +29,14 @@ import (
 // The caller owns lifetime: cancel ctx (or call [App.Shutdown]) to
 // tear down the fan-in goroutines and the events broker.
 func NewForTest(ctx context.Context) *App {
+	return NewForTestWithMessages(ctx, nil)
+}
+
+// NewForTestWithMessages is like [NewForTest], but fans msgs' events into
+// the event broker the way production does. A nil msgs is [NewForTest].
+func NewForTestWithMessages(ctx context.Context, msgs message.Service) *App {
 	app := &App{
+		Messages:           msgs,
 		Permissions:        permission.NewPermissionService("", nil, nil),
 		Questions:          question.NewService(),
 		Terminal:           terminal.NewService(),
@@ -57,8 +65,12 @@ func NewForTest(ctx context.Context) *App {
 		app.Terminal.SubscribeCalls)
 	app.subscribe(eventsCtx, "agent-notifications",
 		app.agentNotifications.Subscribe)
-	app.subscribe(eventsCtx, "run-completions",
-		app.runCompletions.Subscribe)
+	if msgs != nil {
+		app.subscribeMessagesAndRunCompletions(eventsCtx)
+	} else {
+		app.subscribe(eventsCtx, "run-completions",
+			app.runCompletions.Subscribe)
+	}
 	app.subscribe(eventsCtx, "tool-progress",
 		app.toolProgress.Subscribe)
 	app.cleanupFuncs = append(app.cleanupFuncs, func(context.Context) error {

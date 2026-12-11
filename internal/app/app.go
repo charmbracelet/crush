@@ -697,7 +697,6 @@ func (app *App) setupEvents() {
 	ctx, cancel := context.WithCancel(app.globalCtx)
 	app.eventsCtx = ctx
 	app.subscribe(ctx, "sessions", app.Sessions.Subscribe)
-	app.subscribe(ctx, "messages", app.Messages.Subscribe)
 	app.subscribeMustDeliver(ctx, "permissions", app.Permissions.Subscribe)
 	app.subscribeMustDeliver(ctx, "permissions-notifications", app.Permissions.SubscribeNotifications)
 	app.subscribeMustDeliver(ctx, "question-batches", app.Questions.Subscribe)
@@ -719,7 +718,7 @@ func (app *App) setupEvents() {
 	app.subscribeMustDeliver(ctx, "pinentry", app.Pinentry.Subscribe)
 	app.subscribeMustDeliver(ctx, "pinentry-prompts", pinentry.DefaultPrompts().Subscribe)
 	app.subscribeMustDeliver(ctx, "pinentry-notifications", pinentry.DefaultPrompts().SubscribeNotifications)
-	app.subscribeMustDeliver(ctx, "run-completions", app.runCompletions.Subscribe)
+	app.subscribeMessagesAndRunCompletions(ctx)
 	app.subscribe(ctx, "mcp", mcp.SubscribeEvents)
 	app.subscribe(ctx, "mcp-channels", app.subscribeScopedChannelEvents)
 	app.subscribe(ctx, "lsp", SubscribeLSPEvents)
@@ -844,6 +843,58 @@ func (app *App) subscribeMustDeliver[T any](
 				app.events.PublishMustDeliver(ctx, pubsub.UpdatedEvent, tea.Msg(event))
 			case <-ctx.Done():
 				slog.Debug("Subscription cancelled", "name", name)
+				return
+			}
+		}
+	})
+}
+
+// subscribeMessagesAndRunCompletions forwards message events and run
+// completions so a RunComplete never overtakes a message event published
+// before it: it waits on the message barrier, then goes out through the
+// message goroutine.
+func (app *App) subscribeMessagesAndRunCompletions(ctx context.Context) {
+	msgCh, barrier := app.Messages.SubscribeWithBarrier(ctx)
+	rcCh := app.runCompletions.Subscribe(ctx)
+	ordered := make(chan pubsub.Event[notify.RunComplete])
+
+	app.serviceEventsWG.Go(func() {
+		for {
+			select {
+			case ev, ok := <-rcCh:
+				if !ok {
+					slog.Debug("Subscription channel closed", "name", "run-completions")
+					return
+				}
+				barrier(ctx)
+				select {
+				case ordered <- ev:
+				case <-ctx.Done():
+					return
+				}
+			case <-ctx.Done():
+				slog.Debug("Subscription cancelled", "name", "run-completions")
+				return
+			}
+		}
+	})
+	app.serviceEventsWG.Go(func() {
+		for {
+			select {
+			case ev, ok := <-msgCh:
+				if !ok {
+					slog.Debug("Subscription channel closed", "name", "messages")
+					return
+				}
+				if ev.MustDeliver {
+					app.events.PublishMustDeliver(ctx, pubsub.UpdatedEvent, tea.Msg(ev))
+				} else {
+					app.events.Publish(pubsub.UpdatedEvent, tea.Msg(ev))
+				}
+			case ev := <-ordered:
+				app.events.PublishMustDeliver(ctx, pubsub.UpdatedEvent, tea.Msg(ev))
+			case <-ctx.Done():
+				slog.Debug("Subscription cancelled", "name", "messages")
 				return
 			}
 		}

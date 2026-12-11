@@ -26,10 +26,11 @@ func TestEffectiveToolNamesByRunMode(t *testing.T) {
 	}
 
 	tests := []struct {
-		name        string
-		interactive bool
-		isSubAgent  bool
-		want        []string
+		name         string
+		interactive  bool
+		askQuestions bool
+		isSubAgent   bool
+		want         []string
 	}{
 		{
 			name:        "interactive delegates detached",
@@ -42,6 +43,17 @@ func TestEffectiveToolNamesByRunMode(t *testing.T) {
 			want:        []string{AgentToolName, "view"},
 		},
 		{
+			name:         "headless front end that can ask",
+			askQuestions: true,
+			want:         []string{AgentToolName, "question", "view"},
+		},
+		{
+			name:         "subagents of an asking agent do not ask",
+			askQuestions: true,
+			isSubAgent:   true,
+			want:         []string{"view"},
+		},
+		{
 			name:        "subagents neither fan out nor ask",
 			interactive: true,
 			isSubAgent:  true,
@@ -52,7 +64,7 @@ func TestEffectiveToolNamesByRunMode(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			c := &coordinator{interactive: tt.interactive}
+			c := &coordinator{interactive: tt.interactive, askQuestions: tt.askQuestions}
 			assert.Equal(t, tt.want, c.effectiveToolNames(agentCfg, tt.isSubAgent))
 		})
 	}

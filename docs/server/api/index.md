@@ -71,11 +71,11 @@ These are the status codes you'll see:
 | Status | Meaning                                                                                                                                                                    |
 | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `400`  | Something is wrong with the request: bad JSON, a missing or malformed `client_id`, or an agent that isn't set up yet.                                                      |
-| `404`  | No such workspace. If it's one you opened, it has closed since then, or the server was replaced. Open it again instead of retrying. An unknown LSP name also gets a `404`. |
+| `404`  | No such workspace or session; `message` says which. A workspace you opened has closed or the server was replaced: open it again. An unknown LSP name also gets a `404`.    |
 | `409`  | The request clashes with the current state: the agent is busy, the workspace is closing, you haven't opened your event stream yet, or your client ID was retired.          |
 | `413`  | The body is too big. Only the theme endpoint has a limit, which is 64 KiB.                                                                                                 |
 | `503`  | The server is shutting down. Start a new one and try again.                                                                                                                |
-| `500`  | Anything else. Some bad requests end up here too, like a prompt with no text or a session ID that doesn't exist.                                                           |
+| `500`  | Anything else. Some bad requests end up here too, like a prompt with no text.                                                                                              |
 
 ## Client IDs
 

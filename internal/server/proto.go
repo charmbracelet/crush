@@ -1027,9 +1027,13 @@ func (c *controllerV1) handlePostWorkspacePermissionsMode(w http.ResponseWriter,
 // to the default 500 like any other unexpected error.
 func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err error) {
 	status := http.StatusInternalServerError
+	msg := err.Error()
 	switch {
 	case errors.Is(err, backend.ErrWorkspaceNotFound):
 		status = http.StatusNotFound
+	case errors.Is(err, session.ErrNotFound):
+		status = http.StatusNotFound
+		msg = session.ErrNotFound.Error()
 	case errors.Is(err, backend.ErrLSPClientNotFound):
 		status = http.StatusNotFound
 	case errors.Is(err, backend.ErrAgentNotInitialized):
@@ -1068,7 +1072,7 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		status = http.StatusServiceUnavailable
 	}
 	c.server.logError(r, err.Error())
-	jsonError(w, status, err.Error())
+	jsonError(w, status, msg)
 }
 
 func jsonEncode(w http.ResponseWriter, v any) {

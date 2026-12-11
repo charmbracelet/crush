@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -16,6 +17,20 @@ import (
 	"github.com/google/uuid"
 	"github.com/zeebo/xxh3"
 )
+
+// ErrNotFound reports that no session has the requested ID. The error that
+// carries it also wraps [sql.ErrNoRows], so existing checks for that keep
+// working.
+var ErrNotFound = errors.New("session not found")
+
+// wrapNotFound marks a missing-row error as [ErrNotFound]. Other errors pass
+// through.
+func wrapNotFound(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: %w", ErrNotFound, err)
+	}
+	return err
+}
 
 type TodoStatus string
 
@@ -165,7 +180,7 @@ func (s *service) Delete(ctx context.Context, id string) error {
 
 	dbSession, err := qtx.GetSessionByID(ctx, id)
 	if err != nil {
-		return err
+		return wrapNotFound(err)
 	}
 
 	// Sub-agent sessions point at their parent without a foreign key, so
@@ -213,7 +228,7 @@ func (s *service) Delete(ctx context.Context, id string) error {
 func (s *service) Get(ctx context.Context, id string) (Session, error) {
 	dbSession, err := s.q.GetSessionByID(ctx, id)
 	if err != nil {
-		return Session{}, err
+		return Session{}, wrapNotFound(err)
 	}
 	session := s.fromDBItem(dbSession)
 	s.applyEstimatedUsageState(&session)
@@ -264,7 +279,7 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 		},
 	})
 	if err != nil {
-		return Session{}, err
+		return Session{}, wrapNotFound(err)
 	}
 	estimatedUsage := session.EstimatedUsage
 	s.setEstimatedUsageState(session.ID, estimatedUsage)

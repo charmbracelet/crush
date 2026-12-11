@@ -1,7 +1,7 @@
 ---
 title: CLI Reference
 summary: The crush command offers non-interactive and day-to-day operations beyond the TUI.
-description: Reference for the crush command and its subcommands, including server, logs, dirs, models, and update-providers.
+description: Reference for the crush command and its subcommands, including server, acp, logs, dirs, models, and update-providers.
 tags: CLI Reference, commands, flags, dirs, update-providers
 ---
 
@@ -32,6 +32,31 @@ Run Crush as a shared backend that multiple clients can attach to. See
 the [Server API](/server/api) for its HTTP API, and
 [Sharing a workspace across clients](/advanced/sessions) for how clients group
 into workspaces.
+
+## `crush acp`
+
+Run Crush as an [Agent Client Protocol](https://agentclientprotocol.com) agent
+for editors such as Zed and JetBrains IDEs. The editor starts it and talks to
+it over stdin and stdout, and each thread in the editor is a Crush session of
+the project the editor has open. In Zed's `settings.json`:
+
+```json
+{
+  "agent_servers": {
+    "Crush": {
+      "type": "custom",
+      "command": "crush",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+JetBrains IDEs read the same `agent_servers`, without `type`, from
+`~/.jetbrains/acp.json`. Add flags such as `--normal` or `--yolo` to `args` to
+pick the permission mode. Stdout carries the protocol alone: logs go to Crush's
+log file, and with `--debug` to stderr too. Sign in with `crush login` first,
+as Crush can't sign you in from the editor.
 
 ## `crush logs`
 

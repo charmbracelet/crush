@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -1169,4 +1170,54 @@ func TestMain(m *testing.M) {
 	// Keep the tests off the network: the provider list is never fetched.
 	_ = os.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
 	os.Exit(m.Run())
+}
+
+// Resuming a session opens it without replaying it, and the turns after
+// carry on from what the client already shows. Deleting one removes it,
+// cancelling its turn; deleting one that does not exist succeeds.
+func TestResumeAndDeleteSessions(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	script(t, cwd, func(r request) reply {
+		if strings.Contains(r.prompt(), "Take your time") {
+			return reply{text: "Working on it", hold: make(chan struct{})}
+		}
+		return say("Hi")
+	})
+	h := connect(t, cwd, "")
+	caps := h.init(acp.ClientCapabilities{}).AgentCapabilities.SessionCapabilities
+	require.NotNil(t, caps.Resume)
+	require.NotNil(t, caps.Delete)
+	id := h.newSession().SessionId
+	stop, err := h.prompt(id, acp.TextBlock("Hi"))
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+	_, err = h.conn.CloseSession(h.ctx(), acp.CloseSessionRequest{SessionId: id})
+	require.NoError(t, err)
+
+	resumed, err := h.conn.ResumeSession(h.ctx(), acp.ResumeSessionRequest{SessionId: id, Cwd: cwd})
+	require.NoError(t, err)
+	require.NotNil(t, resumed.Modes)
+	require.Equal(t, "Hi", chunks(h.client.updates(id), "agent_message_chunk"), "the resumed session was replayed")
+	stop, err = h.prompt(id, acp.TextBlock("Again"))
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+	require.Equal(t, "HiHi", chunks(h.client.updates(id), "agent_message_chunk"))
+	_, err = h.conn.ResumeSession(h.ctx(), acp.ResumeSessionRequest{SessionId: "no-such-session", Cwd: cwd})
+	require.Equal(t, -32002, code(t, err))
+
+	done := promptAsync(h, id, "Take your time")
+	eventually(t, func() bool {
+		return strings.HasSuffix(chunks(h.client.updates(id), "agent_message_chunk"), "Working on it")
+	}, "the reply never streamed")
+	_, err = h.conn.DeleteSession(h.ctx(), acp.DeleteSessionRequest{SessionId: id})
+	require.NoError(t, err)
+	requireStop(t, done, acp.StopReasonCancelled)
+	list, err := h.conn.ListSessions(h.ctx(), acp.ListSessionsRequest{Cwd: &cwd})
+	require.NoError(t, err)
+	require.Empty(t, list.Sessions)
+	_, err = h.conn.LoadSession(h.ctx(), acp.LoadSessionRequest{SessionId: id, Cwd: cwd, McpServers: []acp.McpServer{}})
+	require.Equal(t, -32002, code(t, err))
+	_, err = h.conn.DeleteSession(h.ctx(), acp.DeleteSessionRequest{SessionId: "no-such-session"})
+	require.NoError(t, err)
 }

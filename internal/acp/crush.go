@@ -56,6 +56,7 @@ type project interface {
 	// exist.
 	GetSession(ctx context.Context, id string) (sess.Session, error)
 	ListSessions(ctx context.Context) ([]sess.Session, error)
+	DeleteSession(ctx context.Context, id string) error
 	ListMessages(ctx context.Context, sessionID string) ([]message.Message, error)
 	ParseAgentToolSessionID(id string) (messageID, toolCallID string, ok bool)
 
@@ -185,6 +186,10 @@ func (p *localProject) GetSession(ctx context.Context, id string) (sess.Session,
 
 func (p *localProject) ListSessions(ctx context.Context) ([]sess.Session, error) {
 	return p.b.ListSessions(ctx, p.ws.ID)
+}
+
+func (p *localProject) DeleteSession(ctx context.Context, id string) error {
+	return p.b.DeleteSession(ctx, p.ws.ID, id)
 }
 
 func (p *localProject) ListMessages(ctx context.Context, sessionID string) ([]message.Message, error) {

@@ -1272,3 +1272,17 @@ func TestResumeAndDeleteSessions(t *testing.T) {
 	_, err = h.conn.DeleteSession(h.ctx(), acp.DeleteSessionRequest{SessionId: "no-such-session"})
 	require.NoError(t, err)
 }
+
+// Requests before initialize are refused, as the spec asks.
+func TestRequestsBeforeInitialize(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	script(t, cwd, func(request) reply { return say("Hi") })
+	h := connect(t, cwd, "")
+	_, err := h.conn.NewSession(h.ctx(), acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
+	require.Equal(t, -32600, code(t, err))
+	_, err = h.conn.ListSessions(h.ctx(), acp.ListSessionsRequest{})
+	require.Equal(t, -32600, code(t, err))
+	h.init(acp.ClientCapabilities{})
+	h.newSession()
+}

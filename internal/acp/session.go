@@ -138,6 +138,9 @@ func (a *agent) forget(s *session) {
 // again. Closing a session that is not open succeeds, as the spec asks.
 func (a *agent) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (_ acp.CloseSessionResponse, err error) {
 	defer recoverTo(&err)
+	if err := a.initialized(); err != nil {
+		return acp.CloseSessionResponse{}, err
+	}
 	s := a.lookup(string(p.SessionId))
 	if s == nil {
 		return acp.CloseSessionResponse{}, nil
@@ -151,6 +154,9 @@ func (a *agent) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (_ 
 
 func (a *agent) NewSession(ctx context.Context, p acp.NewSessionRequest) (_ acp.NewSessionResponse, err error) {
 	defer recoverTo(&err)
+	if err := a.initialized(); err != nil {
+		return acp.NewSessionResponse{}, err
+	}
 	w, err := a.workspace(p.Cwd)
 	if err != nil {
 		return acp.NewSessionResponse{}, err
@@ -186,6 +192,9 @@ func (a *agent) NewSession(ctx context.Context, p acp.NewSessionRequest) (_ acp.
 // answering, as the spec asks.
 func (a *agent) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (_ acp.LoadSessionResponse, err error) {
 	defer recoverTo(&err)
+	if err := a.initialized(); err != nil {
+		return acp.LoadSessionResponse{}, err
+	}
 	modes, options, err := a.restore(ctx, p.Cwd, p.SessionId, p.McpServers, true)
 	return acp.LoadSessionResponse{Modes: modes, ConfigOptions: options}, err
 }
@@ -194,6 +203,9 @@ func (a *agent) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (_ ac
 // without replaying it: the client still shows it.
 func (a *agent) ResumeSession(ctx context.Context, p acp.ResumeSessionRequest) (_ acp.ResumeSessionResponse, err error) {
 	defer recoverTo(&err)
+	if err := a.initialized(); err != nil {
+		return acp.ResumeSessionResponse{}, err
+	}
 	modes, options, err := a.restore(ctx, p.Cwd, p.SessionId, p.McpServers, false)
 	return acp.ResumeSessionResponse{Modes: modes, ConfigOptions: options}, err
 }
@@ -255,6 +267,9 @@ func (a *agent) restore(ctx context.Context, cwd string, id acp.SessionId, serve
 // open. Deleting a session that does not exist succeeds, as the spec asks.
 func (a *agent) DeleteSession(ctx context.Context, p acp.DeleteSessionRequest) (_ acp.DeleteSessionResponse, err error) {
 	defer recoverTo(&err)
+	if err := a.initialized(); err != nil {
+		return acp.DeleteSessionResponse{}, err
+	}
 	w, err := a.owningWorkspace(ctx, p.SessionId)
 	if err != nil || w == nil {
 		return acp.DeleteSessionResponse{}, err
@@ -297,6 +312,9 @@ func (a *agent) owningWorkspace(ctx context.Context, id acp.SessionId) (*workspa
 
 func (a *agent) ListSessions(ctx context.Context, p acp.ListSessionsRequest) (_ acp.ListSessionsResponse, err error) {
 	defer recoverTo(&err)
+	if err := a.initialized(); err != nil {
+		return acp.ListSessionsResponse{}, err
+	}
 	cwd := a.opts.Config.WorkingDir()
 	if p.Cwd != nil {
 		cwd = *p.Cwd
@@ -404,6 +422,9 @@ func (s *session) modes() *acp.SessionModeState {
 
 func (a *agent) SetSessionMode(ctx context.Context, p acp.SetSessionModeRequest) (_ acp.SetSessionModeResponse, err error) {
 	defer recoverTo(&err)
+	if err := a.initialized(); err != nil {
+		return acp.SetSessionModeResponse{}, err
+	}
 	s, err := a.session(p.SessionId)
 	if err != nil {
 		return acp.SetSessionModeResponse{}, err
@@ -476,6 +497,9 @@ func (a *agent) configOptions(ctx context.Context, s *session) ([]acp.SessionCon
 
 func (a *agent) SetSessionConfigOption(ctx context.Context, p acp.SetSessionConfigOptionRequest) (_ acp.SetSessionConfigOptionResponse, err error) {
 	defer recoverTo(&err)
+	if err := a.initialized(); err != nil {
+		return acp.SetSessionConfigOptionResponse{}, err
+	}
 	v := p.ValueId
 	if v == nil {
 		return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(map[string]string{"error": "only select options are supported"})

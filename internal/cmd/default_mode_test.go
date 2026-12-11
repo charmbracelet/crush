@@ -16,8 +16,9 @@ import (
 )
 
 // TestRequestedPermissionMode covers which permission mode the command line
-// asks for: -y and -yy always win, --normal overrides default_mode, and
-// `crush run` never takes yolo or sysadmin from default_mode.
+// asks for: -y, -yy, and --sysadmin always win, --normal overrides
+// default_mode, and `crush run` never takes yolo or sysadmin from
+// default_mode.
 func TestRequestedPermissionMode(t *testing.T) {
 	t.Parallel()
 
@@ -30,16 +31,19 @@ func TestRequestedPermissionMode(t *testing.T) {
 		{"interactive leaves it to default_mode", "crush", nil, ""},
 		{"interactive -y", "crush", []string{"-y"}, proto.WorkspacePermissionModeYolo},
 		{"interactive -yy", "crush", []string{"-yy"}, proto.WorkspacePermissionModeSysadmin},
+		{"interactive --sysadmin", "crush", []string{"--sysadmin"}, proto.WorkspacePermissionModeSysadmin},
 		{"interactive --normal", "crush", []string{"--normal"}, proto.WorkspacePermissionModeNormal},
 		{"run ignores default_mode", "run", nil, proto.WorkspacePermissionModeNormal},
 		{"run -y", "run", []string{"-y"}, proto.WorkspacePermissionModeYolo},
 		{"run -yy", "run", []string{"-yy"}, proto.WorkspacePermissionModeSysadmin},
+		{"run --sysadmin", "run", []string{"--sysadmin"}, proto.WorkspacePermissionModeSysadmin},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			cmd := &cobra.Command{Use: tt.command}
 			cmd.Flags().CountP("yolo", "y", "")
+			cmd.Flags().Bool("sysadmin", false, "")
 			cmd.Flags().Bool("normal", false, "")
 			require.NoError(t, cmd.ParseFlags(tt.args))
 			require.Equal(t, tt.want, requestedPermissionMode(cmd))

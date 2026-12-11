@@ -117,8 +117,8 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 // with the client and stops everything itself.
 func (a *agent) leaving() func(context.Context) {
 	type left struct {
-		s                         *session
-		running, servers, context bool
+		s                                 *session
+		running, servers, context, hosted bool
 	}
 	var sessions []left
 	a.mu.Lock()
@@ -132,6 +132,7 @@ func (a *agent) leaving() func(context.Context) {
 		l.s.mu.Lock()
 		sessions[i].running, sessions[i].servers = l.s.turns > 0, l.s.mcp
 		sessions[i].context = !l.s.context.Empty()
+		sessions[i].hosted = l.s.hosted
 		l.s.mu.Unlock()
 	}
 	return func(ctx context.Context) {
@@ -143,6 +144,9 @@ func (a *agent) leaving() func(context.Context) {
 				if err := l.s.w.p.SetSessionMCP(ctx, l.s.id, nil); err != nil {
 					slog.Warn("Failed to stop the MCP servers of a session", "session", l.s.id, "error", err)
 				}
+			}
+			if l.hosted {
+				_ = l.s.w.p.SetSessionHost(ctx, l.s.id, nil)
 			}
 			if l.context {
 				if err := l.s.w.p.SetSessionContext(ctx, l.s.id, config.SessionContext{}); err != nil {

@@ -256,6 +256,11 @@ type Workspace struct {
 	closing bool
 	runWG   sync.WaitGroup
 
+	// sessionMCPMu serializes starting and stopping the MCP servers front
+	// ends add for sessions, which sessions share (see
+	// [Backend.SetSessionMCP]).
+	sessionMCPMu sync.Mutex
+
 	// agentMu serializes initAgent's check-closing-then-create against
 	// other initAgent calls and against Shutdown's read of the coordinator.
 	agentMu sync.Mutex

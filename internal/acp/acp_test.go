@@ -1368,3 +1368,112 @@ func TestAdditionalDirectories(t *testing.T) {
 	require.Len(t, list.Sessions, 1)
 	require.Equal(t, []string{extra}, list.Sessions[0].AdditionalDirectories)
 }
+
+// A client that reads and writes files for the agent shows it the changes
+// the user has not saved, and saves what it edits.
+func TestFilesThroughTheClient(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	file := filepath.Join(cwd, "notes.txt")
+	writeFile(t, file, "hello world\n")
+	p := script(t, cwd, editTurn(file, [2]string{"unsaved", "saved"}))
+	h := connect(t, cwd, "")
+	h.client.buffers = map[string]string{file: "hello unsaved world\n"}
+	h.init(acp.ClientCapabilities{Fs: acp.FileSystemCapabilities{ReadTextFile: true, WriteTextFile: true}})
+	id := h.newSession().SessionId
+
+	stop, err := h.prompt(id, acp.TextBlock("Save it"))
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+	require.Contains(t, p.sent()[1].body, "hello unsaved world", "the agent did not see the unsaved change")
+	require.Equal(t, "hello saved world\n", readFile(t, file))
+	h.client.mu.Lock()
+	defer h.client.mu.Unlock()
+	require.Contains(t, h.client.reads, file)
+	require.Equal(t, []string{file}, h.client.writes)
+}
+
+// A client with terminals runs the commands the user approved in one,
+// shown in the tool call. Commands nobody approved, and commands whose
+// words only the shell knows, run in Crush, which blocks what it must.
+func TestCommandsInTheClientsTerminal(t *testing.T) {
+	t.Parallel()
+	run := func(t *testing.T, mode proto.WorkspacePermissionMode, command string) (*harness, *provider, acp.SessionId) {
+		t.Helper()
+		cwd := t.TempDir()
+		p := script(t, cwd, func(r request) reply {
+			if r.last() == "" {
+				return use(tools.BashToolName, map[string]any{"command": command, "description": "Run it"})
+			}
+			return say("Done")
+		})
+		h := connect(t, cwd, mode)
+		h.init(acp.ClientCapabilities{Terminal: true})
+		id := h.newSession().SessionId
+		stop, err := h.prompt(id, acp.TextBlock("Run it"))
+		require.NoError(t, err)
+		require.Equal(t, acp.StopReasonEndTurn, stop)
+		return h, p, id
+	}
+
+	t.Run("an approved command runs in the terminal", func(t *testing.T) {
+		t.Parallel()
+		h, p, id := run(t, "", "echo hi-from-the-editor")
+		h.client.mu.Lock()
+		require.Equal(t, []string{"-c echo hi-from-the-editor"}, h.client.commands)
+		require.Equal(t, []string{"term-1"}, h.client.released)
+		h.client.mu.Unlock()
+		require.Contains(t, p.sent()[1].body, "hi-from-the-editor")
+		calls := toolCalls(h.client.updates(id), acp.ToolKindExecute)
+		require.Len(t, calls, 1)
+		ran := callOf(h.client.updates(id), calls[0].ToolCallId)
+		require.Equal(t, acp.ToolCallStatusCompleted, ran.status)
+		require.Len(t, ran.content, 1)
+		require.NotNil(t, ran.content[0].Terminal)
+		require.Equal(t, "term-1", string(ran.content[0].Terminal.TerminalId))
+	})
+
+	for name, tc := range map[string]struct {
+		mode    proto.WorkspacePermissionMode
+		command string
+	}{
+		"yolo runs in crush":                  {proto.WorkspacePermissionModeYolo, "echo hi"},
+		"expansions run in crush":             {"", "echo $PWD"},
+		"an unapproved command runs in crush": {proto.WorkspacePermissionModeYolo, "echo $PWD"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h, _, _ := run(t, tc.mode, tc.command)
+			h.client.mu.Lock()
+			defer h.client.mu.Unlock()
+			require.Empty(t, h.client.commands)
+		})
+	}
+
+	t.Run("a cancelled turn kills its command", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		script(t, cwd, func(r request) reply {
+			if r.last() == "" {
+				return use(tools.BashToolName, map[string]any{"command": "sleep 300", "description": "Wait"})
+			}
+			return say("Done")
+		})
+		h := connect(t, cwd, proto.WorkspacePermissionModeSysadmin)
+		h.init(acp.ClientCapabilities{Terminal: true})
+		id := h.newSession().SessionId
+		done := promptAsync(h, id, "Wait")
+		eventually(t, func() bool {
+			h.client.mu.Lock()
+			defer h.client.mu.Unlock()
+			return len(h.client.commands) == 1
+		}, "the command never started")
+		require.NoError(t, h.conn.Cancel(h.ctx(), acp.CancelNotification{SessionId: id}))
+		requireStop(t, done, acp.StopReasonCancelled)
+		eventually(t, func() bool {
+			h.client.mu.Lock()
+			defer h.client.mu.Unlock()
+			return slices.Equal(h.client.killed, []string{"term-1"}) && slices.Equal(h.client.released, []string{"term-1"})
+		}, "the command outlived its turn")
+	})
+}

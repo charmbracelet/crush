@@ -57,6 +57,8 @@ type session struct {
 	// context is what the client set for the session beyond its working
 	// directory and Crush's own instructions.
 	context config.SessionContext
+	// hosted reports that the client hosts some of the session's tools.
+	hosted bool
 	// commands are the slash commands the client was last told of.
 	commands []acp.AvailableCommand
 	// cancels counts the client's cancels of the session's prompt turns.
@@ -137,6 +139,26 @@ func (a *agent) forget(s *session) {
 	if err := a.setContext(a.ctx, s, config.SessionContext{}); err != nil {
 		slog.Warn("Failed to clear the context of a session", "session", s.id, "error", err)
 	}
+	if err := a.setHost(a.ctx, s, false); err != nil {
+		slog.Warn("Failed to stop hosting the tools of a session", "session", s.id, "error", err)
+	}
+}
+
+// setHost makes the client the host of the session's tools for what it
+// offered to do, or stops it being one.
+func (a *agent) setHost(ctx context.Context, s *session, on bool) error {
+	var h *host
+	if on {
+		h = a.newHost(s)
+	}
+	s.mu.Lock()
+	had := s.hosted
+	s.hosted = h != nil
+	s.mu.Unlock()
+	if !had && h == nil {
+		return nil
+	}
+	return s.w.p.SetSessionHost(ctx, s.id, h)
 }
 
 // sessionContext checks what the client asked a session to have beyond
@@ -232,6 +254,10 @@ func (a *agent) NewSession(ctx context.Context, p acp.NewSessionRequest) (_ acp.
 		a.forget(s)
 		return acp.NewSessionResponse{}, err
 	}
+	if err := a.setHost(ctx, s, true); err != nil {
+		a.forget(s)
+		return acp.NewSessionResponse{}, err
+	}
 	options, err := a.configOptions(ctx, s)
 	if err != nil {
 		a.forget(s)
@@ -308,6 +334,9 @@ func (a *agent) restore(ctx context.Context, cwd string, id acp.SessionId, serve
 	s := a.open(w, cs, true)
 	a.startMCP(s, servers)
 	if err := a.setContext(ctx, s, sc); err != nil {
+		return nil, nil, err
+	}
+	if err := a.setHost(ctx, s, true); err != nil {
 		return nil, nil, err
 	}
 

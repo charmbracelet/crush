@@ -270,3 +270,7 @@ func (p *remoteProject) AnswerQuestion(_ context.Context, batchID string, answer
 func (p *remoteProject) CancelQuestion(_ context.Context, batchID string) {
 	p.ws.QuestionCancel(batchID)
 }
+
+func (p *remoteProject) SetSessionHost(context.Context, string, *host) error {
+	return nil
+}

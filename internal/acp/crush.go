@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/backend"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
@@ -74,6 +75,9 @@ type project interface {
 	// SetSessionContext sets what the client set for a session beyond its
 	// working directory and Crush's own instructions.
 	SetSessionContext(ctx context.Context, sessionID string, sc config.SessionContext) error
+	// SetSessionHost makes the client the host of a session's tools for
+	// what it offered, or for nothing when h is nil.
+	SetSessionHost(ctx context.Context, sessionID string, h *host) error
 	MCPPrompts(ctx context.Context, sessionID string) ([]proto.MCPPrompt, error)
 	MCPPrompt(ctx context.Context, clientID, promptID string, args map[string]string) (string, error)
 	Skills(ctx context.Context) ([]skills.CatalogEntry, error)
@@ -231,6 +235,15 @@ func (p *localProject) SetSessionMCP(_ context.Context, sessionID string, server
 
 func (p *localProject) SetSessionContext(_ context.Context, sessionID string, sc config.SessionContext) error {
 	return p.b.SetSessionContext(p.ws.ID, sessionID, sc)
+}
+
+func (p *localProject) SetSessionHost(_ context.Context, sessionID string, h *host) error {
+	if h == nil {
+		tools.SetHost(sessionID, nil)
+		return nil
+	}
+	tools.SetHost(sessionID, h)
+	return nil
 }
 
 func (p *localProject) MCPPrompts(_ context.Context, sessionID string) ([]proto.MCPPrompt, error) {

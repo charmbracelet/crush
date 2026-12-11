@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -265,6 +266,16 @@ type client struct {
 	allow func(context.Context, acp.RequestPermissionRequest) acp.RequestPermissionResponse
 	// answer answers a question; nil cancels it.
 	answer func(context.Context, acp.CreateElicitationRequest) acp.CreateElicitationResponse
+
+	// buffers are files open with changes not saved, by path; reads and
+	// writes are the files the agent read and wrote through the client.
+	buffers       map[string]string
+	reads, writes []string
+	// terminals are the commands run for the agent, by terminal ID, and
+	// commands what each ran; killed and released name terminals.
+	terminals        map[string]*terminal
+	commands         []string
+	killed, released []string
 }
 
 var _ acp.Client = (*client)(nil)
@@ -303,32 +314,101 @@ func (c *client) CompleteElicitation(context.Context, acp.CompleteElicitationNot
 	return nil
 }
 
-func (c *client) ReadTextFile(context.Context, acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
-	return acp.ReadTextFileResponse{}, acp.NewMethodNotFound(acp.ClientMethodFsReadTextFile)
+// ReadTextFile reads a buffer the test left unsaved, or the file.
+func (c *client) ReadTextFile(_ context.Context, p acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
+	c.mu.Lock()
+	c.reads = append(c.reads, p.Path)
+	content, unsaved := c.buffers[p.Path]
+	c.mu.Unlock()
+	if unsaved {
+		return acp.ReadTextFileResponse{Content: content}, nil
+	}
+	data, err := os.ReadFile(p.Path)
+	if err != nil {
+		return acp.ReadTextFileResponse{}, acp.NewRequestError(-32002, "Resource not found", map[string]string{"path": p.Path})
+	}
+	return acp.ReadTextFileResponse{Content: string(data)}, nil
 }
 
-func (c *client) WriteTextFile(context.Context, acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
-	return acp.WriteTextFileResponse{}, acp.NewMethodNotFound(acp.ClientMethodFsWriteTextFile)
+// WriteTextFile saves the content, as an editor saving its buffer does.
+func (c *client) WriteTextFile(_ context.Context, p acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
+	c.mu.Lock()
+	c.writes = append(c.writes, p.Path)
+	delete(c.buffers, p.Path)
+	c.mu.Unlock()
+	return acp.WriteTextFileResponse{}, os.WriteFile(p.Path, []byte(p.Content), 0o644)
 }
 
-func (c *client) CreateTerminal(context.Context, acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
-	return acp.CreateTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalCreate)
+// terminal is a command the test client runs for the agent.
+type terminal struct {
+	cmd  *exec.Cmd
+	out  *bytes.Buffer
+	done chan struct{}
 }
 
-func (c *client) KillTerminal(context.Context, acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
-	return acp.KillTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalKill)
+func (c *client) CreateTerminal(_ context.Context, p acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
+	cmd := exec.Command(p.Command, p.Args...) //nolint:noctx
+	if p.Cwd != nil {
+		cmd.Dir = *p.Cwd
+	}
+	out := &bytes.Buffer{}
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		return acp.CreateTerminalResponse{}, err
+	}
+	t := &terminal{cmd: cmd, out: out, done: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait()
+		close(t.done)
+	}()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.terminals == nil {
+		c.terminals = make(map[string]*terminal)
+	}
+	id := fmt.Sprintf("term-%d", len(c.terminals)+1)
+	c.terminals[id] = t
+	c.commands = append(c.commands, strings.Join(p.Args, " "))
+	return acp.CreateTerminalResponse{TerminalId: acp.TerminalId(id)}, nil
 }
 
-func (c *client) TerminalOutput(context.Context, acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
-	return acp.TerminalOutputResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalOutput)
+func (c *client) terminal(id acp.TerminalId) *terminal {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.terminals[string(id)]
 }
 
-func (c *client) ReleaseTerminal(context.Context, acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
-	return acp.ReleaseTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalRelease)
+func (c *client) KillTerminal(_ context.Context, p acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
+	c.mu.Lock()
+	c.killed = append(c.killed, string(p.TerminalId))
+	c.mu.Unlock()
+	_ = c.terminal(p.TerminalId).cmd.Process.Kill()
+	return acp.KillTerminalResponse{}, nil
 }
 
-func (c *client) WaitForTerminalExit(context.Context, acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
-	return acp.WaitForTerminalExitResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalWaitForExit)
+func (c *client) TerminalOutput(_ context.Context, p acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
+	t := c.terminal(p.TerminalId)
+	<-t.done
+	code := int64(t.cmd.ProcessState.ExitCode())
+	return acp.TerminalOutputResponse{Output: t.out.String(), ExitStatus: &acp.TerminalExitStatus{ExitCode: &code}}, nil
+}
+
+func (c *client) ReleaseTerminal(_ context.Context, p acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
+	c.mu.Lock()
+	c.released = append(c.released, string(p.TerminalId))
+	c.mu.Unlock()
+	return acp.ReleaseTerminalResponse{}, nil
+}
+
+func (c *client) WaitForTerminalExit(ctx context.Context, p acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
+	t := c.terminal(p.TerminalId)
+	select {
+	case <-t.done:
+	case <-ctx.Done():
+		return acp.WaitForTerminalExitResponse{}, ctx.Err()
+	}
+	code := int64(t.cmd.ProcessState.ExitCode())
+	return acp.WaitForTerminalExitResponse{ExitCode: &code}, nil
 }
 
 func (c *client) setAllow(fn func(context.Context, acp.RequestPermissionRequest) acp.RequestPermissionResponse) {

@@ -120,8 +120,8 @@ A few things to know:
   in from the editor.
 - Crush reads and writes files and runs commands itself, not through the
   editor’s buffers and terminal, so save your changes before you prompt.
-- The mode you pick (Ask, Yolo, or Sysadmin) applies to every thread of the
-  project.
+- The mode you pick (Ask, Auto, Yolo, or Sysadmin) applies to every thread of
+  the project.
 - Crush only asks you questions in editors that can show forms.
 
 [acp]: https://agentclientprotocol.com

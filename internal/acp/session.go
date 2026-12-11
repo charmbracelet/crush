@@ -319,6 +319,11 @@ var sessionModes = []acp.SessionMode{
 		Description: new("Ask before running tools that change things"),
 	},
 	{
+		Id:          acp.SessionModeId(proto.WorkspacePermissionModeAuto),
+		Name:        "Auto",
+		Description: new("Ask for permission only when a classifier is unsure"),
+	},
+	{
 		Id:          acp.SessionModeId(proto.WorkspacePermissionModeYolo),
 		Name:        "Yolo",
 		Description: new("Run tools without asking; dangerous commands are refused"),

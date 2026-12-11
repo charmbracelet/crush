@@ -51,7 +51,7 @@ func TestPromptEndTurn(t *testing.T) {
 
 	sess := h.newSession()
 	require.Equal(t, acp.SessionModeId("normal"), sess.Modes.CurrentModeId)
-	require.Len(t, sess.Modes.AvailableModes, 3)
+	require.Len(t, sess.Modes.AvailableModes, 4)
 	require.Equal(t, "mock/mock-model", current(sess.ConfigOptions, configModel))
 	require.Equal(t, "low", current(sess.ConfigOptions, configReasoning))
 
@@ -603,6 +603,24 @@ func TestListSessions(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, none.Sessions)
 	require.Empty(t, none.Sessions)
+}
+
+// Auto mode, which asks only when a classifier is unsure, is one of the
+// modes a client can pick, so a project in it reports a mode the client
+// knows.
+func TestAutoMode(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	script(t, cwd, func(request) reply { return say("Hi") })
+	h := connect(t, cwd, "")
+	h.init(acp.ClientCapabilities{})
+	require.NoError(t, h.setMode(h.newSession().SessionId, "auto"))
+
+	modes := h.newSession().Modes
+	require.Equal(t, acp.SessionModeId("auto"), modes.CurrentModeId)
+	require.True(t, slices.ContainsFunc(modes.AvailableModes, func(m acp.SessionMode) bool {
+		return m.Id == modes.CurrentModeId
+	}), "the current mode is not one the client can pick")
 }
 
 func TestSetModeAndConfigOptions(t *testing.T) {

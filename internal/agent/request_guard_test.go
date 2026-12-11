@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"runtime"
 	"sync/atomic"
 	"testing"
@@ -488,6 +489,72 @@ func (m *oneToolCallModel) Stream(_ context.Context, call fantasy.Call) (fantasy
 		}
 		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonStop})
 	}, nil
+}
+
+// requestRetryScript counts provider attempts, repeating its last stream if
+// Fantasy requests another attempt after the script has run out.
+type requestRetryScript struct {
+	fakeLanguageModel
+	streams  [][]fantasy.StreamPart
+	attempts int
+}
+
+func (m *requestRetryScript) Stream(context.Context, fantasy.Call) (fantasy.StreamResponse, error) {
+	parts := m.streams[min(m.attempts, len(m.streams)-1)]
+	m.attempts++
+	return func(yield func(fantasy.StreamPart) bool) {
+		for _, part := range parts {
+			if !yield(part) {
+				return
+			}
+		}
+	}, nil
+}
+
+func TestRequestGuardModel_ToolStreamRetryBoundary(t *testing.T) {
+	t.Parallel()
+
+	transportErr := fantasy.NewTransportError(io.ErrUnexpectedEOF)
+	disconnected := fantasy.StreamPart{Type: fantasy.StreamPartTypeError, Error: transportErr}
+	start := fantasy.StreamPart{Type: fantasy.StreamPartTypeToolInputStart, ID: "call-1", ToolCallName: "probe"}
+	call := fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: "call-1", ToolCallName: "probe", ToolCallInput: "{}"}
+	finish := fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonToolCalls}
+
+	for _, tc := range []struct {
+		name         string
+		streams      [][]fantasy.StreamPart
+		wantError    error
+		wantAttempts int
+		wantRuns     int
+	}{
+		{"disconnect after call", [][]fantasy.StreamPart{{call, disconnected}}, transportErr, 1, 0},
+		{"disconnect during input", [][]fantasy.StreamPart{{start, disconnected}}, transportErr, 1, 0},
+		{"missing finish", [][]fantasy.StreamPart{{call}}, io.ErrUnexpectedEOF, 1, 0},
+		{"clean tool turn", [][]fantasy.StreamPart{{start, call, finish}}, nil, 1, 1},
+		{"pre-tool disconnect", [][]fantasy.StreamPart{{disconnected}, {start, call, finish}}, nil, 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				model := &requestRetryScript{streams: tc.streams}
+				runs := 0
+				probe := fantasy.NewAgentTool("probe", "Return a fixed result.", func(context.Context, struct{}, fantasy.ToolCall) (fantasy.ToolResponse, error) {
+					runs++
+					return fantasy.NewTextResponse("ok"), nil
+				})
+				agent := fantasy.NewAgent(newRequestGuardModel(model, 0), fantasy.WithTools(probe), fantasy.WithMaxRetries(1))
+				_, err := agent.Stream(t.Context(), fantasy.AgentStreamCall{
+					Prompt:   "Call the probe.",
+					StopWhen: []fantasy.StopCondition{fantasy.StepCountIs(1)},
+				})
+				require.ErrorIs(t, err, tc.wantError)
+				if tc.wantError == transportErr {
+					require.ErrorIs(t, err, io.ErrUnexpectedEOF, "the transport cause must remain inspectable")
+				}
+				require.Equal(t, tc.wantAttempts, model.attempts)
+				require.Equal(t, tc.wantRuns, runs)
+			})
+		})
+	}
 }
 
 // TestRequestGuardModel_DoesNotBoundToolCalls pins the invariant that

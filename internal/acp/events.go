@@ -385,11 +385,19 @@ func (s *session) toolContent(call *toolCall, r message.ToolResult) []acp.ToolCa
 		switch call.name {
 		case tools.EditToolName, tools.MultiEditToolName, tools.WriteToolName:
 			var meta struct {
+				Diff       string `json:"diff"`
 				OldContent string `json:"old_content"`
 				NewContent string `json:"new_content"`
 			}
 			_, _, locations := toolInfo(s.w.ws.Path, call.name, call.input)
-			if json.Unmarshal([]byte(r.Metadata), &meta) == nil && len(locations) > 0 && meta.OldContent+meta.NewContent != "" {
+			if json.Unmarshal([]byte(r.Metadata), &meta) != nil || len(locations) == 0 {
+				break
+			}
+			// A write keeps only the lines it changed, not the whole file.
+			if changes := hunks(locations[0].Path, meta.Diff); len(changes) > 0 {
+				return changes
+			}
+			if meta.OldContent+meta.NewContent != "" {
 				if meta.OldContent == "" {
 					return []acp.ToolCallContent{acp.ToolDiffContent(locations[0].Path, meta.NewContent)}
 				}
@@ -405,6 +413,43 @@ func (s *session) toolContent(call *toolCall, r message.ToolResult) []acp.ToolCa
 		content = append(content, acp.ToolContent(acp.TextBlock(r.Content)))
 	}
 	return content
+}
+
+// hunks splits a unified diff of the file at path into the changes it
+// holds, each with the unchanged lines around it.
+func hunks(path, unified string) []acp.ToolCallContent {
+	var changes []acp.ToolCallContent
+	var before, after strings.Builder
+	open, created := false, false
+	flush := func() {
+		switch {
+		case !open:
+		case created:
+			changes = append(changes, acp.ToolDiffContent(path, after.String()))
+		default:
+			changes = append(changes, acp.ToolDiffContent(path, after.String(), before.String()))
+		}
+		before.Reset()
+		after.Reset()
+	}
+	for line := range strings.Lines(unified) {
+		switch {
+		case strings.HasPrefix(line, "@@"):
+			flush()
+			open, created = true, strings.HasPrefix(line, "@@ -0,0 ")
+		case !open:
+			// The file names come before the first change.
+		case strings.HasPrefix(line, " "):
+			before.WriteString(line[1:])
+			after.WriteString(line[1:])
+		case strings.HasPrefix(line, "-"):
+			before.WriteString(line[1:])
+		case strings.HasPrefix(line, "+"):
+			after.WriteString(line[1:])
+		}
+	}
+	flush()
+	return changes
 }
 
 // rawJSON returns s as raw JSON, or nil when it is not valid JSON, as a

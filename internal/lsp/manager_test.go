@@ -2,14 +2,19 @@ package lsp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/lsp/lsptest"
 	powernapconfig "github.com/charmbracelet/x/powernap/pkg/config"
 	"github.com/stretchr/testify/require"
 )
@@ -162,6 +167,110 @@ func newTestManager(t *testing.T, lsps config.LSPs) *Manager {
 		Options: &config.Options{},
 	})
 	return NewManager(store)
+}
+
+func TestStartGlobalLSPCommandAlias(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires symlinking the fake server onto PATH")
+	}
+
+	bin := t.TempDir()
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	for _, command := range []string{"deno", "dart"} {
+		require.NoError(t, os.Symlink(exe, filepath.Join(bin, command)))
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv(lsptest.Env, "1")
+	t.Setenv("CRUSH_DISABLE_DEFAULT_PROVIDERS", "true")
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "true")
+
+	deno := config.LSPConfig{
+		Command:     "deno",
+		FileTypes:   []string{"typescript"},
+		RootMarkers: []string{"deno.json"},
+		Timeout:     5,
+	}
+	dart := config.LSPConfig{
+		Command:     "dart",
+		FileTypes:   []string{"dart"},
+		RootMarkers: []string{"pubspec.yaml"},
+		Timeout:     5,
+	}
+	disabled := config.LSPConfig{Disabled: true}
+
+	tests := []struct {
+		name, canonical, file, marker string
+		configured                    config.LSPs
+		autoLSP                       bool
+		wantDisabled                  bool
+		wantTimeout                   int
+	}{
+		{"Deno alias", "denols", "main.ts", "deno.json", config.LSPs{"deno": deno}, false, false, 5},
+		{"Deno canonical", "denols", "main.ts", "deno.json", config.LSPs{"denols": deno}, true, false, 5},
+		{"canonical overrides disabled alias", "denols", "main.ts", "deno.json", config.LSPs{"denols": deno, "deno": disabled}, true, false, 5},
+		{"canonical disable overrides alias", "denols", "main.ts", "deno.json", config.LSPs{"denols": disabled, "deno": deno}, true, true, 0},
+		{"disabled alias", "denols", "main.ts", "deno.json", config.LSPs{"deno": disabled}, true, true, 0},
+		{"unconfigured generic command", "denols", "main.ts", "deno.json", nil, true, false, 0},
+		{"Dart alias", "dartls", "main.dart", "pubspec.yaml", config.LSPs{"dart": dart}, true, false, 5},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			globalDir := t.TempDir()
+			root := t.TempDir()
+			t.Setenv("CRUSH_GLOBAL_CONFIG", globalDir)
+			t.Setenv("CRUSH_GLOBAL_DATA", globalDir)
+			data, err := json.Marshal(map[string]any{
+				"lsp":     tt.configured,
+				"options": map[string]bool{"auto_lsp": tt.autoLSP},
+				"providers": json.RawMessage(`{"local": {
+					"type": "openai",
+					"base_url": "http://127.0.0.1:1/v1",
+					"models": [{"id": "test-model", "name": "Test model"}]
+				}}`),
+			})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(globalDir, "crush.json"), data, 0o600))
+			store, err := config.Load(t.Context(), root, filepath.Join(root, ".crush"), false)
+			require.NoError(t, err)
+
+			manager := NewManager(store)
+			t.Cleanup(func() { manager.KillAll(context.Background()) })
+
+			// Isolate the test from any other LSPs installed on the host.
+			var denoLookups atomic.Int32
+			manager.lookPath = func(command string) (string, error) {
+				if command == "deno" {
+					denoLookups.Add(1)
+					return exec.LookPath(command)
+				}
+				return "", exec.ErrNotFound
+			}
+
+			manager.Start(t.Context(), filepath.Join(root, tt.file))
+			_, started := manager.clients.Get(tt.canonical)
+			require.False(t, started, "missing root marker must prevent startup")
+
+			require.NoError(t, os.WriteFile(filepath.Join(root, tt.marker), nil, 0o600))
+			manager.Start(t.Context(), filepath.Join(root, "main.txt"))
+			_, started = manager.clients.Get(tt.canonical)
+			require.False(t, started, "nonmatching file type must prevent startup")
+
+			manager.Start(t.Context(), filepath.Join(root, tt.file))
+			client, started := manager.clients.Get(tt.canonical)
+			if tt.wantTimeout != 0 {
+				require.True(t, started, "explicitly configured LSP must start")
+				require.Equal(t, StateReady, client.GetServerState())
+				require.Equal(t, tt.wantTimeout, client.config.Timeout)
+			} else {
+				require.False(t, started)
+				_, registered := manager.manager.GetServer(tt.canonical)
+				require.Equal(t, !tt.wantDisabled, registered)
+			}
+			require.Zero(t, denoLookups.Load(), "generic commands must not be considered for auto-start")
+		})
+	}
 }
 
 func TestStartServerBacksOffAfterStartFailure(t *testing.T) {

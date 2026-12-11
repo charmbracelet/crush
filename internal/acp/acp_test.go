@@ -335,6 +335,60 @@ func requireStop(t *testing.T, done <-chan promptResult, want acp.StopReason) {
 	}
 }
 
+// A prompt sent while the session is busy waits behind the running turn, as
+// one typed in the TUI does, and answers for its own turn.
+func TestPromptWhileBusy(t *testing.T) {
+	t.Parallel()
+	// busy starts a turn whose reply streams and then waits for hold, and
+	// sends a second prompt behind it.
+	busy := func(t *testing.T) (h *harness, p *provider, id acp.SessionId, first, second <-chan promptResult, hold chan struct{}) {
+		t.Helper()
+		hold = make(chan struct{})
+		cwd := t.TempDir()
+		p = script(t, cwd, func(r request) reply {
+			if r.prompt() == "First" {
+				return reply{text: "One", hold: hold}
+			}
+			return say("Two")
+		})
+		h = connect(t, cwd, "")
+		h.init(acp.ClientCapabilities{})
+		id = h.newSession().SessionId
+		first = promptAsync(h, id, "First")
+		eventually(t, func() bool {
+			return chunks(h.client.updates(id), "agent_message_chunk") == "One"
+		}, "the first reply never streamed")
+		second = promptAsync(h, id, "Second")
+		// Nothing tells a client its prompt is queued, so give it time to
+		// reach Crush while the first turn still runs.
+		time.Sleep(200 * time.Millisecond)
+		return h, p, id, first, second, hold
+	}
+
+	t.Run("it runs once the running turn ends", func(t *testing.T) {
+		t.Parallel()
+		h, p, id, first, second, hold := busy(t)
+		close(hold)
+		requireStop(t, first, acp.StopReasonEndTurn)
+		requireStop(t, second, acp.StopReasonEndTurn)
+		sent := p.sent()
+		require.Len(t, sent, 2)
+		require.Equal(t, "First", sent[0].prompt())
+		require.Equal(t, "Second", sent[1].prompt())
+		require.Contains(t, sent[1].body, "One", "the second turn did not follow the first")
+		require.Equal(t, "OneTwo", chunks(h.client.updates(id), "agent_message_chunk"))
+	})
+
+	t.Run("a cancel drops it with the running turn", func(t *testing.T) {
+		t.Parallel()
+		h, p, id, first, second, _ := busy(t)
+		require.NoError(t, h.conn.Cancel(h.ctx(), acp.CancelNotification{SessionId: id}))
+		requireStop(t, first, acp.StopReasonCancelled)
+		requireStop(t, second, acp.StopReasonCancelled)
+		require.Len(t, p.sent(), 1, "the queued prompt ran after the cancel")
+	})
+}
+
 func TestStopReasons(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

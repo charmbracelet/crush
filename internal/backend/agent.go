@@ -180,7 +180,7 @@ func (w *Workspace) Coordinator() agent.Coordinator {
 // and a new one would not know the runs, queues and cancels of the old one.
 // Creating it is refused once the workspace is closing, so every write of
 // the coordinator happens before [Workspace.Shutdown] reads it.
-func (w *Workspace) initAgent(ctx context.Context, interactive bool) (bool, error) {
+func (w *Workspace) initAgent(ctx context.Context, interactive, askQuestions bool) (bool, error) {
 	if w.Coordinator() != nil {
 		return false, nil
 	}
@@ -198,6 +198,9 @@ func (w *Workspace) initAgent(ctx context.Context, interactive bool) (bool, erro
 	if interactive {
 		return true, w.InitCoderAgent(ctx)
 	}
+	if askQuestions {
+		return true, w.InitCoderAgentAsking(ctx)
+	}
 	return true, w.InitCoderAgentNonInteractive(ctx)
 }
 
@@ -210,12 +213,23 @@ func (w *Workspace) initAgent(ctx context.Context, interactive bool) (bool, erro
 // within the usual budget, for MCP initialization, as a non-interactive
 // agent's run would.
 func (b *Backend) InitAgent(ctx context.Context, workspaceID string, interactive bool) error {
+	return b.initAgent(ctx, workspaceID, interactive, false)
+}
+
+// InitAskingAgent is [Backend.InitAgent] for a non-interactive client that
+// can still answer the agent's questions, such as an ACP client with
+// elicitation: a new agent also gets the question tool.
+func (b *Backend) InitAskingAgent(ctx context.Context, workspaceID string) error {
+	return b.initAgent(ctx, workspaceID, false, true)
+}
+
+func (b *Backend) initAgent(ctx context.Context, workspaceID string, interactive, askQuestions bool) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return err
 	}
 
-	created, err := ws.initAgent(ctx, interactive)
+	created, err := ws.initAgent(ctx, interactive, askQuestions)
 	if err != nil || created {
 		return err
 	}

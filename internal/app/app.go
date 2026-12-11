@@ -860,7 +860,19 @@ func (app *App) InitCoderAgentNonInteractive(ctx context.Context) error {
 	return app.initCoderAgent(ctx, false)
 }
 
-// initCoderAgent builds the workspace's coder coordinator. It is
+// InitCoderAgentAsking initializes a non-interactive coder agent that can
+// still ask the user questions, for a front end that shows them but hosts
+// none of the other interactive tools.
+func (app *App) InitCoderAgentAsking(ctx context.Context) error {
+	return app.initCoderAgentWith(ctx, false, true)
+}
+
+func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
+	return app.initCoderAgentWith(ctx, interactive, false)
+}
+
+// initCoderAgentWith builds the workspace's coder coordinator, offering a
+// headless one the question tool when askQuestions is set. It is
 // create-only: once a coordinator exists the call is a no-op, so a
 // channel push initializing the agent headlessly cannot race a client
 // attach into building a second coordinator. The one refinement is an
@@ -869,7 +881,7 @@ func (app *App) InitCoderAgentNonInteractive(ctx context.Context) error {
 // tools (notably question). A downgrade or a re-init while a run is in
 // flight keeps the existing coordinator, because swapping it then
 // would strand the run.
-func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
+func (app *App) initCoderAgentWith(ctx context.Context, interactive, askQuestions bool) error {
 	app.agentInitMu.Lock()
 	defer app.agentInitMu.Unlock()
 	if app.AgentCoordinator != nil {
@@ -907,6 +919,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 		Skills:       app.Skills,
 		HookRunner:   app.hookRunner,
 		Interactive:  interactive,
+		AskQuestions: askQuestions,
 		ShellOwner:   app,
 		Ledger:       app.Ledger,
 		SessionRoots: app.SessionRoots,

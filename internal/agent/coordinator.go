@@ -190,6 +190,7 @@ type coordinator struct {
 	planComplete pubsub.Publisher[notify.RunComplete]
 	toolProgress pubsub.Publisher[tools.ToolProgress]
 	interactive  bool
+	askQuestions bool
 	shellOwner   any
 	ledger       ledger.Service
 	roots        *session.Roots
@@ -293,6 +294,10 @@ type CoordinatorOptions struct {
 	Skills       *skills.Manager
 	HookRunner   *hooks.Runner
 	Interactive  bool
+	// AskQuestions offers the question tool to a non-interactive agent, for
+	// a front end that can ask the user but hosts none of the other
+	// interactive tools.
+	AskQuestions bool
 	// ShellOwner tags the background shells the bash tool starts, so the
 	// owner can stop its own shells without touching anyone else's.
 	ShellOwner any
@@ -333,6 +338,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		skillsMgr:       skillsMgr,
 		skillTracker:    skillTracker,
 		interactive:     opts.Interactive,
+		askQuestions:    opts.AskQuestions,
 		hookRunner:      opts.HookRunner,
 		shellOwner:      opts.ShellOwner,
 		roots:           cmp.Or(opts.SessionRoots, new(session.Roots)),
@@ -1170,7 +1176,9 @@ func (c *coordinator) effectiveToolNames(agentCfg config.Agent, isSubAgent bool)
 			tools.SymbolsToolName, tools.DefinitionToolName, tools.CallHierarchyToolName,
 			tools.RenameToolName, tools.ReplaceSymbolToolName:
 			return !c.lspEnabled()
-		case tools.QuestionToolName, tools.TerminalToolName:
+		case tools.QuestionToolName:
+			return isSubAgent || !c.interactive && !c.askQuestions
+		case tools.TerminalToolName:
 			return isSubAgent || !c.interactive
 		case AgentToolName:
 			return isSubAgent || c.interactive

@@ -214,3 +214,15 @@ func TestACPOutlivesAnEditorThatStopsReading(t *testing.T) {
 		t.Fatal("crush acp did not exit once its stdin closed")
 	}
 }
+
+// An editor's terminal sign-in runs `crush acp login <platform>`, which
+// signs in as crush login does.
+func TestACPLoginRunsCrushLogin(t *testing.T) {
+	t.Parallel()
+	cmd, args, err := rootCmd.Find([]string{"acp", "--yolo", "login", "hyper"})
+	require.NoError(t, err)
+	require.Equal(t, acpLoginCmd, cmd)
+	require.NoError(t, cmd.ParseFlags(args))
+	require.Equal(t, []string{"hyper"}, cmd.Flags().Args())
+	require.NotNil(t, cmd.Flags().Lookup("force"))
+}

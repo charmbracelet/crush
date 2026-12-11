@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"time"
 
@@ -222,12 +223,24 @@ func (a *agent) Initialize(_ context.Context, p acp.InitializeRequest) (_ acp.In
 
 	cfg := a.opts.Config.Config()
 	auth := []acp.AuthMethod{}
-	if !cfg.IsConfigured() {
+	if !signedIn(cfg) {
 		auth = append(auth, acp.AuthMethod{Agent: &acp.AuthMethodAgent{
 			Id:          loginMethodID,
 			Name:        "Log in with Crush",
 			Description: new(noProvider),
 		}})
+	}
+	// An editor that can run Crush in a terminal signs in there, with the
+	// same sign-in `crush login` runs.
+	if p.ClientCapabilities.Auth.Terminal {
+		for _, platform := range loginPlatforms {
+			auth = append(auth, acp.AuthMethod{Terminal: &acp.AuthMethodTerminalInline{
+				Type: "terminal",
+				Id:   acp.AuthMethodId("crush-login-" + platform.id),
+				Name: "Log in to " + platform.name,
+				Args: []string{"login", platform.id},
+			}})
+		}
 	}
 	var image bool
 	if m := cfg.LargeModel(); m != nil {
@@ -242,6 +255,7 @@ func (a *agent) Initialize(_ context.Context, p acp.InitializeRequest) (_ acp.In
 				EmbeddedContext: true,
 			},
 			McpCapabilities: acp.McpCapabilities{Http: true, Sse: true},
+			Auth:            acp.AgentAuthCapabilities{Logout: &acp.LogoutCapabilities{}},
 			SessionCapabilities: acp.SessionCapabilities{
 				List:   &acp.SessionListCapabilities{},
 				Close:  &acp.SessionCloseCapabilities{},
@@ -274,17 +288,53 @@ func (a *agent) Authenticate(ctx context.Context, p acp.AuthenticateRequest) (_ 
 // configured reports whether cfg has a provider, rereading it from disk
 // first when it has none: the user may have signed in since it was read.
 func configured(ctx context.Context, cfg *config.ConfigStore) bool {
-	if cfg.Config().IsConfigured() {
+	if signedIn(cfg.Config()) {
 		return true
 	}
 	if err := cfg.ReloadFromDisk(ctx); err != nil {
 		slog.Warn("Failed to reload config", "error", err)
 	}
-	return cfg.Config().IsConfigured()
+	return signedIn(cfg.Config())
 }
 
-func (a *agent) Logout(context.Context, acp.LogoutRequest) (acp.LogoutResponse, error) {
-	return acp.LogoutResponse{}, acp.NewMethodNotFound(acp.AgentMethodLogout)
+// loginPlatforms are the platforms an editor that runs Crush in a terminal
+// can sign in to.
+var loginPlatforms = []struct{ id, name string }{
+	{"hyper", "Charm Hyper"},
+	{"copilot", "GitHub Copilot"},
+	{"openai", "ChatGPT"},
+	{"xai", "Grok"},
+}
+
+// Logout signs out of every platform Crush signed in to, as `crush logout`
+// does for one. API keys from the environment or written by hand stay:
+// signing in did not store them. Turns after it need a sign-in again.
+func (a *agent) Logout(ctx context.Context, _ acp.LogoutRequest) (_ acp.LogoutResponse, err error) {
+	defer recoverTo(&err)
+	if _, err := a.workspace(a.opts.Config.WorkingDir()); err != nil {
+		return acp.LogoutResponse{}, err
+	}
+	a.mu.Lock()
+	var projects []project
+	for _, w := range a.workspaces {
+		if !slices.Contains(projects, w.p) {
+			projects = append(projects, w.p)
+		}
+	}
+	a.mu.Unlock()
+	for _, p := range projects {
+		for _, provider := range p.Config().SignedIn() {
+			for _, key := range config.CredentialFields(provider) {
+				if err := p.RemoveGlobalConfig(ctx, key); err != nil {
+					return acp.LogoutResponse{}, err
+				}
+			}
+		}
+	}
+	if err := a.opts.Config.ReloadFromDisk(ctx); err != nil {
+		slog.Warn("Failed to reload config", "error", err)
+	}
+	return acp.LogoutResponse{}, nil
 }
 
 func (a *agent) elicitation() bool {

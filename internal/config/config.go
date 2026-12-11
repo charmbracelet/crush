@@ -358,7 +358,7 @@ type TUIOptions struct {
 	Mouse       *bool       `json:"mouse,omitempty" jsonschema:"description=Enable terminal mouse capture for selection\\, clicks\\, and scrolling in the TUI. Disable to let the terminal emulator or tmux handle text selection and copy/paste,default=true"`
 	NerdFonts   *bool       `json:"nerd_fonts,omitempty" jsonschema:"description=Override Nerd Font glyph detection for the TUI: true forces glyphs on\\, false forces them off\\, and unset keeps automatic detection"`
 	ExitBanner  ExitBanner  `json:"exit_banner,omitempty" jsonschema:"description=Exit banner style after quitting Crush,enum=default,enum=compact,enum=none,default=default"`
-	Verbosity   Verbosity   `json:"verbosity,omitempty" jsonschema:"description=How much of each turn the chat shows: max shows everything\\, medium folds thinking and read-only tools into an expandable summary\\, low folds everything between the prompt and the answer,enum=low,enum=medium,enum=max,default=max"`
+	Verbosity   Verbosity   `json:"verbosity,omitempty" jsonschema:"description=How much of each turn the chat shows: max shows everything\\, medium folds thinking and read-only tools into an expandable summary\\, low also folds commands and file edits\\, leaving your prompts and what the agent writes,enum=low,enum=medium,enum=max,default=max"`
 }
 
 // IsTransparent reports whether the TUI draws a transparent background. The
@@ -458,8 +458,8 @@ const (
 type Verbosity string
 
 const (
-	// VerbosityLow shows only the conversation: everything the agent did
-	// in between is folded away.
+	// VerbosityLow shows only the conversation, your prompts and what the
+	// agent writes: its thinking and every tool call are folded away.
 	VerbosityLow Verbosity = "low"
 	// VerbosityMedium keeps file changes and commands in view and folds
 	// thinking and read-only tools away.

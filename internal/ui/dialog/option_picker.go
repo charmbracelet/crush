@@ -42,7 +42,7 @@ var AllNotificationStyles = []Option{
 
 // AllVerbosityLevels lists the verbosity levels, from quietest to fullest.
 var AllVerbosityLevels = []Option{
-	{ID: string(config.VerbosityLow), Title: "Low", Description: "Show only your prompts and the answers. Everything in between folds into an expandable summary"},
+	{ID: string(config.VerbosityLow), Title: "Low", Description: "Show only your prompts and what the agent writes. Thinking and every tool call fold into an expandable summary"},
 	{ID: string(config.VerbosityMedium), Title: "Medium", Description: "Show file edits and commands. Thinking and read-only tools fold into an expandable summary"},
 	{ID: string(config.VerbosityMax), Title: "Max", Description: "Show everything the agent does"},
 }

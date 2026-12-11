@@ -512,14 +512,6 @@ func (a *AssistantMessageItem) HasBody() bool {
 	return strings.TrimSpace(a.message.Content().Text) != "" || a.isSpinning() || a.hasBanner()
 }
 
-// IsStep reports whether the message is a step in the middle of a turn: it
-// goes on to call tools, so its text narrates the work rather than answers.
-// A step that closes with a banner is not one, since the banner says the
-// turn ended.
-func (a *AssistantMessageItem) IsStep() bool {
-	return len(a.message.ToolCalls()) > 0 && !a.hasBanner()
-}
-
 // RenderThinking renders only the thinking section, as Render shows it.
 func (a *AssistantMessageItem) RenderThinking(width int) string {
 	if !a.HasThinking() {

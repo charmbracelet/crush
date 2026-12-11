@@ -1373,7 +1373,10 @@ func TestAdditionalDirectories(t *testing.T) {
 // the user has not saved, and saves what it edits.
 func TestFilesThroughTheClient(t *testing.T) {
 	t.Parallel()
-	cwd := t.TempDir()
+	// The project is reached through a link, as macOS's temporary
+	// directory is: the client knows its buffer by the path it opened.
+	cwd := filepath.Join(t.TempDir(), "project")
+	require.NoError(t, os.Symlink(t.TempDir(), cwd))
 	file := filepath.Join(cwd, "notes.txt")
 	writeFile(t, file, "hello world\n")
 	p := script(t, cwd, editTurn(file, [2]string{"unsaved", "saved"}))

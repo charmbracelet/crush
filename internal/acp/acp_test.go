@@ -1423,7 +1423,7 @@ func TestCommandsInTheClientsTerminal(t *testing.T) {
 		t.Parallel()
 		h, p, id := run(t, "", "echo hi-from-the-editor")
 		h.client.mu.Lock()
-		require.Equal(t, []string{"-c echo hi-from-the-editor"}, h.client.commands)
+		require.Equal(t, []string{shellArgs + " echo hi-from-the-editor"}, h.client.commands)
 		require.Equal(t, []string{"term-1"}, h.client.released)
 		h.client.mu.Unlock()
 		require.Contains(t, p.sent()[1].body, "hi-from-the-editor")

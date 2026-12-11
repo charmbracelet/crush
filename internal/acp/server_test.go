@@ -183,7 +183,7 @@ func TestOverServer(t *testing.T) {
 		h.client.mu.Lock()
 		defer h.client.mu.Unlock()
 		require.Equal(t, []string{file}, h.client.writes)
-		require.Equal(t, []string{"-c echo ran-in-the-editor"}, h.client.commands)
+		require.Equal(t, []string{shellArgs + " echo ran-in-the-editor"}, h.client.commands)
 	})
 
 	t.Run("resumed and deleted threads", func(t *testing.T) {

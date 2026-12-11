@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -338,6 +339,10 @@ func (c *client) WriteTextFile(_ context.Context, p acp.WriteTextFileRequest) (a
 	c.mu.Unlock()
 	return acp.WriteTextFileResponse{}, os.WriteFile(p.Path, []byte(p.Content), 0o644)
 }
+
+// shellArgs is how Crush asks the client's terminal to run a command
+// line: through sh on Unix, and cmd on Windows.
+var shellArgs = map[bool]string{true: "/C", false: "-c"}[runtime.GOOS == "windows"]
 
 // terminal is a command the test client runs for the agent.
 type terminal struct {

@@ -36,9 +36,11 @@ type WritePermissionsParams struct {
 }
 
 type WriteResponseMetadata struct {
-	Diff      string `json:"diff"`
-	Additions int    `json:"additions"`
-	Removals  int    `json:"removals"`
+	Diff       string `json:"diff"`
+	Additions  int    `json:"additions"`
+	Removals   int    `json:"removals"`
+	OldContent string `json:"old_content,omitempty"`
+	NewContent string `json:"new_content,omitempty"`
 }
 
 const WriteToolName = "write"
@@ -164,9 +166,11 @@ func NewWriteTool(
 			return fantasy.WithResponseMetadata(
 				fantasy.NewTextResponse(result),
 				WriteResponseMetadata{
-					Diff:      diff,
-					Additions: additions,
-					Removals:  removals,
+					Diff:       diff,
+					Additions:  additions,
+					Removals:   removals,
+					OldContent: oldContent,
+					NewContent: params.Content,
 				},
 			), nil
 		},

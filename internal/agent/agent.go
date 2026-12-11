@@ -2384,15 +2384,15 @@ If not, please feel free to ignore. Again do not mention this message to the use
 	return history, files
 }
 
-// foreignMCPServers names the MCP servers a front end added for a session
-// other than sessionID (see [config.RuntimeOverrides.SessionMCP]).
+// foreignMCPServers names the MCP servers a front end added only for
+// sessions other than sessionID (see [config.RuntimeOverrides.SessionMCP]).
 func (a *sessionAgent) foreignMCPServers(sessionID string) map[string]bool {
 	if a.cfg == nil {
 		return nil
 	}
 	var foreign map[string]bool
 	for name, m := range a.cfg.Overrides().SessionMCP {
-		if m.SessionID == sessionID {
+		if slices.Contains(m.Sessions, sessionID) {
 			continue
 		}
 		if foreign == nil {

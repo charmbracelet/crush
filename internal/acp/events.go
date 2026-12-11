@@ -43,7 +43,7 @@ type runResult struct {
 // open on it, until the connection ends.
 func (a *agent) watch(w *workspace) error {
 	ctx, cancel := context.WithCancel(a.ctx)
-	events, overflow, err := a.b.SubscribeEventsWithOverflow(ctx, w.ws.ID)
+	events, overflow, err := w.p.Events(ctx)
 	if err != nil {
 		cancel()
 		return err
@@ -58,22 +58,22 @@ func (a *agent) watch(w *workspace) error {
 				// Events were dropped, so the prompts running here can no
 				// longer be reported in full: fail them rather than leave a
 				// silent gap, and start over on a new subscription.
-				slog.Warn("ACP client fell behind; failing the prompts of the workspace", "workspace", w.ws.ID)
+				slog.Warn("ACP client lost events; failing the prompts of the workspace", "workspace", w.p.ID())
 				cancel()
 				w.mu.Lock()
 				close(w.overflow)
 				w.overflow = make(chan struct{})
 				w.mu.Unlock()
 				ctx, cancel = context.WithCancel(a.ctx)
-				if events, overflow, err = a.b.SubscribeEventsWithOverflow(ctx, w.ws.ID); err != nil {
-					slog.Error("Failed to resubscribe to workspace events", "workspace", w.ws.ID, "error", err)
+				if events, overflow, err = w.p.Events(ctx); err != nil {
+					slog.Error("Failed to resubscribe to workspace events", "workspace", w.p.ID(), "error", err)
 					return
 				}
 			case ev, ok := <-events:
 				if !ok {
 					return
 				}
-				a.handle(w, ev.Payload)
+				a.handle(w, ev)
 			}
 		}
 	})
@@ -160,7 +160,7 @@ func (a *agent) commandsChanged(w *workspace) {
 func (a *agent) completed(w *workspace, rc notify.RunComplete) {
 	var finish *message.Finish
 	if s := a.lookup(rc.SessionID); s != nil && rc.MessageID != "" {
-		msgs, err := a.b.ListSessionMessages(a.ctx, w.ws.ID, s.id)
+		msgs, err := w.p.ListMessages(a.ctx, s.id)
 		if err != nil {
 			slog.Warn("Failed to read the messages of a finished run", "session", s.id, "error", err)
 		}
@@ -302,7 +302,7 @@ func (s *session) userMessageLocked(m message.Message) {
 		case strings.HasPrefix(b.MIMEType, "image/"):
 			s.sendLocked(acp.UpdateUserMessage(acp.ImageBlock(base64.StdEncoding.EncodeToString(b.Data), b.MIMEType)))
 		case b.Path != "":
-			s.sendLocked(acp.UpdateUserMessage(acp.ResourceLinkBlock(b.Path, fileURI(s.w.ws.Path, b.Path))))
+			s.sendLocked(acp.UpdateUserMessage(acp.ResourceLinkBlock(b.Path, fileURI(s.w.p.Path(), b.Path))))
 		}
 	}
 }
@@ -320,7 +320,7 @@ func (s *session) toolCallLocked(tc message.ToolCall, replay bool) {
 	if call == nil {
 		call = &toolCall{name: tc.Name, input: tc.Input, finished: tc.Finished, status: acp.ToolCallStatusPending}
 		s.calls[tc.ID] = call
-		kind, title, locations := toolInfo(s.w.ws.Path, tc.Name, tc.Input)
+		kind, title, locations := toolInfo(s.w.p.Path(), tc.Name, tc.Input)
 		u := acp.StartToolCall(acp.ToolCallId(tc.ID), title,
 			acp.WithStartKind(kind),
 			acp.WithStartStatus(acp.ToolCallStatusPending),
@@ -332,7 +332,7 @@ func (s *session) toolCallLocked(tc message.ToolCall, replay bool) {
 		s.sendLocked(u)
 	} else if tc.Finished && (!call.finished || call.input != tc.Input) {
 		call.input, call.finished = tc.Input, true
-		kind, title, locations := toolInfo(s.w.ws.Path, tc.Name, tc.Input)
+		kind, title, locations := toolInfo(s.w.p.Path(), tc.Name, tc.Input)
 		u := acp.UpdateToolCall(acp.ToolCallId(tc.ID),
 			acp.WithUpdateTitle(title),
 			acp.WithUpdateKind(kind),
@@ -389,7 +389,7 @@ func (s *session) toolContent(call *toolCall, r message.ToolResult) []acp.ToolCa
 				OldContent string `json:"old_content"`
 				NewContent string `json:"new_content"`
 			}
-			_, _, locations := toolInfo(s.w.ws.Path, call.name, call.input)
+			_, _, locations := toolInfo(s.w.p.Path(), call.name, call.input)
 			if json.Unmarshal([]byte(r.Metadata), &meta) != nil || len(locations) == 0 {
 				break
 			}

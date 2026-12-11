@@ -24,8 +24,8 @@ var loginCmd = &cobra.Command{
 	Long: `Login Crush to a specified platform.
 	The platform should be provided as an argument.
 	Available platforms are: hyper, copilot, openai (chatgpt), grok (xai),
-	plus any provider whose OAuth flow is declared in config, which is how
-	a provider added by a plugin signs in.`,
+	honcho, plus any provider whose OAuth flow is declared in config, which
+	is how a provider added by a plugin signs in.`,
 	Example: `
 	# Authenticate with Charm Hyper
 	crush login
@@ -38,6 +38,9 @@ var loginCmd = &cobra.Command{
 
 	# Authenticate with a Grok (xAI) account
 	crush login grok
+
+	# Connect Honcho so Crush remembers across sessions
+	crush login honcho
 
 	# Authenticate with a provider declared by a plugin
 	crush login example
@@ -54,6 +57,8 @@ var loginCmd = &cobra.Command{
 		"chatgpt",
 		"grok",
 		"xai",
+		"honcho",
+		"memory",
 	},
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -81,6 +86,8 @@ var loginCmd = &cobra.Command{
 			return loginOpenAI(ws, force)
 		case "grok", "xai":
 			return loginGrok(ws, force)
+		case "honcho", "memory":
+			return loginHoncho(force)
 		default:
 			return loginDeclaredProvider(ws, provider, force)
 		}

@@ -253,6 +253,13 @@ type Workspace struct {
 	// ends add for sessions, which sessions share (see
 	// [Backend.SetSessionMCP]).
 	sessionMCPMu sync.Mutex
+	// ownersMu guards owners, the client that set up each session it
+	// added MCP servers, context or a tool host for (see [Backend.OwnSession]).
+	ownersMu sync.Mutex
+	owners   map[string]string
+	// hostCallSet holds the host calls waiting on clients.
+	hostCallsOnce sync.Once
+	hostCallSet   *hostCallSet
 
 	// agentMu guards the embedded App.AgentCoordinator once the workspace
 	// is published. Every client of the workspace shares that coordinator,
@@ -1018,6 +1025,12 @@ func forgetClient(ws *Workspace, clientID string, cs *clientState) {
 	// within the detach grace, still running them.
 	if ws.App != nil && ws.Terminal != nil {
 		ws.Terminal.DropClient(clientID)
+	}
+	ws.hostCalls().dropClient(clientID)
+	// What the client set up for its sessions goes with it, even when it
+	// left without undoing it, as a client that crashed does.
+	if sessions := ws.disown(clientID); len(sessions) > 0 {
+		go ws.releaseSessions(sessions)
 	}
 }
 

@@ -1815,6 +1815,9 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 			Type:    e.Type,
 			Payload: permission.ModeChangedEvent{Mode: proto.ProtoModeToPermission(e.Payload.Mode)},
 		}
+	case pubsub.Event[proto.HostCall]:
+		// For the client hosting the session's tools, which handles it.
+		return e
 	case pubsub.Event[proto.ClientSession]:
 		// Which session each client views is for host applications; the
 		// TUI does not show it.

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/oauth"
 )
@@ -225,4 +226,40 @@ type MCPGetPromptRequest struct {
 // MCPGetPromptResponse represents the response from getting an MCP prompt.
 type MCPGetPromptResponse struct {
 	Prompt string `json:"prompt"`
+}
+
+// SessionHostRequest makes the calling client the host of a session's
+// tools for what it does (see [HostCall]), or for nothing when Ops is
+// empty.
+type SessionHostRequest struct {
+	ClientID string   `json:"client_id"`
+	Ops      []string `json:"ops,omitempty"`
+}
+
+// HostCall asks the client hosting a session's tools to do one thing:
+// "read" or "write" Path, "run" Command, or "cancel" the call with the
+// same ID.
+type HostCall struct {
+	ID        string `json:"id"`
+	ClientID  string `json:"client_id"`
+	SessionID string `json:"session_id"`
+	Op        string `json:"op"`
+	Path      string `json:"path,omitempty"`
+	Content   string `json:"content,omitempty"`
+	// Command is what "run" runs.
+	Command *tools.CommandRequest `json:"command,omitempty"`
+}
+
+// HostResult answers a [HostCall].
+type HostResult struct {
+	Content string               `json:"content,omitempty"`
+	Command *tools.CommandResult `json:"command,omitempty"`
+	Error   string               `json:"error,omitempty"`
+}
+
+// PendingPrompts names the permission requests and question batches of a
+// workspace still waiting for an answer.
+type PendingPrompts struct {
+	Permissions []string `json:"permissions"`
+	Questions   []string `json:"questions"`
 }

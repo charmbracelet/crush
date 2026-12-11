@@ -447,7 +447,7 @@ func (c *Client) ListSessionMCPPrompts(ctx context.Context, id, sessionID string
 // keyed by the names it gave them, in place of the ones it set before.
 // No servers release the session's.
 func (c *Client) SetSessionMCP(ctx context.Context, id, sessionID string, servers map[string]config.MCPConfig) error {
-	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/mcp", id, sessionID), nil,
+	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/mcp", id, sessionID), url.Values{"client_id": {c.clientID}},
 		jsonBody(proto.SessionMCPRequest{Servers: servers}), http.Header{"Content-Type": []string{"application/json"}})
 	if err != nil {
 		return fmt.Errorf("failed to set the session's MCP servers: %w", err)
@@ -462,7 +462,7 @@ func (c *Client) SetSessionMCP(ctx context.Context, id, sessionID string, server
 // SetSessionContext sets what this client set for one session, in place of
 // what it set before. The zero request clears it.
 func (c *Client) SetSessionContext(ctx context.Context, id, sessionID string, req proto.SessionContextRequest) error {
-	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/context", id, sessionID), nil,
+	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/context", id, sessionID), url.Values{"client_id": {c.clientID}},
 		jsonBody(req), http.Header{"Content-Type": []string{"application/json"}})
 	if err != nil {
 		return fmt.Errorf("failed to set the session's context: %w", err)

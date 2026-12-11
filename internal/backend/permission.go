@@ -69,3 +69,25 @@ func (b *Backend) SetPermissionMode(workspaceID string, mode permission.Permissi
 	ws.Permissions.SetPermissionMode(mode)
 	return nil
 }
+
+// PendingPrompts names the permission requests and question batches of the
+// workspace still waiting for an answer, so a client that heard of one late
+// can tell whether it is still open.
+func (b *Backend) PendingPrompts(workspaceID string) (proto.PendingPrompts, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return proto.PendingPrompts{}, err
+	}
+	pending := proto.PendingPrompts{Permissions: []string{}, Questions: []string{}}
+	if ws.Permissions != nil {
+		for _, req := range ws.Permissions.ActiveRequests() {
+			pending.Permissions = append(pending.Permissions, req.ID)
+		}
+	}
+	if ws.Questions != nil {
+		for _, req := range ws.Questions.Pending() {
+			pending.Questions = append(pending.Questions, req.ID)
+		}
+	}
+	return pending, nil
+}

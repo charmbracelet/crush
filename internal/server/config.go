@@ -417,6 +417,9 @@ func (c *controllerV1) handlePutWorkspaceSessionContext(w http.ResponseWriter, r
 		jsonError(w, http.StatusBadRequest, "failed to decode request")
 		return
 	}
+	if !c.ownSession(w, r) {
+		return
+	}
 	err := c.backend.SetSessionContext(r.PathValue("id"), r.PathValue("sid"), config.SessionContext{
 		Roots:               req.Roots,
 		SystemPrompt:        req.SystemPrompt,
@@ -436,6 +439,9 @@ func (c *controllerV1) handlePutWorkspaceSessionMCP(w http.ResponseWriter, r *ht
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		c.server.logError(r, "Failed to decode request", "error", err)
 		jsonError(w, http.StatusBadRequest, "failed to decode request")
+		return
+	}
+	if !c.ownSession(w, r) {
 		return
 	}
 	if err := c.backend.SetSessionMCP(r.PathValue("id"), r.PathValue("sid"), req.Servers); err != nil {
@@ -675,4 +681,69 @@ func (c *controllerV1) handlePostWorkspaceSetSkillConfigDisabled(w http.Response
 		return
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+// ownSession records the client named by client_id as the one that set up
+// the session, so what it set up goes with it. It reports false once it
+// answered an error.
+func (c *controllerV1) ownSession(w http.ResponseWriter, r *http.Request) bool {
+	clientID := r.URL.Query().Get("client_id")
+	if clientID == "" {
+		return true
+	}
+	if err := c.backend.OwnSession(r.PathValue("id"), r.PathValue("sid"), clientID); err != nil {
+		c.handleError(w, r, err)
+		return false
+	}
+	return true
+}
+
+// handlePutWorkspaceSessionHost makes a client the host of a session's
+// tools, or stops it being one.
+func (c *controllerV1) handlePutWorkspaceSessionHost(w http.ResponseWriter, r *http.Request) {
+	var req proto.SessionHostRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		c.server.logError(r, "Failed to decode request", "error", err)
+		jsonError(w, http.StatusBadRequest, "failed to decode request")
+		return
+	}
+	if err := c.backend.SetSessionHost(r.PathValue("id"), r.PathValue("sid"), req.ClientID, req.Ops); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// handlePostWorkspaceHostCall answers a host call.
+func (c *controllerV1) handlePostWorkspaceHostCall(w http.ResponseWriter, r *http.Request) {
+	clientID, ok := c.requireClientID(w, r)
+	if !ok {
+		return
+	}
+	var res proto.HostResult
+	if err := json.NewDecoder(r.Body).Decode(&res); err != nil {
+		c.server.logError(r, "Failed to decode request", "error", err)
+		jsonError(w, http.StatusBadRequest, "failed to decode request")
+		return
+	}
+	resolved, err := c.backend.RespondHost(r.PathValue("id"), r.PathValue("cid"), clientID, res)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	if !resolved {
+		jsonError(w, http.StatusNotFound, "no such host call waits on this client")
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// handleGetWorkspacePendingPrompts names the prompts still waiting.
+func (c *controllerV1) handleGetWorkspacePendingPrompts(w http.ResponseWriter, r *http.Request) {
+	pending, err := c.backend.PendingPrompts(r.PathValue("id"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, pending)
 }

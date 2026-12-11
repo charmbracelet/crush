@@ -1,0 +1,173 @@
+package backend
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+
+	"github.com/google/uuid"
+
+	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/charmbracelet/crush/internal/pubsub"
+)
+
+// ErrHostGone is returned by a host call whose client went away before it
+// answered.
+var ErrHostGone = errors.New("the editor hosting the session's tools went away")
+
+// SetSessionHost makes a client the host of a session's tools for the ops
+// it does (see [tools.Host]): its tools then ask the client, over its
+// event stream, to read and write files or run commands. No ops stop the
+// client hosting the session; a client cannot stop another's.
+func (b *Backend) SetSessionHost(workspaceID, sessionID, clientID string, ops []string) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	if _, err := validateClientID(clientID); err != nil {
+		return err
+	}
+	if len(ops) == 0 {
+		if h, ok := tools.HostOf(sessionID).(*hostProxy); ok && h.clientID == clientID {
+			tools.SetHost(sessionID, nil)
+		}
+		return nil
+	}
+	ws.ownSession(sessionID, clientID)
+	tools.SetHost(sessionID, &hostProxy{ws: ws, sessionID: sessionID, clientID: clientID, ops: ops})
+	return nil
+}
+
+// RespondHost answers a host call with the result from clientID. It
+// reports false when no such call waits on that client.
+func (b *Backend) RespondHost(workspaceID, callID, clientID string, res proto.HostResult) (bool, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return false, err
+	}
+	return ws.hostCalls().respond(callID, clientID, res), nil
+}
+
+// hostProxy is a [tools.Host] in another process: a client of the server.
+type hostProxy struct {
+	ws        *Workspace
+	sessionID string
+	clientID  string
+	ops       []string
+}
+
+func (h *hostProxy) Can(op tools.HostOp) bool { return slices.Contains(h.ops, string(op)) }
+
+func (h *hostProxy) ReadTextFile(ctx context.Context, path string) (string, error) {
+	res, err := h.call(ctx, proto.HostCall{Op: string(tools.HostRead), Path: path})
+	return res.Content, err
+}
+
+func (h *hostProxy) WriteTextFile(ctx context.Context, path, content string) error {
+	_, err := h.call(ctx, proto.HostCall{Op: string(tools.HostWrite), Path: path, Content: content})
+	return err
+}
+
+func (h *hostProxy) RunCommand(ctx context.Context, req tools.CommandRequest) (tools.CommandResult, error) {
+	res, err := h.call(ctx, proto.HostCall{Op: string(tools.HostRun), Command: &req})
+	if err != nil || res.Command == nil {
+		return tools.CommandResult{}, cmpErr(err, errors.New("the editor returned no command result"))
+	}
+	return *res.Command, nil
+}
+
+func cmpErr(errs ...error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// call sends the call to the client and waits for its answer. A call that
+// ends first tells the client to stop.
+func (h *hostProxy) call(ctx context.Context, call proto.HostCall) (proto.HostResult, error) {
+	call.ID = uuid.NewString()
+	call.ClientID = h.clientID
+	call.SessionID = h.sessionID
+	calls := h.ws.hostCalls()
+	answer := calls.add(call.ID, h.clientID)
+	defer calls.remove(call.ID)
+	h.ws.SendEvent(pubsub.Event[proto.HostCall]{Type: pubsub.CreatedEvent, Payload: call})
+	select {
+	case res, ok := <-answer:
+		if !ok {
+			return proto.HostResult{}, ErrHostGone
+		}
+		if res.Error != "" {
+			return res, errors.New(res.Error)
+		}
+		return res, nil
+	case <-ctx.Done():
+		h.ws.SendEvent(pubsub.Event[proto.HostCall]{Type: pubsub.CreatedEvent, Payload: proto.HostCall{
+			ID: call.ID, ClientID: h.clientID, SessionID: h.sessionID, Op: "cancel",
+		}})
+		return proto.HostResult{}, ctx.Err()
+	}
+}
+
+// hostCallSet holds the host calls waiting on their clients.
+type hostCallSet struct {
+	mu      sync.Mutex
+	pending map[string]hostCallWait
+}
+
+type hostCallWait struct {
+	clientID string
+	answer   chan proto.HostResult
+}
+
+func (s *hostCallSet) add(id, clientID string) <-chan proto.HostResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pending == nil {
+		s.pending = make(map[string]hostCallWait)
+	}
+	answer := make(chan proto.HostResult, 1)
+	s.pending[id] = hostCallWait{clientID: clientID, answer: answer}
+	return answer
+}
+
+func (s *hostCallSet) remove(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.pending, id)
+}
+
+func (s *hostCallSet) respond(id, clientID string, res proto.HostResult) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w, ok := s.pending[id]
+	if !ok || w.clientID != clientID {
+		return false
+	}
+	delete(s.pending, id)
+	w.answer <- res
+	return true
+}
+
+// dropClient fails the calls waiting on a client that went away.
+func (s *hostCallSet) dropClient(clientID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, w := range s.pending {
+		if w.clientID == clientID {
+			delete(s.pending, id)
+			close(w.answer)
+		}
+	}
+}
+
+// hostCalls returns the workspace's host calls, creating them on first use.
+func (ws *Workspace) hostCalls() *hostCallSet {
+	ws.hostCallsOnce.Do(func() { ws.hostCallSet = &hostCallSet{} })
+	return ws.hostCallSet
+}

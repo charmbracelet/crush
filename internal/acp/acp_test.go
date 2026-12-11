@@ -157,6 +157,42 @@ func TestEditAskingPermission(t *testing.T) {
 	require.Equal(t, "hello ACP\n", diff.NewText)
 }
 
+// A write shows what it changed, from the diff Crush keeps of it rather
+// than the whole file before and after.
+func TestWriteShowsItsChange(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	file := filepath.Join(cwd, "notes.txt")
+	writeFile(t, file, "one\ntwo\nthree\n")
+	script(t, cwd, func(r request) reply {
+		switch len(r.steps()) {
+		case 0:
+			return use(tools.ViewToolName, map[string]any{"file_path": file})
+		case 1:
+			return use(tools.WriteToolName, map[string]any{"file_path": file, "content": "one\n2\nthree\n"})
+		}
+		return say("Done")
+	})
+	h := connect(t, cwd, "")
+	h.init(acp.ClientCapabilities{})
+	id := h.newSession().SessionId
+
+	stop, err := h.prompt(id, acp.TextBlock("Number two"))
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+	require.Equal(t, "one\n2\nthree\n", readFile(t, file))
+	writes := toolCalls(h.client.updates(id), acp.ToolKindEdit)
+	require.Len(t, writes, 1)
+	written := callOf(h.client.updates(id), writes[0].ToolCallId)
+	require.Equal(t, acp.ToolCallStatusCompleted, written.status)
+	require.Len(t, written.content, 1)
+	diff := written.content[0].Diff
+	require.NotNil(t, diff)
+	require.Equal(t, file, diff.Path)
+	require.Equal(t, "one\ntwo\nthree\n", *diff.OldText)
+	require.Equal(t, "one\n2\nthree\n", diff.NewText)
+}
+
 func TestPermissionAnswers(t *testing.T) {
 	t.Parallel()
 

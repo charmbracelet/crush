@@ -12,6 +12,7 @@ import (
 
 	crushagent "github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/diff"
 )
 
 func TestToolInfo(t *testing.T) {
@@ -145,4 +146,24 @@ func TestToolInfoUnknownTools(t *testing.T) {
 		require.Equal(t, name, title)
 		require.Nil(t, locations)
 	}
+}
+
+// A write keeps the unified diff of what it changed. The client gets each
+// change with the unchanged lines around it, and a new file whole.
+func TestHunks(t *testing.T) {
+	t.Parallel()
+	const path = "/work/notes.txt"
+	old := "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\n"
+	changed := strings.NewReplacer("b\n", "B\n", "k\n", "K\n").Replace(old)
+	unified, _, _ := diff.GenerateDiff(old, changed, "notes.txt")
+	require.Equal(t, []acp.ToolCallContent{
+		acp.ToolDiffContent(path, "a\nB\nc\nd\ne\n", "a\nb\nc\nd\ne\n"),
+		acp.ToolDiffContent(path, "h\ni\nj\nK\nl\n", "h\ni\nj\nk\nl\n"),
+	}, hunks(path, unified))
+
+	created, _, _ := diff.GenerateDiff("", "new\nfile\n", "notes.txt")
+	require.Equal(t, []acp.ToolCallContent{acp.ToolDiffContent(path, "new\nfile\n")}, hunks(path, created))
+
+	unchanged, _, _ := diff.GenerateDiff(old, old, "notes.txt")
+	require.Empty(t, hunks(path, unchanged))
 }

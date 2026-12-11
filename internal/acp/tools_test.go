@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -166,4 +167,26 @@ func TestHunks(t *testing.T) {
 
 	unchanged, _, _ := diff.GenerateDiff(old, old, "notes.txt")
 	require.Empty(t, hunks(path, unchanged))
+}
+
+// File URIs name local paths. One naming another host names a network
+// share, which only Windows reaches by path.
+func TestLocalPath(t *testing.T) {
+	t.Parallel()
+	share, drive := "", filepath.FromSlash("/C:/work/a.txt")
+	if runtime.GOOS == "windows" {
+		share, drive = `\\server\share\a.txt`, `C:\work\a.txt`
+	}
+	for _, tc := range []struct{ uri, path string }{
+		{"file:///home/me/a.txt", filepath.FromSlash("/home/me/a.txt")},
+		{"file://localhost/home/me/a.txt", filepath.FromSlash("/home/me/a.txt")},
+		{"file://server/share/a.txt", share},
+		{"file:///C:/work/a.txt", drive},
+		{"https://example.com/a.txt", ""},
+		{"file:", ""},
+	} {
+		path, ok := localPath(tc.uri)
+		require.Equal(t, tc.path != "", ok, tc.uri)
+		require.Equal(t, tc.path, path, tc.uri)
+	}
 }

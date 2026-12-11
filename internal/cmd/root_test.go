@@ -2,7 +2,11 @@ package cmd
 
 import (
 	"bytes"
+	"context"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/stretchr/testify/require"
@@ -68,4 +72,148 @@ func TestWarnPermissionMode(t *testing.T) {
 			require.Equal(t, tt.wantSysadmin, bytes.Contains(out.Bytes(), []byte(sysadminModeWarning)), out.String())
 		})
 	}
+}
+
+// TestMaybePrependStdin covers piped and redirected stdin handling, including
+// returning promptly when the context is cancelled while reading an open pipe.
+func TestMaybePrependStdin(t *testing.T) {
+	t.Parallel()
+
+	t.Run("open pipe cancelled context", func(t *testing.T) {
+		t.Parallel()
+
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			// Close the writer first so the blocked io.ReadAll goroutine
+			// receives EOF and exits before closing the read end.
+			_ = w.Close()
+			_ = r.Close()
+		})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		type result struct {
+			got string
+			err error
+		}
+		done := make(chan result, 1)
+		go func() {
+			got, err := maybePrependStdin(ctx, "Say hello.", r)
+			done <- result{got: got, err: err}
+		}()
+
+		timer := time.AfterFunc(20*time.Millisecond, cancel)
+		defer timer.Stop()
+
+		select {
+		case res := <-done:
+			require.ErrorIs(t, res.err, context.Canceled)
+		case <-time.After(2 * time.Second):
+			t.Fatal("maybePrependStdin hung on open pipe after context cancellation")
+		}
+	})
+
+	t.Run("open pipe pre-cancelled context", func(t *testing.T) {
+		t.Parallel()
+
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_ = w.Close()
+			_ = r.Close()
+		})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := maybePrependStdin(ctx, "Say hello.", r)
+			done <- err
+		}()
+
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, context.Canceled)
+		case <-time.After(2 * time.Second):
+			t.Fatal("maybePrependStdin hung on open pipe with pre-cancelled context")
+		}
+	})
+
+	t.Run("pipe with data then EOF", func(t *testing.T) {
+		t.Parallel()
+
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_ = w.Close()
+			_ = r.Close()
+		})
+
+		_, err = w.WriteString("piped input")
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+
+		got, err := maybePrependStdin(ctx, "Say hello.", r)
+		require.NoError(t, err)
+		require.Equal(t, "piped input\n\nSay hello.", got)
+	})
+
+	t.Run("empty pipe EOF", func(t *testing.T) {
+		t.Parallel()
+
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_ = w.Close()
+			_ = r.Close()
+		})
+
+		require.NoError(t, w.Close())
+
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+
+		got, err := maybePrependStdin(ctx, "Say hello.", r)
+		require.NoError(t, err)
+		require.Equal(t, "\n\nSay hello.", got)
+	})
+
+	t.Run("regular file", func(t *testing.T) {
+		t.Parallel()
+
+		path := filepath.Join(t.TempDir(), "input.txt")
+		require.NoError(t, os.WriteFile(path, []byte("file data"), 0o644))
+
+		f, err := os.Open(path)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = f.Close() })
+
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+
+		got, err := maybePrependStdin(ctx, "Summarize", f)
+		require.NoError(t, err)
+		require.Equal(t, "file data\n\nSummarize", got)
+	})
+
+	t.Run("non-pipe non-regular file", func(t *testing.T) {
+		t.Parallel()
+
+		f, err := os.Open(os.DevNull)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = f.Close() })
+
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+
+		got, err := maybePrependStdin(ctx, "Say hello.", f)
+		require.NoError(t, err)
+		require.Equal(t, "Say hello.", got)
+	})
 }

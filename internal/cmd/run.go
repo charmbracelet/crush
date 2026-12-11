@@ -82,9 +82,11 @@ crush run --continue "Follow up on your last response"
 
 		prompt := strings.Join(args, " ")
 
-		prompt, err := MaybePrependStdin(prompt)
+		prompt, err := maybePrependStdin(ctx, prompt, os.Stdin)
 		if err != nil {
-			slog.Error("Failed to read from stdin", "error", err)
+			if ctx.Err() == nil {
+				slog.Error("Failed to read from stdin", "error", err)
+			}
 			return err
 		}
 

@@ -199,14 +199,33 @@ func (s *session) catchUpLocked(msgs []message.Message, lastID string) *message.
 	return msgs[i].FinishPart()
 }
 
-// sendLocked sends an update about the session. Updates go out with the
-// connection's context: those that end a cancelled turn must still reach
-// the client.
+// sendLocked sends an update about the session, or holds it until the
+// client knows of the session. Updates go out with the connection's
+// context: those that end a cancelled turn must still reach the client.
 func (s *session) sendLocked(u acp.SessionUpdate) {
+	if !s.known {
+		s.held = append(s.held, u)
+		return
+	}
 	err := s.a.conn.SessionUpdate(s.a.ctx, acp.SessionNotification{SessionId: acp.SessionId(s.id), Update: u})
 	if err != nil {
 		slog.Debug("Failed to send session update", "session", s.id, "error", err)
 	}
+}
+
+// announce marks the session known to the client, sending the updates
+// held until then.
+func (s *session) announce() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.known {
+		return
+	}
+	s.known = true
+	for _, u := range s.held {
+		s.sendLocked(u)
+	}
+	s.held = nil
 }
 
 // changed reports a change of the session's title or todos.

@@ -218,7 +218,7 @@ Select the mode Crush starts in.
 - `yolo`: skip permission prompts; dangerous commands stay blocked. Same as
   `-y`.
 - `sysadmin`: skip permission prompts and allow dangerous commands too.
-  Same as `-yy`.
+  Same as `-yy` or `--sysadmin`.
 - `plan`: start with the planning agent. New sessions start in plan mode
   too.
 
@@ -236,13 +236,14 @@ option default-mode plan
 
 </code-group>
 
-The `-y` and `-yy` flags take precedence over the configured mode, and
-`--normal` brings back permission prompts for one launch when the configured
-mode is `yolo` or `sysadmin`. The configured mode only shapes interactive
-sessions: `crush run` always codes, and skips the dangerous command block
-list only when `-yy` is given. In client/server mode a project the server
-already has open keeps the mode it is running in. To change which commands
-count as dangerous, see [Permissions](/configuration/permissions#shell-commands).
+The `-y`, `-yy`, and `--sysadmin` flags take precedence over the configured
+mode, and `--normal` brings back permission prompts for one launch when the
+configured mode is `yolo` or `sysadmin`. The configured mode only shapes
+interactive sessions: `crush run` always codes, and skips the dangerous
+command block list only when `-yy` or `--sysadmin` is given. In client/server
+mode a project the server already has open keeps the mode it is running in.
+To change which commands count as dangerous, see
+[Permissions](/configuration/permissions#shell-commands).
 
 #### `option reset`
 

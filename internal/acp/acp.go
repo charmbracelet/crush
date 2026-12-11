@@ -120,6 +120,9 @@ type agent struct {
 
 	// openMu serializes opening workspaces.
 	openMu sync.Mutex
+	// mcpMu serializes starting and stopping the MCP servers the client
+	// sends, which its sessions share.
+	mcpMu sync.Mutex
 
 	mu         sync.Mutex
 	caps       acp.ClientCapabilities
@@ -195,7 +198,8 @@ func (a *agent) Initialize(_ context.Context, p acp.InitializeRequest) (_ acp.In
 			},
 			McpCapabilities: acp.McpCapabilities{Http: true, Sse: true},
 			SessionCapabilities: acp.SessionCapabilities{
-				List: &acp.SessionListCapabilities{},
+				List:  &acp.SessionListCapabilities{},
+				Close: &acp.SessionCloseCapabilities{},
 			},
 		},
 		AgentInfo: &acp.Implementation{
@@ -234,10 +238,6 @@ func configured(ctx context.Context, cfg *config.ConfigStore) bool {
 
 func (a *agent) Logout(context.Context, acp.LogoutRequest) (acp.LogoutResponse, error) {
 	return acp.LogoutResponse{}, acp.NewMethodNotFound(acp.AgentMethodLogout)
-}
-
-func (a *agent) CloseSession(context.Context, acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
-	return acp.CloseSessionResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionClose)
 }
 
 func (a *agent) DeleteSession(context.Context, acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {

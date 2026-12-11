@@ -3,11 +3,14 @@ package acp
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -122,8 +125,8 @@ func (s *session) reset(cs sess.Session, mode proto.WorkspacePermissionMode, kno
 	s.held = nil
 }
 
-// forget drops a new session the client never learned of, as its
-// session/new failed, with the MCP servers it started.
+// forget drops a session the client closed, or never learned of as its
+// session/new failed, stopping the MCP servers no other session uses.
 func (a *agent) forget(s *session) {
 	a.mu.Lock()
 	if a.sessions[s.id] == s {
@@ -131,6 +134,23 @@ func (a *agent) forget(s *session) {
 	}
 	a.mu.Unlock()
 	a.startMCP(s, nil)
+}
+
+// CloseSession frees a session the client closed: its turn is cancelled,
+// as session/cancel would, and requests naming it are refused as for an
+// unknown session. Crush keeps the session, so the client can load it
+// again. Closing a session that is not open succeeds, as the spec asks.
+func (a *agent) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (_ acp.CloseSessionResponse, err error) {
+	defer recoverTo(&err)
+	s := a.lookup(string(p.SessionId))
+	if s == nil {
+		return acp.CloseSessionResponse{}, nil
+	}
+	// Cancel finds the session open, then the run's end finds it gone, so
+	// the prompt answers cancelled without updates for the closed session.
+	err = a.Cancel(ctx, acp.CancelNotification{SessionId: p.SessionId})
+	a.forget(s)
+	return acp.CloseSessionResponse{}, err
 }
 
 func (a *agent) NewSession(ctx context.Context, p acp.NewSessionRequest) (_ acp.NewSessionResponse, err error) {
@@ -450,43 +470,55 @@ func (a *agent) SetSessionConfigOption(ctx context.Context, p acp.SetSessionConf
 	return acp.SetSessionConfigOptionResponse{ConfigOptions: options}, nil
 }
 
-// startMCP starts the MCP servers the client sent for the session,
-// replacing the ones it sent before. They belong to this session only and
-// are never written to the user's config.
+// startMCP starts the MCP servers the client sent for the session, in
+// place of the ones it sent before. Sessions of a project that send the
+// same server share one copy of it, which stops once none of them uses it.
+// The servers are never written to the user's config.
 func (a *agent) startMCP(s *session, servers []acp.McpServer) {
 	cfg := s.w.ws.Cfg
+	want := make(map[string]config.MCPConfig)
+	for _, srv := range servers {
+		if name, m, ok := mcpConfig(srv); ok {
+			want[mcpName(s.w, name, m)] = m
+		}
+	}
+
+	// A shared server must not stop for one session while it starts for
+	// another.
+	a.mcpMu.Lock()
+	defer a.mcpMu.Unlock()
 	s.mu.Lock()
 	old := s.mcp
-	s.mcp = nil
-	for _, srv := range servers {
-		name, m, ok := mcpConfig(srv)
-		if !ok {
-			continue
-		}
-		// One server per session: the name keeps sessions apart.
-		name = fmt.Sprintf("%s-%s", name, s.id[:min(8, len(s.id))])
-		cfg.AddSessionMCP(name, s.id, m)
-		s.mcp = append(s.mcp, name)
-	}
-	started := slices.Clone(s.mcp)
+	s.mcp = slices.Sorted(maps.Keys(want))
 	s.mu.Unlock()
-
 	for _, name := range old {
-		if slices.Contains(started, name) {
+		if _, kept := want[name]; kept || !cfg.RemoveSessionMCP(name, s.id) {
 			continue
 		}
 		if err := mcptools.DisableSingle(cfg, name); err != nil {
 			slog.Warn("Failed to stop MCP server", "name", name, "error", err)
 		}
-		cfg.RemoveSessionMCP(name)
 	}
-	for _, name := range started {
+	for name, m := range want {
+		if !cfg.AddSessionMCP(name, s.id, m) {
+			continue
+		}
 		a.goSafe("mcp "+name, func() {
 			if err := mcptools.InitializeSingle(a.ctx, name, cfg); err != nil {
 				slog.Warn("Failed to start MCP server from ACP client", "name", name, "error", err)
 			}
 		})
 	}
+}
+
+// mcpName names an MCP server the client sent after what it runs, so the
+// sessions that send the same server share it. The project is part of the
+// name too: MCP clients are shared by name across the process, and the
+// last session of one project must not stop another project's server.
+func mcpName(w *workspace, name string, m config.MCPConfig) string {
+	data, _ := json.Marshal(m)
+	sum := sha256.Sum256(append([]byte(w.ws.ID+"\x00"), data...))
+	return fmt.Sprintf("%s-%x", name, sum[:4])
 }
 
 // mcpConfig turns an MCP server the client sent into Crush's config for
@@ -560,8 +592,8 @@ func (a *agent) commandList(s *session) []command {
 	}
 	owners := s.w.ws.Cfg.Overrides().SessionMCP
 	for _, p := range prompts {
-		// The MCP servers another session added are not this one's.
-		if o, ok := owners[p.ClientID]; ok && o.SessionID != s.id {
+		// The MCP servers only other sessions added are not this one's.
+		if o, ok := owners[p.ClientID]; ok && !slices.Contains(o.Sessions, s.id) {
 			continue
 		}
 		add(command{name: p.ID, description: cmp.Or(p.Description, p.Title, p.ID), prompt: &p})

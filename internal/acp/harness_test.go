@@ -469,13 +469,21 @@ func (h *harness) newSessionWithMCP(url string) (acp.SessionId, string) {
 		{Http: &acp.McpServerHttpInline{Type: "http", Name: "probe", Url: url, Headers: []acp.HttpHeader{}}},
 	}})
 	require.NoError(h.t, err)
-	// The name keeps the servers of different sessions apart.
-	name := "probe-" + string(resp.SessionId)[:8]
-	eventually(h.t, func() bool {
-		info, ok := mcptools.GetState(name)
-		return ok && info.State == mcptools.StateConnected && info.Counts.Tools > 0
-	}, "Crush never connected to the session's MCP server")
-	return resp.SessionId, name
+	eventually(h.t, func() bool { return len(mcpServersAt(url)) > 0 }, "Crush never connected to the session's MCP server")
+	servers := mcpServersAt(url)
+	require.Len(h.t, servers, 1, "Crush runs the MCP server more than once")
+	return resp.SessionId, servers[0]
+}
+
+// mcpServersAt names the MCP servers at url that Crush is connected to.
+func mcpServersAt(url string) []string {
+	var names []string
+	for name, info := range mcptools.GetStates() {
+		if info.State == mcptools.StateConnected && info.Counts.Tools > 0 && info.Config.URL == url {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // mcpProbe serves an MCP server over HTTP whose only tool is echo.

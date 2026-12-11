@@ -10,8 +10,8 @@ import (
 )
 
 // TestSessionMCPLivesInMemoryOnly checks an MCP server a front end adds for
-// one session joins the config, survives a reload, is never written to
-// disk, and goes away when removed.
+// its sessions joins the config, survives a reload, is never written to
+// disk, and goes away once the last session using it is done with it.
 func TestSessionMCPLivesInMemoryOnly(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "crush.json")
@@ -26,9 +26,11 @@ func TestSessionMCPLivesInMemoryOnly(t *testing.T) {
 	store.globalDataPath = configPath
 
 	server := MCPConfig{Type: MCPStdio, Command: "editor-mcp"}
-	store.AddSessionMCP("editor", "session-1", server)
+	require.True(t, store.AddSessionMCP("editor", "session-1", server))
+	require.False(t, store.AddSessionMCP("editor", "session-2", server), "the second session got a server of its own")
+	require.False(t, store.AddSessionMCP("editor", "session-2", server))
 	require.Equal(t, server, store.Config().MCP["editor"])
-	require.Equal(t, SessionMCP{SessionID: "session-1", Config: server}, store.Overrides().SessionMCP["editor"])
+	require.Equal(t, SessionMCP{Sessions: []string{"session-1", "session-2"}, Config: server}, store.Overrides().SessionMCP["editor"])
 
 	require.NoError(t, store.ReloadFromDisk(t.Context()))
 	require.Equal(t, server, store.Config().MCP["editor"])
@@ -42,7 +44,12 @@ func TestSessionMCPLivesInMemoryOnly(t *testing.T) {
 	require.False(t, gjson.GetBytes(data, "mcp.editor").Exists(), string(data))
 	require.Contains(t, store.Config().MCP, "editor")
 
-	store.RemoveSessionMCP("editor")
+	require.False(t, store.RemoveSessionMCP("editor", "session-1"), "the server went while a session still used it")
+	require.Contains(t, store.Config().MCP, "editor")
+	require.False(t, store.RemoveSessionMCP("editor", "session-1"))
+	require.Equal(t, []string{"session-2"}, store.Overrides().SessionMCP["editor"].Sessions)
+
+	require.True(t, store.RemoveSessionMCP("editor", "session-2"))
 	require.NotContains(t, store.Config().MCP, "editor")
 	require.Empty(t, store.Overrides().SessionMCP)
 	require.NoError(t, store.ReloadFromDisk(t.Context()))

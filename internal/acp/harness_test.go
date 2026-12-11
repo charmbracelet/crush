@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,8 +23,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	crushclient "github.com/charmbracelet/crush/internal/client"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/charmbracelet/crush/internal/server"
 )
 
 // timeout bounds every wait of a test.
@@ -399,8 +402,48 @@ type harness struct {
 // permission mode the agent starts in; empty means the configured one.
 func connect(t *testing.T, cwd string, mode proto.WorkspacePermissionMode) *harness {
 	t.Helper()
+	return connectWith(t, cwd, Options{PermissionMode: mode})
+}
+
+// crushServer is a Crush server in the test's process, as `crush server`
+// runs one.
+type crushServer struct {
+	t    *testing.T
+	host string
+}
+
+func newCrushServer(t *testing.T) *crushServer {
+	t.Helper()
+	srv := server.NewServer(nil, "tcp", "127.0.0.1:0")
+	hs := httptest.NewServer(srv.Handler())
+	t.Cleanup(hs.Close)
+	u, err := url.Parse(hs.URL)
+	require.NoError(t, err)
+	return &crushServer{t: t, host: u.Host}
+}
+
+// client connects a new client to the server, as one more TUI or `crush
+// acp` would. It leaves the server when the test ends.
+func (s *crushServer) client(cwd string) *crushclient.Client {
+	s.t.Helper()
+	c, err := crushclient.NewClient(cwd, "tcp", s.host)
+	require.NoError(s.t, err)
+	s.t.Cleanup(func() { _ = c.RetireClient(context.Background()) })
+	return c
+}
+
+// connectServer starts an agent in cwd that works through the Crush server
+// srv, and connects a client to it.
+func connectServer(t *testing.T, cwd string, srv *crushServer) *harness {
+	t.Helper()
+	return connectWith(t, cwd, Options{Server: srv.client(cwd)})
+}
+
+func connectWith(t *testing.T, cwd string, opts Options) *harness {
+	t.Helper()
 	store, err := config.Init(t.Context(), cwd, "", false)
 	require.NoError(t, err)
+	opts.Config = store
 
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
@@ -414,7 +457,7 @@ func connect(t *testing.T, cwd string, mode proto.WorkspacePermissionMode) *harn
 		served: make(chan error, 1),
 	}
 	go func() {
-		h.served <- Serve(context.Background(), inR, io.MultiWriter(outW, h.out), Options{Config: store, PermissionMode: mode})
+		h.served <- Serve(context.Background(), inR, io.MultiWriter(outW, h.out), opts)
 	}()
 	h.conn = acp.NewClientSideConnection(h.client, inW, outR)
 	t.Cleanup(h.close)

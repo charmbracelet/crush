@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -10,8 +11,10 @@ import (
 	"syscall"
 
 	"github.com/charmbracelet/crush/internal/acp"
+	"github.com/charmbracelet/crush/internal/client"
 	crushlog "github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/charmbracelet/crush/internal/server"
 	"github.com/spf13/cobra"
 )
 
@@ -77,12 +80,38 @@ func runACP(cmd *cobra.Command, in io.Reader, out io.Writer) error {
 	if mode == proto.WorkspacePermissionModeSysadmin {
 		fmt.Fprintln(os.Stderr, sysadminModeWarning)
 	}
-	slog.Info("Starting ACP agent", "cwd", store.WorkingDir())
-	return acp.Serve(cmd.Context(), in, out, acp.Options{
+	opts := acp.Options{
 		Config:         store,
 		DataDir:        dataDir,
 		Debug:          debug,
 		PermissionMode: mode,
 		Prompts:        prompts,
-	})
+	}
+	// In client/server mode the editor's threads join the projects the
+	// server holds, beside the TUIs on them, rather than opening them a
+	// second time.
+	experimental := store.Config().Options.Experimental
+	if cmd.Flags().Changed("host") || clientServerEnabled(experimental) {
+		experimental.ExportEnv()
+		hostURL, err := server.ParseHostURL(clientHost)
+		if err != nil {
+			return fmt.Errorf("invalid host URL: %v", err)
+		}
+		if err := ensureServer(cmd, hostURL); err != nil {
+			return err
+		}
+		if debug {
+			crushlog.Setup(logFile, debug, os.Stderr)
+		} else {
+			crushlog.Setup(logFile, debug)
+		}
+		c, err := client.NewClient(store.WorkingDir(), hostURL.Scheme, hostURL.Host)
+		if err != nil {
+			return err
+		}
+		opts.Server = c
+		opts.RespawnServer = func(context.Context) error { return ensureServer(cmd, hostURL) }
+	}
+	slog.Info("Starting ACP agent", "cwd", store.WorkingDir(), "server", opts.Server != nil)
+	return acp.Serve(cmd.Context(), in, out, opts)
 }

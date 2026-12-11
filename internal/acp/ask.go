@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"slices"
 
 	acp "github.com/coder/acp-go-sdk"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/question"
 )
 
@@ -67,11 +67,11 @@ func (a *agent) owner(w *workspace, sessionID, toolCallID string) (*session, str
 		if s := a.lookup(sessionID); s != nil {
 			return s, toolCallID
 		}
-		_, parentCall, ok := w.ws.Sessions.ParseAgentToolSessionID(sessionID)
+		_, parentCall, ok := w.p.ParseAgentToolSessionID(sessionID)
 		if !ok {
 			return nil, ""
 		}
-		cs, err := w.ws.Sessions.Get(a.ctx, sessionID)
+		cs, err := w.p.GetSession(a.ctx, sessionID)
 		if err != nil {
 			return nil, ""
 		}
@@ -85,20 +85,23 @@ func denyKey(req permission.PermissionRequest) string {
 	return req.ToolName + "\x00" + req.Action + "\x00" + req.Path + "\x00" + req.GrantKey
 }
 
-// askPermission asks the client to allow a tool call. A request nobody here
-// can answer is denied rather than left to block its run.
+// askPermission asks the client to allow a tool call. A request nobody
+// can answer is denied rather than left to block its run, while one in a
+// project shared with other front ends is theirs to answer.
 func (a *agent) askPermission(w *workspace, req permission.PermissionRequest) {
-	perms := w.ws.Permissions
+	answer := func(action proto.PermissionAction) { w.p.AnswerPermission(a.ctx, req, action) }
 	s, callID := a.owner(w, req.SessionID, req.ToolCallID)
 	if s == nil {
-		perms.Deny(req)
+		if !w.p.Shared() {
+			answer(proto.PermissionDeny)
+		}
 		return
 	}
 	s.mu.Lock()
 	denied := s.denied[denyKey(req)]
 	s.mu.Unlock()
 	if denied {
-		perms.Deny(req)
+		answer(proto.PermissionDeny)
 		return
 	}
 
@@ -109,7 +112,7 @@ func (a *agent) askPermission(w *workspace, req permission.PermissionRequest) {
 	}
 	defer a.untrack(req.ToolCallID)
 	// The event resolving the request can overtake the request's own.
-	if !slices.ContainsFunc(perms.ActiveRequests(), func(r permission.PermissionRequest) bool { return r.ID == req.ID }) {
+	if !w.p.PermissionPending(req.ID) {
 		return
 	}
 
@@ -121,11 +124,11 @@ func (a *agent) askPermission(w *workspace, req permission.PermissionRequest) {
 		// sources can arrive out of order.
 		s.ensureCallLocked(req.ToolCallID, req.ToolName, string(params))
 	} else {
-		_, title, _ := toolInfo(s.w.ws.Path, req.ToolName, string(params))
+		_, title, _ := toolInfo(s.w.p.Path(), req.ToolName, string(params))
 		update.Content = acp.PatchSet([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock("Subagent: " + title))})
 	}
 	s.mu.Unlock()
-	if diff := permissionDiff(s.w.ws.Path, req.ToolName, params); diff != nil {
+	if diff := permissionDiff(s.w.p.Path(), req.ToolName, params); diff != nil {
 		content, _ := update.Content.Value()
 		update.Content = acp.PatchSet(append(content, *diff))
 	}
@@ -141,25 +144,25 @@ func (a *agent) askPermission(w *workspace, req permission.PermissionRequest) {
 	}
 	if err != nil {
 		slog.Warn("Permission request failed; denying", "tool", req.ToolName, "error", err)
-		perms.Deny(req)
+		answer(proto.PermissionDeny)
 		return
 	}
 	if resp.Outcome.Selected == nil {
-		perms.Deny(req)
+		answer(proto.PermissionDeny)
 		return
 	}
 	switch resp.Outcome.Selected.OptionId {
 	case allowOnce:
-		perms.Grant(req)
+		answer(proto.PermissionAllow)
 	case allowAlways:
-		perms.GrantPersistent(req)
+		answer(proto.PermissionAllowForSession)
 	case rejectAlways:
 		s.mu.Lock()
 		s.denied[denyKey(req)] = true
 		s.mu.Unlock()
-		perms.Deny(req)
+		answer(proto.PermissionDeny)
 	default:
-		perms.Deny(req)
+		answer(proto.PermissionDeny)
 	}
 }
 
@@ -196,12 +199,15 @@ func permissionDiff(cwd, name string, params []byte) *acp.ToolCallContent {
 // askQuestion asks the client the agent's questions as an elicitation
 // form. A client that cannot show forms never gets the question tool (see
 // [agent.ready]), so a question reaching one anyway is cancelled at once:
-// it must not block the run.
+// it must not block the run. A question of another front end's session in
+// a shared project is left to that front end.
 func (a *agent) askQuestion(w *workspace, req question.Request) {
-	questions := w.ws.Questions
 	s, callID := a.owner(w, req.SessionID, req.ToolCallID)
+	if s == nil && w.p.Shared() {
+		return
+	}
 	if s == nil || !a.elicitation() {
-		questions.Cancel(req.ID)
+		w.p.CancelQuestion(a.ctx, req.ID)
 		return
 	}
 
@@ -211,7 +217,7 @@ func (a *agent) askQuestion(w *workspace, req question.Request) {
 		return
 	}
 	defer a.untrack(req.ID)
-	if !slices.ContainsFunc(questions.Pending(), func(r question.Request) bool { return r.ID == req.ID }) {
+	if !w.p.QuestionPending(req.ID) {
 		return
 	}
 
@@ -242,14 +248,14 @@ func (a *agent) askQuestion(w *workspace, req question.Request) {
 		if err != nil {
 			slog.Warn("Question failed; cancelling it", "error", err)
 		}
-		questions.Cancel(req.ID)
+		w.p.CancelQuestion(a.ctx, req.ID)
 		return
 	}
 	answers := make([]question.Answer, 0, len(req.Questions))
 	for _, q := range req.Questions {
 		answers = append(answers, answer(q, resp.Accept.Content[q.ID]))
 	}
-	questions.Answer(req.ID, answers)
+	w.p.AnswerQuestion(a.ctx, req.ID, answers)
 }
 
 // questionSchema is the form field for one of the agent's questions.

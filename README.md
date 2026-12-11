@@ -122,6 +122,8 @@ A few things to know:
 - The mode you pick (Ask, Yolo, or Sysadmin) applies to every thread of the
   project.
 - Crush only asks you questions in editors that can show forms.
+- In client/server mode, the editor works through the Crush server, so its
+  threads share the project with your TUI windows.
 
 [acp]: https://agentclientprotocol.com
 

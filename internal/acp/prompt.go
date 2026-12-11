@@ -49,7 +49,7 @@ func (a *agent) Prompt(ctx context.Context, p acp.PromptRequest) (_ acp.PromptRe
 		return s.cancels != cancels
 	}
 
-	text, attachments, err := promptContent(s.w.ws.Path, p.Prompt)
+	text, attachments, err := promptContent(s.w.p.Path(), p.Prompt)
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
@@ -65,14 +65,20 @@ func (a *agent) Prompt(ctx context.Context, p acp.PromptRequest) (_ acp.PromptRe
 	a.mu.Lock()
 	a.runs[runID] = done
 	a.mu.Unlock()
+	s.mu.Lock()
+	s.turns++
+	s.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
 		delete(a.runs, runID)
 		a.mu.Unlock()
+		s.mu.Lock()
+		s.turns--
+		s.mu.Unlock()
 	}()
 
 	overflow := s.w.overflowed()
-	err = a.b.SendMessage(s.w.ws.ID, proto.AgentMessage{
+	err = s.w.p.SendMessage(a.ctx, proto.AgentMessage{
 		SessionID:   s.id,
 		RunID:       runID,
 		Prompt:      text,
@@ -84,14 +90,14 @@ func (a *agent) Prompt(ctx context.Context, p acp.PromptRequest) (_ acp.PromptRe
 	// A cancel that came while the prompt was on its way found nothing to
 	// stop yet.
 	if cancelledSince() {
-		_ = a.b.CancelSession(s.w.ws.ID, s.id)
+		_ = s.w.p.CancelSession(a.ctx, s.id)
 	}
 
 	select {
 	case res := <-done:
 		return stopReason(res, cancelledSince())
 	case <-overflow:
-		_ = a.b.CancelSession(s.w.ws.ID, s.id)
+		_ = s.w.p.CancelSession(a.ctx, s.id)
 		if cancelledSince() {
 			// The client stopped the turn itself, and gets the cancelled
 			// stop reason the spec asks for, whatever else went wrong.
@@ -115,7 +121,7 @@ func (a *agent) Cancel(_ context.Context, p acp.CancelNotification) (err error) 
 	s.mu.Lock()
 	s.cancels++
 	s.mu.Unlock()
-	return a.b.CancelSession(s.w.ws.ID, s.id)
+	return s.w.p.CancelSession(a.ctx, s.id)
 }
 
 // stopReason maps how a run ended onto why its prompt turn stopped. An
@@ -300,7 +306,7 @@ func (a *agent) expandCommand(s *session, text string) (string, error) {
 		var expanded string
 		switch {
 		case c.prompt != nil:
-			prompt, err := a.b.GetMCPPrompt(s.w.ws.ID, c.prompt.ClientID, c.prompt.PromptID, values)
+			prompt, err := s.w.p.MCPPrompt(a.ctx, c.prompt.ClientID, c.prompt.PromptID, values)
 			if err != nil {
 				return "", err
 			}

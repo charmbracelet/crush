@@ -56,7 +56,9 @@ JetBrains IDEs read the same `agent_servers`, without `type`, from
 `~/.jetbrains/acp.json`. Add flags such as `--normal` or `--yolo` to `args` to
 pick the permission mode. Stdout carries the protocol alone: logs go to Crush's
 log file, and with `--debug` to stderr too. Sign in with `crush login` first,
-as Crush can't sign you in from the editor.
+as Crush can't sign you in from the editor. In
+[client/server mode](../server/index.md), `crush acp` works through the
+server, so the editor's threads share the project with the TUI windows on it.
 
 ## `crush logs`
 

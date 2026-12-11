@@ -3,14 +3,10 @@ package acp
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -20,12 +16,10 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 
-	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 	sess "github.com/charmbracelet/crush/internal/session"
-	"github.com/charmbracelet/crush/internal/skills"
 )
 
 const (
@@ -55,8 +49,10 @@ type session struct {
 	mode     proto.WorkspacePermissionMode
 	// denied holds the requests the user rejected for the whole session.
 	denied map[string]bool
-	// mcp names the MCP servers the client added for this session.
-	mcp []string
+	// mcp reports that the client added MCP servers for the session.
+	mcp bool
+	// turns counts the session's prompt turns waiting on their run.
+	turns int
 	// commands are the slash commands the client was last told of.
 	commands []acp.AvailableCommand
 	// cancels counts the client's cancels of the session's prompt turns.
@@ -93,7 +89,7 @@ func unknownSession(id acp.SessionId) error {
 // open registers the session, replacing what the client knew of it. The
 // client knows of a session it loads, but not yet of a new one.
 func (a *agent) open(w *workspace, cs sess.Session, known bool) *session {
-	mode := proto.PermissionModeToProto(w.ws.Permissions.PermissionMode())
+	mode := proto.PermissionModeToProto(w.p.PermissionMode())
 	a.mu.Lock()
 	s := a.sessions[cs.ID]
 	if s == nil {
@@ -162,7 +158,7 @@ func (a *agent) NewSession(ctx context.Context, p acp.NewSessionRequest) (_ acp.
 	if err := a.ready(ctx, w); err != nil {
 		return acp.NewSessionResponse{}, err
 	}
-	cs, err := a.b.CreateSession(ctx, w.ws.ID, "New Session")
+	cs, err := w.p.CreateSession(ctx, "New Session")
 	if err != nil {
 		return acp.NewSessionResponse{}, err
 	}
@@ -197,8 +193,8 @@ func (a *agent) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (_ ac
 	if err := a.ready(ctx, w); err != nil {
 		return acp.LoadSessionResponse{}, err
 	}
-	cs, err := a.b.GetSession(ctx, w.ws.ID, string(p.SessionId))
-	if errors.Is(err, sql.ErrNoRows) {
+	cs, err := w.p.GetSession(ctx, string(p.SessionId))
+	if errors.Is(err, errNoSession) {
 		return acp.LoadSessionResponse{}, unknownSession(p.SessionId)
 	}
 	if err != nil {
@@ -208,7 +204,7 @@ func (a *agent) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (_ ac
 		// A subagent's session belongs to its parent's.
 		return acp.LoadSessionResponse{}, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("session %q is part of another session", p.SessionId)})
 	}
-	msgs, err := a.b.ListSessionMessages(ctx, w.ws.ID, cs.ID)
+	msgs, err := w.p.ListMessages(ctx, cs.ID)
 	if err != nil {
 		return acp.LoadSessionResponse{}, err
 	}
@@ -250,7 +246,7 @@ func (a *agent) ListSessions(ctx context.Context, p acp.ListSessionsRequest) (_ 
 	if err != nil {
 		return acp.ListSessionsResponse{}, err
 	}
-	all, err := a.b.ListSessions(ctx, w.ws.ID)
+	all, err := w.p.ListSessions(ctx)
 	if err != nil {
 		return acp.ListSessionsResponse{}, err
 	}
@@ -268,7 +264,7 @@ func (a *agent) ListSessions(ctx context.Context, p acp.ListSessionsRequest) (_ 
 	for _, cs := range all[start:end] {
 		resp.Sessions = append(resp.Sessions, acp.SessionInfo{
 			SessionId: acp.SessionId(cs.ID),
-			Cwd:       w.ws.Path,
+			Cwd:       w.p.Path(),
 			Title:     new(cs.Title),
 			UpdatedAt: new(timestamp(cs.UpdatedAt)),
 		})
@@ -339,7 +335,7 @@ func (s *session) modes() *acp.SessionModeState {
 	}
 }
 
-func (a *agent) SetSessionMode(_ context.Context, p acp.SetSessionModeRequest) (_ acp.SetSessionModeResponse, err error) {
+func (a *agent) SetSessionMode(ctx context.Context, p acp.SetSessionModeRequest) (_ acp.SetSessionModeResponse, err error) {
 	defer recoverTo(&err)
 	s, err := a.session(p.SessionId)
 	if err != nil {
@@ -354,19 +350,19 @@ func (a *agent) SetSessionMode(_ context.Context, p acp.SetSessionModeRequest) (
 	s.mu.Lock()
 	s.mode = mode
 	s.mu.Unlock()
-	return acp.SetSessionModeResponse{}, a.b.SetPermissionMode(s.w.ws.ID, proto.ProtoModeToPermission(mode))
+	return acp.SetSessionModeResponse{}, s.w.p.SetPermissionMode(ctx, proto.ProtoModeToPermission(mode))
 }
 
 // configOptions lists the session's model and, when the model has effort
 // levels, its reasoning effort.
 func (a *agent) configOptions(ctx context.Context, s *session) ([]acp.SessionConfigOption, error) {
-	info, err := a.b.GetAgentSession(ctx, s.w.ws.ID, s.id)
+	info, err := s.w.p.AgentSession(ctx, s.id)
 	if err != nil {
 		return nil, err
 	}
 	current := info.ModelCfg.Provider + "/" + info.ModelCfg.Model
 	var models acp.SessionConfigSelectOptionsUngrouped
-	for _, p := range s.w.ws.Cfg.Config().UsableProviders() {
+	for _, p := range s.w.p.Config().UsableProviders() {
 		for _, m := range p.UsableModels() {
 			models = append(models, acp.SessionConfigSelectOption{
 				Value:       acp.SessionConfigValueId(p.ID + "/" + m.ID),
@@ -428,7 +424,7 @@ func (a *agent) SetSessionConfigOption(ctx context.Context, p acp.SetSessionConf
 	case configModel:
 		providerID, modelID, _ := strings.Cut(string(v.Value), "/")
 		found := false
-		for _, p := range s.w.ws.Cfg.Config().UsableProviders() {
+		for _, p := range s.w.p.Config().UsableProviders() {
 			if p.ID != providerID {
 				continue
 			}
@@ -448,7 +444,7 @@ func (a *agent) SetSessionConfigOption(ctx context.Context, p acp.SetSessionConf
 			return acp.SetSessionConfigOptionResponse{}, invalid
 		}
 	case configReasoning:
-		info, err := a.b.GetAgentSession(ctx, s.w.ws.ID, s.id)
+		info, err := s.w.p.AgentSession(ctx, s.id)
 		if err != nil {
 			return acp.SetSessionConfigOptionResponse{}, err
 		}
@@ -460,7 +456,7 @@ func (a *agent) SetSessionConfigOption(ctx context.Context, p acp.SetSessionConf
 	default:
 		return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("unknown config option %q", v.ConfigId)})
 	}
-	if err := a.b.SetSessionModel(ctx, s.w.ws.ID, s.id, sel); err != nil {
+	if err := s.w.p.SetSessionModel(ctx, s.id, sel); err != nil {
 		return acp.SetSessionConfigOptionResponse{}, err
 	}
 	options, err := a.configOptions(ctx, s)
@@ -475,50 +471,22 @@ func (a *agent) SetSessionConfigOption(ctx context.Context, p acp.SetSessionConf
 // same server share one copy of it, which stops once none of them uses it.
 // The servers are never written to the user's config.
 func (a *agent) startMCP(s *session, servers []acp.McpServer) {
-	cfg := s.w.ws.Cfg
 	want := make(map[string]config.MCPConfig)
 	for _, srv := range servers {
 		if name, m, ok := mcpConfig(srv); ok {
-			want[mcpName(s.w, name, m)] = m
+			want[name] = m
 		}
 	}
-
-	// A shared server must not stop for one session while it starts for
-	// another.
-	a.mcpMu.Lock()
-	defer a.mcpMu.Unlock()
 	s.mu.Lock()
-	old := s.mcp
-	s.mcp = slices.Sorted(maps.Keys(want))
+	had := s.mcp
+	s.mcp = len(want) > 0
 	s.mu.Unlock()
-	for _, name := range old {
-		if _, kept := want[name]; kept || !cfg.RemoveSessionMCP(name, s.id) {
-			continue
-		}
-		if err := mcptools.DisableSingle(cfg, name); err != nil {
-			slog.Warn("Failed to stop MCP server", "name", name, "error", err)
-		}
+	if !had && len(want) == 0 {
+		return
 	}
-	for name, m := range want {
-		if !cfg.AddSessionMCP(name, s.id, m) {
-			continue
-		}
-		a.goSafe("mcp "+name, func() {
-			if err := mcptools.InitializeSingle(a.ctx, name, cfg); err != nil {
-				slog.Warn("Failed to start MCP server from ACP client", "name", name, "error", err)
-			}
-		})
+	if err := s.w.p.SetSessionMCP(a.ctx, s.id, want); err != nil {
+		slog.Warn("Failed to set the MCP servers of a session", "session", s.id, "error", err)
 	}
-}
-
-// mcpName names an MCP server the client sent after what it runs, so the
-// sessions that send the same server share it. The project is part of the
-// name too: MCP clients are shared by name across the process, and the
-// last session of one project must not stop another project's server.
-func mcpName(w *workspace, name string, m config.MCPConfig) string {
-	data, _ := json.Marshal(m)
-	sum := sha256.Sum256(append([]byte(w.ws.ID+"\x00"), data...))
-	return fmt.Sprintf("%s-%x", name, sum[:4])
 }
 
 // mcpConfig turns an MCP server the client sent into Crush's config for
@@ -563,14 +531,16 @@ func mcpConfig(srv acp.McpServer) (string, config.MCPConfig, bool) {
 // custom commands, user-invocable skills, then MCP prompts. A name an
 // earlier command took hides the later ones.
 func (a *agent) commandList(s *session) []command {
-	custom, err := commands.LoadCustomCommands(s.w.ws.Cfg.Config())
+	custom, err := commands.LoadCustomCommands(s.w.p.Config())
 	if err != nil {
 		slog.Warn("Failed to load custom commands", "error", err)
 	}
-	if mgr := s.w.ws.Skills; mgr != nil {
-		custom = append(custom, commands.FromSkillCatalog(skills.Catalog(mgr.ActiveSkills(), mgr.ResolvedPaths(), mgr.WorkingDir()))...)
+	catalog, err := s.w.p.Skills(a.ctx)
+	if err != nil {
+		slog.Warn("Failed to list skills", "error", err)
 	}
-	prompts, err := a.b.ListMCPPrompts(s.w.ws.ID)
+	custom = append(custom, commands.FromSkillCatalog(catalog)...)
+	prompts, err := s.w.p.MCPPrompts(a.ctx, s.id)
 	if err != nil {
 		slog.Warn("Failed to list MCP prompts", "error", err)
 	}
@@ -590,12 +560,7 @@ func (a *agent) commandList(s *session) []command {
 		}
 		add(command{name: c.ID, description: cmp.Or(description, c.ID), custom: &c})
 	}
-	owners := s.w.ws.Cfg.Overrides().SessionMCP
 	for _, p := range prompts {
-		// The MCP servers only other sessions added are not this one's.
-		if o, ok := owners[p.ClientID]; ok && !slices.Contains(o.Sessions, s.id) {
-			continue
-		}
 		add(command{name: p.ID, description: cmp.Or(p.Description, p.Title, p.ID), prompt: &p})
 	}
 	return list

@@ -1169,7 +1169,58 @@ func TestRecoverTo(t *testing.T) {
 func TestMain(m *testing.M) {
 	// Keep the tests off the network: the provider list is never fetched.
 	_ = os.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
-	os.Exit(m.Run())
+	// Keep them off the user's own config too, which signing out writes.
+	global, err := os.MkdirTemp("", "crush-acp-global")
+	if err != nil {
+		panic(err)
+	}
+	_ = os.Setenv("CRUSH_GLOBAL_CONFIG", global)
+	_ = os.Setenv("CRUSH_GLOBAL_DATA", global)
+	code := m.Run()
+	_ = os.RemoveAll(global)
+	os.Exit(code)
+}
+
+// An editor that can run Crush in a terminal is offered the sign-in of
+// each platform there. Signing out from the editor removes what signing in
+// stored, and the turns after it need a sign-in again. It runs alone, as
+// it writes the global config every test reads.
+func TestSignInAndOut(t *testing.T) {
+	cwd := t.TempDir()
+	p := script(t, cwd, func(request) reply { return say("Hi") })
+	// The project's provider signs in, and has no key of its own.
+	cfg := readFile(t, filepath.Join(cwd, "crush.json"))
+	writeFile(t, filepath.Join(cwd, "crush.json"), strings.Replace(cfg, `"api_key": "test",`, `"auth": {"kind": "oauth", "issuer": "https://auth.example.com", "client_id": "crush"},`, 1))
+	data := config.GlobalConfigData()
+	writeFile(t, data, `{"providers": {"mock": {"api_key": "test", "oauth": {"access_token": "test", "refresh_token": "r", "expires_in": 3600, "expires_at": 4102444800}}}}`)
+	t.Cleanup(func() { _ = os.Remove(data) })
+
+	h := connect(t, cwd, "")
+	init := h.init(acp.ClientCapabilities{Auth: acp.AuthCapabilities{Terminal: true}})
+	require.NotNil(t, init.AgentCapabilities.Auth.Logout)
+	var terminal []acp.AuthMethodTerminalInline
+	for _, m := range init.AuthMethods {
+		if m.Terminal != nil {
+			terminal = append(terminal, *m.Terminal)
+		}
+	}
+	require.Len(t, terminal, len(loginPlatforms))
+	require.Equal(t, []string{"login", "hyper"}, terminal[0].Args)
+	require.Empty(t, connect(t, cwd, "").init(acp.ClientCapabilities{}).AuthMethods, "a client without terminals was offered terminal sign-in")
+
+	id := h.newSession().SessionId
+	stop, err := h.prompt(id, acp.TextBlock("Hi"))
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+
+	_, err = h.conn.Logout(h.ctx(), acp.LogoutRequest{})
+	require.NoError(t, err)
+	stored := readFile(t, data)
+	require.NotContains(t, stored, "oauth")
+	require.NotContains(t, stored, "api_key")
+	_, err = h.prompt(id, acp.TextBlock("Still there?"))
+	require.Equal(t, -32000, code(t, err), "a turn ran after signing out")
+	require.Len(t, p.sent(), 1)
 }
 
 // Resuming a session opens it without replaying it, and the turns after

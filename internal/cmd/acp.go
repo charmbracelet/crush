@@ -115,3 +115,20 @@ func runACP(cmd *cobra.Command, in io.Reader, out io.Writer) error {
 	slog.Info("Starting ACP agent", "cwd", store.WorkingDir(), "server", opts.Server != nil)
 	return acp.Serve(cmd.Context(), in, out, opts)
 }
+
+// acpLoginCmd signs in from an editor's terminal: an editor that offers
+// terminal sign-in runs it as `crush acp login <platform>`, after the
+// arguments its agent configuration gives `crush acp`.
+var acpLoginCmd = &cobra.Command{
+	Use:   "login [platform]",
+	Short: "Log in to a platform from an editor's terminal, as crush login does",
+	Args:  cobra.MaximumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return loginCmd.RunE(cmd, args)
+	},
+}
+
+func init() {
+	acpLoginCmd.Flags().BoolP("force", "f", false, "Force re-authentication even if already logged in")
+	acpCmd.AddCommand(acpLoginCmd)
+}

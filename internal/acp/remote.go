@@ -139,11 +139,11 @@ func (p *remoteProject) asking() bool {
 func (p *remoteProject) Config() *config.Config { return p.ws.Config() }
 
 func (p *remoteProject) Configured(ctx context.Context) bool {
-	if cfg := p.ws.Config(); cfg != nil && cfg.IsConfigured() {
+	if cfg := p.ws.Config(); cfg != nil && signedIn(cfg) {
 		return true
 	}
 	ws, err := p.c.GetWorkspace(ctx, p.ID())
-	return err == nil && ws.Config != nil && ws.Config.IsConfigured()
+	return err == nil && ws.Config != nil && signedIn(ws.Config)
 }
 
 func (p *remoteProject) InitAgent(ctx context.Context, askQuestions bool) error {
@@ -154,6 +154,10 @@ func (p *remoteProject) InitAgent(ctx context.Context, askQuestions bool) error 
 		return p.c.InitiateAskingAgent(ctx, p.ID())
 	}
 	return p.c.InitiateAgentProcessing(ctx, p.ID(), false)
+}
+
+func (p *remoteProject) RemoveGlobalConfig(_ context.Context, key string) error {
+	return p.ws.RemoveConfigField(config.ScopeGlobal, key)
 }
 
 func (p *remoteProject) PermissionMode() permission.PermissionMode { return p.ws.PermissionMode() }

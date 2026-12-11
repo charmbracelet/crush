@@ -176,41 +176,37 @@ func writeLSP(b *strings.Builder, lspManager *lsp.Manager, cfg *config.ConfigSto
 		}
 	}
 
-	// Write configured but not running LSP servers
-	c := cfg.Config()
-	if len(c.LSP) > 0 {
-		runtimeNames := make(map[string]bool)
-		if lspManager != nil {
-			for name := range lspManager.Clients().Seq2() {
-				runtimeNames[name] = true
+	// Write configured but not running LSP servers.
+	type configuredEntry struct {
+		name   string
+		status string
+	}
+	var entries []configuredEntry
+	addConfigured := func(name string, disabled bool) {
+		status := "not_started"
+		if disabled {
+			status = "disabled"
+		}
+		entries = append(entries, configuredEntry{name: name, status: status})
+	}
+	if lspManager != nil {
+		for name, disabled := range lspManager.ConfiguredServers() {
+			if _, running := lspManager.Clients().Get(name); !running {
+				addConfigured(name, disabled)
 			}
 		}
-
-		type configuredEntry struct {
-			name   string
-			status string
+	} else {
+		for name, lspCfg := range cfg.Config().LSP {
+			addConfigured(name, lspCfg.Disabled)
 		}
-		var entries []configuredEntry
-		for name, lspCfg := range c.LSP {
-			// Skip if already in runtime
-			if runtimeNames[name] {
-				continue
-			}
-			status := "not_started"
-			if lspCfg.Disabled {
-				status = "disabled"
-			}
-			entries = append(entries, configuredEntry{name: name, status: status})
+	}
+	if len(entries) > 0 {
+		slices.SortFunc(entries, func(a, b configuredEntry) int { return strings.Compare(a.name, b.name) })
+		b.WriteString("[lsp_configured]\n")
+		for _, e := range entries {
+			fmt.Fprintf(b, "%s = %s\n", e.name, e.status)
 		}
-
-		if len(entries) > 0 {
-			slices.SortFunc(entries, func(a, b configuredEntry) int { return strings.Compare(a.name, b.name) })
-			b.WriteString("[lsp_configured]\n")
-			for _, e := range entries {
-				fmt.Fprintf(b, "%s = %s\n", e.name, e.status)
-			}
-			b.WriteString("\n")
-		}
+		b.WriteString("\n")
 	}
 }
 

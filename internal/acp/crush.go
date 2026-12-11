@@ -48,6 +48,8 @@ type project interface {
 	// InitAgent makes the agent ready to take prompts. With
 	// askQuestions, a new agent gets the question tool.
 	InitAgent(ctx context.Context, askQuestions bool) error
+	// RemoveGlobalConfig removes a key from the user's global config.
+	RemoveGlobalConfig(ctx context.Context, key string) error
 	PermissionMode() permission.PermissionMode
 	SetPermissionMode(ctx context.Context, mode permission.PermissionMode) error
 
@@ -148,13 +150,13 @@ func (p *localProject) Events(ctx context.Context) (<-chan any, <-chan struct{},
 func (p *localProject) Config() *config.Config { return p.ws.Cfg.Config() }
 
 func (p *localProject) Configured(ctx context.Context) bool {
-	if p.ws.Cfg.Config().IsConfigured() {
+	if signedIn(p.ws.Cfg.Config()) {
 		return true
 	}
 	if err := p.ws.Cfg.ReloadFromDisk(ctx); err != nil {
 		slog.Warn("Failed to reload config", "error", err)
 	}
-	return p.ws.Cfg.Config().IsConfigured()
+	return signedIn(p.ws.Cfg.Config())
 }
 
 func (p *localProject) InitAgent(ctx context.Context, askQuestions bool) error {
@@ -162,6 +164,10 @@ func (p *localProject) InitAgent(ctx context.Context, askQuestions bool) error {
 		return p.b.InitAskingAgent(ctx, p.ws.ID)
 	}
 	return p.b.InitAgent(ctx, p.ws.ID, false)
+}
+
+func (p *localProject) RemoveGlobalConfig(_ context.Context, key string) error {
+	return p.b.RemoveConfigField(p.ws.ID, config.ScopeGlobal, key)
 }
 
 func (p *localProject) PermissionMode() permission.PermissionMode {
@@ -261,4 +267,10 @@ func (p *localProject) AnswerQuestion(_ context.Context, batchID string, answers
 
 func (p *localProject) CancelQuestion(_ context.Context, batchID string) {
 	p.ws.Questions.Cancel(batchID)
+}
+
+// signedIn reports whether cfg has a provider that can serve a request:
+// one with a credential, or one that needs none, such as a local model.
+func signedIn(cfg *config.Config) bool {
+	return len(cfg.UsableProviders()) > 0
 }

@@ -40,6 +40,10 @@ func (a *agent) Prompt(ctx context.Context, p acp.PromptRequest) (_ acp.PromptRe
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
+	// The user may have signed out since the session opened.
+	if !s.w.p.Configured(ctx) {
+		return acp.PromptResponse{}, acp.NewAuthRequired(map[string]string{"error": noProvider})
+	}
 	s.mu.Lock()
 	cancels := s.cancels
 	s.mu.Unlock()

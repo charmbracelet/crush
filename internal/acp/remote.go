@@ -178,6 +178,10 @@ func (p *remoteProject) ListSessions(ctx context.Context) ([]sess.Session, error
 	return p.ws.ListSessions(ctx)
 }
 
+func (p *remoteProject) DeleteSession(ctx context.Context, id string) error {
+	return p.ws.DeleteSession(ctx, id)
+}
+
 func (p *remoteProject) ListMessages(ctx context.Context, sessionID string) ([]message.Message, error) {
 	return p.ws.ListMessages(ctx, sessionID)
 }

@@ -186,46 +186,113 @@ func (a *agent) NewSession(ctx context.Context, p acp.NewSessionRequest) (_ acp.
 // answering, as the spec asks.
 func (a *agent) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (_ acp.LoadSessionResponse, err error) {
 	defer recoverTo(&err)
-	w, err := a.workspace(p.Cwd)
+	modes, options, err := a.restore(ctx, p.Cwd, p.SessionId, p.McpServers, true)
+	return acp.LoadSessionResponse{Modes: modes, ConfigOptions: options}, err
+}
+
+// ResumeSession opens a stored session again, as session/load does, but
+// without replaying it: the client still shows it.
+func (a *agent) ResumeSession(ctx context.Context, p acp.ResumeSessionRequest) (_ acp.ResumeSessionResponse, err error) {
+	defer recoverTo(&err)
+	modes, options, err := a.restore(ctx, p.Cwd, p.SessionId, p.McpServers, false)
+	return acp.ResumeSessionResponse{Modes: modes, ConfigOptions: options}, err
+}
+
+// restore opens a stored session of the project in cwd, replaying what it
+// holds when replay is set.
+func (a *agent) restore(ctx context.Context, cwd string, id acp.SessionId, servers []acp.McpServer, replay bool) (*acp.SessionModeState, []acp.SessionConfigOption, error) {
+	w, err := a.workspace(cwd)
 	if err != nil {
-		return acp.LoadSessionResponse{}, err
+		return nil, nil, err
 	}
 	if err := a.ready(ctx, w); err != nil {
-		return acp.LoadSessionResponse{}, err
+		return nil, nil, err
 	}
-	cs, err := w.p.GetSession(ctx, string(p.SessionId))
+	cs, err := w.p.GetSession(ctx, string(id))
 	if errors.Is(err, errNoSession) {
-		return acp.LoadSessionResponse{}, unknownSession(p.SessionId)
+		return nil, nil, unknownSession(id)
 	}
 	if err != nil {
-		return acp.LoadSessionResponse{}, err
+		return nil, nil, err
 	}
 	if cs.ParentSessionID != "" {
 		// A subagent's session belongs to its parent's.
-		return acp.LoadSessionResponse{}, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("session %q is part of another session", p.SessionId)})
+		return nil, nil, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("session %q is part of another session", id)})
 	}
 	msgs, err := w.p.ListMessages(ctx, cs.ID)
 	if err != nil {
-		return acp.LoadSessionResponse{}, err
+		return nil, nil, err
 	}
 	s := a.open(w, cs, true)
-	a.startMCP(s, p.McpServers)
+	a.startMCP(s, servers)
 
 	s.mu.Lock()
-	for _, m := range msgs {
-		s.messageLocked(m, true)
-	}
-	if len(s.plan) > 0 {
-		s.sendLocked(planUpdate(s.plan))
+	if replay {
+		for _, m := range msgs {
+			s.messageLocked(m, true)
+		}
+		if len(s.plan) > 0 {
+			s.sendLocked(planUpdate(s.plan))
+		}
+	} else {
+		// The client shows the session as it was; what it is told from
+		// now on builds on the messages it already has.
+		for _, m := range msgs {
+			s.recordLocked(m)
+		}
 	}
 	s.mu.Unlock()
 	a.sendCommands(s)
 
 	options, err := a.configOptions(ctx, s)
 	if err != nil {
-		return acp.LoadSessionResponse{}, err
+		return nil, nil, err
 	}
-	return acp.LoadSessionResponse{Modes: s.modes(), ConfigOptions: options}, nil
+	return s.modes(), options, nil
+}
+
+// DeleteSession deletes a stored session, closing it first when it is
+// open. Deleting a session that does not exist succeeds, as the spec asks.
+func (a *agent) DeleteSession(ctx context.Context, p acp.DeleteSessionRequest) (_ acp.DeleteSessionResponse, err error) {
+	defer recoverTo(&err)
+	w, err := a.owningWorkspace(ctx, p.SessionId)
+	if err != nil || w == nil {
+		return acp.DeleteSessionResponse{}, err
+	}
+	if _, err := a.CloseSession(ctx, acp.CloseSessionRequest{SessionId: p.SessionId}); err != nil {
+		return acp.DeleteSessionResponse{}, err
+	}
+	return acp.DeleteSessionResponse{}, w.p.DeleteSession(ctx, string(p.SessionId))
+}
+
+// owningWorkspace finds the open project that stores a session: the one it
+// is open on, or else the first that has it, the directory Crush started
+// in included. It finds none for a session that does not exist.
+func (a *agent) owningWorkspace(ctx context.Context, id acp.SessionId) (*workspace, error) {
+	if s := a.lookup(string(id)); s != nil {
+		return s.w, nil
+	}
+	if _, err := a.workspace(a.opts.Config.WorkingDir()); err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	var candidates []*workspace
+	for _, w := range a.workspaces {
+		if !slices.Contains(candidates, w) {
+			candidates = append(candidates, w)
+		}
+	}
+	a.mu.Unlock()
+	for _, w := range candidates {
+		_, err := w.p.GetSession(ctx, string(id))
+		if err == nil {
+			return w, nil
+		}
+		if !errors.Is(err, errNoSession) {
+			return nil, err
+		}
+	}
+	return nil, nil
 }
 
 func (a *agent) ListSessions(ctx context.Context, p acp.ListSessionsRequest) (_ acp.ListSessionsResponse, err error) {

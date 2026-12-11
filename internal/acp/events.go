@@ -293,6 +293,28 @@ func (s *session) messageLocked(m message.Message, replay bool) {
 	}
 }
 
+// recordLocked takes m as told to the client already, as for a session
+// it resumes.
+func (s *session) recordLocked(m message.Message) {
+	switch m.Role {
+	case message.Assistant:
+		s.thoughts[m.ID] = len(m.ReasoningContent().Thinking)
+		s.texts[m.ID] = len(m.Content().Text)
+		for _, tc := range m.ToolCalls() {
+			s.calls[tc.ID] = &toolCall{name: tc.Name, input: tc.Input, finished: tc.Finished, status: acp.ToolCallStatusPending}
+		}
+	case message.Tool:
+		for _, r := range m.ToolResults() {
+			if call := s.calls[r.ToolCallID]; call != nil {
+				call.status = acp.ToolCallStatusCompleted
+				if r.IsError || r.Outcome != "" {
+					call.status = acp.ToolCallStatusFailed
+				}
+			}
+		}
+	}
+}
+
 func (s *session) userMessageLocked(m message.Message) {
 	if t := m.Content(); t.Text != "" && !t.Hidden {
 		s.sendLocked(acp.UpdateUserMessageText(t.Text))

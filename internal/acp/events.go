@@ -30,6 +30,8 @@ type toolCall struct {
 	input    string
 	finished bool
 	status   acp.ToolCallStatus
+	// terminal is the client's terminal the call ran a command in.
+	terminal string
 }
 
 // runResult ends a prompt turn: the run's completion and the finish of
@@ -403,6 +405,10 @@ func (s *session) toolResultLocked(r message.ToolResult) {
 // toolContent is what a finished tool call shows: the change a successful
 // edit made, an image, or the tool's text output.
 func (s *session) toolContent(call *toolCall, r message.ToolResult) []acp.ToolCallContent {
+	if call.terminal != "" {
+		// The client shows what the command printed in its terminal.
+		return []acp.ToolCallContent{acp.ToolTerminalRef(call.terminal)}
+	}
 	if call.status == acp.ToolCallStatusCompleted {
 		switch call.name {
 		case tools.EditToolName, tools.MultiEditToolName, tools.WriteToolName:

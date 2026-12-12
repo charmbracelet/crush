@@ -2,6 +2,8 @@ package permission
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/google/uuid"
 )
@@ -59,7 +62,8 @@ const (
 	PermissionModeNormal PermissionMode = iota
 	// PermissionModeYolo never prompts and refuses dangerous commands.
 	PermissionModeYolo
-	// PermissionModeSysadmin never prompts and refuses nothing.
+	// PermissionModeSysadmin never prompts and refuses nothing but
+	// protected files (see WithProtectedPaths).
 	PermissionModeSysadmin
 )
 
@@ -86,6 +90,21 @@ type CreatePermissionRequest struct {
 	// when Path already says what is being acted on; set it when it does
 	// not, as for a shell command, where Path is only the directory.
 	GrantKey string `json:"grant_key,omitempty"`
+	// Target is the file acted on. A protected target is refused in every
+	// mode, before any prompt.
+	Target string `json:"target,omitempty"`
+}
+
+// ErrProtectedPath refuses a request for a file no tool may touch.
+var ErrProtectedPath = errors.New("this file holds the user's logins and is managed by Crush; no tool may read or change it. Change settings in a crushrc or crush.json config file instead")
+
+// Option configures a permission service.
+type Option func(*permissionService)
+
+// WithProtectedPaths makes the service refuse any request targeting these
+// files, whatever the mode.
+func WithProtectedPaths(paths ...string) Option {
+	return func(s *permissionService) { s.protected = fsext.NewPathSet(paths...) }
 }
 
 type PermissionNotification struct {
@@ -152,6 +171,9 @@ type Service interface {
 	// already been resolved or is unknown.
 	Deny(permission PermissionRequest) bool
 	Request(ctx context.Context, opts CreatePermissionRequest) (bool, error)
+	// Protected reports whether path is a file no tool may touch, for
+	// tools that act without asking, such as reads inside the project.
+	Protected(path string) bool
 	// ActiveRequests returns the requests that are currently awaiting a
 	// decision, at most one per scope (see SessionScope). A request is
 	// only reported while it can still be resolved; a request whose
@@ -215,6 +237,7 @@ type permissionService struct {
 	autoApproveSessions   map[string]bool
 	autoApproveSessionsMu sync.RWMutex
 	allowedTools          []string
+	protected             fsext.PathSet
 	observer              PromptObserver
 	mode                  PermissionMode
 	modeMu                sync.RWMutex
@@ -311,7 +334,15 @@ func (s *permissionService) Deny(permission PermissionRequest) bool {
 	return s.resolve(permission, false, true, nil)
 }
 
+func (s *permissionService) Protected(path string) bool {
+	return s.protected.Contains(path)
+}
+
 func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRequest) (bool, error) {
+	if s.Protected(opts.Target) {
+		return false, fmt.Errorf("%s: %w", opts.Target, ErrProtectedPath)
+	}
+
 	s.modeMu.RLock()
 	mode := s.mode
 	s.modeMu.RUnlock()
@@ -544,8 +575,8 @@ func (s *permissionService) PermissionMode() PermissionMode {
 	return s.mode
 }
 
-func NewPermissionService(workingDir string, allowedTools []string, observer PromptObserver) Service {
-	return &permissionService{
+func NewPermissionService(workingDir string, allowedTools []string, observer PromptObserver, opts ...Option) Service {
+	s := &permissionService{
 		Broker:              pubsub.NewBroker[PermissionRequest](),
 		notificationBroker:  pubsub.NewBroker[PermissionNotification](),
 		modeBroker:          pubsub.NewBroker[ModeChangedEvent](),
@@ -559,4 +590,8 @@ func NewPermissionService(workingDir string, allowedTools []string, observer Pro
 		requestLocks:        make(map[string]*requestLock),
 		activeRequests:      csync.NewMap[string, PermissionRequest](),
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }

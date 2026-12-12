@@ -121,6 +121,10 @@ func NewViewTool(
 
 			// Skill files are read without asking; anything else outside the working directory asks.
 			realPath, inside := root.Resolve(filePath)
+			// Reads inside the project skip the request, so ask directly.
+			if inside && permissions.Protected(realPath) {
+				return fantasy.ToolResponse{}, fmt.Errorf("%s: %w", realPath, permission.ErrProtectedPath)
+			}
 			isSkillFile := isInSkillsPath(realPath, skillsRoots)
 			if !inside && !isSkillFile {
 				granted, err := askOutside(ctx, permissions, permission.CreatePermissionRequest{
@@ -128,6 +132,7 @@ func NewViewTool(
 					// for an existing file, and narrow the grant to the file.
 					Path:        filepath.Dir(realPath),
 					GrantKey:    realPath,
+					Target:      realPath,
 					ToolCallID:  call.ID,
 					ToolName:    ViewToolName,
 					Action:      "read",

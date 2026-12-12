@@ -49,6 +49,8 @@ func (m *MockPermissionService) SubscribeModeChanges(ctx context.Context) <-chan
 	return make(<-chan pubsub.Event[permission.ModeChangedEvent])
 }
 
+func (m *MockPermissionService) Protected(string) bool { return false }
+
 func (m *MockPermissionService) ActiveRequests() []permission.PermissionRequest {
 	return nil
 }

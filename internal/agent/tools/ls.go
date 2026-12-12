@@ -89,6 +89,7 @@ func NewLsTool(permissions permission.Service, workingDir string, lsConfig confi
 			if !inside {
 				granted, err := askOutside(ctx, permissions, permission.CreatePermissionRequest{
 					Path:        realPath,
+					Target:      realPath,
 					ToolCallID:  call.ID,
 					ToolName:    LSToolName,
 					Action:      "list",

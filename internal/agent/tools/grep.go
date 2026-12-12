@@ -142,6 +142,7 @@ func NewGrepTool(permissions permission.Service, workingDir string, config confi
 			if !inside {
 				granted, err := askOutside(ctx, permissions, permission.CreatePermissionRequest{
 					Path:        realPath,
+					Target:      realPath,
 					ToolCallID:  call.ID,
 					ToolName:    GrepToolName,
 					Action:      "read",

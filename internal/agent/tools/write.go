@@ -107,6 +107,7 @@ func NewWriteTool(
 				permission.CreatePermissionRequest{
 					SessionID:   sessionID,
 					Path:        scope,
+					Target:      filePath,
 					ToolCallID:  call.ID,
 					ToolName:    WriteToolName,
 					Action:      "write",

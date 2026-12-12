@@ -144,15 +144,17 @@ func TestUpdateCanRetargetTheRef(t *testing.T) {
 
 	// Retargeting to a ref that resolves to the same commit still records the
 	// new ref, so the next update follows it.
+	f.publish(testRepo, "stable", commitV2, map[string]string{"one.sh": twoScript})
 	res, err = Update(context.Background(), UpdateOptions{
 		Root:   root,
 		Source: mustSource(t, testRepo),
-		Ref:    "release/2",
+		Ref:    "stable",
 		GitHub: f.client(),
 	})
 	require.NoError(t, err)
 	require.True(t, res.UpToDate)
-	require.Equal(t, "release/2", mustLoad(t, Dir(root, mustSource(t, testRepo))).Ref)
+	require.Equal(t, "stable", res.Manifest.Ref)
+	require.Equal(t, "stable", mustLoad(t, Dir(root, mustSource(t, testRepo))).Ref)
 }
 
 func TestUpdateForceRestoresLocalEditsAtSameCommit(t *testing.T) {

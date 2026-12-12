@@ -38,6 +38,8 @@ func (m *mockBashPermissionService) AutoApproveSession(sessionID string) {}
 
 func (m *mockBashPermissionService) InheritAutoApproval(parentSessionID, childSessionID string) {}
 
+func (m *mockBashPermissionService) Protected(string) bool { return false }
+
 func (m *mockBashPermissionService) ActiveRequests() []permission.PermissionRequest {
 	return nil
 }
@@ -150,6 +152,8 @@ func (m *recordingPermissionService) GrantPersistent(req permission.PermissionRe
 func (m *recordingPermissionService) AutoApproveSession(sessionID string) {}
 
 func (m *recordingPermissionService) InheritAutoApproval(parentSessionID, childSessionID string) {}
+
+func (m *recordingPermissionService) Protected(string) bool { return false }
 
 func (m *recordingPermissionService) ActiveRequests() []permission.PermissionRequest {
 	return nil

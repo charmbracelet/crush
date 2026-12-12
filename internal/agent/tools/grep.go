@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -142,6 +143,7 @@ func NewGrepTool(permissions permission.Service, workingDir string, config confi
 			if !inside {
 				granted, err := askOutside(ctx, permissions, permission.CreatePermissionRequest{
 					Path:        realPath,
+					Target:      realPath,
 					ToolCallID:  call.ID,
 					ToolName:    GrepToolName,
 					Action:      "read",
@@ -163,6 +165,8 @@ func NewGrepTool(permissions permission.Service, workingDir string, config confi
 			if err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("error searching files: %v", err)), nil
 			}
+			// A directory search must not print lines from a protected file.
+			matches = slices.DeleteFunc(matches, func(m grepMatch) bool { return permissions.Protected(m.path) })
 			searched := fsext.Root{Lexical: searchPath, Physical: realPath}
 			for i := range matches {
 				matches[i].path = searched.Rebase(matches[i].path)

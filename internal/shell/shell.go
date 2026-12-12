@@ -73,6 +73,7 @@ type Shell struct {
 	blockFuncs []BlockFunc
 	coreutils  CoreutilsMode
 	hardenGit  bool
+	protected  func(path string) bool
 }
 
 // Options for creating a new shell
@@ -90,6 +91,9 @@ type Options struct {
 	// switches off hooks, which approved commands such as `git commit`
 	// should keep.
 	HardenGit bool
+	// Protected reports files no command may name or redirect to. Unlike
+	// BlockFuncs it holds in every mode and no approval lifts it.
+	Protected func(path string) bool
 }
 
 // NewShell creates a new shell instance with the given options
@@ -128,6 +132,7 @@ func NewShell(opts *Options) *Shell {
 		blockFuncs: opts.BlockFuncs,
 		coreutils:  opts.Coreutils,
 		hardenGit:  opts.HardenGit,
+		protected:  opts.Protected,
 	}
 }
 
@@ -571,6 +576,7 @@ func (s *Shell) newInterp(stdin io.Reader, stdout, stderr io.Writer) (*interp.Ru
 		BlockFuncs: s.blockFuncs,
 		Coreutils:  s.coreutils,
 		HardenGit:  s.hardenGit,
+		Protected:  s.protected,
 	}, stdin, stdout, stderr)
 }
 

@@ -236,13 +236,27 @@ func newRunner(opts *Options, stdin io.Reader, stdout, stderr io.Writer) (*inter
 	if opts.HardenGit {
 		env = withGitHardening(env)
 	}
-	return interp.New(
+	policy := runPolicy{blockFuncs: opts.BlockFuncs, coreutils: opts.Coreutils, protected: opts.Protected}
+	return interp.New(append([]interp.RunnerOption{
 		interp.StdIO(stdin, stdout, stderr),
 		interp.Interactive(false),
 		interp.Env(expand.ListEnviron(env...)),
 		interp.Dir(opts.WorkingDir),
-		execHandlerOption(opts.BlockFuncs, opts.Coreutils),
-	)
+	}, policy.runnerOptions()...)...)
+}
+
+// runPolicy is what every runner a command spawns must enforce, so a script
+// it runs is held to the same rules.
+type runPolicy struct {
+	blockFuncs []BlockFunc
+	coreutils  CoreutilsMode
+	protected  func(path string) bool
+}
+
+// runnerOptions installs the policy on a runner: the exec chain for
+// commands and the open handler for redirects.
+func (p runPolicy) runnerOptions() []interp.RunnerOption {
+	return []interp.RunnerOption{execHandlerOption(p), interp.OpenHandler(protectedOpenHandler(p.protected))}
 }
 
 // execHandlerOption returns an interp.RunnerOption that installs the
@@ -255,10 +269,10 @@ func newRunner(opts *Options, stdin io.Reader, stdout, stderr io.Writer) (*inter
 // isolation. Without isolation, shells like zsh that set up job control
 // when sourcing framework files can send SIGINT/SIGTERM to Crush's process
 // group and crash the parent.
-func execHandlerOption(blockFuncs []BlockFunc, coreutils CoreutilsMode) interp.RunnerOption {
+func execHandlerOption(policy runPolicy) interp.RunnerOption {
 	base := processGroupExecHandler(defaultKillTimeout)
 	handler := base
-	for _, mw := range slices.Backward(standardHandlers(base, blockFuncs, coreutils)) {
+	for _, mw := range slices.Backward(standardHandlers(base, policy)) {
 		handler = mw(handler)
 	}
 	// ExecHandlers always appends DefaultExecHandler which lacks process
@@ -352,14 +366,15 @@ type execMiddleware = func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc
 // interpreter, `sh -c`, make, a language runtime — is invisible to it. The
 // block list is a guardrail against invoking something dangerous by
 // accident, not a sandbox.
-func standardHandlers(base interp.ExecHandlerFunc, blockFuncs []BlockFunc, coreutils CoreutilsMode) []execMiddleware {
+func standardHandlers(base interp.ExecHandlerFunc, policy runPolicy) []execMiddleware {
 	handlers := []execMiddleware{
-		blockHandler(blockFuncs),
+		protectedHandler(policy.protected),
+		blockHandler(policy.blockFuncs),
 		builtinHandler(),
-		scriptDispatchHandler(base, blockFuncs, coreutils),
+		scriptDispatchHandler(base, policy),
 		gpgHandler(),
 	}
-	if mw := coreutilsHandler(coreutils); mw != nil {
+	if mw := coreutilsHandler(policy.coreutils); mw != nil {
 		handlers = append(handlers, mw)
 	}
 	return handlers

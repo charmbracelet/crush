@@ -79,9 +79,10 @@ provider add example --oauth-scope write`)
 func TestProviderOAuthFlowValidation(t *testing.T) {
 	t.Parallel()
 
+	// An unknown flag, e.g. written by a fork or a newer version,
+	// drops the line instead of failing the load.
 	err := loadScriptErr(t, `provider add example --oauth-flwo device`)
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "unknown flag")
+	require.NoError(t, err)
 
 	err = loadScriptErr(t, `provider add example --oauth-flow carrier-pigeon`)
 	require.Error(t, err)

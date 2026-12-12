@@ -1472,7 +1472,7 @@ func MaybePrependStdin(prompt string) (string, error) {
 		return prompt, nil
 	}
 	bts, err := io.ReadAll(os.Stdin)
-	if err != nil {
+	if err != nil || len(bts) == 0 {
 		return prompt, err
 	}
 	return string(bts) + "\n\n" + prompt, nil

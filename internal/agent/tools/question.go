@@ -60,7 +60,7 @@ type QuestionItem struct {
 	Label       string           `json:"label,omitempty" description:"Short tab header label (3 words max)."`
 	Type        string           `json:"type" description:"The type of question: yes_no, single_choice, multi_choice, or free_text"`
 	Question    string           `json:"question" description:"The question text"`
-	Description string           `json:"description" description:"Required markdown description shown below the question"`
+	Description string           `json:"description,omitempty" description:"Optional markdown description shown below the question"`
 	Choices     []QuestionChoice `json:"choices,omitempty" description:"List of choices"`
 	Options     []QuestionChoice `json:"options,omitempty"` // alias for Choices
 }
@@ -104,16 +104,8 @@ func NewQuestionTool(svc question.Service) fantasy.AgentTool {
 
 			questions := make([]question.Question, len(params.Questions))
 			for i, item := range params.Questions {
-				qType := question.Type(item.Type)
-				if qType != question.TypeYesNo && qType != question.TypeSingleChoice && qType != question.TypeMultiChoice && qType != question.TypeFreeText {
-					label := item.Label
-					if label == "" {
-						label = item.Question
-					}
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("question %d [%s]: invalid type %q (must be yes_no, single_choice, multi_choice, or free_text)", i+1, label, item.Type)), nil
-				}
 				questions[i] = question.Question{
-					Type:        qType,
+					Type:        question.Type(item.Type),
 					Label:       item.Label,
 					Text:        item.Question,
 					Description: item.Description,
@@ -131,7 +123,8 @@ func NewQuestionTool(svc question.Service) fantasy.AgentTool {
 
 			answers, err := svc.Ask(ctx, req)
 			if err != nil {
-				if errors.Is(err, question.ErrCancelled) {
+				// The turn ending while the question is open cancels it too.
+				if errors.Is(err, question.ErrCancelled) || errors.Is(err, context.Canceled) {
 					resp := fantasy.NewTextErrorResponse("User cancelled this question")
 					resp.StopTurn = true
 					return withToolOutcome(resp, message.ToolResultOutcomeCancelled), nil

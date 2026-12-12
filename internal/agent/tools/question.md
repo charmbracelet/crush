@@ -7,21 +7,18 @@ Always provide a `questions` array with at least one item. A single item
 renders as a plain question; multiple items render as a tabbed form with
 a confirmation screen at the end.
 
-Every question MUST include:
+Every question includes:
 - `type` — `yes_no`, `single_choice`, `multi_choice`, or `free_text`
 - `question` — a short, direct question (one line)
-- `description` — markdown context shown below the question with details,
-  tradeoffs, or examples. **Always required.** Omitting it causes an error.
+- `description` — optional markdown context shown below the question with
+  details, tradeoffs, or examples.
 
 ## Hard limits
 
 These are enforced. Violations return an error and waste a round trip.
 
-- **Max 5 choices** per question. If you have more, group or prioritize.
-- **Choices required** for `single_choice` and `multi_choice`. A
-  single_choice without choices is an error.
-- **Description required** on every question. Keep it under 300 chars.
-- **Choice descriptions** must be under 100 chars each.
+- **2 to 5 choices** for `single_choice` and `multi_choice`, each with a `label`.
+- **Keep descriptions short.** Long ones are cut off.
 - **Max 5 questions** per batch. If you need more, split into multiple
   batches and tell the user there will be follow-up questions.
 

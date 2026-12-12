@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -1672,4 +1673,16 @@ func ptrValOr[T any](t *T, el T) T {
 		return el
 	}
 	return *t
+}
+
+// prettifyJson indents the given JSON data for human readability.
+// Attempts to return the indented version, but if the input is not valid JSON, it returns the original data.
+func prettifyJson(data []byte) []byte {
+	var prettyJson bytes.Buffer
+	err := json.Indent(&prettyJson, data, "", "  ")
+	toWrite := data
+	if err == nil {
+		toWrite = prettyJson.Bytes()
+	}
+	return toWrite
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestMain(m *testing.M) {
@@ -2906,8 +2907,9 @@ func TestMigrateCatwalkV2KeepsLargeIntegersExact(t *testing.T) {
 	in := `{"providers":{"x":{"models":[{"id":"m","context_window":9007199254740993,"cost_per_1m_in":0.1}]}}}`
 	out, changed := migrateCatwalkV2([]byte(in))
 	require.True(t, changed)
-	require.Contains(t, string(out), `"context_window":9007199254740993`)
-	require.Contains(t, string(out), `"pricing":{"input":0.1}`)
+	model := gjson.GetBytes(out, "providers.x.models.0")
+	require.Equal(t, "9007199254740993", model.Get("context_window").Raw)
+	require.Equal(t, "0.1", model.Get("pricing.input").Raw)
 }
 
 func TestNormalizeProviderType(t *testing.T) {

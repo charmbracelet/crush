@@ -606,7 +606,13 @@ type UI struct {
 	// chat are derived from it by syncPendingItem.
 	pending pendingTurn
 
-	// preThemeStyles stores the styles before a theme preview so we can revert.
+	// baseStyles stores the active theme's opaque styles before
+	// transparent-background stripping so disabling transparent mode restores
+	// the theme's original panel backgrounds.
+	baseStyles *styles.Styles
+
+	// preThemeStyles stores the opaque styles before a theme preview so we
+	// can revert.
 	preThemeStyles *styles.Styles
 
 	// program is the running Bubble Tea program, set via SetProgram. It is
@@ -694,6 +700,13 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	// anything draws.
 	keyhint.Configure(com.Config())
 
+	baseStyles := *com.Styles
+	isTransparent := com.Config() != nil && com.Config().Options != nil && com.Config().Options.TUI.IsTransparent()
+	if isTransparent {
+		*com.Styles = baseStyles.WithTransparentBackground()
+		common.InvalidateStyleCaches()
+	}
+
 	// Read the live config on every lookup so a reload that changes a
 	// plugin's tool is picked up by the next render.
 	chat.CustomToolLookup = func(name string) (config.CustomToolConfig, bool) {
@@ -770,6 +783,8 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 		initialSessionID:    initialSessionID,
 		continueLastSession: continueLast,
 		skillStates:         skills.GetLatestStates(),
+		baseStyles:          &baseStyles,
+		isTransparent:       isTransparent,
 	}
 
 	status := NewStatus(com, ui)
@@ -829,8 +844,6 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 
 	// disable indeterminate progress bar
 	ui.progressBarEnabled = opts.Progress == nil || *opts.Progress
-	// enable transparent mode
-	ui.isTransparent = opts.TUI.IsTransparent()
 	// enable mouse support (default on)
 	ui.mouseEnabled = opts.TUI.Mouse == nil || *opts.TUI.Mouse
 
@@ -2068,8 +2081,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case transparencyToggledMsg:
 		// The user's choice wins over a host theme's override.
-		m.isTransparent = msg.transparent
 		m.hostTheme.transparent = false
+		m.setTransparent(msg.transparent)
 		status := "disabled"
 		if msg.transparent {
 			status = "enabled"
@@ -3084,9 +3097,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			cmds = append(cmds, util.ReportError(err))
 			break
 		}
-		m.applyTheme(newStyles)
-		m.preThemeStyles = nil
-		m.userAppliedTheme()
+		m.applyUserTheme(newStyles)
 		cmds = append(cmds, util.ReportInfo("Theme switched to "+themeName))
 		m.userThemeSelected = true
 		m.dialog.CloseDialog(dialog.ThemeID)
@@ -3140,9 +3151,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 				cmds = append(cmds, util.ReportError(err))
 				break
 			}
-			m.applyTheme(newStyles)
-			m.preThemeStyles = nil
-			m.userAppliedTheme()
+			m.applyUserTheme(newStyles)
 		}
 		cmds = append(cmds, util.ReportInfo("Theme saved"))
 		m.dialog.CloseDialog(dialog.ThemeEditorID)
@@ -3170,11 +3179,9 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		// built-in so the change is visible immediately.
 		if strings.EqualFold(common.ThemeNameFromConfig(m.com.Config()), msg.Name) {
 			if newStyles, err := styles.LoadTheme(msg.Name); err == nil {
-				m.applyTheme(newStyles)
-				// A preview snapshot holds the styles from before the
-				// revert; esc must not bring them back.
-				m.preThemeStyles = nil
-				m.userAppliedTheme()
+				// Drops any preview snapshot too so esc does not bring back
+				// the styles from before the revert.
+				m.applyUserTheme(newStyles)
 			}
 		}
 		cmds = append(cmds, util.ReportInfo("Reverted "+msg.Name+" to its built-in colors"))
@@ -3255,9 +3262,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 				cmds = append(cmds, util.ReportError(err))
 				break
 			}
-			m.applyTheme(newStyles)
-			m.preThemeStyles = nil
-			m.userAppliedTheme()
+			m.applyUserTheme(newStyles)
 		}
 		cmds = append(cmds, util.ReportInfo("Deleted theme "+msg.Name))
 		m.dialog.CloseDialog(dialog.ThemeID)
@@ -6343,21 +6348,47 @@ func (m *UI) applyThemeForProvider(providerID string) {
 	m.applyTheme(styles.ThemeForKey(key))
 }
 
-// applyTheme replaces the active styles with the given theme, drops the
-// shared style caches, and refreshes every component that caches style
-// data.
+// baseThemeStyles returns the active theme's opaque styles, falling back to
+// m.com.Styles when a UI was constructed without going through [New].
+func (m *UI) baseThemeStyles() styles.Styles {
+	if m.baseStyles != nil {
+		return *m.baseStyles
+	}
+	return *m.com.Styles
+}
+
+// setTransparent updates transparent mode and re-applies the active theme
+// when the mode changes so panel backgrounds and cached renders stay in sync.
+func (m *UI) setTransparent(enabled bool) {
+	if m.isTransparent == enabled {
+		return
+	}
+	m.isTransparent = enabled
+	m.applyTheme(m.baseThemeStyles())
+}
+
+// applyTheme replaces the active styles with the given opaque theme,
+// applies transparent-background stripping when transparent mode is active,
+// drops the shared style caches, and refreshes every component that caches
+// style data.
 func (m *UI) applyTheme(s styles.Styles) {
+	base := s
+	m.baseStyles = &base
+	if m.isTransparent {
+		s = s.WithTransparentBackground()
+	}
 	*m.com.Styles = s
 	common.InvalidateStyleCaches()
 	m.refreshStyles()
 	m.chat.Restyle()
 }
 
-// previewTheme shows a theme from an open theme dialog, saving the theme in
-// effect beforehand so closing the dialog can restore it.
+// previewTheme shows a theme from an open theme dialog, saving the opaque
+// theme in effect beforehand so closing the dialog can restore it.
 func (m *UI) previewTheme(s styles.Styles) {
 	if m.preThemeStyles == nil {
-		saved := m.com.Styles.Clone()
+		base := m.baseThemeStyles()
+		saved := base.Clone()
 		m.preThemeStyles = &saved
 	}
 	m.applyTheme(s)

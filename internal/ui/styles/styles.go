@@ -827,6 +827,77 @@ func (s *Styles) Clone() Styles {
 	return clone
 }
 
+// WithTransparentBackground returns a copy of s with the viewport and panel
+// backgrounds cleared so the terminal background shows through in
+// transparent mode. Intentional highlight backgrounds, such as inline-code
+// chips, headings, diff insert/delete tints, badges, buttons, and
+// selections, are preserved.
+func (s Styles) WithTransparentBackground() Styles {
+	s.Background = nil
+
+	// Thinking panels and quiet markdown (also used for markdown tool output).
+	s.Messages.ThinkingBox = s.Messages.ThinkingBox.UnsetBackground()
+	s.QuietMarkdown = clearQuietMarkdownBackgrounds(s.QuietMarkdown)
+
+	// Tool output panels.
+	s.Tool.ContentLine = s.Tool.ContentLine.UnsetBackground()
+	s.Tool.ContentTruncation = s.Tool.ContentTruncation.UnsetBackground()
+	s.Tool.ContentCodeLine = s.Tool.ContentCodeLine.UnsetBackground()
+	s.Tool.ContentCodeTruncation = s.Tool.ContentCodeTruncation.UnsetBackground()
+	s.Tool.ContentCodeBg = nil
+	s.Tool.ContentBg = s.Tool.ContentBg.UnsetBackground()
+	s.Tool.ContentLineNumber = s.Tool.ContentLineNumber.UnsetBackground()
+	s.Tool.DiffTruncation = s.Tool.DiffTruncation.UnsetBackground()
+
+	// Neutral diff surfaces (insert/delete lines keep their tint).
+	s.Diff.DividerLine.LineNumber = s.Diff.DividerLine.LineNumber.UnsetBackground()
+	s.Diff.DividerLine.Code = s.Diff.DividerLine.Code.UnsetBackground()
+	s.Diff.MissingLine.LineNumber = s.Diff.MissingLine.LineNumber.UnsetBackground()
+	s.Diff.MissingLine.Code = s.Diff.MissingLine.Code.UnsetBackground()
+	s.Diff.EqualLine.LineNumber = s.Diff.EqualLine.LineNumber.UnsetBackground()
+	s.Diff.EqualLine.Code = s.Diff.EqualLine.Code.UnsetBackground()
+	s.Diff.Filename.LineNumber = s.Diff.Filename.LineNumber.UnsetBackground()
+	s.Diff.Filename.Code = s.Diff.Filename.Code.UnsetBackground()
+
+	return s
+}
+
+// clearQuietMarkdownBackgrounds removes the uniform panel background from
+// every quiet-markdown element while keeping inline-code chips intact.
+func clearQuietMarkdownBackgrounds(cfg ansi.StyleConfig) ansi.StyleConfig {
+	cfg.Document.BackgroundColor = nil
+	cfg.BlockQuote.BackgroundColor = nil
+	cfg.Paragraph.BackgroundColor = nil
+	cfg.List.BackgroundColor = nil
+	cfg.Heading.BackgroundColor = nil
+	cfg.H1.BackgroundColor = nil
+	cfg.H2.BackgroundColor = nil
+	cfg.H3.BackgroundColor = nil
+	cfg.H4.BackgroundColor = nil
+	cfg.H5.BackgroundColor = nil
+	cfg.H6.BackgroundColor = nil
+	cfg.Text.BackgroundColor = nil
+	cfg.Strikethrough.BackgroundColor = nil
+	cfg.Emph.BackgroundColor = nil
+	cfg.Strong.BackgroundColor = nil
+	cfg.HorizontalRule.BackgroundColor = nil
+	cfg.Item.BackgroundColor = nil
+	cfg.Enumeration.BackgroundColor = nil
+	cfg.Task.BackgroundColor = nil
+	cfg.Link.BackgroundColor = nil
+	cfg.LinkText.BackgroundColor = nil
+	cfg.Image.BackgroundColor = nil
+	cfg.ImageText.BackgroundColor = nil
+	cfg.CodeBlock.BackgroundColor = nil
+	cfg.Table.BackgroundColor = nil
+	cfg.DefinitionList.BackgroundColor = nil
+	cfg.DefinitionTerm.BackgroundColor = nil
+	cfg.DefinitionDescription.BackgroundColor = nil
+	cfg.HTMLBlock.BackgroundColor = nil
+	cfg.HTMLSpan.BackgroundColor = nil
+	return cfg
+}
+
 // cloneStyleConfig deep-copies an ansi.StyleConfig by JSON round-tripping.
 //
 // NOTE: This assumes ansi.StyleConfig remains fully JSON-round-trippable.

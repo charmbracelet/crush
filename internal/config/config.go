@@ -585,6 +585,7 @@ type Options struct {
 	// verbatim. After defaulting the stored value is always absolute.
 	DataDirectory             string       `json:"data_directory,omitempty" jsonschema:"description=Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.,default=.crush,example=.crush"`
 	DisabledTools             []string     `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=bash,example=sourcegraph"`
+	EnabledTools              []string     `json:"enabled_tools,omitempty" jsonschema:"description=Opt-in built-in tools to give the agent. Only the LSP refactoring and lookup tools are opt-in.,example=lsp_rename,example=lsp_replace_symbol"`
 	DisableProviderAutoUpdate bool         `json:"disable_provider_auto_update,omitempty" jsonschema:"description=Disable providers auto-update,default=false"`
 	DisableSubagents          bool         `json:"disable_subagents,omitempty" jsonschema:"description=Prevent agents from starting subagents. Removes the agent\\, agent_dispatch\\, agent_send\\, agent_status\\, agent_stop\\, and agentic_fetch tools,default=false"`
 	DisableDefaultProviders   bool         `json:"disable_default_providers,omitempty" jsonschema:"description=Ignore all default/embedded providers. When enabled\\, providers must be fully specified in the config file with base_url\\, models\\, and api_key - no merging with defaults occurs,default=false"`
@@ -1488,6 +1489,22 @@ func allToolNames() []string {
 	}
 }
 
+// optInToolNames are built-in tools left out unless enabled_tools names
+// them. Real sessions call them rarely and they fail often, so most agents
+// would pay for their descriptions on every request without using them.
+var optInToolNames = []string{
+	"lsp_call_hierarchy",
+	"lsp_definition",
+	"lsp_references",
+	"lsp_rename",
+	"lsp_replace_symbol",
+	"lsp_restart",
+	"lsp_symbols",
+}
+
+// OptInToolNames returns the built-in tools enabled_tools can turn on.
+func OptInToolNames() []string { return slices.Clone(optInToolNames) }
+
 // subagentToolNames are the tools that start or manage subagents.
 var subagentToolNames = []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "agentic_fetch"}
 
@@ -1506,9 +1523,8 @@ func resolveReadOnlyTools(tools []string) []string {
 }
 
 func resolvePlanTools(tools []string) []string {
-	// The read-only LSP lookups mirror the task agent's tool set: planning
-	// needs symbol navigation just as much as research does. Both
-	// delegation styles are listed; the coordinator keeps whichever one
+	// The read-only LSP lookups apply only when enabled_tools turns them on.
+	// Both delegation styles are listed; the coordinator keeps whichever one
 	// suits the run mode.
 	planTools := []string{
 		"agent",
@@ -1549,10 +1565,11 @@ func filterSlice(data []string, mask []string, include bool) []string {
 }
 
 func (c *Config) SetupAgents() {
-	disabled := c.Options.DisabledTools
+	disabled := slices.Clone(c.Options.DisabledTools)
 	if c.Options.DisableSubagents {
-		disabled = append(slices.Clone(disabled), subagentToolNames...)
+		disabled = append(disabled, subagentToolNames...)
 	}
+	disabled = append(disabled, filterSlice(optInToolNames, c.Options.EnabledTools, false)...)
 	// Custom tools join the coder's list only: the task and plan agents
 	// filter to fixed read-only sets, so they never see them.
 	allowedTools := resolveAllowedTools(append(allToolNames(), c.enabledCustomToolNames()...), disabled)

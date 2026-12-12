@@ -29,6 +29,7 @@ func TestCoderPromptRespectsDisabledEditTools(t *testing.T) {
 
 	cfg, err := config.Init(t.Context(), env.workingDir, "", false)
 	require.NoError(t, err)
+	cfg.Config().Options.EnabledTools = config.OptInToolNames()
 
 	buildPrompt := func(t *testing.T, disabled []string) string {
 		t.Helper()

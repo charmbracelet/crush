@@ -88,6 +88,21 @@ option context-path CRUSH.md`
 	require.Equal(t, "CRUSH.md", paths[1])
 }
 
+// TestOption_EnableTool verifies that enable-tool appends to enabled_tools.
+func TestOption_EnableTool(t *testing.T) {
+	t.Parallel()
+
+	script := `option enable-tool lsp_rename
+option enable-tool lsp_symbols`
+	jsonBytes, err := LoadShellConfig(t.Context(), filepath.Join(t.TempDir(), "crushrc"), []byte(script), nil)
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+	tools := result["options"].(map[string]any)["enabled_tools"].([]any)
+	require.Equal(t, []any{"lsp_rename", "lsp_symbols"}, tools)
+}
+
 func TestOption_Reset(t *testing.T) {
 	t.Parallel()
 

@@ -82,6 +82,8 @@ List Keys:
   global-skill-path string        replace the default global skill
                                    directories (repeatable)
   disable-skill string            hide a skill from the agent
+  enable-tool string              give the agent an opt-in tool (the LSP
+                                   refactoring and lookup tools)
 ```
 
 <code-group>
@@ -171,6 +173,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option skill-path`                  | `options.skills_paths`                      |
 | `option global-skill-path`           | `options.global_skills_paths`               |
 | `option disable-skill`               | `options.disabled_skills`                   |
+| `option enable-tool`                 | `options.enabled_tools`                     |
 | `option prompt <name> <path>`        | `options.prompts.<name>`                    |
 | `option ui compact`                  | `options.tui.compact_mode`                  |
 | `option ui diff`                     | `options.tui.diff_mode`                     |
@@ -267,6 +270,7 @@ Available Keys:
   skill-path            clear additional skill directories
   global-skill-path     restore the default global skill directories
   disable-skill         clear disabled skill names
+  enable-tool           clear enabled opt-in tools
 ```
 
 `option reset` is most useful after a `source`, to drop values a shared base

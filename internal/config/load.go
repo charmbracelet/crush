@@ -1876,6 +1876,11 @@ var customToolParam = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 // A tool that only carries overrides, such as a crushrc turning off a tool
 // whose plugin is gone, is dropped with a warning instead.
 func (c *Config) ValidateCustomTools() error {
+	for _, name := range c.Options.EnabledTools {
+		if !slices.Contains(optInToolNames, name) {
+			slog.Warn("Ignoring enabled_tools entry that is not an opt-in tool", "tool", name, "opt_in", strings.Join(optInToolNames, ", "))
+		}
+	}
 	builtin := allToolNames()
 	for name, t := range c.CustomTools {
 		if overridesOnly(t) {

@@ -60,7 +60,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 37524
+    content_length: 37363
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -439,9 +439,7 @@ interactions:
       a file by exact find-and-replace; can also create or delete content. If old_string
       differs from the file only in whitespace, the matching lines are still edited
       and new_string is re-indented to the file's style; the response says when this
-      happened, so verify the result. For whole-function/method/type replacements
-      prefer `lsp_replace_symbol` (no whitespace matching needed). For renames prefer
-      `lsp_rename` (semantic, cross-file). For large edits use write.\\n\",\"name\":\"edit\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"The
+      happened, so verify the result. For large edits use write.\\n\",\"name\":\"edit\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"The
       absolute path to the file to modify\",\"type\":\"string\"},\"new_string\":{\"description\":\"The
       text to replace it with\",\"type\":\"string\"},\"old_string\":{\"description\":\"The
       text to replace\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace
@@ -588,7 +586,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 38001
+    content_length: 37840
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -970,9 +968,7 @@ interactions:
       a file by exact find-and-replace; can also create or delete content. If old_string
       differs from the file only in whitespace, the matching lines are still edited
       and new_string is re-indented to the file's style; the response says when this
-      happened, so verify the result. For whole-function/method/type replacements
-      prefer `lsp_replace_symbol` (no whitespace matching needed). For renames prefer
-      `lsp_rename` (semantic, cross-file). For large edits use write.\\n\",\"name\":\"edit\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"The
+      happened, so verify the result. For large edits use write.\\n\",\"name\":\"edit\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"The
       absolute path to the file to modify\",\"type\":\"string\"},\"new_string\":{\"description\":\"The
       text to replace it with\",\"type\":\"string\"},\"old_string\":{\"description\":\"The
       text to replace\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace
@@ -1085,7 +1081,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 38464
+    content_length: 38303
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -1471,9 +1467,7 @@ interactions:
       a file by exact find-and-replace; can also create or delete content. If old_string
       differs from the file only in whitespace, the matching lines are still edited
       and new_string is re-indented to the file's style; the response says when this
-      happened, so verify the result. For whole-function/method/type replacements
-      prefer `lsp_replace_symbol` (no whitespace matching needed). For renames prefer
-      `lsp_rename` (semantic, cross-file). For large edits use write.\\n\",\"name\":\"edit\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"The
+      happened, so verify the result. For large edits use write.\\n\",\"name\":\"edit\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"The
       absolute path to the file to modify\",\"type\":\"string\"},\"new_string\":{\"description\":\"The
       text to replace it with\",\"type\":\"string\"},\"old_string\":{\"description\":\"The
       text to replace\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace

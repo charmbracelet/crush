@@ -33,6 +33,7 @@ func TestPlanPromptListsConfiguredTools(t *testing.T) {
 
 	cfg, err := config.Init(t.Context(), env.workingDir, "", false)
 	require.NoError(t, err)
+	cfg.Config().Options.EnabledTools = config.OptInToolNames()
 	cfg.SetupAgents()
 
 	// buildPrompt renders the plan prompt as the coordinator would for the

@@ -286,6 +286,7 @@ var optionSpecs = map[string]optionSpec{
 	"skill-path":          {jsonKey: "skills_paths", kind: optList},
 	"global-skill-path":   {jsonKey: "global_skills_paths", kind: optList},
 	"disable-skill":       {jsonKey: "disabled_skills", kind: optList},
+	"enable-tool":         {jsonKey: "enabled_tools", kind: optList},
 }
 
 // uiBoolKeys maps boolean "option ui" keys to their options.tui JSON keys.

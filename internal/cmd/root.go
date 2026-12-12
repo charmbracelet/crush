@@ -61,6 +61,17 @@ var clientHost string
 // [takeResumeToken].
 var resumeToken string
 
+// newAuthedClient returns a client for the server at hostURL that sends the
+// token in $CRUSH_SERVER_AUTH_TOKEN, if set.
+func newAuthedClient(path string, hostURL *url.URL) (*client.Client, error) {
+	c, err := client.NewClient(path, hostURL.Scheme, hostURL.Host)
+	if err != nil {
+		return nil, err
+	}
+	c.SetAuthToken(strings.TrimSpace(os.Getenv(server.TokenEnv)))
+	return c, nil
+}
+
 // spawnedServerEnv marks a server that a client process started on its
 // behalf. Such a server shuts itself down once idle so it cannot outlive
 // the client; a server started explicitly with `crush server` has no such
@@ -654,7 +665,7 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 		return nil, nil, nil, err
 	}
 
-	c, err := client.NewClient(cwd, hostURL.Scheme, hostURL.Host)
+	c, err := newAuthedClient(cwd, hostURL)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1186,7 +1197,7 @@ var versionCheckTimeout = 5 * time.Second
 // It returns restarted=true only when the server accepted the shutdown and
 // the caller must spawn a replacement.
 func restartIfStale(cmd *cobra.Command, hostURL *url.URL) (restarted bool, err error) {
-	c, err := client.NewClient("", hostURL.Scheme, hostURL.Host)
+	c, err := newAuthedClient("", hostURL)
 	if err != nil {
 		return false, err
 	}

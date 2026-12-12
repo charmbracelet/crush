@@ -29,6 +29,7 @@ type Client struct {
 	network  string
 	addr     string
 	clientID string
+	token    string
 }
 
 // DefaultClient creates a new [Client] connected to the default server address.
@@ -64,6 +65,12 @@ func NewClient(path, network, address string) (*Client, error) {
 	return c, nil
 }
 
+// SetAuthToken makes the client send token as a bearer token. An empty token
+// sends none.
+func (c *Client) SetAuthToken(token string) {
+	c.token = token
+}
+
 // Path returns the client's workspace filesystem path.
 func (c *Client) Path() string {
 	return c.path
@@ -83,6 +90,9 @@ func (c *Client) GetGlobalConfig(ctx context.Context) (*config.Config, error) {
 		return nil, err
 	}
 	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return nil, err
+	}
 	if err := json.NewDecoder(rsp.Body).Decode(&cfg); err != nil {
 		return nil, err
 	}
@@ -110,6 +120,9 @@ func (c *Client) VersionInfo(ctx context.Context) (*proto.VersionInfo, error) {
 		return nil, err
 	}
 	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return nil, err
+	}
 	if err := json.NewDecoder(rsp.Body).Decode(&vi); err != nil {
 		return nil, err
 	}
@@ -287,6 +300,10 @@ func (c *Client) buildReq(ctx context.Context, method, url string, body io.Reade
 
 	for k, v := range headers {
 		r.Header[http.CanonicalHeaderKey(k)] = v
+	}
+
+	if c.token != "" {
+		r.Header.Set("Authorization", "Bearer "+c.token)
 	}
 
 	r.URL.Scheme = "http"

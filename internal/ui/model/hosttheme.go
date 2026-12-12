@@ -106,23 +106,42 @@ func (m *UI) handleHostThemeStyles(msg hostThemeStylesMsg) tea.Cmd {
 		return util.ReportError(fmt.Errorf("apply host theme %q: %w", msg.theme.Name, msg.err))
 	}
 
+	prevTransparent := m.isTransparent
+	if msg.theme != nil && msg.theme.Transparent != nil {
+		m.isTransparent = *msg.theme.Transparent
+		m.hostTheme.transparent = true
+	} else if m.hostTheme.transparent {
+		m.hostTheme.transparent = false
+		m.isTransparent = m.configTransparent()
+	}
+	m.hostTheme.active = msg.theme != nil
+
 	if m.preThemeStyles != nil {
 		// A theme preview is open: make the host's styles the ones it
 		// reverts to, so esc lands on them rather than on stale ones.
 		s := msg.styles
 		m.preThemeStyles = &s
+		if m.isTransparent != prevTransparent {
+			m.applyTheme(m.baseThemeStyles())
+		}
 	} else {
 		m.applyTheme(msg.styles)
 	}
-	m.hostTheme.active = msg.theme != nil
-
-	if msg.theme != nil && msg.theme.Transparent != nil {
-		m.isTransparent = *msg.theme.Transparent
-		m.hostTheme.transparent = true
-	} else {
-		m.restoreConfigTransparency()
-	}
 	return nil
+}
+
+// applyUserTheme applies a theme the user picked inside Crush in a single
+// restyle pass, ending any active host theme and its transparency override
+// before updating the styles.
+func (m *UI) applyUserTheme(s styles.Styles) {
+	m.hostTheme.active = false
+	m.hostTheme.seq++
+	if m.hostTheme.transparent {
+		m.hostTheme.transparent = false
+		m.isTransparent = m.configTransparent()
+	}
+	m.preThemeStyles = nil
+	m.applyTheme(s)
 }
 
 // userAppliedTheme records that the user applied a theme inside Crush. It
@@ -135,6 +154,13 @@ func (m *UI) userAppliedTheme() {
 	m.restoreConfigTransparency()
 }
 
+// configTransparent reports whether the active config enables transparent
+// background mode.
+func (m *UI) configTransparent() bool {
+	cfg := m.com.Config()
+	return cfg != nil && cfg.Options != nil && cfg.Options.TUI.IsTransparent()
+}
+
 // restoreConfigTransparency hands the background transparency back to the
 // config when it follows a host override.
 func (m *UI) restoreConfigTransparency() {
@@ -142,6 +168,5 @@ func (m *UI) restoreConfigTransparency() {
 		return
 	}
 	m.hostTheme.transparent = false
-	cfg := m.com.Config()
-	m.isTransparent = cfg != nil && cfg.Options != nil && cfg.Options.TUI.IsTransparent()
+	m.setTransparent(m.configTransparent())
 }

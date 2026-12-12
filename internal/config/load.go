@@ -241,6 +241,14 @@ func migrateCatwalkV2Model(model map[string]any) bool {
 // Load loads the configuration from the default paths and returns a
 // ConfigStore that owns both the pure-data Config and all runtime state.
 func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigStore, error) {
+	return LoadWithManaged(ctx, workingDir, dataDir, debug, nil)
+}
+
+// LoadWithManaged is [Load] for a store that consults managed provider
+// credentials (see ManagedCredentials) from the start, so a provider that
+// is only configured through a pushed credential takes part in provider
+// and model resolution like any other.
+func LoadWithManaged(ctx context.Context, workingDir, dataDir string, debug bool, managed *ManagedCredentials) (*ConfigStore, error) {
 	// The CRUSH_DATA_DIR env var overrides the per-project data directory
 	// when no --data-dir flag is given. Relative paths resolve against the
 	// working directory, like the data_directory config option.
@@ -265,6 +273,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		workspacePath:  filepath.Join(cfg.Options.DataDirectory, fmt.Sprintf("%s.json", appName)),
 		loadedPaths:    loadedPaths,
 	}
+	store.managed.Store(managed)
 
 	if debug {
 		cfg.Options.Debug = true
@@ -361,6 +370,8 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	if err := cfg.configureProviders(ctx, store, env, valueResolver, store.knownProviders); err != nil {
 		return nil, fmt.Errorf("failed to configure providers: %w", err)
 	}
+	// Managed credentials take part in model resolution below.
+	store.syncAllManagedLocked(cfg)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -609,7 +620,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 				prepared.APIKeyTemplate = apiKey
 			} else {
 				v, err := resolver.ResolveValue(p.APIKey)
-				if v == "" || err != nil {
+				if (v == "" || err != nil) && !store.keepManaged(&prepared) {
 					if configExists {
 						slog.Warn("Skipping Hyper provider due to missing API key", "provider", p.ID)
 						c.Providers.Del(string(p.ID))
@@ -626,7 +637,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			}
 			// if the provider api or endpoint are missing we skip them
 			v, err := resolver.ResolveValue(p.APIKey)
-			if v == "" || err != nil {
+			if (v == "" || err != nil) && !store.keepManaged(&prepared) {
 				if configExists {
 					slog.Warn("Skipping provider due to missing API key", "provider", p.ID)
 					c.Providers.Del(string(p.ID))
@@ -721,7 +732,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			c.Providers.Del(id)
 			continue
 		}
-		if providerConfig.UsesOAuth() && !providerConfig.Auth.Usable() {
+		if providerConfig.DeclaresOAuth() && !providerConfig.Auth.Usable() {
 			slog.Warn(
 				"Skipping custom provider whose OAuth configuration names no authorization server",
 				"provider", id,
@@ -731,7 +742,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			continue
 		}
 		apiKey, err := resolver.ResolveValue(providerConfig.APIKey)
-		if (apiKey == "" || err != nil) && !providerConfig.UsesOAuth() {
+		if (apiKey == "" || err != nil) && !providerConfig.DeclaresOAuth() {
 			slog.Warn("Provider is missing API key, this might be OK for local providers", "provider", id)
 		}
 		baseURL, err := resolver.ResolveValue(providerConfig.BaseURL)
@@ -759,7 +770,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		}
 
 		if len(providerConfig.Models) == 0 {
-			if providerConfig.UsesOAuth() {
+			if providerConfig.DeclaresOAuth() {
 				// An unsigned-in provider cannot list its models: the
 				// catalog is behind the credential. Keeping it is what
 				// makes the sign-in reachable, and the reload after a

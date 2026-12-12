@@ -213,15 +213,18 @@ func TestHyperSync_GetCacheStoreError(t *testing.T) {
 // catalog refresh renews the login before asking.
 func TestFreshOAuthTokenRenewsExpiredLogin(t *testing.T) {
 	t.Parallel()
+	stale := &oauth.Token{AccessToken: "stale-at", RefreshToken: "rt", ExpiresAt: 1}
+	configPath := filepath.Join(t.TempDir(), "crush.json")
+	writeTokenToDisk(t, configPath, stale)
 	providers := csync.NewMap[string, ProviderConfig]()
 	providers.Set("hyper", ProviderConfig{
 		ID:         "hyper",
 		APIKey:     "stale-at",
-		OAuthToken: &oauth.Token{AccessToken: "stale-at", RefreshToken: "rt", ExpiresAt: 1},
+		OAuthToken: stale,
 	})
 	store := &ConfigStore{
 		config:         &Config{Providers: providers},
-		globalDataPath: filepath.Join(t.TempDir(), "crush.json"),
+		globalDataPath: configPath,
 		exchangeToken: func(context.Context, string, string) (*oauth.Token, error) {
 			return &oauth.Token{AccessToken: "fresh-at", RefreshToken: "rt2", ExpiresAt: time.Now().Add(time.Hour).Unix()}, nil
 		},

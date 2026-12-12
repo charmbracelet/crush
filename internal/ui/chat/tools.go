@@ -1454,8 +1454,8 @@ func formatNonZero(value int) string {
 	return fmt.Sprintf("%d", value)
 }
 
-// toolOutputMultiEditDiffContent renders a diff with optional failed edits note.
-func toolOutputMultiEditDiffContent(sty *styles.Styles, file string, meta tools.MultiEditResponseMetadata, totalEdits, width int, expanded bool) string {
+// toolOutputMultiEditDiffContent renders a successful multiedit's diff.
+func toolOutputMultiEditDiffContent(sty *styles.Styles, file string, meta tools.MultiEditResponseMetadata, width int, expanded bool) string {
 	bodyWidth := width - toolBodyLeftPaddingTotal
 
 	formatter := fileDiff(sty, file, meta.Diff, meta.OldContent, meta.NewContent).
@@ -1472,14 +1472,6 @@ func toolOutputMultiEditDiffContent(sty *styles.Styles, file string, meta tools.
 			Width(bodyWidth).
 			Render(fmt.Sprintf(assistantMessageTruncateFormat, hidden))
 		formatted = truncMsg + "\n" + formatted
-	}
-
-	// Add failed edits note if any exist.
-	if len(meta.EditsFailed) > 0 {
-		noteTag := sty.Tool.NoteTag.Render("Note")
-		noteMsg := fmt.Sprintf("%d of %d edits succeeded", meta.EditsApplied, totalEdits)
-		note := fmt.Sprintf("%s %s", noteTag, sty.Tool.NoteMessage.Render(noteMsg))
-		formatted = formatted + "\n\n" + note
 	}
 
 	return sty.Tool.Body.Render(formatted)

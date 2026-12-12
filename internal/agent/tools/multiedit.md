@@ -1,1 +1,1 @@
-Apply multiple find-and-replace edits to a single file in one operation; edits run sequentially. Prefer over edit for multiple changes to the same file. Same exact-match rules as edit apply.
+Apply multiple find-and-replace edits to a single file in one operation; edits run sequentially and are all-or-nothing: if any edit fails, none are written. Prefer over edit for multiple changes to the same file. Same exact-match rules as edit apply.

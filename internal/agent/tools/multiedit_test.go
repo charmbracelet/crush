@@ -261,6 +261,8 @@ func TestMultiEditAllEditsFail(t *testing.T) {
 	require.Equal(t, content, currentContent, "Content should be unchanged")
 }
 
+// TestProcessMultiEditExistingFilePartialFailure verifies that one failed
+// edit leaves the file exactly as it was and names the edit that failed.
 func TestProcessMultiEditExistingFilePartialFailure(t *testing.T) {
 	t.Parallel()
 
@@ -286,21 +288,23 @@ func TestProcessMultiEditExistingFilePartialFailure(t *testing.T) {
 
 	resp, err := processMultiEditExistingFile(edit, params, fantasy.ToolCall{ID: "call"})
 	require.NoError(t, err)
-	require.False(t, resp.IsError)
-	require.Contains(t, resp.Content, "Applied 1 of 2 edits")
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "1 of 2 edits did not apply, so none were written")
+	require.Contains(t, resp.Content, "edit 2:")
 
 	content, err := os.ReadFile(filePath)
 	require.NoError(t, err)
-	require.Equal(t, "one\nTWO\nthree\n", string(content))
+	require.Equal(t, "one\ntwo\nthree\n", string(content), "the applied edit is not written either")
 
 	var meta MultiEditResponseMetadata
 	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
-	require.Equal(t, 1, meta.EditsApplied)
+	require.Zero(t, meta.EditsApplied)
 	require.Len(t, meta.EditsFailed, 1)
 	require.Equal(t, 2, meta.EditsFailed[0].Index)
-	require.Equal(t, "--- a/test.txt\n+++ b/test.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n", meta.Diff)
 }
 
+// TestProcessMultiEditWithCreationPartialFailure verifies that a failed edit
+// in a creating call creates no file at all.
 func TestProcessMultiEditWithCreationPartialFailure(t *testing.T) {
 	t.Parallel()
 
@@ -326,17 +330,15 @@ func TestProcessMultiEditWithCreationPartialFailure(t *testing.T) {
 
 	resp, err := processMultiEditWithCreation(edit, params, fantasy.ToolCall{ID: "call"})
 	require.NoError(t, err)
-	require.False(t, resp.IsError)
-	require.Contains(t, resp.Content, "File created with 2 of 3 edits")
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "1 of 3 edits did not apply")
+	require.Contains(t, resp.Content, "edit 3:")
 
-	content, err := os.ReadFile(filePath)
-	require.NoError(t, err)
-	require.Equal(t, "one\nTWO\nthree\n", string(content))
+	_, err = os.Stat(filePath)
+	require.True(t, os.IsNotExist(err), "no file is created")
 
 	var meta MultiEditResponseMetadata
 	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
-	require.Equal(t, 2, meta.EditsApplied)
 	require.Len(t, meta.EditsFailed, 1)
 	require.Equal(t, 3, meta.EditsFailed[0].Index)
-	require.Equal(t, "--- a/nested/test.txt\n+++ b/nested/test.txt\n@@ -0,0 +1,3 @@\n+one\n+TWO\n+three\n", meta.Diff)
 }

@@ -44,8 +44,10 @@ type FailedEdit struct {
 }
 
 type MultiEditResponseMetadata struct {
-	Additions    int          `json:"additions"`
-	Removals     int          `json:"removals"`
+	Additions int `json:"additions"`
+	Removals  int `json:"removals"`
+	// EditsApplied is every edit on success, since edits apply all or none;
+	// it stays for clients that read it.
 	EditsApplied int          `json:"edits_applied"`
 	EditsFailed  []FailedEdit `json:"edits_failed,omitempty"`
 	// Diff is the unified diff of the change; see EditResponseMetadata.
@@ -171,6 +173,9 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 	}
 	currentContent, failedEdits, whitespaceCorrected := applyEditsToContent(edits[0].NewString, edits[1:], 1)
 	failedEdits = asWritten(failedEdits, params.Edits)
+	if len(failedEdits) > 0 {
+		return failedEditsResponse(failedEdits, len(params.Edits)), nil
+	}
 
 	// Get session and message IDs
 	sessionID := GetSessionFromContext(edit.ctx)
@@ -182,13 +187,7 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 	patch, additions, removals := diff.GenerateDiff("", currentContent, strings.TrimPrefix(params.FilePath, edit.workingDir))
 
 	shown, scope, _ := edit.root.Scope(params.FilePath)
-	editsApplied := len(params.Edits) - len(failedEdits)
-	var description string
-	if len(failedEdits) > 0 {
-		description = fmt.Sprintf("Create file %s with %d of %d edits (%d failed)", shown, editsApplied, len(params.Edits), len(failedEdits))
-	} else {
-		description = fmt.Sprintf("Create file %s with %d edits", shown, editsApplied)
-	}
+	description := fmt.Sprintf("Create file %s with %d edits", shown, len(params.Edits))
 	p, err := edit.permissions.Request(edit.ctx, permission.CreatePermissionRequest{
 		SessionID:   sessionID,
 		Path:        scope,
@@ -210,8 +209,7 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 			Diff:         patch,
 			Additions:    additions,
 			Removals:     removals,
-			EditsApplied: editsApplied,
-			EditsFailed:  failedEdits,
+			EditsApplied: len(params.Edits),
 		}), nil
 	}
 
@@ -232,13 +230,7 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 
 	edit.filetracker.RecordRead(edit.ctx, sessionID, params.FilePath)
 
-	var message string
-	if len(failedEdits) > 0 {
-		message = fmt.Sprintf("File created with %d of %d edits: %s (%d edit(s) failed)", editsApplied, len(params.Edits), params.FilePath, len(failedEdits))
-	} else {
-		message = fmt.Sprintf("File created with %d edits: %s", len(params.Edits), params.FilePath)
-	}
-	message = withWhitespaceNote(message, whitespaceCorrected)
+	message := withWhitespaceNote(fmt.Sprintf("File created with %d edits: %s", len(params.Edits), params.FilePath), whitespaceCorrected)
 
 	return fantasy.WithResponseMetadata(
 		fantasy.NewTextResponse(message),
@@ -246,8 +238,7 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 			Diff:         patch,
 			Additions:    additions,
 			Removals:     removals,
-			EditsApplied: editsApplied,
-			EditsFailed:  failedEdits,
+			EditsApplied: len(params.Edits),
 		},
 	), nil
 }
@@ -267,19 +258,10 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 	}
 	currentContent, failedEdits, whitespaceCorrected := applyEditsToContent(oldContent, edits, 0)
 	failedEdits = asWritten(failedEdits, params.Edits)
-
-	// Check if content actually changed
+	if len(failedEdits) > 0 {
+		return failedEditsResponse(failedEdits, len(params.Edits)), nil
+	}
 	if oldContent == currentContent {
-		// If we have failed edits, report them
-		if len(failedEdits) > 0 {
-			return fantasy.WithResponseMetadata(
-				fantasy.NewTextErrorResponse(fmt.Sprintf("no changes made - all %d edit(s) failed", len(failedEdits))),
-				MultiEditResponseMetadata{
-					EditsApplied: 0,
-					EditsFailed:  failedEdits,
-				},
-			), nil
-		}
 		return fantasy.NewTextErrorResponse("no changes made - all edits resulted in identical content"), nil
 	}
 	if err := redact.Exposes(edit.ctx, oldContent, currentContent); err != nil {
@@ -290,13 +272,7 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 	patch, additions, removals := diff.GenerateDiff(oldContent, currentContent, strings.TrimPrefix(params.FilePath, edit.workingDir))
 
 	shown, scope, _ := edit.root.Scope(params.FilePath)
-	editsApplied := len(params.Edits) - len(failedEdits)
-	var description string
-	if len(failedEdits) > 0 {
-		description = fmt.Sprintf("Apply %d of %d edits to file %s (%d failed)", editsApplied, len(params.Edits), shown, len(failedEdits))
-	} else {
-		description = fmt.Sprintf("Apply %d edits to file %s", editsApplied, shown)
-	}
+	description := fmt.Sprintf("Apply %d edits to file %s", len(params.Edits), shown)
 	p, err := edit.permissions.Request(edit.ctx, permission.CreatePermissionRequest{
 		SessionID:   sessionID,
 		Path:        scope,
@@ -318,8 +294,7 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 			Diff:         patch,
 			Additions:    additions,
 			Removals:     removals,
-			EditsApplied: editsApplied,
-			EditsFailed:  failedEdits,
+			EditsApplied: len(params.Edits),
 		}), nil
 	}
 
@@ -329,13 +304,7 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write file: %s", err)), nil
 	}
 
-	var message string
-	if len(failedEdits) > 0 {
-		message = fmt.Sprintf("Applied %d of %d edits to file: %s (%d edit(s) failed)", editsApplied, len(params.Edits), params.FilePath, len(failedEdits))
-	} else {
-		message = fmt.Sprintf("Applied %d edits to file: %s", len(params.Edits), params.FilePath)
-	}
-	message = withWhitespaceNote(message, whitespaceCorrected)
+	message := withWhitespaceNote(fmt.Sprintf("Applied %d edits to file: %s", len(params.Edits), params.FilePath), whitespaceCorrected)
 
 	return fantasy.WithResponseMetadata(
 		fantasy.NewTextResponse(message),
@@ -343,8 +312,7 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 			Diff:         patch,
 			Additions:    additions,
 			Removals:     removals,
-			EditsApplied: editsApplied,
-			EditsFailed:  failedEdits,
+			EditsApplied: len(params.Edits),
 		},
 	), nil
 }
@@ -373,6 +341,20 @@ func asWritten(failed []FailedEdit, edits []MultiEditOperation) []FailedEdit {
 		failed[i].Edit = edits[f.Index-1]
 	}
 	return failed
+}
+
+// failedEditsResponse refuses the whole call when any edit did not apply,
+// so a file is never left with only some of its edits.
+func failedEditsResponse(failed []FailedEdit, total int) fantasy.ToolResponse {
+	var b strings.Builder
+	fmt.Fprintf(&b, "no changes made: %d of %d edits did not apply, so none were written. Edits after a failed one may fail only because it did not apply. Fix these and resend all edits:", len(failed), total)
+	for _, f := range failed {
+		fmt.Fprintf(&b, "\n- edit %d: %s", f.Index, f.Error)
+	}
+	return fantasy.WithResponseMetadata(
+		fantasy.NewTextErrorResponse(b.String()),
+		MultiEditResponseMetadata{EditsFailed: failed},
+	)
 }
 
 // applyEditToContent applies a single edit, reporting whether it only matched

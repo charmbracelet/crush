@@ -14,7 +14,7 @@ ones that don't:
 | `crush login`  | Same as `crush`.                                                                                                      |
 | `crush run`    | Uses the server only if one is already running. Otherwise it runs locally, so a one-off prompt leaves nothing behind. |
 | `crush logout` | Always goes through a server, even without `CRUSH_CLIENT_SERVER`, and starts one if needed.                           |
-| `crush logs`   | Shows the project log, which client/server mode doesn't write to. Read the server's `crush.log` instead.              |
+| `crush logs`   | Shows entries from the project, client startup, and server logs when those files exist.                               |
 
 `crush run` waits half a second for a running server to answer. If it's slower
 than that, `crush run` works locally instead. If the running server is an old

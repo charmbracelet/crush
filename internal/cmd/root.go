@@ -395,6 +395,10 @@ func clientServerEnabled(opts *config.ExperimentalOptions) bool {
 // environment or --host chose the mode, is the config read a second,
 // lighter way.
 func clientServerMode(cmd *cobra.Command) (bool, *config.ConfigStore, error) {
+	return clientServerModeWithLoader(cmd, loadLocalConfig)
+}
+
+func clientServerModeWithLoader(cmd *cobra.Command, loadConfig func(*cobra.Command) (*config.ConfigStore, error)) (bool, *config.ConfigStore, error) {
 	if cmd.Flags().Changed("host") || os.Getenv("CRUSH_CLIENT_SERVER") != "" {
 		if !useClientServer(cmd) {
 			return false, nil, nil
@@ -411,7 +415,7 @@ func clientServerMode(cmd *cobra.Command) (bool, *config.ConfigStore, error) {
 		return true, nil, nil
 	}
 
-	store, err := loadLocalConfig(cmd)
+	store, err := loadConfig(cmd)
 	if err != nil {
 		return false, nil, err
 	}
@@ -426,13 +430,21 @@ func clientServerMode(cmd *cobra.Command) (bool, *config.ConfigStore, error) {
 // loadLocalConfig loads the full config for the command's working
 // directory.
 func loadLocalConfig(cmd *cobra.Command) (*config.ConfigStore, error) {
+	return loadCommandConfig(cmd, config.Init)
+}
+
+func loadLocalDataConfig(cmd *cobra.Command) (*config.ConfigStore, error) {
+	return loadCommandConfig(cmd, config.LoadForLocalData)
+}
+
+func loadCommandConfig(cmd *cobra.Command, load func(context.Context, string, string, bool) (*config.ConfigStore, error)) (*config.ConfigStore, error) {
 	debug, _ := cmd.Flags().GetBool("debug")
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 	cwd, err := ResolveCwd(cmd)
 	if err != nil {
 		return nil, err
 	}
-	return config.Init(cmd.Context(), cwd, dataDir, debug)
+	return load(cmd.Context(), cwd, dataDir, debug)
 }
 
 // setupWorkspaceWithProgressBar wraps setupWorkspace with an optional

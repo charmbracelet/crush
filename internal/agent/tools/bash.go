@@ -358,6 +358,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 				Coreutils:  coreutils,
 				// Nobody approved this command, so git runs hardened.
 				HardenGit: auto,
+				Protected: permissions.Protected,
 			}
 			return executeBashCommand(ctx, params, shellOpts, spillDir, maxBackgroundJobs, jobs, scope, reporter)
 		},

@@ -37,6 +37,8 @@ func (m *mockPermissionService) AutoApproveSession(sessionID string) {}
 
 func (m *mockPermissionService) InheritAutoApproval(parentSessionID, childSessionID string) {}
 
+func (m *mockPermissionService) Protected(string) bool { return false }
+
 func (m *mockPermissionService) ActiveRequests() []permission.PermissionRequest {
 	return nil
 }

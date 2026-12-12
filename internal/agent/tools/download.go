@@ -97,6 +97,7 @@ func NewDownloadTool(permissions permission.Service, workingDir string, client *
 					// is stable, and narrow the grant to the file itself.
 					Path:        filepath.Dir(realPath),
 					GrantKey:    realPath,
+					Target:      realPath,
 					ToolName:    DownloadToolName,
 					Action:      "download",
 					Description: fmt.Sprintf("Download file from URL: %s to %s", params.URL, shown),

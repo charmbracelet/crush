@@ -216,6 +216,15 @@ func (s *ConfigStore) WorkingDir() string {
 	return s.workingDir
 }
 
+// CredentialFiles returns the files holding the user's logins: the global
+// data config and, under --clean, the real one its logins came from.
+func (s *ConfigStore) CredentialFiles() []string {
+	files := []string{s.globalDataPath, cleanLoginsPath()}
+	files = slices.DeleteFunc(files, func(f string) bool { return f == "" })
+	slices.Sort(files)
+	return slices.Compact(files)
+}
+
 // Resolver returns the variable resolver.
 func (s *ConfigStore) Resolver() VariableResolver {
 	s.writeMu.RLock()

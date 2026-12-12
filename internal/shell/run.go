@@ -241,8 +241,17 @@ func newRunner(opts *Options, stdin io.Reader, stdout, stderr io.Writer) (*inter
 		interp.Interactive(false),
 		interp.Env(expand.ListEnviron(env...)),
 		interp.Dir(opts.WorkingDir),
-		execHandlerOption(opts.BlockFuncs, opts.Coreutils),
+		execHandlerOption(runPolicy{opts.BlockFuncs, opts.Coreutils, opts.Protected}),
+		interp.OpenHandler(protectedOpenHandler(opts.Protected)),
 	)
+}
+
+// runPolicy is what every runner a command spawns must enforce, so a script
+// it runs is held to the same rules.
+type runPolicy struct {
+	blockFuncs []BlockFunc
+	coreutils  CoreutilsMode
+	protected  func(path string) bool
 }
 
 // execHandlerOption returns an interp.RunnerOption that installs the
@@ -255,12 +264,13 @@ func newRunner(opts *Options, stdin io.Reader, stdout, stderr io.Writer) (*inter
 // isolation. Without isolation, shells like zsh that set up job control
 // when sourcing framework files can send SIGINT/SIGTERM to Crush's process
 // group and crash the parent.
-func execHandlerOption(blockFuncs []BlockFunc, coreutils CoreutilsMode) interp.RunnerOption {
+func execHandlerOption(policy runPolicy) interp.RunnerOption {
 	base := processGroupExecHandler(defaultKillTimeout)
 	handler := base
-	for _, mw := range slices.Backward(standardHandlers(base, blockFuncs, coreutils)) {
+	for _, mw := range slices.Backward(standardHandlers(base, policy)) {
 		handler = mw(handler)
 	}
+	handler = protectedHandler(policy.protected)(handler)
 	// ExecHandlers always appends DefaultExecHandler which lacks process
 	// group isolation, so we use the deprecated ExecHandler instead.
 	return interp.ExecHandler(handler)
@@ -352,14 +362,14 @@ type execMiddleware = func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc
 // interpreter, `sh -c`, make, a language runtime — is invisible to it. The
 // block list is a guardrail against invoking something dangerous by
 // accident, not a sandbox.
-func standardHandlers(base interp.ExecHandlerFunc, blockFuncs []BlockFunc, coreutils CoreutilsMode) []execMiddleware {
+func standardHandlers(base interp.ExecHandlerFunc, policy runPolicy) []execMiddleware {
 	handlers := []execMiddleware{
-		blockHandler(blockFuncs),
+		blockHandler(policy.blockFuncs),
 		builtinHandler(),
-		scriptDispatchHandler(base, blockFuncs, coreutils),
+		scriptDispatchHandler(base, policy),
 		gpgHandler(),
 	}
-	if mw := coreutilsHandler(coreutils); mw != nil {
+	if mw := coreutilsHandler(policy.coreutils); mw != nil {
 		handlers = append(handlers, mw)
 	}
 	return handlers

@@ -394,7 +394,7 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 
 	return fantasy.NewParallelAgentTool(
 		AgentDispatchToolName,
-		strings.TrimSpace(agentDispatchToolDescription)+dispatchModelCatalog(c.cfg.Config()),
+		c.agentDispatchDescription(),
 		func(ctx context.Context, params AgentDispatchParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.Prompt == "" {
 				return fantasy.NewTextErrorResponse("prompt is required"), nil
@@ -1003,4 +1003,19 @@ func (c *coordinator) subSessionBusy(sessionID string) bool {
 	c.subSessionsMu.Lock()
 	defer c.subSessionsMu.Unlock()
 	return c.subSessions[sessionID] > 0
+}
+
+// agentDispatchDescription points the model at crush_info for the models it
+// can pick, or lists them inline when crush_info is disabled.
+func (c *coordinator) agentDispatchDescription() string {
+	desc := strings.TrimSpace(agentDispatchToolDescription)
+	if !slices.Contains(c.cfg.Config().Options.DisabledTools, tools.CrushInfoToolName) {
+		return desc
+	}
+	catalog := dispatchModelCatalog(c.cfg.Config())
+	if catalog == "" {
+		return desc
+	}
+	desc = strings.Replace(desc, "call the crush_info tool with `models: true` for", "the list below has", 1)
+	return desc + "\n\nModels available to `model`, by `provider`:\n" + catalog
 }

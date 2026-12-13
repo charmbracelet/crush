@@ -8,6 +8,6 @@ Use it to fan out work or offload heavy reading. For an answer you need before c
 
 The prompt is all it sees, not this conversation or other subagents. Say what to examine, what to do, and what to return.
 
-`model` picks a model from the list below. `provider` requires `model` and defaults to the parent's. `reasoning` takes a bracketed value from the list. The override persists for follow-ups and resumes.
+`model` picks another model; call the crush_info tool with `models: true` for the providers you can use, their models, and each model's reasoning levels. `provider` requires `model` and defaults to the parent's. `reasoning` sets how hard the subagent thinks. The override persists for follow-ups and resumes.
 
 Subagents survive user interrupts and accept `agent_send` follow-ups after reporting.

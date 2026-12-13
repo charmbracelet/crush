@@ -1237,6 +1237,16 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 
 	logFile := filepath.Join(c.cfg.Config().Options.DataDirectory, "logs", "crush.log")
 
+	crushInfoSources := tools.CrushInfoSources{
+		MCP:          c.mcp,
+		LSP:          c.lspManager,
+		Skills:       c.skillsMgr,
+		SkillTracker: c.skillTracker,
+		LogFile:      logFile,
+	}
+	if slices.Contains(allowed, AgentDispatchToolName) {
+		crushInfoSources.ModelCatalog = func() string { return dispatchModelCatalog(c.cfg.Config()) }
+	}
 	jobs := tools.NewBackgroundJobs(c.shellOwner, c.sessions, c.roots)
 	if c.interactive && !isSubAgent {
 		jobs = jobs.WithReports(c.reportJob)
@@ -1245,7 +1255,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		allTools,
 		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, model.ModelCfg.Model, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, jobs, c.toolProgress, c.cfg.Env,
 			slices.Contains(allowed, tools.TerminalToolName) && !slices.Contains(omitted, tools.TerminalToolName)),
-		tools.NewCrushInfoTool(c.cfg, c.mcp, c.lspManager, c.skillsMgr, c.skillTracker, logFile),
+		tools.NewCrushInfoTool(c.cfg, crushInfoSources),
 		tools.NewJobOutputTool(c.cfg.Config().Options.DataDirectory, jobs, c.toolProgress),
 		tools.NewJobKillTool(jobs),
 		tools.NewEditTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),

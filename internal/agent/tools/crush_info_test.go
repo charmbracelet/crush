@@ -696,10 +696,18 @@ func TestCrushInfoReturnsLogsOnRequest(t *testing.T) {
 		makeLogEntry("ERROR", "Provider request failed", "agent.go", 7, nil),
 	})
 	cfg := config.NewTestStore(&config.Config{Providers: csync.NewMap[string, config.ProviderConfig]()})
-	tool := NewCrushInfoTool(cfg, mcp.NewManager(cfg), nil, nil, nil, logFile)
+	tool := NewCrushInfoTool(cfg, CrushInfoSources{LogFile: logFile, ModelCatalog: func() string { return "- `hyper`: glm-5.3" }})
 
 	resp := runToolForTest(t, tool, CrushInfoToolName, CrushInfoParams{})
 	require.NotContains(t, resp.Content, "[logs]")
+	require.NotContains(t, resp.Content, "[available models]")
+
+	resp = runToolForTest(t, tool, CrushInfoToolName, CrushInfoParams{Models: true})
+	require.Contains(t, resp.Content, "[available models]\n- `hyper`: glm-5.3")
+
+	noSubagents := NewCrushInfoTool(cfg, CrushInfoSources{})
+	resp = runToolForTest(t, noSubagents, CrushInfoToolName, CrushInfoParams{Models: true})
+	require.Contains(t, resp.Content, "subagents are not available")
 
 	resp = runToolForTest(t, tool, CrushInfoToolName, CrushInfoParams{Logs: 5})
 	require.Contains(t, resp.Content, "[logs]")

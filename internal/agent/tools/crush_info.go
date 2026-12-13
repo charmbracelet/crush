@@ -22,24 +22,42 @@ const CrushInfoToolName = "crush_info"
 var crushInfoDescription string
 
 type CrushInfoParams struct {
-	Logs int `json:"logs,omitempty" description:"Also return this many recent log entries (max 100), to diagnose provider, tool, LSP, or MCP errors"`
+	Models bool `json:"models,omitempty" description:"Also list every model agent_dispatch can run a subagent on, by provider, with reasoning levels"`
+	Logs   int  `json:"logs,omitempty" description:"Also return this many recent log entries (max 100), to diagnose provider, tool, LSP, or MCP errors"`
 }
 
-func NewCrushInfoTool(
-	cfg *config.ConfigStore,
-	mcpMgr *mcp.Manager,
-	lspManager *lsp.Manager,
-	skillsMgr *skills.Manager,
-	skillTracker *skills.Tracker,
-	logFile string,
-) fantasy.AgentTool {
+// CrushInfoSources is where crush_info reads the state it reports.
+type CrushInfoSources struct {
+	// MCP backs the MCP server states; nil reports none.
+	MCP          *mcp.Manager
+	LSP          *lsp.Manager
+	Skills       *skills.Manager
+	SkillTracker *skills.Tracker
+	// LogFile backs the logs parameter.
+	LogFile string
+	// ModelCatalog backs the models parameter; nil when subagents are off.
+	ModelCatalog func() string
+}
+
+func NewCrushInfoTool(cfg *config.ConfigStore, src CrushInfoSources) fantasy.AgentTool {
 	return fantasy.NewAgentTool(
 		CrushInfoToolName,
 		crushInfoDescription,
 		func(ctx context.Context, params CrushInfoParams, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
-			info := buildCrushInfo(ctx, cfg, mcpMgr.GetStates(), lspManager, skillsMgr.AllSkills(), skillsMgr.ActiveSkills(), skillTracker)
+			var mcpStates map[string]mcp.ClientInfo
+			if src.MCP != nil {
+				mcpStates = src.MCP.GetStates()
+			}
+			info := buildCrushInfo(ctx, cfg, mcpStates, src.LSP, src.Skills.AllSkills(), src.Skills.ActiveSkills(), src.SkillTracker)
+			if params.Models {
+				catalog := "subagents are not available in this session"
+				if src.ModelCatalog != nil {
+					catalog = cmp.Or(src.ModelCatalog(), "no usable providers")
+				}
+				info += "\n[available models]\n" + catalog + "\n"
+			}
 			if params.Logs > 0 {
-				info += "\n[logs]\n" + runCrushLogs(logFile, params.Logs)
+				info += "\n[logs]\n" + runCrushLogs(src.LogFile, params.Logs)
 			}
 			return fantasy.NewTextResponse(info), nil
 		},

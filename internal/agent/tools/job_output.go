@@ -28,8 +28,8 @@ var jobOutputDescriptionTmpl string
 var jobOutputDescriptionTpl = template.Must(template.New("jobOutputDescription").Parse(jobOutputDescriptionTmpl))
 
 type JobOutputParams struct {
-	ShellID string `json:"shell_id" description:"The ID of the background shell to retrieve output from"`
-	Wait    bool   `json:"wait" description:"If true, block until the background shell completes, for at most 2 minutes, before returning output"`
+	ShellID string `json:"shell_id,omitempty" description:"The background shell to read; omit to list this session's jobs and their IDs"`
+	Wait    bool   `json:"wait,omitempty" description:"If true, block until the background shell completes, for at most 2 minutes, before returning output"`
 }
 
 type JobOutputResponseMetadata struct {
@@ -52,7 +52,7 @@ func newJobOutputTool(spillDir string, jobs BackgroundJobs, progress pubsub.Publ
 		jobOutputToolDescription(jobs.Reports()),
 		func(ctx context.Context, params JobOutputParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.ShellID == "" {
-				return fantasy.NewTextErrorResponse("missing shell_id"), nil
+				return listJobs(ctx, jobs)
 			}
 
 			bgManager := shell.GetBackgroundShellManager()

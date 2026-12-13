@@ -18,3 +18,11 @@ func TestUpgradeRetiredToolNames(t *testing.T) {
 	require.Equal(t, []string{"edit", "bash"}, c.Options.DisabledTools)
 	require.Equal(t, []string{"edit"}, c.Permissions.AllowedTools)
 }
+
+// TestUpgradeRetiredJobList verifies job_list settings apply to job_output.
+func TestUpgradeRetiredJobList(t *testing.T) {
+	t.Parallel()
+	c := &Config{Options: &Options{DisabledTools: []string{"job_list"}}}
+	c.upgradeRetiredToolNames()
+	require.Equal(t, []string{"job_output"}, c.Options.DisabledTools)
+}

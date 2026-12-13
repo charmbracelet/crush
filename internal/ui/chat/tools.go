@@ -289,7 +289,7 @@ func NewToolMessageItem(
 	workingDir string,
 ) ToolMessageItem {
 	var item ToolMessageItem
-	switch toolCall.Name {
+	switch renderedToolName(toolCall) {
 	case tools.BashToolName:
 		item = NewBashToolMessageItem(sty, toolCall, result, canceled, workingDir)
 	case tools.TerminalToolName:
@@ -2076,6 +2076,18 @@ func (t *baseToolMessageItem) formatAgentResultForCopy() string {
 	}
 
 	return result.String()
+}
+
+// renderedToolName is the tool a call is drawn as: a job_output call
+// without a shell_id listed jobs, as job_list once did.
+func renderedToolName(toolCall message.ToolCall) string {
+	if toolCall.Name == tools.JobOutputToolName {
+		var params tools.JobOutputParams
+		if json.Unmarshal([]byte(toolCall.Input), &params) == nil && params.ShellID == "" {
+			return tools.JobListToolName
+		}
+	}
+	return toolCall.Name
 }
 
 // prettifyToolName returns a human-readable name for tool names.

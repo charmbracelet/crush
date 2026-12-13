@@ -388,8 +388,9 @@ func TestJobTools_ScopedToSessionTree(t *testing.T) {
 	t.Cleanup(func() { _ = bgManager.Kill(context.Background(), foreign.ID) })
 	foreign.MarkBackground()
 
-	list := NewJobListTool(jobs)
-	resp, err := list.Run(sessionCtx(t, "parent"), fantasy.ToolCall{ID: "1", Name: JobListToolName, Input: "{}"})
+	// job_output without a shell_id lists the session's jobs.
+	list := NewJobOutputTool(t.TempDir(), jobs, nil)
+	resp, err := list.Run(sessionCtx(t, "parent"), fantasy.ToolCall{ID: "1", Name: JobOutputToolName, Input: "{}"})
 	require.NoError(t, err)
 	require.Contains(t, resp.Content, started.ID)
 	require.Contains(t, resp.Content, "running for")
@@ -638,4 +639,11 @@ func TestJobOutput_WaitLimit(t *testing.T) {
 		require.Contains(t, resp.Content, "Status: running")
 		require.NotContains(t, resp.Content, "Stopped waiting")
 	})
+}
+
+// TestJobOutputSchemaAllowsNoArguments verifies the listing call, which
+// passes nothing, survives schema validation.
+func TestJobOutputSchemaAllowsNoArguments(t *testing.T) {
+	t.Parallel()
+	require.Empty(t, NewJobOutputTool(t.TempDir(), BackgroundJobs{}, nil).Info().Required)
 }

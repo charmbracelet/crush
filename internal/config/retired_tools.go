@@ -9,6 +9,7 @@ import (
 // that now does their job, so config written for the old name keeps working.
 var retiredToolNames = map[string]string{
 	"multiedit": "edit",
+	"job_list":  "job_output",
 }
 
 // upgradeRetiredToolNames rewrites retired tool names in disabled_tools and

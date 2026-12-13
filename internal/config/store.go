@@ -2019,6 +2019,9 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	if err := cfg.ValidateCustomTools(); err != nil {
 		return fmt.Errorf("invalid tool configuration on reload: %w", err)
 	}
+	if err := cfg.validateSubagentModels(); err != nil {
+		return err
+	}
 
 	// Preserve runtime overrides
 	overrides := s.overrides

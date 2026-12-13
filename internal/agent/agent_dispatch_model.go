@@ -30,9 +30,9 @@ func (c *coordinator) resolveModelOverride(params AgentDispatchParams, parentMod
 		return config.SelectedModel{}, false, "provider is given without model; pass model as well"
 	case model == "":
 		// Reasoning alone rides the subagent's default selection.
-		sub := c.subAgentModels().Large
-		if sub.Model == nil {
-			return config.SelectedModel{}, false, "no subagent model is configured"
+		sub, refusal := c.dispatchDefaultModel(dispatchAllowlist(c.cfg.Config()))
+		if refusal != "" {
+			return config.SelectedModel{}, false, refusal
 		}
 		sel = sub.ModelCfg
 	default:
@@ -52,9 +52,49 @@ func (c *coordinator) resolveModelOverride(params AgentDispatchParams, parentMod
 	return sel, true, refusal
 }
 
+func dispatchAllowlist(cfg *config.Config) []string {
+	if cfg.Options == nil {
+		return nil
+	}
+	return cfg.Options.SubagentModels
+}
+
+func dispatchModelRefusal(allowed []string, sel config.SelectedModel) string {
+	if len(allowed) == 0 {
+		return ""
+	}
+	id := sel.Provider + "/" + sel.Model
+	if slices.Contains(allowed, id) {
+		return ""
+	}
+	return fmt.Sprintf("subagent model %q is not allowed; allowed models: %s", id, strings.Join(allowed, ", "))
+}
+
+func availableAllowedModel(cfg *config.Config, sel config.SelectedModel) (catwalk.Model, bool) {
+	p, ok := cfg.Providers.Get(sel.Provider)
+	if ok && !p.Disable && !p.NeedsSignIn() {
+		for _, m := range p.UsableModels() {
+			if m.ID == sel.Model {
+				return m, true
+			}
+		}
+	}
+	return catwalk.Model{}, false
+}
+
 // availableModel finds a selection's model among what the catalog would list.
 func (c *coordinator) availableModel(sel config.SelectedModel) (catwalk.Model, string) {
 	cfg := c.cfg.Config()
+	allowed := dispatchAllowlist(cfg)
+	if refusal := dispatchModelRefusal(allowed, sel); refusal != "" {
+		return catwalk.Model{}, refusal
+	}
+	if len(allowed) != 0 {
+		if model, ok := availableAllowedModel(cfg, sel); ok {
+			return model, ""
+		}
+		return catwalk.Model{}, fmt.Sprintf("subagent model %q is not available; allowed models: %s", sel.Provider+"/"+sel.Model, strings.Join(allowed, ", "))
+	}
 	provider, ok := cfg.Providers.Get(sel.Provider)
 	if !ok || provider.Disable {
 		ids := make([]string, 0)
@@ -135,8 +175,22 @@ func modelIDList(models []catwalk.Model) string {
 // It cannot name the caller's model: one tool serves every session.
 func dispatchModelCatalog(cfg *config.Config) string {
 	var b strings.Builder
+	allowed := dispatchAllowlist(cfg)
 	for _, p := range usableProviders(cfg) {
-		if models := p.UsableModels(); len(models) > 0 {
+		models := p.UsableModels()
+		if len(allowed) != 0 {
+			if p.NeedsSignIn() {
+				continue
+			}
+			var listed []catwalk.Model
+			for _, m := range models {
+				if slices.Contains(allowed, p.ID+"/"+m.ID) {
+					listed = append(listed, m)
+				}
+			}
+			models = listed
+		}
+		if len(models) > 0 {
 			fmt.Fprintf(&b, "\n- `%s`: %s", p.ID, modelIDList(models))
 		}
 	}
@@ -152,23 +206,37 @@ func modelDisplayName(m Model) string {
 }
 
 // overrideDispatchAgent resolves the model a dispatch runs on: its override,
-// else the parent session's. A nil agent means the shared subagent already
-// runs on it; otherwise the entry keeps the dedicated agent so reopens stay
+// else the allowlist default or parent session's model. A nil agent means the
+// shared subagent already runs on it; otherwise the dedicated agent keeps reopens
 // on the same model. hasOverride reports an override the call asked for.
 func (c *coordinator) overrideDispatchAgent(ctx context.Context, access string, params AgentDispatchParams, parentSessionID string) (agent SessionAgent, sel config.SelectedModel, hasOverride bool, refusal string) {
-	parent, err := c.SessionModel(ctx, parentSessionID)
-	if err != nil {
-		return nil, config.SelectedModel{}, false, "the parent session's model is unavailable: " + err.Error()
+	cfg := c.cfg.Config()
+	allowed := dispatchAllowlist(cfg)
+	var parent Model
+	if len(allowed) == 0 || (strings.TrimSpace(params.Model) != "" && strings.TrimSpace(params.Provider) == "") {
+		var err error
+		parent, err = c.SessionModel(ctx, parentSessionID)
+		if err != nil {
+			return nil, config.SelectedModel{}, false, "the parent session's model is unavailable: " + err.Error()
+		}
 	}
 	sel, hasOverride, refusal = c.resolveModelOverride(params, parent)
 	if refusal != "" {
 		return nil, sel, hasOverride, refusal
 	}
 	if !hasOverride {
-		if def, ok := c.cfg.Config().Models[config.SelectedModelTypeLarge]; ok && reflect.DeepEqual(parent.ModelCfg, def) {
-			return nil, config.SelectedModel{}, false, ""
+		if len(allowed) != 0 {
+			model, refusal := c.dispatchDefaultModel(allowed)
+			if refusal != "" {
+				return nil, sel, false, refusal
+			}
+			sel = model.ModelCfg
+		} else {
+			if def, ok := cfg.Models[config.SelectedModelTypeLarge]; ok && reflect.DeepEqual(parent.ModelCfg, def) {
+				return nil, config.SelectedModel{}, false, ""
+			}
+			sel = parent.ModelCfg
 		}
-		sel = parent.ModelCfg
 	}
 	agent, refusal = c.overrideTaskAgent(ctx, access, sel)
 	return agent, sel, hasOverride, refusal
@@ -187,6 +255,9 @@ func (c *coordinator) overrideTaskAgent(ctx context.Context, access string, sel 
 	var ready errgroup.Group
 	agent, err := c.buildTaskAgent(ctx, &ready, agentCfg, canWrite, func() ModelSet {
 		large, _ := c.selectionModel(sel, true)
+		if len(dispatchAllowlist(c.cfg.Config())) != 0 {
+			return ModelSet{Large: large, Small: large}
+		}
 		return ModelSet{Large: large, Small: c.subAgentModels().Small}
 	})
 	if err != nil {
@@ -222,7 +293,9 @@ func (c *coordinator) sendOnNewModel(ctx context.Context, entry *dispatchedAgent
 	if refusal != "" {
 		return fantasy.NewTextErrorResponse(refusal)
 	}
-	if !c.reopen(entry, params.Message, agent) {
+	if reopened, refusal := c.reopen(entry, params.Message, agent); refusal != "" {
+		return fantasy.NewTextErrorResponse(refusal)
+	} else if !reopened {
 		return fantasy.NewTextErrorResponse(running)
 	}
 	meta := AgentSendResponseMetadata{Label: entry.Label, Reopened: true, RunModel: modelDisplayName(agent.Model())}

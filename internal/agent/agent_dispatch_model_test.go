@@ -37,7 +37,11 @@ const overrideTestConfig = `{
       ]},
     "other": {"id": "other", "name": "Other", "type": "openai",
       "base_url": "http://127.0.0.1:9/v1", "api_key": "test-key",
-      "models": [{"id": "other-model", "name": "Other", "context_window": 8192, "default_max_tokens": 128}]}
+      "models": [
+        {"id": "other-model", "name": "Other", "context_window": 8192, "default_max_tokens": 128},
+        {"id": "org/nested-model", "name": "Nested", "context_window": 8192, "default_max_tokens": 128,
+         "can_reason": true, "reasoning_levels": ["low", "high"]}
+      ]}
   },
   "models": {"large": {"provider": "mock", "model": "mock-reasoner"},
              "small": {"provider": "mock", "model": "mock-model"}}
@@ -46,10 +50,14 @@ const overrideTestConfig = `{
 // newOverrideTestCoordinator returns a coordinator wired the way the
 // readiness tests wire one, against overrideTestConfig, with its shared
 // models already built. The parent model is the large one.
-func newOverrideTestCoordinator(t *testing.T) (*coordinator, fakeEnv) {
+func newOverrideTestCoordinator(t *testing.T, allowed ...string) (*coordinator, fakeEnv) {
 	t.Helper()
 	env := testEnv(t)
-	require.NoError(t, os.WriteFile(filepath.Join(env.workingDir, "crush.json"), []byte(overrideTestConfig), 0o644))
+	configJSON := overrideTestConfig
+	if len(allowed) != 0 {
+		configJSON = strings.Replace(configJSON, `"options": {`, `"options": {"subagent_models": `+mustJSON(t, allowed)+`,`, 1)
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(env.workingDir, "crush.json"), []byte(configJSON), 0o644))
 
 	cfg, err := config.Init(t.Context(), env.workingDir, "", false)
 	require.NoError(t, err)
@@ -66,6 +74,137 @@ func newOverrideTestCoordinator(t *testing.T) (*coordinator, fakeEnv) {
 	}
 	require.NoError(t, c.rebuildModels(context.Background()))
 	return c, env
+}
+
+func TestDispatchAndSendModelAllowlist(t *testing.T) {
+	t.Parallel()
+	c, env := newOverrideTestCoordinator(t, "other/missing-model", "other/org/nested-model", "mock/mock-model")
+	ctx := t.Context()
+	dispatch, err := c.agentDispatchTool(ctx, config.AgentCoder)
+	require.NoError(t, err)
+	send := c.agentSendTool()
+
+	catalog := dispatchModelCatalog(c.cfg.Config())
+	require.Contains(t, catalog, "org/nested-model")
+	require.Contains(t, catalog, "mock-model")
+	require.NotContains(t, catalog, "missing-model")
+	require.NotContains(t, catalog, "mock-reasoner")
+	require.NotContains(t, catalog, "other-model")
+	require.Equal(t, "mock/mock-reasoner", modelDisplayName(c.mainModels().Large))
+	require.Equal(t, "mock/mock-model", modelDisplayName(c.smallOnlyModels().Large))
+
+	parent, err := env.sessions.Create(ctx, "parent")
+	require.NoError(t, err)
+	assistant, err := env.messages.Create(ctx, parent.ID, message.CreateMessageParams{
+		Role:  message.Assistant,
+		Parts: []message.ContentPart{message.TextContent{Text: "dispatching"}},
+	})
+	require.NoError(t, err)
+	ctx = context.WithValue(ctx, tools.SessionIDContextKey, parent.ID)
+	ctx = context.WithValue(ctx, tools.MessageIDContextKey, assistant.ID)
+	callDispatch := func(id, extra string) fantasy.ToolResponse {
+		resp, err := dispatch.Run(ctx, fantasy.ToolCall{ID: id, Name: AgentDispatchToolName, Input: `{"prompt":"do","label":"allowed"` + extra + `}`})
+		require.NoError(t, err)
+		return resp
+	}
+	refused := callDispatch("d0", `,"model":"mock-reasoner"`)
+	require.True(t, refused.IsError)
+	require.Contains(t, refused.Content, `subagent model "mock/mock-reasoner" is not allowed`)
+	require.Contains(t, refused.Content, "other/org/nested-model, mock/mock-model")
+
+	checkDispatch := func(id, extra string) *dispatchedAgent {
+		resp := callDispatch(id, extra)
+		require.False(t, resp.IsError, resp.Content)
+		var meta AgentDispatchResponseMetadata
+		require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+		entry, ok := c.dispatched.Get(dispatchKey(parent.ID, meta.Label))
+		require.True(t, ok)
+		require.Equal(t, "other/org/nested-model", modelDisplayName(entry.runner().Model()))
+		entry.stop("test done")
+		require.True(t, entry.awaitSettled(10*time.Second))
+		return entry
+	}
+	entry := checkDispatch("d1", "")
+	require.Equal(t, "high", checkDispatch("d2", `,"reasoning":"high"`).runner().Model().ModelCfg.ReasoningEffort)
+	checkDispatch("d3", `,"model":"org/nested-model","provider":"other"`)
+
+	callSend := func(extra string) fantasy.ToolResponse {
+		resp, err := send.Run(ctx, fantasy.ToolCall{ID: "s1", Name: AgentSendToolName, Input: `{"message":"continue","label":"` + entry.Label + `"` + extra + `}`})
+		require.NoError(t, err)
+		return resp
+	}
+	refused = callSend(`,"model":"other-model","provider":"other"`)
+	require.True(t, refused.IsError)
+	require.Contains(t, refused.Content, `subagent model "other/other-model" is not allowed`)
+	require.Contains(t, refused.Content, "other/org/nested-model, mock/mock-model")
+	require.Equal(t, "other/org/nested-model", modelDisplayName(entry.runner().Model()))
+
+	resp := callSend(`,"model":"mock-model"`)
+	require.False(t, resp.IsError, resp.Content)
+	require.Equal(t, "mock/mock-model", modelDisplayName(entry.runner().Model()))
+	entry.stop("test done")
+	require.True(t, entry.awaitSettled(10*time.Second))
+}
+
+func TestAgentSendAllowlistRefusesHistoricalModel(t *testing.T) {
+	t.Parallel()
+	c, env := newOverrideTestCoordinator(t, "mock/mock-model")
+	ctx := t.Context()
+	parent, err := env.sessions.Create(ctx, "parent")
+	require.NoError(t, err)
+	assistant, err := env.messages.Create(ctx, parent.ID, message.CreateMessageParams{
+		Role: message.Assistant,
+		Parts: []message.ContentPart{
+			dispatchOverrideCall(t, "old", "old", "", "other-model", "other"),
+		},
+	})
+	require.NoError(t, err)
+	childID := env.sessions.CreateAgentToolSessionID(assistant.ID, "old")
+	_, err = env.sessions.CreateTaskSession(ctx, childID, parent.ID, "old task")
+	require.NoError(t, err)
+	ctx = context.WithValue(ctx, tools.SessionIDContextKey, parent.ID)
+	send := c.agentSendTool()
+	input := fantasy.ToolCall{ID: "s1", Name: AgentSendToolName, Input: `{"message":"continue","label":"old"}`}
+
+	// An existing runner cannot be reopened on a now-disallowed model.
+	runner, refusal := c.overrideTaskAgent(ctx, accessRead, config.SelectedModel{Provider: "other", Model: "other-model"})
+	require.Empty(t, refusal)
+	key := dispatchKey(parent.ID, "old")
+	c.dispatched.Set(key, newDispatchedAgent("old", accessRead, childID, parent.ID, runner))
+	resp, err := send.Run(ctx, input)
+	require.NoError(t, err)
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "allowed models: mock/mock-model")
+
+	// A restart must instead refuse when it resolves the transcript's override.
+	c.dispatched.Del(key)
+	resp, err = send.Run(ctx, input)
+	require.NoError(t, err)
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, `subagent model "other/other-model" is not allowed`)
+	require.Contains(t, resp.Content, "allowed models: mock/mock-model")
+}
+
+func TestDispatchAllowlistWithoutAvailableModel(t *testing.T) {
+	t.Parallel()
+	c, _ := newOverrideTestCoordinator(t, "other/missing", "unconfigured/org/nested")
+	require.Empty(t, dispatchModelCatalog(c.cfg.Config()))
+	for _, params := range []AgentDispatchParams{{}, {Reasoning: "high"}} {
+		agent, _, _, refusal := c.overrideDispatchAgent(t.Context(), accessRead, params, "parent-session")
+		require.Nil(t, agent)
+		require.Contains(t, refusal, "no allowed subagent model is available")
+		require.Contains(t, refusal, "other/missing, unconfigured/org/nested")
+	}
+
+	legacy, err := c.agentTool(t.Context(), config.AgentCoder)
+	require.NoError(t, err)
+	ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, "parent-session")
+	ctx = context.WithValue(ctx, tools.MessageIDContextKey, "parent-message")
+	resp, err := legacy.Run(ctx, fantasy.ToolCall{ID: "legacy", Name: AgentToolName, Input: `{"prompt":"do"}`})
+	require.NoError(t, err)
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "no allowed subagent model is available")
+	require.Contains(t, resp.Content, "other/missing, unconfigured/org/nested")
 }
 
 func TestResolveModelOverride(t *testing.T) {
@@ -613,7 +752,7 @@ func TestDispatchModelCatalog(t *testing.T) {
 	catalog := dispatchModelCatalog(cfg)
 	require.Equal(t, "\n\nModels available to `model`, by `provider`:\n"+
 		"\n- `mock`: mock-model, mock-reasoner [low|high], mock-thinker [on|off]"+
-		"\n- `other`: other-model", catalog)
+		"\n- `other`: other-model, org/nested-model [low|high]", catalog)
 
 	_, _, refusal := c.resolveModelOverride(AgentDispatchParams{Model: "gone-model", Provider: "mock"}, Model{})
 	require.Equal(t, `model "gone-model" is not available from provider "mock"; use one of: mock-model, mock-reasoner [low|high], mock-thinker [on|off]`, refusal)

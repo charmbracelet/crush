@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
@@ -142,6 +143,30 @@ func (c *coordinator) modelSet(subAgent bool) ModelSet {
 func (c *coordinator) mainModels() ModelSet { return c.modelSet(false) }
 
 func (c *coordinator) subAgentModels() ModelSet { return c.modelSet(true) }
+
+// dispatchDefaultModel is separate from the shared models used by other
+// tools. An unavailable allowlist must refuse dispatch, not break tool setup.
+func (c *coordinator) dispatchDefaultModel(allowed []string) (Model, string) {
+	if len(allowed) == 0 {
+		model := c.subAgentModels().Large
+		if model.Model == nil {
+			return Model{}, "no subagent model is configured"
+		}
+		return model, ""
+	}
+	cfg := c.cfg.Config()
+	for _, id := range allowed {
+		provider, model, _ := strings.Cut(id, "/")
+		sel := config.SelectedModel{Provider: provider, Model: model}
+		if _, ok := availableAllowedModel(cfg, sel); !ok {
+			continue
+		}
+		if built, err := c.selectionModel(sel, true); err == nil {
+			return built, ""
+		}
+	}
+	return Model{}, "no allowed subagent model is available; allowed models: " + strings.Join(allowed, ", ")
+}
 
 // smallOnlyModels serves agents that use the small model for everything.
 func (c *coordinator) smallOnlyModels() ModelSet {

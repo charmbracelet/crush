@@ -40,15 +40,25 @@ func TestListsFollowNextCursor(t *testing.T) {
 	sess := &ClientSession{ClientSession: clientSession, cancel: cancel}
 	t.Cleanup(func() { _ = sess.Close() })
 
+	want := []string{"item_1", "item_2", "item_3", "item_4", "item_5"}
+
 	tools, err := getTools(ctx, sess)
 	require.NoError(t, err)
-	require.Len(t, tools, 5)
+	require.Equal(t, want, names(tools, func(t *mcp.Tool) string { return t.Name }))
 
 	prompts, err := getPrompts(ctx, sess)
 	require.NoError(t, err)
-	require.Len(t, prompts, 5)
+	require.Equal(t, want, names(prompts, func(p *mcp.Prompt) string { return p.Name }))
 
 	resources, err := getResources(ctx, sess)
 	require.NoError(t, err)
-	require.Len(t, resources, 5)
+	require.Equal(t, want, names(resources, func(r *mcp.Resource) string { return r.Name }))
+}
+
+func names[T any](items []*T, name func(*T) string) []string {
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		out = append(out, name(item))
+	}
+	return out
 }

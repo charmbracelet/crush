@@ -491,7 +491,9 @@ func (c *coordinator) runDispatched(ctx context.Context, entry *dispatchedAgent,
 	// Tracked from here, not from when the session starts, so the busy
 	// check never sees a claimed run as idle.
 	untrack := c.trackSubSession(entry.SessionID)
+	c.dispatchRuns.add()
 	go func() {
+		defer c.dispatchRuns.done()
 		resp, err := run(ctx)
 		untrack()
 		c.rollUpDispatchCost(context.Background(), entry)
@@ -958,7 +960,8 @@ func (c *coordinator) rehydrateDispatch(ctx context.Context, parentSessionID, la
 }
 
 // stopAllDispatched stops every running subagent and waits, up to timeout,
-// for them to unwind.
+// for them to unwind and for every run to finish writing its report, so
+// none writes into a database being closed.
 func (c *coordinator) stopAllDispatched(reason string, timeout time.Duration) {
 	var stopped []*dispatchedAgent
 	for _, entry := range c.dispatched.Seq2() {
@@ -971,6 +974,9 @@ func (c *coordinator) stopAllDispatched(reason string, timeout time.Duration) {
 		if !entry.awaitSettled(time.Until(deadline)) {
 			slog.Warn("Subagent still running after being stopped", "label", entry.Label)
 		}
+	}
+	if !c.dispatchRuns.wait(time.Until(deadline)) {
+		slog.Warn("Gave up waiting for subagents to record their reports")
 	}
 }
 

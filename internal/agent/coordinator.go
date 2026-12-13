@@ -212,6 +212,10 @@ type coordinator struct {
 	dispatched *csync.Map[string, *dispatchedAgent]
 	// dispatchMu makes checking a label and registering it one step.
 	dispatchMu sync.Mutex
+	// dispatchRuns counts subagent run goroutines. They outlive settling
+	// to record or deliver a report, so shutdown waits on this rather than
+	// on the entries for their last database write.
+	dispatchRuns inFlight
 	// names hands each new subagent its first name.
 	names subagentNamer
 	// backgroundAfter is how long a blocking subagent runs before it is

@@ -66,6 +66,7 @@ func newOverrideTestCoordinator(t *testing.T) (*coordinator, fakeEnv) {
 		filetracker: *env.filetracker,
 		dispatched:  csync.NewMap[string, *dispatchedAgent](),
 	}
+	stopBackgroundOnCleanup(t, c)
 	require.NoError(t, c.rebuildModels(context.Background()))
 	return c, env
 }

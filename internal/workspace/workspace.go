@@ -10,9 +10,10 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/catwalk/v3/pkg/catwalk"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/commands"
+	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/lsp"
@@ -76,6 +77,17 @@ type ConnectionEvent struct {
 	Stuck bool
 }
 
+// HostThemeEvent is delivered to the TUI as a tea.Msg when the host
+// application running Crush in a pane (an editor, for example) sets or
+// clears its theme on the server. Clients also receive the current theme
+// when their event stream attaches, and the current theme or its absence
+// after a reconnect, so the same theme can arrive more than once. Local
+// (in-process) workspaces never emit it.
+type HostThemeEvent struct {
+	// Theme is the host's theme, or nil when the host cleared it.
+	Theme *proto.HostTheme
+}
+
 // LSPClientInfo holds information about an LSP client's state. This is
 // the frontend-facing type; implementations translate from the
 // underlying app or proto representation.
@@ -104,8 +116,20 @@ type LSPEvent struct {
 	DiagnosticCount int
 }
 
-// AgentModel holds the model information exposed to the UI.
+// AgentStatus is the agent's readiness, busy state and model taken from a
+// single snapshot. Busy and Model are only set when ReadyErr is nil.
+type AgentStatus struct {
+	ReadyErr error
+	Busy     bool
+	Model    AgentModel
+}
+
+// AgentModel holds the active agent and its model, as exposed to the UI.
 type AgentModel struct {
+	// Agent names the active agent (config.AgentCoder or config.AgentPlan),
+	// which every client of a server workspace shares. Empty when unknown,
+	// as with a server too old to report it.
+	Agent      string
 	CatwalkCfg catwalk.Model
 	ModelCfg   config.SelectedModel
 }
@@ -135,8 +159,18 @@ type Workspace interface {
 	ListUserMessages(ctx context.Context, sessionID string) ([]message.Message, error)
 	ListAllUserMessages(ctx context.Context) ([]message.Message, error)
 
+	// RoutesChannelEvents reports whether the workspace's backing
+	// process routes MCP channel events into sessions itself. When
+	// true (client/server mode), frontends must not inject channel
+	// messages on EventChannelMessage — the server injects each event
+	// exactly once and the resulting turn arrives through the normal
+	// session/message event stream. When false (in-process mode), the
+	// frontend owns injection.
+	RoutesChannelEvents() bool
+
 	// Agent
 	AgentRun(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) error
+	AgentRunChannel(ctx context.Context, channel, sessionID, prompt string, attachments ...message.Attachment) error
 	AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(string), isFirstMessage bool) (proto.ShellCommandResponse, error)
 	AgentCancel(sessionID string)
 	AgentIsBusy() bool
@@ -152,9 +186,25 @@ type Workspace interface {
 	AgentReadyErr() error
 	AgentQueuedPrompts(sessionID string) int
 	AgentQueuedPromptsList(sessionID string) []string
+	// AgentRunningBackgroundJobs reports how many background shells the
+	// agent has running for the session's tree.
+	AgentRunningBackgroundJobs(sessionID string) int
 	AgentClearQueue(sessionID string)
-	AgentSummarize(ctx context.Context, sessionID string) error
+	AgentSetMain(agentID string) error
+	AgentSummarize(ctx context.Context, sessionID, instructions string) error
+	// AgentRestoreSummarize undoes the session's most recent compaction,
+	// bringing back the messages its checkpoint replaced.
+	AgentRestoreSummarize(ctx context.Context, sessionID string) error
+	// AgentSummarizePreview writes a checkpoint the user can accept or discard.
+	AgentSummarizePreview(ctx context.Context, sessionID, instructions string) (compaction.Preview, error)
+	AgentConfirmSummarize(ctx context.Context, sessionID string, preview compaction.Preview) error
+	AgentDiscardSummarize(ctx context.Context, sessionID, checkpointID string) error
 	UpdateAgentModel(ctx context.Context) error
+	SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error
+	// AgentSessionStatus reports whether a session is busy and the model
+	// it runs on, which may differ from AgentModel's default. The model is
+	// zero when unknown.
+	AgentSessionStatus(sessionID string) (busy bool, model AgentModel)
 	InitCoderAgent(ctx context.Context) error
 	InitCoderAgentNonInteractive(ctx context.Context) error
 	GetDefaultSmallModel(providerID string) config.SelectedModel
@@ -171,16 +221,44 @@ type Workspace interface {
 	PermissionGrant(perm permission.PermissionRequest) bool
 	PermissionGrantPersistent(perm permission.PermissionRequest) bool
 	PermissionDeny(perm permission.PermissionRequest) bool
-	PermissionSkipRequests() bool
-	PermissionSetSkipRequests(skip bool)
+	PermissionMode() permission.PermissionMode
+	PermissionSetMode(mode permission.PermissionMode)
+
+	// HostContext returns what the host application has in view, such
+	// as its open files, or the zero context when there is no host.
+	HostContext(ctx context.Context) (proto.HostContext, error)
 
 	// Questions
 	//
-	// QuestionAnswer resolves the pending question with responses.
-	QuestionAnswer(responses []question.Answer) bool
+	// QuestionAnswer submits responses to the pending question batch
+	// with the given ID.
+	QuestionAnswer(batchID string, responses []question.Answer) bool
 
-	// QuestionCancel cancels the pending question.
-	QuestionCancel() bool
+	// QuestionCancel cancels the pending question batch with the
+	// given ID.
+	QuestionCancel(batchID string) bool
+
+	// Pinentry
+	//
+	// PinentryRespond resolves the pending GPG credential prompt with
+	// the secret; PinentryCancel dismisses it. Both return false when
+	// no matching prompt is pending.
+	PinentryRespond(id, secret string) bool
+	PinentryCancel(id string) bool
+	// SSH prompts
+	//
+	// SSHRespond resolves the pending integrated SSH credential or
+	// confirmation prompt with the secret ("yes" for confirmations);
+	// SSHCancel dismisses it. Both return false when no matching prompt
+	// is pending.
+	SSHRespond(id, secret string) bool
+	SSHCancel(id string) bool
+	// Terminal
+	//
+	// PersistShellCommand stores a user-run shell command result as a user
+	// message, like bang-mode commands. Remote workspaces send it to the
+	// server, where the session database lives.
+	PersistShellCommand(ctx context.Context, sessionID, command, output string, exitCode int) error
 
 	// FileTracker
 	FileTrackerRecordRead(ctx context.Context, sessionID, path string)
@@ -198,7 +276,9 @@ type Workspace interface {
 
 	// Config (read-only data)
 	Config() *config.Config
+	ShouldOnboard() bool
 	WorkingDir() string
+	GitBranch(ctx context.Context) (string, error)
 	Resolver() config.VariableResolver
 
 	// Config mutations (proxied to server in client mode)
@@ -206,6 +286,7 @@ type Workspace interface {
 	SetCompactMode(scope config.Scope, enabled bool) error
 	SetProviderAPIKey(scope config.Scope, providerID string, apiKey any) error
 	SetConfigField(scope config.Scope, key string, value any) error
+	SetConfigFields(scope config.Scope, fields map[string]any) error
 	RemoveConfigField(scope config.Scope, key string) error
 	ImportCopilot() (*oauth.Token, bool)
 	RefreshOAuthToken(ctx context.Context, scope config.Scope, providerID string) error
@@ -227,9 +308,20 @@ type Workspace interface {
 	GetMCPPrompt(clientID, promptID string, args map[string]string) (string, error)
 	EnableDockerMCP(ctx context.Context) error
 	DisableDockerMCP() error
+	MCPServersDisabled(ctx context.Context) ([]string, error)
+	MCPSetServerDisabled(ctx context.Context, name string, disabled bool) error
+	MCPSetServerConfigDisabled(ctx context.Context, name string, disabled bool) error
+	MCPServersEnabled(ctx context.Context) ([]string, error)
+	MCPStartServer(ctx context.Context, name string) error
 	MCPAuthenticate(ctx context.Context, name string) error
 	MCPPendingAuth() []mcptools.PendingAuthServer
 	MCPAuthURL(name string) string
+
+	// Skills toggles
+	SkillsDisabled(ctx context.Context) ([]string, error)
+	SkillSetDisabled(ctx context.Context, name string, disabled bool) error
+	SkillsEnabled(ctx context.Context) ([]string, error)
+	SkillSetConfigDisabled(ctx context.Context, name string, disabled bool) error
 
 	// Events
 	Subscribe(program *tea.Program)

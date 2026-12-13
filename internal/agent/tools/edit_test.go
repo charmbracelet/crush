@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/stretchr/testify/require"
 )
 
@@ -43,6 +44,7 @@ func TestReplaceContentPreservesCRLFAndMetadata(t *testing.T) {
 		files:       &mockHistoryService{},
 		filetracker: tracker,
 		workingDir:  dir,
+		root:        fsext.NewRoot(dir),
 	}
 
 	resp, err := replaceContent(edit, filePath, "beta", "BETA", false, fantasy.ToolCall{ID: "call"})
@@ -74,6 +76,7 @@ func TestDeleteContentRejectsMultipleMatchesWithoutReplaceAll(t *testing.T) {
 		files:       &mockHistoryService{},
 		filetracker: &mockEditFileTracker{lastRead: time.Now().Add(time.Second)},
 		workingDir:  dir,
+		root:        fsext.NewRoot(dir),
 	}
 
 	resp, err := deleteContent(edit, filePath, "alpha\n", false, fantasy.ToolCall{ID: "call"})

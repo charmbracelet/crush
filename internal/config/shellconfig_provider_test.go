@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/stretchr/testify/require"
 )
@@ -47,10 +47,10 @@ model large myllm/foo-1 --provider-options '{"timeout":30}'`)
 		"custom model foo-1 should be in the provider catalog",
 	)
 	model := p.Models[0]
-	require.Equal(t, 1.25, model.CostPer1MIn)
-	require.Equal(t, 5.0, model.CostPer1MOut)
-	require.Equal(t, 2.0, model.CostPer1MOutCached)
-	require.Equal(t, 0.25, model.CostPer1MInCached)
+	require.Equal(t, 1.25, model.Pricing.Input)
+	require.Equal(t, 5.0, model.Pricing.Output)
+	require.Equal(t, 2.0, model.Pricing.CacheCreate)
+	require.Equal(t, 0.25, model.Pricing.CacheHit)
 
 	large := cfg.Models[config.SelectedModelTypeLarge]
 	require.Equal(t, "myllm", large.Provider)
@@ -82,4 +82,17 @@ provider remove dropme`)
 	_, drop := store.Config().Providers.Get("dropme")
 	require.True(t, keep, "keepme should remain")
 	require.False(t, drop, "dropme should be gone after remove")
+}
+
+func TestShellConfigProviderSessionAffinityHeader(t *testing.T) {
+	store := loadCrushSh(t, `provider add litellm \
+  --type openai-compat \
+  --base-url "http://localhost:4000/v1" \
+  --api-key "sk-test" \
+  --session-affinity-header x-litellm-session-id
+model add litellm/m --name M --context-window 8000`)
+
+	p, ok := store.Config().Providers.Get("litellm")
+	require.True(t, ok)
+	require.Equal(t, "x-litellm-session-id", p.SessionAffinityHeader)
 }

@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"log/slog"
 
-	"github.com/charmbracelet/crush/internal/lsp/util"
-	powernap "github.com/charmbracelet/x/powernap/pkg/lsp"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 )
 
@@ -54,22 +52,16 @@ func HandleRegisterCapability(_ context.Context, _ string, params json.RawMessag
 	return nil, nil
 }
 
-// HandleApplyEdit handles workspace edit requests
-func HandleApplyEdit(encoding powernap.OffsetEncoding) func(_ context.Context, _ string, params json.RawMessage) (any, error) {
-	return func(_ context.Context, _ string, params json.RawMessage) (any, error) {
-		var edit protocol.ApplyWorkspaceEditParams
-		if err := json.Unmarshal(params, &edit); err != nil {
-			return nil, err
-		}
+const applyEditDeclinedReason = "crush does not apply server-initiated workspace edits"
 
-		err := util.ApplyWorkspaceEdit(edit.Edit, encoding)
-		if err != nil {
-			slog.Error("Error applying workspace edit", "error", err)
-			return protocol.ApplyWorkspaceEditResult{Applied: false, FailureReason: err.Error()}, nil
-		}
-
-		return protocol.ApplyWorkspaceEditResult{Applied: true}, nil
-	}
+// HandleApplyEdit returns a not-applied result for every workspace/applyEdit
+// request, since Crush never asks a server to edit on its behalf. powernap
+// still advertises applyEdit in its client capabilities, so it must reply.
+func HandleApplyEdit(_ context.Context, _ string, params json.RawMessage) (any, error) {
+	var req struct{ Label string }
+	_ = json.Unmarshal(params, &req)
+	slog.Debug("Declined server-initiated workspace edit", "label", req.Label)
+	return protocol.ApplyWorkspaceEditResult{FailureReason: applyEditDeclinedReason}, nil
 }
 
 // FileWatchRegistrationHandler is a function that will be called when file watch registrations are received
@@ -118,16 +110,7 @@ func HandleDiagnostics(client *Client, params json.RawMessage) {
 		return
 	}
 
-	client.diagnostics.Set(diagParams.URI, diagParams.Diagnostics)
+	totalCount := client.setFileDiagnostics(diagParams.URI, diagParams.Diagnostics)
 
-	// Calculate total diagnostic count
-	totalCount := 0
-	for _, diagnostics := range client.diagnostics.Seq2() {
-		totalCount += len(diagnostics)
-	}
-
-	// Trigger callback if set
-	if client.onDiagnosticsChanged != nil {
-		client.onDiagnosticsChanged(client.name, totalCount)
-	}
+	client.notifyDiagnosticsChanged(totalCount)
 }

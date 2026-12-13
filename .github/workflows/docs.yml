@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: docs
+
+# Rebuilds crush.charm.land. Runs after every release, or by hand.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+    secrets:
+      PERSONAL_ACCESS_TOKEN:
+        required: true
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Tag or branch to take the docs from (empty for the latest release)
+        required: false
+
+permissions: {}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger docs deploy
+        env:
+          GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+          REF: ${{ inputs.ref }}
+        run: |
+          gh api repos/charmbracelet/crush-docs/dispatches \
+            -f event_type=crush-release \
+            -f "client_payload[tag]=$REF"

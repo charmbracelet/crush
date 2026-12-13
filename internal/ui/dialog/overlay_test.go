@@ -13,6 +13,7 @@ import (
 type stubDialog struct {
 	id       string
 	received []tea.Msg
+	areas    []uv.Rectangle
 }
 
 func (s *stubDialog) ID() string { return s.id }
@@ -20,7 +21,11 @@ func (s *stubDialog) HandleMsg(msg tea.Msg) Action {
 	s.received = append(s.received, msg)
 	return nil
 }
-func (s *stubDialog) Draw(_ uv.Screen, _ uv.Rectangle) *tea.Cursor { return nil }
+
+func (s *stubDialog) Draw(_ uv.Screen, area uv.Rectangle) *tea.Cursor {
+	s.areas = append(s.areas, area)
+	return nil
+}
 
 func keyMsg(r rune) tea.KeyPressMsg {
 	return tea.KeyPressMsg{Code: r, Text: string(r)}
@@ -117,6 +122,25 @@ func TestOverlay_GraceClearedOnClose(t *testing.T) {
 	require.Len(t, d2.received, 1, "new dialog after grace close should receive keys immediately")
 }
 
+// TestOverlay_CloseReleasesDialog verifies a closed dialog is not kept
+// reachable through the stack's spare capacity.
+func TestOverlay_CloseReleasesDialog(t *testing.T) {
+	t.Parallel()
+
+	o := NewOverlay()
+	o.OpenDialog(&stubDialog{id: "first"})
+	o.OpenDialog(&stubDialog{id: "second"})
+	o.OpenDialog(&stubDialog{id: "third"})
+
+	o.CloseFrontDialog()
+	o.CloseDialog("first")
+	require.Len(t, o.dialogs, 1)
+	require.Equal(t, "second", o.dialogs[0].ID())
+	for i, d := range o.dialogs[len(o.dialogs):cap(o.dialogs)] {
+		require.Nilf(t, d, "spare slot %d still holds a closed dialog", i)
+	}
+}
+
 // TestOverlay_NonKeyMessagesPassDuringGrace verifies that non-keypress
 // messages (e.g. mouse, tick) are forwarded even during the grace period.
 func TestOverlay_NonKeyMessagesPassDuringGrace(t *testing.T) {
@@ -186,4 +210,38 @@ func TestOverlay_ReopenAfterWindowExpiresKeepsGrace(t *testing.T) {
 
 	o.Update(keyMsg('a'))
 	require.Empty(t, d2.received, "reopened dialog after window expires should have grace")
+}
+
+// TestOverlay_DrawDockedRoutesRectPerDialog verifies that DrawDocked draws
+// the dialog matching the docked ID into the docked area and every other
+// dialog into the full area.
+func TestOverlay_DrawDockedRoutesRectPerDialog(t *testing.T) {
+	t.Parallel()
+
+	docked := &stubDialog{id: "terminal"}
+	other := &stubDialog{id: "permissions"}
+	o := NewOverlay()
+	o.OpenDialog(docked)
+	o.OpenDialog(other)
+
+	full := uv.Rect(0, 0, 100, 40)
+	dockArea := uv.Rect(0, 28, 100, 40)
+	o.DrawDocked(mustScreen(t), full, dockArea, "terminal")
+
+	require.Equal(t, []uv.Rectangle{dockArea}, docked.areas)
+	require.Equal(t, []uv.Rectangle{full}, other.areas)
+}
+
+// TestOverlay_DrawUnchanged verifies the plain Draw still uses one area for
+// every dialog.
+func TestOverlay_DrawUnchanged(t *testing.T) {
+	t.Parallel()
+
+	d := &stubDialog{id: "terminal"}
+	o := NewOverlay()
+	o.OpenDialog(d)
+
+	full := uv.Rect(0, 0, 100, 40)
+	o.Draw(mustScreen(t), full)
+	require.Equal(t, []uv.Rectangle{full}, d.areas)
 }

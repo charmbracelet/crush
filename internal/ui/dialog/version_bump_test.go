@@ -3,7 +3,7 @@ package dialog
 import (
 	"testing"
 
-	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -13,8 +13,8 @@ import (
 
 // versionedItem is the cross-cutting interface every dialog list
 // item must satisfy under F6: every documented mutator must bump
-// the shared version counter so the list-level memo invalidates
-// frozen entries.
+// the shared version counter so the list-level memo invalidates its
+// entries.
 type versionedItem interface {
 	list.Item
 	Version() uint64
@@ -142,7 +142,7 @@ func TestSessionItem_MutatorsBumpVersion(t *testing.T) {
 
 	sty := styles.CharmtonePantera()
 	item := &SessionItem{
-		Versioned: list.NewVersioned(),
+		pickerRow: newPickerRow(),
 		Session:   session.Session{ID: "sess-1", Title: "My Session"},
 		t:         &sty,
 	}
@@ -183,7 +183,7 @@ func TestReasoningItem_MutatorsBumpVersion(t *testing.T) {
 
 	sty := styles.CharmtonePantera()
 	item := &ReasoningItem{
-		Versioned: list.NewVersioned(),
+		pickerRow: newPickerRow(),
 		effort:    "medium",
 		title:     "Medium",
 		t:         &sty,

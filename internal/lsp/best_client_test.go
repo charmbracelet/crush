@@ -6,13 +6,14 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/stretchr/testify/require"
 )
 
 func newScoreTestClient(name, cwd string, fileTypes []string) *Client {
 	c := newTestClient()
 	c.name = name
-	c.cwd = cwd
+	c.root = fsext.NewRoot(cwd)
 	c.fileTypes = fileTypes
 	return c
 }

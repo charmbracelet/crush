@@ -102,9 +102,49 @@ type ProjectInitPromptResponse struct {
 	Prompt string `json:"prompt"`
 }
 
+// GitBranchResponse carries the current Git branch of the workspace's
+// working directory. Branch is empty when the directory is not a Git
+// repository or HEAD is detached.
+type GitBranchResponse struct {
+	Branch string `json:"branch"`
+}
+
+// SessionSummarizeRequest represents a request to compact a session.
+// Instructions are optional emphasis supplied by the user, e.g. "focus on the
+// failing tests"; an empty value keeps the default summarization.
+type SessionSummarizeRequest struct {
+	Instructions string `json:"instructions,omitempty"`
+}
+
+// SummarizePreview is a staged checkpoint the user has not yet accepted or
+// discarded. The server returns it from a preview request, and the client
+// sends it back unchanged to accept it.
+type SummarizePreview struct {
+	CheckpointID string `json:"checkpoint_id"`
+	CutID        string `json:"cut_id,omitempty"`
+	Text         string `json:"text"`
+	Replaced     int    `json:"replaced"`
+	Kept         int    `json:"kept"`
+	PromptTokens int64  `json:"prompt_tokens"`
+	DecayBudget  int64  `json:"decay_budget,omitempty"`
+}
+
 // AgentInitRequest represents a request to initialize the agent.
 type AgentInitRequest struct {
 	Interactive bool `json:"interactive"`
+}
+
+// AgentSetMainRequest requests switching the workspace's active agent
+// (e.g. "coder" or "plan").
+type AgentSetMainRequest struct {
+	AgentID string `json:"agent_id"`
+}
+
+// AgentSetSessionModelRequest pins a session to a model selection. The pin
+// applies to the session's next turn without changing the default model
+// other or new sessions run on.
+type AgentSetSessionModelRequest struct {
+	Model config.SelectedModel `json:"model"`
 }
 
 // LSPStartRequest represents a request to start an LSP for a path.
@@ -121,6 +161,20 @@ type FileTrackerReadRequest struct {
 // MCPNameRequest represents a request targeting a named MCP server.
 type MCPNameRequest struct {
 	Name string `json:"name"`
+}
+
+// MCPSetServerDisabledRequest toggles a repository-scoped MCP server
+// override for the workspace's Toggle MCPs dialog.
+type MCPSetServerDisabledRequest struct {
+	Name     string `json:"name"`
+	Disabled bool   `json:"disabled"`
+}
+
+// SkillSetDisabledRequest toggles a skill override: a repository-scoped
+// disable, or the config's options.disabled_skills flag.
+type SkillSetDisabledRequest struct {
+	Name     string `json:"name"`
+	Disabled bool   `json:"disabled"`
 }
 
 // MCPPendingAuthServer describes an MCP server awaiting OAuth

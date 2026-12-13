@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"cmp"
 	"context"
 	_ "embed"
 	"fmt"
@@ -10,6 +9,7 @@ import (
 	"strings"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 )
@@ -31,7 +31,8 @@ type DefinitionResponseMetadata struct {
 	Content  string `json:"content"`
 }
 
-func NewDefinitionTool(lspManager *lsp.Manager) fantasy.AgentTool {
+func NewDefinitionTool(lspManager *lsp.Manager, workingDir string) fantasy.AgentTool {
+	root := fsext.NewRoot(workingDir)
 	return fantasy.NewAgentTool(
 		DefinitionToolName,
 		definitionDescription,
@@ -39,8 +40,7 @@ func NewDefinitionTool(lspManager *lsp.Manager) fantasy.AgentTool {
 			if params.Symbol == "" {
 				return fantasy.NewTextErrorResponse("symbol is required"), nil
 			}
-			workingDir := cmp.Or(params.Path, ".")
-			resolved, err := resolveSymbol(ctx, lspManager, params.Symbol, workingDir)
+			resolved, err := resolveSymbol(ctx, lspManager, root, params.Symbol, params.Path)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("Symbol '%s' not found", params.Symbol)), nil
 			}

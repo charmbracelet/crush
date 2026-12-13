@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/require"
@@ -88,6 +90,42 @@ func TestSubscribeEventsContextCancelClosesEvents(t *testing.T) {
 	}
 }
 
+// TestSubscribeEventsAbortedStreamClosesEvents covers a server that dies
+// mid-stream: the body fails with an unexpected EOF rather than a clean
+// end, and the events channel must still close so the caller reconnects.
+// It used to retry reading the dead body every 2s forever.
+func TestSubscribeEventsAbortedStreamClosesEvents(t *testing.T) {
+	t.Parallel()
+
+	payload := marshalSSEPayload(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+		w.(http.Flusher).Flush()
+		// Close the connection without the final chunk.
+		panic(http.ErrAbortHandler)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events, err := captureClient(t, srv).SubscribeEvents(ctx, "ws1")
+	require.NoError(t, err)
+
+	select {
+	case _, ok := <-events:
+		require.True(t, ok, "the event written before the abort must arrive")
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for the first event")
+	}
+	select {
+	case _, ok := <-events:
+		require.False(t, ok, "no event follows the abort")
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "the events channel stayed open after the stream died")
+	}
+}
+
 func TestSendMessageAcceptsStatusAccepted(t *testing.T) {
 	t.Parallel()
 
@@ -98,6 +136,27 @@ func TestSendMessageAcceptsStatusAccepted(t *testing.T) {
 
 	c := captureClient(t, srv)
 	require.NoError(t, c.SendMessage(context.Background(), "ws1", "sess1", "", "hello"))
+}
+
+func TestSendMessageDropsClientSuppliedChannel(t *testing.T) {
+	t.Parallel()
+
+	// A client must not be able to mark its own turn as
+	// channel-originated: the wire type has no channel field, so a
+	// body that sends one is silently ignored by JSON decoding and
+	// the run dispatches without a channel binding.
+	var body []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		body, err = io.ReadAll(r.Body)
+		require.NoError(t, err)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	c := captureClient(t, srv)
+	require.NoError(t, c.SendMessage(context.Background(), "ws1", "sess1", "", "hello"))
+	require.NotContains(t, string(body), "channel")
 }
 
 func TestSendMessageAcceptsStatusOK(t *testing.T) {
@@ -158,6 +217,38 @@ func TestSendMessageFallsBackOnEmptyErrorBody(t *testing.T) {
 	require.Contains(t, err.Error(), "status code 500")
 }
 
+func TestSetMainAgentSendsAgentID(t *testing.T) {
+	t.Parallel()
+
+	var gotPath string
+	var got proto.AgentSetMainRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	c := captureClient(t, srv)
+	require.NoError(t, c.SetMainAgent(context.Background(), "ws1", "plan"))
+
+	require.Equal(t, "/v1/workspaces/ws1/agent/main", gotPath)
+	require.Equal(t, "plan", got.AgentID)
+}
+
+func TestSetMainAgentPropagatesServerError(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	c := captureClient(t, srv)
+	err := c.SetMainAgent(context.Background(), "ws1", "plan")
+	require.Error(t, err)
+}
+
 func marshalSSEPayload(t *testing.T) []byte {
 	t.Helper()
 
@@ -175,4 +266,24 @@ func marshalSSEPayload(t *testing.T) []byte {
 	})
 	require.NoError(t, err)
 	return payload
+}
+
+func TestSendHiddenContinuation(t *testing.T) {
+	t.Parallel()
+	requests := make(chan proto.AgentMessage, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var msg proto.AgentMessage
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		requests <- msg
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+	c := captureClient(t, srv)
+	require.NoError(t, c.SendMessage(message.WithHiddenUserMessage(t.Context()), "ws1", "sess1", "", "Implement the plan."))
+	msg := <-requests
+	require.True(t, msg.HiddenUserMessage)
+	require.Equal(t, "Implement the plan.", msg.Prompt)
 }

@@ -24,8 +24,14 @@ func New(db DBTX) *Queries {
 func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	q := Queries{db: db}
 	var err error
+	if q.countLedgerEntriesStmt, err = db.PrepareContext(ctx, countLedgerEntries); err != nil {
+		return nil, fmt.Errorf("error preparing query CountLedgerEntries: %w", err)
+	}
 	if q.createFileStmt, err = db.PrepareContext(ctx, createFile); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateFile: %w", err)
+	}
+	if q.createLedgerEntryStmt, err = db.PrepareContext(ctx, createLedgerEntry); err != nil {
+		return nil, fmt.Errorf("error preparing query CreateLedgerEntry: %w", err)
 	}
 	if q.createMessageStmt, err = db.PrepareContext(ctx, createMessage); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateMessage: %w", err)
@@ -35,6 +41,15 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.deleteFileStmt, err = db.PrepareContext(ctx, deleteFile); err != nil {
 		return nil, fmt.Errorf("error preparing query DeleteFile: %w", err)
+	}
+	if q.deleteLedgerEntryStmt, err = db.PrepareContext(ctx, deleteLedgerEntry); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteLedgerEntry: %w", err)
+	}
+	if q.deleteMCPDisabledServerStmt, err = db.PrepareContext(ctx, deleteMCPDisabledServer); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteMCPDisabledServer: %w", err)
+	}
+	if q.deleteMCPEnabledServerStmt, err = db.PrepareContext(ctx, deleteMCPEnabledServer); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteMCPEnabledServer: %w", err)
 	}
 	if q.deleteMessageStmt, err = db.PrepareContext(ctx, deleteMessage); err != nil {
 		return nil, fmt.Errorf("error preparing query DeleteMessage: %w", err)
@@ -47,6 +62,12 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.deleteSessionMessagesStmt, err = db.PrepareContext(ctx, deleteSessionMessages); err != nil {
 		return nil, fmt.Errorf("error preparing query DeleteSessionMessages: %w", err)
+	}
+	if q.deleteSkillsDisabledStmt, err = db.PrepareContext(ctx, deleteSkillsDisabled); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteSkillsDisabled: %w", err)
+	}
+	if q.deleteSkillsEnabledStmt, err = db.PrepareContext(ctx, deleteSkillsEnabled); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteSkillsEnabled: %w", err)
 	}
 	if q.getAverageResponseTimeStmt, err = db.PrepareContext(ctx, getAverageResponseTime); err != nil {
 		return nil, fmt.Errorf("error preparing query GetAverageResponseTime: %w", err)
@@ -68,6 +89,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.getLastSessionStmt, err = db.PrepareContext(ctx, getLastSession); err != nil {
 		return nil, fmt.Errorf("error preparing query GetLastSession: %w", err)
+	}
+	if q.getLatestFileVersionByPathStmt, err = db.PrepareContext(ctx, getLatestFileVersionByPath); err != nil {
+		return nil, fmt.Errorf("error preparing query GetLatestFileVersionByPath: %w", err)
 	}
 	if q.getMessageStmt, err = db.PrepareContext(ctx, getMessage); err != nil {
 		return nil, fmt.Errorf("error preparing query GetMessage: %w", err)
@@ -96,11 +120,23 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getUsageByModelStmt, err = db.PrepareContext(ctx, getUsageByModel); err != nil {
 		return nil, fmt.Errorf("error preparing query GetUsageByModel: %w", err)
 	}
+	if q.insertMCPDisabledServerStmt, err = db.PrepareContext(ctx, insertMCPDisabledServer); err != nil {
+		return nil, fmt.Errorf("error preparing query InsertMCPDisabledServer: %w", err)
+	}
+	if q.insertMCPEnabledServerStmt, err = db.PrepareContext(ctx, insertMCPEnabledServer); err != nil {
+		return nil, fmt.Errorf("error preparing query InsertMCPEnabledServer: %w", err)
+	}
+	if q.insertSkillsDisabledStmt, err = db.PrepareContext(ctx, insertSkillsDisabled); err != nil {
+		return nil, fmt.Errorf("error preparing query InsertSkillsDisabled: %w", err)
+	}
+	if q.insertSkillsEnabledStmt, err = db.PrepareContext(ctx, insertSkillsEnabled); err != nil {
+		return nil, fmt.Errorf("error preparing query InsertSkillsEnabled: %w", err)
+	}
 	if q.listAllUserMessagesStmt, err = db.PrepareContext(ctx, listAllUserMessages); err != nil {
 		return nil, fmt.Errorf("error preparing query ListAllUserMessages: %w", err)
 	}
-	if q.listFilesByPathStmt, err = db.PrepareContext(ctx, listFilesByPath); err != nil {
-		return nil, fmt.Errorf("error preparing query ListFilesByPath: %w", err)
+	if q.listDescendantSessionIDsStmt, err = db.PrepareContext(ctx, listDescendantSessionIDs); err != nil {
+		return nil, fmt.Errorf("error preparing query ListDescendantSessionIDs: %w", err)
 	}
 	if q.listFilesBySessionStmt, err = db.PrepareContext(ctx, listFilesBySession); err != nil {
 		return nil, fmt.Errorf("error preparing query ListFilesBySession: %w", err)
@@ -108,8 +144,20 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.listLatestSessionFilesStmt, err = db.PrepareContext(ctx, listLatestSessionFiles); err != nil {
 		return nil, fmt.Errorf("error preparing query ListLatestSessionFiles: %w", err)
 	}
+	if q.listLedgerEntriesStmt, err = db.PrepareContext(ctx, listLedgerEntries); err != nil {
+		return nil, fmt.Errorf("error preparing query ListLedgerEntries: %w", err)
+	}
+	if q.listMCPDisabledServersStmt, err = db.PrepareContext(ctx, listMCPDisabledServers); err != nil {
+		return nil, fmt.Errorf("error preparing query ListMCPDisabledServers: %w", err)
+	}
+	if q.listMCPEnabledServersStmt, err = db.PrepareContext(ctx, listMCPEnabledServers); err != nil {
+		return nil, fmt.Errorf("error preparing query ListMCPEnabledServers: %w", err)
+	}
 	if q.listMessagesBySessionStmt, err = db.PrepareContext(ctx, listMessagesBySession); err != nil {
 		return nil, fmt.Errorf("error preparing query ListMessagesBySession: %w", err)
+	}
+	if q.listMessagesBySessionFromSummaryStmt, err = db.PrepareContext(ctx, listMessagesBySessionFromSummary); err != nil {
+		return nil, fmt.Errorf("error preparing query ListMessagesBySessionFromSummary: %w", err)
 	}
 	if q.listNewFilesStmt, err = db.PrepareContext(ctx, listNewFiles); err != nil {
 		return nil, fmt.Errorf("error preparing query ListNewFiles: %w", err)
@@ -120,14 +168,26 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.listSessionsStmt, err = db.PrepareContext(ctx, listSessions); err != nil {
 		return nil, fmt.Errorf("error preparing query ListSessions: %w", err)
 	}
+	if q.listSkillsDisabledStmt, err = db.PrepareContext(ctx, listSkillsDisabled); err != nil {
+		return nil, fmt.Errorf("error preparing query ListSkillsDisabled: %w", err)
+	}
+	if q.listSkillsEnabledStmt, err = db.PrepareContext(ctx, listSkillsEnabled); err != nil {
+		return nil, fmt.Errorf("error preparing query ListSkillsEnabled: %w", err)
+	}
 	if q.listUserMessagesBySessionStmt, err = db.PrepareContext(ctx, listUserMessagesBySession); err != nil {
 		return nil, fmt.Errorf("error preparing query ListUserMessagesBySession: %w", err)
+	}
+	if q.maxLedgerSeqStmt, err = db.PrepareContext(ctx, maxLedgerSeq); err != nil {
+		return nil, fmt.Errorf("error preparing query MaxLedgerSeq: %w", err)
 	}
 	if q.recordFileReadStmt, err = db.PrepareContext(ctx, recordFileRead); err != nil {
 		return nil, fmt.Errorf("error preparing query RecordFileRead: %w", err)
 	}
 	if q.renameSessionStmt, err = db.PrepareContext(ctx, renameSession); err != nil {
 		return nil, fmt.Errorf("error preparing query RenameSession: %w", err)
+	}
+	if q.setSessionChannelStmt, err = db.PrepareContext(ctx, setSessionChannel); err != nil {
+		return nil, fmt.Errorf("error preparing query SetSessionChannel: %w", err)
 	}
 	if q.updateMessageStmt, err = db.PrepareContext(ctx, updateMessage); err != nil {
 		return nil, fmt.Errorf("error preparing query UpdateMessage: %w", err)
@@ -143,9 +203,19 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 
 func (q *Queries) Close() error {
 	var err error
+	if q.countLedgerEntriesStmt != nil {
+		if cerr := q.countLedgerEntriesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing countLedgerEntriesStmt: %w", cerr)
+		}
+	}
 	if q.createFileStmt != nil {
 		if cerr := q.createFileStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing createFileStmt: %w", cerr)
+		}
+	}
+	if q.createLedgerEntryStmt != nil {
+		if cerr := q.createLedgerEntryStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing createLedgerEntryStmt: %w", cerr)
 		}
 	}
 	if q.createMessageStmt != nil {
@@ -161,6 +231,21 @@ func (q *Queries) Close() error {
 	if q.deleteFileStmt != nil {
 		if cerr := q.deleteFileStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing deleteFileStmt: %w", cerr)
+		}
+	}
+	if q.deleteLedgerEntryStmt != nil {
+		if cerr := q.deleteLedgerEntryStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteLedgerEntryStmt: %w", cerr)
+		}
+	}
+	if q.deleteMCPDisabledServerStmt != nil {
+		if cerr := q.deleteMCPDisabledServerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteMCPDisabledServerStmt: %w", cerr)
+		}
+	}
+	if q.deleteMCPEnabledServerStmt != nil {
+		if cerr := q.deleteMCPEnabledServerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteMCPEnabledServerStmt: %w", cerr)
 		}
 	}
 	if q.deleteMessageStmt != nil {
@@ -181,6 +266,16 @@ func (q *Queries) Close() error {
 	if q.deleteSessionMessagesStmt != nil {
 		if cerr := q.deleteSessionMessagesStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing deleteSessionMessagesStmt: %w", cerr)
+		}
+	}
+	if q.deleteSkillsDisabledStmt != nil {
+		if cerr := q.deleteSkillsDisabledStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteSkillsDisabledStmt: %w", cerr)
+		}
+	}
+	if q.deleteSkillsEnabledStmt != nil {
+		if cerr := q.deleteSkillsEnabledStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteSkillsEnabledStmt: %w", cerr)
 		}
 	}
 	if q.getAverageResponseTimeStmt != nil {
@@ -216,6 +311,11 @@ func (q *Queries) Close() error {
 	if q.getLastSessionStmt != nil {
 		if cerr := q.getLastSessionStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getLastSessionStmt: %w", cerr)
+		}
+	}
+	if q.getLatestFileVersionByPathStmt != nil {
+		if cerr := q.getLatestFileVersionByPathStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getLatestFileVersionByPathStmt: %w", cerr)
 		}
 	}
 	if q.getMessageStmt != nil {
@@ -263,14 +363,34 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getUsageByModelStmt: %w", cerr)
 		}
 	}
+	if q.insertMCPDisabledServerStmt != nil {
+		if cerr := q.insertMCPDisabledServerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing insertMCPDisabledServerStmt: %w", cerr)
+		}
+	}
+	if q.insertMCPEnabledServerStmt != nil {
+		if cerr := q.insertMCPEnabledServerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing insertMCPEnabledServerStmt: %w", cerr)
+		}
+	}
+	if q.insertSkillsDisabledStmt != nil {
+		if cerr := q.insertSkillsDisabledStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing insertSkillsDisabledStmt: %w", cerr)
+		}
+	}
+	if q.insertSkillsEnabledStmt != nil {
+		if cerr := q.insertSkillsEnabledStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing insertSkillsEnabledStmt: %w", cerr)
+		}
+	}
 	if q.listAllUserMessagesStmt != nil {
 		if cerr := q.listAllUserMessagesStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listAllUserMessagesStmt: %w", cerr)
 		}
 	}
-	if q.listFilesByPathStmt != nil {
-		if cerr := q.listFilesByPathStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing listFilesByPathStmt: %w", cerr)
+	if q.listDescendantSessionIDsStmt != nil {
+		if cerr := q.listDescendantSessionIDsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listDescendantSessionIDsStmt: %w", cerr)
 		}
 	}
 	if q.listFilesBySessionStmt != nil {
@@ -283,9 +403,29 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing listLatestSessionFilesStmt: %w", cerr)
 		}
 	}
+	if q.listLedgerEntriesStmt != nil {
+		if cerr := q.listLedgerEntriesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listLedgerEntriesStmt: %w", cerr)
+		}
+	}
+	if q.listMCPDisabledServersStmt != nil {
+		if cerr := q.listMCPDisabledServersStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listMCPDisabledServersStmt: %w", cerr)
+		}
+	}
+	if q.listMCPEnabledServersStmt != nil {
+		if cerr := q.listMCPEnabledServersStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listMCPEnabledServersStmt: %w", cerr)
+		}
+	}
 	if q.listMessagesBySessionStmt != nil {
 		if cerr := q.listMessagesBySessionStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listMessagesBySessionStmt: %w", cerr)
+		}
+	}
+	if q.listMessagesBySessionFromSummaryStmt != nil {
+		if cerr := q.listMessagesBySessionFromSummaryStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listMessagesBySessionFromSummaryStmt: %w", cerr)
 		}
 	}
 	if q.listNewFilesStmt != nil {
@@ -303,9 +443,24 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing listSessionsStmt: %w", cerr)
 		}
 	}
+	if q.listSkillsDisabledStmt != nil {
+		if cerr := q.listSkillsDisabledStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listSkillsDisabledStmt: %w", cerr)
+		}
+	}
+	if q.listSkillsEnabledStmt != nil {
+		if cerr := q.listSkillsEnabledStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listSkillsEnabledStmt: %w", cerr)
+		}
+	}
 	if q.listUserMessagesBySessionStmt != nil {
 		if cerr := q.listUserMessagesBySessionStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listUserMessagesBySessionStmt: %w", cerr)
+		}
+	}
+	if q.maxLedgerSeqStmt != nil {
+		if cerr := q.maxLedgerSeqStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing maxLedgerSeqStmt: %w", cerr)
 		}
 	}
 	if q.recordFileReadStmt != nil {
@@ -316,6 +471,11 @@ func (q *Queries) Close() error {
 	if q.renameSessionStmt != nil {
 		if cerr := q.renameSessionStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing renameSessionStmt: %w", cerr)
+		}
+	}
+	if q.setSessionChannelStmt != nil {
+		if cerr := q.setSessionChannelStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing setSessionChannelStmt: %w", cerr)
 		}
 	}
 	if q.updateMessageStmt != nil {
@@ -372,14 +532,21 @@ func (q *Queries) queryRow(ctx context.Context, stmt *sql.Stmt, query string, ar
 type Queries struct {
 	db                                   DBTX
 	tx                                   *sql.Tx
+	countLedgerEntriesStmt               *sql.Stmt
 	createFileStmt                       *sql.Stmt
+	createLedgerEntryStmt                *sql.Stmt
 	createMessageStmt                    *sql.Stmt
 	createSessionStmt                    *sql.Stmt
 	deleteFileStmt                       *sql.Stmt
+	deleteLedgerEntryStmt                *sql.Stmt
+	deleteMCPDisabledServerStmt          *sql.Stmt
+	deleteMCPEnabledServerStmt           *sql.Stmt
 	deleteMessageStmt                    *sql.Stmt
 	deleteSessionStmt                    *sql.Stmt
 	deleteSessionFilesStmt               *sql.Stmt
 	deleteSessionMessagesStmt            *sql.Stmt
+	deleteSkillsDisabledStmt             *sql.Stmt
+	deleteSkillsEnabledStmt              *sql.Stmt
 	getAverageResponseTimeStmt           *sql.Stmt
 	getFileStmt                          *sql.Stmt
 	getFileByPathAndSessionStmt          *sql.Stmt
@@ -387,6 +554,7 @@ type Queries struct {
 	getHourDayHeatmapStmt                *sql.Stmt
 	getLastAssistantMessageBySessionStmt *sql.Stmt
 	getLastSessionStmt                   *sql.Stmt
+	getLatestFileVersionByPathStmt       *sql.Stmt
 	getMessageStmt                       *sql.Stmt
 	getRecentActivityStmt                *sql.Stmt
 	getSessionByIDStmt                   *sql.Stmt
@@ -396,17 +564,29 @@ type Queries struct {
 	getUsageByDayOfWeekStmt              *sql.Stmt
 	getUsageByHourStmt                   *sql.Stmt
 	getUsageByModelStmt                  *sql.Stmt
+	insertMCPDisabledServerStmt          *sql.Stmt
+	insertMCPEnabledServerStmt           *sql.Stmt
+	insertSkillsDisabledStmt             *sql.Stmt
+	insertSkillsEnabledStmt              *sql.Stmt
 	listAllUserMessagesStmt              *sql.Stmt
-	listFilesByPathStmt                  *sql.Stmt
+	listDescendantSessionIDsStmt         *sql.Stmt
 	listFilesBySessionStmt               *sql.Stmt
 	listLatestSessionFilesStmt           *sql.Stmt
+	listLedgerEntriesStmt                *sql.Stmt
+	listMCPDisabledServersStmt           *sql.Stmt
+	listMCPEnabledServersStmt            *sql.Stmt
 	listMessagesBySessionStmt            *sql.Stmt
+	listMessagesBySessionFromSummaryStmt *sql.Stmt
 	listNewFilesStmt                     *sql.Stmt
 	listSessionReadFilesStmt             *sql.Stmt
 	listSessionsStmt                     *sql.Stmt
+	listSkillsDisabledStmt               *sql.Stmt
+	listSkillsEnabledStmt                *sql.Stmt
 	listUserMessagesBySessionStmt        *sql.Stmt
+	maxLedgerSeqStmt                     *sql.Stmt
 	recordFileReadStmt                   *sql.Stmt
 	renameSessionStmt                    *sql.Stmt
+	setSessionChannelStmt                *sql.Stmt
 	updateMessageStmt                    *sql.Stmt
 	updateSessionStmt                    *sql.Stmt
 	updateSessionTitleAndUsageStmt       *sql.Stmt
@@ -416,14 +596,20 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	return &Queries{
 		db:                                   tx,
 		tx:                                   tx,
+		countLedgerEntriesStmt:               q.countLedgerEntriesStmt,
 		createFileStmt:                       q.createFileStmt,
+		createLedgerEntryStmt:                q.createLedgerEntryStmt,
 		createMessageStmt:                    q.createMessageStmt,
 		createSessionStmt:                    q.createSessionStmt,
 		deleteFileStmt:                       q.deleteFileStmt,
+		deleteMCPDisabledServerStmt:          q.deleteMCPDisabledServerStmt,
+		deleteMCPEnabledServerStmt:           q.deleteMCPEnabledServerStmt,
 		deleteMessageStmt:                    q.deleteMessageStmt,
 		deleteSessionStmt:                    q.deleteSessionStmt,
 		deleteSessionFilesStmt:               q.deleteSessionFilesStmt,
 		deleteSessionMessagesStmt:            q.deleteSessionMessagesStmt,
+		deleteSkillsDisabledStmt:             q.deleteSkillsDisabledStmt,
+		deleteSkillsEnabledStmt:              q.deleteSkillsEnabledStmt,
 		getAverageResponseTimeStmt:           q.getAverageResponseTimeStmt,
 		getFileStmt:                          q.getFileStmt,
 		getFileByPathAndSessionStmt:          q.getFileByPathAndSessionStmt,
@@ -431,6 +617,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getHourDayHeatmapStmt:                q.getHourDayHeatmapStmt,
 		getLastAssistantMessageBySessionStmt: q.getLastAssistantMessageBySessionStmt,
 		getLastSessionStmt:                   q.getLastSessionStmt,
+		getLatestFileVersionByPathStmt:       q.getLatestFileVersionByPathStmt,
 		getMessageStmt:                       q.getMessageStmt,
 		getRecentActivityStmt:                q.getRecentActivityStmt,
 		getSessionByIDStmt:                   q.getSessionByIDStmt,
@@ -440,17 +627,29 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getUsageByDayOfWeekStmt:              q.getUsageByDayOfWeekStmt,
 		getUsageByHourStmt:                   q.getUsageByHourStmt,
 		getUsageByModelStmt:                  q.getUsageByModelStmt,
+		insertMCPDisabledServerStmt:          q.insertMCPDisabledServerStmt,
+		insertMCPEnabledServerStmt:           q.insertMCPEnabledServerStmt,
+		insertSkillsDisabledStmt:             q.insertSkillsDisabledStmt,
+		insertSkillsEnabledStmt:              q.insertSkillsEnabledStmt,
 		listAllUserMessagesStmt:              q.listAllUserMessagesStmt,
-		listFilesByPathStmt:                  q.listFilesByPathStmt,
+		listDescendantSessionIDsStmt:         q.listDescendantSessionIDsStmt,
 		listFilesBySessionStmt:               q.listFilesBySessionStmt,
 		listLatestSessionFilesStmt:           q.listLatestSessionFilesStmt,
+		listLedgerEntriesStmt:                q.listLedgerEntriesStmt,
+		listMCPDisabledServersStmt:           q.listMCPDisabledServersStmt,
+		listMCPEnabledServersStmt:            q.listMCPEnabledServersStmt,
 		listMessagesBySessionStmt:            q.listMessagesBySessionStmt,
+		listMessagesBySessionFromSummaryStmt: q.listMessagesBySessionFromSummaryStmt,
 		listNewFilesStmt:                     q.listNewFilesStmt,
 		listSessionReadFilesStmt:             q.listSessionReadFilesStmt,
 		listSessionsStmt:                     q.listSessionsStmt,
+		listSkillsDisabledStmt:               q.listSkillsDisabledStmt,
+		listSkillsEnabledStmt:                q.listSkillsEnabledStmt,
 		listUserMessagesBySessionStmt:        q.listUserMessagesBySessionStmt,
+		maxLedgerSeqStmt:                     q.maxLedgerSeqStmt,
 		recordFileReadStmt:                   q.recordFileReadStmt,
 		renameSessionStmt:                    q.renameSessionStmt,
+		setSessionChannelStmt:                q.setSessionChannelStmt,
 		updateMessageStmt:                    q.updateMessageStmt,
 		updateSessionStmt:                    q.updateSessionStmt,
 		updateSessionTitleAndUsageStmt:       q.updateSessionTitleAndUsageStmt,

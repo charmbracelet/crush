@@ -8,13 +8,13 @@ import (
 	"html/template"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/filepathext"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/permission"
 )
 
@@ -52,16 +52,9 @@ func downloadDescription() string {
 
 func NewDownloadTool(permissions permission.Service, workingDir string, client *http.Client) fantasy.AgentTool {
 	if client == nil {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.MaxIdleConns = 100
-		transport.MaxIdleConnsPerHost = 10
-		transport.IdleConnTimeout = 90 * time.Second
-
-		client = &http.Client{
-			Timeout:   5 * time.Minute, // Default 5 minute timeout for downloads
-			Transport: transport,
-		}
+		client = DefaultHTTPClient(5 * time.Minute)
 	}
+	root := fsext.NewRoot(workingDir)
 	return fantasy.NewParallelAgentTool(
 		DownloadToolName,
 		downloadDescription(),
@@ -79,8 +72,15 @@ func NewDownloadTool(permissions permission.Service, workingDir string, client *
 			}
 
 			filePath := filepathext.SmartJoin(workingDir, params.FilePath)
-			relPath, _ := filepath.Rel(workingDir, filePath)
-			relPath = filepath.ToSlash(cmp.Or(relPath, filePath))
+			// Symlinks are resolved, so a link inside the working directory
+			// that points outside is shown, keyed and written as its target.
+			realPath, shown := resolveTarget(root, filePath)
+			relPath := shown
+			if shown == filePath {
+				rel, _ := filepath.Rel(workingDir, filePath)
+				relPath = cmp.Or(rel, filePath)
+			}
+			relPath = filepath.ToSlash(relPath)
 
 			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {
@@ -90,12 +90,21 @@ func NewDownloadTool(permissions permission.Service, workingDir string, client *
 			p, err := permissions.Request(
 				ctx,
 				permission.CreatePermissionRequest{
-					SessionID:   sessionID,
-					Path:        filePath,
+					SessionID: sessionID,
+					// The service turns an existing file's Path into its
+					// directory, which would change the key once the first
+					// download creates the file. Key on the directory, which
+					// is stable, and narrow the grant to the file itself.
+					Path:        filepath.Dir(realPath),
+					GrantKey:    realPath,
 					ToolName:    DownloadToolName,
 					Action:      "download",
-					Description: fmt.Sprintf("Download file from URL: %s to %s", params.URL, filePath),
-					Params:      DownloadPermissionsParams(params),
+					Description: fmt.Sprintf("Download file from URL: %s to %s", params.URL, shown),
+					Params: DownloadPermissionsParams{
+						URL:      params.URL,
+						FilePath: shown,
+						Timeout:  params.Timeout,
+					},
 				},
 			)
 			if err != nil {
@@ -119,30 +128,31 @@ func NewDownloadTool(permissions permission.Service, workingDir string, client *
 
 			req, err := http.NewRequestWithContext(requestCtx, "GET", params.URL, nil)
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to create request: %w", err)
+				return fantasy.NewTextErrorResponse("Failed to create request: " + err.Error()), nil
 			}
 
 			req.Header.Set("User-Agent", "crush/1.0")
 
 			resp, err := client.Do(req)
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to download from URL: %w", err)
+				return fantasy.NewTextErrorResponse("Failed to download from URL: " + err.Error()), nil
 			}
 			defer resp.Body.Close()
 
 			if resp.StatusCode != http.StatusOK {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("Request failed with status code: %d", resp.StatusCode)), nil
+				return fantasy.NewTextErrorResponse(fmt.Sprintf(
+					"Request failed with status code: %d %s",
+					resp.StatusCode,
+					http.StatusText(resp.StatusCode),
+				)), nil
 			}
 
-			// Create parent directories if they don't exist
-			if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to create parent directories: %w", err)
-			}
-
-			// Create the output file
-			outFile, err := os.Create(filePath)
+			// Write to the path that was resolved and approved, refusing any
+			// symlink that appeared along it since, such as one swapped in
+			// while the request was in flight.
+			outFile, err := fsext.CreateNoFollow(realPath, 0o666)
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to create output file: %w", err)
+				return fantasy.NewTextErrorResponse("Failed to create output file: " + err.Error()), nil
 			}
 			defer outFile.Close()
 
@@ -151,7 +161,7 @@ func NewDownloadTool(permissions permission.Service, workingDir string, client *
 			// and any upstream server limits.
 			bytesWritten, err := io.Copy(outFile, resp.Body)
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to write file: %w", err)
+				return fantasy.NewTextErrorResponse("Failed to write file: " + err.Error()), nil
 			}
 
 			contentType := resp.Header.Get("Content-Type")

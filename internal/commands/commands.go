@@ -119,6 +119,9 @@ func LoadMCPPrompts() ([]MCPPrompt, error) {
 }
 
 func buildCommandSources(cfg *config.Config) []commandSource {
+	if config.IsClean() {
+		return nil
+	}
 	return []commandSource{
 		{
 			path:   filepath.Join(home.Config(), "crush", "commands"),

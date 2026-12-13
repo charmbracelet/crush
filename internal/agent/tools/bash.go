@@ -27,11 +27,11 @@ import (
 )
 
 type BashParams struct {
-	Description         string `json:"description" description:"A brief description of what the command does, try to keep it under 30 characters or so"`
-	Command             string `json:"command" description:"The command to execute"`
-	WorkingDir          string `json:"working_dir,omitempty" description:"The working directory to execute the command in (defaults to current directory)"`
-	RunInBackground     bool   `json:"run_in_background,omitempty" description:"Set to true (boolean) to run this command in the background. Use job_output to read the output later."`
-	AutoBackgroundAfter int    `json:"auto_background_after,omitempty" description:"Seconds to wait before automatically moving the command to a background job (default: 60)"`
+	Description         string `json:"description" description:"What it does, under ~30 characters"`
+	Command             string `json:"command"`
+	WorkingDir          string `json:"working_dir,omitempty" description:"Defaults to the project directory"`
+	RunInBackground     bool   `json:"run_in_background,omitempty" description:"Start it as a background job"`
+	AutoBackgroundAfter int    `json:"auto_background_after,omitempty" description:"Seconds before it moves to the background (default 60)"`
 }
 
 type BashPermissionsParams struct {

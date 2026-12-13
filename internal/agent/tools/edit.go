@@ -22,10 +22,10 @@ import (
 )
 
 type EditParams struct {
-	FilePath   string `json:"file_path" description:"The absolute path to the file to modify"`
-	OldString  string `json:"old_string,omitempty" description:"The text to replace (omit when using edits)"`
-	NewString  string `json:"new_string,omitempty" description:"The text to replace it with (omit when using edits)"`
-	ReplaceAll bool   `json:"replace_all,omitempty" description:"Replace all occurrences of old_string (default false)"`
+	FilePath   string `json:"file_path" description:"Absolute path"`
+	OldString  string `json:"old_string,omitempty" description:"Exact text to find (omit when using edits)"`
+	NewString  string `json:"new_string,omitempty" description:"Replacement (omit when using edits)"`
+	ReplaceAll bool   `json:"replace_all,omitempty" description:"Replace every match (default false)"`
 	// Edits batches several replacements into one call.
 	Edits []MultiEditOperation `json:"edits,omitempty" description:"Several replacements for this file, applied in order and all-or-nothing. Leave old_string and new_string empty when using it."`
 }

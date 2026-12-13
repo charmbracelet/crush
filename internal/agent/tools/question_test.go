@@ -116,3 +116,14 @@ func TestQuestionCancelledTurnIsACancellation(t *testing.T) {
 	require.Contains(t, resp.Content, "cancelled")
 	require.Contains(t, resp.Metadata, string(message.ToolResultOutcomeCancelled))
 }
+
+// TestQuestionOptionsAlias verifies "options" still decodes as choices
+// though the schema no longer lists it.
+func TestQuestionOptionsAlias(t *testing.T) {
+	t.Parallel()
+	var p QuestionParams
+	require.NoError(t, json.Unmarshal([]byte(`{"questions":[{"type":"single_choice","question":"q","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]}]}`), &p))
+	require.Len(t, p.Questions[0].GetChoices(), 2)
+	items := NewQuestionTool(nil).Info().Parameters["questions"].(map[string]any)["items"].(map[string]any)
+	require.NotContains(t, items["properties"], "options")
+}

@@ -29,7 +29,7 @@ var jobOutputDescriptionTpl = template.Must(template.New("jobOutputDescription")
 
 type JobOutputParams struct {
 	ShellID string `json:"shell_id,omitempty" description:"The background shell to read; omit to list this session's jobs and their IDs"`
-	Wait    bool   `json:"wait,omitempty" description:"If true, block until the background shell completes, for at most 2 minutes, before returning output"`
+	Wait    bool   `json:"wait,omitempty" description:"Block until it finishes, at most 2 minutes"`
 }
 
 type JobOutputResponseMetadata struct {

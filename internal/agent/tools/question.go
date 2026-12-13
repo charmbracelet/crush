@@ -62,7 +62,23 @@ type QuestionItem struct {
 	Question    string           `json:"question" description:"One-line question"`
 	Description string           `json:"description,omitempty" description:"Optional markdown context shown below the question"`
 	Choices     []QuestionChoice `json:"choices,omitempty" description:"2 to 5 choices, for choice types"`
-	Options     []QuestionChoice `json:"options,omitempty"` // alias for Choices
+	Options     []QuestionChoice `json:"-"` // alias for Choices, accepted but not advertised
+}
+
+// UnmarshalJSON accepts "options" as an alias for "choices", which some
+// models send, without listing it in the schema.
+func (q *QuestionItem) UnmarshalJSON(b []byte) error {
+	type plain QuestionItem
+	var aux struct {
+		plain
+		Options []QuestionChoice `json:"options"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	*q = QuestionItem(aux.plain)
+	q.Options = aux.Options
+	return nil
 }
 
 // GetChoices returns choices, preferring the Choices field over Options.

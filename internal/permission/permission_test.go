@@ -1017,3 +1017,83 @@ func TestPermissionService_PromptGranted(t *testing.T) {
 		require.Zero(t, called)
 	})
 }
+
+// askForCall runs a permission request for toolCallID and delivers the
+// answer on the returned channel.
+func askForCall(t *testing.T, service Service, ctx context.Context, toolCallID string) <-chan bool {
+	t.Helper()
+	done := make(chan bool, 1)
+	go func() {
+		ok, _ := service.Request(ctx, CreatePermissionRequest{
+			SessionID: "s", ToolCallID: toolCallID, ToolName: "bash", Action: "execute", Path: "/tmp",
+		})
+		done <- ok
+	}()
+	return done
+}
+
+// An announced prompt tells the caller, so it can time the wait from the
+// prompt. A call waiting behind an earlier prompt is not announced yet, and
+// requests that never prompt are not announced at all. A callback reports on
+// a channel, not a counter: require.Never checks its condition in a
+// goroutine it does not wait for, which the race detector reports against a
+// later callback.
+func TestPermissionService_PromptShown(t *testing.T) {
+	t.Parallel()
+
+	t.Run("announced as it opens, once", func(t *testing.T) {
+		t.Parallel()
+		service := NewPermissionService("/tmp", nil, nil)
+		events := service.Subscribe(t.Context())
+		shown := make(chan struct{}, 2)
+		done := askForCall(t, service, WithPromptShown(t.Context(), func() { shown <- struct{}{} }), "c1")
+		request := (<-events).Payload
+		require.Equal(t, 1, len(shown), "before any answer")
+		service.Deny(request)
+		require.False(t, <-done)
+		require.Equal(t, 1, len(shown), "an answer is not a second announcement")
+	})
+
+	t.Run("not while it waits behind an earlier prompt", func(t *testing.T) {
+		t.Parallel()
+		service := NewPermissionService("/tmp", nil, nil)
+		events := service.Subscribe(t.Context())
+		first := askForCall(t, service, t.Context(), "c1")
+		earlier := (<-events).Payload
+		shown := make(chan struct{}, 1)
+		second := askForCall(t, service, WithPromptShown(t.Context(), func() { shown <- struct{}{} }), "c2")
+		select {
+		case <-shown:
+			t.Fatal("announced while the earlier prompt is still open")
+		case <-time.After(50 * time.Millisecond):
+		}
+		service.Deny(earlier)
+		require.False(t, <-first)
+		request := (<-events).Payload
+		require.Equal(t, "c2", request.ToolCallID)
+		select {
+		case <-shown:
+		case <-time.After(5 * time.Second):
+			t.Fatal("never announced once the earlier prompt is gone")
+		}
+		service.Deny(request)
+		require.False(t, <-second)
+		select {
+		case <-shown:
+			t.Fatal("a prompt is not announced twice")
+		default:
+		}
+	})
+
+	t.Run("no prompt, no callback", func(t *testing.T) {
+		t.Parallel()
+		service := NewPermissionService("/tmp", []string{"bash"}, nil)
+		shown := make(chan struct{}, 1)
+		require.True(t, <-askForCall(t, service, WithPromptShown(t.Context(), func() { shown <- struct{}{} }), "c1"))
+		select {
+		case <-shown:
+			t.Fatal("a request that never prompts is not announced")
+		default:
+		}
+	})
+}

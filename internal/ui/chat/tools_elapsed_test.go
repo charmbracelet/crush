@@ -2,6 +2,7 @@ package chat
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/message"
@@ -85,4 +86,75 @@ func TestToolHeaderShowsTookWithoutOtherParams(t *testing.T) {
 	block, ok := toolStateBlock(&sty, &ToolRenderOpts{Status: ToolStatusRunning}, 120, header)
 	require.True(t, ok)
 	require.Equal(t, header, block, "a running tool is its header, with no empty body below it")
+}
+
+func TestToolAwaitingPermissionShowsWait(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	tc := message.ToolCall{
+		ID:          "toolu_1",
+		Name:        "bash",
+		Input:       `{"command":"make"}`,
+		Finished:    true,
+		StartedAtMs: time.Now().Add(-time.Second).UnixMilli(),
+	}
+	item := newBaseToolMessageItem(&sty, tc, nil, &BashToolRenderContext{}, false)
+	item.SetStatus(ToolStatusAwaitingPermission)
+	out := ansi.Strip(item.RawRender(120))
+	require.Contains(t, out, "Requesting permission...")
+	require.NotContains(t, out, "Requesting permission... ", "a short wait shows no time")
+	require.NotContains(t, out, "took", "the wait is not run time")
+
+	tc.StartedAtMs = time.Now().Add(-5 * time.Second).UnixMilli()
+	item.SetToolCall(tc)
+	waited := item.waitingFor()
+	require.GreaterOrEqual(t, waited, 5*time.Second)
+	require.Less(t, waited, 7*time.Second, "the wait counts from the recorded start")
+	out = ansi.Strip(item.RawRender(120))
+	require.Regexp(t, `Requesting permission\.\.\. [56]s`, out)
+	require.NotContains(t, out, "took")
+
+	// A call that never started has no wait to show.
+	tc.StartedAtMs = 0
+	item.SetToolCall(tc)
+	require.Zero(t, item.waitingFor())
+	require.NotContains(t, ansi.Strip(item.RawRender(120)), "Requesting permission... ")
+
+	// Nor one whose start lies ahead of the clock.
+	tc.StartedAtMs = time.Now().Add(time.Hour).UnixMilli()
+	item.SetToolCall(tc)
+	require.Zero(t, item.waitingFor())
+	require.NotContains(t, ansi.Strip(item.RawRender(120)), "Requesting permission... ")
+
+	item.SetStatus(ToolStatusRunning)
+	tc.StartedAtMs = time.Now().UnixMilli()
+	item.SetToolCall(tc)
+	require.Zero(t, item.waitingFor(), "the wait is over once the call runs")
+	require.NotContains(t, ansi.Strip(item.RawRender(120)), "Requesting permission")
+}
+
+func TestToolAwaitingPermissionTicksWhileWaiting(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		sty := styles.CharmtonePantera()
+		tc := message.ToolCall{
+			ID:          "toolu_1",
+			Name:        "view",
+			Input:       `{"file_path":"/tmp/a.go"}`,
+			Finished:    true,
+			StartedAtMs: time.Now().UnixMilli(),
+		}
+		item := newBaseToolMessageItem(&sty, tc, nil, &ViewToolRenderContext{}, false)
+		item.SetStatus(ToolStatusAwaitingPermission)
+		item.RawRender(120)
+		require.False(t, item.Advance(), "nothing changed since the last render")
+
+		for waited := 1; waited <= 2; waited++ {
+			time.Sleep(time.Second)
+			require.True(t, item.Advance(), "the wait is a second longer")
+		}
+		require.Contains(t, ansi.Strip(item.RawRender(120)), "Requesting permission... 2s")
+	})
 }

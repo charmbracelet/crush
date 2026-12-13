@@ -1557,6 +1557,12 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			continued = true
 		}
 	}
+	if !continued && !call.continuation.nudged && currentAssistant != nil &&
+		len(currentAssistant.ToolCalls()) == 0 && textToolCall(currentAssistant.Content().Text, toolNames(agentTools)) {
+		slog.Info("Reply was a tool call written as text; asking the model to make the call", "session_id", call.SessionID)
+		a.enqueue(call.nudge())
+		continued = true
+	}
 	finished := currentAssistant != nil && !continued
 
 	// Route the finished turn's response back to the channel it came

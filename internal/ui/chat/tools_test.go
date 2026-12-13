@@ -172,4 +172,6 @@ func TestRenderedToolNameListsJobsForJobOutputWithoutID(t *testing.T) {
 	require.Equal(t, tools.JobListToolName, renderedToolName(message.ToolCall{Name: tools.JobOutputToolName, Input: `{}`}))
 	require.Equal(t, tools.JobOutputToolName, renderedToolName(message.ToolCall{Name: tools.JobOutputToolName, Input: `{"shell_id":"001"}`}))
 	require.Equal(t, tools.JobListToolName, renderedToolName(message.ToolCall{Name: tools.JobListToolName, Input: `{}`}), "old transcripts still render")
+	require.Equal(t, tools.DownloadToolName, renderedToolName(message.ToolCall{Name: tools.FetchToolName, Input: `{"url":"https://x","file_path":"a.txt"}`}))
+	require.Equal(t, tools.FetchToolName, renderedToolName(message.ToolCall{Name: tools.FetchToolName, Input: `{"url":"https://x"}`}))
 }

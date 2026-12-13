@@ -24,6 +24,7 @@ var toolNameAliases = map[string]string{
 	"edits":      "edit",
 	"multiedit":  "edit",
 	"multi_edit": "edit",
+	"download":   "fetch",
 }
 
 // repairToolCall fixes the tool name of a call that names no tool, then

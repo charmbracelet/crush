@@ -2078,13 +2078,20 @@ func (t *baseToolMessageItem) formatAgentResultForCopy() string {
 	return result.String()
 }
 
-// renderedToolName is the tool a call is drawn as: a job_output call
-// without a shell_id listed jobs, as job_list once did.
+// renderedToolName is the tool a call is drawn as when a merged tool does
+// what a retired one did: job_output without a shell_id lists jobs, as
+// job_list did, and fetch with a file_path saves a file, as download did.
 func renderedToolName(toolCall message.ToolCall) string {
-	if toolCall.Name == tools.JobOutputToolName {
+	switch toolCall.Name {
+	case tools.JobOutputToolName:
 		var params tools.JobOutputParams
 		if json.Unmarshal([]byte(toolCall.Input), &params) == nil && params.ShellID == "" {
 			return tools.JobListToolName
+		}
+	case tools.FetchToolName:
+		var params tools.FetchParams
+		if json.Unmarshal([]byte(toolCall.Input), &params) == nil && params.FilePath != "" {
+			return tools.DownloadToolName
 		}
 	}
 	return toolCall.Name

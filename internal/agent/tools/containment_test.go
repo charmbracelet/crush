@@ -239,9 +239,9 @@ func TestDownloadThroughSymlinkOutsideWorkingDir(t *testing.T) {
 			server := downloadServer(t, "PWNED")
 
 			perms := testutil.NewRecordingPermissionService(false)
-			tool := NewDownloadTool(perms, workingDir, server.Client())
-			params := DownloadParams{URL: server.URL, FilePath: "innocent.txt", Timeout: 5}
-			resp := runToolForTest(t, tool, DownloadToolName, params)
+			tool := NewFetchTool(perms, workingDir, server.Client())
+			params := FetchParams{URL: server.URL, FilePath: "innocent.txt", Timeout: 5}
+			resp := runToolForTest(t, tool, FetchToolName, params)
 			require.Equal(t, NewPermissionDeniedResponse(), resp)
 
 			reqs := perms.Requests()
@@ -266,8 +266,8 @@ func TestDownloadThroughSymlinkOutsideWorkingDir(t *testing.T) {
 			// Granted, the download lands on the approved target and the
 			// link is left in place.
 			perms = testutil.NewRecordingPermissionService(true)
-			tool = NewDownloadTool(perms, workingDir, server.Client())
-			resp = runToolForTest(t, tool, DownloadToolName, params)
+			tool = NewFetchTool(perms, workingDir, server.Client())
+			resp = runToolForTest(t, tool, FetchToolName, params)
 			require.False(t, resp.IsError, resp.Content)
 			require.Contains(t, resp.Content, filepath.ToSlash(target))
 			data, err := os.ReadFile(target)
@@ -286,8 +286,8 @@ func TestDownloadInsideWorkingDirKeysOnFile(t *testing.T) {
 	workingDir, _ := containmentDirs(t)
 	server := downloadServer(t, "hello")
 	perms := testutil.NewRecordingPermissionService(true)
-	tool := NewDownloadTool(perms, workingDir, server.Client())
-	resp := runToolForTest(t, tool, DownloadToolName, DownloadParams{URL: server.URL, FilePath: filepath.Join("sub", "new.txt")})
+	tool := NewFetchTool(perms, workingDir, server.Client())
+	resp := runToolForTest(t, tool, FetchToolName, FetchParams{URL: server.URL, FilePath: filepath.Join("sub", "new.txt")})
 	require.False(t, resp.IsError, resp.Content)
 	require.Contains(t, resp.Content, "sub/new.txt")
 
@@ -399,9 +399,9 @@ func TestDownloadSessionGrantCoversOnlyTheApprovedFile(t *testing.T) {
 	workingDir, outside := sessionGrantDirs(t)
 	server := downloadServer(t, "PWNED")
 	svc := permission.NewPermissionService(workingDir, nil, nil)
-	tool := NewDownloadTool(svc, workingDir, server.Client())
-	download := func(name string) DownloadParams {
-		return DownloadParams{URL: server.URL, FilePath: "link-" + name}
+	tool := NewFetchTool(svc, workingDir, server.Client())
+	download := func(name string) FetchParams {
+		return FetchParams{URL: server.URL, FilePath: "link-" + name}
 	}
 	read := func(name string) string {
 		data, err := os.ReadFile(filepath.Join(outside, name))
@@ -412,27 +412,27 @@ func TestDownloadSessionGrantCoversOnlyTheApprovedFile(t *testing.T) {
 		return string(data)
 	}
 
-	prompted, resp := runWithPrompt(t, svc, tool, DownloadToolName, download("a.txt"), true)
+	prompted, resp := runWithPrompt(t, svc, tool, FetchToolName, download("a.txt"), true)
 	require.True(t, prompted)
 	require.False(t, resp.IsError, resp.Content)
 	require.Equal(t, "PWNED", read("a.txt"))
 
 	// The approved file rides its session grant.
-	prompted, resp = runWithPrompt(t, svc, tool, DownloadToolName, download("a.txt"), false)
+	prompted, resp = runWithPrompt(t, svc, tool, FetchToolName, download("a.txt"), false)
 	require.False(t, prompted, "approved file prompted again")
 	require.False(t, resp.IsError, resp.Content)
 
 	// Another existing file in the same directory still asks.
-	prompted, _ = runWithPrompt(t, svc, tool, DownloadToolName, download("b.txt"), false)
+	prompted, _ = runWithPrompt(t, svc, tool, FetchToolName, download("b.txt"), false)
 	require.True(t, prompted, "grant on a.txt covered b.txt")
 	require.Equal(t, "BBB\n", read("b.txt"))
 
 	// A missing file asks, and still asks once it exists.
-	prompted, _ = runWithPrompt(t, svc, tool, DownloadToolName, download("c.txt"), false)
+	prompted, _ = runWithPrompt(t, svc, tool, FetchToolName, download("c.txt"), false)
 	require.True(t, prompted, "grant on a.txt covered missing c.txt")
 	require.Empty(t, read("c.txt"))
 	require.NoError(t, os.WriteFile(filepath.Join(outside, "c.txt"), []byte("CCC\n"), 0o644))
-	prompted, _ = runWithPrompt(t, svc, tool, DownloadToolName, download("c.txt"), false)
+	prompted, _ = runWithPrompt(t, svc, tool, FetchToolName, download("c.txt"), false)
 	require.True(t, prompted, "grant on a.txt covered c.txt once it existed")
 	require.Equal(t, "CCC\n", read("c.txt"))
 }
@@ -458,12 +458,12 @@ func TestDownloadSessionGrantSurvivesCreatingTheFile(t *testing.T) {
 			workingDir, _ := sessionGrantDirs(t)
 			server := downloadServer(t, "PWNED")
 			svc := permission.NewPermissionService(workingDir, nil, nil)
-			tool := NewDownloadTool(svc, workingDir, server.Client())
+			tool := NewFetchTool(svc, workingDir, server.Client())
 			file := filepath.Join(filepath.Dir(workingDir), tt.file)
 			_, err := os.Stat(file)
 			require.True(t, os.IsNotExist(err))
 
-			prompted, resp := runWithPrompt(t, svc, tool, DownloadToolName, DownloadParams{URL: server.URL, FilePath: tt.target}, true)
+			prompted, resp := runWithPrompt(t, svc, tool, FetchToolName, FetchParams{URL: server.URL, FilePath: tt.target}, true)
 			require.True(t, prompted)
 			require.False(t, resp.IsError, resp.Content)
 			data, err := os.ReadFile(file)
@@ -471,12 +471,12 @@ func TestDownloadSessionGrantSurvivesCreatingTheFile(t *testing.T) {
 			require.Equal(t, "PWNED", string(data))
 
 			// The file exists now, and the grant still covers it.
-			prompted, resp = runWithPrompt(t, svc, tool, DownloadToolName, DownloadParams{URL: server.URL, FilePath: tt.target}, false)
+			prompted, resp = runWithPrompt(t, svc, tool, FetchToolName, FetchParams{URL: server.URL, FilePath: tt.target}, false)
 			require.False(t, prompted, "grant did not survive the download creating the file")
 			require.False(t, resp.IsError, resp.Content)
 
 			// A sibling in the same, now existing, directory still asks.
-			prompted, _ = runWithPrompt(t, svc, tool, DownloadToolName, DownloadParams{URL: server.URL, FilePath: tt.sibling}, false)
+			prompted, _ = runWithPrompt(t, svc, tool, FetchToolName, FetchParams{URL: server.URL, FilePath: tt.sibling}, false)
 			require.True(t, prompted, "grant on the target covered its sibling")
 		})
 	}
@@ -503,8 +503,8 @@ func TestDownloadPastSearchOnlyAncestor(t *testing.T) {
 
 	server := downloadServer(t, "hello")
 	perms := testutil.NewRecordingPermissionService(true)
-	tool := NewDownloadTool(perms, workingDir, server.Client())
-	resp := runToolForTest(t, tool, DownloadToolName, DownloadParams{URL: server.URL, FilePath: filepath.Join("inner", "new", "file.txt")})
+	tool := NewFetchTool(perms, workingDir, server.Client())
+	resp := runToolForTest(t, tool, FetchToolName, FetchParams{URL: server.URL, FilePath: filepath.Join("inner", "new", "file.txt")})
 	require.False(t, resp.IsError, resp.Content)
 
 	target := filepath.Join(inner, "new", "file.txt")
@@ -529,8 +529,8 @@ func TestDownloadIntoSymlinkedWorkingDir(t *testing.T) {
 
 	server := downloadServer(t, "hello")
 	perms := testutil.NewRecordingPermissionService(true)
-	tool := NewDownloadTool(perms, workingDir, server.Client())
-	resp := runToolForTest(t, tool, DownloadToolName, DownloadParams{URL: server.URL, FilePath: filepath.Join("sub", "file.txt")})
+	tool := NewFetchTool(perms, workingDir, server.Client())
+	resp := runToolForTest(t, tool, FetchToolName, FetchParams{URL: server.URL, FilePath: filepath.Join("sub", "file.txt")})
 	require.False(t, resp.IsError, resp.Content)
 	require.Contains(t, resp.Content, "sub/file.txt")
 
@@ -624,8 +624,8 @@ func TestDownloadRefusesDestinationSwappedForSymlink(t *testing.T) {
 			t.Cleanup(server.Close)
 
 			perms := testutil.NewRecordingPermissionService(true)
-			tool := NewDownloadTool(perms, workingDir, server.Client())
-			resp := runToolForTest(t, tool, DownloadToolName, DownloadParams{URL: server.URL, FilePath: tt.filePath})
+			tool := NewFetchTool(perms, workingDir, server.Client())
+			resp := runToolForTest(t, tool, FetchToolName, FetchParams{URL: server.URL, FilePath: tt.filePath})
 			require.NoError(t, <-swapErr)
 			require.Len(t, perms.Requests(), 1)
 

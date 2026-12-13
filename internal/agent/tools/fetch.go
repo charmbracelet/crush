@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	_ "embed"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"charm.land/fantasy"
 	md "github.com/JohannesKaufmann/html-to-markdown"
 	"github.com/PuerkitoBio/goquery"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/redact"
 )
@@ -44,10 +46,19 @@ func fetchDescription() string {
 	})
 }
 
-func NewFetchTool(permissions permission.Service, workingDir string, client *http.Client) fantasy.AgentTool {
-	if client == nil {
-		client = DefaultHTTPClient(30 * time.Second)
+// fetchClients returns the clients for reading a page and for saving a file.
+// A save streams a whole file, so it gets a longer limit; a given client is
+// used for both.
+func fetchClients(client *http.Client) (page, save *http.Client) {
+	if client != nil {
+		return client, client
 	}
+	return DefaultHTTPClient(30 * time.Second), DefaultHTTPClient(maxDownloadTimeout * time.Second)
+}
+
+func NewFetchTool(permissions permission.Service, workingDir string, client *http.Client) fantasy.AgentTool {
+	client, saveClient := fetchClients(client)
+	root := fsext.NewRoot(workingDir)
 
 	return fantasy.NewParallelAgentTool(
 		FetchToolName,
@@ -56,8 +67,14 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 			if params.URL == "" {
 				return fantasy.NewTextErrorResponse("URL parameter is required"), nil
 			}
+			if params.FilePath != "" {
+				if !strings.HasPrefix(params.URL, "http://") && !strings.HasPrefix(params.URL, "https://") {
+					return fantasy.NewTextErrorResponse("URL must start with http:// or https://"), nil
+				}
+				return saveURL(ctx, saveClient, permissions, root, workingDir, params.URL, params.FilePath, params.Timeout)
+			}
 
-			format := strings.ToLower(params.Format)
+			format := strings.ToLower(cmp.Or(params.Format, "markdown"))
 			if format != "text" && format != "markdown" && format != "html" {
 				return fantasy.NewTextErrorResponse("Format must be one of: text, markdown, html"), nil
 			}
@@ -80,7 +97,7 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 					ToolName:    FetchToolName,
 					Action:      "fetch",
 					Description: fmt.Sprintf("Fetch content from URL: %s", params.URL),
-					Params:      FetchPermissionsParams(params),
+					Params:      FetchPermissionsParams{URL: params.URL, Format: format, Timeout: params.Timeout},
 				},
 			)
 			if err != nil {

@@ -37,9 +37,10 @@ type WebSearchParams struct {
 
 // FetchParams defines the parameters for the simple fetch tool.
 type FetchParams struct {
-	URL     string `json:"url" description:"The URL to fetch content from"`
-	Format  string `json:"format" description:"The format to return the content in (text, markdown, or html)"`
-	Timeout int    `json:"timeout,omitempty" description:"Optional timeout in seconds (max 120)"`
+	URL      string `json:"url" description:"The URL to fetch content from"`
+	Format   string `json:"format,omitempty" description:"The format to return the content in: text, markdown (default), or html"`
+	Timeout  int    `json:"timeout,omitempty" description:"Optional timeout in seconds (max 120, or 600 with file_path)"`
+	FilePath string `json:"file_path,omitempty" description:"Save the response to this file instead of returning it (binary-safe, overwrites)"`
 }
 
 // FetchPermissionsParams defines the permission parameters for the simple fetch tool.

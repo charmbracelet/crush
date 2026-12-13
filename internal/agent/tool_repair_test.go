@@ -11,7 +11,7 @@ import (
 
 func repairTestTools() []fantasy.AgentTool {
 	var tools []fantasy.AgentTool
-	for _, name := range []string{"view", "grep", "edit", "bash", "todos", "question", "glob"} {
+	for _, name := range []string{"view", "grep", "edit", "bash", "todos", "question", "glob", "fetch"} {
 		tools = append(tools, fantasy.NewAgentTool(name, name,
 			func(context.Context, map[string]any, fantasy.ToolCall) (fantasy.ToolResponse, error) {
 				return fantasy.ToolResponse{}, nil
@@ -38,6 +38,7 @@ func TestResolveToolName(t *testing.T) {
 		"ask_user":                  "question",
 		"edits":                     "edit",
 		"multiedit":                 "edit",
+		"download":                  "fetch",
 		"view<|channel|>commentary": "view",
 		" glob ":                    "glob",
 	} {

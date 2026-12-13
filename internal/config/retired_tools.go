@@ -16,6 +16,7 @@ var retiredToolNames = map[string]string{
 // rewriting the name would change what a setting means.
 var retiredToolNotes = map[string]string{
 	"crush_logs": "Crush's logs are now crush_info's logs parameter; disable crush_info to hide them",
+	"download":   "saving files is now fetch's file_path; disable fetch to stop it, or keep download in allowed_tools to auto-approve saves",
 }
 
 // upgradeRetiredToolNames rewrites retired tool names in disabled_tools and

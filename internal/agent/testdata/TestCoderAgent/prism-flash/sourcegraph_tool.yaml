@@ -70,7 +70,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 37026
+    content_length: 36691
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -439,12 +439,7 @@ interactions:
       or so\",\"type\":\"string\"},\"run_in_background\":{\"description\":\"Set to
       true (boolean) to run this command in the background. Use job_output to read
       the output later.\",\"type\":\"boolean\"},\"working_dir\":{\"description\":\"The
-      working directory to execute the command in (defaults to current directory)\",\"type\":\"string\"}},\"required\":[\"description\",\"command\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Download
-      a URL directly to a local file (binary-safe, streaming, max 600s timeout); overwrites
-      without warning. For reading content into context use fetch.\\n\",\"name\":\"download\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"The
-      local file path where the downloaded content should be saved\",\"type\":\"string\"},\"timeout\":{\"description\":\"Optional
-      timeout in seconds (max 600)\",\"type\":\"integer\"},\"url\":{\"description\":\"The
-      URL to download from\",\"type\":\"string\"}},\"required\":[\"url\",\"file_path\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Edit
+      working directory to execute the command in (defaults to current directory)\",\"type\":\"string\"}},\"required\":[\"description\",\"command\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Edit
       a file by exact find-and-replace; can also create or delete content. For several
       changes to one file, pass `edits` instead of old_string/new_string: they apply
       in order and all-or-nothing, so if any fails nothing is written. If old_string
@@ -460,10 +455,12 @@ interactions:
       text to replace (omit when using edits)\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace
       all occurrences of old_string (default false)\",\"type\":\"boolean\"}},\"required\":[\"file_path\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Fetch
       raw content from a URL as text, markdown, or html (max 100KB); no AI processing.
-      For analysis or extraction use agentic_fetch.\\n\",\"name\":\"fetch\",\"parameters\":{\"properties\":{\"format\":{\"description\":\"The
-      format to return the content in (text, markdown, or html)\",\"type\":\"string\"},\"timeout\":{\"description\":\"Optional
-      timeout in seconds (max 120)\",\"type\":\"integer\"},\"url\":{\"description\":\"The
-      URL to fetch content from\",\"type\":\"string\"}},\"required\":[\"url\",\"format\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Find
+      Set file_path to save the response to a file instead (binary-safe, streaming,
+      overwrites). For analysis or extraction use agentic_fetch.\\n\",\"name\":\"fetch\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"Save
+      the response to this file instead of returning it (binary-safe, overwrites)\",\"type\":\"string\"},\"format\":{\"description\":\"The
+      format to return the content in: text, markdown (default), or html\",\"type\":\"string\"},\"timeout\":{\"description\":\"Optional
+      timeout in seconds (max 120, or 600 with file_path)\",\"type\":\"integer\"},\"url\":{\"description\":\"The
+      URL to fetch content from\",\"type\":\"string\"}},\"required\":[\"url\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Find
       files by name/pattern (glob syntax), sorted by modification time; max 100 results;
       skips hidden files. Use grep to search file contents.\\n\",\"name\":\"glob\",\"parameters\":{\"properties\":{\"path\":{\"description\":\"The
       directory to search in. Defaults to the current working directory.\",\"type\":\"string\"},\"pattern\":{\"description\":\"The
@@ -1283,7 +1280,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 66073
+    content_length: 65738
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -2012,12 +2009,7 @@ interactions:
       or so\",\"type\":\"string\"},\"run_in_background\":{\"description\":\"Set to
       true (boolean) to run this command in the background. Use job_output to read
       the output later.\",\"type\":\"boolean\"},\"working_dir\":{\"description\":\"The
-      working directory to execute the command in (defaults to current directory)\",\"type\":\"string\"}},\"required\":[\"description\",\"command\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Download
-      a URL directly to a local file (binary-safe, streaming, max 600s timeout); overwrites
-      without warning. For reading content into context use fetch.\\n\",\"name\":\"download\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"The
-      local file path where the downloaded content should be saved\",\"type\":\"string\"},\"timeout\":{\"description\":\"Optional
-      timeout in seconds (max 600)\",\"type\":\"integer\"},\"url\":{\"description\":\"The
-      URL to download from\",\"type\":\"string\"}},\"required\":[\"url\",\"file_path\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Edit
+      working directory to execute the command in (defaults to current directory)\",\"type\":\"string\"}},\"required\":[\"description\",\"command\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Edit
       a file by exact find-and-replace; can also create or delete content. For several
       changes to one file, pass `edits` instead of old_string/new_string: they apply
       in order and all-or-nothing, so if any fails nothing is written. If old_string
@@ -2033,10 +2025,12 @@ interactions:
       text to replace (omit when using edits)\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace
       all occurrences of old_string (default false)\",\"type\":\"boolean\"}},\"required\":[\"file_path\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Fetch
       raw content from a URL as text, markdown, or html (max 100KB); no AI processing.
-      For analysis or extraction use agentic_fetch.\\n\",\"name\":\"fetch\",\"parameters\":{\"properties\":{\"format\":{\"description\":\"The
-      format to return the content in (text, markdown, or html)\",\"type\":\"string\"},\"timeout\":{\"description\":\"Optional
-      timeout in seconds (max 120)\",\"type\":\"integer\"},\"url\":{\"description\":\"The
-      URL to fetch content from\",\"type\":\"string\"}},\"required\":[\"url\",\"format\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Find
+      Set file_path to save the response to a file instead (binary-safe, streaming,
+      overwrites). For analysis or extraction use agentic_fetch.\\n\",\"name\":\"fetch\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"Save
+      the response to this file instead of returning it (binary-safe, overwrites)\",\"type\":\"string\"},\"format\":{\"description\":\"The
+      format to return the content in: text, markdown (default), or html\",\"type\":\"string\"},\"timeout\":{\"description\":\"Optional
+      timeout in seconds (max 120, or 600 with file_path)\",\"type\":\"integer\"},\"url\":{\"description\":\"The
+      URL to fetch content from\",\"type\":\"string\"}},\"required\":[\"url\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Find
       files by name/pattern (glob syntax), sorted by modification time; max 100 results;
       skips hidden files. Use grep to search file contents.\\n\",\"name\":\"glob\",\"parameters\":{\"properties\":{\"path\":{\"description\":\"The
       directory to search in. Defaults to the current working directory.\",\"type\":\"string\"},\"pattern\":{\"description\":\"The

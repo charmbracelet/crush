@@ -110,6 +110,9 @@ func (b *Backend) runAgent(ws *Workspace, coord agent.Coordinator, msg proto.Age
 	if msg.RunID != "" {
 		ctx = agent.WithRunID(ctx, msg.RunID)
 	}
+	if msg.NoTools {
+		ctx = agent.WithNoTools(ctx)
+	}
 	ctx = agent.WithRunCompleteMarker(ctx)
 
 	if channel != "" {

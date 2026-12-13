@@ -195,6 +195,8 @@ func (a AgentInfo) IsZero() bool {
 // set server-side, in the backend's channel injection path, and
 // travels with the run internally rather than on the request.
 type AgentMessage struct {
+	// NoTools is set by the no-tools endpoint, not by the JSON request body.
+	NoTools           bool         `json:"-"`
 	HiddenUserMessage bool         `json:"hidden_user_message,omitempty"`
 	SessionID         string       `json:"session_id"`
 	RunID             string       `json:"run_id,omitempty"`

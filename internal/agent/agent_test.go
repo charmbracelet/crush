@@ -692,7 +692,7 @@ func TestPreparePrompt_FiltersImageAttachments(t *testing.T) {
 
 	// When supportsImages is false, image attachments should be stripped
 	// from history AND from the files list.
-	history, files := agent.preparePrompt(msgs, false, false, imageAtt)
+	history, files := agent.preparePrompt(msgs, false, false, false, imageAtt)
 	// First message is the system reminder, second is the user message.
 	require.Len(t, history, 2)
 	require.Len(t, history[1].Content, 1)
@@ -704,7 +704,7 @@ func TestPreparePrompt_FiltersImageAttachments(t *testing.T) {
 
 	// When supportsImages is true, image attachments should remain in
 	// history and be included in the files list.
-	history, files = agent.preparePrompt(msgs, true, false, imageAtt)
+	history, files = agent.preparePrompt(msgs, true, false, false, imageAtt)
 	require.Len(t, history, 2)
 	require.Len(t, history[1].Content, 2)
 	text, ok = fantasy.AsMessagePart[fantasy.TextPart](history[1].Content[0])
@@ -737,15 +737,15 @@ func TestPreparePrompt_FiltersAudioAttachments(t *testing.T) {
 
 	// When supportsAudio is false, audio attachments should be dropped from
 	// the files list.
-	_, files := agent.preparePrompt(msgs, false, false, audioAtt)
+	_, files := agent.preparePrompt(msgs, false, false, false, audioAtt)
 	require.Empty(t, files, "audio files should be excluded when model does not support audio")
 
 	// Vision support alone must not forward audio attachments.
-	_, files = agent.preparePrompt(msgs, true, false, audioAtt)
+	_, files = agent.preparePrompt(msgs, true, false, false, audioAtt)
 	require.Empty(t, files, "audio files should be excluded when model only supports images")
 
 	// When supportsAudio is true, audio attachments are included.
-	_, files = agent.preparePrompt(msgs, false, true, audioAtt)
+	_, files = agent.preparePrompt(msgs, false, true, false, audioAtt)
 	require.Len(t, files, 1, "audio attachment should be included when model supports audio")
 	require.Equal(t, "voice-note.mp3", files[0].Filename)
 }
@@ -834,7 +834,7 @@ func TestPreparePrompt_OrphanedToolUse(t *testing.T) {
 	msgs, err := env.messages.List(ctx, sess.ID)
 	require.NoError(t, err)
 
-	history, _ := agent.preparePrompt(msgs, true, false)
+	history, _ := agent.preparePrompt(msgs, true, false, false)
 
 	// The history must contain a synthetic tool result for the orphaned call.
 	found := false
@@ -908,7 +908,7 @@ func TestPreparePrompt_OrphanedToolUseMixed(t *testing.T) {
 	msgs, err := env.messages.List(ctx, sess.ID)
 	require.NoError(t, err)
 
-	history, _ := agent.preparePrompt(msgs, true, false)
+	history, _ := agent.preparePrompt(msgs, true, false, false)
 
 	// Should have a synthetic result only for the orphaned call.
 	var syntheticCount int
@@ -1041,7 +1041,7 @@ func TestPreparePrompt_NonAdjacentToolResults(t *testing.T) {
 
 	require.Equal(t, message.User, msgs[2].Role, "interleaved user should be between assistant and results in DB order")
 
-	history, _ := agent.preparePrompt(msgs, false, false)
+	history, _ := agent.preparePrompt(msgs, false, false, false)
 
 	requireToolCallAdjacency(t, history)
 
@@ -1091,7 +1091,7 @@ func TestPreparePrompt_ResultBeforeAssistant(t *testing.T) {
 	msgs, err := env.messages.List(ctx, sess.ID)
 	require.NoError(t, err)
 
-	history, _ := agent.preparePrompt(msgs, false, false)
+	history, _ := agent.preparePrompt(msgs, false, false, false)
 
 	requireToolCallAdjacency(t, history)
 
@@ -1146,7 +1146,7 @@ func TestPreparePrompt_DuplicateResultsKeepTheRealOne(t *testing.T) {
 
 			msgs, err := env.messages.List(ctx, sess.ID)
 			require.NoError(t, err)
-			history, _ := agent.preparePrompt(msgs, false, false)
+			history, _ := agent.preparePrompt(msgs, false, false, false)
 			requireToolCallAdjacency(t, history)
 
 			var sent []fantasy.ToolResultPart
@@ -1212,7 +1212,7 @@ func TestPreparePrompt_BundledResultsAcrossAssistants(t *testing.T) {
 	msgs, err := env.messages.List(ctx, sess.ID)
 	require.NoError(t, err)
 
-	history, _ := agent.preparePrompt(msgs, false, false)
+	history, _ := agent.preparePrompt(msgs, false, false, false)
 
 	requireToolCallAdjacency(t, history)
 
@@ -1262,7 +1262,7 @@ func TestPreparePrompt_DropsOrphanedToolResults(t *testing.T) {
 	msgs, err := env.messages.List(ctx, sess.ID)
 	require.NoError(t, err)
 
-	history, _ := agent.preparePrompt(msgs, false, false)
+	history, _ := agent.preparePrompt(msgs, false, false, false)
 
 	for _, msg := range history {
 		require.NotEqual(t, fantasy.MessageRoleTool, msg.Role, "orphaned tool results must be dropped")

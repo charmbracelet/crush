@@ -442,6 +442,16 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceAgent),
 
+		apigen.Post("/v1/workspaces/{id}/agent/no-tools").
+			Summary("Send a message without tools").
+			Description("Accepts a single turn with no tools, MCP, or skills exposed to the model.").
+			Tags("agent").
+			PathParam("id", "Workspace ID").
+			Accepts(proto.AgentMessage{}).
+			Status(202).
+			Fails(400, 404, 409, 500).
+			Handle(c.handlePostWorkspaceAgentNoTools),
+
 		apigen.Post("/v1/workspaces/{id}/agent/init").
 			Summary("Initialize agent").
 			Description("The request body is optional.").

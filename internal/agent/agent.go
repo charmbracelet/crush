@@ -91,6 +91,7 @@ type SessionAgentCall struct {
 	// session that may be busy) MUST set it; SessionID alone is
 	// ambiguous when concurrent turns share the same session.
 	RunID             string
+	NoTools           bool
 	Channel           string
 	HiddenUserMessage bool
 	// QueueOnly delivers the call only into an active turn; on an idle
@@ -541,7 +542,7 @@ func insertQueued(queue []SessionAgentCall, call SessionAgentCall) []SessionAgen
 // RunID-bearing prompt an explicit lifecycle instead of being silently
 // absorbed into another turn. fold is processed by the caller without the
 // lock held.
-func (a *sessionAgent) drainQueueForStep(sessionID string) (fold, canceled []SessionAgentCall) {
+func (a *sessionAgent) drainQueueForStep(sessionID string, noTools bool) (fold, canceled []SessionAgentCall) {
 	dispatchLock := a.sessionMu(sessionID)
 	dispatchLock.Lock()
 	defer dispatchLock.Unlock()
@@ -552,7 +553,9 @@ func (a *sessionAgent) drainQueueForStep(sessionID string) (fold, canceled []Ses
 			canceled = append(canceled, queued)
 			continue
 		}
-		if queued.RunID != "" {
+		// A text-only prompt must neither inherit nor change another
+		// prompt's tool availability, even without a RunID.
+		if queued.RunID != "" || queued.NoTools || noTools {
 			keep = append(keep, queued)
 			continue
 		}
@@ -737,7 +740,7 @@ func (a *sessionAgent) publishRunComplete(ctx context.Context, call SessionAgent
 	// Firing on both paths is safe because observation is idempotent: a
 	// retried attempt reports the same messages, entry ids are content
 	// addressed, and covered messages are not read twice.
-	if complete.Error == "" && !complete.Cancelled {
+	if !call.NoTools && complete.Error == "" && !complete.Cancelled {
 		a.observeTurn(complete)
 	}
 
@@ -748,7 +751,7 @@ func (a *sessionAgent) publishRunComplete(ctx context.Context, call SessionAgent
 	if a.runComplete == nil {
 		return
 	}
-	a.runComplete.PublishMustDeliver(ctx, pubsub.UpdatedEvent, complete)
+	a.runComplete.PublishMustDeliver(withNoTools(ctx, call.NoTools), pubsub.UpdatedEvent, complete)
 }
 
 // ValidateCall performs the cheap structural validation that
@@ -828,6 +831,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	if err := ValidateCall(call); err != nil {
 		return nil, err
 	}
+	// A dequeued turn reuses the preceding turn's context, but not its policy.
+	ctx = withNoTools(ctx, call.NoTools)
 	if call.Model.Model == nil {
 		call.Model = a.models().Large
 	}
@@ -989,37 +994,39 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		a.publishRunComplete(ctx, call, complete)
 	}()
 
-	// Copy mutable fields under lock to avoid races with SetTools.
-	agentTools := filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates())
 	largeModel := call.Model
-	systemPrompt := a.systemPrompt.Get()
 	promptPrefix := largeModel.SystemPromptPrefix
+	systemPrompt := noToolsPrompt
+	var agentTools []fantasy.AgentTool
 	var cacheWarmEvery time.Duration
 	var spillDir string
-	if a.cfg != nil {
-		opts := a.cfg.Config().Options
-		cacheWarmEvery = opts.GetCacheWarmingInterval()
-		if opts != nil {
-			spillDir = opts.DataDirectory
+	if !call.NoTools {
+		systemPrompt = a.systemPrompt.Get()
+		states := mcp.GetStates()
+		// Copy mutable fields under lock to avoid races with SetTools.
+		agentTools = filterToolsForChannel(a.tools.Copy(), call.Channel, states)
+		if a.cfg != nil {
+			opts := a.cfg.Config().Options
+			cacheWarmEvery = opts.GetCacheWarmingInterval()
+			if opts != nil {
+				spillDir = opts.DataDirectory
+			}
 		}
-	}
-	var instructions strings.Builder
-
-	for _, server := range mcp.GetStates() {
-		if server.State != mcp.StateConnected {
-			continue
+		var instructions strings.Builder
+		for _, server := range states {
+			if server.State != mcp.StateConnected {
+				continue
+			}
+			if s := server.Client.InitializeResult().Instructions; s != "" {
+				instructions.WriteString(s)
+				instructions.WriteString("\n\n")
+			}
 		}
-		if s := server.Client.InitializeResult().Instructions; s != "" {
-			instructions.WriteString(s)
-			instructions.WriteString("\n\n")
+		if s := instructions.String(); s != "" {
+			systemPrompt += "\n\n<mcp-instructions>\n" + s + "\n</mcp-instructions>"
 		}
+		agentTools = markLastToolForCache(capToolResults(agentTools, spillDir), a.getCacheControlOptions())
 	}
-
-	if s := instructions.String(); s != "" {
-		systemPrompt += "\n\n<mcp-instructions>\n" + s + "\n</mcp-instructions>"
-	}
-
-	agentTools = markLastToolForCache(capToolResults(agentTools, spillDir), a.getCacheControlOptions())
 
 	agent := fantasy.NewAgent(
 		largeModel.Model,
@@ -1045,7 +1052,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		titleCtx, endTitle := a.titles.begin(ctx)
 		go func() {
 			defer endTitle()
-			a.generateTitle(titleCtx, call.SessionID, call.Prompt)
+			a.generateTitle(titleCtx, call.SessionID, call.Prompt, call.NoTools)
 		}()
 	}
 
@@ -1066,12 +1073,16 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// Stale tool output is dropped from the request rather than from storage:
 	// it is the largest thing a long session carries, the least likely to
 	// still matter, and trivially re-derivable by re-running the call.
-	view, pruned := compaction.Prune(msgs, a.prunePolicy(int64(largeModel.CatwalkCfg.ContextWindow)))
-	if pruned > 0 {
-		slog.Debug("Pruned stale tool output from the request",
-			"session_id", call.SessionID, "tokens", pruned)
+	view := msgs
+	if !call.NoTools {
+		var pruned int64
+		view, pruned = compaction.Prune(msgs, a.prunePolicy(int64(largeModel.CatwalkCfg.ContextWindow)))
+		if pruned > 0 {
+			slog.Debug("Pruned stale tool output from the request",
+				"session_id", call.SessionID, "tokens", pruned)
+		}
 	}
-	history, files := a.preparePrompt(view, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio, call.Attachments...)
+	history, files := a.preparePrompt(view, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio, call.NoTools, call.Attachments...)
 
 	startTime := time.Now()
 	a.eventPromptSent(call.SessionID, call.Model)
@@ -1126,11 +1137,13 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			// Use latest tools (updated by SetTools when MCP tools
 			// change), filtered for the session's channel and minus MCP
 			// servers disabled for this repository.
-			prepared.Tools = reportToolStarts(a.filterDisabledMCPTools(
-				callContext,
-				filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates()),
-			), startToolCall)
-			prepared.Tools = markLastToolForCache(capToolResults(prepared.Tools, spillDir), a.getCacheControlOptions())
+			if !call.NoTools {
+				prepared.Tools = reportToolStarts(a.filterDisabledMCPTools(
+					callContext,
+					filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates()),
+				), startToolCall)
+				prepared.Tools = markLastToolForCache(capToolResults(prepared.Tools, spillDir), a.getCacheControlOptions())
+			}
 
 			// Drain queued follow-up prompts for this step. Calls covered
 			// by a cancel recorded while they sat in the queue are dropped:
@@ -1143,7 +1156,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			// into this turn; uncanceled prompts with a RunID are left
 			// queued so each runs as its own turn (with its own
 			// RunComplete) via the recursive run path below.
-			fold, canceled := a.drainQueueForStep(call.SessionID)
+			fold, canceled := a.drainQueueForStep(call.SessionID, call.NoTools)
 			a.settleDroppedCalls(canceled)
 			var foldedMessages []fantasy.Message
 			for _, queued := range fold {
@@ -1189,10 +1202,12 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			if promptPrefix != "" {
 				prepared.Messages = append([]fantasy.Message{fantasy.NewSystemMessage(promptPrefix)}, prepared.Messages...)
 			}
-			prepared.Tools = wrapToolsWithCacheWarmer(
-				prepared.Tools,
-				newCacheWarmer(largeModel, prepared.Messages, prepared.Tools, call.ProviderOptions, sessionHeaders(call.SessionID, largeModel.SessionAffinityHeader), cacheWarmEvery),
-			)
+			if !call.NoTools {
+				prepared.Tools = wrapToolsWithCacheWarmer(
+					prepared.Tools,
+					newCacheWarmer(largeModel, prepared.Messages, prepared.Tools, call.ProviderOptions, sessionHeaders(call.SessionID, largeModel.SessionAffinityHeader), cacheWarmEvery),
+				)
+			}
 
 			sessionLock.Lock()
 			stepMessages = cloneFantasyMessages(prepared.Messages)
@@ -1282,7 +1297,11 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			slog.Info("ModelProvider called",
 				"provider", largeModel.ModelCfg.Provider,
 				"model", largeModel.ModelCfg.Model)
-			return largeModel.latest()
+			model := largeModel.latest()
+			if call.NoTools {
+				return textOnlyModel{model}
+			}
+			return model
 		},
 		OnToolCall: func(tc fantasy.ToolCallContent) error {
 			input, wasSanitized := sanitizeToolInput(tc.ToolName, tc.ToolCallID, tc.Input)
@@ -1367,7 +1386,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		},
 		StopWhen: []fantasy.StopCondition{
 			func(_ []fantasy.StepResult) bool {
-				if a.disableAutoSummarize {
+				if call.NoTools || a.disableAutoSummarize {
 					return false
 				}
 				// A context window of zero means unknown: custom and local
@@ -1775,7 +1794,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		region = view[:len(region)]
 	}
 
-	aiMsgs, _ := a.preparePrompt(region, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio)
+	aiMsgs, _ := a.preparePrompt(region, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio, false)
 	// Anthropic binds signed thinking to the system prompt and tools it was
 	// written under, and this request has its own prompt and no tools, so it
 	// rejects the blocks. Only signed thinking goes: providers such as Kimi
@@ -2265,9 +2284,9 @@ func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentC
 	return msg, nil
 }
 
-func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, supportsAudio bool, attachments ...message.Attachment) ([]fantasy.Message, []fantasy.FilePart) {
+func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, supportsAudio, noTools bool, attachments ...message.Attachment) ([]fantasy.Message, []fantasy.FilePart) {
 	var history []fantasy.Message
-	if !a.isSubAgent {
+	if !a.isSubAgent && !noTools {
 		history = append(history, fantasy.NewUserMessage(
 			fmt.Sprintf(
 				"<system_reminder>%s</system_reminder>",
@@ -2286,56 +2305,70 @@ If not, please feel free to ignore. Again do not mention this message to the use
 	// every tool call to be followed by its results before any other
 	// message, and strict-adjacency providers (e.g. Kimi, DeepSeek) reject
 	// the request otherwise, permanently locking the session.
-	knownToolCallIDs := make(map[string]struct{})
-	for _, m := range msgs {
-		if m.Role != message.Assistant {
-			continue
+	var toolResultsByCall map[string]fantasy.ToolResultPart
+	if !noTools {
+		knownToolCallIDs := make(map[string]struct{})
+		for _, m := range msgs {
+			if m.Role != message.Assistant {
+				continue
+			}
+			for _, tc := range m.ToolCalls() {
+				knownToolCallIDs[tc.ID] = struct{}{}
+			}
 		}
-		for _, tc := range m.ToolCalls() {
-			knownToolCallIDs[tc.ID] = struct{}{}
-		}
-	}
-	toolResultsByCall := make(map[string]fantasy.ToolResultPart)
-	for _, m := range msgs {
-		if m.Role != message.Tool {
-			continue
-		}
-		for _, aiMsg := range m.ToAIMessage() {
-			for _, part := range aiMsg.Content {
-				tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part)
-				if !ok {
-					// Tool-role ToAIMessage only emits ToolResultParts today;
-					// log so unexpected parts do not vanish silently.
-					slog.Warn(
-						"Dropping unexpected non-tool-result part from tool message",
-						"part_type", fmt.Sprintf("%T", part),
-					)
-					continue
-				}
-				if _, known := knownToolCallIDs[tr.ToolCallID]; !known {
-					slog.Warn(
-						"Dropping orphaned tool result with no matching tool call",
-						"tool_call_id", tr.ToolCallID,
-					)
-					continue
-				}
-				// One result per call: a real result beats an error, since the
-				// usual duplicate is a premature "interrupted" then the output.
-				if kept, seen := toolResultsByCall[tr.ToolCallID]; seen {
-					_, keptIsError := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentError](kept.Output)
-					slog.Warn("Dropping duplicate tool result", "session_id", m.SessionID,
-						"tool_call_id", tr.ToolCallID, "kept_later", keptIsError)
-					if !keptIsError {
+		toolResultsByCall = make(map[string]fantasy.ToolResultPart)
+		for _, m := range msgs {
+			if m.Role != message.Tool {
+				continue
+			}
+			for _, aiMsg := range m.ToAIMessage() {
+				for _, part := range aiMsg.Content {
+					tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part)
+					if !ok {
+						// Tool-role ToAIMessage only emits ToolResultParts today;
+						// log so unexpected parts do not vanish silently.
+						slog.Warn(
+							"Dropping unexpected non-tool-result part from tool message",
+							"part_type", fmt.Sprintf("%T", part),
+						)
 						continue
 					}
+					if _, known := knownToolCallIDs[tr.ToolCallID]; !known {
+						slog.Warn(
+							"Dropping orphaned tool result with no matching tool call",
+							"tool_call_id", tr.ToolCallID,
+						)
+						continue
+					}
+					// One result per call: a real result beats an error, since the
+					// usual duplicate is a premature "interrupted" then the output.
+					if kept, seen := toolResultsByCall[tr.ToolCallID]; seen {
+						_, keptIsError := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentError](kept.Output)
+						slog.Warn("Dropping duplicate tool result", "session_id", m.SessionID,
+							"tool_call_id", tr.ToolCallID, "kept_later", keptIsError)
+						if !keptIsError {
+							continue
+						}
+					}
+					toolResultsByCall[tr.ToolCallID] = tr
 				}
-				toolResultsByCall[tr.ToolCallID] = tr
 			}
 		}
 	}
 
 	for _, m := range msgs {
 		if len(m.Parts) == 0 {
+			continue
+		}
+		if noTools && m.Role == message.Assistant {
+			// Preserve the assistant's answer, not the tool protocol
+			// or reasoning metadata associated with past calls.
+			if text := m.Content().Text; strings.TrimSpace(text) != "" {
+				history = append(history, fantasy.Message{
+					Role:    fantasy.MessageRoleAssistant,
+					Content: []fantasy.MessagePart{fantasy.TextPart{Text: text}},
+				})
+			}
 			continue
 		}
 		// Assistant message without content or tool calls (cancelled before it returned anything).
@@ -2704,12 +2737,12 @@ func hasUserTextMessage(msgs []message.Message) bool {
 func (a *sessionAgent) GenerateTitle(ctx context.Context, sessionID string, userPrompt string) {
 	ctx, endTitle := a.titles.begin(ctx)
 	defer endTitle()
-	a.generateTitle(ctx, sessionID, userPrompt)
+	a.generateTitle(ctx, sessionID, userPrompt, false)
 }
 
 // generateTitle is GenerateTitle without tracking, for callers that
 // register with a.titles themselves.
-func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, userPrompt string) {
+func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, userPrompt string, noTools bool) {
 	if userPrompt == "" {
 		return
 	}
@@ -2737,6 +2770,9 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 	titlePrompt := promptOrBuiltin(a.prompts, "title")
 
 	newAgent := func(m fantasy.LanguageModel, p string, tok int64) fantasy.Agent {
+		if noTools {
+			m = textOnlyModel{m}
+		}
 		return fantasy.NewAgent(
 			m,
 			fantasy.WithSystemPrompt(p+"\n /no_think"),

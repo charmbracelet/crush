@@ -475,7 +475,8 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	// mid-handshake cannot stall a headless run for minutes. Past the
 	// budget the turn proceeds without the stragglers; their tools simply
 	// stay absent from this run.
-	if !c.interactive {
+	noTools := NoTools(ctx)
+	if !c.interactive && !noTools {
 		if err := mcp.WaitForInitBudget(ctx, mcp.InitWaitBudget); err != nil {
 			return nil, fmt.Errorf("failed to wait for MCP initialization: %w", err)
 		}
@@ -489,11 +490,13 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	if err != nil {
 		return nil, err
 	}
-	if err := c.updateAgentModels(ctx, agent, agentName, model); err != nil {
-		return nil, fmt.Errorf("failed to update models: %w", err)
-	}
-	if err := c.refreshSkillPrompt(ctx, agent, agentName); err != nil {
-		slog.Error("Failed to rebuild system prompt after skill toggle", "error", err)
+	if !noTools {
+		if err := c.updateAgentModels(ctx, agent, agentName, model); err != nil {
+			return nil, fmt.Errorf("failed to update models: %w", err)
+		}
+		if err := c.refreshSkillPrompt(ctx, agent, agentName); err != nil {
+			slog.Error("Failed to rebuild system prompt after skill toggle", "error", err)
+		}
 	}
 	maxTokens := model.CatwalkCfg.DefaultMaxTokens
 	if model.ModelCfg.MaxTokens != 0 {
@@ -505,7 +508,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 		return nil, errModelProviderNotConfigured
 	}
 
-	mergedOptions, temp, topP, topK, freqPenalty, presPenalty := mergeCallOptions(model, providerCfg)
+	mergedOptions, temp, topP, topK, freqPenalty, presPenalty := mergeCallOptions(model, providerCfg, noTools)
 
 	// Inject session_id for OpenRouter sticky routing (no-op for other providers).
 	injectOpenrouterSessionID(mergedOptions, sessionID)
@@ -535,7 +538,9 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	}
 	// Before the first turn on a session, tell it about any subagent a
 	// previous process left without a report.
-	c.reconcileDispatches(ctx, agent, sessionID)
+	if !noTools {
+		c.reconcileDispatches(ctx, agent, sessionID)
+	}
 
 	// Propagate the caller-supplied RunID (set via agent.WithRunID
 	// at the HTTP boundary in backend.SendMessage) onto the
@@ -550,6 +555,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 		return agent.Run(ctx, SessionAgentCall{
 			SessionID:         sessionID,
 			RunID:             runID,
+			NoTools:           noTools,
 			Channel:           channel,
 			Prompt:            prompt,
 			HostContext:       c.hostContext.Get(),
@@ -569,9 +575,14 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 			OnAuthRefresh:     c.makeAuthRefreshCallback(providerCfg),
 		})
 	}
-	beforeLoaded := c.skillTracker.LoadedNames()
+	var beforeLoaded []string
+	if !noTools {
+		beforeLoaded = c.skillTracker.LoadedNames()
+	}
 	result, originalErr := run()
-	logTurnSkillUsage(sessionID, prompt, c.skillsMgr.ActiveSkills(), c.skillTracker, beforeLoaded)
+	if !noTools {
+		logTurnSkillUsage(sessionID, prompt, c.skillsMgr.ActiveSkills(), c.skillTracker, beforeLoaded)
+	}
 
 	c.askToSignInAgain(originalErr, model)
 
@@ -640,6 +651,10 @@ func effectiveReasoningEffort(model Model) string {
 }
 
 func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.ProviderOptions {
+	return providerOptionsForTurn(model, providerCfg, false)
+}
+
+func providerOptionsForTurn(model Model, providerCfg config.ProviderConfig, noTools bool) fantasy.ProviderOptions {
 	options := fantasy.ProviderOptions{}
 
 	cfgOpts := []byte("{}")
@@ -685,6 +700,17 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 	if err != nil {
 		slog.Error("Could not create config for call", "err", err)
 		return options
+	}
+
+	if noTools {
+		// Raw extras can declare provider-executed tools or enable plugins.
+		// Remove them before deriving the known-safe provider options below.
+		// A linked response can also bring tools or tool history back.
+		for key := range mergedOptions {
+			if strings.EqualFold(key, "extra_body") || strings.EqualFold(key, "previous_response_id") {
+				delete(mergedOptions, key)
+			}
+		}
 	}
 
 	reasoningEffort := effectiveReasoningEffort(model)
@@ -972,8 +998,8 @@ func injectOpenrouterSessionID(opts fantasy.ProviderOptions, sessionID string) {
 	}
 }
 
-func mergeCallOptions(model Model, cfg config.ProviderConfig) (fantasy.ProviderOptions, *float64, *float64, *int64, *float64, *float64) {
-	modelOptions := getProviderOptions(model, cfg)
+func mergeCallOptions(model Model, cfg config.ProviderConfig, noTools bool) (fantasy.ProviderOptions, *float64, *float64, *int64, *float64, *float64) {
+	modelOptions := providerOptionsForTurn(model, cfg, noTools)
 	temp := cmp.Or(model.ModelCfg.Temperature, model.CatwalkCfg.Options.Temperature)
 	topP := cmp.Or(model.ModelCfg.TopP, model.CatwalkCfg.Options.TopP)
 	topK := cmp.Or(model.ModelCfg.TopK, model.CatwalkCfg.Options.TopK)
@@ -1617,11 +1643,23 @@ func (c *coordinator) buildOpenaiCompatProvider(baseURL, apiKey string, headers 
 		opts = append(opts, openaicompat.WithHeaders(headers))
 	}
 
+	if len(extraBody) == 0 {
+		return openaicompat.New(opts...)
+	}
+	bareOptions := opts
 	for extraKey, extraValue := range extraBody {
 		opts = append(opts, openaicompat.WithSDKOptions(openaisdk.WithJSONSet(extraKey, extraValue)))
 	}
-
-	return openaicompat.New(opts...)
+	provider, err := openaicompat.New(opts...)
+	if err != nil {
+		return nil, err
+	}
+	return providerWithExtraBody{
+		Provider: provider,
+		withoutExtraBody: sync.OnceValues(func() (fantasy.Provider, error) {
+			return openaicompat.New(bareOptions...)
+		}),
+	}, nil
 }
 
 func (c *coordinator) buildAzureProvider(baseURL, apiKey string, headers map[string]string, options map[string]string) (fantasy.Provider, error) {

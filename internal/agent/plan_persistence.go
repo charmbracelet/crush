@@ -31,7 +31,9 @@ func (p *planRunCompletePublisher) Publish(eventType pubsub.EventType, complete 
 }
 
 func (p *planRunCompletePublisher) PublishMustDeliver(ctx context.Context, eventType pubsub.EventType, complete notify.RunComplete) {
-	p.persist(complete)
+	if !NoTools(ctx) {
+		p.persist(complete)
+	}
 	p.downstream.PublishMustDeliver(ctx, eventType, complete)
 }
 

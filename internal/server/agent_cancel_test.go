@@ -162,6 +162,28 @@ func postAgent(t *testing.T, c *controllerV1, ctx context.Context, wsID, session
 	return rec
 }
 
+func TestPostAgentNoTools(t *testing.T) {
+	t.Parallel()
+	coord := newRunCoordinator(func(context.Context) error { return nil })
+	defer close(coord.release)
+	c, wsID := buildAgentWorkspace(t, coord)
+
+	c.server.installHandler()
+	t.Cleanup(c.server.cancelRequests)
+	req := httptest.NewRequest(http.MethodPost, "http://localhost/v1/workspaces/"+wsID+"/agent/no-tools",
+		bytes.NewBufferString(`{"session_id":"S1","prompt":"hi"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	c.server.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusAccepted, rec.Code)
+	select {
+	case <-coord.entered:
+		require.True(t, agent.NoTools(coord.capturedCtx()))
+	case <-time.After(2 * time.Second):
+		t.Fatal("accepted request did not reach the coordinator")
+	}
+}
+
 // TestPostAgent_ReturnsOKOnContextCanceled verifies that when another
 // client cancels the session mid-turn, the prompting client's POST is
 // unaffected: SendMessage is fire-and-forget, so the handler returns

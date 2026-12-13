@@ -23,7 +23,7 @@ const (
 // not fire the user's hook N times, matching the subagent exclusion
 // applied to tool hooks.
 func (a *sessionAgent) fireTurnHook(ctx context.Context, call SessionAgentCall, ev hooks.Event) {
-	if call.NonInteractive {
+	if call.NonInteractive || call.NoTools {
 		return
 	}
 	ev.SessionID = call.SessionID

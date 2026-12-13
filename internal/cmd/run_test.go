@@ -7,11 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/client"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -36,7 +39,7 @@ func (s *runServer) requests() []string {
 // newRunServer starts a runServer. With holdSend, POST /agent never
 // answers. Once the prompt is accepted, stream (if set) writes the event
 // stream; it is otherwise held open.
-func newRunServer(t *testing.T, holdSend bool, stream func(http.ResponseWriter, *http.Request, string)) (*client.Client, *runServer) {
+func newRunServer(t *testing.T, holdSend, noToolsRoute bool, stream func(http.ResponseWriter, *http.Request, string)) (*client.Client, *runServer) {
 	t.Helper()
 	rs := &runServer{sent: make(chan struct{})}
 	accepted := make(chan string, 1)
@@ -53,7 +56,16 @@ func newRunServer(t *testing.T, holdSend bool, stream func(http.ResponseWriter, 
 		defer rs.mu.Unlock()
 		rs.reqs = append(rs.reqs, strings.TrimPrefix(r.URL.Path, "/v1/workspaces/w/"))
 	})
-	mux.HandleFunc("POST /v1/workspaces/w/agent", func(w http.ResponseWriter, r *http.Request) {
+	postAgent := func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/workspaces/w/agent/no-tools" {
+			rs.mu.Lock()
+			rs.reqs = append(rs.reqs, "agent/no-tools")
+			rs.mu.Unlock()
+			if !noToolsRoute {
+				http.NotFound(w, r)
+				return
+			}
+		}
 		var msg proto.AgentMessage
 		_ = json.NewDecoder(r.Body).Decode(&msg)
 		if holdSend {
@@ -65,7 +77,9 @@ func newRunServer(t *testing.T, holdSend bool, stream func(http.ResponseWriter, 
 		w.(http.Flusher).Flush()
 		accepted <- msg.RunID
 		close(rs.sent)
-	})
+	}
+	mux.HandleFunc("POST /v1/workspaces/w/agent", postAgent)
+	mux.HandleFunc("POST /v1/workspaces/w/agent/no-tools", postAgent)
 	mux.HandleFunc("GET /v1/workspaces/w/events", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.(http.Flusher).Flush()
@@ -126,7 +140,7 @@ func TestRunNonInteractive_RunOutcome(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			c, srv := newRunServer(t, false, tc.stream)
+			c, srv := newRunServer(t, false, false, tc.stream)
 			err := runAgainst(t.Context(), c)
 			if tc.wantErr == "" {
 				require.NoError(t, err)
@@ -134,6 +148,64 @@ func TestRunNonInteractive_RunOutcome(t *testing.T) {
 				require.ErrorContains(t, err, tc.wantErr)
 			}
 			require.Equal(t, []string{"sessions/s/auto-approve", "current-session"}, srv.requests())
+		})
+	}
+}
+
+func TestRunNoToolsLocalFlag(t *testing.T) {
+	if os.Getenv(childTestEnv) == "1" {
+		rootCmd.SetArgs([]string{"run", "--quiet", "--no-tools", "--cwd", os.Getenv("CRUSH_TEST_PROJECT"), "local prompt"})
+		require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+		return
+	}
+	t.Parallel()
+
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Tools []json.RawMessage `json:"tools"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("invalid provider request: %v", err)
+			return
+		}
+		if len(req.Tools) != 0 {
+			t.Error("the --no-tools flag did not reach the standalone agent")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"local answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(provider.Close)
+
+	project := t.TempDir()
+	cfg := fmt.Sprintf(`{
+	  "options":{"disable_default_providers":true,"disable_provider_auto_update":true},
+	  "providers":{"mock":{"name":"Mock","type":"openai-compat","base_url":%q,"api_key":"test",
+	    "models":[{"id":"mock","name":"Mock","context_window":200000,"default_max_tokens":4096}]}},
+	  "models":{"large":{"provider":"mock","model":"mock"},"small":{"provider":"mock","model":"mock"}}
+	}`, provider.URL)
+	require.NoError(t, os.WriteFile(filepath.Join(project, "crush.json"), []byte(cfg), 0o600))
+	output := runChildTest(t, "CRUSH_TEST_PROJECT="+project, "CRUSH_CLIENT_SERVER=0",
+		"CRUSH_DISABLE_METRICS=1", "HTTPS_PROXY=http://127.0.0.1:1",
+		"CRUSH_GLOBAL_CONFIG="+t.TempDir(), "CRUSH_GLOBAL_DATA="+t.TempDir(), "CRUSH_CACHE_DIR="+t.TempDir())
+	require.Contains(t, output, "local answer\n")
+}
+
+func TestRunNonInteractiveNoToolsServer(t *testing.T) {
+	t.Parallel()
+
+	for _, supported := range []bool{true, false} {
+		t.Run(fmt.Sprintf("supported=%t", supported), func(t *testing.T) {
+			t.Parallel()
+			c, srv := newRunServer(t, false, supported, runComplete(proto.RunComplete{Text: "answer"}))
+			ctx, cancel := context.WithTimeout(agent.WithNoTools(t.Context()), 5*time.Second)
+			defer cancel()
+			err := runAgainst(ctx, c)
+			if supported {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "server does not support --no-tools")
+			}
+			require.Equal(t, []string{"current-session", "agent/no-tools"}, srv.requests())
 		})
 	}
 }
@@ -146,7 +218,7 @@ func TestRunNonInteractive_InterruptCancelsServerRun(t *testing.T) {
 	for _, holdSend := range []bool{false, true} {
 		t.Run(fmt.Sprintf("holdSend=%v", holdSend), func(t *testing.T) {
 			t.Parallel()
-			c, srv := newRunServer(t, holdSend, nil)
+			c, srv := newRunServer(t, holdSend, false, nil)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			errc := make(chan error, 1)

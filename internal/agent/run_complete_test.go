@@ -89,7 +89,7 @@ func TestDrainQueueForStep_FiltersUnderDispatchLock(t *testing.T) {
 	// Cancel high-water mark at seq 2: seq <= 2 and seq == 0 are covered.
 	a.cancelMark.Set(sessionID, 2)
 
-	fold, canceled := a.drainQueueForStep(sessionID)
+	fold, canceled := a.drainQueueForStep(sessionID, false)
 
 	require.Len(t, fold, 1,
 		"only the follow-up queued after the cancel (seq > mark) must be folded")
@@ -98,6 +98,30 @@ func TestDrainQueueForStep_FiltersUnderDispatchLock(t *testing.T) {
 
 	_, ok := a.messageQueue.Get(sessionID)
 	require.False(t, ok, "drain must clear the session message queue when nothing is kept")
+}
+
+func TestDrainQueueForStep_SeparatesNoToolsTurns(t *testing.T) {
+	t.Parallel()
+
+	for _, activeNoTools := range []bool{false, true} {
+		a := NewSessionAgent(SessionAgentOptions{}).(*sessionAgent)
+		const sessionID = "session"
+		ordinary := SessionAgentCall{SessionID: sessionID, Prompt: "ordinary"}
+		textOnly := SessionAgentCall{SessionID: sessionID, Prompt: "text only", NoTools: true}
+		a.enqueueCall(ordinary)
+		a.enqueueCall(textOnly)
+
+		fold, canceled := a.drainQueueForStep(sessionID, activeNoTools)
+		require.Empty(t, canceled)
+		left, _ := a.messageQueue.Get(sessionID)
+		if activeNoTools {
+			require.Empty(t, fold)
+			require.Equal(t, []SessionAgentCall{ordinary, textOnly}, left)
+		} else {
+			require.Equal(t, []SessionAgentCall{ordinary}, fold)
+			require.Equal(t, []SessionAgentCall{textOnly}, left)
+		}
+	}
 }
 
 // TestDrainQueueForStep_NoMarkFoldsAllNonRunID verifies that with no
@@ -119,7 +143,7 @@ func TestDrainQueueForStep_NoMarkFoldsAllNonRunID(t *testing.T) {
 		{SessionID: sessionID, Prompt: "b", acceptSeq: 5},
 	})
 
-	fold, canceledWithRunID := a.drainQueueForStep(sessionID)
+	fold, canceledWithRunID := a.drainQueueForStep(sessionID, false)
 	require.Len(t, fold, 2, "no cancel mark means all non-RunID queued calls are folded")
 	require.Empty(t, canceledWithRunID)
 }
@@ -149,7 +173,7 @@ func TestDrainQueueForStep_KeepsRunIDPromptsQueued(t *testing.T) {
 		{SessionID: sessionID, RunID: "run-b", Prompt: "keep-me-too", acceptSeq: 3},
 	})
 
-	fold, canceledWithRunID := a.drainQueueForStep(sessionID)
+	fold, canceledWithRunID := a.drainQueueForStep(sessionID, false)
 
 	require.Len(t, fold, 1, "only the non-RunID prompt is folded into the active turn")
 	require.Equal(t, "fold-me", fold[0].Prompt)
@@ -186,7 +210,7 @@ func TestDrainQueueForStep_ReportsCanceledRunIDDrops(t *testing.T) {
 	})
 	a.cancelMark.Set(sessionID, 2)
 
-	fold, canceled := a.drainQueueForStep(sessionID)
+	fold, canceled := a.drainQueueForStep(sessionID, false)
 
 	require.Empty(t, fold, "no uncanceled non-RunID prompts to fold")
 	require.Len(t, canceled, 2, "both prompts the cancel covers are dropped")
@@ -326,7 +350,7 @@ func TestDrainQueueForStep_DroppedRunIDPublishesCancelledRunComplete(t *testing.
 	})
 	a.cancelMark.Set(sessionID, 2)
 
-	_, canceled := a.drainQueueForStep(sessionID)
+	_, canceled := a.drainQueueForStep(sessionID, false)
 	require.Len(t, canceled, 2, "both canceled prompts are dropped")
 	a.settleDroppedCalls(canceled)
 

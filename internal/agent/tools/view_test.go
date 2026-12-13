@@ -1,9 +1,18 @@
 package tools
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
+	"image"
+	"image/color/palette"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -171,6 +180,101 @@ func TestViewToolBlocksOversizedImages(t *testing.T) {
 
 	require.True(t, resp.IsError)
 	require.Contains(t, resp.Content, "Image file is too large")
+}
+
+func TestViewToolImageValidation(t *testing.T) {
+	t.Parallel()
+
+	var pngBuf bytes.Buffer
+	require.NoError(t, png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 4, 4))))
+	validPNG := pngBuf.Bytes()
+
+	// The IHDR CRC is the 4 bytes after the 8-byte signature, the
+	// 8-byte chunk header and the 13-byte IHDR data.
+	badCRC := bytes.Clone(validPNG)
+	badCRC[8+8+13] ^= 0xff
+
+	var jpegBuf bytes.Buffer
+	require.NoError(t, jpeg.Encode(&jpegBuf, image.NewRGBA(image.Rect(0, 0, 16, 16)), nil))
+	validJPEG := jpegBuf.Bytes()
+
+	// pngWithSize is a valid IHDR-only header declaring the given size. The
+	// decoder must reject it from the header, before allocating pixels.
+	pngWithSize := func(w, h uint32) []byte {
+		b := bytes.Clone(validPNG[:8+8+13])
+		binary.BigEndian.PutUint32(b[16:], w)
+		binary.BigEndian.PutUint32(b[20:], h)
+		crc := crc32.NewIEEE()
+		crc.Write(b[12:])
+		return binary.BigEndian.AppendUint32(b, crc.Sum32())
+	}
+
+	var gifBuf bytes.Buffer
+	require.NoError(t, gif.Encode(&gifBuf, image.NewPaletted(image.Rect(0, 0, 4, 4), palette.Plan9), nil))
+	validGIF := gifBuf.Bytes()
+
+	// A 1x1 lossless still WebP.
+	validWebP, err := base64.StdEncoding.DecodeString("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==")
+	require.NoError(t, err)
+
+	// A minimal animated WebP: VP8X with the animation flag, ANIM and one
+	// ANMF frame holding the still image above.
+	chunk := func(id string, payload []byte) []byte {
+		b := append([]byte(id), binary.LittleEndian.AppendUint32(nil, uint32(len(payload)))...)
+		b = append(b, payload...)
+		if len(payload)%2 == 1 {
+			b = append(b, 0)
+		}
+		return b
+	}
+	vp8x := []byte{1 << 1, 0, 0, 0, 0, 0, 0, 0, 0, 0} // 1x1 canvas
+	// ANMF payload: x, y, width-1, height-1, duration (3 bytes each), flags.
+	anmf := append(make([]byte, 16), validWebP[12:]...)
+	animBody := append(append(chunk("VP8X", vp8x), chunk("ANIM", make([]byte, 6))...), chunk("ANMF", anmf)...)
+	animatedWebP := append([]byte("RIFF"), binary.LittleEndian.AppendUint32(nil, uint32(4+len(animBody)))...)
+	animatedWebP = append(append(animatedWebP, "WEBP"...), animBody...)
+
+	tests := []struct {
+		name    string
+		file    string
+		data    []byte
+		wantErr string
+	}{
+		{name: "valid png", file: "ok.png", data: validPNG},
+		{name: "valid jpeg", file: "ok.jpg", data: validJPEG},
+		{name: "png with bad IHDR CRC", file: "bad.png", data: badCRC, wantErr: "not a valid png"},
+		{name: "truncated jpeg", file: "bad.jpg", data: validJPEG[:len(validJPEG)/2], wantErr: "not a valid jpeg"},
+		{name: "valid gif", file: "ok.gif", data: validGIF},
+		{name: "valid still webp", file: "ok.webp", data: validWebP},
+		{name: "animated webp", file: "anim.webp", data: animatedWebP},
+		{name: "corrupt still webp", file: "bad.webp", data: validWebP[:len(validWebP)-6], wantErr: "not a valid webp"},
+		{name: "png declaring 60000x60000", file: "huge.png", data: pngWithSize(60000, 60000), wantErr: "Image is too large (60000x60000)"},
+		{name: "png 8001x1", file: "wide.png", data: pngWithSize(8001, 1), wantErr: "Image is too large (8001x1)"},
+		{name: "png 8000x1 passes the size check", file: "edge.png", data: pngWithSize(8000, 1), wantErr: "not a valid png"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			workingDir := t.TempDir()
+			filePath := filepath.Join(workingDir, tt.file)
+			require.NoError(t, os.WriteFile(filePath, tt.data, 0o644))
+
+			tool := newViewToolForTest(workingDir)
+			ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+			ctx = context.WithValue(ctx, SupportsImagesContextKey, true)
+			resp := runViewTool(t, tool, ctx, ViewParams{FilePath: filePath})
+
+			if tt.wantErr != "" {
+				require.True(t, resp.IsError)
+				require.Contains(t, resp.Content, tt.wantErr)
+				require.Empty(t, resp.Data)
+				return
+			}
+			require.False(t, resp.IsError)
+			require.Equal(t, tt.data, resp.Data)
+		})
+	}
 }
 
 func TestReadTextFileEnforcesMaxContentSize(t *testing.T) {

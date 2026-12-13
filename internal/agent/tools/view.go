@@ -2,11 +2,16 @@ package tools
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	_ "embed"
 	"errors"
 	"fmt"
 	"html/template"
+	"image"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"io/fs"
 	"net/http"
@@ -23,6 +28,7 @@ import (
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/skills"
+	"golang.org/x/image/webp"
 )
 
 //go:embed view.md.tpl
@@ -75,6 +81,7 @@ type ViewResponseMetadata struct {
 const (
 	ViewToolName     = "view"
 	MaxViewSize      = 200 * 1024 // 200KB
+	MaxViewImageSide = 8000       // pixels per side
 	DefaultReadLimit = 200
 	MaxLineLength    = 2000
 )
@@ -215,6 +222,18 @@ func NewViewTool(
 				// on mismatch, so prefer the sniffed type whenever
 				// it identifies a supported image format.
 				mimeType = sniffImageMimeType(imageData, mimeType)
+
+				// A corrupt image that enters the session history makes
+				// the provider reject every later request, so make sure
+				// it decodes before handing it over.
+				if err := validateImage(imageData, mimeType); err != nil {
+					var tooLarge *imageTooLargeError
+					if errors.As(err, &tooLarge) {
+						return fantasy.NewTextErrorResponse(tooLarge.Error()), nil
+					}
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is not a valid %s: %s",
+						strings.TrimPrefix(mimeType, "image/"), err)), nil
+				}
 
 				return fantasy.NewImageResponse(imageData, mimeType), nil
 			}
@@ -389,6 +408,70 @@ func sniffImageMimeType(data []byte, fallback string) string {
 		return sniffed
 	}
 	return fallback
+}
+
+type imageTooLargeError struct{ width, height int }
+
+func (e *imageTooLargeError) Error() string {
+	return fmt.Sprintf("Image is too large (%dx%d). Maximum is %d pixels per side",
+		e.width, e.height, MaxViewImageSide)
+}
+
+// validateImage checks that data decodes as the given image MIME type. The
+// header is read first and the declared size is capped, because a full decode
+// allocates by the declared size before reading any pixels. A full decode is
+// then needed because header-only checks miss problems such as bad PNG chunk
+// CRCs.
+func validateImage(data []byte, mimeType string) error {
+	var (
+		cfg image.Config
+		err error
+	)
+	switch mimeType {
+	case "image/jpeg":
+		cfg, err = jpeg.DecodeConfig(bytes.NewReader(data))
+	case "image/png":
+		cfg, err = png.DecodeConfig(bytes.NewReader(data))
+	case "image/gif":
+		cfg, err = gif.DecodeConfig(bytes.NewReader(data))
+	case "image/webp":
+		cfg, err = webp.DecodeConfig(bytes.NewReader(data))
+	default:
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if cfg.Width > MaxViewImageSide || cfg.Height > MaxViewImageSide {
+		return &imageTooLargeError{cfg.Width, cfg.Height}
+	}
+
+	r := bytes.NewReader(data)
+	switch mimeType {
+	case "image/jpeg":
+		_, err = jpeg.Decode(r)
+	case "image/png":
+		_, err = png.Decode(r)
+	case "image/gif":
+		// DecodeAll rejects frames outside the logical screen checked above.
+		_, err = gif.DecodeAll(r)
+	case "image/webp":
+		// x/image/webp cannot decode animations, so only the header (size)
+		// check applies to them.
+		if !isAnimatedWebP(data) {
+			_, err = webp.Decode(r)
+		}
+	}
+	return err
+}
+
+// isAnimatedWebP reports whether data is a WebP whose first chunk is a VP8X
+// header with the animation flag set.
+func isAnimatedWebP(data []byte) bool {
+	// "RIFF" size "WEBP" "VP8X" size flags...
+	return len(data) >= 21 &&
+		string(data[0:4]) == "RIFF" && string(data[8:12]) == "WEBP" &&
+		string(data[12:16]) == "VP8X" && data[20]&(1<<1) != 0
 }
 
 // isInSkillsPath reports whether the physical filePath is inside one of the physical skillsRoots pinned at load.

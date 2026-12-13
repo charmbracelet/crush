@@ -21,7 +21,9 @@ const CrushInfoToolName = "crush_info"
 //go:embed crush_info.md
 var crushInfoDescription string
 
-type CrushInfoParams struct{}
+type CrushInfoParams struct {
+	Logs int `json:"logs,omitempty" description:"Also return this many recent log entries (max 100), to diagnose provider, tool, LSP, or MCP errors"`
+}
 
 func NewCrushInfoTool(
 	cfg *config.ConfigStore,
@@ -29,12 +31,17 @@ func NewCrushInfoTool(
 	lspManager *lsp.Manager,
 	skillsMgr *skills.Manager,
 	skillTracker *skills.Tracker,
+	logFile string,
 ) fantasy.AgentTool {
 	return fantasy.NewAgentTool(
 		CrushInfoToolName,
 		crushInfoDescription,
-		func(ctx context.Context, _ CrushInfoParams, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
-			return fantasy.NewTextResponse(buildCrushInfo(ctx, cfg, mcpMgr.GetStates(), lspManager, skillsMgr.AllSkills(), skillsMgr.ActiveSkills(), skillTracker)), nil
+		func(ctx context.Context, params CrushInfoParams, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
+			info := buildCrushInfo(ctx, cfg, mcpMgr.GetStates(), lspManager, skillsMgr.AllSkills(), skillsMgr.ActiveSkills(), skillTracker)
+			if params.Logs > 0 {
+				info += "\n[logs]\n" + runCrushLogs(logFile, params.Logs)
+			}
+			return fantasy.NewTextResponse(info), nil
 		},
 	)
 }

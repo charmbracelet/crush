@@ -1458,7 +1458,6 @@ func allToolNames() []string {
 		"agent_stop",
 		"bash",
 		"crush_info",
-		"crush_logs",
 		"job_output",
 		"job_kill",
 		"terminal",

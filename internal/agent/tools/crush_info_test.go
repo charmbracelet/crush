@@ -687,3 +687,21 @@ func TestCrushInfo_Hooks_NoHooks(t *testing.T) {
 	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 	require.NotContains(t, output, "[hooks]")
 }
+
+// TestCrushInfoReturnsLogsOnRequest verifies crush_info appends recent log
+// entries only when asked, now that it replaces the crush_logs tool.
+func TestCrushInfoReturnsLogsOnRequest(t *testing.T) {
+	t.Parallel()
+	logFile := createTestLogFile(t, []map[string]any{
+		makeLogEntry("ERROR", "Provider request failed", "agent.go", 7, nil),
+	})
+	cfg := config.NewTestStore(&config.Config{Providers: csync.NewMap[string, config.ProviderConfig]()})
+	tool := NewCrushInfoTool(cfg, mcp.NewManager(cfg), nil, nil, nil, logFile)
+
+	resp := runToolForTest(t, tool, CrushInfoToolName, CrushInfoParams{})
+	require.NotContains(t, resp.Content, "[logs]")
+
+	resp = runToolForTest(t, tool, CrushInfoToolName, CrushInfoParams{Logs: 5})
+	require.Contains(t, resp.Content, "[logs]")
+	require.Contains(t, resp.Content, "Provider request failed")
+}

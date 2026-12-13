@@ -12,6 +12,12 @@ var retiredToolNames = map[string]string{
 	"job_list":  "job_output",
 }
 
+// retiredToolNotes explain retired tools whose replacement does more, so
+// rewriting the name would change what a setting means.
+var retiredToolNotes = map[string]string{
+	"crush_logs": "Crush's logs are now crush_info's logs parameter; disable crush_info to hide them",
+}
+
 // upgradeRetiredToolNames rewrites retired tool names in disabled_tools and
 // permissions.allowed_tools to the tools that replaced them.
 func (c *Config) upgradeRetiredToolNames() {
@@ -26,6 +32,9 @@ func (c *Config) upgradeRetiredToolNames() {
 func upgradeToolNames(names []string, field string) []string {
 	out := names[:0:0]
 	for _, name := range names {
+		if note, ok := retiredToolNotes[name]; ok && field == "options.disabled_tools" {
+			slog.Warn("Config disables a retired tool, which has no effect", "field", field, "tool", name, "note", note)
+		}
 		if to, ok := retiredToolNames[name]; ok {
 			slog.Warn("Config names a retired tool; using its replacement", "field", field, "tool", name, "replacement", to)
 			name = to

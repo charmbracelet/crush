@@ -1,11 +1,10 @@
-Get Crush's current runtime state: active model, provider, LSP/MCP status, skills, hooks, permissions, and disabled tools. No parameters needed.
+Get Crush's current runtime state: active model, provider, LSP/MCP status, skills, hooks, permissions, and disabled tools. Set `logs` to also get that many recent log entries (TIME LEVEL SOURCE MESSAGE key=value; look at ERROR and WARN first).
 
 <usage>
 - Shows active model and provider, LSP/MCP server status, skills,
   hooks, permissions mode, disabled tools, and key options
 - Use when diagnosing why something isn't working (missing diagnostics,
   provider errors, MCP disconnections)
-- No parameters needed — always returns the full current state
 </usage>
 
 <tips>

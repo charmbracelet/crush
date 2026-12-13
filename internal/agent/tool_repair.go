@@ -20,6 +20,7 @@ var toolNameAliases = map[string]string{
 	"todowrite":  "todos",
 	"ask_user":   "question",
 	"job_list":   "job_output",
+	"crush_logs": "crush_info",
 	"edits":      "edit",
 	"multiedit":  "edit",
 	"multi_edit": "edit",

@@ -73,8 +73,7 @@ func TestAutoCompactionContinuationKeepsOriginalPrompt(t *testing.T) {
 			summaries++
 		}
 	}
-	call.resumed = true
-	note := call.modelPrompt()
+	note := call.continueAs(continuationResumed).modelPrompt()
 	require.Equal(t, 2, summaries)
 	require.Equal(t, []string{"Inspect the workspace.", note, note}, prompts)
 }

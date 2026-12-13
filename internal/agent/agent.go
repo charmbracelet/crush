@@ -159,23 +159,8 @@ type SessionAgentCall struct {
 	// fantasy retries the stream transparently. Returning an error
 	// surfaces the original auth error without retry.
 	OnAuthRefresh func(ctx context.Context, err *fantasy.ProviderError) error
-	// resumed marks a call re-queued after auto-compaction cut its turn
-	// short. Prompt stays the user's request; modelPrompt adds the note.
-	resumed bool
-	// stepsTaken counts the model steps earlier continuations of this call
-	// already used, so MaxSteps bounds the whole turn across compactions.
-	stepsTaken int
-	// overflowRetried marks a call re-queued after the provider rejected the
-	// request as too large, so a second rejection is reported, not retried.
-	overflowRetried bool
-}
-
-// modelPrompt is the prompt text the model and the transcript see.
-func (c SessionAgentCall) modelPrompt() string {
-	if !c.resumed {
-		return c.Prompt
-	}
-	return fmt.Sprintf("The previous session was interrupted because it got too long, the initial user request was: `%s`", c.Prompt)
+	// continuation is set when Crush queued this call again on its own.
+	continuation continuation
 }
 
 // filterToolsForChannel scopes the tool list for a turn. A channel-originated
@@ -1401,7 +1386,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				return hasRepeatedToolCalls(steps, loopDetectionWindowSize, loopDetectionMaxRepeats)
 			},
 			func(steps []fantasy.StepResult) bool {
-				return call.MaxSteps > 0 && call.stepsTaken+len(steps) >= call.MaxSteps
+				return call.MaxSteps > 0 && call.continuation.stepsTaken+len(steps) >= call.MaxSteps
 			},
 		},
 	})
@@ -1429,7 +1414,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// compaction cannot run or fails, the provider's error is reported as
 	// for any other failure.
 	overflowRetry := false
-	if err != nil && currentAssistant != nil && !call.overflowRetried &&
+	if err != nil && currentAssistant != nil && !call.continuation.overflowRetried &&
 		!a.disableAutoSummarize && isContextOverflow(err) {
 		slog.Warn("Provider rejected the request as too large, compacting",
 			"session_id", call.SessionID, "error", err)
@@ -1444,12 +1429,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			if updateErr := a.messages.Update(cleanupCtx, *currentAssistant); updateErr != nil {
 				return nil, updateErr
 			}
-			existing, _ := a.messageQueue.Get(call.SessionID)
-			call.overflowRetried = true
-			call.resumed = true
-			// The retry is a new message, not the report.
-			call.Report = nil
-			a.messageQueue.Set(call.SessionID, append(existing, call))
+			call.continuation.overflowRetried = true
+			a.enqueue(call.continueAs(continuationResumed))
 			shouldSummarize = false
 			overflowRetry = true
 			err = nil
@@ -1542,7 +1523,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	continued := overflowRetry
 	// A turn that already used its step budget ends here instead of
 	// compacting into a continuation that would exceed it.
-	stepsTaken := call.stepsTaken
+	stepsTaken := call.continuation.stepsTaken
 	if result != nil {
 		stepsTaken += len(result.Steps)
 	}
@@ -1557,12 +1538,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		case summarizeErr != nil:
 			return nil, summarizeErr
 		case len(currentAssistant.ToolCalls()) > 0:
-			existing, _ := a.messageQueue.Get(call.SessionID)
-			call.resumed = true
-			call.stepsTaken = stepsTaken
-			// The continuation is a new message, not the report.
-			call.Report = nil
-			a.messageQueue.Set(call.SessionID, append(existing, call))
+			call.continuation.stepsTaken = stepsTaken
+			a.enqueue(call.continueAs(continuationResumed))
 			continued = true
 		}
 	}

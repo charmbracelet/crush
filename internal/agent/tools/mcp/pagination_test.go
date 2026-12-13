@@ -1,0 +1,54 @@
+package mcp
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
+)
+
+// TestListsFollowNextCursor checks that tools, prompts and resources are read
+// across every page, not only the first one.
+func TestListsFollowNextCursor(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	server := mcp.NewServer(&mcp.Implementation{Name: "paging"}, &mcp.ServerOptions{PageSize: 2})
+	for i := 1; i <= 5; i++ {
+		name := fmt.Sprintf("item_%d", i)
+		mcp.AddTool(server, &mcp.Tool{Name: name}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{}, nil, nil
+		})
+		server.AddPrompt(&mcp.Prompt{Name: name}, func(context.Context, *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+			return &mcp.GetPromptResult{}, nil
+		})
+		server.AddResource(&mcp.Resource{Name: name, URI: "mem://" + name}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+			return &mcp.ReadResourceResult{}, nil
+		})
+	}
+
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(ctx, serverTransport, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = serverSession.Close() })
+
+	clientCtx, cancel := context.WithCancel(ctx)
+	clientSession, err := mcp.NewClient(&mcp.Implementation{Name: "crush-test"}, nil).Connect(clientCtx, clientTransport, nil)
+	require.NoError(t, err)
+	sess := &ClientSession{ClientSession: clientSession, cancel: cancel}
+	t.Cleanup(func() { _ = sess.Close() })
+
+	tools, err := getTools(ctx, sess)
+	require.NoError(t, err)
+	require.Len(t, tools, 5)
+
+	prompts, err := getPrompts(ctx, sess)
+	require.NoError(t, err)
+	require.Len(t, prompts, 5)
+
+	resources, err := getResources(ctx, sess)
+	require.NoError(t, err)
+	require.Len(t, resources, 5)
+}

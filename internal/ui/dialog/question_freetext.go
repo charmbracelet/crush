@@ -27,6 +27,7 @@ type FreeText struct {
 	keyEnter     key.Binding
 	keyNewline   key.Binding
 	keyClose     key.Binding
+	keyEdit      key.Binding
 
 	lastResponse question.Answer
 	lastWidth    int
@@ -56,20 +57,32 @@ func NewFreeText(sty *styles.Styles, req question.Question) *FreeText {
 		keyEnter: key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "submit")),
 		// Hint ctrl+j like the main editor and plan feedback: it works
 		// in every terminal, where shift+enter needs extended key reports.
-		keyNewline: key.NewBinding(key.WithKeys("shift+enter", "ctrl+j"), key.WithHelp("ctrl+j", "newline")),
+		keyNewline: key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"), key.WithHelp("ctrl+j", "newline")),
 		keyClose:   CloseKey,
+		keyEdit:    key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "edit")),
 	}
 }
 
 // HandleKey processes a key press. done reports the user submitted
-// an answer; handled reports the key was used. Esc is left unused: the
-// answer box is the whole question, so esc cancels the batch rather
-// than leaving the box.
+// an answer; handled reports the key was used.
+//
+// The editor has two states. While editing, keys go to the textarea
+// and esc returns to selection, keeping the typed text. While not
+// editing, enter activates the editor, esc is left unused so it
+// cancels the batch, and form-level keys such as [ and ] stay
+// available.
 func (d *FreeText) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd) {
 	d.wheelActive = false
+	if !d.editor.Focused() {
+		if key.Matches(msg, d.keyEnter) {
+			return false, true, d.editor.Focus()
+		}
+		return false, false, nil
+	}
 	switch {
 	case key.Matches(msg, d.keyClose):
-		return false, false, nil
+		d.editor.Blur()
+		return false, true, nil
 	case key.Matches(msg, d.keyEnter):
 		val := strings.TrimSpace(d.editor.Value())
 		if val != "" {
@@ -93,6 +106,11 @@ func (d *FreeText) answer(resp question.Answer) {
 	d.lastResponse = resp
 }
 
+// Editing reports whether the answer editor is actively being
+// edited. QuestionForm uses it to suspend its tab-navigation
+// bindings so characters like [ and ] reach the editor.
+func (d *FreeText) Editing() bool { return d.editor.Focused() }
+
 // Response returns the current answer, including any unsaved
 // editor content so that tabbing away preserves typed text.
 func (d *FreeText) Response() question.Answer {
@@ -107,7 +125,10 @@ func (d *FreeText) GetRequest() question.Question { return d.Request }
 
 // ShortHelp returns key bindings for the status bar.
 func (d *FreeText) ShortHelp() []key.Binding {
-	return []key.Binding{d.keyEnter, d.keyNewline}
+	if !d.editor.Focused() {
+		return []key.Binding{d.keyEdit}
+	}
+	return []key.Binding{d.keyEnter, d.keyNewline, backKey}
 }
 
 // Height returns the visual height at the default max width.

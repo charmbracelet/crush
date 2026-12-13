@@ -1,15 +1,19 @@
 ---
 title: MCPs
-summary: Crush supports Model Context Protocol servers over stdio, HTTP, and Server-Sent Events transports.
-description: Add local and remote MCP servers to Crush over stdio, HTTP, or SSE, including OAuth, client registration, and sessionless server setup.
-tags: mcps, integrations, oauth, transports, configuration
+summary: Connect local and remote tools to Crush over stdio, HTTP, and SSE.
+description: Configure MCP transport, headers, tool filters, OAuth and pre-registered clients, dynamic registration, sessionless servers, and experimental channels for real-time events.
+tags: MCPs, stdio, http, sse, OAuth, Sessionless servers
 ---
 
-Servers are configured in your `crushrc`:
+Crush also supports Model Context Protocol (MCP) servers through three transport
+types: `stdio` for command-line servers, `http` for HTTP endpoints, and `sse`
+for Server-Sent Events.
 
 <code-group>
 
 ```bash title="crushrc"
+# crushrc
+
 # Add a local MCP server that runs a Node.js script.
 mcp add filesystem --command node --args /path/to/mcp-server.js \
   --timeout 10 --disabled-tools some-tool-name --env NODE_ENV production
@@ -63,19 +67,13 @@ ones you name, and `--enabled-tools` hides everything except the ones you name.
 Both are repeatable. `--disabled true` keeps a server in your config without
 starting it.
 
-## MCP OAuth
+#### MCP OAuth
 
-HTTP MCP servers that require OAuth can use Crush's built-in
+HTTP and SSE MCP servers that require OAuth can use Crush's built-in
 authorization-code flow instead of a static `Authorization` header. Set
-`--oauth true` (`"oauth": true` in `crush.json`) to enable it:
+`"oauth": true` to enable it:
 
-<code-group>
-
-```bash title="crushrc"
-mcp add linear --type http --url "https://mcp.linear.app/mcp" --oauth true
-```
-
-```json title="crush.json"
+```json
 {
   "mcp": {
     "linear": {
@@ -87,25 +85,13 @@ mcp add linear --type http --url "https://mcp.linear.app/mcp" --oauth true
 }
 ```
 
-</code-group>
-
-### Pre-registered clients
+##### Pre-registered clients
 
 Some servers (GitHub, Slack) don't support dynamic client registration.
 For those, register an OAuth app with the provider and supply the
 credentials directly. All values support shell expansion:
 
-<code-group>
-
-```bash title="crushrc"
-mcp add github --type http --url "https://api.github.com/mcp/" \
-  --oauth true \
-  --oauth-client-id Iv1.abc123def456 \
-  --oauth-client-secret "$GITHUB_MCP_SECRET" \
-  --oauth-callback-port 40704
-```
-
-```json title="crush.json"
+```json
 {
   "mcp": {
     "github": {
@@ -120,14 +106,12 @@ mcp add github --type http --url "https://api.github.com/mcp/" \
 }
 ```
 
-</code-group>
-
 When `oauth_client_id` is set, Crush skips dynamic client registration
 and authenticates as the specified client. When omitted, Crush attempts
 dynamic registration automatically (works with Linear, Notion, and other
 servers that support RFC 7591).
 
-### Sessionless servers
+#### Sessionless servers
 
 Some HTTP MCP servers are sessionless — they never issue a
 `Mcp-Session-Id` and reject the `subscriptions/listen` stream Crush opens
@@ -141,82 +125,9 @@ For other sessionless servers, mark them explicitly with
 tradeoff is that a sessionless server won't push live
 tool/prompt/resource list-changed notifications.
 
-## Command Reference
+#### Channels (experimental)
 
-Manage Model Context Protocol servers.
+MCP servers can also act as channels, pushing events like webhooks, CI
+failures, or chat messages straight into your session. For details, see
+[the channels guide](/integrations/channels).
 
-```text
-Usage:
-  mcp [command]
-
-Available Commands:
-  add       Add or update an MCP server
-  remove    Remove an MCP server
-  rm        Alias for remove
-```
-
-### `mcp add`
-
-Add an MCP server, or update an existing server with the same name.
-
-```text
-Usage:
-  mcp add <name> [flags]
-
-Flags:
-      --type string              stdio, sse, or http (default "stdio")
-      --command string           executable for stdio servers
-      --args string              command argument (repeatable)
-      --env key value            environment variable (repeatable)
-      --url string               URL for HTTP/SSE servers
-      --header key value         HTTP header (repeatable)
-      --timeout int              startup timeout in seconds (default 10)
-      --disabled bool            disable without removing
-      --disabled-tools string       deny a server tool (repeatable)
-      --enabled-tools string        allow only these server tools (repeatable)
-      --sessionless bool            mark a server that never issues a session ID
-      --channel bool                enable the server as a channel
-      --channel-reply JSON          route channel replies through a server tool
-      --oauth bool                  enable OAuth 2.1 flow (HTTP only)
-      --oauth-client-id string      pre-registered OAuth client ID
-      --oauth-client-secret string  pre-registered OAuth client secret
-      --oauth-callback-port int     fixed localhost port for the OAuth callback
-```
-
-<code-group>
-
-```bash title="crushrc"
-mcp add github --type http \
-  --url "https://api.githubcopilot.com/mcp/" \
-  --header Authorization "Bearer $GH_PAT"
-```
-
-```json title="crush.json"
-{
-  "mcp": {
-    "github": {
-      "type": "http",
-      "url": "https://api.githubcopilot.com/mcp/",
-      "headers": { "Authorization": "Bearer $GH_PAT" }
-    }
-  }
-}
-```
-
-</code-group>
-
-`--channel` and `--channel-reply` are covered in
-[Channels](/integrations/channels).
-
-As with providers, a header whose value resolves to the empty string is
-dropped from the outgoing request.
-
-### `mcp remove`
-
-Remove an MCP server.
-
-```text
-Usage:
-  mcp remove <name>
-  mcp rm <name>
-```

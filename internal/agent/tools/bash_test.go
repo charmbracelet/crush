@@ -382,6 +382,14 @@ func TestIsDangerousCommand(t *testing.T) {
 func runBashTool(t *testing.T, tool fantasy.AgentTool, ctx context.Context, params BashParams) fantasy.ToolResponse {
 	t.Helper()
 
+	resp, err := runBashToolRaw(t, tool, ctx, params)
+	require.NoError(t, err)
+	return resp
+}
+
+func runBashToolRaw(t *testing.T, tool fantasy.AgentTool, ctx context.Context, params BashParams) (fantasy.ToolResponse, error) {
+	t.Helper()
+
 	input, err := json.Marshal(params)
 	require.NoError(t, err)
 
@@ -391,9 +399,7 @@ func runBashTool(t *testing.T, tool fantasy.AgentTool, ctx context.Context, para
 		Input: string(input),
 	}
 
-	resp, err := tool.Run(ctx, call)
-	require.NoError(t, err)
-	return resp
+	return tool.Run(ctx, call)
 }
 
 func TestTruncateOutputValidUTF8(t *testing.T) {
@@ -1009,6 +1015,36 @@ func TestBashTool_TimeoutDoubleDashIsJudged(t *testing.T) {
 
 			require.True(t, resp.IsError)
 			require.Contains(t, resp.Content, "curl is a dangerous command")
+		})
+	}
+}
+
+func TestBashDescriptionCoreutils(t *testing.T) {
+	t.Parallel()
+
+	const line = "The following coreutils are built in"
+
+	tests := []struct {
+		name      string
+		coreutils shell.CoreutilsMode
+		contains  bool
+	}{
+		{name: "turtle", coreutils: shell.CoreutilsTurtle, contains: true},
+		{name: "system", coreutils: shell.CoreutilsSystem, contains: true},
+		{name: "auto", coreutils: shell.CoreutilsAuto, contains: true},
+		{name: "empty means turtle", coreutils: "", contains: true},
+		{name: "off", coreutils: shell.CoreutilsOff, contains: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			description := bashDescription(&config.Attribution{}, "m", nil, false, tt.coreutils)
+			if tt.contains {
+				require.Contains(t, description, line)
+			} else {
+				require.NotContains(t, description, line)
+			}
 		})
 	}
 }

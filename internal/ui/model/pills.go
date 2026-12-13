@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/chat"
+	"github.com/charmbracelet/crush/internal/ui/keyhint"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -109,6 +110,27 @@ func todoPill(todos []session.Todo, spinnerView string, panelFocused bool, t *st
 	}
 
 	return t.Pills.Focused.Render(content)
+}
+
+// compactionPill renders an in-flight compaction in the todo pill's shape. The
+// note's " · " separated parts read from most to least important: what is
+// happening, how much, then the current phase.
+func compactionPill(note, spinnerView string, t *styles.Styles, maxWidth int) string {
+	parts := strings.Split(note, " \u00b7 ")
+	segments := make([]string, len(parts))
+	for i, part := range parts {
+		switch i {
+		case 0:
+			segments[i] = t.Pills.TodoLabel.Render(part)
+		case 1:
+			segments[i] = t.Pills.TodoProgress.Render(part)
+		default:
+			segments[i] = t.Pills.TodoCurrentTask.Render(part)
+		}
+	}
+	content := spinnerView + " " + strings.Join(segments, t.Pills.HelpText.Render(" \u2022 "))
+	contentWidth := max(1, maxWidth-t.Pills.Focused.GetHorizontalFrameSize())
+	return t.Pills.Focused.Render(ansi.Truncate(content, contentWidth, "\u2026"))
 }
 
 // todoList renders the expanded todo list.
@@ -296,6 +318,9 @@ func (m *UI) pillsAreaHeight() int {
 	if m.activeInline != nil {
 		return 0
 	}
+	if m.compactionVisible() {
+		return pillHeightWithBorder
+	}
 	hasIncomplete := hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue.Shown() > 0
 	hasPills := hasIncomplete || hasQueue
@@ -323,14 +348,13 @@ func (m *UI) pillsAreaHeight() int {
 }
 
 // todoSpinnerVisible reports whether the pills show a spinning in-progress
-// todo, so the animation clock must keep ticking for it. Like the subagent
+// todo or compaction, so the animation clock must keep ticking for it. Like the subagent
 // spinner its frame is derived from the time (see spinnerFrameIndex). The
 // pills stay visible behind dialogs, so an open dialog does not stop it.
 func (m *UI) todoSpinnerVisible() bool {
-	return m.todoIsSpinning &&
-		m.state == uiChat &&
+	return m.state == uiChat &&
 		m.hasSession() &&
-		hasInProgressTodo(m.session.Todos) &&
+		(m.compactionVisible() || m.todoIsSpinning && hasInProgressTodo(m.session.Todos)) &&
 		m.activeInline == nil &&
 		m.layout.pills.Dx() > 0
 }
@@ -353,6 +377,18 @@ func (m *UI) renderPills() {
 
 	paddingLeft := 3
 	contentWidth := max(width-paddingLeft, 0)
+	t := m.com.Styles
+
+	// A running compaction replaces the todos and the queue: until it
+	// finishes neither can move, and the wait is what needs explaining.
+	if m.compactionVisible() {
+		m.lastTodoSpinnerFrame = spinnerFrameIndex(m.animClock.clock())
+		spinner := t.Pills.TodoSpinner.Render(subAgentSpinnerFrames[m.lastTodoSpinnerFrame])
+		m.pillsView = t.Pills.Area.MaxWidth(width).PaddingLeft(paddingLeft).Render(
+			compactionPill(m.summarizingNote, spinner, t, contentWidth),
+		)
+		return
+	}
 
 	hasIncomplete := hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue.Shown() > 0
@@ -361,7 +397,6 @@ func (m *UI) renderPills() {
 		return
 	}
 
-	t := m.com.Styles
 	effective := m.effectiveFocusedSection()
 	todosFocused := m.pillsExpanded && effective == pillSectionTodos
 	queueFocused := m.pillsExpanded && effective == pillSectionQueue
@@ -376,7 +411,7 @@ func (m *UI) renderPills() {
 	if m.pillsExpanded {
 		helpDesc = "close"
 	}
-	helpKey := t.Pills.HelpKey.Render("ctrl+t")
+	helpKey := t.Pills.HelpKey.Render(keyhint.Label("ctrl+t"))
 	helpText := t.Pills.HelpText.Render(helpDesc)
 	helpHint := lipgloss.JoinHorizontal(lipgloss.Center, helpKey, " ", helpText)
 

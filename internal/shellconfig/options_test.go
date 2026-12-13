@@ -198,6 +198,24 @@ func TestOption_UINerdFonts(t *testing.T) {
 	require.Contains(t, err.Error(), "nerd-fonts expects true/false")
 }
 
+func TestOption_UIKeyGlyphs(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "crushrc")
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`option ui key-glyphs false`))
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+
+	ui := result["options"].(map[string]any)["tui"].(map[string]any)
+	require.Equal(t, false, ui["key_glyphs"])
+
+	_, err = LoadShellConfig(t.Context(), path, []byte(`option ui key-glyphs auto`))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "key-glyphs expects true/false")
+}
+
 func TestOption_Experimental(t *testing.T) {
 	t.Parallel()
 
@@ -223,6 +241,58 @@ option experimental server-detach-grace 5
 	require.Error(t, err)
 	_, err = LoadShellConfig(t.Context(), path, []byte(`option experimental bogus 1`))
 	require.Error(t, err)
+}
+
+func TestOption_Compaction(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "crushrc")
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`
+option compaction tail-tokens 40000
+option compaction prune-tool-results false
+option compaction observe-memory true
+`))
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+
+	compaction := result["options"].(map[string]any)["compaction"].(map[string]any)
+	require.EqualValues(t, 40000, compaction["tail_tokens"])
+	require.Equal(t, false, compaction["prune_tool_results"])
+	require.Equal(t, true, compaction["observe_memory"])
+
+	for script, want := range map[string]string{
+		"option compaction tail-tokens -1":           "expects a non-negative number of tokens",
+		"option compaction tail-tokens lots":         "expects a non-negative number of tokens",
+		"option compaction prune-tool-results maybe": "prune-tool-results expects true/false",
+		"option compaction observe-memory":           "usage: option compaction",
+		"option compaction bogus 1":                  `unknown key "bogus"`,
+	} {
+		_, err := LoadShellConfig(t.Context(), path, []byte(script))
+		require.ErrorContains(t, err, want, script)
+	}
+}
+
+func TestOption_UITimestamps(t *testing.T) {
+	t.Parallel()
+
+	for _, value := range []string{"12h", "24h", "off"} {
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+
+			path := filepath.Join(t.TempDir(), "crushrc")
+			data, err := LoadShellConfig(t.Context(), path, []byte("option ui timestamps "+value))
+			require.NoError(t, err)
+			var result map[string]any
+			require.NoError(t, json.Unmarshal(data, &result))
+			ui := result["options"].(map[string]any)["tui"].(map[string]any)
+			require.Equal(t, value, ui["timestamps"])
+		})
+	}
+	path := filepath.Join(t.TempDir(), "crushrc")
+	_, err := LoadShellConfig(t.Context(), path, []byte("option ui timestamps auto"))
+	require.ErrorContains(t, err, "expects 12h, 24h, or off")
 }
 
 func TestOption_BoolShorthand(t *testing.T) {

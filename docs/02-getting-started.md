@@ -10,16 +10,18 @@ Install [Crush](/installation) first, any method you like, then come back here :
 ## 1. Pick a model
 
 Run `crush` and the model picker shows up on first launch. The quickest way
-to get started is to choose a [Hyper][hyper] model — follow the steps to
-authenticate and you'll be good to go. You can also press
-<kbd>ctrl+l</kbd> any time to bring the picker back.
+to get started is to choose a [Hyper][hyper] model from the little model
+picker. Follow the steps to authenticate and you're ready to go. You can also
+press <kbd>ctrl+l</kbd> any time to bring the picker back.
 
 ![The first-run model picker](/img/crush/firsttime-model-select.png)
 
-[Hyper], from Charm, is the official model provider for Crush. It's built on
-open-weight models and is optimized for Crush, with an emphasis on high-quality
-inference. There are subscription and prepaid options, including zero data
-retention (ZDR). It's also GDPR compliant! [More on Hyper][hyper].
+[Hyper](https://hyper.charm.land), from Charm, is the official model provider for Crush. It’s
+built on open-weight models and is optimized for Crush, with an emphasis on
+high-quality inference. There are subscription and prepaid options, including
+zero data retention (ZDR). It's also GDPR compliant!
+
+[More on Hyper](https://hyper.charm.land).
 
 [![Charm Hyper](https://github.com/user-attachments/assets/50875289-7992-454d-9f14-9f790413fb5e)](https://hyper.charm.land)
 
@@ -79,20 +81,25 @@ providers such as Anthropic, OpenAI, Gemini, OpenRouter and so on:
 2. Choose the provider of your choice.
 3. Paste your API key.
 
-Or skip the picker entirely with an environment variable:
+Crush also automatically detects [provider API keys](/providers) from your
+environment, so you have something like for your fav provider you won't be
+asked to paste it:
 
-```bash
+<code-group>
+
+```bash title="crushrc"
 export HYPER_API_KEY="sk-hyper-xxxxxxxxxxxxxxxxxxxxxxxx"
 ```
 
-See [Providers](/providers/index) for the full story, including
+```json title="crush.json"
+{
+  "env": {
+    "HYPER_API_KEY": "sk-hyper-xxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+}
+```
+
+</code-group>
+
+See [Providers](/providers) for the full story, including
 [local models](/providers/local).
-
-[hyper]: https://hyper.charm.land
-
-<callout type="warn">
-Productivity may increase when using Crush and you may find yourself nerd
-sniped when first using the application. If the symptoms persist, join the
-[Slack](https://charm.land/slack) or
-[Discord](https://charm.land/discord) and nerd snipe the rest of us.
-</callout>

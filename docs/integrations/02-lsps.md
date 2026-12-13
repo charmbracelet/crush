@@ -1,16 +1,19 @@
 ---
 title: LSPs
-summary: Crush can use language servers for additional context to help inform its decisions.
-description: Add and manage language servers in Crush to give the agent richer code context, with the full lsp add and lsp remove command reference.
-tags: lsps, integrations, language-servers, configuration
+summary: Give Crush richer code intelligence through the language servers you already use.
+description: Add and manage language servers in Crush for additional code context, with examples for gopls, typescript-language-server, and nil, plus automatic setup and the lsp command reference.
+tags: LSPs, gopls, typescript-language-server, nil, auto-lsp
 ---
 
-LSPs can be added manually like so:
+Crush can use LSPs for additional context to help inform its decisions, just
+like you would. LSPs can be added manually like so:
 
 <code-group>
 
 ```bash title="crushrc"
-lsp add go --command "gopls" --env GOTOOLCHAIN go1.24.5
+# crushrc
+
+lsp add go --command "gopls" --env "GOTOOLCHAIN go1.24.5"
 lsp add typescript --command "typescript-language-server" --args --stdio
 lsp add nix --command "nil"
 ```
@@ -18,12 +21,21 @@ lsp add nix --command "nil"
 ```json title="crush.json"
 {
   "lsp": {
-    "go": { "command": "gopls", "env": { "GOTOOLCHAIN": "go1.24.5" } },
+    "go": {
+      "command": "gopls",
+      "env": {
+        "GOTOOLCHAIN": "go1.24.5"
+      }
+    },
     "typescript": {
       "command": "typescript-language-server",
-      "args": ["--stdio"]
+      "args": [
+        "--stdio"
+      ]
     },
-    "nix": { "command": "nil" }
+    "nix": {
+      "command": "nil"
+    }
   }
 }
 ```
@@ -43,6 +55,7 @@ the servers you configure, turn that off:
 <code-group>
 
 ```bash title="crushrc"
+# crushrc
 option auto-lsp false
 ```
 
@@ -54,69 +67,6 @@ option auto-lsp false
 
 </code-group>
 
-## Command Reference
+The full `lsp add` and `lsp remove` reference lives in
+[Commands](/configuration/commands#lsp).
 
-Manage language servers.
-
-```text
-Usage:
-  lsp [command]
-
-Available Commands:
-  add       Add or update a language server
-  remove    Remove a language server
-  rm        Alias for remove
-```
-
-### `lsp add`
-
-Add a language server, or update an existing server with the same name.
-
-```text
-Usage:
-  lsp add <name> --command <command> [flags]
-
-Flags:
-      --args string              command argument (repeatable)
-      --env key value            environment variable (repeatable)
-      --filetypes string         file type to attach to (repeatable)
-      --root-markers string      root marker file (repeatable)
-      --timeout int              startup timeout in seconds (default 30)
-      --disabled bool            disable without removing
-      --init-options JSON        initialization options
-      --options JSON             server settings
-```
-
-`--init-options` is sent with the server's `initialize` request, and
-`--options` holds the server's own settings. Both take a JSON value.
-
-<code-group>
-
-```bash title="crushrc"
-lsp add go --command gopls --env GOPATH "$HOME/go" \
-  --options '{"gofumpt": true}'
-```
-
-```json title="crush.json"
-{
-  "lsp": {
-    "go": {
-      "command": "gopls",
-      "env": { "GOPATH": "$HOME/go" },
-      "options": { "gofumpt": true }
-    }
-  }
-}
-```
-
-</code-group>
-
-### `lsp remove`
-
-Remove a language server.
-
-```text
-Usage:
-  lsp remove <name>
-  lsp rm <name>
-```

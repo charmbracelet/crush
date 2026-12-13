@@ -36,7 +36,7 @@ func viewThroughCoordinator(t *testing.T, workingDir string, roots []string, fil
 
 	perms := testutil.NewRecordingPermissionService(false)
 	c := &coordinator{cfg: cfg, permissions: perms, filetracker: noopFileTracker{}, skillTracker: skills.NewTracker(nil), skillsMgr: mgr}
-	built, err := c.buildTools(t.Context(), config.Agent{AllowedTools: []string{tools.ViewToolName}}, false)
+	built, err := c.buildTools(t.Context(), config.Agent{AllowedTools: []string{tools.ViewToolName}}, false, Model{})
 	require.NoError(t, err)
 	require.Len(t, built, 1)
 

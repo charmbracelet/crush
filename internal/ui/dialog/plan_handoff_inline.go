@@ -113,7 +113,7 @@ func NewPlanHandoffInline(com *common.Common) *PlanHandoffInline {
 			key.WithHelp("enter", "confirm"),
 		),
 		keyNewline: key.NewBinding(
-			key.WithKeys("shift+enter", "ctrl+j"),
+			key.WithKeys("shift+enter", "alt+enter", "ctrl+j"),
 			key.WithHelp("ctrl+j", "newline"),
 		),
 		keyCoding: key.NewBinding(

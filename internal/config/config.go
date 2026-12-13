@@ -140,6 +140,13 @@ type ProviderConfig struct {
 	// lenient nounset, $(echo), or literal "") is omitted from the
 	// outgoing request rather than sent as "Header:".
 	ExtraHeaders map[string]string `json:"extra_headers,omitempty" jsonschema:"description=Additional HTTP headers to send with requests"`
+	// SessionAffinityHeader names an extra header that carries the
+	// session hash on every LLM request, for gateways that pin a
+	// session to one backend by their own header (LiteLLM reads
+	// x-litellm-session-id, OpenCode x-opencode-session). It is sent in
+	// addition to x-session-id and x-session-affinity. Empty falls back
+	// to the catwalk provider's session_affinity_header.
+	SessionAffinityHeader string `json:"session_affinity_header,omitempty" jsonschema:"description=Extra header that carries the session hash for gateway session affinity,example=x-litellm-session-id"`
 	// ExtraBody is merged verbatim into OpenAI-compatible request
 	// bodies. String values are NOT shell-expanded: this is a plain
 	// JSON passthrough so that arbitrary provider-extension fields
@@ -347,17 +354,40 @@ type LSPConfig struct {
 	Timeout     int               `json:"timeout,omitempty" jsonschema:"description=Timeout in seconds for LSP server initialization,default=30,example=60,example=120"`
 }
 
+// CompactionOptions controls how a long session is compressed to fit its
+// context window.
+type CompactionOptions struct {
+	// PruneToolResults replaces the output of tool calls that are no longer
+	// part of the recent working set with a one-line skeleton naming what ran
+	// and how much was dropped. The tool call itself stays, so the model
+	// knows what it already tried and can run it again. Stored transcripts
+	// are never modified.
+	PruneToolResults *bool `json:"prune_tool_results,omitempty" jsonschema:"description=Once the context window is 60% full replace the output of stale tool calls with a one-line skeleton naming what ran; stored history is never modified,default=true"`
+	// TailTokens is how much of the most recent conversation a compaction
+	// keeps verbatim instead of folding into its checkpoint.
+	TailTokens int `json:"tail_tokens,omitempty" jsonschema:"description=Tokens of recent conversation a compaction keeps verbatim. When unset this is 15% of the model's context window; a set value is capped at 25% of the window,example=8000,example=40000"`
+	// ObserveMemory distills each completed turn into a session memory
+	// ledger using the small model. Recorded memory is attached to every
+	// checkpoint verbatim, so decisions and constraints persist across
+	// compactions instead of being re-summarized generation after
+	// generation. It costs one small-model call per turn with enough new
+	// material to be worth reading, so it is opt-in.
+	ObserveMemory *bool `json:"observe_memory,omitempty" jsonschema:"description=Record session memory at the end of each turn; memory is kept verbatim beside every checkpoint, so decisions survive compaction,default=false"`
+}
+
 type TUIOptions struct {
-	CompactMode bool        `json:"compact_mode,omitempty" jsonschema:"description=Enable compact mode for the TUI interface,default=false"`
-	DiffMode    string      `json:"diff_mode,omitempty" jsonschema:"description=Diff mode for the TUI interface,enum=unified,enum=split"`
-	ActiveTheme string      `json:"active_theme,omitempty" jsonschema:"description=Name of the currently active theme,default=charmtone-panther,example=charmtone-panther,example=gruvbox-dark,example=rose-pine,example=keanu,example=kitt"`
-	Completions Completions `json:"completions,omitzero" jsonschema:"description=Completions UI options"`
-	Transparent *bool       `json:"transparent,omitempty" jsonschema:"description=Enable transparent background for the TUI interface,default=false"`
-	Scrollbar   string      `json:"scrollbar,omitempty" jsonschema:"description=Chat scrollbar visibility,enum=default,enum=always,enum=never,default=default"`
-	ScrollSpeed *float64    `json:"scroll_speed,omitempty" jsonschema:"description=Multiplier applied to mouse wheel scroll distance in the chat (1 is the default speed\\, lower values scroll slower\\, higher values scroll faster),default=1,example=2,example=3"`
-	Mouse       *bool       `json:"mouse,omitempty" jsonschema:"description=Enable terminal mouse capture for selection\\, clicks\\, and scrolling in the TUI. Disable to let the terminal emulator or tmux handle text selection and copy/paste,default=true"`
-	NerdFonts   *bool       `json:"nerd_fonts,omitempty" jsonschema:"description=Override Nerd Font glyph detection for the TUI: true forces glyphs on\\, false forces them off\\, and unset keeps automatic detection"`
-	ExitBanner  ExitBanner  `json:"exit_banner,omitempty" jsonschema:"description=Exit banner style after quitting Crush,enum=default,enum=compact,enum=none,default=default"`
+	CompactMode bool            `json:"compact_mode,omitempty" jsonschema:"description=Enable compact mode for the TUI interface,default=false"`
+	DiffMode    string          `json:"diff_mode,omitempty" jsonschema:"description=Diff mode for the TUI interface,enum=unified,enum=split"`
+	ActiveTheme string          `json:"active_theme,omitempty" jsonschema:"description=Name of the currently active theme,default=charmtone-panther,example=charmtone-panther,example=gruvbox-dark,example=rose-pine,example=keanu,example=kitt"`
+	Completions Completions     `json:"completions,omitzero" jsonschema:"description=Completions UI options"`
+	Transparent *bool           `json:"transparent,omitempty" jsonschema:"description=Enable transparent background for the TUI interface,default=false"`
+	Scrollbar   string          `json:"scrollbar,omitempty" jsonschema:"description=Chat scrollbar visibility,enum=default,enum=always,enum=never,default=default"`
+	ScrollSpeed *float64        `json:"scroll_speed,omitempty" jsonschema:"description=Multiplier applied to mouse wheel scroll distance in the chat (1 is the default speed\\, lower values scroll slower\\, higher values scroll faster),default=1,example=2,example=3"`
+	Mouse       *bool           `json:"mouse,omitempty" jsonschema:"description=Enable terminal mouse capture for selection\\, clicks\\, and scrolling in the TUI. Disable to let the terminal emulator or tmux handle text selection and copy/paste,default=true"`
+	NerdFonts   *bool           `json:"nerd_fonts,omitempty" jsonschema:"description=Override Nerd Font glyph detection for the TUI: true forces glyphs on\\, false forces them off\\, and unset keeps automatic detection"`
+	KeyGlyphs   *bool           `json:"key_glyphs,omitempty" jsonschema:"description=Show ctrl\\, alt\\, and shift as glyphs (⌃ ⌥ ⇧) in key hints (off by default)"`
+	ExitBanner  ExitBanner      `json:"exit_banner,omitempty" jsonschema:"description=Exit banner style after quitting Crush,enum=default,enum=compact,enum=none,default=default"`
+	Timestamps  TimestampFormat `json:"timestamps,omitempty" jsonschema:"description=Completion timestamp format. Off hides the timestamp.,enum=12h,enum=24h,enum=off,default=24h"`
 }
 
 // IsTransparent reports whether the TUI draws a transparent background. The
@@ -506,6 +536,11 @@ type Options struct {
 	Debug                bool        `json:"debug,omitempty" jsonschema:"description=Enable debug logging,default=false"`
 	DebugLSP             bool        `json:"debug_lsp,omitempty" jsonschema:"description=Enable debug logging for LSP servers,default=false"`
 	DisableAutoSummarize bool        `json:"disable_auto_summarize,omitempty" jsonschema:"description=Disable automatic conversation summarization,default=false"`
+	// AutoSummarizeThreshold is the share of the context window, in
+	// percent, that may fill before the conversation is summarized. Unset
+	// keeps the built-in thresholds.
+	AutoSummarizeThreshold *int               `json:"auto_summarize_threshold,omitempty" jsonschema:"description=Percentage of the model's context window that may fill before the conversation is automatically summarized. Unset keeps the default: 20k tokens left for windows over 200k tokens\\, otherwise 80% used.,minimum=1,maximum=99,example=70,example=90"`
+	Compaction             *CompactionOptions `json:"compaction,omitempty" jsonschema:"description=Context compaction options"`
 	// DataDirectory is where Crush keeps per-project state such as
 	// the SQLite database and workspace overrides. Relative paths are
 	// resolved against the working directory; absolute paths are used
@@ -532,10 +567,11 @@ type Options struct {
 	PinentryCacheTimeout *int                 `json:"pinentry_cache_timeout,omitempty" jsonschema:"description=Seconds Crush keeps an entered GPG passphrase in memory so repeated signing operations do not re-prompt. 0 (the default) disables it; gpg-agent's own cache applies regardless.,default=0,example=300"`
 	Prompts              PromptPaths          `json:"prompts,omitempty" jsonschema:"description=Files that replace Crush's built-in prompts\\, keyed by prompt name. A replacement is used verbatim\\, so anything the built-in template injected (skills\\, context files\\, LSP status) is lost unless the replacement asks for it too."`
 	Experimental         *ExperimentalOptions `json:"experimental,omitempty" jsonschema:"description=Experimental features. They are unfinished and may change or be removed in any release."`
-	Coreutils            CoreutilsMode        `json:"coreutils,omitempty" jsonschema:"description=How core utilities run in Crush shells.,enum=turtle,enum=system,enum=auto,enum=off,default=auto"`
+	Coreutils            CoreutilsMode        `json:"coreutils,omitempty" jsonschema:"description=How core utilities run in Crush shells.,enum=turtle,enum=system,enum=auto,enum=off,default=turtle"`
 	CacheWarming         bool                 `json:"cache_warming,omitempty" jsonschema:"description=Keep the provider prompt cache warm while a tool runs for a long time by sending small background requests,default=false"`
 	CacheWarmingInterval *int                 `json:"cache_warming_interval,omitempty" jsonschema:"description=Seconds a tool must run before each cache warming request. Keep it below the provider's cache lifetime.,default=240,example=240,example=3000"`
-	DefaultMode          DefaultMode          `json:"default_mode,omitempty" jsonschema:"description=Mode Crush starts in. yolo and sysadmin skip permission prompts (sysadmin also allows dangerous commands)\\, plan starts the planning agent. The -y and -yy flags and --normal take precedence over yolo and sysadmin. crush run ignores this setting.,enum=normal,enum=yolo,enum=sysadmin,enum=plan,default=normal"`
+	SavePlans            *bool                `json:"save_plans,omitempty" jsonschema:"description=Save each finished plan from the plan agent as a Markdown file in .crush/plans,default=true"`
+	DefaultMode          DefaultMode          `json:"default_mode,omitempty" jsonschema:"description=Mode Crush starts in. yolo and sysadmin skip permission prompts (sysadmin also allows dangerous commands)\\, plan starts the planning agent. The -y and -yy flags\\, --sysadmin\\, and --normal take precedence over yolo and sysadmin. crush run ignores this setting.,enum=normal,enum=yolo,enum=sysadmin,enum=plan,default=normal"`
 }
 
 // DefaultMode is the mode Crush starts in.
@@ -584,7 +620,7 @@ const (
 
 // DefaultCoreutils is the coreutils mode used when the configuration does
 // not specify one.
-const DefaultCoreutils = CoreutilsAuto
+const DefaultCoreutils = CoreutilsTurtle
 
 // GetCoreutils returns the configured coreutils mode, or DefaultCoreutils
 // when it is not set. Callers pass the result to the shell surfaces.
@@ -614,6 +650,15 @@ func (o *Options) GetMaxBackgroundJobs() int {
 		return DefaultMaxBackgroundJobs
 	}
 	return *o.MaxBackgroundJobs
+}
+
+// GetAutoSummarizeThreshold returns the configured auto-summarize
+// threshold in percent, or 0 when the built-in thresholds apply.
+func (o *Options) GetAutoSummarizeThreshold() int {
+	if o == nil || o.AutoSummarizeThreshold == nil {
+		return 0
+	}
+	return *o.AutoSummarizeThreshold
 }
 
 // PromptPaths maps a built-in prompt name to a file that replaces it.
@@ -653,6 +698,12 @@ func (o *Options) GetPinentryIntegrated() bool {
 		return true
 	}
 	return *o.PinentryIntegrated
+}
+
+// GetSavePlans reports whether finished plans are saved to disk. Enabled
+// by default.
+func (o *Options) GetSavePlans() bool {
+	return o == nil || o.SavePlans == nil || *o.SavePlans
 }
 
 // GetPinentryCacheTimeout returns how long an entered GPG passphrase may
@@ -1359,6 +1410,7 @@ func allToolNames() []string {
 		"job_output",
 		"job_kill",
 		"job_list",
+		"terminal",
 		"download",
 		"edit",
 		"multiedit",

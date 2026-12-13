@@ -109,6 +109,26 @@ type GitBranchResponse struct {
 	Branch string `json:"branch"`
 }
 
+// SessionSummarizeRequest represents a request to compact a session.
+// Instructions are optional emphasis supplied by the user, e.g. "focus on the
+// failing tests"; an empty value keeps the default summarization.
+type SessionSummarizeRequest struct {
+	Instructions string `json:"instructions,omitempty"`
+}
+
+// SummarizePreview is a staged checkpoint the user has not yet accepted or
+// discarded. The server returns it from a preview request, and the client
+// sends it back unchanged to accept it.
+type SummarizePreview struct {
+	CheckpointID string `json:"checkpoint_id"`
+	CutID        string `json:"cut_id,omitempty"`
+	Text         string `json:"text"`
+	Replaced     int    `json:"replaced"`
+	Kept         int    `json:"kept"`
+	PromptTokens int64  `json:"prompt_tokens"`
+	DecayBudget  int64  `json:"decay_budget,omitempty"`
+}
+
 // AgentInitRequest represents a request to initialize the agent.
 type AgentInitRequest struct {
 	Interactive bool `json:"interactive"`

@@ -125,6 +125,7 @@ type ConfigStore struct {
 	globalDataPath     string   // ~/.local/share/crush/crush.json
 	workspacePath      string   // .crush/crush.json
 	loadedPaths        []string // config files that were successfully loaded
+	configuredFromFile bool
 	knownProviders     []catwalk.Provider
 	providerGens       providerGens // The catalog versions knownProviders came from.
 	overrides          RuntimeOverrides
@@ -242,15 +243,18 @@ func (s *ConfigStore) KnownProviders() []catwalk.Provider {
 
 // ShouldOnboard reports whether the interactive onboarding flow should be
 // shown. It stays true for a fresh install even when environment
-// credentials already make a default provider usable. Project and
-// workspace config files do not count: onboarding state lives in the
-// system, global user, and global data configs, so a repository-local
-// config (LSPs, MCPs, etc.) alone must not suppress onboarding.
+// credentials already make a default provider usable. Explicit provider
+// or model setup in any loaded config counts as an onboarded install, as
+// do config files in the user-scoped locations; a repository-local config
+// that only carries LSPs, MCPs, etc. does not.
 func (s *ConfigStore) ShouldOnboard() bool {
 	s.writeMu.RLock()
 	defer s.writeMu.RUnlock()
 	if !s.config.IsConfigured() {
 		return true
+	}
+	if s.configuredFromFile {
+		return false
 	}
 	userScoped := []string{
 		systemConfigPath,
@@ -264,6 +268,12 @@ func (s *ConfigStore) ShouldOnboard() bool {
 		}
 	}
 	return true
+}
+
+// configuredFromFiles reports whether the merged config, before environment
+// discovery adds anything, explicitly names providers or model selections.
+func configuredFromFiles(c *Config) bool {
+	return (c.Providers != nil && c.Providers.Len() > 0) || len(c.Models) > 0
 }
 
 // hyperClient fetches the Hyper catalog with the store's live credential.
@@ -2013,6 +2023,10 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	// Preserve runtime overrides
 	overrides := s.overrides
 
+	// Capture explicit provider/model setup before environment discovery
+	// and this instance's runtime overrides are layered on (mirrors Load).
+	configuredFromFile := configuredFromFiles(cfg)
+
 	// Reapply model choices made in this instance. The global config file is
 	// shared, so it may now name a model a sibling instance selected; a
 	// reload triggered by an unrelated write must not swap the user's model
@@ -2068,6 +2082,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 
 	s.setConfig(cfg)
 	s.loadedPaths = loadedPaths
+	s.configuredFromFile = configuredFromFile
 	s.resolver = resolver
 	s.knownProviders = providers
 	s.providerGens = gens

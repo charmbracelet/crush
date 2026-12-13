@@ -1,8 +1,8 @@
 ---
-title: Troubleshooting
+title: Q&A
 summary: Fix common Crush problems such as clipboard copy and paste not working.
-description: Troubleshoot Crush clipboard and mouse selection issues, rule out your config with --clean, and find where Crush keeps its logs.
-tags: troubleshooting, clipboard, logs, linux
+description: Troubleshoot Crush clipboard copy and paste issues and mouse selection, rule out your config with --clean, and find where Crush keeps its logs.
+tags: troubleshooting, clipboard, logs, linux, clean
 ---
 
 ## Why is clipboard copy and paste not working?
@@ -24,6 +24,7 @@ handle selection and copy/paste instead, turn mouse capture off:
 <code-group>
 
 ```bash title="crushrc"
+# crushrc
 option ui mouse false
 ```
 
@@ -39,9 +40,7 @@ option ui mouse false
 
 Start Crush with `--clean` to rule it out. It ignores all of your config,
 plugins, skills, and context files for that run, and keeps nothing afterward.
-It keeps you signed in, which may run your global plugins once at startup if
-you're signed in to a provider one of them adds.
-See [Starting clean](/configuration/index#starting-clean).
+See [Starting clean](/configuration#starting-clean).
 
 ```bash
 crush --clean

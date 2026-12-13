@@ -133,6 +133,14 @@ type ToolCall struct {
 
 func (ToolCall) isPart() {}
 
+type ToolResultOutcome string
+
+const (
+	ToolResultOutcomeDenied      ToolResultOutcome = "denied"
+	ToolResultOutcomeCancelled   ToolResultOutcome = "cancelled"
+	ToolResultOutcomeInterrupted ToolResultOutcome = "interrupted"
+)
+
 type ToolResult struct {
 	ToolCallID string `json:"tool_call_id"`
 	Name       string `json:"name"`
@@ -141,6 +149,8 @@ type ToolResult struct {
 	MIMEType   string `json:"mime_type"`
 	Metadata   string `json:"metadata"`
 	IsError    bool   `json:"is_error"`
+	// Outcome distinguishes user-initiated endings from tool failures.
+	Outcome ToolResultOutcome `json:"outcome,omitempty"`
 	// FinishedAtMs is when this reply was recorded, in Unix milliseconds.
 	FinishedAtMs int64 `json:"finished_at_ms,omitempty"`
 }
@@ -441,11 +451,17 @@ func (m *Message) IsTruncated() bool {
 	return m.FinishReason() == FinishReasonMaxTokens
 }
 
-func (m *Message) IsThinking() bool {
-	if m.ReasoningContent().Thinking != "" && m.Content().Text == "" && !m.IsFinished() {
-		return true
-	}
-	return false
+// HasReasoningAwaitingAnswer reports whether the message has reasoning but
+// no answer text yet and has not finished. The reasoning itself may already
+// be over; see [Message.IsStreamingReasoning].
+func (m *Message) HasReasoningAwaitingAnswer() bool {
+	return m.ReasoningContent().Thinking != "" && m.Content().Text == "" && !m.IsFinished()
+}
+
+// IsStreamingReasoning reports whether reasoning is arriving right now.
+func (m *Message) IsStreamingReasoning() bool {
+	r := m.ReasoningContent()
+	return r.Thinking != "" && r.FinishedAt == 0 && !m.IsFinished()
 }
 
 func (m *Message) AppendContent(delta string) {
@@ -466,12 +482,8 @@ func (m *Message) AppendReasoningContent(delta string) {
 	found := false
 	for i, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
-			m.Parts[i] = ReasoningContent{
-				Thinking:   c.Thinking + delta,
-				Signature:  c.Signature,
-				StartedAt:  c.StartedAt,
-				FinishedAt: c.FinishedAt,
-			}
+			c.Thinking += delta
+			m.Parts[i] = c
 			found = true
 		}
 	}
@@ -486,14 +498,9 @@ func (m *Message) AppendReasoningContent(delta string) {
 func (m *Message) AppendThoughtSignature(signature string, toolCallID string) {
 	for i, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
-			m.Parts[i] = ReasoningContent{
-				Thinking:         c.Thinking,
-				ThoughtSignature: c.ThoughtSignature + signature,
-				ToolID:           toolCallID,
-				Signature:        c.Signature,
-				StartedAt:        c.StartedAt,
-				FinishedAt:       c.FinishedAt,
-			}
+			c.ThoughtSignature += signature
+			c.ToolID = toolCallID
+			m.Parts[i] = c
 			return
 		}
 	}
@@ -503,12 +510,8 @@ func (m *Message) AppendThoughtSignature(signature string, toolCallID string) {
 func (m *Message) AppendReasoningSignature(signature string) {
 	for i, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
-			m.Parts[i] = ReasoningContent{
-				Thinking:   c.Thinking,
-				Signature:  c.Signature + signature,
-				StartedAt:  c.StartedAt,
-				FinishedAt: c.FinishedAt,
-			}
+			c.Signature += signature
+			m.Parts[i] = c
 			return
 		}
 	}
@@ -518,12 +521,8 @@ func (m *Message) AppendReasoningSignature(signature string) {
 func (m *Message) SetReasoningResponsesData(data *openai.ResponsesReasoningMetadata) {
 	for i, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
-			m.Parts[i] = ReasoningContent{
-				Thinking:      c.Thinking,
-				ResponsesData: data,
-				StartedAt:     c.StartedAt,
-				FinishedAt:    c.FinishedAt,
-			}
+			c.ResponsesData = data
+			m.Parts[i] = c
 			return
 		}
 	}
@@ -533,12 +532,8 @@ func (m *Message) FinishThinking() {
 	for i, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
 			if c.FinishedAt == 0 {
-				m.Parts[i] = ReasoningContent{
-					Thinking:   c.Thinking,
-					Signature:  c.Signature,
-					StartedAt:  c.StartedAt,
-					FinishedAt: time.Now().Unix(),
-				}
+				c.FinishedAt = time.Now().Unix()
+				m.Parts[i] = c
 			}
 			return
 		}
@@ -586,7 +581,7 @@ func toolCallInput(input string) string {
 }
 
 // AddToolCall adds or replaces a tool call by ID, keeping the time the
-// call first appeared.
+// call started running.
 func (m *Message) AddToolCall(tc ToolCall) {
 	for i, part := range m.Parts {
 		if c, ok := part.(ToolCall); ok && c.ID == tc.ID {
@@ -595,8 +590,22 @@ func (m *Message) AddToolCall(tc ToolCall) {
 			return
 		}
 	}
-	tc.StartedAtMs = cmp.Or(tc.StartedAtMs, time.Now().UnixMilli())
 	m.Parts = append(m.Parts, tc)
+}
+
+// StartToolCall records when the tool call started running. Calls only
+// run once the whole response has streamed, and calls that cannot run in
+// parallel wait their turn, so this is later than when the call first
+// appeared. Reports whether the call was found.
+func (m *Message) StartToolCall(toolCallID string, atMs int64) bool {
+	for i, part := range m.Parts {
+		if c, ok := part.(ToolCall); ok && c.ID == toolCallID {
+			c.StartedAtMs = atMs
+			m.Parts[i] = c
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Message) SetToolCalls(tc []ToolCall) {

@@ -236,6 +236,11 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 		return
 	}
 	defer c.backend.DetachClient(id, clientID)
+	// Only a TUI can open the agent's terminals, and it says so here.
+	if r.URL.Query().Get("terminal_host") == "1" {
+		c.backend.AttachTerminalHost(id, clientID)
+		defer c.backend.DetachTerminalHost(id, clientID)
+	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -807,7 +812,68 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionNote(w http.ResponseWriter
 func (c *controllerV1) handlePostWorkspaceAgentSessionSummarize(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
-	if err := c.backend.SummarizeSession(r.Context(), id, sid); err != nil {
+	// The body is optional: clients that predate instructions, and clients
+	// that simply want the default summarization, send nothing.
+	var req proto.SessionSummarizeRequest
+	if r.Body != nil && r.ContentLength > 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonError(w, http.StatusBadRequest, "failed to decode request body: "+err.Error())
+			return
+		}
+	}
+	if err := c.backend.SummarizeSession(r.Context(), id, sid, req.Instructions); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// handlePostWorkspaceAgentSessionSummarizePreview writes a checkpoint
+// without adopting it.
+func (c *controllerV1) handlePostWorkspaceAgentSessionSummarizePreview(w http.ResponseWriter, r *http.Request) {
+	var req proto.SessionSummarizeRequest
+	if r.Body != nil && r.ContentLength > 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonError(w, http.StatusBadRequest, "failed to decode request body: "+err.Error())
+			return
+		}
+	}
+	preview, err := c.backend.SummarizePreviewSession(r.Context(), r.PathValue("id"), r.PathValue("sid"), req.Instructions)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, proto.SummarizePreviewFromCompaction(preview))
+}
+
+// handlePostWorkspaceAgentSessionSummarizePreviewAccept adopts a previewed
+// checkpoint.
+func (c *controllerV1) handlePostWorkspaceAgentSessionSummarizePreviewAccept(w http.ResponseWriter, r *http.Request) {
+	var preview proto.SummarizePreview
+	if err := json.NewDecoder(r.Body).Decode(&preview); err != nil || preview.CheckpointID == "" {
+		jsonError(w, http.StatusBadRequest, "failed to decode request")
+		return
+	}
+	if err := c.backend.ConfirmSummarizeSession(r.Context(), r.PathValue("id"), r.PathValue("sid"), preview.Compaction()); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// handleDeleteWorkspaceAgentSessionSummarizePreview discards a previewed
+// checkpoint.
+func (c *controllerV1) handleDeleteWorkspaceAgentSessionSummarizePreview(w http.ResponseWriter, r *http.Request) {
+	if err := c.backend.DiscardSummarizeSession(r.Context(), r.PathValue("id"), r.PathValue("sid"), r.PathValue("cid")); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// handleDeleteWorkspaceAgentSessionSummarize undoes a session compaction.
+func (c *controllerV1) handleDeleteWorkspaceAgentSessionSummarize(w http.ResponseWriter, r *http.Request) {
+	if err := c.backend.RestoreSummarizeSession(r.Context(), r.PathValue("id"), r.PathValue("sid")); err != nil {
 		c.handleError(w, r, err)
 		return
 	}

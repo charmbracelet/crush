@@ -370,6 +370,11 @@ type Styles struct {
 		// Plan section styles
 		PlanBox lipgloss.Style // Border+padding for the final plan message
 
+		// Compaction section styles
+		CompactionScissors lipgloss.Style // "-- >8 --" rule above a session checkpoint
+		CompactionHeader   lipgloss.Style // "Session Summary" label
+		CompactionNote     lipgloss.Style // What the checkpoint replaced and what stayed
+
 		// Thinking section styles
 		ThinkingBox            lipgloss.Style // Background for thinking content
 		ThinkingTruncationHint lipgloss.Style // "… (N lines hidden)" hint
@@ -420,7 +425,7 @@ type Styles struct {
 		ContentLineNumber lipgloss.Style // Line numbers in code
 
 		// State message styles
-		StateWaiting   lipgloss.Style // "Waiting for tool response..."
+		StateWaiting   lipgloss.Style // "Requesting permission..."
 		StateCancelled lipgloss.Style // "Canceled."
 
 		// Error styles
@@ -446,6 +451,15 @@ type Styles struct {
 		JobAction      lipgloss.Style // Action text (Start, Output, Kill)
 		JobPID         lipgloss.Style // PID text
 		JobDescription lipgloss.Style // Description text
+
+		// Terminal tool header styles. The action chip is colored by what
+		// the agent did to the session; keystrokes it sent get their own
+		// accent.
+		TerminalActionStart lipgloss.Style // Start (green)
+		TerminalActionWrite lipgloss.Style // Write (info blue)
+		TerminalActionRead  lipgloss.Style // Read (muted)
+		TerminalActionKill  lipgloss.Style // Kill (red)
+		TerminalKeys        lipgloss.Style // Keystrokes the agent sent
 
 		// Agent task styles
 		AgentTaskTag lipgloss.Style // Agent task tag (blue background, bold)
@@ -590,6 +604,24 @@ type Styles struct {
 			Frame   lipgloss.Style // Outer rounded border framing the quit dialog
 		}
 
+		// ModeMenu styles the popover the mode badge opens.
+		ModeMenu struct {
+			Border     lipgloss.Style // Frame around the modes
+			Title      lipgloss.Style // "Mode" set into the top border
+			Name       lipgloss.Style // Mode name
+			Desc       lipgloss.Style // What the mode does
+			Key        lipgloss.Style // Number that picks the mode
+			DefaultTag lipgloss.Style // Note on the mode Crush starts in
+			Check      lipgloss.Style // Check mark after the name of the mode in use
+
+			// Accents tint the focus bar and the focused mode's name with
+			// the color of the mode's badge.
+			NormalAccent   color.Color
+			PlanAccent     color.Color
+			YoloAccent     color.Color
+			SysadminAccent color.Color
+		}
+
 		APIKey struct {
 			Spinner lipgloss.Style // Loading spinner while validating the key
 		}
@@ -644,7 +676,9 @@ type Styles struct {
 	Status struct {
 		Help lipgloss.Style
 
-		// Mode badges shown before the help hints.
+		// Mode badges shown before the help hints. The normal badge only
+		// shows where the badge opens the mode menu.
+		ModeBadgeNormal   lipgloss.Style
 		ModeBadgePlan     lipgloss.Style
 		ModeBadgeYolo     lipgloss.Style
 		ModeBadgeSysadmin lipgloss.Style
@@ -699,6 +733,22 @@ type Styles struct {
 		HelpKey            lipgloss.Style // Keystroke hint style
 		HelpText           lipgloss.Style // Help action text style
 		Area               lipgloss.Style // Pills area container
+	}
+
+	// Terminal styles for the embedded interactive terminal.
+	Terminal struct {
+		Border        lipgloss.Style // Frame around the embedded terminal.
+		BorderFocused lipgloss.Style // Frame while the terminal has the keyboard.
+		Header        lipgloss.Style // Header row: the command or program title.
+		Hint          lipgloss.Style // Subtle header text, such as the TUI label.
+		Owner         lipgloss.Style // Header chip naming who owns the session.
+		Running       lipgloss.Style // Header dot for a running session.
+		RunningLabel  lipgloss.Style // Header label beside the running dot.
+		Exited        lipgloss.Style // Header chip for an exited session.
+		TooSmall      lipgloss.Style // Message shown when the window is too small.
+		Fg            color.Color    // Default terminal foreground, matching body text.
+		Bg            color.Color    // Default terminal background.
+		Cursor        color.Color    // Terminal cursor color.
 	}
 }
 

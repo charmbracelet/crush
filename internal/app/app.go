@@ -31,6 +31,7 @@ import (
 	"github.com/charmbracelet/crush/internal/herdr"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/hooks"
+	"github.com/charmbracelet/crush/internal/ledger"
 	"github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/mcpname"
@@ -43,6 +44,7 @@ import (
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/sshaskpass"
+	"github.com/charmbracelet/crush/internal/terminal"
 	"github.com/charmbracelet/crush/internal/ui/anim"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/update"
@@ -65,9 +67,11 @@ type CatalogsRefreshedMsg struct{}
 type App struct {
 	Sessions    session.Service
 	Messages    message.Service
+	Ledger      ledger.Service
 	History     history.Service
 	Permissions permission.Service
 	Questions   question.Service
+	Terminal    terminal.Service
 	FileTracker filetracker.Service
 	Pinentry    *pinentry.Service
 
@@ -155,9 +159,11 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	app := &App{
 		Sessions:    sessions,
 		Messages:    messages,
+		Ledger:      ledger.NewService(q),
 		History:     files,
 		Permissions: permSvc,
 		Questions:   question.NewService(),
+		Terminal:    terminal.NewService(),
 		FileTracker: filetracker.NewService(q, store.WorkingDir()),
 		Pinentry:    pinentry.DefaultService(),
 		LSPManager:  lsp.NewManager(store),
@@ -701,6 +707,9 @@ func (app *App) setupEvents() {
 	app.subscribeMustDeliver(ctx, "ssh-prompts", sshaskpass.DefaultPrompts().Subscribe)
 	app.subscribeMustDeliver(ctx, "ssh-notifications", sshaskpass.DefaultPrompts().SubscribeNotifications)
 	app.subscribeMustDeliver(ctx, "permissions-mode", app.Permissions.SubscribeModeChanges)
+	app.subscribeMustDeliver(ctx, "terminal-sessions", app.Terminal.Subscribe)
+	// Terminal calls forwarded to a client stall the agent if lost.
+	app.subscribeMustDeliver(ctx, "terminal-calls", app.Terminal.SubscribeCalls)
 	app.subscribe(ctx, "history", app.History.Subscribe)
 	app.subscribe(ctx, "agent-notifications", app.agentNotifications.Subscribe)
 	// Pinentry transitions are rare and drive the terminal handover, so
@@ -888,6 +897,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 		Messages:     app.Messages,
 		Permissions:  app.Permissions,
 		Questions:    app.Questions,
+		Terminal:     app.Terminal,
 		History:      app.History,
 		FileTracker:  app.FileTracker,
 		LSPManager:   app.LSPManager,
@@ -898,7 +908,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 		HookRunner:   app.hookRunner,
 		Interactive:  interactive,
 		ShellOwner:   app,
-
+		Ledger:       app.Ledger,
 		SessionRoots: app.SessionRoots,
 	})
 	if err != nil {
@@ -962,6 +972,12 @@ func (app *App) Subscribe(program *tea.Program) {
 	})
 	defer app.tuiWG.Done()
 
+	// An interactive UI is attached: interactive terminal sessions can now
+	// be driven by a person instead of failing fast.
+	if app.Terminal != nil {
+		app.Terminal.SetAvailable(true)
+	}
+
 	events := app.events.Subscribe(tuiCtx)
 	for {
 		select {
@@ -1017,6 +1033,11 @@ func (app *App) Shutdown() {
 	// workspace, so other workspaces' shells must keep running.
 	wg.Go(func() {
 		shell.GetBackgroundShellManager().KillOwned(shutdownCtx, app)
+	})
+
+	// Kill all interactive terminal sessions.
+	wg.Go(func() {
+		shell.GetInteractiveSessionManager().KillAll()
 	})
 
 	// Close herdr client to stop its background writer.

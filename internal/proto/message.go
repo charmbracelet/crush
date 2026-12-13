@@ -173,6 +173,7 @@ type ToolResult struct {
 	MIMEType   string `json:"mime_type,omitempty"`
 	Metadata   string `json:"metadata"`
 	IsError    bool   `json:"is_error"`
+	Outcome    string `json:"outcome,omitempty"`
 	// FinishedAtMs is when this reply was recorded, in Unix milliseconds.
 	FinishedAtMs int64 `json:"finished_at_ms,omitempty"`
 }
@@ -343,11 +344,6 @@ func (m *Message) FinishReason() FinishReason {
 		}
 	}
 	return ""
-}
-
-// IsThinking returns true if the message is currently in a thinking state.
-func (m *Message) IsThinking() bool {
-	return m.ReasoningContent().Thinking != "" && m.Content().Text == "" && !m.IsFinished()
 }
 
 // AppendContent appends text to the text content part.

@@ -78,7 +78,9 @@ type like `ollama`, `lmstudio`, `llamacpp`; legacy values `openai`, `openai-comp
 `--disable BOOL`, `--flat-rate BOOL`, `--discover-models BOOL`,
 `--system-prompt-prefix TEXT`, `--extra-header KEY VALUE` (repeatable),
 `--extra-body JSON`, `--provider-options JSON`, `--aws-auth-refresh CMD`
-(Bedrock only: command run when AWS credentials expire).
+(Bedrock only: command run when AWS credentials expire),
+`--session-affinity-header NAME` (one more header carrying the session hash,
+e.g. `x-litellm-session-id` for LiteLLM session affinity).
 
 OAuth sign-in flags — any of them marks the provider as one `crush login
 <id>` can authenticate. `--oauth-issuer` plus `--oauth-client-id` are enough
@@ -246,13 +248,26 @@ option reset <list-key>    # clear a list option back to empty
   `default-providers`, `subagents`. Example: `option metrics false` disables
   metrics; `option subagents false` stops agents from starting subagents.
 - **String keys**: `data-directory`, `initialize-as`, `notifications`, `default-mode` (`normal`, `yolo`, `sysadmin`, or `plan`: the mode Crush starts in).
+- **Auto-summarize threshold**: `option auto-summarize-threshold N` (1-99)
+  summarizes the conversation once N% of the model's context window is used.
+  Unset, Crush summarizes with 20k tokens left on windows over 200k tokens,
+  otherwise at 80%. JSON: `options.auto_summarize_threshold`.
+- **Compaction**: `option compaction tail-tokens N` (tokens of recent
+  conversation kept word for word; capped at 25% of the context window, 0 or
+  unset means 15%), `option compaction prune-tool-results BOOL` (default
+  `true`; trims stale tool output once the window is 60% full), and
+  `option compaction observe-memory BOOL` (default `false`; one small-model
+  call per turn). Keys always take a value. JSON: `options.compaction.*`.
 - **Attribution keys**: `attribution-trailer-style` (`none`, `co-authored-by`,
   `assisted-by`) and `attribution-generated-with` (boolean).
 - **UI settings**: `option ui compact BOOL`, `option ui diff unified|split`,
   `option ui transparent BOOL`, `option ui mouse BOOL` (default `true`;
   disable to let the terminal/tmux handle selection, copy/paste, and
-  scrolling), `option ui scrollbar default|always|never`,
+  scrolling), `option ui key-glyphs BOOL` (show `ctrl`, `alt`, and `shift`
+  as `⌃`, `⌥`, and `⇧` in key hints; off by default),
+  `option ui scrollbar default|always|never`,
   `option ui exit-banner default|compact|none`,
+  `option ui timestamps 12h|24h|off` (default `24h`),
   `option ui completions-max-depth N`, `option ui completions-max-items N`.
 - **Environment**: `export FOO=bar` in a `crushrc` sets `FOO` in Crush's
   environment on startup (the top-level `env` object in JSON). Only vars
@@ -287,7 +302,12 @@ option attribution-generated-with true
 option ui compact true
 option ui diff unified
 option ui exit-banner compact
+option ui timestamps 12h
 ```
+
+Completion timestamps use the local timezone and include the date for replies
+from an earlier day. `timestamps off` hides them.
+The JSON equivalent is `options.tui.timestamps`.
 
 > [!IMPORTANT] These skill paths are loaded by default and do NOT need
 > `skill-path`: `.agents/skills`, `.crush/skills`, `.claude/skills`,
@@ -457,8 +477,12 @@ The `$schema` property enables IDE autocomplete but is optional.
 | `option max-background-jobs 200`     | `options.max_background_jobs = 200`                    |
 | `export AWS_PROFILE=work`            | `env.AWS_PROFILE = "work"`                             |
 | `option prompt coder ./coder.md.tpl` | `options.prompts.coder = "./coder.md.tpl"`             |
+| `option save-plans false`             | `options.save_plans = false`                           |
 | `option cache-warming`                | `options.cache_warming = true`                         |
 | `option cache-warming-interval 240`   | `options.cache_warming_interval = 240`                 |
+| `option auto-summarize-threshold 90`  | `options.auto_summarize_threshold = 90`                |
+| `option compaction tail-tokens 40000` | `options.compaction.tail_tokens = 40000`               |
+| `option compaction observe-memory true` | `options.compaction.observe_memory = true`           |
 | `option attribution-trailer-style none` | `options.attribution.trailer_style = "none"`        |
 | `option attribution-generated-with false` | `options.attribution.generated_with = false`       |
 

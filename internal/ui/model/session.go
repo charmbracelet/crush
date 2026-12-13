@@ -120,8 +120,18 @@ type SessionFile struct {
 // That report is fire-and-forget: errors are logged at debug and the
 // UI never blocks on the call.
 func (m *UI) loadSession(sessionID string) tea.Cmd {
+	// Hide the terminal immediately when it belongs to another session:
+	// loading can take a moment, and the panel would linger otherwise. The
+	// loadSessionMsg handler restores it when this session owns it.
+	var cmds []tea.Cmd
+	if m.activeTerminal != nil && m.activeTerminal.chatSessionID != sessionID {
+		if cmd := m.detachTerminal(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	}
+
 	ctx, seq := m.beginSessionLoad()
-	return m.sessionLoadCmd(ctx, seq, sessionID)
+	return tea.Batch(append(cmds, m.sessionLoadCmd(ctx, seq, sessionID))...)
 }
 
 // beginSessionLoad starts a new session load, superseding and cancelling any

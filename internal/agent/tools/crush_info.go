@@ -34,17 +34,17 @@ func NewCrushInfoTool(
 		CrushInfoToolName,
 		crushInfoDescription,
 		func(ctx context.Context, _ CrushInfoParams, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
-			return fantasy.NewTextResponse(buildCrushInfo(cfg, lspManager, allSkills, activeSkills, skillTracker)), nil
+			return fantasy.NewTextResponse(buildCrushInfo(ctx, cfg, lspManager, allSkills, activeSkills, skillTracker)), nil
 		},
 	)
 }
 
-func buildCrushInfo(cfg *config.ConfigStore, lspManager *lsp.Manager, allSkills []*skills.Skill, activeSkills []*skills.Skill, skillTracker *skills.Tracker) string {
+func buildCrushInfo(ctx context.Context, cfg *config.ConfigStore, lspManager *lsp.Manager, allSkills []*skills.Skill, activeSkills []*skills.Skill, skillTracker *skills.Tracker) string {
 	var b strings.Builder
 
 	writeConfigFiles(&b, cfg)
 	writeConfigStaleness(&b, cfg)
-	writeModels(&b, cfg)
+	writeModels(&b, cfg, GetRunModelFromContext(ctx))
 	writeProviders(&b, cfg)
 	writeLSP(&b, lspManager, cfg)
 	writeMCP(&b, mcp.GetStates(), cfg)
@@ -97,18 +97,24 @@ func writeConfigStaleness(b *strings.Builder, cfg *config.ConfigStore) {
 	b.WriteString("\n")
 }
 
-func writeModels(b *strings.Builder, cfg *config.ConfigStore) {
+// writeModels reports the model selections, with run, the model the
+// current call runs on, overriding the configured large selection.
+func writeModels(b *strings.Builder, cfg *config.ConfigStore, run config.SelectedModel) {
 	c := cfg.Config()
-	if len(c.Models) == 0 {
+	large, hasLarge := c.Models[config.SelectedModelTypeLarge]
+	if run.Model != "" {
+		large, hasLarge = run, true
+	}
+	small, hasSmall := c.Models[config.SelectedModelTypeSmall]
+	if !hasLarge && !hasSmall {
 		return
 	}
 	b.WriteString("[model]\n")
-	for _, typ := range []config.SelectedModelType{config.SelectedModelTypeLarge, config.SelectedModelTypeSmall} {
-		m, ok := c.Models[typ]
-		if !ok {
-			continue
-		}
-		fmt.Fprintf(b, "%s = %s (%s)\n", typ, m.Model, m.Provider)
+	if hasLarge {
+		fmt.Fprintf(b, "%s = %s (%s)\n", config.SelectedModelTypeLarge, large.Model, large.Provider)
+	}
+	if hasSmall {
+		fmt.Fprintf(b, "%s = %s (%s)\n", config.SelectedModelTypeSmall, small.Model, small.Provider)
 	}
 	b.WriteString("\n")
 }
@@ -406,6 +412,30 @@ func writeOptions(b *strings.Builder, cfg *config.ConfigStore) {
 	opts = append(opts, kv{"auto_lsp", fmt.Sprintf("%v", autoLSP)})
 	autoSummarize := !c.Options.DisableAutoSummarize
 	opts = append(opts, kv{"auto_summarize", fmt.Sprintf("%v", autoSummarize)})
+	if p := c.Options.GetAutoSummarizeThreshold(); p > 0 {
+		opts = append(opts, kv{"auto_summarize_threshold", fmt.Sprintf("%d%%", p)})
+	}
+
+	// A compaction sizes its retained tail from the model's context window, so
+	// report the override when there is one rather than a number that would be
+	// wrong for most models.
+	tail := "15% of the context window"
+	pruneToolResults := true
+	observeMemory := false
+	if co := c.Options.Compaction; co != nil {
+		if co.TailTokens > 0 {
+			tail = fmt.Sprintf("%d tokens", co.TailTokens)
+		}
+		if co.PruneToolResults != nil {
+			pruneToolResults = *co.PruneToolResults
+		}
+		if co.ObserveMemory != nil {
+			observeMemory = *co.ObserveMemory
+		}
+	}
+	opts = append(opts, kv{"compaction_tail", tail})
+	opts = append(opts, kv{"compaction_prune_tool_results", fmt.Sprintf("%v", pruneToolResults)})
+	opts = append(opts, kv{"observe_memory", fmt.Sprintf("%v", observeMemory)})
 
 	if c.Options.TUI != nil {
 		opts = append(opts, kv{"compact_mode", fmt.Sprintf("%v", c.Options.TUI.CompactMode)})

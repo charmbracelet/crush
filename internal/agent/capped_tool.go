@@ -1,0 +1,60 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+
+	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/shell"
+)
+
+// maxToolResultBytes bounds the text any single tool result may place in
+// the conversation. Tools with their own limits (bash, view, fetch, MCP)
+// stay well below it; this catches the rest, where one oversized result
+// would otherwise ride along in every later request and push it past the
+// model's context window for good.
+const maxToolResultBytes = 256 << 10
+
+// cappedTool bounds the content returned by the wrapped tool.
+type cappedTool struct {
+	fantasy.AgentTool
+	spillDir string
+}
+
+// capToolResults wraps each tool so its result is bounded before it
+// reaches the model. Wrapping happens after channel and MCP filtering,
+// which identify MCP tools by their concrete type.
+func capToolResults(agentTools []fantasy.AgentTool, spillDir string) []fantasy.AgentTool {
+	if len(agentTools) == 0 {
+		return agentTools
+	}
+	capped := make([]fantasy.AgentTool, len(agentTools))
+	for i, tool := range agentTools {
+		capped[i] = &cappedTool{AgentTool: tool, spillDir: spillDir}
+	}
+	return capped
+}
+
+func (t *cappedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+	resp, err := t.AgentTool.Run(ctx, call)
+	resp.Content = capToolResult(resp.Content, t.spillDir)
+	return resp, err
+}
+
+// capToolResult keeps the head of oversized content and spills the full
+// text to a file the agent can read back.
+func capToolResult(content, spillDir string) string {
+	if len(content) <= maxToolResultBytes {
+		return content
+	}
+	kept := tools.TruncateUTF8(content, maxToolResultBytes)
+	note := fmt.Sprintf("[Output truncated to its first %d of %d bytes.]", len(kept), len(content))
+	if path, err := shell.SpillOutput(content, spillDir); err == nil {
+		note = fmt.Sprintf("[Output truncated to its first %d of %d bytes. Full output: %s]", len(kept), len(content), path)
+	} else {
+		slog.Debug("Could not spill tool result", "dir", spillDir, "error", err)
+	}
+	return kept + "\n\n" + note
+}

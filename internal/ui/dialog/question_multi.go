@@ -63,14 +63,14 @@ func (d *MultiChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd te
 	}
 
 	if done, cmd, handled := d.handleFillInFocused(msg, d.keyDone, func() (bool, tea.Cmd) {
+		// Esc leaves editing but keeps the typed text, returning
+		// to selection on the same question.
 		d.fillIn.Blur()
 		return false, nil
 	}, func() (bool, tea.Cmd) {
-		val := strings.TrimSpace(d.fillIn.Value())
-		if val != "" {
-			d.answer(d.respond())
-			return true, nil
-		}
+		// Enter accepts the typed text and returns to selection;
+		// the question itself is submitted from a choice row.
+		d.fillIn.Blur()
 		return false, nil
 	}); handled {
 		return done, true, cmd

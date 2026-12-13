@@ -1,10 +1,11 @@
 ---
 title: Options
-summary: Configure general Crush behavior, paths, attribution, and the terminal UI.
-description: Reference for Crush's option command, covering boolean, string, integer, and list keys, coreutils, the default mode, prompt overrides, and terminal UI settings.
-tags: configuration, options, terminal-ui, reference
+summary: Tune logging, providers, context, caching, skills, attribution, and terminal behavior from one config surface.
+description: Reference Crush settings for core utilities, startup modes, cache warming, environment exports, prompt overrides, completions, terminal UI, scrollbars, and exit banners.
+tags: option, coreutils, option reset, Environment variables, option ui
 ---
 
+Configure general Crush behavior, paths, attribution, and the terminal UI.
 Boolean values are optional and default to `true`.
 
 ```text
@@ -13,45 +14,43 @@ Usage:
   option [command]
 
 Available Commands:
-  reset     Clear every value from a list option
-  prompt    Replace a built-in prompt with your own file
-  ui        Configure terminal UI behavior
+  reset       Clear every value from a list option
+  ui          Configure terminal UI behavior
+  compaction  Configure how sessions are compacted
 
 Boolean Keys:
   debug                          enable debug logging
   debug-lsp                      enable LSP debug logging
   auto-lsp                       automatically configure language servers
-                                 (default true)
-  progress                       show progress indicators (default true)
+  progress                       show progress indicators
   pinentry-integrated            render GPG passphrase prompts as a native
                                  Crush dialog instead of an external
                                  pinentry program; never modifies GPG or
                                  git configuration (default true)
+  save-plans                     save finished plans to .crush/plans
+                                 (default true)
   cache-warming                  keep the prompt cache warm during long tool
                                  runs (default false)
-  metrics                        send anonymous usage metrics (default true)
+  metrics                        send anonymous usage metrics
   auto-summarize                 automatically summarize long conversations
-                                 (default true)
   provider-auto-update           update the provider catalog automatically
-                                 (default true)
-  default-providers              include built-in providers (default true)
-  subagents                      let agents start subagents (default true)
+  default-providers              include built-in providers
+  subagents                      let agents start subagents (agent,
+                                 agent_dispatch, agentic_fetch)
   attribution-generated-with     add the Generated with Crush line
-                                 (default true)
 
 String Keys:
   data-directory string            directory for project data and state
-                                   (default .crush)
   initialize-as string             context filename created by crush init
-                                   (default AGENTS.md)
   notifications string             notification style: auto, native, osc, bell,
-                                   or disabled (default auto)
+                                   or disabled
   coreutils string                 core utilities used by shell commands:
-                                   turtle, system, auto, or off (default auto)
+                                   turtle, system, auto, or off (default
+                                   turtle)
   default-mode string              mode Crush starts in: normal, yolo,
                                    sysadmin, or plan (default normal)
   attribution-trailer-style string attribution trailer: none, co-authored-by,
-                                   or assisted-by (default assisted-by)
+                                   or assisted-by
 
 Integer Keys:
   request-timeout int              seconds before an LLM request is aborted;
@@ -69,17 +68,19 @@ Integer Keys:
                                    (default 0)
   cache-warming-interval int       seconds a tool runs before each cache
                                    warming request (default 240)
+  auto-summarize-threshold int     percentage of the context window that may
+                                   fill before the conversation is
+                                   summarized, 1 to 99 (default: 20k tokens
+                                   left on windows over 200k, otherwise 80)
 
 List Keys:
   context-path string             append a project context path
   global-context-path string      append a global context path
   skill-path string               append a skill directory
   global-skill-path string        replace the default global skill
-                                  directories (repeatable)
+                                   directories (repeatable)
   disable-skill string            hide a skill from the agent
 ```
-
-List keys take one value per call. Repeat the line to add more.
 
 <code-group>
 
@@ -101,6 +102,8 @@ option attribution-trailer-style assisted-by
 
 </code-group>
 
+List keys take one value per call. Repeat the line to add more.
+
 A few details worth knowing:
 
 - `subagents false` removes the tools agents use to start and manage other
@@ -113,8 +116,14 @@ A few details worth knowing:
   the root of the Git repository, or creates one in the working directory.
 - `max-background-jobs` applies per session. Across all sessions, at most 500
   jobs run at once, or this many if it is higher.
-- For `export`ed variables, see
-  [Environment variables](/configuration/index#environment-variables).
+- `auto-summarize-threshold` sets how full the model's context window may get,
+  in percent, before Crush summarizes the conversation. `option
+  auto-summarize-threshold 90` summarizes once 90% of the window is used.
+  Without it, Crush summarizes when 20k tokens are left on windows larger
+  than 200k tokens, and at 80% on smaller ones. It has no effect when
+  `auto-summarize` is off.
+- To tune what a compaction keeps, see [`option compaction`](#option-compaction).
+- For `export`ed variables, see [Environment variables](#environment-variables).
 
 ## In crush.json
 
@@ -129,6 +138,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option auto-lsp`                    | `options.auto_lsp`                          |
 | `option progress`                    | `options.progress`                          |
 | `option pinentry-integrated`         | `options.pinentry_integrated`               |
+| `option save-plans`                 | `options.save_plans`                        |
 | `option cache-warming`               | `options.cache_warming`                     |
 | `option metrics false`               | `options.disable_metrics: true`             |
 | `option auto-summarize false`        | `options.disable_auto_summarize: true`      |
@@ -146,6 +156,10 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option max-background-jobs`         | `options.max_background_jobs`               |
 | `option pinentry-cache-timeout`      | `options.pinentry_cache_timeout`            |
 | `option cache-warming-interval`      | `options.cache_warming_interval`            |
+| `option auto-summarize-threshold`    | `options.auto_summarize_threshold`          |
+| `option compaction tail-tokens`      | `options.compaction.tail_tokens`            |
+| `option compaction prune-tool-results` | `options.compaction.prune_tool_results`   |
+| `option compaction observe-memory`   | `options.compaction.observe_memory`         |
 | `option context-path`                | `options.context_paths`                     |
 | `option global-context-path`         | `options.global_context_paths`              |
 | `option skill-path`                  | `options.skills_paths`                      |
@@ -157,22 +171,24 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option ui transparent`              | `options.tui.transparent`                   |
 | `option ui mouse`                    | `options.tui.mouse`                         |
 | `option ui nerd-fonts`               | `options.tui.nerd_fonts`                    |
+| `option ui key-glyphs`               | `options.tui.key_glyphs`                    |
 | `option ui scrollbar`                | `options.tui.scrollbar`                     |
 | `option ui exit-banner`              | `options.tui.exit_banner`                   |
+| `option ui timestamps`               | `options.tui.timestamps`                    |
 | `option ui completions-max-depth`    | `options.tui.completions.max_depth`         |
 | `option ui completions-max-items`    | `options.tui.completions.max_items`         |
 
-## `option coreutils`
+#### `option coreutils`
 
 Select which implementation of the Unix core utilities Crush's shell runs
 for commands like `ls`, `find`, or `sed`.
 
-- `turtle`: always run
+- `turtle` (default): always run
   [`charm.land/turtle`](https://github.com/charmbracelet/turtle)'s
   implementations.
-- `system`: prefer the system utilities found in `PATH`, falling back to
+- `system`: prefer the system utilities found in PATH, falling back to
   Turtle when one is missing.
-- `auto` (default): Turtle on Windows, the system utilities elsewhere.
+- `auto`: Turtle on Windows, the system utilities elsewhere.
 - `off`: skip the coreutils middleware entirely, so every core utility
   resolves through the host system.
 
@@ -194,7 +210,7 @@ The setting applies to the agent's bash tool, `!` commands, and hooks. A
 `crushrc` itself always runs with Turtle while its own configuration is
 being read.
 
-## `option default-mode`
+#### `option default-mode`
 
 Select the mode Crush starts in.
 
@@ -202,7 +218,7 @@ Select the mode Crush starts in.
 - `yolo`: skip permission prompts; dangerous commands stay blocked. Same as
   `-y`.
 - `sysadmin`: skip permission prompts and allow dangerous commands too.
-  Same as `-yy`.
+  Same as `-yy` or `--sysadmin`.
 - `plan`: start with the planning agent. New sessions start in plan mode
   too.
 
@@ -220,15 +236,16 @@ option default-mode plan
 
 </code-group>
 
-The `-y` and `-yy` flags take precedence over the configured mode, and
-`--normal` brings back permission prompts for one launch when the configured
-mode is `yolo` or `sysadmin`. The configured mode only shapes interactive
-sessions: `crush run` always codes, and skips the dangerous command block
-list only when `-yy` is given. In client/server mode a project the server
-already has open keeps the mode it is running in. To change which commands
-count as dangerous, see [Permissions](/configuration/permissions#shell-commands).
+The `-y`, `-yy`, and `--sysadmin` flags take precedence over the configured
+mode, and `--normal` brings back permission prompts for one launch when the
+configured mode is `yolo` or `sysadmin`. The configured mode only shapes
+interactive sessions: `crush run` always codes, and skips the dangerous
+command block list only when `-yy` or `--sysadmin` is given. In client/server
+mode a project the server already has open keeps the mode it is running in.
+To change which commands count as dangerous, see
+[Permissions](/configuration/permissions#shell-commands).
 
-## `option reset`
+#### `option reset`
 
 Clear every value previously added to a list option. Values added after the
 reset are kept.
@@ -246,38 +263,49 @@ Available Keys:
 ```
 
 `option reset` is most useful after a `source`, to drop values a shared base
-config added. See [Composing configs](/configuration/index#composing-configs).
+config added. See [Composing configs](/configuration#composing-configs).
 
-## `option prompt`
+#### `option compaction`
 
-Replace one of Crush's built-in prompts with your own file.
+Tune what Crush keeps when it compacts a long session into a checkpoint.
 
 ```text
 Usage:
-  option prompt <name> <path>
+  option compaction <key> <value>
 
-Available Names:
-  coder        the main agent's system prompt
-  task         the sub-agent's system prompt
-  plan         the planning agent's system prompt
-  summary      the instructions used to compact a long conversation
-  title        the instructions used to name a session
-  initialize   the instructions used by crush init
+Available Keys:
+  tail-tokens int               tokens of the most recent conversation a
+                                compaction keeps word for word instead of
+                                summarizing; capped at 25% of the model's
+                                context window, 0 keeps the default (15% of
+                                the window)
+  prune-tool-results bool       once the context window is 60% full, replace
+                                the output of older tool calls with a
+                                one-line note naming what ran; stored history
+                                is never changed (default true)
+  observe-memory bool           record the session's decisions and
+                                constraints after each turn and keep them
+                                word for word beside every checkpoint; costs
+                                one small-model call per turn (default false)
 ```
+
+Like `option ui`, `option compaction` keys always take a value.
 
 <code-group>
 
 ```bash title="crushrc"
-option prompt coder ~/.config/crush/prompts/coder.md.tpl
-option prompt summary ~/.config/crush/prompts/summary.md
+option compaction tail-tokens 40000
+option compaction prune-tool-results false
+option compaction observe-memory true
 ```
 
 ```json title="crush.json"
 {
   "options": {
-    "prompts": {
-      "coder": "~/.config/crush/prompts/coder.md.tpl",
-      "summary": "~/.config/crush/prompts/summary.md"
+    "compaction": {
+      "tail_tokens": 40000,
+      "prune_tool_results": false,
+      "observe_memory": true
     }
   }
 }
@@ -285,80 +313,37 @@ option prompt summary ~/.config/crush/prompts/summary.md
 
 </code-group>
 
-`~` and `$VARS` work in paths. A relative path is resolved against the
-directory of the config file that sets it. So `option prompt coder
-.crush/coder.md.tpl` in a project's `crushrc` finds the project's file, and
-`option prompt summary prompts/summary.md` in your global
-`~/.config/crush/crushrc` finds `~/.config/crush/prompts/summary.md` from every
-project. Both hold when Crush starts with `--cwd` or runs on a server.
+#### Environment variables
 
-Overrides layer like every other option: one in your global
-`~/.config/crush/crushrc` applies everywhere, and a project config replaces
-it name by name. Overriding `coder` in a project leaves a global `summary`
-override in place.
+Variables you `export` in a `crushrc` are set in Crush's environment when it
+starts, before providers are configured, the same as the `env` object in
+`crush.json`. This is useful for variables that affect provider
+authentication (e.g. the AWS SDK credential chain) without wrapping the
+`crush` command in a shell script or exporting them in your shell profile.
+Only variables the script exports or changes count; the environment Crush
+inherited is left alone.
 
-For a single run, pass `--prompt name=path`. It can be repeated, wins over
-any configured override, and resolves relative paths against the directory
-you ran the command from:
+<code-group>
 
-```bash
-crush --prompt coder=./terse-coder.md.tpl
-crush run --prompt summary=./summary.md "tidy up the changelog"
+```bash title="crushrc"
+export AWS_PROFILE=work
 ```
 
-When Crush runs through a server, every session in a directory shares one
-workspace, so `--prompt` only applies to the session that opens it. A later
-`--prompt` asking for different prompts fails rather than being ignored; close
-the other sessions in that directory first.
-
-Start from the prompt you are replacing rather than a blank file:
-[coder][coder], [task][task], [plan][plan], [summary][summary], [title][title],
-[initialize][initialize]. They all live in
-[`internal/agent/templates`](https://github.com/charmbracelet/crush/tree/main/internal/agent/templates).
-
-[coder]: https://github.com/charmbracelet/crush/blob/main/internal/agent/templates/coder.md.tpl
-[task]: https://github.com/charmbracelet/crush/blob/main/internal/agent/templates/task.md.tpl
-[plan]: https://github.com/charmbracelet/crush/blob/main/internal/agent/templates/plan.md.tpl
-[summary]: https://github.com/charmbracelet/crush/blob/main/internal/agent/templates/summary.md
-[title]: https://github.com/charmbracelet/crush/blob/main/internal/agent/templates/title.md
-[initialize]: https://github.com/charmbracelet/crush/blob/main/internal/agent/templates/initialize.md.tpl
-
-The `coder`, `task`, `plan`, and `initialize` prompts are Go templates. Your file
-replaces the built-in one completely, so anything the built-in asked for is gone
-unless you ask for it too. That includes the pieces you probably want:
-
-```text
-{{.AvailSkillXML}}        available skills
-{{.WorkingDir}}           where Crush is running
-{{.Platform}}             the host OS
-{{.GitStatus}}            branch, status, and recent commits
+```json title="crush.json"
+{
+  "env": {
+    "AWS_PROFILE": "work"
+  }
+}
 ```
 
-Context files and language servers are lists rather than text, so pasting
-`{{.ContextFiles}}` or `{{.Config.LSP}}` as-is prints raw Go data. Use the
-blocks the built-in `coder` prompt uses instead. For AGENTS.md and friends from
-the project (use `.GlobalContextFiles` for the ones from your global config):
+</code-group>
 
-```text
-{{range .ContextFiles}}
-<file path="{{.Path}}">
-{{.Content}}
-</file>
-{{end}}
-```
+Anything a sourced script exports comes along too. To override it, export
+again after the `source`; the last assignment wins, as in any shell.
 
-And to mention LSP diagnostics only when a language server is configured:
 
-```text
-{{if .Config.LSP}}
-Diagnostics (lint/typecheck) are included in tool output.
-{{end}}
-```
-
-A name that is not on the list above, a file that cannot be read, and a
-template Crush cannot parse all fail at startup rather than mid-conversation.
-
-## `option ui`
+#### `option ui`
 
 Configure terminal UI presentation and completion-list limits.
 
@@ -381,12 +366,16 @@ Available Keys:
                                 detection checks fonts on this machine, so
                                 set it when running over SSH or when a Nerd
                                 Font is installed but not used by the terminal
+  key-glyphs bool               show ctrl, alt, and shift as glyphs (⌃ ⌥ ⇧)
+                                in key hints (default: false)
   scrollbar string              control chat scrollbar visibility: default,
                                 always, or never
   exit-banner default|compact|none
                                 control the post-session banner: default shows
                                 the Crush logo, compact shows only the resume
                                 hint, none hides it entirely
+  timestamps 12h|24h|off        choose the completion timestamp format (default
+                                24h); off hides the timestamp
   completions-max-depth int     maximum directory depth shown by completions
   completions-max-items int     maximum items returned to completions
 ```
@@ -401,8 +390,10 @@ option ui diff unified
 option ui transparent true
 option ui mouse false
 option ui nerd-fonts false
+option ui key-glyphs false
 option ui scrollbar always
 option ui exit-banner compact
+option ui timestamps 12h
 option ui completions-max-depth 4
 option ui completions-max-items 200
 ```
@@ -416,15 +407,23 @@ option ui completions-max-items 200
       "transparent": true,
       "mouse": false,
       "nerd_fonts": false,
+      "key_glyphs": false,
       "scrollbar": "always",
       "exit_banner": "compact",
-      "completions": { "max_depth": 4, "max_items": 200 }
+      "timestamps": "12h",
+      "completions": {
+        "max_depth": 4,
+        "max_items": 200
+      }
     }
   }
 }
 ```
 
 </code-group>
+
+Completion timestamps use the local timezone and include the date for replies
+from an earlier day. The JSON equivalent is `options.tui.timestamps`.
 
 <callout type="warn">
 These skill paths load by default — you do NOT need `skill-path`
@@ -436,6 +435,6 @@ for them: `.agents/skills`, `.crush/skills`, `.claude/skills`,
 The command palette's "Disable Background Color" and "Disable Mouse"
 toggles always write to the global config. If a project config
 also sets `transparent` or `mouse`, project settings win on the next
-launch (see [Where config lives](/configuration/index#where-config-lives)),
-so the toggle can look like it silently reverted.
+launch (see [Where config lives](/configuration#where-config-lives)), so the
+toggle can look like it silently reverted.
 </callout>

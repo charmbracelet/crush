@@ -6,7 +6,94 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 35484
+    content_length: 752
+    host: ""
+    body: '{"messages":[{"content":"You will generate a short title based on the first
+      message a user begins a conversation with.\n\n<rules>\n- Keep the title in the
+      same language that the user wrote their message in.\n- Ensure it is not more
+      than 50 characters long.\n- The title should be a summary of the user''s message.\n-
+      It should be one line long.\n- Do not use quotes or colons.\n- The entire text
+      you return will be used as the title.\n- Never return anything that is more
+      than one sentence (one line) long.\n</rules>\n\n /no_think","role":"system"},{"content":"Generate
+      a concise title for the following content:\n\nHello\n <think>\n\n</think>","role":"user"}],"model":"prism-flash","max_tokens":40,"stream_options":{"include_usage":true},"stream":true}'
+    headers:
+      Accept:
+      - application/json
+      Content-Type:
+      - application/json
+      User-Agent:
+      - Charm-Crush/devel (https://charm.land/crush)
+    url: https://hyper.charm.land/v1/chat/completions
+    method: POST
+  response:
+    proto: HTTP/2.0
+    proto_major: 2
+    proto_minor: 0
+    content_length: -1
+    uncompressed: true
+    body: |+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"The"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" user's message is just"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" \"Hello\" - a simple"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" greeting. I need to create"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" a short"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" title based on this."},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" The message"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" is in English, so the"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" title should be in English too"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"."},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"\n\nA"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" simple greeting deserves"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" a simple"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" title."},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" Something like \"G"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"reeting\" or \"Hello\""},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" would"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" work."},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"Greeting the"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" Chat"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"bot"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+      data: {"id":"chatcmpl-ee856e34077614a661b9effa","object":"chat.completion.chunk","created":1796861807,"model":"prism-flash","choices":[],"usage":{"prompt_tokens":143,"completion_tokens":68,"total_tokens":211,"prompt_tokens_details":{"cached_tokens":128},"completion_tokens_details":{"reasoning_tokens":61},"cost":{"usd":0.0001,"hypercredits":0.002}}}
+
+      data: [DONE]
+
+    headers:
+      Content-Type:
+      - text/event-stream
+    status: 200 OK
+    code: 200
+    duration: 1.066739916s
+- id: 1
+  request:
+    proto: HTTP/1.1
+    proto_major: 1
+    proto_minor: 1
+    content_length: 36278
     host: ""
     body: "{\"messages\":[{\"content\":\"You are Crush, a powerful AI Assistant that
       runs in the CLI.\\n\\n<critical_rules>\\nThese rules override everything else.
@@ -254,9 +341,9 @@ interactions:
       message to the user.</system_reminder>\",\"role\":\"user\"},{\"content\":\"Hello\",\"role\":\"user\"}],\"model\":\"prism-flash\",\"max_tokens\":10000,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"bash\",\"strict\":false,\"description\":\"Execute
       shell commands; long-running commands automatically move to background and return
       a shell ID.\\n\\n<cross_platform>\\nUses mvdan/sh interpreter (Bash-compatible
-      on all platforms including Windows).\\nUse forward slashes for paths: \\\"ls
-      C:/foo/bar\\\" not \\\"ls C:\\\\foo\\\\bar\\\".\\nCommon shell builtins and
-      core utils available on Windows.\\n</cross_platform>\\n\\n<execution_steps>\\n1.
+      on all platforms including Windows).\\nAlways use forward slashes for paths:
+      \\\"ls C:/foo/bar\\\" not \\\"ls C:\\\\foo\\\\bar\\\".\\nThe following coreutils
+      are built in, so they behave the same on every\\nplatform, including Windows:\\nbase32|base64|basename|cat|chgrp|chmod|chown|cksum|cmp|comm|compress|cp|csplit|cut|date|dd|diff|dirname|du|env|expand|expr|find|fold|grep|gunzip|gzcat|gzip|head|id|install|join|link|ln|logname|ls|md5sum|mkdir|mktemp|mv|nice|nl|nohup|nproc|od|paste|patch|pr|printenv|readlink|realpath|rm|rmdir|sed|seq|sha1sum|sha224sum|sha256sum|sha384sum|sha512sum|shasum|shuf|sleep|sort|split|stat|strings|sync|tac|tail|tar|tee|time|timeout|touch|tr|truncate|uname|uncompress|unexpand|uniq|unlink|unzip|uudecode|uuencode|wc|which|whoami|xargs|yes|zcat|zip\\n</cross_platform>\\n\\n<execution_steps>\\n1.
       Directory Verification: If creating directories/files, use LS tool to verify
       parent exists\\n2. Security Check: Dangerous commands (alias, aria2c, axel,
       chrome, curl, curlie, firefox, http-prompt, httpie, links, lynx, nc, safari,
@@ -301,7 +388,9 @@ interactions:
       own\\n  * Any command expected to run indefinitely\\n- Commands that should
       NOT run in background:\\n  * Build commands (e.g., `npm run build`, `go build`)\\n
       \ * Test suites (e.g., `npm test`, `pytest`)\\n  * Git operations\\n  * File
-      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<git_message_quality>\\nThese
+      operations\\n  * Short-lived scripts\\n</background_execution>\\n\\n<interactive_execution>\\n-
+      Commands that need a terminal (prompts for input, logins, passwords,\\n  confirmations,
+      or full-screen TUIs) belong in the terminal tool, not here.\\n</interactive_execution>\\n\\n<git_message_quality>\\nThese
       rules apply whenever creating or updating commit messages, PR titles, or PR
       bodies:\\n\\n- Messages MUST be understandable to someone unfamiliar with the
       codebase.\\n- Before creating or updating a message, verify this litmus test:
@@ -444,41 +533,47 @@ interactions:
     content_length: -1
     uncompressed: true
     body: |+
-      data: {"id":"chatcmpl-62ea79c250894fceb0891d76","object":"chat.completion.chunk","created":1795923249,"model":"prism-flash","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-62ea79c250894fceb0891d76","object":"chat.completion.chunk","created":1795923249,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"The"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"The"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-62ea79c250894fceb0891d76","object":"chat.completion.chunk","created":1795923249,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" user just said \"Hello\"."},"finish_reason":null}]}
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" user sent"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-62ea79c250894fceb0891d76","object":"chat.completion.chunk","created":1795923249,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" This is a simple greeting."},"finish_reason":null}]}
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" a simple \""},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-62ea79c250894fceb0891d76","object":"chat.completion.chunk","created":1795923249,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" I should respond with"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"Hello\" greeting"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-62ea79c250894fceb0891d76","object":"chat.completion.chunk","created":1795923249,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" a minimal"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":". Per"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-62ea79c250894fceb0891d76","object":"chat.completion.chunk","created":1795923249,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" greeting in"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" my communication style, I should"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-62ea79c250894fceb0891d76","object":"chat.completion.chunk","created":1795923249,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" return. Keep"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" keep"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-62ea79c250894fceb0891d76","object":"chat.completion.chunk","created":1795923249,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" it under 4 lines,"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" it minimal"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-62ea79c250894fceb0891d76","object":"chat.completion.chunk","created":1795923249,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" one-word or short answers when possible. No"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"."},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-62ea79c250894fceb0891d76","object":"chat.completion.chunk","created":1795923249,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" emojis."},"finish_reason":null}]}
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" No tools"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-62ea79c250894fceb0891d76","object":"chat.completion.chunk","created":1795923249,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":null}]}
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" needed here"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-62ea79c250894fceb0891d76","object":"chat.completion.chunk","created":1795923249,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" How can I help you"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"."},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-62ea79c250894fceb0891d76","object":"chat.completion.chunk","created":1795923249,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" with"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"Hello"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-62ea79c250894fceb0891d76","object":"chat.completion.chunk","created":1795923249,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" your project"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"! How"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-62ea79c250894fceb0891d76","object":"chat.completion.chunk","created":1795923249,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"?"},"finish_reason":null}]}
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" can I help you"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-62ea79c250894fceb0891d76","object":"chat.completion.chunk","created":1795923249,"model":"prism-flash","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" with"},"finish_reason":null}]}
 
-      data: {"id":"chatcmpl-62ea79c250894fceb0891d76","object":"chat.completion.chunk","created":1795923249,"model":"prism-flash","choices":[],"usage":{"prompt_tokens":8098,"completion_tokens":54,"total_tokens":8152,"prompt_tokens_details":{"cached_tokens":8064},"completion_tokens_details":{"reasoning_tokens":41},"cost":{"usd":0.00109937128,"hypercredits":0.0219874256}}}
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" your project"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{"content":" today?"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+      data: {"id":"chatcmpl-7046289dcd62ceb0e655fed6","object":"chat.completion.chunk","created":1796861808,"model":"prism-flash","choices":[],"usage":{"prompt_tokens":8333,"completion_tokens":40,"total_tokens":8373,"completion_tokens_details":{"reasoning_tokens":26},"cost":{"usd":0.0013827215599999999,"hypercredits":0.027654431199999996}}}
 
       data: [DONE]
 
@@ -487,4 +582,4 @@ interactions:
       - text/event-stream
     status: 200 OK
     code: 200
-    duration: 1.143145333s
+    duration: 1.877234s

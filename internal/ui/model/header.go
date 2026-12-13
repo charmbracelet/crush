@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/crush/internal/ui/keyhint"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/usage"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -66,12 +67,15 @@ func (h *header) refresh() {
 // drawHeader draws the header for the given session. lspErrorCount comes
 // from the UI's memoized LSP state: drawing runs on every frame and must not
 // probe the workspace (a synchronous HTTP round-trip in client/server mode).
+// detailsToggle shows the keystroke that opens the details panel; views
+// without that panel leave it out.
 func (h *header) drawHeader(
 	scr uv.Screen,
 	area uv.Rectangle,
 	session *session.Session,
 	compact bool,
 	detailsOpen bool,
+	detailsToggle bool,
 	width int,
 	lspErrorCount int,
 	hyperCredits *int,
@@ -107,6 +111,7 @@ func (h *header) drawHeader(
 		session,
 		lspErrorCount,
 		detailsOpen,
+		detailsToggle,
 		availDetailWidth,
 		hyperCredits,
 		usageMeters,
@@ -144,6 +149,7 @@ func renderHeaderDetails(
 	session *session.Session,
 	lspErrorCount int,
 	detailsOpen bool,
+	detailsToggle bool,
 	availWidth int,
 	hyperCredits *int,
 	usageMeters []usage.Meter,
@@ -205,10 +211,13 @@ func renderHeaderDetails(
 	}
 
 	const keystroke = "ctrl+d"
-	if detailsOpen {
-		parts = append(parts, t.Header.Keystroke.Render(keystroke)+t.Header.KeystrokeTip.Render(" close"))
-	} else {
-		parts = append(parts, t.Header.Keystroke.Render(keystroke)+t.Header.KeystrokeTip.Render(" open "))
+	keystrokeLabel := keyhint.Label(keystroke)
+	switch {
+	case !detailsToggle:
+	case detailsOpen:
+		parts = append(parts, t.Header.Keystroke.Render(keystrokeLabel)+t.Header.KeystrokeTip.Render(" close"))
+	default:
+		parts = append(parts, t.Header.Keystroke.Render(keystrokeLabel)+t.Header.KeystrokeTip.Render(" open "))
 	}
 
 	dot := t.Header.Separator.Render(" • ")

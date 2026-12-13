@@ -22,6 +22,32 @@ type continuation struct {
 	// overflowRetried marks a call re-queued after the provider rejected the
 	// request as too large, so a second rejection is reported, not retried.
 	overflowRetried bool
+	// firstStepCompactions counts compactions in a row that stopped this
+	// request on its very first step.
+	firstStepCompactions int
+}
+
+// maxFirstStepCompactions is how many compactions in a row may stop a
+// request on its first step before Crush concludes the context window
+// cannot hold the prompt, tools, and a summary.
+const maxFirstStepCompactions = 2
+
+// resumeAfterCompaction returns the call to queue after compaction cut its
+// turn short, counting compactions that left no room for even one step.
+func (c SessionAgentCall) resumeAfterCompaction(firstStep bool) SessionAgentCall {
+	next := c.continueAs(continuationResumed)
+	next.continuation.firstStepCompactions = 0
+	if firstStep && c.continuation.kind == continuationResumed {
+		next.continuation.firstStepCompactions = c.continuation.firstStepCompactions + 1
+	}
+	return next
+}
+
+// contextTooSmall reports whether a resumed request that overflowed on its
+// first step should stop instead of compacting yet again.
+func (c SessionAgentCall) contextTooSmall(firstStep bool) bool {
+	return firstStep && c.continuation.kind == continuationResumed &&
+		c.continuation.firstStepCompactions >= maxFirstStepCompactions
 }
 
 // modelPrompt is the prompt text the model and the transcript see. Prompt

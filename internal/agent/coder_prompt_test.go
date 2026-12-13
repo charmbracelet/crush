@@ -51,38 +51,27 @@ func TestCoderPromptRespectsDisabledEditTools(t *testing.T) {
 	// Default: all edit tools are listed.
 	defaultPrompt := buildPrompt(t, nil)
 	require.Contains(t, defaultPrompt, "**Available edit tools:**")
-	require.Contains(t, defaultPrompt, "- `edit` - Single find/replace in a file (exact text matching)")
-	require.Contains(t, defaultPrompt, "- `multiedit` - Multiple find/replace operations in one file")
+	require.Contains(t, defaultPrompt, "- `edit` - Find/replace in a file (exact text matching); pass `edits`")
+	require.NotContains(t, defaultPrompt, "multiedit")
 	require.Contains(t, defaultPrompt, "- `write` - Create/overwrite entire file")
 	require.Contains(t, defaultPrompt, "- `lsp_replace_symbol` -")
 	require.Contains(t, defaultPrompt, "- `lsp_rename` -")
-	require.Contains(t, defaultPrompt, "Use 'edit' or 'multiedit' instead.")
-	require.Contains(t, defaultPrompt, "Fall back to `edit`/`multiedit` for:")
+	require.Contains(t, defaultPrompt, "Use 'edit' instead.")
+	require.Contains(t, defaultPrompt, "Fall back to `edit` for:")
 	require.Contains(t, defaultPrompt, "<whitespace_and_exact_matching>")
 
-	// Disabling edit and multiedit removes them from the prompt while keeping
+	// Disabling edit removes it and its find/replace guidance while keeping
 	// the remaining edit tools.
-	noEditOrMulti := buildPrompt(t, []string{"edit", "multiedit"})
-	require.Contains(t, noEditOrMulti, "**Available edit tools:**")
-	require.NotContains(t, noEditOrMulti, "- `edit` -")
-	require.NotContains(t, noEditOrMulti, "- `multiedit` -")
-	require.Contains(t, noEditOrMulti, "- `write` - Create/overwrite entire file")
-	require.Contains(t, noEditOrMulti, "- `lsp_replace_symbol` -")
-	require.Contains(t, noEditOrMulti, "- `lsp_rename` -")
-	require.NotContains(t, noEditOrMulti, "Use 'edit' or 'multiedit' instead.")
-	require.NotContains(t, noEditOrMulti, "Fall back to `edit`")
-	require.NotContains(t, noEditOrMulti, "<whitespace_and_exact_matching>")
-
-	// Disabling only edit keeps multiedit references.
-	onlyMulti := buildPrompt(t, []string{"edit"})
-	require.NotContains(t, onlyMulti, "- `edit` -")
-	require.Contains(t, onlyMulti, "- `multiedit` - Multiple find/replace operations in one file")
-	require.Contains(t, onlyMulti, "Use 'multiedit' instead.")
-	require.Contains(t, onlyMulti, "Fall back to `multiedit` for:")
-	require.Contains(t, onlyMulti, "<whitespace_and_exact_matching>")
+	noEdit := buildPrompt(t, []string{"edit"})
+	require.Contains(t, noEdit, "**Available edit tools:**")
+	require.NotContains(t, noEdit, "- `edit` -")
+	require.Contains(t, noEdit, "- `write` - Create/overwrite entire file")
+	require.NotContains(t, noEdit, "Use 'edit' instead.")
+	require.NotContains(t, noEdit, "Fall back to `edit`")
+	require.NotContains(t, noEdit, "<whitespace_and_exact_matching>")
 
 	// Disabling all edit tools omits the available edit tools header.
-	noEditTools := buildPrompt(t, []string{"edit", "multiedit", "write", "lsp_replace_symbol", "lsp_rename"})
+	noEditTools := buildPrompt(t, []string{"edit", "write", "lsp_replace_symbol", "lsp_rename"})
 	require.NotContains(t, noEditTools, "**Available edit tools:**")
 	require.NotContains(t, noEditTools, "- `write` -")
 
@@ -92,5 +81,5 @@ func TestCoderPromptRespectsDisabledEditTools(t *testing.T) {
 	noLSP := buildPrompt(t, nil)
 	require.NotContains(t, noLSP, "- `lsp_replace_symbol` -")
 	require.NotContains(t, noLSP, "**Prefer LSP tools when available:**")
-	require.Contains(t, noLSP, "- `edit` - Single find/replace in a file (exact text matching)")
+	require.Contains(t, noLSP, "- `edit` - Find/replace in a file (exact text matching)")
 }

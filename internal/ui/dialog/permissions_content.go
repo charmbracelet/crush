@@ -43,8 +43,6 @@ func (p *Permissions) renderToolContent(width int) string {
 		return p.renderEditContent(width)
 	case tools.WriteToolName:
 		return p.renderWriteContent(width)
-	case tools.MultiEditToolName:
-		return p.renderMultiEditContent(width)
 	case tools.ReplaceSymbolToolName:
 		return p.renderReplaceSymbolContent(width)
 	case tools.DownloadToolName:
@@ -86,14 +84,6 @@ func (p *Permissions) renderEditContent(contentWidth int) string {
 
 func (p *Permissions) renderWriteContent(contentWidth int) string {
 	params, ok := p.permission.Params.(tools.WritePermissionsParams)
-	if !ok {
-		return ""
-	}
-	return p.renderDiff(params.FilePath, params.OldContent, params.NewContent, contentWidth)
-}
-
-func (p *Permissions) renderMultiEditContent(contentWidth int) string {
-	params, ok := p.permission.Params.(tools.MultiEditPermissionsParams)
 	if !ok {
 		return ""
 	}

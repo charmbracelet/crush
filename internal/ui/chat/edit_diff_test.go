@@ -91,13 +91,11 @@ func TestEditDiffMetadata_RendersLikeWholeFiles(t *testing.T) {
 					require.NoError(t, err)
 					call := message.ToolCall{ID: "c1", Name: toolName, Input: input, Finished: true}
 					result := &message.ToolResult{ToolCallID: "c1", Name: toolName, Content: "done", Metadata: string(raw), IsError: tc.isError}
-					switch toolName {
-					case tools.EditToolName:
-						return NewEditToolMessageItem(&sty, call, result, false).(*baseToolMessageItem)
-					case tools.ReplaceSymbolToolName:
+					if toolName == tools.ReplaceSymbolToolName {
 						return NewReplaceSymbolToolMessageItem(&sty, call, result, false).(*baseToolMessageItem)
 					}
-					return NewMultiEditToolMessageItem(&sty, call, result, false).(*baseToolMessageItem)
+					// Old multiedit transcripts render through the edit item.
+					return NewEditToolMessageItem(&sty, call, result, false).(*baseToolMessageItem)
 				}
 				oldItem, newItem := item(oldMeta), item(newMeta)
 

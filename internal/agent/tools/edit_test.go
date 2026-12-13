@@ -47,7 +47,7 @@ func TestReplaceContentPreservesCRLFAndMetadata(t *testing.T) {
 		root:        fsext.NewRoot(dir),
 	}
 
-	resp, err := replaceContent(edit, filePath, "beta", "BETA", false, fantasy.ToolCall{ID: "call"})
+	resp, err := editFile(edit, filePath, []MultiEditOperation{{OldString: "beta", NewString: "BETA"}}, fantasy.ToolCall{ID: "call"})
 	require.NoError(t, err)
 	require.False(t, resp.IsError)
 	require.Equal(t, "Content replaced in file: "+filePath, resp.Content)
@@ -80,7 +80,7 @@ func TestDeleteContentRejectsMultipleMatchesWithoutReplaceAll(t *testing.T) {
 		root:        fsext.NewRoot(dir),
 	}
 
-	resp, err := deleteContent(edit, filePath, "alpha\n", false, fantasy.ToolCall{ID: "call"})
+	resp, err := editFile(edit, filePath, []MultiEditOperation{{OldString: "alpha\n"}}, fantasy.ToolCall{ID: "call"})
 	require.NoError(t, err)
 	require.True(t, resp.IsError)
 	require.Contains(t, resp.Content, "old_string appears multiple times")

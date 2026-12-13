@@ -873,6 +873,7 @@ func (c *Config) NormalizeOptions() {
 
 func (c *Config) setDefaults(workingDir, dataDir string) {
 	c.NormalizeOptions()
+	c.upgradeRetiredToolNames()
 	if len(c.Options.GlobalContextPaths) == 0 {
 		crushConfigDir := filepath.Dir(GlobalConfig())
 		c.Options.GlobalContextPaths = []string{

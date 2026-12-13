@@ -19,7 +19,9 @@ var toolNameAliases = map[string]string{
 	"todo_write": "todos",
 	"todowrite":  "todos",
 	"ask_user":   "question",
-	"edits":      "multiedit",
+	"edits":      "edit",
+	"multiedit":  "edit",
+	"multi_edit": "edit",
 }
 
 // repairToolCall fixes the tool name of a call that names no tool, then

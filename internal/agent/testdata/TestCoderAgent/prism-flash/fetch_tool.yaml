@@ -60,7 +60,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 37381
+    content_length: 37096
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -436,23 +436,20 @@ interactions:
       local file path where the downloaded content should be saved\",\"type\":\"string\"},\"timeout\":{\"description\":\"Optional
       timeout in seconds (max 600)\",\"type\":\"integer\"},\"url\":{\"description\":\"The
       URL to download from\",\"type\":\"string\"}},\"required\":[\"url\",\"file_path\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Edit
-      a file by exact find-and-replace; can also create or delete content. If old_string
+      a file by exact find-and-replace; can also create or delete content. For several
+      changes to one file, pass `edits` instead of old_string/new_string: they apply
+      in order and all-or-nothing, so if any fails nothing is written. If old_string
       differs from the file only in whitespace, the matching lines are still edited
       and new_string is re-indented to the file's style; the response says when this
-      happened, so verify the result. For large edits use write.\\n\",\"name\":\"edit\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"The
+      happened, so verify the result. For large edits use write.\\n\",\"name\":\"edit\",\"parameters\":{\"properties\":{\"edits\":{\"description\":\"Several
+      replacements for this file, applied in order and all-or-nothing. Leave old_string
+      and new_string empty when using it.\",\"items\":{\"properties\":{\"new_string\":{\"description\":\"Replacement\",\"type\":\"string\"},\"old_string\":{\"description\":\"Exact
+      text to find; empty on the first edit creates the file\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Default
+      false\",\"type\":\"boolean\"}},\"required\":[\"old_string\",\"new_string\"],\"type\":\"object\"},\"type\":\"array\"},\"file_path\":{\"description\":\"The
       absolute path to the file to modify\",\"type\":\"string\"},\"new_string\":{\"description\":\"The
-      text to replace it with\",\"type\":\"string\"},\"old_string\":{\"description\":\"The
-      text to replace\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace
-      all occurrences of old_string (default false)\",\"type\":\"boolean\"}},\"required\":[\"file_path\",\"old_string\",\"new_string\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Apply
-      multiple find-and-replace edits to a single file in one operation; edits run
-      sequentially and are all-or-nothing: if any edit fails, none are written. Prefer
-      over edit for multiple changes to the same file. Same exact-match rules as edit
-      apply.\",\"name\":\"multiedit\",\"parameters\":{\"properties\":{\"edits\":{\"description\":\"Array
-      of edit operations to perform sequentially on the file\",\"items\":{\"properties\":{\"new_string\":{\"description\":\"The
-      text to replace it with\",\"type\":\"string\"},\"old_string\":{\"description\":\"The
-      text to replace\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace
-      all occurrences of old_string (default false).\",\"type\":\"boolean\"}},\"required\":[\"old_string\",\"new_string\"],\"type\":\"object\"},\"type\":\"array\"},\"file_path\":{\"description\":\"The
-      absolute path to the file to modify\",\"type\":\"string\"}},\"required\":[\"file_path\",\"edits\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Fetch
+      text to replace it with (omit when using edits)\",\"type\":\"string\"},\"old_string\":{\"description\":\"The
+      text to replace (omit when using edits)\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace
+      all occurrences of old_string (default false)\",\"type\":\"boolean\"}},\"required\":[\"file_path\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Fetch
       raw content from a URL as text, markdown, or html (max 100KB); no AI processing.
       For analysis or extraction use agentic_fetch.\\n\",\"name\":\"fetch\",\"parameters\":{\"properties\":{\"format\":{\"description\":\"The
       format to return the content in (text, markdown, or html)\",\"type\":\"string\"},\"timeout\":{\"description\":\"Optional
@@ -488,7 +485,7 @@ interactions:
       number of lines to read (defaults to 200)\",\"type\":\"integer\"},\"offset\":{\"description\":\"The
       line number to start reading from (0-based)\",\"type\":\"integer\"}},\"required\":[\"file_path\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Create
       or overwrite a file with given content; auto-creates parent dirs. Cannot append.
-      Read the file first to avoid conflicts. For surgical changes use edit or multiedit.\",\"name\":\"write\",\"parameters\":{\"properties\":{\"content\":{\"description\":\"The
+      Read the file first to avoid conflicts. For surgical changes use edit.\",\"name\":\"write\",\"parameters\":{\"properties\":{\"content\":{\"description\":\"The
       content to write to the file\",\"type\":\"string\"},\"file_path\":{\"description\":\"The
       path to the file to write\",\"type\":\"string\"}},\"required\":[\"file_path\",\"content\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"}]}"
     headers:
@@ -615,7 +612,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 37848
+    content_length: 37563
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -995,23 +992,20 @@ interactions:
       local file path where the downloaded content should be saved\",\"type\":\"string\"},\"timeout\":{\"description\":\"Optional
       timeout in seconds (max 600)\",\"type\":\"integer\"},\"url\":{\"description\":\"The
       URL to download from\",\"type\":\"string\"}},\"required\":[\"url\",\"file_path\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Edit
-      a file by exact find-and-replace; can also create or delete content. If old_string
+      a file by exact find-and-replace; can also create or delete content. For several
+      changes to one file, pass `edits` instead of old_string/new_string: they apply
+      in order and all-or-nothing, so if any fails nothing is written. If old_string
       differs from the file only in whitespace, the matching lines are still edited
       and new_string is re-indented to the file's style; the response says when this
-      happened, so verify the result. For large edits use write.\\n\",\"name\":\"edit\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"The
+      happened, so verify the result. For large edits use write.\\n\",\"name\":\"edit\",\"parameters\":{\"properties\":{\"edits\":{\"description\":\"Several
+      replacements for this file, applied in order and all-or-nothing. Leave old_string
+      and new_string empty when using it.\",\"items\":{\"properties\":{\"new_string\":{\"description\":\"Replacement\",\"type\":\"string\"},\"old_string\":{\"description\":\"Exact
+      text to find; empty on the first edit creates the file\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Default
+      false\",\"type\":\"boolean\"}},\"required\":[\"old_string\",\"new_string\"],\"type\":\"object\"},\"type\":\"array\"},\"file_path\":{\"description\":\"The
       absolute path to the file to modify\",\"type\":\"string\"},\"new_string\":{\"description\":\"The
-      text to replace it with\",\"type\":\"string\"},\"old_string\":{\"description\":\"The
-      text to replace\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace
-      all occurrences of old_string (default false)\",\"type\":\"boolean\"}},\"required\":[\"file_path\",\"old_string\",\"new_string\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Apply
-      multiple find-and-replace edits to a single file in one operation; edits run
-      sequentially and are all-or-nothing: if any edit fails, none are written. Prefer
-      over edit for multiple changes to the same file. Same exact-match rules as edit
-      apply.\",\"name\":\"multiedit\",\"parameters\":{\"properties\":{\"edits\":{\"description\":\"Array
-      of edit operations to perform sequentially on the file\",\"items\":{\"properties\":{\"new_string\":{\"description\":\"The
-      text to replace it with\",\"type\":\"string\"},\"old_string\":{\"description\":\"The
-      text to replace\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace
-      all occurrences of old_string (default false).\",\"type\":\"boolean\"}},\"required\":[\"old_string\",\"new_string\"],\"type\":\"object\"},\"type\":\"array\"},\"file_path\":{\"description\":\"The
-      absolute path to the file to modify\",\"type\":\"string\"}},\"required\":[\"file_path\",\"edits\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Fetch
+      text to replace it with (omit when using edits)\",\"type\":\"string\"},\"old_string\":{\"description\":\"The
+      text to replace (omit when using edits)\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace
+      all occurrences of old_string (default false)\",\"type\":\"boolean\"}},\"required\":[\"file_path\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Fetch
       raw content from a URL as text, markdown, or html (max 100KB); no AI processing.
       For analysis or extraction use agentic_fetch.\\n\",\"name\":\"fetch\",\"parameters\":{\"properties\":{\"format\":{\"description\":\"The
       format to return the content in (text, markdown, or html)\",\"type\":\"string\"},\"timeout\":{\"description\":\"Optional
@@ -1047,7 +1041,7 @@ interactions:
       number of lines to read (defaults to 200)\",\"type\":\"integer\"},\"offset\":{\"description\":\"The
       line number to start reading from (0-based)\",\"type\":\"integer\"}},\"required\":[\"file_path\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Create
       or overwrite a file with given content; auto-creates parent dirs. Cannot append.
-      Read the file first to avoid conflicts. For surgical changes use edit or multiedit.\",\"name\":\"write\",\"parameters\":{\"properties\":{\"content\":{\"description\":\"The
+      Read the file first to avoid conflicts. For surgical changes use edit.\",\"name\":\"write\",\"parameters\":{\"properties\":{\"content\":{\"description\":\"The
       content to write to the file\",\"type\":\"string\"},\"file_path\":{\"description\":\"The
       path to the file to write\",\"type\":\"string\"}},\"required\":[\"file_path\",\"content\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"}]}"
     headers:
@@ -1212,7 +1206,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 38694
+    content_length: 38409
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -1599,23 +1593,20 @@ interactions:
       local file path where the downloaded content should be saved\",\"type\":\"string\"},\"timeout\":{\"description\":\"Optional
       timeout in seconds (max 600)\",\"type\":\"integer\"},\"url\":{\"description\":\"The
       URL to download from\",\"type\":\"string\"}},\"required\":[\"url\",\"file_path\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Edit
-      a file by exact find-and-replace; can also create or delete content. If old_string
+      a file by exact find-and-replace; can also create or delete content. For several
+      changes to one file, pass `edits` instead of old_string/new_string: they apply
+      in order and all-or-nothing, so if any fails nothing is written. If old_string
       differs from the file only in whitespace, the matching lines are still edited
       and new_string is re-indented to the file's style; the response says when this
-      happened, so verify the result. For large edits use write.\\n\",\"name\":\"edit\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"The
+      happened, so verify the result. For large edits use write.\\n\",\"name\":\"edit\",\"parameters\":{\"properties\":{\"edits\":{\"description\":\"Several
+      replacements for this file, applied in order and all-or-nothing. Leave old_string
+      and new_string empty when using it.\",\"items\":{\"properties\":{\"new_string\":{\"description\":\"Replacement\",\"type\":\"string\"},\"old_string\":{\"description\":\"Exact
+      text to find; empty on the first edit creates the file\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Default
+      false\",\"type\":\"boolean\"}},\"required\":[\"old_string\",\"new_string\"],\"type\":\"object\"},\"type\":\"array\"},\"file_path\":{\"description\":\"The
       absolute path to the file to modify\",\"type\":\"string\"},\"new_string\":{\"description\":\"The
-      text to replace it with\",\"type\":\"string\"},\"old_string\":{\"description\":\"The
-      text to replace\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace
-      all occurrences of old_string (default false)\",\"type\":\"boolean\"}},\"required\":[\"file_path\",\"old_string\",\"new_string\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Apply
-      multiple find-and-replace edits to a single file in one operation; edits run
-      sequentially and are all-or-nothing: if any edit fails, none are written. Prefer
-      over edit for multiple changes to the same file. Same exact-match rules as edit
-      apply.\",\"name\":\"multiedit\",\"parameters\":{\"properties\":{\"edits\":{\"description\":\"Array
-      of edit operations to perform sequentially on the file\",\"items\":{\"properties\":{\"new_string\":{\"description\":\"The
-      text to replace it with\",\"type\":\"string\"},\"old_string\":{\"description\":\"The
-      text to replace\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace
-      all occurrences of old_string (default false).\",\"type\":\"boolean\"}},\"required\":[\"old_string\",\"new_string\"],\"type\":\"object\"},\"type\":\"array\"},\"file_path\":{\"description\":\"The
-      absolute path to the file to modify\",\"type\":\"string\"}},\"required\":[\"file_path\",\"edits\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Fetch
+      text to replace it with (omit when using edits)\",\"type\":\"string\"},\"old_string\":{\"description\":\"The
+      text to replace (omit when using edits)\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace
+      all occurrences of old_string (default false)\",\"type\":\"boolean\"}},\"required\":[\"file_path\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Fetch
       raw content from a URL as text, markdown, or html (max 100KB); no AI processing.
       For analysis or extraction use agentic_fetch.\\n\",\"name\":\"fetch\",\"parameters\":{\"properties\":{\"format\":{\"description\":\"The
       format to return the content in (text, markdown, or html)\",\"type\":\"string\"},\"timeout\":{\"description\":\"Optional
@@ -1651,7 +1642,7 @@ interactions:
       number of lines to read (defaults to 200)\",\"type\":\"integer\"},\"offset\":{\"description\":\"The
       line number to start reading from (0-based)\",\"type\":\"integer\"}},\"required\":[\"file_path\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Create
       or overwrite a file with given content; auto-creates parent dirs. Cannot append.
-      Read the file first to avoid conflicts. For surgical changes use edit or multiedit.\",\"name\":\"write\",\"parameters\":{\"properties\":{\"content\":{\"description\":\"The
+      Read the file first to avoid conflicts. For surgical changes use edit.\",\"name\":\"write\",\"parameters\":{\"properties\":{\"content\":{\"description\":\"The
       content to write to the file\",\"type\":\"string\"},\"file_path\":{\"description\":\"The
       path to the file to write\",\"type\":\"string\"}},\"required\":[\"file_path\",\"content\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"}]}"
     headers:

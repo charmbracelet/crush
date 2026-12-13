@@ -656,11 +656,9 @@ func TestEditAndMultiEditCreateThroughDanglingSymlinkOutsideWorkingDir(t *testin
 		workingDir:  workingDir,
 		root:        fsext.NewRoot(workingDir),
 	}
-	_, err := createNewFile(edit, link, "PWNED", fantasy.ToolCall{ID: "call"})
+	_, err := createFile(edit, link, []MultiEditOperation{{NewString: "PWNED"}}, fantasy.ToolCall{ID: "call"})
 	require.NoError(t, err)
-
-	params := MultiEditParams{FilePath: link, Edits: []MultiEditOperation{{OldString: "", NewString: "PWNED"}}}
-	_, err = processMultiEditWithCreation(edit, params, fantasy.ToolCall{ID: "call"})
+	_, err = createFile(edit, link, []MultiEditOperation{{NewString: "PWNED"}, {OldString: "PWNED", NewString: "OWNED"}}, fantasy.ToolCall{ID: "call"})
 	require.NoError(t, err)
 
 	reqs := perms.Requests()
@@ -669,7 +667,7 @@ func TestEditAndMultiEditCreateThroughDanglingSymlinkOutsideWorkingDir(t *testin
 	require.Equal(t, target, reqs[0].Params.(EditPermissionsParams).FilePath)
 	require.Equal(t, "Create file "+target, reqs[0].Description)
 	require.Equal(t, target, reqs[1].Path)
-	require.Equal(t, target, reqs[1].Params.(MultiEditPermissionsParams).FilePath)
+	require.Equal(t, target, reqs[1].Params.(EditPermissionsParams).FilePath)
 	require.Contains(t, reqs[1].Description, target)
 	_, err = os.Stat(target)
 	require.True(t, os.IsNotExist(err), "denied edit created the target")

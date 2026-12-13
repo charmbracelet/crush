@@ -200,7 +200,11 @@ func (e *EditToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 	}
 
 	file := fsext.PrettyPathIn(params.FilePath, opts.WorkingDir)
-	header := toolHeader(sty, opts.Status, "Edit", width, opts, file)
+	toolParams := []string{file}
+	if len(params.Edits) > 0 {
+		toolParams = append(toolParams, "edits", fmt.Sprintf("%d", len(params.Edits)))
+	}
+	header := toolHeader(sty, opts.Status, "Edit", width, opts, toolParams...)
 	if opts.Compact {
 		return header
 	}
@@ -221,87 +225,6 @@ func (e *EditToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 	}
 
 	diff := toolOutputDiffContent(sty, fileDiff(sty, file, meta.Diff, meta.OldContent, meta.NewContent), width, opts.ExpandedContent)
-
-	// On error (e.g. denied permission), show the error above the diff. An
-	// edit can also fail before there is any diff to show — refusing to touch
-	// a file that was never read, for one — and then the metadata carries no
-	// content. Rendering a diff of nothing still emits its padding, which
-	// reads as a stray blank line hanging under the error.
-	if opts.Result.IsError {
-		errLine := toolErrorContent(sty, opts.Result, width)
-		if meta.Diff == "" && meta.OldContent == "" && meta.NewContent == "" {
-			return joinToolParts(header, errLine)
-		}
-		return strings.Join([]string{header, "", errLine, "", diff}, "\n")
-	}
-
-	return joinToolParts(header, diff)
-}
-
-// -----------------------------------------------------------------------------
-// MultiEdit Tool
-// -----------------------------------------------------------------------------
-
-// MultiEditToolMessageItem is a message item that represents a multi-edit tool call.
-type MultiEditToolMessageItem struct {
-	*baseToolMessageItem
-}
-
-var _ ToolMessageItem = (*MultiEditToolMessageItem)(nil)
-
-// NewMultiEditToolMessageItem creates a new [MultiEditToolMessageItem].
-func NewMultiEditToolMessageItem(
-	sty *styles.Styles,
-	toolCall message.ToolCall,
-	result *message.ToolResult,
-	canceled bool,
-) ToolMessageItem {
-	return newBaseToolMessageItem(sty, toolCall, result, &MultiEditToolRenderContext{}, canceled)
-}
-
-// MultiEditToolRenderContext renders multi-edit tool messages.
-type MultiEditToolRenderContext struct{}
-
-// RenderTool implements the [ToolRenderer] interface.
-func (m *MultiEditToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
-	// MultiEdit tool uses full width for diffs.
-	if opts.IsStreamingInput() {
-		return pendingTool(sty, "Multi-Edit", opts.Anim, opts.Compact)
-	}
-
-	var params tools.MultiEditParams
-	if err := json.Unmarshal([]byte(opts.ToolCall.Input), &params); err != nil {
-		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, width)
-	}
-
-	file := fsext.PrettyPathIn(params.FilePath, opts.WorkingDir)
-	toolParams := []string{file}
-	if len(params.Edits) > 0 {
-		toolParams = append(toolParams, "edits", fmt.Sprintf("%d", len(params.Edits)))
-	}
-
-	header := toolHeader(sty, opts.Status, "Multi-Edit", width, opts, toolParams...)
-	if opts.Compact {
-		return header
-	}
-
-	if !opts.HasResult() {
-		if block, ok := toolStateBlock(sty, opts, width, header); ok {
-			return block
-		}
-		return header
-	}
-
-	// Get diff content from metadata.
-	var meta tools.MultiEditResponseMetadata
-	if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err != nil {
-		bodyWidth := width - toolBodyLeftPaddingTotal
-		body := sty.Tool.Body.Render(toolOutputPlainContent(sty, opts.Result.Content, bodyWidth, opts.ExpandedContent))
-		return joinToolParts(header, body)
-	}
-
-	// Render diff with optional failed edits note.
-	diff := toolOutputMultiEditDiffContent(sty, file, meta, width, opts.ExpandedContent)
 
 	// On error (e.g. denied permission), show the error above the diff. An
 	// edit can also fail before there is any diff to show — refusing to touch

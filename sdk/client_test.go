@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -12,13 +14,15 @@ import (
 
 func TestParseHost(t *testing.T) {
 	t.Parallel()
+	// Absolute on every platform: relative paths are made absolute.
+	sock := filepath.Join(os.TempDir(), "crush.sock")
 	tests := []struct {
 		host, network, addr string
 	}{
 		{"http://127.0.0.1:8080", "tcp", "127.0.0.1:8080"},
 		{"http://127.0.0.1:8080/", "tcp", "127.0.0.1:8080"},
 		{"tcp://localhost:1", "tcp", "localhost:1"},
-		{"unix:///tmp/crush.sock", "unix", "/tmp/crush.sock"},
+		{"unix://" + sock, "unix", sock},
 		{"npipe:////./pipe/crush.sock", "npipe", "//./pipe/crush.sock"},
 	}
 	for _, tt := range tests {

@@ -280,12 +280,21 @@ func (s *questionService) Ask(ctx context.Context, req Request) ([]Answer, error
 
 	defer func() {
 		// A resolver that took the batch already removed it, and its
-		// ID may since have been reused.
+		// ID may since have been reused. Otherwise the batch was
+		// abandoned, as when the run asking was cancelled: tell
+		// subscribers, so a form they show for it is not left open.
 		s.mu.Lock()
-		if s.pending[req.ID] == p {
+		abandoned := s.pending[req.ID] == p
+		if abandoned {
 			delete(s.pending, req.ID)
 		}
 		s.mu.Unlock()
+		if abandoned {
+			s.notificationBroker.Publish(pubsub.CreatedEvent, Notification{
+				BatchID:   req.ID,
+				SessionID: req.SessionID,
+			})
+		}
 	}()
 
 	s.broker.Publish(pubsub.CreatedEvent, req)

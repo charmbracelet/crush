@@ -47,6 +47,7 @@ var (
 	ErrServerNotIdle           = errors.New("server is hosting live workspaces")
 	ErrClientRetired           = errors.New("client has been retired")
 	ErrInvalidTheme            = errors.New("invalid host theme")
+	ErrInvalidSessionContext   = errors.New("invalid session context")
 	ErrChannelOptInMismatch    = errors.New("requested channels differ from the existing workspace; channels are an explicit opt-in and are not shared across duplicate creates")
 	ErrPromptOverrideMismatch  = errors.New("another Crush session already has this directory open with different prompts; --prompt only applies to the session that opens it, so close the others and try again")
 )
@@ -247,6 +248,18 @@ type Workspace struct {
 	runMu   sync.Mutex
 	closing bool
 	runWG   sync.WaitGroup
+
+	// sessionMCPMu serializes starting and stopping the MCP servers front
+	// ends add for sessions, which sessions share (see
+	// [Backend.SetSessionMCP]).
+	sessionMCPMu sync.Mutex
+	// ownersMu guards owners, the client that set up each session it
+	// added MCP servers, context or a tool host for (see [Backend.OwnSession]).
+	ownersMu sync.Mutex
+	owners   map[string]string
+	// hostCallSet holds the host calls waiting on clients.
+	hostCallsOnce sync.Once
+	hostCallSet   *hostCallSet
 
 	// agentMu guards the embedded App.AgentCoordinator once the workspace
 	// is published. Every client of the workspace shares that coordinator,
@@ -1012,6 +1025,12 @@ func forgetClient(ws *Workspace, clientID string, cs *clientState) {
 	// within the detach grace, still running them.
 	if ws.App != nil && ws.Terminal != nil {
 		ws.Terminal.DropClient(clientID)
+	}
+	ws.hostCalls().dropClient(clientID)
+	// What the client set up for its sessions goes with it, even when it
+	// left without undoing it, as a client that crashed does.
+	if sessions := ws.disown(clientID); len(sessions) > 0 {
+		go ws.releaseSessions(sessions)
 	}
 }
 

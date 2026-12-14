@@ -7011,12 +7011,12 @@ func (m *UI) openBatchFormDialog(batch question.Request) bool {
 	return true
 }
 
-// handleQuestionNotification dismisses an open question form when
-// any client resolved the pending batch. Only one question can be
-// pending at a time, so any notification means the current form
-// is stale regardless of BatchID.
-func (m *UI) handleQuestionNotification(_ question.Notification) {
-	if _, ok := m.activeInline.(*dialog.QuestionForm); ok {
+// handleQuestionNotification dismisses the open question form when the
+// batch it shows was resolved: answered or cancelled by any client, or
+// abandoned by the run that asked it. Another batch resolving, as when a
+// run in another session is cancelled, leaves the form alone.
+func (m *UI) handleQuestionNotification(n question.Notification) {
+	if qf, ok := m.activeInline.(*dialog.QuestionForm); ok && (n.BatchID == "" || qf.BatchID == n.BatchID) {
 		m.activeInline = nil
 		m.textarea.Focus()
 		m.updateLayoutAndSize()

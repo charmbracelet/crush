@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"bufio"
 	"context"
 	_ "embed"
 	"errors"
@@ -224,7 +223,13 @@ func NewViewTool(
 			if isSkillFile {
 				maxContentSize = 0
 			}
-			content, hasMore, err := readTextFile(realPath, params.Offset, params.Limit, maxContentSize)
+			// An editor knows its buffers by the path it opened, not by
+			// where links lead.
+			readPath := realPath
+			if hostFor(ctx, HostRead) != nil {
+				readPath = filePath
+			}
+			content, hasMore, err := readTextFile(ctx, readPath, params.Offset, params.Limit, maxContentSize)
 			if err != nil {
 				var tooLarge contentTooLargeError
 				if errors.As(err, &tooLarge) {
@@ -296,14 +301,13 @@ func addLineNumbers(content string, startLine int) string {
 	return strings.Join(result, "\n")
 }
 
-func readTextFile(filePath string, offset, limit, maxContentSize int) (string, bool, error) {
-	file, err := os.Open(filePath)
+func readTextFile(ctx context.Context, filePath string, offset, limit, maxContentSize int) (string, bool, error) {
+	reader, closeFile, err := openText(ctx, filePath)
 	if err != nil {
 		return "", false, err
 	}
-	defer file.Close()
+	defer closeFile()
 
-	reader := bufio.NewReader(file)
 	skipped := 0
 	for skipped < offset {
 		_, err := reader.ReadString('\n')

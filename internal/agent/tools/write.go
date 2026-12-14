@@ -79,7 +79,7 @@ func NewWriteTool(
 						filePath, modTime.Format(time.RFC3339), lastRead.Format(time.RFC3339))), nil
 				}
 
-				oldContent, readErr := os.ReadFile(filePath)
+				oldContent, readErr := readFile(ctx, filePath)
 				if readErr == nil && string(oldContent) == params.Content {
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("File %s already contains the exact content. No changes made.", filePath)), nil
 				}
@@ -89,7 +89,7 @@ func NewWriteTool(
 
 			oldContent := ""
 			if fileInfo != nil && !fileInfo.IsDir() {
-				oldBytes, readErr := os.ReadFile(filePath)
+				oldBytes, readErr := readFile(ctx, filePath)
 				if readErr == nil {
 					oldContent = string(oldBytes)
 				}
@@ -129,7 +129,7 @@ func NewWriteTool(
 				}), nil
 			}
 
-			if err = writeFileWithParents(filePath, []byte(params.Content)); err != nil {
+			if err = writeFileWithParents(ctx, filePath, []byte(params.Content)); err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write file: %s", err)), nil
 			}
 
@@ -184,11 +184,11 @@ func ensureParentDir(path string) error {
 
 // writeFileWithParents writes data to path, creating any missing parent
 // directories. Call it only after write permission has been granted.
-func writeFileWithParents(path string, data []byte) error {
+func writeFileWithParents(ctx context.Context, path string, data []byte) error {
 	if err := ensureParentDir(path); err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	if err := writeFile(ctx, path, data); err != nil {
 		return fmt.Errorf("failed to write file: %w", err)
 	}
 	return nil

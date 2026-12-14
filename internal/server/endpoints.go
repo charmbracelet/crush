@@ -735,11 +735,71 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 
 		apigen.Get("/v1/workspaces/{id}/mcp/prompts").
 			Summary("Get MCP prompts").
+			Description("With session_id, the prompts of MCP servers a client added only for other sessions are left out.").
 			Tags("mcp").
 			PathParam("id", "Workspace ID").
+			QueryParam("session_id", "Session the prompts are for").
 			Responds([]proto.MCPPrompt{}).
 			Fails(404, 500).
 			Handle(c.handleGetWorkspaceMCPPrompts),
+
+		apigen.Put("/v1/workspaces/{id}/sessions/{sid}/mcp").
+			Summary("Set a session's MCP servers").
+			Description("Sets the MCP servers a client added for one session, in place of the ones it set before. "+
+				"Sessions that add the same server share one copy, which stops once none of them uses it. "+
+				"Only those sessions get its tools, and the servers are never written to the user's config. "+
+				"An empty set releases the session's servers.").
+			Tags("mcp").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			QueryParam("client_id", "Client that added the servers; they stop when it goes").
+			Accepts(proto.SessionMCPRequest{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePutWorkspaceSessionMCP),
+
+		apigen.Put("/v1/workspaces/{id}/sessions/{sid}/context").
+			Summary("Set a session's context").
+			Description("Sets what a client set for one session, in place of what it set before: absolute directories "+
+				"its tools read without asking, as they read the working directory, and instructions added to its "+
+				"system prompt or replacing it. An empty body clears it. It is never written to the user's config.").
+			Tags("sessions").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			QueryParam("client_id", "Client that set the context; it is cleared when the client goes").
+			Accepts(proto.SessionContextRequest{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePutWorkspaceSessionContext),
+
+		apigen.Put("/v1/workspaces/{id}/sessions/{sid}/host").
+			Summary("Host a session's tools").
+			Description("Makes a client the host of a session's tools for what it does: \"read\" and \"write\" files, "+
+				"and \"run\" commands. The session's tools then send it host_call events, which it answers with "+
+				"POST host-calls/{cid}. No ops stop it hosting the session. Leaving stops it too.").
+			Tags("sessions").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			Accepts(proto.SessionHostRequest{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePutWorkspaceSessionHost),
+
+		apigen.Get("/v1/workspaces/{id}/prompts/pending").
+			Summary("List pending prompts").
+			Description("Names the permission requests and question batches still waiting for an answer.").
+			Tags("permissions").
+			PathParam("id", "Workspace ID").
+			Responds(proto.PendingPrompts{}).
+			Fails(404, 500).
+			Handle(c.handleGetWorkspacePendingPrompts),
+
+		apigen.Post("/v1/workspaces/{id}/host-calls/{cid}").
+			Summary("Answer a host call").
+			Tags("sessions").
+			PathParam("id", "Workspace ID").
+			PathParam("cid", "Host call ID").
+			RequiredQueryParam("client_id", "Client ID (UUID) the call was made to").
+			Accepts(proto.HostResult{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePostWorkspaceHostCall),
 
 		apigen.Post("/v1/workspaces/{id}/mcp/get-prompt").
 			Summary("Get MCP prompt").

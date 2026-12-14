@@ -62,12 +62,17 @@ type Workspace struct {
 	stop context.CancelFunc // Ends the event stream.
 	done chan struct{}      // Closed once the event stream has ended.
 
-	mu      sync.Mutex
-	closed  bool
-	err     error // Why the event stream ended for good.
-	subs    map[*subscriber]struct{}
-	up      chan struct{} // Closed while the event stream is connected.
-	viewing string        // Session reported with ViewSession.
+	mu     sync.Mutex
+	closed bool
+	err    error // Why the event stream ended for good.
+	subs   map[*subscriber]struct{}
+	up     chan struct{} // Closed while the event stream is connected.
+	// early holds the events of the stream connection that arrived before
+	// its first subscriber, who gets them, and fresh whether that
+	// subscriber has yet to come.
+	early   []Event
+	fresh   bool
+	viewing string // Session reported with ViewSession.
 }
 
 type subscriber struct {
@@ -165,6 +170,7 @@ func (c *Client) follow(ctx context.Context, info WorkspaceInfo, interactive, ho
 		done:        make(chan struct{}),
 		subs:        make(map[*subscriber]struct{}),
 		up:          make(chan struct{}),
+		fresh:       true,
 	}
 	close(w.up)
 	// The stream outlives ctx, which only bounds opening it.
@@ -246,7 +252,10 @@ func (w *Workspace) release() error {
 // [Workspace.ViewSession], or for every session until one is set.
 //
 // While the Workspace is reconnecting, Events waits for the stream to be
-// back, so that a subscription never starts in the middle of a gap.
+// back, so that a subscription never starts in the middle of a gap. The
+// first subscription after the stream opens or reconnects also gets what
+// arrived before it, such as the session each client views and the host
+// theme, which the server sends as the stream opens.
 func (w *Workspace) Events(ctx context.Context) (<-chan Event, error) {
 	s := &subscriber{in: make(chan Event, subscriberBuffer)}
 	for {
@@ -263,6 +272,12 @@ func (w *Workspace) Events(ctx context.Context) (<-chan Event, error) {
 		select {
 		case <-up:
 			w.subs[s] = struct{}{}
+			if w.fresh {
+				for _, ev := range w.early {
+					s.in <- ev
+				}
+				w.early, w.fresh = nil, false
+			}
 			w.mu.Unlock()
 		default:
 			w.mu.Unlock()
@@ -696,6 +711,9 @@ func (w *Workspace) read(body io.Reader) {
 func (w *Workspace) dispatch(ev Event) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.fresh && len(w.early) < subscriberBuffer {
+		w.early = append(w.early, ev)
+	}
 	for s := range w.subs {
 		select {
 		case s.in <- ev:
@@ -715,6 +733,7 @@ func (w *Workspace) endSubscribers() {
 		close(s.in)
 	}
 	clear(w.subs)
+	w.early, w.fresh = nil, true
 	select {
 	case <-w.up:
 		w.up = make(chan struct{})

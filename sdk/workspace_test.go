@@ -480,3 +480,44 @@ func TestWorkspaces(t *testing.T) {
 		t.Fatal("a cut-off list decoded")
 	}
 }
+
+// Events the server sends as the stream opens, before anyone subscribed,
+// reach the first subscriber.
+func TestEventsGetsEarlyEvents(t *testing.T) {
+	t.Parallel()
+	f := newFakeServer(t)
+	f.events <- event("client_session", map[string]any{"client_id": "other", "session_id": "s1"})
+	c := f.start()
+	ws, err := c.AttachWorkspace(context.Background(), "ws1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Let the stream deliver the event before subscribing.
+	time.Sleep(100 * time.Millisecond)
+	first, err := ws.Events(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-first:
+		if e, ok := ev.(ClientSessionEvent); !ok || e.ClientID != "other" {
+			t.Fatalf("got %#v", ev)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the early event was lost")
+	}
+	// A later subscriber starts from now.
+	second, err := ws.Events(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.events <- event("tool_progress", map[string]any{"output": "now"})
+	select {
+	case ev := <-second:
+		if p, ok := ev.(ToolProgressEvent); !ok || p.Output != "now" {
+			t.Fatalf("second subscriber got %#v first", ev)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no event")
+	}
+}

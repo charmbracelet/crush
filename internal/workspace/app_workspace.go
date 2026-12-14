@@ -23,6 +23,7 @@ import (
 	"github.com/charmbracelet/crush/internal/pinentry"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/skills"
@@ -131,7 +132,9 @@ func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, comm
 	var persist shell.PersistFunc
 	if sessionID != "" {
 		persist = func(cmd, output string, exitCode int) error {
-			return shell.PersistOutput(ctx, w.app.Messages, sessionID, cmd, output, exitCode, w.store.Config().Options.DataDirectory)
+			opts := w.store.Config().Options
+			ctx := redact.WithEnabled(ctx, opts.SecretsRedacted())
+			return shell.PersistOutput(ctx, w.app.Messages, sessionID, cmd, output, exitCode, opts.DataDirectory)
 		}
 	}
 
@@ -380,7 +383,9 @@ func (w *AppWorkspace) SSHCancel(id string) bool {
 // -- Terminal --
 
 func (w *AppWorkspace) PersistShellCommand(ctx context.Context, sessionID, command, output string, exitCode int) error {
-	return shell.PersistOutput(ctx, w.app.Messages, sessionID, command, output, exitCode, w.store.Config().Options.DataDirectory)
+	opts := w.store.Config().Options
+	ctx = redact.WithEnabled(ctx, opts.SecretsRedacted())
+	return shell.PersistOutput(ctx, w.app.Messages, sessionID, command, output, exitCode, opts.DataDirectory)
 }
 
 // -- FileTracker --

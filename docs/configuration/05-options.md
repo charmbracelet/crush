@@ -29,6 +29,8 @@ Boolean Keys:
                                  git configuration (default true)
   save-plans                     save finished plans to .crush/plans
                                  (default true)
+  redact-secrets                 hide API keys, tokens, and passwords from
+                                 the model (default true)
   cache-warming                  keep the prompt cache warm during long tool
                                  runs (default false)
   metrics                        send anonymous usage metrics
@@ -109,6 +111,9 @@ A few details worth knowing:
 - `subagents false` removes the tools agents use to start and manage other
   agents (`agent`, `agent_dispatch`, `agent_send`, `agent_status`,
   `agent_stop`, and `agentic_fetch`).
+- `redact-secrets false` sends tool output, `!` commands, and attachments to
+  the model without hiding the secrets in them. See
+  [Secret Redaction](/advanced/secret-redaction).
 - `default-providers false` ignores every built-in provider, so each provider
   must be fully defined in your config, with its base URL, models, and API key.
 - `data-directory` is resolved against the working directory when it's
@@ -139,6 +144,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option progress`                    | `options.progress`                          |
 | `option pinentry-integrated`         | `options.pinentry_integrated`               |
 | `option save-plans`                 | `options.save_plans`                        |
+| `option redact-secrets`              | `options.redact_secrets`                    |
 | `option cache-warming`               | `options.cache_warming`                     |
 | `option metrics false`               | `options.disable_metrics: true`             |
 | `option auto-summarize false`        | `options.disable_auto_summarize: true`      |

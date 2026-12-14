@@ -19,6 +19,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/redact"
 )
 
 type EditParams struct {
@@ -114,6 +115,10 @@ func createNewFile(edit editContext, filePath, content string, call fantasy.Tool
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("file already exists: %s", filePath)), nil
 	} else if !os.IsNotExist(err) {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to access file: %s", err)), nil
+	}
+
+	if err := restoreSecrets(edit.ctx, "", &content); err != nil {
+		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}
 
 	sessionID := GetSessionFromContext(edit.ctx)
@@ -212,6 +217,21 @@ func findAndReplace(content, old, new string, replaceAll bool) (string, bool, er
 		return result, true, nil
 	}
 	return "", false, notFoundError(content, old)
+}
+
+// restoreSecrets puts back, in each of texts, the secrets of content that
+// the model only saw as redaction placeholders, so edits it copied from
+// redacted output apply to the real file.
+func restoreSecrets(ctx context.Context, content string, texts ...*string) error {
+	restore := redact.Restorer(ctx, content)
+	for _, t := range texts {
+		restored, err := restore(*t)
+		if err != nil {
+			return err
+		}
+		*t = restored
+	}
+	return nil
 }
 
 // withWhitespaceNote appends the whitespace auto-correction note to a tool
@@ -313,8 +333,14 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 		return resp, nil
 	}
 
+	if err := restoreSecrets(edit.ctx, oldContent, &oldString); err != nil {
+		return fantasy.NewTextErrorResponse(err.Error()), nil
+	}
 	newContent, whitespaceCorrected, err := findAndReplace(oldContent, oldString, "", replaceAll)
 	if err != nil {
+		return fantasy.NewTextErrorResponse(err.Error()), nil
+	}
+	if err := redact.Exposes(edit.ctx, oldContent, newContent); err != nil {
 		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}
 
@@ -382,12 +408,18 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 		return resp, nil
 	}
 
+	if err := restoreSecrets(edit.ctx, oldContent, &oldString, &newString); err != nil {
+		return fantasy.NewTextErrorResponse(err.Error()), nil
+	}
 	result, whitespaceCorrected, err := findAndReplace(oldContent, oldString, newString, replaceAll)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}
 	if result == oldContent {
 		return fantasy.NewTextErrorResponse("new content is the same as old content. No changes made."), nil
+	}
+	if err := redact.Exposes(edit.ctx, oldContent, result); err != nil {
+		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}
 
 	_, additions, removals := diff.GenerateDiff(

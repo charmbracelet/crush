@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 
 	"charm.land/fantasy"
@@ -16,6 +17,7 @@ import (
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/redact"
 )
 
 type MultiEditOperation struct {
@@ -159,7 +161,12 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to access file: %s", err)), nil
 	}
 
-	currentContent, failedEdits, whitespaceCorrected := applyEditsToContent(firstEdit.NewString, params.Edits[1:], 1)
+	edits, err := restoreEditSecrets(edit.ctx, "", params.Edits)
+	if err != nil {
+		return fantasy.NewTextErrorResponse(err.Error()), nil
+	}
+	currentContent, failedEdits, whitespaceCorrected := applyEditsToContent(edits[0].NewString, edits[1:], 1)
+	failedEdits = asWritten(failedEdits, params.Edits)
 
 	// Get session and message IDs
 	sessionID := GetSessionFromContext(edit.ctx)
@@ -252,7 +259,12 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 		return resp, nil
 	}
 
-	currentContent, failedEdits, whitespaceCorrected := applyEditsToContent(oldContent, params.Edits, 0)
+	edits, err := restoreEditSecrets(edit.ctx, oldContent, params.Edits)
+	if err != nil {
+		return fantasy.NewTextErrorResponse(err.Error()), nil
+	}
+	currentContent, failedEdits, whitespaceCorrected := applyEditsToContent(oldContent, edits, 0)
+	failedEdits = asWritten(failedEdits, params.Edits)
 
 	// Check if content actually changed
 	if oldContent == currentContent {
@@ -267,6 +279,9 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 			), nil
 		}
 		return fantasy.NewTextErrorResponse("no changes made - all edits resulted in identical content"), nil
+	}
+	if err := redact.Exposes(edit.ctx, oldContent, currentContent); err != nil {
+		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}
 
 	// Generate diff and check permissions
@@ -335,6 +350,32 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 			EditsFailed:  failedEdits,
 		},
 	), nil
+}
+
+// restoreEditSecrets returns a copy of edits with the secrets of content
+// that they only name by their redaction placeholders put back.
+func restoreEditSecrets(ctx context.Context, content string, edits []MultiEditOperation) ([]MultiEditOperation, error) {
+	restore := redact.Restorer(ctx, content)
+	restored := slices.Clone(edits)
+	for i := range restored {
+		for _, t := range []*string{&restored[i].OldString, &restored[i].NewString} {
+			v, err := restore(*t)
+			if err != nil {
+				return nil, err
+			}
+			*t = v
+		}
+	}
+	return restored, nil
+}
+
+// asWritten reports failed edits as the model wrote them, placeholders and
+// all, so restored secrets stay out of the metadata.
+func asWritten(failed []FailedEdit, edits []MultiEditOperation) []FailedEdit {
+	for i, f := range failed {
+		failed[i].Edit = edits[f.Index-1]
+	}
+	return failed
 }
 
 // applyEditToContent applies a single edit, reporting whether it only matched

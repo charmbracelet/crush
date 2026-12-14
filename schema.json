@@ -997,6 +997,11 @@
           "description": "Automatically setup LSPs based on root markers",
           "default": true
         },
+        "redact_secrets": {
+          "type": "boolean",
+          "description": "Hide API keys, tokens, passwords, and private keys found in tool output, shell commands, and attachments before they reach the model",
+          "default": true
+        },
         "progress": {
           "type": "boolean",
           "description": "Show indeterminate progress updates during long operations",

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -31,8 +32,9 @@ type Client struct {
 	id      string
 	http    *http.Client
 
-	mu     sync.Mutex
-	closed bool
+	mu         sync.Mutex
+	closed     bool
+	workspaces map[*Workspace]struct{}
 }
 
 // Connect connects to a running Crush server at host, such as
@@ -63,10 +65,11 @@ func newClient(host string) (*Client, error) {
 		return nil, err
 	}
 	c := &Client{
-		host:    host,
-		network: network,
-		addr:    addr,
-		id:      newID(),
+		host:       host,
+		network:    network,
+		addr:       addr,
+		id:         newID(),
+		workspaces: make(map[*Workspace]struct{}),
 	}
 	c.http = &http.Client{Transport: &http.Transport{
 		DialContext:        c.dial,
@@ -102,8 +105,8 @@ func (c *Client) Version(ctx context.Context) (VersionInfo, error) {
 	return v, err
 }
 
-// Close tells the server the Client is gone. Closing an already closed
-// Client does nothing.
+// Close closes every workspace the Client opened and tells the server the
+// Client is gone. Closing an already closed Client does nothing.
 func (c *Client) Close() error {
 	c.mu.Lock()
 	if c.closed {
@@ -111,13 +114,21 @@ func (c *Client) Close() error {
 		return nil
 	}
 	c.closed = true
+	open := make([]*Workspace, 0, len(c.workspaces))
+	for w := range c.workspaces {
+		open = append(open, w)
+	}
 	c.mu.Unlock()
 
 	var errs []error
+	for _, w := range open {
+		errs = append(errs, w.Close())
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	// Retiring releases every claim the Client holds on the server.
-	if err := c.do(ctx, http.MethodDelete, "/clients/"+c.id, nil, nil, nil); err != nil && !errors.Is(err, ErrNotFound) {
+	// Retiring releases every claim the Client holds, including those of
+	// a workspace whose close failed above.
+	if err := c.optional(ctx, "retire client", http.MethodDelete, "/clients/"+c.id, nil, nil, nil); err != nil && !errors.Is(err, ErrNotFound) {
 		errs = append(errs, err)
 	}
 	c.http.CloseIdleConnections()
@@ -208,15 +219,43 @@ func (c *Client) send(ctx context.Context, method, path string, query url.Values
 
 // readAPIError turns an error response into an [*APIError]. The server
 // answers errors as {"message": "..."}; anything else is kept as text.
+//
+// The server's handlers answer in JSON, while its router answers a route
+// it does not have with a plain 404 or 405, which is how a server that
+// predates a feature shows it.
 func readAPIError(rsp *http.Response) error {
 	b, _ := io.ReadAll(io.LimitReader(rsp.Body, 64<<10))
 	var body struct {
 		Message string `json:"message"`
 	}
-	if json.Unmarshal(b, &body) != nil || body.Message == "" {
+	isJSON := json.Unmarshal(b, &body) == nil && body.Message != ""
+	if !isJSON {
 		body.Message = strings.TrimSpace(string(b))
 	}
-	return &APIError{StatusCode: rsp.StatusCode, Message: body.Message}
+	return &APIError{
+		StatusCode: rsp.StatusCode,
+		Message:    body.Message,
+		unsupported: !isJSON && (rsp.StatusCode == http.StatusNotFound ||
+			rsp.StatusCode == http.StatusMethodNotAllowed),
+	}
+}
+
+// optional sends a request for a feature older servers may lack. If the
+// server does not support it, the request is skipped: it is logged at
+// debug level and optional returns nil.
+func (c *Client) optional(ctx context.Context, feature, method, path string, query url.Values, in, out any) error {
+	err := c.do(ctx, method, path, query, in, out)
+	if errors.Is(err, ErrUnsupported) {
+		logUnsupported(feature)
+		return nil
+	}
+	return err
+}
+
+// logUnsupported notes a feature the server does not support. Logging goes
+// to [slog.Default], at debug level.
+func logUnsupported(feature string) {
+	slog.Debug("Crush SDK: feature not supported by the current server, skipping", "feature", feature)
 }
 
 // newID returns a random version 4 UUID, the form the server requires for

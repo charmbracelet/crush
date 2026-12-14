@@ -11,6 +11,12 @@ var (
 	// call named does not exist on the server. Match it with [errors.Is].
 	ErrNotFound = errors.New("crush: not found")
 
+	// ErrUnsupported reports a call the server does not know, because it
+	// predates the feature. Optional features, such as
+	// [Workspace.ViewSession] or [Workspace.SetHostContext], are skipped
+	// with a debug log instead of failing with it.
+	ErrUnsupported = errors.New("crush: not supported by this server")
+
 	// ErrClosed reports a call on a [Client] or [Workspace] that has been
 	// closed.
 	ErrClosed = errors.New("crush: closed")
@@ -35,6 +41,9 @@ type APIError struct {
 	StatusCode int
 	// Message is the server's explanation.
 	Message string
+
+	// unsupported is set when the server has no such endpoint at all.
+	unsupported bool
 }
 
 // Error implements the error interface.
@@ -45,7 +54,14 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("crush: %s (%d)", e.Message, e.StatusCode)
 }
 
-// Is makes a 404 response match [ErrNotFound].
+// Is matches [ErrUnsupported] for an endpoint the server lacks, and
+// [ErrNotFound] for a missing resource.
 func (e *APIError) Is(target error) bool {
-	return target == ErrNotFound && e.StatusCode == http.StatusNotFound
+	switch target {
+	case ErrUnsupported:
+		return e.unsupported
+	case ErrNotFound:
+		return !e.unsupported && e.StatusCode == http.StatusNotFound
+	}
+	return false
 }

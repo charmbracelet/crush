@@ -19,6 +19,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/redact"
 )
 
 //go:embed write.md
@@ -92,6 +93,9 @@ func NewWriteTool(
 				oldBytes, readErr := os.ReadFile(filePath)
 				if readErr == nil {
 					oldContent = string(oldBytes)
+				}
+				if redact.AddsPlaceholder(oldContent, params.Content) {
+					return fantasy.NewTextErrorResponse(redact.WriteBackError), nil
 				}
 			}
 

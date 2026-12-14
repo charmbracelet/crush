@@ -8,6 +8,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/shell"
 )
 
@@ -38,7 +39,7 @@ func jobReport(job *shell.BackgroundShell, spillDir string) message.SubAgentRepo
 	}
 	return message.SubAgentReport{
 		Label:  tools.JobLabel(job),
-		Output: fmt.Sprintf("Command: %s\n%s\n\n%s", job.Command, outcome, result.Text),
+		Output: redact.Secrets(fmt.Sprintf("Command: %s\n%s\n\n%s", job.Command, outcome, result.Text)),
 		Failed: result.Failed,
 		Job:    job.ID,
 	}

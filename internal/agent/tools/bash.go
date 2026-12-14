@@ -21,6 +21,7 @@ import (
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/shell"
 )
 
@@ -573,6 +574,9 @@ func TruncateOutput(content, spillDir string) string {
 	if ansi.StringWidth(content) <= MaxOutputLength {
 		return content
 	}
+	// Hide secrets before cutting, which would leave pieces too short to
+	// recognize, and before spilling, which the agent can read back.
+	content = redact.Secrets(content)
 
 	halfLength := MaxOutputLength / 2
 	start := ansi.Truncate(content, halfLength, "")

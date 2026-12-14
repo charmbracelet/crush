@@ -17,6 +17,7 @@ import (
 	"charm.land/fantasy/providers/google"
 	"charm.land/fantasy/providers/openai"
 	"github.com/charmbracelet/crush/internal/mcpname"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -737,9 +738,10 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 				text = reportText
 			}
 		}
-		// Include bang-mode shell commands as context for the agent.
+		// Include bang-mode shell commands as context for the agent, with
+		// secrets hidden only here so the user still sees the real output.
 		for _, sc := range m.ShellCommands() {
-			shellText := fmt.Sprintf("$ %s\n%s\n(exit code %d)", sc.Command, ansi.Strip(sc.Output), sc.ExitCode)
+			shellText := redact.Secrets(fmt.Sprintf("$ %s\n%s\n(exit code %d)", sc.Command, ansi.Strip(sc.Output), sc.ExitCode))
 			if text != "" {
 				text += "\n\n" + shellText
 			} else {

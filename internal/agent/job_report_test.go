@@ -50,3 +50,12 @@ func TestJobReport(t *testing.T) {
 		require.True(t, strings.HasSuffix(report.Output, "no output"), report.Output)
 	})
 }
+
+func TestJobReportHidesSecrets(t *testing.T) {
+	t.Parallel()
+
+	token := fake("ghp_", 36)
+	report := jobReport(finishedJob(t, "echo GITHUB_TOKEN="+token, "leak"), t.TempDir())
+	require.NotContains(t, report.Output, token)
+	require.Contains(t, report.Output, "GITHUB_TOKEN=[REDACTED:github-token]")
+}

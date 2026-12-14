@@ -2,11 +2,13 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/shell"
 )
 
@@ -17,15 +19,16 @@ import (
 // model's context window for good.
 const maxToolResultBytes = 256 << 10
 
-// cappedTool bounds the content returned by the wrapped tool.
+// cappedTool hides secrets in, then bounds, the content returned by the
+// wrapped tool.
 type cappedTool struct {
 	fantasy.AgentTool
 	spillDir string
 }
 
-// capToolResults wraps each tool so its result is bounded before it
-// reaches the model. Wrapping happens after channel and MCP filtering,
-// which identify MCP tools by their concrete type.
+// capToolResults wraps each tool so its result is free of secrets and
+// bounded before it reaches the model. Wrapping happens after channel and
+// MCP filtering, which identify MCP tools by their concrete type.
 func capToolResults(agentTools []fantasy.AgentTool, spillDir string) []fantasy.AgentTool {
 	if len(agentTools) == 0 {
 		return agentTools
@@ -39,7 +42,15 @@ func capToolResults(agentTools []fantasy.AgentTool, spillDir string) []fantasy.A
 
 func (t *cappedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 	resp, err := t.AgentTool.Run(ctx, call)
-	resp.Content = capToolResult(resp.Content, t.spillDir)
+	// Secrets go before capping so a cut never leaves part of one behind,
+	// and the spilled file the agent can read back holds none either.
+	resp.Content = capToolResult(redact.Secrets(resp.Content), t.spillDir)
+	// The model also sees the text of a returned error.
+	if err != nil {
+		if msg := redact.Secrets(err.Error()); msg != err.Error() {
+			err = errors.New(msg)
+		}
+	}
 	return resp, err
 }
 

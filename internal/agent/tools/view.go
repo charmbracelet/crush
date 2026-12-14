@@ -22,6 +22,7 @@ import (
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/skills"
 )
 
@@ -327,6 +328,9 @@ func readTextFile(filePath string, offset, limit, maxContentSize int) (string, b
 		lineText = strings.TrimSuffix(lineText, "\n")
 		lineText = strings.TrimSuffix(lineText, "\r")
 		if len(lineText) > MaxLineLength {
+			// Hide secrets before the cut can leave a piece too short
+			// to recognize.
+			lineText, _ = redact.Hide(lineText)
 			// Truncate at a rune boundary to avoid splitting
 			// multi-byte characters.
 			lineText = strings.ToValidUTF8(lineText[:MaxLineLength], "") + "..."

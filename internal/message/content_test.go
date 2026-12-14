@@ -330,3 +330,18 @@ func TestReasoningStatesAreDistinct(t *testing.T) {
 	require.False(t, msg.IsStreamingReasoning(), "the reasoning block closed")
 	require.True(t, msg.HasReasoningAwaitingAnswer(), "but no answer has arrived yet")
 }
+
+func TestToAIMessage_ShellCommandHidesSecrets(t *testing.T) {
+	t.Parallel()
+
+	token := "ghp_" + strings.Repeat("a1B2", 9)
+	msg := &Message{Role: User, Parts: []ContentPart{ShellCommand{Command: "cat .env", Output: "GITHUB_TOKEN=" + token}}}
+
+	messages := msg.ToAIMessage()
+	require.Len(t, messages, 1)
+	text, ok := messages[0].Content[0].(fantasy.TextPart)
+	require.True(t, ok)
+	require.NotContains(t, text.Text, token)
+	require.Contains(t, text.Text, "GITHUB_TOKEN=[REDACTED:github-token]")
+	require.Equal(t, "GITHUB_TOKEN="+token, msg.ShellCommands()[0].Output, "the stored output the user sees is untouched")
+}

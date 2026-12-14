@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/redact"
 )
 
 type MultiEditOperation struct {
@@ -267,6 +268,9 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 			), nil
 		}
 		return fantasy.NewTextErrorResponse("no changes made - all edits resulted in identical content"), nil
+	}
+	if redact.AddsPlaceholder(oldContent, currentContent) {
+		return fantasy.NewTextErrorResponse(redact.WriteBackError), nil
 	}
 
 	// Generate diff and check permissions

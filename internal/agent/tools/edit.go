@@ -19,6 +19,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/redact"
 )
 
 type EditParams struct {
@@ -388,6 +389,9 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 	}
 	if result == oldContent {
 		return fantasy.NewTextErrorResponse("new content is the same as old content. No changes made."), nil
+	}
+	if redact.AddsPlaceholder(oldContent, result) {
+		return fantasy.NewTextErrorResponse(redact.WriteBackError), nil
 	}
 
 	_, additions, removals := diff.GenerateDiff(

@@ -428,7 +428,8 @@ func (w *Workspace) CancelQuestion(ctx context.Context, requestID string) error 
 }
 
 // SetHostContext tells the agent what the host application has in view.
-// The zero HostContext clears it. Servers without the feature ignore it.
+// The zero HostContext clears it. It fails until the agent is ready (see
+// [Workspace.Agent]). Servers without the feature ignore it.
 func (w *Workspace) SetHostContext(ctx context.Context, hc HostContext) error {
 	return w.c.optional(ctx, "host context", http.MethodPost, w.route("/host-context"), nil, hc, nil)
 }

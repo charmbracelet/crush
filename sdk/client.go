@@ -31,6 +31,7 @@ type Client struct {
 	addr    string
 	id      string
 	http    *http.Client
+	server  *embeddedServer // Set when the Client owns its server.
 
 	mu         sync.Mutex
 	closed     bool
@@ -106,7 +107,8 @@ func (c *Client) Version(ctx context.Context) (VersionInfo, error) {
 }
 
 // Close closes every workspace the Client opened and tells the server the
-// Client is gone. Closing an already closed Client does nothing.
+// Client is gone. A Client from [StartServer] also stops its server.
+// Closing an already closed Client does nothing.
 func (c *Client) Close() error {
 	c.mu.Lock()
 	if c.closed {
@@ -130,6 +132,11 @@ func (c *Client) Close() error {
 	// a workspace whose close failed above.
 	if err := c.optional(ctx, "retire client", http.MethodDelete, "/clients/"+c.id, nil, nil, nil); err != nil && !errors.Is(err, ErrNotFound) {
 		errs = append(errs, err)
+	}
+	if c.server != nil {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		errs = append(errs, c.server.stop(stopCtx, c))
 	}
 	c.http.CloseIdleConnections()
 	return errors.Join(errs...)

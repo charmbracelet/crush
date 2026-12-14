@@ -11,7 +11,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/tools"
-	"github.com/charmbracelet/crush/internal/client"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -52,7 +51,11 @@ func TestClientWorkspace_RunsAgentTerminals(t *testing.T) {
 	ctx := t.Context()
 
 	cwd := t.TempDir()
-	c := rt.newClient(t, cwd)
+	// The editor client below must sort before this one.
+	c, editor := rt.newClient(t, cwd), rt.newClient(t, cwd)
+	if c.ClientID() < editor.ClientID() {
+		c, editor = editor, c
+	}
 	wsProto, err := c.CreateWorkspace(ctx, proto.Workspace{Path: cwd, DataDir: t.TempDir()})
 	require.NoError(t, err)
 
@@ -72,14 +75,6 @@ func TestClientWorkspace_RunsAgentTerminals(t *testing.T) {
 
 	// The editor plugin: an API client of the same workspace that follows
 	// the TUI's session but knows nothing about terminals.
-	var editor *client.Client
-	for range 64 {
-		editor = rt.newClient(t, cwd)
-		if editor.ClientID() < c.ClientID() {
-			break
-		}
-	}
-	require.Less(t, editor.ClientID(), c.ClientID())
 	_, err = editor.CreateWorkspace(ctx, proto.Workspace{Path: cwd, DataDir: wsProto.DataDir})
 	require.NoError(t, err)
 	_, err = editor.SubscribeEvents(ctx, wsProto.ID)

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"image"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -440,7 +441,10 @@ func TestFirstRunDialogFront(t *testing.T) {
 	require.False(t, u.firstRunDialogFront(), "with no dialog open the card shows")
 }
 
-func TestWorkspaceStatusIsHiddenDuringFirstRun(t *testing.T) {
+// The LSP, MCP and skills columns stay off the landing page only until a
+// provider is set up. A project without a context file still gets them,
+// next to the /init hint.
+func TestWorkspaceStatusShowsOnceAProviderIsSetUp(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -450,8 +454,8 @@ func TestWorkspaceStatusIsHiddenDuringFirstRun(t *testing.T) {
 		want       bool
 	}{
 		{"no provider yet", true, false, false},
-		{"provider set up, project needs /init", false, true, false},
 		{"nothing set up and a new project", true, true, false},
+		{"provider set up, project needs /init", false, true, true},
 		{"settled in", false, false, true},
 	}
 	for _, tt := range tests {
@@ -459,9 +463,14 @@ func TestWorkspaceStatusIsHiddenDuringFirstRun(t *testing.T) {
 			t.Parallel()
 
 			u := newFirstRunTestUI(t, emptyConfig())
+			u.layout.main = image.Rect(0, 0, 100, 30)
 			u.firstRun.noProvider = tt.noProvider
 			u.firstRun.needsInit = tt.needsInit
-			require.Equal(t, tt.want, u.showsWorkspaceStatus())
+			view := ansi.Strip(u.landingView())
+			require.Equal(t, tt.want, strings.Contains(view, "LSPs"), view)
+			if !tt.noProvider {
+				require.Equal(t, tt.needsInit, strings.Contains(view, "/init"), view)
+			}
 		})
 	}
 }

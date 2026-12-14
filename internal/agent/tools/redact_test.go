@@ -3,6 +3,8 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -174,4 +176,51 @@ func TestMultiEditFailureKeepsPlaceholders(t *testing.T) {
 	require.True(t, resp.IsError)
 	require.NotContains(t, resp.Metadata, "hunter2hunter2")
 	require.Contains(t, resp.Metadata, "[REDACTED:secret#")
+}
+
+// TestCutsNeverLeavePartOfASecret verifies the job list and fetch hide a
+// secret before cutting, so a cut through one leaves no visible piece.
+func TestCutsNeverLeavePartOfASecret(t *testing.T) {
+	t.Parallel()
+	token := "ghp_" + strings.Repeat("a1B2", 9)
+
+	t.Run("job list command", func(t *testing.T) {
+		t.Parallel()
+		// The token straddles the listing's width.
+		cmd := strings.Repeat("x", maxJobListCommandWidth-30) + " TOKEN=" + token
+		require.NotContains(t, jobListCommand(t.Context(), JobListEntry{Command: cmd}), "ghp_")
+	})
+
+	t.Run("fetched page", func(t *testing.T) {
+		t.Parallel()
+		// A bare token, with no key name for the generic rule to catch,
+		// straddles the fetch size limit, in text and in one long line.
+		body := strings.Repeat("x ", (MaxFetchSize-20)/2) + token + strings.Repeat(" y", 4<<10)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		defer server.Close()
+		resp, err := runFetchTool(t, server.Client(), server.URL)
+		require.NoError(t, err)
+		require.NotContains(t, resp.Content, "ghp_")
+		require.Contains(t, resp.Content, "[Content truncated")
+		require.LessOrEqual(t, len(resp.Content), MaxFetchSize+64)
+	})
+}
+
+// TestFetchShortTextFromALargePageIsNotTruncated verifies reading past the
+// size limit, to hide a straddling secret, does not mark a page truncated
+// when the text extracted from it is short.
+func TestFetchShortTextFromALargePageIsNotTruncated(t *testing.T) {
+	t.Parallel()
+	page := "<html><head><script>" + strings.Repeat("var x = 1;\n", MaxFetchSize/8) +
+		"</script></head><body><p>John Doe</p></body></html>"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(page))
+	}))
+	defer server.Close()
+	resp, err := runFetchTool(t, server.Client(), server.URL)
+	require.NoError(t, err)
+	require.NotContains(t, resp.Content, "[Content truncated")
 }

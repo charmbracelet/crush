@@ -656,6 +656,7 @@ func (w *Workspace) stream(ctx context.Context, rsp *http.Response) {
 			continue
 		}
 		backoff = 0
+		w.c.probeAgain()
 		w.mu.Lock()
 		viewing := w.viewing
 		w.mu.Unlock()

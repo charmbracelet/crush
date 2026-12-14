@@ -521,3 +521,41 @@ func TestEventsGetsEarlyEvents(t *testing.T) {
 		t.Fatal("no event")
 	}
 }
+
+// A feature the server lacks is asked for once, not on every call.
+func TestUnsupportedFeatureIsAskedOnce(t *testing.T) {
+	t.Parallel()
+	f := newFakeServer(t)
+	var tries atomic.Int32
+	f.mux.HandleFunc("POST /v1/workspaces/ws1/theme", func(w http.ResponseWriter, _ *http.Request) {
+		tries.Add(1)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	})
+	c := f.start()
+	ws, err := c.OpenWorkspace(context.Background(), t.TempDir(), WorkspaceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if err := ws.SetTheme(context.Background(), &HostTheme{Name: "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := tries.Load(); n != 1 {
+		t.Fatalf("asked %d times, want 1", n)
+	}
+	// A reconnected stream may lead to a newer server: ask it again.
+	f.drop <- struct{}{}
+	for f.conns.Load() < 2 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := ws.Events(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SetTheme(context.Background(), &HostTheme{Name: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := tries.Load(); n != 2 {
+		t.Fatalf("asked %d times after reconnecting, want 2", n)
+	}
+}

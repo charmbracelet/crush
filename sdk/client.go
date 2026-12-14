@@ -33,9 +33,10 @@ type Client struct {
 	http    *http.Client
 	server  *embeddedServer // Set when the Client owns its server.
 
-	mu         sync.Mutex
-	closed     bool
-	workspaces map[*Workspace]struct{}
+	mu          sync.Mutex
+	closed      bool
+	workspaces  map[*Workspace]struct{}
+	unsupported map[string]bool // Features the server turned out to lack.
 }
 
 // Connect connects to a running Crush server at host, such as
@@ -66,11 +67,12 @@ func newClient(host string) (*Client, error) {
 		return nil, err
 	}
 	c := &Client{
-		host:       host,
-		network:    network,
-		addr:       addr,
-		id:         newID(),
-		workspaces: make(map[*Workspace]struct{}),
+		host:        host,
+		network:     network,
+		addr:        addr,
+		id:          newID(),
+		workspaces:  make(map[*Workspace]struct{}),
+		unsupported: make(map[string]bool),
 	}
 	c.http = &http.Client{Transport: &http.Transport{
 		DialContext:        c.dial,
@@ -254,21 +256,34 @@ func readAPIError(rsp *http.Response) error {
 }
 
 // optional sends a request for a feature older servers may lack. If the
-// server does not support it, the request is skipped: it is logged at
-// debug level and optional returns nil.
+// server does not support it, the request is skipped and optional returns
+// nil. That is logged at debug level, to [slog.Default], and later requests
+// for the feature are not sent at all, until a workspace stream reconnects
+// to what may be a newer server.
 func (c *Client) optional(ctx context.Context, feature, method, path string, query url.Values, in, out any) error {
-	err := c.do(ctx, method, path, query, in, out)
-	if errors.Is(err, ErrUnsupported) {
-		logUnsupported(feature)
+	c.mu.Lock()
+	skip := c.unsupported[feature]
+	c.mu.Unlock()
+	if skip {
 		return nil
 	}
-	return err
+	err := c.do(ctx, method, path, query, in, out)
+	if !errors.Is(err, ErrUnsupported) {
+		return err
+	}
+	slog.Debug("Crush SDK: feature not supported by the current server, skipping", "feature", feature)
+	c.mu.Lock()
+	c.unsupported[feature] = true
+	c.mu.Unlock()
+	return nil
 }
 
-// logUnsupported notes a feature the server does not support. Logging goes
-// to [slog.Default], at debug level.
-func logUnsupported(feature string) {
-	slog.Debug("Crush SDK: feature not supported by the current server, skipping", "feature", feature)
+// probeAgain forgets which features the server lacked, for a server that
+// may have been replaced.
+func (c *Client) probeAgain() {
+	c.mu.Lock()
+	clear(c.unsupported)
+	c.mu.Unlock()
 }
 
 // newID returns a random version 4 UUID, the form the server requires for

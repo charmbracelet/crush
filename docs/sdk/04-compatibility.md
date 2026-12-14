@@ -27,7 +27,9 @@ when the server is older or newer than it:
 
 - **Features the server doesn't have are skipped.** If a server predates a
   feature, the SDK leaves it out instead of failing. Your program keeps going,
-  and the SDK logs it at debug level through `log/slog`. This applies to
+  and the SDK logs it at debug level through `log/slog`. After that the client
+  doesn't send the call again until a workspace reconnects, maybe to a newer
+  server. This applies to
   `ViewSession`, `SetHostContext`, `AddNote`, `SetTheme`, `AutoApprove`, and to
   letting the server know the client is gone on `Close`.
 - **Permission requests go back as they came.** `AnswerPermission` returns the

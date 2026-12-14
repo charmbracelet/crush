@@ -100,7 +100,9 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 	for _, p := range aux.Parts {
 		part, err := decodePart(p.Type, p.Data)
 		if err != nil {
-			return err
+			// One part in a shape this SDK does not expect must not cost
+			// the rest of the message.
+			part = UnknownPart{Type: p.Type, Data: p.Data}
 		}
 		m.Parts = append(m.Parts, part)
 	}
@@ -163,7 +165,7 @@ type FinishPart struct {
 }
 
 // UnknownPart is a part this SDK version does not model, such as an
-// image or a part added by a newer server.
+// image or a part added by a newer server, or one it could not decode.
 type UnknownPart struct {
 	Type string
 	Data json.RawMessage

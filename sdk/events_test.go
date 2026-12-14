@@ -72,4 +72,15 @@ func TestDecodeEvent(t *testing.T) {
 	if e, ok := ev.(PermissionResolvedEvent); !ok || !e.Cancelled {
 		t.Errorf("cancelled permission notification decoded as %#v", ev)
 	}
+
+	// A part that does not decode is kept as unknown, with the rest.
+	ev, err = decodeEvent([]byte(`{"type":"message","payload":{"type":"updated","payload":{"id":"m","parts":[{"type":"text","data":{"text":7}},{"type":"text","data":{"text":"ok"}}]}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := ev.(MessageEvent).Message; len(m.Parts) != 2 || m.Text() != "ok" {
+		t.Errorf("message with a bad part decoded as %#v", m)
+	} else if u, ok := m.Parts[0].(UnknownPart); !ok || u.Type != "text" {
+		t.Errorf("bad part decoded as %#v", m.Parts[0])
+	}
 }

@@ -97,3 +97,32 @@ func TestInstallChannelSSEFilterWithoutTransport(t *testing.T) {
 	require.True(t, ok, "expected *channelSSEFilter, got %T", tr.HTTPClient.Transport)
 	require.Same(t, http.DefaultTransport, filter.inner)
 }
+
+// TestInstallChannelSSEFilterIdempotent proves repeated installs, which is
+// what happens on every Connect of a channel-enabled transport, keep a single
+// filter around the originally configured transport instead of nesting one
+// more layer per reconnect.
+func TestInstallChannelSSEFilterIdempotent(t *testing.T) {
+	inner := &recordingTransport{}
+	base := &http.Client{Transport: inner, Timeout: time.Second}
+	tr := &mcp.StreamableClientTransport{Endpoint: "http://127.0.0.1:1/mcp", HTTPClient: base}
+	gate := newChannelGate()
+
+	for i := 0; i < 3; i++ {
+		installChannelSSEFilter(tr, "chan", gate)
+	}
+
+	client := tr.HTTPClient
+	filter, ok := client.Transport.(*channelSSEFilter)
+	require.True(t, ok, "expected *channelSSEFilter, got %T", client.Transport)
+	require.Same(t, inner, filter.inner, "the filter must not be wrapped around a previous filter")
+	require.Equal(t, time.Second, client.Timeout)
+	require.Same(t, base.Transport, inner, "the original client must be left untouched")
+
+	// A request still passes through exactly one filter to the inner transport.
+	req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:1/mcp", nil)
+	require.NoError(t, err)
+	req.Header.Set("Accept", "text/event-stream")
+	_, _ = client.Do(req)
+	require.Equal(t, inner.calls, 1, "one request must reach the configured transport once")
+}

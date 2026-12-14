@@ -25,7 +25,9 @@ import (
 
 // installChannelSSEFilter wires the SSE-filtering round-tripper into a
 // streamable-HTTP transport. The transport's HTTP client is derived from
-// the one already configured on it, so nothing configured there is lost.
+// the one already configured on it, so nothing configured there is lost, and
+// the configured client itself is never modified. It is idempotent: a
+// transport that already has the filter is left alone.
 func installChannelSSEFilter(t *mcp.StreamableClientTransport, name string, gate *channelGate) {
 	base := &http.Client{}
 	if t.HTTPClient != nil {
@@ -34,6 +36,12 @@ func installChannelSSEFilter(t *mcp.StreamableClientTransport, name string, gate
 		*base = *t.HTTPClient
 	}
 	inner := base.Transport
+	if _, ok := inner.(*channelSSEFilter); ok {
+		// The filter is already installed. This runs on every Connect, so
+		// reinstalling would nest a new filter around the old one on each
+		// reconnect; the existing one still does the job.
+		return
+	}
 	if inner == nil {
 		inner = http.DefaultTransport
 	}

@@ -228,8 +228,8 @@ type PermissionDecision string
 const (
 	// Allow allows this one request.
 	Allow PermissionDecision = "allow"
-	// AllowForSession allows this request and the same action for the rest
-	// of the session.
+	// AllowForSession allows this request and later ones from the session
+	// for the same tool, action and path.
 	AllowForSession PermissionDecision = "allow_session"
 	// Deny refuses the request.
 	Deny PermissionDecision = "deny"

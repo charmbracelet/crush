@@ -101,8 +101,8 @@ case sdk.PermissionEvent:
 	err := ws.AnswerPermission(ctx, r, sdk.Allow)
 ```
 
-The answers are `sdk.Allow`, `sdk.AllowForSession` (allow this and the same
-action for the rest of the session) and `sdk.Deny`. `r.Danger` explains why an
+The answers are `sdk.Allow`, `sdk.AllowForSession` (allow this and later
+requests from the session for the same tool, action and path) and `sdk.Deny`. `r.Danger` explains why an
 action is dangerous, when it is.
 
 Other ways to skip the prompts:

@@ -1,0 +1,73 @@
+{
+  "type": "message",
+  "payload": {
+    "type": "updated",
+    "payload": {
+      "parts": [
+        {
+          "type": "reasoning",
+          "data": {
+            "thinking": "Thinking.",
+            "signature": "",
+            "started_at": 1700000000,
+            "finished_at": 1700000001
+          }
+        },
+        {
+          "type": "text",
+          "data": {
+            "text": "Hello."
+          }
+        },
+        {
+          "type": "text",
+          "data": {
+            "text": "Hidden.",
+            "hidden": true
+          }
+        },
+        {
+          "type": "tool_call",
+          "data": {
+            "id": "call-1",
+            "name": "bash",
+            "input": "{\"command\":\"ls\"}",
+            "finished": true
+          }
+        },
+        {
+          "type": "tool_result",
+          "data": {
+            "tool_call_id": "call-1",
+            "name": "bash",
+            "content": "main.go",
+            "metadata": "",
+            "is_error": false
+          }
+        },
+        {
+          "type": "binary",
+          "data": {
+            "Path": "image.png",
+            "MIMEType": "image/png",
+            "Data": "cG5n"
+          }
+        },
+        {
+          "type": "finish",
+          "data": {
+            "reason": "end_turn",
+            "time": 1700000002
+          }
+        }
+      ],
+      "id": "msg-1",
+      "role": "assistant",
+      "session_id": "session-1",
+      "model": "model-1",
+      "provider": "provider-1",
+      "created_at": 1700000000,
+      "updated_at": 1700000001
+    }
+  }
+}

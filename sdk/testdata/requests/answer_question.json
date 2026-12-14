@@ -1,0 +1,15 @@
+{
+  "batch_request_id": "batch-1",
+  "responses": [
+    {
+      "request_id": "q-1",
+      "yes": true
+    },
+    {
+      "request_id": "q-2",
+      "selected_ids": [
+        "c-2"
+      ]
+    }
+  ]
+}

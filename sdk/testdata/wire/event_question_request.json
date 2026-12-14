@@ -1,0 +1,35 @@
+{
+  "type": "question_batch_request",
+  "payload": {
+    "type": "created",
+    "payload": {
+      "id": "batch-1",
+      "session_id": "session-1",
+      "tool_call_id": "call-2",
+      "questions": [
+        {
+          "id": "q-1",
+          "type": "yes_no",
+          "question": "Continue?"
+        },
+        {
+          "id": "q-2",
+          "type": "single_choice",
+          "label": "Color",
+          "question": "Which color?",
+          "choices": [
+            {
+              "id": "c-1",
+              "label": "Red"
+            },
+            {
+              "id": "c-2",
+              "label": "Blue",
+              "description": "Calm."
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

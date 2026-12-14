@@ -1,10 +1,12 @@
 package shell
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -66,4 +68,33 @@ func TestPersistOutput_PersistsForExistingSession(t *testing.T) {
 	require.Equal(t, "cat file.txt", shellParts[0].Command)
 	require.Equal(t, "hello", shellParts[0].Output)
 	require.Zero(t, shellParts[0].ExitCode)
+}
+
+func TestPersistOutput_HidesSecretsUnlessDisabled(t *testing.T) {
+	t.Parallel()
+
+	conn, err := db.Connect(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { conn.Close() })
+
+	q := db.New(conn)
+	sessions := session.NewService(q, conn)
+	messages := message.NewService(q)
+	sess, err := sessions.Create(t.Context(), "shell test")
+	require.NoError(t, err)
+
+	token := "ghp_" + strings.Repeat("a1B2", 9)
+	command := "curl -H 'Authorization: Bearer " + token + "' x"
+	require.NoError(t, PersistOutput(t.Context(), messages, sess.ID, command, "GITHUB_TOKEN="+token, 0, t.TempDir()))
+	off := redact.WithDisabled(t.Context(), true)
+	require.NoError(t, PersistOutput(off, messages, sess.ID, "env", "GITHUB_TOKEN="+token, 0, t.TempDir()))
+
+	stored, err := messages.List(t.Context(), sess.ID)
+	require.NoError(t, err)
+	require.Len(t, stored, 2)
+	hidden := stored[0].ShellCommands()[0]
+	require.NotContains(t, hidden.Command, token)
+	require.NotContains(t, hidden.Output, token)
+	require.Contains(t, hidden.Output, "GITHUB_TOKEN=[REDACTED:github-token]")
+	require.Equal(t, "GITHUB_TOKEN="+token, stored[1].ShellCommands()[0].Output)
 }

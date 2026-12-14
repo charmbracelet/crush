@@ -241,6 +241,7 @@ func TestLoadShellConfig_Option(t *testing.T) {
 	dir := t.TempDir()
 	script := `option data-directory .crush
 option metrics false
+option secret-redaction false
 option debug`
 	path := filepath.Join(dir, "crushrc")
 
@@ -253,6 +254,7 @@ option debug`
 	opts := result["options"].(map[string]any)
 	require.Equal(t, ".crush", opts["data_directory"])
 	require.Equal(t, true, opts["disable_metrics"])
+	require.Equal(t, true, opts["disable_secret_redaction"])
 	require.Equal(t, true, opts["debug"])
 }
 

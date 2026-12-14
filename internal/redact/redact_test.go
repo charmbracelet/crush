@@ -1,11 +1,14 @@
 package redact
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+var ctx = context.Background()
 
 // Fake secrets are assembled at runtime so secret scanners do not flag the
 // test source itself.
@@ -15,7 +18,7 @@ func fake(prefix string, n int) string {
 
 // body returns s redacted, without the leading note.
 func body(s string) string {
-	out := Secrets(s)
+	out := Secrets(ctx, s)
 	if _, rest, ok := strings.Cut(out, "]\n\n"); ok && strings.HasPrefix(out, "[Crush hid") {
 		return rest
 	}
@@ -46,7 +49,7 @@ func TestSecretsHidesKnownFormats(t *testing.T) {
 	for kind, secret := range cases {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			got := Secrets("value: " + secret + " end")
+			got := Secrets(ctx, "value: "+secret+" end")
 			require.NotContains(t, got, secret)
 			require.Contains(t, got, "value: [REDACTED:"+kind+"] end")
 			require.True(t, strings.HasPrefix(got, "[Crush hid 1 secret(s)"), got)
@@ -89,10 +92,14 @@ func TestSecretsHidesAssignments(t *testing.T) {
 		"    client-key-data: %s",
 	} {
 		secret := fake("Zx", 30)
-		got := Secrets(strings.Replace(line, "%s", secret, 1))
+		got := Secrets(ctx, strings.Replace(line, "%s", secret, 1))
 		require.NotContains(t, got, secret, line)
 		require.Contains(t, got, "[REDACTED:secret]", line)
 	}
+
+	// A quoted value with an escape, or no closing quote, is still hidden.
+	require.Equal(t, `PASSWORD="[REDACTED:secret]\x"`, body(`PASSWORD="hunter2!long\x"`))
+	require.Equal(t, `export API_KEY="[REDACTED:secret]`, body(`export API_KEY="abc123def456`))
 
 	// A rejected assignment does not hide the secret right after it.
 	require.Equal(t, "max_tokens=4096;api_key=[REDACTED:secret]", body("max_tokens=4096;api_key=Abc12345xyzQ"))
@@ -110,7 +117,7 @@ func TestSecretsHidesPrivateKeys(t *testing.T) {
 
 	// Keys inside JSON, as in a service-account file.
 	jsonKey := `{"private_key": "` + strings.ReplaceAll(key, "\n", `\n`) + `\n", "x": 1}`
-	require.NotContains(t, Secrets(jsonKey), "MIIE")
+	require.NotContains(t, Secrets(ctx, jsonKey), "MIIE")
 
 	// A key cut off by truncation is hidden up to the footer, which stays.
 	got := body("-----BEGIN RSA PRIVATE KEY-----\n" + keyBody + "\n\n(File has more lines. Use 'offset' to read beyond line 3)")
@@ -156,22 +163,102 @@ func TestSecretsLeavesOrdinaryTextAlone(t *testing.T) {
 		"apiKey: env.OPENAI_API_KEY!,",
 		"token_url: https://oauth2.googleapis.com/token",
 	} {
-		require.Equal(t, s, Secrets(s))
+		require.Equal(t, s, Secrets(ctx, s))
 	}
 }
 
 func TestSecretsIsIdempotent(t *testing.T) {
 	t.Parallel()
 
-	once := Secrets("GITHUB_TOKEN=" + fake("ghp_", 36) + "\nhttps://x-access-token:" + fake("ghs_", 36) + "@github.com")
+	once := Secrets(ctx, "GITHUB_TOKEN="+fake("ghp_", 36)+"\nhttps://x-access-token:"+fake("ghs_", 36)+"@github.com")
 	require.True(t, strings.HasPrefix(once, "[Crush hid 2 secret(s)"), once)
-	require.Equal(t, once, Secrets(once))
+	require.Equal(t, once, Secrets(ctx, once))
 }
 
 func TestAddsPlaceholder(t *testing.T) {
 	t.Parallel()
 
-	require.True(t, AddsPlaceholder("TOKEN=real", "TOKEN=[REDACTED:secret]"))
-	require.False(t, AddsPlaceholder("TOKEN=real", "TOKEN=other"))
-	require.False(t, AddsPlaceholder("x [REDACTED:secret]", "y [REDACTED:secret]"))
+	require.True(t, AddsPlaceholder(ctx, "TOKEN=real", "TOKEN=[REDACTED:secret]"))
+	require.False(t, AddsPlaceholder(ctx, "TOKEN=real", "TOKEN=other"))
+	require.False(t, AddsPlaceholder(ctx, "x [REDACTED:secret]", "y [REDACTED:secret]"))
+}
+
+func TestSecretsHidesPasswordsWithoutDigits(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]string{
+		"DB_PASSWORD=correcthorsebatterystaple\n":        "DB_PASSWORD=[REDACTED:secret]\n",
+		"     3|DB_PASS=monkeybusiness":                  "     3|DB_PASS=[REDACTED:secret]",
+		"password: supersecretvalue  # prod\n":           "password: [REDACTED:secret]  # prod\n",
+		`"api_key": "abcdefghijklmnop",`:                 `"api_key": "[REDACTED:secret]",`,
+		`password: "correct horse battery staple"`:       `password: "[REDACTED:secret]"`,
+		`{"passphrase": "lorem ipsum dolor sit"}`:        `{"passphrase": "[REDACTED:secret]"}`,
+		`export CLIENT_SECRET='lettersonlyvalue'` + "\n": `export CLIENT_SECRET='[REDACTED:secret]'` + "\n",
+	}
+	for in, want := range cases {
+		require.Equal(t, want, body(in), in)
+	}
+}
+
+func TestSecretsKeepsNamesAndMessages(t *testing.T) {
+	t.Parallel()
+
+	for _, s := range []string{
+		`secretName: "my-secret-name"`,
+		`credentials: "same-origin"`,
+		"token = tokenValue\n",
+		`password: "must be at least 8 characters"`,
+		`password: "Enter your password"`,
+		`const tokenHeader = "X-Auth-Token"`,
+		"password = hashedPassword\n",
+		"secret: process.env.APP_SECRET\n",
+		`api_key: "{{ .Values.apiKey }}"`,
+		`token: "Bearer %s"`,
+		"apiKey: undefined\n",
+		`slog.Info("Blocking on WaitForTokenChange", "provider", providerID)`,
+		"slog.Error(\"Failed to refresh token\",\n\t\"provider\", id)",
+		"[]string{\n\t\"need_passphrase\",\n\t\"bad passphrase\",\n}",
+		"token := &oauth.Token{\n",
+		"h.cachedToken = restored\n",
+		"providerCfg.APIKey = newAPIKey\n",
+		`"required": ["access_token", "expires_in"]`,
+		"passwordFile: /etc/pw/file\n",
+		"      secretName: tls-certificate\n",
+		"  existingSecret: my-postgres\n",
+		"SECRET_BACKEND=kubernetes\n",
+		"GITHUB_TOKEN_FILE=/run/secrets/token2\n",
+	} {
+		require.Equal(t, s, Secrets(ctx, s))
+	}
+}
+
+func TestJSONHidesSecretsInStrings(t *testing.T) {
+	t.Parallel()
+
+	token := fake("ghp_", 36)
+	in := `{"output":"line\n` + token + `\nGITHUB_TOKEN=` + token + `","size":12345678901234567890,"tags":["<b>"]}`
+	got := JSON(ctx, in)
+	require.NotContains(t, got, token)
+	require.Equal(t, `{"output":"line\n[REDACTED:github-token]\nGITHUB_TOKEN=[REDACTED:github-token]","size":12345678901234567890,"tags":["<b>"]}`, got)
+
+	// Without secrets, the document is left byte for byte.
+	clean := `{"b":1, "a":"x"}`
+	require.Equal(t, clean, JSON(ctx, clean))
+	require.Empty(t, JSON(ctx, ""))
+
+	// Text that is not JSON is still cleaned.
+	require.Equal(t, "TOKEN=[REDACTED:github-token]", JSON(ctx, "TOKEN="+token))
+}
+
+func TestWithDisabledTurnsEverythingOff(t *testing.T) {
+	t.Parallel()
+
+	off := WithDisabled(ctx, true)
+	s := "GITHUB_TOKEN=" + fake("ghp_", 36)
+	require.Equal(t, s, Secrets(off, s))
+	require.Equal(t, s, Hide(off, s))
+	require.Equal(t, `{"o":"`+s+`"}`, JSON(off, `{"o":"`+s+`"}`))
+	require.False(t, AddsPlaceholder(off, "", "[REDACTED:secret]"))
+
+	require.Equal(t, "GITHUB_TOKEN=[REDACTED:github-token]", Hide(WithDisabled(off, false), s))
 }

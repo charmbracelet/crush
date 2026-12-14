@@ -267,6 +267,7 @@ var optionSpecs = map[string]optionSpec{
 	"provider-auto-update": {jsonKey: "disable_provider_auto_update", kind: optBool, inverted: true},
 	"default-providers":    {jsonKey: "disable_default_providers", kind: optBool, inverted: true},
 	"subagents":            {jsonKey: "disable_subagents", kind: optBool, inverted: true},
+	"secret-redaction":     {jsonKey: "disable_secret_redaction", kind: optBool, inverted: true},
 
 	// String fields.
 	"notifications":  {jsonKey: "notifications", kind: optString},

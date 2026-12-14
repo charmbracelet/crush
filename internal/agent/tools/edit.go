@@ -390,7 +390,7 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 	if result == oldContent {
 		return fantasy.NewTextErrorResponse("new content is the same as old content. No changes made."), nil
 	}
-	if redact.AddsPlaceholder(oldContent, result) {
+	if redact.AddsPlaceholder(edit.ctx, oldContent, result) {
 		return fantasy.NewTextErrorResponse(redact.WriteBackError), nil
 	}
 

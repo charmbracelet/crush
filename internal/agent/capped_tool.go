@@ -19,8 +19,8 @@ import (
 // model's context window for good.
 const maxToolResultBytes = 256 << 10
 
-// cappedTool hides secrets in, then bounds, the content returned by the
-// wrapped tool.
+// cappedTool hides secrets in the result of the wrapped tool, then bounds
+// its content.
 type cappedTool struct {
 	fantasy.AgentTool
 	spillDir string
@@ -44,10 +44,13 @@ func (t *cappedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 	resp, err := t.AgentTool.Run(ctx, call)
 	// Secrets go before capping so a cut never leaves part of one behind,
 	// and the spilled file the agent can read back holds none either.
-	resp.Content = capToolResult(redact.Secrets(resp.Content), t.spillDir)
+	resp.Content = capToolResult(redact.Secrets(ctx, resp.Content), t.spillDir)
+	// Metadata never reaches the model, but it is what the UI shows and
+	// the session keeps.
+	resp.Metadata = redact.JSON(ctx, resp.Metadata)
 	// The model also sees the text of a returned error.
 	if err != nil {
-		if msg := redact.Secrets(err.Error()); msg != err.Error() {
+		if msg := redact.Secrets(ctx, err.Error()); msg != err.Error() {
 			err = errors.New(msg)
 		}
 	}

@@ -981,6 +981,11 @@
           "description": "Disable sending metrics",
           "default": false
         },
+        "disable_secret_redaction": {
+          "type": "boolean",
+          "description": "Stop hiding API keys, tokens, passwords, and private keys found in tool output, shell commands, and attachments before they reach the model",
+          "default": false
+        },
         "initialize_as": {
           "type": "string",
           "description": "Name of the context file to create/update during project initialization",

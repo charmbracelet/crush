@@ -6,9 +6,11 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/redact"
 )
 
-// PersistOutput stores a bang-mode shell command result as a user message.
+// PersistOutput stores a bang-mode shell command result as a user message,
+// with secrets hidden unless ctx turns that off.
 // Oversized output is truncated first, with the full text spilled to a file
 // under spillDir, so a single noisy command cannot swamp the context window
 // or the session.
@@ -28,8 +30,9 @@ func PersistOutput(
 	_, err := messages.Create(ctx, sessionID, message.CreateMessageParams{
 		Role: message.User,
 		Parts: []message.ContentPart{message.ShellCommand{
-			Command:  command,
-			Output:   TruncateForPersist(output, spillDir),
+			Command: redact.Hide(ctx, command),
+			// Secrets go before the cut, which could split one.
+			Output:   TruncateForPersist(redact.Hide(ctx, output), spillDir),
 			ExitCode: exitCode,
 		}},
 	})

@@ -94,7 +94,7 @@ func NewWriteTool(
 				if readErr == nil {
 					oldContent = string(oldBytes)
 				}
-				if redact.AddsPlaceholder(oldContent, params.Content) {
+				if redact.AddsPlaceholder(ctx, oldContent, params.Content) {
 					return fantasy.NewTextErrorResponse(redact.WriteBackError), nil
 				}
 			}

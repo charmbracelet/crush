@@ -50,6 +50,7 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/version"
@@ -831,6 +832,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	if call.Model.Model == nil {
 		call.Model = a.models().Large
 	}
+	if a.cfg != nil && a.cfg.Config().Options != nil {
+		ctx = redact.WithDisabled(ctx, a.cfg.Config().Options.DisableSecretRedaction)
+	}
+	call.Attachments = hideAttachmentSecrets(ctx, call.Attachments)
 
 	// genCtx/cancel are the run context and its cancel func, created under
 	// the per-session dispatch mutex below so a concurrent Cancel can observe
@@ -2240,6 +2245,18 @@ func sessionHeaders(sessionID, affinityHeader string) map[string]string {
 		headers[affinityHeader] = hash
 	}
 	return headers
+}
+
+// hideAttachmentSecrets returns attachments with the secrets in the text
+// ones hidden, leaving the caller's slice alone.
+func hideAttachmentSecrets(ctx context.Context, attachments []message.Attachment) []message.Attachment {
+	out := slices.Clone(attachments)
+	for i, a := range out {
+		if a.IsText() {
+			out[i].Content = []byte(redact.Secrets(ctx, string(a.Content)))
+		}
+	}
+	return out
 }
 
 func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentCall, modelContext string) (message.Message, error) {

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/stretchr/testify/require"
 )
 
@@ -90,4 +91,21 @@ type errTool struct {
 
 func (e *errTool) Run(context.Context, fantasy.ToolCall) (fantasy.ToolResponse, error) {
 	return fantasy.ToolResponse{}, e.err
+}
+
+func TestCapToolResultsHidesSecretsInMetadata(t *testing.T) {
+	t.Parallel()
+
+	token := fake("ghp_", 36)
+	resp := fantasy.NewTextResponse("ok")
+	resp.Metadata = `{"output":"GITHUB_TOKEN=` + token + `"}`
+	tool := capToolResults([]fantasy.AgentTool{&fakeTool{name: "bash", resp: resp}}, t.TempDir())[0]
+
+	got, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "call-1"})
+	require.NoError(t, err)
+	require.JSONEq(t, `{"output":"GITHUB_TOKEN=[REDACTED:github-token]"}`, got.Metadata)
+
+	got, err = tool.Run(redact.WithDisabled(t.Context(), true), fantasy.ToolCall{ID: "call-2"})
+	require.NoError(t, err)
+	require.Equal(t, resp.Metadata, got.Metadata)
 }

@@ -352,7 +352,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 			if err != nil {
 				return fantasy.NewTextErrorResponse(err.Error()), nil
 			}
-			reporter := newProgressReporter(progress, sessionID, call.ID)
+			reporter := newProgressReporter(ctx, progress, sessionID, call.ID)
 			shellOpts := &shell.Options{
 				WorkingDir: execWorkingDir,
 				BlockFuncs: blocksToUse,
@@ -436,7 +436,7 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 			// Command failed or completed very quickly
 			bgManager.Remove(bgShell.ID)
 
-			stdout = formatOutput(stdout, stderr, execErr, spillDir)
+			stdout = formatOutput(ctx, stdout, stderr, execErr, spillDir)
 
 			metadata := BashResponseMetadata{
 				StartTime:        startTime.UnixMilli(),
@@ -509,7 +509,7 @@ wait:
 		// Don't call Kill() as it cancels the context and corrupts the exit code
 		bgManager.Remove(bgShell.ID)
 
-		stdout = formatOutput(stdout, stderr, execErr, spillDir)
+		stdout = formatOutput(ctx, stdout, stderr, execErr, spillDir)
 
 		metadata := BashResponseMetadata{
 			StartTime:        startTime.UnixMilli(),
@@ -542,9 +542,9 @@ wait:
 }
 
 // formatOutput joins stdout, stderr, and how the command ended.
-func formatOutput(stdout, stderr string, execErr error, spillDir string) string {
-	stdout = truncateOutput(stdout, spillDir)
-	stderr = truncateOutput(stderr, spillDir)
+func formatOutput(ctx context.Context, stdout, stderr string, execErr error, spillDir string) string {
+	stdout = truncateOutput(ctx, stdout, spillDir)
+	stderr = truncateOutput(ctx, stderr, spillDir)
 
 	errorMessage := stderr
 	if status := shell.Describe(execErr); status != "" {
@@ -570,13 +570,13 @@ func formatOutput(stdout, stderr string, execErr error, spillDir string) string 
 // TruncateOutput keeps the head and tail of oversized tool output. The
 // dropped middle is written in full to a file under spillDir so the agent
 // can read it back rather than losing it for good.
-func TruncateOutput(content, spillDir string) string {
+func TruncateOutput(ctx context.Context, content, spillDir string) string {
 	if ansi.StringWidth(content) <= MaxOutputLength {
 		return content
 	}
-	// Hide secrets before cutting, which would leave pieces too short to
-	// recognize, and before spilling, which the agent can read back.
-	content = redact.Secrets(content)
+	// Hide secrets before cutting, which could leave pieces of one too
+	// short to recognize.
+	content = redact.Secrets(ctx, content)
 
 	halfLength := MaxOutputLength / 2
 	start := ansi.Truncate(content, halfLength, "")
@@ -592,8 +592,8 @@ func TruncateOutput(content, spillDir string) string {
 	return fmt.Sprintf("%s\n\n%s\n\n%s", start, marker, end)
 }
 
-func truncateOutput(content, spillDir string) string {
-	return TruncateOutput(content, spillDir)
+func truncateOutput(ctx context.Context, content, spillDir string) string {
+	return TruncateOutput(ctx, content, spillDir)
 }
 
 func normalizeWorkingDir(path string) string {

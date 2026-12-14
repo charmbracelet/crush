@@ -3,8 +3,11 @@
 package redact
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -29,8 +32,8 @@ type rule struct {
 // punctuation, so a lone BEGIN line in source hides little.
 const pemBody = `[A-Za-z0-9+/=\s|:,.\\-]`
 
-// The secret is a rule's last capture group, or the whole match when the
-// rule has none. Rules run in order, so specific formats go before the
+// The secret is a rule's last capture group that matched, or the whole
+// match when none did. Rules run in order, so specific formats go before the
 // generic ones and claim their match first.
 var rules = []rule{
 	{kind: "private-key", re: regexp.MustCompile(`-----BEGIN[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:` + pemBody + `*?-----END[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?:(?:\s|\\n)*(?:\d+\|)?[A-Za-z0-9+/=]{16,})+)`)},
@@ -66,39 +69,132 @@ var rules = []rule{
 	{kind: "netrc-password", re: regexp.MustCompile(`(?i)\blogin\s+\S+\s+password\s+(\S+)`)},
 	{
 		kind: "secret",
-		re: regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:api[_.-]?key|secret|token|passw(?:or)?d|access[_.-]?key|private[_.-]?key|account[_.-]?key|app[_.-]?key|client-key-data|credentials?)[A-Za-z0-9_.-]*)` +
-			`(?:\\?["']?\s*(?::=|=>|[:=])|\\?["']\s*,)\s*\\?["']?` +
-			"([^\\s\"'`\\\\()\\[\\]{}<>,]{8,})"),
+		re: regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:api[_.-]?key|secret|token|passw(?:or)?d|passphrase|[_.-]pass\b|access[_.-]?key|private[_.-]?key|account[_.-]?key|app[_.-]?key|client-key-data|credentials?)[A-Za-z0-9_.-]*)` +
+			`(?:\\?["']?[ \t]*(?::=|=>|[:=])|\\?["'][ \t]*,)[ \t]*` +
+			`(?:\\?"([^"\\\n]{8,})\\?"|'([^'\\\n]{8,})'|\\?["']?` + "([^\\s\"'`\\\\()\\[\\]{}<>,]{8,}))"),
 		valid: literalSecret,
 	},
 }
 
-var dottedName = regexp.MustCompile(`^[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)+!?;?$`)
+var (
+	dottedName = regexp.MustCompile(`^[&*]?[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)+!?;?$`)
+	// nameWords, as whole parts of a value, mark it as naming a secret, or
+	// as a keyword, rather than being one, as in "secretName: my-secret"
+	// or "credentials: same-origin".
+	nameWords = []string{
+		"secret", "secrets", "token", "tokens", "password", "passwords", "passwd", "pass", "key", "keys",
+		"auth", "authorization", "bearer", "header", "credential", "credentials", "name", "origin", "undefined", "required", "optional",
+	}
+	// refWords, as the last part of a key, mark its value as pointing at a
+	// secret rather than holding one, as in "passwordFile: /etc/pw" or
+	// "SECRET_BACKEND=vault".
+	refWords = []string{
+		"name", "names", "file", "path", "dir", "ref", "env", "backend", "type", "provider", "store",
+		"mode", "kind", "length", "size", "count", "header", "field", "version",
+	}
+	wordParts = regexp.MustCompile(`[A-Z][a-z]+|[a-z]+|[A-Z]+`)
+	letters   = regexp.MustCompile(`^[A-Za-z]+$`)
+	// proseWords mark a quoted value with spaces as a message, not a
+	// passphrase, as in password: "must be at least 8 characters".
+	proseWords = regexp.MustCompile(`(?i)\b(?:the|a|an|is|are|be|must|should|at|of|to|for|not|and|or|your|please|enter|invalid)\b|[.?!:]$`)
+)
 
 // literalSecret tells a literal secret in a generic assignment from code
 // that only names one, as in "token := cfg.Token" or "tokens: count(x)".
 func literalSecret(s string, loc []int) bool {
 	key := strings.ToLower(s[loc[2]:loc[3]])
-	value := s[loc[4]:loc[5]]
+	keyWords := wordParts.FindAllString(s[loc[2]:loc[3]], -1)
+	if len(keyWords) > 0 && (slices.Contains(refWords, strings.ToLower(keyWords[len(keyWords)-1])) || strings.EqualFold(keyWords[0], "existing")) {
+		return false
+	}
+	quoted := loc[4] >= 0 || loc[6] >= 0
+	start, end := secretBounds(loc)
+	value := s[start:end]
 	if strings.Contains(key, "tokens") || strings.Contains(key, "tokeniz") {
 		return false
 	}
-	if loc[5] < len(s) && (s[loc[5]] == '(' || s[loc[5]] == '[') {
+	if !quoted && end < len(s) && (s[end] == '(' || s[end] == '[') {
 		return false
 	}
-	if value[0] == '$' || strings.Contains(value, "://") || dottedName.MatchString(value) {
+	if value[0] == '$' || value[0] == '&' || strings.Contains(value, "://") || dottedName.MatchString(value) ||
+		strings.Contains(value, "{{") || strings.Contains(value, "%s") || strings.Contains(value, "%v") {
 		return false
 	}
-	letter := strings.ContainsFunc(value, func(r rune) bool { return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' })
-	other := strings.ContainsAny(value, "0123456789!@#$%^&*?;~+=")
-	return letter && other
+	if !strings.ContainsFunc(value, func(r rune) bool { return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' }) {
+		return false
+	}
+	names := slices.ContainsFunc(wordParts.FindAllString(value, -1), func(w string) bool {
+		return slices.Contains(nameWords, strings.ToLower(w))
+	})
+	strong := strings.ContainsAny(value, "0123456789!@#$%^&*?;~+=")
+	// Between the key and the value, without the value's opening quote.
+	sep := strings.TrimRight(s[loc[3]:start], `"'\`)
+	if strings.Contains(sep, ",") {
+		// A "KEY", "value" pair, which lists of plain strings resemble.
+		return strong && !strings.ContainsAny(value, " \t")
+	}
+	if strings.ContainsAny(value, " \t") {
+		// Only quoted values have spaces; tokens and keys never do.
+		passwordKey := strings.Contains(key, "pass") || strings.Contains(key, "secret")
+		return passwordKey && !names && !proseWords.MatchString(value)
+	}
+	if strong {
+		return true
+	}
+	// A value of letters alone is taken as a literal when quoted, or when
+	// written as in .env ("KEY=value") or YAML ("key: value") files, but
+	// not as in code ("key = name") or when it names something.
+	if names || !letters.MatchString(value) {
+		return false
+	}
+	if quoted {
+		return true
+	}
+	envStyle := sep == "="
+	yamlStyle := strings.TrimSpace(sep) == ":" && strings.HasPrefix(sep, ":")
+	return (envStyle || yamlStyle) && endsLine(s[end:])
+}
+
+// endsLine reports whether rest holds nothing before the end of its line
+// but blanks or a comment.
+func endsLine(rest string) bool {
+	rest = strings.TrimLeft(rest, " \t")
+	return rest == "" || rest[0] == '\n' || rest[0] == '\r' || rest[0] == '#'
+}
+
+// secretBounds returns where the secret sits in a match: its last capture
+// group that matched, or the whole match when no group did.
+func secretBounds(loc []int) (int, int) {
+	for i := len(loc) - 2; i >= 2; i -= 2 {
+		if loc[i] >= 0 {
+			return loc[i], loc[i+1]
+		}
+	}
+	return loc[0], loc[1]
+}
+
+type disabledKey struct{}
+
+// WithDisabled returns a context under which nothing is hidden when
+// disabled is true, for users who turn redaction off, and everything is
+// when it is false.
+func WithDisabled(ctx context.Context, disabled bool) context.Context {
+	return context.WithValue(ctx, disabledKey{}, disabled)
+}
+
+func enabled(ctx context.Context) bool {
+	off, _ := ctx.Value(disabledKey{}).(bool)
+	return !off
 }
 
 // Secrets replaces every secret in s with a [REDACTED:<kind>] placeholder
 // and, when it hid any, puts a note telling the model so in front, where
 // truncation cannot drop it.
-func Secrets(s string) string {
-	s, n := Hide(s)
+func Secrets(ctx context.Context, s string) string {
+	if !enabled(ctx) {
+		return s
+	}
+	s, n := hide(s)
 	if n == 0 {
 		return s
 	}
@@ -106,8 +202,62 @@ func Secrets(s string) string {
 		"The real values are unchanged on disk and in the environment. Do not ask for them, and never write the placeholders back into files.]\n\n", n, placeholderPrefix) + s
 }
 
-// Hide is Secrets without the note, returning how many secrets it hid.
-func Hide(s string) (string, int) {
+// Hide is Secrets without the note, for text shown only to the user.
+func Hide(ctx context.Context, s string) string {
+	if !enabled(ctx) {
+		return s
+	}
+	s, _ = hide(s)
+	return s
+}
+
+// JSON hides secrets in every string of the JSON document s, as kept in
+// tool metadata, and keeps it valid JSON.
+func JSON(ctx context.Context, s string) string {
+	if s == "" || !enabled(ctx) {
+		return s
+	}
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		out, _ := hide(s)
+		return out
+	}
+	n := 0
+	v = hideIn(v, &n)
+	if n == 0 {
+		return s
+	}
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		out, _ := hide(s)
+		return out
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+func hideIn(v any, n *int) any {
+	switch v := v.(type) {
+	case string:
+		out, k := hide(v)
+		*n += k
+		return out
+	case []any:
+		for i := range v {
+			v[i] = hideIn(v[i], n)
+		}
+	case map[string]any:
+		for k, x := range v {
+			v[k] = hideIn(x, n)
+		}
+	}
+	return v
+}
+
+func hide(s string) (string, int) {
 	n := 0
 	for _, r := range rules {
 		s = r.replace(s, &n)
@@ -117,8 +267,8 @@ func Hide(s string) (string, int) {
 
 // AddsPlaceholder reports whether after holds a redaction placeholder that
 // before did not, as when a model writes back output it only saw redacted.
-func AddsPlaceholder(before, after string) bool {
-	return strings.Contains(after, placeholderPrefix) && !strings.Contains(before, placeholderPrefix)
+func AddsPlaceholder(ctx context.Context, before, after string) bool {
+	return enabled(ctx) && strings.Contains(after, placeholderPrefix) && !strings.Contains(before, placeholderPrefix)
 }
 
 func (r rule) replace(s string, n *int) string {
@@ -134,8 +284,8 @@ func (r rule) replace(s string, n *int) string {
 				loc[i] += pos
 			}
 		}
-		start, end := loc[len(loc)-2], loc[len(loc)-1]
-		if start < 0 || strings.HasPrefix(s[start:end], placeholderPrefix) || (r.valid != nil && !r.valid(s, loc)) {
+		start, end := secretBounds(loc)
+		if strings.HasPrefix(s[start:end], placeholderPrefix) || (r.valid != nil && !r.valid(s, loc)) {
 			// A rejected value may itself hold an assignment, as in
 			// "max_tokens=1;api_key=...", so look again from its start.
 			pos = loc[1]

@@ -245,8 +245,10 @@ option reset <list-key>    # clear a list option back to empty
   `auto-lsp`, `progress`.
 - **Boolean keys phrased positively** (stored as the negated field): `metrics`,
   `auto-summarize`, `provider-auto-update`,
-  `default-providers`, `subagents`. Example: `option metrics false` disables
-  metrics; `option subagents false` stops agents from starting subagents.
+  `default-providers`, `subagents`, `secret-redaction`. Example: `option
+  metrics false` disables metrics; `option subagents false` stops agents from
+  starting subagents; `option secret-redaction false` stops hiding API keys,
+  tokens, and passwords from the model.
 - **String keys**: `data-directory`, `initialize-as`, `notifications`, `default-mode` (`normal`, `yolo`, `sysadmin`, or `plan`: the mode Crush starts in).
 - **Auto-summarize threshold**: `option auto-summarize-threshold N` (1-99)
   summarizes the conversation once N% of the model's context window is used.
@@ -473,6 +475,7 @@ The `$schema` property enables IDE autocomplete but is optional.
 | `permissions deny bash`              | `options.disabled_tools = ["bash"]`                    |
 | `option skill-path ./skills`         | `options.skills_paths = ["./skills"]`                  |
 | `option metrics false`               | `options.disable_metrics = true`                       |
+| `option secret-redaction false`      | `options.disable_secret_redaction = true`              |
 | `option request-timeout 300`          | `options.request_timeout = 300`                        |
 | `option max-background-jobs 200`     | `options.max_background_jobs = 200`                    |
 | `export AWS_PROFILE=work`            | `env.AWS_PROFILE = "work"`                             |

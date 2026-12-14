@@ -275,8 +275,8 @@ func (c *CustomTool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.
 		return c.interrupted(ctx, timeout), nil
 	}
 
-	out := TruncateOutput(strings.TrimRight(stdout.String(), "\n"), c.spillDir)
-	errOut := TruncateOutput(strings.TrimRight(stderr.String(), "\n"), c.spillDir)
+	out := TruncateOutput(ctx, strings.TrimRight(stdout.String(), "\n"), c.spillDir)
+	errOut := TruncateOutput(ctx, strings.TrimRight(stderr.String(), "\n"), c.spillDir)
 	if err != nil {
 		msg := fmt.Sprintf("%s failed with exit code %d", c.name, shell.ExitCode(err))
 		if errOut != "" {

@@ -269,7 +269,7 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 		}
 		return fantasy.NewTextErrorResponse("no changes made - all edits resulted in identical content"), nil
 	}
-	if redact.AddsPlaceholder(oldContent, currentContent) {
+	if redact.AddsPlaceholder(edit.ctx, oldContent, currentContent) {
 		return fantasy.NewTextErrorResponse(redact.WriteBackError), nil
 	}
 

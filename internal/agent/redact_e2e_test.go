@@ -9,9 +9,12 @@ import (
 	"sync"
 	"testing"
 
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/stretchr/testify/require"
 )
@@ -48,43 +51,93 @@ func (m *secretsProbeModel) Stream(ctx context.Context, call fantasy.Call) (fant
 	}, nil
 }
 
-func TestE2E_ToolResultsReachModelWithoutSecrets(t *testing.T) {
+// secretsRun is what one run of the e2e scenario saw: every request the
+// model received and the stored transcript.
+type secretsRun struct {
+	secrets []string
+	calls   []fantasy.Call
+	stored  []message.Message
+}
+
+// runSecretsScenario has the model view and cat a .env full of fake
+// secrets, with a text attachment holding one more, under a config that
+// has redaction on or off.
+func runSecretsScenario(t *testing.T, disabled bool) secretsRun {
+	t.Helper()
 	env := testEnv(t)
 
 	githubToken := fake("ghp_", 36)
 	openaiKey := fake("sk-proj-", 48)
 	dbPassword := fake("Pw", 16)
+	letterPassword := "correcthorsebatterystaple"
 	envFile := filepath.Join(env.workingDir, ".env")
 	require.NoError(t, os.WriteFile(envFile, []byte(
 		"GITHUB_TOKEN="+githubToken+"\n"+
 			"OPENAI_API_KEY="+openaiKey+"\n"+
 			"DATABASE_URL=postgres://app:"+dbPassword+"@localhost/app\n"+
+			"ADMIN_PASSWORD="+letterPassword+"\n"+
 			"LOG_LEVEL=debug\n",
 	), 0o600))
-	secrets := []string{githubToken, openaiKey, dbPassword}
+	attachedKey := fake("AIza", 35)
 
 	viewInput, err := json.Marshal(map[string]string{"file_path": envFile})
 	require.NoError(t, err)
-	bashInput, err := json.Marshal(map[string]string{"command": "cat .env && echo " + githubToken, "description": "Print env"})
+	bashInput, err := json.Marshal(map[string]string{"command": "cat .env", "description": "Print env"})
 	require.NoError(t, err)
 	large := &secretsProbeModel{finishStreamModel: finishStreamModel{text: "done"}, viewInput: string(viewInput), bashInput: string(bashInput)}
 
-	agent := testSessionAgent(env, large, &finishStreamModel{text: "title"}, "system",
-		tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir),
-		tools.NewBashTool(env.permissions, env.workingDir, t.TempDir(), &config.Attribution{}, "fake-model", 1, shell.CoreutilsMode(""), nil, tools.BackgroundJobs{}, nil),
-	)
+	cfg := config.NewTestStore(&config.Config{
+		Options:   &config.Options{DisableSecretRedaction: disabled},
+		Providers: csync.NewMap[string, config.ProviderConfig](),
+	})
+	model := Model{Model: large, CatwalkCfg: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}
+	small := Model{Model: &finishStreamModel{text: "title"}, CatwalkCfg: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}
+	agent := NewSessionAgent(SessionAgentOptions{
+		Models:       fixedModels(model, small),
+		SystemPrompt: "system",
+		Sessions:     env.sessions,
+		Messages:     env.messages,
+		Cfg:          cfg,
+		Tools: []fantasy.AgentTool{
+			tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir),
+			tools.NewBashTool(env.permissions, env.workingDir, t.TempDir(), &config.Attribution{}, "fake-model", 1, shell.CoreutilsMode(""), nil, tools.BackgroundJobs{}, nil),
+		},
+	})
 
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
-	_, err = agent.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "Read .env."})
+	_, err = agent.Run(t.Context(), SessionAgentCall{
+		SessionID:   sess.ID,
+		Prompt:      "Read .env.",
+		Attachments: []message.Attachment{{FilePath: "keys.txt", MimeType: "text/plain", Content: []byte("GOOGLE_KEY=" + attachedKey)}},
+	})
 	require.NoError(t, err)
 
+	stored, err := env.messages.List(t.Context(), sess.ID)
+	require.NoError(t, err)
 	large.mu.Lock()
 	defer large.mu.Unlock()
 	require.Len(t, large.calls, 2, "the model should be called again with the tool results")
+	return secretsRun{
+		secrets: []string{githubToken, openaiKey, dbPassword, letterPassword, attachedKey},
+		calls:   large.calls,
+		stored:  stored,
+	}
+}
+
+// requestText flattens everything a request carries to the model.
+func requestText(t *testing.T, call fantasy.Call) string {
+	t.Helper()
+	data, err := json.Marshal(call.Prompt)
+	require.NoError(t, err)
+	return string(data)
+}
+
+func TestE2E_ToolResultsReachModelWithoutSecrets(t *testing.T) {
+	run := runSecretsScenario(t, false)
 
 	results := map[string]string{}
-	for _, msg := range large.calls[1].Prompt {
+	for _, msg := range run.calls[1].Prompt {
 		for _, part := range msg.Content {
 			tr, ok := part.(fantasy.ToolResultPart)
 			if !ok {
@@ -97,27 +150,37 @@ func TestE2E_ToolResultsReachModelWithoutSecrets(t *testing.T) {
 	}
 	require.Len(t, results, 2)
 	for id, text := range results {
-		for _, secret := range secrets {
-			require.NotContains(t, text, secret, "%s leaked a secret to the model", id)
-		}
-		require.Contains(t, text, "[REDACTED:github-token]", id)
-		require.Contains(t, text, "[REDACTED:api-key]", id)
+		require.Contains(t, text, "GITHUB_TOKEN=[REDACTED:github-token]", id)
+		require.Contains(t, text, "OPENAI_API_KEY=[REDACTED:api-key]", id)
 		require.Contains(t, text, "postgres://app:[REDACTED:url-password]@localhost/app", id)
+		require.Contains(t, text, "ADMIN_PASSWORD=[REDACTED:secret]", id)
 		require.Contains(t, text, "LOG_LEVEL=debug", id)
 		require.Contains(t, text, "Crush hid", id)
 	}
+	require.Contains(t, requestText(t, run.calls[0]), "GOOGLE_KEY=[REDACTED:google-api-key]")
 
-	// The stored transcript, which later turns replay to the model, holds
-	// no secrets either.
-	msgs, err := env.messages.List(t.Context(), sess.ID)
+	// Nothing the model received, and nothing stored, holds a secret: not
+	// the attachment, not the tool results, and not their metadata, which
+	// the UI shows.
+	stored, err := json.Marshal(run.stored)
 	require.NoError(t, err)
-	for _, msg := range msgs {
-		for _, tr := range msg.ToolResults() {
-			for _, secret := range secrets {
-				require.False(t, strings.Contains(tr.Content, secret), "stored %s result leaked a secret", tr.Name)
-			}
+	for _, secret := range run.secrets {
+		for i, call := range run.calls {
+			require.NotContains(t, requestText(t, call), secret, "request %d leaked a secret", i)
 		}
+		require.NotContains(t, string(stored), secret, "the transcript kept a secret")
 	}
+}
+
+func TestE2E_DisabledRedactionPassesSecretsThrough(t *testing.T) {
+	run := runSecretsScenario(t, true)
+
+	prompt := requestText(t, run.calls[1])
+	for _, secret := range run.secrets {
+		require.Contains(t, prompt, secret)
+	}
+	require.NotContains(t, prompt, "[REDACTED:")
+	require.NotContains(t, prompt, "Crush hid")
 }
 
 func fake(prefix string, n int) string {

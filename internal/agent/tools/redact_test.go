@@ -10,6 +10,7 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/permission/testutil"
+	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/stretchr/testify/require"
 )
@@ -69,14 +70,51 @@ func TestFileToolsRefuseToWriteRedactionPlaceholders(t *testing.T) {
 	}
 }
 
-func TestTruncateOutputHidesSecretsBeforeCutting(t *testing.T) {
+func TestTruncateOutputNeverSplitsASecret(t *testing.T) {
+	t.Parallel()
+
+	head := "ghp_" + strings.Repeat("a1B2", 9)
+	tail := "ghp_" + strings.Repeat("Q7z9", 9)
+	key := strings.Repeat("Zq8wXk2p", 4)
+	// Minified output with no whitespace near either cut, which a token
+	// and a "key":"value" pair straddle.
+	content := strings.Repeat("x", MaxOutputLength/2-10) + `,"t":"` + head + `"` + strings.Repeat("y", MaxOutputLength) +
+		`{"api_key":"` + key + `"}` + `,"t":"` + tail + `"` + strings.Repeat("z", MaxOutputLength/2-40)
+	got := TruncateOutput(t.Context(), content, t.TempDir())
+	require.Less(t, len(got), len(content))
+	require.True(t, strings.HasPrefix(got, "[Crush hid 3 secret(s)"), got[:80])
+	for _, secret := range []string{head, tail, key} {
+		require.NotContains(t, got, secret[:8])
+		require.NotContains(t, got, secret[len(secret)-8:])
+	}
+
+	off := TruncateOutput(redact.WithDisabled(t.Context(), true), content, t.TempDir())
+	require.False(t, strings.HasPrefix(off, "[Crush hid"))
+}
+
+func TestViewNeverSplitsASecretInALongLine(t *testing.T) {
 	t.Parallel()
 
 	token := "ghp_" + strings.Repeat("a1B2", 9)
-	// The token straddles the cut at MaxOutputLength/2.
-	content := strings.Repeat("x", MaxOutputLength/2-10) + " " + token + " " + strings.Repeat("y", MaxOutputLength)
-	got := TruncateOutput(content, t.TempDir())
-	require.NotContains(t, got, token[:12])
-	require.NotContains(t, got, token[len(token)-12:])
-	require.True(t, strings.HasPrefix(got, "[Crush hid 1 secret(s)"))
+	path := filepath.Join(t.TempDir(), "min.js")
+	require.NoError(t, os.WriteFile(path, []byte(strings.Repeat("x", MaxLineLength-10)+`"`+token+`"`+"\n"), 0o600))
+
+	got, _, err := readTextFile(t.Context(), path, 0, 10, MaxViewSize)
+	require.NoError(t, err)
+	require.NotContains(t, got, token[:8])
+}
+
+func TestProgressHidesSecrets(t *testing.T) {
+	t.Parallel()
+
+	token := "ghp_" + strings.Repeat("a1B2", 9)
+	broker := pubsub.NewBroker[ToolProgress]()
+	events := broker.Subscribe(t.Context())
+	newProgressReporter(t.Context(), broker, "s1", "call1").publishOutput("001", "GITHUB_TOKEN="+token, "")
+	ev := <-events
+	require.Equal(t, "GITHUB_TOKEN=[REDACTED:github-token]", ev.Payload.Output)
+
+	newProgressReporter(redact.WithDisabled(t.Context(), true), broker, "s1", "call2").publishOutput("001", "GITHUB_TOKEN="+token, "")
+	ev = <-events
+	require.Equal(t, "GITHUB_TOKEN="+token, ev.Payload.Output)
 }

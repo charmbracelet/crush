@@ -225,7 +225,7 @@ func NewViewTool(
 			if isSkillFile {
 				maxContentSize = 0
 			}
-			content, hasMore, err := readTextFile(realPath, params.Offset, params.Limit, maxContentSize)
+			content, hasMore, err := readTextFile(ctx, realPath, params.Offset, params.Limit, maxContentSize)
 			if err != nil {
 				var tooLarge contentTooLargeError
 				if errors.As(err, &tooLarge) {
@@ -297,7 +297,7 @@ func addLineNumbers(content string, startLine int) string {
 	return strings.Join(result, "\n")
 }
 
-func readTextFile(filePath string, offset, limit, maxContentSize int) (string, bool, error) {
+func readTextFile(ctx context.Context, filePath string, offset, limit, maxContentSize int) (string, bool, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
 		return "", false, err
@@ -328,9 +328,11 @@ func readTextFile(filePath string, offset, limit, maxContentSize int) (string, b
 		lineText = strings.TrimSuffix(lineText, "\n")
 		lineText = strings.TrimSuffix(lineText, "\r")
 		if len(lineText) > MaxLineLength {
-			// Hide secrets before the cut can leave a piece too short
-			// to recognize.
-			lineText, _ = redact.Hide(lineText)
+			// Hide secrets before the cut can leave a piece of one too
+			// short to recognize.
+			lineText = redact.Hide(ctx, lineText)
+		}
+		if len(lineText) > MaxLineLength {
 			// Truncate at a rune boundary to avoid splitting
 			// multi-byte characters.
 			lineText = strings.ToValidUTF8(lineText[:MaxLineLength], "") + "..."

@@ -23,13 +23,15 @@ func (c *coordinator) reportJob(sessionID string, job *shell.BackgroundShell) {
 		slog.Debug("Dropping a job report for a missing session", "job", job.ID, "session", sessionID, "error", err)
 		return
 	}
-	c.deliverReport(sessionID, jobReport(job, c.cfg.Config().Options.DataDirectory))
+	opts := c.cfg.Config().Options
+	ctx := redact.WithDisabled(context.Background(), opts.DisableSecretRedaction)
+	c.deliverReport(sessionID, jobReport(ctx, job, opts.DataDirectory))
 }
 
 // jobReport describes a finished job: its command, how it ended, how long
 // it ran, and its output as job_output shows it.
-func jobReport(job *shell.BackgroundShell, spillDir string) message.SubAgentReport {
-	result := tools.ReadJobResult(job, spillDir)
+func jobReport(ctx context.Context, job *shell.BackgroundShell, spillDir string) message.SubAgentReport {
+	result := tools.ReadJobResult(ctx, job, spillDir)
 	outcome := "Completed"
 	if result.Failed {
 		outcome = "Failed"
@@ -39,7 +41,7 @@ func jobReport(job *shell.BackgroundShell, spillDir string) message.SubAgentRepo
 	}
 	return message.SubAgentReport{
 		Label:  tools.JobLabel(job),
-		Output: redact.Secrets(fmt.Sprintf("Command: %s\n%s\n\n%s", job.Command, outcome, result.Text)),
+		Output: redact.Secrets(ctx, fmt.Sprintf("Command: %s\n%s\n\n%s", job.Command, outcome, result.Text)),
 		Failed: result.Failed,
 		Job:    job.ID,
 	}

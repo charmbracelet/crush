@@ -58,7 +58,7 @@ func TestInstallChannelSSEFilterKeepsClientConfig(t *testing.T) {
 	require.Same(t, inner, base.Transport, "the original client must keep its own transport")
 
 	// The configured timeout still applies to requests through the filter.
-	req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
 	require.NoError(t, err)
 	start := time.Now()
 	resp, err := got.Do(req)
@@ -120,9 +120,11 @@ func TestInstallChannelSSEFilterIdempotent(t *testing.T) {
 	require.Same(t, base.Transport, inner, "the original client must be left untouched")
 
 	// A request still passes through exactly one filter to the inner transport.
-	req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:1/mcp", nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://127.0.0.1:1/mcp", nil)
 	require.NoError(t, err)
 	req.Header.Set("Accept", "text/event-stream")
-	_, _ = client.Do(req)
+	if resp, err := client.Do(req); err == nil {
+		_ = resp.Body.Close()
+	}
 	require.Equal(t, inner.calls, 1, "one request must reach the configured transport once")
 }

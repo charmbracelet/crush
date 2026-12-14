@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 
@@ -52,7 +51,7 @@ func (t *cappedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 	// The model also sees the text of a returned error.
 	if err != nil {
 		if msg := redact.Secrets(ctx, err.Error()); msg != err.Error() {
-			err = errors.New(msg)
+			err = redactedError{msg: msg, err: err}
 		}
 	}
 	return resp, err
@@ -73,3 +72,14 @@ func capToolResult(content, spillDir string) string {
 	}
 	return kept + "\n\n" + note
 }
+
+// redactedError shows a tool error's message with its secrets hidden while
+// keeping the original in its chain, so errors.Is and errors.As still reach
+// it.
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e redactedError) Error() string { return e.msg }
+func (e redactedError) Unwrap() error { return e.err }

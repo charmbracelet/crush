@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -108,4 +109,15 @@ func TestCapToolResultsHidesSecretsInMetadata(t *testing.T) {
 	got, err = tool.Run(redact.WithEnabled(t.Context(), false), fantasy.ToolCall{ID: "call-2"})
 	require.NoError(t, err)
 	require.Equal(t, resp.Metadata, got.Metadata)
+}
+
+// TestRedactedErrorKeepsItsChain verifies hiding a secret in a tool error
+// leaves errors.Is able to see what it wraps, such as a cancel.
+func TestRedactedErrorKeepsItsChain(t *testing.T) {
+	t.Parallel()
+	token := fake("ghp_", 36)
+	inner := &errTool{fakeTool: fakeTool{name: "mcp"}, err: fmt.Errorf("call with %s: %w", token, context.Canceled)}
+	_, err := capToolResults([]fantasy.AgentTool{inner}, t.TempDir())[0].Run(t.Context(), fantasy.ToolCall{ID: "call-1"})
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotContains(t, err.Error(), token)
 }

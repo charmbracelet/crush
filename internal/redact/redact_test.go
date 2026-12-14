@@ -377,3 +377,26 @@ func TestNetrcThroughView(t *testing.T) {
 	got := Hide(ctx, viewed("machine api.example.com\n  login bob\n  password s3cr3tpassw0rd\n"))
 	require.NotContains(t, got, "s3cr3tpassw0rd")
 }
+
+// TestSecretsLeavesConcatenationAlone verifies code that builds a secret
+// from a variable is not mistaken for a quoted secret, so edits that touch
+// it still match the file.
+func TestSecretsLeavesConcatenationAlone(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{
+		`env := "GITHUB_TOKEN="+githubToken+"\n"`,
+		`line = "PASSWORD=" + pw + "\n"`,
+	} {
+		require.Equal(t, code, Hide(t.Context(), code))
+	}
+	// Real secrets that merely start or end with "+" stay hidden.
+	for _, secret := range []string{
+		`password: "hunter2hunter2"`,
+		`password: "+hunter2hunter2"`,
+		`api_key = "Zm9vYmFyYmF6+"`,
+		`"password": "s3cr3t+pass+"`,
+		`{"password":"+hunter2hunter2"}`,
+	} {
+		require.Contains(t, Hide(t.Context(), secret), "[REDACTED:secret", secret)
+	}
+}

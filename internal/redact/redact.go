@@ -158,6 +158,11 @@ func literalSecret(s string, loc []int) bool {
 	if !quoted && end < len(s) && (s[end] == '(' || s[end] == '[') {
 		return false
 	}
+	// The key sits inside a string literal the value's quote closes, so the
+	// "value" is the code between two literals, as in "TOKEN="+token+"\n".
+	if quoted && loc[2] > 0 && s[loc[2]-1] == '"' && !strings.ContainsAny(s[loc[3]:start-1], `"'`) {
+		return false
+	}
 	if value[0] == '$' || value[0] == '&' || strings.Contains(value, "://") || dottedName.MatchString(value) ||
 		strings.Contains(value, "{{") || strings.Contains(value, "%s") || strings.Contains(value, "%v") {
 		return false

@@ -29,6 +29,8 @@ Boolean Keys:
                                  git configuration (default true)
   save-plans                     save finished plans to .crush/plans
                                  (default true)
+  redact-secrets                 hide API keys, tokens, and passwords from
+                                 the model (default true)
   cache-warming                  keep the prompt cache warm during long tool
                                  runs (default false)
   metrics                        send anonymous usage metrics
@@ -37,8 +39,6 @@ Boolean Keys:
   default-providers              include built-in providers
   subagents                      let agents start subagents (agent,
                                  agent_dispatch, agentic_fetch)
-  secret-redaction               hide API keys, tokens, and passwords from
-                                 the model (default true)
   attribution-generated-with     add the Generated with Crush line
 
 String Keys:
@@ -111,7 +111,7 @@ A few details worth knowing:
 - `subagents false` removes the tools agents use to start and manage other
   agents (`agent`, `agent_dispatch`, `agent_send`, `agent_status`,
   `agent_stop`, and `agentic_fetch`).
-- `secret-redaction false` sends tool output, `!` commands, and attachments to
+- `redact-secrets false` sends tool output, `!` commands, and attachments to
   the model without hiding the secrets in them. See
   [Secret Redaction](/advanced/secret-redaction).
 - `default-providers false` ignores every built-in provider, so each provider
@@ -144,13 +144,13 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option progress`                    | `options.progress`                          |
 | `option pinentry-integrated`         | `options.pinentry_integrated`               |
 | `option save-plans`                 | `options.save_plans`                        |
+| `option redact-secrets`              | `options.redact_secrets`                    |
 | `option cache-warming`               | `options.cache_warming`                     |
 | `option metrics false`               | `options.disable_metrics: true`             |
 | `option auto-summarize false`        | `options.disable_auto_summarize: true`      |
 | `option provider-auto-update false`  | `options.disable_provider_auto_update: true` |
 | `option default-providers false`     | `options.disable_default_providers: true`   |
 | `option subagents false`             | `options.disable_subagents: true`           |
-| `option secret-redaction false`      | `options.disable_secret_redaction: true`    |
 | `option attribution-generated-with`  | `options.attribution.generated_with`        |
 | `option attribution-trailer-style`   | `options.attribution.trailer_style`         |
 | `option data-directory`              | `options.data_directory`                    |

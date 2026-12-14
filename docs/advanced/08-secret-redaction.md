@@ -1,8 +1,8 @@
 ---
 title: Secret Redaction
 summary: Keep API keys, tokens, passwords, and private keys out of what the model sees.
-description: Learn how Crush hides secrets found in tool output, shell commands, and attachments behind placeholders, what it detects, and how to turn it off with option secret-redaction or disable_secret_redaction.
-tags: Secret Redaction, secrets, API keys, disable_secret_redaction, secret-redaction
+description: Learn how Crush hides secrets found in tool output, shell commands, and attachments behind placeholders, what it detects, and how to turn it off with option redact-secrets or redact_secrets.
+tags: Secret Redaction, secrets, API keys, redact_secrets, redact-secrets
 ---
 
 When a tool reads or prints something that looks like a secret, Crush swaps
@@ -55,12 +55,12 @@ or hide a value that isn't one. To send everything as is:
 <code-group>
 
 ```bash title="crushrc"
-option secret-redaction false
+option redact-secrets false
 ```
 
 ```json title="crush.json"
 {
-  "options": { "disable_secret_redaction": true }
+  "options": { "redact_secrets": false }
 }
 ```
 

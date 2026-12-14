@@ -62,7 +62,7 @@ type secretsRun struct {
 // runSecretsScenario has the model view and cat a .env full of fake
 // secrets, with a text attachment holding one more, under a config that
 // has redaction on or off.
-func runSecretsScenario(t *testing.T, disabled bool) secretsRun {
+func runSecretsScenario(t *testing.T, redactSecrets bool) secretsRun {
 	t.Helper()
 	env := testEnv(t)
 
@@ -87,7 +87,7 @@ func runSecretsScenario(t *testing.T, disabled bool) secretsRun {
 	large := &secretsProbeModel{finishStreamModel: finishStreamModel{text: "done"}, viewInput: string(viewInput), bashInput: string(bashInput)}
 
 	cfg := config.NewTestStore(&config.Config{
-		Options:   &config.Options{DisableSecretRedaction: disabled},
+		Options:   &config.Options{RedactSecrets: new(redactSecrets)},
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
 	model := Model{Model: large, CatwalkCfg: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}
@@ -134,7 +134,7 @@ func requestText(t *testing.T, call fantasy.Call) string {
 }
 
 func TestE2E_ToolResultsReachModelWithoutSecrets(t *testing.T) {
-	run := runSecretsScenario(t, false)
+	run := runSecretsScenario(t, true)
 
 	results := map[string]string{}
 	for _, msg := range run.calls[1].Prompt {
@@ -172,8 +172,8 @@ func TestE2E_ToolResultsReachModelWithoutSecrets(t *testing.T) {
 	}
 }
 
-func TestE2E_DisabledRedactionPassesSecretsThrough(t *testing.T) {
-	run := runSecretsScenario(t, true)
+func TestE2E_RedactSecretsOffPassesSecretsThrough(t *testing.T) {
+	run := runSecretsScenario(t, false)
 
 	prompt := requestText(t, run.calls[1])
 	for _, secret := range run.secrets {

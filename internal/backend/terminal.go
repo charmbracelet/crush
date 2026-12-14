@@ -41,7 +41,7 @@ func (b *Backend) RecordShellCommand(ctx context.Context, workspaceID, sessionID
 	if ws.Cfg != nil {
 		opts := ws.Cfg.Config().Options
 		dataDir = opts.DataDirectory
-		ctx = redact.WithDisabled(ctx, opts.DisableSecretRedaction)
+		ctx = redact.WithEnabled(ctx, opts.SecretsRedacted())
 	}
 	return shell.PersistOutput(ctx, ws.Messages, sessionID, req.Command, req.Output, req.ExitCode, dataDir)
 }

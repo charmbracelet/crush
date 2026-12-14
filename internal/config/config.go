@@ -552,9 +552,9 @@ type Options struct {
 	DisableDefaultProviders   bool         `json:"disable_default_providers,omitempty" jsonschema:"description=Ignore all default/embedded providers. When enabled\\, providers must be fully specified in the config file with base_url\\, models\\, and api_key - no merging with defaults occurs,default=false"`
 	Attribution               *Attribution `json:"attribution,omitempty" jsonschema:"description=Attribution settings for generated content"`
 	DisableMetrics            bool         `json:"disable_metrics,omitempty" jsonschema:"description=Disable sending metrics,default=false"`
-	DisableSecretRedaction    bool         `json:"disable_secret_redaction,omitempty" jsonschema:"description=Stop hiding API keys\\, tokens\\, passwords\\, and private keys found in tool output\\, shell commands\\, and attachments before they reach the model,default=false"`
 	InitializeAs              string       `json:"initialize_as,omitempty" jsonschema:"description=Name of the context file to create/update during project initialization,default=AGENTS.md,example=AGENTS.md,example=CRUSH.md,example=CLAUDE.md,example=docs/LLMs.md"`
 	AutoLSP                   *bool        `json:"auto_lsp,omitempty" jsonschema:"description=Automatically setup LSPs based on root markers,default=true"`
+	RedactSecrets             *bool        `json:"redact_secrets,omitempty" jsonschema:"description=Hide API keys\\, tokens\\, passwords\\, and private keys found in tool output\\, shell commands\\, and attachments before they reach the model,default=true"`
 	Progress                  *bool        `json:"progress,omitempty" jsonschema:"description=Show indeterminate progress updates during long operations,default=true"`
 	Notifications             string       `json:"notifications,omitempty" jsonschema:"description=Notification style to use. Options: auto (default)\\, native\\, osc\\, bell\\, disabled. Auto selects based on environment: native for local sessions\\, osc for SSH (with automatic OSC 99/777 detection).,enum=auto,enum=native,enum=osc,enum=bell,enum=disabled,default=auto"`
 	DisabledSkills            []string     `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=crush-config"`
@@ -625,6 +625,12 @@ const DefaultCoreutils = CoreutilsTurtle
 
 // GetCoreutils returns the configured coreutils mode, or DefaultCoreutils
 // when it is not set. Callers pass the result to the shell surfaces.
+// SecretsRedacted reports whether secrets are hidden from the model, which
+// they are unless redact_secrets is set to false.
+func (o *Options) SecretsRedacted() bool {
+	return o == nil || o.RedactSecrets == nil || *o.RedactSecrets
+}
+
 func (o *Options) GetCoreutils() CoreutilsMode {
 	if o == nil || o.Coreutils == "" {
 		return DefaultCoreutils

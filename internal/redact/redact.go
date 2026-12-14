@@ -173,18 +173,18 @@ func secretBounds(loc []int) (int, int) {
 	return loc[0], loc[1]
 }
 
-type disabledKey struct{}
+type enabledKey struct{}
 
-// WithDisabled returns a context under which nothing is hidden when
-// disabled is true, for users who turn redaction off, and everything is
-// when it is false.
-func WithDisabled(ctx context.Context, disabled bool) context.Context {
-	return context.WithValue(ctx, disabledKey{}, disabled)
+// WithEnabled returns a context under which secrets are hidden when
+// enabled is true and left as they are when it is false, for users who
+// turn redaction off. Without it, secrets are hidden.
+func WithEnabled(ctx context.Context, enabled bool) context.Context {
+	return context.WithValue(ctx, enabledKey{}, enabled)
 }
 
 func enabled(ctx context.Context) bool {
-	off, _ := ctx.Value(disabledKey{}).(bool)
-	return !off
+	on, ok := ctx.Value(enabledKey{}).(bool)
+	return on || !ok
 }
 
 // Secrets replaces every secret in s with a [REDACTED:<kind>] placeholder

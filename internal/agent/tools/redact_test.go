@@ -88,7 +88,7 @@ func TestTruncateOutputNeverSplitsASecret(t *testing.T) {
 		require.NotContains(t, got, secret[len(secret)-8:])
 	}
 
-	off := TruncateOutput(redact.WithDisabled(t.Context(), true), content, t.TempDir())
+	off := TruncateOutput(redact.WithEnabled(t.Context(), false), content, t.TempDir())
 	require.False(t, strings.HasPrefix(off, "[Crush hid"))
 }
 
@@ -114,7 +114,7 @@ func TestProgressHidesSecrets(t *testing.T) {
 	ev := <-events
 	require.Equal(t, "GITHUB_TOKEN=[REDACTED:github-token]", ev.Payload.Output)
 
-	newProgressReporter(redact.WithDisabled(t.Context(), true), broker, "s1", "call2").publishOutput("001", "GITHUB_TOKEN="+token, "")
+	newProgressReporter(redact.WithEnabled(t.Context(), false), broker, "s1", "call2").publishOutput("001", "GITHUB_TOKEN="+token, "")
 	ev = <-events
 	require.Equal(t, "GITHUB_TOKEN="+token, ev.Payload.Output)
 }

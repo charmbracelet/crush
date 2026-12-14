@@ -832,8 +832,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	if call.Model.Model == nil {
 		call.Model = a.models().Large
 	}
-	if a.cfg != nil && a.cfg.Config().Options != nil {
-		ctx = redact.WithDisabled(ctx, a.cfg.Config().Options.DisableSecretRedaction)
+	if a.cfg != nil {
+		ctx = redact.WithEnabled(ctx, a.cfg.Config().Options.SecretsRedacted())
 	}
 	call.Attachments = hideAttachmentSecrets(ctx, call.Attachments)
 

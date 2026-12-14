@@ -86,7 +86,7 @@ func TestPersistOutput_HidesSecretsUnlessDisabled(t *testing.T) {
 	token := "ghp_" + strings.Repeat("a1B2", 9)
 	command := "curl -H 'Authorization: Bearer " + token + "' x"
 	require.NoError(t, PersistOutput(t.Context(), messages, sess.ID, command, "GITHUB_TOKEN="+token, 0, t.TempDir()))
-	off := redact.WithDisabled(t.Context(), true)
+	off := redact.WithEnabled(t.Context(), false)
 	require.NoError(t, PersistOutput(off, messages, sess.ID, "env", "GITHUB_TOKEN="+token, 0, t.TempDir()))
 
 	stored, err := messages.List(t.Context(), sess.ID)

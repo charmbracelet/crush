@@ -251,15 +251,15 @@ func TestJSONHidesSecretsInStrings(t *testing.T) {
 	require.Equal(t, "TOKEN=[REDACTED:github-token]", JSON(ctx, "TOKEN="+token))
 }
 
-func TestWithDisabledTurnsEverythingOff(t *testing.T) {
+func TestWithEnabledFalseTurnsEverythingOff(t *testing.T) {
 	t.Parallel()
 
-	off := WithDisabled(ctx, true)
+	off := WithEnabled(ctx, false)
 	s := "GITHUB_TOKEN=" + fake("ghp_", 36)
 	require.Equal(t, s, Secrets(off, s))
 	require.Equal(t, s, Hide(off, s))
 	require.Equal(t, `{"o":"`+s+`"}`, JSON(off, `{"o":"`+s+`"}`))
 	require.False(t, AddsPlaceholder(off, "", "[REDACTED:secret]"))
 
-	require.Equal(t, "GITHUB_TOKEN=[REDACTED:github-token]", Hide(WithDisabled(off, false), s))
+	require.Equal(t, "GITHUB_TOKEN=[REDACTED:github-token]", Hide(WithEnabled(off, true), s))
 }

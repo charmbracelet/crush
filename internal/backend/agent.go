@@ -459,7 +459,7 @@ func (b *Backend) RunShellCommand(ctx context.Context, workspaceID string, req p
 	if ws.Cfg != nil {
 		opts := ws.Cfg.Config().Options
 		dataDir = opts.DataDirectory
-		ctx = redact.WithDisabled(ctx, opts.DisableSecretRedaction)
+		ctx = redact.WithEnabled(ctx, opts.SecretsRedacted())
 	}
 
 	var persist shell.PersistFunc

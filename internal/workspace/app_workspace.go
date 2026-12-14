@@ -133,7 +133,7 @@ func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, comm
 	if sessionID != "" {
 		persist = func(cmd, output string, exitCode int) error {
 			opts := w.store.Config().Options
-			ctx := redact.WithDisabled(ctx, opts.DisableSecretRedaction)
+			ctx := redact.WithEnabled(ctx, opts.SecretsRedacted())
 			return shell.PersistOutput(ctx, w.app.Messages, sessionID, cmd, output, exitCode, opts.DataDirectory)
 		}
 	}
@@ -384,7 +384,7 @@ func (w *AppWorkspace) SSHCancel(id string) bool {
 
 func (w *AppWorkspace) PersistShellCommand(ctx context.Context, sessionID, command, output string, exitCode int) error {
 	opts := w.store.Config().Options
-	ctx = redact.WithDisabled(ctx, opts.DisableSecretRedaction)
+	ctx = redact.WithEnabled(ctx, opts.SecretsRedacted())
 	return shell.PersistOutput(ctx, w.app.Messages, sessionID, command, output, exitCode, opts.DataDirectory)
 }
 

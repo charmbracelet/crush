@@ -105,7 +105,7 @@ func TestCapToolResultsHidesSecretsInMetadata(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `{"output":"GITHUB_TOKEN=[REDACTED:github-token]"}`, got.Metadata)
 
-	got, err = tool.Run(redact.WithDisabled(t.Context(), true), fantasy.ToolCall{ID: "call-2"})
+	got, err = tool.Run(redact.WithEnabled(t.Context(), false), fantasy.ToolCall{ID: "call-2"})
 	require.NoError(t, err)
 	require.Equal(t, resp.Metadata, got.Metadata)
 }

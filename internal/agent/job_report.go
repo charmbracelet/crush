@@ -24,7 +24,7 @@ func (c *coordinator) reportJob(sessionID string, job *shell.BackgroundShell) {
 		return
 	}
 	opts := c.cfg.Config().Options
-	ctx := redact.WithDisabled(context.Background(), opts.DisableSecretRedaction)
+	ctx := redact.WithEnabled(context.Background(), opts.SecretsRedacted())
 	c.deliverReport(sessionID, jobReport(ctx, job, opts.DataDirectory))
 }
 

@@ -27,6 +27,7 @@ func (c *initFakeCoordinator) MainAgent() string         { return "" }
 func (c *initFakeCoordinator) ListCronTasks(string) []scheduler.Task {
 	return nil
 }
+
 func (c *initFakeCoordinator) Run(context.Context, string, string, ...message.Attachment) (*fantasy.AgentResult, error) {
 	return nil, nil
 }

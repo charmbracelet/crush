@@ -2434,21 +2434,25 @@ func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) (f
 	result, err := params.Agent.Run(ctx, call)
 	done()
 	c.askToSignInAgain(err, call.Model)
-	if err != nil {
-		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to generate response: %s", err)), nil
-	}
 
-	// Update parent session cost on a best-effort basis. A failure here must
-	// not discard the subagent output that was already produced.
+	// Bill the parent even when the run failed or was cancelled. The steps it
+	// finished were already charged to the child session, and neither the
+	// session total nor crush stats counts a child session on its own. A
+	// cancelled run leaves ctx done, hence WithoutCancel. This is best-effort,
+	// so a failure here never discards the subagent's output.
 	if !params.SkipCostRollup {
-		if err := c.updateParentSessionCost(ctx, session.ID, params.SessionID); err != nil {
+		if costErr := c.updateParentSessionCost(context.WithoutCancel(ctx), session.ID, params.SessionID); costErr != nil {
 			slog.Warn(
 				"Failed to update parent session cost",
 				"child_session", session.ID,
 				"parent_session", params.SessionID,
-				"error", err,
+				"error", costErr,
 			)
 		}
+	}
+
+	if err != nil {
+		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to generate response: %s", err)), nil
 	}
 
 	return subAgentResponse(result), nil

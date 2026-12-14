@@ -270,7 +270,7 @@ interactions:
       did\\\" or \\\"Let me know if...\\\" style preambles/postambles\\n- Keep tone
       direct and factual, like handing off work to a teammate\\n</final_answers>\\n\\n<env>\\nWorking
       directory: /tmp/crush-test/TestCoderAgent/prism-flash/write_tool\\nIs directory
-      a git repo: no\\nPlatform: linux\\nToday's date: 1/1/2025\\n\\n</env>\\n\\n\\n\\n<available_skills>\\n
+      a git repo: no\\nPlatform: linux\\nToday's date: 1/1/2025\\nCurrent time: 12:00:00 AM UTC\\n\\n</env>\\n\\n\\n\\n<available_skills>\\n
       \ <skill>\\n    <name>crush-hooks</name>\\n    <description>Use when the user
       wants to add, write, debug, or configure a Crush hook — gating or blocking tool
       calls, approving or rewriting tool input before execution, injecting context
@@ -771,7 +771,7 @@ interactions:
       did\\\" or \\\"Let me know if...\\\" style preambles/postambles\\n- Keep tone
       direct and factual, like handing off work to a teammate\\n</final_answers>\\n\\n<env>\\nWorking
       directory: /tmp/crush-test/TestCoderAgent/prism-flash/write_tool\\nIs directory
-      a git repo: no\\nPlatform: linux\\nToday's date: 1/1/2025\\n\\n</env>\\n\\n\\n\\n<available_skills>\\n
+      a git repo: no\\nPlatform: linux\\nToday's date: 1/1/2025\\nCurrent time: 12:00:00 AM UTC\\n\\n</env>\\n\\n\\n\\n<available_skills>\\n
       \ <skill>\\n    <name>crush-hooks</name>\\n    <description>Use when the user
       wants to add, write, debug, or configure a Crush hook — gating or blocking tool
       calls, approving or rewriting tool input before execution, injecting context

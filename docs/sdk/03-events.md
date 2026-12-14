@@ -151,6 +151,10 @@ err := ws.ViewSession(ctx, sess.ID)
 `Prompt` does this for you. Until you call it, you get requests from every
 session. Pass `""` when you show no session.
 
+A client views one session at a time in a workspace. To follow prompts in
+several sessions at once, such as parallel `Prompt` calls, give each session its
+own client.
+
 ## Telling the agent what the user sees
 
 An editor can tell the agent which files are open and where the cursor is, so

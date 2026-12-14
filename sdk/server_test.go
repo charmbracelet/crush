@@ -2,6 +2,8 @@ package sdk
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -34,5 +36,20 @@ func TestStartServerExitsEarly(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "exited before it was ready") {
 		t.Fatalf("StartServer error = %v, want an early exit", err)
+	}
+}
+
+// StartServer must not hand its requests to a server it did not start.
+func TestStartServerHostInUse(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(srv.Close)
+	_, err := StartServer(context.Background(), ServerOptions{
+		Binary: os.Args[0],
+		Host:   "http://" + srv.Listener.Addr().String(),
+		Env:    []string{crushHelperEnv + "=exit"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("StartServer error = %v, want the host refused", err)
 	}
 }

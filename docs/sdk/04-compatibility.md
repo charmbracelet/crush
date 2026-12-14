@@ -53,7 +53,7 @@ the server's message. Match the common cases with `errors.Is`:
 
 | Error                  | Meaning                                                                  |
 | ---------------------- | ------------------------------------------------------------------------ |
-| `sdk.ErrNotFound`      | The workspace, session or other thing you named doesn't exist.          |
+| `sdk.ErrNotFound`      | The workspace is gone from the server.                                   |
 | `sdk.ErrUnsupported`   | The server doesn't support this call.                                   |
 | `sdk.ErrAgentNotReady` | The agent couldn't start, usually because no provider is set up.       |
 | `sdk.ErrRunCancelled`  | The run was cancelled before it finished.                               |

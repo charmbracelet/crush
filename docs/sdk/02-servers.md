@@ -35,10 +35,19 @@ All the options are optional:
 | `Env`          | Extra environment variables for the server, such as API keys. It also inherits your environment. |
 | `Stderr`       | Where the server's error output goes. Defaults to nowhere.                                        |
 | `StartTimeout` | How long the server may take to come up. Defaults to 30 seconds.                                  |
+| `IdleTimeout`  | How long the server keeps running while no workspace is open. Defaults to a minute.             |
 
 `client.Close` closes your workspaces and stops the server. If your program
-dies without calling it, the server notices that its last client is gone and
-shuts itself down about a minute later, like the server the TUI starts.
+dies without calling it, the server notices and shuts itself down, like the
+server the TUI starts.
+
+That is because the server stops once it has had no workspace open for
+`IdleTimeout`, a minute by default. Open a workspace soon after `StartServer`,
+and keep one open while you use the client. If your program goes a while
+without one, raise `IdleTimeout`.
+
+When `Host` is set, `StartServer` refuses to start if a server already answers
+there. Use `Connect` for that one instead.
 
 The server reads the same config as the `crush` command: your global
 `crushrc` or `crush.json`, and the project's config when you open a workspace.

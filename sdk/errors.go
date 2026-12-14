@@ -7,8 +7,9 @@ import (
 )
 
 var (
-	// ErrNotFound reports that a workspace, session or other resource a
-	// call named does not exist on the server. Match it with [errors.Is].
+	// ErrNotFound reports that the workspace a call named is gone from the
+	// server. Match it with [errors.Is]. A missing session is reported as
+	// an [*APIError] of its own.
 	ErrNotFound = errors.New("crush: not found")
 
 	// ErrUnsupported reports a call the server does not know, because it

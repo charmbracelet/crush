@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"time"
 )
 
@@ -32,6 +33,10 @@ type ServerOptions struct {
 	// StartTimeout bounds how long the server may take to come up.
 	// Zero means 30 seconds.
 	StartTimeout time.Duration
+	// IdleTimeout is how long the server keeps running while it hosts no
+	// workspace, whether because none is open yet or the last one closed,
+	// in whole seconds. Zero means crush's default, a minute.
+	IdleTimeout time.Duration
 }
 
 // embeddedServer is a server process a [Client] owns.
@@ -44,8 +49,10 @@ type embeddedServer struct {
 // StartServer runs a Crush server from the crush binary and connects to
 // it. [Client.Close] stops the server again.
 //
-// The server shuts itself down shortly after its last client goes away,
-// so it does not outlive this process even if Close never runs.
+// The server stops on its own once it has hosted no workspace for
+// [ServerOptions.IdleTimeout], so it does not outlive this process even if
+// Close never runs. Open a workspace within that time, and keep one open
+// for as long as the Client is in use.
 func StartServer(ctx context.Context, opts ServerOptions) (*Client, error) {
 	bin := opts.Binary
 	if bin == "" {
@@ -68,6 +75,16 @@ func StartServer(ctx context.Context, opts ServerOptions) (*Client, error) {
 		srv.cleanup()
 		return nil, err
 	}
+	if opts.Host != "" {
+		// Another server answering there would get this Client's requests,
+		// with their prompts and environment, instead of the one started here.
+		probe, cancel := context.WithTimeout(ctx, time.Second)
+		err := c.Health(probe)
+		cancel()
+		if err == nil {
+			return nil, fmt.Errorf("crush: a server is already running at %s; use Connect to use it", host)
+		}
+	}
 
 	args := []string{"server", "--host", host}
 	if opts.DataDir != "" {
@@ -78,6 +95,10 @@ func StartServer(ctx context.Context, opts ServerOptions) (*Client, error) {
 	// A spawned server stops on its own once idle, and closes workspaces
 	// whose clients are gone, like the one the crush CLI starts.
 	srv.cmd.Env = append(append(os.Environ(), opts.Env...), "CRUSH_SPAWNED_SERVER=1")
+	if opts.IdleTimeout > 0 {
+		secs := max(int(opts.IdleTimeout/time.Second), 1)
+		srv.cmd.Env = append(srv.cmd.Env, "CRUSH_SERVER_IDLE_TIMEOUT="+strconv.Itoa(secs))
+	}
 	srv.cmd.Stderr = opts.Stderr
 	hideWindow(srv.cmd)
 	if err := srv.cmd.Start(); err != nil {

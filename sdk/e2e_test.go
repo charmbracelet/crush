@@ -20,7 +20,9 @@ import (
 //
 // With a non-empty llmURL the server's only provider is the
 // OpenAI-compatible API at that URL.
-func startRealServer(t *testing.T, llmURL string) *Client {
+// A non-zero idle timeout is passed on, and Close may then fail, since the
+// server can be gone by then.
+func startRealServer(t *testing.T, llmURL string, idle time.Duration) *Client {
 	t.Helper()
 	bin := os.Getenv("CRUSH_BINARY")
 	if bin == "" {
@@ -64,13 +66,14 @@ func startRealServer(t *testing.T, llmURL string) *Client {
 			"CRUSH_DISABLE_METRICS=1",
 			"CRUSH_DISABLE_PROVIDER_AUTO_UPDATE=1",
 		},
-		Stderr: testWriter{t},
+		Stderr:      testWriter{t},
+		IdleTimeout: idle,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := c.Close(); err != nil {
+		if err := c.Close(); err != nil && idle == 0 {
 			t.Errorf("Close: %v", err)
 		}
 		if t.Failed() {
@@ -99,7 +102,7 @@ func (w testWriter) Write(p []byte) (int, error) {
 }
 
 func TestEndToEnd(t *testing.T) {
-	c := startRealServer(t, "")
+	c := startRealServer(t, "", 0)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
@@ -226,7 +229,7 @@ func fakeLLM(t *testing.T, reply string) string {
 }
 
 func TestEndToEndPrompt(t *testing.T) {
-	c := startRealServer(t, fakeLLM(t, "Hello from the fake model."))
+	c := startRealServer(t, fakeLLM(t, "Hello from the fake model."), 0)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
@@ -274,5 +277,19 @@ func TestEndToEndPrompt(t *testing.T) {
 	// A host context can be set once the agent is ready.
 	if err := ws.SetHostContext(ctx, HostContext{ActiveFile: "main.go", Line: 1}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A private server with no workspace stops after its idle timeout.
+func TestEndToEndIdleTimeout(t *testing.T) {
+	c := startRealServer(t, "", time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for c.Health(ctx) == nil {
+		select {
+		case <-ctx.Done():
+			t.Fatal("server still running long after its idle timeout")
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 }

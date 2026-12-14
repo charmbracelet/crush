@@ -398,6 +398,7 @@ type Styles struct {
 	Tool struct {
 		// Icon styles with tool status
 		IconPending   lipgloss.Style
+		IconWaiting   lipgloss.Style // A call waiting for permission
 		IconSuccess   lipgloss.Style
 		IconError     lipgloss.Style
 		IconCancelled lipgloss.Style

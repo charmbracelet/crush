@@ -125,25 +125,9 @@ func (c *Client) Workspaces(ctx context.Context) ([]WorkspaceInfo, error) {
 		return nil, err
 	}
 	defer rsp.Body.Close()
-	// Each entry carries its workspace's whole config, often hundreds of
-	// KB, so the list is decoded one entry at a time rather than whole.
-	dec := json.NewDecoder(rsp.Body)
-	fail := func(err error) ([]WorkspaceInfo, error) {
+	list, err := decodeWorkspaces(rsp.Body)
+	if err != nil {
 		return nil, fmt.Errorf("crush: decode GET /workspaces response: %w", err)
-	}
-	if tok, err := dec.Token(); err != nil || tok == nil {
-		return nil, err // A null list is an empty one.
-	}
-	var list []WorkspaceInfo
-	for dec.More() {
-		var info WorkspaceInfo
-		if err := dec.Decode(&info); err != nil {
-			return fail(err)
-		}
-		list = append(list, info)
-	}
-	if _, err := dec.Token(); err != nil {
-		return fail(err)
 	}
 	return list, nil
 }

@@ -24,17 +24,25 @@ import (
 // with "stream not connected or already closed".
 
 // installChannelSSEFilter wires the SSE-filtering round-tripper into a
-// streamable-HTTP transport.
+// streamable-HTTP transport. The transport's HTTP client is derived from
+// the one already configured on it, so nothing configured there is lost.
 func installChannelSSEFilter(t *mcp.StreamableClientTransport, name string, gate *channelGate) {
-	inner := http.RoundTripper(http.DefaultTransport)
-	if t.HTTPClient != nil && t.HTTPClient.Transport != nil {
-		inner = t.HTTPClient.Transport
+	base := &http.Client{}
+	if t.HTTPClient != nil {
+		// Work on a copy so the transport's configured timeout, cookie jar and
+		// redirect policy carry over to the filtered client unchanged.
+		*base = *t.HTTPClient
 	}
-	t.HTTPClient = &http.Client{Transport: &channelSSEFilter{
+	inner := base.Transport
+	if inner == nil {
+		inner = http.DefaultTransport
+	}
+	base.Transport = &channelSSEFilter{
 		inner: inner,
 		name:  name,
 		gate:  gate,
-	}}
+	}
+	t.HTTPClient = base
 }
 
 // channelSSEFilter is an http.RoundTripper that watches event-stream

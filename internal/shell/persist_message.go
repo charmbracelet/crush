@@ -31,8 +31,9 @@ func PersistOutput(
 		Role: message.User,
 		Parts: []message.ContentPart{message.ShellCommand{
 			Command: redact.Hide(ctx, command),
-			// Secrets go before the cut, which could split one.
-			Output:   TruncateForPersist(redact.Hide(ctx, output), spillDir),
+			// Secrets go before the cut, which could split one, but only
+			// in what the cut keeps: hiding all of a large output is slow.
+			Output:   TruncateForPersist(redact.Window(ctx, output, maxPersistedBytes), spillDir),
 			ExitCode: exitCode,
 		}},
 	})

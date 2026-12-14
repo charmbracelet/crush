@@ -2,6 +2,8 @@ package redact
 
 import (
 	"context"
+	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -16,13 +18,20 @@ func fake(prefix string, n int) string {
 	return prefix + strings.Repeat("a1B2", n/4+1)[:n]
 }
 
-// body returns s redacted, without the leading note.
+var placeholderID = regexp.MustCompile(`#[0-9a-f]{6}\]`)
+
+// noIDs drops the placeholder IDs from s, which vary between runs.
+func noIDs(s string) string {
+	return placeholderID.ReplaceAllString(s, "]")
+}
+
+// body returns s redacted, without the leading note or placeholder IDs.
 func body(s string) string {
 	out := Secrets(ctx, s)
 	if _, rest, ok := strings.Cut(out, "]\n\n"); ok && strings.HasPrefix(out, "[Crush hid") {
-		return rest
+		out = rest
 	}
-	return out
+	return noIDs(out)
 }
 
 func TestSecretsHidesKnownFormats(t *testing.T) {
@@ -49,7 +58,7 @@ func TestSecretsHidesKnownFormats(t *testing.T) {
 	for kind, secret := range cases {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			got := Secrets(ctx, "value: "+secret+" end")
+			got := noIDs(Secrets(ctx, "value: "+secret+" end"))
 			require.NotContains(t, got, secret)
 			require.Contains(t, got, "value: [REDACTED:"+kind+"] end")
 			require.True(t, strings.HasPrefix(got, "[Crush hid 1 secret(s)"), got)
@@ -92,7 +101,7 @@ func TestSecretsHidesAssignments(t *testing.T) {
 		"    client-key-data: %s",
 	} {
 		secret := fake("Zx", 30)
-		got := Secrets(ctx, strings.Replace(line, "%s", secret, 1))
+		got := noIDs(Secrets(ctx, strings.Replace(line, "%s", secret, 1)))
 		require.NotContains(t, got, secret, line)
 		require.Contains(t, got, "[REDACTED:secret]", line)
 	}
@@ -176,12 +185,62 @@ func TestSecretsIsIdempotent(t *testing.T) {
 	require.Equal(t, once, Secrets(ctx, once))
 }
 
-func TestAddsPlaceholder(t *testing.T) {
+func TestRestorePutsSecretsBack(t *testing.T) {
 	t.Parallel()
 
-	require.True(t, AddsPlaceholder(ctx, "TOKEN=real", "TOKEN=[REDACTED:secret]"))
-	require.False(t, AddsPlaceholder(ctx, "TOKEN=real", "TOKEN=other"))
-	require.False(t, AddsPlaceholder(ctx, "x [REDACTED:secret]", "y [REDACTED:secret]"))
+	token, other := fake("ghp_", 36), "ghp_"+strings.Repeat("Q7z9", 9)
+	file := "A=" + token + "\nB=" + other + "\n# see [REDACTED:secret]\n"
+	seen := Hide(ctx, file)
+	require.NotContains(t, seen, token)
+
+	// An edit copied from what the model saw gets the real values back,
+	// each in its own place.
+	edited := strings.Replace(seen, "\nB=", "\nC=1\nB=", 1)
+	got, err := Restore(ctx, file, edited)
+	require.NoError(t, err)
+	require.Equal(t, "A="+token+"\nC=1\nB="+other+"\n# see [REDACTED:secret]\n", got)
+
+	// Text without placeholders, or with literal ones the file already
+	// shows, is left alone.
+	got, err = Restore(ctx, file, "x [REDACTED:secret] y")
+	require.NoError(t, err)
+	require.Equal(t, "x [REDACTED:secret] y", got)
+
+	// A placeholder for a secret the file does not hold cannot be put back,
+	// even when the file already holds other placeholders.
+	elsewhere := Hide(ctx, "T="+fake("ghs_", 36))
+	_, err = Restore(ctx, file, elsewhere)
+	require.ErrorIs(t, err, ErrUnknownPlaceholder)
+	_, err = Restore(ctx, "", seen)
+	require.ErrorIs(t, err, ErrUnknownPlaceholder)
+
+	// The same secret always gets the same placeholder.
+	require.Equal(t, strings.TrimPrefix(Hide(ctx, "x "+token), "x "), strings.TrimPrefix(Hide(ctx, "y "+token), "y "))
+}
+
+func TestRestoreNestedSecret(t *testing.T) {
+	t.Parallel()
+
+	// The URL password rule hides a password holding a token hidden first.
+	file := "https://u:pre" + fake("ghp_", 36) + "post@host\n"
+	seen := Hide(ctx, file)
+	got, err := Restore(ctx, file, seen)
+	require.NoError(t, err)
+	require.Equal(t, file, got)
+}
+
+func TestWindowHidesWhatTruncationKeeps(t *testing.T) {
+	t.Parallel()
+
+	token := fake("ghp_", 36)
+	line := "log line GITHUB_TOKEN=" + token + " done\n"
+	big := strings.Repeat(line, 20000)
+	got := Window(ctx, big, 30000)
+	require.False(t, strings.Contains(got[:30000], token), "the head kept a secret")
+	require.False(t, strings.Contains(got[len(got)-30000:], token), "the tail kept a secret")
+	require.True(t, strings.Contains(got, token), "the middle is left alone")
+	require.Len(t, strings.Split(got, "\n"), 20001, "no line is cut")
+	require.Equal(t, Hide(ctx, line), Window(ctx, line, 30000))
 }
 
 func TestSecretsHidesPasswordsWithoutDigits(t *testing.T) {
@@ -240,7 +299,7 @@ func TestJSONHidesSecretsInStrings(t *testing.T) {
 	in := `{"output":"line\n` + token + `\nGITHUB_TOKEN=` + token + `","size":12345678901234567890,"tags":["<b>"]}`
 	got := JSON(ctx, in)
 	require.NotContains(t, got, token)
-	require.Equal(t, `{"output":"line\n[REDACTED:github-token]\nGITHUB_TOKEN=[REDACTED:github-token]","size":12345678901234567890,"tags":["<b>"]}`, got)
+	require.Equal(t, `{"output":"line\n[REDACTED:github-token]\nGITHUB_TOKEN=[REDACTED:github-token]","size":12345678901234567890,"tags":["<b>"]}`, noIDs(got))
 
 	// Without secrets, the document is left byte for byte.
 	clean := `{"b":1, "a":"x"}`
@@ -248,7 +307,7 @@ func TestJSONHidesSecretsInStrings(t *testing.T) {
 	require.Empty(t, JSON(ctx, ""))
 
 	// Text that is not JSON is still cleaned.
-	require.Equal(t, "TOKEN=[REDACTED:github-token]", JSON(ctx, "TOKEN="+token))
+	require.Equal(t, "TOKEN=[REDACTED:github-token]", noIDs(JSON(ctx, "TOKEN="+token)))
 }
 
 func TestWithEnabledFalseTurnsEverythingOff(t *testing.T) {
@@ -259,7 +318,62 @@ func TestWithEnabledFalseTurnsEverythingOff(t *testing.T) {
 	require.Equal(t, s, Secrets(off, s))
 	require.Equal(t, s, Hide(off, s))
 	require.Equal(t, `{"o":"`+s+`"}`, JSON(off, `{"o":"`+s+`"}`))
-	require.False(t, AddsPlaceholder(off, "", "[REDACTED:secret]"))
+	restored, err := Restore(off, "", Hide(ctx, s))
+	require.NoError(t, err, "with redaction off, placeholders are plain text")
+	require.Equal(t, Hide(ctx, s), restored)
 
-	require.Equal(t, "GITHUB_TOKEN=[REDACTED:github-token]", Hide(WithEnabled(off, true), s))
+	require.Equal(t, "GITHUB_TOKEN=[REDACTED:github-token]", noIDs(Hide(WithEnabled(off, true), s)))
+}
+
+// viewed returns content as the view tool numbers its lines.
+func viewed(content string) string {
+	var b strings.Builder
+	for i, line := range strings.Split(content, "\n") {
+		fmt.Fprintf(&b, "%6d|%s\n", i+1, line)
+	}
+	return b.String()
+}
+
+func TestRestoreFromViewOutput(t *testing.T) {
+	t.Parallel()
+
+	key := "-----BEGIN RSA PRIVATE KEY-----\n" + fake("MIIE", 64) + "\n" + fake("", 64) + "\n-----END RSA PRIVATE KEY-----"
+	for name, file := range map[string]string{
+		"pem":          "before\n" + key + "\nafter\n",
+		"indented pem": "tls:\n  key: |\n    " + strings.ReplaceAll(key, "\n", "\n    ") + "\n",
+	} {
+		seen := Hide(ctx, viewed(file))
+		require.NotContains(t, seen, "MIIE", name)
+		got, err := Restore(ctx, file, placeholder.FindString(seen))
+		require.NoError(t, err, name)
+		require.Contains(t, file, got, name)
+		require.Contains(t, got, "MIIE", name)
+	}
+}
+
+func TestRestoreKeepsLiteralPlaceholders(t *testing.T) {
+	t.Parallel()
+
+	doc := "GITHUB_TOKEN=[REDACTED:github-token#3f9a1c]\n"
+	got, err := Restore(ctx, doc, "export "+doc)
+	require.NoError(t, err)
+	require.Equal(t, "export "+doc, got)
+}
+
+func TestExposes(t *testing.T) {
+	t.Parallel()
+
+	file := "DB_PASSWORD=hunter2hunter2\nLEVEL=debug\n"
+	require.NoError(t, Exposes(ctx, file, strings.Replace(file, "debug", "info", 1)))
+	require.NoError(t, Exposes(ctx, file, "LEVEL=debug\n"), "deleting a secret exposes nothing")
+	require.ErrorIs(t, Exposes(ctx, file, strings.Replace(file, "DB_PASSWORD", "DB_PW", 1)), ErrExposed)
+	require.ErrorIs(t, Exposes(ctx, file, file+"NOTE=hunter2hunter2\n"), ErrExposed)
+	require.NoError(t, Exposes(WithEnabled(ctx, false), file, "NOTE=hunter2hunter2\n"))
+}
+
+func TestNetrcThroughView(t *testing.T) {
+	t.Parallel()
+
+	got := Hide(ctx, viewed("machine api.example.com\n  login bob\n  password s3cr3tpassw0rd\n"))
+	require.NotContains(t, got, "s3cr3tpassw0rd")
 }

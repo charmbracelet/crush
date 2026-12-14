@@ -330,7 +330,7 @@ func readTextFile(ctx context.Context, filePath string, offset, limit, maxConten
 		if len(lineText) > MaxLineLength {
 			// Hide secrets before the cut can leave a piece of one too
 			// short to recognize.
-			lineText = redact.Hide(ctx, lineText)
+			lineText = redact.Window(ctx, lineText, MaxLineLength)
 		}
 		if len(lineText) > MaxLineLength {
 			// Truncate at a rune boundary to avoid splitting

@@ -3,8 +3,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -150,14 +152,14 @@ func TestE2E_ToolResultsReachModelWithoutSecrets(t *testing.T) {
 	}
 	require.Len(t, results, 2)
 	for id, text := range results {
-		require.Contains(t, text, "GITHUB_TOKEN=[REDACTED:github-token]", id)
-		require.Contains(t, text, "OPENAI_API_KEY=[REDACTED:api-key]", id)
-		require.Contains(t, text, "postgres://app:[REDACTED:url-password]@localhost/app", id)
-		require.Contains(t, text, "ADMIN_PASSWORD=[REDACTED:secret]", id)
-		require.Contains(t, text, "LOG_LEVEL=debug", id)
-		require.Contains(t, text, "Crush hid", id)
+		require.Contains(t, noIDs(text), "GITHUB_TOKEN=[REDACTED:github-token]", id)
+		require.Contains(t, noIDs(text), "OPENAI_API_KEY=[REDACTED:api-key]", id)
+		require.Contains(t, noIDs(text), "postgres://app:[REDACTED:url-password]@localhost/app", id)
+		require.Contains(t, noIDs(text), "ADMIN_PASSWORD=[REDACTED:secret]", id)
+		require.Contains(t, noIDs(text), "LOG_LEVEL=debug", id)
+		require.Contains(t, noIDs(text), "Crush hid", id)
 	}
-	require.Contains(t, requestText(t, run.calls[0]), "GOOGLE_KEY=[REDACTED:google-api-key]")
+	require.Contains(t, noIDs(requestText(t, run.calls[0])), "GOOGLE_KEY=[REDACTED:google-api-key]")
 
 	// Nothing the model received, and nothing stored, holds a secret: not
 	// the attachment, not the tool results, and not their metadata, which
@@ -183,6 +185,100 @@ func TestE2E_RedactSecretsOffPassesSecretsThrough(t *testing.T) {
 	require.NotContains(t, prompt, "Crush hid")
 }
 
+var placeholderID = regexp.MustCompile(`#[0-9a-f]{6}\]`)
+
+// noIDs drops the placeholder IDs from s, which vary between runs.
+func noIDs(s string) string {
+	return placeholderID.ReplaceAllString(s, "]")
+}
+
 func fake(prefix string, n int) string {
 	return prefix + strings.Repeat("a1B2", n/4+1)[:n]
+}
+
+// editThroughPlaceholderModel views a file, then edits the line holding its
+// secret by copying that line, placeholder and all, from the view result,
+// as a model would.
+type editThroughPlaceholderModel struct {
+	finishStreamModel
+	path string
+
+	mu    sync.Mutex
+	calls []fantasy.Call
+}
+
+func (m *editThroughPlaceholderModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+	m.mu.Lock()
+	m.calls = append(m.calls, call)
+	step := len(m.calls)
+	m.mu.Unlock()
+
+	var name, input string
+	switch step {
+	case 1:
+		data, _ := json.Marshal(map[string]string{"file_path": m.path})
+		name, input = tools.ViewToolName, string(data)
+	case 2:
+		var seen string
+		for _, line := range strings.Split(lastToolResult(call), "\n") {
+			if _, rest, ok := strings.Cut(line, "|"); ok && strings.HasPrefix(rest, "GITHUB_TOKEN=") {
+				seen = rest
+			}
+		}
+		data, _ := json.Marshal(map[string]string{"file_path": m.path, "old_string": seen, "new_string": "export " + seen})
+		name, input = tools.EditToolName, string(data)
+	default:
+		return m.finishStreamModel.Stream(ctx, call)
+	}
+	return func(yield func(fantasy.StreamPart) bool) {
+		if yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: fmt.Sprintf("call-%d", step), ToolCallName: name, ToolCallInput: input}) {
+			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonToolCalls})
+		}
+	}, nil
+}
+
+// lastToolResult returns the text of the last tool result in call.
+func lastToolResult(call fantasy.Call) string {
+	var text string
+	for _, msg := range call.Prompt {
+		for _, part := range msg.Content {
+			if tr, ok := part.(fantasy.ToolResultPart); ok {
+				if out, ok := tr.Output.(fantasy.ToolResultOutputContentText); ok {
+					text = out.Text
+				} else if out, ok := tr.Output.(fantasy.ToolResultOutputContentError); ok {
+					text = out.Error.Error()
+				}
+			}
+		}
+	}
+	return text
+}
+
+func TestE2E_EditThroughAHiddenSecretKeepsIt(t *testing.T) {
+	env := testEnv(t)
+	token := fake("ghp_", 36)
+	envFile := filepath.Join(env.workingDir, ".env")
+	require.NoError(t, os.WriteFile(envFile, []byte("GITHUB_TOKEN="+token+"\nLOG_LEVEL=debug\n"), 0o600))
+
+	large := &editThroughPlaceholderModel{finishStreamModel: finishStreamModel{text: "done"}, path: envFile}
+	agent := testSessionAgent(env, large, &finishStreamModel{text: "title"}, "system",
+		tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir),
+		tools.NewEditTool(nil, env.permissions, env.history, *env.filetracker, env.workingDir),
+	)
+	sess, err := env.sessions.Create(t.Context(), "session")
+	require.NoError(t, err)
+	_, err = agent.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "Export the token."})
+	require.NoError(t, err)
+
+	large.mu.Lock()
+	defer large.mu.Unlock()
+	require.Len(t, large.calls, 3)
+	require.NotContains(t, requestText(t, large.calls[1]), token, "the view result leaked the secret")
+	edited := lastToolResult(large.calls[2])
+	require.NotContains(t, edited, "not found", "the edit could not find the line it saw")
+	require.NotContains(t, requestText(t, large.calls[2]), token, "the edit result leaked the secret")
+
+	got, err := os.ReadFile(envFile)
+	require.NoError(t, err)
+	require.Equal(t, "export GITHUB_TOKEN="+token+"\nLOG_LEVEL=debug\n", string(got))
 }

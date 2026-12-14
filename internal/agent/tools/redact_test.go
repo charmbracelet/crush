@@ -15,59 +15,83 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestFileToolsRefuseToWriteRedactionPlaceholders(t *testing.T) {
-	t.Parallel()
+// envWithSecret is a .env holding a real secret and a literal placeholder.
+var envWithSecret = "GITHUB_TOKEN=ghp_" + strings.Repeat("a1B2", 9) + "\nLEVEL=debug\n# docs show [REDACTED:secret]\n"
 
-	const original = "TOKEN=real-value-1\nLEVEL=debug\n"
-	const placeholder = "TOKEN=[REDACTED:secret]\nLEVEL=info\n"
-
-	cases := map[string]struct {
-		tool  func(dir string) fantasy.AgentTool
-		input func(path string) any
-	}{
-		WriteToolName: {
-			tool: func(dir string) fantasy.AgentTool {
-				return NewWriteTool(nil, &testutil.MockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, dir)
-			},
-			input: func(path string) any { return WriteParams{FilePath: path, Content: placeholder} },
+// fileToolCases runs write, edit, and multiedit against a .env holding
+// original. Each gets the text the model saw with secrets hidden and turns
+// it into its own input.
+func fileToolCases(t *testing.T, original string, input func(name, path, seen string) any, check func(t *testing.T, resp fantasy.ToolResponse, before, after string)) {
+	t.Helper()
+	tools := map[string]func(dir string) fantasy.AgentTool{
+		WriteToolName: func(dir string) fantasy.AgentTool {
+			return NewWriteTool(nil, &testutil.MockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, dir)
 		},
-		EditToolName: {
-			tool: func(dir string) fantasy.AgentTool {
-				return NewEditTool(nil, &testutil.MockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, dir)
-			},
-			input: func(path string) any {
-				return EditParams{FilePath: path, OldString: "LEVEL=debug", NewString: "LEVEL=info\nOTHER=[REDACTED:secret]"}
-			},
+		EditToolName: func(dir string) fantasy.AgentTool {
+			return NewEditTool(nil, &testutil.MockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, dir)
 		},
-		MultiEditToolName: {
-			tool: func(dir string) fantasy.AgentTool {
-				return NewMultiEditTool(nil, &testutil.MockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, dir)
-			},
-			input: func(path string) any {
-				return MultiEditParams{FilePath: path, Edits: []MultiEditOperation{{OldString: "LEVEL=debug", NewString: "LEVEL=info\nOTHER=[REDACTED:secret]"}}}
-			},
+		MultiEditToolName: func(dir string) fantasy.AgentTool {
+			return NewMultiEditTool(nil, &testutil.MockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, dir)
 		},
 	}
-	for name, tc := range cases {
+	for name, tool := range tools {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			path := filepath.Join(dir, ".env")
 			require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
 
-			input, err := json.Marshal(tc.input(path))
+			data, err := json.Marshal(input(name, path, redact.Hide(t.Context(), original)))
 			require.NoError(t, err)
 			ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
-			resp, err := tc.tool(dir).Run(ctx, fantasy.ToolCall{ID: "call", Name: name, Input: string(input)})
+			resp, err := tool(dir).Run(ctx, fantasy.ToolCall{ID: "call", Name: name, Input: string(data)})
 			require.NoError(t, err)
-			require.True(t, resp.IsError)
-			require.Equal(t, redact.WriteBackError, resp.Content)
-
 			got, err := os.ReadFile(path)
 			require.NoError(t, err)
-			require.Equal(t, original, string(got))
+			check(t, resp, original, string(got))
 		})
 	}
+}
+
+// editOf returns the input for name that replaces old with new in path,
+// whose whole content after the edit is all.
+func editOf(name, path, old, new, all string) any {
+	switch name {
+	case WriteToolName:
+		return WriteParams{FilePath: path, Content: all}
+	case EditToolName:
+		return EditParams{FilePath: path, OldString: old, NewString: new}
+	default:
+		return MultiEditParams{FilePath: path, Edits: []MultiEditOperation{{OldString: old, NewString: new}}}
+	}
+}
+
+func TestFileToolsEditAroundHiddenSecrets(t *testing.T) {
+	t.Parallel()
+
+	// The model edits the line with the secret, copying its placeholder.
+	fileToolCases(t, envWithSecret, func(name, path, seen string) any {
+		line := strings.SplitN(seen, "\n", 2)[0]
+		return editOf(name, path, line, "export "+line, "export "+seen)
+	}, func(t *testing.T, resp fantasy.ToolResponse, before, after string) {
+		require.False(t, resp.IsError, resp.Content)
+		require.Equal(t, "export "+before, after)
+	})
+}
+
+func TestFileToolsRefuseForeignPlaceholders(t *testing.T) {
+	t.Parallel()
+
+	// A placeholder for a secret from somewhere else cannot be written,
+	// although the file already shows a literal placeholder.
+	foreign := redact.Hide(t.Context(), "ghs_"+strings.Repeat("Q7z9", 9))
+	fileToolCases(t, envWithSecret, func(name, path, seen string) any {
+		return editOf(name, path, "LEVEL=debug", "LEVEL="+foreign, strings.Replace(seen, "LEVEL=debug", "LEVEL="+foreign, 1))
+	}, func(t *testing.T, resp fantasy.ToolResponse, before, after string) {
+		require.True(t, resp.IsError)
+		require.Equal(t, redact.ErrUnknownPlaceholder.Error(), resp.Content)
+		require.Equal(t, before, after)
+	})
 }
 
 func TestTruncateOutputNeverSplitsASecret(t *testing.T) {
@@ -82,14 +106,14 @@ func TestTruncateOutputNeverSplitsASecret(t *testing.T) {
 		`{"api_key":"` + key + `"}` + `,"t":"` + tail + `"` + strings.Repeat("z", MaxOutputLength/2-40)
 	got := TruncateOutput(t.Context(), content, t.TempDir())
 	require.Less(t, len(got), len(content))
-	require.True(t, strings.HasPrefix(got, "[Crush hid 3 secret(s)"), got[:80])
+	require.Contains(t, got, "[REDACTED:")
 	for _, secret := range []string{head, tail, key} {
 		require.NotContains(t, got, secret[:8])
 		require.NotContains(t, got, secret[len(secret)-8:])
 	}
 
 	off := TruncateOutput(redact.WithEnabled(t.Context(), false), content, t.TempDir())
-	require.False(t, strings.HasPrefix(off, "[Crush hid"))
+	require.NotContains(t, off, "[REDACTED:")
 }
 
 func TestViewNeverSplitsASecretInALongLine(t *testing.T) {
@@ -112,9 +136,42 @@ func TestProgressHidesSecrets(t *testing.T) {
 	events := broker.Subscribe(t.Context())
 	newProgressReporter(t.Context(), broker, "s1", "call1").publishOutput("001", "GITHUB_TOKEN="+token, "")
 	ev := <-events
-	require.Equal(t, "GITHUB_TOKEN=[REDACTED:github-token]", ev.Payload.Output)
+	require.True(t, strings.HasPrefix(ev.Payload.Output, "GITHUB_TOKEN=[REDACTED:github-token#"), ev.Payload.Output)
 
 	newProgressReporter(redact.WithEnabled(t.Context(), false), broker, "s1", "call2").publishOutput("001", "GITHUB_TOKEN="+token, "")
 	ev = <-events
 	require.Equal(t, "GITHUB_TOKEN="+token, ev.Payload.Output)
+}
+
+func TestFileToolsRefuseToExposeASecret(t *testing.T) {
+	t.Parallel()
+
+	// Renaming the key would leave its value where it is no longer hidden.
+	fileToolCases(t, "DB_PASSWORD=hunter2hunter2\nLEVEL=debug\n", func(name, path, seen string) any {
+		return editOf(name, path, "DB_PASSWORD=", "DB_PW=", strings.Replace(seen, "DB_PASSWORD=", "DB_PW=", 1))
+	}, func(t *testing.T, resp fantasy.ToolResponse, before, after string) {
+		require.True(t, resp.IsError, resp.Content)
+		require.Equal(t, redact.ErrExposed.Error(), resp.Content)
+		require.Equal(t, before, after)
+	})
+}
+
+func TestMultiEditFailureKeepsPlaceholders(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".env")
+	const original = "DB_PASSWORD=hunter2hunter2\nLEVEL=debug\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	line := strings.SplitN(redact.Hide(t.Context(), original), "\n", 2)[0]
+
+	data, err := json.Marshal(MultiEditParams{FilePath: path, Edits: []MultiEditOperation{{OldString: line + " missing", NewString: "x"}}})
+	require.NoError(t, err)
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
+	tool := NewMultiEditTool(nil, &testutil.MockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, dir)
+	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: MultiEditToolName, Input: string(data)})
+	require.NoError(t, err)
+	require.True(t, resp.IsError)
+	require.NotContains(t, resp.Metadata, "hunter2hunter2")
+	require.Contains(t, resp.Metadata, "[REDACTED:secret#")
 }

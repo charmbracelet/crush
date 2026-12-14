@@ -4,7 +4,12 @@ package redact
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -14,15 +19,44 @@ import (
 // placeholderPrefix starts every replacement Secrets makes.
 const placeholderPrefix = "[REDACTED:"
 
-// WriteBackError is what file-writing tools tell the model when it tries to
-// save a placeholder in place of the secret it stands for.
-const WriteBackError = "The new content contains a " + placeholderPrefix + "<kind>] placeholder. " +
-	"Crush hid that secret from you; the file still holds the real value. " +
-	"Edit around the secret instead of rewriting it, or ask the user to change it."
+// placeholder matches a replacement Secrets made: the kind of secret, and
+// an ID that stands for its value, so a placeholder the model copies into
+// an edit can be turned back into the secret.
+var placeholder = regexp.MustCompile(`\[REDACTED:[a-z-]+#([0-9a-f]{6})\]`)
+
+// ErrUnknownPlaceholder is what file-writing tools tell the model when it
+// writes a placeholder that stands for no secret in the file.
+var ErrUnknownPlaceholder = errors.New("the new content contains a " + placeholderPrefix + "<kind>#<id>] placeholder " +
+	"that matches no secret in the file as it is now, so Crush cannot put the real value back. " +
+	"View the file again for its current placeholders, which change when Crush restarts, " +
+	"and use each only where the file holds that secret")
+
+// ErrExposed is what file-writing tools tell the model when a change would
+// leave one of the file's secrets where Crush no longer recognizes it, and
+// so would show it to the model the next time the file is read.
+var ErrExposed = errors.New("this change would leave a secret where Crush can no longer hide it, " +
+	"such as under a name that does not look secret, so it would be shown in plain text. " +
+	"Keep each secret under a name like *_KEY, *_TOKEN, *_SECRET, or *_PASSWORD, or ask the user to make this change")
+
+// idKey keys the placeholder IDs. It lives only as long as the process, so
+// an ID reveals nothing about a secret but whether two are the same.
+var idKey = func() []byte {
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	return key
+}()
 
 type rule struct {
 	kind string
 	re   *regexp.Regexp
+	// needles are strings that every match holds, so text without any of
+	// them is skipped without running re, which is slow on large output.
+	// With fold, they are lowercase and searched for ignoring case.
+	needles []string
+	fold    bool
+	// lineLocal rules never match across lines, so only lines holding a
+	// needle are searched; their needles are common in ordinary text.
+	lineLocal bool
 	// valid, when set, must accept the match at loc in s for it to be hidden.
 	valid func(s string, loc []int) bool
 }
@@ -36,45 +70,53 @@ const pemBody = `[A-Za-z0-9+/=\s|:,.\\-]`
 // match when none did. Rules run in order, so specific formats go before the
 // generic ones and claim their match first.
 var rules = []rule{
-	{kind: "private-key", re: regexp.MustCompile(`-----BEGIN[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:` + pemBody + `*?-----END[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?:(?:\s|\\n)*(?:\d+\|)?[A-Za-z0-9+/=]{16,})+)`)},
+	{kind: "private-key", needles: []string{"PRIVATE KEY"}, re: regexp.MustCompile(`-----BEGIN[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:` + pemBody + `*?-----END[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?:(?:\s|\\n)*(?:\d+\|)?[A-Za-z0-9+/=]{16,})+)`)},
 	// The end of a key whose BEGIN line was cut off, as by a view offset.
-	{kind: "private-key", re: regexp.MustCompile(`(?:[ \t]*(?:\d+\|)?[A-Za-z0-9+/=]{16,}\r?\n)+[ \t]*(?:\d+\|)?-----END[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`)},
-	{kind: "anthropic-key", re: regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}`)},
-	{kind: "api-key", re: regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`)},
-	{kind: "aws-access-key", re: regexp.MustCompile(`\b(?:AKIA|ASIA|ABIA|ACCA|A3T[A-Z0-9])[A-Z0-9]{16}\b`)},
-	{kind: "github-token", re: regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})\b`)},
-	{kind: "gitlab-token", re: regexp.MustCompile(`\bgl(?:pat|dt|ptt|rt)-[A-Za-z0-9_-]{20,}`)},
-	{kind: "slack-token", re: regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`)},
-	{kind: "slack-webhook", re: regexp.MustCompile(`(?:^|\b)https://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]+`)},
-	{kind: "google-api-key", re: regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`)},
-	{kind: "google-oauth-secret", re: regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{28}`)},
-	{kind: "stripe-key", re: regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`)},
-	{kind: "huggingface-token", re: regexp.MustCompile(`\bhf_[A-Za-z0-9]{30,}`)},
-	{kind: "npm-token", re: regexp.MustCompile(`\bnpm_[A-Za-z0-9]{36}\b`)},
-	{kind: "pypi-token", re: regexp.MustCompile(`\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}`)},
-	{kind: "sendgrid-key", re: regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`)},
-	{kind: "digitalocean-token", re: regexp.MustCompile(`\bdo[por]_v1_[a-f0-9]{64}\b`)},
-	{kind: "groq-key", re: regexp.MustCompile(`\bgsk_[A-Za-z0-9]{40,}`)},
-	{kind: "xai-key", re: regexp.MustCompile(`\bxai-[A-Za-z0-9]{40,}`)},
-	{kind: "replicate-token", re: regexp.MustCompile(`\br8_[A-Za-z0-9]{30,}`)},
-	{kind: "shopify-token", re: regexp.MustCompile(`\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b`)},
-	{kind: "linear-key", re: regexp.MustCompile(`\blin_api_[A-Za-z0-9]{40}\b`)},
-	{kind: "jwt", re: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)},
+	{kind: "private-key", needles: []string{"PRIVATE KEY"}, re: regexp.MustCompile(`(?:[ \t]*(?:\d+\|)?[A-Za-z0-9+/=]{16,}\r?\n)+[ \t]*(?:\d+\|)?-----END[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`)},
+	{kind: "anthropic-key", needles: []string{"sk-ant-"}, re: regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}`)},
+	{kind: "api-key", needles: []string{"sk-"}, re: regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`)},
+	{kind: "aws-access-key", needles: []string{"AKIA", "ASIA", "ABIA", "ACCA", "A3T"}, re: regexp.MustCompile(`\b(?:AKIA|ASIA|ABIA|ACCA|A3T[A-Z0-9])[A-Z0-9]{16}\b`)},
+	{kind: "github-token", needles: []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}, re: regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})\b`)},
+	{kind: "gitlab-token", needles: []string{"glpat-", "gldt-", "glptt-", "glrt-"}, re: regexp.MustCompile(`\bgl(?:pat|dt|ptt|rt)-[A-Za-z0-9_-]{20,}`)},
+	{kind: "slack-token", needles: []string{"xox"}, re: regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`)},
+	{kind: "slack-webhook", needles: []string{"hooks.slack.com"}, re: regexp.MustCompile(`(?:^|\b)https://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]+`)},
+	{kind: "google-api-key", needles: []string{"AIza"}, re: regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`)},
+	{kind: "google-oauth-secret", needles: []string{"GOCSPX-"}, re: regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{28}`)},
+	{kind: "stripe-key", needles: []string{"_live_", "_test_"}, re: regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`)},
+	{kind: "huggingface-token", needles: []string{"hf_"}, re: regexp.MustCompile(`\bhf_[A-Za-z0-9]{30,}`)},
+	{kind: "npm-token", needles: []string{"npm_"}, re: regexp.MustCompile(`\bnpm_[A-Za-z0-9]{36}\b`)},
+	{kind: "pypi-token", needles: []string{"pypi-"}, re: regexp.MustCompile(`\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}`)},
+	{kind: "sendgrid-key", needles: []string{"SG."}, re: regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`)},
+	{kind: "digitalocean-token", needles: []string{"_v1_"}, re: regexp.MustCompile(`\bdo[por]_v1_[a-f0-9]{64}\b`)},
+	{kind: "groq-key", needles: []string{"gsk_"}, re: regexp.MustCompile(`\bgsk_[A-Za-z0-9]{40,}`)},
+	{kind: "xai-key", needles: []string{"xai-"}, re: regexp.MustCompile(`\bxai-[A-Za-z0-9]{40,}`)},
+	{kind: "replicate-token", needles: []string{"r8_"}, re: regexp.MustCompile(`\br8_[A-Za-z0-9]{30,}`)},
+	{kind: "shopify-token", needles: []string{"shp"}, re: regexp.MustCompile(`\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b`)},
+	{kind: "linear-key", needles: []string{"lin_api_"}, re: regexp.MustCompile(`\blin_api_[A-Za-z0-9]{40}\b`)},
+	{kind: "jwt", needles: []string{"eyJ"}, re: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)},
 	// Greedy up to the last "@" before the path, for unencoded "@"s, but
 	// never past a quote, so it stays inside one string.
-	{kind: "url-password", re: regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/@]*:([^\s/?#"'<>` + "`" + `]+)@`)},
-	{kind: "bearer-token", re: regexp.MustCompile(`(?i)\bbearer\s+([A-Za-z0-9._~+/-]{16,}=*)`)},
-	{kind: "basic-auth", re: regexp.MustCompile(`(?i)\bauthorization:\s*basic\s+([A-Za-z0-9+/]{8,}={0,2})`)},
-	{kind: "docker-auth", re: regexp.MustCompile(`\\?"auth\\?"\s*:\s*\\?"([A-Za-z0-9+/=]{8,})`)},
-	{kind: "netrc-password", re: regexp.MustCompile(`(?i)\blogin\s+\S+\s+password\s+(\S+)`)},
+	{kind: "url-password", needles: []string{"://"}, lineLocal: true, re: regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/@]*:([^\s/?#"'<>` + "`" + `]+)@`)},
+	{kind: "bearer-token", needles: []string{"bearer"}, fold: true, re: regexp.MustCompile(`(?i)\bbearer\s+([A-Za-z0-9._~+/-]{16,}=*)`)},
+	{kind: "basic-auth", needles: []string{"basic"}, fold: true, re: regexp.MustCompile(`(?i)\bauthorization:\s*basic\s+([A-Za-z0-9+/]{8,}={0,2})`)},
+	{kind: "docker-auth", needles: []string{"auth"}, re: regexp.MustCompile(`\\?"auth\\?"\s*:\s*\\?"([A-Za-z0-9+/=]{8,})`)},
+	// View's line numbers may sit between the words of a multi-line entry.
+	{kind: "netrc-password", needles: []string{"password"}, fold: true, re: regexp.MustCompile(`(?i)\blogin(?:\s|\d+\|)+\S+(?:\s|\d+\|)+password(?:\s|\d+\|)+(\S+)`)},
 	{
-		kind: "secret",
+		kind:      "secret",
+		needles:   []string{"key", "secret", "token", "pass", "credential"},
+		fold:      true,
+		lineLocal: true,
 		re: regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:api[_.-]?key|secret|token|passw(?:or)?d|passphrase|[_.-]pass\b|access[_.-]?key|private[_.-]?key|account[_.-]?key|app[_.-]?key|client-key-data|credentials?)[A-Za-z0-9_.-]*)` +
 			`(?:\\?["']?[ \t]*(?::=|=>|[:=])|\\?["'][ \t]*,)[ \t]*` +
 			`(?:\\?"([^"\\\n]{8,})\\?"|'([^'\\\n]{8,})'|\\?["']?` + "([^\\s\"'`\\\\()\\[\\]{}<>,]{8,}))"),
 		valid: literalSecret,
 	},
 }
+
+// lineNumbers matches a line break with the indent and any line number
+// view puts after it.
+var lineNumbers = regexp.MustCompile(`\r?\n[ \t]*(?:\d+\|)?[ \t]*`)
 
 var (
 	dottedName = regexp.MustCompile(`^[&*]?[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)+!?;?$`)
@@ -187,19 +229,11 @@ func enabled(ctx context.Context) bool {
 	return on || !ok
 }
 
-// Secrets replaces every secret in s with a [REDACTED:<kind>] placeholder
-// and, when it hid any, puts a note telling the model so in front, where
-// truncation cannot drop it.
+// Secrets replaces every secret in s with a [REDACTED:<kind>#<id>]
+// placeholder and, when s then holds any, puts a note telling the model so
+// in front, where truncation cannot drop it.
 func Secrets(ctx context.Context, s string) string {
-	if !enabled(ctx) {
-		return s
-	}
-	s, n := hide(s)
-	if n == 0 {
-		return s
-	}
-	return fmt.Sprintf("[Crush hid %d secret(s) in this output and replaced each with a %s<kind>] placeholder. "+
-		"The real values are unchanged on disk and in the environment. Do not ask for them, and never write the placeholders back into files.]\n\n", n, placeholderPrefix) + s
+	return Note(ctx, Hide(ctx, s))
 }
 
 // Hide is Secrets without the note, for text shown only to the user.
@@ -209,6 +243,129 @@ func Hide(ctx context.Context, s string) string {
 	}
 	s, _ = hide(s)
 	return s
+}
+
+// Note puts the note Secrets adds in front of s when s holds placeholders,
+// for text whose secrets were hidden piece by piece.
+func Note(ctx context.Context, s string) string {
+	if !enabled(ctx) || strings.HasPrefix(s, notePrefix) {
+		return s
+	}
+	n := len(placeholder.FindAllStringIndex(s, -1))
+	if n == 0 {
+		return s
+	}
+	return fmt.Sprintf(notePrefix+"%d secret(s) in this output and replaced each with a %s<kind>#<id>] placeholder. "+
+		"The real values are unchanged on disk and in the environment; do not ask for them. "+
+		"To edit text around a secret, copy its placeholder exactly and Crush writes the real value back.]\n\n", n, placeholderPrefix) + s
+}
+
+const notePrefix = "[Crush hid "
+
+// windowSlack is how much more than asked Window hides, so the window still
+// covers the limit once placeholders shorter than their secrets pull the
+// text after them in. Windows end on line breaks: no secret but a private
+// key spans lines, and those rules cope with a cut key.
+const windowSlack = 64 << 10
+
+// Window hides the secrets in the first and last limit bytes of s, which is
+// all a head-and-tail truncation to limit bytes keeps, and leaves the
+// middle as it is. Hiding all of a large output is slow.
+func Window(ctx context.Context, s string, limit int) string {
+	if !enabled(ctx) {
+		return s
+	}
+	if len(s) <= 2*(limit+windowSlack) {
+		return Hide(ctx, s)
+	}
+	headEnd := lineEnd(s, limit+windowSlack)
+	tailStart := lineStart(s, len(s)-limit-windowSlack)
+	head, _ := hide(s[:headEnd])
+	tail, _ := hide(s[tailStart:])
+	// Placeholders shorter than their secrets pull raw text into the
+	// window; hide it all rather than keep any.
+	if len(head) < limit || len(tail) < limit {
+		return Hide(ctx, s)
+	}
+	return head + s[headEnd:tailStart] + tail
+}
+
+// lineEnd returns the end of the last whole line before i, or i when the
+// half window before it holds no line break.
+func lineEnd(s string, i int) int {
+	if j := strings.LastIndexByte(s[i-windowSlack/2:i], '\n'); j >= 0 {
+		return i - windowSlack/2 + j + 1
+	}
+	// ponytail: a line longer than windowSlack/2 is cut raw, which could
+	// split a secret only if one were that long.
+	return i
+}
+
+// lineStart returns the start of the first whole line after i, or i when
+// the half window after it holds no line break.
+func lineStart(s string, i int) int {
+	if j := strings.IndexByte(s[i:i+windowSlack/2], '\n'); j >= 0 {
+		return i + j + 1
+	}
+	return i
+}
+
+// Restore turns each placeholder in text back into the secret it stands
+// for in content, so an edit the model wrote against redacted output
+// applies to the real file. It fails when text holds a placeholder for a
+// secret content does not have.
+func Restore(ctx context.Context, content, text string) (string, error) {
+	return Restorer(ctx, content)(text)
+}
+
+// Restorer is Restore for many texts against the same content, which it
+// scans for secrets once.
+func Restorer(ctx context.Context, content string) func(text string) (string, error) {
+	var originals map[string]string
+	return func(text string) (string, error) {
+		if !enabled(ctx) || !placeholder.MatchString(text) {
+			return text, nil
+		}
+		if originals == nil {
+			_, originals = hide(content)
+		}
+		var missing bool
+		out := placeholder.ReplaceAllStringFunc(text, func(p string) string {
+			if v := originals[placeholder.FindStringSubmatch(p)[1]]; v != "" {
+				return v
+			}
+			// A placeholder written in the file itself, as in docs or
+			// logs, is plain text.
+			if !strings.Contains(content, p) {
+				missing = true
+			}
+			return p
+		})
+		if missing {
+			return "", ErrUnknownPlaceholder
+		}
+		return out, nil
+	}
+}
+
+// Exposes reports, with ErrExposed, when after holds one of before's
+// secrets in more places where redaction does not hide it than before
+// does, as when an edit renames DB_PASSWORD to DB_PW.
+func Exposes(ctx context.Context, before, after string) error {
+	if !enabled(ctx) {
+		return nil
+	}
+	hiddenBefore, originals := hide(before)
+	if len(originals) == 0 {
+		return nil
+	}
+	hiddenAfter, _ := hide(after)
+	for _, v := range originals {
+		if v != "" && strings.Count(hiddenAfter, v) > strings.Count(hiddenBefore, v) {
+			return ErrExposed
+		}
+	}
+	return nil
 }
 
 // JSON hides secrets in every string of the JSON document s, as kept in
@@ -224,9 +381,9 @@ func JSON(ctx context.Context, s string) string {
 		out, _ := hide(s)
 		return out
 	}
-	n := 0
-	v = hideIn(v, &n)
-	if n == 0 {
+	changed := false
+	v = hideIn(v, &changed)
+	if !changed {
 		return s
 	}
 	var b strings.Builder
@@ -239,39 +396,94 @@ func JSON(ctx context.Context, s string) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
-func hideIn(v any, n *int) any {
+func hideIn(v any, changed *bool) any {
 	switch v := v.(type) {
 	case string:
-		out, k := hide(v)
-		*n += k
+		out, _ := hide(v)
+		*changed = *changed || out != v
 		return out
 	case []any:
 		for i := range v {
-			v[i] = hideIn(v[i], n)
+			v[i] = hideIn(v[i], changed)
 		}
 	case map[string]any:
 		for k, x := range v {
-			v[k] = hideIn(x, n)
+			v[k] = hideIn(x, changed)
 		}
 	}
 	return v
 }
 
-func hide(s string) (string, int) {
-	n := 0
+// hide replaces the secrets in s with placeholders and returns the secret
+// each placeholder ID stands for; an ID two secrets share maps to "".
+func hide(s string) (string, map[string]string) {
+	originals := map[string]string{}
+	var lower string
 	for _, r := range rules {
-		s = r.replace(s, &n)
+		hay := s
+		if r.fold {
+			if lower == "" || len(lower) != len(s) {
+				lower = asciiLower(s)
+			}
+			hay = lower
+		}
+		if !slices.ContainsFunc(r.needles, func(n string) bool { return strings.Contains(hay, n) }) {
+			continue
+		}
+		next := s
+		if r.lineLocal {
+			next = r.replaceLines(s, hay, originals)
+		} else {
+			next = r.replace(s, originals)
+		}
+		if next != s {
+			s, lower = next, ""
+		}
 	}
-	return s, n
+	return s, originals
 }
 
-// AddsPlaceholder reports whether after holds a redaction placeholder that
-// before did not, as when a model writes back output it only saw redacted.
-func AddsPlaceholder(ctx context.Context, before, after string) bool {
-	return enabled(ctx) && strings.Contains(after, placeholderPrefix) && !strings.Contains(before, placeholderPrefix)
+// asciiLower lowercases ASCII letters only, keeping every byte where it is.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
-func (r rule) replace(s string, n *int) string {
+// replaceLines runs replace on each line of s that holds a needle; hay is s
+// as the needles are searched in.
+func (r rule) replaceLines(s, hay string, originals map[string]string) string {
+	var b strings.Builder
+	last := 0
+	for start := 0; start < len(s); {
+		end := strings.IndexByte(s[start:], '\n')
+		if end < 0 {
+			end = len(s)
+		} else {
+			end += start
+		}
+		line := hay[start:end]
+		if slices.ContainsFunc(r.needles, func(n string) bool { return strings.Contains(line, n) }) {
+			if out := r.replace(s[start:end], originals); out != s[start:end] {
+				b.WriteString(s[last:start])
+				b.WriteString(out)
+				last = end
+			}
+		}
+		start = end + 1
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func (r rule) replace(s string, originals map[string]string) string {
 	var b strings.Builder
 	last := 0
 	for pos := 0; pos < len(s); {
@@ -295,13 +507,34 @@ func (r rule) replace(s string, n *int) string {
 			continue
 		}
 		b.WriteString(s[last:start])
-		b.WriteString(placeholderPrefix + r.kind + "]")
+		b.WriteString(r.placeholder(s[start:end], originals))
 		last, pos = end, loc[1]
-		*n++
 	}
 	if last == 0 {
 		return s
 	}
 	b.WriteString(s[last:])
 	return b.String()
+}
+
+// placeholder returns what secret is replaced with and records the value
+// it stands for. A secret may hold the placeholder of one hidden by an
+// earlier rule, which is put back first.
+func (r rule) placeholder(secret string, originals map[string]string) string {
+	secret = placeholder.ReplaceAllStringFunc(secret, func(p string) string {
+		if v := originals[placeholder.FindStringSubmatch(p)[1]]; v != "" {
+			return v
+		}
+		return p
+	})
+	mac := hmac.New(sha256.New, idKey)
+	// View puts line numbers in a multi-line key; the file has none.
+	mac.Write([]byte(lineNumbers.ReplaceAllString(secret, "\n")))
+	id := hex.EncodeToString(mac.Sum(nil)[:3])
+	if v, ok := originals[id]; ok && v != secret {
+		originals[id] = ""
+	} else {
+		originals[id] = secret
+	}
+	return placeholderPrefix + r.kind + "#" + id + "]"
 }

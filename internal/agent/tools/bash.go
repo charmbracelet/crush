@@ -574,9 +574,9 @@ func TruncateOutput(ctx context.Context, content, spillDir string) string {
 	if ansi.StringWidth(content) <= MaxOutputLength {
 		return content
 	}
-	// Hide secrets before cutting, which could leave pieces of one too
-	// short to recognize.
-	content = redact.Secrets(ctx, content)
+	// Hide secrets in what is kept before cutting, which could leave pieces
+	// of one too short to recognize.
+	content = redact.Window(ctx, content, MaxOutputLength)
 
 	halfLength := MaxOutputLength / 2
 	start := ansi.Truncate(content, halfLength, "")

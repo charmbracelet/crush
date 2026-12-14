@@ -42,9 +42,10 @@ func capToolResults(agentTools []fantasy.AgentTool, spillDir string) []fantasy.A
 
 func (t *cappedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 	resp, err := t.AgentTool.Run(ctx, call)
-	// Secrets go before capping so a cut never leaves part of one behind,
-	// and the spilled file the agent can read back holds none either.
-	resp.Content = capToolResult(redact.Secrets(ctx, resp.Content), t.spillDir)
+	// Secrets go before capping so a cut never leaves part of one behind.
+	// Only what the cap keeps needs them hidden, and hiding them in all of
+	// a large result is slow; reading the spilled file back hides the rest.
+	resp.Content = redact.Note(ctx, capToolResult(redact.Window(ctx, resp.Content, maxToolResultBytes), t.spillDir))
 	// Metadata never reaches the model, but it is what the UI shows and
 	// the session keeps.
 	resp.Metadata = redact.JSON(ctx, resp.Metadata)

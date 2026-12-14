@@ -63,7 +63,7 @@ func TestCapToolResultsHidesSecrets(t *testing.T) {
 			got, err := run(t, &fakeTool{name: "bash", resp: resp})
 			require.NoError(t, err)
 			require.NotContains(t, got.Content, token)
-			require.Contains(t, got.Content, "[REDACTED:github-token]")
+			require.Contains(t, noIDs(got.Content), "[REDACTED:github-token]")
 			require.Equal(t, resp.IsError, got.IsError)
 		}
 	})
@@ -103,7 +103,7 @@ func TestCapToolResultsHidesSecretsInMetadata(t *testing.T) {
 
 	got, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "call-1"})
 	require.NoError(t, err)
-	require.JSONEq(t, `{"output":"GITHUB_TOKEN=[REDACTED:github-token]"}`, got.Metadata)
+	require.JSONEq(t, `{"output":"GITHUB_TOKEN=[REDACTED:github-token]"}`, noIDs(got.Metadata))
 
 	got, err = tool.Run(redact.WithEnabled(t.Context(), false), fantasy.ToolCall{ID: "call-2"})
 	require.NoError(t, err)

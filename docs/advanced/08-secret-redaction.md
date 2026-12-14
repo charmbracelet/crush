@@ -10,18 +10,21 @@ it for a placeholder before the model sees it. Reading a `.env` file, for
 example, gives the model:
 
 ```text
-[Crush hid 2 secret(s) in this output and replaced each with a [REDACTED:<kind>] placeholder. ...]
+[Crush hid 2 secret(s) in this output and replaced each with a [REDACTED:<kind>#<id>] placeholder. ...]
 
-GITHUB_TOKEN=[REDACTED:github-token]
-DATABASE_URL=postgres://app:[REDACTED:url-password]@localhost/app
+GITHUB_TOKEN=[REDACTED:github-token#3f9a1c]
+DATABASE_URL=postgres://app:[REDACTED:url-password#b07e52]@localhost/app
 LOG_LEVEL=debug
 ```
 
-The note at the top tells the model that the values were hidden on purpose,
-that the real ones are still on disk, and that it must not write the
-placeholders back. The `write`, `edit`, and `multiedit` tools also refuse to
-save a placeholder over a file that held the real value, so a file can't
-lose its secrets by accident.
+The note at the top tells the model that the values were hidden on purpose
+and that the real ones are still on disk. The ID stands for the secret's
+value, so the model can still edit text around a secret: when it copies a
+placeholder into the `write`, `edit`, or `multiedit` tool, Crush writes the
+real value back in its place. These tools refuse a placeholder that stands
+for no secret in the file being changed, so a file can't lose its secrets by
+accident. An ID reveals nothing about a secret but whether it matches
+another, and IDs change each time Crush starts.
 
 ## What is hidden
 

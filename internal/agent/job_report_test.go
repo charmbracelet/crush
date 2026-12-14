@@ -57,5 +57,5 @@ func TestJobReportHidesSecrets(t *testing.T) {
 	token := fake("ghp_", 36)
 	report := jobReport(t.Context(), finishedJob(t, "echo GITHUB_TOKEN="+token, "leak"), t.TempDir())
 	require.NotContains(t, report.Output, token)
-	require.Contains(t, report.Output, "GITHUB_TOKEN=[REDACTED:github-token]")
+	require.Contains(t, noIDs(report.Output), "GITHUB_TOKEN=[REDACTED:github-token]")
 }

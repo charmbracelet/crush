@@ -158,6 +158,7 @@ func TestSecretsLeavesOrdinaryTextAlone(t *testing.T) {
 		"id: 8f14e45f-ceea-467f-a0e1-5ab1e2c3d4e5",
 		`const header = "-----BEGIN PRIVATE KEY-----"` + "\nfunc parse() {}\n",
 		"http://localhost:8080/path",
+		"see nothttps://hooks.slack.com/services/T0/B0",
 		`{"homepage":"http://localhost:3000","author":"a@b.com"}`,
 		"const token = session?.accessToken",
 		"apiKey: env.OPENAI_API_KEY!,",

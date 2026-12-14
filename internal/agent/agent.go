@@ -2700,6 +2700,21 @@ func hasUserTextMessage(msgs []message.Message) bool {
 	return false
 }
 
+// titleProviderOptions returns the provider options for a title-generation
+// call on model, so a title call sends the same provider_options as a normal
+// run on that model. Nil when the agent has no config store.
+func (a *sessionAgent) titleProviderOptions(model Model) fantasy.ProviderOptions {
+	if a.cfg == nil {
+		return nil
+	}
+	cfg := a.cfg.Config()
+	if cfg == nil {
+		return nil
+	}
+	providerCfg, _ := cfg.Providers.Get(model.ModelCfg.Provider)
+	return getProviderOptions(model, providerCfg)
+}
+
 // GenerateTitle generates a session title based on the initial prompt.
 func (a *sessionAgent) GenerateTitle(ctx context.Context, sessionID string, userPrompt string) {
 	ctx, endTitle := a.titles.begin(ctx)
@@ -2779,9 +2794,12 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 		systemPromptPrefix = attempt.model.SystemPromptPrefix
 		agent := newAgent(attempt.model.Model, titlePrompt, tok)
 		// The small and large models may sit on different providers, so
-		// each attempt carries its own provider's session headers.
-		streamCall.Headers = sessionHeaders(sessionID, attempt.model.SessionAffinityHeader)
-		resp, err = agent.Stream(ctx, streamCall)
+		// each attempt carries its own provider's session headers and
+		// provider options.
+		call := streamCall
+		call.Headers = sessionHeaders(sessionID, attempt.model.SessionAffinityHeader)
+		call.ProviderOptions = a.titleProviderOptions(attempt.model)
+		resp, err = agent.Stream(ctx, call)
 		if err == nil && resp.Response.FinishReason != fantasy.FinishReasonLength {
 			model = attempt.model
 			slog.Debug("Generated title with " + attempt.name + " model")

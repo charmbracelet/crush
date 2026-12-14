@@ -51,22 +51,53 @@ type heldMessage struct {
 	attachments []message.Attachment
 }
 
-// featuredProviders are the providers the first-run card lists, in order.
-// The detail says how each one signs in; it must match what Crush supports.
-var featuredProviders = []struct {
-	id     catwalk.InferenceProvider
-	name   string
-	detail string
-	// needsKey marks providers that only need an API key, which the card
-	// asks for in place.
-	needsKey bool
-	// keyURL is where to create a key, shown on the key step.
-	keyURL string
-}{
-	{"hyper", "Hyper", "Charm account · optimized for Crush", false, ""},
-	{catwalk.InferenceProviderAnthropic, "Anthropic", "paste an API key", true, "console.anthropic.com/settings/keys"},
-	{catwalk.InferenceProviderOpenAI, "OpenAI", "ChatGPT sign-in or API key", false, ""},
-	{catwalk.InferenceProviderCopilot, "GitHub Copilot", "sign in with GitHub", false, ""},
+// popularProviders are the providers the first-run card lists before the
+// full list is unlocked, most used first: share of Crush users prompting
+// through each built-in provider, Nov 14 - Dec 13, 2026.
+var popularProviders = []catwalk.InferenceProvider{
+	"hyper",
+	catwalk.InferenceProviderOpenRouter,
+	catwalk.InferenceProviderOpenAI,
+	catwalk.InferenceProviderDeepSeek,
+	catwalk.InferenceProviderGemini,
+	catwalk.InferenceAIHubMix,
+	catwalk.InferenceProviderZAI,
+}
+
+// providerNames shortens catalog names that read long on the card.
+var providerNames = map[catwalk.InferenceProvider]string{
+	"hyper": "Hyper",
+}
+
+// providerKeyURLs is where to create a key for providers the card asks a key
+// for, shown on the key step.
+var providerKeyURLs = map[catwalk.InferenceProvider]string{
+	catwalk.InferenceProviderAnthropic:  "console.anthropic.com/settings/keys",
+	catwalk.InferenceProviderOpenRouter: "openrouter.ai/settings/keys",
+	catwalk.InferenceProviderDeepSeek:   "platform.deepseek.com/api_keys",
+	catwalk.InferenceProviderGemini:     "aistudio.google.com/apikey",
+	catwalk.InferenceProviderZAI:        "z.ai/manage-apikey/apikey-list",
+}
+
+// providerSignIn says how a provider signs in when it is not just an API
+// key. Each one goes through its own dialog; it must match what Crush
+// supports.
+func providerSignIn(id catwalk.InferenceProvider) (string, bool) {
+	switch id {
+	case "hyper":
+		return "Sign in", true
+	case catwalk.InferenceProviderCopilot:
+		return "Sign in with GitHub", true
+	case catwalk.InferenceProviderOpenAI, catwalk.InferenceProviderXAI:
+		return "Sign in or API key", true
+	case catwalk.InferenceProviderVertexAI:
+		return "Google Cloud setup", true
+	case catwalk.InferenceProviderAzure, catwalk.InferenceProviderBedrock, catwalk.InferenceProviderBedrockEurope:
+		// These need more than the key, such as an endpoint, so the key goes
+		// through the API key dialog like on main.
+		return "API key", true
+	}
+	return "", false
 }
 
 // isOnboarding reports whether no provider is set up yet.
@@ -74,21 +105,25 @@ func (m *UI) isOnboarding() bool {
 	return m.firstRun.noProvider
 }
 
-// providerCardChoices lists the rows of the first-run provider card. The
-// providers that already have a credential come first, since choosing one
-// needs nothing more than enter; then the featured providers the catalog
-// offers, then a way to see the rest.
+// providerCardChoices lists the rows of the first-run provider card: first
+// the providers that already have a credential, since choosing one needs
+// nothing more than enter, then the popular providers, then every other
+// catalog provider A-Z. The first two groups are listed before the full list
+// is unlocked.
 func providerCardChoices(providers []catwalk.Provider, ready []config.ProviderConfig) []dialog.ProviderChoice {
 	available := make(map[catwalk.InferenceProvider]catwalk.Provider, len(providers))
+	var catalog []catwalk.Provider
 	for _, p := range providers {
+		if _, dup := available[p.ID]; dup {
+			continue
+		}
 		available[p.ID] = p
+		catalog = append(catalog, p)
 	}
 
-	featuredName := make(map[string]string, len(featuredProviders))
-	order := make(map[string]int, len(featuredProviders))
-	for i, fp := range featuredProviders {
-		featuredName[string(fp.id)] = fp.name
-		order[string(fp.id)] = i
+	rank := make(map[catwalk.InferenceProvider]int, len(popularProviders))
+	for i, id := range popularProviders {
+		rank[id] = i
 	}
 
 	// Only catalog providers can be set up from the card, which picks the
@@ -100,49 +135,78 @@ func providerCardChoices(providers []catwalk.Provider, ready []config.ProviderCo
 		}
 	}
 	slices.SortStableFunc(found, func(a, b config.ProviderConfig) int {
-		ai, aFeatured := order[a.ID]
-		bi, bFeatured := order[b.ID]
+		ai, aPopular := rank[catwalk.InferenceProvider(a.ID)]
+		bi, bPopular := rank[catwalk.InferenceProvider(b.ID)]
 		switch {
-		case aFeatured && bFeatured:
+		case aPopular && bPopular:
 			return cmp.Compare(ai, bi)
-		case aFeatured:
+		case aPopular:
 			return -1
-		case bFeatured:
+		case bPopular:
 			return 1
 		}
 		return cmp.Compare(a.ID, b.ID)
 	})
 
-	choices := make([]dialog.ProviderChoice, 0, len(found)+len(featuredProviders)+1)
-	listed := make(map[string]bool, len(found))
+	choices := make([]dialog.ProviderChoice, 0, len(catalog))
+	listed := make(map[catwalk.InferenceProvider]bool, len(catalog))
 	for _, pc := range found {
-		name := cmp.Or(featuredName[pc.ID], available[catwalk.InferenceProvider(pc.ID)].Name, pc.Name, pc.ID)
+		p := available[catwalk.InferenceProvider(pc.ID)]
 		choices = append(choices, dialog.ProviderChoice{
-			ID:     pc.ID,
-			Name:   name,
-			Detail: readyDetail(pc),
-			Ready:  true,
+			ID:      pc.ID,
+			Name:    cmp.Or(providerNames[p.ID], p.Name, pc.Name, pc.ID),
+			Detail:  readyDetail(pc),
+			Ready:   true,
+			Popular: true,
 		})
-		listed[pc.ID] = true
+		listed[p.ID] = true
 	}
-	for _, fp := range featuredProviders {
-		if _, ok := available[fp.id]; !ok || listed[string(fp.id)] {
-			continue
+	// A found credential takes a popular slot, so the list stays short
+	// before it is unlocked.
+	for _, id := range popularProviders {
+		if len(choices) >= len(popularProviders) {
+			break
 		}
-		choices = append(choices, dialog.ProviderChoice{
-			ID:       string(fp.id),
-			Name:     fp.name,
-			Detail:   fp.detail,
-			NeedsKey: fp.needsKey,
-			KeyURL:   fp.keyURL,
-		})
+		if p, ok := available[id]; ok && !listed[id] {
+			ch := providerChoice(p)
+			ch.Popular = true
+			choices = append(choices, ch)
+			listed[id] = true
+		}
 	}
-	choices = append(choices, dialog.ProviderChoice{
-		ID:     dialog.ChoiceMoreProviders,
-		Name:   "More providers…",
-		Detail: "",
+
+	var rest []dialog.ProviderChoice
+	for _, p := range catalog {
+		if !listed[p.ID] {
+			rest = append(rest, providerChoice(p))
+		}
+	}
+	slices.SortStableFunc(rest, func(a, b dialog.ProviderChoice) int {
+		return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	})
-	return choices
+	return append(choices, rest...)
+}
+
+// providerChoice is the card row for a provider without a credential.
+// Providers that need only an API key get it asked in the card.
+func providerChoice(p catwalk.Provider) dialog.ProviderChoice {
+	ch := dialog.ProviderChoice{
+		ID:   string(p.ID),
+		Name: cmp.Or(providerNames[p.ID], p.Name, string(p.ID)),
+	}
+	if detail, ok := providerSignIn(p.ID); ok {
+		ch.Detail = detail
+		return ch
+	}
+	if !strings.HasPrefix(p.APIKey, "$") {
+		// No key to ask for: the provider's own dialog knows what it needs.
+		ch.Detail = "Set up"
+		return ch
+	}
+	ch.Detail = "API key"
+	ch.NeedsKey = true
+	ch.KeyURL = providerKeyURLs[p.ID]
+	return ch
 }
 
 // readyDetail says where a ready provider's credential was found, without
@@ -212,7 +276,16 @@ func (m *UI) openProviderCard() tea.Cmd {
 		return m.openModelsDialog()
 	}
 
-	return m.showProviderCard(providerCardChoices(providers, m.com.Config().UsableProviders()))
+	cfg := m.com.Config()
+	choices := providerCardChoices(providers, cfg.UsableProviders())
+	for i, ch := range choices {
+		// A provider configured with its own sign-in, as plugins do, signs in
+		// through that rather than with a key.
+		if pc, ok := cfg.Providers.Get(ch.ID); ok && !ch.Ready && pc.UsesOAuth() {
+			choices[i].Detail, choices[i].NeedsKey, choices[i].KeyURL = "Sign in", false, ""
+		}
+	}
+	return m.showProviderCard(choices)
 }
 
 // showProviderCard puts the card with the given rows in the editor area.
@@ -268,10 +341,6 @@ func (m *UI) providerByID(id string) (catwalk.Provider, error) {
 // key-only. The card stays in the editor area while the flow's dialog is open,
 // so backing out of the dialog lands back on the card.
 func (m *UI) handleProviderChoice(choice dialog.ProviderChoice) tea.Cmd {
-	if choice.ID == dialog.ChoiceMoreProviders {
-		return m.openModelsDialog()
-	}
-
 	p, err := m.providerByID(choice.ID)
 	if err != nil {
 		return util.ReportError(err)

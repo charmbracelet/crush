@@ -40,8 +40,6 @@ type firstTurn struct {
 // providerChoiceMethod names how a provider card row signs in.
 func providerChoiceMethod(c dialog.ProviderChoice) string {
 	switch {
-	case c.ID == dialog.ChoiceMoreProviders:
-		return "more providers"
 	case c.NeedsKey:
 		return "api key"
 	case c.Ready:
@@ -73,8 +71,6 @@ func (m *UI) onboardingEvent() event.Onboarding {
 func (m *UI) onProviderChosen(c dialog.ProviderChoice) {
 	o := &m.firstRun.onboarding
 	switch {
-	case c.ID == dialog.ChoiceMoreProviders:
-		o.Provider, o.Via = "", onboardingViaMoreProviders
 	case c.NeedsKey:
 		o.Provider, o.Via = c.ID, onboardingViaCardKey
 	default:

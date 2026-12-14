@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"fmt"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
@@ -19,12 +20,13 @@ const providerInlineMaxWidth = 72
 // the landing page. First-run steps that follow the card use it too.
 const ProviderInlineIndent = 1
 
-// ChoiceMoreProviders is the ID of the choice that opens the full model list.
-const ChoiceMoreProviders = "more-providers"
+// providerListRows is how many rows of the provider list the card shows at
+// once. It fits the popular providers and the row that unlocks the rest.
+const providerListRows = 8
 
 // ProviderChoice is one row of the provider card.
 type ProviderChoice struct {
-	// ID is the provider ID, or [ChoiceMoreProviders].
+	// ID is the provider ID.
 	ID string
 	// Name is the row's label.
 	Name string
@@ -38,6 +40,28 @@ type ProviderChoice struct {
 	// Ready marks a provider that already has a credential, such as a key
 	// in the environment. Choosing it needs nothing more.
 	Ready bool
+	// Popular marks a provider listed before the full list is unlocked.
+	Popular bool
+}
+
+// providerRowKind is what a row of the provider list is.
+type providerRowKind uint8
+
+const (
+	// providerRowChoice is a provider.
+	providerRowChoice providerRowKind = iota
+	// providerRowUnlock opens the rest of the list below the popular
+	// providers.
+	providerRowUnlock
+	// providerRowDivider separates the popular providers from the rest. It
+	// cannot be selected.
+	providerRowDivider
+)
+
+// providerRow is one row of the provider list as shown.
+type providerRow struct {
+	kind   providerRowKind
+	choice ProviderChoice
 }
 
 // providerInlineStep is what the card is currently asking.
@@ -53,15 +77,25 @@ const (
 // ProviderInline is the inline card shown in place of the editor when a
 // message is sent and no provider is set up. Like the question form it takes
 // over the editor area while it needs an answer, so there is never a text
-// input competing with it. It lists a few providers and, for those that only
-// need an API key, asks for the key without leaving the card.
+// input competing with it.
+//
+// It lists the popular providers first, with a row that unlocks every other
+// one below them, A-Z. Typing filters the whole list. For providers that only
+// need an API key, the card asks for the key without leaving it.
 type ProviderInline struct {
 	com      *common.Common
 	title    string
 	choices  []ProviderChoice
-	selected int
 	step     providerInlineStep
 	focused  bool
+	unlocked bool
+
+	// selected is the highlighted row and top the first row in view, both
+	// indexes into rows().
+	selected int
+	top      int
+	// filter narrows the list to the providers whose name matches.
+	filter textinput.Model
 
 	// Key entry state.
 	keyFor    ProviderChoice
@@ -95,6 +129,7 @@ type ProviderInline struct {
 	keySave   key.Binding
 	keyBack   key.Binding
 	keyClose  key.Binding
+	keyClear  key.Binding
 }
 
 var (
@@ -103,8 +138,9 @@ var (
 	_ StyleRefresher  = (*ProviderInline)(nil)
 )
 
-// NewProviderInline creates the card with the given title and rows. Wire its
-// callbacks before making it the active inline editor.
+// NewProviderInline creates the card with the given title and providers. The
+// popular ones come first in the order given, then the rest in the order
+// given. Wire its callbacks before making it the active inline editor.
 func NewProviderInline(com *common.Common, title string, choices []ProviderChoice) *ProviderInline {
 	input := textinput.New()
 	input.SetVirtualCursor(false)
@@ -112,13 +148,33 @@ func NewProviderInline(com *common.Common, title string, choices []ProviderChoic
 	input.Placeholder = "Paste your API key…"
 	input.SetStyles(com.Styles.TextInput)
 
+	filter := textinput.New()
+	filter.SetVirtualCursor(false)
+	filter.Placeholder = "Type to filter…"
+	filter.Prompt = "> "
+	filter.SetStyles(com.Styles.TextInput)
+	// The list is the first step, so typing filters it from the start.
+	filter.Focus()
+
+	var popular, rest []ProviderChoice
+	for _, ch := range choices {
+		if ch.Popular {
+			popular = append(popular, ch)
+		} else {
+			rest = append(rest, ch)
+		}
+	}
+
 	c := &ProviderInline{
 		com:     com,
 		title:   title,
-		choices: choices,
+		choices: append(popular, rest...),
 		input:   input,
+		filter:  filter,
+		// Letters go to the filter, so only the arrows and their control
+		// key twins move the selection.
 		keyUpDown: key.NewBinding(
-			key.WithKeys("up", "down", "ctrl+p", "ctrl+n", "k", "j"),
+			key.WithKeys("up", "down", "ctrl+p", "ctrl+n"),
 			key.WithHelp("↑↓", "choose"),
 		),
 		keyEnter: key.NewBinding(
@@ -137,17 +193,71 @@ func NewProviderInline(com *common.Common, title string, choices []ProviderChoic
 			key.WithKeys("esc", "alt+esc"),
 			key.WithHelp("esc", "keep editing"),
 		),
+		keyClear: key.NewBinding(
+			key.WithKeys("esc", "alt+esc"),
+			key.WithHelp("esc", "clear"),
+		),
 	}
 	c.lastHeight = c.height()
 	return c
 }
 
-// Selected returns the highlighted row.
+// popularCount is how many providers are listed before the list is
+// unlocked.
+func (c *ProviderInline) popularCount() int {
+	n := 0
+	for n < len(c.choices) && c.choices[n].Popular {
+		n++
+	}
+	return n
+}
+
+// rows returns the list as shown: the providers matching the filter, or the
+// popular ones followed by the row that unlocks the rest, or once unlocked,
+// by a divider and the rest.
+func (c *ProviderInline) rows() []providerRow {
+	if q := strings.ToLower(strings.TrimSpace(c.filter.Value())); q != "" {
+		var rows []providerRow
+		for _, ch := range c.choices {
+			if strings.Contains(strings.ToLower(ch.Name), q) || strings.Contains(strings.ToLower(ch.ID), q) {
+				rows = append(rows, providerRow{choice: ch})
+			}
+		}
+		return rows
+	}
+
+	popular := c.popularCount()
+	rows := make([]providerRow, 0, len(c.choices)+1)
+	for _, ch := range c.choices[:popular] {
+		rows = append(rows, providerRow{choice: ch})
+	}
+	rest := c.choices[popular:]
+	switch {
+	case len(rest) == 0:
+	case popular == 0:
+		// Nothing is popular, so there is nothing to unlock either.
+	case !c.unlocked:
+		return append(rows, providerRow{
+			kind:   providerRowUnlock,
+			choice: ProviderChoice{Name: "Show all providers…", Detail: fmt.Sprintf("%d more", len(rest))},
+		})
+	default:
+		rows = append(rows, providerRow{kind: providerRowDivider, choice: ProviderChoice{Name: "More providers, A–Z"}})
+	}
+	for _, ch := range rest {
+		rows = append(rows, providerRow{choice: ch})
+	}
+	return rows
+}
+
+// Selected returns the highlighted provider. It reports false when the
+// highlighted row is not a provider, such as the row that unlocks the rest.
 func (c *ProviderInline) Selected() (ProviderChoice, bool) {
-	if c.selected < 0 || c.selected >= len(c.choices) {
+	rows := c.rows()
+	if c.selected < 0 || c.selected >= len(rows) || rows[c.selected].kind != providerRowChoice {
 		return ProviderChoice{}, false
 	}
-	return c.choices[c.selected], true
+	return rows[c.selected].choice, true
 }
 
 // AskingForKey reports whether the card is on its key-entry step.
@@ -162,11 +272,19 @@ func (c *ProviderInline) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 
 	switch {
 	case key.Matches(msg, c.keyClose):
+		if c.filter.Value() != "" {
+			c.setFilter("")
+			return false, nil
+		}
 		if c.OnCancel != nil {
 			return true, c.OnCancel()
 		}
 		return true, nil
 	case key.Matches(msg, c.keyEnter):
+		if c.onUnlockRow() {
+			c.unlock()
+			return false, nil
+		}
 		choice, ok := c.Selected()
 		if !ok {
 			return false, nil
@@ -181,15 +299,52 @@ func (c *ProviderInline) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		if c.OnSelect != nil {
 			return false, c.OnSelect(choice)
 		}
+		return false, nil
 	case key.Matches(msg, c.keyUpDown):
 		switch msg.String() {
-		case "up", "ctrl+p", "k":
+		case "up", "ctrl+p":
 			c.move(-1)
 		default:
+			if c.onUnlockRow() {
+				// Going down past the popular providers opens the rest.
+				c.unlock()
+				return false, nil
+			}
 			c.move(1)
 		}
+		return false, nil
 	}
-	return false, nil
+
+	before := c.filter.Value()
+	var cmd tea.Cmd
+	c.filter, cmd = c.filter.Update(msg)
+	if c.filter.Value() != before {
+		c.selected, c.top = 0, 0
+	}
+	return false, cmd
+}
+
+// setFilter replaces the filter and puts the selection back at the top.
+func (c *ProviderInline) setFilter(value string) {
+	c.filter.SetValue(value)
+	c.filter.CursorEnd()
+	c.selected, c.top = 0, 0
+}
+
+// onUnlockRow reports whether the row that unlocks the rest is highlighted.
+func (c *ProviderInline) onUnlockRow() bool {
+	rows := c.rows()
+	return c.selected >= 0 && c.selected < len(rows) && rows[c.selected].kind == providerRowUnlock
+}
+
+// unlock shows every provider and highlights the first one past the popular
+// providers. The popular ones stay above it.
+func (c *ProviderInline) unlock() {
+	c.unlocked = true
+	// The divider takes the unlock row's place, so the first of the rest
+	// comes right after it.
+	c.selected = c.popularCount() + 1
+	c.scrollToSelected()
 }
 
 func (c *ProviderInline) handleKeyEntry(msg tea.KeyPressMsg) (bool, tea.Cmd) {
@@ -199,10 +354,14 @@ func (c *ProviderInline) handleKeyEntry(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	}
 	switch {
 	case key.Matches(msg, c.keyBack):
+		// Back to the list as it was left, filter included.
 		c.step = providerStepList
 		c.rejected = false
 		c.input.SetValue("")
 		c.input.Blur()
+		if c.focused {
+			c.filter.Focus()
+		}
 		return false, nil
 	case key.Matches(msg, c.keySave):
 		apiKey := strings.TrimSpace(c.input.Value())
@@ -221,9 +380,16 @@ func (c *ProviderInline) handleKeyEntry(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	return false, cmd
 }
 
-// HandlePaste implements [PasteableEditor].
+// HandlePaste implements [PasteableEditor]. A paste goes to the key on the
+// key step and to the filter on the list.
 func (c *ProviderInline) HandlePaste(msg tea.PasteMsg) tea.Cmd {
-	if c.step != providerStepKey || c.verifying {
+	if c.step == providerStepList {
+		var cmd tea.Cmd
+		c.filter, cmd = c.filter.Update(msg)
+		c.selected, c.top = 0, 0
+		return cmd
+	}
+	if c.verifying {
 		return nil
 	}
 	c.rejected = false
@@ -252,30 +418,61 @@ func (c *ProviderInline) beginKeyEntry(choice ProviderChoice) {
 	c.rejected = false
 	c.input.SetValue("")
 	c.input.Focus()
+	c.filter.Blur()
 }
 
+// move moves the selection by one row, skipping the divider. It stops at
+// either end of the list rather than wrapping, since the list is long and
+// the popular providers belong at the top.
 func (c *ProviderInline) move(delta int) {
-	if len(c.choices) == 0 {
+	rows := c.rows()
+	next := c.selected + delta
+	if next >= 0 && next < len(rows) && rows[next].kind == providerRowDivider {
+		next += delta
+	}
+	if next < 0 || next >= len(rows) {
 		return
 	}
-	c.selected = (c.selected + delta + len(c.choices)) % len(c.choices)
+	c.selected = next
+	c.scrollToSelected()
+}
+
+// scrollToSelected moves the view just enough to show the selection.
+func (c *ProviderInline) scrollToSelected() {
+	if c.selected < c.top {
+		c.top = c.selected
+	}
+	if c.selected >= c.top+providerListRows {
+		c.top = c.selected - providerListRows + 1
+	}
+	// Bring the divider into view with the first row under it, so it is
+	// clear where the rest begins.
+	if rows := c.rows(); c.top > 0 && c.top == c.selected && rows[c.top-1].kind == providerRowDivider {
+		c.top--
+	}
 }
 
 // SetFocused implements [InlineEditor].
 func (c *ProviderInline) SetFocused(focused bool) {
 	c.focused = focused
-	if c.step == providerStepKey && !c.verifying {
-		if focused {
-			c.input.Focus()
-		} else {
-			c.input.Blur()
+	input := &c.filter
+	if c.step == providerStepKey {
+		if c.verifying {
+			return
 		}
+		input = &c.input
+	}
+	if focused {
+		input.Focus()
+	} else {
+		input.Blur()
 	}
 }
 
 // RefreshStyles implements [StyleRefresher].
 func (c *ProviderInline) RefreshStyles() {
 	c.input.SetStyles(c.com.Styles.TextInput)
+	c.filter.SetStyles(c.com.Styles.TextInput)
 }
 
 // keyStepHeight is what the key step itself needs: the question, a blank
@@ -284,11 +481,17 @@ func (c *ProviderInline) RefreshStyles() {
 const keyStepHeight = 7
 
 // height is the number of lines the card takes. Every step takes the same,
-// the height of the provider list, so moving on to the key step never shrinks
-// the card and nothing on screen jumps.
+// the height of the provider list at its fullest, so unlocking or filtering
+// the list and moving on to the key step never resize the card and nothing on
+// screen jumps.
 func (c *ProviderInline) height() int {
-	// Question, blank line and one row per choice.
-	listHeight := 2 + len(c.choices)
+	rows := len(c.choices)
+	if popular := c.popularCount(); popular > 0 && popular < len(c.choices) {
+		rows++ // The unlock row, and later the divider.
+	}
+	// Question, blank line, filter, the line saying how many rows are
+	// above, the rows, and the line saying how many are below.
+	listHeight := 4 + min(max(rows, 1), providerListRows) + 1
 	return max(listHeight, keyStepHeight)
 }
 
@@ -311,6 +514,9 @@ func (c *ProviderInline) ShortHelp() []key.Binding {
 		}
 		return []key.Binding{c.keySave, c.keyBack}
 	}
+	if c.filter.Value() != "" {
+		return []key.Binding{c.keyUpDown, c.keyEnter, c.keyClear}
+	}
 	return []key.Binding{c.keyUpDown, c.keyEnter, c.keyClose}
 }
 
@@ -322,15 +528,18 @@ func (c *ProviderInline) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	origin := uv.Rect(area.Min.X+ProviderInlineIndent, area.Min.Y, width, area.Dy())
 	uv.NewStyledString(view).Draw(scr, origin)
 
-	if c.step != providerStepKey || c.verifying || !c.focused {
+	if c.verifying || !c.focused {
 		return nil
 	}
-	cur := c.input.Cursor()
+	cur := c.filter.Cursor()
+	if c.step == providerStepKey {
+		cur = c.input.Cursor()
+	}
 	if cur == nil {
 		return nil
 	}
-	// The UI wants the cursor relative to the editor area's top-left. The
-	// input sits on the third row.
+	// The UI wants the cursor relative to the editor area's top-left. On
+	// both steps the input sits on the third row.
 	cur.X += ProviderInlineIndent
 	cur.Y = 2
 	return cur
@@ -359,17 +568,66 @@ func (c *ProviderInline) render(width int) string {
 		return c.renderKeyEntry(width)
 	}
 
-	nameWidth := 0
+	t := c.com.Styles
+	muted := t.Editor.QuestionBody
+
+	// The name column fits every provider, so it does not shift as the
+	// filter narrows the list, but leaves room for the details.
+	nameWidth := lipgloss.Width("Show all providers…")
 	for _, ch := range c.choices {
 		nameWidth = max(nameWidth, lipgloss.Width(ch.Name))
 	}
+	nameWidth = min(nameWidth, max(1, width/2))
 
-	rows := make([]string, 0, c.height())
-	rows = append(rows, c.header(c.title, width), "")
-	for i, ch := range c.choices {
-		rows = append(rows, c.renderRow(ch, i == c.selected, nameWidth, width))
+	c.filter.SetWidth(max(1, width-lipgloss.Width(c.filter.Prompt)-1))
+	lines := make([]string, 0, c.height())
+	lines = append(lines, c.header(c.title, width), "", c.filter.View())
+
+	rows := c.rows()
+	end := min(len(rows), c.top+providerListRows)
+	above := countChoices(rows[:c.top])
+	below := countChoices(rows[end:])
+
+	if above > 0 {
+		lines = append(lines, c.gutter(false)+muted.Render(fmt.Sprintf("%d more above", above)))
+	} else {
+		lines = append(lines, "")
 	}
-	return strings.Join(rows, "\n")
+	if len(rows) == 0 {
+		lines = append(lines, c.gutter(false)+muted.Render(ansi.Truncate("No provider matches. Custom ones go in crushrc.", max(1, width-2), "…")))
+	}
+	for i := c.top; i < end; i++ {
+		row := rows[i]
+		if row.kind == providerRowDivider {
+			label := ansi.Truncate(row.choice.Name, max(1, width-2), "…")
+			rule := strings.Repeat("─", max(0, min(width-2, nameWidth+24)-lipgloss.Width(label)-1))
+			lines = append(lines, c.gutter(false)+muted.Render(label)+" "+muted.Faint(true).Render(rule))
+			continue
+		}
+		lines = append(lines, c.renderRow(row.choice, i == c.selected, nameWidth, width))
+	}
+	if below > 0 {
+		more := fmt.Sprintf("%d more", below)
+		if c.filter.Value() == "" {
+			more += ", type to filter"
+		}
+		lines = append(lines, c.gutter(false)+muted.Render(more))
+	}
+	for len(lines) < c.height() {
+		lines = append(lines, "")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// countChoices counts the providers among rows.
+func countChoices(rows []providerRow) int {
+	n := 0
+	for _, r := range rows {
+		if r.kind == providerRowChoice {
+			n++
+		}
+	}
+	return n
 }
 
 func (c *ProviderInline) renderRow(ch ProviderChoice, selected bool, nameWidth, width int) string {
@@ -380,7 +638,8 @@ func (c *ProviderInline) renderRow(ch ProviderChoice, selected bool, nameWidth, 
 	if selected {
 		nameStyle = t.Editor.QuestionSelected
 	}
-	name := nameStyle.Render(ch.Name) + strings.Repeat(" ", nameWidth-lipgloss.Width(ch.Name))
+	label := ansi.Truncate(ch.Name, nameWidth, "…")
+	name := nameStyle.Render(label) + strings.Repeat(" ", max(0, nameWidth-lipgloss.Width(label)))
 
 	detail := ""
 	if ch.Detail != "" {

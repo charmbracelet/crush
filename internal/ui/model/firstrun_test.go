@@ -41,66 +41,108 @@ func emptyConfig() *config.Config {
 func TestProviderCardChoices(t *testing.T) {
 	t.Parallel()
 
-	t.Run("lists featured providers the catalog offers, then more", func(t *testing.T) {
+	catalog := []catwalk.Provider{
+		{ID: catwalk.InferenceProviderAnthropic, Name: "Anthropic", APIKey: "$ANTHROPIC_API_KEY"},
+		{ID: catwalk.InferenceProviderZAI, Name: "Z.AI", APIKey: "$ZAI_API_KEY"},
+		{ID: "hyper", Name: "Charm Hyper", APIKey: "$HYPER_API_KEY"},
+		{ID: catwalk.InferenceProviderGROQ, Name: "Groq", APIKey: "$GROQ_API_KEY"},
+		{ID: catwalk.InferenceProviderOpenAI, Name: "OpenAI", APIKey: "$OPENAI_API_KEY"},
+		{ID: catwalk.InferenceProviderGemini, Name: "Google Gemini", APIKey: "$GEMINI_API_KEY"},
+		{ID: catwalk.InferenceProviderCopilot, Name: "GitHub Copilot"},
+		{ID: catwalk.InferenceProviderOpenRouter, Name: "OpenRouter", APIKey: "$OPENROUTER_API_KEY"},
+		{ID: catwalk.InferenceProviderBedrock, Name: "AWS Bedrock US"},
+		{ID: catwalk.InferenceProviderDeepSeek, Name: "DeepSeek", APIKey: "$DEEPSEEK_API_KEY"},
+		{ID: catwalk.InferenceAIHubMix, Name: "AIHubMix", APIKey: "$AIHUBMIX_API_KEY"},
+		{ID: catwalk.InferenceProviderCerebras, Name: "cerebras", APIKey: "$CEREBRAS_API_KEY"},
+	}
+	ids := func(choices []dialog.ProviderChoice, popular bool) []string {
+		var out []string
+		for _, c := range choices {
+			if c.Popular == popular {
+				out = append(out, c.ID)
+			}
+		}
+		return out
+	}
+	byID := func(choices []dialog.ProviderChoice, id string) dialog.ProviderChoice {
+		for _, c := range choices {
+			if c.ID == id {
+				return c
+			}
+		}
+		t.Fatalf("no %s row", id)
+		return dialog.ProviderChoice{}
+	}
+
+	t.Run("lists the popular providers by usage, then the rest A-Z", func(t *testing.T) {
 		t.Parallel()
 
-		choices := providerCardChoices([]catwalk.Provider{
-			{ID: catwalk.InferenceProviderOpenAI},
-			{ID: "hyper"},
-			{ID: catwalk.InferenceProviderAnthropic},
-			{ID: catwalk.InferenceProviderGemini},
-		}, nil)
-
-		var ids []string
-		for _, c := range choices {
-			ids = append(ids, c.ID)
-		}
-		require.Equal(t, []string{"hyper", "anthropic", "openai", dialog.ChoiceMoreProviders}, ids)
+		choices := providerCardChoices(catalog, nil)
+		require.Equal(t, []string{"hyper", "openrouter", "openai", "deepseek", "gemini", "aihubmix", "zai"}, ids(choices, true))
+		require.Equal(t, []string{"anthropic", "bedrock", "cerebras", "copilot", "groq"}, ids(choices, false),
+			"A-Z by name, case aside")
+		require.Equal(t, "Hyper", choices[0].Name)
 	})
 
-	t.Run("lists providers with a credential first, once", func(t *testing.T) {
+	t.Run("lists providers with a credential first, in a popular slot", func(t *testing.T) {
 		t.Parallel()
 
-		choices := providerCardChoices([]catwalk.Provider{
-			{ID: "hyper"},
-			{ID: catwalk.InferenceProviderAnthropic},
-			{ID: catwalk.InferenceProviderOpenAI},
-			{ID: catwalk.InferenceProviderGemini, Name: "Google Gemini"},
-		}, []config.ProviderConfig{
+		choices := providerCardChoices(catalog, []config.ProviderConfig{
+			{ID: string(catwalk.InferenceProviderGROQ), APIKey: "$GROQ_API_KEY"},
 			{ID: string(catwalk.InferenceProviderGemini), APIKey: "$GEMINI_API_KEY"},
-			{ID: string(catwalk.InferenceProviderAnthropic), APIKey: "$ANTHROPIC_API_KEY"},
 			{ID: "not-in-catalog", APIKey: "$OTHER_KEY"},
 		})
 
-		var ids []string
-		for _, c := range choices {
-			ids = append(ids, c.ID)
-		}
-		require.Equal(t, []string{"anthropic", "gemini", "hyper", "openai", dialog.ChoiceMoreProviders}, ids)
+		require.Equal(t, []string{"gemini", "groq", "hyper", "openrouter", "openai", "deepseek", "aihubmix"}, ids(choices, true),
+			"popular ones with a credential first, by usage")
+		require.Contains(t, ids(choices, false), "zai", "the last popular provider moves down to make room")
 
 		require.True(t, choices[0].Ready)
 		require.False(t, choices[0].NeedsKey, "a found key must not be asked for again")
-		require.Equal(t, "ANTHROPIC_API_KEY found", choices[0].Detail)
-		require.Equal(t, "Google Gemini", choices[1].Name)
+		require.Equal(t, "GEMINI_API_KEY found", choices[0].Detail)
+		require.Equal(t, "Google Gemini", choices[0].Name)
 		require.False(t, choices[2].Ready)
 	})
 
-	t.Run("always offers the full list", func(t *testing.T) {
+	t.Run("asks key-only providers for their key in the card", func(t *testing.T) {
 		t.Parallel()
 
-		choices := providerCardChoices(nil, nil)
-		require.Len(t, choices, 1)
-		require.Equal(t, dialog.ChoiceMoreProviders, choices[0].ID)
+		choices := providerCardChoices(catalog, nil)
+		anthropic := byID(choices, "anthropic")
+		require.True(t, anthropic.NeedsKey)
+		require.Equal(t, "API key", anthropic.Detail)
+		require.Equal(t, "console.anthropic.com/settings/keys", anthropic.KeyURL)
+		require.True(t, byID(choices, "groq").NeedsKey)
+		require.Empty(t, byID(choices, "groq").KeyURL, "no link rather than a guessed one")
 	})
 
-	t.Run("does not promise an Anthropic sign-in", func(t *testing.T) {
+	t.Run("sends sign-ins and richer setups to their dialogs", func(t *testing.T) {
 		t.Parallel()
 
-		for _, c := range providerCardChoices([]catwalk.Provider{{ID: catwalk.InferenceProviderAnthropic}}, nil) {
-			if c.ID == string(catwalk.InferenceProviderAnthropic) {
-				require.NotContains(t, c.Detail, "sign in")
-			}
+		choices := providerCardChoices(catalog, nil)
+		for id, detail := range map[string]string{
+			"hyper":   "Sign in",
+			"copilot": "Sign in with GitHub",
+			"openai":  "Sign in or API key",
+			"bedrock": "API key",
+		} {
+			c := byID(choices, id)
+			require.Equal(t, detail, c.Detail, id)
+			require.False(t, c.NeedsKey, "%s goes through its own dialog", id)
 		}
+	})
+
+	t.Run("lists each provider once", func(t *testing.T) {
+		t.Parallel()
+
+		choices := providerCardChoices(append(catalog, catalog[0]), nil)
+		require.Len(t, choices, len(catalog))
+	})
+
+	t.Run("lists nothing without a catalog", func(t *testing.T) {
+		t.Parallel()
+
+		require.Empty(t, providerCardChoices(nil, nil))
 	})
 }
 
@@ -288,7 +330,6 @@ func testChoices() []dialog.ProviderChoice {
 	return []dialog.ProviderChoice{
 		{ID: "hyper", Name: "Hyper"},
 		{ID: "anthropic", Name: "Anthropic", NeedsKey: true},
-		{ID: dialog.ChoiceMoreProviders, Name: "More providers…"},
 	}
 }
 

@@ -45,7 +45,6 @@ func TestOnProviderChosenRemembersThePath(t *testing.T) {
 	}{
 		{dialog.ProviderChoice{ID: "hyper"}, "hyper", onboardingViaCard, "sign in"},
 		{dialog.ProviderChoice{ID: "anthropic", NeedsKey: true}, "anthropic", onboardingViaCardKey, "api key"},
-		{dialog.ProviderChoice{ID: dialog.ChoiceMoreProviders}, "", onboardingViaMoreProviders, "more providers"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.choice.ID, func(t *testing.T) {

@@ -64,7 +64,8 @@ type Workspace struct {
 	closed  bool
 	err     error // Why the event stream ended for good.
 	subs    map[*subscriber]struct{}
-	viewing string // Session reported with ViewSession.
+	up      chan struct{} // Closed while the event stream is connected.
+	viewing string        // Session reported with ViewSession.
 }
 
 type subscriber struct {
@@ -107,7 +108,9 @@ func (c *Client) OpenWorkspace(ctx context.Context, path string, opts WorkspaceO
 		stop:        stop,
 		done:        make(chan struct{}),
 		subs:        make(map[*subscriber]struct{}),
+		up:          make(chan struct{}),
 	}
+	close(w.up)
 	// The stream outlives ctx, which only bounds opening it.
 	unbind := context.AfterFunc(ctx, stop)
 	rsp, err := w.openStream(streamCtx)
@@ -182,19 +185,38 @@ func (w *Workspace) release() error {
 //
 // Permission requests and questions only arrive for the session set with
 // [Workspace.ViewSession], or for every session until one is set.
+//
+// While the Workspace is reconnecting, Events waits for the stream to be
+// back, so that a subscription never starts in the middle of a gap.
 func (w *Workspace) Events(ctx context.Context) (<-chan Event, error) {
 	s := &subscriber{in: make(chan Event, subscriberBuffer)}
-	w.mu.Lock()
-	switch {
-	case w.closed:
-		w.mu.Unlock()
-		return nil, ErrClosed
-	case w.err != nil:
-		w.mu.Unlock()
-		return nil, w.err
+	for {
+		w.mu.Lock()
+		switch {
+		case w.closed:
+			w.mu.Unlock()
+			return nil, ErrClosed
+		case w.err != nil:
+			w.mu.Unlock()
+			return nil, w.err
+		}
+		up := w.up
+		select {
+		case <-up:
+			w.subs[s] = struct{}{}
+			w.mu.Unlock()
+		default:
+			w.mu.Unlock()
+			select {
+			case <-up:
+			case <-w.done:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			continue
+		}
+		break
 	}
-	w.subs[s] = struct{}{}
-	w.mu.Unlock()
 
 	out := make(chan Event)
 	go func() {
@@ -223,6 +245,9 @@ func (w *Workspace) Events(ctx context.Context) (<-chan Event, error) {
 // none for "". Only that session's permission requests and questions are
 // then delivered to it, and a run in it is not cancelled when another
 // client stops viewing it. [Workspace.Prompt] calls it for its session.
+//
+// A Client views one session at a time in a workspace. To answer prompts in
+// several sessions at once, use a Client for each.
 //
 // Servers without the feature deliver every session's requests; there it
 // does nothing.
@@ -328,7 +353,8 @@ func (w *Workspace) Send(ctx context.Context, sessionID, prompt string, attachme
 // run waits for it. In a workspace not opened as Interactive, Prompt
 // dismisses the agent's questions in its session, as nobody is there to
 // answer them; that can happen when a TUI shares the agent. Prompt also
-// makes the session the one this Client views (see [Workspace.ViewSession]).
+// makes the session the one this Client views (see [Workspace.ViewSession]),
+// so run concurrent Prompts in different sessions from different Clients.
 func (w *Workspace) Prompt(ctx context.Context, sessionID, prompt string, attachments ...Attachment) (string, error) {
 	sub, unsubscribe := context.WithCancel(context.WithoutCancel(ctx))
 	defer unsubscribe()
@@ -535,6 +561,11 @@ func (w *Workspace) stream(ctx context.Context, rsp *http.Response) {
 		if viewing != "" {
 			_ = w.reportViewing(ctx, viewing)
 		}
+		// Nothing is read until the next turn of the loop, so subscribers
+		// that join from here on see every event of this connection.
+		w.mu.Lock()
+		close(w.up)
+		w.mu.Unlock()
 	}
 }
 
@@ -574,6 +605,7 @@ func (w *Workspace) dispatch(ev Event) {
 	}
 }
 
+// endSubscribers ends every subscription and marks the stream as down.
 func (w *Workspace) endSubscribers() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -581,6 +613,11 @@ func (w *Workspace) endSubscribers() {
 		close(s.in)
 	}
 	clear(w.subs)
+	select {
+	case <-w.up:
+		w.up = make(chan struct{})
+	default:
+	}
 }
 
 func (w *Workspace) unsubscribe(s *subscriber) {

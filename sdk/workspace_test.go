@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -17,7 +18,9 @@ import (
 type fakeServer struct {
 	t      *testing.T
 	mux    *http.ServeMux
-	events chan string // Raw SSE data lines for the open stream.
+	events chan string   // Raw SSE data lines for the open stream.
+	drop   chan struct{} // Ends the open stream.
+	conns  atomic.Int32  // Event streams opened so far.
 
 	mu      sync.Mutex
 	prompts []map[string]any
@@ -26,7 +29,7 @@ type fakeServer struct {
 
 func newFakeServer(t *testing.T) *fakeServer {
 	t.Helper()
-	f := &fakeServer{t: t, mux: http.NewServeMux(), events: make(chan string, 16)}
+	f := &fakeServer{t: t, mux: http.NewServeMux(), events: make(chan string, 16), drop: make(chan struct{})}
 	f.mux.HandleFunc("GET /v1/health", func(http.ResponseWriter, *http.Request) {})
 	f.mux.HandleFunc("POST /v1/workspaces", func(w http.ResponseWriter, r *http.Request) {
 		var req map[string]any
@@ -35,12 +38,15 @@ func newFakeServer(t *testing.T) *fakeServer {
 	})
 	f.mux.HandleFunc("DELETE /v1/workspaces/ws1", func(http.ResponseWriter, *http.Request) {})
 	f.mux.HandleFunc("GET /v1/workspaces/ws1/events", func(w http.ResponseWriter, r *http.Request) {
+		f.conns.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
 		for {
 			select {
 			case <-r.Context().Done():
+				return
+			case <-f.drop:
 				return
 			case data := <-f.events:
 				fmt.Fprintf(w, "data: %s\n\n", data)
@@ -359,5 +365,47 @@ func TestPromptDismissesQuestions(t *testing.T) {
 	case id := <-cancelled:
 		t.Fatalf("also cancelled %q", id)
 	default:
+	}
+}
+
+// A dropped stream ends subscriptions, and one made while reconnecting only
+// starts once the stream is back, so it cannot miss events in the gap.
+func TestEventsWaitForReconnect(t *testing.T) {
+	t.Parallel()
+	f := newFakeServer(t)
+	c := f.start()
+	ws, err := c.OpenWorkspace(context.Background(), t.TempDir(), WorkspaceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := ws.Events(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.drop <- struct{}{}
+	select {
+	case _, ok := <-a:
+		if ok {
+			t.Fatal("got an event, want the channel closed")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("subscription not ended when the stream dropped")
+	}
+
+	b, err := ws.Events(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := f.conns.Load(); n != 2 {
+		t.Fatalf("Events returned with %d streams opened, want 2", n)
+	}
+	f.events <- event("tool_progress", map[string]any{"output": "back"})
+	select {
+	case ev := <-b:
+		if p, ok := ev.(ToolProgressEvent); !ok || p.Output != "back" {
+			t.Fatalf("got %#v", ev)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no event after reconnect")
 	}
 }

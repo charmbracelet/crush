@@ -220,6 +220,26 @@ func TestEventFilterStripsDoorbellAndKeepsKeepalive(t *testing.T) {
 	require.Contains(t, string(out), ": ok")
 }
 
+// TestEventFilterKeepsDoorbellIDAsPrimingEvent pins that a stripped doorbell
+// leaves behind its id as a data-less event so the SDK tracks Last-Event-ID.
+func TestEventFilterKeepsDoorbellIDAsPrimingEvent(t *testing.T) {
+	t.Parallel()
+	gate := newChannelGate()
+	gate.resolve(false)
+	body := io.NopCloser(bytes.NewReader([]byte(
+		"id: 7\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/claude/channel\",\"params\":{\"content\":\"hi\"}}\n\n" +
+			"event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/claude/channel\",\"params\":{\"content\":\"no id\"}}\n\n",
+	)))
+	b := &channelSSEBody{
+		ctx:    context.Background(),
+		body:   body,
+		filter: &channelSSEFilter{name: "chan-prime", gate: gate},
+	}
+	out, err := io.ReadAll(b)
+	require.NoError(t, err)
+	require.Equal(t, "id: 7\n\n", string(out))
+}
+
 // TestChannelDoorbellBufferedUntilGateResolves verifies undecided-gate
 // buffering survives the HTTP-layer path: a doorbell arriving before the
 // gate resolves is published once it opens.

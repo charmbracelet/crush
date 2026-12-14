@@ -212,6 +212,29 @@ func (b *channelSSEBody) handleEvent(event []byte) {
 	if parsed := b.filter.gate.accept(req.Params); parsed != nil {
 		publishChannelMessage(b.ctx, b.filter.name, parsed)
 	}
+	// Keep the event's id as a data-less "priming" event, which the SDK
+	// accepts and skips. Without it the SDK never learns the event was
+	// received, so a reconnect resumes from an older Last-Event-ID and the
+	// server replays the doorbell.
+	if id, ok := eventID(event); ok {
+		b.out.WriteString("id: " + id + "\n\n")
+	}
+}
+
+// eventID returns the value of the last id field of an SSE event.
+func eventID(event []byte) (string, bool) {
+	var id string
+	var found bool
+	for _, line := range bytes.Split(event, []byte("\n")) {
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		name, value, ok := bytes.Cut(line, []byte(":"))
+		if !ok || string(name) != "id" {
+			continue
+		}
+		id = string(bytes.TrimPrefix(value, []byte(" ")))
+		found = true
+	}
+	return id, found
 }
 
 // eventData joins the data lines of an SSE event into the JSON-RPC payload.

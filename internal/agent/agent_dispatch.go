@@ -77,6 +77,10 @@ type AgentDispatchResponseMetadata struct {
 	Reasoning string `json:"reasoning,omitempty"`
 	// RunModel is provider/model for display; rehydration ignores it.
 	RunModel string `json:"run_model,omitempty"`
+	// ReadOnly records a subagent started from plan mode, so a restart
+	// rebuilds it without bash, and only such a subagent can be resumed
+	// from plan mode.
+	ReadOnly bool `json:"read_only,omitempty"`
 }
 
 type AgentSendParams struct {
@@ -148,6 +152,9 @@ type dispatchedAgent struct {
 	SessionID       string
 	ParentSessionID string
 	Access          string
+	// readOnly marks a subagent built for a read-only parent: no editing
+	// tools and no bash. Only these may be messaged from plan mode.
+	readOnly bool
 	// agent is the SessionAgent instance actually running this subagent.
 	// Busy state and the message queue live on that instance, not on the
 	// coordinator's main agent, so a message meant for a subagent has to
@@ -414,7 +421,7 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 			// It is resolved before the label is taken, so a refused
 			// override leaves the label free for an immediate retry.
 			access := accessOrRead(params.Access)
-			overrideAgent, sel, hasOverride, refusal := c.overrideDispatchAgent(ctx, access, params, parentSessionID)
+			overrideAgent, sel, hasOverride, refusal := c.overrideDispatchAgent(ctx, access, readOnly, params, parentSessionID)
 			if refusal != "" {
 				return fantasy.NewTextErrorResponse(refusal), nil
 			}
@@ -445,6 +452,7 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 				parentSessionID,
 				agent,
 			)
+			entry.readOnly = readOnly
 			runCtx, gen, _ := entry.claim()
 			c.dispatched.Set(key, entry)
 			c.dispatchMu.Unlock()
@@ -464,6 +472,7 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 			meta := AgentDispatchResponseMetadata{
 				Label:    label,
 				RunModel: modelDisplayName(agent.Model()),
+				ReadOnly: readOnly,
 			}
 			if hasOverride {
 				meta.Model, meta.Provider, meta.Reasoning = overrideRecord(params, sel)
@@ -683,7 +692,8 @@ func (c *coordinator) recordReport(parentSessionID string, report message.SubAge
 // agentSendTool delivers a message to a running detached subagent. The
 // message is queued on the subagent's session, where sessionAgent folds it
 // into the subagent's turn at its next step.
-func (c *coordinator) agentSendTool() fantasy.AgentTool {
+func (c *coordinator) agentSendTool(parentAgentID string) fantasy.AgentTool {
+	readOnly := readOnlyParent(parentAgentID)
 	return fantasy.NewParallelAgentTool(
 		AgentSendToolName,
 		agentSendToolDescription,
@@ -715,6 +725,12 @@ func (c *coordinator) agentSendTool() fantasy.AgentTool {
 					)), nil
 				}
 				entry = rebuilt
+			}
+			if readOnly && !entry.readOnly {
+				return fantasy.NewTextErrorResponse(fmt.Sprintf(
+					"subagent %q was started outside plan mode and can edit files or run commands; plan mode cannot message it",
+					label,
+				)), nil
 			}
 
 			if params.switchesModel() {
@@ -885,10 +901,10 @@ func (c *coordinator) rehydrateDispatch(ctx context.Context, parentSessionID, la
 		return nil, fmt.Errorf("subagent %q was a search and cannot be resumed", label)
 	}
 
-	// Rehydration replays the access level recorded in the transcript, so
-	// both variants have to be available to look it up. A read-only parent
-	// could never have recorded a write dispatch in the first place.
-	agents, err := c.taskAgents(ctx, false)
+	// Rehydration replays the access level and tool set recorded in the
+	// transcript. A plan mode dispatch is recorded read-only: it only ever
+	// had the read variant, and comes back without bash.
+	agents, err := c.taskAgents(ctx, record.ReadOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -909,7 +925,7 @@ func (c *coordinator) rehydrateDispatch(ctx context.Context, parentSessionID, la
 		}
 		params.Provider = provider
 	}
-	overrideAgent, _, _, refusal := c.overrideDispatchAgent(ctx, record.Access, params, parentSessionID)
+	overrideAgent, _, _, refusal := c.overrideDispatchAgent(ctx, record.Access, record.ReadOnly, params, parentSessionID)
 	if refusal != "" {
 		return nil, fmt.Errorf("subagent %q cannot be resumed on its model override: %s", label, refusal)
 	}
@@ -926,6 +942,7 @@ func (c *coordinator) rehydrateDispatch(ctx context.Context, parentSessionID, la
 	}
 
 	entry := newDispatchedAgent(label, record.Access, sessionID, parentSessionID, agent)
+	entry.readOnly = record.ReadOnly
 	// Seed the roll-up with what the child has already cost. The parent was
 	// billed for all of it during the original run, so starting from zero
 	// would bill the whole total a second time.

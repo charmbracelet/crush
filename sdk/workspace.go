@@ -254,7 +254,7 @@ func (w *Workspace) Session(ctx context.Context, id string) (Session, error) {
 	return s, err
 }
 
-// Sessions returns the workspace's sessions, newest first.
+// Sessions returns the workspace's sessions, most recently updated first.
 func (w *Workspace) Sessions(ctx context.Context) ([]Session, error) {
 	var s []Session
 	err := w.c.do(ctx, http.MethodGet, w.route("/sessions"), nil, nil, &s)
@@ -323,11 +323,12 @@ func (w *Workspace) Send(ctx context.Context, sessionID, prompt string, attachme
 // returning the agent's final reply. If ctx ends first, Prompt cancels
 // the run. A cancelled run returns [ErrRunCancelled].
 //
-// Prompt answers nothing for you: unless the workspace uses
-// [PermissionModeYolo] or the session is auto-approved, answer
-// [PermissionEvent] and [QuestionEvent] from [Workspace.Events], or the
-// run waits for them. Prompt also makes the session the one this Client
-// views (see [Workspace.ViewSession]).
+// Unless the workspace uses [PermissionModeYolo] or the session is
+// auto-approved, answer [PermissionEvent] from [Workspace.Events], or the
+// run waits for it. In a workspace not opened as Interactive, Prompt
+// dismisses the agent's questions in its session, as nobody is there to
+// answer them; that can happen when a TUI shares the agent. Prompt also
+// makes the session the one this Client views (see [Workspace.ViewSession]).
 func (w *Workspace) Prompt(ctx context.Context, sessionID, prompt string, attachments ...Attachment) (string, error) {
 	sub, unsubscribe := context.WithCancel(context.WithoutCancel(ctx))
 	defer unsubscribe()
@@ -373,6 +374,12 @@ func (w *Workspace) Prompt(ctx context.Context, sessionID, prompt string, attach
 			case AgentErrorEvent:
 				if ownsRun(e.RunID, e.SessionID, runID, sessionID) {
 					return "", fmt.Errorf("crush: agent error: %s", e.Message)
+				}
+			case QuestionEvent:
+				if !w.interactive && e.Request.SessionID == sessionID {
+					if err := w.CancelQuestion(ctx, e.Request.ID); err != nil {
+						slog.Debug("Crush SDK: failed to dismiss a question", "id", e.Request.ID, "error", err)
+					}
 				}
 			}
 		}

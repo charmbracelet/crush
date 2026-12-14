@@ -318,3 +318,46 @@ func TestSendAgentInitFails(t *testing.T) {
 		t.Fatalf("Send = %v, want ErrAgentNotReady", err)
 	}
 }
+
+// A non-interactive Prompt dismisses questions in its session, which
+// nobody would answer, and leaves other sessions' questions alone.
+func TestPromptDismissesQuestions(t *testing.T) {
+	t.Parallel()
+	f := newFakeServer(t)
+	cancelled := make(chan string, 4)
+	f.mux.HandleFunc("POST /v1/workspaces/ws1/questions/cancel", func(_ http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		cancelled <- body["batch_request_id"]
+	})
+	c := f.start()
+	ws, err := c.OpenWorkspace(context.Background(), t.TempDir(), WorkspaceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := ws.Prompt(context.Background(), "s1", "hello")
+		done <- err
+	}()
+	runID, _ := f.lastPrompt()["run_id"].(string)
+	f.events <- event("question_batch_request", map[string]any{"id": "other", "session_id": "s2"})
+	f.events <- event("question_batch_request", map[string]any{"id": "mine", "session_id": "s1"})
+	select {
+	case id := <-cancelled:
+		if id != "mine" {
+			t.Fatalf("cancelled question %q, want %q", id, "mine")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("question not dismissed")
+	}
+	f.events <- event("run_complete", map[string]any{"session_id": "s1", "run_id": runID})
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case id := <-cancelled:
+		t.Fatalf("also cancelled %q", id)
+	default:
+	}
+}

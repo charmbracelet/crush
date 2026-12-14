@@ -8,6 +8,10 @@ import (
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
+	"charm.land/fantasy/providers/anthropic"
+	"charm.land/fantasy/providers/azure"
+	"charm.land/fantasy/providers/google"
+	"charm.land/fantasy/providers/openai"
 	"charm.land/fantasy/providers/openaicompat"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
@@ -67,11 +71,18 @@ func (m *optCaptureModel) Stream(ctx context.Context, call fantasy.Call) (fantas
 // calls, with the given configured providers.
 func titleAgent(t *testing.T, env fakeEnv, providers *csync.Map[string, config.ProviderConfig]) (*sessionAgent, *optCaptureModel) {
 	t.Helper()
+	return titleAgentFor(t, env, providers, catwalk.Model{ID: "qwen3-32b"}, qwenTitleModelCfg)
+}
+
+// titleAgentFor is titleAgent with the small model's catwalk and selected
+// model config given.
+func titleAgentFor(t *testing.T, env fakeEnv, providers *csync.Map[string, config.ProviderConfig], catwalkCfg catwalk.Model, modelCfg config.SelectedModel) (*sessionAgent, *optCaptureModel) {
+	t.Helper()
 	small := &optCaptureModel{calls: make(chan fantasy.Call, 4)}
 	sa := NewSessionAgent(SessionAgentOptions{
 		Models: fixedModels(
 			Model{Model: fastModel{}, CatwalkCfg: catwalk.Model{ID: "large"}},
-			Model{Model: small, CatwalkCfg: catwalk.Model{ID: "qwen3-32b"}, ModelCfg: qwenTitleModelCfg},
+			Model{Model: small, CatwalkCfg: catwalkCfg, ModelCfg: modelCfg},
 		),
 		Cfg:      config.NewTestStore(&config.Config{Options: &config.Options{}, Providers: providers}),
 		Sessions: env.sessions,
@@ -110,8 +121,8 @@ func TestTitleProviderOptions(t *testing.T) {
 	})
 }
 
-// TestGenerateTitle_ForwardsProviderOptions: the title call carries the same
-// provider options a normal run on the small model would send.
+// TestGenerateTitle_ForwardsProviderOptions: the title call carries the
+// provider_options the user set on the small model.
 func TestGenerateTitle_ForwardsProviderOptions(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)
@@ -145,4 +156,115 @@ func TestGenerateTitle_NoProviderOptions(t *testing.T) {
 		sa.cfg = nil
 		require.Empty(t, generateTitle(t, sa, env, small).ProviderOptions)
 	})
+}
+
+// TestUserProviderOptions_NoReasoningDefaults: title calls get none of the
+// reasoning settings a normal run derives from the model, but keep the
+// user's own.
+func TestUserProviderOptions_NoReasoningDefaults(t *testing.T) {
+	t.Parallel()
+	reasoning := catwalk.Reasoning{
+		Thinking:     catwalk.ThinkingToggleable,
+		EffortLevels: catwalk.NewEffortLevels("low", "high"),
+	}
+
+	t.Run("gemini 2 gets no thinking budget", func(t *testing.T) {
+		t.Parallel()
+		m := Model{CatwalkCfg: catwalk.Model{ID: "gemini-2.0-flash"}}
+		cfg := config.ProviderConfig{ID: string(catwalk.InferenceProviderGemini)}
+		require.NotNil(t, getProviderOptions(m, cfg)[google.Name].(*google.ProviderOptions).ThinkingConfig)
+		require.Nil(t, userProviderOptions(m, cfg)[google.Name].(*google.ProviderOptions).ThinkingConfig)
+	})
+
+	t.Run("gemini keeps the user's thinking_config", func(t *testing.T) {
+		t.Parallel()
+		m := Model{
+			CatwalkCfg: catwalk.Model{ID: "gemini-2.5-flash", Reasoning: reasoning},
+			ModelCfg: config.SelectedModel{ProviderOptions: map[string]any{
+				"thinking_config": map[string]any{"thinking_budget": 0},
+			}},
+		}
+		cfg := config.ProviderConfig{ID: string(catwalk.InferenceProviderGemini)}
+		tc := userProviderOptions(m, cfg)[google.Name].(*google.ProviderOptions).ThinkingConfig
+		require.NotNil(t, tc)
+		require.NotNil(t, tc.ThinkingBudget)
+		require.Equal(t, int64(0), *tc.ThinkingBudget)
+	})
+
+	t.Run("openai gets no reasoning_effort", func(t *testing.T) {
+		t.Parallel()
+		m := Model{
+			CatwalkCfg: catwalk.Model{ID: "gpt-5", Reasoning: reasoning},
+			ModelCfg:   config.SelectedModel{ReasoningEffort: "high"},
+		}
+		cfg := config.ProviderConfig{ID: "openai", Type: catwalk.TypeResponses}
+		require.NotNil(t, getProviderOptions(m, cfg)[openai.Name].(*openai.ResponsesProviderOptions).ReasoningEffort)
+		got := userProviderOptions(m, cfg)[openai.Name].(*openai.ResponsesProviderOptions)
+		require.Nil(t, got.ReasoningEffort)
+		require.Nil(t, got.ReasoningSummary)
+	})
+
+	t.Run("azure gets no reasoning summary", func(t *testing.T) {
+		t.Parallel()
+		m := Model{CatwalkCfg: catwalk.Model{ID: "gpt-5", Reasoning: reasoning}}
+		cfg := config.ProviderConfig{ID: string(catwalk.InferenceProviderAzure)}
+		require.NotNil(t, getProviderOptions(m, cfg)[azure.Name].(*openai.ResponsesProviderOptions).ReasoningSummary)
+		require.Nil(t, userProviderOptions(m, cfg)[azure.Name].(*openai.ResponsesProviderOptions).ReasoningSummary)
+	})
+
+	t.Run("openai-compat keeps the user's extra_body and adds no thinking", func(t *testing.T) {
+		t.Parallel()
+		m := Model{CatwalkCfg: catwalk.Model{ID: "glm-4.6", Reasoning: reasoning}, ModelCfg: qwenTitleModelCfg}
+		cfg := config.ProviderConfig{ID: string(catwalk.InferenceProviderZAI), Type: catwalk.TypeCompletions}
+		require.Contains(t, getProviderOptions(m, cfg)[openaicompat.Name].(*openaicompat.ProviderOptions).ExtraBody, "thinking")
+		opts := userProviderOptions(m, cfg)
+		require.NotContains(t, opts[openaicompat.Name].(*openaicompat.ProviderOptions).ExtraBody, "thinking")
+		require.Equal(t, false, chatTemplateKwargs(t, opts)["enable_thinking"])
+	})
+
+	t.Run("catwalk provider_options are skipped", func(t *testing.T) {
+		t.Parallel()
+		m := Model{CatwalkCfg: catwalk.Model{
+			ID:      "gemini-2.0-flash",
+			Options: catwalk.ModelOptions{ProviderOptions: map[string]any{"cached_content": "catwalk"}},
+		}}
+		cfg := config.ProviderConfig{ID: string(catwalk.InferenceProviderGemini)}
+		require.Equal(t, "catwalk", getProviderOptions(m, cfg)[google.Name].(*google.ProviderOptions).CachedContent)
+		require.Empty(t, userProviderOptions(m, cfg)[google.Name].(*google.ProviderOptions).CachedContent)
+	})
+
+	t.Run("anthropic gets no thinking budget", func(t *testing.T) {
+		t.Parallel()
+		m := Model{
+			CatwalkCfg: catwalk.Model{ID: "claude-sonnet-4", Reasoning: catwalk.Reasoning{Thinking: catwalk.ThinkingToggleable}},
+			ModelCfg:   config.SelectedModel{Think: true},
+		}
+		cfg := config.ProviderConfig{ID: "anthropic", Type: catwalk.TypeMessages}
+		require.NotNil(t, getProviderOptions(m, cfg)[anthropic.Name].(*anthropic.ProviderOptions).Thinking)
+		got := userProviderOptions(m, cfg)[anthropic.Name].(*anthropic.ProviderOptions)
+		require.Nil(t, got.Thinking)
+		require.Nil(t, got.Effort)
+	})
+}
+
+// TestGenerateTitle_NonReasoningGemini: a Gemini 2 model catwalk says cannot
+// reason keeps its 40-token title budget, so it must not be sent a thinking
+// budget that would use it up and leave the session untitled.
+func TestGenerateTitle_NonReasoningGemini(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	providers := csync.NewMap[string, config.ProviderConfig]()
+	gemini := string(catwalk.InferenceProviderGemini)
+	providers.Set(gemini, config.ProviderConfig{ID: gemini})
+	sa, small := titleAgentFor(t, env, providers,
+		catwalk.Model{ID: "gemini-2.0-flash"},
+		config.SelectedModel{Provider: gemini},
+	)
+
+	call := generateTitle(t, sa, env, small)
+	require.NotNil(t, call.MaxOutputTokens)
+	require.Equal(t, int64(40), *call.MaxOutputTokens)
+	opts, ok := call.ProviderOptions[google.Name].(*google.ProviderOptions)
+	require.True(t, ok, "options should parse as google provider options")
+	require.Nil(t, opts.ThinkingConfig, "no thinking_config for a title call")
 }

@@ -2700,9 +2700,10 @@ func hasUserTextMessage(msgs []message.Message) bool {
 	return false
 }
 
-// titleProviderOptions returns the provider options for a title-generation
-// call on model, so a title call sends the same provider_options as a normal
-// run on that model. Nil when the agent has no config store.
+// titleProviderOptions returns the provider_options the user configured for
+// model, so a title call honors them (e.g. turning thinking off) without
+// picking up the reasoning settings a normal run adds. Nil when the agent
+// has no config store.
 func (a *sessionAgent) titleProviderOptions(model Model) fantasy.ProviderOptions {
 	if a.cfg == nil {
 		return nil
@@ -2712,7 +2713,7 @@ func (a *sessionAgent) titleProviderOptions(model Model) fantasy.ProviderOptions
 		return nil
 	}
 	providerCfg, _ := cfg.Providers.Get(model.ModelCfg.Provider)
-	return getProviderOptions(model, providerCfg)
+	return userProviderOptions(model, providerCfg)
 }
 
 // GenerateTitle generates a session title based on the initial prompt.

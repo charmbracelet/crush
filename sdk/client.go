@@ -80,6 +80,12 @@ func newClient(host string) (*Client, error) {
 	return c, nil
 }
 
+// ID returns the ID the server knows this Client by, as found in
+// [ClientSessionEvent].
+func (c *Client) ID() string {
+	return c.id
+}
+
 // Host returns the address of the server, in the form [Connect] accepts.
 // It can be handed to `crush --host` to attach the TUI to the same server.
 func (c *Client) Host() string {

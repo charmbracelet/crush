@@ -50,7 +50,7 @@ func TestSDKWireResponses(t *testing.T) {
 			message.TextContent{Text: "Hello."},
 			message.TextContent{Text: "Hidden.", Hidden: true},
 			message.ToolCall{ID: "call-1", Name: "bash", Input: `{"command":"ls"}`, Finished: true},
-			message.ToolResult{ToolCallID: "call-1", Name: "bash", Content: "main.go", IsError: false},
+			message.ToolResult{ToolCallID: "call-1", Name: "bash", Content: "main.go", Metadata: `{"exit_code":0}`, IsError: false},
 			message.BinaryContent{Path: "image.png", MIMEType: "image/png", Data: []byte("png")},
 			message.Finish{Reason: message.FinishReasonEndTurn, Time: 1700000002},
 		},
@@ -109,6 +109,25 @@ func TestSDKWireResponses(t *testing.T) {
 			Payload: notify.Notification{
 				Type: notify.TypeAgentError, SessionID: "session-1", RunID: "run-1", Message: "Provider failed.",
 			},
+		},
+		"event_permission_notification": pubsub.Event[permission.PermissionNotification]{
+			Type:    pubsub.UpdatedEvent,
+			Payload: permission.PermissionNotification{SessionID: "session-1", ToolCallID: "call-1", Granted: true},
+		},
+		"event_question_notification": pubsub.Event[question.Notification]{
+			Type:    pubsub.UpdatedEvent,
+			Payload: question.Notification{BatchID: "batch-1", SessionID: "session-1"},
+		},
+		"event_client_session": pubsub.Event[proto.ClientSession]{
+			Type:    pubsub.UpdatedEvent,
+			Payload: proto.ClientSession{ClientID: "client-1", SessionID: "session-1"},
+		},
+		"event_host_theme": pubsub.Event[proto.HostThemeState]{
+			Type: pubsub.UpdatedEvent,
+			Payload: proto.HostThemeState{WorkspaceID: "ws-1", Theme: &proto.HostTheme{
+				Name: "Joy", Source: "joy", Base: "charmtone-panther",
+				Palette: map[string]string{"primary": "#ff00ff"}, Syntax: map[string]string{"keyword": "#00ff00"},
+			}},
 		},
 		"event_tool_progress": pubsub.Event[tools.ToolProgress]{
 			Type:    pubsub.UpdatedEvent,
@@ -205,6 +224,14 @@ func TestSDKWireRequests(t *testing.T) {
 	var hc proto.HostContext
 	decode(t, "set_host_context", &hc)
 	require.Equal(t, proto.HostContext{OpenFiles: []string{"a.go", "b.go"}, ActiveFile: "a.go", Line: 3}, hc)
+
+	var note proto.SessionNote
+	decode(t, "add_note", &note)
+	require.Equal(t, "The user turned down the edit.", note.Text)
+
+	var theme proto.HostThemeRequest
+	decode(t, "set_theme", &theme)
+	require.Equal(t, &proto.HostTheme{Name: "Joy", Source: "joy", Palette: map[string]string{"primary": "#ff00ff"}}, theme.Theme)
 
 	var mode proto.PermissionSetModeRequest
 	decode(t, "set_permission_mode", &mode)

@@ -1,0 +1,10 @@
+{
+  "type": "question_batch_notification",
+  "payload": {
+    "type": "updated",
+    "payload": {
+      "batch_id": "batch-1",
+      "session_id": "session-1"
+    }
+  }
+}

@@ -139,7 +139,9 @@ type ToolResultPart struct {
 	ToolCallID string `json:"tool_call_id"`
 	Name       string `json:"name"`
 	Content    string `json:"content"`
-	IsError    bool   `json:"is_error"`
+	// Metadata is tool-specific JSON, such as the diff of an edit.
+	Metadata string `json:"metadata"`
+	IsError  bool   `json:"is_error"`
 }
 
 // FinishReason is why a message ended.
@@ -220,6 +222,19 @@ type PermissionRequest struct {
 	Params json.RawMessage `json:"params"`
 	// Danger explains why the action is dangerous, if it is.
 	Danger string `json:"danger,omitempty"`
+
+	raw json.RawMessage // The request as the server sent it.
+}
+
+// UnmarshalJSON implements [json.Unmarshaler]. It keeps the request as it
+// arrived, so that [Workspace.AnswerPermission] sends it back unchanged.
+func (p *PermissionRequest) UnmarshalJSON(data []byte) error {
+	type plain PermissionRequest
+	if err := json.Unmarshal(data, (*plain)(p)); err != nil {
+		return err
+	}
+	p.raw = append(json.RawMessage(nil), data...)
+	return nil
 }
 
 // PermissionDecision answers a [PermissionRequest].
@@ -278,6 +293,23 @@ type HostContext struct {
 	OpenFiles  []string `json:"open_files,omitempty"`
 	ActiveFile string   `json:"active_file,omitempty"`
 	Line       int      `json:"line,omitempty"` // 1-based cursor line in ActiveFile.
+}
+
+// HostTheme is a theme the application embedding Crush supplies, written
+// in Crush's theme vocabulary. Colors are "#rgb", "#rrggbb", an ANSI index
+// (0-255) or a CharmTone name; unknown keys are ignored.
+type HostTheme struct {
+	Name   string `json:"name,omitempty"`   // Informational only.
+	Source string `json:"source,omitempty"` // The host application.
+	// Base is the Crush theme for every color left out. Empty means
+	// charmtone-panther.
+	Base string `json:"base,omitempty"`
+	// Palette maps theme-file keys, such as "primary", to colors.
+	Palette map[string]string `json:"palette,omitempty"`
+	// Syntax maps code highlighting tokens, such as "keyword", to colors.
+	Syntax map[string]string `json:"syntax,omitempty"`
+	// Transparent overrides Crush's own setting when not nil.
+	Transparent *bool `json:"transparent,omitempty"`
 }
 
 // AgentInfo describes a workspace's agent.

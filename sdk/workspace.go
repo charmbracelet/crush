@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -56,6 +57,7 @@ type Workspace struct {
 	id          string
 	path        string
 	interactive bool
+	holds       bool // Whether Close must release the Client's hold.
 
 	stop context.CancelFunc // Ends the event stream.
 	done chan struct{}      // Closed once the event stream has ended.
@@ -91,20 +93,51 @@ func (c *Client) OpenWorkspace(ctx context.Context, path string, opts WorkspaceO
 		Debug          bool           `json:"debug,omitempty"`
 		Env            []string       `json:"env,omitempty"`
 	}{abs, c.id, opts.PermissionMode, opts.DataDir, opts.Debug, opts.Env}
-	var created struct {
-		ID   string `json:"id"`
-		Path string `json:"path"`
-	}
+	var created WorkspaceInfo
 	if err := c.do(ctx, http.MethodPost, "/workspaces", nil, req, &created); err != nil {
 		return nil, err
 	}
+	return c.follow(ctx, created, opts.Interactive, true)
+}
 
+// AttachWorkspace follows a workspace the server already hosts, such as
+// one a Crush TUI opened, by its ID (see [Client.Workspaces]). Unlike
+// [Client.OpenWorkspace] it never creates one and does not keep it open:
+// the workspace closes when the clients that opened it are done, and the
+// Workspace then stops with an error matching [ErrNotFound].
+func (c *Client) AttachWorkspace(ctx context.Context, id string) (*Workspace, error) {
+	var info WorkspaceInfo
+	if err := c.do(ctx, http.MethodGet, "/workspaces/"+url.PathEscape(id), nil, nil, &info); err != nil {
+		return nil, err
+	}
+	return c.follow(ctx, info, false, false)
+}
+
+// Workspaces lists the workspaces the server hosts.
+func (c *Client) Workspaces(ctx context.Context) ([]WorkspaceInfo, error) {
+	var list []WorkspaceInfo
+	err := c.do(ctx, http.MethodGet, "/workspaces", nil, nil, &list)
+	return list, err
+}
+
+// WorkspaceInfo describes a workspace the server hosts.
+type WorkspaceInfo struct {
+	ID             string         `json:"id"`
+	Path           string         `json:"path"`
+	PermissionMode PermissionMode `json:"permission_mode"`
+}
+
+// follow opens the event stream of a workspace and returns it. holds
+// reports whether the Client holds the workspace open, and so releases it
+// on close.
+func (c *Client) follow(ctx context.Context, info WorkspaceInfo, interactive, holds bool) (*Workspace, error) {
 	streamCtx, stop := context.WithCancel(context.Background())
 	w := &Workspace{
 		c:           c,
-		id:          created.ID,
-		path:        created.Path,
-		interactive: opts.Interactive,
+		id:          info.ID,
+		path:        info.Path,
+		interactive: interactive,
+		holds:       holds,
 		stop:        stop,
 		done:        make(chan struct{}),
 		subs:        make(map[*subscriber]struct{}),
@@ -165,6 +198,9 @@ func (w *Workspace) Close() error {
 }
 
 func (w *Workspace) release() error {
+	if !w.holds {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	q := url.Values{"client_id": {w.c.id}}
@@ -430,10 +466,19 @@ func (w *Workspace) Cancel(ctx context.Context, sessionID string) error {
 // AnswerPermission answers a permission request. Answering a request that
 // another client already answered is not an error.
 func (w *Workspace) AnswerPermission(ctx context.Context, req PermissionRequest, decision PermissionDecision) error {
+	// Send back the request as it arrived, with any fields a newer server
+	// added that this SDK does not know.
+	perm := req.raw
+	if perm == nil {
+		var err error
+		if perm, err = json.Marshal(req); err != nil {
+			return fmt.Errorf("crush: encode permission request: %w", err)
+		}
+	}
 	body := struct {
-		Permission PermissionRequest  `json:"permission"`
+		Permission json.RawMessage    `json:"permission"`
 		Action     PermissionDecision `json:"action"`
-	}{req, decision}
+	}{perm, decision}
 	return w.c.do(ctx, http.MethodPost, w.route("/permissions/grant"), nil, body, nil)
 }
 
@@ -472,6 +517,40 @@ func (w *Workspace) CancelQuestion(ctx context.Context, requestID string) error 
 // [Workspace.Agent]). Servers without the feature ignore it.
 func (w *Workspace) SetHostContext(ctx context.Context, hc HostContext) error {
 	return w.c.optional(ctx, "host context", http.MethodPost, w.route("/host-context"), nil, hc, nil)
+}
+
+// Info returns the workspace's ID, path and permission mode.
+func (w *Workspace) Info(ctx context.Context) (WorkspaceInfo, error) {
+	var info WorkspaceInfo
+	err := w.c.do(ctx, http.MethodGet, w.route(""), nil, nil, &info)
+	return info, err
+}
+
+// Config decodes the workspace's resolved configuration, in the shape of
+// crush.json, into out. Decode only the fields you need: the rest of the
+// shape changes between Crush versions.
+func (w *Workspace) Config(ctx context.Context, out any) error {
+	return w.c.do(ctx, http.MethodGet, w.route("/config"), nil, nil, out)
+}
+
+// AddNote keeps text for the session's next prompt, which the agent reads
+// with it, such as why the user turned down an edit. It starts no run and
+// is not shown in the chat. Like [Workspace.SetHostContext] it fails until
+// the agent is ready. Servers without the feature drop the note.
+func (w *Workspace) AddNote(ctx context.Context, sessionID, text string) error {
+	return w.c.optional(ctx, "session notes", http.MethodPost,
+		w.route("/agent/sessions/"+url.PathEscape(sessionID)+"/notes"), nil, map[string]string{"text": text}, nil)
+}
+
+// SetTheme gives every client of the workspace the host application's
+// theme, or takes it back with nil. Servers without the feature keep their
+// own theme.
+func (w *Workspace) SetTheme(ctx context.Context, theme *HostTheme) error {
+	q := url.Values{"client_id": {w.c.id}}
+	body := struct {
+		Theme *HostTheme `json:"theme"`
+	}{theme}
+	return w.c.optional(ctx, "host theme", http.MethodPost, w.route("/theme"), q, body, nil)
 }
 
 // route returns the API path of p within the workspace.

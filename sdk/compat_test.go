@@ -65,8 +65,11 @@ func (f *fixtureServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET /v1/health", "DELETE /v1/workspaces/ws-1":
 	case "GET /v1/version":
 		reply("response_version")
-	case "POST /v1/workspaces":
+	case "POST /v1/workspaces", "GET /v1/workspaces/ws-1":
 		reply("response_workspace")
+	case "GET /v1/workspaces":
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, "[%s]", fixture(f.t, "response_workspace"))
 	case "POST /v1/workspaces/ws-1/sessions", "GET /v1/workspaces/ws-1/sessions/session-1":
 		reply("response_session")
 	case "GET /v1/workspaces/ws-1/sessions/session-1/messages":
@@ -91,7 +94,8 @@ func (f *fixtureServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, name := range []string{
 			"event_session", "event_message", "event_permission_request",
 			"event_question_request", "event_tool_progress", "event_agent_error",
-			"event_run_complete",
+			"event_run_complete", "event_permission_notification",
+			"event_question_notification", "event_client_session", "event_host_theme",
 		} {
 			fmt.Fprintf(w, "data: %s\n\n", fixture(f.t, name))
 		}
@@ -165,8 +169,9 @@ func TestServerResponses(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(f.emit)
+	const total = 11
 	var got []Event
-	for len(got) < 7 {
+	for len(got) < total {
 		select {
 		case ev, ok := <-events:
 			if !ok {
@@ -174,7 +179,7 @@ func TestServerResponses(t *testing.T) {
 			}
 			got = append(got, ev)
 		case <-ctx.Done():
-			t.Fatalf("got %d of 7 events", len(got))
+			t.Fatalf("got %d of %d events", len(got), total)
 		}
 	}
 
@@ -206,6 +211,32 @@ func TestServerResponses(t *testing.T) {
 	if e := got[6]; e != (RunCompleteEvent{SessionID: "session-1", RunID: "run-1", MessageID: "msg-1", Text: "Hello."}) {
 		t.Errorf("run complete event = %#v", e)
 	}
+	if e := got[7]; e != (PermissionResolvedEvent{SessionID: "session-1", ToolCallID: "call-1", Granted: true}) {
+		t.Errorf("permission resolved event = %#v", e)
+	}
+	if e := got[8]; e != (QuestionResolvedEvent{RequestID: "batch-1", SessionID: "session-1"}) {
+		t.Errorf("question resolved event = %#v", e)
+	}
+	if e := got[9]; e != (ClientSessionEvent{ClientID: "client-1", SessionID: "session-1"}) {
+		t.Errorf("client session event = %#v", e)
+	}
+	theme, ok := got[10].(HostThemeEvent)
+	if !ok || theme.Theme == nil || theme.Theme.Name != "Joy" || theme.Theme.Base != "charmtone-panther" ||
+		theme.Theme.Palette["primary"] != "#ff00ff" || theme.Theme.Syntax["keyword"] != "#00ff00" {
+		t.Errorf("host theme event = %#v", got[10])
+	}
+
+	list, err := c.Workspaces(ctx)
+	if err != nil || len(list) != 1 || list[0] != (WorkspaceInfo{ID: "ws-1", Path: "/project", PermissionMode: PermissionModeYolo}) {
+		t.Errorf("Workspaces = %+v, %v", list, err)
+	}
+	attached, err := c.AttachWorkspace(ctx, "ws-1")
+	if err != nil || attached.Path() != "/project" {
+		t.Fatalf("AttachWorkspace = %v, %v", attached, err)
+	}
+	if info, err := attached.Info(ctx); err != nil || info.PermissionMode != PermissionModeYolo {
+		t.Errorf("Info = %+v, %v", info, err)
+	}
 }
 
 func checkMessage(t *testing.T, m Message) {
@@ -225,7 +256,7 @@ func checkMessage(t *testing.T, m Message) {
 		TextPart{Text: "Hello."},
 		TextPart{Text: "Hidden.", Hidden: true},
 		ToolCallPart{ID: "call-1", Name: "bash", Input: `{"command":"ls"}`, Finished: true},
-		ToolResultPart{ToolCallID: "call-1", Name: "bash", Content: "main.go"},
+		ToolResultPart{ToolCallID: "call-1", Name: "bash", Content: "main.go", Metadata: `{"exit_code":0}`},
 		nil, // The binary part is not modeled.
 		FinishPart{Reason: FinishReasonEndTurn},
 	}
@@ -313,6 +344,12 @@ func TestRequests(t *testing.T) {
 		}},
 		{"set_host_context", "POST /v1/workspaces/ws-1/host-context", func() error {
 			return ws.SetHostContext(ctx, HostContext{OpenFiles: []string{"a.go", "b.go"}, ActiveFile: "a.go", Line: 3})
+		}},
+		{"add_note", "POST /v1/workspaces/ws-1/agent/sessions/session-1/notes", func() error {
+			return ws.AddNote(ctx, "session-1", "The user turned down the edit.")
+		}},
+		{"set_theme", "POST /v1/workspaces/ws-1/theme", func() error {
+			return ws.SetTheme(ctx, &HostTheme{Name: "Joy", Source: "joy", Palette: map[string]string{"primary": "#ff00ff"}})
 		}},
 		{"set_permission_mode", "POST /v1/workspaces/ws-1/permissions/mode", func() error {
 			return ws.SetPermissionMode(ctx, PermissionModeSysadmin)

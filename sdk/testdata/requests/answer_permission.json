@@ -6,14 +6,14 @@
     "tool_name": "bash",
     "description": "List files",
     "action": "execute",
-    "path": "/project",
     "params": {
       "description": "List files",
       "command": "ls",
       "working_dir": "",
       "run_in_background": false,
       "auto_background_after": 0
-    }
+    },
+    "path": "/project"
   },
   "action": "allow_session"
 }

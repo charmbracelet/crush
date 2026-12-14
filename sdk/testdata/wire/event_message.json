@@ -41,7 +41,7 @@
             "tool_call_id": "call-1",
             "name": "bash",
             "content": "main.go",
-            "metadata": "",
+            "metadata": "{\"exit_code\":0}",
             "is_error": false
           }
         },

@@ -4,7 +4,9 @@ import "encoding/json"
 
 // Event is something that happened in a workspace: one of [MessageEvent],
 // [SessionEvent], [PermissionEvent], [QuestionEvent], [RunCompleteEvent],
-// [AgentErrorEvent], [ToolProgressEvent] or [UnknownEvent].
+// [AgentErrorEvent], [ToolProgressEvent], [PermissionResolvedEvent],
+// [QuestionResolvedEvent], [ClientSessionEvent], [HostThemeEvent] or
+// [UnknownEvent].
 type Event interface {
 	isEvent()
 }
@@ -72,6 +74,38 @@ type ToolProgressEvent struct {
 	Output     string `json:"output"`
 }
 
+// PermissionResolvedEvent reports that a permission request was answered,
+// by any client, or withdrawn. Dismiss it if you show it.
+type PermissionResolvedEvent struct {
+	SessionID  string `json:"session_id"`
+	ToolCallID string `json:"tool_call_id"`
+	Granted    bool   `json:"granted"`
+	Denied     bool   `json:"denied"`
+	Cancelled  bool   `json:"cancelled"`
+}
+
+// QuestionResolvedEvent reports that a question request was answered or
+// dismissed, by any client.
+type QuestionResolvedEvent struct {
+	RequestID string `json:"batch_id"`
+	SessionID string `json:"session_id"`
+}
+
+// ClientSessionEvent reports the session a client of the workspace views,
+// "" for none. It arrives for every client when the stream opens, and on
+// each change. Compare ClientID with [Client.ID] to find your own.
+type ClientSessionEvent struct {
+	ClientID  string `json:"client_id"`
+	SessionID string `json:"session_id"`
+}
+
+// HostThemeEvent reports the workspace's host theme, nil once cleared (see
+// [Workspace.SetTheme]). It arrives when the stream opens if a theme is
+// set, and on each change.
+type HostThemeEvent struct {
+	Theme *HostTheme `json:"theme"`
+}
+
 // UnknownEvent is an event this SDK version does not model. Type is the
 // server's event type and Payload its raw JSON.
 type UnknownEvent struct {
@@ -79,14 +113,18 @@ type UnknownEvent struct {
 	Payload json.RawMessage
 }
 
-func (MessageEvent) isEvent()      {}
-func (SessionEvent) isEvent()      {}
-func (PermissionEvent) isEvent()   {}
-func (QuestionEvent) isEvent()     {}
-func (RunCompleteEvent) isEvent()  {}
-func (AgentErrorEvent) isEvent()   {}
-func (ToolProgressEvent) isEvent() {}
-func (UnknownEvent) isEvent()      {}
+func (MessageEvent) isEvent()            {}
+func (SessionEvent) isEvent()            {}
+func (PermissionEvent) isEvent()         {}
+func (QuestionEvent) isEvent()           {}
+func (RunCompleteEvent) isEvent()        {}
+func (AgentErrorEvent) isEvent()         {}
+func (ToolProgressEvent) isEvent()       {}
+func (PermissionResolvedEvent) isEvent() {}
+func (QuestionResolvedEvent) isEvent()   {}
+func (ClientSessionEvent) isEvent()      {}
+func (HostThemeEvent) isEvent()          {}
+func (UnknownEvent) isEvent()            {}
 
 // decodeEvent decodes one event from the stream. The server sends
 // {"type": <event type>, "payload": {"type": <kind>, "payload": <data>}}.
@@ -122,6 +160,14 @@ func decodeEvent(data []byte) (Event, error) {
 		return decodeJSON[RunCompleteEvent](inner.Payload)
 	case "tool_progress":
 		return decodeJSON[ToolProgressEvent](inner.Payload)
+	case "permission_notification":
+		return decodeJSON[PermissionResolvedEvent](inner.Payload)
+	case "question_batch_notification":
+		return decodeJSON[QuestionResolvedEvent](inner.Payload)
+	case "client_session":
+		return decodeJSON[ClientSessionEvent](inner.Payload)
+	case "host_theme":
+		return decodeJSON[HostThemeEvent](inner.Payload)
 	case "agent_event":
 		a, err := decodeJSON[struct {
 			Type      string `json:"type"`

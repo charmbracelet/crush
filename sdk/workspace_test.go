@@ -21,6 +21,7 @@ type fakeServer struct {
 	events chan string   // Raw SSE data lines for the open stream.
 	drop   chan struct{} // Ends the open stream.
 	conns  atomic.Int32  // Event streams opened so far.
+	frees  atomic.Int32  // Workspace holds released so far.
 
 	mu      sync.Mutex
 	prompts []map[string]any
@@ -36,7 +37,10 @@ func newFakeServer(t *testing.T) *fakeServer {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		writeJSON(w, map[string]any{"id": "ws1", "path": req["path"]})
 	})
-	f.mux.HandleFunc("DELETE /v1/workspaces/ws1", func(http.ResponseWriter, *http.Request) {})
+	f.mux.HandleFunc("DELETE /v1/workspaces/ws1", func(http.ResponseWriter, *http.Request) { f.frees.Add(1) })
+	f.mux.HandleFunc("GET /v1/workspaces/ws1", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"id": "ws1", "path": "/project", "permission_mode": "yolo"})
+	})
 	f.mux.HandleFunc("GET /v1/workspaces/ws1/events", func(w http.ResponseWriter, r *http.Request) {
 		f.conns.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -407,5 +411,43 @@ func TestEventsWaitForReconnect(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no event after reconnect")
+	}
+}
+
+// An attached workspace streams events but is never released, since this
+// Client did not open it.
+func TestAttachWorkspace(t *testing.T) {
+	t.Parallel()
+	f := newFakeServer(t)
+	c := f.start()
+	ws, err := c.AttachWorkspace(context.Background(), "ws1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws.ID() != "ws1" || ws.Path() != "/project" {
+		t.Fatalf("attached %q at %q", ws.ID(), ws.Path())
+	}
+	events, err := ws.Events(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.events <- event("client_session", map[string]any{"client_id": c.ID(), "session_id": "s1"})
+	select {
+	case ev := <-events:
+		if e, ok := ev.(ClientSessionEvent); !ok || e.ClientID != c.ID() || e.SessionID != "s1" {
+			t.Fatalf("got %#v", ev)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no event")
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.frees.Load(); n != 0 {
+		t.Fatalf("released the attached workspace %d times", n)
+	}
+
+	if _, err := c.AttachWorkspace(context.Background(), "missing"); !errors.Is(err, ErrUnsupported) && !errors.Is(err, ErrNotFound) {
+		t.Fatalf("AttachWorkspace(missing) = %v", err)
 	}
 }

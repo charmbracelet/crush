@@ -174,6 +174,64 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("Send = %v, want ErrAgentNotReady", err)
 	}
 
+	if err := ws.SetTheme(ctx, &HostTheme{Name: "Test", Palette: map[string]string{"primary": "#ff00ff"}}); err != nil {
+		t.Errorf("SetTheme: %v", err)
+	}
+	waitFor(t, events, func(ev Event) bool {
+		e, ok := ev.(HostThemeEvent)
+		return ok && e.Theme != nil && e.Theme.Name == "Test"
+	})
+	if err := ws.SetTheme(ctx, nil); err != nil {
+		t.Errorf("clearing the theme: %v", err)
+	}
+	var cfg struct {
+		Options struct {
+			DataDirectory string `json:"data_directory"`
+		} `json:"options"`
+	}
+	if err := ws.Config(ctx, &cfg); err != nil || cfg.Options.DataDirectory == "" {
+		t.Errorf("Config = %+v, %v", cfg, err)
+	}
+	if info, err := ws.Info(ctx); err != nil || info.ID != ws.ID() || info.PermissionMode != PermissionModeNormal {
+		t.Errorf("Info = %+v, %v", info, err)
+	}
+	if list, err := c.Workspaces(ctx); err != nil || len(list) != 1 || list[0].ID != ws.ID() {
+		t.Errorf("Workspaces = %+v, %v", list, err)
+	}
+
+	// A second client attaches to the workspace and sees what happens in it.
+	other, err := Connect(ctx, c.Host())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	attached, err := other.AttachWorkspace(ctx, ws.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen, err := attached.Events(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := ws.NewSession(ctx, "Seen by the other client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, seen, func(ev Event) bool {
+		e, ok := ev.(SessionEvent)
+		return ok && e.Session.ID == renamed.ID
+	})
+	if _, err := other.AttachWorkspace(ctx, "no-such-workspace"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("AttachWorkspace(missing) = %v, want ErrNotFound", err)
+	}
+	if err := other.Close(); err != nil {
+		t.Errorf("closing the attached client: %v", err)
+	}
+	// The attached client did not hold the workspace open, nor close it.
+	if _, err := ws.Info(ctx); err != nil {
+		t.Fatalf("workspace gone after the attached client closed: %v", err)
+	}
+
 	if err := ws.DeleteSession(ctx, sess.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -274,8 +332,11 @@ func TestEndToEndPrompt(t *testing.T) {
 		t.Fatalf("reply finished = %+v, %v", f, ok)
 	}
 
-	// A host context can be set once the agent is ready.
+	// A host context and notes can be given once the agent is ready.
 	if err := ws.SetHostContext(ctx, HostContext{ActiveFile: "main.go", Line: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.AddNote(ctx, sess.ID, "Keep it short."); err != nil {
 		t.Fatal(err)
 	}
 }

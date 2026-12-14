@@ -86,9 +86,11 @@ func TestSDKWireResponses(t *testing.T) {
 		"event_question_request": pubsub.Event[question.Request]{
 			Type: pubsub.CreatedEvent,
 			Payload: question.Request{
-				ID:         "batch-1",
-				SessionID:  "session-1",
-				ToolCallID: "call-2",
+				ID:                 "batch-1",
+				SessionID:          "session-1",
+				ToolCallID:         "call-2",
+				ConfirmTitle:       "Ready?",
+				ConfirmDescription: "Check your answers.",
 				Questions: []question.Question{
 					{ID: "q-1", Type: question.TypeYesNo, Text: "Continue?"},
 					{
@@ -212,6 +214,7 @@ func TestSDKWireRequests(t *testing.T) {
 	require.NotNil(t, answer.Responses[0].Yes)
 	require.True(t, *answer.Responses[0].Yes)
 	require.Equal(t, []string{"c-2"}, answer.Responses[1].SelectedIDs)
+	require.Equal(t, map[string]string{"c-2": "Calmer."}, answer.Responses[1].Notes)
 
 	var cancel proto.QuestionCancel
 	decode(t, "cancel_question", &cancel)

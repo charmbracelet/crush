@@ -258,6 +258,10 @@ type QuestionRequest struct {
 	SessionID  string     `json:"session_id"`
 	ToolCallID string     `json:"tool_call_id"`
 	Questions  []Question `json:"questions"`
+	// ConfirmTitle and ConfirmDescription, when set, title the step that
+	// confirms the answers before they are sent.
+	ConfirmTitle       string `json:"confirm_title,omitempty"`
+	ConfirmDescription string `json:"confirm_description,omitempty"`
 }
 
 // Question is one question in a [QuestionRequest].
@@ -284,6 +288,9 @@ type QuestionAnswer struct {
 	SelectedIDs []string `json:"selected_ids,omitempty"` // Choice questions.
 	Text        string   `json:"fill_in_text,omitempty"` // Free text questions.
 	Yes         *bool    `json:"yes,omitempty"`          // Yes/no questions.
+	// Notes are the user's remarks on the answer, keyed by choice ID or
+	// any key the application picks.
+	Notes map[string]string `json:"notes,omitempty"`
 }
 
 // HostContext is what the application embedding Crush, such as an editor,

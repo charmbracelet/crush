@@ -29,7 +29,9 @@
             }
           ]
         }
-      ]
+      ],
+      "confirm_title": "Ready?",
+      "confirm_description": "Check your answers."
     }
   }
 }

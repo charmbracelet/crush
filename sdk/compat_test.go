@@ -198,6 +198,7 @@ func TestServerResponses(t *testing.T) {
 	}
 	q, ok := got[3].(QuestionEvent)
 	if !ok || q.Request.ID != "batch-1" || len(q.Request.Questions) != 2 ||
+		q.Request.ConfirmTitle != "Ready?" || q.Request.ConfirmDescription != "Check your answers." ||
 		q.Request.Questions[0].Type != "yes_no" || q.Request.Questions[0].Text != "Continue?" ||
 		!slices.Equal(q.Request.Questions[1].Choices, []Choice{{ID: "c-1", Label: "Red"}, {ID: "c-2", Label: "Blue", Description: "Calm."}}) {
 		t.Errorf("question event = %#v", got[3])
@@ -333,7 +334,7 @@ func TestRequests(t *testing.T) {
 		{"answer_question", "POST /v1/workspaces/ws-1/questions/answer", func() error {
 			return ws.AnswerQuestion(ctx, "batch-1", []QuestionAnswer{
 				{QuestionID: "q-1", Yes: &yes},
-				{QuestionID: "q-2", SelectedIDs: []string{"c-2"}},
+				{QuestionID: "q-2", SelectedIDs: []string{"c-2"}, Notes: map[string]string{"c-2": "Calmer."}},
 			})
 		}},
 		{"cancel_question", "POST /v1/workspaces/ws-1/questions/cancel", func() error {

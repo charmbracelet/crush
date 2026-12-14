@@ -9,7 +9,10 @@
       "request_id": "q-2",
       "selected_ids": [
         "c-2"
-      ]
+      ],
+      "notes": {
+        "c-2": "Calmer."
+      }
     }
   ]
 }

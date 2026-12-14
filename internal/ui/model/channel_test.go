@@ -246,3 +246,20 @@ func TestHandleChannelMessageReportsSessionCreateError(t *testing.T) {
 	require.Equal(t, "s: create session: disk full", errs[0].Msg)
 	require.Empty(t, ws.runCalls)
 }
+
+// TestHandleChannelMessageReportsNoSession verifies that an event dropped
+// because no session is active even after ensureSession, which can happen
+// when the created session has no ID, is reported rather than only logged.
+func TestHandleChannelMessageReportsNoSession(t *testing.T) {
+	t.Parallel()
+	// A created session without an ID leaves no active session.
+	ws := &channelWorkspace{ready: true, newSession: session.Session{}}
+	m := newChannelUI(ws)
+
+	msgs := channelCmdMsgs(m.handleChannelMessage(mcp.Event{Name: "s", ChannelMessage: "<channel source=\"s\">hi</channel>"}))
+	errs := channelErrorMsgs(msgs)
+	require.Len(t, errs, 1, "got %#v", msgs)
+	require.Equal(t, "s: no active session after creating one", errs[0].Msg)
+	require.Equal(t, 1, ws.createCalls)
+	require.Empty(t, ws.runCalls)
+}

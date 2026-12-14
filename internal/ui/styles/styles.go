@@ -401,6 +401,7 @@ type Styles struct {
 		IconSuccess   lipgloss.Style
 		IconError     lipgloss.Style
 		IconCancelled lipgloss.Style
+		IconQueued    lipgloss.Style // A call that has not started
 
 		// Tool name styles
 		NameNormal lipgloss.Style // Top-level tool name
@@ -427,6 +428,7 @@ type Styles struct {
 		// State message styles
 		StateWaiting   lipgloss.Style // "Requesting permission..."
 		StateCancelled lipgloss.Style // "Canceled."
+		StateQueued    lipgloss.Style // "Waiting for tool to start..."
 
 		// Error styles
 		ErrorTag     lipgloss.Style // ERROR tag

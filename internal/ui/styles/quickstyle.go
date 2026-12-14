@@ -821,6 +821,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Tool.IconSuccess = base.Foreground(o.success).SetString(ToolSuccess)
 	s.Tool.IconError = base.Foreground(o.error).SetString(ToolError)
 	s.Tool.IconCancelled = muted.SetString(ToolPending)
+	s.Tool.IconQueued = muted.SetString(ToolPending)
 
 	s.Tool.NameNormal = base.Foreground(o.info)
 	s.Tool.NameNested = base.Foreground(o.info)
@@ -844,6 +845,7 @@ func quickStyle(o quickStyleOpts) Styles {
 
 	s.Tool.StateWaiting = base.Foreground(o.fgMostSubtle)
 	s.Tool.StateCancelled = base.Foreground(o.fgMostSubtle)
+	s.Tool.StateQueued = base.Foreground(o.fgMostSubtle)
 
 	s.Tool.ErrorTag = base.Padding(0, 1).Background(o.destructive).Foreground(o.onPrimary)
 	s.Tool.ErrorMessage = base.Foreground(o.fgSubtle)

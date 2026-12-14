@@ -35,6 +35,17 @@ func hookApproved(ctx context.Context, toolCallID string) bool {
 	return v == toolCallID
 }
 
+// promptQueuedKey is the context key for the callback run when a call has
+// to wait for the prompts of earlier calls before its own can open.
+type promptQueuedKey struct{}
+
+// WithPromptQueued returns a context whose permission prompts call fn when
+// the call has to wait for the prompts of earlier calls, which is before
+// its own is announced. The caller can stop timing the call for that wait.
+func WithPromptQueued(ctx context.Context, fn func()) context.Context {
+	return context.WithValue(ctx, promptQueuedKey{}, fn)
+}
+
 // promptShownKey is the context key for the callback run when a prompt
 // is announced and its call starts waiting for an answer.
 type promptShownKey struct{}
@@ -55,6 +66,10 @@ func WithPromptShown(ctx context.Context, fn func()) context.Context {
 // the person grants them, so the caller can tell waiting from running.
 func WithPromptGranted(ctx context.Context, fn func()) context.Context {
 	return context.WithValue(ctx, promptGrantedKey{}, fn)
+}
+
+func promptQueued(ctx context.Context) {
+	promptCallback(ctx, promptQueuedKey{})()
 }
 
 func promptShown(ctx context.Context) {
@@ -362,7 +377,7 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		return true, nil
 	}
 
-	unlock := s.lockScope(ctx, opts.SessionID)
+	unlock := s.lockScope(ctx, opts.SessionID, func() { promptQueued(ctx) })
 	defer unlock()
 
 	// The call has its turn and is about to wait for an answer.
@@ -460,8 +475,9 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 
 // lockScope waits until no earlier request in the scope of sessionID is
 // awaiting a decision, and returns the function that lets the next
-// request in that scope through.
-func (s *permissionService) lockScope(ctx context.Context, sessionID string) func() {
+// request in that scope through. onWait runs when the request has to wait
+// for that turn.
+func (s *permissionService) lockScope(ctx context.Context, sessionID string, onWait func()) func() {
 	var key string
 	if scope := s.scope.Load(); scope != nil {
 		key = (*scope)(ctx, sessionID)
@@ -476,7 +492,10 @@ func (s *permissionService) lockScope(ctx context.Context, sessionID string) fun
 	l.refs++
 	s.requestLocksMu.Unlock()
 
-	l.Lock()
+	if !l.TryLock() {
+		onWait()
+		l.Lock()
+	}
 	return func() {
 		l.Unlock()
 		s.requestLocksMu.Lock()

@@ -2,7 +2,10 @@ package agent
 
 import (
 	"context"
+	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -19,7 +22,7 @@ func TestReportToolStartsBeforeRun(t *testing.T) {
 	})
 	wrapped := reportToolStarts([]fantasy.AgentTool{inner}, func(id string) {
 		events = append(events, "start "+id)
-	})
+	}, func(string) {})
 
 	require.Equal(t, "probe", wrapped[0].Info().Name)
 	_, err := wrapped[0].Run(t.Context(), fantasy.ToolCall{ID: "c1", Name: "probe", Input: "{}"})
@@ -43,7 +46,7 @@ func TestReportToolStartsAgainWhenAPromptIsGranted(t *testing.T) {
 		require.True(t, ok)
 		return fantasy.NewTextResponse("ok"), nil
 	})
-	wrapped := reportToolStarts([]fantasy.AgentTool{inner}, func(string) { starts++ })
+	wrapped := reportToolStarts([]fantasy.AgentTool{inner}, func(string) { starts++ }, func(string) {})
 
 	_, err := wrapped[0].Run(t.Context(), fantasy.ToolCall{ID: "c1", Name: "probe", Input: "{}"})
 	require.NoError(t, err)
@@ -69,9 +72,66 @@ func TestReportToolStartsWhenAPromptIsAnnounced(t *testing.T) {
 		require.Equal(t, 2, starts, "stamped again as the prompt opened, not again on a denial")
 		return fantasy.NewTextResponse("ok"), nil
 	})
-	wrapped := reportToolStarts([]fantasy.AgentTool{inner}, func(string) { starts++ })
+	wrapped := reportToolStarts([]fantasy.AgentTool{inner}, func(string) { starts++ }, func(string) {})
 
 	_, err := wrapped[0].Run(t.Context(), fantasy.ToolCall{ID: "c1", Name: "probe", Input: "{}"})
 	require.NoError(t, err)
 	require.Equal(t, 2, starts)
+}
+
+// A call held back behind the prompt of an earlier call is reported as
+// queued before its own prompt is announced, so the caller can stop timing
+// it for that wait and start again when the prompt opens.
+func TestReportToolQueuedBehindAnEarlierPrompt(t *testing.T) {
+	t.Parallel()
+
+	service := permission.NewPermissionService("/tmp", nil, nil)
+	events := service.Subscribe(t.Context())
+
+	var mu sync.Mutex
+	var stamps []string
+	record := func(kind, id string) {
+		mu.Lock()
+		defer mu.Unlock()
+		stamps = append(stamps, kind+" "+id)
+	}
+	inner := fantasy.NewAgentTool("probe", "probe", func(ctx context.Context, _ struct{}, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		_, err := service.Request(ctx, permission.CreatePermissionRequest{
+			SessionID: "s", ToolCallID: call.ID, ToolName: "probe", Action: "run", Path: "/tmp",
+		})
+		return fantasy.NewTextResponse("ok"), err
+	})
+	wrapped := reportToolStarts([]fantasy.AgentTool{inner}, func(id string) { record("start", id) }, func(id string) { record("queue", id) })
+
+	first := make(chan error, 1)
+	go func() {
+		_, err := wrapped[0].Run(t.Context(), fantasy.ToolCall{ID: "c1", Name: "probe", Input: "{}"})
+		first <- err
+	}()
+	earlier := (<-events).Payload
+
+	second := make(chan error, 1)
+	go func() {
+		_, err := wrapped[0].Run(t.Context(), fantasy.ToolCall{ID: "c2", Name: "probe", Input: "{}"})
+		second <- err
+	}()
+	queued := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Contains(stamps, "queue c2")
+	}
+	require.Eventually(t, queued, 5*time.Second, 5*time.Millisecond, "the second call waits behind the first prompt")
+
+	service.Deny(earlier)
+	require.NoError(t, <-first)
+	request := (<-events).Payload
+	require.Equal(t, "c2", request.ToolCallID)
+	service.Deny(request)
+	require.NoError(t, <-second)
+
+	mu.Lock()
+	got := slices.Clone(stamps)
+	mu.Unlock()
+	require.Equal(t, []string{"start c1", "start c1", "start c2", "queue c2", "start c2"}, got,
+		"stamped when run, cleared when queued, and stamped again when its prompt opened")
 }

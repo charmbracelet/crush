@@ -1097,3 +1097,86 @@ func TestPermissionService_PromptShown(t *testing.T) {
 		}
 	})
 }
+
+// A call that has to wait for the prompts of earlier calls tells the caller
+// before it waits, and before its own prompt is announced, so nothing is
+// timed for that wait. A call with nothing ahead of it does not wait, nor
+// does one granted without a prompt.
+func TestPermissionService_PromptQueued(t *testing.T) {
+	t.Parallel()
+
+	t.Run("before it waits behind an earlier prompt", func(t *testing.T) {
+		t.Parallel()
+		service := NewPermissionService("/tmp", nil, nil)
+		events := service.Subscribe(t.Context())
+		first := askForCall(t, service, t.Context(), "c1")
+		earlier := (<-events).Payload
+
+		queued := make(chan struct{}, 1)
+		shown := make(chan struct{}, 1)
+		ctx := WithPromptQueued(t.Context(), func() { queued <- struct{}{} })
+		ctx = WithPromptShown(ctx, func() { shown <- struct{}{} })
+		second := askForCall(t, service, ctx, "c2")
+
+		select {
+		case <-queued:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the second call never reported that it waits")
+		}
+		select {
+		case <-shown:
+			t.Fatal("announced while the earlier prompt is still open")
+		default:
+		}
+
+		service.Deny(earlier)
+		require.False(t, <-first)
+		request := (<-events).Payload
+		require.Equal(t, "c2", request.ToolCallID)
+		select {
+		case <-shown:
+		case <-time.After(5 * time.Second):
+			t.Fatal("never announced once the earlier prompt is gone")
+		}
+		service.Deny(request)
+		require.False(t, <-second)
+		select {
+		case <-queued:
+			t.Fatal("a prompt is not a second wait")
+		default:
+		}
+	})
+
+	t.Run("not with nothing ahead of it", func(t *testing.T) {
+		t.Parallel()
+		service := NewPermissionService("/tmp", nil, nil)
+		events := service.Subscribe(t.Context())
+		queued := make(chan struct{}, 1)
+		done := askForCall(t, service, WithPromptQueued(t.Context(), func() { queued <- struct{}{} }), "c1")
+		request := (<-events).Payload
+		select {
+		case <-queued:
+			t.Fatal("a call with nothing ahead of it does not wait")
+		default:
+		}
+		service.Deny(request)
+		require.False(t, <-done)
+		select {
+		case <-queued:
+			t.Fatal("reported once its prompt had opened")
+		default:
+		}
+	})
+
+	t.Run("not when granted without a prompt", func(t *testing.T) {
+		t.Parallel()
+		service := NewPermissionService("/tmp", []string{"bash"}, nil)
+		queued := make(chan struct{}, 1)
+		require.True(t, <-askForCall(t, service, WithPromptQueued(t.Context(), func() { queued <- struct{}{} }), "c1"))
+		select {
+		case <-queued:
+			t.Fatal("a call that never prompts does not wait")
+		default:
+		}
+	})
+}

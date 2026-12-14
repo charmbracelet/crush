@@ -406,7 +406,7 @@ func (m *UI) renderPills() {
 		m.lastTodoSpinnerFrame = spinnerFrameIndex(m.animClock.clock())
 		inProgressIcon = t.Pills.TodoSpinner.Render(subAgentSpinnerFrames[m.lastTodoSpinnerFrame])
 	} else if !m.isCurrentSessionBusy() {
-		inProgressIcon = t.Tool.TodoInProgressIcon.Render("‖")
+		inProgressIcon = t.Tool.TodoInProgressIcon.Render(styles.TodoPausedIcon)
 	}
 
 	helpDesc := "open"

@@ -22,6 +22,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/attachments"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/workspace"
 )
 
@@ -1028,4 +1029,26 @@ func TestIsCurrentSessionBusyIsSessionScoped(t *testing.T) {
 		require.False(t, m.isCurrentSessionBusy(),
 			"no active session must not read as busy")
 	})
+}
+
+// TestPausedTodoPillUsesPauseIcon covers what the user sees: an in-progress
+// To-Do left over from an earlier run shows the pause glyph, and only takes
+// the plain icon back once the spinner is driving it.
+func TestPausedTodoPillUsesPauseIcon(t *testing.T) {
+	t.Parallel()
+
+	ws := &countingWorkspace{ready: true, sessionBusy: map[string]bool{"s1": false}}
+	m := newBusyUI(ws)
+	m.session.Todos = []session.Todo{{Content: "write tests", Status: session.TodoStatusInProgress}}
+	m.updateLayoutAndSize()
+	m.renderPills()
+	require.Contains(t, ansi.Strip(m.pillsView), styles.TodoPausedIcon,
+		"an in-progress To-Do in an idle session must look paused")
+	require.NotContains(t, ansi.Strip(m.pillsView), styles.SpinnerIcon,
+		"a paused To-Do must not look like it is executing")
+
+	ws.sessionBusy["s1"] = true
+	m.renderPills()
+	require.NotContains(t, ansi.Strip(m.pillsView), styles.TodoPausedIcon,
+		"a running session's To-Do must not look paused")
 }

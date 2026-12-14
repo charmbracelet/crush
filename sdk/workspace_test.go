@@ -21,6 +21,7 @@ type fakeServer struct {
 
 	mu      sync.Mutex
 	prompts []map[string]any
+	agent   http.HandlerFunc // Overrides the agent info route if set.
 }
 
 func newFakeServer(t *testing.T) *fakeServer {
@@ -47,7 +48,11 @@ func newFakeServer(t *testing.T) *fakeServer {
 			}
 		}
 	})
-	f.mux.HandleFunc("GET /v1/workspaces/ws1/agent", func(w http.ResponseWriter, _ *http.Request) {
+	f.mux.HandleFunc("GET /v1/workspaces/ws1/agent", func(w http.ResponseWriter, r *http.Request) {
+		if f.agent != nil {
+			f.agent(w, r)
+			return
+		}
 		writeJSON(w, map[string]any{"is_ready": true, "model_cfg": map[string]any{"model": "m", "provider": "p"}})
 	})
 	f.mux.HandleFunc("POST /v1/workspaces/ws1/agent", func(w http.ResponseWriter, r *http.Request) {
@@ -257,5 +262,59 @@ func TestEventsFanOutAndClose(t *testing.T) {
 	}
 	if _, err := ws.Events(context.Background()); !errors.Is(err, ErrClosed) {
 		t.Fatalf("Events after Close = %v, want ErrClosed", err)
+	}
+}
+
+func TestSendStartsAgent(t *testing.T) {
+	t.Parallel()
+	f := newFakeServer(t)
+	var mu sync.Mutex
+	ready := false
+	var initBody map[string]any
+	f.agent = func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		writeJSON(w, map[string]any{"is_ready": ready})
+	}
+	f.mux.HandleFunc("POST /v1/workspaces/ws1/agent/init", func(_ http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		_ = json.NewDecoder(r.Body).Decode(&initBody)
+		ready = true
+	})
+	c := f.start()
+	ws, err := c.OpenWorkspace(context.Background(), t.TempDir(), WorkspaceOptions{Interactive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.Send(context.Background(), "s1", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if initBody["interactive"] != true {
+		t.Fatalf("agent init body = %v, want interactive", initBody)
+	}
+}
+
+func TestSendAgentInitFails(t *testing.T) {
+	t.Parallel()
+	f := newFakeServer(t)
+	f.agent = func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"is_ready": false})
+	}
+	f.mux.HandleFunc("POST /v1/workspaces/ws1/agent/init", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"message":"no model configured"}`))
+	})
+	c := f.start()
+	ws, err := c.OpenWorkspace(context.Background(), t.TempDir(), WorkspaceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ws.Send(context.Background(), "s1", "hello")
+	if !errors.Is(err, ErrAgentNotReady) {
+		t.Fatalf("Send = %v, want ErrAgentNotReady", err)
 	}
 }

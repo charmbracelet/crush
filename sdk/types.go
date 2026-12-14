@@ -283,7 +283,8 @@ type HostContext struct {
 // AgentInfo describes a workspace's agent.
 type AgentInfo struct {
 	// Ready reports whether the agent can take prompts. It is false until
-	// a provider is configured and the agent has started.
+	// a provider is configured and the agent has started, which
+	// [Workspace.Send] does on first use.
 	Ready bool
 	// Busy reports whether any session is running.
 	Busy bool

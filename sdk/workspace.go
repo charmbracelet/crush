@@ -38,6 +38,11 @@ type WorkspaceOptions struct {
 	Env []string
 	// Debug enables debug logging for the workspace.
 	Debug bool
+	// Interactive gives the agent the tools that need a person, such as
+	// asking questions, and starts it in the project's default mode, which
+	// may be planning. Leave it off unless the application answers
+	// [QuestionEvent].
+	Interactive bool
 }
 
 // Workspace is a project directory hosted by the server. It is safe for
@@ -47,9 +52,10 @@ type WorkspaceOptions struct {
 // tells the server the client is still there, and reconnects it if it
 // drops.
 type Workspace struct {
-	c    *Client
-	id   string
-	path string
+	c           *Client
+	id          string
+	path        string
+	interactive bool
 
 	stop context.CancelFunc // Ends the event stream.
 	done chan struct{}      // Closed once the event stream has ended.
@@ -94,12 +100,13 @@ func (c *Client) OpenWorkspace(ctx context.Context, path string, opts WorkspaceO
 
 	streamCtx, stop := context.WithCancel(context.Background())
 	w := &Workspace{
-		c:    c,
-		id:   created.ID,
-		path: created.Path,
-		stop: stop,
-		done: make(chan struct{}),
-		subs: make(map[*subscriber]struct{}),
+		c:           c,
+		id:          created.ID,
+		path:        created.Path,
+		interactive: opts.Interactive,
+		stop:        stop,
+		done:        make(chan struct{}),
+		subs:        make(map[*subscriber]struct{}),
 	}
 	// The stream outlives ctx, which only bounds opening it.
 	unbind := context.AfterFunc(ctx, stop)
@@ -293,8 +300,8 @@ func (w *Workspace) Agent(ctx context.Context) (AgentInfo, error) {
 // which the run's [RunCompleteEvent] carries. Follow the run with
 // [Workspace.Events]. A prompt for a busy session waits in its queue.
 //
-// Send first waits up to 30 seconds for the agent to be ready, returning
-// [ErrAgentNotReady] if it is not.
+// Send first starts the agent if needed and waits up to 30 seconds for it
+// to be ready, returning [ErrAgentNotReady] if it is not.
 func (w *Workspace) Send(ctx context.Context, sessionID, prompt string, attachments ...Attachment) (runID string, err error) {
 	if err := w.waitReady(ctx); err != nil {
 		return "", err
@@ -439,9 +446,22 @@ func (w *Workspace) route(p string) string {
 	return "/workspaces/" + url.PathEscape(w.id) + p
 }
 
-// waitReady polls the agent until it is ready, for up to
-// agentReadyTimeout.
+// waitReady starts the agent if it is not running and polls it until it
+// is ready, for up to agentReadyTimeout.
 func (w *Workspace) waitReady(ctx context.Context) error {
+	info, err := w.Agent(ctx)
+	if err == nil && info.Ready {
+		return nil
+	}
+	// The server builds the agent once a client asks for it. Asking again
+	// is harmless.
+	body := map[string]bool{"interactive": w.interactive}
+	if err := w.c.optional(ctx, "agent init", http.MethodPost, w.route("/agent/init"), nil, body, nil); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return err
+		}
+		return fmt.Errorf("%w: %w", ErrAgentNotReady, err)
+	}
 	deadline := time.Now().Add(agentReadyTimeout)
 	for {
 		info, err := w.Agent(ctx)

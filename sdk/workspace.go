@@ -115,9 +115,32 @@ func (c *Client) AttachWorkspace(ctx context.Context, id string) (*Workspace, er
 
 // Workspaces lists the workspaces the server hosts.
 func (c *Client) Workspaces(ctx context.Context) ([]WorkspaceInfo, error) {
+	rsp, err := c.send(ctx, http.MethodGet, "/workspaces", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer rsp.Body.Close()
+	// Each entry carries its workspace's whole config, often hundreds of
+	// KB, so the list is decoded one entry at a time rather than whole.
+	dec := json.NewDecoder(rsp.Body)
+	fail := func(err error) ([]WorkspaceInfo, error) {
+		return nil, fmt.Errorf("crush: decode GET /workspaces response: %w", err)
+	}
+	if tok, err := dec.Token(); err != nil || tok == nil {
+		return nil, err // A null list is an empty one.
+	}
 	var list []WorkspaceInfo
-	err := c.do(ctx, http.MethodGet, "/workspaces", nil, nil, &list)
-	return list, err
+	for dec.More() {
+		var info WorkspaceInfo
+		if err := dec.Decode(&info); err != nil {
+			return fail(err)
+		}
+		list = append(list, info)
+	}
+	if _, err := dec.Token(); err != nil {
+		return fail(err)
+	}
+	return list, nil
 }
 
 // WorkspaceInfo describes a workspace the server hosts.

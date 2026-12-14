@@ -161,7 +161,11 @@ func decodeEvent(data []byte) (Event, error) {
 	case "tool_progress":
 		return decodeJSON[ToolProgressEvent](inner.Payload)
 	case "permission_notification":
-		return decodeJSON[PermissionResolvedEvent](inner.Payload)
+		e, err := decodeJSON[PermissionResolvedEvent](inner.Payload)
+		// Crush also notifies, with no outcome, when a request is raised.
+		if err != nil || e.Granted || e.Denied || e.Cancelled {
+			return e, err
+		}
 	case "question_batch_notification":
 		return decodeJSON[QuestionResolvedEvent](inner.Payload)
 	case "client_session":

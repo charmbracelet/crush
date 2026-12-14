@@ -62,4 +62,14 @@ func TestDecodeEvent(t *testing.T) {
 	if _, ok := ev.(UnknownEvent); !ok {
 		t.Errorf("summarize agent event decoded as %#v", ev)
 	}
+
+	// The notification Crush sends as it raises a request resolves nothing.
+	ev, _ = decodeEvent([]byte(`{"type":"permission_notification","payload":{"type":"created","payload":{"session_id":"s","tool_call_id":"t"}}}`))
+	if _, ok := ev.(UnknownEvent); !ok {
+		t.Errorf("unresolved permission notification decoded as %#v", ev)
+	}
+	ev, _ = decodeEvent([]byte(`{"type":"permission_notification","payload":{"type":"created","payload":{"tool_call_id":"t","cancelled":true}}}`))
+	if e, ok := ev.(PermissionResolvedEvent); !ok || !e.Cancelled {
+		t.Errorf("cancelled permission notification decoded as %#v", ev)
+	}
 }

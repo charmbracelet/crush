@@ -451,3 +451,32 @@ func TestAttachWorkspace(t *testing.T) {
 		t.Fatalf("AttachWorkspace(missing) = %v", err)
 	}
 }
+
+func TestWorkspaces(t *testing.T) {
+	t.Parallel()
+	for body, want := range map[string]int{
+		`[{"id":"a","path":"/a","config":{"big":[1,2,3]}},{"id":"b","path":"/b","permission_mode":"yolo"}]`: 2,
+		`[]`:   0,
+		`null`: 0,
+	} {
+		f := newFakeServer(t)
+		f.mux.HandleFunc("GET /v1/workspaces", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		})
+		list, err := f.start().Workspaces(context.Background())
+		if err != nil || len(list) != want {
+			t.Fatalf("Workspaces(%s) = %+v, %v", body, list, err)
+		}
+		if want == 2 && list[1] != (WorkspaceInfo{ID: "b", Path: "/b", PermissionMode: PermissionModeYolo}) {
+			t.Fatalf("second workspace = %+v", list[1])
+		}
+	}
+	f := newFakeServer(t)
+	f.mux.HandleFunc("GET /v1/workspaces", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"id":"a"`))
+	})
+	if _, err := f.start().Workspaces(context.Background()); err == nil {
+		t.Fatal("a cut-off list decoded")
+	}
+}

@@ -116,6 +116,41 @@ The permission modes are:
 `ws.Close` releases your hold on the workspace. Closing the client closes all
 its workspaces for you.
 
+`ws.Info` returns the workspace's ID, path and permission mode, and
+`ws.Config` decodes its resolved config into a struct of yours:
+
+```go
+var cfg struct {
+	Permissions struct {
+		AllowedTools []string `json:"allowed_tools"`
+	} `json:"permissions"`
+}
+err := ws.Config(ctx, &cfg)
+```
+
+### Following someone else's workspace
+
+An editor that runs the Crush TUI in a pane wants to follow the TUI's workspace,
+not open one of its own. `client.Workspaces` lists what the server hosts, and
+`client.AttachWorkspace` follows one by its ID:
+
+```go
+list, err := client.Workspaces(ctx)
+if err != nil {
+	return err
+}
+for _, info := range list {
+	if info.Path == projectDir {
+		ws, err := client.AttachWorkspace(ctx, info.ID)
+		// ...
+	}
+}
+```
+
+An attached workspace works like an opened one, but it never creates the
+workspace and doesn't keep it open. When the TUI closes it, its event stream
+stops and calls fail with `sdk.ErrNotFound`.
+
 ## Sessions
 
 ```go

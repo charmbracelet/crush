@@ -28,8 +28,10 @@ when the server is older or newer than it:
 - **Features the server doesn't have are skipped.** If a server predates a
   feature, the SDK leaves it out instead of failing. Your program keeps going,
   and the SDK logs it at debug level through `log/slog`. This applies to
-  `ViewSession`, `SetHostContext`, `AutoApprove`, and to letting the server know
-  the client is gone on `Close`.
+  `ViewSession`, `SetHostContext`, `AddNote`, `SetTheme`, `AutoApprove`, and to
+  letting the server know the client is gone on `Close`.
+- **Permission requests go back as they came.** `AnswerPermission` returns the
+  request exactly as the server sent it, including fields a newer server added.
 - **Things the SDK doesn't know are passed through.** Events from a newer
   server arrive as `UnknownEvent`, and message parts the SDK doesn't model, such
   as images, as `UnknownPart`.

@@ -77,6 +77,10 @@ Subscribe before you send a prompt, so you can't miss its events.
 | `PermissionEvent`   | The agent wants to run a tool and is waiting for an answer.                           |
 | `QuestionEvent`     | The agent asked the user questions and is waiting for answers.                        |
 | `ToolProgressEvent` | Live output from a running tool, like a shell command.                                 |
+| `PermissionResolvedEvent` | A permission request was answered, by any client, or withdrawn.                  |
+| `QuestionResolvedEvent`   | A question request was answered or dismissed, by any client.                     |
+| `ClientSessionEvent`      | A client of the workspace now views another session. `client.ID()` is yours.    |
+| `HostThemeEvent`          | The host theme was set or cleared.                                               |
 | `UnknownEvent`      | An event this SDK version doesn't know. You can ignore it.                            |
 
 Each `MessageEvent` carries the whole message so far, not just what is new. A
@@ -171,3 +175,27 @@ err := ws.SetHostContext(ctx, sdk.HostContext{
 The agent gets it with each prompt. Set it again whenever it changes. It only
 works once the agent is ready, so set it after the first prompt or once
 `ws.Agent` reports `Ready`.
+
+`ws.AddNote` tells the agent something for the session's next prompt without
+starting a run, such as why the user turned down an edit:
+
+```go
+err := ws.AddNote(ctx, sess.ID, "The user turned down the edit to parser.go.")
+```
+
+## Matching the host's theme
+
+`ws.SetTheme` makes every Crush client of the workspace use your application's
+colors. Pass `nil` to go back to Crush's own theme:
+
+```go
+err := ws.SetTheme(ctx, &sdk.HostTheme{
+	Name:    "Joy dark",
+	Source:  "joy",
+	Palette: map[string]string{"primary": "#6b50ff", "bg_base": "#201f26"},
+	Syntax:  map[string]string{"keyword": "#ff6dc0"},
+})
+```
+
+Colors are `#rgb`, `#rrggbb`, an ANSI index or a CharmTone name, and keys Crush
+doesn't know are ignored. The theme lives only as long as the workspace.

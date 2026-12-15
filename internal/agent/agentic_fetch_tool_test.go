@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -13,6 +15,8 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/prompt"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/permission/testutil"
+	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/stretchr/testify/require"
 )
 
@@ -119,4 +123,93 @@ func TestFetchSubagentWebFetchFollowsAllowedReaders(t *testing.T) {
 		require.Contains(t, content, "Use the view and grep tools to analyze this file.")
 		require.Contains(t, webFetch.Info().Description, "saved to a temp file for view and grep.")
 	})
+}
+
+func TestGrepFilesystemRootByAgentScope(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		isSubAgent bool
+		fetch      bool
+	}{
+		{name: "top-level"},
+		{name: "task", isSubAgent: true},
+		{name: "fetch", isSubAgent: true, fetch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			cfg, err := config.Init(t.Context(), workspace, "", false)
+			require.NoError(t, err)
+
+			// Deny unexpected outside requests so a regression never scans a real root.
+			perms := testutil.NewRecordingPermissionService(false)
+			c := &coordinator{cfg: cfg, permissions: perms, skillsMgr: skills.NewManager(nil, nil, nil)}
+			allowed := []string{tools.GrepToolName}
+			scope := workspace
+			var built []fantasy.AgentTool
+			if tc.fetch {
+				scope = t.TempDir()
+				built = c.fetchSubagentTools(scope, nil, allowed)
+			} else {
+				built, err = c.buildTools(t.Context(), config.Agent{AllowedTools: allowed}, tc.isSubAgent)
+				require.NoError(t, err)
+			}
+
+			var grep fantasy.AgentTool
+			for _, tool := range built {
+				if tool.Info().Name == tools.GrepToolName {
+					grep = tool
+					break
+				}
+			}
+			require.NotNil(t, grep)
+
+			const needle = "delegated grep needle"
+			const fileName = "notes.md"
+			dir := filepath.Join(scope, "scoped")
+			require.NoError(t, os.Mkdir(dir, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, fileName), []byte(needle+"\n"), 0o644))
+
+			runGrep := func(path string) fantasy.ToolResponse {
+				t.Helper()
+				input, err := json.Marshal(tools.GrepParams{Pattern: needle, Path: path, Include: fileName})
+				require.NoError(t, err)
+				ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, "session")
+				resp, err := grep.Run(ctx, fantasy.ToolCall{ID: "grep-call", Name: tools.GrepToolName, Input: string(input)})
+				require.NoError(t, err)
+				return resp
+			}
+
+			for _, path := range []string{"", "scoped"} {
+				resp := runGrep(path)
+				require.False(t, resp.IsError, resp.Content)
+				require.Contains(t, resp.Content, fileName)
+				require.Contains(t, resp.Content, needle)
+			}
+			require.Empty(t, perms.Requests())
+
+			volumeRoot := filepath.VolumeName(scope) + string(filepath.Separator)
+			relativeRoot, err := filepath.Rel(scope, volumeRoot)
+			require.NoError(t, err)
+			rootPaths := []string{"/", "/./", volumeRoot, relativeRoot}
+			for _, path := range rootPaths {
+				resp := runGrep(path)
+				require.True(t, resp.IsError, path)
+				if tc.isSubAgent {
+					require.Contains(t, resp.Content, "Cannot grep a filesystem root", path)
+					require.Contains(t, resp.Content, strconv.Quote(scope))
+				} else {
+					require.True(t, resp.StopTurn, path)
+				}
+			}
+			if tc.isSubAgent {
+				require.Empty(t, perms.Requests(), "reject delegated root searches before asking permission")
+				require.True(t, runGrep(t.TempDir()).StopTurn, "normal outside paths still ask permission")
+				require.Len(t, perms.Requests(), 1)
+			} else {
+				require.Len(t, perms.Requests(), len(rootPaths))
+			}
+		})
+	}
 }

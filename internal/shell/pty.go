@@ -308,6 +308,29 @@ func checkArgs(args []string, blockFuncs []BlockFunc, depth int) error {
 	return nil
 }
 
+// checkShellBody applies blockFuncs to the script a shell interpreter runs,
+// looking through wrappers, so `sh -c 'curl x'` is refused like `curl x`.
+// The script is judged by [CheckCommand], the rules the static check uses,
+// so the two agree and approving a command waives it in both. It is a no-op
+// for any other command.
+func checkShellBody(args []string, blockFuncs []BlockFunc) error {
+	if len(blockFuncs) == 0 {
+		return nil
+	}
+	inner, _, _ := ResolveArgv(args)
+	if len(inner) == 0 {
+		return nil
+	}
+	body, ok := shellBody(inner)
+	if !ok {
+		return nil
+	}
+	if c := CheckCommand(body, blockFuncs); c.Matched {
+		return blockedErr(c.Reason)
+	}
+	return nil
+}
+
 // shellBody extracts a script body from a shell interpreter or eval
 // invocation, so the deny-list can recurse into it.
 func shellBody(args []string) (string, bool) {

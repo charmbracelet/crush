@@ -618,6 +618,21 @@ func TestBashTool_YoloModeBlocksDangerousCommandsWithoutPrompting(t *testing.T) 
 	}
 }
 
+// A blocked command is refused inside `sh -c` and `bash -c` as well.
+func TestBashTool_YoloModeBlocksDangerousCommandsInShellScripts(t *testing.T) {
+	for _, command := range []string{"sh -c 'touch ran; ifconfig --help'", "bash -c \"ifconfig --help\""} {
+		t.Run(command, func(t *testing.T) {
+			tool, _, ctx, workingDir := newModeBashTool(t, permission.PermissionModeYolo)
+
+			resp := runBashTool(t, tool, ctx, BashParams{Description: "shell script", Command: command})
+
+			require.True(t, resp.IsError)
+			require.Contains(t, resp.Content, "ifconfig is a dangerous command")
+			require.NoFileExists(t, filepath.Join(workingDir, "ran"))
+		})
+	}
+}
+
 func TestBashTool_YoloModeRunsOrdinaryCommands(t *testing.T) {
 	tool, _, ctx, workingDir := newModeBashTool(t, permission.PermissionModeYolo)
 

@@ -25,11 +25,11 @@ func newHookedTool(inner fantasy.AgentTool, runner *hooks.Runner) *hookedTool {
 }
 
 // wrapToolsWithHooks returns a tool slice with each entry wrapped in a
-// hookedTool. Returns the original slice unchanged when runner is nil or
-// when isSubAgent is true — subagents never fire hooks, the top-level
-// invocation of the subagent tool itself is wrapped on the caller's side.
-func wrapToolsWithHooks(tools []fantasy.AgentTool, runner *hooks.Runner, isSubAgent bool) []fantasy.AgentTool {
-	if runner == nil || isSubAgent {
+// hookedTool. Returns the original slice unchanged when runner is nil.
+// Subagent tools are wrapped too: a guard hook is a policy about the tool,
+// not about which agent calls it.
+func wrapToolsWithHooks(tools []fantasy.AgentTool, runner *hooks.Runner) []fantasy.AgentTool {
+	if runner == nil {
 		return tools
 	}
 	out := make([]fantasy.AgentTool, len(tools))

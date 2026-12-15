@@ -348,10 +348,11 @@ type execMiddleware = func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc
 //
 // What this chain can and cannot see is worth stating plainly, because it
 // is easy to assume more: it observes commands this interpreter dispatches
-// itself. A command that runs inside a *child process* — a shebang script's
-// interpreter, `sh -c`, make, a language runtime — is invisible to it. The
-// block list is a guardrail against invoking something dangerous by
-// accident, not a sandbox.
+// itself. The script an `sh -c` or `bash -c` is handed is parsed and
+// checked against the block list too, but a command that runs inside any
+// other *child process* — a shebang script's interpreter, make, a language
+// runtime — is invisible to it. The block list is a guardrail against
+// invoking something dangerous by accident, not a sandbox.
 func standardHandlers(base interp.ExecHandlerFunc, blockFuncs []BlockFunc, coreutils CoreutilsMode) []execMiddleware {
 	handlers := []execMiddleware{
 		blockHandler(blockFuncs),
@@ -398,6 +399,9 @@ func blockHandler(blockFuncs []BlockFunc) execMiddleware {
 					// Name what the static check would have named.
 					return fmt.Errorf("blocked: %s", blockSentence(blockedName(args, blockFunc)))
 				}
+			}
+			if err := checkShellBody(args, blockFuncs); err != nil {
+				return err
 			}
 			return next(ctx, args)
 		}

@@ -79,18 +79,19 @@ variables:
 
 ## Configuration & Behavior
 
-| Variable                             | Description                                                                                             |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| `CRUSH_GLOBAL_CONFIG`                | Override the global config location                                                                     |
-| `CRUSH_GLOBAL_DATA`                  | Override the global data location                                                                       |
-| `CRUSH_DATA_DIR`                     | Override the per-project `.crush` directory                                                             |
-| `CRUSH_CACHE_DIR`                    | Override the cache directory                                                                            |
-| `CRUSH_SKILLS_DIR`                   | Use this directory instead of the default global [skills](/integrations/skills) directories             |
-| `CRUSH_DISABLE_METRICS`              | Set to `1` to opt out of [metrics](/advanced/metrics)                                                   |
-| `DO_NOT_TRACK`                       | Set to `1` to opt out of metrics (convention)                                                           |
-| `CRUSH_DISABLE_PROVIDER_AUTO_UPDATE` | Set to `1` to disable [provider auto-updates](/advanced/provider-updates)                               |
-| `CATWALK_URL`                        | Override the [Catwalk](/advanced/provider-updates) provider catalog URL                                 |
-| `NERDFONT`                           | Force Nerd Font glyphs on or off, overriding [`option ui nerd-fonts`](/configuration/options#option-ui) |
+| Variable                             | Description                                                                                                                         |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `CRUSH_GLOBAL_CONFIG`                | Override the global config location                                                                                                 |
+| `CRUSH_GLOBAL_DATA`                  | Override the global data location                                                                                                   |
+| `CRUSH_DATA_DIR`                     | Override the per-project `.crush` directory                                                                                         |
+| `CRUSH_CACHE_DIR`                    | Override the cache directory                                                                                                        |
+| `CRUSH_SKILLS_DIR`                   | Use this directory instead of the default global [skills](/integrations/skills) directories                                         |
+| `CRUSH_DISABLE_METRICS`              | Set to `1` to opt out of [metrics](/advanced/metrics)                                                                               |
+| `DO_NOT_TRACK`                       | Set to `1` to opt out of metrics (convention)                                                                                       |
+| `CRUSH_DISABLE_PROVIDER_AUTO_UPDATE` | Set to `1` to disable [provider auto-updates](/advanced/provider-updates)                                                           |
+| `CRUSH_TRUST_PROJECT_CONFIGS`        | Set to `false` to ignore every project's configs, plugins, context files, and skills ([trust](/configuration#project-config-trust)) |
+| `CATWALK_URL`                        | Override the [Catwalk](/advanced/provider-updates) provider catalog URL                                                             |
+| `NERDFONT`                           | Force Nerd Font glyphs on or off, overriding [`option ui nerd-fonts`](/configuration/options#option-ui)                             |
 
 ## In crushrc
 

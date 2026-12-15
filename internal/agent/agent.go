@@ -1233,22 +1233,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			return a.messages.Update(genCtx, *currentAssistant)
 		},
 		OnReasoningEnd: func(id string, reasoning fantasy.ReasoningContent) error {
-			// handle anthropic signature
-			if anthropicData, ok := reasoning.ProviderMetadata[anthropic.Name]; ok {
-				if reasoning, ok := anthropicData.(*anthropic.ReasoningOptionMetadata); ok {
-					currentAssistant.AppendReasoningSignature(reasoning.Signature)
-				}
-			}
-			if googleData, ok := reasoning.ProviderMetadata[google.Name]; ok {
-				if reasoning, ok := googleData.(*google.ReasoningMetadata); ok {
-					currentAssistant.AppendThoughtSignature(reasoning.Signature, reasoning.ToolID)
-				}
-			}
-			if openaiData, ok := reasoning.ProviderMetadata[openai.Name]; ok {
-				if reasoning, ok := openaiData.(*openai.ResponsesReasoningMetadata); ok {
-					currentAssistant.SetReasoningResponsesData(reasoning)
-				}
-			}
+			storeReasoningMetadata(currentAssistant, reasoning)
 			currentAssistant.FinishThinking()
 			return a.messages.Update(genCtx, *currentAssistant)
 		},
@@ -3507,4 +3492,29 @@ func signInAgainMessage(m Model) string {
 	name := cmp.Or(m.ProviderName, m.ModelCfg.Provider)
 	return fmt.Sprintf("Please sign in to %s again. You can also run \"crush login %s --force\".",
 		name, m.ModelCfg.Provider)
+}
+
+// storeReasoningMetadata saves the provider data a finished reasoning block
+// needs to be replayed on later requests.
+func storeReasoningMetadata(msg *message.Message, reasoning fantasy.ReasoningContent) {
+	if anthropicData, ok := reasoning.ProviderMetadata[anthropic.Name]; ok {
+		if meta, ok := anthropicData.(*anthropic.ReasoningOptionMetadata); ok {
+			if meta.Signature != "" {
+				msg.AppendReasoningSignature(meta.Signature)
+			}
+			if meta.RedactedData != "" {
+				msg.AppendRedactedReasoning(meta.RedactedData)
+			}
+		}
+	}
+	if googleData, ok := reasoning.ProviderMetadata[google.Name]; ok {
+		if meta, ok := googleData.(*google.ReasoningMetadata); ok {
+			msg.AppendThoughtSignature(meta.Signature, meta.ToolID)
+		}
+	}
+	if openaiData, ok := reasoning.ProviderMetadata[openai.Name]; ok {
+		if meta, ok := openaiData.(*openai.ResponsesReasoningMetadata); ok {
+			msg.SetReasoningResponsesData(meta)
+		}
+	}
 }

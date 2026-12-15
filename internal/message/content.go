@@ -62,6 +62,7 @@ type ReasoningContent struct {
 	ThoughtSignature string                             `json:"thought_signature"` // Used for google
 	ToolID           string                             `json:"tool_id"`           // Used for openrouter google models
 	ResponsesData    *openai.ResponsesReasoningMetadata `json:"responses_data"`
+	RedactedData     string                             `json:"redacted_data,omitempty"`
 	StartedAt        int64                              `json:"started_at,omitempty"`
 	FinishedAt       int64                              `json:"finished_at,omitempty"`
 }
@@ -74,7 +75,7 @@ func (tc ReasoningContent) String() string {
 // provider. Providers may return signed reasoning with no visible text,
 // and dropping it changes the prefix their signatures are bound to.
 func (tc ReasoningContent) HasReplayData() bool {
-	return tc.Thinking != "" || tc.Signature != "" || tc.ThoughtSignature != "" || tc.ResponsesData != nil
+	return tc.Thinking != "" || tc.Signature != "" || tc.RedactedData != "" || tc.ThoughtSignature != "" || tc.ResponsesData != nil
 }
 func (ReasoningContent) isPart() {}
 
@@ -355,11 +356,23 @@ func (m *Message) Content() TextContent {
 	return TextContent{}
 }
 
+// ReasoningContent returns the first reasoning part that has visible text,
+// or the first reasoning part when none does. Redacted blocks have no text
+// and must not hide the thinking that follows them.
 func (m *Message) ReasoningContent() ReasoningContent {
+	var first *ReasoningContent
 	for _, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
-			return c
+			if c.Thinking != "" {
+				return c
+			}
+			if first == nil {
+				first = &c
+			}
 		}
+	}
+	if first != nil {
+		return *first
 	}
 	return ReasoningContent{}
 }
@@ -479,20 +492,28 @@ func (m *Message) AppendContent(delta string) {
 }
 
 func (m *Message) AppendReasoningContent(delta string) {
-	found := false
+	if i := m.textReasoning(); i >= 0 {
+		c := m.Parts[i].(ReasoningContent)
+		c.Thinking += delta
+		m.Parts[i] = c
+		return
+	}
+	m.Parts = append(m.Parts, ReasoningContent{
+		Thinking:  delta,
+		StartedAt: time.Now().Unix(),
+	})
+}
+
+// textReasoning returns the index of the first reasoning part that is not a
+// redacted block, or -1. Redacted blocks are opaque and take no text or
+// signature.
+func (m *Message) textReasoning() int {
 	for i, part := range m.Parts {
-		if c, ok := part.(ReasoningContent); ok {
-			c.Thinking += delta
-			m.Parts[i] = c
-			found = true
+		if c, ok := part.(ReasoningContent); ok && c.RedactedData == "" {
+			return i
 		}
 	}
-	if !found {
-		m.Parts = append(m.Parts, ReasoningContent{
-			Thinking:  delta,
-			StartedAt: time.Now().Unix(),
-		})
-	}
+	return -1
 }
 
 func (m *Message) AppendThoughtSignature(signature string, toolCallID string) {
@@ -508,14 +529,30 @@ func (m *Message) AppendThoughtSignature(signature string, toolCallID string) {
 }
 
 func (m *Message) AppendReasoningSignature(signature string) {
-	for i, part := range m.Parts {
-		if c, ok := part.(ReasoningContent); ok {
-			c.Signature += signature
-			m.Parts[i] = c
-			return
-		}
+	if i := m.textReasoning(); i >= 0 {
+		c := m.Parts[i].(ReasoningContent)
+		c.Signature += signature
+		m.Parts[i] = c
+		return
 	}
 	m.Parts = append(m.Parts, ReasoningContent{Signature: signature})
+}
+
+// AppendRedactedReasoning stores a redacted thinking block. It fills the
+// reasoning part the block started unless that part already holds a signed
+// or redacted block; blocks are never merged because each is replayed as one.
+func (m *Message) AppendRedactedReasoning(data string) {
+	for i := len(m.Parts) - 1; i >= 0; i-- {
+		if c, ok := m.Parts[i].(ReasoningContent); ok {
+			if c.Signature == "" && c.RedactedData == "" {
+				c.RedactedData = data
+				m.Parts[i] = c
+				return
+			}
+			break
+		}
+	}
+	m.Parts = append(m.Parts, ReasoningContent{RedactedData: data})
 }
 
 func (m *Message) SetReasoningResponsesData(data *openai.ResponsesReasoningMetadata) {
@@ -767,12 +804,19 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 	case Assistant:
 		var parts []fantasy.MessagePart
 		text := m.Content().Text
-		reasoning := m.ReasoningContent()
-		if reasoning.HasReplayData() {
+		for _, part := range m.Parts {
+			reasoning, ok := part.(ReasoningContent)
+			if !ok || !reasoning.HasReplayData() {
+				continue
+			}
 			reasoningPart := fantasy.ReasoningPart{Text: reasoning.Thinking, ProviderOptions: fantasy.ProviderOptions{}}
 			if reasoning.Signature != "" {
 				reasoningPart.ProviderOptions[anthropic.Name] = &anthropic.ReasoningOptionMetadata{
 					Signature: reasoning.Signature,
+				}
+			} else if reasoning.RedactedData != "" {
+				reasoningPart.ProviderOptions[anthropic.Name] = &anthropic.ReasoningOptionMetadata{
+					RedactedData: reasoning.RedactedData,
 				}
 			}
 			if reasoning.ResponsesData != nil {

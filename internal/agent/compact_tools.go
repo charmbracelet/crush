@@ -32,3 +32,12 @@ func (c *coordinator) omittedTools(m Model) []string {
 	}
 	return compactOmittedTools
 }
+
+// viewReadLimit halves view's default read at 16K tokens or less, where evals
+// showed it halves view output and compactions.
+func viewReadLimit(m Model) int {
+	if w := m.CatwalkCfg.ContextWindow; w > 0 && w <= 16*1024 {
+		return tools.DefaultReadLimit / 2
+	}
+	return tools.DefaultReadLimit
+}

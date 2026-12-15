@@ -3,6 +3,7 @@ package tools
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	_ "embed"
 	"errors"
@@ -49,9 +50,9 @@ type viewDescriptionData struct {
 	MaxViewSizeKB    int
 }
 
-func viewDescription() string {
+func viewDescription(readLimit int) string {
 	return renderTemplate(viewDescriptionTpl, viewDescriptionData{
-		DefaultReadLimit: DefaultReadLimit,
+		DefaultReadLimit: readLimit,
 		MaxViewSizeKB:    MaxViewSize / 1024,
 	})
 }
@@ -59,7 +60,7 @@ func viewDescription() string {
 type ViewParams struct {
 	FilePath string `json:"file_path"`
 	Offset   int    `json:"offset,omitempty" description:"0-based start line"`
-	Limit    int    `json:"limit,omitempty" description:"Default 200"`
+	Limit    int    `json:"limit,omitempty"`
 }
 
 type ViewPermissionsParams struct {
@@ -101,18 +102,22 @@ func (e contentTooLargeError) Error() string {
 	return fmt.Sprintf("content section is too large (%d bytes). Maximum size is %d bytes", e.Size, e.Max)
 }
 
+// NewViewTool returns the view tool. readLimit is how many lines a read
+// without a limit returns; zero means DefaultReadLimit.
 func NewViewTool(
 	lspManager *lsp.Manager,
 	permissions permission.Service,
 	filetracker filetracker.Service,
 	skillTracker *skills.Tracker,
 	workingDir string,
+	readLimit int,
 	skillsRoots ...string,
 ) fantasy.AgentTool {
 	root := fsext.NewRoot(workingDir)
+	readLimit = cmp.Or(readLimit, DefaultReadLimit)
 	return fantasy.NewAgentTool(
 		ViewToolName,
-		viewDescription(),
+		viewDescription(readLimit),
 		func(ctx context.Context, params ViewParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.FilePath == "" {
 				return fantasy.NewTextErrorResponse("file_path is required"), nil
@@ -202,7 +207,7 @@ func NewViewTool(
 				if isSkillFile {
 					params.Limit = 1000000 // Effectively no limit for skill files
 				} else {
-					params.Limit = DefaultReadLimit
+					params.Limit = readLimit
 				}
 			}
 

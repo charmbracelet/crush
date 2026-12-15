@@ -56,7 +56,7 @@ func TestViewSymlinkOutsideWorkingDirAsksPermission(t *testing.T) {
 
 	for _, filePath := range []string{"leak.txt", filepath.Join("dir", "secret.txt")} {
 		perms := testutil.NewRecordingPermissionService(false)
-		tool := NewViewTool(nil, perms, mockFileTracker{}, nil, workingDir)
+		tool := NewViewTool(nil, perms, mockFileTracker{}, nil, workingDir, 0)
 
 		resp := runToolForTest(t, tool, ViewToolName, ViewParams{FilePath: filePath, Offset: 2, Limit: 3})
 		require.Equal(t, NewPermissionDeniedResponse(), resp, filePath)
@@ -73,7 +73,7 @@ func TestViewSymlinkOutsideWorkingDirAsksPermission(t *testing.T) {
 		require.Equal(t, secret, reqs[0].GrantKey, filePath)
 
 		// Granted, the same range does show the sentinel.
-		granted := NewViewTool(nil, testutil.NewRecordingPermissionService(true), mockFileTracker{}, nil, workingDir)
+		granted := NewViewTool(nil, testutil.NewRecordingPermissionService(true), mockFileTracker{}, nil, workingDir, 0)
 		resp = runToolForTest(t, granted, ViewToolName, ViewParams{FilePath: filePath, Offset: 2, Limit: 3})
 		require.Contains(t, resp.Content, "SECRET", filePath)
 	}
@@ -88,7 +88,7 @@ func TestViewInsideWorkingDirDoesNotAskPermission(t *testing.T) {
 	require.NoError(t, os.Symlink(file, filepath.Join(workingDir, "link.txt")))
 
 	perms := testutil.NewRecordingPermissionService(false)
-	tool := NewViewTool(nil, perms, mockFileTracker{}, nil, workingDir)
+	tool := NewViewTool(nil, perms, mockFileTracker{}, nil, workingDir, 0)
 
 	resp := runToolForTest(t, tool, ViewToolName, ViewParams{FilePath: "link.txt"})
 	require.Contains(t, resp.Content, "hello")
@@ -104,7 +104,7 @@ func TestViewSkillsRootSkipsPermission(t *testing.T) {
 	require.NoError(t, os.WriteFile(skillFile, []byte("skill body"), 0o644))
 
 	perms := testutil.NewRecordingPermissionService(false)
-	tool := NewViewTool(nil, perms, mockFileTracker{}, nil, workingDir, outside)
+	tool := NewViewTool(nil, perms, mockFileTracker{}, nil, workingDir, 0, outside)
 	resp := runToolForTest(t, tool, ViewToolName, ViewParams{FilePath: skillFile})
 	require.Contains(t, resp.Content, "skill body")
 	require.Empty(t, perms.Requests())
@@ -367,7 +367,7 @@ func TestViewSessionGrantCoversOnlyTheApprovedFile(t *testing.T) {
 
 	workingDir, outside := sessionGrantDirs(t)
 	svc := permission.NewPermissionService(workingDir, nil, nil)
-	tool := NewViewTool(nil, svc, mockFileTracker{}, nil, workingDir)
+	tool := NewViewTool(nil, svc, mockFileTracker{}, nil, workingDir, 0)
 	view := func(name string) ViewParams { return ViewParams{FilePath: "link-" + name} }
 
 	prompted, resp := runWithPrompt(t, svc, tool, ViewToolName, view("a.txt"), true)

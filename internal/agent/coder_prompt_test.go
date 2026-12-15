@@ -8,6 +8,7 @@ import (
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/agent/prompt"
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/stretchr/testify/require"
 )
@@ -209,4 +210,36 @@ func TestBuildToolsCompactOmitsOptionalTools(t *testing.T) {
 
 	c.cfg.Config().Options.CompactPrompt = new(false)
 	require.Contains(t, names(t, 32768), "sourcegraph")
+}
+
+// TestBuildToolsSizesViewToTheWindow verifies a small-window model gets a
+// view tool that reads 100 lines by default and a larger one keeps 200.
+func TestBuildToolsSizesViewToTheWindow(t *testing.T) {
+	t.Parallel()
+	c, _ := newOverrideTestCoordinator(t)
+	agentCfg := c.cfg.Config().Agents[config.AgentCoder]
+
+	viewDescription := func(t *testing.T, contextWindow int64) string {
+		t.Helper()
+		built, err := c.buildTools(t.Context(), agentCfg, false, Model{CatwalkCfg: catwalk.Model{ContextWindow: contextWindow}})
+		require.NoError(t, err)
+		for _, tl := range built {
+			if tl.Info().Name == tools.ViewToolName {
+				return tl.Info().Description
+			}
+		}
+		t.Fatal("no view tool")
+		return ""
+	}
+	require.Contains(t, viewDescription(t, 16*1024), "default 100,")
+	require.Contains(t, viewDescription(t, 16*1024+1), "default 200,")
+	require.Contains(t, viewDescription(t, 200000), "default 200,")
+	require.Contains(t, viewDescription(t, 0), "default 200,", "an unknown window keeps the default")
+
+	// The fetch subagent runs on the small model and sizes view to it.
+	for _, tl := range c.fetchSubagentTools(t.TempDir(), nil, []string{tools.ViewToolName}, Model{CatwalkCfg: catwalk.Model{ContextWindow: 16 * 1024}}) {
+		if tl.Info().Name == tools.ViewToolName {
+			require.Contains(t, tl.Info().Description, "default 100,")
+		}
+	}
 }

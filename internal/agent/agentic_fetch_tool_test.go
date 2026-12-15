@@ -83,7 +83,7 @@ func TestFetchSubagentWebFetchFollowsAllowedReaders(t *testing.T) {
 		t.Helper()
 		tmpDir := t.TempDir()
 		var webFetch fantasy.AgentTool
-		for _, tool := range coord.fetchSubagentTools(tmpDir, server.Client(), allowed) {
+		for _, tool := range coord.fetchSubagentTools(tmpDir, server.Client(), allowed, Model{}) {
 			if tool.Info().Name == tools.WebFetchToolName {
 				webFetch = tool
 			}

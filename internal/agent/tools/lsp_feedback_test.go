@@ -55,7 +55,7 @@ func TestViewDoesNotWaitForDiagnostics(t *testing.T) {
 	path := filepath.Join(root, "main.fake")
 	require.NoError(t, os.WriteFile(path, []byte("ok\n"), 0o644))
 	permissions := testutil.NewRecordingPermissionService(true)
-	tool := NewViewTool(fakeLSPManager(t, root), permissions, mockFileTracker{}, nil, root)
+	tool := NewViewTool(fakeLSPManager(t, root), permissions, mockFileTracker{}, nil, root, 0)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
 
 	start := time.Now()
@@ -87,7 +87,7 @@ func runEdit(t *testing.T, mgr *lsp.Manager, root, path, oldString, newString st
 // viewFile runs the view tool on path, which opens it in the background.
 func viewFile(t *testing.T, mgr *lsp.Manager, root, path string) {
 	t.Helper()
-	view := NewViewTool(mgr, testutil.NewRecordingPermissionService(true), mockFileTracker{}, nil, root)
+	view := NewViewTool(mgr, testutil.NewRecordingPermissionService(true), mockFileTracker{}, nil, root, 0)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
 	start := time.Now()
 	require.False(t, runViewTool(t, view, ctx, ViewParams{FilePath: path}).IsError)

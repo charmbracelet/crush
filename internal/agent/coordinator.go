@@ -1265,7 +1265,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		tools.NewTodosTool(c.sessions),
 		tools.NewWriteTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
 	)
-	allTools = append(allTools, c.readTools(c.cfg.WorkingDir(), true)...)
+	allTools = append(allTools, c.readTools(c.cfg.WorkingDir(), true, model)...)
 
 	// Memory recall is only offered where memory exists. A session that records
 	// nothing has nothing to recall, and the tool's description would be prompt
@@ -1352,7 +1352,8 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 
 // readTools returns the glob, grep and view tools rooted at workingDir.
 // withSkills lets view read the configured skills too.
-func (c *coordinator) readTools(workingDir string, withSkills bool) []fantasy.AgentTool {
+// The view tool's default read is sized to model's context window.
+func (c *coordinator) readTools(workingDir string, withSkills bool, model Model) []fantasy.AgentTool {
 	tracker, skillsPaths := (*skills.Tracker)(nil), []string(nil)
 	if withSkills {
 		tracker, skillsPaths = c.skillTracker, c.skillsMgr.ResolvedPaths()
@@ -1360,7 +1361,7 @@ func (c *coordinator) readTools(workingDir string, withSkills bool) []fantasy.Ag
 	return []fantasy.AgentTool{
 		tools.NewGlobTool(c.permissions, workingDir, c.cfg.Config().Tools.Glob),
 		tools.NewGrepTool(c.permissions, workingDir, c.cfg.Config().Tools.Grep),
-		tools.NewViewTool(c.lspManager, c.permissions, c.filetracker, tracker, workingDir, skillsPaths...),
+		tools.NewViewTool(c.lspManager, c.permissions, c.filetracker, tracker, workingDir, viewReadLimit(model), skillsPaths...),
 	}
 }
 

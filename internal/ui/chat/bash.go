@@ -369,7 +369,7 @@ func renderJobTool(sty *styles.Styles, opts *ToolRenderOpts, width int, action, 
 // renderTerminalTool renders an interactive terminal session row using
 // the same pattern as [renderJobTool].
 func renderTerminalTool(sty *styles.Styles, opts *ToolRenderOpts, width int, action, sessionID, description, content string) string {
-	header := terminalHeader(sty, opts.Status, action, sessionID, description, width)
+	header := terminalHeader(sty, opts, action, sessionID, description, width)
 	if opts.Compact {
 		return header
 	}
@@ -394,8 +394,8 @@ func renderTerminalTool(sty *styles.Styles, opts *ToolRenderOpts, width int, act
 // terminalHeader builds the header for interactive terminal sessions:
 // "● Terminal Write ID <id> <detail>", with the action chip colored by
 // what the agent did to the session.
-func terminalHeader(sty *styles.Styles, status ToolStatus, action, sessionID, description string, width int) string {
-	icon := toolIcon(sty, status)
+func terminalHeader(sty *styles.Styles, opts *ToolRenderOpts, action, sessionID, description string, width int) string {
+	icon := toolDot(sty, opts.Status, opts)
 	label := sty.Tool.JobToolName.Render("Terminal")
 	actionPart := terminalActionStyle(sty, action).Render(terminalActionLabel(action))
 	prefix := fmt.Sprintf("%s %s %s %s", icon, label, actionPart, sty.Tool.JobPID.Render("ID "+sessionID))
@@ -442,7 +442,7 @@ const minJobPrefixWidth = 8
 // A long-running call shows its duration, like every other tool header:
 // "description... (took=3s)".
 func jobHeader(sty *styles.Styles, opts *ToolRenderOpts, action, shellID, description string, width int) string {
-	icon := toolIcon(sty, opts.Status)
+	icon := toolDot(sty, opts.Status, opts)
 	jobPart := sty.Tool.JobToolName.Render("Job")
 	actionPart := sty.Tool.JobAction.Render("(" + action + ")")
 	prefix := fmt.Sprintf("%s %s %s", icon, jobPart, actionPart)

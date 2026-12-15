@@ -820,6 +820,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Tool.IconPending = base.Foreground(o.successMostSubtle).SetString(ToolPending)
 	s.Tool.IconSuccess = base.Foreground(o.success).SetString(ToolSuccess)
 	s.Tool.IconError = base.Foreground(o.error).SetString(ToolError)
+	// The hollow dot of a running call takes the colour of the filled one.
+	s.Tool.IconPendingBlink = base.Foreground(o.successMostSubtle).SetString(ToolPendingBlink)
 	s.Tool.IconCancelled = muted.SetString(ToolPending)
 
 	s.Tool.NameNormal = base.Foreground(o.info)

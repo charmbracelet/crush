@@ -413,8 +413,7 @@ func TestTerminalDockContentRespectsMinInteractiveRows(t *testing.T) {
 }
 
 // newAttachedTerminalUI returns a chat UI with a docked interactive
-// terminal around a live session. The command prints first so the session
-// watcher resolves without waiting for the sleep to end.
+// terminal around a live session.
 func newAttachedTerminalUI(t *testing.T) (*UI, *shell.InteractiveSession) {
 	return newTerminalUIOfKind(t, false, "sess-A")
 }
@@ -430,7 +429,10 @@ func newTerminalUIOfKind(t *testing.T, agentDriven bool, chatSessionID string) (
 
 	u, _ := newTerminalTestUI(t)
 	session := newAgentSession(t, "sh -c 'printf attached; sleep 30'")
-	_, cmd := u.Update(pubsubEventTerminalRequest(terminal.Request{
+	// The session watcher the attach returns is not run: it blocks until the
+	// child draws or exits, and on a slow Windows runner that can be the end
+	// of the sleep, leaving the test a dead session.
+	_, _ = u.Update(pubsubEventTerminalRequest(terminal.Request{
 		ID:          "req-" + t.Name(),
 		ToolCallID:  "call-" + t.Name(),
 		SessionID:   chatSessionID,
@@ -438,7 +440,6 @@ func newTerminalUIOfKind(t *testing.T, agentDriven bool, chatSessionID string) (
 		AgentDriven: agentDriven,
 		Session:     session,
 	}))
-	_ = runCmdSync(cmd)
 	require.True(t, u.dialog.ContainsDialog(dialog.TerminalID))
 	require.Equal(t, chatSessionID, u.activeTerminal.chatSessionID)
 	if !agentDriven {

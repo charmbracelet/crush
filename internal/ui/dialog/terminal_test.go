@@ -105,13 +105,22 @@ func TestTerminalDialogFullscreenKeyToggles(t *testing.T) {
 func TestTerminalDialogHeaderShowsNoKeybinds(t *testing.T) {
 	t.Parallel()
 
-	dialog, _ := newTerminalDialogForTest(t, "sleep 5")
+	dialog, session := newTerminalDialogForTest(t, "sleep 5")
 	scr, _ := drawTerminal(t, dialog, 80, 24)
 	rendered := scr.Render()
 	// Keybinds live in the status bar and editor hint row, not on the
 	// panel.
 	require.NotContains(t, rendered, "ctrl+q")
 	require.NotContains(t, rendered, "ctrl+f")
+
+	// A child title replaces the command label, and Windows' ConPTY
+	// announces cmd.exe's path as one at an arbitrary moment after start.
+	// The title is read after drawing: none then means none while drawing.
+	if title := session.Title(); title != "" {
+		require.True(t, strings.Contains(rendered, "$ sleep 5") || strings.Contains(rendered, title),
+			"the header shows the command or the child's title")
+		return
+	}
 	require.Contains(t, rendered, "$ sleep 5", "the command shows behind a prompt")
 }
 

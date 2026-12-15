@@ -108,6 +108,7 @@ needs an update?
 Crush’s default model listing is managed in
 [Catwalk](https://github.com/charmbracelet/catwalk), a community-supported, open
 source repository of Crush-compatible models, and you’re welcome to contribute.
+You can browse the catalog online on [catwalk.charm.land](https://catwalk.charm.land/).
 
 <a href="https://github.com/charmbracelet/catwalk"><img width="174" height="174" alt="Catwalk Badge" src="https://github.com/user-attachments/assets/9e5bb360-218d-4f87-905c-3d8515fcab0a" /></a>
 

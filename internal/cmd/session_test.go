@@ -12,7 +12,11 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/db"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -149,4 +153,80 @@ func listSessionsOnServer(t *testing.T, project, dataDir string) {
 	require.NoError(t, runSessionList(cmd, nil))
 	require.Contains(t, out.String(), "Session on the server",
 		"in client/server mode sessions must come from the server")
+}
+
+// Session JSON is consumed by other tools; parts persisted and rendered by
+// the TUI must not become unexplained "unknown" entries in the transcript.
+func TestSessionShowJSONIncludesPersistedShellAndReports(t *testing.T) {
+	ctx := t.Context()
+	project, dataDir := t.TempDir(), t.TempDir()
+	t.Chdir(project)
+	t.Setenv("CRUSH_CLIENT_SERVER", "")
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+	t.Setenv("CRUSH_CACHE_DIR", t.TempDir())
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	t.Setenv("CRUSH_DISABLE_METRICS", "1")
+
+	conn, err := db.Connect(ctx, dataDir)
+	require.NoError(t, err)
+	queries := db.New(conn)
+	sess, err := session.NewService(queries, conn).Create(ctx, "JSON transcript")
+	require.NoError(t, err)
+	messages := message.NewService(queries)
+	require.NoError(t, shell.PersistOutput(ctx, messages, sess.ID, "printf demo", "demo\n", 0, dataDir))
+	stored, err := messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+	require.Len(t, stored, 1)
+	reports, err := messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role: message.User,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: "control"},
+			message.SubAgentReport{Label: "reader", Output: "finished\n", Model: "example/model"},
+			message.SubAgentReport{Label: "build", Output: "failed", Failed: true, Job: "job-1", MidTurn: true},
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Release(dataDir))
+
+	cmd := &cobra.Command{Use: "show <id>", Args: cobra.ExactArgs(1), RunE: runSessionShow}
+	cmd.Flags().String("data-dir", dataDir, "")
+	cmd.Flags().String("cwd", project, "")
+	prev := sessionShowJSON
+	cmd.Flags().BoolVar(&sessionShowJSON, "json", false, "")
+	t.Cleanup(func() { sessionShowJSON = prev })
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--json", sess.ID})
+	require.NoError(t, cmd.ExecuteContext(ctx))
+
+	var result struct {
+		Messages []struct {
+			ID    string
+			Parts []json.RawMessage
+		}
+	}
+	require.NoError(t, json.Unmarshal(out.Bytes(), &result))
+	require.Len(t, result.Messages, 2)
+	byID := make(map[string][]json.RawMessage)
+	for _, msg := range result.Messages {
+		byID[msg.ID] = msg.Parts
+	}
+
+	shellParts, reportParts := byID[stored[0].ID], byID[reports.ID]
+	require.Len(t, shellParts, 2)
+	require.Len(t, reportParts, 4)
+	t.Run("shell command", func(t *testing.T) {
+		require.JSONEq(t, `{"type":"shell_command","shell_command":{"command":"printf demo","output":"demo\n","exit_code":0}}`, string(shellParts[0]))
+	})
+	t.Run("existing parts", func(t *testing.T) {
+		require.JSONEq(t, `{"type":"text","text":"control"}`, string(reportParts[0]))
+		require.JSONEq(t, `{"type":"finish","reason":"stop"}`, string(shellParts[1]))
+	})
+	t.Run("subagent report", func(t *testing.T) {
+		require.JSONEq(t, `{"type":"subagent_report","subagent_report":{"label":"reader","output":"finished\n","model":"example/model"}}`, string(reportParts[1]))
+	})
+	t.Run("background job report", func(t *testing.T) {
+		require.JSONEq(t, `{"type":"subagent_report","subagent_report":{"label":"build","output":"failed","failed":true,"job":"job-1","mid_turn":true}}`, string(reportParts[2]))
+	})
 }

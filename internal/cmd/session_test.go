@@ -12,10 +12,60 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
+
+func TestLocalReportsWithoutProviders(t *testing.T) {
+	project := t.TempDir()
+	t.Chdir(project)
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+	t.Setenv("CRUSH_DISABLE_METRICS", "1")
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	require.NoError(t, os.WriteFile(filepath.Join(project, "crush.json"),
+		[]byte(`{"options":{"disable_default_providers":true}}`), 0o600))
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	t.Run("stats reads the empty database", func(t *testing.T) {
+		data := t.TempDir()
+		t.Setenv("CRUSH_DATA_DIR", data)
+		t.Cleanup(func() { require.NoError(t, db.Release(data)) })
+		require.EqualError(t, runStats(cmd, nil), "no data available: no sessions found in database")
+	})
+
+	previous := sessionListJSON
+	t.Cleanup(func() { sessionListJSON = previous })
+	sessionListJSON = true
+	for _, tc := range []struct{ name, mode string }{
+		{"local by default", ""},
+		{"explicitly local", "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := t.TempDir()
+			t.Setenv("CRUSH_DATA_DIR", data)
+			t.Setenv("CRUSH_CLIENT_SERVER", tc.mode)
+			conn, err := db.Connect(t.Context(), data)
+			require.NoError(t, err)
+			saved, err := session.NewService(db.New(conn), conn).Create(t.Context(), "Saved session")
+			require.NoError(t, db.Release(data))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, db.Release(data)) })
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			require.NoError(t, runSessionList(cmd, nil))
+			var list []sessionJSON
+			require.NoError(t, json.Unmarshal(out.Bytes(), &list))
+			require.Len(t, list, 1)
+			require.Equal(t, saved.ID, list[0].UUID)
+			require.Equal(t, saved.Title, list[0].Title)
+		})
+	}
+}
 
 func TestSessionSetupFromSubdirectoryUsesProjectDataDir(t *testing.T) {
 	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
@@ -33,7 +83,7 @@ func TestSessionSetupFromSubdirectoryUsesProjectDataDir(t *testing.T) {
 	t.Chdir(sub)
 
 	sessionListCmd.SetContext(t.Context())
-	_, svc, cleanup, err := sessionSetup(sessionListCmd)
+	_, svc, cleanup, err := sessionSetup(sessionListCmd, config.LoadForReporting)
 	require.NoError(t, err)
 	defer cleanup()
 

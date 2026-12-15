@@ -241,6 +241,15 @@ func migrateCatwalkV2Model(model map[string]any) bool {
 // Load loads the configuration from the default paths and returns a
 // ConfigStore that owns both the pure-data Config and all runtime state.
 func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigStore, error) {
+	return load(ctx, workingDir, dataDir, debug, true)
+}
+
+// LoadForReporting loads local settings without initializing model providers.
+func LoadForReporting(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigStore, error) {
+	return load(ctx, workingDir, dataDir, debug, false)
+}
+
+func load(ctx context.Context, workingDir, dataDir string, debug, withProviders bool) (*ConfigStore, error) {
 	// The CRUSH_DATA_DIR env var overrides the per-project data directory
 	// when no --data-dir flag is given. Relative paths resolve against the
 	// working directory, like the data_directory config option.
@@ -325,6 +334,13 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	if isAppleTerminal() {
 		slog.Warn("Detected Apple Terminal, enabling transparent mode")
 		assignIfNil(&cfg.Options.TUI.Transparent, true)
+	}
+
+	if !withProviders {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return store, nil
 	}
 
 	// Only an empty list is fatal: stale providers beat none.

@@ -2,11 +2,40 @@ package cmd
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMaybePrependStdin(t *testing.T) {
+	for _, tt := range []struct {
+		name, stdin, prompt, want string
+	}{
+		{"empty input", "", "", ""},
+		{"empty stdin with prompt", "", "summarize", "summarize"},
+		{"stdin with prompt", "file contents", "summarize", "file contents\n\nsummarize"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "stdin")
+			require.NoError(t, os.WriteFile(path, []byte(tt.stdin), 0o600))
+			file, err := os.Open(path)
+			require.NoError(t, err)
+			original := os.Stdin
+			os.Stdin = file
+			t.Cleanup(func() {
+				os.Stdin = original
+				require.NoError(t, file.Close())
+			})
+
+			got, err := MaybePrependStdin(tt.prompt)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
 
 func TestHasTerminal(t *testing.T) {
 	t.Parallel()

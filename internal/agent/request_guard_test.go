@@ -203,6 +203,29 @@ func TestRequestGuardModel_GenerateReportsTimeout(t *testing.T) {
 	require.Contains(t, err.Error(), "timed out after 10ms")
 }
 
+// TestWrapTimedOutBreaksCycle guards against a cyclic error chain: a
+// provider that reports the context cause hands this very sentinel back, and
+// linking the sentinel to itself makes every errors.Is/As walk of it, in
+// fantasy's retry classification and in our own, spin forever.
+func TestWrapTimedOutBreaksCycle(t *testing.T) {
+	t.Parallel()
+
+	timeoutErr := &requestTimeoutError{timeout: time.Minute, kind: timeoutIdle}
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(timeoutErr)
+
+	err := wrapTimedOut(ctx, fmt.Errorf("stream aborted: %w", context.Cause(ctx)))
+
+	terminated := make(chan bool, 1)
+	go func() { terminated <- errors.Is(err, context.DeadlineExceeded) }()
+	select {
+	case matched := <-terminated:
+		require.False(t, matched, "a timeout must not read as the caller giving up")
+	case <-time.After(2 * time.Second):
+		t.Fatal("errors.Is never returned: the error chain is cyclic")
+	}
+}
+
 func TestRequestGuardModel_StreamReportsTimeout(t *testing.T) {
 	t.Parallel()
 

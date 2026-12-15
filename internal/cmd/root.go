@@ -399,7 +399,7 @@ func clientServerMode(cmd *cobra.Command) (bool, *config.ConfigStore, error) {
 		if !useClientServer(cmd) {
 			return false, nil, nil
 		}
-		cwd, err := ResolveCwd(cmd)
+		cwd, err := resolveClientCwd(cmd)
 		if err != nil {
 			return false, nil, err
 		}
@@ -649,7 +649,7 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 	channels, _ := cmd.Flags().GetStringSlice("channels")
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 
-	cwd, err := ResolveCwd(cmd)
+	cwd, err := resolveClientCwd(cmd)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1561,6 +1561,30 @@ func resolveFlagPaths(cmd *cobra.Command) error {
 		return f.Replace(values)
 	}
 	return nil
+}
+
+// resolveClientCwd resolves --cwd for client/server mode. With the local
+// unix or npipe server it behaves like [ResolveCwd]: the directory must
+// exist and the client changes into it, since the TUI reads files relative
+// to its own working directory. A remote --host owns the path, so it is only
+// made absolute against the client's directory and never checked or entered.
+func resolveClientCwd(cmd *cobra.Command) (string, error) {
+	host, _ := cmd.Flags().GetString("host")
+	if hostURL, err := server.ParseHostURL(host); err == nil && (hostURL.Scheme == "unix" || hostURL.Scheme == "npipe") {
+		return ResolveCwd(cmd)
+	}
+	cwd, _ := cmd.Flags().GetString("cwd")
+	if cwd == "" {
+		var err error
+		if cwd, err = os.Getwd(); err != nil {
+			return "", fmt.Errorf("failed to get current working directory: %v", err)
+		}
+	}
+	abs, err := filepath.Abs(cwd)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve working directory: %v", err)
+	}
+	return abs, nil
 }
 
 func createDotCrushDir(dir string) error {

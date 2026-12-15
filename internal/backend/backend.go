@@ -38,6 +38,7 @@ var (
 	ErrAgentNotInitialized     = errors.New("agent coordinator not initialized")
 	ErrAgentBusy               = errors.New("agent is busy with a run")
 	ErrPathRequired            = errors.New("path is required")
+	ErrInvalidPath             = errors.New("invalid workspace path")
 	ErrInvalidPermissionAction = errors.New("invalid permission action")
 	ErrUnknownCommand          = errors.New("unknown command")
 	ErrInvalidClientID         = errors.New("invalid client_id")
@@ -458,6 +459,13 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	clientID, err := validateClientID(args.ClientID)
 	if err != nil {
 		return nil, proto.Workspace{}, err
+	}
+	// The path comes from the client, which cannot check it when this
+	// server runs on another machine.
+	if info, err := os.Stat(args.Path); err != nil {
+		return nil, proto.Workspace{}, fmt.Errorf("%w: %v", ErrInvalidPath, err)
+	} else if !info.IsDir() {
+		return nil, proto.Workspace{}, fmt.Errorf("%w: %s is not a directory", ErrInvalidPath, args.Path)
 	}
 
 	key, err := resolveWorkspaceKey(args.Path)

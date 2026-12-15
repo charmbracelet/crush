@@ -49,7 +49,7 @@ var ErrServerClosed = http.ErrServerClosed
 //
 // A relative unix socket path is made absolute against the current
 // directory, so the address keeps naming the same socket after the process
-// changes directory, as the client does for --cwd.
+// changes directory, as the client does for --cwd with a local server.
 func ParseHostURL(host string) (*url.URL, error) {
 	proto, addr, ok := strings.Cut(host, "://")
 	if !ok {

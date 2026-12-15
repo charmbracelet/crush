@@ -2339,6 +2339,7 @@ If not, please feel free to ignore. Again do not mention this message to the use
 	// every tool call to be followed by its results before any other
 	// message, and strict-adjacency providers (e.g. Kimi, DeepSeek) reject
 	// the request otherwise, permanently locking the session.
+	msgs = dedupeToolCalls(msgs)
 	knownToolCallIDs := make(map[string]struct{})
 	for _, m := range msgs {
 		if m.Role != message.Assistant {
@@ -2434,6 +2435,33 @@ If not, please feel free to ignore. Again do not mention this message to the use
 	}
 
 	return history, files
+}
+
+// dedupeToolCalls drops every tool call whose ID an earlier call already
+// used. Providers require unique call IDs, and a repeated one would be
+// answered twice in the history. Messages are copied, not mutated.
+func dedupeToolCalls(msgs []message.Message) []message.Message {
+	seen := make(map[string]struct{})
+	out := make([]message.Message, len(msgs))
+	for i, m := range msgs {
+		out[i] = m
+		if m.Role != message.Assistant {
+			continue
+		}
+		parts := make([]message.ContentPart, 0, len(m.Parts))
+		for _, part := range m.Parts {
+			if tc, ok := part.(message.ToolCall); ok {
+				if _, dup := seen[tc.ID]; dup {
+					slog.Warn("Dropping duplicate tool call", "session_id", m.SessionID, "tool_call_id", tc.ID)
+					continue
+				}
+				seen[tc.ID] = struct{}{}
+			}
+			parts = append(parts, part)
+		}
+		out[i].Parts = parts
+	}
+	return out
 }
 
 // filterDisabledMCPTools removes tools from MCP servers disabled via the

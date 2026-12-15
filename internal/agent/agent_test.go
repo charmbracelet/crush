@@ -1231,6 +1231,59 @@ func TestPreparePrompt_BundledResultsAcrossAssistants(t *testing.T) {
 		"each result must be emitted exactly once, next to its assistant")
 }
 
+func TestPreparePrompt_DedupesDuplicateToolCallIDs(t *testing.T) {
+	// A provider that reuses a tool call ID, within one assistant message or
+	// across turns, must not make the call or its result appear twice.
+	env := testEnv(t)
+	sa := testSessionAgent(env, nil, nil, "test prompt")
+	agent := sa.(*sessionAgent)
+
+	ctx := t.Context()
+	sess, err := env.sessions.Create(ctx, "test")
+	require.NoError(t, err)
+
+	create := func(role message.MessageRole, parts ...message.ContentPart) {
+		t.Helper()
+		_, err := env.messages.Create(ctx, sess.ID, message.CreateMessageParams{Role: role, Parts: parts})
+		require.NoError(t, err)
+	}
+	create(message.Assistant,
+		message.ToolCall{ID: "call_1", Name: "bash", Input: `{}`, Finished: true},
+		message.ToolCall{ID: "call_1", Name: "bash", Input: `{}`, Finished: true},
+	)
+	create(message.Tool,
+		message.ToolResult{ToolCallID: "call_1", Name: "bash", Content: "first"},
+		message.ToolResult{ToolCallID: "call_1", Name: "bash", Content: "second"},
+	)
+	create(message.Assistant,
+		message.ToolCall{ID: "call_1", Name: "bash", Input: `{}`, Finished: true},
+	)
+	create(message.Tool,
+		message.ToolResult{ToolCallID: "call_1", Name: "bash", Content: "third"},
+	)
+
+	msgs, err := env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+
+	history, _ := agent.preparePrompt(msgs, false, false)
+
+	requireToolCallAdjacency(t, history)
+
+	calls, results := 0, 0
+	for _, msg := range history {
+		for _, part := range msg.Content {
+			if _, ok := fantasy.AsMessagePart[fantasy.ToolCallPart](part); ok {
+				calls++
+			}
+			if _, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part); ok {
+				results++
+			}
+		}
+	}
+	require.Equal(t, 1, calls, "a repeated tool call ID must be sent once")
+	require.Equal(t, 1, results, "a repeated tool call ID must be answered once")
+}
+
 func TestPreparePrompt_DropsOrphanedToolResults(t *testing.T) {
 	// A tool result whose call is not in the history (e.g. the assistant
 	// message was cut off by a session summary) must be dropped instead of

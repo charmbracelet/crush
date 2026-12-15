@@ -70,7 +70,7 @@ func waitForDeleting(t *testing.T, impl *service, id string) {
 		defer impl.mu.Unlock()
 		p, ok := impl.pending[id]
 		return ok && p.deletion() == deleting
-	}, time.Second, time.Millisecond)
+	}, 5*time.Second, time.Millisecond)
 }
 
 // newTestService spins up a fresh in-memory message.Service backed by a
@@ -1317,11 +1317,21 @@ func TestDeleteDuringFinishedPublicationKeepsTombstone(t *testing.T) {
 	sess, err := session.NewService(q, conn).Create(t.Context(), "test")
 	require.NoError(t, err)
 
-	svc := NewService(q, WithDebounce(time.Hour))
+	// The Delete holds back its row removal until the publication has been
+	// read, because its own non-blocking publish would find the queue full
+	// and drop the DeletedEvent.
+	removeRow := make(chan struct{})
+	svc := NewService(&deleteHookQuerier{
+		Querier: q,
+		beforeDelete: func() error {
+			<-removeRow
+			return nil
+		},
+	}, WithDebounce(time.Hour))
 	impl := svc.(*service)
 	impl.Shutdown()
 	impl.Broker = pubsub.NewBrokerWithOptions[Message](1)
-	impl.SetMustDeliverTimeout(2 * time.Second)
+	impl.SetMustDeliverTimeout(30 * time.Second)
 
 	subCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -1336,10 +1346,14 @@ func TestDeleteDuringFinishedPublicationKeepsTombstone(t *testing.T) {
 	msg.AddFinish(FinishReasonEndTurn, "", "")
 	updated := make(chan error, 1)
 	go func() { updated <- svc.Update(t.Context(), msg) }()
+	// Once the write is recorded, a Delete can no longer suppress the
+	// publication, which then blocks on the full queue.
 	require.Eventually(t, func() bool {
-		stored, getErr := svc.Get(t.Context(), msg.ID)
-		return getErr == nil && stored.IsFinished()
-	}, time.Second, time.Millisecond)
+		impl.mu.Lock()
+		defer impl.mu.Unlock()
+		p, ok := impl.pending[msg.ID]
+		return ok && p.hasFlushed
+	}, 5*time.Second, time.Millisecond)
 
 	deleted := make(chan error, 1)
 	go func() { deleted <- svc.Delete(t.Context(), msg.ID) }()
@@ -1347,10 +1361,12 @@ func TestDeleteDuringFinishedPublicationKeepsTombstone(t *testing.T) {
 
 	// Reading releases the publication, and then the Delete runs.
 	for _, want := range []pubsub.EventType{
-		pubsub.CreatedEvent, pubsub.CreatedEvent, pubsub.UpdatedEvent, pubsub.DeletedEvent,
+		pubsub.CreatedEvent, pubsub.CreatedEvent, pubsub.UpdatedEvent,
 	} {
 		require.Equal(t, want, receive(t, sub).Type)
 	}
+	close(removeRow)
+	require.Equal(t, pubsub.DeletedEvent, receive(t, sub).Type)
 	require.NoError(t, receive(t, updated))
 	require.NoError(t, receive(t, deleted))
 

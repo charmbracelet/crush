@@ -531,6 +531,32 @@ func TestBackgroundShellManager_Scoped(t *testing.T) {
 	require.Equal(t, 1, manager.Running(theirs))
 }
 
+// TestBackgroundShellManager_JobsKeepStartOrderOnEqualTimes guards that jobs
+// started within one clock tick, as on Windows, still list in start order.
+func TestBackgroundShellManager_JobsKeepStartOrderOnEqualTimes(t *testing.T) {
+	t.Parallel()
+
+	manager := newBackgroundShellManager()
+	now := time.Now()
+	var want []*BackgroundShell
+	for i := range 20 {
+		track(manager, fmt.Sprintf("%03X", i), 0)
+		job := manager.shells[fmt.Sprintf("%03X", i)]
+		job.StartedAt = now
+		job.seq = uint64(i)
+		job.background.Store(true)
+		want = append(want, job)
+	}
+
+	for range 20 {
+		got := manager.Jobs(JobScope{})
+		require.Len(t, got, len(want))
+		for i := range want {
+			require.Same(t, want[i], got[i])
+		}
+	}
+}
+
 // stubbornCommand outlives a cancel until the SIGKILL after the grace
 // period. It must be a real process: the in-process sleep ends at once.
 const stubbornCommand = `sh -c 'trap "" INT; exec sleep 31'`

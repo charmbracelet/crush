@@ -132,8 +132,8 @@ func TestCrushLogs_EmptyFile(t *testing.T) {
 	t.Parallel()
 	tempDir := t.TempDir()
 	logFile := filepath.Join(tempDir, "crush.log")
-	_, err := os.Create(logFile)
-	require.NoError(t, err)
+	// Don't leave a handle open: Windows can't remove an open file on cleanup.
+	require.NoError(t, os.WriteFile(logFile, nil, 0o644))
 
 	result := runCrushLogs(logFile, CrushLogsParams{Lines: 50})
 	require.Contains(t, result, "Log file is empty")

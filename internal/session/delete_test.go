@@ -120,15 +120,20 @@ func TestDeleteCoalescesReclaims(t *testing.T) {
 func TestCloseStopsPendingReclaim(t *testing.T) {
 	t.Parallel()
 	dataDir, svc, q := newReclaimTestService(t)
-	svc.reclaimInterval = 500 * time.Millisecond
+	// Long enough that the second delete always finds the first reclaim
+	// within the interval, however slowly the file system deletes.
+	svc.reclaimInterval = time.Hour
 
 	first := fillSession(t, svc, q, "first")
 	second := fillSession(t, svc, q, "second")
 	require.NoError(t, svc.Delete(t.Context(), first))
 	require.NoError(t, svc.Delete(t.Context(), second))
+	require.NotNil(t, svc.reclaimTimer, "the second delete must leave a reclaim pending")
 	svc.Close()
+	require.Nil(t, svc.reclaimTimer, "closing must stop the pending reclaim")
 
-	time.Sleep(time.Second)
+	// A timer that fired before Close stopped it runs its reclaim anyway.
+	svc.reclaimLater()
 	require.Greater(t, dbSize(t, dataDir), int64(1<<20), "a closed service must not reclaim")
 }
 

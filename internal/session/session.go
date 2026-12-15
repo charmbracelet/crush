@@ -264,6 +264,9 @@ func (s *service) reclaimLater() {
 	defer s.reclaimMu.Unlock()
 
 	s.reclaimTimer = nil
+	if s.closed {
+		return
+	}
 	s.reclaimLocked(context.Background())
 }
 

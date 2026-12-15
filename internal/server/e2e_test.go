@@ -376,8 +376,12 @@ func TestE2E_TwoClientsReceiveSameMessage(t *testing.T) {
 	// streams attach, the detach grace the window after they drop.
 	// The pooled DB connection is only released once the last hold
 	// expires, and Windows cannot remove the temp data directory
-	// while that connection is still open.
-	h.backend.SetCreateGrace(200 * time.Millisecond)
+	// while that connection is still open. The create grace must
+	// outlast the second POST and both attaches on a slow runner: if
+	// it expires first, the workspace is torn down and the second POST
+	// creates a new one. Attaching replaces it with the detach grace,
+	// so it adds nothing to cleanup.
+	h.backend.SetCreateGrace(5 * time.Second)
 	h.backend.SetDetachGrace(200 * time.Millisecond)
 
 	ctx, cancel := context.WithCancel(t.Context())

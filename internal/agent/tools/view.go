@@ -2,11 +2,16 @@ package tools
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	_ "embed"
 	"errors"
 	"fmt"
 	"html/template"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"io/fs"
 	"net/http"
@@ -24,6 +29,7 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/skills"
+	_ "golang.org/x/image/webp"
 )
 
 //go:embed view.md.tpl
@@ -216,6 +222,12 @@ func NewViewTool(
 				// on mismatch, so prefer the sniffed type whenever
 				// it identifies a supported image format.
 				mimeType = sniffImageMimeType(imageData, mimeType)
+
+				// A corrupt image that reaches the history is rejected by
+				// the provider on every later request, so refuse it here.
+				if _, _, decodeErr := image.Decode(bytes.NewReader(imageData)); decodeErr != nil {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is corrupt or not a valid image: %s", decodeErr)), nil
+				}
 
 				return fantasy.NewImageResponse(imageData, mimeType), nil
 			}

@@ -1,9 +1,12 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -171,6 +174,47 @@ func TestViewToolBlocksOversizedImages(t *testing.T) {
 
 	require.True(t, resp.IsError)
 	require.Contains(t, resp.Content, "Image file is too large")
+}
+
+func TestViewToolImageValidation(t *testing.T) {
+	t.Parallel()
+
+	var valid bytes.Buffer
+	require.NoError(t, png.Encode(&valid, image.NewRGBA(image.Rect(0, 0, 8, 8))))
+
+	tests := []struct {
+		name    string
+		data    []byte
+		wantErr bool
+	}{
+		{"valid png", valid.Bytes(), false},
+		{"truncated png", valid.Bytes()[:valid.Len()/2], true},
+		{"png header only", valid.Bytes()[:8], true},
+		{"garbage", []byte(strings.Repeat("a", 64)), true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			workingDir := t.TempDir()
+			filePath := filepath.Join(workingDir, "img.png")
+			require.NoError(t, os.WriteFile(filePath, tc.data, 0o644))
+
+			tool := newViewToolForTest(workingDir)
+			ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+			ctx = context.WithValue(ctx, SupportsImagesContextKey, true)
+			resp := runViewTool(t, tool, ctx, ViewParams{FilePath: filePath})
+
+			if tc.wantErr {
+				require.Equal(t, "text", resp.Type)
+				require.True(t, resp.IsError)
+				require.Contains(t, resp.Content, "corrupt")
+				return
+			}
+			require.Equal(t, "image", resp.Type)
+			require.False(t, resp.IsError)
+		})
+	}
 }
 
 func TestReadTextFileEnforcesMaxContentSize(t *testing.T) {

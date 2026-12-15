@@ -3,6 +3,8 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -17,10 +19,12 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/crush/internal/oauth"
+	mcpoauth "github.com/charmbracelet/crush/internal/oauth/mcp"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
+	"golang.org/x/oauth2"
 )
 
 // shellResolverWithPath builds a shell resolver whose env carries PATH
@@ -1042,4 +1046,34 @@ func TestCreateSession_StdioLifetime(t *testing.T) {
 		require.Error(t, err)
 		require.Nil(t, sess)
 	})
+}
+
+func TestIsOAuthInitErr(t *testing.T) {
+	t.Parallel()
+
+	retrieveErr := func(code, desc string) error {
+		return &oauth2.RetrieveError{ErrorCode: code, ErrorDescription: desc}
+	}
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"invalid_grant", retrieveErr("invalid_grant", ""), true},
+		{"invalid_client", retrieveErr("invalid_client", ""), true},
+		{"unauthorized_client", retrieveErr("unauthorized_client", "refresh_token is invalid"), true},
+		{"wrapped unauthorized_client", fmt.Errorf("calling \"initialize\": %w", retrieveErr("unauthorized_client", "refresh_token is invalid")), true},
+		{"unauthorized_client string", errors.New(`oauth2: "unauthorized_client" "refresh_token is invalid"`), true},
+		{"invalid_grant string", errors.New(`oauth2: "invalid_grant"`), true},
+		{"no token", errors.New("no token available"), true},
+		{"interactive required", mcpoauth.ErrInteractiveAuthRequired, true},
+		{"server error", retrieveErr("server_error", ""), false},
+		{"unrelated", errors.New("connection refused"), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, isOAuthInitErr(tt.err))
+		})
+	}
 }

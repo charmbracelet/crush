@@ -114,7 +114,7 @@ func (t *Trust) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	header := baseStyle.Render("Trust project configuration?")
 
 	dangerStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("1")).Bold(true)
-	descText := "This project contains config files that Crush has not seen before or that have changed. These configs can define providers, MCP servers, hooks, and other settings. This is " + dangerStyle.Render("potentially dangerous") + "."
+	descText := "This project contains config files or plugins that Crush has not seen before or that have changed. They can run shell commands and define providers, MCP servers, hooks, and other settings. This is " + dangerStyle.Render("potentially dangerous") + "."
 	desc := hintStyle.Width(contentWidth).Render(descText)
 
 	var fileList strings.Builder

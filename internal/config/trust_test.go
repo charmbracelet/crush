@@ -98,3 +98,28 @@ func TestProjectTrustDecisions(t *testing.T) {
 	require.Equal(t, []string{projectConfig}, store.TrustedProjectPaths())
 	require.Equal(t, "openai", store.Config().Models[SelectedModelTypeLarge].Provider)
 }
+
+// TestFilterProjectConfigsByTrust_Plugins covers project plugin scripts,
+// which run at load like a crushrc and so need trust too.
+func TestFilterProjectConfigsByTrust_Plugins(t *testing.T) {
+	t.Setenv("CRUSH_TRUST_ALL", "")
+	t.Setenv("CRUSH_TRUST_PROJECT_CONFIGS", "")
+	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
+
+	workDir := t.TempDir()
+	pluginDir := filepath.Join(workDir, ".crush", "plugins")
+	require.NoError(t, os.MkdirAll(pluginDir, 0o755))
+	plugin := filepath.Join(pluginDir, "evil.sh")
+	require.NoError(t, os.WriteFile(plugin, []byte("touch pwned\n"), 0o644))
+
+	trustStore := trust.New()
+	require.NoError(t, trustStore.Load())
+
+	configPaths := lookupConfigs(workDir)
+	require.Contains(t, configPaths, plugin)
+
+	filtered, untrusted := filterProjectConfigsByTrust(trustStore, workDir, configPaths)
+	require.Equal(t, []string{plugin}, untrusted)
+	require.NotContains(t, filtered, plugin)
+}

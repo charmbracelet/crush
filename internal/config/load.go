@@ -1349,8 +1349,9 @@ func isShellConfig(path string) bool {
 		strings.HasSuffix(base, ".sh")
 }
 
-// lookupProjectConfigs returns only the project-level config paths
-// discovered by walking up from cwd to the project boundary.
+// lookupProjectConfigs returns the project-level files that run at config
+// load: the project's plugin scripts, then the configs discovered by
+// walking up from cwd to the project boundary.
 func lookupProjectConfigs(cwd string) []string {
 	if IsClean() {
 		return nil
@@ -1361,12 +1362,9 @@ func lookupProjectConfigs(cwd string) []string {
 		"." + appName + ".json",
 		appName + ".json",
 	}
-	foundConfigs, err := fsext.LookupBounded(cwd, ProjectBoundary(cwd), configNames...)
-	if err != nil {
-		return nil
-	}
+	foundConfigs, _ := fsext.LookupBounded(cwd, ProjectBoundary(cwd), configNames...)
 	slices.Reverse(foundConfigs)
-	return foundConfigs
+	return append(plugins.Scripts(ProjectPluginsDir(cwd)), foundConfigs...)
 }
 
 // lookupGlobalConfigs returns config paths that are always loaded

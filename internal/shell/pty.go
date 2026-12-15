@@ -613,12 +613,14 @@ func (s *InteractiveSession) waitLoop() {
 		s.cancel()
 	}
 
+	// Nothing can be sent to an exited child: release the PTY and the
+	// input goroutines before reporting the exit, so a session that is done
+	// refuses input instead of dropping it. The emulator stays readable for
+	// the transcript.
+	_ = s.Close()
+
 	close(s.done)
 	s.signalDirty()
-
-	// Nothing can be sent to an exited child: release the PTY and the
-	// input goroutines. The emulator stays readable for the transcript.
-	_ = s.Close()
 }
 
 // signalDirty wakes the UI without blocking the PTY reader: renderable

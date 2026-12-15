@@ -212,7 +212,7 @@ lsp add typescript --command typescript-language-server --args --stdio
 ### hooks
 
 ```bash
-hook add <event> --command CMD [--name NAME] [--matcher REGEX] [--timeout N]
+hook add <event> --command CMD [--name NAME] [--matcher REGEX] [--timeout N] [--on-error allow|deny]
 hook remove <event> [--name NAME]    # alias: rm; without --name clears the event
 ```
 

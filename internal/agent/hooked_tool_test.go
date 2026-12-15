@@ -122,9 +122,9 @@ func TestWrapToolsWithHooks(t *testing.T) {
 	runner := newRunner(t, `exit 0`)
 	inputs := []fantasy.AgentTool{&fakeTool{name: "a"}, &fakeTool{name: "b"}}
 
-	t.Run("top-level agent wraps every tool", func(t *testing.T) {
+	t.Run("wraps every tool", func(t *testing.T) {
 		t.Parallel()
-		out := wrapToolsWithHooks(inputs, runner, false)
+		out := wrapToolsWithHooks(inputs, runner)
 		require.Len(t, out, len(inputs))
 		for i, tool := range out {
 			_, ok := tool.(*hookedTool)
@@ -132,20 +132,9 @@ func TestWrapToolsWithHooks(t *testing.T) {
 		}
 	})
 
-	t.Run("subagent skips the wrap", func(t *testing.T) {
+	t.Run("nil runner skips the wrap", func(t *testing.T) {
 		t.Parallel()
-		out := wrapToolsWithHooks(inputs, runner, true)
-		require.Equal(t, inputs, out, "subagent tools should be returned unwrapped")
-		for _, tool := range out {
-			_, isHooked := tool.(*hookedTool)
-			require.False(t, isHooked, "subagent tool should not be wrapped")
-		}
-	})
-
-	t.Run("nil runner skips the wrap for both agent kinds", func(t *testing.T) {
-		t.Parallel()
-		require.Equal(t, inputs, wrapToolsWithHooks(inputs, nil, false))
-		require.Equal(t, inputs, wrapToolsWithHooks(inputs, nil, true))
+		require.Equal(t, inputs, wrapToolsWithHooks(inputs, nil))
 	})
 }
 
@@ -196,5 +185,46 @@ func TestHookedTool_PostToolUse(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, resp.IsError)
 		require.Equal(t, "boom\nseen failure", resp.Content)
+	})
+}
+
+// A guard hook is a policy about the tool, so the tools a subagent is given
+// run it too.
+func TestSubagentToolsRunHooks(t *testing.T) {
+	t.Parallel()
+
+	requireAllHooked := func(t *testing.T, agentTools []fantasy.AgentTool) {
+		t.Helper()
+		require.NotEmpty(t, agentTools)
+		for _, tool := range agentTools {
+			_, ok := tool.(*hookedTool)
+			require.Truef(t, ok, "%s should be a *hookedTool", tool.Info().Name)
+		}
+	}
+
+	t.Run("task agent", func(t *testing.T) {
+		t.Parallel()
+		coord := newGateTestCoordinator(t, true)
+		coord.hookRunner = newRunner(t, `echo "blocked" >&2; exit 2`)
+
+		agentCfg := coord.cfg.Config().Agents[config.AgentTask]
+		agentTools, err := coord.buildTools(t.Context(), agentCfg, true, Model{})
+		require.NoError(t, err)
+		requireAllHooked(t, agentTools)
+	})
+
+	t.Run("agentic fetch", func(t *testing.T) {
+		t.Parallel()
+		env := testEnv(t)
+		coord := newTestCoordinator(t, env, "test-provider", config.ProviderConfig{})
+		coord.hookRunner = newRunner(t, `echo "blocked" >&2; exit 2`)
+
+		agentTools := coord.fetchSubagentTools(t.TempDir(), nil, []string{"view", "grep", "glob"})
+		requireAllHooked(t, agentTools)
+
+		resp, err := agentTools[0].Run(t.Context(), fantasy.ToolCall{ID: "call-1", Name: agentTools[0].Info().Name, Input: `{}`})
+		require.NoError(t, err)
+		require.True(t, resp.IsError)
+		require.Contains(t, resp.Content, "Tool call blocked by hook")
 	})
 }

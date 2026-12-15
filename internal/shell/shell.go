@@ -501,6 +501,26 @@ func CheckCommand(command string, blockFuncs []BlockFunc) CommandCheck {
 					result.Wrappers = append(result.Wrappers, args)
 				}
 			}
+			// The script a shell is handed is checked like the line itself.
+			if inner, _, _ := ResolveArgv(args); len(inner) > 0 {
+				if body, ok := shellBody(inner); ok {
+					sub := CheckCommand(body, blockFuncs)
+					for _, name := range sub.Names {
+						if !slices.Contains(result.Names, name) {
+							result.Names = append(result.Names, name)
+						}
+					}
+					for _, wrapper := range sub.Wrappers {
+						if !slices.ContainsFunc(result.Wrappers, func(a []string) bool { return slices.Equal(a, wrapper) }) {
+							result.Wrappers = append(result.Wrappers, wrapper)
+						}
+					}
+					result.wrapperReason = cmp.Or(result.wrapperReason, sub.wrapperReason)
+					if !sub.Matched {
+						vague = cmp.Or(vague, sub.Reason)
+					}
+				}
+			}
 		case *syntax.Redirect:
 			// Process substitutions in redirect position (cmd > >(...),
 			// cmd < <(...)) hang off the redirect word rather than a call

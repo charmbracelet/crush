@@ -1477,7 +1477,10 @@ func shouldEnableMetrics(cfg *config.Config) bool {
 	return true
 }
 
-func MaybePrependStdin(prompt string) (string, error) {
+// MaybePrependStdin prepends piped or redirected stdin to prompt. Reading
+// stops when ctx is done, so a signal still ends a run whose stdin is a pipe
+// that never closes.
+func MaybePrependStdin(ctx context.Context, prompt string) (string, error) {
 	if term.IsTerminal(os.Stdin.Fd()) {
 		return prompt, nil
 	}
@@ -1489,11 +1492,38 @@ func MaybePrependStdin(prompt string) (string, error) {
 	if fi.Mode()&os.ModeNamedPipe == 0 && !fi.Mode().IsRegular() {
 		return prompt, nil
 	}
-	bts, err := io.ReadAll(os.Stdin)
+	bts, err := readAllContext(ctx, os.Stdin)
 	if err != nil {
 		return prompt, err
 	}
 	return string(bts) + "\n\n" + prompt, nil
+}
+
+// readAllContext is io.ReadAll that gives up when ctx is done. A blocked Read
+// on a pipe cannot be interrupted, so it is left behind in its goroutine;
+// callers are expected to exit soon after.
+func readAllContext(ctx context.Context, r io.Reader) ([]byte, error) {
+	type result struct {
+		bts []byte
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		bts, err := io.ReadAll(r)
+		ch <- result{bts, err}
+	}()
+	hint := time.NewTimer(3 * time.Second)
+	defer hint.Stop()
+	for {
+		select {
+		case res := <-ch:
+			return res.bts, res.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-hint.C:
+			fmt.Fprintln(os.Stderr, "Waiting for stdin to close. Use < /dev/null to run without stdin.")
+		}
+	}
 }
 
 // resolveWorkspaceSessionID resolves a session ID that may be a full

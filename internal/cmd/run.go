@@ -41,6 +41,9 @@ crush run "Guess my 5 favorite Pokémon"
 # Pipe input from stdin
 curl https://charm.land | crush run "Summarize this website"
 
+# Run with only the prompt arguments, even if stdin is an open pipe
+crush run --no-stdin "Generate a README for this project"
+
 # Read from a file
 crush run "What is this code doing?" <<< prrr.go
 
@@ -69,6 +72,7 @@ crush run --continue "Follow up on your last response"
 		var (
 			quiet, _           = cmd.Flags().GetBool("quiet")
 			verbose, _         = cmd.Flags().GetBool("verbose")
+			noStdin, _         = cmd.Flags().GetBool("no-stdin")
 			largeModel, _      = cmd.Flags().GetString("model")
 			smallModel, _      = cmd.Flags().GetString("small-model")
 			reasoningEffort, _ = cmd.Flags().GetString("reasoning-effort")
@@ -82,10 +86,13 @@ crush run --continue "Follow up on your last response"
 
 		prompt := strings.Join(args, " ")
 
-		prompt, err := MaybePrependStdin(prompt)
-		if err != nil {
-			slog.Error("Failed to read from stdin", "error", err)
-			return err
+		if !noStdin {
+			var err error
+			prompt, err = MaybePrependStdin(prompt)
+			if err != nil {
+				slog.Error("Failed to read from stdin", "error", err)
+				return err
+			}
 		}
 
 		if prompt == "" {
@@ -183,6 +190,7 @@ crush run --continue "Follow up on your last response"
 func init() {
 	runCmd.Flags().BoolP("quiet", "q", false, "Hide spinner")
 	runCmd.Flags().BoolP("verbose", "v", false, "Show logs")
+	runCmd.Flags().Bool("no-stdin", false, "Ignore stdin and use only the prompt arguments")
 	runCmd.Flags().StringP("model", "m", "", "Model to use. Accepts 'model' or 'provider/model' to disambiguate models with the same name across providers")
 	runCmd.Flags().String("small-model", "", "Small model to use. If not provided, uses the default small model for the provider")
 	runCmd.Flags().String("reasoning-effort", "", "Reasoning effort for the model (e.g. low, medium, high). Levels depend on the model; unsupported values are rejected with the accepted values listed")

@@ -124,6 +124,67 @@ func TestFilterProjectConfigsByTrust_Plugins(t *testing.T) {
 	require.NotContains(t, filtered, plugin)
 }
 
+// TestFilterProjectConfigsByTrust_Disabled covers turning project configs
+// off from the environment or a global config, and that disabling beats
+// auto-trust.
+func TestFilterProjectConfigsByTrust_Disabled(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env    string
+		global string
+	}{
+		"env":                  {env: "false"},
+		"global config":        {global: `{"options":{"trust_project_configs":false}}`},
+		"env beats auto trust": {env: "0", global: `{"options":{"auto_trust_all":true}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("CRUSH_TRUST_ALL", "")
+			t.Setenv("CRUSH_TRUST_PROJECT_CONFIGS", tc.env)
+			t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+			globalDir := t.TempDir()
+			t.Setenv("CRUSH_GLOBAL_CONFIG", globalDir)
+			if tc.global != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(globalDir, "crush.json"), []byte(tc.global), 0o644))
+			}
+
+			workDir := t.TempDir()
+			projectConfig := filepath.Join(workDir, "crush.json")
+			require.NoError(t, os.WriteFile(projectConfig, []byte(`{"options":{}}`), 0o644))
+
+			trustStore := trust.New()
+			require.NoError(t, trustStore.Load())
+
+			filtered, untrusted := filterProjectConfigsByTrust(trustStore, workDir, lookupConfigs(workDir))
+			require.Empty(t, untrusted, "a disabled project config is never prompted for")
+			require.NotContains(t, filtered, projectConfig)
+			require.Empty(t, trustStore.TrustedPaths([]string{projectConfig}))
+		})
+	}
+}
+
+// TestLoad_ProjectConfigsDisabledSkipsProjectFiles covers the hard-off
+// mode also skipping the project's context files and skills.
+func TestLoad_ProjectConfigsDisabledSkipsProjectFiles(t *testing.T) {
+	t.Setenv("CRUSH_TRUST_ALL", "")
+	t.Setenv("CRUSH_TRUST_PROJECT_CONFIGS", "false")
+	dataDir := t.TempDir()
+	t.Setenv("CRUSH_GLOBAL_DATA", dataDir)
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
+	resetProviderState()
+	t.Cleanup(resetProviderState)
+
+	workDir := t.TempDir()
+	store, err := Load(t.Context(), workDir, dataDir, false)
+	require.NoError(t, err)
+
+	opts := store.Config().Options
+	require.Empty(t, opts.ContextPaths)
+	for _, dir := range ProjectSkillsDir(workDir) {
+		require.NotContains(t, opts.SkillsPaths, dir)
+	}
+	require.NotNil(t, opts.AutoLSP)
+	require.False(t, *opts.AutoLSP)
+}
+
 // TestLoadExperimental_SkipsUntrustedProjectConfig covers the early config
 // read for client/server mode, which must not run untrusted project
 // configs either.

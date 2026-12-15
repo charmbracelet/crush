@@ -123,3 +123,21 @@ func TestFilterProjectConfigsByTrust_Plugins(t *testing.T) {
 	require.Equal(t, []string{plugin}, untrusted)
 	require.NotContains(t, filtered, plugin)
 }
+
+// TestLoadExperimental_SkipsUntrustedProjectConfig covers the early config
+// read for client/server mode, which must not run untrusted project
+// configs either.
+func TestLoadExperimental_SkipsUntrustedProjectConfig(t *testing.T) {
+	t.Setenv("CRUSH_TRUST_ALL", "")
+	t.Setenv("CRUSH_TRUST_PROJECT_CONFIGS", "")
+	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
+
+	workDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(workDir, "crush.json"),
+		[]byte(`{"options":{"experimental":{"client_server":true}}}`), 0o644))
+
+	opts, err := LoadExperimental(t.Context(), workDir)
+	require.NoError(t, err)
+	require.False(t, opts.GetClientServer())
+}

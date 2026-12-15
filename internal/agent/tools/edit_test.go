@@ -22,6 +22,15 @@ func (m *mockEditFileTracker) RecordRead(ctx context.Context, sessionID, path st
 	m.reads = append(m.reads, path)
 }
 
+func (m *mockEditFileTracker) RecordReadVersion(ctx context.Context, sessionID, path string, info os.FileInfo) {
+	m.RecordRead(ctx, sessionID, path)
+}
+
+func (m *mockEditFileTracker) ReadStatus(ctx context.Context, sessionID, path string, info os.FileInfo) (time.Time, bool) {
+	at := m.LastReadTime(ctx, sessionID, path)
+	return at, !at.IsZero() && !info.ModTime().Truncate(time.Second).After(at)
+}
+
 func (m *mockEditFileTracker) LastReadTime(ctx context.Context, sessionID, path string) time.Time {
 	return m.lastRead
 }

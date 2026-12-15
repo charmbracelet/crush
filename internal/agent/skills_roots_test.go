@@ -19,6 +19,15 @@ import (
 
 type noopFileTracker struct{}
 
+func (m noopFileTracker) RecordReadVersion(ctx context.Context, sessionID, path string, info os.FileInfo) {
+	m.RecordRead(ctx, sessionID, path)
+}
+
+func (m noopFileTracker) ReadStatus(ctx context.Context, sessionID, path string, info os.FileInfo) (time.Time, bool) {
+	at := m.LastReadTime(ctx, sessionID, path)
+	return at, !at.IsZero() && !info.ModTime().Truncate(time.Second).After(at)
+}
+
 func (noopFileTracker) RecordRead(context.Context, string, string) {}
 
 func (noopFileTracker) LastReadTime(context.Context, string, string) time.Time { return time.Time{} }

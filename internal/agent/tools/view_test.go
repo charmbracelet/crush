@@ -259,6 +259,15 @@ type mockFileTracker struct{}
 
 func (m mockFileTracker) RecordRead(ctx context.Context, sessionID, path string) {}
 
+func (m mockFileTracker) RecordReadVersion(ctx context.Context, sessionID, path string, info os.FileInfo) {
+	m.RecordRead(ctx, sessionID, path)
+}
+
+func (m mockFileTracker) ReadStatus(ctx context.Context, sessionID, path string, info os.FileInfo) (time.Time, bool) {
+	at := m.LastReadTime(ctx, sessionID, path)
+	return at, !at.IsZero() && !info.ModTime().Truncate(time.Second).After(at)
+}
+
 func (m mockFileTracker) LastReadTime(ctx context.Context, sessionID, path string) time.Time {
 	return time.Time{}
 }

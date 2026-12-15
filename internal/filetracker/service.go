@@ -3,8 +3,10 @@ package filetracker
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -15,6 +17,10 @@ import (
 type Service interface {
 	// RecordRead records when a file was read.
 	RecordRead(ctx context.Context, sessionID, path string)
+	RecordReadVersion(ctx context.Context, sessionID, path string, info os.FileInfo)
+
+	// ReadStatus returns the last read time and whether the observed version still matches.
+	ReadStatus(ctx context.Context, sessionID, path string, current os.FileInfo) (time.Time, bool)
 
 	// LastReadTime returns when a file was last read.
 	// Returns zero time if never read.
@@ -41,9 +47,25 @@ func NewService(q *db.Queries, workingDir string) Service {
 
 // RecordRead records when a file was read.
 func (s *service) RecordRead(ctx context.Context, sessionID, path string) {
+	name := path
+	if !filepath.IsAbs(name) {
+		name = filepath.Join(s.workingDir, name)
+	}
+	info, _ := os.Stat(name)
+	s.RecordReadVersion(ctx, sessionID, path, info)
+}
+
+func (s *service) RecordReadVersion(ctx context.Context, sessionID, path string, info os.FileInfo) {
+	var mtime, size sql.NullInt64
+	if info != nil {
+		mtime = sql.NullInt64{Int64: info.ModTime().UnixNano(), Valid: true}
+		size = sql.NullInt64{Int64: info.Size(), Valid: true}
+	}
 	if err := s.q.RecordFileRead(ctx, db.RecordFileReadParams{
 		SessionID: sessionID,
 		Path:      s.relpath(path),
+		MtimeNs:   mtime,
+		SizeBytes: size,
 	}); err != nil {
 		slog.Error("Error recording file read", "error", err, "file", path)
 	}
@@ -52,15 +74,27 @@ func (s *service) RecordRead(ctx context.Context, sessionID, path string) {
 // LastReadTime returns when a file was last read.
 // Returns zero time if never read.
 func (s *service) LastReadTime(ctx context.Context, sessionID, path string) time.Time {
+	at, _ := s.ReadStatus(ctx, sessionID, path, nil)
+	return at
+}
+
+func (s *service) ReadStatus(ctx context.Context, sessionID, path string, current os.FileInfo) (time.Time, bool) {
 	readFile, err := s.q.GetFileRead(ctx, db.GetFileReadParams{
 		SessionID: sessionID,
 		Path:      s.relpath(path),
 	})
 	if err != nil {
-		return time.Time{}
+		return time.Time{}, false
 	}
-
-	return time.Unix(readFile.ReadAt, 0)
+	at := time.Unix(readFile.ReadAt, 0)
+	if current == nil {
+		return at, false
+	}
+	if !readFile.MtimeNs.Valid || !readFile.SizeBytes.Valid {
+		// Keep the previous check for reads recorded before the migration.
+		return at, !current.ModTime().Truncate(time.Second).After(at)
+	}
+	return at, current.ModTime().UnixNano() == readFile.MtimeNs.Int64 && current.Size() == readFile.SizeBytes.Int64
 }
 
 func (s *service) relpath(path string) string {

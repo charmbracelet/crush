@@ -249,7 +249,7 @@ func NewViewTool(
 			}
 			output += "\n</file>\n"
 			output += getDiagnostics(filePath, lspManager)
-			filetracker.RecordRead(ctx, sessionID, filePath)
+			filetracker.RecordReadVersion(ctx, sessionID, filePath, fileInfo)
 
 			meta := ViewResponseMetadata{
 				FilePath: filePath,

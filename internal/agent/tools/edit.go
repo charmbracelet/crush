@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/aymanbagabas/go-udiff"
 	"github.com/charmbracelet/crush/internal/diff"
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/filetracker"
@@ -282,32 +283,32 @@ func commitFileChange(edit editContext, sessionID, filePath, oldContent, newCont
 	return nil
 }
 
-func loadExistingFile(edit editContext, filePath, sessionError string) (sessionID, oldContent string, isCrlf bool, resp fantasy.ToolResponse, err error) {
+func loadExistingFile(edit editContext, filePath, sessionError string) (sessionID, rawContent, oldContent string, resp fantasy.ToolResponse, err error) {
 	fileInfo, err := os.Stat(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", "", false, fantasy.NewTextErrorResponse(fmt.Sprintf("file not found: %s", filePath)), nil
+			return "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("file not found: %s", filePath)), nil
 		}
-		return "", "", false, fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to access file: %s", err)), nil
+		return "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to access file: %s", err)), nil
 	}
 
 	if fileInfo.IsDir() {
-		return "", "", false, fantasy.NewTextErrorResponse(fmt.Sprintf("path is a directory, not a file: %s", filePath)), nil
+		return "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("path is a directory, not a file: %s", filePath)), nil
 	}
 
 	sessionID = GetSessionFromContext(edit.ctx)
 	if sessionID == "" {
-		return "", "", false, fantasy.ToolResponse{}, fmt.Errorf("%s", sessionError)
+		return "", "", "", fantasy.ToolResponse{}, fmt.Errorf("%s", sessionError)
 	}
 
 	lastRead := edit.filetracker.LastReadTime(edit.ctx, sessionID, filePath)
 	if lastRead.IsZero() {
-		return "", "", false, fantasy.NewTextErrorResponse("you must read the file before editing it. Use the View tool first"), nil
+		return "", "", "", fantasy.NewTextErrorResponse("you must read the file before editing it. Use the View tool first"), nil
 	}
 
 	modTime := fileInfo.ModTime().Truncate(time.Second)
 	if modTime.After(lastRead) {
-		return "", "", false, fantasy.NewTextErrorResponse(
+		return "", "", "", fantasy.NewTextErrorResponse(
 			fmt.Sprintf(
 				"file %s has been modified since it was last read (mod time: %s, last read: %s)",
 				filePath, modTime.Format(time.RFC3339), lastRead.Format(time.RFC3339),
@@ -317,15 +318,66 @@ func loadExistingFile(edit editContext, filePath, sessionError string) (sessionI
 
 	content, err := os.ReadFile(filePath)
 	if err != nil {
-		return "", "", false, fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to read file: %s", err)), nil
+		return "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to read file: %s", err)), nil
 	}
 
-	oldContent, isCrlf = fsext.ToUnixLineEndings(string(content))
-	return sessionID, oldContent, isCrlf, fantasy.ToolResponse{}, nil
+	rawContent = string(content)
+	oldContent, _ = fsext.ToUnixLineEndings(rawContent)
+	return sessionID, rawContent, oldContent, fantasy.ToolResponse{}, nil
+}
+
+// restoreLineEndings returns newContent, an edit of oldContent (the LF
+// normalized form of raw), with the line endings of raw put back. Lines that
+// the edit left alone keep their exact ending. Lines it rewrote keep the
+// ending of the line they replace, and added lines take the ending that most
+// of raw uses.
+func restoreLineEndings(raw, oldContent, newContent string) string {
+	crlf := strings.Count(raw, "\r\n")
+	if crlf == 0 {
+		return newContent
+	}
+	lf := strings.Count(raw, "\n")
+	if crlf == lf {
+		windows, _ := fsext.ToWindowsLineEndings(newContent)
+		return windows
+	}
+
+	majority := "\r\n"
+	if crlf*2 < lf {
+		majority = "\n"
+	}
+	rawLines := strings.SplitAfter(raw, "\n")
+	var sb strings.Builder
+	line, offset := 0, 0
+	for _, e := range udiff.Lines(oldContent, newContent) {
+		first := line + strings.Count(oldContent[offset:e.Start], "\n")
+		last := first + strings.Count(oldContent[e.Start:e.End], "\n")
+		sb.WriteString(strings.Join(rawLines[line:first], ""))
+
+		replaced := rawLines[first:last]
+		for i, part := range strings.SplitAfter(e.New, "\n") {
+			text, isLine := strings.CutSuffix(part, "\n")
+			sb.WriteString(text)
+			if !isLine {
+				continue
+			}
+			ending := majority
+			if i < len(replaced) && strings.HasSuffix(replaced[i], "\n") {
+				ending = "\n"
+				if strings.HasSuffix(replaced[i], "\r\n") {
+					ending = "\r\n"
+				}
+			}
+			sb.WriteString(ending)
+		}
+		line, offset = last, e.End
+	}
+	sb.WriteString(strings.Join(rawLines[line:], ""))
+	return sb.String()
 }
 
 func deleteContent(edit editContext, filePath, oldString string, replaceAll bool, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	sessionID, oldContent, isCrlf, resp, err := loadExistingFile(edit, filePath, "session ID is required for deleting content")
+	sessionID, rawContent, oldContent, resp, err := loadExistingFile(edit, filePath, "session ID is required for deleting content")
 	if err != nil {
 		return fantasy.ToolResponse{}, err
 	}
@@ -379,12 +431,9 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 		}), nil
 	}
 
-	writeContent := newContent
-	if isCrlf {
-		writeContent, _ = fsext.ToWindowsLineEndings(writeContent)
-	}
+	writeContent := restoreLineEndings(rawContent, oldContent, newContent)
 
-	if err := commitFileChange(edit, sessionID, filePath, oldContent, writeContent); err != nil {
+	if err := commitFileChange(edit, sessionID, filePath, rawContent, writeContent); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write file: %s", err)), nil
 	}
 
@@ -392,7 +441,7 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 		fantasy.NewTextResponse(withWhitespaceNote("Content deleted from file: "+filePath, whitespaceCorrected)),
 		EditResponseMetadata{
 			OldContent: oldContent,
-			NewContent: writeContent,
+			NewContent: newContent,
 			Additions:  additions,
 			Removals:   removals,
 		},
@@ -400,7 +449,7 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 }
 
 func replaceContent(edit editContext, filePath, oldString, newString string, replaceAll bool, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	sessionID, oldContent, isCrlf, resp, err := loadExistingFile(edit, filePath, "session ID is required for editing a file")
+	sessionID, rawContent, oldContent, resp, err := loadExistingFile(edit, filePath, "session ID is required for editing a file")
 	if err != nil {
 		return fantasy.ToolResponse{}, err
 	}
@@ -457,12 +506,9 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 		}), nil
 	}
 
-	writeContent := result
-	if isCrlf {
-		writeContent, _ = fsext.ToWindowsLineEndings(writeContent)
-	}
+	writeContent := restoreLineEndings(rawContent, oldContent, result)
 
-	if err := commitFileChange(edit, sessionID, filePath, oldContent, writeContent); err != nil {
+	if err := commitFileChange(edit, sessionID, filePath, rawContent, writeContent); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write file: %s", err)), nil
 	}
 
@@ -470,7 +516,7 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 		fantasy.NewTextResponse(withWhitespaceNote("Content replaced in file: "+filePath, whitespaceCorrected)),
 		EditResponseMetadata{
 			OldContent: oldContent,
-			NewContent: writeContent,
+			NewContent: result,
 			Additions:  additions,
 			Removals:   removals,
 		},

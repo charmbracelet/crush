@@ -163,7 +163,7 @@ func sessionSetup(cmd *cobra.Command) (context.Context, sessionStore, func(), er
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 	ctx := cmd.Context()
 
-	clientServer, cfg, err := clientServerMode(cmd)
+	clientServer, cfg, err := clientServerModeWithLoader(cmd, loadLocalDataConfig)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -179,11 +179,7 @@ func sessionSetup(cmd *cobra.Command) (context.Context, sessionStore, func(), er
 	}
 
 	if cfg == nil {
-		cwd, err := ResolveCwd(cmd)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		cfg, err = config.Init(cmd.Context(), cwd, dataDir, false)
+		cfg, err = loadLocalDataConfig(cmd)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("failed to initialize config: %w", err)
 		}

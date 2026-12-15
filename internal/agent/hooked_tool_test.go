@@ -191,8 +191,7 @@ func TestHookedTool_PostToolUse(t *testing.T) {
 // A guard hook is a policy about the tool, so the tools a subagent is given
 // run it too.
 func TestSubagentToolsRunHooks(t *testing.T) {
-	t.Parallel()
-
+	// Not parallel: config loading mutates global provider state.
 	requireAllHooked := func(t *testing.T, agentTools []fantasy.AgentTool) {
 		t.Helper()
 		require.NotEmpty(t, agentTools)
@@ -203,8 +202,9 @@ func TestSubagentToolsRunHooks(t *testing.T) {
 	}
 
 	t.Run("task agent", func(t *testing.T) {
-		t.Parallel()
 		coord := newGateTestCoordinator(t, true)
+		// Let the background tool build finish before swapping the runner.
+		_ = coord.readyWg.Wait()
 		coord.hookRunner = newRunner(t, `echo "blocked" >&2; exit 2`)
 
 		agentCfg := coord.cfg.Config().Agents[config.AgentTask]
@@ -214,7 +214,6 @@ func TestSubagentToolsRunHooks(t *testing.T) {
 	})
 
 	t.Run("agentic fetch", func(t *testing.T) {
-		t.Parallel()
 		env := testEnv(t)
 		coord := newTestCoordinator(t, env, "test-provider", config.ProviderConfig{})
 		coord.hookRunner = newRunner(t, `echo "blocked" >&2; exit 2`)

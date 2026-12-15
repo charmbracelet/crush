@@ -1003,6 +1003,9 @@ func (app *App) Shutdown() {
 	// before closing the DB so agents can finish writing their state.
 	if coord := app.Agent(); coord != nil {
 		coord.CancelAll()
+		// A run still busy after CancelAll gave up would otherwise fire
+		// Interrupt after SessionEnd, or never if the process exits first.
+		coord.InterruptBusyRuns()
 	}
 	app.fireSessionEnd()
 

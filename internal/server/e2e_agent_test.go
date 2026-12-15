@@ -215,6 +215,8 @@ func (c *scriptedCoordinator) CancelAll() {
 	}
 }
 
+func (c *scriptedCoordinator) InterruptBusyRuns() {}
+
 func (c *scriptedCoordinator) IsBusy() bool                                    { return false }
 func (c *scriptedCoordinator) IsSessionBusy(string) bool                       { return false }
 func (c *scriptedCoordinator) QueuedPrompts(string) int                        { return 0 }

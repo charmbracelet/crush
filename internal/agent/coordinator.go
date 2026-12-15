@@ -140,6 +140,9 @@ type Coordinator interface {
 	BeginAccepted(sessionID string) *AcceptedRun
 	Cancel(sessionID string)
 	CancelAll()
+	// InterruptBusyRuns fires Interrupt for every turn still waiting for
+	// its ending hook after CancelAll gave up waiting.
+	InterruptBusyRuns()
 	IsSessionBusy(sessionID string) bool
 	IsBusy() bool
 	// ListSettledMessages reads a session's transcript, first settling any
@@ -1894,6 +1897,11 @@ func (c *coordinator) CancelAll() {
 	c.currentAgent().CancelAll()
 	c.stopAllDispatched(stopForShutdown, 5*time.Second)
 	c.stopBackgroundRefreshes(backgroundRefreshShutdownWait)
+}
+
+// InterruptBusyRuns implements Coordinator.
+func (c *coordinator) InterruptBusyRuns() {
+	c.currentAgent().InterruptBusyRuns()
 }
 
 func (c *coordinator) ClearQueue(sessionID string) {

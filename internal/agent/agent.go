@@ -1177,6 +1177,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			}
 
 			prepared.Messages = applyFoldedPromptInsertions(options.Messages, foldedPromptInsertions)
+			prepared.Messages = uniqueMessageToolCallIDs(prepared.Messages)
 			for i := range prepared.Messages {
 				prepared.Messages[i].ProviderOptions = nil
 			}
@@ -2339,6 +2340,7 @@ If not, please feel free to ignore. Again do not mention this message to the use
 	// every tool call to be followed by its results before any other
 	// message, and strict-adjacency providers (e.g. Kimi, DeepSeek) reject
 	// the request otherwise, permanently locking the session.
+	msgs = uniqueToolCallIDs(msgs)
 	knownToolCallIDs := make(map[string]struct{})
 	for _, m := range msgs {
 		if m.Role != message.Assistant {

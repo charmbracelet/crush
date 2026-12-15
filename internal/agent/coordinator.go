@@ -567,6 +567,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 			OnComplete:        onComplete,
 			Accepted:          accept,
 			OnAuthRefresh:     c.makeAuthRefreshCallback(providerCfg),
+			planMode:          agentName == config.AgentPlan,
 		})
 	}
 	beforeLoaded := c.skillTracker.LoadedNames()

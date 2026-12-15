@@ -2,12 +2,14 @@ package cmd
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -28,6 +30,7 @@ import (
 	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
+	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 )
 
@@ -86,6 +89,19 @@ var sessionRenameCmd = &cobra.Command{
 	RunE:  runSessionRename,
 }
 
+var sessionVacuumCmd = &cobra.Command{
+	Use:   "vacuum",
+	Short: "Shrink the project's database",
+	Long: `Shrink the project's database, returning the space of deleted sessions to the disk.
+
+Databases created by older versions are rewritten once so that deleting sessions
+frees their space from then on. The rewrite can take a while on a large
+database and needs free disk space for a copy of it. Run it while no other Crush
+is using the project.`,
+	Args: cobra.NoArgs,
+	RunE: runSessionVacuum,
+}
+
 func init() {
 	sessionListCmd.Flags().BoolVar(&sessionListJSON, "json", false, "output in JSON format")
 	sessionShowCmd.Flags().BoolVar(&sessionShowJSON, "json", false, "output in JSON format")
@@ -97,6 +113,7 @@ func init() {
 	sessionCmd.AddCommand(sessionLastCmd)
 	sessionCmd.AddCommand(sessionDeleteCmd)
 	sessionCmd.AddCommand(sessionRenameCmd)
+	sessionCmd.AddCommand(sessionVacuumCmd)
 }
 
 // sessionStore is where the session commands find sessions: the server in
@@ -160,7 +177,6 @@ func (s serverSessionStore) RenameSession(ctx context.Context, sess session.Sess
 }
 
 func sessionSetup(cmd *cobra.Command) (context.Context, sessionStore, func(), error) {
-	dataDir, _ := cmd.Flags().GetString("data-dir")
 	ctx := cmd.Context()
 
 	clientServer, cfg, err := clientServerMode(cmd)
@@ -178,26 +194,12 @@ func sessionSetup(cmd *cobra.Command) (context.Context, sessionStore, func(), er
 		return ctx, serverSessionStore{workspace.NewClientWorkspace(c, *ws)}, cleanup, nil
 	}
 
-	if cfg == nil {
-		cwd, err := ResolveCwd(cmd)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		cfg, err = config.Init(cmd.Context(), cwd, dataDir, false)
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("failed to initialize config: %w", err)
-		}
-	}
-	if dataDir == "" {
-		dataDir = cfg.Config().Options.DataDirectory
+	cfg, _, conn, err := openLocalDB(cmd, cfg)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	if shouldEnableMetrics(cfg.Config()) {
 		event.Init()
-	}
-
-	conn, err := db.Connect(ctx, dataDir)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to connect to database: %w", err)
 	}
 
 	queries := db.New(conn)
@@ -207,6 +209,31 @@ func sessionSetup(cmd *cobra.Command) (context.Context, sessionStore, func(), er
 		cfg:      cfg.Config(),
 	}
 	return ctx, store, func() { conn.Close() }, nil
+}
+
+// openLocalDB connects to the project's database directly, loading the
+// config first unless cfg already is. It returns the data directory too.
+func openLocalDB(cmd *cobra.Command, cfg *config.ConfigStore, opts ...db.ConnectOption) (*config.ConfigStore, string, *sql.DB, error) {
+	dataDir, _ := cmd.Flags().GetString("data-dir")
+	if cfg == nil {
+		cwd, err := ResolveCwd(cmd)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		cfg, err = config.Init(cmd.Context(), cwd, dataDir, false)
+		if err != nil {
+			return nil, "", nil, fmt.Errorf("failed to initialize config: %w", err)
+		}
+	}
+	if dataDir == "" {
+		dataDir = cfg.Config().Options.DataDirectory
+	}
+
+	conn, err := db.Connect(cmd.Context(), dataDir, opts...)
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("failed to connect to database: %w", err)
+	}
+	return cfg, dataDir, conn, nil
 }
 
 func runSessionList(cmd *cobra.Command, _ []string) error {
@@ -395,6 +422,51 @@ func runSessionDelete(cmd *cobra.Command, args []string) error {
 
 	fmt.Fprintf(out, "Deleted session %s\n", session.HashID(sess.ID)[:12])
 	return nil
+}
+
+// runSessionVacuum works on the database file, so it never goes through a
+// server. It takes the data directory lock to leave a directory a running
+// server owns alone.
+func runSessionVacuum(cmd *cobra.Command, _ []string) error {
+	event.SetNonInteractive(true)
+
+	clientServer, cfg, err := clientServerMode(cmd)
+	if err != nil {
+		return err
+	}
+	if clientServer {
+		return errors.New("session vacuum works on the local database and can't run in client/server mode; unset --host and CRUSH_CLIENT_SERVER")
+	}
+
+	_, dataDir, conn, err := openLocalDB(cmd, cfg, db.WithDataDirLock(true))
+	if errors.Is(err, db.ErrDataDirLocked) {
+		return fmt.Errorf("%w; stop it before running session vacuum", err)
+	}
+	if err != nil {
+		return err
+	}
+	defer db.Release(dataDir) //nolint:errcheck
+
+	before := dbFilesSize(dataDir)
+	errOut := cmd.ErrOrStderr()
+	fmt.Fprintf(errOut, "Compacting database (%s)...\n", humanize.IBytes(before))
+	if err := db.Compact(cmd.Context(), conn); err != nil {
+		return fmt.Errorf("failed to compact database: %w", err)
+	}
+	fmt.Fprintf(errOut, "Compacted database: %s -> %s\n", humanize.IBytes(before), humanize.IBytes(dbFilesSize(dataDir)))
+	return nil
+}
+
+// dbFilesSize is the size of the database and its write-ahead log, which
+// holds data the database file does not yet.
+func dbFilesSize(dataDir string) uint64 {
+	var size uint64
+	for _, suffix := range []string{"", "-wal"} {
+		if info, err := os.Stat(filepath.Join(dataDir, "crush.db"+suffix)); err == nil {
+			size += uint64(info.Size())
+		}
+	}
+	return size
 }
 
 func runSessionRename(cmd *cobra.Command, args []string) error {

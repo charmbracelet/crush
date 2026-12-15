@@ -1020,6 +1020,12 @@ func (app *App) Shutdown() {
 		}
 	}
 
+	// Stop reclaiming space after deleted sessions while the connection is
+	// still open.
+	if app.Sessions != nil {
+		app.Sessions.Close()
+	}
+
 	// Now run remaining cleanup tasks in parallel.
 	var wg sync.WaitGroup
 

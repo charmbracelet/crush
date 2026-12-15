@@ -1,8 +1,8 @@
 ---
 title: CLI Reference
 summary: The crush command offers non-interactive and day-to-day operations beyond the TUI.
-description: Reference for the crush command and its subcommands, including server, logs, dirs, models, and update-providers.
-tags: CLI Reference, commands, flags, dirs, update-providers
+description: Reference for the crush command and its subcommands, including server, logs, dirs, session vacuum, models, and update-providers.
+tags: CLI Reference, commands, flags, dirs, session vacuum, update-providers
 ---
 
 ## `crush`
@@ -60,6 +60,20 @@ root:
 ```bash
 crush dirs
 ```
+
+## `crush session vacuum`
+
+Shrink the project's database. Deleting a session frees its space on disk
+shortly after, but a database created by an older version of Crush can't do that
+until it is rewritten once, which this command does:
+
+```bash
+crush session vacuum
+```
+
+The rewrite can take a while on a large database and needs enough free disk
+space for a copy of it. Run it while no other Crush is using the project; it
+refuses to run while a Crush server owns the project's data directory.
 
 ## `crush models`
 

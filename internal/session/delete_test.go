@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -91,31 +92,79 @@ func TestDeleteRemovesChildSessions(t *testing.T) {
 
 func TestDeleteShrinksDatabase(t *testing.T) {
 	t.Parallel()
+	dataDir, svc, q := newReclaimTestService(t)
+
+	require.NoError(t, svc.Delete(t.Context(), fillSession(t, svc, q, "big")))
+
+	require.Less(t, dbSize(t, dataDir), int64(1<<20), "deleting a session must return its space to the file system")
+}
+
+func TestDeleteCoalescesReclaims(t *testing.T) {
+	t.Parallel()
+	dataDir, svc, q := newReclaimTestService(t)
+	svc.reclaimInterval = 2 * time.Second
+
+	first := fillSession(t, svc, q, "first")
+	second := fillSession(t, svc, q, "second")
+	require.NoError(t, svc.Delete(t.Context(), first))
+	require.Less(t, dbSize(t, dataDir), int64(6<<20), "the first delete must reclaim")
+
+	require.NoError(t, svc.Delete(t.Context(), second))
+	require.Greater(t, dbSize(t, dataDir), int64(1<<20), "a delete right after another must leave reclaiming to later")
+
+	require.Eventually(t, func() bool {
+		return dbSize(t, dataDir) < 1<<20
+	}, 10*time.Second, 10*time.Millisecond, "the deletes in between must be reclaimed in the end")
+}
+
+func TestCloseStopsPendingReclaim(t *testing.T) {
+	t.Parallel()
+	dataDir, svc, q := newReclaimTestService(t)
+	svc.reclaimInterval = 500 * time.Millisecond
+
+	first := fillSession(t, svc, q, "first")
+	second := fillSession(t, svc, q, "second")
+	require.NoError(t, svc.Delete(t.Context(), first))
+	require.NoError(t, svc.Delete(t.Context(), second))
+	svc.Close()
+
+	time.Sleep(time.Second)
+	require.Greater(t, dbSize(t, dataDir), int64(1<<20), "a closed service must not reclaim")
+}
+
+func newReclaimTestService(t *testing.T) (string, *service, *db.Queries) {
+	t.Helper()
 	dataDir := t.TempDir()
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
 	t.Cleanup(func() {
 		require.NoError(t, db.Release(dataDir))
 	})
 
-	conn, err := db.Connect(t.Context(), dataDir)
-	require.NoError(t, err)
 	q := db.New(conn)
-	svc := NewService(q, conn)
+	return dataDir, NewService(q, conn).(*service), q
+}
 
-	sess, err := svc.Create(t.Context(), "big")
+// fillSession creates a session holding about 5 MiB of files.
+func fillSession(t *testing.T, svc Service, q *db.Queries, title string) string {
+	t.Helper()
+	sess, err := svc.Create(t.Context(), title)
 	require.NoError(t, err)
 	content := strings.Repeat("x", 1<<20)
 	for i := range 5 {
 		_, err = q.CreateFile(t.Context(), db.CreateFileParams{
-			ID:        fmt.Sprintf("file-%d", i),
+			ID:        fmt.Sprintf("%s-file-%d", title, i),
 			SessionID: sess.ID,
 			Path:      fmt.Sprintf("/%d.go", i),
 			Content:   content,
 		})
 		require.NoError(t, err)
 	}
+	return sess.ID
+}
 
-	require.NoError(t, svc.Delete(t.Context(), sess.ID))
-
+func dbSize(t *testing.T, dataDir string) int64 {
+	t.Helper()
 	var size int64
 	for _, name := range []string{"crush.db", "crush.db-wal"} {
 		info, err := os.Stat(filepath.Join(dataDir, name))
@@ -125,5 +174,5 @@ func TestDeleteShrinksDatabase(t *testing.T) {
 		require.NoError(t, err)
 		size += info.Size()
 	}
-	require.Less(t, size, int64(1<<20), "deleting a session must return its space to the file system")
+	return size
 }

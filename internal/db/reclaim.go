@@ -5,25 +5,24 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
-	"time"
 )
 
 // autoVacuumIncremental is the value SQLite reports for
 // PRAGMA auto_vacuum when incremental vacuuming is enabled.
 const autoVacuumIncremental = 2
 
-// enableIncrementalVacuum switches the database to incremental auto-vacuum,
-// which SQLite only applies by rewriting the whole file with VACUUM. It is a
-// no-op when the database already uses it, so only a database created by an
-// older version pays for the rewrite, once.
+// Compact shrinks the database to what its data needs. A database created by
+// an older version cannot release free pages, because SQLite only applies
+// incremental auto-vacuum by rewriting the whole file with VACUUM; Compact
+// does that rewrite once, then releases the free pages as [Reclaim] does.
 //
-// The rewrite needs free disk space for a temporary copy of the database, and
-// in WAL mode for a WAL of roughly the same size. The copy is kept in
+// The rewrite takes a while on a large database, blocks other writers
+// meanwhile, and needs free disk space for a temporary copy of the database,
+// and in WAL mode for a WAL of roughly the same size. The copy is kept in
 // temporary files rather than memory, since temp_store is MEMORY otherwise
-// and a large database would be loaded into RAM.
-//
-// The caller decides what a failure means; the database is left usable.
-func enableIncrementalVacuum(ctx context.Context, db *sql.DB) error {
+// and a large database would be loaded into RAM. That is why it is not done
+// when connecting, but only when asked for.
+func Compact(ctx context.Context, db *sql.DB) error {
 	// The pragmas and the VACUUM must run on one connection.
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -35,13 +34,15 @@ func enableIncrementalVacuum(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	if mode == autoVacuumIncremental {
-		return nil
+	if mode != autoVacuumIncremental {
+		if err := convertToIncrementalVacuum(ctx, conn); err != nil {
+			return err
+		}
 	}
+	return reclaim(ctx, conn)
+}
 
-	slog.Info("Compacting database")
-	start := time.Now()
-
+func convertToIncrementalVacuum(ctx context.Context, conn *sql.Conn) error {
 	if _, err := conn.ExecContext(ctx, "PRAGMA temp_store = FILE"); err != nil {
 		return fmt.Errorf("setting temp_store: %w", err)
 	}
@@ -57,8 +58,6 @@ func enableIncrementalVacuum(ctx context.Context, db *sql.DB) error {
 	if _, err := conn.ExecContext(ctx, "VACUUM"); err != nil {
 		return fmt.Errorf("vacuum: %w", err)
 	}
-
-	slog.Info("Compacted database", "duration", time.Since(start))
 	return nil
 }
 
@@ -68,8 +67,9 @@ func enableIncrementalVacuum(ctx context.Context, db *sql.DB) error {
 // before. It releases the free pages and truncates the WAL, which otherwise
 // keeps the size it grew to.
 //
-// Releasing pages requires incremental auto-vacuum, which [Connect] enables;
-// on a database without it only the WAL is truncated.
+// Releasing pages requires incremental auto-vacuum, which new databases use
+// and [Compact] enables on older ones; on a database without it only the WAL
+// is truncated.
 func Reclaim(ctx context.Context, db *sql.DB) error {
 	// The pragmas must run on one connection.
 	conn, err := db.Conn(ctx)
@@ -78,6 +78,10 @@ func Reclaim(ctx context.Context, db *sql.DB) error {
 	}
 	defer conn.Close()
 
+	return reclaim(ctx, conn)
+}
+
+func reclaim(ctx context.Context, conn *sql.Conn) error {
 	mode, err := autoVacuumMode(ctx, conn)
 	if err != nil {
 		return err

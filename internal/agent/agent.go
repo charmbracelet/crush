@@ -164,6 +164,9 @@ type SessionAgentCall struct {
 	// stepsTaken counts the model steps earlier continuations of this call
 	// already used, so MaxSteps bounds the whole turn across compactions.
 	stepsTaken int
+	// overflowRetried marks a call re-queued after the provider rejected the
+	// request as too large, so a second rejection is reported, not retried.
+	overflowRetried bool
 }
 
 // modelPrompt is the prompt text the model and the transcript see.
@@ -1410,6 +1413,38 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		}
 	}
 
+	// A request the provider rejects as too large would be rejected again
+	// unchanged, so compact the session and retry the turn once. When
+	// compaction cannot run or fails, the provider's error is reported as
+	// for any other failure.
+	overflowRetry := false
+	if err != nil && currentAssistant != nil && !call.overflowRetried &&
+		!a.disableAutoSummarize && isContextOverflow(err) {
+		slog.Warn("Provider rejected the request as too large, compacting",
+			"session_id", call.SessionID, "error", err)
+		a.activeRequests.Del(call.SessionID)
+		_, summarizeErr := a.runSummarize(genCtx, largeModel, call.SessionID, compactTriggerAuto, "", call.ProviderOptions, call.OnAuthRefresh, true)
+		if summarizeErr != nil {
+			slog.Warn("Could not compact after the provider rejected the request as too large",
+				"session_id", call.SessionID, "error", summarizeErr)
+		} else {
+			currentAssistant.FinishThinking()
+			currentAssistant.AddFinish(message.FinishReasonEndTurn, "Context too large", "Compacted the session and retrying.")
+			if updateErr := a.messages.Update(cleanupCtx, *currentAssistant); updateErr != nil {
+				return nil, updateErr
+			}
+			existing, _ := a.messageQueue.Get(call.SessionID)
+			call.overflowRetried = true
+			call.resumed = true
+			// The retry is a new message, not the report.
+			call.Report = nil
+			a.messageQueue.Set(call.SessionID, append(existing, call))
+			shouldSummarize = false
+			overflowRetry = true
+			err = nil
+		}
+	}
+
 	if err != nil {
 		isCancelErr := errors.Is(err, context.Canceled)
 		slog.Info("Agent stream returned error",
@@ -1493,10 +1528,13 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// A turn cut short for compaction with tool calls still pending is
 	// continued by a queued follow-up, which replies and fires TurnEnd
 	// when it actually finishes.
-	continued := false
+	continued := overflowRetry
 	// A turn that already used its step budget ends here instead of
 	// compacting into a continuation that would exceed it.
-	stepsTaken := call.stepsTaken + len(result.Steps)
+	stepsTaken := call.stepsTaken
+	if result != nil {
+		stepsTaken += len(result.Steps)
+	}
 	if shouldSummarize && (call.MaxSteps <= 0 || stepsTaken < call.MaxSteps) {
 		a.activeRequests.Del(call.SessionID)
 		_, summarizeErr := a.runSummarize(genCtx, largeModel, call.SessionID, compactTriggerAuto, "", call.ProviderOptions, call.OnAuthRefresh, true)

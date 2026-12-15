@@ -105,6 +105,13 @@ crush run --continue "Follow up on your last response"
 		if err != nil {
 			return err
 		}
+		// Nobody can answer a trust prompt here, so untrusted project
+		// configs are skipped; say so rather than ignore them silently.
+		if store != nil {
+			for _, p := range store.UntrustedProjectPaths() {
+				fmt.Fprintf(os.Stderr, "warn: skipping untrusted project config %s; run crush here to review it\n", p)
+			}
+		}
 
 		// Only attach to a server that is already running; a one-shot
 		// run should not leave a detached server behind.

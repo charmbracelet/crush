@@ -1531,7 +1531,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	continued := overflowRetry
 	// A turn that already used its step budget ends here instead of
 	// compacting into a continuation that would exceed it.
-	stepsTaken := call.stepsTaken + len(result.Steps)
+	stepsTaken := call.stepsTaken
+	if result != nil {
+		stepsTaken += len(result.Steps)
+	}
 	if shouldSummarize && (call.MaxSteps <= 0 || stepsTaken < call.MaxSteps) {
 		a.activeRequests.Del(call.SessionID)
 		_, summarizeErr := a.runSummarize(genCtx, largeModel, call.SessionID, compactTriggerAuto, "", call.ProviderOptions, call.OnAuthRefresh, true)

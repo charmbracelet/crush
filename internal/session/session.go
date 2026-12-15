@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/event"
@@ -87,6 +88,10 @@ type Service interface {
 	UpdateTitleAndUsage(ctx context.Context, sessionID, title string, promptTokens, completionTokens int64, cost float64) error
 	Rename(ctx context.Context, id string, title string) error
 	Delete(ctx context.Context, id string) error
+	// Close stops the reclaiming of deleted sessions' space that is still
+	// pending, and waits for one in progress. The database must stay open
+	// until it returns.
+	Close()
 	MCPDisabledServers(ctx context.Context) ([]string, error)
 	SetMCPServerDisabled(ctx context.Context, name string, disabled bool) error
 	MCPServersEnabled(ctx context.Context) ([]string, error)
@@ -110,7 +115,18 @@ type service struct {
 	// SQLite and incorrectly clear the UI "~" marker.
 	estimatedUsageMu sync.RWMutex
 	estimatedUsage   map[string]bool
+
+	// reclaimMu guards the fields below, which coalesce [db.Reclaim] runs.
+	reclaimMu       sync.Mutex
+	reclaimInterval time.Duration
+	lastReclaim     time.Time
+	reclaimTimer    *time.Timer
+	closed          bool
 }
+
+// defaultReclaimInterval is how long deleting sessions waits between runs of
+// [db.Reclaim].
+const defaultReclaimInterval = 5 * time.Second
 
 func (s *service) Create(ctx context.Context, title string) (Session, error) {
 	dbSession, err := s.q.CreateSession(ctx, db.CreateSessionParams{
@@ -207,7 +223,55 @@ func (s *service) Delete(ctx context.Context, id string) error {
 	// sessions are only ever reached through it.
 	s.Publish(pubsub.DeletedEvent, session)
 	event.SessionDeleted()
+
+	s.reclaim(ctx)
 	return nil
+}
+
+// reclaim returns the space of deleted sessions to the file system. Doing
+// that after every delete makes deleting many sessions slow, so a delete
+// reclaims right away only when none did within the reclaim interval, and
+// otherwise leaves one run for the end of that interval to cover the deletes
+// in between. The rows are gone either way, so a failure to shrink the file
+// is only logged.
+func (s *service) reclaim(ctx context.Context) {
+	s.reclaimMu.Lock()
+	defer s.reclaimMu.Unlock()
+
+	if s.closed || s.reclaimTimer != nil {
+		return
+	}
+	if wait := s.reclaimInterval - time.Since(s.lastReclaim); wait > 0 {
+		s.reclaimTimer = time.AfterFunc(wait, s.reclaimLater)
+		return
+	}
+	s.reclaimLocked(ctx)
+}
+
+func (s *service) Close() {
+	s.reclaimMu.Lock()
+	defer s.reclaimMu.Unlock()
+
+	s.closed = true
+	if s.reclaimTimer != nil {
+		s.reclaimTimer.Stop()
+		s.reclaimTimer = nil
+	}
+}
+
+func (s *service) reclaimLater() {
+	s.reclaimMu.Lock()
+	defer s.reclaimMu.Unlock()
+
+	s.reclaimTimer = nil
+	s.reclaimLocked(context.Background())
+}
+
+func (s *service) reclaimLocked(ctx context.Context) {
+	if err := db.Reclaim(ctx, s.db); err != nil {
+		slog.Warn("Failed to reclaim space after deleting sessions", "error", err)
+	}
+	s.lastReclaim = time.Now()
 }
 
 func (s *service) Get(ctx context.Context, id string) (Session, error) {
@@ -519,6 +583,8 @@ func NewService(q *db.Queries, conn *sql.DB) Service {
 		db:             conn,
 		q:              q,
 		estimatedUsage: make(map[string]bool),
+
+		reclaimInterval: defaultReclaimInterval,
 	}
 }
 

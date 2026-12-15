@@ -2,6 +2,7 @@ package message
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -237,6 +238,70 @@ func TestToAIMessage_SignedReasoningReplayed(t *testing.T) {
 	replayed := msg.ToAIMessage()
 	require.Len(t, replayed, 1)
 	require.Equal(t, messages[0].Content[:1], replayed[0].Content)
+}
+
+func TestToAIMessage_ToolCallProviderMetadataReplayed(t *testing.T) {
+	t.Parallel()
+
+	raw, err := json.Marshal(&google.ReasoningMetadata{Signature: "sig-123", ToolID: "tool-1"})
+	require.NoError(t, err)
+
+	msg := &Message{
+		Role: Assistant,
+		Parts: []ContentPart{
+			ToolCall{
+				ID:               "call-1",
+				Name:             "bash",
+				Input:            "{}",
+				Finished:         true,
+				ProviderMetadata: map[string]json.RawMessage{google.Name: raw},
+			},
+		},
+	}
+
+	messages := msg.ToAIMessage()
+	require.Len(t, messages, 1)
+	part, ok := messages[0].Content[0].(fantasy.ToolCallPart)
+	require.True(t, ok)
+	require.Equal(t, &google.ReasoningMetadata{Signature: "sig-123", ToolID: "tool-1"}, part.ProviderOptions[google.Name])
+}
+
+func TestToAIMessage_ToolCallUnknownProviderMetadataOmitted(t *testing.T) {
+	t.Parallel()
+
+	msg := &Message{
+		Role: Assistant,
+		Parts: []ContentPart{
+			ToolCall{
+				ID:    "call-1",
+				Name:  "bash",
+				Input: "{}",
+				ProviderMetadata: map[string]json.RawMessage{
+					"unknown": json.RawMessage(`{"type":"unknown.example","data":{}}`),
+				},
+			},
+		},
+	}
+
+	messages := msg.ToAIMessage()
+	require.Len(t, messages, 1)
+	part, ok := messages[0].Content[0].(fantasy.ToolCallPart)
+	require.True(t, ok)
+	require.Empty(t, part.ProviderOptions)
+}
+
+func TestFinishToolCallPreservesProviderMetadata(t *testing.T) {
+	t.Parallel()
+
+	want := map[string]json.RawMessage{"google": json.RawMessage(`{"type":"x","data":{}}`)}
+	msg := &Message{Role: Assistant}
+	msg.AddToolCall(ToolCall{ID: "call-1", Name: "bash", ProviderMetadata: want})
+	msg.FinishToolCall("call-1")
+
+	calls := msg.ToolCalls()
+	require.Len(t, calls, 1)
+	require.True(t, calls[0].Finished)
+	require.Equal(t, want, calls[0].ProviderMetadata)
 }
 
 func TestReasoningMutatorsPreserveReplayData(t *testing.T) {

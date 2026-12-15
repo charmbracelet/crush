@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -126,7 +127,11 @@ type ToolCall struct {
 	Name             string `json:"name"`
 	Input            string `json:"input"`
 	ProviderExecuted bool   `json:"provider_executed"`
-	Finished         bool   `json:"finished"`
+	// ProviderMetadata carries provider-specific tool-call metadata (e.g.
+	// Gemini thought signatures) that must be replayed verbatim on following
+	// turns. Values are fantasy's type-wrapped JSON payloads, keyed by provider.
+	ProviderMetadata map[string]json.RawMessage `json:"provider_metadata,omitempty"`
+	Finished         bool                       `json:"finished"`
 	// StartedAtMs is when the call first appeared, in Unix milliseconds.
 	StartedAtMs int64 `json:"started_at_ms,omitempty"`
 }
@@ -559,11 +564,12 @@ func (m *Message) FinishToolCall(toolCallID string) {
 		if c, ok := part.(ToolCall); ok {
 			if c.ID == toolCallID {
 				m.Parts[i] = ToolCall{
-					ID:          c.ID,
-					Name:        c.Name,
-					Input:       c.Input,
-					Finished:    true,
-					StartedAtMs: c.StartedAtMs,
+					ID:               c.ID,
+					Name:             c.Name,
+					Input:            c.Input,
+					ProviderMetadata: c.ProviderMetadata,
+					Finished:         true,
+					StartedAtMs:      c.StartedAtMs,
 				}
 				return
 			}
@@ -791,12 +797,20 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 		}
 		// Saved names may predate tool-name cleaning.
 		for _, call := range m.ToolCalls() {
-			parts = append(parts, fantasy.ToolCallPart{
+			part := fantasy.ToolCallPart{
 				ToolCallID:       call.ID,
 				ToolName:         mcpname.WireSafe(call.Name),
 				Input:            toolCallInput(call.Input),
 				ProviderExecuted: call.ProviderExecuted,
-			})
+			}
+			if len(call.ProviderMetadata) > 0 {
+				if md, err := fantasy.UnmarshalProviderMetadata(call.ProviderMetadata); err == nil {
+					part.ProviderOptions = fantasy.ProviderOptions(md)
+				} else {
+					slog.Warn("Dropping tool-call provider metadata that cannot be unmarshaled", "error", err)
+				}
+			}
+			parts = append(parts, part)
 		}
 		messages = append(messages, fantasy.Message{
 			Role:    fantasy.MessageRoleAssistant,

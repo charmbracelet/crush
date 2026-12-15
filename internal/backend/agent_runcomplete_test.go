@@ -43,6 +43,7 @@ func (c *errorCoordinator) CancelClient(string, string)                       {}
 
 func (c *errorCoordinator) Cancel(string)                                   {}
 func (c *errorCoordinator) CancelAll()                                      {}
+func (c *errorCoordinator) InterruptBusyRuns()                              {}
 func (c *errorCoordinator) IsBusy() bool                                    { return false }
 func (c *errorCoordinator) IsSessionBusy(string) bool                       { return false }
 func (c *errorCoordinator) QueuedPrompts(string) int                        { return 0 }

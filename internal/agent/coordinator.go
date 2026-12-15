@@ -151,6 +151,9 @@ type Coordinator interface {
 	// be deleted, detached subagents included, and waits for it to stop. It
 	// fails with ctx's error if that takes too long.
 	StopSession(ctx context.Context, sessionID string) error
+	// InterruptBusyRuns fires Interrupt for every turn still waiting for
+	// its ending hook after CancelAll gave up waiting.
+	InterruptBusyRuns()
 	IsSessionBusy(sessionID string) bool
 	IsBusy() bool
 	// ListSettledMessages reads a session's transcript, first settling any
@@ -2005,6 +2008,11 @@ func (c *coordinator) CancelAll() {
 	c.currentAgent().CancelAll()
 	c.stopAllDispatched(stopForShutdown, 5*time.Second)
 	c.stopBackgroundRefreshes(backgroundRefreshShutdownWait)
+}
+
+// InterruptBusyRuns implements Coordinator.
+func (c *coordinator) InterruptBusyRuns() {
+	c.currentAgent().InterruptBusyRuns()
 }
 
 func (c *coordinator) ClearQueue(sessionID string) {

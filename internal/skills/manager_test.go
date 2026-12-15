@@ -311,7 +311,8 @@ func TestManager_Rediscover(t *testing.T) {
 	mgr := NewManager(nil, nil, nil, WithGlobalMirror())
 	t.Cleanup(mgr.Shutdown)
 
-	tmp := t.TempDir()
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	skillDir := filepath.Join(tmp, "trusted-skill")
 	require.NoError(t, os.MkdirAll(skillDir, 0o755))
 	require.NoError(t, os.WriteFile(

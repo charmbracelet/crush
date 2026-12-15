@@ -12,8 +12,8 @@ import (
 // check covers providers that word it differently, such as MiniMax's
 // "context window exceeds limit".
 func isContextOverflow(err error) bool {
-	var providerErr *fantasy.ProviderError
-	if !errors.As(err, &providerErr) {
+	providerErr, ok := errors.AsType[*fantasy.ProviderError](err)
+	if !ok {
 		return false
 	}
 	return providerErr.IsContextTooLarge() ||

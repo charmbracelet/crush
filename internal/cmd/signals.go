@@ -39,8 +39,8 @@ func notifyContext(parent context.Context, sigs ...os.Signal) (context.Context, 
 // the signal that cancelled ctx, 128 plus its number (130 for Ctrl+C, 143
 // for SIGTERM), or 0 if no signal cancelled ctx.
 func signalExitCode(ctx context.Context) int {
-	var se signalError
-	if !errors.As(context.Cause(ctx), &se) {
+	se, ok := errors.AsType[signalError](context.Cause(ctx))
+	if !ok {
 		return 0
 	}
 	if n, ok := se.sig.(syscall.Signal); ok {

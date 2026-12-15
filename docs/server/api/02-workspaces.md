@@ -14,7 +14,8 @@ curl --unix-socket "$sock" http://crush/v1/workspaces \
   -d "{\"path\": \"$PWD\", \"client_id\": \"$client_id\"}"
 ```
 
-`path` and `client_id` are required. The response is the workspace. Here's one
+`path` and `client_id` are required, and `path` must be an existing directory
+on the server's machine, or the request fails with a `400`. The response is the workspace. Here's one
 without its `config` and `skills` fields, which are long:
 
 ```json

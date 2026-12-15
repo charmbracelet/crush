@@ -1039,7 +1039,7 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		// queued prompts on the previous agent; mirror the TUI's
 		// own busy guard for API callers.
 		status = http.StatusConflict
-	case errors.Is(err, backend.ErrPathRequired):
+	case errors.Is(err, backend.ErrPathRequired), errors.Is(err, backend.ErrInvalidPath):
 		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrInvalidPermissionAction):
 		status = http.StatusBadRequest

@@ -1563,7 +1563,16 @@ func resolveFlagPaths(cmd *cobra.Command) error {
 	return nil
 }
 
+// resolveClientCwd resolves --cwd for client/server mode. With the local
+// unix or npipe server it behaves like [ResolveCwd]: the directory must
+// exist and the client changes into it, since the TUI reads files relative
+// to its own working directory. A remote --host owns the path, so it is only
+// made absolute against the client's directory and never checked or entered.
 func resolveClientCwd(cmd *cobra.Command) (string, error) {
+	host, _ := cmd.Flags().GetString("host")
+	if hostURL, err := server.ParseHostURL(host); err == nil && (hostURL.Scheme == "unix" || hostURL.Scheme == "npipe") {
+		return ResolveCwd(cmd)
+	}
 	cwd, _ := cmd.Flags().GetString("cwd")
 	if cwd == "" {
 		var err error

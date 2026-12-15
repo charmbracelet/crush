@@ -24,6 +24,7 @@ type ToolResult struct {
 	Content   string
 	Data      []byte
 	MediaType string
+	IsError   bool
 }
 
 var allTools = csync.NewMap[string, []*Tool]()
@@ -71,7 +72,7 @@ func RunTool(ctx context.Context, cfg *config.ConfigStore, name, toolName string
 // result Crush carries, keeping at most one image and one audio payload.
 func toolResultFromCall(result *mcp.CallToolResult) ToolResult {
 	if len(result.Content) == 0 {
-		return ToolResult{Type: "text", Content: ""}
+		return ToolResult{Type: "text", IsError: result.IsError}
 	}
 
 	var textParts []string
@@ -92,11 +93,11 @@ func toolResultFromCall(result *mcp.CallToolResult) ToolResult {
 
 	switch {
 	case image.seen && (len(image.data) > 0 || !audio.seen):
-		return ToolResult{Type: "image", Content: textContent, Data: image.data, MediaType: image.mimeType}
+		return ToolResult{Type: "image", Content: textContent, Data: image.data, MediaType: image.mimeType, IsError: result.IsError}
 	case audio.seen:
-		return ToolResult{Type: "media", Content: textContent, Data: audio.data, MediaType: audio.mimeType}
+		return ToolResult{Type: "media", Content: textContent, Data: audio.data, MediaType: audio.mimeType, IsError: result.IsError}
 	default:
-		return ToolResult{Type: "text", Content: textContent}
+		return ToolResult{Type: "text", Content: textContent, IsError: result.IsError}
 	}
 }
 

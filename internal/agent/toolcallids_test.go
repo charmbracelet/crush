@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy"
+	"charm.land/fantasy/providers/google"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
 )
@@ -138,4 +139,54 @@ func TestUniqueMessageToolCallIDs_StableAsTranscriptGrows(t *testing.T) {
 	require.Len(t, map[string]struct{}{longCalls[0]: {}, longCalls[1]: {}, longCalls[2]: {}}, 3)
 	require.NotEqual(t, "call_1_1", longCalls[2], "the later colliding ID is the one renamed")
 	require.Equal(t, "c", longResults[longCalls[2]])
+}
+
+// Gemini via OpenRouter pairs its thought signature with a call by ID, so the
+// reasoning of a renamed call must name the new ID.
+func TestUniqueMessageToolCallIDs_RenamesReasoningToolID(t *testing.T) {
+	t.Parallel()
+
+	reasoning := func(toolID string) fantasy.ReasoningPart {
+		return fantasy.ReasoningPart{ProviderOptions: fantasy.ProviderOptions{
+			google.Name: &google.ReasoningMetadata{Signature: "sig", ToolID: toolID},
+		}}
+	}
+	second := fantasyCalls("call_1")
+	second.Content = append([]fantasy.MessagePart{reasoning("call_1")}, second.Content...)
+	in := []fantasy.Message{
+		fantasyCalls("call_1"),
+		fantasyResults("call_1", "first"),
+		second,
+		fantasyResults("call_1", "second"),
+	}
+	out := uniqueMessageToolCallIDs(in)
+
+	calls, _ := toolIDs(out)
+	r, ok := fantasy.AsMessagePart[fantasy.ReasoningPart](out[2].Content[0])
+	require.True(t, ok)
+	meta := r.ProviderOptions[google.Name].(*google.ReasoningMetadata)
+	require.Equal(t, calls[1], meta.ToolID)
+	require.Equal(t, "sig", meta.Signature)
+
+	original := in[2].Content[0].(fantasy.ReasoningPart).ProviderOptions[google.Name].(*google.ReasoningMetadata)
+	require.Equal(t, "call_1", original.ToolID, "input must not be mutated")
+}
+
+func TestUniqueToolCallIDs_RenamesReasoningToolID(t *testing.T) {
+	t.Parallel()
+
+	msgs := []message.Message{
+		{Role: message.Assistant, Parts: []message.ContentPart{message.ToolCall{ID: "call_1", Name: "bash"}}},
+		{Role: message.Tool, Parts: []message.ContentPart{message.ToolResult{ToolCallID: "call_1"}}},
+		{Role: message.Assistant, Parts: []message.ContentPart{
+			message.ReasoningContent{ThoughtSignature: "sig", ToolID: "call_1"},
+			message.ToolCall{ID: "call_1", Name: "bash"},
+		}},
+	}
+	out := uniqueToolCallIDs(msgs)
+
+	call := out[2].Parts[1].(message.ToolCall)
+	require.NotEqual(t, "call_1", call.ID)
+	require.Equal(t, call.ID, out[2].Parts[0].(message.ReasoningContent).ToolID)
+	require.Equal(t, "call_1", msgs[2].Parts[0].(message.ReasoningContent).ToolID, "input must not be mutated")
 }

@@ -3,8 +3,10 @@ package agent
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 
 	"charm.land/fantasy"
+	"charm.land/fantasy/providers/google"
 	"github.com/charmbracelet/crush/internal/message"
 )
 
@@ -20,6 +22,9 @@ type toolCallIDs struct {
 	// await a result, by original ID, so repeats inside one message pair
 	// with their results in order.
 	unanswered map[string][]string
+	// inMessage maps an original ID to the first call issued with it in the
+	// latest assistant message.
+	inMessage map[string]string
 }
 
 func newToolCallIDs() *toolCallIDs {
@@ -27,12 +32,24 @@ func newToolCallIDs() *toolCallIDs {
 		seen:       make(map[string]struct{}),
 		latest:     make(map[string]string),
 		unanswered: make(map[string][]string),
+		inMessage:  make(map[string]string),
 	}
 }
 
 // startAssistant marks the start of a new assistant message.
 func (t *toolCallIDs) startAssistant() {
 	clear(t.unanswered)
+	clear(t.inMessage)
+}
+
+// reasoning returns the ID that reasoning naming a call of the latest
+// assistant message should use. Gemini via OpenRouter pairs its thought
+// signature with the call by this ID.
+func (t *toolCallIDs) reasoning(id string) string {
+	if renamed, ok := t.inMessage[id]; ok {
+		return renamed
+	}
+	return id
 }
 
 // call returns the ID to use for a call issued with the given ID.
@@ -50,6 +67,9 @@ func (t *toolCallIDs) call(id string) string {
 	t.seen[renamed] = struct{}{}
 	t.latest[id] = renamed
 	t.unanswered[id] = append(t.unanswered[id], renamed)
+	if _, ok := t.inMessage[id]; !ok {
+		t.inMessage[id] = renamed
+	}
 	return renamed
 }
 
@@ -89,6 +109,12 @@ func uniqueToolCallIDs(msgs []message.Message) []message.Message {
 			}
 			parts[j] = part
 		}
+		for j, part := range parts {
+			if r, ok := part.(message.ReasoningContent); ok && r.ToolID != "" {
+				r.ToolID = ids.reasoning(r.ToolID)
+				parts[j] = r
+			}
+		}
 		out[i].Parts = parts
 	}
 	return out
@@ -115,6 +141,19 @@ func uniqueMessageToolCallIDs(msgs []fantasy.Message) []fantasy.Message {
 				part = tr
 			}
 			content[j] = part
+		}
+		for j, part := range content {
+			if r, ok := fantasy.AsMessagePart[fantasy.ReasoningPart](part); ok {
+				if meta, ok := r.ProviderOptions[google.Name].(*google.ReasoningMetadata); ok && meta != nil && meta.ToolID != "" {
+					if renamed := ids.reasoning(meta.ToolID); renamed != meta.ToolID {
+						renamedMeta := *meta
+						renamedMeta.ToolID = renamed
+						r.ProviderOptions = maps.Clone(r.ProviderOptions)
+						r.ProviderOptions[google.Name] = &renamedMeta
+						content[j] = r
+					}
+				}
+			}
 		}
 		out[i].Content = content
 	}

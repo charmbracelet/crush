@@ -96,7 +96,7 @@ var rules = []rule{
 	{kind: "jwt", needles: []string{"eyJ"}, re: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)},
 	// Greedy up to the last "@" before the path, for unencoded "@"s, but
 	// never past a quote, so it stays inside one string.
-	{kind: "url-password", needles: []string{"://"}, lineLocal: true, re: regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/@]*:([^\s/?#"'<>` + "`" + `]+)@`)},
+	{kind: "url-password", needles: []string{"://"}, lineLocal: true, valid: exampleURL, re: regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/@]*:([^\s/?#"'<>` + "`" + `]+)@`)},
 	{kind: "bearer-token", needles: []string{"bearer"}, fold: true, re: regexp.MustCompile(`(?i)\bbearer\s+([A-Za-z0-9._~+/-]{16,}=*)`)},
 	{kind: "basic-auth", needles: []string{"basic"}, fold: true, re: regexp.MustCompile(`(?i)\bauthorization:\s*basic\s+([A-Za-z0-9+/]{8,}={0,2})`)},
 	{kind: "docker-auth", needles: []string{"auth"}, re: regexp.MustCompile(`\\?"auth\\?"\s*:\s*\\?"([A-Za-z0-9+/=]{8,})`)},
@@ -163,6 +163,9 @@ func literalSecret(s string, loc []int) bool {
 	if quoted && loc[2] > 0 && s[loc[2]-1] == '"' && !strings.ContainsAny(s[loc[3]:start-1], `"'`) {
 		return false
 	}
+	if stockPlaceholder(value) {
+		return false
+	}
 	if value[0] == '$' || value[0] == '&' || strings.Contains(value, "://") || dottedName.MatchString(value) ||
 		strings.Contains(value, "{{") || strings.Contains(value, "%s") || strings.Contains(value, "%v") {
 		return false
@@ -176,9 +179,14 @@ func literalSecret(s string, loc []int) bool {
 	strong := strings.ContainsAny(value, "0123456789!@#$%^&*?;~+=")
 	// Between the key and the value, without the value's opening quote.
 	sep := strings.TrimRight(s[loc[3]:start], `"'\`)
+	if pathURL(key, value) || !quoted && (grepLocation(s, loc, key, value, sep) || selfNamed(s, loc, value, sep)) {
+		return false
+	}
 	if strings.Contains(sep, ",") {
-		// A "KEY", "value" pair, which lists of plain strings resemble.
-		return strong && !strings.ContainsAny(value, " \t")
+		// A "KEY", "value" pair, which lists of plain strings resemble,
+		// unless the key ends a path in a format string, as in
+		// Sprintf("%s/token", endpoint).
+		return strong && !strings.ContainsAny(value, " \t") && (loc[2] == 0 || s[loc[2]-1] != '/')
 	}
 	if strings.ContainsAny(value, " \t") {
 		// Only quoted values have spaces; tokens and keys never do.
@@ -543,3 +551,59 @@ func (r rule) placeholder(secret string, originals map[string]string) string {
 	}
 	return placeholderPrefix + r.kind + "#" + id + "]"
 }
+
+// stockWords are values documentation writes where a secret would go.
+var stockWords = []string{"password", "passwd", "pass", "pwd", "secret", "token"}
+
+// stockPlaceholder reports whether secret is one documentation and examples
+// use in place of a real one: a word like "password", a run of one
+// character, or one of AWS's published example keys, which end in EXAMPLE.
+func stockPlaceholder(secret string) bool {
+	if slices.Contains(stockWords, strings.ToLower(secret)) || strings.HasSuffix(secret, "EXAMPLE") || strings.HasSuffix(secret, "EXAMPLEKEY") {
+		return true
+	}
+	return len(secret) >= 4 && strings.Count(secret, secret[:1]) == len(secret)
+}
+
+var (
+	// sourceExt is a short file extension that is not a secret's key word.
+	sourceExt = regexp.MustCompile(`\.(?:[a-z]{1,4})$`)
+	lineNum   = regexp.MustCompile(`^\d+[:-]`)
+	arnPrefix = regexp.MustCompile(`\barn:aws[a-z-]*:(?:[^\s:]*:)*$`)
+	ident     = regexp.MustCompile(`^[A-Za-z_]\w*$`)
+	// exampleHost is a host reserved for documentation (RFC 2606).
+	exampleHost = regexp.MustCompile(`^(?:[\w-]+\.)*example\.(?:com|org|net)(?:[:/?#]|$)`)
+)
+
+// grepLocation reports whether a bare-colon match is grep's file:line:
+// prefix, as in "token.go:12:func", or part of an ARN.
+func grepLocation(s string, loc []int, key, value, sep string) bool {
+	if sep != ":" {
+		return false
+	}
+	ext := sourceExt.FindString(key)
+	file := ext != "" && ext != ".key" && ext != ".pass" && ext != ".pwd"
+	return file && lineNum.MatchString(value) || arnPrefix.MatchString(s[:loc[2]])
+}
+
+// selfNamed reports whether value repeats the end of its key, so it names
+// what it holds, as in "c.exchangeTokenRequest = exchangeTokenRequest".
+func selfNamed(s string, loc []int, value, sep string) bool {
+	named := strings.TrimRight(value, ".;,")
+	return sep != "=" && ident.MatchString(named) && strings.HasSuffix(s[loc[2]:loc[3]], named)
+}
+
+// pathURL reports whether value is a path under a key naming an address,
+// as in accessTokenTypeURL = "type.googleapis.com/envoy".
+func pathURL(key, value string) bool {
+	for _, w := range []string{"url", "uri", "endpoint"} {
+		if strings.HasSuffix(key, w) {
+			return strings.Contains(value, "/")
+		}
+	}
+	return false
+}
+
+// exampleURL rejects a URL password whose host is reserved for
+// documentation, as in "https://user:password@www.example.com".
+func exampleURL(s string, loc []int) bool { return !exampleHost.MatchString(s[loc[1]:]) }

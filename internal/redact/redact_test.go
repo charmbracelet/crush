@@ -400,3 +400,86 @@ func TestSecretsLeavesConcatenationAlone(t *testing.T) {
 		require.Contains(t, Hide(t.Context(), secret), "[REDACTED:secret", secret)
 	}
 }
+
+// TestHideLeavesCommonOutputAlone covers shapes a false-positive sweep over
+// grep output, docs, and source found the generic rule hiding, each paired
+// with a real secret of the same shape that stays hidden.
+func TestHideLeavesCommonOutputAlone(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	for _, s := range []string{
+		// grep -n locations of files named for credentials.
+		"internal/agent/managed_credentials.go:233:func mapManagedErr(ctx context.Context) error {",
+		"auth/token.go:9:package token",
+		// ARNs.
+		`// "arn:aws:secretsmanager:us-east-1:123456789012:secret:SecretName-6RandomCharacters"`,
+		// Code naming what it holds.
+		"c.exchangetokenrequest2 = exchangetokenrequest2",
+		"// Oauth2ClientCredentials: Oauth2ClientCredentials.",
+		`const accessTokenCredsTypeURL = "type.googleapis.com/envoy.extensions.grpc_service.v3"`,
+		// A function argument after a format string.
+		`req, err := http.NewRequest("POST", fmt.Sprintf("%s/token", oauth2Endpoint), nil)`,
+		// Placeholders documentation uses.
+		"// `https://username:password@www.example.com/`.",
+		`"secretAccessKey": "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",`,
+		`"SecretAccessKey": "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",`,
+	} {
+		require.Equal(t, s, Hide(ctx, s))
+	}
+	for _, s := range []string{
+		".env:3:API_KEY=" + fake("", 32),
+		"config.yaml:12:password: " + fake("", 14) + "!9",
+		"token:" + fake("", 32),
+		"postgres://admin:" + fake("", 14) + "@db:5432/app",
+		`os.Setenv("API_KEY", "` + fake("", 32) + `")`,
+		`"secretAccessKey": "` + fake("", 40) + `",`,
+	} {
+		require.Contains(t, Hide(ctx, s), "[REDACTED:", s)
+	}
+}
+
+// TestHideCatchesNearMisses pins secrets shaped like the output the
+// generic rule now leaves alone: properties files read through grep,
+// Telegram tokens, values echoing their keys, CSV pairs, connection
+// strings, and URLs on real hosts.
+func TestHideCatchesNearMisses(t *testing.T) {
+	t.Parallel()
+	j := func(p ...string) string { return strings.Join(p, "") }
+	for _, c := range []struct{ name, s string }{
+		{"1a properties grep -n colon sep", j("application.properties:5:spring.datasource.pass", "word:Xk9mQ2vR7tLw")},
+		{"1b properties telegram colon sep (no grep)", j("telegram.bot.to", "ken:123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw")},
+		{"1c log line telegram", j("loaded config TELEGRAM_BOT_TO", "KEN:123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw")},
+		{"1d grep -n creds file key:value", j("creds.txt:3:admin_pass", "word:Xk9mQ2vR7tLw!")},
+		{"1e api_key with colon in value", j("api_k", "ey:AC8f3a91:b72c4d9e0f1a2b3c")},
+		{"1f grep -n yaml (space) sanity", j("config.yaml:12:pass", "word: Xk9mQ2vR7tLw!")},
+		{"1g grep -n .env sanity", j(".env:3:API_K", "EY=Xk9mQ2vR7tLwXk9mQ2vR7tLw")},
+		{"1h credentials user:pass", j("credentials:deploy:Xk9mQ2vR7tLw")},
+		{"1i grep -rn of compact yaml/ini secret_key:", j("settings.ini:7:secret_k", "ey:Xk9mQ2vR7tLwPq")},
+		{"2a camel quoted rootpassword", j(`rootPass`, `word: "rootpassword"`)},
+		{"2b adminPassword letters yaml", j(`adminPass`, `word: adminpassword`)},
+		{"2c env suffix with digits", j("SERVICE_ADMIN_PASS", "WORD_V2=password_v2")},
+		{"2d json key suffix", j(`{"mysqlRootPass`, `word": "rootpassword"}`)},
+		{"3a CSV quoted key unquoted value", j(`"pass`, `word",Xk9mQ2vR7tLw!`)},
+		{"3b python tuple single quote key, number-ish secret", j(`('api_k`, `ey', a1B2c3D4e5F6g7H8)`)},
+		{"3c log key, value", j(`set "SECRET_TO`, `KEN", Xk9mQ2vR7tLw`)},
+		{"4a credentials config base64", j("GOOGLE_CREDENTIALS_CONFIG=ewogICJ0eXBlIjogInNlcnZpY2VfYWNjb3VudCIs")},
+		{"4b secretConfig yaml", j("secretConfig: c2VjcmV0X2tleT1YazltUTJ2Ujd0THc=")},
+		{"5a url password 'password'", "postgres://postgres:password@localhost:5432/app"},
+		{"5b url password 'secret'", "mysql://root:secret@db:3306/app"},
+		{"5d sql conn string EXAMPLE suffix", j("Server=db;Pass", "word=Xk9#mQ2vR7;Database=EXAMPLE_APP")},
+		{"5e env value spans semicolon", j("DB_PASS", "WORD=Xk9mQ2vR7!;HOST=EXAMPLEHOST")},
+		{"5f netrc password secret", j("machine api.x.com login bob pass", "word secret")},
+		{"5g docker auth repeated", j(`"auth": "`, `aaaaaaaaaaaa"`)},
+		{"5h netrc password token", j("machine api.x.com login bob pass", "word token")},
+		{"5i github token has EXAMPLE (ignore, specific)", j("ghp_", "EXAMPLEaB3dE5fG7hJ9kL1mN3pQ5rS7tV9wX1yZ")},
+		{"5j url password with EXAMPLE later in userinfo", j("https://u:Xk9mQ2vR7@EXAMPLE@host/")},
+		{"5k azure conn", j("DefaultEndpointsProtocol=https;AccountName=x;Account", "Key=Xk9mQ2vR7tLwPq==;EndpointSuffix=EXAMPLE.net")},
+		{"5l pem with EXAMPLE word in body", "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAEXAMPLEq3Vd8Zx9Kp2Lm4Nq7Rs1Tu5Wv8Xy0Za3Bc6De9Fg2Hi\nMIIEowIBAAKCAQEAq3Vd8Zx9Kp2Lm4Nq7Rs1Tu5Wv8Xy0Za3Bc6De9Fg2Hi4Jk7\n-----END RSA PRIVATE KEY-----"},
+		{"url key without a path", j("TOKEN_URL=", fake("", 24))},
+		{"url on a host that only contains example.org", j("https://deploy:", fake("", 24), "@git.example.org.internal/repo.git")},
+	} {
+		require.Contains(t, Hide(t.Context(), c.s), "[REDACTED:", c.name)
+	}
+	// A URL password on a documentation host is an example.
+	require.Equal(t, "https://user:password@www.example.com/", Hide(t.Context(), "https://user:password@www.example.com/"))
+}

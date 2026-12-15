@@ -228,6 +228,29 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 				return ActionCmd{cmd}
 			}
 		}
+	case tea.PasteMsg:
+		switch s.sessionsMode {
+		case sessionsModeUpdating:
+			item := s.selectedSessionItem()
+			if item == nil {
+				return nil
+			}
+			if cmd := item.HandleInput(msg); cmd != nil {
+				return ActionCmd{cmd}
+			}
+		case sessionsModeNormal:
+			prevValue := s.input.Value()
+			var cmd tea.Cmd
+			s.input, cmd = s.input.Update(msg)
+			if value := s.input.Value(); value != prevValue {
+				s.list.SetFilter(value)
+				s.list.ScrollToTop()
+				s.list.SetSelected(0)
+			}
+			if cmd != nil {
+				return ActionCmd{cmd}
+			}
+		}
 	case common.CoalescedWheelMsg:
 		if image.Pt(msg.Mouse.X, msg.Mouse.Y).In(s.sessionListArea()) {
 			s.list.ScrollBy(int(msg.DeltaY))

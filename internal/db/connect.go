@@ -182,6 +182,13 @@ func Connect(ctx context.Context, dataDir string, opts ...ConnectOption) (*sql.D
 		return nil, fmt.Errorf("failed to apply migrations: %w", err)
 	}
 
+	// Without incremental auto-vacuum a database never shrinks, so deleted
+	// sessions would keep their disk space. Converting is best-effort: a
+	// failure, such as a full disk, must not stop crush from starting.
+	if err := enableIncrementalVacuum(ctx, conn); err != nil {
+		slog.Warn("Failed to compact database", "error", err)
+	}
+
 	pool[absPath] = &connEntry{db: conn, refCount: 1, lock: lock}
 	return conn, nil
 }

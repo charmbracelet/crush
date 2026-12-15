@@ -2,6 +2,10 @@ package session
 
 import (
 	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/db"
@@ -83,4 +87,43 @@ func TestDeleteRemovesChildSessions(t *testing.T) {
 	files, err := q.ListFilesBySession(t.Context(), otherChild.ID)
 	require.NoError(t, err)
 	require.Len(t, files, 1)
+}
+
+func TestDeleteShrinksDatabase(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	t.Cleanup(func() {
+		require.NoError(t, db.Release(dataDir))
+	})
+
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
+	q := db.New(conn)
+	svc := NewService(q, conn)
+
+	sess, err := svc.Create(t.Context(), "big")
+	require.NoError(t, err)
+	content := strings.Repeat("x", 1<<20)
+	for i := range 5 {
+		_, err = q.CreateFile(t.Context(), db.CreateFileParams{
+			ID:        fmt.Sprintf("file-%d", i),
+			SessionID: sess.ID,
+			Path:      fmt.Sprintf("/%d.go", i),
+			Content:   content,
+		})
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, svc.Delete(t.Context(), sess.ID))
+
+	var size int64
+	for _, name := range []string{"crush.db", "crush.db-wal"} {
+		info, err := os.Stat(filepath.Join(dataDir, name))
+		if os.IsNotExist(err) {
+			continue
+		}
+		require.NoError(t, err)
+		size += info.Size()
+	}
+	require.Less(t, size, int64(1<<20), "deleting a session must return its space to the file system")
 }

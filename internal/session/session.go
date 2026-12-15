@@ -207,6 +207,12 @@ func (s *service) Delete(ctx context.Context, id string) error {
 	// sessions are only ever reached through it.
 	s.Publish(pubsub.DeletedEvent, session)
 	event.SessionDeleted()
+
+	// The rows are gone either way, so failing to shrink the file must not
+	// fail the delete.
+	if err := db.Reclaim(ctx, s.db); err != nil {
+		slog.Warn("Failed to reclaim space after deleting session", "session_id", id, "error", err)
+	}
 	return nil
 }
 

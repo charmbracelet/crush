@@ -427,7 +427,7 @@ func EffectiveDisabled(configDisabled, repoDisabled, repoEnabled []string) []str
 		enabled[name] = true
 	}
 
-	set := make(map[string]bool, len(configDisabled)+len(repoDisabled))
+	set := make(map[string]bool)
 	for _, name := range configDisabled {
 		if !enabled[name] {
 			set[name] = true

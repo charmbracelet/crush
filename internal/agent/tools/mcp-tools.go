@@ -3,7 +3,12 @@ package tools
 import (
 	"context"
 	"fmt"
+	"maps"
+	"net/url"
 	"slices"
+	"strconv"
+	"strings"
+	"sync"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
@@ -46,6 +51,9 @@ type Tool struct {
 	permissions     permission.Service
 	workingDir      string
 	providerOptions fantasy.ProviderOptions
+
+	infoOnce sync.Once
+	info     fantasy.ToolInfo
 }
 
 func (m *Tool) SetProviderOptions(opts fantasy.ProviderOptions) {
@@ -68,11 +76,20 @@ func (m *Tool) MCPToolName() string {
 	return m.tool.Name
 }
 
+// Info returns the tool's info, computed once because inlining $refs can be
+// expensive and Info is called repeatedly.
 func (m *Tool) Info() fantasy.ToolInfo {
+	m.infoOnce.Do(func() { m.info = m.buildInfo() })
+	return m.info
+}
+
+func (m *Tool) buildInfo() fantasy.ToolInfo {
 	parameters := make(map[string]any)
 	required := make([]string, 0)
 
-	if input, ok := m.tool.InputSchema.(map[string]any); ok {
+	if schema, ok := m.tool.InputSchema.(map[string]any); ok {
+		budget := maxInlineNodes
+		input, _ := inlineRefs(schema, schema, nil, &budget).(map[string]any)
 		if props, ok := input["properties"].(map[string]any); ok {
 			parameters = props
 		}
@@ -97,6 +114,92 @@ func (m *Tool) Info() fantasy.ToolInfo {
 	}
 }
 
+// maxInlineNodes caps how many schema nodes inlineRefs visits, so shared
+// definitions referenced from many places cannot expand exponentially.
+const maxInlineNodes = 10000
+
+// inlineRefs returns a copy of node with every local $ref (a JSON pointer
+// starting with "#") replaced by the value it points to, resolved against
+// root. Providers only receive the properties, so the root $defs would
+// otherwise be dropped and leave the references dangling. Recursive,
+// unresolvable, and non-local references, and references met after budget
+// nodes have been visited, become {} (accept anything).
+func inlineRefs(node, root any, expanding []string, budget *int) any {
+	*budget--
+	switch n := node.(type) {
+	case []any:
+		out := make([]any, len(n))
+		for i, v := range n {
+			out[i] = inlineRefs(v, root, expanding, budget)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(n))
+		ref, isRef := n["$ref"].(string)
+		for k, v := range n {
+			if k == "$ref" || (isRef && (k == "$defs" || k == "definitions")) {
+				continue
+			}
+			out[k] = inlineRefs(v, root, expanding, budget)
+		}
+		if !isRef {
+			return out
+		}
+		var target any = map[string]any{}
+		if resolved, ok := resolveLocalRef(root, ref); ok && *budget > 0 && !slices.Contains(expanding, ref) {
+			target = inlineRefs(resolved, root, append(expanding, ref), budget)
+		}
+		resolved, _ := target.(map[string]any)
+		merged := make(map[string]any, len(resolved)+len(out))
+		maps.Copy(merged, resolved)
+		maps.Copy(merged, out)
+		return merged
+	default:
+		return node
+	}
+}
+
+// resolveLocalRef follows a JSON pointer fragment such as "#/$defs/X" from
+// root.
+func resolveLocalRef(root any, ref string) (any, bool) {
+	fragment, ok := strings.CutPrefix(ref, "#")
+	if !ok {
+		return nil, false
+	}
+	fragment, err := url.PathUnescape(fragment)
+	if err != nil {
+		return nil, false
+	}
+	if fragment == "" {
+		return root, true
+	}
+	tokens, ok := strings.CutPrefix(fragment, "/")
+	if !ok {
+		return nil, false
+	}
+	node := root
+	for token := range strings.SplitSeq(tokens, "/") {
+		token = strings.ReplaceAll(strings.ReplaceAll(token, "~1", "/"), "~0", "~")
+		switch n := node.(type) {
+		case map[string]any:
+			child, ok := n[token]
+			if !ok {
+				return nil, false
+			}
+			node = child
+		case []any:
+			i, err := strconv.Atoi(token)
+			if err != nil || i < 0 || i >= len(n) {
+				return nil, false
+			}
+			node = n[i]
+		default:
+			return nil, false
+		}
+	}
+	return node, true
+}
+
 func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolResponse, error) {
 	sessionID := GetSessionFromContext(ctx)
 	if sessionID == "" {
@@ -112,14 +215,14 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 
 	// Skip permission for whitelisted Docker MCP tools.
 	if !slices.Contains(whitelistDockerTools, params.Name) {
-		permissionDescription := fmt.Sprintf("execute %s with the following parameters:", m.Info().Name)
+		permissionDescription := fmt.Sprintf("execute %s with the following parameters:", m.Name())
 		p, err := m.permissions.Request(
 			ctx,
 			permission.CreatePermissionRequest{
 				SessionID:   sessionID,
 				ToolCallID:  params.ID,
 				Path:        m.workingDir,
-				ToolName:    m.Info().Name,
+				ToolName:    m.Name(),
 				Action:      "execute",
 				Description: permissionDescription,
 				Params:      params.Input,

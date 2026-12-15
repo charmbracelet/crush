@@ -3,8 +3,10 @@ package tools
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"image/png"
 	"os"
@@ -215,6 +217,37 @@ func TestViewToolImageValidation(t *testing.T) {
 			require.False(t, resp.IsError)
 		})
 	}
+}
+
+func TestViewToolRefusesHugeImageDimensions(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	filePath := filepath.Join(workingDir, "img.png")
+	require.NoError(t, os.WriteFile(filePath, pngHeader(100000, 100000), 0o644))
+
+	tool := newViewToolForTest(workingDir)
+	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+	ctx = context.WithValue(ctx, SupportsImagesContextKey, true)
+	resp := runViewTool(t, tool, ctx, ViewParams{FilePath: filePath})
+
+	require.Equal(t, "text", resp.Type)
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "too large")
+}
+
+// pngHeader returns a PNG signature and IHDR chunk claiming the given size.
+func pngHeader(width, height uint32) []byte {
+	ihdr := make([]byte, 0, 17)
+	ihdr = append(ihdr, "IHDR"...)
+	ihdr = binary.BigEndian.AppendUint32(ihdr, width)
+	ihdr = binary.BigEndian.AppendUint32(ihdr, height)
+	ihdr = append(ihdr, 8, 6, 0, 0, 0)
+
+	data := []byte("\x89PNG\r\n\x1a\n")
+	data = binary.BigEndian.AppendUint32(data, 13)
+	data = append(data, ihdr...)
+	return binary.BigEndian.AppendUint32(data, crc32.ChecksumIEEE(ihdr))
 }
 
 func TestReadTextFileEnforcesMaxContentSize(t *testing.T) {

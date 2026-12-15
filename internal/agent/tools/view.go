@@ -32,6 +32,9 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
+// maxImagePixels caps the decoded size of images accepted by the view tool.
+const maxImagePixels int64 = 50_000_000
+
 //go:embed view.md.tpl
 var viewDescriptionTmpl []byte
 
@@ -225,6 +228,16 @@ func NewViewTool(
 
 				// A corrupt image that reaches the history is rejected by
 				// the provider on every later request, so refuse it here.
+				cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(imageData))
+				if cfgErr != nil {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is corrupt or not a valid image: %s", cfgErr)), nil
+				}
+				// A tiny file can claim huge dimensions, so check them
+				// before a full decode allocates the pixel buffer.
+				if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image dimensions %dx%d are invalid or too large. Maximum is %d pixels",
+						cfg.Width, cfg.Height, maxImagePixels)), nil
+				}
 				if _, _, decodeErr := image.Decode(bytes.NewReader(imageData)); decodeErr != nil {
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is corrupt or not a valid image: %s", decodeErr)), nil
 				}

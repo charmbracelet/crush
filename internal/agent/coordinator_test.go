@@ -228,6 +228,32 @@ func TestRunSubAgent(t *testing.T) {
 		assert.Equal(t, subAgentRefused+"\n\nIts last output before stopping:\n\n"+narration.Text(), resp.Content)
 	})
 
+	t.Run("tool-call finish says whether a tool halted the turn", func(t *testing.T) {
+		toolStep := func(stopTurn bool) fantasy.StepResult {
+			return fantasy.StepResult{Response: fantasy.Response{
+				FinishReason: fantasy.FinishReasonToolCalls,
+				Content: fantasy.ResponseContent{fantasy.ToolResultContent{
+					ToolCallID: "call-1",
+					ToolName:   "bash",
+					Result:     fantasy.ToolResultOutputContentError{Error: errors.New("denied")},
+					StopTurn:   stopTurn,
+				}},
+			}}
+		}
+		for _, tc := range []struct {
+			name     string
+			stopTurn bool
+			want     string
+		}{
+			{"step limit or loop", false, subAgentUnfinished},
+			{"denied or halted", true, subAgentHalted},
+		} {
+			resp := subAgentResponse(&fantasy.AgentResult{Steps: []fantasy.StepResult{toolStep(tc.stopTurn)}})
+			assert.True(t, resp.IsError, tc.name)
+			assert.Equal(t, tc.want, resp.Content, tc.name)
+		}
+	})
+
 	t.Run("empty result returns error response", func(t *testing.T) {
 		env := testEnv(t)
 		coord := newTestCoordinator(t, env, providerID, providerCfg)

@@ -2405,6 +2405,7 @@ func (c *coordinator) subAgentCall(agent SessionAgent, sessionID, prompt string)
 		FrequencyPenalty: model.ModelCfg.FrequencyPenalty,
 		PresencePenalty:  model.ModelCfg.PresencePenalty,
 		NonInteractive:   true,
+		MaxSteps:         subAgentMaxSteps,
 		OnAuthRefresh:    c.makeAuthRefreshCallback(providerCfg),
 	}, nil
 }
@@ -2454,10 +2455,17 @@ func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) (f
 	return subAgentResponse(result), nil
 }
 
+// subAgentMaxSteps bounds how many model steps a subagent turn may take, so
+// a subagent that ignores its prompt and keeps calling tools still ends and
+// reports back.
+const subAgentMaxSteps = 100
+
 const (
-	subAgentNoOutput  = "Subagent completed but produced no text output."
-	subAgentRefused   = "Subagent stopped early: the provider's safety classifier refused its response, so it never finished the task. The same task on the same model will likely be refused again; rephrase it or dispatch a new subagent on a different model."
-	subAgentTruncated = "Subagent stopped early: it ran out of output tokens mid-response, so it never finished the task. Ask it to continue in smaller steps."
+	subAgentNoOutput   = "Subagent completed but produced no text output."
+	subAgentUnfinished = "Subagent stopped early: it hit its step limit or kept repeating the same tool calls, so it never finished the task. It cannot be continued; dispatch a new subagent with a narrower task."
+	subAgentHalted     = "Subagent stopped early: a tool call was denied or a hook halted its turn, so it never finished the task. Do not retry the denied action without asking the user."
+	subAgentRefused    = "Subagent stopped early: the provider's safety classifier refused its response, so it never finished the task. The same task on the same model will likely be refused again; rephrase it or dispatch a new subagent on a different model."
+	subAgentTruncated  = "Subagent stopped early: it ran out of output tokens mid-response, so it never finished the task. Ask it to continue in smaller steps."
 )
 
 // subAgentResponse turns a finished subagent run into the parent's tool
@@ -2477,6 +2485,13 @@ func subAgentResponse(result *fantasy.AgentResult) fantasy.ToolResponse {
 		return fantasy.NewTextErrorResponse(withLastWords(subAgentRefused, last))
 	case fantasy.FinishReasonLength:
 		return fantasy.NewTextErrorResponse(withLastWords(subAgentTruncated, last))
+	case fantasy.FinishReasonToolCalls:
+		for _, tr := range last.Content.ToolResults() {
+			if tr.StopTurn {
+				return fantasy.NewTextErrorResponse(withLastWords(subAgentHalted, last))
+			}
+		}
+		return fantasy.NewTextErrorResponse(withLastWords(subAgentUnfinished, last))
 	}
 	if output := result.Response.Content.Text(); output != "" {
 		return fantasy.NewTextResponse(output)

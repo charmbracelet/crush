@@ -114,6 +114,9 @@ type SessionAgentCall struct {
 	FrequencyPenalty *float64
 	PresencePenalty  *float64
 	NonInteractive   bool
+	// MaxSteps ends the run once it has taken this many model steps. Zero
+	// means no limit.
+	MaxSteps int
 
 	// HostContext is what the host application had in view when the
 	// prompt was sent. The model sees it with this prompt only; it is
@@ -158,6 +161,9 @@ type SessionAgentCall struct {
 	// resumed marks a call re-queued after auto-compaction cut its turn
 	// short. Prompt stays the user's request; modelPrompt adds the note.
 	resumed bool
+	// stepsTaken counts the model steps earlier continuations of this call
+	// already used, so MaxSteps bounds the whole turn across compactions.
+	stepsTaken int
 }
 
 // modelPrompt is the prompt text the model and the transcript see.
@@ -1395,6 +1401,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			func(steps []fantasy.StepResult) bool {
 				return hasRepeatedToolCalls(steps, loopDetectionWindowSize, loopDetectionMaxRepeats)
 			},
+			func(steps []fantasy.StepResult) bool {
+				return call.MaxSteps > 0 && call.stepsTaken+len(steps) >= call.MaxSteps
+			},
 		},
 	})
 
@@ -1500,7 +1509,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// continued by a queued follow-up, which replies and fires TurnEnd
 	// when it actually finishes.
 	continued := false
-	if shouldSummarize {
+	// A turn that already used its step budget ends here instead of
+	// compacting into a continuation that would exceed it.
+	stepsTaken := call.stepsTaken + len(result.Steps)
+	if shouldSummarize && (call.MaxSteps <= 0 || stepsTaken < call.MaxSteps) {
 		a.activeRequests.Del(call.SessionID)
 		_, summarizeErr := a.runSummarize(genCtx, largeModel, call.SessionID, compactTriggerAuto, "", call.ProviderOptions, call.OnAuthRefresh, true)
 		switch {
@@ -1513,6 +1525,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		case len(currentAssistant.ToolCalls()) > 0:
 			existing, _ := a.messageQueue.Get(call.SessionID)
 			call.resumed = true
+			call.stepsTaken = stepsTaken
 			// The continuation is a new message, not the report.
 			call.Report = nil
 			a.messageQueue.Set(call.SessionID, append(existing, call))

@@ -276,3 +276,159 @@ func TestListen_CloseKeepsReplacement(t *testing.T) {
 	_, err = os.Stat(path)
 	require.ErrorIs(t, err, fs.ErrNotExist, "a listener must still remove its own socket")
 }
+
+// shortTempDir returns a temporary directory short enough for a unix socket
+// path: t.TempDir embeds the test name, which can overflow sun_path on macOS.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "crush")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func TestRemoveSocket_RemovesSocket(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(shortTempDir(t), "s.sock")
+	staleSocketPath(t, path)
+
+	require.NoError(t, removeSocket(path))
+	_, err := os.Lstat(path)
+	require.ErrorIs(t, err, fs.ErrNotExist)
+}
+
+// TestRemoveSocketIfSame_KeepsReplacement guards against removing a socket
+// that replaced the one the caller saw.
+func TestRemoveSocketIfSame_KeepsReplacement(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(shortTempDir(t), "s.sock")
+	staleSocketPath(t, path)
+	old, err := os.Lstat(path)
+	require.NoError(t, err)
+	// Keep the old socket on disk so its inode cannot be reused.
+	require.NoError(t, os.Rename(path, path+".old"))
+	staleSocketPath(t, path)
+
+	require.NoError(t, removeSocketIfSame(path, old))
+	repl, err := os.Lstat(path)
+	require.NoError(t, err, "a replacement socket must not be removed")
+
+	require.NoError(t, removeSocketIfSame(path, repl))
+	_, err = os.Lstat(path)
+	require.ErrorIs(t, err, fs.ErrNotExist)
+}
+
+// TestAwaitSocketGone_KeepsNonSocket guards against the force-removal
+// deleting whatever file --host points at.
+func TestAwaitSocketGone_KeepsNonSocket(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "crush.json")
+	require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
+
+	require.NoError(t, AwaitSocketGone(t.Context(), path))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err, "a regular file must never be removed")
+	require.Equal(t, "{}", string(got))
+}
+
+// TestAwaitSocketGone_KeepsReplacement guards against the force-removal
+// deleting the socket of a server another client bound meanwhile.
+func TestAwaitSocketGone_KeepsReplacement(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(shortTempDir(t), "s.sock")
+	staleSocketPath(t, path)
+
+	done := make(chan error, 1)
+	go func() { done <- AwaitSocketGone(t.Context(), path) }()
+	time.Sleep(300 * time.Millisecond)
+	// Keep the old socket on disk so its inode cannot be reused.
+	require.NoError(t, os.Rename(path, path+".old"))
+	staleSocketPath(t, path)
+
+	require.NoError(t, <-done)
+	fi, err := os.Lstat(path)
+	require.NoError(t, err, "the replacement's socket was removed")
+	require.Equal(t, fs.ModeSocket, fi.Mode().Type())
+}
+
+// TestAwaitSocketGone_RemovesLeftoverSocket checks that the socket of a
+// server that never let go is still removed.
+func TestAwaitSocketGone_RemovesLeftoverSocket(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(shortTempDir(t), "s.sock")
+	staleSocketPath(t, path)
+
+	require.NoError(t, AwaitSocketGone(t.Context(), path))
+	_, err := os.Lstat(path)
+	require.ErrorIs(t, err, fs.ErrNotExist)
+}
+
+// TestRemoveStaleSocket_KeepsNonSocket guards against the client deleting a
+// regular file or a directory, which on Linux refuse dials like a stale socket.
+func TestRemoveStaleSocket_KeepsNonSocket(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	file := filepath.Join(dir, "crush.json")
+	require.NoError(t, os.WriteFile(file, []byte("{}"), 0o600))
+	empty := filepath.Join(dir, "empty")
+	require.NoError(t, os.Mkdir(empty, 0o700))
+
+	for _, path := range []string{file, empty} {
+		removed, err := RemoveStaleSocket(t.Context(), path)
+		require.ErrorIs(t, err, ErrNotSocket)
+		require.False(t, removed)
+		_, err = os.Lstat(path)
+		require.NoError(t, err, "RemoveStaleSocket removed %s", path)
+		_, err = os.Lstat(path + ".lock")
+		require.ErrorIs(t, err, fs.ErrNotExist, "left a lock file next to %s", path)
+	}
+}
+
+func TestRemoveStaleSocket_RemovesStale(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(shortTempDir(t), "s.sock")
+	staleSocketPath(t, path)
+
+	removed, err := RemoveStaleSocket(t.Context(), path)
+	require.NoError(t, err)
+	require.True(t, removed)
+	_, err = os.Lstat(path)
+	require.ErrorIs(t, err, fs.ErrNotExist)
+}
+
+func TestRemoveStaleSocket_KeepsLiveSocket(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(shortTempDir(t), "s.sock")
+	ln, err := net.Listen("unix", path) //nolint:noctx
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	removed, err := RemoveStaleSocket(t.Context(), path)
+	require.NoError(t, err)
+	require.False(t, removed)
+	_, err = os.Lstat(path)
+	require.NoError(t, err)
+}
+
+// TestListen_KeepsNonSocket guards against listen deleting a regular file
+// or a directory at the socket path. On Linux both refuse connections the
+// way a stale socket does.
+func TestListen_KeepsNonSocket(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	file := filepath.Join(dir, "crush.json")
+	require.NoError(t, os.WriteFile(file, []byte("{}"), 0o600))
+	empty := filepath.Join(dir, "empty")
+	require.NoError(t, os.Mkdir(empty, 0o700))
+
+	for _, path := range []string{file, empty} {
+		ln, removedStale, err := listen("unix", path)
+		if ln != nil {
+			_ = ln.Close()
+		}
+		require.Error(t, err, "listen must fail on %s", path)
+		require.False(t, removedStale)
+		_, err = os.Lstat(path)
+		require.NoError(t, err, "listen removed %s", path)
+	}
+}

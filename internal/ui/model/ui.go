@@ -2035,6 +2035,13 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.gitBranch = msg.branch
 	case nerdFontsMsg:
 		m.nerdFonts = bool(msg)
+	case tea.ImageSupportMsg:
+		// Picture boxes were measured with a guessed cell size; measure
+		// them again with the terminal's.
+		if fimage.SetImageSupport(msg) {
+			m.chat.Restyle()
+			m.invalidateFrames()
+		}
 	case gitBranchPollMsg:
 		if cmd := m.handleGitBranchPoll(msg); cmd != nil {
 			cmds = append(cmds, cmd)

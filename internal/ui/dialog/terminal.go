@@ -29,7 +29,7 @@ type TerminalOutputMsg struct{}
 // TerminalExitMsg signals that the embedded terminal's process exited.
 type TerminalExitMsg struct{}
 
-// Terminal dialog layout constants.
+// Terminal panel layout constants.
 const (
 	// terminalHeaderLines is the number of lines the header occupies inside
 	// the frame.
@@ -46,8 +46,8 @@ const (
 	terminalMinRows = shell.MinInteractiveRows + 3
 )
 
-// TerminalDialogOptions configures a terminal dialog.
-type TerminalDialogOptions struct {
+// TerminalPanelOptions configures a terminal panel.
+type TerminalPanelOptions struct {
 	// Command is displayed in the header; for a bare interactive shell
 	// pass the user's shell path.
 	Command string
@@ -57,10 +57,10 @@ type TerminalDialogOptions struct {
 	AgentDriven bool
 }
 
-// TerminalDialog embeds a live PTY session and forwards all input to it.
-// The model owns the session lifecycle; the dialog only forwards input and
+// TerminalPanel embeds a live PTY session and forwards all input to it.
+// The model owns the session lifecycle; the panel only forwards input and
 // paints the emulator.
-type TerminalDialog struct {
+type TerminalPanel struct {
 	com         *common.Common
 	session     *shell.InteractiveSession
 	command     string
@@ -76,10 +76,10 @@ type TerminalDialog struct {
 	grace inputGrace
 }
 
-// NewTerminalDialog creates an interactive terminal dialog around an
+// NewTerminalPanel creates an interactive terminal panel around an
 // already-running session.
-func NewTerminalDialog(com *common.Common, session *shell.InteractiveSession, opts TerminalDialogOptions) *TerminalDialog {
-	t := &TerminalDialog{
+func NewTerminalPanel(com *common.Common, session *shell.InteractiveSession, opts TerminalPanelOptions) *TerminalPanel {
+	t := &TerminalPanel{
 		com:         com,
 		session:     session,
 		command:     opts.Command,
@@ -110,7 +110,7 @@ func NewTerminalDialog(com *common.Common, session *shell.InteractiveSession, op
 
 // applyTheme points the emulator at the theme palette so child output is
 // legible on the themed background instead of the host terminal's.
-func (t *TerminalDialog) applyTheme() {
+func (t *TerminalPanel) applyTheme() {
 	sty := t.com.Styles
 	emu := t.session.Emulator()
 	emu.SetForegroundColor(sty.Terminal.Fg)
@@ -126,26 +126,26 @@ func (t *TerminalDialog) applyTheme() {
 
 // SetClock replaces the clock the input grace period reads, so tests can
 // move past the grace period without sleeping through it.
-func (t *TerminalDialog) SetClock(now func() time.Time) {
+func (t *TerminalPanel) SetClock(now func() time.Time) {
 	t.now = now
 }
 
 // Session returns the underlying interactive session.
-func (t *TerminalDialog) Session() *shell.InteractiveSession { return t.session }
+func (t *TerminalPanel) Session() *shell.InteractiveSession { return t.session }
 
 // Command returns the command displayed in the header.
-func (t *TerminalDialog) Command() string { return t.command }
+func (t *TerminalPanel) Command() string { return t.command }
 
 // Keys returns the terminal's own key bindings so the host UI can match
 // them and show them in its hints.
-func (t *TerminalDialog) Keys() (close, fullscreen key.Binding) {
+func (t *TerminalPanel) Keys() (close, fullscreen key.Binding) {
 	return t.closeKey, t.fullKey
 }
 
 // HandKey returns the binding that moves the keyboard between the user and
 // the agent, labeled for the direction it moves it now. ok is false when it
 // does not apply: the terminal is the user's own, or its command ended.
-func (t *TerminalDialog) HandKey() (binding key.Binding, ok bool) {
+func (t *TerminalPanel) HandKey() (binding key.Binding, ok bool) {
 	if t.session.Owner() == "" || t.session.Exited() {
 		return key.Binding{}, false
 	}
@@ -158,12 +158,12 @@ func (t *TerminalDialog) HandKey() (binding key.Binding, ok bool) {
 
 // SetAgentDriven switches the panel between the agent's read-only view and
 // the user's interactive one after the keyboard changed hands.
-func (t *TerminalDialog) SetAgentDriven(agentDriven bool) {
+func (t *TerminalPanel) SetAgentDriven(agentDriven bool) {
 	t.agentDriven = agentDriven
 }
 
 // HandleMsg turns input and session events into terminal actions.
-func (t *TerminalDialog) HandleMsg(msg tea.Msg) Action {
+func (t *TerminalPanel) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
 		if t.grace.absorb(t.now()) {
@@ -181,7 +181,7 @@ func (t *TerminalDialog) HandleMsg(msg tea.Msg) Action {
 		}
 		// Agent-driven sessions are read-only for the user: their keys must
 		// not reach a command the agent is driving. The agent's write tool
-		// bypasses the dialog entirely.
+		// bypasses the panel entirely.
 		if t.agentDriven {
 			return nil
 		}
@@ -264,7 +264,7 @@ func (t *TerminalDialog) HandleMsg(msg tea.Msg) Action {
 
 // translateMouse maps a window-level mouse event onto the emulator's
 // content area, dropping events outside it.
-func (t *TerminalDialog) translateMouse(m uv.Mouse) (uv.Mouse, bool) {
+func (t *TerminalPanel) translateMouse(m uv.Mouse) (uv.Mouse, bool) {
 	if !uv.Pos(m.X, m.Y).In(t.contentRect) {
 		return uv.Mouse{}, false
 	}
@@ -284,7 +284,7 @@ type TerminalResult struct {
 }
 
 // result builds the outcome for the finished session.
-func (t *TerminalDialog) result() TerminalResult {
+func (t *TerminalPanel) result() TerminalResult {
 	return TerminalResult{
 		Output:     t.session.CaptureText(),
 		ExitCode:   t.session.ExitCode(),
@@ -295,7 +295,7 @@ func (t *TerminalDialog) result() TerminalResult {
 
 // Draw paints a framed box with a header row and the live emulator below
 // into area.
-func (t *TerminalDialog) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+func (t *TerminalPanel) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	sty := t.com.Styles
 
 	if area.Dx() < terminalMinCols || area.Dy() < terminalMinRows {
@@ -348,7 +348,7 @@ func (t *TerminalDialog) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 // codes are resolved through the emulator's palette; cvt leaves those as
 // indices, and the host terminal would paint them with its own palette
 // instead of the theme's.
-func (t *TerminalDialog) paintEmulator(scr uv.Screen) {
+func (t *TerminalPanel) paintEmulator(scr uv.Screen) {
 	emu := t.session.Emulator()
 	area := t.contentRect
 	fg := emu.ForegroundColor()
@@ -368,7 +368,7 @@ func (t *TerminalDialog) paintEmulator(scr uv.Screen) {
 // panelCell copies one emulator cell for the panel, substituting the
 // emulator's default colors and resolving its ANSI color indices through
 // the palette.
-func (t *TerminalDialog) panelCell(emu *cvt.SafeEmulator, fg, bg color.Color, x, y int) *uv.Cell {
+func (t *TerminalPanel) panelCell(emu *cvt.SafeEmulator, fg, bg color.Color, x, y int) *uv.Cell {
 	var cell *uv.Cell
 	if src := emu.CellAt(x, y); src != nil {
 		cell = src.Clone()
@@ -395,7 +395,7 @@ func (t *TerminalDialog) panelCell(emu *cvt.SafeEmulator, fg, bg color.Color, x,
 
 // viewOffset maps an emulator cell coordinate onto the panel, clipped to
 // the visible slice. ok is false when the position lies outside it.
-func (t *TerminalDialog) viewOffset(x, y int) (int, int, bool) {
+func (t *TerminalPanel) viewOffset(x, y int) (int, int, bool) {
 	if x < 0 || y < 0 || x >= t.contentRect.Dx() || y >= t.contentRect.Dy() {
 		return 0, 0, false
 	}
@@ -404,7 +404,7 @@ func (t *TerminalDialog) viewOffset(x, y int) (int, int, bool) {
 
 // focused reports whether the terminal currently owns the keyboard. The
 // host UI sets it before each draw.
-func (t *TerminalDialog) SetFocused(focused bool) {
+func (t *TerminalPanel) SetFocused(focused bool) {
 	// Tell the child when it gains or loses focus, so programs that listen
 	// for focus events (tmux, editors) see the pane come and go.
 	if focused {
@@ -440,7 +440,7 @@ func resolveIndexed(c color.Color, emu *cvt.SafeEmulator) (color.Color, bool) {
 // renderHeader builds the one-line header: the child's title (or the
 // command) on the left, then the live status chip on the right. Keybinds
 // live in the status bar and the editor hint row instead of on the panel.
-func (t *TerminalDialog) renderHeader(width int) string {
+func (t *TerminalPanel) renderHeader(width int) string {
 	sty := t.com.Styles
 
 	status := t.renderStatus()
@@ -465,7 +465,7 @@ func (t *TerminalDialog) renderHeader(width int) string {
 // session and whether the command is still running. The emulator below
 // shows the activity itself; the chip makes it clear at a glance who is
 // driving and that work is happening.
-func (t *TerminalDialog) renderStatus() string {
+func (t *TerminalPanel) renderStatus() string {
 	sty := t.com.Styles
 
 	owner := sty.Terminal.Owner.Render("user")
@@ -493,7 +493,7 @@ func (t *TerminalDialog) renderStatus() string {
 // it returns nil when the child hid its cursor or when it sits outside the
 // slice: showing a phantom cursor somewhere else on screen would only
 // confuse.
-func (t *TerminalDialog) cursor() *tea.Cursor {
+func (t *TerminalPanel) cursor() *tea.Cursor {
 	emu := t.session.Emulator()
 	if emu.CursorHidden() {
 		return nil

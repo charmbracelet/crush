@@ -985,7 +985,7 @@ func TestBuriedTerminalDrawsBlurred(t *testing.T) {
 	sty := u.com.Styles.Terminal
 	borderAt := func() color.Color {
 		scr := uv.NewScreenBuffer(u.width, u.height)
-		u.drawDialogs(scr, scr.Bounds())
+		u.drawLayers(scr, scr.Bounds())
 		return scr.CellAt(u.layout.terminal.Min.X, u.layout.terminal.Min.Y).Style.Fg
 	}
 

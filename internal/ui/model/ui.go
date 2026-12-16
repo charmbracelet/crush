@@ -214,7 +214,7 @@ type activeTerminalSession struct {
 	fullscreen bool
 	// view paints the session and turns input into terminal actions. It
 	// is a layer under the dialogs, not one of them.
-	view *dialog.TerminalDialog
+	view *dialog.TerminalPanel
 }
 
 type (
@@ -1564,7 +1564,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		m.chat.ScrollToBottom()
-		cmds = append(cmds, m.attachTerminalDialog(msg.Payload.Session, msg.Payload.Command, true, msg.Payload.AgentDriven, msg.Payload.SessionID))
+		cmds = append(cmds, m.attachTerminalPanel(msg.Payload.Session, msg.Payload.Command, true, msg.Payload.AgentDriven, msg.Payload.SessionID))
 		note := "The agent opened a terminal for you to act in"
 		if msg.Payload.AgentDriven {
 			note = "The agent is working in a terminal you can watch"
@@ -1583,7 +1583,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.session != nil {
 			chatSessionID = m.session.ID
 		}
-		cmds = append(cmds, m.attachTerminalDialog(msg.Session, msg.UserCommand, false, false, chatSessionID))
+		cmds = append(cmds, m.attachTerminalPanel(msg.Session, msg.UserCommand, false, false, chatSessionID))
 	case terminalSpawnErrorMsg:
 		err := fmt.Errorf("interactive terminal: %w", msg.Err)
 		if errors.Is(msg.Err, shell.ErrInteractiveActive) {
@@ -4412,10 +4412,10 @@ func (m *UI) drawBackdropKeepCursor(scr uv.Screen, area uv.Rectangle) *tea.Curso
 	return m.backdropCursor
 }
 
-// drawDialogs draws the interactive terminal and then the open dialogs over
+// drawLayers draws the interactive terminal and then the open dialogs over
 // the backdrop. The cursor belongs to the front dialog, else to the terminal
 // while it holds the keyboard, else to the focused view behind them.
-func (m *UI) drawDialogs(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+func (m *UI) drawLayers(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	cur := m.backdropCursor
 	if m.activeTerminal != nil {
 		if terminalCur := m.drawTerminal(scr); m.terminalHasKeyboard() {
@@ -4668,11 +4668,11 @@ func (m *UI) View() tea.View {
 		}
 	}
 
-	var dialogs func(uv.Screen, uv.Rectangle) *tea.Cursor
+	var layers func(uv.Screen, uv.Rectangle) *tea.Cursor
 	if m.dialog.HasDialogs() || m.activeTerminal != nil {
-		dialogs = m.drawDialogs
+		layers = m.drawLayers
 	}
-	content, cursor := m.renderer.frame(m.width, m.height, m.dialogMotionOnly, m.drawBackdropKeepCursor, dialogs)
+	content, cursor := m.renderer.frame(m.width, m.height, m.dialogMotionOnly, m.drawBackdropKeepCursor, layers)
 	m.dialogMotionOnly = false
 	v.Content, v.Cursor = content, cursor
 	if cacheable {
@@ -6996,7 +6996,7 @@ func (m *UI) openInteractiveShell(command string, private bool) tea.Cmd {
 	}
 
 	workingDir := m.com.Workspace.WorkingDir()
-	cols, rows := m.terminalDialogSize()
+	cols, rows := m.terminalPanelSize()
 	return func() tea.Msg {
 		session, err := shell.NewInteractiveSession(shell.InteractiveSessionOptions{
 			Command:    command,
@@ -7023,7 +7023,7 @@ func (m *UI) openInteractiveShell(command string, private bool) tea.Cmd {
 
 // frontTerminal returns the interactive terminal when no dialog covers it,
 // so key and mouse routing can treat it specially.
-func (m *UI) frontTerminal() *dialog.TerminalDialog {
+func (m *UI) frontTerminal() *dialog.TerminalPanel {
 	if m.activeTerminal == nil || m.dialog.HasDialogs() {
 		return nil
 	}
@@ -7060,7 +7060,7 @@ func (m *UI) handleTerminalMsg(msg tea.Msg) tea.Cmd {
 		}
 		return m.applyTerminalControl(action.ToAgent)
 	case dialog.ActionTerminalComplete:
-		return m.closeTerminalDialog(action.Result)
+		return m.closeTerminalPanel(action.Result)
 	}
 	return nil
 }
@@ -7191,12 +7191,12 @@ func (m *UI) drawTerminalHints(scr uv.Screen, area uv.Rectangle) {
 	uv.NewStyledString(row).Draw(scr, image.Rect(area.Min.X, y, area.Max.X, y+1))
 }
 
-// terminalDialogSize is the initial emulator size for a new terminal: the
+// terminalPanelSize is the initial emulator size for a new terminal: the
 // docked panel's content area when there is room for it, otherwise the
-// window minus the compact header, the dialog frame and its header line.
-// It is only a starting point; attachTerminalDialog resizes the session to
+// window minus the compact header, the panel frame and its header line.
+// It is only a starting point; attachTerminalPanel resizes the session to
 // the exact draw area.
-func (m *UI) terminalDialogSize() (cols, rows int) {
+func (m *UI) terminalPanelSize() (cols, rows int) {
 	cols = max(m.width-dialog.TerminalFrameCols, shell.MinInteractiveCols)
 	// Mirror generateLayout's chat-column height closely enough to pick
 	// the docked or the full-window size.
@@ -7207,14 +7207,14 @@ func (m *UI) terminalDialogSize() (cols, rows int) {
 	return cols, max(m.height-terminalFullWindowChrome, shell.MinInteractiveRows)
 }
 
-// attachTerminalDialog opens the terminal dialog around an already-running
+// attachTerminalPanel opens the terminal panel around an already-running
 // session and starts watching it. agentStarted marks sessions the agent
 // opened (their output returns through the terminal tools); agentDriven
 // marks sessions the agent owns: their panel is a read-only view, so the
 // terminal never takes the keyboard and stays out of the focus ring.
 // chatSessionID is the chat session the terminal belongs to, which decides
 // when the panel is hidden and restored.
-func (m *UI) attachTerminalDialog(session *shell.InteractiveSession, command string, agentStarted, agentDriven bool, chatSessionID string) tea.Cmd {
+func (m *UI) attachTerminalPanel(session *shell.InteractiveSession, command string, agentStarted, agentDriven bool, chatSessionID string) tea.Cmd {
 	if session == nil {
 		return nil
 	}
@@ -7229,7 +7229,7 @@ func (m *UI) attachTerminalDialog(session *shell.InteractiveSession, command str
 		agentDriven:   agentDriven,
 		userCommand:   command,
 		chatSessionID: chatSessionID,
-		view: dialog.NewTerminalDialog(m.com, session, dialog.TerminalDialogOptions{
+		view: dialog.NewTerminalPanel(m.com, session, dialog.TerminalPanelOptions{
 			Command:     command,
 			AgentDriven: agentDriven,
 		}),
@@ -7251,7 +7251,7 @@ func (m *UI) attachTerminalDialog(session *shell.InteractiveSession, command str
 		if r := m.layout.terminal; r.Dy() > 0 {
 			session.Resize(max(r.Dx()-dialog.TerminalFrameCols, shell.MinInteractiveCols), max(r.Dy()-terminalDockChrome, shell.MinInteractiveRows))
 		} else {
-			cols, rows := m.terminalDialogSize()
+			cols, rows := m.terminalPanelSize()
 			session.Resize(cols, rows)
 		}
 	}
@@ -7295,7 +7295,7 @@ func (m *UI) restoreDetachedTerminal(chatSessionID string) tea.Cmd {
 		return nil
 	}
 
-	cmd := m.attachTerminalDialog(t.session, t.userCommand, t.agentStarted, t.agentDriven, t.chatSessionID)
+	cmd := m.attachTerminalPanel(t.session, t.userCommand, t.agentStarted, t.agentDriven, t.chatSessionID)
 	if t.fullscreen {
 		m.setTerminalFullscreen(true)
 	}
@@ -7365,7 +7365,7 @@ func (m *UI) showTerminal(session *shell.InteractiveSession) tea.Cmd {
 	}
 
 	detach := m.detachTerminal()
-	return tea.Batch(detach, m.attachTerminalDialog(session, session.Command(), session.Owner() != "", session.AgentDriven(), session.Owner()))
+	return tea.Batch(detach, m.attachTerminalPanel(session, session.Command(), session.Owner() != "", session.AgentDriven(), session.Owner()))
 }
 
 // killTerminal ends a terminal picked in the terminals dialog. A shown one
@@ -7504,10 +7504,10 @@ func (m *UI) watchTerminalSession(session *shell.InteractiveSession) tea.Cmd {
 	}
 }
 
-// closeTerminalDialog dismisses the dialog when its session ended. Agent
+// closeTerminalPanel dismisses the dialog when its session ended. Agent
 // sessions are read back through the terminal tools; user sessions are
 // persisted like bang-mode commands.
-func (m *UI) closeTerminalDialog(result dialog.TerminalResult) tea.Cmd {
+func (m *UI) closeTerminalPanel(result dialog.TerminalResult) tea.Cmd {
 	active := m.activeTerminal
 	m.activeTerminal = nil
 

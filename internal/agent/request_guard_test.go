@@ -148,30 +148,33 @@ func TestRequestGuardModel_StreamAbortsWhenIdle(t *testing.T) {
 	<-done
 }
 
+// The bubble's fake clock keeps a busy CI runner's scheduling delays out of
+// the gaps between parts, which real sleeps could stretch past the window.
 func TestRequestGuardModel_ActiveStreamSurvives(t *testing.T) {
 	t.Parallel()
-
-	inner := &fakeLanguageModel{}
-	// A stream that keeps sending data: total runtime exceeds the timeout,
-	// but every gap is shorter than the idle window, so it must finish.
-	inner.stream = func(yield func(fantasy.StreamPart) bool) {
-		for range 6 {
-			time.Sleep(40 * time.Millisecond)
-			if !yield(fantasy.StreamPart{}) {
-				return
+	synctest.Test(t, func(t *testing.T) {
+		inner := &fakeLanguageModel{}
+		// A stream that keeps sending data: total runtime exceeds the timeout,
+		// but every gap is shorter than the idle window, so it must finish.
+		inner.stream = func(yield func(fantasy.StreamPart) bool) {
+			for range 6 {
+				time.Sleep(40 * time.Millisecond)
+				if !yield(fantasy.StreamPart{}) {
+					return
+				}
 			}
 		}
-	}
-	m := newRequestGuardModel(inner, 150*time.Millisecond)
-	stream, err := m.Stream(t.Context(), fantasy.Call{})
-	require.NoError(t, err)
+		m := newRequestGuardModel(inner, 150*time.Millisecond)
+		stream, err := m.Stream(t.Context(), fantasy.Call{})
+		require.NoError(t, err)
 
-	parts := 0
-	for part := range stream {
-		require.NoError(t, part.Error)
-		parts++
-	}
-	require.Equal(t, 6, parts)
+		parts := 0
+		for part := range stream {
+			require.NoError(t, part.Error)
+			parts++
+		}
+		require.Equal(t, 6, parts)
+	})
 }
 
 // blockingModel blocks until the context is done and then returns the
@@ -360,29 +363,30 @@ func testRequestTimeoutRunFinishMessage(t *testing.T) {
 
 func TestRequestGuardModel_FirstPartWindowOutlivesIdle(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		inner := &fakeLanguageModel{}
+		// Silence longer than the inter-part window but within the budget
+		// granted to the first part: a model still prefilling a large context,
+		// or thinking before its first token, is not a hung provider.
+		inner.stream = func(yield func(fantasy.StreamPart) bool) {
+			time.Sleep(80 * time.Millisecond)
+			yield(fantasy.StreamPart{Delta: "hello"})
+		}
+		m := requestGuardModel{
+			LanguageModel: inner,
+			timeout:       20 * time.Millisecond,
+			firstPart:     200 * time.Millisecond,
+		}
+		stream, err := m.Stream(t.Context(), fantasy.Call{})
+		require.NoError(t, err)
 
-	inner := &fakeLanguageModel{}
-	// Silence longer than the inter-part window but within the budget
-	// granted to the first part: a model still prefilling a large context,
-	// or thinking before its first token, is not a hung provider.
-	inner.stream = func(yield func(fantasy.StreamPart) bool) {
-		time.Sleep(80 * time.Millisecond)
-		yield(fantasy.StreamPart{Delta: "hello"})
-	}
-	m := requestGuardModel{
-		LanguageModel: inner,
-		timeout:       20 * time.Millisecond,
-		firstPart:     200 * time.Millisecond,
-	}
-	stream, err := m.Stream(t.Context(), fantasy.Call{})
-	require.NoError(t, err)
-
-	parts := 0
-	for part := range stream {
-		require.NoError(t, part.Error)
-		parts++
-	}
-	require.Equal(t, 1, parts, "the first part must not be cut off by the idle window")
+		parts := 0
+		for part := range stream {
+			require.NoError(t, part.Error)
+			parts++
+		}
+		require.Equal(t, 1, parts, "the first part must not be cut off by the idle window")
+	})
 }
 
 func TestRequestGuardModel_AbortsOnInterPartGap(t *testing.T) {
@@ -423,33 +427,34 @@ func TestRequestGuardModel_AbortsOnInterPartGap(t *testing.T) {
 
 func TestRequestGuardModel_SlowConsumerDoesNotAbort(t *testing.T) {
 	t.Parallel()
-
-	inner := &fakeLanguageModel{}
-	// A provider that has everything ready to hand over. A consumer that
-	// takes longer per part than the idle window used to read as provider
-	// silence and killed healthy streams.
-	inner.stream = func(yield func(fantasy.StreamPart) bool) {
-		for i := range 5 {
-			if !yield(fantasy.StreamPart{Delta: fmt.Sprint(i)}) {
-				return
+	synctest.Test(t, func(t *testing.T) {
+		inner := &fakeLanguageModel{}
+		// A provider that has everything ready to hand over. A consumer that
+		// takes longer per part than the idle window used to read as provider
+		// silence and killed healthy streams.
+		inner.stream = func(yield func(fantasy.StreamPart) bool) {
+			for i := range 5 {
+				if !yield(fantasy.StreamPart{Delta: fmt.Sprint(i)}) {
+					return
+				}
 			}
 		}
-	}
-	m := newTestRequestGuardModel(inner, 100*time.Millisecond)
-	stream, err := m.Stream(t.Context(), fantasy.Call{})
-	require.NoError(t, err)
+		m := newTestRequestGuardModel(inner, 100*time.Millisecond)
+		stream, err := m.Stream(t.Context(), fantasy.Call{})
+		require.NoError(t, err)
 
-	var got []string
-	for part := range stream {
-		time.Sleep(200 * time.Millisecond)
-		require.NoError(t, part.Error, "work on this side must not be reported as a timeout")
-		got = append(got, part.Delta)
-	}
+		var got []string
+		for part := range stream {
+			time.Sleep(200 * time.Millisecond)
+			require.NoError(t, part.Error, "work on this side must not be reported as a timeout")
+			got = append(got, part.Delta)
+		}
 
-	require.Len(t, got, 5)
-	for i, delta := range got {
-		require.Equal(t, fmt.Sprint(i), delta, "parts must arrive in order")
-	}
+		require.Len(t, got, 5)
+		for i, delta := range got {
+			require.Equal(t, fmt.Sprint(i), delta, "parts must arrive in order")
+		}
+	})
 }
 
 // slowTool blocks for its delay, mirroring a tool that waits on a

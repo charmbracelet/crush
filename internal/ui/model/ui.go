@@ -953,13 +953,13 @@ func selectNotificationBackend(caps common.Capabilities, cfg *config.Config) not
 		case "native":
 			if !notification.NativeSupported {
 				slog.Debug("Native notifications unavailable on this platform; using OSC backend")
-				return notification.NewOSCBackend()
+				return notification.NewOSCBackend(notification.Icon)
 			}
 			slog.Debug("Using native backend (user preference)")
 			return notification.NewNativeBackend(notification.Icon)
 		case "osc":
 			slog.Debug("Using OSC backend (user preference)")
-			return notification.NewOSCBackend()
+			return notification.NewOSCBackend(notification.Icon)
 		case "bell":
 			slog.Debug("Using bell backend (user preference)")
 			return notification.NewBellBackend()
@@ -979,7 +979,7 @@ func selectNotificationBackend(caps common.Capabilities, cfg *config.Config) not
 	// SSH sessions use terminal-based notifications.
 	if isSSH {
 		slog.Debug("Selected OSCBackend for SSH session")
-		return notification.NewOSCBackend()
+		return notification.NewOSCBackend(notification.Icon)
 	}
 
 	// Local sessions: prefer OSC on macOS because the native backend (beeep)
@@ -988,7 +988,7 @@ func selectNotificationBackend(caps common.Capabilities, cfg *config.Config) not
 	// (illumos/solaris).
 	if runtime.GOOS == "darwin" || !notification.NativeSupported {
 		slog.Debug("Selected OSCBackend for local session", "native_supported", notification.NativeSupported)
-		return notification.NewOSCBackend()
+		return notification.NewOSCBackend(notification.Icon)
 	}
 
 	// Non-macOS local sessions use native OS notifications if focus events are supported.

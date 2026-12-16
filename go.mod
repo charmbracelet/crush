@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	charm.land/bubbles/v2 v2.2.1
-	charm.land/bubbletea/v2 v2.4.0
+	charm.land/bubbletea/v2 v2.4.1
 	charm.land/catwalk/v3 v3.9.0
 	charm.land/cvt v1.0.0
 	charm.land/fang/v2 v2.0.1

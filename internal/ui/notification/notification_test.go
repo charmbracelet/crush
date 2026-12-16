@@ -61,7 +61,8 @@ func extractRawString(t *testing.T, cmd tea.Cmd) string {
 func TestOSCBackend_Send(t *testing.T) {
 	t.Parallel()
 
-	backend := notification.NewOSCBackend()
+	icon := []byte("png")
+	backend := notification.NewOSCBackend(icon)
 	msg := backend.Send(notification.Notification{
 		Title:   "Crush is waiting...",
 		Message: "Agent's turn completed",
@@ -70,6 +71,7 @@ func TestOSCBackend_Send(t *testing.T) {
 	want := tea.SendNotification(tea.Notification{
 		Title: "Crush is waiting...",
 		Body:  "Agent's turn completed",
+		Icon:  icon,
 	})()
 	require.Equal(t, want, msg)
 }

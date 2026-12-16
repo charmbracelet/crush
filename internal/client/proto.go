@@ -1143,15 +1143,15 @@ func jsonBody(v any) *bytes.Buffer {
 	return b
 }
 
-// SaveSession updates a session in a workspace, returning a proto type.
-func (c *Client) SaveSession(ctx context.Context, id string, sess proto.Session) (*proto.Session, error) {
-	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s", id, sess.ID), nil, jsonBody(sess), http.Header{"Content-Type": []string{"application/json"}})
+// RenameSession sets the title of a session in a workspace.
+func (c *Client) RenameSession(ctx context.Context, id, sessionID, title string) (*proto.Session, error) {
+	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s", id, sessionID), nil, jsonBody(proto.SessionRename{Title: title}), http.Header{"Content-Type": []string{"application/json"}})
 	if err != nil {
-		return nil, fmt.Errorf("failed to save session: %w", err)
+		return nil, fmt.Errorf("failed to rename session: %w", err)
 	}
 	defer rsp.Body.Close()
 	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to save session: status code %d", rsp.StatusCode)
+		return nil, fmt.Errorf("failed to rename session: status code %d", rsp.StatusCode)
 	}
 	var saved proto.Session
 	if err := json.NewDecoder(rsp.Body).Decode(&saved); err != nil {

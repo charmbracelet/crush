@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -503,18 +504,23 @@ func (c *controllerV1) handleGetWorkspaceSessionMessages(w http.ResponseWriter, 
 	jsonEncode(w, messagesToProto(messages))
 }
 
-// handlePutWorkspaceSession updates a session.
+// handlePutWorkspaceSession renames the session named by the path.
 func (c *controllerV1) handlePutWorkspaceSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	sid := r.PathValue("sid")
 
-	var sess proto.Session
-	if err := json.NewDecoder(r.Body).Decode(&sess); err != nil {
+	var req proto.SessionRename
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		c.server.logError(r, "Failed to decode request", "error", err)
 		jsonError(w, http.StatusBadRequest, "failed to decode request")
 		return
 	}
+	if strings.TrimSpace(req.Title) == "" {
+		jsonError(w, http.StatusBadRequest, "title is required")
+		return
+	}
 
-	saved, err := c.backend.SaveSession(r.Context(), id, protoToSession(sess))
+	saved, err := c.backend.RenameSession(r.Context(), id, sid, req.Title)
 	if err != nil {
 		c.handleError(w, r, err)
 		return
@@ -1030,7 +1036,7 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 	switch {
 	case errors.Is(err, backend.ErrWorkspaceNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, backend.ErrLSPClientNotFound):
+	case errors.Is(err, backend.ErrLSPClientNotFound), errors.Is(err, session.ErrNotFound):
 		status = http.StatusNotFound
 	case errors.Is(err, backend.ErrAgentNotInitialized):
 		status = http.StatusBadRequest

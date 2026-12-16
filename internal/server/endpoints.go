@@ -209,11 +209,11 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Handle(c.handleGetWorkspaceSession),
 
 		apigen.Put("/v1/workspaces/{id}/sessions/{sid}").
-			Summary("Update session").
+			Summary("Rename session").
 			Tags("sessions").
 			PathParam("id", "Workspace ID").
 			PathParam("sid", "Session ID").
-			Accepts(proto.Session{}).
+			Accepts(proto.SessionRename{}).
 			Responds(proto.Session{}).
 			Fails(400, 404, 500).
 			Handle(c.handlePutWorkspaceSession),

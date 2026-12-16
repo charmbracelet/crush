@@ -68,8 +68,8 @@ func (m *mockSessionService) UpdateTitleAndUsage(context.Context, string, string
 	return nil
 }
 
-func (m *mockSessionService) Rename(context.Context, string, string) error {
-	return nil
+func (m *mockSessionService) Rename(context.Context, string, string) (session.Session, error) {
+	return session.Session{}, nil
 }
 
 func (m *mockSessionService) Delete(context.Context, string) error {

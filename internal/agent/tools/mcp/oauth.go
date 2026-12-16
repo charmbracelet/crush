@@ -1,0 +1,75 @@
+package mcp
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
+
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/oauth"
+	mcpoauth "github.com/charmbracelet/crush/internal/oauth/mcp"
+)
+
+// newOAuthHandler builds and registers the OAuth handler shared by the HTTP
+// and SSE transports.
+func newOAuthHandler(ctx context.Context, cfg *config.ConfigStore, name, url string, m config.MCPConfig, resolver config.VariableResolver) (*mcpoauth.Handler, error) {
+	preregistered, err := preregisteredClient(m, resolver)
+	if err != nil {
+		return nil, err
+	}
+	// Trim the trailing slash for PRM discovery compatibility.
+	h, err := mcpoauth.NewHandler(name, strings.TrimSuffix(url, "/"), m.OAuthToken, preregistered, configTokenStore{cfg, name}, mcpoauth.IsInteractive(ctx), m.OAuthCallbackPort)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create OAuth handler for mcp %q: %w", name, err)
+	}
+	authURLs.Set(name, h)
+	return h, nil
+}
+
+// preregisteredClient resolves the configured OAuth client, which servers
+// without dynamic client registration (GitHub, Slack) require. Credentials
+// go through the shell like other config values so $VAR and $(cmd) work.
+func preregisteredClient(m config.MCPConfig, resolver config.VariableResolver) (*oauth.OAuthClient, error) {
+	if strings.TrimSpace(m.OAuthClientID) == "" {
+		return nil, nil
+	}
+	clientID, err := resolver.ResolveValue(m.OAuthClientID)
+	if err != nil {
+		return nil, fmt.Errorf("oauth_client_id: %w", err)
+	}
+	clientSecret, err := resolver.ResolveValue(m.OAuthClientSecret)
+	if err != nil {
+		return nil, fmt.Errorf("oauth_client_secret: %w", err)
+	}
+	return &oauth.OAuthClient{
+		ClientID:     strings.TrimSpace(clientID),
+		ClientSecret: strings.TrimSpace(clientSecret),
+	}, nil
+}
+
+// configTokenStore persists an MCP server's OAuth token in global config.
+type configTokenStore struct {
+	cfg  *config.ConfigStore
+	name string
+}
+
+func (s configTokenStore) key() string {
+	return fmt.Sprintf("mcp.%s.oauth_token", s.name)
+}
+
+func (s configTokenStore) Save(tok *oauth.Token) {
+	if err := s.cfg.SetConfigField(config.ScopeGlobal, s.key(), tok); err != nil {
+		slog.Warn("Failed to persist MCP OAuth token", "name", s.name, "error", err)
+		return
+	}
+	slog.Info("Persisted MCP OAuth token", "name", s.name)
+}
+
+func (s configTokenStore) Remove(reason error) {
+	if err := s.cfg.RemoveConfigField(config.ScopeGlobal, s.key()); err != nil {
+		slog.Warn("Failed to remove rejected MCP OAuth token", "name", s.name, "error", err)
+		return
+	}
+	slog.Info("Removed rejected MCP OAuth token; re-authorization required", "name", s.name, "reason", reason)
+}

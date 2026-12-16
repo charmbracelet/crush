@@ -181,11 +181,11 @@ func TestHandler_FreshAuthorize(t *testing.T) {
 		mu    sync.Mutex
 		saved *oauth.Token
 	)
-	h, err := NewHandler("test", mcpURL, nil, nil, func(tok *oauth.Token) {
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(tok *oauth.Token) {
 		mu.Lock()
 		saved = tok
 		mu.Unlock()
-	}, true, 0)
+	}), true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.openURL = browserRedirect("fresh-code")
@@ -222,9 +222,9 @@ func TestHandler_PreregisteredClientSkipsDCR(t *testing.T) {
 
 	preregistered := &oauth.OAuthClient{ClientID: "configured-client"}
 	var saved *oauth.Token
-	h, err := NewHandler("test", mcpURL, nil, preregistered, func(tok *oauth.Token) {
+	h, err := NewHandler("test", mcpURL, nil, preregistered, funcStore(func(tok *oauth.Token) {
 		saved = tok
-	}, true, 0)
+	}), true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.openURL = browserRedirect("prereg-code")
@@ -256,7 +256,7 @@ func TestHandler_RestoreSkipsBrowser(t *testing.T) {
 		},
 	}
 
-	h, err := NewHandler("test", mcpURL, saved, nil, func(*oauth.Token) {}, false, 0)
+	h, err := NewHandler("test", mcpURL, saved, nil, funcStore(func(*oauth.Token) {}), false, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.openURL = func(string) error {
@@ -297,11 +297,11 @@ func TestHandler_RefreshPersists(t *testing.T) {
 		mu    sync.Mutex
 		saver *oauth.Token
 	)
-	h, err := NewHandler("test", mcpURL, saved, nil, func(tok *oauth.Token) {
+	h, err := NewHandler("test", mcpURL, saved, nil, funcStore(func(tok *oauth.Token) {
 		mu.Lock()
 		saver = tok
 		mu.Unlock()
-	}, false, 0)
+	}), false, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.openURL = func(string) error {
@@ -319,6 +319,46 @@ func TestHandler_RefreshPersists(t *testing.T) {
 	defer mu.Unlock()
 	require.NotNil(t, saver, "refreshed token must be persisted")
 	require.Equal(t, "refreshed-access", saver.AccessToken)
+}
+
+// TestHandler_RejectedRefreshRemovesToken proves a refresh the server
+// rejects with invalid_grant removes the saved token from the store and
+// from memory, so the next start asks for authorization instead of
+// replaying the dead grant.
+func TestHandler_RejectedRefreshRemovesToken(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	saved := &oauth.Token{
+		AccessToken:  "dead-access",
+		RefreshToken: "dead-refresh",
+		ExpiresAt:    time.Now().Add(-time.Hour).Unix(),
+		Client: &oauth.OAuthClient{
+			ClientID: "saved-client",
+			TokenURL: srv.URL + "/token",
+		},
+	}
+	store := &recordingStore{}
+	h, err := NewHandler("test", srv.URL+"/mcp", saved, nil, store, false, 0)
+	require.NoError(t, err)
+	t.Cleanup(h.Close)
+	require.NotNil(t, h.Token())
+
+	ts, err := h.TokenSource(t.Context())
+	require.NoError(t, err)
+	_, err = ts.Token()
+	require.Error(t, err)
+
+	var re *oauth2.RetrieveError
+	require.ErrorAs(t, store.removed, &re)
+	require.Equal(t, "invalid_grant", re.ErrorCode)
+	require.Nil(t, h.Token(), "rejected token must be dropped from memory")
 }
 
 func TestHasRefreshableToken(t *testing.T) {
@@ -349,35 +389,42 @@ type staticSource struct{ tok *oauth2.Token }
 
 func (s staticSource) Token() (*oauth2.Token, error) { return s.tok, nil }
 
+// funcStore adapts a save callback to TokenStore.
+type funcStore func(*oauth.Token)
+
+func (f funcStore) Save(tok *oauth.Token) { f(tok) }
+
+func (funcStore) Remove(error) {}
+
+// recordingStore remembers why the token was removed.
+type recordingStore struct{ removed error }
+
+func (*recordingStore) Save(*oauth.Token) {}
+
+func (s *recordingStore) Remove(reason error) { s.removed = reason }
+
+func noSave(*oauth2.Config, *oauth2.Token) {}
+
+func noInvalidate(error) {}
+
 func TestSavingTokenSource_FiresOnChangeOnly(t *testing.T) {
 	t.Parallel()
 
 	tok := &oauth2.Token{AccessToken: "same"}
 	var calls int
-	ts := NewSavingTokenSource(staticSource{tok}, nil, tok, func(*oauth2.Config, *oauth2.Token) {
-		calls++
-	}, nil)
+	save := func(*oauth2.Config, *oauth2.Token) { calls++ }
 
+	ts := newSavingTokenSource(staticSource{tok}, nil, tok, save, noInvalidate)
 	_, err := ts.Token()
 	require.NoError(t, err)
 	_, err = ts.Token()
 	require.NoError(t, err)
 	require.Zero(t, calls, "unchanged token must not trigger the saver")
 
-	changing := &oauth2.Token{AccessToken: "new"}
-	ts2 := NewSavingTokenSource(staticSource{changing}, nil, tok, func(*oauth2.Config, *oauth2.Token) {
-		calls++
-	}, nil)
-	_, err = ts2.Token()
+	ts = newSavingTokenSource(staticSource{&oauth2.Token{AccessToken: "new"}}, nil, tok, save, noInvalidate)
+	_, err = ts.Token()
 	require.NoError(t, err)
 	require.Equal(t, 1, calls, "changed token must trigger the saver once")
-}
-
-func TestSavingTokenSource_NilInputs(t *testing.T) {
-	t.Parallel()
-	require.Nil(t, NewSavingTokenSource(nil, nil, nil, func(*oauth2.Config, *oauth2.Token) {}, nil))
-	src := staticSource{&oauth2.Token{AccessToken: "x"}}
-	require.Equal(t, oauth2.TokenSource(src), NewSavingTokenSource(src, nil, nil, nil, nil))
 }
 
 // erroringSource always fails, simulating a refresh the server rejected.
@@ -395,44 +442,34 @@ func retrieveErr(status int, code string) *oauth2.RetrieveError {
 	}
 }
 
-// TestSavingTokenSource_InvalidatesOnDefinitiveRejection proves the source
-// drops the token when the server rejects the grant outright, keeps it
-// for ambiguous server failures until they have persisted for
-// failureGrace, and never drops it for transport errors — an offline
-// machine must not lose a still-valid refresh token.
-func TestSavingTokenSource_InvalidatesOnDefinitiveRejection(t *testing.T) {
+// TestSavingTokenSource_InvalidatesOnRejection proves only a definitive
+// rejection drops the token; outages and offline machines keep it.
+func TestSavingTokenSource_InvalidatesOnRejection(t *testing.T) {
 	t.Parallel()
 
-	longAgo := time.Now().Add(-failureGrace - time.Hour)
-
 	tests := []struct {
-		name         string
-		err          error
-		failingSince time.Time
-		wantDrop     bool
+		name     string
+		err      error
+		wantDrop bool
 	}{
-		{"400 invalid_grant", retrieveErr(400, "invalid_grant"), time.Time{}, true},
-		{"401 response", retrieveErr(401, "invalid_client"), time.Time{}, true},
-		{"invalid_grant body on 500", retrieveErr(500, "invalid_grant"), time.Time{}, true},
-		{"invalid_client body on 500", retrieveErr(500, "invalid_client"), time.Time{}, true},
-		{"bare 400, first failure", retrieveErr(400, ""), time.Time{}, false},
-		{"400 rate limit, first failure", retrieveErr(400, "slow_down"), time.Time{}, false},
-		{"500 unknown, first failure", retrieveErr(500, "server_error"), time.Time{}, false},
-		{"403 unknown, failing long", retrieveErr(403, ""), longAgo, false},
-		{"network error", errors.New("connection refused"), time.Time{}, false},
-		{"network error, failing long", errors.New("connection refused"), longAgo, false},
-		{"bare 400, failing long", retrieveErr(400, ""), longAgo, true},
-		{"502 unknown, failing long", retrieveErr(502, "bad_gateway"), longAgo, true},
-		{"500 unknown, failing long", retrieveErr(500, "server_error"), longAgo, true},
+		{"400 invalid_grant", retrieveErr(400, "invalid_grant"), true},
+		{"401 response", retrieveErr(401, ""), true},
+		{"invalid_grant body on 500", retrieveErr(500, "invalid_grant"), true},
+		{"invalid_client body on 500", retrieveErr(500, "invalid_client"), true},
+		{"unauthorized_client", retrieveErr(400, "unauthorized_client"), true},
+		{"bare 400", retrieveErr(400, ""), false},
+		{"400 rate limit", retrieveErr(400, "slow_down"), false},
+		{"403", retrieveErr(403, ""), false},
+		{"500 server_error", retrieveErr(500, "server_error"), false},
+		{"network error", errors.New("connection refused"), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			var dropped error
-			ts := NewSavingTokenSource(erroringSource{tt.err}, nil, &oauth2.Token{AccessToken: "a"}, func(*oauth2.Config, *oauth2.Token) {}, func(err error) {
+			ts := newSavingTokenSource(erroringSource{tt.err}, nil, &oauth2.Token{AccessToken: "a"}, noSave, func(err error) {
 				dropped = err
 			})
-			ts.(*savingTokenSource).failingSince = tt.failingSince
 			_, err := ts.Token()
 			require.ErrorIs(t, err, tt.err)
 			if tt.wantDrop {
@@ -444,63 +481,26 @@ func TestSavingTokenSource_InvalidatesOnDefinitiveRejection(t *testing.T) {
 	}
 }
 
-// TestSavingTokenSource_SuccessResetsFailureClock proves a successful
-// refresh clears the failure streak, so a later outage starts its grace
-// period from scratch instead of dropping a working login.
-func TestSavingTokenSource_SuccessResetsFailureClock(t *testing.T) {
-	t.Parallel()
-
-	tok := &oauth2.Token{AccessToken: "a"}
-	ts := NewSavingTokenSource(staticSource{tok}, nil, tok, func(*oauth2.Config, *oauth2.Token) {}, nil).(*savingTokenSource)
-	ts.failingSince = time.Now().Add(-failureGrace - time.Hour)
-	_, err := ts.Token()
-	require.NoError(t, err)
-	require.True(t, ts.failingSince.IsZero())
-
-	ts.src = erroringSource{retrieveErr(500, "server_error")}
-	_, err = ts.Token()
-	require.Error(t, err)
-	require.False(t, ts.failingSince.IsZero())
-	require.False(t, ts.invalidated)
-}
-
-// TestSavingTokenSource_InvalidatesOnce proves the invalidator fires at
-// most once even across repeated unrecoverable refresh failures.
 func TestSavingTokenSource_InvalidatesOnce(t *testing.T) {
 	t.Parallel()
 
 	wantErr := retrieveErr(400, "invalid_grant")
-	var dropped error
-	ts := NewSavingTokenSource(erroringSource{wantErr}, nil,
-		&oauth2.Token{AccessToken: "a"}, func(*oauth2.Config, *oauth2.Token) {}, func(err error) {
-			dropped = err
-		})
-	for i := 0; i < 3; i++ {
+	var calls int
+	ts := newSavingTokenSource(erroringSource{wantErr}, nil, &oauth2.Token{AccessToken: "a"}, noSave, func(error) {
+		calls++
+	})
+	for range 3 {
 		_, err := ts.Token()
 		require.ErrorIs(t, err, wantErr)
 	}
-	require.ErrorIs(t, dropped, wantErr)
-}
-
-func TestRefreshIsUnrecoverable(t *testing.T) {
-	t.Parallel()
-	long := failureGrace + time.Hour
-	require.True(t, refreshIsUnrecoverable(retrieveErr(400, "invalid_grant"), 0))
-	require.True(t, refreshIsUnrecoverable(retrieveErr(401, ""), 0))
-	require.False(t, refreshIsUnrecoverable(retrieveErr(400, ""), 0))
-	require.True(t, refreshIsUnrecoverable(retrieveErr(400, ""), long))
-	require.False(t, refreshIsUnrecoverable(retrieveErr(500, "server_error"), time.Minute))
-	require.True(t, refreshIsUnrecoverable(retrieveErr(500, "server_error"), long))
-	require.False(t, refreshIsUnrecoverable(errors.New("timeout"), long),
-		"transport errors never invalidate, however long they last")
-	require.False(t, refreshIsUnrecoverable(nil, long), "no error means nothing to recover from")
+	require.Equal(t, 1, calls)
 }
 
 // TestHandler_AuthorizeError proves an OAuth error in the callback surfaces
 // as an authorization failure rather than a captured token.
 func TestHandler_AuthorizeError(t *testing.T) {
 	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
-	h, err := NewHandler("test", mcpURL, nil, nil, func(*oauth.Token) {}, true, 0)
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -531,7 +531,7 @@ func TestHandler_AuthorizeError(t *testing.T) {
 // ErrInteractiveAuthRequired so the caller can surface a needs-auth state.
 func TestHandler_BackgroundAuthorizeRefused(t *testing.T) {
 	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
-	h, err := NewHandler("test", mcpURL, nil, nil, func(*oauth.Token) {}, false, 0)
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), false, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.openURL = func(string) error {
@@ -549,7 +549,7 @@ func TestHandler_BackgroundAuthorizeRefused(t *testing.T) {
 // returned restore function re-enables the browser.
 func TestHandler_BrowserSuppressed(t *testing.T) {
 	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
-	h, err := NewHandler("test", mcpURL, nil, nil, func(*oauth.Token) {}, true, 0)
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -785,7 +785,7 @@ func TestHandler_PassesIssuerThrough(t *testing.T) {
 		accessToken:  "a",
 		issSupported: true,
 	})
-	h, err := NewHandler("test", mcpURL, nil, nil, func(*oauth.Token) {}, true, 0)
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -811,7 +811,7 @@ func TestHandler_RejectsWrongIssuer(t *testing.T) {
 		accessToken:  "a",
 		issSupported: true,
 	})
-	h, err := NewHandler("test", mcpURL, nil, nil, func(*oauth.Token) {}, true, 0)
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -866,7 +866,7 @@ func TestConnect_OneLoginOpensOneTab(t *testing.T) {
 	})
 	endpoint := newFakeMCP(t, authServer)
 
-	h, err := NewHandler("test", endpoint, nil, nil, func(*oauth.Token) {}, true, 0)
+	h, err := NewHandler("test", endpoint, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 

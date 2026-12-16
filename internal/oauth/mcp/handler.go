@@ -84,12 +84,12 @@ type Handler struct {
 	// blocking initialization.
 	interactive bool
 
-	mu             sync.Mutex
-	cachedToken    *oauth2.Token
-	authURL        string
-	serverURL      string
-	onTokenRefresh func(*oauth.Token)
-	onTokenInvalid func(error)
+	store TokenStore
+
+	mu          sync.Mutex
+	cachedToken *oauth2.Token
+	authURL     string
+	serverURL   string
 
 	// suppressBrowser, when true, prevents openURL from being invoked
 	// (the authorization URL is still recorded and logged). Used when
@@ -100,21 +100,12 @@ type Handler struct {
 
 var _ auth.OAuthHandler = (*Handler)(nil)
 
-// Option customizes optional Handler behavior without changing the
-// positional signature shared by many call sites.
-type Option func(*options)
-
-type options struct {
-	onTokenInvalid func(error)
-}
-
-// WithTokenInvalidCallback registers a callback invoked when the saved
-// token's refresh fails in a way that cannot succeed on retry (the server
-// rejected the grant or client outright, or the failure outlasted a
-// long-expired token). Callers typically remove the persisted token so the
-// next connection starts a fresh authorization flow.
-func WithTokenInvalidCallback(cb func(err error)) Option {
-	return func(o *options) { o.onTokenInvalid = cb }
+// TokenStore persists an MCP server's OAuth token across restarts.
+type TokenStore interface {
+	// Save records a newly obtained or refreshed token.
+	Save(*oauth.Token)
+	// Remove forgets the saved token once the server rejects it for good.
+	Remove(reason error)
 }
 
 // NewHandler creates a new OAuth handler for an MCP server. savedToken,
@@ -122,8 +113,8 @@ func WithTokenInvalidCallback(cb func(err error)) Option {
 // captured client registration are injected so the SDK can use and
 // silently refresh them without a browser round-trip. preregistered, if
 // set, supplies an explicit OAuth client for servers that do not support
-// dynamic client registration. onTokenRefresh is called whenever a token
-// is obtained or refreshed so the caller can persist it. interactive
+// dynamic client registration. store persists every obtained or refreshed
+// token and forgets one the server rejects. interactive
 // permits the browser flow; pass false for background connections
 // (startup) so a bad token never opens a browser.
 func NewHandler(
@@ -131,16 +122,10 @@ func NewHandler(
 	serverURL string,
 	savedToken *oauth.Token,
 	preregistered *oauth.OAuthClient,
-	onTokenRefresh func(*oauth.Token),
+	store TokenStore,
 	interactive bool,
 	callbackPort int,
-	opts ...Option,
 ) (*Handler, error) {
-	o := options{}
-	for _, opt := range opts {
-		opt(&o)
-	}
-
 	receiver := &callbackReceiver{
 		serverName: serverName,
 		fixedPort:  callbackPort,
@@ -179,27 +164,13 @@ func NewHandler(
 	redirectURL := fmt.Sprintf("http://localhost:%d%s", port, callbackPath)
 
 	h := &Handler{
-		receiver:       receiver,
-		serverURL:      serverURL,
-		openURL:        browser.OpenURL,
-		interactive:    interactive,
-		onTokenRefresh: onTokenRefresh,
-		onTokenInvalid: o.onTokenInvalid,
+		receiver:    receiver,
+		serverURL:   serverURL,
+		openURL:     browser.OpenURL,
+		interactive: interactive,
+		store:       store,
 	}
 	receiver.handler = h
-
-	// invalidate drops the in-memory token and notifies the caller so the
-	// saved token can be removed from config. It is invoked by the token
-	// sources below when a refresh is unrecoverable.
-	invalidate := func(err error) {
-		h.mu.Lock()
-		h.cachedToken = nil
-		h.mu.Unlock()
-		if h.onTokenInvalid == nil {
-			return
-		}
-		h.onTokenInvalid(err)
-	}
 
 	// newTokenSource is the SDK hook invoked once after a successful code
 	// exchange. The token it hands us is brand new, so persist it right
@@ -210,9 +181,7 @@ func NewHandler(
 	newTokenSource := func(ctx context.Context, cfg *oauth2.Config, tok *oauth2.Token) (oauth2.TokenSource, error) {
 		h.persist(cfg, tok)
 		base := cfg.TokenSource(ctx, tok)
-		return NewSavingTokenSource(base, cfg, tok, func(c *oauth2.Config, t *oauth2.Token) {
-			h.persist(c, t)
-		}, invalidate), nil
+		return newSavingTokenSource(base, cfg, tok, h.persist, h.invalidate), nil
 	}
 
 	cfg := &auth.AuthorizationCodeHandlerConfig{
@@ -281,9 +250,7 @@ func NewHandler(
 			},
 		}
 		base := oc.TokenSource(context.Background(), restored)
-		cfg.InitialTokenSource = NewSavingTokenSource(base, oc, restored, func(c *oauth2.Config, t *oauth2.Token) {
-			h.persist(c, t)
-		}, invalidate)
+		cfg.InitialTokenSource = newSavingTokenSource(base, oc, restored, h.persist, h.invalidate)
 		h.cachedToken = restored
 	}
 
@@ -388,15 +355,11 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 
 // persist records the latest token in memory and hands a serialisable
 // copy (including the client registration and endpoints from cfg) to the
-// caller-supplied saver.
+// store.
 func (h *Handler) persist(cfg *oauth2.Config, tok *oauth2.Token) {
 	h.mu.Lock()
 	h.cachedToken = tok
 	h.mu.Unlock()
-
-	if h.onTokenRefresh == nil {
-		return
-	}
 
 	out := &oauth.Token{
 		AccessToken:  tok.AccessToken,
@@ -415,7 +378,15 @@ func (h *Handler) persist(cfg *oauth2.Config, tok *oauth2.Token) {
 			AuthStyle:    int(cfg.Endpoint.AuthStyle),
 		}
 	}
-	h.onTokenRefresh(out)
+	h.store.Save(out)
+}
+
+// invalidate drops the rejected token from memory and from the store.
+func (h *Handler) invalidate(reason error) {
+	h.mu.Lock()
+	h.cachedToken = nil
+	h.mu.Unlock()
+	h.store.Remove(reason)
 }
 
 // Close shuts down the callback server.

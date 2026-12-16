@@ -278,11 +278,6 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		return app
 	}
 
-	// Set up callback for LSP state updates.
-	app.LSPManager.SetCallback(handleLSPClientUpdate)
-
-	// TrackConfigured must run after SetCallback so the callback is already
-	// installed when configured-but-not-yet-started LSPs are announced.
 	go app.LSPManager.TrackConfigured(ctx)
 
 	return app
@@ -712,7 +707,7 @@ func (app *App) setupEvents() {
 	app.subscribeMustDeliver(ctx, "run-completions", app.runCompletions.Subscribe)
 	app.subscribe(ctx, "mcp", app.MCPManager.SubscribeEvents)
 	app.subscribe(ctx, "mcp-channels", app.ChannelEvents)
-	app.subscribe(ctx, "lsp", SubscribeLSPEvents)
+	app.subscribe(ctx, "lsp", app.LSPManager.SubscribeEvents)
 	app.subscribe(ctx, "tool-progress", app.toolProgress.Subscribe)
 	if app.Skills != nil {
 		app.subscribe(ctx, "skills", app.Skills.SubscribeEvents)

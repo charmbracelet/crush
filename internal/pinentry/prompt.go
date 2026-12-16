@@ -1,6 +1,7 @@
 package pinentry
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"sync"
@@ -70,6 +71,21 @@ type PromptRequest struct {
 	RetryCount int `json:"retry_count,omitempty"`
 	// Error describes why the previous attempt failed, if any.
 	Error string `json:"error,omitempty"`
+}
+
+// cacheKey is "kind:identity", or "" (never cache) when GPG named no key.
+func (req PromptRequest) cacheKey() string {
+	k := req.Key
+	// Fingerprint first: GPG 2.1+ omits USERID_HINT for fd passphrases.
+	id := cmp.Or(k.Fingerprint, k.KeyID, k.Holder, k.CardNumber)
+	if req.Kind == KindPIN {
+		// A PIN belongs to the card: one key on two cards has two PINs.
+		id = cmp.Or(k.CardNumber, id)
+	}
+	if id == "" {
+		return ""
+	}
+	return string(req.Kind) + ":" + id
 }
 
 // Notification is published when a prompt is resolved (or abandoned by
@@ -237,10 +253,14 @@ func (s *Prompts) resolve(resp PromptResponse) bool {
 	return true
 }
 
-// passphraseCache is an optional in-memory credential cache, opt-in via
-// the pinentry.cache_timeout config option. Entries are zeroed and
-// dropped when they expire. It is keyed by key info so a cached
-// credential is never reused for a different key.
+// credentialStore records GPG's verdict on a credential, by cacheKey.
+type credentialStore interface {
+	set(ctx context.Context, key, secret string)
+	forget(ctx context.Context, key string)
+}
+
+// passphraseCache is the opt-in in-memory cache; entries are zeroed on
+// expiry. A nil cache is empty and ignores writes.
 type passphraseCache struct {
 	mu      sync.Mutex
 	entries map[string]cacheEntry
@@ -253,6 +273,9 @@ type cacheEntry struct {
 }
 
 func newPassphraseCache(ttl time.Duration) *passphraseCache {
+	if ttl <= 0 {
+		return nil
+	}
 	return &passphraseCache{
 		entries: make(map[string]cacheEntry),
 		ttl:     ttl,
@@ -277,7 +300,7 @@ func (c *passphraseCache) get(key string) (string, bool) {
 	return string(e.secret), true
 }
 
-func (c *passphraseCache) set(key, secret string) {
+func (c *passphraseCache) set(_ context.Context, key, secret string) {
 	if c == nil || key == "" {
 		return
 	}
@@ -293,7 +316,7 @@ func (c *passphraseCache) set(key, secret string) {
 }
 
 // forget zeroes and drops the entry for key, if any.
-func (c *passphraseCache) forget(key string) {
+func (c *passphraseCache) forget(_ context.Context, key string) {
 	if c == nil {
 		return
 	}

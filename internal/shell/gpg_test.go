@@ -31,12 +31,7 @@ func fakeGPGShim(t *testing.T) (path string) {
 func configureIntegration(t *testing.T, gpgPath string) {
 	t.Helper()
 	t.Cleanup(pinentry.DisableIntegration)
-	pinentry.ConfigureIntegration(pinentry.IntegrationConfig{
-		Prompter: func(ctx context.Context, req pinentry.PromptRequest) (string, error) {
-			return pinentry.DefaultPrompts().Prompt(ctx, req)
-		},
-		GPGPath: gpgPath,
-	})
+	pinentry.ConfigureIntegration(pinentry.IntegrationConfig{GPGPath: gpgPath})
 }
 
 // answerPrompts responds to every prompt request from the default

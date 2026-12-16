@@ -294,7 +294,7 @@ func (m *UI) endFrameUpdate() tea.Cmd {
 // frameCacheable reports whether the current UI state renders frames that
 // may be memoized.
 func (m *UI) frameCacheable() bool {
-	return m.frames != nil && m.state == uiChat && !m.dialog.HasDialogs()
+	return m.frames != nil && m.state == uiChat && !m.dialog.HasDialogs() && m.activeTerminal == nil
 }
 
 func (m *UI) armFrameGC() tea.Cmd {

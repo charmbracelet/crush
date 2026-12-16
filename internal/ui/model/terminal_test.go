@@ -5,6 +5,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/charmbracelet/crush/internal/terminal"
 	"github.com/charmbracelet/crush/internal/ui/attachments"
 	"github.com/charmbracelet/crush/internal/ui/chat"
+	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/charmbracelet/crush/internal/workspace"
@@ -148,12 +150,14 @@ func newTerminalTestUI(t *testing.T) (*UI, *terminalTestWorkspace) {
 	return u, ws
 }
 
-// endDialogGrace moves the overlay's clock past the input grace period the
-// terminal dialog opens with, during which it absorbs every keystroke.
-// Sleeping through it would tie the test to the grace constants and slow
-// it down; the shifted clock arms the dialog at once.
+// endDialogGrace moves the dialogs' and the open terminal's clocks past the
+// input grace period they open with, so keys reach them without sleeping.
 func endDialogGrace(u *UI) {
-	u.dialog.SetClock(func() time.Time { return time.Now().Add(time.Hour) })
+	later := func() time.Time { return time.Now().Add(time.Hour) }
+	u.dialog.SetClock(later)
+	if u.activeTerminal != nil {
+		u.activeTerminal.view.SetClock(later)
+	}
 }
 
 // requireLiveSession checks that the test's child is still running: the
@@ -194,7 +198,6 @@ func TestTerminalRequestAttachesDialogAndClosesOnExit(t *testing.T) {
 
 	// The dialog opens around the session that came with the request.
 	require.NotNil(t, cmd)
-	require.True(t, u.dialog.ContainsDialog(dialog.TerminalID))
 	require.NotNil(t, u.activeTerminal)
 	require.True(t, u.activeTerminal.agentStarted)
 
@@ -215,7 +218,6 @@ func TestTerminalRequestAttachesDialogAndClosesOnExit(t *testing.T) {
 		require.True(t, time.Now().Before(deadline), "session did not exit in time")
 	}
 
-	require.False(t, u.dialog.ContainsDialog(dialog.TerminalID))
 	require.Nil(t, u.activeTerminal)
 }
 
@@ -229,7 +231,7 @@ func TestTerminalRequestIgnoredWhenDialogOpen(t *testing.T) {
 		Session: first,
 	}))
 	_ = runCmdSync(cmd)
-	require.True(t, u.dialog.ContainsDialog(dialog.TerminalID))
+	require.NotNil(t, u.activeTerminal)
 	require.Same(t, first, u.activeTerminal.session)
 }
 
@@ -458,7 +460,7 @@ func newTerminalUIOfKind(t *testing.T, agentDriven bool, chatSessionID string) (
 		AgentDriven: agentDriven,
 		Session:     session,
 	}))
-	require.True(t, u.dialog.ContainsDialog(dialog.TerminalID))
+	require.NotNil(t, u.activeTerminal)
 	require.Equal(t, chatSessionID, u.activeTerminal.chatSessionID)
 	if !agentDriven {
 		require.Equal(t, uiFocusTerminal, u.focus, "attaching a user-owned terminal focuses it")
@@ -571,12 +573,12 @@ func TestNewSessionHidesTerminalKeepingProcess(t *testing.T) {
 	u, term := newAttachedTerminalUI(t)
 	u.session = &session.Session{ID: "sess-A"}
 	u.header = newHeader(u.com)
-	require.True(t, u.dialog.ContainsDialog(dialog.TerminalID))
+	require.NotNil(t, u.activeTerminal)
 
 	_ = runCmdSync(u.newSession())
 
 	require.Nil(t, u.activeTerminal, "no terminal is shown on the landing state")
-	require.False(t, u.dialog.ContainsDialog(dialog.TerminalID))
+	require.Nil(t, u.activeTerminal)
 	require.Equal(t, uiLanding, u.state)
 	require.Equal(t, uiFocusEditor, u.focus, "focus returns to the editor")
 
@@ -599,7 +601,7 @@ func TestSessionSwitchHidesAndRestoresTerminal(t *testing.T) {
 	// Switch to another chat session.
 	_, _ = u.Update(loadSessionMsg{session: &session.Session{ID: "sess-B"}})
 	require.Nil(t, u.activeTerminal, "the panel hides on the switch")
-	require.False(t, u.dialog.ContainsDialog(dialog.TerminalID))
+	require.Nil(t, u.activeTerminal)
 	require.NotNil(t, u.detachedTerminal)
 	require.False(t, term.Exited(), "switching does not end the process")
 
@@ -607,7 +609,7 @@ func TestSessionSwitchHidesAndRestoresTerminal(t *testing.T) {
 	_, _ = u.Update(loadSessionMsg{session: &session.Session{ID: "sess-A"}})
 	require.NotNil(t, u.activeTerminal, "the panel comes back")
 	require.Same(t, term, u.activeTerminal.session, "the same process is shown")
-	require.True(t, u.dialog.ContainsDialog(dialog.TerminalID))
+	require.NotNil(t, u.activeTerminal)
 	require.Nil(t, u.detachedTerminal)
 }
 
@@ -829,7 +831,6 @@ func TestTerminalExitClosesPanelBehindAnotherDialog(t *testing.T) {
 	_, _ = u.Update(dialog.TerminalExitMsg{})
 
 	require.Nil(t, u.activeTerminal)
-	require.False(t, u.dialog.ContainsDialog(dialog.TerminalID))
 	require.True(t, u.dialog.ContainsDialog(dialog.QuitID), "the dialog in front stays open")
 }
 
@@ -927,7 +928,7 @@ func TestFullscreenTerminalKeepsCompactHeader(t *testing.T) {
 	u.setTerminalFullscreen(true)
 
 	scr := uv.NewScreenBuffer(u.width, u.height)
-	u.drawFullWindowTerminal(scr)
+	u.drawTerminal(scr)
 	lines := strings.Split(ansi.Strip(scr.Render()), "\n")
 
 	require.Contains(t, lines[0], "CRUSH", "the compact header sits on the top row")
@@ -940,8 +941,8 @@ func TestFullscreenTerminalKeepsCompactHeader(t *testing.T) {
 }
 
 // TestTerminalOpensBeneathPendingPermission checks that a terminal opening
-// over a waiting permission prompt goes under it, so the prompt keeps the
-// keyboard and the terminal takes the front once it is answered.
+// while a permission prompt waits stays under it, so the prompt keeps the
+// keyboard and the terminal takes it once the prompt is answered.
 func TestTerminalOpensBeneathPendingPermission(t *testing.T) {
 	for name, agentDriven := range map[string]bool{"user": false, "agent": true} {
 		t.Run(name, func(t *testing.T) {
@@ -959,8 +960,7 @@ func TestTerminalOpensBeneathPendingPermission(t *testing.T) {
 				AgentDriven: agentDriven,
 				Session:     session,
 			}))
-			require.True(t, u.dialog.ContainsDialog(dialog.TerminalID))
-			require.Equal(t, dialog.PermissionsID, u.dialog.DialogLast().ID(), "the prompt stays in front")
+			require.NotNil(t, u.activeTerminal)
 			require.Nil(t, u.frontTerminal())
 			require.False(t, u.terminalHasKeyboard())
 			quit, _ := u.terminalHelpBindings()
@@ -993,4 +993,73 @@ func TestBuriedTerminalDrawsBlurred(t *testing.T) {
 
 	u.dialog.OpenDialog(dialog.NewPermissions(u.com, permission.PermissionRequest{ID: "perm-1", ToolName: "bash"}))
 	require.Equal(t, hexOf(sty.Border.GetBorderTopForeground()), hexOf(borderAt()), "a buried terminal is blurred")
+}
+
+// TestDockedTerminalKeepsChatDrag checks that terminal output does not end a
+// drag-selection in the chat beside the panel, which it never covers.
+func TestDockedTerminalKeepsChatDrag(t *testing.T) {
+	u, _ := newAgentDrivenTerminalUI(t)
+	u.chat.mouseDown = true
+
+	_, _ = u.Update(dialog.TerminalOutputMsg{})
+	require.True(t, u.chat.mouseDown)
+}
+
+// newEchoTerminalUI returns a chat UI with a focused user terminal whose
+// child asks for mouse reports and lets the tty echo whatever reaches it.
+func newEchoTerminalUI(t *testing.T) (*UI, *shell.InteractiveSession) {
+	t.Helper()
+	needsPOSIXShell(t)
+
+	const command = `sh -c 'printf "\033[?1003h\033[?1006hready"; cat'`
+	u, _ := newTerminalTestUI(t)
+	session := newAgentSession(t, command)
+	_, _ = u.Update(pubsubEventTerminalRequest(terminal.Request{
+		ID: "req-echo", SessionID: "sess-A", Command: command, Session: session,
+	}))
+	require.Equal(t, uiFocusTerminal, u.focus)
+	endDialogGrace(u)
+	require.Eventually(t, func() bool {
+		return strings.Contains(session.ScreenText(), "ready")
+	}, 15*time.Second, 20*time.Millisecond)
+	// The panel maps pointer events through the content area it last drew.
+	u.drawTerminal(uv.NewScreenBuffer(u.width, u.height))
+	return u, session
+}
+
+func requireScreenCount(t *testing.T, session *shell.InteractiveSession, want string, n int, msg string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return strings.Count(session.ScreenText(), want) == n
+	}, 15*time.Second, 20*time.Millisecond, msg)
+}
+
+func TestFocusedTerminalTakesPaste(t *testing.T) {
+	u, session := newEchoTerminalUI(t)
+
+	_, _ = u.Update(tea.PasteMsg{Content: "zzpasted"})
+	requireScreenCount(t, session, "zzpasted", 1, "the paste reaches the child")
+}
+
+// TestTerminalForwardsPointerToChild checks that motion, release, and wheel
+// events over the panel reach a child that asked for mouse reports, with one
+// wheel report per coalesced sample.
+func TestTerminalForwardsPointerToChild(t *testing.T) {
+	u, session := newEchoTerminalUI(t)
+	in := u.layout.terminal.Min.Add(image.Pt(3, 3))
+
+	_, _ = u.Update(tea.MouseMotionMsg{X: in.X, Y: in.Y})
+	requireScreenCount(t, session, "[<35;", 1, "motion reaches the child")
+
+	_, _ = u.Update(tea.MouseReleaseMsg{X: in.X, Y: in.Y, Button: tea.MouseLeft})
+	release := regexp.MustCompile(`\[<0;\d+;\d+m`)
+	require.Eventually(t, func() bool {
+		return release.MatchString(session.ScreenText())
+	}, 15*time.Second, 20*time.Millisecond, "release reaches the child")
+
+	_, _ = u.Update(common.CoalescedWheelMsg{
+		Mouse:  tea.Mouse{X: in.X, Y: in.Y, Button: tea.MouseWheelDown},
+		DeltaY: 3,
+	})
+	requireScreenCount(t, session, "[<65;", 3, "each wheel sample reaches the child")
 }

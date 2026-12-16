@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"fmt"
 	"image/color"
+	"math"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -15,9 +17,6 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 )
-
-// TerminalID is the identifier for the interactive terminal dialog.
-const TerminalID = "terminal"
 
 // TerminalHandKey moves the keyboard of a terminal the agent owns between
 // the user and the agent.
@@ -72,9 +71,10 @@ type TerminalDialog struct {
 	closeKey    key.Binding
 	fullKey     key.Binding
 	handKey     key.Binding
+	now         func() time.Time
+	// grace keeps keys typed into the previous view out of the child.
+	grace inputGrace
 }
-
-var _ Dialog = (*TerminalDialog)(nil)
 
 // NewTerminalDialog creates an interactive terminal dialog around an
 // already-running session.
@@ -84,7 +84,9 @@ func NewTerminalDialog(com *common.Common, session *shell.InteractiveSession, op
 		session:     session,
 		command:     opts.Command,
 		agentDriven: opts.AgentDriven,
+		now:         time.Now,
 	}
+	t.grace.start(t.now())
 	t.closeKey = key.NewBinding(
 		key.WithKeys("ctrl+q"),
 		key.WithHelp("ctrl+q", "quit"),
@@ -122,8 +124,11 @@ func (t *TerminalDialog) applyTheme() {
 	}
 }
 
-// ID implements [Dialog].
-func (*TerminalDialog) ID() string { return TerminalID }
+// SetClock replaces the clock the input grace period reads, so tests can
+// move past the grace period without sleeping through it.
+func (t *TerminalDialog) SetClock(now func() time.Time) {
+	t.now = now
+}
 
 // Session returns the underlying interactive session.
 func (t *TerminalDialog) Session() *shell.InteractiveSession { return t.session }
@@ -157,10 +162,13 @@ func (t *TerminalDialog) SetAgentDriven(agentDriven bool) {
 	t.agentDriven = agentDriven
 }
 
-// HandleMsg implements [Dialog].
+// HandleMsg turns input and session events into terminal actions.
 func (t *TerminalDialog) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
+		if t.grace.absorb(t.now()) {
+			return nil
+		}
 		if key.Matches(msg, t.closeKey) {
 			t.terminated = true
 			return ActionTerminalKill{}
@@ -218,16 +226,21 @@ func (t *TerminalDialog) HandleMsg(msg tea.Msg) Action {
 			_ = t.session.TrySendMouse(uv.MouseReleaseEvent(m))
 		}}
 
-	case tea.MouseWheelMsg:
+	case common.CoalescedWheelMsg:
 		if t.agentDriven {
 			return nil
 		}
-		m, ok := t.translateMouse(uv.Mouse(msg))
+		m, ok := t.translateMouse(uv.Mouse(msg.Mouse))
 		if !ok {
 			return nil
 		}
+		// The input filter folds one wheel sample into each unit of delta;
+		// replay them so the child scrolls as far as the user did.
+		ticks := max(1, int(math.Abs(msg.DeltaX)+math.Abs(msg.DeltaY)))
 		return ActionTerminalInput{Apply: func() {
-			_ = t.session.TrySendMouse(uv.MouseWheelEvent(m))
+			for range ticks {
+				_ = t.session.TrySendMouse(uv.MouseWheelEvent(m))
+			}
 		}}
 
 	case tea.MouseMotionMsg:
@@ -241,11 +254,6 @@ func (t *TerminalDialog) HandleMsg(msg tea.Msg) Action {
 		return ActionTerminalInput{Apply: func() {
 			_ = t.session.TrySendMouse(uv.MouseMotionEvent(m))
 		}}
-
-	case TerminalOutputMsg:
-		// Returning nil is enough: the message already triggered a
-		// repaint with fresh emulator content.
-		return nil
 
 	case TerminalExitMsg:
 		return ActionTerminalComplete{Result: t.result()}
@@ -285,8 +293,8 @@ func (t *TerminalDialog) result() TerminalResult {
 	}
 }
 
-// Draw implements [Dialog]. The dialog takes over the full window: a
-// framed box with a header row and the live emulator below.
+// Draw paints a framed box with a header row and the live emulator below
+// into area.
 func (t *TerminalDialog) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	sty := t.com.Styles
 

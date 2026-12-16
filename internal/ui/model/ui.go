@@ -212,6 +212,9 @@ type activeTerminalSession struct {
 	// fullscreen is true while the terminal covers the whole window
 	// instead of docking in the chat column.
 	fullscreen bool
+	// view paints the session and turns input into terminal actions. It
+	// is a layer under the dialogs, not one of them.
+	view *dialog.TerminalDialog
 }
 
 type (
@@ -410,8 +413,8 @@ type UI struct {
 	// the agent can neither see it nor get its transcript.
 	privateBang bool
 
-	// activeTerminal is the embedded interactive terminal session the
-	// terminal dialog is showing. Nil when no session is open.
+	// activeTerminal is the embedded interactive terminal on screen, drawn
+	// under the dialogs. Nil when no session is open.
 	activeTerminal *activeTerminalSession
 
 	// detachedTerminal holds a terminal whose panel was hidden because the
@@ -1124,10 +1127,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	// An open dialog is modal: it takes pointer input and pastes, and
-	// nothing it covers sees them. The interactive terminal is the
-	// exception: it shares the screen, so the handlers below give it only
-	// the input that lands on it or, for pastes, reaches it through focus.
-	if m.dialog.HasDialogs() && m.frontTerminal() == nil {
+	// nothing it covers sees them.
+	if m.dialog.HasDialogs() {
 		switch msg := msg.(type) {
 		case tea.MouseClickMsg:
 			m.releasePointerBeneathDialog()
@@ -1597,16 +1598,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, cmd)
 			}
 		}
-		cmds = append(cmds, m.handleDialogMsg(msg))
 	case dialog.TerminalExitMsg:
-		// Deliver straight to the terminal dialog: another dialog (a
-		// permission prompt, the command palette) may be in front of it,
-		// and the exit must still close the panel.
-		if t, ok := m.dialog.Dialog(dialog.TerminalID).(*dialog.TerminalDialog); ok {
-			if done, ok := t.HandleMsg(msg).(dialog.ActionTerminalComplete); ok {
-				cmds = append(cmds, m.closeTerminalDialog(done.Result))
-			}
-		}
+		cmds = append(cmds, m.handleTerminalMsg(msg))
 	case cancelTimerExpiredMsg:
 		m.isCanceling = false
 	case tea.TerminalVersionMsg:
@@ -1671,7 +1664,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// panel, focusing it so typing follows the click; events outside
 		// fall through to the view behind it.
 		if m.terminalTakesMouse(image.Pt(msg.X, msg.Y), true) {
-			if cmd := m.handleDialogMsg(msg); cmd != nil {
+			if cmd := m.handleTerminalMsg(msg); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
 			return m, tea.Batch(cmds...)
@@ -1760,8 +1753,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Pass mouse events to the docked terminal when they land in its
 		// panel; everything else goes to the view behind it.
 		if m.terminalTakesMouse(image.Pt(msg.X, msg.Y), false) {
-			m.dialog.Update(msg)
-			return m, tea.Batch(cmds...)
+			return m, tea.Batch(append(cmds, m.handleTerminalMsg(msg))...)
 		}
 
 		// Track hover position for inline editors.
@@ -1820,8 +1812,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Pass mouse events to the docked terminal when they land in its
 		// panel; everything else goes to the view behind it.
 		if m.terminalTakesMouse(image.Pt(msg.X, msg.Y), false) {
-			m.dialog.Update(msg)
-			return m, tea.Batch(cmds...)
+			return m, tea.Batch(append(cmds, m.handleTerminalMsg(msg))...)
 		}
 
 		if m.activeInline != nil {
@@ -1874,8 +1865,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// panel so full-screen programs scroll; elsewhere they scroll the
 		// chat behind it.
 		if m.terminalTakesMouse(image.Pt(msg.Mouse.X, msg.Mouse.Y), false) {
-			m.dialog.Update(msg)
-			return m, tea.Batch(cmds...)
+			return m, tea.Batch(append(cmds, m.handleTerminalMsg(msg))...)
 		}
 
 		// Otherwise handle mouse wheel for chat. The coalesced delta is
@@ -2838,38 +2828,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			cmds = append(cmds, msg.Cmd)
 		}
 
-	// Terminal dialog actions.
-	case dialog.ActionTerminalInput:
-		// Apply on the update loop so keystrokes keep their order; the
-		// session queues them without blocking.
-		if m.activeTerminal != nil && msg.Apply != nil {
-			msg.Apply()
-		}
-	case dialog.ActionTerminalKill:
-		if m.activeTerminal != nil {
-			session := m.activeTerminal.session
-			cmds = append(cmds, func() tea.Msg {
-				_ = session.Kill()
-				_ = session.Close()
-				return nil
-			})
-		}
-	case dialog.ActionTerminalFullscreen:
-		if m.activeTerminal != nil {
-			m.setTerminalFullscreen(!m.activeTerminal.fullscreen)
-		}
-	case dialog.ActionTerminalHandover:
-		if m.activeTerminal != nil {
-			session := m.activeTerminal.session
-			if msg.ToAgent {
-				session.HandToAgent(session.Owner())
-			} else {
-				session.HandToUser()
-			}
-			cmds = append(cmds, m.applyTerminalControl(msg.ToAgent))
-		}
-	case dialog.ActionTerminalComplete:
-		cmds = append(cmds, m.closeTerminalDialog(msg.Result))
+	// Terminals dialog messages.
 	case dialog.ActionOpenTerminal:
 		m.dialog.CloseDialog(dialog.TerminalsID)
 		cmds = append(cmds, m.showTerminal(msg.Session))
@@ -3940,23 +3899,19 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 		return false
 	}
 
-	// The interactive terminal joins the focus ring as an exception to
-	// normal dialog routing. While it holds focus it takes every key
-	// (ctrl+c must reach the child process, so this runs before the quit
-	// check); while docked and unfocused only tab, its quit key, and
-	// fullscreen (away from the editor, where ctrl+f attaches files) are
-	// intercepted, so the editor and chat keep working around it.
+	// The interactive terminal joins the focus ring. While it holds focus
+	// it takes every key (ctrl+c must reach the child process, so this runs
+	// before the quit check); unfocused, it takes only tab, its quit key,
+	// and fullscreen (away from the editor, where ctrl+f attaches files).
 	if terminal := m.frontTerminal(); terminal != nil {
 		quit, fullscreen := terminal.Keys()
 		switch {
 		case key.Matches(msg, m.keyMap.Tab):
 			return m.cycleTerminalFocus()
-		case key.Matches(msg, quit):
-			return m.handleDialogMsg(msg)
-		case key.Matches(msg, fullscreen) && m.focus != uiFocusEditor:
-			return m.handleDialogMsg(msg)
-		case m.focus == uiFocusTerminal:
-			return m.handleDialogMsg(msg)
+		case key.Matches(msg, quit),
+			key.Matches(msg, fullscreen) && m.focus != uiFocusEditor,
+			m.focus == uiFocusTerminal:
+			return m.handleTerminalMsg(msg)
 		}
 	}
 
@@ -3973,10 +3928,8 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 		return tea.Batch(cmds...)
 	}
 
-	// Route all messages to dialog if one is open. A terminal the user has
-	// tabbed away from no longer swallows keys; its own shortcuts were
-	// handled above and everything else belongs to the focused view.
-	if m.dialog.HasDialogs() && m.frontTerminal() == nil {
+	// Route all messages to dialog if one is open.
+	if m.dialog.HasDialogs() {
 		return m.handleDialogMsg(msg)
 	}
 
@@ -4459,28 +4412,35 @@ func (m *UI) drawBackdropKeepCursor(scr uv.Screen, area uv.Rectangle) *tea.Curso
 	return m.backdropCursor
 }
 
-// drawDialogs draws the open dialogs over the backdrop. We pass the full
-// screen bounds because the dialogs position themselves. The interactive
-// terminal is the exception: when it is docked it draws inside its slice of
-// the chat column so the rest of the UI stays visible.
+// drawDialogs draws the interactive terminal and then the open dialogs over
+// the backdrop. The cursor belongs to the front dialog, else to the terminal
+// while it holds the keyboard, else to the focused view behind them.
 func (m *UI) drawDialogs(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	if terminal, ok := m.dialog.Dialog(dialog.TerminalID).(*dialog.TerminalDialog); ok {
-		terminal.SetFocused(m.terminalHasKeyboard())
+	cur := m.backdropCursor
+	if m.activeTerminal != nil {
+		if terminalCur := m.drawTerminal(scr); m.terminalHasKeyboard() {
+			cur = terminalCur
+		}
 	}
-	switch {
-	case m.activeTerminal == nil:
-		return m.dialog.Draw(scr, area)
-	case m.layout.terminal.Dy() == 0:
-		return m.drawFullWindowTerminal(scr)
+	if m.dialog.HasDialogs() {
+		cur = m.dialog.Draw(scr, area)
 	}
-	cur := m.dialog.DrawDocked(scr, area, m.layout.terminal, dialog.TerminalID)
-	// A docked terminal only owns the cursor while it holds focus. Tabbed
-	// away from, the focused view (usually the editor) shows its own; a
-	// different dialog on top owns it regardless.
-	if m.terminalHasKeyboard() || m.frontTerminal() == nil {
-		return cur
+	return cur
+}
+
+// drawTerminal draws the interactive terminal docked in the chat column, or
+// over the whole window below the compact header when there is no room.
+func (m *UI) drawTerminal(scr uv.Screen) *tea.Cursor {
+	view := m.activeTerminal.view
+	view.SetFocused(m.terminalHasKeyboard())
+	if m.layout.terminal.Dy() > 0 {
+		return view.Draw(scr, m.layout.terminal)
 	}
-	return m.backdropCursor
+	headerArea, terminalArea := terminalFullWindowAreas(scr.Bounds())
+	// The header row covers the backdrop drawn beneath the terminal.
+	screen.ClearArea(scr, headerArea)
+	m.drawTerminalHeader(scr, headerArea)
+	return view.Draw(scr, terminalArea)
 }
 
 // drawBackdrop draws everything beneath the dialogs and returns the cursor
@@ -4709,7 +4669,7 @@ func (m *UI) View() tea.View {
 	}
 
 	var dialogs func(uv.Screen, uv.Rectangle) *tea.Cursor
-	if m.dialog.HasDialogs() {
+	if m.dialog.HasDialogs() || m.activeTerminal != nil {
 		dialogs = m.drawDialogs
 	}
 	content, cursor := m.renderer.frame(m.width, m.height, m.dialogMotionOnly, m.drawBackdropKeepCursor, dialogs)
@@ -5544,16 +5504,6 @@ func terminalDockPanelHeight(avail int) int {
 		return 0
 	}
 	return panel
-}
-
-// drawFullWindowTerminal draws the dialogs with the terminal covering the
-// whole window below the compact header, as when the sidebar is hidden.
-func (m *UI) drawFullWindowTerminal(scr uv.Screen) *tea.Cursor {
-	headerArea, terminalArea := terminalFullWindowAreas(scr.Bounds())
-	// The header row covers the backdrop drawn beneath the dialogs.
-	screen.ClearArea(scr, headerArea)
-	m.drawTerminalHeader(scr, headerArea)
-	return m.dialog.DrawDocked(scr, scr.Bounds(), terminalArea, dialog.TerminalID)
 }
 
 // terminalFullWindowAreas splits the window for a terminal that covers it:
@@ -7071,17 +7021,48 @@ func (m *UI) openInteractiveShell(command string, private bool) tea.Cmd {
 	}
 }
 
-// frontTerminal returns the interactive terminal dialog when it is the
-// front-most dialog, so key and mouse routing can treat it specially.
+// frontTerminal returns the interactive terminal when no dialog covers it,
+// so key and mouse routing can treat it specially.
 func (m *UI) frontTerminal() *dialog.TerminalDialog {
-	if m.dialog == nil {
+	if m.activeTerminal == nil || m.dialog.HasDialogs() {
 		return nil
 	}
-	t, ok := m.dialog.DialogLast().(*dialog.TerminalDialog)
-	if !ok {
+	return m.activeTerminal.view
+}
+
+// handleTerminalMsg passes msg to the interactive terminal and applies the
+// action it returns. A detached terminal's watcher may still report its exit
+// after the panel is gone, hence the nil check.
+func (m *UI) handleTerminalMsg(msg tea.Msg) tea.Cmd {
+	t := m.activeTerminal
+	if t == nil {
 		return nil
 	}
-	return t
+	switch action := t.view.HandleMsg(msg).(type) {
+	case dialog.ActionTerminalInput:
+		// Apply on the update loop so keystrokes keep their order; the
+		// session queues them without blocking.
+		action.Apply()
+	case dialog.ActionTerminalKill:
+		session := t.session
+		return func() tea.Msg {
+			_ = session.Kill()
+			_ = session.Close()
+			return nil
+		}
+	case dialog.ActionTerminalFullscreen:
+		m.setTerminalFullscreen(!t.fullscreen)
+	case dialog.ActionTerminalHandover:
+		if action.ToAgent {
+			t.session.HandToAgent(t.session.Owner())
+		} else {
+			t.session.HandToUser()
+		}
+		return m.applyTerminalControl(action.ToAgent)
+	case dialog.ActionTerminalComplete:
+		return m.closeTerminalDialog(action.Result)
+	}
+	return nil
 }
 
 // terminalHasKeyboard reports whether keys go to the terminal: it is focused
@@ -7109,7 +7090,7 @@ func (m *UI) focusTerminal() {
 // Agent-owned panels are read-only: their events are consumed to protect
 // the command the agent is driving, but never focus the terminal.
 func (m *UI) terminalTakesMouse(pos image.Point, focus bool) bool {
-	if m.frontTerminal() == nil || m.activeTerminal == nil {
+	if m.frontTerminal() == nil {
 		return false
 	}
 	if !m.activeTerminal.fullscreen && !pos.In(m.layout.terminal) {
@@ -7164,7 +7145,7 @@ func (m *UI) setTerminalFullscreen(fullscreen bool) {
 
 // terminalHelpBindings returns the interactive terminal's quit and
 // fullscreen bindings for hint and help display, falling back to the
-// defaults when the dialog is not reachable.
+// defaults when no uncovered terminal is showing.
 func (m *UI) terminalHelpBindings() (quit, fullscreen key.Binding) {
 	quit = key.NewBinding(key.WithKeys("ctrl+q"), key.WithHelp("ctrl+q", "quit"))
 	fullscreen = key.NewBinding(key.WithKeys("ctrl+f"), key.WithHelp("ctrl+f", "fullscreen"))
@@ -7248,13 +7229,11 @@ func (m *UI) attachTerminalDialog(session *shell.InteractiveSession, command str
 		agentDriven:   agentDriven,
 		userCommand:   command,
 		chatSessionID: chatSessionID,
+		view: dialog.NewTerminalDialog(m.com, session, dialog.TerminalDialogOptions{
+			Command:     command,
+			AgentDriven: agentDriven,
+		}),
 	}
-
-	// Behind, so a prompt that arrived first keeps the keyboard.
-	m.dialog.OpenDialogBehind(dialog.NewTerminalDialog(m.com, session, dialog.TerminalDialogOptions{
-		Command:     command,
-		AgentDriven: agentDriven,
-	}))
 	// A user-owned terminal opens for the user to act in, so it takes the
 	// keyboard until they tab away; an agent-driven one is a read-only view
 	// and leaves the current focus alone.
@@ -7290,7 +7269,6 @@ func (m *UI) detachTerminal() tea.Cmd {
 
 	m.detachedTerminal = m.activeTerminal
 	m.activeTerminal = nil
-	m.dialog.CloseDialog(dialog.TerminalID)
 
 	var cmds []tea.Cmd
 	if m.focus == uiFocusTerminal {
@@ -7452,9 +7430,7 @@ func (m *UI) applyTerminalControl(agentDriven bool) tea.Cmd {
 	// The agent reads what happens next through the terminal tools; a
 	// transcript persisted on exit would land in the middle of its turn.
 	t.agentStarted = t.agentStarted || agentDriven
-	if d, ok := m.dialog.Dialog(dialog.TerminalID).(*dialog.TerminalDialog); ok {
-		d.SetAgentDriven(agentDriven)
-	}
+	t.view.SetAgentDriven(agentDriven)
 
 	var cmd tea.Cmd
 	if agentDriven {
@@ -7516,7 +7492,7 @@ func (m *UI) flashTerminalBell() tea.Cmd {
 }
 
 // watchTerminalSession waits for the session to change or exit and turns
-// that into a message so the UI repaints and eventually closes the dialog.
+// that into a message so the UI repaints and eventually closes the panel.
 func (m *UI) watchTerminalSession(session *shell.InteractiveSession) tea.Cmd {
 	return func() tea.Msg {
 		select {
@@ -7534,7 +7510,6 @@ func (m *UI) watchTerminalSession(session *shell.InteractiveSession) tea.Cmd {
 func (m *UI) closeTerminalDialog(result dialog.TerminalResult) tea.Cmd {
 	active := m.activeTerminal
 	m.activeTerminal = nil
-	m.dialog.CloseDialog(dialog.TerminalID)
 
 	if active == nil {
 		return nil
@@ -8039,7 +8014,7 @@ func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
 	// The focused terminal takes the paste; a terminal the user tabbed away
 	// from does not, so the paste lands in the focused view instead.
 	if m.terminalHasKeyboard() {
-		return m.handleDialogMsg(msg)
+		return m.handleTerminalMsg(msg)
 	}
 
 	if m.focus != uiFocusEditor {

@@ -50,14 +50,26 @@ func newSizedTerminalDialogForTest(t *testing.T, command string, cols, rows int,
 
 	s := styles.CharmtonePantera()
 	dialog := NewTerminalDialog(&common.Common{Styles: &s}, session, opts)
+	// Past the input grace period, so tests can type right away.
+	dialog.SetClock(func() time.Time { return time.Now().Add(time.Hour) })
 	return dialog, session
 }
 
-func TestTerminalDialogIDAndSession(t *testing.T) {
+func TestTerminalDialogAbsorbsKeysWhileOpening(t *testing.T) {
+	t.Parallel()
+
+	dialog, _ := newTerminalDialogForTest(t, "sleep 5")
+	dialog.SetClock(time.Now)
+
+	require.Nil(t, dialog.HandleMsg(tea.KeyPressMsg{Code: 'x'}), "a key typed as it opens is absorbed")
+	dialog.SetClock(func() time.Time { return time.Now().Add(graceMaxDelay) })
+	require.IsType(t, ActionTerminalInput{}, dialog.HandleMsg(tea.KeyPressMsg{Code: 'x'}))
+}
+
+func TestTerminalDialogSession(t *testing.T) {
 	t.Parallel()
 
 	dialog, session := newTerminalDialogForTest(t, "printf hi")
-	require.Equal(t, TerminalID, dialog.ID())
 	require.Same(t, session, dialog.Session())
 	require.Equal(t, "printf hi", dialog.Command())
 }

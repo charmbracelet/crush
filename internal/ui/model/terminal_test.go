@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"image"
+	"image/color"
 	"runtime"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/shell"
@@ -935,4 +937,60 @@ func TestFullscreenTerminalKeepsCompactHeader(t *testing.T) {
 	cols, rows := term.Size()
 	require.Equal(t, u.width-dialog.TerminalFrameCols, cols)
 	require.Equal(t, u.height-terminalFullWindowChrome, rows)
+}
+
+// TestTerminalOpensBeneathPendingPermission checks that a terminal opening
+// over a waiting permission prompt goes under it, so the prompt keeps the
+// keyboard and the terminal takes the front once it is answered.
+func TestTerminalOpensBeneathPendingPermission(t *testing.T) {
+	for name, agentDriven := range map[string]bool{"user": false, "agent": true} {
+		t.Run(name, func(t *testing.T) {
+			u, _ := newTerminalTestUI(t)
+			u.keyMap = DefaultKeyMap()
+			u.dialog.OpenDialogWithGrace(dialog.NewPermissions(u.com, permission.PermissionRequest{
+				ID: "perm-1", ToolCallID: "call-perm", ToolName: "bash",
+			}))
+
+			session := newAgentSession(t, "sh -c 'sleep 30'")
+			_, _ = u.Update(pubsubEventTerminalRequest(terminal.Request{
+				ID:          "req-perm",
+				ToolCallID:  "call-term",
+				Command:     "sh -c 'sleep 30'",
+				AgentDriven: agentDriven,
+				Session:     session,
+			}))
+			require.True(t, u.dialog.ContainsDialog(dialog.TerminalID))
+			require.Equal(t, dialog.PermissionsID, u.dialog.DialogLast().ID(), "the prompt stays in front")
+			require.Nil(t, u.frontTerminal())
+			require.False(t, u.terminalHasKeyboard())
+			quit, _ := u.terminalHelpBindings()
+			require.NotContains(t, u.ShortHelp(), quit, "help shows the prompt's keys, not the terminal's")
+
+			// Tab belongs to the prompt, not the terminal focus ring.
+			endDialogGrace(u)
+			focus := u.focus
+			u.handleKeyPressMsg(tea.KeyPressMsg{Code: tea.KeyTab})
+			require.Equal(t, focus, u.focus, "tab reaches the prompt")
+
+			u.dialog.CloseDialog(dialog.PermissionsID)
+			require.NotNil(t, u.frontTerminal(), "the terminal takes the front once answered")
+		})
+	}
+}
+
+// TestBuriedTerminalDrawsBlurred checks that a focused terminal covered by a
+// prompt drops its focused frame, since its keys now go to the prompt.
+func TestBuriedTerminalDrawsBlurred(t *testing.T) {
+	u, _ := newAttachedTerminalUI(t)
+	sty := u.com.Styles.Terminal
+	borderAt := func() color.Color {
+		scr := uv.NewScreenBuffer(u.width, u.height)
+		u.drawDialogs(scr, scr.Bounds())
+		return scr.CellAt(u.layout.terminal.Min.X, u.layout.terminal.Min.Y).Style.Fg
+	}
+
+	require.Equal(t, hexOf(sty.BorderFocused.GetBorderTopForeground()), hexOf(borderAt()), "the front terminal is focused")
+
+	u.dialog.OpenDialog(dialog.NewPermissions(u.com, permission.PermissionRequest{ID: "perm-1", ToolName: "bash"}))
+	require.Equal(t, hexOf(sty.Border.GetBorderTopForeground()), hexOf(borderAt()), "a buried terminal is blurred")
 }

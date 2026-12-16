@@ -132,22 +132,39 @@ func TestRunnerRetriesBadPassphraseThenGivesUp(t *testing.T) {
 	require.NotEmpty(t, rec.reqs[2].Error)
 }
 
-func TestRunnerCachesAndForgetsRejectedSecret(t *testing.T) {
-	rec := &recordingPrompter{}
+func TestRunnerCachesOnlyAcceptedSecrets(t *testing.T) {
+	cache := newPassphraseCache(time.Minute)
+	key := PromptRequest{Kind: KindPassphrase, Key: Key{KeyID: "ABC123"}}.cacheKey()
+	rec := &recordingPrompter{secrets: []string{"wrong", "secret"}}
 	r := testRunner(writeFakeGPG(t), rec.prompter())
-	r.CacheTimeout = time.Minute
+	r.store = cache
 
 	require.NoError(t, r.Run(context.Background(), testOptions("locked", "data")))
-	require.NoError(t, r.Run(context.Background(), testOptions("locked", "data")))
-	require.Equal(t, 1, rec.calls, "the second run reuses the cached secret")
+	got, ok := cache.get(key)
+	require.True(t, ok)
+	require.Equal(t, "secret", got, "only the answer GPG accepted is stored")
 
-	// A cached secret GPG rejects is dropped even if the user then
-	// cancels: replaying a stale PIN would burn the card's retries.
-	r.cache.set("ABC123", "stale")
-	r.Prompter = func(context.Context, PromptRequest) (string, error) { return "", ErrCancelled }
+	// A secret GPG rejects is dropped even if the user then cancels:
+	// replaying a stale PIN would burn the card's retries.
+	cache.set(context.Background(), key, "stale")
+	r.Prompter = func(_ context.Context, req PromptRequest) (string, error) {
+		if req.RetryCount == 0 {
+			return "stale", nil
+		}
+		return "", ErrCancelled
+	}
 	require.ErrorIs(t, r.Run(context.Background(), testOptions("locked", "data")), ErrCancelled)
-	_, ok := r.cache.get("ABC123")
+	_, ok = cache.get(key)
 	require.False(t, ok)
+}
+
+func TestCacheKey(t *testing.T) {
+	t.Parallel()
+	key := Key{Fingerprint: "FPR", KeyID: "ID", CardNumber: "CARD"}
+	require.Equal(t, "passphrase:FPR", PromptRequest{Kind: KindPassphrase, Key: key}.cacheKey())
+	require.Equal(t, "pin:CARD", PromptRequest{Kind: KindPIN, Key: key}.cacheKey(), "a PIN belongs to the card")
+	require.Equal(t, "pin:FPR", PromptRequest{Kind: KindPIN, Key: Key{Fingerprint: "FPR"}}.cacheKey())
+	require.Empty(t, PromptRequest{Kind: KindPassphrase}.cacheKey(), "no key, no caching")
 }
 
 func TestRunnerFallsBackWhenLoopbackUnsupported(t *testing.T) {
@@ -197,7 +214,7 @@ func TestStatusKey(t *testing.T) {
 	require.Equal(t, "ABC1234567890DEF", key.KeyID)
 	require.Equal(t, "0123456789ABCDEF0123456789ABCDEF01234567", key.Fingerprint)
 	require.Equal(t, "Test Key <test@example.com>", key.Holder)
-	require.Equal(t, key.Fingerprint, st.cacheKey(), "the fingerprint is the cache identity")
+	require.Equal(t, "passphrase:"+key.Fingerprint, credentialRequest(st, 1, nil, nil).cacheKey(), "the fingerprint is the cache identity")
 
 	// GPG 2.1+ omits USERID_HINT when the passphrase comes from a file
 	// descriptor; the key must still be identifiable for the cache.
@@ -207,7 +224,7 @@ func TestStatusKey(t *testing.T) {
 		"[GNUPG:] BEGIN_SIGNING H10",
 		"gpg: signing failed: No passphrase given",
 	}, "\n")))
-	require.Equal(t, "2C9A1667F88CD79D387E6BF7DAAE8DA632952425", modern.cacheKey())
+	require.Equal(t, "passphrase:2C9A1667F88CD79D387E6BF7DAAE8DA632952425", credentialRequest(modern, 1, nil, nil).cacheKey())
 }
 
 func TestLocalUser(t *testing.T) {
@@ -256,9 +273,6 @@ func TestHasCredentialOperation(t *testing.T) {
 func TestShouldInterceptAndWrapperEnv(t *testing.T) {
 	defer DisableIntegration()
 	ConfigureIntegration(IntegrationConfig{
-		Prompter: func(ctx context.Context, req PromptRequest) (string, error) {
-			return defaultPrompts.Prompt(ctx, req)
-		},
 		WrapperPath: "/tmp/x/gpg-wrapper",
 		SocketPath:  "/tmp/x/pinentry.sock",
 	})
@@ -309,13 +323,13 @@ func TestPassphraseCache(t *testing.T) {
 	require.False(t, ok)
 	require.Empty(t, got)
 
-	c.set("key", "secret")
+	c.set(context.Background(), "key", "secret")
 	got, ok = c.get("key")
 	require.True(t, ok)
 	require.Equal(t, "secret", got)
 
 	// Overwrites replace and drop the timed entry.
-	c.set("key", "newsecret")
+	c.set(context.Background(), "key", "newsecret")
 	got, ok = c.get("key")
 	require.True(t, ok)
 	require.Equal(t, "newsecret", got)

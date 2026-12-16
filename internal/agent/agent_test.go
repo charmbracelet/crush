@@ -693,10 +693,9 @@ func TestPreparePrompt_FiltersImageAttachments(t *testing.T) {
 	// When supportsImages is false, image attachments should be stripped
 	// from history AND from the files list.
 	history, files := agent.preparePrompt(msgs, false, false, imageAtt)
-	// First message is the system reminder, second is the user message.
-	require.Len(t, history, 2)
-	require.Len(t, history[1].Content, 1)
-	text, ok := fantasy.AsMessagePart[fantasy.TextPart](history[1].Content[0])
+	require.Len(t, history, 1)
+	require.Len(t, history[0].Content, 1)
+	text, ok := fantasy.AsMessagePart[fantasy.TextPart](history[0].Content[0])
 	require.True(t, ok)
 	require.Contains(t, text.Text, "hello world")
 	require.Contains(t, text.Text, "important notes")
@@ -705,12 +704,12 @@ func TestPreparePrompt_FiltersImageAttachments(t *testing.T) {
 	// When supportsImages is true, image attachments should remain in
 	// history and be included in the files list.
 	history, files = agent.preparePrompt(msgs, true, false, imageAtt)
-	require.Len(t, history, 2)
-	require.Len(t, history[1].Content, 2)
-	text, ok = fantasy.AsMessagePart[fantasy.TextPart](history[1].Content[0])
+	require.Len(t, history, 1)
+	require.Len(t, history[0].Content, 2)
+	text, ok = fantasy.AsMessagePart[fantasy.TextPart](history[0].Content[0])
 	require.True(t, ok)
 	require.Contains(t, text.Text, "hello world")
-	file, ok := fantasy.AsMessagePart[fantasy.FilePart](history[1].Content[1])
+	file, ok := fantasy.AsMessagePart[fantasy.FilePart](history[0].Content[1])
 	require.True(t, ok)
 	require.Equal(t, "image.png", file.Filename)
 	require.Len(t, files, 1, "new-turn image attachment should be included when model supports images")
@@ -1539,4 +1538,23 @@ func TestMarkLastToolForCacheLeavesSharedToolsUntouched(t *testing.T) {
 	require.Equal(t, opts, marked[0].ProviderOptions())
 	require.Nil(t, first.ProviderOptions())
 	require.Nil(t, second.ProviderOptions())
+}
+
+func TestTodoReminderOnlyWhenEmpty(t *testing.T) {
+	t.Parallel()
+
+	env := testEnv(t)
+	agent := testSessionAgent(env, nil, nil, "test prompt").(*sessionAgent)
+
+	reminder := agent.todoReminder(nil)
+	require.Len(t, reminder, 1)
+	text, ok := fantasy.AsMessagePart[fantasy.TextPart](reminder[0].Content[0])
+	require.True(t, ok)
+	require.Contains(t, text.Text, "todo list is currently empty")
+
+	todos := []session.Todo{{Content: "ship it", Status: session.TodoStatusPending}}
+	require.Empty(t, agent.todoReminder(todos))
+
+	agent.isSubAgent = true
+	require.Empty(t, agent.todoReminder(nil))
 }

@@ -109,6 +109,8 @@ func TestSummarizeKeepsRecentTurnsVerbatim(t *testing.T) {
 		"the checkpoint request must not inherit an unbounded provider default")
 	require.NotContains(t, model.calls[0], "turn 7", "the retained tail must not be re-sent to be summarized")
 	require.Contains(t, model.calls[0], "turn 0", "the replaced region is what the checkpoint is built from")
+	require.NotContains(t, model.calls[0], "todo list is currently empty",
+		"the summarizer has no tools, so the todo reminder must not reach it")
 
 	view, err := sa.getSessionMessages(ctx, updated)
 	require.NoError(t, err)

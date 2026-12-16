@@ -4464,10 +4464,8 @@ func (m *UI) drawBackdropKeepCursor(scr uv.Screen, area uv.Rectangle) *tea.Curso
 // terminal is the exception: when it is docked it draws inside its slice of
 // the chat column so the rest of the UI stays visible.
 func (m *UI) drawDialogs(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	// Tell the terminal whether it owns the keyboard: only then does it
-	// show a cursor and the focused frame.
-	if terminal := m.frontTerminal(); terminal != nil {
-		terminal.SetFocused(m.focus == uiFocusTerminal)
+	if terminal, ok := m.dialog.Dialog(dialog.TerminalID).(*dialog.TerminalDialog); ok {
+		terminal.SetFocused(m.terminalHasKeyboard())
 	}
 	switch {
 	case m.activeTerminal == nil:
@@ -4479,7 +4477,7 @@ func (m *UI) drawDialogs(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// A docked terminal only owns the cursor while it holds focus. Tabbed
 	// away from, the focused view (usually the editor) shows its own; a
 	// different dialog on top owns it regardless.
-	if m.focus == uiFocusTerminal || m.frontTerminal() == nil {
+	if m.terminalHasKeyboard() || m.frontTerminal() == nil {
 		return cur
 	}
 	return m.backdropCursor
@@ -4751,7 +4749,7 @@ func (m *UI) ShortHelp() []key.Binding {
 
 	// While the interactive terminal holds focus, its controls are the only
 	// ones that matter.
-	if m.focus == uiFocusTerminal {
+	if m.terminalHasKeyboard() {
 		return m.terminalHints()
 	}
 
@@ -4864,7 +4862,7 @@ func (m *UI) ShortHelp() []key.Binding {
 func (m *UI) FullHelp() [][]key.Binding {
 	// While the interactive terminal holds focus, its controls are the only
 	// ones that matter.
-	if m.focus == uiFocusTerminal {
+	if m.terminalHasKeyboard() {
 		return [][]key.Binding{m.terminalHints()}
 	}
 	if menu := m.frontModeMenu(); menu != nil {
@@ -7086,6 +7084,12 @@ func (m *UI) frontTerminal() *dialog.TerminalDialog {
 	return t
 }
 
+// terminalHasKeyboard reports whether keys go to the terminal: it is focused
+// and no other dialog covers it.
+func (m *UI) terminalHasKeyboard() bool {
+	return m.focus == uiFocusTerminal && m.frontTerminal() != nil
+}
+
 // focusTerminal gives the interactive terminal the keyboard focus.
 func (m *UI) focusTerminal() {
 	if m.focus == uiFocusTerminal {
@@ -7246,7 +7250,8 @@ func (m *UI) attachTerminalDialog(session *shell.InteractiveSession, command str
 		chatSessionID: chatSessionID,
 	}
 
-	m.dialog.OpenDialogWithGrace(dialog.NewTerminalDialog(m.com, session, dialog.TerminalDialogOptions{
+	// Behind, so a prompt that arrived first keeps the keyboard.
+	m.dialog.OpenDialogBehind(dialog.NewTerminalDialog(m.com, session, dialog.TerminalDialogOptions{
 		Command:     command,
 		AgentDriven: agentDriven,
 	}))
@@ -8033,7 +8038,7 @@ func (m *UI) checkBangModeAfterPaste() {
 func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
 	// The focused terminal takes the paste; a terminal the user tabbed away
 	// from does not, so the paste lands in the focused view instead.
-	if m.frontTerminal() != nil && m.focus == uiFocusTerminal {
+	if m.terminalHasKeyboard() {
 		return m.handleDialogMsg(msg)
 	}
 

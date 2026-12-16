@@ -205,6 +205,17 @@ func (d *Overlay) OpenDialogWithGrace(dialog Dialog) {
 	d.graceLastInputAt = now
 }
 
+// OpenDialogBehind opens a dialog under the open ones, which keep the
+// keyboard; alone, it opens like [Overlay.OpenDialogWithGrace].
+// Opening behind leaves the front dialog's grace period untouched.
+func (d *Overlay) OpenDialogBehind(dialog Dialog) {
+	if len(d.dialogs) == 0 {
+		d.OpenDialogWithGrace(dialog)
+		return
+	}
+	d.dialogs = slices.Insert(d.dialogs, 0, dialog)
+}
+
 // inGracePeriod reports whether the front dialog is still within its
 // input grace period. Returns false if no grace period is active.
 func (d *Overlay) inGracePeriod() bool {

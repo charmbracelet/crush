@@ -169,4 +169,24 @@ func TestSocketCacheReusesAndForgetsCredentials(t *testing.T) {
 	secret, err = AskCredentialOverSocket(ctx, socketPath, req)
 	require.NoError(t, err)
 	require.Equal(t, "second-secret", secret)
+
+	// A request with no key identity is never cached: the credential
+	// cannot be tied to a specific key, so every ask re-prompts.
+	noKey := req
+	noKey.Key = Key{}
+	go func() {
+		ev := <-sub
+		require.Empty(t, ev.Payload.Key.Fingerprint)
+		require.True(t, prompts.Respond(ev.Payload.ID, "anon-secret"))
+	}()
+	secret, err = AskCredentialOverSocket(ctx, socketPath, noKey)
+	require.NoError(t, err)
+	require.Equal(t, "anon-secret", secret)
+	go func() {
+		ev := <-sub
+		require.True(t, prompts.Respond(ev.Payload.ID, "anon-secret-2"))
+	}()
+	secret, err = AskCredentialOverSocket(ctx, socketPath, noKey)
+	require.NoError(t, err)
+	require.Equal(t, "anon-secret-2", secret)
 }

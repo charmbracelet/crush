@@ -162,8 +162,15 @@ func serveConnections(ctx context.Context, ln net.Listener, cache *passphraseCac
 // requestCacheKey is the cache identity for a prompt request: the same
 // key-identity rule the GPG runner uses, plus the credential kind so a
 // passphrase is never replayed as a security key PIN.
+// requestKeyIdentity reports the key-identity part of the cache key, or
+// "" when the request carries no key information. An empty identity is
+// never cached: the credential could not be tied to a specific key.
+func requestKeyIdentity(req PromptRequest) string {
+	return cmp.Or(req.Key.Fingerprint, req.Key.KeyID, req.Key.Holder, req.Key.CardNumber)
+}
+
 func requestCacheKey(req PromptRequest) string {
-	return string(req.Kind) + ":" + cmp.Or(req.Key.Fingerprint, req.Key.KeyID, req.Key.Holder, req.Key.CardNumber)
+	return string(req.Kind) + ":" + requestKeyIdentity(req)
 }
 
 // handleConnection services a single git wrapper request: block on the
@@ -202,7 +209,7 @@ func handleConnection(ctx context.Context, conn net.Conn, cache *passphraseCache
 		_ = json.NewEncoder(conn).Encode(resp)
 	}
 
-	if cache != nil {
+	if cache != nil && requestKeyIdentity(req.Request) != "" {
 		key := requestCacheKey(req.Request)
 		if req.Request.RetryCount > 0 || req.Request.Error != "" {
 			// The wrapper re-prompted after GPG rejected the value: it
@@ -216,7 +223,7 @@ func handleConnection(ctx context.Context, conn net.Conn, cache *passphraseCache
 
 	secret, err := defaultPrompts.Prompt(reqCtx, req.Request)
 
-	if err == nil && secret != "" && cache != nil {
+	if err == nil && secret != "" && cache != nil && requestKeyIdentity(req.Request) != "" {
 		cache.set(requestCacheKey(req.Request), secret)
 	}
 

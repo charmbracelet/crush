@@ -121,7 +121,9 @@ func parseHyperlinkSpans(s string) []hyperlinkSpan {
 				// output that skips the reset between adjacent links).
 				closeSegment()
 				active = true
-				activeURL = url
+				// Clone the URL: a substring would keep the whole
+				// rendered string it was parsed from alive.
+				activeURL = strings.Clone(url)
 				segStart = col
 			}
 		}

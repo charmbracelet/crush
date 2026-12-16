@@ -397,39 +397,42 @@ func retrieveErr(status int, code string) *oauth2.RetrieveError {
 
 // TestSavingTokenSource_InvalidatesOnDefinitiveRejection proves the source
 // drops the token when the server rejects the grant outright, keeps it
-// for transient server failures while it is plausibly usable, and never
-// drops it for transport errors — an offline machine must not lose a
-// still-valid refresh token.
+// for ambiguous server failures until they have persisted for
+// failureGrace, and never drops it for transport errors — an offline
+// machine must not lose a still-valid refresh token.
 func TestSavingTokenSource_InvalidatesOnDefinitiveRejection(t *testing.T) {
 	t.Parallel()
 
-	fresh := &oauth2.Token{AccessToken: "a", Expiry: time.Now().Add(-time.Minute)}
-	stale := &oauth2.Token{AccessToken: "a", Expiry: time.Now().Add(-25 * time.Hour)}
+	longAgo := time.Now().Add(-failureGrace - time.Hour)
 
 	tests := []struct {
-		name     string
-		err      error
-		tok      *oauth2.Token
-		wantDrop bool
+		name         string
+		err          error
+		failingSince time.Time
+		wantDrop     bool
 	}{
-		{"400 response, fresh", retrieveErr(400, "invalid_grant"), fresh, true},
-		{"401 response, fresh", retrieveErr(401, "invalid_client"), fresh, true},
-		{"invalid_grant body, fresh", retrieveErr(500, "invalid_grant"), fresh, true},
-		{"invalid_client body, fresh", retrieveErr(500, "invalid_client"), fresh, true},
-		{"500 unknown, fresh", retrieveErr(500, "server_error"), fresh, false},
-		{"network error, fresh", errors.New("connection refused"), fresh, false},
-		{"network error, stale", errors.New("connection refused"), stale, false},
-		{"502 unknown, stale", retrieveErr(502, "bad_gateway"), stale, true},
-		{"500 unknown, stale", retrieveErr(500, "server_error"), stale, true},
-		{"network error, no token", errors.New("context canceled"), nil, false},
+		{"400 invalid_grant", retrieveErr(400, "invalid_grant"), time.Time{}, true},
+		{"401 response", retrieveErr(401, "invalid_client"), time.Time{}, true},
+		{"invalid_grant body on 500", retrieveErr(500, "invalid_grant"), time.Time{}, true},
+		{"invalid_client body on 500", retrieveErr(500, "invalid_client"), time.Time{}, true},
+		{"bare 400, first failure", retrieveErr(400, ""), time.Time{}, false},
+		{"400 rate limit, first failure", retrieveErr(400, "slow_down"), time.Time{}, false},
+		{"500 unknown, first failure", retrieveErr(500, "server_error"), time.Time{}, false},
+		{"403 unknown, failing long", retrieveErr(403, ""), longAgo, false},
+		{"network error", errors.New("connection refused"), time.Time{}, false},
+		{"network error, failing long", errors.New("connection refused"), longAgo, false},
+		{"bare 400, failing long", retrieveErr(400, ""), longAgo, true},
+		{"502 unknown, failing long", retrieveErr(502, "bad_gateway"), longAgo, true},
+		{"500 unknown, failing long", retrieveErr(500, "server_error"), longAgo, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			var dropped error
-			ts := NewSavingTokenSource(erroringSource{tt.err}, nil, tt.tok, func(*oauth2.Config, *oauth2.Token) {}, func(err error) {
+			ts := NewSavingTokenSource(erroringSource{tt.err}, nil, &oauth2.Token{AccessToken: "a"}, func(*oauth2.Config, *oauth2.Token) {}, func(err error) {
 				dropped = err
 			})
+			ts.(*savingTokenSource).failingSince = tt.failingSince
 			_, err := ts.Token()
 			require.ErrorIs(t, err, tt.err)
 			if tt.wantDrop {
@@ -439,6 +442,26 @@ func TestSavingTokenSource_InvalidatesOnDefinitiveRejection(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSavingTokenSource_SuccessResetsFailureClock proves a successful
+// refresh clears the failure streak, so a later outage starts its grace
+// period from scratch instead of dropping a working login.
+func TestSavingTokenSource_SuccessResetsFailureClock(t *testing.T) {
+	t.Parallel()
+
+	tok := &oauth2.Token{AccessToken: "a"}
+	ts := NewSavingTokenSource(staticSource{tok}, nil, tok, func(*oauth2.Config, *oauth2.Token) {}, nil).(*savingTokenSource)
+	ts.failingSince = time.Now().Add(-failureGrace - time.Hour)
+	_, err := ts.Token()
+	require.NoError(t, err)
+	require.True(t, ts.failingSince.IsZero())
+
+	ts.src = erroringSource{retrieveErr(500, "server_error")}
+	_, err = ts.Token()
+	require.Error(t, err)
+	require.False(t, ts.failingSince.IsZero())
+	require.False(t, ts.invalidated)
 }
 
 // TestSavingTokenSource_InvalidatesOnce proves the invalidator fires at
@@ -461,17 +484,16 @@ func TestSavingTokenSource_InvalidatesOnce(t *testing.T) {
 
 func TestRefreshIsUnrecoverable(t *testing.T) {
 	t.Parallel()
-	fresh := &oauth2.Token{Expiry: time.Now().Add(-time.Minute)}
-	stale := &oauth2.Token{Expiry: time.Now().Add(-25 * time.Hour)}
-	noExpiry := &oauth2.Token{}
-	require.True(t, refreshIsUnrecoverable(retrieveErr(400, "invalid_grant"), fresh))
-	require.True(t, refreshIsUnrecoverable(retrieveErr(401, ""), fresh))
-	require.False(t, refreshIsUnrecoverable(retrieveErr(500, "server_error"), fresh))
-	require.False(t, refreshIsUnrecoverable(retrieveErr(500, "server_error"), noExpiry))
-	require.True(t, refreshIsUnrecoverable(retrieveErr(500, "server_error"), stale))
-	require.False(t, refreshIsUnrecoverable(errors.New("timeout"), stale),
-		"transport errors never invalidate, however stale the token")
-	require.False(t, refreshIsUnrecoverable(nil, stale), "no error means nothing to recover from")
+	long := failureGrace + time.Hour
+	require.True(t, refreshIsUnrecoverable(retrieveErr(400, "invalid_grant"), 0))
+	require.True(t, refreshIsUnrecoverable(retrieveErr(401, ""), 0))
+	require.False(t, refreshIsUnrecoverable(retrieveErr(400, ""), 0))
+	require.True(t, refreshIsUnrecoverable(retrieveErr(400, ""), long))
+	require.False(t, refreshIsUnrecoverable(retrieveErr(500, "server_error"), time.Minute))
+	require.True(t, refreshIsUnrecoverable(retrieveErr(500, "server_error"), long))
+	require.False(t, refreshIsUnrecoverable(errors.New("timeout"), long),
+		"transport errors never invalidate, however long they last")
+	require.False(t, refreshIsUnrecoverable(nil, long), "no error means nothing to recover from")
 }
 
 // TestHandler_AuthorizeError proves an OAuth error in the callback surfaces

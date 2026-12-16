@@ -1,6 +1,7 @@
 package pinentry
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -69,6 +70,14 @@ func StartIntegration(ctx context.Context, executable string, cacheTimeout time.
 }
 
 func startIntegration(ctx context.Context, executable string, cacheTimeout time.Duration) (cleanup func(), err error) {
+	// The host process is long-lived while every git signing operation
+	// spawns a fresh __pinentry-gpg child, so the credential cache only
+	// helps when it lives here, serving the socket the children ask.
+	var cache *passphraseCache
+	if cacheTimeout > 0 {
+		cache = newPassphraseCache(cacheTimeout)
+	}
+
 	// The socket dir must have no spaces (git's gpg program is exec'd
 	// as a path); os.TempDir on macOS can contain none, but create a
 	// dedicated random dir to be certain.
@@ -116,7 +125,7 @@ func startIntegration(ctx context.Context, executable string, cacheTimeout time.
 	serveDone := make(chan struct{})
 	go func() {
 		defer close(serveDone)
-		serveConnections(ctx, ln)
+		serveConnections(ctx, ln, cache)
 	}()
 
 	var once bool
@@ -140,20 +149,30 @@ func startIntegration(ctx context.Context, executable string, cacheTimeout time.
 
 // serveConnections accepts and handles wrapper connections until the
 // listener closes.
-func serveConnections(ctx context.Context, ln net.Listener) {
+func serveConnections(ctx context.Context, ln net.Listener, cache *passphraseCache) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			return
 		}
-		go handleConnection(ctx, conn)
+		go handleConnection(ctx, conn, cache)
 	}
+}
+
+// requestCacheKey is the cache identity for a prompt request: the same
+// key-identity rule the GPG runner uses, plus the credential kind so a
+// passphrase is never replayed as a security key PIN.
+func requestCacheKey(req PromptRequest) string {
+	return string(req.Kind) + ":" + cmp.Or(req.Key.Fingerprint, req.Key.KeyID, req.Key.Holder, req.Key.CardNumber)
 }
 
 // handleConnection services a single git wrapper request: block on the
 // prompt service until the user answers (or the context dies), then
-// return the secret over the socket.
-func handleConnection(ctx context.Context, conn net.Conn) {
+// return the secret over the socket. When a credential cache is
+// configured, the first attempt for a key is served from it and a user
+// answer is stored in it; a retry (the wrapper reports the previous
+// attempt failed) drops the stale entry and always re-prompts.
+func handleConnection(ctx context.Context, conn net.Conn, cache *passphraseCache) {
 	defer conn.Close()
 
 	var req socketRequest
@@ -179,13 +198,33 @@ func handleConnection(ctx context.Context, conn net.Conn) {
 		}
 	}()
 
+	respond := func(resp socketResponse) {
+		_ = json.NewEncoder(conn).Encode(resp)
+	}
+
+	if cache != nil {
+		key := requestCacheKey(req.Request)
+		if req.Request.RetryCount > 0 || req.Request.Error != "" {
+			// The wrapper re-prompted after GPG rejected the value: it
+			// is stale, so never replay it again.
+			cache.forget(key)
+		} else if secret, ok := cache.get(key); ok {
+			respond(socketResponse{Secret: secret})
+			return
+		}
+	}
+
 	secret, err := defaultPrompts.Prompt(reqCtx, req.Request)
+
+	if err == nil && secret != "" && cache != nil {
+		cache.set(requestCacheKey(req.Request), secret)
+	}
 
 	resp := socketResponse{Secret: secret, Cancelled: errors.Is(err, ErrCancelled)}
 	if err != nil && !errors.Is(err, ErrCancelled) {
 		resp.Error = err.Error()
 	}
-	_ = json.NewEncoder(conn).Encode(resp)
+	respond(resp)
 }
 
 // SocketPrompter returns a Prompter that asks the Crush process hosting

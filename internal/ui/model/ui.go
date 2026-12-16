@@ -1916,17 +1916,17 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.chat.HideScrollbar(msg.seq)
 		}
 	case chatWarmMsg:
-		// A resize has settled; warm the message cache one batch at a time
-		// so the scrollbar recompute never blocks the UI thread.
-		if m.state == uiChat {
-			cmd, done := m.chat.WarmStep(msg.seq)
-			if cmd != nil {
-				cmds = append(cmds, cmd)
-			} else if done {
-				// Heights are cached now, so the final layout pass (scrollbar
-				// reservation) is cheap.
-				m.updateLayoutAndSize()
-			}
+		// A resize has settled or a session loaded; warm the message cache
+		// one batch at a time so the scrollbar recompute never blocks the
+		// UI thread. This runs in any state: a step dropped while the chat
+		// is hidden would leave the scrollbar suppressed for good.
+		cmd, done := m.chat.WarmStep(msg.seq)
+		if cmd != nil {
+			cmds = append(cmds, cmd)
+		} else if done {
+			// Heights are cached now, so the final layout pass (scrollbar
+			// reservation) is cheap.
+			m.updateLayoutAndSize()
 		}
 	case sidebarScrollbarHideMsg:
 		if msg.seq == m.sidebarScrollbarSeq && m.focus != uiFocusSidebar {

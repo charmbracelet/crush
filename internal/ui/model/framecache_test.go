@@ -187,7 +187,7 @@ func newFrameTestUI(t testing.TB) *UI {
 	u.status = NewStatus(u.com, u)
 	u.attachments = attachments.New(nil, attachments.Keymap{})
 	u.chat.scrollbarMode = config.ScrollbarAlways
-	u.chat.SetMessages(frameTestItems("line")...)
+	setChatMessages(t, u.chat, frameTestItems("line")...)
 	u.updateLayoutAndSize()
 	return u
 }
@@ -275,7 +275,7 @@ func TestView_ContentChangeBetweenScrollsIsNotStale(t *testing.T) {
 
 	// A message update is not scroll-only: the cache must reset.
 	u.beginFrameUpdate()
-	u.chat.SetMessages(frameTestItems("changed")...)
+	setChatMessages(t, u.chat, frameTestItems("changed")...)
 	u.chat.ScrollToTop()
 	u.endFrameUpdate()
 	after := u.View()

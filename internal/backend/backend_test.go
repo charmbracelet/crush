@@ -664,6 +664,17 @@ func TestCreateWorkspace_RejectsBadClientID(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidClientID)
 }
 
+func TestCreateWorkspace_RejectsUnknownPermissionMode(t *testing.T) {
+	t.Parallel()
+
+	b := New(context.Background(), nil, func() {})
+	args := protoWS(t.TempDir(), t.TempDir(), uuid.NewString())
+	args.PermissionMode = "bogus"
+
+	_, _, err := b.CreateWorkspace(args)
+	require.ErrorIs(t, err, proto.ErrInvalidPermissionMode)
+}
+
 // TestCreateWorkspace_RejectsMissingDirectory guards against a mistyped
 // path quietly opening, and creating, an empty workspace.
 func TestCreateWorkspace_RejectsMissingDirectory(t *testing.T) {

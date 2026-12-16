@@ -33,11 +33,6 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(400, 409).
 			Handle(c.handlePostControl),
 
-		apigen.Get("/v1/config").
-			Summary("Get server config").
-			Tags("system").
-			Handle(c.handleGetConfig),
-
 		apigen.Delete("/v1/workspaces/{id}/agent/sessions/{sid}/summarize").
 			Summary("Undo a session compaction").
 			Tags("agent").

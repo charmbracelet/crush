@@ -2,6 +2,8 @@ package proto
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 
 	"github.com/charmbracelet/crush/internal/permission"
 )
@@ -19,16 +21,20 @@ func PermissionModeToProto(mode permission.PermissionMode) WorkspacePermissionMo
 	}
 }
 
-// ProtoModeToPermission converts a proto WorkspacePermissionMode to an
-// internal permission.PermissionMode.
-func ProtoModeToPermission(mode WorkspacePermissionMode) permission.PermissionMode {
+// ErrInvalidPermissionMode is returned for a mode outside normal, yolo, and sysadmin.
+var ErrInvalidPermissionMode = errors.New("invalid permission mode")
+
+// ProtoModeToPermission converts a wire mode to the internal one, falling back to normal with an error for unknown values.
+func ProtoModeToPermission(mode WorkspacePermissionMode) (permission.PermissionMode, error) {
 	switch mode {
+	case WorkspacePermissionModeNormal:
+		return permission.PermissionModeNormal, nil
 	case WorkspacePermissionModeSysadmin:
-		return permission.PermissionModeSysadmin
+		return permission.PermissionModeSysadmin, nil
 	case WorkspacePermissionModeYolo:
-		return permission.PermissionModeYolo
+		return permission.PermissionModeYolo, nil
 	default:
-		return permission.PermissionModeNormal
+		return permission.PermissionModeNormal, fmt.Errorf("%w: %q", ErrInvalidPermissionMode, mode)
 	}
 }
 

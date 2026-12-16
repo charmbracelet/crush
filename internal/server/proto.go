@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/crush/internal/backend"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/google/uuid"
@@ -63,11 +64,6 @@ func (c *controllerV1) handlePostControl(w http.ResponseWriter, r *http.Request)
 		jsonError(w, http.StatusBadRequest, "unknown command")
 		return
 	}
-}
-
-// handleGetConfig returns global server configuration.
-func (c *controllerV1) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
-	jsonEncode(w, c.backend.Config())
 }
 
 // handleGetWorkspaces lists all workspaces.
@@ -955,7 +951,7 @@ func (c *controllerV1) handlePostWorkspacePermissionsGrant(w http.ResponseWriter
 func (c *controllerV1) handlePostWorkspaceSessionAutoApprove(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
-	if err := c.backend.AutoApproveSession(id, sid); err != nil {
+	if err := c.backend.AutoApproveSession(r.Context(), id, sid); err != nil {
 		c.handleError(w, r, err)
 		return
 	}
@@ -1013,7 +1009,11 @@ func (c *controllerV1) handlePostWorkspacePermissionsMode(w http.ResponseWriter,
 		return
 	}
 
-	mode := proto.ProtoModeToPermission(req.Mode)
+	mode, err := proto.ProtoModeToPermission(req.Mode)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
 	if err := c.backend.SetPermissionMode(id, mode); err != nil {
 		c.handleError(w, r, err)
 		return
@@ -1047,7 +1047,9 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		status = http.StatusConflict
 	case errors.Is(err, backend.ErrPathRequired), errors.Is(err, backend.ErrInvalidPath):
 		status = http.StatusBadRequest
-	case errors.Is(err, backend.ErrInvalidPermissionAction):
+	case errors.Is(err, backend.ErrInvalidPermissionAction),
+		errors.Is(err, proto.ErrInvalidPermissionMode),
+		errors.Is(err, config.ErrInvalidScope):
 		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrUnknownCommand):
 		status = http.StatusBadRequest

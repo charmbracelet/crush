@@ -569,7 +569,8 @@ func (w *ClientWorkspace) PermissionDeny(perm permission.PermissionRequest) bool
 }
 
 func (w *ClientWorkspace) PermissionMode() permission.PermissionMode {
-	return proto.ProtoModeToPermission(w.cached().PermissionMode)
+	mode, _ := proto.ProtoModeToPermission(w.cached().PermissionMode)
+	return mode
 }
 
 func (w *ClientWorkspace) PermissionSetMode(mode permission.PermissionMode) {

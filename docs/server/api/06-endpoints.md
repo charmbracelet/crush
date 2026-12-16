@@ -18,7 +18,6 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 | `GET`    | `/v1/health`              | Answers `200` when the server is up.                                                                                                                                             |
 | `GET`    | `/v1/version`             | Version, commit, build ID, Go version, and platform.                                                                                                                             |
 | `POST`   | `/v1/control`             | `{"command": "shutdown_if_idle"}` shuts the server down if no workspaces are open, and returns `409` if any are open or opening. `shutdown` is an older name for the same thing. |
-| `GET`    | `/v1/config`              | The server's own config.                                                                                                                                                         |
 | `DELETE` | `/v1/clients/{client_id}` | Retires a client and releases everything it holds.                                                                                                                               |
 | `GET`    | `/v1/docs/`               | This API as an HTML page.                                                                                                                                                        |
 | `GET`    | `/v1/docs/openapi.json`   | This API as an OpenAPI spec.                                                                                                                                                     |
@@ -65,29 +64,35 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 | `POST`   | `{id}/agent/main`                                    | Switches between the `coder` and `plan` agents. Returns `409` while the agent is busy.          |
 | `GET`    | `{id}/agent/default-small-model`                     | The default small model for a provider. Takes `provider_id`.                                    |
 | `GET`    | `{id}/agent/sessions/{sid}`                          | The session, plus whether the agent is busy in it.                                              |
+| `POST`   | `{id}/agent/sessions/{sid}/model`                    | Pins the session to a model from its next turn. Other sessions keep the default.                |
 | `POST`   | `{id}/agent/sessions/{sid}/cancel`                   | Cancels what the agent is doing in the session.                                                 |
 | `GET`    | `{id}/agent/sessions/{sid}/prompts/queued`           | How many prompts are waiting.                                                                   |
+| `GET`    | `{id}/agent/sessions/{sid}/jobs/running`             | How many background shells the agent is running for the session.                                |
 | `GET`    | `{id}/agent/sessions/{sid}/prompts/list`             | The waiting prompts.                                                                            |
 | `POST`   | `{id}/agent/sessions/{sid}/prompts/clear`            | Throws the waiting prompts away.                                                                |
 | `POST`   | `{id}/agent/sessions/{sid}/notes`                    | Leaves a note for the next prompt.                                                              |
 | `POST`   | `{id}/agent/sessions/{sid}/summarize`                | Summarizes the session so it takes up less context.                                             |
+| `DELETE` | `{id}/agent/sessions/{sid}/summarize`                | Undoes the latest summary and brings back the messages it replaced.                             |
 | `POST`   | `{id}/agent/sessions/{sid}/summarize/preview`        | Writes a checkpoint to read before keeping it. The session is unchanged until it is accepted.   |
 | `POST`   | `{id}/agent/sessions/{sid}/summarize/preview/accept` | Keeps a previewed checkpoint. The body is the preview as the server returned it.                |
 | `DELETE` | `{id}/agent/sessions/{sid}/summarize/preview/{cid}`  | Throws a previewed checkpoint away.                                                             |
 | `POST`   | `{id}/agent/sessions/{sid}/shell`                    | Runs a shell command in the project, like `!` in the TUI, and returns its output and exit code. |
+| `POST`   | `{id}/agent/sessions/{sid}/shell/record`             | Saves a shell command the user ran on their own machine as a message in the session.            |
 
 ### Permissions and prompts
 
-| Method | Path                     | What it does                                                                                   |
-| ------ | ------------------------ | ---------------------------------------------------------------------------------------------- |
-| `POST` | `{id}/permissions/grant` | Answers a permission request.                                                                  |
-| `POST` | `{id}/permissions/mode`  | Sets the permission mode to `normal`, `yolo`, or `sysadmin`. Anything else counts as `normal`. |
-| `POST` | `{id}/questions/answer`  | Answers a batch of questions.                                                                  |
-| `POST` | `{id}/questions/cancel`  | Dismisses a batch of questions.                                                                |
-| `POST` | `{id}/pinentry/answer`   | Answers a GPG prompt.                                                                          |
-| `POST` | `{id}/pinentry/cancel`   | Declines a GPG prompt.                                                                         |
-| `POST` | `{id}/ssh/answer`        | Answers an SSH prompt.                                                                         |
-| `POST` | `{id}/ssh/cancel`        | Declines an SSH prompt.                                                                        |
+| Method | Path                               | What it does                                                                                                |
+| ------ | ---------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `POST` | `{id}/permissions/grant`           | Answers a permission request.                                                                               |
+| `POST` | `{id}/permissions/mode`            | Sets the permission mode to `normal`, `yolo`, or `sysadmin`. Anything else returns `400`.                   |
+| `POST` | `{id}/sessions/{sid}/auto-approve` | Grants every permission request the session raises from now on. Returns `404` if the session doesn't exist. |
+| `POST` | `{id}/questions/answer`            | Answers a batch of questions.                                                                               |
+| `POST` | `{id}/questions/cancel`            | Dismisses a batch of questions.                                                                             |
+| `POST` | `{id}/pinentry/answer`             | Answers a GPG prompt.                                                                                       |
+| `POST` | `{id}/pinentry/cancel`             | Declines a GPG prompt.                                                                                      |
+| `POST` | `{id}/ssh/answer`                  | Answers an SSH prompt.                                                                                      |
+| `POST` | `{id}/ssh/cancel`                  | Declines an SSH prompt.                                                                                     |
+| `POST` | `{id}/terminal/result`             | Answers a terminal call the agent forwarded to your client. Needs `client_id`.                              |
 
 ### Host
 

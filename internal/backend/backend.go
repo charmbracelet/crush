@@ -466,6 +466,11 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	if err != nil {
 		return nil, proto.Workspace{}, err
 	}
+	if args.PermissionMode != "" {
+		if _, err := proto.ProtoModeToPermission(args.PermissionMode); err != nil {
+			return nil, proto.Workspace{}, err
+		}
+	}
 	// The path comes from the client, which cannot check it when this
 	// server runs on another machine.
 	if info, err := os.Stat(args.Path); err != nil {
@@ -546,7 +551,7 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 
 	cfg.UpdateOverrides(func(o *config.RuntimeOverrides) {
 		o.EnabledChannels = args.Channels
-		o.PermissionMode = proto.ProtoModeToPermission(args.PermissionMode)
+		o.PermissionMode, _ = proto.ProtoModeToPermission(args.PermissionMode)
 		if args.PermissionMode == "" {
 			// The client did not ask for a mode: start in the configured one.
 			o.PermissionMode = cfg.Config().Options.DefaultPermissionMode()
@@ -1559,7 +1564,7 @@ func logFirstWinsMismatch(existing *Workspace, args proto.Workspace) {
 	existingMode := existing.Cfg.Overrides().PermissionMode
 	requestedMode := existingMode
 	if args.PermissionMode != "" {
-		requestedMode = proto.ProtoModeToPermission(args.PermissionMode)
+		requestedMode, _ = proto.ProtoModeToPermission(args.PermissionMode)
 	}
 	envDiffers := !stringSlicesEqual(existing.Env, args.Env)
 	if existingMode == requestedMode &&

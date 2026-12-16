@@ -225,7 +225,7 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 		case m.drawCandidate == rendered && m.drawCandidateMethod == method:
 			// Second sighting of the same output: decode it once and
 			// serve the following identical frames from the cache.
-			m.drawCache = newChatDrawCache(rendered, method)
+			m.drawCache = newChatDrawCache(m.drawCache, rendered, method)
 			m.drawCandidate = ""
 			drawCachedBuffer(scr, area, m.drawCache.buf)
 		default:
@@ -252,10 +252,11 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 }
 
 // newChatDrawCache builds a chatDrawCache for the given rendered string by
-// running uv.StyledString.Draw into a fresh buffer sized to the text's
-// natural bounds under the active width method. This is the only place
-// ANSI decoding happens for cached frames — subsequent draws reuse buf
-// via drawCachedBuffer.
+// running uv.StyledString.Draw into a buffer sized to the text's natural
+// bounds under the active width method. This is the only place ANSI
+// decoding happens for cached frames — subsequent draws reuse buf via
+// drawCachedBuffer. It reuses prev's buffer, if any, to spare the GC a
+// fresh heap of cells on every scroll step.
 //
 // We can't use uv.StyledString.Bounds() here: it is hard-coded to
 // ansi.GraphemeWidth, while StyledString.Draw lays cells using the
@@ -267,7 +268,7 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 // with `method.StringWidth` per line matches what printString tallies
 // cell-by-cell, since both decode ANSI sequences and use the same width
 // method.
-func newChatDrawCache(rendered string, method ansi.Method) *chatDrawCache {
+func newChatDrawCache(prev *chatDrawCache, rendered string, method ansi.Method) *chatDrawCache {
 	w, h := renderedBounds(rendered, method)
 	if w <= 0 {
 		w = 1
@@ -275,7 +276,14 @@ func newChatDrawCache(rendered string, method ansi.Method) *chatDrawCache {
 	if h <= 0 {
 		h = 1
 	}
-	buf := uv.NewScreenBuffer(w, h)
+	var buf uv.ScreenBuffer
+	if prev != nil {
+		buf = prev.buf
+		buf.Resize(w, h)
+		buf.Clear()
+	} else {
+		buf = uv.NewScreenBuffer(w, h)
+	}
 	buf.Method = method
 	uv.NewStyledString(rendered).Draw(buf, buf.Bounds())
 	return &chatDrawCache{

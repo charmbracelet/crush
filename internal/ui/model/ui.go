@@ -520,12 +520,18 @@ type UI struct {
 	// skillItems caches the sidebar's skill list; see skillStatusItems.
 	skillItems    []skillStatusItem
 	skillItemsCfg *config.Config
+	// skillsSection caches the sidebar's skills section rendered at
+	// skillsSectionWidth; see sidebarSkillsSection.
+	skillsSection      string
+	skillsSectionWidth int
 
 	// sidebarLogo keeps a cached version of the sidebar sidebarLogo.
 	sidebarLogo string
 	// sidebarFiles memoizes the sidebar's modified files section, which
 	// renders every changed file; see sidebarFilesSection.
 	sidebarFiles sidebarFilesCache
+	// sidebarMemo memoizes the joined and clipped sidebar; see sidebarMemo.
+	sidebarMemo sidebarMemo
 
 	// Sidebar scroll state for virtual scrolling.
 	sidebarOffset           int  // current scroll offset in lines

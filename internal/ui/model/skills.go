@@ -69,12 +69,14 @@ func (m *UI) skillStatusItems() []skillStatusItem {
 	}
 	if m.skillItems == nil || m.skillItemsCfg != cfg {
 		m.skillItems, m.skillItemsCfg = m.buildSkillStatusItems(), cfg
+		m.skillsSection = ""
 	}
 	return m.skillItems
 }
 
-// invalidateSkillItems marks the skill list stale after its inputs change.
-func (m *UI) invalidateSkillItems() { m.skillItems = nil }
+// invalidateSkillItems marks the skill list and its rendered section stale
+// after their inputs change.
+func (m *UI) invalidateSkillItems() { m.skillItems, m.skillsSection = nil, "" }
 
 func (m *UI) buildSkillStatusItems() []skillStatusItem {
 	t := m.com.Styles

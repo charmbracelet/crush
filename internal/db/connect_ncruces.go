@@ -28,9 +28,9 @@ func openDB(dbPath string) (*sql.DB, error) {
 	db, err := driver.Open(dsn, func(c *sqlite3.Conn) error {
 		// Set pragmas for better performance via _pragma query params.
 		// Format: PRAGMA name = value;
-		for name, value := range pragmas {
-			if err := c.Exec(fmt.Sprintf("PRAGMA %s = %s;", name, value)); err != nil {
-				return fmt.Errorf("failed to set pragma %q: %w", name, err)
+		for _, p := range pragmas {
+			if err := c.Exec(fmt.Sprintf("PRAGMA %s = %s;", p.name, p.value)); err != nil {
+				return fmt.Errorf("failed to set pragma %q: %w", p.name, err)
 			}
 		}
 		return nil

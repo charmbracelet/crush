@@ -408,7 +408,7 @@ func TestTruncateOutputValidUTF8(t *testing.T) {
 	// MaxOutputLength so TruncateOutput must truncate it.
 	content := strings.Repeat("你好世界", MaxOutputLength)
 
-	out := TruncateOutput(content, t.TempDir())
+	out := TruncateOutput(t.Context(), content, t.TempDir())
 	require.True(t, utf8.ValidString(out), "truncated output must stay valid UTF-8")
 	require.Contains(t, out, "lines truncated")
 }
@@ -416,7 +416,7 @@ func TestTruncateOutputValidUTF8(t *testing.T) {
 func TestTruncateOutputShortContent(t *testing.T) {
 	t.Parallel()
 	content := "short output"
-	require.Equal(t, content, TruncateOutput(content, t.TempDir()))
+	require.Equal(t, content, TruncateOutput(t.Context(), content, t.TempDir()))
 }
 
 func TestTruncateOutputEmoji(t *testing.T) {
@@ -424,7 +424,7 @@ func TestTruncateOutputEmoji(t *testing.T) {
 	// Emoji with ZWJ sequences should not be split.
 	content := strings.Repeat("👨‍👩‍👧‍👦", MaxOutputLength)
 
-	out := TruncateOutput(content, t.TempDir())
+	out := TruncateOutput(t.Context(), content, t.TempDir())
 	require.True(t, utf8.ValidString(out), "truncated output must stay valid UTF-8")
 	require.Contains(t, out, "lines truncated")
 }
@@ -654,6 +654,21 @@ func TestBashTool_YoloModeBlocksDangerousCommandsWithoutPrompting(t *testing.T) 
 	case p := <-prompts:
 		t.Fatalf("yolo mode must not prompt, but got a request for %q", p.Payload.Description)
 	default:
+	}
+}
+
+// A blocked command is refused inside `sh -c` and `bash -c` as well.
+func TestBashTool_YoloModeBlocksDangerousCommandsInShellScripts(t *testing.T) {
+	for _, command := range []string{"sh -c 'touch ran; ifconfig --help'", "bash -c \"ifconfig --help\""} {
+		t.Run(command, func(t *testing.T) {
+			tool, _, ctx, workingDir := newModeBashTool(t, permission.PermissionModeYolo)
+
+			resp := runBashTool(t, tool, ctx, BashParams{Description: "shell script", Command: command})
+
+			require.True(t, resp.IsError)
+			require.Contains(t, resp.Content, "ifconfig is a dangerous command")
+			require.NoFileExists(t, filepath.Join(workingDir, "ran"))
+		})
 	}
 }
 

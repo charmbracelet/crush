@@ -42,6 +42,8 @@ type dispatchRecord struct {
 	Model     string
 	Provider  string
 	Reasoning string
+	// ReadOnly is set for a subagent started from plan mode.
+	ReadOnly bool
 	// Open is true while the latest dispatch or follow-up has no report.
 	Open       bool
 	LastReport *message.SubAgentReport
@@ -144,6 +146,7 @@ func dispatchHistory(msgs []message.Message) dispatchRecords {
 					record.Model = meta.Model
 					record.Provider = meta.Provider
 					record.Reasoning = meta.Reasoning
+					record.ReadOnly = meta.ReadOnly
 				}
 				if name := strings.TrimSpace(meta.Label); name != "" && name != record.Label {
 					records.unlink(record)

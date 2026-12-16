@@ -1,11 +1,13 @@
 package tools
 
 import (
+	"context"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/shell"
 )
 
@@ -39,7 +41,7 @@ type progressReporter struct {
 	lastOutput string
 }
 
-func newProgressReporter(pub pubsub.Publisher[ToolProgress], sessionID, toolCallID string) *progressReporter {
+func newProgressReporter(ctx context.Context, pub pubsub.Publisher[ToolProgress], sessionID, toolCallID string) *progressReporter {
 	if pub == nil || toolCallID == "" {
 		return nil
 	}
@@ -47,6 +49,7 @@ func newProgressReporter(pub pubsub.Publisher[ToolProgress], sessionID, toolCall
 		sessionID:  sessionID,
 		toolCallID: toolCallID,
 		publish: func(p ToolProgress) {
+			p.Output = redact.Hide(ctx, p.Output)
 			pub.Publish(pubsub.UpdatedEvent, p)
 		},
 	}

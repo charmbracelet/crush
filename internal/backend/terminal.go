@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/terminal"
 )
@@ -38,7 +39,9 @@ func (b *Backend) RecordShellCommand(ctx context.Context, workspaceID, sessionID
 	}
 	var dataDir string
 	if ws.Cfg != nil {
-		dataDir = ws.Cfg.Config().Options.DataDirectory
+		opts := ws.Cfg.Config().Options
+		dataDir = opts.DataDirectory
+		ctx = redact.WithEnabled(ctx, opts.SecretsRedacted())
 	}
 	return shell.PersistOutput(ctx, ws.Messages, sessionID, req.Command, req.Output, req.ExitCode, dataDir)
 }

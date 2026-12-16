@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	charm.land/bubbles/v2 v2.2.1
 	charm.land/bubbletea/v2 v2.2.0
-	charm.land/catwalk/v3 v3.7.7
+	charm.land/catwalk/v3 v3.9.0
 	charm.land/cvt v1.0.0
 	charm.land/fang/v2 v2.0.1
 	charm.land/fantasy v0.48.4
@@ -13,7 +13,7 @@ require (
 	charm.land/lipgloss/v2 v2.0.6
 	charm.land/log/v2 v2.0.1
 	charm.land/tone v0.1.0
-	charm.land/turtle/shcoreutils v0.2.3
+	charm.land/turtle/shcoreutils v0.2.4
 	charm.land/x/nerdfont v0.1.0
 	charm.land/x/vcr v0.1.1
 	github.com/JohannesKaufmann/html-to-markdown v1.6.0
@@ -43,6 +43,7 @@ require (
 	github.com/creack/pty v1.1.24
 	github.com/denisbrodbeck/machineid v1.0.1
 	github.com/disintegration/imaging v1.6.2
+	github.com/dlclark/regexp2/v2 v2.2.1
 	github.com/dustin/go-humanize v1.1.0
 	github.com/gen2brain/beeep v0.11.3
 	github.com/go-git/go-git/v5 v5.19.3
@@ -85,8 +86,8 @@ require (
 )
 
 require (
-	charm.land/turtle/coreutils v0.3.1 // indirect
-	charm.land/turtle/fsx v0.1.0 // indirect
+	charm.land/turtle/coreutils v0.3.2 // indirect
+	charm.land/turtle/fsx v0.2.0 // indirect
 	cloud.google.com/go v0.123.0 // indirect
 	cloud.google.com/go/auth v0.24.4 // indirect
 	cloud.google.com/go/auth/oauth2adapt v0.3.1 // indirect
@@ -120,7 +121,6 @@ require (
 	github.com/charmbracelet/x/windows v0.2.2 // indirect
 	github.com/coder/websocket v1.8.15 // indirect
 	github.com/cyphar/filepath-securejoin v0.6.1 // indirect
-	github.com/dlclark/regexp2/v2 v2.2.1 // indirect
 	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/esiqveland/notify v0.13.3 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect

@@ -1,9 +1,14 @@
 package tools
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,7 +76,7 @@ func TestReadTextFileBoundaryCases(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			gotContent, gotHasMore, err := readTextFile(filePath, tt.offset, tt.limit, 0)
+			gotContent, gotHasMore, err := readTextFile(t.Context(), filePath, tt.offset, tt.limit, 0)
 			require.NoError(t, err)
 			require.Equal(t, tt.wantContent, gotContent)
 			require.Equal(t, tt.wantHasMore, gotHasMore)
@@ -88,7 +93,7 @@ func TestReadTextFileTruncatesLongLines(t *testing.T) {
 	longLine := strings.Repeat("a", MaxLineLength+10)
 	require.NoError(t, os.WriteFile(filePath, []byte(longLine), 0o644))
 
-	content, hasMore, err := readTextFile(filePath, 0, 1, 0)
+	content, hasMore, err := readTextFile(t.Context(), filePath, 0, 1, 0)
 	require.NoError(t, err)
 	require.False(t, hasMore)
 	require.Equal(t, strings.Repeat("a", MaxLineLength)+"...", content)
@@ -103,7 +108,7 @@ func TestReadTextFileLineExceeding1MB(t *testing.T) {
 	hugeLine := strings.Repeat("A", 2*1024*1024) // 2MB — exceeds bufio.Scanner max
 	require.NoError(t, os.WriteFile(filePath, []byte(hugeLine), 0o644))
 
-	content, hasMore, err := readTextFile(filePath, 0, 1, 0)
+	content, hasMore, err := readTextFile(t.Context(), filePath, 0, 1, 0)
 	require.NoError(t, err)
 	require.False(t, hasMore)
 	require.Equal(t, strings.Repeat("A", MaxLineLength)+"...", content)
@@ -173,6 +178,78 @@ func TestViewToolBlocksOversizedImages(t *testing.T) {
 	require.Contains(t, resp.Content, "Image file is too large")
 }
 
+func TestViewToolImageValidation(t *testing.T) {
+	t.Parallel()
+
+	var valid bytes.Buffer
+	require.NoError(t, png.Encode(&valid, image.NewRGBA(image.Rect(0, 0, 8, 8))))
+
+	tests := []struct {
+		name    string
+		data    []byte
+		wantErr bool
+	}{
+		{"valid png", valid.Bytes(), false},
+		{"truncated png", valid.Bytes()[:valid.Len()/2], true},
+		{"png header only", valid.Bytes()[:8], true},
+		{"garbage", []byte(strings.Repeat("a", 64)), true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			workingDir := t.TempDir()
+			filePath := filepath.Join(workingDir, "img.png")
+			require.NoError(t, os.WriteFile(filePath, tc.data, 0o644))
+
+			tool := newViewToolForTest(workingDir)
+			ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+			ctx = context.WithValue(ctx, SupportsImagesContextKey, true)
+			resp := runViewTool(t, tool, ctx, ViewParams{FilePath: filePath})
+
+			if tc.wantErr {
+				require.Equal(t, "text", resp.Type)
+				require.True(t, resp.IsError)
+				require.Contains(t, resp.Content, "corrupt")
+				return
+			}
+			require.Equal(t, "image", resp.Type)
+			require.False(t, resp.IsError)
+		})
+	}
+}
+
+func TestViewToolRefusesHugeImageDimensions(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	filePath := filepath.Join(workingDir, "img.png")
+	require.NoError(t, os.WriteFile(filePath, pngHeader(100000, 100000), 0o644))
+
+	tool := newViewToolForTest(workingDir)
+	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+	ctx = context.WithValue(ctx, SupportsImagesContextKey, true)
+	resp := runViewTool(t, tool, ctx, ViewParams{FilePath: filePath})
+
+	require.Equal(t, "text", resp.Type)
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "too large")
+}
+
+// pngHeader returns a PNG signature and IHDR chunk claiming the given size.
+func pngHeader(width, height uint32) []byte {
+	ihdr := make([]byte, 0, 17)
+	ihdr = append(ihdr, "IHDR"...)
+	ihdr = binary.BigEndian.AppendUint32(ihdr, width)
+	ihdr = binary.BigEndian.AppendUint32(ihdr, height)
+	ihdr = append(ihdr, 8, 6, 0, 0, 0)
+
+	data := []byte("\x89PNG\r\n\x1a\n")
+	data = binary.BigEndian.AppendUint32(data, 13)
+	data = append(data, ihdr...)
+	return binary.BigEndian.AppendUint32(data, crc32.ChecksumIEEE(ihdr))
+}
+
 func TestReadTextFileEnforcesMaxContentSize(t *testing.T) {
 	t.Parallel()
 
@@ -185,12 +262,12 @@ func TestReadTextFileEnforcesMaxContentSize(t *testing.T) {
 	}
 	require.NoError(t, os.WriteFile(filePath, []byte(strings.Join(lines, "\n")), 0o644))
 
-	content, hasMore, err := readTextFile(filePath, 0, len(lines), MaxLineLength)
+	content, hasMore, err := readTextFile(t.Context(), filePath, 0, len(lines), MaxLineLength)
 	require.ErrorAs(t, err, &contentTooLargeError{})
 	require.Empty(t, content)
 	require.False(t, hasMore)
 
-	content, hasMore, err = readTextFile(filePath, 2, 1, MaxLineLength)
+	content, hasMore, err = readTextFile(t.Context(), filePath, 2, 1, MaxLineLength)
 	require.NoError(t, err)
 	require.Equal(t, "target line", content)
 	require.False(t, hasMore)
@@ -203,7 +280,7 @@ func TestReadTextFileAllowsExactMaxContentSize(t *testing.T) {
 	filePath := filepath.Join(workingDir, "exact-size.txt")
 	require.NoError(t, os.WriteFile(filePath, []byte("abcd\nefgh"), 0o644))
 
-	content, hasMore, err := readTextFile(filePath, 0, 2, len("abcd\nefgh"))
+	content, hasMore, err := readTextFile(t.Context(), filePath, 0, 2, len("abcd\nefgh"))
 	require.NoError(t, err)
 	require.Equal(t, "abcd\nefgh", content)
 	require.False(t, hasMore)

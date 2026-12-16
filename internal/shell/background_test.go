@@ -521,9 +521,40 @@ func TestBackgroundShellManager_Scoped(t *testing.T) {
 	_, ok = manager.Lookup(mine, foreground.ID)
 	require.False(t, ok, "a foreground shell is not reachable by ID")
 
-	require.Equal(t, []*BackgroundShell{running, finished}, manager.Jobs(mine))
+	// Compare identities: require.Equal would deep-read the shells while
+	// the running one is still writing to itself.
+	jobs := manager.Jobs(mine)
+	require.Len(t, jobs, 2)
+	require.Same(t, running, jobs[0])
+	require.Same(t, finished, jobs[1])
 	require.Equal(t, 1, manager.Running(mine))
 	require.Equal(t, 1, manager.Running(theirs))
+}
+
+// TestBackgroundShellManager_JobsKeepStartOrderOnEqualTimes guards that jobs
+// started within one clock tick, as on Windows, still list in start order.
+func TestBackgroundShellManager_JobsKeepStartOrderOnEqualTimes(t *testing.T) {
+	t.Parallel()
+
+	manager := newBackgroundShellManager()
+	now := time.Now()
+	var want []*BackgroundShell
+	for i := range 20 {
+		track(manager, fmt.Sprintf("%03X", i), 0)
+		job := manager.shells[fmt.Sprintf("%03X", i)]
+		job.StartedAt = now
+		job.seq = uint64(i)
+		job.background.Store(true)
+		want = append(want, job)
+	}
+
+	for range 20 {
+		got := manager.Jobs(JobScope{})
+		require.Len(t, got, len(want))
+		for i := range want {
+			require.Same(t, want[i], got[i])
+		}
+	}
 }
 
 // stubbornCommand outlives a cancel until the SIGKILL after the grace

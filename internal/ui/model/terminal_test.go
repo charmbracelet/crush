@@ -146,6 +146,22 @@ func newTerminalTestUI(t *testing.T) (*UI, *terminalTestWorkspace) {
 	return u, ws
 }
 
+// endDialogGrace moves the overlay's clock past the input grace period the
+// terminal dialog opens with, during which it absorbs every keystroke.
+// Sleeping through it would tie the test to the grace constants and slow
+// it down; the shifted clock arms the dialog at once.
+func endDialogGrace(u *UI) {
+	u.dialog.SetClock(func() time.Time { return time.Now().Add(time.Hour) })
+}
+
+// requireLiveSession checks that the test's child is still running: the
+// terminal drops its handover key once the command ends, so a dead child
+// would otherwise surface as a puzzling handover failure.
+func requireLiveSession(t *testing.T, session *shell.InteractiveSession) {
+	t.Helper()
+	require.False(t, session.Exited(), "the session's child exited early: %v", session.ExitErr())
+}
+
 func newAgentSession(t *testing.T, command string) *shell.InteractiveSession {
 	t.Helper()
 
@@ -413,8 +429,7 @@ func TestTerminalDockContentRespectsMinInteractiveRows(t *testing.T) {
 }
 
 // newAttachedTerminalUI returns a chat UI with a docked interactive
-// terminal around a live session. The command prints first so the session
-// watcher resolves without waiting for the sleep to end.
+// terminal around a live session.
 func newAttachedTerminalUI(t *testing.T) (*UI, *shell.InteractiveSession) {
 	return newTerminalUIOfKind(t, false, "sess-A")
 }
@@ -430,7 +445,10 @@ func newTerminalUIOfKind(t *testing.T, agentDriven bool, chatSessionID string) (
 
 	u, _ := newTerminalTestUI(t)
 	session := newAgentSession(t, "sh -c 'printf attached; sleep 30'")
-	_, cmd := u.Update(pubsubEventTerminalRequest(terminal.Request{
+	// The session watcher the attach returns is not run: it blocks until the
+	// child draws or exits, and on a slow Windows runner that can be the end
+	// of the sleep, leaving the test a dead session.
+	_, _ = u.Update(pubsubEventTerminalRequest(terminal.Request{
 		ID:          "req-" + t.Name(),
 		ToolCallID:  "call-" + t.Name(),
 		SessionID:   chatSessionID,
@@ -438,7 +456,6 @@ func newTerminalUIOfKind(t *testing.T, agentDriven bool, chatSessionID string) (
 		AgentDriven: agentDriven,
 		Session:     session,
 	}))
-	_ = runCmdSync(cmd)
 	require.True(t, u.dialog.ContainsDialog(dialog.TerminalID))
 	require.Equal(t, chatSessionID, u.activeTerminal.chatSessionID)
 	if !agentDriven {
@@ -504,9 +521,7 @@ func TestAgentDrivenTerminalCtrlFTogglesFullscreen(t *testing.T) {
 	u.attachments = attachments.New(nil, attachments.Keymap{})
 	u.keyMap = DefaultKeyMap()
 
-	// The dialog absorbs keystrokes during its input grace period after
-	// opening; wait it out before pressing keys.
-	time.Sleep(1700 * time.Millisecond)
+	endDialogGrace(u)
 
 	// Focus the pane, then ctrl+f toggles fullscreen on and off.
 	u.focusTerminal()
@@ -843,9 +858,8 @@ func TestTerminalHandoverMovesTheKeyboard(t *testing.T) {
 	require.False(t, u.activeTerminal.agentDriven)
 	require.Equal(t, uiFocusTerminal, u.focus)
 
-	// The dialog absorbs keystrokes during its input grace period after
-	// opening; wait it out before pressing keys.
-	time.Sleep(1700 * time.Millisecond)
+	endDialogGrace(u)
+	requireLiveSession(t, session)
 
 	ctrlT := tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl}
 	u.handleKeyPressMsg(ctrlT)
@@ -878,8 +892,9 @@ func TestAgentTakesTheUsersTerminal(t *testing.T) {
 	require.True(t, u.activeTerminal.agentDriven)
 	require.True(t, u.activeTerminal.agentStarted, "the agent reads it now; nothing is persisted on exit")
 	require.Equal(t, uiFocusEditor, u.focus)
+	requireLiveSession(t, session)
 	_, ok = u.frontTerminal().HandKey()
-	require.True(t, ok)
+	require.True(t, ok, "an agent-driven terminal offers ctrl+t to take it over")
 }
 
 // TestHandoverReachesHiddenTerminal checks that a handover for a terminal

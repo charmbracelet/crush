@@ -2,11 +2,16 @@ package tools
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	_ "embed"
 	"errors"
 	"fmt"
 	"html/template"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"io/fs"
 	"net/http"
@@ -22,8 +27,13 @@ import (
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/skills"
+	_ "golang.org/x/image/webp"
 )
+
+// maxImagePixels caps the decoded size of images accepted by the view tool.
+const maxImagePixels int64 = 50_000_000
 
 //go:embed view.md.tpl
 var viewDescriptionTmpl []byte
@@ -216,6 +226,22 @@ func NewViewTool(
 				// it identifies a supported image format.
 				mimeType = sniffImageMimeType(imageData, mimeType)
 
+				// A corrupt image that reaches the history is rejected by
+				// the provider on every later request, so refuse it here.
+				cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(imageData))
+				if cfgErr != nil {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is corrupt or not a valid image: %s", cfgErr)), nil
+				}
+				// A tiny file can claim huge dimensions, so check them
+				// before a full decode allocates the pixel buffer.
+				if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image dimensions %dx%d are invalid or too large. Maximum is %d pixels",
+						cfg.Width, cfg.Height, maxImagePixels)), nil
+				}
+				if _, _, decodeErr := image.Decode(bytes.NewReader(imageData)); decodeErr != nil {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is corrupt or not a valid image: %s", decodeErr)), nil
+				}
+
 				return fantasy.NewImageResponse(imageData, mimeType), nil
 			}
 
@@ -224,7 +250,7 @@ func NewViewTool(
 			if isSkillFile {
 				maxContentSize = 0
 			}
-			content, hasMore, err := readTextFile(realPath, params.Offset, params.Limit, maxContentSize)
+			content, hasMore, err := readTextFile(ctx, realPath, params.Offset, params.Limit, maxContentSize)
 			if err != nil {
 				var tooLarge contentTooLargeError
 				if errors.As(err, &tooLarge) {
@@ -296,7 +322,7 @@ func addLineNumbers(content string, startLine int) string {
 	return strings.Join(result, "\n")
 }
 
-func readTextFile(filePath string, offset, limit, maxContentSize int) (string, bool, error) {
+func readTextFile(ctx context.Context, filePath string, offset, limit, maxContentSize int) (string, bool, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
 		return "", false, err
@@ -326,6 +352,11 @@ func readTextFile(filePath string, offset, limit, maxContentSize int) (string, b
 		}
 		lineText = strings.TrimSuffix(lineText, "\n")
 		lineText = strings.TrimSuffix(lineText, "\r")
+		if len(lineText) > MaxLineLength {
+			// Hide secrets before the cut can leave a piece of one too
+			// short to recognize.
+			lineText = redact.Window(ctx, lineText, MaxLineLength)
+		}
 		if len(lineText) > MaxLineLength {
 			// Truncate at a rune boundary to avoid splitting
 			// multi-byte characters.

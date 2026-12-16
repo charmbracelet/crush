@@ -95,7 +95,7 @@ fi
 | 0         | Success. Stdout is parsed as JSON (see fields below).                                                           |
 | 2         | **Block the tool.** Stderr is the deny reason (falling back to the JSON `reason`, if you printed one).           |
 | 49        | **Halt the turn.** Stderr is the halt reason (falling back to the JSON `reason`, if you printed one).          |
-| Other     | Non-blocking error, logged and ignored. As in Claude Code, a JSON object on stdout still counts and is applied. |
+| Other     | Non-blocking error, logged and ignored (a `PreToolUse` hook with `on_error: "deny"` blocks the tool instead). As in Claude Code, a JSON object on stdout still counts and is applied. |
 
 The difference between exit 2 and exit 49:
 

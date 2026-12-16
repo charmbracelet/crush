@@ -361,6 +361,72 @@ func TestRunnerTimeout(t *testing.T) {
 	require.Less(t, elapsed, 5*time.Second)
 }
 
+// A PreToolUse hook that opts in with on_error "deny" fails closed: when it
+// cannot render a verdict, the tool call is denied.
+func TestRunnerOnErrorDeny(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		hook   HookConfig
+		reason string
+	}{
+		{"exit 1", HookConfig{Command: `echo "guard broke" >&2; exit 1`}, "hook failed: guard broke (exit code 1)"},
+		{"silent failure", HookConfig{Command: `exit 1`}, "hook failed: no output (exit code 1)"},
+		{"missing command", HookConfig{Command: `/nonexistent/guard.sh`}, "hook failed:"},
+		{"timeout", HookConfig{Command: `sleep 10`, Timeout: 1}, "hook failed: timed out after 1s"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tt.hook.OnError = OnErrorDeny
+			r := newTestRunner(t, []HookConfig{tt.hook})
+			start := time.Now()
+			result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+			require.Equal(t, DecisionDeny, result.Decision)
+			require.True(t, result.Blocked())
+			require.False(t, result.Halt)
+			require.Contains(t, result.Reason, tt.reason)
+			require.Less(t, time.Since(start), 5*time.Second)
+		})
+	}
+}
+
+func TestRunnerOnErrorAllowIsNonBlocking(t *testing.T) {
+	t.Parallel()
+	r := newTestRunner(t, []HookConfig{{Command: `exit 1`, OnError: OnErrorAllow}})
+	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+	require.Equal(t, DecisionNone, result.Decision)
+}
+
+func TestRunnerOnErrorDenyReportsCancellation(t *testing.T) {
+	t.Parallel()
+	r := newTestRunner(t, []HookConfig{{Command: `sleep 10`, OnError: OnErrorDeny}})
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	result := r.Run(ctx, preToolEvent("bash", `{}`))
+	require.Equal(t, DecisionDeny, result.Decision)
+	require.Equal(t, "hook failed: cancelled", result.Reason)
+}
+
+// A failing hook with on_error "deny" still lets a valid JSON verdict through.
+func TestRunnerOnErrorDenyWithJSONKeepsVerdict(t *testing.T) {
+	t.Parallel()
+	r := newTestRunner(t, []HookConfig{{Command: `echo '{"decision":"allow"}'; exit 1`, OnError: OnErrorDeny}})
+	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+	require.Equal(t, DecisionAllow, result.Decision)
+}
+
+// on_error only applies to PreToolUse; other events stay "no opinion".
+func TestRunnerOnErrorDenyIgnoredOnOtherEvents(t *testing.T) {
+	t.Parallel()
+	r := NewRunner(Static(map[string][]HookConfig{EventPostToolUse: {{Command: `exit 1`, OnError: OnErrorDeny}}}), t.TempDir(), t.TempDir())
+	ev := preToolEvent("bash", `{}`)
+	ev.Name = EventPostToolUse
+	result := r.Run(context.Background(), ev)
+	require.Equal(t, 1, result.HookCount)
+	require.Equal(t, DecisionNone, result.Decision)
+}
+
 func TestRunnerDeduplication(t *testing.T) {
 	t.Parallel()
 	// Two hooks with the same command should only run once.

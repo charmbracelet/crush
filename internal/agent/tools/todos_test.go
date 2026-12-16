@@ -68,6 +68,8 @@ func (m *mockSessionService) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
+func (m *mockSessionService) Close() {}
+
 func (m *mockSessionService) MCPDisabledServers(ctx context.Context) ([]string, error) {
 	return nil, nil
 }

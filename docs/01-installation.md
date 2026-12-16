@@ -153,11 +153,24 @@ sudo yum install crush
 Or, download it:
 
 - [Packages][releases] are available in Debian and RPM formats
-- [Binaries][releases] are available for Linux, macOS, Windows, FreeBSD, OpenBSD, and NetBSD
+- [Binaries][releases] are available for Linux, macOS, Windows, FreeBSD, OpenBSD, NetBSD, and Android (arm64 only)
 
 [releases]: https://github.com/charmbracelet/crush/releases
 
-Or just install it with Go:
+### Android
+
+Crush releases only support arm64 on Android. Download
+[`crush_<version>_Android_arm64.tar.gz`][releases] for your device.
+Go requires external (cgo) linking for native `android/amd64` builds, so
+we skip that target when building releases with `CGO_ENABLED=0`.
+
+Running the arm64 binary through ARM translation on an x86_64 emulator
+currently crashes in the Go runtime before `main` runs
+([crush#4433](https://github.com/charmbracelet/crush/issues/4433)).
+The runtime fix tracked in [golang/go#83280](https://github.com/golang/go/issues/83280)
+addresses this translation crash. It doesn't add native `android/amd64` support.
+
+### Install with Go
 
 ```
 go install github.com/charmbracelet/crush@latest

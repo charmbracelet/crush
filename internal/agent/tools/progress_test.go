@@ -106,5 +106,5 @@ func TestNilProgressReporterIsSafe(t *testing.T) {
 	t.Parallel()
 	var r *progressReporter
 	r.publishOutput("001", "hello", "")
-	require.Nil(t, newProgressReporter(nil, "s1", "call1"))
+	require.Nil(t, newProgressReporter(t.Context(), nil, "s1", "call1"))
 }

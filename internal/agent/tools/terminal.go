@@ -134,7 +134,8 @@ func NewTerminalTool(permissions permission.Service, terminals terminal.Service,
 			case terminalActionRead, terminalActionKill, terminalActionHandover:
 				// Handing the keyboard to the user only takes power away
 				// from the agent, so it needs no permission.
-				return tool.response(tool.run(ctx, params.Action, params))
+				info, err := tool.run(ctx, params.Action, params)
+				return tool.response(ctx, info, err)
 			case terminalActionWrite, terminalActionPaste:
 				return tool.input(ctx, params, blocked)
 			case terminalActionTake:
@@ -218,7 +219,8 @@ func (t terminalTool) start(ctx context.Context, params TerminalParams, blocked 
 		return NewPermissionDeniedResponse(), nil
 	}
 
-	return t.response(t.run(ctx, terminalActionStart, params))
+	info, err := t.run(ctx, terminalActionStart, params)
+	return t.response(ctx, info, err)
 }
 
 // input asks the user before the agent types or pastes into a running
@@ -237,7 +239,7 @@ func (t terminalTool) input(ctx context.Context, params TerminalParams, blocked 
 
 	info, err := t.run(ctx, terminalOpInspect, params)
 	if err != nil || info.IsError {
-		return t.response(info, err)
+		return t.response(ctx, info, err)
 	}
 	var session TerminalResponseMetadata
 	if err := json.Unmarshal([]byte(info.Metadata), &session); err != nil {
@@ -276,7 +278,8 @@ func (t terminalTool) input(ctx context.Context, params TerminalParams, blocked 
 	if navigating {
 		if _, ok := t.navApproved.Get(navKey); ok {
 			params.SessionID = session.SessionID
-			return t.response(t.run(ctx, params.Action, params))
+			info, err := t.run(ctx, params.Action, params)
+			return t.response(ctx, info, err)
 		}
 	}
 
@@ -312,7 +315,8 @@ func (t terminalTool) input(ctx context.Context, params TerminalParams, blocked 
 
 	// Act on the session that was approved, not whichever is newest now.
 	params.SessionID = session.SessionID
-	return t.response(t.run(ctx, params.Action, params))
+	info, err = t.run(ctx, params.Action, params)
+	return t.response(ctx, info, err)
 }
 
 // navigationKeys move around a program without entering anything. Enter,
@@ -361,7 +365,7 @@ func checkTypedLines(text string, funcs []shell.BlockFunc) error {
 func (t terminalTool) take(ctx context.Context, params TerminalParams) (fantasy.ToolResponse, error) {
 	info, err := t.run(ctx, terminalOpInspect, params)
 	if err != nil || info.IsError {
-		return t.response(info, err)
+		return t.response(ctx, info, err)
 	}
 	var session TerminalResponseMetadata
 	if err := json.Unmarshal([]byte(info.Metadata), &session); err != nil {
@@ -399,7 +403,8 @@ func (t terminalTool) take(ctx context.Context, params TerminalParams) (fantasy.
 	}
 
 	params.SessionID = session.SessionID
-	return t.response(t.run(ctx, terminalActionTake, params))
+	info, err = t.run(ctx, terminalActionTake, params)
+	return t.response(ctx, info, err)
 }
 
 // commandLabel names a session's command for a prompt; an empty command is
@@ -516,14 +521,14 @@ func waitForText(ctx context.Context, session *shell.InteractiveSession, text st
 // response turns a terminal result into the tool's response. Oversized
 // output spills here, on the agent's machine, where the agent can read
 // the spilled file back.
-func (t terminalTool) response(result terminal.Result, err error) (fantasy.ToolResponse, error) {
+func (t terminalTool) response(ctx context.Context, result terminal.Result, err error) (fantasy.ToolResponse, error) {
 	if err != nil {
 		return fantasy.ToolResponse{}, err
 	}
 	if result.IsError {
 		return fantasy.NewTextErrorResponse(result.Content), nil
 	}
-	resp := fantasy.NewTextResponse(TruncateOutput(result.Content, t.spillDir))
+	resp := fantasy.NewTextResponse(TruncateOutput(ctx, result.Content, t.spillDir))
 	resp.Metadata = result.Metadata
 	return resp, nil
 }

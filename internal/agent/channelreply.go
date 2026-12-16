@@ -332,8 +332,13 @@ func (a *sessionAgent) sendChannelReply(ctx context.Context, call SessionAgentCa
 	// racing this send must not lose the reply.
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), channelReplyTimeout)
 	defer cancel()
-	if _, err := mcp.RunTool(sendCtx, a.cfg, call.Channel, tool, string(input)); err != nil {
+	result, err := mcp.RunTool(sendCtx, a.cfg, call.Channel, tool, string(input))
+	if err != nil {
 		slog.Error("Channel reply failed", "channel", call.Channel, "tool", tool, "error", err)
+		return
+	}
+	if result.IsError {
+		slog.Error("Channel reply failed", "channel", call.Channel, "tool", tool, "error", result.Content)
 		return
 	}
 	slog.Info("Routed reply to originating channel", "channel", call.Channel, "tool", tool)

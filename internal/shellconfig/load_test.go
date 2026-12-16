@@ -234,6 +234,23 @@ func TestLoadShellConfig_Hook(t *testing.T) {
 	require.Equal(t, "my-hook", hook["name"])
 }
 
+// TestLoadShellConfig_HookOnError verifies the hook builtin's --on-error flag.
+func TestLoadShellConfig_HookOnError(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "crushrc")
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`hook add PreToolUse --command guard --on-error deny`))
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+	hook := result["hooks"].(map[string]any)["PreToolUse"].([]any)[0].(map[string]any)
+	require.Equal(t, "deny", hook["on_error"])
+
+	_, err = LoadShellConfig(t.Context(), path, []byte(`hook add PreToolUse --command guard --on-error maybe`))
+	require.ErrorContains(t, err, "--on-error must be one of: allow, deny")
+}
+
 // TestLoadShellConfig_Option verifies the option builtin.
 func TestLoadShellConfig_Option(t *testing.T) {
 	t.Parallel()
@@ -241,6 +258,7 @@ func TestLoadShellConfig_Option(t *testing.T) {
 	dir := t.TempDir()
 	script := `option data-directory .crush
 option metrics false
+option redact-secrets false
 option debug`
 	path := filepath.Join(dir, "crushrc")
 
@@ -253,6 +271,7 @@ option debug`
 	opts := result["options"].(map[string]any)
 	require.Equal(t, ".crush", opts["data_directory"])
 	require.Equal(t, true, opts["disable_metrics"])
+	require.Equal(t, false, opts["redact_secrets"])
 	require.Equal(t, true, opts["debug"])
 }
 

@@ -117,10 +117,12 @@ tasks:
   install:
     desc: Install the application
     vars:
-      LDFLAGS: '{{if .VERSION}}-ldflags="-X github.com/charmbracelet/crush/internal/version.Version={{.VERSION}}"{{end}}'
+      # Strip like .goreleaser.yml does; `task build` keeps symbols and DWARF
+      # for debugging.
+      LDFLAGS: '-ldflags="-s -w{{if .VERSION}} -X github.com/charmbracelet/crush/internal/version.Version={{.VERSION}}{{end}}"'
     cmds:
       - task: fetch-tags
-      - go install {{.LDFLAGS}} -v .
+      - go install -trimpath {{.LDFLAGS}} -v .
     sources:
       - ./**/*.go
       - go.mod

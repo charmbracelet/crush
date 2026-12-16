@@ -22,13 +22,16 @@ var (
 	// Drivers that apply pragmas in the order given keep that; modernc sorts
 	// its _pragma values, so it takes auto_vacuum as a DSN parameter, which
 	// it applies before them.
+	//
+	// cache_size is in KiB, but modernc's allocator spends about twice that
+	// per connection, and the server keeps a connection per workspace.
 	pragmas = []struct{ name, value string }{
 		{"auto_vacuum", "INCREMENTAL"},
 		{"foreign_keys", "ON"},
 		{"journal_mode", "WAL"},
 		{"page_size", "4096"},
 		{"temp_store", "MEMORY"},
-		{"cache_size", "-8000"},
+		{"cache_size", "-2000"},
 		{"synchronous", "NORMAL"},
 		{"secure_delete", "ON"},
 		{"busy_timeout", "30000"},

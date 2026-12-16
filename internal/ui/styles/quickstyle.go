@@ -1325,12 +1325,14 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Attachments.Text = attachmentIconStyle.SetString(TextIcon)
 	s.Attachments.Skill = attachmentIconStyle.SetString(SkillIcon)
 	s.Attachments.Normal = base.Padding(0, 1).Background(o.fgMoreSubtle).Foreground(o.fgBase)
+	s.Attachments.Focused = s.Attachments.Normal.Background(o.primary).Foreground(o.onPrimary)
 	// Remove and Deleting share the same slot on the right side of a chip
 	// and must keep the same geometry so toggling delete-mode doesn't
 	// shift the chips. Padding(0, 1) puts a colored cell on each side of the
 	// glyph so it isn't flush against the box edge, while MarginRight(1)
 	// keeps a transparent gap between adjacent chips.
 	s.Attachments.Remove = base.Padding(0, 1).MarginRight(1).Background(o.bgLessVisible).Foreground(o.fgSubtle).SetString(RemoveIcon)
+	s.Attachments.RemoveHover = s.Attachments.Remove.Background(o.destructive).Foreground(o.fgBase)
 	s.Attachments.Deleting = base.Padding(0, 1).MarginRight(1).Bold(true).Background(o.destructive).Foreground(o.fgBase)
 	s.Attachments.More = base.Foreground(o.fgSubtle)
 

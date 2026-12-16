@@ -747,11 +747,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	// Attachments component
 	attachments := attachments.New(
 		attachments.NewRenderer(com.Styles.Attachments),
-		attachments.Keymap{
-			DeleteMode: keyMap.Editor.AttachmentDeleteMode,
-			DeleteAll:  keyMap.Editor.DeleteAllAttachments,
-			Escape:     keyMap.Editor.Escape,
-		},
+		attachmentsKeymap(keyMap),
 	)
 
 	header := newHeader(com)
@@ -1731,10 +1727,20 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// editor layout area, above the textarea.
 		if m.activeInline == nil && len(m.attachments.List()) > 0 && msg.Y == m.layout.editor.Min.Y {
 			relX := msg.X - m.layout.editor.Min.X
-			if m.changeAttachments(func() bool { return m.attachments.HandleClick(relX) }) {
+			wasFocused := m.attachments.Focused()
+			var cmd tea.Cmd
+			if m.changeAttachments(func() (handled bool) {
+				handled, cmd = m.attachments.HandleClick(relX)
+				return handled
+			}) {
 				m.lastActivation = activatedBy(msg)
+				cmds = append(cmds, cmd, m.syncAttachmentsFocus(wasFocused))
 				return m, tea.Batch(cmds...)
 			}
+		}
+		if m.attachments.Focused() {
+			m.attachments.Blur()
+			cmds = append(cmds, m.syncAttachmentsFocus(true))
 		}
 
 		// Forward clicks within the textarea region to the textarea so it
@@ -1785,6 +1791,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+		if m.activeInline == nil && m.attachments.SetHover(msg.X-m.layout.editor.Min.X, msg.Y == m.layout.editor.Min.Y) {
+			m.invalidateFrames()
+		}
+
 		// While a mouse selection is in progress in the textarea, forward
 		// motion events to it and skip chat drag handling.
 		if m.activeInline == nil && m.textareaMouseSelecting {
@@ -1796,10 +1806,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch m.state {
 		case uiChat:
-			// Skip chat edge-scrolling when an inline editor is
-			// active to prevent accidental scrolling while hovering
-			// over question forms or other inline components.
-			if m.activeInline == nil || m.focus != uiFocusEditor {
+			// Edge-scroll only while dragging, never on hover, and not
+			// when an inline editor is active, to prevent accidental
+			// scrolling while hovering over question forms or other
+			// inline components.
+			if msg.Button != tea.MouseNone && (m.activeInline == nil || m.focus != uiFocusEditor) {
 				if msg.Y <= 0 {
 					m.chat.ScrollBy(-1)
 					if !m.chat.SelectedItemInView() {
@@ -2035,6 +2046,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.gitBranch = msg.branch
 	case nerdFontsMsg:
 		m.nerdFonts = bool(msg)
+	case attachments.PreviewMsg:
+		// The dialog takes the pointer, so nothing under it stays hovered.
+		m.attachments.SetHover(0, false)
+		m.dialog.OpenDialog(dialog.NewAttachmentPreview(m.com, msg.Attachment, m.imagesEnabled))
 	case tea.ImageSupportMsg:
 		// Picture boxes were measured with a guessed cell size; measure
 		// them again with the terminal's.
@@ -2157,13 +2172,14 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// goroutine.
 	cmds = append(cmds, m.staleWorkspaceRefreshCmds()...)
 
-	// at this point this can only handle [message.Attachment] message, and we
-	// should return all cmds anyway.
-	if _, isAttachment := msg.(message.Attachment); isAttachment && m.attachmentsLimitReached() {
-		max := m.currentModelMaxAttachments()
-		cmds = append(cmds, util.ReportWarn(fmt.Sprintf("Maximum attachment reached for this session (%d)", max)))
-	} else if m.changeAttachments(func() bool { return m.attachments.Update(msg) }) {
-		m.invalidateFrames()
+	// Keys reached the attachments above; only new attachments are left.
+	if att, isAttachment := msg.(message.Attachment); isAttachment {
+		if m.attachmentsLimitReached() {
+			max := m.currentModelMaxAttachments()
+			cmds = append(cmds, util.ReportWarn(fmt.Sprintf("Maximum attachment reached for this session (%d)", max)))
+		} else if m.changeAttachments(func() bool { return m.attachments.Update(att) }) {
+			m.invalidateFrames()
+		}
 	}
 	// Any update may have put a spinner on screen (new message, tool update,
 	// scroll, session load); make sure the clock is running. This is the
@@ -2820,7 +2836,8 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			}
 		}
 
-		if m.focus == uiFocusEditor {
+		// The chips keep the keyboard after their preview closes.
+		if m.focus == uiFocusEditor && !m.attachments.Focused() {
 			cmds = append(cmds, m.textarea.Focus())
 		}
 	case dialog.ActionCloseOAuth:
@@ -4031,7 +4048,8 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	}
 
 	// Handle cancel key when agent is busy.
-	if key.Matches(msg, m.keyMap.Chat.Cancel) {
+	// While the chips have the keyboard, esc goes back to typing instead.
+	if key.Matches(msg, m.keyMap.Chat.Cancel) && (m.focus != uiFocusEditor || !m.attachments.Focused()) {
 		if m.isAgentBusy() {
 			if cmd := m.cancelAgent(); cmd != nil {
 				cmds = append(cmds, cmd)
@@ -4070,7 +4088,15 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				}
 			}
 
-			if m.changeAttachments(func() bool { return m.attachments.Update(msg) }) {
+			if m.attachments.Focused() && key.Matches(msg, m.keyMap.Editor.OpenAttachment) {
+				if att, ok := m.attachments.Selected(); ok {
+					return attachments.Preview(att)
+				}
+			}
+			wasFocused := m.attachments.Focused()
+			handled := m.changeAttachments(func() bool { return m.attachments.Update(msg) })
+			cmds = append(cmds, m.syncAttachmentsFocus(wasFocused))
+			if handled {
 				return tea.Batch(cmds...)
 			}
 
@@ -4700,7 +4726,7 @@ func (m *UI) View() tea.View {
 	if !m.isTransparent {
 		v.BackgroundColor = m.com.Styles.Background
 	}
-	v.MouseMode = mouseMode(m.mouseEnabled, m.activeInline != nil || m.dialog.HandlesHover())
+	v.MouseMode = mouseMode(m.mouseEnabled, m.activeInline != nil || m.dialog.HandlesHover() || m.hasAttachments())
 	v.ReportFocus = m.caps.ReportFocusEvents
 	v.WindowTitle = "crush " + home.Short(m.com.Workspace.WorkingDir())
 	// The mode menu reads its number keys by where they sit, so it works on
@@ -4756,6 +4782,32 @@ func (m *UI) applyTerminalStatus(v *tea.View) {
 }
 
 // ShortHelp implements [help.KeyMap].
+// attachmentsKeymap returns the keys the attachment chips react to.
+func attachmentsKeymap(km KeyMap) attachments.Keymap {
+	return attachments.Keymap{
+		DeleteMode: km.Editor.AttachmentDeleteMode,
+		DeleteAll:  km.Editor.DeleteAllAttachments,
+		Escape:     km.Editor.Escape,
+		Focus:      km.Editor.FocusAttachments,
+		Left:       key.NewBinding(key.WithKeys("left")),
+		Right:      key.NewBinding(key.WithKeys("right")),
+		Remove:     km.Editor.RemoveAttachment,
+	}
+}
+
+// attachmentsHelp returns the keys that work while the keyboard is on the
+// attachment chips.
+func (m *UI) attachmentsHelp() []key.Binding {
+	back := m.keyMap.Editor.Escape
+	back.SetHelp("esc", "back to typing")
+	return []key.Binding{
+		m.keyMap.Editor.AttachmentLeftRight,
+		m.keyMap.Editor.OpenAttachment,
+		m.keyMap.Editor.RemoveAttachment,
+		back,
+	}
+}
+
 func (m *UI) ShortHelp() []key.Binding {
 	// The mode menu has no help line of its own: the status bar under it
 	// shows its keys.
@@ -4783,6 +4835,10 @@ func (m *UI) ShortHelp() []key.Binding {
 			k.Chat.PageUp,
 			k.Chat.PageDown,
 		}
+	}
+
+	if m.focus == uiFocusEditor && m.attachments.Focused() {
+		return m.attachmentsHelp()
 	}
 
 	tab := k.Tab
@@ -4910,6 +4966,10 @@ func (m *UI) FullHelp() [][]key.Binding {
 		}
 	}
 
+	if m.focus == uiFocusEditor && m.attachments.Focused() {
+		return [][]key.Binding{m.attachmentsHelp()}
+	}
+
 	var binds [][]key.Binding
 	k := &m.keyMap
 	help := k.Help
@@ -4982,6 +5042,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 				binds = append(
 					binds,
 					[]key.Binding{
+						k.Editor.FocusAttachments,
 						k.Editor.AttachmentDeleteMode,
 						k.Editor.DeleteAllAttachments,
 						k.Editor.Escape,
@@ -5059,6 +5120,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 				binds = append(
 					binds,
 					[]key.Binding{
+						k.Editor.FocusAttachments,
 						k.Editor.AttachmentDeleteMode,
 						k.Editor.DeleteAllAttachments,
 						k.Editor.Escape,

@@ -205,6 +205,14 @@ func (m *UserMessageItem) HandleMouseClickCmd(btn ansi.MouseButton, x, y int) (b
 	if url := spanAt(m.links.spans, y, x-MessageLeftPaddingTotal); url != "" {
 		return true, openURL(url)
 	}
+	// The attachment chips are the last line of the message.
+	if atts := m.attachmentList(); len(atts) > 0 {
+		if y == m.height-1 {
+			if i, _ := m.attachments.HitTest(x - MessageLeftPaddingTotal); i >= 0 && i < len(atts) {
+				return true, attachments.Preview(atts[i])
+			}
+		}
+	}
 	return false, nil
 }
 
@@ -242,18 +250,25 @@ func (m *UserMessageItem) ID() string {
 	return m.message.ID
 }
 
-// renderAttachments renders attachments.
-func (m *UserMessageItem) renderAttachments(width int) string {
-	var attachments []message.Attachment
+// attachmentList returns the files attached to the message.
+func (m *UserMessageItem) attachmentList() []message.Attachment {
+	var atts []message.Attachment
 	for _, at := range m.message.BinaryContent() {
-		attachments = append(attachments, message.Attachment{
+		atts = append(atts, message.Attachment{
+			FilePath: at.Path,
 			FileName: at.Path,
 			MimeType: at.MIMEType,
+			Content:  at.Data,
 		})
 	}
+	return atts
+}
+
+// renderAttachments renders attachments.
+func (m *UserMessageItem) renderAttachments(width int) string {
 	// This message is already posted, so the attachment can't be removed;
 	// don't render the remove button.
-	return m.attachments.Render(attachments, false, false, width)
+	return m.attachments.Render(m.attachmentList(), false, false, width)
 }
 
 // HandleKeyEvent implements KeyEventHandler.

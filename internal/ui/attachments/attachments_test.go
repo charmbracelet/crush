@@ -7,12 +7,23 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"charm.land/bubbles/v2/key"
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
+
+// hitRemove returns the index of the chip whose remove button is at x, or
+// -1 if none.
+func hitRemove(r *Renderer, x int) int {
+	if i, onRemove := r.HitTest(x); onRemove {
+		return i
+	}
+	return -1
+}
 
 func newTestRenderer() *Renderer {
 	sty := styles.CharmtonePantera()
@@ -51,9 +62,9 @@ func TestRender_ShowRemoveFalseOmitsRemoveButton(t *testing.T) {
 	out := r.Render(atts, false, false, 80)
 	require.NotContains(t, out, styles.RemoveIcon,
 		"posted-message attachments must not show a remove button")
-	require.Empty(t, r.bounds,
-		"no remove bounds should be recorded when the button is hidden")
-	require.Equal(t, -1, r.HitTestRemove(atts, 0))
+	require.Len(t, r.bounds, 1, "posted chips stay clickable to preview them")
+	require.Equal(t, -1, hitRemove(r, r.bounds[0].endX-1),
+		"no remove button is hit-testable when it is hidden")
 }
 
 func TestRender_ShowRemoveFalseKeepsGapBetweenChips(t *testing.T) {
@@ -255,7 +266,7 @@ func TestHitTestRemove_ClickOnFirstChipRemove(t *testing.T) {
 
 	// The remove button of the first chip should be hit-testable.
 	// Click at various X positions to verify we hit the right chip.
-	idx := r.HitTestRemove(atts, 0)
+	idx := hitRemove(r, 0)
 	// At x=0 we're on the icon, not the remove button.
 	require.Equal(t, -1, idx)
 }
@@ -275,12 +286,12 @@ func TestHitTestRemove_ReturnsCorrectIndex(t *testing.T) {
 
 	// Click on the first chip's remove button.
 	b0 := r.bounds[0]
-	idx := r.HitTestRemove(atts, b0.startX)
+	idx := hitRemove(r, b0.removeStart)
 	require.Equal(t, 0, idx)
 
 	// Click on the second chip's remove button.
 	b1 := r.bounds[1]
-	idx = r.HitTestRemove(atts, b1.startX)
+	idx = hitRemove(r, b1.removeStart)
 	require.Equal(t, 1, idx)
 }
 
@@ -297,7 +308,7 @@ func TestHitTestRemove_TrailingMarginNotClickable(t *testing.T) {
 	// The cell just past a button's hit region belongs to the next chip, not
 	// to this button — a click there must not remove this attachment.
 	b0 := r.bounds[0]
-	require.Equal(t, -1, r.HitTestRemove(atts, b0.removeEnd))
+	require.Equal(t, -1, hitRemove(r, b0.endX))
 }
 
 func TestHitTestRemove_OutsideAnyRemoveReturnsMinusOne(t *testing.T) {
@@ -310,7 +321,7 @@ func TestHitTestRemove_OutsideAnyRemoveReturnsMinusOne(t *testing.T) {
 	_ = r.Render(atts, false, true, 80)
 
 	// Click far past the remove button.
-	idx := r.HitTestRemove(atts, 999)
+	idx := hitRemove(r, 999)
 	require.Equal(t, -1, idx)
 }
 
@@ -330,13 +341,14 @@ func TestHandleClick_RemovesAttachment(t *testing.T) {
 
 	// Click the first chip's remove button.
 	b0 := r.bounds[0]
-	handled := m.HandleClick(b0.startX)
+	handled, cmd := m.HandleClick(b0.removeStart)
 	require.True(t, handled)
+	require.Nil(t, cmd)
 	require.Len(t, m.list, 1)
 	require.Equal(t, "second.txt", m.list[0].FileName)
 }
 
-func TestHandleClick_ClickOutsideRemoveDoesNothing(t *testing.T) {
+func TestHandleClick_ClickOnChipPreviewsIt(t *testing.T) {
 	t.Parallel()
 
 	r := newTestRenderer()
@@ -349,9 +361,10 @@ func TestHandleClick_ClickOutsideRemoveDoesNothing(t *testing.T) {
 	_ = m.Render(80)
 
 	// Click at x=0 (the icon area, not the remove button).
-	handled := m.HandleClick(0)
-	require.False(t, handled)
+	handled, cmd := m.HandleClick(0)
+	require.True(t, handled)
 	require.Len(t, m.list, 1)
+	require.Equal(t, PreviewMsg{Attachment: m.list[0]}, cmd())
 }
 
 func TestHandleClick_DeletingModeIgnored(t *testing.T) {
@@ -367,10 +380,8 @@ func TestHandleClick_DeletingModeIgnored(t *testing.T) {
 
 	_ = m.Render(80)
 
-	// bounds are empty in deleting mode since remove buttons aren't rendered.
-	require.Empty(t, r.bounds)
 	// Click anywhere — should be ignored.
-	handled := m.HandleClick(10)
+	handled, _ := m.HandleClick(10)
 	require.False(t, handled)
 }
 
@@ -381,7 +392,7 @@ func TestHandleClick_EmptyListIgnored(t *testing.T) {
 	km := Keymap{}
 	m := New(r, km)
 
-	handled := m.HandleClick(5)
+	handled, _ := m.HandleClick(5)
 	require.False(t, handled)
 }
 
@@ -566,7 +577,7 @@ func TestHitTestRemove_OverflowBoundsOnlyCoverDrawnChips(t *testing.T) {
 	require.Len(t, r.bounds, drawn, "only drawn chips may carry a clickable remove button")
 
 	for x := range lipgloss.Width(out) {
-		require.Less(t, r.HitTestRemove(atts, x), drawn,
+		require.Less(t, hitRemove(r, x), drawn,
 			"column %d hit-tests to a chip that was never drawn", x)
 	}
 }
@@ -610,4 +621,86 @@ func TestRender_NoAttachmentsRendersNothing(t *testing.T) {
 	r := newTestRenderer()
 	require.Empty(t, r.Render(nil, false, true, 80))
 	require.Empty(t, r.bounds)
+}
+
+func TestKeyboardSelectsAndRemovesChips(t *testing.T) {
+	t.Parallel()
+
+	km := Keymap{
+		Escape: key.NewBinding(key.WithKeys("esc")),
+		Focus:  key.NewBinding(key.WithKeys("alt+a")),
+		Left:   key.NewBinding(key.WithKeys("left")),
+		Right:  key.NewBinding(key.WithKeys("right")),
+		Remove: key.NewBinding(key.WithKeys("backspace")),
+	}
+	m := New(newTestRenderer(), km)
+	press := func(k tea.KeyPressMsg) bool { return m.Update(k) }
+
+	require.True(t, press(tea.KeyPressMsg{Code: 'a', Mod: tea.ModAlt}))
+	require.False(t, m.Focused(), "nothing to select without attachments")
+
+	m.list = []message.Attachment{{FileName: "a.txt"}, {FileName: "b.txt"}, {FileName: "c.txt"}}
+	require.True(t, press(tea.KeyPressMsg{Code: 'a', Mod: tea.ModAlt}))
+	require.True(t, m.Focused())
+	require.True(t, press(tea.KeyPressMsg{Code: tea.KeyLeft}))
+	att, _ := m.Selected()
+	require.Equal(t, "a.txt", att.FileName, "left stops at the first chip")
+
+	require.True(t, press(tea.KeyPressMsg{Code: tea.KeyRight}))
+	require.True(t, press(tea.KeyPressMsg{Code: tea.KeyRight}))
+	require.True(t, press(tea.KeyPressMsg{Code: tea.KeyRight}))
+	att, _ = m.Selected()
+	require.Equal(t, "c.txt", att.FileName, "right stops at the last chip")
+	require.Contains(t, m.Render(120), m.renderer.styles.Focused.Render("c.txt"))
+
+	require.True(t, press(tea.KeyPressMsg{Code: tea.KeyBackspace}))
+	att, _ = m.Selected()
+	require.Equal(t, "b.txt", att.FileName, "removing the last chip selects the one before")
+	require.Len(t, m.list, 2)
+
+	require.False(t, press(tea.KeyPressMsg{Code: 'x', Text: "x"}), "typing goes back to the textarea")
+	require.False(t, m.Focused())
+
+	require.True(t, press(tea.KeyPressMsg{Code: 'a', Mod: tea.ModAlt}))
+	require.True(t, press(tea.KeyPressMsg{Code: tea.KeyEscape}))
+	require.False(t, m.Focused())
+}
+
+func TestHoverHighlightsChipAndRemoveButton(t *testing.T) {
+	t.Parallel()
+
+	rd := newTestRenderer()
+	m := New(rd, Keymap{})
+	m.list = []message.Attachment{{FileName: "a.txt"}, {FileName: "b.txt"}}
+	plain := m.Render(120)
+	b1 := rd.bounds[1]
+
+	require.True(t, m.SetHover(b1.startX, true))
+	require.False(t, m.SetHover(b1.startX, true), "same spot changes nothing")
+	require.Contains(t, m.Render(120), rd.styles.Focused.Render("b.txt"))
+
+	require.True(t, m.SetHover(b1.removeStart, true))
+	hot := m.Render(120)
+	require.Contains(t, hot, rd.styles.RemoveHover.String())
+	require.NotContains(t, hot, rd.styles.Focused.Render("b.txt"), "only the button lights up over it")
+
+	require.True(t, m.SetHover(b1.startX, false))
+	require.Equal(t, plain, m.Render(120))
+}
+
+func TestHitTestPostedChips(t *testing.T) {
+	t.Parallel()
+
+	rd := newTestRenderer()
+	_ = rd.Render([]message.Attachment{{FileName: "a.txt"}, {FileName: "b.txt"}}, false, false, 120)
+	require.Len(t, rd.bounds, 2)
+	for i, b := range rd.bounds {
+		for x := b.startX; x < b.endX; x++ {
+			idx, onRemove := rd.HitTest(x)
+			require.Equal(t, i, idx)
+			require.False(t, onRemove)
+		}
+		idx, _ := rd.HitTest(b.endX)
+		require.NotEqual(t, i, idx, "the gap after a chip is not part of it")
+	}
 }

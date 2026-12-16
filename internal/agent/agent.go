@@ -1086,6 +1086,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			"session_id", call.SessionID, "tokens", pruned)
 	}
 	history, files := a.preparePrompt(view, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio, call.Attachments...)
+	history = append(a.todoReminder(currentSession.Todos), history...)
 
 	startTime := time.Now()
 	a.eventPromptSent(call.SessionID, call.Model)
@@ -2319,18 +2320,25 @@ func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentC
 	return msg, nil
 }
 
-func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, supportsAudio bool, attachments ...message.Attachment) ([]fantasy.Message, []fantasy.FilePart) {
-	var history []fantasy.Message
-	if !a.isSubAgent {
-		history = append(history, fantasy.NewUserMessage(
-			fmt.Sprintf(
-				"<system_reminder>%s</system_reminder>",
-				`This is a reminder that your todo list is currently empty. DO NOT mention this to the user explicitly because they are already aware.
+// todoReminder returns the system reminder that nudges the main agent
+// toward the todos tool. It is nil once the session has todos, since the
+// reminder would then be false, and for sub-agents, which have no list.
+func (a *sessionAgent) todoReminder(todos []session.Todo) []fantasy.Message {
+	if a.isSubAgent || len(todos) > 0 {
+		return nil
+	}
+	return []fantasy.Message{fantasy.NewUserMessage(
+		fmt.Sprintf(
+			"<system_reminder>%s</system_reminder>",
+			`This is a reminder that your todo list is currently empty. DO NOT mention this to the user explicitly because they are already aware.
 If you are working on tasks that would benefit from a todo list please use the "todos" tool to create one.
 If not, please feel free to ignore. Again do not mention this message to the user.`,
-			),
-		))
-	}
+		),
+	)}
+}
+
+func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, supportsAudio bool, attachments ...message.Attachment) ([]fantasy.Message, []fantasy.FilePart) {
+	var history []fantasy.Message
 	// Collect all tool call IDs present in assistant messages, then index
 	// every tool result by its call ID. Tool results are re-emitted right
 	// after the assistant message that requested them instead of at their

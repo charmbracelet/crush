@@ -1265,30 +1265,6 @@ func maybeTimeoutErr(err error, timeout time.Duration) error {
 	return err
 }
 
-// mcpTokenCallbacks builds the persistence callbacks shared by the HTTP
-// and SSE OAuth paths: tokenSaver persists every obtained or refreshed
-// token, and tokenInvalidator removes the saved token when a refresh fails
-// in a way that cannot succeed on retry, so the next connection starts a
-// fresh authorization flow instead of failing forever.
-func mcpTokenCallbacks(cfg *config.ConfigStore, name string) (func(*oauth.Token), func(error)) {
-	tokenKey := fmt.Sprintf("mcp.%s.oauth_token", name)
-	tokenSaver := func(tok *oauth.Token) {
-		if err := cfg.SetConfigField(config.ScopeGlobal, tokenKey, tok); err != nil {
-			slog.Warn("Failed to persist MCP OAuth token", "name", name, "error", err)
-		} else {
-			slog.Info("Persisted MCP OAuth token", "name", name)
-		}
-	}
-	tokenInvalidator := func(err error) {
-		if rmErr := cfg.RemoveConfigField(config.ScopeGlobal, tokenKey); rmErr != nil {
-			slog.Warn("Failed to remove unusable MCP OAuth token", "name", name, "error", rmErr)
-		} else {
-			slog.Info("Removed unusable MCP OAuth token; re-authorization required", "name", name, "error", err)
-		}
-	}
-	return tokenSaver, tokenInvalidator
-}
-
 func createTransport(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, resolver config.VariableResolver) (mcp.Transport, *mcpoauth.Handler, error) {
 	switch m.Type {
 	case config.MCPStdio:
@@ -1334,39 +1310,11 @@ func createTransport(ctx context.Context, cfg *config.ConfigStore, name string, 
 			return nil, nil, fmt.Errorf("mcp http config requires a non-empty 'url' field")
 		}
 
-		// OAuth-enabled HTTP transport. The handler persists the token
-		// (and the client registration/endpoints needed to refresh it)
-		// on every exchange and refresh via this saver.
 		if m.OAuth {
-			tokenSaver, tokenInvalidator := mcpTokenCallbacks(cfg, name)
-
-			// A pre-registered client is required for servers that do not
-			// support dynamic client registration (e.g. GitHub, Slack).
-			// Resolve the credentials through the shell like other config
-			// values so $VAR and $(cmd) work.
-			var preregistered *oauth.OAuthClient
-			if strings.TrimSpace(m.OAuthClientID) != "" {
-				clientID, err := resolver.ResolveValue(m.OAuthClientID)
-				if err != nil {
-					return nil, nil, fmt.Errorf("oauth_client_id: %w", err)
-				}
-				clientSecret, err := resolver.ResolveValue(m.OAuthClientSecret)
-				if err != nil {
-					return nil, nil, fmt.Errorf("oauth_client_secret: %w", err)
-				}
-				preregistered = &oauth.OAuthClient{
-					ClientID:     strings.TrimSpace(clientID),
-					ClientSecret: strings.TrimSpace(clientSecret),
-				}
+			oauthHandler, err := newOAuthHandler(ctx, cfg, name, url, m, resolver)
+			if err != nil {
+				return nil, nil, err
 			}
-
-			// Normalize trailing slash for PRM discovery compatibility.
-			normalizedURL := strings.TrimSuffix(url, "/")
-			oauthHandler, oauthErr := mcpoauth.NewHandler(name, normalizedURL, m.OAuthToken, preregistered, tokenSaver, mcpoauth.IsInteractive(ctx), m.OAuthCallbackPort, mcpoauth.WithTokenInvalidCallback(tokenInvalidator))
-			if oauthErr != nil {
-				return nil, nil, fmt.Errorf("failed to create OAuth handler for mcp %q: %w", name, oauthErr)
-			}
-			authURLs.Set(name, oauthHandler)
 			return &mcp.StreamableClientTransport{
 				Endpoint:     url,
 				OAuthHandler: oauthHandler,
@@ -1407,33 +1355,11 @@ func createTransport(ctx context.Context, cfg *config.ConfigStore, name string, 
 		// injects bearer tokens and handles 401-triggered authorization.
 		// Based on Bruno Krugel's oauthRoundTripper from PR #3396.
 		if m.OAuth {
-			tokenSaver, tokenInvalidator := mcpTokenCallbacks(cfg, name)
-
-			var preregistered *oauth.OAuthClient
-			if strings.TrimSpace(m.OAuthClientID) != "" {
-				clientID, err := resolver.ResolveValue(m.OAuthClientID)
-				if err != nil {
-					return nil, nil, fmt.Errorf("oauth_client_id: %w", err)
-				}
-				clientSecret, err := resolver.ResolveValue(m.OAuthClientSecret)
-				if err != nil {
-					return nil, nil, fmt.Errorf("oauth_client_secret: %w", err)
-				}
-				preregistered = &oauth.OAuthClient{
-					ClientID:     strings.TrimSpace(clientID),
-					ClientSecret: strings.TrimSpace(clientSecret),
-				}
+			oauthHandler, err = newOAuthHandler(ctx, cfg, name, url, m, resolver)
+			if err != nil {
+				return nil, nil, err
 			}
-
-			// Normalize trailing slash for PRM discovery compatibility.
-			normalizedURL := strings.TrimSuffix(url, "/")
-			handler, oauthErr := mcpoauth.NewHandler(name, normalizedURL, m.OAuthToken, preregistered, tokenSaver, mcpoauth.IsInteractive(ctx), m.OAuthCallbackPort, mcpoauth.WithTokenInvalidCallback(tokenInvalidator))
-			if oauthErr != nil {
-				return nil, nil, fmt.Errorf("failed to create OAuth handler for mcp %q: %w", name, oauthErr)
-			}
-			oauthHandler = handler
-			authURLs.Set(name, handler)
-			transport = newOAuthRoundTripper(handler, transport)
+			transport = newOAuthRoundTripper(oauthHandler, transport)
 		}
 
 		client := &http.Client{Transport: transport}

@@ -121,6 +121,9 @@ type Overlay struct {
 	// each eating a keystroke.
 	lastClosedID string
 	lastClosedAt time.Time
+
+	// now is the clock the grace period reads; nil means time.Now.
+	now func() time.Time
 }
 
 // NewOverlay creates a new [Overlay] instance.
@@ -128,6 +131,20 @@ func NewOverlay(dialogs ...Dialog) *Overlay {
 	return &Overlay{
 		dialogs: dialogs,
 	}
+}
+
+// SetClock replaces the clock the input grace period reads, so tests can
+// move past the grace period without sleeping through it.
+func (d *Overlay) SetClock(now func() time.Time) {
+	d.now = now
+}
+
+// clock returns the current time on the overlay's clock.
+func (d *Overlay) clock() time.Time {
+	if d.now != nil {
+		return d.now()
+	}
+	return time.Now()
 }
 
 // HasDialogs checks if there are any active dialogs.
@@ -174,7 +191,7 @@ func (d *Overlay) OpenDialog(dialog Dialog) {
 // the grace period is skipped — the user is already focused on this
 // dialog type and rapid successive prompts should not eat keystrokes.
 func (d *Overlay) OpenDialogWithGrace(dialog Dialog) {
-	now := time.Now()
+	now := d.clock()
 	d.dialogs = append(d.dialogs, dialog)
 
 	// Skip grace when reopening the same dialog type immediately.
@@ -194,10 +211,11 @@ func (d *Overlay) inGracePeriod() bool {
 	if d.graceOpenedAt.IsZero() {
 		return false
 	}
-	if time.Since(d.graceOpenedAt) >= graceMaxDelay {
+	now := d.clock()
+	if now.Sub(d.graceOpenedAt) >= graceMaxDelay {
 		return false
 	}
-	if time.Since(d.graceLastInputAt) >= graceQuietPeriod {
+	if now.Sub(d.graceLastInputAt) >= graceQuietPeriod {
 		return false
 	}
 	return true
@@ -228,7 +246,7 @@ const reopenGraceWindow = 500 * time.Millisecond
 func (d *Overlay) removeDialog(idx int) {
 	if idx == len(d.dialogs)-1 {
 		d.lastClosedID = d.dialogs[idx].ID()
-		d.lastClosedAt = time.Now()
+		d.lastClosedAt = d.clock()
 	}
 	// slices.Delete zeroes the vacated slot, so the closed dialog is not
 	// kept reachable through the backing array.
@@ -278,7 +296,7 @@ func (d *Overlay) Update(msg tea.Msg) tea.Msg {
 
 	// Absorb keystrokes during the grace period for async dialogs.
 	if _, ok := msg.(tea.KeyPressMsg); ok && d.inGracePeriod() {
-		d.graceLastInputAt = time.Now()
+		d.graceLastInputAt = d.clock()
 		return nil
 	}
 

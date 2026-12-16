@@ -113,8 +113,14 @@ func TestQuestionTabSnapshotsActiveNote(t *testing.T) {
 		f.OnAnswer = func(value []question.Answer) { answers = value }
 		f.HandleKey(tea.KeyPressMsg{Code: 'n', Mod: tea.ModAlt})
 		f.HandlePaste(tea.PasteMsg{Content: "Keep this draft"})
+		// While the note is open, [ and ] are typed into it, so switch
+		// tabs the way a tab click does.
 		for _, tab := range tabs {
-			f.HandleKey(keyMsg(tab))
+			if tab == ']' {
+				f.switchTab(f.activeIdx + 1)
+			} else {
+				f.switchTab(f.activeIdx - 1)
+			}
 		}
 		done, _ := f.HandleKey(enterKey)
 		require.True(t, done, tabs)

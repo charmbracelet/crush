@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/db"
+	"github.com/charmbracelet/crush/internal/lock"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -39,6 +41,66 @@ func TestSessionSetupFromSubdirectoryUsesProjectDataDir(t *testing.T) {
 
 	require.Equal(t, filepath.Join(root, ".crush"), svc.Config().Options.DataDirectory)
 	require.NoDirExists(t, filepath.Join(sub, ".crush"))
+}
+
+// vacuumProject sets up a project for session vacuum and returns its root.
+func vacuumProject(t *testing.T) string {
+	t.Helper()
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	t.Setenv("CRUSH_DISABLE_METRICS", "1")
+	t.Setenv("CRUSH_CLIENT_SERVER", "")
+
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	gitInit := exec.CommandContext(t.Context(), "git", "init", "-q")
+	gitInit.Dir = root
+	require.NoError(t, gitInit.Run())
+	require.NoError(t, os.Mkdir(filepath.Join(root, ".crush"), 0o700))
+	t.Chdir(root)
+
+	sessionVacuumCmd.SetContext(t.Context())
+	return root
+}
+
+func TestSessionVacuumReportsSizes(t *testing.T) {
+	root := vacuumProject(t)
+
+	var stderr bytes.Buffer
+	sessionVacuumCmd.SetErr(&stderr)
+	t.Cleanup(func() { sessionVacuumCmd.SetErr(nil) })
+	require.NoError(t, runSessionVacuum(sessionVacuumCmd, nil))
+
+	require.Regexp(t, `^Compacting database \(.+\)\.\.\.\nCompacted database: .+ -> .+\n$`, stderr.String())
+	require.FileExists(t, filepath.Join(root, ".crush", "crush.db"))
+}
+
+// TestSessionVacuumRefusesServerOwnedDataDir covers vacuuming under a
+// running server, whose writes would fail with SQLITE_BUSY: the server holds
+// the data directory lock, which the vacuum must respect.
+func TestSessionVacuumRefusesServerOwnedDataDir(t *testing.T) {
+	root := vacuumProject(t)
+	release, err := lock.TryFile(filepath.Join(root, ".crush", "crush.lock"))
+	require.NoError(t, err)
+	t.Cleanup(release)
+
+	err = runSessionVacuum(sessionVacuumCmd, nil)
+
+	require.ErrorIs(t, err, db.ErrDataDirLocked)
+	require.NoFileExists(t, filepath.Join(root, ".crush", "crush.db"))
+}
+
+// TestSessionVacuumRefusesClientServerMode covers vacuuming a database that
+// is not the one the server uses when the server runs elsewhere.
+func TestSessionVacuumRefusesClientServerMode(t *testing.T) {
+	root := vacuumProject(t)
+	t.Setenv("CRUSH_CLIENT_SERVER", "1")
+
+	err := runSessionVacuum(sessionVacuumCmd, nil)
+
+	require.ErrorContains(t, err, "client/server mode")
+	require.NoFileExists(t, filepath.Join(root, ".crush", "crush.db"))
 }
 
 // TestUseClientServer_HostFlag covers --host being ignored unless

@@ -5,6 +5,7 @@ package backend
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -38,6 +39,7 @@ var (
 	ErrAgentNotInitialized     = errors.New("agent coordinator not initialized")
 	ErrAgentBusy               = errors.New("agent is busy with a run")
 	ErrPathRequired            = errors.New("path is required")
+	ErrInvalidPath             = errors.New("invalid workspace path")
 	ErrInvalidPermissionAction = errors.New("invalid permission action")
 	ErrUnknownCommand          = errors.New("unknown command")
 	ErrInvalidClientID         = errors.New("invalid client_id")
@@ -193,12 +195,17 @@ type Backend struct {
 //     streams were still open, which a clean exit does. The final stream
 //     detach then tears down immediately instead of waiting out the
 //     detach grace for a client that is not coming back.
+//   - terminalStreams counts the live streams whose client declared that
+//     it runs a TUI able to open the agent's interactive terminals. Only
+//     those clients are routed terminal calls: an API client that merely
+//     follows a session, such as an editor plugin, would never answer one.
 //
 // streams and holdTimer are mutually exclusive in practice (the hold
 // timer is stopped the moment an SSE stream attaches), but both being
 // zero/nil means the entry has been released and should be removed.
 type clientState struct {
 	streams          int
+	terminalStreams  int
 	holdTimer        *time.Timer
 	currentSessionID string
 	sessionReported  bool
@@ -454,6 +461,13 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	if err != nil {
 		return nil, proto.Workspace{}, err
 	}
+	// The path comes from the client, which cannot check it when this
+	// server runs on another machine.
+	if info, err := os.Stat(args.Path); err != nil {
+		return nil, proto.Workspace{}, fmt.Errorf("%w: %v", ErrInvalidPath, err)
+	} else if !info.IsDir() {
+		return nil, proto.Workspace{}, fmt.Errorf("%w: %s is not a directory", ErrInvalidPath, args.Path)
+	}
 
 	key, err := resolveWorkspaceKey(args.Path)
 	if err != nil {
@@ -555,7 +569,7 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	// hosts multiple workspaces concurrently, so the manager is
 	// constructed WITHOUT WithGlobalMirror to prevent last-writer-wins
 	// cross-talk between workspaces.
-	skillsMgr := skills.NewManagerFromConfig(skillsDiscoveryConfig(cfg), config.ProjectBoundary(cfg.WorkingDir()))
+	skillsMgr := skills.NewManagerFromConfig(skillsDiscoveryConfig(b.ctx, cfg, conn), config.ProjectBoundary(cfg.WorkingDir()))
 
 	appWorkspace := app.New(b.ctx, conn, cfg, skillsMgr)
 
@@ -574,6 +588,9 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 		clients:      make(map[string]*clientState),
 	}
 	scopePermissionPrompts(ws)
+	// The TUIs run in client processes, so the agent's terminals open
+	// on their machines.
+	appWorkspace.Terminal.SetRouter(ws.terminalClient)
 
 	b.mu.Lock()
 	// Re-check admission: the client may have retired while the slow
@@ -627,8 +644,11 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 }
 
 // skillsDiscoveryConfig adapts a *config.ConfigStore to the
-// skills.DiscoveryConfig that DiscoverFromConfig consumes.
-func skillsDiscoveryConfig(cfg *config.ConfigStore) skills.DiscoveryConfig {
+// skills.DiscoveryConfig that DiscoverFromConfig consumes, including the
+// repository-scoped skill toggle overrides read from the database. Read
+// failures fail open: the overrides are ignored and discovery proceeds
+// on the config alone.
+func skillsDiscoveryConfig(ctx context.Context, cfg *config.ConfigStore, conn *sql.DB) skills.DiscoveryConfig {
 	opts := cfg.Config().Options
 	var paths, disabled []string
 	if opts != nil {
@@ -639,12 +659,26 @@ func skillsDiscoveryConfig(cfg *config.ConfigStore) skills.DiscoveryConfig {
 	if r := cfg.Resolver(); r != nil {
 		resolver = r.ResolveValue
 	}
+	repoDisabled, repoEnabled := skillOverrides(ctx, conn)
 	return skills.DiscoveryConfig{
 		SkillsPaths:    paths,
 		DisabledSkills: disabled,
+		RepoDisabled:   repoDisabled,
+		RepoEnabled:    repoEnabled,
 		WorkingDir:     cfg.WorkingDir(),
 		Resolver:       resolver,
 	}
+}
+
+// skillOverrides reads the repository-scoped skill toggle overrides;
+// read failures are logged and yield no overrides.
+func skillOverrides(ctx context.Context, conn *sql.DB) (repoDisabled, repoEnabled []string) {
+	repoDisabled, repoEnabled, err := session.ListSkillOverrides(ctx, conn)
+	if err != nil {
+		slog.Warn("Failed to read repository-scoped skill overrides; ignoring overrides", "error", err)
+		return nil, nil
+	}
+	return repoDisabled, repoEnabled
 }
 
 // skillStatesToProto converts internal skill discovery states into the
@@ -999,6 +1033,12 @@ func forgetClient(ws *Workspace, clientID string, cs *clientState) {
 		publishClientSession(ws, clientID, "")
 	}
 	delete(ws.clients, clientID)
+	// The terminal calls the client was running can no longer be answered.
+	// A stream that merely dropped keeps them: the client may be back
+	// within the detach grace, still running them.
+	if ws.App != nil && ws.Terminal != nil {
+		ws.Terminal.DropClient(clientID)
+	}
 }
 
 // ClientSessions returns the session each client of the workspace views,

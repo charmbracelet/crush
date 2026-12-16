@@ -86,6 +86,7 @@ type KeyMap struct {
 	Tab        key.Binding
 	ToggleYolo key.Binding
 	ShiftTab   key.Binding
+	ModeMenu   key.Binding
 }
 
 func DefaultKeyMap() KeyMap {
@@ -125,6 +126,10 @@ func DefaultKeyMap() KeyMap {
 		ShiftTab: key.NewBinding(
 			key.WithKeys("shift+tab"),
 			key.WithHelp("shift+tab", "mode"),
+		),
+		ModeMenu: key.NewBinding(
+			key.WithKeys("alt+m"),
+			key.WithHelp("alt+m", "modes"),
 		),
 	}
 

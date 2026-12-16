@@ -1512,6 +1512,8 @@ func hasUsableToken(tok *oauth.Token) bool {
 // is missing, no longer valid, or cannot be refreshed. This covers:
 //   - invalid_grant: expired or revoked refresh tokens
 //   - invalid_client: deleted or deactivated client registrations
+//   - unauthorized_client: servers (e.g. Atlassian) that report a dead
+//     refresh token this way instead of invalid_grant
 //   - "no token available": the handler had no cached token to use
 //   - interactive authorization was required but withheld during startup
 func isOAuthInitErr(err error) bool {
@@ -1520,11 +1522,14 @@ func isOAuthInitErr(err error) bool {
 	}
 	var rErr *oauth2.RetrieveError
 	if errors.As(err, &rErr) {
-		return rErr.ErrorCode == "invalid_grant" || rErr.ErrorCode == "invalid_client"
+		return rErr.ErrorCode == "invalid_grant" ||
+			rErr.ErrorCode == "invalid_client" ||
+			rErr.ErrorCode == "unauthorized_client"
 	}
 	msg := err.Error()
 	return strings.Contains(msg, "invalid_grant") ||
 		strings.Contains(msg, "invalid_client") ||
+		strings.Contains(msg, "unauthorized_client") ||
 		strings.Contains(msg, "no token available")
 }
 

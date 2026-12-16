@@ -71,6 +71,20 @@ func TestShellConfigOptionUIRejectsInvalidValue(t *testing.T) {
 	require.Contains(t, err.Error(), "expects unified or split")
 }
 
+func TestShellConfigOptionCompaction(t *testing.T) {
+	store := loadCrushSh(t, `option compaction tail-tokens 40000
+option compaction prune-tool-results false
+option compaction observe-memory true`)
+
+	compaction := store.Config().Options.Compaction
+	require.NotNil(t, compaction)
+	require.Equal(t, 40000, compaction.TailTokens)
+	require.NotNil(t, compaction.PruneToolResults)
+	require.False(t, *compaction.PruneToolResults)
+	require.NotNil(t, compaction.ObserveMemory)
+	require.True(t, *compaction.ObserveMemory)
+}
+
 func TestShellConfigOptionAttribution(t *testing.T) {
 	store := loadCrushSh(t, `option attribution-trailer-style none
 option attribution-generated-with false`)

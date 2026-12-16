@@ -552,27 +552,6 @@ func TestPathDedupe_Symlink(t *testing.T) {
 	require.Equal(t, wsA.ID, wsB.ID)
 }
 
-// TestPathDedupe_NonExistentPath ensures CreateWorkspace tolerates a
-// path that does not yet exist (EvalSymlinks falls back to Abs).
-func TestPathDedupe_NonExistentPath(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	parent := t.TempDir()
-	missing := filepath.Join(parent, "does-not-exist")
-	dataDir := t.TempDir()
-
-	b := New(context.Background(), nil, func() {})
-	b.SetCreateGrace(2 * time.Second)
-	t.Cleanup(func() { drainBackend(t, b) })
-
-	_, p, err := b.CreateWorkspace(protoWS(missing, dataDir, uuid.New().String()))
-	require.NoError(t, err)
-	require.NotEmpty(t, p.ID)
-}
-
 // TestCreateWorkspace_IdempotentSameClient checks that a duplicate
 // create from the same client at the same path does not produce a
 // second claim.
@@ -679,10 +658,29 @@ func TestCreateWorkspace_RejectsBadClientID(t *testing.T) {
 
 	b := New(context.Background(), nil, func() {})
 
-	_, _, err := b.CreateWorkspace(protoWS("/tmp/x", t.TempDir(), ""))
+	_, _, err := b.CreateWorkspace(protoWS(t.TempDir(), t.TempDir(), ""))
 	require.ErrorIs(t, err, ErrInvalidClientID)
-	_, _, err = b.CreateWorkspace(protoWS("/tmp/x", t.TempDir(), "not-a-uuid"))
+	_, _, err = b.CreateWorkspace(protoWS(t.TempDir(), t.TempDir(), "not-a-uuid"))
 	require.ErrorIs(t, err, ErrInvalidClientID)
+}
+
+// TestCreateWorkspace_RejectsMissingDirectory guards against a mistyped
+// path quietly opening, and creating, an empty workspace.
+func TestCreateWorkspace_RejectsMissingDirectory(t *testing.T) {
+	t.Parallel()
+
+	b := New(context.Background(), nil, func() {})
+	root := t.TempDir()
+
+	missing := filepath.Join(root, "missing")
+	_, _, err := b.CreateWorkspace(protoWS(missing, t.TempDir(), uuid.NewString()))
+	require.ErrorIs(t, err, ErrInvalidPath)
+	require.NoDirExists(t, missing)
+
+	file := filepath.Join(root, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o644))
+	_, _, err = b.CreateWorkspace(protoWS(file, t.TempDir(), uuid.NewString()))
+	require.ErrorIs(t, err, ErrInvalidPath)
 }
 
 // drainBackend tears the backend down at the end of a test by deleting

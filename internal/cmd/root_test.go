@@ -3,8 +3,10 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -215,5 +217,28 @@ func TestMaybePrependStdin(t *testing.T) {
 		got, err := maybePrependStdin(ctx, "Say hello.", f)
 		require.NoError(t, err)
 		require.Equal(t, "Say hello.", got)
+	})
+}
+
+func TestReadAllContext(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reads until EOF", func(t *testing.T) {
+		t.Parallel()
+		bts, err := readAllContext(t.Context(), strings.NewReader("hello"))
+		require.NoError(t, err)
+		require.Equal(t, "hello", string(bts))
+	})
+
+	t.Run("stops when the context is done", func(t *testing.T) {
+		t.Parallel()
+		pr, pw := io.Pipe()
+		t.Cleanup(func() { _ = pw.Close() })
+
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(10*time.Millisecond, cancel)
+
+		_, err := readAllContext(ctx, pr)
+		require.ErrorIs(t, err, context.Canceled)
 	})
 }

@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"regexp"
@@ -40,13 +41,16 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/hooks"
+	"github.com/charmbracelet/crush/internal/ledger"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/version"
@@ -55,24 +59,13 @@ import (
 
 const (
 	DefaultSessionName = "Untitled Session"
-
-	// Constants for auto-summarization thresholds
-	largeContextWindowThreshold = 200_000
-	largeContextWindowBuffer    = 20_000
-	smallContextWindowRatio     = 0.2
 )
 
 // summarizeBuffer returns how many free tokens left in a context window of
-// contextWindow tokens trigger auto-summarization. percent is how much of
-// the window may fill first; 0 keeps the built-in thresholds.
+// contextWindow tokens trigger auto-summarization when the user configured
+// percent as how much of the window may fill first.
 func summarizeBuffer(contextWindow int64, percent int) int64 {
-	if percent > 0 {
-		return contextWindow * int64(100-percent) / 100
-	}
-	if contextWindow > largeContextWindowThreshold {
-		return largeContextWindowBuffer
-	}
-	return int64(float64(contextWindow) * smallContextWindowRatio)
+	return contextWindow * int64(100-percent) / 100
 }
 
 var userAgent = fmt.Sprintf("Charm-Crush/%s (https://charm.land/crush)", version.Version)
@@ -121,6 +114,9 @@ type SessionAgentCall struct {
 	FrequencyPenalty *float64
 	PresencePenalty  *float64
 	NonInteractive   bool
+	// MaxSteps ends the run once it has taken this many model steps. Zero
+	// means no limit.
+	MaxSteps int
 
 	// HostContext is what the host application had in view when the
 	// prompt was sent. The model sees it with this prompt only; it is
@@ -165,6 +161,12 @@ type SessionAgentCall struct {
 	// resumed marks a call re-queued after auto-compaction cut its turn
 	// short. Prompt stays the user's request; modelPrompt adds the note.
 	resumed bool
+	// stepsTaken counts the model steps earlier continuations of this call
+	// already used, so MaxSteps bounds the whole turn across compactions.
+	stepsTaken int
+	// overflowRetried marks a call re-queued after the provider rejected the
+	// request as too large, so a second rejection is reported, not retried.
+	overflowRetried bool
 }
 
 // modelPrompt is the prompt text the model and the transcript see.
@@ -218,7 +220,11 @@ type SessionAgent interface {
 	QueuedPromptsList(sessionID string) []string
 	ClearQueue(sessionID string)
 	AddNote(sessionID, text string)
-	Summarize(context.Context, string, Model, fantasy.ProviderOptions, func(context.Context, *fantasy.ProviderError) error) error
+	Summarize(context.Context, string, Model, string, fantasy.ProviderOptions, func(context.Context, *fantasy.ProviderError) error) error
+	RestoreSummarize(context.Context, string) error
+	SummarizePreview(context.Context, string, Model, string, fantasy.ProviderOptions, func(context.Context, *fantasy.ProviderError) error) (compaction.Preview, error)
+	ConfirmSummarize(context.Context, string, compaction.Preview) error
+	DiscardSummarize(context.Context, string, string) error
 	Model() Model
 	GenerateTitle(ctx context.Context, sessionID, userPrompt string)
 }
@@ -277,9 +283,15 @@ type sessionAgent struct {
 	notify      pubsub.Publisher[notify.Notification]
 	runComplete pubsub.Publisher[notify.RunComplete]
 	hooks       *hooks.Runner
+	// ledger is the session memory store; nil when observation is off.
+	ledger        ledger.Service
+	observeMemory bool
 
 	messageQueue   *csync.Map[string, []SessionAgentCall]
 	activeRequests *csync.Map[string, *activeCancel]
+	// pendingPreviews tracks staged, unaccepted checkpoint message IDs by
+	// session so they can be removed if the user keeps chatting or quits.
+	pendingPreviews *csync.Map[string, string]
 	// notes are what the host told the agent since its last turn, by
 	// session, to add to the next prompt. They are not chat messages.
 	notes *csync.Map[string, []string]
@@ -310,6 +322,9 @@ type sessionAgent struct {
 	// dispatchMu so two goroutines can't race to lock different mutex
 	// instances for the same session.
 	dispatchMuCreate sync.Mutex
+	// observeMu serializes background memory observation passes per session.
+	observeMu       *csync.Map[string, *sync.Mutex]
+	observeMuCreate sync.Mutex
 	// acceptedMu serializes increments/decrements of acceptedRuns and
 	// the assignment of accept sequence numbers from acceptSeqGen. It
 	// is separate from dispatchMu so AcceptedRun.Close (which may run
@@ -344,6 +359,12 @@ type SessionAgentOptions struct {
 	Tools       []fantasy.AgentTool
 	Notify      pubsub.Publisher[notify.Notification]
 	RunComplete pubsub.Publisher[notify.RunComplete]
+	// Ledger persists session memory for the observer and the renderer. Nil
+	// leaves observation off entirely, which is the default: this feature is
+	// opt-in until it has measured well enough to trust.
+	Ledger ledger.Service
+	// ObserveMemory distills each completed turn into the ledger when true.
+	ObserveMemory bool
 	// Hooks runs lifecycle hooks for turns and compaction. Nil runs none.
 	Hooks *hooks.Runner
 	// titles is shared by a coordinator's agents so one drain covers all.
@@ -368,11 +389,15 @@ func NewSessionAgent(
 		notify:                 opts.Notify,
 		runComplete:            opts.RunComplete,
 		hooks:                  opts.Hooks,
+		ledger:                 opts.Ledger,
+		observeMemory:          opts.ObserveMemory,
 		messageQueue:           csync.NewMap[string, []SessionAgentCall](),
 		notes:                  csync.NewMap[string, []string](),
 		activeRequests:         csync.NewMap[string, *activeCancel](),
+		pendingPreviews:        csync.NewMap[string, string](),
 		titles:                 cmp.Or(opts.titles, new(titleTracker)),
 		dispatchMu:             csync.NewMap[string, *sync.Mutex](),
+		observeMu:              csync.NewMap[string, *sync.Mutex](),
 		acceptedRuns:           csync.NewMap[string, int](),
 		cancelMark:             csync.NewMap[string, uint64](),
 	}
@@ -713,6 +738,19 @@ func (a *sessionAgent) persistCanceledTurn(ctx context.Context, call SessionAgen
 // observes exactly one terminal event regardless of which Run branch ends
 // the turn.
 func (a *sessionAgent) publishRunComplete(ctx context.Context, call SessionAgentCall, complete notify.RunComplete) {
+	// Memory is distilled before either terminal path is taken. The
+	// coordinator always supplies an OnComplete hook, so a call placed after
+	// the branch below never runs for an ordinary session - which is how this
+	// feature sat inert while its own tests passed, because they drove the
+	// distillation directly rather than through the event that triggers it.
+	//
+	// Firing on both paths is safe because observation is idempotent: a
+	// retried attempt reports the same messages, entry ids are content
+	// addressed, and covered messages are not read twice.
+	if complete.Error == "" && !complete.Cancelled {
+		a.observeTurn(complete)
+	}
+
 	if call.OnComplete != nil {
 		call.OnComplete(complete)
 		return
@@ -803,6 +841,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	if call.Model.Model == nil {
 		call.Model = a.models().Large
 	}
+	if a.cfg != nil {
+		ctx = redact.WithEnabled(ctx, a.cfg.Config().Options.SecretsRedacted())
+	}
+	call.Attachments = hideAttachmentSecrets(ctx, call.Attachments)
 
 	// genCtx/cancel are the run context and its cancel func, created under
 	// the per-session dispatch mutex below so a concurrent Cancel can observe
@@ -1001,6 +1043,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	)
 
 	sessionLock := sync.Mutex{}
+	a.discardPendingPreview(ctx, call.SessionID)
 	currentSession, err := a.sessions.Get(ctx, call.SessionID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get session: %w", err)
@@ -1034,7 +1077,15 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// mutex above for both the accepted and in-process paths.
 	ctx = context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
 
-	history, files := a.preparePrompt(msgs, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio, call.Attachments...)
+	// Stale tool output is dropped from the request rather than from storage:
+	// it is the largest thing a long session carries, the least likely to
+	// still matter, and trivially re-derivable by re-running the call.
+	view, pruned := compaction.Prune(msgs, a.prunePolicy(int64(largeModel.CatwalkCfg.ContextWindow)))
+	if pruned > 0 {
+		slog.Debug("Pruned stale tool output from the request",
+			"session_id", call.SessionID, "tokens", pruned)
+	}
+	history, files := a.preparePrompt(view, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio, call.Attachments...)
 
 	startTime := time.Now()
 	a.eventPromptSent(call.SessionID, call.Model)
@@ -1054,6 +1105,20 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	completedToolCalls := csync.NewMap[string, struct{}]()
 	// Calls that got a reply this turn; the rest are settled when it ends.
 	answeredToolCalls := csync.NewMap[string, struct{}]()
+	// startToolCall stamps when a call begins running, so its duration
+	// covers the run and not the time spent streaming the response or
+	// queued behind other calls. Parallel calls start concurrently.
+	var startMu sync.Mutex
+	startToolCall := func(callID string) {
+		startMu.Lock()
+		defer startMu.Unlock()
+		if currentAssistant == nil || !currentAssistant.StartToolCall(callID, time.Now().UnixMilli()) {
+			return
+		}
+		if err := a.messages.Update(ctx, *currentAssistant); err != nil {
+			slog.Error("Failed to record tool call start", "error", err)
+		}
+	}
 	// Don't send MaxOutputTokens if 0 — some providers (e.g. LM Studio) reject it
 	var maxOutputTokens *int64
 	if call.MaxOutputTokens > 0 {
@@ -1075,10 +1140,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			// Use latest tools (updated by SetTools when MCP tools
 			// change), filtered for the session's channel and minus MCP
 			// servers disabled for this repository.
-			prepared.Tools = a.filterDisabledMCPTools(
+			prepared.Tools = reportToolStarts(a.filterDisabledMCPTools(
 				callContext,
 				filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates()),
-			)
+			), startToolCall)
 			prepared.Tools = markLastToolForCache(capToolResults(prepared.Tools, spillDir), a.getCacheControlOptions())
 
 			// Drain queued follow-up prompts for this step. Calls covered
@@ -1112,6 +1177,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			}
 
 			prepared.Messages = applyFoldedPromptInsertions(options.Messages, foldedPromptInsertions)
+			prepared.Messages = uniqueMessageToolCallIDs(prepared.Messages)
 			for i := range prepared.Messages {
 				prepared.Messages[i].ProviderOptions = nil
 			}
@@ -1162,6 +1228,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			callContext = context.WithValue(callContext, tools.ChannelContextKey, call.Channel)
 			callContext = context.WithValue(callContext, tools.SupportsImagesContextKey, largeModel.CatwalkCfg.Capabilities.Vision)
 			callContext = context.WithValue(callContext, tools.ModelNameContextKey, largeModel.CatwalkCfg.Name)
+			// Tools that report the model (crush_info) read it per call, so a
+			// concurrent session swapping the shared tool list cannot misreport.
+			callContext = context.WithValue(callContext, tools.RunModelContextKey, largeModel.ModelCfg)
 			currentAssistant = &assistantMsg
 			return callContext, prepared, err
 		},
@@ -1174,22 +1243,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			return a.messages.Update(genCtx, *currentAssistant)
 		},
 		OnReasoningEnd: func(id string, reasoning fantasy.ReasoningContent) error {
-			// handle anthropic signature
-			if anthropicData, ok := reasoning.ProviderMetadata[anthropic.Name]; ok {
-				if reasoning, ok := anthropicData.(*anthropic.ReasoningOptionMetadata); ok {
-					currentAssistant.AppendReasoningSignature(reasoning.Signature)
-				}
-			}
-			if googleData, ok := reasoning.ProviderMetadata[google.Name]; ok {
-				if reasoning, ok := googleData.(*google.ReasoningMetadata); ok {
-					currentAssistant.AppendThoughtSignature(reasoning.Signature, reasoning.ToolID)
-				}
-			}
-			if openaiData, ok := reasoning.ProviderMetadata[openai.Name]; ok {
-				if reasoning, ok := openaiData.(*openai.ResponsesReasoningMetadata); ok {
-					currentAssistant.SetReasoningResponsesData(reasoning)
-				}
-			}
+			storeReasoningMetadata(currentAssistant, reasoning)
 			currentAssistant.FinishThinking()
 			return a.messages.Update(genCtx, *currentAssistant)
 		},
@@ -1255,6 +1309,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			} else if toolResult.IsError && genCtx.Err() != nil {
 				// The turn was cancelled out from under the tool.
 				toolResult.Content = interruptedToolCallResult
+				toolResult.Outcome = message.ToolResultOutcomeInterrupted
 			}
 			if !toolResult.IsError && toolResult.Name != "" {
 				completedToolCalls.Set(toolResult.Name, struct{}{})
@@ -1312,22 +1367,31 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		},
 		StopWhen: []fantasy.StopCondition{
 			func(_ []fantasy.StepResult) bool {
-				cw := int64(largeModel.CatwalkCfg.ContextWindow)
-				// If context window is unknown (0), skip auto-summarize
-				// to avoid immediately truncating custom/local models.
-				if cw == 0 {
+				if a.disableAutoSummarize {
 					return false
 				}
-				tokens := currentSession.CompletionTokens + currentSession.PromptTokens
-				remaining := cw - tokens
-				if remaining <= summarizeBuffer(cw, a.autoSummarizeThreshold) && !a.disableAutoSummarize {
-					shouldSummarize = true
-					return true
+				// A context window of zero means unknown: custom and local
+				// models are then never summarized out from under the user.
+				// The reserve also covers the completion this turn would ask
+				// for, which the raw buffer did not. A configured threshold
+				// replaces the built-in reserve.
+				used := currentSession.PromptTokens + currentSession.CompletionTokens
+				cw := int64(largeModel.CatwalkCfg.ContextWindow)
+				if a.autoSummarizeThreshold > 0 {
+					if cw <= 0 || cw-used > summarizeBuffer(cw, a.autoSummarizeThreshold) {
+						return false
+					}
+				} else if !compaction.ShouldCompact(used, cw, call.MaxOutputTokens) {
+					return false
 				}
-				return false
+				shouldSummarize = true
+				return true
 			},
 			func(steps []fantasy.StepResult) bool {
 				return hasRepeatedToolCalls(steps, loopDetectionWindowSize, loopDetectionMaxRepeats)
+			},
+			func(steps []fantasy.StepResult) bool {
+				return call.MaxSteps > 0 && call.stepsTaken+len(steps) >= call.MaxSteps
 			},
 		},
 	})
@@ -1347,6 +1411,38 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		if settleErr := a.settleTurn(cleanupCtx, currentAssistant, answered, err); settleErr != nil {
 			slog.Error("Failed to settle unanswered tool calls",
 				"session_id", call.SessionID, "error", settleErr)
+		}
+	}
+
+	// A request the provider rejects as too large would be rejected again
+	// unchanged, so compact the session and retry the turn once. When
+	// compaction cannot run or fails, the provider's error is reported as
+	// for any other failure.
+	overflowRetry := false
+	if err != nil && currentAssistant != nil && !call.overflowRetried &&
+		!a.disableAutoSummarize && isContextOverflow(err) {
+		slog.Warn("Provider rejected the request as too large, compacting",
+			"session_id", call.SessionID, "error", err)
+		a.activeRequests.Del(call.SessionID)
+		_, summarizeErr := a.runSummarize(genCtx, largeModel, call.SessionID, compactTriggerAuto, "", call.ProviderOptions, call.OnAuthRefresh, true)
+		if summarizeErr != nil {
+			slog.Warn("Could not compact after the provider rejected the request as too large",
+				"session_id", call.SessionID, "error", summarizeErr)
+		} else {
+			currentAssistant.FinishThinking()
+			currentAssistant.AddFinish(message.FinishReasonEndTurn, "Context too large", "Compacted the session and retrying.")
+			if updateErr := a.messages.Update(cleanupCtx, *currentAssistant); updateErr != nil {
+				return nil, updateErr
+			}
+			existing, _ := a.messageQueue.Get(call.SessionID)
+			call.overflowRetried = true
+			call.resumed = true
+			// The retry is a new message, not the report.
+			call.Report = nil
+			a.messageQueue.Set(call.SessionID, append(existing, call))
+			shouldSummarize = false
+			overflowRetry = true
+			err = nil
 		}
 	}
 
@@ -1433,10 +1529,16 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// A turn cut short for compaction with tool calls still pending is
 	// continued by a queued follow-up, which replies and fires TurnEnd
 	// when it actually finishes.
-	continued := false
-	if shouldSummarize {
+	continued := overflowRetry
+	// A turn that already used its step budget ends here instead of
+	// compacting into a continuation that would exceed it.
+	stepsTaken := call.stepsTaken
+	if result != nil {
+		stepsTaken += len(result.Steps)
+	}
+	if shouldSummarize && (call.MaxSteps <= 0 || stepsTaken < call.MaxSteps) {
 		a.activeRequests.Del(call.SessionID)
-		summarizeErr := a.summarize(genCtx, largeModel, call.SessionID, compactTriggerAuto, call.ProviderOptions, call.OnAuthRefresh)
+		_, summarizeErr := a.runSummarize(genCtx, largeModel, call.SessionID, compactTriggerAuto, "", call.ProviderOptions, call.OnAuthRefresh, true)
 		switch {
 		case errors.Is(summarizeErr, ErrCompactionBlocked):
 			// Uncompacted, the next step would only hit the limit
@@ -1447,6 +1549,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		case len(currentAssistant.ToolCalls()) > 0:
 			existing, _ := a.messageQueue.Get(call.SessionID)
 			call.resumed = true
+			call.stepsTaken = stepsTaken
 			// The continuation is a new message, not the report.
 			call.Report = nil
 			a.messageQueue.Set(call.SessionID, append(existing, call))
@@ -1593,38 +1696,148 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 }
 
 // Summarize compacts the session on the user's request with model, which
-// must be the model opts were built for. It returns ErrCompactionBlocked
-// when a PreCompact hook blocks it.
-func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, model Model, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error) error {
+// must be the model opts were built for, and adopts the checkpoint it writes.
+// It returns ErrCompactionBlocked when a PreCompact hook blocks it.
+func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, model Model, instructions string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error) error {
 	if a.HasPendingWork(sessionID) {
 		return ErrSessionBusy
 	}
-	return a.summarize(ctx, model, sessionID, compactTriggerManual, opts, onAuthRefresh)
+	_, err := a.runSummarize(ctx, model, sessionID, compactTriggerManual, instructions, opts, onAuthRefresh, true)
+	return err
 }
 
-// summarize compacts the session with largeModel, which must be the model
-// opts were built for.
-func (a *sessionAgent) summarize(ctx context.Context, largeModel Model, sessionID, trigger string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error) error {
+// SummarizePreview writes a checkpoint without adopting it. The session keeps
+// its full history until ConfirmSummarize, so a preview the user rejects or
+// abandons costs the row and nothing else.
+func (a *sessionAgent) SummarizePreview(ctx context.Context, sessionID string, model Model, instructions string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error) (compaction.Preview, error) {
+	if a.HasPendingWork(sessionID) {
+		return compaction.Preview{}, ErrSessionBusy
+	}
+	return a.runSummarize(ctx, model, sessionID, compactTriggerManual, instructions, opts, onAuthRefresh, false)
+}
+
+// withoutAnthropicThinking returns a copy of opts with Anthropic thinking off.
+// With its signed thinking stripped, a region cut inside a tool loop would end
+// on an assistant turn that thinking requires to open with a thinking block.
+func withoutAnthropicThinking(opts fantasy.ProviderOptions) fantasy.ProviderOptions {
+	o, ok := opts[anthropic.Name].(*anthropic.ProviderOptions)
+	if !ok || o == nil || (o.Thinking == nil && o.Effort == nil) {
+		return opts
+	}
+	off := *o
+	off.Thinking, off.Effort = nil, nil
+	opts = maps.Clone(opts)
+	opts[anthropic.Name] = &off
+	return opts
+}
+
+// runSummarize compacts the session with largeModel, which must be the model
+// opts were built for. Unless commit is set, the checkpoint is written but the
+// session does not adopt it.
+func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessionID, trigger, instructions string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error, commit bool) (compaction.Preview, error) {
 	systemPromptPrefix := largeModel.SystemPromptPrefix
+
+	a.discardPendingPreview(ctx, sessionID)
 
 	currentSession, err := a.sessions.Get(ctx, sessionID)
 	if err != nil {
-		return fmt.Errorf("failed to get session: %w", err)
+		return compaction.Preview{}, fmt.Errorf("failed to get session: %w", err)
 	}
 	msgs, err := a.getSessionMessages(ctx, currentSession)
 	if err != nil {
-		return err
+		return compaction.Preview{}, err
 	}
 	if len(msgs) == 0 {
 		// Nothing to summarize.
-		return nil
+		return compaction.Preview{}, nil
 	}
 
 	if pre := a.hooks.Run(ctx, hooks.Event{Name: hooks.EventPreCompact, SessionID: sessionID, Trigger: trigger}); pre.Blocked() {
-		return fmt.Errorf("%w: %s", ErrCompactionBlocked, pre.Reason)
+		return compaction.Preview{}, fmt.Errorf("%w: %s", ErrCompactionBlocked, pre.Reason)
 	}
 
-	aiMsgs, _ := a.preparePrompt(msgs, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio)
+	// Merge the checkpoint already in context instead of summarizing it a
+	// second time, and measure the cut against the live transcript ahead of
+	// it.
+	previousCheckpoint, body := splitCheckpoint(msgs)
+
+	// Plan against what the model actually sees. Pruning has already trimmed
+	// stale tool output from every request, so sizing a tail from the unpruned
+	// transcript would budget for a session nobody receives. Indices are
+	// unaffected: pruning rewrites messages, it never removes them. The whole
+	// session is pruned, checkpoint included, as a turn prunes it, so both
+	// agree on whether the window is full enough to prune at all.
+	contextWindow := int64(largeModel.CatwalkCfg.ContextWindow)
+	sessionView, _ := compaction.Prune(msgs, a.prunePolicy(contextWindow))
+	view := sessionView[len(msgs)-len(body):]
+
+	// The system prompt and tool definitions occupy the window without
+	// appearing in any message, so a tail sized against the raw window is
+	// sized against space that is not there.
+	overhead := compaction.Overhead(
+		currentSession.PromptTokens,
+		compaction.Tokens(previousCheckpoint)+compaction.EstimateAll(view),
+		contextWindow,
+	)
+	usable := compaction.UsableWindow(contextWindow, overhead)
+	if usable != contextWindow {
+		slog.Debug("Sizing the checkpoint from the usable window",
+			"session_id", sessionID,
+			"context_window", contextWindow,
+			"estimated_overhead", overhead,
+			"usable_window", usable,
+		)
+	}
+	cut := compaction.Plan(view, a.compactionPolicy(usable))
+	region := body
+	if cut.Found {
+		// Keep the recent turns verbatim. The next model sees them as written
+		// instead of as somebody else's description of them, and this request
+		// stops re-sending a tail it is about to discard anyway.
+		region = body[:cut.Index]
+	}
+	if len(region) == 0 {
+		return compaction.Preview{}, nil
+	}
+	// The transcript keeps every word the region had, whatever the model is
+	// shown below: the checkpoint sends the model there for what pruning hid.
+	fullRegion := region
+	// A checkpoint wants the full text, because this is the last moment it is
+	// in hand. But a region larger than the request can carry is truncated by
+	// some servers rather than rejected, which would write a checkpoint that
+	// never saw most of what it replaced; when it cannot fit, summarize what
+	// the model was actually shown.
+	if limit := compaction.RegionLimit(usable); limit > 0 &&
+		compaction.EstimateAll(region) > limit {
+		slog.Debug("Summarizing the pruned view because the full region will not fit",
+			"session_id", sessionID,
+			"region_tokens", compaction.EstimateAll(region),
+			"limit", limit,
+		)
+		region = view[:len(region)]
+	}
+
+	aiMsgs, _ := a.preparePrompt(region, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio)
+	// Anthropic binds signed thinking to the system prompt and tools it was
+	// written under, and this request has its own prompt and no tools, so it
+	// rejects the blocks. Only signed thinking goes: providers such as Kimi
+	// require plain reasoning on tool-call turns.
+	for i := range aiMsgs {
+		aiMsgs[i].Content = slices.DeleteFunc(aiMsgs[i].Content, func(part fantasy.MessagePart) bool {
+			return part.GetType() == fantasy.ContentTypeReasoning && anthropic.GetReasoningMetadata(part.Options()) != nil
+		})
+	}
+	aiMsgs = slices.DeleteFunc(aiMsgs, func(msg fantasy.Message) bool { return len(msg.Content) == 0 })
+
+	// Compaction is a visible pause, and a failed one is worse than a silent
+	// one, so observers are told when it starts and - always, including on
+	// cancel and failure - when the session is usable again. Registered
+	// before the other defers so the closing event follows the flush.
+	a.publishSummarizing(sessionID, currentSession.Title, false, fmt.Sprintf("Compacting \u00b7 %d Messages", len(region)))
+	outcome := "Compaction failed"
+	defer func() {
+		a.publishSummarizing(sessionID, currentSession.Title, true, outcome)
+	}()
 
 	genCtx, cancel := context.WithCancel(ctx)
 	ac := &activeCancel{cancel: cancel}
@@ -1650,16 +1863,80 @@ func (a *sessionAgent) summarize(ctx context.Context, largeModel Model, sessionI
 		IsSummaryMessage: true,
 	})
 	if err != nil {
-		return err
+		return compaction.Preview{}, err
 	}
 
-	summaryPromptText := buildSummaryPrompt(currentSession.Todos)
+	// Move the text this checkpoint is about to replace out of the context
+	// window rather than away from it. Best-effort: when it fails the
+	// checkpoint simply carries no pointer.
+	transcriptPath := ""
+	if path, err := compaction.WriteTranscript(
+		a.compactionTranscriptDir(), sessionID, summaryMessage.ID, fullRegion,
+	); err != nil {
+		slog.Warn("Failed to preserve the pre-checkpoint transcript",
+			"session_id", sessionID, "error", err)
+	} else {
+		transcriptPath = path
+	}
+
+	// Memory renders before the prompt is built so it can do two jobs at once:
+	// guide the summary, and take part of the room the summary would have had.
+	// Its budget is what a checkpoint over this region could occupy, so prose
+	// and memory share one allocation and carrying both cannot overflow the
+	// window either was sized for.
+	appendixBase, _ := compaction.CheckpointOutputBudget(
+		int64(largeModel.CatwalkCfg.ContextWindow),
+		compaction.EstimateAll(region),
+		largeModel.CatwalkCfg.DefaultMaxTokens,
+	)
+	// Memory keeps a small share of the window that is actually usable rather
+	// than everything a checkpoint could have held, so it cannot crowd out the
+	// verbatim tail; the share is a percentage because the same session moves
+	// between models with very different windows.
+	appendixBudget := compaction.RenderBudget(compaction.MemoryBudget(usable, appendixBase))
+	appendixText, appendixCount := a.renderedCheckpoint(genCtx, sessionID, appendixBudget)
+
+	// The division of labour is fixed: the model narrates the state of the
+	// work and compresses what was never observed, memory carries the decisions
+	// that must not drift. Neither can do the other's job - a summary cannot
+	// recover a rationale that was never recorded, and a render cannot compress
+	// what it never saw - so there is no mode to choose between.
+	summaryPromptText := buildSummaryPrompt(currentSession.Todos, instructions, previousCheckpoint, transcriptPath, appendixText)
+
+	// The checkpoint request has to fit the window it is summarizing into.
+	// Left unset, the provider applies its own default, and a nearly-full
+	// session then fails as too long: the one failure compaction exists to
+	// prevent. The estimate omits tool definitions, so it runs a little
+	// optimistic rather than a little pessimistic.
+	checkpointTokens, tight := compaction.CheckpointOutputBudget(
+		int64(largeModel.CatwalkCfg.ContextWindow),
+		compaction.EstimateAll(region)+
+			compaction.Tokens(promptOrBuiltin(a.prompts, "summary"))+
+			compaction.Tokens(systemPromptPrefix)+
+			compaction.Tokens(summaryPromptText)+
+			compaction.Tokens(appendixText),
+		largeModel.CatwalkCfg.DefaultMaxTokens,
+	)
+	if tight {
+		slog.Warn("Very little room left for a session checkpoint",
+			"session_id", sessionID,
+			"context_window", largeModel.CatwalkCfg.ContextWindow,
+			"max_output_tokens", checkpointTokens,
+		)
+	}
+
+	progress := &compactionProgress{
+		replaced: len(region),
+		goal:     checkpointTokens,
+		last:     time.Now().Add(-progressInterval), // the first delta always reports
+	}
 
 	resp, err := agent.Stream(genCtx, fantasy.AgentStreamCall{
 		Prompt:          summaryPromptText,
+		MaxOutputTokens: &checkpointTokens,
 		Messages:        aiMsgs,
 		Headers:         sessionHeaders(sessionID, largeModel.SessionAffinityHeader),
-		ProviderOptions: opts,
+		ProviderOptions: withoutAnthropicThinking(opts),
 		OnAuthRefresh:   onAuthRefresh,
 		ModelProvider: func() fantasy.LanguageModel {
 			return largeModel.latest()
@@ -1673,6 +1950,9 @@ func (a *sessionAgent) summarize(ctx context.Context, largeModel Model, sessionI
 		},
 		OnReasoningDelta: func(id string, text string) error {
 			summaryMessage.AppendReasoningContent(text)
+			if note := progress.advance(0); note != "" {
+				a.publishSummarizing(sessionID, currentSession.Title, false, note)
+			}
 			return a.messages.Update(genCtx, summaryMessage)
 		},
 		OnReasoningEnd: func(id string, reasoning fantasy.ReasoningContent) error {
@@ -1687,6 +1967,9 @@ func (a *sessionAgent) summarize(ctx context.Context, largeModel Model, sessionI
 		},
 		OnTextDelta: func(id, text string) error {
 			summaryMessage.AppendContent(text)
+			if note := progress.advance(len(text)); note != "" {
+				a.publishSummarizing(sessionID, currentSession.Title, false, note)
+			}
 			return a.messages.Update(genCtx, summaryMessage)
 		},
 	})
@@ -1694,62 +1977,122 @@ func (a *sessionAgent) summarize(ctx context.Context, largeModel Model, sessionI
 		isCancelErr := errors.Is(err, context.Canceled)
 		if isCancelErr {
 			// User cancelled summarize we need to remove the summary message.
+			outcome = "Compaction canceled"
 			deleteErr := a.messages.Delete(ctx, summaryMessage.ID)
-			return deleteErr
+			return compaction.Preview{}, deleteErr
 		}
 		// Mark the summary message as finished with an error so the UI
 		// stops spinning.
 		summaryMessage.AddFinish(message.FinishReasonError, "Summarization Error", err.Error())
 		if updateErr := a.messages.Update(ctx, summaryMessage); updateErr != nil {
-			return updateErr
+			return compaction.Preview{}, updateErr
 		}
-		return err
+		return compaction.Preview{}, err
 	}
 
+	// In the default mode the appendix follows the summary: it is appended
+	// after the model finishes so deterministic text can never interleave with
+	// streaming deltas, and it rides inside the checkpoint row, which is what
+	// makes recorded memory survive every later compaction.
+	if appendixText != "" {
+		summaryMessage.AppendContent("\n\n" + appendixText)
+	}
+
+	// Say what this checkpoint stands in for and where the displaced text
+	// went. The footer is generated rather than model-written so the numbers
+	// and the path can be trusted.
+	summaryMessage.AppendContent("\n\n" + compaction.Info{
+		ReplacedMessages: len(region),
+		ReplacedTokens:   compaction.EstimateAll(region),
+		KeptMessages:     cut.Kept,
+		KeptTokens:       cut.KeptTokens,
+		TranscriptPath:   transcriptPath,
+		Observed:         appendixCount,
+	}.Render())
+
+	// A rendered checkpoint never reached a model, so it has no steps to price
+	// and no usage to bill. Either way the session's counters are set below
+	// from the request the checkpoint produces, and marked estimated.
 	var overrideCost *float64
-	for _, step := range resp.Steps {
-		setPrismModel(&summaryMessage, extractPrismModel(step.ProviderMetadata))
-		summaryMessage.PrismHypercreditSavings, summaryMessage.PrismDollarSavings = extractPrismSavings(step.ProviderMetadata)
-		stepCost := a.openrouterCost(step.ProviderMetadata)
-		if stepCost != nil {
-			newCost := *stepCost
-			if overrideCost != nil {
-				newCost += *overrideCost
+	if resp != nil {
+		for _, step := range resp.Steps {
+			setPrismModel(&summaryMessage, extractPrismModel(step.ProviderMetadata))
+			summaryMessage.PrismHypercreditSavings, summaryMessage.PrismDollarSavings = extractPrismSavings(step.ProviderMetadata)
+			stepCost := a.openrouterCost(step.ProviderMetadata)
+			if stepCost != nil {
+				newCost := *stepCost
+				if overrideCost != nil {
+					newCost += *overrideCost
+				}
+				overrideCost = &newCost
 			}
-			overrideCost = &newCost
 		}
-	}
-	if hyperCost := a.hyperStepsCost(largeModel, resp.Steps); hyperCost != nil {
-		overrideCost = hyperCost
-	}
+		if hyperCost := a.hyperStepsCost(largeModel, resp.Steps); hyperCost != nil {
+			overrideCost = hyperCost
+		}
 
-	// A compaction summary that stopped short is the record the session
-	// goes on reading from, so record and log why it is incomplete
-	// rather than filing it under a clean end_turn. Unknown finishes
-	// (providers that never report one) keep the historical end_turn.
-	finishReason, finishMessage, finishDetails := turnFinish(largeModel, sessionID, resp.Response.FinishReason)
-	if finishReason == message.FinishReasonUnknown {
-		finishReason = message.FinishReasonEndTurn
+		// A compaction summary that stopped short is the record the session
+		// goes on reading from, so record and log why it is incomplete
+		// rather than filing it under a clean end_turn. Unknown finishes
+		// (providers that never report one) keep the historical end_turn.
+		finishReason, finishMessage, finishDetails := turnFinish(largeModel, sessionID, resp.Response.FinishReason)
+		if finishReason == message.FinishReasonUnknown {
+			finishReason = message.FinishReasonEndTurn
+		}
+		summaryMessage.AddFinish(finishReason, finishMessage, finishDetails)
+	} else {
+		summaryMessage.AddFinish(message.FinishReasonEndTurn, "", "")
 	}
-	summaryMessage.AddFinish(finishReason, finishMessage, finishDetails)
 	err = a.messages.Update(genCtx, summaryMessage)
 	if err != nil {
-		return err
+		return compaction.Preview{}, err
 	}
 
-	a.updateSessionUsage(largeModel, &currentSession, resp.TotalUsage, overrideCost, false)
+	if resp != nil {
+		a.updateSessionUsage(largeModel, &currentSession, resp.TotalUsage, overrideCost, false)
+	}
+	preview := compaction.Preview{
+		CheckpointID: summaryMessage.ID,
+		Text:         summaryMessage.Content().Text,
+		Replaced:     len(region),
+		Kept:         cut.Kept,
+	}
+	if a.ledger != nil && appendixText != "" {
+		preview.DecayBudget = appendixBudget
+	}
+	if cut.Found {
+		preview.CutID = cut.MessageID
+		// The next request sends this checkpoint plus the turns the cut kept,
+		// so count both. Zeroing the prompt counter used to advertise an empty
+		// context, which let a session be compacted again before it had done
+		// any work.
+		preview.PromptTokens = compaction.Tokens(summaryMessage.Content().Text) +
+			cut.KeptTokens + overhead
+	}
 
-	// Just in case, get just the last usage info.
-	usage := resp.Response.Usage
-	currentSession.SummaryMessageID = summaryMessage.ID
-	currentSession.CompletionTokens = summaryCompletionTokens(usage, summaryMessage)
-	currentSession.PromptTokens = 0
-	currentSession.EstimatedUsage = usageIsZero(usage)
+	// A preview stops here. The row is staged for display and tracked so it
+	// is removed if the user abandons the preview; hooks, memory decay, and
+	// telemetry wait for acceptance.
+	if !commit {
+		a.pendingPreviews.Set(sessionID, summaryMessage.ID)
+		outcome = fmt.Sprintf("Previewed a checkpoint over %d messages", len(region))
+		return preview, nil
+	}
+
+	applyCheckpointCounters(&currentSession, preview)
 	_, err = a.sessions.Save(genCtx, currentSession)
 	if err != nil {
-		return err
+		return compaction.Preview{}, err
 	}
 	a.hooks.Run(ctx, hooks.Event{Name: hooks.EventPostCompact, SessionID: sessionID, Trigger: trigger})
+
+	outcome = fmt.Sprintf("Compacted %d messages, kept %d verbatim", len(region), cut.Kept)
+	a.eventSessionCompacted(sessionID, len(region), cut.Kept)
+
+	// Memory decays when a checkpoint lands rather than on every turn: this is
+	// the moment that knows the window, and previewing must never mutate what
+	// a later checkpoint would be built from.
+	a.decayMemory(genCtx, sessionID, preview.CheckpointID, preview.DecayBudget)
 
 	// Release the active request before processing queued messages so that
 	// Run() does not see the session as busy.
@@ -1759,12 +2102,123 @@ func (a *sessionAgent) summarize(ctx context.Context, largeModel Model, sessionI
 	// Process any messages that were queued while summarizing.
 	queuedMessages, ok := a.messageQueue.Get(sessionID)
 	if !ok || len(queuedMessages) == 0 {
-		return nil
+		return compaction.Preview{}, nil
 	}
 	firstQueuedMessage := queuedMessages[0]
 	a.messageQueue.Set(sessionID, queuedMessages[1:])
 	_, qErr := a.Run(ctx, firstQueuedMessage)
-	return qErr
+	return compaction.Preview{}, qErr
+}
+
+// applyCheckpointCounters writes the session counters a checkpoint implies.
+// Both commit paths go through it so the adopted figure cannot disagree with
+// the one the preview showed.
+//
+// The prompt counter is the size of the request the session is about to make:
+// the checkpoint, the turns the cut kept, and the measured overhead. The
+// completion counter is then zero by necessity rather than neglect — the
+// checkpoint is the session's last message and already sits inside that prompt.
+// The summarizer's own output used to be recorded here as well, and because
+// every readout (the header percentage, the sidebar context line, `crush
+// session`) adds the two counters together, a compaction that freed most of the
+// window appeared to free almost none of it until the next provider report
+// overwrote the pair.
+//
+// Usage is flagged estimated because the figure describes a request that has not
+// been made, whatever the summarizer's provider reported about its own call.
+// The undo path already re-estimates the same way and marks it.
+func applyCheckpointCounters(current *session.Session, preview compaction.Preview) {
+	if current.SummaryMessageID != preview.CheckpointID {
+		current.PrevSummaryMessageID = current.SummaryMessageID
+		current.PrevSummaryCutMessageID = current.SummaryCutMessageID
+	}
+	current.SummaryMessageID = preview.CheckpointID
+	current.SummaryCutMessageID = preview.CutID
+	current.PromptTokens = preview.PromptTokens
+	current.CompletionTokens = 0
+	current.EstimatedUsage = true
+}
+
+func (a *sessionAgent) decayMemory(ctx context.Context, sessionID, checkpointID string, budget compaction.RenderBudget) {
+	if a.ledger == nil || budget <= 0 {
+		return
+	}
+	if retired, err := a.ledger.Decay(ctx, sessionID, checkpointID, budget); err != nil {
+		slog.Warn("Memory decay failed", "session_id", sessionID, "error", err)
+	} else if retired > 0 {
+		slog.Debug("Memory decayed", "session_id", sessionID, "entries", retired)
+	}
+}
+
+func (a *sessionAgent) clearPendingPreview(sessionID, checkpointID string) {
+	if a.pendingPreviews == nil {
+		return
+	}
+	if cur, ok := a.pendingPreviews.Get(sessionID); ok && cur == checkpointID {
+		a.pendingPreviews.Del(sessionID)
+	}
+}
+
+func (a *sessionAgent) discardPendingPreview(ctx context.Context, sessionID string) {
+	if a.pendingPreviews == nil {
+		return
+	}
+	checkpointID, ok := a.pendingPreviews.Take(sessionID)
+	if !ok || checkpointID == "" {
+		return
+	}
+	if err := a.messages.Delete(ctx, checkpointID); err != nil {
+		slog.Debug("Failed to clean up abandoned preview checkpoint", "session_id", sessionID, "checkpoint_id", checkpointID, "error", err)
+	}
+}
+
+// ConfirmSummarize adopts a previewed checkpoint, which is the moment the
+// session's older turns stop being sent.
+func (a *sessionAgent) ConfirmSummarize(ctx context.Context, sessionID string, preview compaction.Preview) error {
+	if preview.CheckpointID == "" {
+		return errors.New("nothing to accept")
+	}
+	currentSession, err := a.sessions.Get(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("failed to get session: %w", err)
+	}
+	if _, err := a.messages.Get(ctx, preview.CheckpointID); err != nil {
+		return fmt.Errorf("the previewed checkpoint is gone: %w", err)
+	}
+
+	applyCheckpointCounters(&currentSession, preview)
+	if _, err := a.sessions.Save(ctx, currentSession); err != nil {
+		return fmt.Errorf("failed to save session: %w", err)
+	}
+	a.clearPendingPreview(sessionID, preview.CheckpointID)
+
+	a.hooks.Run(ctx, hooks.Event{Name: hooks.EventPostCompact, SessionID: sessionID, Trigger: compactTriggerManual})
+	a.eventSessionCompacted(sessionID, preview.Replaced, preview.Kept)
+	a.decayMemory(ctx, sessionID, preview.CheckpointID, preview.DecayBudget)
+	slog.Info("Adopted a previewed checkpoint", "session_id", sessionID,
+		"replaced", preview.Replaced, "kept", preview.Kept)
+	return nil
+}
+
+// DiscardSummarize throws away a previewed checkpoint. It refuses a checkpoint
+// the session already points at, since deleting that would silently send the
+// whole raw history again.
+func (a *sessionAgent) DiscardSummarize(ctx context.Context, sessionID, checkpointID string) error {
+	if checkpointID == "" {
+		return errors.New("nothing to discard")
+	}
+	currentSession, err := a.sessions.Get(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("failed to get session: %w", err)
+	}
+	if checkpointID == currentSession.SummaryMessageID || checkpointID == currentSession.PrevSummaryMessageID {
+		return errors.New("the checkpoint is already in use and cannot be discarded")
+	}
+	a.clearPendingPreview(sessionID, checkpointID)
+	if err := a.messages.Delete(ctx, checkpointID); err != nil {
+		return fmt.Errorf("failed to discard the previewed checkpoint: %w", err)
+	}
+	return nil
 }
 
 func (a *sessionAgent) getCacheControlOptions() fantasy.ProviderOptions {
@@ -1830,6 +2284,18 @@ func sessionHeaders(sessionID, affinityHeader string) map[string]string {
 	return headers
 }
 
+// hideAttachmentSecrets returns attachments with the secrets in the text
+// ones hidden, leaving the caller's slice alone.
+func hideAttachmentSecrets(ctx context.Context, attachments []message.Attachment) []message.Attachment {
+	out := slices.Clone(attachments)
+	for i, a := range out {
+		if a.IsText() {
+			out[i].Content = []byte(redact.Secrets(ctx, string(a.Content)))
+		}
+	}
+	return out
+}
+
 func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentCall, modelContext string) (message.Message, error) {
 	if call.Report != nil {
 		return a.messages.Create(ctx, call.SessionID, message.CreateMessageParams{
@@ -1874,6 +2340,7 @@ If not, please feel free to ignore. Again do not mention this message to the use
 	// every tool call to be followed by its results before any other
 	// message, and strict-adjacency providers (e.g. Kimi, DeepSeek) reject
 	// the request otherwise, permanently locking the session.
+	msgs = uniqueToolCallIDs(msgs)
 	knownToolCallIDs := make(map[string]struct{})
 	for _, m := range msgs {
 		if m.Role != message.Assistant {
@@ -2018,25 +2485,258 @@ func filterFileParts(parts []fantasy.MessagePart) []fantasy.MessagePart {
 func (a *sessionAgent) getSessionMessages(ctx context.Context, session session.Session) ([]message.Message, error) {
 	// Read only the tail a compacted session actually sends. The full
 	// transcript can be tens of megabytes on the single shared connection.
-	msgs, err := a.messages.ListFromSummary(ctx, session.ID, session.SummaryMessageID)
+	//
+	// A checkpoint that kept turns verbatim sits after them in creation order
+	// but must be sent before them, so the boundary read is the cut and the
+	// checkpoint is moved back to the front afterwards.
+	boundaryID := session.SummaryMessageID
+	if session.SummaryCutMessageID != "" {
+		boundaryID = session.SummaryCutMessageID
+	}
+	msgs, err := a.messages.ListFromSummary(ctx, session.ID, boundaryID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list messages: %w", err)
 	}
+	if boundaryID == "" {
+		return filterInactiveSummaries(msgs, ""), nil
+	}
 
-	if session.SummaryMessageID != "" {
-		summaryMsgIndex := -1
-		for i, msg := range msgs {
-			if msg.ID == session.SummaryMessageID {
-				summaryMsgIndex = i
-				break
-			}
-		}
-		if summaryMsgIndex != -1 {
-			msgs = msgs[summaryMsgIndex:]
-			msgs[0].Role = message.User
+	summaryIndex, cutIndex := -1, -1
+	for i, msg := range msgs {
+		switch msg.ID {
+		case session.SummaryMessageID:
+			summaryIndex = i
+		case session.SummaryCutMessageID:
+			cutIndex = i
 		}
 	}
-	return msgs, nil
+
+	if session.SummaryCutMessageID == "" {
+		if summaryIndex != -1 {
+			msgs = filterInactiveSummaries(msgs[summaryIndex:], session.SummaryMessageID)
+			msgs[0].Role = message.User
+			return msgs, nil
+		}
+		return filterInactiveSummaries(msgs, ""), nil
+	}
+
+	if summaryIndex == -1 || cutIndex == -1 {
+		// A dangling checkpoint or cut must not silently erase history.
+		all, err := a.messages.List(ctx, session.ID)
+		if err != nil {
+			return nil, err
+		}
+		return filterInactiveSummaries(all, session.SummaryMessageID), nil
+	}
+
+	// The checkpoint is presented as the user turn carrying it, which is how
+	// every earlier summary was shown to the model.
+	checkpoint := msgs[summaryIndex]
+	checkpoint.Role = message.User
+	view := make([]message.Message, 0, len(msgs))
+	view = append(view, checkpoint)
+	for i, msg := range msgs {
+		if i < cutIndex || i == summaryIndex || msg.IsSummaryMessage {
+			continue
+		}
+		view = append(view, msg)
+	}
+	return view, nil
+}
+
+// filterInactiveSummaries drops summary rows that are not the session's active
+// checkpoint (such as abandoned previews or superseded checkpoints) so they
+// are never sent to the model.
+func filterInactiveSummaries(msgs []message.Message, activeSummaryID string) []message.Message {
+	out := make([]message.Message, 0, len(msgs))
+	for _, msg := range msgs {
+		if msg.IsSummaryMessage && msg.ID != activeSummaryID {
+			continue
+		}
+		out = append(out, msg)
+	}
+	return out
+}
+
+// RestoreSummarize undoes the session's most recent compaction.
+//
+// A checkpoint never deletes the text it replaced, so undo is a pointer write
+// rather than a recovery: when a previous checkpoint exists it is restored,
+// otherwise the full transcript comes back. The undone checkpoint row goes
+// away and the prompt counter is re-estimated from the restored view.
+func (a *sessionAgent) RestoreSummarize(ctx context.Context, sessionID string) error {
+	if a.HasPendingWork(sessionID) {
+		return ErrSessionBusy
+	}
+	currentSession, err := a.sessions.Get(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("failed to get session: %w", err)
+	}
+	checkpointID := currentSession.SummaryMessageID
+	if checkpointID == "" {
+		return errors.New("this session has no compaction to undo")
+	}
+
+	if err := a.messages.Delete(ctx, checkpointID); err != nil {
+		return fmt.Errorf("failed to remove the checkpoint: %w", err)
+	}
+	if a.ledger != nil {
+		if _, err := a.ledger.UndoDecay(ctx, sessionID, checkpointID); err != nil {
+			return fmt.Errorf("failed to restore decayed memory: %w", err)
+		}
+	}
+
+	prevID := currentSession.PrevSummaryMessageID
+	prevCutID := currentSession.PrevSummaryCutMessageID
+	if prevID != "" {
+		if _, err := a.messages.Get(ctx, prevID); err != nil {
+			prevID = ""
+			prevCutID = ""
+		}
+	}
+
+	currentSession.SummaryMessageID = prevID
+	currentSession.SummaryCutMessageID = prevCutID
+	currentSession.PrevSummaryMessageID = ""
+	currentSession.PrevSummaryCutMessageID = ""
+
+	msgs, err := a.getSessionMessages(ctx, currentSession)
+	if err != nil {
+		return fmt.Errorf("failed to list messages: %w", err)
+	}
+
+	currentSession.PromptTokens = compaction.EstimateAll(msgs)
+	currentSession.CompletionTokens = 0
+	currentSession.EstimatedUsage = true
+	if _, err := a.sessions.Save(ctx, currentSession); err != nil {
+		return fmt.Errorf("failed to save session: %w", err)
+	}
+
+	slog.Info("Restored a session from its checkpoint",
+		"session_id", sessionID, "messages", len(msgs))
+	return nil
+}
+
+// splitCheckpoint separates a checkpoint already in the session view from the
+// live transcript ahead of it.
+func splitCheckpoint(msgs []message.Message) (previous string, body []message.Message) {
+	if len(msgs) > 0 && msgs[0].IsSummaryMessage {
+		return compaction.Body(msgs[0].Content().Text), msgs[1:]
+	}
+	return "", msgs
+}
+
+// publishSummarizing tells observers that a session is being compacted, and
+// again when it is not. Without the closing event a compaction that fails or
+// is canceled leaves observers showing "summarizing" indefinitely.
+// progressInterval is how often a streaming compaction is allowed to say
+// something. Checkpoint deltas arrive many times a second, and a status line
+// that fast reads as noise and costs a wire event each.
+const progressInterval = 750 * time.Millisecond
+
+// compactionProgress reports how much of a checkpoint has arrived, in the
+// units the budget was set in. Reasoning models spend a long moment thinking
+// before the first token of the checkpoint exists, so the report names that
+// phase rather than claiming zero progress on a job that is clearly running.
+type compactionProgress struct {
+	replaced int
+	goal     int64
+	written  int64
+	last     time.Time
+}
+
+func (p *compactionProgress) advance(n int) string {
+	p.written += int64(n)
+	if time.Since(p.last) < progressInterval {
+		return ""
+	}
+	p.last = time.Now()
+	if p.written == 0 {
+		return fmt.Sprintf("Compacting \u00b7 %d Messages \u00b7 Thinking\u2026", p.replaced)
+	}
+	return fmt.Sprintf(
+		"Compacting \u00b7 %d Messages \u00b7 Checkpoint %s/%s Tokens",
+		p.replaced,
+		humanTokens(compaction.TokensForChars(p.written)),
+		humanTokens(p.goal),
+	)
+}
+
+func humanTokens(n int64) string {
+	if n < 1000 {
+		return strconv.FormatInt(n, 10)
+	}
+	// Upper case, to match the context meter: the same number should never
+	// appear two ways on one screen.
+	return strings.Replace(fmt.Sprintf("%.1fK", float64(n)/1000), ".0K", "K", 1)
+}
+
+func (a *sessionAgent) publishSummarizing(sessionID, title string, done bool, progress string) {
+	if a.notify == nil {
+		return
+	}
+	a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
+		SessionID:    sessionID,
+		SessionTitle: title,
+		Type:         notify.TypeSummarizing,
+		Done:         done,
+		Progress:     progress,
+	})
+}
+
+// compactionOptions returns the configured compaction options, or nil when
+// the agent has no config store.
+func (a *sessionAgent) compactionOptions() *config.CompactionOptions {
+	if a.cfg == nil {
+		return nil
+	}
+	cfg := a.cfg.Config()
+	if cfg == nil || cfg.Options == nil {
+		return nil
+	}
+	return cfg.Options.Compaction
+}
+
+// compactionPolicy is the checkpoint policy in force for a model with the
+// given context window. The window is a caller argument rather than agent
+// state because an agent's model can change underneath it.
+func (a *sessionAgent) compactionPolicy(contextWindow int64) compaction.Policy {
+	var configured int64
+	if opts := a.compactionOptions(); opts != nil {
+		configured = int64(opts.TailTokens)
+	}
+	p := compaction.DefaultPolicy
+	p.KeepRecentTokens = compaction.TailBudget(contextWindow, configured)
+	return p
+}
+
+// prunePolicy is the tool-output pruning policy in force for a model with the
+// given context window. Pruning is enabled unless the config says otherwise,
+// matching other tri-state options.
+func (a *sessionAgent) prunePolicy(contextWindow int64) compaction.PrunePolicy {
+	var configuredTail int64
+	if opts := a.compactionOptions(); opts != nil {
+		configuredTail = int64(opts.TailTokens)
+	}
+
+	p := compaction.PrunePolicyForWindow(contextWindow, configuredTail)
+	if opts := a.compactionOptions(); opts != nil && opts.PruneToolResults != nil {
+		p.Disabled = !*opts.PruneToolResults
+	}
+	return p
+}
+
+// compactionTranscriptDir is where displaced transcript regions are kept, or
+// "" when the session has no data directory to keep them in.
+func (a *sessionAgent) compactionTranscriptDir() string {
+	if a.cfg == nil {
+		return ""
+	}
+	cfg := a.cfg.Config()
+	if cfg == nil || cfg.Options == nil {
+		return ""
+	}
+	return compaction.TranscriptDir(cfg.Options.DataDirectory)
 }
 
 // hasUserTextMessage reports whether any user message in msgs contains
@@ -2053,6 +2753,22 @@ func hasUserTextMessage(msgs []message.Message) bool {
 		}
 	}
 	return false
+}
+
+// titleProviderOptions returns the provider_options the user configured for
+// model, so a title call honors them (e.g. turning thinking off) without
+// picking up the reasoning settings a normal run adds. Nil when the agent
+// has no config store.
+func (a *sessionAgent) titleProviderOptions(model Model) fantasy.ProviderOptions {
+	if a.cfg == nil {
+		return nil
+	}
+	cfg := a.cfg.Config()
+	if cfg == nil {
+		return nil
+	}
+	providerCfg, _ := cfg.Providers.Get(model.ModelCfg.Provider)
+	return userProviderOptions(model, providerCfg)
 }
 
 // GenerateTitle generates a session title based on the initial prompt.
@@ -2134,9 +2850,12 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 		systemPromptPrefix = attempt.model.SystemPromptPrefix
 		agent := newAgent(attempt.model.Model, titlePrompt, tok)
 		// The small and large models may sit on different providers, so
-		// each attempt carries its own provider's session headers.
-		streamCall.Headers = sessionHeaders(sessionID, attempt.model.SessionAffinityHeader)
-		resp, err = agent.Stream(ctx, streamCall)
+		// each attempt carries its own provider's session headers and
+		// provider options.
+		call := streamCall
+		call.Headers = sessionHeaders(sessionID, attempt.model.SessionAffinityHeader)
+		call.ProviderOptions = a.titleProviderOptions(attempt.model)
+		resp, err = agent.Stream(ctx, call)
 		if err == nil && resp.Response.FinishReason != fantasy.FinishReasonLength {
 			model = attempt.model
 			slog.Debug("Generated title with " + attempt.name + " model")
@@ -2402,13 +3121,6 @@ func updateSessionTokenCounters(session *session.Session, usage fantasy.Usage) {
 	}
 }
 
-func summaryCompletionTokens(usage fantasy.Usage, summaryMessage message.Message) int64 {
-	if usage.OutputTokens != 0 {
-		return usage.OutputTokens
-	}
-	return approxTokenCount(summaryMessage.Content().Text) + approxTokenCount(summaryMessage.ReasoningContent().String())
-}
-
 func (a *sessionAgent) Cancel(sessionID string) {
 	// Serialize against the dispatch handoff in Run so the accepted ->
 	// (cancel-on-entry | queued | active) transition is atomic against
@@ -2513,6 +3225,13 @@ func (a *sessionAgent) CancelAll() {
 	if !a.titles.wait(time.Until(deadline)) {
 		slog.Warn("Gave up waiting for session title generation to finish")
 	}
+	if a.pendingPreviews != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		for sessionID := range a.pendingPreviews.Seq2() {
+			a.discardPendingPreview(cleanupCtx, sessionID)
+		}
+	}
 }
 
 // IsBusy reports whether any session has an active or accepted run.
@@ -2584,6 +3303,11 @@ func (a *sessionAgent) convertToToolResult(result fantasy.ToolResultContent) mes
 		Name:       result.ToolName,
 		Metadata:   result.ClientMetadata,
 	}
+	var metadata struct {
+		Outcome message.ToolResultOutcome `json:"outcome"`
+	}
+	_ = json.Unmarshal([]byte(result.ClientMetadata), &metadata)
+	baseResult.Outcome = metadata.Outcome
 
 	switch result.Result.GetType() {
 	case fantasy.ToolResultContentTypeText:
@@ -2733,9 +3457,36 @@ func (a *sessionAgent) workaroundProviderMediaLimitations(messages []fantasy.Mes
 }
 
 // buildSummaryPrompt constructs the prompt text for session summarization.
-func buildSummaryPrompt(todos []session.Todo) string {
+func buildSummaryPrompt(todos []session.Todo, instructions, previousCheckpoint, transcriptPath, durableMemory string) string {
 	var sb strings.Builder
-	sb.WriteString("Provide a detailed summary of our conversation above.")
+	sb.WriteString("Write the checkpoint for the conversation above.")
+
+	if durableMemory != "" {
+		sb.WriteString("\n\n<recorded_memory>\n")
+		sb.WriteString(durableMemory)
+		sb.WriteString("\n</recorded_memory>\n\n")
+		sb.WriteString("The entries above were recorded as the session happened and are attached to this checkpoint verbatim, so do not restate them. ")
+		sb.WriteString("Use them as the ground truth for decisions and constraints: narrate the current state of the work, the order it happened in, and what the conversation did that the recorded memory does not already carry. ")
+		sb.WriteString("If the conversation above contradicts a recorded entry, say so explicitly rather than quietly following either. ")
+	}
+
+	if instructions != "" {
+		sb.WriteString("\n\n<instructions>\n")
+		sb.WriteString(instructions)
+		sb.WriteString("\n</instructions>\n\n")
+		sb.WriteString("The user asked that this checkpoint emphasize the above. ")
+		sb.WriteString("It changes what to foreground, not what to preserve: every constraint the user stated and every rejected approach still have to survive. ")
+	}
+
+	if previousCheckpoint != "" {
+		sb.WriteString("\n\n<previous_checkpoint>\n")
+		sb.WriteString(previousCheckpoint)
+		sb.WriteString("\n</previous_checkpoint>\n\n")
+		sb.WriteString("A model earlier in this session wrote the checkpoint above, and the messages it replaced are gone. ")
+		sb.WriteString("Carry forward everything in it that still matters, correct anything the conversation above contradicts, and drop only what has clearly been settled. ")
+		sb.WriteString("Do not compress it into a shorter restatement.")
+	}
+
 	if len(todos) > 0 {
 		sb.WriteString("\n\n## Current Todo List\n\n")
 		for _, t := range todos {
@@ -2744,6 +3495,13 @@ func buildSummaryPrompt(todos []session.Todo) string {
 		sb.WriteString("\nInclude these tasks and their statuses in your summary. ")
 		sb.WriteString("Instruct the resuming assistant to use the `todos` tool to continue tracking progress on these tasks.")
 	}
+
+	if transcriptPath != "" {
+		sb.WriteString("\n\nThe full text of the conversation being replaced is saved at:\n\n")
+		sb.WriteString(transcriptPath)
+		sb.WriteString("\n\nDo not copy that transcript into the checkpoint. Record its path so the next model can look something up verbatim, and prefer keeping exact identifiers, error strings, and file paths over paraphrasing them.")
+	}
+
 	return sb.String()
 }
 
@@ -2787,4 +3545,29 @@ func signInAgainMessage(m Model) string {
 	name := cmp.Or(m.ProviderName, m.ModelCfg.Provider)
 	return fmt.Sprintf("Please sign in to %s again. You can also run \"crush login %s --force\".",
 		name, m.ModelCfg.Provider)
+}
+
+// storeReasoningMetadata saves the provider data a finished reasoning block
+// needs to be replayed on later requests.
+func storeReasoningMetadata(msg *message.Message, reasoning fantasy.ReasoningContent) {
+	if anthropicData, ok := reasoning.ProviderMetadata[anthropic.Name]; ok {
+		if meta, ok := anthropicData.(*anthropic.ReasoningOptionMetadata); ok {
+			if meta.Signature != "" {
+				msg.AppendReasoningSignature(meta.Signature)
+			}
+			if meta.RedactedData != "" {
+				msg.AppendRedactedReasoning(meta.RedactedData)
+			}
+		}
+	}
+	if googleData, ok := reasoning.ProviderMetadata[google.Name]; ok {
+		if meta, ok := googleData.(*google.ReasoningMetadata); ok {
+			msg.AppendThoughtSignature(meta.Signature, meta.ToolID)
+		}
+	}
+	if openaiData, ok := reasoning.ProviderMetadata[openai.Name]; ok {
+		if meta, ok := openaiData.(*openai.ResponsesReasoningMetadata); ok {
+			msg.SetReasoningResponsesData(meta)
+		}
+	}
 }

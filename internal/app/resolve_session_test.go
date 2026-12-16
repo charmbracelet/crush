@@ -76,6 +76,8 @@ func (m *mockSessionService) Delete(context.Context, string) error {
 	return nil
 }
 
+func (m *mockSessionService) Close() {}
+
 func (m *mockSessionService) MCPDisabledServers(context.Context) ([]string, error) {
 	return nil, nil
 }

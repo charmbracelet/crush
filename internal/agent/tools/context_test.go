@@ -3,6 +3,9 @@ package tools
 import (
 	"context"
 	"testing"
+
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/stretchr/testify/require"
 )
 
 // Test-specific context key types to avoid collisions
@@ -124,6 +127,36 @@ func TestGetSessionFromContext(t *testing.T) {
 			if got != tt.want {
 				t.Errorf("GetSessionFromContext() = %v, want %v", got, tt.want)
 			}
+		})
+	}
+}
+
+func TestGetRunModelFromContext(t *testing.T) {
+	tests := []struct {
+		name string
+		ctx  context.Context
+		want config.SelectedModel
+	}{
+		{
+			name: "returns the model when present",
+			ctx:  context.WithValue(context.Background(), RunModelContextKey, config.SelectedModel{Provider: "prov", Model: "model"}),
+			want: config.SelectedModel{Provider: "prov", Model: "model"},
+		},
+		{
+			name: "returns zero when not present",
+			ctx:  context.Background(),
+			want: config.SelectedModel{},
+		},
+		{
+			name: "returns zero when wrong type",
+			ctx:  context.WithValue(context.Background(), RunModelContextKey, "not-a-model"),
+			want: config.SelectedModel{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, GetRunModelFromContext(tt.ctx))
 		})
 	}
 }

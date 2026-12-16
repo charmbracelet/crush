@@ -1,7 +1,6 @@
 package keyhint
 
 import (
-	"runtime"
 	"testing"
 
 	"charm.land/bubbles/v2/key"
@@ -9,8 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// setGlyphs forces the label mode for the test and puts the platform default
-// back afterwards.
+// setGlyphs forces the label mode for the test and puts the default back
+// afterwards.
 func setGlyphs(t *testing.T, on bool) {
 	t.Helper()
 	glyphs.Store(on)
@@ -170,7 +169,6 @@ func TestWrapNilFullHelp(t *testing.T) {
 
 func TestConfigure(t *testing.T) {
 	t.Cleanup(func() { Configure(nil) })
-	platformDefault := runtime.GOOS == "darwin"
 	on, off := true, false
 
 	tests := []struct {
@@ -178,10 +176,10 @@ func TestConfigure(t *testing.T) {
 		cfg  *config.Config
 		want bool
 	}{
-		{"nil config", nil, platformDefault},
-		{"nil options", &config.Config{}, platformDefault},
-		{"nil tui options", &config.Config{Options: &config.Options{}}, platformDefault},
-		{"unset option", &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}, platformDefault},
+		{"nil config", nil, false},
+		{"nil options", &config.Config{}, false},
+		{"nil tui options", &config.Config{Options: &config.Options{}}, false},
+		{"unset option", &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}, false},
 		{"option on", &config.Config{Options: &config.Options{TUI: &config.TUIOptions{KeyGlyphs: &on}}}, true},
 		{"option off", &config.Config{Options: &config.Options{TUI: &config.TUIOptions{KeyGlyphs: &off}}}, false},
 	}

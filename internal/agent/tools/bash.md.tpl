@@ -2,8 +2,12 @@ Execute shell commands; long-running commands automatically move to background a
 
 <cross_platform>
 Uses mvdan/sh interpreter (Bash-compatible on all platforms including Windows).
-Use forward slashes for paths: "ls C:/foo/bar" not "ls C:\foo\bar".
-Common shell builtins and core utils available on Windows.
+Always use forward slashes for paths: "ls C:/foo/bar" not "ls C:\foo\bar".
+{{- if .Coreutils }}
+The following coreutils are built in, so they behave the same on every
+platform, including Windows:
+base32|base64|basename|cat|chgrp|chmod|chown|cksum|cmp|comm|compress|cp|csplit|cut|date|dd|diff|dirname|du|env|expand|expr|find|fold|grep|gunzip|gzcat|gzip|head|id|install|join|link|ln|logname|ls|md5sum|mkdir|mktemp|mv|nice|nl|nohup|nproc|od|paste|patch|pr|printenv|readlink|realpath|rm|rmdir|sed|seq|sha1sum|sha224sum|sha256sum|sha384sum|sha512sum|shasum|shuf|sleep|sort|split|stat|strings|sync|tac|tail|tar|tee|time|timeout|touch|tr|truncate|uname|uncompress|unexpand|uniq|unlink|unzip|uudecode|uuencode|wc|which|whoami|xargs|yes|zcat|zip
+{{- end }}
 </cross_platform>
 
 <execution_steps>
@@ -57,6 +61,11 @@ Common shell builtins and core utils available on Windows.
   * File operations
   * Short-lived scripts
 </background_execution>
+
+<interactive_execution>
+- Commands that need a terminal (prompts for input, logins, passwords,
+  confirmations, or full-screen TUIs) belong in the terminal tool, not here.
+</interactive_execution>
 
 <git_message_quality>
 These rules apply whenever creating or updating commit messages, PR titles, or PR bodies:

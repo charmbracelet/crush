@@ -18,7 +18,7 @@
     {
       "id": "prism-core",
       "name": "Prism Core",
-      "pricing": { "input": 1.52432, "output": 4.79072, "cache_hit": 0.283088 },
+      "pricing": { "input": 1.7, "output": 5, "cache_hit": 0.16 },
       "context_window": 1000000,
       "default_max_tokens": 131072,
       "reasoning": { "thinking": "" },
@@ -106,6 +106,23 @@
       "capabilities": { "vision": true, "audio": false }
     },
     {
+      "id": "kimi-k3.1-pro-economy",
+      "name": "Kimi K3.1 Pro (Economy)",
+      "pricing": { "input": 1.5, "output": 7.5, "cache_hit": 0.15 },
+      "context_window": 1048576,
+      "default_max_tokens": 131072,
+      "reasoning": {
+        "thinking": "toggleable",
+        "effort_levels": [
+          { "value": "low", "display": "Low" },
+          { "value": "high", "display": "High" },
+          { "value": "max", "display": "Max" }
+        ],
+        "default_effort_level": "high"
+      },
+      "capabilities": { "vision": true, "audio": false }
+    },
+    {
       "id": "kimi-k3",
       "name": "Kimi K3",
       "pricing": { "input": 3.2664, "output": 16.332, "cache_hit": 0.32664 },
@@ -160,6 +177,23 @@
       "id": "glm-5.3-flash",
       "name": "GLM 5.3 Flash",
       "pricing": { "input": 0.16332, "output": 0.5444, "cache_hit": 0.031575 },
+      "context_window": 1048576,
+      "default_max_tokens": 131072,
+      "reasoning": {
+        "thinking": "toggleable",
+        "effort_levels": [
+          { "value": "low", "display": "Low" },
+          { "value": "high", "display": "High" },
+          { "value": "max", "display": "Max" }
+        ],
+        "default_effort_level": "high"
+      },
+      "capabilities": { "vision": true, "audio": false }
+    },
+    {
+      "id": "glm-5.3-flash-economy",
+      "name": "GLM 5.3 Flash (Economy)",
+      "pricing": { "input": 0.065, "output": 0.21, "cache_hit": 0.0125 },
       "context_window": 1048576,
       "default_max_tokens": 131072,
       "reasoning": {
@@ -344,6 +378,25 @@
         "default_effort_level": "xhigh"
       },
       "capabilities": { "vision": true, "audio": false }
+    },
+    {
+      "id": "ergo-1.0",
+      "name": "Ergo 1.0",
+      "pricing": { "input": 1.1, "output": 3.25, "cache_hit": 0.035 },
+      "context_window": 1048576,
+      "default_max_tokens": 131072,
+      "reasoning": {
+        "thinking": "toggleable",
+        "effort_levels": [
+          { "value": "low", "display": "Low" },
+          { "value": "medium", "display": "Medium" },
+          { "value": "high", "display": "High" },
+          { "value": "xhigh", "display": "X-High" },
+          { "value": "max", "display": "Max" }
+        ],
+        "default_effort_level": "medium"
+      },
+      "capabilities": { "vision": false, "audio": false }
     }
   ]
 }

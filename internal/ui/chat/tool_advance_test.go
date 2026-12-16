@@ -50,7 +50,7 @@ func TestRunningToolWithoutSpinnerBumpsOnlyOnTimerChange(t *testing.T) {
 	// Before anything is rendered, a frame still bumps.
 	require.Equal(t, 1, countBumps(t, item, 1))
 
-	require.Contains(t, ansi.Strip(item.Render(100)), "Waiting for tool response")
+	require.Contains(t, ansi.Strip(item.Render(100)), "took")
 	require.False(t, item.animDrawn, "a running call with complete input draws no spinner")
 
 	// The tool's clock and the turn clock can each tick over at most

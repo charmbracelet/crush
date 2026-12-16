@@ -16,12 +16,12 @@ press <kbd>ctrl+l</kbd> any time to bring the picker back.
 
 ![The first-run model picker](/img/crush/firsttime-model-select.png)
 
-[Hyper][hyper], from Charm, is the official model provider for Crush. It’s
+[Hyper](https://hyper.charm.land), from Charm, is the official model provider for Crush. It’s
 built on open-weight models and is optimized for Crush, with an emphasis on
 high-quality inference. There are subscription and prepaid options, including
 zero data retention (ZDR). It's also GDPR compliant!
 
-[More on Hyper][hyper].
+[More on Hyper](https://hyper.charm.land).
 
 [![Charm Hyper](https://github.com/user-attachments/assets/50875289-7992-454d-9f14-9f790413fb5e)](https://hyper.charm.land)
 
@@ -103,5 +103,3 @@ export HYPER_API_KEY="sk-hyper-xxxxxxxxxxxxxxxxxxxxxxxx"
 
 See [Providers](/providers) for the full story, including
 [local models](/providers/local).
-
-[hyper]: https://hyper.charm.land

@@ -212,7 +212,7 @@ lsp add typescript --command typescript-language-server --args --stdio
 ### hooks
 
 ```bash
-hook add <event> --command CMD [--name NAME] [--matcher REGEX] [--timeout N]
+hook add <event> --command CMD [--name NAME] [--matcher REGEX] [--timeout N] [--on-error allow|deny]
 hook remove <event> [--name NAME]    # alias: rm; without --name clears the event
 ```
 
@@ -242,7 +242,8 @@ option reset <list-key>    # clear a list option back to empty
 ```
 
 - **Boolean keys** (value optional, defaults `true`): `debug`, `debug-lsp`,
-  `auto-lsp`, `progress`.
+  `auto-lsp`, `progress`, `redact-secrets`. `option redact-secrets false`
+  stops hiding API keys, tokens, and passwords from the model.
 - **Boolean keys phrased positively** (stored as the negated field): `metrics`,
   `auto-summarize`, `provider-auto-update`,
   `default-providers`, `subagents`. Example: `option metrics false` disables
@@ -252,13 +253,19 @@ option reset <list-key>    # clear a list option back to empty
   summarizes the conversation once N% of the model's context window is used.
   Unset, Crush summarizes with 20k tokens left on windows over 200k tokens,
   otherwise at 80%. JSON: `options.auto_summarize_threshold`.
+- **Compaction**: `option compaction tail-tokens N` (tokens of recent
+  conversation kept word for word; capped at 25% of the context window, 0 or
+  unset means 15%), `option compaction prune-tool-results BOOL` (default
+  `true`; trims stale tool output once the window is 60% full), and
+  `option compaction observe-memory BOOL` (default `false`; one small-model
+  call per turn). Keys always take a value. JSON: `options.compaction.*`.
 - **Attribution keys**: `attribution-trailer-style` (`none`, `co-authored-by`,
   `assisted-by`) and `attribution-generated-with` (boolean).
 - **UI settings**: `option ui compact BOOL`, `option ui diff unified|split`,
   `option ui transparent BOOL`, `option ui mouse BOOL` (default `true`;
   disable to let the terminal/tmux handle selection, copy/paste, and
   scrolling), `option ui key-glyphs BOOL` (show `ctrl`, `alt`, and `shift`
-  as `⌃`, `⌥`, and `⇧` in key hints; on by default on macOS only),
+  as `⌃`, `⌥`, and `⇧` in key hints; off by default),
   `option ui scrollbar default|always|never`,
   `option ui exit-banner default|compact|none`,
   `option ui timestamps 12h|24h|off` (default `24h`),
@@ -467,13 +474,17 @@ The `$schema` property enables IDE autocomplete but is optional.
 | `permissions deny bash`              | `options.disabled_tools = ["bash"]`                    |
 | `option skill-path ./skills`         | `options.skills_paths = ["./skills"]`                  |
 | `option metrics false`               | `options.disable_metrics = true`                       |
+| `option redact-secrets false`        | `options.redact_secrets = false`                       |
 | `option request-timeout 300`          | `options.request_timeout = 300`                        |
 | `option max-background-jobs 200`     | `options.max_background_jobs = 200`                    |
 | `export AWS_PROFILE=work`            | `env.AWS_PROFILE = "work"`                             |
 | `option prompt coder ./coder.md.tpl` | `options.prompts.coder = "./coder.md.tpl"`             |
+| `option save-plans false`             | `options.save_plans = false`                           |
 | `option cache-warming`                | `options.cache_warming = true`                         |
 | `option cache-warming-interval 240`   | `options.cache_warming_interval = 240`                 |
 | `option auto-summarize-threshold 90`  | `options.auto_summarize_threshold = 90`                |
+| `option compaction tail-tokens 40000` | `options.compaction.tail_tokens = 40000`               |
+| `option compaction observe-memory true` | `options.compaction.observe_memory = true`           |
 | `option attribution-trailer-style none` | `options.attribution.trailer_style = "none"`        |
 | `option attribution-generated-with false` | `options.attribution.generated_with = false`       |
 

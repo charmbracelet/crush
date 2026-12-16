@@ -17,15 +17,21 @@ import (
 )
 
 var (
-	pragmas = map[string]string{
-		"foreign_keys":  "ON",
-		"journal_mode":  "WAL",
-		"page_size":     "4096",
-		"temp_store":    "MEMORY",
-		"cache_size":    "-8000",
-		"synchronous":   "NORMAL",
-		"secure_delete": "ON",
-		"busy_timeout":  "30000",
+	// pragmas are applied to every connection. auto_vacuum comes first
+	// because SQLite only honors it on a database that has no tables yet.
+	// Drivers that apply pragmas in the order given keep that; modernc sorts
+	// its _pragma values, so it takes auto_vacuum as a DSN parameter, which
+	// it applies before them.
+	pragmas = []struct{ name, value string }{
+		{"auto_vacuum", "INCREMENTAL"},
+		{"foreign_keys", "ON"},
+		{"journal_mode", "WAL"},
+		{"page_size", "4096"},
+		{"temp_store", "MEMORY"},
+		{"cache_size", "-8000"},
+		{"synchronous", "NORMAL"},
+		{"secure_delete", "ON"},
+		{"busy_timeout", "30000"},
 	}
 	gooseInitOnce sync.Once
 	gooseInitErr  error
@@ -166,6 +172,13 @@ func Connect(ctx context.Context, dataDir string, opts ...ConnectOption) (*sql.D
 		releaseLock()
 		slog.Error("Failed to initialize goose", "error", err)
 		return nil, fmt.Errorf("failed to initialize goose: %w", err)
+	}
+
+	if err := reconcileRedatedMigrations(ctx, conn); err != nil {
+		conn.Close()
+		releaseLock()
+		slog.Error("Failed to reconcile migrations", "error", err)
+		return nil, fmt.Errorf("failed to reconcile migrations: %w", err)
 	}
 
 	if err := goose.Up(conn, "migrations"); err != nil {

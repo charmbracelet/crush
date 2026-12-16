@@ -104,7 +104,7 @@ last column says what they do on `crush server`.
 | `--debug`, `-d`    | Turns on debug logging for the workspace and for this client. Only the first window counts.         | Turns on debug logging for the server.         |
 | `--data-dir`, `-D` | Where the project's data goes. Only the first window counts.                                        | Doesn't change where projects keep their data. |
 | `--cwd`, `-c`      | The project directory to open.                                                                      | Not used.                                      |
-| `--yolo`, `-y`     | The workspace's permission mode: `-y` for yolo, `-yy` for sysadmin. Only the first window counts.   | Not used.                                      |
+| `--yolo`, `-y`, `--sysadmin` | The workspace's permission mode: `-y` for yolo, `-yy` or `--sysadmin` for sysadmin. Only the first window counts. | Not used. |
 
 "Only the first window counts" means that when a project is already open, the
 workspace keeps the settings it was opened with. See

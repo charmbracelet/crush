@@ -376,8 +376,12 @@ func TestE2E_TwoClientsReceiveSameMessage(t *testing.T) {
 	// streams attach, the detach grace the window after they drop.
 	// The pooled DB connection is only released once the last hold
 	// expires, and Windows cannot remove the temp data directory
-	// while that connection is still open.
-	h.backend.SetCreateGrace(200 * time.Millisecond)
+	// while that connection is still open. The create grace only
+	// has to cover a client's own POST-to-attach gap: A attaches
+	// before B posts, so the dedupe below does not depend on it.
+	// Attaching replaces it with the detach grace, so it adds
+	// nothing to cleanup.
+	h.backend.SetCreateGrace(5 * time.Second)
 	h.backend.SetDetachGrace(200 * time.Millisecond)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -396,13 +400,6 @@ func TestE2E_TwoClientsReceiveSameMessage(t *testing.T) {
 	argsA := args
 	argsA.ClientID = cidA
 	wsRespA := h.postWorkspace(t, argsA)
-
-	argsB := args
-	argsB.ClientID = cidB
-	wsRespB := h.postWorkspace(t, argsB)
-
-	require.Equal(t, wsRespA.ID, wsRespB.ID,
-		"POST /v1/workspaces with the same Path must return the same workspace id")
 
 	// Look up the resulting workspace on the backend so the test
 	// can publish events through its real [app.App] event broker.
@@ -431,8 +428,22 @@ func TestE2E_TwoClientsReceiveSameMessage(t *testing.T) {
 		}
 	})
 
+	// Attach A's stream before B joins. A's claim is then held by a
+	// live stream rather than its create-grace timer, so the
+	// workspace cannot be torn down while B's POST is in flight, no
+	// matter how slow the runner is. Otherwise A's hold expiring
+	// before B's POST arrives makes B create a fresh workspace.
 	evcA, cancelA := h.subscribeSSE(t, ctx, ws.ID, cidA)
 	t.Cleanup(cancelA)
+	h.waitForAttachedOn(t, ws, 1)
+
+	argsB := args
+	argsB.ClientID = cidB
+	wsRespB := h.postWorkspace(t, argsB)
+
+	require.Equal(t, wsRespA.ID, wsRespB.ID,
+		"POST /v1/workspaces with the same Path must return the same workspace id")
+
 	evcB, cancelB := h.subscribeSSE(t, ctx, ws.ID, cidB)
 	t.Cleanup(cancelB)
 

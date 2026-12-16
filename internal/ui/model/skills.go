@@ -291,7 +291,7 @@ func (m *UI) applySkillToggle(msg dialog.ActionToggleSkill) tea.Cmd {
 	if disable {
 		status = "disabled"
 	}
-	return func() tea.Msg {
+	toggle := func() tea.Msg {
 		if msg.Global {
 			if err := m.com.Workspace.SkillSetConfigDisabled(context.TODO(), name, disable); err != nil {
 				return util.NewErrorMsg(err)
@@ -303,4 +303,5 @@ func (m *UI) applySkillToggle(msg dialog.ActionToggleSkill) tea.Cmd {
 		}
 		return util.NewInfoMsg(fmt.Sprintf("Skill %q %s for this repository from the next message", name, status))
 	}
+	return tea.Sequence(toggle, m.loadCustomCommands())
 }

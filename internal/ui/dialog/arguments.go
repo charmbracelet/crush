@@ -237,6 +237,14 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 				case ActionRunMCPPrompt:
 					action.Args = args
 					return action
+				case ActionSummarize:
+					action.Args = args
+					action.Instructions = args[CompactInstructionsArg]
+					return action
+				case ActionPreviewSummarize:
+					action.Args = args
+					action.Instructions = args[CompactInstructionsArg]
+					return action
 				}
 			}
 			a.focusInput(a.focused + 1)
@@ -285,7 +293,15 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// Build fields with label and input.
 	caser := cases.Title(language.English)
 
-	var fields []string
+	// The input line is the prompt, the text and the cursor cell, and the
+	// scrollbar sits beside the fields.
+	const scrollbarWidth, cursorWidth = 1, 1
+
+	// Anchor width to the longest field, capped at maxInputWidth, but keep
+	// enough room for the help line so its hints are not cut off. Every
+	// input then fills that width, so typing uses the whole dialog.
+	width := min(argumentsMinWidth, possibleWidth-scrollbarWidth)
+	labels := make([]string, len(a.arguments))
 	for i, arg := range a.arguments {
 		isFocused := i == a.focused
 
@@ -305,39 +321,34 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			labelStyle = s.Dialog.Arguments.InputLabelFocused
 			markRequiredStyle = s.Dialog.Arguments.InputRequiredMarkFocused
 		}
+		labels[i] = labelStyle.Render(labelText)
 		if arg.Required {
-			labelText += markRequiredStyle.String()
+			labels[i] += markRequiredStyle.String()
+		} else {
+			// Required arguments are marked, so silence reads as "you must
+			// fill this in" on every field that happens to be optional.
+			labels[i] += " " + s.Dialog.Arguments.InputLabelBlurred.Render("optional")
 		}
-		label := labelStyle.Render(labelText)
 
-		labelWidth := lipgloss.Width(labelText)
-		placeholderWidth := lipgloss.Width(a.inputs[i].Placeholder)
-
-		// The input line is the prompt, the text and the cursor cell,
-		// and the scrollbar sits beside it, so the text gets what is
-		// left of the content width after those.
-		const scrollbarWidth, cursorWidth = 1, 1
-		roomWidth := possibleWidth - scrollbarWidth - lipgloss.Width(a.inputs[i].Prompt) - cursorWidth
-		inputWidth := max(placeholderWidth, labelWidth, minInputWidth)
+		promptWidth := lipgloss.Width(a.inputs[i].Prompt)
+		roomWidth := possibleWidth - scrollbarWidth - promptWidth - cursorWidth
+		inputWidth := max(lipgloss.Width(a.inputs[i].Placeholder), lipgloss.Width(labels[i]), minInputWidth)
 		inputWidth = max(1, min(inputWidth, roomWidth, maxInputWidth))
+		width = max(width, lipgloss.Width(labels[i]), promptWidth+inputWidth+cursorWidth)
+	}
+
+	fields := make([]string, len(a.arguments))
+	for i := range a.arguments {
+		inputWidth := max(1, width-lipgloss.Width(a.inputs[i].Prompt)-cursorWidth)
 		if inputWidth != a.inputs[i].Width() {
 			a.inputs[i].SetWidth(inputWidth)
 			a.inputs[i].SetCursor(a.inputs[i].Position())
 		}
-
-		inputLine := a.inputs[i].View()
-
-		field := lipgloss.JoinVertical(lipgloss.Left, label, inputLine, "")
-		fields = append(fields, field)
+		fields[i] = lipgloss.JoinVertical(lipgloss.Left, labels[i], a.inputs[i].View(), "")
 	}
 
 	renderedFields := lipgloss.JoinVertical(lipgloss.Left, fields...)
-
-	// Anchor width to the longest field, capped at maxInputWidth, but
-	// keep enough room for the help line so its hints are not cut off.
-	const scrollbarWidth = 1
-	width := lipgloss.Width(renderedFields)
-	width = max(width, min(argumentsMinWidth, possibleWidth-scrollbarWidth))
+	width = max(width, lipgloss.Width(renderedFields))
 	height := lipgloss.Height(renderedFields)
 
 	// Use standard header

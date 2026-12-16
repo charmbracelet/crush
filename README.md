@@ -24,7 +24,7 @@
   failures, webhooks, and more, acting on them without you typing a thing
 - **Works Everywhere:** first-class support in every terminal on macOS, Linux,
   Windows (PowerShell and WSL), Android, FreeBSD, OpenBSD, and NetBSD
-- **Industrial Grade:** built on the Charm ecosystem, powering 25k+
+- **Industrial Grade:** built on the Charm ecosystem, powering 40k+
   applications, from leading open source projects to business-critical
   infrastructure
 
@@ -91,8 +91,8 @@ Everything else lives at [crush.charm.land](https://crush.charm.land):
 - [Plugins](https://crush.charm.land/plugins/index): add providers and tools
   with a Bash script
 - [Advanced](https://crush.charm.land/advanced/sessions): sessions, logging,
-  metrics, and provider updates
-- [Server](https://crush.charm.land/server/index): client/server mode and its
+  metrics, provider updates, and secret redaction
+- [Server](https://crush.charm.land/server): client/server mode and its
   HTTP API
 - [Reference](https://crush.charm.land/reference/cli): CLI and environment
   variables
@@ -108,8 +108,9 @@ needs an update?
 Crush’s default model listing is managed in
 [Catwalk](https://github.com/charmbracelet/catwalk), a community-supported, open
 source repository of Crush-compatible models, and you’re welcome to contribute.
+You can browse the catalog online on [catwalk.charm.land](https://catwalk.charm.land/).
 
-<a href="https://github.com/charmbracelet/catwalk"><img width="174" height="174" alt="Catwalk Badge" src="https://github.com/user-attachments/assets/95b49515-fe82-4409-b10d-5beb0873787d" /></a>
+<a href="https://github.com/charmbracelet/catwalk"><img width="174" height="174" alt="Catwalk Badge" src="https://github.com/user-attachments/assets/9e5bb360-218d-4f87-905c-3d8515fcab0a" /></a>
 
 ## Contributing
 

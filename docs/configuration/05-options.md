@@ -14,8 +14,9 @@ Usage:
   option [command]
 
 Available Commands:
-  reset     Clear every value from a list option
-  ui        Configure terminal UI behavior
+  reset       Clear every value from a list option
+  ui          Configure terminal UI behavior
+  compaction  Configure how sessions are compacted
 
 Boolean Keys:
   debug                          enable debug logging
@@ -26,6 +27,10 @@ Boolean Keys:
                                  Crush dialog instead of an external
                                  pinentry program; never modifies GPG or
                                  git configuration (default true)
+  save-plans                     save finished plans to .crush/plans
+                                 (default true)
+  redact-secrets                 hide API keys, tokens, and passwords from
+                                 the model (default true)
   cache-warming                  keep the prompt cache warm during long tool
                                  runs (default false)
   metrics                        send anonymous usage metrics
@@ -42,7 +47,8 @@ String Keys:
   notifications string             notification style: auto, native, osc, bell,
                                    or disabled
   coreutils string                 core utilities used by shell commands:
-                                   turtle, system, auto, or off (default auto)
+                                   turtle, system, auto, or off (default
+                                   turtle)
   default-mode string              mode Crush starts in: normal, yolo,
                                    sysadmin, or plan (default normal)
   attribution-trailer-style string attribution trailer: none, co-authored-by,
@@ -105,6 +111,9 @@ A few details worth knowing:
 - `subagents false` removes the tools agents use to start and manage other
   agents (`agent`, `agent_dispatch`, `agent_send`, `agent_status`,
   `agent_stop`, and `agentic_fetch`).
+- `redact-secrets false` sends tool output, `!` commands, and attachments to
+  the model without hiding the secrets in them. See
+  [Secret Redaction](/advanced/secret-redaction).
 - `default-providers false` ignores every built-in provider, so each provider
   must be fully defined in your config, with its base URL, models, and API key.
 - `data-directory` is resolved against the working directory when it's
@@ -118,6 +127,7 @@ A few details worth knowing:
   Without it, Crush summarizes when 20k tokens are left on windows larger
   than 200k tokens, and at 80% on smaller ones. It has no effect when
   `auto-summarize` is off.
+- To tune what a compaction keeps, see [`option compaction`](#option-compaction).
 - For `export`ed variables, see [Environment variables](#environment-variables).
 
 ## In crush.json
@@ -133,6 +143,8 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option auto-lsp`                    | `options.auto_lsp`                          |
 | `option progress`                    | `options.progress`                          |
 | `option pinentry-integrated`         | `options.pinentry_integrated`               |
+| `option save-plans`                 | `options.save_plans`                        |
+| `option redact-secrets`              | `options.redact_secrets`                    |
 | `option cache-warming`               | `options.cache_warming`                     |
 | `option metrics false`               | `options.disable_metrics: true`             |
 | `option auto-summarize false`        | `options.disable_auto_summarize: true`      |
@@ -151,6 +163,9 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option pinentry-cache-timeout`      | `options.pinentry_cache_timeout`            |
 | `option cache-warming-interval`      | `options.cache_warming_interval`            |
 | `option auto-summarize-threshold`    | `options.auto_summarize_threshold`          |
+| `option compaction tail-tokens`      | `options.compaction.tail_tokens`            |
+| `option compaction prune-tool-results` | `options.compaction.prune_tool_results`   |
+| `option compaction observe-memory`   | `options.compaction.observe_memory`         |
 | `option context-path`                | `options.context_paths`                     |
 | `option global-context-path`         | `options.global_context_paths`              |
 | `option skill-path`                  | `options.skills_paths`                      |
@@ -174,12 +189,12 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 Select which implementation of the Unix core utilities Crush's shell runs
 for commands like `ls`, `find`, or `sed`.
 
-- `turtle`: always run
+- `turtle` (default): always run
   [`charm.land/turtle`](https://github.com/charmbracelet/turtle)'s
   implementations.
 - `system`: prefer the system utilities found in PATH, falling back to
   Turtle when one is missing.
-- `auto` (default): Turtle on Windows, the system utilities elsewhere.
+- `auto`: Turtle on Windows, the system utilities elsewhere.
 - `off`: skip the coreutils middleware entirely, so every core utility
   resolves through the host system.
 
@@ -209,7 +224,7 @@ Select the mode Crush starts in.
 - `yolo`: skip permission prompts; dangerous commands stay blocked. Same as
   `-y`.
 - `sysadmin`: skip permission prompts and allow dangerous commands too.
-  Same as `-yy`.
+  Same as `-yy` or `--sysadmin`.
 - `plan`: start with the planning agent. New sessions start in plan mode
   too.
 
@@ -227,13 +242,14 @@ option default-mode plan
 
 </code-group>
 
-The `-y` and `-yy` flags take precedence over the configured mode, and
-`--normal` brings back permission prompts for one launch when the configured
-mode is `yolo` or `sysadmin`. The configured mode only shapes interactive
-sessions: `crush run` always codes, and skips the dangerous command block
-list only when `-yy` is given. In client/server mode a project the server
-already has open keeps the mode it is running in. To change which commands
-count as dangerous, see [Permissions](/configuration/permissions#shell-commands).
+The `-y`, `-yy`, and `--sysadmin` flags take precedence over the configured
+mode, and `--normal` brings back permission prompts for one launch when the
+configured mode is `yolo` or `sysadmin`. The configured mode only shapes
+interactive sessions: `crush run` always codes, and skips the dangerous
+command block list only when `-yy` or `--sysadmin` is given. In client/server
+mode a project the server already has open keeps the mode it is running in.
+To change which commands count as dangerous, see
+[Permissions](/configuration/permissions#shell-commands).
 
 #### `option reset`
 
@@ -254,6 +270,54 @@ Available Keys:
 
 `option reset` is most useful after a `source`, to drop values a shared base
 config added. See [Composing configs](/configuration#composing-configs).
+
+#### `option compaction`
+
+Tune what Crush keeps when it compacts a long session into a checkpoint.
+
+```text
+Usage:
+  option compaction <key> <value>
+
+Available Keys:
+  tail-tokens int               tokens of the most recent conversation a
+                                compaction keeps word for word instead of
+                                summarizing; capped at 25% of the model's
+                                context window, 0 keeps the default (15% of
+                                the window)
+  prune-tool-results bool       once the context window is 60% full, replace
+                                the output of older tool calls with a
+                                one-line note naming what ran; stored history
+                                is never changed (default true)
+  observe-memory bool           record the session's decisions and
+                                constraints after each turn and keep them
+                                word for word beside every checkpoint; costs
+                                one small-model call per turn (default false)
+```
+
+Like `option ui`, `option compaction` keys always take a value.
+
+<code-group>
+
+```bash title="crushrc"
+option compaction tail-tokens 40000
+option compaction prune-tool-results false
+option compaction observe-memory true
+```
+
+```json title="crush.json"
+{
+  "options": {
+    "compaction": {
+      "tail_tokens": 40000,
+      "prune_tool_results": false,
+      "observe_memory": true
+    }
+  }
+}
+```
+
+</code-group>
 
 #### Environment variables
 
@@ -309,10 +373,7 @@ Available Keys:
                                 set it when running over SSH or when a Nerd
                                 Font is installed but not used by the terminal
   key-glyphs bool               show ctrl, alt, and shift as glyphs (⌃ ⌥ ⇧)
-                                in key hints: true forces glyphs on, false
-                                forces them off, and unset keeps the
-                                platform default (glyphs on macOS, spelled
-                                out elsewhere)
+                                in key hints (default: false)
   scrollbar string              control chat scrollbar visibility: default,
                                 always, or never
   exit-banner default|compact|none

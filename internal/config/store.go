@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -704,7 +705,7 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 
 	switch v := apiKey.(type) {
 	case string:
-		if err := s.SetConfigField(scope, fmt.Sprintf("providers.%s.api_key", providerID), v); err != nil {
+		if err := s.SetConfigField(scope, ProviderPath(providerID, "api_key"), v); err != nil {
 			return fmt.Errorf("failed to save api key to config file: %w", err)
 		}
 		setKeyOrToken = func() {
@@ -726,20 +727,20 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 		if providerID == string(catwalk.InferenceProviderOpenAI) {
 			// Either OAuth or an API key, never both: the new key
 			// leaves nothing usable on the ChatGPT side behind.
-			if err := s.RemoveConfigField(scope, fmt.Sprintf("providers.%s.oauth", providerID)); err != nil {
+			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "oauth")); err != nil {
 				return err
 			}
-			if err := s.RemoveConfigField(scope, fmt.Sprintf("providers.%s.chatgpt_models", providerID)); err != nil {
+			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "chatgpt_models")); err != nil {
 				return err
 			}
 		}
 		if providerID == string(catwalk.InferenceProviderXAI) {
 			// Either OAuth or an API key, never both: the new key
 			// leaves nothing usable on the Grok side behind.
-			if err := s.RemoveConfigField(scope, fmt.Sprintf("providers.%s.oauth", providerID)); err != nil {
+			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "oauth")); err != nil {
 				return err
 			}
-			if err := s.RemoveConfigField(scope, fmt.Sprintf("providers.%s.grok_models", providerID)); err != nil {
+			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "grok_models")); err != nil {
 				return err
 			}
 		}
@@ -750,10 +751,10 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 		// obtained interactively — which would silently invalidate the
 		// login they only just completed.
 		fields := map[string]any{
-			fmt.Sprintf("providers.%s.oauth", providerID): v,
+			ProviderPath(providerID, "oauth"): v,
 		}
 		if providerID != string(catwalk.InferenceProviderOpenAI) {
-			fields[fmt.Sprintf("providers.%s.api_key", providerID)] = v.AccessToken
+			fields[ProviderPath(providerID, "api_key")] = v.AccessToken
 		}
 		if err := s.withRefreshLock(providerID, func() error {
 			return s.SetConfigFields(scope, fields)
@@ -763,7 +764,7 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 		if providerID == string(catwalk.InferenceProviderOpenAI) {
 			// Either OAuth or an API key, never both: the login retires
 			// any key that came before it.
-			if err := s.RemoveConfigField(scope, fmt.Sprintf("providers.%s.api_key", providerID)); err != nil {
+			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "api_key")); err != nil {
 				return err
 			}
 		}
@@ -1309,10 +1310,10 @@ func (s *ConfigStore) writeTokenFields(scope Scope, providerID string, token *oa
 // manually entered API key can coexist with the ChatGPT login.
 func tokenFields(providerID string, token *oauth.Token) map[string]any {
 	fields := map[string]any{
-		fmt.Sprintf("providers.%s.oauth", providerID): token,
+		ProviderPath(providerID, "oauth"): token,
 	}
 	if providerID != string(catwalk.InferenceProviderOpenAI) {
-		fields[fmt.Sprintf("providers.%s.api_key", providerID)] = token.AccessToken
+		fields[ProviderPath(providerID, "api_key")] = token.AccessToken
 	}
 	return fields
 }
@@ -1644,7 +1645,8 @@ func (s *ConfigStore) refreshLockPath(providerID string) string {
 	// A --clean start shares the lock of the sessions its logins came from.
 	dir := filepath.Join(filepath.Dir(cmp.Or(cleanLoginsPath(), s.globalDataPath)), "locks")
 	_ = os.MkdirAll(dir, 0o755)
-	return filepath.Join(dir, fmt.Sprintf("%s.refresh.lock", providerID))
+	// Escaped so an ID with a slash, colon, or dots stays one valid file name in dir.
+	return filepath.Join(dir, url.QueryEscape(providerID)+".refresh.lock")
 }
 
 // applyToken installs token as the provider's live credential.
@@ -1744,7 +1746,7 @@ func (s *ConfigStore) loadTokenFromDisk(scope Scope, providerID string) (*oauth.
 		return nil, fmt.Errorf("config file %s is not valid JSON", path)
 	}
 
-	oauthKey := fmt.Sprintf("providers.%s.oauth", providerID)
+	oauthKey := ProviderPath(providerID, "oauth")
 	oauthResult := gjson.Get(string(data), oauthKey)
 	if !oauthResult.Exists() {
 		return nil, nil

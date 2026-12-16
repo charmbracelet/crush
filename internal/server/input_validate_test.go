@@ -67,10 +67,10 @@ func TestConfigHandlersRejectUnknownScope(t *testing.T) {
 		body func(config.Scope) any
 	}{
 		"set": {c.handlePostWorkspaceConfigSet, func(s config.Scope) any {
-			return proto.ConfigSetRequest{Scope: s, Key: "k", Value: "v"}
+			return proto.ConfigSetRequest{Scope: s, Key: "options.tui.mouse", Value: true}
 		}},
 		"remove": {c.handlePostWorkspaceConfigRemove, func(s config.Scope) any {
-			return proto.ConfigRemoveRequest{Scope: s, Key: "k"}
+			return proto.ConfigRemoveRequest{Scope: s, Key: "options.tui.mouse"}
 		}},
 		"model": {c.handlePostWorkspaceConfigModel, func(s config.Scope) any {
 			return proto.ConfigModelRequest{Scope: s, ModelType: config.SelectedModelTypeLarge}

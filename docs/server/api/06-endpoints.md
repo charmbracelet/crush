@@ -24,18 +24,30 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 
 ### Workspaces
 
-| Method   | Path                   | What it does                                                         |
-| -------- | ---------------------- | -------------------------------------------------------------------- |
-| `GET`    | `/v1/workspaces`       | Lists open workspaces.                                               |
-| `POST`   | `/v1/workspaces`       | Opens a workspace, or returns the one already open at that path.     |
-| `GET`    | `/v1/workspaces/{id}`  | Returns one workspace.                                               |
-| `DELETE` | `/v1/workspaces/{id}`  | Releases your claim on a workspace. Needs `client_id`.               |
-| `GET`    | `{id}/events`          | The event stream. Needs `client_id`.                                 |
-| `POST`   | `{id}/current-session` | Tells the server which session you're looking at. Needs `client_id`. |
-| `GET`    | `{id}/config`          | The workspace's resolved config.                                     |
-| `GET`    | `{id}/providers`       | The providers available in the workspace.                            |
-| `GET`    | `{id}/messages/user`   | The user's messages from every session.                              |
-| `GET`    | `{id}/git/branch`      | The project's current Git branch.                                    |
+| Method   | Path                              | What it does                                                            |
+| -------- | --------------------------------- | ----------------------------------------------------------------------- |
+| `GET`    | `/v1/workspaces`                  | Lists open workspaces.                                                  |
+| `POST`   | `/v1/workspaces`                  | Opens a workspace, or returns the one already open at that path.        |
+| `GET`    | `/v1/workspaces/{id}`             | Returns one workspace.                                                  |
+| `DELETE` | `/v1/workspaces/{id}`             | Releases your claim on a workspace. Needs `client_id`.                  |
+| `GET`    | `{id}/events`                     | The event stream. Needs `client_id`.                                    |
+| `POST`   | `{id}/current-session`            | Tells the server which session you're looking at. Needs `client_id`.    |
+| `GET`    | `{id}/config`                     | The workspace's resolved config, with secrets redacted.                 |
+| `GET`    | `{id}/providers`                  | The providers available in the workspace.                               |
+| `GET`    | `{id}/providers/{provider}/usage` | The quota a provider's plan reports, read with the server's credential. |
+| `GET`    | `{id}/hyper/credits`              | The remaining Hyper credits, read with the server's credential.         |
+| `GET`    | `{id}/messages/user`              | The user's messages from every session.                                 |
+| `GET`    | `{id}/git/branch`                 | The project's current Git branch.                                       |
+
+`providers/{provider}/usage` returns `404` when the provider is unknown,
+disabled, or declares no usage endpoint, and `502` when the provider's own
+report fails. Percent-encode the provider ID in the path, so `lm/studio` is
+`lm%2Fstudio`.
+
+Servers older than these two routes answer them with the router's plain-text
+`404` rather than a JSON error. Crush clients read that as "no figure
+available" and keep showing the last one, so a newer client on an older
+server just goes without the usage meter and Hyper balance.
 
 ### Sessions
 
@@ -103,15 +115,38 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 
 ### Config
 
-| Method | Path                         | What it does                        |
-| ------ | ---------------------------- | ----------------------------------- |
-| `POST` | `{id}/config/set`            | Sets a config field.                |
-| `POST` | `{id}/config/remove`         | Removes a config field.             |
-| `POST` | `{id}/config/model`          | Sets the preferred model.           |
-| `POST` | `{id}/config/compact`        | Turns compact mode on or off.       |
-| `POST` | `{id}/config/provider-key`   | Sets a provider's API key.          |
-| `POST` | `{id}/config/import-copilot` | Imports GitHub Copilot credentials. |
-| `POST` | `{id}/config/refresh-oauth`  | Refreshes a provider's OAuth token. |
+| Method | Path                         | What it does                                                           |
+| ------ | ---------------------------- | ---------------------------------------------------------------------- |
+| `POST` | `{id}/config/set`            | Sets one of the preferences listed below. Any other key returns `403`. |
+| `POST` | `{id}/config/remove`         | Removes one of the keys listed below. Any other key returns `403`.     |
+| `POST` | `{id}/config/model`          | Sets the preferred model.                                              |
+| `POST` | `{id}/config/compact`        | Turns compact mode on or off.                                          |
+| `POST` | `{id}/config/provider-key`   | Sets a provider's API key.                                             |
+| `POST` | `{id}/config/import-copilot` | Imports GitHub Copilot credentials.                                    |
+| `POST` | `{id}/config/refresh-oauth`  | Refreshes a provider's OAuth token.                                    |
+
+`config/set` accepts only these keys:
+
+- `options.default_mode`
+- `options.notifications`
+- `options.tui.active_theme`
+- `options.tui.mouse`
+- `options.tui.transparent`
+
+`config/remove` accepts those keys too, and a provider's login fields, which
+is how logging out works: `providers.<id>.api_key`, `providers.<id>.oauth`,
+`providers.<id>.chatgpt_models`, and `providers.<id>.grok_models`.
+
+Anything else, such as a provider's `base_url`, headers, or usage endpoint,
+MCP and LSP commands, hooks, or `env`, can send a credential somewhere or run
+a command on the server, so it can only be changed in the server's own config
+files.
+
+A provider ID can hold any characters. In a `config/remove` key, put a
+backslash before any `\`, `.`, `*`, `?`, `|`, `#`, or `@` in the ID, so the
+key for `my.provider` is `providers.my\.provider.api_key`.
+`config/provider-key` and `config/refresh-oauth` take the ID as is and return
+`400` only when it is empty.
 
 ### Project
 

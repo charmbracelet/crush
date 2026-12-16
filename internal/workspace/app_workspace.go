@@ -8,7 +8,9 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/agent"
+	"github.com/charmbracelet/crush/internal/agent/hyper"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/commands"
@@ -18,7 +20,6 @@ import (
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pinentry"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -28,6 +29,7 @@ import (
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/sshaskpass"
+	"github.com/charmbracelet/crush/internal/usage"
 )
 
 // AppWorkspace implements the Workspace interface by delegating
@@ -494,12 +496,31 @@ func (w *AppWorkspace) RemoveConfigField(scope config.Scope, key string) error {
 	return w.store.RemoveConfigField(scope, key)
 }
 
-func (w *AppWorkspace) ImportCopilot() (*oauth.Token, bool) {
-	return w.store.ImportCopilot()
+func (w *AppWorkspace) ImportCopilot() bool {
+	_, ok := w.store.ImportCopilot()
+	return ok
 }
 
 func (w *AppWorkspace) RefreshOAuthToken(ctx context.Context, scope config.Scope, providerID string) error {
 	return w.store.RefreshOAuthToken(ctx, scope, providerID)
+}
+
+func (w *AppWorkspace) ProviderUsage(ctx context.Context, providerID string) ([]usage.Meter, error) {
+	meters, _, err := w.store.ProviderUsage(ctx, providerID)
+	return meters, err
+}
+
+func (w *AppWorkspace) HyperCredits(ctx context.Context) (*int, bool, error) {
+	credits, ok, _, err := w.store.HyperCredits(ctx)
+	return credits, ok, err
+}
+
+func (w *AppWorkspace) HyperBalance() *int {
+	return hyper.Balance()
+}
+
+func (w *AppWorkspace) KnownProviders() ([]catwalk.Provider, error) {
+	return config.Providers(w.store.Config())
 }
 
 // -- Project lifecycle --

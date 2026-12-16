@@ -224,6 +224,19 @@ func (c *ProviderConfig) UsesOAuth() bool {
 	return c != nil && c.Auth.IsOAuth()
 }
 
+// redacted returns a copy of c with its credentials replaced; Auth is kept because clients run the sign-in flow themselves.
+func (c ProviderConfig) redacted() ProviderConfig {
+	c.APIKey = oauth.RedactSecret(c.APIKey)
+	c.OAuthToken = c.OAuthToken.Redacted()
+	c.ExtraHeaders = redactMap(c.ExtraHeaders)
+	if c.Catalog != nil {
+		catalog := *c.Catalog
+		catalog.Headers = redactMap(catalog.Headers)
+		c.Catalog = &catalog
+	}
+	return c
+}
+
 type MCPType string
 
 const (
@@ -345,6 +358,15 @@ func (m MCPConfig) isOrphanedToken() bool {
 	return m.Type == "" && m.Command == "" && m.URL == "" && m.OAuthToken != nil
 }
 
+// redacted returns a copy of m with its secrets replaced.
+func (m MCPConfig) redacted() MCPConfig {
+	m.Env = redactMap(m.Env)
+	m.Headers = redactMap(m.Headers)
+	m.OAuthClientSecret = oauth.RedactSecret(m.OAuthClientSecret)
+	m.OAuthToken = m.OAuthToken.Redacted()
+	return m
+}
+
 type LSPConfig struct {
 	Disabled    bool              `json:"disabled,omitempty" jsonschema:"description=Whether this LSP server is disabled,default=false"`
 	Command     string            `json:"command,omitempty" jsonschema:"description=Command to execute for the LSP server,example=gopls"`
@@ -355,6 +377,12 @@ type LSPConfig struct {
 	InitOptions map[string]any    `json:"init_options,omitempty" jsonschema:"description=Initialization options passed to the LSP server during initialize request"`
 	Options     map[string]any    `json:"options,omitempty" jsonschema:"description=LSP server-specific settings passed during initialization"`
 	Timeout     int               `json:"timeout,omitempty" jsonschema:"description=Timeout in seconds for LSP server initialization,default=30,example=60,example=120"`
+}
+
+// redacted returns a copy of l with its environment values replaced.
+func (l LSPConfig) redacted() LSPConfig {
+	l.Env = redactMap(l.Env)
+	return l
 }
 
 // CompactionOptions controls how a long session is compressed to fit its
@@ -1084,6 +1112,12 @@ type CustomToolConfig struct {
 	Actions map[string]CustomToolAction `json:"actions,omitempty" jsonschema:"description=Named operations of the tool, chosen with the action parameter"`
 	// Source is the script that declared the command, recorded at load.
 	Source string `json:"source,omitempty" jsonschema:"-"`
+}
+
+// redacted returns a copy of t with its environment values replaced.
+func (t CustomToolConfig) redacted() CustomToolConfig {
+	t.Env = redactMap(t.Env)
+	return t
 }
 
 // CustomToolAction is one operation of a custom tool with actions.

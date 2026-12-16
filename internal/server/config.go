@@ -1,10 +1,58 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
+	"slices"
 
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 )
+
+// settableConfigKeys are the TUI preferences config/set accepts; anything else could route a credential or run code on the server.
+var settableConfigKeys = []string{
+	"options.default_mode",
+	"options.notifications",
+	"options.tui.active_theme",
+	"options.tui.mouse",
+	"options.tui.transparent",
+}
+
+// removableProviderFields are the provider fields config/remove also accepts, which is how logging out works.
+var removableProviderFields = []string{
+	"api_key",
+	"chatgpt_models",
+	"grok_models",
+	"oauth",
+}
+
+// settableKey reports whether config/set may write key.
+func settableKey(key string) bool {
+	return slices.Contains(settableConfigKeys, key)
+}
+
+// removableKey reports whether config/remove may delete key.
+func removableKey(key string) bool {
+	if settableKey(key) {
+		return true
+	}
+	_, field, ok := config.ParseProviderPath(key)
+	return ok && slices.Contains(removableProviderFields, field)
+}
+
+// forbidKey answers 403 for a config key the API may not change.
+func forbidKey(w http.ResponseWriter, key string) {
+	jsonError(w, http.StatusForbidden, fmt.Sprintf("config key %q cannot be changed through the API", key))
+}
+
+// checkProviderID answers 400 for an empty provider ID and reports whether it is usable; config paths escape the rest.
+func checkProviderID(w http.ResponseWriter, id string) bool {
+	if id != "" {
+		return true
+	}
+	jsonError(w, http.StatusBadRequest, "provider ID is required")
+	return false
+}
 
 // handlePostWorkspaceConfigSet sets a configuration field.
 func (c *controllerV1) handlePostWorkspaceConfigSet(w http.ResponseWriter, r *http.Request) {
@@ -12,6 +60,10 @@ func (c *controllerV1) handlePostWorkspaceConfigSet(w http.ResponseWriter, r *ht
 
 	req, ok := decodeJSON[proto.ConfigSetRequest](c, w, r)
 	if !ok {
+		return
+	}
+	if !settableKey(req.Key) {
+		forbidKey(w, req.Key)
 		return
 	}
 
@@ -28,6 +80,10 @@ func (c *controllerV1) handlePostWorkspaceConfigRemove(w http.ResponseWriter, r 
 
 	req, ok := decodeJSON[proto.ConfigRemoveRequest](c, w, r)
 	if !ok {
+		return
+	}
+	if !removableKey(req.Key) {
+		forbidKey(w, req.Key)
 		return
 	}
 
@@ -78,6 +134,9 @@ func (c *controllerV1) handlePostWorkspaceConfigProviderKey(w http.ResponseWrite
 	if !ok {
 		return
 	}
+	if !checkProviderID(w, req.ProviderID) {
+		return
+	}
 
 	apiKey, err := req.DecodeAPIKey()
 	if err != nil {
@@ -96,12 +155,12 @@ func (c *controllerV1) handlePostWorkspaceConfigProviderKey(w http.ResponseWrite
 // handlePostWorkspaceConfigImportCopilot imports Copilot credentials.
 func (c *controllerV1) handlePostWorkspaceConfigImportCopilot(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	token, ok, err := c.backend.ImportCopilot(id)
+	ok, err := c.backend.ImportCopilot(id)
 	if err != nil {
 		c.handleError(w, r, err)
 		return
 	}
-	jsonEncode(w, proto.ImportCopilotResponse{Token: token, Success: ok})
+	jsonEncode(w, proto.ImportCopilotResponse{Success: ok})
 }
 
 // handlePostWorkspaceConfigRefreshOAuth refreshes an OAuth token for a provider.
@@ -110,6 +169,9 @@ func (c *controllerV1) handlePostWorkspaceConfigRefreshOAuth(w http.ResponseWrit
 
 	req, ok := decodeJSON[proto.ConfigRefreshOAuthRequest](c, w, r)
 	if !ok {
+		return
+	}
+	if !checkProviderID(w, req.ProviderID) {
 		return
 	}
 

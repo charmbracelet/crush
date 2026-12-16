@@ -12,6 +12,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
@@ -26,7 +27,6 @@ import (
 	"github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pinentry"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -39,6 +39,7 @@ import (
 	"github.com/charmbracelet/crush/internal/sshaskpass"
 	"github.com/charmbracelet/crush/internal/terminal"
 	"github.com/charmbracelet/crush/internal/ui/util"
+	"github.com/charmbracelet/crush/internal/usage"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 	"github.com/pkg/browser"
@@ -69,6 +70,12 @@ type ClientWorkspace struct {
 	// runs the coder agent, so plan mode would otherwise get write tools
 	// while the UI still says plan.
 	mainAgent string
+	// hyperBalance is the hypercredit balance HyperCredits last fetched.
+	hyperBalance *int
+	// usageMeters holds each provider's last fetched quota, kept when an older server lacks the route.
+	usageMeters map[string][]usage.Meter
+	// usageSkewLogged and creditsSkewLogged make an older server's missing quota routes log once.
+	usageSkewLogged, creditsSkewLogged atomic.Bool
 
 	// subCtx bounds the lifetime of the event subscription (and its
 	// reconnect loop). Shutdown cancels it so Subscribe stops
@@ -911,15 +918,15 @@ func (w *ClientWorkspace) RemoveConfigField(scope config.Scope, key string) erro
 	return err
 }
 
-func (w *ClientWorkspace) ImportCopilot() (*oauth.Token, bool) {
-	token, ok, err := w.client.ImportCopilot(context.Background(), w.workspaceID())
+func (w *ClientWorkspace) ImportCopilot() bool {
+	ok, err := w.client.ImportCopilot(context.Background(), w.workspaceID())
 	if err != nil {
-		return nil, false
+		return false
 	}
 	if ok {
 		w.refreshWorkspace()
 	}
-	return token, ok
+	return ok
 }
 
 func (w *ClientWorkspace) RefreshOAuthToken(ctx context.Context, scope config.Scope, providerID string) error {
@@ -928,6 +935,52 @@ func (w *ClientWorkspace) RefreshOAuthToken(ctx context.Context, scope config.Sc
 		w.refreshWorkspace()
 	}
 	return err
+}
+
+func (w *ClientWorkspace) ProviderUsage(ctx context.Context, providerID string) ([]usage.Meter, error) {
+	meters, err := w.client.ProviderUsage(ctx, w.workspaceID(), providerID)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if errors.Is(err, client.ErrUnsupported) {
+		if !w.usageSkewLogged.Swap(true) {
+			slog.Debug("Server predates the provider usage route; keeping the last figure", "error", err)
+		}
+		return w.usageMeters[providerID], nil
+	}
+	if err == nil {
+		if w.usageMeters == nil {
+			w.usageMeters = make(map[string][]usage.Meter)
+		}
+		w.usageMeters[providerID] = meters
+	}
+	return meters, err
+}
+
+func (w *ClientWorkspace) HyperCredits(ctx context.Context) (*int, bool, error) {
+	credits, ok, err := w.client.HyperCredits(ctx, w.workspaceID())
+	if errors.Is(err, client.ErrUnsupported) {
+		if !w.creditsSkewLogged.Swap(true) {
+			slog.Debug("Server predates the Hyper credits route; keeping the last balance", "error", err)
+		}
+		return nil, false, nil
+	}
+	if err == nil && ok {
+		w.mu.Lock()
+		w.hyperBalance = credits
+		w.mu.Unlock()
+	}
+	return credits, ok, err
+}
+
+// HyperBalance returns the balance HyperCredits last fetched.
+func (w *ClientWorkspace) HyperBalance() *int {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.hyperBalance
+}
+
+func (w *ClientWorkspace) KnownProviders() ([]catwalk.Provider, error) {
+	return w.client.GetProviders(context.Background(), w.workspaceID())
 }
 
 // -- Project lifecycle --

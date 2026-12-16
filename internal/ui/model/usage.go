@@ -51,11 +51,7 @@ func (m *UI) usageProviderConfig() (config.ProviderConfig, bool) {
 	return pc, true
 }
 
-// fetchUsage returns a command that reads the provider's remaining quota,
-// refreshing an expired login first so a long-running session keeps a live
-// figure. It is a no-op for models whose provider declares no report. The
-// active provider is resolved on the UI update loop so the background command
-// never reads cfg.Agents or cfg.Models concurrently with model switches.
+// fetchUsage reads the active provider's quota through the workspace, resolving the provider here on the update loop.
 func (m *UI) fetchUsage() tea.Cmd {
 	pc, ok := m.usageProviderConfig()
 	if !ok {
@@ -63,35 +59,7 @@ func (m *UI) fetchUsage() tea.Cmd {
 	}
 	providerID := pc.ID
 	return func() tea.Msg {
-		bearer := ""
-		if pc.OAuthToken != nil {
-			if pc.OAuthToken.IsExpired() {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				if err := m.com.Workspace.RefreshOAuthToken(ctx, config.ScopeGlobal, providerID); err != nil {
-					slog.Warn("Usage refresh: could not refresh the provider login", "provider", providerID, "error", err)
-				} else if cfg := m.com.Config(); cfg != nil && cfg.Providers != nil {
-					if fresh, still := cfg.Providers.Get(providerID); still && !fresh.Disable && fresh.Usage != nil {
-						pc = fresh
-					}
-				}
-				cancel()
-			}
-			if pc.OAuthToken != nil {
-				bearer = pc.OAuthToken.AccessToken
-			}
-		}
-		if bearer == "" {
-			resolved, err := m.com.Workspace.Resolver().ResolveValue(pc.APIKey)
-			if err != nil {
-				slog.Warn("Usage refresh: could not resolve the provider credential", "provider", providerID)
-				return nil
-			}
-			bearer = resolved
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		meters, err := usage.Fetch(ctx, pc.Usage, bearer, pc.ExtraHeaders)
+		meters, err := m.com.Workspace.ProviderUsage(context.Background(), providerID)
 		if err != nil {
 			// A stale figure beats no figure, and a flaky quota endpoint
 			// must never nag the chat.

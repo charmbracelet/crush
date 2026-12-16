@@ -209,14 +209,14 @@ func (b *Backend) GetLSPDiagnosticCounts(workspaceID, lspName string) (lsp.Diagn
 	return lsp.DiagnosticCounts{}, ErrLSPClientNotFound
 }
 
-// GetWorkspaceConfig returns the workspace-level configuration.
+// GetWorkspaceConfig returns the workspace-level configuration with its secrets redacted for clients.
 func (b *Backend) GetWorkspaceConfig(workspaceID string) (*config.Config, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return nil, err
 	}
 
-	return ws.Cfg.Config(), nil
+	return ws.Cfg.Config().Redacted(), nil
 }
 
 // GetWorkspaceProviders returns the configured providers for a

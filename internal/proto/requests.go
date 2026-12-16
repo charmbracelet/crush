@@ -6,6 +6,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/oauth"
+	"github.com/charmbracelet/crush/internal/usage"
 )
 
 // ConfigSetRequest represents a request to set a config field.
@@ -86,9 +87,9 @@ type ConfigRefreshOAuthRequest struct {
 	ProviderID string       `json:"provider_id"`
 }
 
-// ImportCopilotResponse represents the response from importing Copilot credentials.
+// ImportCopilotResponse represents the response from importing Copilot
+// credentials. The imported token stays on the server.
 type ImportCopilotResponse struct {
-	Token   any  `json:"token"`
 	Success bool `json:"success"`
 }
 
@@ -107,6 +108,18 @@ type ProjectInitPromptResponse struct {
 // repository or HEAD is detached.
 type GitBranchResponse struct {
 	Branch string `json:"branch"`
+}
+
+// ProviderUsageResponse carries the quota a provider's plan reports, read
+// by the server with its own credential.
+type ProviderUsageResponse struct {
+	Meters []usage.Meter `json:"meters"`
+}
+
+// HyperCreditsResponse carries the hypercredit balance; Available is false without a Hyper credential, and nil Credits means display is off.
+type HyperCreditsResponse struct {
+	Credits   *int `json:"credits,omitempty"`
+	Available bool `json:"available"`
 }
 
 // SessionSummarizeRequest represents a request to compact a session.

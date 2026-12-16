@@ -158,8 +158,8 @@ func logoutDisplayName(cfg *config.Config, provider string) string {
 // that mirrors its access token.
 func logoutConfiguredProvider(ws workspace.Workspace, provider string) error {
 	if err := cmp.Or(
-		ws.RemoveConfigField(config.ScopeGlobal, fmt.Sprintf("providers.%s.oauth", provider)),
-		ws.RemoveConfigField(config.ScopeGlobal, fmt.Sprintf("providers.%s.api_key", provider)),
+		ws.RemoveConfigField(config.ScopeGlobal, config.ProviderPath(provider, "oauth")),
+		ws.RemoveConfigField(config.ScopeGlobal, config.ProviderPath(provider, "api_key")),
 	); err != nil {
 		return err
 	}

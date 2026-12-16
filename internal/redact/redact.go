@@ -179,7 +179,7 @@ func literalSecret(s string, loc []int) bool {
 	strong := strings.ContainsAny(value, "0123456789!@#$%^&*?;~+=")
 	// Between the key and the value, without the value's opening quote.
 	sep := strings.TrimRight(s[loc[3]:start], `"'\`)
-	if pathURL(key, value) || !quoted && (grepLocation(s, loc, key, value, sep) || selfNamed(s, loc, value, sep)) {
+	if pathURL(key, value) || !quoted && (grepLocation(s, loc, key, value, sep) || selfNamed(s, loc, value, sep) || branchLabel(s, loc, value)) {
 		return false
 	}
 	if strings.Contains(sep, ",") {
@@ -572,6 +572,8 @@ var (
 	arnPrefix = regexp.MustCompile(`\barn:aws[a-z-]*:(?:[^\s:]*:)*$`)
 	ident     = regexp.MustCompile(`^[A-Za-z_]\w*$`)
 	// exampleHost is a host reserved for documentation (RFC 2606).
+	// logField is a field set to a whole number or a boolean.
+	logField    = regexp.MustCompile(`^[a-z][a-z0-9_]*=(?:\d+|true|false)$`)
 	exampleHost = regexp.MustCompile(`^(?:[\w-]+\.)*example\.(?:com|org|net)(?:[:/?#]|$)`)
 )
 
@@ -584,6 +586,12 @@ func grepLocation(s string, loc []int, key, value, sep string) bool {
 	ext := sourceExt.FindString(key)
 	file := ext != "" && ext != ".key" && ext != ".pass" && ext != ".pwd"
 	return file && lineNum.MatchString(value) || arnPrefix.MatchString(s[:loc[2]])
+}
+
+// branchLabel reports whether the key ends a path, as in a branch name
+// labelling a log field: "feat/managed-credentials: conflicts=1".
+func branchLabel(s string, loc []int, value string) bool {
+	return loc[2] > 0 && s[loc[2]-1] == '/' && logField.MatchString(value)
 }
 
 // selfNamed reports whether value repeats the end of its key, so it names

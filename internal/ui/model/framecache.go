@@ -201,17 +201,17 @@ type frameRenderer struct {
 
 // frame draws a width by height frame and returns it as View content: each
 // line styled, without trailing spaces. below draws everything beneath the
-// dialogs, and dialogs draws the open dialogs over it, or is nil when none
-// is open. When backdropStill is set, nothing beneath the dialogs changed,
+// layers, and layers draws the terminal panel and open dialogs over it, or is
+// nil when none is open. When backdropStill is set, nothing beneath changed,
 // so the backdrop the last frame drew stands in for below.
-func (f *frameRenderer) frame(width, height int, backdropStill bool, below, dialogs func(uv.Screen, uv.Rectangle) *tea.Cursor) (string, *tea.Cursor) {
+func (f *frameRenderer) frame(width, height int, backdropStill bool, below, layers func(uv.Screen, uv.Rectangle) *tea.Cursor) (string, *tea.Cursor) {
 	bounds := image.Rect(0, 0, width, height)
-	reuse := backdropStill && dialogs != nil && f.backdrop != nil && f.backdrop.Bounds() == bounds
+	reuse := backdropStill && layers != nil && f.backdrop != nil && f.backdrop.Bounds() == bounds
 	// The backdrop covers every cell, so a canvas it is copied onto needs
 	// no clearing.
 	canvas := f.canvas(bounds, !reuse)
 	switch {
-	case dialogs == nil:
+	case layers == nil:
 		f.backdrop = nil
 		cursor := below(canvas, bounds)
 		return f.render(canvas), cursor
@@ -232,7 +232,7 @@ func (f *frameRenderer) frame(width, height int, backdropStill bool, below, dial
 			copy(f.backdrop.Lines[y], line)
 		}
 	}
-	cursor := dialogs(canvas, bounds)
+	cursor := layers(canvas, bounds)
 	return f.render(canvas), cursor
 }
 

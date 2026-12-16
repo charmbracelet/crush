@@ -184,7 +184,7 @@ func newAgentSession(t *testing.T, command string) *shell.InteractiveSession {
 	return session
 }
 
-func TestTerminalRequestAttachesDialogAndClosesOnExit(t *testing.T) {
+func TestTerminalRequestAttachesPanelAndClosesOnExit(t *testing.T) {
 	u, _ := newTerminalTestUI(t)
 	session := newAgentSession(t, "printf 'flow-output\\n'")
 
@@ -196,7 +196,7 @@ func TestTerminalRequestAttachesDialogAndClosesOnExit(t *testing.T) {
 		Session:    session,
 	}))
 
-	// The dialog opens around the session that came with the request.
+	// The panel opens around the session that came with the request.
 	require.NotNil(t, cmd)
 	require.NotNil(t, u.activeTerminal)
 	require.True(t, u.activeTerminal.agentStarted)
@@ -221,7 +221,7 @@ func TestTerminalRequestAttachesDialogAndClosesOnExit(t *testing.T) {
 	require.Nil(t, u.activeTerminal)
 }
 
-func TestTerminalRequestIgnoredWhenDialogOpen(t *testing.T) {
+func TestTerminalRequestIgnoredWhenPanelOpen(t *testing.T) {
 	u, _ := newTerminalTestUI(t)
 	first := newAgentSession(t, "sh -c 'printf first; sleep 30'")
 
@@ -247,7 +247,7 @@ func TestUserInteractiveShellPersistsOnExit(t *testing.T) {
 	require.NotNil(t, u.activeTerminal)
 	require.False(t, u.activeTerminal.agentStarted)
 
-	// The process exits; the dialog resolves and the result is persisted
+	// The process exits; the panel resolves and the result is persisted
 	// like a bang-mode command.
 	select {
 	case <-session.Done():
@@ -578,7 +578,6 @@ func TestNewSessionHidesTerminalKeepingProcess(t *testing.T) {
 	_ = runCmdSync(u.newSession())
 
 	require.Nil(t, u.activeTerminal, "no terminal is shown on the landing state")
-	require.Nil(t, u.activeTerminal)
 	require.Equal(t, uiLanding, u.state)
 	require.Equal(t, uiFocusEditor, u.focus, "focus returns to the editor")
 
@@ -601,7 +600,6 @@ func TestSessionSwitchHidesAndRestoresTerminal(t *testing.T) {
 	// Switch to another chat session.
 	_, _ = u.Update(loadSessionMsg{session: &session.Session{ID: "sess-B"}})
 	require.Nil(t, u.activeTerminal, "the panel hides on the switch")
-	require.Nil(t, u.activeTerminal)
 	require.NotNil(t, u.detachedTerminal)
 	require.False(t, term.Exited(), "switching does not end the process")
 
@@ -1062,4 +1060,14 @@ func TestTerminalForwardsPointerToChild(t *testing.T) {
 		DeltaY: 3,
 	})
 	requireScreenCount(t, session, "[<65;", 3, "each wheel sample reaches the child")
+
+	// A diagonal scroll coalesces both axes under the last sample's button;
+	// each axis still reaches the child as itself.
+	_, _ = u.Update(common.CoalescedWheelMsg{
+		Mouse:  tea.Mouse{X: in.X, Y: in.Y, Button: tea.MouseWheelRight},
+		DeltaX: 1,
+		DeltaY: 2,
+	})
+	requireScreenCount(t, session, "[<65;", 5, "vertical samples stay vertical")
+	requireScreenCount(t, session, "[<67;", 1, "horizontal samples stay horizontal")
 }

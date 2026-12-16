@@ -41,7 +41,7 @@ const (
 	// the panel, leaving the rest to the emulator.
 	TerminalFrameCols = 2 + 2*terminalPaddingCols
 	// terminalMinCols/terminalMinRows is the smallest area where the
-	// dialog still renders its content instead of a "too small" notice.
+	// panel still renders its content instead of a "too small" notice.
 	terminalMinCols = shell.MinInteractiveCols + TerminalFrameCols
 	terminalMinRows = shell.MinInteractiveRows + 3
 )
@@ -234,13 +234,11 @@ func (t *TerminalPanel) HandleMsg(msg tea.Msg) Action {
 		if !ok {
 			return nil
 		}
-		// The input filter folds one wheel sample into each unit of delta;
-		// replay them so the child scrolls as far as the user did.
-		ticks := max(1, int(math.Abs(msg.DeltaX)+math.Abs(msg.DeltaY)))
+		// The input filter folds one wheel sample into each unit of delta,
+		// per axis; replay them so the child scrolls as far as the user did.
 		return ActionTerminalInput{Apply: func() {
-			for range ticks {
-				_ = t.session.TrySendMouse(uv.MouseWheelEvent(m))
-			}
+			t.replayWheel(m, msg.DeltaY, uv.MouseWheelUp, uv.MouseWheelDown)
+			t.replayWheel(m, msg.DeltaX, uv.MouseWheelLeft, uv.MouseWheelRight)
 		}}
 
 	case tea.MouseMotionMsg:
@@ -260,6 +258,18 @@ func (t *TerminalPanel) HandleMsg(msg tea.Msg) Action {
 	}
 
 	return nil
+}
+
+// replayWheel sends one wheel event per unit of delta, using neg or pos by
+// its sign.
+func (t *TerminalPanel) replayWheel(m uv.Mouse, delta float64, neg, pos uv.MouseButton) {
+	m.Button = pos
+	if delta < 0 {
+		m.Button = neg
+	}
+	for range int(math.Abs(delta)) {
+		_ = t.session.TrySendMouse(uv.MouseWheelEvent(m))
+	}
 }
 
 // translateMouse maps a window-level mouse event onto the emulator's

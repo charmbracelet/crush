@@ -7504,16 +7504,12 @@ func (m *UI) watchTerminalSession(session *shell.InteractiveSession) tea.Cmd {
 	}
 }
 
-// closeTerminalPanel dismisses the dialog when its session ended. Agent
+// closeTerminalPanel dismisses the panel when its session ended. Agent
 // sessions are read back through the terminal tools; user sessions are
 // persisted like bang-mode commands.
 func (m *UI) closeTerminalPanel(result dialog.TerminalResult) tea.Cmd {
 	active := m.activeTerminal
 	m.activeTerminal = nil
-
-	if active == nil {
-		return nil
-	}
 
 	var cmds []tea.Cmd
 	// A private terminal never reaches the chat the agent reads.

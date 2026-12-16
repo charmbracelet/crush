@@ -108,7 +108,11 @@ crush run --continue "Follow up on your last response"
 
 		// Only attach to a server that is already running; a one-shot
 		// run should not leave a detached server behind.
-		if clientServer && serverRunning(ctx) {
+		running, err := useRunningServer(ctx, clientServer)
+		if err != nil {
+			return err
+		}
+		if running {
 			c, ws, cleanup, err := connectToServer(cmd)
 			if err != nil {
 				return err

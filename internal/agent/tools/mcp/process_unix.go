@@ -24,6 +24,7 @@ func configureStdioProcess(cmd *exec.Cmd) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.Setpgid = true
+	killWithParent(cmd.SysProcAttr)
 
 	// Replaces os/exec's default cancel (which kills only cmd.Process). A
 	// negative pid targets the whole process group.

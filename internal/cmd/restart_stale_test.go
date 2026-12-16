@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/crush/internal/client"
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/spf13/cobra"
@@ -52,7 +52,7 @@ func (l *controlLog) all() []string {
 func newControlServer(t *testing.T, opts controlServerOpts) (*url.URL, *controlLog) {
 	t.Helper()
 	log := &controlLog{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/version":
 			require.NoError(t, json.NewEncoder(w).Encode(opts.vi))
@@ -248,7 +248,7 @@ func TestCreateWorkspaceOnLiveServer_RetriesPastExitingServer(t *testing.T) {
 	var mu sync.Mutex
 	replaced := 0
 	creates := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/v1/workspaces", r.URL.Path)
 		mu.Lock()
 		creates++
@@ -294,7 +294,7 @@ func TestCreateWorkspaceOnLiveServer_RetryReachesReplacement(t *testing.T) {
 	// Each connection remembers how many replacements preceded it.
 	type generationKey struct{}
 	var replaced atomic.Int32
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Value(generationKey{}) == int32(0) {
 			http.Error(w, "server is shutting down", http.StatusServiceUnavailable)
 			return
@@ -324,7 +324,7 @@ func TestCreateWorkspaceOnLiveServer_RetryReachesReplacement(t *testing.T) {
 func TestCreateWorkspaceOnLiveServer_GivesUpOnOtherFailures(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "nope", http.StatusInternalServerError)
 	}))
 	t.Cleanup(srv.Close)

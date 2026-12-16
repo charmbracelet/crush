@@ -13,6 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/client"
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -42,7 +43,7 @@ type runtimeServer struct {
 func newRuntimeServer(t *testing.T) *runtimeServer {
 	t.Helper()
 	s := server.NewServer(nil, "tcp", "127.0.0.1:0")
-	hs := httptest.NewServer(s.Handler())
+	hs := clienttest.NewServer(s.Handler())
 	t.Cleanup(hs.Close)
 
 	u, err := url.Parse(hs.URL)

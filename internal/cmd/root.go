@@ -11,8 +11,6 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
-	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -889,6 +887,9 @@ func ensureServer(cmd *cobra.Command, hostURL *url.URL) error {
 			}
 			restarted, err := restartIfStale(cmd, hostURL)
 			if err != nil {
+				if wedged := checkWedged(cmd.Context(), hostURL, err); wedged != nil {
+					return wedged
+				}
 				slog.Warn("Failed to check server version", "error", err)
 			}
 			needsStart = restarted || err != nil
@@ -974,16 +975,6 @@ func spawnAndWaitReady(cmd *cobra.Command, hostURL *url.URL) error {
 		return err
 	}
 	return waitForServerReady(cmd.Context(), hostURL, child)
-}
-
-// quickHealthProbe issues a single readiness request with the caller's
-// context and returns nil iff the server is responsive right now.
-func quickHealthProbe(ctx context.Context, hostURL *url.URL) error {
-	httpClient, reqURL, err := readinessHTTPClient(hostURL)
-	if err != nil {
-		return err
-	}
-	return probeHealth(ctx, httpClient, reqURL, hostURL)
 }
 
 // perHostServerDir returns (and creates) the cache directory used for
@@ -1103,77 +1094,6 @@ func waitForServerReady(ctx context.Context, hostURL *url.URL, child *spawnedSer
 	}
 }
 
-// serverRunning reports whether a server is already answering on the
-// configured host, without spawning one.
-func serverRunning(ctx context.Context) bool {
-	hostURL, err := server.ParseHostURL(clientHost)
-	if err != nil {
-		return false
-	}
-	httpClient, reqURL, err := readinessHTTPClient(hostURL)
-	if err != nil {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	defer cancel()
-	return probeHealth(ctx, httpClient, reqURL, hostURL) == nil
-}
-
-// readinessHTTPClient builds an *http.Client whose transport dials the
-// server using the same scheme-aware logic as *client.Client (unix
-// socket, named pipe, or tcp).
-func readinessHTTPClient(hostURL *url.URL) (*http.Client, string, error) {
-	c, err := client.NewClient("", hostURL.Scheme, hostURL.Host)
-	if err != nil {
-		return nil, "", err
-	}
-
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return c.Dial(ctx, network, addr)
-	}
-	if hostURL.Scheme == "unix" || hostURL.Scheme == "npipe" {
-		tr.DisableCompression = true
-	}
-
-	httpClient := &http.Client{Transport: tr}
-
-	// For unix sockets / named pipes we still need a syntactically valid
-	// HTTP URL; the actual address is resolved by the dialer.
-	host := hostURL.Host
-	if hostURL.Scheme == "unix" || hostURL.Scheme == "npipe" {
-		host = client.DummyHost
-	}
-	reqURL := (&url.URL{Scheme: "http", Host: host, Path: "/v1/health"}).String()
-	return httpClient, reqURL, nil
-}
-
-// probeHealth issues a single GET to the readiness endpoint and treats
-// any 2xx response as success. A server that is shutting down answers
-// 503, reported as an error wrapping [client.ErrServerShuttingDown].
-func probeHealth(ctx context.Context, h *http.Client, reqURL string, hostURL *url.URL) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-	if err != nil {
-		return err
-	}
-	if hostURL.Scheme == "unix" || hostURL.Scheme == "npipe" {
-		req.Host = client.DummyHost
-	}
-	rsp, err := h.Do(req)
-	if err != nil {
-		return err
-	}
-	defer rsp.Body.Close()
-	_, _ = io.Copy(io.Discard, rsp.Body)
-	if rsp.StatusCode == http.StatusServiceUnavailable {
-		return fmt.Errorf("%w: %s", client.ErrServerShuttingDown, rsp.Status)
-	}
-	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
-		return fmt.Errorf("server health check failed: %s", rsp.Status)
-	}
-	return nil
-}
-
 // versionCheckTimeout bounds the requests restartIfStale sends to a running
 // server. Connecting to a stopped or wedged server still succeeds, because
 // the kernel accepts on its behalf, so without a deadline the client would
@@ -1280,51 +1200,6 @@ func awaitSocketGone(ctx context.Context, hostURL *url.URL) error {
 			return ctx.Err()
 		case <-time.After(100 * time.Millisecond):
 		}
-	}
-	return nil
-}
-
-// pipeProbeTimeout bounds the dial that decides whether a named pipe
-// exists. The dial retries while every instance is busy, and a serving
-// server offers a new instance right after each accept, so it only runs
-// out once the server has stopped accepting, e.g. while it drains its last
-// connections on the way out.
-const pipeProbeTimeout = 200 * time.Millisecond
-
-// probePipe connects to the named pipe at addr and hangs up again, giving
-// up after pipeProbeTimeout. It is a variable so tests can simulate the
-// states of a pipe on any platform.
-var probePipe = func(ctx context.Context, addr string) error {
-	ctx, cancel := context.WithTimeout(ctx, pipeProbeTimeout)
-	defer cancel()
-	c, err := client.NewClient("", "npipe", addr)
-	if err != nil {
-		return err
-	}
-	conn, err := c.Dial(ctx, "npipe", addr)
-	if err != nil {
-		return err
-	}
-	conn.Close()
-	return nil
-}
-
-// statServerEndpoint reports whether the server's endpoint exists the way
-// os.Stat does: nil if it does, an error matching fs.ErrNotExist if it does
-// not, and any other error if that cannot be told.
-//
-// A named pipe is not a file. Stat'ing or removing one opens it as a
-// client, which fails with ERROR_PIPE_BUSY whenever no instance is
-// listening, e.g. between two accepts or while an exiting server drains
-// its connections. So a pipe is dialed instead, and anything but "not
-// found" means a server still holds the name.
-func statServerEndpoint(ctx context.Context, hostURL *url.URL) error {
-	if hostURL.Scheme != "npipe" {
-		_, err := os.Stat(hostURL.Host)
-		return err
-	}
-	if err := probePipe(ctx, hostURL.Host); errors.Is(err, fs.ErrNotExist) {
-		return err
 	}
 	return nil
 }

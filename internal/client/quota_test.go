@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/usage"
 	"github.com/stretchr/testify/require"
@@ -18,7 +18,7 @@ func TestProviderUsageAsksServer(t *testing.T) {
 
 	reset := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
 	var path string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path = r.URL.EscapedPath()
 		require.NoError(t, json.NewEncoder(w).Encode(proto.ProviderUsageResponse{
 			Meters: []usage.Meter{{Label: "Weekly", Left: 0.5, ResetAt: reset, HasReset: true}},
@@ -38,7 +38,7 @@ func TestProviderUsageAsksServer(t *testing.T) {
 func TestProviderUsageReportsServerError(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 		require.NoError(t, json.NewEncoder(w).Encode(proto.Error{Message: "usage endpoint returned 401"}))
 	}))
@@ -64,7 +64,7 @@ func TestHyperCreditsAsksServer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var path string
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				path = r.URL.Path
 				require.NoError(t, json.NewEncoder(w).Encode(tc.rsp))
 			}))
@@ -87,7 +87,7 @@ func TestProviderUsageKeepsSlashInsideTheProviderSegment(t *testing.T) {
 	t.Parallel()
 
 	var path string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path = r.URL.EscapedPath()
 		require.NoError(t, json.NewEncoder(w).Encode(proto.ProviderUsageResponse{}))
 	}))
@@ -101,7 +101,7 @@ func TestProviderUsageKeepsSlashInsideTheProviderSegment(t *testing.T) {
 func TestQuotaRoutesMissingOnOlderServerAreUnsupported(t *testing.T) {
 	t.Parallel()
 
-	older := httptest.NewServer(http.NotFoundHandler())
+	older := clienttest.NewServer(http.NotFoundHandler())
 	defer older.Close()
 	c := captureClient(t, older)
 	_, err := c.ProviderUsage(context.Background(), "ws1", "plan")
@@ -110,7 +110,7 @@ func TestQuotaRoutesMissingOnOlderServerAreUnsupported(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnsupported)
 
 	// A handler's own 404, such as a provider with no usage endpoint, is a real answer.
-	current := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	current := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
 		require.NoError(t, json.NewEncoder(w).Encode(proto.Error{Message: "provider declares no usage endpoint"}))

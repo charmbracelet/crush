@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"runtime"
 	"strconv"
@@ -22,6 +21,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/client"
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
@@ -172,7 +172,7 @@ func TestClientWorkspace_PermissionGrantMapping(t *testing.T) {
 			t.Parallel()
 
 			var got proto.PermissionGrant
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				require.Equal(t, http.MethodPost, r.Method)
 				require.Equal(t, "/v1/workspaces/ws-1/permissions/grant", r.URL.Path)
 				body, err := io.ReadAll(r.Body)
@@ -409,7 +409,7 @@ func TestTranslateEvent_UpdateAvailable(t *testing.T) {
 func TestClientWorkspaceListMCPPrompts(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/v1/workspaces/ws-1/mcp/prompts", r.URL.Path)
 		require.NoError(t, json.NewEncoder(w).Encode([]proto.MCPPrompt{
 			{
@@ -450,7 +450,7 @@ func TestClientWorkspaceRunShellCommandSendsFirstMessage(t *testing.T) {
 	t.Parallel()
 
 	got := make(chan proto.ShellCommandRequest, 1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req proto.ShellCommandRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		got <- req
@@ -472,7 +472,7 @@ func TestClientWorkspaceRunShellCommandSendsFirstMessage(t *testing.T) {
 func TestClientWorkspaceListMCPPromptsServerError(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
@@ -495,7 +495,7 @@ func TestClientWorkspace_LSPGetDiagnosticCounts(t *testing.T) {
 
 	var paths []string
 	var mu sync.Mutex
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		paths = append(paths, r.URL.Path)
 		mu.Unlock()
@@ -524,7 +524,7 @@ func TestClientWorkspace_LSPGetDiagnosticCounts(t *testing.T) {
 func TestClientWorkspace_LSPGetDiagnosticCountsOlderServer(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/workspaces/ws-1/lsps/gopls/diagnostics" {
 			http.NotFound(w, r)
 			return
@@ -561,7 +561,7 @@ func TestClientWorkspace_MCPGetStatesTimeout(t *testing.T) {
 
 	// The handler never answers; it unblocks when the client's deadline
 	// cancels the request.
-	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
 	}))
 	defer srv.Close()
@@ -597,7 +597,7 @@ func TestClientWorkspace_ReconnectsOnStreamDrop(t *testing.T) {
 	})
 
 	var subscribes atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/events") {
 			// Any other bookkeeping call (e.g. GetWorkspace) just
 			// gets an empty OK; the test only cares about the stream.
@@ -726,7 +726,7 @@ func TestClientWorkspace_AgentStatus(t *testing.T) {
 	t.Run("ready", func(t *testing.T) {
 		t.Parallel()
 		var requests atomic.Int32
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			requests.Add(1)
 			require.Equal(t, "/v1/workspaces/ws-1/agent", r.URL.Path)
 			require.NoError(t, json.NewEncoder(w).Encode(proto.AgentInfo{
@@ -768,7 +768,7 @@ func TestClientWorkspace_AgentStatus(t *testing.T) {
 // agent-info endpoint with the given info.
 func agentInfoWorkspace(t *testing.T, info proto.AgentInfo) *ClientWorkspace {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/v1/workspaces/ws-1/agent", r.URL.Path)
 		require.NoError(t, json.NewEncoder(w).Encode(info))
 	}))
@@ -828,7 +828,7 @@ type recoveryServer struct {
 
 func (s *recoveryServer) start(t *testing.T) *client.Client {
 	t.Helper()
-	srv := httptest.NewServer(s.handler(t))
+	srv := clienttest.NewServer(s.handler(t))
 	t.Cleanup(srv.Close)
 
 	u, err := url.Parse(srv.URL)
@@ -858,12 +858,7 @@ func (s *recoveryServer) handler(t *testing.T) http.Handler {
 				// can read the ID. This is the case no amount of client
 				// bookkeeping can name.
 				s.liveID = s.nextID
-				if hj, ok := w.(http.Hijacker); ok {
-					conn, _, err := hj.Hijack()
-					require.NoError(t, err)
-					_ = conn.Close()
-				}
-				return
+				panic(http.ErrAbortHandler)
 			}
 			s.liveID = s.nextID
 			require.NoError(t, json.NewEncoder(w).Encode(proto.Workspace{
@@ -881,7 +876,10 @@ func (s *recoveryServer) handler(t *testing.T) http.Handler {
 				return
 			}
 			var req proto.CurrentSession
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			// A client shutting down may cancel the request mid-body.
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				return
+			}
 			s.sessionPosts = append(s.sessionPosts, req.SessionID)
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/theme"):
 			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/workspaces/"), "/theme")
@@ -1363,7 +1361,7 @@ func testRespawnsDeadServer(t *testing.T, network, addr string, listen func() (n
 			if err != nil {
 				return err
 			}
-			hs := &http.Server{Handler: next.handler(t)}
+			hs := &http.Server{Handler: next.handler(t), Protocols: clienttest.Protocols()}
 			go func() { _ = hs.Serve(ln) }()
 			t.Cleanup(func() { _ = hs.Close() })
 			respawns.Add(1)
@@ -1426,7 +1424,7 @@ func TestClientWorkspace_ShutdownFallsBackForLegacyServer(t *testing.T) {
 
 	var mu sync.Mutex
 	var deleted []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch {
@@ -1479,7 +1477,7 @@ func TestClientWorkspace_ShutdownIsBounded(t *testing.T) {
 			reached := make(chan struct{})
 			var once sync.Once
 			release := make(chan struct{})
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodDelete || !strings.HasPrefix(r.URL.Path, tc.wedged) {
 					http.NotFound(w, r)
 					return
@@ -1530,7 +1528,7 @@ func TestClientWorkspace_ShutdownIsBounded(t *testing.T) {
 func TestClientWorkspace_AgentReadyErr_WorkspaceGone(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(srv.Close)
@@ -1562,7 +1560,7 @@ func TestClientWorkspace_ShutdownWaitsForInFlightRecovery(t *testing.T) {
 	var once sync.Once
 	live := ""
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/workspaces":
 			once.Do(func() { close(creating) })
@@ -1632,7 +1630,7 @@ func TestClientWorkspace_RecoveryCreateIsBounded(t *testing.T) {
 	t.Parallel()
 
 	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/workspaces" {
 			<-release // Accept the create and never answer it.
 			return
@@ -1754,7 +1752,7 @@ func TestClientWorkspace_GitBranch(t *testing.T) {
 	t.Parallel()
 
 	var hits atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/v1/workspaces/ws-1/git/branch", r.URL.Path)
 		hits.Add(1)
 		require.NoError(t, json.NewEncoder(w).Encode(proto.GitBranchResponse{Branch: "feature/x"}))
@@ -1781,7 +1779,7 @@ func TestClientWorkspace_GitBranch(t *testing.T) {
 func TestClientWorkspace_GitBranchServerError(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()

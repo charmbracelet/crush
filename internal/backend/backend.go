@@ -245,7 +245,8 @@ type Workspace struct {
 	// runMu guards closing and gates dispatch of new agent runs.
 	// closing is set by Shutdown so no new runs are accepted once
 	// teardown has begun. runWG tracks dispatched agent goroutines
-	// so Shutdown can wait for them to return before app cleanup.
+	// and running shell commands so Shutdown can wait for them to
+	// return before app cleanup.
 	runMu   sync.Mutex
 	closing bool
 	runWG   sync.WaitGroup
@@ -320,6 +321,16 @@ func (w *Workspace) invokeShutdown() {
 // is harmless; the important guarantee is that cancel -> CancelAll ->
 // runWG.Wait completes before the embedded cleanup touches the DB.
 func (w *Workspace) Shutdown() {
+	w.stopRuns()
+	if w.App != nil {
+		w.App.Shutdown()
+	}
+}
+
+// stopRuns performs steps 1-4 of [Workspace.Shutdown]: it refuses new
+// runs and shell commands, cancels the ones under way, and waits for them
+// to return.
+func (w *Workspace) stopRuns() {
 	w.runMu.Lock()
 	w.closing = true
 	w.runMu.Unlock()
@@ -335,9 +346,6 @@ func (w *Workspace) Shutdown() {
 		coord.CancelAll()
 	}
 	w.runWG.Wait()
-	if w.App != nil {
-		w.App.Shutdown()
-	}
 }
 
 // New creates a new [Backend]. The returned backend routes MCP channel

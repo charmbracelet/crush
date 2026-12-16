@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/require"
@@ -22,7 +22,7 @@ func TestSubscribeEventsDecodesHostTheme(t *testing.T) {
 	const data = `{"type":"host_theme","payload":{"type":"updated","payload":` +
 		`{"workspace_id":"ws1","theme":{"name":"charmtone-dark","source":"superjoy",` +
 		`"palette":{"primary":"#6B50FF"},"syntax":{"keyword":"#00A4FF"},"transparent":false}}}}`
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
 		w.(http.Flusher).Flush()
@@ -59,7 +59,7 @@ func TestSetHostTheme(t *testing.T) {
 		gotQuery string
 		gotBody  string
 	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		gotPath, gotQuery, gotBody = r.Method+" "+r.URL.Path, r.URL.Query().Get("client_id"), string(body)
 		var req proto.HostThemeRequest
@@ -88,7 +88,7 @@ func TestSetHostTheme(t *testing.T) {
 func TestSetHostThemeReportsServerMessage(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(proto.Error{Message: `invalid host theme: palette.primary: invalid color "x"`})
@@ -102,7 +102,7 @@ func TestSetHostThemeReportsServerMessage(t *testing.T) {
 func TestGetHostTheme(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/workspaces/ws1/theme" {
 			w.WriteHeader(http.StatusNotFound)
 			return

@@ -174,7 +174,11 @@ func sessionSetup(cmd *cobra.Command) (context.Context, sessionStore, func(), er
 
 	// Like `crush run`, only use a server that is already up rather than
 	// leave one behind for a one-off command.
-	if clientServer && serverRunning(ctx) {
+	running, err := useRunningServer(ctx, clientServer)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if running {
 		c, ws, cleanup, err := connectToServer(cmd)
 		if err != nil {
 			return nil, nil, nil, err

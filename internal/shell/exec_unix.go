@@ -17,7 +17,7 @@ import (
 // like zsh from grabbing the TTY for job control, which would cause
 // "suspended (tty input)" and corrupt Bubble Tea's terminal rendering.
 // It also prevents child processes from sending signals to Crush's process
-// group.
+// group. It deliberately does not die with Crush, so a detached `nohup cmd &` outlives it.
 func isolateProcess(cmd *exec.Cmd) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}

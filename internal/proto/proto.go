@@ -529,7 +529,7 @@ func (e *LSPEvent) UnmarshalJSON(data []byte) error {
 	}{
 		Alias: Alias(*e),
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
 	*e = LSPEvent(aux.Alias)
@@ -583,7 +583,7 @@ func (i *LSPClientInfo) UnmarshalJSON(data []byte) error {
 	}{
 		Alias: Alias(*i),
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
 	*i = LSPClientInfo(aux.Alias)

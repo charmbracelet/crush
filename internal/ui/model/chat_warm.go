@@ -11,10 +11,8 @@ import (
 // waits before it starts warming the message cache it skipped mid-drag.
 const resizeSettleDuration = 120 * time.Millisecond
 
-// warmBatchSize is how many messages the chat renders into the width cache
-// per warming step. Kept small so no single step blocks the UI thread for
-// more than a frame or so, even on slow-to-render items.
-const warmBatchSize = 25
+// warmBudget is how long one warming step renders before yielding.
+const warmBudget = 4 * time.Millisecond
 
 // chatWarmMsg drives one incremental cache-warming step. After a resize the
 // first one is delayed until the resize settles; the rest fire immediately,
@@ -48,6 +46,8 @@ type heightWarmer struct {
 	warmSeq int
 	// warmNext is the next item to warm.
 	warmNext int
+	// now times warming steps against warmBudget.
+	now func() time.Time
 }
 
 // beginWarm starts a warm from the first item and returns the command
@@ -59,7 +59,7 @@ func (w *heightWarmer) beginWarm(delay time.Duration) tea.Cmd {
 	return chatWarmCmd(w.warmSeq, delay)
 }
 
-// step renders the next batch of items into the height cache and
+// step renders items into the height cache for up to warmBudget and
 // returns a command to continue warming plus whether warming finished. On
 // completion the suppression is cleared so the next draw recomputes the
 // (now instant) total height and scrollbar. A step of a superseded warm is
@@ -68,7 +68,10 @@ func (w *heightWarmer) step(seq int) (cmd tea.Cmd, done bool) {
 	if seq != w.warmSeq {
 		return nil, false
 	}
-	w.warmNext = w.list.Prewarm(w.warmNext, warmBatchSize)
+	start := w.now()
+	w.warmNext = w.list.Prewarm(w.warmNext, func() bool {
+		return w.now().Sub(start) >= warmBudget
+	})
 	if w.warmNext >= w.list.Len() {
 		w.warming = false
 		return nil, true

@@ -156,6 +156,7 @@ func NewChat(com *common.Common, scrollbarMode string) *Chat {
 	l.RegisterRenderCallback(list.FocusedRenderCallback(l))
 	c.list = l
 	c.warmer.list = l
+	c.warmer.now = time.Now
 	c.mouseDownItem = -1
 	c.mouseDragItem = -1
 	return c

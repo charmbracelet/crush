@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/config"
@@ -217,4 +218,38 @@ func TestChatSetMessages_WarmsInsteadOfRenderingOnDraw(t *testing.T) {
 	}
 	chatView.Draw(scr, scr.Bounds())
 	require.NotEqual(t, " ", scr.CellAt(width-1, 0).Content, "the scrollbar is back once warm")
+}
+
+// TestChatWarmStep_StopsAtBudget pins that a warming step renders for its
+// time budget and then yields, however few messages that covers, so heavy
+// messages cannot hold keystrokes behind a long step.
+func TestChatWarmStep_StopsAtBudget(t *testing.T) {
+	t.Parallel()
+
+	chatView := NewChat(newTestUI().com, config.ScrollbarAlways)
+	chatView.SetSize(80, 10)
+	// Every reading of the clock is a millisecond after the last, as if
+	// each message took a millisecond to render.
+	var clock time.Time
+	chatView.warmer.now = func() time.Time {
+		clock = clock.Add(time.Millisecond)
+		return clock
+	}
+	items, msgs := newCountingItems(100)
+	cmd := chatView.SetMessages(msgs...)
+	msg, ok := cmd().(chatWarmMsg)
+	require.True(t, ok)
+
+	perStep := int(warmBudget / time.Millisecond)
+	for step := 1; ; step++ {
+		next, done := chatView.WarmStep(msg.seq)
+		if done {
+			break
+		}
+		require.Equal(t, step*perStep, chatView.warmer.warmNext, "step %d", step)
+		msg = next().(chatWarmMsg)
+	}
+	for _, item := range items {
+		require.Equal(t, 1, item.renders, "item %s", item.id)
+	}
 }

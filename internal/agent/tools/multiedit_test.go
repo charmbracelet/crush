@@ -298,8 +298,7 @@ func TestProcessMultiEditExistingFilePartialFailure(t *testing.T) {
 	require.Equal(t, 1, meta.EditsApplied)
 	require.Len(t, meta.EditsFailed, 1)
 	require.Equal(t, 2, meta.EditsFailed[0].Index)
-	require.Equal(t, "one\ntwo\nthree\n", meta.OldContent)
-	require.Equal(t, "one\nTWO\nthree\n", meta.NewContent)
+	require.Equal(t, "--- a/test.txt\n+++ b/test.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n", meta.Diff)
 }
 
 func TestProcessMultiEditWithCreationPartialFailure(t *testing.T) {
@@ -339,6 +338,5 @@ func TestProcessMultiEditWithCreationPartialFailure(t *testing.T) {
 	require.Equal(t, 2, meta.EditsApplied)
 	require.Len(t, meta.EditsFailed, 1)
 	require.Equal(t, 3, meta.EditsFailed[0].Index)
-	require.Equal(t, "", meta.OldContent)
-	require.Equal(t, "one\nTWO\nthree\n", meta.NewContent)
+	require.Equal(t, "--- a/nested/test.txt\n+++ b/nested/test.txt\n@@ -0,0 +1,3 @@\n+one\n+TWO\n+three\n", meta.Diff)
 }

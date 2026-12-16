@@ -46,10 +46,14 @@ type FailedEdit struct {
 type MultiEditResponseMetadata struct {
 	Additions    int          `json:"additions"`
 	Removals     int          `json:"removals"`
-	OldContent   string       `json:"old_content,omitempty"`
-	NewContent   string       `json:"new_content,omitempty"`
 	EditsApplied int          `json:"edits_applied"`
 	EditsFailed  []FailedEdit `json:"edits_failed,omitempty"`
+	// Diff is the unified diff of the change; see EditResponseMetadata.
+	Diff string `json:"diff,omitempty"`
+	// OldContent and NewContent are set only in sessions saved before edits
+	// kept just their diff.
+	OldContent string `json:"old_content,omitempty"`
+	NewContent string `json:"new_content,omitempty"`
 }
 
 const MultiEditToolName = "multiedit"
@@ -175,7 +179,7 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 	}
 
 	// Check permissions
-	_, additions, removals := diff.GenerateDiff("", currentContent, strings.TrimPrefix(params.FilePath, edit.workingDir))
+	patch, additions, removals := diff.GenerateDiff("", currentContent, strings.TrimPrefix(params.FilePath, edit.workingDir))
 
 	shown, scope, _ := edit.root.Scope(params.FilePath)
 	editsApplied := len(params.Edits) - len(failedEdits)
@@ -203,8 +207,7 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 	}
 	if !p {
 		return NewPermissionDeniedResponse(MultiEditResponseMetadata{
-			OldContent:   "",
-			NewContent:   currentContent,
+			Diff:         patch,
 			Additions:    additions,
 			Removals:     removals,
 			EditsApplied: editsApplied,
@@ -240,8 +243,7 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 	return fantasy.WithResponseMetadata(
 		fantasy.NewTextResponse(message),
 		MultiEditResponseMetadata{
-			OldContent:   "",
-			NewContent:   currentContent,
+			Diff:         patch,
 			Additions:    additions,
 			Removals:     removals,
 			EditsApplied: editsApplied,
@@ -285,7 +287,7 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 	}
 
 	// Generate diff and check permissions
-	_, additions, removals := diff.GenerateDiff(oldContent, currentContent, strings.TrimPrefix(params.FilePath, edit.workingDir))
+	patch, additions, removals := diff.GenerateDiff(oldContent, currentContent, strings.TrimPrefix(params.FilePath, edit.workingDir))
 
 	shown, scope, _ := edit.root.Scope(params.FilePath)
 	editsApplied := len(params.Edits) - len(failedEdits)
@@ -313,8 +315,7 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 	}
 	if !p {
 		return NewPermissionDeniedResponse(MultiEditResponseMetadata{
-			OldContent:   oldContent,
-			NewContent:   currentContent,
+			Diff:         patch,
 			Additions:    additions,
 			Removals:     removals,
 			EditsApplied: editsApplied,
@@ -339,8 +340,7 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 	return fantasy.WithResponseMetadata(
 		fantasy.NewTextResponse(message),
 		MultiEditResponseMetadata{
-			OldContent:   oldContent,
-			NewContent:   currentContent,
+			Diff:         patch,
 			Additions:    additions,
 			Removals:     removals,
 			EditsApplied: editsApplied,

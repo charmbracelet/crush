@@ -59,8 +59,9 @@ func TestReplaceContentPreservesCRLFAndMetadata(t *testing.T) {
 
 	var meta EditResponseMetadata
 	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
-	require.Equal(t, "alpha\nbeta\n", meta.OldContent)
-	require.Equal(t, "alpha\nBETA\n", meta.NewContent, "metadata is LF normalized on both sides so diffs of it stay minimal")
+	require.Equal(t, "--- a/test.txt\n+++ b/test.txt\n@@ -1,2 +1,2 @@\n alpha\n-beta\n+BETA\n", meta.Diff, "metadata is LF normalized on both sides so diffs of it stay minimal")
+	require.Equal(t, 1, meta.Additions)
+	require.Equal(t, 1, meta.Removals)
 }
 
 func TestDeleteContentRejectsMultipleMatchesWithoutReplaceAll(t *testing.T) {

@@ -76,6 +76,7 @@ type EditPermissionsParams = tools.EditPermissionsParams
 type EditResponseMetadata struct {
 	Additions  int    `json:"additions"`
 	Removals   int    `json:"removals"`
+	Diff       string `json:"diff,omitempty"`
 	OldContent string `json:"old_content,omitempty"`
 	NewContent string `json:"new_content,omitempty"`
 }
@@ -183,6 +184,7 @@ type MultiEditPermissionsParams = tools.MultiEditPermissionsParams
 type MultiEditResponseMetadata struct {
 	Additions    int    `json:"additions"`
 	Removals     int    `json:"removals"`
+	Diff         string `json:"diff,omitempty"`
 	OldContent   string `json:"old_content,omitempty"`
 	NewContent   string `json:"new_content,omitempty"`
 	EditsApplied int    `json:"edits_applied"`

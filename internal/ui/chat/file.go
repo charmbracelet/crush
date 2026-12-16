@@ -220,7 +220,7 @@ func (e *EditToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return joinToolParts(header, body)
 	}
 
-	diff := toolOutputDiffContent(sty, file, meta.OldContent, meta.NewContent, width, opts.ExpandedContent)
+	diff := toolOutputDiffContent(sty, fileDiff(sty, file, meta.Diff, meta.OldContent, meta.NewContent), width, opts.ExpandedContent)
 
 	// On error (e.g. denied permission), show the error above the diff. An
 	// edit can also fail before there is any diff to show — refusing to touch
@@ -229,7 +229,7 @@ func (e *EditToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 	// reads as a stray blank line hanging under the error.
 	if opts.Result.IsError {
 		errLine := toolErrorContent(sty, opts.Result, width)
-		if meta.OldContent == "" && meta.NewContent == "" {
+		if meta.Diff == "" && meta.OldContent == "" && meta.NewContent == "" {
 			return joinToolParts(header, errLine)
 		}
 		return strings.Join([]string{header, "", errLine, "", diff}, "\n")
@@ -310,7 +310,7 @@ func (m *MultiEditToolRenderContext) RenderTool(sty *styles.Styles, width int, o
 	// reads as a stray blank line hanging under the error.
 	if opts.Result.IsError {
 		errLine := toolErrorContent(sty, opts.Result, width)
-		if meta.OldContent == "" && meta.NewContent == "" {
+		if meta.Diff == "" && meta.OldContent == "" && meta.NewContent == "" {
 			return joinToolParts(header, errLine)
 		}
 		return strings.Join([]string{header, "", errLine, "", diff}, "\n")

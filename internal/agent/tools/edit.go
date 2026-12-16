@@ -37,8 +37,12 @@ type EditPermissionsParams struct {
 }
 
 type EditResponseMetadata struct {
-	Additions  int    `json:"additions"`
-	Removals   int    `json:"removals"`
+	Additions int `json:"additions"`
+	Removals  int `json:"removals"`
+	// Diff is the change's unified diff, kept instead of both whole files.
+	Diff string `json:"diff,omitempty"`
+	// OldContent and NewContent are set only in sessions saved before edits
+	// kept just their diff.
 	OldContent string `json:"old_content,omitempty"`
 	NewContent string `json:"new_content,omitempty"`
 }
@@ -127,7 +131,7 @@ func createNewFile(edit editContext, filePath, content string, call fantasy.Tool
 		return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for creating a new file")
 	}
 
-	_, additions, removals := diff.GenerateDiff(
+	patch, additions, removals := diff.GenerateDiff(
 		"",
 		content,
 		strings.TrimPrefix(filePath, edit.workingDir),
@@ -154,10 +158,9 @@ func createNewFile(edit editContext, filePath, content string, call fantasy.Tool
 	}
 	if !p {
 		return NewPermissionDeniedResponse(EditResponseMetadata{
-			OldContent: "",
-			NewContent: content,
-			Additions:  additions,
-			Removals:   removals,
+			Diff:      patch,
+			Additions: additions,
+			Removals:  removals,
 		}), nil
 	}
 
@@ -183,10 +186,9 @@ func createNewFile(edit editContext, filePath, content string, call fantasy.Tool
 	return fantasy.WithResponseMetadata(
 		fantasy.NewTextResponse("File created: "+filePath),
 		EditResponseMetadata{
-			OldContent: "",
-			NewContent: content,
-			Additions:  additions,
-			Removals:   removals,
+			Diff:      patch,
+			Additions: additions,
+			Removals:  removals,
 		},
 	), nil
 }
@@ -396,7 +398,7 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}
 
-	_, additions, removals := diff.GenerateDiff(
+	patch, additions, removals := diff.GenerateDiff(
 		oldContent,
 		newContent,
 		strings.TrimPrefix(filePath, edit.workingDir),
@@ -424,10 +426,9 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 	}
 	if !p {
 		return NewPermissionDeniedResponse(EditResponseMetadata{
-			OldContent: oldContent,
-			NewContent: newContent,
-			Additions:  additions,
-			Removals:   removals,
+			Diff:      patch,
+			Additions: additions,
+			Removals:  removals,
 		}), nil
 	}
 
@@ -440,10 +441,9 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 	return fantasy.WithResponseMetadata(
 		fantasy.NewTextResponse(withWhitespaceNote("Content deleted from file: "+filePath, whitespaceCorrected)),
 		EditResponseMetadata{
-			OldContent: oldContent,
-			NewContent: newContent,
-			Additions:  additions,
-			Removals:   removals,
+			Diff:      patch,
+			Additions: additions,
+			Removals:  removals,
 		},
 	), nil
 }
@@ -471,7 +471,7 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}
 
-	_, additions, removals := diff.GenerateDiff(
+	patch, additions, removals := diff.GenerateDiff(
 		oldContent,
 		result,
 		strings.TrimPrefix(filePath, edit.workingDir),
@@ -499,10 +499,9 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 	}
 	if !p {
 		return NewPermissionDeniedResponse(EditResponseMetadata{
-			OldContent: oldContent,
-			NewContent: result,
-			Additions:  additions,
-			Removals:   removals,
+			Diff:      patch,
+			Additions: additions,
+			Removals:  removals,
 		}), nil
 	}
 
@@ -515,10 +514,9 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 	return fantasy.WithResponseMetadata(
 		fantasy.NewTextResponse(withWhitespaceNote("Content replaced in file: "+filePath, whitespaceCorrected)),
 		EditResponseMetadata{
-			OldContent: oldContent,
-			NewContent: result,
-			Additions:  additions,
-			Removals:   removals,
+			Diff:      patch,
+			Additions: additions,
+			Removals:  removals,
 		},
 	), nil
 }

@@ -172,9 +172,9 @@ key for `my.provider` is `providers.my\.provider.api_key`.
 | ------ | ---------------------------- | ------------------------------------------------------------------------------- |
 | `GET`  | `{id}/mcp/states`            | The state of each MCP server.                                                   |
 | `POST` | `{id}/mcp/start`             | Starts an MCP server.                                                           |
-| `POST` | `{id}/mcp/refresh-tools`     | Reloads an MCP server's tools.                                                  |
-| `POST` | `{id}/mcp/refresh-prompts`   | Reloads an MCP server's prompts.                                                |
-| `POST` | `{id}/mcp/refresh-resources` | Reloads an MCP server's resources.                                              |
+| `POST` | `{id}/mcp/refresh-tools`     | Reloads an MCP server's tools. `409` if not connected, `500` on failure.        |
+| `POST` | `{id}/mcp/refresh-prompts`   | Reloads an MCP server's prompts. `409` if not connected, `500` on failure.      |
+| `POST` | `{id}/mcp/refresh-resources` | Reloads an MCP server's resources. `409` if not connected, `500` on failure.    |
 | `GET`  | `{id}/mcp/prompts`           | Lists MCP prompts.                                                              |
 | `POST` | `{id}/mcp/get-prompt`        | Fetches one MCP prompt.                                                         |
 | `POST` | `{id}/mcp/read-resource`     | Reads an MCP resource.                                                          |

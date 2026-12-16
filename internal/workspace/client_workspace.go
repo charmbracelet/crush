@@ -1088,16 +1088,16 @@ func (w *ClientWorkspace) MCPGetStates() map[string]mcp.ClientInfo {
 	return result
 }
 
-func (w *ClientWorkspace) MCPRefreshPrompts(ctx context.Context, name string) {
-	_ = w.client.MCPRefreshPrompts(ctx, w.workspaceID(), name)
+func (w *ClientWorkspace) MCPRefreshPrompts(ctx context.Context, name string) error {
+	return w.client.MCPRefreshPrompts(ctx, w.workspaceID(), name)
 }
 
-func (w *ClientWorkspace) MCPRefreshResources(ctx context.Context, name string) {
-	_ = w.client.MCPRefreshResources(ctx, w.workspaceID(), name)
+func (w *ClientWorkspace) MCPRefreshResources(ctx context.Context, name string) error {
+	return w.client.MCPRefreshResources(ctx, w.workspaceID(), name)
 }
 
-func (w *ClientWorkspace) RefreshMCPTools(ctx context.Context, name string) {
-	_ = w.client.RefreshMCPTools(ctx, w.workspaceID(), name)
+func (w *ClientWorkspace) RefreshMCPTools(ctx context.Context, name string) error {
+	return w.client.RefreshMCPTools(ctx, w.workspaceID(), name)
 }
 
 func (w *ClientWorkspace) ReadMCPResource(ctx context.Context, name, uri string) ([]MCPResourceContents, error) {

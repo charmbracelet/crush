@@ -356,8 +356,7 @@ func (b *Backend) RefreshMCPTools(ctx context.Context, workspaceID, name string)
 	if err != nil {
 		return err
 	}
-	ws.MCPManager.RefreshTools(ctx, name)
-	return nil
+	return ws.MCPManager.RefreshTools(ctx, name)
 }
 
 // ReadMCPResource reads a resource from a named MCP server.

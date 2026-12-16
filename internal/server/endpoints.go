@@ -740,7 +740,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Tags("mcp").
 			PathParam("id", "Workspace ID").
 			Accepts(proto.MCPNameRequest{}).
-			Fails(400, 404, 500).
+			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceMCPRefreshTools),
 
 		apigen.Post("/v1/workspaces/{id}/mcp/read-resource").
@@ -813,7 +813,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Tags("mcp").
 			PathParam("id", "Workspace ID").
 			Accepts(proto.MCPNameRequest{}).
-			Fails(400, 404, 500).
+			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceMCPRefreshPrompts),
 
 		apigen.Post("/v1/workspaces/{id}/mcp/refresh-resources").
@@ -821,7 +821,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Tags("mcp").
 			PathParam("id", "Workspace ID").
 			Accepts(proto.MCPNameRequest{}).
-			Fails(400, 404, 500).
+			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceMCPRefreshResources),
 
 		apigen.Post("/v1/workspaces/{id}/mcp/docker/enable").

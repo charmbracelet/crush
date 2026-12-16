@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
-	"log/slog"
 	"slices"
 	"strings"
 
@@ -115,31 +114,14 @@ func (m *mediaPayload) offer(data []byte, mimeType string) {
 
 // RefreshTools gets the updated list of tools from the MCP and updates the
 // Manager's registry.
-func (mgr *Manager) RefreshTools(ctx context.Context, name string) {
-	// Serialize with session renewal so the registered session can't be
-	// swapped between the Get and the state update below — a stale error
-	// transition would otherwise tear down the healthy replacement.
-	mu := mgr.renewMus.Get(name)
-	mu.Lock()
-	defer mu.Unlock()
-
-	session, ok := mgr.sessions.Get(name)
-	if !ok {
-		slog.Warn("Refresh tools: no session", "name", name)
-		return
-	}
-
-	tools, err := getTools(ctx, session)
-	if err != nil {
-		mgr.updateState(name, StateError, err, session, Counts{})
-		return
-	}
-
-	toolCount := mgr.updateTools(name, tools)
-
-	prev, _ := mgr.states.Get(name)
-	prev.Counts.Tools = toolCount
-	mgr.updateState(name, StateConnected, nil, session, prev.Counts)
+func (mgr *Manager) RefreshTools(ctx context.Context, name string) error {
+	return mgr.refresh(name, "tools", func(c *Counts) *int { return &c.Tools }, func(session *ClientSession) (int, error) {
+		tools, err := getTools(ctx, session)
+		if err != nil {
+			return 0, err
+		}
+		return mgr.updateTools(name, tools), nil
+	})
 }
 
 func getTools(ctx context.Context, session *ClientSession) ([]*Tool, error) {

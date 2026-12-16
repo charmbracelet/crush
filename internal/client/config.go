@@ -378,8 +378,8 @@ func (c *Client) RefreshMCPTools(ctx context.Context, id, name string) error {
 		return fmt.Errorf("failed to refresh MCP tools: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to refresh MCP tools: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to refresh MCP tools: %w", err)
 	}
 	return nil
 }

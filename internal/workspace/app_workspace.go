@@ -558,16 +558,16 @@ func (w *AppWorkspace) MCPResources() map[string][]*mcptools.Resource {
 	return maps.Collect(w.app.MCPManager.Resources())
 }
 
-func (w *AppWorkspace) MCPRefreshPrompts(ctx context.Context, name string) {
-	w.app.MCPManager.RefreshPrompts(ctx, name)
+func (w *AppWorkspace) MCPRefreshPrompts(ctx context.Context, name string) error {
+	return w.app.MCPManager.RefreshPrompts(ctx, name)
 }
 
-func (w *AppWorkspace) MCPRefreshResources(ctx context.Context, name string) {
-	w.app.MCPManager.RefreshResources(ctx, name)
+func (w *AppWorkspace) MCPRefreshResources(ctx context.Context, name string) error {
+	return w.app.MCPManager.RefreshResources(ctx, name)
 }
 
-func (w *AppWorkspace) RefreshMCPTools(ctx context.Context, name string) {
-	w.app.MCPManager.RefreshTools(ctx, name)
+func (w *AppWorkspace) RefreshMCPTools(ctx context.Context, name string) error {
+	return w.app.MCPManager.RefreshTools(ctx, name)
 }
 
 func (w *AppWorkspace) ReadMCPResource(ctx context.Context, name, uri string) ([]MCPResourceContents, error) {

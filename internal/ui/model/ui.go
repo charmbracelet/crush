@@ -1492,11 +1492,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case mcp.EventStateChanged:
 			return m, tea.Batch(m.handleStateChanged()...)
 		case mcp.EventPromptsListChanged:
-			return m, handleMCPPromptsEvent(m.com.Workspace, msg.Payload.Name)
+			return m, refreshMCPCmd("prompts", m.com.Workspace.MCPRefreshPrompts, msg.Payload.Name)
 		case mcp.EventToolsListChanged:
-			return m, handleMCPToolsEvent(m.com.Workspace, msg.Payload.Name)
+			return m, refreshMCPCmd("tools", m.com.Workspace.RefreshMCPTools, msg.Payload.Name)
 		case mcp.EventResourcesListChanged:
-			return m, handleMCPResourcesEvent(m.com.Workspace, msg.Payload.Name)
+			return m, refreshMCPCmd("resources", m.com.Workspace.MCPRefreshResources, msg.Payload.Name)
 		case mcp.EventChannelMessage:
 			return m, m.handleChannelMessage(msg.Payload)
 		}
@@ -8380,23 +8380,11 @@ func (m *UI) handleStateChanged() []tea.Cmd {
 	}
 }
 
-func handleMCPPromptsEvent(ws workspace.Workspace, name string) tea.Cmd {
+func refreshMCPCmd(kind string, refresh func(context.Context, string) error, name string) tea.Cmd {
 	return func() tea.Msg {
-		ws.MCPRefreshPrompts(context.Background(), name)
-		return nil
-	}
-}
-
-func handleMCPToolsEvent(ws workspace.Workspace, name string) tea.Cmd {
-	return func() tea.Msg {
-		ws.RefreshMCPTools(context.Background(), name)
-		return nil
-	}
-}
-
-func handleMCPResourcesEvent(ws workspace.Workspace, name string) tea.Cmd {
-	return func() tea.Msg {
-		ws.MCPRefreshResources(context.Background(), name)
+		if err := refresh(context.Background(), name); err != nil {
+			slog.Error("Failed to refresh MCP "+kind, "name", name, "error", err)
+		}
 		return nil
 	}
 }

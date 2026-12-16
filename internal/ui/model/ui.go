@@ -4781,7 +4781,6 @@ func (m *UI) applyTerminalStatus(v *tea.View) {
 	}
 }
 
-// ShortHelp implements [help.KeyMap].
 // attachmentsKeymap returns the keys the attachment chips react to.
 func attachmentsKeymap(km KeyMap) attachments.Keymap {
 	return attachments.Keymap{
@@ -4808,6 +4807,7 @@ func (m *UI) attachmentsHelp() []key.Binding {
 	}
 }
 
+// ShortHelp implements [help.KeyMap].
 func (m *UI) ShortHelp() []key.Binding {
 	// The mode menu has no help line of its own: the status bar under it
 	// shows its keys.

@@ -206,11 +206,10 @@ func (m *UserMessageItem) HandleMouseClickCmd(btn ansi.MouseButton, x, y int) (b
 		return true, openURL(url)
 	}
 	// The attachment chips are the last line of the message.
-	if atts := m.attachmentList(); len(atts) > 0 {
-		if y == m.height-1 {
-			if i, _ := m.attachments.HitTest(x - MessageLeftPaddingTotal); i >= 0 && i < len(atts) {
-				return true, attachments.Preview(atts[i])
-			}
+	if y == m.height-1 {
+		atts := m.attachmentList()
+		if i, _ := m.attachments.HitTest(x - MessageLeftPaddingTotal); i >= 0 && i < len(atts) {
+			return true, attachments.Preview(atts[i])
 		}
 	}
 	return false, nil

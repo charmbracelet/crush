@@ -60,6 +60,7 @@ func TestClientWorkspace_RunsAgentTerminals(t *testing.T) {
 	require.NoError(t, err)
 
 	ws := workspace.NewClientWorkspace(c, *wsProto)
+	t.Cleanup(ws.Shutdown)
 	msgs := make(chan tea.Msg, 1024)
 	program := tea.NewProgram(recorderModel{msgs},
 		tea.WithInput(nil), tea.WithOutput(io.Discard), tea.WithoutRenderer(), tea.WithoutSignals())

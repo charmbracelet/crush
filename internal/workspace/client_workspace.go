@@ -138,10 +138,7 @@ var (
 // process represents exactly one workspace and the TUI reads
 // skills.GetLatestStates directly at construction time.
 func NewClientWorkspace(c *client.Client, ws proto.Workspace, opts ...ClientWorkspaceOption) *ClientWorkspace {
-	if ws.Config != nil {
-		ws.Config.SetupAgents()
-		ws.Config.NormalizeOptions()
-	}
+	normalizeWorkspace(&ws)
 	states := protoToSkillStates(ws.Skills)
 	mgr := skills.NewManager(nil, nil, states, skills.WithGlobalMirror())
 	subCtx, subCancel := context.WithCancel(context.Background())
@@ -165,18 +162,37 @@ func NewClientWorkspace(c *client.Client, ws proto.Workspace, opts ...ClientWork
 // refreshWorkspace re-fetches the workspace from the server, updating
 // the cached snapshot. Called after config-mutating operations.
 func (w *ClientWorkspace) refreshWorkspace() {
-	updated, err := w.client.GetWorkspace(context.Background(), w.workspaceID())
-	if err != nil {
+	if err := w.fetchWorkspace(context.Background()); err != nil {
 		slog.Error("Failed to refresh workspace", "error", err)
-		return
 	}
-	if updated.Config != nil {
-		updated.Config.SetupAgents()
-		updated.Config.NormalizeOptions()
+}
+
+// fetchWorkspace re-fetches the workspace from the server and adopts it.
+func (w *ClientWorkspace) fetchWorkspace(ctx context.Context) error {
+	updated, err := w.client.GetWorkspace(ctx, w.workspaceID())
+	if err != nil {
+		return err
 	}
+	w.adopt(*updated)
+	return nil
+}
+
+// adopt normalizes ws, makes it the cached snapshot and returns the previous ID.
+func (w *ClientWorkspace) adopt(ws proto.Workspace) (oldID string) {
+	normalizeWorkspace(&ws)
 	w.mu.Lock()
-	w.ws = *updated
-	w.mu.Unlock()
+	defer w.mu.Unlock()
+	oldID = w.ws.ID
+	w.ws = ws
+	return oldID
+}
+
+// normalizeWorkspace prepares a server snapshot's config for client use.
+func normalizeWorkspace(ws *proto.Workspace) {
+	if ws.Config != nil {
+		ws.Config.SetupAgents()
+		ws.Config.NormalizeOptions()
+	}
 }
 
 // cached returns a snapshot of the cached workspace.
@@ -1407,14 +1423,7 @@ func (w *ClientWorkspace) recoverWorkspace() error {
 		slog.Error("Failed to re-register workspace; retrying", "error", err)
 		return err
 	}
-	if created.Config != nil {
-		created.Config.SetupAgents()
-		created.Config.NormalizeOptions()
-	}
-	w.mu.Lock()
-	oldID := w.ws.ID
-	w.ws = *created
-	w.mu.Unlock()
+	oldID := w.adopt(*created)
 	slog.Info("Re-registered workspace after server-side loss",
 		"old_id", oldID, "new_id", created.ID)
 
@@ -1480,16 +1489,23 @@ func ServerVersionWarning(serverVersion string) string {
 }
 
 // afterReconnect runs once a degraded subscription is re-established. It
-// re-reads the host theme and tells the UI to resync state published while
-// detached.
+// re-reads the workspace and host theme and tells the UI to resync state
+// published while detached.
 func (w *ClientWorkspace) afterReconnect(send func(tea.Msg)) {
-	w.resyncHostTheme(send)
+	// Bound the reads so a wedged server cannot pin the subscription goroutine.
+	ctx, cancel := context.WithTimeout(w.subCtx, reconnectResyncTimeout)
+	defer cancel()
+	// Events lost while detached (e.g. permission mode) only reach a fresh snapshot.
+	if err := w.fetchWorkspace(ctx); err != nil {
+		slog.Warn("Failed to refresh workspace after reconnect", "error", err)
+	}
+	w.resyncHostTheme(ctx, send)
+	// Sent last so the UI's re-probe sees the refreshed snapshot.
 	send(ConnectionEvent{State: ConnectionRecovered})
 }
 
-// hostThemeResyncTimeout bounds the host theme read after a reconnect, so a
-// wedged server cannot pin the subscription goroutine.
-const hostThemeResyncTimeout = 5 * time.Second
+// reconnectResyncTimeout bounds the reads afterReconnect makes.
+const reconnectResyncTimeout = 5 * time.Second
 
 // resyncHostTheme hands the UI the host theme the server holds after a
 // reconnect. The attach replay only covers a theme that is set, so a clear
@@ -1497,9 +1513,7 @@ const hostThemeResyncTimeout = 5 * time.Second
 // one, would otherwise leave the TUI on the host's colors. The read runs
 // after the new stream attached, so any later change still arrives as an
 // event, and the UI ignores a theme equal to the last one it received.
-func (w *ClientWorkspace) resyncHostTheme(send func(tea.Msg)) {
-	ctx, cancel := context.WithTimeout(w.subCtx, hostThemeResyncTimeout)
-	defer cancel()
+func (w *ClientWorkspace) resyncHostTheme(ctx context.Context, send func(tea.Msg)) {
 	st, err := w.client.GetHostTheme(ctx, w.workspaceID())
 	if err != nil {
 		// Servers that predate host themes have no such endpoint.

@@ -813,6 +813,8 @@ type recoveryServer struct {
 	// config is the config creates report; a configured one makes
 	// recovery initialize the agent.
 	config *config.Config
+	// permissionMode is the permission mode workspace reads report.
+	permissionMode proto.WorkspacePermissionMode
 
 	creates      int
 	createReqs   []proto.Workspace
@@ -915,6 +917,16 @@ func (s *recoveryServer) handler(t *testing.T) http.Handler {
 				panic(http.ErrAbortHandler)
 			}
 			// Drop the stream so the loop keeps cycling.
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/workspaces/") &&
+			!strings.Contains(strings.TrimPrefix(r.URL.Path, "/v1/workspaces/"), "/"):
+			id := strings.TrimPrefix(r.URL.Path, "/v1/workspaces/")
+			if id != s.liveID {
+				http.Error(w, "workspace not found", http.StatusNotFound)
+				return
+			}
+			require.NoError(t, json.NewEncoder(w).Encode(proto.Workspace{
+				ID: id, Path: "/tmp/recover", PermissionMode: s.permissionMode,
+			}))
 		default:
 			w.WriteHeader(http.StatusOK)
 		}
@@ -1168,6 +1180,62 @@ func TestClientWorkspace_ResyncsHostThemeAfterReconnect(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("runSubscription did not return after Shutdown")
 	}
+}
+
+// TestClientWorkspace_RefreshesWorkspaceAfterReconnect covers a permission
+// mode switched by another client while this one was detached: the
+// permission_mode_changed event is lost with the stream, so a reconnect must
+// re-read the workspace, and do so before telling the UI it recovered.
+func TestClientWorkspace_RefreshesWorkspaceAfterReconnect(t *testing.T) {
+	t.Cleanup(SetSSEBackoffForTest(time.Millisecond, 5*time.Millisecond))
+
+	srv := &recoveryServer{
+		liveID:         "ws-1",
+		permissionMode: proto.WorkspacePermissionModeYolo,
+	}
+	c := srv.start(t)
+	ws := NewClientWorkspace(c, proto.Workspace{
+		ID:             "ws-1",
+		Path:           "/tmp/recover",
+		PermissionMode: proto.WorkspacePermissionModeNormal,
+	})
+
+	var (
+		mu          sync.Mutex
+		modeAtRecov []permission.PermissionMode
+	)
+	send := func(msg tea.Msg) {
+		if ev, ok := msg.(ConnectionEvent); ok && ev.State == ConnectionRecovered {
+			mu.Lock()
+			modeAtRecov = append(modeAtRecov, ws.PermissionMode())
+			mu.Unlock()
+		}
+	}
+
+	done := make(chan struct{})
+	go func() {
+		ws.runSubscription(send)
+		close(done)
+	}()
+
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(modeAtRecov) > 0
+	}, 3*time.Second, 5*time.Millisecond)
+
+	ws.Shutdown()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("runSubscription did not return after Shutdown")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, permission.PermissionModeYolo, modeAtRecov[0],
+		"a reconnect must refresh the cached permission mode before recovering")
+	require.Equal(t, "ws-1", ws.WorkspaceIDForTest())
 }
 
 // TestClientWorkspace_ResyncsHostThemeAfterAbortedStream covers a stream

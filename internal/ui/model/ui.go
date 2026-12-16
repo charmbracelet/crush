@@ -2387,8 +2387,8 @@ func (m *UI) handleConnectionEvent(msg workspace.ConnectionEvent) []tea.Cmd {
 	}
 	cmds := []tea.Cmd{m.status.Show(info)}
 	if msg.State == workspace.ConnectionRecovered {
-		// Events published while the stream was down are gone: re-sync the
-		// memoized MCP states alongside the session reload.
+		// Events published while detached are gone: re-probe busy/permission state, MCP states and the session.
+		m.invalidateBusyCaches()
 		if cmd := m.requestMCPRefresh(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}

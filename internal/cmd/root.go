@@ -677,6 +677,10 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 		return nil, nil, nil, err
 	}
 
+	if server.IsTCP(hostURL) {
+		fmt.Fprintf(os.Stderr, "Warning: the server at %s cannot be verified over TCP, and it will be sent your environment.\n", hostURL.Host)
+	}
+
 	// When the command line names no mode it is left unset, so the server
 	// starts the project in the default mode its configuration names.
 	wsPermMode := requestedPermissionMode(cmd)

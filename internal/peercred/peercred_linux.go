@@ -1,6 +1,6 @@
 //go:build linux
 
-package client
+package peercred
 
 import (
 	"syscall"
@@ -8,9 +8,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// peerUID returns the uid the server on the other end of raw was running
-// as when it started listening.
-func peerUID(raw syscall.RawConn, _ string) (uid int, err error) {
+func rawUID(raw syscall.RawConn) (uid int, err error) {
 	ctrlErr := raw.Control(func(fd uintptr) {
 		var cred *unix.Ucred
 		cred, err = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)

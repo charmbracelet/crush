@@ -17,10 +17,14 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var serverHost string
+var (
+	serverHost        string
+	serverAllowRemote bool
+)
 
 func init() {
 	serverCmd.Flags().StringVarP(&serverHost, "host", "H", server.DefaultHost(), "Server host  (HTTP, TCP or Unix socket)")
+	serverCmd.Flags().BoolVar(&serverAllowRemote, "allow-remote", false, "Allow a TCP host other machines can reach (the API is unauthenticated)")
 	rootCmd.AddCommand(serverCmd)
 }
 
@@ -39,6 +43,10 @@ Usage:
 
   # Serve over a Unix socket (default)
   crush server --host unix:///tmp/crush.sock
+
+The API is unauthenticated, and whoever can connect can run commands as
+you, so a TCP host must be a loopback address unless --allow-remote is
+given.
 
 While the server is running, browse the HTTP API docs at /v1/docs/
 (e.g. http://127.0.0.1:8080/v1/docs/). The OpenAPI 3.1 spec is served
@@ -71,6 +79,11 @@ started this way does not reap itself or its workspaces when idle.
 		hostURL, err := server.ParseHostURL(serverHost)
 		if err != nil {
 			return fmt.Errorf("invalid server host: %v", err)
+		}
+		if !serverAllowRemote {
+			if err := server.CheckLoopback(cmd.Context(), hostURL); err != nil {
+				return err
+			}
 		}
 
 		logFile := serverLogFile(hostURL)

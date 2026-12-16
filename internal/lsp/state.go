@@ -81,7 +81,12 @@ func (s *Manager) updateState(name string, state ServerState, client *Client, di
 
 // handleClientUpdate records a client's state only when the client or its
 // state changed, as it runs for every running server on every Start.
+// Servers start in the background, so a start finishing and StopAll may
+// report the same client at once; reading its state under stateMu records
+// whichever state is the latest.
 func (s *Manager) handleClientUpdate(name string, client *Client) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
 	if client == nil {
 		s.updateState(name, StateUnstarted, nil, 0)
 		return
@@ -144,12 +149,15 @@ func (t *keyedThrottle) trigger(key string, fn func()) {
 
 // updateDiagnostics stores the count now and publishes the latest one at most once per interval.
 func (s *Manager) updateDiagnostics(name string, diagnosticCount int) {
+	s.stateMu.Lock()
 	info, exists := s.states.Get(name)
 	if !exists {
+		s.stateMu.Unlock()
 		return
 	}
 	info.DiagnosticCount = diagnosticCount
 	s.states.Set(name, info)
+	s.stateMu.Unlock()
 	s.throttle.trigger(name, func() { s.publishDiagnostics(name) })
 }
 

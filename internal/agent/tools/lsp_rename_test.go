@@ -27,8 +27,14 @@ import (
 // handling .fake files in root.
 func fakeLSPManager(t *testing.T, root string) *lsp.Manager {
 	t.Helper()
+	return fakeLSPManagerFor(t, root, lsptest.Config(t, "fake"))
+}
+
+// fakeLSPManagerFor is [fakeLSPManager] with the server configured by cfg.
+func fakeLSPManagerFor(t *testing.T, root string, cfg config.LSPConfig) *lsp.Manager {
+	t.Helper()
 	resolver := config.NewShellVariableResolver(env.NewFromMap(map[string]string{}))
-	client, err := lsp.New("fake", lsptest.Config(t, "fake"), func() config.VariableResolver { return resolver }, os.Environ, root, false)
+	client, err := lsp.New("fake", cfg, func() config.VariableResolver { return resolver }, os.Environ, root, false)
 	require.NoError(t, err)
 	t.Cleanup(client.Shutdown)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

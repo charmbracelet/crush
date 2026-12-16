@@ -20,7 +20,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"charm.land/fantasy"
@@ -265,8 +264,8 @@ func NewViewTool(
 				return fantasy.NewTextErrorResponse("File content is not valid UTF-8"), nil
 			}
 
-			opened := openInLSPs(ctx, lspManager, filePath)
-			waitForLSPDiagnostics(ctx, opened, 300*time.Millisecond)
+			// Nothing changed, so open the file for later calls without waiting.
+			lspManager.OpenInBackground(filePath)
 			output := "<file>\n"
 			output += addLineNumbers(content, params.Offset+1)
 

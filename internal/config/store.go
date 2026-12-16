@@ -1833,6 +1833,14 @@ func NewTestStore(cfg *Config, loadedPaths ...string) *ConfigStore {
 	}
 }
 
+// NewTestStoreAt is [NewTestStore] for a store whose working directory is
+// dir.
+func NewTestStoreAt(dir string, cfg *Config) *ConfigStore {
+	s := NewTestStore(cfg)
+	s.workingDir = dir
+	return s
+}
+
 // ImportCopilot attempts to import a GitHub Copilot token from disk.
 func (s *ConfigStore) ImportCopilot() (*oauth.Token, bool) {
 	if s.HasConfigField(ScopeGlobal, "providers.copilot.api_key") || s.HasConfigField(ScopeGlobal, "providers.copilot.oauth") {

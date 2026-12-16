@@ -28,7 +28,7 @@ import (
 func fakeLSPManager(t *testing.T, root string) *lsp.Manager {
 	t.Helper()
 	resolver := config.NewShellVariableResolver(env.NewFromMap(map[string]string{}))
-	client, err := lsp.New("fake", lsptest.Config(t, "fake"), resolver, root, false)
+	client, err := lsp.New("fake", lsptest.Config(t, "fake"), func() config.VariableResolver { return resolver }, os.Environ, root, false)
 	require.NoError(t, err)
 	t.Cleanup(client.Shutdown)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

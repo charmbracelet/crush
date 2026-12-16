@@ -518,6 +518,7 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 			return nil, nil, err
 		}
 	}
+	store.ExportEnvToProcess() // this process hosts only this workspace
 	cwd := store.WorkingDir()
 
 	cfg := store.Config()

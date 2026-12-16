@@ -3,6 +3,7 @@ package hooks
 import (
 	"context"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -190,7 +191,7 @@ func TestParseStdout(t *testing.T) {
 func TestBuildEnv(t *testing.T) {
 	t.Parallel()
 
-	env := BuildEnv(Event{
+	env := BuildEnv(os.Environ(), Event{
 		Name:      EventPreToolUse,
 		SessionID: "sess-1",
 		Tool:      &ToolCall{Name: "bash", Input: `{"command":"ls","file_path":"/tmp/f.txt"}`},
@@ -579,6 +580,23 @@ func TestRunnerEnvVarsPropagated(t *testing.T) {
 	require.Equal(t, "bash", result.Context)
 }
 
+// TestRunnerWithEnv covers a server hosting several workspaces: hooks start
+// from their workspace's environment, not the process's.
+func TestRunnerWithBaseEnv(t *testing.T) {
+	t.Parallel()
+	hookCfg := HookConfig{
+		Command: `printf '{"decision":"allow","context":"%s"}' "$CRUSH_TEST_WORKSPACE_VAR"`,
+	}
+	r := NewRunner(
+		Static(map[string][]HookConfig{EventPreToolUse: {hookCfg}}),
+		t.TempDir(), t.TempDir(),
+		WithBaseEnv(func() []string { return []string{"CRUSH_TEST_WORKSPACE_VAR=workspace"} }),
+	)
+	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+	require.Equal(t, DecisionAllow, result.Decision)
+	require.Equal(t, "workspace", result.Context)
+}
+
 func TestParseStdoutUpdatedInput(t *testing.T) {
 	t.Parallel()
 
@@ -892,7 +910,7 @@ func TestRunnerLifecycleEvent(t *testing.T) {
 func TestBuildEnvDropsInheritedToolVars(t *testing.T) {
 	t.Setenv("CRUSH_TOOL_NAME", "outer")
 	t.Setenv("CRUSH_TOOL_INPUT_COMMAND", "outer")
-	env := BuildEnv(Event{Name: EventTurnEnd}, t.TempDir(), t.TempDir())
+	env := BuildEnv(os.Environ(), Event{Name: EventTurnEnd}, t.TempDir(), t.TempDir())
 	for _, kv := range env {
 		require.False(t, strings.HasPrefix(kv, "CRUSH_TOOL_"), kv)
 	}

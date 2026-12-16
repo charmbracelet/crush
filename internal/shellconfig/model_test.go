@@ -11,7 +11,7 @@ import (
 func loadScript(t *testing.T, script string) map[string]any {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "crushrc")
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 	var result map[string]any
 	require.NoError(t, json.Unmarshal(jsonBytes, &result))
@@ -88,7 +88,7 @@ func TestModelAddRejectsLegacyPricingFlags(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "crushrc")
 	_, err := LoadShellConfig(t.Context(), path, []byte(`provider add openai --api-key k
-model add openai/gpt-x --cost-per-1m-in 1`))
+model add openai/gpt-x --cost-per-1m-in 1`), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "unknown flag")
 }
@@ -97,7 +97,7 @@ func TestModelSelectRejectsInvalidTopP(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "crushrc")
-	_, err := LoadShellConfig(t.Context(), path, []byte(`model large openai/gpt-x --top-p 1.5`))
+	_, err := LoadShellConfig(t.Context(), path, []byte(`model large openai/gpt-x --top-p 1.5`), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "between 0 and 1")
 }
@@ -106,7 +106,7 @@ func TestModelSelectRejectsNonObjectProviderOptions(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "crushrc")
-	_, err := LoadShellConfig(t.Context(), path, []byte(`model large openai/gpt-x --provider-options '[]'`))
+	_, err := LoadShellConfig(t.Context(), path, []byte(`model large openai/gpt-x --provider-options '[]'`), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "expects a JSON object")
 }
@@ -115,7 +115,7 @@ func TestModelAddUnknownProvider(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "crushrc")
-	_, err := LoadShellConfig(t.Context(), path, []byte(`model add openai/gpt-5.6-sol --name "x"`))
+	_, err := LoadShellConfig(t.Context(), path, []byte(`model add openai/gpt-5.6-sol --name "x"`), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "does not exist")
 }
@@ -125,7 +125,7 @@ func TestModelAddNoSlash(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "crushrc")
 	_, err := LoadShellConfig(t.Context(), path, []byte(`provider add openai --api-key k
-model add gpt-5.6-sol --name "x"`))
+model add gpt-5.6-sol --name "x"`), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "<provider>/<id>")
 }

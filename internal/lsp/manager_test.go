@@ -228,7 +228,7 @@ func TestStartServerShutsDownErroredClient(t *testing.T) {
 	}
 	manager := newTestManager(t, config.LSPs{"broken": lspCfg})
 
-	errored, err := New("broken", lspCfg, manager.cfg.Resolver(), "", false)
+	errored, err := New("broken", lspCfg, manager.cfg.Resolver, manager.cfg.Env, "", false)
 	require.NoError(t, err)
 	errored.SetServerState(StateError)
 	manager.clients.Set("broken", errored)

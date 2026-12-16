@@ -272,8 +272,9 @@ func blockFuncs(blocked []string) []shell.BlockFunc {
 
 // NewBashTool returns the bash tool. Every shell it starts is tagged with
 // the scope jobs gives it, so the job tools can find it and the owner can
-// stop it with [shell.BackgroundShellManager.KillOwned].
-func NewBashTool(permissions permission.Service, workingDir, spillDir string, attribution *config.Attribution, modelID string, maxBackgroundJobs int, coreutils shell.CoreutilsMode, perms *config.Permissions, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress]) fantasy.AgentTool {
+// stop it with [shell.BackgroundShellManager.KillOwned]. env returns the
+// environment commands start with.
+func NewBashTool(permissions permission.Service, workingDir, spillDir string, attribution *config.Attribution, modelID string, maxBackgroundJobs int, coreutils shell.CoreutilsMode, perms *config.Permissions, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress], env func() []string) fantasy.AgentTool {
 	blocked := resolveBlockedCommands(perms)
 	userSafe := userSafeCommands(perms)
 	return fantasy.NewAgentTool(
@@ -355,6 +356,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 			reporter := newProgressReporter(ctx, progress, sessionID, call.ID)
 			shellOpts := &shell.Options{
 				WorkingDir: execWorkingDir,
+				Env:        env(),
 				BlockFuncs: blocksToUse,
 				Coreutils:  coreutils,
 				// Nobody approved this command, so git runs hardened.

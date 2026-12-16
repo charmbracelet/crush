@@ -29,6 +29,7 @@ import (
 	"github.com/charmbracelet/crush/internal/oauth/hyper"
 	"github.com/charmbracelet/crush/internal/oauth/openai"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 	"golang.org/x/sync/singleflight"
@@ -141,6 +142,10 @@ type ConfigStore struct {
 	// build a fresh Config rather than mutating the live one.
 	configMu sync.RWMutex
 
+	envVars   map[string]string // resolved env block; guarded by configMu
+	exportEnv bool              // see [ConfigStore.ExportEnvToProcess]; guarded by configMu
+	shellEnv  []string          // see [ConfigStore.SetShellEnv]; guarded by configMu
+
 	mu      sync.Mutex   // serialises config file writes
 	writeMu sync.RWMutex // serialises in-memory config production (mutators + reload); RLock for readers
 
@@ -212,6 +217,27 @@ func (s *ConfigStore) setConfig(cfg *Config) {
 	s.config = cfg
 }
 
+// publish swaps in a reloaded config with its env block and resolver in one
+// step, exporting the env block when [ConfigStore.ExportEnvToProcess] asked.
+func (s *ConfigStore) publish(cfg *Config, envVars map[string]string, resolver VariableResolver) {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	s.config = cfg
+	s.envVars = envVars
+	s.resolver = resolver
+	if s.exportEnv {
+		exportToProcess(envVars)
+	}
+}
+
+// SetShellEnv sets the entries, from the app's ShellEnv, that tag crushrc
+// runs on reload so their ssh and gpg prompts reach the app.
+func (s *ConfigStore) SetShellEnv(entries []string) {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	s.shellEnv = slices.Clone(entries)
+}
+
 // WorkingDir returns the current working directory.
 func (s *ConfigStore) WorkingDir() string {
 	return s.workingDir
@@ -219,16 +245,14 @@ func (s *ConfigStore) WorkingDir() string {
 
 // Resolver returns the variable resolver.
 func (s *ConfigStore) Resolver() VariableResolver {
-	s.writeMu.RLock()
-	defer s.writeMu.RUnlock()
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
 	return s.resolver
 }
 
 // Resolve resolves a variable reference using the configured resolver.
 func (s *ConfigStore) Resolve(key string) (string, error) {
-	s.writeMu.RLock()
-	r := s.resolver
-	s.writeMu.RUnlock()
+	r := s.Resolver()
 	if r == nil {
 		return "", fmt.Errorf("no variable resolver configured")
 	}
@@ -863,7 +887,7 @@ func (s *ConfigStore) refetchCatalog(providerID string, pc ProviderConfig) {
 		Bearer:   pc.OAuthToken.AccessToken,
 		Headers:  pc.ExtraHeaders,
 		Existing: pc.Models,
-	}, s.resolver)
+	}, s.Resolver())
 	if err != nil {
 		slog.Warn("Failed to fetch provider model catalog after sign-in", "provider", providerID, "error", err)
 		return
@@ -1993,8 +2017,11 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	// Migrate deprecated disable_notifications before reloading config.
 	migrateDisableNotifications()
 
+	s.configMu.RLock()
+	shellEnv := s.shellEnv
+	s.configMu.RUnlock()
 	configPaths := lookupConfigs(s.workingDir)
-	cfg, loadedPaths, err := loadFromConfigPaths(ctx, configPaths)
+	cfg, loadedPaths, err := loadFromConfigPaths(shell.WithEnv(ctx, shellEnv...), configPaths)
 	if err != nil {
 		return fmt.Errorf("failed to reload config: %w", err)
 	}
@@ -2045,13 +2072,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	// model type this instance never chose.
 	maps.Copy(cfg.Models, overrides.Models)
 
-	// Reconfigure providers
-	env := env.New()
-	resolver := NewShellVariableResolver(env, WithWorkingDir(s.workingDir))
-
-	// Apply top-level env vars before configuring providers so variables
-	// like AWS_PROFILE are visible to the AWS SDK credential chain.
-	cfg.applyEnv(resolver)
+	envVars, resolver, providerEnv, providerResolver := cfg.resolveEnvironment(s.workingDir)
 
 	gens := currentProviderGens()
 	providers, err := Providers(cfg)
@@ -2062,7 +2083,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		slog.Warn("Reload continuing with the previously known providers", "error", err)
 	}
 
-	if err := cfg.configureProviders(ctx, s, env, resolver, providers); err != nil {
+	if err := cfg.configureProviders(ctx, s, providerEnv, providerResolver, providers); err != nil {
 		return fmt.Errorf("failed to configure providers during reload: %w", err)
 	}
 
@@ -2091,10 +2112,9 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		}
 	}
 
-	s.setConfig(cfg)
+	s.publish(cfg, envVars, resolver)
 	s.loadedPaths = loadedPaths
 	s.configuredFromFile = configuredFromFile
-	s.resolver = resolver
 	s.knownProviders = providers
 	s.providerGens = gens
 	s.overrides = overrides

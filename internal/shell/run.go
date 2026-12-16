@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/crush/internal/credprompt"
+	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/crush/internal/sshaskpass"
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/interp"
@@ -234,17 +235,17 @@ func RunAndCapturePTY(ctx context.Context, opts RunOptions) (CaptureResult, erro
 // opts.Env are used as given, under the overrides ctx carries (see
 // [WithEnv]); opts.Logger is ignored.
 func newRunner(ctx context.Context, opts *Options, stdin io.Reader, stdout, stderr io.Writer) (*interp.Runner, error) {
-	env := withNonInteractiveEnv(opts.Env)
+	environ := withNonInteractiveEnv(opts.Env)
 	if extra, _ := ctx.Value(envKey{}).([]string); len(extra) > 0 {
-		env = withEnvOverrides(env, extra)
+		environ = env.Merge(environ, env.Parse(extra))
 	}
 	if opts.HardenGit {
-		env = withGitHardening(env)
+		environ = withGitHardening(environ)
 	}
 	return interp.New(
 		interp.StdIO(stdin, stdout, stderr),
 		interp.Interactive(false),
-		interp.Env(expand.ListEnviron(env...)),
+		interp.Env(expand.ListEnviron(environ...)),
 		interp.Dir(opts.WorkingDir),
 		execHandlerOption(opts.BlockFuncs, opts.Coreutils),
 	)
@@ -292,11 +293,11 @@ var nonInteractiveEnvVars = []string{
 // and ssh askpass vars, and the prompt scope, are also replaced so stale
 // values from a parent process never leak through. The returned slice is
 // a new allocation safe to use concurrently with the input.
-func withNonInteractiveEnv(env []string) []string {
+func withNonInteractiveEnv(base []string) []string {
 	overrides := append(slices.Clone(nonInteractiveEnvVars), credprompt.ScopeEnv+"=")
 	overrides = append(overrides, pinentry.GitWrapperEnv()...)
 	overrides = append(overrides, sshaskpass.AskpassEnv()...)
-	return withEnvOverrides(env, overrides)
+	return env.Merge(base, env.Parse(overrides))
 }
 
 type envKey struct{}

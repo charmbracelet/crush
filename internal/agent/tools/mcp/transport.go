@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -98,7 +97,7 @@ func createTransport(ctx context.Context, cfg *config.ConfigStore, name string, 
 		if cfg != nil {
 			cmd.Dir = cfg.WorkingDir()
 		}
-		cmd.Env = append(os.Environ(), envs...)
+		cmd.Env = append(cfg.Env(), envs...)
 		// Run the child in its own process group and kill the whole group when
 		// the session context is cancelled. A stdio server often spawns its own
 		// children (signal-mcp launches signal-cli); os/exec's default

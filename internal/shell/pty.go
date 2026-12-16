@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"charm.land/cvt"
+	"github.com/charmbracelet/crush/internal/env"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/xpty"
@@ -1150,34 +1151,11 @@ func InteractiveShellName() string {
 }
 
 // interactiveEnv builds the environment for an interactive session.
-func interactiveEnv(env []string) []string {
-	if env == nil {
-		env = os.Environ()
+func interactiveEnv(base []string) []string {
+	if base == nil {
+		base = os.Environ()
 	}
-	env = withoutHerdrEnv(env)
-	env = withEnvOverrides(env, CrushEnvMarkers())
-	return withEnvOverrides(env, interactiveEnvVars)
-}
-
-// withEnvOverrides returns env with overrides forced in, replacing any
-// existing values for the same keys. The returned slice is a new allocation
-// safe to use concurrently with the input.
-func withEnvOverrides(env, overrides []string) []string {
-	overrideKeys := make(map[string]bool, len(overrides))
-	for _, kv := range overrides {
-		if key, _, ok := strings.Cut(kv, "="); ok {
-			overrideKeys[key] = true
-		}
-	}
-
-	result := make([]string, 0, len(env)+len(overrides))
-	for _, e := range env {
-		if key, _, ok := strings.Cut(e, "="); ok && overrideKeys[key] {
-			continue
-		}
-		result = append(result, e)
-	}
-	return append(result, overrides...)
+	return env.Merge(withoutHerdrEnv(base), env.Parse(append(CrushEnvMarkers(), interactiveEnvVars...)))
 }
 
 // cmpOr returns fallback when value is the zero value.

@@ -104,7 +104,7 @@ func runSecretsScenario(t *testing.T, redactSecrets bool) secretsRun {
 		Cfg:          cfg,
 		Tools: []fantasy.AgentTool{
 			tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir),
-			tools.NewBashTool(env.permissions, env.workingDir, t.TempDir(), &config.Attribution{}, "fake-model", 1, shell.CoreutilsMode(""), nil, tools.BackgroundJobs{}, nil),
+			tools.NewBashTool(env.permissions, env.workingDir, t.TempDir(), &config.Attribution{}, "fake-model", 1, shell.CoreutilsMode(""), nil, tools.BackgroundJobs{}, nil, os.Environ),
 		},
 	})
 

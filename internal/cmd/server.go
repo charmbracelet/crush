@@ -75,6 +75,7 @@ started this way does not reap itself or its workspaces when idle.
 			return fmt.Errorf("failed to load configuration: %v", err)
 		}
 		cfg.Config().Options.Experimental.ExportEnv()
+		cfg.ExportEnvToProcess() // the global config's env block, as if the starting shell exported it
 
 		hostURL, err := server.ParseHostURL(serverHost)
 		if err != nil {

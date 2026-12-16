@@ -164,7 +164,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		return store.Config().Hooks
 	}, store.WorkingDir(), store.WorkingDir(), hooks.WithCoreutils(func() shell.CoreutilsMode {
 		return store.Config().Options.GetCoreutils()
-	}), hooks.WithShellEnv(shellEnv...))
+	}), hooks.WithShellEnv(shellEnv...), hooks.WithBaseEnv(store.Env))
 
 	permSvc := permission.NewPermissionService(store.WorkingDir(), allowedTools, permissionHooks{hookRunner})
 	if store.Overrides().PermissionMode != permission.PermissionModeNormal {
@@ -201,6 +201,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	}
 
 	app.scopePrompts(promptScope)
+	store.SetShellEnv(app.shellEnv)
 	app.setupEvents()
 
 	// Start the pinentry watcher so terminal-based GPG passphrase prompts

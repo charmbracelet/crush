@@ -21,7 +21,7 @@ func TestLoadShellConfig_Provider(t *testing.T) {
 	path := filepath.Join(dir, "crushrc")
 
 	t.Setenv("OPENAI_API_KEY", "test-key-123")
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 	require.NotNil(t, jsonBytes)
 
@@ -45,7 +45,7 @@ func TestLoadShellConfig_FlagBoolCaseInsensitive(t *testing.T) {
 	script := `provider add openai --api-key key --disable TRUE`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -65,7 +65,7 @@ func TestLoadShellConfig_MultipleProviders(t *testing.T) {
 provider add anthropic --api-key "key2"`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -86,7 +86,7 @@ func TestLoadShellConfig_Model(t *testing.T) {
 model small anthropic/claude-3-5-haiku`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -112,7 +112,7 @@ func TestLoadShellConfig_MCP(t *testing.T) {
 mcp add local-server --type http --url "http://localhost:3000/mcp" --header "Authorization" "Bearer token"`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -145,7 +145,7 @@ func TestLoadShellConfig_LSP(t *testing.T) {
 	script := `lsp add gopls --command gopls --filetypes go --filetypes mod --root-markers go.mod --timeout 60`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -172,7 +172,7 @@ func TestLoadShellConfig_Permissions(t *testing.T) {
 	script := `permissions allow bash view`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -197,7 +197,7 @@ func TestLoadShellConfig_PermissionsDeny(t *testing.T) {
 	script := `permissions deny bash sourcegraph`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -218,7 +218,7 @@ func TestLoadShellConfig_Hook(t *testing.T) {
 	script := `hook add PreToolUse --command "echo running" --matcher "bash" --timeout 10 --name "my-hook"`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -239,7 +239,7 @@ func TestLoadShellConfig_HookOnError(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "crushrc")
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`hook add PreToolUse --command guard --on-error deny`))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`hook add PreToolUse --command guard --on-error deny`), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -247,7 +247,7 @@ func TestLoadShellConfig_HookOnError(t *testing.T) {
 	hook := result["hooks"].(map[string]any)["PreToolUse"].([]any)[0].(map[string]any)
 	require.Equal(t, "deny", hook["on_error"])
 
-	_, err = LoadShellConfig(t.Context(), path, []byte(`hook add PreToolUse --command guard --on-error maybe`))
+	_, err = LoadShellConfig(t.Context(), path, []byte(`hook add PreToolUse --command guard --on-error maybe`), nil)
 	require.ErrorContains(t, err, "--on-error must be one of: allow, deny")
 }
 
@@ -262,7 +262,7 @@ option redact-secrets false
 option debug`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -293,7 +293,7 @@ func TestLoadShellConfig_SourceInclude(t *testing.T) {
 provider add anthropic --api-key "main-key"`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -316,7 +316,7 @@ fi`
 	path := filepath.Join(dir, "crushrc")
 
 	t.Setenv("USE_ANTHROPIC", "1")
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -334,7 +334,7 @@ func TestLoadShellConfig_CrushVersionEnv(t *testing.T) {
 	script := `provider add openai --api-key "$CRUSH_VERSION"`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -353,7 +353,7 @@ func TestLoadShellConfig_CommandSubstitution(t *testing.T) {
 	script := `provider add openai --api-key "$(echo dynamic-key)"`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -371,7 +371,7 @@ func TestLoadShellConfig_EnvVarExpansion(t *testing.T) {
 	path := filepath.Join(dir, "crushrc")
 
 	t.Setenv("MY_API_KEY", "env-key-456")
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -390,7 +390,7 @@ func TestLoadShellConfig_UnknownFlag(t *testing.T) {
 	script := `provider add openai --bogus-flag "value"`
 	path := filepath.Join(dir, "crushrc")
 
-	_, err := LoadShellConfig(t.Context(), path, []byte(script))
+	_, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.Error(t, err)
 }
 
@@ -402,7 +402,7 @@ func TestLoadShellConfig_MissingRequiredArgs(t *testing.T) {
 	script := `provider`
 	path := filepath.Join(dir, "crushrc")
 
-	_, err := LoadShellConfig(t.Context(), path, []byte(script))
+	_, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.Error(t, err)
 }
 
@@ -415,7 +415,7 @@ func TestLoadShellConfig_NoBuiltins(t *testing.T) {
 	script := `echo "just a normal script"`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 	require.Nil(t, jsonBytes)
 }
@@ -424,7 +424,7 @@ func TestLoadShellConfig_ProviderJSONFlagsRequireObjects(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "crushrc")
-	_, err := LoadShellConfig(t.Context(), path, []byte(`provider add custom --extra-body '[]'`))
+	_, err := LoadShellConfig(t.Context(), path, []byte(`provider add custom --extra-body '[]'`), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "expects a JSON object")
 }
@@ -437,7 +437,7 @@ func TestLoadShellConfig_ExtraHeader(t *testing.T) {
 	script := `provider add custom --api-key "key" --extra-header "X-Custom" "value123"`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -483,7 +483,7 @@ option data-directory .crush
 option metrics false`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 	require.NotNil(t, jsonBytes)
 
@@ -563,7 +563,7 @@ func TestLoadShellConfig_RespectsContextCancellation(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := LoadShellConfig(ctx, path, []byte(script))
+		_, err := LoadShellConfig(ctx, path, []byte(script), nil)
 		done <- err
 	}()
 

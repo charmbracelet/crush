@@ -1558,3 +1558,18 @@ func TestTodoReminderOnlyWhenEmpty(t *testing.T) {
 	agent.isSubAgent = true
 	require.Empty(t, agent.todoReminder(nil))
 }
+
+func TestMCPInstructions_StableSortedOrder(t *testing.T) {
+	t.Parallel()
+
+	byServer := map[string]string{
+		"delta":   "D",
+		"alpha":   "A",
+		"charlie": "C",
+		"bravo":   "B",
+		"empty":   "",
+	}
+	want := "\n\n<mcp-instructions>\nA\n\nB\n\nC\n\nD\n\n\n</mcp-instructions>"
+	require.Equal(t, want, mcpInstructions(byServer))
+	require.Empty(t, mcpInstructions(map[string]string{"empty": ""}))
+}

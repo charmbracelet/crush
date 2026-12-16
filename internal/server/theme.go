@@ -2,15 +2,13 @@ package server
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 )
 
-// maxHostThemeBody bounds the body of a host theme request. A complete
-// theme (every palette and syntax key, generous names) is a few KiB.
+// maxHostThemeBody caps a host theme request; a complete theme is a few KiB.
 const maxHostThemeBody = 64 << 10
 
 // handleGetWorkspaceTheme returns the workspace's host theme.
@@ -32,16 +30,10 @@ func (c *controllerV1) handlePostWorkspaceTheme(w http.ResponseWriter, r *http.R
 	r.Body = http.MaxBytesReader(w, r.Body, maxHostThemeBody)
 	// The theme stays raw at first so a missing key can be told apart
 	// from an explicit null. The wire shape is [proto.HostThemeRequest].
-	var req struct {
+	req, ok := decodeJSON[struct {
 		Theme json.RawMessage `json:"theme"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			jsonError(w, http.StatusRequestEntityTooLarge, "theme request is too large")
-			return
-		}
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	}](c, w, r)
+	if !ok {
 		return
 	}
 	if len(req.Theme) == 0 {

@@ -808,6 +808,7 @@ type AttachmentStyles struct {
 	Image       lipgloss.Style
 	Text        lipgloss.Style
 	Skill       lipgloss.Style
+	IconFocused lipgloss.Style // Colors of a highlighted chip's icon.
 	Remove      lipgloss.Style
 	RemoveHover lipgloss.Style // Remove button under the pointer.
 	Deleting    lipgloss.Style

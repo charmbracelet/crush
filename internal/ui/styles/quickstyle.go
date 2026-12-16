@@ -158,6 +158,10 @@ func blendTint(fg, bg color.Color, fraction float64) color.Color {
 	return gradient[i]
 }
 
+// attachmentHighlightBlend is how far a highlighted attachment chip moves
+// toward the text color.
+const attachmentHighlightBlend = 0.3
+
 // minBadgeInkContrast is the WCAG contrast below which [badgeInk] looks for
 // a more legible ink: the 3:1 floor for bold and large text.
 const minBadgeInkContrast = 3.0
@@ -1325,7 +1329,11 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Attachments.Text = attachmentIconStyle.SetString(TextIcon)
 	s.Attachments.Skill = attachmentIconStyle.SetString(SkillIcon)
 	s.Attachments.Normal = base.Padding(0, 1).Background(o.fgMoreSubtle).Foreground(o.fgBase)
-	s.Attachments.Focused = s.Attachments.Normal.Background(o.primary).Foreground(o.onPrimary)
+	// A highlighted chip lightens both halves toward the text color.
+	nameLit := blendTint(o.fgBase, o.fgMoreSubtle, attachmentHighlightBlend)
+	s.Attachments.Focused = s.Attachments.Normal.Background(nameLit).Foreground(badgeInk(nameLit, o.fgBase, o.bgBase))
+	iconLit := blendTint(o.fgBase, o.success, attachmentHighlightBlend)
+	s.Attachments.IconFocused = base.Background(iconLit).Foreground(badgeInk(iconLit, o.bgLessVisible, o.fgBase))
 	// Remove and Deleting share the same slot on the right side of a chip
 	// and must keep the same geometry so toggling delete-mode doesn't
 	// shift the chips. Padding(0, 1) puts a colored cell on each side of the

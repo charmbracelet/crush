@@ -165,7 +165,7 @@ func (m *Attachments) Update(msg tea.Msg) bool {
 // a click on the rest of a chip returns a command to preview it. It
 // returns true if the click was handled.
 func (m *Attachments) HandleClick(x int) (bool, tea.Cmd) {
-	if m.deleting || len(m.list) == 0 {
+	if m.deleting {
 		return false, nil
 	}
 	idx, onRemove := m.renderer.HitTest(x)
@@ -267,11 +267,15 @@ func (r *Renderer) render(attachments []message.Attachment, deleting, showRemove
 			filename = ansi.Truncate(filename, maxFilename, "…")
 		}
 
-		iconStr := r.icon(att).String()
+		iconStyle := r.icon(att)
 		nameStyle := r.styles.Normal
 		if i == hl.selected || (i == hl.hover && !hl.hoverRemove) {
+			iconStyle = iconStyle.
+				Background(r.styles.IconFocused.GetBackground()).
+				Foreground(r.styles.IconFocused.GetForeground())
 			nameStyle = r.styles.Focused
 		}
+		iconStr := iconStyle.String()
 		margin := r.styles.Remove.GetMarginRight()
 		if !showRemove {
 			nameStyle = nameStyle.MarginRight(1)

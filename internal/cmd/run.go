@@ -119,7 +119,7 @@ crush run --continue "Follow up on your last response"
 			}
 			defer cleanup()
 
-			if warn := workspace.ServerVersionWarning(ws.Version); warn != "" {
+			if warn := workspace.ServerVersionWarning(ws.Version, ws.ProtocolVersion); warn != "" {
 				fmt.Fprintf(os.Stderr, "warn: %s\n", warn)
 			}
 

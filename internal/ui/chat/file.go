@@ -75,12 +75,8 @@ func (v *ViewToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return joinToolParts(header, body)
 	}
 
-	// Try to get content from metadata first (contains actual file content).
 	var meta tools.ViewResponseMetadata
-	content := opts.Result.Content
-	if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err == nil && meta.Content != "" {
-		content = meta.Content
-	}
+	_ = json.Unmarshal([]byte(opts.Result.Metadata), &meta)
 
 	// Handle skill content.
 	if meta.ResourceType == tools.ViewResourceSkill {
@@ -88,6 +84,7 @@ func (v *ViewToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return joinToolParts(header, body)
 	}
 
+	content, _ := tools.ViewFileContent(opts.Result.Content, meta)
 	if content == "" {
 		return header
 	}

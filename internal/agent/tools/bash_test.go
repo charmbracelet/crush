@@ -79,7 +79,8 @@ func TestBashTool_DefaultAutoBackgroundThreshold(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
 	require.False(t, meta.Background)
 	require.Empty(t, meta.ShellID)
-	require.Contains(t, meta.Output, "done")
+	require.NotContains(t, resp.Metadata, `"output"`, "the output is kept once, in the content")
+	require.Equal(t, "done\n", BashDisplayOutput(resp.Content, meta))
 }
 
 func TestBashTool_CustomAutoBackgroundThreshold(t *testing.T) {
@@ -121,7 +122,8 @@ func TestBashTool_BackgroundFastExitReturnsEarly(t *testing.T) {
 	var meta BashResponseMetadata
 	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
 	require.Empty(t, meta.ShellID, "a finished command is not reported as a job")
-	require.Contains(t, meta.Output, "quick")
+	require.NotContains(t, resp.Metadata, `"output"`, "the output is kept once, in the content")
+	require.Equal(t, "quick\n", BashDisplayOutput(resp.Content, meta))
 	require.Less(t, elapsed, backgroundFastFailWait, "should not wait out the fast-fail window")
 }
 

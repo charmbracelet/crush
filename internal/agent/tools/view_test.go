@@ -138,7 +138,10 @@ func TestViewToolAllowsSmallSectionsOfLargeFiles(t *testing.T) {
 
 	var meta ViewResponseMetadata
 	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
-	require.Equal(t, "target line", meta.Content)
+	require.NotContains(t, resp.Metadata, `"content"`, "the file text is kept once, in the content")
+	content, ok := ViewFileContent(resp.Content, meta)
+	require.True(t, ok)
+	require.Equal(t, "target line", content)
 }
 
 func TestViewToolBlocksOversizedReturnedSections(t *testing.T) {

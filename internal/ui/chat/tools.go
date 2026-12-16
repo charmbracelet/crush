@@ -1844,11 +1844,7 @@ func (t *baseToolMessageItem) formatBashResultForCopy() string {
 		json.Unmarshal([]byte(t.result.Metadata), &meta)
 	}
 
-	output := meta.Output
-	if output == "" && t.result.Content != tools.BashNoOutput {
-		output = t.result.Content
-	}
-
+	output := tools.BashDisplayOutput(t.result.Content, meta)
 	if output == "" {
 		return ""
 	}
@@ -1867,8 +1863,9 @@ func (t *baseToolMessageItem) formatViewResultForCopy() string {
 		json.Unmarshal([]byte(t.result.Metadata), &meta)
 	}
 
-	if meta.Content == "" {
-		return t.result.Content
+	content, ok := tools.ViewFileContent(t.result.Content, meta)
+	if !ok {
+		return content
 	}
 
 	lang := ""
@@ -1914,7 +1911,7 @@ func (t *baseToolMessageItem) formatViewResultForCopy() string {
 	} else {
 		result.WriteString("```\n")
 	}
-	result.WriteString(meta.Content)
+	result.WriteString(content)
 	result.WriteString("\n```")
 
 	return result.String()

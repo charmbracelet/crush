@@ -49,11 +49,13 @@ type BashPermissionsParams struct {
 type BashResponseMetadata struct {
 	StartTime        int64  `json:"start_time"`
 	EndTime          int64  `json:"end_time"`
-	Output           string `json:"output"`
 	Description      string `json:"description"`
 	WorkingDirectory string `json:"working_directory"`
 	Background       bool   `json:"background,omitempty"`
 	ShellID          string `json:"shell_id,omitempty"`
+	// Output is set only in sessions saved before the output was kept
+	// once, in the result content; use BashDisplayOutput to read it.
+	Output string `json:"output,omitempty"`
 }
 
 const (
@@ -444,16 +446,11 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 			metadata := BashResponseMetadata{
 				StartTime:        startTime.UnixMilli(),
 				EndTime:          time.Now().UnixMilli(),
-				Output:           stdout,
 				Description:      params.Description,
 				Background:       params.RunInBackground,
 				WorkingDirectory: bgShell.WorkingDir,
 			}
-			if stdout == "" {
-				return fantasy.WithResponseMetadata(fantasy.NewTextResponse(BashNoOutput), metadata), nil
-			}
-			stdout += fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(bgShell.WorkingDir))
-			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(stdout), metadata), nil
+			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(bashOutput(stdout, bgShell.WorkingDir)), metadata), nil
 		}
 
 		// Still running after fast-failure check - return as background job
@@ -517,16 +514,11 @@ wait:
 		metadata := BashResponseMetadata{
 			StartTime:        startTime.UnixMilli(),
 			EndTime:          time.Now().UnixMilli(),
-			Output:           stdout,
 			Description:      params.Description,
 			Background:       params.RunInBackground,
 			WorkingDirectory: bgShell.WorkingDir,
 		}
-		if stdout == "" {
-			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(BashNoOutput), metadata), nil
-		}
-		stdout += fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(bgShell.WorkingDir))
-		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(stdout), metadata), nil
+		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(bashOutput(stdout, bgShell.WorkingDir)), metadata), nil
 	}
 
 	// Still running - keep as background job
@@ -617,6 +609,33 @@ func TruncateOutput(ctx context.Context, content, spillDir string) string {
 
 func truncateOutput(ctx context.Context, content, spillDir string) string {
 	return TruncateOutput(ctx, content, spillDir)
+}
+
+// bashOutput is the result content for a finished command's output, which
+// BashDisplayOutput reads back.
+func bashOutput(output, workingDir string) string {
+	if output == "" {
+		return BashNoOutput
+	}
+	return output + fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(workingDir))
+}
+
+// BashDisplayOutput returns the command output a bash result shows the
+// user. Older sessions kept a copy in the metadata; newer ones keep it only
+// in the content bashOutput writes, behind any redaction note and ahead of
+// whatever hooks appended after it.
+func BashDisplayOutput(content string, meta BashResponseMetadata) string {
+	if meta.Output != "" {
+		return meta.Output
+	}
+	if content == BashNoOutput {
+		return ""
+	}
+	content = redact.StripNote(content)
+	if i := strings.LastIndex(content, "\n\n<cwd>"); i >= 0 && strings.Contains(content[i:], "</cwd>") {
+		return content[:i]
+	}
+	return content
 }
 
 func normalizeWorkingDir(path string) string {

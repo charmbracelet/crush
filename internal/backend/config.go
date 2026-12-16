@@ -8,7 +8,6 @@ import (
 	"sync"
 
 	"github.com/charmbracelet/crush/internal/agent"
-	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/gitutil"
@@ -27,12 +26,11 @@ func publishConfigChanged(ws *Workspace) {
 		return
 	}
 
-	// Re-init MCP servers whose config changed. MCP state is process-global,
-	// so this only needs to happen once regardless of which workspace
-	// triggered the write. Run async so unrelated config writes (model
-	// switches, API keys) don't block on MCP reconciliation. Bound to the
-	// workspace ctx so teardown cancels any in-flight init.
-	go mcptools.Reinitialize(ws.ctx, ws.Cfg)
+	// Re-init this workspace's MCP servers whose config changed. Run async
+	// so unrelated config writes (model switches, API keys) don't block on
+	// MCP reconciliation. Bound to the workspace ctx so teardown cancels
+	// any in-flight init.
+	go ws.MCPManager.Reinitialize(ws.ctx)
 
 	announceConfigChanged(ws)
 }
@@ -316,14 +314,14 @@ func (b *Backend) EnableDockerMCP(ctx context.Context, workspaceID string) error
 		return err
 	}
 
-	if err := mcptools.InitializeSingle(ctx, config.DockerMCPName, ws.Cfg); err != nil {
-		disableErr := mcptools.DisableSingle(ws.Cfg, config.DockerMCPName)
+	if err := ws.MCPManager.InitializeSingle(ctx, config.DockerMCPName); err != nil {
+		disableErr := ws.MCPManager.DisableSingle(config.DockerMCPName)
 		ws.Cfg.RemoveDockerMCPInMemory()
 		return fmt.Errorf("failed to start docker MCP: %w", errors.Join(err, disableErr))
 	}
 
 	if err := ws.Cfg.PersistDockerMCPConfig(mcpConfig); err != nil {
-		disableErr := mcptools.DisableSingle(ws.Cfg, config.DockerMCPName)
+		disableErr := ws.MCPManager.DisableSingle(config.DockerMCPName)
 		ws.Cfg.RemoveDockerMCPInMemory()
 		return fmt.Errorf("docker MCP started but failed to persist configuration: %w", errors.Join(err, disableErr))
 	}
@@ -340,7 +338,7 @@ func (b *Backend) DisableDockerMCP(workspaceID string) error {
 		return err
 	}
 
-	if err := mcptools.DisableSingle(ws.Cfg, config.DockerMCPName); err != nil {
+	if err := ws.MCPManager.DisableSingle(config.DockerMCPName); err != nil {
 		return fmt.Errorf("failed to disable docker MCP: %w", err)
 	}
 
@@ -358,7 +356,7 @@ func (b *Backend) RefreshMCPTools(ctx context.Context, workspaceID, name string)
 	if err != nil {
 		return err
 	}
-	mcptools.RefreshTools(ctx, ws.Cfg, name)
+	ws.MCPManager.RefreshTools(ctx, name)
 	return nil
 }
 
@@ -368,7 +366,7 @@ func (b *Backend) ReadMCPResource(ctx context.Context, workspaceID, name, uri st
 	if err != nil {
 		return nil, err
 	}
-	contents, err := mcptools.ReadResource(ctx, ws.Cfg, name, uri)
+	contents, err := ws.MCPManager.ReadResource(ctx, name, uri)
 	if err != nil {
 		return nil, err
 	}
@@ -390,14 +388,15 @@ func (b *Backend) GetMCPPrompt(workspaceID, clientID, promptID string, args map[
 	if err != nil {
 		return "", err
 	}
-	return commands.GetMCPPrompt(ws.Cfg, clientID, promptID, args)
+	return commands.GetMCPPrompt(ws.MCPManager, clientID, promptID, args)
 }
 
 func (b *Backend) ListMCPPrompts(workspaceID string) ([]proto.MCPPrompt, error) {
-	if _, err := b.GetWorkspace(workspaceID); err != nil {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
 		return nil, err
 	}
-	prompts, err := commands.LoadMCPPrompts()
+	prompts, err := commands.LoadMCPPrompts(ws.MCPManager)
 	if err != nil {
 		return nil, err
 	}

@@ -11,6 +11,7 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
@@ -302,6 +303,7 @@ func TestSummarizeKeepsPrunedOutputInTheTranscript(t *testing.T) {
 	dataDir := t.TempDir()
 	small := Model{Model: model, CatwalkCfg: catwalk.Model{ContextWindow: 40_000, DefaultMaxTokens: 4_000}}
 	sa := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
 		Models:   fixedModels(small, small),
 		Sessions: env.sessions,
 		Messages: env.messages,

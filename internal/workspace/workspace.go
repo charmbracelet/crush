@@ -306,6 +306,8 @@ type Workspace interface {
 
 	// MCP operations (server-side in client mode)
 	MCPGetStates() map[string]mcptools.ClientInfo
+	// MCPResources lists the MCP resources by server, for completions.
+	MCPResources() map[string][]*mcptools.Resource
 	MCPRefreshPrompts(ctx context.Context, name string)
 	MCPRefreshResources(ctx context.Context, name string)
 	RefreshMCPTools(ctx context.Context, name string)

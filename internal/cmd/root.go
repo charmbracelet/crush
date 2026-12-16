@@ -563,6 +563,7 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 	skillsMgr := skills.NewManagerFromConfig(localSkillsDiscoveryConfig(ctx, store, conn), config.ProjectBoundary(store.WorkingDir()), skills.WithGlobalMirror())
 
 	appInstance := app.New(ctx, conn, store, skillsMgr)
+	appInstance.StartMCP(ctx)
 
 	if shouldEnableMetrics(cfg) {
 		event.Init()

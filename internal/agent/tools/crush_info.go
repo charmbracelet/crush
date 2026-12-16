@@ -25,6 +25,7 @@ type CrushInfoParams struct{}
 
 func NewCrushInfoTool(
 	cfg *config.ConfigStore,
+	mcpMgr *mcp.Manager,
 	lspManager *lsp.Manager,
 	skillsMgr *skills.Manager,
 	skillTracker *skills.Tracker,
@@ -33,12 +34,12 @@ func NewCrushInfoTool(
 		CrushInfoToolName,
 		crushInfoDescription,
 		func(ctx context.Context, _ CrushInfoParams, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
-			return fantasy.NewTextResponse(buildCrushInfo(ctx, cfg, lspManager, skillsMgr.AllSkills(), skillsMgr.ActiveSkills(), skillTracker)), nil
+			return fantasy.NewTextResponse(buildCrushInfo(ctx, cfg, mcpMgr.GetStates(), lspManager, skillsMgr.AllSkills(), skillsMgr.ActiveSkills(), skillTracker)), nil
 		},
 	)
 }
 
-func buildCrushInfo(ctx context.Context, cfg *config.ConfigStore, lspManager *lsp.Manager, allSkills []*skills.Skill, activeSkills []*skills.Skill, skillTracker *skills.Tracker) string {
+func buildCrushInfo(ctx context.Context, cfg *config.ConfigStore, mcpStates map[string]mcp.ClientInfo, lspManager *lsp.Manager, allSkills []*skills.Skill, activeSkills []*skills.Skill, skillTracker *skills.Tracker) string {
 	var b strings.Builder
 
 	writeConfigFiles(&b, cfg)
@@ -46,7 +47,7 @@ func buildCrushInfo(ctx context.Context, cfg *config.ConfigStore, lspManager *ls
 	writeModels(&b, cfg, GetRunModelFromContext(ctx))
 	writeProviders(&b, cfg)
 	writeLSP(&b, lspManager, cfg)
-	writeMCP(&b, mcp.GetStates(), cfg)
+	writeMCP(&b, mcpStates, cfg)
 	writeSkills(&b, allSkills, activeSkills, skillTracker, cfg)
 	writeHooks(&b, cfg)
 	writePermissions(&b, cfg)

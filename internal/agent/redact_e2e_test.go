@@ -14,6 +14,7 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/message"
@@ -95,6 +96,7 @@ func runSecretsScenario(t *testing.T, redactSecrets bool) secretsRun {
 	model := Model{Model: large, CatwalkCfg: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}
 	small := Model{Model: &finishStreamModel{text: "title"}, CatwalkCfg: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}
 	agent := NewSessionAgent(SessionAgentOptions{
+		MCP:          mcp.NewManager(nil),
 		Models:       fixedModels(model, small),
 		SystemPrompt: "system",
 		Sessions:     env.sessions,

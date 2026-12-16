@@ -177,6 +177,7 @@ type coordinator struct {
 	history      history.Service
 	filetracker  filetracker.Service
 	lspManager   *lsp.Manager
+	mcp          *mcp.Manager
 	notify       pubsub.Publisher[notify.Notification]
 	runComplete  pubsub.Publisher[notify.RunComplete]
 	planComplete pubsub.Publisher[notify.RunComplete]
@@ -271,15 +272,17 @@ type coordinator struct {
 // struct keeps the constructor self-documenting and avoids a long
 // positional parameter list.
 type CoordinatorOptions struct {
-	Config       *config.ConfigStore
-	Sessions     session.Service
-	Messages     message.Service
-	Permissions  permission.Service
-	Questions    question.Service
-	Terminal     terminal.Service
-	History      history.Service
-	FileTracker  filetracker.Service
-	LSPManager   *lsp.Manager
+	Config      *config.ConfigStore
+	Sessions    session.Service
+	Messages    message.Service
+	Permissions permission.Service
+	Questions   question.Service
+	Terminal    terminal.Service
+	History     history.Service
+	FileTracker filetracker.Service
+	LSPManager  *lsp.Manager
+	// MCP is the app's MCP manager, whose servers the agents call; required.
+	MCP          *mcp.Manager
 	Notify       pubsub.Publisher[notify.Notification]
 	RunComplete  pubsub.Publisher[notify.RunComplete]
 	ToolProgress pubsub.Publisher[tools.ToolProgress]
@@ -321,6 +324,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		history:         opts.History,
 		filetracker:     opts.FileTracker,
 		lspManager:      opts.LSPManager,
+		mcp:             opts.MCP,
 		notify:          opts.Notify,
 		runComplete:     opts.RunComplete,
 		toolProgress:    opts.ToolProgress,
@@ -480,7 +484,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	// budget the turn proceeds without the stragglers; their tools simply
 	// stay absent from this run.
 	if !c.interactive {
-		if err := mcp.WaitForInitBudget(ctx, mcp.InitWaitBudget); err != nil {
+		if err := c.mcp.WaitForInitBudget(ctx, mcp.InitWaitBudget); err != nil {
 			return nil, fmt.Errorf("failed to wait for MCP initialization: %w", err)
 		}
 	}
@@ -1109,6 +1113,7 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		Messages:               c.messages,
 		Permissions:            c.permissions,
 		Cfg:                    c.cfg,
+		MCP:                    c.mcp,
 		Prompts:                c.promptTexts,
 		Tools:                  nil,
 		Notify:                 c.notify,
@@ -1235,7 +1240,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	allTools = append(
 		allTools,
 		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, model.ModelCfg.Model, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, jobs, c.toolProgress),
-		tools.NewCrushInfoTool(c.cfg, c.lspManager, c.skillsMgr, c.skillTracker),
+		tools.NewCrushInfoTool(c.cfg, c.mcp, c.lspManager, c.skillsMgr, c.skillTracker),
 		tools.NewCrushLogsTool(logFile),
 		tools.NewJobOutputTool(c.cfg.Config().Options.DataDirectory, jobs, c.toolProgress),
 		tools.NewJobKillTool(jobs),
@@ -1282,8 +1287,8 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	if len(c.cfg.Config().MCP) > 0 {
 		allTools = append(
 			allTools,
-			tools.NewListMCPResourcesTool(c.cfg, c.permissions),
-			tools.NewReadMCPResourceTool(c.cfg, c.permissions),
+			tools.NewListMCPResourcesTool(c.mcp, c.permissions, c.cfg.WorkingDir()),
+			tools.NewReadMCPResourceTool(c.mcp, c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory),
 		)
 	}
 
@@ -1296,7 +1301,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		}
 	}
 
-	for _, tool := range tools.GetMCPTools(c.permissions, c.cfg, c.cfg.WorkingDir()) {
+	for _, tool := range tools.GetMCPTools(c.mcp, c.permissions, c.cfg.WorkingDir()) {
 		if agent.AllowedMCP == nil {
 			// No MCP restrictions
 			filteredTools = append(filteredTools, tool)

@@ -270,7 +270,10 @@ type sessionAgent struct {
 	// invocation) and cache warming settings. Nil in tests and subagents
 	// that never see channel turns; sendChannelReply treats nil as
 	// "routing disabled".
-	cfg                  *config.ConfigStore
+	cfg *config.ConfigStore
+	// mcp is the app's MCP manager: the servers whose states, instructions
+	// and channel tools this agent sees. Never nil.
+	mcp                  *mcp.Manager
 	disableAutoSummarize bool
 	// autoSummarizeThreshold is the percent of the context window that may
 	// fill before auto-summarizing. 0 uses the built-in thresholds.
@@ -356,6 +359,8 @@ type SessionAgentOptions struct {
 	Messages               message.Service
 	Permissions            permission.Service
 	Cfg                    *config.ConfigStore
+	// MCP is the app's MCP manager; required.
+	MCP *mcp.Manager
 	// Prompts is every prompt's text, read once at startup. Nil uses the
 	// built-ins.
 	Prompts     map[string]string
@@ -386,6 +391,7 @@ func NewSessionAgent(
 		sessions:               opts.Sessions,
 		messages:               opts.Messages,
 		cfg:                    opts.Cfg,
+		mcp:                    opts.MCP,
 		prompts:                opts.Prompts,
 		disableAutoSummarize:   opts.DisableAutoSummarize,
 		autoSummarizeThreshold: opts.AutoSummarizeThreshold,
@@ -1011,7 +1017,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}()
 
 	// Copy mutable fields under lock to avoid races with SetTools.
-	agentTools := filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates())
+	agentTools := filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates())
 	largeModel := call.Model
 	systemPrompt := a.systemPrompt.Get()
 	promptPrefix := largeModel.SystemPromptPrefix
@@ -1025,7 +1031,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		}
 	}
 	serverInstructions := make(map[string]string)
-	for name, server := range mcp.GetStates() {
+	for name, server := range a.mcp.GetStates() {
 		if server.State != mcp.StateConnected {
 			continue
 		}
@@ -1143,7 +1149,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			// servers disabled for this repository.
 			prepared.Tools = reportToolStarts(a.filterDisabledMCPTools(
 				callContext,
-				filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates()),
+				filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates()),
 			), startToolCall)
 			prepared.Tools = markLastToolForCache(capToolResults(prepared.Tools, spillDir), a.getCacheControlOptions())
 
@@ -2467,8 +2473,7 @@ func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, sup
 // filterDisabledMCPTools removes tools from MCP servers disabled via the
 // "Toggle MCPs" dialog. The override set is repository-scoped and shared
 // by every session in the repository, including subagent sessions.
-// Connections are process-global and left untouched; only the tool list
-// changes.
+// Connections are left untouched; only the tool list changes.
 func (a *sessionAgent) filterDisabledMCPTools(ctx context.Context, toolList []fantasy.AgentTool) []fantasy.AgentTool {
 	disabledServers, err := a.sessions.MCPDisabledServers(ctx)
 	if err != nil {

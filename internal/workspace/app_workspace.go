@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -549,23 +550,27 @@ func (w *AppWorkspace) ReadSkill(_ context.Context, skillID string) ([]byte, ski
 // -- MCP operations --
 
 func (w *AppWorkspace) MCPGetStates() map[string]mcptools.ClientInfo {
-	return mcptools.GetStates()
+	return w.app.MCPManager.GetStates()
+}
+
+func (w *AppWorkspace) MCPResources() map[string][]*mcptools.Resource {
+	return maps.Collect(w.app.MCPManager.Resources())
 }
 
 func (w *AppWorkspace) MCPRefreshPrompts(ctx context.Context, name string) {
-	mcptools.RefreshPrompts(ctx, name)
+	w.app.MCPManager.RefreshPrompts(ctx, name)
 }
 
 func (w *AppWorkspace) MCPRefreshResources(ctx context.Context, name string) {
-	mcptools.RefreshResources(ctx, name)
+	w.app.MCPManager.RefreshResources(ctx, name)
 }
 
 func (w *AppWorkspace) RefreshMCPTools(ctx context.Context, name string) {
-	mcptools.RefreshTools(ctx, w.store, name)
+	w.app.MCPManager.RefreshTools(ctx, name)
 }
 
 func (w *AppWorkspace) ReadMCPResource(ctx context.Context, name, uri string) ([]MCPResourceContents, error) {
-	contents, err := mcptools.ReadResource(ctx, w.store, name, uri)
+	contents, err := w.app.MCPManager.ReadResource(ctx, name, uri)
 	if err != nil {
 		return nil, err
 	}
@@ -582,11 +587,11 @@ func (w *AppWorkspace) ReadMCPResource(ctx context.Context, name, uri string) ([
 }
 
 func (w *AppWorkspace) ListMCPPrompts(context.Context) ([]commands.MCPPrompt, error) {
-	return commands.LoadMCPPrompts()
+	return commands.LoadMCPPrompts(w.app.MCPManager)
 }
 
 func (w *AppWorkspace) GetMCPPrompt(clientID, promptID string, args map[string]string) (string, error) {
-	return commands.GetMCPPrompt(w.store, clientID, promptID, args)
+	return commands.GetMCPPrompt(w.app.MCPManager, clientID, promptID, args)
 }
 
 func (w *AppWorkspace) EnableDockerMCP(ctx context.Context) error {
@@ -595,14 +600,14 @@ func (w *AppWorkspace) EnableDockerMCP(ctx context.Context) error {
 		return err
 	}
 
-	if err := mcptools.InitializeSingle(ctx, config.DockerMCPName, w.store); err != nil {
-		disableErr := mcptools.DisableSingle(w.store, config.DockerMCPName)
+	if err := w.app.MCPManager.InitializeSingle(ctx, config.DockerMCPName); err != nil {
+		disableErr := w.app.MCPManager.DisableSingle(config.DockerMCPName)
 		w.store.RemoveDockerMCPInMemory()
 		return fmt.Errorf("failed to start docker MCP: %w", errors.Join(err, disableErr))
 	}
 
 	if err := w.store.PersistDockerMCPConfig(mcpConfig); err != nil {
-		disableErr := mcptools.DisableSingle(w.store, config.DockerMCPName)
+		disableErr := w.app.MCPManager.DisableSingle(config.DockerMCPName)
 		w.store.RemoveDockerMCPInMemory()
 		return fmt.Errorf("docker MCP started but failed to persist configuration: %w", errors.Join(err, disableErr))
 	}
@@ -611,7 +616,7 @@ func (w *AppWorkspace) EnableDockerMCP(ctx context.Context) error {
 }
 
 func (w *AppWorkspace) DisableDockerMCP() error {
-	if err := mcptools.DisableSingle(w.store, config.DockerMCPName); err != nil {
+	if err := w.app.MCPManager.DisableSingle(config.DockerMCPName); err != nil {
 		return fmt.Errorf("failed to disable docker MCP: %w", err)
 	}
 	return w.store.DisableDockerMCP()
@@ -637,7 +642,7 @@ func (w *AppWorkspace) MCPSetServerDisabled(ctx context.Context, name string, di
 	if err := w.app.Sessions.SetMCPServerDisabled(ctx, name, disabled); err != nil {
 		return err
 	}
-	return mcptools.SetLocalDisabled(ctx, w.store, name, disabled)
+	return w.app.MCPManager.SetLocalDisabled(ctx, name, disabled)
 }
 
 // MCPSetServerConfigDisabled toggles an MCP server's disabled flag in the
@@ -648,7 +653,7 @@ func (w *AppWorkspace) MCPSetServerConfigDisabled(ctx context.Context, name stri
 	if err != nil {
 		return err
 	}
-	return mcptools.SetConfigDisabled(ctx, w.store, config.ScopeGlobal, name, disabled, override)
+	return w.app.MCPManager.SetConfigDisabled(ctx, config.ScopeGlobal, name, disabled, override)
 }
 
 // MCPStartServer starts the named MCP server even when its config entry is
@@ -656,7 +661,7 @@ func (w *AppWorkspace) MCPSetServerConfigDisabled(ctx context.Context, name stri
 // MCPSetServerDisabled makes the start survive restarts. Config files are
 // never touched.
 func (w *AppWorkspace) MCPStartServer(ctx context.Context, name string) error {
-	return mcptools.InitializeSingleForced(ctx, name, w.store)
+	return w.app.MCPManager.InitializeSingleForced(ctx, name)
 }
 
 // SkillsDisabled returns the skills disabled for this repository.
@@ -688,15 +693,15 @@ func (w *AppWorkspace) SkillSetConfigDisabled(ctx context.Context, name string, 
 }
 
 func (w *AppWorkspace) MCPAuthenticate(ctx context.Context, name string) error {
-	return mcptools.AuthenticateMCP(ctx, w.store, name)
+	return w.app.MCPManager.AuthenticateMCP(ctx, name)
 }
 
 func (w *AppWorkspace) MCPPendingAuth() []mcptools.PendingAuthServer {
-	return mcptools.PendingAuthMCPs(w.store)
+	return w.app.MCPManager.PendingAuthMCPs()
 }
 
 func (w *AppWorkspace) MCPAuthURL(name string) string {
-	return mcptools.MCPAuthURL(name)
+	return w.app.MCPManager.MCPAuthURL(name)
 }
 
 // -- Lifecycle --

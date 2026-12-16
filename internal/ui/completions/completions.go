@@ -148,10 +148,11 @@ func (c *Completions) KeyMap() KeyMap {
 	return c.keyMap
 }
 
-// Open opens the completions with file items from the filesystem. Files that
-// hostFiles names, the host application's open files, are listed first. It
-// is called off the UI goroutine.
-func (c *Completions) Open(depth, limit int, hostFiles func() []string) tea.Cmd {
+// Open opens the completions with file items from the filesystem and the MCP
+// resources mcpResources lists. Files that hostFiles names, the host
+// application's open files, are listed first. Both are called off the UI
+// goroutine.
+func (c *Completions) Open(depth, limit int, hostFiles func() []string, mcpResources func() map[string][]*mcp.Resource) tea.Cmd {
 	return func() tea.Msg {
 		var msg CompletionItemsLoadedMsg
 		var wg sync.WaitGroup
@@ -159,7 +160,7 @@ func (c *Completions) Open(depth, limit int, hostFiles func() []string) tea.Cmd 
 			msg.Files = loadFiles(depth, limit, hostFiles())
 		})
 		wg.Go(func() {
-			msg.Resources = loadMCPResources()
+			msg.Resources = loadMCPResources(mcpResources())
 		})
 		wg.Wait()
 		return msg
@@ -488,9 +489,9 @@ func relativePath(path string) string {
 	return filepath.ToSlash(rel)
 }
 
-func loadMCPResources() []ResourceCompletionValue {
+func loadMCPResources(all map[string][]*mcp.Resource) []ResourceCompletionValue {
 	var resources []ResourceCompletionValue
-	for mcpName, mcpResources := range mcp.Resources() {
+	for mcpName, mcpResources := range all {
 		for _, r := range mcpResources {
 			resources = append(resources, ResourceCompletionValue{
 				MCPName:  mcpName,

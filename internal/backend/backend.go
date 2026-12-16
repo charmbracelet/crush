@@ -348,9 +348,8 @@ func (w *Workspace) stopRuns() {
 	w.runWG.Wait()
 }
 
-// New creates a new [Backend]. The returned backend routes MCP channel
-// events into hosted workspaces for its lifetime (until ctx is
-// canceled); see [Backend.startChannelRouter].
+// New creates a new [Backend]. Each hosted workspace routes its own MCP
+// channel events; see [Backend.startChannelRouter].
 func New(ctx context.Context, cfg *config.ConfigStore, shutdownFn ShutdownFunc) *Backend {
 	b := &Backend{
 		workspaces:   csync.NewMap[string, *Workspace](),
@@ -365,7 +364,6 @@ func New(ctx context.Context, cfg *config.ConfigStore, shutdownFn ShutdownFunc) 
 		idleShutdown: true,
 		autoClose:    true,
 	}
-	b.startChannelRouter()
 	return b
 }
 
@@ -607,6 +605,9 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	}
 	scopePermissionPrompts(ws)
 	scopeCredentialPrompts(ws)
+	// Route channel pushes before starting MCP so an early push is not dropped.
+	b.startChannelRouter(ws)
+	appWorkspace.StartMCP(b.ctx)
 	// The TUIs run in client processes, so the agent's terminals open
 	// on their machines.
 	appWorkspace.Terminal.SetRouter(ws.terminalClient)

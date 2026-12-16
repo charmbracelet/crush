@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/backend"
 	"github.com/charmbracelet/crush/internal/config"
@@ -95,6 +96,7 @@ func newStoreServer(t *testing.T, store *config.ConfigStore) (*httptest.Server, 
 
 	appCtx, cancel := context.WithCancel(context.Background())
 	a := app.NewForTest(appCtx)
+	a.MCPManager = mcp.NewManager(store)
 	t.Cleanup(func() {
 		cancel()
 		a.ShutdownForTest()

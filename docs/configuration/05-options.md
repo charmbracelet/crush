@@ -375,8 +375,7 @@ Available Keys:
                                 Font is installed but not used by the terminal
   key-glyphs bool               show ctrl, alt, and shift as glyphs (⌃ ⌥ ⇧)
                                 in key hints (default: false)
-  images bool                   show pictures the agent views and previews
-                                of images attached to the prompt (default
+  images bool                   show pictures the agent views (default
                                 true); terminals without graphics get
                                 colored half blocks
   scrollbar string              control chat scrollbar visibility: default,

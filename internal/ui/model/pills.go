@@ -297,14 +297,11 @@ func (m *UI) hasAttachments() bool {
 	return m.attachments != nil && len(m.attachments.List()) > 0
 }
 
-// changeAttachments runs change and relays out if it moved the pills gap or
-// the attachment previews.
+// changeAttachments runs change and relays out if it moved the pills gap.
 func (m *UI) changeAttachments(change func() bool) bool {
 	hadGap := m.pillsAttachmentGap()
-	hadPreviews := m.attachmentPreviewHeight()
 	changed := change()
-	m.pruneAttachmentPreviews()
-	if m.pillsAttachmentGap() != hadGap || m.attachmentPreviewHeight() != hadPreviews {
+	if m.pillsAttachmentGap() != hadGap {
 		m.updateLayoutAndSize()
 		m.invalidateFrames()
 	}

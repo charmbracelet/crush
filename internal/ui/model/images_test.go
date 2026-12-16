@@ -57,7 +57,7 @@ func TestCutOut(t *testing.T) {
 	})
 }
 
-func TestAttachmentPreviews(t *testing.T) {
+func TestImageAttachmentsShowNoPreview(t *testing.T) {
 	t.Parallel()
 
 	var buf bytes.Buffer
@@ -72,36 +72,8 @@ func TestAttachmentPreviews(t *testing.T) {
 	m.changeAttachments(func() bool {
 		return m.attachments.Update(message.Attachment{FileName: "cat.png", MimeType: "image/png", Content: buf.Bytes()})
 	})
-	cmd := m.decodeAttachmentPreviews()
-	require.NotNil(t, cmd)
-	require.Nil(t, m.decodeAttachmentPreviews(), "a picture being decoded is not decoded again")
-	m.handleAttachmentPreviews(cmd().(attachmentPreviewsMsg))
 
-	require.Equal(t, editorHeight+attachmentPreviewRows, m.layout.editor.Dy())
-	require.Equal(t, m.layout.editor.Min.Y+attachmentPreviewRows+1, m.textareaArea().Min.Y)
-
-	imgs := m.viewImages()
-	require.Len(t, imgs, 1)
-	require.Equal(t, m.layout.editor.Min.X, imgs[0].X)
-	require.Equal(t, m.layout.editor.Min.Y, imgs[0].Y)
-	require.Equal(t, attachmentPreviewRows, imgs[0].Height)
-
-	m.changeAttachments(func() bool { m.attachments.Reset(); return true })
-	require.Empty(t, m.attachmentPreviews)
 	require.Equal(t, editorHeight, m.layout.editor.Dy())
+	require.Equal(t, m.layout.editor.Min.Y+1, m.textareaArea().Min.Y)
 	require.Empty(t, m.viewImages())
-}
-
-func TestAttachmentPreviewsDisabled(t *testing.T) {
-	t.Parallel()
-
-	var buf bytes.Buffer
-	require.NoError(t, png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 10, 10))))
-
-	m := newTestUI()
-	m.attachments = attachments.New(attachments.NewRenderer(m.com.Styles.Attachments), attachments.Keymap{})
-	m.attachments.Update(message.Attachment{FileName: "cat.png", MimeType: "image/png", Content: buf.Bytes()})
-
-	require.Nil(t, m.decodeAttachmentPreviews())
-	require.Zero(t, m.attachmentPreviewHeight())
 }

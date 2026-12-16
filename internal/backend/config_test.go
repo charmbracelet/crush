@@ -51,7 +51,7 @@ func newPublishingWorkspace(t *testing.T) (*Backend, *Workspace, <-chan pubsub.E
 	cwd := t.TempDir()
 	dataDir := t.TempDir()
 
-	b := New(context.Background(), nil, func() {})
+	b := New(context.Background(), nil, "", func() {})
 	b.SetCreateGrace(2 * time.Second)
 	t.Cleanup(func() { drainBackend(t, b) })
 
@@ -217,7 +217,7 @@ func TestGlobalToggles_KeepRepositoryMCPOverrides(t *testing.T) {
 	cwd := t.TempDir()
 	cfg := fmt.Sprintf(`{"mcp": {%q: {"type": "stdio", "command": "crush-override-probe-missing"}}}`, name)
 	require.NoError(t, os.WriteFile(filepath.Join(cwd, "crush.json"), []byte(cfg), 0o644))
-	b := New(t.Context(), nil, func() {})
+	b := New(t.Context(), nil, "", func() {})
 	t.Cleanup(func() { drainBackend(t, b) })
 	ws, _, err := b.CreateWorkspace(protoWS(cwd, t.TempDir(), newClientID(t)))
 	require.NoError(t, err)

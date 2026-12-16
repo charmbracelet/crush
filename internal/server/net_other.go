@@ -50,8 +50,13 @@ func listen(network, address string) (net.Listener, bool, error) {
 }
 
 // listenSocketFile binds the socket file at address restricted to its owner,
-// first removing a stale socket there, all under the socket lock.
+// first removing a stale socket there, all under the socket lock. Crush
+// creates the default socket's private directory first (see
+// [prepareSocketDir]).
 func listenSocketFile(address string) (*net.UnixListener, bool, error) {
+	if err := prepareSocketDir(address); err != nil {
+		return nil, false, err
+	}
 	release, err := lockSocket(context.Background(), address)
 	if err != nil {
 		return nil, false, err

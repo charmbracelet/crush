@@ -20,9 +20,17 @@ Unix socket, and [Addresses](/server/configuration#addresses) explains where. To
 with curl, use `--unix-socket`:
 
 ```bash
-dir="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"
-sock="${dir%/}/crush-$(id -u).sock"
-[ ${#sock} -gt 104 ] && sock="/tmp/crush-$(id -u).sock"
+uid=$(id -u)
+sock="/tmp/crush-$uid/crush-$uid.sock"
+for dir in "$XDG_RUNTIME_DIR" "/run/user/$uid"; do
+  case "$dir" in /*) ;; *) continue ;; esac
+  mode=$(stat -c %a "$dir" 2>/dev/null || stat -f %Lp "$dir" 2>/dev/null)
+  cand="${dir%/}/crush-$uid.sock"
+  if [ -d "$dir" ] && [ -O "$dir" ] && [ "$mode" = 700 ] && [ ${#cand} -le 104 ]; then
+    sock="$cand"
+    break
+  fi
+done
 
 curl --unix-socket "$sock" http://crush/v1/version
 ```

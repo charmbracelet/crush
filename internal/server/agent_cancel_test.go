@@ -135,7 +135,7 @@ func (s *runCoordinator) capturedCtx() context.Context {
 // through teardown when the test exits.
 func buildAgentWorkspace(t *testing.T, coord agent.Coordinator) (*controllerV1, string) {
 	t.Helper()
-	b := backend.New(context.Background(), nil, nil)
+	b := backend.New(context.Background(), nil, "", nil)
 	a := &app.App{AgentCoordinator: coord}
 
 	ws := &backend.Workspace{

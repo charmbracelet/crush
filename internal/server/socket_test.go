@@ -72,45 +72,110 @@ func TestDefaultHost_UIDWithoutUserEnv(t *testing.T) {
 	require.Equal(t, fmt.Sprintf("crush-%d.sock", os.Getuid()), filepath.Base(DefaultHost()))
 }
 
-func TestDefaultHost_XDGRuntimeDir(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("XDG_RUNTIME_DIR", dir)
-
-	host := DefaultHost()
-
-	require.True(t, strings.HasPrefix(host, "unix://"),
-		"DefaultHost should return a unix:// URL, got %q", host)
-	path := strings.TrimPrefix(host, "unix://")
-
-	// The composed path may exceed maxUnixSocketPathLen and fall back
-	// to /tmp; only assert containment when it did not. Recompose the
-	// path under dir (rather than checking the returned path length,
-	// which is short again after a /tmp fallback) to decide whether a
-	// fallback happened. The socket is named crush-<uid>.sock.
-	composed := filepath.Join(dir, filepath.Base(path))
-	if len(composed) <= maxUnixSocketPathLen {
-		require.True(t, strings.HasPrefix(path, dir),
-			"socket path %q should live under %q", path, dir)
-	}
-	require.True(t, strings.HasSuffix(path, ".sock"),
-		"socket path %q should end in .sock", path)
-	require.Contains(t, filepath.Base(path), "crush",
-		"socket filename should contain 'crush'")
+// TestDefaultHost_IgnoresTMPDIRAndHOME guards against terminals that
+// disagree about $TMPDIR or $HOME (an SSH login, tmux, sudo) each starting
+// a server of their own, or root resolving a directory another user owns.
+func TestDefaultHost_IgnoresTMPDIRAndHOME(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	first := DefaultHost()
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	require.Equal(t, first, DefaultHost())
+	os.Unsetenv("TMPDIR") //nolint:errcheck
+	require.Equal(t, first, DefaultHost())
+	require.True(t, strings.HasPrefix(first, "unix://"), first)
 }
 
-func TestDefaultHost_FallbackTemp(t *testing.T) {
-	t.Setenv("XDG_RUNTIME_DIR", "")
+func TestDefaultHost_Dir(t *testing.T) {
+	// A short base keeps the socket path under maxUnixSocketPathLen.
+	base := shortTempDir(t)
+	name := fmt.Sprintf("crush-%d.sock", os.Getuid())
 
-	host := DefaultHost()
+	t.Setenv("XDG_RUNTIME_DIR", base)
+	path, create := defaultSocket()
+	require.Equal(t, filepath.Join(base, name), path)
+	require.False(t, create, "Crush does not own $XDG_RUNTIME_DIR")
 
-	require.True(t, strings.HasPrefix(host, "unix://"),
-		"DefaultHost should return a unix:// URL, got %q", host)
-	path := strings.TrimPrefix(host, "unix://")
-	require.NotEmpty(t, path, "fallback socket path must be non-empty")
-	require.True(t, strings.HasSuffix(path, ".sock"),
-		"socket path %q should end in .sock", path)
-	require.Contains(t, filepath.Base(path), "crush",
-		"socket filename should contain 'crush'")
+	// A runtime dir others can read is not used, as the XDG spec says.
+	require.NoError(t, os.Chmod(base, 0o755))
+	path, _ = defaultSocket()
+	require.NotEqual(t, filepath.Join(base, name), path)
+
+	t.Setenv("XDG_RUNTIME_DIR", "relative")
+	path, _ = defaultSocket()
+	require.False(t, strings.HasPrefix(path, "relative"), path)
+}
+
+// TestDefaultHost_LongPathFallback guards that a runtime dir too long to
+// hold a bindable socket is skipped.
+func TestDefaultHost_LongPathFallback(t *testing.T) {
+	long := filepath.Join(t.TempDir(), strings.Repeat("d", maxUnixSocketPathLen))
+	require.NoError(t, os.Mkdir(long, 0o700))
+	t.Setenv("XDG_RUNTIME_DIR", long)
+
+	path, create := defaultSocket()
+	uid := os.Getuid()
+	want := fmt.Sprintf("/run/user/%d/crush-%d.sock", uid, uid)
+	if create {
+		want = fmt.Sprintf("/tmp/crush-%d/crush-%d.sock", uid, uid)
+	}
+	require.Equal(t, want, path)
+	require.Equal(t, "unix://"+path, DefaultHost())
+}
+
+// shortTempDir returns a private temporary directory whose path is short
+// enough to hold a socket. The one t.TempDir returns on macOS is not.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "crush-test-")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir, err = filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+	return dir
+}
+
+func TestEnsurePrivateDir_Creates(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "crush")
+	require.NoError(t, ensurePrivateDir(dir))
+	fi, err := os.Lstat(dir)
+	require.NoError(t, err)
+	require.True(t, fi.IsDir())
+	require.Equal(t, os.FileMode(0o700), fi.Mode().Perm())
+	// An existing private directory is fine.
+	require.NoError(t, ensurePrivateDir(dir))
+}
+
+// TestEnsurePrivateDir_Refuses guards against binding the socket in a
+// directory another user created first, or can read.
+func TestEnsurePrivateDir_Refuses(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+
+	open := filepath.Join(base, "open")
+	require.NoError(t, os.Mkdir(open, 0o700))
+	require.NoError(t, os.Chmod(open, 0o777))
+	require.ErrorContains(t, ensurePrivateDir(open), "has mode 0777, not 0700")
+
+	target := filepath.Join(base, "target")
+	require.NoError(t, os.Mkdir(target, 0o700))
+	link := filepath.Join(base, "link")
+	require.NoError(t, os.Symlink(target, link))
+	require.ErrorContains(t, ensurePrivateDir(link), "is not a directory")
+
+	file := filepath.Join(base, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	require.ErrorContains(t, ensurePrivateDir(file), "is not a directory")
+
+	// Another user's directory: pretend we run as someone else.
+	fi, err := os.Lstat(target)
+	require.NoError(t, err)
+	err = checkPrivateDir(target, fi, os.Getuid()+1)
+	require.ErrorContains(t, err, fmt.Sprintf("is owned by uid %d", os.Getuid()))
+	require.NoError(t, checkPrivateDir(target, fi, os.Getuid()))
 }
 
 // staleSocketPath creates a deterministic stale unix socket file on
@@ -278,16 +343,6 @@ func TestListen_CloseKeepsReplacement(t *testing.T) {
 	require.NoError(t, repl.Close())
 	_, err = os.Stat(path)
 	require.ErrorIs(t, err, fs.ErrNotExist, "a listener must still remove its own socket")
-}
-
-// shortTempDir returns a temporary directory short enough for a unix socket
-// path: t.TempDir embeds the test name, which can overflow sun_path on macOS.
-func shortTempDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("", "crush")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
 }
 
 func TestRemoveSocket_RemovesSocket(t *testing.T) {

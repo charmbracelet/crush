@@ -29,7 +29,7 @@ func TestTeardown_KeepsOtherWorkspacesMCP(t *testing.T) {
 		return mcp.NewServer(&mcp.Implementation{Name: name}, nil)
 	}, nil))
 	t.Cleanup(func() { httpSrv.CloseClientConnections(); httpSrv.Close() })
-	b := New(t.Context(), nil, func() {})
+	b := New(t.Context(), nil, "", func() {})
 	b.SetCreateGrace(time.Minute)
 	t.Cleanup(func() { drainBackend(t, b) })
 

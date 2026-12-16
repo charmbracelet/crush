@@ -103,7 +103,7 @@ func TestBodyLimit_ServerHandlerAppliesLimit(t *testing.T) {
 // A prompt past maxRequestBody, like ten base64 5 MiB attachments, is still decoded.
 func TestBodyLimit_PromptAllowsLargerBody(t *testing.T) {
 	t.Parallel()
-	srv := &Server{backend: backend.New(t.Context(), nil, nil)}
+	srv := &Server{backend: backend.New(t.Context(), nil, "", nil)}
 	srv.installHandler()
 
 	const size = 70_000_000
@@ -124,7 +124,7 @@ func TestBodyLimit_PromptAllowsLargerBody(t *testing.T) {
 
 func TestBodyLimit_OtherRouteRejectsPromptSizedBody(t *testing.T) {
 	t.Parallel()
-	srv := &Server{backend: backend.New(t.Context(), nil, nil)}
+	srv := &Server{backend: backend.New(t.Context(), nil, "", nil)}
 	srv.installHandler()
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,

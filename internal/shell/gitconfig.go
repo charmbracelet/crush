@@ -403,16 +403,38 @@ func stamp(path string) string {
 // gitProbeTimeout bounds each git process the check starts.
 const gitProbeTimeout = 5 * time.Second
 
-// probeGit runs git with args in dir and returns its standard output.
+// HardenedGit runs git with args in dir straight from os/exec, with the
+// environment and hardening an unapproved shell command gets, and returns
+// its standard output. It is for read-only git Crush runs on its own, after
+// [UntrustedGitConfig] has cleared the repository.
+func HardenedGit(ctx context.Context, dir string, args ...string) (string, error) {
+	env := append(withoutHerdrEnv(os.Environ()), CrushEnvMarkers()...)
+	// Background reads must not take index.lock from under the user's git.
+	env = append(env, "GIT_OPTIONAL_LOCKS=0")
+	return probeGit(ctx, dir, withGitHardening(withNonInteractiveEnv(env)), args...)
+}
+
+// gitProbeKillTimeout is how long an interrupted git gets before SIGKILL.
+const gitProbeKillTimeout = 500 * time.Millisecond
+
+// probeGit runs git with args in dir and returns its standard output. On
+// timeout it kills git's whole process group, as the shell does.
 func probeGit(ctx context.Context, dir string, env []string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, gitProbeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = dir
-	cmd.Env = env
+	path, err := exec.LookPath("git")
+	if err != nil {
+		return "", err
+	}
 	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	if err := cmd.Run(); err != nil {
+	cmd := &exec.Cmd{
+		Path:   path,
+		Args:   append([]string{"git"}, args...),
+		Dir:    dir,
+		Env:    env,
+		Stdout: &stdout,
+	}
+	if err := runProcessGroup(ctx, cmd, gitProbeKillTimeout); err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}

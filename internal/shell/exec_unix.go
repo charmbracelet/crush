@@ -33,9 +33,8 @@ func isolateProcess(cmd *exec.Cmd) {
 // framework files will attempt to take over the TTY, causing SIGTTIN/SIGTTOU
 // signals and corrupting the parent terminal state.
 //
-// The implementation mirrors interp.DefaultExecHandler with two additions:
-// isolateProcess(&cmd) after construction, and negative-PID signal targeting
-// in the cancellation callback so the entire child process group is killed.
+// The implementation mirrors interp.DefaultExecHandler but runs the command
+// through [runProcessGroup].
 func processGroupExecHandler(killTimeout time.Duration) interp.ExecHandlerFunc {
 	return func(ctx context.Context, args []string) error {
 		hc := interp.HandlerCtx(ctx)
@@ -54,52 +53,59 @@ func processGroupExecHandler(killTimeout time.Duration) interp.ExecHandlerFunc {
 			Stdout: hc.Stdout,
 			Stderr: hc.Stderr,
 		}
-		isolateProcess(&cmd)
-
-		// Bound how long Wait blocks after the process exits: a detached
-		// descendant holding a stdio pipe open would otherwise hang us
-		// forever. It is killTimeout + 1s rather than mvdan's bare
-		// killTimeout, so on cancel the SIGKILL escalation below normally
-		// closes the pipes before it expires.
-		cmd.WaitDelay = killTimeout + time.Second
-
-		err = cmd.Start()
-		if err == nil {
-			group := -cmd.Process.Pid
-			leaderDone := make(chan struct{})
-			cleanupDone := make(chan struct{})
-			stop := context.AfterFunc(ctx, func() {
-				defer close(cleanupDone)
-				if killTimeout <= 0 {
-					_ = syscall.Kill(group, syscall.SIGKILL)
-					return
-				}
-
-				if syscall.Kill(group, syscall.SIGINT) == syscall.ESRCH {
-					return
-				}
-				timer := time.NewTimer(killTimeout)
-				defer timer.Stop()
-				select {
-				case <-leaderDone:
-					if syscall.Kill(group, 0) == syscall.ESRCH {
-						return
-					}
-					<-timer.C
-				case <-timer.C:
-				}
-				_ = syscall.Kill(group, syscall.SIGKILL)
-			})
-
-			err = cmd.Wait()
-			close(leaderDone)
-			// The leader can exit on SIGINT while descendants are still
-			// alive. Keep the shell tracked until escalation has run.
-			if !stop() {
-				<-cleanupDone
-			}
-		}
-
+		err = runProcessGroup(ctx, &cmd, killTimeout)
 		return exitStatusFromError(ctx, hc.Stderr, err)
 	}
+}
+
+// runProcessGroup runs cmd in its own session and waits for it. When ctx
+// ends it interrupts the whole process group, then kills it after
+// killTimeout, so descendants die with the leader.
+func runProcessGroup(ctx context.Context, cmd *exec.Cmd, killTimeout time.Duration) error {
+	isolateProcess(cmd)
+
+	// Bound how long Wait blocks after the process exits: a detached
+	// descendant holding a stdio pipe open would otherwise hang us
+	// forever. It is killTimeout + 1s rather than mvdan's bare
+	// killTimeout, so on cancel the SIGKILL escalation below normally
+	// closes the pipes before it expires.
+	cmd.WaitDelay = killTimeout + time.Second
+
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	group := -cmd.Process.Pid
+	leaderDone := make(chan struct{})
+	cleanupDone := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(cleanupDone)
+		if killTimeout <= 0 {
+			_ = syscall.Kill(group, syscall.SIGKILL)
+			return
+		}
+
+		if syscall.Kill(group, syscall.SIGINT) == syscall.ESRCH {
+			return
+		}
+		timer := time.NewTimer(killTimeout)
+		defer timer.Stop()
+		select {
+		case <-leaderDone:
+			if syscall.Kill(group, 0) == syscall.ESRCH {
+				return
+			}
+			<-timer.C
+		case <-timer.C:
+		}
+		_ = syscall.Kill(group, syscall.SIGKILL)
+	})
+
+	err := cmd.Wait()
+	close(leaderDone)
+	// The leader can exit on SIGINT while descendants are still alive.
+	// Keep the command tracked until escalation has run.
+	if !stop() {
+		<-cleanupDone
+	}
+	return err
 }

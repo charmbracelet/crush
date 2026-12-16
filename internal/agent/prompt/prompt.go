@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"text/template"
 	"time"
 
@@ -316,18 +317,13 @@ func getGitStatus(ctx context.Context, dir string) (string, error) {
 	if _, untrusted := shell.UntrustedGitConfig(ctx, dir); untrusted {
 		return branch, nil
 	}
-	sh := shell.NewShell(&shell.Options{
-		WorkingDir: dir,
-		HardenGit:  true,
-	})
-	status, err := getGitStatusSummary(ctx, sh)
-	if err != nil {
-		return "", err
-	}
-	commits, err := getGitRecentCommits(ctx, sh)
-	if err != nil {
-		return "", err
-	}
+	// The first request waits on this, so both commands run at once and
+	// straight from os/exec: the shell interpreter costs more than git.
+	var status string
+	var wg sync.WaitGroup
+	wg.Go(func() { status = getGitStatusSummary(ctx, dir) })
+	commits := getGitRecentCommits(ctx, dir)
+	wg.Wait()
 	return branch + status + commits, nil
 }
 
@@ -343,25 +339,32 @@ func getGitBranch(dir string) string {
 	return fmt.Sprintf("Current branch: %s\n", branch)
 }
 
-func getGitStatusSummary(ctx context.Context, sh *shell.Shell) (string, error) {
-	out, _, err := sh.Exec(ctx, "git status --short 2>/dev/null | head -20")
+// gitStatusLines caps how many lines of `git status --short` the prompt
+// shows.
+const gitStatusLines = 20
+
+func getGitStatusSummary(ctx context.Context, dir string) string {
+	out, err := shell.HardenedGit(ctx, dir, "status", "--short")
 	if err != nil {
-		return "", nil
+		return ""
+	}
+	if lines := strings.SplitAfterN(out, "\n", gitStatusLines+1); len(lines) > gitStatusLines {
+		out = strings.Join(lines[:gitStatusLines], "")
 	}
 	out = strings.TrimSpace(out)
 	if out == "" {
-		return "Status: clean\n", nil
+		return "Status: clean\n"
 	}
-	return fmt.Sprintf("Status:\n%s\n", out), nil
+	return fmt.Sprintf("Status:\n%s\n", out)
 }
 
-func getGitRecentCommits(ctx context.Context, sh *shell.Shell) (string, error) {
-	out, _, err := sh.Exec(ctx, "git log --oneline -n 3 2>/dev/null")
+func getGitRecentCommits(ctx context.Context, dir string) string {
+	out, err := shell.HardenedGit(ctx, dir, "log", "--oneline", "-n", "3")
 	if err != nil || out == "" {
-		return "", nil
+		return ""
 	}
 	out = strings.TrimSpace(out)
-	return fmt.Sprintf("Recent commits:\n%s\n", out), nil
+	return fmt.Sprintf("Recent commits:\n%s\n", out)
 }
 
 func (p *Prompt) Name() string {

@@ -71,6 +71,18 @@ func (b *Backend) addTerminalStreams(workspaceID, clientID string, delta int) {
 	}
 }
 
+// hasPromptClient reports whether a TUI, the only client that answers ssh and gpg prompts, is attached.
+func (ws *Workspace) hasPromptClient() bool {
+	ws.clientsMu.Lock()
+	defer ws.clientsMu.Unlock()
+	for _, cs := range ws.clients {
+		if cs.terminalStreams > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // terminalClient picks the client whose machine runs the agent's terminal
 // calls for a chat session: the one that served the session last while it
 // stays connected, since the terminals it started only exist there, or

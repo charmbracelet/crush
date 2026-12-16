@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/charmbracelet/crush/internal/credprompt"
 )
 
 // maxPassphraseAttempts is the number of times a bad credential is
@@ -59,8 +61,9 @@ type RunOptions struct {
 	Stderr io.Writer
 }
 
-// Prompter supplies a credential for a PromptRequest.
-type Prompter func(ctx context.Context, req PromptRequest) (string, error)
+// Prompter supplies a credential for a PromptRequest from the app that
+// scope names.
+type Prompter func(ctx context.Context, scope string, req PromptRequest) (string, error)
 
 // Runner drives GPG invocations through loopback pinentry. A nil
 // Prompter means credentials cannot be collected in-process, in which
@@ -84,6 +87,7 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 		return errors.New("pinentry: empty gpg argv")
 	}
 
+	scope := envValue(opts.Env, credprompt.ScopeEnv)
 	bin := r.GPGPath
 	if bin == "" {
 		var err error
@@ -132,10 +136,10 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 	if r.Prompter == nil {
 		return aio.plain(ctx, bin, opts)
 	}
-	key := credentialRequest(st, 1, nil, opts.Args).cacheKey()
+	key := scopedCacheKey(scope, credentialRequest(st, 1, nil, opts.Args).cacheKey())
 	var lastErr error
 	for attempt := 1; attempt <= maxPassphraseAttempts; attempt++ {
-		secret, perr := r.Prompter(ctx, credentialRequest(st, attempt, lastErr, opts.Args))
+		secret, perr := r.Prompter(ctx, scope, credentialRequest(st, attempt, lastErr, opts.Args))
 		if perr != nil {
 			if errors.Is(perr, ErrNoPrompter) {
 				return aio.plain(ctx, bin, opts)
@@ -183,6 +187,27 @@ func credentialRequest(st *status, attempt int, lastErr error, args []string) Pr
 		req.Error = lastErr.Error()
 	}
 	return req
+}
+
+// scopedCacheKey keys a cached credential by app and key, so one app
+// never gets a credential another app's user typed; "" (never cache)
+// when the key is unknown.
+func scopedCacheKey(scope, key string) string {
+	if key == "" {
+		return ""
+	}
+	return scope + "\x00" + key
+}
+
+// envValue returns the last value env gives name.
+func envValue(env []string, name string) string {
+	value := ""
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, name+"="); ok {
+			value = v
+		}
+	}
+	return value
 }
 
 // exec runs a single gpg attempt through loopback pinentry. An empty

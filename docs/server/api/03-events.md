@@ -59,8 +59,9 @@ message has a `role` (`user`, `assistant`, `tool`, or `system`) and a list of
 ### When you connect
 
 Right after you connect, the server sends the current theme, if a host has set
-one, and a `client_session` event for each client that's looking at a session.
-Nothing else is replayed, and events from while you were away are gone for good.
+one, a `client_session` event for each client that's looking at a session, and
+any password or passphrase prompt that's still waiting for an answer. Nothing
+else is replayed, and events from while you were away are gone for good.
 So after a reconnect, fetch whatever you show again, like the session list or
 the messages in the open session.
 
@@ -69,7 +70,19 @@ the messages in the open session.
 Permission requests and questions, and the events that say how they ended, only
 go to clients looking at the session that raised them. Prompts from a subagent
 count as coming from the session that started the subagent. Password and
-passphrase prompts are different: they go to every client in the workspace.
+passphrase prompts are different: they go to every client of the workspace
+whose command raised them, whatever session it's looking at, and never to
+clients of another workspace. The server checks answers against the workspace
+too, so answering or cancelling another workspace's prompt returns
+`{"resolved": false}` and does nothing. A prompt that's still waiting is sent
+again to each client of its workspace that connects, so a TUI that reconnects
+shows it again.
+
+A password or passphrase prompt needs a client that can answer it, which means
+an event stream opened with `terminal_host=1`, as the TUI does. If no such
+client is connected when the prompt comes up, Crush doesn't wait for one: the
+prompt fails right away, so SSH gives up on that way of authenticating and GPG
+fails or runs without Crush's prompt.
 
 To tell the server which session you're looking at:
 

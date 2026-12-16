@@ -193,7 +193,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Tags("workspaces").
 			PathParam("id", "Workspace ID").
 			RequiredQueryParam("client_id", "Client ID (UUID)").
-			QueryParam("terminal_host", "1 when the client runs a TUI that can open the agent's interactive terminals").
+			QueryParam("terminal_host", "1 when the client runs a TUI that can open the agent's interactive terminals and answer its password prompts").
 			SSE().
 			Fails(400, 404, 500).
 			Handle(c.handleGetWorkspaceEvents),

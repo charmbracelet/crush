@@ -23,6 +23,8 @@ const RequestTimeout = 10 * time.Minute
 // Crush process hosting the socket.
 type socketRequest struct {
 	Request PromptRequest `json:"request"`
+	// Scope is the wrapper's credprompt.ScopeEnv, naming the asking app.
+	Scope string `json:"scope,omitempty"`
 }
 
 // socketResponse is what the host sends back.
@@ -177,14 +179,21 @@ func handleConnection(ctx context.Context, conn net.Conn) {
 		}
 	}()
 
+	prompts, ok := scopes.For(req.Scope)
+
 	// A touch notice is never answered: ssh ignores the helper's output
 	// and kills it when the touch lands, ending reqCtx above.
 	if req.Request.Kind == KindTouch {
-		defaultPrompts.Notice(reqCtx, req.Request)
+		if ok {
+			prompts.Notice(reqCtx, req.Request)
+		}
 		return
 	}
 
-	secret, err := defaultPrompts.Prompt(reqCtx, req.Request)
+	secret, err := "", ErrNoPrompter
+	if ok {
+		secret, err = prompts.Prompt(reqCtx, req.Request)
+	}
 
 	resp := socketResponse{Secret: secret, Cancelled: errors.Is(err, ErrCancelled)}
 	if err != nil && !errors.Is(err, ErrCancelled) {
@@ -193,11 +202,11 @@ func handleConnection(ctx context.Context, conn net.Conn) {
 	_ = json.NewEncoder(conn).Encode(resp)
 }
 
-// AskCredentialOverSocket sends a single prompt request to the host
-// socket and returns the secret. Used by the ssh askpass subcommand,
-// which runs as the child of ssh and cannot talk to the in-process
-// prompt service directly.
-func AskCredentialOverSocket(ctx context.Context, socketPath string, req PromptRequest) (string, error) {
+// AskCredentialOverSocket sends a single prompt request, tagged with the
+// asking command's scope, to the host socket and returns the secret.
+// Used by the ssh askpass subcommand, which runs as the child of ssh and
+// cannot talk to the in-process prompt service directly.
+func AskCredentialOverSocket(ctx context.Context, socketPath, scope string, req PromptRequest) (string, error) {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", socketPath)
 	if err != nil {
@@ -209,7 +218,7 @@ func AskCredentialOverSocket(ctx context.Context, socketPath string, req PromptR
 		req.ID = uuid.New().String()
 	}
 	enc := json.NewEncoder(conn)
-	if err := enc.Encode(socketRequest{Request: req}); err != nil {
+	if err := enc.Encode(socketRequest{Request: req, Scope: scope}); err != nil {
 		return "", fmt.Errorf("sshaskpass: write request: %w", err)
 	}
 

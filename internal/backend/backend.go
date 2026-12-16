@@ -606,6 +606,7 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 		clients:      make(map[string]*clientState),
 	}
 	scopePermissionPrompts(ws)
+	scopeCredentialPrompts(ws)
 	// The TUIs run in client processes, so the agent's terminals open
 	// on their machines.
 	appWorkspace.Terminal.SetRouter(ws.terminalClient)

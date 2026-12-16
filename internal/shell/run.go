@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/charmbracelet/crush/internal/credprompt"
 	"github.com/charmbracelet/crush/internal/sshaskpass"
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/interp"
@@ -96,7 +97,7 @@ func Run(ctx context.Context, opts RunOptions) (err error) {
 		return fmt.Errorf("could not parse command: %w", err)
 	}
 
-	runner, err := newRunner(&Options{
+	runner, err := newRunner(ctx, &Options{
 		WorkingDir: opts.Cwd,
 		Env:        opts.Env,
 		BlockFuncs: opts.BlockFuncs,
@@ -230,9 +231,13 @@ func RunAndCapturePTY(ctx context.Context, opts RunOptions) (CaptureResult, erro
 // newRunner constructs an [interp.Runner] configured with the standard
 // Crush handler stack. Shared by the stateless [Run] entrypoint and the
 // stateful [Shell] so the two surfaces cannot drift. opts.WorkingDir and
-// opts.Env are used as given; opts.Logger is ignored.
-func newRunner(opts *Options, stdin io.Reader, stdout, stderr io.Writer) (*interp.Runner, error) {
+// opts.Env are used as given, under the overrides ctx carries (see
+// [WithEnv]); opts.Logger is ignored.
+func newRunner(ctx context.Context, opts *Options, stdin io.Reader, stdout, stderr io.Writer) (*interp.Runner, error) {
 	env := withNonInteractiveEnv(opts.Env)
+	if extra, _ := ctx.Value(envKey{}).([]string); len(extra) > 0 {
+		env = withEnvOverrides(env, extra)
+	}
 	if opts.HardenGit {
 		env = withGitHardening(env)
 	}
@@ -284,13 +289,27 @@ var nonInteractiveEnvVars = []string{
 
 // withNonInteractiveEnv returns env with nonInteractiveEnvVars forced in,
 // replacing any existing values for those keys. The integrated pinentry
-// and ssh askpass vars are also replaced so stale values from a parent
-// process never leak through. The returned slice is a new allocation
-// safe to use concurrently with the input.
+// and ssh askpass vars, and the prompt scope, are also replaced so stale
+// values from a parent process never leak through. The returned slice is
+// a new allocation safe to use concurrently with the input.
 func withNonInteractiveEnv(env []string) []string {
-	overrides := append(slices.Clone(nonInteractiveEnvVars), pinentry.GitWrapperEnv()...)
+	overrides := append(slices.Clone(nonInteractiveEnvVars), credprompt.ScopeEnv+"=")
+	overrides = append(overrides, pinentry.GitWrapperEnv()...)
 	overrides = append(overrides, sshaskpass.AskpassEnv()...)
 	return withEnvOverrides(env, overrides)
+}
+
+type envKey struct{}
+
+// WithEnv returns ctx carrying "KEY=value" entries that override the environment of every command run under it.
+func WithEnv(ctx context.Context, env ...string) context.Context {
+	if len(env) == 0 {
+		return ctx
+	}
+	if prev, _ := ctx.Value(envKey{}).([]string); len(prev) > 0 {
+		env = append(slices.Clone(prev), env...)
+	}
+	return context.WithValue(ctx, envKey{}, env)
 }
 
 // herdrEnvVars are the environment variables herdr injects into panes

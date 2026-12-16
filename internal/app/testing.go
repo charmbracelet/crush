@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/terminal"
+	"github.com/google/uuid"
 )
 
 // NewForTest constructs a minimal [App] suitable for in-process tests
@@ -24,6 +25,8 @@ import (
 //     [App.Events] observe the same permission events the production
 //     wiring would deliver to SSE clients.
 //   - An [App.agentNotifications] broker.
+//   - Its own scoped ssh and gpg prompt services, fanned into the events
+//     broker as in production.
 //
 // The caller owns lifetime: cancel ctx (or call [App.Shutdown]) to
 // tear down the fan-in goroutines and the events broker.
@@ -41,6 +44,8 @@ func NewForTest(ctx context.Context) *App {
 		toolProgress:       pubsub.NewCoalescingBroker(toolProgressCoalesceKey),
 	}
 
+	app.scopePrompts(uuid.NewString())
+
 	eventsCtx, cancel := context.WithCancel(ctx)
 	app.eventsCtx = eventsCtx
 	app.subscribeMustDeliver(eventsCtx, "permissions",
@@ -55,6 +60,14 @@ func NewForTest(ctx context.Context) *App {
 		app.Terminal.Subscribe)
 	app.subscribeMustDeliver(eventsCtx, "terminal-calls",
 		app.Terminal.SubscribeCalls)
+	app.subscribeMustDeliver(eventsCtx, "ssh-prompts",
+		app.SSHPrompts.Subscribe)
+	app.subscribeMustDeliver(eventsCtx, "ssh-notifications",
+		app.SSHPrompts.SubscribeNotifications)
+	app.subscribeMustDeliver(eventsCtx, "pinentry-prompts",
+		app.PinentryPrompts.Subscribe)
+	app.subscribeMustDeliver(eventsCtx, "pinentry-notifications",
+		app.PinentryPrompts.SubscribeNotifications)
 	app.subscribe(eventsCtx, "agent-notifications",
 		app.agentNotifications.Subscribe)
 	app.subscribe(eventsCtx, "run-completions",

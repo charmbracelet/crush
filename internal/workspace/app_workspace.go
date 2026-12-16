@@ -21,14 +21,12 @@ import (
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
-	"github.com/charmbracelet/crush/internal/pinentry"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/skills"
-	"github.com/charmbracelet/crush/internal/sshaskpass"
 	"github.com/charmbracelet/crush/internal/usage"
 )
 
@@ -140,6 +138,7 @@ func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, comm
 		}
 	}
 
+	ctx = shell.WithEnv(ctx, w.app.ShellEnv()...)
 	opts := shell.RunOptions{
 		Command:   command,
 		Cwd:       w.store.WorkingDir(),
@@ -366,21 +365,21 @@ func (w *AppWorkspace) QuestionCancel(batchID string) bool {
 // -- Pinentry --
 
 func (w *AppWorkspace) PinentryRespond(id, secret string) bool {
-	return pinentry.DefaultPrompts().Respond(id, secret)
+	return w.app.PinentryPrompts.Respond(id, secret)
 }
 
 func (w *AppWorkspace) PinentryCancel(id string) bool {
-	return pinentry.DefaultPrompts().Cancel(id)
+	return w.app.PinentryPrompts.Cancel(id)
 }
 
 // -- SSH prompts --
 
 func (w *AppWorkspace) SSHRespond(id, secret string) bool {
-	return sshaskpass.DefaultPrompts().Respond(id, secret)
+	return w.app.SSHPrompts.Respond(id, secret)
 }
 
 func (w *AppWorkspace) SSHCancel(id string) bool {
-	return sshaskpass.DefaultPrompts().Cancel(id)
+	return w.app.SSHPrompts.Cancel(id)
 }
 
 // -- Terminal --

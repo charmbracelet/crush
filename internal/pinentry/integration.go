@@ -49,6 +49,15 @@ func ConfigureIntegration(cfg IntegrationConfig) {
 	}
 }
 
+// promptScope asks the prompt service registered for scope.
+func promptScope(ctx context.Context, scope string, req PromptRequest) (string, error) {
+	prompts, ok := scopes.For(scope)
+	if !ok {
+		return "", ErrNoPrompter
+	}
+	return prompts.Prompt(ctx, req)
+}
+
 // DisableIntegration disables the integrated pinentry and drops any
 // cached credentials.
 func DisableIntegration() {
@@ -67,14 +76,15 @@ func hostCache() *passphraseCache {
 	return integrationCache
 }
 
-// hostPrompt answers a first attempt from the cache, else asks the user.
-func hostPrompt(ctx context.Context, req PromptRequest) (string, error) {
+// hostPrompt answers a first attempt from scope's cached credentials,
+// else asks the user through the prompt service registered for scope.
+func hostPrompt(ctx context.Context, scope string, req PromptRequest) (string, error) {
 	if req.RetryCount == 0 {
-		if secret, ok := hostCache().get(req.cacheKey()); ok {
+		if secret, ok := hostCache().get(scopedCacheKey(scope, req.cacheKey())); ok {
 			return secret, nil
 		}
 	}
-	return defaultPrompts.Prompt(ctx, req)
+	return promptScope(ctx, scope, req)
 }
 
 // IntegrationEnabled reports whether the integrated pinentry is active.

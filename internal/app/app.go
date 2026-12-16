@@ -51,6 +51,7 @@ import (
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
+	"github.com/google/uuid"
 )
 
 // UpdateAvailableMsg is sent when a new version is available.
@@ -74,6 +75,10 @@ type App struct {
 	Terminal    terminal.Service
 	FileTracker filetracker.Service
 	Pinentry    *pinentry.Service
+
+	// SSHPrompts and PinentryPrompts get the prompts of only this app's commands.
+	SSHPrompts      *sshaskpass.Prompts
+	PinentryPrompts *pinentry.Prompts
 
 	// SessionRoots resolves subagent sessions to the top-level session
 	// they serve, remembering each answer.
@@ -113,6 +118,9 @@ type App struct {
 	// store on each event so reloads need no extra wiring.
 	hookRunner *hooks.Runner
 
+	// shellEnv tags every command the app runs with its prompt scope.
+	shellEnv []string
+
 	// currentSessionID is the session the user is working in, reported
 	// by the TUI and the non-interactive runner, for SessionEnd.
 	currentSessionID atomic.Value
@@ -145,11 +153,14 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		allowedTools = mcpname.UpgradeAllowList(cfg.Permissions.AllowedTools, servers)
 	}
 
+	promptScope := uuid.NewString()
+	shellEnv := promptShellEnv(promptScope)
+
 	hookRunner := hooks.NewRunner(func() map[string][]config.HookConfig {
 		return store.Config().Hooks
 	}, store.WorkingDir(), store.WorkingDir(), hooks.WithCoreutils(func() shell.CoreutilsMode {
 		return store.Config().Options.GetCoreutils()
-	}))
+	}), hooks.WithShellEnv(shellEnv...))
 
 	permSvc := permission.NewPermissionService(store.WorkingDir(), allowedTools, permissionHooks{hookRunner})
 	if store.Overrides().PermissionMode != permission.PermissionModeNormal {
@@ -184,6 +195,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		toolProgress:       pubsub.NewCoalescingBroker(toolProgressCoalesceKey),
 	}
 
+	app.scopePrompts(promptScope)
 	app.setupEvents()
 
 	// Start the pinentry watcher so terminal-based GPG passphrase prompts
@@ -704,8 +716,8 @@ func (app *App) setupEvents() {
 	app.subscribeMustDeliver(ctx, "question-notifications", app.Questions.SubscribeNotifications)
 	// SSH credential prompts hang a running ssh command if lost, so
 	// the fan-in must not drop them.
-	app.subscribeMustDeliver(ctx, "ssh-prompts", sshaskpass.DefaultPrompts().Subscribe)
-	app.subscribeMustDeliver(ctx, "ssh-notifications", sshaskpass.DefaultPrompts().SubscribeNotifications)
+	app.subscribeMustDeliver(ctx, "ssh-prompts", app.SSHPrompts.Subscribe)
+	app.subscribeMustDeliver(ctx, "ssh-notifications", app.SSHPrompts.SubscribeNotifications)
 	app.subscribeMustDeliver(ctx, "permissions-mode", app.Permissions.SubscribeModeChanges)
 	app.subscribeMustDeliver(ctx, "terminal-sessions", app.Terminal.Subscribe)
 	// Terminal calls forwarded to a client stall the agent if lost.
@@ -717,8 +729,8 @@ func (app *App) setupEvents() {
 	// terminal in the wrong state. The same goes for integrated pinentry
 	// credential prompts, which hang a GPG command if lost.
 	app.subscribeMustDeliver(ctx, "pinentry", app.Pinentry.Subscribe)
-	app.subscribeMustDeliver(ctx, "pinentry-prompts", pinentry.DefaultPrompts().Subscribe)
-	app.subscribeMustDeliver(ctx, "pinentry-notifications", pinentry.DefaultPrompts().SubscribeNotifications)
+	app.subscribeMustDeliver(ctx, "pinentry-prompts", app.PinentryPrompts.Subscribe)
+	app.subscribeMustDeliver(ctx, "pinentry-notifications", app.PinentryPrompts.SubscribeNotifications)
 	app.subscribeMustDeliver(ctx, "run-completions", app.runCompletions.Subscribe)
 	app.subscribe(ctx, "mcp", mcp.SubscribeEvents)
 	app.subscribe(ctx, "mcp-channels", app.subscribeScopedChannelEvents)
@@ -914,6 +926,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 		ShellOwner:   app,
 		Ledger:       app.Ledger,
 		SessionRoots: app.SessionRoots,
+		ShellEnv:     app.shellEnv,
 	})
 	if err != nil {
 		slog.Error("Failed to create coder agent", "err", err)

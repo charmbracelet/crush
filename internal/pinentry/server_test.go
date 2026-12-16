@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/credprompt"
 	"github.com/stretchr/testify/require"
 )
 
@@ -32,8 +33,9 @@ func TestStartIntegrationAndSocketRoundTrip(t *testing.T) {
 	// GitWrapperEnv.
 	socketPath := wrapperSocket(t)
 
-	// Answer prompts from the default service, as the TUI would.
-	prompts := DefaultPrompts()
+	// Answer prompts from the scope's service, as the TUI would.
+	prompts := NewPrompts()
+	defer RegisterScope("server-test", prompts)()
 	sub := prompts.Subscribe(ctx)
 	answered := make(chan string, 1)
 	go func() {
@@ -44,7 +46,7 @@ func TestStartIntegrationAndSocketRoundTrip(t *testing.T) {
 	}()
 
 	// The git wrapper subcommand fetches the credential over the socket.
-	secret, err := AskCredentialOverSocket(ctx, socketPath, PromptRequest{
+	secret, err := AskCredentialOverSocket(ctx, socketPath, "server-test", PromptRequest{
 		Prompt: "GPG is waiting",
 		Kind:   KindPassphrase,
 	})
@@ -57,7 +59,7 @@ func TestStartIntegrationAndSocketRoundTrip(t *testing.T) {
 		ev := <-sub
 		require.True(t, prompts.Cancel(ev.Payload.ID))
 	}()
-	_, err = AskCredentialOverSocket(ctx, socketPath, PromptRequest{
+	_, err = AskCredentialOverSocket(ctx, socketPath, "server-test", PromptRequest{
 		Prompt: "GPG is waiting",
 	})
 	require.ErrorIs(t, err, ErrCancelled)
@@ -68,7 +70,7 @@ func TestStartIntegrationAndSocketRoundTrip(t *testing.T) {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", socketPath)
 	require.NoError(t, err)
-	require.NoError(t, json.NewEncoder(conn).Encode(socketRequest{Request: PromptRequest{ID: "gone"}}))
+	require.NoError(t, json.NewEncoder(conn).Encode(socketRequest{Request: PromptRequest{ID: "gone"}, Scope: "server-test"}))
 	require.Equal(t, "gone", (<-sub).Payload.ID)
 	require.NoError(t, conn.Close())
 	require.Equal(t, "gone", (<-notifs).Payload.RequestID)
@@ -96,8 +98,13 @@ func TestGitWrapperSharesHostCache(t *testing.T) {
 			t.Setenv(k, v)
 		}
 	}
+	// Answer the scope's prompts, as the TUI would; the wrapper's gpg
+	// command carries the scope in its environment.
+	const scope = "wrapper-cache-test"
+	t.Setenv(credprompt.ScopeEnv, scope)
 	gpg := writeFakeGPG(t)
-	prompts := DefaultPrompts()
+	prompts := NewPrompts()
+	defer RegisterScope(scope, prompts)()
 	sub := prompts.Subscribe(ctx)
 	answer := func(secrets ...string) {
 		for _, s := range secrets {
@@ -124,7 +131,7 @@ func TestGitWrapperSharesHostCache(t *testing.T) {
 
 	// A cached secret GPG rejects is forgotten over the socket, so a
 	// cancelled re-prompt leaves nothing to replay.
-	key := PromptRequest{Kind: KindPassphrase, Key: Key{KeyID: "ABC123"}}.cacheKey()
+	key := scopedCacheKey(scope, PromptRequest{Kind: KindPassphrase, Key: Key{KeyID: "ABC123"}}.cacheKey())
 	hostCache().set(ctx, key, "stale")
 	go func() {
 		ev := <-sub

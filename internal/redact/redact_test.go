@@ -483,3 +483,31 @@ func TestHideCatchesNearMisses(t *testing.T) {
 	// A URL password on a documentation host is an example.
 	require.Equal(t, "https://user:password@www.example.com/", Hide(t.Context(), "https://user:password@www.example.com/"))
 }
+
+// TestHideLeavesBranchLabelsAlone covers a log field labelled by a branch or
+// path that names credentials, paired with field-shaped secrets that stay
+// hidden because a bare label or an assignment can hold a real one.
+func TestHideLeavesBranchLabelsAlone(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	for _, s := range []string{
+		"feat/managed-credentials: conflicts=1",
+		"== fix/token-refresh: retries=3",
+	} {
+		require.Equal(t, s, Hide(ctx, s))
+	}
+	for _, s := range []string{
+		"credentials: retries=3",
+		"password: changed=true",
+		"password: Summer=2024!",
+		"secret: code=48213977",
+		"credentials: card=4111111111111111",
+		"credentials: api_key=12345678",
+		"feat/managed-credentials: card=4111111111111111x",
+		"API_TOKEN=abc=12345678",
+		"DB_PASSWORD=admin=1234",
+		"token: " + fake("", 24),
+	} {
+		require.Contains(t, Hide(ctx, s), "[REDACTED:", s)
+	}
+}

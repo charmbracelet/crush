@@ -874,17 +874,11 @@ func ensureServer(cmd *cobra.Command, hostURL *url.URL) error {
 			// we detect it with a short DialTimeout and remove the
 			// orphaned file so the normal spawn path can run.
 			if hostURL.Scheme == "unix" {
-				conn, dialErr := net.DialTimeout( //nolint:noctx
-					hostURL.Scheme, hostURL.Host, 200*time.Millisecond,
-				)
-				if dialErr == nil {
-					conn.Close()
-				} else if server.IsStaleSocketErr(dialErr) {
-					slog.Warn("Stale socket detected, removing",
-						"path", hostURL.Host, "error", dialErr)
-					if err := os.Remove(hostURL.Host); err != nil && !errors.Is(err, fs.ErrNotExist) {
-						return fmt.Errorf("failed to remove stale server socket %q: %v", hostURL.Host, err)
-					}
+				removed, err := server.RemoveStaleSocket(cmd.Context(), hostURL.Host)
+				if err != nil {
+					return err
+				}
+				if removed {
 					needsStart = true
 					break
 				}
@@ -897,12 +891,7 @@ func ensureServer(cmd *cobra.Command, hostURL *url.URL) error {
 		case errors.Is(statErr, fs.ErrNotExist):
 			needsStart = true
 		default:
-			slog.Warn("Unexpected error stat'ing server socket, attempting cleanup",
-				"path", hostURL.Host, "error", statErr)
-			if err := os.Remove(hostURL.Host); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("failed to remove stale server socket %q: %v", hostURL.Host, err)
-			}
-			needsStart = true
+			return fmt.Errorf("failed to stat server socket %q: %w", hostURL.Host, statErr)
 		}
 
 		if needsStart {
@@ -1272,11 +1261,12 @@ func shutdownLegacyStaleServer(ctx context.Context, c *client.Client, versionFie
 	return true
 }
 
-// awaitSocketGone gives a server that has committed to exiting a moment to
-// release its socket, then force-removes a socket file that is left over:
-// the old process has latched its decision and will not serve requests
-// again. A named pipe is never removed; it goes away with the old server.
+// awaitSocketGone waits for an exiting server to release its address and
+// removes a leftover unix socket; a named pipe goes away with the server.
 func awaitSocketGone(ctx context.Context, hostURL *url.URL) error {
+	if hostURL.Scheme == "unix" {
+		return server.AwaitSocketGone(ctx, hostURL.Host)
+	}
 	for range 20 {
 		if err := statServerEndpoint(ctx, hostURL); errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -1286,9 +1276,6 @@ func awaitSocketGone(ctx context.Context, hostURL *url.URL) error {
 			return ctx.Err()
 		case <-time.After(100 * time.Millisecond):
 		}
-	}
-	if hostURL.Scheme != "npipe" {
-		_ = os.Remove(hostURL.Host)
 	}
 	return nil
 }

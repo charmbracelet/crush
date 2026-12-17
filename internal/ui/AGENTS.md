@@ -154,6 +154,50 @@ tool names to specific types:
 - Access styles via `*common.Common` passed to components.
 - Use semantic color fields rather than hardcoded colors.
 
+### Keybinds
+
+Never hard-code a key. Every key the UI reacts to is a keybind declared with
+`internal/keybinds` (imported as `k`) as a package-level var in the file
+that uses it, so users can rebind it and the help bar shows their keys:
+
+```go
+var (
+	modelsAcceptKey = k.Keybind("models.accept", "enter", "ctrl+y")
+	modelsCloseKey  = k.Keybind("models.close", "esc", "alt+esc")
+)
+
+// In the constructor, after config loads:
+m.keyMap.Select = modelsAcceptKey.Binding("confirm")
+m.keyMap.UpDown = k.Join("choose", modelsPreviousKey, modelsNextKey)
+
+// Or match it directly:
+if modelsCloseKey.Matches(msg) { ... }
+```
+
+- Names are `category.action`, lowercase with underscores. The category is
+  the place the key works in (`models`, `sessions`, a sub-mode like
+  `sessions_rename`); a category needs at least two keybinds, which catches
+  typos.
+- An action has the same default keys in every category. Before naming one,
+  run `crush keybinds --action <name>` and reuse its keys, or pick another
+  name. Two actions in one category can't share a key.
+- Declare at package level only. `k.Keybind` inside a function panics, and
+  `Keys()`, `Help()`, `Binding()` and `Matches()` panic before `k.Load`, so
+  build bindings in constructors, not in package-level vars.
+- Don't write `key.WithKeys("...")`, `key.WithHelp("enter", ...)` or
+  `msg.String() == "..."` for a key. Help text comes from `Binding(desc)` or
+  `k.Join`, and `Help()` gives the display form of the first key.
+- Help-only entries (`↑/↓ choose`) are built with `k.Join` from the real
+  keybinds, never by hand.
+- Keys that genuinely aren't rebindable (number keys read by keyboard
+  position, `@` found in typed text) go in the allowlist in
+  `internal/keybinds/guard_test.go` with a reason.
+- Packages that build keymaps in tests need a `TestMain` calling
+  `keybinds.Load(nil)` (see `dialog/main_test.go`).
+- `go test ./internal/keybinds` fails on bad defaults, raw key literals and
+  in-function declarations. User docs live in
+  `docs/configuration/09-keybinds.md`.
+
 ### Dialogs
 
 - Implement the `Dialog` interface in `dialog/dialog.go`:

@@ -159,10 +159,14 @@ type SearchQuery struct {
 }
 
 // ConclusionQuery performs semantic search over stored conclusions.
+//
+// The server requires observer_id and observed_id inside Filters; it
+// rejects a query that does not name the peer pair.
 type ConclusionQuery struct {
-	Query    string   `json:"query"`
-	TopK     int      `json:"top_k,omitempty"`
-	Distance *float64 `json:"distance,omitempty"`
+	Query    string         `json:"query"`
+	TopK     int            `json:"top_k,omitempty"`
+	Distance *float64       `json:"distance,omitempty"`
+	Filters  map[string]any `json:"filters,omitempty"`
 }
 
 // ContextOptions tunes how much context Honcho assembles and how it

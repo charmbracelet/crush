@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/agent/tools"
 )
 
 // Memory supplies cross-session recall. It is satisfied by
@@ -15,24 +16,29 @@ import (
 // Every method must tolerate being called on a nil implementation:
 // "no memory configured" is the common case, not an error case.
 type Memory interface {
-	// Snapshot returns the session-stable memory block. It must
-	// return the same text for the whole session so the value can be
-	// sealed into the system prompt without invalidating the cached
-	// prefix on every turn.
-	Snapshot(ctx context.Context) string
+	// Every method takes the Crush session (chat) it acts for. One
+	// backend serves every chat in the app, and without the ID it
+	// would freeze one chat's snapshot into the next and could not
+	// tell their turns apart.
+
+	// Snapshot returns the chat-stable memory block. It must return
+	// the same text for the whole chat so the value can be sealed into
+	// the system prompt without invalidating the cached prefix on
+	// every turn.
+	Snapshot(ctx context.Context, sessionID string) string
 
 	// Recall returns a volatile block relevant to the current prompt,
 	// or the empty string when there is nothing new worth injecting.
-	Recall(ctx context.Context, prompt string) string
+	Recall(ctx context.Context, sessionID, prompt string) string
 
 	// RecordUser and RecordAssistant persist a turn. Both must return
 	// immediately; a memory backend must never sit on the agent loop.
-	RecordUser(text string)
-	RecordAssistant(text string)
+	RecordUser(sessionID, text string)
+	RecordAssistant(sessionID, text string)
 
 	// RecordTool persists a one-line summary of a tool call, so
 	// memory reflects what was done and not only what was said.
-	RecordTool(summary string)
+	RecordTool(sessionID, summary string)
 
 	// SummarizeTool renders a tool call as that one-line summary, or
 	// returns the empty string when the call is not worth recording.
@@ -148,9 +154,9 @@ func memoryForAgent(mem Memory, isSubAgent bool) Memory {
 // readOnlyMemory forwards reads and discards writes.
 type readOnlyMemory struct{ Memory }
 
-func (readOnlyMemory) RecordUser(string)      {}
-func (readOnlyMemory) RecordAssistant(string) {}
-func (readOnlyMemory) RecordTool(string)      {}
+func (readOnlyMemory) RecordUser(string, string)      {}
+func (readOnlyMemory) RecordAssistant(string, string) {}
+func (readOnlyMemory) RecordTool(string, string)      {}
 
 // memoryTool records a summary of each tool call after it runs.
 //
@@ -183,7 +189,7 @@ func (m *memoryTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 	// failed edit did not happen. Record only what took effect.
 	if err == nil && !resp.IsError {
 		if summary := m.memory.SummarizeTool(call.Name, call.Input); summary != "" {
-			m.memory.RecordTool(summary)
+			m.memory.RecordTool(tools.GetSessionFromContext(ctx), summary)
 		}
 	}
 	return resp, err
@@ -196,11 +202,11 @@ func (m *memoryTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 // frozen, so the system prefix stays byte-identical across turns and
 // keeps hitting its breakpoint. Volatile recall must never come
 // through here; it belongs at the tail via appendRecall.
-func withMemorySnapshot(ctx context.Context, mem Memory, prompt string) string {
+func withMemorySnapshot(ctx context.Context, mem Memory, sessionID, prompt string) string {
 	if mem == nil {
 		return prompt
 	}
-	block := mem.Snapshot(ctx)
+	block := mem.Snapshot(ctx, sessionID)
 	if block == "" {
 		return prompt
 	}
@@ -218,11 +224,11 @@ func withMemorySnapshot(ctx context.Context, mem Memory, prompt string) string {
 //
 // The caller must exclude the appended message from cache breakpoints
 // — see markCacheBreakpoints.
-func appendRecall(ctx context.Context, mem Memory, msgs []fantasy.Message, prompt string) ([]fantasy.Message, bool) {
+func appendRecall(ctx context.Context, mem Memory, sessionID string, msgs []fantasy.Message, prompt string) ([]fantasy.Message, bool) {
 	if mem == nil {
 		return msgs, false
 	}
-	block := mem.Recall(ctx, prompt)
+	block := mem.Recall(ctx, sessionID, prompt)
 	if block == "" {
 		return msgs, false
 	}

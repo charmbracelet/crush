@@ -10,6 +10,7 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/session"
@@ -29,8 +30,9 @@ func (failingSessionLookups) Get(ctx context.Context, id string) (session.Sessio
 }
 
 // newCronTestCoordinator builds a coordinator whose coder agent is
-// restricted to the cron tools, keeping buildTools free of sub-agent,
-// MCP, and LSP wiring.
+// restricted to the cron tools, keeping buildTools free of sub-agent
+// and LSP wiring. buildTools asks the MCP manager for tools
+// unconditionally, so the coordinator still needs a real one.
 func newCronTestCoordinator(t *testing.T, env fakeEnv) (*coordinator, config.Agent) {
 	t.Helper()
 
@@ -44,6 +46,7 @@ func newCronTestCoordinator(t *testing.T, env fakeEnv) (*coordinator, config.Age
 		messages:    env.messages,
 		permissions: env.permissions,
 		cronStore:   scheduler.NewStore(""),
+		mcp:         mcp.NewManager(cfg),
 	}
 
 	agentCfg := cfg.Config().Agents[config.AgentCoder]

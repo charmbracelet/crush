@@ -22,6 +22,7 @@ import (
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/agent/hyper"
+	"github.com/charmbracelet/crush/internal/config/trust"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/discover"
 	"github.com/charmbracelet/crush/internal/env"
@@ -251,6 +252,12 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 
 	configPaths := lookupConfigs(workingDir)
 
+	// Initialize trust store and filter untrusted project configs.
+	trustStore := trust.New()
+	_ = trustStore.Load()
+
+	configPaths, untrustedProjectPaths := filterProjectConfigsByTrust(trustStore, workingDir, configPaths)
+
 	cfg, loadedPaths, err := loadFromConfigPaths(ctx, configPaths)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load config from paths %v: %w", configPaths, err)
@@ -259,11 +266,14 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	cfg.setDefaults(workingDir, dataDir)
 
 	store := &ConfigStore{
-		config:         cfg,
-		workingDir:     workingDir,
-		globalDataPath: GlobalConfigData(),
-		workspacePath:  filepath.Join(cfg.Options.DataDirectory, fmt.Sprintf("%s.json", appName)),
-		loadedPaths:    loadedPaths,
+		config:                cfg,
+		workingDir:            workingDir,
+		globalDataPath:        GlobalConfigData(),
+		workspacePath:         filepath.Join(cfg.Options.DataDirectory, fmt.Sprintf("%s.json", appName)),
+		loadedPaths:           loadedPaths,
+		trustStore:            trustStore,
+		untrustedProjectPaths: untrustedProjectPaths,
+		allProjectPaths:       lookupProjectConfigs(workingDir),
 	}
 
 	if debug {
@@ -970,8 +980,10 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 	// Apply defaults to LSP configurations
 	c.applyLSPDefaults()
 
-	// A clean start reads none of the project's files on its own.
-	clean := IsClean()
+	// A clean start reads none of the project's files on its own, and
+	// neither does a project whose configs are turned off: its skills and
+	// context files steer the agent just as a config would.
+	clean := IsClean() || projectConfigsDisabled()
 	if clean && c.Options.AutoLSP == nil {
 		c.Options.AutoLSP = new(false)
 	}
@@ -1337,6 +1349,125 @@ func isShellConfig(path string) bool {
 	return base == appName+"rc" ||
 		base == "."+appName+"rc" ||
 		strings.HasSuffix(base, ".sh")
+}
+
+// lookupProjectConfigs returns the project-level files that run at config
+// load: the project's plugin scripts, then the configs discovered by
+// walking up from cwd to the project boundary.
+func lookupProjectConfigs(cwd string) []string {
+	if IsClean() {
+		return nil
+	}
+	configNames := []string{
+		"." + appName + "rc",
+		appName + "rc",
+		"." + appName + ".json",
+		appName + ".json",
+	}
+	foundConfigs, _ := fsext.LookupBounded(cwd, ProjectBoundary(cwd), configNames...)
+	slices.Reverse(foundConfigs)
+	return append(plugins.Scripts(ProjectPluginsDir(cwd)), foundConfigs...)
+}
+
+// projectTrustPolicy reads the trust options. Only the environment and the
+// global JSON configs can set them, so a project config can never vouch
+// for itself, and deciding never runs any Bash. Disabling wins over
+// auto-trust wherever it is set.
+func projectTrustPolicy() (disabled, autoTrust bool) {
+	if v, err := strconv.ParseBool(os.Getenv("CRUSH_TRUST_PROJECT_CONFIGS")); err == nil && !v {
+		return true, false
+	}
+	for _, gp := range lookupGlobalConfigs() {
+		if gp == "" || isShellConfig(gp) {
+			continue
+		}
+		data, err := os.ReadFile(gp)
+		if err != nil {
+			continue
+		}
+		if gjson.GetBytes(data, "options.trust_project_configs").Type == gjson.False {
+			return true, false
+		}
+		if gjson.GetBytes(data, "options.auto_trust_all").Type == gjson.True {
+			autoTrust = true
+		}
+	}
+	return false, autoTrust
+}
+
+// projectConfigsDisabled reports whether project configs are turned off
+// with trust_project_configs=false or CRUSH_TRUST_PROJECT_CONFIGS=false.
+func projectConfigsDisabled() bool {
+	disabled, _ := projectTrustPolicy()
+	return disabled
+}
+
+// lookupGlobalConfigs returns config paths that are always loaded
+// regardless of trust state (system, user-level, and data configs).
+func lookupGlobalConfigs() []string {
+	return []string{
+		systemConfigPath,
+		GlobalConfig(),
+		shellConfigSibling(GlobalConfig()),
+		GlobalConfigData(),
+	}
+}
+
+// filterTrustedPaths removes untrusted paths from the full config path
+// list, preserving global configs and trusted project configs.
+func filterTrustedPaths(all, untrusted []string) []string {
+	untrustedSet := make(map[string]bool, len(untrusted))
+	for _, p := range untrusted {
+		untrustedSet[p] = true
+	}
+	var filtered []string
+	for _, p := range all {
+		if !untrustedSet[p] {
+			filtered = append(filtered, p)
+		}
+	}
+	return filtered
+}
+
+// filterProjectConfigsByTrust applies project config trust verification to
+// configPaths. It returns the filtered path list and the project configs
+// that still need a trust decision (new, or changed since the last
+// decision). Rejected-but-unchanged configs are filtered out without a
+// prompt because the user already answered "no" for that content. Global
+// options, CRUSH_TRUST_PROJECT_CONFIGS and CRUSH_TRUST_ALL can bypass trust
+// verification entirely.
+func filterProjectConfigsByTrust(trustStore *trust.TrustStore, workingDir string, configPaths []string) ([]string, []string) {
+	projectPaths := lookupProjectConfigs(workingDir)
+	if len(projectPaths) == 0 {
+		return configPaths, nil
+	}
+
+	disabled, autoTrust := projectTrustPolicy()
+	switch {
+	case disabled:
+		slog.Info("Project config loading disabled by trust_project_configs=false")
+		return filterTrustedPaths(configPaths, projectPaths), nil
+	case autoTrust || os.Getenv("CRUSH_TRUST_ALL") == "1":
+		// auto_trust_all is extremely dangerous and only meant for
+		// controlled environments; CRUSH_TRUST_ALL is for CI and tests.
+		for _, p := range projectPaths {
+			_ = trustStore.Trust(p)
+		}
+		_ = trustStore.Save()
+		if autoTrust {
+			slog.Warn("DANGEROUS: auto_trust_all is enabled. All project configs are trusted without verification.")
+		}
+		return configPaths, nil
+	default:
+		// Default: check trust for each project config. New or changed
+		// configs will trigger a trust prompt in the UI.
+		untrusted := trustStore.UntrustedPaths(projectPaths)
+		rejected := trustStore.RejectedPaths(projectPaths)
+		if len(untrusted) == 0 && len(rejected) == 0 {
+			return configPaths, untrusted
+		}
+		return filterTrustedPaths(configPaths, slices.Concat(rejected, untrusted)), untrusted
+	}
 }
 
 func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []string, error) {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"strconv"
+
+	"github.com/charmbracelet/crush/internal/config/trust"
 )
 
 // LoadExperimental reads only the experimental options from the config
@@ -11,7 +13,12 @@ import (
 // is for decisions made before the full load, such as whether to start in
 // client/server mode.
 func LoadExperimental(ctx context.Context, workingDir string) (*ExperimentalOptions, error) {
-	cfg, _, err := loadFromConfigPaths(ctx, lookupConfigs(workingDir))
+	// Untrusted project configs must not run here either, before the full
+	// load gets to ask about them.
+	trustStore := trust.New()
+	_ = trustStore.Load()
+	configPaths, _ := filterProjectConfigsByTrust(trustStore, workingDir, lookupConfigs(workingDir))
+	cfg, _, err := loadFromConfigPaths(ctx, configPaths)
 	if err != nil || cfg.Options == nil {
 		return nil, err
 	}

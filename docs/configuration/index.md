@@ -209,6 +209,90 @@ matches. Some builds report the version with a leading `v`, which
 Just like `crush.json`, `crushrc` is a trusted file. Guard it carefully and
 don't download random configs without reading them first.
 
+### Project config trust
+
+Crush can load project-level configuration from the repository you're working
+in: `crush.json`, `crushrc`, and plugin scripts in `.crush/plugins`. Because
+these files can run shell commands and define providers, MCP servers, hooks,
+and other settings that affect how Crush operates, Crush verifies trust before
+loading them.
+
+When Crush encounters a project config it has not seen before (or one that has
+changed since the last decision), it shows a **trust screen** asking whether
+you trust the file. Your answer is remembered as a SHA-256 hash of the file's
+contents:
+
+- **Trust**: the config loads silently on subsequent runs until it changes.
+- **Reject**: the config is excluded without asking again until it changes. A
+  modified config is treated as new and triggers the prompt once more.
+
+Until you decide, the config is not loaded. `crush run` never prompts: it skips
+untrusted project configs and prints a warning for each one, so scripts and CI
+never hang waiting for input.
+
+To revisit a previous decision, open the command palette (`ctrl+p`):
+
+- **Trust this config?** clears rejection decisions for the project configs
+  and asks the question again.
+- **Don't trust** clears trust decisions for the project configs and asks the
+  question again.
+
+Trust decisions are stored in `~/.local/share/crush/trusted_configs.json`.
+
+#### Disabling project configs entirely
+
+To treat every project as untrusted (useful for shared machines or managed
+fleets), set `trust_project_configs` to `false`. Crush then ignores the
+project's configs and plugins without asking, and also skips the project's
+context files (such as `AGENTS.md`), its skills, and automatic LSP startup.
+
+The setting is read before any project file is loaded, so it only counts in
+places a project cannot change: the `CRUSH_TRUST_PROJECT_CONFIGS` environment
+variable, or a global JSON config (the user `crush.json`, or
+`/etc/crush/crush.json` on Unix-like systems). It is not read from a
+`crushrc`, because deciding must not run any shell. A project config cannot
+turn it back on.
+
+<code-group>
+
+```bash title="Environment"
+export CRUSH_TRUST_PROJECT_CONFIGS=false
+```
+
+```json title="crush.json"
+{
+  "options": {
+    "trust_project_configs": false
+  }
+}
+```
+
+</code-group>
+
+On Windows, which has no system-wide config file, set the environment
+variable machine-wide to enforce it for every user.
+
+#### Auto-trust all (dangerous)
+
+<callout type="warn">
+This option is extremely dangerous. It bypasses all trust verification and
+loads every project config without prompting. A malicious repository could use
+a `crushrc` to execute arbitrary shell commands on your machine. Only enable
+this in fully controlled environments where you trust every repository you
+open.
+</callout>
+
+Like `trust_project_configs`, it is only read from a global JSON config, and
+`trust_project_configs: false` wins over it.
+
+```json title="crush.json"
+{
+  "options": {
+    "auto_trust_all": true
+  }
+}
+```
+
 ## Where config lives
 
 Crush looks for config in the following places, with lower numbers taking

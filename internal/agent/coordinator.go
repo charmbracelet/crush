@@ -1948,6 +1948,40 @@ func (c *coordinator) UpdateModels(ctx context.Context) error {
 	return c.updateAgentModels(ctx, agent, name, model)
 }
 
+// RefreshSkills rebuilds both main agents' system prompts and tool lists
+// from the current config and skills manager. It exists so skills that
+// only become visible after a runtime config change (most importantly,
+// skills_paths contributed by a project config the user just trusted) are
+// applied without restarting the session. Callers rediscover the shared
+// skills manager first.
+func (c *coordinator) RefreshSkills(ctx context.Context) error {
+	model, err := c.slotModel(config.SelectedModelTypeLarge, false)
+	if err != nil {
+		return err
+	}
+	key := c.skillToggleKey(ctx)
+
+	c.skillKeysMu.Lock()
+	defer c.skillKeysMu.Unlock()
+	for name, agent := range c.agents {
+		p, ok := c.prompts[name]
+		if !ok {
+			continue
+		}
+		m := agent.Model().Model
+		systemPrompt, err := p.Build(ctx, m.Provider(), m.Model(), c.cfg)
+		if err != nil {
+			return err
+		}
+		agent.SetSystemPrompt(systemPrompt)
+		c.skillKeys[name] = key
+		if err := c.updateAgentModels(ctx, agent, name, model); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // updateAgentModels rebuilds the given agent's tools from the current
 // config, crediting model in the bash attribution trailer. The trailer is
 // last-writer-wins on the shared tool list: a turn continued outside a

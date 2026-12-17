@@ -177,3 +177,7 @@ starts. Crush doesn't sign, sandbox, or review plugins. Installing one is a
 lot like piping a script from the internet into your shell, so read it first.
 `crush plugin install` prints the commit it fetched, so you know exactly what
 to look at.
+
+Plugins in a project's `.crush/plugins` are project config: Crush asks you to
+[trust](/configuration#project-config-trust) each one before it runs, and asks
+again whenever it changes.

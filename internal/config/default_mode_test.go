@@ -62,8 +62,14 @@ func TestShellConfigOptionDefaultMode(t *testing.T) {
 	require.Equal(t, config.DefaultModePlan, store.Config().Options.DefaultMode)
 }
 
+func TestShellConfigOptionDefaultModeAuto(t *testing.T) {
+	store := loadCrushSh(t, `option default-mode auto`)
+	require.Equal(t, config.DefaultModeAuto, store.Config().Options.DefaultMode)
+	require.Equal(t, permission.PermissionModeAuto, store.Config().Options.DefaultPermissionMode())
+}
+
 func TestShellConfigOptionDefaultModeRejectsInvalidValue(t *testing.T) {
 	_, err := loadCrushShErr(t, `option default-mode bogus`)
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "expects normal, yolo, sysadmin, or plan")
+	require.Contains(t, err.Error(), "expects normal, auto, yolo, sysadmin, or plan")
 }

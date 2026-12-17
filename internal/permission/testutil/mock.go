@@ -54,3 +54,7 @@ func (m *MockPermissionService) ActiveRequests() []permission.PermissionRequest 
 }
 
 func (m *MockPermissionService) SetSessionScope(scope permission.SessionScope) {}
+
+func (m *MockPermissionService) SetPermissionHooks(permission.PermissionHooks) {}
+func (m *MockPermissionService) DenialReason(string) string                    { return "" }
+func (m *MockPermissionService) EscalationNote(string) string                  { return "" }

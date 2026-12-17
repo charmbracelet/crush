@@ -1,8 +1,8 @@
 ---
-title: MCP, LSP, Hook and Permissions Commands
-summary: Reference crushrc commands for MCP servers, language servers, hooks, and tool permissions.
-description: Review exact usage, flags, and examples for mcp add/remove, lsp add/remove, hook add/remove, permissions allow, and permissions deny.
-tags: mcp, lsp, hook, permissions, Command Reference
+title: MCP, LSP, Hook, Permissions and Auto Mode Commands
+summary: Reference crushrc commands for MCP servers, language servers, hooks, tool permissions, and the auto permission mode.
+description: Review exact usage, flags, and examples for mcp add/remove, lsp add/remove, hook add/remove, permissions allow, permissions deny, and auto_mode.
+tags: mcp, lsp, hook, permissions, auto_mode, Command Reference
 ---
 
 ### mcp
@@ -325,4 +325,48 @@ permissions unblock curl
 ```
 
 </code-group>
+
+### auto_mode
+
+Configure the classifier behind the `auto` permission mode: the one that
+decides each command the cheaper rules leave open and asks you only when it is
+unsure. There is no enable flag, because the permission mode is already the
+switch — `auto_mode on` sets the start mode to `auto`, and `auto_mode off`
+clears it back to asking. The rest tunes how it decides, and none of it
+matters until a session actually runs in auto mode.
+
+```text
+Usage:
+  auto_mode on|off
+  auto_mode model <provider>/<id>
+  auto_mode max-tokens <n>
+  auto_mode timeout <seconds>
+  auto_mode fail-open [true|false]
+  auto_mode environment "<prose>"
+  auto_mode prompt stage1|stage2 <file>
+  auto_mode transcript-max-chars <n>
+  auto_mode max-consecutive-denials <n>
+  auto_mode max-total-denials <n>
+```
+
+- `model` names the grading model as `provider/id`, and should be a cheap
+  model: it runs before every command that needs deciding. The model picker
+  reaches the same setting: press Tab until the Auto Mode slot is selected and
+  choose a model there, which is the easier way when the provider's catalog is
+  already open. Without any selection auto mode runs rules-only, so obvious
+  cases are settled and anything ambiguous is asked about.
+- `environment` appends one line describing what you trust (repos, domains,
+  buckets). Repeat it once per system; the lines are given to the classifier
+  as context.
+- `fail-open` allows when the classifier errors instead of asking. It defaults
+  to false, since allowing on a crash is the direction that surprises people.
+- `max-consecutive-denials` and `max-total-denials` pause the classifier once
+  exceeded, so a stuck agent falls back to asking rather than grinding.
+
+```bash
+auto_mode on
+auto_mode model local-llama/gemma4-e4b
+auto_mode timeout 30
+auto_mode environment "prod deploys go through the release repo only"
+```
 

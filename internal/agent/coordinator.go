@@ -27,6 +27,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/prompt"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	"github.com/charmbracelet/crush/internal/automode"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
@@ -338,6 +339,17 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 			downstream: c.runComplete,
 			enabled:    func() bool { return c.cfg.Config().Options.GetSavePlans() },
 		}
+	}
+
+	// Bridge policy hooks onto the permission service. The native auto mode
+	// decides requests that would otherwise prompt while the session is in
+	// auto mode, with external PrePermission/PermissionDenied hooks as
+	// fallback. Config is read fresh on every dispatch, so reloads apply.
+	if opts.Permissions != nil && opts.Messages != nil {
+		opts.Permissions.SetPermissionHooks(compositeHooks{
+			primary:   automode.New(c.automodeOptions(amOrDefault(opts.Config))),
+			secondary: newPermissionHookDispatcher(opts.Config, opts.Messages),
+		})
 	}
 
 	agentCfg, ok := opts.Config.Config().Agents[config.AgentCoder]
@@ -1280,6 +1292,12 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 			tools.NewListMCPResourcesTool(c.cfg, c.permissions),
 			tools.NewReadMCPResourceTool(c.cfg, c.permissions),
 		)
+		// mcp_search only earns a slot when something is actually hidden.
+		// With every server pinned the eager list already carries the
+		// schemas, so a search would have nothing to load.
+		if c.cfg.Config().AnyMCPLazy() {
+			allTools = append(allTools, tools.NewMCPSearchTool(c.cfg))
+		}
 	}
 
 	allTools = append(allTools, tools.GetCustomTools(c.permissions, c.cfg, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory)...)
@@ -1321,6 +1339,10 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	// Wrap tools with hook interception for every agent, subagents
 	// included, so a guard hook cannot be sidestepped by delegating.
 	filteredTools = wrapToolsWithHooks(filteredTools, c.hookRunner)
+	// Auto mode escalates the calls its classifier is unsure about. When the
+	// human approves one, the tool response says so, which is the only way
+	// the model learns that the same call was not free.
+	filteredTools = wrapToolsWithEscalationNotes(filteredTools, c.permissions)
 
 	return filteredTools, nil
 }

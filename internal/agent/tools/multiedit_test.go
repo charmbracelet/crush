@@ -342,3 +342,7 @@ func TestProcessMultiEditWithCreationPartialFailure(t *testing.T) {
 	require.Equal(t, "", meta.OldContent)
 	require.Equal(t, "one\nTWO\nthree\n", meta.NewContent)
 }
+
+func (m *mockPermissionService) SetPermissionHooks(permission.PermissionHooks) {}
+func (m *mockPermissionService) DenialReason(string) string                    { return "" }
+func (m *mockPermissionService) EscalationNote(string) string                  { return "" }

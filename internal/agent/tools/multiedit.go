@@ -202,14 +202,16 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 		return fantasy.ToolResponse{}, err
 	}
 	if !p {
-		return NewPermissionDeniedResponse(MultiEditResponseMetadata{
+		resp := PermissionDeniedResponse(edit.permissions, call.ID)
+		resp = fantasy.WithResponseMetadata(resp, MultiEditResponseMetadata{
 			OldContent:   "",
 			NewContent:   currentContent,
 			Additions:    additions,
 			Removals:     removals,
 			EditsApplied: editsApplied,
 			EditsFailed:  failedEdits,
-		}), nil
+		})
+		return resp, nil
 	}
 
 	if err = writeFileWithParents(params.FilePath, []byte(currentContent)); err != nil {
@@ -312,14 +314,16 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 		return fantasy.ToolResponse{}, err
 	}
 	if !p {
-		return NewPermissionDeniedResponse(MultiEditResponseMetadata{
+		resp := PermissionDeniedResponse(edit.permissions, call.ID)
+		resp = fantasy.WithResponseMetadata(resp, MultiEditResponseMetadata{
 			OldContent:   oldContent,
 			NewContent:   currentContent,
 			Additions:    additions,
 			Removals:     removals,
 			EditsApplied: editsApplied,
 			EditsFailed:  failedEdits,
-		}), nil
+		})
+		return resp, nil
 	}
 
 	writeContent := restoreLineEndings(rawContent, oldContent, currentContent)

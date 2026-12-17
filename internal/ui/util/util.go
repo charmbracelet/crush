@@ -36,6 +36,8 @@ const (
 	InfoTypePlan
 	InfoTypeYolo
 	InfoTypeSysadmin
+	// InfoTypeAuto announces the auto permission mode.
+	InfoTypeAuto
 	InfoTypeCode
 )
 

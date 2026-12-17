@@ -22,6 +22,7 @@ Boolean Keys:
   debug                          enable debug logging
   debug-lsp                      enable LSP debug logging
   auto-lsp                       automatically configure language servers
+  lazy-mcp                       hide MCP tools until the agent loads them
   progress                       show progress indicators
   pinentry-integrated            render GPG passphrase prompts as a native
                                  Crush dialog instead of an external
@@ -49,7 +50,7 @@ String Keys:
   coreutils string                 core utilities used by shell commands:
                                    turtle, system, auto, or off (default
                                    turtle)
-  default-mode string              mode Crush starts in: normal, yolo,
+  default-mode string              mode Crush starts in: normal, auto, yolo,
                                    sysadmin, or plan (default normal)
   attribution-trailer-style string attribution trailer: none, co-authored-by,
                                    or assisted-by
@@ -141,6 +142,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option debug`                       | `options.debug`                             |
 | `option debug-lsp`                   | `options.debug_lsp`                         |
 | `option auto-lsp`                    | `options.auto_lsp`                          |
+| `option lazy-mcp`                    | `options.lazy_mcp`                          |
 | `option progress`                    | `options.progress`                          |
 | `option pinentry-integrated`         | `options.pinentry_integrated`               |
 | `option save-plans`                 | `options.save_plans`                        |
@@ -222,6 +224,9 @@ being read.
 Select the mode Crush starts in.
 
 - `normal` (default): ask before running anything that needs permission.
+- `auto`: a safety classifier decides each command the cheaper rules leave
+  open. Obvious reads and edits run, obvious damage is refused, and you are
+  asked only when it is unsure.
 - `yolo`: skip permission prompts; dangerous commands stay blocked. Same as
   `-y`.
 - `sysadmin`: skip permission prompts and allow dangerous commands too.

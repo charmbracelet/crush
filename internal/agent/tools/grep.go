@@ -152,7 +152,7 @@ func NewGrepTool(permissions permission.Service, workingDir string, config confi
 					return fantasy.ToolResponse{}, err
 				}
 				if !granted {
-					return NewPermissionDeniedResponse(), nil
+					return PermissionDeniedResponse(permissions, call.ID), nil
 				}
 			}
 

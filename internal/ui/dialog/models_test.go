@@ -328,16 +328,94 @@ func newPickerTestModels() *Models {
 }
 
 // TestModelsNarrowKeepsContext verifies that on a narrow screen the model
-// picker keeps the Large/Small switch (with short labels) and ellipsizes
-// the placeholder instead of cutting it mid-word.
+// picker keeps its slot switch, using the narrowest labels that fit, and
+// ellipsizes the placeholder instead of cutting it mid-word.
 func TestModelsNarrowKeepsContext(t *testing.T) {
 	t.Parallel()
-	text := strings.Join(drawFits(t, newPickerTestModels(), 40, 30), "\n")
-	require.Contains(t, text, "Large")
-	require.Contains(t, text, "Small")
+
+	m := newPickerTestModels()
+	// A third slot no longer fits beside the title at 40 columns, so the
+	// switch narrows to single letters rather than being dropped: the radio
+	// glyphs are what mark the active slot, and only they survive a tier
+	// that narrow. The screen buffer drops the colour, so the check is on
+	// the glyphs and labels rather than the styled string.
+	text := strings.Join(drawFits(t, m, 40, 30), "\n")
+	require.Contains(t, text, "◉ L")
+	require.Contains(t, text, "○ S")
+	require.Contains(t, text, "○ A")
 	require.Contains(t, text, "…")
 
 	text = strings.Join(drawFits(t, newPickerTestModels(), 100, 30), "\n")
 	require.Contains(t, text, "Large Task")
 	require.Contains(t, text, largeModelInputPlaceholder)
+}
+
+// Tab walks large, small, then the classifier, so every slot in the picker
+// is reachable and the walk comes back around.
+func TestModelsTabWalksEverySlot(t *testing.T) {
+	t.Parallel()
+
+	m := newPickerTestModels()
+	var walk []ModelType
+	for range 4 {
+		m.modelType = m.nextModelType()
+		walk = append(walk, m.modelType)
+	}
+	require.Equal(t, []ModelType{
+		ModelTypeSmall, ModelTypeAutoMode, ModelTypeLarge, ModelTypeSmall,
+	}, walk)
+}
+
+// The classifier slot names itself, maps to its own config key, and keeps a
+// placeholder that says what picking it changes.
+func TestModelsAutoModeSlotMapsToConfig(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, "Auto Mode", ModelTypeAutoMode.String())
+	require.Equal(t, config.SelectedModelTypeAutoMode, ModelTypeAutoMode.Config())
+	require.Equal(t, autoModeModelInputPlaceholder, ModelTypeAutoMode.Placeholder())
+
+	slots := map[config.SelectedModelType]struct{}{
+		ModelTypeLarge.Config():    {},
+		ModelTypeSmall.Config():    {},
+		ModelTypeAutoMode.Config(): {},
+	}
+	require.Len(t, slots, 3, "every slot needs its own config key")
+}
+
+// The mark for the classifier slot comes from auto_mode.classifier, while
+// the agent slots keep reading the models map.
+func TestPreferredModelForReadsClassifier(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{
+		Models: map[config.SelectedModelType]config.SelectedModel{
+			config.SelectedModelTypeLarge: {Provider: "openai", Model: "model-00"},
+		},
+		AutoMode: &config.AutoModeConfig{
+			Classifier: &config.AutoModeClassifier{Provider: "openai", Model: "model-07"},
+		},
+	}
+
+	require.Equal(t, config.SelectedModel{Provider: "openai", Model: "model-07"},
+		preferredModelFor(cfg, config.SelectedModelTypeAutoMode))
+	require.Equal(t, config.SelectedModel{Provider: "openai", Model: "model-00"},
+		preferredModelFor(cfg, config.SelectedModelTypeLarge))
+	require.Equal(t, config.SelectedModel{},
+		preferredModelFor(&config.Config{}, config.SelectedModelTypeAutoMode),
+		"an unset classifier marks nothing")
+}
+
+// A narrow screen shows all three slots with the short labels rather than
+// dropping the one that was added last.
+func TestModelsNarrowShowsEverySlot(t *testing.T) {
+	t.Parallel()
+
+	narrow := strings.Join(drawFits(t, newPickerTestModels(), 46, 30), "\n")
+	require.Contains(t, narrow, "Large")
+	require.Contains(t, narrow, "Small")
+	require.Contains(t, narrow, "Auto")
+
+	wide := strings.Join(drawFits(t, newPickerTestModels(), 110, 30), "\n")
+	require.Contains(t, wide, "Auto Mode")
 }

@@ -158,9 +158,9 @@ func handleOption(ctx context.Context, args []string, stdin io.Reader, stdout, s
 
 	if key == "default-mode" {
 		switch val {
-		case "normal", "yolo", "sysadmin", "plan":
+		case "normal", "auto", "yolo", "sysadmin", "plan":
 		default:
-			return usage(stderr, fmt.Sprintf("option: default-mode expects normal, yolo, sysadmin, or plan, got %q", val))
+			return usage(stderr, fmt.Sprintf("option: default-mode expects normal, auto, yolo, sysadmin, or plan, got %q", val))
 		}
 		o["default_mode"] = val
 		slog.Info("Option set in shell config", "key", key, "value", val)
@@ -259,6 +259,7 @@ var optionSpecs = map[string]optionSpec{
 	"pinentry-integrated": {jsonKey: "pinentry_integrated", kind: optBool},
 	"save-plans":          {jsonKey: "save_plans", kind: optBool},
 	"redact-secrets":      {jsonKey: "redact_secrets", kind: optBool},
+	"lazy-mcp":            {jsonKey: "lazy_mcp", kind: optBool},
 
 	"cache-warming": {jsonKey: "cache_warming", kind: optBool},
 

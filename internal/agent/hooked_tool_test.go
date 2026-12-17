@@ -196,6 +196,11 @@ func TestSubagentToolsRunHooks(t *testing.T) {
 		t.Helper()
 		require.NotEmpty(t, agentTools)
 		for _, tool := range agentTools {
+			// Auto mode wraps every tool in an escalation-note decorator;
+			// the hook interception sits underneath it.
+			if noted, ok := tool.(*notedTool); ok {
+				tool = noted.inner
+			}
 			_, ok := tool.(*hookedTool)
 			require.Truef(t, ok, "%s should be a *hookedTool", tool.Info().Name)
 		}

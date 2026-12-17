@@ -336,7 +336,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 					return fantasy.ToolResponse{}, err
 				}
 				if !p {
-					return NewPermissionDeniedResponse(), nil
+					return PermissionDeniedResponse(permissions, call.ID), nil
 				}
 			}
 

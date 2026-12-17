@@ -1675,6 +1675,9 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 	return nil
 }
 
+// testConnectionClient has its own transport, so nothing else that closes the shared default transport's idle connections can break a check mid-request.
+var testConnectionClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+
 func (c *ProviderConfig) testRequest(method, testURL string, headers map[string]string, body string) (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -1690,7 +1693,7 @@ func (c *ProviderConfig) testRequest(method, testURL string, headers map[string]
 		req.Header.Set(k, v)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := testConnectionClient.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("failed to reach provider %s: %w", c.ID, err)
 	}

@@ -3302,8 +3302,8 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	case dialog.ActionDisableDockerMCP:
 		m.dialog.CloseDialog(dialog.CommandsID)
 		cmds = append(cmds, m.disableDockerMCP)
-	case dialog.ActionToggleMCP:
-		cmds = append(cmds, m.applyMCPToggle(msg))
+	case dialog.ActionSetMCPServerSetting:
+		cmds = append(cmds, m.applyMCPServerSetting(msg))
 	case dialog.ActionToggleSkill:
 		// Sequence apply then refresh: the refresh must read the
 		// overrides after the toggle commits, or the dialog shows stale

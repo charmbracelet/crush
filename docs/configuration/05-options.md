@@ -22,6 +22,7 @@ Boolean Keys:
   debug                          enable debug logging
   debug-lsp                      enable LSP debug logging
   auto-lsp                       automatically configure language servers
+  lazy-mcp                       hide MCP tools until the agent loads them
   progress                       show progress indicators
   pinentry-integrated            render GPG passphrase prompts as a native
                                  Crush dialog instead of an external
@@ -141,6 +142,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option debug`                       | `options.debug`                             |
 | `option debug-lsp`                   | `options.debug_lsp`                         |
 | `option auto-lsp`                    | `options.auto_lsp`                          |
+| `option lazy-mcp`                    | `options.lazy_mcp`                          |
 | `option progress`                    | `options.progress`                          |
 | `option pinentry-integrated`         | `options.pinentry_integrated`               |
 | `option save-plans`                 | `options.save_plans`                        |

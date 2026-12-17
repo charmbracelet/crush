@@ -14,6 +14,7 @@ import (
 	_ "image/png"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -335,9 +336,14 @@ func readTextFile(ctx context.Context, filePath string, offset, limit, maxConten
 	defer file.Close()
 
 	reader := bufio.NewReader(file)
+	var pos int64
 	skipped := 0
 	for skipped < offset {
-		_, err := reader.ReadString('\n')
+		frag, err := reader.ReadSlice('\n')
+		pos += int64(len(frag))
+		if err == bufio.ErrBufferFull {
+			continue
+		}
 		if err != nil {
 			if err == io.EOF {
 				return "", false, nil
@@ -350,22 +356,22 @@ func readTextFile(ctx context.Context, filePath string, offset, limit, maxConten
 	lines := make([]string, 0, min(limit, DefaultReadLimit))
 	contentSize := 0
 
+	end := redact.WindowEndSize(MaxLineLength)
+	var buf []byte
 	for len(lines) < limit {
-		lineText, err := reader.ReadString('\n')
+		start := pos
+		var n int
+		var cut bool
+		buf, n, cut, err = readLineEnds(reader, buf[:0], end)
+		pos += int64(n)
 		if err != nil && err != io.EOF {
 			return "", false, err
 		}
-		lineText = strings.TrimSuffix(lineText, "\n")
-		lineText = strings.TrimSuffix(lineText, "\r")
-		if len(lineText) > MaxLineLength {
-			// Hide secrets before the cut can leave a piece of one too
-			// short to recognize.
-			lineText = redact.Window(ctx, lineText, MaxLineLength)
-		}
-		if len(lineText) > MaxLineLength {
-			// Truncate at a rune boundary to avoid splitting
-			// multi-byte characters.
-			lineText = strings.ToValidUTF8(lineText[:MaxLineLength], "") + "..."
+		lineText, showErr := shownLine(ctx, string(buf), cut, func() (string, error) {
+			return readLineAt(file, start)
+		})
+		if showErr != nil {
+			return "", false, showErr
 		}
 		projectedSize := contentSize + len(lineText)
 		if len(lines) > 0 {
@@ -384,11 +390,72 @@ func readTextFile(ctx context.Context, filePath string, offset, limit, maxConten
 	// Peek one more line only when we filled the limit.
 	hasMore := false
 	if len(lines) == limit {
-		lineText, peekErr := reader.ReadString('\n')
-		hasMore = len(lineText) > 0 || peekErr == nil
+		_, peekErr := reader.Peek(1)
+		hasMore = peekErr == nil
 	}
 
 	return strings.Join(lines, "\n"), hasMore, nil
+}
+
+// readLineEnds reads the next line of r into buf, without its line break,
+// and returns how many bytes of r it took. Of a line longer than 2*end
+// bytes it keeps only the first and last end, and reports it cut.
+func readLineEnds(r *bufio.Reader, buf []byte, end int) ([]byte, int, bool, error) {
+	n := 0
+	for {
+		frag, err := r.ReadSlice('\n')
+		n += len(frag)
+		buf = append(buf, frag...)
+		// Drop the middle once it is longer than an end, but keep the two
+		// bytes past the last end that may be a \r\n to trim.
+		if len(buf) > 3*end+2 {
+			buf = append(buf[:end], buf[len(buf)-end-2:]...)
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		dropped := n - len(buf)
+		buf = bytes.TrimSuffix(buf, []byte("\n"))
+		buf = bytes.TrimSuffix(buf, []byte("\r"))
+		if dropped+len(buf) <= 2*end {
+			return buf, n, false, err
+		}
+		return append(buf[:end], buf[len(buf)-end:]...), n, true, err
+	}
+}
+
+// shownLine is what view shows of a line readLineEnds returned: for a cut
+// line its redacted head, or else the whole line, which whole rereads.
+func shownLine(ctx context.Context, line string, cut bool, whole func() (string, error)) (string, error) {
+	if cut {
+		end := redact.WindowEndSize(MaxLineLength)
+		if h, _, ok := redact.WindowEnds(ctx, line[:end], line[end:], MaxLineLength); ok {
+			return strings.ToValidUTF8(h[:MaxLineLength], "") + "...", nil
+		}
+		var err error
+		if line, err = whole(); err != nil {
+			return "", err
+		}
+	}
+	// Hide secrets before the cut can leave a piece of one too short to
+	// recognize.
+	if len(line) > MaxLineLength {
+		line = redact.Window(ctx, line, MaxLineLength)
+	}
+	if len(line) > MaxLineLength {
+		line = strings.ToValidUTF8(line[:MaxLineLength], "") + "..."
+	}
+	return line, nil
+}
+
+// readLineAt reads the whole line at off in f, without its line break.
+func readLineAt(f *os.File, off int64) (string, error) {
+	r := bufio.NewReader(io.NewSectionReader(f, off, math.MaxInt64-off))
+	line, err := readLine(r, nil)
+	if err != nil && err != io.EOF {
+		return "", err
+	}
+	return string(line), nil
 }
 
 func getImageMimeType(filePath string) (bool, string) {

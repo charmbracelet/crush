@@ -4772,6 +4772,17 @@ func (m *UI) applyTerminalStatus(v *tea.View) {
 	}
 }
 
+// inlineShortHelp is the help of the inline editor in focus. The provider
+// card adds how to quit: before a provider is set up, nothing else on screen
+// says so.
+func (m *UI) inlineShortHelp() []key.Binding {
+	binds := m.activeInline.ShortHelp()
+	if m.providerCard() != nil && len(binds) > 0 {
+		binds = append(binds, m.keyMap.Quit)
+	}
+	return binds
+}
+
 // ShortHelp implements [help.KeyMap].
 func (m *UI) ShortHelp() []key.Binding {
 	// The mode menu has no help line of its own: the status bar under it
@@ -4792,7 +4803,7 @@ func (m *UI) ShortHelp() []key.Binding {
 	// When an inline editor is active, show its help.
 	if m.activeInline != nil {
 		if m.focus == uiFocusEditor {
-			return m.activeInline.ShortHelp()
+			return m.inlineShortHelp()
 		}
 		return []key.Binding{
 			m.inlineFocusHelp(),
@@ -4907,7 +4918,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 	// When an inline editor is active, show its help.
 	if m.activeInline != nil {
 		if m.focus == uiFocusEditor {
-			return [][]key.Binding{m.activeInline.ShortHelp()}
+			return [][]key.Binding{m.inlineShortHelp()}
 		}
 		return [][]key.Binding{
 			{m.inlineFocusHelp()},

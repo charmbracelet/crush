@@ -172,7 +172,7 @@ func NewProviderInline(com *common.Common, title string, choices []ProviderChoic
 
 	filter := textinput.New()
 	filter.SetVirtualCursor(false)
-	filter.Placeholder = "Type to filter…"
+	filter.Placeholder = "Find a provider…"
 	filter.Prompt = "> "
 	filter.SetStyles(com.Styles.TextInput)
 	// The list is the first step, so typing filters it from the start.
@@ -711,7 +711,13 @@ func (c *ProviderInline) render(width int) string {
 		lines = append(lines, "")
 	}
 	if len(rows) == 0 {
-		lines = append(lines, c.gutter(false)+muted.Render(ansi.Truncate("No provider matches. Custom ones go in crushrc.", max(1, width-2), "…")))
+		// Say what was looked for, and where a provider the catalog
+		// doesn't have goes.
+		empty := fmt.Sprintf("No providers match %q.", c.filter.Value())
+		lines = append(lines,
+			c.gutter(false)+t.Editor.QuestionUnselected.Render(ansi.Truncate(empty, max(1, width-2), "…")),
+			c.gutter(false)+muted.Render(ansi.Truncate("Custom providers go in crushrc.", max(1, width-2), "…")),
+		)
 	}
 	for i := c.top; i < end; i++ {
 		row := rows[i]

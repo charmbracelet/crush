@@ -82,7 +82,7 @@ func TestProviderCardChoices(t *testing.T) {
 		require.Equal(t, []string{"hyper", "openrouter", "openai", "deepseek", "gemini", "aihubmix", "zai"}, ids(choices, true))
 		require.Equal(t, []string{"anthropic", "bedrock", "cerebras", "copilot", "groq"}, ids(choices, false),
 			"A-Z by name, case aside")
-		require.Equal(t, "Hyper", choices[0].Name)
+		require.Equal(t, "Charm Hyper", choices[0].Name, "always the full name")
 	})
 
 	t.Run("lists providers with a credential first, in a popular slot", func(t *testing.T) {
@@ -122,9 +122,9 @@ func TestProviderCardChoices(t *testing.T) {
 
 		choices := providerCardChoices(catalog, nil)
 		for id, detail := range map[string]string{
-			"hyper":   "Sign in",
-			"copilot": "Sign in with GitHub",
-			"openai":  "Sign in or API key",
+			"hyper":   "Subscription",
+			"copilot": "Subscription",
+			"openai":  "Subscription or API key",
 			"bedrock": "API key",
 		} {
 			c := byID(choices, id)
@@ -202,26 +202,14 @@ func TestCredentialSource(t *testing.T) {
 func TestWelcomeView(t *testing.T) {
 	t.Parallel()
 
-	t.Run("without a provider it is only the intro", func(t *testing.T) {
+	t.Run("is empty until a provider is set up", func(t *testing.T) {
 		t.Parallel()
 
 		u := newFirstRunTestUI(t, emptyConfig())
 		u.firstRun.noProvider = true
+		require.Empty(t, u.welcomeView(100), "configuring Crush only makes sense once it can answer")
 
-		view := ansi.Strip(u.welcomeView(100))
-		require.Contains(t, view, introLine1)
-		require.Contains(t, view, introLine2)
-		require.NotContains(t, view, "Ready when you are", "the instruction is anchored at the bottom instead")
-		require.NotContains(t, view, "/init")
-	})
-
-	t.Run("the intro steps aside while a provider is asked for", func(t *testing.T) {
-		t.Parallel()
-
-		u := newFirstRunTestUI(t, emptyConfig())
-		u.firstRun.noProvider = true
 		u.firstRun.held = &heldMessage{content: "write tests"}
-
 		require.Empty(t, u.welcomeView(100))
 	})
 
@@ -557,6 +545,10 @@ func TestProviderCardAtLaunch(t *testing.T) {
 			help = append(help, b.Help().Desc)
 		}
 		require.Contains(t, help, "skip for now")
+		u.focus = uiFocusEditor
+		u.keyMap = DefaultKeyMap()
+		last := u.ShortHelp()[len(u.ShortHelp())-1].Help()
+		require.Equal(t, "ctrl+c quit", last.Key+" "+last.Desc, "nothing else on screen says how to quit")
 
 		done, cmd := card.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
 		require.True(t, done)

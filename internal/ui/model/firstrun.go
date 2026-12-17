@@ -66,11 +66,6 @@ var popularProviders = []catwalk.InferenceProvider{
 	catwalk.InferenceProviderZAI,
 }
 
-// providerNames shortens catalog names that read long on the card.
-var providerNames = map[catwalk.InferenceProvider]string{
-	"hyper": "Hyper",
-}
-
 // providerKeyURLs is where to create a key for providers the card asks a key
 // for, shown on the key step.
 var providerKeyURLs = map[catwalk.InferenceProvider]string{
@@ -86,12 +81,10 @@ var providerKeyURLs = map[catwalk.InferenceProvider]string{
 // supports.
 func providerSignIn(id catwalk.InferenceProvider) (string, bool) {
 	switch id {
-	case "hyper":
-		return "Sign in", true
-	case catwalk.InferenceProviderCopilot:
-		return "Sign in with GitHub", true
+	case "hyper", catwalk.InferenceProviderCopilot:
+		return "Subscription", true
 	case catwalk.InferenceProviderOpenAI, catwalk.InferenceProviderXAI:
-		return "Sign in or API key", true
+		return "Subscription or API key", true
 	case catwalk.InferenceProviderVertexAI:
 		return "Google Cloud setup", true
 	case catwalk.InferenceProviderAzure, catwalk.InferenceProviderBedrock, catwalk.InferenceProviderBedrockEurope:
@@ -156,7 +149,7 @@ func providerCardChoices(providers []catwalk.Provider, ready []config.ProviderCo
 		p := available[catwalk.InferenceProvider(pc.ID)]
 		choices = append(choices, dialog.ProviderChoice{
 			ID:      pc.ID,
-			Name:    cmp.Or(providerNames[p.ID], p.Name, pc.Name, pc.ID),
+			Name:    cmp.Or(p.Name, pc.Name, pc.ID),
 			Detail:  readyDetail(pc),
 			Ready:   true,
 			Popular: true,
@@ -194,7 +187,7 @@ func providerCardChoices(providers []catwalk.Provider, ready []config.ProviderCo
 func providerChoice(p catwalk.Provider) dialog.ProviderChoice {
 	ch := dialog.ProviderChoice{
 		ID:   string(p.ID),
-		Name: cmp.Or(providerNames[p.ID], p.Name, string(p.ID)),
+		Name: cmp.Or(p.Name, string(p.ID)),
 	}
 	if detail, ok := providerSignIn(p.ID); ok {
 		ch.Detail = detail
@@ -284,7 +277,7 @@ func (m *UI) openProviderCard() tea.Cmd {
 		// A provider configured with its own sign-in, as plugins do, signs in
 		// through that rather than with a key.
 		if pc, ok := cfg.Providers.Get(ch.ID); ok && !ch.Ready && pc.UsesOAuth() {
-			choices[i].Detail, choices[i].NeedsKey, choices[i].KeyURL = "Sign in", false, ""
+			choices[i].Detail, choices[i].NeedsKey, choices[i].KeyURL = "Subscription", false, ""
 		}
 	}
 	return m.showProviderCard(choices)
@@ -496,8 +489,8 @@ const (
 // project. It replaces both the launch-time model picker and the "initialize
 // project" dialog.
 //
-// During first run it is only the intro, and not even that while a provider
-// is being asked for, so the question below has the screen to itself.
+// During first run it is empty, so the provider question below has the
+// screen to itself.
 func (m *UI) welcomeView(width int) string {
 	t := m.com.Styles
 	text := t.Initialize.Header
@@ -508,12 +501,8 @@ func (m *UI) welcomeView(width int) string {
 	add := func(s string) { lines = append(lines, ansi.Truncate(s, width, "…")) }
 
 	if m.isOnboarding() {
-		if m.firstRun.held != nil {
-			return ""
-		}
-		add(muted.Render(introLine1))
-		add(muted.Render(introLine2))
-		return lipgloss.JoinVertical(lipgloss.Left, lines...)
+		// Configuring Crush only makes sense once a provider is set up.
+		return ""
 	}
 
 	if model := m.selectedLargeModel(); model != nil {

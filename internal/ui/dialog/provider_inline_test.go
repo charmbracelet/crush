@@ -14,7 +14,7 @@ import (
 
 func newTestProviderInline() *ProviderInline {
 	return NewProviderInline(common.DefaultCommon(nil), "Pick a provider to send this", []ProviderChoice{
-		{ID: "hyper", Name: "Hyper", Detail: "Sign in", Popular: true},
+		{ID: "hyper", Name: "Hyper", Detail: "Subscription", Popular: true},
 		{ID: "anthropic", Name: "Anthropic", Detail: "API key", NeedsKey: true, Popular: true},
 		{ID: "cerebras", Name: "Cerebras", Detail: "API key", NeedsKey: true},
 		{ID: "groq", Name: "Groq", Detail: "API key", NeedsKey: true},
@@ -161,7 +161,10 @@ func TestProviderInlineSaysWhenNothingMatches(t *testing.T) {
 	c.OnSelect = func(ProviderChoice) tea.Cmd { selected = true; return nil }
 	typeText(c, "ollama")
 
-	require.Contains(t, ansi.Strip(c.render(72)), "No provider matches. Custom ones go in crushrc.")
+	view := ansi.Strip(c.render(72))
+	require.Contains(t, view, `No providers match "ollama".`)
+	require.Contains(t, view, "Custom providers go in crushrc.")
+	require.Equal(t, c.Height(72), strings.Count(view, "\n")+1, "the card keeps its height")
 	press(c, tea.KeyEnter)
 	require.False(t, selected)
 	require.False(t, c.AskingForKey())
@@ -493,8 +496,8 @@ func TestProviderInlineRendersTitleAndRows(t *testing.T) {
 	view := ansi.Strip(newTestProviderInline().render(100))
 
 	require.Contains(t, view, "Pick a provider to send this")
-	require.Contains(t, view, "Sign in")
-	require.Contains(t, view, "Type to filter…")
+	require.Contains(t, view, "Subscription")
+	require.Contains(t, view, "Find a provider…")
 	require.Contains(t, view, "Show all 2 providers…")
 }
 

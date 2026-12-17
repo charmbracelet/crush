@@ -2814,7 +2814,7 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 			// WithoutCancel also drops the title timeout's deadline.
 			fallbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			if err := a.sessions.Rename(fallbackCtx, sessionID, DefaultSessionName); err != nil {
+			if _, err := a.sessions.Rename(fallbackCtx, sessionID, DefaultSessionName); err != nil {
 				slog.Error("Failed to save fallback session title", "error", err)
 			}
 		}

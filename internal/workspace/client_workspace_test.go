@@ -316,15 +316,13 @@ func TestNewClientWorkspace_SeedsSkillsCache(t *testing.T) {
 }
 
 // TestSessionConversionKeepsEstimatedUsage verifies that the flag marking a
-// session's usage as estimated survives the trip to and from the server, so
-// the TUI can mark the numbers as estimates.
+// session's usage as estimated survives the trip from the server, so the TUI
+// can mark the numbers as estimates.
 func TestSessionConversionKeepsEstimatedUsage(t *testing.T) {
 	t.Parallel()
 
 	in := proto.Session{ID: "s1", PromptTokens: 10, EstimatedUsage: true}
-	got := protoToSession(in)
-	require.True(t, got.EstimatedUsage)
-	require.True(t, sessionToProto(got).EstimatedUsage)
+	require.True(t, protoToSession(in).EstimatedUsage)
 }
 
 // TestTranslateEvent_HostTheme verifies that host theme events reach the

@@ -122,7 +122,7 @@ func init() {
 type sessionStore interface {
 	sessionFinder
 	DeleteSession(ctx context.Context, id string) error
-	RenameSession(ctx context.Context, sess session.Session, title string) error
+	RenameSession(ctx context.Context, id, title string) (session.Session, error)
 	ListMessages(ctx context.Context, sessionID string) ([]message.Message, error)
 	Config() *config.Config
 }
@@ -152,8 +152,8 @@ func (s localSessionStore) DeleteSession(ctx context.Context, id string) error {
 	return s.sessions.Delete(ctx, id)
 }
 
-func (s localSessionStore) RenameSession(ctx context.Context, sess session.Session, title string) error {
-	return s.sessions.Rename(ctx, sess.ID, title)
+func (s localSessionStore) RenameSession(ctx context.Context, id, title string) (session.Session, error) {
+	return s.sessions.Rename(ctx, id, title)
 }
 
 func (s localSessionStore) ListMessages(ctx context.Context, sessionID string) ([]message.Message, error) {
@@ -162,18 +162,6 @@ func (s localSessionStore) ListMessages(ctx context.Context, sessionID string) (
 
 func (s localSessionStore) Config() *config.Config {
 	return s.cfg
-}
-
-// serverSessionStore goes through the server. The API has no rename, so a
-// rename saves the session with its new title, as the TUI does.
-type serverSessionStore struct {
-	*workspace.ClientWorkspace
-}
-
-func (s serverSessionStore) RenameSession(ctx context.Context, sess session.Session, title string) error {
-	sess.Title = title
-	_, err := s.SaveSession(ctx, sess)
-	return err
 }
 
 func sessionSetup(cmd *cobra.Command) (context.Context, sessionStore, func(), error) {
@@ -191,7 +179,7 @@ func sessionSetup(cmd *cobra.Command) (context.Context, sessionStore, func(), er
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		return ctx, serverSessionStore{workspace.NewClientWorkspace(c, *ws)}, cleanup, nil
+		return ctx, workspace.NewClientWorkspace(c, *ws), cleanup, nil
 	}
 
 	cfg, _, conn, err := openLocalDB(cmd, cfg)
@@ -486,7 +474,7 @@ func runSessionRename(cmd *cobra.Command, args []string) error {
 	}
 
 	newTitle := strings.Join(args[1:], " ")
-	if err := svc.RenameSession(ctx, sess, newTitle); err != nil {
+	if _, err := svc.RenameSession(ctx, sess.ID, newTitle); err != nil {
 		return fmt.Errorf("failed to rename session: %w", err)
 	}
 

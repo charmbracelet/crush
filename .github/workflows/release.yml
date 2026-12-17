@@ -79,11 +79,10 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Blacksmith runners identify as "self-hosted", and npm supports
-          # neither trusted publishing (OIDC) nor provenance there, so
-          # publish with a token and without the attestation.
-          NPM_CONFIG_PROVENANCE: "false"
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # Blacksmith runners identify as "self-hosted", where npm refuses
+          # provenance, so GoReleaser only builds the npm package here and
+          # the npm job publishes it from a GitHub-hosted runner.
+          NPM_CONFIG_DRY_RUN: "true"
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
           GORELEASER_KEY: ${{ secrets.GORELEASER_KEY }}
           AUR_KEY: ${{ secrets.AUR_KEY }}
@@ -103,6 +102,35 @@ jobs:
           name: dist
           path: |
             dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !contains(github.ref_name, '-') }}
+        with:
+          retention-days: 1
+          name: npm-package
+          path: dist/npm/@charmland/crush
+          if-no-files-found: error
+
+  # Tags with a "-" are prereleases, for which .goreleaser.yml disables npm.
+  npm:
+    needs: release
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-package
+          path: npm-package
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - run: npm publish ./npm-package --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   # Rebuild crush.charm.land from the docs of this release.
   docs:

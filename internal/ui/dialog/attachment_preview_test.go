@@ -39,7 +39,11 @@ func TestAttachmentPreviewShowsPictureInsideDialog(t *testing.T) {
 	pic := image.Rect(img.X, img.Y, img.X+img.Width, img.Y+img.Height)
 	require.False(t, pic.Empty())
 	require.True(t, pic.In(p.bounds), "picture %v must sit inside the dialog %v", pic, p.bounds)
-	require.Greater(t, pic.Min.Y, p.bounds.Min.Y, "picture must sit below the title")
+	// The border, the title, then a blank row above the picture, and a
+	// blank cell between it and each side.
+	require.Equal(t, p.bounds.Min.Y+3, pic.Min.Y, "a blank row sits between the title and the picture")
+	require.Equal(t, p.bounds.Min.X+2, pic.Min.X, "a blank cell sits left of the picture")
+	require.Equal(t, p.bounds.Max.X-2, pic.Max.X, "a blank cell sits right of the picture")
 
 	t.Run("not when pictures are off", func(t *testing.T) {
 		t.Parallel()
@@ -70,6 +74,35 @@ func TestAttachmentPreviewScrollsText(t *testing.T) {
 	}
 	scr = drawScreen(p, area)
 	require.Contains(t, screenText(scr), "line 199")
+}
+
+func TestAttachmentPreviewWrapsText(t *testing.T) {
+	t.Parallel()
+
+	long := strings.TrimSpace(strings.Repeat("word ", 60))
+	p := newTestPreview(message.Attachment{FileName: "notes.txt", MimeType: "text/plain", Content: []byte("short\n" + long)}, true)
+	scr := drawScreen(p, image.Rect(0, 0, 200, 40))
+
+	var rows []string
+	lines := strings.Split(screenText(scr), "\n")
+	for i, line := range lines {
+		if strings.Contains(line, "short") {
+			require.Contains(t, lines[i-2], "notes.txt", "a blank row sits between the title and the text")
+			require.Empty(t, strings.Trim(lines[i-1], " │"))
+		}
+		if strings.Contains(line, "word") || strings.Contains(line, "short") {
+			rows = append(rows, line)
+		}
+	}
+	require.Len(t, rows, 4, "the long line wraps onto three rows")
+	for _, row := range rows {
+		text := strings.Trim(row, " ")
+		text = strings.TrimSuffix(strings.TrimPrefix(text, "│"), "│")
+		require.True(t, strings.HasPrefix(text, " "), "a blank cell sits left of the text: %q", row)
+		require.True(t, strings.HasSuffix(text, " "), "a blank cell sits right of the text: %q", row)
+		require.LessOrEqual(t, len(strings.TrimSpace(text)), maxPreviewCols)
+	}
+	require.Equal(t, maxPreviewCols+2*previewGap+2, p.bounds.Dx(), "the dialog fits 120 columns and the gaps")
 }
 
 func TestAttachmentPreviewBinaryFile(t *testing.T) {

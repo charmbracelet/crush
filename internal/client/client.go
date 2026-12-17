@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/server"
 	"github.com/google/uuid"
@@ -73,20 +72,6 @@ func (c *Client) Path() string {
 // The server uses it as a presence/coordination handle.
 func (c *Client) ClientID() string {
 	return c.clientID
-}
-
-// GetGlobalConfig retrieves the server's configuration.
-func (c *Client) GetGlobalConfig(ctx context.Context) (*config.Config, error) {
-	var cfg config.Config
-	rsp, err := c.get(ctx, "/config", nil, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer rsp.Body.Close()
-	if err := json.NewDecoder(rsp.Body).Decode(&cfg); err != nil {
-		return nil, err
-	}
-	return &cfg, nil
 }
 
 // Health checks the server's health status.

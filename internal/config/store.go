@@ -459,8 +459,10 @@ func (s *ConfigStore) configPath(scope Scope) (string, error) {
 			return "", ErrNoWorkspaceConfig
 		}
 		return s.workspacePath, nil
-	default:
+	case ScopeGlobal:
 		return s.globalDataPath, nil
+	default:
+		return "", fmt.Errorf("%w: %v", ErrInvalidScope, scope)
 	}
 }
 
@@ -562,6 +564,10 @@ func (s *ConfigStore) update(scope Scope, mutate func(*Config) map[string]any) e
 
 // updateLocked is the lock-free core of update. Caller must hold writeMu.
 func (s *ConfigStore) updateLocked(scope Scope, mutate func(*Config) map[string]any) error {
+	// Reject a bad scope before the in-memory change is published.
+	if _, err := s.configPath(scope); errors.Is(err, ErrInvalidScope) {
+		return err
+	}
 	nc := s.Config().cloneForWrite()
 	fields := mutate(nc)
 	s.setConfig(nc)
@@ -1031,6 +1037,9 @@ func (s *ConfigStore) liveToken(providerID string) (*oauth.Token, error) {
 // refresh. It is invoked through refreshSF. When rejected is set, the
 // refresh answers a refused request; see RefreshRejectedOAuthToken.
 func (s *ConfigStore) refreshOAuthTokenLocked(ctx context.Context, scope Scope, providerID string, rejected *oauth.Token) error {
+	if _, err := s.configPath(scope); errors.Is(err, ErrInvalidScope) {
+		return err
+	}
 	entryToken, err := s.liveToken(providerID)
 	if err != nil {
 		return err

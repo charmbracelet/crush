@@ -283,6 +283,9 @@ func (s *service) reclaimLocked(ctx context.Context) {
 
 func (s *service) Get(ctx context.Context, id string) (Session, error) {
 	dbSession, err := s.q.GetSessionByID(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Session{}, fmt.Errorf("%w: %w", ErrNotFound, err)
+	}
 	if err != nil {
 		return Session{}, notFound(err)
 	}

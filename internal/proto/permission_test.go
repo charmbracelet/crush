@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/stretchr/testify/require"
 )
@@ -215,5 +216,22 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 
 			tc.assert(t, inbound.Params)
 		})
+	}
+}
+
+func TestProtoModeToPermissionRejectsUnknown(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []proto.WorkspacePermissionMode{"", "bogus", "YOLO"} {
+		got, err := proto.ProtoModeToPermission(mode)
+		require.ErrorIs(t, err, proto.ErrInvalidPermissionMode, "mode %q", mode)
+		require.Equal(t, permission.PermissionModeNormal, got)
+	}
+	for _, mode := range []permission.PermissionMode{
+		permission.PermissionModeNormal, permission.PermissionModeYolo, permission.PermissionModeSysadmin,
+	} {
+		got, err := proto.ProtoModeToPermission(proto.PermissionModeToProto(mode))
+		require.NoError(t, err)
+		require.Equal(t, mode, got)
 	}
 }

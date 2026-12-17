@@ -528,7 +528,7 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 		o.Prompts = prompts
 		o.PermissionMode = cfg.Options.DefaultPermissionMode()
 		if mode := requestedPermissionMode(cmd); mode != "" {
-			o.PermissionMode = proto.ProtoModeToPermission(mode)
+			o.PermissionMode, _ = proto.ProtoModeToPermission(mode)
 		}
 	})
 	if store.Overrides().PermissionMode == permission.PermissionModeSysadmin {

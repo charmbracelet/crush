@@ -21,6 +21,7 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -694,11 +695,20 @@ func TestE2E_UnansweredPromptDoesNotBlockOtherSessions(t *testing.T) {
 func TestE2E_AutoApproveSession(t *testing.T) {
 	t.Parallel()
 	h := newE2EHarness(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+
+	// The endpoint refuses unknown sessions, so back it with a real store; migrating it can be slow on CI, so it gets no deadline.
+	conn, err := db.Connect(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { conn.Close() })
+	h.app.Sessions = session.NewService(db.New(conn), conn)
+	sess, err := h.app.Sessions.Create(t.Context(), "run")
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		h.httpSrv.URL+"/v1/workspaces/"+h.workspace.ID+"/sessions/s-run/auto-approve", nil)
+		h.httpSrv.URL+"/v1/workspaces/"+h.workspace.ID+"/sessions/"+sess.ID+"/auto-approve", nil)
 	require.NoError(t, err)
 	resp, err := h.httpSrv.Client().Do(req)
 	require.NoError(t, err)
@@ -706,7 +716,7 @@ func TestE2E_AutoApproveSession(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
 	granted, err := h.app.Permissions.Request(ctx, permission.CreatePermissionRequest{
-		SessionID:  "s-run",
+		SessionID:  sess.ID,
 		ToolCallID: "tc-run",
 		ToolName:   "write",
 		Action:     "write",

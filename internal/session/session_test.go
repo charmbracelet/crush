@@ -1,6 +1,7 @@
 package session
 
 import (
+	"database/sql"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/db"
@@ -220,4 +221,28 @@ func TestSaveDoesNotClobberChannelBinding(t *testing.T) {
 	fetched, err := sessions.Get(t.Context(), created.ID)
 	require.NoError(t, err)
 	require.Equal(t, "signal", fetched.Channel)
+}
+
+// TestMissingSessionIsErrNotFound verifies that looking up a session that
+// does not exist reports ErrNotFound, and keeps sql.ErrNoRows in the chain
+// for callers that match on it.
+func TestMissingSessionIsErrNotFound(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	t.Cleanup(func() {
+		require.NoError(t, db.Release(dataDir))
+	})
+
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
+	sessions := NewService(db.New(conn), conn)
+
+	_, err = sessions.Get(t.Context(), "missing")
+	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+
+	_, err = sessions.Save(t.Context(), Session{ID: "missing"})
+	require.ErrorIs(t, err, ErrNotFound)
+
+	require.ErrorIs(t, sessions.Delete(t.Context(), "missing"), ErrNotFound)
 }

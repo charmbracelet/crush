@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -47,8 +49,8 @@ func socketDir() string {
 // ErrServerClosed is returned when the server is closed.
 var ErrServerClosed = http.ErrServerClosed
 
-// ParseHostURL parses a host URL into a [url.URL]. The "http" scheme
-// is accepted as an alias for "tcp" and normalized to it.
+// ParseHostURL parses a host URL into a [url.URL]. The scheme is lowercased,
+// and "http" is accepted as an alias for "tcp" and normalized to it.
 //
 // A relative unix socket path is made absolute against the current
 // directory, so the address keeps naming the same socket after the process
@@ -58,12 +60,12 @@ func ParseHostURL(host string) (*url.URL, error) {
 	if !ok {
 		return nil, fmt.Errorf("invalid host format: %s", host)
 	}
+	proto = strings.ToLower(proto)
 	if proto == "http" {
 		proto = "tcp"
 	}
 
-	// On Linux a leading '@' names an abstract socket, which has no path.
-	if proto == "unix" && addr != "" && !filepath.IsAbs(addr) && !strings.HasPrefix(addr, "@") {
+	if proto == "unix" && addr != "" && !filepath.IsAbs(addr) && !isAbstractSocket(addr) {
 		abs, err := filepath.Abs(addr)
 		if err != nil {
 			return nil, fmt.Errorf("invalid unix socket path: %w", err)
@@ -85,6 +87,44 @@ func ParseHostURL(host string) (*url.URL, error) {
 		Host:   addr,
 		Path:   basePath,
 	}, nil
+}
+
+// isAbstractSocket reports whether addr names a Linux abstract unix socket.
+func isAbstractSocket(addr string) bool {
+	return runtime.GOOS == "linux" && strings.HasPrefix(addr, "@")
+}
+
+// IsTCP reports whether u names a TCP address.
+func IsTCP(u *url.URL) bool {
+	return u.Scheme == "tcp" || u.Scheme == "tcp4" || u.Scheme == "tcp6"
+}
+
+// CheckLoopback fails unless u is a unix socket, a named pipe, or a TCP
+// address whose host resolves only to loopback addresses.
+func CheckLoopback(ctx context.Context, u *url.URL) error {
+	switch {
+	case u.Scheme == "unix" || u.Scheme == "npipe":
+		return nil
+	case !IsTCP(u):
+		return fmt.Errorf("refusing to listen on unsupported network %q; pass --allow-remote to do it anyway", u.Scheme)
+	}
+	host, _, err := net.SplitHostPort(u.Host)
+	if err != nil {
+		return fmt.Errorf("invalid server host: %v", err)
+	}
+	var addrs []netip.Addr
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addrs = []netip.Addr{addr}
+	} else if host != "" {
+		addrs, err = net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return fmt.Errorf("invalid server host: %v", err)
+		}
+	}
+	if len(addrs) == 0 || slices.ContainsFunc(addrs, func(a netip.Addr) bool { return !a.IsLoopback() }) {
+		return fmt.Errorf("refusing to listen on %s beyond loopback: the server API is unauthenticated and lets anyone who connects run commands as you; pass --allow-remote to do it anyway", u.Host)
+	}
+	return nil
 }
 
 // DefaultHost returns the default server host.

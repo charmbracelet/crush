@@ -5,10 +5,12 @@ package server
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/peercred"
 	"github.com/stretchr/testify/require"
 )
 
@@ -431,4 +434,94 @@ func TestListen_KeepsNonSocket(t *testing.T) {
 		_, err = os.Lstat(path)
 		require.NoError(t, err, "listen removed %s", path)
 	}
+}
+
+func TestCheckPeer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.sock")
+	ln, err := net.Listen("unix", path) //nolint:noctx
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	conn, err := net.Dial("unix", path) //nolint:noctx
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	require.NoError(t, checkPeer(conn), "same user")
+	if _, err := peercred.UID(conn); errors.Is(err, errors.ErrUnsupported) {
+		t.Skip("no peer credentials on", runtime.GOOS)
+	}
+	euid := os.Geteuid()
+	t.Cleanup(func() { geteuid = os.Geteuid })
+	geteuid = func() int { return euid + 1 }
+	require.ErrorContains(t, checkPeer(conn), fmt.Sprintf("peer uid %d is not %d", euid, euid+1))
+}
+
+// TestListen_RejectsOtherUser guards against a unix listener serving
+// another user, who can reach a Linux abstract socket whatever its
+// permissions. The listener is told it runs as another uid instead, so the
+// test swaps a package variable and is not parallel.
+func TestListen_RejectsOtherUser(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.sock")
+	ln, _, err := listen("unix", path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	probe, err := net.Dial("unix", path) //nolint:noctx
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = probe.Close() })
+	if _, err := peercred.UID(probe); errors.Is(err, errors.ErrUnsupported) {
+		t.Skip("no peer credentials on", runtime.GOOS)
+	}
+
+	// The probe is ours, so it is accepted.
+	c, err := ln.Accept()
+	require.NoError(t, err)
+	_ = c.Close()
+
+	euid := os.Geteuid()
+	t.Cleanup(func() { geteuid = os.Geteuid })
+	geteuid = func() int { return euid + 1 }
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			accepted <- c
+		}
+		close(accepted)
+	}()
+
+	conn, err := net.Dial("unix", path) //nolint:noctx
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, err = conn.Read(make([]byte, 1))
+	require.ErrorIs(t, err, io.EOF, "the connection should have been closed")
+
+	require.NoError(t, ln.Close())
+	_, ok := <-accepted
+	require.False(t, ok, "Accept returned another user's connection")
+}
+
+// TestListen_AbstractSocket guards against an abstract socket leaving a
+// lock file in the current directory, or being treated as a file at all.
+func TestListen_AbstractSocket(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("abstract sockets are Linux only")
+	}
+	dir := t.TempDir()
+	t.Chdir(dir)
+	name := fmt.Sprintf("@crush-test-%d-%d", os.Getpid(), time.Now().UnixNano())
+
+	ln, _, err := listen("unix", name)
+	require.NoError(t, err)
+	_, _, err = listen("unix", name)
+	require.ErrorIs(t, err, syscall.EADDRINUSE)
+
+	conn, err := net.Dial("unix", name) //nolint:noctx
+	require.NoError(t, err)
+	_ = conn.Close()
+	require.NoError(t, ln.Close())
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, entries, "listen created files in the current directory")
 }

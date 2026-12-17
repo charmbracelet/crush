@@ -106,6 +106,9 @@ last column says what they do on `crush server`.
 | `--cwd`, `-c`      | The project directory to open.                                                                      | Not used.                                      |
 | `--yolo`, `-y`, `--sysadmin` | The workspace's permission mode: `-y` for yolo, `-yy` or `--sysadmin` for sysadmin. Only the first window counts. | Not used. |
 
+`crush server` also takes `--allow-remote`, which lets it listen on a TCP
+address that isn't loopback. Read [Security](#security) first.
+
 "Only the first window counts" means that when a project is already open, the
 workspace keeps the settings it was opened with. See
 [Sharing a workspace](/server#sharing-a-workspace).
@@ -162,17 +165,27 @@ opening the same project. Crush in local mode doesn't use this lock.
 
 ## Security
 
-The server doesn't check who's connecting. Anyone who can reach it can do
-anything you can do in Crush: read your config, talk to the agent, and run
-commands on your machine as you.
+The server has no authentication. Anyone who can connect can do anything you
+can do in Crush: read your config, talk to the agent, and run commands on your
+machine as you.
 
-With a Unix socket, file permissions decide who can connect. The default socket
-goes in a per-user directory when there is one: `$XDG_RUNTIME_DIR` on Linux,
-`$TMPDIR` on macOS. If it ends up in `/tmp` on a machine you share with other
-people, check the socket's permissions.
+With a Unix socket, only you can connect. On Linux, macOS and FreeBSD the server
+checks which user is on the other end of each connection and drops it unless
+it's you. The socket file is also created so only you can open it, which is all
+the protection there is on other systems.
+
+On Linux, `unix://@name` is an abstract socket. It has no file, so anyone on the
+machine (in the same network namespace) can reach it, and the user check is what
+keeps them out. On other systems `@name` is just a file name in the current
+directory.
 
 TCP has no such protection. Any process that can reach the port can connect,
-including other people's processes on the same machine. If you use TCP anyway,
-bind to `127.0.0.1`, never to `0.0.0.0` or a public address, and don't do it on
-shared machines.
+including other people's processes on the same machine. `crush server` refuses
+a TCP address that isn't loopback, like `0.0.0.0`, `:8080`, or a LAN address,
+unless you pass `--allow-remote`. Even on `127.0.0.1`, don't use TCP on shared
+machines.
+
+A client can't tell whether a TCP server is really yours, and opening a project
+sends the server your environment, including any API keys you exported. Clients
+print a warning when they connect over TCP.
 

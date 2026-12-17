@@ -116,11 +116,37 @@ func TestPluginFailureFailsLoad(t *testing.T) {
 
 	workDir := t.TempDir()
 	dataDir := t.TempDir()
-	writePlugin(t, workDir, "broken.sh", `provider add broken --oauth-flwo device`)
+	writePlugin(t, workDir, "broken.sh", `option request-timeout abc`)
 
 	_, err := config.Load(t.Context(), workDir, dataDir, false)
 	require.Error(t, err, "a plugin with a bad flag must fail the load")
-	require.Contains(t, err.Error(), "unknown flag")
+	require.Contains(t, err.Error(), "expects a number")
+}
+
+// TestPluginUnknownFlagTolerated checks the other side of the trust
+// model: an unknown flag, e.g. written by a fork or a newer version,
+// drops its line instead of failing the whole load.
+func TestPluginUnknownFlagTolerated(t *testing.T) {
+	isolated := t.TempDir()
+	t.Setenv("HOME", isolated)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(isolated, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(isolated, ".local", "share"))
+	t.Setenv("CRUSH_GLOBAL_CONFIG", filepath.Join(isolated, ".config", "crush"))
+	t.Setenv("CRUSH_GLOBAL_DATA", filepath.Join(isolated, ".local", "share", "crush"))
+
+	workDir := t.TempDir()
+	dataDir := t.TempDir()
+	writePlugin(t, workDir, "forward.sh", `provider add example --oauth-flwo device
+provider add real --type openai-compat --base-url "https://real.example/v1" --discover-models false
+model add real/m1 --name M1 --context-window 128000`)
+
+	store, err := config.Load(t.Context(), workDir, dataDir, false)
+	require.NoError(t, err)
+	_, ok := store.Config().Providers.Get("example")
+	require.False(t, ok, "the dropped line must leave no partial provider entry")
+	pc, ok := store.Config().Providers.Get("real")
+	require.True(t, ok, "lines after the dropped one still apply")
+	require.Equal(t, "https://real.example/v1", pc.BaseURL)
 }
 
 // TestIncompleteOAuthProviderIsSkipped makes sure a provider whose OAuth

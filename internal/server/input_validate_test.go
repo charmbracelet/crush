@@ -30,7 +30,7 @@ func newValidateWorkspace(t *testing.T) (*controllerV1, *backend.Workspace) {
 	t.Cleanup(func() { conn.Close() })
 	a.Sessions = session.NewService(db.New(conn), conn)
 
-	b := backend.New(context.Background(), nil, nil)
+	b := backend.New(context.Background(), nil, "", nil)
 	ws := &backend.Workspace{
 		ID:   uuid.New().String(),
 		Path: t.TempDir(),

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -33,18 +32,6 @@ const selfShutdownTimeout = 15 * time.Second
 
 // readHeaderTimeout stops a client holding a connection open by never finishing its headers.
 const readHeaderTimeout = 10 * time.Second
-
-// socketDir returns the directory used for the Crush Unix socket.
-// It prefers $XDG_RUNTIME_DIR when set (systemd's per-user runtime
-// directory on Linux), and otherwise falls back to [os.TempDir],
-// which resolves to the per-user private $TMPDIR on macOS and to
-// /tmp on Linux.
-func socketDir() string {
-	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
-		return dir
-	}
-	return os.TempDir()
-}
 
 // ErrServerClosed is returned when the server is closed.
 var ErrServerClosed = http.ErrServerClosed
@@ -127,35 +114,6 @@ func CheckLoopback(ctx context.Context, u *url.URL) error {
 	return nil
 }
 
-// DefaultHost returns the default server host.
-//
-// On Windows the address is the named pipe \\.\pipe\crush-<sid>.sock,
-// where <sid> is the current user's SID. On Unix platforms the socket
-// lives in the per-user runtime directory returned by [socketDir] and
-// is named crush-<uid>.sock. If the composed path would exceed
-// [maxUnixSocketPathLen] bytes (the macOS sun_path limit), we fall back
-// to /tmp/crush-<uid>.sock so the socket remains bindable.
-//
-// The user's id keeps users from sharing a server, since the pipe
-// namespace and /tmp are machine-wide. If it cannot be determined,
-// DefaultHost returns "", which callers reject as an invalid host,
-// rather than a name every user would share.
-func DefaultHost() string {
-	id := currentUserID()
-	if id == "" {
-		return ""
-	}
-	sock := fmt.Sprintf("crush-%s.sock", id)
-	if runtime.GOOS == "windows" {
-		return fmt.Sprintf("npipe:////./pipe/%s", sock)
-	}
-	path := filepath.Join(socketDir(), sock)
-	if len(path) > maxUnixSocketPathLen {
-		path = filepath.Join("/tmp", sock)
-	}
-	return "unix://" + path
-}
-
 // Server represents a Crush server bound to a specific address.
 type Server struct {
 	// Addr can be a TCP address, a Unix socket path, or a Windows named pipe.
@@ -227,7 +185,7 @@ func NewServer(cfg *config.ConfigStore, network, address string) *Server {
 	// The backend is created with a shutdown callback that triggers
 	// a graceful server shutdown (e.g. when the last workspace is
 	// removed).
-	s.backend = backend.New(context.Background(), cfg, func() {
+	s.backend = backend.New(context.Background(), cfg, network+"://"+address, func() {
 		s.shutdownSelf(selfShutdownTimeout)
 	})
 	s.installHandler()

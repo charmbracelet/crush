@@ -64,7 +64,7 @@ func TestCredentialPromptsStayInTheirWorkspace(t *testing.T) {
 		t.Skip("askpass wrapper uses a POSIX sh script")
 	}
 	ctx := t.Context()
-	b := New(ctx, nil, nil)
+	b := New(ctx, nil, "", nil)
 	wsA, wsB := addCredentialTestWorkspace(t, b), addCredentialTestWorkspace(t, b)
 	attachTUI(t, b, wsA)
 	attachTUI(t, b, wsB)
@@ -138,7 +138,7 @@ func TestCredentialPromptsStayInTheirWorkspace(t *testing.T) {
 func TestCredentialPromptsNeedAttachedTUI(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	b := New(ctx, nil, nil)
+	b := New(ctx, nil, "", nil)
 	ws := addCredentialTestWorkspace(t, b)
 
 	noPrompter := func() {

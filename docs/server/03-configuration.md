@@ -43,20 +43,35 @@ TCP, start the server yourself before you connect. Clients also skip the version
 check from [Upgrading](/server/operations#upgrading) on TCP.
 
 The default socket is called `crush-<uid>.sock`, where `<uid>` is your user ID.
-It goes in `$XDG_RUNTIME_DIR` if that's set, which on Linux is usually
-`/run/user/<uid>`. Otherwise it goes in `$TMPDIR`, a private per-user directory
-on macOS, and if that isn't set either, in `/tmp`.
+Every terminal you open has to find the same one, so where it goes doesn't
+depend on `$TMPDIR` or `$HOME`, which an SSH login, tmux, or `sudo` can set
+differently. It goes in `$XDG_RUNTIME_DIR` if that's set, or else in
+`/run/user/<uid>`, as long as the directory belongs to you, has mode `0700`, and
+the socket path fits in 104 bytes, the longest a Unix socket can be on macOS.
+Otherwise, which is the usual case on macOS, it goes in `/tmp/crush-<uid>`.
+Crush creates `/tmp/crush-<uid>` with mode `0700`, and the server won't start if
+it already exists but isn't a directory of yours with mode `0700`. On Windows,
+the default is the named pipe `\\.\pipe\crush-<user SID>.sock`.
 
-If the full path comes out longer than 104 bytes, which is too long for a Unix
-socket on macOS, Crush uses `/tmp/crush-<uid>.sock` instead. On Windows, the
-default is the named pipe `\\.\pipe\crush-<user SID>.sock`.
+Older versions put the socket in `$TMPDIR` on macOS, so the first time you run
+an upgraded Crush there, it starts a new server rather than reusing one an older
+version started. The old one exits once its windows close.
 
-To get the default socket path in a shell:
+`crush server --help` shows the default address. To get the default socket path
+in a shell:
 
 ```bash
-dir="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"
-sock="${dir%/}/crush-$(id -u).sock"
-[ ${#sock} -gt 104 ] && sock="/tmp/crush-$(id -u).sock"
+uid=$(id -u)
+sock="/tmp/crush-$uid/crush-$uid.sock"
+for dir in "$XDG_RUNTIME_DIR" "/run/user/$uid"; do
+  case "$dir" in /*) ;; *) continue ;; esac
+  mode=$(stat -c %a "$dir" 2>/dev/null || stat -f %Lp "$dir" 2>/dev/null)
+  cand="${dir%/}/crush-$uid.sock"
+  if [ -d "$dir" ] && [ -O "$dir" ] && [ "$mode" = 700 ] && [ ${#cand} -le 104 ]; then
+    sock="$cand"
+    break
+  fi
+done
 echo "$sock"
 ```
 
@@ -125,7 +140,7 @@ workspace keeps the settings it was opened with. See
 | `CRUSH_SKIP_DATADIR_LOCK`    | off              | server  | Turns off the project lock file. Only for filesystems that don't support file locks.       |
 | `CRUSH_CACHE_DIR`            | `~/.cache/crush` | both    | Where the server folders go. See [Files](#files).                                          |
 | `XDG_CACHE_HOME`             | not set          | both    | When `CRUSH_CACHE_DIR` isn't set, the cache goes in `$XDG_CACHE_HOME/crush`.               |
-| `XDG_RUNTIME_DIR`, `TMPDIR`  | not set          | both    | Where the default socket goes. See [Addresses](#addresses).                                |
+| `XDG_RUNTIME_DIR`            | not set          | both    | Where the default socket goes. See [Addresses](#addresses).                                |
 
 If a value doesn't make sense, Crush quietly uses the default. Watch the units:
 `CRUSH_SERVER_READY_TIMEOUT` needs one, like `30s`, but the other two timeouts

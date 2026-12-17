@@ -38,7 +38,7 @@ func newSessionPutController(t *testing.T, stored ...session.Session) (*controll
 	for _, s := range stored {
 		sessions.byID[s.ID] = s
 	}
-	b := backend.New(context.Background(), nil, nil)
+	b := backend.New(context.Background(), nil, "", nil)
 	ws := &backend.Workspace{
 		ID:   uuid.New().String(),
 		Path: t.TempDir(),

@@ -58,7 +58,7 @@ type e2eHarness struct {
 func (h *e2eHarness) installServer(t *testing.T) {
 	t.Helper()
 	srv := &Server{}
-	srv.backend = backend.New(context.Background(), nil, func() {
+	srv.backend = backend.New(context.Background(), nil, "", func() {
 		h.shutdownHit.Store(true)
 	})
 	srv.installHandler()

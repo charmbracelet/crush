@@ -16,7 +16,7 @@ import (
 func TestTeardown_LeavesOtherWorkspacesShellsRunning(t *testing.T) {
 	xdgIsolated(t)
 	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
-	b := New(context.Background(), nil, func() {})
+	b := New(context.Background(), nil, "", func() {})
 	b.SetIdleShutdownDelay(time.Hour)
 	t.Cleanup(func() { drainBackend(t, b) })
 

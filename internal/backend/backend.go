@@ -170,6 +170,8 @@ type Backend struct {
 	createGrace time.Duration
 	lingerDelay time.Duration
 	detachGrace time.Duration
+	// addr is the hosting server's address, recorded in each workspace's data-dir lock.
+	addr string
 }
 
 // clientState tracks one client's claim on a workspace.
@@ -348,9 +350,10 @@ func (w *Workspace) stopRuns() {
 	w.runWG.Wait()
 }
 
-// New creates a new [Backend]. Each hosted workspace routes its own MCP
-// channel events; see [Backend.startChannelRouter].
-func New(ctx context.Context, cfg *config.ConfigStore, shutdownFn ShutdownFunc) *Backend {
+// New creates a new [Backend] for the server listening on addr. Each
+// hosted workspace routes its own MCP channel events; see
+// [Backend.startChannelRouter].
+func New(ctx context.Context, cfg *config.ConfigStore, addr string, shutdownFn ShutdownFunc) *Backend {
 	b := &Backend{
 		workspaces:   csync.NewMap[string, *Workspace](),
 		pathIndex:    make(map[string]string),
@@ -358,6 +361,7 @@ func New(ctx context.Context, cfg *config.ConfigStore, shutdownFn ShutdownFunc) 
 		cfg:          cfg,
 		ctx:          ctx,
 		shutdownFn:   shutdownFn,
+		addr:         addr,
 		createGrace:  DefaultCreateGrace,
 		lingerDelay:  idleShutdownDelayFromEnv(),
 		detachGrace:  durationFromEnv("CRUSH_SERVER_DETACH_GRACE", DefaultDetachGrace),
@@ -576,8 +580,12 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 		slog.Warn("Failed to register project", "path", args.Path, "error", err)
 	}
 
-	conn, err := db.Connect(b.ctx, cfg.Config().Options.DataDirectory, db.WithDataDirLock(true))
+	conn, err := db.Connect(b.ctx, cfg.Config().Options.DataDirectory,
+		db.WithDataDirLock(true), db.WithLockOwnerServer(b.addr))
 	if err != nil {
+		if locked, ok := errors.AsType[*db.DataDirLockedError](err); ok && locked.Owner.PID != 0 {
+			return nil, proto.Workspace{}, fmt.Errorf("%w; %s", err, locked.Hint())
+		}
 		return nil, proto.Workspace{}, fmt.Errorf("failed to connect to database: %w", err)
 	}
 

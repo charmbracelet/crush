@@ -103,7 +103,7 @@ func newStoreServer(t *testing.T, store *config.ConfigStore) (*httptest.Server, 
 	})
 
 	srv := &Server{}
-	srv.backend = backend.New(context.Background(), nil, func() {})
+	srv.backend = backend.New(context.Background(), nil, "", func() {})
 	srv.installHandler()
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)

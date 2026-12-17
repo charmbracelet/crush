@@ -31,7 +31,7 @@ func (h *fixedHistory) ListBySession(context.Context, string) ([]history.File, e
 func TestSessionHistoryKeepsEveryField(t *testing.T) {
 	t.Parallel()
 
-	b := backend.New(context.Background(), nil, nil)
+	b := backend.New(context.Background(), nil, "", nil)
 	file := history.File{
 		ID:        "f1",
 		SessionID: "s1",

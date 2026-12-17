@@ -11,7 +11,7 @@ import (
 // TestLSPEndpoints_NoLSPManager guards against panics for a workspace whose app has no LSP manager.
 func TestLSPEndpoints_NoLSPManager(t *testing.T) {
 	t.Parallel()
-	b := New(t.Context(), nil, nil)
+	b := New(t.Context(), nil, "", nil)
 	a := app.NewForTest(t.Context())
 	t.Cleanup(a.ShutdownForTest)
 	ws := &Workspace{ID: uuid.New().String(), Path: t.TempDir(), App: a}

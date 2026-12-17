@@ -25,7 +25,7 @@ func newPromptsTestBackend(t *testing.T) (*Backend, *Workspace, *app.App) {
 	ctx := context.Background()
 	a := app.NewForTest(ctx)
 	t.Cleanup(a.ShutdownForTest)
-	b := New(ctx, nil, nil)
+	b := New(ctx, nil, "", nil)
 	ws := &Workspace{ID: uuid.New().String(), Path: t.TempDir(), App: a}
 	InsertWorkspaceForTest(b, ws)
 	return b, ws, a
@@ -83,7 +83,7 @@ func TestClientCurrentSession(t *testing.T) {
 func TestRootSessionID(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	b := New(ctx, nil, nil)
+	b := New(ctx, nil, "", nil)
 
 	t.Run("workspace without app treats sessions as top-level", func(t *testing.T) {
 		t.Parallel()
@@ -284,7 +284,7 @@ func TestSetCurrentSession_RepublishesPendingQuestion(t *testing.T) {
 // a sub-agent's prompt must still wait for its parent session's.
 func TestCreateWorkspace_PermissionPromptsWaitPerTopLevelSession(t *testing.T) {
 	xdgIsolated(t)
-	b := New(context.Background(), nil, func() {})
+	b := New(context.Background(), nil, "", func() {})
 	b.SetCreateGrace(2 * time.Second)
 	t.Cleanup(func() { drainBackend(t, b) })
 	ws, _, err := b.CreateWorkspace(protoWS(t.TempDir(), t.TempDir(), uuid.New().String()))

@@ -21,6 +21,9 @@ import (
 // DummyHost is used to satisfy the http.Client's requirement for a URL.
 const DummyHost = "api.crush.localhost"
 
+// http2Config pings an idle connection so requests to a stopped or wedged server fail instead of hanging.
+var http2Config = &http.HTTP2Config{SendPingTimeout: 10 * time.Second, PingTimeout: 5 * time.Second}
+
 // Client represents an RPC client connected to a Crush server.
 type Client struct {
 	h        *http.Client
@@ -47,19 +50,17 @@ func NewClient(path, network, address string) (*Client, error) {
 	c.network = network
 	c.addr = address
 	c.clientID = uuid.New().String()
+	// Prior-knowledge h2c, which every server accepts, so pings can detect a wedged server.
 	p := &http.Protocols{}
-	p.SetHTTP1(true)
 	p.SetUnencryptedHTTP2(true)
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Protocols = p
+	tr.HTTP2 = http2Config
 	tr.DialContext = c.dialer
 	if c.network == "npipe" || c.network == "unix" {
 		tr.DisableCompression = true
 	}
-	c.h = &http.Client{
-		Transport: tr,
-		Timeout:   0,
-	}
+	c.h = &http.Client{Transport: tr}
 	return c, nil
 }
 

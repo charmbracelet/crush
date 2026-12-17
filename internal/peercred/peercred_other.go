@@ -1,4 +1,4 @@
-//go:build !linux && !darwin && !freebsd
+//go:build !linux && !darwin
 
 package peercred
 
@@ -9,6 +9,10 @@ import (
 	"syscall"
 )
 
-func rawUID(syscall.RawConn) (int, error) {
-	return 0, fmt.Errorf("peer credentials on %s: %w", runtime.GOOS, errors.ErrUnsupported)
+func rawPID(syscall.RawConn) (int, error) {
+	return 0, unsupported()
+}
+
+func unsupported() error {
+	return fmt.Errorf("peer credentials on %s: %w", runtime.GOOS, errors.ErrUnsupported)
 }

@@ -1424,36 +1424,30 @@ func (c *coordinator) hyperAPIKey() string {
 func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string, isSubAgent bool, token *oauth.Token, gw *oauth.GatewaySpec) (fantasy.Provider, error) {
 	var opts []anthropic.Option
 	var httpClient *http.Client
-	var stripAPIKey bool
+	var bearer string
 
 	switch {
 	case providerID == string(catwalk.InferenceProviderCopilot):
 		// Copilot's Messages endpoint authenticates with a bearer token and
 		// derives billing from the X-Initiator header, which the Copilot
 		// client sets.
-		// NOTE: Prevent the SDK from picking up the API key from env.
-		os.Setenv("ANTHROPIC_API_KEY", "")
-		headers["Authorization"] = "Bearer " + apiKey
+		bearer = "Bearer " + apiKey
 		httpClient = copilot.NewClient(isSubAgent, c.cfg.Config().Options.Debug)
 	case token != nil:
 		// A subscription login: the OAuth access token is the credential,
 		// carried as a bearer header, with no API key at all. Sending
-		// x-api-key too would make the API answer 401. Strip the header
-		// per client instead of mutating ANTHROPIC_API_KEY in the process
-		// environment, which would break the built-in Anthropic provider.
-		stripAPIKey = true
-		headers["Authorization"] = "Bearer " + token.AccessToken
+		// x-api-key too would make the API answer 401.
+		bearer = "Bearer " + token.AccessToken
 	case strings.HasPrefix(apiKey, "Bearer "):
-		// NOTE: Prevent the SDK from picking up the API key from env.
-		os.Setenv("ANTHROPIC_API_KEY", "")
-		headers["Authorization"] = apiKey
+		bearer = apiKey
 	case providerID == string(catwalk.InferenceProviderMiniMax) || providerID == string(catwalk.InferenceProviderMiniMaxChina):
-		// NOTE: Prevent the SDK from picking up the API key from env.
-		os.Setenv("ANTHROPIC_API_KEY", "")
-		headers["Authorization"] = "Bearer " + apiKey
+		bearer = "Bearer " + apiKey
 	case apiKey != "":
 		// X-Api-Key header
 		opts = append(opts, anthropic.WithAPIKey(apiKey))
+	}
+	if bearer != "" {
+		headers["Authorization"] = bearer
 	}
 
 	if len(headers) > 0 {
@@ -1478,7 +1472,8 @@ func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map
 		}
 		httpClient = &http.Client{Transport: adapter}
 	}
-	if stripAPIKey {
+	// The SDK reads ANTHROPIC_API_KEY from env; strip x-api-key per client for bearer auth.
+	if bearer != "" {
 		if httpClient == nil {
 			httpClient = &http.Client{}
 		}

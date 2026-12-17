@@ -212,6 +212,35 @@ func TestSessionStrategyPerDirectory(t *testing.T) {
 	require.NotEmpty(t, keyB)
 }
 
+// cloneWithOrigin makes a repository named name whose origin is remote.
+func cloneWithOrigin(t *testing.T, name, remote string) string {
+	t.Helper()
+	root := subdir(t, t.TempDir(), name)
+	gitDir := subdir(t, root, ".git")
+	require.NoError(t, os.WriteFile(filepath.Join(gitDir, "config"),
+		[]byte("[remote \"origin\"]\n\turl = "+remote+"\n"), 0o644))
+	return root
+}
+
+func TestSessionScopeFollowsRepoNotPath(t *testing.T) {
+	t.Parallel()
+
+	// Two checkouts of one project, in differently named directories
+	// and over different transports, share memory.
+	ssh := cloneWithOrigin(t, "crush", "git@github.com:charmbracelet/crush.git")
+	https := cloneWithOrigin(t, "crush-feature", "https://github.com/charmbracelet/crush")
+	for _, s := range []SessionStrategy{StrategyPerDirectory, StrategyPerRepo} {
+		require.Equal(t, keyFor(s, ssh, ""), keyFor(s, https, ""), s)
+	}
+
+	// Two unrelated projects that happen to share a directory name
+	// do not.
+	other := cloneWithOrigin(t, "crush", "git@github.com:someone/crush.git")
+	for _, s := range []SessionStrategy{StrategyPerDirectory, StrategyPerRepo} {
+		require.NotEqual(t, keyFor(s, ssh, ""), keyFor(s, other, ""), s)
+	}
+}
+
 func TestSessionStrategyPerDirectoryOutsideRepo(t *testing.T) {
 	t.Parallel()
 

@@ -177,17 +177,17 @@ func deriveScope(strategy SessionStrategy, workDir, crushSessionID string) strin
 		return dirScope(workDir)
 
 	case StrategyPerRepo:
-		if root := gitutil.RepoRoot(workDir); root != "" {
-			return filepath.Base(root)
+		if id, _ := gitutil.RepoIdentity(workDir); id != "" {
+			return id
 		}
 		return dirScope(workDir)
 
 	case StrategyGitBranch:
 		// jj keeps colocated repos detached, so scoping a detached HEAD
 		// by commit would start a new session on every commit.
-		if root := gitutil.RepoRoot(workDir); root != "" {
+		if id, root := gitutil.RepoIdentity(workDir); id != "" {
 			if branch := gitutil.CurrentBranch(root); branch != "" {
-				return filepath.Base(root) + ":" + branch
+				return id + ":" + branch
 			}
 		}
 		return dirScope(workDir)
@@ -201,8 +201,10 @@ func deriveScope(strategy SessionStrategy, workDir, crushSessionID string) strin
 }
 
 // dirScope renders a working directory as a scope. Paths inside a
-// repository are made relative to its root so the same project scopes
-// identically regardless of where it was cloned.
+// repository are named by the repository's identity plus the path from
+// its root, so every clone, worktree, and workspace of one project on
+// any machine scopes identically, and two unrelated projects that share
+// a directory name do not.
 func dirScope(workDir string) string {
 	if workDir == "" {
 		return "default"
@@ -211,13 +213,13 @@ func dirScope(workDir string) string {
 	if err != nil {
 		abs = workDir
 	}
-	root := gitutil.RepoRoot(abs)
-	if root == "" {
+	id, root := gitutil.RepoIdentity(abs)
+	if id == "" {
 		return abs
 	}
 	rel, err := filepath.Rel(root, abs)
 	if err != nil || rel == "." {
-		return filepath.Base(root)
+		return id
 	}
-	return filepath.Base(root) + ":" + filepath.ToSlash(rel)
+	return id + ":" + filepath.ToSlash(rel)
 }

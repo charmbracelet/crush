@@ -288,19 +288,45 @@ func Window(ctx context.Context, s string, limit int) string {
 	if !enabled(ctx) {
 		return s
 	}
-	if len(s) <= 2*(limit+windowSlack) {
+	n := WindowEndSize(limit)
+	if len(s) <= 2*n {
 		return Hide(ctx, s)
 	}
-	headEnd := lineEnd(s, limit+windowSlack)
-	tailStart := lineStart(s, len(s)-limit-windowSlack)
-	head, _ := hide(s[:headEnd])
-	tail, _ := hide(s[tailStart:])
+	head, tail, ok := WindowEnds(ctx, s[:n], s[len(s)-n:], limit)
+	if !ok {
+		return Hide(ctx, s)
+	}
+	return head + s[n:len(s)-n] + tail
+}
+
+// WindowEndSize is how many bytes at each end of s Window hides secrets
+// in. It hides all of an s up to twice that long.
+func WindowEndSize(limit int) int { return limit + windowSlack }
+
+// WindowEnds is Window for callers that never hold s whole. Given head and
+// tail, the first and last WindowEndSize(limit) bytes of an s longer than
+// twice that, Window(s) is h + s[len(head):len(s)-len(tail)] + t when ok,
+// each of h and t then at least limit bytes long. It is not ok when Window
+// hides s whole, which needs s whole, or when head or tail is the wrong
+// length.
+func WindowEnds(ctx context.Context, head, tail string, limit int) (h, t string, ok bool) {
+	n := WindowEndSize(limit)
+	if len(head) != n || len(tail) != n {
+		return "", "", false
+	}
+	if !enabled(ctx) {
+		return head, tail, true
+	}
+	headEnd := lineEnd(head, n)
+	tailStart := lineStart(tail, 0)
+	h, _ = hide(head[:headEnd])
+	t, _ = hide(tail[tailStart:])
 	// Placeholders shorter than their secrets pull raw text into the
 	// window; hide it all rather than keep any.
-	if len(head) < limit || len(tail) < limit {
-		return Hide(ctx, s)
+	if len(h) < limit || len(t) < limit {
+		return "", "", false
 	}
-	return head + s[headEnd:tailStart] + tail
+	return h + head[headEnd:], tail[:tailStart] + t, true
 }
 
 // lineEnd returns the end of the last whole line before i, or i when the

@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -20,6 +21,7 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/permission/testutil"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/stretchr/testify/require"
 )
 
@@ -449,4 +451,132 @@ func TestSniffImageMimeType(t *testing.T) {
 			require.Equal(t, tc.want, sniffImageMimeType(tc.data, tc.fallback))
 		})
 	}
+}
+
+func TestReadTextFileHidesSecretWindowHidesWithLineWhole(t *testing.T) {
+	t.Parallel()
+	password := strings.Repeat("Ab1(cD2)eF", 7000)
+	line := strings.Repeat("x", 1970) + `"password":"` + password + `"` + strings.Repeat("w", 150000) +
+		`"api_key":"` + strings.Repeat("Zq8wXk2p", 8300) + `"`
+	path := filepath.Join(t.TempDir(), "line")
+	require.NoError(t, os.WriteFile(path, []byte(line+"\n"), 0o600))
+	got, _, err := readTextFile(t.Context(), path, 0, 1, 0)
+	require.NoError(t, err)
+	require.NotContains(t, got, password[:10])
+	if !raceEnabled {
+		requireViewsLineAsBefore(t, line)
+	}
+}
+
+// windowAsBuilt is what readTextFile shows of line, built from what
+// readLineEnds keeps of it, and whether it can do so without reading the
+// line whole.
+func windowAsBuilt(t *testing.T, line string) (string, bool) {
+	t.Helper()
+	end := redact.WindowEndSize(MaxLineLength)
+	buf, _, cut, err := readLineEnds(bufio.NewReader(strings.NewReader(line+"\n")), nil, end)
+	require.NoError(t, err)
+	if cut {
+		require.Equal(t, line[:end], string(buf[:end]))
+		require.Equal(t, line[len(line)-end:], string(buf[end:]))
+	} else {
+		require.Equal(t, line, string(buf))
+	}
+	reread := false
+	got, err := shownLine(t.Context(), string(buf), cut, func() (string, error) {
+		reread = true
+		return line, nil
+	})
+	require.NoError(t, err)
+	return got, !reread
+}
+
+// viewed is what readTextFile keeps of a line Window returned.
+func viewed(s string) string {
+	if len(s) > MaxLineLength {
+		return strings.ToValidUTF8(s[:MaxLineLength], "") + "..."
+	}
+	return s
+}
+
+func TestWindowAsBuiltMatchesWholeLine(t *testing.T) {
+	t.Parallel()
+	tail := redact.WindowEndSize(MaxLineLength)
+	keep := 2 * tail
+	// Secrets across the cut at MaxLineLength, across the end of Window's
+	// head and the start of its tail, and in its tail.
+	sizes, ats, kinds := []int{keep + tail}, []int{MaxLineLength - 20}, byte(1)
+	if !testing.Short() && !raceEnabled {
+		sizes, ats, kinds = []int{keep + 1, keep + tail, 400_000}, []int{MaxLineLength - 20, tail - 30, -tail - 30}, 4
+	}
+	used, reread := 0, 0
+	for _, n := range sizes {
+		for _, at := range ats {
+			if at < 0 {
+				at += n
+			}
+			for kind := range kinds {
+				for _, tailSecret := range []bool{false, true} {
+					line := longLine(n, at, 70_000, kind, tailSecret)
+					got, ok := windowAsBuilt(t, line)
+					if !ok {
+						reread++
+						continue
+					}
+					used++
+					require.Equal(t, viewed(redact.Window(t.Context(), line, MaxLineLength)), got,
+						"n=%d at=%d kind=%d tail=%v", n, at, kind, tailSecret)
+				}
+			}
+		}
+	}
+	require.NotZero(t, used)
+	require.NotZero(t, reread)
+}
+
+func FuzzReadTextFileLongLine(f *testing.F) {
+	keep := 2 * redact.WindowEndSize(MaxLineLength)
+	f.Add(uint32(11), uint32(MaxLineLength-20), uint32(70_000), byte(0), true)
+	f.Add(uint32(keep/2+20), uint32(keep/2-30), uint32(40), byte(1), false)
+	f.Add(uint32(10), uint32(1970), uint32(70_000), byte(0), true)
+	f.Fuzz(func(t *testing.T, n, at, length uint32, kind byte, tailSecret bool) {
+		if raceEnabled {
+			t.Skip("too slow under the race detector")
+		}
+		// Lines from just short of the length readLineEnds cuts to a
+		// little over one end past it keep each run cheap.
+		size := keep - 10 + int(n%uint32(keep/2+4096))
+		line := longLine(size, int(at%uint32(size)), int(length%200_000), kind, tailSecret)
+		got, ok := windowAsBuilt(t, line)
+		if ok {
+			require.Equal(t, viewed(redact.Window(t.Context(), line, MaxLineLength)), got)
+		}
+		requireViewsLineAsBefore(t, line)
+	})
+}
+
+func TestReadTextFileMarksCutLineWhoseHeadJustFits(t *testing.T) {
+	t.Parallel()
+	end := redact.WindowEndSize(MaxLineLength)
+	// A password that shrinks the hidden head to exactly MaxLineLength,
+	// which still leaves the line longer than that.
+	line := func(n int) string {
+		password := strings.Repeat("Ab1(cD2)eF", n/10+1)[:n]
+		s := strings.Repeat("x", 100) + `"password":"` + password + `"`
+		return s + strings.Repeat("y", 3*end-len(s))
+	}
+	n := end - MaxLineLength
+	for range 5 {
+		n += len(redact.Hide(t.Context(), line(n)[:end])) - MaxLineLength
+	}
+	s := line(n)
+	require.Len(t, redact.Hide(t.Context(), s[:end]), MaxLineLength)
+	got, ok := windowAsBuilt(t, s)
+	require.True(t, ok)
+	require.True(t, strings.HasSuffix(got, "..."))
+	path := filepath.Join(t.TempDir(), "line")
+	require.NoError(t, os.WriteFile(path, []byte(s), 0o600))
+	got, _, err := readTextFile(t.Context(), path, 0, 1, 0)
+	require.NoError(t, err)
+	require.Equal(t, viewed(redact.Window(t.Context(), s, MaxLineLength)), got)
 }

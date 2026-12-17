@@ -361,9 +361,13 @@
       "reasoning": {
         "thinking": "toggleable",
         "effort_levels": [
+          { "value": "none", "display": "None" },
+          { "value": "minimal", "display": "Minimal" },
           { "value": "low", "display": "Low" },
           { "value": "medium", "display": "Medium" },
-          { "value": "high", "display": "High" }
+          { "value": "high", "display": "High" },
+          { "value": "xhigh", "display": "X-High" },
+          { "value": "max", "display": "Max" }
         ],
         "default_effort_level": "medium"
       },
@@ -375,7 +379,15 @@
       "pricing": { "input": 0.098, "output": 0.334, "cache_hit": 0.049 },
       "context_window": 256000,
       "default_max_tokens": 25600,
-      "reasoning": { "thinking": "toggleable" },
+      "reasoning": {
+        "thinking": "toggleable",
+        "effort_levels": [
+          { "value": "low", "display": "Low" },
+          { "value": "medium", "display": "Medium" },
+          { "value": "high", "display": "High" }
+        ],
+        "default_effort_level": "medium"
+      },
       "capabilities": { "vision": false, "audio": false }
     },
     {
@@ -399,7 +411,7 @@
     {
       "id": "ergo-1.0",
       "name": "Ergo 1.0",
-      "pricing": { "input": 1.1, "output": 3.25, "cache_hit": 0.035 },
+      "pricing": { "input": 1.2, "output": 3.6, "cache_hit": 0.06 },
       "context_window": 1048576,
       "default_max_tokens": 131072,
       "reasoning": {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"iter"
 	"log/slog"
 	"os/exec"
 	"path/filepath"
@@ -43,6 +44,7 @@ type Manager struct {
 	// startFailures counts initialize failures in a row per server.
 	startFailures *csync.Map[string, *atomic.Int32]
 	cfg           *config.ConfigStore
+	userConfigs   config.LSPs // keyed by the registered server name
 	manager       *powernapconfig.Manager
 	callback      func(name string, client *Client)
 	now           func() time.Time
@@ -54,18 +56,27 @@ func NewManager(cfg *config.ConfigStore) *Manager {
 	manager := powernapconfig.NewManager()
 	manager.LoadDefaults()
 
+	// Resolve command aliases against the untouched defaults. If both names
+	// are configured, the canonical entry wins, including when disabled.
+	configured := cfg.Config().LSP
+	userConfigs := make(config.LSPs, len(configured))
+	for name, clientConfig := range configured {
+		actualName := resolveServerName(manager, name)
+		if _, exists := configured[actualName]; actualName != name && exists {
+			continue
+		}
+		userConfigs[actualName] = clientConfig
+	}
+
 	// Merge user-configured LSPs into the manager.
-	for name, clientConfig := range cfg.Config().LSP {
+	for name, clientConfig := range userConfigs {
 		if clientConfig.Disabled {
 			slog.Debug("LSP disabled by user config", "name", name)
 			manager.RemoveServer(name)
 			continue
 		}
 
-		// HACK: the user might have the command name in their config instead
-		// of the actual name. Find and use the correct name.
-		actualName := resolveServerName(manager, name)
-		manager.AddServer(actualName, &powernapconfig.ServerConfig{
+		manager.AddServer(name, &powernapconfig.ServerConfig{
 			Command:     clientConfig.Command,
 			Args:        clientConfig.Args,
 			Environment: clientConfig.Env,
@@ -81,6 +92,7 @@ func NewManager(cfg *config.ConfigStore) *Manager {
 		unavailable:   csync.NewMap[string, time.Time](),
 		startFailures: csync.NewMap[string, *atomic.Int32](),
 		cfg:           cfg,
+		userConfigs:   userConfigs,
 		manager:       manager,
 		callback:      func(string, *Client) {}, // default no-op callback
 		now:           time.Now,
@@ -93,6 +105,18 @@ func (s *Manager) Clients() *csync.Map[string, *Client] {
 	return s.clients
 }
 
+// ConfiguredServers iterates over the canonical names of configured servers
+// and whether each is disabled.
+func (s *Manager) ConfiguredServers() iter.Seq2[string, bool] {
+	return func(yield func(name string, disabled bool) bool) {
+		for name, cfg := range s.userConfigs {
+			if !yield(name, cfg.Disabled) {
+				return
+			}
+		}
+	}
+}
+
 // SetCallback sets a callback that is invoked when a new LSP
 // client is successfully started. This allows the coordinator to add LSP tools.
 func (s *Manager) SetCallback(cb func(name string, client *Client)) {
@@ -103,9 +127,8 @@ func (s *Manager) SetCallback(cb func(name string, client *Client)) {
 // starting them. Servers start on demand via Start().
 func (s *Manager) TrackConfigured(ctx context.Context) {
 	var wg sync.WaitGroup
-	servers := s.manager.GetServers()
-	for name := range servers {
-		if !s.isUserConfigured(name) {
+	for name, cfg := range s.userConfigs {
+		if cfg.Disabled {
 			continue
 		}
 		wg.Go(func() {
@@ -177,18 +200,15 @@ var skipAutoStartCommands = map[string]bool{
 }
 
 func (s *Manager) startServer(name, filepath string, server *powernapconfig.ServerConfig) {
-	var (
-		isUserConfigured = s.isUserConfigured(name)
-		autoLSP          = s.cfg.Config().Options.AutoLSP
-	)
+	cfg, isUserConfigured := s.userConfigs[name]
+	autoLSP := s.cfg.Config().Options.AutoLSP
 	if !isUserConfigured && autoLSP != nil && !*autoLSP {
 		slog.Debug("Auto-start LSP disabled", "name", name)
 		return
 	}
 
-	cfg := s.buildConfig(name, server)
-	if cfg.Disabled {
-		return
+	if !isUserConfigured {
+		cfg = defaultLSPConfig(server)
 	}
 
 	if client, ok := s.clients.Get(name); ok {
@@ -318,11 +338,6 @@ func (s *Manager) canAutoStart(
 	return true
 }
 
-func (s *Manager) isUserConfigured(name string) bool {
-	cfg, ok := s.cfg.Config().LSP[name]
-	return ok && !cfg.Disabled
-}
-
 func (s *Manager) recentlyUnavailable(name string) bool {
 	retryAt, exists := s.unavailable.Get(name)
 	if !exists {
@@ -370,8 +385,8 @@ func (s *Manager) ResetUnavailable(name string) {
 	s.startFailures.Reset(map[string]*atomic.Int32{})
 }
 
-func (s *Manager) buildConfig(name string, server *powernapconfig.ServerConfig) config.LSPConfig {
-	cfg := config.LSPConfig{
+func defaultLSPConfig(server *powernapconfig.ServerConfig) config.LSPConfig {
+	return config.LSPConfig{
 		Command:     server.Command,
 		Args:        server.Args,
 		Env:         server.Environment,
@@ -380,22 +395,19 @@ func (s *Manager) buildConfig(name string, server *powernapconfig.ServerConfig) 
 		InitOptions: server.InitOptions,
 		Options:     server.Settings,
 	}
-	if userCfg, ok := s.cfg.Config().LSP[name]; ok {
-		cfg.Timeout = userCfg.Timeout
-	}
-	return cfg
 }
 
 func resolveServerName(manager *powernapconfig.Manager, name string) string {
 	if _, ok := manager.GetServer(name); ok {
 		return name
 	}
+	var canonical string
 	for sname, server := range manager.GetServers() {
-		if server.Command == name {
-			return sname
+		if server.Command == name && (canonical == "" || sname < canonical) {
+			canonical = sname
 		}
 	}
-	return name
+	return cmp.Or(canonical, name)
 }
 
 func handlesFiletype(sname string, fileTypes []string, filePath string) bool {

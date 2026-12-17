@@ -187,25 +187,31 @@ func TestCrushInfo_DisabledProvidersOmitted(t *testing.T) {
 func TestCrushInfo_LSPStates(t *testing.T) {
 	t.Parallel()
 
-	mgr := lsp.NewManager(config.NewTestStore(&config.Config{
+	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
-	}))
+		LSP: config.LSPs{
+			"deno": {Command: "deno"},
+			"dart": {Disabled: true},
+		},
+	})
+	mgr := lsp.NewManager(cfg)
 	readyClient := &lsp.Client{}
 	readyClient.SetServerState(lsp.StateReady)
-	mgr.Clients().Set("gopls", readyClient)
+	mgr.Clients().Set("denols", readyClient)
 
 	errorClient := &lsp.Client{}
 	errorClient.SetServerState(lsp.StateError)
 	mgr.Clients().Set("pyright", errorClient)
 
-	cfg := config.NewTestStore(&config.Config{Providers: csync.NewMap[string, config.ProviderConfig]()})
 	output := buildCrushInfo(t.Context(), cfg, mgr, nil, nil, nil)
 	require.Contains(t, output, "[lsp]")
-	require.Contains(t, output, "gopls = ready")
+	require.Contains(t, output, "denols = ready")
 	require.Contains(t, output, "pyright = error")
-	goplsIdx := strings.Index(output, "gopls = ready")
+	denoIdx := strings.Index(output, "denols = ready")
 	pyrightIdx := strings.Index(output, "pyright = error")
-	require.Less(t, goplsIdx, pyrightIdx, "gopls should appear before pyright")
+	require.Less(t, denoIdx, pyrightIdx, "denols should appear before pyright")
+	require.Contains(t, output, "[lsp_configured]\ndartls = disabled\n\n")
+	require.NotContains(t, output, "not_started")
 }
 
 func TestCrushInfo_MCPStates(t *testing.T) {

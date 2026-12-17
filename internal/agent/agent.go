@@ -1017,21 +1017,14 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			spillDir = opts.DataDirectory
 		}
 	}
-	var instructions strings.Builder
-
-	for _, server := range mcp.GetStates() {
+	serverInstructions := make(map[string]string)
+	for name, server := range mcp.GetStates() {
 		if server.State != mcp.StateConnected {
 			continue
 		}
-		if s := server.Client.InitializeResult().Instructions; s != "" {
-			instructions.WriteString(s)
-			instructions.WriteString("\n\n")
-		}
+		serverInstructions[name] = server.Client.InitializeResult().Instructions
 	}
-
-	if s := instructions.String(); s != "" {
-		systemPrompt += "\n\n<mcp-instructions>\n" + s + "\n</mcp-instructions>"
-	}
+	systemPrompt += mcpInstructions(serverInstructions)
 
 	agentTools = markLastToolForCache(capToolResults(agentTools, spillDir), a.getCacheControlOptions())
 
@@ -2335,6 +2328,24 @@ If you are working on tasks that would benefit from a todo list please use the "
 If not, please feel free to ignore. Again do not mention this message to the user.`,
 		),
 	)}
+}
+
+// mcpInstructions renders the per-server MCP instructions block appended to
+// the system prompt. Servers are visited in name order because map order is
+// random per call, and any change to the system prompt busts the provider's
+// prompt cache.
+func mcpInstructions(byServer map[string]string) string {
+	var b strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(byServer)) {
+		if s := byServer[name]; s != "" {
+			b.WriteString(s)
+			b.WriteString("\n\n")
+		}
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return "\n\n<mcp-instructions>\n" + b.String() + "\n</mcp-instructions>"
 }
 
 func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, supportsAudio bool, attachments ...message.Attachment) ([]fantasy.Message, []fantasy.FilePart) {

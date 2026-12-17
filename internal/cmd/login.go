@@ -63,9 +63,12 @@ var loginCmd = &cobra.Command{
 		}
 		defer cleanup()
 
-		// The sign-in TUI shows key hints too, so it honors the same option
+		// The sign-in TUI shows key hints too, so it honors the same options
 		// as the main one.
 		keyhint.Configure(ws.Config())
+		if err := loadKeybinds(ws); err != nil {
+			return err
+		}
 
 		provider := "hyper"
 		if len(args) > 0 {

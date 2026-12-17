@@ -18,6 +18,7 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/hooks"
+	"github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/oauth/copilot"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -1186,6 +1187,11 @@ type Config struct {
 
 	// Env is a map of environment variables set on startup.
 	Env map[string]string `json:"env,omitempty" jsonschema:"description=Environment variables to set on startup"`
+
+	// Keybinds rebinds keys. A bare action such as "accept" rebinds it
+	// everywhere; "category.action" such as "models.accept" overrides it in
+	// one place. "none" unbinds.
+	Keybinds map[string]keybinds.Keys `json:"keybinds,omitempty" jsonschema:"description=Keybind overrides by action (everywhere) or category.action (one place); a key, a list of keys, or none to unbind"`
 
 	Agents map[string]Agent `json:"-"`
 }

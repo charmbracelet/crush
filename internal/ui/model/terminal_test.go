@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/terminal"
@@ -1083,4 +1084,24 @@ func TestTerminalTakesWheelOverDetailsOverlay(t *testing.T) {
 		DeltaY: 1,
 	})
 	requireScreenCount(t, session, "[<65;", 1, "the wheel reaches the terminal")
+}
+
+func TestFullscreenTerminalTakesWheelOverInlineEditor(t *testing.T) {
+	u, session := newEchoTerminalUI(t)
+	u.activeInline = dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+		ID: "answer", Type: question.TypeFreeText, Text: "Answer",
+		Description: strings.Repeat("Question context.  \n", 40),
+	}}})
+	u.header = newHeader(u.com)
+	u.setTerminalFullscreen(true)
+	u.updateLayoutAndSize()
+	u.drawTerminal(uv.NewScreenBuffer(u.width, u.height))
+	at := u.layout.editor.Min.Add(image.Pt(1, 1))
+	require.True(t, at.In(u.layout.editor), "the inline form must have an editor area")
+
+	_, _ = u.Update(common.CoalescedWheelMsg{
+		Mouse:  tea.Mouse{X: at.X, Y: at.Y, Button: tea.MouseWheelDown},
+		DeltaY: 1,
+	})
+	requireScreenCount(t, session, "[<65;", 1, "the wheel reaches the terminal over the hidden form")
 }

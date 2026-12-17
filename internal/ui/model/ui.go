@@ -1862,6 +1862,14 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case common.CoalescedWheelMsg:
+		// Pass wheel events to the docked terminal when they land in its
+		// panel so full-screen programs scroll; elsewhere they scroll the
+		// chat behind it. A full-screen terminal covers the editor, so it
+		// goes first, as it does for clicks.
+		if m.terminalTakesMouse(image.Pt(msg.Mouse.X, msg.Mouse.Y), false) {
+			return m, tea.Batch(append(cmds, m.handleTerminalMsg(msg))...)
+		}
+
 		if m.detailsCover(msg.Mouse.X, msg.Mouse.Y) {
 			break
 		}
@@ -1874,13 +1882,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				we.HandleWheel(msg.DeltaX, msg.DeltaY)
 				return m, tea.Batch(cmds...)
 			}
-		}
-
-		// Pass wheel events to the docked terminal when they land in its
-		// panel so full-screen programs scroll; elsewhere they scroll the
-		// chat behind it.
-		if m.terminalTakesMouse(image.Pt(msg.Mouse.X, msg.Mouse.Y), false) {
-			return m, tea.Batch(append(cmds, m.handleTerminalMsg(msg))...)
 		}
 
 		// Otherwise handle mouse wheel for chat. The coalesced delta is
@@ -2553,11 +2554,9 @@ func (m *UI) countLiveBangRun(sessionID, command string) {
 }
 
 // detailsCover reports whether the compact details overlay hides the point.
-// The interactive terminal draws over the overlay, so it keeps its panel.
+// Callers check the terminal first, since it draws over the overlay.
 func (m *UI) detailsCover(x, y int) bool {
-	pt := image.Pt(x, y)
-	return m.isCompact && m.detailsOpen && pt.In(m.detailsDrawn) &&
-		!m.terminalTakesMouse(pt, false)
+	return m.isCompact && m.detailsOpen && image.Pt(x, y).In(m.detailsDrawn)
 }
 
 func (m *UI) handleClickFocus(msg tea.MouseClickMsg) (cmd tea.Cmd) {

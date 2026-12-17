@@ -2,6 +2,8 @@ package tools
 
 import (
 	"bufio"
+	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -10,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -156,6 +159,65 @@ func TestSearchFilesWithRegexMatchesBefore(t *testing.T) {
 	}
 }
 
+// addLineBefore is addLine as it was before it skipped lines that are not
+// matches without decoding them.
+func (c *ripgrepCollector) addLineBefore(line []byte) {
+	if len(line) == 0 {
+		return
+	}
+	var match ripgrepMatch
+	if err := json.Unmarshal(line, &match); err != nil {
+		return
+	}
+	if match.Type != "match" || len(match.Data.Submatches) == 0 {
+		return
+	}
+	c.add(grepMatch{
+		path:     match.Data.Path.Text,
+		lineNum:  match.Data.LineNumber,
+		charNum:  match.Data.Submatches[0].Start + 1,
+		lineText: truncateGrepLine(strings.TrimSpace(match.Data.Lines.Text)),
+	})
+}
+
+// rgStream is ripgrep --json output as ripgrep writes it, for files
+// files with perFile matches each, and with context lines when asked.
+func rgStream(files, perFile int, context bool) []string {
+	var lines []string
+	for f := range files {
+		path := fmt.Sprintf("internal/pkg%d/file%d.go", f%7, f)
+		lines = append(lines, fmt.Sprintf(`{"type":"begin","data":{"path":{"text":%q}}}`, path))
+		for m := range perFile {
+			if context {
+				lines = append(lines, fmt.Sprintf(`{"type":"context","data":{"path":{"text":%q},"lines":{"text":"\t// \"type\":\"match\" in a comment\n"},"line_number":%d,"absolute_offset":0,"submatches":[]}}`, path, m*10+1))
+			}
+			lines = append(lines, fmt.Sprintf(`{"type":"match","data":{"path":{"text":%q},"lines":{"text":"\tif err != nil { return fmt.Errorf(\"x: %%w\", err) } // %d\n"},"line_number":%d,"absolute_offset":%d,"submatches":[{"match":{"text":"err"},"start":4,"end":7}]}}`, path, m, m*10+2, m*300))
+		}
+		lines = append(lines, fmt.Sprintf(`{"type":"end","data":{"path":{"text":%q},"binary_offset":null,"stats":{"elapsed":{"secs":0,"nanos":30000,"human":"0.000030s"},"searches":1,"searches_with_match":1,"bytes_searched":6362,"bytes_printed":903,"matched_lines":%d,"matches":%d}}}`, path, perFile, perFile))
+	}
+	lines = append(lines, `{"data":{"elapsed_total":{"human":"0.022326s","nanos":22326459,"secs":0},"stats":{"bytes_printed":903,"bytes_searched":13597308,"elapsed":{"human":"0.040265s","nanos":40264634,"secs":0},"matched_lines":3,"matches":3,"searches":1805,"searches_with_match":1}},"type":"summary"}`)
+	// Map-ordered output, as encoding/json writes it, and junk.
+	lines = append(lines, `{"data":{"path":{"text":"z.go"},"lines":{"text":"err\n"},"line_number":1,"submatches":[{"start":0}]},"type":"match"}`, `not json "type":"match"`, "")
+	return lines
+}
+
+func TestRipgrepCollectorAddLineMatchesBefore(t *testing.T) {
+	t.Parallel()
+	stat := func(string) (os.FileInfo, error) { return fakeFileInfo{modTime: time.Unix(1, 0)}, nil }
+	for _, limit := range []int{1, 100, 100_000} {
+		before, after := newRipgrepCollector(limit, stat), newRipgrepCollector(limit, stat)
+		for _, line := range rgStream(300, 30, true) {
+			before.addLineBefore([]byte(line))
+			after.addLine([]byte(line))
+		}
+		wantMatches, wantTrunc := before.results()
+		gotMatches, gotTrunc := after.results()
+		require.Equal(t, wantTrunc, gotTrunc)
+		require.Equal(t, wantMatches, gotMatches)
+		require.Equal(t, before.total, after.total)
+	}
+}
+
 func BenchmarkGrepFallback(b *testing.B) {
 	for _, c := range []struct{ name, pattern, include string }{
 		{"repo_rare", "maxRipgrepJSONLine", ""},
@@ -165,6 +227,30 @@ func BenchmarkGrepFallback(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				if _, err := searchFilesWithRegex(c.pattern, "../../..", c.include); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkRipgrepCollector(b *testing.B) {
+	stat := func(string) (os.FileInfo, error) { return fakeFileInfo{modTime: time.Unix(1, 0)}, nil }
+	for _, c := range []struct {
+		name           string
+		files, perFile int
+	}{
+		// The shape of ripgrep's output for "err" and for a rare word
+		// across this repository: a begin and an end line per file.
+		{"many_matches", 1000, 22},
+		{"few_matches", 2000, 1},
+	} {
+		stream := []byte(strings.Join(rgStream(c.files, c.perFile, false), "\n") + "\n")
+		b.Run(c.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				col := newRipgrepCollector(100, stat)
+				if err := col.readFrom(strings.NewReader(string(stream))); err != nil {
 					b.Fatal(err)
 				}
 			}

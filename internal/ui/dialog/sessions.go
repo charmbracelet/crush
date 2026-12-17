@@ -234,6 +234,19 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 		}
 	case tea.MouseClickMsg:
 		return s.handleMouseClick(msg)
+	case tea.PasteMsg:
+		// Pasting only lands in the rename input; outside rename mode the
+		// paste is not this dialog's to handle.
+		if s.sessionsMode != sessionsModeUpdating {
+			break
+		}
+		item := s.list.SelectedItem()
+		if item == nil {
+			return nil
+		}
+		if sessionItem, ok := item.(*SessionItem); ok {
+			return sessionItem.HandleInput(msg)
+		}
 	}
 	return nil
 }

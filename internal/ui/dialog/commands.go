@@ -24,6 +24,11 @@ const commandInfoMaxPercent = 25
 // CommandsID is the identifier for the commands dialog.
 const CommandsID = "commands"
 
+// menuLevel captures the parent state when navigating into a sub-menu.
+type menuLevel struct {
+	items []list.Item
+}
+
 // CommandType represents the type of commands being displayed.
 type CommandType uint
 
@@ -54,6 +59,7 @@ type Commands struct {
 		Previous,
 		Tab,
 		ShiftTab,
+		Back,
 		Close key.Binding
 	}
 
@@ -85,6 +91,9 @@ type Commands struct {
 
 	dockerMCPAvailable     *bool
 	dockerMCPCheckInFlight bool
+
+	menuStack  []menuLevel
+	breadcrumb []string
 }
 
 var _ Dialog = (*Commands)(nil)
@@ -140,6 +149,10 @@ func NewCommands(com *common.Common, sessionID string, hasSession, hasTodos, has
 		key.WithKeys("shift+tab"),
 		key.WithHelp("shift+tab", "switch selection prev"),
 	)
+	c.keyMap.Back = key.NewBinding(
+		key.WithKeys("backspace", "alt+left"),
+		key.WithHelp("backspace", "back"),
+	)
 	c.keyMap.Close = CloseKey
 	c.syncTabKeys()
 
@@ -182,7 +195,18 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
 	case tea.KeyPressMsg:
 		switch {
 		case key.Matches(msg, c.keyMap.Close):
+			if c.inSubMenu() {
+				c.popMenu()
+				return nil
+			}
 			return ActionClose{}
+		case key.Matches(msg, c.keyMap.Back) && c.inSubMenu():
+			// Backspace pops out of a sub-menu, but only while in one. At the
+			// top level it must fall through to the input so it can edit the
+			// type-ahead filter (otherwise the case swallows it and backspace
+			// does nothing).
+			c.popMenu()
+			return nil
 		case key.Matches(msg, c.keyMap.Previous):
 			c.list.Focus()
 			if c.list.IsSelectedFirst() {
@@ -202,20 +226,32 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
 		case key.Matches(msg, c.keyMap.Select):
 			if selectedItem := c.list.SelectedItem(); selectedItem != nil {
 				if item, ok := selectedItem.(*CommandItem); ok && item != nil {
+					if item.HasChildren() {
+						c.pushMenu(item)
+						return nil
+					}
 					return item.Action()
 				}
 			}
 		case key.Matches(msg, c.keyMap.Tab):
-			c.selected = c.nextCommandType()
-			c.setCommandItems(c.selected)
+			if !c.inSubMenu() {
+				c.selected = c.nextCommandType()
+				c.setCommandItems(c.selected)
+			}
 		case key.Matches(msg, c.keyMap.ShiftTab):
-			c.selected = c.previousCommandType()
-			c.setCommandItems(c.selected)
+			if !c.inSubMenu() {
+				c.selected = c.previousCommandType()
+				c.setCommandItems(c.selected)
+			}
 		default:
 			var cmd tea.Cmd
 			for _, item := range c.list.FilteredItems() {
 				if item, ok := item.(*CommandItem); ok && item != nil {
 					if msg.String() == item.Shortcut() {
+						if item.HasChildren() {
+							c.pushMenu(item)
+							return nil
+						}
 						return item.Action()
 					}
 				}
@@ -283,15 +319,21 @@ func commandsRadioView(sty *styles.Styles, selected CommandType, hasUserCmds boo
 // Draw implements [Dialog].
 func (c *Commands) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := c.com.Styles
-	if area.Dx() != c.windowWidth && c.selected == SystemCommands {
+	// A sub-menu is left alone: its items are fixed, and its parent list is
+	// rebuilt when popping back to it.
+	if area.Dx() != c.windowWidth && c.selected == SystemCommands && !c.inSubMenu() {
 		c.windowWidth = area.Dx()
 		// Some items depend on the window width (e.g. toggle sidebar).
 		c.rebuildCommandItems()
 	}
 
 	f := newPickerFrame(t, area, defaultDialogMaxWidth, defaultDialogHeight, &c.input, &c.help, c)
-	f.Title = "Commands"
-	f.TitleInfo = commandsRadioView(t, c.selected, len(c.customCommands) > 0, len(c.mcpPrompts) > 0)
+	if c.inSubMenu() {
+		f.Title = "Commands ▸ " + strings.Join(c.breadcrumb, " ▸ ")
+	} else {
+		f.Title = "Commands"
+		f.TitleInfo = commandsRadioView(t, c.selected, len(c.customCommands) > 0, len(c.mcpPrompts) > 0)
+	}
 	if c.loading {
 		f.Help = t.Dialog.HelpView.Width(f.innerWidth).Render(c.spinner.View() + " Generating Prompt...")
 	}
@@ -308,7 +350,12 @@ func (c *Commands) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 // ShortHelp implements [help.KeyMap].
 func (c *Commands) ShortHelp() []key.Binding {
-	return dialogHelp(c.keyMap.Select, c.keyMap.Close, c.keyMap.UpDown, c.keyMap.Tab)
+	rest := c.keyMap.Tab
+	if c.inSubMenu() {
+		// Inside a sub-menu, back is the way to the level above it.
+		rest = c.keyMap.Back
+	}
+	return dialogHelp(c.keyMap.Select, c.keyMap.Close, c.keyMap.UpDown, rest)
 }
 
 // hasCommandTypes reports whether there is more than one list of commands
@@ -377,6 +424,65 @@ func (c *Commands) previousCommandType() CommandType {
 	}
 }
 
+// inSubMenu reports whether the dialog is currently inside a sub-menu.
+func (c *Commands) inSubMenu() bool {
+	return len(c.menuStack) > 0
+}
+
+// pushMenu saves the current list state and navigates into a sub-menu.
+func (c *Commands) pushMenu(parent *CommandItem) {
+	// Clear any active filter before snapshotting so we save the FULL parent
+	// list, not just the currently-matched subset. Otherwise popping back would
+	// drop every top-level item that didn't match the filter that was active
+	// when the user entered the sub-menu.
+	c.input.SetValue("")
+	c.list.SetFilter("")
+
+	// Save the full parent list, with the filter cleared.
+	c.menuStack = append(c.menuStack, menuLevel{
+		items: append([]list.Item(nil), c.list.FilteredItems()...),
+	})
+	c.breadcrumb = append(c.breadcrumb, parent.title)
+
+	children := make([]list.FilterableItem, len(parent.children))
+	for i, child := range parent.children {
+		children[i] = child
+	}
+	c.list.SetItems(children...)
+	c.list.SetFilter("")
+	c.list.ScrollToTop()
+	c.list.SetSelected(0)
+	c.input.SetValue("")
+}
+
+// popMenu restores the previous menu level from the stack.
+func (c *Commands) popMenu() {
+	if len(c.menuStack) == 0 {
+		return
+	}
+	level := c.menuStack[len(c.menuStack)-1]
+	c.menuStack = c.menuStack[:len(c.menuStack)-1]
+	c.breadcrumb = c.breadcrumb[:len(c.breadcrumb)-1]
+
+	// Restore items by re-setting them as FilterableItems.
+	fitems := make([]list.FilterableItem, 0, len(level.items))
+	for _, item := range level.items {
+		if fi, ok := item.(list.FilterableItem); ok {
+			fitems = append(fitems, fi)
+		}
+	}
+	c.list.SetItems(fitems...)
+	c.list.SetFilter("")
+	c.list.ScrollToTop()
+	c.list.SetSelected(0)
+	c.input.SetValue("")
+	if !c.inSubMenu() && c.selected == SystemCommands {
+		// The restored list may predate a resize; 0 makes the next draw
+		// rebuild it for the current width.
+		c.windowWidth = 0
+	}
+}
+
 // setCommandItems sets the command items based on the specified command type.
 func (c *Commands) setCommandItems(commandType CommandType) {
 	c.selected = commandType
@@ -427,8 +533,12 @@ func (c *Commands) setCommandItems(commandType CommandType) {
 
 // rebuildCommandItems refreshes the current list's items (some depend on
 // the window width or on background checks) while keeping the typed filter
-// and the selected command, so the rebuild is invisible to the user.
+// and the selected command, so the rebuild is invisible to the user. It
+// rebuilds the top level, leaving any sub-menu, because the sub-menu's items
+// are fixed by their parent.
 func (c *Commands) rebuildCommandItems() {
+	c.menuStack = nil
+	c.breadcrumb = nil
 	var prevID string
 	if item, ok := c.list.SelectedItem().(*CommandItem); ok && item != nil {
 		prevID = item.id

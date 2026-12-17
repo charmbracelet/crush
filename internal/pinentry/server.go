@@ -28,7 +28,10 @@ const (
 type socketRequest struct {
 	Op      socketOp      `json:"op,omitempty"`
 	Request PromptRequest `json:"request"`
-	// Key and Secret carry GPG's verdict on a credential.
+	// Scope is the wrapper's credprompt.ScopeEnv, naming the asking app.
+	Scope string `json:"scope,omitempty"`
+	// Key and Secret carry GPG's verdict on a credential. Key is the
+	// runner's scopedCacheKey, so verdicts stay within the asking app.
 	Key    string `json:"key,omitempty"`
 	Secret string `json:"secret,omitempty"`
 }
@@ -176,16 +179,16 @@ func handleConnection(ctx context.Context, conn net.Conn) {
 	case opForget:
 		hostCache().forget(ctx, req.Key)
 	case opPrompt:
-		resp = servePrompt(ctx, conn, req.Request)
+		resp = servePrompt(ctx, conn, req.Scope, req.Request)
 	default:
 		resp.Error = fmt.Sprintf("pinentry: unknown socket op %q", req.Op)
 	}
 	_ = json.NewEncoder(conn).Encode(resp)
 }
 
-// servePrompt blocks on the prompt service until the user answers or
-// the wrapper hangs up.
-func servePrompt(ctx context.Context, conn net.Conn, req PromptRequest) socketResponse {
+// servePrompt blocks on scope's prompt service until the user answers
+// or the wrapper hangs up.
+func servePrompt(ctx context.Context, conn net.Conn, scope string, req PromptRequest) socketResponse {
 	// Bound the wait so a stuck gpg cannot hold the socket forever.
 	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
@@ -204,7 +207,7 @@ func servePrompt(ctx context.Context, conn net.Conn, req PromptRequest) socketRe
 		}
 	}()
 
-	secret, err := hostPrompt(reqCtx, req)
+	secret, err := hostPrompt(reqCtx, scope, req)
 
 	resp := socketResponse{Secret: secret, Cancelled: errors.Is(err, ErrCancelled)}
 	if err != nil && !errors.Is(err, ErrCancelled) {
@@ -216,18 +219,18 @@ func servePrompt(ctx context.Context, conn net.Conn, req PromptRequest) socketRe
 // socketPrompter asks the Crush process hosting socketPath for the
 // credential; the git gpg wrapper cannot reach the prompt service.
 func socketPrompter(socketPath string) Prompter {
-	return func(ctx context.Context, req PromptRequest) (string, error) {
-		return AskCredentialOverSocket(ctx, socketPath, req)
+	return func(ctx context.Context, scope string, req PromptRequest) (string, error) {
+		return AskCredentialOverSocket(ctx, socketPath, scope, req)
 	}
 }
 
-// AskCredentialOverSocket sends a single prompt request to the host
-// socket and returns the secret.
-func AskCredentialOverSocket(ctx context.Context, socketPath string, req PromptRequest) (string, error) {
+// AskCredentialOverSocket sends a single prompt request, tagged with the
+// GPG command's scope, to the host socket and returns the secret.
+func AskCredentialOverSocket(ctx context.Context, socketPath, scope string, req PromptRequest) (string, error) {
 	if req.ID == "" {
 		req.ID = uuid.New().String()
 	}
-	resp, err := roundTrip(ctx, socketPath, socketRequest{Request: req})
+	resp, err := roundTrip(ctx, socketPath, socketRequest{Request: req, Scope: scope})
 	switch {
 	case err != nil:
 		return "", err

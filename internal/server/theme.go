@@ -91,3 +91,17 @@ func (c *controllerV1) replayClientSessions(w http.ResponseWriter, r *http.Reque
 	}
 	return nil
 }
+
+// replayCredentialPrompts sends a newly attached client the ssh and gpg prompts it missed.
+func (c *controllerV1) replayCredentialPrompts(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, workspaceID string) error {
+	events, err := c.backend.PendingCredentialPrompts(workspaceID)
+	if err != nil {
+		return nil
+	}
+	for _, ev := range events {
+		if err := c.writeEvent(w, r, flusher, ev); err != nil {
+			return err
+		}
+	}
+	return nil
+}

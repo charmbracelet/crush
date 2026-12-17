@@ -413,8 +413,8 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 	if params.RunInBackground {
 		startTime := time.Now()
 		bgManager := shell.GetBackgroundShellManager()
-		// Use background context so it continues after tool returns
-		bgShell, err := bgManager.Start(context.Background(), scope, shellOpts, params.Command, params.Description, maxBackgroundJobs)
+		// Detach from the call's cancellation but keep its values, such as the shell env.
+		bgShell, err := bgManager.Start(context.WithoutCancel(ctx), scope, shellOpts, params.Command, params.Description, maxBackgroundJobs)
 		if err != nil {
 			return fantasy.NewTextErrorResponse("Failed to start background shell: " + err.Error()), nil
 		}
@@ -473,7 +473,7 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 
 	// Start with detached context so it can survive if moved to background
 	bgManager := shell.GetBackgroundShellManager()
-	bgShell, err := bgManager.Start(context.Background(), scope, shellOpts, params.Command, params.Description, maxBackgroundJobs)
+	bgShell, err := bgManager.Start(context.WithoutCancel(ctx), scope, shellOpts, params.Command, params.Description, maxBackgroundJobs)
 	if err != nil {
 		return fantasy.NewTextErrorResponse("Failed to start shell: " + err.Error()), nil
 	}

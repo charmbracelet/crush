@@ -183,6 +183,7 @@ type coordinator struct {
 	toolProgress pubsub.Publisher[tools.ToolProgress]
 	interactive  bool
 	shellOwner   any
+	shellEnv     []string
 	roots        *session.Roots
 	ledger       ledger.Service
 
@@ -295,6 +296,8 @@ type CoordinatorOptions struct {
 	// Ledger persists session memory. Nil disables observation and leaves
 	// compaction summarizing with a model, which is the default.
 	Ledger ledger.Service
+	// ShellEnv overrides the environment of every command the agents' tools run.
+	ShellEnv []string
 }
 
 func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, error) {
@@ -327,6 +330,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		interactive:     opts.Interactive,
 		hookRunner:      opts.HookRunner,
 		shellOwner:      opts.ShellOwner,
+		shellEnv:        opts.ShellEnv,
 		roots:           cmp.Or(opts.SessionRoots, new(session.Roots)),
 		dispatched:      csync.NewMap[string, *dispatchedAgent](),
 		backgroundAfter: subAgentBackgroundAfter,
@@ -1110,6 +1114,7 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		Notify:                 c.notify,
 		RunComplete:            c.completionPublisher(agent.ID),
 		Hooks:                  c.hookRunner,
+		ShellEnv:               c.shellEnv,
 		titles:                 &c.titles,
 		Ledger:                 c.ledger,
 		ObserveMemory:          c.observesMemory(isSubAgent),

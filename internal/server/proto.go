@@ -264,6 +264,10 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 		writeFailed(err)
 		return
 	}
+	if err := c.replayCredentialPrompts(w, r, flusher, id); err != nil {
+		writeFailed(err)
+		return
+	}
 
 	for {
 		select {

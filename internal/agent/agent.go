@@ -52,6 +52,7 @@ import (
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/charmbracelet/x/ansi"
@@ -283,6 +284,8 @@ type sessionAgent struct {
 	notify      pubsub.Publisher[notify.Notification]
 	runComplete pubsub.Publisher[notify.RunComplete]
 	hooks       *hooks.Runner
+	// shellEnv is applied per run, as dispatched runs start from a fresh context.
+	shellEnv []string
 	// ledger is the session memory store; nil when observation is off.
 	ledger        ledger.Service
 	observeMemory bool
@@ -367,6 +370,8 @@ type SessionAgentOptions struct {
 	ObserveMemory bool
 	// Hooks runs lifecycle hooks for turns and compaction. Nil runs none.
 	Hooks *hooks.Runner
+	// ShellEnv overrides the environment of every command the agent's tools run.
+	ShellEnv []string
 	// titles is shared by a coordinator's agents so one drain covers all.
 	titles *titleTracker
 }
@@ -389,6 +394,7 @@ func NewSessionAgent(
 		notify:                 opts.Notify,
 		runComplete:            opts.RunComplete,
 		hooks:                  opts.Hooks,
+		shellEnv:               opts.ShellEnv,
 		ledger:                 opts.Ledger,
 		observeMemory:          opts.ObserveMemory,
 		messageQueue:           csync.NewMap[string, []SessionAgentCall](),
@@ -928,6 +934,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// is not lost.
 	runCtx := context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
 	runCtx = withRefusalRetries(runCtx, refusalRetriesPerTurn)
+	runCtx = shell.WithEnv(runCtx, a.shellEnv...)
 	genCtx, cancel = context.WithCancel(runCtx)
 	ac := &activeCancel{cancel: cancel}
 	a.activeRequests.Set(call.SessionID, ac)

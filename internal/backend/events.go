@@ -12,9 +12,11 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/pinentry"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/sshaskpass"
 )
 
 // SubscribeClientSessions returns a per-caller channel of the session
@@ -97,6 +99,38 @@ func scopePermissionPrompts(ws *Workspace) {
 		root, _ := rootSessionID(ctx, ws, sessionID)
 		return root
 	})
+}
+
+// credentialPrompts returns the workspace's ssh and gpg prompt services, nil without an app.
+func (ws *Workspace) credentialPrompts() (*sshaskpass.Prompts, *pinentry.Prompts) {
+	if ws.App == nil {
+		return nil, nil
+	}
+	return ws.SSHPrompts, ws.PinentryPrompts
+}
+
+// scopeCredentialPrompts makes the workspace's credential prompts fail fast unless a TUI is attached.
+func scopeCredentialPrompts(ws *Workspace) {
+	ssh, gpg := ws.credentialPrompts()
+	ssh.SetCanAnswer(ws.hasPromptClient)
+	gpg.SetCanAnswer(ws.hasPromptClient)
+}
+
+// PendingCredentialPrompts returns the workspace's waiting ssh and gpg prompts as events, for a newly attached client.
+func (b *Backend) PendingCredentialPrompts(workspaceID string) ([]any, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	ssh, gpg := ws.credentialPrompts()
+	var events []any
+	for _, req := range ssh.Pending() {
+		events = append(events, pubsub.Event[sshaskpass.PromptRequest]{Type: pubsub.CreatedEvent, Payload: req})
+	}
+	for _, req := range gpg.Pending() {
+		events = append(events, pubsub.Event[pinentry.PromptRequest]{Type: pubsub.CreatedEvent, Payload: req})
+	}
+	return events, nil
 }
 
 // republishPendingPrompts re-publishes the workspace's pending

@@ -50,6 +50,9 @@ type Runner struct {
 	// falls back to the shell default.
 	coreutils func() shell.CoreutilsMode
 
+	// shellEnv overrides the environment of every hook command.
+	shellEnv []string
+
 	matchersMu sync.Mutex
 	matchers   map[string]*regexp.Regexp // nil value: pattern did not compile
 }
@@ -62,6 +65,14 @@ type RunnerOption func(*Runner)
 func WithCoreutils(src func() shell.CoreutilsMode) RunnerOption {
 	return func(r *Runner) {
 		r.coreutils = src
+	}
+}
+
+// WithShellEnv returns a RunnerOption that runs every hook command with
+// env on top of its environment (see [shell.WithEnv]).
+func WithShellEnv(env ...string) RunnerOption {
+	return func(r *Runner) {
+		r.shellEnv = env
 	}
 }
 
@@ -100,6 +111,7 @@ func (r *Runner) Run(ctx context.Context, ev Event) AggregateResult {
 
 	envVars := BuildEnv(ev, r.cwd, r.projectDir)
 	payload := BuildPayload(ev, r.cwd)
+	ctx = shell.WithEnv(ctx, r.shellEnv...)
 
 	results := make([]HookResult, len(hooks))
 	var wg sync.WaitGroup

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/credprompt"
 	"github.com/stretchr/testify/require"
 )
 
@@ -45,13 +46,15 @@ func testOptions(mode string, stdin string, args ...string) RunOptions {
 // recordingPrompter records requests and returns a fixed secret.
 type recordingPrompter struct {
 	calls   int
+	scopes  []string
 	reqs    []PromptRequest
 	secrets []string
 }
 
 func (r *recordingPrompter) prompter() Prompter {
-	return func(ctx context.Context, req PromptRequest) (string, error) {
+	return func(ctx context.Context, scope string, req PromptRequest) (string, error) {
 		r.calls++
+		r.scopes = append(r.scopes, scope)
 		r.reqs = append(r.reqs, req)
 		secret := "secret"
 		if len(r.secrets) > r.calls-1 {
@@ -134,7 +137,8 @@ func TestRunnerRetriesBadPassphraseThenGivesUp(t *testing.T) {
 
 func TestRunnerCachesOnlyAcceptedSecrets(t *testing.T) {
 	cache := newPassphraseCache(time.Minute)
-	key := PromptRequest{Kind: KindPassphrase, Key: Key{KeyID: "ABC123"}}.cacheKey()
+	// An untagged command has the empty scope.
+	key := scopedCacheKey("", PromptRequest{Kind: KindPassphrase, Key: Key{KeyID: "ABC123"}}.cacheKey())
 	rec := &recordingPrompter{secrets: []string{"wrong", "secret"}}
 	r := testRunner(writeFakeGPG(t), rec.prompter())
 	r.store = cache
@@ -147,7 +151,7 @@ func TestRunnerCachesOnlyAcceptedSecrets(t *testing.T) {
 	// A secret GPG rejects is dropped even if the user then cancels:
 	// replaying a stale PIN would burn the card's retries.
 	cache.set(context.Background(), key, "stale")
-	r.Prompter = func(_ context.Context, req PromptRequest) (string, error) {
+	r.Prompter = func(_ context.Context, _ string, req PromptRequest) (string, error) {
 		if req.RetryCount == 0 {
 			return "stale", nil
 		}
@@ -165,6 +169,42 @@ func TestCacheKey(t *testing.T) {
 	require.Equal(t, "pin:CARD", PromptRequest{Kind: KindPIN, Key: key}.cacheKey(), "a PIN belongs to the card")
 	require.Equal(t, "pin:FPR", PromptRequest{Kind: KindPIN, Key: Key{Fingerprint: "FPR"}}.cacheKey())
 	require.Empty(t, PromptRequest{Kind: KindPassphrase}.cacheKey(), "no key, no caching")
+	require.Equal(t, "a\x00passphrase:FPR", scopedCacheKey("a", "passphrase:FPR"))
+	require.Empty(t, scopedCacheKey("a", ""), "no key, no caching")
+}
+
+// TestRunnerCacheIsPerScope guards against one app reusing a credential
+// another app's user typed for the same key.
+func TestRunnerCacheIsPerScope(t *testing.T) {
+	gpg := writeFakeGPG(t)
+	ConfigureIntegration(IntegrationConfig{CacheTimeout: time.Minute, GPGPath: gpg})
+	defer DisableIntegration()
+
+	asked := make(chan string, 4)
+	for _, scope := range []string{"cache-scope-a", "cache-scope-b"} {
+		prompts := NewPrompts()
+		defer RegisterScope(scope, prompts)()
+		sub := prompts.Subscribe(t.Context())
+		go func() {
+			for ev := range sub {
+				asked <- scope
+				prompts.Respond(ev.Payload.ID, "secret")
+			}
+		}()
+	}
+	run := func(scope string) error {
+		opts := testOptions("locked", "data")
+		opts.Env = append(opts.Env, credprompt.ScopeEnv+"="+scope)
+		return DefaultRunner().Run(t.Context(), opts)
+	}
+
+	require.NoError(t, run("cache-scope-a"))
+	require.Equal(t, "cache-scope-a", <-asked)
+	require.NoError(t, run("cache-scope-a"))
+	require.Empty(t, asked, "the same app reuses its cached secret")
+	require.NoError(t, run("cache-scope-b"))
+	require.Equal(t, "cache-scope-b", <-asked, "each app's own prompts are asked")
+	require.Empty(t, asked)
 }
 
 func TestRunnerFallsBackWhenLoopbackUnsupported(t *testing.T) {

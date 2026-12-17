@@ -484,6 +484,10 @@ func (b *Backend) RunShellCommand(ctx context.Context, workspaceID string, req p
 		return shell.PersistOutput(context.WithoutCancel(ctx), ws.Messages, req.SessionID, cmd, output, exitCode, dataDir)
 	}
 
+	// Tag the command so its ssh and gpg prompts reach this workspace.
+	if ws.App != nil {
+		ctx = shell.WithEnv(ctx, ws.ShellEnv()...)
+	}
 	result, err := shell.RunAndPersist(ctx, shell.RunOptions{
 		Command:   req.Command,
 		Cwd:       ws.Path,

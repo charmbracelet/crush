@@ -10,6 +10,7 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -289,23 +290,32 @@ func authDraw(scr uv.Screen, area uv.Rectangle, view string, cur *tea.Cursor, on
 	DrawCenterCursor(scr, area, view, cur)
 }
 
+// Keys shared by the sign-in and passphrase dialogs.
+var (
+	authAcceptKey    = k.Keybind("auth.accept", "enter", "ctrl+y")
+	authCloseKey     = k.Keybind("auth.close", "esc", "alt+esc")
+	authCopyCodeKey  = k.Keybind("auth.copy_code", "c")
+	authCopyURLKey   = k.Keybind("auth.copy_url", "u")
+	authFocusCodeKey = k.Keybind("auth.focus_code", "tab")
+	authSkipKey      = k.Keybind("auth.skip", "s")
+)
+
 // authEscKey is esc in a sign-in dialog: it cancels while a sign-in is
 // still running, and once it is done (signed in, failed, or never
 // started) there is nothing left to cancel, so it just exits.
 func authEscKey(done bool) key.Binding {
 	if done {
-		return CloseKey
+		return authCloseKey.Binding("exit")
 	}
-	return cancelKey
+	return authCloseKey.Binding("cancel")
 }
 
 // finishKey acknowledges a finished sign-in. Enter and esc both do it,
 // since moving on is all that is left.
 func finishKey(label string) key.Binding {
-	return key.NewBinding(
-		key.WithKeys("enter", "ctrl+y", "esc", "alt+esc"),
-		key.WithHelp("enter", label),
-	)
+	b := k.Join(label, authAcceptKey, authCloseKey)
+	b.SetHelp(authAcceptKey.Help(), label)
+	return b
 }
 
 // authSpinnerLine renders a sign-in progress row: the spinner followed by

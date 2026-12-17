@@ -135,6 +135,11 @@ func (s *Spec) Binding(desc string) key.Binding {
 	return binding(s.Keys(), s.Help(), desc)
 }
 
+// Matches reports whether msg is one of the keybind's resolved keys.
+func (s *Spec) Matches(msg fmt.Stringer) bool {
+	return slices.Contains(s.Keys(), msg.String())
+}
+
 // Join returns a help-only binding covering several keybinds, such as
 // "↑/↓ choose" for a list's up and down keys. It also matches any of their
 // keys.
@@ -160,7 +165,10 @@ func binding(keys []string, help, desc string) key.Binding {
 	return key.NewBinding(opts...)
 }
 
-var arrows = strings.NewReplacer("up", "↑", "down", "↓", "left", "←", "right", "→")
+var shortNames = map[string]string{
+	"up": "↑", "down": "↓", "left": "←", "right": "→",
+	"delete": "del", "pgdown": "pgdn",
+}
 
 // display formats a key for the help bar, drawing arrow keys as arrows.
 func display(k string) string {
@@ -171,9 +179,8 @@ func display(k string) string {
 	if i := strings.LastIndex(k, "+"); i > 0 && i < len(k)-1 {
 		mods, last = k[:i+1], k[i+1:]
 	}
-	switch last {
-	case "up", "down", "left", "right":
-		last = arrows.Replace(last)
+	if short, ok := shortNames[last]; ok {
+		last = short
 	}
 	return mods + last
 }

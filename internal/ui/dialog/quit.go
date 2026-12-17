@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/keyhint"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -47,6 +48,16 @@ type Quit struct {
 
 var _ Dialog = (*Quit)(nil)
 
+var (
+	quitSwitchKey     = k.Keybind("quit.switch", "left", "right", "h", "l")
+	quitPressKey      = k.Keybind("quit.press", "enter", " ", "space")
+	quitYesKey        = k.Keybind("quit.yes", "y", "Y")
+	quitNoKey         = k.Keybind("quit.no", "n", "N")
+	quitNextOptionKey = k.Keybind("quit.next_option", "tab")
+	quitCloseKey      = k.Keybind("quit.close", "esc", "alt+esc")
+	quitQuitKey       = k.Keybind("quit.quit", "ctrl+c")
+)
+
 // NewQuit creates a new quit confirmation dialog.
 func NewQuit(com *common.Common, runningSubAgents int) *Quit {
 	q := &Quit{
@@ -54,31 +65,13 @@ func NewQuit(com *common.Common, runningSubAgents int) *Quit {
 		selectedNo:       true,
 		runningSubAgents: runningSubAgents,
 	}
-	q.keyMap.LeftRight = key.NewBinding(
-		key.WithKeys("left", "right"),
-		key.WithHelp("←/→", "switch options"),
-	)
-	q.keyMap.EnterSpace = key.NewBinding(
-		key.WithKeys("enter", " ", "space"),
-		key.WithHelp("enter/space", "confirm"),
-	)
-	q.keyMap.Yes = key.NewBinding(
-		key.WithKeys("y", "Y", "ctrl+c"),
-		key.WithHelp("y/Y/ctrl+c", "yes"),
-	)
-	q.keyMap.No = key.NewBinding(
-		key.WithKeys("n", "N"),
-		key.WithHelp("n/N", "no"),
-	)
-	q.keyMap.Tab = key.NewBinding(
-		key.WithKeys("tab"),
-		key.WithHelp("tab", "switch options"),
-	)
-	q.keyMap.Close = CloseKey
-	q.keyMap.Quit = key.NewBinding(
-		key.WithKeys("ctrl+c"),
-		key.WithHelp("ctrl+c", "quit"),
-	)
+	q.keyMap.LeftRight = quitSwitchKey.Binding("switch options")
+	q.keyMap.EnterSpace = quitPressKey.Binding("confirm")
+	q.keyMap.Yes = k.Join("yes", quitYesKey, quitQuitKey)
+	q.keyMap.No = quitNoKey.Binding("no")
+	q.keyMap.Tab = quitNextOptionKey.Binding("switch options")
+	q.keyMap.Close = quitCloseKey.Binding("exit")
+	q.keyMap.Quit = quitQuitKey.Binding("quit")
 	return q
 }
 

@@ -53,11 +53,8 @@ func NewPinentry(com *common.Common, req pinentry.PromptRequest) *Pinentry {
 	m.help = help.New()
 	m.help.Styles = com.Styles.DialogHelpStyles()
 
-	m.keyMap.Submit = key.NewBinding(
-		key.WithKeys("enter", "ctrl+y"),
-		key.WithHelp("enter", "submit"),
-	)
-	m.keyMap.Close = cancelKey
+	m.keyMap.Submit = authAcceptKey.Binding("submit")
+	m.keyMap.Close = authCloseKey.Binding("cancel")
 
 	return &m
 }

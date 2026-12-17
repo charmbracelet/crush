@@ -84,8 +84,8 @@ func TestShortHelpLineKeepsEsc(t *testing.T) {
 	h := help.New()
 	bindings := []key.Binding{
 		key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "confirm")),
-		escKey("exit"),
-		upDownKey("choose"),
+		key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "exit")),
+		key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑/↓", "choose")),
 	}
 	exact := "enter confirm • esc exit"
 	require.Equal(t, exact, ansi.Strip(shortHelpLine(&h, bindings, ansi.StringWidth(exact))))

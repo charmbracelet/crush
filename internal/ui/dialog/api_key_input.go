@@ -72,10 +72,7 @@ func NewAPIKeyInput(
 	m.input.SetStyles(com.Styles.TextInput)
 	m.input.Focus()
 
-	m.keyMap.Submit = key.NewBinding(
-		key.WithKeys("enter", "ctrl+y"),
-		key.WithHelp("enter", "submit"),
-	)
+	m.keyMap.Submit = authAcceptKey.Binding("submit")
 
 	return &m, nil
 }
@@ -104,7 +101,7 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 		switch {
 		case m.state == APIKeyInputStateVerifying:
 			// do nothing
-		case key.Matches(msg, CloseKey):
+		case authCloseKey.Matches(msg):
 			switch m.state {
 			case APIKeyInputStateVerified:
 				return m.saveKeyAndContinue()

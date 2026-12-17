@@ -59,7 +59,7 @@ func TestMCPAuthErrorCanSkipToNextServer(t *testing.T) {
 	require.Contains(t, out, "Authentication failed.")
 	require.Contains(t, out, "oauth: invalid_grant")
 	require.Contains(t, out, "s skip")
-	require.Equal(t, CloseKey.Help().Desc, escLabel(m.ShortHelp()))
+	require.Equal(t, "exit", escLabel(m.ShortHelp()))
 
 	require.Nil(t, m.HandleMsg(tea.KeyPressMsg{Code: 's', Text: "s"}))
 	require.Equal(t, MCPAuthStatePrompt, m.state)
@@ -81,9 +81,9 @@ func TestMCPAuthHelpKeepsEscWhenNarrow(t *testing.T) {
 	for _, st := range []MCPAuthState{MCPAuthStatePrompt, MCPAuthStateAuthenticating} {
 		m := newTestMCPAuth("linear", "notion")
 		m.state = st
-		require.Equal(t, cancelKey.Help().Desc, escLabel(m.ShortHelp()), "state %d", st)
+		require.Equal(t, "cancel", escLabel(m.ShortHelp()), "state %d", st)
 		out := strings.Join(drawFits(t, m, 40, 30), "\n")
-		require.Contains(t, out, "esc "+cancelKey.Help().Desc, "state %d", st)
+		require.Contains(t, out, "esc "+"cancel", "state %d", st)
 	}
 }
 
@@ -131,15 +131,15 @@ func TestMCPAuthEscLabels(t *testing.T) {
 	t.Parallel()
 
 	m := newTestMCPAuth("linear")
-	require.Equal(t, cancelKey.Help().Desc, escLabel(m.ShortHelp()), "prompt")
+	require.Equal(t, "cancel", escLabel(m.ShortHelp()), "prompt")
 	m.state = MCPAuthStateError
-	require.Equal(t, CloseKey.Help().Desc, escLabel(m.ShortHelp()), "failed")
+	require.Equal(t, "exit", escLabel(m.ShortHelp()), "failed")
 	m.state = MCPAuthStateSuccess
 	require.Equal(t, finishKey("finish").Keys(), m.ShortHelp()[0].Keys(), "finished")
 
 	m = newTestMCPAuth("linear", "notion")
 	m.state = MCPAuthStateSuccess
-	require.Equal(t, CloseKey.Help().Desc, escLabel(m.ShortHelp()), "more queued")
+	require.Equal(t, "exit", escLabel(m.ShortHelp()), "more queued")
 }
 
 // TestMCPAuthSpinnerSingleSpace verifies the waiting status puts exactly

@@ -66,14 +66,14 @@ func NewConfirmComponent(sty *styles.Styles, title, description string, labels [
 		QuestionRequests: requests,
 		Answers:          answers,
 		confirmYes:       true,
-		keyLeft:          key.NewBinding(key.WithKeys("left"), key.WithHelp("←/→", "switch")),
-		keyRight:         key.NewBinding(key.WithKeys("right"), key.WithHelp("←/→", "switch")),
-		keyYes:           key.NewBinding(key.WithKeys("y"), key.WithHelp("y", "yes")),
-		keyNo:            key.NewBinding(key.WithKeys("n"), key.WithHelp("n", "no")),
-		keyEnter:         key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "confirm")),
-		keyClose:         backKey, // esc returns to the questions
-		keyUp:            key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑", "scroll")),
-		keyDown:          key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓", "scroll")),
+		keyLeft:          questionSwitchKey.Binding("switch"),
+		keyRight:         questionSwitchKey.Binding("switch"),
+		keyYes:           questionYesKey.Binding("yes"),
+		keyNo:            questionNoKey.Binding("no"),
+		keyEnter:         questionSelectKey.Binding("confirm"),
+		keyClose:         questionCloseKey.Binding("back"), // esc returns to the questions
+		keyUp:            questionUpKey.Binding("scroll"),
+		keyDown:          questionDownKey.Binding("scroll"),
 	}
 }
 

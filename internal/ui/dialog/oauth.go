@@ -101,21 +101,10 @@ func newOAuth(
 	m.oAuthProvider = oAuthProvider
 	m.State = OAuthStateInitializing
 
-	m.keyMap.Copy = key.NewBinding(
-		key.WithKeys("c"),
-		key.WithHelp("c", "copy code"),
-	)
-	m.keyMap.CopyURL = key.NewBinding(
-		key.WithKeys("u"),
-		key.WithHelp("u", "copy url"),
-	)
-	m.keyMap.Submit = key.NewBinding(
-		key.WithKeys("enter", "ctrl+y"),
-	)
-	m.keyMap.FocusCode = key.NewBinding(
-		key.WithKeys("tab"),
-		key.WithHelp("tab", "enter code"),
-	)
+	m.keyMap.Copy = authCopyCodeKey.Binding("copy code")
+	m.keyMap.CopyURL = authCopyURLKey.Binding("copy url")
+	m.keyMap.Submit = authAcceptKey.Binding("")
+	m.keyMap.FocusCode = authFocusCodeKey.Binding("enter code")
 
 	if m.oAuthProvider.supportsCodeEntry() {
 		m.codeInput = textinput.New()
@@ -157,7 +146,7 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 				cmd := m.copyCodeAndOpenURL()
 				return ActionCmd{cmd}
 
-			case key.Matches(msg, CloseKey):
+			case authCloseKey.Matches(msg):
 				m.codeInput.Blur()
 				return nil
 
@@ -184,7 +173,7 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 			cmd := m.copyURL()
 			return ActionCmd{cmd}
 
-		case key.Matches(msg, m.keyMap.Submit), key.Matches(msg, CloseKey):
+		case key.Matches(msg, m.keyMap.Submit), authCloseKey.Matches(msg):
 			switch m.State {
 			case OAuthStateSuccess:
 				return m.confirmAndSelectModel()
@@ -193,7 +182,7 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 				// Save in progress; ignore enter and esc until it finishes.
 				return nil
 			}
-			if key.Matches(msg, CloseKey) {
+			if authCloseKey.Matches(msg) {
 				// Cancel the in-flight authorization so a dismissed dialog
 				// does not leave a poller or loopback listener behind.
 				return ActionCloseOAuth{Cmd: m.oAuthProvider.stopPolling}
@@ -392,15 +381,12 @@ func (m *OAuth) ShortHelp() []key.Binding {
 	default:
 		if m.codeEntryActive() && m.codeInput.Focused() {
 			return []key.Binding{
-				key.NewBinding(
-					key.WithKeys("enter", "ctrl+y"),
-					key.WithHelp("enter", "submit code"),
-				),
-				backKey,
+				authAcceptKey.Binding("submit code"),
+				authCloseKey.Binding("back"),
 			}
 		}
 		submit := m.keyMap.Submit
-		submit.SetHelp("enter", m.flowCopy().enterHelp)
+		submit.SetHelp(authAcceptKey.Help(), m.flowCopy().enterHelp)
 		// The main action and esc come first so a narrow help bar
 		// truncates the optional hints rather than the way out.
 		h := []key.Binding{submit, authEscKey(false)}

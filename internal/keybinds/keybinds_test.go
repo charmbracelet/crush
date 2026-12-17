@@ -56,6 +56,10 @@ func TestLoadOverrides(t *testing.T) {
 	require.Empty(t, s["sessions.next"].Help())
 	require.False(t, s["sessions.next"].Binding("next").Enabled())
 
+	require.True(t, s["sessions.accept"].Matches(stringer("e")))
+	require.False(t, s["sessions.accept"].Matches(stringer("enter")))
+	require.False(t, s["sessions.next"].Matches(stringer("down")))
+
 	b := s["sessions.accept"].Binding("open")
 	require.Equal(t, []string{"e"}, b.Keys())
 	require.Equal(t, "e", b.Help().Key)
@@ -133,6 +137,7 @@ func TestDisplay(t *testing.T) {
 	for in, want := range map[string]string{
 		"up": "↑", "shift+down": "shift+↓", "ctrl+left": "ctrl+←", " ": "space",
 		"enter": "enter", "ctrl+p": "ctrl+p", "+": "+", "ctrl++": "ctrl++",
+		"delete": "del", "pgdown": "pgdn", "upper": "upper",
 	} {
 		require.Equal(t, want, display(in), in)
 	}
@@ -146,3 +151,7 @@ func TestJoin(t *testing.T) {
 	require.Equal(t, []string{"up", "k", "down", "j"}, b.Keys())
 	require.Equal(t, "↑/↓", b.Help().Key)
 }
+
+type stringer string
+
+func (s stringer) String() string { return string(s) }

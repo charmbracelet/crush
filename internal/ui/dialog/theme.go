@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -104,6 +105,21 @@ var (
 	_ list.FilterableItem = (*ThemeSectionHeader)(nil)
 )
 
+var (
+	themesAcceptKey        = k.Keybind("themes.accept", "enter", "ctrl+y")
+	themesNextKey          = k.Keybind("themes.next", "down", "ctrl+n")
+	themesPreviousKey      = k.Keybind("themes.previous", "up", "ctrl+p")
+	themesEditKey          = k.Keybind("themes.edit", "ctrl+e")
+	themesRenameKey        = k.Keybind("themes.rename", "ctrl+r")
+	themesRevertKey        = k.Keybind("themes.revert", "ctrl+d")
+	themesDeleteKey        = k.Keybind("themes.delete", "ctrl+x")
+	themesCloseKey         = k.Keybind("themes.close", "esc", "alt+esc")
+	themesRenameAcceptKey  = k.Keybind("themes_rename.select", "enter")
+	themesRenameCloseKey   = k.Keybind("themes_rename.close", "esc", "alt+esc")
+	themesConfirmDeleteKey = k.Keybind("themes_delete.confirm_delete", "y", "enter")
+	themesKeepKey          = k.Keybind("themes_delete.keep", "n", "esc")
+)
+
 // NewTheme creates a new theme management dialog.
 func NewTheme(com *common.Common) *Theme {
 	th := &Theme{com: com}
@@ -121,49 +137,19 @@ func NewTheme(com *common.Common) *Theme {
 	th.input.SetStyles(com.Styles.TextInput)
 	th.input.Focus()
 
-	th.keyMap.Select = key.NewBinding(
-		key.WithKeys("enter", "ctrl+y"),
-		key.WithHelp("enter", "confirm"),
-	)
-	th.keyMap.Next = key.NewBinding(
-		key.WithKeys("down", "ctrl+n"),
-		key.WithHelp("↓", "next item"),
-	)
-	th.keyMap.Previous = key.NewBinding(
-		key.WithKeys("up", "ctrl+p"),
-		key.WithHelp("↑", "previous item"),
-	)
-	th.keyMap.UpDown = upDownKey("choose")
-	th.keyMap.EditTheme = key.NewBinding(
-		key.WithKeys("ctrl+e"),
-		key.WithHelp("ctrl+e", "edit"),
-	)
-	th.keyMap.Rename = key.NewBinding(
-		key.WithKeys("ctrl+r"),
-		key.WithHelp("ctrl+r", "rename"),
-	)
-	th.keyMap.Revert = key.NewBinding(
-		key.WithKeys("ctrl+d"),
-		key.WithHelp("ctrl+d", "revert"),
-	)
-	th.keyMap.Delete = key.NewBinding(
-		key.WithKeys("ctrl+x"),
-		key.WithHelp("ctrl+x", "delete"),
-	)
-	th.keyMap.ConfirmDelete = key.NewBinding(
-		key.WithKeys("y", "enter"),
-		key.WithHelp("y", "delete"),
-	)
-	th.keyMap.CancelDelete = key.NewBinding(
-		key.WithKeys("n", "esc"),
-		key.WithHelp("n", "cancel"),
-	)
-	th.keyMap.ConfirmRename = key.NewBinding(
-		key.WithKeys("enter"),
-		key.WithHelp("enter", "confirm"),
-	)
-	th.keyMap.CancelRename = cancelKey
-	th.keyMap.Close = CloseKey
+	th.keyMap.Select = themesAcceptKey.Binding("confirm")
+	th.keyMap.Next = themesNextKey.Binding("next item")
+	th.keyMap.Previous = themesPreviousKey.Binding("previous item")
+	th.keyMap.UpDown = k.Join("choose", themesPreviousKey, themesNextKey)
+	th.keyMap.EditTheme = themesEditKey.Binding("edit")
+	th.keyMap.Rename = themesRenameKey.Binding("rename")
+	th.keyMap.Revert = themesRevertKey.Binding("revert")
+	th.keyMap.Delete = themesDeleteKey.Binding("delete")
+	th.keyMap.ConfirmDelete = themesConfirmDeleteKey.Binding("delete")
+	th.keyMap.CancelDelete = themesKeepKey.Binding("cancel")
+	th.keyMap.ConfirmRename = themesRenameAcceptKey.Binding("confirm")
+	th.keyMap.CancelRename = themesRenameCloseKey.Binding("cancel")
+	th.keyMap.Close = themesCloseKey.Binding("exit")
 
 	th.setThemeItems()
 	return th

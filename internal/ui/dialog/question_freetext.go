@@ -54,12 +54,12 @@ func NewFreeText(sty *styles.Styles, req question.Question) *FreeText {
 		Styles:   sty,
 		Request:  req,
 		editor:   ta,
-		keyEnter: key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "submit")),
+		keyEnter: questionNoteSelectKey.Binding("submit"),
 		// Hint ctrl+j like the main editor and plan feedback: it works
 		// in every terminal, where shift+enter needs extended key reports.
-		keyNewline: key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"), key.WithHelp("ctrl+j", "newline")),
-		keyClose:   CloseKey,
-		keyEdit:    key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "edit")),
+		keyNewline: questionNoteNewlineKey.Binding("newline"),
+		keyClose:   questionCloseKey.Binding("exit"),
+		keyEdit:    questionSelectKey.Binding("edit"),
 	}
 }
 
@@ -128,7 +128,7 @@ func (d *FreeText) ShortHelp() []key.Binding {
 	if !d.editor.Focused() {
 		return []key.Binding{d.keyEdit}
 	}
-	return []key.Binding{d.keyEnter, d.keyNewline, backKey}
+	return []key.Binding{d.keyEnter, d.keyNewline, questionNoteCloseKey.Binding("back")}
 }
 
 // Height returns the visual height at the default max width.

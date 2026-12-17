@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -71,73 +72,44 @@ type permissionsKeyMap struct {
 	Scroll           key.Binding
 }
 
+var (
+	permissionsPrevChoiceKey = k.Keybind("permissions.prev_choice", "left", "h")
+	permissionsNextChoiceKey = k.Keybind("permissions.next_choice", "right", "l")
+	permissionsNextOptionKey = k.Keybind("permissions.next_option", "tab")
+	// ctrl+y is deliberately absent: it is the global yolo-mode toggle,
+	// and dialogs see keys first, so accepting it here turns "stop asking
+	// me" into "approve this one".
+	permissionsSelectKey       = k.Keybind("permissions.select", "enter")
+	permissionsAllowKey        = k.Keybind("permissions.allow", "a", "A", "ctrl+a")
+	permissionsAllowSessionKey = k.Keybind("permissions.allow_session", "s", "S", "ctrl+s")
+	permissionsDenyKey         = k.Keybind("permissions.deny", "d", "D")
+	permissionsCloseKey        = k.Keybind("permissions.close", "esc", "alt+esc")
+	permissionsToggleDiffKey   = k.Keybind("permissions.toggle_diff", "t")
+	permissionsFullscreenKey   = k.Keybind("permissions.toggle_fullscreen", "f")
+	permissionsStepUpKey       = k.Keybind("permissions.step_up", "shift+up", "K")
+	permissionsStepDownKey     = k.Keybind("permissions.step_down", "shift+down", "J")
+	permissionsScrollLeftKey   = k.Keybind("permissions.scroll_left", "shift+left", "H")
+	permissionsScrollRightKey  = k.Keybind("permissions.scroll_right", "shift+right", "L")
+)
+
 func defaultPermissionsKeyMap() permissionsKeyMap {
 	return permissionsKeyMap{
-		Left: key.NewBinding(
-			key.WithKeys("left", "h"),
-			key.WithHelp("←", "previous"),
-		),
-		Right: key.NewBinding(
-			key.WithKeys("right", "l"),
-			key.WithHelp("→", "next"),
-		),
-		Tab: key.NewBinding(
-			key.WithKeys("tab"),
-			key.WithHelp("tab", "next option"),
-		),
-		Select: key.NewBinding(
-			// ctrl+y is deliberately absent: it is the global yolo-mode
-			// toggle, and dialogs see keys first, so accepting it here
-			// turns "stop asking me" into "approve this one".
-			key.WithKeys("enter"),
-			key.WithHelp("enter", "confirm"),
-		),
-		Allow: key.NewBinding(
-			key.WithKeys("a", "A", "ctrl+a"),
-			key.WithHelp("a", "allow"),
-		),
-		AllowSession: key.NewBinding(
-			key.WithKeys("s", "S", "ctrl+s"),
-			key.WithHelp("s", "allow session"),
-		),
-		Deny: key.NewBinding(
-			key.WithKeys("d", "D"),
-			key.WithHelp("d", "deny"),
-		),
-		// Esc refuses the request, so say so rather than "exit".
-		Close: escKey("deny"),
-		ToggleDiffMode: key.NewBinding(
-			key.WithKeys("t"),
-			key.WithHelp("t", "toggle diff view"),
-		),
-		ToggleFullscreen: key.NewBinding(
-			key.WithKeys("f"),
-			key.WithHelp("f", "toggle fullscreen"),
-		),
-		ScrollUp: key.NewBinding(
-			key.WithKeys("shift+up", "K"),
-			key.WithHelp("shift+↑", "scroll up"),
-		),
-		ScrollDown: key.NewBinding(
-			key.WithKeys("shift+down", "J"),
-			key.WithHelp("shift+↓", "scroll down"),
-		),
-		ScrollLeft: key.NewBinding(
-			key.WithKeys("shift+left", "H"),
-			key.WithHelp("shift+←", "scroll left"),
-		),
-		ScrollRight: key.NewBinding(
-			key.WithKeys("shift+right", "L"),
-			key.WithHelp("shift+→", "scroll right"),
-		),
-		Choose: key.NewBinding(
-			key.WithKeys("left", "right"),
-			key.WithHelp("←/→", "choose"),
-		),
-		Scroll: key.NewBinding(
-			key.WithKeys("shift+left", "shift+down", "shift+up", "shift+right"),
-			key.WithHelp("shift+←↓↑→", "scroll"),
-		),
+		Left:             permissionsPrevChoiceKey.Binding("previous"),
+		Right:            permissionsNextChoiceKey.Binding("next"),
+		Tab:              permissionsNextOptionKey.Binding("next option"),
+		Select:           permissionsSelectKey.Binding("confirm"),
+		Allow:            permissionsAllowKey.Binding("allow"),
+		AllowSession:     permissionsAllowSessionKey.Binding("allow session"),
+		Deny:             permissionsDenyKey.Binding("deny"),
+		Close:            permissionsCloseKey.Binding("deny"),
+		ToggleDiffMode:   permissionsToggleDiffKey.Binding("toggle diff view"),
+		ToggleFullscreen: permissionsFullscreenKey.Binding("toggle fullscreen"),
+		ScrollUp:         permissionsStepUpKey.Binding("scroll up"),
+		ScrollDown:       permissionsStepDownKey.Binding("scroll down"),
+		ScrollLeft:       permissionsScrollLeftKey.Binding("scroll left"),
+		ScrollRight:      permissionsScrollRightKey.Binding("scroll right"),
+		Choose:           k.Join("choose", permissionsPrevChoiceKey, permissionsNextChoiceKey),
+		Scroll:           k.Join("scroll", permissionsScrollLeftKey, permissionsStepDownKey, permissionsStepUpKey, permissionsScrollRightKey),
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
@@ -66,6 +67,19 @@ type Session struct {
 
 var _ Dialog = (*Session)(nil)
 
+var (
+	sessionsAcceptKey        = k.Keybind("sessions.accept", "enter", "ctrl+y")
+	sessionsNextKey          = k.Keybind("sessions.next", "down", "ctrl+n")
+	sessionsPreviousKey      = k.Keybind("sessions.previous", "up", "ctrl+p")
+	sessionsDeleteKey        = k.Keybind("sessions.delete", "ctrl+x")
+	sessionsRenameKey        = k.Keybind("sessions.rename", "ctrl+r")
+	sessionsCloseKey         = k.Keybind("sessions.close", "esc", "alt+esc")
+	sessionsRenameAcceptKey  = k.Keybind("sessions_rename.select", "enter")
+	sessionsRenameCloseKey   = k.Keybind("sessions_rename.close", "esc", "alt+esc")
+	sessionsConfirmDeleteKey = k.Keybind("sessions_delete.confirm_delete", "y", "enter")
+	sessionsKeepKey          = k.Keybind("sessions_delete.keep", "n", "esc")
+)
+
 // NewSessions creates a new Session dialog.
 func NewSessions(com *common.Common, selectedSessionID string) (*Session, error) {
 	s := new(Session)
@@ -99,41 +113,17 @@ func NewSessions(com *common.Common, selectedSessionID string) (*Session, error)
 	s.input.SetStyles(com.Styles.TextInput)
 	s.input.Focus()
 
-	s.keyMap.Select = key.NewBinding(
-		key.WithKeys("enter", "tab", "ctrl+y"),
-		key.WithHelp("enter", "open"),
-	)
-	s.keyMap.Next = key.NewBinding(
-		key.WithKeys("down", "ctrl+n"),
-		key.WithHelp("↓", "next item"),
-	)
-	s.keyMap.Previous = key.NewBinding(
-		key.WithKeys("up", "ctrl+p"),
-		key.WithHelp("↑", "previous item"),
-	)
-	s.keyMap.UpDown = upDownKey("choose")
-	s.keyMap.Delete = key.NewBinding(
-		key.WithKeys("ctrl+x"),
-		key.WithHelp("ctrl+x", "delete"),
-	)
-	s.keyMap.Rename = key.NewBinding(
-		key.WithKeys("ctrl+r"),
-		key.WithHelp("ctrl+r", "rename"),
-	)
-	s.keyMap.ConfirmRename = key.NewBinding(
-		key.WithKeys("enter"),
-		key.WithHelp("enter", "confirm"),
-	)
-	s.keyMap.CancelRename = cancelKey
-	s.keyMap.ConfirmDelete = key.NewBinding(
-		key.WithKeys("y", "enter"),
-		key.WithHelp("y", "delete"),
-	)
-	s.keyMap.CancelDelete = key.NewBinding(
-		key.WithKeys("n", "esc"),
-		key.WithHelp("n", "cancel"),
-	)
-	s.keyMap.Close = CloseKey
+	s.keyMap.Select = sessionsAcceptKey.Binding("open")
+	s.keyMap.Next = sessionsNextKey.Binding("next item")
+	s.keyMap.Previous = sessionsPreviousKey.Binding("previous item")
+	s.keyMap.UpDown = k.Join("choose", sessionsPreviousKey, sessionsNextKey)
+	s.keyMap.Delete = sessionsDeleteKey.Binding("delete")
+	s.keyMap.Rename = sessionsRenameKey.Binding("rename")
+	s.keyMap.ConfirmRename = sessionsRenameAcceptKey.Binding("confirm")
+	s.keyMap.CancelRename = sessionsRenameCloseKey.Binding("cancel")
+	s.keyMap.ConfirmDelete = sessionsConfirmDeleteKey.Binding("delete")
+	s.keyMap.CancelDelete = sessionsKeepKey.Binding("cancel")
+	s.keyMap.Close = sessionsCloseKey.Binding("exit")
 
 	return s, nil
 }

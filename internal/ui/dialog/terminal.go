@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/cvt"
 	"charm.land/lipgloss/v2"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -20,7 +21,14 @@ import (
 
 // TerminalHandKey moves the keyboard of a terminal the agent owns between
 // the user and the agent.
-const TerminalHandKey = "ctrl+t"
+var TerminalHandKey = k.Keybind("terminal.hand_over", "ctrl+t")
+
+// Keys of an interactive terminal panel; every other key goes to the
+// program running in it.
+var (
+	TerminalLeaveKey      = k.Keybind("terminal.leave", "ctrl+q")
+	TerminalFullscreenKey = k.Keybind("terminal.fullscreen", "ctrl+f")
+)
 
 // TerminalOutputMsg signals that the embedded terminal changed and should
 // repaint.
@@ -87,23 +95,14 @@ func NewTerminalPanel(com *common.Common, session *shell.InteractiveSession, opt
 		now:         time.Now,
 	}
 	t.grace.start(t.now())
-	t.closeKey = key.NewBinding(
-		key.WithKeys("ctrl+q"),
-		key.WithHelp("ctrl+q", "quit"),
-	)
+	t.closeKey = TerminalLeaveKey.Binding("quit")
 	// A user-owned terminal only toggles fullscreen; an agent-driven one
 	// does too, it is just read-only for typing.
-	t.fullKey = key.NewBinding(
-		key.WithKeys("ctrl+f"),
-		key.WithHelp("ctrl+f", "fullscreen"),
-	)
+	t.fullKey = TerminalFullscreenKey.Binding("fullscreen")
 	// Moves the keyboard of a terminal the agent owns between the user and
 	// the agent. The user's own terminals keep the key for their programs:
 	// the agent asks for those through a permission prompt instead.
-	t.handKey = key.NewBinding(
-		key.WithKeys(TerminalHandKey),
-		key.WithHelp(TerminalHandKey, "give to agent"),
-	)
+	t.handKey = TerminalHandKey.Binding("give to agent")
 	t.applyTheme()
 	return t
 }
@@ -151,7 +150,7 @@ func (t *TerminalPanel) HandKey() (binding key.Binding, ok bool) {
 	}
 	binding = t.handKey
 	if t.agentDriven {
-		binding.SetHelp(TerminalHandKey, "take over")
+		binding.SetHelp(TerminalHandKey.Help(), "take over")
 	}
 	return binding, true
 }

@@ -323,7 +323,7 @@ func newPickerTestModels() *Models {
 	m.input.Placeholder = m.modelType.Placeholder()
 	m.input.SetStyles(com.Styles.TextInput)
 	m.input.Focus()
-	m.keyMap.Close = CloseKey
+	m.keyMap.Close = modelsCloseKey.Binding("exit")
 	return m
 }
 

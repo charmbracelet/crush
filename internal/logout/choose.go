@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/keyhint"
 )
 
@@ -18,21 +19,37 @@ type chooseKeyMap struct {
 	Cancel  key.Binding
 }
 
+var (
+	chooseUpKey     = k.Keybind("logout_choose.up", "up", "k")
+	chooseDownKey   = k.Keybind("logout_choose.down", "down", "j")
+	chooseSelectKey = k.Keybind("logout_choose.select", "enter")
+	chooseQuitKey   = k.Keybind("logout_choose.quit", "ctrl+c")
+	chooseCloseKey  = k.Keybind("logout_choose.close", "esc", "alt+esc")
+)
+
+// cancelBinding is esc and ctrl+c, both of which leave without logging
+// out.
+func cancelBinding(quit, close *k.Spec) key.Binding {
+	b := k.Join("cancel", quit, close)
+	b.SetHelp(close.Help(), "cancel")
+	return b
+}
+
 func defaultChooseKeyMap() chooseKeyMap {
 	return chooseKeyMap{
-		Up:      key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/↓", "select")),
-		Down:    key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("", "")),
-		Confirm: key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "confirm")),
-		Cancel:  key.NewBinding(key.WithKeys("ctrl+c", "esc"), key.WithHelp("esc", "cancel")),
+		Up:      k.Join("select", chooseUpKey, chooseDownKey),
+		Down:    chooseDownKey.Binding(""),
+		Confirm: chooseSelectKey.Binding("confirm"),
+		Cancel:  cancelBinding(chooseQuitKey, chooseCloseKey),
 	}
 }
 
-func (k chooseKeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Up, k.Confirm, k.Cancel}
+func (km chooseKeyMap) ShortHelp() []key.Binding {
+	return []key.Binding{km.Up, km.Confirm, km.Cancel}
 }
 
-func (k chooseKeyMap) FullHelp() [][]key.Binding {
-	return [][]key.Binding{{k.Up, k.Down, k.Confirm, k.Cancel}}
+func (km chooseKeyMap) FullHelp() [][]key.Binding {
+	return [][]key.Binding{{km.Up, km.Down, km.Confirm, km.Cancel}}
 }
 
 // chooseModel is the Bubble Tea model for a multiple choice question with

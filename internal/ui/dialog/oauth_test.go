@@ -84,7 +84,7 @@ func TestOAuthBusyStatesShowTitleAndHelp(t *testing.T) {
 		require.Contains(t, out, "Grok")
 		require.Contains(t, out, "Initializing...")
 		require.Contains(t, out, "esc "+escLabel(m.ShortHelp()))
-		require.Equal(t, cancelKey.Help().Desc, escLabel(m.ShortHelp()))
+		require.Equal(t, "cancel", escLabel(m.ShortHelp()))
 
 		m.State = OAuthStateSaving
 		out = strings.Join(drawFits(t, m, w, 30), "\n")
@@ -102,9 +102,9 @@ func TestOAuthHelpKeepsEscWhenNarrow(t *testing.T) {
 		for _, userCode := range []string{"", "ABCD-EFGH"} {
 			m := newTestOAuth(codeEntry)
 			m.HandleMsg(ActionInitiateOAuth{UserCode: userCode, VerificationURL: "https://example.com/device"})
-			require.Equal(t, cancelKey.Help().Desc, escLabel(m.ShortHelp()), "codeEntry=%v userCode=%q", codeEntry, userCode)
+			require.Equal(t, "cancel", escLabel(m.ShortHelp()), "codeEntry=%v userCode=%q", codeEntry, userCode)
 			out := strings.Join(drawFits(t, m, 40, 30), "\n")
-			require.Contains(t, out, "esc "+cancelKey.Help().Desc, "codeEntry=%v userCode=%q", codeEntry, userCode)
+			require.Contains(t, out, "esc "+"cancel", "codeEntry=%v userCode=%q", codeEntry, userCode)
 		}
 	}
 }
@@ -165,11 +165,11 @@ func TestOAuthEscLabels(t *testing.T) {
 	t.Parallel()
 
 	m := newTestOAuth(false)
-	require.Equal(t, cancelKey.Help().Desc, escLabel(m.ShortHelp()), "starting")
+	require.Equal(t, "cancel", escLabel(m.ShortHelp()), "starting")
 	m.HandleMsg(ActionInitiateOAuth{VerificationURL: "https://example.com/device"})
-	require.Equal(t, cancelKey.Help().Desc, escLabel(m.ShortHelp()), "waiting")
+	require.Equal(t, "cancel", escLabel(m.ShortHelp()), "waiting")
 	m.State = OAuthStateError
-	require.Equal(t, CloseKey.Help().Desc, escLabel(m.ShortHelp()), "failed")
+	require.Equal(t, "exit", escLabel(m.ShortHelp()), "failed")
 	m.State = OAuthStateSuccess
 	require.Equal(t, finishKey("finish").Keys(), m.ShortHelp()[0].Keys(), "finished")
 }

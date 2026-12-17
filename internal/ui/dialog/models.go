@@ -15,6 +15,7 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/config"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -120,6 +121,15 @@ type Models struct {
 
 var _ Dialog = (*Models)(nil)
 
+var (
+	modelsAcceptKey     = k.Keybind("models.accept", "enter", "ctrl+y")
+	modelsToggleTypeKey = k.Keybind("models.toggle_type", "tab", "shift+tab")
+	modelsEditKey       = k.Keybind("models.edit", "ctrl+e")
+	modelsNextKey       = k.Keybind("models.next", "down", "ctrl+n")
+	modelsPreviousKey   = k.Keybind("models.previous", "up", "ctrl+p")
+	modelsCloseKey      = k.Keybind("models.close", "esc", "alt+esc")
+)
+
 // NewModels creates a new Models dialog.
 func NewModels(com *common.Common, isOnboarding bool) (*Models, error) {
 	t := com.Styles
@@ -141,28 +151,13 @@ func NewModels(com *common.Common, isOnboarding bool) (*Models, error) {
 	m.input.SetStyles(com.Styles.TextInput)
 	m.input.Focus()
 
-	m.keyMap.Tab = key.NewBinding(
-		key.WithKeys("tab", "shift+tab"),
-		key.WithHelp("tab", "toggle type"),
-	)
-	m.keyMap.Select = key.NewBinding(
-		key.WithKeys("enter", "ctrl+y"),
-		key.WithHelp("enter", "confirm"),
-	)
-	m.keyMap.Edit = key.NewBinding(
-		key.WithKeys("ctrl+e"),
-		key.WithHelp("ctrl+e", "edit"),
-	)
-	m.keyMap.UpDown = upDownKey("choose")
-	m.keyMap.Next = key.NewBinding(
-		key.WithKeys("down", "ctrl+n"),
-		key.WithHelp("↓", "next item"),
-	)
-	m.keyMap.Previous = key.NewBinding(
-		key.WithKeys("up", "ctrl+p"),
-		key.WithHelp("↑", "previous item"),
-	)
-	m.keyMap.Close = CloseKey
+	m.keyMap.Tab = modelsToggleTypeKey.Binding("toggle type")
+	m.keyMap.Select = modelsAcceptKey.Binding("confirm")
+	m.keyMap.Edit = modelsEditKey.Binding("edit")
+	m.keyMap.UpDown = k.Join("choose", modelsPreviousKey, modelsNextKey)
+	m.keyMap.Next = modelsNextKey.Binding("next item")
+	m.keyMap.Previous = modelsPreviousKey.Binding("previous item")
+	m.keyMap.Close = modelsCloseKey.Binding("exit")
 	// Onboarding cannot be left before a model is chosen.
 	m.keyMap.Close.SetEnabled(!isOnboarding)
 

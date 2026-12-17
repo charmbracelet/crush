@@ -28,8 +28,35 @@ func newImageViewItem(t *testing.T, show bool) ToolMessageItem {
 			MIMEType:   "image/png",
 		}, false, "/tmp",
 	)
-	item.(ImageShower).SetShowImages(show)
+	shower := item.(ImageShower)
+	shower.SetShowImages(show)
+	if cmd := shower.DecodeImage(); cmd != nil {
+		msg := cmd().(ImageDecodedMsg)
+		require.Equal(t, "c1", msg.ID)
+		shower.SetImage(msg.Data, msg.Img)
+	}
+	require.Nil(t, shower.DecodeImage(), "a picture is decoded once")
 	return item
+}
+
+func TestToolImageWaitsForDecode(t *testing.T) {
+	t.Parallel()
+
+	decoded := newImageViewItem(t, true).Render(120)
+	item := newImageViewItem(t, false)
+	shower := item.(ImageShower)
+	shower.SetShowImages(true)
+	cmd := shower.DecodeImage()
+	require.NotNil(t, cmd)
+
+	// Rendering before the picture arrives leaves no room for it.
+	require.Less(t, strings.Count(item.Render(120), "\n"), strings.Count(decoded, "\n"))
+	require.Empty(t, shower.Images(120))
+
+	msg := cmd().(ImageDecodedMsg)
+	shower.SetImage(msg.Data, msg.Img)
+	require.Equal(t, decoded, item.Render(120))
+	require.Len(t, shower.Images(120), 1)
 }
 
 func TestToolImageShown(t *testing.T) {

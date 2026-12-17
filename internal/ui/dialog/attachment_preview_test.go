@@ -11,13 +11,18 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/common"
+	fimage "github.com/charmbracelet/crush/internal/ui/image"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/stretchr/testify/require"
 )
 
 func newTestPreview(att message.Attachment, showImages bool) *AttachmentPreview {
 	sty := styles.CharmtonePantera()
-	return NewAttachmentPreview(&common.Common{Styles: &sty}, att, showImages)
+	var img image.Image
+	if showImages {
+		img = fimage.Preview(att.Content)
+	}
+	return NewAttachmentPreview(&common.Common{Styles: &sty}, att, img)
 }
 
 func TestAttachmentPreviewShowsPictureInsideDialog(t *testing.T) {

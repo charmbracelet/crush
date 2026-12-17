@@ -4,8 +4,16 @@ import (
 	"image"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 )
+
+// attachmentImageMsg carries the decoded picture of an attachment to
+// preview.
+type attachmentImageMsg struct {
+	att message.Attachment
+	img image.Image
+}
 
 // viewImages returns the pictures shown in the current frame: the one in an
 // attachment preview, or else those in the visible chat messages. Pictures

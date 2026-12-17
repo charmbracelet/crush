@@ -128,9 +128,10 @@ func (m *Attachments) Update(msg tea.Msg) bool {
 		}
 		switch {
 		case !m.deleting && key.Matches(msg, m.keyMap.Focus):
-			if len(m.list) > 0 {
-				m.selected = 0
+			if len(m.list) == 0 {
+				return false
 			}
+			m.selected = 0
 			return true
 		case key.Matches(msg, m.keyMap.DeleteMode):
 			if len(m.list) > 0 {

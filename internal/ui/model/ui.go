@@ -2036,10 +2036,27 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.gitBranch = msg.branch
 	case nerdFontsMsg:
 		m.nerdFonts = bool(msg)
+	case chat.ImageDecodedMsg:
+		if item, ok := m.chat.MessageItem(msg.ID).(chat.ImageShower); ok {
+			item.SetImage(msg.Data, msg.Img)
+		}
 	case attachments.PreviewMsg:
 		// The dialog takes the pointer, so nothing under it stays hovered.
 		m.attachments.SetHover(0, false)
-		m.dialog.OpenDialog(dialog.NewAttachmentPreview(m.com, msg.Attachment, m.imagesEnabled))
+		if !msg.Attachment.IsImage() || !m.imagesEnabled {
+			m.dialog.OpenDialog(dialog.NewAttachmentPreview(m.com, msg.Attachment, nil))
+			break
+		}
+		// Decoding a big picture takes a moment, so it happens off the
+		// update loop and the preview opens once it is done.
+		att := msg.Attachment
+		cmds = append(cmds, func() tea.Msg {
+			return attachmentImageMsg{att: att, img: fimage.Preview(att.Content)}
+		})
+	case attachmentImageMsg:
+		if !m.dialog.ContainsDialog(dialog.AttachmentPreviewID) {
+			m.dialog.OpenDialog(dialog.NewAttachmentPreview(m.com, msg.att, msg.img))
+		}
 	case tea.ImageSupportMsg:
 		// Picture boxes were measured with a guessed cell size; measure
 		// them again with the terminal's.
@@ -2524,6 +2541,9 @@ func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 			}
 			if toolMsgItem, ok := toolItem.(chat.ToolMessageItem); ok {
 				toolMsgItem.SetResult(&tr)
+				if shower, ok := toolItem.(chat.ImageShower); ok {
+					cmds = append(cmds, shower.DecodeImage())
+				}
 				// Reopening a finished subagent puts it back to work, so
 				// its dispatch item has to start spinning again.
 				if tr.Name == agent.AgentSendToolName && tr.Metadata != "" {
@@ -4746,8 +4766,8 @@ func attachmentsKeymap(km KeyMap) attachments.Keymap {
 		DeleteAll:  km.Editor.DeleteAllAttachments,
 		Escape:     km.Editor.Escape,
 		Focus:      km.Editor.FocusAttachments,
-		Left:       key.NewBinding(key.WithKeys("left")),
-		Right:      key.NewBinding(key.WithKeys("right")),
+		Left:       km.Editor.AttachmentLeft,
+		Right:      km.Editor.AttachmentRight,
 		Remove:     km.Editor.RemoveAttachment,
 	}
 }
@@ -4758,7 +4778,7 @@ func (m *UI) attachmentsHelp() []key.Binding {
 	back := m.keyMap.Editor.Escape
 	back.SetHelp("esc", "back to typing")
 	return []key.Binding{
-		m.keyMap.Editor.AttachmentLeftRight,
+		m.keyMap.Editor.AttachmentLeft,
 		m.keyMap.Editor.OpenAttachment,
 		m.keyMap.Editor.RemoveAttachment,
 		back,

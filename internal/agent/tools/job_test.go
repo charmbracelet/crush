@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -448,7 +449,7 @@ func TestBackgroundJobs_ScopeRefusesToGuess(t *testing.T) {
 	_, err = jobs.Scope(sessionCtx(t, "missing"))
 	require.ErrorContains(t, err, "could not find the session")
 
-	resp, err := NewBashTool(&mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}, t.TempDir(), t.TempDir(), &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model", testMaxJobs, shell.CoreutilsTurtle, nil, jobs, nil).
+	resp, err := NewBashTool(&mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}, t.TempDir(), t.TempDir(), &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model", testMaxJobs, shell.CoreutilsTurtle, nil, jobs, nil, os.Environ).
 		Run(sessionCtx(t, "missing"), fantasy.ToolCall{ID: "1", Name: BashToolName, Input: `{"command":"echo hi","description":"hi"}`})
 	require.NoError(t, err)
 	require.True(t, resp.IsError)
@@ -476,7 +477,7 @@ func (r jobReports) next(wait time.Duration) string {
 // returns the tool's reply and the job's ID.
 func startBackground(t *testing.T, jobs BackgroundJobs, command string) (string, string) {
 	t.Helper()
-	tool := NewBashTool(&mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}, t.TempDir(), t.TempDir(), &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model", testMaxJobs, shell.CoreutilsTurtle, nil, jobs, nil)
+	tool := NewBashTool(&mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}, t.TempDir(), t.TempDir(), &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model", testMaxJobs, shell.CoreutilsTurtle, nil, jobs, nil, os.Environ)
 	input, err := json.Marshal(BashParams{Command: command, Description: "d", RunInBackground: true})
 	require.NoError(t, err)
 	resp, err := tool.Run(sessionCtx(t, "s"), fantasy.ToolCall{ID: "1", Name: BashToolName, Input: string(input)})

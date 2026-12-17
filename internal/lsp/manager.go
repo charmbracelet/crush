@@ -223,7 +223,8 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 	client, err := New(
 		name,
 		cfg,
-		s.cfg.Resolver(),
+		s.cfg.Resolver,
+		s.cfg.Env,
 		s.cfg.WorkingDir(),
 		s.cfg.Config().Options.DebugLSP,
 	)

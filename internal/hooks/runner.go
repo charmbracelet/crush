@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -53,6 +54,7 @@ type Runner struct {
 	// shellEnv overrides the environment of every hook command.
 	shellEnv []string
 
+	baseEnv    func() []string // environment hook commands start from; see [WithBaseEnv]
 	matchersMu sync.Mutex
 	matchers   map[string]*regexp.Regexp // nil value: pattern did not compile
 }
@@ -76,6 +78,15 @@ func WithShellEnv(env ...string) RunnerOption {
 	}
 }
 
+// WithBaseEnv returns a RunnerOption that reads the environment hook
+// commands start from through src on every hook run, instead of
+// os.Environ. [WithShellEnv] still applies on top.
+func WithBaseEnv(src func() []string) RunnerOption {
+	return func(r *Runner) {
+		r.baseEnv = src
+	}
+}
+
 // NewRunner creates a Runner that reads hook configs from source.
 // Matchers are compiled lazily and cached by pattern; one that fails to
 // compile is skipped with a warning rather than treated as
@@ -86,6 +97,7 @@ func NewRunner(source Source, cwd, projectDir string, opts ...RunnerOption) *Run
 		source:     source,
 		cwd:        cwd,
 		projectDir: projectDir,
+		baseEnv:    os.Environ,
 		matchers:   make(map[string]*regexp.Regexp),
 	}
 	for _, opt := range opts {
@@ -109,7 +121,7 @@ func (r *Runner) Run(ctx context.Context, ev Event) AggregateResult {
 		return AggregateResult{}
 	}
 
-	envVars := BuildEnv(ev, r.cwd, r.projectDir)
+	envVars := BuildEnv(r.baseEnv(), ev, r.cwd, r.projectDir)
 	payload := BuildPayload(ev, r.cwd)
 	ctx = shell.WithEnv(ctx, r.shellEnv...)
 

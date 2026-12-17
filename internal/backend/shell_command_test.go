@@ -65,6 +65,22 @@ func TestRunShellCommand_SkipsPersistenceForMissingSession(t *testing.T) {
 	require.Empty(t, stored)
 }
 
+// A '!' command runs with the environment of the client that opened the
+// workspace, such as its SSH agent socket.
+func TestRunShellCommand_UsesClientEnv(t *testing.T) {
+	t.Parallel()
+
+	b, _ := newTestBackend(t)
+	ws := insertShellWorkspace(t, b, nil)
+	ws.Env = []string{"CRUSH_TEST_CLIENT_VAR=client"}
+
+	resp, err := b.RunShellCommand(t.Context(), ws.ID, proto.ShellCommandRequest{
+		Command: `echo "$CRUSH_TEST_CLIENT_VAR"`,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "client\n", resp.Output)
+}
+
 // titleCoordinator reports the titles it is asked to generate on titles,
 // once release is closed. Any other call panics.
 type titleCoordinator struct {

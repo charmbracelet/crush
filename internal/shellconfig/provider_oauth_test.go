@@ -158,6 +158,6 @@ func TestProviderCatalogFlags(t *testing.T) {
 func loadScriptErr(t *testing.T, script string) error {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "crushrc")
-	_, err := LoadShellConfig(t.Context(), path, []byte(script))
+	_, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	return err
 }

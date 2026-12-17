@@ -14,6 +14,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/home"
 	powernap "github.com/charmbracelet/x/powernap/pkg/lsp"
@@ -48,7 +49,8 @@ type Client struct {
 	// must survive beyond the initial tool call that created the client.
 	ctx       context.Context
 	cancelCtx context.CancelFunc
-	resolver  config.VariableResolver
+	resolver  func() config.VariableResolver // read on every (re)start, like env
+	env       func() []string                // the workspace environment, read on every (re)start
 
 	// Diagnostic change callback. It is set from the manager callback while
 	// the server may already be publishing diagnostics, so it is atomic.
@@ -75,7 +77,8 @@ type Client struct {
 func New(
 	name string,
 	cfg config.LSPConfig,
-	resolver config.VariableResolver,
+	resolver func() config.VariableResolver,
+	env func() []string,
 	cwd string,
 	debug bool,
 ) (*Client, error) {
@@ -93,6 +96,7 @@ func New(
 		cancelCtx:   cancelCtx,
 		debug:       debug,
 		resolver:    resolver,
+		env:         env,
 		root:        fsext.NewRoot(cwd),
 	}
 	client.serverState.Store(StateStopped)
@@ -191,20 +195,23 @@ func (c *Client) Close(ctx context.Context) error {
 func (c *Client) createPowernapClient() error {
 	rootURI := string(protocol.URIFromPath(c.root.Lexical))
 
-	command, err := c.resolver.ResolveValue(c.config.Command)
+	resolver := c.resolver()
+	command, err := resolver.ResolveValue(c.config.Command)
 	if err != nil {
 		return fmt.Errorf("invalid lsp command: %w", err)
 	}
 
-	args, err := c.config.ResolvedArgs(c.resolver)
+	args, err := c.config.ResolvedArgs(resolver)
 	if err != nil {
 		return fmt.Errorf("invalid lsp args: %w", err)
 	}
 
-	envs, err := c.config.ResolvedEnv(c.resolver)
+	envs, err := c.config.ResolvedEnv(resolver)
 	if err != nil {
 		return fmt.Errorf("invalid lsp env: %w", err)
 	}
+	// powernap lays Environment over the process environment, so pass the whole workspace one.
+	envs = env.Parse(env.Merge(c.env(), envs))
 
 	clientConfig := powernap.ClientConfig{
 		Command:     home.Long(command),

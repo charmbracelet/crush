@@ -23,6 +23,11 @@ Values support the same `$VAR` and `$(command)` expansion as other config
 fields, so you can reference existing environment variables or shell out for
 a value.
 
+In client/server mode one server process hosts every project, so a
+project's `env` reaches only that project's commands, hooks, and MCP and LSP
+servers, not the server itself. Set variables that Crush reads in-process,
+such as `AWS_PROFILE` for the AWS SDK, in your global config there.
+
 ## API Keys
 
 Provider credentials are picked up automatically from these environment

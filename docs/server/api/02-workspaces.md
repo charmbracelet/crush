@@ -42,7 +42,7 @@ up the new workspace:
 | `permission_mode` | `normal` asks before anything risky. `yolo` never asks, but blocks dangerous commands. `sysadmin` never asks and blocks nothing. Anything else returns `400`. |
 | `data_dir`        | Where the project's data goes. Defaults to the `data-directory` config option, or `.crush` in the project.                                                    |
 | `debug`           | Turns on the workspace's `debug` option.                                                                                                                      |
-| `env`             | A list of `KEY=value` strings for commands run through the `shell` endpoint.                                                                                  |
+| `env`             | A list of `KEY=value` strings for commands run through the `shell` endpoint. The project's `env` config block overrides them.                                 |
 | `version`         | Your Crush version. The server logs a warning if it doesn't match its own.                                                                                    |
 | `channels`        | MCP servers to use as channels. If the directory is already open, this must match its list, or the request fails with a `500`.                                |
 

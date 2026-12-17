@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -30,9 +31,7 @@ func TestClient(t *testing.T) {
 
 	// Test creating a powernap client - this will likely fail with echo
 	// but we can still test the basic structure
-	client, err := New("test", cfg, config.NewShellVariableResolver(env.NewFromMap(map[string]string{
-		"THE_CMD": "echo",
-	})), ".", false)
+	client, err := New("test", cfg, staticResolver(map[string]string{"THE_CMD": "echo"}), os.Environ, ".", false)
 	if err != nil {
 		// Expected to fail with echo command, skip the rest
 		t.Skipf("Powernap client creation failed as expected with dummy command: %v", err)
@@ -77,9 +76,7 @@ func TestNew_ExpansionFailure_Args(t *testing.T) {
 		Command: "echo",
 		Args:    []string{"--root", "$(false)"},
 	}
-	resolver := config.NewShellVariableResolver(env.NewFromMap(map[string]string{}))
-
-	client, err := New("test-args-fail", cfg, resolver, ".", false)
+	client, err := New("test-args-fail", cfg, staticResolver(nil), os.Environ, ".", false)
 	require.Error(t, err)
 	require.Nil(t, client, "client must not start when args expansion fails")
 	require.Contains(t, err.Error(), "invalid lsp args")
@@ -93,9 +90,7 @@ func TestNew_ExpansionFailure_Env(t *testing.T) {
 		Command: "echo",
 		Env:     map[string]string{"BAD": "$(false)"},
 	}
-	resolver := config.NewShellVariableResolver(env.NewFromMap(map[string]string{}))
-
-	client, err := New("test-env-fail", cfg, resolver, ".", false)
+	client, err := New("test-env-fail", cfg, staticResolver(nil), os.Environ, ".", false)
 	require.Error(t, err)
 	require.Nil(t, client, "client must not start when env expansion fails")
 	require.Contains(t, err.Error(), "invalid lsp env")
@@ -287,10 +282,13 @@ func TestEnsureFileOpenReportsAlreadyOpenFiles(t *testing.T) {
 // LSP server in fakeserver_test.go, handling Go files in dir.
 func newFakeServerClient(t *testing.T, dir string) *Client {
 	t.Helper()
+	return newFakeServerClientWith(t, dir, lsptest.Config(t, "go"), staticResolver(nil), os.Environ)
+}
 
-	cfg := lsptest.Config(t, "go")
-	resolver := config.NewShellVariableResolver(env.NewFromMap(map[string]string{}))
-	c, err := New("fake", cfg, resolver, dir, false)
+func newFakeServerClientWith(t *testing.T, dir string, cfg config.LSPConfig, resolver func() config.VariableResolver, environ func() []string) *Client {
+	t.Helper()
+
+	c, err := New("fake", cfg, resolver, environ, dir, false)
 	require.NoError(t, err)
 	t.Cleanup(c.Shutdown)
 
@@ -399,4 +397,69 @@ func TestClientDoesNotReadThroughOutwardSymlinks(t *testing.T) {
 	info, ok := c.openFiles.Get(string(protocol.URIFromPath(path)))
 	require.True(t, ok)
 	require.Equal(t, int32(1), info.Version, "no change is sent to the server")
+}
+
+// TestRestartReadsCurrentEnv covers a config reload between starts: the
+// restarted server must get the workspace environment as it is now.
+func TestRestartReadsCurrentEnv(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "main.go")
+	require.NoError(t, os.WriteFile(path, []byte("package main\n"), 0o644))
+	uri := protocol.URIFromPath(path)
+	var message atomic.Value
+	message.Store("before")
+	c := newFakeServerClientWith(t, dir, lsptest.Config(t, "go"), staticResolver(nil), func() []string {
+		return append(os.Environ(), lsptest.DiagnosticEnv+"="+message.Load().(string))
+	})
+	diagnostic := func() string {
+		for _, d := range c.GetFileDiagnostics(uri) {
+			return d.Message
+		}
+		return ""
+	}
+
+	require.NoError(t, c.OpenFile(t.Context(), path))
+	require.Eventually(t, func() bool { return diagnostic() == "before" }, 5*time.Second, 10*time.Millisecond)
+
+	message.Store("after")
+	require.NoError(t, c.Restart())
+	require.Eventually(t, func() bool { return diagnostic() == "after" }, 5*time.Second, 10*time.Millisecond)
+}
+
+func staticResolver(vars map[string]string) func() config.VariableResolver {
+	r := config.NewShellVariableResolver(env.NewFromMap(vars))
+	return func() config.VariableResolver { return r }
+}
+
+// TestRestartReadsCurrentResolver covers a config reload between starts:
+// the restarted server's $VAR references must resolve against the new config.
+func TestRestartReadsCurrentResolver(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "main.go")
+	require.NoError(t, os.WriteFile(path, []byte("package main\n"), 0o644))
+	uri := protocol.URIFromPath(path)
+	var message atomic.Value
+	message.Store("before")
+	cfg := lsptest.Config(t, "go")
+	cfg.Env[lsptest.DiagnosticEnv] = "$CRUSH_TEST_MESSAGE"
+	c := newFakeServerClientWith(t, dir, cfg, func() config.VariableResolver {
+		return config.NewShellVariableResolver(env.NewFromMap(map[string]string{"CRUSH_TEST_MESSAGE": message.Load().(string)}))
+	}, os.Environ)
+	diagnostic := func() string {
+		for _, d := range c.GetFileDiagnostics(uri) {
+			return d.Message
+		}
+		return ""
+	}
+
+	require.NoError(t, c.OpenFile(t.Context(), path))
+	require.Eventually(t, func() bool { return diagnostic() == "before" }, 5*time.Second, 10*time.Millisecond)
+
+	message.Store("after")
+	require.NoError(t, c.Restart())
+	require.Eventually(t, func() bool { return diagnostic() == "after" }, 5*time.Second, 10*time.Millisecond)
 }

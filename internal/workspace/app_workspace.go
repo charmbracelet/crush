@@ -143,6 +143,7 @@ func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, comm
 	opts := shell.RunOptions{
 		Command:   command,
 		Cwd:       w.store.WorkingDir(),
+		Env:       w.store.Env(),
 		TermWidth: termWidth,
 		Coreutils: w.store.Config().Options.GetCoreutils(),
 	}

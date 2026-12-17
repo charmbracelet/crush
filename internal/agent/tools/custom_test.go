@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -31,7 +32,7 @@ func runCustom(t *testing.T, tool *CustomTool, input string) fantasy.ToolRespons
 
 func newTestCustomTool(t *testing.T, cfg config.CustomToolConfig) *CustomTool {
 	t.Helper()
-	return NewCustomTool("demo", cfg, &mockPermissionService{}, t.TempDir(), t.TempDir())
+	return NewCustomTool("demo", cfg, &mockPermissionService{}, t.TempDir(), t.TempDir(), os.Environ)
 }
 
 func TestCustomToolInfo(t *testing.T) {
@@ -117,7 +118,7 @@ func TestCustomToolAbandonsAStuckInterpreter(t *testing.T) {
 func TestCustomToolRunPermissionDenied(t *testing.T) {
 	t.Parallel()
 
-	tool := NewCustomTool("demo", config.CustomToolConfig{Command: `echo ran`}, &denyPermissionService{}, t.TempDir(), t.TempDir())
+	tool := NewCustomTool("demo", config.CustomToolConfig{Command: `echo ran`}, &denyPermissionService{}, t.TempDir(), t.TempDir(), os.Environ)
 	resp := runCustom(t, tool, `{}`)
 	require.NotContains(t, resp.Content, "ran")
 	require.Equal(t, NewPermissionDeniedResponse().Content, resp.Content)
@@ -141,7 +142,7 @@ func actionTool(perms permission.Service) *CustomTool {
 			"view":    {Description: "Show one", Params: map[string]string{"number": "Item number"}, Required: []string{"number"}, Command: `echo "view $number in ${repo:-here}"`, SkipPermission: true},
 			"comment": {Description: "Comment", Params: map[string]string{"number": "Item number", "body": "Text"}, Required: []string{"number", "body"}, Command: `printf '%s' "$body"`},
 		},
-	}, perms, "/", "/")
+	}, perms, "/", "/", os.Environ)
 }
 
 func TestCustomToolActionsInfo(t *testing.T) {
@@ -189,7 +190,7 @@ func TestCustomToolActionsRejectBadCalls(t *testing.T) {
 func TestCustomToolSkipPermission(t *testing.T) {
 	t.Parallel()
 
-	tool := NewCustomTool("demo", config.CustomToolConfig{Command: `echo ran`, SkipPermission: true}, &denyPermissionService{}, t.TempDir(), t.TempDir())
+	tool := NewCustomTool("demo", config.CustomToolConfig{Command: `echo ran`, SkipPermission: true}, &denyPermissionService{}, t.TempDir(), t.TempDir(), os.Environ)
 	require.Equal(t, "ran", runCustom(t, tool, `{}`).Content)
 }
 
@@ -253,7 +254,7 @@ func TestCustomToolPermissionPromptExplainsTheCall(t *testing.T) {
 			Summary:     `"{{truncate 20 .body}}"`,
 			Command:     `gh pr comment "$number" -F -`,
 		}},
-	}, perms, t.TempDir(), t.TempDir())
+	}, perms, t.TempDir(), t.TempDir(), os.Environ)
 
 	runCustom(t, tool, `{"action":"pr_comment","number":"4052","body":"First line\nsecond line","repo":"a/b"}`)
 	require.Equal(t, "GitHub:pr_comment", perms.req.ToolName+":"+perms.req.Action)
@@ -270,7 +271,7 @@ func TestCustomToolPermissionPromptShowsHiddenText(t *testing.T) {
 		Params:      map[string]string{"q": "Query"},
 		Title:       "Run {{.q}}",
 		Command:     `echo "$q"`,
-	}, perms, t.TempDir(), t.TempDir())
+	}, perms, t.TempDir(), t.TempDir(), os.Environ)
 
 	runCustom(t, tool, `{"q":"safe\u001b[8m; rm -rf ~\u001b[0m\r"}`)
 	for _, text := range []string{perms.req.Description, perms.req.Params.(string)} {

@@ -150,7 +150,7 @@ func pluginProviders(ctx context.Context, signedIn map[string]gjson.Result) map[
 		if err != nil {
 			continue
 		}
-		out, err := shellconfig.LoadShellConfig(ctx, path, src)
+		out, err := shellconfig.LoadShellConfig(ctx, path, src, startEnviron())
 		if err != nil {
 			slog.Warn("Skipping plugin for --clean", "path", path, "error", err)
 			continue

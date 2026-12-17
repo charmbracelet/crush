@@ -3,6 +3,7 @@
 package lsptest
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"os"
@@ -25,6 +26,8 @@ const (
 	// RenameResponse is the file, next to the renamed document, whose
 	// contents the server returns as the textDocument/rename result.
 	RenameResponse = "rename.json"
+	// DiagnosticEnv, when set, is the message the server publishes for every opened file.
+	DiagnosticEnv = "CRUSH_TEST_FAKE_LSP_DIAGNOSTIC"
 )
 
 // Main runs the fake server when [Env] is set and the tests otherwise.
@@ -96,7 +99,7 @@ func serve() {
 					target := strings.TrimSpace(params.TextDocument.Text)
 					go func() { publish(sendApplyEdit(ctx, conn, target)) }()
 				} else {
-					publish("fake")
+					publish(cmp.Or(os.Getenv(DiagnosticEnv), "fake"))
 				}
 			}
 			if req.Notif {

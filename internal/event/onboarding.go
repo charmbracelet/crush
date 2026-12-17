@@ -12,8 +12,11 @@ import "time"
 //	→ onboarding first prompt sent
 //	→ onboarding first turn finished
 //
-// Side events report the ways out of the funnel: onboarding api key failed,
-// onboarding sign in ended, onboarding card dismissed and onboarding failed.
+// Side events report how people move through the provider card and the
+// ways out of the funnel: onboarding providers expanded, onboarding search
+// no match, onboarding key step left, onboarding api key failed, onboarding
+// sign in ended, onboarding card dismissed, onboarding failed and
+// onboarding exited.
 //
 // Every onboarding event carries an Onboarding, so each one can be read on
 // its own: a breakdown on any step shows the provider, path and model known
@@ -37,7 +40,7 @@ type Onboarding struct {
 	// Provider is the provider chosen so far, such as "anthropic".
 	Provider string
 	// Via is the path that led to the provider: "card", "card key" or
-	// "more providers".
+	// "models dialog" when it was set up through the full model list.
 	Via string
 	// Model is the model set up with the provider.
 	Model string
@@ -89,11 +92,57 @@ func OnboardingPromptHeld(o Onboarding, hasAttachments bool) {
 	send("onboarding prompt held", o.props("has attachments", hasAttachments)...)
 }
 
+// ProviderPick is where on the provider card a provider was picked.
+type ProviderPick struct {
+	// Section is the part of the list the row was in: "ready" for
+	// providers with a credential already in place, "popular" for the most
+	// used ones and "all" for the rest.
+	Section string
+	// Position is the row's place among the providers shown, from 1.
+	Position int
+	// Searched reports whether the user typed in the card's search.
+	Searched bool
+	// SinceCardShown is the time from the card opening to the pick.
+	SinceCardShown time.Duration
+}
+
 // OnboardingProviderChosen is sent when a row of the provider card is
 // chosen. Method is how the provider signs in: "api key", "sign in" or
-// "more providers" for the full list, where the provider is not known yet.
-func OnboardingProviderChosen(o Onboarding, method string) {
-	send("onboarding provider chosen", o.props("method", method)...)
+// "found credential".
+func OnboardingProviderChosen(o Onboarding, method string, pick ProviderPick) {
+	props := []any{"method", method}
+	if pick.Section != "" {
+		props = append(props, "section", pick.Section)
+	}
+	if pick.Position > 0 {
+		props = append(props, "position", pick.Position)
+	}
+	props = append(props,
+		"searched", pick.Searched,
+		"seconds since card shown", int64(pick.SinceCardShown.Seconds()),
+	)
+	send("onboarding provider chosen", o.props(props...)...)
+}
+
+// OnboardingProvidersExpanded is sent when the provider card's full list is
+// opened, past the most used providers.
+func OnboardingProvidersExpanded(o Onboarding, sinceCardShown time.Duration) {
+	send("onboarding providers expanded", o.props(
+		"seconds since card shown", int64(sinceCardShown.Seconds()),
+	)...)
+}
+
+// OnboardingSearchNoMatch is sent when a search on the provider card stops
+// matching any provider. It carries the length of the search, never its
+// text: people paste keys into it.
+func OnboardingSearchNoMatch(o Onboarding, queryLength int) {
+	send("onboarding search no match", o.props("query length", queryLength)...)
+}
+
+// OnboardingKeyStepLeft is sent when the user backs out of the key field
+// to the provider list. The provider is the one whose key was asked for.
+func OnboardingKeyStepLeft(o Onboarding) {
+	send("onboarding key step left", o.props()...)
 }
 
 // OnboardingAPIKeyFailed is sent when a key entered in the provider card does
@@ -114,9 +163,27 @@ func OnboardingSignInEnded(o Onboarding, step, outcome string) {
 }
 
 // OnboardingCardDismissed is sent when the user backs out of the provider
-// card without picking one.
-func OnboardingCardDismissed(o Onboarding, heldPrompt bool) {
-	send("onboarding card dismissed", o.props("held prompt", heldPrompt)...)
+// card without picking one. Expanded and searched report whether they had
+// opened the full list or searched first.
+func OnboardingCardDismissed(o Onboarding, heldPrompt, expanded, searched bool) {
+	send("onboarding card dismissed", o.props(
+		"held prompt", heldPrompt,
+		"expanded", expanded,
+		"searched", searched,
+	)...)
+}
+
+// OnboardingExited is sent when Crush quits before a provider is set up.
+// LastStep is where the user was: "list", "all providers", "search", "key
+// step", "sign in", "models" or "skipped" when the card was closed.
+// Duration is the time since this launch opened.
+func OnboardingExited(o Onboarding, lastStep string, heldPrompt bool, duration time.Duration) {
+	d := duration.Truncate(time.Second)
+	send("onboarding exited", o.props(
+		"last step", lastStep,
+		"held prompt", heldPrompt,
+		"seconds since start", int64(d.Seconds()),
+	)...)
 }
 
 // OnboardingCompleted is sent once a provider and model are set up and the
@@ -162,11 +229,6 @@ func OnboardingFirstTurnFinished(o Onboarding, outcome, errorCategory string, du
 		"duration in seconds", int64(d.Seconds()),
 	)
 	send("onboarding first turn finished", o.props(props...)...)
-}
-
-// TipShown is sent the first time a one-time hint is shown on a machine.
-func TipShown(name string) {
-	send("tip shown", "tip", name)
 }
 
 // ProjectInitStarted is sent when /init starts writing the project's context

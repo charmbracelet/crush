@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/workspace"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
@@ -534,4 +535,43 @@ func TestChoosingAReadyProviderClosesTheCardWithoutPanicking(t *testing.T) {
 		u.handleKeyPressMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
 	})
 	require.Nil(t, u.activeInline)
+}
+
+func TestProviderCardAtLaunch(t *testing.T) {
+	t.Parallel()
+
+	t.Run("asks to start and can be skipped", func(t *testing.T) {
+		t.Parallel()
+
+		u := newFirstRunTestUI(t, emptyConfig())
+		u.firstRun.noProvider = true
+		u.showProviderCard(testChoices())
+		card := u.providerCard()
+
+		scr := uv.NewScreenBuffer(100, 40)
+		card.Draw(scr, uv.Rect(0, 0, 90, 20))
+		require.Contains(t, ansi.Strip(scr.Render()), "Pick a provider to start")
+		require.Empty(t, u.firstRunPromptView(100), "the card asks already")
+		var help []string
+		for _, b := range card.ShortHelp() {
+			help = append(help, b.Help().Desc)
+		}
+		require.Contains(t, help, "skip for now")
+
+		done, cmd := card.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+		require.True(t, done)
+		if cmd != nil {
+			cmd()
+		}
+		u.activeInline = nil
+		require.Equal(t, readyLine, ansi.Strip(u.firstRunPromptView(100)), "after a skip, the first send asks again")
+	})
+
+	t.Run("opens only while still onboarding", func(t *testing.T) {
+		t.Parallel()
+
+		u := newFirstRunTestUI(t, emptyConfig())
+		u.Update(openProviderCardMsg{})
+		require.Nil(t, u.providerCard(), "a provider was set up before the card opened")
+	})
 }

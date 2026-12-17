@@ -39,6 +39,8 @@ type firstRunState struct {
 	// startedAt is when the UI opened without a provider. It is zero when a
 	// provider was already set up.
 	startedAt time.Time
+	// cardShownAt is when the provider card last opened, for telemetry.
+	cardShownAt time.Time
 	// onboarding is what telemetry knows about this onboarding attempt.
 	onboarding event.Onboarding
 	// firstTurn follows the first prompt after onboarding, for telemetry.
@@ -295,14 +297,28 @@ func (m *UI) showProviderCard(choices []dialog.ProviderChoice) tea.Cmd {
 		title = "Pick a provider to send this"
 	}
 	card := dialog.NewProviderInline(m.com, title, choices)
+	if m.firstRun.held == nil {
+		// Nothing is waiting to be sent, so esc just puts setup off.
+		card.SetCancelHelp("skip for now")
+	}
 	card.OnChoose = m.onProviderChosen
 	card.OnSelect = m.handleProviderChoice
 	card.OnSubmitKey = m.submitProviderKey
 	card.SavePath = home.Short(config.GlobalConfigData())
 	card.OnCancel = func() tea.Cmd {
-		event.OnboardingCardDismissed(m.onboardingEvent(), m.firstRun.held != nil)
+		event.OnboardingCardDismissed(m.onboardingEvent(), m.firstRun.held != nil, card.Expanded(), card.Searched())
 		m.restoreHeldMessage()
 		return nil
+	}
+	m.firstRun.cardShownAt = time.Now()
+	card.OnExpand = func() {
+		event.OnboardingProvidersExpanded(m.onboardingEvent(), time.Since(m.firstRun.cardShownAt))
+	}
+	card.OnNoMatch = func(queryLength int) {
+		event.OnboardingSearchNoMatch(m.onboardingEvent(), queryLength)
+	}
+	card.OnKeyBack = func(dialog.ProviderChoice) {
+		event.OnboardingKeyStepLeft(m.onboardingEvent())
 	}
 
 	m.activeInline = card
@@ -540,6 +556,10 @@ func (m *UI) firstRunPromptView(width int) string {
 			ansi.Truncate(muted.Render("  held · sends once your provider is set up"), width, "…"),
 		)
 	}
+	if m.providerCard() != nil {
+		// The card is asking already; the line is for after it is skipped.
+		return ""
+	}
 	return ansi.Truncate(text.Render(readyLine), width, "…")
 }
 
@@ -581,6 +601,10 @@ func (m *UI) frontDialogID() string {
 	return ""
 }
 
+// openProviderCardMsg opens the provider card at launch when no provider is
+// set up. Esc skips it; the first send then asks again.
+type openProviderCardMsg struct{}
+
 // projectInitStateMsg reports whether the project still lacks a context
 // file.
 type projectInitStateMsg struct{ needs bool }
@@ -610,12 +634,8 @@ const (
 // the Update loop.
 func (m *UI) claimTipCmd(name string) tea.Cmd {
 	return func() tea.Msg {
-		first, err := m.tips.Claim(name)
-		if err != nil {
+		if _, err := m.tips.Claim(name); err != nil {
 			slog.Warn("Could not remember that a tip was shown", "tip", name, "error", err)
-		}
-		if first {
-			event.TipShown(name)
 		}
 		return nil
 	}

@@ -17,9 +17,9 @@ import (
 // Ways a provider can be reached during first run, reported as "via" on
 // the "onboarding completed" event.
 const (
-	onboardingViaCard          = "card"
-	onboardingViaCardKey       = "card key"
-	onboardingViaMoreProviders = "more providers"
+	onboardingViaCard         = "card"
+	onboardingViaCardKey      = "card key"
+	onboardingViaModelsDialog = "models dialog"
 )
 
 // firstTurn follows the first prompt after onboarding so its outcome can be
@@ -76,7 +76,64 @@ func (m *UI) onProviderChosen(c dialog.ProviderChoice) {
 	default:
 		o.Provider, o.Via = c.ID, onboardingViaCard
 	}
-	event.OnboardingProviderChosen(m.onboardingEvent(), providerChoiceMethod(c))
+	event.OnboardingProviderChosen(m.onboardingEvent(), providerChoiceMethod(c), m.providerPick(c))
+}
+
+// providerPick describes where on the card the given provider was picked.
+func (m *UI) providerPick(c dialog.ProviderChoice) event.ProviderPick {
+	pick := event.ProviderPick{Section: "all"}
+	switch {
+	case c.Ready:
+		pick.Section = "ready"
+	case c.Popular:
+		pick.Section = "popular"
+	}
+	if card := m.providerCard(); card != nil {
+		pick.Position = card.SelectedPosition()
+		pick.Searched = card.Searched()
+	}
+	if !m.firstRun.cardShownAt.IsZero() {
+		pick.SinceCardShown = time.Since(m.firstRun.cardShownAt)
+	}
+	return pick
+}
+
+// onboardingStep names where a user still onboarding is, for the
+// "onboarding exited" event.
+func (m *UI) onboardingStep() string {
+	if card := m.providerCard(); card != nil {
+		switch {
+		case card.AskingForKey():
+			return "key step"
+		case card.Filtering():
+			return "search"
+		case card.Expanded():
+			return "all providers"
+		default:
+			return "list"
+		}
+	}
+	switch {
+	case m.dialog.ContainsDialog(dialog.ModelsID):
+		return "models"
+	case m.dialog.ContainsDialog(dialog.OAuthID),
+		m.dialog.ContainsDialog(dialog.APIKeyInputID),
+		m.dialog.ContainsDialog(dialog.AuthMethodID):
+		return "sign in"
+	}
+	return "skipped"
+}
+
+// trackOnboardingExited reports quitting before a provider is set up.
+func (m *UI) trackOnboardingExited() {
+	if !m.isOnboarding() {
+		return
+	}
+	var duration time.Duration
+	if !m.firstRun.startedAt.IsZero() {
+		duration = time.Since(m.firstRun.startedAt)
+	}
+	event.OnboardingExited(m.onboardingEvent(), m.onboardingStep(), m.firstRun.held != nil, duration)
 }
 
 // authKind names the kind of credential a provider uses, without revealing
@@ -118,7 +175,7 @@ func (m *UI) trackOnboardingCompleted(msg dialog.ActionSelectModel) {
 	o.Provider, o.Model = msg.Model.Provider, msg.Model.Model
 	if o.Via == "" {
 		// Reached without the card, such as through ctrl+l.
-		o.Via = onboardingViaMoreProviders
+		o.Via = onboardingViaModelsDialog
 	}
 	if pc, ok := m.com.Config().Providers.Get(msg.Model.Provider); ok {
 		o.Auth = authKind(pc)

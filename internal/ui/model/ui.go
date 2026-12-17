@@ -854,6 +854,8 @@ func (m *UI) Init() tea.Cmd {
 	}
 	if m.firstRun.noProvider {
 		event.OnboardingStarted(m.onboardingEvent())
+		// Ask for a provider right away rather than at the first send.
+		cmds = append(cmds, func() tea.Msg { return openProviderCardMsg{} })
 	}
 	// The landing page mentions a missing context file once per project,
 	// so remember that it was shown instead of nagging on every launch.
@@ -2042,6 +2044,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case gitBranchPollMsg:
 		if cmd := m.handleGitBranchPoll(msg); cmd != nil {
 			cmds = append(cmds, cmd)
+		}
+	case openProviderCardMsg:
+		// Only if nothing else took over since launch, such as a dialog,
+		// or a provider set up in the meantime.
+		if m.isOnboarding() && m.activeInline == nil && !m.dialog.HasDialogs() {
+			cmds = append(cmds, m.openProviderCard())
 		}
 	case projectInitStateMsg:
 		m.firstRun.needsInit = msg.needs
@@ -3288,6 +3296,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		})
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionQuit:
+		m.trackOnboardingExited()
 		m.quitting = true
 		cmds = append(cmds, tea.Quit)
 	case dialog.ActionEnableDockerMCP:

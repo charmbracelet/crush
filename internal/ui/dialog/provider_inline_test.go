@@ -80,8 +80,7 @@ func TestProviderInlineListsPopularProvidersFirst(t *testing.T) {
 	view := ansi.Strip(newTestProviderInline().render(72))
 	require.Contains(t, view, "Hyper")
 	require.Contains(t, view, "Anthropic")
-	require.Contains(t, view, "Show all providers…")
-	require.Contains(t, view, "2 more")
+	require.Contains(t, view, "Anthropic  API key\n  Show all 2 providers…", "the call to action follows the providers")
 	require.NotContains(t, view, "Cerebras", "the rest waits until the list is unlocked")
 }
 
@@ -99,7 +98,7 @@ func TestProviderInlineGoingDownUnlocksTheRest(t *testing.T) {
 	view := ansi.Strip(c.render(72))
 	require.Contains(t, view, "More providers, A–Z")
 	require.Contains(t, view, "Groq")
-	require.NotContains(t, view, "Show all providers…")
+	require.NotContains(t, view, "Show all")
 
 	// Up skips the divider and returns to the popular providers.
 	press(c, tea.KeyUp)
@@ -132,7 +131,7 @@ func TestProviderInlineWithoutPopularProvidersListsEverything(t *testing.T) {
 	})
 	view := ansi.Strip(c.render(72))
 	require.Contains(t, view, "Beta")
-	require.NotContains(t, view, "Show all providers…")
+	require.NotContains(t, view, "Show all")
 	require.NotContains(t, view, "More providers, A–Z")
 }
 
@@ -146,7 +145,7 @@ func TestProviderInlineFiltersEveryProvider(t *testing.T) {
 	view := ansi.Strip(c.render(72))
 	require.Contains(t, view, "> gro")
 	require.NotContains(t, view, "Hyper")
-	require.NotContains(t, view, "Show all providers…")
+	require.NotContains(t, view, "Show all")
 
 	// The provider ID matches too.
 	c.setFilter("")
@@ -193,39 +192,6 @@ func TestProviderInlinePasteFilters(t *testing.T) {
 	c := newTestProviderInline()
 	c.HandlePaste(tea.PasteMsg{Content: "groq"})
 	require.Equal(t, "groq", selectedID(t, c))
-}
-
-func TestProviderInlineScrollsTheFullList(t *testing.T) {
-	t.Parallel()
-
-	c := newLongProviderInline()
-	view := ansi.Strip(c.render(72))
-	require.Contains(t, view, "Show all providers…")
-	require.Contains(t, view, "20 more")
-	require.NotContains(t, view, "more above")
-
-	for range 8 {
-		press(c, tea.KeyDown)
-	}
-	require.Equal(t, "other-01", selectedID(t, c))
-	view = ansi.Strip(c.render(72))
-	require.Contains(t, view, "1 more above")
-	require.Contains(t, view, "More providers, A–Z", "the divider stays in view with the first row under it")
-	require.Contains(t, view, "19 more, type to filter")
-
-	for range 30 {
-		press(c, tea.KeyDown)
-	}
-	require.Equal(t, "other-20", selectedID(t, c), "down stops at the end")
-	view = ansi.Strip(c.render(72))
-	require.Contains(t, view, "19 more above")
-	require.NotContains(t, view, "type to filter")
-
-	for range 40 {
-		press(c, tea.KeyUp)
-	}
-	require.Equal(t, "popular-1", selectedID(t, c))
-	require.NotContains(t, ansi.Strip(c.render(72)), "more above")
 }
 
 func TestProviderInlineFilteredListSaysHowManyMore(t *testing.T) {
@@ -352,22 +318,14 @@ func TestProviderInlineRejectedKeyCanBeRetried(t *testing.T) {
 	require.Equal(t, 2, calls)
 }
 
-func TestProviderInlineKeepsOneHeight(t *testing.T) {
+func TestProviderInlineKeepsItsHeightWhileFilteringAndOnTheKeyStep(t *testing.T) {
 	t.Parallel()
 
-	// Unlocking, filtering and the key step all show fewer or more rows,
-	// but the card keeps one height so the screen does not jump.
 	c := newLongProviderInline()
 	height := c.Height(80)
-	require.Equal(t, 13, height, "question, blank, filter, above, eight rows, below")
+	require.Equal(t, 13, height, "question, blank, filter, above, seven providers, the unlock row, below")
 	lines := func() int { return len(strings.Split(c.render(60), "\n")) }
 	require.Equal(t, height, lines())
-
-	for range 8 {
-		press(c, tea.KeyDown)
-	}
-	require.Equal(t, height, lines(), "unlocked")
-	require.False(t, c.HeightChanged())
 
 	typeText(c, "popular-3")
 	require.Equal(t, height, lines(), "filtered down to one row")
@@ -377,6 +335,77 @@ func TestProviderInlineKeepsOneHeight(t *testing.T) {
 	require.True(t, c.AskingForKey())
 	require.Equal(t, height, lines(), "key step")
 	require.False(t, c.HeightChanged())
+}
+
+func TestProviderInlineGrowsAsYouScrollDown(t *testing.T) {
+	t.Parallel()
+
+	c := newLongProviderInline()
+	base := c.Height(80)
+	for range 7 {
+		press(c, tea.KeyDown)
+	}
+	require.Equal(t, base, c.Height(80), "the popular providers fit as they are")
+
+	press(c, tea.KeyDown) // Unlocks the rest.
+	require.Equal(t, base+2, c.Height(80), "room for the first of the rest and the one after it")
+	require.True(t, c.HeightChanged())
+
+	press(c, tea.KeyDown)
+	require.Equal(t, base+3, c.Height(80), "one more row per step down")
+	view := ansi.Strip(c.render(72))
+	require.Contains(t, view, "popular-1", "growing keeps the popular providers in view")
+	require.NotContains(t, view, "more above")
+
+	for range 40 {
+		press(c, tea.KeyDown)
+	}
+	full := c.Height(80)
+	require.Equal(t, 5+28, full, "it stops growing at the end of the list: 7 + divider + 20")
+	require.Equal(t, full, len(strings.Split(c.render(72), "\n")))
+
+	for range 40 {
+		press(c, tea.KeyUp)
+	}
+	require.Equal(t, full, c.Height(80), "going back up does not shrink it")
+}
+
+func TestProviderInlineScrollsOnceItFillsItsArea(t *testing.T) {
+	t.Parallel()
+
+	c := newLongProviderInline()
+	scr := uv.NewScreenBuffer(100, 40)
+	area := uv.Rect(0, 0, 80, 15) // Room for ten list rows.
+	draw := func() string {
+		c.Draw(scr, area)
+		return ansi.Strip(c.render(72))
+	}
+
+	for range 8 {
+		press(c, tea.KeyDown)
+		draw()
+	}
+	require.Equal(t, "other-01", selectedID(t, c))
+	view := draw()
+	require.NotContains(t, view, "more above")
+	require.Contains(t, view, "18 more, type to filter", "ten rows shown: seven popular, the divider and two of the rest")
+
+	for range 30 {
+		press(c, tea.KeyDown)
+		draw()
+	}
+	require.Equal(t, "other-20", selectedID(t, c), "down stops at the end")
+	view = draw()
+	require.Contains(t, view, "17 more above", "seven popular and ten of the rest; the divider is not a provider")
+	require.Contains(t, view, "other-20")
+	require.NotContains(t, view, "type to filter")
+
+	for range 40 {
+		press(c, tea.KeyUp)
+		draw()
+	}
+	require.Equal(t, "popular-1", selectedID(t, c))
+	require.NotContains(t, draw(), "more above")
 }
 
 func TestProviderInlineShortListStillFitsTheKeyStep(t *testing.T) {
@@ -466,7 +495,7 @@ func TestProviderInlineRendersTitleAndRows(t *testing.T) {
 	require.Contains(t, view, "Pick a provider to send this")
 	require.Contains(t, view, "Sign in")
 	require.Contains(t, view, "Type to filter…")
-	require.Contains(t, view, "Show all providers…")
+	require.Contains(t, view, "Show all 2 providers…")
 }
 
 func TestProviderInlineHelpFollowsTheStep(t *testing.T) {
@@ -554,4 +583,117 @@ func TestProviderInlineOnChooseSeesEveryRow(t *testing.T) {
 
 	require.Equal(t, []string{"hyper", "anthropic"}, chosen)
 	require.True(t, c.AskingForKey(), "a key-only row still asks for its key")
+}
+
+func TestProviderInlineGrowingKeepsTheTopInView(t *testing.T) {
+	t.Parallel()
+
+	// The UI draws the card at the height it asked for, frame by frame.
+	c := newLongProviderInline()
+	scr := uv.NewScreenBuffer(100, 60)
+	draw := func() string {
+		c.Draw(scr, uv.Rect(0, 0, 80, c.Height(80)))
+		return ansi.Strip(c.render(72))
+	}
+	draw()
+	for range 8 {
+		press(c, tea.KeyDown)
+		draw()
+	}
+	require.Equal(t, "other-01", selectedID(t, c))
+	view := draw()
+	require.Contains(t, view, "popular-1", "the card grew, so nothing had to scroll away")
+	require.NotContains(t, view, "more above")
+}
+
+func TestProviderInlineReportsExpandingOnce(t *testing.T) {
+	t.Parallel()
+
+	c := newTestProviderInline()
+	expanded := 0
+	c.OnExpand = func() { expanded++ }
+
+	require.False(t, c.Expanded())
+	press(c, tea.KeyDown)
+	press(c, tea.KeyDown)
+	require.Zero(t, expanded, "the unlock row is only highlighted")
+	press(c, tea.KeyDown)
+	require.Equal(t, 1, expanded)
+	require.True(t, c.Expanded())
+
+	press(c, tea.KeyUp)
+	press(c, tea.KeyUp)
+	press(c, tea.KeyDown)
+	press(c, tea.KeyDown)
+	require.Equal(t, 1, expanded, "the list stays open, so it is reported once")
+}
+
+func TestProviderInlineReportsEachSearchThatStopsMatching(t *testing.T) {
+	t.Parallel()
+
+	c := newTestProviderInline()
+	var lengths []int
+	c.OnNoMatch = func(n int) { lengths = append(lengths, n) }
+
+	require.False(t, c.Searched())
+	typeText(c, "gr")
+	require.Empty(t, lengths, "Groq matches")
+	require.True(t, c.Searched())
+	require.True(t, c.Filtering())
+
+	typeText(c, "zz")
+	require.Equal(t, []int{3}, lengths, "reported when it stops matching, not on every key")
+
+	press(c, tea.KeyBackspace)
+	press(c, tea.KeyBackspace)
+	typeText(c, "x")
+	require.Equal(t, []int{3, 3}, lengths, "matching again starts a new search")
+
+	press(c, tea.KeyEscape)
+	require.False(t, c.Filtering())
+	require.True(t, c.Searched(), "it remembers that the user searched")
+}
+
+func TestProviderInlinePasteThatMatchesNothingIsReported(t *testing.T) {
+	t.Parallel()
+
+	c := newTestProviderInline()
+	var lengths []int
+	c.OnNoMatch = func(n int) { lengths = append(lengths, n) }
+
+	c.HandlePaste(tea.PasteMsg{Content: "sk-ant-0123456789"})
+	require.Equal(t, []int{17}, lengths, "only the length goes out, never the text")
+}
+
+func TestProviderInlinePositionCountsProvidersOnly(t *testing.T) {
+	t.Parallel()
+
+	c := newTestProviderInline()
+	require.Equal(t, 1, c.SelectedPosition())
+	press(c, tea.KeyDown)
+	require.Equal(t, 2, c.SelectedPosition())
+	press(c, tea.KeyDown)
+	require.Zero(t, c.SelectedPosition(), "the unlock row is not a provider")
+	press(c, tea.KeyDown)
+	require.Equal(t, "cerebras", selectedID(t, c))
+	require.Equal(t, 3, c.SelectedPosition(), "the divider is not counted")
+
+	press(c, tea.KeyEscape)
+	typeText(c, "groq")
+	require.Equal(t, 1, c.SelectedPosition(), "the first search result")
+}
+
+func TestProviderInlineReportsLeavingTheKeyStep(t *testing.T) {
+	t.Parallel()
+
+	c := newTestProviderInline()
+	var left []string
+	c.OnKeyBack = func(ch ProviderChoice) { left = append(left, ch.ID) }
+
+	press(c, tea.KeyDown)
+	press(c, tea.KeyEnter)
+	require.True(t, c.AskingForKey())
+	press(c, tea.KeyEscape)
+	require.False(t, c.AskingForKey())
+	require.Equal(t, []string{"anthropic"}, left)
 }

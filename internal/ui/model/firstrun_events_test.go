@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
@@ -139,4 +141,74 @@ func TestErrorCategory(t *testing.T) {
 			require.Equal(t, want, errorCategory(msg))
 		})
 	}
+}
+
+func TestOnboardingStep(t *testing.T) {
+	t.Parallel()
+
+	u := newFirstRunTestUI(t, emptyConfig())
+	u.firstRun.noProvider = true
+	u.showProviderCard([]dialog.ProviderChoice{
+		{ID: "hyper", Name: "Hyper", Popular: true},
+		{ID: "anthropic", Name: "Anthropic", NeedsKey: true, Popular: true},
+		{ID: "groq", Name: "Groq", NeedsKey: true},
+	})
+	card := u.providerCard()
+	key := func(code rune) { card.HandleKey(tea.KeyPressMsg{Code: code}) }
+
+	require.Equal(t, "list", u.onboardingStep())
+	key(tea.KeyDown)
+	key(tea.KeyDown)
+	key(tea.KeyDown)
+	require.Equal(t, "all providers", u.onboardingStep())
+	card.HandleKey(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	require.Equal(t, "search", u.onboardingStep())
+	key(tea.KeyEnter)
+	require.Equal(t, "key step", u.onboardingStep())
+
+	u.activeInline = nil
+	require.Equal(t, "skipped", u.onboardingStep(), "the card was closed")
+}
+
+func TestProviderPick(t *testing.T) {
+	t.Parallel()
+
+	u := newFirstRunTestUI(t, emptyConfig())
+	u.firstRun.noProvider = true
+	choices := []dialog.ProviderChoice{
+		{ID: "anthropic", Name: "Anthropic", Ready: true, Popular: true},
+		{ID: "hyper", Name: "Hyper", Popular: true},
+		{ID: "groq", Name: "Groq", NeedsKey: true},
+	}
+	u.showProviderCard(choices)
+	card := u.providerCard()
+
+	pick := u.providerPick(choices[0])
+	require.Equal(t, "ready", pick.Section)
+	require.Equal(t, 1, pick.Position)
+	require.False(t, pick.Searched)
+
+	card.HandleKey(tea.KeyPressMsg{Code: tea.KeyDown})
+	require.Equal(t, "popular", u.providerPick(choices[1]).Section)
+	require.Equal(t, 2, u.providerPick(choices[1]).Position)
+
+	for _, r := range "groq" {
+		card.HandleKey(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	pick = u.providerPick(choices[2])
+	require.Equal(t, "all", pick.Section)
+	require.Equal(t, 1, pick.Position)
+	require.True(t, pick.Searched)
+}
+
+func TestOnboardingExitedOnlyWhileOnboarding(t *testing.T) {
+	t.Parallel()
+
+	u := newFirstRunTestUI(t, emptyConfig())
+	u.trackOnboardingExited()
+	require.Empty(t, u.firstRun.onboarding.ID, "nothing is reported once a provider is set up")
+
+	u.firstRun.noProvider = true
+	u.trackOnboardingExited()
+	require.NotEmpty(t, u.firstRun.onboarding.ID)
 }

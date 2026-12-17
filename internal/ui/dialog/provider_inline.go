@@ -3,6 +3,7 @@ package dialog
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
@@ -20,8 +21,10 @@ const providerInlineMaxWidth = 72
 // the landing page. First-run steps that follow the card use it too.
 const ProviderInlineIndent = 1
 
-// providerListRows is how many rows of the provider list the card shows at
-// once. It fits the popular providers and the row that unlocks the rest.
+// providerListRows is how many rows of the provider list the card shows
+// before the rest is unlocked. It fits the popular providers and the row that
+// unlocks the rest. Past that, the list grows as the selection moves down,
+// until it fills the space it is given, and then it scrolls.
 const providerListRows = 8
 
 // ProviderChoice is one row of the provider card.
@@ -94,8 +97,19 @@ type ProviderInline struct {
 	// indexes into rows().
 	selected int
 	top      int
+	// grownRows is how many list rows the card asks for once the list is
+	// unlocked and the selection has moved down. It only grows, so going
+	// back up does not make the screen jump.
+	grownRows int
+	// fitRows is how many list rows fit the area the card was last drawn
+	// in, or 0 before the first draw.
+	fitRows int
 	// filter narrows the list to the providers whose name matches.
 	filter textinput.Model
+	// searched reports whether anything was ever typed in the filter, and
+	// noMatch whether the filter currently matches no provider.
+	searched bool
+	noMatch  bool
 
 	// Key entry state.
 	keyFor    ProviderChoice
@@ -123,6 +137,14 @@ type ProviderInline struct {
 	// OnCancel runs when the user backs out of the card. It returns the
 	// held message to the editor.
 	OnCancel func() tea.Cmd
+	// OnExpand, OnNoMatch and OnKeyBack, when set, run when the full list
+	// opens, when the filter stops matching any provider (with the length
+	// of the filter, never its text) and when the user backs out of the key
+	// step. Like OnChoose, they are for observers and must not change the
+	// card.
+	OnExpand  func()
+	OnNoMatch func(queryLength int)
+	OnKeyBack func(ProviderChoice)
 
 	keyUpDown key.Binding
 	keyEnter  key.Binding
@@ -202,6 +224,12 @@ func NewProviderInline(com *common.Common, title string, choices []ProviderChoic
 	return c
 }
 
+// SetCancelHelp sets what the help says esc does on the list, such as
+// "skip for now" when no message is waiting.
+func (c *ProviderInline) SetCancelHelp(desc string) {
+	c.keyClose.SetHelp("esc", desc)
+}
+
 // popularCount is how many providers are listed before the list is
 // unlocked.
 func (c *ProviderInline) popularCount() int {
@@ -239,7 +267,7 @@ func (c *ProviderInline) rows() []providerRow {
 	case !c.unlocked:
 		return append(rows, providerRow{
 			kind:   providerRowUnlock,
-			choice: ProviderChoice{Name: "Show all providers…", Detail: fmt.Sprintf("%d more", len(rest))},
+			choice: ProviderChoice{Name: fmt.Sprintf("Show all %d providers…", len(rest))},
 		})
 	default:
 		rows = append(rows, providerRow{kind: providerRowDivider, choice: ProviderChoice{Name: "More providers, A–Z"}})
@@ -262,6 +290,24 @@ func (c *ProviderInline) Selected() (ProviderChoice, bool) {
 
 // AskingForKey reports whether the card is on its key-entry step.
 func (c *ProviderInline) AskingForKey() bool { return c.step == providerStepKey }
+
+// Expanded reports whether the full list was opened.
+func (c *ProviderInline) Expanded() bool { return c.unlocked }
+
+// Searched reports whether anything was ever typed in the filter.
+func (c *ProviderInline) Searched() bool { return c.searched }
+
+// Filtering reports whether the filter holds a search right now.
+func (c *ProviderInline) Filtering() bool { return c.filter.Value() != "" }
+
+// SelectedPosition is the highlighted provider's place among the providers
+// shown, from 1, or 0 when the highlighted row is not a provider.
+func (c *ProviderInline) SelectedPosition() int {
+	if _, ok := c.Selected(); !ok {
+		return 0
+	}
+	return countChoices(c.rows()[:c.selected]) + 1
+}
 
 // HandleKey implements [InlineEditor]. The card never reports itself done:
 // the UI removes it once a provider is set up or the user backs out.
@@ -319,7 +365,7 @@ func (c *ProviderInline) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	var cmd tea.Cmd
 	c.filter, cmd = c.filter.Update(msg)
 	if c.filter.Value() != before {
-		c.selected, c.top = 0, 0
+		c.filterChanged()
 	}
 	return false, cmd
 }
@@ -328,7 +374,22 @@ func (c *ProviderInline) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 func (c *ProviderInline) setFilter(value string) {
 	c.filter.SetValue(value)
 	c.filter.CursorEnd()
+	c.filterChanged()
+}
+
+// filterChanged puts the selection back at the top and notes whether the
+// filter now matches nothing, reporting it once each time it starts to.
+func (c *ProviderInline) filterChanged() {
 	c.selected, c.top = 0, 0
+	q := strings.TrimSpace(c.filter.Value())
+	if q != "" {
+		c.searched = true
+	}
+	noMatch := q != "" && len(c.rows()) == 0
+	if noMatch && !c.noMatch && c.OnNoMatch != nil {
+		c.OnNoMatch(utf8.RuneCountInString(q))
+	}
+	c.noMatch = noMatch
 }
 
 // onUnlockRow reports whether the row that unlocks the rest is highlighted.
@@ -340,11 +401,54 @@ func (c *ProviderInline) onUnlockRow() bool {
 // unlock shows every provider and highlights the first one past the popular
 // providers. The popular ones stay above it.
 func (c *ProviderInline) unlock() {
+	if !c.unlocked && c.OnExpand != nil {
+		c.OnExpand()
+	}
 	c.unlocked = true
 	// The divider takes the unlock row's place, so the first of the rest
 	// comes right after it.
 	c.selected = c.popularCount() + 1
+	c.grow()
 	c.scrollToSelected()
+}
+
+// grow makes room for the selection and the row after it, so the list
+// lengthens as the selection moves into the rest of it.
+func (c *ProviderInline) grow() {
+	if !c.unlocked || c.filter.Value() != "" {
+		return
+	}
+	grown := max(c.grownRows, min(c.selected+2, len(c.rows())))
+	if grown > c.grownRows {
+		// The card is about to get taller, so the rows that fit the last
+		// draw no longer apply. Scrolling waits for the next draw instead
+		// of moving the top rows out of a view that is growing anyway.
+		c.fitRows = 0
+	}
+	c.grownRows = grown
+}
+
+// baseRows is how many list rows the card shows before it grows.
+func (c *ProviderInline) baseRows() int {
+	rows := len(c.choices)
+	if popular := c.popularCount(); popular > 0 && popular < len(c.choices) {
+		rows++ // The unlock row, and later the divider.
+	}
+	return min(max(rows, 1), providerListRows)
+}
+
+// listRows is how many list rows the card asks for.
+func (c *ProviderInline) listRows() int {
+	return max(c.baseRows(), c.grownRows)
+}
+
+// visibleRows is how many list rows are shown: what the card asks for, or
+// fewer when the area it was drawn in is smaller.
+func (c *ProviderInline) visibleRows() int {
+	if c.fitRows > 0 {
+		return min(c.fitRows, c.listRows())
+	}
+	return c.listRows()
 }
 
 func (c *ProviderInline) handleKeyEntry(msg tea.KeyPressMsg) (bool, tea.Cmd) {
@@ -355,6 +459,9 @@ func (c *ProviderInline) handleKeyEntry(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	switch {
 	case key.Matches(msg, c.keyBack):
 		// Back to the list as it was left, filter included.
+		if c.OnKeyBack != nil {
+			c.OnKeyBack(c.keyFor)
+		}
 		c.step = providerStepList
 		c.rejected = false
 		c.input.SetValue("")
@@ -386,7 +493,7 @@ func (c *ProviderInline) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 	if c.step == providerStepList {
 		var cmd tea.Cmd
 		c.filter, cmd = c.filter.Update(msg)
-		c.selected, c.top = 0, 0
+		c.filterChanged()
 		return cmd
 	}
 	if c.verifying {
@@ -434,20 +541,27 @@ func (c *ProviderInline) move(delta int) {
 		return
 	}
 	c.selected = next
+	if delta > 0 {
+		c.grow()
+	}
 	c.scrollToSelected()
 }
 
-// scrollToSelected moves the view just enough to show the selection.
+// scrollToSelected moves the view just enough to show the selection, and no
+// further down than the list needs.
 func (c *ProviderInline) scrollToSelected() {
+	visible := c.visibleRows()
+	rows := c.rows()
+	c.top = min(c.top, max(0, len(rows)-visible))
 	if c.selected < c.top {
 		c.top = c.selected
 	}
-	if c.selected >= c.top+providerListRows {
-		c.top = c.selected - providerListRows + 1
+	if c.selected >= c.top+visible {
+		c.top = c.selected - visible + 1
 	}
 	// Bring the divider into view with the first row under it, so it is
 	// clear where the rest begins.
-	if rows := c.rows(); c.top > 0 && c.top == c.selected && rows[c.top-1].kind == providerRowDivider {
+	if c.top > 0 && c.top == c.selected && c.top-1 < len(rows) && rows[c.top-1].kind == providerRowDivider {
 		c.top--
 	}
 }
@@ -480,19 +594,16 @@ func (c *ProviderInline) RefreshStyles() {
 // where it is saved.
 const keyStepHeight = 7
 
-// height is the number of lines the card takes. Every step takes the same,
-// the height of the provider list at its fullest, so unlocking or filtering
-// the list and moving on to the key step never resize the card and nothing on
-// screen jumps.
+// providerListChrome is the card's lines around the list rows: the question,
+// a blank line, the filter, the line saying how many rows are above, and the
+// one saying how many are below.
+const providerListChrome = 5
+
+// height is the number of lines the card takes. It changes only when the
+// list grows: filtering it and moving on to the key step keep the height, so
+// nothing on screen jumps.
 func (c *ProviderInline) height() int {
-	rows := len(c.choices)
-	if popular := c.popularCount(); popular > 0 && popular < len(c.choices) {
-		rows++ // The unlock row, and later the divider.
-	}
-	// Question, blank line, filter, the line saying how many rows are
-	// above, the rows, and the line saying how many are below.
-	listHeight := 4 + min(max(rows, 1), providerListRows) + 1
-	return max(listHeight, keyStepHeight)
+	return max(providerListChrome+c.listRows(), keyStepHeight)
 }
 
 // Height implements [InlineEditor].
@@ -523,6 +634,12 @@ func (c *ProviderInline) ShortHelp() []key.Binding {
 // Draw implements [InlineEditor].
 func (c *ProviderInline) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	width := max(1, min(providerInlineMaxWidth, area.Dx()-ProviderInlineIndent))
+	// The UI may give the card less room than it asks for; show fewer rows
+	// then, and keep the selection in view.
+	c.fitRows = max(1, area.Dy()-providerListChrome)
+	if c.step == providerStepList {
+		c.scrollToSelected()
+	}
 	view := c.render(width)
 
 	origin := uv.Rect(area.Min.X+ProviderInlineIndent, area.Min.Y, width, area.Dy())
@@ -573,7 +690,7 @@ func (c *ProviderInline) render(width int) string {
 
 	// The name column fits every provider, so it does not shift as the
 	// filter narrows the list, but leaves room for the details.
-	nameWidth := lipgloss.Width("Show all providers…")
+	nameWidth := 1
 	for _, ch := range c.choices {
 		nameWidth = max(nameWidth, lipgloss.Width(ch.Name))
 	}
@@ -584,7 +701,7 @@ func (c *ProviderInline) render(width int) string {
 	lines = append(lines, c.header(c.title, width), "", c.filter.View())
 
 	rows := c.rows()
-	end := min(len(rows), c.top+providerListRows)
+	end := min(len(rows), c.top+c.visibleRows())
 	above := countChoices(rows[:c.top])
 	below := countChoices(rows[end:])
 
@@ -600,8 +717,17 @@ func (c *ProviderInline) render(width int) string {
 		row := rows[i]
 		if row.kind == providerRowDivider {
 			label := ansi.Truncate(row.choice.Name, max(1, width-2), "…")
-			rule := strings.Repeat("─", max(0, min(width-2, nameWidth+24)-lipgloss.Width(label)-1))
-			lines = append(lines, c.gutter(false)+muted.Render(label)+" "+muted.Faint(true).Render(rule))
+			lines = append(lines, c.gutter(false)+muted.Render(label))
+			continue
+		}
+		if row.kind == providerRowUnlock {
+			// A call to action rather than a provider: one grey line.
+			style := muted
+			if i == c.selected {
+				style = t.Editor.QuestionSelected
+			}
+			label := ansi.Truncate(row.choice.Name, max(1, width-2), "…")
+			lines = append(lines, c.gutter(i == c.selected)+style.Render(label))
 			continue
 		}
 		lines = append(lines, c.renderRow(row.choice, i == c.selected, nameWidth, width))

@@ -1,0 +1,176 @@
+package dialog
+
+import (
+	"bytes"
+	"image"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+
+	"charm.land/bubbles/v2/help"
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/stringext"
+	"github.com/charmbracelet/crush/internal/ui/common"
+	fimage "github.com/charmbracelet/crush/internal/ui/image"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/dustin/go-humanize"
+)
+
+// AttachmentPreviewID is the identifier for the attachment preview dialog.
+const AttachmentPreviewID = "attachment_preview"
+
+// maxPreviewLines is the most lines of a text file the preview shows, so a
+// huge file doesn't stall highlighting.
+const maxPreviewLines = 2000
+
+// AttachmentPreview shows an attached picture large or the text of an
+// attached file.
+type AttachmentPreview struct {
+	com  *common.Common
+	att  message.Attachment
+	img  image.Image
+	text string
+	// lines is the number of lines in text.
+	lines    int
+	viewport viewport.Model
+	help     help.Model
+	keyMap   struct {
+		Scroll,
+		Close key.Binding
+	}
+	// bounds is where the dialog was last drawn, and picture where its
+	// picture was, in screen cells.
+	bounds, picture image.Rectangle
+}
+
+var _ Dialog = (*AttachmentPreview)(nil)
+
+// NewAttachmentPreview creates a dialog previewing att. Pictures are only
+// shown when showImages is true.
+func NewAttachmentPreview(com *common.Common, att message.Attachment, showImages bool) *AttachmentPreview {
+	p := &AttachmentPreview{com: com, att: att}
+	switch {
+	case att.IsImage():
+		if showImages {
+			p.img = fimage.Preview(att.Content)
+		}
+	case utf8.Valid(att.Content) && !bytes.ContainsRune(att.Content, 0):
+		lines := strings.Split(stringext.NormalizeSpace(string(att.Content)), "\n")
+		if len(lines) > maxPreviewLines {
+			lines = append(lines[:maxPreviewLines], "…")
+		}
+		p.lines = len(lines)
+		p.text, _ = common.SyntaxHighlight(com.Styles, strings.Join(lines, "\n"), att.FileName, nil)
+	}
+	p.viewport = viewport.New()
+	p.help = help.New()
+	p.help.Styles = com.Styles.DialogHelpStyles()
+	p.keyMap.Scroll = key.NewBinding(
+		key.WithKeys("up", "down", "pgup", "pgdown"),
+		key.WithHelp("↑/↓", "scroll"),
+	)
+	p.keyMap.Close = CloseKey
+	return p
+}
+
+// ID implements [Dialog].
+func (*AttachmentPreview) ID() string { return AttachmentPreviewID }
+
+// HandleMsg implements [Dialog].
+func (p *AttachmentPreview) HandleMsg(msg tea.Msg) Action {
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		if key.Matches(msg, p.keyMap.Close) {
+			return ActionClose{}
+		}
+		p.viewport, _ = p.viewport.Update(msg)
+	case common.CoalescedWheelMsg:
+		p.viewport, _ = p.viewport.Update(tea.MouseWheelMsg(msg.Mouse))
+	case tea.MouseClickMsg:
+		if !image.Pt(msg.X, msg.Y).In(p.bounds) {
+			return ActionClose{}
+		}
+	}
+	return nil
+}
+
+// Image returns the picture to draw over the dialog, if any.
+func (p *AttachmentPreview) Image() (tea.Image, bool) {
+	if p.img == nil || p.picture.Empty() {
+		return tea.Image{}, false
+	}
+	return tea.Image{
+		Image:  p.img,
+		X:      p.picture.Min.X,
+		Y:      p.picture.Min.Y,
+		Width:  p.picture.Dx(),
+		Height: p.picture.Dy(),
+	}, true
+}
+
+// Draw implements [Dialog].
+func (p *AttachmentPreview) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+	t := p.com.Styles
+	frame := t.Dialog.View.GetHorizontalFrameSize()
+	maxWidth := max(0, area.Dx()*9/10-frame)
+	minWidth := min(maxWidth, 40)
+
+	rc := NewRenderContext(t, 0)
+	rc.Title = filepath.Base(p.att.FileName)
+	rc.TitleInfo = t.Dialog.SecondaryText.Render(" " + humanize.Bytes(uint64(len(p.att.Content))))
+	maxHeight := max(0, area.Dy()*9/10-rc.ChromeHeight())
+
+	var body string
+	width := minWidth
+	p.picture = image.Rectangle{}
+	switch {
+	case p.img != nil:
+		cols, rows := fimage.PreviewSize(p.img, maxWidth, maxHeight)
+		width = max(width, cols)
+		body = strings.TrimSuffix(strings.Repeat(strings.Repeat(" ", width)+"\n", rows), "\n")
+		p.picture = image.Rect(0, 0, cols, rows)
+	case p.text != "":
+		width = min(maxWidth, max(width, lipgloss.Width(p.text)+1))
+		height := min(maxHeight, p.lines)
+		p.viewport.SetWidth(width - 1)
+		p.viewport.SetHeight(height)
+		p.viewport.SetContent(p.text)
+		body = joinScrollbar(t, p.viewport.View(), height, p.viewport.TotalLineCount(), height, p.viewport.YOffset())
+	default:
+		body = t.Dialog.SecondaryText.Render("No preview for this file.")
+	}
+
+	rc.Width = width + frame
+	rc.AddPart(body)
+	rc.Help = renderDialogHelp(t, &p.help, p, width)
+	view := rc.Render()
+	w, h := lipgloss.Size(view)
+	p.bounds = common.CenterRect(area, min(w, area.Dx()), min(h, area.Dy()))
+	if !p.picture.Empty() {
+		// The picture is the body, which sits above the help and the
+		// bottom of the frame and is centered between the sides.
+		bottom := t.Dialog.View.GetBorderBottomSize() + t.Dialog.View.GetPaddingBottom() + lipgloss.Height(rc.Help)
+		left := t.Dialog.View.GetBorderLeftSize() + t.Dialog.View.GetPaddingLeft() + (width-p.picture.Dx())/2
+		p.picture = p.picture.Add(image.Pt(p.bounds.Min.X+left, p.bounds.Min.Y+h-bottom-p.picture.Dy()))
+		p.picture = p.picture.Intersect(p.bounds)
+	}
+	DrawCenter(scr, area, view)
+	return nil
+}
+
+// ShortHelp implements [help.KeyMap].
+func (p *AttachmentPreview) ShortHelp() []key.Binding {
+	if p.viewport.TotalLineCount() > p.viewport.Height() {
+		return []key.Binding{p.keyMap.Scroll, p.keyMap.Close}
+	}
+	return []key.Binding{p.keyMap.Close}
+}
+
+// FullHelp implements [help.KeyMap].
+func (p *AttachmentPreview) FullHelp() [][]key.Binding {
+	return [][]key.Binding{p.ShortHelp()}
+}

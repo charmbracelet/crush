@@ -4,14 +4,24 @@ import (
 	"image"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/ui/dialog"
 )
 
-// viewImages returns the pictures shown in the current frame: those in the
-// visible chat messages. Pictures are drawn
-// over everything else, so they are hidden while a dialog is open and cut
-// around the popups drawn over them.
+// viewImages returns the pictures shown in the current frame: the one in an
+// attachment preview, or else those in the visible chat messages. Pictures
+// are drawn over everything else, so chat pictures are hidden while a
+// dialog is open and cut around the popups drawn over them.
 func (m *UI) viewImages() []tea.Image {
-	if !m.imagesEnabled || m.dialog.HasDialogs() {
+	if !m.imagesEnabled {
+		return nil
+	}
+	if preview, ok := m.dialog.DialogLast().(*dialog.AttachmentPreview); ok {
+		if img, ok := preview.Image(); ok {
+			return []tea.Image{img}
+		}
+		return nil
+	}
+	if m.dialog.HasDialogs() {
 		return nil
 	}
 	if m.state != uiChat {

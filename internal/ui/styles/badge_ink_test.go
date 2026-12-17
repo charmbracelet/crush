@@ -40,9 +40,9 @@ func badgesOf(s Styles, o quickStyleOpts) []badge {
 		{"Status.ModeBannerYolo", s.Status.ModeBannerYolo, o.yolo, o.bgBase},
 		{"Editor.PromptYoloIconFocused", s.Editor.PromptYoloIconFocused, o.busy, o.bgBase},
 		{"Button.Hovered", s.Button.Hovered, o.buttonHovered, o.onPrimary},
-		{"Attachments.Image", s.Attachments.Image, o.success, o.bgLessVisible},
-		{"Attachments.Text", s.Attachments.Text, o.success, o.bgLessVisible},
-		{"Attachments.Skill", s.Attachments.Skill, o.success, o.bgLessVisible},
+		{"Attachments.Image", s.Attachments.Image, o.secondary, o.bgLessVisible},
+		{"Attachments.Text", s.Attachments.Text, o.secondary, o.bgLessVisible},
+		{"Attachments.Skill", s.Attachments.Skill, o.secondary, o.bgLessVisible},
 		{"Tool.AgenticFetchPromptTag", s.Tool.AgenticFetchPromptTag, o.success, o.separator},
 	}
 }
@@ -50,7 +50,7 @@ func badgesOf(s Styles, o quickStyleOpts) []badge {
 // badgeInkExceptions pins the inks [badgeInk] swaps on built-in themes
 // whose fills sit below [minBadgeInkContrast] against their background
 // role. Rosé Pine's mid-tone pine fills take the text color; dawn's light
-// gold fills take the deep text color instead.
+// gold and rose fills take the deep text color instead.
 var badgeInkExceptions = map[string]map[string]string{
 	"rose-pine": {
 		"Status.SuccessIndicator":    "#e0def4",
@@ -59,9 +59,6 @@ var badgeInkExceptions = map[string]map[string]string{
 		"Status.SuccessMessage":      "#e0def4",
 		"Status.InfoMessage":         "#e0def4",
 		"Status.UpdateMessage":       "#e0def4",
-		"Attachments.Image":          "#e0def4",
-		"Attachments.Text":           "#e0def4",
-		"Attachments.Skill":          "#e0def4",
 		"Tool.AgenticFetchPromptTag": "#e0def4",
 	},
 	"rose-pine-moon": {
@@ -70,6 +67,9 @@ var badgeInkExceptions = map[string]map[string]string{
 		"Status.UpdateMessage":  "#e0def4",
 	},
 	"rose-pine-dawn": {
+		"Attachments.Image":            "#464261",
+		"Attachments.Text":             "#464261",
+		"Attachments.Skill":            "#464261",
 		"Status.WarnIndicator":         "#575279",
 		"Status.WarnMessage":           "#575279",
 		"Status.SuccessMessage":        "#575279",

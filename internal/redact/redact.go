@@ -51,12 +51,15 @@ type rule struct {
 	re   *regexp.Regexp
 	// needles are strings that every match holds, so text without any of
 	// them is skipped without running re, which is slow on large output.
-	// With fold, they are lowercase and searched for ignoring case.
+	// With fold, they are lowercase and searched for ignoring ASCII case.
 	needles []string
-	fold    bool
-	// lineLocal rules never match across lines, so only lines holding a
-	// needle are searched; their needles are common in ordinary text.
-	lineLocal bool
+	// search is what is searched for: needles, plus foldRunes with fold.
+	search []string
+	fold   bool
+	// window finds, around each line holding needles, the text that every
+	// match through them lies in, so re, which is slow on large text, runs
+	// only there.
+	window window
 	// valid, when set, must accept the match at loc in s for it to be hidden.
 	valid func(s string, loc []int) bool
 }
@@ -70,43 +73,43 @@ const pemBody = `[A-Za-z0-9+/=\s|:,.\\-]`
 // match when none did. Rules run in order, so specific formats go before the
 // generic ones and claim their match first.
 var rules = []rule{
-	{kind: "private-key", needles: []string{"PRIVATE KEY"}, re: regexp.MustCompile(`-----BEGIN[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:` + pemBody + `*?-----END[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?:(?:\s|\\n)*(?:\d+\|)?[A-Za-z0-9+/=]{16,})+)`)},
+	{kind: "private-key", needles: []string{"PRIVATE KEY"}, window: pemBlock{}, re: regexp.MustCompile(`-----BEGIN[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:` + pemBody + `*?-----END[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?:(?:\s|\\n)*(?:\d+\|)?[A-Za-z0-9+/=]{16,})+)`)},
 	// The end of a key whose BEGIN line was cut off, as by a view offset.
-	{kind: "private-key", needles: []string{"PRIVATE KEY"}, re: regexp.MustCompile(`(?:[ \t]*(?:\d+\|)?[A-Za-z0-9+/=]{16,}\r?\n)+[ \t]*(?:\d+\|)?-----END[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`)},
-	{kind: "anthropic-key", needles: []string{"sk-ant-"}, re: regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}`)},
-	{kind: "api-key", needles: []string{"sk-"}, re: regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`)},
-	{kind: "aws-access-key", needles: []string{"AKIA", "ASIA", "ABIA", "ACCA", "A3T"}, re: regexp.MustCompile(`\b(?:AKIA|ASIA|ABIA|ACCA|A3T[A-Z0-9])[A-Z0-9]{16}\b`)},
-	{kind: "github-token", needles: []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}, re: regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})\b`)},
-	{kind: "gitlab-token", needles: []string{"glpat-", "gldt-", "glptt-", "glrt-"}, re: regexp.MustCompile(`\bgl(?:pat|dt|ptt|rt)-[A-Za-z0-9_-]{20,}`)},
-	{kind: "slack-token", needles: []string{"xox"}, re: regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`)},
-	{kind: "slack-webhook", needles: []string{"hooks.slack.com"}, re: regexp.MustCompile(`(?:^|\b)https://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]+`)},
-	{kind: "google-api-key", needles: []string{"AIza"}, re: regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`)},
-	{kind: "google-oauth-secret", needles: []string{"GOCSPX-"}, re: regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{28}`)},
-	{kind: "stripe-key", needles: []string{"_live_", "_test_"}, re: regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`)},
-	{kind: "huggingface-token", needles: []string{"hf_"}, re: regexp.MustCompile(`\bhf_[A-Za-z0-9]{30,}`)},
-	{kind: "npm-token", needles: []string{"npm_"}, re: regexp.MustCompile(`\bnpm_[A-Za-z0-9]{36}\b`)},
-	{kind: "pypi-token", needles: []string{"pypi-"}, re: regexp.MustCompile(`\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}`)},
-	{kind: "sendgrid-key", needles: []string{"SG."}, re: regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`)},
-	{kind: "digitalocean-token", needles: []string{"_v1_"}, re: regexp.MustCompile(`\bdo[por]_v1_[a-f0-9]{64}\b`)},
-	{kind: "groq-key", needles: []string{"gsk_"}, re: regexp.MustCompile(`\bgsk_[A-Za-z0-9]{40,}`)},
-	{kind: "xai-key", needles: []string{"xai-"}, re: regexp.MustCompile(`\bxai-[A-Za-z0-9]{40,}`)},
-	{kind: "replicate-token", needles: []string{"r8_"}, re: regexp.MustCompile(`\br8_[A-Za-z0-9]{30,}`)},
-	{kind: "shopify-token", needles: []string{"shp"}, re: regexp.MustCompile(`\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b`)},
-	{kind: "linear-key", needles: []string{"lin_api_"}, re: regexp.MustCompile(`\blin_api_[A-Za-z0-9]{40}\b`)},
-	{kind: "jwt", needles: []string{"eyJ"}, re: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)},
+	{kind: "private-key", needles: []string{"PRIVATE KEY"}, window: pemTail{}, re: regexp.MustCompile(`(?:[ \t]*(?:\d+\|)?[A-Za-z0-9+/=]{16,}\r?\n)+[ \t]*(?:\d+\|)?-----END[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`)},
+	{kind: "anthropic-key", needles: []string{"sk-ant-"}, window: line{}, re: regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}`)},
+	{kind: "api-key", needles: []string{"sk-"}, window: line{}, re: regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`)},
+	{kind: "aws-access-key", needles: []string{"AKIA", "ASIA", "ABIA", "ACCA", "A3T"}, window: line{}, re: regexp.MustCompile(`\b(?:AKIA|ASIA|ABIA|ACCA|A3T[A-Z0-9])[A-Z0-9]{16}\b`)},
+	{kind: "github-token", needles: []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}, window: line{}, re: regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})\b`)},
+	{kind: "gitlab-token", needles: []string{"glpat-", "gldt-", "glptt-", "glrt-"}, window: line{}, re: regexp.MustCompile(`\bgl(?:pat|dt|ptt|rt)-[A-Za-z0-9_-]{20,}`)},
+	{kind: "slack-token", needles: []string{"xox"}, window: line{}, re: regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`)},
+	{kind: "slack-webhook", needles: []string{"hooks.slack.com"}, window: line{}, re: regexp.MustCompile(`(?:^|\b)https://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]+`)},
+	{kind: "google-api-key", needles: []string{"AIza"}, window: line{}, re: regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`)},
+	{kind: "google-oauth-secret", needles: []string{"GOCSPX-"}, window: line{}, re: regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{28}`)},
+	{kind: "stripe-key", needles: []string{"_live_", "_test_"}, window: line{}, re: regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`)},
+	{kind: "huggingface-token", needles: []string{"hf_"}, window: line{}, re: regexp.MustCompile(`\bhf_[A-Za-z0-9]{30,}`)},
+	{kind: "npm-token", needles: []string{"npm_"}, window: line{}, re: regexp.MustCompile(`\bnpm_[A-Za-z0-9]{36}\b`)},
+	{kind: "pypi-token", needles: []string{"pypi-"}, window: line{}, re: regexp.MustCompile(`\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}`)},
+	{kind: "sendgrid-key", needles: []string{"SG."}, window: line{}, re: regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`)},
+	{kind: "digitalocean-token", needles: []string{"_v1_"}, window: line{}, re: regexp.MustCompile(`\bdo[por]_v1_[a-f0-9]{64}\b`)},
+	{kind: "groq-key", needles: []string{"gsk_"}, window: line{}, re: regexp.MustCompile(`\bgsk_[A-Za-z0-9]{40,}`)},
+	{kind: "xai-key", needles: []string{"xai-"}, window: line{}, re: regexp.MustCompile(`\bxai-[A-Za-z0-9]{40,}`)},
+	{kind: "replicate-token", needles: []string{"r8_"}, window: line{}, re: regexp.MustCompile(`\br8_[A-Za-z0-9]{30,}`)},
+	{kind: "shopify-token", needles: []string{"shp"}, window: line{}, re: regexp.MustCompile(`\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b`)},
+	{kind: "linear-key", needles: []string{"lin_api_"}, window: line{}, re: regexp.MustCompile(`\blin_api_[A-Za-z0-9]{40}\b`)},
+	{kind: "jwt", needles: []string{"eyJ"}, window: line{}, re: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)},
 	// Greedy up to the last "@" before the path, for unencoded "@"s, but
 	// never past a quote, so it stays inside one string.
-	{kind: "url-password", needles: []string{"://"}, lineLocal: true, valid: exampleURL, re: regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/@]*:([^\s/?#"'<>` + "`" + `]+)@`)},
-	{kind: "bearer-token", needles: []string{"bearer"}, fold: true, re: regexp.MustCompile(`(?i)\bbearer\s+([A-Za-z0-9._~+/-]{16,}=*)`)},
-	{kind: "basic-auth", needles: []string{"basic"}, fold: true, re: regexp.MustCompile(`(?i)\bauthorization:\s*basic\s+([A-Za-z0-9+/]{8,}={0,2})`)},
-	{kind: "docker-auth", needles: []string{"auth"}, re: regexp.MustCompile(`\\?"auth\\?"\s*:\s*\\?"([A-Za-z0-9+/=]{8,})`)},
+	{kind: "url-password", needles: []string{"://"}, window: line{}, valid: exampleURL, re: regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/@]*:([^\s/?#"'<>` + "`" + `]+)@`)},
+	{kind: "bearer-token", needles: []string{"bearer"}, fold: true, window: spaced{0, 1, blank}, re: regexp.MustCompile(`(?i)\bbearer\s+([A-Za-z0-9._~+/-]{16,}=*)`)},
+	{kind: "basic-auth", needles: []string{"basic"}, fold: true, window: spaced{1, 1, blank}, re: regexp.MustCompile(`(?i)\bauthorization:\s*basic\s+([A-Za-z0-9+/]{8,}={0,2})`)},
+	{kind: "docker-auth", needles: []string{"auth"}, window: spaced{0, 2, blank}, re: regexp.MustCompile(`\\?"auth\\?"\s*:\s*\\?"([A-Za-z0-9+/=]{8,})`)},
 	// View's line numbers may sit between the words of a multi-line entry.
-	{kind: "netrc-password", needles: []string{"password"}, fold: true, re: regexp.MustCompile(`(?i)\blogin(?:\s|\d+\|)+\S+(?:\s|\d+\|)+password(?:\s|\d+\|)+(\S+)`)},
+	{kind: "netrc-password", needles: []string{"password"}, fold: true, window: spaced{2, 1, blank + "0123456789|"}, re: regexp.MustCompile(`(?i)\blogin(?:\s|\d+\|)+\S+(?:\s|\d+\|)+password(?:\s|\d+\|)+(\S+)`)},
 	{
-		kind:      "secret",
-		needles:   []string{"key", "secret", "token", "pass", "credential"},
-		fold:      true,
-		lineLocal: true,
+		kind:    "secret",
+		needles: []string{"key", "secret", "token", "pass", "credential"},
+		fold:    true,
+		window:  line{},
 		re: regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:api[_.-]?key|secret|token|passw(?:or)?d|passphrase|[_.-]pass\b|access[_.-]?key|private[_.-]?key|account[_.-]?key|app[_.-]?key|client-key-data|credentials?)[A-Za-z0-9_.-]*)` +
 			`(?:\\?["']?[ \t]*(?::=|=>|[:=])|\\?["'][ \t]*,)[ \t]*` +
 			`(?:\\?"([^"\\\n]{8,})\\?"|'([^'\\\n]{8,})'|\\?["']?` + "([^\\s\"'`\\\\()\\[\\]{}<>,]{8,}))"),
@@ -368,17 +371,77 @@ func Exposes(ctx context.Context, before, after string) error {
 	if !enabled(ctx) {
 		return nil
 	}
-	hiddenBefore, originals := hide(before)
+	// Any of before's secrets may have been put back anywhere in after, so
+	// all of before is searched; after reuses what was found in every
+	// window it did not change.
+	m := memo{}
+	hiddenBefore, originals := m.hide(before)
 	if len(originals) == 0 {
 		return nil
 	}
-	hiddenAfter, _ := hide(after)
+	hiddenAfter, _ := m.hide(after)
+	// Every copy of a secret that the two texts do not share overlaps where
+	// they differ, so only that span, widened by the secret's length less
+	// one, is counted, which is far faster than counting all of a large
+	// file for each secret.
+	pre, suf := commonEnds(hiddenBefore, hiddenAfter)
 	for _, v := range originals {
-		if v != "" && strings.Count(hiddenAfter, v) > strings.Count(hiddenBefore, v) {
+		if v == "" {
+			continue
+		}
+		margin := len(v) - 1
+		b := hiddenBefore[max(0, pre-margin):min(len(hiddenBefore), len(hiddenBefore)-suf+margin)]
+		a := hiddenAfter[max(0, pre-margin):min(len(hiddenAfter), len(hiddenAfter)-suf+margin)]
+		if countAll(a, v) > countAll(b, v) {
 			return ErrExposed
 		}
 	}
 	return nil
+}
+
+// countAll counts the copies of v in s, overlapping ones too. A count that
+// skips overlaps depends on where it starts, so it differs between a span
+// and the whole text.
+func countAll(s, v string) int {
+	n := 0
+	for i := 0; ; {
+		j := strings.Index(s[i:], v)
+		if j < 0 {
+			return n
+		}
+		n++
+		i += j + 1
+	}
+}
+
+// commonEnds returns how many bytes a and b share at their start and, past
+// those, at their end.
+func commonEnds(a, b string) (pre, suf int) {
+	n := min(len(a), len(b))
+	// Chunks compare far faster than bytes.
+	for chunk := 4096; pre < n; {
+		k := min(chunk, n-pre)
+		if a[pre:pre+k] != b[pre:pre+k] {
+			if chunk == 1 {
+				break
+			}
+			chunk /= 16
+			continue
+		}
+		pre += k
+	}
+	for chunk := 4096; suf < n-pre; {
+		k := min(chunk, n-pre-suf)
+		if a[len(a)-suf-k:len(a)-suf] != b[len(b)-suf-k:len(b)-suf] {
+			if chunk == 1 {
+				break
+			}
+			chunk /= 16
+			continue
+		}
+		suf += k
+	}
+	return pre, suf
 }
 
 // JSON hides secrets in every string of the JSON document s, as kept in
@@ -430,26 +493,37 @@ func hideIn(v any, changed *bool) any {
 // hide replaces the secrets in s with placeholders and returns the secret
 // each placeholder ID stands for; an ID two secrets share maps to "".
 func hide(s string) (string, map[string]string) {
+	return memo(nil).hide(s)
+}
+
+// memo keeps what each rule made of each window, so hiding text much like
+// text hidden before searches only the windows that changed.
+type memo map[memoKey]memoEntry
+
+type memoKey struct {
+	rule   int
+	window string
+}
+
+type memoEntry struct {
+	out       string
+	originals map[string]string
+}
+
+// hide hides secrets as the package-level hide does, reusing and adding to
+// m when it is not nil.
+func (m memo) hide(s string) (string, map[string]string) {
 	originals := map[string]string{}
 	var lower string
-	for _, r := range rules {
+	for ri, r := range rules {
 		hay := s
 		if r.fold {
-			if lower == "" || len(lower) != len(s) {
+			if lower == "" {
 				lower = asciiLower(s)
 			}
 			hay = lower
 		}
-		if !slices.ContainsFunc(r.needles, func(n string) bool { return strings.Contains(hay, n) }) {
-			continue
-		}
-		next := s
-		if r.lineLocal {
-			next = r.replaceLines(s, hay, originals)
-		} else {
-			next = r.replace(s, originals)
-		}
-		if next != s {
+		if next := r.replaceWindows(s, hay, originals, m, ri); next != s {
 			s, lower = next, ""
 		}
 	}
@@ -467,33 +541,216 @@ func asciiLower(s string) string {
 	return string(b)
 }
 
-// replaceLines runs replace on each line of s that holds a needle; hay is s
-// as the needles are searched in.
-func (r rule) replaceLines(s, hay string, originals map[string]string) string {
+// foldRunes are the runes that (?i) matches as ASCII letters: U+017F (ſ)
+// as s and U+212A (Kelvin sign) as k. asciiLower leaves them as they are,
+// so rules that fold case search for them as needles too.
+var foldRunes = []string{"\u017f", "\u212a"}
+
+func init() {
+	for i, r := range rules {
+		rules[i].search = r.needles
+		if r.fold {
+			rules[i].search = slices.Concat(r.needles, foldRunes)
+		}
+	}
+}
+
+// replaceWindows runs replace on each window around the needles in hay,
+// which is s as the needles are searched in. Windows that overlap are
+// joined, so no match is split between two. With m, what rule ri made of
+// a window is reused.
+func (r rule) replaceWindows(s, hay string, originals map[string]string, m memo, ri int) string {
+	var hits []int
+	for _, n := range r.search {
+		for i := 0; ; {
+			j := strings.Index(hay[i:], n)
+			if j < 0 {
+				break
+			}
+			hits = append(hits, i+j)
+			i += j + len(n)
+		}
+	}
+	if len(hits) == 0 {
+		return s
+	}
+	slices.Sort(hits)
+	var windows [][2]int
+	around := r.window.pass(s)
+	start := 0
+	for k := 0; k < len(hits); {
+		h := hits[k]
+		if j := strings.LastIndexByte(s[start:h], '\n'); j >= 0 {
+			start += j + 1
+		}
+		l := needleLine{start: start, end: len(s), last: h}
+		if j := strings.IndexByte(s[h:], '\n'); j >= 0 {
+			l.end = h + j
+		}
+		for ; k < len(hits) && hits[k] < l.end; k++ {
+			l.last = hits[k]
+		}
+		if a, b, ok := around(l); ok {
+			windows = append(windows, [2]int{a, b})
+		}
+		start = l.end
+	}
+	slices.SortFunc(windows, func(a, b [2]int) int { return a[0] - b[0] })
 	var b strings.Builder
 	last := 0
-	for start := 0; start < len(s); {
-		end := strings.IndexByte(s[start:], '\n')
-		if end < 0 {
-			end = len(s)
-		} else {
-			end += start
+	for j := 0; j < len(windows); {
+		w := windows[j]
+		for j++; j < len(windows) && windows[j][0] <= w[1]; j++ {
+			w[1] = max(w[1], windows[j][1])
 		}
-		line := hay[start:end]
-		if slices.ContainsFunc(r.needles, func(n string) bool { return strings.Contains(line, n) }) {
-			if out := r.replace(s[start:end], originals); out != s[start:end] {
-				b.WriteString(s[last:start])
-				b.WriteString(out)
-				last = end
+		if out := r.replaceMemo(s[w[0]:w[1]], originals, m, ri); out != s[w[0]:w[1]] {
+			if last == 0 {
+				b.Grow(len(s))
 			}
+			b.WriteString(s[last:w[0]])
+			b.WriteString(out)
+			last = w[1]
 		}
-		start = end + 1
 	}
 	if last == 0 {
 		return s
 	}
 	b.WriteString(s[last:])
 	return b.String()
+}
+
+// needleLine is a line holding needles, from start to end without its line
+// break, whose last needle starts at last.
+type needleLine struct{ start, end, last int }
+
+// A window tells where in a text the matches through a rule's needles lie.
+type window interface {
+	// pass starts a pass over s and returns what is then called for each
+	// line holding needles, in order: it gives the part of s that holds
+	// every match a needle on l can be part of, or false when none can.
+	pass(s string) func(l needleLine) (start, end int, ok bool)
+}
+
+// line is the window of rules that never match across lines.
+type line struct{}
+
+func (line) pass(string) func(needleLine) (int, int, bool) {
+	return func(l needleLine) (int, int, bool) { return l.start, l.end, true }
+}
+
+// blank is what lines a match can cross between its words hold, as \s
+// matches it.
+const blank = " \t\r\f"
+
+// spaced is the window of rules whose matches are a few words with only
+// blank lines between, a line being blank when it holds nothing but
+// blanks: from back lines that are not blank before the needle's line to
+// fwd such lines after it.
+type spaced struct {
+	back, fwd int
+	blanks    string
+}
+
+func (w spaced) pass(s string) func(needleLine) (int, int, bool) {
+	return func(l needleLine) (int, int, bool) {
+		start, end := l.start, l.end
+		for n := w.back; n > 0 && start > 0; {
+			above := strings.LastIndexByte(s[:start-1], '\n') + 1
+			if strings.Trim(s[above:start-1], w.blanks) != "" {
+				n--
+			}
+			start = above
+		}
+		for n := w.fwd; n > 0 && end < len(s); {
+			below := len(s)
+			if j := strings.IndexByte(s[end+1:], '\n'); j >= 0 {
+				below = end + 1 + j
+			}
+			if strings.Trim(s[end+1:below], w.blanks) != "" {
+				n--
+			}
+			end = below
+		}
+		return start, end, true
+	}
+}
+
+// pemBytes are the bytes pemBody matches, which are all a private key match
+// holds.
+var pemBytes = func() (t [256]bool) {
+	re := regexp.MustCompile(`^` + pemBody + `$`)
+	for c := range t {
+		t[c] = re.MatchString(string(rune(c)))
+	}
+	return t
+}()
+
+// pemBlock is the window of the rule for whole keys, which start at a BEGIN
+// line and hold only pemBytes, so they end before the first other byte.
+type pemBlock struct{}
+
+func (pemBlock) pass(s string) func(needleLine) (int, int, bool) {
+	// The end of the last run of pemBytes, which a later needle inside it
+	// shares, so no run is scanned twice.
+	runEnd := 0
+	return func(l needleLine) (int, int, bool) {
+		if !strings.Contains(s[l.start:l.end], "-----BEGIN") {
+			return 0, 0, false
+		}
+		end := max(l.last, runEnd)
+		for end < len(s) && pemBytes[s[end]] {
+			end++
+		}
+		runEnd = end
+		return l.start, end, true
+	}
+}
+
+// pemLine is a whole line of key body, as the rule for cut-off keys matches
+// it.
+var pemLine = regexp.MustCompile(`^[ \t]*(?:\d+\|)?[A-Za-z0-9+/=]{16,}\r?$`)
+
+// pemTail is the window of the rule for cut-off keys, which end at an END
+// line after whole lines of key body and the end of the line before them.
+type pemTail struct{}
+
+func (pemTail) pass(s string) func(needleLine) (int, int, bool) {
+	return func(l needleLine) (int, int, bool) {
+		if !strings.Contains(s[l.start:l.end], "-----END") {
+			return 0, 0, false
+		}
+		start := l.start
+		for start > 0 {
+			above := strings.LastIndexByte(s[:start-1], '\n') + 1
+			body := pemLine.MatchString(s[above : start-1])
+			start = above
+			if !body {
+				break
+			}
+		}
+		return start, l.end, true
+	}
+}
+
+// replaceMemo is replace, reusing what rule ri made of the same window
+// before. Only a window without placeholders is kept: replace reads
+// originals for those, so it gives the same for the same window only
+// without them.
+func (r rule) replaceMemo(s string, originals map[string]string, m memo, ri int) string {
+	if m == nil || strings.Contains(s, placeholderPrefix) {
+		return r.replace(s, originals)
+	}
+	key := memoKey{ri, s}
+	e, ok := m[key]
+	if !ok {
+		e.originals = map[string]string{}
+		e.out = r.replace(s, e.originals)
+		m[key] = e
+	}
+	for id, v := range e.originals {
+		record(originals, id, v)
+	}
+	return e.out
 }
 
 func (r rule) replace(s string, originals map[string]string) string {
@@ -544,12 +801,18 @@ func (r rule) placeholder(secret string, originals map[string]string) string {
 	// View puts line numbers in a multi-line key; the file has none.
 	mac.Write([]byte(lineNumbers.ReplaceAllString(secret, "\n")))
 	id := hex.EncodeToString(mac.Sum(nil)[:3])
+	record(originals, id, secret)
+	return placeholderPrefix + r.kind + "#" + id + "]"
+}
+
+// record notes that id stands for secret, or for no one secret when another
+// already has it.
+func record(originals map[string]string, id, secret string) {
 	if v, ok := originals[id]; ok && v != secret {
 		originals[id] = ""
 	} else {
 		originals[id] = secret
 	}
-	return placeholderPrefix + r.kind + "#" + id + "]"
 }
 
 // stockWords are values documentation writes where a secret would go.

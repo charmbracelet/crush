@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http"
 	"os"
 	"regexp"
 	"slices"
@@ -153,10 +152,11 @@ type SessionAgentCall struct {
 	// pre-sequence behavior.
 	acceptSeq uint64
 	// OnAuthRefresh, when non-nil, is called by fantasy when a stream
-	// fails with an authentication error (HTTP 401). The callback should
-	// refresh credentials and return nil on success, in which case
-	// fantasy retries the stream transparently. Returning an error
-	// surfaces the original auth error without retry.
+	// fails with an authentication error (HTTP 401, or an error marked
+	// AuthError such as Copilot's 403 for a rejected session token). The
+	// callback should refresh credentials and return nil on success, in
+	// which case fantasy retries the stream transparently. Returning an
+	// error surfaces the original auth error without retry.
 	OnAuthRefresh func(ctx context.Context, err *fantasy.ProviderError) error
 	// resumed marks a call re-queued after auto-compaction cut its turn
 	// short. Prompt stays the user's request; modelPrompt adds the note.
@@ -1489,7 +1489,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			// Checked before the provider branches so a deadline our own
 			// request timeout imposed is never reported as a provider error.
 			currentAssistant.AddFinish(message.FinishReasonError, "Request timed out", requestTimedOutErr.userMessage())
-		} else if largeModel.OAuth && errors.As(err, &providerErr) && providerErr.StatusCode == http.StatusUnauthorized {
+		} else if isRejectedCredential(err, largeModel) {
 			currentAssistant.AddFinish(message.FinishReasonError, "Unauthorized", signInAgainMessage(largeModel))
 		} else if errors.As(err, &providerErr) {
 			if providerErr.Message == "The requested model is not supported." {

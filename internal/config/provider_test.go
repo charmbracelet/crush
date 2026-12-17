@@ -516,3 +516,15 @@ func TestCacheStore_ReplacesFileInsteadOfRewritingIt(t *testing.T) {
 	require.Len(t, entries, 1, "only the cache file should remain")
 	require.Equal(t, "providers.json", entries[0].Name())
 }
+
+// A Copilot provider configured without any explicit headers must still get
+// its headers when a token refresh re-applies them, rather than panicking on
+// a nil map.
+func TestSetupGitHubCopilotInitializesHeaders(t *testing.T) {
+	t.Parallel()
+
+	pc := ProviderConfig{}
+	pc.SetupGitHubCopilot()
+	require.NotNil(t, pc.ExtraHeaders)
+	require.Equal(t, "vscode-chat", pc.ExtraHeaders["Copilot-Integration-Id"])
+}

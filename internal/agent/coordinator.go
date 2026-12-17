@@ -1387,6 +1387,13 @@ func (c *coordinator) buildModelFromSelection(ctx context.Context, modelCfg conf
 		return Model{}, err
 	}
 
+	// Copilot reports a rejected session token as HTTP 403 ("forbidden")
+	// rather than 401, so mark it as an auth error for an OAuth login and
+	// let fantasy's OnAuthRefresh refresh the token once and retry.
+	if modelCfg.Provider == string(catwalk.InferenceProviderCopilot) && providerCfg.OAuthToken != nil {
+		languageModel = newCopilotAuthModel(languageModel)
+	}
+
 	// End each request when its turn is cancelled, and bound it with the
 	// configured timeout so unreachable or hung providers fail instead of
 	// blocking a session forever. Retries get a fresh budget each attempt.
@@ -1994,7 +2001,9 @@ func (c *coordinator) Summarize(ctx context.Context, sessionID, instructions str
 	// the same path used by regular turns.
 	opts := getProviderOptions(model, providerCfg)
 	injectOpenrouterSessionID(opts, sessionID)
-	return agent.Summarize(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
+	err = agent.Summarize(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
+	c.askToSignInAgain(err, model)
+	return err
 }
 
 // SummarizePreview writes a checkpoint for a session without adopting it,
@@ -2014,7 +2023,9 @@ func (c *coordinator) SummarizePreview(ctx context.Context, sessionID, instructi
 	}
 	opts := getProviderOptions(model, providerCfg)
 	injectOpenrouterSessionID(opts, sessionID)
-	return agent.SummarizePreview(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
+	preview, err := agent.SummarizePreview(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
+	c.askToSignInAgain(err, model)
+	return preview, err
 }
 
 // ConfirmSummarize adopts a previewed checkpoint.
@@ -2202,7 +2213,7 @@ func (c *coordinator) stopBackgroundRefreshes(timeout time.Duration) {
 func (c *coordinator) retryAfterUnauthorized(ctx context.Context, providerCfg config.ProviderConfig, rejected *oauth.Token) error {
 	switch {
 	case providerCfg.OAuthToken != nil:
-		slog.Debug("Received 401. Refreshing token and retrying", "provider", providerCfg.ID)
+		slog.Debug("Received auth failure. Refreshing token and retrying", "provider", providerCfg.ID)
 		if err := c.refreshRejectedOAuth2Token(ctx, providerCfg, rejected); err != nil {
 			// If the refresh token was revoked, trigger interactive
 			// re-auth and wait for the user to complete it.
@@ -2283,6 +2294,24 @@ func isUnauthorized(err error) bool {
 	return errors.As(err, &providerErr) && providerErr.StatusCode == http.StatusUnauthorized
 }
 
+// isRejectedCredential reports whether err is the provider refusing the
+// model's OAuth credential. Every provider's 401 is a rejection; Copilot
+// answers 403 when its short-lived session token is no longer accepted, so
+// its 403 counts too.
+func isRejectedCredential(err error, model Model) bool {
+	if !model.OAuth {
+		return false
+	}
+	if isUnauthorized(err) {
+		return true
+	}
+	if model.ModelCfg.Provider != string(catwalk.InferenceProviderCopilot) {
+		return false
+	}
+	var providerErr *fantasy.ProviderError
+	return errors.As(err, &providerErr) && providerErr.StatusCode == http.StatusForbidden
+}
+
 // makeAuthRefreshCallback returns an OnAuthRefresh callback for fantasy that
 // delegates to the coordinator's existing credential refresh logic. Returns
 // nil if no refresh mechanism is configured for the provider.
@@ -2318,7 +2347,7 @@ func (c *coordinator) refreshOAuth2Token(ctx context.Context, providerCfg config
 // refused, unless it was already replaced since, and rebuilds the models.
 func (c *coordinator) refreshRejectedOAuth2Token(ctx context.Context, providerCfg config.ProviderConfig, rejected *oauth.Token) error {
 	if err := c.cfg.RefreshRejectedOAuthToken(ctx, config.ScopeGlobal, providerCfg.ID, rejected); err != nil {
-		slog.Error("Failed to refresh OAuth token after 401 error", "provider", providerCfg.ID, "error", err)
+		slog.Error("Failed to refresh OAuth token after rejected credential", "provider", providerCfg.ID, "error", err)
 		return err
 	}
 	return c.rebuildModels(ctx)
@@ -2339,7 +2368,7 @@ func (c *coordinator) refreshApiKeyTemplate(ctx context.Context, providerCfg con
 // askToSignInAgain asks the user to sign in again when an OAuth credential
 // is still refused after the refresh-and-retry.
 func (c *coordinator) askToSignInAgain(err error, model Model) {
-	if err == nil || !isUnauthorized(err) || c.notify == nil || !model.OAuth {
+	if err == nil || !isRejectedCredential(err, model) || c.notify == nil {
 		return
 	}
 	c.notify.Publish(pubsub.CreatedEvent, notify.Notification{

@@ -31,7 +31,7 @@ const maxPreviewLines = 2000
 const maxPreviewCols = 120
 
 // previewGap is the blank cells between the preview and the dialog's
-// sides, and between a picture and the title.
+// sides, and between the preview and the title.
 const previewGap = 1
 
 // AttachmentPreview shows an attached picture large or the text of an
@@ -143,7 +143,7 @@ func (p *AttachmentPreview) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		wrapAt := min(maxPreviewCols, maxWidth-2*previewGap-1)
 		p.wrapText(wrapAt)
 		total := p.viewport.TotalLineCount()
-		height := min(maxHeight, total)
+		height := max(0, min(maxHeight-previewGap, total))
 		scrollbar := 0
 		if total > height {
 			scrollbar = 1
@@ -152,7 +152,7 @@ func (p *AttachmentPreview) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		p.viewport.SetWidth(width - 2*previewGap - scrollbar)
 		p.viewport.SetHeight(height)
 		view := lipgloss.NewStyle().Padding(0, previewGap).Render(p.viewport.View())
-		body = joinScrollbar(t, view, height, total, height, p.viewport.YOffset())
+		body = strings.Repeat("\n", previewGap) + joinScrollbar(t, view, height, total, height, p.viewport.YOffset())
 	default:
 		body = t.Dialog.SecondaryText.Render("No preview for this file.")
 	}

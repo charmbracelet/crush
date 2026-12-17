@@ -84,7 +84,12 @@ func TestAttachmentPreviewWrapsText(t *testing.T) {
 	scr := drawScreen(p, image.Rect(0, 0, 200, 40))
 
 	var rows []string
-	for line := range strings.SplitSeq(screenText(scr), "\n") {
+	lines := strings.Split(screenText(scr), "\n")
+	for i, line := range lines {
+		if strings.Contains(line, "short") {
+			require.Contains(t, lines[i-2], "notes.txt", "a blank row sits between the title and the text")
+			require.Empty(t, strings.Trim(lines[i-1], " │"))
+		}
 		if strings.Contains(line, "word") || strings.Contains(line, "short") {
 			rows = append(rows, line)
 		}

@@ -1480,9 +1480,36 @@ func loadFromBytes(configs [][]byte) (*Config, error) {
 		return &Config{}, nil
 	}
 
-	data, err := jsons.Merge(configs)
+	// The merge concatenates lists, but a keybind's keys replace the ones
+	// set before them, so keybinds are left out of it and the last config
+	// to set each one wins.
+	keybinds := map[string]json.RawMessage{}
+	stripped := make([][]byte, len(configs))
+	for i, c := range configs {
+		stripped[i] = c
+		kb := gjson.GetBytes(c, "keybinds")
+		if !kb.IsObject() || !gjson.ValidBytes(c) {
+			continue
+		}
+		kb.ForEach(func(name, keys gjson.Result) bool {
+			keybinds[name.String()] = json.RawMessage(keys.Raw)
+			return true
+		})
+		stripped[i], _ = sjson.DeleteBytes(c, "keybinds")
+	}
+
+	data, err := jsons.Merge(stripped)
 	if err != nil {
 		return nil, err
+	}
+	if len(keybinds) > 0 {
+		raw, err := json.Marshal(keybinds)
+		if err != nil {
+			return nil, err
+		}
+		if data, err = sjson.SetRawBytes(data, "keybinds", raw); err != nil {
+			return nil, err
+		}
 	}
 	// Safety net for sources that cannot be rewritten on disk (e.g.
 	// crushrc builtins producing JSON): migrate the merged result in

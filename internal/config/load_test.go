@@ -18,6 +18,7 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/env"
+	"github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -2971,4 +2972,19 @@ func TestConfig_PromptPathsAnchorToTheirConfigFile(t *testing.T) {
 	require.Equal(t, filepath.Join(project, ".crush", "coder.md.tpl"), prompts["coder"])
 	require.Equal(t, "~/title.md", prompts["title"], "the project wins, and ~ is expanded on read")
 	require.Equal(t, "$TASK_PROMPT", prompts["task"], "$VARS are expanded on read")
+}
+
+func TestConfig_LoadFromBytes_KeybindsReplace(t *testing.T) {
+	t.Parallel()
+
+	global := []byte(`{"keybinds": {"accept": ["e", "x"], "models.accept": "l", "chat.copy": "none"}}`)
+	project := []byte(`{"keybinds": {"accept": "f", "models.accept": ["k", "enter"]}}`)
+
+	cfg, err := loadFromBytes([][]byte{global, project})
+	require.NoError(t, err)
+	require.Equal(t, map[string]keybinds.Keys{
+		"accept":        {"f"},
+		"models.accept": {"k", "enter"},
+		"chat.copy":     {"none"},
+	}, cfg.Keybinds)
 }

@@ -1994,7 +1994,9 @@ func (c *coordinator) Summarize(ctx context.Context, sessionID, instructions str
 	// the same path used by regular turns.
 	opts := getProviderOptions(model, providerCfg)
 	injectOpenrouterSessionID(opts, sessionID)
-	return agent.Summarize(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
+	err = agent.Summarize(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
+	c.askToSignInAgain(err, model)
+	return err
 }
 
 // SummarizePreview writes a checkpoint for a session without adopting it,
@@ -2014,7 +2016,9 @@ func (c *coordinator) SummarizePreview(ctx context.Context, sessionID, instructi
 	}
 	opts := getProviderOptions(model, providerCfg)
 	injectOpenrouterSessionID(opts, sessionID)
-	return agent.SummarizePreview(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
+	preview, err := agent.SummarizePreview(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
+	c.askToSignInAgain(err, model)
+	return preview, err
 }
 
 // ConfirmSummarize adopts a previewed checkpoint.

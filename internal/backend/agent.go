@@ -222,7 +222,7 @@ func (b *Backend) InitAgent(ctx context.Context, workspaceID string, interactive
 		return err
 	}
 	if !interactive {
-		if err := mcptools.WaitForInitBudget(ctx, mcptools.InitWaitBudget); err != nil {
+		if err := ws.MCPManager.WaitForInitBudget(ctx, mcptools.InitWaitBudget); err != nil {
 			return err
 		}
 	}

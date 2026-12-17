@@ -26,17 +26,18 @@ var whitelistDockerTools = []string{
 	mcpname.Tool(config.DockerMCPName, "code-mode"),
 }
 
-// GetMCPTools gets all the currently available MCP tools.
-func GetMCPTools(permissions permission.Service, cfg *config.ConfigStore, wd string) []*Tool {
+// GetMCPTools gets the currently available tools of the MCP servers mgr
+// manages.
+func GetMCPTools(mgr *mcp.Manager, permissions permission.Service, wd string) []*Tool {
 	var result []*Tool
-	for mcpName, tools := range mcp.Tools() {
+	for mcpName, tools := range mgr.Tools() {
 		for _, tool := range tools {
 			result = append(result, &Tool{
 				mcpName:     mcpName,
 				tool:        tool,
+				mgr:         mgr,
 				permissions: permissions,
 				workingDir:  wd,
-				cfg:         cfg,
 			})
 		}
 	}
@@ -47,7 +48,7 @@ func GetMCPTools(permissions permission.Service, cfg *config.ConfigStore, wd str
 type Tool struct {
 	mcpName         string
 	tool            *mcp.Tool
-	cfg             *config.ConfigStore
+	mgr             *mcp.Manager
 	permissions     permission.Service
 	workingDir      string
 	providerOptions fantasy.ProviderOptions
@@ -209,7 +210,7 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 	// "", so the TUI user can ask the agent to send via Signal) and from
 	// turns originating on its own channel, but not from other channels.
 	ch := GetChannelFromContext(ctx)
-	if state, ok := mcp.GetState(m.mcpName); ok && state.Channel && ch != "" && ch != m.mcpName {
+	if state, ok := m.mgr.GetState(m.mcpName); ok && state.Channel && ch != "" && ch != m.mcpName {
 		return fantasy.NewTextErrorResponse("This channel tool is only available for messages from its originating channel."), nil
 	}
 
@@ -236,7 +237,7 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 		}
 	}
 
-	result, err := mcp.RunTool(ctx, m.cfg, m.mcpName, m.tool.Name, params.Input)
+	result, err := m.mgr.RunTool(ctx, m.mcpName, m.tool.Name, params.Input)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}

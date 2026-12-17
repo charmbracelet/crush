@@ -11,8 +11,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -21,16 +19,14 @@ type Resource = mcp.Resource
 
 type ResourceContents = mcp.ResourceContents
 
-var allResources = csync.NewMap[string, []*Resource]()
-
 // Resources returns all available MCP resources.
-func Resources() iter.Seq2[string, []*Resource] {
-	return allResources.Seq2()
+func (mgr *Manager) Resources() iter.Seq2[string, []*Resource] {
+	return mgr.resources.Seq2()
 }
 
 // ListResources returns the current resources for an MCP server.
-func ListResources(ctx context.Context, cfg *config.ConfigStore, name string) ([]*Resource, error) {
-	session, err := getOrRenewClient(ctx, cfg, name)
+func (mgr *Manager) ListResources(ctx context.Context, name string) ([]*Resource, error) {
+	session, err := mgr.getOrRenewClient(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -40,16 +36,16 @@ func ListResources(ctx context.Context, cfg *config.ConfigStore, name string) ([
 		return nil, err
 	}
 
-	resourceCount := updateResources(name, resources)
-	prev, _ := states.Get(name)
+	resourceCount := mgr.updateResources(name, resources)
+	prev, _ := mgr.states.Get(name)
 	prev.Counts.Resources = resourceCount
-	updateState(name, StateConnected, nil, session, prev.Counts)
+	mgr.updateState(name, StateConnected, nil, session, prev.Counts)
 	return resources, nil
 }
 
 // ReadResource reads the contents of a resource from an MCP server.
-func ReadResource(ctx context.Context, cfg *config.ConfigStore, name, uri string) ([]*ResourceContents, error) {
-	session, err := getOrRenewClient(ctx, cfg, name)
+func (mgr *Manager) ReadResource(ctx context.Context, name, uri string) ([]*ResourceContents, error) {
+	session, err := mgr.getOrRenewClient(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -96,16 +92,16 @@ func blobText(content *ResourceContents) string {
 }
 
 // RefreshResources gets the updated list of resources from the MCP and updates the
-// global state.
-func RefreshResources(ctx context.Context, name string) {
+// Manager's registry.
+func (mgr *Manager) RefreshResources(ctx context.Context, name string) {
 	// Serialize with session renewal so the registered session can't be
 	// swapped between the Get and the state update below — a stale error
 	// transition would otherwise tear down the healthy replacement.
-	mu := renewLock(name)
+	mu := mgr.renewMus.Get(name)
 	mu.Lock()
 	defer mu.Unlock()
 
-	session, ok := sessions.Get(name)
+	session, ok := mgr.sessions.Get(name)
 	if !ok {
 		slog.Warn("Refresh resources: no session", "name", name)
 		return
@@ -113,15 +109,15 @@ func RefreshResources(ctx context.Context, name string) {
 
 	resources, err := getResources(ctx, session)
 	if err != nil {
-		updateState(name, StateError, err, session, Counts{})
+		mgr.updateState(name, StateError, err, session, Counts{})
 		return
 	}
 
-	resourceCount := updateResources(name, resources)
+	resourceCount := mgr.updateResources(name, resources)
 
-	prev, _ := states.Get(name)
+	prev, _ := mgr.states.Get(name)
 	prev.Counts.Resources = resourceCount
-	updateState(name, StateConnected, nil, session, prev.Counts)
+	mgr.updateState(name, StateConnected, nil, session, prev.Counts)
 }
 
 func getResources(ctx context.Context, c *ClientSession) ([]*Resource, error) {
@@ -146,11 +142,11 @@ func isMethodNotFoundError(err error) bool {
 	return errors.As(err, &rpcErr) && rpcErr != nil && rpcErr.Code == jsonrpc.CodeMethodNotFound
 }
 
-func updateResources(name string, resources []*Resource) int {
+func (mgr *Manager) updateResources(name string, resources []*Resource) int {
 	if len(resources) == 0 {
-		allResources.Del(name)
+		mgr.resources.Del(name)
 		return 0
 	}
-	allResources.Set(name, resources)
+	mgr.resources.Set(name, resources)
 	return len(resources)
 }

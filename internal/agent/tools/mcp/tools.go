@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -27,27 +26,25 @@ type ToolResult struct {
 	IsError   bool
 }
 
-var allTools = csync.NewMap[string, []*Tool]()
-
 // Tools returns all available MCP tools.
-func Tools() iter.Seq2[string, []*Tool] {
-	return allTools.Seq2()
+func (mgr *Manager) Tools() iter.Seq2[string, []*Tool] {
+	return mgr.tools.Seq2()
 }
 
 // GetTools returns the tool list for a single MCP server by name, or
 // ok=false if the server is not registered.
-func GetTools(name string) ([]*Tool, bool) {
-	return allTools.Get(name)
+func (mgr *Manager) GetTools(name string) ([]*Tool, bool) {
+	return mgr.tools.Get(name)
 }
 
 // RunTool runs an MCP tool with the given input parameters.
-func RunTool(ctx context.Context, cfg *config.ConfigStore, name, toolName string, input string) (ToolResult, error) {
+func (mgr *Manager) RunTool(ctx context.Context, name, toolName string, input string) (ToolResult, error) {
 	var args map[string]any
 	if err := json.Unmarshal([]byte(input), &args); err != nil {
 		return ToolResult{}, fmt.Errorf("error parsing parameters: %s", err)
 	}
 
-	c, err := getOrRenewClient(ctx, cfg, name)
+	c, err := mgr.getOrRenewClient(ctx, name)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -64,7 +61,7 @@ func RunTool(ctx context.Context, cfg *config.ConfigStore, name, toolName string
 	// applied here rather than inside the fold: translating a reply's content
 	// blocks stays a pure function, and only this path knows the data
 	// directory that oversized text spills to.
-	tr.Content = capResult(tr.Content, cfg.Config().Options.DataDirectory)
+	tr.Content = capResult(tr.Content, mgr.cfg.Config().Options.DataDirectory)
 	return tr, nil
 }
 
@@ -117,16 +114,16 @@ func (m *mediaPayload) offer(data []byte, mimeType string) {
 }
 
 // RefreshTools gets the updated list of tools from the MCP and updates the
-// global state.
-func RefreshTools(ctx context.Context, cfg *config.ConfigStore, name string) {
+// Manager's registry.
+func (mgr *Manager) RefreshTools(ctx context.Context, name string) {
 	// Serialize with session renewal so the registered session can't be
 	// swapped between the Get and the state update below — a stale error
 	// transition would otherwise tear down the healthy replacement.
-	mu := renewLock(name)
+	mu := mgr.renewMus.Get(name)
 	mu.Lock()
 	defer mu.Unlock()
 
-	session, ok := sessions.Get(name)
+	session, ok := mgr.sessions.Get(name)
 	if !ok {
 		slog.Warn("Refresh tools: no session", "name", name)
 		return
@@ -134,29 +131,15 @@ func RefreshTools(ctx context.Context, cfg *config.ConfigStore, name string) {
 
 	tools, err := getTools(ctx, session)
 	if err != nil {
-		updateState(name, StateError, err, session, Counts{})
+		mgr.updateState(name, StateError, err, session, Counts{})
 		return
 	}
 
-	toolCount := updateTools(cfg, name, tools)
+	toolCount := mgr.updateTools(name, tools)
 
-	prev, _ := states.Get(name)
+	prev, _ := mgr.states.Get(name)
 	prev.Counts.Tools = toolCount
-	updateState(name, StateConnected, nil, session, prev.Counts)
-}
-
-// registerSessionTools lists the tools a live session exposes and writes them
-// into the shared registry, returning the number registered after any
-// configured allow/deny filtering. It is the single seam through which a
-// (re)connected session's tools enter the registry, so both the initial
-// connect and a lazy renew repopulate the tool list the agent sends to the LLM
-// instead of leaving it empty.
-func registerSessionTools(ctx context.Context, cfg *config.ConfigStore, name string, sess *ClientSession) (int, error) {
-	tools, err := getTools(ctx, sess)
-	if err != nil {
-		return 0, err
-	}
-	return updateTools(cfg, name, tools), nil
+	mgr.updateState(name, StateConnected, nil, session, prev.Counts)
 }
 
 func getTools(ctx context.Context, session *ClientSession) ([]*Tool, error) {
@@ -170,16 +153,17 @@ func getTools(ctx context.Context, session *ClientSession) ([]*Tool, error) {
 	return result.Tools, nil
 }
 
-func updateTools(cfg *config.ConfigStore, name string, tools []*Tool) int {
-	mcpCfg, ok := cfg.Config().MCP[name]
+// updateTools records a server's tools after allow/deny filtering and returns how many remain.
+func (mgr *Manager) updateTools(name string, tools []*Tool) int {
+	mcpCfg, ok := mgr.cfg.Config().MCP[name]
 	if ok {
 		tools = filterTools(mcpCfg, tools)
 	}
 	if len(tools) == 0 {
-		allTools.Del(name)
+		mgr.tools.Del(name)
 		return 0
 	}
-	allTools.Set(name, tools)
+	mgr.tools.Set(name, tools)
 	return len(tools)
 }
 

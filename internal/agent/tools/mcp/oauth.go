@@ -11,8 +11,8 @@ import (
 	mcpoauth "github.com/charmbracelet/crush/internal/oauth/mcp"
 )
 
-// newOAuthHandler builds and registers the OAuth handler shared by the HTTP
-// and SSE transports.
+// newOAuthHandler builds the OAuth handler shared by the HTTP and SSE
+// transports. The Manager registers it once the transport exists.
 func newOAuthHandler(ctx context.Context, cfg *config.ConfigStore, name, url string, m config.MCPConfig, resolver config.VariableResolver) (*mcpoauth.Handler, error) {
 	preregistered, err := preregisteredClient(m, resolver)
 	if err != nil {
@@ -23,7 +23,6 @@ func newOAuthHandler(ctx context.Context, cfg *config.ConfigStore, name, url str
 	if err != nil {
 		return nil, fmt.Errorf("failed to create OAuth handler for mcp %q: %w", name, err)
 	}
-	authURLs.Set(name, h)
 	return h, nil
 }
 

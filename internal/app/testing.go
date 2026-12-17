@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/question"
@@ -42,6 +43,7 @@ func NewForTest(ctx context.Context) *App {
 		agentNotifications: pubsub.NewBroker[notify.Notification](),
 		runCompletions:     pubsub.NewBroker[notify.RunComplete](),
 		toolProgress:       pubsub.NewCoalescingBroker(toolProgressCoalesceKey),
+		MCPManager:         mcp.NewManager(nil),
 	}
 
 	app.scopePrompts(uuid.NewString())

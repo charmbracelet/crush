@@ -16,10 +16,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestTeardown_KeepsOtherWorkspacesMCP guards against a workspace teardown
-// closing every MCP session in the process and shutting the shared MCP
-// event broker down, and against a reopened workspace leaking the session
-// it replaces while another workspace keeps the MCP clients referenced.
+// TestTeardown_KeepsOtherWorkspacesMCP guards per-workspace MCP ownership
+// across teardown: a workspace that does not declare a server never sees
+// it, closing another workspace leaves the owner's session running,
+// closing the owner stops its session, and a reopened workspace connects
+// afresh with a working event broker.
 func TestTeardown_KeepsOtherWorkspacesMCP(t *testing.T) {
 	xdgIsolated(t)
 	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
@@ -36,49 +37,42 @@ func TestTeardown_KeepsOtherWorkspacesMCP(t *testing.T) {
 	dirA, dataA := t.TempDir(), t.TempDir()
 	cfg := fmt.Sprintf(`{"mcp": {%q: {"type": "http", "url": %q}}}`, name, httpSrv.URL)
 	require.NoError(t, os.WriteFile(filepath.Join(dirA, "crush.json"), []byte(cfg), 0o644))
-	connected := func(prev *mcptools.ClientSession) (got *mcptools.ClientSession) {
+	connected := func(ws *Workspace) (got *mcptools.ClientSession) {
 		t.Helper()
 		require.Eventually(t, func() bool {
-			info, ok := mcptools.GetState(name)
+			info, ok := ws.MCPManager.GetState(name)
 			got = info.Client
-			return ok && info.State == mcptools.StateConnected && got != nil && got != prev
+			return ok && info.State == mcptools.StateConnected && got != nil
 		}, 10*time.Second, 20*time.Millisecond, "MCP server never connected")
 		return got
 	}
 
 	cidA, cidB := newClientID(t), newClientID(t)
-	_, _, err := b.CreateWorkspace(protoWS(dirA, dataA, cidA))
+	wsA, _, err := b.CreateWorkspace(protoWS(dirA, dataA, cidA))
 	require.NoError(t, err)
-	_, _, err = b.CreateWorkspace(protoWS(t.TempDir(), t.TempDir(), cidB))
+	wsB, _, err := b.CreateWorkspace(protoWS(t.TempDir(), t.TempDir(), cidB))
 	require.NoError(t, err)
-	first := connected(nil)
+	first := connected(wsA)
+	_, seen := wsB.MCPManager.GetState(name)
+	require.False(t, seen, "a workspace saw another workspace's MCP server")
 
 	require.NoError(t, b.RetireClient(cidB))
 	require.NoError(t, first.Ping(t.Context(), nil), "another workspace's teardown closed the MCP session")
 
-	// While B holds the clients, A is reopened and must close the session
-	// it replaces.
-	cidB = newClientID(t)
-	_, _, err = b.CreateWorkspace(protoWS(t.TempDir(), t.TempDir(), cidB))
-	require.NoError(t, err)
+	// Closing the owner stops its session.
 	require.NoError(t, b.RetireClient(cidA))
-	cidA = newClientID(t)
-	_, _, err = b.CreateWorkspace(protoWS(dirA, dataA, cidA))
-	require.NoError(t, err)
-	second := connected(first)
 	require.Eventually(t, func() bool { return first.Ping(t.Context(), nil) != nil },
-		5*time.Second, 20*time.Millisecond, "the reopened workspace leaked its replaced MCP session")
-	require.NoError(t, second.Ping(t.Context(), nil))
+		5*time.Second, 20*time.Millisecond, "the closed workspace left its MCP session running")
 
-	// The last teardown must not shut the shared event broker down for a
-	// workspace opened later.
-	require.NoError(t, b.RetireClient(cidA))
-	require.NoError(t, b.RetireClient(cidB))
-	ws, _, err := b.CreateWorkspace(protoWS(t.TempDir(), t.TempDir(), newClientID(t)))
+	// A reopened workspace connects afresh and its event broker works.
+	wsA, _, err = b.CreateWorkspace(protoWS(dirA, dataA, newClientID(t)))
 	require.NoError(t, err)
-	events, err := b.SubscribeEvents(t.Context(), ws.ID)
+	second := connected(wsA)
+	require.NotSame(t, first, second)
+	require.NoError(t, second.Ping(t.Context(), nil))
+	events, err := b.SubscribeEvents(t.Context(), wsA.ID)
 	require.NoError(t, err)
-	requireMCPDisabledEvent(t, ws, events, name)
+	requireMCPDisabledEvent(t, wsA, events, name)
 }
 
 // requireMCPDisabledEvent disables the named MCP server until its state
@@ -87,7 +81,7 @@ func requireMCPDisabledEvent(t *testing.T, ws *Workspace, ch <-chan pubsub.Event
 	t.Helper()
 	timeout := time.After(5 * time.Second)
 	for {
-		require.NoError(t, mcptools.DisableSingle(ws.Cfg, name))
+		require.NoError(t, ws.MCPManager.DisableSingle(name))
 		select {
 		case ev, ok := <-ch:
 			require.True(t, ok, "event channel was closed")

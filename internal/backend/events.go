@@ -287,19 +287,34 @@ func (b *Backend) LSPStopAll(ctx context.Context, workspaceID string) error {
 	return nil
 }
 
-// MCPGetStates returns the current state of all MCP clients.
-func (b *Backend) MCPGetStates(_ string) map[string]mcptools.ClientInfo {
-	return mcptools.GetStates()
+// MCPGetStates returns the current state of a workspace's MCP clients.
+func (b *Backend) MCPGetStates(workspaceID string) (map[string]mcptools.ClientInfo, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return ws.MCPManager.GetStates(), nil
 }
 
-// MCPRefreshPrompts refreshes prompts for a named MCP client.
-func (b *Backend) MCPRefreshPrompts(ctx context.Context, _ string, name string) {
-	mcptools.RefreshPrompts(ctx, name)
+// MCPRefreshPrompts refreshes prompts for a workspace's named MCP client.
+func (b *Backend) MCPRefreshPrompts(ctx context.Context, workspaceID, name string) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	ws.MCPManager.RefreshPrompts(ctx, name)
+	return nil
 }
 
-// MCPRefreshResources refreshes resources for a named MCP client.
-func (b *Backend) MCPRefreshResources(ctx context.Context, _ string, name string) {
-	mcptools.RefreshResources(ctx, name)
+// MCPRefreshResources refreshes resources for a workspace's named MCP
+// client.
+func (b *Backend) MCPRefreshResources(ctx context.Context, workspaceID, name string) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	ws.MCPManager.RefreshResources(ctx, name)
+	return nil
 }
 
 // MCPPendingAuth returns the MCP servers awaiting OAuth authentication,
@@ -310,13 +325,17 @@ func (b *Backend) MCPPendingAuth(workspaceID string) ([]mcptools.PendingAuthServ
 	if err != nil {
 		return nil, err
 	}
-	return mcptools.PendingAuthMCPs(ws.Cfg), nil
+	return ws.MCPManager.PendingAuthMCPs(), nil
 }
 
-// MCPAuthURL returns the current OAuth authorization URL for a named
-// server, if a flow is in progress.
-func (b *Backend) MCPAuthURL(name string) string {
-	return mcptools.MCPAuthURL(name)
+// MCPAuthURL returns the current OAuth authorization URL for a
+// workspace's named server, if a flow is in progress.
+func (b *Backend) MCPAuthURL(workspaceID, name string) (string, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return "", err
+	}
+	return ws.MCPManager.MCPAuthURL(name), nil
 }
 
 // MCPAuthenticate runs the OAuth flow for a named MCP server with the
@@ -330,7 +349,7 @@ func (b *Backend) MCPAuthenticate(ctx context.Context, workspaceID, name string)
 	if err != nil {
 		return err
 	}
-	finish, cancel, err := mcptools.BeginAuth(ws.Cfg, name)
+	finish, cancel, err := ws.MCPManager.BeginAuth(name)
 	if err != nil {
 		return err
 	}

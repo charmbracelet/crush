@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/prompt"
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/db"
@@ -163,6 +164,7 @@ func testSessionAgentWithNotifier(
 		},
 	}
 	agent := NewSessionAgent(SessionAgentOptions{
+		MCP:          mcp.NewManager(nil),
 		Models:       fixedModels(largeModel, smallModel),
 		SystemPrompt: systemPrompt,
 		Sessions:     env.sessions,

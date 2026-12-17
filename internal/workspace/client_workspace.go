@@ -1054,6 +1054,12 @@ func (w *ClientWorkspace) ReadSkill(ctx context.Context, skillID string) ([]byte
 // MCP sidebar. A var, not a const, so tests can shrink it.
 var mcpStatesTimeout = 10 * time.Second
 
+// MCPResources returns nil: the MCP clients live in the server process and
+// the protocol does not list their resources.
+func (w *ClientWorkspace) MCPResources() map[string][]*mcp.Resource {
+	return nil
+}
+
 func (w *ClientWorkspace) MCPGetStates() map[string]mcp.ClientInfo {
 	ctx, cancel := context.WithTimeout(context.Background(), mcpStatesTimeout)
 	defer cancel()

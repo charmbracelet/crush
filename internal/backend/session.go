@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/charmbracelet/crush/internal/agent"
-	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/message"
@@ -148,7 +147,7 @@ func (b *Backend) SetMCPServerDisabled(ctx context.Context, workspaceID, name st
 	if err := ws.Sessions.SetMCPServerDisabled(ctx, name, disabled); err != nil {
 		return err
 	}
-	return mcptools.SetLocalDisabled(ctx, ws.Cfg, name, disabled)
+	return ws.MCPManager.SetLocalDisabled(ctx, name, disabled)
 }
 
 // SetMCPServerConfigDisabled toggles an MCP server's disabled flag in the
@@ -163,7 +162,7 @@ func (b *Backend) SetMCPServerConfigDisabled(ctx context.Context, workspaceID, n
 	if err != nil {
 		return err
 	}
-	if err := mcptools.SetConfigDisabled(ctx, ws.Cfg, config.ScopeGlobal, name, disabled, override); err != nil {
+	if err := ws.MCPManager.SetConfigDisabled(ctx, config.ScopeGlobal, name, disabled, override); err != nil {
 		return err
 	}
 	announceConfigChanged(ws)
@@ -229,7 +228,7 @@ func (b *Backend) StartMCPServer(ctx context.Context, workspaceID, name string) 
 		return err
 	}
 
-	return mcptools.InitializeSingleForced(ctx, name, ws.Cfg)
+	return ws.MCPManager.InitializeSingleForced(ctx, name)
 }
 
 // DeleteSession deletes a session from the given workspace.

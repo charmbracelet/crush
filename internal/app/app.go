@@ -88,6 +88,10 @@ type App struct {
 
 	LSPManager *lsp.Manager
 
+	// MCPManager owns this app's MCP clients. Each app has its own, so a
+	// server hosting one app per workspace keeps their MCP servers apart.
+	MCPManager *mcp.Manager
+
 	Skills *skills.Manager
 
 	config *config.ConfigStore
@@ -178,6 +182,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		FileTracker: filetracker.NewService(q, store.WorkingDir()),
 		Pinentry:    pinentry.DefaultService(),
 		LSPManager:  lsp.NewManager(store),
+		MCPManager:  mcp.NewManager(store),
 		Skills:      skillsMgr,
 
 		SessionRoots: new(session.Roots),
@@ -246,34 +251,6 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	// Check for updates in the background.
 	go app.checkForUpdates(ctx)
 
-	// Arm initialization synchronously before launching it so WaitForInit
-	// blocks for the in-flight init instead of racing the goroutine and
-	// returning before any MCP tools register.
-	mcp.ArmInit()
-	// Config-disabled servers the user enabled via Toggle MCPs have a
-	// repository-scoped enabled override; force-start them so the toggle
-	// survives restarts. A read failure only means the override is skipped.
-	var forceStart []string
-	if enabled, err := app.Sessions.MCPServersEnabled(ctx); err != nil {
-		slog.Warn("Failed to list enabled MCP overrides; config-disabled servers stay disabled", "error", err)
-	} else {
-		for _, name := range enabled {
-			if m, ok := store.Config().MCP[name]; ok && m.Disabled {
-				forceStart = append(forceStart, name)
-			}
-		}
-	}
-	// Servers disabled for this repository via Toggle MCPs are not started.
-	localDisabled, err := app.Sessions.MCPDisabledServers(ctx)
-	if err != nil {
-		slog.Warn("Failed to list disabled MCP overrides; starting them anyway", "error", err)
-	}
-	// MCP clients are process-global and a server hosts one app per
-	// workspace, so hold a reference that keeps another app's shutdown from
-	// closing them. The mcp.Close cleanup below releases it.
-	mcp.Acquire()
-	go mcp.Initialize(ctx, app.Permissions, store, forceStart, localDisabled)
-
 	// Start herdr integration when running inside a herdr pane.
 	app.herdrClient = herdr.Init()
 	herdr.BridgeLocal(ctx, app.herdrClient, herdr.BridgeSources{
@@ -289,7 +266,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	app.cleanupFuncs = append(
 		app.cleanupFuncs,
 		func(context.Context) error { return db.Release(dataDir) },
-		func(ctx context.Context) error { return mcp.Close(ctx) },
+		func(ctx context.Context) error { return app.MCPManager.Close(ctx) },
 	)
 
 	// TODO: remove the concept of agent config, most likely. A provider
@@ -446,7 +423,7 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 	// bounded so a server wedged mid-handshake cannot stall the one-shot run
 	// for its full connect timeout; past the budget the run proceeds without
 	// the unfinished servers' tools.
-	if err := mcp.WaitForInitBudget(ctx, mcp.InitWaitBudget); err != nil {
+	if err := app.MCPManager.WaitForInitBudget(ctx, mcp.InitWaitBudget); err != nil {
 		return fmt.Errorf("failed to wait for MCP initialization: %w", err)
 	}
 
@@ -732,8 +709,8 @@ func (app *App) setupEvents() {
 	app.subscribeMustDeliver(ctx, "pinentry-prompts", app.PinentryPrompts.Subscribe)
 	app.subscribeMustDeliver(ctx, "pinentry-notifications", app.PinentryPrompts.SubscribeNotifications)
 	app.subscribeMustDeliver(ctx, "run-completions", app.runCompletions.Subscribe)
-	app.subscribe(ctx, "mcp", mcp.SubscribeEvents)
-	app.subscribe(ctx, "mcp-channels", app.subscribeScopedChannelEvents)
+	app.subscribe(ctx, "mcp", app.MCPManager.SubscribeEvents)
+	app.subscribe(ctx, "mcp-channels", app.ChannelEvents)
 	app.subscribe(ctx, "lsp", SubscribeLSPEvents)
 	app.subscribe(ctx, "tool-progress", app.toolProgress.Subscribe)
 	if app.Skills != nil {
@@ -748,25 +725,41 @@ func (app *App) setupEvents() {
 	app.cleanupFuncs = append(app.cleanupFuncs, cleanupFunc)
 }
 
-// subscribeScopedChannelEvents forwards channel message events for servers
-// this workspace both declares in its MCP config and opted in (via
-// --channels or channel_enabled; see mcp.ChannelOptIn).
-// The MCP broker is process-global and channel events carry no workspace
-// identity, so this per-app scoping is what keeps another workspace's channel
-// messages out of this app's event stream (see mcp.SubscribeChannelEvents).
-// The scoped events feed the TUI's in-process injection and, in server mode,
-// the SSE stream to attached clients.
-func (app *App) subscribeScopedChannelEvents(ctx context.Context) <-chan pubsub.Event[mcp.Event] {
-	raw := mcp.SubscribeChannelEvents(ctx)
+// StartMCP starts this app's MCP servers in the background. Callers that
+// consume ChannelEvents subscribe first so no early push is dropped.
+func (app *App) StartMCP(ctx context.Context) {
+	// Arm synchronously so WaitForInit blocks for the in-flight init.
+	app.MCPManager.ArmInit()
+	// Config-disabled servers the user enabled via Toggle MCPs have a
+	// repository-scoped enabled override; force-start them so the toggle
+	// survives restarts. A read failure only means the override is skipped.
+	var forceStart []string
+	if enabled, err := app.Sessions.MCPServersEnabled(ctx); err != nil {
+		slog.Warn("Failed to list enabled MCP overrides; config-disabled servers stay disabled", "error", err)
+	} else {
+		for _, name := range enabled {
+			if m, ok := app.config.Config().MCP[name]; ok && m.Disabled {
+				forceStart = append(forceStart, name)
+			}
+		}
+	}
+	// Servers disabled for this repository via Toggle MCPs are not started.
+	localDisabled, err := app.Sessions.MCPDisabledServers(ctx)
+	if err != nil {
+		slog.Warn("Failed to list disabled MCP overrides; starting them anyway", "error", err)
+	}
+	go app.MCPManager.Initialize(ctx, forceStart, localDisabled)
+}
+
+// ChannelEvents streams channel pushes from servers this app both declares
+// and opted in (see mcp.ChannelOptIn).
+func (app *App) ChannelEvents(ctx context.Context) <-chan pubsub.Event[mcp.Event] {
+	raw := app.MCPManager.SubscribeChannelEvents(ctx)
 	scoped := make(chan pubsub.Event[mcp.Event], 64)
 	go func() {
 		defer close(scoped)
 		for ev := range raw {
-			mcpCfg, declared := app.config.Config().MCP[ev.Payload.Name]
-			if !declared {
-				continue
-			}
-			if !mcp.ChannelOptIn(mcpCfg, app.config.Overrides().EnabledChannels, ev.Payload.Name) {
+			if !channelRoutable(app.config, ev.Payload.Name) {
 				continue
 			}
 			select {
@@ -777,6 +770,12 @@ func (app *App) subscribeScopedChannelEvents(ctx context.Context) <-chan pubsub.
 		}
 	}()
 	return scoped
+}
+
+// channelRoutable reports whether cfg declares server name and opted it in as a channel.
+func channelRoutable(cfg *config.ConfigStore, name string) bool {
+	m, declared := cfg.Config().MCP[name]
+	return declared && mcp.ChannelOptIn(m, cfg.Overrides().EnabledChannels, name)
 }
 
 // eventCoalesceKey keeps at most one pending message or tool-progress
@@ -917,6 +916,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 		History:      app.History,
 		FileTracker:  app.FileTracker,
 		LSPManager:   app.LSPManager,
+		MCP:          app.MCPManager,
 		Notify:       app.agentNotifications,
 		RunComplete:  app.runCompletions,
 		ToolProgress: app.toolProgress,

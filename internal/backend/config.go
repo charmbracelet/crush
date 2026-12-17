@@ -12,10 +12,10 @@ import (
 	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/gitutil"
-	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/skills"
+	"github.com/charmbracelet/crush/internal/usage"
 )
 
 // publishConfigChanged publishes a ConfigChanged event on the workspace's
@@ -162,17 +162,19 @@ func (b *Backend) SetProviderAPIKey(workspaceID string, scope config.Scope, prov
 	return nil
 }
 
-// ImportCopilot attempts to import a GitHub Copilot token from disk.
-func (b *Backend) ImportCopilot(workspaceID string) (*oauth.Token, bool, error) {
+// ImportCopilot attempts to import a GitHub Copilot token from disk. It
+// reports only whether the import succeeded; the token stays on the
+// server.
+func (b *Backend) ImportCopilot(workspaceID string) (bool, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
-		return nil, false, err
+		return false, err
 	}
-	token, ok := ws.Cfg.ImportCopilot()
+	_, ok := ws.Cfg.ImportCopilot()
 	if ok {
 		publishConfigChanged(ws)
 	}
-	return token, ok, nil
+	return ok, nil
 }
 
 // RefreshOAuthToken refreshes the OAuth token for a provider.
@@ -186,6 +188,32 @@ func (b *Backend) RefreshOAuthToken(ctx context.Context, workspaceID string, sco
 	}
 	publishConfigChanged(ws)
 	return nil
+}
+
+// ProviderUsage reads a provider's quota with the server's credential.
+func (b *Backend) ProviderUsage(ctx context.Context, workspaceID, providerID string) ([]usage.Meter, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	meters, refreshed, err := ws.Cfg.ProviderUsage(ctx, providerID)
+	if refreshed {
+		announceConfigChanged(ws)
+	}
+	return meters, err
+}
+
+// HyperCredits fetches the hypercredit balance; ok is false when Hyper has no credential.
+func (b *Backend) HyperCredits(ctx context.Context, workspaceID string) (credits *int, ok bool, err error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, false, err
+	}
+	credits, ok, refreshed, err := ws.Cfg.HyperCredits(ctx)
+	if refreshed {
+		announceConfigChanged(ws)
+	}
+	return credits, ok, err
 }
 
 // ProjectNeedsInitialization checks whether the project in this

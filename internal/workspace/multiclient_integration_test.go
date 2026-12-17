@@ -165,7 +165,7 @@ func TestClientWorkspace_ConfigChangedSignalArrives(t *testing.T) {
 	evc, err := c.SubscribeEvents(ctx, wsProto.ID)
 	require.NoError(t, err)
 
-	require.NoError(t, c.SetConfigField(ctx, wsProto.ID, config.ScopeGlobal, "options.debug", true))
+	require.NoError(t, c.SetConfigField(ctx, wsProto.ID, config.ScopeGlobal, "options.tui.mouse", true))
 
 	gotConfigChanged := false
 	deadline := time.After(3 * time.Second)

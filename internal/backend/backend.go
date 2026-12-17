@@ -1522,7 +1522,7 @@ func workspaceToProto(ws *Workspace) proto.Workspace {
 		Prompts:        ws.Cfg.Overrides().Prompts,
 		DataDir:        cfg.Options.DataDirectory,
 		Debug:          cfg.Options.Debug,
-		Config:         cfg,
+		Config:         cfg.Redacted(),
 		ShouldOnboard:  ws.Cfg.ShouldOnboard(),
 		Version:        version.Version,
 	}

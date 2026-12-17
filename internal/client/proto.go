@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"time"
 
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -1134,6 +1135,23 @@ func (c *Client) GetConfig(ctx context.Context, id string) (*config.Config, erro
 		return nil, fmt.Errorf("failed to decode config: %w", err)
 	}
 	return &cfg, nil
+}
+
+// GetProviders lists the providers the server knows for the workspace.
+func (c *Client) GetProviders(ctx context.Context, id string) ([]catwalk.Provider, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/providers", id), nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get providers: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get providers: %w", err)
+	}
+	var providers []catwalk.Provider
+	if err := json.NewDecoder(rsp.Body).Decode(&providers); err != nil {
+		return nil, fmt.Errorf("failed to decode providers: %w", err)
+	}
+	return providers, nil
 }
 
 func jsonBody(v any) *bytes.Buffer {

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
 
@@ -571,20 +572,40 @@ func formatOutput(ctx context.Context, stdout, stderr string, execErr error, spi
 // dropped middle is written in full to a file under spillDir so the agent
 // can read it back rather than losing it for good.
 func TruncateOutput(ctx context.Context, content, spillDir string) string {
-	if ansi.StringWidth(content) <= MaxOutputLength {
+	// No cluster is wider than it is long in bytes, so content that fits
+	// in bytes fits in cells and needs no measuring.
+	if len(content) <= MaxOutputLength {
+		return content
+	}
+	width := stringWidth(content)
+	if width <= MaxOutputLength {
 		return content
 	}
 	// Hide secrets in what is kept before cutting, which could leave pieces
 	// of one too short to recognize.
-	content = redact.Window(ctx, content, MaxOutputLength)
+	if hidden := redact.Window(ctx, content, MaxOutputLength); hidden != content {
+		content = hidden
+		width = stringWidth(content)
+	}
+	// Valid UTF-8 without escape sequences is what ansi.Strip returns
+	// unchanged, and leaves nothing past the head's cut for ansi.Truncate
+	// to keep.
+	plain := strings.IndexByte(content, ansi.ESC) < 0 && utf8.ValidString(content)
 
 	halfLength := MaxOutputLength / 2
-	start := ansi.Truncate(content, halfLength, "")
-	end := ansi.TruncateLeft(content, ansi.StringWidth(content)-halfLength, "")
+	start := content
+	if width > halfLength {
+		start = truncateHead(content, halfLength, plain)
+	}
+	end := ansi.TruncateLeft(content, width-halfLength, "")
 
 	truncatedLinesCount := max(strings.Count(content, "\n")-strings.Count(start, "\n")-strings.Count(end, "\n"), 0)
 	marker := fmt.Sprintf("... [%d lines truncated] ...", truncatedLinesCount)
-	if path, err := shell.SpillOutput(ansi.Strip(content), spillDir); err == nil {
+	stripped := content
+	if !plain {
+		stripped = ansi.Strip(content)
+	}
+	if path, err := shell.SpillOutput(stripped, spillDir); err == nil {
 		marker = fmt.Sprintf("... [%d lines truncated, full output: %s] ...", truncatedLinesCount, path)
 	} else {
 		slog.Debug("Could not spill tool output", "dir", spillDir, "error", err)

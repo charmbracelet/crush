@@ -5,9 +5,30 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/keybinds"
+	"github.com/invopop/jsonschema"
 	"github.com/stretchr/testify/require"
 )
+
+func TestKeybindsSchemaListsEveryKeybind(t *testing.T) {
+	t.Parallel()
+
+	schema := new(jsonschema.Reflector).Reflect(&config.Config{})
+	setKeybindsProperties(schema)
+	prop, ok := schema.Definitions["Config"].Properties.Get("keybinds")
+	require.True(t, ok)
+	require.Equal(t, jsonschema.FalseSchema, prop.AdditionalProperties)
+
+	for _, s := range keybinds.All() {
+		p, ok := prop.Properties.Get(s.Name)
+		require.True(t, ok, s.Name)
+		require.Contains(t, p.Description, "Default: ")
+		a, ok := prop.Properties.Get(s.Action)
+		require.True(t, ok, s.Action)
+		require.Contains(t, a.Description, s.Category)
+	}
+}
 
 func TestKeybindsOutput(t *testing.T) {
 	require.NoError(t, keybinds.Load(nil))

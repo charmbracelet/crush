@@ -21,6 +21,7 @@ var schemaCmd = &cobra.Command{
 		reflector := new(jsonschema.Reflector)
 		schema := reflector.Reflect(&config.Config{})
 		setProviderTypeEnum(schema)
+		setKeybindsProperties(schema)
 		bts, err := json.MarshalIndent(schema, "", "  ")
 		if err != nil {
 			return fmt.Errorf("failed to marshal schema: %w", err)

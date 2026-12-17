@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
 	"github.com/charmbracelet/crush/internal/keybinds"
+	"github.com/invopop/jsonschema"
 	"github.com/spf13/cobra"
 )
 
@@ -142,3 +145,36 @@ func formatKeys(keys []string) string {
 	return strings.Join(out, ", ")
 }
 
+// setKeybindsProperties lists every keybind and action in the schema's
+// keybinds property, so editors autocomplete them and flag typos.
+func setKeybindsProperties(schema *jsonschema.Schema) {
+	def, ok := schema.Definitions["Config"]
+	if !ok || def.Properties == nil {
+		return
+	}
+	prop, ok := def.Properties.Get("keybinds")
+	if !ok {
+		return
+	}
+	keys := keybinds.Keys{}.JSONSchema()
+	categories := map[string][]string{}
+	defaults := map[string][]string{}
+	props := jsonschema.NewProperties()
+	for _, s := range keybinds.All() {
+		categories[s.Action] = append(categories[s.Action], s.Category)
+		defaults[s.Action] = s.Defaults
+		props.Set(s.Name, &jsonschema.Schema{
+			OneOf:       keys.OneOf,
+			Description: "Default: " + strings.Join(s.Defaults, ", "),
+		})
+	}
+	for _, action := range slices.Sorted(maps.Keys(categories)) {
+		props.Set(action, &jsonschema.Schema{
+			OneOf: keys.OneOf,
+			Description: fmt.Sprintf("Rebinds %s in %s. Default: %s",
+				action, strings.Join(categories[action], ", "), strings.Join(defaults[action], ", ")),
+		})
+	}
+	prop.Properties = props
+	prop.AdditionalProperties = jsonschema.FalseSchema
+}

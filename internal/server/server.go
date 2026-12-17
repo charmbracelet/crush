@@ -29,6 +29,9 @@ const maxUnixSocketPathLen = 104
 // is the budget `crush server` gives the shutdown a signal starts.
 const selfShutdownTimeout = 15 * time.Second
 
+// readHeaderTimeout stops a client holding a connection open by never finishing its headers.
+const readHeaderTimeout = 10 * time.Second
+
 // socketDir returns the directory used for the Crush Unix socket.
 // It prefers $XDG_RUNTIME_DIR when set (systemd's per-user runtime
 // directory on Linux), and otherwise falls back to [os.TempDir],
@@ -236,10 +239,13 @@ func (s *Server) installHandler() {
 	// cancel itself.
 	baseCtx, cancel := context.WithCancel(context.Background())
 	s.cancelRequests = cancel
+	// No ReadTimeout/WriteTimeout: they would cut off long-lived event streams.
 	s.h = &http.Server{
-		Protocols:   &p,
-		Handler:     s.recoverHandler(s.loggingHandler(s.crossOriginHandler(mux))),
-		BaseContext: func(net.Listener) context.Context { return baseCtx },
+		Protocols: &p,
+		Handler: bodyLimitHandler(mux,
+			s.recoverHandler(s.loggingHandler(s.crossOriginHandler(mux)))),
+		BaseContext:       func(net.Listener) context.Context { return baseCtx },
+		ReadHeaderTimeout: readHeaderTimeout,
 	}
 }
 

@@ -34,11 +34,12 @@ type AttachmentPreview struct {
 	att  message.Attachment
 	img  image.Image
 	text string
-	// lines is the number of lines in text.
-	lines    int
-	viewport viewport.Model
-	help     help.Model
-	keyMap   struct {
+	// lines is the number of lines in text and textWidth the widest one,
+	// measured once so redraws stay cheap.
+	lines, textWidth int
+	viewport         viewport.Model
+	help             help.Model
+	keyMap           struct {
 		Scroll,
 		Close key.Binding
 	}
@@ -49,15 +50,12 @@ type AttachmentPreview struct {
 
 var _ Dialog = (*AttachmentPreview)(nil)
 
-// NewAttachmentPreview creates a dialog previewing att. Pictures are only
-// shown when showImages is true.
-func NewAttachmentPreview(com *common.Common, att message.Attachment, showImages bool) *AttachmentPreview {
-	p := &AttachmentPreview{com: com, att: att}
+// NewAttachmentPreview creates a dialog previewing att. An image
+// attachment shows img, its decoded picture, or no preview when img is nil.
+func NewAttachmentPreview(com *common.Common, att message.Attachment, img image.Image) *AttachmentPreview {
+	p := &AttachmentPreview{com: com, att: att, img: img}
 	switch {
 	case att.IsImage():
-		if showImages {
-			p.img = fimage.Preview(att.Content)
-		}
 	case utf8.Valid(att.Content) && !bytes.ContainsRune(att.Content, 0):
 		lines := strings.Split(stringext.NormalizeSpace(string(att.Content)), "\n")
 		if len(lines) > maxPreviewLines {
@@ -65,8 +63,10 @@ func NewAttachmentPreview(com *common.Common, att message.Attachment, showImages
 		}
 		p.lines = len(lines)
 		p.text, _ = common.SyntaxHighlight(com.Styles, strings.Join(lines, "\n"), att.FileName, nil)
+		p.textWidth = lipgloss.Width(p.text)
 	}
 	p.viewport = viewport.New()
+	p.viewport.SetContent(p.text)
 	p.help = help.New()
 	p.help.Styles = com.Styles.DialogHelpStyles()
 	p.keyMap.Scroll = key.NewBinding(
@@ -134,11 +134,10 @@ func (p *AttachmentPreview) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		body = strings.TrimSuffix(strings.Repeat(strings.Repeat(" ", width)+"\n", rows), "\n")
 		p.picture = image.Rect(0, 0, cols, rows)
 	case p.text != "":
-		width = min(maxWidth, max(width, lipgloss.Width(p.text)+1))
+		width = min(maxWidth, max(width, p.textWidth+1))
 		height := min(maxHeight, p.lines)
 		p.viewport.SetWidth(width - 1)
 		p.viewport.SetHeight(height)
-		p.viewport.SetContent(p.text)
 		body = joinScrollbar(t, p.viewport.View(), height, p.viewport.TotalLineCount(), height, p.viewport.YOffset())
 	default:
 		body = t.Dialog.SecondaryText.Render("No preview for this file.")

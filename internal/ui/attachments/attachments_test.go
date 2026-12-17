@@ -636,7 +636,7 @@ func TestKeyboardSelectsAndRemovesChips(t *testing.T) {
 	m := New(newTestRenderer(), km)
 	press := func(k tea.KeyPressMsg) bool { return m.Update(k) }
 
-	require.True(t, press(tea.KeyPressMsg{Code: 'a', Mod: tea.ModAlt}))
+	require.False(t, press(tea.KeyPressMsg{Code: 'a', Mod: tea.ModAlt}), "alt+a goes on to the textarea without attachments")
 	require.False(t, m.Focused(), "nothing to select without attachments")
 
 	m.list = []message.Attachment{{FileName: "a.txt"}, {FileName: "b.txt"}, {FileName: "c.txt"}}

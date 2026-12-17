@@ -421,6 +421,7 @@ func (m *Chat) SetMessages(msgs ...chat.MessageItem) tea.Cmd {
 	m.resetScrollbar() // Reset scrollbar visibility on new session load
 
 	items := make([]list.Item, len(msgs))
+	var cmds []tea.Cmd
 	for i, msg := range msgs {
 		m.idInxMap[msg.ID()] = i
 		// Register nested tool IDs for tools that contain nested tools.
@@ -430,11 +431,14 @@ func (m *Chat) SetMessages(msgs ...chat.MessageItem) tea.Cmd {
 			}
 		}
 		m.applyShowImages(msg)
+		if item, ok := msg.(chat.ImageShower); ok {
+			cmds = append(cmds, item.DecodeImage())
+		}
 		items[i] = msg
 	}
 	m.list.SetItems(items...)
 	m.ScrollToBottom()
-	return nil
+	return tea.Batch(cmds...)
 }
 
 // AppendMessages appends a new message item to the chat list.

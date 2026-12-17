@@ -17,12 +17,13 @@ type KeyMap struct {
 		Escape               key.Binding
 		DeleteAllAttachments key.Binding
 		// FocusAttachments moves the keyboard to the attachment chips, where
-		// AttachmentLeftRight picks one, OpenAttachment previews it, and
-		// RemoveAttachment drops it.
-		FocusAttachments    key.Binding
-		AttachmentLeftRight key.Binding
-		OpenAttachment      key.Binding
-		RemoveAttachment    key.Binding
+		// AttachmentLeft and AttachmentRight pick one, OpenAttachment
+		// previews it, and RemoveAttachment drops it.
+		FocusAttachments key.Binding
+		AttachmentLeft   key.Binding
+		AttachmentRight  key.Binding
+		OpenAttachment   key.Binding
+		RemoveAttachment key.Binding
 
 		// History navigation
 		HistoryPrev key.Binding
@@ -191,8 +192,12 @@ func DefaultKeyMap() KeyMap {
 		key.WithKeys("alt+a"),
 		key.WithHelp("alt+a", "select attachments"),
 	)
-	km.Editor.AttachmentLeftRight = key.NewBinding(
-		key.WithKeys("left", "right"),
+	km.Editor.AttachmentLeft = key.NewBinding(
+		key.WithKeys("left"),
+		key.WithHelp("←/→", "choose"),
+	)
+	km.Editor.AttachmentRight = key.NewBinding(
+		key.WithKeys("right"),
 		key.WithHelp("←/→", "choose"),
 	)
 	km.Editor.OpenAttachment = key.NewBinding(

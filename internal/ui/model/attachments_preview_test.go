@@ -30,14 +30,31 @@ func newAttachmentPreviewTestUI(t *testing.T, atts ...message.Attachment) *UI {
 	return u
 }
 
-// openPreview delivers the preview request cmd returns, as the program
-// would.
+// openPreview delivers the preview request cmd returns, and the decoded
+// picture of an image attachment, as the program would.
 func openPreview(t *testing.T, u *UI, cmd tea.Cmd) {
 	t.Helper()
 	require.NotNil(t, cmd)
 	msg, ok := cmd().(attachments.PreviewMsg)
 	require.True(t, ok)
-	_, _ = u.Update(msg)
+	_, cmd = u.Update(msg)
+	deliverAttachmentImage(u, cmd)
+}
+
+// deliverAttachmentImage runs cmd and hands any decoded attachment picture
+// it yields back to the UI.
+func deliverAttachmentImage(u *UI, cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	switch msg := cmd().(type) {
+	case attachmentImageMsg:
+		_, _ = u.Update(msg)
+	case tea.BatchMsg:
+		for _, c := range msg {
+			deliverAttachmentImage(u, c)
+		}
+	}
 }
 
 func TestKeyboardOpensAttachmentPreview(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/ledger"
+	"github.com/charmbracelet/crush/internal/lock"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -67,8 +69,28 @@ func hyperBuilder(model string) builderFunc {
 	}
 }
 
+// heldWorkingDirs records the test dirs this process has locked, since a test may call testEnv more than once.
+var heldWorkingDirs sync.Map
+
+// lockWorkingDir holds an exclusive lock on dir for the rest of t, once per process.
+func lockWorkingDir(t *testing.T, dir string) {
+	t.Helper()
+	if _, held := heldWorkingDirs.LoadOrStore(dir, struct{}{}); held {
+		return
+	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(dir), 0o755))
+	release, err := lock.File(t.Context(), dir+".lock")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		release()
+		heldWorkingDirs.Delete(dir)
+	})
+}
+
 func testEnv(t *testing.T) fakeEnv {
+	// The path is fixed because recorded cassettes embed it, so lock it against another test process using the same one.
 	workingDir := filepath.Join("/tmp/crush-test/", t.Name())
+	lockWorkingDir(t, workingDir)
 	os.RemoveAll(workingDir)
 
 	err := os.MkdirAll(workingDir, 0o755)

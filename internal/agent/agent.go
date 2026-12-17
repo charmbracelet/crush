@@ -1106,20 +1106,24 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	completedToolCalls := csync.NewMap[string, struct{}]()
 	// Calls that got a reply this turn; the rest are settled when it ends.
 	answeredToolCalls := csync.NewMap[string, struct{}]()
-	// startToolCall stamps when a call begins running, so its duration
-	// covers the run and not the time spent streaming the response or
-	// queued behind other calls. Parallel calls start concurrently.
+	// stampToolCall records when a call began running, so its duration
+	// covers the run and not the time spent streaming the response, queued
+	// behind other calls, or waiting for approval. A call held back behind
+	// the prompts of earlier calls is recorded as not started until its
+	// own prompt opens. Parallel calls start concurrently.
 	var startMu sync.Mutex
-	startToolCall := func(callID string) {
+	stampToolCall := func(callID string, atMs int64) {
 		startMu.Lock()
 		defer startMu.Unlock()
-		if currentAssistant == nil || !currentAssistant.StartToolCall(callID, time.Now().UnixMilli()) {
+		if currentAssistant == nil || !currentAssistant.StartToolCall(callID, atMs) {
 			return
 		}
 		if err := a.messages.Update(ctx, *currentAssistant); err != nil {
 			slog.Error("Failed to record tool call start", "error", err)
 		}
 	}
+	startToolCall := func(callID string) { stampToolCall(callID, time.Now().UnixMilli()) }
+	queueToolCall := func(callID string) { stampToolCall(callID, 0) }
 	// Don't send MaxOutputTokens if 0 — some providers (e.g. LM Studio) reject it
 	var maxOutputTokens *int64
 	if call.MaxOutputTokens > 0 {
@@ -1144,7 +1148,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			prepared.Tools = reportToolStarts(a.filterDisabledMCPTools(
 				callContext,
 				filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates()),
-			), startToolCall)
+			), startToolCall, queueToolCall)
 			prepared.Tools = markLastToolForCache(capToolResults(prepared.Tools, spillDir), a.getCacheControlOptions())
 
 			// Drain queued follow-up prompts for this step. Calls covered

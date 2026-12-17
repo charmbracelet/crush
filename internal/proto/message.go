@@ -158,7 +158,9 @@ type ToolCall struct {
 	Input    string `json:"input"`
 	Type     string `json:"type,omitempty"`
 	Finished bool   `json:"finished,omitempty"`
-	// StartedAtMs is when the call first appeared, in Unix milliseconds.
+	// StartedAtMs is when the call began running, in Unix milliseconds.
+	// It is zero until then, and again while the call waits for the
+	// prompts of earlier calls.
 	StartedAtMs int64 `json:"started_at_ms,omitempty"`
 }
 

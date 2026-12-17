@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/fsext"
+	"github.com/charmbracelet/crush/internal/pubsub"
 	powernapconfig "github.com/charmbracelet/x/powernap/pkg/config"
 	powernap "github.com/charmbracelet/x/powernap/pkg/lsp"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
@@ -44,7 +45,9 @@ type Manager struct {
 	startFailures *csync.Map[string, *atomic.Int32]
 	cfg           *config.ConfigStore
 	manager       *powernapconfig.Manager
-	callback      func(name string, client *Client)
+	states        *csync.Map[string, ClientInfo]
+	broker        *pubsub.Broker[Event]
+	throttle      *keyedThrottle
 	now           func() time.Time
 	lookPath      func(string) (string, error)
 }
@@ -82,21 +85,20 @@ func NewManager(cfg *config.ConfigStore) *Manager {
 		startFailures: csync.NewMap[string, *atomic.Int32](),
 		cfg:           cfg,
 		manager:       manager,
-		callback:      func(string, *Client) {}, // default no-op callback
+		states:        csync.NewMap[string, ClientInfo](),
+		broker:        pubsub.NewBroker[Event](),
+		throttle:      newKeyedThrottle(diagnosticsPublishInterval),
 		now:           time.Now,
 		lookPath:      exec.LookPath,
 	}
 }
 
-// Clients returns the map of LSP clients.
+// Clients returns the map of LSP clients; a nil manager has none.
 func (s *Manager) Clients() *csync.Map[string, *Client] {
+	if s == nil {
+		return csync.NewMap[string, *Client]()
+	}
 	return s.clients
-}
-
-// SetCallback sets a callback that is invoked when a new LSP
-// client is successfully started. This allows the coordinator to add LSP tools.
-func (s *Manager) SetCallback(cb func(name string, client *Client)) {
-	s.callback = cb
 }
 
 // TrackConfigured notifies the UI about user-configured LSP servers without
@@ -109,7 +111,7 @@ func (s *Manager) TrackConfigured(ctx context.Context) {
 			continue
 		}
 		wg.Go(func() {
-			s.callback(name, nil)
+			s.handleClientUpdate(name, nil)
 		})
 	}
 	wg.Wait()
@@ -194,7 +196,7 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 	if client, ok := s.clients.Get(name); ok {
 		switch client.GetServerState() {
 		case StateReady, StateStarting, StateDisabled:
-			s.callback(name, client)
+			s.handleClientUpdate(name, client)
 			// already done, return
 			return
 		}
@@ -215,7 +217,7 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 	if client, ok := s.clients.Get(name); ok {
 		switch client.GetServerState() {
 		case StateReady, StateStarting, StateDisabled:
-			s.callback(name, client)
+			s.handleClientUpdate(name, client)
 			return
 		}
 	}
@@ -241,7 +243,7 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 		switch existing.GetServerState() {
 		case StateReady, StateStarting, StateDisabled:
 			client.Shutdown()
-			s.callback(name, existing)
+			s.handleClientUpdate(name, existing)
 			return
 		case StateError:
 			// A client left in the error state (for example by a failed
@@ -252,7 +254,7 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 	}
 	s.clients.Set(name, client)
 	defer func() {
-		s.callback(name, client)
+		s.handleClientUpdate(name, client)
 	}()
 
 	switch client.GetServerState() {
@@ -468,7 +470,7 @@ func (s *Manager) KillAll(context.Context) {
 	var wg sync.WaitGroup
 	for name, client := range s.clients.Seq2() {
 		wg.Go(func() {
-			defer func() { s.callback(name, client) }()
+			defer func() { s.handleClientUpdate(name, client) }()
 			client.Shutdown()
 			client.SetServerState(StateStopped)
 			s.clients.Del(name)
@@ -483,7 +485,7 @@ func (s *Manager) StopAll(ctx context.Context) {
 	var wg sync.WaitGroup
 	for name, client := range s.clients.Seq2() {
 		wg.Go(func() {
-			defer func() { s.callback(name, client) }()
+			defer func() { s.handleClientUpdate(name, client) }()
 			if err := client.Close(ctx); err != nil &&
 				!errors.Is(err, io.EOF) &&
 				!errors.Is(err, context.Canceled) &&

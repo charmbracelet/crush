@@ -8,7 +8,6 @@ import (
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -185,13 +184,13 @@ func (b *Backend) sessionMatches(ctx context.Context, ws *Workspace, eventSessio
 }
 
 // GetLSPStates returns the state of all LSP clients.
-func (b *Backend) GetLSPStates(workspaceID string) (map[string]app.LSPClientInfo, error) {
-	_, err := b.GetWorkspace(workspaceID)
+func (b *Backend) GetLSPStates(workspaceID string) (map[string]lsp.ClientInfo, error) {
+	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return nil, err
 	}
 
-	return app.GetLSPStates(), nil
+	return ws.LSPManager.States(), nil
 }
 
 // GetLSPDiagnostics returns diagnostics for a specific LSP client in
@@ -209,10 +208,10 @@ func (b *Backend) GetLSPDiagnostics(workspaceID, lspName string) (any, error) {
 	}
 
 	// GetLSPStates also lists servers that are no longer running (failed
-	// init, stopped, or started by another workspace), so callers iterate
-	// over names this manager does not hold. Report those as having no
-	// diagnostics, like the local workspace does, instead of a 404.
-	if _, ok := app.GetLSPState(lspName); ok {
+	// init or stopped), so callers iterate over names this manager does
+	// not hold. Report those as having no diagnostics, like the local
+	// workspace does, instead of a 404.
+	if _, ok := ws.LSPManager.State(lspName); ok {
 		return map[protocol.DocumentURI][]protocol.Diagnostic{}, nil
 	}
 
@@ -236,7 +235,7 @@ func (b *Backend) GetLSPDiagnosticCounts(workspaceID, lspName string) (lsp.Diagn
 		}
 	}
 
-	if _, ok := app.GetLSPState(lspName); ok {
+	if _, ok := ws.LSPManager.State(lspName); ok {
 		return lsp.DiagnosticCounts{}, nil
 	}
 

@@ -1,7 +1,10 @@
 package list
 
 import (
+	"image"
 	"strings"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 // List represents a list of items that can be lazily rendered. A list is
@@ -649,6 +652,32 @@ func (l *List) renderWindow(budget int) []string {
 		currentOffset = 0 // Reset offset for subsequent items.
 	}
 	return lines
+}
+
+// Images returns the pictures of the visible items that implement
+// [ImageItem], placed relative to origin, the screen cell of the list's
+// top-left corner, and clipped to the viewport. Call it after [List.Render]
+// so the positions match the rendered frame. A reversed list shows none.
+func (l *List) Images(origin image.Point) []tea.Image {
+	if l.reverse {
+		return nil
+	}
+	var imgs []tea.Image
+	view := image.Rect(0, 0, l.width, l.height).Add(origin)
+	y := -l.offsetLine
+	for idx := l.offsetIdx; idx < len(l.items) && y < l.height; idx++ {
+		if item, ok := l.items[idx].(ImageItem); ok {
+			for _, img := range item.Images(l.width) {
+				img.X += origin.X
+				img.Y += origin.Y + y
+				clip := view
+				img.Clip = &clip
+				imgs = append(imgs, img)
+			}
+		}
+		y += l.itemHeight(idx) + l.gap
+	}
+	return imgs
 }
 
 // PrependItems prepends items to the list.

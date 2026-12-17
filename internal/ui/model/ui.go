@@ -318,6 +318,9 @@ type UI struct {
 	// copy/paste, right-click, and scrolling instead of Crush.
 	mouseEnabled bool
 
+	// imagesEnabled shows pictures the agent views.
+	imagesEnabled bool
+
 	// themeKey identifies the currently applied theme so applyTheme can
 	// skip the expensive style rebuild when switching to a provider that
 	// resolves to the same theme.
@@ -836,6 +839,9 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	ui.isTransparent = opts.TUI.IsTransparent()
 	// enable mouse support (default on)
 	ui.mouseEnabled = opts.TUI.Mouse == nil || *opts.TUI.Mouse
+	// show pictures (default on)
+	ui.imagesEnabled = opts.TUI.ImagesEnabled()
+	ui.chat.showImages = ui.imagesEnabled
 
 	return ui
 }
@@ -2019,6 +2025,13 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.gitBranch = msg.branch
 	case nerdFontsMsg:
 		m.nerdFonts = bool(msg)
+	case tea.ImageSupportMsg:
+		// Picture boxes were measured with a guessed cell size; measure
+		// them again with the terminal's.
+		if fimage.SetImageSupport(msg) {
+			m.chat.Restyle()
+			m.invalidateFrames()
+		}
 	case gitBranchPollMsg:
 		if cmd := m.handleGitBranchPoll(msg); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -4546,23 +4559,8 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	m.status.Draw(scr, layout.status)
 
 	// Draw completions popup if open
-	if !isOnboarding && m.completionsOpen && m.completions.HasItems() {
-		w, h := m.completions.Size()
-		x := m.completionsPositionStart.X
-		y := m.completionsPositionStart.Y - h
-
-		screenW := area.Dx()
-		if x+w > screenW {
-			x = screenW - w
-		}
-		x = max(0, x)
-		y = max(0, y+1) // Offset for attachments row
-
-		completionsView := uv.NewStyledString(m.completions.Render())
-		completionsView.Draw(scr, image.Rectangle{
-			Min: image.Pt(x, y),
-			Max: image.Pt(x+w, y+h),
-		})
+	if rect, ok := m.completionsRect(); ok {
+		uv.NewStyledString(m.completions.Render()).Draw(scr, rect)
 	}
 
 	// Debugging rendering (visually see when the tui rerenders)
@@ -4598,6 +4596,23 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 	}
 	return nil
+}
+
+// completionsRect is where the completions popup is drawn, and whether it
+// is shown: above the cursor, kept on screen.
+func (m *UI) completionsRect() (image.Rectangle, bool) {
+	if m.state == uiOnboarding || !m.completionsOpen || !m.completions.HasItems() {
+		return image.Rectangle{}, false
+	}
+	w, h := m.completions.Size()
+	x := m.completionsPositionStart.X
+	y := m.completionsPositionStart.Y - h
+	if x+w > m.width {
+		x = m.width - w
+	}
+	x = max(0, x)
+	y = max(0, y+1) // Offset for attachments row
+	return image.Rect(x, y, x+w, y+h), true
 }
 
 // inlineEditorCursor places the cursor the active inline editor drew
@@ -4664,6 +4679,7 @@ func (m *UI) View() tea.View {
 			v.Content = content
 			v.Cursor = cursor
 			m.applyTerminalStatus(&v)
+			v.Images = m.viewImages()
 			return v
 		}
 	}
@@ -4679,6 +4695,7 @@ func (m *UI) View() tea.View {
 		m.storeFrame(key, content, v.Cursor)
 	}
 	m.applyTerminalStatus(&v)
+	v.Images = m.viewImages()
 
 	return v
 }

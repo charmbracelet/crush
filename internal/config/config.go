@@ -388,6 +388,7 @@ type TUIOptions struct {
 	KeyGlyphs   *bool           `json:"key_glyphs,omitempty" jsonschema:"description=Show ctrl\\, alt\\, and shift as glyphs (⌃ ⌥ ⇧) in key hints (off by default)"`
 	ExitBanner  ExitBanner      `json:"exit_banner,omitempty" jsonschema:"description=Exit banner style after quitting Crush,enum=default,enum=compact,enum=none,default=default"`
 	Timestamps  TimestampFormat `json:"timestamps,omitempty" jsonschema:"description=Completion timestamp format. Off hides the timestamp.,enum=12h,enum=24h,enum=off,default=24h"`
+	Images      *bool           `json:"images,omitempty" jsonschema:"description=Show pictures the agent views in the TUI. Terminals without graphics support get colored half blocks,default=true"`
 }
 
 // IsTransparent reports whether the TUI draws a transparent background. The
@@ -395,6 +396,12 @@ type TUIOptions struct {
 // without unwrapping either.
 func (t *TUIOptions) IsTransparent() bool {
 	return t != nil && t.Transparent != nil && *t.Transparent
+}
+
+// ImagesEnabled reports whether the TUI shows pictures. The nil receiver and
+// the unset pointer both mean enabled.
+func (t *TUIOptions) ImagesEnabled() bool {
+	return t == nil || t.Images == nil || *t.Images
 }
 
 // DefaultScrollSpeed is the wheel-to-lines multiplier used when the user has

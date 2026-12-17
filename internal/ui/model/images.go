@@ -1,0 +1,65 @@
+package model
+
+import (
+	"image"
+
+	tea "charm.land/bubbletea/v2"
+)
+
+// viewImages returns the pictures shown in the current frame: those in the
+// visible chat messages. Pictures are drawn
+// over everything else, so they are hidden while a dialog is open and cut
+// around the popups drawn over them.
+func (m *UI) viewImages() []tea.Image {
+	if !m.imagesEnabled || m.dialog.HasDialogs() {
+		return nil
+	}
+	if m.state != uiChat {
+		return nil
+	}
+	imgs := m.chat.Images(m.layout.main)
+	if m.isCompact && m.detailsOpen {
+		imgs = cutOut(imgs, m.layout.sessionDetails)
+	}
+	if rect, ok := m.completionsRect(); ok {
+		imgs = cutOut(imgs, rect)
+	}
+	return imgs
+}
+
+// cutOut keeps the images out of hole by splitting each one that overlaps
+// it into copies clipped to the parts around the hole: above, below, left,
+// and right of it. Bubble Tea sends a picture once for all its copies.
+func cutOut(imgs []tea.Image, hole image.Rectangle) []tea.Image {
+	if hole.Empty() {
+		return imgs
+	}
+	out := make([]tea.Image, 0, len(imgs))
+	for _, img := range imgs {
+		visible := image.Rect(img.X, img.Y, img.X+img.Width, img.Y+img.Height)
+		if img.Clip != nil {
+			visible = visible.Intersect(*img.Clip)
+		}
+		if !visible.Overlaps(hole) {
+			out = append(out, img)
+			continue
+		}
+		middle := image.Rect(visible.Min.X, max(visible.Min.Y, hole.Min.Y), visible.Max.X, min(visible.Max.Y, hole.Max.Y))
+		parts := [...]image.Rectangle{
+			image.Rect(visible.Min.X, visible.Min.Y, visible.Max.X, hole.Min.Y),
+			image.Rect(visible.Min.X, hole.Max.Y, visible.Max.X, visible.Max.Y),
+			image.Rect(middle.Min.X, middle.Min.Y, hole.Min.X, middle.Max.Y),
+			image.Rect(hole.Max.X, middle.Min.Y, middle.Max.X, middle.Max.Y),
+		}
+		for _, part := range parts {
+			part = part.Intersect(visible)
+			if part.Empty() {
+				continue
+			}
+			piece := img
+			piece.Clip = &part
+			out = append(out, piece)
+		}
+	}
+	return out
+}

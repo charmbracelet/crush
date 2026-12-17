@@ -178,6 +178,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option ui mouse`                    | `options.tui.mouse`                         |
 | `option ui nerd-fonts`               | `options.tui.nerd_fonts`                    |
 | `option ui key-glyphs`               | `options.tui.key_glyphs`                    |
+| `option ui images`                   | `options.tui.images`                        |
 | `option ui scrollbar`                | `options.tui.scrollbar`                     |
 | `option ui exit-banner`              | `options.tui.exit_banner`                   |
 | `option ui timestamps`               | `options.tui.timestamps`                    |
@@ -374,6 +375,9 @@ Available Keys:
                                 Font is installed but not used by the terminal
   key-glyphs bool               show ctrl, alt, and shift as glyphs (⌃ ⌥ ⇧)
                                 in key hints (default: false)
+  images bool                   show pictures the agent views (default
+                                true); terminals without graphics get
+                                colored half blocks
   scrollbar string              control chat scrollbar visibility: default,
                                 always, or never
   exit-banner default|compact|none
@@ -397,6 +401,7 @@ option ui transparent true
 option ui mouse false
 option ui nerd-fonts false
 option ui key-glyphs false
+option ui images false
 option ui scrollbar always
 option ui exit-banner compact
 option ui timestamps 12h
@@ -414,6 +419,7 @@ option ui completions-max-items 200
       "mouse": false,
       "nerd_fonts": false,
       "key_glyphs": false,
+      "images": false,
       "scrollbar": "always",
       "exit_banner": "compact",
       "timestamps": "12h",

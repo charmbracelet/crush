@@ -1889,6 +1889,14 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case common.CoalescedWheelMsg:
+		// Pass wheel events to the docked terminal when they land in its
+		// panel so full-screen programs scroll; elsewhere they scroll the
+		// chat behind it. A full-screen terminal covers the editor, so it
+		// goes first, as it does for clicks.
+		if m.terminalTakesMouse(image.Pt(msg.Mouse.X, msg.Mouse.Y), false) {
+			return m, tea.Batch(append(cmds, m.handleTerminalMsg(msg))...)
+		}
+
 		// Route wheel events to active inline editor only when the
 		// mouse is over the editor area, so scrolling over the chat
 		// still scrolls the chat.
@@ -1897,13 +1905,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				we.HandleWheel(msg.DeltaX, msg.DeltaY)
 				return m, tea.Batch(cmds...)
 			}
-		}
-
-		// Pass wheel events to the docked terminal when they land in its
-		// panel so full-screen programs scroll; elsewhere they scroll the
-		// chat behind it.
-		if m.terminalTakesMouse(image.Pt(msg.Mouse.X, msg.Mouse.Y), false) {
-			return m, tea.Batch(append(cmds, m.handleTerminalMsg(msg))...)
 		}
 
 		// Otherwise handle mouse wheel for chat. The coalesced delta is

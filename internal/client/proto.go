@@ -480,8 +480,8 @@ func (c *Client) MCPRefreshPrompts(ctx context.Context, id, name string) error {
 		return fmt.Errorf("failed to refresh MCP prompts: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to refresh MCP prompts: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to refresh MCP prompts: %w", err)
 	}
 	return nil
 }
@@ -497,8 +497,8 @@ func (c *Client) MCPRefreshResources(ctx context.Context, id, name string) error
 		return fmt.Errorf("failed to refresh MCP resources: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to refresh MCP resources: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to refresh MCP resources: %w", err)
 	}
 	return nil
 }

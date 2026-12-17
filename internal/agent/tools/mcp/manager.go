@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"sync"
@@ -12,6 +13,11 @@ import (
 	mcpoauth "github.com/charmbracelet/crush/internal/oauth/mcp"
 	"github.com/charmbracelet/crush/internal/pubsub"
 )
+
+// ErrClientNotFound reports that a Manager has no live session for the
+// named MCP server, either because no such server is configured or because
+// it is not currently connected.
+var ErrClientNotFound = errors.New("MCP client not found")
 
 // Manager owns one app's MCP clients, registries and events, so workspaces never share servers.
 type Manager struct {
@@ -162,6 +168,29 @@ func (mgr *Manager) commit(name string, gen uint64, s *ClientSession, publish fu
 	}
 	publish()
 	return true
+}
+
+// refresh re-lists one kind of a server's capabilities under the renew lock,
+// so a stale error cannot tear down a replacement session. list returns the
+// new count, which is merged into the server's existing counts.
+func (mgr *Manager) refresh(name, kind string, count func(*Counts) *int, list func(*ClientSession) (int, error)) error {
+	mu := mgr.renewMus.Get(name)
+	mu.Lock()
+	defer mu.Unlock()
+
+	session, ok := mgr.sessions.Get(name)
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrClientNotFound, name)
+	}
+	n, err := list(session)
+	if err != nil {
+		mgr.updateState(name, StateError, err, session, Counts{})
+		return fmt.Errorf("refresh %s for MCP %s: %w", kind, name, err)
+	}
+	prev, _ := mgr.states.Get(name)
+	*count(&prev.Counts) = n
+	mgr.updateState(name, StateConnected, nil, session, prev.Counts)
+	return nil
 }
 
 // currentGen returns a server's current generation without bumping it.

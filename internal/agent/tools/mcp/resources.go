@@ -93,31 +93,14 @@ func blobText(content *ResourceContents) string {
 
 // RefreshResources gets the updated list of resources from the MCP and updates the
 // Manager's registry.
-func (mgr *Manager) RefreshResources(ctx context.Context, name string) {
-	// Serialize with session renewal so the registered session can't be
-	// swapped between the Get and the state update below — a stale error
-	// transition would otherwise tear down the healthy replacement.
-	mu := mgr.renewMus.Get(name)
-	mu.Lock()
-	defer mu.Unlock()
-
-	session, ok := mgr.sessions.Get(name)
-	if !ok {
-		slog.Warn("Refresh resources: no session", "name", name)
-		return
-	}
-
-	resources, err := getResources(ctx, session)
-	if err != nil {
-		mgr.updateState(name, StateError, err, session, Counts{})
-		return
-	}
-
-	resourceCount := mgr.updateResources(name, resources)
-
-	prev, _ := mgr.states.Get(name)
-	prev.Counts.Resources = resourceCount
-	mgr.updateState(name, StateConnected, nil, session, prev.Counts)
+func (mgr *Manager) RefreshResources(ctx context.Context, name string) error {
+	return mgr.refresh(name, "resources", func(c *Counts) *int { return &c.Resources }, func(session *ClientSession) (int, error) {
+		resources, err := getResources(ctx, session)
+		if err != nil {
+			return 0, err
+		}
+		return mgr.updateResources(name, resources), nil
+	})
 }
 
 func getResources(ctx context.Context, c *ClientSession) ([]*Resource, error) {

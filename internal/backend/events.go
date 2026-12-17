@@ -302,8 +302,7 @@ func (b *Backend) MCPRefreshPrompts(ctx context.Context, workspaceID, name strin
 	if err != nil {
 		return err
 	}
-	ws.MCPManager.RefreshPrompts(ctx, name)
-	return nil
+	return ws.MCPManager.RefreshPrompts(ctx, name)
 }
 
 // MCPRefreshResources refreshes resources for a workspace's named MCP
@@ -313,8 +312,7 @@ func (b *Backend) MCPRefreshResources(ctx context.Context, workspaceID, name str
 	if err != nil {
 		return err
 	}
-	ws.MCPManager.RefreshResources(ctx, name)
-	return nil
+	return ws.MCPManager.RefreshResources(ctx, name)
 }
 
 // MCPPendingAuth returns the MCP servers awaiting OAuth authentication,

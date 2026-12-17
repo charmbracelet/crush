@@ -3,7 +3,6 @@ package mcp
 import (
 	"context"
 	"iter"
-	"log/slog"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -43,29 +42,14 @@ func (mgr *Manager) GetPromptMessages(ctx context.Context, clientName, promptNam
 
 // RefreshPrompts gets the updated list of prompts from the MCP and updates the
 // Manager's registry.
-func (mgr *Manager) RefreshPrompts(ctx context.Context, name string) {
-	// Serialize with session renewal so the registered session can't be
-	// swapped between the Get and the state update below — a stale error
-	// transition would otherwise tear down the healthy replacement.
-	mu := mgr.renewMus.Get(name)
-	mu.Lock()
-	defer mu.Unlock()
-
-	session, ok := mgr.sessions.Get(name)
-	if !ok {
-		slog.Warn("Refresh prompts: no session", "name", name)
-		return
-	}
-
-	prompts, err := getPrompts(ctx, session)
-	if err != nil {
-		mgr.updateState(name, StateError, err, session, Counts{})
-		return
-	}
-
-	prev, _ := mgr.states.Get(name)
-	prev.Counts.Prompts = mgr.updatePrompts(name, prompts)
-	mgr.updateState(name, StateConnected, nil, session, prev.Counts)
+func (mgr *Manager) RefreshPrompts(ctx context.Context, name string) error {
+	return mgr.refresh(name, "prompts", func(c *Counts) *int { return &c.Prompts }, func(session *ClientSession) (int, error) {
+		prompts, err := getPrompts(ctx, session)
+		if err != nil {
+			return 0, err
+		}
+		return mgr.updatePrompts(name, prompts), nil
+	})
 }
 
 func getPrompts(ctx context.Context, c *ClientSession) ([]*Prompt, error) {

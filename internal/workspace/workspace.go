@@ -308,9 +308,9 @@ type Workspace interface {
 	MCPGetStates() map[string]mcptools.ClientInfo
 	// MCPResources lists the MCP resources by server, for completions.
 	MCPResources() map[string][]*mcptools.Resource
-	MCPRefreshPrompts(ctx context.Context, name string)
-	MCPRefreshResources(ctx context.Context, name string)
-	RefreshMCPTools(ctx context.Context, name string)
+	MCPRefreshPrompts(ctx context.Context, name string) error
+	MCPRefreshResources(ctx context.Context, name string) error
+	RefreshMCPTools(ctx context.Context, name string) error
 	ReadMCPResource(ctx context.Context, name, uri string) ([]MCPResourceContents, error)
 	ListMCPPrompts(ctx context.Context) ([]commands.MCPPrompt, error)
 	GetMCPPrompt(clientID, promptID string, args map[string]string) (string, error)

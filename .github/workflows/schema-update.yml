@@ -6,6 +6,10 @@ on:
     paths:
       - "internal/config/**"
       - "internal/agent/hyper/**"
+      - "internal/keybinds/**"
+      - "internal/login/**"
+      - "internal/logout/**"
+      - "internal/ui/**"
   workflow_dispatch:
 
 permissions:

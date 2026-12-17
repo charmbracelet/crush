@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/charmbracelet/crush/internal/tempdir"
 )
 
 const (
@@ -151,18 +153,17 @@ func WriteGPGWrapper(executable string) (string, func(), error) {
 	if runtime.GOOS == "windows" {
 		return "", nil, nil
 	}
-	dir, err := os.MkdirTemp("", "crush-pinentry-*")
+	dir, remove, err := tempdir.Make("crush-pinentry-")
 	if err != nil {
 		return "", nil, err
 	}
 	path := filepath.Join(dir, "gpg-wrapper")
 	script := "#!/bin/sh\nexec " + shellQuote(executable) + " __pinentry-gpg \"$@\"\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		_ = os.RemoveAll(dir)
+		remove()
 		return "", nil, err
 	}
-	cleanup := func() { _ = os.RemoveAll(dir) }
-	return path, cleanup, nil
+	return path, remove, nil
 }
 
 // shellQuote single-quotes s for POSIX sh, escaping embedded quotes.

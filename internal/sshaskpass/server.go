@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/tempdir"
 	"github.com/google/uuid"
 )
 
@@ -87,7 +88,7 @@ func startIntegration(ctx context.Context, executable string) (cleanup func(), e
 		}
 	}
 
-	dir, err := os.MkdirTemp("", "crush-sshaskpass-sock-*")
+	dir, removeDir, err := tempdir.Make("crush-sshaskpass-sock-")
 	if err != nil {
 		if wrapperCleanup != nil {
 			wrapperCleanup()
@@ -101,7 +102,7 @@ func startIntegration(ctx context.Context, executable string) (cleanup func(), e
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "unix", socketPath)
 	if err != nil {
-		_ = os.RemoveAll(dir)
+		removeDir()
 		if wrapperCleanup != nil {
 			wrapperCleanup()
 		}
@@ -109,7 +110,7 @@ func startIntegration(ctx context.Context, executable string) (cleanup func(), e
 	}
 	if err := os.Chmod(socketPath, 0o600); err != nil {
 		_ = ln.Close()
-		_ = os.RemoveAll(dir)
+		removeDir()
 		if wrapperCleanup != nil {
 			wrapperCleanup()
 		}
@@ -130,7 +131,7 @@ func startIntegration(ctx context.Context, executable string) (cleanup func(), e
 	cleanup = func() {
 		_ = ln.Close()
 		<-serveDone
-		_ = os.RemoveAll(dir)
+		removeDir()
 		if wrapperCleanup != nil {
 			wrapperCleanup()
 		}

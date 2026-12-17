@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/charmbracelet/crush/internal/tempdir"
 )
 
 var homedir, homedirErr = userHomeDir()
@@ -21,7 +23,9 @@ func userHomeDir() (string, error) {
 	for _, key := range testIgnoredEnv {
 		os.Unsetenv(key) //nolint:errcheck
 	}
-	return os.MkdirTemp("", "crush-test-home-*")
+	// Never removed: its lock lasts the process, and the next test process sweeps it.
+	dir, _, err := tempdir.Make("crush-test-home-")
+	return dir, err
 }
 
 // testIgnoredEnv would point tests at real dirs; tests set them via t.Setenv.

@@ -170,9 +170,7 @@ func (w *Workspace) Coordinator() agent.Coordinator {
 	if w.App == nil {
 		return nil
 	}
-	w.agentMu.RLock()
-	defer w.agentMu.RUnlock()
-	return w.AgentCoordinator
+	return w.Agent()
 }
 
 // initAgent creates the workspace's coder agent coordinator when it does
@@ -182,12 +180,9 @@ func (w *Workspace) Coordinator() agent.Coordinator {
 // Creating it is refused once the workspace is closing, so every write of
 // the coordinator happens before [Workspace.Shutdown] reads it.
 func (w *Workspace) initAgent(ctx context.Context, interactive bool) (bool, error) {
-	if w.Coordinator() != nil {
-		return false, nil
-	}
 	w.agentMu.Lock()
 	defer w.agentMu.Unlock()
-	if w.AgentCoordinator != nil {
+	if w.Coordinator() != nil {
 		return false, nil
 	}
 	w.runMu.Lock()
@@ -315,11 +310,12 @@ func (b *Backend) RestoreSummarizeSession(ctx context.Context, workspaceID, sess
 		return err
 	}
 
-	if ws.AgentCoordinator == nil {
+	coord := ws.Coordinator()
+	if coord == nil {
 		return ErrAgentNotInitialized
 	}
 
-	return ws.AgentCoordinator.RestoreSummarize(ctx, sessionID)
+	return coord.RestoreSummarize(ctx, sessionID)
 }
 
 // SummarizePreviewSession writes a checkpoint for a session without adopting
@@ -410,10 +406,11 @@ func (b *Backend) AddNote(workspaceID, sessionID, text string) error {
 		return err
 	}
 
-	if ws.AgentCoordinator == nil {
+	coord := ws.Coordinator()
+	if coord == nil {
 		return ErrAgentNotInitialized
 	}
-	ws.AgentCoordinator.AddNote(sessionID, text)
+	coord.AddNote(sessionID, text)
 	return nil
 }
 

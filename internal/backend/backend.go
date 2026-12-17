@@ -250,11 +250,12 @@ type Workspace struct {
 	closing bool
 	runWG   sync.WaitGroup
 
-	// agentMu guards the embedded App.AgentCoordinator once the workspace
-	// is published. Every client of the workspace shares that coordinator,
-	// so it is only created while missing ([Workspace.initAgent]) and never
-	// replaced; readers take it through [Workspace.Coordinator].
-	agentMu sync.RWMutex
+	// agentMu serializes initAgent's check-closing-then-create against
+	// other initAgent calls and against Shutdown's read of the coordinator.
+	agentMu sync.Mutex
+	// unwatchedMu, keyed by session ID, orders cancelUnwatchedRun against a
+	// client starting to view that session; it is taken before clientsMu.
+	unwatchedMu keyedMutex
 
 	// clientsMu guards clients. It is held only briefly (no IO).
 	clientsMu sync.Mutex
@@ -326,7 +327,11 @@ func (w *Workspace) Shutdown() {
 	if w.cancel != nil {
 		w.cancel()
 	}
-	if coord := w.Coordinator(); coord != nil {
+	// Wait out an initAgent past its closing check so its coordinator is cancelled too.
+	w.agentMu.Lock()
+	coord := w.Coordinator()
+	w.agentMu.Unlock()
+	if coord != nil {
 		coord.CancelAll()
 	}
 	w.runWG.Wait()
@@ -984,31 +989,35 @@ func (b *Backend) detachStream(ws *Workspace, clientID string) {
 	b.claimEnded(ws, viewing, teardown)
 }
 
-// cancelUnwatchedRun cancels the run in sessionID unless a client left on
-// the workspace is still viewing that session. Callers pass the session a
-// client was viewing when its claim on the workspace ended, and must not
-// hold w.clientsMu. Permission prompts and questions are only delivered to
-// a session's viewers, so a run nobody views would otherwise go on
-// headless and wait forever on the first prompt it raises; quitting crush
-// in local mode cancels its runs the same way. A client inside its detach
-// grace still counts as a viewer, since it is expected back.
+// cancelUnwatchedRun cancels sessionID's run when no client still views it
+// (one in detach grace counts); callers must not hold clientsMu.
 func (w *Workspace) cancelUnwatchedRun(sessionID string) {
-	if sessionID == "" || w.App == nil || w.AgentCoordinator == nil {
+	if sessionID == "" {
 		return
 	}
+	coord := w.Coordinator()
+	if coord == nil {
+		return
+	}
+	// A viewer arriving after the check waits here, so its next prompt is accepted after the cancel and survives it.
+	defer w.unwatchedMu.lock(sessionID)()
 	w.clientsMu.Lock()
+	watched := false
 	for _, cs := range w.clients {
 		if cs.currentSessionID == sessionID {
-			w.clientsMu.Unlock()
-			return
+			watched = true
+			break
 		}
 	}
 	w.clientsMu.Unlock()
-	if w.AgentCoordinator.IsSessionBusy(sessionID) {
+	if watched {
+		return
+	}
+	if coord.IsSessionBusy(sessionID) {
 		slog.Info("Cancelling run in a session no client is viewing",
 			"workspace", w.ID, "session_id", sessionID)
 	}
-	w.AgentCoordinator.Cancel(sessionID)
+	coord.Cancel(sessionID)
 }
 
 // publishClientSession tells the workspace's event streams which session
@@ -1260,6 +1269,11 @@ func (b *Backend) SetCurrentSession(ctx context.Context, workspaceID, clientID, 
 	if !ok {
 		return ErrWorkspaceNotFound
 	}
+	// Wait out an in-flight cancelUnwatchedRun so the prompt this client sends next outlives it.
+	unlockSession := func() {}
+	if sessionID != "" {
+		unlockSession = ws.unwatchedMu.lock(sessionID)
+	}
 	ws.clientsMu.Lock()
 	cs, ok := ws.clients[clientID]
 	if !ok || cs.streams == 0 {
@@ -1268,6 +1282,7 @@ func (b *Backend) SetCurrentSession(ctx context.Context, workspaceID, clientID, 
 		// should only reflect clients that can actually observe
 		// session events.
 		ws.clientsMu.Unlock()
+		unlockSession()
 		return ErrClientNotAttached
 	}
 	changed := cs.currentSessionID != sessionID
@@ -1277,6 +1292,7 @@ func (b *Backend) SetCurrentSession(ctx context.Context, workspaceID, clientID, 
 		publishClientSession(ws, clientID, sessionID)
 	}
 	ws.clientsMu.Unlock()
+	unlockSession()
 
 	// A prompt that was raised while no client viewed the session
 	// would otherwise stay unanswered until the run is cancelled.

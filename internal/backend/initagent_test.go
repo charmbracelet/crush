@@ -14,7 +14,8 @@ import (
 
 // TestInitAgent_JoiningClientsShareCoordinator guards against a joining
 // client's InitAgent replacing the workspace's shared coordinator, which
-// orphaned the first client's live run. Run with -race.
+// orphaned the first client's live run, and against readers of the
+// coordinator racing its creation. Run with -race.
 func TestInitAgent_JoiningClientsShareCoordinator(t *testing.T) {
 	for _, existing := range []bool{true, false} {
 		t.Run(fmt.Sprintf("existing=%t", existing), func(t *testing.T) {
@@ -49,6 +50,9 @@ func TestInitAgent_JoiningClientsShareCoordinator(t *testing.T) {
 						_, _ = b.GetAgentInfo(ws.ID)
 						_, _ = b.QueuedPrompts(ws.ID, "s")
 						_ = b.CancelSession(ws.ID, "s")
+						_ = b.AddNote(ws.ID, "s", "")
+						_ = b.RestoreSummarizeSession(t.Context(), ws.ID, "s")
+						ws.cancelUnwatchedRun("s")
 					}
 				}
 			})

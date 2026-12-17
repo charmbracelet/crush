@@ -93,8 +93,8 @@ func (w *AppWorkspace) RoutesChannelEvents() bool { return false }
 // -- Messages --
 
 func (w *AppWorkspace) ListMessages(ctx context.Context, sessionID string) ([]message.Message, error) {
-	if w.app.AgentCoordinator != nil {
-		return w.app.AgentCoordinator.ListSettledMessages(ctx, sessionID)
+	if coord := w.app.Agent(); coord != nil {
+		return coord.ListSettledMessages(ctx, sessionID)
 	}
 	if err := w.app.Messages.FlushAll(ctx); err != nil {
 		return nil, err
@@ -344,10 +344,11 @@ func (w *AppWorkspace) PermissionSetMode(mode permission.PermissionMode) {
 // -- Host context --
 
 func (w *AppWorkspace) HostContext(_ context.Context) (proto.HostContext, error) {
-	if w.app.AgentCoordinator == nil {
+	coord := w.app.Agent()
+	if coord == nil {
 		return proto.HostContext{}, nil
 	}
-	return w.app.AgentCoordinator.HostContext(), nil
+	return coord.HostContext(), nil
 }
 
 // -- Questions --

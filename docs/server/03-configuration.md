@@ -35,7 +35,7 @@ server's.
 | ---------- | ----------------------------- | --------------------------------------------- |
 | `unix://`  | `unix:///tmp/crush.sock`      | The default on macOS and Linux                |
 | `npipe://` | `npipe:////./pipe/crush.sock` | The default on Windows                        |
-| `tcp://`   | `tcp://127.0.0.1:8080`        | No authentication; read [Security](#security) |
+| `tcp://`   | `tcp://127.0.0.1:8080`        | Set a token; read [Security](#security)       |
 | `http://`  | `http://127.0.0.1:8080`       | Same as `tcp://`                              |
 
 Clients only start servers on their own for Unix sockets and named pipes. With
@@ -118,6 +118,7 @@ workspace keeps the settings it was opened with. See
 | `CRUSH_SERVER_READY_TIMEOUT` | `2m`, or `10s`   | client  | How long a client waits for a server: `2m` for one it just started, `10s` for one already running. Takes a duration like `30s` or `2m`. |
 | `CRUSH_SERVER_IDLE_TIMEOUT`  | `60`             | server  | Seconds the server stays up after its last workspace closes. `0` means exit right away.    |
 | `CRUSH_SERVER_DETACH_GRACE`  | `10`             | server  | Seconds the server waits for a client that dropped off to come back. `0` means don't wait. |
+| `CRUSH_SERVER_AUTH_TOKEN`    | not set          | both    | A token the server requires on every request, and clients send. See [Security](#security). |
 | `CRUSH_DATA_DIR`             | `.crush`         | server  | Where project data goes when the client doesn't pass `--data-dir`.                         |
 | `CRUSH_SKIP_DATADIR_LOCK`    | off              | server  | Turns off the project lock file. Only for filesystems that don't support file locks.       |
 | `CRUSH_CACHE_DIR`            | `~/.cache/crush` | both    | Where the server folders go. See [Files](#files).                                          |
@@ -162,9 +163,9 @@ opening the same project. Crush in local mode doesn't use this lock.
 
 ## Security
 
-The server doesn't check who's connecting. Anyone who can reach it can do
-anything you can do in Crush: read your config, talk to the agent, and run
-commands on your machine as you.
+By default the server doesn't check who's connecting. Anyone who can reach it
+can do anything you can do in Crush: read your config, talk to the agent, and
+run commands on your machine as you.
 
 With a Unix socket, file permissions decide who can connect. The default socket
 goes in a per-user directory when there is one: `$XDG_RUNTIME_DIR` on Linux,
@@ -172,7 +173,32 @@ goes in a per-user directory when there is one: `$XDG_RUNTIME_DIR` on Linux,
 people, check the socket's permissions.
 
 TCP has no such protection. Any process that can reach the port can connect,
-including other people's processes on the same machine. If you use TCP anyway,
-bind to `127.0.0.1`, never to `0.0.0.0` or a public address, and don't do it on
-shared machines.
+including other people's processes on the same machine. If you use TCP, set a
+token, and bind to `127.0.0.1` rather than `0.0.0.0` or a public address unless
+something else protects the port.
+
+### Requiring a token
+
+Set `CRUSH_SERVER_AUTH_TOKEN` and the server answers `401` to any request that
+doesn't carry it as `Authorization: Bearer <token>`. The exception is
+`GET /v1/health`, which only says whether the server is up. Clients send the
+token when the variable is set for them too:
+
+```bash
+export CRUSH_SERVER_AUTH_TOKEN="$(openssl rand -base64 32)"
+
+# On the machine that hosts the server
+crush server --host tcp://127.0.0.1:8080
+
+# On a client, with the same value
+crush --host tcp://127.0.0.1:8080
+```
+
+A client that starts a server for you passes the variable on to it. The token
+works on Unix sockets and named pipes as well, though those don't need one.
+
+The token is sent as is, and plain HTTP doesn't encrypt it. Anyone who can see
+the traffic can read it. Keep it on a network you trust, such as loopback, an
+SSH tunnel, or a VPN like Tailscale, or put a reverse proxy with TLS in front
+of the server.
 

@@ -119,6 +119,10 @@ type Server struct {
 	Addr    string
 	network string
 
+	// authDigest is the SHA-256 of the bearer token, or nil when none is
+	// required.
+	authDigest []byte
+
 	h  *http.Server
 	ln net.Listener
 	// cancelRequests cancels the context every request derives from.
@@ -238,7 +242,7 @@ func (s *Server) installHandler() {
 	s.cancelRequests = cancel
 	s.h = &http.Server{
 		Protocols:   &p,
-		Handler:     s.recoverHandler(s.loggingHandler(s.crossOriginHandler(mux))),
+		Handler:     s.recoverHandler(s.loggingHandler(s.crossOriginHandler(s.authHandler(mux)))),
 		BaseContext: func(net.Listener) context.Context { return baseCtx },
 	}
 }

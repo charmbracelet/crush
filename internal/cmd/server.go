@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -39,6 +40,9 @@ Usage:
 
   # Serve over a Unix socket (default)
   crush server --host unix:///tmp/crush.sock
+
+  # Require a bearer token (clients read the same variable)
+  CRUSH_SERVER_AUTH_TOKEN=<token> crush server --host tcp://127.0.0.1:8080
 
 While the server is running, browse the HTTP API docs at /v1/docs/
 (e.g. http://127.0.0.1:8080/v1/docs/). The OpenAPI 3.1 spec is served
@@ -81,6 +85,7 @@ started this way does not reap itself or its workspaces when idle.
 
 		srv := server.NewServer(cfg, hostURL.Scheme, hostURL.Host)
 		srv.SetLogger(slog.Default())
+		srv.SetAuthToken(strings.TrimSpace(os.Getenv(server.TokenEnv)))
 		if os.Getenv(spawnedServerEnv) == "" {
 			// Started explicitly: keep running when idle and keep hosted
 			// workspaces open for headless work whose caller exits.

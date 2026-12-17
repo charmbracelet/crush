@@ -37,6 +37,15 @@ pick:
 crush server --host unix:///tmp/crush-dev.sock
 ```
 
+To reach a server on TCP, use its address. If the server has a token (see
+[Security](/server/configuration#requiring-a-token)), send it with every
+request, including the event stream. Without it you get a `401`. Only
+`GET /v1/health` is open.
+
+```bash
+curl -H "Authorization: Bearer $CRUSH_SERVER_AUTH_TOKEN" http://127.0.0.1:8080/v1/version
+```
+
 For the exact body of every request and response, ask the server. `/v1/docs/`
 returns an HTML reference, and `/v1/docs/openapi.json` returns an OpenAPI spec
 you can feed to code generators. To read the HTML reference in a browser, save

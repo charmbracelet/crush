@@ -234,6 +234,19 @@ permissions deny <tool> [<tool> ...]    # hide tools from the agent entirely
 `deny` is the inverse of `allow`: it writes `options.disabled_tools`. A denied
 tool is hidden from the agent, not merely prompted for.
 
+### keybinds
+
+```bash
+keybind <action> <key> [<key> ...]            # rebind an action everywhere
+keybind <category.action> <key> [<key> ...]   # override it in one place
+keybind <name> none                           # unbind
+```
+
+Keys replace the defaults. Run `crush keybinds` for every name and its
+current keys, and `crush keybinds check` to validate. Two keybinds in one
+category can't share a key; an action-wide rebind that clashes somewhere
+needs a `category.action` override there.
+
 ### options
 
 ```bash

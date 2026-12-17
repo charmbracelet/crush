@@ -1,8 +1,8 @@
 ---
 title: CLI Reference
 summary: The crush command offers non-interactive and day-to-day operations beyond the TUI.
-description: Reference for the crush command and its subcommands, including server, logs, dirs, session vacuum, models, and update-providers.
-tags: CLI Reference, commands, flags, dirs, session vacuum, update-providers
+description: Reference for the crush command and its subcommands, including server, logs, dirs, session vacuum, models, keybinds, and update-providers.
+tags: CLI Reference, commands, flags, dirs, session vacuum, keybinds, update-providers
 ---
 
 ## `crush`
@@ -79,6 +79,20 @@ refuses to run while a Crush server owns the project's data directory.
 
 List available models, in the same `<provider>/<id>` form used by the
 [configuration commands](/providers/reference).
+
+## `crush keybinds`
+
+List every [keybind](/configuration/keybinds) with its current and default
+keys:
+
+```bash
+crush keybinds                     # everything
+crush keybinds --category models   # one category
+crush keybinds --action accept     # one action, in every category
+crush keybinds --changed           # only what the config changed
+crush keybinds --json              # machine-readable
+crush keybinds check               # validate the config without starting Crush
+```
 
 ## `crush update-providers`
 

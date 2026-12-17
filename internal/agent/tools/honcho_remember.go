@@ -53,6 +53,7 @@ func NewHonchoRememberTool(svc *honcho.Service) fantasy.AgentTool {
 
 			stored := honchoTruncate(content, honchoRememberClamp)
 			id := svc.Identity()
+			id.SessionKey = svc.SessionKey(GetSessionFromContext(ctx))
 			observer := id.ObserverPeer(svc.Config().ObservationMode)
 
 			err := svc.Client().CreateConclusions(ctx, []honcho.Conclusion{{

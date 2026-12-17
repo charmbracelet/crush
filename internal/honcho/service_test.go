@@ -23,16 +23,23 @@ type svcFake struct {
 	mu       sync.Mutex
 	counts   map[string]int
 	messages []Message
+	// sessionsWritten records the session each message was posted to,
+	// parallel to messages.
+	sessionsWritten []string
+	// queries records the filters of every conclusion query.
+	queries []map[string]any
 
 	// Knobs, all guarded by mu.
 	summariesStatus  int
 	peerStatus       int
-	sessionStatus    int
+	queryStatus      int
+	agentStatus      int
 	peerRep          string
 	peerCard         []string
 	longSummary      string
-	sessionRep       string
-	sessionRepUnique bool
+	projectNote      string
+	themeNote        string
+	queryNotesUnique bool
 	messageDelay     time.Duration
 }
 
@@ -45,7 +52,8 @@ func svcNewFake(t *testing.T) *svcFake {
 		counts:          map[string]int{},
 		summariesStatus: http.StatusOK,
 		peerStatus:      http.StatusOK,
-		sessionStatus:   http.StatusOK,
+		queryStatus:     http.StatusOK,
+		agentStatus:     http.StatusOK,
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.srv.Close)
@@ -71,7 +79,11 @@ func (f *svcFake) handle(w http.ResponseWriter, r *http.Request) {
 
 	case strings.Contains(p, "/peers/") && strings.HasSuffix(p, "/context"):
 		f.bump("peer_context")
-		if code := f.read(func() int { return f.peerStatus }); code != http.StatusOK {
+		status := func() int { return f.peerStatus }
+		if strings.Contains(p, "/peers/crush/") {
+			status = func() int { return f.agentStatus }
+		}
+		if code := f.read(status); code != http.StatusOK {
 			http.Error(w, "boom", code)
 			return
 		}
@@ -80,25 +92,36 @@ func (f *svcFake) handle(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		svcWriteJSON(w, out)
 
-	case strings.Contains(p, "/sessions/") && strings.HasSuffix(p, "/context"):
-		n := f.bump("session_context")
-		q := r.URL.Query()
-		if q.Get("peer_perspective") != "" && q.Get("peer_target") == "" {
-			http.Error(w, "peer_target must be provided if peer_perspective is provided", http.StatusUnprocessableEntity)
-			return
-		}
-		if code := f.read(func() int { return f.sessionStatus }); code != http.StatusOK {
-			http.Error(w, "boom", code)
-			return
-		}
+	case strings.HasSuffix(p, "/conclusions/query"):
+		n := f.bump("conclusions_query")
+		var body ConclusionQuery
+		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.mu.Lock()
-		rep := f.sessionRep
-		unique := f.sessionRepUnique
+		f.queries = append(f.queries, body.Filters)
+		status, project, theme, unique := f.queryStatus, f.projectNote, f.themeNote, f.queryNotesUnique
 		f.mu.Unlock()
-		if unique && rep != "" {
-			rep = fmt.Sprintf("%s (lookup %d)", rep, n)
+		// The real server refuses a query that does not name the
+		// peer pair.
+		if body.Filters["observer_id"] == nil || body.Filters["observed_id"] == nil {
+			http.Error(w, "observer and observed must be specified", http.StatusUnprocessableEntity)
+			return
 		}
-		svcWriteJSON(w, SessionContext{Representation: rep})
+		if status != http.StatusOK {
+			http.Error(w, "boom", status)
+			return
+		}
+		note := theme
+		if _, scoped := body.Filters["session_id"]; scoped {
+			note = project
+		}
+		if note == "" {
+			svcWriteJSON(w, []Conclusion{})
+			return
+		}
+		if unique {
+			note = fmt.Sprintf("%s (lookup %d)", note, n)
+		}
+		svcWriteJSON(w, []Conclusion{{Content: note}})
 
 	case strings.HasSuffix(p, "/messages"):
 		f.bump("messages")
@@ -109,8 +132,12 @@ func (f *svcFake) handle(w http.ResponseWriter, r *http.Request) {
 			Messages []Message `json:"messages"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		session := strings.TrimSuffix(p[strings.Index(p, "/sessions/")+len("/sessions/"):], "/messages")
 		f.mu.Lock()
 		f.messages = append(f.messages, body.Messages...)
+		for range body.Messages {
+			f.sessionsWritten = append(f.sessionsWritten, session)
+		}
 		f.mu.Unlock()
 		svcWriteJSON(w, map[string]any{})
 
@@ -294,10 +321,11 @@ func TestNilServiceIsInert(t *testing.T) {
 	var s *Service
 	ctx := context.Background()
 
-	require.NotPanics(t, func() { require.Empty(t, s.Snapshot(ctx)) })
-	require.NotPanics(t, func() { require.Empty(t, s.Recall(ctx, "anything at all")) })
-	require.NotPanics(t, func() { s.RecordTool("Ran: go test") })
-	require.NotPanics(t, func() { s.record("peer", "text", nil) })
+	require.NotPanics(t, func() { require.Empty(t, s.Snapshot(ctx, "chat")) })
+	require.NotPanics(t, func() { require.Empty(t, s.Recall(ctx, "chat", "anything at all")) })
+	require.NotPanics(t, func() { s.RecordTool("chat", "Ran: go test") })
+	require.NotPanics(t, func() { s.record("chat", "peer", "text", nil) })
+	require.NotPanics(t, func() { require.Empty(t, s.SessionKey("chat")) })
 	require.NotPanics(t, func() { s.Close(ctx) })
 	require.NotPanics(t, func() { require.ErrorIs(t, s.EnsureTopology(ctx), ErrDisabled) })
 	require.NotPanics(t, func() { require.Equal(t, Identity{}, s.Identity()) })
@@ -313,9 +341,9 @@ func TestNilServiceRecordIsInert(t *testing.T) {
 	t.Parallel()
 
 	var s *Service
-	require.NotPanics(t, func() { s.RecordUser("hello") })
-	require.NotPanics(t, func() { s.RecordAssistant("hello") })
-	require.NotPanics(t, func() { s.RecordTool("ran something") })
+	require.NotPanics(t, func() { s.RecordUser("chat", "hello") })
+	require.NotPanics(t, func() { s.RecordAssistant("chat", "hello") })
+	require.NotPanics(t, func() { s.RecordTool("chat", "ran something") })
 }
 
 func TestSnapshotHydratesOnceAndFreezes(t *testing.T) {
@@ -329,22 +357,58 @@ func TestSnapshotHydratesOnceAndFreezes(t *testing.T) {
 	s := svcNew(t, f, nil)
 	ctx := context.Background()
 
-	first := s.Snapshot(ctx)
+	first := s.Snapshot(ctx, "chat-a")
 	require.NotEmpty(t, first)
 	require.Contains(t, first, "Kieran prefers Go")
-	require.Contains(t, first, "Earlier we shipped the hook engine.")
 	require.Contains(t, first, MemoryInstruction)
 
-	second := s.Snapshot(ctx)
+	second := s.Snapshot(ctx, "chat-a")
 	require.Equal(t, first, second, "snapshot must stay byte-identical")
-
 	require.Equal(t, 1, f.count("peer_context"))
-	require.Equal(t, 1, f.count("summaries"))
 
 	// A third call still costs nothing.
-	require.Equal(t, first, s.Snapshot(ctx))
+	require.Equal(t, first, s.Snapshot(ctx, "chat-a"))
 	require.Equal(t, 1, f.count("peer_context"))
-	require.Equal(t, 1, f.count("summaries"))
+}
+
+// TestSnapshotLeavesOutSessionSummary guards the cross-chat leak. The
+// session summary narrates every chat sharing the Honcho session, some
+// still running elsewhere, and a model handed it as "earlier session"
+// treats their requests as its own unfinished work.
+func TestSnapshotLeavesOutSessionSummary(t *testing.T) {
+	t.Parallel()
+
+	f := svcNewFake(t)
+	f.peerRep = "Kieran prefers Go."
+	f.longSummary = "The user asked for the data compiled into a spreadsheet."
+
+	s := svcNew(t, f, nil)
+	block := s.Snapshot(context.Background(), "chat")
+	require.NotContains(t, block, "spreadsheet")
+	require.Zero(t, f.count("summaries"))
+}
+
+// TestSnapshotIsPerChat checks that one service serving several chats
+// hydrates each on its own, so a chat opened later does not inherit an
+// earlier chat's frozen view.
+func TestSnapshotIsPerChat(t *testing.T) {
+	t.Parallel()
+
+	f := svcNewFake(t)
+	f.peerRep = "first view"
+
+	s := svcNew(t, f, nil)
+	ctx := context.Background()
+
+	require.Contains(t, s.Snapshot(ctx, "chat-a"), "first view")
+
+	f.mu.Lock()
+	f.peerRep = "later view"
+	f.mu.Unlock()
+
+	require.Contains(t, s.Snapshot(ctx, "chat-b"), "later view")
+	require.Contains(t, s.Snapshot(ctx, "chat-a"), "first view", "chat-a stays frozen")
+	require.Equal(t, 2, f.count("peer_context"))
 }
 
 func TestSnapshotConcurrentCallsAgree(t *testing.T) {
@@ -363,7 +427,7 @@ func TestSnapshotConcurrentCallsAgree(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i] = s.Snapshot(ctx)
+			results[i] = s.Snapshot(ctx, "chat")
 		}()
 	}
 	wg.Wait()
@@ -378,16 +442,17 @@ func TestSnapshotToleratesPartialFailure(t *testing.T) {
 	t.Parallel()
 
 	f := svcNewFake(t)
-	f.summariesStatus = http.StatusInternalServerError
 	f.peerRep = "Kieran runs CTFs on weekends."
 
-	s := svcNew(t, f, nil)
+	// The agent view fails; the user profile must still land.
+	f.agentStatus = http.StatusInternalServerError
+	s := svcNew(t, f, func(c *Config) { c.AgentObserveMe = true })
 
-	block := s.Snapshot(context.Background())
+	block := s.Snapshot(context.Background(), "chat")
 	require.NotEmpty(t, block, "a failing section must not sink the block")
 	require.Contains(t, block, "User memory profile")
 	require.Contains(t, block, "Kieran runs CTFs on weekends.")
-	require.NotContains(t, block, "Earlier session summary")
+	require.NotContains(t, block, "Crush self-reflection")
 }
 
 func TestSnapshotEmptyWhenNothingToSay(t *testing.T) {
@@ -396,7 +461,7 @@ func TestSnapshotEmptyWhenNothingToSay(t *testing.T) {
 	f := svcNewFake(t)
 	s := svcNew(t, f, nil)
 
-	require.Empty(t, s.Snapshot(context.Background()))
+	require.Empty(t, s.Snapshot(context.Background(), "chat"))
 }
 
 func TestSnapshotSilentInToolsMode(t *testing.T) {
@@ -407,7 +472,7 @@ func TestSnapshotSilentInToolsMode(t *testing.T) {
 
 	s := svcNew(t, f, func(c *Config) { c.RecallMode = RecallTools })
 
-	require.Empty(t, s.Snapshot(context.Background()))
+	require.Empty(t, s.Snapshot(context.Background(), "chat"))
 	require.Zero(t, f.total(), "tools mode must not touch the network")
 }
 
@@ -415,63 +480,121 @@ func TestRecallGating(t *testing.T) {
 	t.Parallel()
 
 	f := svcNewFake(t)
-	f.sessionRep = "relevant memory"
-	f.sessionRepUnique = true
+	f.projectNote = "relevant memory"
+	f.queryNotesUnique = true
 
 	s := svcNew(t, f, nil)
 	ctx := context.Background()
 
 	const prompt = "refactor the honcho service writer loop"
 
-	first := s.Recall(ctx, prompt)
+	first := s.Recall(ctx, "chat", prompt)
 	require.NotEmpty(t, first)
-	require.Contains(t, first, "Relevant memory")
+	require.Contains(t, first, "Notes from other chats in this project")
+	require.Contains(t, first, "- relevant memory")
 	require.Contains(t, first, MemoryInstruction)
-	require.Equal(t, 1, f.count("session_context"))
+	require.Equal(t, 2, f.count("conclusions_query"), "one project and one themes query")
 
 	// The same prompt moments later is not worth another lookup.
-	require.Empty(t, s.Recall(ctx, prompt))
-	require.Equal(t, 1, f.count("session_context"))
+	require.Empty(t, s.Recall(ctx, "chat", prompt))
+	require.Equal(t, 2, f.count("conclusions_query"))
 
 	// A genuine change of subject is.
-	second := s.Recall(ctx, "investigate the kubernetes deployment manifests")
-	require.Equal(t, 2, f.count("session_context"))
+	second := s.Recall(ctx, "chat", "investigate the kubernetes deployment manifests")
+	require.Equal(t, 4, f.count("conclusions_query"))
 	require.NotEmpty(t, second)
 	require.NotEqual(t, first, second)
+}
+
+// TestRecallIsPerChat checks that chats sharing a service gate their
+// recall independently: one chat having just looked something up must
+// not leave another chat on the same topic without it.
+func TestRecallIsPerChat(t *testing.T) {
+	t.Parallel()
+
+	f := svcNewFake(t)
+	f.projectNote = "the same memory every time"
+
+	s := svcNew(t, f, nil)
+	ctx := context.Background()
+
+	const prompt = "refactor the honcho writer loop carefully"
+	require.NotEmpty(t, s.Recall(ctx, "chat-a", prompt))
+	require.NotEmpty(t, s.Recall(ctx, "chat-b", prompt),
+		"a block chat-a already has is still news to chat-b")
+}
+
+// TestRecallScopesProjectAndThemes checks the two lookups ask for the
+// right things: directly stated notes from this project's session,
+// and synthesized themes from everywhere.
+func TestRecallScopesProjectAndThemes(t *testing.T) {
+	t.Parallel()
+
+	f := svcNewFake(t)
+	f.projectNote = "uses jj workspaces for parallel work"
+	f.themeNote = "prefers measuring over theorizing"
+
+	s := svcNew(t, f, nil)
+	block := s.Recall(context.Background(), "chat", "investigate the flaky handover test")
+	require.Contains(t, block, "## Notes from other chats in this project\n- uses jj workspaces")
+	require.Contains(t, block, "## Broad themes\n- prefers measuring over theorizing")
+
+	f.mu.Lock()
+	queries := f.queries
+	f.mu.Unlock()
+	require.Len(t, queries, 2)
+
+	var project, themes map[string]any
+	for _, q := range queries {
+		if _, ok := q["session_id"]; ok {
+			project = q
+		} else {
+			themes = q
+		}
+	}
+	require.NotNil(t, project)
+	require.NotNil(t, themes)
+
+	id := s.Identity()
+	require.Equal(t, s.SessionKey("chat"), project["session_id"])
+	require.Equal(t, "explicit", project["level"])
+	require.Equal(t, id.UserPeer, project["observed_id"])
+	require.Equal(t, map[string]any{"in": []any{"deductive", "inductive"}}, themes["level"])
+	require.Equal(t, id.UserPeer, themes["observed_id"])
 }
 
 func TestRecallSkipsTrivialPrompts(t *testing.T) {
 	t.Parallel()
 
 	f := svcNewFake(t)
-	f.sessionRep = "never fetched"
+	f.projectNote = "never fetched"
 
 	s := svcNew(t, f, nil)
 	ctx := context.Background()
 
 	for _, prompt := range []string{"ok", "ship it", "y", "go", "lgtm", "thanks", ""} {
-		require.Empty(t, s.Recall(ctx, prompt), "prompt %q", prompt)
+		require.Empty(t, s.Recall(ctx, "chat", prompt), "prompt %q", prompt)
 	}
-	require.Zero(t, f.count("session_context"), "trivial prompts must cost nothing")
+	require.Zero(t, f.count("conclusions_query"), "trivial prompts must cost nothing")
 }
 
 func TestRecallSuppressesIdenticalBlock(t *testing.T) {
 	t.Parallel()
 
 	f := svcNewFake(t)
-	// Constant representation, so the second lookup returns the block
-	// the model already has.
-	f.sessionRep = "the same memory every time"
+	// Constant notes, so the second lookup returns the block the
+	// model already has.
+	f.projectNote = "the same memory every time"
 
 	s := svcNew(t, f, nil)
 	ctx := context.Background()
 
-	first := s.Recall(ctx, "refactor the honcho writer loop carefully")
+	first := s.Recall(ctx, "chat", "refactor the honcho writer loop carefully")
 	require.NotEmpty(t, first)
-	require.Equal(t, 1, f.count("session_context"))
+	require.Equal(t, 2, f.count("conclusions_query"))
 
-	second := s.Recall(ctx, "investigate kubernetes deployment manifests instead")
-	require.Equal(t, 2, f.count("session_context"), "a new topic still looks up")
+	second := s.Recall(ctx, "chat", "investigate kubernetes deployment manifests instead")
+	require.Equal(t, 4, f.count("conclusions_query"), "a new topic still looks up")
 	require.Empty(t, second, "an unchanged block must not be re-injected")
 }
 
@@ -479,22 +602,23 @@ func TestRecallEmptyWhenLookupFails(t *testing.T) {
 	t.Parallel()
 
 	f := svcNewFake(t)
-	f.sessionStatus = http.StatusNotFound
+	f.projectNote = "unreachable"
+	f.queryStatus = http.StatusNotFound
 
 	s := svcNew(t, f, nil)
 
-	require.Empty(t, s.Recall(context.Background(), "refactor the honcho service"))
+	require.Empty(t, s.Recall(context.Background(), "chat", "refactor the honcho service"))
 }
 
 func TestRecallSilentInToolsMode(t *testing.T) {
 	t.Parallel()
 
 	f := svcNewFake(t)
-	f.sessionRep = "would have been injected"
+	f.projectNote = "would have been injected"
 
 	s := svcNew(t, f, func(c *Config) { c.RecallMode = RecallTools })
 
-	require.Empty(t, s.Recall(context.Background(), "refactor the honcho service"))
+	require.Empty(t, s.Recall(context.Background(), "chat", "refactor the honcho service"))
 	require.Zero(t, f.total())
 }
 
@@ -504,10 +628,10 @@ func TestWritesAreDeliveredOnClose(t *testing.T) {
 	f := svcNewFake(t)
 	s := svcNew(t, f, nil)
 
-	s.RecordUser("please audit the redactor")
-	s.RecordAssistant("found two gaps")
-	s.RecordTool("Ran: go test ./...")
-	s.RecordUser("second turn")
+	s.RecordUser("chat", "please audit the redactor")
+	s.RecordAssistant("chat", "found two gaps")
+	s.RecordTool("chat", "Ran: go test ./...")
+	s.RecordUser("chat", "second turn")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -529,6 +653,57 @@ func TestWritesAreDeliveredOnClose(t *testing.T) {
 	require.Equal(t, id.UserPeer, byContent["please audit the redactor"])
 	require.Equal(t, id.AgentPeer, byContent["found two gaps"])
 	require.Equal(t, id.AgentPeer, byContent["[Tool] Ran: go test ./..."])
+
+	// Every turn says which chat it came from, so turns from chats
+	// sharing a Honcho session stay attributable.
+	for _, m := range f.recorded() {
+		require.Equal(t, "chat", m.Metadata[chatMetadataKey], m.Content)
+	}
+}
+
+// TestPerSessionStrategyRoutesEachChat checks the per-session strategy
+// actually separates chats. The service is built once per app with no
+// chat ID, so before keys were derived per call every chat fell back
+// to the directory and shared one session.
+func TestPerSessionStrategyRoutesEachChat(t *testing.T) {
+	t.Parallel()
+
+	f := svcNewFake(t)
+	cfg := svcConfig(f)
+	cfg.SessionStrategy = StrategyPerSession
+	s := NewService(cfg, t.TempDir(), "", "test")
+	require.NotNil(t, s)
+
+	require.NotEqual(t, s.SessionKey("chat-a"), s.SessionKey("chat-b"))
+	require.Equal(t, s.Identity().SessionKey, s.SessionKey(""), "no chat ID falls back to the base key")
+
+	s.RecordUser("chat-a", "from a")
+	s.RecordUser("chat-b", "from b")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s.Close(ctx)
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	got := map[string]string{}
+	for i, m := range f.messages {
+		got[m.Content] = f.sessionsWritten[i]
+	}
+	require.Equal(t, s.SessionKey("chat-a"), got["from a"])
+	require.Equal(t, s.SessionKey("chat-b"), got["from b"])
+	require.Equal(t, 2, f.counts["sessions"], "each chat's session is created once")
+}
+
+// TestSharedStrategyKeepsOneSession checks that strategies other than
+// per-session still send every chat to the same session.
+func TestSharedStrategyKeepsOneSession(t *testing.T) {
+	t.Parallel()
+
+	f := svcNewFake(t)
+	s := svcNew(t, f, func(c *Config) { c.SessionStrategy = StrategyPerDirectory })
+	require.Equal(t, s.SessionKey("chat-a"), s.SessionKey("chat-b"))
+	require.Equal(t, s.Identity().SessionKey, s.SessionKey("chat-a"))
 }
 
 func TestRecordToolHonoursCaptureToolsFlag(t *testing.T) {
@@ -537,8 +712,8 @@ func TestRecordToolHonoursCaptureToolsFlag(t *testing.T) {
 	f := svcNewFake(t)
 	s := svcNew(t, f, func(c *Config) { c.CaptureTools = false })
 
-	s.RecordTool("Ran: go build")
-	s.RecordUser("keep this one")
+	s.RecordTool("chat", "Ran: go build")
+	s.RecordUser("chat", "keep this one")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -553,11 +728,11 @@ func TestRecordIgnoresBlankText(t *testing.T) {
 	f := svcNewFake(t)
 	s := svcNew(t, f, nil)
 
-	s.RecordUser("")
-	s.RecordUser("   \n\t ")
-	s.RecordAssistant("")
-	s.RecordAssistant(" \n ")
-	s.RecordTool("")
+	s.RecordUser("chat", "")
+	s.RecordUser("chat", "   \n\t ")
+	s.RecordAssistant("chat", "")
+	s.RecordAssistant("chat", " \n ")
+	s.RecordTool("chat", "")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -575,7 +750,7 @@ func TestRecordToolWhitespaceSummary(t *testing.T) {
 	f := svcNewFake(t)
 	s := svcNew(t, f, nil)
 
-	s.RecordTool("   \n\t ")
+	s.RecordTool("chat", "   \n\t ")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -612,7 +787,7 @@ func TestCloseReturnsPromptlyOnCancelledContext(t *testing.T) {
 	s := NewService(cfg, t.TempDir(), "sid", "test")
 	require.NotNil(t, s)
 
-	s.RecordUser("a turn that will be slow to deliver")
+	s.RecordUser("chat", "a turn that will be slow to deliver")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

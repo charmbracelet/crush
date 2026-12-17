@@ -35,6 +35,8 @@ type Workspace struct {
 	Version        string                  `json:"version,omitempty"`
 	ClientID       string                  `json:"client_id,omitempty"`
 	Config         *config.Config          `json:"config,omitempty"`
+	// ProtocolVersion is the server's [ProtocolVersion]; older servers omit it.
+	ProtocolVersion int `json:"protocol_version,omitempty"`
 	// ShouldOnboard reports whether the client should show the
 	// interactive onboarding flow. It stays true for a fresh install even
 	// when environment credentials already make a provider usable.

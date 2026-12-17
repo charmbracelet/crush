@@ -1721,6 +1721,36 @@ func TestClientWorkspace_WarnsAboutServerVersionMismatch(t *testing.T) {
 	require.Contains(t, msgs[0].Msg, strconv.Quote(otherVersion))
 }
 
+// TestServerVersionWarning maps server version and protocol to the warning.
+func TestServerVersionWarning(t *testing.T) {
+	t.Parallel()
+
+	other := "not-" + version.Version
+	for _, tc := range []struct {
+		name     string
+		version  string
+		protocol int
+		want     string
+	}{
+		{"equal", version.Version, proto.ProtocolVersion, ""},
+		{"missing protocol, same version", version.Version, 0, ""},
+		{"missing protocol and version", "", 0, ""},
+		{"missing protocol, other version", other, 0, strconv.Quote(other)},
+		{"equal protocol, other version", other, proto.ProtocolVersion, strconv.Quote(other)},
+		{"newer protocol", other, proto.ProtocolVersion + 1, "Upgrade this crush"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := ServerVersionWarning(tc.version, tc.protocol)
+			if tc.want == "" {
+				require.Empty(t, got)
+				return
+			}
+			require.Contains(t, got, tc.want)
+		})
+	}
+}
+
 // TestTranslateEvent_PermissionNotification verifies that the
 // notification's session ID survives the proto-to-domain translation,
 // keeping it available for session-scoped consumers.
@@ -1793,4 +1823,58 @@ func TestClientWorkspace_GitBranchServerError(t *testing.T) {
 	t.Cleanup(ws.Shutdown)
 	_, err = ws.GitBranch(t.Context())
 	require.Error(t, err)
+}
+
+// TestClientWorkspace_RenameSession sends a title-only body to protocol v1+
+// servers and a full read-modify-write session to older ones.
+func TestClientWorkspace_RenameSession(t *testing.T) {
+	t.Parallel()
+
+	for _, protocol := range []int{0, proto.ProtocolVersion} {
+		t.Run(strconv.Itoa(protocol), func(t *testing.T) {
+			t.Parallel()
+
+			current := proto.Session{ID: "s-1", Title: "old", MessageCount: 7, Cost: 1.5}
+			var gets atomic.Int64
+			var body map[string]any
+			srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, "/v1/workspaces/ws-1/sessions/s-1", r.URL.Path)
+				switch r.Method {
+				case http.MethodGet:
+					gets.Add(1)
+					require.NoError(t, json.NewEncoder(w).Encode(current))
+				case http.MethodPut:
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					saved := current
+					saved.Title, _ = body["title"].(string)
+					require.NoError(t, json.NewEncoder(w).Encode(saved))
+				default:
+					t.Errorf("unexpected %s", r.Method)
+				}
+			}))
+			defer srv.Close()
+
+			u, err := url.Parse(srv.URL)
+			require.NoError(t, err)
+			c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+			require.NoError(t, err)
+
+			ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", ProtocolVersion: protocol})
+			t.Cleanup(ws.Shutdown)
+
+			saved, err := ws.RenameSession(t.Context(), "s-1", "new")
+			require.NoError(t, err)
+			require.Equal(t, "new", saved.Title)
+			require.Equal(t, "new", body["title"])
+			if protocol == 0 {
+				require.Equal(t, int64(1), gets.Load())
+				require.Equal(t, "s-1", body["id"])
+				require.EqualValues(t, 7, body["message_count"])
+				require.InDelta(t, 1.5, body["cost"], 0)
+				return
+			}
+			require.Zero(t, gets.Load())
+			require.Len(t, body, 1)
+		})
+	}
 }

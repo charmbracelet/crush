@@ -1388,6 +1388,8 @@ func (b *Backend) VersionInfo() proto.VersionInfo {
 		BuildID:   version.BuildID,
 		GoVersion: runtime.Version(),
 		Platform:  fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH),
+
+		ProtocolVersion: proto.ProtocolVersion,
 	}
 }
 
@@ -1535,6 +1537,8 @@ func workspaceToProto(ws *Workspace) proto.Workspace {
 		Config:         cfg.Redacted(),
 		ShouldOnboard:  ws.Cfg.ShouldOnboard(),
 		Version:        version.Version,
+
+		ProtocolVersion: proto.ProtocolVersion,
 	}
 	if ws.Skills != nil {
 		out.Skills = skillStatesToProto(ws.Skills.States())

@@ -1163,7 +1163,16 @@ func jsonBody(v any) *bytes.Buffer {
 
 // RenameSession sets the title of a session in a workspace.
 func (c *Client) RenameSession(ctx context.Context, id, sessionID, title string) (*proto.Session, error) {
-	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s", id, sessionID), nil, jsonBody(proto.SessionRename{Title: title}), http.Header{"Content-Type": []string{"application/json"}})
+	return c.putSession(ctx, id, sessionID, proto.SessionRename{Title: title})
+}
+
+// SaveSession overwrites a whole session, as servers before protocol v1 expect.
+func (c *Client) SaveSession(ctx context.Context, id string, sess proto.Session) (*proto.Session, error) {
+	return c.putSession(ctx, id, sess.ID, sess)
+}
+
+func (c *Client) putSession(ctx context.Context, id, sessionID string, body any) (*proto.Session, error) {
+	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s", id, sessionID), nil, jsonBody(body), http.Header{"Content-Type": []string{"application/json"}})
 	if err != nil {
 		return nil, fmt.Errorf("failed to rename session: %w", err)
 	}

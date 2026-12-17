@@ -238,7 +238,21 @@ func (w *ClientWorkspace) ListSessions(ctx context.Context) ([]session.Session, 
 }
 
 func (w *ClientWorkspace) RenameSession(ctx context.Context, sessionID, title string) (session.Session, error) {
-	saved, err := w.client.RenameSession(ctx, w.workspaceID(), sessionID, title)
+	ws := w.cached()
+	if ws.ProtocolVersion >= 1 {
+		saved, err := w.client.RenameSession(ctx, ws.ID, sessionID, title)
+		if err != nil {
+			return session.Session{}, err
+		}
+		return protoToSession(*saved), nil
+	}
+	// Older servers overwrite every field, so send back their current copy.
+	sess, err := w.client.GetSession(ctx, ws.ID, sessionID)
+	if err != nil {
+		return session.Session{}, err
+	}
+	sess.Title = title
+	saved, err := w.client.SaveSession(ctx, ws.ID, *sess)
 	if err != nil {
 		return session.Session{}, err
 	}
@@ -1377,7 +1391,8 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 		// Recovery may have re-created the workspace on another server,
 		// so check the version on every attach. It goes after the
 		// reconnect notice so that notice does not replace it.
-		if msg := ServerVersionWarning(w.cached().Version); msg != versionWarning {
+		cur := w.cached()
+		if msg := ServerVersionWarning(cur.Version, cur.ProtocolVersion); msg != versionWarning {
 			versionWarning = msg
 			if msg != "" {
 				send(util.InfoMsg{Type: util.InfoTypeWarn, Msg: msg, TTL: 10 * time.Second})
@@ -1482,9 +1497,16 @@ func (w *ClientWorkspace) recreateArgs() proto.Workspace {
 
 // ServerVersionWarning returns the warning to show the user when the
 // server, which reports its version in every workspace it returns, runs a
-// different Crush version than this client. It returns "" when the
-// versions match or the server is too old to report its version.
-func ServerVersionWarning(serverVersion string) string {
+// different Crush version or a newer protocol than this client. It returns
+// "" when the versions match or the server is too old to report its version.
+func ServerVersionWarning(serverVersion string, serverProtocol int) string {
+	if serverProtocol > proto.ProtocolVersion {
+		return fmt.Sprintf(
+			"Server %s speaks protocol v%d, newer than this client's v%d. "+
+				"Upgrade this crush (%s); some features may not work.",
+			serverVersion, serverProtocol, proto.ProtocolVersion, version.Version,
+		)
+	}
 	if serverVersion == "" || serverVersion == version.Version {
 		return ""
 	}

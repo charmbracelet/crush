@@ -77,6 +77,25 @@ These are the status codes you'll see:
 | `503`  | The server is shutting down. Start a new one and try again.                                                                                                                |
 | `500`  | Anything else. Some bad requests end up here too, like a prompt with no text or a session ID that doesn't exist.                                                           |
 
+## Versioning
+
+`GET /v1/version` reports a `protocol_version` number alongside the Crush
+version:
+
+```json
+{
+  "version": "v0.101.0",
+  "protocol_version": 1
+}
+```
+
+The protocol version only goes up when a change would break existing
+clients; new endpoints and events don't bump it. Servers from before
+protocol versioning leave it out, so treat a missing `protocol_version` as
+`0`. Workspaces the server returns carry it too, and Crush's own client
+warns when the server speaks a newer protocol than it does, meaning you
+should upgrade the client.
+
 ## Client IDs
 
 Pick a random UUID when your program starts, and use it for as long as the

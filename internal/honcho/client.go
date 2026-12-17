@@ -578,9 +578,19 @@ func (c *Client) QueryConclusions(ctx context.Context, q ConclusionQuery) ([]Con
 	if c == nil {
 		return nil, ErrDisabled
 	}
-	var out page[Conclusion]
-	if err := c.do(ctx, http.MethodPost, c.wsPath("/conclusions/query"), nil, q, &out); err != nil {
+	// The API documents a bare array here, unlike the paginated list
+	// endpoints. Accept both so a server that wraps it still works.
+	var raw json.RawMessage
+	if err := c.do(ctx, http.MethodPost, c.wsPath("/conclusions/query"), nil, q, &raw); err != nil {
 		return nil, err
+	}
+	var items []Conclusion
+	if err := json.Unmarshal(raw, &items); err == nil {
+		return items, nil
+	}
+	var out page[Conclusion]
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("decode conclusions: %w", err)
 	}
 	return out.Items, nil
 }

@@ -88,6 +88,7 @@ func NewHonchoSearchTool(svc *honcho.Service) fantasy.AgentTool {
 			limit = min(limit, honchoSearchMaxLimit)
 
 			id := svc.Identity()
+			id.SessionKey = svc.SessionKey(GetSessionFromContext(ctx))
 			msgs, err := svc.Client().SearchSession(ctx, id.SessionKey, honcho.SearchQuery{
 				Query: query,
 				Limit: limit,

@@ -19,12 +19,14 @@ type stubMemory struct {
 	toolTurns  []string
 }
 
-func (m *stubMemory) Snapshot(context.Context) string       { return m.snapshot }
-func (m *stubMemory) Recall(context.Context, string) string { return m.recall }
-func (m *stubMemory) RecordUser(t string)                   { m.userTurns = append(m.userTurns, t) }
-func (m *stubMemory) RecordAssistant(t string)              { m.agentTurns = append(m.agentTurns, t) }
-func (m *stubMemory) RecordTool(t string)                   { m.toolTurns = append(m.toolTurns, t) }
-func (m *stubMemory) SummarizeTool(tool, _ string) string   { return "used " + tool }
+func (m *stubMemory) Snapshot(context.Context, string) string       { return m.snapshot }
+func (m *stubMemory) Recall(context.Context, string, string) string { return m.recall }
+func (m *stubMemory) RecordUser(chat, t string)                     { m.userTurns = append(m.userTurns, t) }
+
+func (m *stubMemory) RecordAssistant(chat, t string) { m.agentTurns = append(m.agentTurns, t) }
+
+func (m *stubMemory) RecordTool(chat, t string)           { m.toolTurns = append(m.toolTurns, t) }
+func (m *stubMemory) SummarizeTool(tool, _ string) string { return "used " + tool }
 
 // assistantMessage builds an assistant turn. Fantasy has no
 // constructor for one, since production code builds them from
@@ -170,18 +172,18 @@ func TestWithMemorySnapshot(t *testing.T) {
 
 	t.Run("nil memory leaves the prompt alone", func(t *testing.T) {
 		t.Parallel()
-		require.Equal(t, "base", withMemorySnapshot(t.Context(), nil, "base"))
+		require.Equal(t, "base", withMemorySnapshot(t.Context(), nil, "s", "base"))
 	})
 
 	t.Run("empty snapshot leaves the prompt alone", func(t *testing.T) {
 		t.Parallel()
-		got := withMemorySnapshot(t.Context(), &stubMemory{}, "base")
+		got := withMemorySnapshot(t.Context(), &stubMemory{}, "s", "base")
 		require.Equal(t, "base", got)
 	})
 
 	t.Run("snapshot is appended after the base prompt", func(t *testing.T) {
 		t.Parallel()
-		got := withMemorySnapshot(t.Context(), &stubMemory{snapshot: "<memory>x</memory>"}, "base")
+		got := withMemorySnapshot(t.Context(), &stubMemory{snapshot: "<memory>x</memory>"}, "s", "base")
 		require.True(t, strings.HasPrefix(got, "base"),
 			"the stable prefix must stay byte-identical so it keeps hitting cache")
 		require.Contains(t, got, "<memory>x</memory>")
@@ -195,21 +197,21 @@ func TestAppendRecall(t *testing.T) {
 
 	t.Run("nil memory appends nothing", func(t *testing.T) {
 		t.Parallel()
-		got, added := appendRecall(t.Context(), nil, base, "prompt")
+		got, added := appendRecall(t.Context(), nil, "s", base, "prompt")
 		require.False(t, added)
 		require.Len(t, got, len(base))
 	})
 
 	t.Run("empty recall appends nothing", func(t *testing.T) {
 		t.Parallel()
-		got, added := appendRecall(t.Context(), &stubMemory{}, base, "prompt")
+		got, added := appendRecall(t.Context(), &stubMemory{}, "s", base, "prompt")
 		require.False(t, added)
 		require.Len(t, got, len(base))
 	})
 
 	t.Run("recall lands at the tail", func(t *testing.T) {
 		t.Parallel()
-		got, added := appendRecall(t.Context(), &stubMemory{recall: "remembered"}, base, "prompt")
+		got, added := appendRecall(t.Context(), &stubMemory{recall: "remembered"}, "s", base, "prompt")
 		require.True(t, added)
 		require.Len(t, got, len(base)+1)
 
@@ -233,7 +235,7 @@ func TestMemoryForAgent(t *testing.T) {
 		t.Parallel()
 		stub := &stubMemory{snapshot: "snap"}
 		mem := memoryForAgent(stub, false)
-		mem.RecordUser("hello")
+		mem.RecordUser("s", "hello")
 		require.Equal(t, []string{"hello"}, stub.userTurns)
 	})
 
@@ -242,16 +244,16 @@ func TestMemoryForAgent(t *testing.T) {
 		stub := &stubMemory{snapshot: "snap", recall: "rec"}
 		mem := memoryForAgent(stub, true)
 
-		mem.RecordUser("scaffolding")
-		mem.RecordAssistant("scaffolding")
-		mem.RecordTool("scaffolding")
+		mem.RecordUser("s", "scaffolding")
+		mem.RecordAssistant("s", "scaffolding")
+		mem.RecordTool("s", "scaffolding")
 		require.Empty(t, stub.userTurns, "a sub-agent prompt is not something the user said")
 		require.Empty(t, stub.agentTurns)
 		require.Empty(t, stub.toolTurns)
 
 		// Reads still pass through.
-		require.Equal(t, "snap", mem.Snapshot(t.Context()))
-		require.Equal(t, "rec", mem.Recall(t.Context(), "q"))
+		require.Equal(t, "snap", mem.Snapshot(t.Context(), "s"))
+		require.Equal(t, "rec", mem.Recall(t.Context(), "s", "q"))
 	})
 }
 

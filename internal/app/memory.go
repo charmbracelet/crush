@@ -24,10 +24,9 @@ func newMemory(ctx context.Context, cfg *config.Config, workDir string) *honcho.
 		return nil
 	}
 
-	// The Crush session ID is not known at startup. Only the
-	// per-session strategy needs it, and that strategy is not the
-	// default, so deriving from the working directory here is
-	// correct for every other case.
+	// One service serves every chat in the app, so no Crush session
+	// ID is known here. The per-session strategy derives each chat's
+	// key as it reads and writes; see Service.SessionKey.
 	svc := honcho.NewService(resolved, workDir, "", version.Version)
 	if svc == nil {
 		return nil

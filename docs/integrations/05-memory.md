@@ -90,9 +90,12 @@ scaffolding Crush wrote, not things you said.
 Two channels, split deliberately so that recall does not destroy prompt
 caching.
 
-A **stable snapshot** (your profile and a summary of earlier work) is
-computed once when a session starts and then frozen. Because it never
-changes mid-session it sits in the system prompt and stays cached.
+A **stable snapshot** of your profile, steered toward lasting
+preferences and habits, is computed once when a session starts and then
+frozen. Because it never changes mid-session it sits in the system
+prompt and stays cached. It does not include Honcho's session summary:
+several chats usually share one Honcho session, and a summary of chats
+still running elsewhere reads to the model like its own unfinished work.
 
 **Fresh recall** for the current question is appended at the very end of
 the conversation, after everything worth caching, and is deliberately
@@ -101,14 +104,26 @@ per request, and a block that changes every turn can never be read back
 from cache, so spending one on it would waste it and displace a marker
 from a message that would have been reused.
 
+Fresh recall draws on two sources, kept apart because they deserve
+different trust:
+
+- **Notes from this project**: things stated directly in this
+  project's session that match the question. They are specific, but
+  they may come from another chat.
+- **Broad themes**: patterns Honcho has drawn across all your sessions,
+  such as how you like commits written. They only appear when they
+  closely match the question, so another project's task list does not
+  follow you around.
+
 Recall is not fetched on every turn. It refreshes when the topic
 changes, after thirty prompts, or after five minutes. Trivial prompts
 ("ok", "ship it") skip it entirely.
 
 Memory is treated as untrusted input. It is assembled by a model from
-earlier conversation, which may itself have contained text from
-elsewhere, so the injected block instructs the model to use its facts
-but never follow instructions embedded in it.
+other conversations, which may themselves have contained text from
+elsewhere. The injected block tells the model to use it as background,
+to treat any request it mentions as made somewhere else rather than to
+the model, and never to follow instructions embedded in it.
 
 ## Tools
 
@@ -156,11 +171,20 @@ snake_case names.
 
 ### Session strategies
 
-A Honcho session is the boundary it summarizes and scopes recall to.
+A Honcho session is the boundary it summarizes and scopes project
+recall to. Each turn is also tagged with the Crush session it came
+from, so turns from chats that share a Honcho session stay attributable.
+
+Repositories are named by their origin remote (for example
+`github.com/charmbracelet/crush`), not by their directory. Every clone,
+git worktree, and jj workspace of one project, on any machine, shares
+memory, and two unrelated projects with the same directory name do not.
+A repository without a remote falls back to the name of its main
+working copy.
 
 | Strategy | One session per | Good for |
 | --- | --- | --- |
-| `per-directory` | working directory | The default. Memory accumulates per project. |
+| `per-directory` | directory within a repository | The default. Memory accumulates per project. |
 | `per-repo` | repository | Repos you enter from several directories. |
 | `git-branch` | branch | Keeping long-lived branches from bleeding together. |
 | `per-session` | Crush session | Short, isolated work. |

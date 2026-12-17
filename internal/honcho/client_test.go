@@ -370,6 +370,23 @@ func TestClientEndpoints(t *testing.T) {
 		},
 		{
 			name:       "QueryConclusions",
+			resp:       `[{"content":"c1","observer_id":"u","observed_id":"u"}]`,
+			wantMethod: http.MethodPost,
+			wantPath:   "/v3/workspaces/" + testWorkspaceEsc + "/conclusions/query",
+			wantBody:   `{"query":"prefs","top_k":7,"filters":{"observed_id":"u","observer_id":"u"}}`,
+			call: func(t *testing.T, c *Client) {
+				got, err := c.QueryConclusions(t.Context(), ConclusionQuery{
+					Query:   "prefs",
+					TopK:    7,
+					Filters: map[string]any{"observer_id": "u", "observed_id": "u"},
+				})
+				require.NoError(t, err)
+				require.Len(t, got, 1)
+				require.Equal(t, "c1", got[0].Content)
+			},
+		},
+		{
+			name:       "QueryConclusions paginated",
 			resp:       `{"items":[{"content":"c1","observer_id":"u","observed_id":"u"}]}`,
 			wantMethod: http.MethodPost,
 			wantPath:   "/v3/workspaces/" + testWorkspaceEsc + "/conclusions/query",

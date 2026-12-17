@@ -46,6 +46,7 @@ func NewHonchoChatTool(svc *honcho.Service) fantasy.AgentTool {
 
 			mode := svc.Config().ObservationMode
 			id := svc.Identity()
+			id.SessionKey = svc.SessionKey(GetSessionFromContext(ctx))
 			observer := id.ObserverPeer(mode)
 			target := id.ChatTarget(mode)
 

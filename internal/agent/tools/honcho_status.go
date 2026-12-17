@@ -47,6 +47,7 @@ func NewHonchoStatusTool(svc *honcho.Service) fantasy.AgentTool {
 
 			cfg := svc.Config()
 			id := svc.Identity()
+			id.SessionKey = svc.SessionKey(GetSessionFromContext(ctx))
 
 			baseURL := svc.Client().BaseURL()
 			if baseURL == "" {

@@ -1324,9 +1324,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Completions.Match = base.Underline(true)
 
 	// Attachments styles
-	// The icon fill stays clear of the colors the mode badges use, so the
-	// chips don't read as one of them.
-	attachmentIconStyle := base.Foreground(badgeInk(o.secondary, o.bgLessVisible, o.fgBase)).Background(o.secondary).Padding(0, 1)
+	attachmentIconStyle := base.Foreground(badgeInk(o.success, o.bgLessVisible, o.fgBase)).Background(o.success).Padding(0, 1)
 	s.Attachments.Image = attachmentIconStyle.SetString(ImageIcon)
 	s.Attachments.Text = attachmentIconStyle.SetString(TextIcon)
 	s.Attachments.Skill = attachmentIconStyle.SetString(SkillIcon)
@@ -1334,7 +1332,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	// A highlighted chip darkens both halves toward the background.
 	nameDim := blendTint(o.bgBase, o.fgMoreSubtle, attachmentHighlightBlend)
 	s.Attachments.Focused = s.Attachments.Normal.Background(nameDim).Foreground(badgeInk(nameDim, o.fgBase, o.bgBase))
-	iconDim := blendTint(o.bgBase, o.secondary, attachmentHighlightBlend)
+	iconDim := blendTint(o.bgBase, o.success, attachmentHighlightBlend)
 	s.Attachments.IconFocused = base.Background(iconDim).Foreground(badgeInk(iconDim, o.bgLessVisible, o.fgBase))
 	// Remove and Deleting share the same slot on the right side of a chip
 	// and must keep the same geometry so toggling delete-mode doesn't

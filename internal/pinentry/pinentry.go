@@ -96,6 +96,14 @@ type Service struct {
 	last  Event
 
 	lister Lister
+	// onTerminal reports whether a pinentry process draws on Crush's
+	// terminal. Any process on the machine can be named pinentry, and
+	// handing the terminal over to one drawing elsewhere types a stray
+	// Ctrl-L into Crush.
+	onTerminal func(ctx context.Context, pid int) bool
+	// ownPinentry caches onTerminal by PID for the pinentries seen on the
+	// last poll, so a dialog costs one check rather than one per poll.
+	ownPinentry map[int]bool
 	// pollInterval is the polling rate while a command recently started,
 	// gpg is around, or a dialog is active.
 	pollInterval time.Duration
@@ -115,6 +123,7 @@ func NewService() *Service {
 		Broker:           pubsub.NewBroker[Event](),
 		wake:             make(chan struct{}, 1),
 		lister:           psLister,
+		onTerminal:       onOwnTerminal,
 		pollInterval:     defaultPollInterval,
 		slowPollInterval: defaultSlowPollInterval,
 		fastWindow:       defaultFastWindow,
@@ -249,8 +258,33 @@ func (s *Service) loop(ctx context.Context) {
 			slog.Debug("Pinentry watcher: failed to list processes", "error", err)
 			continue
 		}
-		s.tick(time.Now(), procs)
+		s.tick(time.Now(), s.ownProcs(ctx, procs))
 	}
+}
+
+// ownProcs drops terminal pinentries that draw somewhere other than
+// Crush's terminal, keeping every other process (gpg included).
+func (s *Service) ownProcs(ctx context.Context, procs []Proc) []Proc {
+	seen := make(map[int]bool, len(s.ownPinentry))
+	kept := procs[:0]
+	for _, p := range procs {
+		if _, ok := terminalPinentryNames[p.Name]; ok {
+			own, cached := s.ownPinentry[p.PID]
+			if !cached {
+				own = s.onTerminal(ctx, p.PID)
+				if !own {
+					slog.Debug("Pinentry watcher: ignoring a pinentry on another terminal", "pid", p.PID)
+				}
+			}
+			seen[p.PID] = own
+			if !own {
+				continue
+			}
+		}
+		kept = append(kept, p)
+	}
+	s.ownPinentry = seen
+	return kept
 }
 
 // busyLocked reports whether the watcher should poll, and whether it should

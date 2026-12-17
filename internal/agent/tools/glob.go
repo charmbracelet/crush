@@ -143,7 +143,7 @@ func globWalkRoot(pattern, searchPath string) (string, string) {
 	if prefix == "" {
 		return searchPath, pattern
 	}
-	return filepath.Join(searchPath, prefix), rest
+	return filepathext.SmartJoin(searchPath, prefix), rest
 }
 
 func runRipgrep(cmd *exec.Cmd, searchRoot string, limit int) ([]string, error) {

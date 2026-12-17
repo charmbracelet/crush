@@ -27,6 +27,13 @@ const AttachmentPreviewID = "attachment_preview"
 // huge file doesn't stall highlighting.
 const maxPreviewLines = 2000
 
+// maxPreviewCols is the widest a line of text gets before it wraps.
+const maxPreviewCols = 120
+
+// previewGap is the blank cells between the preview and the dialog's
+// sides, and between a picture and the title.
+const previewGap = 1
+
 // AttachmentPreview shows an attached picture large or the text of an
 // attached file.
 type AttachmentPreview struct {
@@ -34,12 +41,12 @@ type AttachmentPreview struct {
 	att  message.Attachment
 	img  image.Image
 	text string
-	// lines is the number of lines in text and textWidth the widest one,
-	// measured once so redraws stay cheap.
-	lines, textWidth int
-	viewport         viewport.Model
-	help             help.Model
-	keyMap           struct {
+	// textWidth is the widest line of text, measured once so redraws stay
+	// cheap, and wrapWidth the width the viewport's text is wrapped at.
+	textWidth, wrapWidth int
+	viewport             viewport.Model
+	help                 help.Model
+	keyMap               struct {
 		Scroll,
 		Close key.Binding
 	}
@@ -61,12 +68,10 @@ func NewAttachmentPreview(com *common.Common, att message.Attachment, img image.
 		if len(lines) > maxPreviewLines {
 			lines = append(lines[:maxPreviewLines], "…")
 		}
-		p.lines = len(lines)
 		p.text, _ = common.SyntaxHighlight(com.Styles, strings.Join(lines, "\n"), att.FileName, nil)
 		p.textWidth = lipgloss.Width(p.text)
 	}
 	p.viewport = viewport.New()
-	p.viewport.SetContent(p.text)
 	p.help = help.New()
 	p.help.Styles = com.Styles.DialogHelpStyles()
 	p.keyMap.Scroll = key.NewBinding(
@@ -129,16 +134,25 @@ func (p *AttachmentPreview) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	p.picture = image.Rectangle{}
 	switch {
 	case p.img != nil:
-		cols, rows := fimage.PreviewSize(p.img, maxWidth, maxHeight)
-		width = max(width, cols)
-		body = strings.TrimSuffix(strings.Repeat(strings.Repeat(" ", width)+"\n", rows), "\n")
+		cols, rows := fimage.PreviewSize(p.img, maxWidth-2*previewGap, maxHeight-previewGap)
+		width = max(width, cols+2*previewGap)
+		body = strings.TrimSuffix(strings.Repeat(strings.Repeat(" ", width)+"\n", previewGap+rows), "\n")
 		p.picture = image.Rect(0, 0, cols, rows)
 	case p.text != "":
-		width = min(maxWidth, max(width, p.textWidth+1))
-		height := min(maxHeight, p.lines)
-		p.viewport.SetWidth(width - 1)
+		// One column is kept for the scrollbar.
+		wrapAt := min(maxPreviewCols, maxWidth-2*previewGap-1)
+		p.wrapText(wrapAt)
+		total := p.viewport.TotalLineCount()
+		height := min(maxHeight, total)
+		scrollbar := 0
+		if total > height {
+			scrollbar = 1
+		}
+		width = min(maxWidth, max(width, min(p.textWidth, wrapAt)+2*previewGap+scrollbar))
+		p.viewport.SetWidth(width - 2*previewGap - scrollbar)
 		p.viewport.SetHeight(height)
-		body = joinScrollbar(t, p.viewport.View(), height, p.viewport.TotalLineCount(), height, p.viewport.YOffset())
+		view := lipgloss.NewStyle().Padding(0, previewGap).Render(p.viewport.View())
+		body = joinScrollbar(t, view, height, total, height, p.viewport.YOffset())
 	default:
 		body = t.Dialog.SecondaryText.Render("No preview for this file.")
 	}
@@ -159,6 +173,17 @@ func (p *AttachmentPreview) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 	DrawCenter(scr, area, view)
 	return nil
+}
+
+// wrapText wraps the viewport's text at width cells, rewrapping only when
+// the width changes.
+func (p *AttachmentPreview) wrapText(width int) {
+	width = max(1, width)
+	if width == p.wrapWidth {
+		return
+	}
+	p.wrapWidth = width
+	p.viewport.SetContent(lipgloss.Wrap(p.text, width, ""))
 }
 
 // ShortHelp implements [help.KeyMap].

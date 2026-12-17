@@ -95,8 +95,8 @@ func (f *DeviceFlow) Wait(ctx context.Context) (*oauth.Token, error) {
 			return token, nil
 		}
 
-		var exchangeErr *oauth.TokenExchangeError
-		if !errors.As(err, &exchangeErr) {
+		exchangeErr, ok := errors.AsType[*oauth.TokenExchangeError](err)
+		if !ok {
 			return nil, err
 		}
 		switch errorCode(exchangeErr.Body()) {

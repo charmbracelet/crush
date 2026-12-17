@@ -319,6 +319,7 @@ func searchFilesWithRegex(pattern, rootPath, include string) ([]grepMatch, error
 
 	// Create walker with gitignore and crushignore support
 	walker := fsext.NewFastGlobWalker(rootPath)
+	scanner := newGrepScanner()
 
 	err = filepath.Walk(rootPath, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -354,7 +355,7 @@ func searchFilesWithRegex(pattern, rootPath, include string) ([]grepMatch, error
 			return nil
 		}
 
-		lineMatches, err := fileMatches(path, regex)
+		lineMatches, err := scanner.fileMatches(path, regex)
 		if err != nil {
 			return nil // Skip files we can't read
 		}
@@ -390,38 +391,49 @@ type lineMatch struct {
 	lineText string
 }
 
+// grepScanner is the reader and line buffer one search reuses from file
+// to file.
+type grepScanner struct {
+	r    *bufio.Reader
+	line []byte
+}
+
+func newGrepScanner() *grepScanner {
+	return &grepScanner{r: bufio.NewReaderSize(nil, 64<<10)}
+}
+
 // fileMatches returns every line in filePath that matches pattern. Like
 // ripgrep, it reports one entry per matching line (using the first match
 // on the line for the column) instead of stopping at the first match in
 // the file.
-func fileMatches(filePath string, pattern *regexp.Regexp) ([]lineMatch, error) {
+func (s *grepScanner) fileMatches(filePath string, pattern *regexp.Regexp) ([]lineMatch, error) {
 	if pattern == nil {
 		return nil, nil
 	}
-	// Only search text files.
-	if !isTextFile(filePath) {
-		return nil, nil
-	}
-
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
+	s.r.Reset(file)
+
+	// Only search text files.
+	head, err := s.r.Peek(512)
+	if err != nil && err != io.EOF {
+		return nil, nil
+	}
+	if !isText(head) {
+		return nil, nil
+	}
 
 	var matches []lineMatch
-	reader := bufio.NewReader(file)
-	lineNum := 0
-	for {
-		line, err := reader.ReadString('\n')
-		lineNum++
-		line = strings.TrimSuffix(line, "\n")
-		line = strings.TrimSuffix(line, "\r")
-		if loc := pattern.FindStringIndex(line); loc != nil {
+	for lineNum := 1; ; lineNum++ {
+		s.line, err = readLine(s.r, s.line[:0])
+		if loc := pattern.FindIndex(s.line); loc != nil {
 			matches = append(matches, lineMatch{
 				lineNum:  lineNum,
 				charNum:  loc[0] + 1,
-				lineText: line,
+				lineText: string(s.line),
 			})
 		}
 		if err == io.EOF {
@@ -435,25 +447,10 @@ func fileMatches(filePath string, pattern *regexp.Regexp) ([]lineMatch, error) {
 	return matches, nil
 }
 
-// isTextFile checks if a file is a text file by examining its MIME type.
-func isTextFile(filePath string) bool {
-	file, err := os.Open(filePath)
-	if err != nil {
-		return false
-	}
-	defer file.Close()
-
-	// Read first 512 bytes for MIME type detection.
-	buffer := make([]byte, 512)
-	n, err := file.Read(buffer)
-	if err != nil && err != io.EOF {
-		return false
-	}
-
-	// Detect content type.
-	contentType := http.DetectContentType(buffer[:n])
-
-	// Check if it's a text MIME type.
+// isText reports whether a file is text by the MIME type sniffed from its
+// first 512 bytes.
+func isText(head []byte) bool {
+	contentType := http.DetectContentType(head)
 	return strings.HasPrefix(contentType, "text/") ||
 		contentType == "application/json" ||
 		contentType == "application/xml" ||

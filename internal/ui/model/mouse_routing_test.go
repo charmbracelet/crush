@@ -220,9 +220,16 @@ func TestCompletionPopupTakesThePointer(t *testing.T) {
 	require.Contains(t, row(rect.Max.Y-1), "file00.go", "dragging the thumb down scrolls back")
 	require.True(t, u.completionsOpen, "the scrollbar picks nothing")
 
-	u.Update(tea.MouseClickMsg{X: rect.Min.X + 1, Y: rect.Min.Y + 2, Button: tea.MouseLeft})
+	pick := tea.MouseClickMsg{X: rect.Min.X + 1, Y: rect.Min.Y + 2, Button: tea.MouseLeft}
+	u.Update(pick)
 	require.False(t, u.completionsOpen, "a click on an item picks it")
 	require.Equal(t, "file07.go", strings.TrimSpace(u.textarea.Value()))
+	offset := u.chat.list.Offset()
+	u.Update(tea.MouseMotionMsg{X: pick.X, Y: 0, Button: tea.MouseLeft})
+	require.Equal(t, offset, u.chat.list.Offset(), "dragging on from the pick scrolls nothing beneath")
+	u.Update(tea.MouseReleaseMsg(pick))
+	u.Update(pick)
+	require.Equal(t, uiFocusEditor, u.focus, "the second press of a double click reaches nothing beneath")
 }
 
 func TestPillsTakeThePointer(t *testing.T) {

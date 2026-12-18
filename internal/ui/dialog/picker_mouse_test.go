@@ -6,7 +6,9 @@ import (
 	"image/color"
 	"testing"
 
+	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -202,13 +204,56 @@ func TestToggleDialogPointer(t *testing.T) {
 	d.HandleMsg(tea.MouseReleaseMsg{X: barX, Y: rows.Max.Y - 1, Button: tea.MouseLeft})
 	require.Equal(t, len(items)-d.rows.height, d.offset, "a press at the end of the track scrolls to the end")
 
-	global := d.radios[MCPToggleScopeGlobal]
+	global := d.radios.spans[MCPToggleScopeGlobal]
 	require.Equal(t, "G", scr.CellAt(global.Min.X+2, global.Min.Y).Content, "the Global radio is where the pointer looks for it")
 	require.True(t, d.Hover(global.Min.X, global.Min.Y), "the radio a click would switch to lights up")
 	require.Nil(t, d.HandleMsg(click(global.Min.X, global.Min.Y, tea.MouseLeft)))
 	require.Equal(t, MCPToggleScopeGlobal, d.Scope())
 
 	require.IsType(t, ActionClose{}, d.HandleMsg(click(0, 0, tea.MouseLeft)), "a click outside closes the dialog")
+}
+
+func TestTitleRadiosPointer(t *testing.T) {
+	t.Parallel()
+
+	area := image.Rect(0, 0, 100, 30)
+	scr := uv.NewScreenBuffer(100, 30)
+	hover := newPickerTestCommon().Styles.Dialog.HoverItem.GetBackground()
+
+	c, err := NewCommands(newPickerTestCommon(), "", false, false, false, false,
+		[]commands.CustomCommand{{ID: "user:hi", Name: "hi"}},
+		[]commands.MCPPrompt{{ID: "docs:search", Title: "search", PromptID: "search", ClientID: "docs"}})
+	require.NoError(t, err)
+	c.Draw(scr, area)
+	require.Len(t, c.radios.spans, 3, "system, user and MCP radios")
+	system, mcp := c.radios.spans[0], c.radios.spans[2]
+	require.Equal(t, "M", scr.CellAt(mcp.Min.X+3, mcp.Min.Y).Content, "the MCP radio is where the pointer looks for it")
+	require.False(t, c.Hover(system.Min.X, system.Min.Y), "the picked radio does not light up")
+	require.True(t, c.Hover(mcp.Min.X, mcp.Min.Y), "the radio a click would pick lights up")
+	c.Draw(scr, area)
+	require.True(t, sameRGB(hover, scr.CellAt(mcp.Max.X-1, mcp.Min.Y).Style.Bg))
+	require.Nil(t, c.HandleMsg(click(mcp.Min.X, mcp.Min.Y, tea.MouseLeft)))
+	require.Equal(t, MCPPrompts, c.selected, "a click picks it")
+	require.Len(t, c.list.FilteredItems(), 1, "and lists its commands")
+	c.Draw(scr, area)
+	require.False(t, sameRGB(hover, scr.CellAt(mcp.Max.X-1, mcp.Min.Y).Style.Bg), "picked, it is no longer lit")
+
+	m := newModelsTestDialog(t, false)
+	m.keyMap.Tab = key.NewBinding(key.WithKeys("tab"))
+	m.Draw(scr, area)
+	require.Len(t, m.radios.spans, 2, "large and small radios")
+	small := m.radios.spans[ModelTypeSmall]
+	require.Equal(t, "S", scr.CellAt(small.Min.X+3, small.Min.Y).Content, "the Small radio is where the pointer looks for it")
+	require.True(t, m.Hover(small.Min.X, small.Min.Y), "the radio a click would pick lights up")
+	require.Nil(t, m.HandleMsg(click(small.Min.X, small.Min.Y, tea.MouseLeft)))
+	require.Equal(t, ModelTypeSmall, m.modelType, "a click picks it")
+	m.Draw(scr, area)
+	require.Nil(t, m.HandleMsg(click(small.Min.X, small.Min.Y, tea.MouseLeft)))
+	require.Equal(t, ModelTypeSmall, m.modelType, "a click on the picked radio keeps it")
+
+	m = newModelsTestDialog(t, true)
+	m.Draw(scr, area)
+	require.Empty(t, m.radios.spans, "onboarding has no radios to pick")
 }
 
 func TestThemeEditorPointer(t *testing.T) {

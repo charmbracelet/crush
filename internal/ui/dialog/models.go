@@ -111,6 +111,8 @@ type Models struct {
 	input   textinput.Model
 	help    help.Model
 	pointer pickerPointer
+	// radios pick the model type, by type.
+	radios titleRadios
 }
 
 var _ Dialog = (*Models)(nil)
@@ -257,6 +259,13 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 			return ActionCmd{cmd}
 		}
 	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
+		// With two types, picking the other one is what tab does.
+		if i := m.radios.clicked(msg); i >= 0 {
+			if ModelType(i) == m.modelType {
+				return nil
+			}
+			return m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyTab})
+		}
 		if k, ok := m.pointer.update(m.list, msg); ok {
 			return m.HandleMsg(k)
 		}
@@ -266,7 +275,8 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 
 // Hover implements [HoverDialog].
 func (m *Models) Hover(x, y int) bool {
-	return m.pointer.hover(m.list, x, y)
+	radio := m.radios.hover(x, y, int(m.modelType))
+	return m.pointer.hover(m.list, x, y) || radio
 }
 
 // Cursor returns the cursor for the dialog.
@@ -287,21 +297,15 @@ func (m *Models) modelTypeRadioView(width int) string {
 
 func (m *Models) renderModelTypeRadio(largeLabel, smallLabel string) string {
 	t := m.com.Styles
-	textStyle := t.Radio.Label
-	largeRadioStyle := t.Radio.Off
-	smallRadioStyle := t.Radio.Off
-	if m.modelType == ModelTypeLarge {
-		largeRadioStyle = t.Radio.On
-	} else {
-		smallRadioStyle = t.Radio.On
+	views := []string{largeLabel, smallLabel}
+	for i, label := range views {
+		bullet := t.Radio.Off
+		if ModelType(i) == m.modelType {
+			bullet = t.Radio.On
+		}
+		views[i] = bullet.Padding(0, 1).Render() + t.Radio.Label.Render(label)
 	}
-
-	largeRadio := largeRadioStyle.Padding(0, 1).Render()
-	smallRadio := smallRadioStyle.Padding(0, 1).Render()
-
-	return fmt.Sprintf("%s%s  %s%s",
-		largeRadio, textStyle.Render(largeLabel),
-		smallRadio, textStyle.Render(smallLabel))
+	return m.radios.render(views, int(m.modelType), "  ", t.Dialog.HoverItem)
 }
 
 // basePlaceholder returns the untruncated input placeholder.
@@ -341,6 +345,7 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	cur := m.Cursor()
 	view := f.Render()
 	m.pointer.place(f, area, view)
+	m.radios.place(f.RenderContext, m.pointer.box, !m.isOnboarding)
 
 	if m.isOnboarding {
 		cur = adjustOnboardingInputCursor(t, cur)

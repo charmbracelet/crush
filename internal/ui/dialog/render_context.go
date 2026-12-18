@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"image"
 	"image/color"
 	"slices"
 	"strings"
@@ -77,20 +78,10 @@ func (rc *RenderContext) Render() string {
 	var parts []string
 
 	if len(rc.Title) > 0 {
-		contentWidth := rc.Width - dialogStyle.GetHorizontalFrameSize() -
-			titleStyle.GetHorizontalFrameSize()
-		titleInfo := rc.TitleInfo
-		titleInfoWidth := lipgloss.Width(titleInfo)
-		// Drop the title info entirely when it can't sit beside the title
-		// text with at least a one-cell gap. Title info is often styled
-		// (e.g. radio toggles with backgrounds and padding); truncating it
-		// mid-segment leaves broken colored fragments, so hide it instead.
-		if titleInfoWidth > 0 && lipgloss.Width(rc.Title)+1+titleInfoWidth > contentWidth {
-			titleInfo = ""
-			titleInfoWidth = 0
-		}
+		contentWidth := rc.titleWidth()
+		titleInfo := rc.titleInfo()
 		title := common.DialogTitle(rc.Styles, rc.Title,
-			max(0, contentWidth-titleInfoWidth), rc.TitleGradientFromColor, rc.TitleGradientToColor)
+			max(0, contentWidth-lipgloss.Width(titleInfo)), rc.TitleGradientFromColor, rc.TitleGradientToColor)
 		if len(titleInfo) > 0 {
 			title += titleInfo
 		}
@@ -125,6 +116,41 @@ func (rc *RenderContext) Render() string {
 		return content
 	}
 	return dialogStyle.Render(content)
+}
+
+// titleWidth is the width of the title line inside the frame.
+func (rc *RenderContext) titleWidth() int {
+	return rc.Width - rc.ViewStyle.GetHorizontalFrameSize() - rc.TitleStyle.GetHorizontalFrameSize()
+}
+
+// titleInfo is the title info as drawn: all of it, or none when it can't
+// sit beside the title text with at least a one-cell gap. Title info is
+// often styled (e.g. radio toggles with backgrounds and padding);
+// truncating it mid-segment leaves broken colored fragments, so it is
+// hidden instead.
+func (rc *RenderContext) titleInfo() string {
+	if w := lipgloss.Width(rc.TitleInfo); w > 0 && lipgloss.Width(rc.Title)+1+w > rc.titleWidth() {
+		return ""
+	}
+	return rc.TitleInfo
+}
+
+// titleInfoEnd returns the cell just past the title info on the screen,
+// the dialog drawn in box, or false when there is none drawn.
+func (rc *RenderContext) titleInfoEnd(box image.Rectangle) (image.Point, bool) {
+	if rc.Title == "" || rc.titleInfo() == "" {
+		return image.Point{}, false
+	}
+	v, ts := rc.ViewStyle, rc.TitleStyle
+	if rc.IsOnboarding {
+		v = lipgloss.NewStyle()
+	}
+	return image.Pt(
+		box.Min.X+v.GetMarginLeft()+v.GetBorderLeftSize()+v.GetPaddingLeft()+
+			ts.GetMarginLeft()+ts.GetBorderLeftSize()+ts.GetPaddingLeft()+rc.titleWidth(),
+		box.Min.Y+v.GetMarginTop()+v.GetBorderTopSize()+v.GetPaddingTop()+
+			ts.GetMarginTop()+ts.GetBorderTopSize()+ts.GetPaddingTop(),
+	), true
 }
 
 // ChromeHeight is the height Render adds around one more body part: title, gaps, parts so far, help and frame.

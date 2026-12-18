@@ -29,6 +29,10 @@ func (w *modelsTestWorkspace) Config() *config.Config {
 	return w.cfg
 }
 
+func (w *modelsTestWorkspace) KnownProviders() ([]catwalk.Provider, error) {
+	return nil, nil
+}
+
 // newModelsTestDialog builds a Models dialog without touching the
 // provider catalog: groups are injected directly, so tests control both
 // the provider order (Hyper first) and the preselected model.

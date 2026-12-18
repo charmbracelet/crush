@@ -158,6 +158,10 @@ type SessionAgentCall struct {
 	OnAuthRefresh func(ctx context.Context, err *fantasy.ProviderError) error
 	// continuation is set when Crush queued this call again on its own.
 	continuation continuation
+	// managed carries the call's managed-credential state (the model each
+	// attempt used, and how its 401s were handled); nil when the provider
+	// is not managed.
+	managed *managedCall
 }
 
 // filterToolsForChannel scopes the tool list for a turn. A channel-originated
@@ -220,6 +224,9 @@ type Model struct {
 	// OAuth is true when the provider signs in by OAuth, so a rejected
 	// credential calls for a new sign-in rather than a config change.
 	OAuth bool
+	// Managed is true when the provider's credential is owned by an
+	// external process, which is asked for a new one instead of the user.
+	Managed bool
 	// ProviderName is the provider's display name, such as "GitHub Copilot".
 	ProviderName string
 	// SystemPromptPrefix is the provider's configured system prompt prefix.
@@ -229,6 +236,10 @@ type Model struct {
 	SessionAffinityHeader string
 	// build is the shared build this model came from; nil for test doubles.
 	build *sharedBuild
+	// cred is the managed credential this build presents, when Managed.
+	// It is part of the build, so a 401 is always judged against the
+	// token the failing attempt actually sent.
+	cred config.ManagedCredential
 }
 
 // activeCancel wraps a context.CancelFunc with a unique pointer identity.
@@ -839,6 +850,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		ctx = redact.WithEnabled(ctx, a.cfg.Config().Options.SecretsRedacted())
 	}
 	call.Attachments = hideAttachmentSecrets(ctx, call.Attachments)
+	ctx = withManagedCall(ctx, call.managed)
 
 	// genCtx/cancel are the run context and its cancel func, created under
 	// the per-session dispatch mutex below so a concurrent Cancel can observe
@@ -1263,7 +1275,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			return a.messages.Update(ctx, *currentAssistant)
 		},
 		OnRetry: func(err *fantasy.ProviderError, delay time.Duration) {
-			slog.Warn("Provider request failed, retrying", providerRetryLogFields(err, delay)...)
+			slog.Warn("Provider request failed, retrying",
+				providerRetryLogFields(managedCallFrom(genCtx).redactProviderError(err), delay)...)
 			// Reset streamed content so the retried response doesn't
 			// concatenate with partial content from the failed attempt.
 			// On the final attempt (no more retries), any partial content
@@ -1278,7 +1291,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			slog.Info("ModelProvider called",
 				"provider", largeModel.ModelCfg.Provider,
 				"model", largeModel.ModelCfg.Model)
-			return largeModel.latest()
+			return a.attemptModel(genCtx, largeModel)
 		},
 		OnToolCall: func(tc fantasy.ToolCallContent) error {
 			input, wasSanitized := sanitizeToolInput(tc.ToolName, tc.ToolCallID, tc.Input)
@@ -1446,6 +1459,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		}
 	}
 
+	err = mapManagedErr(ctx, err, largeModel)
 	if err != nil {
 		isCancelErr := errors.Is(err, context.Canceled)
 		slog.Info("Agent stream returned error",
@@ -1906,7 +1920,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		ProviderOptions: withoutAnthropicThinking(opts),
 		OnAuthRefresh:   onAuthRefresh,
 		ModelProvider: func() fantasy.LanguageModel {
-			return largeModel.latest()
+			return a.attemptModel(genCtx, largeModel)
 		},
 		PrepareStep: func(callContext context.Context, options fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
 			prepared.Messages = options.Messages
@@ -1948,6 +1962,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 			deleteErr := a.messages.Delete(ctx, summaryMessage.ID)
 			return compaction.Preview{}, deleteErr
 		}
+		err = mapManagedErr(ctx, err, largeModel)
 		// Mark the summary message as finished with an error so the UI
 		// stops spinning.
 		summaryMessage.AddFinish(message.FinishReasonError, "Summarization Error", err.Error())
@@ -2854,6 +2869,7 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 			break
 		}
 		if err != nil {
+			err = mapManagedModelErr(err, attempt.model)
 			slog.Error("Error generating title with "+attempt.name+" model; trying next", "err", err)
 		} else {
 			slog.Error("Title generation hit token limit with " + attempt.name + " model; trying next")

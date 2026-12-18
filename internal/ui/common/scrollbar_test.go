@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -41,9 +42,9 @@ func TestScrollBarDrag(t *testing.T) {
 	require.True(t, b.Dragging())
 	require.Equal(t, 90, b.Drag(9), "a drag to the end of the track shows the end")
 	require.Equal(t, 0, b.Drag(-3), "a drag past the top shows the start")
-	require.True(t, b.Release(false))
+	require.True(t, b.Release(tea.MouseLeft, false))
 	require.False(t, b.Dragging())
-	require.False(t, b.Release(false), "no drag is left to end")
+	require.False(t, b.Release(tea.MouseLeft, false), "no drag is left to end")
 	require.NotZero(t, b.Press(9, 0, 100, 10), "a press on the track below the thumb scrolls down")
 }
 
@@ -110,6 +111,6 @@ func TestScrollBarView(t *testing.T) {
 	b.Press(4, 40, 200, 20)
 	require.Equal(t, track(4)+"██"+track(14), column(&b))
 	require.Equal(t, hovered, thumb(&b), "a dragged thumb is drawn as under the pointer, not in the accent")
-	b.Release(false)
+	b.Release(tea.MouseLeft, false)
 	require.Equal(t, track(4)+"┃┃"+track(14), column(&b), "let go off the bar")
 }

@@ -1938,14 +1938,21 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseReleaseMsg:
-		if m.chat.ReleaseScrollbar(msg.X-m.layout.main.Min.X, msg.Y-m.layout.main.Min.Y) ||
-			m.releaseSidebarScrollbar(msg.X, msg.Y) || m.releaseCompletionsScrollbar(msg.X, msg.Y) {
+		if m.chat.ReleaseScrollbar(msg.Button, msg.X-m.layout.main.Min.X, msg.Y-m.layout.main.Min.Y) ||
+			m.releaseSidebarScrollbar(msg.Button, msg.X, msg.Y) || m.releaseCompletionsScrollbar(msg.Button, msg.X, msg.Y) {
 			break
 		}
 		// Pass mouse events to the docked terminal when they land in its
 		// panel; everything else goes to the view behind it.
 		if m.terminalTakesMouse(image.Pt(msg.X, msg.Y), false) {
 			return m, tea.Batch(append(cmds, m.handleTerminalMsg(msg))...)
+		}
+
+		// Only the left button presses what is beneath, so the release of
+		// another ends no selection; older mouse encodings name no button
+		// on any release.
+		if msg.Button != tea.MouseLeft && msg.Button != tea.MouseNone {
+			break
 		}
 
 		if m.activeInline != nil {
@@ -6266,9 +6273,10 @@ func (m *UI) dragCompletionsScrollbar(y int) bool {
 }
 
 // releaseCompletionsScrollbar ends a drag of the completions popup's thumb
-// with the pointer at x, y, and reports whether one was going on.
-func (m *UI) releaseCompletionsScrollbar(x, y int) bool {
-	return m.completionsOpen && m.completions.Release(m.completionsPoint(x, y))
+// on a release of button at x, y, and reports whether it ended one.
+func (m *UI) releaseCompletionsScrollbar(button tea.MouseButton, x, y int) bool {
+	x, y = m.completionsPoint(x, y)
+	return m.completionsOpen && m.completions.Release(button, x, y)
 }
 
 // completionsPoint returns x, y relative to the completions popup, or -1, -1

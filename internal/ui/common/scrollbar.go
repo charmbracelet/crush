@@ -4,6 +4,7 @@ import (
 	"image/color"
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 )
 
@@ -139,9 +140,14 @@ func (b *ScrollBar) Place(top, total, height int) {
 // Dragging reports whether a drag is going on.
 func (b *ScrollBar) Dragging() bool { return b.drag }
 
-// Release ends the drag, with the bar lit while on is set, and reports
-// whether a drag was going on.
-func (b *ScrollBar) Release(on bool) bool {
+// Release ends the drag on a release of button, with the bar lit while on
+// is set, and reports whether it ended one. Only the left button drags, so
+// a release of another leaves the drag going; one that names no button, as
+// older mouse encodings send for every button, ends it.
+func (b *ScrollBar) Release(button tea.MouseButton, on bool) bool {
+	if button != tea.MouseLeft && button != tea.MouseNone {
+		return false
+	}
 	was := b.drag
 	b.drag, b.hover = false, on
 	return was

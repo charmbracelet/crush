@@ -13,6 +13,7 @@ import (
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/diff"
 	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/lsp"
@@ -257,6 +258,14 @@ func TestReplaceSymbolAsksAndWrites(t *testing.T) {
 	content, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, "Bar\nrest\n", string(content))
+
+	// The result keeps the diff, not the whole file before and after.
+	var meta ReplaceSymbolResponseMetadata
+	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+	want, _, _ := diff.GenerateDiff("Foo\nrest\n", "Bar\nrest\n", "/main.fake")
+	require.Equal(t, want, meta.Diff)
+	require.Empty(t, meta.OldContent)
+	require.Empty(t, meta.NewContent)
 }
 
 func TestReplaceSymbolActions(t *testing.T) {

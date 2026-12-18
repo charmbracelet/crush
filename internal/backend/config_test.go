@@ -52,7 +52,11 @@ func newPublishingWorkspace(t *testing.T) (*Backend, *Workspace, <-chan pubsub.E
 	dataDir := t.TempDir()
 
 	b := New(context.Background(), nil, "", func() {})
-	b.SetCreateGrace(2 * time.Second)
+	// The workspace has no event stream attached, so only the create hold
+	// keeps it alive; when the hold expires the workspace is torn down and
+	// its event channel closes. Hold it for the whole test, however slow
+	// the runner: drainBackend releases it at cleanup.
+	b.SetCreateGrace(time.Hour)
 	t.Cleanup(func() { drainBackend(t, b) })
 
 	cid := uuid.New().String()

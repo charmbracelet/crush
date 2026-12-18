@@ -278,6 +278,18 @@ func Note(ctx context.Context, s string) string {
 
 const notePrefix = "[Crush hid "
 
+// StripNote removes the note Note puts in front of s, for showing the user
+// a tool result the model saw.
+func StripNote(s string) string {
+	if !strings.HasPrefix(s, notePrefix) {
+		return s
+	}
+	if _, rest, ok := strings.Cut(s, "]\n\n"); ok {
+		return rest
+	}
+	return s
+}
+
 // windowSlack is how much more than asked Window hides, so the window still
 // covers the limit once placeholders shorter than their secrets pull the
 // text after them in. Windows end on line breaks: no secret but a private

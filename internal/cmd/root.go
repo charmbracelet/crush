@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -110,6 +111,11 @@ var rootCmd = &cobra.Command{
 	Short: "A terminal-first AI assistant for software development",
 	Long:  "A glamorous, terminal-first AI assistant for software development and adjacent tasks",
 	PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+		// The root command without a terminal only prints a hint and exits.
+		// cmd.Root() stands in for rootCmd, which can't refer to itself.
+		if cmd == serverCmd || cmd == cmd.Root() && hasTerminal(term.IsTerminal, os.Stdin.Fd(), os.Stdout.Fd()) {
+			setSoftMemoryLimit(os.Getenv, debug.SetMemoryLimit, trackMemoryLimit)
+		}
 		if clean, _ := cmd.Flags().GetBool("clean"); clean {
 			if err := startClean(); err != nil {
 				return err

@@ -218,7 +218,7 @@ func TestSubagentToolsRunHooks(t *testing.T) {
 		coord := newTestCoordinator(t, env, "test-provider", config.ProviderConfig{})
 		coord.hookRunner = newRunner(t, `echo "blocked" >&2; exit 2`)
 
-		agentTools := coord.fetchSubagentTools(t.TempDir(), nil, []string{"view", "grep", "glob"})
+		agentTools := coord.fetchSubagentTools(t.TempDir(), nil, []string{"view", "grep", "glob"}, Model{})
 		requireAllHooked(t, agentTools)
 
 		resp, err := agentTools[0].Run(t.Context(), fantasy.ToolCall{ID: "call-1", Name: agentTools[0].Info().Name, Input: `{}`})

@@ -83,7 +83,7 @@ func TestFetchSubagentWebFetchFollowsAllowedReaders(t *testing.T) {
 		t.Helper()
 		tmpDir := t.TempDir()
 		var webFetch fantasy.AgentTool
-		for _, tool := range coord.fetchSubagentTools(tmpDir, server.Client(), allowed) {
+		for _, tool := range coord.fetchSubagentTools(tmpDir, server.Client(), allowed, Model{}) {
 			if tool.Info().Name == tools.WebFetchToolName {
 				webFetch = tool
 			}
@@ -119,4 +119,17 @@ func TestFetchSubagentWebFetchFollowsAllowedReaders(t *testing.T) {
 		require.Contains(t, content, "Use the view and grep tools to analyze this file.")
 		require.Contains(t, webFetch.Info().Description, "saved to a temp file for view and grep.")
 	})
+}
+
+// A fetch subagent reads the MCP server states at the start of its turn, so
+// building one without the coordinator's manager crashed the run.
+func TestFetchSubAgentCarriesMCPManager(t *testing.T) {
+	t.Parallel()
+
+	env := testEnv(t)
+	coord := newTestCoordinator(t, env, "test-provider", config.ProviderConfig{})
+
+	agent, ok := coord.fetchSubAgent("prompt", nil).(*sessionAgent)
+	require.True(t, ok)
+	require.Same(t, coord.mcp, agent.mcp)
 }

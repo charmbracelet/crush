@@ -131,19 +131,16 @@ func modelIDList(models []catwalk.Model) string {
 	return list
 }
 
-// dispatchModelCatalog is appended to the dispatch tool's description; empty when nothing is usable.
-// It cannot name the caller's model: one tool serves every session.
+// dispatchModelCatalog lists the providers a subagent can run on and their
+// models, one line each; empty when nothing is usable.
 func dispatchModelCatalog(cfg *config.Config) string {
-	var b strings.Builder
+	var lines []string
 	for _, p := range usableProviders(cfg) {
 		if models := p.UsableModels(); len(models) > 0 {
-			fmt.Fprintf(&b, "\n- `%s`: %s", p.ID, modelIDList(models))
+			lines = append(lines, fmt.Sprintf("- `%s`: %s", p.ID, modelIDList(models)))
 		}
 	}
-	if b.Len() == 0 {
-		return ""
-	}
-	return "\n\nModels available to `model`, by `provider`:\n" + b.String()
+	return strings.Join(lines, "\n")
 }
 
 // modelDisplayName names a model as provider/model.

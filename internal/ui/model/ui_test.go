@@ -2,17 +2,22 @@ package model
 
 import (
 	"context"
+	"errors"
 	"image"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/v3/pkg/catwalk"
+	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/question"
@@ -1420,4 +1425,207 @@ func TestModalWheelPrecedesInlineEditor(t *testing.T) {
 	u.Update(wheel)
 	require.NotEqual(t, inlineBefore, draw(f), "closing the modal restores inline wheel input")
 	require.Equal(t, offset, u.chat.Offset(), "neither editor scrolls the conversation")
+}
+
+// errSessionGone is the error a failing session load reports.
+var errSessionGone = errors.New("session not found")
+
+// sessionLoadWorkspace counts session reads and fails those in failing.
+// Like the real workspace, it stops once the load's context is cancelled.
+type sessionLoadWorkspace struct {
+	workspace.Workspace
+
+	transcripts map[string][]message.Message
+	failing     map[string]bool
+
+	mu    sync.Mutex
+	loads map[string]int
+}
+
+func (w *sessionLoadWorkspace) GetSession(ctx context.Context, id string) (session.Session, error) {
+	w.mu.Lock()
+	if w.loads == nil {
+		w.loads = make(map[string]int)
+	}
+	w.loads[id]++
+	w.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return session.Session{}, err
+	}
+	if w.failing[id] {
+		return session.Session{}, errSessionGone
+	}
+	return session.Session{ID: id}, nil
+}
+
+// loadsOf returns how many times the session id was read.
+func (w *sessionLoadWorkspace) loadsOf(id string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.loads[id]
+}
+
+func (w *sessionLoadWorkspace) ListMessages(ctx context.Context, id string) ([]message.Message, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return w.transcripts[id], nil
+}
+
+func (w *sessionLoadWorkspace) CreateAgentToolSessionID(messageID, toolCallID string) string {
+	return messageID + "$$" + toolCallID
+}
+
+func (w *sessionLoadWorkspace) ListSessionHistory(context.Context, string) ([]history.File, error) {
+	return nil, nil
+}
+
+func (w *sessionLoadWorkspace) FileTrackerListReadFiles(context.Context, string) ([]string, error) {
+	return nil, nil
+}
+
+func (w *sessionLoadWorkspace) SkillsDisabled(context.Context) ([]string, error) { return nil, nil }
+func (w *sessionLoadWorkspace) SkillsEnabled(context.Context) ([]string, error)  { return nil, nil }
+func (w *sessionLoadWorkspace) SetCurrentSession(context.Context, string) error  { return nil }
+
+// newSessionLoadUI returns a chat UI whose session "open" has a nested
+// agent transcript and whose session "gone" fails to load.
+func newSessionLoadUI() (*UI, *sessionLoadWorkspace) {
+	ws := &sessionLoadWorkspace{
+		Workspace: &testWorkspace{cfg: &config.Config{Options: &config.Options{}}},
+		transcripts: map[string][]message.Message{
+			"open":   {assistantWithCalls("m1", toolCall("a1", agent.AgentToolName, `{"prompt":"look"}`))},
+			"m1$$a1": {assistantWithCalls("n1", toolCall("v1", tools.ViewToolName, `{"file_path":"a.go"}`))},
+		},
+		failing: map[string]bool{"gone": true},
+	}
+	m := newTestUI()
+	m.com.Workspace = ws
+	return m, ws
+}
+
+// chooseSession picks session id in the sessions dialog.
+func chooseSession(m *UI, id string) tea.Cmd {
+	return m.handleDialogAction(dialog.ActionSelectSession{Session: session.Session{ID: id}})
+}
+
+// deliverSessionLoad passes the session load messages in msgs to Update.
+func deliverSessionLoad(m *UI, msgs []tea.Msg) tea.Cmd {
+	var cmds []tea.Cmd
+	for _, msg := range msgs {
+		switch msg.(type) {
+		case loadSessionMsg, sessionLoadFailedMsg, nestedTranscriptsMsg:
+			_, cmd := m.Update(msg)
+			cmds = append(cmds, cmd)
+		}
+	}
+	return tea.Batch(cmds...)
+}
+
+// reportedErrors returns the text of every error msgs report.
+func reportedErrors(msgs []tea.Msg) []string {
+	var errs []string
+	for _, msg := range msgs {
+		if info, ok := msg.(util.InfoMsg); ok && info.Type == util.InfoTypeError {
+			errs = append(errs, info.Msg)
+		}
+	}
+	return errs
+}
+
+// nestedToolCount returns how many nested tools agent call a1 shows.
+func nestedToolCount(t *testing.T, m *UI) int {
+	t.Helper()
+	item, ok := m.chat.MessageItem("a1").(*chat.AgentToolMessageItem)
+	require.True(t, ok)
+	return len(item.NestedTools())
+}
+
+func TestChoosingTheOpenSessionDoesNotReloadIt(t *testing.T) {
+	t.Parallel()
+
+	m, ws := newSessionLoadUI()
+
+	// The open session is on screen while its nested transcripts are read.
+	nested := runCmdSync(deliverSessionLoad(m, runCmdSync(chooseSession(m, "open"))))
+	require.Equal(t, "open", m.currentSessionID())
+	require.Equal(t, 1, ws.loadsOf("open"))
+
+	runCmdSync(chooseSession(m, "open"))
+	require.Equal(t, 1, ws.loadsOf("open"), "nested transcripts loading must not reload the open session")
+	runCmdSync(deliverSessionLoad(m, nested))
+	require.Equal(t, 1, nestedToolCount(t, m), "the nested transcripts still land")
+
+	runCmdSync(chooseSession(m, "open"))
+	require.Equal(t, 1, ws.loadsOf("open"), "choosing the open session must not reload it")
+
+	other := runCmdSync(chooseSession(m, "other"))
+	require.Equal(t, 1, ws.loadsOf("other"), "choosing another session must load it")
+
+	// Only a newer load stops the pending "other" load from landing.
+	reopen := runCmdSync(chooseSession(m, "open"))
+	require.Equal(t, 2, ws.loadsOf("open"), "choosing the open session while another loads must load it")
+	runCmdSync(deliverSessionLoad(m, append(reopen, other...)))
+	require.Equal(t, "open", m.currentSessionID(), "the other session must not land over the open one")
+
+	// See TestChoosingTheOpenSessionAfterAFailedSwitchRestoresIt for why.
+	runCmdSync(deliverSessionLoad(m, runCmdSync(chooseSession(m, "gone"))))
+	runCmdSync(chooseSession(m, "open"))
+	require.Equal(t, 3, ws.loadsOf("open"), "a failed load must leave the open session to be loaded again")
+}
+
+func TestChoosingTheOpenSessionAfterAFailedSwitchRestoresIt(t *testing.T) {
+	t.Parallel()
+
+	m, _ := newSessionLoadUI()
+
+	nested := runCmdSync(deliverSessionLoad(m, runCmdSync(chooseSession(m, "open"))))
+	failed := runCmdSync(chooseSession(m, "gone"))
+	runCmdSync(deliverSessionLoad(m, nested))
+	require.Zero(t, nestedToolCount(t, m), "the switch drops the nested transcripts")
+
+	errs := reportedErrors(runCmdSync(deliverSessionLoad(m, failed)))
+	require.Equal(t, []string{errSessionGone.Error()}, errs, "a failed load reports its error")
+	require.Equal(t, "open", m.currentSessionID())
+
+	nested = runCmdSync(deliverSessionLoad(m, runCmdSync(chooseSession(m, "open"))))
+	runCmdSync(deliverSessionLoad(m, nested))
+	require.Equal(t, 1, nestedToolCount(t, m), "choosing the open session again shows its nested tools")
+}
+
+func TestChoosingTheOpenSessionAfterAFailedSwitchBringsBackItsTerminal(t *testing.T) {
+	needsPOSIXShell(t)
+
+	u, term := newAttachedTerminalUI(t)
+	u.header = newHeader(u.com)
+	u.com.Workspace = &sessionLoadWorkspace{
+		Workspace: u.com.Workspace,
+		failing:   map[string]bool{"sess-B": true},
+	}
+
+	// Update's commands are not run because the panel watcher would block.
+	deliverSessionLoad(u, runCmdSync(chooseSession(u, "sess-A")))
+	deliverSessionLoad(u, runCmdSync(chooseSession(u, "sess-B")))
+	require.Equal(t, "sess-A", u.currentSessionID())
+	require.Nil(t, u.activeTerminal, "the switch hides the panel")
+
+	deliverSessionLoad(u, runCmdSync(chooseSession(u, "sess-A")))
+	require.NotNil(t, u.activeTerminal, "choosing the open session again brings its panel back")
+	require.Same(t, term, u.activeTerminal.session)
+}
+
+func TestAFailureOfASupersededSessionLoadIsDropped(t *testing.T) {
+	t.Parallel()
+
+	m, _ := newSessionLoadUI()
+
+	failed := runCmdSync(chooseSession(m, "gone"))
+	// The newer load has read nothing yet when the failure arrives.
+	load := chooseSession(m, "other")
+
+	errs := reportedErrors(runCmdSync(deliverSessionLoad(m, failed)))
+	require.Empty(t, errs, "a superseded load must not report its error")
+
+	runCmdSync(deliverSessionLoad(m, runCmdSync(load)))
+	require.Equal(t, "other", m.currentSessionID(), "a superseded failure must not stop the newer load")
 }

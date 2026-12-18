@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"image"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -104,6 +105,30 @@ func (m *UI) sidebarFilesSection(cwd string, width int) string {
 	return section
 }
 
+// sidebarSkillsSection returns the sidebar's skills section, rendering it
+// only when the skill list or width changed. It lists every skill, built-in
+// ones included, so it is the costliest section to rebuild per frame.
+func (m *UI) sidebarSkillsSection(width int) string {
+	items := m.skillStatusItems()
+	if m.skillsSection == "" || m.skillsSectionWidth != width {
+		m.skillsSection = m.skillsInfo(width, len(items), true)
+		m.skillsSectionWidth = width
+	}
+	return m.skillsSection
+}
+
+// sidebarMemo holds what the sidebar was last joined and clipped from, and
+// the results, so frames that change none of it reuse them.
+type sidebarMemo struct {
+	// sections are the sections sidebarContent was joined from.
+	sections []string
+	// logoOut and contentOut are the clipped logo and content drawn for the
+	// inputs beside them.
+	logo, content         string
+	offset, width, height int
+	logoOut, contentOut   string
+}
+
 // updateSidebarScrollState renders the sidebar content and computes scroll
 // state (scrollability, max offset, clamp) before drawing. This keeps all
 // state mutation in the update path rather than in the draw function.
@@ -140,7 +165,7 @@ func (m *UI) updateSidebarScrollState() {
 	// Render all items without truncation; virtual scrolling handles overflow.
 	lspSection := m.lspInfo(contentWidth, len(m.lspStates), true)
 	mcpSection := m.mcpInfo(contentWidth, mcpCount(m.com.Config().MCP.Sorted(), m.mcpStates), true)
-	skillsSection := m.skillsInfo(contentWidth, len(m.skillStatusItems()), true)
+	skillsSection := m.sidebarSkillsSection(contentWidth)
 	channels := m.channelStatusItems()
 	filesSection := m.sidebarFilesSection(m.com.Workspace.WorkingDir(), contentWidth)
 
@@ -176,7 +201,13 @@ func (m *UI) updateSidebarScrollState() {
 	if len(channels) > 0 {
 		sections = append(sections, "", m.channelsInfo(channels, contentWidth, len(channels), true))
 	}
-	content := lipgloss.JoinVertical(lipgloss.Left, sections...)
+	// Sections rarely change between frames, and joining them pads every
+	// line to the widest one.
+	content := m.sidebarContent
+	if !slices.Equal(sections, m.sidebarMemo.sections) {
+		content = lipgloss.JoinVertical(lipgloss.Left, sections...)
+		m.sidebarMemo.sections = sections
+	}
 
 	totalLines := strings.Count(content, "\n") + 1
 	m.sidebarContent = content
@@ -213,37 +244,42 @@ func (m *UI) drawSidebar(scr uv.Screen, area uv.Rectangle) {
 	contentHeight := m.sidebarContentHeight
 	totalLines := m.sidebarTotalLines
 
+	logoHeight := lipgloss.Height(sidebarLogo)
 	var logoRect, contentRect image.Rectangle
 	layout.Vertical(
-		layout.Len(lipgloss.Height(sidebarLogo)),
+		layout.Len(logoHeight),
 		layout.Fill(1),
 	).Split(area).Assign(&logoRect, &contentRect)
-
-	// Slice visible lines.
-	end := min(m.sidebarOffset+contentHeight, totalLines)
-	lines := strings.Split(m.sidebarContent, "\n")
-	visibleLines := lines[m.sidebarOffset:end]
-	visibleStr := strings.Join(visibleLines, "\n")
 
 	// Determine scrollbar visibility: always visible when focused, otherwise
 	// auto-hide.
 	scrollbarVisible := totalLines > contentHeight && (m.sidebarScrollbarVisible || m.focus == uiFocusSidebar)
 
-	// Draw the fixed logo.
-	uv.NewStyledString(
-		lipgloss.NewStyle().
+	// Clipping the logo and the visible content restyles every line, so it
+	// is redone only when what is drawn changed.
+	c := &m.sidebarMemo
+	if c.logo != sidebarLogo || c.content != m.sidebarContent || c.offset != m.sidebarOffset ||
+		c.width != contentWidth || c.height != contentHeight {
+		end := min(m.sidebarOffset+contentHeight, totalLines)
+		lines := strings.Split(m.sidebarContent, "\n")
+		visibleStr := strings.Join(lines[m.sidebarOffset:end], "\n")
+		c.logo, c.content, c.offset = sidebarLogo, m.sidebarContent, m.sidebarOffset
+		c.width, c.height = contentWidth, contentHeight
+		c.logoOut = lipgloss.NewStyle().
 			MaxWidth(contentWidth).
-			MaxHeight(lipgloss.Height(sidebarLogo)).
-			Render(sidebarLogo),
-	).Draw(scr, logoRect)
-
-	// Draw the visible content in the scrollable area.
-	uv.NewStyledString(
-		lipgloss.NewStyle().
+			MaxHeight(logoHeight).
+			Render(sidebarLogo)
+		c.contentOut = lipgloss.NewStyle().
 			MaxWidth(contentWidth).
 			MaxHeight(contentHeight).
-			Render(visibleStr),
-	).Draw(scr, contentRect)
+			Render(visibleStr)
+	}
+
+	// Draw the fixed logo.
+	uv.NewStyledString(c.logoOut).Draw(scr, logoRect)
+
+	// Draw the visible content in the scrollable area.
+	uv.NewStyledString(c.contentOut).Draw(scr, contentRect)
 
 	// Draw scrollbar in the reserved column.
 	if scrollbarVisible {

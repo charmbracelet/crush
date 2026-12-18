@@ -96,11 +96,13 @@ func (q *Queries) DeleteSessionMessages(ctx context.Context, sessionID string) e
 const getLastAssistantMessageBySession = `-- name: GetLastAssistantMessageBySession :one
 SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings, model_name, prism_model_effort_id, prism_model_effort_name
 FROM messages
-WHERE session_id = ? AND role = 'assistant' AND is_summary_message = 0
+WHERE session_id = ? AND +role = 'assistant' AND is_summary_message = 0
 ORDER BY created_at DESC
 LIMIT 1
 `
 
+// The unary + keeps SQLite off idx_messages_role_created_at, which would
+// walk every assistant message in the database to find this session's.
 func (q *Queries) GetLastAssistantMessageBySession(ctx context.Context, sessionID string) (Message, error) {
 	row := q.queryRow(ctx, q.getLastAssistantMessageBySessionStmt, getLastAssistantMessageBySession, sessionID)
 	var i Message
@@ -320,12 +322,13 @@ func (q *Queries) ListMessagesBySessionFromSummary(ctx context.Context, arg List
 const listUserMessagesBySession = `-- name: ListUserMessagesBySession :many
 SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings, model_name, prism_model_effort_id, prism_model_effort_name
 FROM messages
-WHERE session_id = ? AND role = 'user'
+WHERE session_id = ? AND +role = 'user'
 ORDER BY created_at DESC
 LIMIT 200
 `
 
-// Backs prompt history, which steps back one entry at a time.
+// Backs prompt history, which steps back one entry at a time. The unary +
+// keeps SQLite on the session index; see GetLastAssistantMessageBySession.
 func (q *Queries) ListUserMessagesBySession(ctx context.Context, sessionID string) ([]Message, error) {
 	rows, err := q.query(ctx, q.listUserMessagesBySessionStmt, listUserMessagesBySession, sessionID)
 	if err != nil {

@@ -3,11 +3,11 @@ package tools
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	_ "embed"
 	"errors"
 	"fmt"
-	"html/template"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"text/template"
 	"unicode/utf8"
 
 	"charm.land/fantasy"
@@ -49,17 +50,17 @@ type viewDescriptionData struct {
 	MaxViewSizeKB    int
 }
 
-func viewDescription() string {
+func viewDescription(readLimit int) string {
 	return renderTemplate(viewDescriptionTpl, viewDescriptionData{
-		DefaultReadLimit: DefaultReadLimit,
+		DefaultReadLimit: readLimit,
 		MaxViewSizeKB:    MaxViewSize / 1024,
 	})
 }
 
 type ViewParams struct {
-	FilePath string `json:"file_path" description:"The path to the file to read"`
-	Offset   int    `json:"offset,omitempty" description:"The line number to start reading from (0-based)"`
-	Limit    int    `json:"limit,omitempty" description:"The number of lines to read (defaults to 200)"`
+	FilePath string `json:"file_path"`
+	Offset   int    `json:"offset,omitempty" description:"0-based start line"`
+	Limit    int    `json:"limit,omitempty"`
 }
 
 type ViewPermissionsParams struct {
@@ -77,10 +78,12 @@ const (
 
 type ViewResponseMetadata struct {
 	FilePath            string           `json:"file_path"`
-	Content             string           `json:"content"`
 	ResourceType        ViewResourceType `json:"resource_type,omitempty"`
 	ResourceName        string           `json:"resource_name,omitempty"`
 	ResourceDescription string           `json:"resource_description,omitempty"`
+	// Content is set only in sessions saved before the file text was kept
+	// once, in the result content; use ViewFileContent to read it.
+	Content string `json:"content,omitempty"`
 }
 
 const (
@@ -99,18 +102,22 @@ func (e contentTooLargeError) Error() string {
 	return fmt.Sprintf("content section is too large (%d bytes). Maximum size is %d bytes", e.Size, e.Max)
 }
 
+// NewViewTool returns the view tool. readLimit is how many lines a read
+// without a limit returns; zero means DefaultReadLimit.
 func NewViewTool(
 	lspManager *lsp.Manager,
 	permissions permission.Service,
 	filetracker filetracker.Service,
 	skillTracker *skills.Tracker,
 	workingDir string,
+	readLimit int,
 	skillsRoots ...string,
 ) fantasy.AgentTool {
 	root := fsext.NewRoot(workingDir)
+	readLimit = cmp.Or(readLimit, DefaultReadLimit)
 	return fantasy.NewAgentTool(
 		ViewToolName,
-		viewDescription(),
+		viewDescription(readLimit),
 		func(ctx context.Context, params ViewParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.FilePath == "" {
 				return fantasy.NewTextErrorResponse("file_path is required"), nil
@@ -200,7 +207,7 @@ func NewViewTool(
 				if isSkillFile {
 					params.Limit = 1000000 // Effectively no limit for skill files
 				} else {
-					params.Limit = DefaultReadLimit
+					params.Limit = readLimit
 				}
 			}
 
@@ -266,21 +273,11 @@ func NewViewTool(
 
 			// Nothing changed, so open the file for later calls without waiting.
 			lspManager.OpenInBackground(filePath)
-			output := "<file>\n"
-			output += addLineNumbers(content, params.Offset+1)
-
-			if hasMore {
-				output += fmt.Sprintf("\n\n(File has more lines. Use 'offset' parameter to read beyond line %d)",
-					params.Offset+strings.Count(content, "\n")+1)
-			}
-			output += "\n</file>\n"
+			output := viewOutput(content, params.Offset+1, hasMore)
 			output += getDiagnostics(filePath, lspManager)
 			filetracker.RecordRead(ctx, sessionID, filePath)
 
-			meta := ViewResponseMetadata{
-				FilePath: filePath,
-				Content:  content,
-			}
+			meta := ViewResponseMetadata{FilePath: filePath}
 			if isSkillFile {
 				if skill, err := skills.Parse(realPath); err == nil {
 					meta.ResourceType = ViewResourceSkill
@@ -296,6 +293,45 @@ func NewViewTool(
 			), nil
 		},
 	)
+}
+
+// viewOutput wraps the numbered lines of content, which starts at line
+// startLine, in the <file> tags ViewFileContent reads back.
+func viewOutput(content string, startLine int, hasMore bool) string {
+	output := "<file>\n" + addLineNumbers(content, startLine)
+	if hasMore {
+		output += fmt.Sprintf("\n\n(File has more lines. Use 'offset' parameter to read beyond line %d)",
+			startLine+strings.Count(content, "\n"))
+	}
+	return output + "\n</file>\n"
+}
+
+// ViewFileContent returns the file text a view result shows the user, and
+// whether it found any: older sessions kept a copy in the metadata, newer
+// ones only the numbered lines viewOutput writes. Otherwise it returns
+// content as it is.
+func ViewFileContent(content string, meta ViewResponseMetadata) (string, bool) {
+	if meta.Content != "" {
+		return meta.Content, true
+	}
+	body, ok := strings.CutPrefix(redact.StripNote(content), "<file>\n")
+	if !ok {
+		return content, false
+	}
+	var lines []string
+	for line := range strings.SplitSeq(body, "\n") {
+		num, text, ok := strings.Cut(line, "|")
+		if !ok || strings.TrimLeft(num, " ") == "" || strings.Trim(num, " 0123456789") != "" {
+			break
+		}
+		lines = append(lines, text)
+	}
+	// An empty file has no numbered lines; sessions with a metadata copy
+	// showed the content as it is.
+	if len(lines) == 0 {
+		return content, false
+	}
+	return strings.Join(lines, "\n"), true
 }
 
 func addLineNumbers(content string, startLine int) string {
@@ -532,18 +568,9 @@ func readBuiltinFile(params ViewParams, skillTracker *skills.Tracker) (fantasy.T
 		lines = lines[:limit]
 	}
 
-	output := "<file>\n"
-	output += addLineNumbers(strings.Join(lines, "\n"), offset+1)
-	if hasMore {
-		output += fmt.Sprintf("\n\n(File has more lines. Use 'offset' parameter to read beyond line %d)",
-			offset+len(lines))
-	}
-	output += "\n</file>\n"
+	output := viewOutput(strings.Join(lines, "\n"), offset+1, hasMore)
 
-	meta := ViewResponseMetadata{
-		FilePath: params.FilePath,
-		Content:  strings.Join(lines, "\n"),
-	}
+	meta := ViewResponseMetadata{FilePath: params.FilePath}
 	if skill, err := skills.ParseContent(data); err == nil {
 		meta.ResourceType = ViewResourceSkill
 		meta.ResourceName = skill.Name

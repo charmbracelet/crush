@@ -99,6 +99,27 @@ func TestRenameOnlyChangesTitle(t *testing.T) {
 	require.InDelta(t, 1.5, renamed.Cost, 0)
 }
 
+func TestRenameRejectsBlankTitles(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	t.Cleanup(func() { require.NoError(t, db.Release(dataDir)) })
+
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
+	sessions := NewService(db.New(conn), conn)
+
+	created, err := sessions.Create(t.Context(), "old")
+	require.NoError(t, err)
+	for _, title := range []string{"", " \t\n"} {
+		_, err := sessions.Rename(t.Context(), created.ID, title)
+		require.ErrorIs(t, err, ErrEmptyTitle, "title %q", title)
+	}
+
+	fetched, err := sessions.Get(t.Context(), created.ID)
+	require.NoError(t, err)
+	require.Equal(t, "old", fetched.Title)
+}
+
 // TestMissingSessionIsNotFound verifies that Get and Rename report a missing
 // session as ErrNotFound while still matching sql.ErrNoRows.
 func TestMissingSessionIsNotFound(t *testing.T) {

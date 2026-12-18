@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/diff"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/stretchr/testify/require"
 )
@@ -94,39 +95,27 @@ func TestEditToolsPreserveLineEndings(t *testing.T) {
 
 		for _, e := range edits {
 			want := e.want(f.endings, f.majority)
-			check := func(t *testing.T, filePath string, resp fantasy.ToolResponse, metaOld, metaNew string) {
+			check := func(t *testing.T, filePath string, resp fantasy.ToolResponse, metaDiff string) {
 				t.Helper()
 				require.False(t, resp.IsError, resp.Content)
 
 				got, err := os.ReadFile(filePath)
 				require.NoError(t, err)
 				require.Equal(t, want, string(got))
-				require.Equal(t, toLF(initial), metaOld)
-				require.Equal(t, toLF(want), metaNew, "metadata old and new must share an encoding")
+				wantDiff, _, _ := diff.GenerateDiff(toLF(initial), toLF(want), "test.txt")
+				require.Equal(t, wantDiff, metaDiff, "metadata old and new must share an encoding")
+				require.NotContains(t, resp.Metadata, "_content", "the whole file is not kept, only its diff")
 			}
 			name := f.name + "/" + e.name
 
 			t.Run("edit/"+name, func(t *testing.T) {
 				t.Parallel()
 				edit, filePath := setup(t, initial)
-				resp, err := replaceContent(edit, filePath, e.old, e.new, false, call)
+				resp, err := editFile(edit, filePath, []MultiEditOperation{{OldString: e.old, NewString: e.new}}, call)
 				require.NoError(t, err)
 				var meta EditResponseMetadata
 				require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
-				check(t, filePath, resp, meta.OldContent, meta.NewContent)
-			})
-
-			t.Run("multiedit/"+name, func(t *testing.T) {
-				t.Parallel()
-				edit, filePath := setup(t, initial)
-				resp, err := processMultiEditExistingFile(edit, MultiEditParams{
-					FilePath: filePath,
-					Edits:    []MultiEditOperation{{OldString: e.old, NewString: e.new}},
-				}, call)
-				require.NoError(t, err)
-				var meta MultiEditResponseMetadata
-				require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
-				check(t, filePath, resp, meta.OldContent, meta.NewContent)
+				check(t, filePath, resp, meta.Diff)
 			})
 
 			if e.new != "" {
@@ -135,11 +124,11 @@ func TestEditToolsPreserveLineEndings(t *testing.T) {
 			t.Run("delete/"+name, func(t *testing.T) {
 				t.Parallel()
 				edit, filePath := setup(t, initial)
-				resp, err := deleteContent(edit, filePath, e.old, false, call)
+				resp, err := editFile(edit, filePath, []MultiEditOperation{{OldString: e.old}}, call)
 				require.NoError(t, err)
 				var meta EditResponseMetadata
 				require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
-				check(t, filePath, resp, meta.OldContent, meta.NewContent)
+				check(t, filePath, resp, meta.Diff)
 			})
 		}
 	}

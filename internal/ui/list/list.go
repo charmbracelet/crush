@@ -50,6 +50,9 @@ type List struct {
 	// dragItems are the items inside an active selection drag, whose
 	// entries are dropped when the drag begins and again when it ends.
 	dragItems map[Item]struct{}
+
+	// frame reuses the last Render output while the window is unchanged.
+	frame frameMemo
 }
 
 // listCacheEntry is the per-item entry in the list-level render memo.
@@ -595,12 +598,12 @@ func (l *List) Render() string {
 		}
 	}
 
-	return strings.Join(lines, "\n")
+	return l.frame.join(lines)
 }
 
 // renderWindow collects at most budget lines starting at the scroll offset.
 func (l *List) renderWindow(budget int) []string {
-	lines := make([]string, 0, budget)
+	lines := l.frame.buf()
 	l.drawEntry(l.offsetIdx) // May anchor offsetLine, so draw before reading it.
 	currentIdx := l.offsetIdx
 	currentOffset := l.offsetLine

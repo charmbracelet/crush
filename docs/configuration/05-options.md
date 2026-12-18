@@ -29,6 +29,8 @@ Boolean Keys:
                                  git configuration (default true)
   save-plans                     save finished plans to .crush/plans
                                  (default true)
+  compact-prompt                 use the compact coder prompt; false restores
+                                 the full one (default true)
   redact-secrets                 hide API keys, tokens, and passwords from
                                  the model (default true)
   cache-warming                  keep the prompt cache warm during long tool
@@ -82,6 +84,8 @@ List Keys:
   global-skill-path string        replace the default global skill
                                    directories (repeatable)
   disable-skill string            hide a skill from the agent
+  enable-tool string              give the agent an opt-in tool (the LSP
+                                   refactoring and lookup tools)
 ```
 
 <code-group>
@@ -145,6 +149,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option pinentry-integrated`         | `options.pinentry_integrated`               |
 | `option save-plans`                 | `options.save_plans`                        |
 | `option redact-secrets`              | `options.redact_secrets`                    |
+| `option compact-prompt`             | `options.compact_prompt`                    |
 | `option cache-warming`               | `options.cache_warming`                     |
 | `option metrics false`               | `options.disable_metrics: true`             |
 | `option auto-summarize false`        | `options.disable_auto_summarize: true`      |
@@ -171,6 +176,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option skill-path`                  | `options.skills_paths`                      |
 | `option global-skill-path`           | `options.global_skills_paths`               |
 | `option disable-skill`               | `options.disabled_skills`                   |
+| `option enable-tool`                 | `options.enabled_tools`                     |
 | `option prompt <name> <path>`        | `options.prompts.<name>`                    |
 | `option ui compact`                  | `options.tui.compact_mode`                  |
 | `option ui diff`                     | `options.tui.diff_mode`                     |
@@ -267,6 +273,7 @@ Available Keys:
   skill-path            clear additional skill directories
   global-skill-path     restore the default global skill directories
   disable-skill         clear disabled skill names
+  enable-tool           clear enabled opt-in tools
 ```
 
 `option reset` is most useful after a `source`, to drop values a shared base

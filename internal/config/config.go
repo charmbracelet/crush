@@ -585,6 +585,7 @@ type Options struct {
 	// verbatim. After defaulting the stored value is always absolute.
 	DataDirectory             string       `json:"data_directory,omitempty" jsonschema:"description=Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.,default=.crush,example=.crush"`
 	DisabledTools             []string     `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=bash,example=sourcegraph"`
+	EnabledTools              []string     `json:"enabled_tools,omitempty" jsonschema:"description=Opt-in built-in tools to give the agent. Only the LSP refactoring and lookup tools are opt-in.,example=lsp_rename,example=lsp_replace_symbol"`
 	DisableProviderAutoUpdate bool         `json:"disable_provider_auto_update,omitempty" jsonschema:"description=Disable providers auto-update,default=false"`
 	DisableSubagents          bool         `json:"disable_subagents,omitempty" jsonschema:"description=Prevent agents from starting subagents. Removes the agent\\, agent_dispatch\\, agent_send\\, agent_status\\, agent_stop\\, and agentic_fetch tools,default=false"`
 	DisableDefaultProviders   bool         `json:"disable_default_providers,omitempty" jsonschema:"description=Ignore all default/embedded providers. When enabled\\, providers must be fully specified in the config file with base_url\\, models\\, and api_key - no merging with defaults occurs,default=false"`
@@ -610,6 +611,7 @@ type Options struct {
 	CacheWarming         bool                 `json:"cache_warming,omitempty" jsonschema:"description=Keep the provider prompt cache warm while a tool runs for a long time by sending small background requests,default=false"`
 	CacheWarmingInterval *int                 `json:"cache_warming_interval,omitempty" jsonschema:"description=Seconds a tool must run before each cache warming request. Keep it below the provider's cache lifetime.,default=240,example=240,example=3000"`
 	SavePlans            *bool                `json:"save_plans,omitempty" jsonschema:"description=Save each finished plan from the plan agent as a Markdown file in .crush/plans,default=true"`
+	CompactPrompt        *bool                `json:"compact_prompt,omitempty" jsonschema:"description=Use the compact coder system prompt\\, which keeps the core rules and drops the extended guidance to save context on every request. Models with a context window of 64K tokens or less also go without a few optional tools. Set to false for the full prompt.,default=true"`
 	DefaultMode          DefaultMode          `json:"default_mode,omitempty" jsonschema:"description=Mode Crush starts in. yolo and sysadmin skip permission prompts (sysadmin also allows dangerous commands)\\, plan starts the planning agent. The -y and -yy flags\\, --sysadmin\\, and --normal take precedence over yolo and sysadmin. crush run ignores this setting.,enum=normal,enum=yolo,enum=sysadmin,enum=plan,default=normal"`
 }
 
@@ -749,6 +751,13 @@ func (o *Options) GetPinentryIntegrated() bool {
 // by default.
 func (o *Options) GetSavePlans() bool {
 	return o == nil || o.SavePlans == nil || *o.SavePlans
+}
+
+// UseCompactPrompt reports whether the coder prompt is the compact one: the
+// core rules without the extended guidance. It is the default; setting
+// compact_prompt to false restores the full prompt.
+func (o *Options) UseCompactPrompt() bool {
+	return o == nil || o.CompactPrompt == nil || *o.CompactPrompt
 }
 
 // GetPinentryCacheTimeout returns how long an entered GPG passphrase may
@@ -1457,14 +1466,10 @@ func allToolNames() []string {
 		"agent_stop",
 		"bash",
 		"crush_info",
-		"crush_logs",
 		"job_output",
 		"job_kill",
-		"job_list",
 		"terminal",
-		"download",
 		"edit",
-		"multiedit",
 		"lsp_diagnostics",
 		"lsp_references",
 		"lsp_restart",
@@ -1488,6 +1493,22 @@ func allToolNames() []string {
 	}
 }
 
+// optInToolNames are built-in tools left out unless enabled_tools names
+// them. Real sessions call them rarely and they fail often, so most agents
+// would pay for their descriptions on every request without using them.
+var optInToolNames = []string{
+	"lsp_call_hierarchy",
+	"lsp_definition",
+	"lsp_references",
+	"lsp_rename",
+	"lsp_replace_symbol",
+	"lsp_restart",
+	"lsp_symbols",
+}
+
+// OptInToolNames returns the built-in tools enabled_tools can turn on.
+func OptInToolNames() []string { return slices.Clone(optInToolNames) }
+
 // subagentToolNames are the tools that start or manage subagents.
 var subagentToolNames = []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "agentic_fetch"}
 
@@ -1506,9 +1527,8 @@ func resolveReadOnlyTools(tools []string) []string {
 }
 
 func resolvePlanTools(tools []string) []string {
-	// The read-only LSP lookups mirror the task agent's tool set: planning
-	// needs symbol navigation just as much as research does. Both
-	// delegation styles are listed; the coordinator keeps whichever one
+	// The read-only LSP lookups apply only when enabled_tools turns them on.
+	// Both delegation styles are listed; the coordinator keeps whichever one
 	// suits the run mode.
 	planTools := []string{
 		"agent",
@@ -1549,10 +1569,11 @@ func filterSlice(data []string, mask []string, include bool) []string {
 }
 
 func (c *Config) SetupAgents() {
-	disabled := c.Options.DisabledTools
+	disabled := slices.Clone(c.Options.DisabledTools)
 	if c.Options.DisableSubagents {
-		disabled = append(slices.Clone(disabled), subagentToolNames...)
+		disabled = append(disabled, subagentToolNames...)
 	}
+	disabled = append(disabled, filterSlice(optInToolNames, c.Options.EnabledTools, false)...)
 	// Custom tools join the coder's list only: the task and plan agents
 	// filter to fixed read-only sets, so they never see them.
 	allowedTools := resolveAllowedTools(append(allToolNames(), c.enabledCustomToolNames()...), disabled)

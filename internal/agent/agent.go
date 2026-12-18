@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http"
 	"os"
 	"regexp"
 	"slices"
@@ -35,8 +34,6 @@ import (
 	"charm.land/fantasy/providers/openai"
 	"charm.land/fantasy/providers/openrouter"
 	"charm.land/fantasy/providers/vercel"
-	"charm.land/lipgloss/v2"
-	"charm.land/tone"
 	"github.com/charmbracelet/crush/internal/agent/hyper"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools"
@@ -159,23 +156,8 @@ type SessionAgentCall struct {
 	// fantasy retries the stream transparently. Returning an error
 	// surfaces the original auth error without retry.
 	OnAuthRefresh func(ctx context.Context, err *fantasy.ProviderError) error
-	// resumed marks a call re-queued after auto-compaction cut its turn
-	// short. Prompt stays the user's request; modelPrompt adds the note.
-	resumed bool
-	// stepsTaken counts the model steps earlier continuations of this call
-	// already used, so MaxSteps bounds the whole turn across compactions.
-	stepsTaken int
-	// overflowRetried marks a call re-queued after the provider rejected the
-	// request as too large, so a second rejection is reported, not retried.
-	overflowRetried bool
-}
-
-// modelPrompt is the prompt text the model and the transcript see.
-func (c SessionAgentCall) modelPrompt() string {
-	if !c.resumed {
-		return c.Prompt
-	}
-	return fmt.Sprintf("The previous session was interrupted because it got too long, the initial user request was: `%s`", c.Prompt)
+	// continuation is set when Crush queued this call again on its own.
+	continuation continuation
 }
 
 // filterToolsForChannel scopes the tool list for a turn. A channel-originated
@@ -1039,7 +1021,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}
 	systemPrompt += mcpInstructions(serverInstructions)
 
-	agentTools = markLastToolForCache(capToolResults(agentTools, spillDir), a.getCacheControlOptions())
+	resultLimit := toolResultLimit(int64(largeModel.CatwalkCfg.ContextWindow))
+	agentTools = markLastToolForCache(capToolResults(agentTools, spillDir, resultLimit), a.getCacheControlOptions())
 
 	agent := fantasy.NewAgent(
 		largeModel.Model,
@@ -1101,6 +1084,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	var stepMessages []fantasy.Message
 	var foldedPromptInsertions []foldedPromptInsertion
 	var shouldSummarize bool
+	// compactedOnFirstStep and tooSmall describe why the stream stopped
+	// for lack of room.
+	var compactedOnFirstStep bool
+	var tooSmall *contextTooSmallError
 	// Written from OnToolCall and read from OnToolResult, which fantasy
 	// invokes concurrently for parallel tool calls.
 	sanitizedToolCalls := csync.NewMap[string, bool]()
@@ -1132,6 +1119,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		maxOutputTokens = &call.MaxOutputTokens
 	}
 	result, err = agent.Stream(genCtx, fantasy.AgentStreamCall{
+		// fantasy's Stream ignores WithRepairToolCall, so set it per call.
+		RepairToolCall:   repairToolCall,
 		Prompt:           modelContext + message.PromptWithTextAttachments(call.modelPrompt(), call.Attachments),
 		Files:            files,
 		Messages:         history,
@@ -1151,7 +1140,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				callContext,
 				filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates()),
 			), startToolCall)
-			prepared.Tools = markLastToolForCache(capToolResults(prepared.Tools, spillDir), a.getCacheControlOptions())
+			prepared.Tools = markLastToolForCache(capToolResults(prepared.Tools, spillDir, resultLimit), a.getCacheControlOptions())
 
 			// Drain queued follow-up prompts for this step. Calls covered
 			// by a cancel recorded while they sat in the queue are dropped:
@@ -1373,7 +1362,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			return a.messages.Update(genCtx, *currentAssistant)
 		},
 		StopWhen: []fantasy.StopCondition{
-			func(_ []fantasy.StepResult) bool {
+			func(steps []fantasy.StepResult) bool {
 				if a.disableAutoSummarize {
 					return false
 				}
@@ -1391,6 +1380,11 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				} else if !compaction.ShouldCompact(used, cw, call.MaxOutputTokens) {
 					return false
 				}
+				compactedOnFirstStep = len(steps) <= 1
+				if call.contextTooSmall(compactedOnFirstStep) {
+					tooSmall = &contextTooSmallError{contextWindow: cw}
+					return true
+				}
 				shouldSummarize = true
 				return true
 			},
@@ -1398,12 +1392,15 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				return hasRepeatedToolCalls(steps, loopDetectionWindowSize, loopDetectionMaxRepeats)
 			},
 			func(steps []fantasy.StepResult) bool {
-				return call.MaxSteps > 0 && call.stepsTaken+len(steps) >= call.MaxSteps
+				return call.MaxSteps > 0 && call.continuation.stepsTaken+len(steps) >= call.MaxSteps
 			},
 		},
 	})
 
 	a.eventPromptResponded(call.SessionID, call.Model, time.Since(startTime).Truncate(time.Second))
+	if err == nil && tooSmall != nil {
+		err = tooSmall
+	}
 
 	// Final writes use a context detached from the run: workspace shutdown
 	// cancels ctx before agent goroutines finish, and the turn's ending
@@ -1426,7 +1423,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// compaction cannot run or fails, the provider's error is reported as
 	// for any other failure.
 	overflowRetry := false
-	if err != nil && currentAssistant != nil && !call.overflowRetried &&
+	if err != nil && currentAssistant != nil && !call.continuation.overflowRetried &&
 		!a.disableAutoSummarize && isContextOverflow(err) {
 		slog.Warn("Provider rejected the request as too large, compacting",
 			"session_id", call.SessionID, "error", err)
@@ -1441,12 +1438,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			if updateErr := a.messages.Update(cleanupCtx, *currentAssistant); updateErr != nil {
 				return nil, updateErr
 			}
-			existing, _ := a.messageQueue.Get(call.SessionID)
-			call.overflowRetried = true
-			call.resumed = true
-			// The retry is a new message, not the report.
-			call.Report = nil
-			a.messageQueue.Set(call.SessionID, append(existing, call))
+			call.continuation.overflowRetried = true
+			a.enqueue(call.continueAs(continuationResumed))
 			shouldSummarize = false
 			overflowRetry = true
 			err = nil
@@ -1480,43 +1473,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		}
 		// Ensure we finish thinking on error to close the reasoning state.
 		currentAssistant.FinishThinking()
-		var fantasyErr *fantasy.Error
-		var providerErr *fantasy.ProviderError
-		var requestTimedOutErr *requestTimeoutError
-		const defaultTitle = "Provider Error"
-		linkStyle := lipgloss.NewStyle().Foreground(tone.Guac).Underline(true)
-		if isCancelErr {
-			currentAssistant.AddFinish(message.FinishReasonCanceled, "User canceled request", "")
-		} else if errors.Is(err, errRefused) {
-			// Every retry was refused; keep the refusal banner rather than
-			// reporting a generic provider error.
-			currentAssistant.AddFinish(message.FinishReasonContentFilter, "", "")
-		} else if errors.As(err, &requestTimedOutErr) {
-			// Checked before the provider branches so a deadline our own
-			// request timeout imposed is never reported as a provider error.
-			currentAssistant.AddFinish(message.FinishReasonError, "Request timed out", requestTimedOutErr.userMessage())
-		} else if largeModel.OAuth && errors.As(err, &providerErr) && providerErr.StatusCode == http.StatusUnauthorized {
-			currentAssistant.AddFinish(message.FinishReasonError, "Unauthorized", signInAgainMessage(largeModel))
-		} else if errors.As(err, &providerErr) {
-			if providerErr.Message == "The requested model is not supported." {
-				url := "https://github.com/settings/copilot/features"
-				link := linkStyle.Hyperlink(url, "id=copilot").Render(url)
-				currentAssistant.AddFinish(
-					message.FinishReasonError,
-					"Copilot model not enabled",
-					fmt.Sprintf("%q is not enabled in Copilot. Go to the following page to enable it. Then, wait 5 minutes before trying again. %s", largeModel.CatwalkCfg.Name, link),
-				)
-			} else {
-				currentAssistant.AddFinish(message.FinishReasonError, cmp.Or(stringext.Capitalize(providerErr.Title), defaultTitle), providerErr.Message)
-			}
-		} else if errors.As(err, &fantasyErr) {
-			currentAssistant.AddFinish(message.FinishReasonError, cmp.Or(stringext.Capitalize(fantasyErr.Title), defaultTitle), fantasyErr.Message)
-		} else if fantasy.IsTransportError(err) {
-			wrapped := fantasy.NewTransportError(err)
-			currentAssistant.AddFinish(message.FinishReasonError, stringext.Capitalize(wrapped.Title), wrapped.Message)
-		} else {
-			currentAssistant.AddFinish(message.FinishReasonError, defaultTitle, err.Error())
-		}
+		reason, title, detail := turnFailure(err, largeModel, isCancelErr)
+		currentAssistant.AddFinish(reason, title, detail)
 		updateErr := a.messages.Update(cleanupCtx, *currentAssistant)
 		if updateErr != nil {
 			return nil, updateErr
@@ -1539,7 +1497,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	continued := overflowRetry
 	// A turn that already used its step budget ends here instead of
 	// compacting into a continuation that would exceed it.
-	stepsTaken := call.stepsTaken
+	stepsTaken := call.continuation.stepsTaken
 	if result != nil {
 		stepsTaken += len(result.Steps)
 	}
@@ -1554,14 +1512,16 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		case summarizeErr != nil:
 			return nil, summarizeErr
 		case len(currentAssistant.ToolCalls()) > 0:
-			existing, _ := a.messageQueue.Get(call.SessionID)
-			call.resumed = true
-			call.stepsTaken = stepsTaken
-			// The continuation is a new message, not the report.
-			call.Report = nil
-			a.messageQueue.Set(call.SessionID, append(existing, call))
+			call.continuation.stepsTaken = stepsTaken
+			a.enqueue(call.resumeAfterCompaction(compactedOnFirstStep))
 			continued = true
 		}
+	}
+	if !continued && !call.continuation.nudged && currentAssistant != nil &&
+		len(currentAssistant.ToolCalls()) == 0 && textToolCall(currentAssistant.Content().Text, toolNames(agentTools)) {
+		slog.Info("Reply was a tool call written as text; asking the model to make the call", "session_id", call.SessionID)
+		a.enqueue(call.nudge())
+		continued = true
 	}
 	finished := currentAssistant != nil && !continued
 
@@ -3568,14 +3528,6 @@ func sanitizeToolInput(toolName, toolCallID, input string) (string, bool) {
 		return "{}", true
 	}
 	return input, false
-}
-
-// signInAgainMessage tells the user how to replace a credential the provider
-// refused after a refresh.
-func signInAgainMessage(m Model) string {
-	name := cmp.Or(m.ProviderName, m.ModelCfg.Provider)
-	return fmt.Sprintf("Please sign in to %s again. You can also run \"crush login %s --force\".",
-		name, m.ModelCfg.Provider)
 }
 
 // storeReasoningMetadata saves the provider data a finished reasoning block

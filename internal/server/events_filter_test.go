@@ -209,4 +209,10 @@ func TestDeliverTerminalCallOnlyToItsClient(t *testing.T) {
 	wrapped := wrapEvent(ev)
 	require.NotNil(t, wrapped)
 	require.Equal(t, pubsub.PayloadTypeTerminalCall, wrapped.Type)
+
+	// Live and replayed events are written from their encoded form, so it
+	// must carry the target client too.
+	enc, ok := encodeEvent(ev)
+	require.True(t, ok)
+	require.Equal(t, "client-a", enc.ClientID)
 }

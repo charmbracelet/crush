@@ -88,20 +88,6 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 			},
 		},
 		{
-			name:     "multiedit",
-			toolName: tools.MultiEditToolName,
-			params: tools.MultiEditPermissionsParams{
-				FilePath:   "/tmp/x.go",
-				OldContent: "old",
-				NewContent: "new",
-			},
-			assert: func(t *testing.T, got any) {
-				v, ok := got.(tools.MultiEditPermissionsParams)
-				require.True(t, ok, "params must decode as tools.MultiEditPermissionsParams, got %T", got)
-				require.Equal(t, "/tmp/x.go", v.FilePath)
-			},
-		},
-		{
 			name:     "ls",
 			toolName: tools.LSToolName,
 			params: tools.LSPermissionsParams{

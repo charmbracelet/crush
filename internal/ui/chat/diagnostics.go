@@ -46,7 +46,7 @@ func (d *DiagnosticsToolRenderContext) RenderTool(sty *styles.Styles, width int,
 	// Show "project" if no file path, otherwise show the file path.
 	mainParam := "project"
 	if params.FilePath != "" {
-		mainParam = fsext.PrettyPath(params.FilePath)
+		mainParam = fsext.PrettyPathIn(params.FilePath, opts.WorkingDir)
 	}
 
 	header := toolHeader(sty, opts.Status, "Diagnostics", cappedWidth, opts, mainParam)

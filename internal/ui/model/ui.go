@@ -1225,6 +1225,13 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.dispatchPromptQueueRefresh(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case sessionLoadFailedMsg:
+		if msg.seq != m.sessionLoad.seq {
+			// A newer load (or leaving the session) superseded this one.
+			break
+		}
+		m.finishSessionLoad()
+		cmds = append(cmds, util.ReportError(msg.err))
 	case loadSessionMsg:
 		if msg.seq != m.sessionLoad.seq {
 			// A newer load (or leaving the session) superseded this one;
@@ -1246,6 +1253,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.setState(uiChat, m.focus)
 		m.session = msg.session
+		m.sessionLoad.applied = true
 		m.sidebarOffset = 0
 		m.sessionFiles = msg.files
 
@@ -2886,12 +2894,14 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	// Session dialog messages.
 	case dialog.ActionSelectSession:
 		m.dialog.CloseDialog(dialog.SessionsID)
-		if m.session == nil || m.session.ID != msg.Session.ID {
+		if msg.Session.ID != m.currentSessionID() {
 			if cmd := m.abandonPendingPreview(); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
 		}
-		cmds = append(cmds, m.loadSession(msg.Session.ID))
+		if !m.showsSession(msg.Session.ID) {
+			cmds = append(cmds, m.loadSession(msg.Session.ID))
+		}
 
 	// Open dialog message.
 	case dialog.ActionOpenDialog:

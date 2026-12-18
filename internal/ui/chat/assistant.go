@@ -1256,6 +1256,9 @@ func (a *AssistantMessageItem) HandleMouseClickCmd(btn ansi.MouseButton, x, y in
 	return a.thinkingBoxHeight > 0 && y < a.thinkingBoxHeight, nil
 }
 
+// Spot implements [Pointable].
+func (a *AssistantMessageItem) Spot(x, y int) (int, int, bool) { return a.links.spot(x, y) }
+
 // HandleKeyEvent implements KeyEventHandler.
 func (a *AssistantMessageItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
 	if k := key.String(); k == "c" || k == "y" {

@@ -1088,6 +1088,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	messageFocussedBorder := lipgloss.Border{
 		Left: "▌",
 	}
+	// What the pointer is on lights in this color.
+	lit := lipgloss.Blend1D(3, o.secondary, o.fgBase)[1]
 
 	s.Messages.NoContent = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Messages.UserBlurred = s.Messages.NoContent.PaddingLeft(1).BorderLeft(true).
@@ -1109,6 +1111,8 @@ func quickStyle(o quickStyleOpts) Styles {
 		BorderLeft(true).
 		BorderForeground(o.successMostSubtle)
 	s.Messages.ToolCallBlurred = muted.PaddingLeft(2)
+	s.Messages.HoverBar = lipgloss.NewStyle().Foreground(lit).SetString(messageFocussedBorder.Left)
+	s.Messages.HoverSpot = lipgloss.NewStyle().Background(o.bgLessVisible)
 	// No padding or border for compact tool calls within messages
 	s.Messages.ToolCallCompact = muted
 
@@ -1244,7 +1248,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Spinner = base.Foreground(o.secondary)
 	s.Dialog.ScrollbarThumb = base.Foreground(o.secondary)
 	s.Dialog.ScrollbarTrack = base.Foreground(o.separator)
-	s.Dialog.ScrollbarHover = base.Foreground(lipgloss.Blend1D(3, o.secondary, o.fgBase)[1])
+	s.Dialog.ScrollbarHover = base.Foreground(lit)
 	s.Dialog.ScrollbarDrag = base.Foreground(o.accent)
 
 	s.Dialog.ImagePreview = lipgloss.NewStyle().Padding(0, 1).Foreground(o.fgMostSubtle)

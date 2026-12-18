@@ -659,6 +659,9 @@ func (t *baseToolMessageItem) HandleMouseClickCmd(btn ansi.MouseButton, x, y int
 	return true, nil
 }
 
+// Spot implements [Pointable].
+func (t *baseToolMessageItem) Spot(x, y int) (int, int, bool) { return t.links.spot(x, y) }
+
 // HandleKeyEvent implements KeyEventHandler.
 func (t *baseToolMessageItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
 	if k := key.String(); k == "c" || k == "y" {

@@ -117,6 +117,10 @@ type Chat struct {
 	// bar is the scrollbar under the pointer: lit while the pointer is on
 	// it, and dragged to scroll.
 	bar common.ScrollBar
+	// pointer is where the pointer is, relative to the chat, or -1, -1
+	// while it is elsewhere, and lit is what it lit in the last frame.
+	pointer image.Point
+	lit     chatLit
 
 	// warmer caches every message's height after a resize or a session
 	// load, a step at a time.
@@ -162,6 +166,8 @@ func NewChat(com *common.Common, scrollbarMode string) *Chat {
 	c.warmer.now = time.Now
 	c.mouseDownItem = -1
 	c.mouseDragItem = -1
+	c.pointer = image.Pt(-1, -1)
+	c.lit = chatLit{item: -1}
 	return c
 }
 
@@ -240,6 +246,9 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 			m.drawCandidateMethod = method
 		}
 	}
+
+	m.lit = m.litAt(m.pointer)
+	m.drawLit(scr, area)
 
 	// Never drawn while warming.
 	if showScrollbar {
@@ -559,8 +568,17 @@ type RenderState struct {
 	ScrollbarVisible bool
 	ScrollbarHovered bool
 	ScrollbarDragged bool
+	Lit              chatLit
 	// ItemsVersion changes when any message mutates its rendered output.
 	ItemsVersion uint64
+}
+
+// chatLit is what the pointer lights: the message under it, whose first row
+// is top, and the spot a click acts on in that message, columns start to
+// end of row, all relative to the chat. item is -1 for none, and end is 0
+// for no spot.
+type chatLit struct {
+	item, top, row, start, end int
 }
 
 // RenderState returns the current render-affecting chat state. It renders
@@ -576,6 +594,7 @@ func (m *Chat) RenderState() RenderState {
 		ScrollbarVisible: m.scrollbarVisible,
 		ScrollbarHovered: m.bar.Hovered(),
 		ScrollbarDragged: m.bar.Dragging(),
+		Lit:              m.litAt(m.pointer),
 		ItemsVersion:     m.list.ItemsVersion(),
 	}
 }
@@ -677,6 +696,71 @@ func (m *Chat) HideScrollbar(seq int) {
 func (m *Chat) onScrollbar(x, y int) bool {
 	return m.scrollbarCols() > 0 && x == m.list.Width() && y >= 0 && y < m.list.Height()-1 &&
 		!m.warmer.warming && m.list.Overflows(m.list.Height())
+}
+
+// Hover lights what the pointer at x, y, relative to the chat, is on, and
+// reports whether that changed what is drawn.
+func (m *Chat) Hover(x, y int) bool {
+	m.pointer = image.Pt(x, y)
+	lit := m.litAt(m.pointer)
+	if lit == m.lit {
+		return false
+	}
+	m.lit = lit
+	return true
+}
+
+// litAt returns what the pointer at p lights: the message under it, which a
+// click selects, and the link or attachment under it, which a click opens.
+func (m *Chat) litAt(p image.Point) chatLit {
+	if p.X < 0 || p.X >= m.list.Width() {
+		return chatLit{item: -1}
+	}
+	idx, itemY := m.list.ItemIndexAtPosition(p.X, p.Y)
+	if idx < 0 || !m.isSelectable(idx) {
+		return chatLit{item: -1}
+	}
+	lit := chatLit{item: idx, top: p.Y - itemY}
+	if item, ok := m.list.ItemAt(idx).(chat.Pointable); ok {
+		if start, end, ok := item.Spot(p.X, itemY); ok {
+			lit.row, lit.start, lit.end = p.Y, start, end
+		}
+	}
+	return lit
+}
+
+// drawLit paints what the pointer lights over the drawn messages: the left
+// bar of the message under it, unless it shows its own as the focused one,
+// and the background of the link or attachment under it.
+func (m *Chat) drawLit(scr uv.Screen, area uv.Rectangle) {
+	lit := m.lit
+	if lit.item < 0 {
+		return
+	}
+	sty := m.com.Styles.Messages
+	if !m.Focused() || lit.item != m.Selected() {
+		fg := sty.HoverBar.GetForeground()
+		glyph := sty.HoverBar.Value()
+		bottom := min(lit.top+m.list.ItemHeight(lit.item), area.Dy())
+		for y := area.Min.Y + max(lit.top, 0); y < area.Min.Y+bottom; y++ {
+			cell := uv.Cell{Content: glyph, Width: 1, Style: uv.Style{Fg: fg}}
+			if c := scr.CellAt(area.Min.X, y); c != nil {
+				cell.Style.Bg = c.Style.Bg
+			}
+			scr.SetCell(area.Min.X, y, &cell)
+		}
+	}
+	bg := sty.HoverSpot.GetBackground()
+	y := area.Min.Y + lit.row
+	for x := area.Min.X + lit.start; x < area.Min.X+lit.end && x < area.Max.X; x++ {
+		c := scr.CellAt(x, y)
+		if c == nil || c.Width == 0 {
+			continue
+		}
+		cell := *c
+		cell.Style.Bg = bg
+		scr.SetCell(x, y, &cell)
+	}
 }
 
 // HoverScrollbar lights the scrollbar while the pointer at x, y, relative

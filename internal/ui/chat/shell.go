@@ -200,6 +200,9 @@ func (s *ShellItem) HandleMouseClickCmd(btn ansi.MouseButton, x, y int) (bool, t
 	return true, nil
 }
 
+// Spot implements [Pointable].
+func (s *ShellItem) Spot(x, y int) (int, int, bool) { return s.links.spot(x, y) }
+
 // HandleKeyEvent implements KeyEventHandler for copy and horizontal scrolling.
 func (s *ShellItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
 	switch k := key.String(); k {

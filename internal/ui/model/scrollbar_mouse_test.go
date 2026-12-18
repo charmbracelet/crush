@@ -103,6 +103,79 @@ func TestPointerMotion_OverNothingServesLastFrame(t *testing.T) {
 	require.True(t, strings.Contains(lit, styles.ScrollbarLit))
 }
 
+// spotTestItem is a message with a link on columns 4 to 8 of its first row.
+type spotTestItem struct{ focusableTestItem }
+
+func (m *spotTestItem) Spot(x, y int) (int, int, bool) { return 4, 8, y == 0 && x >= 4 && x < 8 }
+
+// rowOf is the row of a rendered screen that shows text.
+func rowOf(t *testing.T, content, text string) int {
+	t.Helper()
+	for y, row := range strings.Split(content, "\n") {
+		if strings.Contains(ansi.Strip(row), text) {
+			return y
+		}
+	}
+	t.Fatalf("%q is not on the screen", text)
+	return -1
+}
+
+func TestChatHover_LightsTheMessageAndLinkUnderThePointer(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	setChatMessages(t, u.chat,
+		&spotTestItem{focusableTestItem{testMessageItem: testMessageItem{id: "a", text: "see link and more"}}},
+		&focusableTestItem{testMessageItem: testMessageItem{id: "b", text: "another message"}},
+	)
+	u.chat.Blur()
+	frame := u.View().Content
+	x, y := u.layout.main.Min.X, rowOf(t, frame, "see link")
+	other := rowOf(t, frame, "another")
+
+	u.Update(tea.MouseMotionMsg{X: x + 12, Y: y})
+	lit := u.View().Content
+	require.Equal(t, "▌", cellAt(lit, x, y), "the message under the pointer lights its bar")
+	require.NotEqual(t, "▌", cellAt(lit, x, other))
+	u.Update(tea.MouseMotionMsg{X: x + 13, Y: y})
+	require.True(t, u.pointerStill, "moving within it changes nothing")
+
+	u.Update(tea.MouseMotionMsg{X: x + 5, Y: y})
+	link := u.View().Content
+	require.NotEqual(t, lit, link, "the link under the pointer lights")
+	require.Equal(t, ansi.Strip(lit), ansi.Strip(link), "and keeps its text")
+
+	u.Update(tea.MouseMotionMsg{X: x + 5, Y: other})
+	moved := u.View().Content
+	require.NotEqual(t, "▌", cellAt(moved, x, y))
+	require.Equal(t, "▌", cellAt(moved, x, other), "the bar follows the pointer")
+
+	// The focused message shows its own bar.
+	u.chat.Focus()
+	u.chat.SetSelected(1)
+	focused := u.View().Content
+	u.Update(tea.MouseMotionMsg{X: x + 5, Y: u.height - 1})
+	u.Update(tea.MouseMotionMsg{X: x + 5, Y: other})
+	require.Equal(t, focused, u.View().Content)
+
+	u.Update(tea.MouseMotionMsg{X: x + 5, Y: u.height - 1})
+	u.chat.Blur()
+	require.Equal(t, frame, u.View().Content, "leaving the messages puts it all out")
+}
+
+func TestChatHover_FollowsScrolling(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.chat.Blur()
+	frame := u.View().Content
+	x, y := u.layout.main.Min.X, rowOf(t, frame, "line 190")
+
+	u.Update(tea.MouseMotionMsg{X: x + 3, Y: y})
+	require.Equal(t, "▌", cellAt(u.View().Content, x, y))
+	// Scrolled a row, the gap between two messages is under the pointer.
+	require.NotEqual(t, "▌", cellAt(scrollOnlyUpdate(u, -1).Content, x, y))
+	require.Equal(t, "▌", cellAt(scrollOnlyUpdate(u, 1).Content, x, y))
+}
+
 // newSidebarTestUI is a UI whose sidebar lists more files than it shows.
 func newSidebarTestUI(t *testing.T) *UI {
 	t.Helper()

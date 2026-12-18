@@ -978,6 +978,15 @@ func (l *List) ItemAt(index int) Item {
 	return l.items[index]
 }
 
+// ItemHeight returns the height of the item at index, rendering it if its
+// height is not known, or 0 if there is no such item.
+func (l *List) ItemHeight(index int) int {
+	if index < 0 || index >= len(l.items) {
+		return 0
+	}
+	return l.itemHeight(index)
+}
+
 // ItemIndexAtPosition returns the item at the given viewport-relative y
 // coordinate. Returns the item index and the y offset within that item. It
 // returns -1, -1 if no item is found.

@@ -1347,10 +1347,18 @@ func shouldEnableMetrics(cfg *config.Config) bool {
 // stops when ctx is done, so a signal still ends a run whose stdin is a pipe
 // that never closes.
 func MaybePrependStdin(ctx context.Context, prompt string) (string, error) {
-	if term.IsTerminal(os.Stdin.Fd()) {
+	return maybePrependStdin(ctx, prompt, os.Stdin)
+}
+
+// maybePrependStdin prepends piped or redirected stdin to prompt. When stdin
+// is a terminal or neither a pipe nor a regular file, prompt is returned
+// unchanged. It respects ctx cancellation so termination signals abort a
+// blocked pipe read instead of hanging until EOF.
+func maybePrependStdin(ctx context.Context, prompt string, stdin *os.File) (string, error) {
+	if term.IsTerminal(stdin.Fd()) {
 		return prompt, nil
 	}
-	fi, err := os.Stdin.Stat()
+	fi, err := stdin.Stat()
 	if err != nil {
 		return prompt, err
 	}
@@ -1358,7 +1366,7 @@ func MaybePrependStdin(ctx context.Context, prompt string) (string, error) {
 	if fi.Mode()&os.ModeNamedPipe == 0 && !fi.Mode().IsRegular() {
 		return prompt, nil
 	}
-	bts, err := readAllContext(ctx, os.Stdin)
+	bts, err := readAllContext(ctx, stdin)
 	if err != nil {
 		return prompt, err
 	}
@@ -1369,6 +1377,9 @@ func MaybePrependStdin(ctx context.Context, prompt string) (string, error) {
 // on a pipe cannot be interrupted, so it is left behind in its goroutine;
 // callers are expected to exit soon after.
 func readAllContext(ctx context.Context, r io.Reader) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	type result struct {
 		bts []byte
 		err error

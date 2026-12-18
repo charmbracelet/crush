@@ -566,7 +566,7 @@ func (c *choiceList) drawContent(scr uv.Screen, area uv.Rectangle, fillInPrefix 
 
 	// Scrollbar, beside the scroll region.
 	if overflow && regionViewport > 0 {
-		sb := common.Scrollbar(c.Styles, regionViewport, len(region), regionViewport, c.scrollOffset)
+		sb := common.Scrollbar(c.Styles, regionViewport, len(region), c.scrollOffset)
 		if sb != "" {
 			x := area.Max.X - 1
 			uv.NewStyledString(sb).Draw(scr, image.Rect(x, regionArea.Min.Y, x+1, regionArea.Min.Y+regionViewport))

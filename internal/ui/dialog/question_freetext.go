@@ -264,7 +264,7 @@ func (d *FreeText) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	// Scrollbar.
 	if overflow {
-		sb := common.Scrollbar(d.Styles, viewport, len(lines), viewport, d.scrollOffset)
+		sb := common.Scrollbar(d.Styles, viewport, len(lines), d.scrollOffset)
 		if sb != "" {
 			x := area.Max.X - 1
 			uv.NewStyledString(sb).Draw(scr, image.Rect(x, area.Min.Y, x+1, area.Min.Y+viewport))

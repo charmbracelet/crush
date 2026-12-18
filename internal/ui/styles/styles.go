@@ -76,6 +76,7 @@ const (
 
 	ScrollbarThumb string = "┃"
 	ScrollbarTrack string = "│"
+	ScrollbarLit   string = "█" // The thumb under the pointer, or dragged.
 
 	ChannelIcon string = "↳"
 
@@ -565,9 +566,12 @@ type Styles struct {
 		ContentPanel   lipgloss.Style
 		ContentPanelBg color.Color // Background color for ContentPanel syntax highlighting.
 
-		// Scrollbar styles for scrollable content.
+		// Scrollbar styles for scrollable content: the thumb lights up
+		// while the pointer is over the bar, and more while dragged.
 		ScrollbarThumb lipgloss.Style
 		ScrollbarTrack lipgloss.Style
+		ScrollbarHover lipgloss.Style
+		ScrollbarDrag  lipgloss.Style
 
 		// Arguments
 		Arguments struct {

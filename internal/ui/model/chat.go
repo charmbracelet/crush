@@ -240,7 +240,7 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 
 	// Never drawn while warming.
 	if showScrollbar {
-		scrollbar := common.Scrollbar(m.com.Styles, listHeight, m.list.TotalHeight()-1, listHeight, m.list.Offset())
+		scrollbar := common.Scrollbar(m.com.Styles, listHeight, m.list.TotalHeight()-1, m.list.Offset())
 		if scrollbar != "" {
 			scrollbarArea := image.Rectangle{
 				Min: image.Point{X: area.Max.X - m.scrollbarCols(), Y: area.Min.Y},

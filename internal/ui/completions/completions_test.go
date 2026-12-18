@@ -187,6 +187,22 @@ func forceTrueColor(t *testing.T) {
 	t.Cleanup(func() { lipgloss.Writer = old })
 }
 
+func TestFilterClearedDropsHighlights(t *testing.T) {
+	forceTrueColor(t)
+	newPopup := func() *Completions {
+		c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle().Underline(true))
+		c.SetItems([]FileCompletionValue{{Path: "alpha.go"}, {Path: "beta.go"}}, nil)
+		return c
+	}
+	want := newPopup().Render()
+
+	c := newPopup()
+	c.Filter("al")
+	require.NotEqual(t, want, c.Render(), "the query highlights its matches")
+	c.Filter("")
+	require.Equal(t, want, c.Render())
+}
+
 func TestRenderItem_FocusedMatchUsesFocusedForeground(t *testing.T) {
 	forceTrueColor(t)
 

@@ -820,7 +820,6 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Header.HypercreditIcon = base.Foreground(o.secondary)
 	s.Header.Keystroke = muted
 	s.Header.KeystrokeTip = subtle
-	s.Header.KeystrokeHover = base.Foreground(o.fgBase).Background(o.bgLessVisible)
 	s.Header.WorkingDir = muted
 	s.Header.GitBranch = muted
 	s.Header.Separator = subtle
@@ -1019,12 +1018,6 @@ func quickStyle(o quickStyleOpts) Styles {
 	activeBorderBlurred.BottomRight = uv.Side{Content: "└", Style: blurredBorderColor}
 	s.Tab.ActiveBorderBlurred = activeBorderBlurred
 	s.Tab.InactiveBorderBlurred = inactiveBorderBlurred
-
-	litBorderColor := uv.Style{Fg: lit}
-	hoveredBorder := uv.RoundedBorder().Style(litBorderColor)
-	hoveredBorder.BottomLeft = uv.Side{Content: "┴", Style: litBorderColor}
-	hoveredBorder.BottomRight = uv.Side{Content: "┴", Style: litBorderColor}
-	s.Tab.HoveredBorder = hoveredBorder
 
 	s.Tab.ActiveStyle = uv.Style{Fg: o.fgBase}
 	s.Tab.InactiveStyle = uv.Style{Fg: o.fgMoreSubtle}
@@ -1383,8 +1376,6 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Pills.TodoSpinner = lipgloss.NewStyle().Foreground(o.successMostSubtle)
 	s.Pills.HelpKey = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Pills.HelpText = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
-	s.Pills.HelpHover = lipgloss.NewStyle().Foreground(o.fgBase).Background(o.bgLessVisible)
-	s.Pills.Hovered = s.Pills.Focused.BorderForeground(s.Dialog.ScrollbarHover.GetForeground())
 	s.Pills.Area = base
 
 	// Terminal styles. The embedded interactive terminal gets a

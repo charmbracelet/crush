@@ -8,11 +8,13 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/prompt"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
 )
 
@@ -119,4 +121,41 @@ func TestFetchSubagentWebFetchFollowsAllowedReaders(t *testing.T) {
 		require.Contains(t, content, "Use the view and grep tools to analyze this file.")
 		require.Contains(t, webFetch.Info().Description, "saved to a temp file for view and grep.")
 	})
+}
+
+func TestAgenticFetchSubagentRunsWithoutPanicking(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("hello"))
+	}))
+	t.Cleanup(server.Close)
+
+	c, env := newOverrideTestCoordinator(t)
+	ctx := t.Context()
+	require.NoError(t, os.MkdirAll(c.cfg.Config().Options.DataDirectory, 0o755))
+
+	tool, err := c.agenticFetchTool(ctx, server.Client(), nil)
+	require.NoError(t, err)
+
+	parent, err := env.sessions.Create(ctx, "parent")
+	require.NoError(t, err)
+	assistant, err := env.messages.Create(ctx, parent.ID, message.CreateMessageParams{
+		Role:  message.Assistant,
+		Parts: []message.ContentPart{message.TextContent{Text: "fetching"}},
+	})
+	require.NoError(t, err)
+	callCtx := context.WithValue(ctx, tools.SessionIDContextKey, parent.ID)
+	callCtx = context.WithValue(callCtx, tools.MessageIDContextKey, assistant.ID)
+
+	input, err := json.Marshal(tools.AgenticFetchParams{URL: server.URL, Prompt: "summarize"})
+	require.NoError(t, err)
+
+	callCtx, cancel := context.WithTimeout(callCtx, 2*time.Second)
+	defer cancel()
+	resp, err := tool.Run(callCtx, fantasy.ToolCall{ID: "f1", Name: tools.AgenticFetchToolName, Input: string(input)})
+	require.NoError(t, err)
+	require.True(t, resp.IsError, resp.Content)
+	require.Contains(t, resp.Content, "Failed to generate response")
 }

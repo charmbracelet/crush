@@ -326,6 +326,22 @@ func TestDetailsHintAndPanelTakeThePointer(t *testing.T) {
 	u.Update(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: panel.Min.X + 2, Y: panel.Min.Y + 1}, DeltaY: -3})
 	require.Equal(t, offset, u.chat.list.Offset(), "nor does the wheel")
 
-	u.Update(tea.MouseClickMsg{X: panel.Min.X + 2, Y: panel.Max.Y + 1, Button: tea.MouseLeft})
+	beside := tea.MouseClickMsg{X: panel.Min.X + 2, Y: panel.Max.Y + 1, Button: tea.MouseLeft}
+	u.Update(beside)
 	require.False(t, u.detailsOpen, "a click elsewhere closes it")
+	require.Equal(t, uiFocusEditor, u.focus, "and goes no further")
+	u.Update(tea.MouseReleaseMsg(beside))
+	u.Update(beside)
+	require.Equal(t, uiFocusEditor, u.focus, "nor does the second press of a double click")
+
+	u.detailsOpen = true
+	u.updateLayoutAndSize()
+	offset = u.chat.list.Offset()
+	top := tea.Mouse{X: 0, Y: 0, Button: tea.MouseLeft}
+	u.Update(tea.MouseClickMsg(top))
+	for range 5 {
+		u.Update(tea.MouseMotionMsg(top))
+	}
+	require.False(t, u.detailsOpen)
+	require.Equal(t, offset, u.chat.list.Offset(), "nor does a drag from the click that closed it")
 }

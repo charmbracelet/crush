@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"time"
 
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -479,8 +480,8 @@ func (c *Client) MCPRefreshPrompts(ctx context.Context, id, name string) error {
 		return fmt.Errorf("failed to refresh MCP prompts: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to refresh MCP prompts: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to refresh MCP prompts: %w", err)
 	}
 	return nil
 }
@@ -496,8 +497,8 @@ func (c *Client) MCPRefreshResources(ctx context.Context, id, name string) error
 		return fmt.Errorf("failed to refresh MCP resources: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to refresh MCP resources: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to refresh MCP resources: %w", err)
 	}
 	return nil
 }
@@ -668,8 +669,8 @@ func (c *Client) RunShellCommand(ctx context.Context, id, sessionID, command str
 		return proto.ShellCommandResponse{}, fmt.Errorf("failed to run shell command: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return proto.ShellCommandResponse{}, fmt.Errorf("failed to run shell command: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return proto.ShellCommandResponse{}, fmt.Errorf("failed to run shell command: %w", err)
 	}
 	var resp proto.ShellCommandResponse
 	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
@@ -1136,6 +1137,23 @@ func (c *Client) GetConfig(ctx context.Context, id string) (*config.Config, erro
 	return &cfg, nil
 }
 
+// GetProviders lists the providers the server knows for the workspace.
+func (c *Client) GetProviders(ctx context.Context, id string) ([]catwalk.Provider, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/providers", id), nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get providers: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get providers: %w", err)
+	}
+	var providers []catwalk.Provider
+	if err := json.NewDecoder(rsp.Body).Decode(&providers); err != nil {
+		return nil, fmt.Errorf("failed to decode providers: %w", err)
+	}
+	return providers, nil
+}
+
 func jsonBody(v any) *bytes.Buffer {
 	b := new(bytes.Buffer)
 	m, _ := json.Marshal(v)
@@ -1143,15 +1161,24 @@ func jsonBody(v any) *bytes.Buffer {
 	return b
 }
 
-// SaveSession updates a session in a workspace, returning a proto type.
+// RenameSession sets the title of a session in a workspace.
+func (c *Client) RenameSession(ctx context.Context, id, sessionID, title string) (*proto.Session, error) {
+	return c.putSession(ctx, id, sessionID, proto.SessionRename{Title: title})
+}
+
+// SaveSession overwrites a whole session, as servers before protocol v1 expect.
 func (c *Client) SaveSession(ctx context.Context, id string, sess proto.Session) (*proto.Session, error) {
-	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s", id, sess.ID), nil, jsonBody(sess), http.Header{"Content-Type": []string{"application/json"}})
+	return c.putSession(ctx, id, sess.ID, sess)
+}
+
+func (c *Client) putSession(ctx context.Context, id, sessionID string, body any) (*proto.Session, error) {
+	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s", id, sessionID), nil, jsonBody(body), http.Header{"Content-Type": []string{"application/json"}})
 	if err != nil {
-		return nil, fmt.Errorf("failed to save session: %w", err)
+		return nil, fmt.Errorf("failed to rename session: %w", err)
 	}
 	defer rsp.Body.Close()
 	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to save session: status code %d", rsp.StatusCode)
+		return nil, fmt.Errorf("failed to rename session: status code %d", rsp.StatusCode)
 	}
 	var saved proto.Session
 	if err := json.NewDecoder(rsp.Body).Decode(&saved); err != nil {

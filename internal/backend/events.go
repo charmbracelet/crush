@@ -8,13 +8,14 @@ import (
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/pinentry"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/sshaskpass"
 )
 
 // SubscribeClientSessions returns a per-caller channel of the session
@@ -99,6 +100,38 @@ func scopePermissionPrompts(ws *Workspace) {
 	})
 }
 
+// credentialPrompts returns the workspace's ssh and gpg prompt services, nil without an app.
+func (ws *Workspace) credentialPrompts() (*sshaskpass.Prompts, *pinentry.Prompts) {
+	if ws.App == nil {
+		return nil, nil
+	}
+	return ws.SSHPrompts, ws.PinentryPrompts
+}
+
+// scopeCredentialPrompts makes the workspace's credential prompts fail fast unless a TUI is attached.
+func scopeCredentialPrompts(ws *Workspace) {
+	ssh, gpg := ws.credentialPrompts()
+	ssh.SetCanAnswer(ws.hasPromptClient)
+	gpg.SetCanAnswer(ws.hasPromptClient)
+}
+
+// PendingCredentialPrompts returns the workspace's waiting ssh and gpg prompts as events, for a newly attached client.
+func (b *Backend) PendingCredentialPrompts(workspaceID string) ([]any, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	ssh, gpg := ws.credentialPrompts()
+	var events []any
+	for _, req := range ssh.Pending() {
+		events = append(events, pubsub.Event[sshaskpass.PromptRequest]{Type: pubsub.CreatedEvent, Payload: req})
+	}
+	for _, req := range gpg.Pending() {
+		events = append(events, pubsub.Event[pinentry.PromptRequest]{Type: pubsub.CreatedEvent, Payload: req})
+	}
+	return events, nil
+}
+
 // republishPendingPrompts re-publishes the workspace's pending
 // permission requests and question batches when their session matches
 // the one a client just switched to. Without this, a prompt raised while
@@ -151,13 +184,13 @@ func (b *Backend) sessionMatches(ctx context.Context, ws *Workspace, eventSessio
 }
 
 // GetLSPStates returns the state of all LSP clients.
-func (b *Backend) GetLSPStates(workspaceID string) (map[string]app.LSPClientInfo, error) {
-	_, err := b.GetWorkspace(workspaceID)
+func (b *Backend) GetLSPStates(workspaceID string) (map[string]lsp.ClientInfo, error) {
+	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return nil, err
 	}
 
-	return app.GetLSPStates(), nil
+	return ws.LSPManager.States(), nil
 }
 
 // GetLSPDiagnostics returns diagnostics for a specific LSP client in
@@ -175,10 +208,10 @@ func (b *Backend) GetLSPDiagnostics(workspaceID, lspName string) (any, error) {
 	}
 
 	// GetLSPStates also lists servers that are no longer running (failed
-	// init, stopped, or started by another workspace), so callers iterate
-	// over names this manager does not hold. Report those as having no
-	// diagnostics, like the local workspace does, instead of a 404.
-	if _, ok := app.GetLSPState(lspName); ok {
+	// init or stopped), so callers iterate over names this manager does
+	// not hold. Report those as having no diagnostics, like the local
+	// workspace does, instead of a 404.
+	if _, ok := ws.LSPManager.State(lspName); ok {
 		return map[protocol.DocumentURI][]protocol.Diagnostic{}, nil
 	}
 
@@ -202,21 +235,21 @@ func (b *Backend) GetLSPDiagnosticCounts(workspaceID, lspName string) (lsp.Diagn
 		}
 	}
 
-	if _, ok := app.GetLSPState(lspName); ok {
+	if _, ok := ws.LSPManager.State(lspName); ok {
 		return lsp.DiagnosticCounts{}, nil
 	}
 
 	return lsp.DiagnosticCounts{}, ErrLSPClientNotFound
 }
 
-// GetWorkspaceConfig returns the workspace-level configuration.
+// GetWorkspaceConfig returns the workspace-level configuration with its secrets redacted for clients.
 func (b *Backend) GetWorkspaceConfig(workspaceID string) (*config.Config, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return nil, err
 	}
 
-	return ws.Cfg.Config(), nil
+	return ws.Cfg.Config().Redacted(), nil
 }
 
 // GetWorkspaceProviders returns the configured providers for a
@@ -253,19 +286,32 @@ func (b *Backend) LSPStopAll(ctx context.Context, workspaceID string) error {
 	return nil
 }
 
-// MCPGetStates returns the current state of all MCP clients.
-func (b *Backend) MCPGetStates(_ string) map[string]mcptools.ClientInfo {
-	return mcptools.GetStates()
+// MCPGetStates returns the current state of a workspace's MCP clients.
+func (b *Backend) MCPGetStates(workspaceID string) (map[string]mcptools.ClientInfo, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return ws.MCPManager.GetStates(), nil
 }
 
-// MCPRefreshPrompts refreshes prompts for a named MCP client.
-func (b *Backend) MCPRefreshPrompts(ctx context.Context, _ string, name string) {
-	mcptools.RefreshPrompts(ctx, name)
+// MCPRefreshPrompts refreshes prompts for a workspace's named MCP client.
+func (b *Backend) MCPRefreshPrompts(ctx context.Context, workspaceID, name string) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	return ws.MCPManager.RefreshPrompts(ctx, name)
 }
 
-// MCPRefreshResources refreshes resources for a named MCP client.
-func (b *Backend) MCPRefreshResources(ctx context.Context, _ string, name string) {
-	mcptools.RefreshResources(ctx, name)
+// MCPRefreshResources refreshes resources for a workspace's named MCP
+// client.
+func (b *Backend) MCPRefreshResources(ctx context.Context, workspaceID, name string) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	return ws.MCPManager.RefreshResources(ctx, name)
 }
 
 // MCPPendingAuth returns the MCP servers awaiting OAuth authentication,
@@ -276,13 +322,17 @@ func (b *Backend) MCPPendingAuth(workspaceID string) ([]mcptools.PendingAuthServ
 	if err != nil {
 		return nil, err
 	}
-	return mcptools.PendingAuthMCPs(ws.Cfg), nil
+	return ws.MCPManager.PendingAuthMCPs(), nil
 }
 
-// MCPAuthURL returns the current OAuth authorization URL for a named
-// server, if a flow is in progress.
-func (b *Backend) MCPAuthURL(name string) string {
-	return mcptools.MCPAuthURL(name)
+// MCPAuthURL returns the current OAuth authorization URL for a
+// workspace's named server, if a flow is in progress.
+func (b *Backend) MCPAuthURL(workspaceID, name string) (string, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return "", err
+	}
+	return ws.MCPManager.MCPAuthURL(name), nil
 }
 
 // MCPAuthenticate runs the OAuth flow for a named MCP server with the
@@ -296,7 +346,7 @@ func (b *Backend) MCPAuthenticate(ctx context.Context, workspaceID, name string)
 	if err != nil {
 		return err
 	}
-	finish, cancel, err := mcptools.BeginAuth(ws.Cfg, name)
+	finish, cancel, err := ws.MCPManager.BeginAuth(name)
 	if err != nil {
 		return err
 	}

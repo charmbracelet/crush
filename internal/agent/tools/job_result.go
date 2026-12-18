@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"strings"
 
 	"github.com/charmbracelet/crush/internal/shell"
@@ -21,7 +22,7 @@ type JobResult struct {
 }
 
 // ReadJobResult reads job's output as job_output and job reports show it.
-func ReadJobResult(job *shell.BackgroundShell, spillDir string) JobResult {
+func ReadJobResult(ctx context.Context, job *shell.BackgroundShell, spillDir string) JobResult {
 	stdout, stderr, done, err := job.GetOutput()
 
 	var parts []string
@@ -39,7 +40,7 @@ func ReadJobResult(job *shell.BackgroundShell, spillDir string) JobResult {
 		parts = append(parts, msg)
 	}
 
-	text := TruncateOutput(strings.Join(parts, "\n"), spillDir)
+	text := TruncateOutput(ctx, strings.Join(parts, "\n"), spillDir)
 	if text == "" {
 		text = BashNoOutput
 	}

@@ -72,4 +72,4 @@ Is there a provider you’d like to see in Crush? Is there an existing model tha
 
 Crush’s default model listing is managed in [Catwalk](https://github.com/charmbracelet/catwalk), a community-supported, open source repository of Crush-compatible models, and you’re welcome to contribute.
 
-[![Catwalk Badge](https://github.com/user-attachments/assets/95b49515-fe82-4409-b10d-5beb0873787d)](https://github.com/charmbracelet/catwalk)
+[![Catwalk Badge](https://github.com/user-attachments/assets/104b20d4-2937-40af-88b0-0b27a41d3ff5)](https://github.com/charmbracelet/catwalk)

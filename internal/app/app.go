@@ -45,12 +45,12 @@ import (
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/sshaskpass"
 	"github.com/charmbracelet/crush/internal/terminal"
-	"github.com/charmbracelet/crush/internal/ui/anim"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/update"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
+	"github.com/google/uuid"
 )
 
 // UpdateAvailableMsg is sent when a new version is available.
@@ -75,6 +75,10 @@ type App struct {
 	FileTracker filetracker.Service
 	Pinentry    *pinentry.Service
 
+	// SSHPrompts and PinentryPrompts get the prompts of only this app's commands.
+	SSHPrompts      *sshaskpass.Prompts
+	PinentryPrompts *pinentry.Prompts
+
 	// SessionRoots resolves subagent sessions to the top-level session
 	// they serve, remembering each answer.
 	SessionRoots *session.Roots
@@ -82,6 +86,10 @@ type App struct {
 	AgentCoordinator agent.Coordinator
 
 	LSPManager *lsp.Manager
+
+	// MCPManager owns this app's MCP clients. Each app has its own, so a
+	// server hosting one app per workspace keeps their MCP servers apart.
+	MCPManager *mcp.Manager
 
 	Skills *skills.Manager
 
@@ -112,6 +120,9 @@ type App struct {
 	// hookRunner runs user hooks for every event; it reads the config
 	// store on each event so reloads need no extra wiring.
 	hookRunner *hooks.Runner
+
+	// shellEnv tags every command the app runs with its prompt scope.
+	shellEnv []string
 
 	// currentSessionID is the session the user is working in, reported
 	// by the TUI and the non-interactive runner, for SessionEnd.
@@ -145,11 +156,14 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		allowedTools = mcpname.UpgradeAllowList(cfg.Permissions.AllowedTools, servers)
 	}
 
+	promptScope := uuid.NewString()
+	shellEnv := promptShellEnv(promptScope)
+
 	hookRunner := hooks.NewRunner(func() map[string][]config.HookConfig {
 		return store.Config().Hooks
 	}, store.WorkingDir(), store.WorkingDir(), hooks.WithCoreutils(func() shell.CoreutilsMode {
 		return store.Config().Options.GetCoreutils()
-	}))
+	}), hooks.WithShellEnv(shellEnv...), hooks.WithBaseEnv(store.Env))
 
 	permSvc := permission.NewPermissionService(store.WorkingDir(), allowedTools, permissionHooks{hookRunner})
 	if store.Overrides().PermissionMode != permission.PermissionModeNormal {
@@ -167,6 +181,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		FileTracker: filetracker.NewService(q, store.WorkingDir()),
 		Pinentry:    pinentry.DefaultService(),
 		LSPManager:  lsp.NewManager(store),
+		MCPManager:  mcp.NewManager(store),
 		Skills:      skillsMgr,
 
 		SessionRoots: new(session.Roots),
@@ -184,6 +199,8 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		toolProgress:       pubsub.NewCoalescingBroker(toolProgressCoalesceKey),
 	}
 
+	app.scopePrompts(promptScope)
+	store.SetShellEnv(app.shellEnv)
 	app.setupEvents()
 
 	// Start the pinentry watcher so terminal-based GPG passphrase prompts
@@ -234,34 +251,6 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	// Check for updates in the background.
 	go app.checkForUpdates(ctx)
 
-	// Arm initialization synchronously before launching it so WaitForInit
-	// blocks for the in-flight init instead of racing the goroutine and
-	// returning before any MCP tools register.
-	mcp.ArmInit()
-	// Config-disabled servers the user enabled via Toggle MCPs have a
-	// repository-scoped enabled override; force-start them so the toggle
-	// survives restarts. A read failure only means the override is skipped.
-	var forceStart []string
-	if enabled, err := app.Sessions.MCPServersEnabled(ctx); err != nil {
-		slog.Warn("Failed to list enabled MCP overrides; config-disabled servers stay disabled", "error", err)
-	} else {
-		for _, name := range enabled {
-			if m, ok := store.Config().MCP[name]; ok && m.Disabled {
-				forceStart = append(forceStart, name)
-			}
-		}
-	}
-	// Servers disabled for this repository via Toggle MCPs are not started.
-	localDisabled, err := app.Sessions.MCPDisabledServers(ctx)
-	if err != nil {
-		slog.Warn("Failed to list disabled MCP overrides; starting them anyway", "error", err)
-	}
-	// MCP clients are process-global and a server hosts one app per
-	// workspace, so hold a reference that keeps another app's shutdown from
-	// closing them. The mcp.Close cleanup below releases it.
-	mcp.Acquire()
-	go mcp.Initialize(ctx, app.Permissions, store, forceStart, localDisabled)
-
 	// Start herdr integration when running inside a herdr pane.
 	app.herdrClient = herdr.Init()
 	herdr.BridgeLocal(ctx, app.herdrClient, herdr.BridgeSources{
@@ -277,7 +266,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	app.cleanupFuncs = append(
 		app.cleanupFuncs,
 		func(context.Context) error { return db.Release(dataDir) },
-		func(ctx context.Context) error { return mcp.Close(ctx) },
+		func(ctx context.Context) error { return app.MCPManager.Close(ctx) },
 	)
 
 	// TODO: remove the concept of agent config, most likely. A provider
@@ -288,11 +277,6 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		return app
 	}
 
-	// Set up callback for LSP state updates.
-	app.LSPManager.SetCallback(handleLSPClientUpdate)
-
-	// TrackConfigured must run after SetCallback so the callback is already
-	// installed when configured-but-not-yet-started LSPs are announced.
 	go app.LSPManager.TrackConfigured(ctx)
 
 	return app
@@ -407,14 +391,7 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 			activeTheme = cfg.Options.TUI.ActiveTheme
 		}
 		t := styles.ThemeFromConfig(activeTheme)
-
-		spinner = format.NewSpinner(ctx, cancel, anim.Settings{
-			Size:        10,
-			Label:       "Generating",
-			GradColorA:  t.WorkingGradFromColor,
-			GradColorB:  t.WorkingGradToColor,
-			CycleColors: true,
-		})
+		spinner = format.NewSpinner(ctx, cancel, &t)
 		spinner.Start()
 	}
 
@@ -434,7 +411,7 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 	// bounded so a server wedged mid-handshake cannot stall the one-shot run
 	// for its full connect timeout; past the budget the run proceeds without
 	// the unfinished servers' tools.
-	if err := mcp.WaitForInitBudget(ctx, mcp.InitWaitBudget); err != nil {
+	if err := app.MCPManager.WaitForInitBudget(ctx, mcp.InitWaitBudget); err != nil {
 		return fmt.Errorf("failed to wait for MCP initialization: %w", err)
 	}
 
@@ -704,8 +681,8 @@ func (app *App) setupEvents() {
 	app.subscribeMustDeliver(ctx, "question-notifications", app.Questions.SubscribeNotifications)
 	// SSH credential prompts hang a running ssh command if lost, so
 	// the fan-in must not drop them.
-	app.subscribeMustDeliver(ctx, "ssh-prompts", sshaskpass.DefaultPrompts().Subscribe)
-	app.subscribeMustDeliver(ctx, "ssh-notifications", sshaskpass.DefaultPrompts().SubscribeNotifications)
+	app.subscribeMustDeliver(ctx, "ssh-prompts", app.SSHPrompts.Subscribe)
+	app.subscribeMustDeliver(ctx, "ssh-notifications", app.SSHPrompts.SubscribeNotifications)
 	app.subscribeMustDeliver(ctx, "permissions-mode", app.Permissions.SubscribeModeChanges)
 	app.subscribeMustDeliver(ctx, "terminal-sessions", app.Terminal.Subscribe)
 	// Terminal calls forwarded to a client stall the agent if lost.
@@ -717,12 +694,12 @@ func (app *App) setupEvents() {
 	// terminal in the wrong state. The same goes for integrated pinentry
 	// credential prompts, which hang a GPG command if lost.
 	app.subscribeMustDeliver(ctx, "pinentry", app.Pinentry.Subscribe)
-	app.subscribeMustDeliver(ctx, "pinentry-prompts", pinentry.DefaultPrompts().Subscribe)
-	app.subscribeMustDeliver(ctx, "pinentry-notifications", pinentry.DefaultPrompts().SubscribeNotifications)
+	app.subscribeMustDeliver(ctx, "pinentry-prompts", app.PinentryPrompts.Subscribe)
+	app.subscribeMustDeliver(ctx, "pinentry-notifications", app.PinentryPrompts.SubscribeNotifications)
 	app.subscribeMustDeliver(ctx, "run-completions", app.runCompletions.Subscribe)
-	app.subscribe(ctx, "mcp", mcp.SubscribeEvents)
-	app.subscribe(ctx, "mcp-channels", app.subscribeScopedChannelEvents)
-	app.subscribe(ctx, "lsp", SubscribeLSPEvents)
+	app.subscribe(ctx, "mcp", app.MCPManager.SubscribeEvents)
+	app.subscribe(ctx, "mcp-channels", app.ChannelEvents)
+	app.subscribe(ctx, "lsp", app.LSPManager.SubscribeEvents)
 	app.subscribe(ctx, "tool-progress", app.toolProgress.Subscribe)
 	if app.Skills != nil {
 		app.subscribe(ctx, "skills", app.Skills.SubscribeEvents)
@@ -736,25 +713,41 @@ func (app *App) setupEvents() {
 	app.cleanupFuncs = append(app.cleanupFuncs, cleanupFunc)
 }
 
-// subscribeScopedChannelEvents forwards channel message events for servers
-// this workspace both declares in its MCP config and opted in (via
-// --channels or channel_enabled; see mcp.ChannelOptIn).
-// The MCP broker is process-global and channel events carry no workspace
-// identity, so this per-app scoping is what keeps another workspace's channel
-// messages out of this app's event stream (see mcp.SubscribeChannelEvents).
-// The scoped events feed the TUI's in-process injection and, in server mode,
-// the SSE stream to attached clients.
-func (app *App) subscribeScopedChannelEvents(ctx context.Context) <-chan pubsub.Event[mcp.Event] {
-	raw := mcp.SubscribeChannelEvents(ctx)
+// StartMCP starts this app's MCP servers in the background. Callers that
+// consume ChannelEvents subscribe first so no early push is dropped.
+func (app *App) StartMCP(ctx context.Context) {
+	// Arm synchronously so WaitForInit blocks for the in-flight init.
+	app.MCPManager.ArmInit()
+	// Config-disabled servers the user enabled via Toggle MCPs have a
+	// repository-scoped enabled override; force-start them so the toggle
+	// survives restarts. A read failure only means the override is skipped.
+	var forceStart []string
+	if enabled, err := app.Sessions.MCPServersEnabled(ctx); err != nil {
+		slog.Warn("Failed to list enabled MCP overrides; config-disabled servers stay disabled", "error", err)
+	} else {
+		for _, name := range enabled {
+			if m, ok := app.config.Config().MCP[name]; ok && m.Disabled {
+				forceStart = append(forceStart, name)
+			}
+		}
+	}
+	// Servers disabled for this repository via Toggle MCPs are not started.
+	localDisabled, err := app.Sessions.MCPDisabledServers(ctx)
+	if err != nil {
+		slog.Warn("Failed to list disabled MCP overrides; starting them anyway", "error", err)
+	}
+	go app.MCPManager.Initialize(ctx, forceStart, localDisabled)
+}
+
+// ChannelEvents streams channel pushes from servers this app both declares
+// and opted in (see mcp.ChannelOptIn).
+func (app *App) ChannelEvents(ctx context.Context) <-chan pubsub.Event[mcp.Event] {
+	raw := app.MCPManager.SubscribeChannelEvents(ctx)
 	scoped := make(chan pubsub.Event[mcp.Event], 64)
 	go func() {
 		defer close(scoped)
 		for ev := range raw {
-			mcpCfg, declared := app.config.Config().MCP[ev.Payload.Name]
-			if !declared {
-				continue
-			}
-			if !mcp.ChannelOptIn(mcpCfg, app.config.Overrides().EnabledChannels, ev.Payload.Name) {
+			if !channelRoutable(app.config, ev.Payload.Name) {
 				continue
 			}
 			select {
@@ -765,6 +758,12 @@ func (app *App) subscribeScopedChannelEvents(ctx context.Context) <-chan pubsub.
 		}
 	}()
 	return scoped
+}
+
+// channelRoutable reports whether cfg declares server name and opted it in as a channel.
+func channelRoutable(cfg *config.ConfigStore, name string) bool {
+	m, declared := cfg.Config().MCP[name]
+	return declared && mcp.ChannelOptIn(m, cfg.Overrides().EnabledChannels, name)
 }
 
 // eventCoalesceKey keeps at most one pending message or tool-progress
@@ -798,8 +797,10 @@ func (app *App) subscribe[T any](
 	name string,
 	subscriber func(context.Context) <-chan pubsub.Event[T],
 ) {
+	// Subscribe before returning: a subscription made on the goroutine
+	// can start after the service has published, losing that event.
+	subCh := subscriber(ctx)
 	app.serviceEventsWG.Go(func() {
-		subCh := subscriber(ctx)
 		for {
 			select {
 			case event, ok := <-subCh:
@@ -832,8 +833,10 @@ func (app *App) subscribeMustDeliver[T any](
 	name string,
 	subscriber func(context.Context) <-chan pubsub.Event[T],
 ) {
+	// Subscribe before returning: a subscription made on the goroutine
+	// can start after the service has published, losing that event.
+	subCh := subscriber(ctx)
 	app.serviceEventsWG.Go(func() {
-		subCh := subscriber(ctx)
 		for {
 			select {
 			case event, ok := <-subCh:
@@ -901,6 +904,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 		History:      app.History,
 		FileTracker:  app.FileTracker,
 		LSPManager:   app.LSPManager,
+		MCP:          app.MCPManager,
 		Notify:       app.agentNotifications,
 		RunComplete:  app.runCompletions,
 		ToolProgress: app.toolProgress,
@@ -910,6 +914,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 		ShellOwner:   app,
 		Ledger:       app.Ledger,
 		SessionRoots: app.SessionRoots,
+		ShellEnv:     app.shellEnv,
 	})
 	if err != nil {
 		slog.Error("Failed to create coder agent", "err", err)
@@ -1018,6 +1023,12 @@ func (app *App) Shutdown() {
 		if err := app.Messages.FlushAll(shutdownCtx); err != nil {
 			slog.Error("Failed to flush pending message updates on shutdown", "error", err)
 		}
+	}
+
+	// Stop reclaiming space after deleted sessions while the connection is
+	// still open.
+	if app.Sessions != nil {
+		app.Sessions.Close()
 	}
 
 	// Now run remaining cleanup tasks in parallel.

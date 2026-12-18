@@ -1,13 +1,12 @@
 package pinentry
 
 import (
+	"cmp"
 	"context"
-	"errors"
 	"sync"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/pubsub"
-	"github.com/google/uuid"
+	"github.com/charmbracelet/crush/internal/credprompt"
 )
 
 // Kind identifies the credential a prompt is asking for.
@@ -72,175 +71,70 @@ type PromptRequest struct {
 	Error string `json:"error,omitempty"`
 }
 
+// GetID returns the request's ID.
+func (r PromptRequest) GetID() string { return r.ID }
+
+// WithDefaults fills in the ID, when unset, and the kind.
+func (r PromptRequest) WithDefaults(id string) PromptRequest {
+	if r.ID == "" {
+		r.ID = id
+	}
+	if r.Kind == "" {
+		r.Kind = KindPassphrase
+	}
+	return r
+}
+
+// cacheKey is "kind:identity", or "" (never cache) when GPG named no key.
+func (req PromptRequest) cacheKey() string {
+	k := req.Key
+	// Fingerprint first: GPG 2.1+ omits USERID_HINT for fd passphrases.
+	id := cmp.Or(k.Fingerprint, k.KeyID, k.Holder, k.CardNumber)
+	if req.Kind == KindPIN {
+		// A PIN belongs to the card: one key on two cards has two PINs.
+		id = cmp.Or(k.CardNumber, id)
+	}
+	if id == "" {
+		return ""
+	}
+	return string(req.Kind) + ":" + id
+}
+
 // Notification is published when a prompt is resolved (or abandoned by
 // its GPG command) so that clients can dismiss the matching dialog.
-type Notification struct {
-	RequestID string `json:"request_id"`
-}
+type Notification = credprompt.Notification[PromptRequest]
 
-// ErrCancelled is returned when the user cancelled the prompt.
-var ErrCancelled = errors.New("pinentry prompt cancelled by user")
+// Prompts is the GPG credential prompt service.
+type Prompts = credprompt.Service[PromptRequest]
 
-// ErrNoPrompter is returned when no one can answer prompts (no
-// subscribers), so callers should fall back to plain GPG execution.
-var ErrNoPrompter = errors.New("no pinentry prompt listener available")
-
-// Prompts is the request/response credential prompt service. It mirrors
-// the permission and question service patterns: publish a request over
-// pubsub, block on a channel, and resolve when the UI responds.
-//
-// Only one prompt is pending at a time (the UI shows a single dialog);
-// concurrent callers queue for their turn. Responses are correlated by
-// the pending request ID. The secret is delivered to the single waiting
-// caller and is never published on any broker.
-type Prompts struct {
-	broker             *pubsub.Broker[PromptRequest]
-	notificationBroker *pubsub.Broker[Notification]
-
-	// turn holds a token while a prompt is pending.
-	turn chan struct{}
-
-	mu        sync.Mutex
-	pending   chan PromptResponse
-	pendingID string
-}
-
-// PromptResponse resolves a pending prompt. Exactly one of Secret or
-// Cancelled is meaningful.
-type PromptResponse struct {
-	// ID of the request being resolved.
-	ID string `json:"id"`
-	// Secret is the user-provided credential.
-	Secret string `json:"secret,omitempty"`
-	// Cancelled reports the user dismissed the prompt.
-	Cancelled bool `json:"cancelled,omitempty"`
-}
+var (
+	// ErrCancelled is returned when the user cancelled the prompt.
+	ErrCancelled = credprompt.ErrCancelled
+	// ErrNoPrompter is returned when no client can answer prompts, so
+	// callers fall back to plain GPG execution.
+	ErrNoPrompter = credprompt.ErrNoPrompter
+)
 
 // NewPrompts creates a new prompt service.
-func NewPrompts() *Prompts {
-	return &Prompts{
-		broker:             pubsub.NewBroker[PromptRequest](),
-		notificationBroker: pubsub.NewBroker[Notification](),
-		turn:               make(chan struct{}, 1),
-	}
+func NewPrompts() *Prompts { return credprompt.New[PromptRequest]() }
+
+var scopes credprompt.Registry[PromptRequest]
+
+// RegisterScope routes the credential requests of commands tagged with
+// scope to p until the returned func runs.
+func RegisterScope(scope string, p *Prompts) (unregister func()) {
+	return scopes.Register(scope, p)
 }
 
-var defaultPrompts = NewPrompts()
-
-// DefaultPrompts returns the process-wide prompt service. The shell
-// exec layer uses it to intercept GPG commands, and the app forwards
-// its events to the UI.
-func DefaultPrompts() *Prompts {
-	return defaultPrompts
+// credentialStore records GPG's verdict on a credential, by its
+// scopedCacheKey.
+type credentialStore interface {
+	set(ctx context.Context, key, secret string)
+	forget(ctx context.Context, key string)
 }
 
-// Subscribe returns a channel for prompt requests.
-func (s *Prompts) Subscribe(ctx context.Context) <-chan pubsub.Event[PromptRequest] {
-	return s.broker.Subscribe(ctx)
-}
-
-// SubscribeNotifications returns a channel for prompt resolution
-// notifications.
-func (s *Prompts) SubscribeNotifications(ctx context.Context) <-chan pubsub.Event[Notification] {
-	return s.notificationBroker.Subscribe(ctx)
-}
-
-// Prompt publishes a credential request and blocks until the user
-// answers, cancels, or the context is cancelled.
-func (s *Prompts) Prompt(ctx context.Context, req PromptRequest) (string, error) {
-	// Without a listener the prompt would hang until the context dies;
-	// callers use ErrNoPrompter to fall back to plain GPG execution.
-	if s.broker.GetSubscriberCount() == 0 {
-		return "", ErrNoPrompter
-	}
-
-	if req.ID == "" {
-		req.ID = uuid.New().String()
-	}
-	if req.Kind == "" {
-		req.Kind = KindPassphrase
-	}
-
-	// Concurrent GPG operations wait their turn instead of failing.
-	select {
-	case s.turn <- struct{}{}:
-	case <-ctx.Done():
-		return "", ctx.Err()
-	}
-	defer func() { <-s.turn }()
-
-	respCh := make(chan PromptResponse, 1)
-	s.mu.Lock()
-	s.pending = respCh
-	s.pendingID = req.ID
-	s.mu.Unlock()
-
-	defer func() {
-		s.mu.Lock()
-		s.pending = nil
-		s.pendingID = ""
-		s.mu.Unlock()
-	}()
-
-	// Credential prompts are terminal events; losing one to a full
-	// buffer would hang the GPG operation. A retry request carries the
-	// reason the previous attempt failed in its Error field.
-	s.broker.PublishMustDeliver(context.Background(), pubsub.CreatedEvent, req)
-
-	select {
-	case <-ctx.Done():
-		// The GPG command went away unanswered (cancelled or timed
-		// out): let clients dismiss the now-stale dialog.
-		s.notificationBroker.Publish(pubsub.CreatedEvent, Notification{RequestID: req.ID})
-		return "", ctx.Err()
-	case resp := <-respCh:
-		if resp.Cancelled {
-			return "", ErrCancelled
-		}
-		return resp.Secret, nil
-	}
-}
-
-// Respond resolves the pending prompt with a secret. Returns false if
-// no matching prompt is pending.
-func (s *Prompts) Respond(id, secret string) bool {
-	return s.resolve(PromptResponse{ID: id, Secret: secret})
-}
-
-// Cancel dismisses the pending prompt. Returns false if no matching
-// prompt is pending.
-func (s *Prompts) Cancel(id string) bool {
-	return s.resolve(PromptResponse{ID: id, Cancelled: true})
-}
-
-// resolve delivers a response to the pending prompt and publishes a
-// notification so non-answering clients can dismiss their dialogs.
-func (s *Prompts) resolve(resp PromptResponse) bool {
-	s.mu.Lock()
-	pendingID := s.pendingID
-	ch := s.pending
-	s.mu.Unlock()
-
-	if ch == nil || pendingID != resp.ID {
-		return false
-	}
-
-	select {
-	case ch <- resp:
-	default:
-		return false
-	}
-
-	s.notificationBroker.Publish(pubsub.CreatedEvent, Notification{
-		RequestID: resp.ID,
-	})
-	return true
-}
-
-// passphraseCache is an optional in-memory credential cache, opt-in via
-// the pinentry.cache_timeout config option. Entries are zeroed and
-// dropped when they expire. It is keyed by key info so a cached
-// credential is never reused for a different key.
+// passphraseCache is the opt-in in-memory cache; entries are zeroed on
+// expiry. A nil cache is empty and ignores writes.
 type passphraseCache struct {
 	mu      sync.Mutex
 	entries map[string]cacheEntry
@@ -253,6 +147,9 @@ type cacheEntry struct {
 }
 
 func newPassphraseCache(ttl time.Duration) *passphraseCache {
+	if ttl <= 0 {
+		return nil
+	}
 	return &passphraseCache{
 		entries: make(map[string]cacheEntry),
 		ttl:     ttl,
@@ -277,7 +174,7 @@ func (c *passphraseCache) get(key string) (string, bool) {
 	return string(e.secret), true
 }
 
-func (c *passphraseCache) set(key, secret string) {
+func (c *passphraseCache) set(_ context.Context, key, secret string) {
 	if c == nil || key == "" {
 		return
 	}
@@ -293,7 +190,7 @@ func (c *passphraseCache) set(key, secret string) {
 }
 
 // forget zeroes and drops the entry for key, if any.
-func (c *passphraseCache) forget(key string) {
+func (c *passphraseCache) forget(_ context.Context, key string) {
 	if c == nil {
 		return
 	}

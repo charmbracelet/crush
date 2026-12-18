@@ -153,7 +153,7 @@ func (s *ShellItem) restyleAnim() {
 	if s.anim == nil {
 		return
 	}
-	s.anim.SetColors(s.sty.WorkingLabelColor, s.sty.WorkingGradFromColor, s.sty.WorkingGradToColor, nil)
+	restyleWorkingAnim(s.anim, s.sty)
 }
 
 // Advance advances the spinner animation for pending shell items.

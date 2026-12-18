@@ -266,8 +266,9 @@ func TestStartIntegrationAndSocketRoundTrip(t *testing.T) {
 	}
 	require.NotEmpty(t, socketPath, "AskpassEnv exports the socket path")
 
-	// Answer prompts from the default service, as the TUI would.
-	prompts := DefaultPrompts()
+	// Answer prompts from the scope's service, as the TUI would.
+	prompts := NewPrompts()
+	defer RegisterScope("ssh-test", prompts)()
 	sub := prompts.Subscribe(ctx)
 	answered := make(chan struct{})
 	go func() {
@@ -282,7 +283,7 @@ func TestStartIntegrationAndSocketRoundTrip(t *testing.T) {
 	// The askpass wrapper subcommand fetches the credential over the
 	// socket, after classifying the prompt.
 	kind, keyInfo := ClassifyPrompt("deploy@example.com's password: ")
-	secret, err := AskCredentialOverSocket(ctx, socketPath, PromptRequest{
+	secret, err := AskCredentialOverSocket(ctx, socketPath, "ssh-test", PromptRequest{
 		Prompt:  "deploy@example.com's password: ",
 		KeyInfo: keyInfo,
 		Kind:    kind,
@@ -296,7 +297,7 @@ func TestStartIntegrationAndSocketRoundTrip(t *testing.T) {
 		ev := <-sub
 		require.True(t, prompts.Cancel(ev.Payload.ID))
 	}()
-	_, err = AskCredentialOverSocket(ctx, socketPath, PromptRequest{
+	_, err = AskCredentialOverSocket(ctx, socketPath, "ssh-test", PromptRequest{
 		Prompt: "prompt",
 	})
 	require.ErrorIs(t, err, ErrCancelled)

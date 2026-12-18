@@ -14,6 +14,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/home"
 	powernap "github.com/charmbracelet/x/powernap/pkg/lsp"
@@ -48,7 +49,8 @@ type Client struct {
 	// must survive beyond the initial tool call that created the client.
 	ctx       context.Context
 	cancelCtx context.CancelFunc
-	resolver  config.VariableResolver
+	resolver  func() config.VariableResolver // read on every (re)start, like env
+	env       func() []string                // the workspace environment, read on every (re)start
 
 	// Diagnostic change callback. It is set from the manager callback while
 	// the server may already be publishing diagnostics, so it is atomic.
@@ -64,18 +66,38 @@ type Client struct {
 	diagCounts DiagnosticCounts
 	diagTotal  int
 
+	// published records each file's latest publishDiagnostics and
+	// publishedTotal counts them all. diagPublished is closed and replaced
+	// on every one, so waiters hear of new diagnostics without polling.
+	// startTotal is publishedTotal when the server started. All are
+	// guarded by diagMu.
+	published      map[protocol.DocumentURI]publication
+	publishedTotal uint64
+	diagPublished  chan struct{}
+	startTotal     uint64
+
+	// pullDiagnostics is whether the server can be asked for diagnostics,
+	// so it may never publish them.
+	pullDiagnostics atomic.Bool
+
 	// Files are currently opened by the LSP
 	openFiles *csync.Map[string, *OpenFileInfo]
 
 	// Server state
 	serverState atomic.Value
+
+	// startMu is held for the whole of a start, and ready is closed when
+	// the latest ends, so every caller waits on the start under way.
+	startMu sync.Mutex
+	ready   atomic.Pointer[chan struct{}]
 }
 
 // New creates a new LSP client using the powernap implementation.
 func New(
 	name string,
 	cfg config.LSPConfig,
-	resolver config.VariableResolver,
+	resolver func() config.VariableResolver,
+	env func() []string,
 	cwd string,
 	debug bool,
 ) (*Client, error) {
@@ -93,6 +115,7 @@ func New(
 		cancelCtx:   cancelCtx,
 		debug:       debug,
 		resolver:    resolver,
+		env:         env,
 		root:        fsext.NewRoot(cwd),
 	}
 	client.serverState.Store(StateStopped)
@@ -119,6 +142,7 @@ func (c *Client) Initialize(ctx context.Context, workspaceDir string) (*protocol
 
 	// Convert powernap capabilities to protocol capabilities
 	caps := c.client.GetCapabilities()
+	c.pullDiagnostics.Store(caps.DiagnosticProvider != nil)
 	protocolCaps := protocol.ServerCapabilities{
 		TextDocumentSync: caps.TextDocumentSync,
 		CompletionProvider: func() *protocol.CompletionOptions {
@@ -160,29 +184,30 @@ func (c *Client) GetOffsetEncoding() powernap.OffsetEncoding {
 }
 
 // Close closes all open files in the client, then shuts down gracefully.
-// If shutdown takes longer than closeTimeout, it falls back to Kill().
+// If that takes longer than closeTimeout, it falls back to Kill().
 func (c *Client) Close(ctx context.Context) error {
-	c.CloseAllFiles(ctx)
-
 	// Use a timeout to prevent hanging on unresponsive LSP servers.
 	// jsonrpc2's send lock doesn't respect context cancellation, so we
 	// need to fall back to Kill() which closes the underlying connection.
 	closeCtx, cancel := context.WithTimeout(ctx, closeTimeout)
 	defer cancel()
 
+	// Pin the connection: a Restart replaces c.client while this may still run.
+	client := c.client
 	done := make(chan error, 1)
 	go func() {
-		if err := c.client.Shutdown(closeCtx); err != nil {
+		c.closeAllFiles(closeCtx, client)
+		if err := client.Shutdown(closeCtx); err != nil {
 			slog.Warn("Failed to shutdown LSP client", "error", err)
 		}
-		done <- c.client.Exit()
+		done <- client.Exit()
 	}()
 
 	select {
 	case err := <-done:
 		return err
 	case <-closeCtx.Done():
-		c.client.Kill()
+		client.Kill()
 		return closeCtx.Err()
 	}
 }
@@ -191,20 +216,23 @@ func (c *Client) Close(ctx context.Context) error {
 func (c *Client) createPowernapClient() error {
 	rootURI := string(protocol.URIFromPath(c.root.Lexical))
 
-	command, err := c.resolver.ResolveValue(c.config.Command)
+	resolver := c.resolver()
+	command, err := resolver.ResolveValue(c.config.Command)
 	if err != nil {
 		return fmt.Errorf("invalid lsp command: %w", err)
 	}
 
-	args, err := c.config.ResolvedArgs(c.resolver)
+	args, err := c.config.ResolvedArgs(resolver)
 	if err != nil {
 		return fmt.Errorf("invalid lsp args: %w", err)
 	}
 
-	envs, err := c.config.ResolvedEnv(c.resolver)
+	envs, err := c.config.ResolvedEnv(resolver)
 	if err != nil {
 		return fmt.Errorf("invalid lsp env: %w", err)
 	}
+	// powernap lays Environment over the process environment, so pass the whole workspace one.
+	envs = env.Parse(env.Merge(c.env(), envs))
 
 	clientConfig := powernap.ClientConfig{
 		Command:     home.Long(command),
@@ -246,8 +274,36 @@ func (c *Client) registerHandlers() {
 	})
 }
 
+// beginStart marks a start under way, once any other has ended, for
+// [Client.WaitReady], and returns the function that ends it.
+func (c *Client) beginStart() (end func()) {
+	c.startMu.Lock()
+	ready := make(chan struct{})
+	c.ready.Store(&ready)
+	return func() {
+		close(ready)
+		c.startMu.Unlock()
+	}
+}
+
+// WaitReady waits for a start or restart under way to end.
+func (c *Client) WaitReady(ctx context.Context) error {
+	ready := c.ready.Load()
+	if ready == nil {
+		return ctx.Err()
+	}
+	select {
+	case <-*ready:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // Restart closes the current LSP client and creates a new one with the same configuration.
 func (c *Client) Restart() error {
+	defer c.beginStart()()
+
 	var openFiles []string
 	for uri := range c.openFiles.Seq2() {
 		openFiles = append(openFiles, string(uri))
@@ -269,8 +325,8 @@ func (c *Client) Restart() error {
 
 	// None of the files are open in the new server instance, even if
 	// closing some of them failed above.
-	for uri := range c.openFiles.Seq2() {
-		c.openFiles.Del(uri)
+	for uri, info := range c.openFiles.Seq2() {
+		_ = c.forgetFile(c.ctx, nil, uri, info)
 	}
 
 	// Diagnostics from the old server instance are stale. The new server
@@ -278,6 +334,7 @@ func (c *Client) Restart() error {
 	c.clearDiagnostics()
 
 	if err := c.createPowernapClient(); err != nil {
+		c.SetServerState(StateError)
 		return err
 	}
 
@@ -299,6 +356,7 @@ func (c *Client) Restart() error {
 		c.SetServerState(StateError)
 		return fmt.Errorf("failed to initialize lsp client: %w", err)
 	}
+	c.pullDiagnostics.Store(c.client.GetCapabilities().DiagnosticProvider != nil)
 
 	if err := c.WaitForServerReady(initCtx); err != nil {
 		slog.Error("Server failed to become ready after restart", "name", c.name, "error", err)
@@ -418,8 +476,25 @@ func (c *Client) WaitForServerReady(ctx context.Context) error {
 
 // OpenFileInfo contains information about an open file
 type OpenFileInfo struct {
+	// mu is held while the file is opened or changed, so its versions
+	// reach the server in order without one file holding up another.
+	mu      sync.Mutex
 	Version int32
 	URI     protocol.DocumentURI
+}
+
+// lockFile returns uri's entry in openFiles with its lock held, adding an
+// unopened entry (version zero) if there is none.
+func (c *Client) lockFile(uri string) *OpenFileInfo {
+	for {
+		info, _ := c.openFiles.LoadOrStore(uri, &OpenFileInfo{URI: protocol.DocumentURI(uri)})
+		info.mu.Lock()
+		// A failed open removes its entry; start over with a fresh one.
+		if cur, ok := c.openFiles.Get(uri); ok && cur == info {
+			return info
+		}
+		info.mu.Unlock()
+	}
 }
 
 // HandlesFile checks if this LSP client handles the given file based on its
@@ -457,65 +532,55 @@ func (c *Client) readFile(path string) ([]byte, error) {
 	return root.ReadFile(name)
 }
 
-// OpenFile opens a file in the LSP server.
+// OpenFile opens a file in the LSP server if it handles the file and the
+// file is not open yet.
 func (c *Client) OpenFile(ctx context.Context, filepath string) error {
-	_, err := c.EnsureFileOpen(ctx, filepath)
-	return err
-}
-
-// EnsureFileOpen opens a file in the LSP server if it handles the file and
-// the file is not open yet. It reports whether this call opened the file.
-func (c *Client) EnsureFileOpen(ctx context.Context, filepath string) (bool, error) {
 	if !c.HandlesFile(filepath) {
-		return false, nil
+		return nil
 	}
-
 	uri := string(protocol.URIFromPath(filepath))
-
-	if _, exists := c.openFiles.Get(uri); exists {
-		return false, nil // Already open
+	info := c.lockFile(uri)
+	defer info.mu.Unlock()
+	if info.Version > 0 {
+		return nil
 	}
 
 	// Skip files that do not exist, cannot be read or lead outside the working directory
 	content, err := c.readFile(filepath)
+	if err == nil {
+		err = c.client.NotifyDidOpenTextDocument(ctx, uri, string(powernap.DetectLanguage(filepath)), 1, string(content))
+	}
 	if err != nil {
-		return false, fmt.Errorf("error reading file: %w", err)
+		c.openFiles.CompareAndDelete(uri, info)
+		return err
 	}
-
-	// Notify the server about the opened document
-	if err = c.client.NotifyDidOpenTextDocument(ctx, uri, string(powernap.DetectLanguage(filepath)), 1, string(content)); err != nil {
-		return false, err
-	}
-
-	c.openFiles.Set(uri, &OpenFileInfo{
-		Version: 1,
-		URI:     protocol.DocumentURI(uri),
-	})
-
-	return true, nil
+	info.Version = 1
+	return nil
 }
 
-// NotifyChange notifies the server about a file change.
-func (c *Client) NotifyChange(ctx context.Context, filepath string) error {
+// NotifyChange sends the server path's current content and returns the
+// document version it was sent as. It reads and sends under the file's
+// lock, so versions reach the server in order and match their content, and
+// fails for a file closed meanwhile.
+func (c *Client) NotifyChange(ctx context.Context, filepath string) (int32, error) {
 	if c == nil {
-		return nil
+		return 0, nil
 	}
 	uri := string(protocol.URIFromPath(filepath))
-
+	info, ok := c.openFiles.Get(uri)
+	if !ok {
+		return 0, fmt.Errorf("cannot notify change for unopened file: %s", filepath)
+	}
+	info.mu.Lock()
+	defer info.mu.Unlock()
+	if info.Version == 0 {
+		return 0, fmt.Errorf("cannot notify change for unopened file: %s", filepath)
+	}
 	content, err := c.readFile(filepath)
 	if err != nil {
-		return fmt.Errorf("error reading file: %w", err)
+		return 0, fmt.Errorf("error reading file: %w", err)
 	}
-
-	fileInfo, isOpen := c.openFiles.Get(uri)
-	if !isOpen {
-		return fmt.Errorf("cannot notify change for unopened file: %s", filepath)
-	}
-
-	// Increment version
-	fileInfo.Version++
-
-	// Create change event
+	info.Version++
 	changes := []protocol.TextDocumentContentChangeEvent{
 		{
 			Value: protocol.TextDocumentContentChangeWholeDocument{
@@ -523,29 +588,52 @@ func (c *Client) NotifyChange(ctx context.Context, filepath string) error {
 			},
 		},
 	}
-
-	return c.client.NotifyDidChangeTextDocument(ctx, uri, int(fileInfo.Version), changes)
+	if err := c.client.NotifyDidChangeTextDocument(ctx, string(info.URI), int(info.Version), changes); err != nil {
+		return 0, err
+	}
+	return info.Version, nil
 }
 
 // IsFileOpen checks if a file is currently open.
 func (c *Client) IsFileOpen(filepath string) bool {
-	uri := string(protocol.URIFromPath(filepath))
-	_, exists := c.openFiles.Get(uri)
-	return exists
+	info, ok := c.openFiles.Get(string(protocol.URIFromPath(filepath)))
+	if !ok {
+		return false
+	}
+	info.mu.Lock()
+	defer info.mu.Unlock()
+	return info.Version > 0
 }
 
-// CloseAllFiles closes all currently open files.
-func (c *Client) CloseAllFiles(ctx context.Context) {
-	for uri := range c.openFiles.Seq2() {
+// closeAllFiles closes every open file through client, the connection Close
+// pinned, never one a Restart put in its place.
+func (c *Client) closeAllFiles(ctx context.Context, client *powernap.Client) {
+	for uri, info := range c.openFiles.Seq2() {
 		if c.debug {
 			slog.Debug("Closing file", "file", uri)
 		}
-		if err := c.client.NotifyDidCloseTextDocument(ctx, uri); err != nil {
+		if err := c.forgetFile(ctx, client, uri, info); err != nil {
 			slog.Warn("Error closing file", "uri", uri, "error", err)
-			continue
 		}
-		c.openFiles.Del(uri)
 	}
+}
+
+// forgetFile removes uri's entry, info, first closing the document through
+// client if it is non-nil and keeping the entry if that fails. It zeroes the
+// version under the file's lock, so a change that got hold of the entry
+// before fails rather than sending a document the server no longer has
+// open.
+func (c *Client) forgetFile(ctx context.Context, client *powernap.Client, uri string, info *OpenFileInfo) error {
+	info.mu.Lock()
+	defer info.mu.Unlock()
+	if client != nil && info.Version > 0 {
+		if err := client.NotifyDidCloseTextDocument(ctx, uri); err != nil {
+			return err
+		}
+	}
+	info.Version = 0
+	c.openFiles.CompareAndDelete(uri, info)
+	return nil
 }
 
 // GetFileDiagnostics returns diagnostics for a specific file.
@@ -572,12 +660,15 @@ func (c *Client) GetDiagnosticCounts() DiagnosticCounts {
 	return c.diagCounts
 }
 
-// setFileDiagnostics replaces the diagnostics for a file and returns the
-// new total number of diagnostics across all files. Files without
-// diagnostics are removed from the cache.
-func (c *Client) setFileDiagnostics(uri protocol.DocumentURI, diags []protocol.Diagnostic) int {
+// setFileDiagnostics replaces the diagnostics for a file, published for
+// document version (zero if unknown), and returns the new total number of
+// diagnostics across all files. Files without diagnostics are removed from
+// the cache.
+func (c *Client) setFileDiagnostics(uri protocol.DocumentURI, version int32, diags []protocol.Diagnostic) int {
 	c.diagMu.Lock()
 	defer c.diagMu.Unlock()
+
+	c.notePublication(uri, version)
 
 	old, _ := c.diagnostics.Get(uri)
 	if len(diags) == 0 {
@@ -591,8 +682,8 @@ func (c *Client) setFileDiagnostics(uri protocol.DocumentURI, diags []protocol.D
 	return c.diagTotal
 }
 
-// clearDiagnostics removes all cached diagnostics and notifies the
-// diagnostics callback.
+// clearDiagnostics removes all cached diagnostics, for a new server
+// instance, and notifies the diagnostics callback.
 func (c *Client) clearDiagnostics() {
 	c.diagMu.Lock()
 	for uri := range c.diagnostics.Seq2() {
@@ -600,6 +691,9 @@ func (c *Client) clearDiagnostics() {
 	}
 	c.diagCounts = DiagnosticCounts{}
 	c.diagTotal = 0
+	// Publications from here on are the new server's. The counts stay, so
+	// marks taken before still compare.
+	c.startTotal = c.publishedTotal
 	c.diagMu.Unlock()
 
 	c.notifyDiagnosticsChanged(0)
@@ -619,20 +713,6 @@ func (d *DiagnosticCounts) add(diags []protocol.Diagnostic, sign int) {
 			d.Hint += sign
 		}
 	}
-}
-
-// OpenFileOnDemand opens a file only if it's not already open.
-func (c *Client) OpenFileOnDemand(ctx context.Context, filepath string) error {
-	if c == nil {
-		return nil
-	}
-	// Check if the file is already open
-	if c.IsFileOpen(filepath) {
-		return nil
-	}
-
-	// Open the file
-	return c.OpenFile(ctx, filepath)
 }
 
 // RegisterNotificationHandler registers a notification handler.
@@ -680,106 +760,21 @@ func (c *Client) RefreshOpenFiles(ctx context.Context) {
 	if c == nil {
 		return
 	}
-	for uri, info := range c.openFiles.Seq2() {
+	for uri := range c.openFiles.Seq2() {
 		path, err := protocol.DocumentURI(uri).Path()
 		if err != nil {
 			slog.Warn("Failed to convert URI to path", "uri", uri, "error", err)
 			continue
 		}
-		content, err := c.readFile(path)
-		if err != nil {
-			slog.Warn("Failed to read file for refresh", "path", path, "error", err)
-			continue
-		}
-		info.Version++
-		changes := []protocol.TextDocumentContentChangeEvent{
-			{
-				Value: protocol.TextDocumentContentChangeWholeDocument{
-					Text: string(content),
-				},
-			},
-		}
-		if err := c.client.NotifyDidChangeTextDocument(ctx, uri, int(info.Version), changes); err != nil {
+		if _, err := c.NotifyChange(ctx, path); err != nil {
 			slog.Warn("Failed to notify file change", "uri", uri, "error", err)
-		}
-	}
-}
-
-// WaitForDiagnostics waits until diagnostics stop changing for a settling
-// period, indicating the LSP server has finished processing. If no
-// diagnostics change within firstChangeDuration, it returns early since the
-// server likely isn't going to republish.
-func (c *Client) WaitForDiagnostics(ctx context.Context, timeout time.Duration) {
-	if c == nil {
-		return
-	}
-
-	const (
-		firstChangeDuration = 1 * time.Second
-		settleDuration      = 300 * time.Millisecond
-	)
-
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
-	firstChangeTimer := time.NewTimer(min(timeout, firstChangeDuration))
-	defer firstChangeTimer.Stop()
-	previousVersion := c.diagnostics.Version()
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-deadline.C:
-			return
-		case <-firstChangeTimer.C:
-			// No change arrived quickly — server isn't republishing.
-			return
-		case <-ticker.C:
-			currentVersion := c.diagnostics.Version()
-			if currentVersion != previousVersion {
-				// Diagnostics changed — now wait for them to settle.
-				c.waitForDiagnosticsToSettle(ctx, deadline.C, settleDuration)
-				return
-			}
-		}
-	}
-}
-
-// waitForDiagnosticsToSettle waits until diagnostics version stays the same
-// for settleDuration, indicating the LSP server has finished publishing.
-func (c *Client) waitForDiagnosticsToSettle(ctx context.Context, deadline <-chan time.Time, settleDuration time.Duration) {
-	lastVersion := c.diagnostics.Version()
-	settleTicker := time.NewTicker(50 * time.Millisecond)
-	defer settleTicker.Stop()
-
-	// Track how long the version has been stable.
-	stableStart := time.Now()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-deadline:
-			return
-		case <-settleTicker.C:
-			currentVersion := c.diagnostics.Version()
-			if currentVersion != lastVersion {
-				// New change detected — reset the stable timer.
-				lastVersion = currentVersion
-				stableStart = time.Now()
-			} else if time.Since(stableStart) >= settleDuration {
-				// Diagnostics have been stable for the settle duration.
-				return
-			}
 		}
 	}
 }
 
 // FindReferences finds all references to the symbol at the given position.
 func (c *Client) FindReferences(ctx context.Context, filepath string, line, character int, includeDeclaration bool) ([]protocol.Location, error) {
-	if err := c.OpenFileOnDemand(ctx, filepath); err != nil {
+	if err := c.OpenFile(ctx, filepath); err != nil {
 		return nil, err
 	}
 
@@ -794,7 +789,7 @@ func (c *Client) FindReferences(ctx context.Context, filepath string, line, char
 
 // Rename renames the symbol at the given position across all files.
 func (c *Client) Rename(ctx context.Context, filepath string, line, character int, newName string) (*protocol.WorkspaceEdit, error) {
-	if err := c.OpenFileOnDemand(ctx, filepath); err != nil {
+	if err := c.OpenFile(ctx, filepath); err != nil {
 		return nil, err
 	}
 
@@ -806,7 +801,7 @@ func (c *Client) Rename(ctx context.Context, filepath string, line, character in
 
 // DocumentSymbols returns the document symbols for the given file.
 func (c *Client) DocumentSymbols(ctx context.Context, filepath string) ([]protocol.DocumentSymbolResult, error) {
-	if err := c.OpenFileOnDemand(ctx, filepath); err != nil {
+	if err := c.OpenFile(ctx, filepath); err != nil {
 		return nil, err
 	}
 
@@ -818,7 +813,7 @@ func (c *Client) DocumentSymbols(ctx context.Context, filepath string) ([]protoc
 
 // Definition finds the definition of the symbol at the given position.
 func (c *Client) Definition(ctx context.Context, filepath string, line, character int) ([]protocol.Location, error) {
-	if err := c.OpenFileOnDemand(ctx, filepath); err != nil {
+	if err := c.OpenFile(ctx, filepath); err != nil {
 		return nil, err
 	}
 
@@ -830,7 +825,7 @@ func (c *Client) Definition(ctx context.Context, filepath string, line, characte
 
 // PrepareCallHierarchy prepares a call hierarchy item at the given position.
 func (c *Client) PrepareCallHierarchy(ctx context.Context, filepath string, line, character int) ([]protocol.CallHierarchyItem, error) {
-	if err := c.OpenFileOnDemand(ctx, filepath); err != nil {
+	if err := c.OpenFile(ctx, filepath); err != nil {
 		return nil, err
 	}
 

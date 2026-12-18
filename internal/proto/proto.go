@@ -35,6 +35,8 @@ type Workspace struct {
 	Version        string                  `json:"version,omitempty"`
 	ClientID       string                  `json:"client_id,omitempty"`
 	Config         *config.Config          `json:"config,omitempty"`
+	// ProtocolVersion is the server's [ProtocolVersion]; older servers omit it.
+	ProtocolVersion int `json:"protocol_version,omitempty"`
 	// ShouldOnboard reports whether the client should show the
 	// interactive onboarding flow. It stays true for a fresh install even
 	// when environment credentials already make a provider usable.
@@ -527,7 +529,7 @@ func (e *LSPEvent) UnmarshalJSON(data []byte) error {
 	}{
 		Alias: Alias(*e),
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
 	*e = LSPEvent(aux.Alias)
@@ -581,7 +583,7 @@ func (i *LSPClientInfo) UnmarshalJSON(data []byte) error {
 	}{
 		Alias: Alias(*i),
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
 	*i = LSPClientInfo(aux.Alias)

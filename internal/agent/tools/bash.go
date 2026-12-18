@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/shell"
 )
 
@@ -271,8 +273,9 @@ func blockFuncs(blocked []string) []shell.BlockFunc {
 
 // NewBashTool returns the bash tool. Every shell it starts is tagged with
 // the scope jobs gives it, so the job tools can find it and the owner can
-// stop it with [shell.BackgroundShellManager.KillOwned].
-func NewBashTool(permissions permission.Service, workingDir, spillDir string, attribution *config.Attribution, modelID string, maxBackgroundJobs int, coreutils shell.CoreutilsMode, perms *config.Permissions, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress]) fantasy.AgentTool {
+// stop it with [shell.BackgroundShellManager.KillOwned]. env returns the
+// environment commands start with.
+func NewBashTool(permissions permission.Service, workingDir, spillDir string, attribution *config.Attribution, modelID string, maxBackgroundJobs int, coreutils shell.CoreutilsMode, perms *config.Permissions, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress], env func() []string) fantasy.AgentTool {
 	blocked := resolveBlockedCommands(perms)
 	userSafe := userSafeCommands(perms)
 	return fantasy.NewAgentTool(
@@ -351,9 +354,10 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 			if err != nil {
 				return fantasy.NewTextErrorResponse(err.Error()), nil
 			}
-			reporter := newProgressReporter(progress, sessionID, call.ID)
+			reporter := newProgressReporter(ctx, progress, sessionID, call.ID)
 			shellOpts := &shell.Options{
 				WorkingDir: execWorkingDir,
+				Env:        env(),
 				BlockFuncs: blocksToUse,
 				Coreutils:  coreutils,
 				// Nobody approved this command, so git runs hardened.
@@ -411,8 +415,8 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 	if params.RunInBackground {
 		startTime := time.Now()
 		bgManager := shell.GetBackgroundShellManager()
-		// Use background context so it continues after tool returns
-		bgShell, err := bgManager.Start(context.Background(), scope, shellOpts, params.Command, params.Description, maxBackgroundJobs)
+		// Detach from the call's cancellation but keep its values, such as the shell env.
+		bgShell, err := bgManager.Start(context.WithoutCancel(ctx), scope, shellOpts, params.Command, params.Description, maxBackgroundJobs)
 		if err != nil {
 			return fantasy.NewTextErrorResponse("Failed to start background shell: " + err.Error()), nil
 		}
@@ -435,7 +439,7 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 			// Command failed or completed very quickly
 			bgManager.Remove(bgShell.ID)
 
-			stdout = formatOutput(stdout, stderr, execErr, spillDir)
+			stdout = formatOutput(ctx, stdout, stderr, execErr, spillDir)
 
 			metadata := BashResponseMetadata{
 				StartTime:        startTime.UnixMilli(),
@@ -471,7 +475,7 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 
 	// Start with detached context so it can survive if moved to background
 	bgManager := shell.GetBackgroundShellManager()
-	bgShell, err := bgManager.Start(context.Background(), scope, shellOpts, params.Command, params.Description, maxBackgroundJobs)
+	bgShell, err := bgManager.Start(context.WithoutCancel(ctx), scope, shellOpts, params.Command, params.Description, maxBackgroundJobs)
 	if err != nil {
 		return fantasy.NewTextErrorResponse("Failed to start shell: " + err.Error()), nil
 	}
@@ -508,7 +512,7 @@ wait:
 		// Don't call Kill() as it cancels the context and corrupts the exit code
 		bgManager.Remove(bgShell.ID)
 
-		stdout = formatOutput(stdout, stderr, execErr, spillDir)
+		stdout = formatOutput(ctx, stdout, stderr, execErr, spillDir)
 
 		metadata := BashResponseMetadata{
 			StartTime:        startTime.UnixMilli(),
@@ -541,9 +545,9 @@ wait:
 }
 
 // formatOutput joins stdout, stderr, and how the command ended.
-func formatOutput(stdout, stderr string, execErr error, spillDir string) string {
-	stdout = truncateOutput(stdout, spillDir)
-	stderr = truncateOutput(stderr, spillDir)
+func formatOutput(ctx context.Context, stdout, stderr string, execErr error, spillDir string) string {
+	stdout = truncateOutput(ctx, stdout, spillDir)
+	stderr = truncateOutput(ctx, stderr, spillDir)
 
 	errorMessage := stderr
 	if status := shell.Describe(execErr); status != "" {
@@ -569,18 +573,41 @@ func formatOutput(stdout, stderr string, execErr error, spillDir string) string 
 // TruncateOutput keeps the head and tail of oversized tool output. The
 // dropped middle is written in full to a file under spillDir so the agent
 // can read it back rather than losing it for good.
-func TruncateOutput(content, spillDir string) string {
-	if ansi.StringWidth(content) <= MaxOutputLength {
+func TruncateOutput(ctx context.Context, content, spillDir string) string {
+	// No cluster is wider than it is long in bytes, so content that fits
+	// in bytes fits in cells and needs no measuring.
+	if len(content) <= MaxOutputLength {
 		return content
 	}
+	width := stringWidth(content)
+	if width <= MaxOutputLength {
+		return content
+	}
+	// Hide secrets in what is kept before cutting, which could leave pieces
+	// of one too short to recognize.
+	if hidden := redact.Window(ctx, content, MaxOutputLength); hidden != content {
+		content = hidden
+		width = stringWidth(content)
+	}
+	// Valid UTF-8 without escape sequences is what ansi.Strip returns
+	// unchanged, and leaves nothing past the head's cut for ansi.Truncate
+	// to keep.
+	plain := strings.IndexByte(content, ansi.ESC) < 0 && utf8.ValidString(content)
 
 	halfLength := MaxOutputLength / 2
-	start := ansi.Truncate(content, halfLength, "")
-	end := ansi.TruncateLeft(content, ansi.StringWidth(content)-halfLength, "")
+	start := content
+	if width > halfLength {
+		start = truncateHead(content, halfLength, plain)
+	}
+	end := ansi.TruncateLeft(content, width-halfLength, "")
 
 	truncatedLinesCount := max(strings.Count(content, "\n")-strings.Count(start, "\n")-strings.Count(end, "\n"), 0)
 	marker := fmt.Sprintf("... [%d lines truncated] ...", truncatedLinesCount)
-	if path, err := shell.SpillOutput(ansi.Strip(content), spillDir); err == nil {
+	stripped := content
+	if !plain {
+		stripped = ansi.Strip(content)
+	}
+	if path, err := shell.SpillOutput(stripped, spillDir); err == nil {
 		marker = fmt.Sprintf("... [%d lines truncated, full output: %s] ...", truncatedLinesCount, path)
 	} else {
 		slog.Debug("Could not spill tool output", "dir", spillDir, "error", err)
@@ -588,8 +615,8 @@ func TruncateOutput(content, spillDir string) string {
 	return fmt.Sprintf("%s\n\n%s\n\n%s", start, marker, end)
 }
 
-func truncateOutput(content, spillDir string) string {
-	return TruncateOutput(content, spillDir)
+func truncateOutput(ctx context.Context, content, spillDir string) string {
+	return TruncateOutput(ctx, content, spillDir)
 }
 
 func normalizeWorkingDir(path string) string {

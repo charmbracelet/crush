@@ -77,7 +77,7 @@ func TestAnswerUsesDriverTerminal(t *testing.T) {
 	master, slave := openPTY(t)
 	driveTerminal(t, master, "password:", "hunter2\n")
 
-	secret, err := answer(t.Context(), "user@host's password: ", "", slave.Name())
+	secret, err := answer(t.Context(), "user@host's password: ", "", "", slave.Name())
 	require.NoError(t, err)
 	require.Equal(t, "hunter2", secret)
 }
@@ -86,7 +86,7 @@ func TestAnswerWithoutTerminalGoesToUI(t *testing.T) {
 	t.Parallel()
 	noTTY := filepath.Join(t.TempDir(), "no-such-tty")
 
-	_, err := answer(t.Context(), "user@host's password: ", "", noTTY)
+	_, err := answer(t.Context(), "user@host's password: ", "", "", noTTY)
 	require.ErrorIs(t, err, ErrNoSocket)
 }
 
@@ -94,6 +94,6 @@ func TestAnswerSendsTouchToUIEvenWithTerminal(t *testing.T) {
 	t.Parallel()
 	_, slave := openPTY(t)
 
-	_, err := answer(t.Context(), "Confirm user presence for key ED25519-SK SHA256:abc", "", slave.Name())
+	_, err := answer(t.Context(), "Confirm user presence for key ED25519-SK SHA256:abc", "", "", slave.Name())
 	require.ErrorIs(t, err, ErrNoSocket)
 }

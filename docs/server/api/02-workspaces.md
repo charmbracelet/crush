@@ -14,8 +14,11 @@ curl --unix-socket "$sock" http://crush/v1/workspaces \
   -d "{\"path\": \"$PWD\", \"client_id\": \"$client_id\"}"
 ```
 
-`path` and `client_id` are required. The response is the workspace. Here's one
-without its `config` and `skills` fields, which are long:
+`path` and `client_id` are required, and `path` must be an existing directory
+on the server's machine, or the request fails with a `400`. The response is the workspace. Here's one
+without its `config` and `skills` fields, which are long. API keys, tokens,
+headers, and environment values in `config` read `[redacted]`, so they never
+leave the server:
 
 ```json
 {
@@ -34,14 +37,14 @@ If the directory is already open, you get that workspace back as it is, and the
 fields below are ignored, except for `channels`. If it isn't, these fields set
 up the new workspace:
 
-| Field             | What it does                                                                                                                     |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `permission_mode` | `normal` asks before anything risky. `yolo` never asks, but blocks dangerous commands. `sysadmin` never asks and blocks nothing. |
-| `data_dir`        | Where the project's data goes. Defaults to the `data-directory` config option, or `.crush` in the project.                       |
-| `debug`           | Turns on the workspace's `debug` option.                                                                                         |
-| `env`             | A list of `KEY=value` strings for commands run through the `shell` endpoint.                                                     |
-| `version`         | Your Crush version. The server logs a warning if it doesn't match its own.                                                       |
-| `channels`        | MCP servers to use as channels. If the directory is already open, this must match its list, or the request fails with a `500`.   |
+| Field             | What it does                                                                                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `permission_mode` | `normal` asks before anything risky. `yolo` never asks, but blocks dangerous commands. `sysadmin` never asks and blocks nothing. Anything else returns `400`. |
+| `data_dir`        | Where the project's data goes. Defaults to the `data-directory` config option, or `.crush` in the project.                                                    |
+| `debug`           | Turns on the workspace's `debug` option.                                                                                                                      |
+| `env`             | A list of `KEY=value` strings for commands run through the `shell` endpoint. The project's `env` config block overrides them.                                 |
+| `version`         | Your Crush version. The server logs a warning if it doesn't match its own.                                                                                    |
+| `channels`        | MCP servers to use as channels. If the directory is already open, this must match its list, or the request fails with a `500`.                                |
 
 ### Staying connected
 

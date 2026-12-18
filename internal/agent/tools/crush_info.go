@@ -25,21 +25,21 @@ type CrushInfoParams struct{}
 
 func NewCrushInfoTool(
 	cfg *config.ConfigStore,
+	mcpMgr *mcp.Manager,
 	lspManager *lsp.Manager,
-	allSkills []*skills.Skill,
-	activeSkills []*skills.Skill,
+	skillsMgr *skills.Manager,
 	skillTracker *skills.Tracker,
 ) fantasy.AgentTool {
 	return fantasy.NewAgentTool(
 		CrushInfoToolName,
 		crushInfoDescription,
 		func(ctx context.Context, _ CrushInfoParams, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
-			return fantasy.NewTextResponse(buildCrushInfo(ctx, cfg, lspManager, allSkills, activeSkills, skillTracker)), nil
+			return fantasy.NewTextResponse(buildCrushInfo(ctx, cfg, mcpMgr.GetStates(), lspManager, skillsMgr.AllSkills(), skillsMgr.ActiveSkills(), skillTracker)), nil
 		},
 	)
 }
 
-func buildCrushInfo(ctx context.Context, cfg *config.ConfigStore, lspManager *lsp.Manager, allSkills []*skills.Skill, activeSkills []*skills.Skill, skillTracker *skills.Tracker) string {
+func buildCrushInfo(ctx context.Context, cfg *config.ConfigStore, mcpStates map[string]mcp.ClientInfo, lspManager *lsp.Manager, allSkills []*skills.Skill, activeSkills []*skills.Skill, skillTracker *skills.Tracker) string {
 	var b strings.Builder
 
 	writeConfigFiles(&b, cfg)
@@ -47,7 +47,7 @@ func buildCrushInfo(ctx context.Context, cfg *config.ConfigStore, lspManager *ls
 	writeModels(&b, cfg, GetRunModelFromContext(ctx))
 	writeProviders(&b, cfg)
 	writeLSP(&b, lspManager, cfg)
-	writeMCP(&b, mcp.GetStates(), cfg)
+	writeMCP(&b, mcpStates, cfg)
 	writeSkills(&b, allSkills, activeSkills, skillTracker, cfg)
 	writeHooks(&b, cfg)
 	writePermissions(&b, cfg)
@@ -327,7 +327,9 @@ func writeSkills(b *strings.Builder, allSkills []*skills.Skill, activeSkills []*
 	var entries []entry
 
 	// Active skills: loaded or unloaded.
+	activeNames := make(map[string]bool, len(activeSkills))
 	for _, s := range activeSkills {
+		activeNames[s.Name] = true
 		state := "unloaded"
 		if tracker.IsLoaded(s.Name) {
 			state = "loaded"
@@ -336,8 +338,12 @@ func writeSkills(b *strings.Builder, allSkills []*skills.Skill, activeSkills []*
 		entries = append(entries, entry{name: s.Name, origin: origin, state: state})
 	}
 
-	// Disabled skills.
+	// Disabled skills, minus any the repository enabled back: those are
+	// active above and must not be listed twice with a conflicting state.
 	for _, name := range disabled {
+		if activeNames[name] {
+			continue
+		}
 		origin := originMap[name]
 		if origin == "" {
 			origin = "user"

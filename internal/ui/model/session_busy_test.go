@@ -518,6 +518,14 @@ func TestBackstopRefreshesStaleCaches(t *testing.T) {
 	require.False(t, m.busyFetchInFlight, "fresh caches must not re-dispatch the backstop")
 }
 
+// requireOnlyChatWarm checks that a session load's command does nothing
+// but start warming the chat's heights.
+func requireOnlyChatWarm(t *testing.T, cmd tea.Cmd, msgAndArgs ...any) {
+	t.Helper()
+	require.NotNil(t, cmd, msgAndArgs...)
+	require.IsType(t, chatWarmMsg{}, cmd(), msgAndArgs...)
+}
+
 // TestSetSessionMessagesGatesAnimationsOnBusy verifies that reloading a
 // session does not run spinner animations when the agent is not busy.
 // A session that was killed mid-generation can persist an assistant message
@@ -546,7 +554,7 @@ func TestSetSessionMessagesGatesAnimationsOnBusy(t *testing.T) {
 	// When the agent is not busy, setSessionMessages must freeze the
 	// animation clock so the ghost spinner stays still.
 	cmd := m.setSessionMessages(msgs)
-	require.Nil(t, cmd, "setSessionMessages must not start animations when agent is idle")
+	requireOnlyChatWarm(t, cmd, "setSessionMessages must not start animations when agent is idle")
 	require.True(t, m.animClock.frozen, "an idle session reload must freeze the animation clock")
 	require.Nil(t, m.ensureAnimating(), "a frozen clock must not arm while idle")
 	require.False(t, m.animClock.running)
@@ -554,7 +562,7 @@ func TestSetSessionMessagesGatesAnimationsOnBusy(t *testing.T) {
 	// When the agent is busy, the clock may run for the same message.
 	warmCaches(m, true)
 	cmd = m.setSessionMessages(msgs)
-	require.Nil(t, cmd, "setSessionMessages must not arm the clock itself")
+	requireOnlyChatWarm(t, cmd, "setSessionMessages must not arm the clock itself")
 	require.False(t, m.animClock.frozen, "setSessionMessages must allow animations when agent is busy")
 	require.NotNil(t, m.ensureAnimating(), "a visible spinning message must arm the clock")
 	require.True(t, m.animClock.running)
@@ -588,7 +596,7 @@ func TestBusyProbeReEnablesFrozenAnimationClock(t *testing.T) {
 	// freezes the animation clock even though the agent is working.
 	require.False(t, m.isAgentBusy(), "boot: the memoized busy state is not populated yet")
 	cmd := m.setSessionMessages(msgs)
-	require.Nil(t, cmd)
+	requireOnlyChatWarm(t, cmd)
 	require.True(t, m.animClock.frozen, "the boot reload must freeze the clock off the unpopulated cache")
 	require.Nil(t, m.ensureAnimating(), "the frozen clock must not arm")
 	require.False(t, m.animClock.running)

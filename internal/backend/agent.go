@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/shell"
 )
 
@@ -61,22 +62,29 @@ func (b *Backend) dispatchRun(ws *Workspace, msg proto.AgentMessage, channel str
 
 	accept := coord.BeginAccepted(msg.SessionID)
 
-	ws.runMu.Lock()
-	if ws.closing {
-		ws.runMu.Unlock()
+	done, err := ws.beginRun(b)
+	if err != nil {
 		accept.Close()
-		return ErrWorkspaceClosing
+		return err
 	}
-	ws.runWG.Add(1)
-	ws.runMu.Unlock()
-
-	go b.runAgent(ws, coord, msg, channel, accept)
+	go b.runAgent(ws, coord, msg, channel, accept, done)
 	return nil
+}
+
+// beginRun registers a run that [Workspace.Shutdown] waits for, or fails with [Backend.workspaceClosingErr] once teardown has begun.
+func (w *Workspace) beginRun(b *Backend) (done func(), err error) {
+	w.runMu.Lock()
+	defer w.runMu.Unlock()
+	if w.closing {
+		return nil, b.workspaceClosingErr()
+	}
+	w.runWG.Add(1)
+	return w.runWG.Done, nil
 }
 
 // runAgent executes an accepted agent run for the workspace on coord, the
 // coordinator that accepted it. It owns the accept reservation (releasing
-// it on return) and the runWG ticket added by SendMessage. The run is bound
+// it on return) and the run registration's done. The run is bound
 // to the workspace context so its lifetime is independent of any client's
 // HTTP request.
 //
@@ -99,8 +107,8 @@ func (b *Backend) dispatchRun(ws *Workspace, msg proto.AgentMessage, channel str
 // notify.RunComplete event with that correlator. A run-complete marker
 // is also attached so the coordinator can report whether it published
 // the terminal event, letting runAgent avoid a duplicate fallback.
-func (b *Backend) runAgent(ws *Workspace, coord agent.Coordinator, msg proto.AgentMessage, channel string, accept *agent.AcceptedRun) {
-	defer ws.runWG.Done()
+func (b *Backend) runAgent(ws *Workspace, coord agent.Coordinator, msg proto.AgentMessage, channel string, accept *agent.AcceptedRun, done func()) {
+	defer done()
 	defer accept.Close()
 
 	ctx := ws.ctx
@@ -169,9 +177,7 @@ func (w *Workspace) Coordinator() agent.Coordinator {
 	if w.App == nil {
 		return nil
 	}
-	w.agentMu.RLock()
-	defer w.agentMu.RUnlock()
-	return w.AgentCoordinator
+	return w.Agent()
 }
 
 // initAgent creates the workspace's coder agent coordinator when it does
@@ -180,21 +186,17 @@ func (w *Workspace) Coordinator() agent.Coordinator {
 // and a new one would not know the runs, queues and cancels of the old one.
 // Creating it is refused once the workspace is closing, so every write of
 // the coordinator happens before [Workspace.Shutdown] reads it.
-func (w *Workspace) initAgent(ctx context.Context, interactive bool) (bool, error) {
+func (w *Workspace) initAgent(ctx context.Context, b *Backend, interactive bool) (bool, error) {
+	w.agentMu.Lock()
+	defer w.agentMu.Unlock()
 	if w.Coordinator() != nil {
 		return false, nil
 	}
-	w.agentMu.Lock()
-	defer w.agentMu.Unlock()
-	if w.AgentCoordinator != nil {
-		return false, nil
+	done, err := w.beginRun(b)
+	if err != nil {
+		return false, err
 	}
-	w.runMu.Lock()
-	closing := w.closing
-	w.runMu.Unlock()
-	if closing {
-		return false, ErrWorkspaceClosing
-	}
+	defer done()
 	if interactive {
 		return true, w.InitCoderAgent(ctx)
 	}
@@ -215,12 +217,12 @@ func (b *Backend) InitAgent(ctx context.Context, workspaceID string, interactive
 		return err
 	}
 
-	created, err := ws.initAgent(ctx, interactive)
+	created, err := ws.initAgent(ctx, b, interactive)
 	if err != nil || created {
 		return err
 	}
 	if !interactive {
-		if err := mcptools.WaitForInitBudget(ctx, mcptools.InitWaitBudget); err != nil {
+		if err := ws.MCPManager.WaitForInitBudget(ctx, mcptools.InitWaitBudget); err != nil {
 			return err
 		}
 	}
@@ -314,11 +316,12 @@ func (b *Backend) RestoreSummarizeSession(ctx context.Context, workspaceID, sess
 		return err
 	}
 
-	if ws.AgentCoordinator == nil {
+	coord := ws.Coordinator()
+	if coord == nil {
 		return ErrAgentNotInitialized
 	}
 
-	return ws.AgentCoordinator.RestoreSummarize(ctx, sessionID)
+	return coord.RestoreSummarize(ctx, sessionID)
 }
 
 // SummarizePreviewSession writes a checkpoint for a session without adopting
@@ -409,10 +412,11 @@ func (b *Backend) AddNote(workspaceID, sessionID, text string) error {
 		return err
 	}
 
-	if ws.AgentCoordinator == nil {
+	coord := ws.Coordinator()
+	if coord == nil {
 		return ErrAgentNotInitialized
 	}
-	ws.AgentCoordinator.AddNote(sessionID, text)
+	coord.AddNote(sessionID, text)
 	return nil
 }
 
@@ -445,36 +449,58 @@ func (b *Backend) GetDefaultSmallModel(workspaceID, providerID string) (config.S
 // RunShellCommand runs a shell command in the workspace directory and
 // persists the command + output as a user message in the session. When
 // the command started the session, the session is titled after it.
+// Like an agent run, teardown cancels it and waits for its output to be recorded.
 func (b *Backend) RunShellCommand(ctx context.Context, workspaceID string, req proto.ShellCommandRequest) (proto.ShellCommandResponse, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return proto.ShellCommandResponse{}, err
 	}
 
+	done, err := ws.beginRun(b)
+	if err != nil {
+		return proto.ShellCommandResponse{}, err
+	}
+	defer done()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(ws.ctx, cancel)()
+
 	// Oversized output spills into the workspace data directory. Tests
 	// build workspaces without a config store; those fall back to the
 	// system temp directory.
 	var dataDir string
 	if ws.Cfg != nil {
-		dataDir = ws.Cfg.Config().Options.DataDirectory
+		opts := ws.Cfg.Config().Options
+		dataDir = opts.DataDirectory
+		ctx = redact.WithEnabled(ctx, opts.SecretsRedacted())
 	}
 
-	var persist shell.PersistFunc
-	if req.SessionID != "" {
-		persist = func(cmd, output string, exitCode int) error {
-			return shell.PersistOutput(ctx, ws.Messages, req.SessionID, cmd, output, exitCode, dataDir)
-		}
+	// Checked once the command has exited, so one that finished before teardown began keeps its result.
+	var cutShort bool
+	persist := func(cmd, output string, exitCode int) error {
+		cutShort = ctx.Err() != nil && ws.ctx.Err() != nil
+		// Record the output even of a cancelled command; the database stays open until this returns.
+		return shell.PersistOutput(context.WithoutCancel(ctx), ws.Messages, req.SessionID, cmd, output, exitCode, dataDir)
 	}
 
+	// Tag the command so its ssh and gpg prompts reach this workspace.
+	if ws.App != nil {
+		ctx = shell.WithEnv(ctx, ws.ShellEnv()...)
+	}
+	// The creating client's environment (its SSH_AUTH_SOCK, say) sits under the config's env block.
 	result, err := shell.RunAndPersist(ctx, shell.RunOptions{
 		Command:   req.Command,
 		Cwd:       ws.Path,
-		Env:       append(os.Environ(), ws.Env...),
+		Env:       ws.Cfg.EnvOn(append(os.Environ(), ws.Env...)),
 		TermWidth: req.TermWidth,
 		Coreutils: wsCoreutils(ws),
 	}, persist)
 	if err != nil {
 		return proto.ShellCommandResponse{}, err
+	}
+	if cutShort {
+		return proto.ShellCommandResponse{}, b.workspaceClosingErr()
 	}
 
 	if req.IsFirstMessage && req.SessionID != "" {
@@ -490,6 +516,16 @@ func (b *Backend) RunShellCommand(ctx context.Context, workspaceID string, req p
 		Output:   result.Output,
 		ExitCode: result.ExitCode,
 	}, nil
+}
+
+// workspaceClosingErr reports why a workspace is being torn down: the
+// whole server is shutting down, which a client answers by retrying
+// against a replacement, or just this workspace is going away.
+func (b *Backend) workspaceClosingErr() error {
+	if b.Closing() {
+		return ErrServerShuttingDown
+	}
+	return ErrWorkspaceClosing
 }
 
 // wsCoreutils returns the workspace's coreutils mode, or the shell default

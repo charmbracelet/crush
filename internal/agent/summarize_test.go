@@ -11,6 +11,7 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
@@ -109,6 +110,8 @@ func TestSummarizeKeepsRecentTurnsVerbatim(t *testing.T) {
 		"the checkpoint request must not inherit an unbounded provider default")
 	require.NotContains(t, model.calls[0], "turn 7", "the retained tail must not be re-sent to be summarized")
 	require.Contains(t, model.calls[0], "turn 0", "the replaced region is what the checkpoint is built from")
+	require.NotContains(t, model.calls[0], "todo list is currently empty",
+		"the summarizer has no tools, so the todo reminder must not reach it")
 
 	view, err := sa.getSessionMessages(ctx, updated)
 	require.NoError(t, err)
@@ -300,6 +303,7 @@ func TestSummarizeKeepsPrunedOutputInTheTranscript(t *testing.T) {
 	dataDir := t.TempDir()
 	small := Model{Model: model, CatwalkCfg: catwalk.Model{ContextWindow: 40_000, DefaultMaxTokens: 4_000}}
 	sa := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
 		Models:   fixedModels(small, small),
 		Sessions: env.sessions,
 		Messages: env.messages,

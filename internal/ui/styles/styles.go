@@ -260,9 +260,8 @@ type Styles struct {
 	// tool-call pending, CLI generating, startup).
 	WorkingGradFromColor color.Color
 	WorkingGradToColor   color.Color
-	WorkingLabelColor    color.Color // Label text color next to the indicator
+	WorkingLabelColor    color.Color // Label text color next to every working spinner
 	WorkingTimerColor    color.Color // Elapsed timer suffix color
-	ThinkingLabelColor   color.Color // Label text color for thinking/summarizing spinners
 	CanceledLabelColor   color.Color // Label text color for canceled prompts
 
 	// Section Title
@@ -803,13 +802,16 @@ func ChromaEntries(c *ansi.Chroma) chroma.StyleEntries {
 // passed to the attachments renderer as a unit so adding a style does not
 // mean touching every construction site.
 type AttachmentStyles struct {
-	Normal   lipgloss.Style
-	Image    lipgloss.Style
-	Text     lipgloss.Style
-	Skill    lipgloss.Style
-	Remove   lipgloss.Style
-	Deleting lipgloss.Style
-	More     lipgloss.Style // "N more…" hint for chips that didn't fit
+	Normal      lipgloss.Style
+	Focused     lipgloss.Style // Name of the chip under the pointer or selected with the keyboard.
+	Image       lipgloss.Style
+	Text        lipgloss.Style
+	Skill       lipgloss.Style
+	IconFocused lipgloss.Style // Colors of a highlighted chip's icon.
+	Remove      lipgloss.Style
+	RemoveHover lipgloss.Style // Remove button under the pointer.
+	Deleting    lipgloss.Style
+	More        lipgloss.Style // "N more…" hint for chips that didn't fit
 }
 
 // DialogHelpStyles returns the styles for dialog help.

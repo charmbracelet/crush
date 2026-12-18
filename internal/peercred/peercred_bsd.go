@@ -1,6 +1,6 @@
 //go:build darwin || freebsd
 
-package client
+package peercred
 
 import (
 	"syscall"
@@ -8,9 +8,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// peerUID returns the uid the server on the other end of raw was running
-// as when it started listening.
-func peerUID(raw syscall.RawConn, _ string) (uid int, err error) {
+func rawUID(raw syscall.RawConn) (uid int, err error) {
 	ctrlErr := raw.Control(func(fd uintptr) {
 		var cred *unix.Xucred
 		cred, err = unix.GetsockoptXucred(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERCRED)

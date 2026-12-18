@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -177,12 +176,14 @@ type coordinator struct {
 	history      history.Service
 	filetracker  filetracker.Service
 	lspManager   *lsp.Manager
+	mcp          *mcp.Manager
 	notify       pubsub.Publisher[notify.Notification]
 	runComplete  pubsub.Publisher[notify.RunComplete]
 	planComplete pubsub.Publisher[notify.RunComplete]
 	toolProgress pubsub.Publisher[tools.ToolProgress]
 	interactive  bool
 	shellOwner   any
+	shellEnv     []string
 	roots        *session.Roots
 	ledger       ledger.Service
 
@@ -270,15 +271,17 @@ type coordinator struct {
 // struct keeps the constructor self-documenting and avoids a long
 // positional parameter list.
 type CoordinatorOptions struct {
-	Config       *config.ConfigStore
-	Sessions     session.Service
-	Messages     message.Service
-	Permissions  permission.Service
-	Questions    question.Service
-	Terminal     terminal.Service
-	History      history.Service
-	FileTracker  filetracker.Service
-	LSPManager   *lsp.Manager
+	Config      *config.ConfigStore
+	Sessions    session.Service
+	Messages    message.Service
+	Permissions permission.Service
+	Questions   question.Service
+	Terminal    terminal.Service
+	History     history.Service
+	FileTracker filetracker.Service
+	LSPManager  *lsp.Manager
+	// MCP is the app's MCP manager, whose servers the agents call; required.
+	MCP          *mcp.Manager
 	Notify       pubsub.Publisher[notify.Notification]
 	RunComplete  pubsub.Publisher[notify.RunComplete]
 	ToolProgress pubsub.Publisher[tools.ToolProgress]
@@ -295,6 +298,8 @@ type CoordinatorOptions struct {
 	// Ledger persists session memory. Nil disables observation and leaves
 	// compaction summarizing with a model, which is the default.
 	Ledger ledger.Service
+	// ShellEnv overrides the environment of every command the agents' tools run.
+	ShellEnv []string
 }
 
 func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, error) {
@@ -306,7 +311,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 	if skillsMgr == nil {
 		skillsMgr = discoverSkills(opts.Config)
 	}
-	skillTracker := skills.NewTracker(skillsMgr.ActiveSkills())
+	skillTracker := skillsMgr.NewTracker()
 
 	c := &coordinator{
 		cfg:             opts.Config,
@@ -318,6 +323,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		history:         opts.History,
 		filetracker:     opts.FileTracker,
 		lspManager:      opts.LSPManager,
+		mcp:             opts.MCP,
 		notify:          opts.Notify,
 		runComplete:     opts.RunComplete,
 		toolProgress:    opts.ToolProgress,
@@ -327,6 +333,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		interactive:     opts.Interactive,
 		hookRunner:      opts.HookRunner,
 		shellOwner:      opts.ShellOwner,
+		shellEnv:        opts.ShellEnv,
 		roots:           cmp.Or(opts.SessionRoots, new(session.Roots)),
 		dispatched:      csync.NewMap[string, *dispatchedAgent](),
 		backgroundAfter: subAgentBackgroundAfter,
@@ -476,7 +483,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	// budget the turn proceeds without the stragglers; their tools simply
 	// stay absent from this run.
 	if !c.interactive {
-		if err := mcp.WaitForInitBudget(ctx, mcp.InitWaitBudget); err != nil {
+		if err := c.mcp.WaitForInitBudget(ctx, mcp.InitWaitBudget); err != nil {
 			return nil, fmt.Errorf("failed to wait for MCP initialization: %w", err)
 		}
 	}
@@ -640,6 +647,17 @@ func effectiveReasoningEffort(model Model) string {
 }
 
 func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.ProviderOptions {
+	return buildProviderOptions(model, providerCfg, true)
+}
+
+// userProviderOptions returns only the provider_options the user configured
+// on the model and its provider, without catwalk's provider_options or any
+// reasoning settings derived from the model.
+func userProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.ProviderOptions {
+	return buildProviderOptions(model, providerCfg, false)
+}
+
+func buildProviderOptions(model Model, providerCfg config.ProviderConfig, withDefaults bool) fantasy.ProviderOptions {
 	options := fantasy.ProviderOptions{}
 
 	cfgOpts := []byte("{}")
@@ -660,7 +678,7 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 		}
 	}
 
-	if model.CatwalkCfg.Options.ProviderOptions != nil {
+	if withDefaults && model.CatwalkCfg.Options.ProviderOptions != nil {
 		data, err := json.Marshal(model.CatwalkCfg.Options.ProviderOptions)
 		if err == nil {
 			catwalkOpts = data
@@ -689,7 +707,7 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 
 	reasoningEffort := effectiveReasoningEffort(model)
 	levels := model.CatwalkCfg.ReasoningEffortLevels()
-	shouldSetEffort := model.CatwalkCfg.CanReason() &&
+	shouldSetEffort := withDefaults && model.CatwalkCfg.CanReason() &&
 		reasoningEffort != "" &&
 		slices.Contains(levels, reasoningEffort)
 
@@ -700,7 +718,7 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 			mergedOptions["reasoning_effort"] = reasoningEffort
 		}
 		if model.CatwalkCfg.EffectiveType(providerCfg.Type) == catwalk.TypeResponses {
-			if openai.IsResponsesReasoningModel(model.CatwalkCfg.ID) {
+			if withDefaults && openai.IsResponsesReasoningModel(model.CatwalkCfg.ID) {
 				mergedOptions["reasoning_summary"] = "auto"
 				mergedOptions["include"] = []openai.IncludeType{openai.IncludeReasoningEncryptedContent}
 			}
@@ -724,7 +742,7 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 			mergedOptions["reasoning_effort"] = reasoningEffort
 		}
 		if openai.IsResponsesModel(model.CatwalkCfg.ID) {
-			if openai.IsResponsesReasoningModel(model.CatwalkCfg.ID) {
+			if withDefaults && openai.IsResponsesReasoningModel(model.CatwalkCfg.ID) {
 				mergedOptions["reasoning_summary"] = "auto"
 				mergedOptions["include"] = []openai.IncludeType{openai.IncludeReasoningEncryptedContent}
 			}
@@ -746,8 +764,10 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 			extraBody    = make(map[string]any)
 		)
 
-		switch providerCfg.ID {
-		case string(catwalk.InferenceProviderAlibabaSingapore), string(catwalk.InferenceProviderAlibabaUS):
+		switch {
+		case !withDefaults:
+		case providerCfg.ID == string(catwalk.InferenceProviderAlibabaSingapore),
+			providerCfg.ID == string(catwalk.InferenceProviderAlibabaUS):
 			switch {
 			case !hasEffort && shouldSetEffort:
 				extraBody["reasoning_effort"] = reasoningEffort
@@ -802,7 +822,7 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 
 	case google.Name:
 		_, hasReasoning := mergedOptions["thinking_config"]
-		if !hasReasoning {
+		if withDefaults && !hasReasoning {
 			if strings.HasPrefix(model.CatwalkCfg.ID, "gemini-2") {
 				mergedOptions["thinking_config"] = map[string]any{
 					"thinking_budget":  2000,
@@ -856,7 +876,7 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 				}
 			}
 
-		case string(catwalk.InferenceProviderZAI), string(catwalk.InferenceProviderDeepSeek):
+		case string(catwalk.InferenceProviderZAI), string(catwalk.InferenceProviderDeepSeek), string(catwalk.InferenceProviderXiaomiMimo):
 			if model.ModelCfg.Think || reasoningEffort != "" {
 				extraBody["thinking"] = map[string]any{"type": "enabled"}
 			} else {
@@ -897,7 +917,10 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 			}
 		}
 
-		mergedOptions["extra_body"] = extraBody
+		// Without defaults the user's own extra_body is sent as is.
+		if withDefaults {
+			mergedOptions["extra_body"] = extraBody
+		}
 
 		parsed, err := openaicompat.ParseOptions(mergedOptions)
 		if err == nil {
@@ -1089,11 +1112,13 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		Messages:               c.messages,
 		Permissions:            c.permissions,
 		Cfg:                    c.cfg,
+		MCP:                    c.mcp,
 		Prompts:                c.promptTexts,
 		Tools:                  nil,
 		Notify:                 c.notify,
 		RunComplete:            c.completionPublisher(agent.ID),
 		Hooks:                  c.hookRunner,
+		ShellEnv:               c.shellEnv,
 		titles:                 &c.titles,
 		Ledger:                 c.ledger,
 		ObserveMemory:          c.observesMemory(isSubAgent),
@@ -1188,7 +1213,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		allTools = append(allTools, dispatchTool)
 	}
 	if slices.Contains(allowed, AgentSendToolName) {
-		allTools = append(allTools, c.agentSendTool())
+		allTools = append(allTools, c.agentSendTool(agent.ID))
 	}
 	if slices.Contains(allowed, AgentStatusToolName) {
 		allTools = append(allTools, c.agentStatusTool())
@@ -1213,8 +1238,8 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	}
 	allTools = append(
 		allTools,
-		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, model.ModelCfg.Model, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, jobs, c.toolProgress),
-		tools.NewCrushInfoTool(c.cfg, c.lspManager, c.skillsMgr.AllSkills(), c.skillsMgr.ActiveSkills(), c.skillTracker),
+		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, model.ModelCfg.Model, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, jobs, c.toolProgress, c.cfg.Env),
+		tools.NewCrushInfoTool(c.cfg, c.mcp, c.lspManager, c.skillsMgr, c.skillTracker),
 		tools.NewCrushLogsTool(logFile),
 		tools.NewJobOutputTool(c.cfg.Config().Options.DataDirectory, jobs, c.toolProgress),
 		tools.NewJobKillTool(jobs),
@@ -1261,8 +1286,8 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	if len(c.cfg.Config().MCP) > 0 {
 		allTools = append(
 			allTools,
-			tools.NewListMCPResourcesTool(c.cfg, c.permissions),
-			tools.NewReadMCPResourceTool(c.cfg, c.permissions),
+			tools.NewListMCPResourcesTool(c.mcp, c.permissions, c.cfg.WorkingDir()),
+			tools.NewReadMCPResourceTool(c.mcp, c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory),
 		)
 	}
 
@@ -1275,7 +1300,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		}
 	}
 
-	for _, tool := range tools.GetMCPTools(c.permissions, c.cfg, c.cfg.WorkingDir()) {
+	for _, tool := range tools.GetMCPTools(c.mcp, c.permissions, c.cfg.WorkingDir()) {
 		if agent.AllowedMCP == nil {
 			// No MCP restrictions
 			filteredTools = append(filteredTools, tool)
@@ -1302,12 +1327,9 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		return strings.Compare(a.Info().Name, b.Info().Name)
 	})
 
-	// Wrap tools with hook interception for the top-level agent only.
-	// Subagents (the `agent` task tool, `agentic_fetch`, etc.) run
-	// without hook interception to avoid firing the user's hook N times
-	// per delegated turn. The top-level invocation of the subagent tool
-	// itself is still wrapped from the coder's side.
-	filteredTools = wrapToolsWithHooks(filteredTools, c.hookRunner, isSubAgent)
+	// Wrap tools with hook interception for every agent, subagents
+	// included, so a guard hook cannot be sidestepped by delegating.
+	filteredTools = wrapToolsWithHooks(filteredTools, c.hookRunner)
 
 	return filteredTools, nil
 }
@@ -1379,6 +1401,8 @@ func (c *coordinator) buildModelFromSelection(ctx context.Context, modelCfg conf
 	// blocking a session forever. Retries get a fresh budget each attempt.
 	languageModel = newRequestGuardModel(languageModel, c.cfg.Config().Options.GetRequestTimeout())
 	languageModel = newRefusalRetryModel(languageModel)
+	languageModel = newThinkingReplayModel(languageModel)
+	languageModel = newToolCallFinishModel(languageModel)
 
 	// Hyper completions no longer report the hypercredit balance, so wrap
 	// the Hyper models to fetch it from /v1/credits on every request.
@@ -1409,36 +1433,30 @@ func (c *coordinator) hyperAPIKey() string {
 func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string, isSubAgent bool, token *oauth.Token, gw *oauth.GatewaySpec) (fantasy.Provider, error) {
 	var opts []anthropic.Option
 	var httpClient *http.Client
-	var stripAPIKey bool
+	var bearer string
 
 	switch {
 	case providerID == string(catwalk.InferenceProviderCopilot):
 		// Copilot's Messages endpoint authenticates with a bearer token and
 		// derives billing from the X-Initiator header, which the Copilot
 		// client sets.
-		// NOTE: Prevent the SDK from picking up the API key from env.
-		os.Setenv("ANTHROPIC_API_KEY", "")
-		headers["Authorization"] = "Bearer " + apiKey
+		bearer = "Bearer " + apiKey
 		httpClient = copilot.NewClient(isSubAgent, c.cfg.Config().Options.Debug)
 	case token != nil:
 		// A subscription login: the OAuth access token is the credential,
 		// carried as a bearer header, with no API key at all. Sending
-		// x-api-key too would make the API answer 401. Strip the header
-		// per client instead of mutating ANTHROPIC_API_KEY in the process
-		// environment, which would break the built-in Anthropic provider.
-		stripAPIKey = true
-		headers["Authorization"] = "Bearer " + token.AccessToken
+		// x-api-key too would make the API answer 401.
+		bearer = "Bearer " + token.AccessToken
 	case strings.HasPrefix(apiKey, "Bearer "):
-		// NOTE: Prevent the SDK from picking up the API key from env.
-		os.Setenv("ANTHROPIC_API_KEY", "")
-		headers["Authorization"] = apiKey
+		bearer = apiKey
 	case providerID == string(catwalk.InferenceProviderMiniMax) || providerID == string(catwalk.InferenceProviderMiniMaxChina):
-		// NOTE: Prevent the SDK from picking up the API key from env.
-		os.Setenv("ANTHROPIC_API_KEY", "")
-		headers["Authorization"] = "Bearer " + apiKey
+		bearer = "Bearer " + apiKey
 	case apiKey != "":
 		// X-Api-Key header
 		opts = append(opts, anthropic.WithAPIKey(apiKey))
+	}
+	if bearer != "" {
+		headers["Authorization"] = bearer
 	}
 
 	if len(headers) > 0 {
@@ -1463,7 +1481,8 @@ func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map
 		}
 		httpClient = &http.Client{Transport: adapter}
 	}
-	if stripAPIKey {
+	// The SDK reads ANTHROPIC_API_KEY from env; strip x-api-key per client for bearer auth.
+	if bearer != "" {
 		if httpClient == nil {
 			httpClient = &http.Client{}
 		}
@@ -1657,13 +1676,10 @@ func (c *coordinator) buildBedrockProvider(apiKey string, headers map[string]str
 		opts = append(opts, bedrock.WithHeaders(headers))
 	}
 
-	switch {
-	case apiKey != "":
+	// Without a key, which configureProviders fills from
+	// AWS_BEARER_TOKEN_BEDROCK, the SDK authenticates.
+	if apiKey != "" {
 		opts = append(opts, bedrock.WithAPIKey(apiKey))
-	case os.Getenv("AWS_BEARER_TOKEN_BEDROCK") != "":
-		opts = append(opts, bedrock.WithAPIKey(os.Getenv("AWS_BEARER_TOKEN_BEDROCK")))
-	default:
-		// Skip, let the SDK do authentication.
 	}
 
 	switch providerID {
@@ -1979,7 +1995,9 @@ func (c *coordinator) Summarize(ctx context.Context, sessionID, instructions str
 	// the same path used by regular turns.
 	opts := getProviderOptions(model, providerCfg)
 	injectOpenrouterSessionID(opts, sessionID)
-	return agent.Summarize(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
+	err = agent.Summarize(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
+	c.askToSignInAgain(err, model)
+	return err
 }
 
 // SummarizePreview writes a checkpoint for a session without adopting it,
@@ -1999,7 +2017,9 @@ func (c *coordinator) SummarizePreview(ctx context.Context, sessionID, instructi
 	}
 	opts := getProviderOptions(model, providerCfg)
 	injectOpenrouterSessionID(opts, sessionID)
-	return agent.SummarizePreview(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
+	preview, err := agent.SummarizePreview(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
+	c.askToSignInAgain(err, model)
+	return preview, err
 }
 
 // ConfirmSummarize adopts a previewed checkpoint.
@@ -2389,6 +2409,7 @@ func (c *coordinator) subAgentCall(agent SessionAgent, sessionID, prompt string)
 		FrequencyPenalty: model.ModelCfg.FrequencyPenalty,
 		PresencePenalty:  model.ModelCfg.PresencePenalty,
 		NonInteractive:   true,
+		MaxSteps:         subAgentMaxSteps,
 		OnAuthRefresh:    c.makeAuthRefreshCallback(providerCfg),
 	}, nil
 }
@@ -2438,10 +2459,17 @@ func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) (f
 	return subAgentResponse(result), nil
 }
 
+// subAgentMaxSteps bounds how many model steps a subagent turn may take, so
+// a subagent that ignores its prompt and keeps calling tools still ends and
+// reports back.
+const subAgentMaxSteps = 100
+
 const (
-	subAgentNoOutput  = "Subagent completed but produced no text output."
-	subAgentRefused   = "Subagent stopped early: the provider's safety classifier refused its response, so it never finished the task. The same task on the same model will likely be refused again; rephrase it or dispatch a new subagent on a different model."
-	subAgentTruncated = "Subagent stopped early: it ran out of output tokens mid-response, so it never finished the task. Ask it to continue in smaller steps."
+	subAgentNoOutput   = "Subagent completed but produced no text output."
+	subAgentUnfinished = "Subagent stopped early: it hit its step limit or kept repeating the same tool calls, so it never finished the task. It cannot be continued; dispatch a new subagent with a narrower task."
+	subAgentHalted     = "Subagent stopped early: a tool call was denied or a hook halted its turn, so it never finished the task. Do not retry the denied action without asking the user."
+	subAgentRefused    = "Subagent stopped early: the provider's safety classifier refused its response, so it never finished the task. The same task on the same model will likely be refused again; rephrase it or dispatch a new subagent on a different model."
+	subAgentTruncated  = "Subagent stopped early: it ran out of output tokens mid-response, so it never finished the task. Ask it to continue in smaller steps."
 )
 
 // subAgentResponse turns a finished subagent run into the parent's tool
@@ -2461,6 +2489,13 @@ func subAgentResponse(result *fantasy.AgentResult) fantasy.ToolResponse {
 		return fantasy.NewTextErrorResponse(withLastWords(subAgentRefused, last))
 	case fantasy.FinishReasonLength:
 		return fantasy.NewTextErrorResponse(withLastWords(subAgentTruncated, last))
+	case fantasy.FinishReasonToolCalls:
+		for _, tr := range last.Content.ToolResults() {
+			if tr.StopTurn {
+				return fantasy.NewTextErrorResponse(withLastWords(subAgentHalted, last))
+			}
+		}
+		return fantasy.NewTextErrorResponse(withLastWords(subAgentUnfinished, last))
 	}
 	if output := result.Response.Content.Text(); output != "" {
 		return fantasy.NewTextResponse(output)

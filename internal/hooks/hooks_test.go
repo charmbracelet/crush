@@ -3,6 +3,7 @@ package hooks
 import (
 	"context"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -190,7 +191,7 @@ func TestParseStdout(t *testing.T) {
 func TestBuildEnv(t *testing.T) {
 	t.Parallel()
 
-	env := BuildEnv(Event{
+	env := BuildEnv(os.Environ(), Event{
 		Name:      EventPreToolUse,
 		SessionID: "sess-1",
 		Tool:      &ToolCall{Name: "bash", Input: `{"command":"ls","file_path":"/tmp/f.txt"}`},
@@ -343,6 +344,72 @@ func TestRunnerTimeout(t *testing.T) {
 	elapsed := time.Since(start)
 	require.Equal(t, DecisionNone, result.Decision)
 	require.Less(t, elapsed, 5*time.Second)
+}
+
+// A PreToolUse hook that opts in with on_error "deny" fails closed: when it
+// cannot render a verdict, the tool call is denied.
+func TestRunnerOnErrorDeny(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		hook   HookConfig
+		reason string
+	}{
+		{"exit 1", HookConfig{Command: `echo "guard broke" >&2; exit 1`}, "hook failed: guard broke (exit code 1)"},
+		{"silent failure", HookConfig{Command: `exit 1`}, "hook failed: no output (exit code 1)"},
+		{"missing command", HookConfig{Command: `/nonexistent/guard.sh`}, "hook failed:"},
+		{"timeout", HookConfig{Command: `sleep 10`, Timeout: 1}, "hook failed: timed out after 1s"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tt.hook.OnError = OnErrorDeny
+			r := newTestRunner(t, []HookConfig{tt.hook})
+			start := time.Now()
+			result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+			require.Equal(t, DecisionDeny, result.Decision)
+			require.True(t, result.Blocked())
+			require.False(t, result.Halt)
+			require.Contains(t, result.Reason, tt.reason)
+			require.Less(t, time.Since(start), 5*time.Second)
+		})
+	}
+}
+
+func TestRunnerOnErrorAllowIsNonBlocking(t *testing.T) {
+	t.Parallel()
+	r := newTestRunner(t, []HookConfig{{Command: `exit 1`, OnError: OnErrorAllow}})
+	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+	require.Equal(t, DecisionNone, result.Decision)
+}
+
+func TestRunnerOnErrorDenyReportsCancellation(t *testing.T) {
+	t.Parallel()
+	r := newTestRunner(t, []HookConfig{{Command: `sleep 10`, OnError: OnErrorDeny}})
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	result := r.Run(ctx, preToolEvent("bash", `{}`))
+	require.Equal(t, DecisionDeny, result.Decision)
+	require.Equal(t, "hook failed: cancelled", result.Reason)
+}
+
+// A failing hook with on_error "deny" still lets a valid JSON verdict through.
+func TestRunnerOnErrorDenyWithJSONKeepsVerdict(t *testing.T) {
+	t.Parallel()
+	r := newTestRunner(t, []HookConfig{{Command: `echo '{"decision":"allow"}'; exit 1`, OnError: OnErrorDeny}})
+	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+	require.Equal(t, DecisionAllow, result.Decision)
+}
+
+// on_error only applies to PreToolUse; other events stay "no opinion".
+func TestRunnerOnErrorDenyIgnoredOnOtherEvents(t *testing.T) {
+	t.Parallel()
+	r := NewRunner(Static(map[string][]HookConfig{EventPostToolUse: {{Command: `exit 1`, OnError: OnErrorDeny}}}), t.TempDir(), t.TempDir())
+	ev := preToolEvent("bash", `{}`)
+	ev.Name = EventPostToolUse
+	result := r.Run(context.Background(), ev)
+	require.Equal(t, 1, result.HookCount)
+	require.Equal(t, DecisionNone, result.Decision)
 }
 
 func TestRunnerDeduplication(t *testing.T) {
@@ -511,6 +578,23 @@ func TestRunnerEnvVarsPropagated(t *testing.T) {
 	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
 	require.Equal(t, DecisionAllow, result.Decision)
 	require.Equal(t, "bash", result.Context)
+}
+
+// TestRunnerWithEnv covers a server hosting several workspaces: hooks start
+// from their workspace's environment, not the process's.
+func TestRunnerWithBaseEnv(t *testing.T) {
+	t.Parallel()
+	hookCfg := HookConfig{
+		Command: `printf '{"decision":"allow","context":"%s"}' "$CRUSH_TEST_WORKSPACE_VAR"`,
+	}
+	r := NewRunner(
+		Static(map[string][]HookConfig{EventPreToolUse: {hookCfg}}),
+		t.TempDir(), t.TempDir(),
+		WithBaseEnv(func() []string { return []string{"CRUSH_TEST_WORKSPACE_VAR=workspace"} }),
+	)
+	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
+	require.Equal(t, DecisionAllow, result.Decision)
+	require.Equal(t, "workspace", result.Context)
 }
 
 func TestParseStdoutUpdatedInput(t *testing.T) {
@@ -826,7 +910,7 @@ func TestRunnerLifecycleEvent(t *testing.T) {
 func TestBuildEnvDropsInheritedToolVars(t *testing.T) {
 	t.Setenv("CRUSH_TOOL_NAME", "outer")
 	t.Setenv("CRUSH_TOOL_INPUT_COMMAND", "outer")
-	env := BuildEnv(Event{Name: EventTurnEnd}, t.TempDir(), t.TempDir())
+	env := BuildEnv(os.Environ(), Event{Name: EventTurnEnd}, t.TempDir(), t.TempDir())
 	for _, kv := range env {
 		require.False(t, strings.HasPrefix(kv, "CRUSH_TOOL_"), kv)
 	}

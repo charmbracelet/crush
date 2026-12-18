@@ -205,3 +205,111 @@ func TestClientDeparture_KeepsNonInteractiveRun(t *testing.T) {
 	require.NoError(t, b.RetireClient(runner))
 	awaitCancelled(t, done, "the run must be cancelled once crush run leaves too")
 }
+
+// viewerRaceCoordinator lets a test act between cancelUnwatchedRun's
+// viewer check (IsSessionBusy) and its Cancel.
+type viewerRaceCoordinator struct {
+	*blockingCoordinator
+
+	onBusyCheck func()
+	onCancel    func()
+}
+
+func (c *viewerRaceCoordinator) IsSessionBusy(string) bool {
+	c.onBusyCheck()
+	return true
+}
+
+func (c *viewerRaceCoordinator) Cancel(string) { c.onCancel() }
+
+// TestCancelUnwatchedRun_ViewerArrivingMeanwhileOutlivesCancel is the
+// regression for a client opening the session between cancelUnwatchedRun's
+// viewer check and its Cancel, whose fresh prompt was then cancelled. Its
+// SetCurrentSession must wait for the Cancel, and the Cancel, which may
+// wait on the run's DB writes, must not run under clientsMu.
+func TestCancelUnwatchedRun_ViewerArrivingMeanwhileOutlivesCancel(t *testing.T) {
+	t.Parallel()
+	b, _ := newTestBackend(t)
+	a := app.NewForTest(context.Background())
+	t.Cleanup(a.ShutdownForTest)
+	coord := &viewerRaceCoordinator{blockingCoordinator: newBlockingCoordinator()}
+	a.AgentCoordinator = coord
+	ws := &Workspace{ID: uuid.New().String(), Path: t.TempDir(), App: a}
+	SetWorkspaceShutdownFnForTest(ws, func() {})
+	InsertWorkspaceForTest(b, ws)
+
+	client := newClientID(t)
+	require.NoError(t, b.AttachClient(ws.ID, client))
+	viewed := make(chan error, 1)
+	coord.onBusyCheck = func() {
+		go func() { viewed <- b.SetCurrentSession(context.Background(), ws.ID, client, "s") }()
+		select {
+		case err := <-viewed:
+			viewed <- err
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	var cancelled, underClientsMu, viewedAtCancel bool
+	coord.onCancel = func() {
+		cancelled = true
+		if !ws.clientsMu.TryLock() {
+			underClientsMu = true
+			return
+		}
+		viewedAtCancel = ws.clients[client].currentSessionID == "s"
+		ws.clientsMu.Unlock()
+	}
+
+	ws.cancelUnwatchedRun("s")
+
+	require.NoError(t, <-viewed)
+	require.True(t, cancelled, "nobody viewed the session at the check")
+	require.False(t, underClientsMu, "Cancel must not run under clientsMu")
+	require.False(t, viewedAtCancel, "a session a client views must not be cancelled")
+}
+
+// TestCancelUnwatchedRun_DoesNotBlockOtherSessionViewer guards against
+// opening one session waiting behind a slow cancel of another.
+func TestCancelUnwatchedRun_DoesNotBlockOtherSessionViewer(t *testing.T) {
+	t.Parallel()
+	b, _ := newTestBackend(t)
+	a := app.NewForTest(context.Background())
+	t.Cleanup(a.ShutdownForTest)
+	inCancel := make(chan struct{})
+	release := make(chan struct{})
+	coord := &viewerRaceCoordinator{
+		blockingCoordinator: newBlockingCoordinator(),
+		onBusyCheck:         func() {},
+		onCancel: func() {
+			close(inCancel)
+			<-release
+		},
+	}
+	a.AgentCoordinator = coord
+	ws := &Workspace{ID: uuid.New().String(), Path: t.TempDir(), App: a}
+	SetWorkspaceShutdownFnForTest(ws, func() {})
+	InsertWorkspaceForTest(b, ws)
+
+	client := newClientID(t)
+	require.NoError(t, b.AttachClient(ws.ID, client))
+	cancelled := make(chan struct{})
+	go func() {
+		ws.cancelUnwatchedRun("a")
+		close(cancelled)
+	}()
+	<-inCancel
+
+	viewed := make(chan error, 1)
+	go func() { viewed <- b.SetCurrentSession(context.Background(), ws.ID, client, "b") }()
+	select {
+	case err := <-viewed:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("SetCurrentSession for another session blocked on the cancel")
+	}
+	close(release)
+	<-cancelled
+	ws.unwatchedMu.mu.Lock()
+	defer ws.unwatchedMu.mu.Unlock()
+	require.Empty(t, ws.unwatchedMu.locks, "unused session locks must be dropped")
+}

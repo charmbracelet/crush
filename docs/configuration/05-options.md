@@ -29,6 +29,8 @@ Boolean Keys:
                                  git configuration (default true)
   save-plans                     save finished plans to .crush/plans
                                  (default true)
+  redact-secrets                 hide API keys, tokens, and passwords from
+                                 the model (default true)
   cache-warming                  keep the prompt cache warm during long tool
                                  runs (default false)
   metrics                        send anonymous usage metrics
@@ -109,6 +111,9 @@ A few details worth knowing:
 - `subagents false` removes the tools agents use to start and manage other
   agents (`agent`, `agent_dispatch`, `agent_send`, `agent_status`,
   `agent_stop`, and `agentic_fetch`).
+- `redact-secrets false` sends tool output, `!` commands, and attachments to
+  the model without hiding the secrets in them. See
+  [Secret Redaction](/advanced/secret-redaction).
 - `default-providers false` ignores every built-in provider, so each provider
   must be fully defined in your config, with its base URL, models, and API key.
 - `data-directory` is resolved against the working directory when it's
@@ -139,6 +144,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option progress`                    | `options.progress`                          |
 | `option pinentry-integrated`         | `options.pinentry_integrated`               |
 | `option save-plans`                 | `options.save_plans`                        |
+| `option redact-secrets`              | `options.redact_secrets`                    |
 | `option cache-warming`               | `options.cache_warming`                     |
 | `option metrics false`               | `options.disable_metrics: true`             |
 | `option auto-summarize false`        | `options.disable_auto_summarize: true`      |
@@ -172,6 +178,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option ui mouse`                    | `options.tui.mouse`                         |
 | `option ui nerd-fonts`               | `options.tui.nerd_fonts`                    |
 | `option ui key-glyphs`               | `options.tui.key_glyphs`                    |
+| `option ui images`                   | `options.tui.images`                        |
 | `option ui scrollbar`                | `options.tui.scrollbar`                     |
 | `option ui exit-banner`              | `options.tui.exit_banner`                   |
 | `option ui timestamps`               | `options.tui.timestamps`                    |
@@ -218,7 +225,7 @@ Select the mode Crush starts in.
 - `yolo`: skip permission prompts; dangerous commands stay blocked. Same as
   `-y`.
 - `sysadmin`: skip permission prompts and allow dangerous commands too.
-  Same as `-yy`.
+  Same as `-yy` or `--sysadmin`.
 - `plan`: start with the planning agent. New sessions start in plan mode
   too.
 
@@ -236,13 +243,14 @@ option default-mode plan
 
 </code-group>
 
-The `-y` and `-yy` flags take precedence over the configured mode, and
-`--normal` brings back permission prompts for one launch when the configured
-mode is `yolo` or `sysadmin`. The configured mode only shapes interactive
-sessions: `crush run` always codes, and skips the dangerous command block
-list only when `-yy` is given. In client/server mode a project the server
-already has open keeps the mode it is running in. To change which commands
-count as dangerous, see [Permissions](/configuration/permissions#shell-commands).
+The `-y`, `-yy`, and `--sysadmin` flags take precedence over the configured
+mode, and `--normal` brings back permission prompts for one launch when the
+configured mode is `yolo` or `sysadmin`. The configured mode only shapes
+interactive sessions: `crush run` always codes, and skips the dangerous
+command block list only when `-yy` or `--sysadmin` is given. In client/server
+mode a project the server already has open keeps the mode it is running in.
+To change which commands count as dangerous, see
+[Permissions](/configuration/permissions#shell-commands).
 
 #### `option reset`
 
@@ -367,6 +375,9 @@ Available Keys:
                                 Font is installed but not used by the terminal
   key-glyphs bool               show ctrl, alt, and shift as glyphs (⌃ ⌥ ⇧)
                                 in key hints (default: false)
+  images bool                   show pictures the agent views (default
+                                true); terminals without graphics get
+                                colored half blocks
   scrollbar string              control chat scrollbar visibility: default,
                                 always, or never
   exit-banner default|compact|none
@@ -390,6 +401,7 @@ option ui transparent true
 option ui mouse false
 option ui nerd-fonts false
 option ui key-glyphs false
+option ui images false
 option ui scrollbar always
 option ui exit-banner compact
 option ui timestamps 12h
@@ -407,6 +419,7 @@ option ui completions-max-items 200
       "mouse": false,
       "nerd_fonts": false,
       "key_glyphs": false,
+      "images": false,
       "scrollbar": "always",
       "exit_banner": "compact",
       "timestamps": "12h",

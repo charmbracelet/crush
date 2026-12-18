@@ -212,7 +212,7 @@ lsp add typescript --command typescript-language-server --args --stdio
 ### hooks
 
 ```bash
-hook add <event> --command CMD [--name NAME] [--matcher REGEX] [--timeout N]
+hook add <event> --command CMD [--name NAME] [--matcher REGEX] [--timeout N] [--on-error allow|deny]
 hook remove <event> [--name NAME]    # alias: rm; without --name clears the event
 ```
 
@@ -242,7 +242,8 @@ option reset <list-key>    # clear a list option back to empty
 ```
 
 - **Boolean keys** (value optional, defaults `true`): `debug`, `debug-lsp`,
-  `auto-lsp`, `progress`.
+  `auto-lsp`, `progress`, `redact-secrets`. `option redact-secrets false`
+  stops hiding API keys, tokens, and passwords from the model.
 - **Boolean keys phrased positively** (stored as the negated field): `metrics`,
   `auto-summarize`, `provider-auto-update`,
   `default-providers`, `subagents`. Example: `option metrics false` disables
@@ -473,6 +474,7 @@ The `$schema` property enables IDE autocomplete but is optional.
 | `permissions deny bash`              | `options.disabled_tools = ["bash"]`                    |
 | `option skill-path ./skills`         | `options.skills_paths = ["./skills"]`                  |
 | `option metrics false`               | `options.disable_metrics = true`                       |
+| `option redact-secrets false`        | `options.redact_secrets = false`                       |
 | `option request-timeout 300`          | `options.request_timeout = 300`                        |
 | `option max-background-jobs 200`     | `options.max_background_jobs = 200`                    |
 | `export AWS_PROFILE=work`            | `env.AWS_PROFILE = "work"`                             |

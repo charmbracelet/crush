@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/charmbracelet/crush/internal/tempdir"
 )
 
 // IntegrationConfig configures the process-wide integrated ssh askpass.
@@ -76,18 +78,17 @@ func AskpassEnv() []string {
 // Returns ("", nil, nil) on platforms without a POSIX sh (Windows),
 // where the integration is disabled entirely.
 func WriteAskpassWrapper(executable string) (string, func(), error) {
-	dir, err := os.MkdirTemp("", "crush-sshaskpass-*")
+	dir, remove, err := tempdir.Make("crush-sshaskpass-")
 	if err != nil {
 		return "", nil, err
 	}
 	path := filepath.Join(dir, "ssh-askpass")
 	script := "#!/bin/sh\nexec " + shellQuote(executable) + " __ssh-askpass \"$@\"\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		_ = os.RemoveAll(dir)
+		remove()
 		return "", nil, err
 	}
-	cleanup := func() { _ = os.RemoveAll(dir) }
-	return path, cleanup, nil
+	return path, remove, nil
 }
 
 // shellQuote single-quotes s for POSIX sh, escaping embedded quotes.

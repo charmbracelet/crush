@@ -1,14 +1,10 @@
 package cmd
 
 import (
-	"context"
 	"fmt"
 	"os"
-	"time"
 
 	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/env"
-	"github.com/charmbracelet/crush/internal/usage"
 	"github.com/spf13/cobra"
 )
 
@@ -51,7 +47,6 @@ crush usage example-plan`,
 		}
 
 		var (
-			resolver = config.NewShellVariableResolver(env.New())
 			reported int
 			firstErr error
 		)
@@ -63,7 +58,7 @@ crush usage example-plan`,
 			reported++
 
 			fmt.Printf("%s\n", pc.Name)
-			meters, err := fetchProviderUsage(cmd.Context(), store, id, pc, resolver)
+			meters, _, err := store.ProviderUsage(cmd.Context(), id)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "  %v\n\n", err)
 				if firstErr == nil {
@@ -102,49 +97,6 @@ func sortedUsageProviders(cfg *config.Config, wanted string) []string {
 		}
 	}
 	return ids
-}
-
-// fetchProviderUsage reads the meters for one provider. A signed-in provider
-// is refreshed first when its access token has lapsed, so a long-running
-// session keeps reporting a live figure rather than failing on a stale token.
-func fetchProviderUsage(
-	ctx context.Context,
-	store *config.ConfigStore,
-	id string,
-	pc config.ProviderConfig,
-	resolver config.VariableResolver,
-) ([]usage.Meter, error) {
-	if pc.Usage == nil {
-		return nil, fmt.Errorf("provider %s declares no usage endpoint", id)
-	}
-
-	bearer := ""
-	if pc.OAuthToken != nil {
-		if pc.OAuthToken.IsExpired() {
-			refreshCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			defer cancel()
-			if err := store.RefreshOAuthToken(refreshCtx, config.ScopeGlobal, id); err != nil {
-				return nil, fmt.Errorf("refresh login before reading quota: %w", err)
-			}
-			if fresh, ok := store.Config().Providers.Get(id); ok {
-				pc = fresh
-			}
-		}
-		if pc.OAuthToken != nil {
-			bearer = pc.OAuthToken.AccessToken
-		}
-	}
-	if bearer == "" {
-		resolved, err := resolver.ResolveValue(pc.APIKey)
-		if err != nil {
-			return nil, fmt.Errorf("resolving provider %s credential: %w", id, err)
-		}
-		bearer = resolved
-	}
-
-	fetchCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	return usage.Fetch(fetchCtx, pc.Usage, bearer, pc.ExtraHeaders)
 }
 
 func init() {

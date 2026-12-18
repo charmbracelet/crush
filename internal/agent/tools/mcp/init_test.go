@@ -3,6 +3,8 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -17,10 +19,12 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/crush/internal/oauth"
+	mcpoauth "github.com/charmbracelet/crush/internal/oauth/mcp"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
+	"golang.org/x/oauth2"
 )
 
 // shellResolverWithPath builds a shell resolver whose env carries PATH
@@ -436,11 +440,11 @@ func TestCreateTransport_HeadersResolution(t *testing.T) {
 // error instead of the MCP silently sitting in "starting" or being
 // spawned with an empty credential.
 //
-// These subtests cannot run in parallel: `states` is a package-level
-// csync.Map and each assertion reads the entry written by the call
-// under test. They do use unique MCP names per subtest to keep them
-// independent regardless of ordering.
+// The subtests share one Manager and each assertion reads the state entry
+// written by the call under test, so they use unique MCP names to keep
+// them independent regardless of ordering.
 func TestCreateSession_ResolutionFailureUpdatesState(t *testing.T) {
+	mgr := NewManager(nil)
 	r := shellResolverWithPath(t, nil)
 
 	tests := []struct {
@@ -538,15 +542,15 @@ func TestCreateSession_ResolutionFailureUpdatesState(t *testing.T) {
 			// Guarantee a clean slate on the shared state map so a
 			// stale entry from another test can't satisfy the
 			// assertion.
-			states.Del(tc.mcpName)
-			t.Cleanup(func() { states.Del(tc.mcpName) })
+			mgr.states.Del(tc.mcpName)
+			t.Cleanup(func() { mgr.states.Del(tc.mcpName) })
 
-			sess, err := createSession(t.Context(), nil, tc.mcpName, tc.cfg, r, false)
+			sess, err := mgr.createSession(t.Context(), tc.mcpName, tc.cfg, r, false)
 			require.Error(t, err)
 			require.Nil(t, sess)
 			require.Contains(t, err.Error(), tc.wantErrContains)
 
-			info, ok := GetState(tc.mcpName)
+			info, ok := mgr.GetState(tc.mcpName)
 			require.True(t, ok, "state entry must be written for %q", tc.mcpName)
 			require.Equal(t, StateError, info.State, "expected StateError, got %s", info.State)
 			require.Error(t, info.Error, "state must carry the failure error")
@@ -802,7 +806,8 @@ func setDistinct(typ reflect.Type, field reflect.Value) {
 // present in the configuration.
 func TestBeginAuth_UnknownServer(t *testing.T) {
 	cfg := config.NewTestStore(&config.Config{})
-	_, _, err := BeginAuth(cfg, "missing")
+	mgr := NewManager(cfg)
+	_, _, err := mgr.BeginAuth("missing")
 	require.ErrorContains(t, err, "not found")
 }
 
@@ -815,8 +820,9 @@ func TestBeginAuth_NonOAuth(t *testing.T) {
 			"plain": {Type: config.MCPHttp, URL: "https://example.com/mcp"},
 		},
 	})
+	mgr := NewManager(cfg)
 	for _, name := range []string{"stdio", "plain"} {
-		_, _, err := BeginAuth(cfg, name)
+		_, _, err := mgr.BeginAuth(name)
 		require.ErrorContains(t, err, "does not use OAuth", "name %q", name)
 	}
 }
@@ -829,14 +835,15 @@ func TestBeginAuth_Concurrent(t *testing.T) {
 	cfg := config.NewTestStore(&config.Config{
 		MCP: config.MCPs{name: {Type: config.MCPHttp, URL: "https://example.com/mcp", OAuth: true}},
 	})
+	mgr := NewManager(cfg)
 
-	finish, cancel, err := BeginAuth(cfg, name)
+	finish, cancel, err := mgr.BeginAuth(name)
 	require.NoError(t, err)
 	t.Cleanup(cancel)
 
 	// A second flow for the same server must fail fast while the first is
 	// still outstanding.
-	_, _, err = BeginAuth(cfg, name)
+	_, _, err = mgr.BeginAuth(name)
 	require.ErrorContains(t, err, "already has an authentication in progress")
 
 	// Finishing the first flow frees the slot for the next caller. Cancel
@@ -845,7 +852,7 @@ func TestBeginAuth_Concurrent(t *testing.T) {
 	cancelCtx()
 	_ = finish(ctx)
 
-	_, cancel2, err := BeginAuth(cfg, name)
+	_, cancel2, err := mgr.BeginAuth(name)
 	require.NoError(t, err)
 	cancel2()
 }
@@ -863,6 +870,7 @@ func TestBeginAuth_Concurrent(t *testing.T) {
 // id, tools.listChanged advertised), 404s any subscriptions/listen, and
 // serves tools/list.
 func TestCreateSession_Sessionless(t *testing.T) {
+	mgr := NewManager(nil)
 	defer goleak.VerifyNone(t)
 
 	newStub := func(t *testing.T) (*httptest.Server, *atomic.Int64) {
@@ -913,12 +921,12 @@ func TestCreateSession_Sessionless(t *testing.T) {
 	t.Run("disabled connects with no listen stream", func(t *testing.T) {
 		srv, listenTotal := newStub(t)
 		const name = "sessionless-disabled"
-		states.Del(name)
-		t.Cleanup(func() { states.Del(name) })
+		mgr.states.Del(name)
+		t.Cleanup(func() { mgr.states.Del(name) })
 
 		sessionless := true
 		cfg := config.MCPConfig{Type: config.MCPHttp, URL: srv.URL, Timeout: 15, Sessionless: &sessionless}
-		sess, err := createSession(t.Context(), nil, name, cfg, resolver, false)
+		sess, err := mgr.createSession(t.Context(), name, cfg, resolver, false)
 		require.NoError(t, err, "Sessionless must let a sessionless server connect")
 		require.NotNil(t, sess)
 		t.Cleanup(func() { sess.Close() })
@@ -931,11 +939,11 @@ func TestCreateSession_Sessionless(t *testing.T) {
 	t.Run("default opens listen stream and survives its rejection", func(t *testing.T) {
 		srv, listenTotal := newStub(t)
 		const name = "sessionless-default"
-		states.Del(name)
-		t.Cleanup(func() { states.Del(name) })
+		mgr.states.Del(name)
+		t.Cleanup(func() { mgr.states.Del(name) })
 
 		cfg := config.MCPConfig{Type: config.MCPHttp, URL: srv.URL, Timeout: 15}
-		sess, err := createSession(t.Context(), nil, name, cfg, resolver, false)
+		sess, err := mgr.createSession(t.Context(), name, cfg, resolver, false)
 		require.NoError(t, err)
 		require.NotNil(t, sess)
 		t.Cleanup(func() { sess.Close() })
@@ -946,27 +954,27 @@ func TestCreateSession_Sessionless(t *testing.T) {
 	})
 }
 
-// TestClose_LastReferenceClosesSessions guards that one workspace's
-// teardown leaves MCP sessions open while another still holds a reference,
-// and that Close never shuts the event broker down.
-func TestClose_LastReferenceClosesSessions(t *testing.T) {
-	const name = "close-refcount"
-	t.Cleanup(func() { sessions.Del(name) })
+// TestClose_ClosesOnlyOwnSessions guards that closing one app's Manager
+// closes exactly its own sessions, leaves another Manager's same-named
+// session open, and never shuts the event broker down.
+func TestClose_ClosesOnlyOwnSessions(t *testing.T) {
+	mgr, other := NewManager(nil), NewManager(nil)
+	const name = "close-own"
 
 	sess, sessCtx := liveSession(t, "do_thing")
-	sessions.Set(name, sess)
-	events := SubscribeEvents(t.Context())
+	mgr.sessions.Set(name, sess)
+	otherSess, otherCtx := liveSession(t, "do_thing")
+	other.sessions.Set(name, otherSess)
+	t.Cleanup(func() { _ = other.Close(context.Background()) })
+	events := mgr.SubscribeEvents(t.Context())
 
-	Acquire()
-	Acquire()
+	require.NoError(t, mgr.Close(t.Context()))
+	require.ErrorIs(t, sessCtx.Err(), context.Canceled, "Close must close the Manager's sessions")
+	require.NoError(t, otherCtx.Err(), "Close must leave another Manager's sessions open")
+	_, ok := mgr.sessions.Get(name)
+	require.False(t, ok, "Close must drop the closed sessions")
 
-	require.NoError(t, Close(t.Context()))
-	require.NoError(t, sessCtx.Err(), "Close must leave the sessions open while another reference is held")
-
-	require.NoError(t, Close(t.Context()))
-	require.ErrorIs(t, sessCtx.Err(), context.Canceled, "the last Close must close the sessions")
-
-	broker.Publish(pubsub.UpdatedEvent, Event{Type: EventStateChanged, Name: name})
+	mgr.broker.Publish(pubsub.UpdatedEvent, Event{Type: EventStateChanged, Name: name})
 	timeout := time.After(5 * time.Second)
 	for {
 		select {
@@ -985,9 +993,21 @@ func TestClose_LastReferenceClosesSessions(t *testing.T) {
 // running tests, so tests can start a real stdio server child.
 const stdioServerEnv = "CRUSH_TEST_MCP_STDIO_SERVER"
 
+// stdioServerIDEnv is returned by the stdio test server's whoami tool, so a
+// test can tell which server child answered a call.
+const stdioServerIDEnv = "CRUSH_TEST_MCP_STDIO_ID"
+
 func TestMain(m *testing.M) {
 	if os.Getenv(stdioServerEnv) == "1" {
 		server := mcp.NewServer(&mcp.Implementation{Name: "stdio-test"}, nil)
+		mcp.AddTool(
+			server,
+			&mcp.Tool{Name: "whoami", Description: "Report the server ID"},
+			func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+				id := os.Getenv(stdioServerIDEnv)
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: id}}}, nil, nil
+			},
+		)
 		if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 			os.Exit(1)
 		}
@@ -1003,6 +1023,7 @@ func TestMain(m *testing.M) {
 // the server was still reported as connected.
 func TestCreateSession_StdioLifetime(t *testing.T) {
 	t.Parallel()
+	mgr := NewManager(nil)
 
 	exe, err := os.Executable()
 	require.NoError(t, err)
@@ -1016,10 +1037,10 @@ func TestCreateSession_StdioLifetime(t *testing.T) {
 	t.Run("outlives the context that started it", func(t *testing.T) {
 		t.Parallel()
 		const name = "stdio-outlives-ctx"
-		t.Cleanup(func() { states.Del(name) })
+		t.Cleanup(func() { mgr.states.Del(name) })
 
 		ctx, cancel := context.WithCancel(t.Context())
-		sess, err := createSession(ctx, nil, name, m, resolver, false)
+		sess, err := mgr.createSession(ctx, name, m, resolver, false)
 		require.NoError(t, err)
 		t.Cleanup(func() { closeSession(name, sess) })
 
@@ -1034,12 +1055,42 @@ func TestCreateSession_StdioLifetime(t *testing.T) {
 	t.Run("a cancelled context aborts the connect", func(t *testing.T) {
 		t.Parallel()
 		const name = "stdio-cancelled-connect"
-		t.Cleanup(func() { states.Del(name) })
+		t.Cleanup(func() { mgr.states.Del(name) })
 
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		sess, err := createSession(ctx, nil, name, m, resolver, false)
+		sess, err := mgr.createSession(ctx, name, m, resolver, false)
 		require.Error(t, err)
 		require.Nil(t, sess)
 	})
+}
+
+func TestIsOAuthInitErr(t *testing.T) {
+	t.Parallel()
+
+	retrieveErr := func(code, desc string) error {
+		return &oauth2.RetrieveError{ErrorCode: code, ErrorDescription: desc}
+	}
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"invalid_grant", retrieveErr("invalid_grant", ""), true},
+		{"invalid_client", retrieveErr("invalid_client", ""), true},
+		{"unauthorized_client", retrieveErr("unauthorized_client", "refresh_token is invalid"), true},
+		{"wrapped unauthorized_client", fmt.Errorf("calling \"initialize\": %w", retrieveErr("unauthorized_client", "refresh_token is invalid")), true},
+		{"unauthorized_client string", errors.New(`oauth2: "unauthorized_client" "refresh_token is invalid"`), true},
+		{"invalid_grant string", errors.New(`oauth2: "invalid_grant"`), true},
+		{"no token", errors.New("no token available"), true},
+		{"interactive required", mcpoauth.ErrInteractiveAuthRequired, true},
+		{"server error", retrieveErr("server_error", ""), false},
+		{"unrelated", errors.New("connection refused"), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, isOAuthInitErr(tt.err))
+		})
+	}
 }

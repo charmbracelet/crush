@@ -25,18 +25,16 @@ func processGroupExecHandler(killTimeout time.Duration) interp.ExecHandlerFunc {
 			return interp.ExitStatus(127)
 		}
 
-		cmd := exec.CommandContext(ctx, path)
-		cmd.Args = args
-		cmd.Env = execEnvList(hc.Env)
-		cmd.Dir = hc.Dir
-		cmd.Stdin = hc.Stdin
-		cmd.Stdout = hc.Stdout
-		cmd.Stderr = hc.Stderr
-		cmd.Cancel = func() error { return cmd.Process.Kill() }
-		// Bound how long Wait blocks after the process exits or is killed.
-		cmd.WaitDelay = killTimeout + time.Second
-
-		err = cmd.Run()
+		cmd := exec.Cmd{
+			Path:   path,
+			Args:   args,
+			Env:    execEnvList(hc.Env),
+			Dir:    hc.Dir,
+			Stdin:  hc.Stdin,
+			Stdout: hc.Stdout,
+			Stderr: hc.Stderr,
+		}
+		err = runProcessGroup(ctx, &cmd, killTimeout)
 		// A killed process exits with a plain code on Windows, so report
 		// the cancellation itself rather than that code.
 		if err != nil && ctx.Err() != nil {
@@ -44,4 +42,18 @@ func processGroupExecHandler(killTimeout time.Duration) interp.ExecHandlerFunc {
 		}
 		return exitStatusFromError(ctx, hc.Stderr, err)
 	}
+}
+
+// runProcessGroup runs cmd and waits for it, killing it when ctx ends.
+// Windows has no process groups to signal, so only the process itself is
+// killed; WaitDelay keeps a descendant holding a pipe from blocking Wait.
+func runProcessGroup(ctx context.Context, cmd *exec.Cmd, killTimeout time.Duration) error {
+	cmd.WaitDelay = killTimeout + time.Second
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = cmd.Process.Kill() })
+	err := cmd.Wait()
+	stop()
+	return err
 }

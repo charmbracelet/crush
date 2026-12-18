@@ -36,17 +36,14 @@ func runPinentryGpg(ctx context.Context, args []string) error {
 	// Prepend the gpg argv so the runner sees a full command line.
 	gpgArgs := append([]string{"gpg"}, args...)
 
-	socketPath := os.Getenv("CRUSH_PINENTRY_SOCK")
-	if socketPath == "" {
+	runner := pinentry.WrapperRunner()
+	if runner == nil {
 		return runPlainGpg(ctx, gpgArgs)
 	}
 
 	// When loopback pinentry is unavailable (old GPG, agent without
 	// loopback support) the runner reverts to plain gpg itself, which
 	// triggers the terminal-handover watcher.
-	runner := &pinentry.Runner{
-		Prompter: pinentry.SocketPrompter(socketPath),
-	}
 	return exitWithStatus(runner.Run(ctx, pinentry.RunOptions{
 		Args:   gpgArgs,
 		Env:    os.Environ(),

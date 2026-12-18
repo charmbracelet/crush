@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/charmbracelet/crush/internal/credprompt"
 	"github.com/charmbracelet/crush/internal/sshaskpass"
 	"github.com/spf13/cobra"
 )
@@ -38,7 +39,7 @@ func init() {
 // answer such as "yes") on stdout.
 func runSSHAskpass(ctx context.Context, args []string) error {
 	prompt := strings.Join(args, " ")
-	secret, err := sshaskpass.Answer(ctx, prompt, os.Getenv("CRUSH_SSH_SOCK"))
+	secret, err := sshaskpass.Answer(ctx, prompt, os.Getenv("CRUSH_SSH_SOCK"), os.Getenv(credprompt.ScopeEnv))
 	if err != nil {
 		// OpenSSH aborts the authentication attempt when askpass exits
 		// non-zero, which is the correct outcome for a cancelled or

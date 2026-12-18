@@ -4,13 +4,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/backend"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/google/uuid"
@@ -39,10 +41,8 @@ func (c *controllerV1) handleGetVersion(w http.ResponseWriter, _ *http.Request) 
 
 // handlePostControl sends a control command to the server.
 func (c *controllerV1) handlePostControl(w http.ResponseWriter, r *http.Request) {
-	var req proto.ServerControl
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.ServerControl](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -64,11 +64,6 @@ func (c *controllerV1) handlePostControl(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-// handleGetConfig returns global server configuration.
-func (c *controllerV1) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
-	jsonEncode(w, c.backend.Config())
-}
-
 // handleGetWorkspaces lists all workspaces.
 func (c *controllerV1) handleGetWorkspaces(w http.ResponseWriter, _ *http.Request) {
 	jsonEncode(w, c.backend.ListWorkspaces())
@@ -87,10 +82,8 @@ func (c *controllerV1) handleGetWorkspace(w http.ResponseWriter, r *http.Request
 
 // handlePostWorkspaces creates a new workspace.
 func (c *controllerV1) handlePostWorkspaces(w http.ResponseWriter, r *http.Request) {
-	var args proto.Workspace
-	if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	args, ok := decodeJSON[proto.Workspace](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -128,10 +121,8 @@ func (c *controllerV1) handlePostWorkspaceCurrentSession(w http.ResponseWriter, 
 	if !ok {
 		return
 	}
-	var req proto.CurrentSession
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.CurrentSession](c, w, r)
+	if !ok {
 		return
 	}
 	if err := c.backend.SetCurrentSession(r.Context(), id, clientID, req.SessionID); err != nil {
@@ -154,10 +145,8 @@ func (c *controllerV1) handleGetWorkspaceHostContext(w http.ResponseWriter, r *h
 // handlePostWorkspaceHostContext records what the host application has in
 // view.
 func (c *controllerV1) handlePostWorkspaceHostContext(w http.ResponseWriter, r *http.Request) {
-	var hc proto.HostContext
-	if err := json.NewDecoder(r.Body).Decode(&hc); err != nil && !errors.Is(err, io.EOF) {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	hc, ok := decodeOptionalJSON[proto.HostContext](c, w, r)
+	if !ok {
 		return
 	}
 	if err := c.backend.SetHostContext(r.PathValue("id"), hc); err != nil {
@@ -273,6 +262,10 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 		return
 	}
 	if err := c.replayClientSessions(w, r, flusher, id); err != nil {
+		writeFailed(err)
+		return
+	}
+	if err := c.replayCredentialPrompts(w, r, flusher, id); err != nil {
 		writeFailed(err)
 		return
 	}
@@ -440,10 +433,8 @@ func (c *controllerV1) handleGetWorkspaceSessions(w http.ResponseWriter, r *http
 func (c *controllerV1) handlePostWorkspaceSessions(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var args session.Session
-	if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	args, ok := decodeJSON[session.Session](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -503,18 +494,21 @@ func (c *controllerV1) handleGetWorkspaceSessionMessages(w http.ResponseWriter, 
 	jsonEncode(w, messagesToProto(messages))
 }
 
-// handlePutWorkspaceSession updates a session.
+// handlePutWorkspaceSession renames the session named by the path.
 func (c *controllerV1) handlePutWorkspaceSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	sid := r.PathValue("sid")
 
-	var sess proto.Session
-	if err := json.NewDecoder(r.Body).Decode(&sess); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.SessionRename](c, w, r)
+	if !ok {
+		return
+	}
+	if strings.TrimSpace(req.Title) == "" {
+		jsonError(w, http.StatusBadRequest, "title is required")
 		return
 	}
 
-	saved, err := c.backend.SaveSession(r.Context(), id, protoToSession(sess))
+	saved, err := c.backend.RenameSession(r.Context(), id, sid, req.Title)
 	if err != nil {
 		c.handleError(w, r, err)
 		return
@@ -576,10 +570,8 @@ func (c *controllerV1) handleGetWorkspaceSessionFileTrackerFiles(w http.Response
 func (c *controllerV1) handlePostWorkspaceFileTrackerRead(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.FileTrackerReadRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.FileTrackerReadRequest](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -608,10 +600,8 @@ func (c *controllerV1) handleGetWorkspaceFileTrackerLastRead(w http.ResponseWrit
 func (c *controllerV1) handlePostWorkspaceLSPStart(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.LSPStartRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.LSPStartRequest](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -647,10 +637,8 @@ func (c *controllerV1) handleGetWorkspaceAgent(w http.ResponseWriter, r *http.Re
 func (c *controllerV1) handlePostWorkspaceAgent(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var msg proto.AgentMessage
-	if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	msg, ok := decodeJSON[proto.AgentMessage](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -673,13 +661,9 @@ func (c *controllerV1) handlePostWorkspaceAgent(w http.ResponseWriter, r *http.R
 func (c *controllerV1) handlePostWorkspaceAgentInit(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.AgentInitRequest
-	if r.Body != nil && r.ContentLength > 0 {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			c.server.logError(r, "Failed to decode agent init request", "error", err)
-			jsonError(w, http.StatusBadRequest, "failed to decode request")
-			return
-		}
+	req, ok := decodeOptionalJSON[proto.AgentInitRequest](c, w, r)
+	if !ok {
+		return
 	}
 
 	if err := c.backend.InitAgent(r.Context(), id, req.Interactive); err != nil {
@@ -704,10 +688,8 @@ func (c *controllerV1) handlePostWorkspaceAgentUpdate(w http.ResponseWriter, r *
 func (c *controllerV1) handlePostWorkspaceAgentMain(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.AgentSetMainRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode agent set-main request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.AgentSetMainRequest](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -723,10 +705,8 @@ func (c *controllerV1) handlePostWorkspaceSessionModel(w http.ResponseWriter, r 
 	id := r.PathValue("id")
 	sessionID := r.PathValue("sid")
 
-	var req proto.AgentSetSessionModelRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode agent session model request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.AgentSetSessionModelRequest](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -796,9 +776,12 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionPromptClear(w http.Respons
 
 // handlePostWorkspaceAgentSessionNote keeps a note for the session's next prompt.
 func (c *controllerV1) handlePostWorkspaceAgentSessionNote(w http.ResponseWriter, r *http.Request) {
-	var note proto.SessionNote
-	if err := json.NewDecoder(r.Body).Decode(&note); err != nil || note.Text == "" {
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	note, ok := decodeJSON[proto.SessionNote](c, w, r)
+	if !ok {
+		return
+	}
+	if note.Text == "" {
+		jsonError(w, http.StatusBadRequest, "text is required")
 		return
 	}
 	if err := c.backend.AddNote(r.PathValue("id"), r.PathValue("sid"), note.Text); err != nil {
@@ -814,12 +797,9 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionSummarize(w http.ResponseW
 	sid := r.PathValue("sid")
 	// The body is optional: clients that predate instructions, and clients
 	// that simply want the default summarization, send nothing.
-	var req proto.SessionSummarizeRequest
-	if r.Body != nil && r.ContentLength > 0 {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonError(w, http.StatusBadRequest, "failed to decode request body: "+err.Error())
-			return
-		}
+	req, ok := decodeOptionalJSON[proto.SessionSummarizeRequest](c, w, r)
+	if !ok {
+		return
 	}
 	if err := c.backend.SummarizeSession(r.Context(), id, sid, req.Instructions); err != nil {
 		c.handleError(w, r, err)
@@ -831,12 +811,9 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionSummarize(w http.ResponseW
 // handlePostWorkspaceAgentSessionSummarizePreview writes a checkpoint
 // without adopting it.
 func (c *controllerV1) handlePostWorkspaceAgentSessionSummarizePreview(w http.ResponseWriter, r *http.Request) {
-	var req proto.SessionSummarizeRequest
-	if r.Body != nil && r.ContentLength > 0 {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonError(w, http.StatusBadRequest, "failed to decode request body: "+err.Error())
-			return
-		}
+	req, ok := decodeOptionalJSON[proto.SessionSummarizeRequest](c, w, r)
+	if !ok {
+		return
 	}
 	preview, err := c.backend.SummarizePreviewSession(r.Context(), r.PathValue("id"), r.PathValue("sid"), req.Instructions)
 	if err != nil {
@@ -849,9 +826,12 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionSummarizePreview(w http.Re
 // handlePostWorkspaceAgentSessionSummarizePreviewAccept adopts a previewed
 // checkpoint.
 func (c *controllerV1) handlePostWorkspaceAgentSessionSummarizePreviewAccept(w http.ResponseWriter, r *http.Request) {
-	var preview proto.SummarizePreview
-	if err := json.NewDecoder(r.Body).Decode(&preview); err != nil || preview.CheckpointID == "" {
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	preview, ok := decodeJSON[proto.SummarizePreview](c, w, r)
+	if !ok {
+		return
+	}
+	if preview.CheckpointID == "" {
+		jsonError(w, http.StatusBadRequest, "checkpoint_id is required")
 		return
 	}
 	if err := c.backend.ConfirmSummarizeSession(r.Context(), r.PathValue("id"), r.PathValue("sid"), preview.Compaction()); err != nil {
@@ -885,10 +865,8 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionShell(w http.ResponseWrite
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
 
-	var req proto.ShellCommandRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.ShellCommandRequest](c, w, r)
+	if !ok {
 		return
 	}
 	req.SessionID = sid
@@ -929,10 +907,8 @@ func (c *controllerV1) handleGetWorkspaceAgentDefaultSmallModel(w http.ResponseW
 func (c *controllerV1) handlePostWorkspacePermissionsGrant(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.PermissionGrant
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.PermissionGrant](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -949,7 +925,7 @@ func (c *controllerV1) handlePostWorkspacePermissionsGrant(w http.ResponseWriter
 func (c *controllerV1) handlePostWorkspaceSessionAutoApprove(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
-	if err := c.backend.AutoApproveSession(id, sid); err != nil {
+	if err := c.backend.AutoApproveSession(r.Context(), id, sid); err != nil {
 		c.handleError(w, r, err)
 		return
 	}
@@ -960,10 +936,8 @@ func (c *controllerV1) handlePostWorkspaceSessionAutoApprove(w http.ResponseWrit
 func (c *controllerV1) handlePostWorkspaceQuestionsAnswer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.QuestionAnswer
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.QuestionAnswer](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -981,10 +955,8 @@ func (c *controllerV1) handlePostWorkspaceQuestionsCancel(w http.ResponseWriter,
 	id := r.PathValue("id")
 
 	// Clients that predate batch IDs send no body.
-	var req proto.QuestionCancel
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeOptionalJSON[proto.QuestionCancel](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -1000,14 +972,16 @@ func (c *controllerV1) handlePostWorkspaceQuestionsCancel(w http.ResponseWriter,
 func (c *controllerV1) handlePostWorkspacePermissionsMode(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.PermissionSetModeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.PermissionSetModeRequest](c, w, r)
+	if !ok {
 		return
 	}
 
-	mode := proto.ProtoModeToPermission(req.Mode)
+	mode, err := proto.ProtoModeToPermission(req.Mode)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
 	if err := c.backend.SetPermissionMode(id, mode); err != nil {
 		c.handleError(w, r, err)
 		return
@@ -1030,8 +1004,10 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 	switch {
 	case errors.Is(err, backend.ErrWorkspaceNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, backend.ErrLSPClientNotFound):
+	case errors.Is(err, backend.ErrLSPClientNotFound), errors.Is(err, session.ErrNotFound):
 		status = http.StatusNotFound
+	case errors.Is(err, mcp.ErrClientNotFound):
+		status = http.StatusConflict
 	case errors.Is(err, backend.ErrAgentNotInitialized):
 		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrAgentBusy):
@@ -1039,9 +1015,11 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		// queued prompts on the previous agent; mirror the TUI's
 		// own busy guard for API callers.
 		status = http.StatusConflict
-	case errors.Is(err, backend.ErrPathRequired):
+	case errors.Is(err, backend.ErrPathRequired), errors.Is(err, backend.ErrInvalidPath):
 		status = http.StatusBadRequest
-	case errors.Is(err, backend.ErrInvalidPermissionAction):
+	case errors.Is(err, backend.ErrInvalidPermissionAction),
+		errors.Is(err, proto.ErrInvalidPermissionMode),
+		errors.Is(err, config.ErrInvalidScope):
 		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrUnknownCommand):
 		status = http.StatusBadRequest

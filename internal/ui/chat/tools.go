@@ -191,6 +191,9 @@ type baseToolMessageItem struct {
 	animDrawn     bool
 	renderedTimer string
 
+	// showImages makes the item show the picture of an image result.
+	showImages bool
+	image      toolImage
 	// links indexes the OSC 8 hyperlink spans in the last rendered
 	// output so a plain click on a URL opens it in the browser (see
 	// parseHyperlinkSpans for why the app must handle this itself).
@@ -247,16 +250,7 @@ func newBaseToolMessageItem(
 		status:                   status,
 		hasCappedWidth:           hasCappedWidth,
 	}
-	t.anim = anim.New(anim.Settings{
-		ID:          toolCall.ID,
-		Size:        15,
-		GradColorA:  sty.WorkingGradFromColor,
-		GradColorB:  sty.WorkingGradToColor,
-		LabelColor:  sty.WorkingLabelColor,
-		CycleColors: true,
-		Suffix:      t.turnTimer.text,
-		SuffixColor: sty.WorkingTimerColor,
-	})
+	t.anim = newTurnAnim(sty, toolCall.ID, t.turnTimer.text)
 
 	return t
 }
@@ -385,7 +379,7 @@ func (t *baseToolMessageItem) Spinning() bool {
 
 // restyleAnim implements [animRestyler].
 func (t *baseToolMessageItem) restyleAnim() {
-	t.anim.SetColors(t.sty.WorkingLabelColor, t.sty.WorkingGradFromColor, t.sty.WorkingGradToColor, nil)
+	restyleWorkingAnim(t.anim, t.sty)
 }
 
 // Advance implements [Animatable].
@@ -426,10 +420,7 @@ func (t *baseToolMessageItem) renderStale() bool {
 
 // RawRender implements [MessageItem].
 func (t *baseToolMessageItem) RawRender(width int) string {
-	toolItemWidth := width - MessageLeftPaddingTotal
-	if t.hasCappedWidth {
-		toolItemWidth = cappedMessageWidth(width)
-	}
+	toolItemWidth := t.itemWidth(width)
 
 	content, height, ok := t.getCachedRender(toolItemWidth)
 	// Rerender when there is no cache, or while running when the cached
@@ -439,7 +430,7 @@ func (t *baseToolMessageItem) RawRender(width int) string {
 		// mid-render makes the next frame render again.
 		timer := t.timerKey()
 		t.anim.TakeDrawn()
-		content = t.renderTool(toolItemWidth)
+		content = t.appendImageRows(t.renderTool(toolItemWidth), toolItemWidth)
 		t.rendered = true
 		t.animDrawn = t.anim.TakeDrawn()
 		t.renderedTimer = timer
@@ -508,19 +499,32 @@ func (t *baseToolMessageItem) Render(width int) string {
 			return cached
 		}
 	}
-	var prefix string
-	if t.isCompact {
-		prefix = t.sty.Messages.ToolCallCompact.Render()
-	} else if t.focused {
-		prefix = t.sty.Messages.ToolCallFocused.Render()
-	} else {
-		prefix = t.sty.Messages.ToolCallBlurred.Render()
-	}
-	out := prefixLines(t.RawRender(width), prefix)
+	out := prefixLines(t.RawRender(width), t.prefix())
 	if useCache {
 		t.setCachedPrefixedRender(out, width, key)
 	}
 	return out
+}
+
+// itemWidth is the width the tool renders at inside a list of the given
+// width.
+func (t *baseToolMessageItem) itemWidth(width int) int {
+	if t.hasCappedWidth {
+		return cappedMessageWidth(width)
+	}
+	return width - MessageLeftPaddingTotal
+}
+
+// prefix is the gutter drawn before every line of the item.
+func (t *baseToolMessageItem) prefix() string {
+	switch {
+	case t.isCompact:
+		return t.sty.Messages.ToolCallCompact.Render()
+	case t.focused:
+		return t.sty.Messages.ToolCallFocused.Render()
+	default:
+		return t.sty.Messages.ToolCallBlurred.Render()
+	}
 }
 
 // ToolCall returns the tool call associated with this message item.

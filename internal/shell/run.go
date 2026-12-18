@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/charmbracelet/crush/internal/credprompt"
+	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/crush/internal/sshaskpass"
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/interp"
@@ -96,7 +98,7 @@ func Run(ctx context.Context, opts RunOptions) (err error) {
 		return fmt.Errorf("could not parse command: %w", err)
 	}
 
-	runner, err := newRunner(&Options{
+	runner, err := newRunner(ctx, &Options{
 		WorkingDir: opts.Cwd,
 		Env:        opts.Env,
 		BlockFuncs: opts.BlockFuncs,
@@ -230,16 +232,20 @@ func RunAndCapturePTY(ctx context.Context, opts RunOptions) (CaptureResult, erro
 // newRunner constructs an [interp.Runner] configured with the standard
 // Crush handler stack. Shared by the stateless [Run] entrypoint and the
 // stateful [Shell] so the two surfaces cannot drift. opts.WorkingDir and
-// opts.Env are used as given; opts.Logger is ignored.
-func newRunner(opts *Options, stdin io.Reader, stdout, stderr io.Writer) (*interp.Runner, error) {
-	env := withNonInteractiveEnv(opts.Env)
+// opts.Env are used as given, under the overrides ctx carries (see
+// [WithEnv]); opts.Logger is ignored.
+func newRunner(ctx context.Context, opts *Options, stdin io.Reader, stdout, stderr io.Writer) (*interp.Runner, error) {
+	environ := withNonInteractiveEnv(opts.Env)
+	if extra, _ := ctx.Value(envKey{}).([]string); len(extra) > 0 {
+		environ = env.Merge(environ, env.Parse(extra))
+	}
 	if opts.HardenGit {
-		env = withGitHardening(env)
+		environ = withGitHardening(environ)
 	}
 	return interp.New(
 		interp.StdIO(stdin, stdout, stderr),
 		interp.Interactive(false),
-		interp.Env(expand.ListEnviron(env...)),
+		interp.Env(expand.ListEnviron(environ...)),
 		interp.Dir(opts.WorkingDir),
 		execHandlerOption(opts.BlockFuncs, opts.Coreutils),
 	)
@@ -284,13 +290,27 @@ var nonInteractiveEnvVars = []string{
 
 // withNonInteractiveEnv returns env with nonInteractiveEnvVars forced in,
 // replacing any existing values for those keys. The integrated pinentry
-// and ssh askpass vars are also replaced so stale values from a parent
-// process never leak through. The returned slice is a new allocation
-// safe to use concurrently with the input.
-func withNonInteractiveEnv(env []string) []string {
-	overrides := append(slices.Clone(nonInteractiveEnvVars), pinentry.GitWrapperEnv()...)
+// and ssh askpass vars, and the prompt scope, are also replaced so stale
+// values from a parent process never leak through. The returned slice is
+// a new allocation safe to use concurrently with the input.
+func withNonInteractiveEnv(base []string) []string {
+	overrides := append(slices.Clone(nonInteractiveEnvVars), credprompt.ScopeEnv+"=")
+	overrides = append(overrides, pinentry.GitWrapperEnv()...)
 	overrides = append(overrides, sshaskpass.AskpassEnv()...)
-	return withEnvOverrides(env, overrides)
+	return env.Merge(base, env.Parse(overrides))
+}
+
+type envKey struct{}
+
+// WithEnv returns ctx carrying "KEY=value" entries that override the environment of every command run under it.
+func WithEnv(ctx context.Context, env ...string) context.Context {
+	if len(env) == 0 {
+		return ctx
+	}
+	if prev, _ := ctx.Value(envKey{}).([]string); len(prev) > 0 {
+		env = append(slices.Clone(prev), env...)
+	}
+	return context.WithValue(ctx, envKey{}, env)
 }
 
 // herdrEnvVars are the environment variables herdr injects into panes
@@ -348,10 +368,11 @@ type execMiddleware = func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc
 //
 // What this chain can and cannot see is worth stating plainly, because it
 // is easy to assume more: it observes commands this interpreter dispatches
-// itself. A command that runs inside a *child process* — a shebang script's
-// interpreter, `sh -c`, make, a language runtime — is invisible to it. The
-// block list is a guardrail against invoking something dangerous by
-// accident, not a sandbox.
+// itself. The script an `sh -c` or `bash -c` is handed is parsed and
+// checked against the block list too, but a command that runs inside any
+// other *child process* — a shebang script's interpreter, make, a language
+// runtime — is invisible to it. The block list is a guardrail against
+// invoking something dangerous by accident, not a sandbox.
 func standardHandlers(base interp.ExecHandlerFunc, blockFuncs []BlockFunc, coreutils CoreutilsMode) []execMiddleware {
 	handlers := []execMiddleware{
 		blockHandler(blockFuncs),
@@ -398,6 +419,9 @@ func blockHandler(blockFuncs []BlockFunc) execMiddleware {
 					// Name what the static check would have named.
 					return fmt.Errorf("blocked: %s", blockSentence(blockedName(args, blockFunc)))
 				}
+			}
+			if err := checkShellBody(args, blockFuncs); err != nil {
+				return err
 			}
 			return next(ctx, args)
 		}

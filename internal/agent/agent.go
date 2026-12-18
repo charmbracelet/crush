@@ -50,7 +50,9 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/charmbracelet/x/ansi"
@@ -113,6 +115,9 @@ type SessionAgentCall struct {
 	FrequencyPenalty *float64
 	PresencePenalty  *float64
 	NonInteractive   bool
+	// MaxSteps ends the run once it has taken this many model steps. Zero
+	// means no limit.
+	MaxSteps int
 
 	// HostContext is what the host application had in view when the
 	// prompt was sent. The model sees it with this prompt only; it is
@@ -157,6 +162,12 @@ type SessionAgentCall struct {
 	// resumed marks a call re-queued after auto-compaction cut its turn
 	// short. Prompt stays the user's request; modelPrompt adds the note.
 	resumed bool
+	// stepsTaken counts the model steps earlier continuations of this call
+	// already used, so MaxSteps bounds the whole turn across compactions.
+	stepsTaken int
+	// overflowRetried marks a call re-queued after the provider rejected the
+	// request as too large, so a second rejection is reported, not retried.
+	overflowRetried bool
 }
 
 // modelPrompt is the prompt text the model and the transcript see.
@@ -259,7 +270,10 @@ type sessionAgent struct {
 	// invocation) and cache warming settings. Nil in tests and subagents
 	// that never see channel turns; sendChannelReply treats nil as
 	// "routing disabled".
-	cfg                  *config.ConfigStore
+	cfg *config.ConfigStore
+	// mcp is the app's MCP manager: the servers whose states, instructions
+	// and channel tools this agent sees. Never nil.
+	mcp                  *mcp.Manager
 	disableAutoSummarize bool
 	// autoSummarizeThreshold is the percent of the context window that may
 	// fill before auto-summarizing. 0 uses the built-in thresholds.
@@ -273,6 +287,8 @@ type sessionAgent struct {
 	notify      pubsub.Publisher[notify.Notification]
 	runComplete pubsub.Publisher[notify.RunComplete]
 	hooks       *hooks.Runner
+	// shellEnv is applied per run, as dispatched runs start from a fresh context.
+	shellEnv []string
 	// ledger is the session memory store; nil when observation is off.
 	ledger        ledger.Service
 	observeMemory bool
@@ -343,6 +359,8 @@ type SessionAgentOptions struct {
 	Messages               message.Service
 	Permissions            permission.Service
 	Cfg                    *config.ConfigStore
+	// MCP is the app's MCP manager; required.
+	MCP *mcp.Manager
 	// Prompts is every prompt's text, read once at startup. Nil uses the
 	// built-ins.
 	Prompts     map[string]string
@@ -357,6 +375,8 @@ type SessionAgentOptions struct {
 	ObserveMemory bool
 	// Hooks runs lifecycle hooks for turns and compaction. Nil runs none.
 	Hooks *hooks.Runner
+	// ShellEnv overrides the environment of every command the agent's tools run.
+	ShellEnv []string
 	// titles is shared by a coordinator's agents so one drain covers all.
 	titles *titleTracker
 }
@@ -371,6 +391,7 @@ func NewSessionAgent(
 		sessions:               opts.Sessions,
 		messages:               opts.Messages,
 		cfg:                    opts.Cfg,
+		mcp:                    opts.MCP,
 		prompts:                opts.Prompts,
 		disableAutoSummarize:   opts.DisableAutoSummarize,
 		autoSummarizeThreshold: opts.AutoSummarizeThreshold,
@@ -379,6 +400,7 @@ func NewSessionAgent(
 		notify:                 opts.Notify,
 		runComplete:            opts.RunComplete,
 		hooks:                  opts.Hooks,
+		shellEnv:               opts.ShellEnv,
 		ledger:                 opts.Ledger,
 		observeMemory:          opts.ObserveMemory,
 		messageQueue:           csync.NewMap[string, []SessionAgentCall](),
@@ -831,6 +853,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	if call.Model.Model == nil {
 		call.Model = a.models().Large
 	}
+	if a.cfg != nil {
+		ctx = redact.WithEnabled(ctx, a.cfg.Config().Options.SecretsRedacted())
+	}
+	call.Attachments = hideAttachmentSecrets(ctx, call.Attachments)
 
 	// genCtx/cancel are the run context and its cancel func, created under
 	// the per-session dispatch mutex below so a concurrent Cancel can observe
@@ -914,6 +940,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// is not lost.
 	runCtx := context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
 	runCtx = withRefusalRetries(runCtx, refusalRetriesPerTurn)
+	runCtx = shell.WithEnv(runCtx, a.shellEnv...)
 	genCtx, cancel = context.WithCancel(runCtx)
 	ac := &activeCancel{cancel: cancel}
 	a.activeRequests.Set(call.SessionID, ac)
@@ -990,7 +1017,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}()
 
 	// Copy mutable fields under lock to avoid races with SetTools.
-	agentTools := filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates())
+	agentTools := filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates())
 	largeModel := call.Model
 	systemPrompt := a.systemPrompt.Get()
 	promptPrefix := largeModel.SystemPromptPrefix
@@ -1003,21 +1030,14 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			spillDir = opts.DataDirectory
 		}
 	}
-	var instructions strings.Builder
-
-	for _, server := range mcp.GetStates() {
+	serverInstructions := make(map[string]string)
+	for name, server := range a.mcp.GetStates() {
 		if server.State != mcp.StateConnected {
 			continue
 		}
-		if s := server.Client.InitializeResult().Instructions; s != "" {
-			instructions.WriteString(s)
-			instructions.WriteString("\n\n")
-		}
+		serverInstructions[name] = server.Client.InitializeResult().Instructions
 	}
-
-	if s := instructions.String(); s != "" {
-		systemPrompt += "\n\n<mcp-instructions>\n" + s + "\n</mcp-instructions>"
-	}
+	systemPrompt += mcpInstructions(serverInstructions)
 
 	agentTools = markLastToolForCache(capToolResults(agentTools, spillDir), a.getCacheControlOptions())
 
@@ -1072,6 +1092,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			"session_id", call.SessionID, "tokens", pruned)
 	}
 	history, files := a.preparePrompt(view, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio, call.Attachments...)
+	history = append(a.todoReminder(currentSession.Todos), history...)
 
 	startTime := time.Now()
 	a.eventPromptSent(call.SessionID, call.Model)
@@ -1128,7 +1149,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			// servers disabled for this repository.
 			prepared.Tools = reportToolStarts(a.filterDisabledMCPTools(
 				callContext,
-				filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates()),
+				filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates()),
 			), startToolCall)
 			prepared.Tools = markLastToolForCache(capToolResults(prepared.Tools, spillDir), a.getCacheControlOptions())
 
@@ -1163,6 +1184,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			}
 
 			prepared.Messages = applyFoldedPromptInsertions(options.Messages, foldedPromptInsertions)
+			prepared.Messages = uniqueMessageToolCallIDs(prepared.Messages)
 			for i := range prepared.Messages {
 				prepared.Messages[i].ProviderOptions = nil
 			}
@@ -1228,22 +1250,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			return a.messages.Update(genCtx, *currentAssistant)
 		},
 		OnReasoningEnd: func(id string, reasoning fantasy.ReasoningContent) error {
-			// handle anthropic signature
-			if anthropicData, ok := reasoning.ProviderMetadata[anthropic.Name]; ok {
-				if reasoning, ok := anthropicData.(*anthropic.ReasoningOptionMetadata); ok {
-					currentAssistant.AppendReasoningSignature(reasoning.Signature)
-				}
-			}
-			if googleData, ok := reasoning.ProviderMetadata[google.Name]; ok {
-				if reasoning, ok := googleData.(*google.ReasoningMetadata); ok {
-					currentAssistant.AppendThoughtSignature(reasoning.Signature, reasoning.ToolID)
-				}
-			}
-			if openaiData, ok := reasoning.ProviderMetadata[openai.Name]; ok {
-				if reasoning, ok := openaiData.(*openai.ResponsesReasoningMetadata); ok {
-					currentAssistant.SetReasoningResponsesData(reasoning)
-				}
-			}
+			storeReasoningMetadata(currentAssistant, reasoning)
 			currentAssistant.FinishThinking()
 			return a.messages.Update(genCtx, *currentAssistant)
 		},
@@ -1390,6 +1397,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			func(steps []fantasy.StepResult) bool {
 				return hasRepeatedToolCalls(steps, loopDetectionWindowSize, loopDetectionMaxRepeats)
 			},
+			func(steps []fantasy.StepResult) bool {
+				return call.MaxSteps > 0 && call.stepsTaken+len(steps) >= call.MaxSteps
+			},
 		},
 	})
 
@@ -1408,6 +1418,38 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		if settleErr := a.settleTurn(cleanupCtx, currentAssistant, answered, err); settleErr != nil {
 			slog.Error("Failed to settle unanswered tool calls",
 				"session_id", call.SessionID, "error", settleErr)
+		}
+	}
+
+	// A request the provider rejects as too large would be rejected again
+	// unchanged, so compact the session and retry the turn once. When
+	// compaction cannot run or fails, the provider's error is reported as
+	// for any other failure.
+	overflowRetry := false
+	if err != nil && currentAssistant != nil && !call.overflowRetried &&
+		!a.disableAutoSummarize && isContextOverflow(err) {
+		slog.Warn("Provider rejected the request as too large, compacting",
+			"session_id", call.SessionID, "error", err)
+		a.activeRequests.Del(call.SessionID)
+		_, summarizeErr := a.runSummarize(genCtx, largeModel, call.SessionID, compactTriggerAuto, "", call.ProviderOptions, call.OnAuthRefresh, true)
+		if summarizeErr != nil {
+			slog.Warn("Could not compact after the provider rejected the request as too large",
+				"session_id", call.SessionID, "error", summarizeErr)
+		} else {
+			currentAssistant.FinishThinking()
+			currentAssistant.AddFinish(message.FinishReasonEndTurn, "Context too large", "Compacted the session and retrying.")
+			if updateErr := a.messages.Update(cleanupCtx, *currentAssistant); updateErr != nil {
+				return nil, updateErr
+			}
+			existing, _ := a.messageQueue.Get(call.SessionID)
+			call.overflowRetried = true
+			call.resumed = true
+			// The retry is a new message, not the report.
+			call.Report = nil
+			a.messageQueue.Set(call.SessionID, append(existing, call))
+			shouldSummarize = false
+			overflowRetry = true
+			err = nil
 		}
 	}
 
@@ -1494,8 +1536,14 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// A turn cut short for compaction with tool calls still pending is
 	// continued by a queued follow-up, which replies and fires TurnEnd
 	// when it actually finishes.
-	continued := false
-	if shouldSummarize {
+	continued := overflowRetry
+	// A turn that already used its step budget ends here instead of
+	// compacting into a continuation that would exceed it.
+	stepsTaken := call.stepsTaken
+	if result != nil {
+		stepsTaken += len(result.Steps)
+	}
+	if shouldSummarize && (call.MaxSteps <= 0 || stepsTaken < call.MaxSteps) {
 		a.activeRequests.Del(call.SessionID)
 		_, summarizeErr := a.runSummarize(genCtx, largeModel, call.SessionID, compactTriggerAuto, "", call.ProviderOptions, call.OnAuthRefresh, true)
 		switch {
@@ -1508,6 +1556,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		case len(currentAssistant.ToolCalls()) > 0:
 			existing, _ := a.messageQueue.Get(call.SessionID)
 			call.resumed = true
+			call.stepsTaken = stepsTaken
 			// The continuation is a new message, not the report.
 			call.Report = nil
 			a.messageQueue.Set(call.SessionID, append(existing, call))
@@ -2242,6 +2291,18 @@ func sessionHeaders(sessionID, affinityHeader string) map[string]string {
 	return headers
 }
 
+// hideAttachmentSecrets returns attachments with the secrets in the text
+// ones hidden, leaving the caller's slice alone.
+func hideAttachmentSecrets(ctx context.Context, attachments []message.Attachment) []message.Attachment {
+	out := slices.Clone(attachments)
+	for i, a := range out {
+		if a.IsText() {
+			out[i].Content = []byte(redact.Secrets(ctx, string(a.Content)))
+		}
+	}
+	return out
+}
+
 func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentCall, modelContext string) (message.Message, error) {
 	if call.Report != nil {
 		return a.messages.Create(ctx, call.SessionID, message.CreateMessageParams{
@@ -2265,18 +2326,43 @@ func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentC
 	return msg, nil
 }
 
-func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, supportsAudio bool, attachments ...message.Attachment) ([]fantasy.Message, []fantasy.FilePart) {
-	var history []fantasy.Message
-	if !a.isSubAgent {
-		history = append(history, fantasy.NewUserMessage(
-			fmt.Sprintf(
-				"<system_reminder>%s</system_reminder>",
-				`This is a reminder that your todo list is currently empty. DO NOT mention this to the user explicitly because they are already aware.
+// todoReminder returns the system reminder that nudges the main agent
+// toward the todos tool. It is nil once the session has todos, since the
+// reminder would then be false, and for sub-agents, which have no list.
+func (a *sessionAgent) todoReminder(todos []session.Todo) []fantasy.Message {
+	if a.isSubAgent || len(todos) > 0 {
+		return nil
+	}
+	return []fantasy.Message{fantasy.NewUserMessage(
+		fmt.Sprintf(
+			"<system_reminder>%s</system_reminder>",
+			`This is a reminder that your todo list is currently empty. DO NOT mention this to the user explicitly because they are already aware.
 If you are working on tasks that would benefit from a todo list please use the "todos" tool to create one.
 If not, please feel free to ignore. Again do not mention this message to the user.`,
-			),
-		))
+		),
+	)}
+}
+
+// mcpInstructions renders the per-server MCP instructions block appended to
+// the system prompt. Servers are visited in name order because map order is
+// random per call, and any change to the system prompt busts the provider's
+// prompt cache.
+func mcpInstructions(byServer map[string]string) string {
+	var b strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(byServer)) {
+		if s := byServer[name]; s != "" {
+			b.WriteString(s)
+			b.WriteString("\n\n")
+		}
 	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return "\n\n<mcp-instructions>\n" + b.String() + "\n</mcp-instructions>"
+}
+
+func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, supportsAudio bool, attachments ...message.Attachment) ([]fantasy.Message, []fantasy.FilePart) {
+	var history []fantasy.Message
 	// Collect all tool call IDs present in assistant messages, then index
 	// every tool result by its call ID. Tool results are re-emitted right
 	// after the assistant message that requested them instead of at their
@@ -2286,6 +2372,7 @@ If not, please feel free to ignore. Again do not mention this message to the use
 	// every tool call to be followed by its results before any other
 	// message, and strict-adjacency providers (e.g. Kimi, DeepSeek) reject
 	// the request otherwise, permanently locking the session.
+	msgs = uniqueToolCallIDs(msgs)
 	knownToolCallIDs := make(map[string]struct{})
 	for _, m := range msgs {
 		if m.Role != message.Assistant {
@@ -2386,8 +2473,7 @@ If not, please feel free to ignore. Again do not mention this message to the use
 // filterDisabledMCPTools removes tools from MCP servers disabled via the
 // "Toggle MCPs" dialog. The override set is repository-scoped and shared
 // by every session in the repository, including subagent sessions.
-// Connections are process-global and left untouched; only the tool list
-// changes.
+// Connections are left untouched; only the tool list changes.
 func (a *sessionAgent) filterDisabledMCPTools(ctx context.Context, toolList []fantasy.AgentTool) []fantasy.AgentTool {
 	disabledServers, err := a.sessions.MCPDisabledServers(ctx)
 	if err != nil {
@@ -2700,6 +2786,22 @@ func hasUserTextMessage(msgs []message.Message) bool {
 	return false
 }
 
+// titleProviderOptions returns the provider_options the user configured for
+// model, so a title call honors them (e.g. turning thinking off) without
+// picking up the reasoning settings a normal run adds. Nil when the agent
+// has no config store.
+func (a *sessionAgent) titleProviderOptions(model Model) fantasy.ProviderOptions {
+	if a.cfg == nil {
+		return nil
+	}
+	cfg := a.cfg.Config()
+	if cfg == nil {
+		return nil
+	}
+	providerCfg, _ := cfg.Providers.Get(model.ModelCfg.Provider)
+	return userProviderOptions(model, providerCfg)
+}
+
 // GenerateTitle generates a session title based on the initial prompt.
 func (a *sessionAgent) GenerateTitle(ctx context.Context, sessionID string, userPrompt string) {
 	ctx, endTitle := a.titles.begin(ctx)
@@ -2724,7 +2826,7 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 			// WithoutCancel also drops the title timeout's deadline.
 			fallbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			if err := a.sessions.Rename(fallbackCtx, sessionID, DefaultSessionName); err != nil {
+			if _, err := a.sessions.Rename(fallbackCtx, sessionID, DefaultSessionName); err != nil {
 				slog.Error("Failed to save fallback session title", "error", err)
 			}
 		}
@@ -2779,9 +2881,12 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 		systemPromptPrefix = attempt.model.SystemPromptPrefix
 		agent := newAgent(attempt.model.Model, titlePrompt, tok)
 		// The small and large models may sit on different providers, so
-		// each attempt carries its own provider's session headers.
-		streamCall.Headers = sessionHeaders(sessionID, attempt.model.SessionAffinityHeader)
-		resp, err = agent.Stream(ctx, streamCall)
+		// each attempt carries its own provider's session headers and
+		// provider options.
+		call := streamCall
+		call.Headers = sessionHeaders(sessionID, attempt.model.SessionAffinityHeader)
+		call.ProviderOptions = a.titleProviderOptions(attempt.model)
+		resp, err = agent.Stream(ctx, call)
 		if err == nil && resp.Response.FinishReason != fantasy.FinishReasonLength {
 			model = attempt.model
 			slog.Debug("Generated title with " + attempt.name + " model")
@@ -3471,4 +3576,29 @@ func signInAgainMessage(m Model) string {
 	name := cmp.Or(m.ProviderName, m.ModelCfg.Provider)
 	return fmt.Sprintf("Please sign in to %s again. You can also run \"crush login %s --force\".",
 		name, m.ModelCfg.Provider)
+}
+
+// storeReasoningMetadata saves the provider data a finished reasoning block
+// needs to be replayed on later requests.
+func storeReasoningMetadata(msg *message.Message, reasoning fantasy.ReasoningContent) {
+	if anthropicData, ok := reasoning.ProviderMetadata[anthropic.Name]; ok {
+		if meta, ok := anthropicData.(*anthropic.ReasoningOptionMetadata); ok {
+			if meta.Signature != "" {
+				msg.AppendReasoningSignature(meta.Signature)
+			}
+			if meta.RedactedData != "" {
+				msg.AppendRedactedReasoning(meta.RedactedData)
+			}
+		}
+	}
+	if googleData, ok := reasoning.ProviderMetadata[google.Name]; ok {
+		if meta, ok := googleData.(*google.ReasoningMetadata); ok {
+			msg.AppendThoughtSignature(meta.Signature, meta.ToolID)
+		}
+	}
+	if openaiData, ok := reasoning.ProviderMetadata[openai.Name]; ok {
+		if meta, ok := openaiData.(*openai.ResponsesReasoningMetadata); ok {
+			msg.SetReasoningResponsesData(meta)
+		}
+	}
 }

@@ -16,6 +16,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -306,15 +308,33 @@ func buildCrushBinary(t *testing.T, repoRoot string) string {
 
 	cmd := exec.CommandContext(ctx, "go", "build", "-o", binPath, ".")
 	cmd.Dir = repoRoot
-	// Match the project's standard build flags. CGO_ENABLED=0 keeps
-	// the binary statically linked and avoids surprising the test on
-	// hosts without a C toolchain.
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	// Build with the test binary's race setting: CI compiles the whole
+	// module with -race before running the tests, so a race build is a
+	// link away, while a differently-flagged one recompiles every
+	// dependency from scratch. Without -race, CGO_ENABLED=0 keeps the
+	// binary statically linked and avoids surprising the test on hosts
+	// without a C toolchain.
+	if testBuiltWithRace() {
+		cmd.Args = slices.Insert(cmd.Args, 2, "-race")
+	} else {
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("go build crush: %v\n%s", err, out)
 	}
 	return binPath
+}
+
+// testBuiltWithRace reports whether the test binary was built with -race.
+func testBuiltWithRace() bool {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return false
+	}
+	return slices.ContainsFunc(info.Settings, func(s debug.BuildSetting) bool {
+		return s.Key == "-race" && s.Value == "true"
+	})
 }
 
 // shutdownServer best-effort terminates any crush server bound to

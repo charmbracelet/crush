@@ -18,8 +18,8 @@ func TestStartClean(t *testing.T) {
 		t.Setenv(key, "/real/user/dir")
 	}
 	t.Cleanup(func() {
-		_ = os.RemoveAll(cleanDir)
-		cleanDir = ""
+		removeCleanDir()
+		cleanDir, removeCleanDir = "", func() {}
 	})
 
 	require.NoError(t, startClean())

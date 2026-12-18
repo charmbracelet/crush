@@ -20,9 +20,17 @@ Unix socket, and [Addresses](/server/configuration#addresses) explains where. To
 with curl, use `--unix-socket`:
 
 ```bash
-dir="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"
-sock="${dir%/}/crush-$(id -u).sock"
-[ ${#sock} -gt 104 ] && sock="/tmp/crush-$(id -u).sock"
+uid=$(id -u)
+sock="/tmp/crush-$uid/crush-$uid.sock"
+for dir in "$XDG_RUNTIME_DIR" "/run/user/$uid"; do
+  case "$dir" in /*) ;; *) continue ;; esac
+  mode=$(stat -c %a "$dir" 2>/dev/null || stat -f %Lp "$dir" 2>/dev/null)
+  cand="${dir%/}/crush-$uid.sock"
+  if [ -d "$dir" ] && [ -O "$dir" ] && [ "$mode" = 700 ] && [ ${#cand} -le 104 ]; then
+    sock="$cand"
+    break
+  fi
+done
 
 curl --unix-socket "$sock" http://crush/v1/version
 ```
@@ -73,9 +81,28 @@ These are the status codes you'll see:
 | `400`  | Something is wrong with the request: bad JSON, a missing or malformed `client_id`, or an agent that isn't set up yet.                                                      |
 | `404`  | No such workspace. If it's one you opened, it has closed since then, or the server was replaced. Open it again instead of retrying. An unknown LSP name also gets a `404`. |
 | `409`  | The request clashes with the current state: the agent is busy, the workspace is closing, you haven't opened your event stream yet, or your client ID was retired.          |
-| `413`  | The body is too big. Only the theme endpoint has a limit, which is 64 KiB.                                                                                                 |
+| `413`  | The body is too big. Bodies are capped at 64 MiB, prompts (`POST /v1/workspaces/{id}/agent`) at 1 GiB, and the theme endpoint at 64 KiB.                                   |
 | `503`  | The server is shutting down. Start a new one and try again.                                                                                                                |
 | `500`  | Anything else. Some bad requests end up here too, like a prompt with no text or a session ID that doesn't exist.                                                           |
+
+## Versioning
+
+`GET /v1/version` reports a `protocol_version` number alongside the Crush
+version:
+
+```json
+{
+  "version": "v0.101.0",
+  "protocol_version": 1
+}
+```
+
+The protocol version only goes up when a change would break existing
+clients; new endpoints and events don't bump it. Servers from before
+protocol versioning leave it out, so treat a missing `protocol_version` as
+`0`. Workspaces the server returns carry it too, and Crush's own client
+warns when the server speaks a newer protocol than it does, meaning you
+should upgrade the client.
 
 ## Client IDs
 

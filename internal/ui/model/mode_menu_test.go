@@ -183,6 +183,26 @@ func TestModeMenuDragToPickThroughUpdate(t *testing.T) {
 	require.Equal(t, permission.PermissionModeYolo, ws.permMode)
 }
 
+// A press on the badge whose release went astray while the window was away
+// leaves the menu waiting for a drag. The click that focuses the window
+// again still picks nothing, release and all.
+func TestModeMenuIgnoresClickFocusingWindow(t *testing.T) {
+	t.Parallel()
+	u, ws := newModeMenuTestUI(t)
+	badge := u.status.badgeArea
+
+	u.Update(tea.MouseClickMsg(tea.Mouse{X: badge.Min.X, Y: badge.Min.Y, Button: tea.MouseLeft}))
+	x, y := screenPos(t, u.View(), "YOLO MODE")
+	u.Update(tea.BlurMsg{})
+	u.Update(tea.FocusMsg{})
+	yolo := tea.Mouse{X: x, Y: y, Button: tea.MouseLeft}
+	u.Update(tea.MouseClickMsg(yolo))
+	u.Update(tea.MouseReleaseMsg(yolo))
+
+	require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
+	require.NotEqual(t, permission.PermissionModeYolo, ws.permMode)
+}
+
 // The menu's key toggles it, and the mode keys keep working while it is
 // open: they close it and do what they always do.
 func TestModeMenuKeysThroughUpdate(t *testing.T) {

@@ -104,4 +104,64 @@ func TestPressClosingDialogOwnsItsGesture(t *testing.T) {
 	}
 }
 
+// The click that focuses the terminal's window arrives right behind the
+// focus report, and is not meant for what it lands on.
+func TestClickFocusingWindowIsIgnored(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.dialog.OpenDialog(dialog.NewNotifications(u.com))
+	outside := tea.MouseClickMsg{X: 1, Y: 1, Button: tea.MouseLeft}
+	for _, msg := range []tea.Msg{tea.BlurMsg{}, outside, tea.FocusMsg{}, outside} {
+		u.Update(msg)
+		u.View()
+	}
+	require.True(t, u.dialog.HasDialogs(), "clicks around a blur close nothing")
+
+	u.Update(focusedDrawMsg{report: u.focusReports})
+	u.View()
+	u.Update(outside)
+	require.False(t, u.dialog.HasDialogs(), "a click once a frame is drawn with focus closes the picker")
+	u.Update(tea.MouseReleaseMsg(outside))
+
+	offset := u.chat.list.Offset()
+	u.Update(tea.BlurMsg{})
+	top := tea.Mouse{X: u.layout.main.Min.X + 5, Y: 0, Button: tea.MouseLeft}
+	u.Update(tea.MouseClickMsg(top))
+	for range 5 {
+		u.Update(tea.MouseMotionMsg(top))
+	}
+	require.Equal(t, offset, u.chat.list.Offset(), "nor does a drag from such a click scroll the chat")
+	u.Update(tea.MouseReleaseMsg(top))
+
+	u.dialog.OpenDialog(dialog.NewNotifications(u.com))
+	u.Update(tea.FocusMsg{})
+	stale := focusedDrawMsg{report: u.focusReports}
+	u.Update(tea.BlurMsg{})
+	u.Update(tea.FocusMsg{})
+	u.Update(stale)
+	u.Update(tea.MouseClickMsg{X: 2, Y: 1, Button: tea.MouseLeft})
+	require.True(t, u.dialog.HasDialogs(), "a frame drawn for an earlier refocus doesn't end the guard")
+}
+
+// A focus report can go astray, as when it comes while another program has
+// the terminal. Typing shows the window has focus, so clicks act again.
+func TestTypingEndsTheBlurGuard(t *testing.T) {
+	t.Parallel()
+	for name, typed := range map[string]tea.Msg{
+		"key":   tea.KeyPressMsg{Code: tea.KeyDown},
+		"paste": tea.PasteMsg{Content: "x"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			u := newFrameTestUI(t)
+			u.dialog.OpenDialog(dialog.NewNotifications(u.com))
+			u.Update(tea.BlurMsg{})
+			u.Update(typed)
+			u.View()
+			u.Update(tea.MouseClickMsg{X: 1, Y: 1, Button: tea.MouseLeft})
+			require.False(t, u.dialog.HasDialogs(), "a click after typing closes the picker")
+		})
+	}
+}
+
 var _ dialog.Dialog = (*mouseActionDialog)(nil)

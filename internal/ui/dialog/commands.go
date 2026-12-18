@@ -237,7 +237,10 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
 		}
 	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
 		if i := c.radios.clicked(msg); i >= 0 {
-			c.setCommandItems(c.radioTypes[i])
+			// Picking the type already shown would only clear the filter.
+			if c.radioTypes[i] != c.selected {
+				c.setCommandItems(c.radioTypes[i])
+			}
 			return nil
 		}
 		if k, ok := c.pointer.update(c.list, msg); ok {

@@ -346,6 +346,13 @@ func TestTitleRadiosPointer(t *testing.T) {
 	require.Len(t, c.radios.spans, 3, "system, user and MCP radios")
 	system, mcp := c.radios.spans[0], c.radios.spans[2]
 	require.Equal(t, "M", scr.CellAt(mcp.Min.X+3, mcp.Min.Y).Content, "the MCP radio is where the pointer looks for it")
+	for _, r := range "ses" {
+		c.HandleMsg(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	filtered := len(c.list.FilteredItems())
+	require.Nil(t, c.HandleMsg(click(system.Min.X, system.Min.Y, tea.MouseLeft)))
+	require.Equal(t, "ses", c.input.Value(), "a click on the picked radio keeps the filter")
+	require.Len(t, c.list.FilteredItems(), filtered)
 	require.False(t, c.Hover(system.Min.X, system.Min.Y), "the picked radio does not light up")
 	require.True(t, c.Hover(mcp.Min.X, mcp.Min.Y), "the radio a click would pick lights up")
 	c.Draw(scr, area)

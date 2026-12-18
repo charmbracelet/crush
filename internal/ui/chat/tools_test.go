@@ -163,3 +163,42 @@ func TestToolErrorWrapsPathsAtSlashes(t *testing.T) {
 		}
 	}
 }
+
+// A copied tool call that has not finished says where it is instead of
+// always claiming to be pending.
+func TestFormatToolForCopyNamesTheUnfinishedState(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	tests := []struct {
+		name     string
+		status   ToolStatus
+		started  bool
+		output   bool
+		provider bool
+		want     string
+	}{
+		{name: "waiting to start", status: ToolStatusRunning, want: "Waiting for tool to start..."},
+		{name: "running", status: ToolStatusRunning, started: true, want: "Running..."},
+		{name: "streaming output with no recorded start", status: ToolStatusRunning, output: true, want: "Running..."},
+		{name: "run by the provider with no recorded start", status: ToolStatusRunning, provider: true, want: "Running..."},
+		{name: "awaiting permission", status: ToolStatusAwaitingPermission, started: true, want: "Requesting permission..."},
+		{name: "canceled", status: ToolStatusCanceled, started: true, want: "Cancelled"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			tc := message.ToolCall{ID: "toolu_1", Name: "bash", Finished: true, ProviderExecuted: tt.provider}
+			if tt.started {
+				tc.StartedAtMs = 1
+			}
+			item := newBaseToolMessageItem(&sty, tc, nil, &BashToolRenderContext{}, false)
+			if tt.output {
+				item.SetLiveOutput("compiling")
+			}
+			item.SetStatus(tt.status)
+			require.Contains(t, item.formatToolForCopy(), "### Status:\n\n"+tt.want)
+		})
+	}
+}

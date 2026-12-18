@@ -1602,15 +1602,28 @@ func (t *baseToolMessageItem) formatToolForCopy() string {
 				parts = append(parts, content)
 			}
 		}
-	} else if t.status == ToolStatusCanceled {
-		parts = append(parts, "### Status:")
-		parts = append(parts, "Cancelled")
 	} else {
 		parts = append(parts, "### Status:")
-		parts = append(parts, "Pending...")
+		parts = append(parts, t.unfinishedStatus())
 	}
 
 	return strings.Join(parts, "\n\n")
+}
+
+// unfinishedStatus names where a call that has no result is: canceled,
+// waiting for permission, running, or waiting to start behind other calls.
+// A call has started once it has a recorded start, streams output, or is
+// run by the provider, which leaves no local start.
+func (t *baseToolMessageItem) unfinishedStatus() string {
+	switch {
+	case t.status == ToolStatusCanceled:
+		return "Cancelled"
+	case t.status == ToolStatusAwaitingPermission:
+		return "Requesting permission..."
+	case t.status == ToolStatusRunning && (t.toolCall.StartedAtMs != 0 || t.toolCall.ProviderExecuted || t.liveOutput != ""):
+		return "Running..."
+	}
+	return "Waiting for tool to start..."
 }
 
 // formatParametersForCopy formats tool parameters for clipboard copying.

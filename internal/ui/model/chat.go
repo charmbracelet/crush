@@ -712,6 +712,8 @@ func (m *Chat) Hover(x, y int) bool {
 
 // litAt returns what the pointer at p lights: the message under it, which a
 // click selects, and the link or attachment under it, which a click opens.
+// The spot stays dark while a button is down or text is selected, so it
+// never hides the selection.
 func (m *Chat) litAt(p image.Point) chatLit {
 	if p.X < 0 || p.X >= m.list.Width() {
 		return chatLit{item: -1}
@@ -721,6 +723,9 @@ func (m *Chat) litAt(p image.Point) chatLit {
 		return chatLit{item: -1}
 	}
 	lit := chatLit{item: idx, top: p.Y - itemY}
+	if m.mouseDown || m.HasHighlight() {
+		return lit
+	}
 	if item, ok := m.list.ItemAt(idx).(chat.Pointable); ok {
 		if start, end, ok := item.Spot(p.X, itemY); ok {
 			lit.row, lit.start, lit.end = p.Y, start, end
@@ -731,7 +736,7 @@ func (m *Chat) litAt(p image.Point) chatLit {
 
 // drawLit paints what the pointer lights over the drawn messages: the left
 // bar of the message under it, unless it shows its own as the focused one,
-// and the background of the link or attachment under it.
+// and the link or attachment under it, lit as rows are.
 func (m *Chat) drawLit(scr uv.Screen, area uv.Rectangle) {
 	lit := m.lit
 	if lit.item < 0 {
@@ -750,17 +755,9 @@ func (m *Chat) drawLit(scr uv.Screen, area uv.Rectangle) {
 			scr.SetCell(area.Min.X, y, &cell)
 		}
 	}
-	bg := sty.HoverSpot.GetBackground()
 	y := area.Min.Y + lit.row
-	for x := area.Min.X + lit.start; x < area.Min.X+lit.end && x < area.Max.X; x++ {
-		c := scr.CellAt(x, y)
-		if c == nil || c.Width == 0 {
-			continue
-		}
-		cell := *c
-		cell.Style.Bg = bg
-		scr.SetCell(x, y, &cell)
-	}
+	spot := image.Rect(area.Min.X+lit.start, y, area.Min.X+lit.end, y+1)
+	common.PaintHover(scr, m.com.Styles, spot.Intersect(area))
 }
 
 // HoverScrollbar lights the scrollbar while the pointer at x, y, relative

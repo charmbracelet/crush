@@ -1816,7 +1816,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		// The header hint opens and closes the details panel, which stands
 		// over the chat: a click on it goes no further, and one anywhere
-		// else closes it.
+		// else closes it and stops there, as one closing a dialog does.
 		if msg.Button == tea.MouseLeft && m.detailsHintAt(msg.X, msg.Y) {
 			m.lastActivation = activatedBy(msg)
 			m.detailsOpen = !m.detailsOpen
@@ -1827,8 +1827,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(cmds...)
 		}
 		if m.state == uiChat && m.isCompact && m.detailsOpen {
+			m.lastActivation = activatedBy(msg)
+			m.coveredPress = msg.Button
 			m.detailsOpen = false
 			m.updateLayoutAndSize()
+			return m, tea.Batch(cmds...)
 		}
 
 		// The mode badge opens the mode menu. The press is kept so that
@@ -2892,13 +2895,14 @@ func (m *UI) dropPress(button tea.MouseButton) {
 	m.coveredPress, m.pressDropped = button, true
 }
 
-// coveredGesture follows the gesture of a press the dialogs take, and
-// reports whether msg belongs to it after they closed. Such a press owns its
-// gesture even if it closed them: what they covered never sees its motion
-// or release. Nothing at all sees the gesture of a press the UI dropped,
-// so its release can't act on a button an earlier press left held. The
-// gesture ends with its button's release, or with motion holding no
-// button, which means the release went astray.
+// coveredGesture follows the gesture of a press that nothing beneath the
+// dialogs saw, and reports whether msg belongs to it. A press the dialogs
+// take owns its gesture even if it closed them: what they covered never
+// sees its motion or release. So does a press that closes the details
+// panel. Nothing at all sees the gesture of a press the UI dropped, so its
+// release can't act on a button an earlier press left held. The gesture
+// ends with its button's release, or with motion holding no button, which
+// means the release went astray.
 func (m *UI) coveredGesture(msg tea.Msg) bool {
 	switch msg := msg.(type) {
 	case tea.MouseClickMsg:

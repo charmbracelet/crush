@@ -640,6 +640,7 @@ type Styles struct {
 		AuthMethod struct {
 			Prompt      lipgloss.Style // "How would you like to authenticate?" question line
 			CardBlurred lipgloss.Style // Unselected choice card frame and label
+			CardHovered lipgloss.Style // Unselected choice card under the pointer
 			CardFocused lipgloss.Style // Selected choice card frame and label
 		}
 

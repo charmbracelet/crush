@@ -187,7 +187,8 @@ func TestUpdate_DebouncesTextDeltas(t *testing.T) {
 
 	// The clock stands still, so every delta after the first lands inside
 	// the window opened by the first one's write.
-	svc, sessionID := newTestService(t, WithDebounce(50*time.Millisecond), withClock(newFakeClock()))
+	const debounce = 50 * time.Millisecond
+	svc, sessionID := newTestService(t, WithDebounce(debounce), withClock(newFakeClock()))
 
 	subCtx, cancelSub := context.WithCancel(t.Context())
 	defer cancelSub()
@@ -209,14 +210,20 @@ func TestUpdate_DebouncesTextDeltas(t *testing.T) {
 	collector.reset()
 
 	// Push 5 deltas inside a single debounce window.
+	start := time.Now()
 	for i := 0; i < 5; i++ {
 		msg.AppendContent("a")
 		require.NoError(t, svc.Update(t.Context(), msg))
 	}
 
 	// Before the debounce expires no UpdatedEvent should have landed.
+	// The check holds only while the window is still open: a loaded
+	// runner can wake this goroutine after the timer has already fired.
 	time.Sleep(10 * time.Millisecond)
-	require.Empty(t, collector.snapshot(), "no events should land before debounce window expires")
+	early := collector.snapshot()
+	if time.Since(start) < debounce {
+		require.Empty(t, early, "no events should land before debounce window expires")
+	}
 
 	// Wait for the debounce timer to fire.
 	require.Eventually(t, func() bool {

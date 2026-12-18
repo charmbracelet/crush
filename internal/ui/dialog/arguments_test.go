@@ -232,3 +232,24 @@ func TestArgumentsPointer(t *testing.T) {
 	require.NotNil(t, a.Draw(scr, area), "a key brings the focused input back")
 	require.Equal(t, "x", a.inputs[2].Value())
 }
+
+// TestArgumentsWheel verifies that the wheel scrolls the fields by as far
+// as it turned, and only while the pointer is over them or their
+// scrollbar.
+func TestArgumentsWheel(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	var args []commands.Argument
+	for i := range 10 {
+		args = append(args, commands.Argument{ID: strconv.Itoa(i), Title: "arg " + strconv.Itoa(i)})
+	}
+	a := NewArguments(&common.Common{Styles: &s}, "Args", "", args, ActionRunCustomCommand{})
+	drawScreen(a, image.Rect(0, 0, 80, 24))
+
+	a.HandleMsg(wheelAt(0, 0, 0, 6))
+	require.Zero(t, a.viewport.YOffset(), "the wheel off the dialog scrolls nothing")
+	a.HandleMsg(wheelAt(a.rows.Min.X+4, a.rows.Min.Y, 0, 6))
+	require.Equal(t, 6, a.viewport.YOffset(), "over the fields it scrolls as far as it turned")
+	a.HandleMsg(wheelAt(a.bar.area.Min.X, a.bar.area.Min.Y, 0, -2))
+	require.Equal(t, 4, a.viewport.YOffset(), "and over their scrollbar")
+}

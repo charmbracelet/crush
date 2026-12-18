@@ -310,16 +310,16 @@ func (p *Permissions) HandleMsg(msg tea.Msg) Action {
 			}
 		}
 	case common.CoalescedWheelMsg:
-		if p.hasDiffView() {
-			if msg.DeltaX < 0 {
-				p.scrollLeft()
-			} else if msg.DeltaX > 0 {
-				p.scrollRight()
-			} else {
-				p.viewport, _ = p.viewport.Update(tea.MouseWheelMsg(msg.Mouse))
-			}
-		} else {
-			p.viewport, _ = p.viewport.Update(tea.MouseWheelMsg(msg.Mouse))
+		// The wheel scrolls the request as far as it turned, both ways
+		// at once, while the pointer is over it. Only a diff is wider
+		// than the dialog.
+		if !p.bar.wheelOver(msg.Mouse.X, msg.Mouse.Y) {
+			break
+		}
+		p.viewport.SetYOffset(p.viewport.YOffset() + int(msg.DeltaY))
+		if steps := int(msg.DeltaX); steps != 0 && p.hasDiffView() {
+			p.diffXOffset = max(0, p.diffXOffset+steps*horizontalScrollStep)
+			p.viewportDirty = true
 		}
 	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		// A click on a button chooses it, as its key does, once it is
@@ -494,11 +494,12 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	x := box.Min.X + dialogStyle.GetMarginLeft() + dialogStyle.GetBorderLeftSize() + dialogStyle.GetPaddingLeft()
 	y := box.Min.Y + dialogStyle.GetMarginTop() + dialogStyle.GetBorderTopSize() + dialogStyle.GetPaddingTop() +
 		lipgloss.Height(chrome.header)
-	p.bar.area = image.Rectangle{}
+	p.bar.area, p.bar.view = image.Rectangle{}, image.Rectangle{}
 	if content != "" {
 		if chrome.gapAbove {
 			y++
 		}
+		p.bar.view = image.Rect(x, y, x+viewportWidth, y+availableHeight).Intersect(box)
 		if needsScrollbar && p.viewport.TotalLineCount() > availableHeight {
 			p.bar.area = image.Rect(x+viewportWidth, y, x+viewportWidth+1, y+availableHeight).Intersect(box)
 		}

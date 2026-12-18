@@ -592,6 +592,7 @@ func (c *choiceList) drawContent(scr uv.Screen, area uv.Rectangle, fillInPrefix 
 
 	// Scrollbar, beside the scroll region.
 	c.scrollbar.area = image.Rectangle{}
+	c.scrollbar.view = image.Rect(area.Min.X, regionArea.Min.Y, area.Max.X, regionArea.Min.Y+max(regionViewport, 0))
 	if overflow && regionViewport > 0 {
 		sb := c.scrollbar.View(c.Styles, regionViewport, len(region), c.scrollOffset)
 		if sb != "" {
@@ -650,21 +651,6 @@ func (c *choiceList) buildChoiceCompositor(lines []contentLine, area uv.Rectangl
 	} else {
 		c.choiceCompositor = nil
 	}
-}
-
-// clampScroll keeps the cursor item visible using a sliding
-// window: the cursor moves freely within the visible region and
-// only pushes the window when it reaches an edge. Going down pushes
-// the bottom; going up pushes the top until the start (header and
-// HandleWheel scrolls the choice list vertically. Satisfies
-// WheelScrollableEditor so the form can delegate wheel events.
-func (c *choiceList) HandleWheel(deltaX, deltaY float64) {
-	if deltaY == 0 {
-		return
-	}
-	c.scrollOffset += int(deltaY)
-	c.wheelActive = true
-	c.clampToBounds(c.lastLines, c.lastViewport)
 }
 
 // scrollBar implements [barScroller].

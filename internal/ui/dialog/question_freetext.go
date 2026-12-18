@@ -266,6 +266,7 @@ func (d *FreeText) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// Scrollbar.
 	d.lines = len(lines)
 	d.scrollbar.area = image.Rectangle{}
+	d.scrollbar.view = image.Rect(area.Min.X, area.Min.Y, area.Max.X, area.Min.Y+max(viewport, 0))
 	if overflow {
 		sb := d.scrollbar.View(d.Styles, viewport, len(lines), d.scrollOffset)
 		if sb != "" {
@@ -304,14 +305,6 @@ func (d *FreeText) scrollBar() (*viewBar, int, int) { return &d.scrollbar, d.scr
 func (d *FreeText) scrollTo(top int) {
 	d.scrollOffset = top
 	d.wheelActive = true
-}
-
-// HandleWheel scrolls the textarea viewport.
-func (d *FreeText) HandleWheel(deltaX, deltaY float64) {
-	if deltaY != 0 {
-		d.scrollOffset += int(deltaY)
-		d.wheelActive = true
-	}
 }
 
 // HandlePaste forwards paste events to the editor textarea.

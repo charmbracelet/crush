@@ -328,10 +328,18 @@ type viewBar struct {
 	// area is the bar on the screen as last drawn; empty while the view
 	// fits and shows none.
 	area image.Rectangle
+	// view is what the bar scrolls on the screen as last drawn.
+	view image.Rectangle
 }
 
 // on reports whether x, y is on the bar.
 func (b *viewBar) on(x, y int) bool { return image.Pt(x, y).In(b.area) }
+
+// wheelOver reports whether a wheel turned at x, y scrolls the view: it
+// does over the view and over its bar.
+func (b *viewBar) wheelOver(x, y int) bool {
+	return image.Pt(x, y).In(b.view) || b.on(x, y)
+}
 
 // hover follows the pointer moving to x, y with no button down, and
 // reports whether that changed how the bar is drawn.

@@ -96,7 +96,11 @@ func (p *AttachmentPreview) HandleMsg(msg tea.Msg) Action {
 		}
 		p.viewport, _ = p.viewport.Update(msg)
 	case common.CoalescedWheelMsg:
-		p.viewport, _ = p.viewport.Update(tea.MouseWheelMsg(msg.Mouse))
+		// The wheel scrolls the text as far as it turned, while the
+		// pointer is over it or its scrollbar.
+		if msg.DeltaY != 0 && p.bar.wheelOver(msg.Mouse.X, msg.Mouse.Y) {
+			p.viewport.SetYOffset(p.viewport.YOffset() + int(msg.DeltaY))
+		}
 	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		if top, ok := p.bar.update(msg, p.viewport.YOffset(), p.viewport.TotalLineCount()); ok {
 			p.viewport.SetYOffset(top)
@@ -138,8 +142,9 @@ func (p *AttachmentPreview) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	var body string
 	width := minWidth
-	// barRows is the height of the text's scrollbar, if it shows one.
-	barRows := 0
+	// textRows is the height of the text, if any, and barRows that of its
+	// scrollbar, if it shows one.
+	textRows, barRows := 0, 0
 	p.picture = image.Rectangle{}
 	switch {
 	case p.img != nil:
@@ -153,6 +158,7 @@ func (p *AttachmentPreview) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		p.wrapText(wrapAt)
 		total := p.viewport.TotalLineCount()
 		height := max(0, min(maxHeight-previewGap, total))
+		textRows = height
 		scrollbar := 0
 		if total > height {
 			scrollbar, barRows = 1, height
@@ -180,7 +186,10 @@ func (p *AttachmentPreview) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		p.picture = p.picture.Add(image.Pt(bodyLeft+(width-p.picture.Dx())/2, bodyBottom-p.picture.Dy()))
 		p.picture = p.picture.Intersect(p.bounds)
 	}
-	p.bar.area = image.Rectangle{}
+	p.bar.area, p.bar.view = image.Rectangle{}, image.Rectangle{}
+	if textRows > 0 {
+		p.bar.view = image.Rect(bodyLeft, bodyBottom-textRows, bodyLeft+width, bodyBottom).Intersect(p.bounds)
+	}
 	if barRows > 0 {
 		x := bodyLeft + width - 1
 		p.bar.area = image.Rect(x, bodyBottom-barRows, x+1, bodyBottom).Intersect(p.bounds)

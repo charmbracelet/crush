@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"fmt"
 	"image"
 	"slices"
 	"strconv"
@@ -564,4 +565,43 @@ func TestPermissionsPointer(t *testing.T) {
 	require.True(t, p.viewport.AtTop(), "dragging the thumb to the top scrolls to the top")
 	p.Draw(scr, area)
 	require.Equal(t, styles.ScrollbarLit, scr.CellAt(bar.Min.X, bar.Min.Y).Content, "the thumb stays lit while dragged")
+}
+
+// TestPermissionsButtonsClickableAtEverySize verifies that every button the
+// dialog draws answers a click across its whole painted width and no
+// further: in a row, filling the screen at even and odd widths, stacked in
+// a narrow window, and in the compact row of a short one.
+func TestPermissionsButtonsClickableAtEverySize(t *testing.T) {
+	t.Parallel()
+	for _, size := range []image.Point{{160, 60}, {70, 35}, {71, 35}, {24, 35}, {40, 12}, {41, 12}} {
+		for _, danger := range []string{"", "Dangerous shell operation"} {
+			t.Run(fmt.Sprintf("%v/danger=%t", size, danger != ""), func(t *testing.T) {
+				t.Parallel()
+				p := newTestPermissionsWithDanger(t, danger)
+				scr := drawScreen(p, image.Rectangle{Max: size})
+				answer := func(x, y int) Action {
+					p.HandleMsg(click(x, y, tea.MouseLeft))
+					return p.HandleMsg(release(x, y))
+				}
+				for _, option := range permissionOptions {
+					at := paintedTextPoint(t, scr, option.text)
+					bg := scr.CellAt(at.X, at.Y).Style.Bg
+					left, right := at.X, at.X
+					for left > 0 && scr.CellAt(left-1, at.Y).Style.Bg == bg {
+						left--
+					}
+					for right+1 < size.X && scr.CellAt(right+1, at.Y).Style.Bg == bg {
+						right++
+					}
+					for _, x := range []int{left, right} {
+						got, ok := answer(x, at.Y).(ActionPermissionResponse)
+						require.Truef(t, ok, "a click at x=%d on %q answers", x, option.text)
+						require.Equal(t, option.action, got.Action)
+					}
+					require.Nilf(t, answer(left-1, at.Y), "a click left of %q answers nothing", option.text)
+					require.Nilf(t, answer(right+1, at.Y), "a click right of %q answers nothing", option.text)
+				}
+			})
+		}
+	}
 }

@@ -5,9 +5,9 @@ import (
 	"image"
 	"strings"
 	"testing"
-	"time"
 
 	"charm.land/bubbles/v2/help"
+	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/v3/pkg/catwalk"
@@ -57,6 +57,7 @@ func newModelsTestDialog(t *testing.T, isOnboarding bool) *Models {
 	m.input = textinput.New()
 	m.input.SetVirtualCursor(false)
 	m.input.SetStyles(sty.TextInput)
+	m.keyMap.Select = key.NewBinding(key.WithKeys("enter", "ctrl+y"))
 
 	m.list = NewModelsList(&sty)
 	m.list.Focus()
@@ -117,7 +118,7 @@ func TestModelsListUsesAvailableHeight(t *testing.T) {
 			"the onboarding content must leave the logo and the top gap visible")
 	}
 
-	require.Contains(t, screenRow(scr, m.listArea.Min.Y), "Hyper",
+	require.Contains(t, screenRow(scr, m.pointer.rows.Min.Y), "Hyper",
 		"the computed list area must point at the rendered Hyper header")
 
 	regular := newModelsTestDialog(t, false)
@@ -163,7 +164,7 @@ func TestModelsOnboardingKeepsListUsableOnShortTerminals(t *testing.T) {
 		scr := uv.NewScreenBuffer(80, height)
 		m.Draw(scr, area)
 		require.Greater(t, m.list.Height(), 0, "height %d must still show list rows", height)
-		require.Contains(t, screenRow(scr, m.listArea.Min.Y), "Hyper",
+		require.Contains(t, screenRow(scr, m.pointer.rows.Min.Y), "Hyper",
 			"height %d: hit area must match the rendered list", height)
 	}
 }
@@ -185,10 +186,10 @@ func TestModelsMouseWheelScrollsList(t *testing.T) {
 			area := image.Rect(0, 0, 80, 25)
 			scr := uv.NewScreenBuffer(80, 25)
 			m.Draw(scr, area)
-			require.False(t, m.listArea.Empty(), "the drawn list must expose its geometry for mouse events")
+			require.False(t, m.pointer.rows.Empty(), "the drawn list must expose its geometry for mouse events")
 
 			m.HandleMsg(common.CoalescedWheelMsg{
-				Mouse:  tea.Mouse{X: m.listArea.Min.X + 1, Y: m.listArea.Min.Y + 2},
+				Mouse:  tea.Mouse{X: m.pointer.rows.Min.X + 1, Y: m.pointer.rows.Min.Y + 2},
 				DeltaY: 3,
 			})
 			require.Equal(t, 3, m.list.Offset())
@@ -198,12 +199,12 @@ func TestModelsMouseWheelScrollsList(t *testing.T) {
 			require.Equal(t, 3, m.list.Offset())
 
 			m.HandleMsg(common.CoalescedWheelMsg{
-				Mouse:  tea.Mouse{X: m.listArea.Min.X + 1, Y: m.listArea.Min.Y + 2},
+				Mouse:  tea.Mouse{X: m.pointer.rows.Min.X + 1, Y: m.pointer.rows.Min.Y + 2},
 				DeltaY: -1,
 			})
 			require.Equal(t, 2, m.list.Offset())
 
-			// Wheel events outside the rendered list must not scroll.
+			// Wheel events outside the dialog must not scroll.
 			m.HandleMsg(common.CoalescedWheelMsg{
 				Mouse:  tea.Mouse{X: 0, Y: 0},
 				DeltaY: 5,
@@ -233,7 +234,7 @@ func TestModelsMouseClickSelectsAndChoosesModel(t *testing.T) {
 
 			// The first two rows of a group hold the header and the
 			// group's first model.
-			clickPoint := image.Pt(m.listArea.Min.X+1, m.listArea.Min.Y+1)
+			clickPoint := image.Pt(m.pointer.rows.Min.X+1, m.pointer.rows.Min.Y+1)
 			action := m.HandleMsg(tea.MouseClickMsg(tea.Mouse{
 				X:      clickPoint.X,
 				Y:      clickPoint.Y,
@@ -257,7 +258,7 @@ func TestModelsMouseClickSelectsAndChoosesModel(t *testing.T) {
 			require.Equal(t, "model-00", selectAction.Model.Model)
 
 			// Clicking another model must not choose it, only select.
-			secondPoint := image.Pt(m.listArea.Min.X+1, m.listArea.Min.Y+2)
+			secondPoint := image.Pt(m.pointer.rows.Min.X+1, m.pointer.rows.Min.Y+2)
 			action = m.HandleMsg(tea.MouseClickMsg(tea.Mouse{
 				X:      secondPoint.X,
 				Y:      secondPoint.Y,
@@ -281,8 +282,8 @@ func TestModelsMouseClickIgnoresNonModelRows(t *testing.T) {
 
 	// Group header row.
 	m.HandleMsg(tea.MouseClickMsg(tea.Mouse{
-		X:      m.listArea.Min.X + 1,
-		Y:      m.listArea.Min.Y,
+		X:      m.pointer.rows.Min.X + 1,
+		Y:      m.pointer.rows.Min.Y,
 		Button: tea.MouseLeft,
 	}))
 	selected, ok := m.list.SelectedItem().(*ModelItem)
@@ -291,18 +292,16 @@ func TestModelsMouseClickIgnoresNonModelRows(t *testing.T) {
 
 	// Right clicks are not part of the select/choose interaction.
 	action := m.HandleMsg(tea.MouseClickMsg(tea.Mouse{
-		X:      m.listArea.Min.X + 1,
-		Y:      m.listArea.Min.Y + 1,
+		X:      m.pointer.rows.Min.X + 1,
+		Y:      m.pointer.rows.Min.Y + 1,
 		Button: tea.MouseRight,
 	}))
 	require.Nil(t, action)
 
-	// Clicking the scrollbar column must not select a model.
-	m.lastClickTime = time.Time{}
-	m.lastClickID = ""
+	// Clicking the scrollbar must not select a model.
 	action = m.HandleMsg(tea.MouseClickMsg(tea.Mouse{
-		X:      m.listArea.Min.X + 70,
-		Y:      m.listArea.Min.Y + 1,
+		X:      m.pointer.rows.Min.X + m.list.Width(),
+		Y:      m.pointer.rows.Min.Y + 1,
 		Button: tea.MouseLeft,
 	}))
 	require.Nil(t, action)

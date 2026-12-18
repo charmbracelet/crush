@@ -74,9 +74,10 @@ type Commands struct {
 	spinner spinner.Model
 	loading bool
 
-	help  help.Model
-	input textinput.Model
-	list  *list.FilterableList
+	help    help.Model
+	input   textinput.Model
+	list    *list.FilterableList
+	pointer pickerPointer
 
 	windowWidth int
 
@@ -230,8 +231,17 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
 			}
 			return ActionCmd{cmd}
 		}
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
+		if k, ok := c.pointer.update(c.list, msg); ok {
+			return c.HandleMsg(k)
+		}
 	}
 	return nil
+}
+
+// Hover implements [HoverDialog].
+func (c *Commands) Hover(x, y int) bool {
+	return c.pointer.hover(c.list, x, y)
 }
 
 func checkDockerMCPAvailabilityCmd() tea.Cmd {
@@ -296,10 +306,11 @@ func (c *Commands) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		f.Help = t.Dialog.HelpView.Width(f.innerWidth).Render(c.spinner.View() + " Generating Prompt...")
 	}
 	f.addInput()
-	f.addList(c.list, len(c.list.FilteredItems()) == 0, emptyNoMatches, func(listWidth int) {
+	f.addList(c.list, &c.pointer, len(c.list.FilteredItems()) == 0, emptyNoMatches, func(listWidth int) {
 		applyInfoColumnVisibility(c.list.FilteredItems(), listWidth, commandInfoMaxPercent)
 	})
 	view := f.Render()
+	c.pointer.place(f, area, view)
 
 	cur := c.Cursor()
 	DrawCenterCursor(scr, area, view, cur)

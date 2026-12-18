@@ -38,10 +38,11 @@ var AllNotificationStyles = []NotificationStyle{
 
 // Notifications represents a dialog for selecting notification style.
 type Notifications struct {
-	com   *common.Common
-	help  help.Model
-	list  *list.FilterableList
-	input textinput.Model
+	com     *common.Common
+	help    help.Model
+	list    *list.FilterableList
+	input   textinput.Model
+	pointer pickerPointer
 
 	keyMap struct {
 		Select   key.Binding
@@ -154,8 +155,17 @@ func (n *Notifications) HandleMsg(msg tea.Msg) Action {
 
 			return ActionCmd{cmd}
 		}
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
+		if k, ok := n.pointer.update(n.list, msg); ok {
+			return n.HandleMsg(k)
+		}
 	}
 	return nil
+}
+
+// Hover implements [HoverDialog].
+func (n *Notifications) Hover(x, y int) bool {
+	return n.pointer.hover(n.list, x, y)
 }
 
 // Cursor returns the cursor position relative to the dialog.
@@ -189,19 +199,19 @@ func (n *Notifications) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 	}
 	// Size the list to its options so no blank rows pile up before the help line.
-	n.list.SetSize(f.innerWidth, min(max(0, bodyHeight), len(n.list.Items())))
-
-	visibleCount := len(n.list.FilteredItems())
-	if n.list.Height() >= visibleCount {
-		n.list.ScrollToTop()
-	} else {
-		n.list.ScrollToSelected()
-	}
-	if n.list.Height() > 0 {
-		f.AddPart(t.Dialog.List.Height(n.list.Height()).Render(n.list.Render()))
+	if rows := min(max(0, bodyHeight), len(n.list.Items())); rows > 0 {
+		listView, _, listHeight := renderPickerList(t, n.list, &n.pointer, f.innerWidth, rows+t.Dialog.List.GetVerticalFrameSize(), false, "", func(int) {
+			if n.list.Height() >= len(n.list.FilteredItems()) {
+				n.list.ScrollToTop()
+			} else if !n.pointer.scrolled {
+				n.list.ScrollToSelected()
+			}
+		})
+		f.addListView(listView, listHeight)
 	}
 	f.AddPart(descView)
 	view := f.Render()
+	n.pointer.place(f, area, view)
 
 	cur := n.Cursor()
 	DrawCenterCursor(scr, area, view, cur)

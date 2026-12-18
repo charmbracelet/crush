@@ -911,6 +911,43 @@ func TestList_SetItems_FewerItemsStaysFull(t *testing.T) {
 	require.Equal(t, "c:3", got[len(got)-1])
 }
 
+type filterableLines struct{ *multiLineItem }
+
+func (filterableLines) Filter() string { return "" }
+
+// A filterable list sets its items on every render; that must not move the
+// view off the lines it was scrolled to, inside an item or at the end.
+func TestFilterableList_RenderKeepsScrollOffset(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		heights []int
+		scroll  int
+		last    string
+	}{
+		{name: "inside an item", heights: []int{3, 3, 3, 3}, scroll: 1, last: "b:1"},
+		{name: "at the end", heights: []int{1, 1, 1, 1, 1, 1}, scroll: 9, last: "f:0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			items := make([]FilterableItem, len(tc.heights))
+			for i, h := range tc.heights {
+				items[i] = filterableLines{newMultiLineItem(string(rune('a'+i)), h)}
+			}
+			l := NewFilterableList(items...)
+			l.SetSize(20, 4)
+			l.ScrollBy(tc.scroll)
+			offset := l.Offset()
+
+			for range 2 {
+				got := strings.Split(l.Render(), "\n")
+				require.Equal(t, offset, l.Offset())
+				require.Equal(t, tc.last, got[len(got)-1])
+			}
+		})
+	}
+}
+
 // TestList_Restyle_KeepsHeights covers the theme-swap path: scroll geometry
 // is served from the cached heights, only drawn items re-render, and an
 // item that changed before the restyle still re-renders for its height.

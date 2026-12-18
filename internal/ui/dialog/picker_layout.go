@@ -33,11 +33,21 @@ type sizer interface {
 	SetSize(width, height int)
 }
 
-// pickerList is a list a picker dialog can size, render and scroll.
+// pickerList is a list a picker dialog can size, render, scroll and point
+// at.
 type pickerList interface {
 	sizer
 	Render() string
 	Offset() int
+	Width() int
+	Height() int
+	ScrollBy(lines int)
+	ItemIndexAtPosition(x, y int) (itemIdx int, itemY int)
+	ItemAt(index int) list.Item
+	Selected() int
+	SetSelected(index int)
+	Focus()
+	Focused() bool
 }
 
 // sizeDialogList sizes l to bodyHeight less the list frame, reserving a scrollbar column only when it overflows.
@@ -58,8 +68,8 @@ func sizeStyledList(st lipgloss.Style, l sizer, innerWidth, bodyHeight int) (lis
 	return listHeight, listTotalHeight, listWidth
 }
 
-// renderPickerList sizes l into bodyHeight and renders it with its scrollbar, or emptyMsg when empty; prepare runs once it is sized. It returns "" when there is no room for rows.
-func renderPickerList(t *styles.Styles, l pickerList, innerWidth, bodyHeight int, empty bool, emptyMsg string, prepare func(listWidth int)) (view string, listWidth, listHeight int) {
+// renderPickerList sizes l into bodyHeight and renders it with its scrollbar, or emptyMsg when empty, lit where the pointer p is when not nil; prepare runs once it is sized. It returns "" when there is no room for rows.
+func renderPickerList(t *styles.Styles, l pickerList, p *pickerPointer, innerWidth, bodyHeight int, empty bool, emptyMsg string, prepare func(listWidth int)) (view string, listWidth, listHeight int) {
 	st := t.Dialog.List
 	// With a single row left, the bottom margin would leave no room for
 	// the list at all; spend the row on a list row instead.
@@ -70,15 +80,23 @@ func renderPickerList(t *styles.Styles, l pickerList, innerWidth, bodyHeight int
 	if prepare != nil {
 		prepare(listWidth)
 	}
+	var bar *common.ScrollBar
+	if p != nil {
+		bar = &p.bar
+		p.lit = p.litRow(l)
+	}
 	if listHeight <= 0 {
 		return "", listWidth, listHeight
 	}
 	body := l.Render()
-	if empty {
+	switch {
+	case empty:
 		body = dialogEmptyState(t, emptyMsg, listWidth)
+	case p != nil && p.lit > 0:
+		body = lightRow(body, p.lit-1, t.Dialog.HoverItem)
 	}
 	view = st.Height(listHeight).Render(body)
-	return joinScrollbar(t, view, listHeight, listTotalHeight, l.Offset()), listWidth, listHeight
+	return joinScrollbar(t, bar, view, listHeight, listTotalHeight, l.Offset()), listWidth, listHeight
 }
 
 // pickerFrame lays out a picker dialog: title, filter input, list and help.
@@ -91,6 +109,8 @@ type pickerFrame struct {
 	height     int
 	listView   string
 	listHeight int
+	// listAt is the index of the list in Parts.
+	listAt int
 }
 
 // newPickerFrame sizes a picker to area within maxWidth and maxHeight (border excluded), fitting input and rendering the help line.
@@ -118,10 +138,26 @@ func (f *pickerFrame) addInput() {
 	f.AddPart(f.Styles.Dialog.InputPrompt.Render(f.input.View()))
 }
 
-// addList adds l in the height left below the parts so far; see renderPickerList.
-func (f *pickerFrame) addList(l pickerList, empty bool, emptyMsg string, prepare func(listWidth int)) {
-	f.listView, _, f.listHeight = renderPickerList(f.Styles, l, f.innerWidth, f.height-f.ChromeHeight(), empty, emptyMsg, prepare)
-	f.AddPart(f.listView)
+// addList adds l in the height left below the parts so far, lit where the pointer p is; see renderPickerList.
+func (f *pickerFrame) addList(l pickerList, p *pickerPointer, empty bool, emptyMsg string, prepare func(listWidth int)) {
+	view, _, height := renderPickerList(f.Styles, l, p, f.innerWidth, f.height-f.ChromeHeight(), empty, emptyMsg, prepare)
+	f.addListView(view, height)
+}
+
+// addListView adds view, a list height rows tall, as the list part.
+func (f *pickerFrame) addListView(view string, height int) {
+	f.listView, f.listHeight, f.listAt = view, height, len(f.Parts)
+	f.AddPart(view)
+}
+
+// dialogArea returns the screen area of view drawn into area.
+func (f *pickerFrame) dialogArea(area uv.Rectangle, view string) image.Rectangle {
+	w, h := lipgloss.Size(view)
+	w, h = min(w, area.Dx()), min(h, area.Dy())
+	if f.IsOnboarding {
+		return common.BottomLeftRect(area, w, h)
+	}
+	return common.CenterRect(area, w, h)
 }
 
 // listArea returns the screen area of the list rows in view drawn into area, or an empty rectangle without a list.
@@ -130,10 +166,8 @@ func (f *pickerFrame) listArea(area uv.Rectangle, view string) image.Rectangle {
 		return image.Rectangle{}
 	}
 	viewStyle, bodyStyle := f.ViewStyle, f.Styles.Dialog.List
-	viewWidth, viewHeight := lipgloss.Size(view)
-	dialogArea := common.CenterRect(area, min(viewWidth, area.Dx()), min(viewHeight, area.Dy()))
+	dialogArea := f.dialogArea(area, view)
 	if f.IsOnboarding {
-		dialogArea = common.BottomLeftRect(area, min(viewWidth, area.Dx()), min(viewHeight, area.Dy()))
 		viewStyle = lipgloss.NewStyle()
 	}
 	top := dialogArea.Max.Y -
@@ -142,6 +176,9 @@ func (f *pickerFrame) listArea(area uv.Rectangle, view string) image.Rectangle {
 		viewStyle.GetPaddingBottom() -
 		lipgloss.Height(f.Help) -
 		lipgloss.Height(f.listView)
+	for _, part := range f.Parts[f.listAt+1:] {
+		top -= lipgloss.Height(part)
+	}
 	minPt := image.Pt(
 		dialogArea.Min.X+
 			viewStyle.GetMarginLeft()+
@@ -171,10 +208,14 @@ func dialogEmptyState(t *styles.Styles, msg string, width int) string {
 	return st.Render(ansi.Truncate(msg, textWidth, "…"))
 }
 
-// joinScrollbar appends a scrollbar height rows tall right of view when content
-// total rows tall, shown from row top, overflows it.
-func joinScrollbar(t *styles.Styles, view string, height, total, top int) string {
-	if sb := common.Scrollbar(t, height, total, top); sb != "" {
+// joinScrollbar appends bar, or a bar the pointer is not on when nil, height
+// rows tall right of view when content total rows tall, shown from row top,
+// overflows it.
+func joinScrollbar(t *styles.Styles, bar *common.ScrollBar, view string, height, total, top int) string {
+	if bar == nil {
+		bar = new(common.ScrollBar)
+	}
+	if sb := bar.View(t, height, total, top); sb != "" {
 		return lipgloss.JoinHorizontal(lipgloss.Top, view, sb)
 	}
 	return view

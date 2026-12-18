@@ -510,6 +510,10 @@ func (c *Completions) Drag(y int) bool {
 	return true
 }
 
+// PressingItem reports whether a press is held on an item, which picks it
+// once released over it.
+func (c *Completions) PressingItem() bool { return c.pressed.Held() }
+
 // Release ends a press on a release of button at x, y of the popup: it ends
 // a drag of the thumb, or picks the item the press began on if it is
 // released over it, returning what enter returns. It reports whether a

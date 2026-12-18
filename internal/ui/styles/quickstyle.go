@@ -1361,6 +1361,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Pills.TodoSpinner = lipgloss.NewStyle().Foreground(o.successMostSubtle)
 	s.Pills.HelpKey = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Pills.HelpText = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
+	s.Pills.HelpHover = lipgloss.NewStyle().Foreground(o.fgBase).Background(o.bgLessVisible)
+	s.Pills.Hovered = s.Pills.Focused.BorderForeground(s.Dialog.ScrollbarHover.GetForeground())
 	s.Pills.Area = base
 
 	// Terminal styles. The embedded interactive terminal gets a

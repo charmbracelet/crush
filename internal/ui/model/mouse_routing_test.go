@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/completions"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
@@ -222,4 +223,44 @@ func TestCompletionPopupTakesThePointer(t *testing.T) {
 	u.Update(tea.MouseClickMsg{X: rect.Min.X + 1, Y: rect.Min.Y + 2, Button: tea.MouseLeft})
 	require.False(t, u.completionsOpen, "a click on an item picks it")
 	require.Equal(t, "file07.go", strings.TrimSpace(u.textarea.Value()))
+}
+
+func TestPillsTakeThePointer(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}}
+	u.session = &session.Session{ID: "s1", Todos: []session.Todo{{Content: "Refactor", Status: session.TodoStatusPending}}}
+	u.promptQueue.SetFetched([]string{"next"})
+	u.updateLayoutAndSize()
+	// The pills move up as the list below them opens, so each click finds
+	// its target anew.
+	click := func(text string, dx int) {
+		at := findPainted(t, u.View().Content, text)
+		u.Update(tea.MouseClickMsg{X: at.X + dx, Y: at.Y, Button: tea.MouseLeft})
+		u.Update(tea.MouseReleaseMsg{X: at.X + dx, Y: at.Y, Button: tea.MouseLeft})
+	}
+
+	frame := u.View().Content
+	hint := findPainted(t, frame, "ctrl+t")
+	u.Update(tea.MouseMotionMsg{X: hint.X, Y: hint.Y})
+	require.Equal(t, pillToggle, u.pillHover)
+	require.NotEqual(t, frame, u.View().Content, "the hint lights under the pointer")
+	todo := findPainted(t, frame, "To-Do")
+	u.Update(tea.MouseMotionMsg{X: todo.X, Y: todo.Y - 1})
+	require.Equal(t, pillTodos, u.pillHover, "the border is part of the pill")
+	u.Update(tea.MouseMotionMsg{X: 0, Y: 0})
+	require.Equal(t, pillNone, u.pillHover)
+
+	click("To-Do", 0)
+	require.True(t, u.pillsExpanded, "a pill opens its list")
+	require.Equal(t, pillSectionTodos, u.effectiveFocusedSection())
+	click("Queued", 0)
+	require.True(t, u.pillsExpanded)
+	require.Equal(t, pillSectionQueue, u.effectiveFocusedSection(), "another pill shows its list instead")
+	click("Queued", 1)
+	require.False(t, u.pillsExpanded, "the pill whose list is shown closes it")
+	click("ctrl+t", 0)
+	require.True(t, u.pillsExpanded, "the hint opens the list")
+	click("ctrl+t", 1)
+	require.False(t, u.pillsExpanded, "and closes it")
 }

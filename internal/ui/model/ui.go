@@ -602,6 +602,10 @@ type UI struct {
 	// for probedSession as of the last busy probe.
 	backgroundJobs int
 	pillsView      string
+	// pillAreas is where the last renderPills put each pill and the ctrl+t
+	// hint, within the pills area; pillHover is the one under the pointer.
+	pillAreas [pillTargets]image.Rectangle
+	pillHover pillTarget
 
 	// todoIsSpinning animates the in-progress todo icon in the pills. Its
 	// frame is derived from the shared animation clock; lastTodoSpinnerFrame
@@ -1699,6 +1703,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.openModeMenu(true)
 			return m, tea.Batch(cmds...)
 		}
+		if pill := m.pillAt(msg.X, msg.Y); pill != pillNone && msg.Button == tea.MouseLeft {
+			m.lastActivation = activatedBy(msg)
+			m.clickPill(pill)
+			return m, tea.Batch(cmds...)
+		}
 
 		// Route clicks to inline editors that support mouse interaction.
 		// Only the left button selects text or grabs a scrollbar.
@@ -2720,6 +2729,10 @@ func (m *UI) hover(x, y int) bool {
 	}
 	changed := m.chat.HoverScrollbar(chatX, chatY)
 	changed = m.hoverSidebarScrollbar(x, y) || changed
+	if pill := m.pillAt(x, y); pill != m.pillHover {
+		m.pillHover = pill
+		changed = true
+	}
 	if m.completionsOpen {
 		changed = m.completions.Hover(m.completionsPoint(x, y)) || changed
 	}

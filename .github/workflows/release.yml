@@ -37,13 +37,11 @@ jobs:
           go-version: "1.27.5"
           cache: false
           check-latest: true
-      # Warm build cache from the snapshot workflow on main.
+      # Go modules from the snapshot workflow on main.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: goreleaser-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ github.sha }}
+          path: ~/go/pkg/mod
+          key: goreleaser-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
           restore-keys: goreleaser-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0

@@ -27,14 +27,13 @@ jobs:
           go-version: "1.27.5"
           check-latest: true
           cache: false
-      # Saved on every push to main (setup-go never refreshes an existing
-      # key), and restored by release.yml so tagged releases build warm.
+      # Go modules only, saved when go.sum changes and restored by
+      # release.yml. Blacksmith's Go build cache (GOCACHEPROG) holds the
+      # build cache, so ~/.cache/go-build stays empty.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: goreleaser-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ github.sha }}
+          path: ~/go/pkg/mod
+          key: goreleaser-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
           restore-keys: goreleaser-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:

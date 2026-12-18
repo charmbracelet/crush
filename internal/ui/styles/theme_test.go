@@ -395,3 +395,24 @@ func TestKitt_ModeColorsAreDistinct(t *testing.T) {
 		}
 	}
 }
+
+// Hover shades a background toward the theme's text, darker on a light
+// theme and lighter on a dark one, so it never washes out to white.
+func TestHoverShadesTowardText(t *testing.T) {
+	for _, name := range BuiltinThemeNames() {
+		opts, err := builtinThemeOpts(name)
+		if err != nil {
+			t.Fatalf("builtinThemeOpts(%s): %v", name, err)
+		}
+		s, err := LoadTheme(name)
+		if err != nil {
+			t.Fatalf("LoadTheme(%s): %v", name, err)
+		}
+		text := relativeLuminance(*hex(opts.fgBase))
+		bg := relativeLuminance(*hex(s.Background))
+		hover := relativeLuminance(*hex(s.HoverColor(nil)))
+		if math.Abs(hover-text) >= math.Abs(bg-text) {
+			t.Errorf("%s: hover luminance %.3f moves away from text %.3f, background %.3f", name, hover, text, bg)
+		}
+	}
+}

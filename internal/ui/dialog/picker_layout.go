@@ -59,7 +59,7 @@ func sizeStyledList(st lipgloss.Style, l sizer, innerWidth, bodyHeight int) (lis
 	return listHeight, listTotalHeight, listWidth
 }
 
-// renderPickerList sizes l into bodyHeight and renders it with its scrollbar, or emptyMsg when empty, lit where the pointer p is when not nil; prepare runs once it is sized. It returns "" when there is no room for rows.
+// renderPickerList sizes l into bodyHeight and renders it with its scrollbar, the one the pointer p drags when not nil, or emptyMsg when empty; prepare runs once it is sized. It returns "" when there is no room for rows.
 func renderPickerList(t *styles.Styles, l pickerList, p *pickerPointer, innerWidth, bodyHeight int, empty bool, emptyMsg string, prepare func(listWidth int)) (view string, listWidth, listHeight int) {
 	st := t.Dialog.List
 	// With a single row left, the bottom margin would leave no room for
@@ -74,17 +74,13 @@ func renderPickerList(t *styles.Styles, l pickerList, p *pickerPointer, innerWid
 	var bar *common.ScrollBar
 	if p != nil {
 		bar = &p.bar
-		p.lit = p.litRow(l)
 	}
 	if listHeight <= 0 {
 		return "", listWidth, listHeight
 	}
 	body := l.Render()
-	switch {
-	case empty:
+	if empty {
 		body = dialogEmptyState(t, emptyMsg, listWidth)
-	case p != nil && p.lit > 0:
-		body = lightRow(body, p.lit-1, t.Dialog.HoverItem)
 	}
 	view = st.Height(listHeight).Render(body)
 	return joinScrollbar(t, bar, view, listHeight, listTotalHeight, l.Offset()), listWidth, listHeight
@@ -129,7 +125,7 @@ func (f *pickerFrame) addInput() {
 	f.AddPart(f.Styles.Dialog.InputPrompt.Render(f.input.View()))
 }
 
-// addList adds l in the height left below the parts so far, lit where the pointer p is; see renderPickerList.
+// addList adds l in the height left below the parts so far, with the scrollbar of the pointer p; see renderPickerList.
 func (f *pickerFrame) addList(l pickerList, p *pickerPointer, empty bool, emptyMsg string, prepare func(listWidth int)) {
 	view, _, height := renderPickerList(f.Styles, l, p, f.innerWidth, f.height-f.ChromeHeight(), empty, emptyMsg, prepare)
 	f.addListView(view, height)

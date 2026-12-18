@@ -139,7 +139,7 @@ func (m *AWSSSO) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	help := renderDialogHelp(t, &m.help, m, innerWidth)
 	view, _ := authFrame(t, width, area.Dy(), "AWS SSO Authentication", m.body(innerWidth), help, false)
 	box := authDraw(scr, area, view, nil, false)
-	m.link.draw(scr, box, t.Dialog.HoverItem, m.state == awsSSOStateWaiting && m.url != "")
+	m.link.draw(scr, t, box, m.state == awsSSOStateWaiting && m.url != "")
 	return nil
 }
 

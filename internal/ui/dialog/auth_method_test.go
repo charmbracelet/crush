@@ -2,13 +2,11 @@ package dialog
 
 import (
 	"image"
-	"image/color"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -131,38 +129,31 @@ func TestAuthMethodMouseClickPicksCard(t *testing.T) {
 	require.Equal(t, 1, m.selected)
 }
 
-// TestAuthMethodHoverLightsCard verifies the card under the pointer gets a
-// lit frame unless it is the selected one, and puts it out once the
-// pointer leaves.
+// TestAuthMethodHoverLightsCard verifies the card under the pointer lights
+// up, the selected one too, and puts out once the pointer leaves.
 func TestAuthMethodHoverLightsCard(t *testing.T) {
 	t.Parallel()
 
 	m := newTestAuthMethod()
-	st := m.com.Styles.Dialog.AuthMethod
-	// frame draws the dialog and returns the color of the API key card's
-	// frame.
-	frame := func() color.Color {
+	draw := func() uv.Screen {
 		scr := uv.NewScreenBuffer(100, 30)
 		m.Draw(scr, image.Rect(0, 0, 100, 30))
-		return color.RGBAModel.Convert(scr.CellAt(m.apiKeyCardArea.Min.X, m.apiKeyCardArea.Min.Y).Style.Fg)
+		return scr
 	}
-	// border returns the frame color of st as the screen holds it.
-	border := func(st lipgloss.Style) color.Color {
-		return color.RGBAModel.Convert(st.GetBorderTopForeground())
-	}
-	require.Equal(t, border(st.CardBlurred), frame())
+	plain := draw()
+	oauth, apiKey := m.oauthCardArea, m.apiKeyCardArea
 
-	apiKey := m.apiKeyCardArea
 	require.True(t, m.Hover(apiKey.Min.X+1, apiKey.Min.Y+1), "moving onto the other card lights it")
-	require.Equal(t, border(st.CardHovered), frame())
+	scr := draw()
+	requireLit(t, m.com.Styles, scr, plain, apiKey, true, "the card under the pointer")
+	requireLit(t, m.com.Styles, scr, plain, oauth, false, "the selected card")
 	require.False(t, m.Hover(apiKey.Min.X+2, apiKey.Min.Y+2), "moving within it changes nothing")
 
-	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyRight})
-	require.Equal(t, border(st.CardFocused), frame(), "the selected card stays focused")
+	require.True(t, m.Hover(oauth.Min.X+1, oauth.Min.Y+1))
+	requireLit(t, m.com.Styles, draw(), plain, oauth, true, "the selected card under the pointer")
 
 	require.True(t, m.Hover(0, 0), "leaving the card puts it out")
-	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyLeft})
-	require.Equal(t, border(st.CardBlurred), frame())
+	requireLit(t, m.com.Styles, draw(), plain, oauth.Union(apiKey), false, "the cards")
 }
 
 // TestAuthMethodStackedCardsFitShortScreen verifies that stacked cards

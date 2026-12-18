@@ -215,6 +215,7 @@ func (n *Notifications) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	cur := n.Cursor()
 	DrawCenterCursor(scr, area, view, cur)
+	n.pointer.paint(scr, t, n.list)
 	return cur
 }
 

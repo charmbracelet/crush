@@ -228,7 +228,7 @@ func (m *MCPAuth) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	help := renderDialogHelp(t, &m.help, m, innerWidth)
 	view, _ := authFrame(t, width, area.Dy(), m.title(), m.body(innerWidth), help, false)
 	box := authDraw(scr, area, view, nil, false)
-	m.link.draw(scr, box, t.Dialog.HoverItem, m.state == MCPAuthStateAuthenticating)
+	m.link.draw(scr, t, box, m.state == MCPAuthStateAuthenticating)
 	return nil
 }
 

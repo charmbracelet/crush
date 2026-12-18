@@ -26,28 +26,57 @@ func sameRGB(a, b color.Color) bool {
 	return ar == br && ag == bg && ab == bb
 }
 
+// requireLit checks the cells of rect on scr against plain, the same dialog
+// drawn with nothing under the pointer. Lit, each keeps its text and
+// colors but shows the hover background and bold text; unlit, each is as
+// plain shows it.
+func requireLit(t *testing.T, sty *styles.Styles, scr, plain uv.Screen, rect image.Rectangle, lit bool, what string) {
+	t.Helper()
+	require.False(t, rect.Empty(), what)
+	for y := rect.Min.Y; y < rect.Max.Y; y++ {
+		for x := rect.Min.X; x < rect.Max.X; x++ {
+			got, want := scr.CellAt(x, y), plain.CellAt(x, y)
+			if !lit {
+				require.Truef(t, got.Equal(want), "%s is unlit at %d,%d", what, x, y)
+				continue
+			}
+			require.Equalf(t, want.Content, got.Content, "%s keeps its text at %d,%d", what, x, y)
+			require.Truef(t, sameRGB(want.Style.Fg, got.Style.Fg), "%s keeps its color at %d,%d", what, x, y)
+			require.Truef(t, sameRGB(sty.HoverColor(want.Style.Bg), got.Style.Bg), "%s is shaded at %d,%d", what, x, y)
+			require.NotZerof(t, got.Style.Attrs&uv.AttrBold, "%s is bold at %d,%d", what, x, y)
+		}
+	}
+}
+
 func TestPickerHoverLightsTheRowUnderThePointer(t *testing.T) {
 	t.Parallel()
 
 	d := newSessionMouseDialog(t, testSessions(3), "s00")
 	area := image.Rect(0, 0, 80, 30)
+	plain := uv.NewScreenBuffer(80, 30)
+	d.Draw(plain, area)
 	scr := uv.NewScreenBuffer(80, 30)
-	d.Draw(scr, area)
 	rows := d.pointer.rows
+	row := func(i int) image.Rectangle {
+		return image.Rect(rows.Min.X, rows.Min.Y+i, rows.Min.X+d.list.Width(), rows.Min.Y+i+1)
+	}
+	sty := d.com.Styles
 
-	require.False(t, d.Hover(rows.Min.X+2, rows.Min.Y), "the selected row is drawn selected, not lit")
+	require.True(t, d.Hover(rows.Min.X+2, rows.Min.Y), "moving onto the cursor row lights it")
+	d.Draw(scr, area)
+	requireLit(t, sty, scr, plain, row(0), true, "the cursor row")
+	requireLit(t, sty, scr, plain, row(1), false, "the next row")
+
 	require.True(t, d.Hover(rows.Min.X+2, rows.Min.Y+1), "moving onto another row lights it")
 	d.Draw(scr, area)
 	require.False(t, d.Hover(rows.Min.X+5, rows.Min.Y+1), "moving along the lit row changes nothing")
-
-	hover := d.com.Styles.Dialog.HoverItem.GetBackground()
-	require.True(t, sameRGB(hover, scr.CellAt(rows.Min.X, rows.Min.Y+1).Style.Bg), "the lit row starts lit")
-	require.True(t, sameRGB(hover, scr.CellAt(rows.Min.X+d.list.Width()-1, rows.Min.Y+1).Style.Bg), "the lit row ends lit")
-	require.False(t, sameRGB(hover, scr.CellAt(rows.Min.X, rows.Min.Y+2).Style.Bg), "the other rows stay unlit")
+	requireLit(t, sty, scr, plain, row(1), true, "the row under the pointer")
+	requireLit(t, sty, scr, plain, row(0), false, "the cursor row once the pointer left it")
+	requireLit(t, sty, scr, plain, row(2), false, "another row")
 
 	require.True(t, d.Hover(0, 0), "leaving the dialog puts the row out")
 	d.Draw(scr, area)
-	require.False(t, sameRGB(hover, scr.CellAt(rows.Min.X, rows.Min.Y+1).Style.Bg))
+	requireLit(t, sty, scr, plain, rows, false, "the list")
 }
 
 // TestPickerClickActsLikeEnter verifies a single click on a row does what
@@ -295,14 +324,18 @@ func TestToggleDialogPointer(t *testing.T) {
 	area := image.Rect(0, 0, 100, 14)
 	scr := uv.NewScreenBuffer(100, 14)
 	d.Draw(scr, area)
+	plain := uv.NewScreenBuffer(100, 14)
+	d.Draw(plain, area)
 	rows := d.pointer.rows
 	require.Less(t, d.rows.height, maxVisibleToggleRows)
 	require.Contains(t, scr.Line(rows.Min.Y).String(), "server-00", "the rows start where the pointer looks for them")
 
+	require.True(t, d.Hover(rows.Min.X+2, rows.Min.Y), "moving onto the cursor row lights it")
+	d.Draw(scr, area)
+	requireLit(t, d.com.Styles, scr, plain, image.Rect(rows.Min.X, rows.Min.Y, rows.Min.X+d.rows.width, rows.Min.Y+1), true, "the cursor row")
 	require.True(t, d.Hover(rows.Min.X+2, rows.Min.Y+1), "moving onto a row lights it")
 	d.Draw(scr, area)
-	hover := d.com.Styles.Dialog.HoverItem.GetBackground()
-	require.True(t, sameRGB(hover, scr.CellAt(rows.Min.X, rows.Min.Y+1).Style.Bg))
+	requireLit(t, d.com.Styles, scr, plain, image.Rect(rows.Min.X, rows.Min.Y+1, rows.Min.X+d.rows.width, rows.Min.Y+2), true, "the row")
 
 	toggled, ok := clickRelease(d, rows.Min.X+2, rows.Min.Y+1).(ActionToggleMCP)
 	require.True(t, ok, "a click toggles the row")
@@ -336,13 +369,14 @@ func TestTitleRadiosPointer(t *testing.T) {
 
 	area := image.Rect(0, 0, 100, 30)
 	scr := uv.NewScreenBuffer(100, 30)
-	hover := newPickerTestCommon().Styles.Dialog.HoverItem.GetBackground()
+	plain := uv.NewScreenBuffer(100, 30)
 
 	c, err := NewCommands(newPickerTestCommon(), "", false, false, false, false,
 		[]commands.CustomCommand{{ID: "user:hi", Name: "hi"}},
 		[]commands.MCPPrompt{{ID: "docs:search", Title: "search", PromptID: "search", ClientID: "docs"}})
 	require.NoError(t, err)
 	c.Draw(scr, area)
+	c.Draw(plain, area)
 	require.Len(t, c.radios.spans, 3, "system, user and MCP radios")
 	system, mcp := c.radios.spans[0], c.radios.spans[2]
 	require.Equal(t, "M", scr.CellAt(mcp.Min.X+3, mcp.Min.Y).Content, "the MCP radio is where the pointer looks for it")
@@ -356,7 +390,8 @@ func TestTitleRadiosPointer(t *testing.T) {
 	require.False(t, c.Hover(system.Min.X, system.Min.Y), "the picked radio does not light up")
 	require.True(t, c.Hover(mcp.Min.X, mcp.Min.Y), "the radio a click would pick lights up")
 	c.Draw(scr, area)
-	require.True(t, sameRGB(hover, scr.CellAt(mcp.Max.X-1, mcp.Min.Y).Style.Bg))
+	requireLit(t, c.com.Styles, scr, plain, mcp, true, "the MCP radio")
+	requireLit(t, c.com.Styles, scr, plain, system, false, "the picked radio")
 	require.Nil(t, c.HandleMsg(click(mcp.Min.X, mcp.Min.Y, tea.MouseLeft)))
 	require.Nil(t, c.HandleMsg(tea.MouseReleaseMsg{X: system.Min.X, Y: system.Min.Y, Button: tea.MouseLeft}))
 	require.NotEqual(t, MCPPrompts, c.selected, "sliding off before letting go picks nothing")
@@ -365,7 +400,9 @@ func TestTitleRadiosPointer(t *testing.T) {
 	require.Equal(t, MCPPrompts, c.selected, "a click picks it")
 	require.Len(t, c.list.FilteredItems(), 1, "and lists its commands")
 	c.Draw(scr, area)
-	require.False(t, sameRGB(hover, scr.CellAt(mcp.Max.X-1, mcp.Min.Y).Style.Bg), "picked, it is no longer lit")
+	c.Hover(-1, -1)
+	c.Draw(plain, area)
+	requireLit(t, c.com.Styles, scr, plain, mcp, false, "picked, the MCP radio")
 
 	m := newModelsTestDialog(t, false)
 	m.keyMap.Tab = key.NewBinding(key.WithKeys("tab"))
@@ -397,6 +434,8 @@ func TestThemeEditorPointer(t *testing.T) {
 	ed.Draw(scr, area)
 	rows := ed.pointer.rows
 	require.Contains(t, scr.Line(rows.Min.Y).String(), ed.slots[0].name, "the slots start where the pointer looks for them")
+
+	require.False(t, ed.Hover(rows.Min.X+2, rows.Min.Y), "the slot being edited does not light up")
 
 	require.True(t, ed.Hover(rows.Min.X+2, rows.Min.Y+2), "moving onto a slot lights it")
 	preview, ok := ed.HandleMsg(click(rows.Min.X+2, rows.Min.Y+2, tea.MouseLeft)).(ActionPreviewThemePalette)

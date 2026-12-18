@@ -1082,6 +1082,21 @@ func (c *coordinator) buildAgent(ctx context.Context, ready *errgroup.Group, pro
 	return c.buildAgentWithModels(ctx, ready, prompt, agent, isSubAgent, nil)
 }
 
+func (c *coordinator) sessionAgentOptions(models func() ModelSet) SessionAgentOptions {
+	opts := c.cfg.Config().Options
+	return SessionAgentOptions{
+		Models:                 models,
+		DisableAutoSummarize:   opts.DisableAutoSummarize,
+		AutoSummarizeThreshold: opts.GetAutoSummarizeThreshold(),
+		Sessions:               c.sessions,
+		Messages:               c.messages,
+		Cfg:                    c.cfg,
+		MCP:                    c.mcp,
+		Prompts:                c.promptTexts,
+		titles:                 &c.titles,
+	}
+}
+
 // buildAgentWithModels builds an agent whose model set can be replaced.
 // modelsFn nil keeps the coordinator's shared set: main models for the
 // coder and plan agents, subagent models for subagents. A dispatch with
@@ -1102,27 +1117,16 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		return nil, cmp.Or(err, errModelNotFound)
 	}
 
-	result := NewSessionAgent(SessionAgentOptions{
-		Models:                 models,
-		SystemPrompt:           "",
-		IsSubAgent:             isSubAgent,
-		DisableAutoSummarize:   c.cfg.Config().Options.DisableAutoSummarize,
-		AutoSummarizeThreshold: c.cfg.Config().Options.GetAutoSummarizeThreshold(),
-		Sessions:               c.sessions,
-		Messages:               c.messages,
-		Permissions:            c.permissions,
-		Cfg:                    c.cfg,
-		MCP:                    c.mcp,
-		Prompts:                c.promptTexts,
-		Tools:                  nil,
-		Notify:                 c.notify,
-		RunComplete:            c.completionPublisher(agent.ID),
-		Hooks:                  c.hookRunner,
-		ShellEnv:               c.shellEnv,
-		titles:                 &c.titles,
-		Ledger:                 c.ledger,
-		ObserveMemory:          c.observesMemory(isSubAgent),
-	})
+	opts := c.sessionAgentOptions(models)
+	opts.IsSubAgent = isSubAgent
+	opts.Permissions = c.permissions
+	opts.Notify = c.notify
+	opts.RunComplete = c.completionPublisher(agent.ID)
+	opts.Hooks = c.hookRunner
+	opts.ShellEnv = c.shellEnv
+	opts.Ledger = c.ledger
+	opts.ObserveMemory = c.observesMemory(isSubAgent)
+	result := NewSessionAgent(opts)
 
 	// The readiness goroutines below perform one-time setup — building the
 	// system prompt and the initial tool list — whose results the

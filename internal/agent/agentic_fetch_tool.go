@@ -174,18 +174,10 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 			// side; firing hooks again for every inner tool call would run
 			// the user's hooks N times per delegated turn.
 
-			agent := NewSessionAgent(SessionAgentOptions{
-				Models:                 c.smallOnlyModels,
-				SystemPrompt:           systemPrompt,
-				Cfg:                    c.cfg,
-				Prompts:                c.promptTexts,
-				DisableAutoSummarize:   c.cfg.Config().Options.DisableAutoSummarize,
-				AutoSummarizeThreshold: c.cfg.Config().Options.GetAutoSummarizeThreshold(),
-				Sessions:               c.sessions,
-				Messages:               c.messages,
-				Tools:                  fetchTools,
-				titles:                 &c.titles,
-			})
+			opts := c.sessionAgentOptions(c.smallOnlyModels)
+			opts.SystemPrompt = systemPrompt
+			opts.Tools = fetchTools
+			agent := NewSessionAgent(opts)
 
 			return c.runSubAgentMaybeBackground(ctx, tools.AgenticFetchToolName, accessRead, subAgentParams{
 				Agent:          agent,

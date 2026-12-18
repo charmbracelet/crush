@@ -209,7 +209,19 @@ func TestPickerClickOutsideActsLikeEsc(t *testing.T) {
 	require.Equal(t, "s00", d.selectedSessionItem().ID(), "rows do not take clicks while asking to confirm")
 
 	require.Nil(t, d.HandleMsg(click(0, 0, tea.MouseLeft)))
-	require.Equal(t, sessionsModeNormal, d.sessionsMode, "a click outside cancels like esc")
+	require.Equal(t, sessionsModeDeleting, d.sessionsMode, "a click outside does not answer the question")
+	d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEscape})
+	require.Equal(t, sessionsModeNormal, d.sessionsMode)
+
+	d.HandleMsg(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	require.Equal(t, sessionsModeUpdating, d.sessionsMode)
+	d.HandleMsg(tea.KeyPressMsg{Code: '!', Text: "!"})
+	name := d.selectedSessionItem().InputValue()
+	require.Nil(t, d.HandleMsg(click(0, 0, tea.MouseLeft)))
+	require.Equal(t, sessionsModeUpdating, d.sessionsMode, "a click outside keeps the rename going")
+	require.Equal(t, name, d.selectedSessionItem().InputValue(), "and the name typed so far")
+	d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEscape})
+
 	require.IsType(t, ActionClose{}, d.HandleMsg(click(0, 0, tea.MouseLeft)), "a click outside closes like esc")
 }
 

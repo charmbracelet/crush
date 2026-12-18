@@ -114,6 +114,9 @@ type Chat struct {
 	// than returned by the scroll calls, so a caller ignoring a command can
 	// no longer lose the auto-hide.
 	scrollbarHideArmed int
+	// bar is the scrollbar under the pointer: lit while the pointer is on
+	// it, and dragged to scroll.
+	bar common.ScrollBar
 
 	// warmer caches every message's height after a resize or a session
 	// load, a step at a time.
@@ -240,7 +243,7 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 
 	// Never drawn while warming.
 	if showScrollbar {
-		scrollbar := common.Scrollbar(m.com.Styles, listHeight, m.list.TotalHeight()-1, m.list.Offset())
+		scrollbar := m.bar.View(m.com.Styles, listHeight, m.list.TotalHeight()-1, m.list.Offset())
 		if scrollbar != "" {
 			scrollbarArea := image.Rectangle{
 				Min: image.Point{X: area.Max.X - m.scrollbarCols(), Y: area.Min.Y},
@@ -562,6 +565,8 @@ type RenderState struct {
 	Selected         int
 	Focused          bool
 	ScrollbarVisible bool
+	ScrollbarHovered bool
+	ScrollbarDragged bool
 	// ItemsVersion changes when any message mutates its rendered output.
 	ItemsVersion uint64
 }
@@ -577,6 +582,8 @@ func (m *Chat) RenderState() RenderState {
 		Selected:         m.Selected(),
 		Focused:          m.Focused(),
 		ScrollbarVisible: m.scrollbarVisible,
+		ScrollbarHovered: m.bar.Hovered(),
+		ScrollbarDragged: m.bar.Dragging(),
 		ItemsVersion:     m.list.ItemsVersion(),
 	}
 }
@@ -660,15 +667,72 @@ func (m *Chat) EnsureScrollbarHide() tea.Cmd {
 	return scrollbarHideCmd(m.scrollbarHideSeq)
 }
 
-// HideScrollbar hides the scrollbar if the sequence matches.
+// HideScrollbar hides the scrollbar if the sequence matches, unless the
+// pointer is on it; leaving it restarts the timeout.
 func (m *Chat) HideScrollbar(seq int) {
 	// Only hide scrollbar for "default" mode
 	if m.scrollbarMode != config.ScrollbarDefault {
 		return
 	}
-	if seq == m.scrollbarHideSeq {
+	if seq == m.scrollbarHideSeq && !m.bar.Hovered() {
 		m.scrollbarVisible = false
 		m.scrollbarHideArmed = 0
+	}
+}
+
+// onScrollbar reports whether x, y, relative to the chat, is on the
+// scrollbar of content that overflows.
+func (m *Chat) onScrollbar(x, y int) bool {
+	return m.scrollbarCols() > 0 && x == m.list.Width() && y >= 0 && y < m.list.Height()-1 &&
+		!m.warmer.warming && m.list.Overflows(m.list.Height())
+}
+
+// HoverScrollbar lights the scrollbar while the pointer at x, y, relative
+// to the chat, is on it, and reports whether that changed what is drawn.
+func (m *Chat) HoverScrollbar(x, y int) bool {
+	on := m.onScrollbar(x, y)
+	if !m.bar.Hover(on) {
+		return false
+	}
+	m.showScrollbar()
+	return true
+}
+
+// PressScrollbar starts dragging the scrollbar when x, y, relative to the
+// chat, is on it, and reports whether it was.
+func (m *Chat) PressScrollbar(x, y int) bool {
+	if !m.onScrollbar(x, y) {
+		return false
+	}
+	m.scrollToLine(m.bar.Press(y, m.list.Offset(), m.list.TotalHeight()-1, m.list.Height()-1))
+	return true
+}
+
+// DragScrollbar scrolls to follow a drag of the scrollbar to row y,
+// relative to the chat, and reports whether one is going on.
+func (m *Chat) DragScrollbar(y int) bool {
+	if !m.bar.Dragging() {
+		return false
+	}
+	m.bar.Place(m.list.Offset(), m.list.TotalHeight()-1, m.list.Height()-1)
+	m.scrollToLine(m.bar.Drag(y))
+	return true
+}
+
+// ReleaseScrollbar ends a drag of the scrollbar let go at x, y, relative to
+// the chat, and reports whether one was going on.
+func (m *Chat) ReleaseScrollbar(x, y int) bool {
+	if !m.bar.Release(m.onScrollbar(x, y)) {
+		return false
+	}
+	m.showScrollbar()
+	return true
+}
+
+// scrollToLine scrolls so that the content shows from line top.
+func (m *Chat) scrollToLine(top int) {
+	if delta := top - m.list.Offset(); delta != 0 {
+		m.ScrollBy(delta)
 	}
 }
 

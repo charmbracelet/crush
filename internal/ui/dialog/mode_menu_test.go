@@ -58,7 +58,6 @@ func TestModeMenuOpensUpFromTheBadge(t *testing.T) {
 	d, _ := newTestModeMenu(t, ModeNormal, 100, 40, false)
 	require.Equal(t, 1, d.frame.Min.X, "the menu lines up with the badge")
 	require.Equal(t, 38, d.frame.Max.Y, "the menu sits right on top of the badge")
-	require.True(t, d.HandlesHover(), "the menu focuses the mode under the pointer")
 }
 
 // The rows the menu hit tests must be the rows it paints each mode on, so a

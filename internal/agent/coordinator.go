@@ -1331,6 +1331,10 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	// included, so a guard hook cannot be sidestepped by delegating.
 	filteredTools = wrapToolsWithHooks(filteredTools, c.hookRunner)
 
+	// Strict OpenAI-compatible providers reject a whole request when a tool
+	// parameter carries no description, so nothing leaves Crush without one.
+	filteredTools = tools.DescribeTools(filteredTools)
+
 	return filteredTools, nil
 }
 

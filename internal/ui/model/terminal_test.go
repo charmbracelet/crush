@@ -1092,3 +1092,33 @@ func TestFullscreenTerminalTakesWheelOverInlineEditor(t *testing.T) {
 	})
 	requireScreenCount(t, session, "[<65;", 1, "the wheel reaches the terminal over the hidden form")
 }
+
+func TestShortWindowTerminalTakesPointerOverHiddenViews(t *testing.T) {
+	u, session := newEchoTerminalUI(t)
+	u.activeInline = dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+		ID: "answer", Type: question.TypeFreeText, Text: "Answer",
+	}}})
+	u.header = newHeader(u.com)
+	u.height = 16
+	u.updateLayoutAndSize()
+	require.False(t, u.activeTerminal.fullscreen)
+	require.True(t, u.layout.terminal.Empty(), "the window must be too short to dock the terminal")
+	u.drawTerminal(uv.NewScreenBuffer(u.width, u.height))
+
+	hidden := []struct {
+		name string
+		area image.Rectangle
+	}{{"chat", u.layout.main}, {"form", u.layout.editor}}
+	for i, view := range hidden {
+		at := view.area.Min.Add(image.Pt(1, 1))
+		require.True(t, at.In(view.area), "the %s must have an area", view.name)
+
+		_, _ = u.Update(tea.MouseClickMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
+		requireScreenCount(t, session, "[<0;", i+1, "a click over the hidden "+view.name+" reaches the terminal")
+		_, _ = u.Update(common.CoalescedWheelMsg{
+			Mouse:  tea.Mouse{X: at.X, Y: at.Y, Button: tea.MouseWheelDown},
+			DeltaY: 1,
+		})
+		requireScreenCount(t, session, "[<65;", i+1, "the wheel over the hidden "+view.name+" reaches the terminal")
+	}
+}

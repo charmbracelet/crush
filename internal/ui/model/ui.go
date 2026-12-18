@@ -4830,7 +4830,6 @@ func (m *UI) drawHeaderWith(scr uv.Screen, area uv.Rectangle, compact, detailsTo
 		compact,
 		m.detailsOpen,
 		detailsToggle,
-		m.detailsHintLit,
 		area.Dx(),
 		m.lspErrorCount(),
 		m.hyperCredits,
@@ -4840,6 +4839,9 @@ func (m *UI) drawHeaderWith(scr uv.Screen, area uv.Rectangle, compact, detailsTo
 		m.backgroundJobs,
 		m.currentContextWindow(),
 	)
+	if m.detailsHintLit {
+		common.PaintHover(scr, m.com.Styles, m.header.hintArea)
+	}
 }
 
 // drawBackdropKeepCursor draws the backdrop and keeps its cursor, which
@@ -4947,6 +4949,7 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		m.chat.Draw(scr, layout.main)
 		if layout.pills.Dy() > 0 && m.pillsView != "" {
 			uv.NewStyledString(m.pillsView).Draw(scr, layout.pills)
+			common.PaintHover(scr, m.com.Styles, m.pillAreas[m.pillHover].Add(layout.pills.Min))
 		}
 
 		switch {

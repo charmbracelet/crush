@@ -1248,16 +1248,19 @@ func TestStatusModeBadgeHover(t *testing.T) {
 	s := NewStatus(u.com, u)
 	s.SetMode(uiInputModeCode, permission.PermissionModeYolo)
 	s.SetModeMenu(true, false)
-	s.Draw(uv.NewScreenBuffer(100, 22), image.Rect(0, 20, 100, 22))
-	unlit := s.modeBadge()
+	draw := func() *uv.ScreenBuffer {
+		scr := uv.NewScreenBuffer(100, 22)
+		s.Draw(scr, image.Rect(0, 20, 100, 22))
+		return &scr
+	}
+	unlit := draw()
 
 	require.True(t, s.HoverModeBadge(1, 20))
 	require.False(t, s.HoverModeBadge(2, 20), "moving along the badge changes nothing")
-	lit := s.modeBadge()
-	require.NotEqual(t, unlit, lit)
-	require.Equal(t, ansi.Strip(unlit), ansi.Strip(lit), "the label stays")
+	lit := draw()
 	require.True(t, s.HoverModeBadge(50, 20))
-	require.Equal(t, unlit, s.modeBadge())
+	require.Equal(t, unlit.Render(), draw().Render(), "leaving the badge puts it out")
+	requireHoverPainted(t, u, unlit, lit, s.badgeArea, "the badge lights over its own colours")
 }
 
 // A tall inline editor on a short terminal must leave the chat a few rows

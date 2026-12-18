@@ -73,8 +73,7 @@ func (h *header) refresh() {
 // from the UI's memoized LSP state: drawing runs on every frame and must not
 // probe the workspace (a synchronous HTTP round-trip in client/server mode).
 // detailsToggle shows the keystroke that opens the details panel; views
-// without that panel leave it out. hintLit lights that keystroke, which is
-// under the pointer.
+// without that panel leave it out.
 func (h *header) drawHeader(
 	scr uv.Screen,
 	area uv.Rectangle,
@@ -82,7 +81,6 @@ func (h *header) drawHeader(
 	compact bool,
 	detailsOpen bool,
 	detailsToggle bool,
-	hintLit bool,
 	width int,
 	lspErrorCount int,
 	hyperCredits *int,
@@ -120,7 +118,6 @@ func (h *header) drawHeader(
 		lspErrorCount,
 		detailsOpen,
 		detailsToggle,
-		hintLit,
 		availDetailWidth,
 		hyperCredits,
 		usageMeters,
@@ -166,7 +163,6 @@ func renderHeaderDetails(
 	lspErrorCount int,
 	detailsOpen bool,
 	detailsToggle bool,
-	hintLit bool,
 	availWidth int,
 	hyperCredits *int,
 	usageMeters []usage.Meter,
@@ -232,10 +228,6 @@ func renderHeaderDetails(
 	var hint string
 	switch {
 	case !detailsToggle:
-	case hintLit && detailsOpen:
-		hint = t.Header.KeystrokeHover.Render(keystrokeLabel + " close")
-	case hintLit:
-		hint = t.Header.KeystrokeHover.Render(keystrokeLabel+" open") + " "
 	case detailsOpen:
 		hint = t.Header.Keystroke.Render(keystrokeLabel) + t.Header.KeystrokeTip.Render(" close")
 	default:

@@ -83,3 +83,27 @@ func TestRenameIgnoredWithoutSelection(t *testing.T) {
 		drawFits(t, d, 100, 30)
 	})
 }
+
+// TestSessionRenamePaste verifies bracketed paste reaches the rename
+// input instead of being dropped by the dialog's message switch.
+func TestSessionRenamePaste(t *testing.T) {
+	t.Parallel()
+	d := newSessionMouseDialog(t, []session.Session{{ID: "a", Title: "alpha"}}, "a")
+	d.HandleMsg(ctrlR)
+	require.Equal(t, sessionsModeUpdating, d.sessionsMode)
+	d.HandleMsg(tea.PasteMsg{Content: "pasted"})
+	require.Contains(t, d.selectedSessionItem().InputValue(), "pasted")
+}
+
+// TestSessionFilterPaste verifies bracketed paste reaches the filter
+// input in normal mode and filters the list like typed text does.
+func TestSessionFilterPaste(t *testing.T) {
+	t.Parallel()
+	d := newSessionMouseDialog(t, []session.Session{
+		{ID: "a", Title: "alpha"},
+		{ID: "b", Title: "beta"},
+	}, "a")
+	d.HandleMsg(tea.PasteMsg{Content: "alp"})
+	require.Equal(t, "alp", d.input.Value())
+	require.Len(t, d.list.FilteredItems(), 1)
+}

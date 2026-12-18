@@ -421,6 +421,58 @@ func TestRunSubAgent(t *testing.T) {
 		require.NoError(t, err)
 		assert.InDelta(t, 0.05, updated.Cost, 1e-9)
 	})
+
+	// The steps a subagent finished before it failed or was cancelled were
+	// already billed to its session, so the parent has to pick them up too.
+	for _, tc := range []struct {
+		name  string
+		abort func(cancel context.CancelFunc) error
+	}{
+		{"cost propagation when the run fails", func(context.CancelFunc) error {
+			return errors.New("provider request failed")
+		}},
+		{"cost propagation when the run is cancelled", func(cancel context.CancelFunc) error {
+			cancel()
+			return context.Canceled
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := testEnv(t)
+			coord := newTestCoordinator(t, env, providerID, providerCfg)
+
+			parentSession, err := env.sessions.Create(t.Context(), "Parent")
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			agent := newMockAgent(providerID, 4096, func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+				childSession, err := env.sessions.Get(ctx, call.SessionID)
+				if err != nil {
+					return nil, err
+				}
+				childSession.Cost = 0.05
+				if _, err := env.sessions.Save(ctx, childSession); err != nil {
+					return nil, err
+				}
+				return nil, tc.abort(cancel)
+			})
+
+			resp, err := coord.runSubAgent(ctx, subAgentParams{
+				Agent:          agent,
+				SessionID:      parentSession.ID,
+				AgentMessageID: "msg-1",
+				ToolCallID:     "call-1",
+				Prompt:         "test",
+				SessionTitle:   "Test",
+			})
+			require.NoError(t, err)
+			assert.True(t, resp.IsError)
+
+			updated, err := env.sessions.Get(t.Context(), parentSession.ID)
+			require.NoError(t, err)
+			assert.InDelta(t, 0.05, updated.Cost, 1e-9)
+		})
+	}
 }
 
 func TestUpdateParentSessionCost(t *testing.T) {

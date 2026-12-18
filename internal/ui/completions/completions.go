@@ -2,6 +2,7 @@ package completions
 
 import (
 	"cmp"
+	"image"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,6 +70,10 @@ type Completions struct {
 	bar     common.ScrollBar
 	pressed common.ButtonPress
 
+	// hoverRow is the row of the item under the pointer, counted from the
+	// top of the popup, or -1.
+	hoverRow int
+
 	// Styling
 	normalStyle  lipgloss.Style
 	focusedStyle lipgloss.Style
@@ -116,6 +121,7 @@ func New(normalStyle, focusedStyle, matchStyle lipgloss.Style) *Completions {
 		normalStyle:  normalStyle,
 		focusedStyle: focusedStyle,
 		matchStyle:   matchStyle,
+		hoverRow:     -1,
 	}
 }
 
@@ -238,6 +244,7 @@ func (c *Completions) Close() {
 	c.open = false
 	c.bar = common.ScrollBar{}
 	c.pressed = common.ButtonPress{}
+	c.hoverRow = -1
 }
 
 // Filter filters the completions with the given query.
@@ -334,6 +341,8 @@ func hasPathSegment(pathLower, queryLower string) bool {
 }
 
 func (c *Completions) updateSize() {
+	// The rows move, so the pointer rests on none until it moves again.
+	c.hoverRow = -1
 	items := c.filtered
 	start, end := c.list.VisibleItemIndices()
 	width := 0
@@ -362,6 +371,9 @@ func (c *Completions) Update(msg tea.KeyPressMsg) (tea.Msg, bool) {
 	if !c.open {
 		return nil, false
 	}
+	// The keys move the selection, so the row the pointer lit goes out
+	// until the pointer moves again.
+	c.hoverRow = -1
 
 	switch {
 	case key.Matches(msg, c.keyMap.Up):
@@ -515,28 +527,40 @@ func (c *Completions) Release(button tea.MouseButton, x, y int) (tea.Msg, bool) 
 }
 
 // Hover follows the pointer moving to x, y of the popup with no button
-// down: the scrollbar lights while it is on it, and the item under it is
-// selected. It reports whether that changed how the popup is drawn.
+// down: the scrollbar lights while it is on it, and so does the item under
+// it, as [Completions.HoverRect] tells. The selection, which enter picks,
+// stays with the keys. It reports whether that changed how the popup is
+// drawn.
 func (c *Completions) Hover(x, y int) bool {
 	changed := c.bar.Hover(c.onBar(x, y))
-	if i := c.itemAt(x, y); i >= 0 && i != c.list.Selected() {
-		c.list.SetSelected(i)
+	row := -1
+	if c.itemAt(x, y) >= 0 {
+		row = y
+	}
+	if row != c.hoverRow {
+		c.hoverRow = row
 		changed = true
 	}
 	return changed
 }
 
-// Scroll scrolls the items by lines, down when positive, keeping the
-// selection among the items shown so that enter takes one that can be seen.
+// HoverRect returns the row of the item under the pointer in popup
+// coordinates, for the caller to paint lit, or an empty rectangle.
+func (c *Completions) HoverRect() image.Rectangle {
+	if !c.open || c.hoverRow < 0 || c.hoverRow >= c.rows() {
+		return image.Rectangle{}
+	}
+	return image.Rect(0, c.hoverRow, c.width, c.hoverRow+1)
+}
+
+// Scroll scrolls the items by lines, down when positive. The selection
+// stays where the keys left it, even out of view, so enter picks what was
+// last selected.
 func (c *Completions) Scroll(lines int) {
 	if !c.open || !c.scrolls() {
 		return
 	}
 	c.scrollTo(c.top() + lines)
-	first, _ := c.list.ScrollPosition()
-	if sel := c.list.Selected(); sel < first || sel >= first+c.height {
-		c.list.SetSelected(min(max(sel, first), first+c.height-1))
-	}
 }
 
 // top is the row of the items, counted from the top of the popup's content,

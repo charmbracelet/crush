@@ -2,6 +2,7 @@ package completions
 
 import (
 	"fmt"
+	"image"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -30,9 +31,12 @@ func TestPointerPicksTheItemUnderIt(t *testing.T) {
 	c := newPopup(t, 30)
 	_, h := c.Size()
 	require.Equal(t, maxHeight, h)
-	require.False(t, c.Hover(0, h-1), "the first item, at the bottom, is selected already")
-	require.True(t, c.Hover(0, 0), "moving onto another item selects it")
-	require.Equal(t, 9, c.list.Selected())
+	require.True(t, c.Hover(0, 0), "moving onto an item lights it")
+	require.Equal(t, image.Rect(0, 0, c.width, 1), c.HoverRect())
+	require.Equal(t, 0, c.list.Selected(), "and leaves the selection to the keys")
+	require.False(t, c.Hover(1, 0), "moving along the item changes nothing")
+	require.True(t, c.Hover(c.width, 0), "on the scrollbar, no item lights")
+	require.Empty(t, c.HoverRect())
 
 	c.Press(2, 1)
 	msg, _ := c.Release(tea.MouseLeft, 2, 1)
@@ -68,16 +72,26 @@ func TestScrollbarLightsAndDrags(t *testing.T) {
 	require.False(t, c.Hover(-1, -1), "closing puts the bar out")
 }
 
-func TestWheelKeepsTheSelectionShown(t *testing.T) {
+func TestKeysPutOutTheHover(t *testing.T) {
+	t.Parallel()
+
+	c := newPopup(t, 30)
+	require.True(t, c.Hover(0, 0))
+	c.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	require.Empty(t, c.HoverRect(), "a key puts out the row the pointer lit")
+	require.True(t, c.Hover(1, 0), "until the pointer moves again")
+}
+
+func TestWheelOnlyScrolls(t *testing.T) {
 	t.Parallel()
 
 	c := newPopup(t, 30)
 	c.Scroll(-3)
 	require.Equal(t, 17, c.top())
-	require.Equal(t, 3, c.list.Selected(), "the selection stays among the items shown")
+	require.Equal(t, 0, c.list.Selected(), "the selection stays, even out of view")
 	c.Scroll(100)
 	require.Equal(t, 20, c.top())
-	require.Equal(t, 3, c.list.Selected())
+	require.Equal(t, 0, c.list.Selected())
 }
 
 func TestShortListHasNoScrollbar(t *testing.T) {

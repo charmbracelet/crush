@@ -4943,6 +4943,7 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		if bar := m.completions.Scrollbar(m.com.Styles); bar != "" {
 			uv.NewStyledString(bar).Draw(scr, image.Rect(rect.Max.X-1, rect.Min.Y, rect.Max.X, rect.Max.Y))
 		}
+		common.PaintHover(scr, m.com.Styles, m.completions.HoverRect().Add(rect.Min))
 	}
 
 	// Debugging rendering (visually see when the tui rerenders)

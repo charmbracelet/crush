@@ -45,6 +45,14 @@ func TestScrollBarDrag(t *testing.T) {
 	require.NotZero(t, b.Press(9, 0, 100, 10), "a press on the track below the thumb scrolls down")
 }
 
+func TestScrollBarDragFollowsGrowingContent(t *testing.T) {
+	t.Parallel()
+	var b ScrollBar
+	b.Press(0, 0, 100, 10)
+	b.Place(0, 300, 10)
+	require.Equal(t, 290, b.Drag(9), "the end of the track is the end of the content as it is now")
+}
+
 func TestScrollBarDragIsRelative(t *testing.T) {
 	t.Parallel()
 	const total, height = 10000, 50

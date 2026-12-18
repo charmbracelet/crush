@@ -242,7 +242,7 @@ func (t *TerminalPanel) HandleMsg(msg tea.Msg) Action {
 		}}
 
 	case tea.MouseMotionMsg:
-		if t.agentDriven {
+		if t.agentDriven || !t.session.WantsMotion(msg.Button != tea.MouseNone) {
 			return nil
 		}
 		m, ok := t.translateMouse(uv.Mouse(msg))

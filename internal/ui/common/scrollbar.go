@@ -93,8 +93,7 @@ func (b *ScrollBar) Hovered() bool { return b.hover }
 // Press starts a drag at row y of a bar height rows tall, for content total
 // rows tall shown from top, and returns the top to show after the press.
 func (b *ScrollBar) Press(y, top, total, height int) int {
-	b.top, b.total, b.height = top, total, height
-	b.pos, b.size = ScrollThumb(top, total, height)
+	b.Place(top, total, height)
 	b.grab, b.from, b.fromY = y-b.pos, top, y
 	if b.grab < 0 || b.grab >= b.size {
 		b.grab = b.size / 2
@@ -119,6 +118,13 @@ func (b *ScrollBar) Drag(y int) int {
 		return maxTop
 	}
 	return min(max(b.from+(y-b.fromY)*maxTop/space, 0), maxTop)
+}
+
+// Place follows content that grew or shrank during a drag, so that it
+// still ends at the end of the track.
+func (b *ScrollBar) Place(top, total, height int) {
+	b.top, b.total, b.height = top, total, height
+	b.pos, b.size = ScrollThumb(top, total, height)
 }
 
 // Dragging reports whether a drag is going on.

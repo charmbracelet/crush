@@ -346,6 +346,10 @@ type UI struct {
 	// dialogMotionOnly marks an update that only moved the pointer over
 	// the dialogs, so View redraws just them over the kept backdrop.
 	dialogMotionOnly bool
+	// pointerStill marks an update that only moved the pointer, over
+	// nothing that reacts to it, so View serves the frame it served last.
+	pointerStill bool
+	served       servedFrame
 
 	// backdropCursor is the cursor the backdrop last drew, shown while a
 	// docked terminal is open but does not hold the focus.
@@ -1135,6 +1139,14 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.handleDialogAction(action)
 		case tea.MouseMotionMsg:
+			// Moving the pointer with no button down lights what is under it
+			// in the front dialog; over nothing that reacts to it, the frame
+			// stays as it was.
+			if msg.Button == tea.MouseNone && !m.chat.mouseDown && !m.textareaMouseSelecting {
+				m.dialogMotionOnly = m.dialog.Hover(msg.X, msg.Y)
+				m.pointerStill = !m.dialogMotionOnly
+				return m, nil
+			}
 			// Moving the pointer over the dialogs changes only the dialogs,
 			// unless it ends a gesture begun beneath them.
 			m.dialogMotionOnly = !m.chat.mouseDown && !m.textareaMouseSelecting
@@ -1747,6 +1759,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			x -= m.layout.main.Min.X
 			y -= m.layout.main.Min.Y
 			if image.Pt(msg.X, msg.Y).In(m.layout.main) {
+				if m.chat.PressScrollbar(x, y) {
+					break
+				}
 				if handled, cmd := m.chat.HandleMouseDown(x, y); handled {
 					m.lastClickTime = time.Now()
 					if cmd != nil {
@@ -1757,6 +1772,26 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseMotionMsg:
+		// A drag of the chat's scrollbar scrolls the chat wherever the
+		// pointer goes.
+		if msg.Button != tea.MouseNone && m.chat.DragScrollbar(msg.Y-m.layout.main.Min.Y) {
+			m.markScrollOnly()
+			break
+		}
+		// Moving with no button down lights what is under the pointer; over
+		// nothing that reacts to it, the frame stays as it was. Over the
+		// docked terminal, the program in it hears of it if it asked to.
+		if msg.Button == tea.MouseNone && !m.textareaMouseSelecting && !m.chat.mouseDown {
+			if m.terminalTakesMouse(image.Pt(msg.X, msg.Y), false) {
+				m.pointerStill = !m.hover(-1, -1)
+				return m, tea.Batch(append(cmds, m.handleTerminalMsg(msg))...)
+			}
+			changed := m.hover(msg.X, msg.Y)
+			if m.activeInline == nil {
+				m.pointerStill = !changed
+				break
+			}
+		}
 		// Pass mouse events to the docked terminal when they land in its
 		// panel; everything else goes to the view behind it.
 		if m.terminalTakesMouse(image.Pt(msg.X, msg.Y), false) {
@@ -1776,10 +1811,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					clickable.SetHover(msg.X, msg.Y)
 				}
 			}
-		}
-
-		if m.activeInline == nil && m.attachments.SetHover(msg.X-m.layout.editor.Min.X, msg.Y == m.layout.editor.Min.Y) {
-			m.invalidateFrames()
 		}
 
 		// While a mouse selection is in progress in the textarea, forward
@@ -1821,6 +1852,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseReleaseMsg:
+		if m.chat.ReleaseScrollbar(msg.X-m.layout.main.Min.X, msg.Y-m.layout.main.Min.Y) {
+			break
+		}
 		// Pass mouse events to the docked terminal when they land in its
 		// panel; everything else goes to the view behind it.
 		if m.terminalTakesMouse(image.Pt(msg.X, msg.Y), false) {
@@ -2637,10 +2671,28 @@ func (m *UI) releasePointerBeneathDialog() {
 	if m.chat.mouseDown {
 		m.chat.ClearMouse()
 	}
+	m.chat.ReleaseScrollbar(-1, -1)
 	if m.textareaMouseSelecting {
 		m.textareaMouseSelecting = false
 		m.textarea.EndSelection()
 	}
+}
+
+// hover lights what is under the pointer moving to x, y with no button
+// down, and puts out what it left, reporting whether the screen changed.
+func (m *UI) hover(x, y int) bool {
+	chatX, chatY := -1, -1
+	if m.state == uiChat {
+		chatX, chatY = x-m.layout.main.Min.X, y-m.layout.main.Min.Y
+	}
+	changed := m.chat.HoverScrollbar(chatX, chatY)
+	// An inline editor stands where the attachments are.
+	onRow := m.activeInline == nil && y == m.layout.editor.Min.Y
+	if m.attachments.SetHover(x-m.layout.editor.Min.X, onRow) {
+		m.invalidateFrames()
+		changed = true
+	}
+	return changed
 }
 
 // focusActiveInline moves focus between an inline editor and the chat while
@@ -4641,22 +4693,17 @@ func (m *UI) inlineEditorCursor() *tea.Cursor {
 	return &placed
 }
 
-// mouseMode determines the Bubble Tea mouse reporting mode to request for
-// the current frame. When mouse support is disabled via configuration, no
-// mouse mode is requested so the terminal emulator (or tmux) can handle
-// text selection, copy/paste, and scrolling natively. Inline editors and
-// hoverable dialogs need motion events even without a button pressed (e.g.
-// for hover/drag), so they use MouseModeAllMotion; everything else only
-// needs click/drag tracking via MouseModeCellMotion.
-func mouseMode(enabled, wantsMotion bool) tea.MouseMode {
-	switch {
-	case !enabled:
+// mouseMode determines the Bubble Tea mouse reporting mode to request. When
+// mouse support is disabled via configuration, no mouse mode is requested so
+// the terminal emulator (or tmux) can handle text selection, copy/paste, and
+// scrolling natively. Otherwise every motion is reported, so that what is
+// under the pointer lights up; motion over nothing that reacts to it serves
+// the last frame again.
+func mouseMode(enabled bool) tea.MouseMode {
+	if !enabled {
 		return tea.MouseModeNone
-	case wantsMotion:
-		return tea.MouseModeAllMotion
-	default:
-		return tea.MouseModeCellMotion
 	}
+	return tea.MouseModeAllMotion
 }
 
 // View renders the UI model's view.
@@ -4666,7 +4713,7 @@ func (m *UI) View() tea.View {
 	if !m.isTransparent {
 		v.BackgroundColor = m.com.Styles.Background
 	}
-	v.MouseMode = mouseMode(m.mouseEnabled, m.activeInline != nil || m.dialog.HandlesHover() || m.hasAttachments())
+	v.MouseMode = mouseMode(m.mouseEnabled)
 	v.ReportFocus = m.caps.ReportFocusEvents
 	v.WindowTitle = "crush " + home.Short(m.com.Workspace.WorkingDir())
 	// The mode menu reads its number keys by where they sit, so it works on
@@ -4681,11 +4728,19 @@ func (m *UI) View() tea.View {
 		}
 	}
 
+	if still, ok := m.stillFrame(); ok {
+		v.Content, v.Cursor = still.content, still.cursor
+		m.applyTerminalStatus(&v)
+		v.Images = m.viewImages()
+		return v
+	}
+
 	key, cacheable := m.currentFrameKey()
 	if cacheable {
 		if content, cursor, ok := m.frames.get(key); ok {
 			v.Content = content
 			v.Cursor = cursor
+			m.served = servedFrame{content, cursor, m.width, m.height}
 			m.applyTerminalStatus(&v)
 			v.Images = m.viewImages()
 			return v
@@ -4699,6 +4754,7 @@ func (m *UI) View() tea.View {
 	content, cursor := m.renderer.frame(m.width, m.height, m.dialogMotionOnly, m.drawBackdropKeepCursor, layers)
 	m.dialogMotionOnly = false
 	v.Content, v.Cursor = content, cursor
+	m.served = servedFrame{content, cursor, m.width, m.height}
 	if cacheable {
 		m.storeFrame(key, content, v.Cursor)
 	}

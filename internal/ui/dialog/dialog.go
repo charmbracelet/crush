@@ -88,10 +88,11 @@ type LoadingDialog interface {
 	StopLoading()
 }
 
-// HoverDialog is a dialog that reacts to mouse hover. While one is open,
-// the terminal must report all mouse motion events, not just clicks.
+// HoverDialog is a dialog that lights up what is under the pointer.
 type HoverDialog interface {
-	HandlesHover() bool
+	// Hover follows the pointer moving to x, y with no button down, and
+	// reports whether that changed how the dialog is drawn.
+	Hover(x, y int) bool
 }
 
 // Grace period constants for dialogs that open asynchronously and may
@@ -150,13 +151,11 @@ func (d *Overlay) HasDialogs() bool {
 	return len(d.dialogs) > 0
 }
 
-// HandlesHover reports whether any open dialog reacts to mouse hover, in
-// which case the terminal should report all mouse motion events.
-func (d *Overlay) HandlesHover() bool {
-	for _, dialog := range d.dialogs {
-		if hd, ok := dialog.(HoverDialog); ok && hd.HandlesHover() {
-			return true
-		}
+// Hover follows the pointer moving to x, y with no button down over the
+// front dialog, and reports whether that changed how it is drawn.
+func (d *Overlay) Hover(x, y int) bool {
+	if hd, ok := d.DialogLast().(HoverDialog); ok {
+		return hd.Hover(x, y)
 	}
 	return false
 }

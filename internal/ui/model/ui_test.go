@@ -305,24 +305,8 @@ func TestCompletionPopupFollowsTheCursorWord(t *testing.T) {
 func TestMouseMode(t *testing.T) {
 	t.Parallel()
 
-	t.Run("returns no mouse mode when disabled", func(t *testing.T) {
-		t.Parallel()
-
-		require.Equal(t, tea.MouseModeNone, mouseMode(false, false))
-		require.Equal(t, tea.MouseModeNone, mouseMode(false, true))
-	})
-
-	t.Run("returns cell motion when enabled and no inline editor is active", func(t *testing.T) {
-		t.Parallel()
-
-		require.Equal(t, tea.MouseModeCellMotion, mouseMode(true, false))
-	})
-
-	t.Run("returns all motion when enabled and an inline editor is active", func(t *testing.T) {
-		t.Parallel()
-
-		require.Equal(t, tea.MouseModeAllMotion, mouseMode(true, true))
-	})
+	require.Equal(t, tea.MouseModeNone, mouseMode(false), "disabled, the terminal keeps the mouse")
+	require.Equal(t, tea.MouseModeAllMotion, mouseMode(true), "hover needs every motion")
 }
 
 func newTestUIWithConfig(t *testing.T, cfg *config.Config) *UI {

@@ -66,3 +66,31 @@ func TestList_ImagesReverse(t *testing.T) {
 	l.Render()
 	require.Empty(t, l.Images(image.Point{}))
 }
+
+func TestList_ImagesAfterEmptySetItems(t *testing.T) {
+	t.Parallel()
+
+	item := &pictureItem{Versioned: NewVersioned(), height: 3, rows: 1}
+	l := NewList(item)
+	l.SetSize(20, 5)
+	l.SetItems()
+	l.AppendItems(item)
+	l.Render()
+	require.Len(t, l.Images(image.Point{}), 1)
+}
+
+func TestList_ImagesAfterScrollToIndexOnEmptyList(t *testing.T) {
+	t.Parallel()
+
+	item := &pictureItem{Versioned: NewVersioned(), height: 3, rows: 1}
+	l := NewList()
+	l.SetSize(20, 5)
+	l.ScrollToIndex(3)
+	offsetIdx, offsetLine := l.ScrollPosition()
+	require.Equal(t, 0, offsetIdx)
+	require.Equal(t, 0, offsetLine)
+
+	l.AppendItems(item)
+	l.Render()
+	require.Len(t, l.Images(image.Point{}), 1)
+}

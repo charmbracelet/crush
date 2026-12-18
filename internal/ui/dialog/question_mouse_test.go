@@ -8,7 +8,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stretchr/testify/require"
 )
 
@@ -82,6 +84,92 @@ func TestQuestionClickSavesNoteUnderOriginalChoice(t *testing.T) {
 			})
 		}
 	}
+}
+
+// requireOnlyLit asserts that lit is plain with only rects painted as the
+// pointer lights them.
+func requireOnlyLit(t *testing.T, sty *styles.Styles, plain, lit uv.ScreenBuffer, msg string, rects ...image.Rectangle) {
+	t.Helper()
+	for _, rect := range rects {
+		common.PaintHover(plain, sty, rect)
+	}
+	for y := range plain.Height() {
+		for x := range plain.Width() {
+			require.Equal(t, plain.CellAt(x, y), lit.CellAt(x, y), "%s: cell %d,%d", msg, x, y)
+		}
+	}
+}
+
+// The pointer lights the choice under it and nothing else: the cursor, its
+// bar and colours stay, and the keys act on the cursor. A fill-in or note
+// being edited does not light, so its caret and text keep their own colours.
+func TestQuestionChoiceHoverOnlyLights(t *testing.T) {
+	t.Parallel()
+	area := image.Rect(5, 3, 65, 18)
+	for kind, keys := range map[question.Type][]tea.KeyPressMsg{
+		question.TypeSingleChoice: {enterKey},
+		question.TypeMultiChoice:  {spaceKey, enterKey},
+	} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			sty := styles.CharmtonePantera()
+			f := NewQuestionForm(&sty, question.Request{Questions: []question.Question{{
+				ID: "q", Type: kind, Text: "Pick",
+				Choices: []question.Choice{{ID: "a", Label: "Alpha"}, {ID: "b", Label: "Beta"}},
+			}}})
+			f.SetFocused(true)
+			var answers []question.Answer
+			f.OnAnswer = func(value []question.Answer) { answers = value }
+
+			plain := drawScreen(f, area)
+			beta := paintedTextPoint(t, plain, "Beta")
+			f.SetHover(beta.X, beta.Y)
+			requireOnlyLit(t, &sty, plain, drawScreen(f, area), "the pointer lights Beta's row",
+				image.Rect(area.Min.X, beta.Y, area.Max.X, beta.Y+1))
+
+			for _, key := range keys {
+				f.HandleKey(key)
+			}
+			require.Len(t, answers, 1)
+			require.Equal(t, []string{"a"}, answers[0].SelectedIDs, "the keys act on the cursor")
+		})
+	}
+
+	t.Run("fill-in being edited", func(t *testing.T) {
+		t.Parallel()
+		sty := styles.CharmtonePantera()
+		f := NewQuestionForm(&sty, question.Request{Questions: []question.Question{{
+			ID: "q", Type: question.TypeSingleChoice, Text: "Pick",
+			Choices: []question.Choice{{ID: "a", Label: "Alpha"}},
+		}}})
+		f.SetFocused(true)
+		f.HandleKey(tea.KeyPressMsg{Code: tea.KeyDown})
+		f.HandleKey(enterKey)
+		f.HandlePaste(tea.PasteMsg{Content: "typed"})
+		plain := drawScreen(f, area)
+		typed := paintedTextPoint(t, plain, "typed")
+		f.SetHover(typed.X, typed.Y)
+		requireOnlyLit(t, &sty, plain, drawScreen(f, area), "the fill-in stays as drawn")
+	})
+
+	t.Run("note being edited", func(t *testing.T) {
+		t.Parallel()
+		sty := styles.CharmtonePantera()
+		f := NewQuestionForm(&sty, question.Request{Questions: []question.Question{{
+			ID: "q", Type: question.TypeSingleChoice, Text: "Pick",
+			Choices: []question.Choice{{ID: "a", Label: "Alpha"}},
+		}}})
+		f.SetFocused(true)
+		f.HandleKey(tea.KeyPressMsg{Code: 'n', Mod: tea.ModAlt})
+		f.HandlePaste(tea.PasteMsg{Content: "noted"})
+		plain := drawScreen(f, area)
+		alpha := paintedTextPoint(t, plain, "Alpha")
+		noted := paintedTextPoint(t, plain, "noted")
+		require.Greater(t, noted.Y, alpha.Y)
+		f.SetHover(noted.X, noted.Y)
+		requireOnlyLit(t, &sty, plain, drawScreen(f, area), "the choice lights and its note stays as drawn",
+			image.Rect(area.Min.X, alpha.Y, area.Max.X, alpha.Y+1))
+	})
 }
 
 // Clicking a yes or no button answers with the open note.

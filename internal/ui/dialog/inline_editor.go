@@ -3,6 +3,7 @@ package dialog
 import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -73,7 +74,7 @@ type ResizableInlineEditor interface {
 
 // CmdOnDone is an optional interface for inline editors that need to
 // run a tea.Cmd when dismissed via mouse. The UI checks for this after
-// HandleMouseClick returns done=true and queues the returned cmd.
+// HandleButtonRelease returns done=true and queues the returned cmd.
 type CmdOnDone interface {
 	PendingCmd() tea.Cmd
 }
@@ -83,15 +84,42 @@ type CmdOnDone interface {
 // type-asserts for this before routing click and motion events.
 type MouseClickableEditor interface {
 	InlineEditor
-	// HandleMouseClick processes a mouse click at the given screen
-	// coordinates. Returns done=true when the editor has completed
-	// (answer submitted or dismissed), and handled=true if the click
-	// was consumed (even if not done).
-	HandleMouseClick(x, y int) (done bool, handled bool)
+	// HandleMouseClick takes a left press at the given screen
+	// coordinates. Buttons act on the release, so a press never
+	// completes the editor.
+	HandleMouseClick(x, y int) PressResult
+	// HandleButtonRelease ends a left press at the given screen
+	// coordinates. A button acts when the press that began on it is
+	// released over it too. Returns done=true when the editor has
+	// completed (answer submitted or dismissed), and handled=true if
+	// the release acted (even if not done).
+	HandleButtonRelease(x, y int) (done bool, handled bool)
 	// SetHover updates the current mouse position for hover
 	// highlighting. Called on every MouseMotionMsg while the
 	// editor is active.
 	SetHover(x, y int)
+}
+
+// PressResult is what a press did in an inline editor.
+type PressResult uint8
+
+const (
+	// PressMissed landed on nothing the editor takes.
+	PressMissed PressResult = iota
+	// PressArmed is held on a button or a choice, which acts on its
+	// release.
+	PressArmed
+	// PressActed acted at once, as by switching a tab or focusing a
+	// field.
+	PressActed
+)
+
+// pressButton starts p on button i, or on none when i is negative.
+func pressButton(p *common.ButtonPress, i int) PressResult {
+	if p.Press(i) {
+		return PressArmed
+	}
+	return PressMissed
 }
 
 // MouseSelectableEditor is implemented by inline editors that support mouse

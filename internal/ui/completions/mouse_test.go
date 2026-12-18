@@ -34,7 +34,8 @@ func TestPointerPicksTheItemUnderIt(t *testing.T) {
 	require.True(t, c.Hover(0, 0), "moving onto another item selects it")
 	require.Equal(t, 9, c.list.Selected())
 
-	msg := c.Press(2, 1)
+	c.Press(2, 1)
+	msg, _ := c.Release(tea.MouseLeft, 2, 1)
 	require.Equal(t, SelectionMsg[FileCompletionValue]{Value: FileCompletionValue{Path: "file08.go"}}, msg)
 	require.False(t, c.IsOpen(), "a click picks the item as enter does")
 }
@@ -54,12 +55,13 @@ func TestScrollbarLightsAndDrags(t *testing.T) {
 	require.Contains(t, c.Scrollbar(&s), styles.ScrollbarLit, "the thumb lights while the pointer is on the bar")
 	require.Equal(t, 0, c.list.Selected(), "the scrollbar selects nothing")
 
-	require.Nil(t, c.Press(bar, 0))
+	c.Press(bar, 0)
 	require.Equal(t, 0, c.top(), "a press on the track brings the thumb there")
 	require.Equal(t, 29, c.itemAt(0, 0))
 	require.True(t, c.Drag(h-1))
 	require.Equal(t, 20, c.top(), "dragging the thumb to the end shows the end")
-	require.True(t, c.Release(tea.MouseLeft, bar, h-1))
+	_, held := c.Release(tea.MouseLeft, bar, h-1)
+	require.True(t, held)
 	require.False(t, c.Drag(0), "the release ends the drag")
 
 	c.Close()

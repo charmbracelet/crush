@@ -187,6 +187,12 @@ func (f *FilePicker) HandleMsg(msg tea.Msg) Action {
 		if ok {
 			return f.HandleMsg(k)
 		}
+		if _, ok := msg.(tea.MouseClickMsg); !ok {
+			// Moving the pointer and letting go of it change nothing the
+			// file list or its preview show. The UI drops what motion
+			// returns, so a preview load scheduled here would never run.
+			return nil
+		}
 	case common.CoalescedWheelMsg:
 		if image.Pt(msg.Mouse.X, msg.Mouse.Y).In(f.pointer.box) {
 			f.move(int(msg.DeltaY))
@@ -195,14 +201,8 @@ func (f *FilePicker) HandleMsg(msg tea.Msg) Action {
 
 	var cmd tea.Cmd
 	f.fp, cmd = f.fp.Update(msg)
-	// The UI discards the actions returned for these messages, so a load
-	// scheduled there would never run while its key stayed recorded,
-	// leaving the preview stuck. The file list ignores them, so nothing
-	// about the preview changes on those anyway.
-	if !actionDiscarded(msg) {
-		if loadCmd := f.updatePreview(); loadCmd != nil {
-			cmds = append(cmds, loadCmd)
-		}
+	if loadCmd := f.updatePreview(); loadCmd != nil {
+		cmds = append(cmds, loadCmd)
 	}
 	if cmd != nil {
 		cmds = append(cmds, cmd)
@@ -216,17 +216,6 @@ func (f *FilePicker) HandleMsg(msg tea.Msg) Action {
 	}
 
 	return ActionCmd{tea.Batch(cmds...)}
-}
-
-// actionDiscarded reports whether the UI drops the action a dialog returns
-// for msg: it routes mouse motion and mouse release messages to dialogs
-// without dispatching what they return.
-func actionDiscarded(msg tea.Msg) bool {
-	switch msg.(type) {
-	case tea.MouseMotionMsg, tea.MouseReleaseMsg:
-		return true
-	}
-	return false
 }
 
 // Hover implements [HoverDialog].

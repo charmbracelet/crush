@@ -12,11 +12,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// clickQuestionText draws f and clicks where text is painted.
-func clickQuestionText(t *testing.T, f *QuestionForm, area image.Rectangle, text string) (done, handled bool) {
+// clickQuestionText draws f, then presses and lets go where text is
+// painted. It returns what the press did and whether the release acted.
+func clickQuestionText(t *testing.T, f *QuestionForm, area image.Rectangle, text string) (PressResult, bool) {
 	t.Helper()
 	point := paintedTextPoint(t, drawScreen(f, area), text)
-	return f.HandleMouseClick(point.X, point.Y)
+	pressed := f.HandleMouseClick(point.X, point.Y)
+	_, released := f.HandleButtonRelease(point.X, point.Y)
+	return pressed, released
 }
 
 // A narrow viewport clips the buttons, so a click on their row just right
@@ -28,17 +31,13 @@ func TestQuestionButtonsRejectClippedCells(t *testing.T) {
 
 	d := NewYesNo(&sty, question.Question{ID: "yes", Text: "Continue?"})
 	yes := paintedTextPoint(t, drawScreen(d, narrow), "Yes")
-	done, handled := d.HandleMouseClick(narrow.Max.X, yes.Y)
-	require.False(t, done)
-	require.False(t, handled)
+	require.Equal(t, PressMissed, d.HandleMouseClick(narrow.Max.X, yes.Y))
 
 	c := NewConfirmComponent(&sty, "Confirm", "Context", nil, nil, nil)
 	submitted := false
 	c.OnConfirm = func() { submitted = true }
 	yup := paintedTextPoint(t, drawScreen(c, narrow), "Yup!")
-	done, handled = c.HandleMouseClick(narrow.Max.X, yup.Y)
-	require.False(t, done)
-	require.False(t, handled)
+	require.Equal(t, PressMissed, c.HandleMouseClick(narrow.Max.X, yup.Y))
 	require.False(t, submitted)
 }
 
@@ -68,8 +67,9 @@ func TestQuestionClickSavesNoteUnderOriginalChoice(t *testing.T) {
 				area := image.Rect(5, 3, 65, 18)
 				f.HandleKey(tea.KeyPressMsg{Code: 'n', Mod: tea.ModAlt})
 				f.HandlePaste(tea.PasteMsg{Content: "Alpha note"})
-				_, handled := clickQuestionText(t, f, area, test.click)
-				require.True(t, handled)
+				pressed, released := clickQuestionText(t, f, area, test.click)
+				require.Equal(t, PressArmed, pressed)
+				require.True(t, released)
 				f.HandlePaste(tea.PasteMsg{Content: " see 3"})
 				for range 2 {
 					if done, _ := f.HandleKey(enterKey); done {
@@ -95,10 +95,44 @@ func TestQuestionYesNoClickKeepsNote(t *testing.T) {
 	f.OnAnswer = func(value []question.Answer) { answers = value }
 	f.HandleKey(tea.KeyPressMsg{Code: 'n', Mod: tea.ModAlt})
 	f.HandlePaste(tea.PasteMsg{Content: "draft"})
-	done, handled := clickQuestionText(t, f, image.Rect(5, 3, 65, 18), "Yes")
+	yes := paintedTextPoint(t, drawScreen(f, image.Rect(5, 3, 65, 18)), "Yes")
+	require.Equal(t, PressArmed, f.HandleMouseClick(yes.X, yes.Y), "a press answers nothing yet")
+	done, handled := f.HandleButtonRelease(yes.X, yes.Y)
 	require.True(t, done && handled)
 	require.Len(t, answers, 1)
 	require.Equal(t, "draft", answers[0].Notes[question.QuestionNoteKey])
+}
+
+// A press on a button or a choice answers nothing until its release, so
+// sliding off it onto another leaves the question as it was.
+func TestQuestionPressAnswersNothing(t *testing.T) {
+	t.Parallel()
+	choices := []question.Choice{{ID: "a", Label: "Alpha"}, {ID: "b", Label: "Bravo"}, {ID: "c", Label: "Charlie"}}
+	for _, test := range []struct {
+		kind           question.Type
+		press, release string
+	}{
+		{question.TypeYesNo, "No", "Yes"},
+		{question.TypeSingleChoice, "Bravo", "Charlie"},
+		{question.TypeMultiChoice, "Bravo", "Charlie"},
+	} {
+		t.Run(string(test.kind), func(t *testing.T) {
+			t.Parallel()
+			sty := styles.CharmtonePantera()
+			f := NewQuestionForm(&sty, question.Request{Questions: []question.Question{
+				{ID: "a", Type: test.kind, Text: "First?", Choices: choices},
+				{ID: "b", Type: question.TypeYesNo, Text: "Second?"},
+			}})
+			before := f.questions[0].Response()
+			scr := drawScreen(f, image.Rect(5, 3, 65, 20))
+			press, release := paintedTextPoint(t, scr, test.press), paintedTextPoint(t, scr, test.release)
+			require.Equal(t, PressArmed, f.HandleMouseClick(press.X, press.Y))
+			_, handled := f.HandleButtonRelease(release.X, release.Y)
+			require.False(t, handled)
+			require.False(t, f.isAnswered(0), "sliding off answers nothing")
+			require.Equal(t, before, f.questions[0].Response())
+		})
+	}
 }
 
 // Leaving a question with its note open keeps the draft in the answer,

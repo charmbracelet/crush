@@ -54,6 +54,9 @@ type choiceList struct {
 	mouseActive      bool // true when last interaction was mouse (hover mode)
 	scrollbar        viewBar
 
+	// pressed is the choice a held press began on.
+	pressed common.ButtonPress
+
 	// Cached layout for wheel-scroll bounds checking.
 	lastLines    []contentLine // last rendered lines from drawContent
 	lastViewport int           // last viewport height from drawContent
@@ -81,27 +84,50 @@ func (c *choiceList) numberKeyIndex(msg tea.KeyPressMsg) int {
 	return n - 1
 }
 
-// clickedItem moves the cursor to the choice or fill-in at x, y, and gives
-// the fill-in focus only when it is the one clicked. A choice's hit area
-// covers its open note, so a click there keeps that note open; any other
-// note closes. ok is false when the click hits neither.
-func (c *choiceList) clickedItem(x, y int) (idx int, ok bool) {
+// choiceAt returns the choice, or the fill-in, drawn at x, y, or -1.
+func (c *choiceList) choiceAt(x, y int) int {
 	if c.choiceCompositor == nil {
-		return 0, false
+		return -1
 	}
 	hit := c.choiceCompositor.Hit(x, y)
 	if hit.Empty() {
-		return 0, false
+		return -1
 	}
+	var idx int
 	if _, err := fmt.Sscanf(hit.ID(), "choice_%d", &idx); err != nil {
-		return 0, false
+		return -1
 	}
-	if idx < 0 {
-		return 0, false
+	return idx
+}
+
+// HandleMouseClick takes a left press at x, y. A press on the fill-in
+// focuses it at once, and one on a choice only arms it, which picks it
+// once released over it.
+func (c *choiceList) HandleMouseClick(x, y int) PressResult {
+	idx := c.choiceAt(x, y)
+	if idx == len(c.Request.Choices) {
+		c.pressed.Press(-1)
+		c.pickItem(idx)
+		return PressActed
 	}
-	if idx > len(c.Request.Choices) {
-		return 0, false
+	return pressButton(&c.pressed, idx)
+}
+
+// releaseItem ends a left press at x, y, and returns the choice it picks:
+// the one pressed, when released over it, or -1.
+func (c *choiceList) releaseItem(x, y int) int {
+	idx := c.pressed.Release(tea.MouseLeft, c.choiceAt(x, y))
+	if idx >= 0 {
+		c.pickItem(idx)
 	}
+	return idx
+}
+
+// pickItem moves the cursor to choice idx, or to the fill-in, and gives
+// the fill-in focus only when it is the one picked. A choice's hit area
+// covers its open note, so picking it there keeps that note open; any
+// other note closes.
+func (c *choiceList) pickItem(idx int) {
 	if idx == len(c.Request.Choices) {
 		c.closeNote()
 		c.fillIn.Focus()
@@ -114,7 +140,6 @@ func (c *choiceList) clickedItem(x, y int) (idx int, ok bool) {
 	c.cursorIdx = idx
 	c.mouseActive = false
 	c.suppressScroll = true
-	return idx, true
 }
 
 // newChoiceList creates a choiceList with a configured fill-in

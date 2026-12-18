@@ -205,7 +205,9 @@ func TestPlanHandoffMouseRequestChanges(t *testing.T) {
 	p.Draw(scr, image.Rect(0, 0, 80, 10))
 
 	x, y := planHandoffButtonPoint(t, p, 2)
-	done, handled := p.HandleMouseClick(x, y)
+	require.Equal(t, PressArmed, p.HandleMouseClick(x, y))
+	require.False(t, p.editing, "a press acts on nothing yet")
+	done, handled := p.HandleButtonRelease(x, y)
 	require.False(t, done)
 	require.True(t, handled)
 	require.True(t, p.editing)
@@ -439,7 +441,8 @@ func TestPlanHandoffYOLO(t *testing.T) {
 			scr := uv.NewScreenBuffer(24, p.Height(24))
 			p.Draw(scr, image.Rect(0, 0, 24, p.Height(24)))
 			x, y := planHandoffButtonPoint(t, p, 1)
-			done, handled := p.HandleMouseClick(x, y)
+			p.HandleMouseClick(x, y)
+			done, handled := p.HandleButtonRelease(x, y)
 			require.True(t, done)
 			require.True(t, handled)
 		} else {

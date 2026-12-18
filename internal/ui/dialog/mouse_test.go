@@ -22,6 +22,11 @@ func paintedTextPoint(t *testing.T, screen uv.ScreenBuffer, text string) image.P
 	return image.Point{}
 }
 
+// release lets go of the left button at x, y.
+func release(x, y int) tea.MouseReleaseMsg {
+	return tea.MouseReleaseMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseLeft})
+}
+
 // drawScreen draws a dialog or inline editor into a fresh screen that ends
 // where area does.
 func drawScreen(d interface {

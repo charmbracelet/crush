@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -59,6 +60,8 @@ type Attachments struct {
 	// whether the pointer is on its remove button.
 	hover       int
 	hoverRemove bool
+	// pressed is the chip or remove button a held press began on.
+	pressed common.ButtonPress
 }
 
 func (m *Attachments) List() []message.Attachment { return m.list }
@@ -161,23 +164,49 @@ func (m *Attachments) Update(msg tea.Msg) bool {
 	return false
 }
 
-// HandleClick processes a mouse click at the given x offset within the
-// attachment row. A click on a remove button removes that attachment and
-// a click on the rest of a chip returns a command to preview it. It
-// returns true if the click was handled.
-func (m *Attachments) HandleClick(x int) (bool, tea.Cmd) {
-	if m.deleting {
+// Press holds a left press at x within the attachment row, and reports
+// whether it landed on a chip, which acts once the press is released over
+// the same part of it.
+func (m *Attachments) Press(x int) bool {
+	return m.pressed.Press(m.buttonAt(x))
+}
+
+// Release ends a press on a release of button at x within the attachment
+// row, or off the row when onRow is false. Released over the remove button
+// it began on, it removes that attachment, and over the rest of the chip it
+// began on, it returns a command to preview it. It reports whether the
+// release acted.
+func (m *Attachments) Release(button tea.MouseButton, x int, onRow bool) (bool, tea.Cmd) {
+	at := -1
+	if onRow {
+		at = m.buttonAt(x)
+	}
+	b := m.pressed.Release(button, at)
+	if b < 0 {
 		return false, nil
 	}
-	idx, onRemove := m.renderer.HitTest(x)
-	if idx < 0 || idx >= len(m.list) {
-		return false, nil
-	}
-	if onRemove {
+	idx := b / 2
+	if b%2 == 1 {
 		m.Remove(idx)
 		return true, nil
 	}
 	return true, Preview(m.list[idx])
+}
+
+// buttonAt returns what a click at x within the attachment row lands on,
+// or -1: 2i for the chip of attachment i, and 2i+1 for its remove button.
+func (m *Attachments) buttonAt(x int) int {
+	if m.deleting {
+		return -1
+	}
+	idx, onRemove := m.renderer.HitTest(x)
+	if idx < 0 || idx >= len(m.list) {
+		return -1
+	}
+	if onRemove {
+		return 2*idx + 1
+	}
+	return 2 * idx
 }
 
 // SetHover records the pointer at x within the attachment row, or off the

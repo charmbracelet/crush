@@ -104,7 +104,7 @@ func (m *AWSSSO) HandleMsg(msg tea.Msg) Action {
 			return m.tickSpinner(msg)
 		}
 
-	case tea.MouseClickMsg:
+	case tea.MouseClickMsg, tea.MouseReleaseMsg:
 		if m.link.clicked(msg) {
 			return ActionCmd{m.openURLCmd()}
 		}

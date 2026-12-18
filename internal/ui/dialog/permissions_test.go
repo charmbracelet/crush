@@ -510,7 +510,8 @@ func TestPermissions_ShortWindowUsesEveryRow(t *testing.T) {
 }
 
 // TestPermissionsPointer verifies that a click on a button answers as its
-// key does, that the button under the pointer lights up, that the content's
+// key does once released over the button pressed, so dragging off cancels
+// it, that the button under the pointer lights up, that the content's
 // scrollbar drags, and that a click elsewhere answers nothing.
 func TestPermissionsPointer(t *testing.T) {
 	t.Parallel()
@@ -539,10 +540,18 @@ func TestPermissionsPointer(t *testing.T) {
 	p.Draw(scr, area)
 	require.NotEqual(t, plain, scr.CellAt(deny.Min.X+2, deny.Min.Y).Style)
 
-	answer, ok := p.HandleMsg(click(deny.Min.X, deny.Min.Y, tea.MouseLeft)).(ActionPermissionResponse)
+	allow := p.buttons[optionIndex(PermissionAllow)]
+	require.Nil(t, p.HandleMsg(click(allow.Min.X, allow.Min.Y, tea.MouseLeft)), "a press answers nothing yet")
+	require.Nil(t, p.HandleMsg(release(deny.Min.X, deny.Min.Y)), "letting go off the button pressed answers nothing")
+	require.Nil(t, p.HandleMsg(release(allow.Min.X, allow.Min.Y)), "nor does a release with no press")
+	p.HandleMsg(click(allow.Min.X, allow.Min.Y, tea.MouseLeft))
+	require.Nil(t, p.HandleMsg(tea.MouseReleaseMsg{X: allow.Min.X, Y: allow.Min.Y, Button: tea.MouseRight}),
+		"letting go of another button answers nothing")
+	answer, ok := p.HandleMsg(release(allow.Max.X-1, allow.Min.Y)).(ActionPermissionResponse)
 	require.True(t, ok, "a click on a button answers")
-	require.Equal(t, PermissionDeny, answer.Action)
-	require.Nil(t, p.HandleMsg(click(0, 0, tea.MouseLeft)), "a click outside answers nothing")
+	require.Equal(t, PermissionAllow, answer.Action)
+	p.HandleMsg(click(0, 0, tea.MouseLeft))
+	require.Nil(t, p.HandleMsg(release(0, 0)), "a click outside answers nothing")
 
 	bar := p.bar.area
 	require.Equal(t, styles.ScrollbarThumb, scr.CellAt(bar.Min.X, bar.Min.Y).Content, "the bar is drawn where the pointer grabs it")

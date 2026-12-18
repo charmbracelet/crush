@@ -24,6 +24,7 @@ type YesNo struct {
 	buttonArea image.Rectangle
 	hoverX     int
 	hoverY     int
+	pressed    common.ButtonPress
 
 	keyLeftRight key.Binding
 	keyEnter     key.Binding
@@ -263,13 +264,16 @@ func (d *YesNo) SetHover(x, y int) { d.hoverX = x; d.hoverY = y }
 // HandlePaste forwards paste events to the note editor textarea.
 func (d *YesNo) HandlePaste(msg tea.PasteMsg) tea.Cmd { return d.handlePaste(msg) }
 
-// HandleMouseClick checks if the click landed on a button and
-// triggers the corresponding answer.
-func (d *YesNo) HandleMouseClick(x, y int) (bool, bool) {
-	if !image.Pt(x, y).In(d.buttonArea) {
-		return false, false
-	}
-	switch common.HitButtonIndex(d.compositor, x, y) {
+// HandleMouseClick takes a press on a button, which answers once it is
+// released there.
+func (d *YesNo) HandleMouseClick(x, y int) PressResult {
+	return pressButton(&d.pressed, d.buttonAt(x, y))
+}
+
+// HandleButtonRelease answers with the button a press on it is released
+// over.
+func (d *YesNo) HandleButtonRelease(x, y int) (bool, bool) {
+	switch d.pressed.Release(tea.MouseLeft, d.buttonAt(x, y)) {
 	case 0: // Yes
 		d.closeNote()
 		d.selectedNo = false
@@ -282,4 +286,12 @@ func (d *YesNo) HandleMouseClick(x, y int) (bool, bool) {
 		return true, true
 	}
 	return false, false
+}
+
+// buttonAt returns the index of the button drawn at x, y, or -1.
+func (d *YesNo) buttonAt(x, y int) int {
+	if !image.Pt(x, y).In(d.buttonArea) {
+		return -1
+	}
+	return common.HitButtonIndex(d.compositor, x, y)
 }

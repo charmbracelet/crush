@@ -208,7 +208,9 @@ func TestToggleDialogPointer(t *testing.T) {
 	require.Equal(t, "G", scr.CellAt(global.Min.X+2, global.Min.Y).Content, "the Global radio is where the pointer looks for it")
 	require.True(t, d.Hover(global.Min.X, global.Min.Y), "the radio a click would switch to lights up")
 	require.Nil(t, d.HandleMsg(click(global.Min.X, global.Min.Y, tea.MouseLeft)))
-	require.Equal(t, MCPToggleScopeGlobal, d.Scope())
+	require.NotEqual(t, MCPToggleScopeGlobal, d.Scope(), "a press picks nothing yet")
+	require.Nil(t, d.HandleMsg(tea.MouseReleaseMsg{X: global.Min.X, Y: global.Min.Y, Button: tea.MouseLeft}))
+	require.Equal(t, MCPToggleScopeGlobal, d.Scope(), "its release does")
 
 	require.IsType(t, ActionClose{}, d.HandleMsg(click(0, 0, tea.MouseLeft)), "a click outside closes the dialog")
 }
@@ -233,6 +235,10 @@ func TestTitleRadiosPointer(t *testing.T) {
 	c.Draw(scr, area)
 	require.True(t, sameRGB(hover, scr.CellAt(mcp.Max.X-1, mcp.Min.Y).Style.Bg))
 	require.Nil(t, c.HandleMsg(click(mcp.Min.X, mcp.Min.Y, tea.MouseLeft)))
+	require.Nil(t, c.HandleMsg(tea.MouseReleaseMsg{X: system.Min.X, Y: system.Min.Y, Button: tea.MouseLeft}))
+	require.NotEqual(t, MCPPrompts, c.selected, "sliding off before letting go picks nothing")
+	require.Nil(t, c.HandleMsg(click(mcp.Min.X, mcp.Min.Y, tea.MouseLeft)))
+	require.Nil(t, c.HandleMsg(tea.MouseReleaseMsg{X: mcp.Min.X, Y: mcp.Min.Y, Button: tea.MouseLeft}))
 	require.Equal(t, MCPPrompts, c.selected, "a click picks it")
 	require.Len(t, c.list.FilteredItems(), 1, "and lists its commands")
 	c.Draw(scr, area)
@@ -245,10 +251,13 @@ func TestTitleRadiosPointer(t *testing.T) {
 	small := m.radios.spans[ModelTypeSmall]
 	require.Equal(t, "S", scr.CellAt(small.Min.X+3, small.Min.Y).Content, "the Small radio is where the pointer looks for it")
 	require.True(t, m.Hover(small.Min.X, small.Min.Y), "the radio a click would pick lights up")
+	release := tea.MouseReleaseMsg{X: small.Min.X, Y: small.Min.Y, Button: tea.MouseLeft}
 	require.Nil(t, m.HandleMsg(click(small.Min.X, small.Min.Y, tea.MouseLeft)))
+	require.Nil(t, m.HandleMsg(release))
 	require.Equal(t, ModelTypeSmall, m.modelType, "a click picks it")
 	m.Draw(scr, area)
 	require.Nil(t, m.HandleMsg(click(small.Min.X, small.Min.Y, tea.MouseLeft)))
+	require.Nil(t, m.HandleMsg(release))
 	require.Equal(t, ModelTypeSmall, m.modelType, "a click on the picked radio keeps it")
 
 	m = newModelsTestDialog(t, true)

@@ -52,11 +52,12 @@ type Permissions struct {
 	splitDiffContent     string
 
 	// bar is the content's scrollbar, buttons where each button was last
-	// drawn on the screen, and hovered the one under the pointer, counted
-	// from 1; 0 for none.
+	// drawn on the screen, hovered the one under the pointer, counted from
+	// 1; 0 for none, and pressed the one a held press began on.
 	bar     viewBar
 	buttons []image.Rectangle
 	hovered int
+	pressed common.ButtonPress
 
 	help   help.Model
 	keyMap permissionsKeyMap
@@ -330,11 +331,14 @@ func (p *Permissions) HandleMsg(msg tea.Msg) Action {
 			p.viewport, _ = p.viewport.Update(tea.MouseWheelMsg(msg.Mouse))
 		}
 	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
-		// A click on a button chooses it, as its key does.
+		// A click on a button chooses it, as its key does, once it is
+		// released over the button it was pressed on.
 		if top, ok := p.bar.update(msg, p.viewport.YOffset(), p.viewport.TotalLineCount()); ok {
 			p.viewport.SetYOffset(top)
 		} else if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
-			if i := p.buttonAt(click.X, click.Y); i >= 0 {
+			p.pressed.Press(p.buttonAt(click.X, click.Y))
+		} else if release, ok := msg.(tea.MouseReleaseMsg); ok {
+			if i := p.pressed.Release(release.Button, p.buttonAt(release.X, release.Y)); i >= 0 {
 				return p.respond(permissionOptions[i].action)
 			}
 		}

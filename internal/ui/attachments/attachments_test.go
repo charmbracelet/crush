@@ -325,7 +325,7 @@ func TestHitTestRemove_OutsideAnyRemoveReturnsMinusOne(t *testing.T) {
 	require.Equal(t, -1, idx)
 }
 
-func TestHandleClick_RemovesAttachment(t *testing.T) {
+func TestClick_RemovesAttachment(t *testing.T) {
 	t.Parallel()
 
 	r := newTestRenderer()
@@ -339,16 +339,24 @@ func TestHandleClick_RemovesAttachment(t *testing.T) {
 	// Render so bounds are populated.
 	_ = m.Render(120)
 
-	// Click the first chip's remove button.
+	// Press the first chip's remove button, and let go on its chip: that
+	// removes nothing.
 	b0 := r.bounds[0]
-	handled, cmd := m.HandleClick(b0.removeStart)
+	require.True(t, m.Press(b0.removeStart))
+	handled, _ := m.Release(tea.MouseLeft, 0, true)
+	require.False(t, handled)
+	require.Len(t, m.list, 2)
+
+	// Click the first chip's remove button.
+	m.Press(b0.removeStart)
+	handled, cmd := m.Release(tea.MouseLeft, b0.removeStart, true)
 	require.True(t, handled)
 	require.Nil(t, cmd)
 	require.Len(t, m.list, 1)
 	require.Equal(t, "second.txt", m.list[0].FileName)
 }
 
-func TestHandleClick_ClickOnChipPreviewsIt(t *testing.T) {
+func TestClick_ClickOnChipPreviewsIt(t *testing.T) {
 	t.Parallel()
 
 	r := newTestRenderer()
@@ -361,13 +369,14 @@ func TestHandleClick_ClickOnChipPreviewsIt(t *testing.T) {
 	_ = m.Render(80)
 
 	// Click at x=0 (the icon area, not the remove button).
-	handled, cmd := m.HandleClick(0)
+	m.Press(0)
+	handled, cmd := m.Release(tea.MouseLeft, 0, true)
 	require.True(t, handled)
 	require.Len(t, m.list, 1)
 	require.Equal(t, PreviewMsg{Attachment: m.list[0]}, cmd())
 }
 
-func TestHandleClick_DeletingModeIgnored(t *testing.T) {
+func TestClick_DeletingModeIgnored(t *testing.T) {
 	t.Parallel()
 
 	r := newTestRenderer()
@@ -381,18 +390,20 @@ func TestHandleClick_DeletingModeIgnored(t *testing.T) {
 	_ = m.Render(80)
 
 	// Click anywhere — should be ignored.
-	handled, _ := m.HandleClick(10)
+	m.Press(10)
+	handled, _ := m.Release(tea.MouseLeft, 10, true)
 	require.False(t, handled)
 }
 
-func TestHandleClick_EmptyListIgnored(t *testing.T) {
+func TestClick_EmptyListIgnored(t *testing.T) {
 	t.Parallel()
 
 	r := newTestRenderer()
 	km := Keymap{}
 	m := New(r, km)
 
-	handled, _ := m.HandleClick(5)
+	m.Press(5)
+	handled, _ := m.Release(tea.MouseLeft, 5, true)
 	require.False(t, handled)
 }
 

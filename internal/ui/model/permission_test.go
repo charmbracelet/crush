@@ -2,7 +2,9 @@ package model
 
 import (
 	"testing"
+	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -146,4 +148,44 @@ func TestPermissionRequestReplayKeepsDialog(t *testing.T) {
 	_, _ = u.Update(permissionEvent("perm-2"))
 	require.NotSame(t, dlg, u.dialog.Dialog(dialog.PermissionsID))
 	require.Len(t, notifier.sent, 2)
+}
+
+// grantingWorkspace records the permission requests the user allowed.
+type grantingWorkspace struct {
+	*testWorkspace
+	granted []string
+}
+
+func (w *grantingWorkspace) PermissionGrant(perm permission.PermissionRequest) bool {
+	w.granted = append(w.granted, perm.ID)
+	return true
+}
+
+// A permission button answers when a press on it is released over it, which
+// also drops the second press of a double click. Letting go elsewhere, or
+// releasing a press the grace period swallowed, answers nothing.
+func TestPermissionButtonsActOnRelease(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	ws := &grantingWorkspace{testWorkspace: &testWorkspace{cfg: &config.Config{}}}
+	u.com.Workspace = ws
+	u.dialog.OpenDialogWithGrace(dialog.NewPermissions(u.com, permission.PermissionRequest{ID: "p", ToolName: "bash"}))
+	allow := findPainted(t, u.View().Content, "Allow")
+	press := tea.MouseClickMsg{X: allow.X, Y: allow.Y, Button: tea.MouseLeft}
+	release := tea.MouseReleaseMsg{X: allow.X, Y: allow.Y, Button: tea.MouseLeft}
+
+	u.Update(press)
+	u.dialog.SetClock(func() time.Time { return time.Now().Add(time.Hour) })
+	u.Update(release)
+	require.Empty(t, ws.granted, "the grace period swallowed the press")
+
+	u.Update(press)
+	u.Update(tea.MouseReleaseMsg{X: 0, Y: 0, Button: tea.MouseLeft})
+	require.Empty(t, ws.granted, "letting go off the button pressed answers nothing")
+
+	u.Update(press)
+	u.Update(release)
+	require.Equal(t, []string{"p"}, ws.granted)
+	require.False(t, u.dialog.ContainsDialog(dialog.PermissionsID))
+	require.True(t, u.lastActivation.repeatedBy(press), "the release guards against a second press")
 }

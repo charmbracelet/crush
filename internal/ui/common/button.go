@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 )
@@ -110,6 +111,40 @@ func ButtonHitCompositor(sty *styles.Styles, opts []ButtonOpts, spacing string, 
 		}
 	}
 	return lipgloss.NewCompositor(layers...)
+}
+
+// ButtonPress is a left press held on one of a group of buttons. A button
+// acts only when the press that began on it is released over it too, so
+// sliding off before letting go cancels it.
+type ButtonPress struct {
+	held int // The button pressed, counted from 1; 0 for none.
+}
+
+// Press starts a press on button i, or on none when i is negative, and
+// reports whether it landed on a button.
+func (p *ButtonPress) Press(i int) bool {
+	p.held = max(i, -1) + 1
+	return p.held > 0
+}
+
+// Held reports whether a press is held on a button.
+func (p *ButtonPress) Held() bool { return p.held > 0 }
+
+// Release ends the press on a release of button over button i, or over
+// none when i is negative, and returns the button that acts: the one
+// pressed when i is that one, or -1. Only a left press is held, so the
+// release of another button leaves it held; one that names no button, as
+// older mouse encodings send for every button, ends it.
+func (p *ButtonPress) Release(button tea.MouseButton, i int) int {
+	if button != tea.MouseLeft && button != tea.MouseNone {
+		return -1
+	}
+	held := p.held - 1
+	p.held = 0
+	if i < 0 || i != held {
+		return -1
+	}
+	return i
 }
 
 // HitButtonIndex checks a compositor for a button hit and returns

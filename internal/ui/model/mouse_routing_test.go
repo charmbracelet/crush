@@ -65,7 +65,12 @@ func TestOnlyLeftClicksAct(t *testing.T) {
 			f.OnAnswer = func([]question.Answer) { answered = true }
 			u.activeInline = f
 			u.updateLayoutAndSize()
-			return u, findPainted(t, u.View().Content, "Yes"), func() bool { return answered }
+			at := findPainted(t, u.View().Content, "Yes")
+			return u, at, func() bool {
+				// The button acts on the release of a left press on it.
+				u.Update(tea.MouseReleaseMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
+				return answered
+			}
 		}, true},
 	} {
 		for _, button := range []tea.MouseButton{tea.MouseLeft, tea.MouseRight, tea.MouseMiddle} {
@@ -125,6 +130,7 @@ func TestDoubleClickGuardKeepsQuickClicksElsewhere(t *testing.T) {
 	alpha, bravo := findPainted(t, frame, "Alpha"), findPainted(t, frame, "Bravo")
 	for _, at := range []image.Point{alpha, alpha, bravo} {
 		u.Update(tea.MouseClickMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
+		u.Update(tea.MouseReleaseMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
 	}
 	u.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	require.Len(t, answers, 1)
@@ -222,14 +228,40 @@ func TestCompletionPopupTakesThePointer(t *testing.T) {
 
 	pick := tea.MouseClickMsg{X: rect.Min.X + 1, Y: rect.Min.Y + 2, Button: tea.MouseLeft}
 	u.Update(pick)
-	require.False(t, u.completionsOpen, "a click on an item picks it")
-	require.Equal(t, "file07.go", strings.TrimSpace(u.textarea.Value()))
+	u.Update(tea.MouseReleaseMsg{X: pick.X, Y: pick.Y + 1, Button: tea.MouseLeft})
+	require.True(t, u.completionsOpen, "letting go off the item pressed picks nothing")
+	u.Update(pick)
+	require.True(t, u.completionsOpen, "a press picks nothing yet")
 	offset := u.chat.list.Offset()
 	u.Update(tea.MouseMotionMsg{X: pick.X, Y: 0, Button: tea.MouseLeft})
-	require.Equal(t, offset, u.chat.list.Offset(), "dragging on from the pick scrolls nothing beneath")
+	require.Equal(t, offset, u.chat.list.Offset(), "dragging from the item scrolls nothing beneath")
 	u.Update(tea.MouseReleaseMsg(pick))
+	require.False(t, u.completionsOpen, "a click on an item picks it")
+	require.Equal(t, "file07.go", strings.TrimSpace(u.textarea.Value()))
 	u.Update(pick)
 	require.Equal(t, uiFocusEditor, u.focus, "the second press of a double click reaches nothing beneath")
+}
+
+// A press that only arms a question's button activates nothing, so after
+// sliding off it, a quick click on the button still answers.
+func TestQuickClickAfterSlidingOffAButtonActs(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.openBatchFormDialog(question.Request{Questions: []question.Question{
+		{ID: "q", Type: question.TypeYesNo, Text: "Proceed?"},
+	}})
+	form, ok := u.activeInline.(*dialog.QuestionForm)
+	require.True(t, ok)
+	answers := 0
+	form.OnAnswer = func([]question.Answer) { answers++ }
+	yes := findPainted(t, u.View().Content, "Yes")
+	press := tea.MouseClickMsg{X: yes.X, Y: yes.Y, Button: tea.MouseLeft}
+	u.Update(press)
+	u.Update(tea.MouseReleaseMsg{X: 0, Y: 0, Button: tea.MouseLeft})
+	require.Zero(t, answers, "sliding off answers nothing")
+	u.Update(press)
+	u.Update(tea.MouseReleaseMsg(press))
+	require.Equal(t, 1, answers, "a click right after answers")
 }
 
 func TestPillsTakeThePointer(t *testing.T) {
@@ -258,6 +290,10 @@ func TestPillsTakeThePointer(t *testing.T) {
 	u.Update(tea.MouseMotionMsg{X: 0, Y: 0})
 	require.Equal(t, pillNone, u.pillHover)
 
+	todo = findPainted(t, u.View().Content, "To-Do")
+	u.Update(tea.MouseClickMsg{X: todo.X, Y: todo.Y, Button: tea.MouseLeft})
+	u.Update(tea.MouseReleaseMsg{X: 0, Y: 0, Button: tea.MouseLeft})
+	require.False(t, u.pillsExpanded, "letting go off the pill opens nothing")
 	click("To-Do", 0)
 	require.True(t, u.pillsExpanded, "a pill opens its list")
 	require.Equal(t, pillSectionTodos, u.effectiveFocusedSection())
@@ -270,6 +306,80 @@ func TestPillsTakeThePointer(t *testing.T) {
 	require.True(t, u.pillsExpanded, "the hint opens the list")
 	click("ctrl+t", 1)
 	require.False(t, u.pillsExpanded, "and closes it")
+}
+
+// A press beneath the dialogs lets go of what it held once the window loses
+// focus or a dialog takes the pointer, because its release may never come.
+// No later release acts on the button it began on.
+func TestLostReleaseLetsGoOfButtons(t *testing.T) {
+	t.Parallel()
+	holders := []struct {
+		name string
+		// setup readies u and returns where the button is drawn, and a
+		// report of whether it acted.
+		setup func(t *testing.T, u *UI) (image.Point, func() bool)
+	}{
+		{"pill", func(t *testing.T, u *UI) (image.Point, func() bool) {
+			u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}}
+			u.session = &session.Session{ID: "s1", Todos: []session.Todo{{Content: "Refactor", Status: session.TodoStatusPending}}}
+			u.updateLayoutAndSize()
+			return findPainted(t, u.View().Content, "To-Do"), func() bool { return u.pillsExpanded }
+		}},
+		{"completion", func(t *testing.T, u *UI) (image.Point, func() bool) {
+			u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}}
+			u.focus = uiFocusEditor
+			u.completions = completions.New(u.com.Styles.Completions.Normal, u.com.Styles.Completions.Focused, u.com.Styles.Completions.Match)
+			u.completions.SetItems([]completions.FileCompletionValue{{Path: "file.go"}}, nil)
+			u.textarea.SetValue("@")
+			u.textarea.MoveToEnd()
+			u.completionsOpen, u.completionsStartIndex = true, 0
+			u.completionsPositionStart = image.Pt(5, 15)
+			rect, ok := u.completionsRect()
+			require.True(t, ok)
+			return image.Pt(rect.Min.X+1, rect.Max.Y-1), func() bool { return strings.Contains(u.textarea.Value(), "file.go") }
+		}},
+		{"inline button", func(t *testing.T, u *UI) (image.Point, func() bool) {
+			u.openBatchFormDialog(question.Request{Questions: []question.Question{
+				{ID: "q", Type: question.TypeYesNo, Text: "Proceed?"},
+			}})
+			form, ok := u.activeInline.(*dialog.QuestionForm)
+			require.True(t, ok)
+			answered := false
+			form.OnAnswer = func([]question.Answer) { answered = true }
+			return findPainted(t, u.View().Content, "Yes"), func() bool { return answered }
+		}},
+	}
+	interruptions := []struct {
+		name      string
+		interrupt func(u *UI, at image.Point)
+	}{
+		{"blur", func(u *UI, _ image.Point) { u.Update(tea.BlurMsg{}) }},
+		{"dialog", func(u *UI, at image.Point) {
+			u.dialog.OpenDialog(dialog.NewPermissions(u.com, permission.PermissionRequest{ToolName: "custom"}))
+			u.Update(tea.MouseMotionMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
+			u.dialog.CloseFrontDialog()
+		}},
+	}
+	for _, holder := range holders {
+		for _, interruption := range interruptions {
+			t.Run(holder.name+"/"+interruption.name, func(t *testing.T) {
+				t.Parallel()
+				u := newFrameTestUI(t)
+				at, acted := holder.setup(t, u)
+				press := tea.MouseClickMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft}
+				u.Update(press)
+				interruption.interrupt(u, at)
+				u.Update(tea.MouseReleaseMsg(press))
+				require.False(t, acted(), "the release acts on nothing")
+
+				u.Update(tea.FocusMsg{})
+				u.Update(focusedDrawMsg{report: u.focusReports})
+				u.Update(press)
+				u.Update(tea.MouseReleaseMsg(press))
+				require.True(t, acted(), "a click on it afterwards acts")
+			})
+		}
+	}
 }
 
 func TestInitializeButtonsTakeThePointer(t *testing.T) {
@@ -289,6 +399,12 @@ func TestInitializeButtonsTakeThePointer(t *testing.T) {
 			u.Update(tea.MouseMotionMsg{X: at.X, Y: at.Y})
 			require.NotEqual(t, frame, u.View().Content, "the button lights under the pointer")
 			_, cmd := u.Update(tea.MouseClickMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
+			require.Nil(t, cmd, "a press answers nothing yet")
+			_, cmd = u.Update(tea.MouseReleaseMsg{X: 0, Y: 0, Button: tea.MouseLeft})
+			require.Nil(t, cmd, "letting go off the button pressed answers nothing")
+			require.Equal(t, uiInitialize, u.state)
+			u.Update(tea.MouseClickMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
+			_, cmd = u.Update(tea.MouseReleaseMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
 			require.NotNil(t, cmd, "a click answers the prompt")
 			if button == "Nope" {
 				require.Equal(t, uiLanding, u.state)
@@ -313,6 +429,8 @@ func TestDetailsHintAndPanelTakeThePointer(t *testing.T) {
 	require.NotEqual(t, frame, u.View().Content, "the hint lights under the pointer")
 
 	u.Update(tea.MouseClickMsg{X: hint.X, Y: hint.Y, Button: tea.MouseLeft})
+	require.False(t, u.detailsOpen, "a press on the hint opens nothing yet")
+	u.Update(tea.MouseReleaseMsg{X: hint.X, Y: hint.Y, Button: tea.MouseLeft})
 	require.True(t, u.detailsOpen, "the hint opens the details")
 	require.Equal(t, hint, findPainted(t, u.View().Content, "ctrl+d close"))
 	panel := u.detailsPanel

@@ -125,14 +125,23 @@ func (mgr *Manager) RefreshTools(ctx context.Context, name string) error {
 }
 
 func getTools(ctx context.Context, session *ClientSession) ([]*Tool, error) {
-	// Always call ListTools to get the actual available tools.
+	// Always list tools to get the actual available tools.
 	// The InitializeResult Capabilities.Tools field may be an empty object {},
 	// which is valid per MCP spec, but we still need to call ListTools to discover tools.
-	result, err := session.ListTools(ctx, &mcp.ListToolsParams{})
-	if err != nil {
-		return nil, err
+	return collect(session.Tools(ctx, nil))
+}
+
+// collect drains a paginated list iterator, so servers that split
+// tools/list, prompts/list or resources/list across pages are read in full.
+func collect[T any](seq iter.Seq2[*T, error]) ([]*T, error) {
+	var items []*T
+	for item, err := range seq {
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
 	}
-	return result.Tools, nil
+	return items, nil
 }
 
 // updateTools records a server's tools after allow/deny filtering and returns how many remain.

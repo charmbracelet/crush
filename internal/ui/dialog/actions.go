@@ -321,6 +321,14 @@ type ActionCmd struct {
 	Cmd tea.Cmd
 }
 
+// ActionHighlight carries the command to run after a click that only
+// highlighted a row, such as loading the row's preview. Unlike [ActionCmd],
+// it acts on nothing, so the second click of a double click still reaches
+// the row.
+type ActionHighlight struct {
+	Cmd tea.Cmd
+}
+
 // ActionFilePickerSelected is a message indicating a file has been selected in
 // the file picker dialog.
 type ActionFilePickerSelected struct {

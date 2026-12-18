@@ -244,7 +244,7 @@ func TestFilePickerPointer(t *testing.T) {
 	drawFits(t, fp, 100, 40)
 	require.Zero(t, fp.pointer.lit, "the highlighted row is not lit")
 
-	click("img01.png")
+	require.False(t, Activates(click("img01.png")), "a click that highlights leaves the second click of a double click to the picker")
 	require.Equal(t, filepath.Join(dir, "img01.png"), fp.fp.HighlightedPath())
 	lines = drawFits(t, fp, 100, 40)
 	require.Equal(t, ActionFilePickerSelected{Path: filepath.Join(dir, "img01.png")}, click("img01.png"))

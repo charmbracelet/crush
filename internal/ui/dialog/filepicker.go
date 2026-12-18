@@ -211,6 +211,9 @@ func (f *FilePicker) HandleMsg(msg tea.Msg) Action {
 	if didSelect, path := f.fp.DidSelectFile(msg); didSelect {
 		return ActionFilePickerSelected{Path: path}
 	}
+	if _, ok := msg.(tea.MouseClickMsg); ok {
+		return ActionHighlight{tea.Batch(cmds...)}
+	}
 
 	return ActionCmd{tea.Batch(cmds...)}
 }

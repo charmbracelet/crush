@@ -3058,6 +3058,10 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		if msg.Cmd != nil {
 			cmds = append(cmds, msg.Cmd)
 		}
+	case dialog.ActionHighlight:
+		if msg.Cmd != nil {
+			cmds = append(cmds, msg.Cmd)
+		}
 
 	// Terminals dialog messages.
 	case dialog.ActionOpenTerminal:

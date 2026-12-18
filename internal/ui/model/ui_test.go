@@ -23,6 +23,7 @@ import (
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/ui/attachments"
@@ -359,6 +360,8 @@ type testWorkspace struct {
 	confirmCalls []string
 	discardCalls []string
 }
+
+func (*testWorkspace) AgentListCronTasks(string) []scheduler.Task { return nil }
 
 func (w *testWorkspace) Config() *config.Config {
 	return w.cfg

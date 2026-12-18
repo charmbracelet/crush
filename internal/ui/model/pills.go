@@ -2,11 +2,15 @@ package model
 
 import (
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"charm.land/x/nerdfont"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/keyhint"
@@ -29,6 +33,7 @@ type pillSection int
 const (
 	pillSectionTodos pillSection = iota
 	pillSectionQueue
+	pillSectionCron
 )
 
 // hasIncompleteTodos returns true if there are any non-completed todos.
@@ -169,6 +174,68 @@ func singleLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+// cronPill renders the scheduled-task count pill. Its glyph matches the
+// one-shot marker in the chat tool-call bodies and the scheduled list:
+// the Nerd Font stopwatch where the terminal renders Nerd Font glyphs,
+// and the geometric glyph elsewhere.
+func cronPill(tasks []scheduler.Task, t *styles.Styles) string {
+	if len(tasks) == 0 {
+		return ""
+	}
+	icon := t.Pills.QueueLabel.Render(nerdfont.Glyph(styles.CronOneShotNerdIcon, styles.CronOneShotIcon))
+	label := t.Pills.QueueLabel.Render(fmt.Sprintf("%d Scheduled", len(tasks)))
+	content := fmt.Sprintf("%s %s", icon, label)
+	return t.Pills.Focused.Render(content)
+}
+
+// cronList renders the expanded scheduled-task list. Each item's prefix
+// glyph distinguishes recurring (↻) from one-shot (◓) tasks so the
+// recurrence state is legible at a glance without expanding the full
+// tool-call body.
+func cronList(tasks []scheduler.Task, t *styles.Styles) string {
+	if len(tasks) == 0 {
+		return ""
+	}
+
+	var lines []string
+	for _, task := range tasks {
+		nextRun := task.NextRunAt.Local().Format("15:04")
+		if task.NextRunAt.Local().Day() != time.Now().Local().Day() {
+			nextRun = task.NextRunAt.Local().Format("Jan 2 15:04")
+		}
+		prompt := task.Prompt
+		if ansi.StringWidth(prompt) > maxQueueDisplayLength {
+			prompt = ansi.Truncate(prompt, maxQueueDisplayLength-1, "…")
+		}
+		// The glyph leads the row in the ID's color, and keeps scheduled
+		// items distinct from the queued-prompt list above. The time stays
+		// brighter than the ID so the row reads glyph, ID, when, what.
+		text := fmt.Sprintf("%s %s %s %s",
+			cronItemPrefix(task, t),
+			t.Tool.CronTaskID.Render(task.ID),
+			t.Tool.CronNextRun.Render(nextRun),
+			t.Pills.QueueItemText.Render(prompt),
+		)
+		lines = append(lines, text)
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// cronItemPrefix returns the glyph prefix for a scheduled-task list
+// item: ↻ for recurring, ◓ for one-shot.
+func cronItemPrefix(task scheduler.Task, t *styles.Styles) string {
+	// Neither prefix style carries a SetString, so the glyph has to be
+	// passed in. Rendering with no argument styles the empty string and
+	// the row loses its prefix entirely.
+	if task.Recurring {
+		return t.Tool.CronTaskID.Render(styles.CronRecurringIcon)
+	}
+	// The one-shot glyph is the Nerd Font stopwatch where the terminal
+	// renders Nerd Font glyphs, and the geometric glyph otherwise.
+	return t.Tool.CronTaskID.Render(nerdfont.Glyph(styles.CronOneShotNerdIcon, styles.CronOneShotIcon))
+}
+
 // pillsHeightReasonableTerminalHeight is the minimum terminal height at which
 // we auto-expand pills when there are incomplete todos.
 const pillsHeightReasonableTerminalHeight = 40
@@ -185,7 +252,7 @@ func (m *UI) autoExpandPillsIfReasonable() tea.Cmd {
 	if m.height < pillsHeightReasonableTerminalHeight {
 		return nil
 	}
-	hasPills := hasIncompleteTodos(m.session.Todos) || m.promptQueue.Shown() > 0
+	hasPills := hasIncompleteTodos(m.session.Todos) || m.promptQueue.Shown() > 0 || len(m.cronTasks) > 0
 	if !hasPills {
 		return nil
 	}
@@ -197,11 +264,7 @@ func (m *UI) autoExpandPillsIfReasonable() tea.Cmd {
 	}
 	m.pillsExpanded = true
 	m.pillsAutoExpanded = true
-	if hasIncompleteTodos(m.session.Todos) {
-		m.focusedPillSection = pillSectionTodos
-	} else {
-		m.focusedPillSection = pillSectionQueue
-	}
+	m.focusFirstPillSection()
 	m.updateLayoutAndSize()
 	if m.chat.Follow() {
 		m.chat.ScrollToBottom()
@@ -214,17 +277,13 @@ func (m *UI) togglePillsExpanded() tea.Cmd {
 	if !m.hasSession() {
 		return nil
 	}
-	hasPills := hasIncompleteTodos(m.session.Todos) || m.promptQueue.Shown() > 0
+	hasPills := hasIncompleteTodos(m.session.Todos) || m.promptQueue.Shown() > 0 || len(m.cronTasks) > 0
 	if !hasPills {
 		return nil
 	}
 	m.pillsExpanded = !m.pillsExpanded
 	if m.pillsExpanded {
-		if hasIncompleteTodos(m.session.Todos) {
-			m.focusedPillSection = pillSectionTodos
-		} else {
-			m.focusedPillSection = pillSectionQueue
-		}
+		m.focusFirstPillSection()
 	}
 	m.updateLayoutAndSize()
 
@@ -238,52 +297,66 @@ func (m *UI) togglePillsExpanded() tea.Cmd {
 	return nil
 }
 
-// switchPillSection changes focus between todo and queue sections.
+// focusFirstPillSection points the panel's focus at the first section
+// that has content, in display order: todos, queued prompts, then
+// scheduled tasks.
+func (m *UI) focusFirstPillSection() {
+	if sections := m.pillSectionsWithContent(); len(sections) > 0 {
+		m.focusedPillSection = sections[0]
+	}
+}
+
+// pillSectionsWithContent lists the pill sections that currently have
+// something to show, in display order.
+func (m *UI) pillSectionsWithContent() []pillSection {
+	var sections []pillSection
+	if hasIncompleteTodos(m.session.Todos) {
+		sections = append(sections, pillSectionTodos)
+	}
+	if m.promptQueue.Shown() > 0 {
+		sections = append(sections, pillSectionQueue)
+	}
+	if len(m.cronTasks) > 0 {
+		sections = append(sections, pillSectionCron)
+	}
+	return sections
+}
+
+// switchPillSection moves focus between the pill sections that have
+// content (todos, queued prompts, scheduled tasks) in display order.
 func (m *UI) switchPillSection(dir int) tea.Cmd {
 	if !m.pillsExpanded || !m.hasSession() {
 		return nil
 	}
-	hasIncompleteTodos := hasIncompleteTodos(m.session.Todos)
-	hasQueue := m.promptQueue.Shown() > 0
-
-	if dir < 0 && m.focusedPillSection == pillSectionQueue && hasIncompleteTodos {
-		m.focusedPillSection = pillSectionTodos
-		m.updateLayoutAndSize()
+	sections := m.pillSectionsWithContent()
+	if len(sections) < 2 {
 		return nil
 	}
-	if dir > 0 && m.focusedPillSection == pillSectionTodos && hasQueue {
-		m.focusedPillSection = pillSectionQueue
-		m.updateLayoutAndSize()
-		return nil
+	idx := slices.Index(sections, m.focusedPillSection)
+	if idx < 0 {
+		m.focusedPillSection = sections[0]
+	} else {
+		m.focusedPillSection = sections[(idx+len(sections)+dir)%len(sections)]
 	}
+	m.updateLayoutAndSize()
 	return nil
 }
 
-// effectiveFocusedSection returns the pill section that should be treated as
-// focused for rendering. The stored focusedPillSection can go stale when its
-// section loses all content (for example todos complete while the panel is open,
-// or it defaults to todos before any todos exist). In that case we fall through
-// to whichever section still has content so the expanded list stays populated.
+// effectiveFocusedSection returns the pill section that should be treated
+// as focused for rendering. The stored focusedPillSection can go stale when
+// its section loses all content (for example todos complete while the panel
+// is open, or it defaults to todos before any todos exist). In that case we
+// fall through to whichever section still has content so the expanded list
+// stays populated.
 func (m *UI) effectiveFocusedSection() pillSection {
-	hasIncomplete := hasIncompleteTodos(m.session.Todos)
-	hasQueue := m.promptQueue.Shown() > 0
-	switch m.focusedPillSection {
-	case pillSectionQueue:
-		if hasQueue {
-			return pillSectionQueue
-		}
-		if hasIncomplete {
-			return pillSectionTodos
-		}
-	default: // pillSectionTodos
-		if hasIncomplete {
-			return pillSectionTodos
-		}
-		if hasQueue {
-			return pillSectionQueue
-		}
+	sections := m.pillSectionsWithContent()
+	if len(sections) == 0 {
+		return m.focusedPillSection
 	}
-	return m.focusedPillSection
+	if slices.Contains(sections, m.focusedPillSection) {
+		return m.focusedPillSection
+	}
+	return sections[0]
 }
 
 // pillsAttachmentGap reports whether the open list needs a blank row above
@@ -339,7 +412,8 @@ func (m *UI) pillsAreaHeight() int {
 	}
 	hasIncomplete := hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue.Shown() > 0
-	hasPills := hasIncomplete || hasQueue
+	hasCron := len(m.cronTasks) > 0
+	hasPills := hasIncomplete || hasQueue || hasCron
 	if !hasPills {
 		return 0
 	}
@@ -354,6 +428,10 @@ func (m *UI) pillsAreaHeight() int {
 		case pillSectionQueue:
 			if hasQueue {
 				pillsAreaHeight += m.promptQueue.Shown()
+			}
+		case pillSectionCron:
+			if hasCron {
+				pillsAreaHeight += len(m.cronTasks)
 			}
 		}
 		if m.pillsAttachmentGap() {
@@ -408,14 +486,16 @@ func (m *UI) renderPills() {
 
 	hasIncomplete := hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue.Shown() > 0
+	hasCron := len(m.cronTasks) > 0
 
-	if !hasIncomplete && !hasQueue {
+	if !hasIncomplete && !hasQueue && !hasCron {
 		return
 	}
 
 	effective := m.effectiveFocusedSection()
 	todosFocused := m.pillsExpanded && effective == pillSectionTodos
 	queueFocused := m.pillsExpanded && effective == pillSectionQueue
+	cronFocused := m.pillsExpanded && effective == pillSectionCron
 
 	inProgressIcon := t.Tool.TodoInProgressIcon.Render(styles.SpinnerIcon)
 	if m.todoIsSpinning {
@@ -439,12 +519,17 @@ func (m *UI) renderPills() {
 	var pills []string
 	if hasIncomplete {
 		todoWidth := contentWidth - lipgloss.Width(queue) - lipgloss.Width(helpHint) - 1
-		pills = append(pills, todoPill(m.session.Todos, inProgressIcon, m.pillsExpanded, t, todoWidth))
+		pills = append(pills, todoPill(m.session.Todos, inProgressIcon, todosFocused, t, todoWidth))
 	}
 	if hasQueue {
 		pills = append(pills, queue)
 	}
+	if hasCron {
+		pills = append(pills, cronPill(m.cronTasks, t))
+	}
 
+	// The expanded panel shows the focused section's list; ←/→ switches
+	// between the sections that have content.
 	var expandedList string
 	if m.pillsExpanded {
 		if todosFocused && hasIncomplete {
@@ -456,6 +541,8 @@ func (m *UI) renderPills() {
 			if items := m.promptQueue.Items(); len(items) > 0 {
 				expandedList = queueList(items, t, contentWidth)
 			}
+		} else if cronFocused && hasCron {
+			expandedList = cronList(m.cronTasks, t)
 		}
 	}
 

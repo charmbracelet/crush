@@ -10,6 +10,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/workspace"
@@ -20,6 +21,8 @@ type channelsTestWorkspace struct {
 	workspace.Workspace
 	cfg *config.Config
 }
+
+func (*channelsTestWorkspace) AgentListCronTasks(string) []scheduler.Task { return nil }
 
 func (w *channelsTestWorkspace) Config() *config.Config { return w.cfg }
 

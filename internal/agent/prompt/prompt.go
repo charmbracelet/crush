@@ -31,6 +31,8 @@ type Prompt struct {
 	workingDir string
 	canWrite   bool
 	toolNames  []string
+	// scheduling is set by WithScheduling.
+	scheduling bool
 
 	// needsGitStatus reports whether the template mentions GitStatus.
 	// Collecting it spawns git twice, and prompts such as the task
@@ -51,6 +53,7 @@ type PromptDat struct {
 	IsGitRepo          bool
 	Platform           string
 	Date               string
+	Time               string
 	GitStatus          string
 	ContextFiles       []ContextFile
 	GlobalContextFiles []ContextFile
@@ -59,6 +62,8 @@ type PromptDat struct {
 	// ToolNames are the tools the agent is actually given, which is not
 	// always its whole configured set: some tools depend on the run mode.
 	ToolNames []string
+	// Scheduling turns on the template's scheduling guidance.
+	Scheduling bool
 }
 
 // HasTool reports whether the agent is given the named tool.
@@ -126,6 +131,18 @@ func WithSkillOverrides(disabled, enabled func(ctx context.Context) []string) Op
 			}
 			return d, e
 		}
+	}
+}
+
+// WithScheduling enables the template's scheduling guidance, which tells the
+// model to reach for the cron_create / cron_list / cron_delete tools instead of
+// bash sleep loops. Guidance follows the tool: callers that build a coder
+// prompt without registering the cron tools — the agent package's own tests
+// among them — leave it off, so the model is never pointed at a tool it does
+// not have.
+func WithScheduling() Option {
+	return func(p *Prompt) {
+		p.scheduling = true
 	}
 }
 
@@ -287,12 +304,14 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 		IsGitRepo:     isGit,
 		Platform:      platform,
 		Date:          p.now().Format("1/2/2006"),
+		Time:          p.now().Format("3:04:05 PM MST"),
 		AvailSkillXML: availSkillXML,
 		CanWrite:      p.canWrite,
 		ToolNames:     p.toolNames,
 
 		ContextFiles:       loadContextFiles(cfg.Options.ContextPaths, store),
 		GlobalContextFiles: loadContextFiles(cfg.Options.GlobalContextPaths, store),
+		Scheduling:         p.scheduling,
 	}
 	if isGit && p.needsGitStatus {
 		var err error

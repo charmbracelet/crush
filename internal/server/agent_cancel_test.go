@@ -20,6 +20,7 @@ import (
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -92,6 +93,7 @@ func (s *runCoordinator) SummarizePreview(context.Context, string, string) (comp
 	return compaction.Preview{}, nil
 }
 
+func (s *runCoordinator) ListCronTasks(string) []scheduler.Task { return nil }
 func (s *runCoordinator) ConfirmSummarize(context.Context, string, compaction.Preview) error {
 	return nil
 }

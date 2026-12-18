@@ -5,6 +5,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -18,6 +19,8 @@ import (
 type prismWorkspace struct {
 	workspace.Workspace
 }
+
+func (*prismWorkspace) AgentListCronTasks(string) []scheduler.Task { return nil }
 
 func (w *prismWorkspace) Config() *config.Config { return &config.Config{} }
 func (w *prismWorkspace) WorkingDir() string     { return "/" }

@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/util"
@@ -32,6 +33,8 @@ type channelWorkspace struct {
 	runCalls     []channelRun
 	runErr       error
 }
+
+func (*channelWorkspace) AgentListCronTasks(string) []scheduler.Task { return nil }
 
 type channelRun struct {
 	channel   string

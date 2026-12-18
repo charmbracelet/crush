@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -21,6 +22,8 @@ type sessionMouseWorkspace struct {
 	workspace.Workspace
 	sessions []session.Session
 }
+
+func (*sessionMouseWorkspace) AgentListCronTasks(string) []scheduler.Task { return nil }
 
 func (w *sessionMouseWorkspace) ListSessions(context.Context) ([]session.Session, error) {
 	return w.sessions, nil

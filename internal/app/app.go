@@ -915,6 +915,9 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 		Ledger:       app.Ledger,
 		SessionRoots: app.SessionRoots,
 		ShellEnv:     app.shellEnv,
+		// Only interactive surfaces (the TUI, the server) fire scheduled
+		// tasks; headless runs must not take the ownership lock.
+		EnableScheduler: interactive,
 	})
 	if err != nil {
 		slog.Error("Failed to create coder agent", "err", err)
@@ -928,6 +931,16 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 	if interactive && app.config.Config().Options.StartsInPlanMode() {
 		if err := coord.SetMainAgent(config.AgentPlan); err != nil {
 			slog.Warn("Failed to start in plan mode", "error", err)
+		}
+	}
+	// A coordinator being replaced (an interactive upgrade of a headless
+	// one) would otherwise keep its cron scheduler goroutine running and
+	// hold the scheduled-tasks ownership lock until process exit, so the
+	// replacement could never take over firing. The new coordinator
+	// retries the lock, so firing resumes once the old one is closed.
+	if app.AgentCoordinator != nil {
+		if closer, ok := app.AgentCoordinator.(interface{ Close() }); ok {
+			closer.Close()
 		}
 	}
 	app.AgentCoordinator = coord

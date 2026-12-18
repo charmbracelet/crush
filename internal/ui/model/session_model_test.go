@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/stretchr/testify/require"
 )
@@ -16,6 +17,8 @@ type saveModelWorkspace struct {
 	calls  []string
 	pinErr error
 }
+
+func (*saveModelWorkspace) AgentListCronTasks(string) []scheduler.Task { return nil }
 
 func (w *saveModelWorkspace) SetSessionModel(_ context.Context, sessionID string, _ config.SelectedModel) error {
 	w.calls = append(w.calls, "pin:"+sessionID)

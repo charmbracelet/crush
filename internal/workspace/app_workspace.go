@@ -25,6 +25,7 @@ import (
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/redact"
+	"github.com/charmbracelet/crush/internal/scheduler"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/skills"
@@ -252,6 +253,13 @@ func (w *AppWorkspace) AgentSetMain(agentID string) error {
 		return errors.New("agent coordinator not initialized")
 	}
 	return w.app.Agent().SetMainAgent(agentID)
+}
+
+func (w *AppWorkspace) AgentListCronTasks(sessionID string) []scheduler.Task {
+	if w.app.Agent() == nil {
+		return nil
+	}
+	return w.app.Agent().ListCronTasks(sessionID)
 }
 
 func (w *AppWorkspace) AgentSummarizePreview(ctx context.Context, sessionID, instructions string) (compaction.Preview, error) {

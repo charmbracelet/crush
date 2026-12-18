@@ -798,9 +798,11 @@ func (dv *DiffView) hightlightCode(source string, bgColor color.Color) string {
 // createSyntaxCacheKey creates a cache key from source content and background color.
 // We use a simple hash to keep memory usage reasonable.
 func (dv *DiffView) createSyntaxCacheKey(source string, bgColor color.Color) string {
-	// Convert color to string representation
-	r, g, b, a := bgColor.RGBA()
-	colorStr := fmt.Sprintf("%d,%d,%d,%d", r, g, b, a)
+	colorStr := "none"
+	if _, isNoColor := bgColor.(lipgloss.NoColor); bgColor != nil && !isNoColor {
+		r, g, b, a := bgColor.RGBA()
+		colorStr = fmt.Sprintf("%d,%d,%d,%d", r, g, b, a)
+	}
 
 	// Create a hash of the content + color to use as cache key
 	h := xxh3.New()

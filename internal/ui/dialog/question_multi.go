@@ -154,19 +154,16 @@ func (d *MultiChoice) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 	return d.handlePaste(msg)
 }
 
-// HandleMouseClick checks if the click landed on a choice item and
-// toggles it, or focuses the fill-in. Returns done=false since
-// multi-choice requires explicit submission.
-func (d *MultiChoice) HandleMouseClick(x, y int) (bool, bool) {
-	idx, ok := d.clickedItem(x, y)
-	if !ok {
+// HandleButtonRelease toggles the choice a press on it is released over.
+// Returns done=false since multi-choice requires explicit submission.
+func (d *MultiChoice) HandleButtonRelease(x, y int) (bool, bool) {
+	idx := d.releaseItem(x, y)
+	if idx < 0 {
 		return false, false
 	}
-	if idx < len(d.Request.Choices) {
-		d.selected[idx] = !d.selected[idx]
-		if !d.selected[idx] {
-			delete(d.selected, idx)
-		}
+	d.selected[idx] = !d.selected[idx]
+	if !d.selected[idx] {
+		delete(d.selected, idx)
 	}
 	return false, true
 }

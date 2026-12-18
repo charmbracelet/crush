@@ -236,10 +236,11 @@ func lightRow(s string, n int, st lipgloss.Style) string {
 type titleRadios struct {
 	// cols are each option's columns in the radios as last rendered, width
 	// columns in all, and spans each option on the screen as last drawn.
-	cols  [][2]int
-	width int
-	spans []image.Rectangle
-	x, y  int // where the pointer last was
+	cols    [][2]int
+	width   int
+	spans   []image.Rectangle
+	x, y    int // where the pointer last was
+	pressed common.ButtonPress
 }
 
 // render joins the options' views with sep, the one under the pointer lit
@@ -307,10 +308,16 @@ func (r *titleRadios) hover(x, y, picked int) bool {
 	return r.lit(picked) != was
 }
 
-// clicked returns the option msg is a left click on, or -1.
+// clicked follows a press or release of the pointer, and returns the
+// option msg picks, or -1: one a left press on it is released over.
 func (r *titleRadios) clicked(msg tea.Msg) int {
-	if c, ok := msg.(tea.MouseClickMsg); ok && c.Button == tea.MouseLeft {
-		return r.at(c.X, c.Y)
+	switch msg := msg.(type) {
+	case tea.MouseClickMsg:
+		if msg.Button == tea.MouseLeft {
+			r.pressed.Press(r.at(msg.X, msg.Y))
+		}
+	case tea.MouseReleaseMsg:
+		return r.pressed.Release(msg.Button, r.at(msg.X, msg.Y))
 	}
 	return -1
 }

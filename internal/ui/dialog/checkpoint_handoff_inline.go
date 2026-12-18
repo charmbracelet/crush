@@ -42,6 +42,7 @@ type CheckpointHandoffInline struct {
 	buttonsArea image.Rectangle
 	hoverX      int
 	hoverY      int
+	pressed     common.ButtonPress
 	pendingCmd  tea.Cmd
 
 	// OnKeep adopts the staged checkpoint.
@@ -226,13 +227,22 @@ func (c *CheckpointHandoffInline) PendingCmd() tea.Cmd { return c.pendingCmd }
 // SetHover implements MouseClickableEditor.
 func (c *CheckpointHandoffInline) SetHover(x, y int) { c.hoverX, c.hoverY = x, y }
 
-// HandleMouseClick implements MouseClickableEditor. Keep and discard answer
-// the prompt; redo opens the notes editor, as its key does.
-func (c *CheckpointHandoffInline) HandleMouseClick(x, y int) (bool, bool) {
+// HandleMouseClick implements MouseClickableEditor: a press on a button
+// acts once [CheckpointHandoffInline.HandleButtonRelease] releases it.
+func (c *CheckpointHandoffInline) HandleMouseClick(x, y int) PressResult {
+	if c.editing {
+		return PressMissed
+	}
+	return pressButton(&c.pressed, c.hitButton(x, y))
+}
+
+// HandleButtonRelease implements MouseClickableEditor. Keep and discard
+// answer the prompt; redo opens the notes editor, as its key does.
+func (c *CheckpointHandoffInline) HandleButtonRelease(x, y int) (bool, bool) {
 	if c.editing {
 		return false, false
 	}
-	switch idx := c.hitButton(x, y); idx {
+	switch idx := c.pressed.Release(tea.MouseLeft, c.hitButton(x, y)); idx {
 	case choiceKeep, choiceDiscard:
 		c.selectedChoice = idx
 		c.run(idx)

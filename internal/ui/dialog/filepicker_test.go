@@ -162,8 +162,8 @@ func TestFilePickerPreviewLoadsOnFirstOpen(t *testing.T) {
 }
 
 // TestFilePickerPreviewSurvivesPointer verifies pointer motion and release,
-// whose actions the UI discards, do not swallow the preview load: a later
-// message still schedules it.
+// which return no action, do not swallow the preview load: a later message
+// still schedules it.
 func TestFilePickerPreviewSurvivesPointer(t *testing.T) {
 	t.Parallel()
 

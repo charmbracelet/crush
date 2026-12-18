@@ -15,7 +15,8 @@ import (
 )
 
 // TestAuthLinkClicks verifies a sign-in link lights under the pointer and
-// a click on it opens it, but only while enter would open it too.
+// a click on it opens it once released over it, but only while enter would
+// open it too.
 func TestAuthLinkClicks(t *testing.T) {
 	t.Parallel()
 
@@ -72,9 +73,14 @@ func TestAuthLinkClicks(t *testing.T) {
 			require.Equal(t, tc.live, d.Hover(link.X, link.Y), "pointing at the link")
 			require.Equal(t, tc.live, lit(), "lit")
 
-			_, opens := d.HandleMsg(tea.MouseClickMsg{X: link.X, Y: link.Y, Button: tea.MouseLeft}).(ActionCmd)
+			require.Nil(t, d.HandleMsg(click(link.X, link.Y, tea.MouseLeft)), "a press opens nothing yet")
+			_, opens := d.HandleMsg(release(0, 0)).(ActionCmd)
+			require.False(t, opens, "letting go off the link opens nothing")
+			d.HandleMsg(click(link.X, link.Y, tea.MouseLeft))
+			_, opens = d.HandleMsg(release(link.X, link.Y)).(ActionCmd)
 			require.Equal(t, tc.live, opens, "click opens")
-			_, opens = d.HandleMsg(tea.MouseClickMsg{X: 0, Y: 0, Button: tea.MouseLeft}).(ActionCmd)
+			d.HandleMsg(click(0, 0, tea.MouseLeft))
+			_, opens = d.HandleMsg(release(0, 0)).(ActionCmd)
 			require.False(t, opens, "a click elsewhere opens nothing")
 
 			require.Equal(t, tc.live, d.Hover(0, 0), "leaving the link")

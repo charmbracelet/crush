@@ -64,8 +64,10 @@ type Completions struct {
 	// List component
 	list *list.FilterableList
 
-	// bar is the scrollbar beside the items when they do not all show.
-	bar common.ScrollBar
+	// bar is the scrollbar beside the items when they do not all show, and
+	// pressed the item a held press began on.
+	bar     common.ScrollBar
+	pressed common.ButtonPress
 
 	// Styling
 	normalStyle  lipgloss.Style
@@ -235,6 +237,7 @@ func (c *Completions) SetItems(files []FileCompletionValue, resources []Resource
 func (c *Completions) Close() {
 	c.open = false
 	c.bar = common.ScrollBar{}
+	c.pressed = common.ButtonPress{}
 }
 
 // Filter filters the completions with the given query.
@@ -473,35 +476,42 @@ func (c *Completions) Scrollbar(s *styles.Styles) string {
 }
 
 // Press handles a press of the left button at x, y of the popup: on the
-// scrollbar it grabs the thumb, and on an item it picks it as enter does,
-// returning what enter returns.
-func (c *Completions) Press(x, y int) tea.Msg {
+// scrollbar it grabs the thumb, and on an item it holds the press, which
+// picks the item once released over it.
+func (c *Completions) Press(x, y int) {
 	if c.onBar(x, y) {
 		c.scrollTo(c.bar.Press(y, c.top(), len(c.filtered), c.height))
-		return nil
+		return
 	}
-	if i := c.itemAt(x, y); i >= 0 {
-		c.list.SetSelected(i)
-		return c.selectCurrent(false)
-	}
-	return nil
+	c.pressed.Press(c.itemAt(x, y))
 }
 
-// Drag scrolls the items as the thumb dragged to row y of the popup moves,
-// and reports whether the thumb is being dragged.
+// Drag follows the pointer dragged to row y of the popup, scrolling the
+// items as the thumb moves, and reports whether a press on the popup holds
+// the pointer.
 func (c *Completions) Drag(y int) bool {
 	if !c.bar.Dragging() {
-		return false
+		return c.pressed.Held()
 	}
 	c.bar.Place(c.top(), len(c.filtered), c.height)
 	c.scrollTo(c.bar.Drag(y))
 	return true
 }
 
-// Release ends a drag of the thumb on a release of button at x, y of the
-// popup, and reports whether it ended one.
-func (c *Completions) Release(button tea.MouseButton, x, y int) bool {
-	return c.bar.Release(button, c.onBar(x, y))
+// Release ends a press on a release of button at x, y of the popup: it ends
+// a drag of the thumb, or picks the item the press began on if it is
+// released over it, returning what enter returns. It reports whether a
+// press on the popup held the pointer.
+func (c *Completions) Release(button tea.MouseButton, x, y int) (tea.Msg, bool) {
+	if c.bar.Release(button, c.onBar(x, y)) {
+		return nil, true
+	}
+	held := c.pressed.Held()
+	if i := c.pressed.Release(button, c.itemAt(x, y)); i >= 0 {
+		c.list.SetSelected(i)
+		return c.selectCurrent(false), true
+	}
+	return nil, held
 }
 
 // Hover follows the pointer moving to x, y of the popup with no button

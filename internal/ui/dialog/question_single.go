@@ -156,17 +156,14 @@ func (d *SingleChoice) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 	return d.handlePaste(msg)
 }
 
-// HandleMouseClick checks if the click landed on a choice item and
-// selects it. Does not advance — user can change their selection
-// before pressing Enter or clicking another option.
-func (d *SingleChoice) HandleMouseClick(x, y int) (bool, bool) {
-	idx, ok := d.clickedItem(x, y)
-	if !ok {
+// HandleButtonRelease selects the choice a press on it is released over.
+// Does not advance — user can change their selection before pressing
+// Enter or clicking another option.
+func (d *SingleChoice) HandleButtonRelease(x, y int) (bool, bool) {
+	if d.releaseItem(x, y) < 0 {
 		return false, false
 	}
-	if idx < len(d.Request.Choices) {
-		d.answer(d.respond())
-	}
+	d.answer(d.respond())
 	return false, true
 }
 

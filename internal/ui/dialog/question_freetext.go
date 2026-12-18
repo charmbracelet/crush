@@ -295,7 +295,7 @@ func (d *FreeText) SetFocused(focused bool) {
 func (d *FreeText) SetHover(x, y int) {}
 
 // HandleMouseClick is a no-op for free text questions.
-func (d *FreeText) HandleMouseClick(x, y int) (bool, bool) { return false, false }
+func (d *FreeText) HandleMouseClick(x, y int) PressResult { return PressMissed }
 
 // scrollBar implements [barScroller].
 func (d *FreeText) scrollBar() (*viewBar, int, int) { return &d.scrollbar, d.scrollOffset, d.lines }

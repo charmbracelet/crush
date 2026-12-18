@@ -32,7 +32,7 @@ type questionResponder interface {
 	SetFocused(focused bool)
 	Response() question.Answer
 	SetHover(x, y int)
-	HandleMouseClick(x, y int) (done bool, handled bool)
+	HandleMouseClick(x, y int) PressResult
 	// Editing reports whether a text input is actively being
 	// edited. While it is, form-level keys like [ and ] reach
 	// the input instead of switching tabs.
@@ -933,7 +933,7 @@ func (f *QuestionForm) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 // HandleMouseClick implements MouseClickableEditor. It checks if
 // the click landed on a tab and switches to it, or delegates to
 // the active component for content-area clicks.
-func (f *QuestionForm) HandleMouseClick(x, y int) (bool, bool) {
+func (f *QuestionForm) HandleMouseClick(x, y int) PressResult {
 	// Check tabs first.
 	if f.showTabs && f.compositor != nil {
 		hit := f.compositor.Hit(x, y)
@@ -943,32 +943,65 @@ func (f *QuestionForm) HandleMouseClick(x, y int) (bool, bool) {
 				if idx >= 0 && idx < len(f.labels) && idx != f.activeIdx {
 					f.switchTab(idx)
 				}
-				return false, true
+				return PressActed
 			}
 		}
 	}
 
-	// Delegate to active component.
+	// Delegate to active component. A press on a button or a choice
+	// only arms it, so the question keeps its answer until the release.
 	if f.isConfirmTab() && f.confirmComp != nil {
 		return f.confirmComp.HandleMouseClick(x, y)
 	}
 	if f.activeIdx < len(f.questions) {
-		done, handled := f.questions[f.activeIdx].HandleMouseClick(x, y)
-		if handled {
-			resp := f.questions[f.activeIdx].Response()
-			f.answers[f.activeIdx] = &resp
-			f.syncConfirmAnswers()
-			if done {
-				if f.activeIdx < len(f.labels)-1 {
-					f.switchTab(f.activeIdx + 1)
-					return false, true
-				} else if !f.hasConfirm {
-					f.submit()
-					return true, true
-				}
+		pressed := f.questions[f.activeIdx].HandleMouseClick(x, y)
+		if pressed == PressActed {
+			f.answered(false)
+		}
+		return pressed
+	}
+	return PressMissed
+}
+
+// buttonReleaser is a question with buttons or choices, which act on the
+// release of a press on them.
+type buttonReleaser interface {
+	HandleButtonRelease(x, y int) (done, handled bool)
+}
+
+// HandleButtonRelease implements [MouseClickableEditor]: the active
+// question's button a press on it is released over acts.
+func (f *QuestionForm) HandleButtonRelease(x, y int) (bool, bool) {
+	if f.isConfirmTab() && f.confirmComp != nil {
+		return f.confirmComp.HandleButtonRelease(x, y)
+	}
+	if f.activeIdx < len(f.questions) {
+		if b, ok := f.questions[f.activeIdx].(buttonReleaser); ok {
+			if done, handled := b.HandleButtonRelease(x, y); handled {
+				return f.answered(done), true
 			}
-			return false, true
 		}
 	}
 	return false, false
+}
+
+// answered keeps the active question's response as its answer after a
+// click, and once done moves on to the next tab or submits the form. It
+// reports whether the form is done.
+func (f *QuestionForm) answered(done bool) bool {
+	resp := f.questions[f.activeIdx].Response()
+	f.answers[f.activeIdx] = &resp
+	f.syncConfirmAnswers()
+	if !done {
+		return false
+	}
+	if f.activeIdx < len(f.labels)-1 {
+		f.switchTab(f.activeIdx + 1)
+		return false
+	}
+	if !f.hasConfirm {
+		f.submit()
+		return true
+	}
+	return false
 }

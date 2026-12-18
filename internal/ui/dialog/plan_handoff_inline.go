@@ -40,6 +40,7 @@ type PlanHandoffInline struct {
 	editorTextArea  image.Rectangle
 	editorScroll    int             // feedback rows scrolled above editorTextArea
 	buttonsArea     image.Rectangle // visible button rows from the last draw
+	pressed         common.ButtonPress
 	selectionAnchor planHandoffSelectionPoint
 	selectionHead   planHandoffSelectionPoint
 	selectionSet    bool
@@ -456,14 +457,23 @@ func (p *PlanHandoffInline) ShortHelp() []key.Binding {
 // SetHover implements MouseClickableEditor.
 func (p *PlanHandoffInline) SetHover(x, y int) { p.hoverX = x; p.hoverY = y }
 
-// HandleMouseClick implements MouseClickableEditor. Clicking "Start coding"
-// stores the confirm cmd via PendingCmd; clicking "Revise plan" opens the
-// feedback editor.
-func (p *PlanHandoffInline) HandleMouseClick(x, y int) (bool, bool) {
+// HandleMouseClick implements MouseClickableEditor: a press on a button
+// acts once [PlanHandoffInline.HandleButtonRelease] releases it.
+func (p *PlanHandoffInline) HandleMouseClick(x, y int) PressResult {
+	if p.editing {
+		return PressMissed
+	}
+	return pressButton(&p.pressed, p.hitButton(x, y))
+}
+
+// HandleButtonRelease implements MouseClickableEditor. Releasing "Start
+// coding" stores the confirm cmd via PendingCmd; releasing "Revise plan"
+// opens the feedback editor.
+func (p *PlanHandoffInline) HandleButtonRelease(x, y int) (bool, bool) {
 	if p.editing {
 		return false, false
 	}
-	switch idx := p.hitButton(x, y); idx {
+	switch idx := p.pressed.Release(tea.MouseLeft, p.hitButton(x, y)); idx {
 	case choiceStartCoding, choiceCodeYOLO:
 		p.selectedChoice = idx
 		p.runConfirm()

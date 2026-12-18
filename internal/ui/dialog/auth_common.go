@@ -297,8 +297,9 @@ func authDraw(scr uv.Screen, area uv.Rectangle, view string, cur *tea.Cursor, on
 // the dialog does: it finds the link where it was drawn and lights it
 // under the pointer.
 type authLink struct {
-	spans []image.Rectangle // the linked cells, a run per row
-	x, y  int               // where the pointer last was
+	spans   []image.Rectangle // the linked cells, a run per row
+	x, y    int               // where the pointer last was
+	pressed common.ButtonPress
 }
 
 // draw finds the linked cells in box on scr and lights them in st while
@@ -353,10 +354,27 @@ func (l *authLink) hover(x, y int) bool {
 	return l.on(x, y) != was
 }
 
-// clicked reports whether msg is a left click on the link.
+// clicked follows a press or release of the pointer, and reports whether
+// msg opens the link: a release on it that ends a left press on it.
 func (l *authLink) clicked(msg tea.Msg) bool {
-	c, ok := msg.(tea.MouseClickMsg)
-	return ok && c.Button == tea.MouseLeft && l.on(c.X, c.Y)
+	switch msg := msg.(type) {
+	case tea.MouseClickMsg:
+		if msg.Button == tea.MouseLeft {
+			l.pressed.Press(l.button(msg.X, msg.Y))
+		}
+	case tea.MouseReleaseMsg:
+		return l.pressed.Release(msg.Button, l.button(msg.X, msg.Y)) >= 0
+	}
+	return false
+}
+
+// button returns 0 when x, y is on the link, which is the only button, or
+// -1.
+func (l *authLink) button(x, y int) int {
+	if l.on(x, y) {
+		return 0
+	}
+	return -1
 }
 
 // authEscKey is esc in a sign-in dialog: it cancels while a sign-in is

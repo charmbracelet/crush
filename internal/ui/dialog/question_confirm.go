@@ -48,6 +48,7 @@ type ConfirmComponent struct {
 	buttonArea   image.Rectangle
 	hoverX       int
 	hoverY       int
+	pressed      common.ButtonPress
 
 	// OnConfirm is called when the user confirms.
 	OnConfirm func()
@@ -345,14 +346,17 @@ func (c *ConfirmComponent) Editing() bool { return false }
 // SetHover updates the hover position for button highlighting.
 func (c *ConfirmComponent) SetHover(x, y int) { c.hoverX = x; c.hoverY = y }
 
-// HandleMouseClick checks if the click landed on a button and
-// triggers the corresponding action. Returns done=true for Yup!,
-// done=false for Not yet (goes back to editing).
-func (c *ConfirmComponent) HandleMouseClick(x, y int) (bool, bool) {
-	if !image.Pt(x, y).In(c.buttonArea) {
-		return false, false
-	}
-	switch common.HitButtonIndex(c.compositor, x, y) {
+// HandleMouseClick takes a press on a button, which acts once it is
+// released there.
+func (c *ConfirmComponent) HandleMouseClick(x, y int) PressResult {
+	return pressButton(&c.pressed, c.buttonAt(x, y))
+}
+
+// HandleButtonRelease acts on the button a press on it is released over.
+// Returns done=true for Yup!, done=false for Not yet (goes back to
+// editing).
+func (c *ConfirmComponent) HandleButtonRelease(x, y int) (bool, bool) {
+	switch c.pressed.Release(tea.MouseLeft, c.buttonAt(x, y)) {
 	case 0: // Yup!
 		c.confirmYes = true
 		if c.OnConfirm != nil {
@@ -367,6 +371,14 @@ func (c *ConfirmComponent) HandleMouseClick(x, y int) (bool, bool) {
 		return false, true
 	}
 	return false, false
+}
+
+// buttonAt returns the index of the button drawn at x, y, or -1.
+func (c *ConfirmComponent) buttonAt(x, y int) int {
+	if !image.Pt(x, y).In(c.buttonArea) {
+		return -1
+	}
+	return common.HitButtonIndex(c.compositor, x, y)
 }
 
 // UpdateAnswers replaces the answer slice. Called by QuestionForm

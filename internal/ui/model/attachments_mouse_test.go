@@ -53,11 +53,11 @@ func TestAttachmentClickIgnoredWhileInlineEditorIsActive(t *testing.T) {
 		}},
 	})
 
-	_, _ = u.Update(tea.MouseClickMsg(tea.Mouse{
+	clickAttachments(u, tea.Mouse{
 		X:      u.layout.editor.Min.X + removeX,
 		Y:      u.layout.editor.Min.Y,
 		Button: uv.MouseLeft,
-	}))
+	})
 
 	require.Len(t, u.attachments.List(), 1)
 }
@@ -80,11 +80,11 @@ func TestAttachmentClickRequiresLeftMouseButton(t *testing.T) {
 			t.Parallel()
 
 			u, removeX := newAttachmentClickTestUI(t)
-			_, _ = u.Update(tea.MouseClickMsg(tea.Mouse{
+			clickAttachments(u, tea.Mouse{
 				X:      u.layout.editor.Min.X + removeX,
 				Y:      u.layout.editor.Min.Y,
 				Button: tt.button,
-			}))
+			})
 
 			require.Len(t, u.attachments.List(), tt.remaining)
 		})
@@ -100,19 +100,30 @@ func TestClickAfterActivationIsIgnoredBriefly(t *testing.T) {
 	u, removeX := newAttachmentClickTestUI(t)
 	require.True(t, u.attachments.Update(message.Attachment{FileName: "next.txt"}))
 	_ = u.attachments.Render(u.layout.editor.Dx())
-	click := tea.MouseClickMsg(tea.Mouse{
+	click := tea.Mouse{
 		X:      u.layout.editor.Min.X + removeX,
 		Y:      u.layout.editor.Min.Y,
 		Button: uv.MouseLeft,
-	})
+	}
 
-	_, _ = u.Update(click)
+	_, _ = u.Update(tea.MouseClickMsg(click))
+	_, _ = u.Update(tea.MouseReleaseMsg{X: click.X, Y: click.Y + 1, Button: uv.MouseLeft})
+	require.Len(t, u.attachments.List(), 2, "letting go off the chip removes nothing")
+
+	clickAttachments(u, click)
 	_ = u.attachments.Render(u.layout.editor.Dx())
-	_, _ = u.Update(click)
+	clickAttachments(u, click)
 	require.Len(t, u.attachments.List(), 1, "a double-click removes only the chip it started on")
 
 	u.lastActivation.at = time.Now().Add(-doubleClickThreshold)
 	_ = u.attachments.Render(u.layout.editor.Dx())
-	_, _ = u.Update(click)
+	clickAttachments(u, click)
 	require.Empty(t, u.attachments.List())
+}
+
+// clickAttachments presses and releases at mouse.
+func clickAttachments(u *UI, mouse tea.Mouse) tea.Cmd {
+	_, _ = u.Update(tea.MouseClickMsg(mouse))
+	_, cmd := u.Update(tea.MouseReleaseMsg(mouse))
+	return cmd
 }

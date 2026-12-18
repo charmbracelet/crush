@@ -27,7 +27,7 @@ type SingleChoice struct {
 func NewSingleChoice(sty *styles.Styles, req question.Question) *SingleChoice {
 	return &SingleChoice{
 		choiceList: newChoiceList(sty, req),
-		keyEnter:   key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "select")),
+		keyEnter:   questionSelectKey.Binding("select"),
 	}
 }
 
@@ -140,10 +140,10 @@ func numKeyBinding(n int) key.Binding {
 // ShortHelp returns key bindings for the status bar.
 func (d *SingleChoice) ShortHelp() []key.Binding {
 	if d.activeNoteKey != "" && d.noteEditor.Focused() {
-		return []key.Binding{backKey, key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "save note"))}
+		return []key.Binding{questionNoteCloseKey.Binding("back"), questionNoteSelectKey.Binding("save note")}
 	}
 	if d.isFillIn() && d.fillIn.Focused() {
-		return []key.Binding{d.navUp, d.keyEnter, backKey}
+		return []key.Binding{d.navUp, d.keyEnter, questionCloseKey.Binding("back")}
 	}
 	return []key.Binding{d.keyUp, d.keyDown, d.keyEnter, numKeyBinding(len(d.Request.Choices)), d.keyNote}
 }

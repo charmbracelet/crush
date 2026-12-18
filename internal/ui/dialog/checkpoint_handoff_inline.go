@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -88,6 +89,17 @@ type checkpointChoiceLayout struct {
 	height   int
 }
 
+var (
+	checkpointPrevChoiceKey = k.Keybind("checkpoint_handoff.prev_choice", "left", "h")
+	checkpointNextChoiceKey = k.Keybind("checkpoint_handoff.next_choice", "right", "l")
+	checkpointSelectKey     = k.Keybind("checkpoint_handoff.select", "enter")
+	checkpointNewlineKey    = k.Keybind("checkpoint_handoff.newline", "ctrl+j", "shift+enter", "alt+enter")
+	checkpointKeepKey       = k.Keybind("checkpoint_handoff.keep_changes", "k", "K")
+	checkpointDiscardKey    = k.Keybind("checkpoint_handoff.discard", "d", "D")
+	checkpointRedoKey       = k.Keybind("checkpoint_handoff.redo", "r", "R")
+	checkpointCloseKey      = k.Keybind("checkpoint_handoff.close", "esc", "alt+esc")
+)
+
 // NewCheckpointHandoffInline builds the prompt. Wire its callbacks before
 // setting it as the active inline editor.
 func NewCheckpointHandoffInline(com *common.Common) *CheckpointHandoffInline {
@@ -100,31 +112,13 @@ func NewCheckpointHandoffInline(com *common.Common) *CheckpointHandoffInline {
 		com:            com,
 		selectedChoice: choiceKeep,
 		editor:         editor,
-		keyLeftRight: key.NewBinding(
-			key.WithKeys("left", "right", "h", "l"),
-			key.WithHelp("←/→", "switch"),
-		),
-		keyEnter: key.NewBinding(
-			key.WithKeys("enter"),
-			key.WithHelp("enter", "confirm"),
-		),
-		keyNewline: key.NewBinding(
-			key.WithKeys("shift+enter", "ctrl+j"),
-			key.WithHelp("ctrl+j", "newline"),
-		),
-		keyKeep: key.NewBinding(
-			key.WithKeys("k", "K"),
-			key.WithHelp("k", "keep"),
-		),
-		keyDiscard: key.NewBinding(
-			key.WithKeys("d", "D"),
-			key.WithHelp("d", "discard"),
-		),
-		keyRedo: key.NewBinding(
-			key.WithKeys("r", "R"),
-			key.WithHelp("r", "redo with notes"),
-		),
-		keyClose: CloseKey,
+		keyLeftRight:   k.Join("switch", checkpointPrevChoiceKey, checkpointNextChoiceKey),
+		keyEnter:       checkpointSelectKey.Binding("confirm"),
+		keyNewline:     checkpointNewlineKey.Binding("newline"),
+		keyKeep:        checkpointKeepKey.Binding("keep"),
+		keyDiscard:     checkpointDiscardKey.Binding("discard"),
+		keyRedo:        checkpointRedoKey.Binding("redo with notes"),
+		keyClose:       checkpointCloseKey.Binding("exit"),
 	}
 }
 
@@ -180,7 +174,7 @@ func (c *CheckpointHandoffInline) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd)
 		return false, c.startEditing()
 	case key.Matches(msg, c.keyLeftRight):
 		delta := 1
-		if msg.String() == "left" || msg.String() == "h" {
+		if checkpointPrevChoiceKey.Matches(msg) {
 			delta = checkpointChoiceCount - 1
 		}
 		c.selectedChoice = (c.selectedChoice + delta) % checkpointChoiceCount

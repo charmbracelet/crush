@@ -210,10 +210,10 @@ func renderHeaderDetails(
 		parts = append(parts, quota)
 	}
 
-	const keystroke = "ctrl+d"
+	keystroke := detailsKey.Help()
 	keystrokeLabel := keyhint.Label(keystroke)
 	switch {
-	case !detailsToggle:
+	case !detailsToggle || keystroke == "":
 	case detailsOpen:
 		parts = append(parts, t.Header.Keystroke.Render(keystrokeLabel)+t.Header.KeystrokeTip.Render(" close"))
 	default:

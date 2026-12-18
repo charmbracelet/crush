@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/pkg/browser"
 
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/ui/keyhint"
 )
@@ -39,32 +40,31 @@ type authKeyMap struct {
 	Submit   key.Binding
 }
 
+var (
+	loginSelectKey = k.Keybind("login.select", "enter")
+	loginQuitKey   = k.Keybind("login.quit", "ctrl+c")
+	loginCloseKey  = k.Keybind("login.close", "esc", "alt+esc")
+)
+
 // defaultAuthKeybinds returns the default key bindings for the OAuth TUI.
 func defaultAuthKeybinds() authKeyMap {
+	cancel := k.Join("cancel", loginQuitKey, loginCloseKey)
+	cancel.SetHelp(loginQuitKey.Help(), "cancel")
 	return authKeyMap{
-		Continue: key.NewBinding(
-			key.WithKeys("enter"),
-			key.WithHelp("enter", "continue"),
-		),
-		Cancel: key.NewBinding(
-			key.WithKeys("ctrl+c", "esc"),
-			key.WithHelp("ctrl+c", "cancel"),
-		),
-		Submit: key.NewBinding(
-			key.WithKeys("enter"),
-			key.WithHelp("enter", "submit code"),
-		),
+		Continue: loginSelectKey.Binding("continue"),
+		Cancel:   cancel,
+		Submit:   loginSelectKey.Binding("submit code"),
 	}
 }
 
 // ShortHelp returns the key bindings for the short help screen.
-func (k authKeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Continue, k.Submit, k.Cancel}
+func (km authKeyMap) ShortHelp() []key.Binding {
+	return []key.Binding{km.Continue, km.Submit, km.Cancel}
 }
 
 // FullHelp returns the key bindings for the full help screen.
-func (k authKeyMap) FullHelp() [][]key.Binding {
-	return [][]key.Binding{{k.Continue, k.Submit, k.Cancel}}
+func (km authKeyMap) FullHelp() [][]key.Binding {
+	return [][]key.Binding{{km.Continue, km.Submit, km.Cancel}}
 }
 
 // updateAuthKeymap enables/disables key bindings based on the current state.

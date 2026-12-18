@@ -12,6 +12,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -57,6 +58,18 @@ type AttachmentPreview struct {
 
 var _ Dialog = (*AttachmentPreview)(nil)
 
+var (
+	previewScrollUpKey     = k.Keybind("preview.scroll_up", "up", "ctrl+k", "k")
+	previewScrollDownKey   = k.Keybind("preview.scroll_down", "down", "ctrl+j", "j")
+	previewPageUpKey       = k.Keybind("preview.page_up", "b", "pgup")
+	previewPageDownKey     = k.Keybind("preview.page_down", "f", "pgdown", " ")
+	previewHalfPageUpKey   = k.Keybind("preview.half_page_up", "u")
+	previewHalfPageDownKey = k.Keybind("preview.half_page_down", "d")
+	previewMoveLeftKey     = k.Keybind("preview.move_left", "left", "h")
+	previewMoveRightKey    = k.Keybind("preview.move_right", "right", "l")
+	previewCloseKey        = k.Keybind("preview.close", "esc", "alt+esc")
+)
+
 // NewAttachmentPreview creates a dialog previewing att. An image
 // attachment shows img, its decoded picture, or no preview when img is nil.
 func NewAttachmentPreview(com *common.Common, att message.Attachment, img image.Image) *AttachmentPreview {
@@ -74,11 +87,18 @@ func NewAttachmentPreview(com *common.Common, att message.Attachment, img image.
 	p.viewport = viewport.New()
 	p.help = help.New()
 	p.help.Styles = com.Styles.DialogHelpStyles()
-	p.keyMap.Scroll = key.NewBinding(
-		key.WithKeys("up", "down", "pgup", "pgdown"),
-		key.WithHelp("↑/↓", "scroll"),
-	)
-	p.keyMap.Close = CloseKey
+	p.viewport.KeyMap = viewport.KeyMap{
+		Up:           previewScrollUpKey.Binding(""),
+		Down:         previewScrollDownKey.Binding(""),
+		PageUp:       previewPageUpKey.Binding(""),
+		PageDown:     previewPageDownKey.Binding(""),
+		HalfPageUp:   previewHalfPageUpKey.Binding(""),
+		HalfPageDown: previewHalfPageDownKey.Binding(""),
+		Left:         previewMoveLeftKey.Binding(""),
+		Right:        previewMoveRightKey.Binding(""),
+	}
+	p.keyMap.Scroll = k.Join("scroll", previewScrollUpKey, previewScrollDownKey)
+	p.keyMap.Close = previewCloseKey.Binding("exit")
 	return p
 }
 

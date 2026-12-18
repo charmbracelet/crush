@@ -9,6 +9,7 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 )
@@ -41,6 +42,28 @@ func questionTextareaStyles(sty *styles.Styles) textarea.Styles {
 	return taStyles
 }
 
+// Keys of the question dialogs. The question_note keys apply while a
+// textarea (a note or a free-text answer) is being typed in.
+var (
+	questionUpKey      = k.Keybind("question.up", "up", "k")
+	questionDownKey    = k.Keybind("question.down", "down", "j")
+	questionSelectKey  = k.Keybind("question.select", "enter")
+	questionCloseKey   = k.Keybind("question.close", "esc", "alt+esc")
+	questionYesKey     = k.Keybind("question.yes", "y", "Y")
+	questionNoKey      = k.Keybind("question.no", "n", "N")
+	questionSwitchKey  = k.Keybind("question.switch", "left", "right", "h", "l")
+	questionToggleKey  = k.Keybind("question.toggle", " ", "space")
+	questionNoteKey    = k.Keybind("question.note", "alt+n")
+	questionPrevTabKey = k.Keybind("question.prev_tab", "[", "ctrl+left")
+	questionNextTabKey = k.Keybind("question.next_tab", "]", "ctrl+right")
+
+	questionNoteSelectKey   = k.Keybind("question_note.select", "enter")
+	questionNoteNewlineKey  = k.Keybind("question_note.newline", "ctrl+j", "shift+enter", "alt+enter")
+	questionNoteExitUpKey   = k.Keybind("question_note.exit_up", "up")
+	questionNoteExitDownKey = k.Keybind("question_note.exit_down", "down")
+	questionNoteCloseKey    = k.Keybind("question_note.close", "esc", "alt+esc")
+)
+
 // questionEditor owns the fill-in textarea, note editor, and notes
 // map shared across all question component types. Components embed
 // this struct and call its methods instead of reimplementing editor
@@ -66,9 +89,9 @@ func newQuestionEditor(sty *styles.Styles) questionEditor {
 		fillIn:     newQuestionTextarea(sty, "Something else?", 500),
 		noteEditor: newQuestionTextarea(sty, "Add a note...", 300),
 		notes:      make(map[string]string),
-		keyNote:    key.NewBinding(key.WithKeys("alt+n"), key.WithHelp("alt+n", "note")),
-		navUp:      key.NewBinding(key.WithKeys("up"), key.WithHelp("↑", "up")),
-		navDown:    key.NewBinding(key.WithKeys("down"), key.WithHelp("↓", "down")),
+		keyNote:    questionNoteKey.Binding("note"),
+		navUp:      questionNoteExitUpKey.Binding("up"),
+		navDown:    questionNoteExitDownKey.Binding("down"),
 	}
 }
 
@@ -130,7 +153,7 @@ func (e *questionEditor) handleNoteKey(msg tea.KeyPressMsg, closeKey key.Binding
 		onClose()
 		return nil, false
 	default:
-		if key.Matches(msg, key.NewBinding(key.WithKeys("enter"))) {
+		if questionNoteSelectKey.Matches(msg) {
 			onClose()
 			return nil, true
 		}

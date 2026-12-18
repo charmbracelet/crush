@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/keyhint"
 )
 
@@ -19,22 +20,31 @@ type confirmKeyMap struct {
 	Cancel  key.Binding
 }
 
+var (
+	confirmSwitchKey = k.Keybind("logout_confirm.switch", "left", "right", "h", "l")
+	confirmSelectKey = k.Keybind("logout_confirm.select", "enter")
+	confirmYesKey    = k.Keybind("logout_confirm.yes", "y", "Y")
+	confirmNoKey     = k.Keybind("logout_confirm.no", "n", "N")
+	confirmQuitKey   = k.Keybind("logout_confirm.quit", "ctrl+c")
+	confirmCloseKey  = k.Keybind("logout_confirm.close", "esc", "alt+esc")
+)
+
 func defaultConfirmKeyMap() confirmKeyMap {
 	return confirmKeyMap{
-		Switch:  key.NewBinding(key.WithKeys("left", "right", "h", "l"), key.WithHelp("←/→", "switch")),
-		Confirm: key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "confirm")),
-		Yes:     key.NewBinding(key.WithKeys("y", "Y"), key.WithHelp("y", "yes")),
-		No:      key.NewBinding(key.WithKeys("n", "N"), key.WithHelp("n", "no")),
-		Cancel:  key.NewBinding(key.WithKeys("ctrl+c", "esc"), key.WithHelp("esc", "cancel")),
+		Switch:  confirmSwitchKey.Binding("switch"),
+		Confirm: confirmSelectKey.Binding("confirm"),
+		Yes:     confirmYesKey.Binding("yes"),
+		No:      confirmNoKey.Binding("no"),
+		Cancel:  cancelBinding(confirmQuitKey, confirmCloseKey),
 	}
 }
 
-func (k confirmKeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Switch, k.Confirm, k.Yes, k.No, k.Cancel}
+func (km confirmKeyMap) ShortHelp() []key.Binding {
+	return []key.Binding{km.Switch, km.Confirm, km.Yes, km.No, km.Cancel}
 }
 
-func (k confirmKeyMap) FullHelp() [][]key.Binding {
-	return [][]key.Binding{{k.Switch, k.Confirm, k.Yes, k.No, k.Cancel}}
+func (km confirmKeyMap) FullHelp() [][]key.Binding {
+	return [][]key.Binding{{km.Switch, km.Confirm, km.Yes, km.No, km.Cancel}}
 }
 
 // confirmModel is the Bubble Tea model for a yes/no question rendered as

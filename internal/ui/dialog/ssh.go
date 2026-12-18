@@ -66,11 +66,8 @@ func NewSSH(com *common.Common, req sshaskpass.PromptRequest) *SSH {
 	m.help = help.New()
 	m.help.Styles = com.Styles.DialogHelpStyles()
 
-	m.keyMap.Submit = key.NewBinding(
-		key.WithKeys("enter", "ctrl+y"),
-		key.WithHelp("enter", cmp.Or(submitLabel(req.Kind), "submit")),
-	)
-	m.keyMap.Close = cancelKey
+	m.keyMap.Submit = authAcceptKey.Binding(cmp.Or(submitLabel(req.Kind), "submit"))
+	m.keyMap.Close = authCloseKey.Binding("cancel")
 
 	return &m
 }

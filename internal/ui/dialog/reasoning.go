@@ -9,6 +9,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/config"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -53,6 +54,13 @@ var (
 	_ ListItem = (*ReasoningItem)(nil)
 )
 
+var (
+	reasoningAcceptKey   = k.Keybind("reasoning.accept", "enter", "ctrl+y")
+	reasoningNextKey     = k.Keybind("reasoning.next", "down", "ctrl+n")
+	reasoningPreviousKey = k.Keybind("reasoning.previous", "up", "ctrl+p")
+	reasoningCloseKey    = k.Keybind("reasoning.close", "esc", "alt+esc")
+)
+
 // NewReasoning creates a new reasoning effort dialog.
 func NewReasoning(com *common.Common) (*Reasoning, error) {
 	r := &Reasoning{com: com}
@@ -70,20 +78,11 @@ func NewReasoning(com *common.Common) (*Reasoning, error) {
 	r.input.SetStyles(com.Styles.TextInput)
 	r.input.Focus()
 
-	r.keyMap.Select = key.NewBinding(
-		key.WithKeys("enter", "ctrl+y"),
-		key.WithHelp("enter", "confirm"),
-	)
-	r.keyMap.Next = key.NewBinding(
-		key.WithKeys("down", "ctrl+n"),
-		key.WithHelp("↓", "next item"),
-	)
-	r.keyMap.Previous = key.NewBinding(
-		key.WithKeys("up", "ctrl+p"),
-		key.WithHelp("↑", "previous item"),
-	)
-	r.keyMap.UpDown = upDownKey("choose")
-	r.keyMap.Close = CloseKey
+	r.keyMap.Select = reasoningAcceptKey.Binding("confirm")
+	r.keyMap.Next = reasoningNextKey.Binding("next item")
+	r.keyMap.Previous = reasoningPreviousKey.Binding("previous item")
+	r.keyMap.UpDown = k.Join("choose", reasoningPreviousKey, reasoningNextKey)
+	r.keyMap.Close = reasoningCloseKey.Binding("exit")
 
 	if err := r.setReasoningItems(); err != nil {
 		return nil, err

@@ -26,37 +26,6 @@ func dialogHelp(action, esc key.Binding, rest ...key.Binding) []key.Binding {
 	return append([]key.Binding{action, esc}, rest...)
 }
 
-// upDownKey is the help entry for moving through a list. Lists match
-// their own up and down keys; this only describes them, the same way in
-// every dialog.
-func upDownKey(label string) key.Binding {
-	return key.NewBinding(
-		key.WithKeys("up", "down"),
-		key.WithHelp("↑/↓", label),
-	)
-}
-
-// escKey binds esc, and alt+esc which some terminals send for it, with a
-// help label saying what esc does at that point. Every dialog builds its
-// esc binding here so the keys cannot drift apart between dialogs.
-func escKey(label string) key.Binding {
-	return key.NewBinding(
-		key.WithKeys("esc", "alt+esc"),
-		key.WithHelp("esc", label),
-	)
-}
-
-var (
-	// CloseKey closes a dialog when nothing is lost by leaving.
-	CloseKey = escKey("exit")
-	// cancelKey is esc where leaving abandons something in progress,
-	// such as a sign-in, a rename or unsaved edits.
-	cancelKey = escKey("cancel")
-	// backKey is esc where it returns to the previous step rather than
-	// leaving the dialog.
-	backKey = escKey("back")
-)
-
 // Action represents an action taken in a dialog after handling a message.
 type Action any
 

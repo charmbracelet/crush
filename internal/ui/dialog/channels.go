@@ -9,6 +9,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -96,6 +97,12 @@ type Channels struct {
 
 var _ Dialog = (*Channels)(nil)
 
+var (
+	channelsNextKey     = k.Keybind("channels.next", "down", "ctrl+n")
+	channelsPreviousKey = k.Keybind("channels.previous", "up", "ctrl+p")
+	channelsCloseKey    = k.Keybind("channels.close", "esc", "alt+esc")
+)
+
 // NewChannels creates a new channels dialog from the MCP server states the
 // UI already holds. It takes them rather than fetching them because it is
 // called from Update, where MCPGetStates would be a blocking HTTP round-trip
@@ -121,16 +128,10 @@ func NewChannels(com *common.Common, states map[string]mcp.ClientInfo) *Channels
 
 	// Channels have no per-item action, so moving through the list is
 	// browsing, not choosing.
-	d.keyMap.UpDown = upDownKey("browse")
-	d.keyMap.Next = key.NewBinding(
-		key.WithKeys("down"),
-		key.WithHelp("↓", "next"),
-	)
-	d.keyMap.Previous = key.NewBinding(
-		key.WithKeys("up"),
-		key.WithHelp("↑", "previous"),
-	)
-	d.keyMap.Close = CloseKey
+	d.keyMap.UpDown = k.Join("browse", channelsPreviousKey, channelsNextKey)
+	d.keyMap.Next = channelsNextKey.Binding("next")
+	d.keyMap.Previous = channelsPreviousKey.Binding("previous")
+	d.keyMap.Close = channelsCloseKey.Binding("exit")
 
 	return d
 }

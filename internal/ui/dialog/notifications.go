@@ -6,6 +6,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/notification"
@@ -65,6 +66,13 @@ var (
 	_ ListItem = (*NotificationItem)(nil)
 )
 
+var (
+	notificationsAcceptKey   = k.Keybind("notifications.accept", "enter", "ctrl+y")
+	notificationsNextKey     = k.Keybind("notifications.next", "down", "ctrl+n")
+	notificationsPreviousKey = k.Keybind("notifications.previous", "up", "ctrl+p")
+	notificationsCloseKey    = k.Keybind("notifications.close", "esc", "alt+esc")
+)
+
 // NewNotifications creates a new notification style picker dialog.
 func NewNotifications(com *common.Common) *Notifications {
 	n := &Notifications{com: com}
@@ -82,20 +90,11 @@ func NewNotifications(com *common.Common) *Notifications {
 	n.input.SetStyles(com.Styles.TextInput)
 	n.input.Focus()
 
-	n.keyMap.Select = key.NewBinding(
-		key.WithKeys("enter", "ctrl+y"),
-		key.WithHelp("enter", "confirm"),
-	)
-	n.keyMap.Next = key.NewBinding(
-		key.WithKeys("down", "ctrl+n"),
-		key.WithHelp("↓", "next item"),
-	)
-	n.keyMap.Previous = key.NewBinding(
-		key.WithKeys("up", "ctrl+p"),
-		key.WithHelp("↑", "previous item"),
-	)
-	n.keyMap.UpDown = upDownKey("choose")
-	n.keyMap.Close = CloseKey
+	n.keyMap.Select = notificationsAcceptKey.Binding("confirm")
+	n.keyMap.Next = notificationsNextKey.Binding("next item")
+	n.keyMap.Previous = notificationsPreviousKey.Binding("previous item")
+	n.keyMap.UpDown = k.Join("choose", notificationsPreviousKey, notificationsNextKey)
+	n.keyMap.Close = notificationsCloseKey.Binding("exit")
 
 	n.setItems()
 	return n

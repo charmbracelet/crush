@@ -7,6 +7,7 @@ import (
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/stretchr/testify/require"
 )
@@ -26,8 +27,8 @@ func newTestReasoning() *Reasoning {
 	r.input.SetStyles(com.Styles.TextInput)
 	r.input.Focus()
 	r.keyMap.Select = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "confirm"))
-	r.keyMap.UpDown = upDownKey("choose")
-	r.keyMap.Close = CloseKey
+	r.keyMap.UpDown = k.Join("choose", reasoningPreviousKey, reasoningNextKey)
+	r.keyMap.Close = reasoningCloseKey.Binding("exit")
 	var items []list.FilterableItem
 	for _, l := range []string{"Low", "Medium", "High"} {
 		items = append(items, &ReasoningItem{pickerRow: newPickerRow(), effort: l, title: l, t: com.Styles})

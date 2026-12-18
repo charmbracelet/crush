@@ -41,11 +41,11 @@ func NewYesNo(sty *styles.Styles, req question.Question) *YesNo {
 		questionEditor: newQuestionEditor(sty),
 		Request:        req,
 		selectedNo:     true, // Default to "No" for safety.
-		keyLeftRight:   key.NewBinding(key.WithKeys("left", "right", "h", "l"), key.WithHelp("←/→", "switch")),
-		keyEnter:       key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "confirm")),
-		keyYes:         key.NewBinding(key.WithKeys("y", "Y"), key.WithHelp("y", "yes")),
-		keyNo:          key.NewBinding(key.WithKeys("n", "N"), key.WithHelp("n", "no")),
-		keyClose:       CloseKey,
+		keyLeftRight:   questionSwitchKey.Binding("switch"),
+		keyEnter:       questionSelectKey.Binding("confirm"),
+		keyYes:         questionYesKey.Binding("yes"),
+		keyNo:          questionNoKey.Binding("no"),
+		keyClose:       questionCloseKey.Binding("exit"),
 	}
 }
 
@@ -95,7 +95,7 @@ func (d *YesNo) GetRequest() question.Question { return d.Request }
 // ShortHelp returns key bindings for the status bar help display.
 func (d *YesNo) ShortHelp() []key.Binding {
 	if d.activeNoteKey != "" && d.noteEditor.Focused() {
-		return []key.Binding{backKey, key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "save note"))}
+		return []key.Binding{questionNoteCloseKey.Binding("back"), questionNoteSelectKey.Binding("save note")}
 	}
 	return []key.Binding{d.keyLeftRight, d.keyEnter, d.keyYes, d.keyNo, d.keyNote}
 }

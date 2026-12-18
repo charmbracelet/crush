@@ -14,6 +14,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/home"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	fimage "github.com/charmbracelet/crush/internal/ui/image"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -63,6 +64,15 @@ func (f *FilePicker) CellSize() fimage.CellSize {
 
 var _ Dialog = (*FilePicker)(nil)
 
+var (
+	filepickerSelectKey   = k.Keybind("filepicker.select", "enter")
+	filepickerDownKey     = k.Keybind("filepicker.down", "down", "j")
+	filepickerUpKey       = k.Keybind("filepicker.up", "up", "k")
+	filepickerForwardKey  = k.Keybind("filepicker.forward", "right", "l")
+	filepickerBackwardKey = k.Keybind("filepicker.backward", "left", "h")
+	filepickerCloseKey    = k.Keybind("filepicker.close", "esc", "alt+esc")
+)
+
 // NewFilePicker creates a new [FilePicker] dialog.
 func NewFilePicker(com *common.Common) (*FilePicker, tea.Cmd) {
 	f := new(FilePicker)
@@ -73,31 +83,13 @@ func NewFilePicker(com *common.Common) (*FilePicker, tea.Cmd) {
 
 	f.help = help
 
-	f.km.Select = key.NewBinding(
-		key.WithKeys("enter"),
-		key.WithHelp("enter", "accept"),
-	)
-	f.km.Down = key.NewBinding(
-		key.WithKeys("down", "j"),
-		key.WithHelp("↓/j", "move down"),
-	)
-	f.km.Up = key.NewBinding(
-		key.WithKeys("up", "k"),
-		key.WithHelp("↑/k", "move up"),
-	)
-	f.km.Forward = key.NewBinding(
-		key.WithKeys("right", "l"),
-		key.WithHelp("→/l", "move forward"),
-	)
-	f.km.Backward = key.NewBinding(
-		key.WithKeys("left", "h"),
-		key.WithHelp("←/h", "move backward"),
-	)
-	f.km.Navigate = key.NewBinding(
-		key.WithKeys("right", "l", "left", "h", "up", "k", "down", "j"),
-		key.WithHelp("↑/↓/←/→", "navigate"),
-	)
-	f.km.Close = CloseKey
+	f.km.Select = filepickerSelectKey.Binding("accept")
+	f.km.Down = filepickerDownKey.Binding("move down")
+	f.km.Up = filepickerUpKey.Binding("move up")
+	f.km.Forward = filepickerForwardKey.Binding("move forward")
+	f.km.Backward = filepickerBackwardKey.Binding("move backward")
+	f.km.Navigate = k.Join("navigate", filepickerUpKey, filepickerDownKey, filepickerBackwardKey, filepickerForwardKey)
+	f.km.Close = filepickerCloseKey.Binding("exit")
 
 	fp := filepicker.New()
 	fp.AllowedTypes = common.AllowedImageTypes

@@ -7,6 +7,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -35,6 +36,11 @@ type ThemeNew struct {
 
 var _ Dialog = (*ThemeNew)(nil)
 
+var (
+	themeNewAcceptKey = k.Keybind("theme_new.accept", "enter", "ctrl+y")
+	themeNewCloseKey  = k.Keybind("theme_new.close", "esc", "alt+esc")
+)
+
 // NewThemeNew creates a dialog that asks for the name of a new theme. The
 // new theme inherits its palette from base.
 func NewThemeNew(com *common.Common, base string) *ThemeNew {
@@ -53,12 +59,9 @@ func NewThemeNew(com *common.Common, base string) *ThemeNew {
 	d.input.SetStyles(com.Styles.TextInput)
 	d.input.Focus()
 
-	d.keyMap.Confirm = key.NewBinding(
-		key.WithKeys("enter", "ctrl+y"),
-		key.WithHelp("enter", "create"),
-	)
+	d.keyMap.Confirm = themeNewAcceptKey.Binding("create")
 	// Esc abandons creating the theme and the typed name.
-	d.keyMap.Close = cancelKey
+	d.keyMap.Close = themeNewCloseKey.Binding("cancel")
 
 	return d
 }

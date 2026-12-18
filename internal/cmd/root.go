@@ -31,6 +31,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/event"
+	"github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/lock"
 	crushlog "github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -169,6 +170,10 @@ crush --continue
 			return err
 		}
 		defer cleanup()
+
+		if err := loadKeybinds(ws); err != nil {
+			return err
+		}
 
 		if sessionID != "" {
 			sess, err := resolveWorkspaceSessionID(cmd.Context(), ws, sessionID)
@@ -430,6 +435,15 @@ func loadLocalConfig(cmd *cobra.Command) (*config.ConfigStore, error) {
 		return nil, err
 	}
 	return config.Init(cmd.Context(), cwd, dataDir, debug)
+}
+
+// loadKeybinds applies the keybinds config. It runs before any TUI is
+// built, since keybinds resolve their keys here.
+func loadKeybinds(ws workspace.Workspace) error {
+	if err := keybinds.Load(ws.Config().Keybinds); err != nil {
+		return fmt.Errorf("invalid keybinds config:\n%w", err)
+	}
+	return nil
 }
 
 // setupWorkspaceWithProgressBar wraps setupWorkspace with an optional

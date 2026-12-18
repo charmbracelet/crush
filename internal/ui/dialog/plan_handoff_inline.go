@@ -9,6 +9,7 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -92,6 +93,17 @@ type planHandoffSelectionPoint struct {
 	col    int
 }
 
+var (
+	planPrevChoiceKey = k.Keybind("plan_handoff.prev_choice", "left", "h")
+	planNextChoiceKey = k.Keybind("plan_handoff.next_choice", "right", "l")
+	planSelectKey     = k.Keybind("plan_handoff.select", "enter")
+	planNewlineKey    = k.Keybind("plan_handoff.newline", "ctrl+j", "shift+enter", "alt+enter")
+	planCodingKey     = k.Keybind("plan_handoff.start_coding", "c", "C")
+	planYoloKey       = k.Keybind("plan_handoff.yolo_coding", "y", "Y")
+	planNoKey         = k.Keybind("plan_handoff.no", "n", "N")
+	planCloseKey      = k.Keybind("plan_handoff.close", "esc", "alt+esc")
+)
+
 // NewPlanHandoffInline creates an inline plan handoff prompt. Wire its
 // callbacks before setting it as the active inline editor.
 func NewPlanHandoffInline(com *common.Common) *PlanHandoffInline {
@@ -104,31 +116,13 @@ func NewPlanHandoffInline(com *common.Common) *PlanHandoffInline {
 		com:            com,
 		selectedChoice: choiceStartCoding,
 		editor:         editor,
-		keyLeftRight: key.NewBinding(
-			key.WithKeys("left", "right", "h", "l"),
-			key.WithHelp("←/→", "switch"),
-		),
-		keyEnter: key.NewBinding(
-			key.WithKeys("enter"),
-			key.WithHelp("enter", "confirm"),
-		),
-		keyNewline: key.NewBinding(
-			key.WithKeys("shift+enter", "alt+enter", "ctrl+j"),
-			key.WithHelp("ctrl+j", "newline"),
-		),
-		keyCoding: key.NewBinding(
-			key.WithKeys("c", "C"),
-			key.WithHelp("c", "start coding"),
-		),
-		keyYolo: key.NewBinding(
-			key.WithKeys("y", "Y"),
-			key.WithHelp("y", "yolo coding"),
-		),
-		keyNo: key.NewBinding(
-			key.WithKeys("n", "N"),
-			key.WithHelp("n", "revise plan"),
-		),
-		keyClose: CloseKey,
+		keyLeftRight:   k.Join("switch", planPrevChoiceKey, planNextChoiceKey),
+		keyEnter:       planSelectKey.Binding("confirm"),
+		keyNewline:     planNewlineKey.Binding("newline"),
+		keyCoding:      planCodingKey.Binding("start coding"),
+		keyYolo:        planYoloKey.Binding("yolo coding"),
+		keyNo:          planNoKey.Binding("revise plan"),
+		keyClose:       planCloseKey.Binding("exit"),
 	}
 }
 
@@ -176,7 +170,7 @@ func (p *PlanHandoffInline) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		return false, p.startEditing()
 	case key.Matches(msg, p.keyLeftRight):
 		delta := 1
-		if msg.String() == "left" || msg.String() == "h" {
+		if planPrevChoiceKey.Matches(msg) {
 			delta = choiceCount - 1
 		}
 		p.selectedChoice = (p.selectedChoice + delta) % choiceCount
@@ -448,7 +442,7 @@ func (p *PlanHandoffInline) SetFocused(focused bool) {
 // ShortHelp returns key bindings for the status bar.
 func (p *PlanHandoffInline) ShortHelp() []key.Binding {
 	if p.editing {
-		return []key.Binding{p.keyEnter, p.keyNewline, backKey}
+		return []key.Binding{p.keyEnter, p.keyNewline, planCloseKey.Binding("back")}
 	}
 	return []key.Binding{p.keyLeftRight, p.keyEnter, p.keyCoding, p.keyYolo, p.keyNo}
 }

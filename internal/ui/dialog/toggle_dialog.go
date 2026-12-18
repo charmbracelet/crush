@@ -7,9 +7,19 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
+)
+
+// Keys of the MCP and skills toggle dialogs.
+var (
+	togglesUpKey         = k.Keybind("toggles.up", "up", "k")
+	togglesDownKey       = k.Keybind("toggles.down", "down", "j")
+	togglesPressKey      = k.Keybind("toggles.press", "enter", " ", "space")
+	togglesNextOptionKey = k.Keybind("toggles.next_option", "tab")
+	togglesCloseKey      = k.Keybind("toggles.close", "esc", "alt+esc")
 )
 
 // toggleRow is one row of a toggles dialog.
@@ -57,24 +67,12 @@ func (d *toggleDialog) init(com *common.Common, src toggleSource, title, emptyMs
 	}
 	d.help = help.New()
 	d.help.Styles = com.Styles.DialogHelpStyles()
-	d.keyMap.UpDown = upDownKey("choose")
-	d.keyMap.Up = key.NewBinding(
-		key.WithKeys("up", "k"),
-		key.WithHelp("↑/k", "up"),
-	)
-	d.keyMap.Down = key.NewBinding(
-		key.WithKeys("down", "j"),
-		key.WithHelp("↓/j", "down"),
-	)
-	d.keyMap.Toggle = key.NewBinding(
-		key.WithKeys("enter", " ", "space"),
-		key.WithHelp("enter", "toggle"),
-	)
-	d.keyMap.Scope = key.NewBinding(
-		key.WithKeys("tab"),
-		key.WithHelp("tab", "switch scope"),
-	)
-	d.keyMap.Close = CloseKey
+	d.keyMap.UpDown = k.Join("choose", togglesUpKey, togglesDownKey)
+	d.keyMap.Up = togglesUpKey.Binding("up")
+	d.keyMap.Down = togglesDownKey.Binding("down")
+	d.keyMap.Toggle = togglesPressKey.Binding("toggle")
+	d.keyMap.Scope = togglesNextOptionKey.Binding("switch scope")
+	d.keyMap.Close = togglesCloseKey.Binding("exit")
 	d.syncKeys()
 }
 

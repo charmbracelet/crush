@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/pkg/browser"
@@ -57,18 +58,10 @@ func NewMCPAuth(com *common.Common, pending []mcptools.PendingAuthServer, authUR
 		authURLFn: authURLFn,
 	}
 
-	m.keyMap.Submit = key.NewBinding(
-		key.WithKeys("enter", "ctrl+y"),
-		key.WithHelp("enter", "open browser"),
-	)
-	m.keyMap.Copy = key.NewBinding(
-		key.WithKeys("c", "u"),
-		key.WithHelp("c", "copy url"),
-	)
-	m.keyMap.Skip = key.NewBinding(
-		key.WithKeys("s"),
-		key.WithHelp("s", "skip"),
-	)
+	m.keyMap.Submit = authAcceptKey.Binding("open browser")
+	m.keyMap.Copy = k.Join("copy url", authCopyCodeKey, authCopyURLKey)
+	m.keyMap.Copy.SetHelp(authCopyCodeKey.Help(), "copy url")
+	m.keyMap.Skip = authSkipKey.Binding("skip")
 
 	// The prompt draws no spinner, so it does not tick until startAuth
 	// begins authenticating.
@@ -127,7 +120,7 @@ func (m *MCPAuth) HandleMsg(msg tea.Msg) Action {
 				m.state == MCPAuthStateError && m.hasNext():
 				return m.advance()
 			}
-		case key.Matches(msg, CloseKey):
+		case authCloseKey.Matches(msg):
 			m.CancelAuth()
 			return ActionClose{}
 		}
@@ -291,10 +284,7 @@ func (m *MCPAuth) ShortHelp() []key.Binding {
 		// Esc leaves the rest of the queue, so it is not the same as
 		// moving on to the next server.
 		return []key.Binding{
-			key.NewBinding(
-				key.WithKeys("enter", "ctrl+y"),
-				key.WithHelp("enter", "next"),
-			),
+			authAcceptKey.Binding("next"),
 			authEscKey(true),
 		}
 	case MCPAuthStateError:

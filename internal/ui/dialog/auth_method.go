@@ -12,6 +12,7 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/config"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
 )
@@ -65,6 +66,13 @@ type AuthMethod struct {
 
 var _ Dialog = (*AuthMethod)(nil)
 
+var (
+	authMethodLeftKey   = k.Keybind("auth_method.left_option", "left", "up", "shift+tab", "h")
+	authMethodRightKey  = k.Keybind("auth_method.right_option", "right", "down", "tab", "l")
+	authMethodAcceptKey = k.Keybind("auth_method.accept", "enter", "ctrl+y")
+	authMethodCloseKey  = k.Keybind("auth_method.close", "esc", "alt+esc")
+)
+
 // NewAuthMethod creates a dialog that chooses between OAuth and API key
 // authentication for the given provider.
 func NewAuthMethod(
@@ -87,15 +95,10 @@ func NewAuthMethod(
 	m.help.Styles = com.Styles.DialogHelpStyles()
 
 	// Vim-style h/l work too, but stay out of the help bar.
-	m.keyMap.Choose = key.NewBinding(
-		key.WithKeys("left", "right", "up", "down", "tab", "shift+tab", "h", "l"),
-		key.WithHelp("←/→", "choose"),
-	)
-	m.keyMap.Select = key.NewBinding(
-		key.WithKeys("enter", "ctrl+y"),
-		key.WithHelp("enter", "accept"),
-	)
-	m.keyMap.Close = backKey
+	m.keyMap.Choose = k.Join("choose", authMethodLeftKey, authMethodRightKey)
+	m.keyMap.Choose.SetKeys(append(authMethodLeftKey.Keys(), authMethodRightKey.Keys()...)...)
+	m.keyMap.Select = authMethodAcceptKey.Binding("accept")
+	m.keyMap.Close = authMethodCloseKey.Binding("back")
 
 	return m
 }

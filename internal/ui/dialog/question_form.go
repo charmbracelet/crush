@@ -149,15 +149,9 @@ func NewQuestionForm(sty *styles.Styles, batch question.Request) *QuestionForm {
 		showTabs:     showTabs,
 		numQuestions: numQuestions,
 		confirmComp:  confirmComp,
-		keyPrevTab: key.NewBinding(
-			key.WithKeys("[", "ctrl+left"),
-			key.WithHelp("[", "prev tab"),
-		),
-		keyNextTab: key.NewBinding(
-			key.WithKeys("]", "ctrl+right"),
-			key.WithHelp("]", "next tab"),
-		),
-		keyClose: CloseKey,
+		keyPrevTab:   questionPrevTabKey.Binding("prev tab"),
+		keyNextTab:   questionNextTabKey.Binding("next tab"),
+		keyClose:     questionCloseKey.Binding("exit"),
 	}
 
 	// Wire confirm callbacks.
@@ -373,8 +367,8 @@ func (f *QuestionForm) ShortHelp() []key.Binding {
 	}
 	// A question only lists esc while it keeps esc for a text field;
 	// otherwise esc cancels the batch.
-	if !slices.ContainsFunc(bindings, func(b key.Binding) bool { return b.Help().Key == cancelKey.Help().Key }) {
-		bindings = append(bindings, cancelKey)
+	if !slices.ContainsFunc(bindings, func(b key.Binding) bool { return b.Help().Key == questionCloseKey.Help() }) {
+		bindings = append(bindings, questionCloseKey.Binding("cancel"))
 	}
 	return bindings
 }

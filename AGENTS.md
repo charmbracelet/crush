@@ -42,6 +42,7 @@ internal/
     migrations/                    Schema migrations
   lsp/                             LSP client manager, auto-discovery, on-demand startup
   ui/                              Bubble Tea v2 TUI (see internal/ui/AGENTS.md)
+  keybinds/                        Keybind registry: declarations, config overrides, conflict checks
   permission/                      Tool permission checking and allow-lists
   plugins/                         GitHub plugin installs, commit pinning, updates
   pinentry/                        GPG pinentry: terminal handover watcher, plus the integrated
@@ -79,9 +80,9 @@ internal/
   instructions.
 - **Bash config format**: Crush's primary config format is `crushrc` — a
   Bash script using builtins (`provider`, `model`, `mcp`, `lsp`,
-  `permissions`, `hook`, `options`) to define config. `crush.json` is still
-  supported but is deprecated in favor of `crushrc` and may be removed in a
-  future release. Shell config files are discovered alongside JSON configs
+  `permissions`, `hook`, `options`, `keybind`) to define config.
+  `crush.json` is still supported but is deprecated in favor of `crushrc`
+  and may be removed in a future release. Shell config files are discovered alongside JSON configs
   and deep-merged through the same pipeline. Builtins are registered via
   `shell.RegisterBuiltin` and gated by a `ConfigBuilder` on the context —
   they are no-ops during normal bash tool execution. See
@@ -96,6 +97,13 @@ internal/
   `crush plugin update` compares against and what makes an install of a
   project's `.crush/plugins` committable. There is no prompt, signature check,
   or load-time verification: trust is documented, not enforced.
+- **Keybinds**: every key the TUI handles is declared with
+  `keybinds.Keybind("category.action", keys...)` as a package-level var in
+  the file that uses it; there is no central keymap file and no hard-coded
+  keys. Users rebind them with `keybind` in `crushrc` (or `keybinds` in
+  `crush.json`), `keybinds.Load` resolves them right after config loads,
+  and `crush keybinds` lists them. Read the Keybinds section of
+  `internal/ui/AGENTS.md` before adding or changing a key.
 - **Persistence**: SQLite + sqlc. All queries live in `internal/db/sql/`,
   generated code in `internal/db/`. Migrations in `internal/db/migrations/`.
 - **Pub/sub**: `internal/pubsub` for decoupled communication between agent,

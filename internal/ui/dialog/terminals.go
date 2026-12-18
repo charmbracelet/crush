@@ -9,6 +9,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
@@ -63,6 +64,14 @@ var (
 	_ ListItem = (*TerminalItem)(nil)
 )
 
+var (
+	terminalsAcceptKey   = k.Keybind("terminals.accept", "enter", "ctrl+y")
+	terminalsKillKey     = k.Keybind("terminals.kill", "ctrl+x")
+	terminalsNextKey     = k.Keybind("terminals.next", "down", "ctrl+n")
+	terminalsPreviousKey = k.Keybind("terminals.previous", "up", "ctrl+p")
+	terminalsCloseKey    = k.Keybind("terminals.close", "esc", "alt+esc")
+)
+
 // NewTerminals creates the terminals dialog listing entries.
 func NewTerminals(com *common.Common, entries []TerminalEntry) *Terminals {
 	d := &Terminals{com: com}
@@ -80,27 +89,12 @@ func NewTerminals(com *common.Common, entries []TerminalEntry) *Terminals {
 	d.input.SetStyles(com.Styles.TextInput)
 	d.input.Focus()
 
-	d.keyMap.Select = key.NewBinding(
-		key.WithKeys("enter", "ctrl+y"),
-		key.WithHelp("enter", "open"),
-	)
-	d.keyMap.Kill = key.NewBinding(
-		key.WithKeys("ctrl+x"),
-		key.WithHelp("ctrl+x", "kill"),
-	)
-	d.keyMap.Next = key.NewBinding(
-		key.WithKeys("down", "ctrl+n"),
-		key.WithHelp("↓", "next item"),
-	)
-	d.keyMap.Previous = key.NewBinding(
-		key.WithKeys("up", "ctrl+p"),
-		key.WithHelp("↑", "previous item"),
-	)
-	d.keyMap.UpDown = key.NewBinding(
-		key.WithKeys("up", "down"),
-		key.WithHelp("↑/↓", "choose"),
-	)
-	d.keyMap.Close = CloseKey
+	d.keyMap.Select = terminalsAcceptKey.Binding("open")
+	d.keyMap.Kill = terminalsKillKey.Binding("kill")
+	d.keyMap.Next = terminalsNextKey.Binding("next item")
+	d.keyMap.Previous = terminalsPreviousKey.Binding("previous item")
+	d.keyMap.UpDown = k.Join("choose", terminalsPreviousKey, terminalsNextKey)
+	d.keyMap.Close = terminalsCloseKey.Binding("exit")
 
 	items := make([]list.FilterableItem, 0, len(entries))
 	for _, entry := range entries {

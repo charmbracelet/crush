@@ -218,7 +218,7 @@ func (p *Permissions) renderHeader(contentWidth int) string {
 			case "write":
 				mode = "typing into a running interactive terminal"
 			case "take":
-				mode = "handing your terminal to the agent: it gets the keyboard, you watch (" + TerminalHandKey + " takes it back)"
+				mode = "handing your terminal to the agent: it gets the keyboard, you watch (" + TerminalHandKey.Help() + " takes it back)"
 			}
 			lines = append(lines, p.renderKeyValue("Desc", params.Description, contentWidth))
 			lines = append(lines, p.renderKeyValue("Mode", mode, contentWidth))

@@ -71,8 +71,7 @@ func (r *reportItem) HandleMouseClick(btn ansi.MouseButton, x, y int) bool {
 
 // HandleKeyEvent implements KeyEventHandler for copying the report.
 func (r *reportItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
-	switch key.String() {
-	case "c", "y":
+	if CopyKey.Matches(key) {
 		return true, common.CopyToClipboard(ansi.Strip(r.output), r.copyNotice)
 	}
 	return false, nil

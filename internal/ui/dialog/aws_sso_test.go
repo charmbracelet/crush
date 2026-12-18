@@ -79,9 +79,9 @@ func TestAWSSSOEscLabels(t *testing.T) {
 	t.Parallel()
 
 	m := newTestAWSSSO()
-	require.Equal(t, cancelKey.Help().Desc, escLabel(m.ShortHelp()), "waiting")
+	require.Equal(t, "cancel", escLabel(m.ShortHelp()), "waiting")
 	m.Finish("boom")
-	require.Equal(t, CloseKey.Help().Desc, escLabel(m.ShortHelp()), "failed")
+	require.Equal(t, "exit", escLabel(m.ShortHelp()), "failed")
 
 	m = newTestAWSSSO()
 	m.Finish("")

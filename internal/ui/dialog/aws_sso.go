@@ -4,6 +4,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/pkg/browser"
@@ -56,15 +57,10 @@ func NewAWSSSO(com *common.Common, command string) (*AWSSSO, tea.Cmd) {
 		state:    awsSSOStateWaiting,
 	}
 
-	m.keyMap.Open = key.NewBinding(
-		key.WithKeys("enter", "ctrl+y"),
-		key.WithHelp("enter", "open in browser"),
-	)
+	m.keyMap.Open = authAcceptKey.Binding("open in browser")
 	// Same keys as the MCP dialog, which also has no code to copy.
-	m.keyMap.CopyURL = key.NewBinding(
-		key.WithKeys("c", "u"),
-		key.WithHelp("c", "copy url"),
-	)
+	m.keyMap.CopyURL = k.Join("copy url", authCopyCodeKey, authCopyURLKey)
+	m.keyMap.CopyURL.SetHelp(authCopyCodeKey.Help(), "copy url")
 
 	return m, m.spinner.Tick
 }
@@ -116,7 +112,7 @@ func (m *AWSSSO) HandleMsg(msg tea.Msg) Action {
 				return ActionCmd{common.CopyToClipboard(m.url, "URL copied to clipboard")}
 			}
 
-		case key.Matches(msg, CloseKey):
+		case authCloseKey.Matches(msg):
 			return ActionClose{}
 		}
 	}

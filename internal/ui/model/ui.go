@@ -717,14 +717,8 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	ta.MaxHeight = TextareaMaxHeight
 	// Keep "ctrl+a" for line-start (the textarea default); bind select-all
 	// to "ctrl+shift+a" instead (line-start is also available via "home").
-	ta.KeyMap.LineStart = key.NewBinding(
-		key.WithKeys("home", "ctrl+a"),
-		key.WithHelp("home", "line start"),
-	)
-	ta.KeyMap.SelectAll = key.NewBinding(
-		key.WithKeys("ctrl+shift+a"),
-		key.WithHelp("ctrl+shift+a", "select all"),
-	)
+	ta.KeyMap.LineStart = lineStartKey.Binding("line start")
+	ta.KeyMap.SelectAll = selectAllKey.Binding("select all")
 	// Copying is handled by crush's keymap (Editor.CopySelection) so it can
 	// use crush's clipboard backend and user feedback; disable the
 	// textarea's built-in copy binding.
@@ -1645,8 +1639,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			menu.SetKeyPositions(msg.SupportsKeyDisambiguation())
 		}
 		if msg.SupportsKeyDisambiguation() {
-			m.keyMap.Models.SetHelp("ctrl+m", "models")
-			m.keyMap.Editor.Newline.SetHelp("shift+enter", "newline")
+			if slices.Contains(dialog.ModelsKey.Keys(), "ctrl+m") {
+				m.keyMap.Models.SetHelp("ctrl+m", "models")
+			}
+			if slices.Contains(newlineKey.Keys(), "shift+enter") {
+				m.keyMap.Editor.Newline.SetHelp("shift+enter", "newline")
+			}
 		}
 	case copyChatHighlightMsg:
 		cmds = append(cmds, m.copyChatHighlight())
@@ -4726,7 +4724,7 @@ func attachmentsKeymap(km KeyMap) attachments.Keymap {
 	return attachments.Keymap{
 		DeleteMode: km.Editor.AttachmentDeleteMode,
 		DeleteAll:  km.Editor.DeleteAllAttachments,
-		Escape:     km.Editor.Escape,
+		Escape:     km.Editor.AttachmentsClose,
 		Focus:      km.Editor.FocusAttachments,
 		Left:       km.Editor.AttachmentLeft,
 		Right:      km.Editor.AttachmentRight,
@@ -4737,8 +4735,8 @@ func attachmentsKeymap(km KeyMap) attachments.Keymap {
 // attachmentsHelp returns the keys that work while the keyboard is on the
 // attachment chips.
 func (m *UI) attachmentsHelp() []key.Binding {
-	back := m.keyMap.Editor.Escape
-	back.SetHelp("esc", "back to typing")
+	back := m.keyMap.Editor.AttachmentsClose
+	back.SetHelp(back.Help().Key, "back to typing")
 	return []key.Binding{
 		m.keyMap.Editor.AttachmentLeft,
 		m.keyMap.Editor.OpenAttachment,
@@ -4784,7 +4782,7 @@ func (m *UI) ShortHelp() []key.Binding {
 	tab := k.Tab
 	commands := k.Commands
 	if m.focus == uiFocusEditor && m.textarea.Value() == "" {
-		commands.SetHelp("/ or ctrl+p", "commands")
+		commands.SetHelp(slashCommandsKey.Help()+" or "+commandsKey.Help(), "commands")
 	}
 
 	switch m.state {
@@ -4794,9 +4792,9 @@ func (m *UI) ShortHelp() []key.Binding {
 		if m.isAgentBusy() {
 			cancelBinding := k.Chat.Cancel
 			if m.isCanceling {
-				cancelBinding.SetHelp("esc", "press again to cancel")
+				cancelBinding.SetHelp(cancelBinding.Help().Key, "press again to cancel")
 			} else if m.promptQueue.ServerQueued() {
-				cancelBinding.SetHelp("esc", "clear queue")
+				cancelBinding.SetHelp(cancelBinding.Help().Key, "clear queue")
 			}
 			binds = append(binds, cancelBinding)
 		}
@@ -4806,12 +4804,12 @@ func (m *UI) ShortHelp() []key.Binding {
 			// A docked terminal sits between the editor and the chat in the
 			// focus ring.
 			if m.activeTerminal != nil && !m.activeTerminal.fullscreen {
-				tab.SetHelp("tab", "focus terminal")
+				tab.SetHelp(tab.Help().Key, "focus terminal")
 			} else {
-				tab.SetHelp("tab", "focus chat")
+				tab.SetHelp(tab.Help().Key, "focus chat")
 			}
 		default:
-			tab.SetHelp("tab", "focus editor")
+			tab.SetHelp(tab.Help().Key, "focus editor")
 		}
 
 		binds = append(
@@ -4913,12 +4911,12 @@ func (m *UI) FullHelp() [][]key.Binding {
 	var binds [][]key.Binding
 	k := &m.keyMap
 	help := k.Help
-	help.SetHelp("ctrl+g", "less")
+	help.SetHelp(help.Help().Key, "less")
 	hasAttachments := len(m.attachments.List()) > 0
 	hasSession := m.hasSession()
 	commands := k.Commands
 	if m.focus == uiFocusEditor && m.textarea.Value() == "" {
-		commands.SetHelp("/ or ctrl+p", "commands")
+		commands.SetHelp(slashCommandsKey.Help()+" or "+commandsKey.Help(), "commands")
 	}
 
 	switch m.state {
@@ -4928,9 +4926,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 		if m.isAgentBusy() {
 			cancelBinding := k.Chat.Cancel
 			if m.isCanceling {
-				cancelBinding.SetHelp("esc", "press again to cancel")
+				cancelBinding.SetHelp(cancelBinding.Help().Key, "press again to cancel")
 			} else if m.promptQueue.ServerQueued() {
-				cancelBinding.SetHelp("esc", "clear queue")
+				cancelBinding.SetHelp(cancelBinding.Help().Key, "clear queue")
 			}
 			binds = append(binds, []key.Binding{cancelBinding})
 		}
@@ -4939,9 +4937,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 		tab := k.Tab
 		switch m.focus {
 		case uiFocusEditor:
-			tab.SetHelp("tab", "focus chat")
+			tab.SetHelp(tab.Help().Key, "focus chat")
 		default:
-			tab.SetHelp("tab", "focus editor")
+			tab.SetHelp(tab.Help().Key, "focus editor")
 		}
 
 		mainBinds = append(
@@ -4985,7 +4983,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 						k.Editor.FocusAttachments,
 						k.Editor.AttachmentDeleteMode,
 						k.Editor.DeleteAllAttachments,
-						k.Editor.Escape,
+						k.Editor.AttachmentsClose,
 					},
 				)
 			}
@@ -5063,7 +5061,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 						k.Editor.FocusAttachments,
 						k.Editor.AttachmentDeleteMode,
 						k.Editor.DeleteAllAttachments,
-						k.Editor.Escape,
+						k.Editor.AttachmentsClose,
 					},
 				)
 			}
@@ -5089,7 +5087,7 @@ func (m *UI) inlineFocusHelp() key.Binding {
 	if collapsed, ok := m.activeInline.(dialog.CollapsibleInlineEditor); ok {
 		description = collapsed.CollapsedHelp()
 	}
-	tab.SetHelp("tab", description)
+	tab.SetHelp(tab.Help().Key, description)
 	return tab
 }
 
@@ -7208,8 +7206,8 @@ func (m *UI) setTerminalFullscreen(fullscreen bool) {
 // fullscreen bindings for hint and help display, falling back to the
 // defaults when no uncovered terminal is showing.
 func (m *UI) terminalHelpBindings() (quit, fullscreen key.Binding) {
-	quit = key.NewBinding(key.WithKeys("ctrl+q"), key.WithHelp("ctrl+q", "quit"))
-	fullscreen = key.NewBinding(key.WithKeys("ctrl+f"), key.WithHelp("ctrl+f", "fullscreen"))
+	quit = dialog.TerminalLeaveKey.Binding("quit")
+	fullscreen = dialog.TerminalFullscreenKey.Binding("fullscreen")
 	if terminal := m.frontTerminal(); terminal != nil {
 		quit, fullscreen = terminal.Keys()
 	}
@@ -7227,7 +7225,7 @@ func (m *UI) terminalHints() []key.Binding {
 		}
 	}
 	tab := m.keyMap.Tab
-	tab.SetHelp("tab", "chat")
+	tab.SetHelp(tab.Help().Key, "chat")
 	return append(binds, tab)
 }
 
@@ -7471,7 +7469,7 @@ func (m *UI) updateTerminalControl(req terminal.Request) (tea.Cmd, bool) {
 	note := cmp.Or(req.Description, "The agent handed you the terminal")
 	return tea.Batch(
 		cmd,
-		util.ReportInfo(fmt.Sprintf("Terminal handed to you: %s (%s gives it back)", note, dialog.TerminalHandKey)),
+		util.ReportInfo(fmt.Sprintf("Terminal handed to you: %s (%s gives it back)", note, dialog.TerminalHandKey.Help())),
 		m.sendNotification(notification.Notification{
 			Title:   "Interactive terminal",
 			Message: note,

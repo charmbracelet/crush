@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/config"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
@@ -49,6 +50,13 @@ type Expandable interface {
 	// whether the item is now expanded.
 	ToggleExpanded() bool
 }
+
+// Keys focused chat items answer to.
+var (
+	CopyKey        = k.Keybind("chat.copy", "c", "y", "C", "Y")
+	ScrollLeftKey  = k.Keybind("chat.scroll_left", "shift+left", "H")
+	ScrollRightKey = k.Keybind("chat.scroll_right", "shift+right", "L")
+)
 
 // KeyEventHandler is an interface for items that can handle key events.
 type KeyEventHandler interface {

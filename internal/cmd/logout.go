@@ -71,8 +71,11 @@ crush logout grok
 		defer cleanup()
 
 		// The confirmation and picker TUIs show key hints too, so they honor
-		// the same option as the main one.
+		// the same options as the main one.
 		keyhint.Configure(ws.Config())
+		if err := loadKeybinds(ws); err != nil {
+			return err
+		}
 
 		cfg := ws.Config()
 		progressEnabled := cfg.Options.Progress == nil || *cfg.Options.Progress

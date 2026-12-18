@@ -101,8 +101,8 @@ func TestAPIKeyInputHelpMatchesState(t *testing.T) {
 		want, notWant []string
 		esc           string
 	}{
-		APIKeyInputStateInitial:   {want: []string{"enter submit"}, esc: CloseKey.Help().Desc},
-		APIKeyInputStateError:     {want: []string{"enter submit"}, esc: CloseKey.Help().Desc},
+		APIKeyInputStateInitial:   {want: []string{"enter submit"}, esc: "exit"},
+		APIKeyInputStateError:     {want: []string{"enter submit"}, esc: "exit"},
 		APIKeyInputStateVerifying: {notWant: []string{"enter submit"}},
 		APIKeyInputStateVerified:  {want: []string{"enter save & continue"}},
 	}

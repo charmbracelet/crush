@@ -9,6 +9,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -110,6 +111,15 @@ var (
 	_ HoverDialog = (*ModeMenu)(nil)
 )
 
+var (
+	modeMenuCycleUpKey     = k.Keybind("mode_menu.cycle_up", "up", "k", "ctrl+p")
+	modeMenuCycleDownKey   = k.Keybind("mode_menu.cycle_down", "down", "j", "ctrl+n")
+	modeMenuPressKey       = k.Keybind("mode_menu.press", "enter", " ", "space")
+	modeMenuSetDefaultKey  = k.Keybind("mode_menu.set_default", "shift+enter")
+	modeMenuDefaultModeKey = k.Keybind("mode_menu.default_mode", "d")
+	modeMenuCloseKey       = k.Keybind("mode_menu.close", "esc", "alt+esc")
+)
+
 // NewModeMenu returns a mode menu that opens up from the badge at anchor,
 // with current checked and focused and def tagged as the default. pressed
 // reports whether the mouse button that opened it is still down.
@@ -122,25 +132,18 @@ func NewModeMenu(com *common.Common, current, def Mode, anchor image.Point, pres
 		anchor:   anchor,
 		pressed:  pressed,
 	}
-	d.keyMap.Prev = key.NewBinding(key.WithKeys("up", "k", "ctrl+p"))
-	d.keyMap.Next = key.NewBinding(key.WithKeys("down", "j", "ctrl+n"))
-	d.keyMap.Select = key.NewBinding(
-		key.WithKeys("enter", "space", " "),
-		key.WithHelp("enter", "switch"),
-	)
-	d.keyMap.SetDefault = key.NewBinding(
-		key.WithKeys("shift+enter"),
-		key.WithHelp("shift+enter", "set default"),
-	)
-	d.keyMap.DefaultKey = key.NewBinding(
-		key.WithKeys("d"),
-		key.WithHelp("d", "set default"),
-	)
+	d.keyMap.Prev = modeMenuCycleUpKey.Binding("")
+	d.keyMap.Next = modeMenuCycleDownKey.Binding("")
+	d.keyMap.Select = modeMenuPressKey.Binding("switch")
+	d.keyMap.SetDefault = modeMenuSetDefaultKey.Binding("set default")
+	d.keyMap.DefaultKey = modeMenuDefaultModeKey.Binding("set default")
+	// Number keys are read by where they sit on the keyboard, see
+	// numberKey, so they are not a keybind and only show in the help.
 	d.keyMap.Pick = key.NewBinding(
 		key.WithKeys("1", "2", "3", "4"),
 		key.WithHelp("1-4", "pick"),
 	)
-	d.keyMap.Close = escKey("close")
+	d.keyMap.Close = modeMenuCloseKey.Binding("close")
 	return d
 }
 
@@ -177,8 +180,8 @@ func (d *ModeMenu) SetAnchor(p image.Point) {
 func (d *ModeMenu) ShortHelp() []key.Binding {
 	if d.settingDefault {
 		return dialogHelp(
-			key.NewBinding(key.WithKeys("1"), key.WithHelp("1-4/enter", "set default")),
-			key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel")),
+			key.NewBinding(key.WithKeys("1"), key.WithHelp("1-4/"+modeMenuPressKey.Help(), "set default")),
+			modeMenuCloseKey.Binding("cancel"),
 		)
 	}
 	// Where the terminal reports shift with every key, shift and a number
@@ -187,7 +190,7 @@ func (d *ModeMenu) ShortHelp() []key.Binding {
 	if d.noKeyPositions {
 		setDefault = d.keyMap.DefaultKey
 	}
-	return dialogHelp(d.keyMap.Select, setDefault, d.keyMap.Close, upDownKey("choose"), d.keyMap.Pick)
+	return dialogHelp(d.keyMap.Select, setDefault, d.keyMap.Close, k.Join("choose", modeMenuCycleUpKey, modeMenuCycleDownKey), d.keyMap.Pick)
 }
 
 // FullHelp returns the menu's key hints as a single column.

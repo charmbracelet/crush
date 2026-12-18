@@ -9,6 +9,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -52,6 +53,15 @@ type ThemeEditor struct {
 
 var _ Dialog = (*ThemeEditor)(nil)
 
+var (
+	themeEditorSaveKey       = k.Keybind("theme_editor.save", "enter", "ctrl+s")
+	themeEditorNextKey       = k.Keybind("theme_editor.next", "down", "ctrl+n")
+	themeEditorPreviousKey   = k.Keybind("theme_editor.previous", "up", "ctrl+p")
+	themeEditorNextOptionKey = k.Keybind("theme_editor.next_option", "tab")
+	themeEditorPrevOptionKey = k.Keybind("theme_editor.prev_option", "shift+tab")
+	themeEditorCloseKey      = k.Keybind("theme_editor.close", "esc", "alt+esc")
+)
+
 // NewThemeEditor creates an editor for the given theme. When themeName is
 // empty the currently active theme is edited.
 func NewThemeEditor(com *common.Common, themeName string) *ThemeEditor {
@@ -67,11 +77,13 @@ func NewThemeEditor(com *common.Common, themeName string) *ThemeEditor {
 	ed.input.Prompt = ""
 	ed.input.Focus()
 
-	ed.keyMap.Save = key.NewBinding(key.WithKeys("enter", "ctrl+s"), key.WithHelp("enter", "save"))
-	ed.keyMap.Next = key.NewBinding(key.WithKeys("down", "ctrl+n", "tab"), key.WithHelp("↓", "next"))
-	ed.keyMap.Previous = key.NewBinding(key.WithKeys("up", "ctrl+p", "shift+tab"), key.WithHelp("↑", "previous"))
+	ed.keyMap.Save = themeEditorSaveKey.Binding("save")
+	ed.keyMap.Next = k.Join("next", themeEditorNextKey, themeEditorNextOptionKey)
+	ed.keyMap.Next.SetHelp(themeEditorNextKey.Help(), "next")
+	ed.keyMap.Previous = k.Join("previous", themeEditorPreviousKey, themeEditorPrevOptionKey)
+	ed.keyMap.Previous.SetHelp(themeEditorPreviousKey.Help(), "previous")
 	// Esc reverts the palette edits, so it cancels rather than exits.
-	ed.keyMap.Close = cancelKey
+	ed.keyMap.Close = themeEditorCloseKey.Binding("cancel")
 
 	ed.loadTheme()
 	ed.syncInput()

@@ -15,6 +15,7 @@ import (
 	"golang.org/x/text/language"
 
 	"github.com/charmbracelet/crush/internal/commands"
+	k "github.com/charmbracelet/crush/internal/keybinds"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -66,6 +67,15 @@ type Arguments struct {
 
 var _ Dialog = (*Arguments)(nil)
 
+var (
+	argumentsSelectKey     = k.Keybind("arguments.select", "enter")
+	argumentsNextKey       = k.Keybind("arguments.next", "down", "ctrl+n")
+	argumentsPreviousKey   = k.Keybind("arguments.previous", "up", "ctrl+p")
+	argumentsNextOptionKey = k.Keybind("arguments.next_option", "tab")
+	argumentsPrevOptionKey = k.Keybind("arguments.prev_option", "shift+tab")
+	argumentsCloseKey      = k.Keybind("arguments.close", "esc", "alt+esc")
+)
+
 // NewArguments creates a new arguments dialog.
 func NewArguments(com *common.Common, title, description string, arguments []commands.Argument, resultAction Action) *Arguments {
 	a := &Arguments{
@@ -79,19 +89,10 @@ func NewArguments(com *common.Common, title, description string, arguments []com
 	a.help = help.New()
 	a.help.Styles = com.Styles.DialogHelpStyles()
 
-	a.keyMap.Confirm = key.NewBinding(
-		key.WithKeys("enter"),
-		key.WithHelp("enter", "confirm"),
-	)
-	a.keyMap.Next = key.NewBinding(
-		key.WithKeys("down", "tab"),
-		key.WithHelp("↓/tab", "next"),
-	)
-	a.keyMap.Previous = key.NewBinding(
-		key.WithKeys("up", "shift+tab"),
-		key.WithHelp("↑/shift+tab", "previous"),
-	)
-	a.keyMap.Close = CloseKey
+	a.keyMap.Confirm = argumentsSelectKey.Binding("confirm")
+	a.keyMap.Next = k.Join("next", argumentsNextKey, argumentsNextOptionKey)
+	a.keyMap.Previous = k.Join("previous", argumentsPreviousKey, argumentsPrevOptionKey)
+	a.keyMap.Close = argumentsCloseKey.Binding("exit")
 
 	// Create input fields for each argument.
 	a.inputs = make([]textinput.Model, len(arguments))

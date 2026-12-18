@@ -29,8 +29,8 @@ func NewMultiChoice(sty *styles.Styles, req question.Question) *MultiChoice {
 	return &MultiChoice{
 		choiceList: cl,
 		selected:   make(map[int]bool),
-		keyToggle:  key.NewBinding(key.WithKeys(" ", "space"), key.WithHelp("space", "toggle")),
-		keyDone:    key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "done")),
+		keyToggle:  questionToggleKey.Binding("toggle"),
+		keyDone:    questionSelectKey.Binding("done"),
 	}
 }
 
@@ -138,10 +138,10 @@ func (d *MultiChoice) respond() question.Answer {
 // ShortHelp returns key bindings for the status bar.
 func (d *MultiChoice) ShortHelp() []key.Binding {
 	if d.activeNoteKey != "" && d.noteEditor.Focused() {
-		return []key.Binding{backKey, key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "save note"))}
+		return []key.Binding{questionNoteCloseKey.Binding("back"), questionNoteSelectKey.Binding("save note")}
 	}
 	if d.isFillIn() && d.fillIn.Focused() {
-		return []key.Binding{d.navUp, d.keyDone, backKey}
+		return []key.Binding{d.navUp, d.keyDone, questionCloseKey.Binding("back")}
 	}
 	return []key.Binding{d.keyUp, d.keyDown, d.keyToggle, numKeyBinding(len(d.Request.Choices)), d.keyNote, d.keyDone}
 }

@@ -35,9 +35,10 @@ type Filter struct {
 // flushMsg asks the filter for the samples it held back from a stream.
 type flushMsg struct{ wheel bool }
 
-// heldMotionMsg is a press or release with the motion the filter held back
-// right before it, which Update takes in that order, so that a gesture
-// begins and ends where the pointer went and nothing arrives after it.
+// heldMotionMsg carries a press or release together with the motion the
+// filter held back just before it. Update handles the motion first, so a
+// gesture starts and ends where the pointer was and no stale motion
+// trails behind it.
 type heldMotionMsg struct {
 	motion tea.MouseMotionMsg
 	then   tea.Msg
@@ -90,12 +91,12 @@ func (f *Filter) Filter(_ tea.Model, msg tea.Msg) tea.Msg {
 		return msg
 
 	case tea.MouseClickMsg, tea.MouseReleaseMsg:
-		if f.motionHeld {
-			f.motionHeld = false
-			f.lastMotion = f.clock()
-			return heldMotionMsg{motion: f.motion, then: msg}
+		if !f.motionHeld {
+			return msg
 		}
-		return msg
+		f.motionHeld = false
+		f.lastMotion = f.clock()
+		return heldMotionMsg{motion: f.motion, then: msg}
 
 	case flushMsg:
 		if typed.wheel {

@@ -1139,9 +1139,9 @@ func (m *UI) loadMCPrompts() tea.Msg {
 // Update handles updates to the UI model.
 func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if held, ok := msg.(heldMotionMsg); ok {
-		_, motion := m.Update(held.motion)
-		_, then := m.Update(held.then)
-		return m, tea.Batch(motion, then)
+		_, motionCmd := m.Update(held.motion)
+		_, thenCmd := m.Update(held.then)
+		return m, tea.Batch(motionCmd, thenCmd)
 	}
 	var cmds []tea.Cmd
 	m.beginFrameUpdate()

@@ -47,7 +47,7 @@ func (v *ViewToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, cappedWidth)
 	}
 
-	file := fsext.PrettyPath(params.FilePath)
+	file := fsext.PrettyPathIn(params.FilePath, opts.WorkingDir)
 	toolParams := []string{file}
 	if params.Limit != 0 {
 		toolParams = append(toolParams, "limit", fmt.Sprintf("%d", params.Limit))
@@ -61,8 +61,8 @@ func (v *ViewToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return header
 	}
 
-	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
-		return joinToolParts(header, earlyState)
+	if block, ok := toolStateBlock(sty, opts, cappedWidth, header); ok {
+		return block
 	}
 
 	if !opts.HasResult() {
@@ -133,15 +133,15 @@ func (w *WriteToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, cappedWidth)
 	}
 
-	file := fsext.PrettyPath(params.FilePath)
+	file := fsext.PrettyPathIn(params.FilePath, opts.WorkingDir)
 	header := toolHeader(sty, opts.Status, "Write", cappedWidth, opts, file)
 	if opts.Compact {
 		return header
 	}
 
 	if !opts.HasResult() {
-		if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
-			return joinToolParts(header, earlyState)
+		if block, ok := toolStateBlock(sty, opts, cappedWidth, header); ok {
+			return block
 		}
 		return header
 	}
@@ -202,15 +202,15 @@ func (e *EditToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, width)
 	}
 
-	file := fsext.PrettyPath(params.FilePath)
+	file := fsext.PrettyPathIn(params.FilePath, opts.WorkingDir)
 	header := toolHeader(sty, opts.Status, "Edit", width, opts, file)
 	if opts.Compact {
 		return header
 	}
 
 	if !opts.HasResult() {
-		if earlyState, ok := toolEarlyStateContent(sty, opts, width); ok {
-			return joinToolParts(header, earlyState)
+		if block, ok := toolStateBlock(sty, opts, width, header); ok {
+			return block
 		}
 		return header
 	}
@@ -277,7 +277,7 @@ func (m *MultiEditToolRenderContext) RenderTool(sty *styles.Styles, width int, o
 		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, width)
 	}
 
-	file := fsext.PrettyPath(params.FilePath)
+	file := fsext.PrettyPathIn(params.FilePath, opts.WorkingDir)
 	toolParams := []string{file}
 	if len(params.Edits) > 0 {
 		toolParams = append(toolParams, "edits", fmt.Sprintf("%d", len(params.Edits)))
@@ -289,8 +289,8 @@ func (m *MultiEditToolRenderContext) RenderTool(sty *styles.Styles, width int, o
 	}
 
 	if !opts.HasResult() {
-		if earlyState, ok := toolEarlyStateContent(sty, opts, width); ok {
-			return joinToolParts(header, earlyState)
+		if block, ok := toolStateBlock(sty, opts, width, header); ok {
+			return block
 		}
 		return header
 	}
@@ -360,7 +360,7 @@ func (d *DownloadToolRenderContext) RenderTool(sty *styles.Styles, width int, op
 
 	toolParams := []string{params.URL}
 	if params.FilePath != "" {
-		toolParams = append(toolParams, "file_path", fsext.PrettyPath(params.FilePath))
+		toolParams = append(toolParams, "file_path", fsext.PrettyPathIn(params.FilePath, opts.WorkingDir))
 	}
 	if params.Timeout != 0 {
 		toolParams = append(toolParams, "timeout", formatTimeout(params.Timeout))
@@ -371,8 +371,8 @@ func (d *DownloadToolRenderContext) RenderTool(sty *styles.Styles, width int, op
 		return header
 	}
 
-	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
-		return joinToolParts(header, earlyState)
+	if block, ok := toolStateBlock(sty, opts, cappedWidth, header); ok {
+		return block
 	}
 
 	if opts.HasEmptyResult() {

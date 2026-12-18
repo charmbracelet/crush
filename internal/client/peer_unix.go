@@ -3,10 +3,13 @@
 package client
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"syscall"
+
+	"github.com/charmbracelet/crush/internal/peercred"
 )
 
 // geteuid returns the uid the server must run as: our effective uid, which
@@ -28,14 +31,21 @@ func verifyUnixPeer(conn net.Conn, path string) error {
 }
 
 // connPeerUID returns the uid of the server on the other end of conn.
+// Where peer credentials are not looked up, the owner of the socket file
+// at path stands in for them, since in a sticky directory such as /tmp
+// only that user can replace the file.
 func connPeerUID(conn net.Conn, path string) (int, error) {
-	sc, ok := conn.(syscall.Conn)
-	if !ok {
-		return 0, fmt.Errorf("unsupported connection type %T", conn)
+	uid, err := peercred.UID(conn)
+	if !errors.Is(err, errors.ErrUnsupported) {
+		return uid, err
 	}
-	raw, err := sc.SyscallConn()
+	fi, err := os.Lstat(path)
 	if err != nil {
 		return 0, err
 	}
-	return peerUID(raw, path)
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, fmt.Errorf("unsupported file info %T", fi.Sys())
+	}
+	return int(st.Uid), nil
 }

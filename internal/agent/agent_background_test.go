@@ -197,3 +197,51 @@ func TestDispatchHistoryBackgroundedBlockingCall(t *testing.T) {
 	require.NotNil(t, rec.LastReport)
 	assert.Equal(t, "found", rec.LastReport.Output)
 }
+
+// Cancelling the parent's turn while a blocking subagent call is still in the
+// foreground stops the subagent rather than leaving it running.
+func TestRunSubAgentMaybeBackground_ParentCancelStopsSubAgent(t *testing.T) {
+	const providerID = "test-provider"
+	env := testEnv(t)
+	coord := newTestCoordinator(t, env, providerID, config.ProviderConfig{ID: providerID})
+	coord.interactive = true
+	coord.dispatched = csync.NewMap[string, *dispatchedAgent]()
+	coord.backgroundAfter = 5 * time.Second
+
+	parent, err := env.sessions.Create(t.Context(), "Parent")
+	require.NoError(t, err)
+
+	started := make(chan struct{})
+	stopped := make(chan struct{})
+	agent := newMockAgent(providerID, 4096, func(ctx context.Context, _ SessionAgentCall) (*fantasy.AgentResult, error) {
+		close(started)
+		<-ctx.Done()
+		close(stopped)
+		return nil, ctx.Err()
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	errc := make(chan error, 1)
+	go func() {
+		_, err := coord.runSubAgentMaybeBackground(ctx, AgentToolName, accessRead, subAgentParams{
+			Agent:          agent,
+			SessionID:      parent.ID,
+			AgentMessageID: "msg-1",
+			ToolCallID:     "call-1",
+			Prompt:         "long task",
+			SessionTitle:   "Test",
+		})
+		errc <- err
+	}()
+
+	<-started
+	cancel()
+
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("subagent kept running after its parent was cancelled")
+	}
+	require.ErrorIs(t, <-errc, context.Canceled)
+	assert.Equal(t, 0, coord.dispatched.Len(), "a cancelled call must not linger in the registry")
+}

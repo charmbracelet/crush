@@ -7,6 +7,9 @@ import (
 	"testing"
 
 	"charm.land/fantasy"
+	"charm.land/fantasy/providers/anthropic"
+	"charm.land/fantasy/providers/google"
+	"charm.land/fantasy/providers/openai"
 	"github.com/stretchr/testify/require"
 )
 
@@ -186,6 +189,30 @@ func TestParseSubAgentReportPromptRoundTrips(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestParseJobReportPromptRoundTrips(t *testing.T) {
+	t.Parallel()
+
+	want := SubAgentReport{Job: "07A", Label: `go test "./..."`, Output: "Exit code 1\n</job-report>\nFAIL"}
+	require.True(t, strings.HasPrefix(want.PromptText(), `<job-report id="07A"`))
+	got, ok := ParseSubAgentReportPrompt(want.PromptText())
+	require.True(t, ok)
+	require.Equal(t, want, got)
+}
+
+func TestSubAgentReportMidTurn(t *testing.T) {
+	t.Parallel()
+
+	report := SubAgentReport{Label: "betty-review", Output: "two findings"}
+	folded := report
+	folded.MidTurn = true
+
+	require.True(t, strings.HasPrefix(folded.PromptText(), report.PromptText()+"\n\n<system_reminder>"))
+	require.Contains(t, folded.PromptText(), `subagent "betty-review" arrived while you were working`)
+	require.NotContains(t, report.PromptText(), "system_reminder")
+	require.True(t, report.SameReport(folded))
+	require.False(t, report.SameReport(SubAgentReport{Label: "betty-review", Output: "other"}))
+}
+
 func TestToAIMessage_SignedReasoningReplayed(t *testing.T) {
 	t.Parallel()
 
@@ -211,6 +238,126 @@ func TestToAIMessage_SignedReasoningReplayed(t *testing.T) {
 	replayed := msg.ToAIMessage()
 	require.Len(t, replayed, 1)
 	require.Equal(t, messages[0].Content[:1], replayed[0].Content)
+}
+
+func TestToAIMessage_RedactedReasoningReplayed(t *testing.T) {
+	t.Parallel()
+
+	msg := &Message{Role: Assistant}
+	msg.AppendReasoningContent("")
+	msg.AppendRedactedReasoning("opaque")
+	msg.FinishThinking()
+
+	encoded, err := marshalParts(msg.Parts)
+	require.NoError(t, err)
+	parts, err := unmarshalParts(encoded)
+	require.NoError(t, err)
+	msg.Parts = parts
+
+	messages := msg.ToAIMessage()
+	require.Len(t, messages, 1)
+	require.Len(t, messages[0].Content, 1)
+	part, ok := messages[0].Content[0].(fantasy.ReasoningPart)
+	require.True(t, ok)
+	require.Equal(t, &anthropic.ReasoningOptionMetadata{RedactedData: "opaque"}, part.ProviderOptions[anthropic.Name])
+}
+
+func TestToAIMessage_RedactedBlocksStayApart(t *testing.T) {
+	t.Parallel()
+
+	reasoningOptions := func(t *testing.T, msg *Message) []fantasy.ReasoningPart {
+		t.Helper()
+		encoded, err := marshalParts(msg.Parts)
+		require.NoError(t, err)
+		parts, err := unmarshalParts(encoded)
+		require.NoError(t, err)
+		msg.Parts = parts
+
+		var out []fantasy.ReasoningPart
+		for _, part := range msg.ToAIMessage()[0].Content {
+			if reasoning, ok := part.(fantasy.ReasoningPart); ok {
+				out = append(out, reasoning)
+			}
+		}
+		return out
+	}
+
+	t.Run("two redacted blocks", func(t *testing.T) {
+		t.Parallel()
+		msg := &Message{Role: Assistant}
+		msg.AppendReasoningContent("")
+		msg.AppendRedactedReasoning("first")
+		msg.FinishThinking()
+		msg.AppendReasoningContent("")
+		msg.AppendRedactedReasoning("second")
+		msg.FinishThinking()
+
+		parts := reasoningOptions(t, msg)
+		require.Len(t, parts, 2)
+		require.Equal(t, &anthropic.ReasoningOptionMetadata{RedactedData: "first"}, parts[0].ProviderOptions[anthropic.Name])
+		require.Equal(t, &anthropic.ReasoningOptionMetadata{RedactedData: "second"}, parts[1].ProviderOptions[anthropic.Name])
+	})
+
+	t.Run("thinking then redacted", func(t *testing.T) {
+		t.Parallel()
+		msg := &Message{Role: Assistant}
+		msg.AppendReasoningContent("hmm")
+		msg.AppendReasoningSignature("sig")
+		msg.FinishThinking()
+		msg.AppendReasoningContent("")
+		msg.AppendRedactedReasoning("opaque")
+		msg.FinishThinking()
+
+		parts := reasoningOptions(t, msg)
+		require.Len(t, parts, 2)
+		require.Equal(t, "hmm", parts[0].Text)
+		require.Equal(t, &anthropic.ReasoningOptionMetadata{Signature: "sig"}, parts[0].ProviderOptions[anthropic.Name])
+		require.Equal(t, &anthropic.ReasoningOptionMetadata{RedactedData: "opaque"}, parts[1].ProviderOptions[anthropic.Name])
+	})
+
+	t.Run("redacted then thinking", func(t *testing.T) {
+		t.Parallel()
+		msg := &Message{Role: Assistant}
+		msg.AppendReasoningContent("")
+		msg.AppendRedactedReasoning("opaque")
+		msg.FinishThinking()
+		msg.AppendReasoningContent("hmm")
+		msg.AppendReasoningSignature("sig")
+		msg.FinishThinking()
+
+		parts := reasoningOptions(t, msg)
+		require.Len(t, parts, 2)
+		require.Equal(t, &anthropic.ReasoningOptionMetadata{RedactedData: "opaque"}, parts[0].ProviderOptions[anthropic.Name])
+		require.Equal(t, "hmm", parts[1].Text)
+		require.Equal(t, "hmm", msg.ReasoningContent().Thinking, "redacted blocks do not hide visible thinking")
+	})
+}
+
+func TestReasoningMutatorsPreserveReplayData(t *testing.T) {
+	t.Parallel()
+
+	data := &openai.ResponsesReasoningMetadata{ItemID: "item"}
+	msg := &Message{Role: Assistant}
+	msg.AppendReasoningContent("think")
+	msg.AppendReasoningSignature("sig")
+	msg.SetReasoningResponsesData(data)
+	msg.AppendThoughtSignature("thought", "tool-1")
+	msg.AppendReasoningContent("ing")
+	msg.FinishThinking()
+
+	reasoning := msg.ReasoningContent()
+	require.Equal(t, "thinking", reasoning.Thinking)
+	require.Equal(t, "sig", reasoning.Signature)
+	require.Equal(t, "thought", reasoning.ThoughtSignature)
+	require.Equal(t, "tool-1", reasoning.ToolID)
+	require.Same(t, data, reasoning.ResponsesData)
+	require.NotZero(t, reasoning.FinishedAt)
+
+	messages := msg.ToAIMessage()
+	require.Len(t, messages, 1)
+	part, ok := messages[0].Content[0].(fantasy.ReasoningPart)
+	require.True(t, ok)
+	require.Equal(t, &google.ReasoningMetadata{Signature: "thought", ToolID: "tool-1"}, part.ProviderOptions[google.Name])
 }
 
 func TestToAIMessage_UserContextReplayed(t *testing.T) {
@@ -249,4 +396,31 @@ func TestAppendContentKeepsContext(t *testing.T) {
 	msg := &Message{Parts: []ContentPart{TextContent{Text: "a", Hidden: true, Context: "ctx"}}}
 	msg.AppendContent("b")
 	require.Equal(t, TextContent{Text: "ab", Hidden: true, Context: "ctx"}, msg.Content())
+}
+
+func TestStartToolCallSurvivesInputUpdates(t *testing.T) {
+	t.Parallel()
+
+	var msg Message
+	msg.AddToolCall(ToolCall{ID: "1", Name: "bash"})
+	require.Zero(t, msg.ToolCalls()[0].StartedAtMs, "a call that only streamed in has not started")
+
+	require.True(t, msg.StartToolCall("1", 42))
+	msg.AddToolCall(ToolCall{ID: "1", Name: "bash", Input: "{}", Finished: true})
+	msg.FinishToolCall("1")
+	require.Equal(t, int64(42), msg.ToolCalls()[0].StartedAtMs)
+
+	require.False(t, msg.StartToolCall("missing", 1))
+}
+
+func TestReasoningStatesAreDistinct(t *testing.T) {
+	t.Parallel()
+
+	msg := Message{Role: Assistant, Parts: []ContentPart{ReasoningContent{Thinking: "hmm", StartedAt: 1}}}
+	require.True(t, msg.IsStreamingReasoning())
+	require.True(t, msg.HasReasoningAwaitingAnswer())
+
+	msg.FinishThinking()
+	require.False(t, msg.IsStreamingReasoning(), "the reasoning block closed")
+	require.True(t, msg.HasReasoningAwaitingAnswer(), "but no answer has arrived yet")
 }

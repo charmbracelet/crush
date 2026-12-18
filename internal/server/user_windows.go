@@ -2,7 +2,20 @@
 
 package server
 
-import "golang.org/x/sys/windows"
+import (
+	"fmt"
+
+	"golang.org/x/sys/windows"
+)
+
+// DefaultHost returns the named pipe \\.\pipe\crush-<sid>.sock, or "" if the user's SID cannot be read.
+func DefaultHost() string {
+	id := currentUserID()
+	if id == "" {
+		return ""
+	}
+	return fmt.Sprintf("npipe:////./pipe/crush-%s.sock", id)
+}
 
 // currentUserID returns the SID of the user that owns the current
 // process, the same string [os/user.Current] reports as Uid, or "" if it

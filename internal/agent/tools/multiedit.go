@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 
 	"charm.land/fantasy"
@@ -16,6 +17,7 @@ import (
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/redact"
 )
 
 type MultiEditOperation struct {
@@ -62,6 +64,7 @@ func NewMultiEditTool(
 	filetracker filetracker.Service,
 	workingDir string,
 ) fantasy.AgentTool {
+	root := fsext.NewRoot(workingDir)
 	return fantasy.NewAgentTool(
 		MultiEditToolName,
 		multieditDescription,
@@ -84,7 +87,7 @@ func NewMultiEditTool(
 			var response fantasy.ToolResponse
 			var err error
 
-			editCtx := editContext{ctx, permissions, files, filetracker, workingDir}
+			editCtx := editContext{ctx, permissions, files, filetracker, workingDir, root}
 			// Handle file creation case (first edit has empty old_string)
 			if len(params.Edits) > 0 && params.Edits[0].OldString == "" {
 				response, err = processMultiEditWithCreation(editCtx, params, call)
@@ -101,11 +104,11 @@ func NewMultiEditTool(
 			}
 
 			// Notify LSP clients about the change
-			notifyLSPs(ctx, lspManager, params.FilePath)
+			pending := notifyLSPs(ctx, lspManager, params.FilePath)
 
 			// Wait for LSP diagnostics and add them to the response
 			text := fmt.Sprintf("<result>\n%s\n</result>\n", response.Content)
-			text += getDiagnostics(params.FilePath, lspManager)
+			text += getDiagnostics(params.FilePath, lspManager) + pending
 			response.Content = text
 			return response, nil
 		},
@@ -158,7 +161,12 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to access file: %s", err)), nil
 	}
 
-	currentContent, failedEdits, whitespaceCorrected := applyEditsToContent(firstEdit.NewString, params.Edits[1:], 1)
+	edits, err := restoreEditSecrets(edit.ctx, "", params.Edits)
+	if err != nil {
+		return fantasy.NewTextErrorResponse(err.Error()), nil
+	}
+	currentContent, failedEdits, whitespaceCorrected := applyEditsToContent(edits[0].NewString, edits[1:], 1)
+	failedEdits = asWritten(failedEdits, params.Edits)
 
 	// Get session and message IDs
 	sessionID := GetSessionFromContext(edit.ctx)
@@ -169,22 +177,23 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 	// Check permissions
 	_, additions, removals := diff.GenerateDiff("", currentContent, strings.TrimPrefix(params.FilePath, edit.workingDir))
 
+	shown, scope, _ := edit.root.Scope(params.FilePath)
 	editsApplied := len(params.Edits) - len(failedEdits)
 	var description string
 	if len(failedEdits) > 0 {
-		description = fmt.Sprintf("Create file %s with %d of %d edits (%d failed)", params.FilePath, editsApplied, len(params.Edits), len(failedEdits))
+		description = fmt.Sprintf("Create file %s with %d of %d edits (%d failed)", shown, editsApplied, len(params.Edits), len(failedEdits))
 	} else {
-		description = fmt.Sprintf("Create file %s with %d edits", params.FilePath, editsApplied)
+		description = fmt.Sprintf("Create file %s with %d edits", shown, editsApplied)
 	}
 	p, err := edit.permissions.Request(edit.ctx, permission.CreatePermissionRequest{
 		SessionID:   sessionID,
-		Path:        fsext.PathOrPrefix(params.FilePath, edit.workingDir),
+		Path:        scope,
 		ToolCallID:  call.ID,
 		ToolName:    MultiEditToolName,
 		Action:      "write",
 		Description: description,
 		Params: MultiEditPermissionsParams{
-			FilePath:   params.FilePath,
+			FilePath:   shown,
 			OldContent: "",
 			NewContent: currentContent,
 		},
@@ -193,16 +202,14 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 		return fantasy.ToolResponse{}, err
 	}
 	if !p {
-		resp := NewPermissionDeniedResponse()
-		resp = fantasy.WithResponseMetadata(resp, MultiEditResponseMetadata{
+		return NewPermissionDeniedResponse(MultiEditResponseMetadata{
 			OldContent:   "",
 			NewContent:   currentContent,
 			Additions:    additions,
 			Removals:     removals,
 			EditsApplied: editsApplied,
 			EditsFailed:  failedEdits,
-		})
-		return resp, nil
+		}), nil
 	}
 
 	if err = writeFileWithParents(params.FilePath, []byte(currentContent)); err != nil {
@@ -244,7 +251,7 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 }
 
 func processMultiEditExistingFile(edit editContext, params MultiEditParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	sessionID, oldContent, isCrlf, resp, err := loadExistingFile(edit, params.FilePath, "session ID is required for editing a file")
+	sessionID, rawContent, oldContent, resp, err := loadExistingFile(edit, params.FilePath, "session ID is required for editing a file")
 	if err != nil {
 		return fantasy.ToolResponse{}, err
 	}
@@ -252,7 +259,12 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 		return resp, nil
 	}
 
-	currentContent, failedEdits, whitespaceCorrected := applyEditsToContent(oldContent, params.Edits, 0)
+	edits, err := restoreEditSecrets(edit.ctx, oldContent, params.Edits)
+	if err != nil {
+		return fantasy.NewTextErrorResponse(err.Error()), nil
+	}
+	currentContent, failedEdits, whitespaceCorrected := applyEditsToContent(oldContent, edits, 0)
+	failedEdits = asWritten(failedEdits, params.Edits)
 
 	// Check if content actually changed
 	if oldContent == currentContent {
@@ -268,26 +280,30 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 		}
 		return fantasy.NewTextErrorResponse("no changes made - all edits resulted in identical content"), nil
 	}
+	if err := redact.Exposes(edit.ctx, oldContent, currentContent); err != nil {
+		return fantasy.NewTextErrorResponse(err.Error()), nil
+	}
 
 	// Generate diff and check permissions
 	_, additions, removals := diff.GenerateDiff(oldContent, currentContent, strings.TrimPrefix(params.FilePath, edit.workingDir))
 
+	shown, scope, _ := edit.root.Scope(params.FilePath)
 	editsApplied := len(params.Edits) - len(failedEdits)
 	var description string
 	if len(failedEdits) > 0 {
-		description = fmt.Sprintf("Apply %d of %d edits to file %s (%d failed)", editsApplied, len(params.Edits), params.FilePath, len(failedEdits))
+		description = fmt.Sprintf("Apply %d of %d edits to file %s (%d failed)", editsApplied, len(params.Edits), shown, len(failedEdits))
 	} else {
-		description = fmt.Sprintf("Apply %d edits to file %s", editsApplied, params.FilePath)
+		description = fmt.Sprintf("Apply %d edits to file %s", editsApplied, shown)
 	}
 	p, err := edit.permissions.Request(edit.ctx, permission.CreatePermissionRequest{
 		SessionID:   sessionID,
-		Path:        fsext.PathOrPrefix(params.FilePath, edit.workingDir),
+		Path:        scope,
 		ToolCallID:  call.ID,
 		ToolName:    MultiEditToolName,
 		Action:      "write",
 		Description: description,
 		Params: MultiEditPermissionsParams{
-			FilePath:   params.FilePath,
+			FilePath:   shown,
 			OldContent: oldContent,
 			NewContent: currentContent,
 		},
@@ -296,24 +312,19 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 		return fantasy.ToolResponse{}, err
 	}
 	if !p {
-		resp := NewPermissionDeniedResponse()
-		resp = fantasy.WithResponseMetadata(resp, MultiEditResponseMetadata{
+		return NewPermissionDeniedResponse(MultiEditResponseMetadata{
 			OldContent:   oldContent,
 			NewContent:   currentContent,
 			Additions:    additions,
 			Removals:     removals,
 			EditsApplied: editsApplied,
 			EditsFailed:  failedEdits,
-		})
-		return resp, nil
+		}), nil
 	}
 
-	writeContent := currentContent
-	if isCrlf {
-		writeContent, _ = fsext.ToWindowsLineEndings(writeContent)
-	}
+	writeContent := restoreLineEndings(rawContent, oldContent, currentContent)
 
-	if err := commitFileChange(edit, sessionID, params.FilePath, oldContent, writeContent); err != nil {
+	if err := commitFileChange(edit, sessionID, params.FilePath, rawContent, writeContent); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write file: %s", err)), nil
 	}
 
@@ -336,6 +347,32 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 			EditsFailed:  failedEdits,
 		},
 	), nil
+}
+
+// restoreEditSecrets returns a copy of edits with the secrets of content
+// that they only name by their redaction placeholders put back.
+func restoreEditSecrets(ctx context.Context, content string, edits []MultiEditOperation) ([]MultiEditOperation, error) {
+	restore := redact.Restorer(ctx, content)
+	restored := slices.Clone(edits)
+	for i := range restored {
+		for _, t := range []*string{&restored[i].OldString, &restored[i].NewString} {
+			v, err := restore(*t)
+			if err != nil {
+				return nil, err
+			}
+			*t = v
+		}
+	}
+	return restored, nil
+}
+
+// asWritten reports failed edits as the model wrote them, placeholders and
+// all, so restored secrets stay out of the metadata.
+func asWritten(failed []FailedEdit, edits []MultiEditOperation) []FailedEdit {
+	for i, f := range failed {
+		failed[i].Edit = edits[f.Index-1]
+	}
+	return failed
 }
 
 // applyEditToContent applies a single edit, reporting whether it only matched

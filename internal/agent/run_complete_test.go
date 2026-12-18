@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/require"
 )
@@ -23,6 +24,7 @@ func TestSessionAgentRun_QueueStripsOnComplete(t *testing.T) {
 
 	env := testEnv(t)
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
 		Cfg:      testConfigStore(),
 		Models:   noModels,
 		Sessions: env.sessions,
@@ -73,6 +75,7 @@ func TestDrainQueueForStep_FiltersUnderDispatchLock(t *testing.T) {
 
 	env := testEnv(t)
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
 		Cfg:      testConfigStore(),
 		Models:   noModels,
 		Sessions: env.sessions,
@@ -107,6 +110,7 @@ func TestDrainQueueForStep_NoMarkFoldsAllNonRunID(t *testing.T) {
 
 	env := testEnv(t)
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
 		Cfg:      testConfigStore(),
 		Models:   noModels,
 		Sessions: env.sessions,
@@ -136,6 +140,7 @@ func TestDrainQueueForStep_KeepsRunIDPromptsQueued(t *testing.T) {
 
 	env := testEnv(t)
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
 		Cfg:      testConfigStore(),
 		Models:   noModels,
 		Sessions: env.sessions,
@@ -172,6 +177,7 @@ func TestDrainQueueForStep_ReportsCanceledRunIDDrops(t *testing.T) {
 
 	env := testEnv(t)
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
 		Cfg:      testConfigStore(),
 		Models:   noModels,
 		Sessions: env.sessions,
@@ -268,6 +274,7 @@ func TestCancel_QueuedRunIDPromptPublishesCancelledRunComplete(t *testing.T) {
 	t.Cleanup(broker.Shutdown)
 
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:         mcp.NewManager(nil),
 		Cfg:         testConfigStore(),
 		Models:      noModels,
 		Sessions:    env.sessions,
@@ -308,6 +315,7 @@ func TestDrainQueueForStep_DroppedRunIDPublishesCancelledRunComplete(t *testing.
 	t.Cleanup(broker.Shutdown)
 
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:         mcp.NewManager(nil),
 		Cfg:         testConfigStore(),
 		Models:      noModels,
 		Sessions:    env.sessions,
@@ -340,6 +348,7 @@ func TestQueuedPromptsList_SkipsHidden(t *testing.T) {
 
 	env := testEnv(t)
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
 		Models:   noModels,
 		Sessions: env.sessions,
 		Messages: env.messages,

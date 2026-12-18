@@ -8,7 +8,6 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/sshaskpass"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -71,7 +70,7 @@ func NewSSH(com *common.Common, req sshaskpass.PromptRequest) *SSH {
 		key.WithKeys("enter", "ctrl+y"),
 		key.WithHelp("enter", cmp.Or(submitLabel(req.Kind), "submit")),
 	)
-	m.keyMap.Close = CloseKey
+	m.keyMap.Close = cancelKey
 
 	return &m
 }
@@ -139,23 +138,29 @@ func (m *SSH) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	m.width = max(0, min(60, area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
 	contentWidth := m.width - t.Dialog.View.GetHorizontalFrameSize()
 	m.input.Prompt = "> "
-	m.input.SetWidth(dialogInputTextWidth(t, m.input, contentWidth))
+	sizeDialogInput(t, &m.input, contentWidth)
 
-	// What OpenSSH is asking for comes before the input.
-	description := m.descriptionView(contentWidth)
-	lines := []string{m.headerView(), "", description}
-	if m.confirm {
-		lines = append(lines, "", m.hintView())
-	} else {
-		lines = append(lines, t.Dialog.InputPrompt.Render(m.input.View()))
+	// What OpenSSH is asking for comes before the input; confirmations
+	// have no input, just a blank row before the help.
+	var body string
+	if !m.confirm {
+		body = t.Dialog.InputPrompt.UnsetMarginTop().UnsetMarginBottom().Render(m.input.View())
 	}
-	lines = append(lines, renderDialogHelp(t, &m.help, m, contentWidth))
+	content, above := credentialLayout{
+		header:  m.headerView(),
+		message: t.Dialog.SSHMessage.Width(contentWidth).Render(m.messageView()),
+		keyRows: m.keyRows(contentWidth),
+		body:    body,
+		help:    renderDialogHelp(t, &m.help, m, contentWidth),
+		confirm: m.confirm,
+	}.fit(area.Dy() - t.Dialog.View.GetVerticalFrameSize())
 
-	view := t.Dialog.View.Width(m.width).Render(strings.Join(lines, "\n"))
+	view := t.Dialog.View.Width(m.width).Render(content)
 	cur := InputCursor(t, m.input.Cursor())
 	if cur != nil {
-		// InputCursor assumes the input sits right under the title.
-		cur.Y += 1 + lipgloss.Height(description)
+		// InputCursor assumes the input, with its top margin, sits right
+		// under the title; the layout places the input and its margin.
+		cur.Y += above - t.Dialog.InputPrompt.GetMarginTop()
 	}
 	DrawCenterCursor(scr, area, view, cur)
 	return cur
@@ -171,23 +176,23 @@ func (m *SSH) headerView() string {
 	headerOffset := titleStyle.GetHorizontalFrameSize() + t.Dialog.View.GetHorizontalFrameSize()
 	var title string
 	if m.confirm {
-		title = textStyle.Render(cmp.Or(m.req.Title, "Confirm") + ".")
+		title = textStyle.Render(cmp.Or(m.req.Title, "Confirm"))
 	} else {
 		title = textStyle.Render("Enter your ") + accentStyle.Render(m.noun()) + textStyle.Render(".")
 	}
 	return common.DialogTitle(t, titleStyle.Render(title), m.width-headerOffset, t.Dialog.TitleGradFromColor, t.Dialog.TitleGradToColor)
 }
 
-// descriptionView renders the message and key row, wrapped to width so
-// continuation lines keep their padding.
-func (m *SSH) descriptionView(width int) string {
-	t := m.com.Styles
-	lines := []string{t.Dialog.SSHMessage.Width(width).Render(m.messageView())}
-	if m.req.KeyInfo != "" {
-		label := sshaskpass.KeyInfoLabel(m.req.Prompt, m.req.Kind)
-		lines = append(lines, t.Dialog.SSHKey.Width(width).Render(label+": "+m.req.KeyInfo))
+// keyRows renders the account, key or fingerprint row, wrapped to width
+// so continuation lines keep their padding.
+func (m *SSH) keyRows(width int) []string {
+	if m.req.KeyInfo == "" {
+		return nil
 	}
-	return strings.Join(lines, "\n")
+	t := m.com.Styles
+	label := sshaskpass.KeyInfoLabel(m.req.Prompt, m.req.Kind)
+	row := label + ": " + t.Dialog.SSHKeyValue.Render(m.req.KeyInfo)
+	return []string{t.Dialog.SSHKey.Width(width).Render(row)}
 }
 
 // messageView returns the friendly description of what OpenSSH is
@@ -198,15 +203,6 @@ func (m *SSH) messageView() string {
 		return msg
 	}
 	return strings.TrimRight(strings.TrimSpace(m.req.Prompt), ": ")
-}
-
-// hintView tells the user what a confirmation prompt is waiting for.
-func (m *SSH) hintView() string {
-	lower := strings.ToLower(m.req.Prompt)
-	if strings.Contains(lower, "presence") || strings.Contains(lower, "touch") {
-		return "Touch your security key, then press enter to continue."
-	}
-	return "Press enter to confirm, esc to cancel."
 }
 
 // noun returns the credential noun for titles.

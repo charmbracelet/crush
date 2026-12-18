@@ -12,13 +12,20 @@ import (
 	"sync"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/tempdir"
 	"github.com/google/uuid"
 )
+
+// RequestTimeout bounds how long the prompt server holds a request, so a
+// stuck ssh cannot hold the socket forever.
+const RequestTimeout = 10 * time.Minute
 
 // socketRequest is what the askpass wrapper subprocess sends to the
 // Crush process hosting the socket.
 type socketRequest struct {
 	Request PromptRequest `json:"request"`
+	// Scope is the wrapper's credprompt.ScopeEnv, naming the asking app.
+	Scope string `json:"scope,omitempty"`
 }
 
 // socketResponse is what the host sends back.
@@ -81,7 +88,7 @@ func startIntegration(ctx context.Context, executable string) (cleanup func(), e
 		}
 	}
 
-	dir, err := os.MkdirTemp("", "crush-sshaskpass-sock-*")
+	dir, removeDir, err := tempdir.Make("crush-sshaskpass-sock-")
 	if err != nil {
 		if wrapperCleanup != nil {
 			wrapperCleanup()
@@ -95,7 +102,7 @@ func startIntegration(ctx context.Context, executable string) (cleanup func(), e
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "unix", socketPath)
 	if err != nil {
-		_ = os.RemoveAll(dir)
+		removeDir()
 		if wrapperCleanup != nil {
 			wrapperCleanup()
 		}
@@ -103,7 +110,7 @@ func startIntegration(ctx context.Context, executable string) (cleanup func(), e
 	}
 	if err := os.Chmod(socketPath, 0o600); err != nil {
 		_ = ln.Close()
-		_ = os.RemoveAll(dir)
+		removeDir()
 		if wrapperCleanup != nil {
 			wrapperCleanup()
 		}
@@ -124,7 +131,7 @@ func startIntegration(ctx context.Context, executable string) (cleanup func(), e
 	cleanup = func() {
 		_ = ln.Close()
 		<-serveDone
-		_ = os.RemoveAll(dir)
+		removeDir()
 		if wrapperCleanup != nil {
 			wrapperCleanup()
 		}
@@ -156,8 +163,7 @@ func handleConnection(ctx context.Context, conn net.Conn) {
 		return
 	}
 
-	// Bound the wait so a stuck ssh cannot hold the socket forever.
-	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	reqCtx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
 
 	// The wrapper sends nothing after its request, so a read only
@@ -174,7 +180,21 @@ func handleConnection(ctx context.Context, conn net.Conn) {
 		}
 	}()
 
-	secret, err := defaultPrompts.Prompt(reqCtx, req.Request)
+	prompts, ok := scopes.For(req.Scope)
+
+	// A touch notice is never answered: ssh ignores the helper's output
+	// and kills it when the touch lands, ending reqCtx above.
+	if req.Request.Kind == KindTouch {
+		if ok {
+			prompts.Notice(reqCtx, req.Request)
+		}
+		return
+	}
+
+	secret, err := "", ErrNoPrompter
+	if ok {
+		secret, err = prompts.Prompt(reqCtx, req.Request)
+	}
 
 	resp := socketResponse{Secret: secret, Cancelled: errors.Is(err, ErrCancelled)}
 	if err != nil && !errors.Is(err, ErrCancelled) {
@@ -183,11 +203,11 @@ func handleConnection(ctx context.Context, conn net.Conn) {
 	_ = json.NewEncoder(conn).Encode(resp)
 }
 
-// AskCredentialOverSocket sends a single prompt request to the host
-// socket and returns the secret. Used by the ssh askpass subcommand,
-// which runs as the child of ssh and cannot talk to the in-process
-// prompt service directly.
-func AskCredentialOverSocket(ctx context.Context, socketPath string, req PromptRequest) (string, error) {
+// AskCredentialOverSocket sends a single prompt request, tagged with the
+// asking command's scope, to the host socket and returns the secret.
+// Used by the ssh askpass subcommand, which runs as the child of ssh and
+// cannot talk to the in-process prompt service directly.
+func AskCredentialOverSocket(ctx context.Context, socketPath, scope string, req PromptRequest) (string, error) {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", socketPath)
 	if err != nil {
@@ -199,7 +219,7 @@ func AskCredentialOverSocket(ctx context.Context, socketPath string, req PromptR
 		req.ID = uuid.New().String()
 	}
 	enc := json.NewEncoder(conn)
-	if err := enc.Encode(socketRequest{Request: req}); err != nil {
+	if err := enc.Encode(socketRequest{Request: req, Scope: scope}); err != nil {
 		return "", fmt.Errorf("sshaskpass: write request: %w", err)
 	}
 

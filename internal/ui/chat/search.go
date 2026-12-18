@@ -47,7 +47,7 @@ func (g *GlobToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 
 	toolParams := []string{params.Pattern}
 	if params.Path != "" {
-		toolParams = append(toolParams, "path", params.Path)
+		toolParams = append(toolParams, "path", fsext.PrettyPathIn(params.Path, opts.WorkingDir))
 	}
 
 	header := toolHeader(sty, opts.Status, "Glob", cappedWidth, opts, toolParams...)
@@ -55,8 +55,8 @@ func (g *GlobToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return header
 	}
 
-	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
-		return joinToolParts(header, earlyState)
+	if block, ok := toolStateBlock(sty, opts, cappedWidth, header); ok {
+		return block
 	}
 
 	if !opts.HasResult() || opts.Result.Content == "" {
@@ -123,7 +123,7 @@ func (g *GrepToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 
 	toolParams := []string{params.Pattern}
 	if params.Path != "" {
-		toolParams = append(toolParams, "path", params.Path)
+		toolParams = append(toolParams, "path", fsext.PrettyPathIn(params.Path, opts.WorkingDir))
 	}
 	if params.Include != "" {
 		toolParams = append(toolParams, "include", params.Include)
@@ -146,8 +146,8 @@ func (g *GrepToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return header
 	}
 
-	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
-		return joinToolParts(header, earlyState)
+	if block, ok := toolStateBlock(sty, opts, cappedWidth, header); ok {
+		return block
 	}
 
 	if opts.HasEmptyResult() {
@@ -199,15 +199,15 @@ func (l *LSToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *To
 	if path == "" {
 		path = "."
 	}
-	path = fsext.PrettyPath(path)
+	path = fsext.PrettyPathIn(path, opts.WorkingDir)
 
 	header := toolHeader(sty, opts.Status, "List", cappedWidth, opts, path)
 	if opts.Compact {
 		return header
 	}
 
-	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
-		return joinToolParts(header, earlyState)
+	if block, ok := toolStateBlock(sty, opts, cappedWidth, header); ok {
+		return block
 	}
 
 	if opts.HasEmptyResult() {
@@ -268,8 +268,8 @@ func (s *SourcegraphToolRenderContext) RenderTool(sty *styles.Styles, width int,
 		return header
 	}
 
-	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
-		return joinToolParts(header, earlyState)
+	if block, ok := toolStateBlock(sty, opts, cappedWidth, header); ok {
+		return block
 	}
 
 	if opts.HasEmptyResult() {

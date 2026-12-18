@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
 )
@@ -34,6 +35,7 @@ func TestReportCallWritesTheReport(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
 		Models:   noModels,
 		Sessions: env.sessions,
 		Messages: env.messages,
@@ -52,6 +54,7 @@ func TestQueuedReportReachesTheTranscriptOnlyWhenDeliveredOrDropped(t *testing.T
 	t.Parallel()
 	env := testEnv(t)
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
 		Models:   noModels,
 		Sessions: env.sessions,
 		Messages: env.messages,
@@ -106,6 +109,7 @@ func TestQueueOnlyCallNeverStartsATurn(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
 		Models:   noModels,
 		Sessions: env.sessions,
 		Messages: env.messages,
@@ -132,6 +136,7 @@ func TestQueuedCallDropsQueueOnly(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
 		Models:   noModels,
 		Sessions: env.sessions,
 		Messages: env.messages,

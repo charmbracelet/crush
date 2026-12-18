@@ -17,11 +17,14 @@ import (
 // the config loader merges with any other config files.
 type ConfigBuilder struct {
 	root map[string]any
+	// source is the path of the script being loaded, recorded on entries
+	// that need to find their way back to it (e.g. a plugin tool).
+	source string
 }
 
-// newConfigBuilder returns an empty builder.
-func newConfigBuilder() *ConfigBuilder {
-	return &ConfigBuilder{root: make(map[string]any)}
+// newConfigBuilder returns an empty builder for the script at source.
+func newConfigBuilder(source string) *ConfigBuilder {
+	return &ConfigBuilder{root: make(map[string]any), source: source}
 }
 
 // section returns the top-level object stored at key, creating it if absent.
@@ -42,6 +45,12 @@ func (b *ConfigBuilder) section(key string) map[string]any {
 // empty reports whether the builder holds no config.
 func (b *ConfigBuilder) empty() bool {
 	return len(b.root) == 0
+}
+
+// setEnv records a variable the script exported under the top-level env
+// object, which the loader expands like any other template field.
+func (b *ConfigBuilder) setEnv(name, value string) {
+	b.section("env")[name] = templateEscaper.Replace(value)
 }
 
 // JSON marshals the accumulated config to a single JSON object.

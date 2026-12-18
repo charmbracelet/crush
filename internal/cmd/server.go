@@ -17,10 +17,14 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var serverHost string
+var (
+	serverHost        string
+	serverAllowRemote bool
+)
 
 func init() {
 	serverCmd.Flags().StringVarP(&serverHost, "host", "H", server.DefaultHost(), "Server host  (HTTP, TCP or Unix socket)")
+	serverCmd.Flags().BoolVar(&serverAllowRemote, "allow-remote", false, "Allow a TCP host other machines can reach (the API is unauthenticated)")
 	rootCmd.AddCommand(serverCmd)
 }
 
@@ -40,11 +44,23 @@ Usage:
   # Serve over a Unix socket (default)
   crush server --host unix:///tmp/crush.sock
 
+The API is unauthenticated, and whoever can connect can run commands as
+you, so a TCP host must be a loopback address unless --allow-remote is
+given.
+
 While the server is running, browse the HTTP API docs at /v1/docs/
 (e.g. http://127.0.0.1:8080/v1/docs/). The OpenAPI 3.1 spec is served
 at /v1/docs/openapi.json.
+
+The server keeps running until it is stopped (Ctrl+C, SIGTERM, or a
+shutdown request), and its workspaces remain hosted after their clients
+detach or exit. That supports headless workflows; delete a workspace
+explicitly to close it. Unlike a server a client spawns on demand, one
+started this way does not reap itself or its workspaces when idle.
 `,
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		spawned := takeSpawnedMarker()
+
 		dataDir, err := cmd.Flags().GetString("data-dir")
 		if err != nil {
 			return fmt.Errorf("failed to get data directory: %v", err)
@@ -58,10 +74,17 @@ at /v1/docs/openapi.json.
 		if err != nil {
 			return fmt.Errorf("failed to load configuration: %v", err)
 		}
+		cfg.Config().Options.Experimental.ExportEnv()
+		cfg.ExportEnvToProcess() // the global config's env block, as if the starting shell exported it
 
 		hostURL, err := server.ParseHostURL(serverHost)
 		if err != nil {
 			return fmt.Errorf("invalid server host: %v", err)
+		}
+		if !serverAllowRemote {
+			if err := server.CheckLoopback(cmd.Context(), hostURL); err != nil {
+				return err
+			}
 		}
 
 		logFile := serverLogFile(hostURL)
@@ -74,6 +97,12 @@ at /v1/docs/openapi.json.
 
 		srv := server.NewServer(cfg, hostURL.Scheme, hostURL.Host)
 		srv.SetLogger(slog.Default())
+		if !spawned {
+			// Started explicitly: keep running when idle and keep hosted
+			// workspaces open for headless work whose caller exits.
+			srv.DisableIdleShutdown()
+			srv.DisableWorkspaceAutoClose()
+		}
 		slog.Info("Starting Crush server...", "addr", serverHost)
 
 		errch := make(chan error, 1)
@@ -107,6 +136,13 @@ at /v1/docs/openapi.json.
 
 		return nil
 	},
+}
+
+// takeSpawnedMarker reports whether a client spawned us and unsets the marker so children don't inherit it.
+func takeSpawnedMarker() bool {
+	spawned := os.Getenv(spawnedServerEnv) != ""
+	_ = os.Unsetenv(spawnedServerEnv)
+	return spawned
 }
 
 // awaitStop blocks until the root context is cancelled by a termination

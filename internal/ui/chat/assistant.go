@@ -10,7 +10,10 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/crush/internal/compaction"
+	"github.com/charmbracelet/crush/internal/home"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/plan"
 	"github.com/charmbracelet/crush/internal/ui/anim"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
@@ -197,6 +200,13 @@ type AssistantMessageItem struct {
 	thinkingViewMode  thinkingViewMode
 	thinkingBoxHeight int // Tracks the rendered thinking box height for click detection.
 
+	// links indexes the OSC 8 hyperlink spans in the last rendered
+	// content, so a plain click on a link can open it in the browser.
+	// Terminals defer link handling to the application while mouse
+	// reporting is active, so terminal-level modifier-click never fires
+	// while Crush holds the mouse.
+	links hyperlinkIndex
+
 	// planAgent marks this item as plan-agent output. While the plan
 	// streams (the message is not finished) and the plan-start marker
 	// has arrived, the content renders as an open plan card: top and
@@ -213,6 +223,15 @@ type AssistantMessageItem struct {
 	thinkingHash       uint64
 	thinkingHashLen    int
 	thinkingHashSample string
+
+	// contentHash memoizes the FNV-64a hash of contentHashText, so one
+	// Render hashes the content once rather than once for the prefix
+	// cache key and again for the content section. Holding the hashed
+	// string keeps the comparison exact: equal strings that share their
+	// backing array compare in O(1).
+	contentHash      uint64
+	contentHashText  string
+	contentHashValid bool
 
 	// Per-section render caches. Splitting these out means content
 	// streaming does not invalidate the (often expensive) thinking
@@ -241,6 +260,13 @@ type AssistantMessageItem struct {
 	// from streamingContent because it renders through the plan
 	// renderer, whose cached prefix is not interchangeable.
 	streamingPlan streamingMarkdown
+
+	// streamingSummary applies the same stable-prefix caching to a session
+	// checkpoint while it streams.
+	streamingSummary streamingMarkdown
+
+	// turnTimer is set while the UI has handed this spinner the turn time.
+	turnTimer turnTimerSlot
 }
 
 var _ Expandable = (*AssistantMessageItem)(nil)
@@ -257,24 +283,13 @@ func NewAssistantMessageItem(sty *styles.Styles, message *message.Message) Messa
 		sty:                      sty,
 	}
 
-	// Summary messages are generated outside a regular turn, so the turn
-	// timer is not active while they stream; give them their own elapsed
-	// timer anchored at item creation instead.
+	// A summary streams outside a turn, so it times itself from creation.
+	timer := a.turnTimer.text
 	if message.IsSummaryMessage {
 		startedAt := time.Now()
-		a.anim = anim.New(anim.Settings{
-			ID:          a.ID(),
-			Size:        15,
-			GradColorA:  sty.WorkingGradFromColor,
-			GradColorB:  sty.WorkingGradToColor,
-			LabelColor:  sty.WorkingLabelColor,
-			CycleColors: true,
-			Suffix:      func() string { return common.FormatDuration(common.ElapsedSince(startedAt, time.Now())) },
-			SuffixColor: sty.WorkingTimerColor,
-		})
-	} else {
-		a.anim = newTurnAnim(sty, a.ID(), message.SessionID)
+		timer = func() string { return common.FormatDuration(common.ElapsedSince(startedAt, time.Now())) }
 	}
+	a.anim = newTurnAnim(sty, a.ID(), timer)
 	return a
 }
 
@@ -283,15 +298,19 @@ func (a *AssistantMessageItem) Spinning() bool {
 	return a.isSpinning()
 }
 
-// restyleAnim implements [animRestyler].
-func (a *AssistantMessageItem) restyleAnim() {
-	a.anim.SetColors(
-		a.sty.ThinkingLabelColor,
-		a.sty.WorkingGradFromColor,
-		a.sty.WorkingGradToColor,
-		a.sty.WorkingTimerColor,
-	)
+// CarriesTurnTimer reports whether the message's spinner is showing.
+func (a *AssistantMessageItem) CarriesTurnTimer() bool { return a.isSpinning() }
+
+// SetTurnTimer makes the spinner show sessionID's turn time, or nothing
+// when sessionID is empty.
+func (a *AssistantMessageItem) SetTurnTimer(sessionID string) {
+	if a.turnTimer.set(sessionID) {
+		a.Bump()
+	}
 }
+
+// restyleAnim implements [animRestyler].
+func (a *AssistantMessageItem) restyleAnim() { restyleWorkingAnim(a.anim, a.sty) }
 
 // Advance implements [Animatable].
 func (a *AssistantMessageItem) Advance() bool {
@@ -358,18 +377,11 @@ func (a *AssistantMessageItem) Render(width int) string {
 			return cached
 		}
 	}
-	focused := a.sty.Messages.AssistantFocused.Render()
-	blurred := a.sty.Messages.AssistantBlurred.Render()
-	rendered := a.RawRender(width)
-	lines := strings.Split(rendered, "\n")
-	for i, line := range lines {
-		if a.focused {
-			lines[i] = focused + line
-		} else {
-			lines[i] = blurred + line
-		}
+	prefix := a.sty.Messages.AssistantBlurred.Render()
+	if a.focused {
+		prefix = a.sty.Messages.AssistantFocused.Render()
 	}
-	out := strings.Join(lines, "\n")
+	out := prefixLines(a.RawRender(width), prefix)
 	if useCache {
 		a.setCachedPrefixedRender(out, width, key)
 	}
@@ -479,6 +491,11 @@ func (a *AssistantMessageItem) renderMessageContent(width int) (string, int) {
 	}
 
 	out := strings.Join(messageParts, "\n")
+	// Index hyperlink spans for click-to-open. Reparsing the joined
+	// output (rather than tracking spans through each section cache)
+	// keeps the index consistent with what is actually on screen
+	// regardless of which section caches hit.
+	a.links.index(out)
 	return out, lipgloss.Height(out)
 }
 
@@ -486,7 +503,7 @@ func (a *AssistantMessageItem) renderMessageContent(width int) (string, int) {
 // thinking section. extra folds in everything other than the raw
 // thinking text that affects the rendered output: the view mode
 // (collapsed / tail-window / full) and the footer state (which
-// depends on IsThinking, ToolCalls, and ThinkingDuration).
+// depends on HasReasoningAwaitingAnswer, ToolCalls, and ThinkingDuration).
 //
 // The source hash is computed incrementally: during streaming the
 // thinking text only grows by appending, so we continue the FNV-64a
@@ -496,7 +513,7 @@ func (a *AssistantMessageItem) thinkingKey() (uint64, uint64) {
 	thinking := a.message.ReasoningContent().Thinking
 	srcHash := a.thinkingHashIncremental(thinking)
 
-	showFooter := !a.message.IsThinking() || len(a.message.ToolCalls()) > 0
+	showFooter := !a.message.HasReasoningAwaitingAnswer() || len(a.message.ToolCalls()) > 0
 	var durationStr string
 	if showFooter {
 		duration := a.message.ThinkingDuration()
@@ -550,11 +567,32 @@ func (a *AssistantMessageItem) thinkingHashIncremental(thinking string) uint64 {
 // message flips between the plain, open-card, and closed-card renders
 // as the plan run progresses.
 func (a *AssistantMessageItem) contentKey() (uint64, uint64) {
-	var planStreaming byte
+	var extra byte
 	if a.planStreaming() {
-		planStreaming = 1
+		extra = 1
 	}
-	return fnv64(a.message.Content().Text), uint64(planStreaming)
+	if a.message.IsSummaryMessage && !a.message.IsFinished() {
+		extra |= 2
+	}
+	if a.message.IsSummaryMessage && a.message.IsErrorLike() {
+		// A compaction that fails flips from card to plain text without the
+		// text itself changing, so without this bit the cached card would
+		// outlive the failure and keep vouching for a summary that never
+		// landed.
+		extra |= 4
+	}
+	return a.contentHashOf(a.message.Content().Text), uint64(extra)
+}
+
+// contentHashOf returns the FNV-64a hash of text, reusing the last result
+// when text is the string that was hashed last.
+func (a *AssistantMessageItem) contentHashOf(text string) uint64 {
+	if !a.contentHashValid || text != a.contentHashText {
+		a.contentHash = fnv64(text)
+		a.contentHashText = text
+		a.contentHashValid = true
+	}
+	return a.contentHash
 }
 
 // SetPlanAgent flags this item as plan-agent output (or clears the
@@ -602,40 +640,70 @@ func (a *AssistantMessageItem) cachedThinking(width int) string {
 	srcHash, extra := a.thinkingKey()
 	if a.thinkingSec.hit(width, srcHash, extra) {
 		a.thinkingBoxHeight = a.thinkingSec.aux
-		return a.thinkingSec.out
+	} else {
+		out := a.renderThinking(a.message.ReasoningContent().Thinking, width)
+		a.thinkingSec.store(width, srcHash, extra, out, a.thinkingBoxHeight)
 	}
-	out := a.renderThinking(a.message.ReasoningContent().Thinking, width)
-	a.thinkingSec.store(width, srcHash, extra, out, a.thinkingBoxHeight)
-	return out
+	if a.thinkingSettled() {
+		// The thinking can no longer change, so every later miss is a
+		// width, view-mode or theme change, and each of those renders
+		// in full anyway. Drop the streaming cache: it holds a full
+		// render of the whole trace, which the collapsed box never
+		// shows.
+		a.streamingThinking.Reset()
+	}
+	return a.thinkingSec.out
+}
+
+// thinkingSettled reports whether the thinking section's cache key can
+// no longer change on its own: the message is finished and the thinking
+// duration is fixed rather than measured against the current time.
+func (a *AssistantMessageItem) thinkingSettled() bool {
+	if !a.message.IsFinished() {
+		return false
+	}
+	rc := a.message.ReasoningContent()
+	return rc.StartedAt == 0 || rc.FinishedAt != 0
 }
 
 // cachedContent returns the rendered content section.
 func (a *AssistantMessageItem) cachedContent(width int) string {
 	srcHash, extra := a.contentKey()
-	if a.contentSec.hit(width, srcHash, extra) {
-		return a.contentSec.out
+	if !a.contentSec.hit(width, srcHash, extra) {
+		a.contentSec.store(width, srcHash, extra, a.renderContent(width), 0)
 	}
+	if a.message.IsFinished() {
+		// A finished message's content no longer changes, so later
+		// misses render in full anyway. Drop the streaming caches and
+		// the stable-prefix render they hold.
+		a.streamingContent.Reset()
+		a.streamingPlan.Reset()
+	}
+	return a.contentSec.out
+}
+
+// renderContent renders the content section without consulting its cache.
+func (a *AssistantMessageItem) renderContent(width int) string {
 	text := a.message.Content().Text
 	// In plan mode the agent ends its final plan with a sentinel marker.
 	// Hide the end plan marker and wrap the message in a background "card" so
 	// the plan stands out from regular assistant replies. Mirrors the
 	// ThinkingBox treatment.
-	var out string
 	switch {
-	case common.PlanReadyMarkerPresent(text):
-		out = a.renderPlanCard(common.StripPlanMarkers(text), width)
-	case a.planStreaming() && common.PlanStartMarkerPresent(text):
+	case a.hasCheckpoint():
+		return a.renderCompactionCard(width)
+	case plan.ReadyMarkerPresent(text):
+		return a.renderPlanCard(plan.StripMarkers(text), width)
+	case a.planStreaming() && plan.StartMarkerPresent(text):
 		// While the plan streams, draw the card as an open box: top
 		// and side borders only. The bottom border closes once the
 		// plan-ready marker arrives. The plan-start marker gates the
 		// card so intermediate exploratory replies in plan mode never
 		// grow a border.
-		out = a.renderPlanCardStreaming(common.StripPlanMarkers(text), width)
+		return a.renderPlanCardStreaming(plan.StripMarkers(text), width)
 	default:
-		out = a.renderMarkdown(common.StripPlanMarkers(text), width)
+		return a.renderMarkdown(plan.StripMarkers(text), width)
 	}
-	a.contentSec.store(width, srcHash, extra, out, 0)
-	return out
 }
 
 // renderPlanCard renders the final plan message as a full-width bordered
@@ -645,7 +713,7 @@ func (a *AssistantMessageItem) cachedContent(width int) string {
 // plan is final by the time the marker appears, so this bypasses the
 // streaming-markdown cache and renders directly, like renderThinking.
 func (a *AssistantMessageItem) renderPlanCard(text string, width int) string {
-	box, innerWidth := planBoxLayout(a.sty.Messages.PlanBox, width)
+	box, innerWidth := boxLayout(a.sty.Messages.PlanBox, width)
 	renderer := common.PlanMarkdownRenderer(a.sty, innerWidth)
 	mu := common.LockMarkdownRenderer(renderer)
 	mu.Lock()
@@ -662,7 +730,7 @@ func (a *AssistantMessageItem) renderPlanCard(text string, width int) string {
 // routes through the stable-prefix streaming cache so each streaming
 // flush only re-renders the trailing partial of the plan document.
 func (a *AssistantMessageItem) renderPlanCardStreaming(text string, width int) string {
-	box, innerWidth := planBoxLayout(a.sty.Messages.PlanBox, width)
+	box, innerWidth := boxLayout(a.sty.Messages.PlanBox, width)
 	renderer := common.PlanMarkdownRenderer(a.sty, innerWidth)
 	rendered := a.streamingPlan.Render(text, innerWidth, renderer)
 	return renderPlanBox(box, rendered, width, false)
@@ -675,7 +743,7 @@ func (a *AssistantMessageItem) renderPlanCardStreaming(text string, width int) s
 // false the bottom border is withheld, leaving the card open while the
 // plan streams.
 func renderPlanBox(style lipgloss.Style, content string, width int, closed bool) string {
-	style, innerWidth := planBoxLayout(style, width)
+	style, innerWidth := boxLayout(style, width)
 	if !closed {
 		style = style.BorderBottom(false)
 	}
@@ -783,9 +851,9 @@ func wrapPlanLine(line uv.Line, width int) []uv.Line {
 	return append(rows, row)
 }
 
-// planBoxLayout returns a style and content width whose combined horizontal
+// boxLayout returns a style and content width whose combined horizontal
 // frame fits within the available message width.
-func planBoxLayout(style lipgloss.Style, width int) (lipgloss.Style, int) {
+func boxLayout(style lipgloss.Style, width int) (lipgloss.Style, int) {
 	width = max(1, width)
 	frameWidth := style.GetHorizontalFrameSize()
 	if frameWidth >= width {
@@ -862,7 +930,7 @@ func (a *AssistantMessageItem) renderThinking(thinking string, width int) string
 
 	var footer string
 	// if thinking is done add the thought for footer
-	if !a.message.IsThinking() || len(a.message.ToolCalls()) > 0 {
+	if !a.message.HasReasoningAwaitingAnswer() || len(a.message.ToolCalls()) > 0 {
 		duration := a.message.ThinkingDuration()
 		if duration.String() != "0s" {
 			footer = a.sty.Messages.ThinkingFooterTitle.Render("Thought for ") +
@@ -875,6 +943,125 @@ func (a *AssistantMessageItem) renderThinking(thinking string, width int) string
 	}
 
 	return result
+}
+
+// hasCheckpoint reports whether this message should present itself as a session
+// checkpoint.
+//
+// A summarization that fails partway leaves a half-written summary in the
+// transcript with no footer and no cut pointing at it. Framing that as a
+// "Session Summary" would claim the conversation above it had been replaced,
+// when nothing of the sort happened, so it renders as ordinary text under its
+// error banner instead, where the failure is at least legible.
+func (a *AssistantMessageItem) hasCheckpoint() bool {
+	return a.message.IsSummaryMessage && !a.message.IsErrorLike()
+}
+
+// renderCompactionCard sets a checkpoint off from the conversation with a
+// scissors line, a nod to git's "cut here" marker. Without it a summary is plain
+// assistant text in the middle of a conversation, and the natural reading is
+// that the agent said it about the last message rather than that it replaced
+// everything above.
+func (a *AssistantMessageItem) renderCompactionCard(width int) string {
+	width = max(1, width)
+	text := a.message.Content().Text
+	streaming := !a.message.IsFinished()
+
+	title := "Session Summary"
+	if streaming {
+		// The footer lands last, so there is nothing to report about what was
+		// replaced until the checkpoint is finished.
+		title = "Summarizing\u2026"
+	}
+	parts := []string{
+		a.sty.Messages.CompactionScissors.Render(scissorsLine(width)),
+		"",
+		a.sty.Messages.CompactionHeader.Render(title),
+	}
+	if body := strings.TrimSpace(compaction.Body(text)); body != "" {
+		parts = append(parts, "")
+		if streaming {
+			renderer := common.MarkdownRenderer(a.sty, width)
+			parts = append(parts, a.streamingSummary.Render(body, width, renderer))
+		} else {
+			parts = append(parts, a.renderMarkdownAt(body, width))
+		}
+	}
+	if note := a.compactionNote(text, streaming, width); len(note) > 0 {
+		parts = append(parts, "")
+		parts = append(parts, note...)
+	}
+
+	lines := strings.Split(strings.Join(parts, "\n"), "\n")
+	for i, line := range lines {
+		lines[i] = ansi.Truncate(line, width, "")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// scissorsLine is a dashed rule with git's ">8" scissors in the middle.
+func scissorsLine(width int) string {
+	const scissors = " >8 "
+	dashes := max(0, width-len(scissors))
+	return strings.Repeat("-", dashes/2) + scissors + strings.Repeat("-", dashes-dashes/2)
+}
+
+// compactionNote answers the question a summary in the middle of a session
+// provokes: how much of the conversation did this replace, and is anything of
+// it still around?
+func (a *AssistantMessageItem) compactionNote(text string, streaming bool, width int) []string {
+	if streaming {
+		return nil
+	}
+	info, ok := compaction.ParseInfo(text)
+	if !ok {
+		return nil
+	}
+	// One fact per line: the note is the first thing a reader looks for, and a
+	// single long sentence gets truncated at ordinary terminal widths. Each
+	// line is also conditional, because a footer that was reworded, cut short,
+	// or written by a build that counted differently yields partial data - and
+	// "Replaced 0 earlier messages" is a false statement about the session
+	// where saying nothing is merely quiet.
+	var lines []string
+	if info.ReplacedMessages > 0 {
+		lines = append(lines, fmt.Sprintf(
+			"Replaced %d earlier messages \u2022 ~%s tokens",
+			info.ReplacedMessages, formatTokenCount(info.ReplacedTokens)))
+	}
+	if info.KeptMessages > 0 {
+		lines = append(lines, fmt.Sprintf(
+			"Kept the %d most recent verbatim \u2022 ~%s tokens",
+			info.KeptMessages, formatTokenCount(info.KeptTokens)))
+	}
+	if info.Observed > 0 {
+		lines = append(lines, fmt.Sprintf(
+			"Keeps %d recorded memories verbatim across compactions",
+			info.Observed))
+	}
+	if info.TranscriptPath != "" {
+		lines = append(lines, "Full transcript: "+home.Short(info.TranscriptPath))
+	}
+	// Wrapped rather than cut, so the whole transcript path stays there to
+	// open, breaking at the separators of either kind of path.
+	for i, line := range lines {
+		lines[i] = a.sty.Messages.CompactionNote.Render(ansi.Wrap(line, width, `/\`))
+	}
+	return strings.Split(strings.Join(lines, "\n"), "\n")
+}
+
+// renderMarkdownAt renders finished markdown at an explicit width, for text
+// that lives inside a box rather than directly in the message column.
+func (a *AssistantMessageItem) renderMarkdownAt(content string, width int) string {
+	renderer := common.MarkdownRenderer(a.sty, width)
+	mu := common.LockMarkdownRenderer(renderer)
+	mu.Lock()
+	rendered, err := renderer.Render(content)
+	mu.Unlock()
+	if err != nil {
+		return content
+	}
+	return strings.TrimSpace(rendered)
 }
 
 // renderMarkdown renders content as markdown. F8 routes the call
@@ -892,10 +1079,15 @@ func (a *AssistantMessageItem) renderMarkdown(content string, width int) string 
 }
 
 func (a *AssistantMessageItem) renderSpinning() string {
-	if a.message.IsThinking() {
-		a.anim.SetLabel("Thinking")
-	} else if a.message.IsSummaryMessage {
-		a.anim.SetLabel("Summarizing")
+	var label string
+	switch {
+	case a.message.IsSummaryMessage:
+		label = "Summarizing"
+	case a.message.IsStreamingReasoning():
+		label = "Thinking"
+	}
+	if a.anim.Label() != label {
+		a.anim.SetLabel(label)
 	}
 	return a.anim.Render()
 }
@@ -926,13 +1118,11 @@ func (a *AssistantMessageItem) renderError(width int) string {
 	return fmt.Sprintf("%s\n\n%s", title, details)
 }
 
-// isSpinning returns true if the assistant message is still generating.
+// isSpinning returns true while the message is unfinished and has shown
+// neither answer text nor tool calls.
 func (a *AssistantMessageItem) isSpinning() bool {
-	isThinking := a.message.IsThinking()
-	isFinished := a.message.IsFinished()
 	hasContent := strings.TrimSpace(a.message.Content().Text) != ""
-	hasToolCalls := len(a.message.ToolCalls()) > 0
-	return (isThinking || !isFinished) && !hasContent && !hasToolCalls
+	return !a.message.IsFinished() && !hasContent && len(a.message.ToolCalls()) == 0
 }
 
 // SetMessage is used to update the underlying message. Only the
@@ -970,9 +1160,13 @@ func (a *AssistantMessageItem) clearCache() {
 	a.streamingContent.Reset()
 	a.streamingThinking.Reset()
 	a.streamingPlan.Reset()
+	a.streamingSummary.Reset()
 	a.thinkingHash = 0
 	a.thinkingHashLen = 0
 	a.thinkingHashSample = ""
+	a.contentHash = 0
+	a.contentHashText = ""
+	a.contentHashValid = false
 }
 
 // ToggleExpanded advances the F5 thinking view-mode cycle and returns
@@ -1042,12 +1236,24 @@ func (a *AssistantMessageItem) tailWindowWouldTruncate() bool {
 // path. Toggling here directly would double-toggle because the caller always
 // runs the generic path after a handled click.
 func (a *AssistantMessageItem) HandleMouseClick(btn ansi.MouseButton, x, y int) bool {
+	handled, _ := a.HandleMouseClickCmd(btn, x, y)
+	return handled
+}
+
+// HandleMouseClickCmd implements [list.MouseClickCommandable]. A plain
+// click on a hyperlink span opens the URL in the browser; producing a
+// command suppresses the generic expansion toggle. A click on the
+// thinking box falls through to the expansion path as before.
+func (a *AssistantMessageItem) HandleMouseClickCmd(btn ansi.MouseButton, x, y int) (bool, tea.Cmd) {
 	if btn != ansi.MouseLeft {
-		return false
+		return false, nil
+	}
+	if url := spanAt(a.links.spans, y, x-MessageLeftPaddingTotal); url != "" {
+		return true, openURL(url)
 	}
 	// Only the thinking box is clickable; other regions of the assistant
 	// message should not trigger expansion.
-	return a.thinkingBoxHeight > 0 && y < a.thinkingBoxHeight
+	return a.thinkingBoxHeight > 0 && y < a.thinkingBoxHeight, nil
 }
 
 // HandleKeyEvent implements KeyEventHandler.
@@ -1057,4 +1263,17 @@ func (a *AssistantMessageItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
 		return true, common.CopyToClipboard(text, "Message copied to clipboard")
 	}
 	return false, nil
+}
+
+// formatTokenCount shortens a token count the way the context meter does, so a
+// checkpoint's note and the status bar never disagree about the same number.
+func formatTokenCount(tokens int64) string {
+	switch {
+	case tokens >= 1_000_000:
+		return strings.Replace(fmt.Sprintf("%.1fM", float64(tokens)/1_000_000), ".0M", "M", 1)
+	case tokens >= 1_000:
+		return strings.Replace(fmt.Sprintf("%.1fK", float64(tokens)/1_000), ".0K", "K", 1)
+	default:
+		return fmt.Sprintf("%d", tokens)
+	}
 }

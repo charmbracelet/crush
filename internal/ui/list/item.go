@@ -3,6 +3,7 @@ package list
 import (
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -51,7 +52,11 @@ func (vc *Versioned) Version() uint64 {
 // affect the rendered output must call Bump exactly once per
 // observable state change. Bumping more than once per change is
 // harmless other than a single extra cache miss.
+// Bump on a nil *Versioned is a no-op.
 func (vc *Versioned) Bump() {
+	if vc == nil {
+		return
+	}
 	vc.v++
 }
 
@@ -78,11 +83,42 @@ type Highlightable interface {
 	Highlight() (startLine, startCol, endLine, endCol int)
 }
 
+// HeightStable is implemented by items whose line count at a given width
+// does not change when their version does, such as picker rows whose match
+// or focus changes only restyle them. The list then reuses the last cached
+// height for scroll geometry instead of rendering the item again, and
+// renders it only when it is drawn. A height that does change anyway is
+// picked up on that draw.
+type HeightStable interface {
+	// HeightStable reports whether the item's height is stable across
+	// version bumps.
+	HeightStable() bool
+}
+
+// ImageItem is implemented by items that show pictures.
+type ImageItem interface {
+	// Images returns the item's pictures as last rendered at the given
+	// width, placed relative to the item's top-left cell.
+	Images(width int) []tea.Image
+}
+
 // MouseClickable represents an item that can handle mouse click events.
 type MouseClickable interface {
 	// HandleMouseClick processes a mouse click event at the given coordinates.
 	// It returns true if the event was handled, false otherwise.
 	HandleMouseClick(btn ansi.MouseButton, x, y int) bool
+}
+
+// MouseClickCommandable represents an item that can handle mouse click
+// events and produce a command, such as opening a hyperlink in the
+// browser. When the returned command is non-nil, the chat click dispatcher
+// suppresses the generic expansion toggle, so acting on a discrete
+// clickable region never also toggles the item.
+type MouseClickCommandable interface {
+	// HandleMouseClickCmd processes a mouse click event at the given
+	// coordinates. It returns whether the event was handled and an
+	// optional command to execute.
+	HandleMouseClickCmd(btn ansi.MouseButton, x, y int) (bool, tea.Cmd)
 }
 
 // SpacerItem is a spacer item that adds vertical space in the list.

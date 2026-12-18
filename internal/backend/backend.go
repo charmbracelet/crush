@@ -5,6 +5,7 @@ package backend
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -25,6 +26,7 @@ import (
 	"github.com/charmbracelet/crush/internal/projects"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/google/uuid"
@@ -37,6 +39,7 @@ var (
 	ErrAgentNotInitialized     = errors.New("agent coordinator not initialized")
 	ErrAgentBusy               = errors.New("agent is busy with a run")
 	ErrPathRequired            = errors.New("path is required")
+	ErrInvalidPath             = errors.New("invalid workspace path")
 	ErrInvalidPermissionAction = errors.New("invalid permission action")
 	ErrUnknownCommand          = errors.New("unknown command")
 	ErrInvalidClientID         = errors.New("invalid client_id")
@@ -52,7 +55,10 @@ var (
 
 // DefaultCreateGrace is the window in which a client must open an SSE
 // stream after creating a workspace before its creation hold is
-// released. Exposed as a package variable so tests can shorten it.
+// released. An explicitly started server disables this and its other
+// automatic workspace reaping with [Backend.DisableWorkspaceAutoClose],
+// allowing work to continue headlessly after the creating client exits.
+// Exposed as a package variable so tests can shorten it.
 var DefaultCreateGrace = 30 * time.Second
 
 // DefaultIdleShutdownDelay is how long the server stays alive after its
@@ -116,6 +122,19 @@ type Backend struct {
 	// waiting out lingerDelay before it shuts the server down. It is
 	// guarded by mu and cancelled the moment a new create arrives.
 	shutdownTimer *time.Timer
+	// idleShutdown, when true (the default), lets the server shut itself
+	// down once it goes idle: the arm at startup and the linger after the
+	// last workspace leaves both stop it. It is cleared on a server
+	// started explicitly with `crush server`, which runs until it is
+	// stopped; one spawned on demand by a client keeps the default.
+	// Guarded by mu.
+	idleShutdown bool
+	// autoClose, when true (the default), lets client claims expire and
+	// releases workspaces once their last claim is gone. It is cleared on
+	// a server started explicitly with `crush server`, where a headless
+	// caller may exit after starting work that must keep running. Guarded
+	// by mu.
+	autoClose bool
 	// closing latches the decision to exit. Every site that commits to
 	// a shutdown sets it while still holding mu, because shutdownFn has
 	// to run unlocked; CreateWorkspace refuses once it is set. That
@@ -151,6 +170,8 @@ type Backend struct {
 	createGrace time.Duration
 	lingerDelay time.Duration
 	detachGrace time.Duration
+	// addr is the hosting server's address, recorded in each workspace's data-dir lock.
+	addr string
 }
 
 // clientState tracks one client's claim on a workspace.
@@ -176,12 +197,17 @@ type Backend struct {
 //     streams were still open, which a clean exit does. The final stream
 //     detach then tears down immediately instead of waiting out the
 //     detach grace for a client that is not coming back.
+//   - terminalStreams counts the live streams whose client declared that
+//     it runs a TUI able to open the agent's interactive terminals. Only
+//     those clients are routed terminal calls: an API client that merely
+//     follows a session, such as an editor plugin, would never answer one.
 //
 // streams and holdTimer are mutually exclusive in practice (the hold
 // timer is stopped the moment an SSE stream attaches), but both being
 // zero/nil means the entry has been released and should be removed.
 type clientState struct {
 	streams          int
+	terminalStreams  int
 	holdTimer        *time.Timer
 	currentSessionID string
 	sessionReported  bool
@@ -221,16 +247,18 @@ type Workspace struct {
 	// runMu guards closing and gates dispatch of new agent runs.
 	// closing is set by Shutdown so no new runs are accepted once
 	// teardown has begun. runWG tracks dispatched agent goroutines
-	// so Shutdown can wait for them to return before app cleanup.
+	// and running shell commands so Shutdown can wait for them to
+	// return before app cleanup.
 	runMu   sync.Mutex
 	closing bool
 	runWG   sync.WaitGroup
 
-	// agentMu guards the embedded App.AgentCoordinator once the workspace
-	// is published. Every client of the workspace shares that coordinator,
-	// so it is only created while missing ([Workspace.initAgent]) and never
-	// replaced; readers take it through [Workspace.Coordinator].
-	agentMu sync.RWMutex
+	// agentMu serializes initAgent's check-closing-then-create against
+	// other initAgent calls and against Shutdown's read of the coordinator.
+	agentMu sync.Mutex
+	// unwatchedMu, keyed by session ID, orders cancelUnwatchedRun against a
+	// client starting to view that session; it is taken before clientsMu.
+	unwatchedMu keyedMutex
 
 	// clientsMu guards clients. It is held only briefly (no IO).
 	clientsMu sync.Mutex
@@ -253,11 +281,10 @@ type Workspace struct {
 	// goes away. Stored themes are never mutated, only replaced.
 	hostTheme *proto.HostTheme
 
-	// rootCache memoizes [Backend.RootSessionID] resolutions, keyed by
-	// session ID. Session parentage is fixed at creation, so entries
-	// never go stale; the cache keeps a DB read per event per client
-	// off the SSE hot path.
-	rootCache sync.Map // map[string]string
+	// roots memoizes [Backend.RootSessionID] resolutions. Session
+	// parentage is fixed at creation, so entries never go stale; the
+	// cache keeps a DB read per event per client off the SSE hot path.
+	roots session.Roots
 
 	// shutdownFn is the function invoked by [Backend.teardown] to
 	// release the workspace's underlying resources. It defaults to the
@@ -296,6 +323,16 @@ func (w *Workspace) invokeShutdown() {
 // is harmless; the important guarantee is that cancel -> CancelAll ->
 // runWG.Wait completes before the embedded cleanup touches the DB.
 func (w *Workspace) Shutdown() {
+	w.stopRuns()
+	if w.App != nil {
+		w.App.Shutdown()
+	}
+}
+
+// stopRuns performs steps 1-4 of [Workspace.Shutdown]: it refuses new
+// runs and shell commands, cancels the ones under way, and waits for them
+// to return.
+func (w *Workspace) stopRuns() {
 	w.runMu.Lock()
 	w.closing = true
 	w.runMu.Unlock()
@@ -303,31 +340,34 @@ func (w *Workspace) Shutdown() {
 	if w.cancel != nil {
 		w.cancel()
 	}
-	if coord := w.Coordinator(); coord != nil {
+	// Wait out an initAgent past its closing check so its coordinator is cancelled too.
+	w.agentMu.Lock()
+	coord := w.Coordinator()
+	w.agentMu.Unlock()
+	if coord != nil {
 		coord.CancelAll()
 	}
 	w.runWG.Wait()
-	if w.App != nil {
-		w.App.Shutdown()
-	}
 }
 
-// New creates a new [Backend]. The returned backend routes MCP channel
-// events into hosted workspaces for its lifetime (until ctx is
-// canceled); see [Backend.startChannelRouter].
-func New(ctx context.Context, cfg *config.ConfigStore, shutdownFn ShutdownFunc) *Backend {
+// New creates a new [Backend] for the server listening on addr. Each
+// hosted workspace routes its own MCP channel events; see
+// [Backend.startChannelRouter].
+func New(ctx context.Context, cfg *config.ConfigStore, addr string, shutdownFn ShutdownFunc) *Backend {
 	b := &Backend{
-		workspaces:  csync.NewMap[string, *Workspace](),
-		pathIndex:   make(map[string]string),
-		retired:     make(map[string]struct{}),
-		cfg:         cfg,
-		ctx:         ctx,
-		shutdownFn:  shutdownFn,
-		createGrace: DefaultCreateGrace,
-		lingerDelay: idleShutdownDelayFromEnv(),
-		detachGrace: durationFromEnv("CRUSH_SERVER_DETACH_GRACE", DefaultDetachGrace),
+		workspaces:   csync.NewMap[string, *Workspace](),
+		pathIndex:    make(map[string]string),
+		retired:      make(map[string]struct{}),
+		cfg:          cfg,
+		ctx:          ctx,
+		shutdownFn:   shutdownFn,
+		addr:         addr,
+		createGrace:  DefaultCreateGrace,
+		lingerDelay:  idleShutdownDelayFromEnv(),
+		detachGrace:  durationFromEnv("CRUSH_SERVER_DETACH_GRACE", DefaultDetachGrace),
+		idleShutdown: true,
+		autoClose:    true,
 	}
-	b.startChannelRouter()
 	return b
 }
 
@@ -376,6 +416,32 @@ func (b *Backend) SetIdleShutdownDelay(d time.Duration) {
 	b.lingerDelay = d
 }
 
+// DisableIdleShutdown turns off the automatic idle shutdown: the server
+// keeps running with no workspaces and no creates in flight until it is
+// stopped explicitly. A server spawned on demand by a client shuts down
+// once its client is gone, but one started explicitly with `crush server`
+// was asked for on purpose. Intended to be called before the server starts
+// serving.
+func (b *Backend) DisableIdleShutdown() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.idleShutdown = false
+	b.cancelShutdownLocked()
+}
+
+// DisableWorkspaceAutoClose keeps hosted workspaces open after their
+// client claims go away. Creation holds no longer expire, interrupted
+// streams no longer tear the workspace down, and retired clients do not
+// release their claims. Workspaces remain hosted until they are deleted
+// explicitly or the server shuts down, which is what an explicitly
+// started server needs for headless work. Intended to be called before
+// the server starts serving.
+func (b *Backend) DisableWorkspaceAutoClose() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.autoClose = false
+}
+
 // GetWorkspace retrieves a workspace by ID.
 func (b *Backend) GetWorkspace(id string) (*Workspace, error) {
 	ws, ok := b.workspaces.Get(id)
@@ -409,6 +475,18 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	clientID, err := validateClientID(args.ClientID)
 	if err != nil {
 		return nil, proto.Workspace{}, err
+	}
+	if args.PermissionMode != "" {
+		if _, err := proto.ProtoModeToPermission(args.PermissionMode); err != nil {
+			return nil, proto.Workspace{}, err
+		}
+	}
+	// The path comes from the client, which cannot check it when this
+	// server runs on another machine.
+	if info, err := os.Stat(args.Path); err != nil {
+		return nil, proto.Workspace{}, fmt.Errorf("%w: %v", ErrInvalidPath, err)
+	} else if !info.IsDir() {
+		return nil, proto.Workspace{}, fmt.Errorf("%w: %s is not a directory", ErrInvalidPath, args.Path)
 	}
 
 	key, err := resolveWorkspaceKey(args.Path)
@@ -481,9 +559,15 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 		return nil, proto.Workspace{}, fmt.Errorf("failed to initialize config: %w", err)
 	}
 
-	cfg.Overrides().EnabledChannels = args.Channels
-	cfg.Overrides().PermissionMode = proto.ProtoModeToPermission(args.PermissionMode)
-	cfg.Overrides().Prompts = args.Prompts
+	cfg.UpdateOverrides(func(o *config.RuntimeOverrides) {
+		o.EnabledChannels = args.Channels
+		o.PermissionMode, _ = proto.ProtoModeToPermission(args.PermissionMode)
+		if args.PermissionMode == "" {
+			// The client did not ask for a mode: start in the configured one.
+			o.PermissionMode = cfg.Config().Options.DefaultPermissionMode()
+		}
+		o.Prompts = args.Prompts
+	})
 
 	if err := createDotCrushDir(cfg.Config().Options.DataDirectory); err != nil {
 		return nil, proto.Workspace{}, fmt.Errorf("failed to create data directory: %w", err)
@@ -496,8 +580,12 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 		slog.Warn("Failed to register project", "path", args.Path, "error", err)
 	}
 
-	conn, err := db.Connect(b.ctx, cfg.Config().Options.DataDirectory, db.WithDataDirLock(true))
+	conn, err := db.Connect(b.ctx, cfg.Config().Options.DataDirectory,
+		db.WithDataDirLock(true), db.WithLockOwnerServer(b.addr))
 	if err != nil {
+		if locked, ok := errors.AsType[*db.DataDirLockedError](err); ok && locked.Owner.PID != 0 {
+			return nil, proto.Workspace{}, fmt.Errorf("%w; %s", err, locked.Hint())
+		}
 		return nil, proto.Workspace{}, fmt.Errorf("failed to connect to database: %w", err)
 	}
 
@@ -505,18 +593,9 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	// hosts multiple workspaces concurrently, so the manager is
 	// constructed WITHOUT WithGlobalMirror to prevent last-writer-wins
 	// cross-talk between workspaces.
-	discoveryCfg := skillsDiscoveryConfig(cfg)
-	allSkills, activeSkills, skillStates := skills.DiscoverFromConfig(discoveryCfg)
-	skillsMgr := skills.NewManager(
-		allSkills, activeSkills, skillStates,
-		skills.WithResolvedPaths(discoveryCfg.ResolvePaths()),
-		skills.WithWorkingDir(discoveryCfg.WorkingDir),
-	)
+	skillsMgr := skills.NewManagerFromConfig(skillsDiscoveryConfig(b.ctx, cfg, conn), config.ProjectBoundary(cfg.WorkingDir()))
 
-	appWorkspace, err := app.New(b.ctx, conn, cfg, skillsMgr)
-	if err != nil {
-		return nil, proto.Workspace{}, fmt.Errorf("failed to create app workspace: %w", err)
-	}
+	appWorkspace := app.New(b.ctx, conn, cfg, skillsMgr)
 
 	wsCtx, wsCancel := context.WithCancel(b.ctx)
 	ws := &Workspace{
@@ -533,6 +612,13 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 		clients:      make(map[string]*clientState),
 	}
 	scopePermissionPrompts(ws)
+	scopeCredentialPrompts(ws)
+	// Route channel pushes before starting MCP so an early push is not dropped.
+	b.startChannelRouter(ws)
+	appWorkspace.StartMCP(b.ctx)
+	// The TUIs run in client processes, so the agent's terminals open
+	// on their machines.
+	appWorkspace.Terminal.SetRouter(ws.terminalClient)
 
 	b.mu.Lock()
 	// Re-check admission: the client may have retired while the slow
@@ -586,8 +672,11 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 }
 
 // skillsDiscoveryConfig adapts a *config.ConfigStore to the
-// skills.DiscoveryConfig that DiscoverFromConfig consumes.
-func skillsDiscoveryConfig(cfg *config.ConfigStore) skills.DiscoveryConfig {
+// skills.DiscoveryConfig that DiscoverFromConfig consumes, including the
+// repository-scoped skill toggle overrides read from the database. Read
+// failures fail open: the overrides are ignored and discovery proceeds
+// on the config alone.
+func skillsDiscoveryConfig(ctx context.Context, cfg *config.ConfigStore, conn *sql.DB) skills.DiscoveryConfig {
 	opts := cfg.Config().Options
 	var paths, disabled []string
 	if opts != nil {
@@ -598,12 +687,26 @@ func skillsDiscoveryConfig(cfg *config.ConfigStore) skills.DiscoveryConfig {
 	if r := cfg.Resolver(); r != nil {
 		resolver = r.ResolveValue
 	}
+	repoDisabled, repoEnabled := skillOverrides(ctx, conn)
 	return skills.DiscoveryConfig{
 		SkillsPaths:    paths,
 		DisabledSkills: disabled,
+		RepoDisabled:   repoDisabled,
+		RepoEnabled:    repoEnabled,
 		WorkingDir:     cfg.WorkingDir(),
 		Resolver:       resolver,
 	}
+}
+
+// skillOverrides reads the repository-scoped skill toggle overrides;
+// read failures are logged and yield no overrides.
+func skillOverrides(ctx context.Context, conn *sql.DB) (repoDisabled, repoEnabled []string) {
+	repoDisabled, repoEnabled, err := session.ListSkillOverrides(ctx, conn)
+	if err != nil {
+		slog.Warn("Failed to read repository-scoped skill overrides; ignoring overrides", "error", err)
+		return nil, nil
+	}
+	return repoDisabled, repoEnabled
 }
 
 // skillStatesToProto converts internal skill discovery states into the
@@ -702,6 +805,9 @@ func (b *Backend) admitLocked(clientID string) error {
 // first and this call releases its claim, or it arrives later and is
 // refused, registering nothing.
 //
+// When workspace auto-close is disabled, the client's claims are still
+// released, but its workspaces and their runs keep going for headless work.
+//
 // Idempotent. Lock order is the canonical b.mu -> ws.clientsMu; teardowns
 // for workspaces the client was last on run after b.mu is released and
 // re-check under both locks.
@@ -715,6 +821,7 @@ func (b *Backend) RetireClient(clientID string) error {
 		b.retired = make(map[string]struct{})
 	}
 	b.retired[clientID] = struct{}{}
+	autoClose := b.autoClose
 	var orphaned []*Workspace
 	viewing := make(map[*Workspace]string)
 	for _, ws := range b.workspaces.Seq2() {
@@ -733,6 +840,9 @@ func (b *Backend) RetireClient(clientID string) error {
 	}
 	b.mu.Unlock()
 
+	if !autoClose {
+		return nil
+	}
 	for ws, sessionID := range viewing {
 		ws.cancelUnwatchedRun(sessionID)
 	}
@@ -807,17 +917,41 @@ func (b *Backend) expireHold(ws *Workspace, clientID string, timer *clientState)
 	viewing := cs.currentSessionID
 	teardown := len(ws.clients) == 0
 	ws.clientsMu.Unlock()
+	b.claimEnded(ws, viewing, teardown)
+}
+
+// claimEnded cancels the run a departed client was viewing if nobody else
+// views it, and tears the workspace down once no claims are left. With
+// workspace auto-close disabled it does neither: the workspace and its
+// runs belong to the server and carry on headless.
+func (b *Backend) claimEnded(ws *Workspace, viewing string, teardown bool) {
+	b.mu.Lock()
+	autoClose := b.autoClose
+	b.mu.Unlock()
+	if !autoClose {
+		return
+	}
 	ws.cancelUnwatchedRun(viewing)
 	if teardown {
 		b.teardown(ws)
 	}
 }
 
+// releaseHoldLocked releases a client's claim on an explicit delete. With
+// workspace auto-close disabled, a workspace left with no clients is closed
+// by a delete from any client, since none holds it any more.
 func (b *Backend) releaseHoldLocked(ws *Workspace, clientID string) {
 	ws.clientsMu.Lock()
 	cs, ok := ws.clients[clientID]
 	if !ok {
+		unclaimed := len(ws.clients) == 0
 		ws.clientsMu.Unlock()
+		b.mu.Lock()
+		autoClose := b.autoClose
+		b.mu.Unlock()
+		if unclaimed && !autoClose {
+			b.teardown(ws)
+		}
 		return
 	}
 	if cs.holdTimer != nil {
@@ -875,37 +1009,38 @@ func (b *Backend) detachStream(ws *Workspace, clientID string) {
 		}
 	}
 	ws.clientsMu.Unlock()
-	ws.cancelUnwatchedRun(viewing)
-	if teardown {
-		b.teardown(ws)
-	}
+	b.claimEnded(ws, viewing, teardown)
 }
 
-// cancelUnwatchedRun cancels the run in sessionID unless a client left on
-// the workspace is still viewing that session. Callers pass the session a
-// client was viewing when its claim on the workspace ended, and must not
-// hold w.clientsMu. Permission prompts and questions are only delivered to
-// a session's viewers, so a run nobody views would otherwise go on
-// headless and wait forever on the first prompt it raises; quitting crush
-// in local mode cancels its runs the same way. A client inside its detach
-// grace still counts as a viewer, since it is expected back.
+// cancelUnwatchedRun cancels sessionID's run when no client still views it
+// (one in detach grace counts); callers must not hold clientsMu.
 func (w *Workspace) cancelUnwatchedRun(sessionID string) {
-	if sessionID == "" || w.App == nil || w.AgentCoordinator == nil {
+	if sessionID == "" {
 		return
 	}
+	coord := w.Coordinator()
+	if coord == nil {
+		return
+	}
+	// A viewer arriving after the check waits here, so its next prompt is accepted after the cancel and survives it.
+	defer w.unwatchedMu.lock(sessionID)()
 	w.clientsMu.Lock()
+	watched := false
 	for _, cs := range w.clients {
 		if cs.currentSessionID == sessionID {
-			w.clientsMu.Unlock()
-			return
+			watched = true
+			break
 		}
 	}
 	w.clientsMu.Unlock()
-	if w.AgentCoordinator.IsSessionBusy(sessionID) {
+	if watched {
+		return
+	}
+	if coord.IsSessionBusy(sessionID) {
 		slog.Info("Cancelling run in a session no client is viewing",
 			"workspace", w.ID, "session_id", sessionID)
 	}
-	w.AgentCoordinator.Cancel(sessionID)
+	coord.Cancel(sessionID)
 }
 
 // publishClientSession tells the workspace's event streams which session
@@ -930,6 +1065,12 @@ func forgetClient(ws *Workspace, clientID string, cs *clientState) {
 		publishClientSession(ws, clientID, "")
 	}
 	delete(ws.clients, clientID)
+	// The terminal calls the client was running can no longer be answered.
+	// A stream that merely dropped keeps them: the client may be back
+	// within the detach grace, still running them.
+	if ws.App != nil && ws.Terminal != nil {
+		ws.Terminal.DropClient(clientID)
+	}
 }
 
 // ClientSessions returns the session each client of the workspace views,
@@ -1048,7 +1189,7 @@ func (b *Backend) unregisterLocked(ws *Workspace) bool {
 // Returning true also latches [Backend.closing], since the caller has to
 // release b.mu before it can run shutdownFn.
 func (b *Backend) scheduleShutdownIfIdleLocked() (shutdownNow bool) {
-	if b.shutdownFn == nil || b.closing {
+	if b.shutdownFn == nil || b.closing || !b.idleShutdown {
 		return false
 	}
 	if b.workspaces.Len() != 0 || b.pending != 0 {
@@ -1078,7 +1219,7 @@ func (b *Backend) scheduleShutdownIfIdleLocked() (shutdownNow bool) {
 func (b *Backend) ArmIdleShutdown() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.shutdownFn == nil || b.closing || b.shutdownTimer != nil {
+	if b.shutdownFn == nil || b.closing || b.shutdownTimer != nil || !b.idleShutdown {
 		return
 	}
 	if b.workspaces.Len() != 0 || b.pending != 0 {
@@ -1151,6 +1292,11 @@ func (b *Backend) SetCurrentSession(ctx context.Context, workspaceID, clientID, 
 	if !ok {
 		return ErrWorkspaceNotFound
 	}
+	// Wait out an in-flight cancelUnwatchedRun so the prompt this client sends next outlives it.
+	unlockSession := func() {}
+	if sessionID != "" {
+		unlockSession = ws.unwatchedMu.lock(sessionID)
+	}
 	ws.clientsMu.Lock()
 	cs, ok := ws.clients[clientID]
 	if !ok || cs.streams == 0 {
@@ -1159,6 +1305,7 @@ func (b *Backend) SetCurrentSession(ctx context.Context, workspaceID, clientID, 
 		// should only reflect clients that can actually observe
 		// session events.
 		ws.clientsMu.Unlock()
+		unlockSession()
 		return ErrClientNotAttached
 	}
 	changed := cs.currentSessionID != sessionID
@@ -1168,6 +1315,7 @@ func (b *Backend) SetCurrentSession(ctx context.Context, workspaceID, clientID, 
 		publishClientSession(ws, clientID, sessionID)
 	}
 	ws.clientsMu.Unlock()
+	unlockSession()
 
 	// A prompt that was raised while no client viewed the session
 	// would otherwise stay unanswered until the run is cancelled.
@@ -1248,6 +1396,8 @@ func (b *Backend) VersionInfo() proto.VersionInfo {
 		BuildID:   version.BuildID,
 		GoVersion: runtime.Version(),
 		Platform:  fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH),
+
+		ProtocolVersion: proto.ProtocolVersion,
 	}
 }
 
@@ -1310,8 +1460,16 @@ func (b *Backend) ShutdownWorkspaces(ctx context.Context) error {
 // under the lock creates and teardowns take, closes that window: the answer
 // is atomic, and granting it latches the decision so creates arriving
 // afterwards are refused.
+//
+// A server started explicitly always declines: the user asked for it, and
+// the replacement a client spawns would not keep running the way it does.
 func (b *Backend) ShutdownIfIdle() bool {
 	b.mu.Lock()
+	if !b.idleShutdown {
+		b.mu.Unlock()
+		slog.Warn("Refusing shutdown request: the server was started explicitly")
+		return false
+	}
 	live, pending := b.workspaces.Len(), b.pending
 	idle := live == 0 && pending == 0
 	if idle {
@@ -1384,9 +1542,11 @@ func workspaceToProto(ws *Workspace) proto.Workspace {
 		Prompts:        ws.Cfg.Overrides().Prompts,
 		DataDir:        cfg.Options.DataDirectory,
 		Debug:          cfg.Options.Debug,
-		Config:         cfg,
-		Env:            ws.Env,
+		Config:         cfg.Redacted(),
+		ShouldOnboard:  ws.Cfg.ShouldOnboard(),
 		Version:        version.Version,
+
+		ProtocolVersion: proto.ProtocolVersion,
 	}
 	if ws.Skills != nil {
 		out.Skills = skillStatesToProto(ws.Skills.States())
@@ -1421,14 +1581,18 @@ func joinMismatch(existing *Workspace, args proto.Workspace) error {
 func logFirstWinsMismatch(existing *Workspace, args proto.Workspace) {
 	existingCfg := existing.Cfg.Config()
 	existingChannels := existing.Cfg.Overrides().EnabledChannels
-	// Compare the internal modes so an unset request ("") matches the
-	// normalized default ("normal") instead of spuriously logging.
+	// Compare the internal modes. An unset request ("") asks for whatever
+	// mode the project starts in, so it never counts as a mismatch.
 	existingMode := existing.Cfg.Overrides().PermissionMode
-	requestedMode := proto.ProtoModeToPermission(args.PermissionMode)
+	requestedMode := existingMode
+	if args.PermissionMode != "" {
+		requestedMode, _ = proto.ProtoModeToPermission(args.PermissionMode)
+	}
+	envDiffers := !stringSlicesEqual(existing.Env, args.Env)
 	if existingMode == requestedMode &&
 		existingCfg.Options.Debug == args.Debug &&
 		existingCfg.Options.DataDirectory == args.DataDir &&
-		stringSlicesEqual(existing.Env, args.Env) &&
+		!envDiffers &&
 		stringSlicesEqual(existingChannels, args.Channels) &&
 		maps.Equal(existing.Cfg.Overrides().Prompts, args.Prompts) {
 		return
@@ -1443,8 +1607,8 @@ func logFirstWinsMismatch(existing *Workspace, args proto.Workspace) {
 		"requested_debug", args.Debug,
 		"existing_data_dir", existingCfg.Options.DataDirectory,
 		"requested_data_dir", args.DataDir,
-		"existing_env", existing.Env,
-		"requested_env", args.Env,
+		// Only flag the difference: the env values may hold secrets.
+		"env_differs", envDiffers,
 		"existing_channels", existingChannels,
 		"requested_channels", args.Channels,
 		"existing_prompts", existing.Cfg.Overrides().Prompts,

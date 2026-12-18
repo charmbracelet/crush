@@ -2762,6 +2762,7 @@ func (m *UI) hover(x, y int) bool {
 		m.detailsHintLit = lit
 		changed = true
 	}
+	changed = m.status.HoverModeBadge(x, y) || changed
 	if pill := m.pillAt(x, y); pill != m.pillHover {
 		m.pillHover = pill
 		changed = true

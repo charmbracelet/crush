@@ -1236,6 +1236,25 @@ func TestStatusModeBadgeArea(t *testing.T) {
 	require.False(t, s.ModeBadgeContains(1, 20), "an error covers the badge")
 }
 
+// The mode badge lights under the pointer where it opens the menu.
+func TestStatusModeBadgeHover(t *testing.T) {
+	t.Parallel()
+	u, _ := newPlanUI(t, "sess-1")
+	s := NewStatus(u.com, u)
+	s.SetMode(uiInputModeCode, permission.PermissionModeYolo)
+	s.SetModeMenu(true, false)
+	s.Draw(uv.NewScreenBuffer(100, 22), image.Rect(0, 20, 100, 22))
+	unlit := s.modeBadge()
+
+	require.True(t, s.HoverModeBadge(1, 20))
+	require.False(t, s.HoverModeBadge(2, 20), "moving along the badge changes nothing")
+	lit := s.modeBadge()
+	require.NotEqual(t, unlit, lit)
+	require.Equal(t, ansi.Strip(unlit), ansi.Strip(lit), "the label stays")
+	require.True(t, s.HoverModeBadge(50, 20))
+	require.Equal(t, unlit, s.modeBadge())
+}
+
 // A tall inline editor on a short terminal must leave the chat a few rows
 // unless it fits whole, and never push the chat pane past the editor.
 func TestGenerateLayout_InlineEditorLeavesChatRows(t *testing.T) {

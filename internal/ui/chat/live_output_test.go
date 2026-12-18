@@ -3,6 +3,7 @@ package chat
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
@@ -17,11 +18,11 @@ func TestBashToolRendersLiveOutputUntilResult(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	tc := message.ToolCall{ID: "call1", Name: tools.BashToolName, Input: `{"command":"python count.py"}`, Finished: true}
+	tc := message.ToolCall{ID: "call1", Name: tools.BashToolName, Input: `{"command":"python count.py"}`, Finished: true, StartedAtMs: time.Now().UnixMilli()}
 	item := NewBashToolMessageItem(&sty, tc, nil, false, "")
 	live := item.(LiveOutputItem)
 
-	require.Equal(t, 1, strings.Count(strings.TrimSpace(ansi.Strip(item.Render(100))), "\n")+1)
+	require.Equal(t, 1, strings.Count(strings.TrimSpace(ansi.Strip(item.Render(100))), "\n")+1, "a running call that has no output yet is its bare header")
 
 	require.True(t, live.SetLiveOutput("1\n2"))
 	rendered := ansi.Strip(item.Render(100))

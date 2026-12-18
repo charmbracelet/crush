@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unsafe"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	mcp "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
@@ -247,7 +248,7 @@ func (m *UI) drawSidebar(scr uv.Screen, area uv.Rectangle) {
 
 	// Draw scrollbar in the reserved column.
 	if scrollbarVisible {
-		scrollbar := common.Scrollbar(m.com.Styles, contentHeight, totalLines, m.sidebarOffset)
+		scrollbar := m.sidebarBar.View(m.com.Styles, contentHeight, totalLines, m.sidebarOffset)
 		if scrollbar != "" {
 			scrollbarArea := image.Rectangle{
 				Min: image.Point{X: area.Max.X - 1, Y: contentRect.Min.Y},
@@ -256,6 +257,74 @@ func (m *UI) drawSidebar(scr uv.Screen, area uv.Rectangle) {
 			uv.NewStyledString(scrollbar).Draw(scr, scrollbarArea)
 		}
 	}
+}
+
+// sidebarBarRow is the row of the sidebar's scrollbar at x, y on the
+// screen, and whether x, y is on it.
+func (m *UI) sidebarBarRow(x, y int) (int, bool) {
+	area := m.layout.sidebar
+	top := area.Max.Y - m.sidebarContentHeight
+	on := m.state == uiChat && !m.isCompact && m.session != nil && m.sidebarScrollable &&
+		x == area.Max.X-1 && y >= top && y < area.Max.Y
+	return y - top, on
+}
+
+// showSidebarScrollbar reveals the sidebar's scrollbar and restarts its
+// auto-hide timeout, which ensureSidebarScrollbarHide arms.
+func (m *UI) showSidebarScrollbar() {
+	m.sidebarScrollbarSeq++
+	m.sidebarScrollbarVisible = true
+}
+
+// ensureSidebarScrollbarHide arms the hide timer of a shown sidebar
+// scrollbar whose latest showing has none running.
+func (m *UI) ensureSidebarScrollbarHide() tea.Cmd {
+	if !m.sidebarScrollbarVisible || m.sidebarScrollbarArmed == m.sidebarScrollbarSeq {
+		return nil
+	}
+	m.sidebarScrollbarArmed = m.sidebarScrollbarSeq
+	return sidebarScrollbarHideCmd(m.sidebarScrollbarSeq)
+}
+
+// hoverSidebarScrollbar lights the sidebar's scrollbar, and shows it, while
+// the pointer at x, y is on it, and reports whether that changed what is
+// drawn.
+func (m *UI) hoverSidebarScrollbar(x, y int) bool {
+	_, on := m.sidebarBarRow(x, y)
+	if !m.sidebarBar.Hover(on) {
+		return false
+	}
+	m.showSidebarScrollbar()
+	return true
+}
+
+// pressSidebarScrollbar starts dragging the sidebar's scrollbar when x, y
+// is on it, and reports whether it was.
+func (m *UI) pressSidebarScrollbar(x, y int) bool {
+	row, on := m.sidebarBarRow(x, y)
+	if !on {
+		return false
+	}
+	m.sidebarOffset = m.sidebarBar.Press(row, m.sidebarOffset, m.sidebarTotalLines, m.sidebarContentHeight)
+	return true
+}
+
+// dragSidebarScrollbar scrolls the sidebar to follow a drag of its
+// scrollbar to row y of the screen, and reports whether one is going on.
+func (m *UI) dragSidebarScrollbar(y int) bool {
+	if !m.sidebarBar.Dragging() {
+		return false
+	}
+	m.sidebarBar.Place(m.sidebarOffset, m.sidebarTotalLines, m.sidebarContentHeight)
+	m.sidebarOffset = m.sidebarBar.Drag(y - (m.layout.sidebar.Max.Y - m.sidebarContentHeight))
+	return true
+}
+
+// releaseSidebarScrollbar ends a drag of the sidebar's scrollbar let go at
+// x, y, and reports whether one was going on.
+func (m *UI) releaseSidebarScrollbar(x, y int) bool {
+	_, on := m.sidebarBarRow(x, y)
+	return m.sidebarBar.Release(on)
 }
 
 // fileChangeCount returns the number of session files with non-zero additions

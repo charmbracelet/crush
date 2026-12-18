@@ -485,6 +485,14 @@ func trimLines(rendered string) string {
 	return strings.Join(lines, "\n")
 }
 
+// fullFrame draws the screen from scratch, dialogs and all, as View content.
+func fullFrame(u *UI) string {
+	canvas := uv.NewScreenBuffer(u.width, u.height)
+	u.drawBackdrop(canvas, canvas.Bounds())
+	u.dialog.Draw(canvas, canvas.Bounds())
+	return trimLines(canvas.Render())
+}
+
 // A pointer moving over a dialog redraws only the dialog, which must never
 // leave a stale background: every frame matches a full redraw, including
 // after something beneath the dialog changed.
@@ -495,13 +503,7 @@ func TestDialogMotionKeepsBackdropCurrent(t *testing.T) {
 	u.session = &session.Session{ID: "s1", Title: "Before"}
 	u.updateLayoutAndSize()
 	u.dialog.OpenDialog(dialog.NewQuit(u.com, 0))
-	full := func() string {
-		t.Helper()
-		canvas := uv.NewScreenBuffer(u.width, u.height)
-		u.drawBackdrop(canvas, canvas.Bounds())
-		u.dialog.Draw(canvas, canvas.Bounds())
-		return trimLines(canvas.Render())
-	}
+	full := func() string { return fullFrame(u) }
 	move := func(dx int) string {
 		t.Helper()
 		u.Update(tea.MouseMotionMsg(tea.Mouse{X: u.width/2 + dx, Y: u.height / 2}))

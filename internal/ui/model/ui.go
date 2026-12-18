@@ -1756,7 +1756,13 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// picks the item under it, as enter does, or grabs its scrollbar.
 		if rect, ok := m.completionsRect(); ok && image.Pt(msg.X, msg.Y).In(rect) {
 			if msg.Button == tea.MouseLeft {
-				cmds = append(cmds, m.completionsDone(m.completions.Press(msg.X-rect.Min.X, msg.Y-rect.Min.Y)))
+				if picked := m.completions.Press(msg.X-rect.Min.X, msg.Y-rect.Min.Y); picked != nil {
+					m.lastActivation = activatedBy(msg)
+					// The popup closes, and what it covered never sees the
+					// rest of the gesture.
+					m.coveredPress = msg.Button
+					cmds = append(cmds, m.completionsDone(picked))
+				}
 			}
 			return m, tea.Batch(cmds...)
 		}

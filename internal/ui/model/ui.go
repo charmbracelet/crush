@@ -2119,7 +2119,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// still scrolls the chat.
 		if m.activeInline != nil && image.Pt(msg.Mouse.X, msg.Mouse.Y).In(m.layout.editor) {
 			if we, ok := m.activeInline.(common.WheelScrollable); ok {
-				we.HandleWheel(msg.DeltaX, msg.DeltaY)
+				we.HandleWheel(msg)
 				return m, tea.Batch(cmds...)
 			}
 		}

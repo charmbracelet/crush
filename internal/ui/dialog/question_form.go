@@ -287,22 +287,16 @@ func (f *QuestionForm) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	return false, nil
 }
 
-// HandleWheel scrolls the active choice list vertically, or delegates
-// to the active question if it supports wheel scrolling.
-func (f *QuestionForm) HandleWheel(deltaX, deltaY float64) {
-	if f.isConfirmTab() {
-		if deltaY < 0 {
-			f.confirmComp.scrollBy(-1)
-		} else if deltaY > 0 {
-			f.confirmComp.scrollBy(1)
-		}
+// HandleWheel implements [common.WheelScrollable]: it scrolls what the
+// active question shows as far as the wheel turned, while the pointer is
+// over it or its scrollbar.
+func (f *QuestionForm) HandleWheel(msg common.CoalescedWheelMsg) {
+	s, ok := f.activeBar()
+	if !ok || msg.DeltaY == 0 {
 		return
 	}
-	if f.activeIdx >= f.numQuestions {
-		return
-	}
-	if we, ok := f.questions[f.activeIdx].(common.WheelScrollable); ok {
-		we.HandleWheel(deltaX, deltaY)
+	if bar, top, _ := s.scrollBar(); bar.wheelOver(msg.Mouse.X, msg.Mouse.Y) {
+		s.scrollTo(top + int(msg.DeltaY))
 	}
 }
 

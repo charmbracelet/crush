@@ -463,3 +463,30 @@ func TestDetailsHintAndPanelTakeThePointer(t *testing.T) {
 	require.False(t, u.detailsOpen)
 	require.Equal(t, offset, u.chat.list.Offset(), "nor does a drag from the click that closed it")
 }
+
+// The wheel scrolls an inline question's summary by as far as it turned,
+// and only while the pointer is over the summary or its scrollbar.
+func TestInlineQuestionWheelScrollsTheSummary(t *testing.T) {
+	t.Parallel()
+	var qs []question.Question
+	for i := range 60 {
+		qs = append(qs, question.Question{ID: strconv.Itoa(i), Type: question.TypeYesNo, Text: "Question " + strconv.Itoa(i) + "?"})
+	}
+	u := newFrameTestUI(t)
+	f := dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: qs})
+	f.HandleKey(tea.KeyPressMsg{Code: '[', Text: "["})
+	u.activeInline = f
+	u.focusActiveInline(uiFocusEditor)
+	u.updateLayoutAndSize()
+	wheel := func(at image.Point, dy float64) {
+		u.Update(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: at.X, Y: at.Y, Button: tea.MouseWheelDown}, DeltaY: dy})
+	}
+
+	frame := u.View().Content
+	wheel(findPainted(t, frame, "Ready to go?"), 3)
+	require.Contains(t, ansi.Strip(u.View().Content), "• Question 0?:", "the wheel over the title scrolls nothing")
+	wheel(findPainted(t, frame, "• Question 0?:"), 3)
+	frame = ansi.Strip(u.View().Content)
+	require.NotContains(t, frame, "• Question 2?:", "over the summary it scrolls as far as it turned")
+	require.Contains(t, frame, "• Question 3?:")
+}

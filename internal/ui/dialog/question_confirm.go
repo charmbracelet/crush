@@ -235,7 +235,7 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	c.lastWidth = area.Dx()
 	c.compositor = nil
 	c.buttonArea = image.Rectangle{}
-	c.scrollbar.area = image.Rectangle{}
+	c.scrollbar.area, c.scrollbar.view = image.Rectangle{}, image.Rectangle{}
 	viewport := area.Dy()
 	if viewport <= 0 || area.Dx() <= 0 {
 		c.scrollable = false
@@ -297,6 +297,7 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		y++
 	}
 	regionTop := y
+	c.scrollbar.view = image.Rect(area.Min.X, regionTop, area.Max.X, regionTop+fit.region)
 	for row := range fit.region {
 		drawRow(region[c.scrollOffset+row], area.Dx())
 	}

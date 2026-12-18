@@ -605,3 +605,60 @@ func TestPermissionsButtonsClickableAtEverySize(t *testing.T) {
 		}
 	}
 }
+
+// wheelAt is a wheel turned at x, y by dx columns and dy rows, as the
+// input filter gathers it, with the button of its last turn.
+func wheelAt(x, y int, dx, dy float64) common.CoalescedWheelMsg {
+	button := tea.MouseWheelDown
+	switch {
+	case dx > 0:
+		button = tea.MouseWheelRight
+	case dx < 0:
+		button = tea.MouseWheelLeft
+	case dy < 0:
+		button = tea.MouseWheelUp
+	}
+	return common.CoalescedWheelMsg{Mouse: tea.Mouse{X: x, Y: y, Button: button}, DeltaX: dx, DeltaY: dy}
+}
+
+// TestPermissionsWheel verifies that the wheel scrolls the request by as
+// far as it turned, on a diff sideways and down at once, and only while
+// the pointer is over the request or its scrollbar.
+func TestPermissionsWheel(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	com := &common.Common{Styles: &s, Workspace: permissionsTestWorkspace{}}
+	var cmd strings.Builder
+	for i := range 60 {
+		cmd.WriteString("echo " + strconv.Itoa(i) + "\n")
+	}
+	p := NewPermissions(com, permission.PermissionRequest{
+		ID: "p", ToolName: tools.BashToolName, Path: "/tmp",
+		Params: tools.BashPermissionsParams{Command: cmd.String()},
+	})
+	scr := drawScreen(p, image.Rect(0, 0, 100, 30))
+	for _, off := range []image.Point{{}, paintedTextPoint(t, scr, "Deny")} {
+		p.HandleMsg(wheelAt(off.X, off.Y, 0, 6))
+		require.Zerof(t, p.viewport.YOffset(), "the wheel at %v scrolls nothing", off)
+	}
+	at := paintedTextPoint(t, scr, "echo 0")
+	p.HandleMsg(wheelAt(at.X, at.Y, 0, 6))
+	require.Equal(t, 6, p.viewport.YOffset(), "over the request it scrolls as far as it turned")
+	p.HandleMsg(wheelAt(p.bar.area.Min.X, p.bar.area.Min.Y, 0, -2))
+	require.Equal(t, 4, p.viewport.YOffset(), "and over its scrollbar")
+
+	var old, updated strings.Builder
+	for i := range 60 {
+		line := strconv.Itoa(i) + strings.Repeat(" wide", 40) + "\n"
+		old.WriteString(line)
+		updated.WriteString("changed " + line)
+	}
+	p = NewPermissions(com, permission.PermissionRequest{
+		ID: "p", ToolName: tools.EditToolName,
+		Params: tools.EditPermissionsParams{FilePath: "/tmp/a.go", OldContent: old.String(), NewContent: updated.String()},
+	})
+	drawScreen(p, image.Rect(0, 0, 100, 30))
+	p.HandleMsg(wheelAt(p.bar.area.Min.X-1, p.bar.area.Min.Y, 1, 3))
+	require.Equal(t, horizontalScrollStep, p.diffXOffset, "a diagonal turn scrolls a diff sideways")
+	require.Equal(t, 3, p.viewport.YOffset(), "and down")
+}

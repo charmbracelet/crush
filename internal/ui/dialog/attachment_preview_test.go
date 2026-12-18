@@ -69,6 +69,12 @@ func TestAttachmentPreviewScrollsText(t *testing.T) {
 	require.Contains(t, screenText(scr), "line 0")
 	require.NotContains(t, screenText(scr), "line 199")
 
+	p.HandleMsg(wheelAt(0, 0, 0, 3))
+	require.Zero(t, p.viewport.YOffset(), "the wheel off the dialog scrolls nothing")
+	at := paintedTextPoint(t, scr, "line 0")
+	p.HandleMsg(wheelAt(at.X, at.Y, 0, 12))
+	require.Equal(t, 12, p.viewport.YOffset(), "over the text it scrolls as far as it turned")
+
 	for range 20 {
 		require.Nil(t, p.HandleMsg(tea.KeyPressMsg{Code: tea.KeyPgDown}))
 	}

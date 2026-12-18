@@ -267,7 +267,12 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 			return ActionCmd{Cmd: cmd}
 		}
 	case common.CoalescedWheelMsg:
-		a.viewport, _ = a.viewport.Update(tea.MouseWheelMsg(msg.Mouse))
+		// The wheel scrolls the fields as far as it turned, while the
+		// pointer is over them.
+		if msg.DeltaY == 0 || !a.bar.wheelOver(msg.Mouse.X, msg.Mouse.Y) {
+			break
+		}
+		a.viewport.SetYOffset(a.viewport.YOffset() + int(msg.DeltaY))
 		// If focused field scrolled out of view, focus the visible field
 		if !a.isFieldVisible(a.focused) {
 			a.focusInput(a.findVisibleFieldByOffset(msg.DeltaY > 0))
@@ -478,6 +483,7 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	y := box.Min.Y + s.Dialog.View.GetBorderTopSize() + lipgloss.Height(title) +
 		dialogContentStyle.GetPaddingTop() + descriptionHeight
 	a.rows = image.Rect(x, y, x+width, y+viewportHeight).Intersect(box)
+	a.bar.view = a.rows
 	a.bar.area = image.Rectangle{}
 	if a.viewport.TotalLineCount() > viewportHeight {
 		a.bar.area = image.Rect(x+width, y, x+width+1, y+viewportHeight).Intersect(box)

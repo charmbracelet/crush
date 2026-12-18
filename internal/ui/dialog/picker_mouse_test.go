@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"testing"
@@ -160,4 +161,80 @@ func BenchmarkPickerPointerMotion(b *testing.B) {
 			d.Draw(scr, area)
 		}
 	}
+}
+
+func TestToggleDialogPointer(t *testing.T) {
+	t.Parallel()
+
+	var items []MCPToggleItem
+	for i := range 20 {
+		items = append(items, MCPToggleItem{Name: fmt.Sprintf("server-%02d", i), Status: "connected"})
+	}
+	d := newMCPTogglesForTest(items)
+	// Short enough that the rows shrink to fit, as drawing then keeps the
+	// cursor in view unless the pointer scrolled.
+	area := image.Rect(0, 0, 100, 14)
+	scr := uv.NewScreenBuffer(100, 14)
+	d.Draw(scr, area)
+	rows := d.pointer.rows
+	require.Less(t, d.rows.height, maxVisibleToggleRows)
+	require.Contains(t, scr.Line(rows.Min.Y).String(), "server-00", "the rows start where the pointer looks for them")
+
+	require.True(t, d.Hover(rows.Min.X+2, rows.Min.Y+1), "moving onto a row lights it")
+	d.Draw(scr, area)
+	hover := d.com.Styles.Dialog.HoverItem.GetBackground()
+	require.True(t, sameRGB(hover, scr.CellAt(rows.Min.X, rows.Min.Y+1).Style.Bg))
+
+	require.Nil(t, d.HandleMsg(click(rows.Min.X+2, rows.Min.Y+1, tea.MouseLeft)), "a click selects the row")
+	require.Equal(t, 1, d.cursor)
+	toggled, ok := d.HandleMsg(click(rows.Min.X+2, rows.Min.Y+1, tea.MouseLeft)).(ActionToggleMCP)
+	require.True(t, ok, "a double click toggles it")
+	require.Equal(t, "server-01", toggled.Name)
+
+	d.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: rows.Min.X + 2, Y: rows.Min.Y}, DeltaY: 3})
+	require.Equal(t, 3, d.offset)
+	d.Draw(scr, area)
+	require.Contains(t, scr.Line(rows.Min.Y).String(), "server-03", "drawing keeps where the wheel scrolled to")
+
+	barX := rows.Min.X + d.rows.width
+	require.Equal(t, styles.ScrollbarTrack, scr.CellAt(barX, rows.Max.Y-1).Content, "the bar is drawn where the pointer grabs it")
+	d.HandleMsg(click(barX, rows.Max.Y-1, tea.MouseLeft))
+	d.HandleMsg(tea.MouseReleaseMsg{X: barX, Y: rows.Max.Y - 1, Button: tea.MouseLeft})
+	require.Equal(t, len(items)-d.rows.height, d.offset, "a press at the end of the track scrolls to the end")
+
+	global := d.radios[MCPToggleScopeGlobal]
+	require.Equal(t, "G", scr.CellAt(global.Min.X+2, global.Min.Y).Content, "the Global radio is where the pointer looks for it")
+	require.True(t, d.Hover(global.Min.X, global.Min.Y), "the radio a click would switch to lights up")
+	require.Nil(t, d.HandleMsg(click(global.Min.X, global.Min.Y, tea.MouseLeft)))
+	require.Equal(t, MCPToggleScopeGlobal, d.Scope())
+
+	require.IsType(t, ActionClose{}, d.HandleMsg(click(0, 0, tea.MouseLeft)), "a click outside closes the dialog")
+}
+
+func TestThemeEditorPointer(t *testing.T) {
+	t.Parallel()
+
+	ed := NewThemeEditor(newPickerTestCommon(), "charmtone-panther")
+	area := image.Rect(0, 0, 100, 30)
+	scr := uv.NewScreenBuffer(100, 30)
+	ed.Draw(scr, area)
+	rows := ed.pointer.rows
+	require.Contains(t, scr.Line(rows.Min.Y).String(), ed.slots[0].name, "the slots start where the pointer looks for them")
+
+	require.True(t, ed.Hover(rows.Min.X+2, rows.Min.Y+2), "moving onto a slot lights it")
+	preview, ok := ed.HandleMsg(click(rows.Min.X+2, rows.Min.Y+2, tea.MouseLeft)).(ActionPreviewThemePalette)
+	require.True(t, ok, "a click selects the slot")
+	require.Equal(t, 2, ed.index)
+	require.Equal(t, ed.slots[2].get(preview.Palette), ed.input.Value(), "the input edits the clicked slot")
+	require.Nil(t, ed.HandleMsg(click(rows.Min.X+2, rows.Min.Y+2, tea.MouseLeft)), "a double click does not save")
+	require.Nil(t, ed.HandleMsg(click(0, 0, tea.MouseLeft)), "a click outside does not drop the edits")
+
+	ed.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: rows.Min.X + 2, Y: rows.Min.Y}, DeltaY: 5})
+	require.Equal(t, 5, ed.scroll)
+	require.Nil(t, ed.Draw(scr, area), "no cursor while the slot it edits is scrolled away")
+	require.Equal(t, 5, ed.scroll, "drawing keeps where the wheel scrolled to")
+
+	ed.HandleMsg(tea.KeyPressMsg{Code: 'f', Text: "f"})
+	require.NotNil(t, ed.Draw(scr, area), "typing brings the slot back into view")
+	require.Equal(t, ed.index, ed.scroll)
 }

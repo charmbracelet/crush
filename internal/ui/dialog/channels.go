@@ -260,6 +260,7 @@ func (d *Channels) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	d.pointer.place(f, area, view)
 	cur := d.Cursor()
 	DrawCenterCursor(scr, area, view, cur)
+	d.pointer.paint(scr, d.com.Styles, d.list)
 	return cur
 }
 

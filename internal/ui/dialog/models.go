@@ -305,7 +305,7 @@ func (m *Models) renderModelTypeRadio(largeLabel, smallLabel string) string {
 		}
 		views[i] = bullet.Padding(0, 1).Render() + t.Radio.Label.Render(label)
 	}
-	return m.radios.render(views, int(m.modelType), "  ", t.Dialog.HoverItem)
+	return m.radios.render(views, "  ")
 }
 
 // basePlaceholder returns the untruncated input placeholder.
@@ -353,6 +353,8 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	} else {
 		DrawCenterCursor(scr, area, view, cur)
 	}
+	m.pointer.paint(scr, t, m.list)
+	m.radios.paint(scr, t, int(m.modelType))
 	return cur
 }
 

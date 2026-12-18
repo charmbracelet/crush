@@ -302,10 +302,10 @@ type authLink struct {
 	pressed common.ButtonPress
 }
 
-// draw finds the linked cells in box on scr and lights them in st while
-// the pointer is on them. A link that would do nothing is left alone:
-// live is false.
-func (l *authLink) draw(scr uv.Screen, box image.Rectangle, st lipgloss.Style, live bool) {
+// draw finds the linked cells in box on scr and lights them as the pointer
+// lights anything while it is on them. A link that would do nothing is
+// left alone: live is false.
+func (l *authLink) draw(scr uv.Screen, t *styles.Styles, box image.Rectangle, live bool) {
 	l.spans = l.spans[:0]
 	if !live {
 		return
@@ -325,13 +325,8 @@ func (l *authLink) draw(scr uv.Screen, box image.Rectangle, st lipgloss.Style, l
 	if !l.on(l.x, l.y) {
 		return
 	}
-	bg := st.GetBackground()
 	for _, r := range l.spans {
-		for x := r.Min.X; x < r.Max.X; x++ {
-			cell := *scr.CellAt(x, r.Min.Y)
-			cell.Style.Bg = bg
-			scr.SetCell(x, r.Min.Y, &cell)
-		}
+		common.PaintHover(scr, t, r)
 	}
 }
 

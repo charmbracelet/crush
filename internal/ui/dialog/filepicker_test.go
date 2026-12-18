@@ -244,7 +244,7 @@ func TestFilePickerPointer(t *testing.T) {
 	px, py := filePickerAt(t, lines, "photos")
 	fp.Hover(px, py)
 	drawFits(t, fp, 100, 40)
-	require.Zero(t, fp.pointer.lit, "the highlighted row is not lit")
+	require.Equal(t, py-fp.pointer.rows.Min.Y+1, fp.pointer.lit, "the highlighted row lights too")
 
 	require.False(t, Activates(click("notes.txt")), "a click on a file it cannot pick acts on nothing")
 	require.Equal(t, filepath.Join(dir, "notes.txt"), fp.fp.HighlightedPath(), "but highlights it")

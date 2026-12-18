@@ -162,6 +162,19 @@ func blendTint(fg, bg color.Color, fraction float64) color.Color {
 // toward the background color.
 const attachmentHighlightBlend = 0.4
 
+// hoverLighten is how much the pointer lightens what it is over. One amount
+// everywhere keeps hover the same across the UI.
+const hoverLighten = 0.08
+
+// HoverColor returns background c as it looks under the pointer. A cell
+// without a background shows the theme's own.
+func (s *Styles) HoverColor(c color.Color) color.Color {
+	if c == nil {
+		c = s.Background
+	}
+	return lipgloss.Lighten(c, hoverLighten)
+}
+
 // minBadgeInkContrast is the WCAG contrast below which [badgeInk] looks for
 // a more legible ink: the 3:1 floor for bold and large text.
 const minBadgeInkContrast = 3.0
@@ -1240,7 +1253,6 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Help.FullSeparator = base.Foreground(o.separator)
 	s.Dialog.NormalItem = base.Padding(0, 1).Foreground(o.fgBase)
 	s.Dialog.SelectedItem = base.Padding(0, 1).Background(o.primary).Foreground(o.onPrimary)
-	s.Dialog.HoverItem = lipgloss.NewStyle().Background(o.bgLessVisible)
 	s.Dialog.InputPrompt = base.Margin(1, 1)
 	s.Dialog.PromptMessage = base.Foreground(o.fgSubtle).Padding(0, 1)
 	s.Dialog.PromptKey = base.Foreground(o.fgSubtle).Padding(0, 1)
@@ -1262,10 +1274,9 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.APIKey.Spinner = base.Foreground(o.success)
 
 	// Auth method choice dialog: the selected card lights up in the success
-	// color while the other stays quiet, its frame lit under the pointer.
+	// color while the other stays quiet.
 	s.Dialog.AuthMethod.Prompt = base.Padding(0, 1)
 	s.Dialog.AuthMethod.CardBlurred = base.Border(lipgloss.RoundedBorder()).BorderForeground(o.separator).Foreground(o.fgMostSubtle)
-	s.Dialog.AuthMethod.CardHovered = s.Dialog.AuthMethod.CardBlurred.BorderForeground(lit)
 	s.Dialog.AuthMethod.CardFocused = base.Border(lipgloss.RoundedBorder()).BorderForeground(o.success).Foreground(o.success)
 
 	// OAuth dialog

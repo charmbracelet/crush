@@ -154,6 +154,8 @@ func (d *toggleDialog) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	view := d.fit(len(rows), area.Dy(), !d.pointer.scrolled, func() string { return d.dialogContent(rows) })
 	DrawCenter(scr, area, view)
 	d.place(area, view)
+	d.pointer.paint(scr, t, d.rows)
+	d.radios.paint(scr, t, int(d.scope))
 	return nil
 }
 
@@ -208,7 +210,7 @@ func (d *toggleDialog) scopeRadioView(t *styles.Styles) string {
 		}
 		views[i] = bullet.Render() + t.Radio.Label.Padding(0, 1).Render(s.String())
 	}
-	return " " + d.radios.render(views, int(d.scope), " ", t.Dialog.HoverItem)
+	return " " + d.radios.render(views, " ")
 }
 
 // innerContent renders the visible window of rows with a scrollbar, or the empty message.
@@ -230,8 +232,6 @@ func (d *toggleDialog) innerContent(rows []toggleRow) string {
 		// The space before the bar counts with the row.
 		d.rows.width = rowWidth + 3
 	}
-	d.pointer.lit = d.pointer.litRow(d.rows)
-
 	lines := make([]string, 0, visible)
 	for i := first; i < last; i++ {
 		r := rows[i]
@@ -243,11 +243,7 @@ func (d *toggleDialog) innerContent(rows []toggleRow) string {
 			continue
 		}
 		line := r.mark + " " + t.Dialog.NormalItem.UnsetPadding().Render(name) + gap + r.statusStyle.Render(status)
-		line = lipgloss.NewStyle().Padding(0, 1).Render(line)
-		if i-first == d.pointer.lit-1 {
-			line = lightRow(line, 0, t.Dialog.HoverItem)
-		}
-		lines = append(lines, line)
+		lines = append(lines, lipgloss.NewStyle().Padding(0, 1).Render(line))
 	}
 	return joinToggleRows(t, &d.pointer.bar, lines, len(rows), visible, first)
 }

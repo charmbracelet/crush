@@ -78,6 +78,8 @@ func NewThemeEditor(com *common.Common, themeName string) *ThemeEditor {
 	// Esc reverts the palette edits, so it cancels rather than exits.
 	ed.keyMap.Close = cancelKey
 
+	// The selected slot holds the input, so the pointer leaves it unlit.
+	ed.pointer.input = func(i int) bool { return i == ed.index }
 	ed.loadTheme()
 	ed.syncInput()
 	return ed
@@ -191,11 +193,7 @@ func (ed *ThemeEditor) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	ed.input.SetWidth(max(1, inputWidth))
 
 	ed.listWidth, ed.listHeight = listWidth, listHeight
-	ed.pointer.lit = ed.pointer.litRow(ed.window(&ed.index))
 	slots := ed.renderSlots(listWidth, listHeight, nameWidth)
-	if ed.pointer.lit > 0 {
-		slots = lightRow(slots, ed.pointer.lit-1, t.Dialog.HoverItem)
-	}
 	listView := t.Dialog.List.MarginBottom(0).Height(listHeight).Render(slots)
 	listView = joinScrollbar(t, &ed.pointer.bar, listView, listHeight, len(ed.slots), ed.scroll)
 	rc.AddPart(listView)
@@ -237,6 +235,7 @@ func (ed *ThemeEditor) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	box := common.CenterRect(area, min(w, area.Dx()), min(h, area.Dy()))
 	ed.pointer.box = box
 	ed.pointer.rows = image.Rect(box.Min.X+listLeft, box.Min.Y+listTop, box.Min.X+listLeft+listWidth+1, box.Min.Y+listTop+listHeight).Intersect(box)
+	ed.pointer.paint(scr, t, ed.window(&ed.index))
 	if cur != nil {
 		// A slot line is cut to the list width, so keep the cursor on
 		// screen even when the input has no room left.

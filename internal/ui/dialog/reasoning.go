@@ -188,6 +188,7 @@ func (r *Reasoning) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	cur := r.Cursor()
 	DrawCenterCursor(scr, area, view, cur)
+	r.pointer.paint(scr, t, r.list)
 	return cur
 }
 

@@ -73,6 +73,28 @@ func TestSessionChannelPersists(t *testing.T) {
 	require.Equal(t, "signal", fetched.Channel)
 }
 
+func TestRenameRejectsBlankTitles(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	t.Cleanup(func() {
+		require.NoError(t, db.Release(dataDir))
+	})
+
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
+	sessions := NewService(db.New(conn), conn)
+
+	created, err := sessions.Create(t.Context(), "Old")
+	require.NoError(t, err)
+	for _, title := range []string{"", " \t\n"} {
+		require.ErrorIs(t, sessions.Rename(t.Context(), created.ID, title), ErrEmptyTitle, "title %q", title)
+	}
+
+	fetched, err := sessions.Get(t.Context(), created.ID)
+	require.NoError(t, err)
+	require.Equal(t, "Old", fetched.Title)
+}
+
 func TestMCPServerDisabledRoundTrip(t *testing.T) {
 	dataDir := t.TempDir()
 	t.Cleanup(func() {

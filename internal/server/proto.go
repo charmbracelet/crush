@@ -1077,6 +1077,8 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		errors.Is(err, backend.ErrClientRetired),
 		errors.Is(err, backend.ErrPromptOverrideMismatch):
 		status = http.StatusConflict
+	case errors.Is(err, session.ErrEmptyTitle):
+		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrServerShuttingDown):
 		// 503, not 409: the request is not wrong, this process is just
 		// leaving. Clients retry against its replacement.

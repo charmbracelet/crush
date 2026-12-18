@@ -548,24 +548,21 @@ func TestClientWorkspace_RenameSessionKeepsOtherFields(t *testing.T) {
 	require.Error(t, ws.RenameSession(t.Context(), "missing", "New"))
 }
 
-// TestClientWorkspace_RenameSessionFallsBackOnOlderServer renames through
-// a server that predates the title route, so its router answers the route
-// with a bare 404. The client falls back to saving the whole session,
-// which still changes the title and keeps the usage the agent recorded
-// after the caller read the session.
+// withoutTitleRoute answers the title route with http.ServeMux's bare
+// 404, as a server that predates the route does.
+func withoutTitleRoute(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/title") {
+			http.NotFound(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func TestClientWorkspace_RenameSessionFallsBackOnOlderServer(t *testing.T) {
 	xdgIsolate(t)
-	rt := newWrappedRuntimeServer(t, func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/title") {
-				// This is what http.ServeMux answers for a route it
-				// lacks.
-				http.NotFound(w, r)
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	})
+	rt := newWrappedRuntimeServer(t, withoutTitleRoute)
 	rt.srv.Backend().SetDetachGrace(0)
 	ws, _, stored := sessionToRename(t, rt)
 
@@ -608,4 +605,36 @@ func TestClientWorkspace_RenameSessionInGoneWorkspaceIsNotFound(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	require.Equal(t, []string{"PUT /v1/workspaces/" + wsID + "/sessions/" + stored.ID + "/title"}, requests)
+}
+
+func TestClientWorkspace_RenameSessionRejectsBlankTitles(t *testing.T) {
+	xdgIsolate(t)
+	rt := newRuntimeServer(t)
+	rt.srv.Backend().SetDetachGrace(0)
+	ws, _, stored := sessionToRename(t, rt)
+
+	for _, title := range []string{"", " \t\n"} {
+		err := ws.RenameSession(t.Context(), stored.ID, title)
+		require.ErrorContains(t, err, "status code 400: "+session.ErrEmptyTitle.Error(), "title %q", title)
+	}
+
+	got, err := rt.srv.Backend().GetSession(t.Context(), ws.WorkspaceIDForTest(), stored.ID)
+	require.NoError(t, err)
+	require.Equal(t, "Old", got.Title)
+}
+
+func TestClientWorkspace_RenameSessionFallbackRejectsBlankTitles(t *testing.T) {
+	xdgIsolate(t)
+	rt := newWrappedRuntimeServer(t, withoutTitleRoute)
+	rt.srv.Backend().SetDetachGrace(0)
+	ws, _, stored := sessionToRename(t, rt)
+
+	for _, title := range []string{"", " \t\n"} {
+		err := ws.RenameSession(t.Context(), stored.ID, title)
+		require.ErrorIs(t, err, session.ErrEmptyTitle, "title %q", title)
+	}
+
+	got, err := rt.srv.Backend().GetSession(t.Context(), ws.WorkspaceIDForTest(), stored.ID)
+	require.NoError(t, err)
+	require.Equal(t, "Old", got.Title)
 }

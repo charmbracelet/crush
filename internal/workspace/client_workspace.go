@@ -219,11 +219,13 @@ func (w *ClientWorkspace) RenameSession(ctx context.Context, sessionID, title st
 	if !errors.Is(err, client.ErrUnsupported) {
 		return err
 	}
-	// The server predates the title route, so rename through the
-	// whole-session update it does serve. proto.Session does not carry
-	// SummaryCutMessageID, PrevSummaryMessageID or
-	// PrevSummaryCutMessageID, so this save clears them, as every rename
-	// through a server did before the title route.
+	// The server predates the title route. Its whole-session update saves
+	// any title, so validate the title here.
+	if err := session.ValidateTitle(title); err != nil {
+		return err
+	}
+	// This save clears SummaryCutMessageID, PrevSummaryMessageID and
+	// PrevSummaryCutMessageID, because proto.Session lacks them.
 	sess, err := w.GetSession(ctx, sessionID)
 	if err != nil {
 		return err

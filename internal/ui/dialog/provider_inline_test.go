@@ -203,7 +203,7 @@ func TestProviderInlineFilteredListSaysHowManyMore(t *testing.T) {
 	c := newLongProviderInline()
 	typeText(c, "other")
 	view := ansi.Strip(c.render(72))
-	require.Contains(t, view, "12 more")
+	require.Contains(t, view, "13 more", "seven rows and the count fill the eight lines")
 	require.NotContains(t, view, "type to filter", "the user is already filtering")
 }
 
@@ -351,11 +351,11 @@ func TestProviderInlineGrowsAsYouScrollDown(t *testing.T) {
 	require.Equal(t, base, c.Height(80), "the popular providers fit as they are")
 
 	press(c, tea.KeyDown) // Unlocks the rest.
-	require.Equal(t, base+2, c.Height(80), "room for the first of the rest and the one after it")
+	require.Equal(t, base+3, c.Height(80), "room for the first of the rest, the one after it and the count")
 	require.True(t, c.HeightChanged())
 
 	press(c, tea.KeyDown)
-	require.Equal(t, base+3, c.Height(80), "one more row per step down")
+	require.Equal(t, base+4, c.Height(80), "one more row per step down")
 	view := ansi.Strip(c.render(72))
 	require.Contains(t, view, "popular-1", "growing keeps the popular providers in view")
 	require.NotContains(t, view, "more above")
@@ -391,7 +391,10 @@ func TestProviderInlineScrollsOnceItFillsItsArea(t *testing.T) {
 	require.Equal(t, "other-01", selectedID(t, c))
 	view := draw()
 	require.NotContains(t, view, "more above")
-	require.Contains(t, view, "18 more, type to filter", "ten rows shown: seven popular, the divider and two of the rest")
+	require.Contains(t, view, "19 more, type to filter", "nine rows and the count: seven popular, the divider and the first of the rest")
+	lines := strings.Split(view, "\n")
+	require.Contains(t, lines[13], "19 more")
+	require.Empty(t, strings.TrimSpace(lines[14]), "the last line of the area stays blank, keeping the count off whatever is below")
 
 	for range 30 {
 		press(c, tea.KeyDown)
@@ -425,7 +428,7 @@ func TestProviderInlineHeightFitsAShortList(t *testing.T) {
 	t.Parallel()
 
 	c := newTestProviderInline()
-	require.Equal(t, 10, c.Height(80), "four providers and the unlock row, with room for the divider")
+	require.Equal(t, 8, c.Height(80), "the two popular providers and the unlock row")
 	require.False(t, c.HeightChanged())
 }
 
@@ -699,4 +702,21 @@ func TestProviderInlineReportsLeavingTheKeyStep(t *testing.T) {
 	press(c, tea.KeyEscape)
 	require.False(t, c.AskingForKey())
 	require.Equal(t, []string{"anthropic"}, left)
+}
+
+func TestProviderInlineShowsEveryPopularProviderBeforeUnlocking(t *testing.T) {
+	t.Parallel()
+
+	var choices []ProviderChoice
+	for i := range 14 {
+		choices = append(choices, ProviderChoice{ID: fmt.Sprintf("popular-%02d", i+1), Name: fmt.Sprintf("popular-%02d", i+1), Popular: true})
+	}
+	choices = append(choices, ProviderChoice{ID: "other", Name: "other"})
+	c := NewProviderInline(common.DefaultCommon(nil), "Pick a provider", choices)
+
+	require.Equal(t, providerListChrome+15, c.Height(80), "curated providers and found keys all fit, with the unlock row")
+	view := ansi.Strip(c.render(72))
+	require.Contains(t, view, "popular-14")
+	require.Contains(t, view, "Show all 1 providers…")
+	require.NotContains(t, view, "more,")
 }

@@ -53,16 +53,17 @@ type heldMessage struct {
 	attachments []message.Attachment
 }
 
-// popularProviders are the providers the first-run card lists before the
-// full list is unlocked, most used first: share of Crush users prompting
-// through each built-in provider, Nov 14 - Dec 13, 2026.
+// popularProviders are the providers the first-run card always lists first,
+// in this order: the ones we recommend, then the most used with Crush.
 var popularProviders = []catwalk.InferenceProvider{
 	"hyper",
-	catwalk.InferenceProviderOpenRouter,
+	catwalk.InferenceProviderAnthropic,
 	catwalk.InferenceProviderOpenAI,
-	catwalk.InferenceProviderDeepSeek,
 	catwalk.InferenceProviderGemini,
-	catwalk.InferenceAIHubMix,
+	catwalk.InferenceProviderXAI,
+	catwalk.InferenceProviderCopilot,
+	catwalk.InferenceProviderOpenRouter,
+	catwalk.InferenceProviderDeepSeek,
 	catwalk.InferenceProviderZAI,
 }
 
@@ -101,10 +102,10 @@ func (m *UI) isOnboarding() bool {
 }
 
 // providerCardChoices lists the rows of the first-run provider card: first
-// the providers that already have a credential, since choosing one needs
-// nothing more than enter, then the popular providers, then every other
-// catalog provider A-Z. The first two groups are listed before the full list
-// is unlocked.
+// the popular providers, always in the same order, then the other providers
+// that already have a credential, A-Z, then every other catalog provider A-Z.
+// The first two groups are listed before the full list is unlocked. A popular
+// provider with a credential keeps its place and says it is ready.
 func providerCardChoices(providers []catwalk.Provider, ready []config.ProviderConfig) []dialog.ProviderChoice {
 	available := make(map[catwalk.InferenceProvider]catwalk.Provider, len(providers))
 	var catalog []catwalk.Provider
@@ -116,70 +117,57 @@ func providerCardChoices(providers []catwalk.Provider, ready []config.ProviderCo
 		catalog = append(catalog, p)
 	}
 
-	rank := make(map[catwalk.InferenceProvider]int, len(popularProviders))
-	for i, id := range popularProviders {
-		rank[id] = i
-	}
-
 	// Only catalog providers can be set up from the card, which picks the
 	// catalog's default model for them.
-	var found []config.ProviderConfig
+	found := make(map[catwalk.InferenceProvider]config.ProviderConfig, len(ready))
 	for _, pc := range ready {
 		if _, ok := available[catwalk.InferenceProvider(pc.ID)]; ok {
-			found = append(found, pc)
+			found[catwalk.InferenceProvider(pc.ID)] = pc
 		}
 	}
-	slices.SortStableFunc(found, func(a, b config.ProviderConfig) int {
-		ai, aPopular := rank[catwalk.InferenceProvider(a.ID)]
-		bi, bPopular := rank[catwalk.InferenceProvider(b.ID)]
-		switch {
-		case aPopular && bPopular:
-			return cmp.Compare(ai, bi)
-		case aPopular:
-			return -1
-		case bPopular:
-			return 1
+	choice := func(p catwalk.Provider) dialog.ProviderChoice {
+		pc, ok := found[p.ID]
+		if !ok {
+			return providerChoice(p)
 		}
-		return cmp.Compare(a.ID, b.ID)
-	})
+		return dialog.ProviderChoice{
+			ID:     pc.ID,
+			Name:   cmp.Or(p.Name, pc.Name, pc.ID),
+			Detail: readyDetail(pc),
+			Ready:  true,
+		}
+	}
+	byName := func(a, b dialog.ProviderChoice) int {
+		return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	}
 
 	choices := make([]dialog.ProviderChoice, 0, len(catalog))
 	listed := make(map[catwalk.InferenceProvider]bool, len(catalog))
-	for _, pc := range found {
-		p := available[catwalk.InferenceProvider(pc.ID)]
-		choices = append(choices, dialog.ProviderChoice{
-			ID:      pc.ID,
-			Name:    cmp.Or(p.Name, pc.Name, pc.ID),
-			Detail:  readyDetail(pc),
-			Ready:   true,
-			Popular: true,
-		})
-		listed[p.ID] = true
-	}
-	// A found credential takes a popular slot, so the list stays short
-	// before it is unlocked.
 	for _, id := range popularProviders {
-		if len(choices) >= len(popularProviders) {
-			break
-		}
-		if p, ok := available[id]; ok && !listed[id] {
-			ch := providerChoice(p)
+		if p, ok := available[id]; ok {
+			ch := choice(p)
 			ch.Popular = true
 			choices = append(choices, ch)
 			listed[id] = true
 		}
 	}
 
-	var rest []dialog.ProviderChoice
+	var other, rest []dialog.ProviderChoice
 	for _, p := range catalog {
-		if !listed[p.ID] {
-			rest = append(rest, providerChoice(p))
+		if listed[p.ID] {
+			continue
+		}
+		ch := choice(p)
+		if ch.Ready {
+			ch.Popular = true
+			other = append(other, ch)
+		} else {
+			rest = append(rest, ch)
 		}
 	}
-	slices.SortStableFunc(rest, func(a, b dialog.ProviderChoice) int {
-		return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
-	})
-	return append(choices, rest...)
+	slices.SortStableFunc(other, byName)
+	slices.SortStableFunc(rest, byName)
+	return append(append(choices, other...), rest...)
 }
 
 // providerChoice is the card row for a provider without a credential.

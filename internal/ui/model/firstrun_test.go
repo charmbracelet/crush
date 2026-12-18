@@ -50,6 +50,7 @@ func TestProviderCardChoices(t *testing.T) {
 		{ID: catwalk.InferenceProviderOpenAI, Name: "OpenAI", APIKey: "$OPENAI_API_KEY"},
 		{ID: catwalk.InferenceProviderGemini, Name: "Google Gemini", APIKey: "$GEMINI_API_KEY"},
 		{ID: catwalk.InferenceProviderCopilot, Name: "GitHub Copilot"},
+		{ID: catwalk.InferenceProviderXAI, Name: "xAI", APIKey: "$XAI_API_KEY"},
 		{ID: catwalk.InferenceProviderOpenRouter, Name: "OpenRouter", APIKey: "$OPENROUTER_API_KEY"},
 		{ID: catwalk.InferenceProviderBedrock, Name: "AWS Bedrock US"},
 		{ID: catwalk.InferenceProviderDeepSeek, Name: "DeepSeek", APIKey: "$DEEPSEEK_API_KEY"},
@@ -75,34 +76,40 @@ func TestProviderCardChoices(t *testing.T) {
 		return dialog.ProviderChoice{}
 	}
 
-	t.Run("lists the popular providers by usage, then the rest A-Z", func(t *testing.T) {
+	t.Run("lists the curated providers in order, then the rest A-Z", func(t *testing.T) {
 		t.Parallel()
 
 		choices := providerCardChoices(catalog, nil)
-		require.Equal(t, []string{"hyper", "openrouter", "openai", "deepseek", "gemini", "aihubmix", "zai"}, ids(choices, true))
-		require.Equal(t, []string{"anthropic", "bedrock", "cerebras", "copilot", "groq"}, ids(choices, false),
+		require.Equal(t, []string{"hyper", "anthropic", "openai", "gemini", "xai", "copilot", "openrouter", "deepseek", "zai"}, ids(choices, true))
+		require.Equal(t, []string{"aihubmix", "bedrock", "cerebras", "groq"}, ids(choices, false),
 			"A-Z by name, case aside")
 		require.Equal(t, "Charm Hyper", choices[0].Name, "always the full name")
 	})
 
-	t.Run("lists providers with a credential first, in a popular slot", func(t *testing.T) {
+	t.Run("lists other providers with a credential after the curated ones", func(t *testing.T) {
 		t.Parallel()
 
 		choices := providerCardChoices(catalog, []config.ProviderConfig{
 			{ID: string(catwalk.InferenceProviderGROQ), APIKey: "$GROQ_API_KEY"},
 			{ID: string(catwalk.InferenceProviderGemini), APIKey: "$GEMINI_API_KEY"},
+			{ID: string(catwalk.InferenceProviderCerebras), APIKey: "$CEREBRAS_API_KEY"},
 			{ID: "not-in-catalog", APIKey: "$OTHER_KEY"},
 		})
 
-		require.Equal(t, []string{"gemini", "groq", "hyper", "openrouter", "openai", "deepseek", "aihubmix"}, ids(choices, true),
-			"popular ones with a credential first, by usage")
-		require.Contains(t, ids(choices, false), "zai", "the last popular provider moves down to make room")
+		require.Equal(t, []string{
+			"hyper", "anthropic", "openai", "gemini", "xai", "copilot", "openrouter", "deepseek", "zai",
+			"cerebras", "groq",
+		}, ids(choices, true), "the curated list never moves; other found keys follow it A-Z")
+		require.Equal(t, []string{"aihubmix", "bedrock"}, ids(choices, false))
 
-		require.True(t, choices[0].Ready)
-		require.False(t, choices[0].NeedsKey, "a found key must not be asked for again")
-		require.Equal(t, "GEMINI_API_KEY found", choices[0].Detail)
-		require.Equal(t, "Google Gemini", choices[0].Name)
-		require.False(t, choices[2].Ready)
+		gemini := byID(choices, "gemini")
+		require.True(t, gemini.Ready, "a curated provider with a key keeps its place")
+		require.False(t, gemini.NeedsKey, "a found key must not be asked for again")
+		require.Equal(t, "GEMINI_API_KEY found", gemini.Detail)
+		require.Equal(t, "Google Gemini", gemini.Name)
+		require.False(t, choices[0].Ready)
+		require.True(t, byID(choices, "groq").Ready)
+		require.Equal(t, "GROQ_API_KEY found", byID(choices, "groq").Detail)
 	})
 
 	t.Run("asks key-only providers for their key in the card", func(t *testing.T) {

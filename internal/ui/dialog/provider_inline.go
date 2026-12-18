@@ -21,11 +21,12 @@ const providerInlineMaxWidth = 72
 // the landing page. First-run steps that follow the card use it too.
 const ProviderInlineIndent = 1
 
-// providerListRows is how many rows of the provider list the card shows
-// before the rest is unlocked. It fits the popular providers and the row that
-// unlocks the rest. Past that, the list grows as the selection moves down,
-// until it fills the space it is given, and then it scrolls.
-const providerListRows = 8
+// providerListRows is how many rows of the provider list the card shows when
+// nothing is popular, such as a list without a curated selection. With
+// popular providers, it shows all of them and the row that unlocks the rest.
+// Past that, the list grows as the selection moves down, until it fills the
+// space it is given, and then it scrolls.
+const providerListRows = 10
 
 // ProviderChoice is one row of the provider card.
 type ProviderChoice struct {
@@ -418,7 +419,9 @@ func (c *ProviderInline) grow() {
 	if !c.unlocked || c.filter.Value() != "" {
 		return
 	}
-	grown := max(c.grownRows, min(c.selected+2, len(c.rows())))
+	// The selection, the row after it, and the line saying how many more
+	// there are.
+	grown := max(c.grownRows, min(c.selected+3, len(c.rows())))
 	if grown > c.grownRows {
 		// The card is about to get taller, so the rows that fit the last
 		// draw no longer apply. Scrolling waits for the next draw instead
@@ -430,11 +433,14 @@ func (c *ProviderInline) grow() {
 
 // baseRows is how many list rows the card shows before it grows.
 func (c *ProviderInline) baseRows() int {
-	rows := len(c.choices)
-	if popular := c.popularCount(); popular > 0 && popular < len(c.choices) {
-		rows++ // The unlock row, and later the divider.
+	popular := c.popularCount()
+	switch {
+	case popular == 0:
+		return min(max(len(c.choices), 1), providerListRows)
+	case popular < len(c.choices):
+		return popular + 1 // The unlock row, and later the divider.
 	}
-	return min(max(rows, 1), providerListRows)
+	return popular
 }
 
 // listRows is how many list rows the card asks for.
@@ -442,13 +448,24 @@ func (c *ProviderInline) listRows() int {
 	return max(c.baseRows(), c.grownRows)
 }
 
-// visibleRows is how many list rows are shown: what the card asks for, or
+// listSlots is how many lines the list has: what the card asks for, or
 // fewer when the area it was drawn in is smaller.
-func (c *ProviderInline) visibleRows() int {
+func (c *ProviderInline) listSlots() int {
 	if c.fitRows > 0 {
 		return min(c.fitRows, c.listRows())
 	}
 	return c.listRows()
+}
+
+// shownRows is how many rows are shown from top on. When more rows follow,
+// the last line says how many instead, so the card always ends with a blank
+// line before whatever is under it.
+func (c *ProviderInline) shownRows(top, total int) int {
+	slots := c.listSlots()
+	if total-top <= slots {
+		return slots
+	}
+	return max(1, slots-1)
 }
 
 func (c *ProviderInline) handleKeyEntry(msg tea.KeyPressMsg) (bool, tea.Cmd) {
@@ -550,14 +567,13 @@ func (c *ProviderInline) move(delta int) {
 // scrollToSelected moves the view just enough to show the selection, and no
 // further down than the list needs.
 func (c *ProviderInline) scrollToSelected() {
-	visible := c.visibleRows()
 	rows := c.rows()
-	c.top = min(c.top, max(0, len(rows)-visible))
+	c.top = min(c.top, max(0, len(rows)-c.listSlots()))
 	if c.selected < c.top {
 		c.top = c.selected
 	}
-	if c.selected >= c.top+visible {
-		c.top = c.selected - visible + 1
+	for c.top < c.selected && c.selected >= c.top+c.shownRows(c.top, len(rows)) {
+		c.top++
 	}
 	// Bring the divider into view with the first row under it, so it is
 	// clear where the rest begins.
@@ -701,7 +717,7 @@ func (c *ProviderInline) render(width int) string {
 	lines = append(lines, c.header(c.title, width), "", c.filter.View())
 
 	rows := c.rows()
-	end := min(len(rows), c.top+c.visibleRows())
+	end := min(len(rows), c.top+c.shownRows(c.top, len(rows)))
 	above := countChoices(rows[:c.top])
 	below := countChoices(rows[end:])
 

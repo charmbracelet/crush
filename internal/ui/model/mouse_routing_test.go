@@ -1,14 +1,18 @@
 package model
 
 import (
+	"fmt"
 	"image"
 	"strconv"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/crush/internal/ui/completions"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
@@ -179,4 +183,43 @@ func TestInlineQuestionScrollbarDragsWithLeftButton(t *testing.T) {
 				"a press at the end of the track scrolls to the end")
 		})
 	}
+}
+
+func TestCompletionPopupTakesThePointer(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}}
+	u.focus = uiFocusEditor
+	u.completions = completions.New(u.com.Styles.Completions.Normal, u.com.Styles.Completions.Focused, u.com.Styles.Completions.Match)
+	files := make([]completions.FileCompletionValue, 30)
+	for i := range files {
+		files[i] = completions.FileCompletionValue{Path: fmt.Sprintf("file%02d.go", i)}
+	}
+	u.completions.SetItems(files, nil)
+	u.textarea.SetValue("@")
+	u.textarea.MoveToEnd()
+	u.completionsOpen, u.completionsStartIndex = true, 0
+	u.completionsPositionStart = image.Pt(5, 15)
+	row := func(y int) string { return strings.Split(ansi.Strip(u.View().Content), "\n")[y] }
+	rect, ok := u.completionsRect()
+	require.True(t, ok)
+	require.Contains(t, row(rect.Max.Y-1), "file00.go", "the best match is at the bottom")
+	require.Contains(t, row(rect.Min.Y), "file09.go")
+
+	chatOffset := u.chat.list.Offset()
+	u.Update(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: rect.Min.X + 1, Y: rect.Min.Y}, DeltaY: -1})
+	require.NotContains(t, row(rect.Min.Y), "file09.go", "the wheel scrolls the popup under the pointer")
+	require.Equal(t, chatOffset, u.chat.list.Offset(), "and not the chat beneath it")
+
+	bar := rect.Max.X - 1
+	u.Update(tea.MouseClickMsg{X: bar, Y: rect.Min.Y, Button: tea.MouseLeft})
+	require.Contains(t, row(rect.Min.Y), "file29.go", "a press at the top of the track shows the top")
+	u.Update(tea.MouseMotionMsg{X: bar, Y: rect.Max.Y - 1, Button: tea.MouseLeft})
+	u.Update(tea.MouseReleaseMsg{X: bar, Y: rect.Max.Y - 1, Button: tea.MouseLeft})
+	require.Contains(t, row(rect.Max.Y-1), "file00.go", "dragging the thumb down scrolls back")
+	require.True(t, u.completionsOpen, "the scrollbar picks nothing")
+
+	u.Update(tea.MouseClickMsg{X: rect.Min.X + 1, Y: rect.Min.Y + 2, Button: tea.MouseLeft})
+	require.False(t, u.completionsOpen, "a click on an item picks it")
+	require.Equal(t, "file07.go", strings.TrimSpace(u.textarea.Value()))
 }

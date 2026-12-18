@@ -13,7 +13,9 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/fsext"
+	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/exp/ordered"
 	"github.com/sahilm/fuzzy"
@@ -61,6 +63,9 @@ type Completions struct {
 
 	// List component
 	list *list.FilterableList
+
+	// bar is the scrollbar beside the items when they do not all show.
+	bar common.ScrollBar
 
 	// Styling
 	normalStyle  lipgloss.Style
@@ -137,10 +142,24 @@ func (c *Completions) Query() string {
 	return c.query
 }
 
-// Size returns the visible size of the popup.
+// Size returns the visible size of the popup, its scrollbar included.
 func (c *Completions) Size() (width, height int) {
-	visible := len(c.filtered)
-	return c.width, min(visible, c.height)
+	width = c.width
+	if c.scrolls() {
+		width++
+	}
+	return width, c.rows()
+}
+
+// rows is how many items the popup shows.
+func (c *Completions) rows() int {
+	return min(len(c.filtered), c.height)
+}
+
+// scrolls reports whether the items do not all show, which puts a
+// scrollbar beside them.
+func (c *Completions) scrolls() bool {
+	return len(c.filtered) > c.height
 }
 
 // KeyMap returns the key bindings.
@@ -215,6 +234,7 @@ func (c *Completions) SetItems(files []FileCompletionValue, resources []Resource
 // Close closes the completions popup.
 func (c *Completions) Close() {
 	c.open = false
+	c.bar = common.ScrollBar{}
 }
 
 // Filter filters the completions with the given query.
@@ -441,6 +461,104 @@ func (c *Completions) Render() string {
 	}
 
 	return c.list.List.Render()
+}
+
+// Scrollbar draws the scrollbar beside the items on the popup's background,
+// or "" when they all show. Call it after Render, which settles the scroll.
+func (c *Completions) Scrollbar(s *styles.Styles) string {
+	if !c.open || !c.scrolls() {
+		return ""
+	}
+	return c.bar.ViewOn(s, c.normalStyle.GetBackground(), c.height, len(c.filtered), c.top())
+}
+
+// Press handles a press of the left button at x, y of the popup: on the
+// scrollbar it grabs the thumb, and on an item it picks it as enter does,
+// returning what enter returns.
+func (c *Completions) Press(x, y int) tea.Msg {
+	if c.onBar(x, y) {
+		c.scrollTo(c.bar.Press(y, c.top(), len(c.filtered), c.height))
+		return nil
+	}
+	if i := c.itemAt(x, y); i >= 0 {
+		c.list.SetSelected(i)
+		return c.selectCurrent(false)
+	}
+	return nil
+}
+
+// Drag scrolls the items as the thumb dragged to row y of the popup moves,
+// and reports whether the thumb is being dragged.
+func (c *Completions) Drag(y int) bool {
+	if !c.bar.Dragging() {
+		return false
+	}
+	c.bar.Place(c.top(), len(c.filtered), c.height)
+	c.scrollTo(c.bar.Drag(y))
+	return true
+}
+
+// Release ends a drag of the thumb with the pointer at x, y of the popup,
+// and reports whether one was going on.
+func (c *Completions) Release(x, y int) bool {
+	return c.bar.Release(c.onBar(x, y))
+}
+
+// Hover follows the pointer moving to x, y of the popup with no button
+// down: the scrollbar lights while it is on it, and the item under it is
+// selected. It reports whether that changed how the popup is drawn.
+func (c *Completions) Hover(x, y int) bool {
+	changed := c.bar.Hover(c.onBar(x, y))
+	if i := c.itemAt(x, y); i >= 0 && i != c.list.Selected() {
+		c.list.SetSelected(i)
+		changed = true
+	}
+	return changed
+}
+
+// Scroll scrolls the items by lines, down when positive, keeping the
+// selection among the items shown so that enter takes one that can be seen.
+func (c *Completions) Scroll(lines int) {
+	if !c.open || !c.scrolls() {
+		return
+	}
+	c.scrollTo(c.top() + lines)
+	first, _ := c.list.ScrollPosition()
+	if sel := c.list.Selected(); sel < first || sel >= first+c.height {
+		c.list.SetSelected(min(max(sel, first), first+c.height-1))
+	}
+}
+
+// top is the row of the items, counted from the top of the popup's content,
+// shown in its first row. The list is reversed, its first item at the
+// bottom, and it scrolls by whole items, one row each.
+func (c *Completions) top() int {
+	first, _ := c.list.ScrollPosition()
+	return max(len(c.filtered)-c.height-first, 0)
+}
+
+// scrollTo shows the items from row top, kept within the content.
+func (c *Completions) scrollTo(top int) {
+	top = min(max(top, 0), len(c.filtered)-c.height)
+	c.list.ScrollToIndex(len(c.filtered) - c.height - top)
+}
+
+// onBar reports whether x, y of the popup is on its scrollbar.
+func (c *Completions) onBar(x, y int) bool {
+	return c.open && c.scrolls() && x == c.width && y >= 0 && y < c.height
+}
+
+// itemAt returns the index of the item at x, y of the popup, or -1.
+func (c *Completions) itemAt(x, y int) int {
+	rows := c.rows()
+	if !c.open || x < 0 || x >= c.width || y < 0 || y >= rows {
+		return -1
+	}
+	first, _ := c.list.ScrollPosition()
+	if i := first + rows - 1 - y; i < len(c.filtered) {
+		return i
+	}
+	return -1
 }
 
 // loadFiles lists the files under the working directory, with the open ones

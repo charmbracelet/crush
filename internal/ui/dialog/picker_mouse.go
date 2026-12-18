@@ -134,10 +134,12 @@ func (p *pickerPointer) update(l pointerList, msg tea.Msg) (tea.KeyPressMsg, boo
 // stands for esc, on the scrollbar it grabs the thumb, and on a row it
 // holds the press, whose release over the row selects it and stands for
 // enter. The UI drops the second press of a double click, so that press
-// cannot act on what the first one opened.
+// cannot act on what the first one opened. While the list ignores the
+// pointer, a click anywhere does nothing, since esc would then throw away
+// a typed name or answer a question.
 func (p *pickerPointer) click(l pointerList, button tea.MouseButton) (tea.KeyPressMsg, bool) {
 	switch {
-	case button != tea.MouseLeft:
+	case button != tea.MouseLeft || p.isOff():
 		return tea.KeyPressMsg{}, false
 	case !image.Pt(p.x, p.y).In(p.box):
 		return tea.KeyPressMsg{Code: tea.KeyEscape}, true

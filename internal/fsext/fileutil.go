@@ -191,6 +191,18 @@ func PrettyPath(path string) string {
 	return home.Short(path)
 }
 
+// PrettyPathIn shortens a path for display: relative to workingDir when the
+// path lives inside it, otherwise with the home directory replaced by `~`.
+func PrettyPathIn(path, workingDir string) string {
+	if workingDir != "" && filepath.IsAbs(path) {
+		rel, err := filepath.Rel(workingDir, path)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return rel
+		}
+	}
+	return home.Short(path)
+}
+
 func DirTrim(pwd string, lim int) string {
 	var (
 		out string

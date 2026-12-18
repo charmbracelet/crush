@@ -47,7 +47,7 @@ func (v *ViewToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, cappedWidth)
 	}
 
-	file := fsext.PrettyPath(params.FilePath)
+	file := fsext.PrettyPathIn(params.FilePath, opts.WorkingDir)
 	toolParams := []string{file}
 	if params.Limit != 0 {
 		toolParams = append(toolParams, "limit", fmt.Sprintf("%d", params.Limit))
@@ -133,7 +133,7 @@ func (w *WriteToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, cappedWidth)
 	}
 
-	file := fsext.PrettyPath(params.FilePath)
+	file := fsext.PrettyPathIn(params.FilePath, opts.WorkingDir)
 	header := toolHeader(sty, opts.Status, "Write", cappedWidth, opts, file)
 	if opts.Compact {
 		return header
@@ -202,7 +202,7 @@ func (e *EditToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, width)
 	}
 
-	file := fsext.PrettyPath(params.FilePath)
+	file := fsext.PrettyPathIn(params.FilePath, opts.WorkingDir)
 	header := toolHeader(sty, opts.Status, "Edit", width, opts, file)
 	if opts.Compact {
 		return header
@@ -277,7 +277,7 @@ func (m *MultiEditToolRenderContext) RenderTool(sty *styles.Styles, width int, o
 		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, width)
 	}
 
-	file := fsext.PrettyPath(params.FilePath)
+	file := fsext.PrettyPathIn(params.FilePath, opts.WorkingDir)
 	toolParams := []string{file}
 	if len(params.Edits) > 0 {
 		toolParams = append(toolParams, "edits", fmt.Sprintf("%d", len(params.Edits)))
@@ -360,7 +360,7 @@ func (d *DownloadToolRenderContext) RenderTool(sty *styles.Styles, width int, op
 
 	toolParams := []string{params.URL}
 	if params.FilePath != "" {
-		toolParams = append(toolParams, "file_path", fsext.PrettyPath(params.FilePath))
+		toolParams = append(toolParams, "file_path", fsext.PrettyPathIn(params.FilePath, opts.WorkingDir))
 	}
 	if params.Timeout != 0 {
 		toolParams = append(toolParams, "timeout", formatTimeout(params.Timeout))

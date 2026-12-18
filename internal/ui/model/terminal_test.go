@@ -1004,6 +1004,36 @@ func TestDockedTerminalKeepsChatDrag(t *testing.T) {
 	require.True(t, u.chat.mouseDown)
 }
 
+func TestReleaseOverTerminalEndsChatDrag(t *testing.T) {
+	u, session := newEchoTerminalUI(t)
+	u.attachments = attachments.New(nil, attachments.Keymap{})
+	u.chat.SetMessages(frameTestItems("line")...)
+	u.chat.ScrollToTop()
+	main, in := u.layout.main, u.layout.terminal.Min.Add(image.Pt(3, 3))
+	require.Greater(t, main.Dy(), 8, "the chat needs rows away from its edges")
+	selection := func() [6]int {
+		startItem, startLine, startCol, endItem, endLine, endCol := u.chat.getHighlightRange()
+		return [6]int{startItem, startLine, startCol, endItem, endLine, endCol}
+	}
+
+	_, _ = u.Update(tea.MouseClickMsg{X: main.Min.X + 2, Y: main.Min.Y + 2, Button: tea.MouseLeft})
+	_, _ = u.Update(tea.MouseMotionMsg{X: main.Min.X + 6, Y: main.Min.Y + 4, Button: tea.MouseLeft})
+	require.True(t, u.chat.HasHighlight(), "dragging over the chat selects")
+	selected := selection()
+	_, _ = u.Update(tea.MouseMotionMsg{X: in.X, Y: in.Y, Button: tea.MouseLeft})
+
+	_, cmd := u.Update(tea.MouseReleaseMsg{X: in.X, Y: in.Y, Button: tea.MouseLeft})
+	release := regexp.MustCompile(`\[<0;\d+;\d+m`)
+	require.Eventually(t, func() bool {
+		return release.MatchString(session.ScreenText())
+	}, 15*time.Second, 20*time.Millisecond, "the release still reaches the terminal")
+	require.Contains(t, runCmdSync(cmd), tea.Msg(copyChatHighlightMsg{}), "the release copies the selection")
+	require.Equal(t, selected, selection(), "the release keeps the selection it copies")
+
+	_, _ = u.Update(tea.MouseMotionMsg{X: main.Min.X + 4, Y: main.Min.Y + 6})
+	require.Equal(t, selected, selection(), "moving the bare pointer over the chat leaves the selection alone")
+}
+
 // newEchoTerminalUI returns a chat UI with a focused user terminal whose
 // child asks for mouse reports and lets the tty echo whatever reaches it.
 func newEchoTerminalUI(t *testing.T) (*UI, *shell.InteractiveSession) {

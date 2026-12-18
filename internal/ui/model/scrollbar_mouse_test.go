@@ -236,39 +236,37 @@ func TestChatHover_LightsTheMessageAndLinkUnderThePointer(t *testing.T) {
 	frame := u.View().Content
 	x, y := u.layout.main.Min.X, rowOf(t, frame, "see link")
 	other := rowOf(t, frame, "another")
+	away := tea.MouseMotionMsg{X: x + 5, Y: u.height - 1}
+	// bar is the left column of the message on row, a row tall.
+	bar := func(row int) image.Rectangle { return image.Rect(x, row, x+1, row+1) }
 
+	plain := drawnScreen(u)
 	u.Update(tea.MouseMotionMsg{X: x + 12, Y: y})
-	lit := u.View().Content
-	require.Equal(t, "▌", cellAt(lit, x, y), "the message under the pointer lights its bar")
-	require.NotEqual(t, "▌", cellAt(lit, x, other))
+	requireHoverPainted(t, u, plain, drawnScreen(u), bar(y), "the message under the pointer lights its left column")
 	u.Update(tea.MouseMotionMsg{X: x + 13, Y: y})
 	require.True(t, u.pointerStill, "moving within it changes nothing")
 
+	// plain now shows the message lit, as the pointer left it.
 	u.Update(tea.MouseMotionMsg{X: x + 5, Y: y})
-	link := u.View().Content
-	require.NotEqual(t, lit, link, "the link under the pointer lights")
-	require.Equal(t, ansi.Strip(lit), ansi.Strip(link), "and keeps its text")
+	requireHoverPainted(t, u, plain, drawnScreen(u), image.Rect(x+4, y, x+8, y+1), "the link under the pointer lights too")
 
+	u.Update(away)
+	require.Equal(t, frame, u.View().Content, "leaving the messages puts it all out")
+	plain = drawnScreen(u)
 	u.Update(tea.MouseMotionMsg{X: x + 5, Y: other})
-	moved := u.View().Content
-	require.NotEqual(t, "▌", cellAt(moved, x, y))
-	require.Equal(t, "▌", cellAt(moved, x, other), "the bar follows the pointer")
+	requireHoverPainted(t, u, plain, drawnScreen(u), bar(other), "the column follows the pointer")
 
-	// The focused message shows its own bar.
+	// The selected message lights as any other, keeping its own bar.
+	u.Update(away)
 	u.chat.Focus()
 	u.chat.SetSelected(1)
-	focused := u.View().Content
-	u.Update(tea.MouseMotionMsg{X: x + 5, Y: u.height - 1})
+	plain = drawnScreen(u)
 	u.Update(tea.MouseMotionMsg{X: x + 5, Y: other})
-	require.Equal(t, focused, u.View().Content)
-
-	u.Update(tea.MouseMotionMsg{X: x + 5, Y: u.height - 1})
-	u.chat.Blur()
-	require.Equal(t, frame, u.View().Content, "leaving the messages puts it all out")
+	requireHoverPainted(t, u, plain, drawnScreen(u), bar(other), "the selected message lights")
 }
 
-// The link under the pointer lights as rows do, but never over a text
-// selection or while a button is down.
+// The link under the pointer lights as rows do, and nothing lights over a
+// text selection or while a button is down.
 func TestChatHover_StaysOutOfTheWay(t *testing.T) {
 	t.Parallel()
 	// open shows a message with a link, and returns a point on the link
@@ -312,7 +310,7 @@ func TestChatHover_StaysOutOfTheWay(t *testing.T) {
 		require.True(t, u.chat.HasHighlight())
 		selected := drawnScreen(u)
 		u.Update(tea.MouseMotionMsg{X: link.X, Y: link.Y})
-		requireSpot(t, u, selected, drawnScreen(u), spot, false, "the link stays dark over a selection")
+		requireHoverPainted(t, u, selected, drawnScreen(u), image.Rectangle{}, "nothing lights over a selection")
 	})
 
 	t.Run("held button", func(t *testing.T) {
@@ -333,12 +331,18 @@ func TestChatHover_FollowsScrolling(t *testing.T) {
 	u.chat.Blur()
 	frame := u.View().Content
 	x, y := u.layout.main.Min.X, rowOf(t, frame, "line 190")
+	plain := drawnScreen(u)
+	scrollOnlyUpdate(u, -1)
+	plainUp := drawnScreen(u)
+	scrollOnlyUpdate(u, 1)
 
 	u.Update(tea.MouseMotionMsg{X: x + 3, Y: y})
-	require.Equal(t, "▌", cellAt(u.View().Content, x, y))
-	// Scrolled a row, the gap between two messages is under the pointer.
-	require.NotEqual(t, "▌", cellAt(scrollOnlyUpdate(u, -1).Content, x, y))
-	require.Equal(t, "▌", cellAt(scrollOnlyUpdate(u, 1).Content, x, y))
+	lit := drawnScreen(u)
+	requireHoverPainted(t, u, plain, lit, image.Rect(x, y, x+1, y+1), "the message under the pointer lights")
+	scrollOnlyUpdate(u, -1)
+	require.Equal(t, plainUp.Render(), drawnScreen(u).Render(), "scrolled a row, the gap between two messages is under the pointer")
+	scrollOnlyUpdate(u, 1)
+	require.Equal(t, lit.Render(), drawnScreen(u).Render(), "scrolled back, the message lights again")
 }
 
 // A frame served from the cache skips drawing the chat, yet what the chat

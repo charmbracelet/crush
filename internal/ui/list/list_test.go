@@ -912,6 +912,17 @@ func TestList_SetItems_FewerItemsStaysFull(t *testing.T) {
 	require.Equal(t, "c:3", got[len(got)-1])
 }
 
+func TestList_SetItems_RefillAfterEmptyShowsItems(t *testing.T) {
+	t.Parallel()
+	l := NewList()
+	l.SetSize(40, 2)
+
+	l.SetItems()
+	l.SetItems(newTrackedItem("a", "alpha"), newTrackedItem("b", "bravo"))
+
+	require.Equal(t, "alpha:w=40\nbravo:w=40", l.Render())
+}
+
 // TestList_Restyle_KeepsHeights covers the theme-swap path: scroll geometry
 // is served from the cached heights, only drawn items re-render, and an
 // item that changed before the restyle still re-renders for its height.

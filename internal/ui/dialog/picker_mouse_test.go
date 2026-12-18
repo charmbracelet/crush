@@ -79,6 +79,49 @@ func TestPickerHoverLightsTheRowUnderThePointer(t *testing.T) {
 	requireLit(t, sty, scr, plain, rows, false, "the list")
 }
 
+// TestPickerHoverWaitsForThePointer verifies a key press, a paste or a held
+// button puts out the row the pointer lit, even with the pointer still on
+// it, until the pointer moves again.
+func TestPickerHoverWaitsForThePointer(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		msg  func(at image.Point) tea.Msg
+	}{
+		{"a key press", func(image.Point) tea.Msg { return tea.KeyPressMsg{Code: tea.KeyDown} }},
+		{"a paste", func(image.Point) tea.Msg { return tea.PasteMsg{Content: "x"} }},
+		{"a held button", func(at image.Point) tea.Msg {
+			return tea.MouseMotionMsg{X: at.X, Y: at.Y + 1, Button: tea.MouseLeft}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			d := newSessionMouseDialog(t, testSessions(5), "s00")
+			o := NewOverlay(d)
+			area := image.Rect(0, 0, 80, 30)
+			scr, plain := uv.NewScreenBuffer(80, 30), uv.NewScreenBuffer(80, 30)
+			o.Draw(scr, area)
+			rows := d.pointer.rows
+			at := image.Pt(rows.Min.X+2, rows.Min.Y+2)
+			row := image.Rect(rows.Min.X, at.Y, rows.Min.X+d.list.Width(), at.Y+1)
+
+			require.True(t, o.Hover(at.X, at.Y))
+			o.Draw(scr, area)
+			o.Update(tc.msg(at))
+			o.Draw(scr, area)
+			o.Hover(-1, -1)
+			o.Draw(plain, area)
+			requireLit(t, d.com.Styles, scr, plain, rows, false, "the list after "+tc.name)
+
+			require.True(t, o.Hover(at.X, at.Y), "moving the pointer again lights its row")
+			o.Draw(scr, area)
+			requireLit(t, d.com.Styles, scr, plain, row, true, "the row under the pointer")
+		})
+	}
+}
+
 // TestPickerClickActsLikeEnter verifies a single click on a row does what
 // enter does once the keys have moved the cursor there.
 func TestPickerClickActsLikeEnter(t *testing.T) {

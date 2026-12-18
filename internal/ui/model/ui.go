@@ -1721,6 +1721,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		// The dialogs move, so the pointer's cell no longer shows what it
+		// lit: put that out until the pointer moves again.
+		m.dialog.Hover(-1, -1)
 		// Suppress the chat's full-height scan during the resize so a drag
 		// only reflows visible items; it settles (and recomputes) shortly
 		// after the last resize event.

@@ -72,6 +72,11 @@ type pickerPointer struct {
 	// pressed is the row a held press began on.
 	pressed common.ButtonPress
 
+	// shown is whether the pointer lights the row under it: set when it
+	// moves with no button down, and cleared while a button is held, which
+	// makes a drag rather than a hover.
+	shown bool
+
 	// scrolled is whether the pointer scrolled the list, which pickers that
 	// keep their selection in view on every draw then stop doing.
 	scrolled bool
@@ -93,7 +98,7 @@ func (p *pickerPointer) place(f *pickerFrame, area uv.Rectangle, view string) {
 // hover follows the pointer moving to x, y with no button down, and reports
 // whether that changes how the picker showing l is drawn.
 func (p *pickerPointer) hover(l pointerList, x, y int) bool {
-	p.x, p.y = x, y
+	p.x, p.y, p.shown = x, y, true
 	bar := p.bar.Hover(p.onBar(l))
 	return p.litRow(l) != p.lit || bar
 }
@@ -107,6 +112,9 @@ func (p *pickerPointer) update(l pointerList, msg tea.Msg) (tea.KeyPressMsg, boo
 		return p.click(l, msg.Button)
 	case tea.MouseMotionMsg:
 		p.x, p.y = msg.X, msg.Y
+		if msg.Button != tea.MouseNone {
+			p.shown = false
+		}
 		if p.bar.Dragging() {
 			p.scrollTo(l, p.bar.Drag(p.y-p.rows.Min.Y))
 		}
@@ -189,11 +197,11 @@ func (p *pickerPointer) itemAt(l pointerList) int {
 }
 
 // litRow returns the row of l to draw lit, counted from 1, or 0: the row
-// under the pointer, unless it holds a text input being edited or the
-// thumb is dragged.
+// under the pointer, unless it holds a text input being edited, a button
+// is held or the thumb is dragged.
 func (p *pickerPointer) litRow(l pointerList) int {
 	idx := p.itemAt(l)
-	if idx < 0 || p.bar.Dragging() || p.input != nil && p.input(idx) {
+	if idx < 0 || !p.shown || p.bar.Dragging() || p.input != nil && p.input(idx) {
 		return 0
 	}
 	return p.y - p.rows.Min.Y + 1

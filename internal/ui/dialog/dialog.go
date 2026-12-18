@@ -282,6 +282,13 @@ func (d *Overlay) Update(msg tea.Msg) tea.Msg {
 		return nil
 	}
 
+	// Keys and pastes leave the pointer where it was, but what it lit no
+	// longer matters: put it out until the pointer moves again.
+	switch msg.(type) {
+	case tea.KeyPressMsg, tea.PasteMsg:
+		d.Hover(-1, -1)
+	}
+
 	// Absorb keystrokes and clicks during the grace period for async
 	// dialogs, so one meant for the view beneath cannot answer them.
 	switch msg.(type) {

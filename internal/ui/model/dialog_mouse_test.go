@@ -143,6 +143,24 @@ func TestClickFocusingWindowIsIgnored(t *testing.T) {
 	require.True(t, u.dialog.HasDialogs(), "a frame drawn for an earlier refocus doesn't end the guard")
 }
 
+// A resize moves the dialogs from under a pointer that did not move, so
+// the row it lit goes out until it moves again.
+func TestResizePutsOutDialogHover(t *testing.T) {
+	t.Parallel()
+
+	u := newFrameTestUI(t)
+	u.dialog.OpenDialog(dialog.NewNotifications(u.com))
+	unlit := fullFrame(u)
+	at := findPainted(t, unlit, "OSC")
+	u.Update(tea.MouseMotionMsg{X: at.X, Y: at.Y})
+	require.NotEqual(t, unlit, fullFrame(u), "the row under the pointer is lit")
+
+	u.Update(tea.WindowSizeMsg{Width: u.width, Height: u.height + 2})
+	resized := fullFrame(u)
+	u.Update(tea.MouseMotionMsg{X: 0, Y: 0})
+	require.Equal(t, fullFrame(u), resized, "nothing is lit after the resize")
+}
+
 // A focus report can go astray, as when it comes while another program has
 // the terminal. Typing shows the window has focus, so clicks act again.
 func TestTypingEndsTheBlurGuard(t *testing.T) {

@@ -30,6 +30,9 @@ type pendingTurn struct {
 	// carrier is the item whose spinner shows the turn time in place of the
 	// timer item.
 	carrier turnTimerCarrier
+	// submitting is set until AgentRun returns. Before that the workspace
+	// may not report the prompt as busy.
+	submitting bool
 	// adopted marks a turn this client did not send, picked up from the
 	// busy probe, so an idle probe may end it.
 	adopted bool
@@ -105,7 +108,7 @@ func (m *UI) turnTail() turnTail {
 // ahead of the agent storing the message and publishing it back. Reports
 // whether a placeholder was added.
 func (m *UI) showPendingTurn(sessionID, prompt string, attachments []message.Attachment) bool {
-	m.pending = pendingTurn{sessionID: sessionID, after: m.chat.LastPromptID()}
+	m.pending = pendingTurn{sessionID: sessionID, after: m.chat.LastPromptID(), submitting: true}
 	if prompt != "" || len(attachments) > 0 {
 		m.pending.echo = chat.NewPendingUserItem(m.com.Styles, prompt, attachments)
 		if len(m.interrupted) > 0 {

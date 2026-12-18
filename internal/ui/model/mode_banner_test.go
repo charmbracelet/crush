@@ -11,7 +11,7 @@ import (
 // infoMsgFrom runs a command and returns the InfoMsg it carries.
 func infoMsgFrom(t *testing.T, m *UI, target permission.PermissionMode) util.InfoMsg {
 	t.Helper()
-	cmd := m.toggleModeAndReport(target)
+	cmd := m.togglePermissionMode(target)
 	require.NotNil(t, cmd, "a mode toggle has to announce itself")
 	info, ok := cmd().(util.InfoMsg)
 	require.True(t, ok, "a mode toggle reports through an InfoMsg")
@@ -50,15 +50,15 @@ func TestPermissionModeBannersMatchTheCycle(t *testing.T) {
 func TestLeavingAPermissionModeIsOrdinaryNews(t *testing.T) {
 	pinTTLs(t)
 
-	for _, mode := range []permission.PermissionMode{
-		permission.PermissionModeSysadmin,
-		permission.PermissionModeYolo,
+	for mode, want := range map[permission.PermissionMode]string{
+		permission.PermissionModeSysadmin: "Sysadmin mode disabled",
+		permission.PermissionModeYolo:     "Yolo mode disabled",
 	} {
 		ws := &countingWorkspace{ready: true, permMode: mode}
 		info := infoMsgFrom(t, newBusyUI(ws), mode)
 
 		require.Equal(t, util.InfoTypeInfo, info.Type, "leaving %v is not a banner", mode)
-		require.Contains(t, info.Msg, "normal", "the message names where the toggle landed")
+		require.Equal(t, want, info.Msg)
 	}
 }
 

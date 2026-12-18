@@ -67,6 +67,11 @@ func (c *ttlCache) invalidate() {
 	c.at = time.Time{}
 }
 
+// invalidated reports whether the value is known to be out of date.
+func (c *ttlCache) invalidated() bool {
+	return c.at.IsZero()
+}
+
 // modeTTLCache memoizes one permission-mode workspace probe result.
 type modeTTLCache struct {
 	val permission.PermissionMode
@@ -405,11 +410,4 @@ func (m *UI) staleWorkspaceRefreshCmds() []tea.Cmd {
 // otherwise.
 func (m *UI) permModeCached() permission.PermissionMode {
 	return m.permModeCache.val
-}
-
-// yoloActive reports whether the memoized permission mode skips permission
-// prompts. Sysadmin skips them too, differing from yolo only in dropping the
-// exec-time block list, which the input-mode cycle has no stake in.
-func (m *UI) yoloActive() bool {
-	return m.permModeCached() != permission.PermissionModeNormal
 }

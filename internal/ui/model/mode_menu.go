@@ -6,7 +6,6 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/util"
 )
@@ -101,55 +100,4 @@ func (m *UI) handleModeMenuKey(msg tea.KeyPressMsg) bool {
 		m.dialog.CloseDialog(dialog.ModeMenuID)
 	}
 	return false
-}
-
-// currentMode is the mode the mode menu checks. Planning wins over the
-// permission mode, as on the badge.
-func (m *UI) currentMode() dialog.Mode {
-	if m.mode == uiInputModePlan {
-		return dialog.ModePlan
-	}
-	switch m.permModeCached() {
-	case permission.PermissionModeSysadmin:
-		return dialog.ModeSysadmin
-	case permission.PermissionModeYolo:
-		return dialog.ModeYolo
-	}
-	return dialog.ModeNormal
-}
-
-// selectMode switches to the mode picked in the mode menu. Plan keeps the
-// permission mode, as the Shift+Tab cycle does, while each coding mode codes
-// with exactly its own. Only moving between planning and coding switches
-// agents, so only that waits for the agent to finish.
-func (m *UI) selectMode(target dialog.Mode) tea.Cmd {
-	if target == m.currentMode() {
-		return nil
-	}
-	if m.modeSwitching {
-		return util.ReportInfo("Switching input mode, one moment...")
-	}
-	planning := m.mode == uiInputModePlan
-	if (target == dialog.ModePlan) != planning && m.isAgentBusy() {
-		return util.ReportWarn("Agent is busy, please wait before switching input mode...")
-	}
-	if target == dialog.ModePlan {
-		return m.setInputMode(uiInputModePlan)
-	}
-	m.setPermissionMode(modePermission(target))
-	if planning {
-		return m.setInputMode(uiInputModeCode)
-	}
-	return modeBanner(uiInputModeCode, m.permModeCached())
-}
-
-// modePermission is the permission mode a coding mode runs with.
-func modePermission(mode dialog.Mode) permission.PermissionMode {
-	switch mode {
-	case dialog.ModeYolo:
-		return permission.PermissionModeYolo
-	case dialog.ModeSysadmin:
-		return permission.PermissionModeSysadmin
-	}
-	return permission.PermissionModeNormal
 }

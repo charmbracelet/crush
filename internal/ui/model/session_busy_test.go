@@ -398,16 +398,15 @@ func TestSessionSwitchRefreshesQueueAndBusy(t *testing.T) {
 }
 
 // TestToggleYoloWritesThroughCache: both permission-mode toggle paths share
-// toggleMode, which must write the known new value through the cache —
-// no invalidation, no re-probe.
+// togglePermissionMode, which must write the known new value through the
+// cache: no invalidation, no re-probe.
 func TestToggleYoloWritesThroughCache(t *testing.T) {
 	pinTTLs(t)
 
 	ws := &countingWorkspace{ready: true, permMode: permission.PermissionModeNormal}
 	m := newBusyUI(ws)
 
-	got := m.toggleMode(permission.PermissionModeYolo)
-	require.True(t, got)
+	require.NotNil(t, m.togglePermissionMode(permission.PermissionModeYolo))
 	require.Equal(t, 1, ws.permSetCalls)
 	readsAfterToggle := ws.permCalls
 	require.Equal(t, 1, readsAfterToggle, "toggle reads the authoritative value exactly once")
@@ -417,15 +416,15 @@ func TestToggleYoloWritesThroughCache(t *testing.T) {
 	m.permModeCached()
 	require.Equal(t, readsAfterToggle, ws.permCalls, "reads after the toggle must not re-probe")
 
-	got = m.toggleMode(permission.PermissionModeYolo)
-	require.False(t, got)
+	require.NotNil(t, m.togglePermissionMode(permission.PermissionModeYolo))
 	require.Equal(t, permission.PermissionModeNormal, m.permModeCached())
 }
 
 // TestLocalYoloToggleSupersedesInFlightProbe pins the generation bump in
-// toggleMode: a busy/permission probe dispatched before the toggle carries
-// the old generation. Without advancing busyFetchGen its stale result would
-// land with a still-matching generation and clobber the just-toggled value.
+// setPermissionMode: a busy/permission probe dispatched before the toggle
+// carries the old generation. Without advancing busyFetchGen its stale result
+// would land with a still-matching generation and clobber the just-toggled
+// value.
 func TestLocalYoloToggleSupersedesInFlightProbe(t *testing.T) {
 	pinTTLs(t)
 
@@ -437,7 +436,7 @@ func TestLocalYoloToggleSupersedesInFlightProbe(t *testing.T) {
 	m.busyFetchInFlight = true
 	staleGen := m.busyFetchGen
 
-	require.True(t, m.toggleMode(permission.PermissionModeYolo))
+	require.NotNil(t, m.togglePermissionMode(permission.PermissionModeYolo))
 	require.NotEqual(t, staleGen, m.busyFetchGen,
 		"toggle must advance the busy generation to supersede in-flight probes")
 	require.Equal(t, permission.PermissionModeYolo, m.permModeCached(), "toggle must write the new value through the cache")

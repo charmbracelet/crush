@@ -321,3 +321,40 @@ func TestClickOnPostedAttachmentPreviewsIt(t *testing.T) {
 	handled, _ = item.HandleMouseClickCmd(ansi.MouseLeft, x, 0)
 	require.False(t, handled, "the text above the chips is not a chip")
 }
+
+func TestUserMessageSpotsAreItsLinksAndChips(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	msg := &message.Message{
+		ID:   "test-id",
+		Role: message.User,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: "see https://example.com now"},
+			message.BinaryContent{Path: "notes.txt", MIMEType: "text/plain", Data: []byte("hi")},
+		},
+	}
+	item := NewUserMessageItem(&sty, msg, attachments.NewRenderer(sty.Attachments)).(*UserMessageItem)
+	rows := strings.Split(ansi.Strip(item.Render(80)), "\n")
+	col := func(row int, text string) int {
+		i := strings.Index(rows[row], text)
+		require.GreaterOrEqual(t, i, 0, text)
+		return ansi.StringWidth(rows[row][:i])
+	}
+
+	link := col(0, "https://example.com")
+	start, end, ok := item.Spot(link+3, 0)
+	require.True(t, ok)
+	require.Equal(t, [2]int{link, link + len("https://example.com")}, [2]int{start, end})
+	_, _, ok = item.Spot(col(0, "now"), 0)
+	require.False(t, ok, "the text around the link is no spot")
+
+	last := len(rows) - 1
+	chip := col(last, "notes.txt")
+	start, end, ok = item.Spot(chip, last)
+	require.True(t, ok)
+	require.LessOrEqual(t, start, chip)
+	require.Greater(t, end, chip+len("notes.txt")-1)
+	_, _, ok = item.Spot(chip, last-1)
+	require.False(t, ok, "the chip is on the last row only")
+}

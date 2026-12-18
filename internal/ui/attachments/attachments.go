@@ -362,6 +362,17 @@ func (r *Renderer) HitTest(x int) (int, bool) {
 	return -1, false
 }
 
+// ChipBounds returns the columns of the chip at x, from its start to before
+// its margin, or ok false if there is none.
+func (r *Renderer) ChipBounds(x int) (start, end int, ok bool) {
+	for _, b := range r.bounds {
+		if x >= b.startX && x < b.endX {
+			return b.startX, b.endX, true
+		}
+	}
+	return 0, 0, false
+}
+
 func (r *Renderer) icon(a message.Attachment) lipgloss.Style {
 	if a.IsImage() {
 		return r.styles.Image

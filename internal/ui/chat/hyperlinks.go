@@ -151,6 +151,18 @@ func spanAt(spans []hyperlinkSpan, row, col int) string {
 	return ""
 }
 
+// spot returns the columns of the link at x, y in an item, offset for the
+// message prefix as clicks are, or ok false if there is none.
+func (h *hyperlinkIndex) spot(x, y int) (start, end int, ok bool) {
+	col := x - MessageLeftPaddingTotal
+	for _, sp := range h.spans {
+		if sp.row == y && col >= sp.colStart && col < sp.colEnd {
+			return sp.colStart + MessageLeftPaddingTotal, sp.colEnd + MessageLeftPaddingTotal, true
+		}
+	}
+	return 0, 0, false
+}
+
 // openURL returns a command that opens url in the system browser and
 // reports the outcome as a toast. Terminals hand every mouse event to the
 // application once mouse reporting is enabled, so the terminal's own

@@ -1179,7 +1179,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// in the front dialog; over nothing that reacts to it, the frame
 			// stays as it was.
 			if msg.Button == tea.MouseNone && !m.chat.mouseDown && !m.textareaMouseSelecting {
-				beneath := m.hover(-1, -1)
+				beneath, _ := m.hover(-1, -1)
 				m.dialogMotionOnly = m.dialog.Hover(msg.X, msg.Y) && !beneath
 				m.pointerStill = !m.dialogMotionOnly && !beneath
 				return m, nil
@@ -1888,11 +1888,16 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// docked terminal, the program in it hears of it if it asked to.
 		if msg.Button == tea.MouseNone && !m.textareaMouseSelecting && !m.chat.mouseDown {
 			if m.terminalTakesMouse(image.Pt(msg.X, msg.Y), false) {
-				m.pointerStill = !m.hover(-1, -1)
+				changed, _ := m.hover(-1, -1)
+				m.pointerStill = !changed
 				return m, tea.Batch(append(cmds, m.handleTerminalMsg(msg))...)
 			}
-			changed := m.hover(msg.X, msg.Y)
+			changed, chatOnly := m.hover(msg.X, msg.Y)
 			if m.activeInline == nil {
+				// The chat's frames are memoized by what it lights.
+				if chatOnly {
+					m.markScrollOnly()
+				}
 				m.pointerStill = !changed
 				break
 			}
@@ -2794,7 +2799,8 @@ func (m *UI) releasePointerBeneathDialog() bool {
 	if m.chat.mouseDown {
 		m.chat.ClearMouse()
 	}
-	changed = m.hover(-1, -1) || changed
+	beneath, _ := m.hover(-1, -1)
+	changed = beneath || changed
 	if m.textareaMouseSelecting {
 		m.textareaMouseSelecting = false
 		m.textarea.EndSelection()
@@ -2803,8 +2809,9 @@ func (m *UI) releasePointerBeneathDialog() bool {
 }
 
 // hover lights what is under the pointer moving to x, y with no button
-// down, and puts out what it left, reporting whether the screen changed.
-func (m *UI) hover(x, y int) bool {
+// down, and puts out what it left. It reports whether the screen changed,
+// and whether only the chat did.
+func (m *UI) hover(x, y int) (changed, chatOnly bool) {
 	// The details panel covers what is beneath it.
 	if m.detailsPanelAt(x, y) {
 		x, y = -1, -1
@@ -2813,8 +2820,13 @@ func (m *UI) hover(x, y int) bool {
 	if m.state == uiChat {
 		chatX, chatY = x-m.layout.main.Min.X, y-m.layout.main.Min.Y
 	}
-	changed := m.chat.HoverScrollbar(chatX, chatY)
-	changed = m.hoverSidebarScrollbar(x, y) || changed
+	chat := m.chat.HoverScrollbar(chatX, chatY)
+	// The completions popup covers the messages beneath it.
+	if popup, ok := m.completionsRect(); ok && image.Pt(x, y).In(popup) {
+		chatX, chatY = -1, -1
+	}
+	chat = m.chat.Hover(chatX, chatY) || chat
+	changed = m.hoverSidebarScrollbar(x, y)
 	if lit := m.detailsHintAt(x, y); lit != m.detailsHintLit {
 		m.detailsHintLit = lit
 		changed = true
@@ -2837,7 +2849,7 @@ func (m *UI) hover(x, y int) bool {
 		m.invalidateFrames()
 		changed = true
 	}
-	return changed
+	return chat || changed, chat && !changed
 }
 
 // focusActiveInline moves focus between an inline editor and the chat while

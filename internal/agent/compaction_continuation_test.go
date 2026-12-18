@@ -64,10 +64,12 @@ func TestAutoCompactionContinuationKeepsOriginalPrompt(t *testing.T) {
 	msgs, err := env.messages.List(t.Context(), sess.ID)
 	require.NoError(t, err)
 	var prompts []string
+	var hidden []bool
 	var summaries int
 	for _, msg := range msgs {
 		if msg.Role == message.User {
 			prompts = append(prompts, msg.Content().Text)
+			hidden = append(hidden, msg.Content().Hidden)
 		}
 		if msg.IsSummaryMessage {
 			summaries++
@@ -77,6 +79,9 @@ func TestAutoCompactionContinuationKeepsOriginalPrompt(t *testing.T) {
 	note := call.modelPrompt()
 	require.Equal(t, 2, summaries)
 	require.Equal(t, []string{"Inspect the workspace.", note, note}, prompts)
+	// The continuations are generated, so only the model sees them.
+	// The prompt the user actually typed stays in the transcript.
+	require.Equal(t, []bool{false, true, true}, hidden)
 }
 
 func TestAutoSummarizeThreshold(t *testing.T) {

@@ -1444,6 +1444,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			existing, _ := a.messageQueue.Get(call.SessionID)
 			call.overflowRetried = true
 			call.resumed = true
+			// The continuation is harness scaffolding, not a message
+			// the user typed, so it stays out of the transcript.
+			call.HiddenUserMessage = true
 			// The retry is a new message, not the report.
 			call.Report = nil
 			a.messageQueue.Set(call.SessionID, append(existing, call))
@@ -1556,6 +1559,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		case len(currentAssistant.ToolCalls()) > 0:
 			existing, _ := a.messageQueue.Get(call.SessionID)
 			call.resumed = true
+			// The continuation is harness scaffolding, not a message
+			// the user typed, so it stays out of the transcript.
+			call.HiddenUserMessage = true
 			call.stepsTaken = stepsTaken
 			// The continuation is a new message, not the report.
 			call.Report = nil

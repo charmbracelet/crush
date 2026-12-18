@@ -118,9 +118,8 @@ type Chat struct {
 	// it, and dragged to scroll.
 	bar common.ScrollBar
 	// pointer is where the pointer is, relative to the chat, or -1, -1
-	// while it is elsewhere, and lit is what it lit in the last frame.
+	// while it is elsewhere.
 	pointer image.Point
-	lit     chatLit
 
 	// warmer caches every message's height after a resize or a session
 	// load, a step at a time.
@@ -167,7 +166,6 @@ func NewChat(com *common.Common, scrollbarMode string) *Chat {
 	c.mouseDownItem = -1
 	c.mouseDragItem = -1
 	c.pointer = image.Pt(-1, -1)
-	c.lit = chatLit{item: -1}
 	return c
 }
 
@@ -247,7 +245,6 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 		}
 	}
 
-	m.lit = m.litAt(m.pointer)
 	m.drawLit(scr, area)
 
 	// Never drawn while warming.
@@ -701,13 +698,9 @@ func (m *Chat) onScrollbar(x, y int) bool {
 // Hover lights what the pointer at x, y, relative to the chat, is on, and
 // reports whether that changed what is drawn.
 func (m *Chat) Hover(x, y int) bool {
+	was := m.litAt(m.pointer)
 	m.pointer = image.Pt(x, y)
-	lit := m.litAt(m.pointer)
-	if lit == m.lit {
-		return false
-	}
-	m.lit = lit
-	return true
+	return m.litAt(m.pointer) != was
 }
 
 // litAt returns what the pointer at p lights: the message under it, which a
@@ -738,7 +731,7 @@ func (m *Chat) litAt(p image.Point) chatLit {
 // bar of the message under it, unless it shows its own as the focused one,
 // and the link or attachment under it, lit as rows are.
 func (m *Chat) drawLit(scr uv.Screen, area uv.Rectangle) {
-	lit := m.lit
+	lit := m.litAt(m.pointer)
 	if lit.item < 0 {
 		return
 	}

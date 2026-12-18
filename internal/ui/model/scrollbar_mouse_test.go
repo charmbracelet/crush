@@ -341,6 +341,33 @@ func TestChatHover_FollowsScrolling(t *testing.T) {
 	require.Equal(t, "▌", cellAt(scrollOnlyUpdate(u, 1).Content, x, y))
 }
 
+// A frame served from the cache skips drawing the chat, yet what the chat
+// lights still follows the pointer.
+func TestChatHover_FollowsCachedFrames(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.chat.Blur()
+	x := u.layout.main.Min.X + 3
+	// Messages are two rows apart, so gap and gap+2 are blank.
+	gap := rowOf(t, u.View().Content, "line 190") + 1
+	move := func(y int) string {
+		u.Update(tea.MouseMotionMsg{X: x, Y: y})
+		return u.View().Content
+	}
+
+	move(gap)
+	scrollOnlyUpdate(u, -1) // Line 190 lights under the pointer.
+	scrollOnlyUpdate(u, 1)
+	move(gap + 2)
+	move(gap)
+	hits := u.frames.hits
+	scrollOnlyUpdate(u, -1)
+	require.Greater(t, u.frames.hits, hits, "line 190 lit comes from the cache")
+	got := move(gap + 1)
+	u.invalidateFrames()
+	require.Equal(t, u.View().Content, got, "the message the pointer left goes dark")
+}
+
 // newSidebarTestUI is a UI whose sidebar lists more files than it shows.
 func newSidebarTestUI(t *testing.T) *UI {
 	t.Helper()

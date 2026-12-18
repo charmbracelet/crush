@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/stretchr/testify/require"
@@ -58,7 +59,7 @@ func TestScrollbarLightsAndDrags(t *testing.T) {
 	require.Equal(t, 29, c.itemAt(0, 0))
 	require.True(t, c.Drag(h-1))
 	require.Equal(t, 20, c.top(), "dragging the thumb to the end shows the end")
-	require.True(t, c.Release(bar, h-1))
+	require.True(t, c.Release(tea.MouseLeft, bar, h-1))
 	require.False(t, c.Drag(0), "the release ends the drag")
 
 	c.Close()

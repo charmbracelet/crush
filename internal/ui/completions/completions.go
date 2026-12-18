@@ -498,10 +498,10 @@ func (c *Completions) Drag(y int) bool {
 	return true
 }
 
-// Release ends a drag of the thumb with the pointer at x, y of the popup,
-// and reports whether one was going on.
-func (c *Completions) Release(x, y int) bool {
-	return c.bar.Release(c.onBar(x, y))
+// Release ends a drag of the thumb on a release of button at x, y of the
+// popup, and reports whether it ended one.
+func (c *Completions) Release(button tea.MouseButton, x, y int) bool {
+	return c.bar.Release(button, c.onBar(x, y))
 }
 
 // Hover follows the pointer moving to x, y of the popup with no button

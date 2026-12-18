@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
@@ -86,6 +87,82 @@ func TestChatScrollbar_DragScrolls(t *testing.T) {
 	u.Update(tea.MouseReleaseMsg{X: 0, Y: u.height, Button: tea.MouseLeft})
 	require.False(t, u.chat.bar.Dragging())
 	require.False(t, u.chat.bar.Hovered(), "let go off the bar, it is no longer lit")
+}
+
+// TestScrollbarDragOutlastsRightClick checks that a right click during a
+// drag of a scrollbar or a text selection leaves the drag going: only the
+// left release ends it.
+func TestScrollbarDragOutlastsRightClick(t *testing.T) {
+	t.Parallel()
+	rightClick := func(u *UI, x, y int) {
+		u.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseRight})
+		u.Update(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseRight})
+	}
+	t.Run("chat selection", func(t *testing.T) {
+		t.Parallel()
+		u := newFrameTestUI(t)
+		frame := u.View().Content
+		x := u.layout.main.Min.X + 1
+		from, to := rowOf(t, frame, "line 190"), rowOf(t, frame, "line 195")
+		u.Update(tea.MouseClickMsg{X: x, Y: from, Button: tea.MouseLeft})
+		rightClick(u, x, from)
+		u.Update(tea.MouseMotionMsg{X: x + 3, Y: to, Button: tea.MouseLeft})
+		require.True(t, u.chat.HasHighlight(), "the drag goes on and selects")
+	})
+	t.Run("chat", func(t *testing.T) {
+		t.Parallel()
+		u := newFrameTestUI(t)
+		u.View()
+		bottom := u.chat.list.Offset()
+		x, y := chatBarX(u), u.layout.main.Min.Y
+		u.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+		require.Zero(t, u.chat.list.Offset())
+
+		rightClick(u, x, y)
+		u.Update(tea.MouseMotionMsg{X: x, Y: u.height, Button: tea.MouseLeft})
+		require.Equal(t, bottom, u.chat.list.Offset(), "the drag goes on")
+
+		u.Update(tea.MouseReleaseMsg{X: x, Y: u.height, Button: tea.MouseLeft})
+		require.False(t, u.chat.bar.Dragging(), "the left release ends it")
+	})
+	t.Run("inline question", func(t *testing.T) {
+		t.Parallel()
+		var choices []question.Choice
+		for i := range 30 {
+			id := strconv.Itoa(i)
+			choices = append(choices, question.Choice{ID: id, Label: "Choice " + id})
+		}
+		u := newFrameTestUI(t)
+		u.activeInline = dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+			ID: "pick", Type: question.TypeSingleChoice, Text: "Pick", Choices: choices,
+		}}})
+		u.focusActiveInline(uiFocusEditor)
+		u.updateLayoutAndSize()
+
+		// The bar is the rightmost column of bar glyphs in the editor.
+		lines := strings.Split(ansi.Strip(u.View().Content), "\n")
+		x, top, end := -1, -1, -1
+		for y := u.layout.editor.Min.Y; y < u.layout.editor.Max.Y; y++ {
+			for col, r := range []rune(lines[y]) {
+				if string(r) != styles.ScrollbarThumb && string(r) != styles.ScrollbarTrack {
+					continue
+				}
+				if col > x {
+					x, top = col, y
+				}
+				if col == x {
+					end = y
+				}
+			}
+		}
+		require.GreaterOrEqual(t, x, 0, "the question overflows")
+		require.NotContains(t, u.View().Content, "Choice 29")
+
+		u.Update(tea.MouseClickMsg{X: x, Y: top, Button: tea.MouseLeft})
+		rightClick(u, x, top)
+		u.Update(tea.MouseMotionMsg{X: x, Y: end, Button: tea.MouseLeft})
+		require.True(t, strings.Contains(u.View().Content, "Choice 29"), "the drag goes on to the end")
+	})
 }
 
 func TestChatScrollbar_HoverKeepsAutoHiddenBarShown(t *testing.T) {

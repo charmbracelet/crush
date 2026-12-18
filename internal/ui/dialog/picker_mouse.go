@@ -118,7 +118,7 @@ func (p *pickerPointer) update(l pointerList, msg tea.Msg) (tea.KeyPressMsg, boo
 		}
 	case tea.MouseReleaseMsg:
 		p.x, p.y = msg.X, msg.Y
-		p.bar.Release(p.onBar(l))
+		p.bar.Release(msg.Button, p.onBar(l))
 	case common.CoalescedWheelMsg:
 		p.x, p.y = msg.Mouse.X, msg.Mouse.Y
 		if image.Pt(p.x, p.y).In(p.box) && !p.isOff() {
@@ -347,7 +347,7 @@ func (b *viewBar) update(msg tea.Msg, top, total int) (int, bool) {
 			return b.Drag(msg.Y - b.area.Min.Y), true
 		}
 	case tea.MouseReleaseMsg:
-		return top, b.Release(b.on(msg.X, msg.Y))
+		return top, b.Release(msg.Button, b.on(msg.X, msg.Y))
 	}
 	return top, false
 }

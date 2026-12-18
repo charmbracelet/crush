@@ -803,10 +803,10 @@ func (m *Chat) DragScrollbar(y int) bool {
 	return true
 }
 
-// ReleaseScrollbar ends a drag of the scrollbar let go at x, y, relative to
-// the chat, and reports whether one was going on.
-func (m *Chat) ReleaseScrollbar(x, y int) bool {
-	if !m.bar.Release(m.onScrollbar(x, y)) {
+// ReleaseScrollbar ends a drag of the scrollbar on a release of button at
+// x, y, relative to the chat, and reports whether it ended one.
+func (m *Chat) ReleaseScrollbar(button tea.MouseButton, x, y int) bool {
+	if !m.bar.Release(button, m.onScrollbar(x, y)) {
 		return false
 	}
 	m.showScrollbar()

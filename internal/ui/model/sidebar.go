@@ -356,11 +356,11 @@ func (m *UI) dragSidebarScrollbar(y int) bool {
 	return true
 }
 
-// releaseSidebarScrollbar ends a drag of the sidebar's scrollbar let go at
-// x, y, and reports whether one was going on.
-func (m *UI) releaseSidebarScrollbar(x, y int) bool {
+// releaseSidebarScrollbar ends a drag of the sidebar's scrollbar on a
+// release of button at x, y, and reports whether it ended one.
+func (m *UI) releaseSidebarScrollbar(button tea.MouseButton, x, y int) bool {
 	_, on := m.sidebarBarRow(x, y)
-	return m.sidebarBar.Release(on)
+	return m.sidebarBar.Release(button, on)
 }
 
 // fileChangeCount returns the number of session files with non-zero additions

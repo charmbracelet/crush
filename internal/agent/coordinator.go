@@ -2394,7 +2394,7 @@ func (c *coordinator) subAgentCall(agent SessionAgent, sessionID, prompt string)
 		return SessionAgentCall{}, errModelProviderNotConfigured
 	}
 
-	opts := getProviderOptions(model, providerCfg)
+	opts, temp, topP, topK, freqPenalty, presPenalty := mergeCallOptions(model, providerCfg)
 	injectOpenrouterSessionID(opts, sessionID)
 
 	return SessionAgentCall{
@@ -2403,11 +2403,11 @@ func (c *coordinator) subAgentCall(agent SessionAgent, sessionID, prompt string)
 		Model:            model,
 		MaxOutputTokens:  maxTokens,
 		ProviderOptions:  opts,
-		Temperature:      model.ModelCfg.Temperature,
-		TopP:             model.ModelCfg.TopP,
-		TopK:             callTopK(providerCfg, model.ModelCfg.TopK),
-		FrequencyPenalty: model.ModelCfg.FrequencyPenalty,
-		PresencePenalty:  model.ModelCfg.PresencePenalty,
+		Temperature:      temp,
+		TopP:             topP,
+		TopK:             callTopK(providerCfg, topK),
+		FrequencyPenalty: freqPenalty,
+		PresencePenalty:  presPenalty,
 		NonInteractive:   true,
 		MaxSteps:         subAgentMaxSteps,
 		OnAuthRefresh:    c.makeAuthRefreshCallback(providerCfg),

@@ -1124,7 +1124,6 @@ func quickStyle(o quickStyleOpts) Styles {
 		BorderForeground(o.successMostSubtle)
 	s.Messages.ToolCallBlurred = muted.PaddingLeft(2)
 	s.Messages.HoverBar = lipgloss.NewStyle().Foreground(lit).SetString(messageFocussedBorder.Left)
-	s.Messages.HoverSpot = lipgloss.NewStyle().Background(o.bgLessVisible)
 	// No padding or border for compact tool calls within messages
 	s.Messages.ToolCallCompact = muted
 

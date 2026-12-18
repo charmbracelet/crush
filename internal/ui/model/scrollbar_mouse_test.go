@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
@@ -264,6 +265,66 @@ func TestChatHover_LightsTheMessageAndLinkUnderThePointer(t *testing.T) {
 	u.Update(tea.MouseMotionMsg{X: x + 5, Y: u.height - 1})
 	u.chat.Blur()
 	require.Equal(t, frame, u.View().Content, "leaving the messages puts it all out")
+}
+
+// The link under the pointer lights as rows do, but never over a text
+// selection or while a button is down.
+func TestChatHover_StaysOutOfTheWay(t *testing.T) {
+	t.Parallel()
+	// open shows a message with a link, and returns a point on the link
+	// and the cells it covers.
+	open := func(t *testing.T) (*UI, image.Point, image.Rectangle) {
+		u := newFrameTestUI(t)
+		setChatMessages(t, u.chat,
+			&spotTestItem{focusableTestItem{testMessageItem: testMessageItem{id: "a", text: "see link and more"}}},
+			&focusableTestItem{testMessageItem: testMessageItem{id: "b", text: "another message"}},
+		)
+		u.chat.Blur()
+		x, y := u.layout.main.Min.X, rowOf(t, u.View().Content, "see link")
+		return u, image.Pt(x+5, y), image.Rect(x+4, y, x+8, y+1)
+	}
+	// requireSpot asserts that the cells of spot in got are those in want,
+	// painted as the pointer lights them when lit.
+	requireSpot := func(t *testing.T, u *UI, want, got *uv.ScreenBuffer, spot image.Rectangle, lit bool, msg string) {
+		t.Helper()
+		if lit {
+			common.PaintHover(want, u.com.Styles, spot)
+		}
+		for x := spot.Min.X; x < spot.Max.X; x++ {
+			require.Equal(t, want.CellAt(x, spot.Min.Y), got.CellAt(x, spot.Min.Y), "%s: cell %d", msg, x)
+		}
+	}
+
+	t.Run("lit as rows are", func(t *testing.T) {
+		t.Parallel()
+		u, link, spot := open(t)
+		plain := drawnScreen(u)
+		u.Update(tea.MouseMotionMsg{X: link.X, Y: link.Y})
+		requireSpot(t, u, plain, drawnScreen(u), spot, true, "the link lights")
+	})
+
+	t.Run("selection", func(t *testing.T) {
+		t.Parallel()
+		u, link, spot := open(t)
+		u.Update(tea.MouseClickMsg{X: spot.Min.X - 2, Y: link.Y, Button: tea.MouseLeft})
+		u.Update(tea.MouseMotionMsg{X: spot.Max.X + 2, Y: link.Y, Button: tea.MouseLeft})
+		u.Update(tea.MouseReleaseMsg{X: spot.Max.X + 2, Y: link.Y, Button: tea.MouseLeft})
+		require.True(t, u.chat.HasHighlight())
+		selected := drawnScreen(u)
+		u.Update(tea.MouseMotionMsg{X: link.X, Y: link.Y})
+		requireSpot(t, u, selected, drawnScreen(u), spot, false, "the link stays dark over a selection")
+	})
+
+	t.Run("held button", func(t *testing.T) {
+		t.Parallel()
+		u, link, spot := open(t)
+		u.Update(tea.MouseMotionMsg{X: link.X, Y: link.Y})
+		u.Update(tea.MouseClickMsg{X: link.X, Y: link.Y, Button: tea.MouseLeft})
+		held := drawnScreen(u)
+		u.Update(tea.MouseReleaseMsg{X: link.X, Y: link.Y, Button: tea.MouseLeft})
+		u.Update(tea.MouseMotionMsg{X: link.X, Y: link.Y})
+		requireSpot(t, u, held, drawnScreen(u), spot, true, "the link is dark while held and lights again after")
+	})
 }
 
 func TestChatHover_FollowsScrolling(t *testing.T) {

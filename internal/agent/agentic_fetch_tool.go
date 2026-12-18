@@ -211,19 +211,10 @@ func onlyAllowedTools(all []fantasy.AgentTool, allowed []string) []fantasy.Agent
 // firing hooks again for every inner tool call would run the user's hooks
 // N times per delegated turn.
 func (c *coordinator) fetchSubAgent(parentID, systemPrompt string, fetchTools []fantasy.AgentTool) SessionAgent {
-	return NewSessionAgent(SessionAgentOptions{
-		Models:                 func() ModelSet { return c.smallOnlyModels(parentID) },
-		SystemPrompt:           systemPrompt,
-		Cfg:                    c.cfg,
-		MCP:                    c.mcp,
-		Prompts:                c.promptTexts,
-		DisableAutoSummarize:   c.cfg.Config().Options.DisableAutoSummarize,
-		AutoSummarizeThreshold: c.cfg.Config().Options.GetAutoSummarizeThreshold(),
-		Sessions:               c.sessions,
-		Messages:               c.messages,
-		Tools:                  fetchTools,
-		titles:                 &c.titles,
-	})
+	opts := c.sessionAgentOptions(func() ModelSet { return c.smallOnlyModels(parentID) })
+	opts.SystemPrompt = systemPrompt
+	opts.Tools = fetchTools
+	return NewSessionAgent(opts)
 }
 
 // fetchSubagentTools returns the fetch subagent's tools: its own web tools

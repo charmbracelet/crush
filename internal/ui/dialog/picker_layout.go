@@ -37,17 +37,8 @@ type sizer interface {
 // at.
 type pickerList interface {
 	sizer
+	pointerList
 	Render() string
-	Offset() int
-	Width() int
-	Height() int
-	ScrollBy(lines int)
-	ItemIndexAtPosition(x, y int) (itemIdx int, itemY int)
-	ItemAt(index int) list.Item
-	Selected() int
-	SetSelected(index int)
-	Focus()
-	Focused() bool
 }
 
 // sizeDialogList sizes l to bodyHeight less the list frame, reserving a scrollbar column only when it overflows.

@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"fmt"
+	"image"
 	"strings"
 
 	"charm.land/bubbles/v2/help"
@@ -41,6 +42,10 @@ type ThemeEditor struct {
 	index   int
 	scroll  int
 	invalid bool
+
+	// listWidth and listHeight are the size of the slots as last drawn.
+	listWidth, listHeight int
+	pointer               pickerPointer
 
 	keyMap struct {
 		Save     key.Binding
@@ -84,7 +89,19 @@ func (ed *ThemeEditor) ID() string {
 
 func (ed *ThemeEditor) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
+		// Neither a click outside, which would drop the edits, nor a
+		// double click, which would save them, stands for a key here.
+		index := ed.index
+		ed.pointer.update(ed.window(&index), msg)
+		if index != ed.index {
+			ed.applyInput()
+			ed.index = index
+			ed.syncInput()
+			return ActionPreviewThemePalette{Base: ed.base, Palette: ed.palette}
+		}
 	case tea.KeyPressMsg:
+		ed.pointer.scrolled = false
 		switch {
 		case key.Matches(msg, ed.keyMap.Close):
 			return ActionRevertThemePalette{}
@@ -119,6 +136,17 @@ func (ed *ThemeEditor) HandleMsg(msg tea.Msg) Action {
 	return nil
 }
 
+// Hover implements [HoverDialog].
+func (ed *ThemeEditor) Hover(x, y int) bool {
+	return ed.pointer.hover(ed.window(&ed.index), x, y)
+}
+
+// window returns the slots as last drawn, for the pointer, with *selected
+// the selected one.
+func (ed *ThemeEditor) window(selected *int) rowWindow {
+	return rowWindow{top: &ed.scroll, selected: selected, count: len(ed.slots), width: ed.listWidth, height: ed.listHeight}
+}
+
 func (ed *ThemeEditor) Cursor() *tea.Cursor {
 	return ed.input.Cursor()
 }
@@ -133,7 +161,11 @@ func (ed *ThemeEditor) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	rc.Gap = 1
 	rc.Help = renderDialogHelp(t, &ed.help, ed, innerWidth)
 	listHeight := max(1, height-rc.ChromeHeight())
-	ed.keepSelectedVisible(listHeight)
+	if ed.pointer.scrolled {
+		ed.scroll = max(0, min(ed.scroll, len(ed.slots)-listHeight))
+	} else {
+		ed.keepSelectedVisible(listHeight)
+	}
 
 	// Reserve the scrollbar column only when the slots overflow, so the
 	// scrollbar sits against the border like in the other pickers.
@@ -151,31 +183,42 @@ func (ed *ThemeEditor) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	inputWidth := textWidth - inputPrefixWidth - themeEditorCursorWidth
 	ed.input.SetWidth(max(1, inputWidth))
 
-	listView := t.Dialog.List.MarginBottom(0).Height(listHeight).Render(ed.renderSlots(listWidth, listHeight, nameWidth))
-	listView = joinScrollbar(t, nil, listView, listHeight, len(ed.slots), ed.scroll)
+	ed.listWidth, ed.listHeight = listWidth, listHeight
+	ed.pointer.lit = ed.pointer.litRow(ed.window(&ed.index))
+	slots := ed.renderSlots(listWidth, listHeight, nameWidth)
+	if ed.pointer.lit > 0 {
+		slots = lightRow(slots, ed.pointer.lit-1, t.Dialog.HoverItem)
+	}
+	listView := t.Dialog.List.MarginBottom(0).Height(listHeight).Render(slots)
+	listView = joinScrollbar(t, &ed.pointer.bar, listView, listHeight, len(ed.slots), ed.scroll)
 	rc.AddPart(listView)
 
 	view := rc.Render()
 
-	// Position cursor at the inline input within the selected slot.
+	// Where the slots start in the dialog.
+	listTop := t.Dialog.View.GetBorderTopSize() +
+		t.Dialog.View.GetPaddingTop() +
+		t.Dialog.View.GetMarginTop() +
+		titleContentHeight +
+		rc.Gap +
+		t.Dialog.List.GetBorderTopSize() +
+		t.Dialog.List.GetPaddingTop() +
+		t.Dialog.List.GetMarginTop()
+	listLeft := t.Dialog.View.GetBorderLeftSize() +
+		t.Dialog.View.GetPaddingLeft() +
+		t.Dialog.View.GetMarginLeft() +
+		t.Dialog.List.GetBorderLeftSize() +
+		t.Dialog.List.GetPaddingLeft() +
+		t.Dialog.List.GetMarginLeft()
+
+	// Position cursor at the inline input within the selected slot, which
+	// the pointer may have scrolled out of view.
 	cur := ed.Cursor()
-	if cur != nil {
-		selectedRow := ed.index - ed.scroll
-		cur.Y += t.Dialog.View.GetBorderTopSize() +
-			t.Dialog.View.GetPaddingTop() +
-			t.Dialog.View.GetMarginTop() +
-			titleContentHeight +
-			rc.Gap +
-			t.Dialog.List.GetBorderTopSize() +
-			t.Dialog.List.GetPaddingTop() +
-			t.Dialog.List.GetMarginTop() +
-			selectedRow
-		cur.X += t.Dialog.View.GetBorderLeftSize() +
-			t.Dialog.View.GetPaddingLeft() +
-			t.Dialog.View.GetMarginLeft() +
-			t.Dialog.List.GetBorderLeftSize() +
-			t.Dialog.List.GetPaddingLeft() +
-			t.Dialog.List.GetMarginLeft() +
+	if selectedRow := ed.index - ed.scroll; selectedRow < 0 || selectedRow >= listHeight {
+		cur = nil
+	} else if cur != nil {
+		cur.Y += listTop + selectedRow
+		cur.X += listLeft +
 			t.Dialog.NormalItem.GetBorderLeftSize() +
 			t.Dialog.NormalItem.GetPaddingLeft() +
 			t.Dialog.NormalItem.GetMarginLeft() +
@@ -183,6 +226,10 @@ func (ed *ThemeEditor) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 
 	DrawCenterCursor(scr, area, view, cur)
+	w, h := lipgloss.Size(view)
+	box := common.CenterRect(area, min(w, area.Dx()), min(h, area.Dy()))
+	ed.pointer.box = box
+	ed.pointer.rows = image.Rect(box.Min.X+listLeft, box.Min.Y+listTop, box.Min.X+listLeft+listWidth+1, box.Min.Y+listTop+listHeight).Intersect(box)
 	if cur != nil {
 		// A slot line is cut to the list width, so keep the cursor on
 		// screen even when the input has no room left.

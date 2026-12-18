@@ -16,6 +16,56 @@ import (
 // follow the first to act on it.
 const pickerDoubleClickThreshold = 400 * time.Millisecond
 
+// pointerList is a list a picker pointer can light, select and scroll.
+type pointerList interface {
+	TotalHeight() int
+	Offset() int
+	Width() int
+	Height() int
+	ScrollBy(lines int)
+	ItemIndexAtPosition(x, y int) (itemIdx int, itemY int)
+	ItemAt(index int) list.Item
+	Selected() int
+	SetSelected(index int)
+	Focus()
+	Focused() bool
+}
+
+// rowWindow is a list for the pointer over a dialog that draws its rows
+// itself, one line each: count rows, height of them shown from *top, each
+// width columns wide, *selected the selected one.
+type rowWindow struct {
+	top, selected        *int
+	count, width, height int
+}
+
+func (w rowWindow) TotalHeight() int { return w.count }
+func (w rowWindow) Offset() int      { return min(*w.top, max(0, w.count-w.height)) }
+func (w rowWindow) Width() int       { return w.width }
+func (w rowWindow) Height() int      { return w.height }
+func (w rowWindow) ScrollBy(lines int) {
+	*w.top = min(max(w.Offset()+lines, 0), max(0, w.count-w.height))
+}
+func (w rowWindow) Selected() int          { return *w.selected }
+func (w rowWindow) SetSelected(i int)      { *w.selected = i }
+func (w rowWindow) Focus()                 {}
+func (w rowWindow) Focused() bool          { return true }
+func (w rowWindow) ItemAt(i int) list.Item { return windowRow(i) }
+
+func (w rowWindow) ItemIndexAtPosition(_, y int) (int, int) {
+	if i := w.Offset() + y; y >= 0 && y < w.height && i < w.count {
+		return i, 0
+	}
+	return -1, 0
+}
+
+// windowRow is a row of a [rowWindow], any of which a click selects.
+type windowRow int
+
+func (windowRow) Render(int) string { return "" }
+func (windowRow) Version() uint64   { return 0 }
+func (windowRow) SetFocused(bool)   {}
+
 // pickerPointer is the pointer over a picker: the row it lights, the
 // scrollbar it lights and drags, and the click a second one makes a double
 // click. A click outside the dialog stands for esc, and a double click on a
@@ -47,7 +97,7 @@ func (p *pickerPointer) place(f *pickerFrame, area uv.Rectangle, view string) {
 
 // hover follows the pointer moving to x, y with no button down, and reports
 // whether that changes how the picker showing l is drawn.
-func (p *pickerPointer) hover(l pickerList, x, y int) bool {
+func (p *pickerPointer) hover(l pointerList, x, y int) bool {
 	p.x, p.y = x, y
 	bar := p.bar.Hover(p.onBar(l))
 	return p.litRow(l) != p.lit || bar
@@ -55,7 +105,7 @@ func (p *pickerPointer) hover(l pickerList, x, y int) bool {
 
 // update follows a mouse message over the picker showing l and returns the
 // key it stands for, if any.
-func (p *pickerPointer) update(l pickerList, msg tea.Msg) (tea.KeyPressMsg, bool) {
+func (p *pickerPointer) update(l pointerList, msg tea.Msg) (tea.KeyPressMsg, bool) {
 	switch msg := msg.(type) {
 	case tea.MouseClickMsg:
 		p.x, p.y = msg.X, msg.Y
@@ -81,7 +131,7 @@ func (p *pickerPointer) update(l pickerList, msg tea.Msg) (tea.KeyPressMsg, bool
 // click handles a press of button at the pointer: outside the dialog it
 // stands for esc, on the scrollbar it grabs the thumb, and on a row it
 // selects it, or stands for enter when it repeats a click on the row.
-func (p *pickerPointer) click(l pickerList, button tea.MouseButton) (tea.KeyPressMsg, bool) {
+func (p *pickerPointer) click(l pointerList, button tea.MouseButton) (tea.KeyPressMsg, bool) {
 	switch {
 	case button != tea.MouseLeft:
 		return tea.KeyPressMsg{}, false
@@ -109,7 +159,7 @@ func (p *pickerPointer) click(l pickerList, button tea.MouseButton) (tea.KeyPres
 }
 
 // scrollTo scrolls l to show its content from line top.
-func (p *pickerPointer) scrollTo(l pickerList, top int) {
+func (p *pickerPointer) scrollTo(l pointerList, top int) {
 	if d := top - l.Offset(); d != 0 {
 		l.ScrollBy(d)
 		p.scrolled = true
@@ -122,14 +172,14 @@ func (p *pickerPointer) isOff() bool {
 }
 
 // onBar reports whether the pointer is on the scrollbar of l.
-func (p *pickerPointer) onBar(l pickerList) bool {
+func (p *pickerPointer) onBar(l pointerList) bool {
 	return !p.isOff() && l.TotalHeight() > l.Height() && p.x == p.rows.Min.X+l.Width() &&
 		p.y >= p.rows.Min.Y && p.y < p.rows.Max.Y
 }
 
 // itemAt returns the index of the row of l under the pointer that a click
 // selects, or -1.
-func (p *pickerPointer) itemAt(l pickerList) int {
+func (p *pickerPointer) itemAt(l pointerList) int {
 	if p.isOff() ||
 		p.x < p.rows.Min.X || p.x >= p.rows.Min.X+l.Width() ||
 		p.y < p.rows.Min.Y || p.y >= p.rows.Max.Y {
@@ -147,7 +197,7 @@ func (p *pickerPointer) itemAt(l pickerList) int {
 
 // litRow returns the row of l to draw lit, counted from 1, or 0: the row
 // under the pointer, unless it is drawn selected or the thumb is dragged.
-func (p *pickerPointer) litRow(l pickerList) int {
+func (p *pickerPointer) litRow(l pointerList) int {
 	idx := p.itemAt(l)
 	if idx < 0 || p.bar.Dragging() || l.Focused() && idx == l.Selected() {
 		return 0

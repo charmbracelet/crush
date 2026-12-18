@@ -554,7 +554,9 @@ type UI struct {
 	sidebarOffset           int  // current scroll offset in lines
 	sidebarScrollable       bool // true when sidebar content exceeds available height
 	sidebarScrollbarVisible bool
-	sidebarScrollbarSeq     int    // sequence number for auto-hide timer
+	sidebarScrollbarSeq     int // sequence number for auto-hide timer
+	sidebarScrollbarArmed   int // the sequence number whose timer is running
+	sidebarBar              common.ScrollBar
 	sidebarMaxOffsetVal     int    // max scroll offset, computed in updateSidebarScrollState
 	sidebarContent          string // cached rendered sidebar content
 	sidebarTotalLines       int    // total lines in sidebarContent
@@ -1163,14 +1165,14 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// in the front dialog; over nothing that reacts to it, the frame
 			// stays as it was.
 			if msg.Button == tea.MouseNone && !m.chat.mouseDown && !m.textareaMouseSelecting {
-				m.dialogMotionOnly = m.dialog.Hover(msg.X, msg.Y)
-				m.pointerStill = !m.dialogMotionOnly
+				beneath := m.hover(-1, -1)
+				m.dialogMotionOnly = m.dialog.Hover(msg.X, msg.Y) && !beneath
+				m.pointerStill = !m.dialogMotionOnly && !beneath
 				return m, nil
 			}
 			// Moving the pointer over the dialogs changes only the dialogs,
 			// unless it ends a gesture begun beneath them.
-			m.dialogMotionOnly = !m.chat.mouseDown && !m.textareaMouseSelecting
-			m.releasePointerBeneathDialog()
+			m.dialogMotionOnly = !m.releasePointerBeneathDialog()
 			m.dialog.Update(msg)
 			return m, nil
 		case tea.MouseReleaseMsg:
@@ -1797,12 +1799,16 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch m.state {
 		case uiChat:
+			left := msg.Button == tea.MouseLeft
+			if left && m.pressSidebarScrollbar(msg.X, msg.Y) {
+				break
+			}
 			x, y := msg.X, msg.Y
 			// Adjust for chat area position
 			x -= m.layout.main.Min.X
 			y -= m.layout.main.Min.Y
 			if image.Pt(msg.X, msg.Y).In(m.layout.main) {
-				if m.chat.PressScrollbar(x, y) {
+				if left && m.chat.PressScrollbar(x, y) {
 					break
 				}
 				if handled, cmd := m.chat.HandleMouseDown(x, y); handled {
@@ -1815,10 +1821,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseMotionMsg:
-		// A drag of the chat's scrollbar scrolls the chat wherever the
-		// pointer goes.
+		// A drag of a scrollbar scrolls its view wherever the pointer goes.
 		if msg.Button != tea.MouseNone && m.chat.DragScrollbar(msg.Y-m.layout.main.Min.Y) {
 			m.markScrollOnly()
+			break
+		}
+		if msg.Button != tea.MouseNone && m.dragSidebarScrollbar(msg.Y) {
 			break
 		}
 		// Moving with no button down lights what is under the pointer; over
@@ -1895,7 +1903,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseReleaseMsg:
-		if m.chat.ReleaseScrollbar(msg.X-m.layout.main.Min.X, msg.Y-m.layout.main.Min.Y) {
+		if m.chat.ReleaseScrollbar(msg.X-m.layout.main.Min.X, msg.Y-m.layout.main.Min.Y) ||
+			m.releaseSidebarScrollbar(msg.X, msg.Y) {
 			break
 		}
 		// Pass mouse events to the docked terminal when they land in its
@@ -1963,21 +1972,23 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// (matching their native scrollback), while others send DeltaY=1.
 		switch m.state {
 		case uiChat:
-			// When sidebar is focused, route wheel events to sidebar scrolling.
-			if m.focus == uiFocusSidebar {
-				lines := m.scaledWheelLines(msg.DeltaY)
+			// The wheel scrolls what is under the pointer: the sidebar or
+			// the prompt when they overflow, the chat otherwise.
+			pt := image.Pt(msg.Mouse.X, msg.Mouse.Y)
+			lines := m.scaledWheelLines(msg.DeltaY)
+			if m.sidebarScrollable && pt.In(m.layout.sidebar) {
 				if lines != 0 {
 					m.sidebarOffset = max(0, min(m.sidebarOffset+lines, m.sidebarMaxOffsetVal))
-					m.sidebarScrollbarSeq++
-					m.sidebarScrollbarVisible = true
-					cmds = append(cmds, sidebarScrollbarHideCmd(m.sidebarScrollbarSeq))
+					m.showSidebarScrollbar()
 				}
+				break
+			}
+			if m.activeInline == nil && pt.In(m.layout.editor) && m.scrollTextarea(lines) {
 				break
 			}
 			if msg.DeltaX != 0 {
 				m.chat.ScrollSelectedShellHorizontal(int(msg.DeltaX))
 			}
-			lines := m.scaledWheelLines(msg.DeltaY)
 			if lines == 0 {
 				break
 			}
@@ -2009,7 +2020,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.markScrollOnly()
 		}
 	case sidebarScrollbarHideMsg:
-		if msg.seq == m.sidebarScrollbarSeq && m.focus != uiFocusSidebar {
+		if msg.seq == m.sidebarScrollbarSeq && m.focus != uiFocusSidebar && !m.sidebarBar.Hovered() {
 			m.sidebarScrollbarVisible = false
 		}
 	case spinner.TickMsg:
@@ -2278,10 +2289,13 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.ensureAnimating(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
-		// Same for the chat scrollbar's auto-hide: a scroll may be applied
-		// from anywhere, so the deadline is armed here instead of being
-		// handed back to each call site to forward.
+		// Same for the scrollbars' auto-hide: a scroll may be applied from
+		// anywhere, so the deadline is armed here instead of being handed
+		// back to each call site to forward.
 		if cmd := m.chat.EnsureScrollbarHide(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		if cmd := m.ensureSidebarScrollbarHide(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 	}
@@ -2708,17 +2722,20 @@ func (a clickActivation) repeatedBy(msg tea.MouseClickMsg) bool {
 	return image.Pt(msg.X, msg.Y) == a.cell && time.Since(a.at) < doubleClickThreshold
 }
 
-// releasePointerBeneathDialog ends gestures begun beneath a dialog, because
-// the dialog now receives their remaining motion and release.
-func (m *UI) releasePointerBeneathDialog() {
+// releasePointerBeneathDialog ends gestures begun beneath a dialog, and puts
+// out what the pointer lit there, because the dialog now receives the
+// pointer. It reports whether that changed what is drawn beneath.
+func (m *UI) releasePointerBeneathDialog() bool {
+	changed := m.chat.mouseDown || m.textareaMouseSelecting
 	if m.chat.mouseDown {
 		m.chat.ClearMouse()
 	}
-	m.chat.ReleaseScrollbar(-1, -1)
+	changed = m.hover(-1, -1) || changed
 	if m.textareaMouseSelecting {
 		m.textareaMouseSelecting = false
 		m.textarea.EndSelection()
 	}
+	return changed
 }
 
 // hover lights what is under the pointer moving to x, y with no button
@@ -2729,6 +2746,7 @@ func (m *UI) hover(x, y int) bool {
 		chatX, chatY = x-m.layout.main.Min.X, y-m.layout.main.Min.Y
 	}
 	changed := m.chat.HoverScrollbar(chatX, chatY)
+	changed = m.hoverSidebarScrollbar(x, y) || changed
 	// An inline editor stands where the attachments are.
 	onRow := m.activeInline == nil && y == m.layout.editor.Min.Y
 	if m.attachments.SetHover(x-m.layout.editor.Min.X, onRow) {
@@ -5348,6 +5366,37 @@ func (m *UI) forwardMouseToTextarea(msg tea.MouseMsg) (bool, tea.Cmd) {
 	default:
 		return false, nil
 	}
+}
+
+// scrollTextarea scrolls the prompt by lines, down when positive, if its text
+// is taller than it, and reports whether it is. The textarea's view follows
+// its cursor, so the cursor walks to the edge to push the view and walks
+// back to its line, or as near to it as stays in view.
+func (m *UI) scrollTextarea(lines int) bool {
+	ta := &m.textarea
+	// With nothing above the view, the text fits when the row below it
+	// holds nothing either: past the text, every row maps to its end.
+	if lines == 0 || ta.ScrollYOffset() == 0 && ta.PositionAt(0, ta.Height()) == ta.PositionAt(0, ta.Height()+1) {
+		return false
+	}
+	move, back, dir := ta.CursorDown, ta.CursorUp, 1
+	if lines < 0 {
+		move, back, dir, lines = ta.CursorUp, ta.CursorDown, -1, -lines
+	}
+	top, moved := ta.ScrollYOffset(), 0
+	for moved < lines+ta.Height() && (ta.ScrollYOffset()-top)*dir < lines {
+		row, wrap := ta.Line(), ta.LineInfo().RowOffset
+		move()
+		if ta.Line() == row && ta.LineInfo().RowOffset == wrap {
+			break
+		}
+		moved++
+	}
+	for range min(moved, ta.Height()-1) {
+		back()
+	}
+	m.syncCompletionsToCursor()
+	return true
 }
 
 // updateTextareaWithPrevHeight is for cases when the height of the layout may

@@ -101,7 +101,7 @@ func TestAuthMethodVimKeysToggle(t *testing.T) {
 	require.False(t, selected.UseOAuth)
 }
 
-func TestAuthMethodMouseClickFocusesCard(t *testing.T) {
+func TestAuthMethodMouseClickPicksCard(t *testing.T) {
 	t.Parallel()
 
 	m := newTestAuthMethod()
@@ -110,41 +110,25 @@ func TestAuthMethodMouseClickFocusesCard(t *testing.T) {
 	require.False(t, m.oauthCardArea.Empty())
 	require.False(t, m.apiKeyCardArea.Empty())
 
-	action := m.HandleMsg(tea.MouseClickMsg(tea.Mouse{
-		X:      m.apiKeyCardArea.Min.X + 1,
-		Y:      m.apiKeyCardArea.Min.Y + 1,
-		Button: tea.MouseLeft,
-	}))
-	require.Nil(t, action)
-	require.Equal(t, 1, m.selected)
-
 	// A click outside the cards changes nothing.
-	action = m.HandleMsg(tea.MouseClickMsg(tea.Mouse{
+	action := m.HandleMsg(tea.MouseClickMsg(tea.Mouse{
 		X:      0,
 		Y:      0,
 		Button: tea.MouseLeft,
 	}))
 	require.Nil(t, action)
-	require.Equal(t, 1, m.selected)
-}
+	require.Equal(t, 0, m.selected)
 
-func TestAuthMethodMouseDoubleClickConfirms(t *testing.T) {
-	t.Parallel()
-
-	m := newTestAuthMethod()
-	scr := uv.NewScreenBuffer(100, 30)
-	m.Draw(scr, image.Rect(0, 0, 100, 30))
-
-	click := tea.MouseClickMsg(tea.Mouse{
-		X:      m.apiKeyCardArea.Min.X + 1,
-		Y:      m.apiKeyCardArea.Min.Y + 1,
-		Button: tea.MouseLeft,
-	})
-	require.Nil(t, m.HandleMsg(click))
-	action := m.HandleMsg(click)
+	card := m.apiKeyCardArea.Min.Add(image.Pt(1, 1))
+	require.Nil(t, m.HandleMsg(tea.MouseClickMsg{X: card.X, Y: card.Y, Button: tea.MouseLeft}))
+	require.Nil(t, m.HandleMsg(tea.MouseReleaseMsg{X: 0, Y: 0, Button: tea.MouseLeft}),
+		"letting go off the card pressed picks nothing")
+	require.Equal(t, 0, m.selected)
+	action = clickRelease(m, card.X, card.Y)
 	selected, ok := action.(ActionSelectAuthMethod)
-	require.True(t, ok)
+	require.True(t, ok, "a click picks the card like enter")
 	require.False(t, selected.UseOAuth)
+	require.Equal(t, 1, m.selected)
 }
 
 // TestAuthMethodHoverLightsCard verifies the card under the pointer gets a

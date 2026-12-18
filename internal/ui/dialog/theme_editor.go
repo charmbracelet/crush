@@ -91,9 +91,16 @@ func (ed *ThemeEditor) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
 	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
 		// Neither a click outside, which would drop the edits, nor a
-		// double click, which would save them, stands for a key here.
+		// click on a slot, which would save them, stands for a key here.
 		index := ed.index
-		ed.pointer.update(ed.window(&index), msg)
+		win := ed.window(&index)
+		ed.pointer.update(win, msg)
+		// A click on a slot only selects it, so it does so on the press.
+		if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
+			if i := ed.pointer.itemAt(win); i >= 0 {
+				index = i
+			}
+		}
 		if index != ed.index {
 			ed.applyInput()
 			ed.index = index

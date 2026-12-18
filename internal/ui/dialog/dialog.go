@@ -64,9 +64,9 @@ type Action any
 // something.
 func Activates(action Action) bool {
 	switch action.(type) {
-	case nil, ActionPreviewTheme, ActionHighlight:
-		// A click previewing a theme or highlighting a file only selects its
-		// row, which the second click of a double click then picks.
+	case nil, ActionHighlight:
+		// A click that acts on nothing leaves a quick next click on the
+		// same cell to the dialog.
 		return false
 	}
 	return true

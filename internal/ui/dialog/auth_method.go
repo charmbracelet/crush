@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"image"
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -36,9 +35,6 @@ const (
 	// authMethodMinCardWidth is the smallest card width that keeps the
 	// two-line OAuth label legible; below it the cards stack vertically.
 	authMethodMinCardWidth = 20
-	// authMethodDoubleClickThreshold bounds the delay between two clicks on
-	// a card for the second one to count as confirmation.
-	authMethodDoubleClickThreshold = 400 * time.Millisecond
 )
 
 // AuthMethod asks how to authenticate a provider that supports both
@@ -52,10 +48,9 @@ type AuthMethod struct {
 
 	selected       int
 	hovered        int
+	pressed        common.ButtonPress
 	oauthCardArea  image.Rectangle
 	apiKeyCardArea image.Rectangle
-	lastClickCard  int
-	lastClickTime  time.Time
 	help           help.Model
 	keyMap         struct {
 		Choose key.Binding
@@ -79,13 +74,12 @@ func NewAuthMethod(
 	modelType config.SelectedModelType,
 ) *AuthMethod {
 	m := &AuthMethod{
-		com:           com,
-		isOnboarding:  isOnboarding,
-		provider:      provider,
-		model:         model,
-		modelType:     modelType,
-		hovered:       -1,
-		lastClickCard: -1,
+		com:          com,
+		isOnboarding: isOnboarding,
+		provider:     provider,
+		model:        model,
+		modelType:    modelType,
+		hovered:      -1,
 	}
 
 	m.help = help.New()
@@ -112,8 +106,14 @@ func (m *AuthMethod) ID() string {
 
 // HandleMsg implements Dialog.
 func (m *AuthMethod) HandleMsg(msg tea.Msg) Action {
-	if click, ok := msg.(tea.MouseClickMsg); ok {
-		return m.handleMouseClick(click)
+	switch msg := msg.(type) {
+	case tea.MouseClickMsg:
+		if msg.Button == tea.MouseLeft {
+			m.pressed.Press(m.cardAt(msg.X, msg.Y))
+		}
+		return nil
+	case tea.MouseReleaseMsg:
+		return m.handleMouseRelease(msg)
 	}
 
 	keyMsg, ok := msg.(tea.KeyPressMsg)
@@ -138,25 +138,14 @@ func (m *AuthMethod) HandleMsg(msg tea.Msg) Action {
 	return nil
 }
 
-// handleMouseClick focuses the clicked card; a second click on the same
-// card within the double-click threshold confirms the choice.
-func (m *AuthMethod) handleMouseClick(msg tea.MouseClickMsg) Action {
-	if msg.Button != tea.MouseLeft {
-		return nil
-	}
-	card := m.cardAt(msg.X, msg.Y)
+// handleMouseRelease picks the card a left press on it is released over,
+// as enter does on it.
+func (m *AuthMethod) handleMouseRelease(msg tea.MouseReleaseMsg) Action {
+	card := m.pressed.Release(msg.Button, m.cardAt(msg.X, msg.Y))
 	if card < 0 {
-		m.lastClickCard = -1
 		return nil
 	}
-	now := time.Now()
-	confirm := m.lastClickCard == card && now.Sub(m.lastClickTime) <= authMethodDoubleClickThreshold
-	m.lastClickCard = card
-	m.lastClickTime = now
 	m.selected = card
-	if !confirm {
-		return nil
-	}
 	return ActionSelectAuthMethod{
 		Provider:  m.provider,
 		Model:     m.model,

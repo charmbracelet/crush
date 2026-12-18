@@ -96,7 +96,7 @@ func joinToggleRows(t *styles.Styles, rows []string, contentSize, visible, offse
 		return ""
 	}
 	// Pair lines one by one so each track glyph stays on its row.
-	scrollLines := strings.Split(common.Scrollbar(t, len(rows), contentSize, visible, offset), "\n")
+	scrollLines := strings.Split(common.Scrollbar(t, len(rows), contentSize, offset), "\n")
 	var b strings.Builder
 	for i, row := range rows {
 		if i > 0 {

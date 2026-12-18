@@ -78,7 +78,7 @@ func renderPickerList(t *styles.Styles, l pickerList, innerWidth, bodyHeight int
 		body = dialogEmptyState(t, emptyMsg, listWidth)
 	}
 	view = st.Height(listHeight).Render(body)
-	return joinScrollbar(t, view, listHeight, listTotalHeight, listHeight, l.Offset()), listWidth, listHeight
+	return joinScrollbar(t, view, listHeight, listTotalHeight, l.Offset()), listWidth, listHeight
 }
 
 // pickerFrame lays out a picker dialog: title, filter input, list and help.
@@ -171,9 +171,10 @@ func dialogEmptyState(t *styles.Styles, msg string, width int) string {
 	return st.Render(ansi.Truncate(msg, textWidth, "…"))
 }
 
-// joinScrollbar appends a scrollbar right of view when contentSize overflows viewportSize.
-func joinScrollbar(t *styles.Styles, view string, height, contentSize, viewportSize, offset int) string {
-	if sb := common.Scrollbar(t, height, contentSize, viewportSize, offset); sb != "" {
+// joinScrollbar appends a scrollbar height rows tall right of view when content
+// total rows tall, shown from row top, overflows it.
+func joinScrollbar(t *styles.Styles, view string, height, total, top int) string {
+	if sb := common.Scrollbar(t, height, total, top); sb != "" {
 		return lipgloss.JoinHorizontal(lipgloss.Top, view, sb)
 	}
 	return view

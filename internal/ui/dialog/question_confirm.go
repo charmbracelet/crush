@@ -285,7 +285,7 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		drawRow(region[c.scrollOffset+row], area.Dx())
 	}
 	if regionScrolls && fit.region > 0 {
-		sb := common.Scrollbar(c.Styles, fit.region, len(region), fit.region, c.scrollOffset)
+		sb := common.Scrollbar(c.Styles, fit.region, len(region), c.scrollOffset)
 		if sb != "" {
 			x := area.Max.X - 1
 			uv.NewStyledString(sb).Draw(scr, image.Rect(x, regionTop, x+1, regionTop+fit.region))

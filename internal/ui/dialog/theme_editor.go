@@ -152,7 +152,7 @@ func (ed *ThemeEditor) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	ed.input.SetWidth(max(1, inputWidth))
 
 	listView := t.Dialog.List.MarginBottom(0).Height(listHeight).Render(ed.renderSlots(listWidth, listHeight, nameWidth))
-	listView = joinScrollbar(t, listView, listHeight, len(ed.slots), listHeight, ed.scroll)
+	listView = joinScrollbar(t, listView, listHeight, len(ed.slots), ed.scroll)
 	rc.AddPart(listView)
 
 	view := rc.Render()

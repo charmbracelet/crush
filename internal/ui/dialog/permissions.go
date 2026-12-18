@@ -447,7 +447,7 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 	content = p.viewport.View()
 	if needsScrollbar {
-		content = joinScrollbar(t, content, availableHeight, p.viewport.TotalLineCount(), availableHeight, p.viewport.YOffset())
+		content = joinScrollbar(t, content, availableHeight, p.viewport.TotalLineCount(), p.viewport.YOffset())
 	}
 
 	innerContent := lipgloss.JoinVertical(lipgloss.Left, chrome.parts(content)...)

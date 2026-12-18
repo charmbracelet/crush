@@ -265,6 +265,31 @@ func TestPillsTakeThePointer(t *testing.T) {
 	require.False(t, u.pillsExpanded, "and closes it")
 }
 
+func TestInitializeButtonsTakeThePointer(t *testing.T) {
+	t.Parallel()
+	for i, button := range []string{"Yep!", "Nope"} {
+		t.Run(button, func(t *testing.T) {
+			t.Parallel()
+			u := newFrameTestUI(t)
+			u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{InitializeAs: "AGENTS.md", TUI: &config.TUIOptions{}}}}
+			u.header = newHeader(u.com)
+			u.state = uiInitialize
+			u.updateLayoutAndSize()
+
+			frame := u.View().Content
+			at := findPainted(t, frame, button)
+			require.Equal(t, i, u.initButtonAt(at.X, at.Y))
+			u.Update(tea.MouseMotionMsg{X: at.X, Y: at.Y})
+			require.NotEqual(t, frame, u.View().Content, "the button lights under the pointer")
+			_, cmd := u.Update(tea.MouseClickMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
+			require.NotNil(t, cmd, "a click answers the prompt")
+			if button == "Nope" {
+				require.Equal(t, uiLanding, u.state)
+			}
+		})
+	}
+}
+
 func TestDetailsHintAndPanelTakeThePointer(t *testing.T) {
 	t.Parallel()
 	u := newFrameTestUI(t)

@@ -280,6 +280,16 @@ func drawnScreen(u *UI) *uv.ScreenBuffer {
 	return &scr
 }
 
+// requireCells asserts that got shows the cells of want within rect.
+func requireCells(t *testing.T, want, got *uv.ScreenBuffer, rect image.Rectangle, msg string) {
+	t.Helper()
+	for y := rect.Min.Y; y < rect.Max.Y; y++ {
+		for x := rect.Min.X; x < rect.Max.X; x++ {
+			require.Equal(t, want.CellAt(x, y), got.CellAt(x, y), "%s: cell %d,%d", msg, x, y)
+		}
+	}
+}
+
 // requireHoverPainted asserts that lit is plain with only rect painted as
 // the pointer lights it.
 func requireHoverPainted(t *testing.T, u *UI, plain, lit *uv.ScreenBuffer, rect image.Rectangle, msg string) {
@@ -471,6 +481,138 @@ func TestChromeHoverIsNeutral(t *testing.T) {
 			rect := tc.rect(u)
 			require.True(t, at.In(rect))
 			requireHoverPainted(t, u, plain, drawnScreen(u), rect, "only the control under the pointer lights")
+		})
+	}
+}
+
+// Keys, pastes, a resize, a held button and blur put out what the pointer
+// lit, beneath the inline editor or in it, until it next moves with no
+// button down.
+func TestHoverGoesOutUntilThePointerMoves(t *testing.T) {
+	t.Parallel()
+	// Each control returns the UI showing it and the cells it lights.
+	controls := map[string]func(*testing.T) (*UI, image.Rectangle){
+		"pill": func(t *testing.T) (*UI, image.Rectangle) {
+			u := newFrameTestUI(t)
+			u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}}
+			u.session = &session.Session{ID: "s1", Todos: []session.Todo{{Content: "Refactor", Status: session.TodoStatusPending}}}
+			u.updateLayoutAndSize()
+			u.View()
+			return u, u.pillAreas[pillTodos].Add(u.layout.pills.Min)
+		},
+		"question choice": func(t *testing.T) (*UI, image.Rectangle) {
+			u := newFrameTestUI(t)
+			u.activeInline = dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+				ID: "q", Type: question.TypeSingleChoice, Text: "Pick",
+				Choices: []question.Choice{{ID: "a", Label: "Alpha"}, {ID: "b", Label: "Beta"}},
+			}}})
+			u.focus = uiFocusEditor
+			u.updateLayoutAndSize()
+			beta := findPainted(t, u.View().Content, "Beta")
+			return u, image.Rect(u.layout.editor.Min.X, beta.Y, u.layout.editor.Max.X, beta.Y+1)
+		},
+	}
+	events := map[string]func(u *UI, at image.Point) tea.Msg{
+		"key":    func(*UI, image.Point) tea.Msg { return tea.KeyPressMsg{Code: tea.KeyRight} },
+		"paste":  func(*UI, image.Point) tea.Msg { return tea.PasteMsg{} },
+		"resize": func(u *UI, _ image.Point) tea.Msg { return tea.WindowSizeMsg{Width: u.width, Height: u.height} },
+		"held button": func(_ *UI, at image.Point) tea.Msg {
+			return tea.MouseMotionMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft}
+		},
+		"blur": func(*UI, image.Point) tea.Msg { return tea.BlurMsg{} },
+	}
+	for control, open := range controls {
+		for event, msg := range events {
+			t.Run(control+"/"+event, func(t *testing.T) {
+				t.Parallel()
+				u, rect := open(t)
+				at := image.Pt(rect.Min.X+2, (rect.Min.Y+rect.Max.Y-1)/2)
+				plain := drawnScreen(u)
+				lit := drawnScreen(u)
+				common.PaintHover(lit, u.com.Styles, rect)
+
+				u.Update(tea.MouseMotionMsg{X: at.X, Y: at.Y})
+				requireCells(t, lit, drawnScreen(u), rect, "the pointer lights it")
+				u.Update(msg(u, at))
+				requireCells(t, plain, drawnScreen(u), rect, "the "+event+" puts it out")
+				u.Update(tea.MouseMotionMsg{X: at.X + 1, Y: at.Y})
+				requireCells(t, lit, drawnScreen(u), rect, "moving the pointer lights it again")
+			})
+		}
+	}
+}
+
+// A held button puts out what the pointer lit even when the UI dropped its
+// press, as it does the click that focuses the window.
+func TestHeldButtonPutsOutHoverAfterADroppedPress(t *testing.T) {
+	t.Parallel()
+	// Each control returns the UI showing it and a point the pointer
+	// lights it from.
+	for name, open := range map[string]func(*testing.T) (*UI, image.Point){
+		"pill": func(t *testing.T) (*UI, image.Point) {
+			u := newFrameTestUI(t)
+			u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}}
+			u.session = &session.Session{ID: "s1", Todos: []session.Todo{{Content: "Refactor", Status: session.TodoStatusPending}}}
+			u.updateLayoutAndSize()
+			pill := u.pillAreas[pillTodos].Add(u.layout.pills.Min)
+			return u, image.Pt(pill.Min.X+2, (pill.Min.Y+pill.Max.Y-1)/2)
+		},
+		"chat link": func(t *testing.T) (*UI, image.Point) {
+			u := newFrameTestUI(t)
+			setChatMessages(t, u.chat,
+				&spotTestItem{focusableTestItem{testMessageItem: testMessageItem{id: "a", text: "see link and more"}}},
+			)
+			u.chat.Blur()
+			return u, image.Pt(u.layout.main.Min.X+5, rowOf(t, u.View().Content, "see link"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			u, at := open(t)
+			plain := u.View().Content
+			u.Update(tea.BlurMsg{})
+			u.Update(tea.FocusMsg{})
+			u.Update(tea.MouseMotionMsg{X: at.X, Y: at.Y})
+			require.NotEqual(t, plain, u.View().Content, "the pointer lights it")
+			u.Update(tea.MouseClickMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
+			u.Update(tea.MouseMotionMsg{X: at.X + 1, Y: at.Y, Button: tea.MouseLeft})
+			require.Equal(t, plain, u.View().Content, "the held button puts it out")
+		})
+	}
+}
+
+// A press held on a control puts out what the pointer lit once the pointer
+// moves, as any held button does.
+func TestHeldPressPutsOutHover(t *testing.T) {
+	t.Parallel()
+	// Each control returns the UI showing it and the cells it lights.
+	for name, open := range map[string]func(*testing.T) (*UI, image.Rectangle){
+		"pill": func(t *testing.T) (*UI, image.Rectangle) {
+			u := newFrameTestUI(t)
+			u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}}
+			u.session = &session.Session{ID: "s1", Todos: []session.Todo{{Content: "Refactor", Status: session.TodoStatusPending}}}
+			u.updateLayoutAndSize()
+			u.View()
+			return u, u.pillAreas[pillTodos].Add(u.layout.pills.Min)
+		},
+		"completion": func(t *testing.T) (*UI, image.Rectangle) {
+			u := newFrameTestUI(t)
+			rect := openTestCompletions(t, u)
+			return u, image.Rect(rect.Min.X, rect.Min.Y, rect.Max.X-1, rect.Min.Y+1)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			u, rect := open(t)
+			at := image.Pt(rect.Min.X+2, (rect.Min.Y+rect.Max.Y-1)/2)
+			plain := drawnScreen(u)
+			lit := drawnScreen(u)
+			common.PaintHover(lit, u.com.Styles, rect)
+			u.Update(tea.MouseMotionMsg{X: at.X, Y: at.Y})
+			requireCells(t, lit, drawnScreen(u), rect, "the pointer lights it")
+			u.Update(tea.MouseClickMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
+			u.Update(tea.MouseMotionMsg{X: at.X + 1, Y: at.Y, Button: tea.MouseLeft})
+			requireCells(t, plain, drawnScreen(u), rect, "the held press puts it out")
 		})
 	}
 }

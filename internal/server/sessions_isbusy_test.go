@@ -44,7 +44,8 @@ func (s *stubCoordinator) BeginAccepted(sessionID string) *agent.AcceptedRun {
 
 func (s *stubCoordinator) Cancel(string) {}
 
-func (s *stubCoordinator) CancelAll() {}
+func (s *stubCoordinator) CancelAll()         {}
+func (s *stubCoordinator) InterruptBusyRuns() {}
 
 func (s *stubCoordinator) IsBusy() bool { return false }
 

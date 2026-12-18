@@ -231,6 +231,7 @@ type Styles struct {
 		InactiveBorder        uv.Border
 		ActiveBorderBlurred   uv.Border
 		InactiveBorderBlurred uv.Border
+		HoveredBorder         uv.Border // Inactive tab under the pointer, its frame lit
 		ActiveStyle           uv.Style
 		InactiveStyle         uv.Style
 	}

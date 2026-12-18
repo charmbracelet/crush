@@ -114,6 +114,9 @@ type ToolRenderOpts struct {
 	Status          ToolStatus
 	// Elapsed is how long the call has run, or zero when that is unknown.
 	Elapsed time.Duration
+	// WorkingDir is the session's working directory, used to shorten
+	// displayed paths that live inside it.
+	WorkingDir string
 	// LiveOutput is output streamed while the tool runs, shown instead of
 	// the result until the tool finishes.
 	LiveOutput string
@@ -179,6 +182,9 @@ type baseToolMessageItem struct {
 	sty             *styles.Styles
 	anim            *anim.Anim
 	expandedContent bool
+	// workingDir is the session's working directory, used to display
+	// tool paths inside it as relative paths.
+	workingDir string
 	// turnTimer is set while the UI has handed this call's spinner the turn time.
 	turnTimer turnTimerSlot
 
@@ -354,7 +360,21 @@ func NewToolMessageItem(
 		}
 	}
 	item.SetMessageID(messageID)
+	if s, ok := item.(interface{ setWorkingDir(string) }); ok {
+		s.setWorkingDir(workingDir)
+	}
 	return item
+}
+
+// setWorkingDir records the session's working directory on the item so its
+// renderer can shorten displayed paths that live inside it.
+func (t *baseToolMessageItem) setWorkingDir(workingDir string) {
+	if t.workingDir == workingDir {
+		return
+	}
+	t.workingDir = workingDir
+	t.clearCache()
+	t.Bump()
 }
 
 // SetCompact implements the Compactable interface.
@@ -476,6 +496,7 @@ func (t *baseToolMessageItem) renderTool(width int) string {
 		Status:          t.computeStatus(),
 		Elapsed:         t.elapsed(),
 		LiveOutput:      t.liveOutput,
+		WorkingDir:      t.workingDir,
 	})
 }
 
@@ -1606,7 +1627,7 @@ func (t *baseToolMessageItem) formatParametersForCopy() string {
 		var params tools.ViewParams
 		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
 			var parts []string
-			parts = append(parts, fmt.Sprintf("**File:** %s", fsext.PrettyPath(params.FilePath)))
+			parts = append(parts, fmt.Sprintf("**File:** %s", fsext.PrettyPathIn(params.FilePath, t.workingDir)))
 			if params.Limit > 0 {
 				parts = append(parts, fmt.Sprintf("**Limit:** %d", params.Limit))
 			}
@@ -1618,20 +1639,20 @@ func (t *baseToolMessageItem) formatParametersForCopy() string {
 	case tools.EditToolName:
 		var params tools.EditParams
 		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			return fmt.Sprintf("**File:** %s", fsext.PrettyPath(params.FilePath))
+			return fmt.Sprintf("**File:** %s", fsext.PrettyPathIn(params.FilePath, t.workingDir))
 		}
 	case tools.MultiEditToolName:
 		var params tools.MultiEditParams
 		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
 			var parts []string
-			parts = append(parts, fmt.Sprintf("**File:** %s", fsext.PrettyPath(params.FilePath)))
+			parts = append(parts, fmt.Sprintf("**File:** %s", fsext.PrettyPathIn(params.FilePath, t.workingDir)))
 			parts = append(parts, fmt.Sprintf("**Edits:** %d", len(params.Edits)))
 			return strings.Join(parts, "\n")
 		}
 	case tools.WriteToolName:
 		var params tools.WriteParams
 		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			return fmt.Sprintf("**File:** %s", fsext.PrettyPath(params.FilePath))
+			return fmt.Sprintf("**File:** %s", fsext.PrettyPathIn(params.FilePath, t.workingDir))
 		}
 	case tools.FetchToolName:
 		var params tools.FetchParams
@@ -1669,7 +1690,7 @@ func (t *baseToolMessageItem) formatParametersForCopy() string {
 			var parts []string
 			parts = append(parts, fmt.Sprintf("**Pattern:** %s", params.Pattern))
 			if params.Path != "" {
-				parts = append(parts, fmt.Sprintf("**Path:** %s", params.Path))
+				parts = append(parts, fmt.Sprintf("**Path:** %s", fsext.PrettyPathIn(params.Path, t.workingDir)))
 			}
 			if params.Include != "" {
 				parts = append(parts, fmt.Sprintf("**Include:** %s", params.Include))
@@ -1685,7 +1706,7 @@ func (t *baseToolMessageItem) formatParametersForCopy() string {
 			var parts []string
 			parts = append(parts, fmt.Sprintf("**Pattern:** %s", params.Pattern))
 			if params.Path != "" {
-				parts = append(parts, fmt.Sprintf("**Path:** %s", params.Path))
+				parts = append(parts, fmt.Sprintf("**Path:** %s", fsext.PrettyPathIn(params.Path, t.workingDir)))
 			}
 			return strings.Join(parts, "\n")
 		}
@@ -1696,14 +1717,14 @@ func (t *baseToolMessageItem) formatParametersForCopy() string {
 			if path == "" {
 				path = "."
 			}
-			return fmt.Sprintf("**Path:** %s", fsext.PrettyPath(path))
+			return fmt.Sprintf("**Path:** %s", fsext.PrettyPathIn(path, t.workingDir))
 		}
 	case tools.DownloadToolName:
 		var params tools.DownloadParams
 		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
 			var parts []string
 			parts = append(parts, fmt.Sprintf("**URL:** %s", params.URL))
-			parts = append(parts, fmt.Sprintf("**File Path:** %s", fsext.PrettyPath(params.FilePath)))
+			parts = append(parts, fmt.Sprintf("**File Path:** %s", fsext.PrettyPathIn(params.FilePath, t.workingDir)))
 			if params.Timeout > 0 {
 				parts = append(parts, fmt.Sprintf("**Timeout:** %s", (time.Duration(params.Timeout)*time.Second).String()))
 			}
@@ -1921,7 +1942,7 @@ func (t *baseToolMessageItem) formatEditResultForCopy() string {
 	if meta.OldContent != "" || meta.NewContent != "" {
 		fileName := params.FilePath
 		if fileName != "" {
-			fileName = fsext.PrettyPath(fileName)
+			fileName = fsext.PrettyPathIn(fileName, t.workingDir)
 		}
 		diffContent, additions, removals := diff.GenerateDiff(meta.OldContent, meta.NewContent, fileName)
 
@@ -1955,7 +1976,7 @@ func (t *baseToolMessageItem) formatMultiEditResultForCopy() string {
 	if meta.OldContent != "" || meta.NewContent != "" {
 		fileName := params.FilePath
 		if fileName != "" {
-			fileName = fsext.PrettyPath(fileName)
+			fileName = fsext.PrettyPathIn(fileName, t.workingDir)
 		}
 		diffContent, additions, removals := diff.GenerateDiff(meta.OldContent, meta.NewContent, fileName)
 
@@ -2017,7 +2038,7 @@ func (t *baseToolMessageItem) formatWriteResultForCopy() string {
 	}
 
 	var result strings.Builder
-	fmt.Fprintf(&result, "File: %s\n", fsext.PrettyPath(params.FilePath))
+	fmt.Fprintf(&result, "File: %s\n", fsext.PrettyPathIn(params.FilePath, t.workingDir))
 	if lang != "" {
 		fmt.Fprintf(&result, "```%s\n", lang)
 	} else {

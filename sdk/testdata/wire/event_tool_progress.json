@@ -1,0 +1,11 @@
+{
+  "type": "tool_progress",
+  "payload": {
+    "type": "updated",
+    "payload": {
+      "session_id": "session-1",
+      "tool_call_id": "call-1",
+      "output": "partial"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "permission": {
+    "id": "perm-1",
+    "session_id": "session-1",
+    "tool_call_id": "call-1",
+    "tool_name": "bash",
+    "description": "List files",
+    "action": "execute",
+    "params": {
+      "description": "List files",
+      "command": "ls",
+      "working_dir": "",
+      "run_in_background": false,
+      "auto_background_after": 0
+    },
+    "path": "/project"
+  },
+  "action": "allow_session"
+}

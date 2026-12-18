@@ -1,0 +1,10 @@
+{
+  "path": "/project",
+  "client_id": "00000000-0000-4000-8000-000000000001",
+  "permission_mode": "yolo",
+  "data_dir": "/data",
+  "debug": true,
+  "env": [
+    "KEY=value"
+  ]
+}

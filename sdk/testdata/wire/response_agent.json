@@ -1,0 +1,26 @@
+{
+  "is_busy": true,
+  "is_ready": true,
+  "model": {
+    "id": "model-1",
+    "name": "Model",
+    "pricing": {
+      "input": 0,
+      "output": 0
+    },
+    "context_window": 0,
+    "default_max_tokens": 0,
+    "reasoning": {
+      "thinking": ""
+    },
+    "capabilities": {
+      "vision": false,
+      "audio": false
+    }
+  },
+  "model_cfg": {
+    "model": "model-1",
+    "provider": "provider-1"
+  },
+  "main_agent": "coder"
+}

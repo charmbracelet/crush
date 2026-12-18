@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"slices"
 	"testing"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/commands"
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -46,6 +48,112 @@ func TestPickerHoverLightsTheRowUnderThePointer(t *testing.T) {
 	require.True(t, d.Hover(0, 0), "leaving the dialog puts the row out")
 	d.Draw(scr, area)
 	require.False(t, sameRGB(hover, scr.CellAt(rows.Min.X, rows.Min.Y+1).Style.Bg))
+}
+
+// TestPickerClickActsLikeEnter verifies a single click on a row does what
+// enter does once the keys have moved the cursor there.
+func TestPickerClickActsLikeEnter(t *testing.T) {
+	t.Parallel()
+
+	down := tea.KeyPressMsg{Code: tea.KeyDown}
+	terminals := []TerminalEntry{
+		{Session: &shell.InteractiveSession{}, Chat: "this chat"},
+		{Session: &shell.InteractiveSession{}, Chat: "another chat"},
+	}
+	var servers []MCPToggleItem
+	for i := range 3 {
+		servers = append(servers, MCPToggleItem{Name: fmt.Sprintf("server-%02d", i), Status: "connected"})
+	}
+	images := writeTestPNGs(t, 3)
+	for _, tc := range []struct {
+		name  string
+		open  func(t *testing.T) Dialog
+		label string
+		keys  []tea.KeyPressMsg
+	}{
+		{
+			name:  "sessions",
+			open:  func(t *testing.T) Dialog { return newSessionMouseDialog(t, testSessions(3), "s00") },
+			label: "Session 02",
+			keys:  []tea.KeyPressMsg{down, down},
+		},
+		{
+			name: "commands",
+			open: func(t *testing.T) Dialog {
+				c, err := NewCommands(newPickerTestCommon(), "", false, false, false, false, nil, nil)
+				require.NoError(t, err)
+				return c
+			},
+			label: "Switch Model",
+			keys:  []tea.KeyPressMsg{down, down},
+		},
+		{
+			name:  "models",
+			open:  func(t *testing.T) Dialog { return newModelsTestDialog(t, false) },
+			label: "Model 00",
+		},
+		{
+			name:  "terminals",
+			open:  func(*testing.T) Dialog { return newTerminalsForTest(terminals...) },
+			label: "another chat",
+			keys:  []tea.KeyPressMsg{down},
+		},
+		{
+			name:  "toggles",
+			open:  func(*testing.T) Dialog { return newMCPTogglesForTest(slices.Clone(servers)) },
+			label: "server-01",
+			keys:  []tea.KeyPressMsg{down},
+		},
+		{
+			name: "file picker",
+			open: func(*testing.T) Dialog {
+				fp, initCmd := newPreviewTestPicker(images)
+				fp.HandleMsg(initCmd())
+				return fp
+			},
+			label: "img02.png",
+			keys:  []tea.KeyPressMsg{down, down},
+		},
+		{
+			name:  "auth method",
+			open:  func(*testing.T) Dialog { return newTestAuthMethod() },
+			label: "API Key",
+			keys:  []tea.KeyPressMsg{{Code: tea.KeyRight}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			twin := tc.open(t)
+			drawFits(t, twin, 100, 40)
+			for _, k := range tc.keys {
+				twin.HandleMsg(k)
+			}
+			want := twin.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
+			require.NotNil(t, want)
+
+			d := tc.open(t)
+			x, y := filePickerAt(t, drawFits(t, d, 100, 40), tc.label)
+			require.False(t, Activates(d.HandleMsg(click(x, y, tea.MouseLeft))), "a press acts on nothing yet")
+			require.Nil(t, d.HandleMsg(tea.MouseReleaseMsg{X: 0, Y: 0, Button: tea.MouseLeft}),
+				"nor does letting go off the row pressed")
+			require.Equal(t, want, clickRelease(d, x, y))
+		})
+	}
+}
+
+// TestCommandsClickRunsQuit verifies a click on Quit quits, as enter does
+// on it: no command needs a second click.
+func TestCommandsClickRunsQuit(t *testing.T) {
+	t.Parallel()
+
+	c, err := NewCommands(newPickerTestCommon(), "", false, false, false, false, nil, nil)
+	require.NoError(t, err)
+	for _, r := range "quit" {
+		c.HandleMsg(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	x, y := filePickerAt(t, drawFits(t, c, 100, 40), "Quit")
+	require.Equal(t, ActionQuit{}, clickRelease(c, x, y))
 }
 
 func TestPickerScrollbarDrags(t *testing.T) {
@@ -105,7 +213,7 @@ func TestPickerClickOutsideActsLikeEsc(t *testing.T) {
 	require.IsType(t, ActionClose{}, d.HandleMsg(click(0, 0, tea.MouseLeft)), "a click outside closes like esc")
 }
 
-func TestThemeClickPreviewsAndDoubleClickSwitches(t *testing.T) {
+func TestThemeClickSwitches(t *testing.T) {
 	t.Parallel()
 
 	th := NewTheme(newPickerTestCommon())
@@ -123,11 +231,8 @@ func TestThemeClickPreviewsAndDoubleClickSwitches(t *testing.T) {
 	}
 	require.NotEmpty(t, name, "a theme other than the selected one is shown")
 
-	action := th.HandleMsg(click(at.X, at.Y, tea.MouseLeft))
-	require.Equal(t, ActionPreviewTheme{Theme: name}, action, "a click previews the theme")
-	require.False(t, Activates(action), "a preview leaves the second click of a double click to the dialog")
-	require.Equal(t, ActionSwitchTheme{Theme: name}, th.HandleMsg(click(at.X, at.Y, tea.MouseLeft)),
-		"a double click picks the theme like enter")
+	require.Equal(t, ActionSwitchTheme{Theme: name}, clickRelease(th, at.X, at.Y),
+		"a click picks the theme like enter")
 }
 
 func TestPickerWheelOutlastsKeepingTheSelectionInView(t *testing.T) {
@@ -187,11 +292,10 @@ func TestToggleDialogPointer(t *testing.T) {
 	hover := d.com.Styles.Dialog.HoverItem.GetBackground()
 	require.True(t, sameRGB(hover, scr.CellAt(rows.Min.X, rows.Min.Y+1).Style.Bg))
 
-	require.Nil(t, d.HandleMsg(click(rows.Min.X+2, rows.Min.Y+1, tea.MouseLeft)), "a click selects the row")
-	require.Equal(t, 1, d.cursor)
-	toggled, ok := d.HandleMsg(click(rows.Min.X+2, rows.Min.Y+1, tea.MouseLeft)).(ActionToggleMCP)
-	require.True(t, ok, "a double click toggles it")
+	toggled, ok := clickRelease(d, rows.Min.X+2, rows.Min.Y+1).(ActionToggleMCP)
+	require.True(t, ok, "a click toggles the row")
 	require.Equal(t, "server-01", toggled.Name)
+	require.Equal(t, 1, d.cursor)
 
 	d.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: rows.Min.X + 2, Y: rows.Min.Y}, DeltaY: 3})
 	require.Equal(t, 3, d.offset)

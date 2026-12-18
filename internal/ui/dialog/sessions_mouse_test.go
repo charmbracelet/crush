@@ -5,7 +5,6 @@ import (
 	"image"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/session"
@@ -72,77 +71,6 @@ func TestSessionMouseWheelScrollsListUnderPointer(t *testing.T) {
 	require.Equal(t, 3, dialog.list.Offset())
 }
 
-func TestSessionMouseClickHighlightsEntry(t *testing.T) {
-	t.Parallel()
-
-	dialog := newSessionMouseDialog(t, []session.Session{
-		{ID: "s1", Title: "First"},
-		{ID: "s2", Title: "Second"},
-		{ID: "s3", Title: "Third"},
-	}, "s1")
-	scr := uv.NewScreenBuffer(80, 30)
-	dialog.Draw(scr, image.Rect(0, 0, 80, 30))
-	listArea := dialog.pointer.rows
-	require.False(t, listArea.Empty())
-
-	action := dialog.HandleMsg(tea.MouseClickMsg(tea.Mouse{
-		X:      listArea.Min.X,
-		Y:      listArea.Min.Y + 1,
-		Button: tea.MouseLeft,
-	}))
-
-	require.Nil(t, action)
-	require.Equal(t, "s2", dialog.selectedSessionItem().ID())
-}
-
-func TestSessionMouseDoubleClickOpensEntryLikeEnter(t *testing.T) {
-	t.Parallel()
-
-	dialog := newSessionMouseDialog(t, []session.Session{
-		{ID: "s1", Title: "First"},
-		{ID: "s2", Title: "Second"},
-	}, "s1")
-	scr := uv.NewScreenBuffer(80, 30)
-	dialog.Draw(scr, image.Rect(0, 0, 80, 30))
-	listArea := dialog.pointer.rows
-	click := tea.MouseClickMsg(tea.Mouse{
-		X:      listArea.Min.X,
-		Y:      listArea.Min.Y + 1,
-		Button: tea.MouseLeft,
-	})
-
-	require.Nil(t, dialog.HandleMsg(click))
-	enterAction := dialog.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
-	doubleClickAction := dialog.HandleMsg(click)
-
-	require.Equal(t, enterAction, doubleClickAction)
-	selected, ok := doubleClickAction.(ActionSelectSession)
-	require.True(t, ok)
-	require.Equal(t, "s2", selected.Session.ID)
-}
-
-func TestSessionMouseDoubleClickExpires(t *testing.T) {
-	t.Parallel()
-
-	dialog := newSessionMouseDialog(t, []session.Session{
-		{ID: "s1", Title: "First"},
-		{ID: "s2", Title: "Second"},
-	}, "s1")
-	scr := uv.NewScreenBuffer(80, 30)
-	dialog.Draw(scr, image.Rect(0, 0, 80, 30))
-	listArea := dialog.pointer.rows
-	click := tea.MouseClickMsg(tea.Mouse{
-		X:      listArea.Min.X,
-		Y:      listArea.Min.Y + 1,
-		Button: tea.MouseLeft,
-	})
-
-	require.Nil(t, dialog.HandleMsg(click))
-	dialog.pointer.clickedAt = time.Now().Add(-pickerDoubleClickThreshold - time.Millisecond)
-	require.Nil(t, dialog.HandleMsg(click))
-	require.Equal(t, "s2", dialog.selectedSessionItem().ID())
-}
-
 func TestSessionMouseClickSelectsFirstVisibleEntryAfterScroll(t *testing.T) {
 	t.Parallel()
 
@@ -163,14 +91,11 @@ func TestSessionMouseClickSelectsFirstVisibleEntryAfterScroll(t *testing.T) {
 	})
 	require.Equal(t, 3, dialog.list.Offset())
 
-	action := dialog.HandleMsg(tea.MouseClickMsg(tea.Mouse{
-		X:      listArea.Min.X,
-		Y:      listArea.Min.Y,
-		Button: tea.MouseLeft,
-	}))
+	action := clickRelease(dialog, listArea.Min.X, listArea.Min.Y)
 
-	require.Nil(t, action)
-	require.Equal(t, "s03", dialog.selectedSessionItem().ID())
+	selected, ok := action.(ActionSelectSession)
+	require.True(t, ok, "a click opens the session under it")
+	require.Equal(t, "s03", selected.Session.ID)
 }
 
 func TestSessionMouseClickIgnoresUnsupportedClicks(t *testing.T) {

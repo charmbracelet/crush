@@ -321,10 +321,9 @@ type ActionCmd struct {
 	Cmd tea.Cmd
 }
 
-// ActionHighlight carries the command to run after a click that only
-// highlighted a row, such as loading the row's preview. Unlike [ActionCmd],
-// it acts on nothing, so the second click of a double click still reaches
-// the row.
+// ActionHighlight carries the command to run after a click that acted on
+// nothing, such as one between a picker's rows. Unlike [ActionCmd], it
+// leaves a quick next click on the same cell to the dialog.
 type ActionHighlight struct {
 	Cmd tea.Cmd
 }

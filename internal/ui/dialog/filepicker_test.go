@@ -218,19 +218,21 @@ func TestFilePickerWheelMovesHighlight(t *testing.T) {
 }
 
 // TestFilePickerPointer verifies the pointer lights the file under it, a
-// click highlights it, a second one opens it, which picks an image or
-// enters a directory, and one outside the picker closes it.
+// click opens it like enter, which picks an image or enters a directory,
+// a click on a file it cannot pick only highlights it, and one outside the
+// picker closes it.
 func TestFilePickerPointer(t *testing.T) {
 	t.Parallel()
 
 	dir := writeTestPNGs(t, 3)
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "photos"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "notes.txt"), nil, 0o644))
 	fp, initCmd := newPreviewTestPicker(dir)
 	fp.HandleMsg(initCmd())
 	lines := drawFits(t, fp, 100, 40)
 	click := func(name string) Action {
 		x, y := filePickerAt(t, lines, name)
-		return fp.HandleMsg(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+		return clickRelease(fp, x, y)
 	}
 
 	// The directory comes first and is highlighted.
@@ -244,13 +246,11 @@ func TestFilePickerPointer(t *testing.T) {
 	drawFits(t, fp, 100, 40)
 	require.Zero(t, fp.pointer.lit, "the highlighted row is not lit")
 
-	require.False(t, Activates(click("img01.png")), "a click that highlights leaves the second click of a double click to the picker")
-	require.Equal(t, filepath.Join(dir, "img01.png"), fp.fp.HighlightedPath())
-	lines = drawFits(t, fp, 100, 40)
+	require.False(t, Activates(click("notes.txt")), "a click on a file it cannot pick acts on nothing")
+	require.Equal(t, filepath.Join(dir, "notes.txt"), fp.fp.HighlightedPath(), "but highlights it")
 	require.Equal(t, ActionFilePickerSelected{Path: filepath.Join(dir, "img01.png")}, click("img01.png"))
 
-	click("photos")
-	click("photos")
+	require.True(t, Activates(click("photos")), "a click enters a directory")
 	require.Equal(t, filepath.Join(dir, "photos"), fp.fp.CurrentDirectory)
 
 	require.Equal(t, ActionClose{}, fp.HandleMsg(tea.MouseClickMsg{Button: tea.MouseLeft}))
@@ -295,7 +295,7 @@ func TestFilePickerLongNamesKeepOneRow(t *testing.T) {
 		require.Equal(t, filepath.Join(dir, long), fp.fp.HighlightedPath())
 		lines = drawFits(t, fp, 100, 40)
 		x, y := filePickerAt(t, lines, "img01.png")
-		fp.HandleMsg(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+		clickRelease(fp, x, y)
 		require.Equal(t, filepath.Join(dir, "img01.png"), fp.fp.HighlightedPath())
 		fp.move(-1)
 	}

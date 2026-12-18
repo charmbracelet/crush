@@ -379,12 +379,8 @@ func (th *Theme) HandleMsg(msg tea.Msg) Action {
 			}
 		}
 	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
-		selected := th.list.Selected()
 		if k, ok := th.pointer.update(th.list, msg); ok {
 			return th.HandleMsg(k)
-		}
-		if th.list.Selected() != selected {
-			return th.previewAction()
 		}
 	}
 	return nil

@@ -239,39 +239,19 @@ func TestModelsMouseClickSelectsAndChoosesModel(t *testing.T) {
 			// The first two rows of a group hold the header and the
 			// group's first model.
 			clickPoint := image.Pt(m.pointer.rows.Min.X+1, m.pointer.rows.Min.Y+1)
-			action := m.HandleMsg(tea.MouseClickMsg(tea.Mouse{
-				X:      clickPoint.X,
-				Y:      clickPoint.Y,
-				Button: tea.MouseLeft,
-			}))
+			action := clickRelease(m, clickPoint.X, clickPoint.Y)
 
-			require.Nil(t, action, "a single click only selects")
-			selected, ok := m.list.SelectedItem().(*ModelItem)
-			require.True(t, ok)
-			require.Equal(t, "hyper:model-00", selected.ID())
-
-			// A quick second click on the same entry chooses it.
-			action = m.HandleMsg(tea.MouseClickMsg(tea.Mouse{
-				X:      clickPoint.X,
-				Y:      clickPoint.Y,
-				Button: tea.MouseLeft,
-			}))
 			selectAction, ok := action.(ActionSelectModel)
-			require.True(t, ok, "double click must select the model, got %T", action)
+			require.True(t, ok, "a click must choose the model, got %T", action)
 			require.Equal(t, "hyper", string(selectAction.Provider.ID))
 			require.Equal(t, "model-00", selectAction.Model.Model)
 
-			// Clicking another model must not choose it, only select.
+			// A click on another model chooses that one.
 			secondPoint := image.Pt(m.pointer.rows.Min.X+1, m.pointer.rows.Min.Y+2)
-			action = m.HandleMsg(tea.MouseClickMsg(tea.Mouse{
-				X:      secondPoint.X,
-				Y:      secondPoint.Y,
-				Button: tea.MouseLeft,
-			}))
-			require.Nil(t, action)
-			selected, ok = m.list.SelectedItem().(*ModelItem)
-			require.True(t, ok)
-			require.Equal(t, "hyper:model-01", selected.ID())
+			action = clickRelease(m, secondPoint.X, secondPoint.Y)
+			selectAction, ok = action.(ActionSelectModel)
+			require.True(t, ok, "a click must choose the model, got %T", action)
+			require.Equal(t, "model-01", selectAction.Model.Model)
 		})
 	}
 }

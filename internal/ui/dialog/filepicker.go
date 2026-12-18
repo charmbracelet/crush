@@ -181,18 +181,24 @@ func (f *FilePicker) HandleMsg(msg tea.Msg) Action {
 			return ActionClose{}
 		}
 	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
-		picked := f.picked
+		picked, dir := f.picked, f.fp.CurrentDirectory
 		k, ok := f.pointer.update(f.rows(), msg)
 		f.move(f.picked - picked)
-		if ok {
-			return f.HandleMsg(k)
+		if !ok {
+			if _, click := msg.(tea.MouseClickMsg); !click {
+				// Moving the pointer, and letting go of it off the row
+				// pressed, change nothing the file list or its preview show. The UI drops what motion
+				// returns, so a preview load scheduled here would never run.
+				return nil
+			}
+			break
 		}
-		if _, ok := msg.(tea.MouseClickMsg); !ok {
-			// Moving the pointer and letting go of it change nothing the
-			// file list or its preview show. The UI drops what motion
-			// returns, so a preview load scheduled here would never run.
-			return nil
+		action := f.HandleMsg(k)
+		// A click on a file that cannot be attached only highlights it.
+		if a, isCmd := action.(ActionCmd); isCmd && f.fp.CurrentDirectory == dir {
+			return ActionHighlight(a)
 		}
+		return action
 	case common.CoalescedWheelMsg:
 		if image.Pt(msg.Mouse.X, msg.Mouse.Y).In(f.pointer.box) {
 			f.move(int(msg.DeltaY))

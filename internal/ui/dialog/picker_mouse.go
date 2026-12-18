@@ -3,7 +3,6 @@ package dialog
 import (
 	"image"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -11,10 +10,6 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/list"
 	uv "github.com/charmbracelet/ultraviolet"
 )
-
-// pickerDoubleClickThreshold is how soon a second click on a row has to
-// follow the first to act on it.
-const pickerDoubleClickThreshold = 400 * time.Millisecond
 
 // pointerList is a list a picker pointer can light, select and scroll.
 type pointerList interface {
@@ -66,10 +61,10 @@ func (windowRow) Render(int) string { return "" }
 func (windowRow) Version() uint64   { return 0 }
 func (windowRow) SetFocused(bool)   {}
 
-// pickerPointer is the pointer over a picker: the row it lights, the
-// scrollbar it lights and drags, and the click a second one makes a double
-// click. A click outside the dialog stands for esc, and a double click on a
-// row for enter, so the picker acts on them as on its keys.
+// pickerPointer is the pointer over a picker: the row it lights and the
+// scrollbar it lights and drags. A click outside the dialog stands for esc,
+// and a click on a row for enter on it, so the picker acts on them as on
+// its keys.
 type pickerPointer struct {
 	x, y int             // The pointer on the screen.
 	box  image.Rectangle // The dialog on the screen.
@@ -77,8 +72,8 @@ type pickerPointer struct {
 	lit  int             // The list row drawn lit, counted from 1; 0 for none.
 	bar  common.ScrollBar
 
-	clicked   list.Item // The row the last click selected.
-	clickedAt time.Time
+	// pressed is the row a held press began on.
+	pressed common.ButtonPress
 
 	// scrolled is whether the pointer scrolled the list, which pickers that
 	// keep their selection in view on every draw then stop doing.
@@ -117,7 +112,14 @@ func (p *pickerPointer) update(l pointerList, msg tea.Msg) (tea.KeyPressMsg, boo
 		}
 	case tea.MouseReleaseMsg:
 		p.x, p.y = msg.X, msg.Y
-		p.bar.Release(msg.Button, p.onBar(l))
+		if p.bar.Release(msg.Button, p.onBar(l)) {
+			break
+		}
+		if idx := p.pressed.Release(msg.Button, p.itemAt(l)); idx >= 0 {
+			l.Focus()
+			l.SetSelected(idx)
+			return tea.KeyPressMsg{Code: tea.KeyEnter}, true
+		}
 	case common.CoalescedWheelMsg:
 		p.x, p.y = msg.Mouse.X, msg.Mouse.Y
 		if image.Pt(p.x, p.y).In(p.box) && !p.isOff() {
@@ -130,31 +132,20 @@ func (p *pickerPointer) update(l pointerList, msg tea.Msg) (tea.KeyPressMsg, boo
 
 // click handles a press of button at the pointer: outside the dialog it
 // stands for esc, on the scrollbar it grabs the thumb, and on a row it
-// selects it, or stands for enter when it repeats a click on the row.
+// holds the press, whose release over the row selects it and stands for
+// enter. The UI drops the second press of a double click, so that press
+// cannot act on what the first one opened.
 func (p *pickerPointer) click(l pointerList, button tea.MouseButton) (tea.KeyPressMsg, bool) {
 	switch {
 	case button != tea.MouseLeft:
 		return tea.KeyPressMsg{}, false
 	case !image.Pt(p.x, p.y).In(p.box):
-		p.clicked = nil
 		return tea.KeyPressMsg{Code: tea.KeyEscape}, true
 	case p.onBar(l):
 		p.scrollTo(l, p.bar.Press(p.y-p.rows.Min.Y, l.Offset(), l.TotalHeight(), l.Height()))
 		return tea.KeyPressMsg{}, false
 	}
-	idx := p.itemAt(l)
-	if idx < 0 {
-		p.clicked = nil
-		return tea.KeyPressMsg{}, false
-	}
-	item, now := l.ItemAt(idx), time.Now()
-	l.Focus()
-	l.SetSelected(idx)
-	if item == p.clicked && now.Sub(p.clickedAt) <= pickerDoubleClickThreshold {
-		p.clicked = nil
-		return tea.KeyPressMsg{Code: tea.KeyEnter}, true
-	}
-	p.clicked, p.clickedAt = item, now
+	p.pressed.Press(p.itemAt(l))
 	return tea.KeyPressMsg{}, false
 }
 

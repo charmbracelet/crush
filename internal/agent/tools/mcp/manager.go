@@ -102,13 +102,21 @@ func (mgr *Manager) subscribeFiltered(ctx context.Context, keep func(EventType) 
 	return out
 }
 
-// GetStates returns the current state of all MCP clients
+// GetStates returns the current state of all MCP clients. A nil Manager has
+// no servers, which callers read as an empty set.
 func (mgr *Manager) GetStates() map[string]ClientInfo {
+	if mgr == nil {
+		return nil
+	}
 	return mgr.states.Copy()
 }
 
-// GetState returns the state of a specific MCP client
+// GetState returns the state of a specific MCP client. A nil Manager has no
+// servers, so the lookup always misses.
 func (mgr *Manager) GetState(name string) (ClientInfo, bool) {
+	if mgr == nil {
+		return ClientInfo{}, false
+	}
 	return mgr.states.Get(name)
 }
 

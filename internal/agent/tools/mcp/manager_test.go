@@ -182,3 +182,16 @@ func TestConnect_TeardownMidConnectWins(t *testing.T) {
 		})
 	}
 }
+
+// A turn reads the server states through the app's Manager. When there is no
+// Manager the answer is "no servers", not a crash.
+func TestNilManagerReportsNoServers(t *testing.T) {
+	t.Parallel()
+
+	var mgr *Manager
+	require.Nil(t, mgr.GetStates())
+
+	info, ok := mgr.GetState("linear")
+	require.False(t, ok)
+	require.Equal(t, ClientInfo{}, info)
+}

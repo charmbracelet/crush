@@ -1,0 +1,285 @@
+package dialog
+
+import (
+	"fmt"
+	"image"
+	"image/color"
+	"testing"
+
+	"charm.land/bubbles/v2/key"
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/commands"
+	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/crush/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/stretchr/testify/require"
+)
+
+func sameRGB(a, b color.Color) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	ar, ag, ab, _ := a.RGBA()
+	br, bg, bb, _ := b.RGBA()
+	return ar == br && ag == bg && ab == bb
+}
+
+func TestPickerHoverLightsTheRowUnderThePointer(t *testing.T) {
+	t.Parallel()
+
+	d := newSessionMouseDialog(t, testSessions(3), "s00")
+	area := image.Rect(0, 0, 80, 30)
+	scr := uv.NewScreenBuffer(80, 30)
+	d.Draw(scr, area)
+	rows := d.pointer.rows
+
+	require.False(t, d.Hover(rows.Min.X+2, rows.Min.Y), "the selected row is drawn selected, not lit")
+	require.True(t, d.Hover(rows.Min.X+2, rows.Min.Y+1), "moving onto another row lights it")
+	d.Draw(scr, area)
+	require.False(t, d.Hover(rows.Min.X+5, rows.Min.Y+1), "moving along the lit row changes nothing")
+
+	hover := d.com.Styles.Dialog.HoverItem.GetBackground()
+	require.True(t, sameRGB(hover, scr.CellAt(rows.Min.X, rows.Min.Y+1).Style.Bg), "the lit row starts lit")
+	require.True(t, sameRGB(hover, scr.CellAt(rows.Min.X+d.list.Width()-1, rows.Min.Y+1).Style.Bg), "the lit row ends lit")
+	require.False(t, sameRGB(hover, scr.CellAt(rows.Min.X, rows.Min.Y+2).Style.Bg), "the other rows stay unlit")
+
+	require.True(t, d.Hover(0, 0), "leaving the dialog puts the row out")
+	d.Draw(scr, area)
+	require.False(t, sameRGB(hover, scr.CellAt(rows.Min.X, rows.Min.Y+1).Style.Bg))
+}
+
+func TestPickerScrollbarDrags(t *testing.T) {
+	t.Parallel()
+
+	d := newSessionMouseDialog(t, testSessions(40), "s00")
+	area := image.Rect(0, 0, 80, 30)
+	scr := uv.NewScreenBuffer(80, 30)
+	d.Draw(scr, area)
+	rows := d.pointer.rows
+	barX := rows.Min.X + d.list.Width()
+	require.Equal(t, styles.ScrollbarThumb, scr.CellAt(barX, rows.Min.Y).Content, "the bar is drawn right of the rows")
+	maxTop := d.list.TotalHeight() - d.list.Height()
+
+	require.True(t, d.Hover(barX, rows.Min.Y), "the bar lights up under the pointer")
+	d.Draw(scr, area)
+	require.Equal(t, styles.ScrollbarLit, scr.CellAt(barX, rows.Min.Y).Content)
+
+	require.Nil(t, d.HandleMsg(click(barX, rows.Min.Y, tea.MouseLeft)))
+	require.Zero(t, d.list.Offset(), "grabbing the thumb does not move it")
+	d.HandleMsg(tea.MouseMotionMsg{X: barX + 9, Y: rows.Max.Y - 1, Button: tea.MouseLeft})
+	require.Equal(t, maxTop, d.list.Offset(), "dragging the thumb down the track, even off the bar, scrolls")
+	d.HandleMsg(tea.MouseReleaseMsg{X: barX + 9, Y: rows.Max.Y - 1, Button: tea.MouseLeft})
+	require.False(t, d.pointer.bar.Dragging())
+	d.HandleMsg(tea.MouseMotionMsg{X: barX, Y: rows.Min.Y, Button: tea.MouseLeft})
+	require.Equal(t, maxTop, d.list.Offset(), "the release ends the drag")
+
+	d.Draw(scr, area)
+	require.Equal(t, maxTop, d.list.Offset(), "drawing keeps where the bar scrolled to")
+	require.Equal(t, "s00", d.selectedSessionItem().ID(), "the bar does not move the selection")
+
+	d.HandleMsg(click(barX, rows.Min.Y, tea.MouseLeft))
+	d.HandleMsg(tea.MouseReleaseMsg{X: barX, Y: rows.Min.Y, Button: tea.MouseLeft})
+	require.Zero(t, d.list.Offset(), "a press on the track brings the thumb there")
+}
+
+func TestPickerClickOutsideActsLikeEsc(t *testing.T) {
+	t.Parallel()
+
+	d := newSessionMouseDialog(t, testSessions(40), "s00")
+	area := image.Rect(0, 0, 80, 30)
+	scr := uv.NewScreenBuffer(80, 30)
+	d.Draw(scr, area)
+
+	d.HandleMsg(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
+	require.Equal(t, sessionsModeDeleting, d.sessionsMode)
+	d.Draw(scr, area)
+	rows := d.pointer.rows
+	require.False(t, d.Hover(rows.Min.X+2, rows.Min.Y+1), "rows do not light up while asking to confirm")
+	d.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: rows.Min.X + 2, Y: rows.Min.Y + 1}, DeltaY: 3})
+	require.Zero(t, d.list.Offset(), "the wheel does not scroll while asking to confirm")
+	require.Nil(t, d.HandleMsg(click(rows.Min.X+2, rows.Min.Y+1, tea.MouseLeft)))
+	require.Equal(t, "s00", d.selectedSessionItem().ID(), "rows do not take clicks while asking to confirm")
+
+	require.Nil(t, d.HandleMsg(click(0, 0, tea.MouseLeft)))
+	require.Equal(t, sessionsModeNormal, d.sessionsMode, "a click outside cancels like esc")
+	require.IsType(t, ActionClose{}, d.HandleMsg(click(0, 0, tea.MouseLeft)), "a click outside closes like esc")
+}
+
+func TestThemeClickPreviewsAndDoubleClickSwitches(t *testing.T) {
+	t.Parallel()
+
+	th := NewTheme(newPickerTestCommon())
+	area := image.Rect(0, 0, 100, 30)
+	th.Draw(uv.NewScreenBuffer(100, 30), area)
+	rows := th.pointer.rows
+
+	var at image.Point
+	var name string
+	for y := rows.Min.Y; y < rows.Max.Y && name == ""; y++ {
+		idx, _ := th.list.ItemIndexAtPosition(0, y-rows.Min.Y)
+		if item, ok := th.list.ItemAt(idx).(*ThemeItem); ok && idx != th.list.Selected() && item.name != newThemeItemName {
+			at, name = image.Pt(rows.Min.X+2, y), item.name
+		}
+	}
+	require.NotEmpty(t, name, "a theme other than the selected one is shown")
+
+	action := th.HandleMsg(click(at.X, at.Y, tea.MouseLeft))
+	require.Equal(t, ActionPreviewTheme{Theme: name}, action, "a click previews the theme")
+	require.False(t, Activates(action), "a preview leaves the second click of a double click to the dialog")
+	require.Equal(t, ActionSwitchTheme{Theme: name}, th.HandleMsg(click(at.X, at.Y, tea.MouseLeft)),
+		"a double click picks the theme like enter")
+}
+
+func TestPickerWheelOutlastsKeepingTheSelectionInView(t *testing.T) {
+	t.Parallel()
+
+	th := NewTheme(newPickerTestCommon())
+	area := image.Rect(0, 0, 100, 12)
+	scr := uv.NewScreenBuffer(100, 12)
+	th.list.SetSelected(th.list.Len() - 1)
+	th.Draw(scr, area)
+	require.True(t, th.list.SelectedItemInView())
+	rows := th.pointer.rows
+
+	th.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: rows.Min.X + 2, Y: rows.Min.Y}, DeltaY: float64(-th.list.Offset())})
+	require.Zero(t, th.list.Offset())
+	require.False(t, th.list.SelectedItemInView(), "the wheel scrolled the selection out of view")
+	th.Draw(scr, area)
+	require.Zero(t, th.list.Offset(), "drawing keeps where the wheel scrolled to")
+}
+
+// BenchmarkPickerPointerMotion is the pointer moving over the rows of a
+// picker with no button down: each report that lights another row redraws
+// the dialog.
+func BenchmarkPickerPointerMotion(b *testing.B) {
+	d := newSessionMouseDialog(b, testSessions(100), "s00")
+	area := image.Rect(0, 0, 80, 30)
+	scr := uv.NewScreenBuffer(80, 30)
+	d.Draw(scr, area)
+	rows := d.pointer.rows
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		if d.Hover(rows.Min.X+2+i%7, rows.Min.Y+i%rows.Dy()) {
+			d.Draw(scr, area)
+		}
+	}
+}
+
+func TestToggleDialogPointer(t *testing.T) {
+	t.Parallel()
+
+	var items []MCPToggleItem
+	for i := range 20 {
+		items = append(items, MCPToggleItem{Name: fmt.Sprintf("server-%02d", i), Status: "connected"})
+	}
+	d := newMCPTogglesForTest(items)
+	// Short enough that the rows shrink to fit, as drawing then keeps the
+	// cursor in view unless the pointer scrolled.
+	area := image.Rect(0, 0, 100, 14)
+	scr := uv.NewScreenBuffer(100, 14)
+	d.Draw(scr, area)
+	rows := d.pointer.rows
+	require.Less(t, d.rows.height, maxVisibleToggleRows)
+	require.Contains(t, scr.Line(rows.Min.Y).String(), "server-00", "the rows start where the pointer looks for them")
+
+	require.True(t, d.Hover(rows.Min.X+2, rows.Min.Y+1), "moving onto a row lights it")
+	d.Draw(scr, area)
+	hover := d.com.Styles.Dialog.HoverItem.GetBackground()
+	require.True(t, sameRGB(hover, scr.CellAt(rows.Min.X, rows.Min.Y+1).Style.Bg))
+
+	require.Nil(t, d.HandleMsg(click(rows.Min.X+2, rows.Min.Y+1, tea.MouseLeft)), "a click selects the row")
+	require.Equal(t, 1, d.cursor)
+	toggled, ok := d.HandleMsg(click(rows.Min.X+2, rows.Min.Y+1, tea.MouseLeft)).(ActionToggleMCP)
+	require.True(t, ok, "a double click toggles it")
+	require.Equal(t, "server-01", toggled.Name)
+
+	d.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: rows.Min.X + 2, Y: rows.Min.Y}, DeltaY: 3})
+	require.Equal(t, 3, d.offset)
+	d.Draw(scr, area)
+	require.Contains(t, scr.Line(rows.Min.Y).String(), "server-03", "drawing keeps where the wheel scrolled to")
+
+	barX := rows.Min.X + d.rows.width
+	require.Equal(t, styles.ScrollbarTrack, scr.CellAt(barX, rows.Max.Y-1).Content, "the bar is drawn where the pointer grabs it")
+	d.HandleMsg(click(barX, rows.Max.Y-1, tea.MouseLeft))
+	d.HandleMsg(tea.MouseReleaseMsg{X: barX, Y: rows.Max.Y - 1, Button: tea.MouseLeft})
+	require.Equal(t, len(items)-d.rows.height, d.offset, "a press at the end of the track scrolls to the end")
+
+	global := d.radios.spans[MCPToggleScopeGlobal]
+	require.Equal(t, "G", scr.CellAt(global.Min.X+2, global.Min.Y).Content, "the Global radio is where the pointer looks for it")
+	require.True(t, d.Hover(global.Min.X, global.Min.Y), "the radio a click would switch to lights up")
+	require.Nil(t, d.HandleMsg(click(global.Min.X, global.Min.Y, tea.MouseLeft)))
+	require.Equal(t, MCPToggleScopeGlobal, d.Scope())
+
+	require.IsType(t, ActionClose{}, d.HandleMsg(click(0, 0, tea.MouseLeft)), "a click outside closes the dialog")
+}
+
+func TestTitleRadiosPointer(t *testing.T) {
+	t.Parallel()
+
+	area := image.Rect(0, 0, 100, 30)
+	scr := uv.NewScreenBuffer(100, 30)
+	hover := newPickerTestCommon().Styles.Dialog.HoverItem.GetBackground()
+
+	c, err := NewCommands(newPickerTestCommon(), "", false, false, false, false,
+		[]commands.CustomCommand{{ID: "user:hi", Name: "hi"}},
+		[]commands.MCPPrompt{{ID: "docs:search", Title: "search", PromptID: "search", ClientID: "docs"}})
+	require.NoError(t, err)
+	c.Draw(scr, area)
+	require.Len(t, c.radios.spans, 3, "system, user and MCP radios")
+	system, mcp := c.radios.spans[0], c.radios.spans[2]
+	require.Equal(t, "M", scr.CellAt(mcp.Min.X+3, mcp.Min.Y).Content, "the MCP radio is where the pointer looks for it")
+	require.False(t, c.Hover(system.Min.X, system.Min.Y), "the picked radio does not light up")
+	require.True(t, c.Hover(mcp.Min.X, mcp.Min.Y), "the radio a click would pick lights up")
+	c.Draw(scr, area)
+	require.True(t, sameRGB(hover, scr.CellAt(mcp.Max.X-1, mcp.Min.Y).Style.Bg))
+	require.Nil(t, c.HandleMsg(click(mcp.Min.X, mcp.Min.Y, tea.MouseLeft)))
+	require.Equal(t, MCPPrompts, c.selected, "a click picks it")
+	require.Len(t, c.list.FilteredItems(), 1, "and lists its commands")
+	c.Draw(scr, area)
+	require.False(t, sameRGB(hover, scr.CellAt(mcp.Max.X-1, mcp.Min.Y).Style.Bg), "picked, it is no longer lit")
+
+	m := newModelsTestDialog(t, false)
+	m.keyMap.Tab = key.NewBinding(key.WithKeys("tab"))
+	m.Draw(scr, area)
+	require.Len(t, m.radios.spans, 2, "large and small radios")
+	small := m.radios.spans[ModelTypeSmall]
+	require.Equal(t, "S", scr.CellAt(small.Min.X+3, small.Min.Y).Content, "the Small radio is where the pointer looks for it")
+	require.True(t, m.Hover(small.Min.X, small.Min.Y), "the radio a click would pick lights up")
+	require.Nil(t, m.HandleMsg(click(small.Min.X, small.Min.Y, tea.MouseLeft)))
+	require.Equal(t, ModelTypeSmall, m.modelType, "a click picks it")
+	m.Draw(scr, area)
+	require.Nil(t, m.HandleMsg(click(small.Min.X, small.Min.Y, tea.MouseLeft)))
+	require.Equal(t, ModelTypeSmall, m.modelType, "a click on the picked radio keeps it")
+
+	m = newModelsTestDialog(t, true)
+	m.Draw(scr, area)
+	require.Empty(t, m.radios.spans, "onboarding has no radios to pick")
+}
+
+func TestThemeEditorPointer(t *testing.T) {
+	t.Parallel()
+
+	ed := NewThemeEditor(newPickerTestCommon(), "charmtone-panther")
+	area := image.Rect(0, 0, 100, 30)
+	scr := uv.NewScreenBuffer(100, 30)
+	ed.Draw(scr, area)
+	rows := ed.pointer.rows
+	require.Contains(t, scr.Line(rows.Min.Y).String(), ed.slots[0].name, "the slots start where the pointer looks for them")
+
+	require.True(t, ed.Hover(rows.Min.X+2, rows.Min.Y+2), "moving onto a slot lights it")
+	preview, ok := ed.HandleMsg(click(rows.Min.X+2, rows.Min.Y+2, tea.MouseLeft)).(ActionPreviewThemePalette)
+	require.True(t, ok, "a click selects the slot")
+	require.Equal(t, 2, ed.index)
+	require.Equal(t, ed.slots[2].get(preview.Palette), ed.input.Value(), "the input edits the clicked slot")
+	require.Nil(t, ed.HandleMsg(click(rows.Min.X+2, rows.Min.Y+2, tea.MouseLeft)), "a double click does not save")
+	require.Nil(t, ed.HandleMsg(click(0, 0, tea.MouseLeft)), "a click outside does not drop the edits")
+
+	ed.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: rows.Min.X + 2, Y: rows.Min.Y}, DeltaY: 5})
+	require.Equal(t, 5, ed.scroll)
+	require.Nil(t, ed.Draw(scr, area), "no cursor while the slot it edits is scrolled away")
+	require.Equal(t, 5, ed.scroll, "drawing keeps where the wheel scrolled to")
+
+	ed.HandleMsg(tea.KeyPressMsg{Code: 'f', Text: "f"})
+	require.NotNil(t, ed.Draw(scr, area), "typing brings the slot back into view")
+	require.Equal(t, ed.index, ed.scroll)
+}

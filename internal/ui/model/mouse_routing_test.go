@@ -1,14 +1,21 @@
 package model
 
 import (
+	"fmt"
 	"image"
+	"strconv"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/crush/internal/ui/completions"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
@@ -137,4 +144,181 @@ func TestDialogEndsConversationDragBeneathIt(t *testing.T) {
 	u.dialog.CloseFrontDialog()
 	u.Update(tea.MouseMotionMsg{X: 20, Y: 6})
 	require.False(t, u.chat.HasHighlight(), "the dialog ended the drag that began beneath it")
+}
+
+// The scrollbar of an inline question drags with the left button only.
+func TestInlineQuestionScrollbarDragsWithLeftButton(t *testing.T) {
+	t.Parallel()
+	var choices []question.Choice
+	for i := range 30 {
+		id := strconv.Itoa(i)
+		choices = append(choices, question.Choice{ID: id, Label: "Choice " + id})
+	}
+	for _, button := range []tea.MouseButton{tea.MouseLeft, tea.MouseRight} {
+		t.Run(button.String(), func(t *testing.T) {
+			t.Parallel()
+			u := newFrameTestUI(t)
+			u.activeInline = dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+				ID: "pick", Type: question.TypeSingleChoice, Text: "Pick", Choices: choices,
+			}}})
+			u.focusActiveInline(uiFocusEditor)
+			u.updateLayoutAndSize()
+
+			// The bar is the rightmost column of bar glyphs in the editor.
+			lines := strings.Split(ansi.Strip(u.View().Content), "\n")
+			bar := image.Pt(-1, -1)
+			for y := u.layout.editor.Min.Y; y < u.layout.editor.Max.Y; y++ {
+				for x, r := range []rune(lines[y]) {
+					if (string(r) == styles.ScrollbarThumb || string(r) == styles.ScrollbarTrack) && x >= bar.X {
+						bar = image.Pt(x, y)
+					}
+				}
+			}
+			require.GreaterOrEqual(t, bar.X, 0, "the question overflows")
+			require.NotContains(t, lines[bar.Y], "Choice 29")
+
+			u.Update(tea.MouseClickMsg{X: bar.X, Y: bar.Y, Button: button})
+			u.Update(tea.MouseMotionMsg{X: bar.X, Y: bar.Y, Button: button})
+			u.Update(tea.MouseReleaseMsg{X: bar.X, Y: bar.Y, Button: button})
+			require.Equal(t, button == tea.MouseLeft, strings.Contains(u.View().Content, "Choice 29"),
+				"a press at the end of the track scrolls to the end")
+		})
+	}
+}
+
+func TestCompletionPopupTakesThePointer(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}}
+	u.focus = uiFocusEditor
+	u.completions = completions.New(u.com.Styles.Completions.Normal, u.com.Styles.Completions.Focused, u.com.Styles.Completions.Match)
+	files := make([]completions.FileCompletionValue, 30)
+	for i := range files {
+		files[i] = completions.FileCompletionValue{Path: fmt.Sprintf("file%02d.go", i)}
+	}
+	u.completions.SetItems(files, nil)
+	u.textarea.SetValue("@")
+	u.textarea.MoveToEnd()
+	u.completionsOpen, u.completionsStartIndex = true, 0
+	u.completionsPositionStart = image.Pt(5, 15)
+	row := func(y int) string { return strings.Split(ansi.Strip(u.View().Content), "\n")[y] }
+	rect, ok := u.completionsRect()
+	require.True(t, ok)
+	require.Contains(t, row(rect.Max.Y-1), "file00.go", "the best match is at the bottom")
+	require.Contains(t, row(rect.Min.Y), "file09.go")
+
+	chatOffset := u.chat.list.Offset()
+	u.Update(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: rect.Min.X + 1, Y: rect.Min.Y}, DeltaY: -1})
+	require.NotContains(t, row(rect.Min.Y), "file09.go", "the wheel scrolls the popup under the pointer")
+	require.Equal(t, chatOffset, u.chat.list.Offset(), "and not the chat beneath it")
+
+	bar := rect.Max.X - 1
+	u.Update(tea.MouseClickMsg{X: bar, Y: rect.Min.Y, Button: tea.MouseLeft})
+	require.Contains(t, row(rect.Min.Y), "file29.go", "a press at the top of the track shows the top")
+	u.Update(tea.MouseMotionMsg{X: bar, Y: rect.Max.Y - 1, Button: tea.MouseLeft})
+	u.Update(tea.MouseReleaseMsg{X: bar, Y: rect.Max.Y - 1, Button: tea.MouseLeft})
+	require.Contains(t, row(rect.Max.Y-1), "file00.go", "dragging the thumb down scrolls back")
+	require.True(t, u.completionsOpen, "the scrollbar picks nothing")
+
+	u.Update(tea.MouseClickMsg{X: rect.Min.X + 1, Y: rect.Min.Y + 2, Button: tea.MouseLeft})
+	require.False(t, u.completionsOpen, "a click on an item picks it")
+	require.Equal(t, "file07.go", strings.TrimSpace(u.textarea.Value()))
+}
+
+func TestPillsTakeThePointer(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}}
+	u.session = &session.Session{ID: "s1", Todos: []session.Todo{{Content: "Refactor", Status: session.TodoStatusPending}}}
+	u.promptQueue.SetFetched([]string{"next"})
+	u.updateLayoutAndSize()
+	// The pills move up as the list below them opens, so each click finds
+	// its target anew.
+	click := func(text string, dx int) {
+		at := findPainted(t, u.View().Content, text)
+		u.Update(tea.MouseClickMsg{X: at.X + dx, Y: at.Y, Button: tea.MouseLeft})
+		u.Update(tea.MouseReleaseMsg{X: at.X + dx, Y: at.Y, Button: tea.MouseLeft})
+	}
+
+	frame := u.View().Content
+	hint := findPainted(t, frame, "ctrl+t")
+	u.Update(tea.MouseMotionMsg{X: hint.X, Y: hint.Y})
+	require.Equal(t, pillToggle, u.pillHover)
+	require.NotEqual(t, frame, u.View().Content, "the hint lights under the pointer")
+	todo := findPainted(t, frame, "To-Do")
+	u.Update(tea.MouseMotionMsg{X: todo.X, Y: todo.Y - 1})
+	require.Equal(t, pillTodos, u.pillHover, "the border is part of the pill")
+	u.Update(tea.MouseMotionMsg{X: 0, Y: 0})
+	require.Equal(t, pillNone, u.pillHover)
+
+	click("To-Do", 0)
+	require.True(t, u.pillsExpanded, "a pill opens its list")
+	require.Equal(t, pillSectionTodos, u.effectiveFocusedSection())
+	click("Queued", 0)
+	require.True(t, u.pillsExpanded)
+	require.Equal(t, pillSectionQueue, u.effectiveFocusedSection(), "another pill shows its list instead")
+	click("Queued", 1)
+	require.False(t, u.pillsExpanded, "the pill whose list is shown closes it")
+	click("ctrl+t", 0)
+	require.True(t, u.pillsExpanded, "the hint opens the list")
+	click("ctrl+t", 1)
+	require.False(t, u.pillsExpanded, "and closes it")
+}
+
+func TestInitializeButtonsTakeThePointer(t *testing.T) {
+	t.Parallel()
+	for i, button := range []string{"Yep!", "Nope"} {
+		t.Run(button, func(t *testing.T) {
+			t.Parallel()
+			u := newFrameTestUI(t)
+			u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{InitializeAs: "AGENTS.md", TUI: &config.TUIOptions{}}}}
+			u.header = newHeader(u.com)
+			u.state = uiInitialize
+			u.updateLayoutAndSize()
+
+			frame := u.View().Content
+			at := findPainted(t, frame, button)
+			require.Equal(t, i, u.initButtonAt(at.X, at.Y))
+			u.Update(tea.MouseMotionMsg{X: at.X, Y: at.Y})
+			require.NotEqual(t, frame, u.View().Content, "the button lights under the pointer")
+			_, cmd := u.Update(tea.MouseClickMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
+			require.NotNil(t, cmd, "a click answers the prompt")
+			if button == "Nope" {
+				require.Equal(t, uiLanding, u.state)
+			}
+		})
+	}
+}
+
+func TestDetailsHintAndPanelTakeThePointer(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}}
+	u.header = newHeader(u.com)
+	u.forceCompactMode = true
+	u.session = &session.Session{ID: "s1", Title: "Mouse"}
+	u.updateLayoutAndSize()
+
+	frame := u.View().Content
+	hint := findPainted(t, frame, "ctrl+d open")
+	u.Update(tea.MouseMotionMsg{X: hint.X, Y: hint.Y})
+	require.True(t, u.detailsHintLit)
+	require.NotEqual(t, frame, u.View().Content, "the hint lights under the pointer")
+
+	u.Update(tea.MouseClickMsg{X: hint.X, Y: hint.Y, Button: tea.MouseLeft})
+	require.True(t, u.detailsOpen, "the hint opens the details")
+	require.Equal(t, hint, findPainted(t, u.View().Content, "ctrl+d close"))
+	panel := u.detailsPanel
+	require.False(t, panel.Empty())
+
+	u.focus = uiFocusEditor
+	u.Update(tea.MouseClickMsg{X: panel.Min.X + 2, Y: panel.Max.Y - 1, Button: tea.MouseLeft})
+	require.True(t, u.detailsOpen, "a click on the panel keeps it open")
+	require.Equal(t, uiFocusEditor, u.focus, "and reaches nothing beneath")
+	offset := u.chat.list.Offset()
+	u.Update(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: panel.Min.X + 2, Y: panel.Min.Y + 1}, DeltaY: -3})
+	require.Equal(t, offset, u.chat.list.Offset(), "nor does the wheel")
+
+	u.Update(tea.MouseClickMsg{X: panel.Min.X + 2, Y: panel.Max.Y + 1, Button: tea.MouseLeft})
+	require.False(t, u.detailsOpen, "a click elsewhere closes it")
 }

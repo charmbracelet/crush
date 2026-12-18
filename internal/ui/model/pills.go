@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"image"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -31,6 +32,52 @@ const (
 	pillSectionQueue
 )
 
+// pillTarget is what the pointer is on in the pills row: a pill, or the
+// ctrl+t hint beside them.
+type pillTarget int
+
+const (
+	pillNone pillTarget = iota
+	pillTodos
+	pillQueue
+	pillToggle
+	pillTargets
+)
+
+// pillAt returns what of the pills row is at x, y of the screen.
+func (m *UI) pillAt(x, y int) pillTarget {
+	if m.state != uiChat {
+		return pillNone
+	}
+	p := image.Pt(x, y).Sub(m.layout.pills.Min)
+	for target, area := range m.pillAreas {
+		if p.In(area) {
+			return pillTarget(target)
+		}
+	}
+	return pillNone
+}
+
+// clickPill acts on a click on target: the ctrl+t hint opens or closes the
+// list below the pills, and a pill shows its list there, or closes it when
+// it is the one shown.
+func (m *UI) clickPill(target pillTarget) {
+	section := pillSectionTodos
+	if target == pillQueue {
+		section = pillSectionQueue
+	}
+	if target == pillToggle || m.pillsExpanded && m.effectiveFocusedSection() == section {
+		_ = m.togglePillsExpanded()
+		return
+	}
+	m.pillsExpanded = true
+	m.focusedPillSection = section
+	m.updateLayoutAndSize()
+	if m.chat.Follow() {
+		m.chat.ScrollToBottom()
+	}
+}
+
 // hasIncompleteTodos returns true if there are any non-completed todos.
 func hasIncompleteTodos(todos []session.Todo) bool {
 	return session.HasIncompleteTodos(todos)
@@ -48,8 +95,9 @@ func hasInProgressTodo(todos []session.Todo) bool {
 
 // queuePill renders the queue count pill with gradient triangles. Pills always
 // render with a border; focus within the expanded panel is conveyed by the list
-// shown below the pills, not by hiding a pill's border.
-func queuePill(queue int, t *styles.Styles) string {
+// shown below the pills, not by hiding a pill's border. A lit pill is under
+// the pointer.
+func queuePill(queue int, lit bool, t *styles.Styles) string {
 	if queue <= 0 {
 		return ""
 	}
@@ -60,13 +108,22 @@ func queuePill(queue int, t *styles.Styles) string {
 
 	text := t.Pills.QueueLabel.Render(fmt.Sprintf("%d Queued", queue))
 	content := fmt.Sprintf("%s %s", strings.Join(triangles, ""), text)
-	return t.Pills.Focused.Render(content)
+	return pillFrame(lit, t).Render(content)
+}
+
+// pillFrame is the frame of a pill, lit while it is under the pointer.
+func pillFrame(lit bool, t *styles.Styles) lipgloss.Style {
+	if lit {
+		return t.Pills.Hovered
+	}
+	return t.Pills.Focused
 }
 
 // todoPill renders the todo progress pill with optional spinner and task name.
 // maxWidth bounds the whole pill, frame included, so the task text shrinks
-// (or drops) before it pushes the ctrl+t hint off the row.
-func todoPill(todos []session.Todo, spinnerView string, panelFocused bool, t *styles.Styles, maxWidth int) string {
+// (or drops) before it pushes the ctrl+t hint off the row. A lit pill is
+// under the pointer.
+func todoPill(todos []session.Todo, spinnerView string, panelFocused, lit bool, t *styles.Styles, maxWidth int) string {
 	if !hasIncompleteTodos(todos) {
 		return ""
 	}
@@ -109,7 +166,7 @@ func todoPill(todos []session.Todo, spinnerView string, panelFocused bool, t *st
 		content = fmt.Sprintf("%s %s", label, progress)
 	}
 
-	return t.Pills.Focused.Render(content)
+	return pillFrame(lit, t).Render(content)
 }
 
 // compactionPill renders an in-flight compaction in the todo pill's shape. The
@@ -378,6 +435,7 @@ func (m *UI) todoSpinnerVisible() bool {
 // renderPills renders the pills panel and stores it in m.pillsView.
 func (m *UI) renderPills() {
 	m.pillsView = ""
+	m.pillAreas = [pillTargets]image.Rectangle{}
 	if !m.hasSession() {
 		return
 	}
@@ -427,22 +485,37 @@ func (m *UI) renderPills() {
 	if m.pillsExpanded {
 		helpDesc = "close"
 	}
-	helpKey := t.Pills.HelpKey.Render(keyhint.Label("ctrl+t"))
-	helpText := t.Pills.HelpText.Render(helpDesc)
-	helpHint := lipgloss.JoinHorizontal(lipgloss.Center, helpKey, " ", helpText)
+	helpHint := t.Pills.HelpKey.Render(keyhint.Label("ctrl+t")) + " " + t.Pills.HelpText.Render(helpDesc)
+	if m.pillHover == pillToggle {
+		helpHint = t.Pills.HelpHover.Render(keyhint.Label("ctrl+t") + " " + helpDesc)
+	}
 
 	var queue string
 	if hasQueue {
-		queue = queuePill(m.promptQueue.Shown(), t)
+		queue = queuePill(m.promptQueue.Shown(), m.pillHover == pillQueue, t)
 	}
 
+	// The pills sit side by side, the hint centered beside them; their
+	// areas are kept for the pointer.
 	var pills []string
+	x := paddingLeft
+	place := func(target pillTarget, pill string) {
+		pills = append(pills, pill)
+		w := lipgloss.Width(pill)
+		m.pillAreas[target] = image.Rect(x, 0, x+w, pillHeightWithBorder)
+		x += w
+	}
 	if hasIncomplete {
 		todoWidth := contentWidth - lipgloss.Width(queue) - lipgloss.Width(helpHint) - 1
-		pills = append(pills, todoPill(m.session.Todos, inProgressIcon, m.pillsExpanded, t, todoWidth))
+		place(pillTodos, todoPill(m.session.Todos, inProgressIcon, m.pillsExpanded, m.pillHover == pillTodos, t, todoWidth))
 	}
 	if hasQueue {
-		pills = append(pills, queue)
+		place(pillQueue, queue)
+	}
+	x++
+	m.pillAreas[pillToggle] = image.Rect(x, 1, x+lipgloss.Width(helpHint), 2)
+	for target := range m.pillAreas {
+		m.pillAreas[target] = m.pillAreas[target].Intersect(image.Rect(0, 0, width, pillHeightWithBorder))
 	}
 
 	var expandedList string

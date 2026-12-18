@@ -2,6 +2,8 @@ package dialog
 
 import (
 	"image"
+	"image/color"
+	"strconv"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -125,5 +127,107 @@ func TestQuestionTabSnapshotsActiveNote(t *testing.T) {
 		done, _ := f.HandleKey(enterKey)
 		require.True(t, done, tabs)
 		require.Equal(t, "Keep this draft", answers[0].Notes[question.QuestionNoteKey], tabs)
+	}
+}
+
+// An inactive tab lights its frame under the pointer, and the active tab
+// keeps its own.
+func TestQuestionTabLightsUnderPointer(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	f := NewQuestionForm(&sty, question.Request{Questions: []question.Question{
+		{ID: "a", Label: "Alpha", Type: question.TypeYesNo, Text: "First?"},
+		{ID: "b", Label: "Beta", Type: question.TypeYesNo, Text: "Second?"},
+	}})
+	f.SetFocused(true)
+	area := image.Rect(5, 3, 65, 25)
+	alpha := paintedTextPoint(t, drawScreen(f, area), "Alpha")
+	beta := paintedTextPoint(t, drawScreen(f, area), "Beta")
+	frame := func(label image.Point) color.Color {
+		return drawScreen(f, area).CellAt(label.X, label.Y-1).Style.Fg
+	}
+	lit := sty.Tab.HoveredBorder.Top.Fg
+
+	require.Equal(t, sty.Tab.InactiveBorder.Top.Fg, frame(beta))
+	f.SetHover(beta.X, beta.Y)
+	require.Equal(t, lit, frame(beta), "the tab under the pointer lights up")
+	f.SetHover(alpha.X, alpha.Y)
+	require.NotEqual(t, lit, frame(beta), "leaving the tab puts it out")
+	require.NotEqual(t, lit, frame(alpha), "the active tab keeps its frame")
+}
+
+// The scrollbar of a question that overflows lights up under the pointer
+// and drags its content, on a choice list, a free text and the confirm tab.
+func TestQuestionScrollbarsDrag(t *testing.T) {
+	t.Parallel()
+	var choices []question.Choice
+	var many []question.Question
+	for i := range 30 {
+		id := strconv.Itoa(i)
+		choices = append(choices, question.Choice{ID: id, Label: "Choice " + id})
+		many = append(many, question.Question{ID: id, Type: question.TypeFreeText, Text: "Question " + id})
+	}
+	area := image.Rect(5, 3, 65, 18)
+	for name, test := range map[string]struct {
+		batch question.Request
+		area  image.Rectangle
+		setup func(f *QuestionForm)
+	}{
+		"choices": {area: area, batch: question.Request{Questions: []question.Question{{
+			ID: "q", Type: question.TypeSingleChoice, Text: "Pick", Choices: choices,
+		}}}},
+		// The answer box scrolls itself; the question around it scrolls
+		// only when the box does not fit.
+		"free text": {area: image.Rect(5, 3, 65, 7), batch: question.Request{Questions: []question.Question{{
+			ID: "q", Type: question.TypeFreeText, Text: "Write", Description: "Some words.",
+		}}}},
+		"confirm": {
+			area:  area,
+			batch: question.Request{Questions: many},
+			setup: func(f *QuestionForm) { f.switchTab(len(f.labels) - 1) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			sty := styles.CharmtonePantera()
+			f := NewQuestionForm(&sty, test.batch)
+			f.SetFocused(true)
+			if test.setup != nil {
+				test.setup(f)
+			}
+			area := test.area
+			scr := drawScreen(f, area)
+			s, ok := f.activeBar()
+			require.True(t, ok)
+			bar, _, total := s.scrollBar()
+			at := bar.area
+			require.False(t, at.Empty(), "the question overflows")
+			thumb := 0
+			for y := at.Min.Y; y < at.Max.Y; y++ {
+				if scr.CellAt(at.Min.X, y).Content == styles.ScrollbarThumb {
+					thumb++
+				}
+			}
+			require.Positive(t, thumb, "the bar is drawn where the pointer grabs it")
+
+			f.SetHover(at.Min.X, at.Min.Y)
+			require.True(t, bar.Hovered(), "the bar lights up under the pointer")
+			require.False(t, f.HandleMouseDown(at.Min.X-1, at.Min.Y), "a press beside the bar leaves it")
+
+			require.True(t, f.HandleMouseDown(at.Min.X, at.Max.Y-1))
+			handled, _ := f.HandleMouseRelease(at.Min.X, at.Max.Y-1)
+			require.True(t, handled)
+			drawScreen(f, area)
+			_, top, _ := s.scrollBar()
+			require.Equal(t, total-at.Dy(), top, "a press at the end of the track scrolls to the end")
+
+			require.True(t, f.HandleMouseDown(at.Min.X, at.Max.Y-1))
+			require.True(t, f.HandleMouseDrag(at.Min.X, at.Min.Y))
+			drawScreen(f, area)
+			_, top, _ = s.scrollBar()
+			require.Zero(t, top, "dragging the thumb to the top scrolls to the top")
+			f.SetHover(at.Min.X-1, at.Min.Y)
+			require.False(t, f.HandleMouseDrag(at.Min.X, at.Max.Y-1), "moving without the button ended the drag")
+		})
 	}
 }

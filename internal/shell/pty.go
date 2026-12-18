@@ -151,6 +151,11 @@ type InteractiveSession struct {
 	// (a full-screen TUI is running).
 	altScreen atomic.Bool
 
+	// motionMode is the mouse reporting mode the child set that reports the
+	// pointer moving: 1002 with a button down, 1003 always, 0 never. The
+	// emulator reports motion in any mouse mode, so the session keeps it.
+	motionMode atomic.Int32
+
 	// lastBell is when the child last rang the terminal bell, zero never.
 	lastBell atomic.Int64
 
@@ -481,6 +486,8 @@ func NewInteractiveSession(opts InteractiveSessionOptions) (*InteractiveSession,
 		WorkingDirectory: session.setWorkingDir,
 		AltScreen:        session.setAltScreen,
 		Bell:             session.ringBell,
+		EnableMode:       func(mode ansi.Mode) { session.setMouseMode(mode, true) },
+		DisableMode:      func(mode ansi.Mode) { session.setMouseMode(mode, false) },
 	})
 	registerOscHandlers(session)
 
@@ -935,6 +942,33 @@ func (s *InteractiveSession) setAltScreen(on bool) {
 	if s.altScreen.Swap(on) != on {
 		s.signalDirty()
 	}
+}
+
+// setMouseMode follows the child setting or resetting a mouse reporting
+// mode. As in xterm, there is one at a time: setting one replaces another.
+func (s *InteractiveSession) setMouseMode(mode ansi.Mode, on bool) {
+	switch mode {
+	case ansi.ModeMouseX10, ansi.ModeMouseNormal, ansi.ModeMouseHighlight:
+		s.motionMode.Store(0)
+	case ansi.ModeMouseButtonEvent, ansi.ModeMouseAnyEvent:
+		var motion int32
+		if on {
+			motion = int32(mode.Mode())
+		}
+		s.motionMode.Store(motion)
+	}
+}
+
+// WantsMotion reports whether the child asked to hear of the pointer moving,
+// with a button down or, when button is false, with none.
+func (s *InteractiveSession) WantsMotion(button bool) bool {
+	switch s.motionMode.Load() {
+	case int32(ansi.ModeMouseAnyEvent):
+		return true
+	case int32(ansi.ModeMouseButtonEvent):
+		return button
+	}
+	return false
 }
 
 // ringBell records a terminal bell and repaints so the UI can surface it.

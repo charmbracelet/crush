@@ -91,15 +91,16 @@ func (m *UI) initializeView() string {
 	hint := s.Content.Render("You can also initialize anytime via ") + s.Accent.Render(keyhint.Label("ctrl+p")) + s.Content.Render(".")
 	prompt := s.Content.Render("Would you like to initialize now?")
 
-	buttons := common.ButtonGroup(m.com.Styles, []common.ButtonOpts{
-		{Text: "Yep!", Selected: m.onboarding.yesInitializeSelected},
-		{Text: "Nope", Selected: !m.onboarding.yesInitializeSelected},
-	}, " ")
+	opts := []common.ButtonOpts{
+		{Text: "Yep!", Selected: m.onboarding.yesInitializeSelected, Hovered: m.onboarding.hovered == 1},
+		{Text: "Nope", Selected: !m.onboarding.yesInitializeSelected, Hovered: m.onboarding.hovered == 2},
+	}
+	buttons := common.ButtonGroup(m.com.Styles, opts, " ")
 
 	// max width 60 so the text is compact
 	width := min(m.layout.main.Dx(), 60)
 
-	return lipgloss.NewStyle().
+	view := lipgloss.NewStyle().
 		Width(width).
 		Height(m.layout.main.Dy()).
 		PaddingBottom(1).
@@ -115,4 +116,21 @@ func (m *UI) initializeView() string {
 			},
 			"\n\n",
 		))
+
+	// The buttons end the view, above its bottom padding, unless the main
+	// area is too short to show them.
+	m.onboarding.buttons = nil
+	if y := m.layout.main.Min.Y + lipgloss.Height(view) - 2; y < m.layout.main.Max.Y {
+		m.onboarding.buttons = common.ButtonHitCompositor(m.com.Styles, opts, " ", m.layout.main.Min.X, y)
+	}
+	return view
+}
+
+// initButtonAt returns the index of the initialize prompt's button at x, y,
+// or -1 for none.
+func (m *UI) initButtonAt(x, y int) int {
+	if m.state != uiInitialize {
+		return -1
+	}
+	return common.HitButtonIndex(m.onboarding.buttons, x, y)
 }

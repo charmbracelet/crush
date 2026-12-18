@@ -2,11 +2,13 @@ package dialog
 
 import (
 	"image"
+	"image/color"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/v3/pkg/catwalk"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -143,6 +145,40 @@ func TestAuthMethodMouseDoubleClickConfirms(t *testing.T) {
 	selected, ok := action.(ActionSelectAuthMethod)
 	require.True(t, ok)
 	require.False(t, selected.UseOAuth)
+}
+
+// TestAuthMethodHoverLightsCard verifies the card under the pointer gets a
+// lit frame unless it is the selected one, and puts it out once the
+// pointer leaves.
+func TestAuthMethodHoverLightsCard(t *testing.T) {
+	t.Parallel()
+
+	m := newTestAuthMethod()
+	st := m.com.Styles.Dialog.AuthMethod
+	// frame draws the dialog and returns the color of the API key card's
+	// frame.
+	frame := func() color.Color {
+		scr := uv.NewScreenBuffer(100, 30)
+		m.Draw(scr, image.Rect(0, 0, 100, 30))
+		return color.RGBAModel.Convert(scr.CellAt(m.apiKeyCardArea.Min.X, m.apiKeyCardArea.Min.Y).Style.Fg)
+	}
+	// border returns the frame color of st as the screen holds it.
+	border := func(st lipgloss.Style) color.Color {
+		return color.RGBAModel.Convert(st.GetBorderTopForeground())
+	}
+	require.Equal(t, border(st.CardBlurred), frame())
+
+	apiKey := m.apiKeyCardArea
+	require.True(t, m.Hover(apiKey.Min.X+1, apiKey.Min.Y+1), "moving onto the other card lights it")
+	require.Equal(t, border(st.CardHovered), frame())
+	require.False(t, m.Hover(apiKey.Min.X+2, apiKey.Min.Y+2), "moving within it changes nothing")
+
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyRight})
+	require.Equal(t, border(st.CardFocused), frame(), "the selected card stays focused")
+
+	require.True(t, m.Hover(0, 0), "leaving the card puts it out")
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyLeft})
+	require.Equal(t, border(st.CardBlurred), frame())
 }
 
 // TestAuthMethodStackedCardsFitShortScreen verifies that stacked cards

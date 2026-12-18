@@ -1,0 +1,355 @@
+package model
+
+import (
+	"image"
+	"strconv"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/crush/internal/ui/dialog"
+	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/stretchr/testify/require"
+)
+
+// chatBarX is the column of the chat's scrollbar on screen.
+func chatBarX(u *UI) int {
+	return u.layout.main.Min.X + u.chat.list.Width()
+}
+
+func TestChatScrollbar_HoverLightsThumb(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	require.NotContains(t, u.View().Content, styles.ScrollbarLit)
+
+	u.Update(tea.MouseMotionMsg{X: chatBarX(u), Y: u.layout.main.Min.Y + 1})
+	require.Contains(t, u.View().Content, styles.ScrollbarLit, "the pointer on the bar lights the thumb")
+
+	u.Update(tea.MouseMotionMsg{X: chatBarX(u) - 1, Y: u.layout.main.Min.Y + 1})
+	require.NotContains(t, u.View().Content, styles.ScrollbarLit, "leaving the bar puts it out")
+}
+
+func TestChatScrollbar_BlurPutsOutHover(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.Update(tea.MouseMotionMsg{X: chatBarX(u), Y: u.layout.main.Min.Y + 1})
+	require.Contains(t, u.View().Content, styles.ScrollbarLit)
+
+	u.Update(tea.BlurMsg{})
+	require.NotContains(t, u.View().Content, styles.ScrollbarLit, "the pointer went with the focus")
+}
+
+// TestChatScrollbar_ReleaseTakesHeldMotion checks that a drag still ends
+// where the pointer was let go when the input filter held back its last
+// motion and delivers it with the release.
+func TestChatScrollbar_ReleaseTakesHeldMotion(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.View()
+	bottom := u.chat.list.Offset()
+	u.Update(tea.MouseClickMsg{X: chatBarX(u), Y: u.layout.main.Min.Y, Button: tea.MouseLeft})
+	require.Zero(t, u.chat.list.Offset())
+
+	end := tea.Mouse{X: chatBarX(u), Y: u.height, Button: tea.MouseLeft}
+	u.Update(heldMotionMsg{motion: tea.MouseMotionMsg(end), then: tea.MouseReleaseMsg(end)})
+	require.Equal(t, bottom, u.chat.list.Offset())
+	require.False(t, u.chat.bar.Dragging())
+}
+
+func TestChatScrollbar_DragScrolls(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.View()
+	bottom := u.chat.list.Offset()
+	require.Positive(t, bottom, "the chat starts at the end of its content")
+
+	// A press on the track at the top brings the thumb there.
+	top := u.layout.main.Min.Y
+	u.Update(tea.MouseClickMsg{X: chatBarX(u), Y: top, Button: tea.MouseLeft})
+	require.Zero(t, u.chat.list.Offset())
+	require.False(t, u.chat.mouseDown, "a press on the bar selects no text")
+	require.True(t, u.chat.bar.Dragging())
+
+	u.Update(tea.MouseMotionMsg{X: chatBarX(u), Y: top + 5, Button: tea.MouseLeft})
+	mid := u.chat.list.Offset()
+	require.Positive(t, mid)
+	require.Less(t, mid, bottom)
+
+	// The drag goes on wherever the pointer goes.
+	u.Update(tea.MouseMotionMsg{X: 0, Y: u.height, Button: tea.MouseLeft})
+	require.Equal(t, bottom, u.chat.list.Offset(), "the end of the track is the end of the content")
+
+	u.Update(tea.MouseReleaseMsg{X: 0, Y: u.height, Button: tea.MouseLeft})
+	require.False(t, u.chat.bar.Dragging())
+	require.False(t, u.chat.bar.Hovered(), "let go off the bar, it is no longer lit")
+}
+
+func TestChatScrollbar_HoverKeepsAutoHiddenBarShown(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.chat.scrollbarMode = config.ScrollbarDefault
+	u.View()
+	require.False(t, u.chat.scrollbarVisible)
+
+	u.Update(tea.MouseMotionMsg{X: chatBarX(u), Y: u.layout.main.Min.Y + 1})
+	require.True(t, u.chat.scrollbarVisible, "the pointer on the bar shows it")
+
+	u.Update(scrollbarHideMsg{seq: u.chat.scrollbarHideSeq})
+	require.True(t, u.chat.scrollbarVisible, "the bar stays while the pointer is on it")
+
+	u.Update(tea.MouseMotionMsg{X: chatBarX(u) - 1, Y: u.layout.main.Min.Y + 1})
+	require.Equal(t, u.chat.scrollbarHideSeq, u.chat.scrollbarHideArmed, "leaving the bar arms its timeout")
+	u.Update(scrollbarHideMsg{seq: u.chat.scrollbarHideSeq})
+	require.False(t, u.chat.scrollbarVisible)
+}
+
+// TestPointerMotion_OverNothingServesLastFrame checks that the pointer
+// moving over nothing that reacts to it costs no render, so that the
+// terminal reporting every motion does not slow the UI down.
+func TestPointerMotion_OverNothingServesLastFrame(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	first := u.View()
+	hits, misses := u.frames.hits, u.frames.misses
+
+	u.Update(tea.MouseMotionMsg{X: 5, Y: 3})
+	require.Equal(t, first.Content, u.View().Content)
+	require.Equal(t, hits, u.frames.hits, "the frame cache is not even asked")
+	require.Equal(t, misses, u.frames.misses)
+
+	// A change of the screen in between is drawn, not served stale.
+	u.Update(tea.MouseMotionMsg{X: chatBarX(u), Y: u.layout.main.Min.Y})
+	lit := u.View().Content
+	require.NotEqual(t, first.Content, lit)
+	u.Update(tea.MouseMotionMsg{X: chatBarX(u), Y: u.layout.main.Min.Y + 1})
+	require.Equal(t, lit, u.View().Content)
+	require.True(t, strings.Contains(lit, styles.ScrollbarLit))
+}
+
+// spotTestItem is a message with a link on columns 4 to 8 of its first row.
+type spotTestItem struct{ focusableTestItem }
+
+func (m *spotTestItem) Spot(x, y int) (int, int, bool) { return 4, 8, y == 0 && x >= 4 && x < 8 }
+
+// rowOf is the row of a rendered screen that shows text.
+func rowOf(t *testing.T, content, text string) int {
+	t.Helper()
+	for y, row := range strings.Split(content, "\n") {
+		if strings.Contains(ansi.Strip(row), text) {
+			return y
+		}
+	}
+	t.Fatalf("%q is not on the screen", text)
+	return -1
+}
+
+func TestChatHover_LightsTheMessageAndLinkUnderThePointer(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	setChatMessages(t, u.chat,
+		&spotTestItem{focusableTestItem{testMessageItem: testMessageItem{id: "a", text: "see link and more"}}},
+		&focusableTestItem{testMessageItem: testMessageItem{id: "b", text: "another message"}},
+	)
+	u.chat.Blur()
+	frame := u.View().Content
+	x, y := u.layout.main.Min.X, rowOf(t, frame, "see link")
+	other := rowOf(t, frame, "another")
+
+	u.Update(tea.MouseMotionMsg{X: x + 12, Y: y})
+	lit := u.View().Content
+	require.Equal(t, "▌", cellAt(lit, x, y), "the message under the pointer lights its bar")
+	require.NotEqual(t, "▌", cellAt(lit, x, other))
+	u.Update(tea.MouseMotionMsg{X: x + 13, Y: y})
+	require.True(t, u.pointerStill, "moving within it changes nothing")
+
+	u.Update(tea.MouseMotionMsg{X: x + 5, Y: y})
+	link := u.View().Content
+	require.NotEqual(t, lit, link, "the link under the pointer lights")
+	require.Equal(t, ansi.Strip(lit), ansi.Strip(link), "and keeps its text")
+
+	u.Update(tea.MouseMotionMsg{X: x + 5, Y: other})
+	moved := u.View().Content
+	require.NotEqual(t, "▌", cellAt(moved, x, y))
+	require.Equal(t, "▌", cellAt(moved, x, other), "the bar follows the pointer")
+
+	// The focused message shows its own bar.
+	u.chat.Focus()
+	u.chat.SetSelected(1)
+	focused := u.View().Content
+	u.Update(tea.MouseMotionMsg{X: x + 5, Y: u.height - 1})
+	u.Update(tea.MouseMotionMsg{X: x + 5, Y: other})
+	require.Equal(t, focused, u.View().Content)
+
+	u.Update(tea.MouseMotionMsg{X: x + 5, Y: u.height - 1})
+	u.chat.Blur()
+	require.Equal(t, frame, u.View().Content, "leaving the messages puts it all out")
+}
+
+func TestChatHover_FollowsScrolling(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.chat.Blur()
+	frame := u.View().Content
+	x, y := u.layout.main.Min.X, rowOf(t, frame, "line 190")
+
+	u.Update(tea.MouseMotionMsg{X: x + 3, Y: y})
+	require.Equal(t, "▌", cellAt(u.View().Content, x, y))
+	// Scrolled a row, the gap between two messages is under the pointer.
+	require.NotEqual(t, "▌", cellAt(scrollOnlyUpdate(u, -1).Content, x, y))
+	require.Equal(t, "▌", cellAt(scrollOnlyUpdate(u, 1).Content, x, y))
+}
+
+// newSidebarTestUI is a UI whose sidebar lists more files than it shows.
+func newSidebarTestUI(t *testing.T) *UI {
+	t.Helper()
+	u := newFrameTestUI(t)
+	u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{}}}
+	u.focus = uiFocusEditor
+	u.session = &session.Session{ID: "sess"}
+	paths := make([]string, 80)
+	for i := range paths {
+		paths[i] = "file" + strconv.Itoa(i) + ".go"
+	}
+	u.sessionFiles = sidebarTestFiles(paths...)
+	u.View()
+	require.True(t, u.sidebarScrollable)
+	return u
+}
+
+// sidebarBar is the column of the sidebar's scrollbar on screen and the row
+// it starts on.
+func sidebarBar(u *UI) (x, top int) {
+	return u.layout.sidebar.Max.X - 1, u.layout.sidebar.Max.Y - u.sidebarContentHeight
+}
+
+func TestWheel_ScrollsWhatIsUnderThePointer(t *testing.T) {
+	t.Parallel()
+	u := newSidebarTestUI(t)
+	chatTop := u.chat.list.Offset()
+
+	side := u.layout.sidebar.Min.Add(image.Pt(2, 5))
+	u.Update(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: side.X, Y: side.Y}, DeltaY: 3})
+	require.Equal(t, 3, u.sidebarOffset, "the wheel over the sidebar scrolls it")
+	require.True(t, u.sidebarScrollbarVisible)
+	require.Equal(t, chatTop, u.chat.list.Offset())
+
+	u.focus = uiFocusSidebar
+	u.Update(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: u.layout.main.Min.X + 2, Y: u.layout.main.Min.Y + 2}, DeltaY: -3})
+	require.Equal(t, chatTop-3, u.chat.list.Offset(), "the wheel over the chat scrolls it, whatever has focus")
+	require.Equal(t, 3, u.sidebarOffset)
+}
+
+func TestSidebarScrollbar_DragScrolls(t *testing.T) {
+	t.Parallel()
+	u := newSidebarTestUI(t)
+	x, _ := sidebarBar(u)
+
+	u.Update(tea.MouseClickMsg{X: x, Y: u.layout.sidebar.Max.Y - 1, Button: tea.MouseLeft})
+	require.Equal(t, u.sidebarMaxOffsetVal, u.sidebarOffset, "a press at the end of the track shows the end")
+	require.True(t, u.sidebarBar.Dragging())
+	require.Equal(t, uiFocusSidebar, u.focus)
+
+	u.Update(tea.MouseMotionMsg{X: 0, Y: 0, Button: tea.MouseLeft})
+	require.Zero(t, u.sidebarOffset, "the drag goes on wherever the pointer goes")
+
+	u.Update(tea.MouseReleaseMsg{X: 0, Y: 0, Button: tea.MouseLeft})
+	require.False(t, u.sidebarBar.Dragging())
+	require.False(t, u.sidebarBar.Hovered())
+
+	u.Update(tea.MouseClickMsg{X: x, Y: u.layout.sidebar.Max.Y - 1, Button: tea.MouseRight})
+	require.Zero(t, u.sidebarOffset, "only the left button takes the bar")
+}
+
+func TestSidebarScrollbar_HoverShowsAndLightsIt(t *testing.T) {
+	t.Parallel()
+	u := newSidebarTestUI(t)
+	x, top := sidebarBar(u)
+	require.False(t, u.sidebarScrollbarVisible)
+
+	u.Update(tea.MouseMotionMsg{X: x, Y: top})
+	require.True(t, u.sidebarScrollbarVisible, "the pointer on the bar shows it")
+	require.Equal(t, styles.ScrollbarLit, cellAt(u.View().Content, x, top))
+
+	u.Update(sidebarScrollbarHideMsg{seq: u.sidebarScrollbarSeq})
+	require.True(t, u.sidebarScrollbarVisible, "the bar stays while the pointer is on it")
+
+	u.Update(tea.MouseMotionMsg{X: x - 3, Y: top})
+	require.Equal(t, styles.ScrollbarThumb, cellAt(u.View().Content, x, top))
+	require.Equal(t, u.sidebarScrollbarSeq, u.sidebarScrollbarArmed, "leaving the bar arms its timeout")
+	u.Update(sidebarScrollbarHideMsg{seq: u.sidebarScrollbarSeq})
+	require.False(t, u.sidebarScrollbarVisible)
+}
+
+// cellAt is the text of the cell at x, y of a rendered screen.
+func cellAt(content string, x, y int) string {
+	return ansi.Strip(ansi.Cut(strings.Split(content, "\n")[y], x, x+1))
+}
+
+func TestWheel_ScrollsOverflowingPrompt(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	ta := &u.textarea
+	setPrompt := func(text string) {
+		ta.SetValue(text)
+		*ta, _ = ta.Update(nil)
+		u.View()
+	}
+	setPrompt("first\n" + strings.Repeat("line\n", 40) + "last")
+	require.Equal(t, TextareaMaxHeight, ta.Height())
+	bottom := ta.ScrollYOffset()
+	require.Equal(t, 42-TextareaMaxHeight, bottom)
+	chatTop := u.chat.list.Offset()
+	wheel := func(dy float64) {
+		u.Update(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: u.layout.editor.Min.X + 2, Y: u.layout.editor.Max.Y - 2}, DeltaY: dy})
+		u.View()
+	}
+
+	wheel(-3)
+	require.Equal(t, bottom-3, ta.ScrollYOffset(), "the wheel over the prompt scrolls it")
+	require.Equal(t, ta.ScrollYOffset()+ta.Height()-1, ta.Line(), "the cursor stays in view, at the edge nearest its line")
+	require.Equal(t, chatTop, u.chat.list.Offset(), "and the chat stays put")
+
+	// The cursor stays on its line while the line is in view.
+	for range 5 {
+		ta.CursorUp()
+	}
+	line := ta.Line()
+	wheel(-2)
+	require.Equal(t, bottom-5, ta.ScrollYOffset())
+	require.Equal(t, line, ta.Line())
+
+	wheel(-100)
+	require.Zero(t, ta.ScrollYOffset(), "the top is as far as it goes")
+	wheel(100)
+	require.Equal(t, bottom, ta.ScrollYOffset(), "and so is the end")
+
+	// A prompt that fits, even just, leaves the wheel to the chat.
+	for _, text := range []string{"short", strings.Repeat("line\n", TextareaMaxHeight-1) + "last"} {
+		setPrompt(text)
+		chatTop = u.chat.list.Offset()
+		wheel(-3)
+		require.Equal(t, chatTop-3, u.chat.list.Offset(), "%d lines", strings.Count(text, "\n")+1)
+	}
+}
+
+// A dialog that opens under the pointer takes it from the scrollbar it lit,
+// which goes out with the first motion over the dialog, button down or not.
+func TestDialogMotion_PutsOutTheScrollbarBeneath(t *testing.T) {
+	t.Parallel()
+	for _, button := range []tea.MouseButton{tea.MouseNone, tea.MouseLeft} {
+		u := newFrameTestUI(t)
+		u.com.Config().Options = &config.Options{}
+		u.Update(tea.MouseMotionMsg{X: chatBarX(u), Y: u.layout.main.Min.Y + 1})
+		require.True(t, u.chat.bar.Hovered())
+		u.dialog.OpenDialog(dialog.NewQuit(u.com, 0))
+		u.View()
+
+		u.Update(tea.MouseMotionMsg{X: u.width / 2, Y: u.height / 2, Button: button})
+		require.False(t, u.chat.bar.Hovered())
+		require.Equal(t, fullFrame(u), u.View().Content, "button %v", button)
+	}
+}

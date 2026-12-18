@@ -1,0 +1,106 @@
+package common
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/stretchr/testify/require"
+)
+
+func TestScrollThumb(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ total, height int }{{40, 20}, {21, 20}, {22, 20}, {200, 20}, {1000, 20}, {100000, 37}, {12, 10}, {3, 2}} {
+		maxTop := c.total - c.height
+		pos, size := ScrollThumb(0, c.total, c.height)
+		require.Equal(t, 0, pos, "%+v: the thumb starts at the top", c)
+		require.Equal(t, max((c.height*c.height+c.total/2)/c.total, 1), size, "%+v", c)
+		space := c.height - size
+		end, _ := ScrollThumb(maxTop, c.total, c.height)
+		require.Equal(t, space, end, "%+v: at the end the thumb ends the track", c)
+		for top := 1; top < maxTop && space > 1; top++ {
+			pos, _ := ScrollThumb(top, c.total, c.height)
+			require.True(t, pos != 0 && pos != space, "%+v: row %d of the content puts the thumb at an end", c, top)
+		}
+		b := ScrollBar{total: c.total, height: c.height, size: size}
+		for p := 0; p <= space && maxTop >= space; p++ {
+			got, _ := ScrollThumb(b.topAt(p), c.total, c.height)
+			require.Equal(t, p, got, "%+v: the thumb dragged to row %d", c, p)
+		}
+	}
+}
+
+func TestScrollBarDrag(t *testing.T) {
+	t.Parallel()
+	var b ScrollBar
+	pos, _ := ScrollThumb(0, 100, 10)
+	require.Equal(t, 0, b.Press(pos, 0, 100, 10), "a press on the thumb keeps the top")
+	require.True(t, b.Dragging())
+	require.Equal(t, 90, b.Drag(9), "a drag to the end of the track shows the end")
+	require.Equal(t, 0, b.Drag(-3), "a drag past the top shows the start")
+	require.True(t, b.Release(false))
+	require.False(t, b.Dragging())
+	require.False(t, b.Release(false), "no drag is left to end")
+	require.NotZero(t, b.Press(9, 0, 100, 10), "a press on the track below the thumb scrolls down")
+}
+
+func TestScrollBarDragFollowsGrowingContent(t *testing.T) {
+	t.Parallel()
+	var b ScrollBar
+	b.Press(0, 0, 100, 10)
+	b.Place(0, 300, 10)
+	require.Equal(t, 290, b.Drag(9), "the end of the track is the end of the content as it is now")
+}
+
+func TestScrollBarDragIsRelative(t *testing.T) {
+	t.Parallel()
+	const total, height = 10000, 50
+	var b ScrollBar
+	y, _ := ScrollThumb(3737, total, height)
+	require.Equal(t, 3737, b.Press(y, 3737, total, height), "grabbing the thumb keeps the top")
+	require.Equal(t, 3737, b.Drag(y), "moving along the row the drag began on keeps the top")
+	require.Equal(t, 3737+9950/49, b.Drag(y+1), "a row down moves as much as the thumb")
+	require.Equal(t, 3737, b.Drag(y), "back to the row the drag began on")
+}
+
+func TestScrollBarPressOnTrackCentersThumb(t *testing.T) {
+	t.Parallel()
+	var b ScrollBar
+	top := b.Press(5, 180, 200, 20)
+	require.Equal(t, 40, top)
+	pos, size := ScrollThumb(top, 200, 20)
+	require.Equal(t, 4, pos, "the thumb's middle comes to the press")
+	require.Equal(t, 2, size)
+}
+
+func TestScrollBarHoverEndsLostDrag(t *testing.T) {
+	t.Parallel()
+	var b ScrollBar
+	require.True(t, b.Hover(true), "the pointer coming onto the bar lights it")
+	require.False(t, b.Hover(true), "staying on the bar changes nothing")
+	b.Press(0, 0, 100, 10)
+	require.True(t, b.Hover(false), "moving with no button ends a drag whose release went elsewhere")
+	require.False(t, b.Dragging())
+	require.False(t, b.Hovered())
+}
+
+func TestScrollBarView(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	column := func(b *ScrollBar) string {
+		return strings.ReplaceAll(ansi.Strip(b.View(&s, 20, 200, 40)), "\n", "")
+	}
+	track := func(n int) string { return strings.Repeat(styles.ScrollbarTrack, n) }
+	var b ScrollBar
+	require.Empty(t, b.View(&s, 20, 20, 0), "no bar when the content fits")
+	require.Equal(t, track(4)+"┃┃"+track(14), column(&b))
+	b.Hover(true)
+	require.Equal(t, track(4)+"██"+track(14), column(&b), "the thumb widens under the pointer")
+	require.Contains(t, b.View(&s, 20, 200, 40), s.Dialog.ScrollbarHover.Render(styles.ScrollbarLit))
+	b.Press(4, 40, 200, 20)
+	require.Equal(t, track(4)+"██"+track(14), column(&b))
+	require.Contains(t, b.View(&s, 20, 200, 40), s.Dialog.ScrollbarDrag.Render(styles.ScrollbarLit), "a dragged thumb takes the accent")
+	b.Release(false)
+	require.Equal(t, track(4)+"┃┃"+track(14), column(&b), "let go off the bar")
+}

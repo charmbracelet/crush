@@ -807,6 +807,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Header.HypercreditIcon = base.Foreground(o.secondary)
 	s.Header.Keystroke = muted
 	s.Header.KeystrokeTip = subtle
+	s.Header.KeystrokeHover = base.Foreground(o.fgBase).Background(o.bgLessVisible)
 	s.Header.WorkingDir = muted
 	s.Header.GitBranch = muted
 	s.Header.Separator = subtle
@@ -976,6 +977,9 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Radio.Off = lipgloss.NewStyle().Foreground(o.fgSubtle).SetString(RadioOff)
 	s.Radio.Label = lipgloss.NewStyle().Foreground(o.fgSubtle)
 
+	// What the pointer is on lights in this color.
+	lit := lipgloss.Blend1D(3, o.secondary, o.fgBase)[1]
+
 	// Tabs for batch question forms. All borders use charple
 	// (primary). Active tab has an open bottom that merges with
 	// the content area; inactive tabs have a closed bottom. First
@@ -1002,6 +1006,12 @@ func quickStyle(o quickStyleOpts) Styles {
 	activeBorderBlurred.BottomRight = uv.Side{Content: "└", Style: blurredBorderColor}
 	s.Tab.ActiveBorderBlurred = activeBorderBlurred
 	s.Tab.InactiveBorderBlurred = inactiveBorderBlurred
+
+	litBorderColor := uv.Style{Fg: lit}
+	hoveredBorder := uv.RoundedBorder().Style(litBorderColor)
+	hoveredBorder.BottomLeft = uv.Side{Content: "┴", Style: litBorderColor}
+	hoveredBorder.BottomRight = uv.Side{Content: "┴", Style: litBorderColor}
+	s.Tab.HoveredBorder = hoveredBorder
 
 	s.Tab.ActiveStyle = uv.Style{Fg: o.fgBase}
 	s.Tab.InactiveStyle = uv.Style{Fg: o.fgMoreSubtle}
@@ -1087,7 +1097,6 @@ func quickStyle(o quickStyleOpts) Styles {
 	messageFocussedBorder := lipgloss.Border{
 		Left: "▌",
 	}
-
 	s.Messages.NoContent = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Messages.UserBlurred = s.Messages.NoContent.PaddingLeft(1).BorderLeft(true).
 		BorderForeground(o.primary).BorderStyle(lipgloss.NormalBorder())
@@ -1108,6 +1117,8 @@ func quickStyle(o quickStyleOpts) Styles {
 		BorderLeft(true).
 		BorderForeground(o.successMostSubtle)
 	s.Messages.ToolCallBlurred = muted.PaddingLeft(2)
+	s.Messages.HoverBar = lipgloss.NewStyle().Foreground(lit).SetString(messageFocussedBorder.Left)
+	s.Messages.HoverSpot = lipgloss.NewStyle().Background(o.bgLessVisible)
 	// No padding or border for compact tool calls within messages
 	s.Messages.ToolCallCompact = muted
 
@@ -1229,6 +1240,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Help.FullSeparator = base.Foreground(o.separator)
 	s.Dialog.NormalItem = base.Padding(0, 1).Foreground(o.fgBase)
 	s.Dialog.SelectedItem = base.Padding(0, 1).Background(o.primary).Foreground(o.onPrimary)
+	s.Dialog.HoverItem = lipgloss.NewStyle().Background(o.bgLessVisible)
 	s.Dialog.InputPrompt = base.Margin(1, 1)
 	s.Dialog.PromptMessage = base.Foreground(o.fgSubtle).Padding(0, 1)
 	s.Dialog.PromptKey = base.Foreground(o.fgSubtle).Padding(0, 1)
@@ -1242,6 +1254,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Spinner = base.Foreground(o.secondary)
 	s.Dialog.ScrollbarThumb = base.Foreground(o.secondary)
 	s.Dialog.ScrollbarTrack = base.Foreground(o.separator)
+	s.Dialog.ScrollbarHover = base.Foreground(lit)
+	s.Dialog.ScrollbarDrag = base.Foreground(o.accent)
 
 	s.Dialog.ImagePreview = lipgloss.NewStyle().Padding(0, 1).Foreground(o.fgMostSubtle)
 
@@ -1249,9 +1263,10 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.APIKey.Spinner = base.Foreground(o.success)
 
 	// Auth method choice dialog: the selected card lights up in the success
-	// color while the other stays quiet.
+	// color while the other stays quiet, its frame lit under the pointer.
 	s.Dialog.AuthMethod.Prompt = base.Padding(0, 1)
 	s.Dialog.AuthMethod.CardBlurred = base.Border(lipgloss.RoundedBorder()).BorderForeground(o.separator).Foreground(o.fgMostSubtle)
+	s.Dialog.AuthMethod.CardHovered = s.Dialog.AuthMethod.CardBlurred.BorderForeground(lit)
 	s.Dialog.AuthMethod.CardFocused = base.Border(lipgloss.RoundedBorder()).BorderForeground(o.success).Foreground(o.success)
 
 	// OAuth dialog
@@ -1358,6 +1373,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Pills.TodoSpinner = lipgloss.NewStyle().Foreground(o.successMostSubtle)
 	s.Pills.HelpKey = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Pills.HelpText = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
+	s.Pills.HelpHover = lipgloss.NewStyle().Foreground(o.fgBase).Background(o.bgLessVisible)
+	s.Pills.Hovered = s.Pills.Focused.BorderForeground(s.Dialog.ScrollbarHover.GetForeground())
 	s.Pills.Area = base
 
 	// Terminal styles. The embedded interactive terminal gets a

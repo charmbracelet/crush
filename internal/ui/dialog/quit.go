@@ -266,9 +266,11 @@ func (q *Quit) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	return nil
 }
 
-// HandlesHover implements [HoverDialog].
-func (*Quit) HandlesHover() bool {
-	return true
+// Hover implements [HoverDialog]: the button under the pointer lights up.
+func (q *Quit) Hover(x, y int) bool {
+	was := common.HitButtonIndex(q.compositor, q.hoverX, q.hoverY)
+	q.hoverX, q.hoverY = x, y
+	return common.HitButtonIndex(q.compositor, x, y) != was
 }
 
 // drawButtons paints the buttons as layers at the given position and returns

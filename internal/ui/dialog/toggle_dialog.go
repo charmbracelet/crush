@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"image"
 	"strings"
 
 	"charm.land/bubbles/v2/help"
@@ -36,7 +37,14 @@ type toggleDialog struct {
 	width    int
 	scope    MCPToggleScope
 	help     help.Model
-	keyMap   struct {
+	// rows are the rows as last drawn, for the pointer.
+	rows    rowWindow
+	pointer pickerPointer
+	// radios are the scope radios ending the title line, by scope, and rc
+	// how the dialog was last rendered, for where they are.
+	radios titleRadios
+	rc     *RenderContext
+	keyMap struct {
 		UpDown key.Binding
 		Up     key.Binding
 		Down   key.Binding
@@ -55,6 +63,7 @@ func (d *toggleDialog) init(com *common.Common, src toggleSource, title, emptyMs
 		title:        title,
 		emptyMsg:     emptyMsg,
 	}
+	d.rows = rowWindow{top: &d.offset, selected: &d.cursor}
 	d.help = help.New()
 	d.help.Styles = com.Styles.DialogHelpStyles()
 	d.keyMap.UpDown = upDownKey("choose")
@@ -93,6 +102,17 @@ func (d *toggleDialog) Scope() MCPToggleScope {
 
 // HandleMsg implements Dialog.
 func (d *toggleDialog) HandleMsg(msg tea.Msg) Action {
+	switch msg := msg.(type) {
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
+		if scope := d.radios.clicked(msg); scope >= 0 {
+			d.scope = MCPToggleScope(scope)
+			return nil
+		}
+		if k, ok := d.pointer.update(d.rows, msg); ok {
+			return d.HandleMsg(k)
+		}
+		return nil
+	}
 	msgKey, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return nil
@@ -120,13 +140,37 @@ func (d *toggleDialog) HandleMsg(msg tea.Msg) Action {
 	return nil
 }
 
+// Hover implements [HoverDialog].
+func (d *toggleDialog) Hover(x, y int) bool {
+	radio := d.radios.hover(x, y, int(d.scope))
+	return d.pointer.hover(d.rows, x, y) || radio
+}
+
 // Draw implements Dialog.
 func (d *toggleDialog) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := d.com.Styles
 	rows := d.src.toggleRows(d.scope)
 	d.width = max(0, min(d.requiredWidth(t, rows), area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
-	DrawCenter(scr, area, d.fit(len(rows), area.Dy(), func() string { return d.dialogContent(rows) }))
+	view := d.fit(len(rows), area.Dy(), !d.pointer.scrolled, func() string { return d.dialogContent(rows) })
+	DrawCenter(scr, area, view)
+	d.place(area, view)
 	return nil
+}
+
+// place records where view, drawn centered in area, put the rows and the
+// scope radios, which switch the scope while it can be switched.
+func (d *toggleDialog) place(area uv.Rectangle, view string) {
+	t := d.com.Styles
+	v, ts := t.Dialog.View, t.Dialog.Title
+	w, h := lipgloss.Size(view)
+	box := common.CenterRect(area, min(w, area.Dx()), min(h, area.Dy()))
+	x := box.Min.X + v.GetMarginLeft() + v.GetBorderLeftSize() + v.GetPaddingLeft()
+	y := box.Min.Y + v.GetMarginTop() + v.GetBorderTopSize() + v.GetPaddingTop()
+	// The rows sit below the title and a blank line.
+	top := y + ts.GetVerticalFrameSize() + titleContentHeight + 1
+	d.pointer.box = box
+	d.pointer.rows = image.Rect(x, top, x+d.rows.width+1, top+d.rows.height).Intersect(box)
+	d.radios.place(d.rc, box, d.keyMap.Scope.Enabled())
 }
 
 // requiredWidth fits the widest row (mark, name, a space and status) on one line, plus row padding and the frame.
@@ -149,25 +193,29 @@ func (d *toggleDialog) dialogContent(rows []toggleRow) string {
 	rc.TitleInfo = d.scopeRadioView(t)
 	rc.AddPart(d.innerContent(rows))
 	rc.Help = renderDialogHelp(t, &d.help, d, d.width-t.Dialog.View.GetHorizontalFrameSize())
+	d.rc = rc
 	return rc.Render()
 }
 
 // scopeRadioView renders the Local/Global radio selector for the title line.
 func (d *toggleDialog) scopeRadioView(t *styles.Styles) string {
-	radio := func(s MCPToggleScope) string {
+	views := make([]string, 2)
+	for i := range views {
+		s := MCPToggleScope(i)
 		bullet := t.Radio.Off
 		if s == d.scope {
 			bullet = t.Radio.On
 		}
-		return bullet.Render() + t.Radio.Label.Padding(0, 1).Render(s.String())
+		views[i] = bullet.Render() + t.Radio.Label.Padding(0, 1).Render(s.String())
 	}
-	return " " + radio(MCPToggleScopeLocal) + " " + radio(MCPToggleScopeGlobal)
+	return " " + d.radios.render(views, int(d.scope), " ", t.Dialog.HoverItem)
 }
 
 // innerContent renders the visible window of rows with a scrollbar, or the empty message.
 func (d *toggleDialog) innerContent(rows []toggleRow) string {
 	t := d.com.Styles
 	innerWidth := d.width - t.Dialog.View.GetHorizontalFrameSize()
+	d.rows.count, d.rows.width, d.rows.height = 0, 0, 0
 	if len(rows) == 0 {
 		return toggleEmptyState(t, d.emptyMsg, innerWidth)
 	}
@@ -176,9 +224,13 @@ func (d *toggleDialog) innerContent(rows []toggleRow) string {
 	last := min(len(rows), first+visible)
 	// Rows are padded one column each side; reserve the scrollbar column when scrolling.
 	rowWidth := max(0, innerWidth-2)
+	d.rows.count, d.rows.width, d.rows.height = len(rows), rowWidth+2, visible
 	if len(rows) > visible {
 		rowWidth = max(0, rowWidth-scrollbarColumnWidth)
+		// The space before the bar counts with the row.
+		d.rows.width = rowWidth + 3
 	}
+	d.pointer.lit = d.pointer.litRow(d.rows)
 
 	lines := make([]string, 0, visible)
 	for i := first; i < last; i++ {
@@ -191,9 +243,13 @@ func (d *toggleDialog) innerContent(rows []toggleRow) string {
 			continue
 		}
 		line := r.mark + " " + t.Dialog.NormalItem.UnsetPadding().Render(name) + gap + r.statusStyle.Render(status)
-		lines = append(lines, lipgloss.NewStyle().Padding(0, 1).Render(line))
+		line = lipgloss.NewStyle().Padding(0, 1).Render(line)
+		if i-first == d.pointer.lit-1 {
+			line = lightRow(line, 0, t.Dialog.HoverItem)
+		}
+		lines = append(lines, line)
 	}
-	return joinToggleRows(t, lines, len(rows), visible, first)
+	return joinToggleRows(t, &d.pointer.bar, lines, len(rows), visible, first)
 }
 
 // FullHelp implements help.KeyMap.

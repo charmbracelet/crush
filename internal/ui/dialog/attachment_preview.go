@@ -53,6 +53,8 @@ type AttachmentPreview struct {
 	// bounds is where the dialog was last drawn, and picture where its
 	// picture was, in screen cells.
 	bounds, picture image.Rectangle
+	// bar is the text's scrollbar.
+	bar viewBar
 }
 
 var _ Dialog = (*AttachmentPreview)(nil)
@@ -95,13 +97,18 @@ func (p *AttachmentPreview) HandleMsg(msg tea.Msg) Action {
 		p.viewport, _ = p.viewport.Update(msg)
 	case common.CoalescedWheelMsg:
 		p.viewport, _ = p.viewport.Update(tea.MouseWheelMsg(msg.Mouse))
-	case tea.MouseClickMsg:
-		if !image.Pt(msg.X, msg.Y).In(p.bounds) {
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
+		if top, ok := p.bar.update(msg, p.viewport.YOffset(), p.viewport.TotalLineCount()); ok {
+			p.viewport.SetYOffset(top)
+		} else if click, ok := msg.(tea.MouseClickMsg); ok && !image.Pt(click.X, click.Y).In(p.bounds) {
 			return ActionClose{}
 		}
 	}
 	return nil
 }
+
+// Hover implements [HoverDialog].
+func (p *AttachmentPreview) Hover(x, y int) bool { return p.bar.hover(x, y) }
 
 // Image returns the picture to draw over the dialog, if any.
 func (p *AttachmentPreview) Image() (tea.Image, bool) {
@@ -131,6 +138,8 @@ func (p *AttachmentPreview) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	var body string
 	width := minWidth
+	// barRows is the height of the text's scrollbar, if it shows one.
+	barRows := 0
 	p.picture = image.Rectangle{}
 	switch {
 	case p.img != nil:
@@ -146,13 +155,13 @@ func (p *AttachmentPreview) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		height := max(0, min(maxHeight-previewGap, total))
 		scrollbar := 0
 		if total > height {
-			scrollbar = 1
+			scrollbar, barRows = 1, height
 		}
 		width = min(maxWidth, max(width, min(p.textWidth, wrapAt)+2*previewGap+scrollbar))
 		p.viewport.SetWidth(width - 2*previewGap - scrollbar)
 		p.viewport.SetHeight(height)
 		view := lipgloss.NewStyle().Padding(0, previewGap).Render(p.viewport.View())
-		body = strings.Repeat("\n", previewGap) + joinScrollbar(t, view, height, total, height, p.viewport.YOffset())
+		body = strings.Repeat("\n", previewGap) + joinScrollbar(t, &p.bar.ScrollBar, view, height, total, p.viewport.YOffset())
 	default:
 		body = t.Dialog.SecondaryText.Render("No preview for this file.")
 	}
@@ -163,13 +172,18 @@ func (p *AttachmentPreview) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	view := rc.Render()
 	w, h := lipgloss.Size(view)
 	p.bounds = common.CenterRect(area, min(w, area.Dx()), min(h, area.Dy()))
+	// The body sits above the help and the bottom of the frame, with the
+	// picture centered in it and the scrollbar at its right.
+	bodyLeft := p.bounds.Min.X + t.Dialog.View.GetBorderLeftSize() + t.Dialog.View.GetPaddingLeft()
+	bodyBottom := p.bounds.Min.Y + h - t.Dialog.View.GetBorderBottomSize() - t.Dialog.View.GetPaddingBottom() - lipgloss.Height(rc.Help)
 	if !p.picture.Empty() {
-		// The picture is the body, which sits above the help and the
-		// bottom of the frame and is centered between the sides.
-		bottom := t.Dialog.View.GetBorderBottomSize() + t.Dialog.View.GetPaddingBottom() + lipgloss.Height(rc.Help)
-		left := t.Dialog.View.GetBorderLeftSize() + t.Dialog.View.GetPaddingLeft() + (width-p.picture.Dx())/2
-		p.picture = p.picture.Add(image.Pt(p.bounds.Min.X+left, p.bounds.Min.Y+h-bottom-p.picture.Dy()))
+		p.picture = p.picture.Add(image.Pt(bodyLeft+(width-p.picture.Dx())/2, bodyBottom-p.picture.Dy()))
 		p.picture = p.picture.Intersect(p.bounds)
+	}
+	p.bar.area = image.Rectangle{}
+	if barRows > 0 {
+		x := bodyLeft + width - 1
+		p.bar.area = image.Rect(x, bodyBottom-barRows, x+1, bodyBottom).Intersect(p.bounds)
 	}
 	DrawCenter(scr, area, view)
 	return nil

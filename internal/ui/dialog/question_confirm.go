@@ -42,6 +42,8 @@ type ConfirmComponent struct {
 	scrollOffset int
 	scrolled     bool // the user moved the summary scroll
 	scrollable   bool // last draw overflowed its area
+	scrollbar    viewBar
+	regionRows   int // rows of the summary in the last draw
 	compositor   *lipgloss.Compositor
 	buttonArea   image.Rectangle
 	hoverX       int
@@ -121,6 +123,17 @@ func (c *ConfirmComponent) HandleKey(msg tea.KeyPressMsg) (done, handled bool, c
 func (c *ConfirmComponent) scrollBy(delta int) {
 	c.scrolled = true
 	c.scrollOffset = max(0, c.scrollOffset+delta)
+}
+
+// scrollBar implements [barScroller].
+func (c *ConfirmComponent) scrollBar() (*viewBar, int, int) {
+	return &c.scrollbar, c.scrollOffset, c.regionRows
+}
+
+// scrollTo implements [barScroller].
+func (c *ConfirmComponent) scrollTo(top int) {
+	c.scrolled = true
+	c.scrollOffset = top
 }
 
 // Response returns an empty response. The confirm tab doesn't
@@ -221,6 +234,7 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	c.lastWidth = area.Dx()
 	c.compositor = nil
 	c.buttonArea = image.Rectangle{}
+	c.scrollbar.area = image.Rectangle{}
 	viewport := area.Dy()
 	if viewport <= 0 || area.Dx() <= 0 {
 		c.scrollable = false
@@ -266,6 +280,7 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		c.scrollOffset = bulletsTop
 	}
 	c.scrollOffset = min(max(0, c.scrollOffset), max(0, len(region)-fit.region))
+	c.regionRows = len(region)
 
 	y := area.Min.Y
 	drawRow := func(text string, width int) {
@@ -285,10 +300,11 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		drawRow(region[c.scrollOffset+row], area.Dx())
 	}
 	if regionScrolls && fit.region > 0 {
-		sb := common.Scrollbar(c.Styles, fit.region, len(region), fit.region, c.scrollOffset)
+		sb := c.scrollbar.View(c.Styles, fit.region, len(region), c.scrollOffset)
 		if sb != "" {
 			x := area.Max.X - 1
-			uv.NewStyledString(sb).Draw(scr, image.Rect(x, regionTop, x+1, regionTop+fit.region))
+			c.scrollbar.area = image.Rect(x, regionTop, x+1, regionTop+fit.region)
+			uv.NewStyledString(sb).Draw(scr, c.scrollbar.area)
 		}
 	}
 	if fit.footerSpace {

@@ -76,6 +76,7 @@ const (
 
 	ScrollbarThumb string = "┃"
 	ScrollbarTrack string = "│"
+	ScrollbarLit   string = "█" // The thumb under the pointer, or dragged.
 
 	ChannelIcon string = "↳"
 
@@ -114,6 +115,7 @@ type Styles struct {
 		HypercreditIcon   lipgloss.Style // Style for Hypercredit count (◆ N)
 		Keystroke         lipgloss.Style // Style for keystroke hints (e.g., "ctrl+d")
 		KeystrokeTip      lipgloss.Style // Style for keystroke action text (e.g., "open", "close")
+		KeystrokeHover    lipgloss.Style // Keystroke hint and its action under the pointer
 		WorkingDir        lipgloss.Style // Style for current working directory
 		GitBranch         lipgloss.Style // Style for the current git branch name
 		Separator         lipgloss.Style // Style for separator dots (•)
@@ -229,6 +231,7 @@ type Styles struct {
 		InactiveBorder        uv.Border
 		ActiveBorderBlurred   uv.Border
 		InactiveBorderBlurred uv.Border
+		HoveredBorder         uv.Border // Inactive tab under the pointer, its frame lit
 		ActiveStyle           uv.Style
 		InactiveStyle         uv.Style
 	}
@@ -353,6 +356,9 @@ type Styles struct {
 		ToolCallFocused  lipgloss.Style
 		ToolCallCompact  lipgloss.Style
 		ToolCallBlurred  lipgloss.Style
+
+		HoverBar  lipgloss.Style // Left bar of the message under the pointer.
+		HoverSpot lipgloss.Style // Link or attachment under the pointer.
 
 		// Shell (bang mode) item styles.
 		ShellBarFocused    lipgloss.Style // Left vertical bar when focused.
@@ -541,7 +547,10 @@ type Styles struct {
 
 		NormalItem   lipgloss.Style
 		SelectedItem lipgloss.Style
-		InputPrompt  lipgloss.Style
+		// HoverItem is the background laid under a row the pointer is
+		// over and a click would select.
+		HoverItem   lipgloss.Style
+		InputPrompt lipgloss.Style
 
 		// PromptMessage is the friendly description of what an
 		// integrated credential prompt (GPG pinentry) is asking for.
@@ -565,9 +574,12 @@ type Styles struct {
 		ContentPanel   lipgloss.Style
 		ContentPanelBg color.Color // Background color for ContentPanel syntax highlighting.
 
-		// Scrollbar styles for scrollable content.
+		// Scrollbar styles for scrollable content: the thumb lights up
+		// while the pointer is over the bar, and more while dragged.
 		ScrollbarThumb lipgloss.Style
 		ScrollbarTrack lipgloss.Style
+		ScrollbarHover lipgloss.Style
+		ScrollbarDrag  lipgloss.Style
 
 		// Arguments
 		Arguments struct {
@@ -629,6 +641,7 @@ type Styles struct {
 		AuthMethod struct {
 			Prompt      lipgloss.Style // "How would you like to authenticate?" question line
 			CardBlurred lipgloss.Style // Unselected choice card frame and label
+			CardHovered lipgloss.Style // Unselected choice card under the pointer
 			CardFocused lipgloss.Style // Selected choice card frame and label
 		}
 
@@ -719,6 +732,7 @@ type Styles struct {
 	Pills struct {
 		Base               lipgloss.Style // Base pill style with padding
 		Focused            lipgloss.Style // Pill with visible rounded border
+		Hovered            lipgloss.Style // Pill under the pointer, its border lit
 		QueueItemPrefix    lipgloss.Style // Prefix for queue list items
 		QueueItemText      lipgloss.Style // Queue list item body text
 		QueueLabel         lipgloss.Style // "N Queued" label text
@@ -731,6 +745,7 @@ type Styles struct {
 		TodoSpinner        lipgloss.Style // Todo spinner style
 		HelpKey            lipgloss.Style // Keystroke hint style
 		HelpText           lipgloss.Style // Help action text style
+		HelpHover          lipgloss.Style // Keystroke hint under the pointer
 		Area               lipgloss.Style // Pills area container
 	}
 

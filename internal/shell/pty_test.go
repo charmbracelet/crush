@@ -323,3 +323,27 @@ func TestInteractiveSessionHandover(t *testing.T) {
 	default:
 	}
 }
+
+// TestInteractiveSessionFollowsMouseModes checks that the session knows which
+// pointer motion the child asked to hear of, which the emulator does not:
+// it reports motion in any mouse mode.
+func TestInteractiveSessionFollowsMouseModes(t *testing.T) {
+	t.Parallel()
+
+	needsPOSIXShell(t)
+
+	session := newTestSession(t, `printf '\033[?1002h'; read a; printf '\033[?1003h'; read b; printf '\033[?1000h'; cat`)
+	wants := func(button bool) func() bool {
+		return func() bool { return session.WantsMotion(button) }
+	}
+
+	require.Eventually(t, wants(true), 15*time.Second, 20*time.Millisecond, "1002 reports drags")
+	require.False(t, session.WantsMotion(false), "1002 reports no motion without a button")
+
+	session.Emulator().SendText("\r")
+	require.Eventually(t, wants(false), 15*time.Second, 20*time.Millisecond, "1003 reports all motion")
+
+	session.Emulator().SendText("\r")
+	require.Eventually(t, func() bool { return !session.WantsMotion(true) }, 15*time.Second, 20*time.Millisecond,
+		"1000 replaces 1003 and reports clicks alone")
+}

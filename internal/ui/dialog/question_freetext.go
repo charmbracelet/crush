@@ -9,7 +9,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/question"
-	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 )
@@ -24,6 +23,8 @@ type FreeText struct {
 	editor       textarea.Model
 	scrollOffset int  // lines scrolled past the top of the textarea viewport
 	wheelActive  bool // wheel-scroll mode: skip cursor-follow until next key press
+	scrollbar    viewBar
+	lines        int // rows of the text in the last draw
 	keyEnter     key.Binding
 	keyNewline   key.Binding
 	keyClose     key.Binding
@@ -263,11 +264,14 @@ func (d *FreeText) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 
 	// Scrollbar.
+	d.lines = len(lines)
+	d.scrollbar.area = image.Rectangle{}
 	if overflow {
-		sb := common.Scrollbar(d.Styles, viewport, len(lines), viewport, d.scrollOffset)
+		sb := d.scrollbar.View(d.Styles, viewport, len(lines), d.scrollOffset)
 		if sb != "" {
 			x := area.Max.X - 1
-			uv.NewStyledString(sb).Draw(scr, image.Rect(x, area.Min.Y, x+1, area.Min.Y+viewport))
+			d.scrollbar.area = image.Rect(x, area.Min.Y, x+1, area.Min.Y+viewport)
+			uv.NewStyledString(sb).Draw(scr, d.scrollbar.area)
 		}
 	}
 
@@ -292,6 +296,15 @@ func (d *FreeText) SetHover(x, y int) {}
 
 // HandleMouseClick is a no-op for free text questions.
 func (d *FreeText) HandleMouseClick(x, y int) (bool, bool) { return false, false }
+
+// scrollBar implements [barScroller].
+func (d *FreeText) scrollBar() (*viewBar, int, int) { return &d.scrollbar, d.scrollOffset, d.lines }
+
+// scrollTo implements [barScroller].
+func (d *FreeText) scrollTo(top int) {
+	d.scrollOffset = top
+	d.wheelActive = true
+}
 
 // HandleWheel scrolls the textarea viewport.
 func (d *FreeText) HandleWheel(deltaX, deltaY float64) {

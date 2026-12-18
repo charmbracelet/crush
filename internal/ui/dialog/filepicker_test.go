@@ -15,6 +15,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	fimage "github.com/charmbracelet/crush/internal/ui/image"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -160,10 +161,10 @@ func TestFilePickerPreviewLoadsOnFirstOpen(t *testing.T) {
 	require.True(t, fp.previewingImage)
 }
 
-// TestFilePickerPreviewSurvivesWheel verifies a wheel message, whose action
-// the UI discards, does not swallow the preview load: a later message
-// still schedules it.
-func TestFilePickerPreviewSurvivesWheel(t *testing.T) {
+// TestFilePickerPreviewSurvivesPointer verifies pointer motion and release,
+// whose actions the UI discards, do not swallow the preview load: a later
+// message still schedules it.
+func TestFilePickerPreviewSurvivesPointer(t *testing.T) {
 	t.Parallel()
 
 	dir, path := writeTestPNG(t)
@@ -174,7 +175,6 @@ func TestFilePickerPreviewSurvivesWheel(t *testing.T) {
 	require.Equal(t, path, fp.fp.HighlightedPath())
 	drawFits(t, fp, 100, 40)
 
-	fp.HandleMsg(common.CoalescedWheelMsg{DeltaY: 1})
 	fp.HandleMsg(tea.MouseMotionMsg{})
 	fp.HandleMsg(tea.MouseReleaseMsg{})
 	require.False(t, fp.previewingImage)
@@ -182,6 +182,123 @@ func TestFilePickerPreviewSurvivesWheel(t *testing.T) {
 	require.True(t, deliver(t, fp, struct{}{}))
 	drawFits(t, fp, 100, 40)
 	require.True(t, fp.previewingImage)
+}
+
+// filePickerAt returns where lines show name.
+func filePickerAt(t *testing.T, lines []string, name string) (int, int) {
+	t.Helper()
+	for y, l := range lines {
+		if i := strings.Index(l, name); i >= 0 {
+			return ansi.StringWidth(l[:i]), y
+		}
+	}
+	t.Fatalf("%s is not drawn", name)
+	return 0, 0
+}
+
+// TestFilePickerWheelMovesHighlight verifies the wheel over the picker
+// moves the highlight as the arrow keys do, and loads the preview of the
+// file it moved to.
+func TestFilePickerWheelMovesHighlight(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTestPNGs(t, 3)
+	fp, initCmd := newPreviewTestPicker(dir)
+	fp.HandleMsg(initCmd())
+	lines := drawFits(t, fp, 100, 40)
+	x, y := filePickerAt(t, lines, "a.png")
+
+	require.True(t, deliver(t, fp, common.CoalescedWheelMsg{Mouse: tea.Mouse{X: x, Y: y}, DeltaY: 2}))
+	require.Equal(t, filepath.Join(dir, "img02.png"), fp.fp.HighlightedPath())
+	fp.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: x, Y: y}, DeltaY: -1})
+	require.Equal(t, filepath.Join(dir, "img01.png"), fp.fp.HighlightedPath())
+
+	fp.HandleMsg(common.CoalescedWheelMsg{DeltaY: 1})
+	require.Equal(t, filepath.Join(dir, "img01.png"), fp.fp.HighlightedPath(), "a wheel outside the picker does nothing")
+}
+
+// TestFilePickerPointer verifies the pointer lights the file under it, a
+// click highlights it, a second one opens it, which picks an image or
+// enters a directory, and one outside the picker closes it.
+func TestFilePickerPointer(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTestPNGs(t, 3)
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "photos"), 0o755))
+	fp, initCmd := newPreviewTestPicker(dir)
+	fp.HandleMsg(initCmd())
+	lines := drawFits(t, fp, 100, 40)
+	click := func(name string) Action {
+		x, y := filePickerAt(t, lines, name)
+		return fp.HandleMsg(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+	}
+
+	// The directory comes first and is highlighted.
+	x, y := filePickerAt(t, lines, "img01.png")
+	require.True(t, fp.Hover(x, y))
+	drawFits(t, fp, 100, 40)
+	require.Equal(t, y-fp.pointer.rows.Min.Y+1, fp.pointer.lit)
+	require.False(t, fp.Hover(x+1, y), "moving along the row changes nothing")
+	px, py := filePickerAt(t, lines, "photos")
+	fp.Hover(px, py)
+	drawFits(t, fp, 100, 40)
+	require.Zero(t, fp.pointer.lit, "the highlighted row is not lit")
+
+	require.False(t, Activates(click("img01.png")), "a click that highlights leaves the second click of a double click to the picker")
+	require.Equal(t, filepath.Join(dir, "img01.png"), fp.fp.HighlightedPath())
+	lines = drawFits(t, fp, 100, 40)
+	require.Equal(t, ActionFilePickerSelected{Path: filepath.Join(dir, "img01.png")}, click("img01.png"))
+
+	click("photos")
+	click("photos")
+	require.Equal(t, filepath.Join(dir, "photos"), fp.fp.CurrentDirectory)
+
+	require.Equal(t, ActionClose{}, fp.HandleMsg(tea.MouseClickMsg{Button: tea.MouseLeft}))
+}
+
+// TestFilePickerLongNamesKeepOneRow verifies a name too long for the list,
+// highlighted or not, is cut to one row rather than wrapped, so that the
+// pointer still finds every file.
+func TestFilePickerLongNamesKeepOneRow(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTestPNGs(t, 2)
+	long := strings.Repeat("long screenshot name ", 5) + "end.png"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, long), nil, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, strings.Repeat("notes ", 20)+".txt"), nil, 0o644))
+	fp, initCmd := newPreviewTestPicker(dir)
+	fp.HandleMsg(initCmd())
+
+	rowsWith := func(lines []string, s string) (n int) {
+		for _, l := range lines {
+			if strings.Contains(l, s) {
+				n++
+			}
+		}
+		return n
+	}
+	for range 2 {
+		lines := drawFits(t, fp, 100, 40)
+		text := strings.Join(lines, "\n")
+		require.Equal(t, 1, rowsWith(lines, "screenshot"), text)
+		require.Equal(t, 1, rowsWith(lines, "notes"), text)
+		require.Equal(t, 2, rowsWith(lines, "…"), text)
+		require.NotContains(t, text, "end.png")
+
+		_, longY := filePickerAt(t, lines, "long screenshot name")
+		_, notesY := filePickerAt(t, lines, "notes notes")
+		_, imgY := filePickerAt(t, lines, "img01.png")
+		require.Equal(t, []int{imgY + 1, imgY + 2}, []int{longY, notesY}, "one row per file")
+
+		// Highlight the long one, then click the one above it.
+		fp.move(2)
+		require.Equal(t, filepath.Join(dir, long), fp.fp.HighlightedPath())
+		lines = drawFits(t, fp, 100, 40)
+		x, y := filePickerAt(t, lines, "img01.png")
+		fp.HandleMsg(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+		require.Equal(t, filepath.Join(dir, "img01.png"), fp.fp.HighlightedPath())
+		fp.move(-1)
+	}
 }
 
 // TestFilePickerEmptyDirectoryPadded verifies the empty directory notice is

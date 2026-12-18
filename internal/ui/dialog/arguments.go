@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"cmp"
+	"image"
 	"strings"
 
 	"charm.land/bubbles/v2/help"
@@ -62,6 +63,13 @@ type Arguments struct {
 	}
 
 	viewport viewport.Model
+
+	// bar is the fields' scrollbar, and scrolled whether it moved them
+	// since the last key, which until then may leave the focused field
+	// out of view. rows is where the fields were last drawn on the screen.
+	bar      viewBar
+	scrolled bool
+	rows     image.Rectangle
 }
 
 var _ Dialog = (*Arguments)(nil)
@@ -211,6 +219,7 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 			return ActionCmd{Cmd: cmd}
 		}
 	case tea.KeyPressMsg:
+		a.scrolled = false
 		switch {
 		case key.Matches(msg, a.keyMap.Close):
 			return ActionClose{}
@@ -263,12 +272,39 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 		if !a.isFieldVisible(a.focused) {
 			a.focusInput(a.findVisibleFieldByOffset(msg.DeltaY > 0))
 		}
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
+		if top, ok := a.bar.update(msg, a.viewport.YOffset(), a.viewport.TotalLineCount()); ok {
+			a.viewport.SetYOffset(top)
+			a.scrolled = true
+		} else if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
+			if i := a.fieldAt(click.X, click.Y); i >= 0 {
+				a.focusInput(i)
+				a.scrolled = false
+			}
+		}
 	case tea.PasteMsg:
+		a.scrolled = false
 		var cmd tea.Cmd
 		a.inputs[a.focused], cmd = a.inputs[a.focused].Update(msg)
 		return ActionCmd{Cmd: cmd}
 	}
 	return nil
+}
+
+// Hover implements [HoverDialog].
+func (a *Arguments) Hover(x, y int) bool { return a.bar.hover(x, y) }
+
+// fieldAt returns the index of the field whose label or input is at x, y,
+// or -1.
+func (a *Arguments) fieldAt(x, y int) int {
+	if !image.Pt(x, y).In(a.rows) {
+		return -1
+	}
+	row := y - a.rows.Min.Y + a.viewport.YOffset()
+	if row%argumentsFieldHeight == argumentsFieldHeight-1 || row/argumentsFieldHeight >= len(a.inputs) {
+		return -1
+	}
+	return row / argumentsFieldHeight
 }
 
 // Cursor returns the cursor position relative to the dialog.
@@ -400,18 +436,21 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	a.viewport.SetWidth(width) // -1 for scrollbar
 	a.viewport.SetHeight(viewportHeight)
 	a.viewport.SetContent(renderedFields)
-	a.keepInputVisible(viewportHeight)
+	if !a.scrolled {
+		a.keepInputVisible(viewportHeight)
+	}
 
-	content := joinScrollbar(s, a.viewport.View(), viewportHeight, a.viewport.TotalLineCount(), viewportHeight, a.viewport.YOffset())
+	content := joinScrollbar(s, &a.bar.ScrollBar, a.viewport.View(), viewportHeight, a.viewport.TotalLineCount(), a.viewport.YOffset())
 	var contentParts []string
 	if description != "" {
 		contentParts = append(contentParts, description)
 	}
 	contentParts = append(contentParts, content)
 
+	title := titleStyle.Render(header)
 	view := lipgloss.JoinVertical(
 		lipgloss.Left,
-		titleStyle.Render(header),
+		title,
 		dialogContentStyle.Render(lipgloss.JoinVertical(lipgloss.Left, contentParts...)),
 		helpView,
 	)
@@ -429,6 +468,20 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 
 	DrawCenterCursor(scr, area, dialog, cur)
+
+	// Record where the fields and their scrollbar were drawn.
+	// The border makes every row as wide as the first.
+	top, _, _ := strings.Cut(dialog, "\n")
+	w, h := ansi.StringWidth(top), strings.Count(dialog, "\n")+1
+	box := common.CenterRect(area, min(w, area.Dx()), min(h, area.Dy()))
+	x := box.Min.X + s.Dialog.View.GetBorderLeftSize() + dialogContentStyle.GetPaddingLeft()
+	y := box.Min.Y + s.Dialog.View.GetBorderTopSize() + lipgloss.Height(title) +
+		dialogContentStyle.GetPaddingTop() + descriptionHeight
+	a.rows = image.Rect(x, y, x+width, y+viewportHeight).Intersect(box)
+	a.bar.area = image.Rectangle{}
+	if a.viewport.TotalLineCount() > viewportHeight {
+		a.bar.area = image.Rect(x+width, y, x+width+1, y+viewportHeight).Intersect(box)
+	}
 	return cur
 }
 

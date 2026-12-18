@@ -285,10 +285,14 @@ func DialogTitle(t *styles.Styles, title string, width int, fromColor, toColor c
 	char := "╱"
 	length := lipgloss.Width(title) + 1
 	remainingWidth := width - length
+	if remainingWidth >= 0 {
+		// The gap fills the width even with no room left for the line, so
+		// whatever follows the title starts where it is meant to.
+		title += " "
+	}
 	if remainingWidth > 0 {
 		lines := strings.Repeat(char, remainingWidth)
-		lines = styles.ApplyForegroundGrad(t.Dialog.TitleLineBase, lines, fromColor, toColor)
-		title = title + " " + lines
+		title += styles.ApplyForegroundGrad(t.Dialog.TitleLineBase, lines, fromColor, toColor)
 	}
 	return title
 }

@@ -82,11 +82,12 @@ func (c *ChannelItem) infoText() string {
 // channels: every server opted in via --channels or channel_enabled, in any
 // connection state, plus channel-capable servers that were never opted in.
 type Channels struct {
-	com    *common.Common
-	help   help.Model
-	list   *list.FilterableList
-	input  textinput.Model
-	keyMap struct {
+	com     *common.Common
+	help    help.Model
+	list    *list.FilterableList
+	input   textinput.Model
+	pointer pickerPointer
+	keyMap  struct {
 		Next,
 		Previous,
 		UpDown,
@@ -215,8 +216,17 @@ func (d *Channels) HandleMsg(msg tea.Msg) Action {
 			d.list.SetSelected(0)
 			return ActionCmd{cmd}
 		}
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
+		if k, ok := d.pointer.update(d.list, msg); ok {
+			return d.HandleMsg(k)
+		}
 	}
 	return nil
+}
+
+// Hover implements [HoverDialog].
+func (d *Channels) Hover(x, y int) bool {
+	return d.pointer.hover(d.list, x, y)
 }
 
 // selectedChannel returns the currently selected ChannelItem, or nil.
@@ -245,8 +255,9 @@ func (d *Channels) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if len(d.list.Items()) == 0 {
 		msg = "No channels."
 	}
-	f.addList(d.list, len(d.list.FilteredItems()) == 0, msg, nil)
+	f.addList(d.list, &d.pointer, len(d.list.FilteredItems()) == 0, msg, nil)
 	view := f.Render()
+	d.pointer.place(f, area, view)
 	cur := d.Cursor()
 	DrawCenterCursor(scr, area, view, cur)
 	return cur

@@ -52,6 +52,7 @@ type choiceList struct {
 	hoverX, hoverY   int  // current mouse position for hover highlight
 	hoveredChoice    int  // choice index under mouse, or -1
 	mouseActive      bool // true when last interaction was mouse (hover mode)
+	scrollbar        viewBar
 
 	// Cached layout for wheel-scroll bounds checking.
 	lastLines    []contentLine // last rendered lines from drawContent
@@ -565,11 +566,13 @@ func (c *choiceList) drawContent(scr uv.Screen, area uv.Rectangle, fillInPrefix 
 	}
 
 	// Scrollbar, beside the scroll region.
+	c.scrollbar.area = image.Rectangle{}
 	if overflow && regionViewport > 0 {
-		sb := common.Scrollbar(c.Styles, regionViewport, len(region), regionViewport, c.scrollOffset)
+		sb := c.scrollbar.View(c.Styles, regionViewport, len(region), c.scrollOffset)
 		if sb != "" {
 			x := area.Max.X - 1
-			uv.NewStyledString(sb).Draw(scr, image.Rect(x, regionArea.Min.Y, x+1, regionArea.Min.Y+regionViewport))
+			c.scrollbar.area = image.Rect(x, regionArea.Min.Y, x+1, regionArea.Min.Y+regionViewport)
+			uv.NewStyledString(sb).Draw(scr, c.scrollbar.area)
 		}
 	}
 
@@ -635,6 +638,18 @@ func (c *choiceList) HandleWheel(deltaX, deltaY float64) {
 		return
 	}
 	c.scrollOffset += int(deltaY)
+	c.wheelActive = true
+	c.clampToBounds(c.lastLines, c.lastViewport)
+}
+
+// scrollBar implements [barScroller].
+func (c *choiceList) scrollBar() (*viewBar, int, int) {
+	return &c.scrollbar, c.scrollOffset, len(c.lastLines)
+}
+
+// scrollTo implements [barScroller].
+func (c *choiceList) scrollTo(top int) {
+	c.scrollOffset = top
 	c.wheelActive = true
 	c.clampToBounds(c.lastLines, c.lastViewport)
 }

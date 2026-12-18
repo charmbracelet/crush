@@ -209,12 +209,18 @@ func TestQuitMouseHoverHighlightsButton(t *testing.T) {
 	require.Equal(t, plain, layer.GetContent())
 }
 
-func TestQuitMarksOverlayAsHoverable(t *testing.T) {
+func TestQuitHoverReportsButtonChanges(t *testing.T) {
 	t.Parallel()
 
 	overlay := NewOverlay()
-	require.False(t, overlay.HandlesHover(), "empty overlay must not request hover events")
+	require.False(t, overlay.Hover(0, 0), "nothing lights up without a dialog")
 
-	overlay.OpenDialog(newTestQuit())
-	require.True(t, overlay.HandlesHover(), "quit dialog needs all-motion mouse reporting")
+	q := newTestQuit()
+	overlay.OpenDialog(q)
+	drawQuit(t, q)
+	x, y := quitButtonPoint(t, q, 0)
+	require.True(t, overlay.Hover(x, y), "the pointer onto a button lights it")
+	require.False(t, overlay.Hover(x+1, y), "moving along the button changes nothing")
+	require.True(t, overlay.Hover(0, 0), "moving off the button puts it out")
+	require.False(t, overlay.Hover(1, 0), "moving over nothing changes nothing")
 }

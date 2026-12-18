@@ -1899,9 +1899,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			changed, chatOnly := m.hover(msg.X, msg.Y)
 			if m.activeInline == nil {
-				// The chat's frames are memoized by what it lights.
+				// The chat's frames are memoized by what it lights. Frames
+				// of the pointer passing over messages are not stored, so
+				// they never push out those of scrolling.
 				if chatOnly {
 					m.markScrollOnly()
+					m.frameSkipPut = true
 				}
 				m.pointerStill = !changed
 				break

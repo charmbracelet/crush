@@ -679,6 +679,9 @@ type UI struct {
 	lastActivation clickActivation
 	hoverX         int
 	hoverY         int
+	// coveredPress is the button of a press that nothing beneath the
+	// dialogs saw, until its release. See coveredGesture.
+	coveredPress tea.MouseButton
 
 	// subAgentsRunning is how many subagents were still working as of the
 	// last update. Counting them walks the whole transcript, and the header
@@ -1167,6 +1170,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.lastActivation.repeatedBy(click) {
 			return m, nil
 		}
+	}
+	if m.coveredGesture(msg) {
+		m.pointerStill = true
+		return m, nil
 	}
 	// An open dialog is modal: it takes pointer input and pastes, and
 	// nothing it covers sees them.
@@ -2813,6 +2820,34 @@ func activatedBy(msg tea.MouseClickMsg) clickActivation {
 // began with this activation: a click on the same cell, soon after.
 func (a clickActivation) repeatedBy(msg tea.MouseClickMsg) bool {
 	return image.Pt(msg.X, msg.Y) == a.cell && time.Since(a.at) < doubleClickThreshold
+}
+
+// coveredGesture follows the gesture of a press the dialogs take, and
+// reports whether msg belongs to it after they closed. Such a press owns its
+// gesture even if it closed them: what they covered never sees its motion
+// or release. The gesture ends with its button's release, or with motion
+// holding no button, which means the release went astray.
+func (m *UI) coveredGesture(msg tea.Msg) bool {
+	switch msg := msg.(type) {
+	case tea.MouseClickMsg:
+		m.coveredPress = tea.MouseNone
+		if m.dialog.HasDialogs() {
+			m.coveredPress = msg.Button
+		}
+	case tea.MouseMotionMsg:
+		if msg.Button == tea.MouseNone {
+			m.coveredPress = tea.MouseNone
+		}
+		return m.coveredPress != tea.MouseNone && !m.dialog.HasDialogs()
+	case tea.MouseReleaseMsg:
+		held := m.coveredPress
+		// Some terminals don't say which button they released.
+		if msg.Button == held || msg.Button == tea.MouseNone {
+			m.coveredPress = tea.MouseNone
+		}
+		return held != tea.MouseNone && !m.dialog.HasDialogs()
+	}
+	return false
 }
 
 // releasePointerBeneathDialog ends gestures begun beneath a dialog, and puts

@@ -726,6 +726,7 @@ type Styles struct {
 	Pills struct {
 		Base               lipgloss.Style // Base pill style with padding
 		Focused            lipgloss.Style // Pill with visible rounded border
+		Hovered            lipgloss.Style // Pill under the pointer, its border lit
 		QueueItemPrefix    lipgloss.Style // Prefix for queue list items
 		QueueItemText      lipgloss.Style // Queue list item body text
 		QueueLabel         lipgloss.Style // "N Queued" label text
@@ -738,6 +739,7 @@ type Styles struct {
 		TodoSpinner        lipgloss.Style // Todo spinner style
 		HelpKey            lipgloss.Style // Keystroke hint style
 		HelpText           lipgloss.Style // Help action text style
+		HelpHover          lipgloss.Style // Keystroke hint under the pointer
 		Area               lipgloss.Style // Pills area container
 	}
 

@@ -15,12 +15,31 @@ const inputFilterInterval = 16 * time.Millisecond
 // Filter coalesces high-frequency terminal mouse input before it reaches the
 // Bubble Tea update loop. It is safe for use with tea.WithFilter.
 type Filter struct {
-	now func() time.Time
+	now  func() time.Time
+	send func(tea.Msg)
 
 	lastMotion time.Time
 	lastWheel  time.Time
 	wheelDX    float64
 	wheelDY    float64
+
+	// The latest samples the throttle held back, which a flush delivers
+	// once the interval is over so that the pointer's last position and
+	// the last turns of the wheel are never lost.
+	motion                  tea.MouseMotionMsg
+	wheel                   tea.Mouse
+	motionHeld              bool
+	motionFlush, wheelFlush bool
+}
+
+// flushMsg asks the filter for the samples it held back from a stream.
+type flushMsg struct{ wheel bool }
+
+// SetSend gives the filter the way to deliver the samples it held back,
+// normally the running program's Send. Without it, held-back wheel turns
+// wait for the next sample and held-back motion is dropped.
+func (f *Filter) SetSend(send func(tea.Msg)) {
+	f.send = send
 }
 
 // NewFilter returns a Bubble Tea input filter that coalesces high-frequency
@@ -47,36 +66,78 @@ func (f *Filter) Filter(_ tea.Model, msg tea.Msg) tea.Msg {
 		f.wheelDX += dx
 		f.wheelDY += dy
 		if !f.allow(&f.lastWheel) {
+			f.wheel = mouse
+			f.flushLater(&f.wheelFlush, f.lastWheel, flushMsg{wheel: true})
 			return nil
 		}
-		aggregated := common.CoalescedWheelMsg{
-			Mouse:  mouse,
-			DeltaX: f.wheelDX,
-			DeltaY: f.wheelDY,
-		}
-		f.wheelDX = 0
-		f.wheelDY = 0
-		return aggregated
+		return f.takeWheel(mouse)
 
 	case tea.MouseMotionMsg:
 		if !f.allow(&f.lastMotion) {
+			f.motion, f.motionHeld = typed, true
+			f.flushLater(&f.motionFlush, f.lastMotion, flushMsg{})
 			return nil
 		}
+		f.motionHeld = false
 		return msg
+
+	case flushMsg:
+		if typed.wheel {
+			f.wheelFlush = false
+			if f.wheelDX == 0 && f.wheelDY == 0 {
+				return nil
+			}
+			f.lastWheel = f.clock()
+			return f.takeWheel(f.wheel)
+		}
+		f.motionFlush = false
+		if !f.motionHeld {
+			return nil
+		}
+		f.motionHeld = false
+		f.lastMotion = f.clock()
+		return f.motion
 	}
 
 	return msg
+}
+
+// takeWheel returns the wheel turns gathered so far as one message.
+func (f *Filter) takeWheel(mouse tea.Mouse) tea.Msg {
+	aggregated := common.CoalescedWheelMsg{
+		Mouse:  mouse,
+		DeltaX: f.wheelDX,
+		DeltaY: f.wheelDY,
+	}
+	f.wheelDX = 0
+	f.wheelDY = 0
+	return aggregated
+}
+
+// flushLater sends msg back through the filter when the interval that
+// began at last is over, unless a flush of the stream is already on its
+// way.
+func (f *Filter) flushLater(pending *bool, last time.Time, msg flushMsg) {
+	if f.send == nil || *pending {
+		return
+	}
+	*pending = true
+	send := f.send
+	time.AfterFunc(inputFilterInterval-f.clock().Sub(last), func() { send(msg) })
+}
+
+func (f *Filter) clock() time.Time {
+	if f.now == nil {
+		return time.Now()
+	}
+	return f.now()
 }
 
 // allow reports whether enough time has elapsed for the next sample in one
 // coalescing stream. Each stream owns a separate last timestamp so wheel and
 // motion events can be throttled independently.
 func (f *Filter) allow(last *time.Time) bool {
-	now := f.now
-	if now == nil {
-		now = time.Now
-	}
-	at := now()
+	at := f.clock()
 	if !last.IsZero() && at.Sub(*last) < inputFilterInterval {
 		return false
 	}

@@ -427,6 +427,54 @@ func TestLostReleaseLetsGoOfButtons(t *testing.T) {
 	}
 }
 
+// The pills and the keystroke hints light under the pointer as rows do: a
+// shaded background and bold text over what is drawn, in no colour of
+// their own.
+func TestChromeHoverIsNeutral(t *testing.T) {
+	t.Parallel()
+	pills := func(t *testing.T) *UI {
+		u := newFrameTestUI(t)
+		u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}}
+		u.session = &session.Session{ID: "s1", Todos: []session.Todo{{Content: "Refactor", Status: session.TodoStatusPending}}}
+		u.promptQueue.SetFetched([]string{"next"})
+		u.updateLayoutAndSize()
+		return u
+	}
+	details := func(t *testing.T) *UI {
+		u := newFrameTestUI(t)
+		u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}}
+		u.header = newHeader(u.com)
+		u.forceCompactMode = true
+		u.session = &session.Session{ID: "s1", Title: "Mouse"}
+		u.updateLayoutAndSize()
+		return u
+	}
+	pill := func(target pillTarget) func(*UI) image.Rectangle {
+		return func(u *UI) image.Rectangle { return u.pillAreas[target].Add(u.layout.pills.Min) }
+	}
+	for _, tc := range []struct {
+		name, text string
+		open       func(*testing.T) *UI
+		rect       func(*UI) image.Rectangle
+	}{
+		{"todo pill", "To-Do", pills, pill(pillTodos)},
+		{"queue pill", "Queued", pills, pill(pillQueue)},
+		{"ctrl+t hint", "ctrl+t", pills, pill(pillToggle)},
+		{"ctrl+d hint", "ctrl+d open", details, func(u *UI) image.Rectangle { return u.header.hintArea }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			u := tc.open(t)
+			at := findPainted(t, u.View().Content, tc.text)
+			plain := drawnScreen(u)
+			u.Update(tea.MouseMotionMsg{X: at.X, Y: at.Y})
+			rect := tc.rect(u)
+			require.True(t, at.In(rect))
+			requireHoverPainted(t, u, plain, drawnScreen(u), rect, "only the control under the pointer lights")
+		})
+	}
+}
+
 func TestInitializeButtonsTakeThePointer(t *testing.T) {
 	t.Parallel()
 	for i, button := range []string{"Yep!", "Nope"} {

@@ -671,7 +671,7 @@ func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 				continue
 			}
 			isActive := i == f.activeIdx
-			isHovered := i == hoveredTab && !isActive
+			isHovered := i == hoveredTab
 			labelWidth := ansi.StringWidth(label)
 			tabWidth := tabWidths[i]
 
@@ -691,13 +691,6 @@ func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			} else if i < f.numQuestions && f.isAnswered(i) {
 				textStyle = f.Styles.Tab.ActiveStyle
 			}
-			if isHovered {
-				border = f.Styles.Tab.HoveredBorder
-				hovered := textStyle
-				hovered.Attrs |= uv.AttrBold
-				textStyle = hovered
-			}
-
 			if i == firstVisible {
 				if isActive {
 					border.BottomLeft = uv.Side{Content: "┘", Style: border.BottomLeft.Style}
@@ -715,6 +708,9 @@ func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 				tabArea.Max.X-1, tabArea.Max.Y-1,
 			)
 			uv.NewStyledString(textStyle.Styled(label)).Draw(scr, innerArea)
+			if isHovered {
+				common.PaintHover(scr, f.Styles, tabArea)
+			}
 
 			// Create an invisible hit layer for this tab.
 			hitStr := strings.Repeat(strings.Repeat(" ", tabWidth)+"\n", tabHeight-1) + strings.Repeat(" ", tabWidth)

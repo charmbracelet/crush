@@ -2,7 +2,6 @@ package dialog
 
 import (
 	"image"
-	"image/color"
 	"strconv"
 	"testing"
 
@@ -252,8 +251,8 @@ func TestQuestionTabSnapshotsActiveNote(t *testing.T) {
 	}
 }
 
-// An inactive tab lights its frame under the pointer, and the active tab
-// keeps its own.
+// A tab lights over its frame under the pointer, as rows do, whether or not
+// it is the active one.
 func TestQuestionTabLightsUnderPointer(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
@@ -263,19 +262,23 @@ func TestQuestionTabLightsUnderPointer(t *testing.T) {
 	}})
 	f.SetFocused(true)
 	area := image.Rect(5, 3, 65, 25)
-	alpha := paintedTextPoint(t, drawScreen(f, area), "Alpha")
-	beta := paintedTextPoint(t, drawScreen(f, area), "Beta")
-	frame := func(label image.Point) color.Color {
-		return drawScreen(f, area).CellAt(label.X, label.Y-1).Style.Fg
+	for _, label := range []string{"Alpha", "Beta"} {
+		f.SetHover(-1, -1)
+		plain := drawScreen(f, area)
+		// The frame runs from the corner left of the label to the one right
+		// of it, a row above and below.
+		at := paintedTextPoint(t, plain, label)
+		left, right := at.X, at.X
+		for plain.CellAt(left, at.Y-1).Content != "╭" {
+			left--
+		}
+		for plain.CellAt(right, at.Y-1).Content != "╮" {
+			right++
+		}
+		f.SetHover(at.X, at.Y)
+		requireOnlyLit(t, &sty, plain, drawScreen(f, area), label+" lights under the pointer",
+			image.Rect(left, at.Y-1, right+1, at.Y+2))
 	}
-	lit := sty.Tab.HoveredBorder.Top.Fg
-
-	require.Equal(t, sty.Tab.InactiveBorder.Top.Fg, frame(beta))
-	f.SetHover(beta.X, beta.Y)
-	require.Equal(t, lit, frame(beta), "the tab under the pointer lights up")
-	f.SetHover(alpha.X, alpha.Y)
-	require.NotEqual(t, lit, frame(beta), "leaving the tab puts it out")
-	require.NotEqual(t, lit, frame(alpha), "the active tab keeps its frame")
 }
 
 // The scrollbar of a question that overflows lights up under the pointer

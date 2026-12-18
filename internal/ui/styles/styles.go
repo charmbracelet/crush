@@ -115,7 +115,6 @@ type Styles struct {
 		HypercreditIcon   lipgloss.Style // Style for Hypercredit count (◆ N)
 		Keystroke         lipgloss.Style // Style for keystroke hints (e.g., "ctrl+d")
 		KeystrokeTip      lipgloss.Style // Style for keystroke action text (e.g., "open", "close")
-		KeystrokeHover    lipgloss.Style // Keystroke hint and its action under the pointer
 		WorkingDir        lipgloss.Style // Style for current working directory
 		GitBranch         lipgloss.Style // Style for the current git branch name
 		Separator         lipgloss.Style // Style for separator dots (•)
@@ -231,7 +230,6 @@ type Styles struct {
 		InactiveBorder        uv.Border
 		ActiveBorderBlurred   uv.Border
 		InactiveBorderBlurred uv.Border
-		HoveredBorder         uv.Border // Inactive tab under the pointer, its frame lit
 		ActiveStyle           uv.Style
 		InactiveStyle         uv.Style
 	}
@@ -727,7 +725,6 @@ type Styles struct {
 	Pills struct {
 		Base               lipgloss.Style // Base pill style with padding
 		Focused            lipgloss.Style // Pill with visible rounded border
-		Hovered            lipgloss.Style // Pill under the pointer, its border lit
 		QueueItemPrefix    lipgloss.Style // Prefix for queue list items
 		QueueItemText      lipgloss.Style // Queue list item body text
 		QueueLabel         lipgloss.Style // "N Queued" label text
@@ -740,7 +737,6 @@ type Styles struct {
 		TodoSpinner        lipgloss.Style // Todo spinner style
 		HelpKey            lipgloss.Style // Keystroke hint style
 		HelpText           lipgloss.Style // Help action text style
-		HelpHover          lipgloss.Style // Keystroke hint under the pointer
 		Area               lipgloss.Style // Pills area container
 	}
 

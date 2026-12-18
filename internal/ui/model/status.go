@@ -168,10 +168,6 @@ func (s *Status) modeBadge() string {
 // renderBadge renders a mode badge. Where the badge opens the mode menu it
 // leads with a caret that points down, and up at the menu while it is open.
 func (s *Status) renderBadge(badge lipgloss.Style) string {
-	if s.modeMenu && s.badgeLit {
-		lit := s.com.Styles.Button.Hovered
-		badge = badge.Foreground(lit.GetForeground()).Background(lit.GetBackground())
-	}
 	switch {
 	case !s.modeMenu:
 		return badge.String()
@@ -204,8 +200,16 @@ func (s *Status) SetHideHelp(hideHelp bool) {
 	s.hideHelp = hideHelp
 }
 
-// Draw draws the status bar onto the screen.
+// Draw draws the status bar onto the screen, lighting the mode badge under
+// the pointer.
 func (s *Status) Draw(scr uv.Screen, area uv.Rectangle) {
+	s.draw(scr, area)
+	if s.badgeLit {
+		common.PaintHover(scr, s.com.Styles, s.badgeArea)
+	}
+}
+
+func (s *Status) draw(scr uv.Screen, area uv.Rectangle) {
 	s.badgeArea = image.Rectangle{}
 	badgeX := area.Min.X + badgeLeftInset
 	if !s.hideHelp {

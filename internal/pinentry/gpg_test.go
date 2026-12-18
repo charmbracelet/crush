@@ -136,8 +136,10 @@ func TestRunnerRetriesBadPassphraseThenGivesUp(t *testing.T) {
 }
 
 func TestRunnerCachesOnlyAcceptedSecrets(t *testing.T) {
+	// An untagged command has the empty scope, even inside a Crush that
+	// tags its shell.
+	t.Setenv(credprompt.ScopeEnv, "")
 	cache := newPassphraseCache(time.Minute)
-	// An untagged command has the empty scope.
 	key := scopedCacheKey("", PromptRequest{Kind: KindPassphrase, Key: Key{KeyID: "ABC123"}}.cacheKey())
 	rec := &recordingPrompter{secrets: []string{"wrong", "secret"}}
 	r := testRunner(writeFakeGPG(t), rec.prompter())

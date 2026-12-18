@@ -114,7 +114,8 @@ func Run(ctx context.Context, opts RunOptions) (err error) {
 	}
 
 	if opts.Exports == nil {
-		return runStoppingJobs(ctx, runner, line)
+		_, err := runStoppingJobs(ctx, runner, line)
+		return err
 	}
 
 	// Reset seeds interpreter defaults (IFS, OPTIND, ...) so they land in
@@ -123,7 +124,7 @@ func Run(ctx context.Context, opts RunOptions) (err error) {
 	before := maps.Collect(runner.Env.Each)
 	maps.Copy(before, runner.Vars)
 
-	if err := runStoppingJobs(ctx, runner, line); err != nil {
+	if _, err := runStoppingJobs(ctx, runner, line); err != nil {
 		return err
 	}
 	reportExports(before, runner.Vars, opts.Exports)
@@ -135,27 +136,37 @@ func Run(ctx context.Context, opts RunOptions) (err error) {
 // exec handler's WaitDelay to release its pipes, plus a margin.
 var jobsStopTimeout = defaultKillTimeout + waitDelay(defaultKillTimeout) + time.Second
 
+// jobsGrace is how long & jobs get to finish by themselves once their command
+// returned, so one that was just killed or is about done is not reported.
+const jobsGrace = 100 * time.Millisecond
+
 // runStoppingJobs runs node, then stops the & jobs it started, which the
-// interpreter otherwise leaves running on goroutines nobody can kill.
-func runStoppingJobs(ctx context.Context, runner *interp.Runner, node syntax.Node) error {
+// interpreter otherwise leaves running on goroutines nobody can kill. It
+// reports whether any were still running.
+func runStoppingJobs(ctx context.Context, runner *interp.Runner, node syntax.Node) (stopped bool, err error) {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop() // Run may panic.
-	err := runner.Run(ctx, node)
-	stop()
+	err = runner.Run(ctx, node)
 
 	done := make(chan struct{})
 	go func() {
 		runner.WaitBackground()
 		close(done)
 	}()
-	timer := time.NewTimer(jobsStopTimeout)
-	defer timer.Stop()
 	select {
 	case <-done:
-	case <-timer.C:
+		return false, err
+	case <-ctx.Done():
+	case <-time.After(jobsGrace):
+		stopped = true
+	}
+	stop()
+	select {
+	case <-done:
+	case <-time.After(jobsStopTimeout):
 		slog.Warn("Backgrounded jobs did not stop after their command returned", "timeout", jobsStopTimeout)
 	}
-	return err
+	return stopped, err
 }
 
 // reportExports calls report for each exported string variable in after

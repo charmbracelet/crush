@@ -80,7 +80,10 @@ type OAuth struct {
 	errMsg string
 }
 
-var _ Dialog = (*OAuth)(nil)
+var (
+	_ Dialog      = (*OAuth)(nil)
+	_ HoverDialog = (*OAuth)(nil)
+)
 
 // newOAuth creates a new device flow component.
 func newOAuth(
@@ -141,6 +144,12 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 		switch m.State {
 		case OAuthStateInitializing, OAuthStateDisplay, OAuthStateSaving:
 			return m.tickSpinner(msg)
+		}
+
+	case tea.MouseClickMsg:
+		// A click on the link does what enter does.
+		if m.link.clicked(msg) {
+			return ActionCmd{m.copyCodeAndOpenURL()}
 		}
 
 	case tea.KeyPressMsg:
@@ -278,7 +287,8 @@ func (m *OAuth) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	title := fmt.Sprintf("Authenticate with %s", m.oAuthProvider.name())
 	help := renderDialogHelp(t, &m.help, m, innerWidth)
 	view, cur := authFrame(t, width, area.Dy(), title, m.body(innerWidth), help, m.isOnboarding)
-	authDraw(scr, area, view, cur, m.isOnboarding)
+	box := authDraw(scr, area, view, cur, m.isOnboarding)
+	m.link.draw(scr, box, t.Dialog.HoverItem, m.State == OAuthStateDisplay)
 	return cur
 }
 

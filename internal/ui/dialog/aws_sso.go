@@ -42,7 +42,10 @@ type AWSSSO struct {
 	errMsg string
 }
 
-var _ Dialog = (*AWSSSO)(nil)
+var (
+	_ Dialog      = (*AWSSSO)(nil)
+	_ HoverDialog = (*AWSSSO)(nil)
+)
 
 // NewAWSSSO creates a new AWS SSO authentication dialog for the given refresh
 // command. The dialog starts in the waiting state; SetURL and Finish drive it
@@ -101,6 +104,11 @@ func (m *AWSSSO) HandleMsg(msg tea.Msg) Action {
 			return m.tickSpinner(msg)
 		}
 
+	case tea.MouseClickMsg:
+		if m.link.clicked(msg) {
+			return ActionCmd{m.openURLCmd()}
+		}
+
 	case tea.KeyPressMsg:
 		switch {
 		case key.Matches(msg, m.keyMap.Open):
@@ -130,7 +138,8 @@ func (m *AWSSSO) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	width, innerWidth := authWidths(t, area, authDialogMaxWidth)
 	help := renderDialogHelp(t, &m.help, m, innerWidth)
 	view, _ := authFrame(t, width, area.Dy(), "AWS SSO Authentication", m.body(innerWidth), help, false)
-	DrawCenter(scr, area, view)
+	box := authDraw(scr, area, view, nil, false)
+	m.link.draw(scr, box, t.Dialog.HoverItem, m.state == awsSSOStateWaiting && m.url != "")
 	return nil
 }
 

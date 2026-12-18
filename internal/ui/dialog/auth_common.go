@@ -25,7 +25,11 @@ type authBase struct {
 	com     *common.Common
 	spinner spinner.Model
 	help    help.Model
+	link    authLink
 }
+
+// Hover implements [HoverDialog]: the link lights up under the pointer.
+func (b *authBase) Hover(x, y int) bool { return b.link.hover(x, y) }
 
 // newAuthBase sets up the shared sign-in state with its spinner drawn in
 // spinnerStyle.
@@ -279,14 +283,80 @@ func offsetByFrame(style lipgloss.Style, cur *tea.Cursor) *tea.Cursor {
 }
 
 // authDraw places a rendered sign-in dialog: bottom left during
-// onboarding, centered otherwise. cur, relative to the view, is moved
-// with it.
-func authDraw(scr uv.Screen, area uv.Rectangle, view string, cur *tea.Cursor, onboarding bool) {
+// onboarding, centered otherwise, and returns where. cur, relative to the
+// view, is moved with it.
+func authDraw(scr uv.Screen, area uv.Rectangle, view string, cur *tea.Cursor, onboarding bool) uv.Rectangle {
 	if onboarding {
-		DrawOnboardingCursor(scr, area, view, cur)
+		return DrawOnboardingCursor(scr, area, view, cur)
+	}
+	return DrawCenterCursor(scr, area, view, cur)
+}
+
+// authLink is the link a sign-in dialog shows for its browser step. The
+// terminal cannot open it on a click while the UI reports the mouse, so
+// the dialog does: it finds the link where it was drawn and lights it
+// under the pointer.
+type authLink struct {
+	spans []image.Rectangle // the linked cells, a run per row
+	x, y  int               // where the pointer last was
+}
+
+// draw finds the linked cells in box on scr and lights them in st while
+// the pointer is on them. A link that would do nothing is left alone:
+// live is false.
+func (l *authLink) draw(scr uv.Screen, box image.Rectangle, st lipgloss.Style, live bool) {
+	l.spans = l.spans[:0]
+	if !live {
 		return
 	}
-	DrawCenterCursor(scr, area, view, cur)
+	for y := box.Min.Y; y < box.Max.Y; y++ {
+		for x := box.Min.X; x < box.Max.X; x++ {
+			if c := scr.CellAt(x, y); c == nil || c.Link.URL == "" {
+				continue
+			}
+			if n := len(l.spans); n > 0 && l.spans[n-1].Max == image.Pt(x, y+1) {
+				l.spans[n-1].Max.X++
+			} else {
+				l.spans = append(l.spans, image.Rect(x, y, x+1, y+1))
+			}
+		}
+	}
+	if !l.on(l.x, l.y) {
+		return
+	}
+	bg := st.GetBackground()
+	for _, r := range l.spans {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			cell := *scr.CellAt(x, r.Min.Y)
+			cell.Style.Bg = bg
+			scr.SetCell(x, r.Min.Y, &cell)
+		}
+	}
+}
+
+// on reports whether x, y is on the link.
+func (l *authLink) on(x, y int) bool {
+	p := image.Pt(x, y)
+	for _, r := range l.spans {
+		if p.In(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// hover follows the pointer to x, y and reports whether that lights the
+// link or puts it out.
+func (l *authLink) hover(x, y int) bool {
+	was := l.on(l.x, l.y)
+	l.x, l.y = x, y
+	return l.on(x, y) != was
+}
+
+// clicked reports whether msg is a left click on the link.
+func (l *authLink) clicked(msg tea.Msg) bool {
+	c, ok := msg.(tea.MouseClickMsg)
+	return ok && c.Button == tea.MouseLeft && l.on(c.X, c.Y)
 }
 
 // authEscKey is esc in a sign-in dialog: it cancels while a sign-in is

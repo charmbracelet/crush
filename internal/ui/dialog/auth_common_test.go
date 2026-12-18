@@ -2,15 +2,86 @@ package dialog
 
 import (
 	"errors"
+	"image"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
+
+// TestAuthLinkClicks verifies a sign-in link lights under the pointer and
+// a click on it opens it, but only while enter would open it too.
+func TestAuthLinkClicks(t *testing.T) {
+	t.Parallel()
+
+	type authDialog interface {
+		Draw(uv.Screen, uv.Rectangle) *tea.Cursor
+		HandleMsg(tea.Msg) Action
+		Hover(x, y int) bool
+	}
+	for name, tc := range map[string]struct {
+		new  func() authDialog
+		live bool
+	}{
+		"oauth": {func() authDialog {
+			m := newTestOAuth(false)
+			m.HandleMsg(ActionInitiateOAuth{VerificationURL: testOAuthURL})
+			return m
+		}, true},
+		"aws sso": {func() authDialog {
+			m := newTestAWSSSO()
+			m.SetURL(testSSOURL)
+			return m
+		}, true},
+		"mcp": {func() authDialog {
+			m := newTestMCPAuth("linear")
+			m.authURLFn = func(string) string { return "https://auth.example.com/authorize" }
+			m.state = MCPAuthStateAuthenticating
+			return m
+		}, true},
+		// The prompt links the server's own address, which is no page to
+		// visit.
+		"mcp prompt": {func() authDialog { return newTestMCPAuth("linear") }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			d := tc.new()
+			area := image.Rect(0, 0, 100, 30)
+			link := image.Pt(-1, -1)
+			scr := drawScreen(d, area)
+			for y := 0; y < area.Dy() && link.X < 0; y++ {
+				for x := 0; x < area.Dx(); x++ {
+					if scr.CellAt(x, y).Link.URL != "" {
+						link = image.Pt(x, y)
+						break
+					}
+				}
+			}
+			require.GreaterOrEqual(t, link.X, 0, "no link drawn")
+
+			lit := func() bool {
+				bg := drawScreen(d, area).CellAt(link.X, link.Y).Style.Bg
+				return bg != nil && rgba(bg) == rgba(styles.CharmtonePantera().Dialog.HoverItem.GetBackground())
+			}
+			require.Equal(t, tc.live, d.Hover(link.X, link.Y), "pointing at the link")
+			require.Equal(t, tc.live, lit(), "lit")
+
+			_, opens := d.HandleMsg(tea.MouseClickMsg{X: link.X, Y: link.Y, Button: tea.MouseLeft}).(ActionCmd)
+			require.Equal(t, tc.live, opens, "click opens")
+			_, opens = d.HandleMsg(tea.MouseClickMsg{X: 0, Y: 0, Button: tea.MouseLeft}).(ActionCmd)
+			require.False(t, opens, "a click elsewhere opens nothing")
+
+			require.Equal(t, tc.live, d.Hover(0, 0), "leaving the link")
+			require.False(t, lit(), "put out")
+		})
+	}
+}
 
 // TestWrappedLinkBreaksAtFixedWidths verifies a URL is broken at fixed
 // widths rather than at its hyphens, so every line but the last fills

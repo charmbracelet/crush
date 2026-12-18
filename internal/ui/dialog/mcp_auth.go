@@ -45,7 +45,10 @@ type MCPAuth struct {
 	}
 }
 
-var _ Dialog = (*MCPAuth)(nil)
+var (
+	_ Dialog      = (*MCPAuth)(nil)
+	_ HoverDialog = (*MCPAuth)(nil)
+)
 
 // NewMCPAuth creates a new MCP authentication dialog.
 func NewMCPAuth(com *common.Common, pending []mcptools.PendingAuthServer, authURLFn func(string) string) (*MCPAuth, tea.Cmd) {
@@ -97,6 +100,13 @@ func (m *MCPAuth) HandleMsg(msg tea.Msg) Action {
 			// Only this state draws the spinner; ticking elsewhere would
 			// redraw the screen for nothing.
 			return m.tickSpinner(msg)
+		}
+
+	case tea.MouseClickMsg:
+		// Only the authorization link is live: the server's own address,
+		// shown before, is not a page to visit.
+		if m.link.clicked(msg) {
+			return ActionCmd{m.openAuthURL()}
 		}
 
 	case tea.KeyPressMsg:
@@ -217,7 +227,8 @@ func (m *MCPAuth) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	width, innerWidth := authWidths(t, area, authDialogMaxWidth)
 	help := renderDialogHelp(t, &m.help, m, innerWidth)
 	view, _ := authFrame(t, width, area.Dy(), m.title(), m.body(innerWidth), help, false)
-	DrawCenter(scr, area, view)
+	box := authDraw(scr, area, view, nil, false)
+	m.link.draw(scr, box, t.Dialog.HoverItem, m.state == MCPAuthStateAuthenticating)
 	return nil
 }
 

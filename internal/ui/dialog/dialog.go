@@ -309,10 +309,10 @@ func (d *Overlay) StopLoading() {
 	}
 }
 
-// DrawCenterCursor draws the given string view centered in the screen area and
-// adjusts the cursor position accordingly. Content larger than the area is
-// clamped to fit.
-func DrawCenterCursor(scr uv.Screen, area uv.Rectangle, view string, cur *tea.Cursor) {
+// DrawCenterCursor draws the given string view centered in the screen area,
+// adjusts the cursor position accordingly, and returns where it drew.
+// Content larger than the area is clamped to fit.
+func DrawCenterCursor(scr uv.Screen, area uv.Rectangle, view string, cur *tea.Cursor) uv.Rectangle {
 	width, height := lipgloss.Size(view)
 	// Clamp to available area so oversized dialogs don't draw outside bounds.
 	width = min(width, area.Dx())
@@ -323,6 +323,7 @@ func DrawCenterCursor(scr uv.Screen, area uv.Rectangle, view string, cur *tea.Cu
 		cur.Y += center.Min.Y
 	}
 	uv.NewStyledString(view).Draw(scr, center)
+	return center
 }
 
 // DrawCenter draws the given string view centered in the screen area.
@@ -336,8 +337,9 @@ func DrawOnboarding(scr uv.Screen, area uv.Rectangle, view string) {
 }
 
 // DrawOnboardingCursor draws the given string view positioned at the bottom
-// left area of the screen. Content larger than the area is clamped to fit.
-func DrawOnboardingCursor(scr uv.Screen, area uv.Rectangle, view string, cur *tea.Cursor) {
+// left area of the screen, and returns where. Content larger than the area
+// is clamped to fit.
+func DrawOnboardingCursor(scr uv.Screen, area uv.Rectangle, view string, cur *tea.Cursor) uv.Rectangle {
 	width, height := lipgloss.Size(view)
 	// Clamp to available area so oversized dialogs don't draw outside bounds.
 	width = min(width, area.Dx())
@@ -348,6 +350,7 @@ func DrawOnboardingCursor(scr uv.Screen, area uv.Rectangle, view string, cur *te
 		cur.Y += bottomLeft.Min.Y
 	}
 	uv.NewStyledString(view).Draw(scr, bottomLeft)
+	return bottomLeft
 }
 
 // Draw renders the overlay and its dialogs.
